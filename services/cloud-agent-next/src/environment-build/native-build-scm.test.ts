@@ -5,7 +5,7 @@ import type { Env } from '../types.js';
 import type { CheckBuildAuthority } from './build-authority.js';
 import { BuildInactiveError, type BuilderRefusal } from './builder-errors.js';
 import { createNativeBuildScm } from './native-build-scm.js';
-import { buildScmGrantSchema } from './scm-credentials.js';
+import { buildScmGrantSchema, type BuildScmGrant } from './scm-credentials.js';
 import { buildInputRecordSchema, parseProviderState, type BuildRow } from './store.js';
 
 const ENVIRONMENT_ID = '11111111-1111-4111-8111-111111111111';
@@ -28,6 +28,29 @@ const INPUT = JSON.stringify({
   target: { provider: 'cloudflare-containers', instance: 'standard-3' },
 });
 
+const MULTI_INPUT = JSON.stringify({
+  reference: {
+    environmentId: ENVIRONMENT_ID,
+    owner: { type: 'organization', id: '33333333-3333-4333-8333-333333333333' },
+    configurationRevision: 1,
+    repositories: [
+      {
+        identity: { platform: 'github', repoFullName: 'acme/one' },
+        repoFullName: 'acme/one',
+        leaf: 'one',
+      },
+      {
+        identity: { platform: 'github', repoFullName: 'acme/two' },
+        repoFullName: 'acme/two',
+        leaf: 'two',
+      },
+    ],
+  },
+  commands: [],
+  plainVars: {},
+  target: { provider: 'cloudflare-containers', instance: 'standard-3' },
+});
+
 function harness(
   authority: CheckBuildAuthority,
   options: {
@@ -35,6 +58,7 @@ function harness(
     deletedAt?: number | null;
     now?: () => number;
     deadlineAt?: number;
+    input?: string;
   } = {}
 ) {
   const build = {
@@ -42,7 +66,7 @@ function harness(
     revision: 1,
     trigger: 'manual',
     actor_user_id: 'user-1',
-    input: INPUT,
+    input: options.input ?? INPUT,
     state: options.state ?? 'preparing',
     allocation_id: ALLOCATION_ID,
     provider_state: null as string | null,
@@ -168,7 +192,7 @@ describe('createNativeBuildScm live authority', () => {
     expect(h.store.activeBuild).not.toHaveBeenCalled();
   });
 
-  it('checks live authority once outside the admission queue and revalidates once inside', async () => {
+  it('performs exactly one fresh authority check outside the admission queue', async () => {
     const authority = vi.fn<CheckBuildAuthority>(async () => ({ ok: true as const }));
     const h = harness(authority);
     const alias = await issuedAlias(h);
@@ -182,9 +206,8 @@ describe('createNativeBuildScm live authority', () => {
         method: 'GET',
       })
     ).resolves.toEqual({ credential: 'kgh2.synthetic-build' });
-    expect(authority).toHaveBeenCalledTimes(2);
-    expect(authority.mock.calls[0]?.[1]).toBeUndefined();
-    expect(authority.mock.calls[1]?.[1]).toEqual({ fresh: true });
+    expect(authority).toHaveBeenCalledTimes(1);
+    expect(authority.mock.calls[0]?.[1]).toEqual({ fresh: true });
   });
 
   it('reads each active build row once per admission without extra row or state queries', async () => {
@@ -237,7 +260,7 @@ describe('createNativeBuildScm live authority', () => {
           method: 'GET',
         })
       ).resolves.toEqual({ credential: 'kgh2.synthetic-build' });
-      expect(h.store.activeBuild).toHaveBeenCalledTimes(3);
+      expect(h.store.activeBuild).toHaveBeenCalledTimes(1);
       expect(h.store.build).toHaveBeenCalledTimes(1);
       expect(h.store.providerState).not.toHaveBeenCalled();
       expect(h.store.setProviderState).not.toHaveBeenCalled();
@@ -455,5 +478,189 @@ describe('createNativeBuildScm live authority', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('admits an independent request while fresh authority is stalled', async () => {
+    const firstAuthority = Promise.withResolvers<{ ok: true }>();
+    let freshCalls = 0;
+    const authority = vi.fn<CheckBuildAuthority>(async (_subject, options) => {
+      if (options?.fresh) {
+        freshCalls += 1;
+        if (freshCalls === 1) return await firstAuthority.promise;
+      }
+      return { ok: true as const };
+    });
+    const h = harness(authority);
+    const alias = await issuedAlias(h);
+    const request = {
+      credential: alias,
+      outboundContainerId: CONTAINER_ID,
+      url: 'https://github.com/acme/widgets.git/info/refs?service=git-upload-pack',
+      method: 'GET',
+    };
+
+    const first = h.scm.resolveCredential(request);
+    await vi.waitFor(() => expect(freshCalls).toBe(1));
+    await expect(h.scm.resolveCredential(request)).resolves.toEqual({
+      credential: 'kgh2.synthetic-build',
+    });
+    expect(freshCalls).toBe(2);
+    firstAuthority.resolve({ ok: true });
+    await expect(first).resolves.toEqual({ credential: 'kgh2.synthetic-build' });
+  });
+
+  it('does not refuse a replacement build with a late authority denial', async () => {
+    const verdict = Promise.withResolvers<{ ok: false; reason: BuilderRefusal }>();
+    const started = Promise.withResolvers<void>();
+    const authority = vi.fn<CheckBuildAuthority>(async (_subject, options) => {
+      if (options?.fresh) {
+        started.resolve();
+        return await verdict.promise;
+      }
+      return { ok: true as const };
+    });
+    const h = harness(authority);
+    const alias = await issuedAlias(h);
+    h.refuse.mockClear();
+
+    const pending = h.scm.resolveCredential({
+      credential: alias,
+      outboundContainerId: CONTAINER_ID,
+      url: 'https://github.com/acme/widgets.git/info/refs?service=git-upload-pack',
+      method: 'GET',
+    });
+    await started.promise;
+    h.store.activeBuild.mockReturnValue({
+      ...h.build,
+      id: '66666666-6666-4666-8666-666666666666',
+      allocation_id: '77777777-7777-4777-8777-777777777777',
+    });
+    verdict.resolve({ ok: false, reason: 'actor_unauthorized' });
+
+    await expect(pending).resolves.toBeNull();
+    expect(h.refuse).not.toHaveBeenCalled();
+  });
+
+  it('rejects a stale credential and write when the build retires during broker refresh', async () => {
+    let current = NOW;
+    const authority = vi.fn<CheckBuildAuthority>(async () => ({ ok: true as const }));
+    const h = harness(authority, { now: () => current, deadlineAt: NOW + 4 * 60 * 60 * 1_000 });
+    const alias = await issuedAlias(h);
+    const issue = h.issue.getMockImplementation()!;
+    const started = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
+    h.issue.mockClear();
+    h.issue.mockImplementationOnce(async () => {
+      started.resolve();
+      await gate.promise;
+      return issue();
+    });
+    current += 3 * 60 * 60 * 1_000 + 1_000;
+
+    const pending = h.scm.resolveCredential({
+      credential: alias,
+      outboundContainerId: CONTAINER_ID,
+      url: 'https://github.com/acme/widgets.git/info/refs?service=git-upload-pack',
+      method: 'GET',
+    });
+    await started.promise;
+    h.scm.retireScm(BUILD_ID);
+    h.store.setProviderState.mockClear();
+    gate.resolve();
+
+    await expect(pending).rejects.toBeInstanceOf(BuildInactiveError);
+    expect(h.store.setProviderState).not.toHaveBeenCalled();
+    expect(parseProviderState(h.build.provider_state)).toEqual({ format: 1, scm: 'retired' });
+  });
+
+  it('denies a credential that expires while fresh authority is checked', async () => {
+    let current = NOW;
+    const authority = vi.fn<CheckBuildAuthority>(async (_subject, options) => {
+      if (options?.fresh) current += 3 * 60 * 60 * 1_000;
+      return { ok: true as const };
+    });
+    const h = harness(authority, { now: () => current, deadlineAt: NOW + 4 * 60 * 60 * 1_000 });
+    const alias = await issuedAlias(h);
+    h.store.setProviderState.mockClear();
+
+    await expect(
+      h.scm.resolveCredential({
+        credential: alias,
+        outboundContainerId: CONTAINER_ID,
+        url: 'https://github.com/acme/widgets.git/info/refs?service=git-upload-pack',
+        method: 'GET',
+      })
+    ).resolves.toBeNull();
+    expect(h.store.setProviderState).not.toHaveBeenCalled();
+  });
+
+  it('reconciles concurrent refreshes of different repositories without overwriting either', async () => {
+    let current = NOW;
+    const authority = vi.fn<CheckBuildAuthority>(async () => ({ ok: true as const }));
+    const h = harness(authority, {
+      input: MULTI_INPUT,
+      now: () => current,
+      deadlineAt: NOW + 3_600_000,
+    });
+    const counts = new Map<string, number>();
+    const started = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
+    h.issue.mockImplementation(async (params?: { githubRepo?: string }) => {
+      const repo = params?.githubRepo ?? '';
+      const count = (counts.get(repo) ?? 0) + 1;
+      counts.set(repo, count);
+      if (repo === 'acme/one' && count === 2) {
+        started.resolve();
+        await gate.promise;
+      }
+      const name = repo === 'acme/one' ? 'one' : 'two';
+      return {
+        success: true as const,
+        capability: `kgh2.synthetic-${name}-${count === 1 ? 'initial' : 'refreshed'}`,
+        source: 'installation' as const,
+        installationId: '123',
+        appType: 'standard' as const,
+      };
+    });
+    const alias = await issuedAlias(h);
+    const state = parseProviderState(h.build.provider_state) as {
+      format: 1;
+      scm: BuildScmGrant;
+    };
+    state.scm.scm.capability!.expiresAt = NOW + 10;
+    state.scm.additionalRepositories![0].scm.capability!.expiresAt = NOW + 10;
+    h.build.provider_state = JSON.stringify(state);
+    current = NOW + 100;
+    authority.mockClear();
+
+    const requestFor = (repo: string) => ({
+      credential: alias,
+      outboundContainerId: CONTAINER_ID,
+      url: `https://api.github.com/repos/${repo}/issues`,
+      method: 'GET',
+    });
+    const first = h.scm.resolveCredential(requestFor('acme/one'));
+    await started.promise;
+    await expect(h.scm.resolveCredential(requestFor('acme/two'))).resolves.toEqual({
+      credential: 'kgh2.synthetic-two-refreshed',
+    });
+    const afterSecond = (
+      parseProviderState(h.build.provider_state) as { format: 1; scm: BuildScmGrant }
+    ).scm;
+    expect(afterSecond.additionalRepositories?.[0]?.scm.capability?.credential).toBe(
+      'kgh2.synthetic-two-refreshed'
+    );
+    gate.resolve();
+    await expect(first).resolves.toEqual({ credential: 'kgh2.synthetic-one-refreshed' });
+    const final = (parseProviderState(h.build.provider_state) as { format: 1; scm: BuildScmGrant })
+      .scm;
+    expect(final.scm.capability?.credential).toBe('kgh2.synthetic-one-refreshed');
+    expect(final.additionalRepositories?.[0]?.scm.capability?.credential).toBe(
+      'kgh2.synthetic-two-refreshed'
+    );
+    expect(counts.get('acme/one')).toBe(3);
+    expect(counts.get('acme/two')).toBe(2);
+    expect(authority).toHaveBeenCalledTimes(3);
+    expect(authority.mock.calls.every(call => call[1]?.fresh)).toBe(true);
   });
 });

@@ -78,6 +78,7 @@ const REUSABLE_DISPLAY_OMISSIONS = new Set<FileOmissionReason>([
   'line_limit',
 ]);
 const PATCH_FIELD_PREFIX_BYTES = Buffer.byteLength(',"patch":');
+const AVAILABLE_DIFF_PREFIX_BYTES = Buffer.byteLength('{"status":"available"');
 const MIN_RECOVERY_PATCH_BYTES = PATCH_FIELD_PREFIX_BYTES + 2;
 const MAX_BLOB_CACHE_BYTES = 8 * 1024 * 1024;
 const MAX_BLOB_CACHE_ENTRIES = 2_048;
@@ -689,6 +690,7 @@ async function collectWorktree(
     const generated = temporaryDirectory
       ? await generatedPaths([...generatedFiles.values()], snapshotGit)
       : new Set<string>();
+    const recordPatchCosts = new WeakMap<WorktreeFileRecord, number>();
     const files = temporaryDirectory
       ? await collectSnapshotFiles({
           root,
@@ -704,6 +706,7 @@ async function collectWorktree(
           reservedBytes: MAX_WORKTREE_CHANGES_BYTES + Buffer.byteLength(',"recovery":'),
           objectFormat,
           workload,
+          patchCosts: recordPatchCosts,
         })
       : [];
     let recovery: WorktreeRecovery | undefined;
@@ -749,11 +752,20 @@ async function collectWorktree(
           collectionIndices.push(index);
         }
       }
+      const recoveryPatchCost = (record: WorktreeFileRecord): number => {
+        let cost = recordPatchCosts.get(record);
+        if (cost === undefined) {
+          if (record.diff.status !== 'available') throw new Error(CAPTURE_FAILED);
+          cost = PATCH_FIELD_PREFIX_BYTES + encodedBytes(record.diff.patch);
+          recordPatchCosts.set(record, cost);
+        }
+        return cost;
+      };
       let recoveryBudgetBytes = MAX_WORKTREE_CHANGES_BYTES - encodedBytes({ files: recoveryFiles });
       for (const record of recoveryRecords) {
         if (!record) continue;
         if (record.diff.status !== 'available') continue;
-        const cost = PATCH_FIELD_PREFIX_BYTES + encodedBytes(record.diff.patch);
+        const cost = recoveryPatchCost(record);
         if (cost <= recoveryBudgetBytes) recoveryBudgetBytes -= cost;
       }
       if (collectionFiles.length > 0 && recoveryBudgetBytes >= MIN_RECOVERY_PATCH_BYTES) {
@@ -772,6 +784,7 @@ async function collectWorktree(
           recoveryBudgetBytes,
           objectFormat,
           workload,
+          patchCosts: recordPatchCosts,
         });
         for (const [index, record] of collected.entries()) {
           recoveryRecords[collectionIndices[index]] = record;
@@ -781,7 +794,7 @@ async function collectWorktree(
       for (const [index, record] of recoveryRecords.entries()) {
         if (!record || record.diff.status !== 'available') continue;
         const file = recoveryFiles[index];
-        const extra = PATCH_FIELD_PREFIX_BYTES + encodedBytes(record.diff.patch);
+        const extra = recoveryPatchCost(record);
         if (extra <= remaining) {
           file.patch = record.diff.patch;
           remaining -= extra;
@@ -1100,6 +1113,7 @@ async function collectSnapshotFiles({
   recoveryBudgetBytes,
   objectFormat,
   workload,
+  patchCosts,
 }: {
   root: string;
   temporaryDirectory: string;
@@ -1116,11 +1130,27 @@ async function collectSnapshotFiles({
   recoveryBudgetBytes?: number;
   objectFormat: GitObjectFormat;
   workload?: WorkloadIdentity;
+  patchCosts?: WeakMap<WorktreeFileRecord, number>;
 }): Promise<WorktreeFileRecord[]> {
   const records = summary.files.map(file =>
     omittedRecord(summary.revision, file, 'budget_exhausted')
   );
   let totalBytes = encodedBytes({ summary, files: records }) + reservedBytes;
+  const recordBaseBytes = records.map(record => {
+    let bytes = Buffer.byteLength(
+      `{"schemaVersion":${record.schemaVersion},"revision":${record.revision},"path":${JSON.stringify(record.path)}`
+    );
+    if (record.scope !== undefined) {
+      bytes += Buffer.byteLength(`,"scope":${JSON.stringify(record.scope)}`);
+    }
+    return bytes + Buffer.byteLength(',"diff":') + Buffer.byteLength(',"content":') + 1;
+  });
+  const recordDiffBytes = records.map(record => encodedBytes(record.diff));
+  const recordContentBytes = records.map(record => encodedBytes(record.content));
+  const recordBytes = records.map(
+    (_, index) => recordBaseBytes[index] + recordDiffBytes[index] + recordContentBytes[index]
+  );
+  const recordPatchBytes = records.map(() => 0);
   const indices = new Map(records.map((record, index) => [worktreeFileIdentity(record), index]));
   const contentInputs = new Map<string, ContentInput>();
   let retainedContentBytes = 0;
@@ -1247,19 +1277,39 @@ async function collectSnapshotFiles({
   function replace(record: WorktreeFileRecord): FileOmissionReason | undefined {
     const index = indices.get(worktreeFileIdentity(record));
     if (index === undefined) throw new Error(CAPTURE_FAILED);
-    const bytes = encodedBytes(record);
+    const previous = records[index];
+    let nextDiffBytes = recordDiffBytes[index];
+    let nextPatchBytes = recordPatchBytes[index];
+    if (record.diff.status === 'available') {
+      if (previous.diff.status !== 'available' || previous.diff.patch !== record.diff.patch) {
+        nextPatchBytes = patchCost(record.diff.patch);
+        nextDiffBytes = AVAILABLE_DIFF_PREFIX_BYTES + nextPatchBytes + 1;
+      }
+    } else if (previous.diff.status !== 'omitted' || previous.diff.reason !== record.diff.reason) {
+      nextDiffBytes = encodedBytes(record.diff);
+      nextPatchBytes = 0;
+    }
+    const nextContentBytes =
+      previous.content === record.content
+        ? recordContentBytes[index]
+        : encodedBytes(record.content);
+    const bytes = recordBaseBytes[index] + nextDiffBytes + nextContentBytes;
     if (bytes > MAX_WORKTREE_FILE_BYTES) return 'too_large';
-    const nextBytes = totalBytes - encodedBytes(records[index]) + bytes;
+    const nextBytes = totalBytes - recordBytes[index] + bytes;
     if (nextBytes > MAX_WORKTREE_SNAPSHOT_BYTES) return 'budget_exhausted';
     if (remainingRecoveryPatchBytes !== undefined) {
-      const previous = records[index];
-      const previousCost =
-        previous.diff.status === 'available' ? patchCost(previous.diff.patch) : 0;
-      const nextCost = record.diff.status === 'available' ? patchCost(record.diff.patch) : 0;
-      if (nextCost - previousCost > remainingRecoveryPatchBytes) return 'budget_exhausted';
-      remainingRecoveryPatchBytes -= nextCost - previousCost;
+      const previousPatchBytes = recordPatchBytes[index];
+      if (nextPatchBytes - previousPatchBytes > remainingRecoveryPatchBytes) {
+        return 'budget_exhausted';
+      }
+      remainingRecoveryPatchBytes -= nextPatchBytes - previousPatchBytes;
     }
     records[index] = record;
+    recordBytes[index] = bytes;
+    recordDiffBytes[index] = nextDiffBytes;
+    recordContentBytes[index] = nextContentBytes;
+    recordPatchBytes[index] = nextPatchBytes;
+    if (record.diff.status === 'available') patchCosts?.set(record, nextPatchBytes);
     totalBytes = nextBytes;
     return undefined;
   }

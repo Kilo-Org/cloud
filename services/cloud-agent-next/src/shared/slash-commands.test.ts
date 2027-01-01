@@ -579,22 +579,25 @@ describe('boundSessionSlashCommandCatalog', () => {
       hints: [],
     }));
     const stringifySpy = vi.spyOn(JSON, 'stringify');
-    const result = boundSessionSlashCommandCatalog(commands);
-    const calls = stringifySpy.mock.calls.map(call => call[0]);
-    stringifySpy.mockRestore();
+    try {
+      const result = boundSessionSlashCommandCatalog(commands);
+      const calls = stringifySpy.mock.calls.map(call => call[0]);
 
-    const serializations = new Map<unknown, number>();
-    for (const value of calls) {
-      expect(Array.isArray(value)).toBe(false);
-      if (value !== null && typeof value === 'object') {
-        serializations.set(value, (serializations.get(value) ?? 0) + 1);
+      const serializations = new Map<unknown, number>();
+      for (const value of calls) {
+        expect(Array.isArray(value)).toBe(false);
+        if (value !== null && typeof value === 'object') {
+          serializations.set(value, (serializations.get(value) ?? 0) + 1);
+        }
       }
+      for (const count of serializations.values()) {
+        expect(count).toBe(1);
+      }
+      expect(result.dropped).toBeGreaterThan(0);
+      expect(result.overLimit).toBe(false);
+    } finally {
+      stringifySpy.mockRestore();
     }
-    for (const count of serializations.values()) {
-      expect(count).toBe(1);
-    }
-    expect(result.dropped).toBeGreaterThan(0);
-    expect(result.overLimit).toBe(false);
   });
 });
 

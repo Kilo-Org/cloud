@@ -1969,6 +1969,92 @@ describe('operation ledger (integration)', () => {
     );
   });
 
+  it('refuses batch settlement when a non-sandbox expected claim token does not match', async () => {
+    const claimed = await admitOperation(db, {
+      userId: 'batch-claim-mismatch-user',
+      domain: SESSION_DOMAIN,
+      intent: 'create_cloud',
+      operationKey: randomUUID(),
+      taxonomy: 'safe-retry',
+      leaseSeconds: 60,
+      claimToken: 'claim-a',
+    });
+    const unclaimed = await admitSession('batch-claim-missing-user');
+    if (claimed.admission !== 'admitted' || unclaimed.admission !== 'admitted') {
+      throw new Error('Expected admissions');
+    }
+
+    const settled = await settleOperationsBatch(db, [
+      {
+        rowId: claimed.row.id,
+        status: 'completed',
+        outcomeCode: 'mismatch',
+        canonicalResult: { phase: 'mismatch' },
+        expectedClaimToken: 'claim-b',
+        outboxEvent: terminalSessionEvent(),
+      },
+      {
+        rowId: unclaimed.row.id,
+        status: 'failed',
+        outcomeCode: 'missing',
+        canonicalResult: { phase: 'missing' },
+        expectedClaimToken: 'claim-a',
+        outboxEvent: terminalSessionEvent(),
+      },
+    ]);
+
+    expect(settled).toEqual([]);
+    const [claimedAfter] = await db
+      .select()
+      .from(operation_ledgers)
+      .where(eq(operation_ledgers.id, claimed.row.id));
+    expect(claimedAfter).toEqual(claimed.row);
+    const [unclaimedAfter] = await db
+      .select()
+      .from(operation_ledgers)
+      .where(eq(operation_ledgers.id, unclaimed.row.id));
+    expect(unclaimedAfter).toEqual(unclaimed.row);
+    expect(await db.select().from(analytics_event_outbox)).toHaveLength(0);
+  });
+
+  it('settles a non-sandbox row through the fallback when the expected claim token matches', async () => {
+    const admitted = await admitOperation(db, {
+      userId: 'batch-claim-match-user',
+      domain: SESSION_DOMAIN,
+      intent: 'create_cloud',
+      operationKey: randomUUID(),
+      taxonomy: 'safe-retry',
+      leaseSeconds: 60,
+      claimToken: 'claim-a',
+    });
+    if (admitted.admission !== 'admitted') throw new Error('Expected admission');
+
+    const settled = await settleOperationsBatch(db, [
+      {
+        rowId: admitted.row.id,
+        status: 'completed',
+        outcomeCode: 'matched',
+        canonicalResult: { phase: 'matched' },
+        expectedClaimToken: 'claim-a',
+        outboxEvent: terminalSessionEvent(),
+      },
+    ]);
+
+    expect(settled).toHaveLength(1);
+    expect(settled[0]).toMatchObject({
+      id: admitted.row.id,
+      status: 'completed',
+      outcome_code: 'matched',
+      canonical_result: { _claimToken: 'claim-a', phase: 'matched' },
+      settled_at: expect.any(String),
+    });
+    const outboxRows = await db.select().from(analytics_event_outbox);
+    expect(outboxRows).toHaveLength(1);
+    expect(outboxRows[0]?.event_uuid).toBe(
+      await computeEventUuid(admitted.row.id, 'session_create_settled')
+    );
+  });
+
   it('keeps caller-owned transaction commit and rollback behavior', async () => {
     const rollbackSentinel = new Error('rollback operation ledger transaction');
     const rollbackInput = {

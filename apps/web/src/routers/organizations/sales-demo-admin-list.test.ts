@@ -7,8 +7,8 @@ import { kilocode_users } from '@kilocode/db/schema';
 import { inArray } from 'drizzle-orm';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createSalesDemoOrganization, salesDemoMemberId } from '@/lib/organizations/sales-demo';
-import { deleteAllSalesDemoOrgs } from '@/tests/helpers/sales-demo.helper';
 import type { User } from '@kilocode/db/schema';
+import { deleteAllSalesDemoOrgs } from '@/tests/helpers/sales-demo.helper';
 
 // `createSalesDemoOrganization` seeds 30 days of usage for 26 members inside the
 // test body, so a single case needs more than the default 5s budget once CI is

@@ -8,7 +8,7 @@
  */
 
 import {
-  parseQueueTraceContext,
+  extractQueueTraceContext as extractSharedQueueTraceContext,
   type TraceContext,
 } from '../../../packages/ai-gateway-secure-proxy-contracts/src/trace';
 
@@ -37,15 +37,5 @@ export function extractQueueTraceContext(body: unknown): {
   body: unknown;
   trace: TraceContext | undefined;
 } {
-  if (
-    typeof body !== 'object' ||
-    body === null ||
-    Array.isArray(body) ||
-    Object.hasOwn(body, 'kind') ||
-    !Object.hasOwn(body, 'trace_context')
-  ) {
-    return { body, trace: undefined };
-  }
-  const { trace_context: rawCarrier, ...rest } = body as Record<string, unknown>;
-  return { body: rest, trace: parseQueueTraceContext(rawCarrier) };
+  return extractSharedQueueTraceContext(body, { skipTagged: true });
 }

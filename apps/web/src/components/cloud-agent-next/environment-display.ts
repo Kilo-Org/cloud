@@ -1,34 +1,18 @@
-import { canonicalRepoFullName } from '@kilocode/cloud-agent-profile';
 import type { EnvironmentSummary } from '@kilocode/cloud-agent-profile';
 import {
   environmentMembers,
   type EnvironmentMemberResponse,
   type EnvironmentRepository,
 } from '@/hooks/useCloudAgentEnvironments';
-import { gitlabProjectPath } from './environment-repositories';
+import { memberKey, repositoryKey } from './environment-repositories';
 
 /** Whether one environment member is the repository, matched as the server stores it. */
 export function memberMatchesRepository(
   member: EnvironmentMemberResponse,
   repository: EnvironmentRepository
 ): boolean {
-  if (repository.platform === 'bitbucket') {
-    return (
-      member.platform === 'bitbucket' &&
-      member.bitbucketWorkspaceUuid?.toLowerCase() === repository.workspaceUuid.toLowerCase() &&
-      member.bitbucketRepositoryUuid?.toLowerCase() === repository.repositoryUuid.toLowerCase()
-    );
-  }
-  const repositoryName =
-    repository.platform === 'gitlab' ? repository.projectPath : repository.fullName;
-  const memberName =
-    repository.platform === 'gitlab'
-      ? gitlabProjectPath(member.repoFullName, member.gitlabCloneUrl)
-      : member.repoFullName;
-  return (
-    member.platform === repository.platform &&
-    canonicalRepoFullName(memberName) === canonicalRepoFullName(repositoryName)
-  );
+  const key = memberKey(member);
+  return key !== null && key === repositoryKey(repository);
 }
 
 /**

@@ -289,9 +289,7 @@ export function UserAdminCreditGrant({ id, promoCreditCategories }: UserAdminCre
                 </Label>
                 <Input
                   type="date"
-                  value={
-                    expirationDate ?? selectedCreditCategory?.credit_expiry_date?.toISOString()
-                  }
+                  value={expirationDate}
                   onChange={e => setExpirationDate(e.target.value)}
                   min={minExpiryDate}
                   id="date"

@@ -2135,20 +2135,28 @@ it('finishes presence cleanup when the transport close throws', async () => {
   const principal = personal(`usr-${crypto.randomUUID()}`);
   const stub = getPresenceStub(testEnv, principal.userID);
   const runner = await connect(principal, 'runner');
+  await heartbeat(runner, 'closing-instance', advertisement([newSessionID()]));
+  expect(await stub.list()).toHaveLength(1);
   await runInDurableObject(stub, async (instance, state) => {
     const ws = state.getWebSockets()[0];
     if (!ws) throw new Error('Missing presence socket');
+    expect(await state.storage.getAlarm()).not.toBeNull();
     const realClose = ws.close.bind(ws);
     ws.close = () => {
       throw new Error('Synthetic already-closed transport');
     };
     try {
       await expect(instance.webSocketClose(ws, 1000, 'gone')).resolves.toBeUndefined();
+      expect(ws.deserializeAttachment()).toMatchObject({ closed: true });
+      const db = drizzle(state.storage, { logger: false });
+      expect(db.select().from(presenceAdvertisements).all()).toEqual([]);
+      expect(await state.storage.getAlarm()).toBeNull();
     } finally {
       ws.close = realClose;
       realClose(1000, 'Test finished');
     }
   });
+  expect(await stub.list()).toEqual([]);
   await runner.closed;
 });
 

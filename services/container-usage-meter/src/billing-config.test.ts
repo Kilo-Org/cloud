@@ -136,58 +136,44 @@ describe('container billing configuration', () => {
     );
   });
 
-  it('parses valid explicit and empty Cloud Agent contract and shadow allowlists', () => {
+  it('parses valid explicit and empty Cloud Agent contract allowlists', () => {
     const exemptOrgId1 = randomUUID();
     const exemptOrgId2 = randomUUID();
-    const shadowOrgId = randomUUID();
     const config = billingConfigFromEnv(
       env({
         CONTAINER_BILLING_SERVICES: 'cloud-agent-next',
         CONTAINER_BILLING_CLOUD_AGENT_ORG_IDS: '',
         CONTAINER_BILLING_CLOUD_AGENT_EXEMPT_ORG_IDS: ` ${exemptOrgId1}, ${exemptOrgId2} `,
-        CONTAINER_BILLING_CLOUD_AGENT_SHADOW_USER_IDS: 'oauth/provider/user-1,user-2',
-        CONTAINER_BILLING_CLOUD_AGENT_SHADOW_ORG_IDS: shadowOrgId,
         CONTAINER_BILLING_WARN_REMAINING_MICRODOLLARS: '10000000',
       })
     );
     expect(config.cloudAgentConfigValid).toBe(true);
     expect([...config.cloudAgentExemptOrgIds]).toEqual([exemptOrgId1, exemptOrgId2]);
-    expect([...config.cloudAgentShadowUserIds]).toEqual(['oauth/provider/user-1', 'user-2']);
-    expect([...config.cloudAgentShadowOrgIds]).toEqual([shadowOrgId]);
 
     const empty = billingConfigFromEnv(
       env({
         CONTAINER_BILLING_SERVICES: 'cloud-agent-next',
         CONTAINER_BILLING_CLOUD_AGENT_ORG_IDS: '',
         CONTAINER_BILLING_CLOUD_AGENT_EXEMPT_ORG_IDS: '',
-        CONTAINER_BILLING_CLOUD_AGENT_SHADOW_USER_IDS: '',
-        CONTAINER_BILLING_CLOUD_AGENT_SHADOW_ORG_IDS: '',
         CONTAINER_BILLING_WARN_REMAINING_MICRODOLLARS: '10000000',
       })
     );
     expect(empty.cloudAgentConfigValid).toBe(true);
     expect(empty.cloudAgentExemptOrgIds.size).toBe(0);
-    expect(empty.cloudAgentShadowUserIds.size).toBe(0);
-    expect(empty.cloudAgentShadowOrgIds.size).toBe(0);
   });
 
-  it('requires UUIDs in organization allowlists and keeps user IDs opaque', () => {
+  it('requires UUIDs in organization allowlists', () => {
     const organizationId = randomUUID();
-    const opaqueUserId = 'oauth/provider/user-1';
     const valid = billingConfigFromEnv(
       env({
         CONTAINER_BILLING_SERVICES: 'cloud-agent-next',
         CONTAINER_BILLING_CLOUD_AGENT_ORG_IDS: '',
-        CONTAINER_BILLING_CLOUD_AGENT_EXEMPT_ORG_IDS: organizationId,
-        CONTAINER_BILLING_CLOUD_AGENT_SHADOW_USER_IDS: opaqueUserId,
-        CONTAINER_BILLING_CLOUD_AGENT_SHADOW_ORG_IDS: organizationId.toUpperCase(),
+        CONTAINER_BILLING_CLOUD_AGENT_EXEMPT_ORG_IDS: organizationId.toUpperCase(),
         CONTAINER_BILLING_WARN_REMAINING_MICRODOLLARS: '10000000',
       })
     );
     expect(valid.cloudAgentConfigValid).toBe(true);
     expect(valid.cloudAgentExemptOrgIds.has(organizationId)).toBe(true);
-    expect(valid.cloudAgentShadowUserIds.has(opaqueUserId)).toBe(true);
-    expect(valid.cloudAgentShadowOrgIds.has(organizationId)).toBe(true);
 
     const invalidExempt = billingConfigFromEnv(
       env({
@@ -199,17 +185,6 @@ describe('container billing configuration', () => {
     );
     expect(invalidExempt.cloudAgentConfigValid).toBe(false);
     expect(invalidExempt.cloudAgentExemptOrgIds.size).toBe(0);
-
-    const invalidShadowOrg = billingConfigFromEnv(
-      env({
-        CONTAINER_BILLING_SERVICES: 'cloud-agent-next',
-        CONTAINER_BILLING_CLOUD_AGENT_ORG_IDS: '',
-        CONTAINER_BILLING_CLOUD_AGENT_SHADOW_ORG_IDS: 'acme-team',
-        CONTAINER_BILLING_WARN_REMAINING_MICRODOLLARS: '10000000',
-      })
-    );
-    expect(invalidShadowOrg.cloudAgentConfigValid).toBe(false);
-    expect(invalidShadowOrg.cloudAgentShadowOrgIds.size).toBe(0);
   });
 
   it('treats an explicitly empty service list as valid disabled configuration', async () => {
@@ -296,81 +271,6 @@ describe('container billing configuration', () => {
     expect(malformed.cloudAgentExemptOrgIds.size).toBe(0);
     expect(JSON.parse(malformedError.mock.calls[0][0])).toMatchObject({
       invalidFields: ['CONTAINER_BILLING_CLOUD_AGENT_EXEMPT_ORG_IDS'],
-    });
-  });
-
-  it.each(['production', 'staging', 'prod'])(
-    'rejects shadow wildcards when WORKER_ENV is %s',
-    async workerEnv => {
-      vi.resetModules();
-      const { billingConfigFromEnv: parseProduction } = await import('./billing-config');
-      vi.spyOn(console, 'log').mockImplementation(() => {});
-      const productionError = vi.spyOn(console, 'error').mockImplementation(() => {});
-      const productionWarn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-      const production = parseProduction({
-        WORKER_ENV: workerEnv,
-        CONTAINER_BILLING_SERVICES: 'cloud-agent-next',
-        CONTAINER_BILLING_CLOUD_AGENT_ORG_IDS: '',
-        CONTAINER_BILLING_CLOUD_AGENT_SHADOW_USER_IDS: '*',
-        CONTAINER_BILLING_CLOUD_AGENT_SHADOW_ORG_IDS: '*',
-        CONTAINER_BILLING_WARN_REMAINING_MICRODOLLARS: '10000000',
-      });
-      expect(production.cloudAgentConfigValid).toBe(false);
-      expect(production.cloudAgentShadowUserIds.size).toBe(0);
-      expect(production.cloudAgentShadowOrgIds.size).toBe(0);
-      expect(productionWarn).not.toHaveBeenCalled();
-      expect(JSON.parse(productionError.mock.calls[0][0])).toMatchObject({
-        invalidFields: [
-          'CONTAINER_BILLING_CLOUD_AGENT_SHADOW_USER_IDS',
-          'CONTAINER_BILLING_CLOUD_AGENT_SHADOW_ORG_IDS',
-        ],
-      });
-    }
-  );
-
-  it('accepts and warns for non-production shadow wildcards', async () => {
-    vi.resetModules();
-    const { billingConfigFromEnv: parseDevelopment } = await import('./billing-config');
-    vi.spyOn(console, 'log').mockImplementation(() => {});
-    const developmentError = vi.spyOn(console, 'error').mockImplementation(() => {});
-    const developmentWarn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    const development = parseDevelopment({
-      WORKER_ENV: 'development',
-      CONTAINER_BILLING_SERVICES: 'cloud-agent-next',
-      CONTAINER_BILLING_CLOUD_AGENT_ORG_IDS: '',
-      CONTAINER_BILLING_CLOUD_AGENT_SHADOW_USER_IDS: '*',
-      CONTAINER_BILLING_CLOUD_AGENT_SHADOW_ORG_IDS: '*',
-      CONTAINER_BILLING_WARN_REMAINING_MICRODOLLARS: '10000000',
-    });
-    expect(development.cloudAgentConfigValid).toBe(true);
-    expect([...development.cloudAgentShadowUserIds]).toEqual(['*']);
-    expect([...development.cloudAgentShadowOrgIds]).toEqual(['*']);
-    expect(developmentError).not.toHaveBeenCalled();
-    expect(JSON.parse(developmentWarn.mock.calls[0][0])).toMatchObject({
-      event: 'container_billing_configuration_wildcard',
-      fields: [
-        'CONTAINER_BILLING_CLOUD_AGENT_SHADOW_USER_IDS',
-        'CONTAINER_BILLING_CLOUD_AGENT_SHADOW_ORG_IDS',
-      ],
-    });
-  });
-
-  it('rejects ambiguous wildcard entries outside production', async () => {
-    vi.resetModules();
-    const { billingConfigFromEnv: parseAmbiguous } = await import('./billing-config');
-    vi.spyOn(console, 'log').mockImplementation(() => {});
-    const ambiguousError = vi.spyOn(console, 'error').mockImplementation(() => {});
-    const ambiguous = parseAmbiguous({
-      WORKER_ENV: 'development',
-      CONTAINER_BILLING_SERVICES: 'cloud-agent-next',
-      CONTAINER_BILLING_CLOUD_AGENT_ORG_IDS: '',
-      CONTAINER_BILLING_CLOUD_AGENT_SHADOW_ORG_IDS: 'org-*',
-      CONTAINER_BILLING_WARN_REMAINING_MICRODOLLARS: '10000000',
-    });
-    expect(ambiguous.cloudAgentConfigValid).toBe(false);
-    expect(ambiguous.cloudAgentShadowOrgIds.size).toBe(0);
-    expect(JSON.parse(ambiguousError.mock.calls[0][0])).toMatchObject({
-      invalidFields: ['CONTAINER_BILLING_CLOUD_AGENT_SHADOW_ORG_IDS'],
     });
   });
 });

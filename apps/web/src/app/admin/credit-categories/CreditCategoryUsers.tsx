@@ -325,30 +325,7 @@ export function CreditCategoryUsersTable({ creditCategoryKey }: CreditCategoryUs
             </TableRow>
           </TableHeader>
           <TableBody>
-            {isLoading ? (
-              Array.from({ length: 10 }).map((_, index) => (
-                <TableRow key={index}>
-                  <TableCell>
-                    <div className="flex items-center space-x-3">
-                      <div className="bg-muted h-8 w-8 animate-pulse rounded-full" />
-                      <div className="bg-muted h-4 w-[200px] animate-pulse rounded" />
-                    </div>
-                  </TableCell>
-                  <TableCell>
-                    <div className="bg-muted h-4 w-[100px] animate-pulse rounded" />
-                  </TableCell>
-                  <TableCell>
-                    <div className="bg-muted h-4 w-[80px] animate-pulse rounded" />
-                  </TableCell>
-                  <TableCell>
-                    <div className="bg-muted h-4 w-[80px] animate-pulse rounded" />
-                  </TableCell>
-                  <TableCell>
-                    <div className="bg-muted h-4 w-[100px] animate-pulse rounded" />
-                  </TableCell>
-                </TableRow>
-              ))
-            ) : users.length === 0 ? (
+            {users.length === 0 ? (
               <TableRow>
                 <TableCell colSpan={5} className="py-8 text-center">
                   <div className="flex flex-col items-center gap-2">

@@ -1,6 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
-import { createRequire } from 'node:module';
 import React, { act } from 'react';
+import {
+  installAnimationFrameQueue,
+  installRepositoryFilterDom,
+  makeRepositories,
+  repositoryItems,
+  type WindowWithEvent,
+} from './repository-filter-test-helpers';
 import type * as ReactDOMClient from 'react-dom/client';
 import type { Root } from 'react-dom/client';
 import type * as RepositoryFilterModule from './RepositoryFilter';
@@ -150,122 +156,6 @@ jest.mock('@/components/ui/command', () => {
 const { RepositoryFilter } =
   jest.requireActual<typeof RepositoryFilterModule>('./RepositoryFilter');
 
-type LinkedomModule = {
-  parseHTML: (
-    html: string,
-    options?: { location?: URL }
-  ) => {
-    window: Record<string, unknown> & {
-      Event: typeof Event;
-      HTMLElement: typeof HTMLElement;
-      Element: typeof Element;
-      Node: typeof Node;
-    };
-    document: Document;
-  };
-};
-
-type WindowWithEvent = Window & {
-  Event: typeof Event;
-  HTMLInputElement?: { prototype: HTMLInputElement };
-};
-
-function installDom() {
-  const requireFromHere = createRequire(__filename);
-  const { window, document } = (requireFromHere('linkedom') as LinkedomModule).parseHTML(
-    '<!doctype html><html><body><div id="root"></div></body></html>'
-  );
-  if (!window.location) {
-    Object.defineProperty(window, 'location', {
-      value: { protocol: 'http:' },
-      configurable: true,
-    });
-  }
-  // linkedom does not expose oninput by default, which makes React treat input events as unsupported.
-  Object.defineProperty(document, 'oninput', {
-    value: null,
-    configurable: true,
-    writable: true,
-  });
-  const installed = {
-    window,
-    document,
-    HTMLElement: window.HTMLElement,
-    HTMLInputElement: window.HTMLInputElement,
-    Element: window.Element,
-    Node: window.Node,
-    Text: window.Text,
-    Comment: window.Comment,
-    DocumentFragment: window.DocumentFragment,
-    Document: window.Document,
-    SVGElement: window.SVGElement,
-    Event: window.Event,
-    CustomEvent: window.CustomEvent,
-    navigator: window.navigator,
-    IS_REACT_ACT_ENVIRONMENT: true,
-  };
-  const saved = Object.keys(installed).map(
-    name => [name, Object.getOwnPropertyDescriptor(globalThis, name)] as const
-  );
-  for (const [name, value] of Object.entries(installed)) {
-    Object.defineProperty(globalThis, name, { value, configurable: true, writable: true });
-  }
-  const container = document.getElementById('root');
-  if (!container) throw new Error('repository filter test root missing');
-  return {
-    window: window as unknown as WindowWithEvent,
-    container: container as HTMLElement,
-    cleanup: () => {
-      for (const [name, descriptor] of saved) {
-        if (descriptor) Object.defineProperty(globalThis, name, descriptor);
-        else Reflect.deleteProperty(globalThis, name);
-      }
-    },
-  };
-}
-
-function makeRepositories(count: number) {
-  return Array.from({ length: count }, (_, index) => ({
-    id: index + 1,
-    fullName: `org-${index}/repo-${index}`,
-    name: `repo-${index}`,
-    private: index % 2 === 0,
-  }));
-}
-
-type FrameRequestCallback = (time: number) => void;
-
-function installAnimationFrameQueue() {
-  let nextId = 1;
-  const callbacks = new Map<number, FrameRequestCallback>();
-  const globals = globalThis as typeof globalThis & {
-    requestAnimationFrame?: (callback: FrameRequestCallback) => number;
-    cancelAnimationFrame?: (handle: number) => void;
-  };
-  const previousRequest = globals.requestAnimationFrame;
-  const previousCancel = globals.cancelAnimationFrame;
-  globals.requestAnimationFrame = callback => {
-    const id = nextId++;
-    callbacks.set(id, callback);
-    return id;
-  };
-  globals.cancelAnimationFrame = id => {
-    callbacks.delete(id);
-  };
-  return {
-    pending: () => callbacks.size,
-    flush: () => {
-      const current = [...callbacks.entries()];
-      callbacks.clear();
-      for (const [, callback] of current) callback(0);
-    },
-    cleanup: () => {
-      globals.requestAnimationFrame = previousRequest;
-      globals.cancelAnimationFrame = previousCancel;
-    },
-  };
-}
-
 function setInputValue(input: HTMLInputElement, value: string, window: WindowWithEvent) {
   const prototype = window.HTMLInputElement?.prototype ?? Object.getPrototypeOf(input);
   const setter = Object.getOwnPropertyDescriptor(prototype, 'value')?.set;
@@ -278,11 +168,7 @@ function click(element: Element, _window: WindowWithEvent) {
   (element as HTMLElement).click();
 }
 
-function repositoryItems(container: HTMLElement) {
-  return [...container.querySelectorAll('[data-command-item][data-value]')].filter(
-    item => item.getAttribute('data-value') !== '__all_repositories__'
-  );
-}
+const COMMAND_ITEM_SELECTOR = '[data-command-item][data-value]';
 
 describe('RepositoryFilter', () => {
   let root: Root | undefined;
@@ -292,7 +178,7 @@ describe('RepositoryFilter', () => {
   let frames: ReturnType<typeof installAnimationFrameQueue>;
 
   beforeEach(() => {
-    const dom = installDom();
+    const dom = installRepositoryFilterDom();
     window = dom.window;
     container = dom.container;
     cleanup = dom.cleanup;
@@ -369,7 +255,7 @@ describe('RepositoryFilter', () => {
     expect(container.querySelector('[data-command]')?.getAttribute('data-should-filter')).toBe(
       'false'
     );
-    const mounted = repositoryItems(container);
+    const mounted = repositoryItems(container, COMMAND_ITEM_SELECTOR);
     expect(mounted.length).toBeGreaterThan(0);
     expect(mounted.length).toBeLessThanOrEqual(20);
     expect(mounted.length).toBeLessThan(repositories.length);
@@ -406,9 +292,9 @@ describe('RepositoryFilter', () => {
       setInputValue(input, 'kilo api', window);
     });
 
-    expect(repositoryItems(container).map(item => item.getAttribute('data-value'))).toEqual([
-      '1:Kilo/API',
-    ]);
+    expect(
+      repositoryItems(container, COMMAND_ITEM_SELECTOR).map(item => item.getAttribute('data-value'))
+    ).toEqual(['1:Kilo/API']);
     expect(
       container.querySelector('[data-command-item][data-value="__all_repositories__"]')
     ).toBeNull();
@@ -417,7 +303,7 @@ describe('RepositoryFilter', () => {
       setInputValue(input, 'platform', window);
     });
 
-    expect(repositoryItems(container)).toHaveLength(0);
+    expect(repositoryItems(container, COMMAND_ITEM_SELECTOR)).toHaveLength(0);
     expect(container.textContent).toContain('No repositories match your search');
 
     act(() => {
@@ -427,10 +313,9 @@ describe('RepositoryFilter', () => {
     expect(
       container.querySelector('[data-command-item][data-value="__all_repositories__"]')
     ).toBeNull();
-    expect(repositoryItems(container).map(item => item.getAttribute('data-value'))).toEqual([
-      '1:Kilo/API',
-      '2:Kilo/Web',
-    ]);
+    expect(
+      repositoryItems(container, COMMAND_ITEM_SELECTOR).map(item => item.getAttribute('data-value'))
+    ).toEqual(['1:Kilo/API', '2:Kilo/Web']);
 
     act(() => {
       setInputValue(input, 'all', window);
@@ -460,7 +345,7 @@ describe('RepositoryFilter', () => {
 
     openPopover();
 
-    const items = repositoryItems(container);
+    const items = repositoryItems(container, COMMAND_ITEM_SELECTOR);
     expect(items.map(item => item.getAttribute('data-value'))).toEqual([
       '1:Kilo/API',
       '2:Kilo/API',
@@ -547,7 +432,7 @@ describe('RepositoryFilter', () => {
     });
 
     expect(globals.__repositoryFilterAllRowRenders).toBe(rendersAfterOpen + 1);
-    const itemsAfterScroll = repositoryItems(container);
+    const itemsAfterScroll = repositoryItems(container, COMMAND_ITEM_SELECTOR);
     expect(itemsAfterScroll.map(item => item.getAttribute('data-value'))).toEqual(
       Array.from({ length: 19 }, (_, index) => {
         const repositoryId = 97 + index;
@@ -595,7 +480,9 @@ describe('RepositoryFilter', () => {
     act(() => {
       frames.flush();
     });
-    expect(repositoryItems(container)[0]?.getAttribute('data-value')).toBe('97:org-96/repo-96');
+    expect(repositoryItems(container, COMMAND_ITEM_SELECTOR)[0]?.getAttribute('data-value')).toBe(
+      '97:org-96/repo-96'
+    );
 
     // The browser clamps the DOM scroll position when the content shrinks without
     // requiring a scroll event; the stored position must follow so a later growth
@@ -604,7 +491,7 @@ describe('RepositoryFilter', () => {
     expect(list.scrollTop).toBe(96);
 
     renderFilter(makeRepositories(2000));
-    const itemsAfterGrowth = repositoryItems(container);
+    const itemsAfterGrowth = repositoryItems(container, COMMAND_ITEM_SELECTOR);
     expect(itemsAfterGrowth[0]?.getAttribute('data-value')).toBe('1:org-0/repo-0');
     expect(list.scrollTop).toBe(96);
   });

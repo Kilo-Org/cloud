@@ -54,7 +54,7 @@ import {
   WebOutboundMessageSchema,
   WorkspaceUpdateIdsSchema,
 } from '../types/user-connection-protocol';
-import { dbFailureFields, isRetryableTransportFailure } from '../util/db-failure';
+import { dbFailureFields, retryDbOperation } from '../util/db-failure';
 import { errorClass } from '../util/error-class';
 import { checkUtsSession } from '../uts-user-gate';
 import { closeWebSocketQuietly } from '@kilocode/worker-utils/websocket-close';
@@ -4417,30 +4417,27 @@ export class UserConnectionDO extends DurableObject<Env> {
   }
 
   private async readPersonalRelaySessions(attachment: CliAttachment, ids: string[]) {
-    if (!attachment.kiloUserId) return undefined;
-    for (let attempt = 1; ; attempt += 1) {
-      try {
-        return await readPersonalRelayLineage(
-          getWorkerDb(this.env.HYPERDRIVE.connectionString),
-          attachment.kiloUserId,
-          ids
-        );
-      } catch (error) {
-        if (attempt < PERSONAL_LINEAGE_READ_ATTEMPTS && isRetryableTransportFailure(error)) {
-          console.warn({
-            event: 'db_operation_retry',
+    const kiloUserId = attachment.kiloUserId;
+    if (!kiloUserId) return undefined;
+    return retryDbOperation<ReadonlyMap<string, PersonalLineage> | undefined>(
+      'relay_lineage_read',
+      {
+        attempts: PERSONAL_LINEAGE_READ_ATTEMPTS,
+        run: () =>
+          readPersonalRelayLineage(
+            getWorkerDb(this.env.HYPERDRIVE.connectionString),
+            kiloUserId,
+            ids
+          ),
+        onFinalFailure: (error, attempt) => {
+          console.warn('Relay lineage lookup failed', {
             attempt,
             ...dbFailureFields('relay_lineage_read', error),
           });
-          continue;
-        }
-        console.warn('Relay lineage lookup failed', {
-          attempt,
-          ...dbFailureFields('relay_lineage_read', error),
-        });
-        return undefined;
+          return undefined;
+        },
       }
-    }
+    );
   }
 
   /**

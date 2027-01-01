@@ -1088,14 +1088,21 @@ export function SessionDetailContent({
         scheduleFollowUp(result.associatedPr);
       }
 
-      const fetchMetadata = () =>
-        refreshSessionMetadata
-          ? refreshSessionMetadata({ staleTime: 0 })
-          : trpcClient.cliSessionsV2.getWithRuntimeState.query({ session_id: sessionId });
+      // Only the delayed pending-review follow-up bypasses the route cache's
+      // freshness gate; focus regain honors the route's effective `staleTime`.
+      const fetchMetadata = (forceFresh: boolean) => {
+        if (!refreshSessionMetadata) {
+          return trpcClient.cliSessionsV2.getWithRuntimeState.query({ session_id: sessionId });
+        }
+        if (forceFresh) {
+          return refreshSessionMetadata({ staleTime: 0 });
+        }
+        return refreshSessionMetadata();
+      };
 
       async function refetch(allowFollowUp: boolean) {
         try {
-          const result = await fetchMetadata();
+          const result = await fetchMetadata(!allowFollowUp);
           if (cancelled || subscribeSessionMetadata) {
             return;
           }

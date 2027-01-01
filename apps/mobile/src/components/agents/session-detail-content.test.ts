@@ -3709,7 +3709,7 @@ describe('session detail coordinated metadata refresh', () => {
         await Promise.resolve();
       });
       expect(refreshSessionMetadata).toHaveBeenCalledTimes(2);
-      expect(refreshSessionMetadata).toHaveBeenLastCalledWith({ staleTime: 0 });
+      expect(refreshSessionMetadata).toHaveBeenLastCalledWith();
       expect(directRuntimeStateQuery).not.toHaveBeenCalled();
       await act(async () => {
         await vi.advanceTimersByTimeAsync(4000);

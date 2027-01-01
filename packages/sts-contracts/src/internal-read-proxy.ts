@@ -433,18 +433,21 @@ const QueryErrorResultBranches = [
   z.strictObject({ status: z.literal('unavailable'), retryAfterSeconds: RetryAfterSchema }),
 ] as const;
 
+export const InternalReadProxyDbQueryOkResultSchema = z.strictObject({
+  status: z.literal('ok'),
+  columns: z.array(InternalReadProxyDbColumnSchema).max(INTERNAL_READ_PROXY_DB_MAX_COLUMNS),
+  rows: z
+    .array(z.array(z.unknown()).max(INTERNAL_READ_PROXY_DB_MAX_COLUMNS))
+    .max(INTERNAL_READ_PROXY_DB_MAX_ROWS),
+  rowCount: z.number().int().nonnegative().max(INTERNAL_READ_PROXY_DB_MAX_ROWS),
+  truncated: z.boolean(),
+  durationMs: z.number().int().nonnegative(),
+});
+export type DbQueryOkResult = z.infer<typeof InternalReadProxyDbQueryOkResultSchema>;
+
 export const InternalReadProxyDbQueryResultSchema = z
   .discriminatedUnion('status', [
-    z.strictObject({
-      status: z.literal('ok'),
-      columns: z.array(InternalReadProxyDbColumnSchema).max(INTERNAL_READ_PROXY_DB_MAX_COLUMNS),
-      rows: z
-        .array(z.array(z.unknown()).max(INTERNAL_READ_PROXY_DB_MAX_COLUMNS))
-        .max(INTERNAL_READ_PROXY_DB_MAX_ROWS),
-      rowCount: z.number().int().nonnegative().max(INTERNAL_READ_PROXY_DB_MAX_ROWS),
-      truncated: z.boolean(),
-      durationMs: z.number().int().nonnegative(),
-    }),
+    InternalReadProxyDbQueryOkResultSchema,
     ...QueryErrorResultBranches,
   ])
   .superRefine((result, ctx) => {
@@ -457,6 +460,7 @@ export const InternalReadProxyDbQueryResultSchema = z
     }
   });
 export type InternalReadProxyDbQueryResult = z.infer<typeof InternalReadProxyDbQueryResultSchema>;
+export type DbQueryErrorResult = Exclude<InternalReadProxyDbQueryResult, DbQueryOkResult>;
 
 export const InternalReadProxyDbExplainResultSchema = z.discriminatedUnion('status', [
   z.strictObject({

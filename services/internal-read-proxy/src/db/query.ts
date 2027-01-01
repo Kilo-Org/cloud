@@ -7,6 +7,9 @@ import {
   INTERNAL_READ_PROXY_DB_MAX_ROWS,
   INTERNAL_READ_PROXY_DB_MAX_TIMEOUT_MS,
   INTERNAL_READ_PROXY_DB_MIN_TIMEOUT_MS,
+  InternalReadProxyDbQueryOkResultSchema,
+  type DbQueryErrorResult,
+  type DbQueryOkResult,
   type InternalReadProxyDbExplainRequest,
   type InternalReadProxyDbExplainResult,
   type InternalReadProxyDbQueryRequest,
@@ -106,11 +109,16 @@ export const MAX_WIRE_BEFORE_OVERSIZE_ABORT = DB_WIRE_BUDGETS.maxWireBeforeOvers
 export const MAX_QUERY_WIRE_BYTES_IN = DB_WIRE_BUDGETS.maxQueryWireBytesIn;
 export const MAX_EXPLAIN_WIRE_BYTES_IN = DB_WIRE_BUDGETS.maxExplainWireBytesIn;
 const ENCODER = new TextEncoder();
-const ENCODED_ENVELOPE_PREFIX = ENCODER.encode('{"status":"ok","columns":');
-const ENCODED_ROWS_PREFIX = ENCODER.encode(',"rows":[');
-const ENCODED_ROWS_SUFFIX = ENCODER.encode('],"rowCount":');
-const ENCODED_TRUNCATED_SUFFIX = ENCODER.encode(',"truncated":');
-const ENCODED_DURATION_SUFFIX = ENCODER.encode(',"durationMs":');
+const DB_QUERY_OK_SHAPE = InternalReadProxyDbQueryOkResultSchema.shape;
+const okFieldKey = <Key extends keyof DbQueryOkResult>(key: Key): Key => key;
+const ENCODED_OK_STATUS = JSON.stringify(DB_QUERY_OK_SHAPE.status.value);
+const ENCODED_ENVELOPE_PREFIX = ENCODER.encode(
+  `{"${okFieldKey('status')}":${ENCODED_OK_STATUS},"${okFieldKey('columns')}":`
+);
+const ENCODED_ROWS_PREFIX = ENCODER.encode(`,"${okFieldKey('rows')}":[`);
+const ENCODED_ROWS_SUFFIX = ENCODER.encode(`],"${okFieldKey('rowCount')}":`);
+const ENCODED_TRUNCATED_SUFFIX = ENCODER.encode(`,"${okFieldKey('truncated')}":`);
+const ENCODED_DURATION_SUFFIX = ENCODER.encode(`,"${okFieldKey('durationMs')}":`);
 const ENCODED_CLOSE = ENCODER.encode('}');
 const ENCODED_TRUE = ENCODER.encode('true');
 const ENCODED_FALSE = ENCODER.encode('false');
@@ -512,18 +520,31 @@ export type ExecuteQueryOptions = {
   onErrorCode?: (code: string) => void;
 };
 
-type ExecutedDbQueryInternal = {
-  /**
-   * In encoded mode (`preEncodedBody` present) `result.rows` is intentionally empty and
-   * `result.rowCount` is authoritative; the rows live only in `preEncodedBody`. Callers must
-   * prefer `preEncodedBody` when present (the DB route does) and only fall back to
-   * `encodeRouteOutput(result)` for non-`ok` results, which carry no rows.
-   */
+export type DbQueryOkMetadata = Omit<DbQueryOkResult, 'rows'>;
+
+export type ExecutedDbQueryEncoded =
+  | { result: DbQueryOkMetadata; preEncodedBody: Uint8Array }
+  | { result: DbQueryErrorResult; preEncodedBody?: undefined };
+
+type ExecutedDbQueryPlain = {
   result: InternalReadProxyDbQueryResult;
-  /** Single-pass assembled JSON body when `status === 'ok'`; avoids re-stringifying all rows. */
-  preEncodedBody?: Uint8Array;
+  preEncodedBody?: undefined;
 };
 
+type ExecutedDbQueryInternal = ExecutedDbQueryPlain | ExecutedDbQueryEncoded;
+
+async function executeReadOnlyQueryInternal(
+  connectionString: string,
+  input: InternalReadProxyDbQueryRequest,
+  options: ExecuteQueryOptions,
+  assembleEncodedBody: false
+): Promise<ExecutedDbQueryPlain>;
+async function executeReadOnlyQueryInternal(
+  connectionString: string,
+  input: InternalReadProxyDbQueryRequest,
+  options: ExecuteQueryOptions,
+  assembleEncodedBody: true
+): Promise<ExecutedDbQueryEncoded>;
 async function executeReadOnlyQueryInternal(
   connectionString: string,
   input: InternalReadProxyDbQueryRequest,
@@ -779,15 +800,14 @@ async function executeReadOnlyQueryInternal(
 
       const finalColumns = columns ?? [];
       const durationMs = Math.max(0, Date.now() - startedAt);
-      const result: InternalReadProxyDbQueryResult = {
-        status: 'ok',
-        columns: finalColumns,
-        rows,
-        rowCount: emittedRowCount,
-        truncated,
-        durationMs,
-      };
       if (rowChunks !== null) {
+        const okMetadata: DbQueryOkMetadata = {
+          status: 'ok',
+          columns: finalColumns,
+          rowCount: emittedRowCount,
+          truncated,
+          durationMs,
+        };
         const colsChunk = columnsEncoded ?? ENCODED_EMPTY_COLUMNS;
         // Only dynamic numeric/boolean fields are encoded per response; all static envelope
         // fragments and every row/columns chunk are already UTF-8 bytes.
@@ -838,8 +858,16 @@ async function executeReadOnlyQueryInternal(
         write(ENCODED_DURATION_SUFFIX);
         write(durationChunk);
         write(ENCODED_CLOSE);
-        return { result, preEncodedBody };
+        return { result: okMetadata, preEncodedBody };
       }
+      const result: InternalReadProxyDbQueryResult = {
+        status: 'ok',
+        columns: finalColumns,
+        rows,
+        rowCount: emittedRowCount,
+        truncated,
+        durationMs,
+      };
       return { result };
     },
   });
@@ -874,7 +902,7 @@ export async function executeReadOnlyQueryEncoded(
   connectionString: string,
   input: InternalReadProxyDbQueryRequest,
   options: ExecuteQueryOptions = {}
-): Promise<ExecutedDbQueryInternal> {
+): Promise<ExecutedDbQueryEncoded> {
   return await executeReadOnlyQueryInternal(connectionString, input, options, true);
 }
 

@@ -1,6 +1,7 @@
 import { Buffer } from 'node:buffer';
 import {
   INTERNAL_READ_PROXY_PATHS,
+  InternalReadProxyDbQueryResultSchema,
   internalReadProxyAuditSource,
   isInternalReadProxyAuditEvent,
   type AuditEvent,
@@ -770,14 +771,23 @@ describe('executeReadOnlyQueryEncoded byte-identical streaming assembly', () => 
         expect(plain.status).toBe('ok');
         if (encoded.result.status !== 'ok' || plain.status !== 'ok') return;
         expect(encoded.preEncodedBody).toBeDefined();
-        expect(encoded.result.rows).toEqual([]);
+        expect('rows' in encoded.result).toBe(false);
         expect(encoded.result.rowCount).toBe(plain.rowCount);
         expect(encoded.result.truncated).toBe(plain.truncated);
         expect(encoded.result.columns).toEqual(plain.columns);
         expect(encoded.result.durationMs).toBe(plain.durationMs);
         const expected = JSON.stringify({ ...plain, durationMs: encoded.result.durationMs });
-        expect(new TextDecoder().decode(encoded.preEncodedBody)).toBe(expected);
+        const decoded = new TextDecoder().decode(encoded.preEncodedBody);
+        expect(decoded).toBe(expected);
         expect(encoded.preEncodedBody).toEqual(new TextEncoder().encode(expected));
+        expect(InternalReadProxyDbQueryResultSchema.safeParse(JSON.parse(decoded)).success).toBe(
+          true
+        );
+        if (plain.rowCount > 0) {
+          expect(
+            InternalReadProxyDbQueryResultSchema.safeParse({ ...encoded.result, rows: [] }).success
+          ).toBe(false);
+        }
       } finally {
         vi.restoreAllMocks();
       }

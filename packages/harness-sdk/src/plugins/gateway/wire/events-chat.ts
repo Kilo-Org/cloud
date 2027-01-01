@@ -1,4 +1,4 @@
-import { createIs } from 'typia';
+import { createIs, type tags } from 'typia';
 import type { CostFields, TokenCount } from './usage.js';
 
 /*
@@ -81,6 +81,57 @@ interface ChatModelEvent {
   model: string;
 }
 
+/**
+ * A whole chat frame, in the shapes a normal streamed token takes. The single
+ * combined check lets a reader validate the frame once and read every field
+ * it carries from that validated object.
+ *
+ * The ordinary non-empty token frame is checked first with the smallest shape;
+ * the other frame shapes are checked in one combined pass when that does not
+ * match. Null-valued and other unusual frames fall back to the individual
+ * checks below, which keep the provider tolerances exact.
+ */
+interface ChatTokenFrame {
+  model?: string;
+  choices: {
+    delta: {
+      content: string & tags.MinLength<1>;
+    };
+    finish_reason?: string;
+  }[];
+  usage?: ChatCounts;
+}
+
+interface ChatOtherFrame {
+  model?: string;
+  choices: {
+    delta: {
+      content?: '' | null;
+      reasoning?: string | null;
+      reasoning_content?: string | null;
+      refusal?: string | null;
+      tool_calls?: ChatToolCallFragment[];
+    };
+    finish_reason?: string | null;
+  }[];
+  usage?: ChatCounts;
+}
+
+interface ChatFrame {
+  model?: string;
+  choices: {
+    delta: {
+      content?: string | null;
+      reasoning?: string | null;
+      reasoning_content?: string | null;
+      refusal?: string | null;
+      tool_calls?: ChatToolCallFragment[];
+    };
+    finish_reason?: string | null;
+  }[];
+  usage?: ChatCounts;
+}
+
 const isChatDelta = createIs<ChatDeltaEvent>();
 const isChatReasoning = createIs<ChatReasoningEvent>();
 const isChatFields = createIs<ChatFields>();
@@ -90,11 +141,16 @@ const isChatCall = createIs<ChatCallEvent>();
 const isIndexedChatCall = createIs<IndexedChatCallEvent>();
 const isChatRefusal = createIs<ChatRefusalEvent>();
 const isChatModel = createIs<ChatModelEvent>();
+const isChatTokenFrame = createIs<ChatTokenFrame>();
+const isChatOtherFrame = createIs<ChatOtherFrame>();
+const isChatFrame = (input: unknown): input is ChatFrame =>
+  isChatTokenFrame(input) || isChatOtherFrame(input);
 
 export type {
   ChatCallEvent,
   ChatCounts,
   ChatFields,
+  ChatFrame,
   ChatRefusalEvent,
   ChatToolCallFragment,
   IndexedChatCallEvent,
@@ -103,6 +159,7 @@ export {
   isChatCall,
   isChatDelta,
   isChatFields,
+  isChatFrame,
   isChatModel,
   isChatReasoning,
   isChatRefusal,

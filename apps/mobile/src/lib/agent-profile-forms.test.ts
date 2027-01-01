@@ -14,7 +14,10 @@ import {
   MAX_PROFILE_SKILLS as SHARED_MAX_PROFILE_SKILLS,
   MAX_PROFILE_VARS as SHARED_MAX_PROFILE_VARS,
   MAX_SESSION_ENV_VAR_VALUE_LENGTH as SHARED_MAX_SESSION_ENV_VAR_VALUE_LENGTH,
+  MAX_SKILL_DESCRIPTION_LENGTH as SHARED_MAX_SKILL_DESCRIPTION_LENGTH,
+  MAX_SKILL_MARKDOWN_LENGTH as SHARED_MAX_SKILL_MARKDOWN_LENGTH,
   MAX_SKILL_NAME_LENGTH as SHARED_MAX_SKILL_NAME_LENGTH,
+  parseSkillFrontmatter as sharedParseSkillFrontmatter,
 } from '@kilocode/app-shared/agent-profile';
 
 import {
@@ -138,6 +141,25 @@ describe('parseSkillFrontmatter', () => {
       description: undefined,
     });
   });
+
+  it('matches the shared parser for absent, quoted, CRLF, EOF, and mismatched headers', () => {
+    const cases = [
+      '# Just markdown',
+      '---\nname: unterminated',
+      '---\r\nname: "Quoted"\r\ndescription: \'Single\'\r\n---\r\nBody',
+      '+++\nname: plus\ndescription: Plus\n+++',
+      '---\nname: eof\n---',
+      '---\nname: mismatch\n+++\nBody',
+      '--- \nname: trailing\n--- \t',
+    ];
+    for (const markdown of cases) {
+      const shared = sharedParseSkillFrontmatter(markdown);
+      expect(parseSkillFrontmatter(markdown)).toEqual({
+        name: shared.name ?? undefined,
+        description: shared.description ?? undefined,
+      });
+    }
+  });
 });
 
 describe('validateSkillInput', () => {
@@ -183,6 +205,45 @@ describe('validateSkillInput', () => {
   it('reports empty content', () => {
     expect(validateSkillInput({ name: 'my-skill', content: '   ' })).toEqual({
       error: 'no-content',
+    });
+  });
+
+  it('accepts content at the shared markdown bound and rejects one character over', () => {
+    expect(
+      validateSkillInput({
+        name: 'my-skill',
+        content: 'a'.repeat(SHARED_MAX_SKILL_MARKDOWN_LENGTH),
+      })
+    ).toEqual({ error: null });
+    expect(
+      validateSkillInput({
+        name: 'my-skill',
+        content: 'a'.repeat(SHARED_MAX_SKILL_MARKDOWN_LENGTH + 1),
+      })
+    ).toEqual({ error: 'content-too-long' });
+  });
+
+  it('accepts a description at the shared bound and rejects one character over', () => {
+    const atBound = [
+      '---',
+      'name: my-skill',
+      `description: ${'d'.repeat(SHARED_MAX_SKILL_DESCRIPTION_LENGTH)}`,
+      '---',
+      'Body',
+    ].join('\n');
+    expect(validateSkillInput({ name: 'my-skill', content: atBound })).toEqual({
+      error: null,
+      description: 'd'.repeat(SHARED_MAX_SKILL_DESCRIPTION_LENGTH),
+    });
+    const overBound = [
+      '---',
+      'name: my-skill',
+      `description: ${'d'.repeat(SHARED_MAX_SKILL_DESCRIPTION_LENGTH + 1)}`,
+      '---',
+      'Body',
+    ].join('\n');
+    expect(validateSkillInput({ name: 'my-skill', content: overBound })).toEqual({
+      error: 'description-too-long',
     });
   });
 });

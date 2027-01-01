@@ -1,9 +1,15 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  MAX_SKILL_DESCRIPTION_LENGTH,
+  MAX_SKILL_MARKDOWN_LENGTH,
+} from '@kilocode/app-shared/agent-profile';
+
+import {
   skillContentErrorKey,
   skillErrorField,
   skillErrorKey,
+  skillErrorMax,
   skillNameErrorShown,
   skillRowSubtitle,
 } from '@/components/profiles/skill-markdown';
@@ -43,10 +49,23 @@ describe('skill field routing', () => {
     expect(skillNameErrorShown(null)).toBe(false);
 
     expect(skillContentErrorKey('no-content')).toBe('profiles.skillContentRequired');
+    expect(skillContentErrorKey('content-too-long')).toBe('profiles.tooLong');
+    expect(skillContentErrorKey('description-too-long')).toBe('profiles.tooLong');
     expect(skillContentErrorKey('empty')).toBeNull();
     expect(skillContentErrorKey('too-long')).toBeNull();
     expect(skillContentErrorKey('bad-name')).toBeNull();
     expect(skillContentErrorKey(null)).toBeNull();
+  });
+
+  it('routes over-limit content and description errors to the content field with their bounds', () => {
+    expect(skillErrorField('content-too-long')).toBe('content');
+    expect(skillErrorField('description-too-long')).toBe('content');
+    expect(skillNameErrorShown('content-too-long')).toBe(false);
+    expect(skillNameErrorShown('description-too-long')).toBe(false);
+    expect(skillErrorKey('content-too-long')).toBe('profiles.tooLong');
+    expect(skillErrorKey('description-too-long')).toBe('profiles.tooLong');
+    expect(skillErrorMax('content-too-long')).toBe(MAX_SKILL_MARKDOWN_LENGTH);
+    expect(skillErrorMax('description-too-long')).toBe(MAX_SKILL_DESCRIPTION_LENGTH);
   });
 });
 

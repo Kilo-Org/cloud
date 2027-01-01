@@ -9,6 +9,7 @@ import {
   changeText,
   type ContainerLayout,
   findAll,
+  findField,
   findOne,
   layoutField,
   pressSheetCancel as pressCancel,
@@ -236,6 +237,33 @@ describe('SkillFormSheet refused save', () => {
     pressDone(renderer.root);
 
     expect(h.scrollTo).toHaveBeenCalledWith({ y: 888, animated: true });
+    expect(h.onSave).not.toHaveBeenCalled();
+
+    unmount();
+  });
+
+  it('shows the content limit message with the bound for over-limit markdown and description', async () => {
+    const { renderer, unmount } = await mountSheet();
+    changeText(renderer.root, 'Skill name', 'my-skill');
+    changeText(renderer.root, 'Skill content', 'a'.repeat(100_001));
+    pressDone(renderer.root);
+    expect(findField(renderer.root, 'Skill content').props.error).toBe(
+      i18n.t('profiles.tooLong', { max: 100_000 })
+    );
+    expect(h.onSave).not.toHaveBeenCalled();
+
+    const longDescription = [
+      '---',
+      'name: my-skill',
+      `description: ${'d'.repeat(2001)}`,
+      '---',
+      'Body',
+    ].join('\n');
+    changeText(renderer.root, 'Skill content', longDescription);
+    pressDone(renderer.root);
+    expect(findField(renderer.root, 'Skill content').props.error).toBe(
+      i18n.t('profiles.tooLong', { max: 2000 })
+    );
     expect(h.onSave).not.toHaveBeenCalled();
 
     unmount();

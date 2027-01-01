@@ -742,12 +742,15 @@ export {
   MAX_SKILL_COMPANION_FILES_TOTAL,
   MAX_SKILL_COMPANION_PATH_LENGTH,
   locateFrontmatterBlock,
+  locateFrontmatterHeader,
   parseSkillFrontmatter,
+  parseSkillFrontmatterBlock,
   skillCompanionFileSegments,
   acceptedSkillCompanionFiles,
   skillCompanionFileIssues,
   type FrontmatterDelimiter,
   type FrontmatterBlock,
+  type FrontmatterHeader,
   type SkillCompanionFileSpec,
 } from './skill-contract';
 

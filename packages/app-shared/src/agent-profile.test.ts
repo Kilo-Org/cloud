@@ -18,6 +18,8 @@ import {
   isBuiltinAgentMode,
   isProfileAgentVisibleInPicker,
   isRedundantAgentSlug,
+  locateFrontmatterBlock,
+  locateFrontmatterHeader,
   resolvePinnedAgentModel,
   resolveProfileLayers,
   isReservedEnvironmentKey,
@@ -478,6 +480,23 @@ describe('MCP server input contract', () => {
 });
 
 describe('skill frontmatter and companion contract', () => {
+  it('locates a closed header without slicing the body and leaves blocks unchanged', () => {
+    const header = ['---', 'name: fast-skill', '---'].join('\n');
+    const markdown = `${header}\nBody line`;
+    expect(locateFrontmatterHeader(markdown)).toMatchObject({
+      delimiter: '---',
+      key: header,
+      block: 'name: fast-skill',
+    });
+    expect(locateFrontmatterHeader('---\nname: open')).toBeNull();
+    expect(locateFrontmatterBlock(markdown)).toEqual({
+      status: 'ok',
+      delimiter: '---',
+      block: 'name: fast-skill',
+      body: 'Body line',
+    });
+  });
+
   it('parses +++ delimiters, trailing whitespace, and a closing delimiter at EOF', () => {
     expect(parseSkillFrontmatter('+++\nname: deploy\ndescription: Deploys\n+++')).toEqual({
       name: 'deploy',

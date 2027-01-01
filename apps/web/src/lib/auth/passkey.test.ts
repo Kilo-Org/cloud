@@ -297,6 +297,27 @@ describe('passkey', () => {
       expect(credential.name).toBeNull();
     });
 
+    it('refuses a credential id shorter than the passkey contract minimum', async () => {
+      const authenticator = {
+        ...createTestAuthenticator(),
+        credentialId: isoBase64URL.fromBuffer(randomBytes(15)),
+      };
+      const { challengeId, options } = await createRegistrationOptions(userId, userEmail);
+
+      await expectRefusal(
+        verifyRegistration(
+          userId,
+          challengeId,
+          buildRegistrationResponse(authenticator, { challenge: options.challenge }),
+          SESSION_PEPPER,
+          await enrollmentCode()
+        ),
+        'VERIFICATION_FAILED'
+      );
+
+      expect(await listPasskeysForUser(userId)).toHaveLength(0);
+    });
+
     it('names a new passkey after the authenticator its AAGUID lists', async () => {
       const authenticator = createTestAuthenticator();
       const { challengeId, options } = await createRegistrationOptions(userId, userEmail);

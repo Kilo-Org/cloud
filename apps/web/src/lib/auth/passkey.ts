@@ -16,6 +16,7 @@ import { decodeClientDataJSON, isoBase64URL } from '@simplewebauthn/server/helpe
 import {
   PASSKEY_REGISTRATION_ALGORITHMS,
   PASSKEY_RP_NAME,
+  PasskeyCredentialIdSchema,
   UTS_PASSKEY_CHALLENGE_LIFETIME_SECONDS,
   describePasskeyAuthenticator,
 } from '@kilocode/uts-contracts';
@@ -389,6 +390,10 @@ async function verifyRegistrationWithAuthorization(
   );
 
   const { credential, credentialDeviceType, credentialBackedUp, aaguid } = registrationInfo;
+
+  if (!PasskeyCredentialIdSchema.safeParse(credential.id).success) {
+    throw new PasskeyVerificationError(PASSKEY_STEP_UP_ERROR_CODES.verificationFailed);
+  }
 
   return withWebAuthorityWriter(async tx => {
     const [owner] = await tx

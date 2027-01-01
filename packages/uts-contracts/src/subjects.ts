@@ -239,7 +239,7 @@ export const UtsAdditionalImportProviderSchema = z.enum(UTS_ADDITIONAL_IMPORT_PR
 const ProviderSubjectSchema = z.string().min(1).max(512);
 const PastTimeSchema = z.iso.datetime({ offset: true });
 const Base64UrlSchema = z.string().regex(/^[A-Za-z0-9_-]+$/);
-const PasskeyCredentialIdSchema = Base64UrlSchema.min(22).max(1364);
+export const PasskeyCredentialIdSchema = Base64UrlSchema.min(22).max(1364);
 const EmailSchema = z
   .string()
   .max(320)

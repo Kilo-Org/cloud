@@ -648,6 +648,10 @@ async function enqueue(
   { allowHeld = false }: { allowHeld?: boolean } = {}
 ) {
   if (input.length === 0) return [];
+  for (const event of input) {
+    const schema: { parse(value: unknown): unknown } = webAuthorityPayloads[event.kind];
+    schema.parse(event.body);
+  }
   await revokeInternalReadProxyOnAuthorityEvents(tx, input);
   const events = input;
   if (fencedWebAuthorityWriters()) requireWebAuthorityWriter(tx);

@@ -332,6 +332,46 @@ describe('enqueueUserAuthorities authority version lookup', () => {
     jest.restoreAllMocks();
   });
 
+  it('rejects an invalid passkey credential-removal event before any write', async () => {
+    const execute = jest.fn(async (_query: unknown) => ({ rowCount: 0, rows: [] }));
+    const update = jest.fn(() => ({
+      set: () => ({
+        where: () => ({
+          returning: async () => [],
+        }),
+      }),
+    }));
+    const tx = {
+      execute,
+      update,
+      select: jest.fn(() => ({ from: () => ({ where: () => ({ limit: async () => [] }) }) })),
+    } as unknown as DrizzleTransaction;
+
+    await expect(
+      withWebAuthorityWriter(
+        inner =>
+          enqueueUserAuthorities(inner, [
+            {
+              subject: 'user-invalid-passkey',
+              kind: 'credential-removal',
+              body: {
+                actor: 'user:test',
+                credential: { kind: 'passkey', credential_id: 'too-short' },
+                assurance: { kind: 'not_attested' },
+              },
+            },
+          ]),
+        {
+          database: {
+            transaction: async (work: (tx: DrizzleTransaction) => Promise<unknown>) => work(tx),
+          } as unknown as typeof db,
+        }
+      )
+    ).rejects.toThrow();
+    expect(update).not.toHaveBeenCalled();
+    expect(execute).not.toHaveBeenCalled();
+  });
+
   it('keeps one ordered upsert and resolves conflict values from an aggregate lookup', async () => {
     const { tx, execute } = capturingTx();
 

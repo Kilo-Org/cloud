@@ -301,4 +301,64 @@ describe('createPreparationProgressRecorder', () => {
     expect(attempt.startedAt).toBe(1000);
     expect(readStep(eventQueries, 'attempt-1', 'phase:cloning').status).toBe('completed');
   });
+
+  it('reads the attempt snapshot once per call plus once per materialized event', () => {
+    const baseQueries = createMemoryEventQueries();
+    const attemptKey = 'preparation/attempt/attempt-1';
+    let attemptReads = 0;
+    const eventQueries = {
+      ...baseQueries,
+      findByEntityId: (entityId: string) => {
+        if (entityId === attemptKey) attemptReads += 1;
+        return baseQueries.findByEntityId(entityId);
+      },
+    } as SessionEventQueries;
+    const broadcasts: StoredEvent[] = [];
+    const recorder = createRecorder(eventQueries, broadcasts);
+
+    // First progress creates the attempt and starts its first step.
+    recorder.onProgress('sandbox_provision', 'Provisioning sandbox…');
+    expect(broadcastActions(broadcasts)).toEqual([
+      'attempt_started',
+      'step_started',
+      'step_progress',
+    ]);
+    expect(attemptReads).toBe(1 + 3);
+
+    // A repeated report is suppressed after the single entry read.
+    attemptReads = 0;
+    broadcasts.length = 0;
+    expect(recorder.onProgress('sandbox_provision', 'Provisioning sandbox…')).toBe(true);
+    expect(broadcasts).toEqual([]);
+    expect(attemptReads).toBe(1);
+
+    // Moving to a new step completes the previous one and starts the next.
+    attemptReads = 0;
+    recorder.onProgress('disk_check', 'Checking disk space…');
+    expect(broadcastActions(broadcasts)).toEqual([
+      'step_completed',
+      'step_started',
+      'step_progress',
+    ]);
+    expect(attemptReads).toBe(1 + 3);
+
+    // Informational notices stage the snapshot across their three events too.
+    attemptReads = 0;
+    broadcasts.length = 0;
+    recorder.recordNotice('workspace_setup', 'Preparing environment');
+    expect(broadcastActions(broadcasts)).toEqual([
+      'step_started',
+      'step_progress',
+      'step_completed',
+    ]);
+    expect(attemptReads).toBe(1 + 3);
+
+    // Terminal attempts short-circuit after the single entry read.
+    recorder.finalize({ status: 'completed' });
+    attemptReads = 0;
+    broadcasts.length = 0;
+    expect(recorder.onProgress('cloning', 'Cloning repository')).toBe(false);
+    expect(broadcasts).toEqual([]);
+    expect(attemptReads).toBe(1);
+  });
 });

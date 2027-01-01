@@ -326,9 +326,9 @@ function bindingKeys(policy: Policy): string[] {
 }
 
 /**
- * `scopeRegistry` is the registry token grants are checked against, and `cloudflareDeployPins` the
- * Cloudflare permission groups and zones deploy grants are checked against (default
- * `CLOUDFLARE_DEPLOY_PINS`); tests pass their own.
+ * Parses raw policy YAML documents, expands grant presets, and resolves Cloudflare catalog
+ * references against the default catalog constants. Cross-file checks and schema validation
+ * happen in `loadPolicyDocuments`.
  */
 export function parsePolicySources(sources: Record<string, string>): Record<string, unknown> {
   const documents: Record<string, unknown> = {};
@@ -471,14 +471,21 @@ function rawCloudflareDeployGrant(document: object): RawCloudflareDeployGrant | 
 export function loadPolicyDocuments(
   documentsByFile: Record<string, unknown>,
   options: {
+    /** The registry token grants are checked against. */
     scopeRegistry?: StsScopeRegistry;
+    /**
+     * The Cloudflare permission groups and zones deploy grants are checked against (default
+     * `CLOUDFLARE_DEPLOY_PINS`); tests pass their own.
+     */
     cloudflareDeployPins?: CloudflareDeployPins;
     /**
-     * Defer validation: `get`/`has`/`byIssuer` validate only the file they read, and
-     * `all`/`snapshot`/`hash` (plus everything built on them) validate the rest, with
-     * the cross-file checks, on first use. The shipped index uses this so a cold
-     * isolate serving one workload never parses the other policies; the predeploy
-     * test still loads every file eagerly.
+     * Defer full per-file validation: `get`/`has`/`byIssuer` validate only the file they read,
+     * and `all`/`snapshot`/`hash` (plus everything built on them) validate the rest, with
+     * the post-parse cross-file checks, on first use. Raw cross-file invariants still run
+     * eagerly at construction via `verifyRawCrossFileInvariants`, falling back to full parsing
+     * for structurally malformed documents. The shipped index uses this so a cold isolate
+     * serving one workload never parses the other policies; the predeploy test still loads
+     * every file eagerly.
      */
     lazy?: boolean;
   } = {}

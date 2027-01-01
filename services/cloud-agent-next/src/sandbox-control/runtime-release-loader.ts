@@ -27,40 +27,97 @@ export const RUNTIME_DESCRIPTOR_CACHE_TTL_MS = 5 * 60_000;
 type DescriptorCacheEntry = {
   descriptor: RuntimeReleaseDescriptor;
   expiresAt: number;
+  reference: string;
+  state: ReaderCacheState;
 };
 
-const descriptorCache = new Map<string, DescriptorCacheEntry>();
+type InFlightEntry = {
+  promise: Promise<RuntimeReleaseDescriptor>;
+  reference: string;
+  state: ReaderCacheState;
+};
+
+type ReaderCacheState = {
+  cache: Map<string, DescriptorCacheEntry>;
+  inFlight: Map<string, InFlightEntry>;
+};
+
+const readerCacheStates = new WeakMap<RuntimeArtifactReader, ReaderCacheState>();
+/** Completed entries across every storage binding, in LRU order. */
+const descriptorCache = new Set<DescriptorCacheEntry>();
+/** All registered in-flight loads, bounded in aggregate. */
+const inFlightLoads = new Set<InFlightEntry>();
 let cacheGeneration = 0;
 
-/** Drops cached descriptors and prevents in-flight loads from repopulating them. */
-export function invalidateRuntimeReleaseCache(): void {
-  cacheGeneration += 1;
-  descriptorCache.clear();
+function readerCacheState(reader: RuntimeArtifactReader): ReaderCacheState {
+  const existing = readerCacheStates.get(reader);
+  if (existing) return existing;
+  const state: ReaderCacheState = { cache: new Map(), inFlight: new Map() };
+  readerCacheStates.set(reader, state);
+  return state;
 }
 
-function readCachedDescriptor(reference: string): RuntimeReleaseDescriptor | undefined {
-  const entry = descriptorCache.get(reference);
+function removeCachedEntry(entry: DescriptorCacheEntry): void {
+  descriptorCache.delete(entry);
+  if (entry.state.cache.get(entry.reference) === entry) {
+    entry.state.cache.delete(entry.reference);
+  }
+}
+
+/** Drops cached descriptors and detaches in-flight loads from future callers. */
+export function invalidateRuntimeReleaseCache(): void {
+  cacheGeneration += 1;
+  for (const entry of descriptorCache) {
+    if (entry.state.cache.get(entry.reference) === entry) {
+      entry.state.cache.delete(entry.reference);
+    }
+  }
+  descriptorCache.clear();
+  for (const entry of inFlightLoads) {
+    if (entry.state.inFlight.get(entry.reference) === entry) {
+      entry.state.inFlight.delete(entry.reference);
+    }
+  }
+  inFlightLoads.clear();
+}
+
+function readCachedDescriptor(
+  reader: RuntimeArtifactReader,
+  reference: string
+): RuntimeReleaseDescriptor | undefined {
+  const state = readerCacheState(reader);
+  const entry = state.cache.get(reference);
   if (!entry) return undefined;
   if (entry.expiresAt <= Date.now()) {
-    descriptorCache.delete(reference);
+    removeCachedEntry(entry);
     return undefined;
   }
-  // Refresh recency for LRU eviction.
-  descriptorCache.delete(reference);
-  descriptorCache.set(reference, entry);
+  // Refresh recency for LRU eviction without extending the expiry.
+  descriptorCache.delete(entry);
+  descriptorCache.add(entry);
   return entry.descriptor;
 }
 
-function writeCachedDescriptor(reference: string, descriptor: RuntimeReleaseDescriptor): void {
-  descriptorCache.delete(reference);
-  descriptorCache.set(reference, {
+function writeCachedDescriptor(
+  reader: RuntimeArtifactReader,
+  reference: string,
+  descriptor: RuntimeReleaseDescriptor
+): void {
+  const state = readerCacheState(reader);
+  const existing = state.cache.get(reference);
+  if (existing) removeCachedEntry(existing);
+  const entry: DescriptorCacheEntry = {
     descriptor,
     expiresAt: Date.now() + RUNTIME_DESCRIPTOR_CACHE_TTL_MS,
-  });
+    reference,
+    state,
+  };
+  state.cache.set(reference, entry);
+  descriptorCache.add(entry);
   while (descriptorCache.size > RUNTIME_DESCRIPTOR_CACHE_MAX_ENTRIES) {
-    const oldest = descriptorCache.keys().next().value;
+    const oldest = descriptorCache.values().next().value;
     if (oldest === undefined) break;
-    descriptorCache.delete(oldest);
+    removeCachedEntry(oldest);
   }
 }
 
@@ -135,6 +192,34 @@ async function verifyRuntimeArtifacts(
   );
 }
 
+async function loadAndVerify(
+  descriptor: string,
+  reader: RuntimeArtifactReader
+): Promise<RuntimeReleaseDescriptor> {
+  const contents = await readDescriptor(descriptor, reader);
+  let release: RuntimeReleaseDescriptor;
+  try {
+    release = parseRuntimeRelease(contents);
+  } catch {
+    throw new ProviderCreationError('invalid_configuration');
+  }
+  await verifyRuntimeArtifacts(release, reader);
+  return release;
+}
+
+function startColdLoad(
+  descriptor: string,
+  reader: RuntimeArtifactReader,
+  generation: number
+): Promise<RuntimeReleaseDescriptor> {
+  return loadAndVerify(descriptor, reader).then(release => {
+    if (generation === cacheGeneration) {
+      writeCachedDescriptor(reader, descriptor, release);
+    }
+    return release;
+  });
+}
+
 /**
  * Descriptor and payload checks precede provider work. Storage errors are
  * typed and may retry on the ladder when transient; a missing or mismatched
@@ -146,26 +231,35 @@ export async function loadRuntimeRelease(
 ): Promise<RuntimeReleaseDescriptor> {
   if (!reader) throw new ProviderCreationError('invalid_configuration');
   const contentAddressed = SHA256_PATTERN.test(descriptor);
-  if (contentAddressed) {
-    // Preserve the configuration error before consulting the cache.
-    if (typeof reader.get !== 'function') throw new ProviderCreationError('invalid_configuration');
-    const cached = readCachedDescriptor(descriptor);
-    if (cached) {
-      await verifyRuntimeArtifacts(cached, reader);
-      return cached;
-    }
-  }
+  if (!contentAddressed) return loadAndVerify(descriptor, reader);
+  // Preserve the configuration error before consulting the cache.
+  if (typeof reader.get !== 'function') throw new ProviderCreationError('invalid_configuration');
+  const cached = readCachedDescriptor(reader, descriptor);
+  if (cached) return cached;
+  const state = readerCacheState(reader);
+  const pending = state.inFlight.get(descriptor);
+  if (pending) return pending.promise;
   const generation = cacheGeneration;
-  const contents = await readDescriptor(descriptor, reader);
-  let release: RuntimeReleaseDescriptor;
-  try {
-    release = parseRuntimeRelease(contents);
-  } catch {
-    throw new ProviderCreationError('invalid_configuration');
+  if (inFlightLoads.size >= RUNTIME_DESCRIPTOR_CACHE_MAX_ENTRIES) {
+    return startColdLoad(descriptor, reader, generation);
   }
-  await verifyRuntimeArtifacts(release, reader);
-  if (contentAddressed && generation === cacheGeneration) {
-    writeCachedDescriptor(descriptor, release);
-  }
-  return release;
+  const entry: InFlightEntry = {
+    promise: undefined as unknown as Promise<RuntimeReleaseDescriptor>,
+    reference: descriptor,
+    state,
+  };
+  state.inFlight.set(descriptor, entry);
+  inFlightLoads.add(entry);
+  const promise = (async () => {
+    try {
+      return await startColdLoad(descriptor, reader, generation);
+    } finally {
+      inFlightLoads.delete(entry);
+      if (state.inFlight.get(descriptor) === entry) {
+        state.inFlight.delete(descriptor);
+      }
+    }
+  })();
+  entry.promise = promise;
+  return promise;
 }

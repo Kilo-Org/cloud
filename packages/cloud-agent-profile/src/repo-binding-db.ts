@@ -10,7 +10,7 @@ import type {
   RepositoryPlatform,
 } from './types';
 
-function buildBindingOwnerCondition(owner: ProfileOwner) {
+export function buildBindingOwnerCondition(owner: ProfileOwner) {
   return owner.type === 'user'
     ? and(
         eq(agent_environment_profile_repo_bindings.owned_by_user_id, owner.id),

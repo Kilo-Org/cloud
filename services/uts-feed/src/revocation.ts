@@ -481,9 +481,10 @@ function activeSlotsForWorkload<T extends HeadRead | ListRead>(
 }
 
 /**
- * Records `value` as the result of `slot`, keeping it in `slots` for `HTTPS_RESULT_MS` only when
- * it is a verified list within the held-bytes cap; otherwise the slot leaves the map. Waiters
- * that hold the slot reference still see `slot.result`.
+ * Records `value` as the result of `slot`, keeping it in `slots` for `HTTPS_RESULT_MS` when
+ * `value` succeeded (`status === 'ok'`) and any attached list bytes are within the held-bytes
+ * cap, including successful head reads. Failed results or results carrying oversized list bytes
+ * leave the map. Waiters that hold the slot reference still see `slot.result`.
  */
 function completeSlot<T extends HeadRead | ListRead>(
   slots: Map<string, ReadSlot<T>>,

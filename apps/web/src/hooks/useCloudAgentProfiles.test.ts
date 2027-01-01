@@ -7,7 +7,12 @@ import { observable } from '@trpc/server/observable';
 import { createTRPCOptionsProxy } from '@trpc/tanstack-react-query';
 import type { RootRouter } from '@/routers/root-router';
 import { TRPCProvider } from '@/lib/trpc/utils';
-import { useCombinedProfileMutations, useProfileMutations } from './useCloudAgentProfiles';
+import {
+  useCombinedProfileMutations,
+  useProfileMutations,
+  type ProfileDetails,
+  type ProfileSkill,
+} from './useCloudAgentProfiles';
 
 let queryClient: QueryClient;
 let trpcClient: TRPCClient<RootRouter>;
@@ -114,16 +119,6 @@ const toggleCases: ToggleCase[] = [
       }),
   },
   {
-    name: 'setSkillEnabled',
-    collection: 'skills',
-    run: (mutations, base) =>
-      mutations.setSkillEnabled.mutateAsync({
-        ...base,
-        skillId: 'skill-1',
-        enabled: false,
-      }),
-  },
-  {
     name: 'setKiloCommandEnabled',
     collection: 'kiloCommands',
     run: (mutations, base) =>
@@ -189,6 +184,95 @@ describe.each(contexts)('$name', context => {
       }
     }
   );
+
+  it('patches the toggled skill in both caches without invalidating queries', async () => {
+    const trpc = createTRPCOptionsProxy<RootRouter>({ client: trpcClient, queryClient });
+    const keys = captureInvalidations();
+    const { organizationId: profileOrgId } = context;
+    const skillsKey = trpc.agentProfiles.skills.queryKey({
+      profileId,
+      organizationId: profileOrgId,
+    });
+    const profileKey = trpc.agentProfiles.get.queryKey({
+      profileId,
+      organizationId: profileOrgId,
+    });
+    const createdAt = '2026-01-01T00:00:00.000Z';
+    const previousUpdatedAt = '2026-01-01T00:00:01.000Z';
+    const toggledSkill: ProfileSkill = {
+      id: 'skill-1',
+      name: 'first',
+      description: 'First skill',
+      sourceType: 'custom' as const,
+      sourceUrl: null,
+      rawMarkdown: '# First',
+      files: { 'references/notes.md': 'notes' },
+      enabled: true,
+      createdAt,
+      updatedAt: previousUpdatedAt,
+    };
+    const untouchedSkill: ProfileSkill = {
+      id: 'skill-2',
+      name: 'second',
+      description: null,
+      sourceType: 'skills-sh' as const,
+      sourceUrl: 'https://skills.sh/owner/repo/second',
+      rawMarkdown: '',
+      files: {},
+      enabled: true,
+      createdAt,
+      updatedAt: previousUpdatedAt,
+    };
+    const profile: ProfileDetails = {
+      id: profileId,
+      name: 'Profile',
+      description: null,
+      isDefault: false,
+      createdAt,
+      updatedAt: previousUpdatedAt,
+      lastUsedAt: null,
+      vars: [],
+      commands: [],
+      mcpServers: [],
+      skills: [toggledSkill, untouchedSkill],
+      agents: [],
+      kiloCommands: [],
+      instructions: [],
+    };
+    queryClient.setQueryData(skillsKey, [toggledSkill, untouchedSkill]);
+    queryClient.setQueryData(profileKey, profile);
+
+    const mutations = renderMutations(context.useHook);
+    await mutations.setSkillEnabled.mutateAsync({
+      profileId,
+      ...(context.includeOrganizationIdInInput ? { organizationId } : {}),
+      skillId: 'skill-1',
+      enabled: false,
+    });
+
+    expect(keys).toEqual([]);
+    const cachedSkills = queryClient.getQueryData<ProfileSkill[]>(skillsKey);
+    const cachedProfile = queryClient.getQueryData<ProfileDetails>(profileKey);
+    expect(cachedSkills?.[0]).toEqual({
+      ...toggledSkill,
+      enabled: false,
+      updatedAt: expect.any(String),
+    });
+    expect(cachedSkills?.[1]).toEqual(untouchedSkill);
+    expect(cachedProfile?.skills[0]).toEqual(cachedSkills?.[0]);
+    expect(cachedProfile?.skills[1]).toEqual(untouchedSkill);
+    expect(cachedProfile?.skills[0]?.updatedAt).toBe(cachedSkills?.[0]?.updatedAt);
+    expect(cachedProfile?.skills[0]?.updatedAt).not.toBe(previousUpdatedAt);
+    expect(new Date(cachedSkills?.[0]?.updatedAt ?? '').toISOString()).toBe(
+      cachedSkills?.[0]?.updatedAt
+    );
+    expect(cachedProfile).toMatchObject({
+      id: profileId,
+      name: 'Profile',
+      createdAt,
+      updatedAt: previousUpdatedAt,
+    });
+  });
 
   it('keeps overview and list invalidation for collection count changes', async () => {
     const trpc = createTRPCOptionsProxy<RootRouter>({ client: trpcClient, queryClient });

@@ -204,7 +204,9 @@ export async function runProxyUpdate(deps: ProxyUpdaterDeps): Promise<ProxyUpdat
   // `failed-sha256` persists the last failed release digest across polls and restarts so a
   // matching manifest is suppressed (`skipped_failed`) without downloading or restarting.
   // The marker is cleared by a successful activation or baked revert and overwritten on a later
-  // failure. The corrupt live-release repair path runs before this suppression check.
+  // failure. Live-release digest verification runs before this suppression check and returns
+  // `up_to_date` when valid; a corrupt or missing live release falls through to this check and is
+  // still skipped when its digest matches, before any download or repair runs.
   const failedFile = join(deps.stateDir, 'failed-sha256');
   const releasesDir = join(deps.stateDir, 'releases');
   const pendingFile = join(deps.stateDir, 'pending-activation.json');

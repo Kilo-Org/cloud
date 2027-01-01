@@ -9,31 +9,90 @@
  * repository never lists every environment of the account.
  */
 
-import { useQuery } from '@tanstack/react-query';
-import { useMemo } from 'react';
+import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
+import { useCallback, useMemo } from 'react';
 
-import { mergeRepositoryOptions, type RepoOption } from '@/components/profiles/repo-bindings-model';
+import {
+  mergeRepositoryOptions,
+  nextRepositoryPageOffset,
+  REPO_PICKER_PAGE_SIZE,
+  type RepoOption,
+  type RepoSource,
+} from '@/components/profiles/repo-bindings-model';
 import { type EnvironmentSummaryRow } from '@/lib/cloud-environments/environment-selection';
 import { useTRPC } from '@/lib/trpc';
 
 import { type TriggerCapabilities } from './trigger-sandbox';
 
+const NO_REPOSITORY_SOURCES: readonly RepoSource[] = [];
+const NO_REPOSITORIES: RepoOption[] = [];
+
 /** The GitHub repositories a trigger can run in, in the picker's option shape. */
-export function useTriggerRepositories(organizationId: string | undefined, enabled: boolean) {
+export function useTriggerRepositories(
+  organizationId: string | undefined,
+  enabled: boolean,
+  options: Readonly<{ search?: string }> = {}
+) {
   const trpc = useTRPC();
-  const query = useQuery({
-    ...(organizationId === undefined
-      ? trpc.cloudAgentNext.listGitHubRepositories.queryOptions({ forceRefresh: false })
+  const search = options.search?.trim() ?? '';
+  const baseInput = {
+    forceRefresh: false,
+    search,
+    limit: REPO_PICKER_PAGE_SIZE,
+  };
+  const queryKey =
+    organizationId === undefined
+      ? trpc.cloudAgentNext.listGitHubRepositories.queryOptions(baseInput).queryKey
       : trpc.organizations.cloudAgentNext.listGitHubRepositories.queryOptions({
           organizationId,
-          forceRefresh: false,
-        })),
+          ...baseInput,
+        }).queryKey;
+  const query = useInfiniteQuery({
+    queryKey,
     enabled,
+    initialPageParam: 0,
+    getNextPageParam: nextRepositoryPageOffset,
+    queryFn: context => {
+      const offset = Math.max(0, context.pageParam);
+      const pageInput = { ...baseInput, offset };
+      const pageOptions =
+        organizationId === undefined
+          ? trpc.cloudAgentNext.listGitHubRepositories.queryOptions(pageInput)
+          : trpc.organizations.cloudAgentNext.listGitHubRepositories.queryOptions({
+              organizationId,
+              ...pageInput,
+            });
+      if (!pageOptions.queryFn) {
+        throw new Error('Repository query is unavailable');
+      }
+      return pageOptions.queryFn({
+        ...context,
+        queryKey: pageOptions.queryKey,
+        pageParam: context.pageParam as never,
+      });
+    },
   });
-  const repositories = useMemo<RepoOption[]>(
-    () => mergeRepositoryOptions(query.data?.repositories ?? [], []),
-    [query.data]
+  const repositorySources = useMemo(
+    () =>
+      enabled
+        ? (query.data?.pages.flatMap(page => page.repositories) ?? NO_REPOSITORY_SOURCES)
+        : NO_REPOSITORY_SOURCES,
+    [enabled, query.data]
   );
+  const repositories = useMemo<RepoOption[]>(
+    () => (enabled ? mergeRepositoryOptions(repositorySources, []) : NO_REPOSITORIES),
+    [enabled, repositorySources]
+  );
+  const queryHasNextPage = query.hasNextPage;
+  const queryIsFetchingNextPage = query.isFetchingNextPage;
+  const queryFetchNextPage = query.fetchNextPage;
+  const hasMore = enabled && queryHasNextPage;
+  const isFetchingMore = enabled && queryIsFetchingNextPage;
+  const loadMore = useCallback(() => {
+    if (enabled && queryHasNextPage && !queryIsFetchingNextPage) {
+      void queryFetchNextPage();
+    }
+  }, [enabled, queryHasNextPage, queryIsFetchingNextPage, queryFetchNextPage]);
   return {
     repositories,
     isLoading: enabled && query.isPending,
@@ -45,6 +104,9 @@ export function useTriggerRepositories(organizationId: string | undefined, enabl
     // denial is not a server fault) instead of reporting every failure the same
     // way.
     error: query.error,
+    hasMore,
+    isFetchingMore,
+    loadMore,
     refetch: () => {
       void query.refetch();
     },

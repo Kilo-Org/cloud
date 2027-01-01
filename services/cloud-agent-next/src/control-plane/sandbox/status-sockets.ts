@@ -19,6 +19,7 @@ import type { Platform } from './platform.js';
 import type { RouteDatabase } from './routes.js';
 import { readRuntimeIdentity } from './runtime-identity.js';
 import { projectAllocationStatusSnapshot } from './status-snapshot.js';
+import { readWorkspaceSpecPolicy, type WorkspaceSpecPolicy } from './workspace-spec.js';
 import {
   workspaceSnapshotIdentitySchema,
   workspaceSnapshotStatus,
@@ -195,6 +196,9 @@ export function createStatusSockets(
       // per-workspace snapshot fields differ.
       const allocationSnapshot = project(state);
       const workspaceStatuses = new Map<string, WorkspaceSnapshotStatus>();
+      // The workspace policy is sandbox-wide, so read the policy at most once per broadcast,
+      // and only when a socket actually carries a non-null identity.
+      let workspaceSpec: WorkspaceSpecPolicy | null | undefined;
       for (const socket of sockets) {
         const attachment: unknown = socket.deserializeAttachment();
         if (
@@ -222,7 +226,10 @@ export function createStatusSockets(
                 ].join('\0');
           let workspaceStatus = workspaceStatuses.get(key);
           if (workspaceStatus === undefined) {
-            workspaceStatus = workspaceSnapshotStatus(db, identity);
+            if (identity !== null && workspaceSpec === undefined) {
+              workspaceSpec = readWorkspaceSpecPolicy(db);
+            }
+            workspaceStatus = workspaceSnapshotStatus(db, identity, workspaceSpec);
             workspaceStatuses.set(key, workspaceStatus);
           }
           deliver(socket, attachment.sessionId, { ...allocationSnapshot, ...workspaceStatus });

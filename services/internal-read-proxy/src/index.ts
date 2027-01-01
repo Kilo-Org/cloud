@@ -122,8 +122,20 @@ type CachedTokenMeta = {
 };
 const tokenMetaCache = new Map<string, CachedTokenMeta>();
 
+/** Reads an entry and marks it most recently used so eviction follows LRU, not insertion order. */
+function getCachedTokenMeta(tokenHash: string): CachedTokenMeta | undefined {
+  const entry = tokenMetaCache.get(tokenHash);
+  if (entry !== undefined) {
+    tokenMetaCache.delete(tokenHash);
+    tokenMetaCache.set(tokenHash, entry);
+  }
+  return entry;
+}
+
 function setCachedTokenMeta(tokenHash: string, entry: CachedTokenMeta): void {
-  if (!tokenMetaCache.has(tokenHash) && tokenMetaCache.size >= MAX_TOKEN_META_CACHE) {
+  if (tokenMetaCache.has(tokenHash)) {
+    tokenMetaCache.delete(tokenHash);
+  } else if (tokenMetaCache.size >= MAX_TOKEN_META_CACHE) {
     const oldestKey = tokenMetaCache.keys().next().value;
     if (oldestKey !== undefined) tokenMetaCache.delete(oldestKey);
   }
@@ -131,7 +143,7 @@ function setCachedTokenMeta(tokenHash: string, entry: CachedTokenMeta): void {
 }
 
 function rememberTokenMeta(tokenHash: string, token: AuthenticatedToken): void {
-  const existing = tokenMetaCache.get(tokenHash);
+  const existing = getCachedTokenMeta(tokenHash);
   setCachedTokenMeta(tokenHash, {
     token,
     service: token.service,
@@ -146,9 +158,10 @@ function rememberRateLimited(
   service: InternalReadProxyKnownService,
   rateLimitedUntilMs: number
 ): void {
-  const existing = tokenMetaCache.get(tokenHash);
+  const existing = getCachedTokenMeta(tokenHash);
   if (existing !== undefined) {
     existing.rateLimitedUntilMs = rateLimitedUntilMs;
+    setCachedTokenMeta(tokenHash, existing);
     return;
   }
   setCachedTokenMeta(tokenHash, { service, rateLimitedUntilMs });
@@ -1057,7 +1070,7 @@ async function handleRequestWithTrace(
           )
         : undefined;
 
-    let liveCachedMeta = tokenMetaCache.get(tokenHash);
+    let liveCachedMeta = getCachedTokenMeta(tokenHash);
     if (liveCachedMeta !== undefined) {
       if (liveCachedMeta.token !== undefined && effectiveNowMs >= liveCachedMeta.token.expiresAt) {
         tokenMetaCache.delete(tokenHash);
@@ -1069,6 +1082,9 @@ async function handleRequestWithTrace(
       ) {
         tokenMetaCache.delete(tokenHash);
         liveCachedMeta = undefined;
+      } else if (liveCachedMeta.service === service) {
+        // Refresh recency so live entries for this service behave as an LRU cache.
+        setCachedTokenMeta(tokenHash, liveCachedMeta);
       }
     }
     const rateLimitedResponse = (retryAfterSeconds: number) =>

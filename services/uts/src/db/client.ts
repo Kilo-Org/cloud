@@ -398,8 +398,11 @@ async function runOperation<Result>(
 /**
  * Opens one connection for one request, runs `work`, and closes the connection in the
  * background. `connectionString` is a Hyperdrive binding's `connectionString`. A connect that does
- * not finish within `connectDeadlineMillis` (5 s) fails as retryable, whatever the socket does;
- * a caller that must not wait that long also passes `connectionTimeoutMillis`.
+ * not finish within `connectDeadlineMillis` (default 5 s) fails as retryable, whatever the socket
+ * does; `connectDeadlineMillis` is the only timeout that bounds a hung Workers socket connect, so a
+ * caller that must not wait that long must pass a lower `connectDeadlineMillis`.
+ * `connectionTimeoutMillis` also lets `pg` release a non-hung connect sooner, but does not bound a
+ * hung Workers socket connect.
  */
 export async function withIdentityStore<Result>(
   connectionString: string,

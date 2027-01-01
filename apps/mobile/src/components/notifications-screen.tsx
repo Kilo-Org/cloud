@@ -189,35 +189,31 @@ function InlineRetry({ label, color, onPress }: InlineRetryProps) {
   );
 }
 
-/** One row per notification category. */
-const CATEGORY_META = [
-  {
-    key: 'agentAttention',
-    setting: NOTIFICATION_CATEGORY_SETTINGS.agentAttention,
+type CategoryMeta = Readonly<{
+  key: NotificationCategoryKey;
+  subtitleKey: string;
+  icon: typeof KeyRound;
+  accessibilityLabelKey?: string;
+}>;
+
+const CATEGORY_META_BY_KEY = {
+  agentAttention: {
     subtitleKey: 'notifications.category.agentAttentionSubtitle',
     icon: KeyRound,
   },
-  {
-    key: 'agentUpdates',
-    setting: NOTIFICATION_CATEGORY_SETTINGS.agentUpdates,
+  agentUpdates: {
     subtitleKey: 'notifications.category.agentUpdatesSubtitle',
     icon: Bot,
   },
-  {
-    key: 'sessionStatus',
-    setting: NOTIFICATION_CATEGORY_SETTINGS.sessionStatus,
+  sessionStatus: {
     subtitleKey: 'notifications.category.sessionStatusSubtitle',
     icon: ListTodo,
   },
-  {
-    key: 'balanceAlerts',
-    setting: NOTIFICATION_CATEGORY_SETTINGS.balanceAlerts,
+  balanceAlerts: {
     subtitleKey: 'notifications.category.balanceAlertsSubtitle',
     icon: Wallet,
   },
-  {
-    key: 'spendAlerts',
-    setting: NOTIFICATION_CATEGORY_SETTINGS.spendAlerts,
+  spendAlerts: {
     subtitleKey: 'notifications.category.spendAlertsSubtitle',
     icon: Wallet,
     // A dedicated label for the device scene: the spend view owns a switch with
@@ -225,13 +221,17 @@ const CATEGORY_META = [
     // its own. The low-balance sheet uses the same `*A11y` pattern.
     accessibilityLabelKey: 'notifications.category.spendAlertsToggle',
   },
-  {
-    key: 'securityFindings',
-    setting: NOTIFICATION_CATEGORY_SETTINGS.securityFindings,
+  securityFindings: {
     subtitleKey: 'notifications.category.securityFindingsSubtitle',
     icon: ShieldAlert,
   },
-] as const;
+} as const satisfies Record<NotificationCategoryKey, Omit<CategoryMeta, 'key'>>;
+
+const toMeta = (key: NotificationCategoryKey): CategoryMeta => ({
+  key,
+  ...CATEGORY_META_BY_KEY[key],
+});
+const CATEGORY_META: readonly CategoryMeta[] = NOTIFICATION_CATEGORY_KEYS.map(key => toMeta(key));
 
 /**
  * The reason each gated category shows while the server marks it unavailable.
@@ -250,8 +250,6 @@ const CATEGORY_UNAVAILABLE_SUBTITLE_KEYS: ReadonlyMap<NotificationCategoryKey, s
   ['balanceAlerts', 'notifications.category.balanceAlertsUnavailable'],
   ['securityFindings', 'notifications.category.securityFindingsUnavailable'],
 ]);
-
-type CategoryMeta = (typeof CATEGORY_META)[number];
 
 /** Per-category availability from the preferences response `capabilities` map. */
 type NotificationPreferencesResponse =
@@ -320,7 +318,8 @@ function CategoryRow({
   const unavailable = capability?.available === false;
   const unavailableReasonCode = capability?.unavailableReasonCode;
   const isDisabled = disabled || !editable || unavailable;
-  const title = t(meta.setting.label);
+  const setting = NOTIFICATION_CATEGORY_SETTINGS[meta.key];
+  const title = t(setting.label);
   // The server names the reason with a code, never a sentence: a known code
   // resolves to catalog copy, and an unknown one falls back to the category's
   // own localized subtitle.
@@ -335,10 +334,9 @@ function CategoryRow({
   const subtitle = t(reasonKey ?? noCodeFallbackKey);
   // Most rows take the visible title as their control label; the spend row
   // carries its own so the device scene can address it unambiguously.
-  const accessibilityLabel =
-    'accessibilityLabelKey' in meta ? t(meta.accessibilityLabelKey) : title;
+  const accessibilityLabel = meta.accessibilityLabelKey ? t(meta.accessibilityLabelKey) : title;
   return (
-    <SettingsTarget item={meta.setting}>
+    <SettingsTarget item={setting}>
       <PreferenceRow
         icon={Icon}
         title={title}

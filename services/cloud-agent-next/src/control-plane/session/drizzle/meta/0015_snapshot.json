@@ -445,15 +445,18 @@
           "isUnique": false,
           "where": "\"events\".\"entity_id\" IS NULL OR (\"events\".\"entity_id\" >= 'worktree-changes/' AND \"events\".\"entity_id\" < 'worktree-changes0') OR (\"events\".\"entity_id\" >= 'workspace-artifacts/' AND \"events\".\"entity_id\" < 'workspace-artifacts0')"
         },
-        "idx_events_preparation_attempt_mutation_cursor": {
-          "name": "idx_events_preparation_attempt_mutation_cursor",
+        "idx_events_messages_parent_id": {
+          "name": "idx_events_messages_parent_id",
           "columns": [
-            "stream_event_type",
-            "mutation_cursor",
-            "id"
+            "session_id",
+            "json_extract(\"payload\", '$.properties.sessionID')",
+            "json_extract(\"payload\", '$.properties.parentID')",
+            "id",
+            "entity_id",
+            "json_valid(\"payload\")"
           ],
           "isUnique": false,
-          "where": "\"events\".\"stream_event_type\" = 'preparing' AND \"events\".\"entity_id\" >= 'preparation/attempt/' AND \"events\".\"entity_id\" < 'preparation/attempt0'"
+          "where": "\"events\".\"entity_id\" >= 'message/' AND \"events\".\"entity_id\" < 'message0' AND json_valid(\"events\".\"payload\") AND json_extract(\"events\".\"payload\", '$.properties.parentID') IS NOT NULL"
         }
       },
       "foreignKeys": {},

@@ -660,6 +660,146 @@ describe('preparation output buffering', () => {
     expect(attemptPayload.attempt?.revision).toBe(3);
   });
 
+  it('clears stale step output when a step id is restarted', () => {
+    const eventQueries = createMemoryEventQueries();
+    const { attemptId } = seedRunningAttempt(eventQueries, { startedAt: 1000 });
+    const stepId = 'phase:kilo_server';
+    materializePreparationEvent(eventQueries, storedEvent(7000), {
+      version: 2,
+      attemptId,
+      triggerMessageId: 'msg-1',
+      revision: 3,
+      timestamp: 7000,
+      step: 'kilo_server',
+      message: 'Starting Kilo output',
+      action: 'step_output',
+      stepId,
+      output: 'x'.repeat(PREPARATION_OUTPUT_TAIL_MAX_BYTES + 10),
+    });
+    expect(readPreparationSteps(eventQueries, attemptId)[0]).toMatchObject({
+      outputTruncated: true,
+      revision: 3,
+    });
+
+    materializePreparationEvent(eventQueries, storedEvent(8000), {
+      version: 2,
+      attemptId,
+      triggerMessageId: 'msg-1',
+      revision: 4,
+      timestamp: 8000,
+      step: 'kilo_server',
+      message: 'Restarting Kilo',
+      action: 'step_started',
+      stepId,
+      kind: 'phase',
+      label: 'kilo server',
+    });
+    const restarted = readPreparationSteps(eventQueries, attemptId)[0];
+    expect(restarted).toMatchObject({ status: 'running', startedRevision: 4, revision: 4 });
+    expect(restarted.outputTail).toBeUndefined();
+    expect(restarted.outputTruncated).toBeUndefined();
+    const merged = getPreparationSnapshots(eventQueries).find(row =>
+      row.payload.includes('"step_snapshot"')
+    );
+    expect(merged?.payload).not.toContain('"outputTail"');
+
+    materializePreparationEvent(eventQueries, storedEvent(9000), {
+      version: 2,
+      attemptId,
+      triggerMessageId: 'msg-1',
+      revision: 5,
+      timestamp: 9000,
+      step: 'kilo_server',
+      message: 'Starting Kilo output',
+      action: 'step_output',
+      stepId,
+      output: 'fresh',
+    });
+    expect(readPreparationSteps(eventQueries, attemptId)[0]).toMatchObject({
+      outputTail: 'fresh',
+      outputTruncated: false,
+      revision: 5,
+    });
+
+    const buffer = createPreparationOutputBuffer({
+      eventQueries,
+      sessionId: 'sess-1',
+      broadcast: () => {},
+      flushDelayMs: 0,
+    });
+    buffer.recordOutput({
+      attemptId,
+      triggerMessageId: 'msg-1',
+      step: 'kilo_server',
+      message: 'Restarting again',
+      stepId,
+      output: 'y'.repeat(PREPARATION_OUTPUT_TAIL_MAX_BYTES + 10),
+    });
+    materializePreparationEvent(eventQueries, storedEvent(10000), {
+      version: 2,
+      attemptId,
+      triggerMessageId: 'msg-1',
+      revision: 7,
+      timestamp: 10000,
+      step: 'kilo_server',
+      message: 'Restarting Kilo again',
+      action: 'step_started',
+      stepId,
+      kind: 'phase',
+      label: 'kilo server',
+    });
+    buffer.recordOutput({
+      attemptId,
+      triggerMessageId: 'msg-1',
+      step: 'kilo_server',
+      message: 'Starting Kilo output',
+      stepId,
+      output: 'clean',
+    });
+    buffer.flush();
+    expect(readPreparationSteps(eventQueries, attemptId)[0]).toMatchObject({
+      outputTail: 'clean',
+      outputTruncated: false,
+    });
+  });
+
+  it('ignores malformed step_output_snapshot payloads', () => {
+    const eventQueries = createMemoryEventQueries();
+    const { attemptId } = seedRunningAttempt(eventQueries);
+    const stepId = 'phase:kilo_server';
+    eventQueries.upsert({
+      executionId: 'exec-1',
+      sessionId: 'sess-1',
+      streamEventType: 'preparing',
+      entityId: `preparation/output/${attemptId}/step/${stepId}`,
+      timestamp: 7000,
+      payload: JSON.stringify({
+        action: 'step_output_snapshot',
+        attemptId,
+        outputSnapshot: { stepId, revision: 'not-a-number' },
+      }),
+    });
+
+    expect(readPreparationSteps(eventQueries, attemptId)[0]).toMatchObject({
+      revision: 2,
+    });
+    materializePreparationEvent(eventQueries, storedEvent(8000), {
+      version: 2,
+      attemptId,
+      triggerMessageId: 'msg-1',
+      revision: 3,
+      timestamp: 8000,
+      step: 'kilo_server',
+      message: 'Starting Kilo output',
+      action: 'step_output',
+      stepId,
+      output: 'fresh',
+    });
+    const step = readPreparationSteps(eventQueries, attemptId)[0];
+    expect(step).toMatchObject({ outputTail: 'fresh', outputTruncated: false, revision: 3 });
+    expect(Number.isFinite(step.revision)).toBe(true);
+  });
+
   it('stores step_output events separately and merges output revisions on read', () => {
     const base = createMemoryEventQueries();
     const { attemptId } = seedRunningAttempt(base);
@@ -1361,6 +1501,78 @@ describe('preparation snapshot SQL queries', () => {
     expect(
       queries.findByFilters({}).some(row => row.payload.includes('step_output_snapshot'))
     ).toBe(false);
+  });
+
+  it('excludes an attempt cut mid-record by the summary bound', async () => {
+    const { queries } = await sqliteFixture();
+    const base = { executionId: '', sessionId: 'sess-1', streamEventType: 'preparing' };
+    const rows: Parameters<typeof queries.upsertMany>[0][number][] = [];
+    const pushStep = (id: string, stepId: string) => {
+      rows.push({
+        ...base,
+        entityId: `preparation/attempt/${id}/step/${stepId}`,
+        timestamp: 1,
+        payload: JSON.stringify({
+          action: 'step_snapshot',
+          attemptId: id,
+          stepSnapshot: {
+            id: stepId,
+            key: 'workspace_setup',
+            kind: 'phase',
+            label: 'workspace setup',
+            status: 'completed',
+            startedAt: 1,
+            startedRevision: 1,
+            revision: 1,
+          },
+        }),
+      });
+    };
+    const pushAttempt = (id: string) => {
+      rows.push({
+        ...base,
+        entityId: `preparation/attempt/${id}`,
+        timestamp: 1,
+        payload: JSON.stringify({
+          action: 'attempt_snapshot',
+          attemptId: id,
+          attempt: {
+            id,
+            triggerMessageId: 'msg-1',
+            status: 'completed',
+            startedAt: 1,
+            revision: 1,
+          },
+        }),
+      });
+    };
+    // Oldest attempt has two steps; its snapshot is newer than both, so the
+    // window below keeps the snapshot while cutting off one of its steps.
+    pushStep('attempt-old', 'step-1');
+    pushStep('attempt-old', 'step-2');
+    pushAttempt('attempt-old');
+    const newerCount = (MAX_PREPARATION_SUMMARY_ROWS - 2) / 2;
+    for (let index = 0; index < newerCount; index++) {
+      const id = `attempt-${String(index).padStart(4, '0')}`;
+      pushStep(id, 'step-1');
+      pushAttempt(id);
+    }
+    queries.upsertMany(rows);
+
+    const attempts = listPreparationAttempts(queries);
+    expect(attempts.some(attempt => attempt.id === 'attempt-old')).toBe(false);
+    expect(attempts).toHaveLength(newerCount);
+    expect(attempts.every(attempt => attempt.steps.length === 1)).toBe(true);
+  });
+
+  it('rejects invalid summary limits and accepts empty batch upserts', async () => {
+    const { queries } = await sqliteFixture();
+    expect(() => queries.findPreparationSnapshotSummaries(-1)).toThrow(RangeError);
+    expect(() => queries.findPreparationSnapshotSummaries(1.5)).toThrow(RangeError);
+    expect(() => queries.findPreparationSnapshotSummaries(Number.MAX_SAFE_INTEGER + 1)).toThrow(
+      RangeError
+    );
+    expect(queries.upsertMany([])).toEqual([]);
   });
 
   it('keeps the newest attempts when preparation history exceeds the summary bound', async () => {

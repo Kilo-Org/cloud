@@ -19,9 +19,11 @@ function normalizePosthogStatus(raw: string): PosthogFlagStatusValue {
 
 /**
  * Free-text PostHog fields (names, tags, contexts, payload keys, variant keys) can hold emails or
- * pasted credentials: fields passed through `sanitizeText` are redacted and capped. Only the
- * top-level flag `key` and dependent flag `key` are passed through unchanged; multivariate variant
- * keys are passed through `sanitizeText`.
+ * pasted credentials: fields passed through `sanitizeText` are redacted and capped, while `status`
+ * is normalized via `normalizePosthogStatus`. The top-level flag `key`, dependent flag `key`,
+ * `evaluationRuntime`, and timestamp strings (`createdAt`, `updatedAt`, `lastCalledAt`,
+ * `scheduledAt`, `executedAt`, `endDate`) are passed through unchanged; multivariate variant keys
+ * are passed through `sanitizeText`.
  */
 type RedactText = (text: string) => string;
 

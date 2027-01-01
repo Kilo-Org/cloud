@@ -1,7 +1,8 @@
 import { kilocode_users, type WorkerDb } from '@kilocode/db';
 import { findKiloUserPepper } from '@kilocode/worker-utils/kilo-token-auth';
 import { withTimeout } from '@kilocode/worker-utils';
-import { and, inArray, isNotNull, or } from 'drizzle-orm';
+import { isBlockedAccount } from '@kilocode/worker-utils/account-access';
+import { inArray } from 'drizzle-orm';
 import {
   ContainerAccountBlockedError,
   ContainerCapacityUnavailableError,
@@ -92,17 +93,15 @@ export async function readContainerAccountBlocked(
 ): Promise<boolean> {
   const users = containerAccountUserIds(input);
   if (users.length === 0) return false;
-  const [blocked] = await db
-    .select({ id: kilocode_users.id })
+  const rows = await db
+    .select({
+      id: kilocode_users.id,
+      blocked_at: kilocode_users.blocked_at,
+      blocked_reason: kilocode_users.blocked_reason,
+    })
     .from(kilocode_users)
-    .where(
-      and(
-        inArray(kilocode_users.id, users),
-        or(isNotNull(kilocode_users.blocked_at), isNotNull(kilocode_users.blocked_reason))
-      )
-    )
-    .limit(1);
-  return blocked !== undefined;
+    .where(inArray(kilocode_users.id, users));
+  return rows.length !== users.length || rows.some(row => isBlockedAccount(row));
 }
 
 async function retryAccountRead<T>(read: () => Promise<T>): Promise<T> {
@@ -127,14 +126,14 @@ export async function assertContainerAccountAvailable(
 ): Promise<void> {
   if (!requiresContainerAccountAdmission(env, input)) return;
   const sharedAdmission = options?.accountAdmission;
+  const covered = options?.coveredPersonalUserId;
+  const userIds = containerAccountUserIds(input);
   const coveredUserId =
     sharedAdmission !== undefined &&
-    options?.coveredPersonalUserId !== undefined &&
-    input.actor.type === 'user' &&
-    input.subject.type === 'user' &&
-    input.actor.id === input.subject.id &&
-    input.actor.id === options.coveredPersonalUserId
-      ? input.actor.id
+    covered !== undefined &&
+    userIds.length > 0 &&
+    userIds.every(userId => userId === covered)
+      ? covered
       : undefined;
   let blocked: boolean;
   try {
@@ -142,7 +141,7 @@ export async function assertContainerAccountAvailable(
       sharedAdmission !== undefined && coveredUserId !== undefined
         ? retryAccountRead(async () => {
             const status = await sharedAdmission.read(coveredUserId);
-            return status.blocked;
+            return !status.exists || status.blocked;
           })
         : retryAccountRead(() => readContainerAccountBlocked(getPgDb(env), input)),
       10_000,

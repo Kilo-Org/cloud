@@ -32,13 +32,30 @@ export async function createPreview(
   if (auth.factory)
     throw new V1Failure(403, 'insufficient_scope', 'Workflow previews are not permitted');
   requireRunning(handle);
-  await assertWorkspaceEntitled(env, auth.principal, handle.runtime?.workspace ?? null);
+  const entitlement = assertWorkspaceEntitled(
+    env,
+    auth.principal,
+    handle.runtime?.workspace ?? null
+  );
   const { sandboxId } = handle;
-  const target = await getSandboxControlStub(env, sandboxId).previewTarget({
-    ownerId: auth.principal.userId,
-    organizationId: auth.principal.orgId,
-    scopeId: handle.row.worktreeId,
-  });
+  const targetOutcome = getSandboxControlStub(env, sandboxId)
+    .previewTarget({
+      ownerId: auth.principal.userId,
+      organizationId: auth.principal.orgId,
+      scopeId: handle.row.worktreeId,
+    })
+    .then(
+      value => ({ ok: true as const, value }),
+      (error: unknown) => ({ ok: false as const, error })
+    );
+  const secretOutcome = readCloudAgentStreamTicketSecret(env).then(
+    value => ({ ok: true as const, value }),
+    (error: unknown) => ({ ok: false as const, error })
+  );
+  await entitlement;
+  const targetResult = await targetOutcome;
+  if (!targetResult.ok) throw targetResult.error;
+  const { value: target } = targetResult;
   if (target.status !== 'ok' || target.allocationGeneration === undefined) {
     throw new V1Failure(409, 'sandbox_not_running', 'The sandbox is not ready for this preview');
   }
@@ -63,7 +80,9 @@ export async function createPreview(
       retryAfterSeconds: 2,
     });
   }
-  const secret = await readCloudAgentStreamTicketSecret(env);
+  const secretResult = await secretOutcome;
+  if (!secretResult.ok) throw secretResult.error;
+  const secret = secretResult.value;
   if (!secret) {
     throw new V1Failure(503, 'preview_unavailable', 'Previews are not configured', {
       retryable: true,

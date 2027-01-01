@@ -1546,6 +1546,46 @@ describe('the credential hash lookup', () => {
     }
   });
 
+  it('reports the configured observe timeout when wall time advances before the probe starts', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    let tick = Date.now();
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => {
+      tick += 1;
+      return tick;
+    });
+    try {
+      resetObservePersonalDomainSsoCache();
+      const row = {
+        ...patRow('pat-observe-scheduling-gap'),
+        primaryEmail: 'alice@scheduling-gap.example',
+      };
+      const slowGate = Promise.withResolvers<UtsSsoResolveResponse>();
+      const slowSso: SsoAuthority = () => slowGate.promise;
+      const observed = await lookupPatHash(
+        HASH,
+        async () => row,
+        4,
+        lookupLimiter(),
+        Date.now(),
+        'target',
+        slowSso,
+        { personalDomainSsoMode: 'observe', observeTimeoutMs: 20 }
+      );
+      expect(observed.status).toBe('found');
+      expect(JSON.parse(String(warn.mock.calls[0]?.[0]))).toMatchObject({
+        event: 'uts.grant.personal_domain_sso_timeout',
+        flow: 'pat_lookup',
+        mode: 'observe',
+        hasProof: false,
+        clientKind: 'first_party',
+        timeoutMs: 20,
+      });
+    } finally {
+      nowSpy.mockRestore();
+      warn.mockRestore();
+    }
+  });
+
   it('classifies an expired observe deadline before the authority fetch starts as a timeout', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     try {

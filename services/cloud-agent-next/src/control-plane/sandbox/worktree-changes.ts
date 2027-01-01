@@ -40,6 +40,8 @@ export type SharedWorktreeChangesInput = {
   };
 };
 
+const WORKTREE_CHANGES_PURGE_BATCH_SIZE = 128;
+
 /** The marker of a session that reads the worktree's changes and gets its ready notifications. */
 export function worktreeSubscriberKey(worktreeId: string, sessionId: string): string {
   return `worktree_changes/${worktreeId}/subscribers/${sessionId}`;
@@ -111,6 +113,9 @@ export function createSharedWorktreeChanges(deps: {
           files: snapshot.files.map(file => ({ ...file, revision })),
         };
         const migratedFiles = files.map(file => ({ ...file, revision }));
+        const migratedKeys = new Set(
+          migratedFiles.map(file => `${WORKTREE_FILE_PREFIX}${worktreeFileIdentity(file)}`)
+        );
         const projection: WorktreeChangeStatesProjection = {
           revision,
           states: worktreeChangeStatesFromRecords(migratedSnapshot, migratedFiles),
@@ -119,7 +124,7 @@ export function createSharedWorktreeChanges(deps: {
         try {
           storage.transactionSync(() => {
             for (const [key] of storage.kv.list({ prefix: WORKTREE_FILE_PREFIX })) {
-              storage.kv.delete(key);
+              if (!migratedKeys.has(key)) storage.kv.delete(key);
             }
             for (const file of migratedFiles) {
               storage.kv.put(`${WORKTREE_FILE_PREFIX}${worktreeFileIdentity(file)}`, file);
@@ -294,15 +299,29 @@ export function createSharedWorktreeChanges(deps: {
       captures.set(key, entry);
       return entry.promise.then(result => projectWorktreeChangesRefreshResult(result, request));
     },
-    purge(worktreeId: string) {
+    async purge(worktreeId: string): Promise<void> {
       const prefix = savedPrefix(worktreeId);
       snapshotCache.invalidate(worktreeId);
       try {
-        deps.storage.transactionSync(() => {
-          for (const [key] of deps.storage.kv.list({ prefix })) {
-            deps.storage.kv.delete(key);
-          }
-        });
+        let startAfter: string | undefined;
+        while (true) {
+          const page = Array.from(
+            deps.storage.kv.list(
+              startAfter === undefined
+                ? { prefix, limit: WORKTREE_CHANGES_PURGE_BATCH_SIZE }
+                : { prefix, limit: WORKTREE_CHANGES_PURGE_BATCH_SIZE, startAfter }
+            )
+          );
+          if (page.length === 0) break;
+          const keys = page.map(([key]) => key);
+          deps.storage.transactionSync(() => {
+            for (const key of keys) deps.storage.kv.delete(key);
+          });
+          if (page.length < WORKTREE_CHANGES_PURGE_BATCH_SIZE) break;
+          const lastKey = keys[keys.length - 1];
+          if (lastKey === undefined) break;
+          startAfter = lastKey;
+        }
       } finally {
         snapshotCache.invalidate(worktreeId);
       }

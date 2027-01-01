@@ -134,7 +134,10 @@ export function consumeOidcJti(
 
 /**
  * Enforces DO-side GitHub OIDC expiry (`nowMs < (exp + TOKEN_CLOCK_SKEW_SECONDS) * 1000`) and
- * consumes `jti` with a tombstone past worker acceptance + DO RPC budget.
+ * consumes `jti` with a tombstone past worker acceptance + DO RPC budget
+ * (`baseExpSeconds + TOKEN_CLOCK_SKEW_SECONDS + OIDC_JTI_TOMBSTONE_MARGIN_SECONDS`). When
+ * `attestationExp` is `undefined`, skips the expiry check and falls back to a synthetic 600-second
+ * base expiry (`Math.floor(nowMs / 1000) + 600`) before adding those margins.
  */
 export function consumeGithubOidcJti(
   storage: DurableObjectStorage,

@@ -80,6 +80,8 @@ Task read (`GET /tasks/{taskId}`) adds the revision index, current text and deri
       "createdAt": "2026-12-22T00:01:00.000Z"
     }
   ],
+  "taskMachineVersion": 1,
+  "state": "pending",
   "prompt": "Plan and build the private automation feature.",
   "milestones": [
     {
@@ -105,6 +107,7 @@ Task read (`GET /tasks/{taskId}`) adds the revision index, current text and deri
       "description": "Implement the task store.",
       "machineVersion": 1,
       "state": "pending",
+      "version": 1,
       "checklist": [
         {
           "id": "schema",
@@ -124,6 +127,7 @@ Task read (`GET /tasks/{taskId}`) adds the revision index, current text and deri
       "description": "Implement task reads.",
       "machineVersion": 1,
       "state": "pending",
+      "version": 1,
       "checklist": [],
       "conditions": [
         { "condition": "builtin:work_item_state", "workItemId": "A", "state": "done" }
@@ -136,6 +140,7 @@ Task read (`GET /tasks/{taskId}`) adds the revision index, current text and deri
       "description": "Implement task edits.",
       "machineVersion": 1,
       "state": "pending",
+      "version": 1,
       "checklist": [],
       "conditions": [
         { "condition": "builtin:work_item_state", "workItemId": "A", "state": "done" }
@@ -148,6 +153,7 @@ Task read (`GET /tasks/{taskId}`) adds the revision index, current text and deri
       "description": "Verify both branches together.",
       "machineVersion": 1,
       "state": "pending",
+      "version": 1,
       "checklist": [],
       "conditions": [
         { "condition": "builtin:work_item_state", "workItemId": "B", "state": "done" },
@@ -217,6 +223,11 @@ Task read (`GET /tasks/{taskId}`) adds the revision index, current text and deri
   units with more than one distinct prerequisite. `graph.ready` units have every condition satisfied
   by current unit states; `graph.waiting` maps each waiting unit to structured unmet-condition reasons.
   Order is always positional and never implies a dependency.
+
+Task and task revision reads also include `state` (the current task machine state) and
+`taskMachineVersion` (the pinned task machine version); each unit includes `version`, its unit
+instance row version used to guard transition commands. Task summaries and revision index entries
+remain metadata-only and do not include `state`, `taskMachineVersion` or unit `version`.
 
 A dependency binding has this stable transition-consumer shape:
 
@@ -288,11 +299,6 @@ Creates a task from a prompt and configuration pin. Required header: `Idempotenc
 ```
 
 - `configurationId`, `configurationRevisionId` and non-empty `prompt` are required.
-Task and task revision reads also include `state` (the current task machine state) and
-`taskMachineVersion` (the pinned task machine version); each unit includes `version`, its unit
-instance row version used to guard transition commands. Task summaries keep the metadata-only shape
-above.
-
 - `milestones`, `units` and `machineVersion` are optional. Omit `units` and `milestones` to save a
   prompt-only draft. A single unit with no `milestoneId` is a direct unit with no synthetic group.
 - Milestone `plan` and `exitCriteria` are optional; `outline` defaults to `false`.

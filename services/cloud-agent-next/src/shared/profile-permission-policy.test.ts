@@ -52,6 +52,27 @@ function resolveWithToolGlobs(
   return action;
 }
 
+describe('matchesKiloPermissionPattern', () => {
+  it('treats a trailing space-star as optional arguments', () => {
+    expect(matchesKiloPermissionPattern('git log', 'git log *')).toBe(true);
+    expect(matchesKiloPermissionPattern('git log --oneline', 'git log *')).toBe(true);
+    expect(matchesKiloPermissionPattern('git logs', 'git log *')).toBe(false);
+  });
+
+  it('matches wildcards, single characters, literals, and path separators', () => {
+    expect(matchesKiloPermissionPattern('ls -la', 'ls ?*')).toBe(true);
+    expect(matchesKiloPermissionPattern('ls', 'ls ?*')).toBe(false);
+    expect(matchesKiloPermissionPattern('ls -', 'ls ?')).toBe(true);
+    expect(matchesKiloPermissionPattern('ls -a', 'ls ?')).toBe(false);
+    expect(matchesKiloPermissionPattern('git log --output=/tmp/x', 'git log *--output*')).toBe(
+      true
+    );
+    expect(matchesKiloPermissionPattern('dir/file', 'dir\\*')).toBe(true);
+    expect(matchesKiloPermissionPattern('a.b', 'a.b')).toBe(true);
+    expect(matchesKiloPermissionPattern('axb', 'a.b')).toBe(false);
+  });
+});
+
 const reviewSession: PermissionMap = {
   edit: 'deny',
   bash: {

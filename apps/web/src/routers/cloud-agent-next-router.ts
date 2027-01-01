@@ -60,6 +60,10 @@ import {
 } from '@/lib/cloud-agent/gitlab-integration-helpers';
 import {
   fetchRepositoryUsageByKey,
+  filterRepositoriesBySearch,
+  paginateRepositories,
+  REPOSITORY_PAGE_MAX_LIMIT,
+  REPOSITORY_SEARCH_MAX_LENGTH,
   sortRepositoriesByUsage,
 } from '@/lib/cloud-agent/order-repositories';
 import {
@@ -216,6 +220,51 @@ import {
   sessionReadTrpcError,
   throwIfCallerAborted,
 } from '@/lib/session-trpc-errors';
+
+function hasRepositoryQuery(input: { search?: string; limit?: number; offset?: number }): boolean {
+  return (
+    input.search !== undefined ||
+    input.limit !== undefined ||
+    (input.offset !== undefined && input.offset !== 0)
+  );
+}
+
+/**
+ * Loads the provider snapshot and, when it can affect the result, the caller's
+ * usage ranking. A listing without a search filter overlaps both independent
+ * reads; a search filters the snapshot first so it can skip ranking entirely
+ * for empty or single-repository matches.
+ */
+async function loadPersonalRepositoriesForListing<
+  R extends { repositories: { fullName: string }[] },
+>(params: {
+  userId: string;
+  headersList?: Headers;
+  search?: string;
+  fetchRepositories: () => Promise<R>;
+}): Promise<{
+  result: R;
+  repositories: R['repositories'];
+  usageByKey: Awaited<ReturnType<typeof fetchRepositoryUsageByKey>>;
+}> {
+  const loadUsage = () =>
+    fetchRepositoryUsageByKey({
+      userId: params.userId,
+      organizationId: null,
+      ...(params.headersList === undefined ? {} : { headersList: params.headersList }),
+    });
+
+  const search = params.search?.trim();
+  if (!search) {
+    const [result, usageByKey] = await Promise.all([params.fetchRepositories(), loadUsage()]);
+    return { result, repositories: result.repositories, usageByKey };
+  }
+
+  const result = await params.fetchRepositories();
+  const repositories = filterRepositoriesBySearch(result.repositories, search);
+  const usageByKey = repositories.length <= 1 ? null : await loadUsage();
+  return { result, repositories, usageByKey };
+}
 
 const WORKSPACE_ARTIFACT_NOT_FOUND_MESSAGE = 'Workspace artifact not found';
 const SESSION_NOT_FOUND_MESSAGE = WORKER_SESSION_NOT_FOUND_MESSAGE;
@@ -1839,6 +1888,9 @@ export const cloudAgentNextRouter = createTRPCRouter({
     .input(
       z.object({
         forceRefresh: z.boolean().optional().default(false),
+        search: z.string().max(REPOSITORY_SEARCH_MAX_LENGTH).optional(),
+        limit: z.number().int().min(1).max(REPOSITORY_PAGE_MAX_LIMIT).optional(),
+        offset: z.number().int().min(0).optional(),
       })
     )
     .output(
@@ -1860,28 +1912,37 @@ export const cloudAgentNextRouter = createTRPCRouter({
         errorMessage: z.string().optional(),
         unavailableReason: z.enum(GITHUB_INTEGRATION_UNAVAILABLE_REASONS).optional(),
         partial: z.boolean().optional(),
+        totalCount: z.number().int().optional(),
+        hasMore: z.boolean().optional(),
       })
     )
     .query(async ({ ctx, input }) => {
-      const [result, usageByKey] = await Promise.all([
-        fetchGitHubRepositoriesForUser(ctx.user.id, input.forceRefresh),
-        fetchRepositoryUsageByKey({
-          userId: ctx.user.id,
-          organizationId: null,
-          ...(ctx.headersList === undefined ? {} : { headersList: ctx.headersList }),
-        }),
-      ]);
+      const { result, repositories, usageByKey } = await loadPersonalRepositoriesForListing({
+        userId: ctx.user.id,
+        ...(ctx.headersList === undefined ? {} : { headersList: ctx.headersList }),
+        ...(input.search === undefined ? {} : { search: input.search }),
+        fetchRepositories: () => fetchGitHubRepositoriesForUser(ctx.user.id, input.forceRefresh),
+      });
+      const sortedRepositories = sortRepositoriesByUsage({
+        platform: 'github',
+        repositories,
+        usageByKey,
+      });
+      const page = hasRepositoryQuery(input)
+        ? paginateRepositories({
+            repositories: sortedRepositories,
+            ...(input.limit === undefined ? {} : { limit: input.limit }),
+            ...(input.offset === undefined ? {} : { offset: input.offset }),
+          })
+        : null;
       return {
-        repositories: sortRepositoriesByUsage({
-          platform: 'github',
-          repositories: result.repositories,
-          usageByKey,
-        }),
+        repositories: page === null ? sortedRepositories : page.repositories,
         integrationInstalled: result.integrationInstalled,
         syncedAt: result.syncedAt,
         errorMessage: result.errorMessage,
         unavailableReason: result.unavailableReason,
         partial: result.partial,
+        ...(page === null ? {} : { totalCount: page.totalCount, hasMore: page.hasMore }),
       };
     }),
 
@@ -1893,6 +1954,9 @@ export const cloudAgentNextRouter = createTRPCRouter({
     .input(
       z.object({
         forceRefresh: z.boolean().optional().default(false),
+        search: z.string().max(REPOSITORY_SEARCH_MAX_LENGTH).optional(),
+        limit: z.number().int().min(1).max(REPOSITORY_PAGE_MAX_LIMIT).optional(),
+        offset: z.number().int().min(0).optional(),
       })
     )
     .output(
@@ -1908,27 +1972,36 @@ export const cloudAgentNextRouter = createTRPCRouter({
         integrationInstalled: z.boolean(),
         syncedAt: z.string().nullish(),
         errorMessage: z.string().optional(),
+        totalCount: z.number().int().optional(),
+        hasMore: z.boolean().optional(),
       })
     )
     .query(async ({ ctx, input }) => {
-      const [result, usageByKey] = await Promise.all([
-        fetchGitLabRepositoriesForUser(ctx.user.id, input.forceRefresh),
-        fetchRepositoryUsageByKey({
-          userId: ctx.user.id,
-          organizationId: null,
-          ...(ctx.headersList === undefined ? {} : { headersList: ctx.headersList }),
-        }),
-      ]);
+      const { result, repositories, usageByKey } = await loadPersonalRepositoriesForListing({
+        userId: ctx.user.id,
+        ...(ctx.headersList === undefined ? {} : { headersList: ctx.headersList }),
+        ...(input.search === undefined ? {} : { search: input.search }),
+        fetchRepositories: () => fetchGitLabRepositoriesForUser(ctx.user.id, input.forceRefresh),
+      });
+      const sortedRepositories = sortRepositoriesByUsage({
+        platform: 'gitlab',
+        repositories,
+        usageByKey,
+        gitlabInstanceUrl: result.instanceUrl,
+      });
+      const page = hasRepositoryQuery(input)
+        ? paginateRepositories({
+            repositories: sortedRepositories,
+            ...(input.limit === undefined ? {} : { limit: input.limit }),
+            ...(input.offset === undefined ? {} : { offset: input.offset }),
+          })
+        : null;
       return {
-        repositories: sortRepositoriesByUsage({
-          platform: 'gitlab',
-          repositories: result.repositories,
-          usageByKey,
-          gitlabInstanceUrl: result.instanceUrl,
-        }),
+        repositories: page === null ? sortedRepositories : page.repositories,
         integrationInstalled: result.integrationInstalled,
         syncedAt: result.syncedAt,
         errorMessage: result.errorMessage,
+        ...(page === null ? {} : { totalCount: page.totalCount, hasMore: page.hasMore }),
       };
     }),
 

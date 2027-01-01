@@ -284,5 +284,12 @@ actions `publish_artifact`, `accept_artifact`, `withdraw_artifact`, `record_cons
 `context_link:<id>`. Journal rows and idempotency records never store handoff summary/notes text.
 Publication revisions, acceptance receipts, consumption and acknowledgment receipts, handoff
 revisions/outputs and context links are immutable and retained across later publications, repins
-and document retirement. Cleanup of unreferenced pending Blob content follows the existing staged
-content boundary; account erasure and disposable cleanup remain separate work.
+and document retirement. The hourly `/api/cron/reap-abandoned-kfactory-uploads` job reaps pending
+or abandoned content versions and unpinned instruction uploads older than one hour in bounded
+batches: up to 25 rows per call and up to 10 batches per kind within its 120-second work budget.
+Ready content versions and ready or attempt-pinned instruction versions are retained until owner
+erasure. Account deletion runs the `kfactory_data` deletion-queue step, which deletes owner Blob
+objects and then invokes `factory.erase_owner_data` for both the workspace-prefixed and legacy bare
+owner ids. Organization deletion drains `purge_kfactory_organization` outbox rows to erase only
+that organization's workspace. See [KFactory operations](kfactory-operations.md) for the full
+retention, legacy-data and rollback contract.

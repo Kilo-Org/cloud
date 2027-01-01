@@ -167,3 +167,9 @@ export const WORKER_SECRET_CONTRACTS = {
 } as const;
 
 export type WorkerSecretContractWorkload = keyof typeof WORKER_SECRET_CONTRACTS;
+
+export {
+  BOUNCER_APP_POLICY_SCOPES,
+  WEB_PRODUCTION_SECRET_NAMES,
+  type WebProductionSecretName,
+} from './worker-secrets.generated';

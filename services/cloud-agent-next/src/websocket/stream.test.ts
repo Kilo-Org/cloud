@@ -1350,6 +1350,362 @@ describe('stream handler handleStreamRequest', () => {
     expect(frames.at(-1)?.streamEventType).toBe('bootstrap.complete');
   });
 
+  it('sends the sandbox status snapshot after preparation snapshots and before bootstrap.complete', async () => {
+    const serverWs = makeFakeWebSocket();
+    mockWebSocketPair(serverWs);
+    const snapshot = {
+      status: 'active',
+      provider: 'Cloudflare',
+      observedAt: 1_700_000_000_000,
+      detailCode: 'sandbox_ready',
+      inactivityTimeoutMs: null,
+      estimatedSleepAt: null,
+    } as const;
+    const preparation = {
+      ...makeEvent(4, JSON.stringify({ step: 'setup' })),
+      stream_event_type: 'preparing',
+    };
+    const handler = createStreamHandler(makeFakeState(), makeFakeEventQueries([]), SESSION_ID, {
+      getPreparationSnapshots: async () => [preparation],
+      getSandboxStatus: async () => snapshot,
+    });
+
+    await handler.handleStreamRequest(
+      new Request(
+        'https://example.com/stream?bootstrap=true&eventTypes=preparing,cloud.sandbox.status',
+        {
+          headers: { Upgrade: 'websocket' },
+        }
+      )
+    );
+
+    const frames = parseSentMessages(serverWs);
+    const types = frames.map(frame => frame.streamEventType);
+    const preparationIndex = types.indexOf('preparing');
+    const sandboxIndex = types.indexOf('cloud.sandbox.status');
+    const bootstrapIndex = types.lastIndexOf('bootstrap.complete');
+    expect(preparationIndex).toBeGreaterThanOrEqual(0);
+    expect(sandboxIndex).toBeGreaterThan(preparationIndex);
+    expect(bootstrapIndex).toBeGreaterThan(sandboxIndex);
+    expect(frames[sandboxIndex]).toMatchObject({
+      eventId: 0,
+      sessionId: SESSION_ID,
+      streamEventType: 'cloud.sandbox.status',
+      data: snapshot,
+    });
+  });
+
+  it('skips the sandbox status snapshot when eventTypes excludes it', async () => {
+    const serverWs = makeFakeWebSocket();
+    mockWebSocketPair(serverWs);
+    const getSandboxStatus = vi.fn(
+      async () =>
+        ({
+          status: 'active',
+          provider: 'Cloudflare',
+          observedAt: 1_700_000_000_000,
+          detailCode: 'sandbox_ready',
+          inactivityTimeoutMs: null,
+          estimatedSleepAt: null,
+        }) as const
+    );
+    const handler = createStreamHandler(makeFakeState(), makeFakeEventQueries([]), SESSION_ID, {
+      getSandboxStatus,
+    });
+
+    await handler.handleStreamRequest(
+      new Request('https://example.com/stream?eventTypes=preparing,cloud.status', {
+        headers: { Upgrade: 'websocket' },
+      })
+    );
+
+    expect(getSandboxStatus).not.toHaveBeenCalled();
+    expect(
+      parseSentMessages(serverWs).some(frame => frame.streamEventType === 'cloud.sandbox.status')
+    ).toBe(false);
+  });
+
+  it('keeps the handshake open when deriving the sandbox status fails', async () => {
+    const serverWs = makeFakeWebSocket();
+    mockWebSocketPair(serverWs);
+    const handler = createStreamHandler(makeFakeState(), makeFakeEventQueries([]), SESSION_ID, {
+      getSandboxStatus: async () => {
+        throw new Error('sandbox status unavailable');
+      },
+    });
+
+    await handler.handleStreamRequest(
+      new Request('https://example.com/stream?bootstrap=true', {
+        headers: { Upgrade: 'websocket' },
+      })
+    );
+
+    const frames = parseSentMessages(serverWs);
+    expect(frames.some(frame => frame.streamEventType === 'cloud.sandbox.status')).toBe(false);
+    expect(frames.at(-1)?.streamEventType).toBe('bootstrap.complete');
+    expect(serverWs.close).not.toHaveBeenCalled();
+  });
+
+  it('skips the handshake sandbox status read when a live frame already arrived', async () => {
+    const snapshot = {
+      status: 'active',
+      provider: 'Cloudflare',
+      observedAt: 1_700_000_000_200,
+      detailCode: 'sandbox_ready',
+      inactivityTimeoutMs: null,
+      estimatedSleepAt: null,
+    } as const;
+    const serverWs = Object.assign(makeFakeWebSocket(), {
+      deserializeAttachment: () => ({ filters: { sessionId: SESSION_ID }, connectedAt: 0 }),
+    });
+    mockWebSocketPair(serverWs);
+    const state = makeFakeState();
+    vi.spyOn(state, 'getWebSockets').mockReturnValue([serverWs]);
+    const getSandboxStatus = vi.fn(async () => ({
+      ...snapshot,
+      observedAt: snapshot.observedAt - 100,
+    }));
+    const handler = createStreamHandler(state, makeFakeEventQueries([]), SESSION_ID, {
+      getSandboxStatus,
+      getPreparationSnapshots: async () => {
+        await handler.broadcastEvent({
+          id: 0,
+          execution_id: '',
+          session_id: SESSION_ID,
+          stream_event_type: 'cloud.sandbox.status',
+          payload: JSON.stringify(snapshot),
+          timestamp: snapshot.observedAt,
+        });
+        return [];
+      },
+    });
+
+    await handler.handleStreamRequest(
+      new Request('https://example.com/stream', { headers: { Upgrade: 'websocket' } })
+    );
+
+    expect(getSandboxStatus).not.toHaveBeenCalled();
+    const statusFrames = parseSentMessages(serverWs).filter(
+      frame => frame.streamEventType === 'cloud.sandbox.status'
+    );
+    expect(statusFrames).toHaveLength(1);
+    expect(statusFrames[0]?.data).toEqual(snapshot);
+  });
+
+  it('deduplicates sandbox status frames and rejects stale ones per socket', async () => {
+    const snapshot = {
+      status: 'active',
+      provider: 'Cloudflare',
+      observedAt: 1_700_000_000_000,
+      detailCode: 'sandbox_ready',
+      inactivityTimeoutMs: null,
+      estimatedSleepAt: null,
+    } as const;
+    const serverWs = Object.assign(makeFakeWebSocket(), {
+      deserializeAttachment: () => ({ filters: { sessionId: SESSION_ID }, connectedAt: 0 }),
+    });
+    mockWebSocketPair(serverWs);
+    const state = makeFakeState();
+    vi.spyOn(state, 'getWebSockets').mockReturnValue([serverWs]);
+    const handler = createStreamHandler(state, makeFakeEventQueries([]), SESSION_ID, {
+      getSandboxStatus: async () => snapshot,
+    });
+    const sendStatus = (data: { observedAt: number } & Record<string, unknown>) =>
+      handler.broadcastEvent({
+        id: 0,
+        execution_id: '',
+        session_id: SESSION_ID,
+        stream_event_type: 'cloud.sandbox.status',
+        payload: JSON.stringify(data),
+        timestamp: data.observedAt,
+      });
+
+    await handler.handleStreamRequest(
+      new Request('https://example.com/stream?eventTypes=cloud.sandbox.status', {
+        headers: { Upgrade: 'websocket' },
+      })
+    );
+    await sendStatus({ ...snapshot, observedAt: snapshot.observedAt + 50 });
+    const newer = {
+      ...snapshot,
+      status: 'sleeping' as const,
+      detailCode: 'sandbox_stopped' as const,
+      observedAt: snapshot.observedAt + 100,
+    };
+    await sendStatus(newer);
+    await sendStatus({
+      ...snapshot,
+      status: 'starting',
+      detailCode: 'sandbox_starting',
+      observedAt: snapshot.observedAt + 75,
+    });
+
+    const statusFrames = parseSentMessages(serverWs).filter(
+      frame => frame.streamEventType === 'cloud.sandbox.status'
+    );
+    expect(statusFrames.map(frame => frame.data)).toEqual([snapshot, newer]);
+  });
+
+  it('does not let a slower handshake status overwrite a newer live frame', async () => {
+    const newer = {
+      status: 'active',
+      provider: 'Cloudflare',
+      observedAt: 1_700_000_000_200,
+      detailCode: 'sandbox_ready',
+      inactivityTimeoutMs: null,
+      estimatedSleepAt: null,
+    } as const;
+    const serverWs = Object.assign(makeFakeWebSocket(), {
+      deserializeAttachment: () => ({ filters: { sessionId: SESSION_ID }, connectedAt: 0 }),
+    });
+    mockWebSocketPair(serverWs);
+    const state = makeFakeState();
+    vi.spyOn(state, 'getWebSockets').mockReturnValue([serverWs]);
+    const getSandboxStatus = vi.fn(() => {
+      void handler.broadcastEvent({
+        id: 0,
+        execution_id: '',
+        session_id: SESSION_ID,
+        stream_event_type: 'cloud.sandbox.status',
+        payload: JSON.stringify(newer),
+        timestamp: newer.observedAt,
+      });
+      return Promise.resolve({
+        ...newer,
+        status: 'sleeping' as const,
+        detailCode: 'sandbox_stopped' as const,
+        observedAt: newer.observedAt - 100,
+      });
+    });
+    const handler = createStreamHandler(state, makeFakeEventQueries([]), SESSION_ID, {
+      getSandboxStatus,
+    });
+
+    await handler.handleStreamRequest(
+      new Request('https://example.com/stream?eventTypes=cloud.sandbox.status', {
+        headers: { Upgrade: 'websocket' },
+      })
+    );
+
+    expect(getSandboxStatus).toHaveBeenCalledOnce();
+    const statusFrames = parseSentMessages(serverWs).filter(
+      frame => frame.streamEventType === 'cloud.sandbox.status'
+    );
+    expect(statusFrames).toHaveLength(1);
+    expect(statusFrames[0]?.data).toEqual(newer);
+  });
+
+  it('does not let a timed-out handshake snapshot replace a live frame', async () => {
+    const live = {
+      status: 'active',
+      provider: 'Cloudflare',
+      observedAt: 1_700_000_000_200,
+      detailCode: 'sandbox_ready',
+      inactivityTimeoutMs: null,
+      estimatedSleepAt: null,
+    } as const;
+    const serverWs = Object.assign(makeFakeWebSocket(), {
+      deserializeAttachment: () => ({ filters: { sessionId: SESSION_ID }, connectedAt: 0 }),
+    });
+    mockWebSocketPair(serverWs);
+    const state = makeFakeState();
+    vi.spyOn(state, 'getWebSockets').mockReturnValue([serverWs]);
+    const getSandboxStatus = vi.fn(async () => {
+      await handler.broadcastEvent({
+        id: 0,
+        execution_id: '',
+        session_id: SESSION_ID,
+        stream_event_type: 'cloud.sandbox.status',
+        payload: JSON.stringify(live),
+        timestamp: live.observedAt,
+      });
+      return {
+        status: 'unknown' as const,
+        provider: 'Unknown' as const,
+        observedAt: live.observedAt + 1_000,
+        detailCode: 'status_unavailable' as const,
+        inactivityTimeoutMs: null,
+        estimatedSleepAt: null,
+      };
+    });
+    const handler = createStreamHandler(state, makeFakeEventQueries([]), SESSION_ID, {
+      getSandboxStatus,
+    });
+
+    await handler.handleStreamRequest(
+      new Request('https://example.com/stream?eventTypes=cloud.sandbox.status', {
+        headers: { Upgrade: 'websocket' },
+      })
+    );
+    const newer = {
+      ...live,
+      status: 'sleeping' as const,
+      detailCode: 'sandbox_stopped' as const,
+      observedAt: live.observedAt + 500,
+    };
+    await handler.broadcastEvent({
+      id: 0,
+      execution_id: '',
+      session_id: SESSION_ID,
+      stream_event_type: 'cloud.sandbox.status',
+      payload: JSON.stringify(newer),
+      timestamp: newer.observedAt,
+    });
+
+    const statusFrames = parseSentMessages(serverWs).filter(
+      frame => frame.streamEventType === 'cloud.sandbox.status'
+    );
+    expect(statusFrames.map(frame => frame.data)).toEqual([live, newer]);
+  });
+
+  it('sends a newer valid handshake snapshot that arrived after a live frame', async () => {
+    const live = {
+      status: 'active',
+      provider: 'Cloudflare',
+      observedAt: 1_700_000_000_200,
+      detailCode: 'sandbox_ready',
+      inactivityTimeoutMs: null,
+      estimatedSleepAt: null,
+    } as const;
+    const newer = {
+      ...live,
+      status: 'sleeping' as const,
+      detailCode: 'sandbox_stopped' as const,
+      observedAt: live.observedAt + 500,
+    } as const;
+    const serverWs = Object.assign(makeFakeWebSocket(), {
+      deserializeAttachment: () => ({ filters: { sessionId: SESSION_ID }, connectedAt: 0 }),
+    });
+    mockWebSocketPair(serverWs);
+    const state = makeFakeState();
+    vi.spyOn(state, 'getWebSockets').mockReturnValue([serverWs]);
+    const getSandboxStatus = vi.fn(async () => {
+      await handler.broadcastEvent({
+        id: 0,
+        execution_id: '',
+        session_id: SESSION_ID,
+        stream_event_type: 'cloud.sandbox.status',
+        payload: JSON.stringify(live),
+        timestamp: live.observedAt,
+      });
+      return newer;
+    });
+    const handler = createStreamHandler(state, makeFakeEventQueries([]), SESSION_ID, {
+      getSandboxStatus,
+    });
+
+    await handler.handleStreamRequest(
+      new Request('https://example.com/stream?eventTypes=cloud.sandbox.status', {
+        headers: { Upgrade: 'websocket' },
+      })
+    );
+
+    const statusFrames = parseSentMessages(serverWs).filter(
+      frame => frame.streamEventType === 'cloud.sandbox.status'
+    );
+    expect(statusFrames.map(frame => frame.data)).toEqual([live, newer]);
+  });
+
   it('preserves legacy rebuild preparation over historical readiness on reconnect', async () => {
     const serverWs = makeFakeWebSocket();
     mockWebSocketPair(serverWs);

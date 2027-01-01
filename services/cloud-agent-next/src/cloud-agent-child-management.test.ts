@@ -1011,6 +1011,58 @@ describe('listCloudAgentChildSessions', () => {
     expect(parent.recordVerifiedChildren).not.toHaveBeenCalled();
   });
 
+  it('lists a full verified page with one batched access check and no child metadata RPCs', async () => {
+    const ids = Array.from(
+      { length: 50 },
+      (_, index) =>
+        `workspace_${index.toString(16).padStart(8, '0')}-bbbb-4bbb-8bbb-${index
+          .toString(16)
+          .padStart(12, '0')}`
+    );
+    const parent = stub({
+      listChildren: vi.fn().mockResolvedValue({
+        sessions: ids.map((cloudAgentSessionId, index) => ({
+          cloudAgentSessionId,
+          initialMessageId: `msg_${index.toString().padStart(26, '0')}`,
+          worktreeId: `worktree_${cloudAgentSessionId.slice('workspace_'.length)}`,
+          lineageVerified: true,
+        })),
+        nextCursor: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee',
+      }),
+    });
+    getSandboxSessionStubMock.mockImplementation((_env, _owner, sessionId) => {
+      if (sessionId === PARENT_ID) return parent;
+      throw new Error(`unexpected child stub for ${sessionId}`);
+    });
+    resolveCurrentSessionsAccessMock.mockResolvedValue(
+      new Map(ids.map(id => [id, { kiloSessionId: `kilo_${id}`, organizationId: null }]))
+    );
+
+    await expect(
+      listCloudAgentChildSessions({
+        env: {} as never,
+        authority: authority(),
+        limit: 50,
+      })
+    ).resolves.toEqual({
+      sessions: ids.map(cloudAgentSessionId => ({
+        cloudAgentSessionId,
+        initialMessageId: `msg_${ids.indexOf(cloudAgentSessionId).toString().padStart(26, '0')}`,
+        worktreeId: `worktree_${cloudAgentSessionId.slice('workspace_'.length)}`,
+      })),
+      nextCursor: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee',
+    });
+    expect(resolveCurrentSessionsAccessMock).toHaveBeenCalledExactlyOnceWith({
+      env: {} as never,
+      kiloUserId: USER_ID,
+      cloudAgentSessionIds: ids,
+      expectedOrganizationId: null,
+    });
+    expect(getSandboxSessionStubMock).toHaveBeenCalledTimes(1);
+    expect(parent.getMetadata).not.toHaveBeenCalled();
+    expect(parent.recordVerifiedChildren).not.toHaveBeenCalled();
+  });
+
   it('persists newly verified accessible children in one batched call', async () => {
     const scoped = authority();
     const secondChildId = 'workspace_dddddddd-dddd-4ddd-8ddd-dddddddddddd';

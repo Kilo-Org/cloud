@@ -481,10 +481,11 @@ async function resolveBuilderNetworkSecretBatch(
   }
   if (envelopeEntries.length === 0) return outcomes as NetworkSecretBatchResolution[];
   const cache = cacheFor(input.store);
+  const hits: { index: number; secret: EnvelopeSecret; cached: string }[] = [];
   const misses: { index: number; secret: EnvelopeSecret; cacheKey: string }[] = [];
+  const cachedAt = readNow();
   for (const entry of envelopeEntries) {
     const cacheKey = envelopeCacheKey(entry.secret);
-    const cachedAt = readNow();
     let cached: string | undefined;
     try {
       cached = readCachedSecret(cache, cacheKey, cachedAt);
@@ -494,16 +495,36 @@ async function resolveBuilderNetworkSecretBatch(
     }
     if (cached === undefined) {
       misses.push({ index: entry.index, secret: entry.secret, cacheKey });
-      continue;
+    } else {
+      hits.push({ index: entry.index, secret: entry.secret, cached });
     }
+  }
+  if (hits.length === 0 && misses.length === 0) return outcomes as NetworkSecretBatchResolution[];
+  let checkedLive = false;
+  if (hits.length > 0) {
+    let current: ReturnType<typeof stillLive> = null;
     try {
-      if (!stillLive(cachedAt)) {
-        outcomes[entry.index] = { ok: true, result: null };
-        continue;
-      }
-      outcomes[entry.index] = { ok: true, result: resolvedNetworkSecret(entry.secret, cached) };
+      current = stillLive(cachedAt);
     } catch (error) {
-      outcomes[entry.index] = networkSecretBatchFailure(error);
+      for (const entry of hits) outcomes[entry.index] = networkSecretBatchFailure(error);
+      for (const miss of misses) outcomes[miss.index] = networkSecretBatchFailure(error);
+      return outcomes as NetworkSecretBatchResolution[];
+    }
+    if (!current) {
+      for (const entry of hits) outcomes[entry.index] = { ok: true, result: null };
+      for (const miss of misses) outcomes[miss.index] = { ok: true, result: null };
+      return outcomes as NetworkSecretBatchResolution[];
+    }
+    checkedLive = true;
+    for (const entry of hits) {
+      try {
+        outcomes[entry.index] = {
+          ok: true,
+          result: resolvedNetworkSecret(entry.secret, entry.cached),
+        };
+      } catch (error) {
+        outcomes[entry.index] = networkSecretBatchFailure(error);
+      }
     }
   }
   if (misses.length === 0) return outcomes as NetworkSecretBatchResolution[];
@@ -515,6 +536,7 @@ async function resolveBuilderNetworkSecretBatch(
     return outcomes as NetworkSecretBatchResolution[];
   }
   if (keys.legacyPrivateKey && misses.some(miss => !('scheme' in miss.secret.envelope))) {
+    checkedLive = false;
     try {
       await keys.legacyPrivateKey();
     } catch (error) {
@@ -528,14 +550,16 @@ async function resolveBuilderNetworkSecretBatch(
     }
   }
   if (misses.length === 0) return outcomes as NetworkSecretBatchResolution[];
-  try {
-    if (!stillLive(readNow())) {
-      for (const miss of misses) outcomes[miss.index] = { ok: true, result: null };
+  if (!checkedLive) {
+    try {
+      if (!stillLive(readNow())) {
+        for (const miss of misses) outcomes[miss.index] = { ok: true, result: null };
+        return outcomes as NetworkSecretBatchResolution[];
+      }
+    } catch (error) {
+      for (const miss of misses) outcomes[miss.index] = networkSecretBatchFailure(error);
       return outcomes as NetworkSecretBatchResolution[];
     }
-  } catch (error) {
-    for (const miss of misses) outcomes[miss.index] = networkSecretBatchFailure(error);
-    return outcomes as NetworkSecretBatchResolution[];
   }
   const opened = await mapWithKmsConcurrency(misses, async miss => {
     try {
@@ -548,20 +572,33 @@ async function resolveBuilderNetworkSecretBatch(
       return { miss, ok: false as const, error };
     }
   });
+  const openedOk: { miss: (typeof misses)[number]; value: string }[] = [];
   for (const entry of opened) {
     if (!entry.ok) {
       outcomes[entry.miss.index] = networkSecretBatchFailure(entry.error);
       continue;
     }
+    openedOk.push({ miss: entry.miss, value: entry.value });
+  }
+  if (openedOk.length === 0) return outcomes as NetworkSecretBatchResolution[];
+  const afterNow = readNow();
+  let current: ReturnType<typeof stillLive> = null;
+  try {
+    current = stillLive(afterNow);
+  } catch (error) {
+    for (const entry of openedOk) {
+      outcomes[entry.miss.index] = networkSecretBatchFailure(error);
+    }
+    return outcomes as NetworkSecretBatchResolution[];
+  }
+  if (!current) {
+    for (const entry of openedOk) outcomes[entry.miss.index] = { ok: true, result: null };
+    return outcomes as NetworkSecretBatchResolution[];
+  }
+  const expiresAt = Math.min(current.build.deadline_at, afterNow + NETWORK_SECRET_CACHE_TTL_MS);
+  for (const entry of openedOk) {
     try {
-      const afterNow = readNow();
-      const current = stillLive(afterNow);
-      if (!current) {
-        outcomes[entry.miss.index] = { ok: true, result: null };
-        continue;
-      }
       const result = resolvedNetworkSecret(entry.miss.secret, entry.value);
-      const expiresAt = Math.min(current.build.deadline_at, afterNow + NETWORK_SECRET_CACHE_TTL_MS);
       if (expiresAt > afterNow)
         writeCachedSecret(cache, entry.miss.cacheKey, entry.value, expiresAt);
       outcomes[entry.miss.index] = { ok: true, result };

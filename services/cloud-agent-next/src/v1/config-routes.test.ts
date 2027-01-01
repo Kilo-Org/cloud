@@ -43,6 +43,7 @@ const profile = {
 const access = vi.fn();
 const capabilities = vi.fn();
 const claimIdempotency = vi.fn();
+const getOperation = vi.fn();
 const admitOperation = vi.fn();
 const settleOperation = vi.fn();
 const publicKey = vi.fn(async () => 'public-key-base64');
@@ -54,6 +55,7 @@ vi.mock('@kilocode/cloud-agent-profile', async importOriginal => ({
 }));
 vi.mock('@kilocode/db/operation-ledger', async importOriginal => ({
   ...(await importOriginal<typeof OperationLedgerModule>()),
+  getOperation: (...args: unknown[]) => getOperation(...args),
   admitOperation: (...args: unknown[]) => admitOperation(...args),
   settleOperation: (...args: unknown[]) => settleOperation(...args),
 }));
@@ -208,6 +210,7 @@ type RaceLedgerRow = {
 
 function installRaceLedger() {
   let row: RaceLedgerRow | null = null;
+  getOperation.mockReset().mockResolvedValue(null);
   admitOperation.mockReset();
   settleOperation.mockReset();
   admitOperation.mockImplementation(
@@ -347,6 +350,7 @@ beforeEach(() => {
   getPgDb.mockReturnValue(db);
   db.transaction.mockImplementation(async (write: (tx: unknown) => Promise<unknown>) => write({}));
   access.mockResolvedValue('manage');
+  getOperation.mockResolvedValue(null);
   profile.getEnvironment.mockResolvedValue(undefined);
   profile.getEnvironmentAllocation.mockResolvedValue(null);
   profile.getProfile.mockResolvedValue(undefined);

@@ -54,6 +54,82 @@ export const SANDBOX_EXEC_DRAIN_MS = 5_000;
 /** Completed processes kept for replay; a newer exit drops the oldest one. */
 export const SANDBOX_EXEC_MAX_RETAINED_EXITS = 256;
 
+function openFile(path: string, flags: string, mode: number): Promise<number> {
+  return new Promise((resolve, reject) => {
+    fs.open(path, flags, mode, (error, fd) => (error ? reject(error) : resolve(fd)));
+  });
+}
+
+function closeFile(fd: number): Promise<void> {
+  return new Promise((resolve, reject) => {
+    fs.close(fd, error => (error ? reject(error) : resolve()));
+  });
+}
+
+function readFileAt(
+  fd: number,
+  buffer: Buffer,
+  offset: number,
+  length: number,
+  position: number
+): Promise<number> {
+  return new Promise((resolve, reject) => {
+    fs.read(fd, buffer, offset, length, position, (error, bytesRead) =>
+      error ? reject(error) : resolve(bytesRead)
+    );
+  });
+}
+
+function writeFileAt(
+  fd: number,
+  buffer: Buffer,
+  offset: number,
+  length: number,
+  position: number
+): Promise<number> {
+  return new Promise((resolve, reject) => {
+    fs.write(fd, buffer, offset, length, position, (error, bytesWritten) =>
+      error ? reject(error) : resolve(bytesWritten)
+    );
+  });
+}
+
+function renameFile(from: string, to: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    fs.rename(from, to, error => (error ? reject(error) : resolve()));
+  });
+}
+
+function unlinkFile(path: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    fs.unlink(path, error => (error ? reject(error) : resolve()));
+  });
+}
+
+async function readAllAt(fd: number, buffer: Buffer, position: number): Promise<void> {
+  let read = 0;
+  while (read < buffer.length) {
+    const count = await readFileAt(fd, buffer, read, buffer.length - read, position + read);
+    if (count <= 0) throw new Error('The process output ring is incomplete');
+    read += count;
+  }
+}
+
+async function writeAllAt(fd: number, buffer: Buffer, position: number): Promise<void> {
+  let written = 0;
+  while (written < buffer.length) {
+    const count = await writeFileAt(
+      fd,
+      buffer,
+      written,
+      buffer.length - written,
+      position + written
+    );
+    if (count <= 0) throw new Error('The process output ring is incomplete');
+    written += count;
+  }
+}
+
 const INHERITED_GIT_CREDENTIALS = new Set([
   'GH_TOKEN',
   'GITHUB_TOKEN',
@@ -138,6 +214,15 @@ type FallbackScan = {
   tokens: ReadonlySet<string>;
   ownGroup: number;
   ownSession: number;
+  /** When discovery began, so a teardown can judge whether it started late enough. */
+  startedAt: number;
+  scannedAt: number;
+};
+
+type FallbackTargetCache = {
+  targets: Map<number, ProcessIdentity>;
+  ownGroup: number;
+  ownSession: number;
   scannedAt: number;
 };
 
@@ -173,6 +258,16 @@ type ProcessState = {
   /** Ring bytes dropped to keep the per-process and aggregate budgets. */
   droppedBytes: number;
   outputGaps: SandboxOutputGap[];
+  /** True while the output pumps may still append records. */
+  acceptingOutput: boolean;
+  /** True once the ring has been forgotten or aborted; no further ring I/O may run. */
+  ringDisposed: boolean;
+  /** True once the exit sequence has closed the ring descriptor for good. */
+  ringFinalized: boolean;
+  /** A pending credit-triggered flush is already queued on the ring serializer. */
+  flushPending: boolean;
+  /** Bounded identity-tagged descendants remembered between fallback teardown ticks. */
+  fallbackTargets: FallbackTargetCache | null;
 };
 
 const BASE_ENV = ['PATH', 'LANG', 'LC_ALL', 'TERM', 'TZ'] as const;
@@ -328,6 +423,9 @@ function liveProcessState(state: string): boolean {
 }
 
 const FALLBACK_SCAN_CONCURRENCY = 16;
+const FALLBACK_RESCAN_INTERVAL_MS = 150;
+const FALLBACK_TARGET_LIMIT = 128;
+const FALLBACK_TARGET_TTL_MS = 1_500;
 
 async function mapConcurrent<T>(
   items: readonly T[],
@@ -352,7 +450,10 @@ async function mapConcurrent<T>(
 
 const EXEC_TOKEN_ENV_PREFIX = Buffer.from('KILO_SANDBOX_EXEC_TOKEN=', 'utf8');
 
-async function readFallbackScan(tokens: ReadonlySet<string>): Promise<FallbackScan> {
+async function readFallbackScan(
+  tokens: ReadonlySet<string>,
+  startedAt = Date.now()
+): Promise<FallbackScan> {
   let own: ProcessIdentity | undefined;
   try {
     own = processIdentity(process.pid, await fsp.readFile(`/proc/${process.pid}/stat`, 'utf8'));
@@ -367,6 +468,7 @@ async function readFallbackScan(tokens: ReadonlySet<string>): Promise<FallbackSc
     tokens,
     ownGroup,
     ownSession,
+    startedAt,
     scannedAt: Date.now(),
   });
   let names: string[];
@@ -412,7 +514,15 @@ async function readFallbackScan(tokens: ReadonlySet<string>): Promise<FallbackSc
       }
     });
   }
-  return { entries, matchedTokens, tokens, ownGroup, ownSession, scannedAt: Date.now() };
+  return {
+    entries,
+    matchedTokens,
+    tokens,
+    ownGroup,
+    ownSession,
+    startedAt,
+    scannedAt: Date.now(),
+  };
 }
 
 function matchingEnvironTokens(
@@ -469,8 +579,12 @@ export class SandboxExec {
   private ringRoot: string | null = null;
   private totalRingBytes = 0;
   private fallbackSnapshot: FallbackScan | null = null;
-  private fallbackScanTask: { tokens: ReadonlySet<string>; promise: Promise<FallbackScan> } | null =
-    null;
+  private fallbackScanTask: {
+    tokens: ReadonlySet<string>;
+    startedAt: number;
+    promise: Promise<FallbackScan>;
+  } | null = null;
+  private ringQueue: Promise<void> = Promise.resolve();
 
   constructor(options: SandboxExecOptions) {
     this.options = options;
@@ -646,6 +760,11 @@ export class SandboxExec {
       outputAbort: new AbortController(),
       droppedBytes: 0,
       outputGaps: [],
+      acceptingOutput: true,
+      ringDisposed: false,
+      ringFinalized: false,
+      flushPending: false,
+      fallbackTargets: null,
     };
     this.processes.set(frame.processId, state);
     const onReaped = () => {
@@ -797,8 +916,8 @@ export class SandboxExec {
     try {
       for (;;) {
         const { done, value } = await reader.read();
-        if (done || state.exited) break;
-        if (value !== undefined && value.byteLength > 0) this.ingest(state, stream, value);
+        if (done || state.exited || !state.acceptingOutput) break;
+        if (value !== undefined && value.byteLength > 0) await this.ingest(state, stream, value);
       }
     } catch {
       // A killed process closes its streams; the exit frame is authoritative.
@@ -808,9 +927,15 @@ export class SandboxExec {
     }
   }
 
-  private ingest(state: ProcessState, stream: 'stdout' | 'stderr', value: Uint8Array): void {
+  private async ingest(
+    state: ProcessState,
+    stream: 'stdout' | 'stderr',
+    value: Uint8Array
+  ): Promise<void> {
     for (let offset = 0; offset < value.byteLength; offset += SANDBOX_EXEC_CHUNK_BYTES) {
+      if (!state.acceptingOutput || state.ringDisposed) return;
       const slice = value.subarray(offset, offset + SANDBOX_EXEC_CHUNK_BYTES);
+      const rawBytes = slice.byteLength;
       const record: RingRecord = {
         seq: state.nextSeq,
         stream,
@@ -818,92 +943,137 @@ export class SandboxExec {
       };
       state.nextSeq += 1;
       state.lastSeq = record.seq;
-      const entry = this.appendRing(state, record);
-      // Stream already-granted credit before the process exits; a busy stdout
-      // must not wait for the next credit frame.
-      if (state.credit > 0) {
-        const tail = state.ringIndex.at(-1);
-        if (state.sentSeq === record.seq && tail !== undefined && tail.seq === record.seq) {
-          // Unbacklogged output streams from memory without touching the ring
-          // file; the record is already durable in the ring for later replay.
-          if (entry.rawBytes > state.credit) {
-            state.nextRecordBytes = entry.rawBytes;
-          } else if (
-            this.options.send({
-              type: 'sandbox.process.output',
-              processId: state.processId,
-              seq: record.seq,
-              stream,
-              data: record.data,
-            })
-          ) {
-            state.credit -= entry.rawBytes;
-            state.nextRecordBytes = 0;
-            state.sentSeq = record.seq + 1;
-            state.sentOffset += entry.lineBytes;
-          }
-        } else {
-          this.flush(state);
-        }
-      }
+      await this.ringOperation(async () => {
+        if (state.ringDisposed) return;
+        await this.appendRingLocked(state, record, rawBytes);
+      });
     }
   }
 
-  private appendRing(state: ProcessState, record: RingRecord): RingIndexEntry {
+  private async appendRingLocked(
+    state: ProcessState,
+    record: RingRecord,
+    rawBytes: number
+  ): Promise<void> {
     const line = `${JSON.stringify(record)}\n`;
     const lineBytes = Buffer.byteLength(line);
-    const rawBytes = Buffer.byteLength(record.data, 'base64');
     const offset = state.ringBytes;
-    fs.writeSync(state.ringFd, line);
+    await writeAllAt(state.ringFd, Buffer.from(line), offset);
+    if (state.ringDisposed) return;
     const entry: RingIndexEntry = { seq: record.seq, offset, lineBytes, rawBytes };
     state.ringIndex.push(entry);
     state.ringBytes += lineBytes;
     this.totalRingBytes += lineBytes;
-    if (state.ringBytes > this.perProcessCap()) this.trimRing(state);
-    if (this.totalRingBytes > this.aggregateCap()) this.trimAggregate();
-    return entry;
+    if (state.ringBytes > this.perProcessCap()) await this.trimRingLocked(state);
+    if (this.totalRingBytes > this.aggregateCap()) await this.trimAggregateLocked();
+    if (state.ringDisposed) return;
+    if (state.credit <= 0) return;
+    const tail = state.ringIndex.at(-1);
+    if (state.sentSeq === record.seq && tail?.seq === record.seq) {
+      // Unbacklogged output streams from the encoded record without reading
+      // the ring file; the record is already durable for later replay.
+      if (rawBytes > state.credit) {
+        state.nextRecordBytes = rawBytes;
+        return;
+      }
+      if (
+        this.options.send({
+          type: 'sandbox.process.output',
+          processId: state.processId,
+          seq: record.seq,
+          stream: record.stream,
+          data: record.data,
+        })
+      ) {
+        state.credit -= rawBytes;
+        state.nextRecordBytes = 0;
+        state.sentSeq = record.seq + 1;
+        state.sentOffset += lineBytes;
+      }
+      return;
+    }
+    if (state.sentSeq <= record.seq) await this.flushLocked(state);
+  }
+
+  private ringPeersLocked(): ProcessState[] {
+    return [...this.processes.values()].filter(
+      candidate => candidate.ringBytes > 0 && !candidate.ringDisposed
+    );
+  }
+
+  private trimPeerPrecedes(left: ProcessState, right: ProcessState): boolean {
+    return (
+      Number(left.exited) > Number(right.exited) ||
+      (left.exited === right.exited && left.ringBytes > right.ringBytes)
+    );
+  }
+
+  private selectTrimPeerLocked(
+    peers: readonly ProcessState[],
+    minimumAbsorbable: number
+  ): ProcessState | undefined {
+    let best: ProcessState | undefined;
+    for (const peer of peers) {
+      const newest = peer.ringIndex.at(-1);
+      if (newest === undefined) continue;
+      if (peer.ringBytes - newest.lineBytes < minimumAbsorbable) continue;
+      if (best === undefined || this.trimPeerPrecedes(peer, best)) best = peer;
+    }
+    return best;
   }
 
   /** Prune completed rings first, then trim live rings to the remaining budget. */
-  private trimAggregate(): void {
+  private async trimAggregateLocked(): Promise<void> {
     const cap = this.aggregateCap();
-    const peers = [...this.processes.values()]
-      .filter(candidate => candidate.ringBytes > 0)
-      .sort(
-        (left, right) =>
-          Number(right.exited) - Number(left.exited) || right.ringBytes - left.ringBytes
-      );
-    // Aim for the hysteresis target without emptying a small ring that cannot
-    // absorb the whole excess: a larger peer can give up older records instead.
-    this.trimAggregateToward(peers, cap * 0.85);
+    const limit = cap * 0.85;
+    const excess = this.totalRingBytes - limit;
+    if (excess > 0) {
+      // A bounded linear selection prefers completed and larger peers without
+      // sorting every process ring on the append path.
+      const absorber = this.selectTrimPeerLocked(this.ringPeersLocked(), excess);
+      if (absorber !== undefined) {
+        await this.trimRingLocked(absorber, absorber.ringBytes - excess, true);
+      } else {
+        const attempted = new Set<ProcessState>();
+        for (;;) {
+          if (this.totalRingBytes <= limit) break;
+          const peers = this.ringPeersLocked().filter(peer => !attempted.has(peer));
+          let best: ProcessState | undefined;
+          for (const peer of peers) {
+            const newest = peer.ringIndex.at(-1);
+            if (newest === undefined || peer.ringBytes - newest.lineBytes <= 0) continue;
+            if (best === undefined || this.trimPeerPrecedes(peer, best)) best = peer;
+          }
+          if (best === undefined) break;
+          const newest = best.ringIndex.at(-1);
+          if (newest === undefined) break;
+          const absorbable = best.ringBytes - newest.lineBytes;
+          const before = best.ringBytes;
+          const currentExcess = this.totalRingBytes - limit;
+          await this.trimRingLocked(
+            best,
+            best.ringBytes - Math.min(currentExcess, absorbable),
+            true
+          );
+          if (best.ringBytes >= before) attempted.add(best);
+        }
+      }
+    }
     if (this.totalRingBytes <= cap) return;
     // Keeping one record in every peer can still exceed the hard cap; drop
-    // whole rings as a last resort.
-    for (const peer of peers) {
+    // whole rings as a last resort, still preferring completed and larger ones.
+    const attempted = new Set<ProcessState>();
+    for (;;) {
       if (this.totalRingBytes <= cap) return;
-      this.trimRing(peer, 0, true);
-    }
-  }
-
-  private trimAggregateToward(peers: ProcessState[], limit: number): void {
-    for (const peer of peers) {
-      if (this.totalRingBytes <= limit) return;
-      const excess = this.totalRingBytes - limit;
-      const newest = peer.ringIndex.at(-1);
-      if (newest === undefined || peer.ringBytes - excess < newest.lineBytes) continue;
-      this.trimRing(peer, peer.ringBytes - excess, true);
-      return;
-    }
-    // No single peer can cover the excess; take what each can give up while
-    // keeping its newest record.
-    for (const peer of peers) {
-      if (this.totalRingBytes <= limit) return;
-      const newest = peer.ringIndex.at(-1);
-      if (newest === undefined) continue;
-      const absorbable = peer.ringBytes - newest.lineBytes;
-      if (absorbable <= 0) continue;
-      const excess = this.totalRingBytes - limit;
-      this.trimRing(peer, peer.ringBytes - Math.min(excess, absorbable), true);
+      const peers = this.ringPeersLocked().filter(peer => !attempted.has(peer));
+      let best: ProcessState | undefined;
+      for (const peer of peers) {
+        if (best === undefined || this.trimPeerPrecedes(peer, best)) best = peer;
+      }
+      if (best === undefined) return;
+      const before = best.ringBytes;
+      await this.trimRingLocked(best, 0, true);
+      if (best.ringBytes >= before) attempted.add(best);
     }
   }
 
@@ -928,11 +1098,12 @@ export class SandboxExec {
    * get a 75% hysteresis bound so the next chunks do not rewrite the ring on
    * every append.
    */
-  private trimRing(
+  private async trimRingLocked(
     state: ProcessState,
     targetBytes = this.perProcessCap() / 2,
     dropUnsent = false
-  ): void {
+  ): Promise<void> {
+    if (state.ringDisposed) return;
     const cap = this.perProcessCap();
     const unsentBound = cap * 0.75;
     const index = state.ringIndex;
@@ -962,113 +1133,109 @@ export class SandboxExec {
     const temporary = `${state.ringPath}.tmp`;
     let targetFd = -1;
     let sourceFd = -1;
+    let sourceOpened = false;
     try {
-      targetFd = fs.openSync(temporary, 'w+', 0o600);
+      targetFd = await openFile(temporary, 'w+', 0o600);
       if (retainedBytes > 0) {
-        sourceFd = state.ringFd < 0 ? fs.openSync(state.ringPath, 'r') : state.ringFd;
+        if (state.ringFd < 0) {
+          sourceFd = await openFile(state.ringPath, 'r', 0o600);
+          sourceOpened = true;
+        } else {
+          sourceFd = state.ringFd;
+        }
         const chunk = Buffer.allocUnsafe(Math.min(64 * 1024, retainedBytes));
         let copied = 0;
         while (copied < retainedBytes) {
           const want = Math.min(chunk.length, retainedBytes - copied);
-          const count = fs.readSync(sourceFd, chunk, 0, want, sourceOffset + copied);
-          if (count <= 0) throw new Error('The process output ring is incomplete');
-          let written = 0;
-          while (written < count) {
-            written += fs.writeSync(targetFd, chunk, written, count - written);
-          }
-          copied += count;
+          const slice = chunk.subarray(0, want);
+          await readAllAt(sourceFd, slice, sourceOffset + copied);
+          await writeAllAt(targetFd, slice, copied);
+          copied += want;
         }
       }
-      fs.closeSync(targetFd);
+      await closeFile(targetFd);
       targetFd = -1;
-      if (sourceFd >= 0 && state.ringFd < 0) {
-        fs.closeSync(sourceFd);
+      if (sourceOpened) {
+        await closeFile(sourceFd);
         sourceFd = -1;
+        sourceOpened = false;
       }
+      if (state.ringDisposed) {
+        await unlinkFile(temporary).catch(() => undefined);
+        return;
+      }
+      await this.closeRingLocked(state);
+      try {
+        await renameFile(temporary, state.ringPath);
+      } catch {
+        await unlinkFile(temporary).catch(() => undefined);
+        if (!state.ringFinalized && !state.ringDisposed && state.ringFd < 0) {
+          try {
+            state.ringFd = await openFile(state.ringPath, 'a+', 0o600);
+          } catch {
+            // Leave the descriptor closed; the next append reports the failure.
+          }
+        }
+        this.options.log?.('sandbox_exec_ring_trim_failed');
+        return;
+      }
+      // A finished process keeps its descriptor closed; the ring path is enough
+      // for a later replay or aggregate trim.
+      if (!state.ringFinalized && !state.ringDisposed) {
+        try {
+          state.ringFd = await openFile(state.ringPath, 'a+', 0o600);
+        } catch {
+          // The ring file was replaced; commit bookkeeping to match it.
+        }
+      }
+      if (state.ringDisposed) return;
+      for (let droppedIndex = 0; droppedIndex < keepStart; droppedIndex += 1) {
+        const entry = index[droppedIndex];
+        if (entry === undefined) continue;
+        state.droppedBytes += entry.lineBytes;
+        const last = state.outputGaps.at(-1);
+        if (last !== undefined && entry.seq === last.toSeq + 1) last.toSeq = entry.seq;
+        else if (state.outputGaps.length < 16)
+          state.outputGaps.push({ fromSeq: entry.seq, toSeq: entry.seq, reason: 'ring_trim' });
+      }
+      for (const entry of keep) entry.offset -= sourceOffset;
+      state.ringIndex = keep;
+      state.ringBytes = retainedBytes;
+      this.totalRingBytes -= oldBytes - retainedBytes;
+      state.sentOffset = sentOffset;
+      state.nextRecordBytes = 0;
     } catch {
       if (targetFd >= 0) {
-        try {
-          fs.closeSync(targetFd);
-        } catch {
-          // Best-effort cleanup of the failed copy.
-        }
+        await closeFile(targetFd).catch(() => undefined);
       }
-      if (sourceFd >= 0 && state.ringFd < 0) {
-        try {
-          fs.closeSync(sourceFd);
-        } catch {
-          // Best-effort cleanup of the failed copy.
-        }
+      if (sourceFd >= 0 && sourceOpened) {
+        await closeFile(sourceFd).catch(() => undefined);
       }
-      try {
-        fs.unlinkSync(temporary);
-      } catch {
-        // The temporary ring was never created.
-      }
+      await unlinkFile(temporary).catch(() => undefined);
       this.options.log?.('sandbox_exec_ring_trim_failed');
-      return;
     }
-    try {
-      this.closeRing(state);
-      fs.renameSync(temporary, state.ringPath);
-    } catch {
-      try {
-        fs.unlinkSync(temporary);
-      } catch {
-        // The temporary ring is already gone.
-      }
-      if (!state.exited && state.ringFd < 0) {
-        try {
-          state.ringFd = fs.openSync(state.ringPath, 'a+', 0o600);
-        } catch {
-          // Leave the descriptor closed; the next append reports the failure.
-        }
-      }
-      this.options.log?.('sandbox_exec_ring_trim_failed');
-      return;
-    }
-    // A finished process keeps its descriptor closed; the ring path is enough
-    // for a later replay or aggregate trim.
-    if (!state.exited) {
-      try {
-        state.ringFd = fs.openSync(state.ringPath, 'a+', 0o600);
-      } catch {
-        // The ring file was replaced; commit bookkeeping to match it.
-      }
-    }
-    for (let droppedIndex = 0; droppedIndex < keepStart; droppedIndex += 1) {
-      const entry = index[droppedIndex];
-      if (entry === undefined) continue;
-      state.droppedBytes += entry.lineBytes;
-      const last = state.outputGaps.at(-1);
-      if (last !== undefined && entry.seq === last.toSeq + 1) last.toSeq = entry.seq;
-      else if (state.outputGaps.length < 16)
-        state.outputGaps.push({ fromSeq: entry.seq, toSeq: entry.seq, reason: 'ring_trim' });
-    }
-    for (const entry of keep) entry.offset -= sourceOffset;
-    state.ringIndex = keep;
-    state.ringBytes = retainedBytes;
-    this.totalRingBytes -= oldBytes - retainedBytes;
-    state.sentOffset = sentOffset;
-    state.nextRecordBytes = 0;
   }
 
-  private ringRange(state: ProcessState, offset: number, length: number): RingRecord[] {
+  private async readRingRangeLocked(
+    state: ProcessState,
+    offset: number,
+    length: number
+  ): Promise<RingRecord[]> {
     if (length <= 0) return [];
-    const fd = state.ringFd < 0 ? fs.openSync(state.ringPath, 'r') : state.ringFd;
+    const fd = state.ringFd < 0 ? await openFile(state.ringPath, 'r', 0o600) : state.ringFd;
     let text: string;
     try {
       const buffer = Buffer.allocUnsafe(length);
       let read = 0;
       while (read < length) {
         const want = Math.min(64 * 1024, length - read);
-        const count = fs.readSync(fd, buffer, read, want, offset + read);
+        const count = await readFileAt(fd, buffer, read, want, offset + read);
         if (count <= 0) throw new Error('The process output ring is incomplete');
         read += count;
       }
       text = buffer.toString('utf8');
     } finally {
-      if (state.ringFd < 0) fs.closeSync(fd);
+      if (state.ringFd < 0) await closeFile(fd).catch(() => undefined);
     }
     const records: RingRecord[] = [];
     for (const line of text.split('\n')) {
@@ -1104,7 +1271,8 @@ export class SandboxExec {
     return low;
   }
 
-  private flush(state: ProcessState): void {
+  private async flushLocked(state: ProcessState): Promise<void> {
+    if (state.ringDisposed) return;
     if (state.credit <= 0 || state.credit < state.nextRecordBytes) return;
     const index = state.ringIndex;
     const maxBatchBytes = 256 * 1024;
@@ -1134,16 +1302,18 @@ export class SandboxExec {
       }
       let records: RingRecord[];
       try {
-        records = this.ringRange(state, first.offset, lineBytes);
+        records = await this.readRingRangeLocked(state, first.offset, lineBytes);
       } catch {
         // A ring read is best-effort for streaming; the exit frame and a
         // later replay report the authoritative failure.
         return;
       }
+      if (state.ringDisposed) return;
       let consumed = cursor;
       for (const record of records) {
         const entry = index[consumed];
         if (entry === undefined) break;
+        if (record.seq !== entry.seq) return;
         consumed += 1;
         if (entry.rawBytes > state.credit) {
           state.nextRecordBytes = entry.rawBytes;
@@ -1169,12 +1339,42 @@ export class SandboxExec {
     }
   }
 
+  private requestFlush(state: ProcessState): void {
+    if (state.flushPending || state.ringDisposed) return;
+    state.flushPending = true;
+    void this.ringOperation(async () => {
+      state.flushPending = false;
+      if (state.ringDisposed) return;
+      await this.flushLocked(state);
+    }).catch(() => undefined);
+  }
+
+  private ringOperation<T>(operation: () => Promise<T>): Promise<T> {
+    const run = this.ringQueue.then(operation, operation);
+    this.ringQueue = run.then(
+      () => undefined,
+      () => undefined
+    );
+    return run;
+  }
+
+  private async closeRingLocked(state: ProcessState): Promise<void> {
+    const fd = state.ringFd;
+    if (fd < 0) return;
+    state.ringFd = -1;
+    try {
+      await closeFile(fd);
+    } catch {
+      // The descriptor was already closed.
+    }
+  }
+
   /** The DO grants output credit; nothing streams while credit is zero. */
   credit(frame: ControlPlaneSandboxProcessCreditFrame): void {
     const state = this.processes.get(frame.processId);
     if (state === undefined) return;
     state.credit += frame.bytes;
-    this.flush(state);
+    this.requestFlush(state);
   }
 
   signal(
@@ -1290,24 +1490,39 @@ export class SandboxExec {
   }
 
   /**
-   * A fresh scan bypasses both the short-lived cache and any in-flight shared
-   * task, so teardown never decides descendants are gone from a stale snapshot.
+   * A scan is reused only when it started late enough and covered every token
+   * the caller needs. This lets concurrent teardowns share host-wide discovery
+   * without ever treating a stale negative snapshot as proof of completion.
    */
-  private fallbackScan(tokens: ReadonlySet<string>, fresh: boolean): Promise<FallbackScan> {
+  private fallbackScan(
+    tokens: ReadonlySet<string>,
+    options: boolean | { minStartedAt?: number; fresh?: boolean } = false
+  ): Promise<FallbackScan> {
+    const settings = typeof options === 'boolean' ? { fresh: options } : options;
+    const minStartedAt = settings.minStartedAt ?? 0;
+    const fresh = settings.fresh === true;
     const covers = (scanned: ReadonlySet<string>): boolean => {
       for (const token of tokens) if (!scanned.has(token)) return false;
       return true;
     };
     if (!fresh) {
       const cached = this.fallbackSnapshot;
-      if (cached !== null && Date.now() - cached.scannedAt < 20 && covers(cached.tokens)) {
+      if (
+        cached !== null &&
+        Date.now() - cached.scannedAt < 20 &&
+        cached.startedAt >= minStartedAt &&
+        covers(cached.tokens)
+      ) {
         return Promise.resolve(cached);
       }
-      const inFlight = this.fallbackScanTask;
-      if (inFlight !== null && covers(inFlight.tokens)) return inFlight.promise;
+    }
+    const inFlight = this.fallbackScanTask;
+    if (inFlight !== null && inFlight.startedAt >= minStartedAt && covers(inFlight.tokens)) {
+      return inFlight.promise;
     }
     const scanTokens = new Set(tokens);
-    const promise: Promise<FallbackScan> = readFallbackScan(scanTokens)
+    const startedAt = Date.now();
+    const promise: Promise<FallbackScan> = readFallbackScan(scanTokens, startedAt)
       .then(scan => {
         if (this.hasActiveTeardown()) {
           const current = this.fallbackSnapshot;
@@ -1321,7 +1536,7 @@ export class SandboxExec {
         if (this.fallbackScanTask?.promise === promise) this.fallbackScanTask = null;
         this.clearIdleFallbackSnapshot();
       });
-    if (!fresh) this.fallbackScanTask = { tokens: scanTokens, promise };
+    this.fallbackScanTask = { tokens: scanTokens, startedAt, promise };
     return promise;
   }
 
@@ -1334,18 +1549,20 @@ export class SandboxExec {
     if (state.execToken === null && state.rootIdentity === null) return false;
     let scan: FallbackScan;
     try {
-      scan = await this.fallbackScan(this.fallbackTokensFor(state), fresh);
+      scan = await this.fallbackScan(
+        this.fallbackTokensFor(state),
+        fresh ? { minStartedAt: Date.now(), fresh: true } : {}
+      );
     } catch {
       return false;
     }
     return this.signalFallbackDescendantsFromScan(state, signal, scan);
   }
 
-  private signalFallbackDescendantsFromScan(
+  private fallbackTargetIdentitiesFromScan(
     state: ProcessState,
-    signal: NodeJS.Signals,
     scan: FallbackScan
-  ): boolean {
+  ): ProcessIdentity[] {
     const token = state.execToken;
     const excluded = new Set<number>([1, process.pid, state.child.pid]);
     if (scan.ownGroup > 1) excluded.add(scan.ownGroup);
@@ -1356,10 +1573,12 @@ export class SandboxExec {
     const knownSessions = new Set<number>();
     const seed = (identity: ProcessIdentity): void => {
       if (excluded.has(identity.pid)) return;
+      if (scan.ownGroup > 1 && identity.group === scan.ownGroup) return;
+      const session = identity.session ?? 0;
+      if (scan.ownSession > 1 && session === scan.ownSession) return;
       targets.add(identity.pid);
       knownPids.add(identity.pid);
       if (identity.group > 1 && identity.group !== scan.ownGroup) knownGroups.add(identity.group);
-      const session = identity.session ?? 0;
       if (session > 1 && session !== scan.ownSession) knownSessions.add(session);
     };
     if (token !== null) {
@@ -1414,26 +1633,77 @@ export class SandboxExec {
         }
       }
     }
-    let signaled = false;
+    const identities: ProcessIdentity[] = [];
     for (const pid of targets) {
-      const entry = scan.entries.get(pid);
-      if (entry === undefined || excluded.has(pid)) continue;
+      const identity = scan.entries.get(pid);
+      if (identity !== undefined) identities.push(identity);
+    }
+    return identities;
+  }
+
+  /**
+   * Revalidates every PID immediately before signaling. A recycled PID or a
+   * process that entered the wrapper's own group/session is never signaled,
+   * and every still-live target is returned so a retry tick can reuse it.
+   */
+  private signalFallbackIdentities(
+    state: ProcessState,
+    identities: readonly ProcessIdentity[],
+    ownGroup: number,
+    ownSession: number,
+    signal: NodeJS.Signals
+  ): { signaled: boolean; remaining: ProcessIdentity[] } {
+    const excluded = new Set<number>([1, process.pid, state.child.pid]);
+    if (ownGroup > 1) excluded.add(ownGroup);
+    if (ownSession > 1) excluded.add(ownSession);
+    let signaled = false;
+    const remaining: ProcessIdentity[] = [];
+    for (const identity of identities) {
+      const pid = identity.pid;
+      if (excluded.has(pid)) continue;
       try {
         const fresh = processIdentity(pid, fs.readFileSync(`/proc/${pid}/stat`, 'utf8'));
         if (
-          fresh.identity !== entry.identity ||
+          fresh.identity !== identity.identity ||
           isKernelThread(fresh) ||
           !liveProcessState(fresh.state)
         ) {
           continue;
         }
+        if (ownGroup > 1 && fresh.group === ownGroup) continue;
+        const session = fresh.session ?? 0;
+        if (ownSession > 1 && session === ownSession) continue;
         process.kill(pid, signal);
         signaled = true;
+        remaining.push(fresh);
       } catch {
         // The descendant exited or changed identity before its signal.
       }
     }
-    return signaled;
+    return { signaled, remaining };
+  }
+
+  private signalFallbackDescendantsFromScan(
+    state: ProcessState,
+    signal: NodeJS.Signals,
+    scan: FallbackScan
+  ): boolean {
+    const identities = this.fallbackTargetIdentitiesFromScan(state, scan);
+    return this.signalFallbackIdentities(state, identities, scan.ownGroup, scan.ownSession, signal)
+      .signaled;
+  }
+
+  private validRetainedTargets(state: ProcessState, now: number): FallbackTargetCache | null {
+    const cache = state.fallbackTargets;
+    if (cache === null) return null;
+    if (
+      now - cache.scannedAt > FALLBACK_TARGET_TTL_MS ||
+      cache.targets.size > FALLBACK_TARGET_LIMIT
+    ) {
+      state.fallbackTargets = null;
+      return null;
+    }
+    return cache;
   }
 
   private ensureTeardown(state: ProcessState): Promise<void> {
@@ -1444,6 +1714,7 @@ export class SandboxExec {
       .finally(() => {
         state.teardownDone = true;
         state.teardownTask = null;
+        state.fallbackTargets = null;
         if (state.subreaperHeld) {
           state.subreaperHeld = false;
           releaseChildSubreaper();
@@ -1455,7 +1726,10 @@ export class SandboxExec {
   }
 
   private async runTeardown(state: ProcessState): Promise<void> {
-    const deadline = Date.now() + 2_000;
+    const startedAt = Date.now();
+    const deadline = startedAt + 2_000;
+    let lastDiscoveryAt = 0;
+    let lastSignalAt = 0;
     for (;;) {
       if (state.execLeaf !== null) {
         if (!execCgroupHasLiveMembers(state.execLeaf)) {
@@ -1464,8 +1738,71 @@ export class SandboxExec {
           killExecCgroupLeaf(state.execLeaf, 'SIGKILL');
         }
       } else {
-        const found = await this.signalFallbackDescendants(state, 'SIGKILL', true);
-        if (!found) break;
+        const now = Date.now();
+        const retained = this.validRetainedTargets(state, now);
+        if (retained !== null && retained.targets.size > 0) {
+          const outcome = this.signalFallbackIdentities(
+            state,
+            [...retained.targets.values()],
+            retained.ownGroup,
+            retained.ownSession,
+            'SIGKILL'
+          );
+          if (outcome.signaled) lastSignalAt = Date.now();
+          state.fallbackTargets =
+            outcome.remaining.length > 0 && outcome.remaining.length <= FALLBACK_TARGET_LIMIT
+              ? {
+                  targets: new Map(outcome.remaining.map(identity => [identity.pid, identity])),
+                  ownGroup: retained.ownGroup,
+                  ownSession: retained.ownSession,
+                  scannedAt: retained.scannedAt,
+                }
+              : null;
+        }
+        const hasRetained =
+          state.fallbackTargets !== null && state.fallbackTargets.targets.size > 0;
+        const periodicDue =
+          hasRetained &&
+          (lastDiscoveryAt === 0 || now - lastDiscoveryAt >= FALLBACK_RESCAN_INTERVAL_MS);
+        if (!hasRetained || periodicDue) {
+          const minStartedAt = Math.max(startedAt, lastSignalAt);
+          let scan: FallbackScan;
+          try {
+            scan = await this.fallbackScan(this.fallbackTokensFor(state), { minStartedAt });
+          } catch {
+            if (!hasRetained) break;
+            lastDiscoveryAt = Date.now();
+            if (Date.now() >= deadline) break;
+            await new Promise(resolve => setTimeout(resolve, 25));
+            continue;
+          }
+          lastDiscoveryAt = Date.now();
+          const identities = this.fallbackTargetIdentitiesFromScan(state, scan);
+          if (identities.length === 0) {
+            state.fallbackTargets = null;
+            break;
+          }
+          const outcome = this.signalFallbackIdentities(
+            state,
+            identities,
+            scan.ownGroup,
+            scan.ownSession,
+            'SIGKILL'
+          );
+          if (outcome.signaled) lastSignalAt = Date.now();
+          if (identities.length > FALLBACK_TARGET_LIMIT) {
+            state.fallbackTargets = null;
+          } else if (outcome.remaining.length > 0) {
+            state.fallbackTargets = {
+              targets: new Map(outcome.remaining.map(identity => [identity.pid, identity])),
+              ownGroup: scan.ownGroup,
+              ownSession: scan.ownSession,
+              scannedAt: Date.now(),
+            };
+          } else {
+            state.fallbackTargets = null;
+          }
+        }
       }
       if (Date.now() >= deadline) break;
       await new Promise(resolve => setTimeout(resolve, 25));
@@ -1501,6 +1838,8 @@ export class SandboxExec {
       }),
     ]);
     if (drainTimer !== undefined) clearTimeout(drainTimer);
+    state.acceptingOutput = false;
+    if (!drained) state.outputAbort.abort();
     await teardown;
     state.exited = true;
     this.clearIdleFallbackSnapshot();
@@ -1510,20 +1849,22 @@ export class SandboxExec {
       signal: signaled,
       timedOut: false,
     };
-    if (!drained) {
-      state.outputAbort.abort();
-      exit.error = 'output_drain_timeout';
-    }
+    if (!drained) exit.error = 'output_drain_timeout';
     if (state.droppedBytes > 0) {
       exit.droppedBytes = state.droppedBytes;
       exit.outputGaps = [...state.outputGaps];
     }
     state.exit = exit;
-    this.flush(state);
+    await this.ringOperation(async () => {
+      await this.flushLocked(state);
+    });
     const withheldBytes = this.unsentBytes(state);
     if (withheldBytes > 0) exit.withheldBytes = withheldBytes;
     this.options.sendExit(state.processId, exit);
-    this.closeRing(state);
+    state.ringFinalized = true;
+    await this.ringOperation(async () => {
+      await this.closeRingLocked(state);
+    });
     if (this.processes.get(state.processId) !== state) return;
     // Move the entry to the end, so completed entries stay in exit order.
     this.processes.delete(state.processId);
@@ -1545,47 +1886,48 @@ export class SandboxExec {
     return state.ringBytes - state.sentOffset;
   }
 
-  private closeRing(state: ProcessState): void {
-    const fd = state.ringFd;
-    if (fd < 0) return;
-    state.ringFd = -1;
-    fs.closeSync(fd);
-  }
-
   /** Replays the ring from a sequence number, bounded by the caller's budget. */
-  readOutput(
+  async readOutput(
     processId: string,
     fromSeq: number,
     maxBytes: number
-  ): Array<{ seq: number; stream: 'stdout' | 'stderr'; data: string }> {
+  ): Promise<Array<{ seq: number; stream: 'stdout' | 'stderr'; data: string }>> {
     const state = this.processes.get(processId);
     if (state === undefined) throw new Error('The process output ring is unavailable');
-    const index = state.ringIndex;
-    const cursor = this.lowerBoundSeq(state, fromSeq);
-    let bytes = 0;
-    let end = cursor;
-    while (end < index.length) {
-      const entry = index[end];
-      if (entry === undefined) break;
-      if (bytes + entry.rawBytes > maxBytes) break;
-      bytes += entry.rawBytes;
-      end += 1;
-    }
-    if (end === cursor) return [];
-    const first = index[cursor];
-    const last = index[end - 1];
-    if (first === undefined || last === undefined) return [];
-    const records = this.ringRange(
-      state,
-      first.offset,
-      last.offset + last.lineBytes - first.offset
-    );
-    const chunks: Array<{ seq: number; stream: 'stdout' | 'stderr'; data: string }> = [];
-    for (const record of records) {
-      if (record.seq < fromSeq) continue;
-      chunks.push({ seq: record.seq, stream: record.stream, data: record.data });
-    }
-    return chunks;
+    return this.ringOperation(async () => {
+      if (this.processes.get(processId) !== state || state.ringDisposed) {
+        throw new Error('The process output ring is unavailable');
+      }
+      const index = state.ringIndex;
+      const cursor = this.lowerBoundSeq(state, fromSeq);
+      let bytes = 0;
+      let end = cursor;
+      while (end < index.length) {
+        const entry = index[end];
+        if (entry === undefined) break;
+        if (bytes + entry.rawBytes > maxBytes) break;
+        bytes += entry.rawBytes;
+        end += 1;
+      }
+      if (end === cursor) return [];
+      const first = index[cursor];
+      const last = index[end - 1];
+      if (first === undefined || last === undefined) return [];
+      const records = await this.readRingRangeLocked(
+        state,
+        first.offset,
+        last.offset + last.lineBytes - first.offset
+      );
+      if (this.processes.get(processId) !== state || state.ringDisposed) {
+        throw new Error('The process output ring is unavailable');
+      }
+      const chunks: Array<{ seq: number; stream: 'stdout' | 'stderr'; data: string }> = [];
+      for (const record of records) {
+        if (record.seq < fromSeq) continue;
+        chunks.push({ seq: record.seq, stream: record.stream, data: record.data });
+      }
+      return chunks;
+    });
   }
 
   /** Drops one finished process and its ring file. */
@@ -1594,14 +1936,19 @@ export class SandboxExec {
     if (state === undefined || !state.exited) return;
     if (state.forgetTimer !== null) clearTimeout(state.forgetTimer);
     this.processes.delete(processId);
-    this.totalRingBytes -= state.ringBytes;
+    if (!state.ringDisposed) {
+      state.ringDisposed = true;
+      this.totalRingBytes -= state.ringBytes;
+      state.ringBytes = 0;
+      state.ringIndex = [];
+    }
+    state.fallbackTargets = null;
     if (state.execLeaf !== null) closeExecCgroupLeaf(state.execLeaf);
     this.clearIdleFallbackSnapshot();
-    try {
-      fs.unlinkSync(state.ringPath);
-    } catch {
-      // Already gone.
-    }
+    void this.ringOperation(async () => {
+      await this.closeRingLocked(state);
+      await unlinkFile(state.ringPath).catch(() => undefined);
+    }).catch(() => undefined);
   }
 
   /** Terminates every process and removes the ring directory. */
@@ -1609,27 +1956,37 @@ export class SandboxExec {
     const deadline = Date.now() + 2_000;
     for (const state of this.processes.values()) {
       this.clearTimers(state);
-      if (state.reaped && !state.exited) state.outputAbort.abort();
+      state.acceptingOutput = false;
+      state.outputAbort.abort();
       if (!state.reaped) this.terminate(state, 'KILL');
       else if (!state.teardownDone) void this.ensureTeardown(state);
     }
     while (Date.now() < deadline) {
       for (const state of this.processes.values()) {
-        if (state.reaped && !state.exited) state.outputAbort.abort();
+        state.acceptingOutput = false;
         if (!state.reaped) this.signalProcessTree(state, 'SIGKILL');
         if (!state.teardownDone) void this.ensureTeardown(state);
       }
       if (this.liveProcesses === 0 && this.teardownsSettled()) break;
       await new Promise(resolve => setTimeout(resolve, 25));
     }
-    for (const state of this.processes.values()) {
+    const states = [...this.processes.values()];
+    for (const state of states) {
       if (state.forgetTimer !== null) clearTimeout(state.forgetTimer);
-      this.closeRing(state);
+      state.acceptingOutput = false;
+      state.fallbackTargets = null;
+      state.ringDisposed = true;
+      state.ringBytes = 0;
+      state.ringIndex = [];
       if (state.execLeaf !== null) closeExecCgroupLeaf(state.execLeaf);
     }
     this.processes.clear();
     this.totalRingBytes = 0;
     this.fallbackSnapshot = null;
+    this.fallbackScanTask = null;
+    await this.ringOperation(async () => {
+      for (const state of states) await this.closeRingLocked(state);
+    }).catch(() => undefined);
     if (this.ringRoot !== null) {
       await fsp.rm(this.ringRoot, { recursive: true, force: true }).catch(() => undefined);
       this.ringRoot = null;

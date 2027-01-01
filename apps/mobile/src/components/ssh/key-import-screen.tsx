@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- the import flow, passphrase and picker state share this screen. */
 import * as DocumentPicker from 'expo-document-picker';
 import { File } from 'expo-file-system';
 import { useRouter } from 'expo-router';
@@ -26,7 +27,6 @@ import { SSH_HOSTS_ROUTE } from '@/lib/ssh/routes';
 import { useSshKeyMutations } from '@/lib/ssh/use-ssh';
 import { registerTempFile } from '@/lib/temp-file-registry';
 
-const PEM_LINES = 8;
 type ImportMessageKey =
   | 'ssh.keys.unsupported'
   | 'ssh.keys.unreadable'
@@ -35,12 +35,13 @@ type ImportFailure =
   | { readonly kind: 'wrongPassphrase' }
   | { readonly kind: 'unreadable'; readonly messageKey: ImportMessageKey };
 
-type ReadyKey = { readonly publicKey: string; readonly fingerprint: string };
+type ReadyKey = {
+  readonly label: string;
+  readonly publicKey: string;
+  readonly fingerprint: string;
+};
 function failureMessageKey(failure: ImportFailure | null): string | null {
-  if (failure === null || failure.kind === 'wrongPassphrase') {
-    return null;
-  }
-  return failure.messageKey;
+  return failure === null || failure.kind === 'wrongPassphrase' ? null : failure.messageKey;
 }
 
 /**
@@ -120,6 +121,7 @@ export function SshKeyImportScreen() {
           return;
         }
         pemRef.current = text;
+        passphraseRef.current = '';
         inputRef.current?.setNativeProps({ text });
         setHasText(text.trim().length > 0);
         setReady(null);
@@ -178,6 +180,7 @@ export function SshKeyImportScreen() {
       }
       setCreatedKeyId(created.id);
       setReady({
+        label: created.label,
         publicKey: created.publicKeyOpenssh,
         fingerprint: created.fingerprintSha256,
       });
@@ -214,7 +217,7 @@ export function SshKeyImportScreen() {
         <Text className="text-sm text-muted-foreground">{t('ssh.keys.importDescription')}</Text>
         {ready !== null ? (
           <SshPublicKeyBlock
-            name={labelRef.current.trim()}
+            name={ready.label}
             publicKey={ready.publicKey}
             fingerprint={ready.fingerprint}
           />
@@ -239,7 +242,7 @@ export function SshKeyImportScreen() {
               <Input
                 ref={inputRef}
                 multiline
-                numberOfLines={PEM_LINES}
+                numberOfLines={8}
                 textAlignVertical="top"
                 autoCapitalize="none"
                 autoCorrect={false}

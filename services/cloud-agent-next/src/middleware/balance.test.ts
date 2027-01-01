@@ -147,7 +147,11 @@ describe('balanceMiddleware', () => {
     );
   }
 
-  function createTrpcApp(authority?: CloudAgentAuthority, legacyTokenOrganizationId?: string) {
+  function createTrpcApp(
+    authority?: CloudAgentAuthority,
+    legacyTokenOrganizationId?: string,
+    hostedTenant?: { organizationId: string | null }
+  ) {
     const calls: string[] = [];
     const sendInputs: unknown[] = [];
     const testRouter = router({
@@ -203,6 +207,7 @@ describe('balanceMiddleware', () => {
       c.set('authToken', 'token-123');
       if (authority) c.set('cloudAgentAuthority', authority);
       if (legacyTokenOrganizationId) c.set('legacyTokenOrganizationId', legacyTokenOrganizationId);
+      if (hostedTenant !== undefined) c.set('hostedTenant', hostedTenant);
       await next();
     });
     app.use('/trpc/*', balanceMiddleware);
@@ -1273,6 +1278,90 @@ describe('balanceMiddleware', () => {
 
     expect(response.status).toBe(200);
     expect(validateBalanceOnly).toHaveBeenCalledWith('token-123', organizationId, env, undefined);
+  });
+
+  it('overlaps balance validation with session access for an organization-bound legacy token', async () => {
+    const organizationId = '11111111-1111-4111-8111-111111111111';
+    let resolveAccess!: (access: { kiloSessionId: string; organizationId: string }) => void;
+    const accessStarted = new Promise<void>(resolve => {
+      requireCurrentSessionAccessMock.mockImplementationOnce(() => {
+        resolve();
+        return new Promise(resolveAccessPromise => {
+          resolveAccess = resolveAccessPromise;
+        });
+      });
+    });
+    const { app, calls } = createTrpcApp(undefined, organizationId.toUpperCase());
+
+    const responsePromise = postTrpcApp(app, '/trpc/send', {
+      cloudAgentSessionId: 'workspace_bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+    });
+    await accessStarted;
+    expect(validateBalanceOnly).toHaveBeenCalledWith('token-123', organizationId, env, undefined);
+
+    resolveAccess({
+      kiloSessionId: 'ses_12345678901234567890123456',
+      organizationId,
+    });
+    const response = await responsePromise;
+
+    expect(response.status).toBe(200);
+    expect(calls).toEqual(['send']);
+  });
+
+  it('overlaps balance validation with session access for a personal hosted CLI tenant', async () => {
+    let resolveAccess!: (access: { kiloSessionId: string; organizationId: null }) => void;
+    const accessStarted = new Promise<void>(resolve => {
+      requireCurrentSessionAccessMock.mockImplementationOnce(() => {
+        resolve();
+        return new Promise(resolveAccessPromise => {
+          resolveAccess = resolveAccessPromise;
+        });
+      });
+    });
+    const { app, calls } = createTrpcApp(undefined, undefined, { organizationId: null });
+
+    const responsePromise = postTrpcApp(app, '/trpc/send', {
+      cloudAgentSessionId: 'workspace_bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+    });
+    await accessStarted;
+    expect(requireCurrentSessionAccessMock).toHaveBeenCalledWith({
+      env,
+      kiloUserId: 'user-123',
+      cloudAgentSessionId: 'workspace_bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+      expectedOrganizationId: null,
+    });
+    expect(validateBalanceOnly).toHaveBeenCalledWith('token-123', undefined, env, undefined);
+
+    resolveAccess({
+      kiloSessionId: 'ses_12345678901234567890123456',
+      organizationId: null,
+    });
+    const response = await responsePromise;
+
+    expect(response.status).toBe(200);
+    expect(calls).toEqual(['send']);
+  });
+
+  it('prefers session access denial over a concurrent balance failure for a tenant-bound credential', async () => {
+    const organizationId = '11111111-1111-4111-8111-111111111111';
+    vi.mocked(validateBalanceOnly).mockResolvedValue({
+      success: false,
+      status: 402,
+      message: 'Insufficient credits',
+    });
+    requireCurrentSessionAccessMock.mockRejectedValueOnce(
+      new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' })
+    );
+    const { app, calls } = createTrpcApp(undefined, undefined, { organizationId });
+
+    const response = await postTrpcApp(app, '/trpc/send', {
+      cloudAgentSessionId: 'workspace_bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+    });
+
+    expect(response.status).toBe(403);
+    expect(validateBalanceOnly).toHaveBeenCalledWith('token-123', organizationId, env, undefined);
+    expect(calls).toEqual([]);
   });
 
   it('overlaps workspace spawn context and parent balance checks with session access', async () => {

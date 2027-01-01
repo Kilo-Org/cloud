@@ -69,6 +69,35 @@ function dataText(data: Array<{ data: string }>): string {
   return Buffer.concat(data.map(frame => Buffer.from(frame.data, 'base64'))).toString('utf8');
 }
 
+type ListedEntryResult = {
+  entries: Array<{
+    name: string;
+    path: string;
+    type: string;
+    size: number | null;
+    mtimeMs: number | null;
+  }>;
+  nextCursor: string | null;
+};
+
+async function listPage(
+  files: SandboxFiles,
+  target = '',
+  options: { cursor?: string; limit?: number } = {}
+): Promise<ListedEntryResult> {
+  const result = await files.operate(
+    op({
+      op: 'list',
+      path: target,
+      ...(options.cursor === undefined ? {} : { cursor: options.cursor }),
+      ...(options.limit === undefined ? {} : { limit: options.limit }),
+    })
+  );
+  if (!('data' in result)) throw new Error('expected a list reply');
+  if (!result.result.ok) throw new Error('expected a successful list');
+  return result.result.result as ListedEntryResult;
+}
+
 describe('path resolution', () => {
   it('accepts relative and /workspace paths', () => {
     const files = service();
@@ -782,6 +811,253 @@ describe('files', () => {
     expect(await fs.readFile(path.join(outside, 'secret.txt'), 'utf8')).toBe('outside secret');
   });
 
+  it('yields while removing a large tree so other frames can progress', async () => {
+    const tree = path.join(workspace, 'large-tree');
+    await fs.mkdir(tree);
+    for (let directory = 0; directory < 5; directory += 1) {
+      const child = path.join(tree, `dir-${directory}`);
+      await fs.mkdir(child);
+      for (let index = 0; index < 30; index += 1) {
+        await fs.writeFile(path.join(child, `file-${index}`), 'x');
+      }
+    }
+    const libc = loadLibc();
+    if (libc === null) return;
+    const files = service();
+    const descriptorDirectory = process.platform === 'darwin' ? '/dev/fd' : '/proc/self/fd';
+    const before = fsSync.existsSync(descriptorDirectory)
+      ? fsSync.readdirSync(descriptorDirectory).length
+      : null;
+    const realUnlinkat = libc.unlinkat.bind(libc);
+    let unlinks = 0;
+    const unlinksWhenListed: number[] = [];
+    const unlinkat = spyOn(libc, 'unlinkat').mockImplementation(
+      (dirfd: number, name: Buffer, flags: number) => {
+        unlinks += 1;
+        return realUnlinkat(dirfd, name, flags);
+      }
+    );
+    const realReaddir = fsSync.readdirSync.bind(fsSync);
+    const readdir = spyOn(fsSync, 'readdirSync').mockImplementation(((
+      target: string,
+      options?: { withFileTypes?: boolean }
+    ) => {
+      if (options?.withFileTypes === true && unlinksWhenListed.length === 0) {
+        unlinksWhenListed.push(unlinks);
+      }
+      return realReaddir(target, options as never);
+    }) as unknown as typeof fsSync.readdirSync);
+    try {
+      const removal = files.operate(op({ op: 'remove', path: 'large-tree' }));
+      const listing = files.operate(op({ op: 'list', path: '' }));
+      const [removed, listed] = await Promise.all([removal, listing]);
+      expect(plain(removed).ok).toBe(true);
+      if (!('data' in listed)) throw new Error('expected a list reply');
+      expect(listed.result.ok).toBe(true);
+      expect(unlinksWhenListed).toHaveLength(1);
+      expect(unlinksWhenListed[0]).toBeGreaterThan(0);
+      expect(unlinksWhenListed[0]).toBeLessThan(100);
+      expect(fsSync.existsSync(tree)).toBe(false);
+    } finally {
+      unlinkat.mockRestore();
+      readdir.mockRestore();
+    }
+    if (before !== null) {
+      expect(fsSync.readdirSync(descriptorDirectory).length).toBe(before);
+    }
+  });
+
+  it('closes pinned descriptors when a bounded removal fails partway', async () => {
+    const tree = path.join(workspace, 'partial-tree');
+    await fs.mkdir(path.join(tree, 'nested'), { recursive: true });
+    for (let index = 0; index < 5; index += 1) {
+      await fs.writeFile(path.join(tree, `a-${index}`), 'x');
+      await fs.writeFile(path.join(tree, 'nested', `b-${index}`), 'x');
+    }
+    const files = service({ maxTreeEntries: 10 });
+    const descriptorDirectory = process.platform === 'darwin' ? '/dev/fd' : '/proc/self/fd';
+    const before = fsSync.existsSync(descriptorDirectory)
+      ? fsSync.readdirSync(descriptorDirectory).length
+      : null;
+    const result = plain(await files.operate(op({ op: 'remove', path: 'partial-tree' })));
+    expect(result).toMatchObject({ ok: false, error: { code: 'permission_denied' } });
+    if (before !== null) {
+      expect(fsSync.readdirSync(descriptorDirectory).length).toBe(before);
+    }
+  });
+
+  it('streams multi-chunk appends with bounded buffers and partial reads and writes', async () => {
+    const oldContent = Buffer.alloc(150_000, 0x61);
+    const upload = Buffer.alloc(120_000, 0x62);
+    oldContent.write('old-tail');
+    upload.write('new-tail', upload.length - 8);
+    const destination = path.join(workspace, 'mixed.bin');
+    await fs.writeFile(destination, oldContent);
+    await fs.chmod(destination, 0o754);
+    const files = service();
+    expect(
+      files.beginWrite({
+        type: 'sandbox.file.write.begin',
+        requestId: 'large-append',
+        path: 'mixed.bin',
+        size: upload.length,
+        fileMode: 'append',
+      }).ok
+    ).toBe(true);
+    files.writeChunk({
+      type: 'sandbox.file.write.chunk',
+      requestId: 'large-append',
+      seq: 0,
+      data: upload.subarray(0, 70_000).toString('base64'),
+    });
+    files.writeChunk({
+      type: 'sandbox.file.write.chunk',
+      requestId: 'large-append',
+      seq: 1,
+      data: upload.subarray(70_000).toString('base64'),
+    });
+    const realRead = fsSync.readSync.bind(fsSync);
+    const realWrite = fsSync.writeSync.bind(fsSync);
+    const requestedReadSizes: number[] = [];
+    const requestedWriteSizes: number[] = [];
+    const readSpy = spyOn(fsSync, 'readSync').mockImplementation(((
+      fd: number,
+      buffer: NodeJS.ArrayBufferView,
+      offset: number,
+      length: number,
+      position: number | null
+    ) => {
+      requestedReadSizes.push(length);
+      return realRead(fd, buffer, offset, Math.min(length, 4_099), position);
+    }) as typeof fsSync.readSync);
+    const writeSpy = spyOn(fsSync, 'writeSync').mockImplementation(((
+      fd: number,
+      buffer: NodeJS.ArrayBufferView,
+      offset: number,
+      length: number,
+      position: number | null
+    ) => {
+      requestedWriteSizes.push(length);
+      return realWrite(fd, buffer, offset, Math.min(length, 2_053), position);
+    }) as typeof fsSync.writeSync);
+    const allocSpy = spyOn(Buffer, 'alloc');
+    const allocUnsafeSpy = spyOn(Buffer, 'allocUnsafe');
+    try {
+      const result = files.endWrite({
+        type: 'sandbox.file.write.end',
+        requestId: 'large-append',
+      });
+      expect(result).toMatchObject({
+        ok: true,
+        result: { size: oldContent.length + upload.length },
+      });
+      const merged = await fs.readFile(destination);
+      expect(merged.subarray(0, oldContent.length)).toEqual(oldContent);
+      expect(merged.subarray(oldContent.length)).toEqual(upload);
+      expect((await fs.stat(destination)).mode & 0o777).toBe(0o754);
+      expect(Math.max(...requestedReadSizes)).toBeLessThanOrEqual(64 * 1024);
+      expect(Math.max(...requestedWriteSizes)).toBeLessThanOrEqual(64 * 1024);
+      expect(allocSpy.mock.calls.every(call => (call[0] as number) <= 64 * 1024)).toBe(true);
+      expect(allocUnsafeSpy.mock.calls.every(call => (call[0] as number) <= 64 * 1024)).toBe(true);
+    } finally {
+      readSpy.mockRestore();
+      writeSpy.mockRestore();
+      allocSpy.mockRestore();
+      allocUnsafeSpy.mockRestore();
+    }
+    expect(await fs.readdir(workspace)).toEqual(['mixed.bin']);
+  });
+
+  it('keeps an append target untouched when it grows or shrinks while merging', async () => {
+    for (const mode of ['grow', 'shrink'] as const) {
+      const destination = path.join(workspace, `append-${mode}.txt`);
+      await fs.writeFile(destination, 'base');
+      const files = service();
+      expect(
+        files.beginWrite({
+          type: 'sandbox.file.write.begin',
+          requestId: `append-${mode}`,
+          path: `append-${mode}.txt`,
+          size: 5,
+          fileMode: 'append',
+        }).ok
+      ).toBe(true);
+      files.writeChunk({
+        type: 'sandbox.file.write.chunk',
+        requestId: `append-${mode}`,
+        seq: 0,
+        data: Buffer.from('-tail').toString('base64'),
+      });
+      const realRead = fsSync.readSync.bind(fsSync);
+      const readSpy = spyOn(fsSync, 'readSync').mockImplementation(((
+        fd: number,
+        buffer: NodeJS.ArrayBufferView,
+        offset: number,
+        length: number,
+        position: number | null
+      ) => {
+        if (mode === 'grow' && length === 1 && position === 4) {
+          new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength)[offset] = 0x7a;
+          return 1;
+        }
+        if (mode === 'shrink' && length === 4 && position === 0) return 0;
+        return realRead(fd, buffer, offset, length, position);
+      }) as typeof fsSync.readSync);
+      try {
+        expect(
+          files.endWrite({ type: 'sandbox.file.write.end', requestId: `append-${mode}` })
+        ).toMatchObject({ ok: false, error: { code: 'unavailable' } });
+      } finally {
+        readSpy.mockRestore();
+      }
+      expect(await fs.readFile(destination, 'utf8')).toBe('base');
+      expect(await fs.readdir(workspace)).toEqual(expect.arrayContaining([`append-${mode}.txt`]));
+      expect((await fs.readdir(workspace)).some(name => name.startsWith('.kilo-upload-'))).toBe(
+        false
+      );
+    }
+  });
+
+  it('preserves overlapping multi-chunk appends', async () => {
+    const base = Buffer.alloc(70_000, 0x63);
+    const first = Buffer.alloc(70_000, 0x64);
+    const second = Buffer.alloc(70_000, 0x65);
+    const destination = path.join(workspace, 'overlap.bin');
+    await fs.writeFile(destination, base);
+    const files = service();
+    const stage = (requestId: string, content: Buffer) => {
+      expect(
+        files.beginWrite({
+          type: 'sandbox.file.write.begin',
+          requestId,
+          path: 'overlap.bin',
+          size: content.length,
+          fileMode: 'append',
+        }).ok
+      ).toBe(true);
+      const midpoint = content.length / 2;
+      files.writeChunk({
+        type: 'sandbox.file.write.chunk',
+        requestId,
+        seq: 0,
+        data: content.subarray(0, midpoint).toString('base64'),
+      });
+      files.writeChunk({
+        type: 'sandbox.file.write.chunk',
+        requestId,
+        seq: 1,
+        data: content.subarray(midpoint).toString('base64'),
+      });
+      return () => files.endWrite({ type: 'sandbox.file.write.end', requestId });
+    };
+    const firstEnd = stage('overlap-first', first);
+    const secondEnd = stage('overlap-second', second);
+    expect(firstEnd()).toMatchObject({ ok: true, result: { size: 140_000 } });
+    expect(secondEnd()).toMatchObject({ ok: true, result: { size: 210_000 } });
+    const merged = await fs.readFile(destination);
+    expect(merged).toEqual(Buffer.concat([base, first, second]));
+  });
+
   it('removes entries directly and opens each directory once', async () => {
     const tree = path.join(workspace, 'tree');
     await fs.mkdir(path.join(tree, 'nested'), { recursive: true });
@@ -813,6 +1089,291 @@ describe('files', () => {
     expect(fsSync.existsSync(path.join(workspace, 'link'))).toBe(false);
     expect(fsSync.existsSync(tree)).toBe(false);
     expect(await fs.readFile(path.join(outside, 'secret.txt'), 'utf8')).toBe('outside secret');
+  });
+});
+
+describe('directory listing snapshots', () => {
+  it('reuses snapshots across pages and refreshes sizes, external changes and mutations', async () => {
+    for (let index = 0; index < 6; index += 1) {
+      await fs.writeFile(path.join(workspace, `f-${index}.txt`), `size-${index}`);
+    }
+    await fs.mkdir(path.join(workspace, 'sub'));
+    await fs.symlink(path.join(outside, 'secret.txt'), path.join(workspace, 'link'));
+    const files = service();
+    const readdir = spyOn(fsSync, 'readdirSync');
+    const now = spyOn(Date, 'now').mockReturnValue(1_000_000);
+    try {
+      const first = await listPage(files, '', { limit: 2 });
+      expect(first.entries.map(entry => entry.name)).toEqual(['f-0.txt', 'f-1.txt']);
+      expect(readdir).toHaveBeenCalledTimes(1);
+
+      const second = await listPage(files, '', { limit: 2, cursor: first.nextCursor as string });
+      expect(second.entries.map(entry => entry.name)).toEqual(['f-2.txt', 'f-3.txt']);
+      expect(readdir).toHaveBeenCalledTimes(1);
+
+      await fs.writeFile(path.join(workspace, 'f-0.txt'), 'a different size');
+      const refreshed = await listPage(files, '', { limit: 20 });
+      expect(refreshed.entries.find(entry => entry.name === 'f-0.txt')?.size).toBe(16);
+      expect(readdir).toHaveBeenCalledTimes(1);
+
+      await fs.writeFile(path.join(workspace, 'external.txt'), 'external');
+      const future = new Date(Date.UTC(2030, 0, 1));
+      await fs.utimes(workspace, future, future);
+      const external = await listPage(files, '', { limit: 20 });
+      expect(external.entries.some(entry => entry.name === 'external.txt')).toBe(true);
+      expect(readdir).toHaveBeenCalledTimes(2);
+
+      expect(plain(await files.operate(op({ op: 'remove', path: 'external.txt' }))).ok).toBe(true);
+      expect((await listPage(files, '')).entries.some(entry => entry.name === 'external.txt')).toBe(
+        false
+      );
+      expect(readdir).toHaveBeenCalledTimes(3);
+
+      expect(plain(await files.operate(op({ op: 'mkdir', path: 'made' }))).ok).toBe(true);
+      expect((await listPage(files, '')).entries.some(entry => entry.name === 'made')).toBe(true);
+      expect(readdir).toHaveBeenCalledTimes(4);
+
+      expect(plain(await files.operate(op({ op: 'rename', path: 'made', to: 'renamed' }))).ok).toBe(
+        true
+      );
+      const renamed = await listPage(files, '');
+      expect(renamed.entries.some(entry => entry.name === 'renamed')).toBe(true);
+      expect(renamed.entries.some(entry => entry.name === 'made')).toBe(false);
+      expect(readdir).toHaveBeenCalledTimes(5);
+
+      const publish = stageWrite(files, 'listed-write', 'published', 'create');
+      expect((await listPage(files, '')).entries.some(entry => entry.name === 'file.txt')).toBe(
+        false
+      );
+      expect(readdir).toHaveBeenCalledTimes(6);
+      expect(publish().ok).toBe(true);
+      expect((await listPage(files, '')).entries.some(entry => entry.name === 'file.txt')).toBe(
+        true
+      );
+      expect(readdir).toHaveBeenCalledTimes(7);
+    } finally {
+      readdir.mockRestore();
+      now.mockRestore();
+    }
+  });
+
+  it('invalidates a parent snapshot taken while a yielding removal is in progress', async () => {
+    const libc = loadLibc();
+    if (libc === null) return;
+    const big = path.join(workspace, 'big');
+    await fs.mkdir(big);
+    for (let index = 0; index < 40; index += 1) {
+      await fs.writeFile(path.join(big, `f-${index}.txt`), 'x');
+    }
+    const files = service();
+    const realFstat = fsSync.fstatSync.bind(fsSync);
+    const fstat = spyOn(fsSync, 'fstatSync').mockImplementation(((
+      fd: number,
+      options?: { bigint?: boolean }
+    ) => {
+      const stats = realFstat(fd, options as never);
+      if (options?.bigint === true) {
+        return {
+          ...(stats as object),
+          size: 0n,
+          nlink: 1n,
+          mtimeNs: 0n,
+          ctimeNs: 0n,
+        };
+      }
+      return stats;
+    }) as unknown as typeof fsSync.fstatSync);
+    const realSetImmediate = globalThis.setImmediate;
+    let releaseYield: (() => void) | null = null;
+    const immediate = spyOn(globalThis, 'setImmediate').mockImplementation(((
+      callback: (...args: unknown[]) => void,
+      ...args: unknown[]
+    ) => {
+      if (releaseYield === null) {
+        releaseYield = () => callback(...args);
+        return 0 as unknown as ReturnType<typeof setImmediate>;
+      }
+      return realSetImmediate(callback, ...args);
+    }) as unknown as typeof setImmediate);
+    try {
+      let settled = false;
+      const pendingRemoval = files.operate(op({ op: 'remove', path: 'big' }));
+      void pendingRemoval.then(
+        () => {
+          settled = true;
+        },
+        () => {
+          settled = true;
+        }
+      );
+      while (releaseYield === null && !settled) {
+        await new Promise(resolve => realSetImmediate(resolve));
+      }
+      if (releaseYield === null) {
+        expect(plain(await pendingRemoval).ok).toBe(true);
+        throw new Error('removal settled without yielding');
+      }
+      const mid = await listPage(files, '');
+      expect(mid.entries.some(entry => entry.name === 'big')).toBe(true);
+      (releaseYield as () => void)();
+      expect(plain(await pendingRemoval).ok).toBe(true);
+      const after = await listPage(files, '');
+      expect(after.entries.some(entry => entry.name === 'big')).toBe(false);
+    } finally {
+      immediate.mockRestore();
+      fstat.mockRestore();
+    }
+  });
+
+  it('does not cache an oversized directory', async () => {
+    const files = service();
+    const realReaddir = fsSync.readdirSync.bind(fsSync);
+    const fakeDirent = (name: string) => ({
+      name,
+      isSymbolicLink: () => false,
+      isDirectory: () => true,
+      isFile: () => false,
+      isFIFO: () => false,
+      isSocket: () => false,
+      isCharacterDevice: () => false,
+      isBlockDevice: () => false,
+    });
+    let oversized = true;
+    const readdir = spyOn(fsSync, 'readdirSync').mockImplementation(((
+      target: string,
+      options: { withFileTypes?: boolean }
+    ) => {
+      if (oversized && typeof target === 'string' && options?.withFileTypes === true) {
+        oversized = false;
+        return Array.from({ length: 4_097 }, (_, index) => fakeDirent(`entry-${index}`));
+      }
+      return realReaddir(target, options as never);
+    }) as unknown as typeof fsSync.readdirSync);
+    try {
+      const first = await listPage(files, '', { limit: 1 });
+      expect(first.entries).toHaveLength(1);
+      await listPage(files, '', { limit: 1 });
+      expect(readdir.mock.calls.length).toBeGreaterThanOrEqual(2);
+    } finally {
+      readdir.mockRestore();
+    }
+  });
+
+  it('list snapshots are capped by count', async () => {
+    const files = service();
+    for (let index = 0; index < 36; index += 1) {
+      const name = `dir-${index}`;
+      await fs.mkdir(path.join(workspace, name));
+      await fs.writeFile(path.join(workspace, name, 'item'), 'x');
+    }
+    const readdir = spyOn(fsSync, 'readdirSync');
+    try {
+      for (let index = 0; index < 36; index += 1) {
+        await listPage(files, `dir-${index}`);
+      }
+      const readsAfterFirstPass = readdir.mock.calls.length;
+      await listPage(files, 'dir-0');
+      expect(readdir.mock.calls.length).toBeGreaterThan(readsAfterFirstPass);
+    } finally {
+      readdir.mockRestore();
+    }
+  });
+
+  it('lists links, directories and special files without opening leaves', async () => {
+    if (process.platform === 'win32') return;
+    await fs.writeFile(path.join(workspace, 'file.txt'), 'hello');
+    await fs.symlink(path.join(outside, 'secret.txt'), path.join(workspace, 'link'));
+    await fs.mkdir(path.join(workspace, 'sub'));
+    Bun.spawnSync(['mkfifo', path.join(workspace, 'pipe')]);
+    if (!fsSync.existsSync(path.join(workspace, 'pipe'))) return;
+    const libc = loadLibc();
+    const opened: string[] = [];
+    const realOpenat = libc === null ? null : libc.openat.bind(libc);
+    const openatSpy =
+      libc === null || realOpenat === null
+        ? null
+        : spyOn(libc, 'openat').mockImplementation(
+            (dirfd: number, name: Buffer, flags: number, mode: number) => {
+              opened.push(name.toString('utf8').replace(/\0+$/, ''));
+              return realOpenat(dirfd, name, flags, mode);
+            }
+          );
+    try {
+      const listed = await listPage(service(), '');
+      const types = new Map(listed.entries.map(entry => [entry.name, entry.type]));
+      expect(types.get('file.txt')).toBe('file');
+      expect(types.get('link')).toBe('symlink');
+      expect(types.get('sub')).toBe('directory');
+      expect(types.get('pipe')).toBe('other');
+      const file = listed.entries.find(entry => entry.name === 'file.txt');
+      expect(file?.size).toBe(5);
+      expect(file?.mtimeMs).toBeGreaterThan(0);
+      if (typeof libc?.fstatat === 'function') {
+        expect(opened).not.toContain('file.txt');
+        expect(opened).not.toContain('link');
+        expect(opened).not.toContain('sub');
+        expect(opened).not.toContain('pipe');
+      }
+    } finally {
+      openatSpy?.mockRestore();
+    }
+  });
+
+  it('classifies unknown directory entry types with no-follow metadata', async () => {
+    await fs.writeFile(path.join(workspace, 'file.txt'), 'unknown-kind');
+    await fs.symlink(path.join(outside, 'secret.txt'), path.join(workspace, 'link'));
+    const realReaddir = fsSync.readdirSync.bind(fsSync);
+    const readdir = spyOn(fsSync, 'readdirSync').mockImplementation(((
+      target: string,
+      options: { withFileTypes?: boolean }
+    ) => {
+      if (typeof target === 'string' && options?.withFileTypes === true) {
+        const entries = realReaddir(target, options as never) as unknown as Array<{ name: string }>;
+        return entries.map(entry => ({
+          name: entry.name,
+          isSymbolicLink: () => false,
+          isDirectory: () => false,
+          isFile: () => false,
+          isFIFO: () => false,
+          isSocket: () => false,
+          isCharacterDevice: () => false,
+          isBlockDevice: () => false,
+        }));
+      }
+      return realReaddir(target, options as never);
+    }) as unknown as typeof fsSync.readdirSync);
+    try {
+      const listed = await listPage(service(), '');
+      const types = new Map(listed.entries.map(entry => [entry.name, entry.type]));
+      expect(types.get('file.txt')).toBe('file');
+      expect(types.get('link')).toBe('symlink');
+      expect(listed.entries.find(entry => entry.name === 'file.txt')?.size).toBe(12);
+    } finally {
+      readdir.mockRestore();
+    }
+  });
+
+  it('falls back to descriptor probing when native stat-at is unavailable', async () => {
+    await fs.writeFile(path.join(workspace, 'file.txt'), 'fallback');
+    await fs.symlink(path.join(outside, 'secret.txt'), path.join(workspace, 'link'));
+    const libc = loadLibc();
+    if (libc === null) return;
+    const descriptor = Object.getOwnPropertyDescriptor(libc, 'fstatat');
+    Object.defineProperty(libc, 'fstatat', {
+      configurable: true,
+      writable: true,
+      value: undefined,
+    });
+    try {
+      const listed = await listPage(service(), '');
+      const types = new Map(listed.entries.map(entry => [entry.name, entry.type]));
+      expect(types.get('file.txt')).toBe('file');
+      expect(types.get('link')).toBe('symlink');
+      expect(listed.entries.find(entry => entry.name === 'file.txt')?.size).toBe(8);
+    } finally {
+      if (descriptor === undefined) delete libc.fstatat;
+      else Object.defineProperty(libc, 'fstatat', descriptor);
+    }
   });
 });
 

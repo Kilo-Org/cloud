@@ -716,4 +716,269 @@ describe('resolveBuilderNetworkSecrets', () => {
     expect(readSecret).not.toHaveBeenCalled();
     expect(decryptSpy).not.toHaveBeenCalled();
   });
+
+  it('keeps live-store reads constant across a batch of cache misses', async () => {
+    const grants = makeGrants([
+      { key: 'SERVICE_TOKEN', value: 'service-value', hosts: ['api.example.com'] },
+      { key: 'OTHER_TOKEN', value: 'other-value', hosts: ['api.example.com'] },
+      { key: 'THIRD_TOKEN', value: 'third-value', hosts: ['api.example.com'] },
+    ]);
+    const { store } = makeStore(makeBuild(JSON.stringify(grants)));
+    const authority = vi.fn<CheckBuildAuthority>(async () => ({ ok: true as const }));
+    const credentials = ['SERVICE_TOKEN', 'OTHER_TOKEN', 'THIRD_TOKEN'].map(
+      key => grantFor(grants, key).alias
+    );
+
+    const outcomes = await runBatch({ store, credentials, authority });
+
+    expect(outcomes).toEqual([
+      expect.objectContaining({
+        ok: true,
+        result: expect.objectContaining({
+          type: 'network',
+          key: 'SERVICE_TOKEN',
+          value: 'service-value',
+        }),
+      }),
+      expect.objectContaining({
+        ok: true,
+        result: expect.objectContaining({
+          type: 'network',
+          key: 'OTHER_TOKEN',
+          value: 'other-value',
+        }),
+      }),
+      expect.objectContaining({
+        ok: true,
+        result: expect.objectContaining({
+          type: 'network',
+          key: 'THIRD_TOKEN',
+          value: 'third-value',
+        }),
+      }),
+    ]);
+    // One live read before authority, one before opening, one after opening.
+    expect(store.environment).toHaveBeenCalledTimes(3);
+    expect(store.activeBuild).toHaveBeenCalledTimes(3);
+    expect(authority).toHaveBeenCalledTimes(1);
+    expect(decryptSpy).toHaveBeenCalledTimes(3);
+  });
+
+  it('keeps live-store reads constant across a batch of cache hits', async () => {
+    const grants = makeGrants([
+      { key: 'SERVICE_TOKEN', value: 'service-value', hosts: ['api.example.com'] },
+      { key: 'OTHER_TOKEN', value: 'other-value', hosts: ['api.example.com'] },
+      { key: 'THIRD_TOKEN', value: 'third-value', hosts: ['api.example.com'] },
+    ]);
+    const { store } = makeStore(makeBuild(JSON.stringify(grants)));
+    const authority = vi.fn<CheckBuildAuthority>(async () => ({ ok: true as const }));
+    const credentials = ['SERVICE_TOKEN', 'OTHER_TOKEN', 'THIRD_TOKEN'].map(
+      key => grantFor(grants, key).alias
+    );
+    const warm = await runBatch({ store, credentials, authority });
+    expect(warm.map(outcome => outcome.ok)).toEqual([true, true, true]);
+    store.environment.mockClear();
+    store.activeBuild.mockClear();
+    readSecret.mockClear();
+    decryptSpy.mockClear();
+
+    const outcomes = await runBatch({ store, credentials, authority });
+
+    expect(outcomes.map(outcome => outcome.ok)).toEqual([true, true, true]);
+    // One live read before authority and one post-authority check for the whole batch.
+    expect(store.environment).toHaveBeenCalledTimes(2);
+    expect(store.activeBuild).toHaveBeenCalledTimes(2);
+    expect(readSecret).not.toHaveBeenCalled();
+    expect(decryptSpy).not.toHaveBeenCalled();
+  });
+
+  it('keeps live-store reads constant across a mixed cache-hit and cache-miss batch', async () => {
+    const grants = makeGrants([
+      { key: 'SERVICE_TOKEN', value: 'service-value', hosts: ['api.example.com'] },
+      { key: 'OTHER_TOKEN', value: 'other-value', hosts: ['api.example.com'] },
+    ]);
+    const { store } = makeStore(makeBuild(JSON.stringify(grants)));
+    const authority = vi.fn<CheckBuildAuthority>(async () => ({ ok: true as const }));
+    const service = grantFor(grants, 'SERVICE_TOKEN');
+    const other = grantFor(grants, 'OTHER_TOKEN');
+    await runBatch({ store, credentials: [service.alias], authority });
+    store.environment.mockClear();
+    store.activeBuild.mockClear();
+    decryptSpy.mockClear();
+
+    const outcomes = await runBatch({
+      store,
+      credentials: [service.alias, other.alias],
+      authority,
+    });
+
+    expect(outcomes).toEqual([
+      {
+        ok: true,
+        result: expect.objectContaining({
+          type: 'network',
+          key: 'SERVICE_TOKEN',
+          value: 'service-value',
+        }),
+      },
+      {
+        ok: true,
+        result: expect.objectContaining({
+          type: 'network',
+          key: 'OTHER_TOKEN',
+          value: 'other-value',
+        }),
+      },
+    ]);
+    // One live read before authority, one for cache hits after authority, one after the legacy
+    // key read, and one after opening the missed envelope.
+    expect(store.environment).toHaveBeenCalledTimes(4);
+    expect(store.activeBuild).toHaveBeenCalledTimes(4);
+    expect(decryptSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('fails cached hits closed without key work when live state disappears after authority', async () => {
+    const grants = makeGrants([
+      { key: 'SERVICE_TOKEN', value: 'service-value', hosts: ['api.example.com'] },
+      { key: 'OTHER_TOKEN', value: 'other-value', hosts: ['api.example.com'] },
+    ]);
+    const { store, state } = makeStore(makeBuild(JSON.stringify(grants)));
+    const authorityOk = vi.fn<CheckBuildAuthority>(async () => ({ ok: true as const }));
+    const service = grantFor(grants, 'SERVICE_TOKEN');
+    const other = grantFor(grants, 'OTHER_TOKEN');
+    await runBatch({ store, credentials: [service.alias, other.alias], authority: authorityOk });
+    expect(decryptSpy).toHaveBeenCalledTimes(2);
+    store.environment.mockClear();
+    store.activeBuild.mockClear();
+    readSecret.mockClear();
+    decryptSpy.mockClear();
+    const authority = vi.fn<CheckBuildAuthority>(async () => {
+      state.build = { ...state.build, state: 'stopping' } as BuildRow;
+      return { ok: true as const };
+    });
+
+    const outcomes = await runBatch({
+      store,
+      credentials: [service.alias, other.alias],
+      authority,
+    });
+
+    expect(outcomes).toEqual([
+      { ok: true, result: null },
+      { ok: true, result: null },
+    ]);
+    expect(store.environment).toHaveBeenCalledTimes(2);
+    expect(store.activeBuild).toHaveBeenCalledTimes(2);
+    expect(readSecret).not.toHaveBeenCalled();
+    expect(decryptSpy).not.toHaveBeenCalled();
+
+    state.build = { ...state.build, state: 'preparing' } as BuildRow;
+    const restored = await runBatch({
+      store,
+      credentials: [service.alias, other.alias],
+      authority: authorityOk,
+    });
+    expect(restored.map(outcome => outcome.ok)).toEqual([true, true]);
+    expect(decryptSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('preserves per-alias outcomes when the post-authority liveness check throws', async () => {
+    const grants = makeGrants([
+      { key: 'OTHER_TOKEN', value: 'other-value', hosts: ['other.example.com'] },
+      { key: 'SERVICE_TOKEN', value: 'service-value', hosts: ['api.example.com'] },
+    ]);
+    const { store } = makeStore(makeBuild(JSON.stringify(grants)));
+    const denied = grantFor(grants, 'OTHER_TOKEN');
+    const service = grantFor(grants, 'SERVICE_TOKEN');
+    const error = new BuilderRetryableError('Live build verification failed');
+    const authority = vi.fn<CheckBuildAuthority>(async () => {
+      store.environment.mockImplementation(() => {
+        throw error;
+      });
+      return { ok: true as const };
+    });
+
+    const outcomes = await runBatch({
+      store,
+      credentials: [denied.alias, service.alias],
+      authority,
+    });
+
+    expect(outcomes[0]).toEqual({
+      ok: true,
+      result: { type: 'network-denied', key: 'OTHER_TOKEN', reason: 'host_mismatch' },
+    });
+    expect(outcomes[1]).toEqual({ ok: false, retryable: true });
+  });
+
+  it('skips the post-open live check when every envelope fails to decrypt', async () => {
+    const grants = makeGrants([
+      { key: 'SERVICE_TOKEN', value: 'service-value', hosts: ['api.example.com'] },
+      { key: 'OTHER_TOKEN', value: 'other-value', hosts: ['api.example.com'] },
+    ]);
+    const corrupted = grants.map(grant => {
+      if (!('envelope' in grant) || !('encryptedData' in grant.envelope)) return grant;
+      const bytes = Buffer.from(grant.envelope.encryptedData, 'base64');
+      bytes[bytes.length - 1] = (bytes[bytes.length - 1] ?? 0) ^ 0xff;
+      return {
+        ...grant,
+        envelope: { ...grant.envelope, encryptedData: bytes.toString('base64') },
+      };
+    });
+    const { store } = makeStore(makeBuild(JSON.stringify(corrupted)));
+    const credentials = corrupted.map(grant => grant.alias);
+
+    const outcomes = await runBatch({ store, credentials });
+
+    expect(outcomes).toEqual([
+      { ok: false, retryable: false },
+      { ok: false, retryable: false },
+    ]);
+    // One live read before authority and one before opening; no post-open check runs.
+    expect(store.environment).toHaveBeenCalledTimes(2);
+    expect(store.activeBuild).toHaveBeenCalledTimes(2);
+    expect(decryptSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('returns nulls and keeps the cache cold when live state disappears after opening envelopes', async () => {
+    const grants = makeGrants([
+      { key: 'SERVICE_TOKEN', value: 'service-value', hosts: ['api.example.com'] },
+      { key: 'OTHER_TOKEN', value: 'other-value', hosts: ['api.example.com'] },
+    ]);
+    const { store } = makeStore(makeBuild(JSON.stringify(grants)));
+    const service = grantFor(grants, 'SERVICE_TOKEN');
+    const other = grantFor(grants, 'OTHER_TOKEN');
+    let expired = false;
+    const now = () => (expired ? DEADLINE : NOW);
+    decryptSpy.mockImplementationOnce(() => {
+      expired = true;
+    });
+
+    const outcomes = await runBatch({
+      store,
+      credentials: [service.alias, other.alias],
+      now,
+    });
+
+    expect(outcomes).toEqual([
+      { ok: true, result: null },
+      { ok: true, result: null },
+    ]);
+    // One live read before authority, one before opening, one after opening.
+    expect(store.environment).toHaveBeenCalledTimes(3);
+    expect(store.activeBuild).toHaveBeenCalledTimes(3);
+    expect(decryptSpy).toHaveBeenCalledTimes(2);
+
+    expired = false;
+    store.environment.mockClear();
+    store.activeBuild.mockClear();
+    decryptSpy.mockClear();
+    const restored = await runBatch({
+      store,
+      credentials: [service.alias, other.alias],
+      now,
+    });
+    expect(restored.map(outcome => outcome.ok)).toEqual([true, true]);
+    expect(decryptSpy).toHaveBeenCalledTimes(2);
+  });
 });

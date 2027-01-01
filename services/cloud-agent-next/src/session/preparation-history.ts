@@ -2,6 +2,7 @@ import {
   PREPARATION_OUTPUT_TAIL_MAX_BYTES,
   PREPARATION_SNAPSHOT_TIMESTAMP_MAX,
 } from '@kilocode/cloud-agent-sdk/limits';
+import { PREPARING_STEPS } from '../shared/protocol.js';
 import type {
   PreparationAttempt,
   PreparationStepSnapshot,
@@ -127,11 +128,32 @@ function parseSnapshotEntry(payload: string): ParsedSnapshot | null {
       };
     }
     if (data.action === 'step_output_snapshot' && isRecord(data.outputSnapshot)) {
+      const output = data.outputSnapshot;
+      if (
+        typeof output.stepId !== 'string' ||
+        typeof output.step !== 'string' ||
+        !(PREPARING_STEPS as readonly string[]).includes(output.step) ||
+        typeof output.outputTail !== 'string' ||
+        typeof output.outputTruncated !== 'boolean' ||
+        typeof output.revision !== 'number' ||
+        !Number.isFinite(output.revision) ||
+        typeof output.timestamp !== 'number' ||
+        !Number.isFinite(output.timestamp)
+      ) {
+        return null;
+      }
       return {
         attemptId,
         snapshot: {
           action: data.action,
-          outputSnapshot: data.outputSnapshot as unknown as PreparationOutputSnapshot,
+          outputSnapshot: {
+            stepId: output.stepId,
+            step: output.step as PreparingStep,
+            outputTail: output.outputTail,
+            outputTruncated: output.outputTruncated,
+            revision: output.revision,
+            timestamp: output.timestamp,
+          },
         },
       };
     }
@@ -182,16 +204,54 @@ function outputEntityId(attemptId: string, stepId: string): string {
   return `${PREPARATION_OUTPUT_PREFIX}${attemptId}/step/${stepId}`;
 }
 
+function isCurrentStepOutput(
+  step: Pick<PreparationStepSnapshot, 'startedRevision'>,
+  output: PreparationOutputSnapshot
+): boolean {
+  // A restarted step starts at a higher revision than any output from its
+  // previous run, so older output rows belong to the superseded run.
+  return step.startedRevision === undefined || output.revision > step.startedRevision;
+}
+
+function currentStepOutput(
+  step: Pick<PreparationStepSnapshot, 'startedRevision'>,
+  output: PreparationOutputSnapshot | undefined
+): PreparationOutputSnapshot | undefined {
+  if (output === undefined) return undefined;
+  return isCurrentStepOutput(step, output) ? output : undefined;
+}
+
+function priorStepOutput(
+  step: Pick<PreparationStepSnapshot, 'startedRevision' | 'outputTail' | 'outputTruncated'>,
+  output: PreparationOutputSnapshot | undefined
+): { outputTail: string; outputTruncated: boolean } {
+  const current = currentStepOutput(step, output);
+  if (current !== undefined) {
+    return {
+      outputTail: current.outputTail,
+      outputTruncated: current.outputTruncated,
+    };
+  }
+  if (step.startedRevision !== undefined) {
+    return { outputTail: '', outputTruncated: false };
+  }
+  return {
+    outputTail: step.outputTail ?? '',
+    outputTruncated: step.outputTruncated === true,
+  };
+}
+
 function mergeStepOutput(
   step: PreparationStepSnapshot,
   output: PreparationOutputSnapshot | undefined
 ): PreparationStepSnapshot {
-  if (output === undefined) return step;
+  const current = currentStepOutput(step, output);
+  if (current === undefined) return step;
   return {
     ...step,
-    outputTail: output.outputTail,
-    outputTruncated: output.outputTruncated,
-    revision: Math.max(step.revision, output.revision),
+    outputTail: current.outputTail,
+    outputTruncated: current.outputTruncated,
+    revision: Math.max(step.revision, current.revision),
   };
 }
 
@@ -408,19 +468,16 @@ export function createPreparationOutputBuffer(options: {
       const step = stepSnapshot.stepSnapshot;
       const baseRevision = Math.max(step.revision, existingOutput?.revision ?? 0);
       if (entry.lastRevision > baseRevision) {
+        const prior = priorStepOutput(step, existingOutput);
         const tail = utf8Tail(
-          `${existingOutput?.outputTail ?? step.outputTail ?? ''}${entry.pendingTail}`,
+          `${prior.outputTail}${entry.pendingTail}`,
           PREPARATION_OUTPUT_TAIL_MAX_BYTES
         );
         const output: PreparationOutputSnapshot = {
           stepId: step.id,
           step: step.key,
           outputTail: tail.text,
-          outputTruncated:
-            existingOutput?.outputTruncated === true ||
-            step.outputTruncated === true ||
-            entry.pendingTruncated ||
-            tail.truncated,
+          outputTruncated: prior.outputTruncated || entry.pendingTruncated || tail.truncated,
           revision: entry.lastRevision,
           timestamp: entry.timestamp,
         };
@@ -767,8 +824,10 @@ export function materializePreparationEvent(
     existingOutput?.revision ?? existingStepOutputRevisions?.[data.stepId] ?? 0
   );
 
+  let resetOutputRow = false;
   if (data.action === 'step_started') {
     if (step && stepRevision >= data.revision) return false;
+    resetOutputRow = existingOutputRow !== null;
     step = {
       id: data.stepId,
       key: data.step,
@@ -786,18 +845,13 @@ export function materializePreparationEvent(
   } else {
     if (!step || data.revision <= stepRevision || isTerminal(step.status)) return false;
     if (data.action === 'step_output') {
-      const tail = utf8Tail(
-        `${existingOutput?.outputTail ?? step.outputTail ?? ''}${data.output}`,
-        PREPARATION_OUTPUT_TAIL_MAX_BYTES
-      );
+      const prior = priorStepOutput(step, existingOutput);
+      const tail = utf8Tail(`${prior.outputTail}${data.output}`, PREPARATION_OUTPUT_TAIL_MAX_BYTES);
       const outputSnapshot: PreparationOutputSnapshot = {
         stepId: data.stepId,
         step: step.key,
         outputTail: tail.text,
-        outputTruncated:
-          existingOutput?.outputTruncated === true ||
-          step.outputTruncated === true ||
-          tail.truncated,
+        outputTruncated: prior.outputTruncated || tail.truncated,
         revision: data.revision,
         timestamp: data.timestamp,
       };
@@ -857,18 +911,36 @@ export function materializePreparationEvent(
   }
 
   const updatedAttempt = { ...attempt, revision: data.revision };
-  writeSnapshots(eventQueries, [
+  const snapshots = [
     snapshotUpsert(event, entityId, updatedAttempt, {
       action: 'step_snapshot',
       stepSnapshot: step,
     }),
+  ];
+  if (resetOutputRow) {
+    snapshots.push(
+      snapshotUpsert(event, outputEntityId(attemptId, data.stepId), updatedAttempt, {
+        action: 'step_output_snapshot',
+        outputSnapshot: {
+          stepId: data.stepId,
+          step: step.key,
+          outputTail: '',
+          outputTruncated: false,
+          revision: data.revision,
+          timestamp: data.timestamp,
+        },
+      })
+    );
+  }
+  snapshots.push(
     snapshotUpsert(
       event,
       attemptIdKey,
       updatedAttempt,
       buildAttemptSnapshot(updatedAttempt, existingStepOutputRevisions)
-    ),
-  ]);
+    )
+  );
+  writeSnapshots(eventQueries, snapshots);
   return true;
 }
 
@@ -944,21 +1016,37 @@ export function listPreparationAttempts(eventQueries: SessionEventQueries): Prep
   const stepsByAttempt = new Map<string, PreparationStepSnapshot[]>();
   const outputRevisionsByAttempt = new Map<string, Record<string, number>>();
   const rows = eventQueries.findPreparationSnapshotSummaries(MAX_PREPARATION_SUMMARY_ROWS);
-  for (const row of rows) {
-    const entry = parseSnapshotEntry(row.payload);
-    if (!entry) continue;
+  const parsed = rows.map(row => parseSnapshotEntry(row.payload));
+  let truncatedAttemptId: string | null = null;
+  if (rows.length === MAX_PREPARATION_SUMMARY_ROWS) {
+    // Rows are newest-first, so the oldest attempt in the window could have
+    // been cut mid-record. Drop it rather than return it with missing steps.
+    for (let index = parsed.length - 1; index >= 0; index--) {
+      const entry = parsed[index];
+      if (entry === undefined || entry === null) continue;
+      truncatedAttemptId =
+        entry.attemptId ??
+        (entry.snapshot.action === 'attempt_snapshot' ? entry.snapshot.attempt.id : null);
+      break;
+    }
+  }
+  for (const entry of parsed) {
+    if (entry === undefined || entry === null) continue;
     const { snapshot } = entry;
+    const entryAttemptId =
+      entry.attemptId ?? (snapshot.action === 'attempt_snapshot' ? snapshot.attempt.id : null);
+    if (truncatedAttemptId !== null && entryAttemptId === truncatedAttemptId) continue;
     if (snapshot.action === 'attempt_snapshot') {
       attempts.push({ ...snapshot.attempt, steps: [] });
-      if (entry.attemptId !== null && snapshot.stepOutputRevisions !== undefined) {
-        outputRevisionsByAttempt.set(entry.attemptId, snapshot.stepOutputRevisions);
+      if (entryAttemptId !== null && snapshot.stepOutputRevisions !== undefined) {
+        outputRevisionsByAttempt.set(entryAttemptId, snapshot.stepOutputRevisions);
       }
       continue;
     }
-    if (snapshot.action !== 'step_snapshot' || entry.attemptId === null) continue;
-    const steps = stepsByAttempt.get(entry.attemptId);
+    if (snapshot.action !== 'step_snapshot' || entryAttemptId === null) continue;
+    const steps = stepsByAttempt.get(entryAttemptId);
     if (steps) steps.push(snapshot.stepSnapshot);
-    else stepsByAttempt.set(entry.attemptId, [snapshot.stepSnapshot]);
+    else stepsByAttempt.set(entryAttemptId, [snapshot.stepSnapshot]);
   }
   for (const attempt of attempts) {
     const outputRevisions = outputRevisionsByAttempt.get(attempt.id);

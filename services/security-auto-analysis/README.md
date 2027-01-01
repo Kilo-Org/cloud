@@ -116,7 +116,7 @@ pnpm --filter cloudflare-security-auto-analysis exec wrangler queues list
 
 ### Log fields for correlation
 
-- `job_id`, `queue_id`, `finding_id`, `claim_token`
+- `job_id`, `queue_id`, `finding_id`
 - `owned_by_organization_id` or `owned_by_user_id`
 - `from_state`, `to_state`, `attempt_count`, `failure_code`
 - `actor_user_id`, `actor_resolution_mode`
@@ -149,20 +149,78 @@ WHERE (q.queue_status = 'pending' AND q.claimed_at <= now() - interval '15 minut
 ORDER BY q.queue_status, q.claimed_at NULLS LAST;
 ```
 
-For stuck rows, manually transition them:
+For stuck rows, manually transition them. Each statement atomically updates both
+`security_analysis_queue` and the `security_findings` read projection to match the
+reconciler:
 
 ```sql
--- Requeue a stuck pending row
-UPDATE security_analysis_queue
-SET queue_status = 'queued', claim_token = NULL, claimed_at = NULL,
-    claimed_by_job_id = NULL, failure_code = NULL, updated_at = now()
-WHERE id = '<queue_id>' AND queue_status = 'pending';
+-- Fail a stuck pending row whose session registration could not be confirmed
+WITH failed_rows AS (
+  UPDATE security_analysis_queue
+  SET queue_status = 'failed',
+      attempt_count = attempt_count + 1,
+      next_retry_at = NULL,
+      updated_at = now()
+  WHERE id = '<queue_id>'
+    AND queue_status = 'pending'
+    AND claimed_at <= now() - interval '15 minutes'
+    AND failure_code = 'START_CALL_AMBIGUOUS'
+    AND last_error_redacted = 'Session registration could not be confirmed.'
+  RETURNING finding_id
+)
+UPDATE security_findings
+SET analysis_status = 'failed',
+    analysis_error = 'Session registration could not be confirmed.',
+    analysis_completed_at = now(),
+    updated_at = now()
+WHERE id IN (SELECT finding_id FROM failed_rows)
+  AND (ignored_reason IS NULL OR ignored_reason NOT LIKE 'superseded:%');
+
+-- Requeue any other stuck pending row
+WITH requeued_rows AS (
+  UPDATE security_analysis_queue
+  SET queue_status = 'queued',
+      claim_token = NULL,
+      claimed_at = NULL,
+      claimed_by_job_id = NULL,
+      failure_code = NULL,
+      last_error_redacted = NULL,
+      next_retry_at = NULL,
+      updated_at = now()
+  WHERE id = '<queue_id>'
+    AND queue_status = 'pending'
+    AND claimed_at <= now() - interval '15 minutes'
+    AND (failure_code IS DISTINCT FROM 'START_CALL_AMBIGUOUS'
+         OR last_error_redacted IS DISTINCT FROM 'Session registration could not be confirmed.')
+  RETURNING finding_id
+)
+UPDATE security_findings
+SET analysis_status = NULL,
+    updated_at = now()
+WHERE id IN (SELECT finding_id FROM requeued_rows);
 
 -- Fail a stuck running row
-UPDATE security_analysis_queue
-SET queue_status = 'failed', failure_code = 'RUN_LOST',
-    last_error_redacted = 'Manual reconciliation', updated_at = now()
-WHERE id = '<queue_id>' AND queue_status = 'running';
+WITH failed_rows AS (
+  UPDATE security_analysis_queue
+  SET queue_status = 'failed',
+      failure_code = 'RUN_LOST',
+      last_error_redacted = 'Manual reconciliation',
+      updated_at = now()
+  WHERE id = '<queue_id>'
+    AND queue_status = 'running'
+    AND updated_at <= now() - interval '2 hours'
+  RETURNING finding_id
+)
+UPDATE security_findings
+SET analysis_status = 'failed',
+    analysis_error = CASE
+      WHEN analysis_status = 'failed' AND analysis_error IS NOT NULL THEN analysis_error
+      ELSE 'Manual reconciliation'
+    END,
+    analysis_completed_at = coalesce(analysis_completed_at, now()),
+    updated_at = now()
+WHERE id IN (SELECT finding_id FROM failed_rows)
+  AND (ignored_reason IS NULL OR ignored_reason NOT LIKE 'superseded:%');
 ```
 
 Then the next cron run picks the requeued work up.

@@ -428,7 +428,7 @@ export function createSessionEventQueries(
           ? params.entityId
           : null;
         const before = costEntityId === null ? null : costTotals.readRow(costEntityId);
-        const insertedId = db
+        const inserted = db
           .insert(events)
           .values({
             execution_id: params.executionId,
@@ -444,7 +444,9 @@ export function createSessionEventQueries(
             set: { payload: params.payload, timestamp: params.timestamp, mutation_cursor: cursor },
           })
           .returning({ id: events.id })
-          .get().id;
+          .get();
+        if (inserted === undefined) throw new Error('Event batch upsert failed');
+        const insertedId = inserted.id;
         if (costEntityId !== null) {
           const after =
             before === null

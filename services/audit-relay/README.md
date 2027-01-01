@@ -51,7 +51,7 @@ The check stops reporting the missing range once archived batches cover it. Chec
 
 ## Rollout and old custody
 
-New queue deliveries never enter custody. The existing Durable Object alarm drains previously acknowledged rows through the new writer and removes a pending row only after both sinks succeed. It also completes previously owed Axiom copies and previously accepted dead-letter backup writes using their recorded data. This is a one-way drain, not a replay of retained dead-letter objects. Check the migration logs and leave the existing Durable Object binding in service until that drain is proven complete. Keep all historical archive objects and bucket-lock rules.
+Ordinary queue deliveries never enter legacy `pending:`/`pending_parked:` custody. A final-DLQ delivery whose R2 custody write fails can still admit a durable StreamDO backup row, as described under Delivery. The existing Durable Object alarm drains previously acknowledged rows through the new writer and removes a pending row only after both sinks succeed. It also completes previously owed Axiom copies and previously accepted dead-letter backup writes using their recorded data. This is a one-way drain, not a replay of retained dead-letter objects. Check the migration logs and leave the existing Durable Object binding in service until that drain is proven complete. Keep all historical archive objects and bucket-lock rules.
 
 Removing the legacy drain class or bindings is a separate change. Before doing so:
 
@@ -163,8 +163,9 @@ fields, and every event-metadata field except `environment`, `secretPath`, `secr
 the Infisical log id, so a retried window dedupes at query time.
 
 Rollback and pause: set `INFISICAL_AUDIT_EXPORT_ENABLED` to `"false"` in the environment's `vars`
-and deploy. The cron stays registered and the run logs `infisical_audit.export_skipped`; no cursor
-moves, so re-enabling resumes from the same window.
+and deploy. The cron stays registered and the run returns a skipped `disabled` result without
+logging `infisical_audit.export_skipped` (that line is logged only for a missing or empty token
+before anchoring); no cursor moves, so re-enabling resumes from the same window.
 
 Verify after provisioning:
 

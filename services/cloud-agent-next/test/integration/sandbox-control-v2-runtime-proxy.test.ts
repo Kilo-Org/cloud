@@ -3119,7 +3119,10 @@ describe('AWS personal commit signing through the stack proxy', () => {
     try {
       const workspace = h.fixture.context.workspace;
       if (!workspace) throw new Error('missing workspace');
-      workspace.allocation.granted = false;
+      h.fixture.setWorkspace({
+        ...workspace,
+        allocation: { ...workspace.allocation, granted: false },
+      });
       const reply = await requestGitSign(env as Env, h.grant, h.handle, awsCommit('stale'), signer);
       expect(reply).toMatchObject({ result: { kind: 'deny', status: 403 } });
       expect(signer.calls).toHaveLength(0);

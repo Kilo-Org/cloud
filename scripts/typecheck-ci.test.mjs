@@ -1179,6 +1179,8 @@ const UNCACHED_INSTALL_JOBS = new Set([
   // @kilocode/env-config cold so reconciled engines never trust a mutable cache.
   'reconcile-env-vars.yml:prepare-engine',
   'validate-env-vars.yml:validate',
+  // The seed producer installs offline from the store its previous step fetched.
+  'publish-ci-pnpm-seed.yml:prepare',
 ]);
 test('every workflow install job restores a pnpm dependency cache', () => {
   const directory = new URL('../.github/workflows/', import.meta.url);

@@ -1592,3 +1592,97 @@ test('projection cache sweeps idle expired sessions on TTL', () => {
     clearNativeConversationProjectionCache();
   }
 });
+
+test('readNativeConversation scans the transcript once on a frame without projection failure', () => {
+  const messages: NativeSnapshotMessage[] = Array.from(
+    { length: 64 },
+    (_, index): NativeSnapshotMessage => ({
+      seq: index + 1,
+      message: {
+        id: `msg_single_pass_${index}`,
+        type: 'assistant',
+        time: { created: index + 1, completed: index + 2 },
+        content: [{ type: 'text', text: `part ${index}` }],
+      },
+    })
+  );
+  let indexReads = 0;
+  const tracked = new Proxy(messages, {
+    get(target, property, receiver) {
+      if (typeof property === 'string' && /^(0|[1-9]\d*)$/.test(property)) indexReads += 1;
+      return Reflect.get(target, property, receiver);
+    },
+  });
+  clearNativeConversationProjectionCache();
+  try {
+    const conversation = readNativeConversation({
+      ...state,
+      messages: tracked as unknown as NativeSnapshotMessage[],
+    });
+    expect(conversation.messages).toHaveLength(messages.length);
+    expect(conversation.incompleteMessageIDs).toEqual([]);
+    expect(conversation.recoveryGaps).toBe(0);
+    expect(indexReads).toBe(messages.length);
+  } finally {
+    clearNativeConversationProjectionCache();
+  }
+});
+
+test('incomplete ids and recovery gaps preserve ordering and exclude non-gap referenced media', () => {
+  clearNativeConversationProjectionCache();
+  const missingUri = `media:${'e'.repeat(64)}`;
+  const unavailableUri = `media:${'f'.repeat(64)}`;
+  const incompleteMessage: NativeSnapshotMessage['message'] = {
+    id: 'msg_a',
+    type: 'assistant',
+    time: { created: 1 },
+    content: [{ type: 'text', text: 'Partial' }],
+  };
+  const messages: NativeSnapshotMessage[] = [
+    { seq: 1, incomplete: true, message: incompleteMessage },
+    { seq: 2, incomplete: true, message: incompleteMessage },
+    {
+      seq: 3,
+      message: {
+        id: 'msg_b',
+        type: 'user',
+        time: { created: 3 },
+        text: 'Missing media',
+        files: [{ uri: missingUri, mime: 'image/png', source: { type: 'inline' } }],
+      },
+    },
+    {
+      seq: 4,
+      message: {
+        id: 'msg_c',
+        type: 'user',
+        time: { created: 4 },
+        text: 'Unavailable media',
+        files: [{ uri: unavailableUri, mime: 'image/png', source: { type: 'inline' } }],
+      },
+    },
+    {
+      seq: 5,
+      message: {
+        id: 'msg_d',
+        type: 'assistant',
+        time: { created: 5, completed: 6 },
+        content: [{ type: 'text', text: 'Complete' }],
+      },
+    },
+  ];
+  try {
+    const conversation = readNativeConversation({
+      ...state,
+      messages,
+      pendingSnapshotMessageIDs: ['msg_pending', 'msg_a'],
+      unavailableAssetKeys: [kilo2AssetKey('msg_c_000001', unavailableUri, 'image/png')],
+    });
+    expect(conversation.messages.map(item => item.info.id)).toEqual(['msg_c', 'msg_d']);
+    expect(conversation.incompleteMessageIDs).toEqual(['msg_a', 'msg_pending', 'msg_b', 'msg_c']);
+    expect(conversation.recoveryGaps).toBe(3);
+    expect(conversation.error).toBeUndefined();
+  } finally {
+    clearNativeConversationProjectionCache();
+  }
+});

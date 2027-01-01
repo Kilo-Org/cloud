@@ -1,5 +1,4 @@
 import { cloud_agent_user_settings } from '@kilocode/db/schema';
-import { eq } from 'drizzle-orm';
 import * as z from 'zod';
 import type { ProfileDatabase } from './types';
 
@@ -38,35 +37,25 @@ export function parseAutoGitSettings(
   };
 }
 
-export async function getAutoGitSettings(
-  db: ProfileDatabase,
-  userId: string
-): Promise<AutoGitSettings> {
-  const [row] = await db
-    .select({
-      autoCommit: cloud_agent_user_settings.auto_commit,
-      autoBranch: cloud_agent_user_settings.auto_branch,
-    })
-    .from(cloud_agent_user_settings)
-    .where(eq(cloud_agent_user_settings.kilo_user_id, userId))
-    .limit(1);
-  return parseAutoGitSettings(row);
-}
-
 export async function setAutoGitSettings(
   db: ProfileDatabase,
   userId: string,
   settings: AutoGitSettingsUpdate
-): Promise<void> {
+): Promise<AutoGitSettings> {
   const values = {
     ...(settings.autoCommit === undefined ? {} : { auto_commit: settings.autoCommit }),
     ...(settings.autoBranch === undefined ? {} : { auto_branch: settings.autoBranch }),
   };
-  await db
+  const [row] = await db
     .insert(cloud_agent_user_settings)
     .values({ kilo_user_id: userId, ...values })
     .onConflictDoUpdate({
       target: cloud_agent_user_settings.kilo_user_id,
       set: values,
+    })
+    .returning({
+      autoCommit: cloud_agent_user_settings.auto_commit,
+      autoBranch: cloud_agent_user_settings.auto_branch,
     });
+  return parseAutoGitSettings(row);
 }

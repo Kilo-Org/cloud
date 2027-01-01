@@ -4,7 +4,11 @@ import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import { expect, it, onTestFinished } from 'vitest';
 import migrations from './drizzle/migrations.js';
 import { createSessionEventQueries } from './event-queries.js';
-import { readSessionMessagesPage, type SessionMessagesPage } from './history.js';
+import {
+  MAX_SESSION_PAGE_BYTES,
+  readSessionMessagesPage,
+  type SessionMessagesPage,
+} from './history.js';
 import { events } from './sqlite-schema.js';
 
 type V1MessagesPage = Extract<SessionMessagesPage, { source: { version: 'v1' } }>;
@@ -181,10 +185,28 @@ async function fixture() {
       })
       .run();
   };
+  const insertSessionInfo = (info: Record<string, unknown> | null) => {
+    db.insert(events)
+      .values({
+        execution_id: '',
+        session_id: sessionId,
+        stream_event_type: 'kilocode',
+        payload: JSON.stringify({
+          type: 'session.updated',
+          event: 'session.updated',
+          properties: { info },
+        }),
+        timestamp: 0,
+        entity_id: `session/${kiloSessionId}`,
+        mutation_cursor: 0,
+      })
+      .run();
+  };
   const readPage = (input: {
     limit?: number;
     cursor?: string;
     toolDisplay?: 'full' | 'preview';
+    parentID?: string;
   }) => {
     recorded.length = 0;
     const page = readSessionMessagesPage({
@@ -207,6 +229,7 @@ async function fixture() {
     insertPart,
     insertRemoval,
     insertMalformed,
+    insertSessionInfo,
     readPage,
     recorded,
   };
@@ -479,8 +502,9 @@ it('batches part metadata, info, and payload reads across messages', async () =>
   const selects = recorded.filter(({ query }) => /^\s*select\b/i.test(query));
   const metadataQueries = selects.filter(({ query }) => query.includes('json_each('));
   const infoQueries = selects.filter(
-    ({ query }) =>
-      query.includes(`json_extract("payload", '$.properties.info')`) && !query.includes('length(')
+    ({ query, params }) =>
+      query.includes(`json_extract("payload", '$.properties.info')`) &&
+      params.includes(`session/${kiloSessionId}`)
   );
   const partPayloadQueries = selects.filter(
     ({ query }) =>
@@ -492,6 +516,64 @@ it('batches part metadata, info, and payload reads across messages', async () =>
   expect(infoQueries).toHaveLength(1);
   expect(partPayloadQueries).toHaveLength(2);
   for (const { params } of partPayloadQueries) expect(params.length).toBeLessThanOrEqual(64);
+});
+
+it('reads session info in one conditional query and preserves parentID', async () => {
+  const { insertSessionInfo, readPage, recorded } = await fixture();
+  insertSessionInfo({ id: kiloSessionId, title: 'session', parentID: 'ses_stored_parent' });
+
+  const page = readPage({ parentID: 'ses_requested_parent' });
+  expect(page.info).toEqual({
+    id: kiloSessionId,
+    title: 'session',
+    parentID: 'ses_requested_parent',
+  });
+  expect(page.omittedItemCount).toBe(0);
+
+  const sessionInfoQueries = recorded.filter(
+    ({ query, params }) =>
+      /^\s*select\b/i.test(query) &&
+      params.includes(sessionId) &&
+      params.includes(`session/${kiloSessionId}`)
+  );
+  expect(sessionInfoQueries).toHaveLength(1);
+  expect(sessionInfoQueries[0]!.query).toContain('case when');
+});
+
+it('omits oversized, malformed, and mismatched session info and ignores a missing row', async () => {
+  const oversized = await fixture();
+  oversized.insertSessionInfo({
+    id: kiloSessionId,
+    title: 'x'.repeat(MAX_SESSION_PAGE_BYTES),
+    marker: 'secret',
+  });
+  const oversizedPage = oversized.readPage({ parentID: 'ses_parent' });
+  expect(oversizedPage.info).toEqual({ id: kiloSessionId, parentID: 'ses_parent' });
+  expect(oversizedPage.omittedItemCount).toBe(1);
+  const oversizedQueries = oversized.recorded.filter(
+    ({ query, params }) =>
+      /^\s*select\b/i.test(query) &&
+      params.includes(sessionId) &&
+      params.includes(`session/${kiloSessionId}`)
+  );
+  expect(oversizedQueries).toHaveLength(1);
+
+  const malformed = await fixture();
+  malformed.insertSessionInfo({ id: 42 });
+  const malformedPage = malformed.readPage({ parentID: 'ses_parent' });
+  expect(malformedPage.info).toEqual({ id: kiloSessionId, parentID: 'ses_parent' });
+  expect(malformedPage.omittedItemCount).toBe(1);
+
+  const mismatched = await fixture();
+  mismatched.insertSessionInfo({ id: 'ses_other' });
+  const mismatchedPage = mismatched.readPage({ parentID: 'ses_parent' });
+  expect(mismatchedPage.info).toEqual({ id: kiloSessionId, parentID: 'ses_parent' });
+  expect(mismatchedPage.omittedItemCount).toBe(1);
+
+  const missing = await fixture();
+  const missingPage = missing.readPage({ parentID: 'ses_parent' });
+  expect(missingPage.info).toEqual({ id: kiloSessionId, parentID: 'ses_parent' });
+  expect(missingPage.omittedItemCount).toBe(0);
 });
 
 it('reads 130 part payloads in three bounded primary-key batches', async () => {

@@ -12,6 +12,7 @@ import { getGithubAppTokenStub } from '../dos/stubs';
 import type { Env, StsConfig } from '../env';
 import { mintPolicyIdentityDigest, type PolicyIndex } from '../policy/load';
 import { githubAppTokenGrants } from '../policy/schema';
+import { currentRpcTraceContext } from '../trace';
 import { selectGithubAppTokenGrant } from './grants';
 
 const UNAVAILABLE = {
@@ -99,7 +100,8 @@ export async function serveGithubAppToken(
           requestedAt,
           policyIdentityDigest: identityDigest,
         },
-        await mintDoCapability(env, 'GithubAppTokenDO', 'mint', config.environment)
+        await mintDoCapability(env, 'GithubAppTokenDO', 'mint', config.environment),
+        currentRpcTraceContext()
       ),
     deadlineMs: GITHUB_APP_TOKEN_OBJECT_DEADLINE_MS,
   });

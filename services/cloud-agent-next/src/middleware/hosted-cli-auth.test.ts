@@ -62,7 +62,7 @@ const mockLogger = vi.hoisted(() => {
 });
 vi.mock('../logger.js', () => ({ logger: mockLogger }));
 
-const { hostedCliAuth } = await import('./hosted-cli-auth.js');
+const { clearHostedCliAuthCaches, hostedCliAuth } = await import('./hosted-cli-auth.js');
 
 const fixture = createUtsFixture();
 const userId = 'user-hosted-cli-auth';
@@ -192,6 +192,7 @@ function advanceClock(start: number, delta: number) {
 
 describe('hostedCliAuth', () => {
   beforeEach(() => {
+    clearHostedCliAuthCaches();
     vi.clearAllMocks();
     getWorkerDb.mockReset().mockReturnValue({});
     vi.mocked(findKiloUserPepper).mockReset().mockResolvedValue({ pepper: null, blocked: false });
@@ -369,6 +370,7 @@ describe('hostedCliAuth', () => {
     );
     expect(admitted.status).toBe(200);
     expect(secretGet).toHaveBeenCalledTimes(2);
+    expect(findKiloUserPepper).toHaveBeenCalledTimes(2);
   });
 
   it('rejects a token expired within clock-skew tolerance before any lookup', async () => {
@@ -650,6 +652,133 @@ describe('hostedCliAuth', () => {
     } finally {
       vi.useRealTimers();
       await reader.cancel();
+    }
+  });
+
+  it('reuses cached account and organization lookups across stream opens', async () => {
+    const first = await openStream({ path: '/kilo/event', org: organizationId });
+    const second = await openStream({ path: '/kilo/event', org: organizationId });
+    try {
+      expect(first.response.status).toBe(200);
+      expect(second.response.status).toBe(200);
+      expect(findKiloUserPepper).toHaveBeenCalledOnce();
+      expect(readInteractiveOrganizationAccess).toHaveBeenCalledOnce();
+    } finally {
+      await first.reader?.cancel();
+      await second.reader?.cancel();
+    }
+  });
+
+  it('shares stream revalidation lookups across open streams within the TTL', async () => {
+    const start = Date.now();
+    const first = await openStream({
+      path: '/kilo/event',
+      frames: ['data: one\n\n', 'data: two\n\n'],
+    });
+    const second = await openStream({
+      path: '/kilo/event',
+      frames: ['data: one\n\n', 'data: two\n\n'],
+    });
+    try {
+      expect(first.response.status).toBe(200);
+      expect(second.response.status).toBe(200);
+      expect(await first.reader?.read()).toMatchObject({ done: false });
+      expect(await second.reader?.read()).toMatchObject({ done: false });
+      expect(findKiloUserPepper).toHaveBeenCalledOnce();
+
+      advanceClock(start, 31_000);
+      expect(await first.reader?.read()).toMatchObject({ done: false });
+      expect(await second.reader?.read()).toMatchObject({ done: false });
+      expect(findKiloUserPepper).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+      await first.reader?.cancel();
+      await second.reader?.cancel();
+    }
+  });
+
+  it('expires stream cache entries after STREAM_REVALIDATION_MS', async () => {
+    const start = Date.now();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(start);
+    try {
+      const first = await openStream({ path: '/kilo/event', org: organizationId });
+      const second = await openStream({ path: '/kilo/event', org: organizationId });
+      try {
+        expect(first.response.status).toBe(200);
+        expect(second.response.status).toBe(200);
+        expect(findKiloUserPepper).toHaveBeenCalledOnce();
+        expect(readInteractiveOrganizationAccess).toHaveBeenCalledOnce();
+
+        vi.setSystemTime(start + 30_000);
+        const third = await openStream({ path: '/kilo/event', org: organizationId });
+        try {
+          expect(third.response.status).toBe(200);
+          expect(findKiloUserPepper).toHaveBeenCalledTimes(2);
+          expect(readInteractiveOrganizationAccess).toHaveBeenCalledTimes(2);
+        } finally {
+          await third.reader?.cancel();
+        }
+      } finally {
+        await first.reader?.cancel();
+        await second.reader?.cancel();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not cache stream refusals or blocked accounts', async () => {
+    readInteractiveOrganizationAccess.mockResolvedValue('not_member');
+    const first = await openStream({ path: '/kilo/event', org: organizationId });
+    const second = await openStream({ path: '/kilo/event', org: organizationId });
+    expect(first.response.status).toBe(403);
+    expect(second.response.status).toBe(403);
+    expect(readInteractiveOrganizationAccess).toHaveBeenCalledTimes(2);
+
+    clearHostedCliAuthCaches();
+    vi.mocked(findKiloUserPepper).mockClear();
+    vi.mocked(findKiloUserPepper).mockResolvedValue({ pepper: null, blocked: true });
+    const blockedFirst = await openStream({ path: '/kilo/event' });
+    const blockedSecond = await openStream({ path: '/kilo/event' });
+    expect(blockedFirst.response.status).toBe(401);
+    expect(blockedSecond.response.status).toBe(401);
+    expect(findKiloUserPepper).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not cache stream lookup errors', async () => {
+    vi.mocked(findKiloUserPepper).mockRejectedValueOnce(new Error('synthetic account outage'));
+    const failedAccount = await openStream({ path: '/kilo/event' });
+    expect(failedAccount.response.status).toBe(503);
+    const recoveredAccount = await openStream({ path: '/kilo/event' });
+    expect(recoveredAccount.response.status).toBe(200);
+    expect(findKiloUserPepper).toHaveBeenCalledTimes(2);
+    await recoveredAccount.reader?.cancel();
+
+    readInteractiveOrganizationAccess.mockRejectedValueOnce(new Error('synthetic policy outage'));
+    const failedOrg = await openStream({ path: '/kilo/event', org: organizationId });
+    expect(failedOrg.response.status).toBe(503);
+    const recoveredOrg = await openStream({ path: '/kilo/event', org: organizationId });
+    expect(recoveredOrg.response.status).toBe(200);
+    expect(readInteractiveOrganizationAccess).toHaveBeenCalledTimes(2);
+    await recoveredOrg.reader?.cancel();
+  });
+
+  it('separates interactive and membership organization stream cache keys', async () => {
+    const interactive = await openStream({ path: '/kilo/event', org: organizationId });
+    const membership = await openStream({
+      path: '/kilo/event',
+      org: organizationId,
+      claims: { req: 'workload' },
+    });
+    try {
+      expect(interactive.response.status).toBe(200);
+      expect(membership.response.status).toBe(200);
+      expect(readInteractiveOrganizationAccess).toHaveBeenCalledOnce();
+      expect(hasEffectiveOrganizationAccess).toHaveBeenCalledOnce();
+    } finally {
+      await interactive.reader?.cancel();
+      await membership.reader?.cancel();
     }
   });
 

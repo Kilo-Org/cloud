@@ -3458,6 +3458,48 @@ setInterval(() => {}, 1000);
   }
 });
 
+test('web-test shard tasks default JEST_MAX_WORKERS to 6 and honor caller overrides', () => {
+  const savedJest = process.env.JEST_MAX_WORKERS;
+  const taskFor = input => ({
+    version: 1,
+    taskKey: 'ci/web-test-shard',
+    suite: 'ci',
+    profile: 'postgres',
+    input,
+  });
+  const resolvedWorkers = input =>
+    resolveTaskCommand(taskFor(input), { cwd: '/workspace/repo', runnerTemp: '/tmp' }).steps.at(-1)
+      .env.JEST_MAX_WORKERS;
+  try {
+    delete process.env.JEST_MAX_WORKERS;
+    assert.equal(
+      resolvedWorkers({ kind: 'web-test-shard', mode: 'full', shard: 1, shardTotal: 72 }),
+      '6',
+      'full web shard caps Jest workers to the 8-vCPU container cgroup'
+    );
+    assert.equal(
+      resolvedWorkers({
+        kind: 'web-test-shard',
+        mode: 'related',
+        files: ['apps/web/src/example.test.ts'],
+        shard: 1,
+        shardTotal: 1,
+      }),
+      '6',
+      'related web shard caps Jest workers to 6'
+    );
+    process.env.JEST_MAX_WORKERS = '3';
+    assert.equal(
+      resolvedWorkers({ kind: 'web-test-shard', mode: 'full', shard: 2, shardTotal: 72 }),
+      '3',
+      'caller-provided worker count is honored'
+    );
+  } finally {
+    if (savedJest === undefined) delete process.env.JEST_MAX_WORKERS;
+    else process.env.JEST_MAX_WORKERS = savedJest;
+  }
+});
+
 test('executeTask defaults JEST workers to 4 while mobile Vitest shards get VITEST_MAX_WORKERS', async () => {
   const workDir = join(rootDir, 'worker-defaults');
   mkdirSync(workDir, { recursive: true });

@@ -1170,26 +1170,17 @@ function tokenSanitizationTempPath(snapshotPath: string): string {
   );
 }
 
-async function sanitizeSnapshotWithJq(
+async function runJqStreaming(
   snapshotPath: string,
   filter: string,
-  logLabel: string,
+  sink: (chunk: Uint8Array) => Promise<void>,
   signal?: AbortSignal,
   env?: NodeJS.ProcessEnv
-): Promise<boolean> {
-  const tempPath = tokenSanitizationTempPath(snapshotPath);
+): Promise<number | null> {
   let killProc: (() => void) | undefined;
   let procExited: Promise<number> | undefined;
   let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
-  let handle: fs.promises.FileHandle | undefined;
-  let handleClosed = false;
-  let tempCreated = false;
   try {
-    signal?.throwIfAborted();
-    // Open the destination before spawning jq so a filesystem failure cannot
-    // leave an orphaned jq process blocked on unread stdout.
-    handle = await fs.promises.open(tempPath, 'wx', 0o600);
-    tempCreated = true;
     signal?.throwIfAborted();
     const proc = Bun.spawn(['jq', '-c', filter, snapshotPath], {
       stdout: 'pipe',
@@ -1213,24 +1204,15 @@ async function sanitizeSnapshotWithJq(
     while (true) {
       const { done, value } = await reader.read();
       if (done) break;
-      if (value && value.byteLength > 0) await writeAll(handle, value);
+      if (value && value.byteLength > 0) await sink(value);
     }
     reader = undefined;
     const exitCode = await procExited;
     signal?.throwIfAborted();
-    await handle.close();
-    handleClosed = true;
-    if (exitCode !== 0) {
-      log(`snapshot_${logLabel}_jq_unavailable exitCode=${exitCode}`);
-      return false;
-    }
-    fs.renameSync(tempPath, snapshotPath);
-    tempCreated = false;
-    return true;
+    return exitCode;
   } catch {
     signal?.throwIfAborted();
-    log(`snapshot_${logLabel}_jq_unavailable`);
-    return false;
+    return null;
   } finally {
     if (reader) void reader.cancel().catch(() => {});
     if (killProc) {
@@ -1241,6 +1223,50 @@ async function sanitizeSnapshotWithJq(
       }
     }
     if (procExited) await procExited.catch(() => {});
+  }
+}
+
+async function sanitizeSnapshotWithJq(
+  snapshotPath: string,
+  signal?: AbortSignal,
+  env?: NodeJS.ProcessEnv
+): Promise<boolean> {
+  const tempPath = tokenSanitizationTempPath(snapshotPath);
+  let handle: fs.promises.FileHandle | undefined;
+  let handleClosed = false;
+  let tempCreated = false;
+  try {
+    signal?.throwIfAborted();
+    // Open the destination before spawning jq so a filesystem failure cannot
+    // leave an orphaned jq process blocked on unread stdout.
+    const file = await fs.promises.open(tempPath, 'wx', 0o600);
+    handle = file;
+    tempCreated = true;
+    const exitCode = await runJqStreaming(
+      snapshotPath,
+      JQ_SANITIZE_SNAPSHOT_FILTER,
+      chunk => writeAll(file, chunk),
+      signal,
+      env
+    );
+    if (exitCode === null) {
+      log('snapshot_sanitization_jq_unavailable');
+      return false;
+    }
+    await file.close();
+    handleClosed = true;
+    if (exitCode !== 0) {
+      log(`snapshot_sanitization_jq_unavailable exitCode=${exitCode}`);
+      return false;
+    }
+    fs.renameSync(tempPath, snapshotPath);
+    tempCreated = false;
+    return true;
+  } catch {
+    signal?.throwIfAborted();
+    log('snapshot_sanitization_jq_unavailable');
+    return false;
+  } finally {
     if (handle && !handleClosed) await handle.close().catch(() => {});
     if (tempCreated) fs.rmSync(tempPath, { force: true });
   }
@@ -1251,15 +1277,7 @@ async function sanitizeSnapshot(
   signal?: AbortSignal,
   env?: NodeJS.ProcessEnv
 ): Promise<void> {
-  if (
-    await sanitizeSnapshotWithJq(
-      snapshotPath,
-      JQ_SANITIZE_SNAPSHOT_FILTER,
-      'sanitization',
-      signal,
-      env
-    )
-  ) {
+  if (await sanitizeSnapshotWithJq(snapshotPath, signal, env)) {
     log('snapshot sanitized');
     return;
   }
@@ -1356,9 +1374,6 @@ async function sanitizeAndExtractDiffsWithJq(
     path.dirname(snapshotPath),
     `.kilo-diffs-${path.basename(snapshotPath)}-${process.pid}-${Date.now()}`
   );
-  let killProc: (() => void) | undefined;
-  let procExited: Promise<number> | undefined;
-  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
   let sanitizedHandle: fs.promises.FileHandle | undefined;
   let diffsHandle: fs.promises.FileHandle | undefined;
   let sanitizedTempCreated = false;
@@ -1371,48 +1386,34 @@ async function sanitizeAndExtractDiffsWithJq(
     const diffsFile = await fs.promises.open(diffsTempPath, 'w', 0o600);
     diffsHandle = diffsFile;
     diffsTempCreated = true;
-    const proc = Bun.spawn(['jq', '-c', JQ_SANITIZE_AND_EXTRACT_DIFFS_FILTER, snapshotPath], {
-      stdout: 'pipe',
-      stderr: 'ignore',
-      signal,
-      env,
-    });
-    killProc = () => proc.kill();
-    procExited = proc.exited.then(
-      result => {
-        killProc = undefined;
-        return result;
-      },
-      error => {
-        killProc = undefined;
-        throw error;
-      }
-    );
-    void procExited.catch(() => {});
-    reader = proc.stdout.getReader();
     let seenNewline = false;
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (!value || value.byteLength === 0) continue;
-      if (seenNewline) {
-        await writeAll(sanitizedFile, value);
-        continue;
-      }
-      const newlineIndex = value.indexOf(0x0a);
-      if (newlineIndex === -1) {
-        await writeAll(diffsFile, value);
-      } else {
-        if (newlineIndex > 0) await writeAll(diffsFile, value.subarray(0, newlineIndex));
-        await diffsFile.close();
-        diffsHandle = undefined;
-        seenNewline = true;
-        const rest = value.subarray(newlineIndex + 1);
-        if (rest.byteLength > 0) await writeAll(sanitizedFile, rest);
-      }
+    const exitCode = await runJqStreaming(
+      snapshotPath,
+      JQ_SANITIZE_AND_EXTRACT_DIFFS_FILTER,
+      async value => {
+        if (seenNewline) {
+          await writeAll(sanitizedFile, value);
+          return;
+        }
+        const newlineIndex = value.indexOf(0x0a);
+        if (newlineIndex === -1) {
+          await writeAll(diffsFile, value);
+        } else {
+          if (newlineIndex > 0) await writeAll(diffsFile, value.subarray(0, newlineIndex));
+          await diffsFile.close();
+          diffsHandle = undefined;
+          seenNewline = true;
+          const rest = value.subarray(newlineIndex + 1);
+          if (rest.byteLength > 0) await writeAll(sanitizedFile, rest);
+        }
+      },
+      signal,
+      env
+    );
+    if (exitCode === null) {
+      log('snapshot_sanitization_jq_unavailable');
+      return { ok: false };
     }
-    const exitCode = await procExited;
-    signal?.throwIfAborted();
     if (exitCode !== 0 || !seenNewline) {
       log(`snapshot_sanitization_jq_unavailable exitCode=${exitCode}`);
       return { ok: false };
@@ -1432,15 +1433,6 @@ async function sanitizeAndExtractDiffsWithJq(
     log('snapshot_sanitization_jq_unavailable');
     return { ok: false };
   } finally {
-    if (reader) void reader.cancel().catch(() => {});
-    if (killProc) {
-      try {
-        killProc();
-      } catch {
-        // already exited
-      }
-    }
-    if (procExited) await procExited.catch(() => {});
     if (diffsHandle) await diffsHandle.close().catch(() => {});
     if (sanitizedHandle) await sanitizedHandle.close().catch(() => {});
     if (sanitizedTempCreated) fs.rmSync(sanitizedTempPath, { force: true });

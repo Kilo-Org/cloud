@@ -19343,6 +19343,26 @@
           "minimum": 0,
           "maximum": 9007199254740991
         },
+        "cursor": {
+          "type": "object",
+          "properties": {
+            "createdAt": {
+              "type": "string"
+            },
+            "id": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            }
+          },
+          "required": [
+            "createdAt",
+            "id"
+          ]
+        },
+        "includeTotal": {
+          "type": "boolean"
+        },
         "status": {
           "type": "string",
           "enum": [
@@ -19377,11 +19397,13 @@
       "organizationid",
       "limit",
       "offset",
+      "cursor",
+      "includetotal",
       "status",
       "repofullname",
       "platform"
     ],
-    "searchBlob": "codeReviews.listForOrganization List code reviews belonging to an organization with pagination and filtering by status, repository, and platform, redacting internal session IDs for non-admin members. codereviews listfororganization organizationid limit offset status repofullname platform organizationId limit offset status repoFullName platform"
+    "searchBlob": "codeReviews.listForOrganization List code reviews belonging to an organization with pagination and filtering by status, repository, and platform, redacting internal session IDs for non-admin members. codereviews listfororganization organizationid limit offset cursor includetotal status repofullname platform organizationId limit offset cursor includeTotal status repoFullName platform"
   },
   "codeReviews.listForUser": {
     "path": "codeReviews.listForUser",
@@ -19402,6 +19424,26 @@
           "type": "integer",
           "minimum": 0,
           "maximum": 9007199254740991
+        },
+        "cursor": {
+          "type": "object",
+          "properties": {
+            "createdAt": {
+              "type": "string"
+            },
+            "id": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            }
+          },
+          "required": [
+            "createdAt",
+            "id"
+          ]
+        },
+        "includeTotal": {
+          "type": "boolean"
         },
         "status": {
           "type": "string",
@@ -19433,11 +19475,13 @@
       "listforuser",
       "limit",
       "offset",
+      "cursor",
+      "includetotal",
       "status",
       "repofullname",
       "platform"
     ],
-    "searchBlob": "codeReviews.listForUser List the signed-in user's own code reviews with pagination and filtering by status, repository, and platform. codereviews listforuser limit offset status repofullname platform limit offset status repoFullName platform"
+    "searchBlob": "codeReviews.listForUser List the signed-in user's own code reviews with pagination and filtering by status, repository, and platform. codereviews listforuser limit offset cursor includetotal status repofullname platform limit offset cursor includeTotal status repoFullName platform"
   },
   "codeReviews.retrigger": {
     "path": "codeReviews.retrigger",

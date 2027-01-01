@@ -180,10 +180,20 @@ export async function requireReady(
   }
   const wait = preferWaitSeconds(request);
   const deadline = wait > 0 ? Date.now() + wait * 1000 : null;
+  let refreshImmediately = false;
   if (handle.status === 'stopped') {
     throwIfRequestAborted(signal);
     await abortable(signal, () => wakeSandbox(env, auth, handle));
     throwIfRequestAborted(signal);
+    refreshImmediately = true;
+  }
+  let delay = 400;
+  while (refreshImmediately || (deadline !== null && Date.now() < deadline)) {
+    const immediate = refreshImmediately;
+    refreshImmediately = false;
+    if (!immediate && deadline !== null) {
+      await sleep(Math.min(delay, deadline - Date.now()), signal);
+    }
     const timeoutMs =
       deadline === null
         ? REFRESH_TIMEOUT_MS
@@ -197,23 +207,7 @@ export async function requireReady(
         return started;
       }
     }
-  }
-  if (deadline !== null) {
-    let delay = 400;
-    while (Date.now() < deadline) {
-      await sleep(Math.min(delay, deadline - Date.now()), signal);
-      const timeoutMs = Math.min(REFRESH_TIMEOUT_MS, Math.max(0, deadline - Date.now()));
-      const refreshed = await refreshWithinBudget(env, auth, handle, signal, timeoutMs);
-      if (!refreshed.timedOut) {
-        handle = refreshed.handle;
-        const polled = startOutcome(handle);
-        if (polled !== null) {
-          throwIfRequestAborted(signal);
-          return polled;
-        }
-      }
-      delay = Math.min(delay * 2, 2000);
-    }
+    if (!immediate) delay = Math.min(delay * 2, 2000);
   }
   throwIfRequestAborted(signal);
   throw new V1Failure(503, 'sandbox_starting', 'The sandbox is starting', {

@@ -625,6 +625,42 @@ describe('createUtsAuthGate', () => {
     ).toMatchObject({ kind: 'refused', status: 401, reason: 'pat_not_accepted' });
   });
 
+  it('inserts the well-known path before the resource path in gate challenges', async () => {
+    const fixture = await createUtsFixture();
+    const gate = createUtsAuthGate({
+      resourceOriginOf: () => 'https://mcp.kiloapps.io/mcp',
+      routes: { read: { scopes: [READ], tenant: 'personal' } },
+      scopeRegistry: fixtureScopeRegistry({ [READ]: { allowedClients: [FIXTURE_CLIENT] } }),
+    });
+    const env: UserBearerEnv = { environment: 'development', feed: fixture.feed };
+    const metadataUrl = 'https://mcp.kiloapps.io/.well-known/oauth-protected-resource/mcp';
+
+    const missing = await gate.decide({ authorization: null }, 'read', env, () => {});
+    if (missing.kind !== 'refused') throw new Error('expected refusal');
+    expect(missing.status).toBe(401);
+    expect(missing.response.headers.get('www-authenticate')).toBe(
+      `Bearer error="invalid_token", resource_metadata="${metadataUrl}"`
+    );
+
+    const token = await fixture.mint({
+      sub: 'user-1',
+      aud: AUDIENCE,
+      scope: READ,
+      client_id: 'kilo-mobile',
+    });
+    const insufficient = await gate.decide(
+      { authorization: `Bearer ${token}` },
+      'read',
+      env,
+      () => {}
+    );
+    if (insufficient.kind !== 'refused') throw new Error('expected refusal');
+    expect([insufficient.status, insufficient.reason]).toEqual([403, 'client_not_allowed']);
+    expect(insufficient.response.headers.get('www-authenticate')).toBe(
+      `Bearer error="insufficient_scope", scope="${READ}", resource_metadata="${metadataUrl}"`
+    );
+  });
+
   it('sends a WWW-Authenticate header when a PAT lacks a client address', async () => {
     const fixture = await createUtsFixture();
     const token = createPatString();

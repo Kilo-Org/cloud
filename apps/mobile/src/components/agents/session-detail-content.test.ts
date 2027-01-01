@@ -67,7 +67,11 @@ import {
   SessionDetailContent,
 } from '@/components/agents/session-detail-content';
 import { AGENT_SESSION_NAV_GUARD_MS } from '@/components/agents/agent-session-nav-guard';
-import { SESSION_TITLE_MAX_LENGTH } from '@/components/agents/session-detail-rename-state';
+import {
+  rememberUserSessionTitle,
+  SESSION_TITLE_MAX_LENGTH,
+} from '@/components/agents/session-detail-rename-state';
+import { __resetUserSessionTitlesForTests } from '@/components/agents/session-user-titles';
 import { SESSION_TITLE_MAX_LENGTH as SHARED_SESSION_TITLE_MAX_LENGTH } from '@kilocode/session-ingest-contracts';
 import { SessionContextSheet } from '@/components/agents/session-context-sheet';
 import { formatSessionCostBadge } from '@/components/agents/session-list-helpers';
@@ -607,15 +611,18 @@ vi.mock('@/components/agents/use-session-detail-rename', async () => {
     await import('@/components/agents/session-detail-rename-state');
   return {
     useSessionDetailRename: ({
+      sessionId,
       isLoaded = true,
       serverTitle,
       fallbackTitle,
     }: {
+      sessionId: string;
       isLoaded?: boolean;
       serverTitle?: string;
       fallbackTitle: string;
     }) => {
       const state = getSessionDetailRenameState({
+        sessionId,
         fallbackTitle,
         isLoaded,
         serverTitle,
@@ -1128,6 +1135,7 @@ beforeEach(() => {
   scopeReads.modes.length = 0;
   scopeReads.catalogModels = [];
   _resetNeedsInputReplyDraftForTests();
+  __resetUserSessionTitlesForTests();
   vi.mocked(createAndNavigateAgentSession).mockReset();
   vi.mocked(restartAgentSession).mockReset();
   directRuntimeStateQuery.mockReset();
@@ -2137,6 +2145,24 @@ describe('SessionDetailContent header title', () => {
     expect(renderer.root.findByType(ScreenHeader).props.title).toBe(
       i18n.t('agentChat.session.title')
     );
+  });
+
+  it('keeps a remembered placeholder-shaped cached title while metadata loads and after it fails', async () => {
+    const placeholder = 'New session - 2026-09-22T02:05:22.778Z';
+    rememberUserSessionTitle(ROOT_ID, placeholder);
+    const metadata = Promise.withResolvers<undefined>();
+    const { renderer } = await mountDetails([], {
+      cachedTitle: placeholder,
+      metadataReady: metadata.promise,
+    });
+    expect(renderer.root.findByType(ScreenHeader).props.title).toBe(placeholder);
+
+    await act(async () => {
+      metadata.reject(new Error('offline'));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(renderer.root.findByType(ScreenHeader).props.title).toBe(placeholder);
   });
 
   // `ScreenHeader` caps the trailing slot at 50% of the row, but RN's default
@@ -3687,6 +3713,7 @@ describe('session detail coordinated metadata refresh', () => {
         await vi.advanceTimersByTimeAsync(4000);
       });
       expect(refreshSessionMetadata).toHaveBeenCalledTimes(1);
+      expect(refreshSessionMetadata).toHaveBeenCalledWith({ staleTime: 0 });
       await act(async () => {
         await vi.advanceTimersByTimeAsync(4000);
       });
@@ -3708,6 +3735,7 @@ describe('session detail coordinated metadata refresh', () => {
         await Promise.resolve();
       });
       expect(refreshSessionMetadata).toHaveBeenCalledTimes(2);
+      expect(refreshSessionMetadata).toHaveBeenLastCalledWith();
       expect(directRuntimeStateQuery).not.toHaveBeenCalled();
       await act(async () => {
         await vi.advanceTimersByTimeAsync(4000);
@@ -3921,8 +3949,10 @@ describe('session detail coordinated metadata refresh', () => {
         await vi.advanceTimersByTimeAsync(1);
         await Promise.resolve();
       });
-      // The delayed follow-up ran once through the shared route refresh.
+      // The delayed follow-up ran once through the shared route refresh,
+      // bypassing the route cache's freshness gate.
       expect(refreshSessionMetadata).toHaveBeenCalledTimes(1);
+      expect(refreshSessionMetadata).toHaveBeenCalledWith({ staleTime: 0 });
       expect(notify).toBeTypeOf('function');
     } finally {
       vi.useRealTimers();

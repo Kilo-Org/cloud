@@ -40,6 +40,7 @@ import { readConfig, type Env, type StsConfig } from '../env';
 import { InfisicalClient, type ManagerEntry, type ManagerFolder } from '../infisical/client';
 import { signManagerAssertion } from '../infisical/sign-manager-assertion';
 import { policyIndex } from '../policy';
+import { runWithRpcTraceContext, type RpcTraceContext } from '../trace';
 import {
   PolicySnapshotSchema,
   bundleFolder,
@@ -394,11 +395,19 @@ export class RefresherDO extends DurableObject<Env> {
     await this.#scheduleAlarm(now, false);
   }
 
-  buildBundleV2(raw: BuildBundleRequest, capability?: string): Promise<VersionedFillResult> {
-    return this.#track(() => this.#buildBundleV2(raw, capability));
+  buildBundleV2(
+    raw: BuildBundleRequest,
+    capability?: string,
+    traceContext?: RpcTraceContext
+  ): Promise<VersionedFillResult> {
+    return this.#track(() => this.#buildBundleV2(raw, capability, traceContext));
   }
 
-  async #buildBundleV2(raw: BuildBundleRequest, capability?: string): Promise<VersionedFillResult> {
+  async #buildBundleV2(
+    raw: BuildBundleRequest,
+    capability?: string,
+    traceContext?: RpcTraceContext
+  ): Promise<VersionedFillResult> {
     if (
       await doCapabilityRefused(
         this.env,
@@ -410,8 +419,10 @@ export class RefresherDO extends DurableObject<Env> {
     ) {
       return { status: 'unavailable' };
     }
-    const { workload, fillId } = BuildBundleRequestSchema.parse(raw);
-    return await this.#buildBundle(workload, fillId);
+    return await runWithRpcTraceContext(traceContext, async () => {
+      const { workload, fillId } = BuildBundleRequestSchema.parse(raw);
+      return await this.#buildBundle(workload, fillId);
+    });
   }
 
   /**

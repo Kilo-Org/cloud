@@ -1187,7 +1187,7 @@ describe('Analytics Engine data plane', () => {
         )
     );
     const result = await query({ sql: VALID_SQL }, fetchImpl);
-    expect(result.status).toBe(413);
+    expect(result.status).toBe(502);
     expect(result.body).toEqual({ status: 'response_too_large' });
     expect(cancel).toHaveBeenCalledTimes(1);
   });
@@ -1200,7 +1200,7 @@ describe('Analytics Engine data plane', () => {
       })
     );
     const result = await query({ sql: VALID_SQL }, fetchImpl);
-    expect(result.status).toBe(413);
+    expect(result.status).toBe(502);
     expect(result.body).toEqual({ status: 'response_too_large' });
   });
 

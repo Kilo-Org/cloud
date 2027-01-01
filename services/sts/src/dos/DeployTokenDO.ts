@@ -78,6 +78,7 @@ import { MintingSecretCache } from '../infisical/minting-secret-cache';
 import { signManagerAssertion } from '../infisical/sign-manager-assertion';
 import { policyIndex } from '../policy';
 import { mintPolicyIdentityDigest, policyIdentityDigest, type PolicyIndex } from '../policy/load';
+import { runWithRpcTraceContext, type RpcTraceContext } from '../trace';
 import {
   CloudflareDeployGrantSchema,
   cloudflareDeployGrant,
@@ -874,7 +875,11 @@ export class DeployTokenDO extends DurableObject<Env> {
    * a fresh slot while the failed slot stays recorded as `outcomeUnknown` (counted against limits
    * and swept); unreadable 200 and 3xx answers are never retried.
    */
-  async mint(raw: DeployTokenMintRequest, capability?: string): Promise<DeployTokenMintResult> {
+  async mint(
+    raw: DeployTokenMintRequest,
+    capability?: string,
+    traceContext?: RpcTraceContext
+  ): Promise<DeployTokenMintResult> {
     if (
       await doCapabilityRefused(
         this.env,
@@ -886,6 +891,10 @@ export class DeployTokenDO extends DurableObject<Env> {
     ) {
       return UNAVAILABLE;
     }
+    return await runWithRpcTraceContext(traceContext, () => this.#mint(raw));
+  }
+
+  async #mint(raw: DeployTokenMintRequest): Promise<DeployTokenMintResult> {
     const input = DeployTokenMintRequestSchema.parse(raw);
     if (input.environment !== this.#config.environment) return UNAVAILABLE;
     const accountId = this.#config.cloudflareDeployAccountId;
@@ -1374,7 +1383,8 @@ export class DeployTokenDO extends DurableObject<Env> {
    */
   async revoke(
     raw: DeployTokenRevokeRequest,
-    capability?: string
+    capability?: string,
+    traceContext?: RpcTraceContext
   ): Promise<DeployTokenRevokeOutcome> {
     if (
       await doCapabilityRefused(
@@ -1387,6 +1397,10 @@ export class DeployTokenDO extends DurableObject<Env> {
     ) {
       return UNAVAILABLE;
     }
+    return await runWithRpcTraceContext(traceContext, () => this.#revoke(raw));
+  }
+
+  async #revoke(raw: DeployTokenRevokeRequest): Promise<DeployTokenRevokeOutcome> {
     const input = DeployTokenRevokeRequestSchema.parse(raw);
     if (input.environment !== this.#config.environment) return UNAVAILABLE;
     let row = this.#rowFor(input.tokenId);

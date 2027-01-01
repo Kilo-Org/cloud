@@ -24,6 +24,7 @@ import { getDbMigrationLeaseStub } from '../dos/stubs';
 import type { Env, StsConfig } from '../env';
 import { mintPolicyIdentityDigest, type PolicyIndex } from '../policy/load';
 import { dbMigrationLeaseGrant } from '../policy/schema';
+import { currentRpcTraceContext } from '../trace';
 
 const UNAVAILABLE = {
   status: 'unavailable',
@@ -127,7 +128,8 @@ export async function serveDbMigrationLease(
           requestedAt,
           policyIdentityDigest: identityDigest,
         },
-        await mintDoCapability(env, 'DbMigrationLeaseDO', 'issue', config.environment)
+        await mintDoCapability(env, 'DbMigrationLeaseDO', 'issue', config.environment),
+        currentRpcTraceContext()
       ),
     deadlineMs: DB_MIGRATION_LEASE_OBJECT_DEADLINE_MS,
   });
@@ -181,7 +183,8 @@ export async function serveDbMigrationLeaseRevoke(
     revoke: async (stub): Promise<DbMigrationLeaseRevokeOutcome> =>
       stub.revoke(
         { environment: config.environment, caller: auditCaller, leaseId },
-        await mintDoCapability(env, 'DbMigrationLeaseDO', 'revoke', config.environment)
+        await mintDoCapability(env, 'DbMigrationLeaseDO', 'revoke', config.environment),
+        currentRpcTraceContext()
       ),
     label: 'db migration lease',
     workload: caller.workload,

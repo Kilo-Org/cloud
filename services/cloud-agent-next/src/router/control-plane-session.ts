@@ -11,8 +11,7 @@ import type { SandboxSessionV2 } from '../control-plane/session/session-do.js';
  */
 export const controlCancelReceiptSchema = z
   .object({
-    state: z.enum(['accepted', 'confirmed', 'unconfirmed', 'rejected']),
-    message: z.string().optional(),
+    state: z.literal('confirmed'),
   })
   .strict();
 export type ControlCancelReceipt = z.infer<typeof controlCancelReceiptSchema>;

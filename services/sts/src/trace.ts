@@ -9,7 +9,10 @@
 
 import { AsyncLocalStorage } from 'node:async_hooks';
 import {
+  parseQueueTraceContext,
+  toQueueTraceCarrier,
   traceHeaders,
+  type QueueTraceCarrier,
   type TraceContext,
 } from '../../../packages/ai-gateway-secure-proxy-contracts/src/trace';
 
@@ -35,6 +38,19 @@ export function runWithTraceContext<T>(context: TraceContext | undefined, fn: ()
 /** The ambient trace context of the current request, if any. */
 export function currentTraceContext(): TraceContext | undefined {
   return traceContextStorage.getStore();
+}
+
+/** The validated W3C trace carrier passed across a Durable Object RPC boundary. */
+export type RpcTraceContext = NonNullable<QueueTraceCarrier['trace_context']>;
+
+/** The current trace context as an RPC carrier, or undefined when the request is untraced. */
+export function currentRpcTraceContext(): RpcTraceContext | undefined {
+  return toQueueTraceCarrier(currentTraceContext()).trace_context;
+}
+
+/** Run `fn` with the validated trace carrier's context, dropping malformed carriers. */
+export function runWithRpcTraceContext<T>(carrier: unknown, fn: () => T): T {
+  return runWithTraceContext(parseQueueTraceContext(carrier), fn);
 }
 
 /** Merge trace headers into a copy of `headers` without touching auth or content headers. */

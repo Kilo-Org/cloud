@@ -990,6 +990,9 @@ describe('live identity admission concurrency', () => {
     vi.mocked(hasEffectiveOrganizationAccess).mockReturnValueOnce(membership.promise);
 
     const pending = orgAdmission('user-overlap');
+
+    expect(findKiloUserPepper).toHaveBeenCalledOnce();
+    expect(hasEffectiveOrganizationAccess).toHaveBeenCalledOnce();
     await flushMicrotasks();
 
     expect(findKiloUserPepper).toHaveBeenCalledOnce();
@@ -1112,6 +1115,32 @@ describe('live identity admission concurrency', () => {
       ok: false,
       reason: 'account_blocked',
     });
+  });
+
+  it('starts a synchronous membership setup failure while the account read is still pending', async () => {
+    const account = deferred<typeof healthyAccount>();
+    vi.mocked(findKiloUserPepper).mockReturnValueOnce(account.promise);
+    vi.mocked(hasEffectiveOrganizationAccess).mockImplementationOnce(() => {
+      throw new Error('synchronous membership setup failure');
+    });
+
+    const pending = orgAdmission('user-sync-overlap');
+    const membershipStartedBeforeAccount = vi.mocked(hasEffectiveOrganizationAccess).mock.calls
+      .length;
+    expect(membershipStartedBeforeAccount).toBe(1);
+
+    await flushMicrotasks();
+    expect(hasEffectiveOrganizationAccess).toHaveBeenCalledOnce();
+
+    account.resolve(healthyAccount);
+    await expect(pending).resolves.toEqual({
+      ok: false,
+      reason: 'organization_membership_unavailable',
+      retryable: true,
+    });
+    expect(membershipStartedBeforeAccount).toBe(1);
+    expect(findKiloUserPepper).toHaveBeenCalledOnce();
+    expect(hasEffectiveOrganizationAccess).toHaveBeenCalledOnce();
   });
 
   it('does not look up membership for personal admissions', async () => {

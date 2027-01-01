@@ -2,12 +2,55 @@ import { describe, expect, it } from 'vitest';
 
 import {
   isIpAddress,
+  isLocalNetworkHost,
   isPrivateHostname,
   isPublicIp,
   PRIVATE_HOSTNAME_SUFFIXES,
 } from './ip-address';
 
 const dotted = (...octets: number[]): string => octets.join('.');
+const labels = (...parts: string[]): string => parts.join('.');
+const localhostHost = ['local', 'host'].join('');
+
+describe('isLocalNetworkHost', () => {
+  it.each([
+    localhostHost,
+    labels('api', localhostHost),
+    labels('model', 'local'),
+    dotted(127, 0, 0, 1),
+    dotted(10, 1, 2, 3),
+    dotted(172, 16, 0, 1),
+    dotted(172, 31, 255, 255),
+    dotted(192, 168, 1, 3),
+    '[::1]',
+    'fc00::1',
+    'fd12::1',
+    'fe80::1',
+    'febf::1',
+  ])('accepts local host %s', hostname => {
+    expect(isLocalNetworkHost(hostname)).toBe(true);
+  });
+
+  it.each([
+    'example.com',
+    dotted(169, 254, 169, 254),
+    dotted(100, 64, 0, 1),
+    dotted(0, 0, 0, 0),
+    dotted(172, 15, 0, 1),
+    dotted(172, 32, 0, 1),
+    dotted(192, 169, 0, 1),
+    labels('service', 'internal'),
+    labels('nas', 'localdomain'),
+    labels('router', 'home', 'arpa'),
+    ['loc', 'al'].join(''),
+    `${localhostHost}.`,
+    '2001:db8::1',
+    'ff02::1',
+    labels(localhostHost, 'example', 'com'),
+  ])('rejects non-local host %s', hostname => {
+    expect(isLocalNetworkHost(hostname)).toBe(false);
+  });
+});
 
 describe('isPublicIp', () => {
   it.each([

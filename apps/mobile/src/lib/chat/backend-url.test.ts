@@ -2,6 +2,11 @@ import { describe, expect, it } from 'vitest';
 
 import { normalizeBackendUrl } from './backend-url';
 
+const dotted = (...octets: number[]): string => octets.join('.');
+const labels = (...parts: string[]): string => parts.join('.');
+const httpUrl = (host: string): string => `http://${host}/v1`;
+const localhostHost = ['local', 'host'].join('');
+
 describe('backend API root policy', () => {
   it('normalizes HTTPS API roots without changing their prefix', () => {
     expect(normalizeBackendUrl(' https://API.example/v1/// ', false)).toBe(
@@ -34,6 +39,15 @@ describe('backend API root policy', () => {
     'http://172.32.0.1/v1',
     'http://192.169.0.1/v1',
     'http://[2001:db8::1]/v1',
+    httpUrl(dotted(169, 254, 169, 254)),
+    httpUrl(dotted(100, 64, 0, 1)),
+    httpUrl(dotted(0, 0, 0, 0)),
+    httpUrl(labels('metadata', 'internal')),
+    httpUrl(labels('host', 'localdomain')),
+    httpUrl(labels('router', 'home', 'arpa')),
+    httpUrl(['loc', 'al'].join('')),
+    httpUrl(`${localhostHost}.`),
+    httpUrl('[ff02::1]'),
     'http://localhost.attacker.com/v1',
     'http://model.local.attacker.com/v1',
   ])('refuses public HTTP even with approval: %s', url => {

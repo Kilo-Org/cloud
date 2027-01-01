@@ -171,6 +171,35 @@ export function isPrivateHostname(hostname: string): boolean {
   );
 }
 
+const IPV6_LOCAL = [
+  ipv6Prefix(128, 0, 0, 0, 0, 0, 0, 0, 1),
+  ipv6Prefix(7, 0xfc00),
+  ipv6Prefix(10, 0xfe80),
+] as const;
+
+/**
+ * True only for loopback, private, and link-local hosts that may use local HTTP:
+ * `localhost`, `.localhost`, `.local`, 127/8, 10/8, 172.16/12, 192.168/16, ::1,
+ * fc00::/7, and fe80::/10. Public and reserved hosts are never local.
+ */
+export function isLocalNetworkHost(hostname: string): boolean {
+  const host = normalizeIpLiteral(hostname.toLowerCase());
+  if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local')) {
+    return true;
+  }
+  if (ipv4ToNumber(host) !== null) {
+    const [first = 0, second = 0] = host.split('.').map(Number);
+    return (
+      first === 127 ||
+      first === 10 ||
+      (first === 172 && second >= 16 && second <= 31) ||
+      (first === 192 && second === 168)
+    );
+  }
+  const ipv6 = parseIpv6(host);
+  return ipv6 !== null && IPV6_LOCAL.some(prefix => matchesIpv6Prefix(ipv6, prefix));
+}
+
 export function isPublicIp(address: string): boolean {
   const ipv4 = ipv4ToNumber(address);
   if (ipv4 !== null) {

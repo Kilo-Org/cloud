@@ -3,6 +3,7 @@ import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 
+import { projectDisplayLabel, projectDisplayLabels } from '@kilocode/app-shared/utils';
 import { EmptyState, StateAction } from '@/components/empty-state';
 import { QueryError } from '@/components/query-error';
 import { Card } from '@/components/ui/card';
@@ -44,7 +45,6 @@ import {
   usageScopeKey,
 } from './usage-filters';
 import { UsageFiltersBar } from './usage-filters-bar';
-import { projectDisplayLabel, projectDisplayLabels } from './usage-project-labels';
 import { scopeIncludesUserDimension } from './usage-scope';
 import { UsageSummarySkeleton, UsageSummaryTiles } from './usage-summary-tiles';
 

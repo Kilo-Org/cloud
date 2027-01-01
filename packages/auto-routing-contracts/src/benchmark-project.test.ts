@@ -238,6 +238,27 @@ describe('benchmark project id', () => {
     expect(isBenchmarkProjectId(BENCHMARK_PLATFORM_PROJECT_ID)).toBe(true);
     expect(parseBenchmarkProjectId(BENCHMARK_PLATFORM_PROJECT_ID)).toBeNull();
   });
+
+  it('accepts RFC 9562 versions 1-8 plus nil and max UUIDs case-insensitively', () => {
+    for (const routerId of [
+      '00000000-0000-1000-8000-000000000000',
+      '00000000-0000-0000-0000-000000000000',
+      'ffffffff-ffff-ffff-ffff-ffffffffffff',
+    ]) {
+      const id = benchmarkProjectId({ scope: 'user', slug: 'pool', routerId });
+      expect(parseBenchmarkProjectId(id)).toEqual({ scope: 'user', slug: 'pool', routerId });
+    }
+    const upper = ROUTER_ID.toUpperCase();
+    expect(parseBenchmarkProjectId(`${BENCHMARK_PROJECT_PREFIX} / user/pool/${upper}`)).toEqual({
+      scope: 'user',
+      slug: 'pool',
+      routerId: upper,
+    });
+    const tooLong = `${BENCHMARK_PROJECT_PREFIX} / user/pool/${'a'.repeat(250)}`;
+    expect(parseBenchmarkProjectId(tooLong)).toBeNull();
+    expect(parseBenchmarkProjectId(undefined)).toBeNull();
+    expect(parseBenchmarkProjectId('')).toBeNull();
+  });
 });
 
 describe('benchmark case invocation schema', () => {

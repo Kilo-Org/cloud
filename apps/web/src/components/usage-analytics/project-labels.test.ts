@@ -1,5 +1,5 @@
 import { benchmarkProjectId } from '@kilocode/auto-routing-contracts';
-import { projectDisplayLabel, projectDisplayLabels } from './project-labels';
+import { projectDisplayLabel, projectDisplayLabels } from '@kilocode/app-shared/utils';
 
 const ROUTER_ID = '0f3c2b1a-4d5e-4f60-8a9b-0c1d2e3f4a5b';
 const OTHER_ROUTER_ID = 'aa11bb22-cc33-4d44-8e55-ff6677889900';

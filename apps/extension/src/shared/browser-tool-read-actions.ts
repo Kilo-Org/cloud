@@ -1378,15 +1378,16 @@ const browserTakeScreenshotHandler: BrowserReadActionHandler = async (arguments_
           clipScale,
         }),
     // A CSS-scale viewport capture is masked at scale 1 only when the CSS viewport was measured; when mask boxes
-    // Must be applied without that geometry, the masker fails closed rather than masking at a guessed scale.
+    // must be applied without that geometry, the masker fails closed rather than masking at a guessed scale.
     ...(requestedScale === 'css' && fullPage !== true && clip === undefined
       ? { cssCapture: true }
       : {}),
     dataUrl: `data:${mediaType};base64,${data}`,
     fullPage: fullPage === true,
     ...(geometry === undefined ? {} : { geometry }),
-    // Only a capture cut at the CSS viewport proves one CSS pixel per image pixel. Without that viewport geometry,
-    // A CSS-scale capture passes no image scale, so the masker fails closed when mask boxes are present.
+    // Only a viewport capture cut at the measured CSS viewport proves one CSS pixel per image pixel. Without that
+    // viewport geometry, a CSS-scale viewport capture passes no image scale, so the masker fails closed when mask
+    // boxes are present.
     ...(requestedScale === 'css' && fullPage !== true && geometry?.viewport !== undefined
       ? { imageScale: 1 }
       : {}),

@@ -1,8 +1,8 @@
 import { isPersonalSecurityScope } from '@kilocode/app-shared/security-agent';
-import { type QueryKey, useQueryClient } from '@tanstack/react-query';
-import { useCallback, useState } from 'react';
+import { type QueryKey } from '@tanstack/react-query';
+import { useCallback } from 'react';
 
-import { retryPausedRead, usePausedReadRetry } from '@/lib/query/retry-paused-read';
+import { usePausedReadRetry, usePausedReadsRetry } from '@/lib/query/retry-paused-read';
 import { useTRPC } from '@/lib/trpc';
 
 // `repositories: false` omits the repository read when the caller never enabled it.
@@ -11,20 +11,8 @@ export function useRetrySecurityAgentSettings(
   options: { repositories?: 'list' | 'count' | false } = {}
 ) {
   const trpc = useTRPC();
-  const queryClient = useQueryClient();
-  const [isRetrying, setIsRetrying] = useState(false);
-  // Whether the last deliberate attempt still ended in a failed fetch. The
-  // entry screen turns that into a distinguishable "still failing" state: an
-  // identical error screen after a retry is indistinguishable from a retry
-  // that never ran.
-  const [lastAttemptFailed, setLastAttemptFailed] = useState(false);
   const repositoriesMode = options.repositories ?? 'list';
-  const retry = async () => {
-    if (isRetrying) {
-      return;
-    }
-    setIsRetrying(true);
-    setLastAttemptFailed(false);
+  const getQueryKeys = useCallback((): QueryKey[] => {
     const isPersonal = isPersonalSecurityScope(scope);
     const keys: QueryKey[] = isPersonal
       ? [trpc.securityAgent.getPermissionStatus.queryKey(), trpc.securityAgent.getConfig.queryKey()]
@@ -51,18 +39,9 @@ export function useRetrySecurityAgentSettings(
     if (!isPersonal) {
       keys.push(trpc.organizations.list.queryKey());
     }
-    const attempts = await Promise.allSettled(
-      keys.map(queryKey => retryPausedRead(queryClient, queryKey))
-    );
-    // Each query retains its own error; wait for every request to settle before
-    // allowing another attempt. The existing tRPC transport bounds request time.
-    setLastAttemptFailed(attempts.some(attempt => attempt.status === 'rejected'));
-    setIsRetrying(false);
-  };
-  const clearLastAttemptFailed = useCallback(() => {
-    setLastAttemptFailed(false);
-  }, []);
-  return { retry, isRetrying, lastAttemptFailed, clearLastAttemptFailed };
+    return keys;
+  }, [repositoriesMode, scope, trpc]);
+  return usePausedReadsRetry(getQueryKeys);
 }
 
 // Per-read retry for the one paused surface: the settings config read, vs the

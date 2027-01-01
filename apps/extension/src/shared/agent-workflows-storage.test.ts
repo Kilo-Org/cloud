@@ -2273,7 +2273,7 @@ describe('workflow metadata index and cache', () => {
 
     expect(updated.name).toBe('Updated');
     expect(deleted?.id).toBe('wf-b');
-    const expectedIds = [first.id, added.id].sort();
+    const expectedIds = [first.id, added.id].toSorted();
     const loaded = await loadAgentWorkflows(storage);
     const metadata = await loadAgentWorkflowMetadata(storage);
     const index = storedWorkflowMetadataIndexSchema.parse(
@@ -2281,9 +2281,9 @@ describe('workflow metadata index and cache', () => {
     );
     const indexMetadata = index.metadata.map(item => agentWorkflowMetadataSchema.parse(item));
 
-    expect(loaded.map(workflow => workflow.id).sort()).toStrictEqual(expectedIds);
-    expect(metadata.map(item => item.id).sort()).toStrictEqual(expectedIds);
-    expect(indexMetadata.map(item => item.id).sort()).toStrictEqual(expectedIds);
+    expect(loaded.map(workflow => workflow.id).toSorted()).toStrictEqual(expectedIds);
+    expect(metadata.map(item => item.id).toSorted()).toStrictEqual(expectedIds);
+    expect(indexMetadata.map(item => item.id).toSorted()).toStrictEqual(expectedIds);
     expect(loaded.find(workflow => workflow.id === 'wf-a')?.name).toBe('Updated');
     expect(metadata.find(item => item.id === 'wf-a')?.name).toBe('Updated');
     expect(indexMetadata.find(item => item.id === 'wf-a')?.name).toBe('Updated');

@@ -531,16 +531,41 @@ export function createAwsEc2SetupService(env: Env, ctx?: SecretsExecutionContext
     )
       throw new AwsSetupError('byoc_aws_egress_changed');
     let resolved: AwsEc2ByocConfiguration;
-    let allocationId: string;
-    let address: AwsEc2Address | undefined;
+    if (!liveAllocation.success) {
+      try {
+        await input.resolve(client);
+      } catch (error) {
+        throw awsEc2StackVerificationFailure(error);
+      }
+      throw new AwsSetupError('byoc_aws_stack_mismatch');
+    }
+    const allocationId = liveAllocation.data;
+    const addressController = new AbortController();
+    const addressSignal = AbortSignal.any([signal, addressController.signal]);
+    // Resolve the stack and verify its launch template while the live address lookup is already
+    // in flight. Keep the resolver error as the winning failure when both reject.
+    const resolvedPromise = input.resolve(client);
+    let addressPromise: Promise<AwsEc2Address | undefined>;
     try {
-      resolved = await input.resolve(client);
-      if (!liveAllocation.success) throw new AwsSetupError('byoc_aws_stack_mismatch');
-      allocationId = liveAllocation.data;
-      address = await client.describeAddressDetails(allocationId, signal);
+      addressPromise = Promise.resolve(client.describeAddressDetails(allocationId, addressSignal));
     } catch (error) {
+      addressPromise = Promise.reject(error);
+    }
+    // Attach the rejection handler immediately so an earlier resolver failure cannot leave the
+    // speculative address lookup unhandled.
+    const addressResult = addressPromise.then(
+      value => ({ ok: true as const, value }),
+      (error: unknown) => ({ ok: false as const, error })
+    );
+    try {
+      resolved = await resolvedPromise;
+    } catch (error) {
+      addressController.abort();
       throw awsEc2StackVerificationFailure(error);
     }
+    const liveAddress = await addressResult;
+    if (!liveAddress.ok) throw awsEc2StackVerificationFailure(liveAddress.error);
+    const address = liveAddress.value;
     if (!address) throw new AwsSetupError('byoc_aws_stack_mismatch');
     if (config.egressIp && address.publicIp !== config.egressIp)
       throw new AwsSetupError('byoc_aws_egress_changed');
@@ -684,22 +709,29 @@ export function createAwsEc2SetupService(env: Env, ctx?: SecretsExecutionContext
         controller(binding, envelope, roleArn, signal),
         readAwsEc2Release(env, ctx),
       ]);
+      const stackPromise = transport.stack(credentials, config.stackId, signal);
+      const verification = stackPromise
+        .then(stack =>
+          verifyStackAndEgress({
+            config,
+            stack,
+            credentials,
+            signal,
+            resolve: async () => assertAwsEc2Stack(stack, config),
+          })
+        )
+        .then(
+          value => ({ ok: true as const, value }),
+          (error: unknown) => ({ ok: false as const, error })
+        );
       const [stack, templateUrl, proxy] = await Promise.all([
-        transport.stack(credentials, config.stackId, signal),
+        stackPromise,
         transport.publishedTemplate(latest.template, signal),
         readProxyStatus(config.installation),
       ]);
-      const {
-        resolved,
-        allocationId: liveAllocationId,
-        address,
-      } = await verifyStackAndEgress({
-        config,
-        stack,
-        credentials,
-        signal,
-        resolve: async () => assertAwsEc2Stack(stack, config),
-      });
+      const verified = await verification;
+      if (!verified.ok) throw verified.error;
+      const { resolved, allocationId: liveAllocationId, address } = verified.value;
       const tierSupport = awsEc2TierSupport(stack);
       const currentProxyAmiId = awsEc2ImageIdSchema.safeParse(
         stack.outputs[AWS_EC2_STACK_OUTPUTS.ProxyAmiId]
@@ -770,6 +802,13 @@ export function createAwsEc2SetupService(env: Env, ctx?: SecretsExecutionContext
       previous: AwsNetworkSecretRef | undefined,
       sealed: AnyEncryptedEnvelope
     ): Promise<AwsNetworkSecretRef> {
+      // Decrypting the value and preparing the writer are independent. Prepare the writer while
+      // decrypting, but preserve the value-decryption error when both fail.
+      const prepController = new AbortController();
+      const prepared = secretWriter(binding, envelope, roleArn, prepController.signal).then(
+        writer => ({ ok: true as const, writer }),
+        (error: unknown) => ({ ok: false as const, error })
+      );
       let value: string;
       try {
         value = await openAwsEc2PutSecretValue({
@@ -779,6 +818,7 @@ export function createAwsEc2SetupService(env: Env, ctx?: SecretsExecutionContext
           sealed,
         });
       } catch (error) {
+        prepController.abort();
         if (error instanceof AwsSetupError) throw error;
         // Cloud KMS outages, auth refusals, and missing bindings are ours, not the customer's AWS stack.
         if (
@@ -791,12 +831,21 @@ export function createAwsEc2SetupService(env: Env, ctx?: SecretsExecutionContext
         }
         throw new AwsSetupError('byoc_aws_secret_unavailable');
       }
+      // Keep the writer's 30-second budget measured from when the value finished decrypting.
       const signal = AbortSignal.timeout(30_000);
-      const writer = await secretWriter(binding, envelope, roleArn, signal);
+      const abortPrep = () => prepController.abort(signal.reason);
+      if (signal.aborted) abortPrep();
+      else signal.addEventListener('abort', abortPrep, { once: true });
       try {
-        return await writer.put(value, previous, signal);
-      } catch {
-        throw new AwsSetupError('byoc_aws_secret_unavailable');
+        const writer = await prepared;
+        if (!writer.ok) throw writer.error;
+        try {
+          return await writer.writer.put(value, previous, signal);
+        } catch {
+          throw new AwsSetupError('byoc_aws_secret_unavailable');
+        }
+      } finally {
+        signal.removeEventListener('abort', abortPrep);
       }
     },
     async deleteSecrets(

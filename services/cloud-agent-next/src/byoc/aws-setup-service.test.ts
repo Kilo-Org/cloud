@@ -135,6 +135,91 @@ describe('setup failure attribution', () => {
     });
   });
 
+  it('starts the customer role assumption and both external-ID probes concurrently', async () => {
+    mockedKiloRole.mockResolvedValueOnce(credentials);
+    const deferred = new Map<string, (outcome: Promise<AwsCredentials>) => void>();
+    let markStarted!: () => void;
+    const allStarted = new Promise<void>(resolve => {
+      markStarted = resolve;
+    });
+    mockedAssumeRole.mockImplementation(async options => {
+      const pending = new Promise<AwsCredentials>((resolve, reject) => {
+        deferred.set(String(options.externalId), outcome => {
+          outcome.then(resolve, reject);
+        });
+      });
+      if (deferred.size === 3) markStarted();
+      return pending;
+    });
+    const service = createAwsSetupService({});
+    const result = service.customer(roleArn, 'external-id', AbortSignal.timeout(5_000));
+    await allStarted;
+    expect(mockedAssumeRole).toHaveBeenCalledTimes(3);
+    expect(deferred.has('external-id')).toBe(true);
+    expect(deferred.has('undefined')).toBe(true);
+    const wrongIds = [...deferred.keys()].filter(id => id !== 'external-id' && id !== 'undefined');
+    expect(wrongIds).toHaveLength(1);
+    expect(wrongIds[0]).toMatch(/^[0-9a-f]{11}$/);
+    deferred.get('external-id')!(Promise.resolve(credentials));
+    for (const [id, settle] of deferred) {
+      if (id !== 'external-id') settle(Promise.reject(new AwsRequestError(403, 'AccessDenied')));
+    }
+    await expect(result).resolves.toBe(credentials);
+    expect(mockedAssumeRole).toHaveBeenCalledTimes(3);
+  });
+
+  it('keeps the primary customer-role failure ahead of the speculative probes', async () => {
+    const { withFields } = captureWarnings();
+    mockedKiloRole.mockResolvedValueOnce(credentials);
+    let abortedProbes = 0;
+    mockedAssumeRole.mockImplementation(options => {
+      if (options.externalId === 'external-id')
+        return Promise.reject(new AwsRequestError(403, 'AccessDenied'));
+      return new Promise<AwsCredentials>((_, reject) => {
+        options.signal?.addEventListener(
+          'abort',
+          () => {
+            abortedProbes += 1;
+            reject(new AwsRequestError(500, 'InternalError'));
+          },
+          { once: true }
+        );
+      });
+    });
+    const service = createAwsSetupService({});
+    await expect(
+      service.customer(roleArn, 'external-id', AbortSignal.timeout(5_000))
+    ).rejects.toMatchObject({ code: 'byoc_aws_role_unavailable' });
+    expect(mockedAssumeRole).toHaveBeenCalledTimes(3);
+    expect(abortedProbes).toBe(2);
+    expect(withFields).toHaveBeenCalledWith({
+      provider: 'aws',
+      stage: 'customer_role',
+      code: 'byoc_aws_role_unavailable',
+      errorName: 'AwsRequestError',
+      status: 403,
+    });
+  });
+
+  it('retries only the transient primary role request without repeating successful probes', async () => {
+    mockedKiloRole.mockResolvedValueOnce(credentials);
+    let primaryAttempts = 0;
+    mockedAssumeRole.mockImplementation(async options => {
+      if (options.externalId === 'external-id') {
+        primaryAttempts += 1;
+        if (primaryAttempts === 1) throw new AwsRequestError(500, 'InternalError');
+        return credentials;
+      }
+      throw new AwsRequestError(403, 'AccessDenied');
+    });
+    const service = createAwsSetupService({});
+    await expect(
+      service.customer(roleArn, 'external-id', AbortSignal.timeout(5_000))
+    ).resolves.toBe(credentials);
+    expect(primaryAttempts).toBe(2);
+    expect(mockedAssumeRole).toHaveBeenCalledTimes(4);
+  });
+
   it('preserves the customer role assumption error and logs its bounded stage', async () => {
     const { withFields } = captureWarnings();
     mockedKiloRole.mockResolvedValueOnce(credentials);

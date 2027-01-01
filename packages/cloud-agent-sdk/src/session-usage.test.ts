@@ -1,5 +1,5 @@
 import type { AssistantMessage, Part, StepFinishPart } from './types';
-import { getSessionUsageSummary } from './session-usage';
+import { clearSessionUsageSummaryCache, getSessionUsageSummary } from './session-usage';
 
 function assistantInfo(overrides: Partial<AssistantMessage> = {}): AssistantMessage {
   return {
@@ -222,5 +222,170 @@ describe('getSessionUsageSummary', () => {
 
     expect(counts.idReads).toBe(0);
     expect(counts.typeReads).toBe(parts.length);
+  });
+
+  it('reuses cached message usage without reading parts on repeated calls', () => {
+    const { parts, counts } = withPartReadCounters([
+      textPart('text-1'),
+      stepFinishPart('sf-1', { cost: 0.1 }),
+      stepFinishPart('sf-2', { cost: 0.2 }),
+    ]);
+    const message = { info: assistantInfo({ cost: 0.3 }), parts };
+
+    const first = getSessionUsageSummary([message]);
+    expect(counts.typeReads).toBe(parts.length);
+    expect(counts.idReads).toBe(0);
+    counts.typeReads = 0;
+
+    const second = getSessionUsageSummary([message]);
+
+    expect(second).toEqual(first);
+    expect(counts.typeReads).toBe(0);
+    expect(counts.idReads).toBe(0);
+  });
+
+  it('recomputes when a reused message replaces its info, parts, or parts length', () => {
+    const initial = withPartReadCounters([stepFinishPart('sf-1', { cost: 0.1 })]);
+    const message = {
+      info: assistantInfo({ cost: 0, providerID: 'kilo', modelID: 'claude-sonnet-4' }),
+      parts: initial.parts,
+    };
+
+    const first = getSessionUsageSummary([message]);
+    expect(first.models[0]).toMatchObject({
+      providerID: 'kilo',
+      modelID: 'claude-sonnet-4',
+      costUsd: 0.1,
+    });
+
+    message.info = assistantInfo({ cost: 0, providerID: 'other', modelID: 'claude-sonnet-4' });
+    const afterInfo = getSessionUsageSummary([message]);
+    expect(afterInfo.models[0]).toMatchObject({
+      providerID: 'other',
+      modelID: 'claude-sonnet-4',
+      costUsd: 0.1,
+    });
+    expect(initial.counts.typeReads).toBe(2 * initial.parts.length);
+
+    const replaced = withPartReadCounters([
+      stepFinishPart('sf-2', { cost: 0.2 }),
+      stepFinishPart('sf-3', { cost: 0.3 }),
+    ]);
+    message.parts = replaced.parts;
+    const afterParts = getSessionUsageSummary([message]);
+    expect(afterParts.models[0]).toMatchObject({ steps: 2, costUsd: expect.closeTo(0.5, 10) });
+    expect(replaced.counts.typeReads).toBe(replaced.parts.length);
+    expect(initial.counts.typeReads).toBe(2 * initial.parts.length);
+
+    replaced.parts.push(stepFinishPart('sf-4', { cost: 0.4 }));
+    const afterLength = getSessionUsageSummary([message]);
+    expect(afterLength.models[0]).toMatchObject({ steps: 3, costUsd: expect.closeTo(0.9, 10) });
+    expect(replaced.counts.typeReads).toBeGreaterThan(replaced.parts.length);
+  });
+
+  it('returns fresh summary objects and tokens that cannot corrupt cached contributions', () => {
+    const message = {
+      info: assistantInfo({ cost: 0, providerID: 'kilo', modelID: 'claude-sonnet-4' }),
+      parts: [stepFinishPart('sf-1', { cost: 0.1 })],
+    };
+
+    const first = getSessionUsageSummary([message]);
+    first.tokens.input = 999;
+    const firstModel = first.models[0];
+    expect(firstModel).toBeDefined();
+    if (!firstModel) throw new Error('expected one model');
+    firstModel.steps = 999;
+    firstModel.tokens.output = 999;
+    first.models.push({
+      providerID: 'fake',
+      modelID: 'fake',
+      steps: 1,
+      costUsd: 1,
+      tokens: { input: 0, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0 },
+    });
+
+    const second = getSessionUsageSummary([message]);
+
+    expect(second.tokens).toEqual({
+      input: 1,
+      output: 2,
+      reasoning: 0,
+      cacheRead: 3,
+      cacheWrite: 4,
+    });
+    expect(second.models).toEqual([
+      {
+        providerID: 'kilo',
+        modelID: 'claude-sonnet-4',
+        steps: 1,
+        costUsd: 0.1,
+        tokens: { input: 1, output: 2, reasoning: 0, cacheRead: 3, cacheWrite: 4 },
+      },
+    ]);
+  });
+
+  it('skips non-assistant messages without touching their parts', () => {
+    const { parts, counts } = withPartReadCounters([
+      textPart('text-1'),
+      stepFinishPart('sf-1', { cost: 0.1 }),
+    ]);
+    const messages = [
+      {
+        info: { ...assistantInfo(), role: 'user' as const },
+        parts,
+      },
+    ] as unknown as Parameters<typeof getSessionUsageSummary>[0];
+
+    const summary = getSessionUsageSummary(messages);
+
+    expect(summary.tokens).toEqual({
+      input: 0,
+      output: 0,
+      reasoning: 0,
+      cacheRead: 0,
+      cacheWrite: 0,
+    });
+    expect(summary.models).toEqual([]);
+    expect(counts.typeReads).toBe(0);
+    expect(counts.idReads).toBe(0);
+  });
+
+  it('returns an empty summary without reading the clock or cache', () => {
+    const nowSpy = jest.spyOn(Date, 'now');
+    try {
+      const summary = getSessionUsageSummary([]);
+
+      expect(summary).toEqual({
+        tokens: { input: 0, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0 },
+        models: [],
+      });
+      expect(nowSpy).not.toHaveBeenCalled();
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('recomputes after explicit cache clearing or TTL expiry', () => {
+    const { parts, counts } = withPartReadCounters([stepFinishPart('sf-1', { cost: 0.1 })]);
+    const message = { info: assistantInfo({ cost: 0 }), parts };
+
+    getSessionUsageSummary([message]);
+    expect(counts.typeReads).toBe(parts.length);
+
+    clearSessionUsageSummaryCache('ses-1');
+    getSessionUsageSummary([message]);
+    expect(counts.typeReads).toBe(2 * parts.length);
+
+    let now = Date.now() + 10_000;
+    const nowSpy = jest.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      getSessionUsageSummary([message]);
+      expect(counts.typeReads).toBe(2 * parts.length);
+      now += 60_001;
+      getSessionUsageSummary([message]);
+      expect(counts.typeReads).toBe(3 * parts.length);
+    } finally {
+      nowSpy.mockRestore();
+    }
   });
 });

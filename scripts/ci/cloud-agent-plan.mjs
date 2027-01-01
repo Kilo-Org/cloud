@@ -37,7 +37,8 @@ export const CLOUD_AGENT_TARGETED_PARTS = Object.freeze([
 // Median seconds per logical part inside the row runner step, from six
 // successful merge-group runs that ran the full plan (2026-12-28): a part's
 // seconds run from the step start, or the previous part's terminal line, to
-// its own terminal line. A part with no entry packs at the default.
+// its own terminal line. `other` was remeasured at 21s after its six checks
+// run in parallel (2027-01-01). A part with no entry packs at the default.
 export const CLOUD_AGENT_PART_SECONDS = Object.freeze({
   'unit-1': 26,
   'unit-2': 23,
@@ -104,7 +105,7 @@ export const CLOUD_AGENT_PART_SECONDS = Object.freeze({
   'wrapper-other-6': 7,
   'wrapper-other-7': 9,
   'wrapper-other-8': 23,
-  other: 50,
+  other: 21,
   'other-pg-1': 31,
   'other-pg-2': 40,
   'other-pg-3': 34,

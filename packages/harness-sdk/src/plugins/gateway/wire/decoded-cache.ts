@@ -1,9 +1,17 @@
 /** Bounded, expiring per-session cache of decoded historical prompt parts. */
-type ToolArguments = Record<string, unknown>;
-interface ReasoningSeal {
-  readonly id: string;
-  readonly encrypted_content: string;
-}
+import {
+  cloneArguments,
+  cloneSeal,
+  measure,
+  type CachedEntry,
+  type CachedValue,
+  type Lookup,
+  type ReasoningSeal,
+  type RenderRef,
+  type StoredValue,
+  type ToolArguments,
+} from './decoded-value.js';
+
 interface ToolArgumentsScope {
   readonly read: (source: string, decode: () => ToolArguments) => ToolArguments;
   readonly retain: () => void;
@@ -18,75 +26,10 @@ interface DecodedCacheOptions {
   readonly ttlMs?: number;
   readonly now?: () => number;
 }
-type CachedValue =
-  | { readonly kind: 'arguments'; readonly value: ToolArguments }
-  | { readonly kind: 'seal'; readonly value: ReasoningSeal };
-interface CachedEntry {
-  readonly scope: string;
-  readonly key: string;
-  readonly value: CachedValue;
-  readonly bytes: number;
-  readonly expiresAt: number;
-  seen: number;
-}
-interface Lookup {
-  readonly source: string;
-  readonly seen: number;
-  readonly kind: CachedValue['kind'];
-}
-interface StoredValue {
-  readonly source: string;
-  readonly seen: number;
-  readonly value: CachedValue;
-}
 
 const defaultMaxEntries = 4096;
 const defaultMaxBytes = 16 * 1024 * 1024;
 const defaultTtlMs = 10 * 60 * 1000;
-
-const cloneJson = (value: unknown): unknown => {
-  if (typeof value !== 'object' || value === null) {
-    return value;
-  }
-  if (Array.isArray(value)) {
-    return value.map(item => cloneJson(item));
-  }
-  return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, cloneJson(item)]));
-};
-
-const cloneArguments = (value: ToolArguments): ToolArguments =>
-  Object.fromEntries(Object.entries(value).map(([key, item]) => [key, cloneJson(item)]));
-
-const cloneSeal = (value: ReasoningSeal): ReasoningSeal => ({ ...value });
-
-const measureArray = (value: readonly unknown[]): number => {
-  let bytes = 16;
-  for (const item of value) {
-    bytes += measure(item);
-  }
-  return bytes;
-};
-
-const measureObject = (value: object): number => {
-  let bytes = 16;
-  for (const key of Object.keys(value)) {
-    bytes += key.length * 2 + measure(Reflect.get(value, key)) + 8;
-  }
-  return bytes;
-};
-
-const measure = (value: unknown): number => {
-  if (typeof value === 'string') {
-    return value.length * 2;
-  }
-  if (typeof value === 'number' || typeof value === 'bigint') {
-    return 8;
-  }
-  if (typeof value !== 'object' || value === null) {
-    return 4;
-  }
-  return Array.isArray(value) ? measureArray(value) : measureObject(value);
-};
 
 class DecodedCache {
   private readonly maxEntries: number;
@@ -94,10 +37,15 @@ class DecodedCache {
   private readonly ttlMs: number;
   private readonly now: () => number;
   private readonly scopes = new Map<string, Map<string, CachedEntry>>();
-  /** Insertion order is expiry order because every TTL is the same. */
+  /** LRU order: a hit moves its entry to the back, and eviction takes the front. */
   private readonly entries = new Map<CachedEntry, true>();
+  /** Insertion order is expiry order: hits never change an expiry and the clock is monotonic. */
+  private readonly expirations = new Map<CachedEntry, true>();
+  /** Scopes whose working set did not fit; they stay uncached until their deadline. */
+  private readonly blocked = new Map<string, number>();
   private renders = 0;
   private totalBytes = 0;
+  private lastNow = Number.NEGATIVE_INFINITY;
 
   constructor(options: DecodedCacheOptions = {}) {
     this.maxEntries = options.maxEntries ?? defaultMaxEntries;
@@ -151,6 +99,14 @@ class DecodedCache {
     return `${shape}\u0000${session}`;
   }
 
+  private clock(): number {
+    const now = this.now();
+    if (now > this.lastNow) {
+      this.lastNow = now;
+    }
+    return this.lastNow;
+  }
+
   private readArguments(
     scopeKey: string,
     request: {
@@ -188,70 +144,116 @@ class DecodedCache {
   }
 
   private lookup(scopeKey: string, request: Lookup): CachedValue | undefined {
-    const now = this.now();
+    const now = this.clock();
     this.purgeExpired(now);
-    const existing = this.scopes.get(scopeKey)?.get(request.source);
-    if (existing === undefined) {
+    if (this.isBlocked(scopeKey, now)) {
       return undefined;
     }
-    if (now < existing.expiresAt && existing.value.kind === request.kind) {
-      existing.seen = request.seen;
-      return existing.value;
+    const existing = this.scopes.get(scopeKey)?.get(request.source);
+    return existing === undefined ? undefined : this.use(existing, request, now);
+  }
+
+  private use(existing: CachedEntry, request: Lookup, now: number): CachedValue | undefined {
+    if (now >= existing.expiresAt || existing.value.kind !== request.kind) {
+      this.remove(existing);
+      return undefined;
     }
-    this.remove(existing);
-    return undefined;
+    existing.seen = request.seen;
+    this.entries.delete(existing);
+    this.entries.set(existing, true);
+    return existing.value;
   }
 
   private store(scopeKey: string, request: StoredValue): void {
+    const now = this.clock();
+    if (this.isBlocked(scopeKey, now)) {
+      return;
+    }
+    this.insert(scopeKey, request, now);
+  }
+
+  private insert(scopeKey: string, request: StoredValue, now: number): void {
     const bytes = request.source.length * 2 + measure(request.value.value);
     if (bytes > this.maxBytes) {
       return;
     }
+    this.replace(scopeKey, request.source);
     const scope = this.scopeFor(scopeKey);
-    const previous = scope.get(request.source);
-    if (previous !== undefined) {
-      this.remove(previous);
-    }
     const entry: CachedEntry = {
       scope: scopeKey,
       key: request.source,
       value: request.value,
       bytes,
-      expiresAt: this.now() + this.ttlMs,
+      expiresAt: now + this.ttlMs,
       seen: request.seen,
     };
     scope.set(request.source, entry);
-    this.track(entry);
+    this.track(entry, { scope: scopeKey, seen: request.seen });
+  }
+
+  private replace(scopeKey: string, key: string): void {
+    const previous = this.scopes.get(scopeKey)?.get(key);
+    if (previous !== undefined) {
+      this.remove(previous);
+    }
   }
 
   private scopeFor(scopeKey: string): Map<string, CachedEntry> {
-    const existing = this.scopes.get(scopeKey);
-    if (existing !== undefined) {
-      return existing;
-    }
-    const created = new Map<string, CachedEntry>();
-    this.scopes.set(scopeKey, created);
-    return created;
+    const scope = this.scopes.get(scopeKey) ?? new Map<string, CachedEntry>();
+    this.scopes.set(scopeKey, scope);
+    return scope;
   }
 
-  private track(entry: CachedEntry): void {
+  private track(entry: CachedEntry, render: RenderRef): void {
     this.entries.set(entry, true);
+    this.expirations.set(entry, true);
     this.totalBytes += entry.bytes;
-    this.evict();
+    this.evict(render);
   }
 
-  private evict(): void {
+  private evict(render: RenderRef): void {
     while (this.entries.size > this.maxEntries || this.totalBytes > this.maxBytes) {
       const oldest = this.entries.keys().next().value;
       if (oldest === undefined) {
         return;
       }
+      /* Evicting a value stored earlier in the same render means that one
+         scope's working set alone exceeds the cache, so storing the rest of it
+         would only thrash other scopes out on every request. */
+      const oversized = oldest.scope === render.scope && oldest.seen === render.seen;
       this.remove(oldest);
+      if (oversized) {
+        this.block(render.scope);
+        return;
+      }
     }
   }
 
+  private block(scopeKey: string): void {
+    this.blocked.set(scopeKey, this.clock() + this.ttlMs);
+    if (this.blocked.size > this.maxEntries) {
+      this.blocked.clear();
+    }
+    const scope = this.scopes.get(scopeKey);
+    if (scope === undefined) {
+      return;
+    }
+    for (const entry of scope.values()) {
+      this.remove(entry);
+    }
+  }
+
+  private isBlocked(scopeKey: string, now: number): boolean {
+    const until = this.blocked.get(scopeKey);
+    if (until === undefined || now < until) {
+      return until !== undefined;
+    }
+    this.blocked.delete(scopeKey);
+    return false;
+  }
+
   private purgeExpired(now: number): void {
-    for (const entry of this.entries.keys()) {
+    for (const entry of this.expirations.keys()) {
       if (now < entry.expiresAt) {
         break;
       }
@@ -260,7 +262,7 @@ class DecodedCache {
   }
 
   private retain(scopeKey: string, seen: number): void {
-    this.purgeExpired(this.now());
+    this.purgeExpired(this.clock());
     const scope = this.scopes.get(scopeKey);
     if (scope === undefined) {
       return;
@@ -276,9 +278,10 @@ class DecodedCache {
     if (!this.entries.delete(entry)) {
       return;
     }
+    this.expirations.delete(entry);
     this.totalBytes -= entry.bytes;
     const scope = this.scopes.get(entry.scope);
-    if (scope === undefined) {
+    if (scope === undefined || scope.get(entry.key) !== entry) {
       return;
     }
     scope.delete(entry.key);
@@ -288,11 +291,6 @@ class DecodedCache {
   }
 }
 
-export type {
-  DecodedCacheOptions,
-  ReasoningSeal,
-  ReasoningSealScope,
-  ToolArguments,
-  ToolArgumentsScope,
-};
+export type { DecodedCacheOptions, ReasoningSealScope, ToolArgumentsScope };
+export type { ReasoningSeal, ToolArguments } from './decoded-value.js';
 export { DecodedCache };

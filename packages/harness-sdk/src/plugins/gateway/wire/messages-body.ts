@@ -156,20 +156,22 @@ const effortFields = (
 const toBody = (request: ModelRequest, cache?: DecodedCache): unknown => {
   const { prompt, model, maxTokens, effort, tools, cacheKey } = request;
   const decoded = cache?.toolArguments(cacheKey);
-  const body = {
-    model,
-    max_tokens: maxTokens,
-    stream: true,
-    ...effortFields(effort),
-    /* Left out rather than sent empty: a shape that is offered no tool must not
-     be told there is an empty list of them, and an empty list would sit in the
-     prefix of a session that has none. */
-    ...(tools === undefined || tools.length === 0 ? {} : { tools: tools.map(toolBlock) }),
-    system: prompt.system.map(part => textBlock(part.text, part.cache)),
-    messages: prompt.messages.map(message => renderMessage(message, decoded)),
-  } satisfies MessagesBody;
-  decoded?.retain();
-  return body;
+  try {
+    return {
+      model,
+      max_tokens: maxTokens,
+      stream: true,
+      ...effortFields(effort),
+      /* Left out rather than sent empty: a shape that is offered no tool must not
+         be told there is an empty list of them, and an empty list would sit in the
+         prefix of a session that has none. */
+      ...(tools === undefined || tools.length === 0 ? {} : { tools: tools.map(toolBlock) }),
+      system: prompt.system.map(part => textBlock(part.text, part.cache)),
+      messages: prompt.messages.map(message => renderMessage(message, decoded)),
+    } satisfies MessagesBody;
+  } finally {
+    decoded?.retain();
+  }
 };
 
 export { toBody };

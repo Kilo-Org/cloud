@@ -148,22 +148,24 @@ const toolItemFor = (tool: ToolDefinition): OpenAI.Responses.FunctionTool => ({
 const toBody = (request: ModelRequest, cache?: DecodedCache): unknown => {
   const { prompt, model, maxTokens, cacheKey, effort, tools } = request;
   const decoded = cache?.reasoningSeals(cacheKey);
-  const body = {
-    model,
-    max_output_tokens: maxTokens,
-    stream: true,
-    ...(effort === undefined ? {} : { reasoning: { effort } }),
-    /* Without this the provider keeps the reasoning and hands back only an
-       identifier, which is no use to a package that stores the session itself. */
-    include: ['reasoning.encrypted_content'],
-    store: false,
-    instructions: prompt.system.map(part => part.text).join('\n'),
-    ...(cacheKey === undefined ? {} : { prompt_cache_key: cacheKey }),
-    ...(tools === undefined || tools.length === 0 ? {} : { tools: tools.map(toolItemFor) }),
-    input: prompt.messages.flatMap(message => itemsOf(message, decoded)),
-  } satisfies ResponsesBody;
-  decoded?.retain();
-  return body;
+  try {
+    return {
+      model,
+      max_output_tokens: maxTokens,
+      stream: true,
+      ...(effort === undefined ? {} : { reasoning: { effort } }),
+      /* Without this the provider keeps the reasoning and hands back only an
+         identifier, which is no use to a package that stores the session itself. */
+      include: ['reasoning.encrypted_content'],
+      store: false,
+      instructions: prompt.system.map(part => part.text).join('\n'),
+      ...(cacheKey === undefined ? {} : { prompt_cache_key: cacheKey }),
+      ...(tools === undefined || tools.length === 0 ? {} : { tools: tools.map(toolItemFor) }),
+      input: prompt.messages.flatMap(message => itemsOf(message, decoded)),
+    } satisfies ResponsesBody;
+  } finally {
+    decoded?.retain();
+  }
 };
 
 export type { ReasoningSeal };

@@ -95,7 +95,7 @@ it('returns fresh copies so callers cannot mutate cached values', () => {
   const source = '{"nested":{"value":1}}';
   const decode = () => bump({ nested: { value: 1 } });
   const first = argumentsScopeOf(cache, 'ses_1').read(source, decode);
-  first['nested'] = { value: 9 };
+  assert<{ nested: { value: number } }>(first).nested.value = 9;
   const second = argumentsScopeOf(cache, 'ses_1').read(source, decode);
   expect(second).toEqual({ nested: { value: 1 } });
   expect(decodes).toBe(1);
@@ -154,21 +154,19 @@ it('evicts oldest entries past the entry bound', () => {
     decodes += 1;
     return { value: decodes };
   };
-  const scope = argumentsScopeOf(cache, 'ses');
-  scope.read('b', decode);
-  scope.read('c', decode);
-  scope.read('d', decode);
+  for (const key of ['b', 'c', 'd']) {
+    argumentsScopeOf(cache, 'ses').read(key, decode);
+  }
   expect(cache.entryCount).toBe(2);
-  expect(scope.read('c', decode)).toEqual({ value: 2 });
-  expect(scope.read('b', decode)).toEqual({ value: 4 });
+  expect(argumentsScopeOf(cache, 'ses').read('c', decode)).toEqual({ value: 2 });
+  expect(argumentsScopeOf(cache, 'ses').read('b', decode)).toEqual({ value: 4 });
 });
 
 it('evicts oldest entries past the byte bound', () => {
   const cache = new DecodedCache({ maxEntries: 10, maxBytes: 40, ttlMs: 1000, now: () => 0 });
-  const scope = argumentsScopeOf(cache, 'ses');
   const decode = (): Record<string, unknown> => ({});
   for (const key of ['a', 'b', 'c', 'd']) {
-    scope.read(key, decode);
+    argumentsScopeOf(cache, 'ses').read(key, decode);
   }
   expect(cache.entryCount).toBe(2);
   expect(cache.byteCount).toBe(36);

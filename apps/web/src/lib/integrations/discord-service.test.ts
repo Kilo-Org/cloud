@@ -105,6 +105,7 @@ import {
   DISCORD_RELEASE_REMOVAL_TIMEOUT_MS,
   discardDiscordGuildRows,
   exchangeDiscordCode,
+  getDiscordGuildId,
   getModel,
   postDiscordMessage,
   probeBotInGuild,
@@ -173,6 +174,35 @@ describe('Discord OAuth credentials', () => {
     const result = exchangeDiscordCode('fixture-code');
     await expect(result).rejects.toHaveProperty('message', message);
     await expect(result).rejects.not.toHaveProperty('cause');
+  });
+});
+
+describe('discord-service getDiscordGuildId', () => {
+  it('reports the canonical installation guild ID when the account column is null', () => {
+    expect(
+      getDiscordGuildId({
+        platform_installation_id: '123456789012345678',
+        platform_account_id: null,
+      })
+    ).toBe('123456789012345678');
+  });
+
+  it('prefers the canonical installation guild ID over a diverged account guild ID', () => {
+    expect(
+      getDiscordGuildId({
+        platform_installation_id: '123456789012345678',
+        platform_account_id: '999999999999999999',
+      })
+    ).toBe('123456789012345678');
+  });
+
+  it('falls back to the legacy account guild ID when installation ID is null', () => {
+    expect(
+      getDiscordGuildId({
+        platform_installation_id: null,
+        platform_account_id: '123456789012345678',
+      })
+    ).toBe('123456789012345678');
   });
 });
 

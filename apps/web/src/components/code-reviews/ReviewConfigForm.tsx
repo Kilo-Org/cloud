@@ -459,6 +459,26 @@ export function ReviewConfigForm({
   } = organizationId ? organizationConfigQuery : personalConfigQuery;
   const hasConfigError = !configData && (Boolean(configError) || Boolean(isConfigError));
 
+  const repositoryQueryOptions = useCallback(
+    (forceRefresh: boolean) => {
+      if (organizationId) {
+        return isGitLab
+          ? trpc.organizations.reviewAgent.listGitLabRepositories.queryOptions({
+              organizationId,
+              forceRefresh,
+            })
+          : trpc.organizations.reviewAgent.listGitHubRepositories.queryOptions({
+              organizationId,
+              forceRefresh,
+            });
+      }
+      return isGitLab
+        ? trpc.personalReviewAgent.listGitLabRepositories.queryOptions({ forceRefresh })
+        : trpc.personalReviewAgent.listGitHubRepositories.queryOptions({ forceRefresh });
+    },
+    [organizationId, trpc, isGitLab]
+  );
+
   const {
     data: repositoriesData,
     isLoading: isLoadingRepositories,
@@ -466,68 +486,18 @@ export function ReviewConfigForm({
     error: repositoriesError,
     refetch: refetchRepositories,
   } = useQuery({
-    ...(organizationId
-      ? isGitLab
-        ? trpc.organizations.reviewAgent.listGitLabRepositories.queryOptions({
-            organizationId,
-            forceRefresh: false,
-          })
-        : trpc.organizations.reviewAgent.listGitHubRepositories.queryOptions({
-            organizationId,
-            forceRefresh: false,
-          })
-      : isGitLab
-        ? trpc.personalReviewAgent.listGitLabRepositories.queryOptions({
-            forceRefresh: false,
-          })
-        : trpc.personalReviewAgent.listGitHubRepositories.queryOptions({
-            forceRefresh: false,
-          })),
+    ...repositoryQueryOptions(false),
     enabled: localCodeReviewDevelopmentEnabled || integrationConnected !== false,
   });
 
   const { refresh: refreshRepositories, isRefreshing: isRefreshingRepos } = useRefreshRepositories({
     getRefreshQueryOptions: useCallback(
-      () =>
-        organizationId
-          ? isGitLab
-            ? trpc.organizations.reviewAgent.listGitLabRepositories.queryOptions({
-                organizationId,
-                forceRefresh: true,
-              })
-            : trpc.organizations.reviewAgent.listGitHubRepositories.queryOptions({
-                organizationId,
-                forceRefresh: true,
-              })
-          : isGitLab
-            ? trpc.personalReviewAgent.listGitLabRepositories.queryOptions({
-                forceRefresh: true,
-              })
-            : trpc.personalReviewAgent.listGitHubRepositories.queryOptions({
-                forceRefresh: true,
-              }),
-      [organizationId, trpc, isGitLab]
+      () => repositoryQueryOptions(true),
+      [repositoryQueryOptions]
     ),
     getCacheQueryKey: useCallback(
-      () =>
-        organizationId
-          ? isGitLab
-            ? trpc.organizations.reviewAgent.listGitLabRepositories.queryKey({
-                organizationId,
-                forceRefresh: false,
-              })
-            : trpc.organizations.reviewAgent.listGitHubRepositories.queryKey({
-                organizationId,
-                forceRefresh: false,
-              })
-          : isGitLab
-            ? trpc.personalReviewAgent.listGitLabRepositories.queryKey({
-                forceRefresh: false,
-              })
-            : trpc.personalReviewAgent.listGitHubRepositories.queryKey({
-                forceRefresh: false,
-              }),
-      [organizationId, trpc, isGitLab]
+      () => repositoryQueryOptions(false).queryKey,
+      [repositoryQueryOptions]
     ),
   });
 
@@ -604,6 +574,8 @@ export function ReviewConfigForm({
   const [showManualWebhookSetup, setShowManualWebhookSetup] = useState(false);
   const [copiedWebhookUrl, setCopiedWebhookUrl] = useState(false);
   const [copiedWebhookSecret, setCopiedWebhookSecret] = useState(false);
+  const webhookUrlResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const webhookSecretResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [regeneratedSecret, setRegeneratedSecret] = useState<string | null>(null);
   const [mutationError, setMutationError] = useState<string | null>(null);
   const [hydratedContextKey, setHydratedContextKey] = useState<string | null>(null);
@@ -612,6 +584,16 @@ export function ReviewConfigForm({
   useEffect(() => {
     setWebhookOrigin(window.location.origin);
   }, []);
+
+  useEffect(
+    () => () => {
+      if (webhookUrlResetTimerRef.current) clearTimeout(webhookUrlResetTimerRef.current);
+      if (webhookSecretResetTimerRef.current) clearTimeout(webhookSecretResetTimerRef.current);
+      webhookUrlResetTimerRef.current = null;
+      webhookSecretResetTimerRef.current = null;
+    },
+    []
+  );
 
   const webhookUrl = `${webhookOrigin}/api/webhooks/gitlab`;
 
@@ -758,10 +740,20 @@ export function ReviewConfigForm({
     : personalRegenerateSecretMutation;
 
   const handleCopyWebhookUrl = async () => {
-    await navigator.clipboard.writeText(webhookUrl);
+    try {
+      await navigator.clipboard.writeText(webhookUrl);
+    } catch {
+      setCopiedWebhookUrl(false);
+      toast.error('Failed to copy webhook URL to clipboard');
+      return;
+    }
     setCopiedWebhookUrl(true);
     toast.success('Webhook URL copied to clipboard');
-    setTimeout(() => setCopiedWebhookUrl(false), 2000);
+    if (webhookUrlResetTimerRef.current) clearTimeout(webhookUrlResetTimerRef.current);
+    webhookUrlResetTimerRef.current = setTimeout(() => {
+      setCopiedWebhookUrl(false);
+      webhookUrlResetTimerRef.current = null;
+    }, 2000);
   };
 
   // The status endpoint no longer returns the webhook secret, so the old
@@ -769,12 +761,21 @@ export function ReviewConfigForm({
   // its markup are removed. The only path to view/copy the secret is the
   // rotate mutation, which returns it once into `regeneratedSecret` below.
   const handleCopyRegeneratedSecret = async () => {
-    if (regeneratedSecret) {
+    if (!regeneratedSecret) return;
+    try {
       await navigator.clipboard.writeText(regeneratedSecret);
-      setCopiedWebhookSecret(true);
-      toast.success('New webhook secret copied to clipboard');
-      setTimeout(() => setCopiedWebhookSecret(false), 2000);
+    } catch {
+      setCopiedWebhookSecret(false);
+      toast.error('Failed to copy webhook secret to clipboard');
+      return;
     }
+    setCopiedWebhookSecret(true);
+    toast.success('New webhook secret copied to clipboard');
+    if (webhookSecretResetTimerRef.current) clearTimeout(webhookSecretResetTimerRef.current);
+    webhookSecretResetTimerRef.current = setTimeout(() => {
+      setCopiedWebhookSecret(false);
+      webhookSecretResetTimerRef.current = null;
+    }, 2000);
   };
 
   const serializeComparableConfig = useCallback(

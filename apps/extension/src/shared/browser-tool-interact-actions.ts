@@ -44,9 +44,11 @@ export interface BrowserInteractToolOptions {
 
 /**
  * The slice of `BrowserToolSession` the interaction tools need: the snapshot ref
- * registry and the CDP command channel. A full `BrowserToolSession` satisfies it
- * structurally; naming only these two keeps the tools testable with a fake and
- * independent of the session's platform wiring.
+ * registry, the CDP command channel, and the optional `isolatedProbe` and
+ * `probeWorlds` fields used for isolated-world sensitivity and focus probes. A
+ * full `BrowserToolSession` satisfies it structurally; omitting the optional
+ * probe fields keeps test fakes minimal, with probes falling back to main-world
+ * checks.
  */
 export interface BrowserToolInteractSession {
   readonly isolatedProbe?: BrowserToolPageSession['isolatedProbe'];

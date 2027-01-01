@@ -256,6 +256,9 @@ describe('getRevenueKpiData service fee reporting', () => {
     const sqlText = collectSqlStrings(executeSpy.mock.calls[0]?.[0]).join(' ');
     expect(sqlText).toMatch(/FROM public\.credit_transactions\s+WHERE created_at >=/);
     expect(sqlText).toContain('EXISTS (');
+    expect(sqlText).not.toMatch(/SELECT\s+\*/);
+    expect(sqlText).toContain('AS is_paid_reporting');
+    expect(sqlText).toContain('AS paid_principal');
   });
 
   test('reports multiplier and first top-up categories from the promo catalogue', async () => {

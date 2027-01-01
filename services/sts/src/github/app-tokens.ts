@@ -427,8 +427,13 @@ export class GithubAppTokens {
 
   /**
    * Creates one installation token for exactly the repositories and permissions passed. The
-   * answer is validated against them: a token that carries more, or whose expiry is past GitHub's
-   * one hour, is not handed over (the caller revokes it).
+   * answer is validated against them: a token that carries more, whose expiry is already expired
+   * (not in the future), or whose expiry is past GitHub's one-hour TTL plus the two-minute
+   * expiry tolerance is not handed over. When an invalid answer names a token, this method
+   * attempts best-effort revocation via `revokeInstallationToken` before returning
+   * `invalid_response` with `revoked` reporting whether GitHub confirmed revocation (HTTP 204);
+   * `revoked` is false when no valid token could be extracted or the body could not be parsed
+   * as JSON.
    */
   async createInstallationToken(
     jwt: string,

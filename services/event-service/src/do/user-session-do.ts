@@ -366,15 +366,17 @@ export class UserSessionDO extends DurableObject<Env> {
     return withLogTags({ source: 'UserSessionDO.alarm' }, async () => {
       configureDevLogging(this.env);
       const sockets = this.ctx.getWebSockets();
-      await Promise.all(
+      const results = await Promise.allSettled(
         sockets.map(async ws => {
           if (ws.readyState !== WebSocket.OPEN) return;
           const state = this.getState(ws);
           if (state.utsSid === undefined) return;
-          await this.revalidateUtsSocket(ws, state, { force: true });
+          await this.revalidateUtsSocket(ws, state, { force: true, scheduleAlarm: false });
         })
       );
       await this.armUtsAlarm();
+      const failed = results.find(result => result.status === 'rejected');
+      if (failed?.status === 'rejected') throw failed.reason;
     });
   }
 
@@ -385,7 +387,7 @@ export class UserSessionDO extends DurableObject<Env> {
   async revalidateUtsSocket(
     ws: WebSocket,
     state: SocketState = this.getState(ws),
-    options: { force?: boolean } = {}
+    options: { force?: boolean; scheduleAlarm?: boolean } = {}
   ): Promise<boolean> {
     if (state.utsSid === undefined) return true;
     let changed = false;
@@ -406,7 +408,7 @@ export class UserSessionDO extends DurableObject<Env> {
         },
       }
     );
-    if (changed) await this.armUtsAlarm();
+    if (changed && options.scheduleAlarm !== false) await this.armUtsAlarm();
     return live;
   }
 

@@ -86,8 +86,9 @@ function FilterFindingsSheet({ scope }: Readonly<{ scope: string }>) {
   );
 
   // An unloaded or failed repository fetch must not cost the reader the sheet:
-  // the fixed sections stay usable and the list area explains itself. A fetch
-  // paused by lost connectivity is reported the same way instead of leaving a
+  // the sheet keeps its header controls mounted while the entire filter form
+  // body is replaced by a skeleton or an inline retry error. A fetch paused by
+  // lost connectivity is reported as an offline error instead of leaving a
   // skeleton that can never finish.
   const repositoriesOffline = repositories.isPending && repositories.isPaused;
   const repositoriesLoading =

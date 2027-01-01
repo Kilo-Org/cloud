@@ -15,6 +15,9 @@ import {
 /** How long one readiness refresh may take before a stalled RPC is abandoned. */
 const REFRESH_TIMEOUT_MS = 5_000;
 
+/** While a wait is pending, the deletion intent is read at most once per this interval. */
+const DELETION_CHECK_INTERVAL_MS = 4_000;
+
 /** The request's `Prefer: wait=N` clamped to 0..20 seconds. */
 function preferWaitSeconds(request: Request): number {
   const value = request.headers.get('prefer');
@@ -105,7 +108,8 @@ async function refreshWithinBudget(
   auth: V1Auth,
   handle: SandboxHandle,
   signal: AbortSignal,
-  timeoutMs: number
+  timeoutMs: number,
+  deletionCheck: 'always' | 'before-outcome'
 ): Promise<RefreshResult> {
   throwIfRequestAborted(signal);
   const attempt = new AbortController();
@@ -137,7 +141,7 @@ async function refreshWithinBudget(
       onRequestAbort();
       return;
     }
-    const refresh = refreshSandbox(env, auth, handle, attempt.signal);
+    const refresh = refreshSandbox(env, auth, handle, attempt.signal, { deletionCheck });
     refresh.then(
       value => {
         if (settled) return;
@@ -188,18 +192,31 @@ export async function requireReady(
     refreshImmediately = true;
   }
   let delay = 400;
+  let lastDeletionCheckAt: number | null = null;
   while (refreshImmediately || (deadline !== null && Date.now() < deadline)) {
     const immediate = refreshImmediately;
     refreshImmediately = false;
     if (!immediate && deadline !== null) {
       await sleep(Math.min(delay, deadline - Date.now()), signal);
     }
+    const attemptStartedAt = Date.now();
+    const checkDeletion =
+      lastDeletionCheckAt === null ||
+      attemptStartedAt - lastDeletionCheckAt >= DELETION_CHECK_INTERVAL_MS;
     const timeoutMs =
       deadline === null
         ? REFRESH_TIMEOUT_MS
         : Math.min(REFRESH_TIMEOUT_MS, Math.max(0, deadline - Date.now()));
-    const refreshed = await refreshWithinBudget(env, auth, handle, signal, timeoutMs);
+    const refreshed = await refreshWithinBudget(
+      env,
+      auth,
+      handle,
+      signal,
+      timeoutMs,
+      checkDeletion ? 'always' : 'before-outcome'
+    );
     if (!refreshed.timedOut) {
+      if (checkDeletion) lastDeletionCheckAt = attemptStartedAt;
       handle = refreshed.handle;
       const started = startOutcome(handle);
       if (started !== null) {

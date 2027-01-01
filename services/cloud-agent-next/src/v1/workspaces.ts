@@ -211,6 +211,24 @@ export async function requireSandbox(
   };
 }
 
+export type RefreshSandboxOptions = {
+  /**
+   * `before-outcome` skips the deletion-intent read until the summary shows a start outcome
+   * (running, failed, or quota-refused), so a wait loop can throttle the read while still
+   * rechecking before dispatch. Defaults to checking on every refresh.
+   */
+  deletionCheck?: 'always' | 'before-outcome';
+};
+
+function hasStartOutcome(runtime: V1WorkspaceSummary | null): boolean {
+  const status = statusFromRuntime(runtime);
+  return (
+    status === 'running' ||
+    status === 'failed' ||
+    runtime?.workspace?.lastError === 'quota_exceeded'
+  );
+}
+
 /**
  * Re-reads readiness through the existing authorized handle. The caller already verified ownership,
  * so only the durable deletion intent and the Durable Object summary are read: no full ownership
@@ -221,18 +239,28 @@ export async function refreshSandbox(
   env: Env,
   auth: Pick<V1Auth, 'principal' | 'factory'>,
   handle: SandboxHandle,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  options: RefreshSandboxOptions = {}
 ): Promise<SandboxHandle> {
   signal?.throwIfAborted();
-  const deletion = await loadWorkspaceDeletionForOwner(env, auth.principal, handle.row.worktreeId);
-  signal?.throwIfAborted();
-  if (deletion === null || deletion.deletionCompletedAt !== null) {
-    throw notFound('No such sandbox');
-  }
-  const deleting = deletion.deletionStartedAt !== null;
-  if (!auth.factory && deleting) {
-    throw new V1Failure(409, 'workspace_deleting', 'The sandbox is being deleted');
-  }
+  let deleting = false;
+  const checkDeletion = async () => {
+    signal?.throwIfAborted();
+    const deletion = await loadWorkspaceDeletionForOwner(
+      env,
+      auth.principal,
+      handle.row.worktreeId
+    );
+    signal?.throwIfAborted();
+    if (deletion === null || deletion.deletionCompletedAt !== null) {
+      throw notFound('No such sandbox');
+    }
+    deleting = deletion.deletionStartedAt !== null;
+    if (!auth.factory && deleting) {
+      throw new V1Failure(409, 'workspace_deleting', 'The sandbox is being deleted');
+    }
+  };
+  if (options.deletionCheck !== 'before-outcome') await checkDeletion();
   const summary = await readSummary(handle.control, handle.row);
   signal?.throwIfAborted();
   if (auth.factory) {
@@ -240,9 +268,12 @@ export async function refreshSandbox(
       throw unavailable('workspace_unavailable', 'The workspace is unavailable', 2);
     }
     assertFactorySandbox(auth.factory, summary.runtime?.workspace?.spec);
-    if (deleting) {
-      throw new V1Failure(409, 'workspace_deleting', 'The sandbox is being deleted');
-    }
+  }
+  if (options.deletionCheck === 'before-outcome' && hasStartOutcome(summary.runtime)) {
+    await checkDeletion();
+  }
+  if (auth.factory && deleting) {
+    throw new V1Failure(409, 'workspace_deleting', 'The sandbox is being deleted');
   }
   if (summary.runtime?.workspace?.desiredState === 'deleted') {
     throw new V1Failure(409, 'workspace_deleting', 'The sandbox is being deleted');

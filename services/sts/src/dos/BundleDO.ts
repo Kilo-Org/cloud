@@ -427,7 +427,8 @@ export class BundleDO extends DurableObject<Env> {
     const kv = this.ctx.storage.kv;
     const tail = this.#audit.deliveryTailIndexed(key, sinceMs, ownFolderOnly);
     // Stamped on every delivery append and never pruned with the audit rows, so an
-    // idle workload can prove its own silence across the whole 720 h proof window.
+    // idle workload can prove its own silence across the whole 744 h delete evidence
+    // window (720 h zero-read proof window plus the 24 h revalidation audit interval).
     let producerLastEventAt = kv.get<number>('producer_last_event_at') ?? null;
     if (tail.producerHighSeq > 0 && producerLastEventAt === null) {
       // Pre-rollout producer with no stamp yet: a retained audit row still carries the

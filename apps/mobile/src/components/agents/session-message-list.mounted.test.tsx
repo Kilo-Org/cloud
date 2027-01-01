@@ -943,6 +943,49 @@ describe('SessionMessageList anchor reporting', () => {
     expect(onAnchorChange).toHaveBeenLastCalledWith('msg-2');
   });
 
+  it('cancels a pending report when a new resume link arrives', () => {
+    vi.useFakeTimers();
+    const onAnchorChange = vi.fn<(messageId: string) => void>();
+    const first = resumeItem('msg-1');
+    const second = resumeItem('msg-2');
+    const props = {
+      ...anchorBaseProps,
+      items: [first, second],
+      onAnchorChange,
+      resumeAt: null as string | null,
+    };
+    const ref: { current: TestRenderer.ReactTestRenderer | undefined } = { current: undefined };
+    act(() => {
+      ref.current = TestRenderer.create(
+        createElement(SessionMessageList<SessionTranscriptItem>, props)
+      );
+    });
+    const renderer = ref.current;
+    if (!renderer) {
+      throw new Error('renderer was not created');
+    }
+    mounted.push(renderer);
+
+    fireViewability([{ item: first, index: 0 }]);
+    expect(onAnchorChange).toHaveBeenLastCalledWith('msg-1');
+
+    fireViewability([{ item: second, index: 1 }]);
+    expect(onAnchorChange).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      renderer.update(
+        createElement(SessionMessageList<SessionTranscriptItem>, {
+          ...props,
+          resumeAt: 'msg-2',
+        })
+      );
+    });
+    act(() => {
+      vi.advanceTimersByTime(1000);
+    });
+    expect(onAnchorChange).toHaveBeenCalledTimes(1);
+  });
+
   it('drops a scheduled report when the viewport settles back on the last reported row', () => {
     vi.useFakeTimers();
     const onAnchorChange = vi.fn<(messageId: string) => void>();

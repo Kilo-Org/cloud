@@ -2,7 +2,6 @@
 import { useId, useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useTRPC } from '@/lib/trpc/utils';
-import { Label } from '@/components/ui/label';
 import { Button } from '@/components/ui/button';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import {
@@ -167,9 +166,9 @@ export function FilterGeneratorPopover({
       <PopoverContent className="w-80 max-w-[calc(100vw-2rem)] p-0" align="start">
         <div className="flex flex-col gap-2 border-b p-3">
           <div className="flex items-center gap-2">
-            <Label htmlFor={fieldSelectId} className="text-muted-foreground text-xs">
+            <label htmlFor={fieldSelectId} className="text-muted-foreground text-xs">
               Field
-            </Label>
+            </label>
             <Select value={dimension} onValueChange={v => setDimension(v as Dimension)}>
               <SelectTrigger id={fieldSelectId} className="h-8 flex-1">
                 <SelectValue />

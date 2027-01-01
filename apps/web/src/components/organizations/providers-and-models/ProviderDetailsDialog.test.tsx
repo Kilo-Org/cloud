@@ -307,6 +307,23 @@ describe('ProviderDetailsDialog virtualization', () => {
     });
   });
 
+  it('distinguishes variant rows with distinct accessible names', () => {
+    const rows = makeRows(2);
+    rows[1] = {
+      ...rows[1],
+      modelId: rows[0].modelId,
+      variantId: `${rows[0].variantId}:tee`,
+      modelName: rows[0].modelName,
+    };
+    const document = renderStatic(
+      createElement(ProviderDetailsDialog, dialogProps({ infoProviderModels: rows }))
+    );
+    const checkboxes = dataRows(document).map(row =>
+      row.querySelector('input[type="checkbox"]')?.getAttribute('aria-label')
+    );
+    expect(checkboxes).toEqual(['Enable Model 0', `Enable Model 0 (${rows[0].variantId}:tee)`]);
+  });
+
   it('mounts only a bounded window of rows between measured-height spacer rows', () => {
     const rows = makeRows(604);
     const document = renderStatic(

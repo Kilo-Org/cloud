@@ -78,11 +78,13 @@ const ProviderModelTableRow = memo(function ProviderModelTableRow({
 }) {
   const kiloByokOnly = !providerByokOnly && model.kiloByokOnly;
   const byokOnly = providerByokOnly || kiloByokOnly;
+  const variantSuffix = model.variantId !== model.modelId ? ` (${model.variantId})` : '';
+  const modelLabel = `${model.modelName}${variantSuffix}`;
   return (
     <TableRow data-variant-id={model.variantId} aria-rowindex={rowIndex + 2}>
       <TableCell>
         <Checkbox
-          aria-label={`Enable ${model.modelName}`}
+          aria-label={`Enable ${modelLabel}`}
           checked={isAllowed}
           disabled={!canEdit}
           onCheckedChange={nextChecked => {

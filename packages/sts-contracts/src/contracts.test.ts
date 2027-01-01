@@ -73,6 +73,7 @@ import {
   APPROVER_STEP_UP_MAX_AGE_SECONDS as SecretCrudApproverStepUpMaxAgeSeconds,
   SECRET_CHANGE_REQUEST_ACTIVE_STATUSES,
   SECRET_CHANGE_REQUEST_STATUSES,
+  SECRET_CRUD_CONFIRM_RETURN_PARAMS,
   SECRET_CRUD_ROUTE_DEADLINE_MS,
   SECRET_CRUD_ROUTE_TIMEOUT_MS,
   SHARED_SECRET_FOLDER_PATH,
@@ -680,6 +681,14 @@ describe('secret CRUD lifecycle contract', () => {
         SECRET_CHANGE_REQUEST_ACTIVE_STATUSES.includes(status)
       );
     }
+  });
+
+  it('pins the literal confirmation return fragment keys', () => {
+    expect(SECRET_CRUD_CONFIRM_RETURN_PARAMS).toEqual({
+      confirmCode: 'confirm_code',
+      requestId: 'request_id',
+      decision: 'decision',
+    });
   });
 
   it('pins shared route timeout budgets and keeps caller allowances above STS deadlines', () => {

@@ -6,6 +6,7 @@ import { experimental_readRawConfig } from 'wrangler';
 import { parsePolicySources } from '../../src/policy/load';
 import { effectivePolicy, PolicySchema } from '../../src/policy/schema';
 import {
+  deriveAppPolicyGrants,
   deriveWorkerSecretPolicyGrants,
   renderWorkerSecretsModule,
 } from '../../scripts/compile-policies.mjs';
@@ -164,8 +165,11 @@ describe('policy secrets match the reader that serves them', () => {
   });
 
   it('keeps the generated worker secret grants in sync with the shipped policy YAML sources', () => {
-    const grants = deriveWorkerSecretPolicyGrants(parsePolicySources(shippedPolicySources()));
-    const expected = renderWorkerSecretsModule(grants);
+    const documents = parsePolicySources(shippedPolicySources());
+    const expected = renderWorkerSecretsModule(
+      deriveWorkerSecretPolicyGrants(documents),
+      deriveAppPolicyGrants(documents)
+    );
     const generated = readFileSync(
       join(repoRoot, 'packages/sts-contracts/src/worker-secrets.generated.ts'),
       'utf8'

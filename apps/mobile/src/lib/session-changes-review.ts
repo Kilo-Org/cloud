@@ -405,10 +405,6 @@ export function sessionChangesQuoteLineIndexFromPatch(
   return index;
 }
 
-function normalizeReviewQuoteText(text: string): string {
-  return text.replaceAll(/\s+/g, '');
-}
-
 function isContiguousQuoteMatch(
   rows: readonly SessionChangesPatchRow[],
   start: number,
@@ -432,17 +428,19 @@ function isContiguousQuoteMatch(
 }
 
 function findUniqueQuoteMatchInPatchRows(
-  normalizedRows: readonly string[],
   rows: readonly SessionChangesPatchRow[],
-  pattern: readonly string[]
+  savedLines: WorktreeReviewAnchor['quote']['lines']
 ): number | null {
-  if (pattern.length === 0 || pattern.length > rows.length) {
+  if (savedLines.length === 0 || savedLines.length > rows.length) {
     return null;
   }
   let matchStart: number | null = null;
-  for (let start = 0; start <= rows.length - pattern.length; start += 1) {
-    const matches = pattern.every((value, offset) => normalizedRows[start + offset] === value);
-    if (matches && isContiguousQuoteMatch(rows, start, pattern.length)) {
+  for (let start = 0; start <= rows.length - savedLines.length; start += 1) {
+    const matches = savedLines.every((savedLine, offset) => {
+      const row = rows[start + offset];
+      return row !== undefined && row.kind === savedLine.kind && row.text === savedLine.text;
+    });
+    if (matches && isContiguousQuoteMatch(rows, start, savedLines.length)) {
       if (matchStart !== null) {
         return null;
       }
@@ -497,13 +495,11 @@ function rebaseSessionChangesComment({
   capture,
   path,
   rows,
-  normalizedRows,
 }: {
   comment: WorktreeReviewComment;
   capture: WorktreeReviewCapture;
   path: string;
   rows: readonly SessionChangesPatchRow[];
-  normalizedRows: readonly string[];
 }): WorktreeReviewComment | null {
   if (comment.anchor.path !== path || comment.anchor.capture.scope !== capture.scope) {
     return null;
@@ -527,8 +523,7 @@ function rebaseSessionChangesComment({
     return null;
   }
   const savedLines = comment.anchor.quote.lines;
-  const pattern = savedLines.map(line => normalizeReviewQuoteText(line.text));
-  const matchStart = findUniqueQuoteMatchInPatchRows(normalizedRows, rows, pattern);
+  const matchStart = findUniqueQuoteMatchInPatchRows(rows, savedLines);
   if (matchStart === null) {
     return null;
   }
@@ -563,7 +558,6 @@ function rebaseSessionChangesCommentsFromPatch({
     return result;
   }
   const rows = collectSessionChangesPatchRows(patch);
-  const normalizedRows = rows.map(row => normalizeReviewQuoteText(row.text));
   for (let index = 0; index < comments.length; index += 1) {
     const comment = comments[index];
     if (comment !== undefined) {
@@ -572,7 +566,6 @@ function rebaseSessionChangesCommentsFromPatch({
         capture,
         path,
         rows,
-        normalizedRows,
       });
       if (rebased !== null) {
         result[index] = rebased;

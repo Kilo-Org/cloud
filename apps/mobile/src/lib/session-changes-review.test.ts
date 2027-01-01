@@ -454,6 +454,19 @@ describe('verifySessionChangesComments', () => {
     });
   }
 
+  function anchorForLine(patch: string, side: 'additions' | 'deletions', lineNumber: number) {
+    const result = sessionChangesAnchorForLine({
+      capture: capture(),
+      path: file.path,
+      patch,
+      line: { side, lineNumber },
+    });
+    if (!result.ok) {
+      throw new Error(result.error);
+    }
+    return result.anchor;
+  }
+
   it('re-anchors comments whose quoted lines still match and groups their reads', async () => {
     const fetchFile = vi.fn().mockResolvedValue(fileResult(BUMPED_PATCH));
     const comments = [verifiedComment('one'), verifiedComment('two')];
@@ -552,6 +565,121 @@ describe('verifySessionChangesComments', () => {
       fetchFile,
     });
     expect(result).toEqual({ status: 'unapplied' });
+  });
+
+  it('marks comments unapplied when quoted text differs only in whitespace', async () => {
+    const saved = ['@@ -1,1 +1,2 @@', '-old', '+const label = "admin user";', '+tail', ''].join(
+      '\n'
+    );
+    const savedAnchor = anchorForLine(saved, 'additions', 1);
+    const changedPatches = [
+      ['@@ -1,1 +1,2 @@', '-old', '+const label = "adminuser";', '+tail', ''].join('\n'),
+      ['@@ -1,1 +1,2 @@', '-old', '+  const label = "admin user";', '+tail', ''].join('\n'),
+      ['@@ -1,1 +1,2 @@', '-old', '+const label = "admin  user";', '+tail', ''].join('\n'),
+      ['@@ -1,1 +1,2 @@', '-old', '+const label = "admin user"; ', '+tail', ''].join('\n'),
+      ['@@ -1,1 +1,2 @@', '-old', '+const label = "admin user";', '+tail', ''].join('\r\n'),
+      [
+        '@@ -1,1 +1,2 @@',
+        '-old',
+        '+const label = "admin user";',
+        String.raw`\ No newline at end of file`,
+        '+tail',
+        '',
+      ].join('\n'),
+    ];
+    const results = await Promise.all(
+      changedPatches.map(async patch => {
+        const fetchFile = vi.fn().mockResolvedValue(fileResult(patch));
+        const [result] = await verify({
+          comments: [{ id: 'one', anchor: savedAnchor, text: 'feedback one' }],
+          snapshotValue: bumpedSnapshot(),
+          fetchFile,
+        });
+        return result;
+      })
+    );
+    for (const result of results) {
+      expect(result).toEqual({ status: 'unapplied' });
+    }
+  });
+
+  it('marks comments unapplied when quoted lines change diff row kind or side', async () => {
+    const saved = ['@@ -1,3 +1,3 @@', ' one', '-three', '+three', ' four', ''].join('\n');
+    const deletedAnchor = anchorForLine(saved, 'deletions', 2);
+    const addedAnchor = anchorForLine(saved, 'additions', 2);
+    const cases = [
+      {
+        anchor: deletedAnchor,
+        patch: ['@@ -1,2 +1,3 @@', ' one', '+three', '+two', ' four', ''].join('\n'),
+      },
+      {
+        anchor: addedAnchor,
+        patch: ['@@ -1,3 +1,2 @@', ' one', '-three', '-two', ' four', ''].join('\n'),
+      },
+      {
+        anchor: addedAnchor,
+        patch: ['@@ -1,2 +1,2 @@', ' one', ' three', '-two', ' four', ''].join('\n'),
+      },
+      {
+        anchor: deletedAnchor,
+        patch: ['@@ -1,2 +1,2 @@', ' one', ' three', '-two', ' four', ''].join('\n'),
+      },
+    ];
+    const results = await Promise.all(
+      cases.map(async ({ anchor: savedAnchor, patch }) => {
+        const fetchFile = vi.fn().mockResolvedValue(fileResult(patch));
+        const [result] = await verify({
+          comments: [{ id: 'one', anchor: savedAnchor, text: 'feedback one' }],
+          snapshotValue: bumpedSnapshot(),
+          fetchFile,
+        });
+        return result;
+      })
+    );
+    for (const result of results) {
+      expect(result).toEqual({ status: 'unapplied' });
+    }
+  });
+
+  it('re-anchors same-text deletion and addition rows only to the matching kind', async () => {
+    const saved = ['@@ -1,3 +1,3 @@', ' one', '-three', '+three', ' four', ''].join('\n');
+    const deletedAnchor = anchorForLine(saved, 'deletions', 2);
+    const addedAnchor = anchorForLine(saved, 'additions', 2);
+    const shifted = [
+      '@@ -1,4 +1,4 @@',
+      ' one',
+      '-zero',
+      '-three',
+      '+three',
+      '+zero',
+      ' four',
+      '',
+    ].join('\n');
+    const fetchFile = vi.fn().mockResolvedValue(fileResult(shifted));
+    const results = await verify({
+      comments: [
+        { id: 'deleted', anchor: deletedAnchor, text: 'feedback deleted' },
+        { id: 'added', anchor: addedAnchor, text: 'feedback added' },
+      ],
+      snapshotValue: bumpedSnapshot(),
+      fetchFile,
+    });
+    expect(results.map(result => result.status)).toEqual(['applied', 'applied']);
+    const deletedResult = results[0];
+    const addedResult = results[1];
+    if (deletedResult?.status !== 'applied' || addedResult?.status !== 'applied') {
+      return;
+    }
+    expect(deletedResult.comment.anchor.range).toEqual({
+      side: 'deletions',
+      startLine: 3,
+      endLine: 3,
+    });
+    expect(addedResult.comment.anchor.range).toEqual({
+      side: 'additions',
+      startLine: 2,
+      endLine: 2,
+    });
   });
 
   it('re-anchors a deletion-side quote to its shifted deletion line', async () => {

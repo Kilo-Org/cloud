@@ -97,8 +97,29 @@ describe('BlockedPeopleScreen', () => {
       state.mutations.unblock?.onSettled?.();
     });
 
-    expect(state.toastError).toHaveBeenCalledWith('That account is no longer hidden');
+    expect(state.toastError.mock.calls[0]?.[0]).toBe('That account is no longer hidden');
+    expect(state.announce).toHaveBeenCalledTimes(1);
+    expect(state.announce).toHaveBeenCalledWith('That account is no longer hidden');
     expect(state.client.invalidateQueries).not.toHaveBeenCalled();
+  });
+
+  it('announces an unmute failure to assistive technologies', async () => {
+    await mount();
+    const input = { githubLogin: 'loudmouth' };
+    const context = await state.mutations.unmute?.onMutate?.(input);
+
+    act(() => {
+      state.mutations.unmute?.onError?.(
+        new Error('That account is no longer muted'),
+        input,
+        context
+      );
+      state.mutations.unmute?.onSettled?.();
+    });
+
+    expect(state.toastError.mock.calls[0]?.[0]).toBe('That account is no longer muted');
+    expect(state.announce).toHaveBeenCalledTimes(1);
+    expect(state.announce).toHaveBeenCalledWith('That account is no longer muted');
   });
 
   it('has one empty state when nobody is hidden', async () => {
@@ -292,7 +313,8 @@ describe('BlockedPeopleScreen', () => {
       unmute.onSettled?.();
     });
     expect(state.queryData).toEqual({ blockedLogins: ['spammer'], mutedLogins: ['loudmouth'] });
-    expect(state.toastError).toHaveBeenCalledWith('That account is no longer muted');
+    expect(state.toastError.mock.calls[0]?.[0]).toBe('That account is no longer muted');
+    expect(state.announce).toHaveBeenCalledWith('That account is no longer muted');
     expect(state.client.invalidateQueries).not.toHaveBeenCalled();
   });
 
@@ -489,6 +511,7 @@ describe('BlockedPeopleScreen', () => {
       unblock.onError?.(new Error('stale failure'), input, context);
     });
     expect(state.toastError).not.toHaveBeenCalled();
+    expect(state.announce).not.toHaveBeenCalled();
   });
 
   it('reconciles instead of clearing the stale error notice when unblock succeeds', async () => {
@@ -577,7 +600,8 @@ describe('BlockedPeopleScreen', () => {
 
     expect(state.client.invalidateQueries).toHaveBeenCalledWith({ queryKey: [] });
     expect(state.client.setQueryData).not.toHaveBeenCalled();
-    expect(state.toastError).toHaveBeenCalledWith('reveal failed');
+    expect(state.toastError.mock.calls[0]?.[0]).toBe('reveal failed');
+    expect(state.announce).toHaveBeenCalledWith('reveal failed');
     expect(state.queryData).toEqual({
       blockedLogins: ['spammer'],
       mutedLogins: ['loudmouth'],

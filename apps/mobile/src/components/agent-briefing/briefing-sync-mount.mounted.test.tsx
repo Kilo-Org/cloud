@@ -57,9 +57,13 @@ const state = vi.hoisted(() => ({
   offline: false,
   isActive: true,
   toastError: vi.fn(),
+  announceForAccessibility: vi.fn(),
 }));
 
 vi.mock('sonner-native', () => ({ toast: { error: state.toastError, success: vi.fn() } }));
+vi.mock('react-native', () => ({
+  AccessibilityInfo: { announceForAccessibility: state.announceForAccessibility },
+}));
 vi.mock('@/lib/agent-briefing', () => ({
   useBriefingPreferences: state.briefingPreferences,
   useBriefingInvalidation: state.briefingInvalidation,
@@ -210,7 +214,7 @@ describe('BriefingSyncMount dismissal drain', () => {
     expect(state.toastError).toHaveBeenCalledTimes(1);
     // The mount uses the app's real i18n instance (no `@/i18n` mock here), so
     // the toast reads back through the English catalog.
-    expect(state.toastError).toHaveBeenCalledWith(
+    expect(state.toastError.mock.calls[0]?.[0]).toBe(
       'Couldn’t dismiss this brief yet. It retries in the background.'
     );
 
@@ -277,6 +281,30 @@ describe('BriefingSyncMount dismissal drain', () => {
     expect(state.dismissals.every(entry => entry.synced)).toBe(true);
   });
 
+  it('announces dismissal sync failures to assistive technologies', async () => {
+    state.dismissBatch.mockRejectedValue(new Error('upstream unavailable'));
+
+    await advance(0);
+
+    expect(state.toastError).toHaveBeenCalledTimes(1);
+    expect(state.announceForAccessibility).toHaveBeenCalledTimes(1);
+    expect(state.announceForAccessibility).toHaveBeenCalledWith(
+      'Couldn’t dismiss this brief yet. It retries in the background.'
+    );
+  });
+
+  it('announces a batch journal failure to assistive technologies', async () => {
+    state.journalFails = 1;
+
+    await advance(0);
+
+    expect(state.toastError).toHaveBeenCalledTimes(1);
+    expect(state.announceForAccessibility).toHaveBeenCalledTimes(1);
+    expect(state.announceForAccessibility).toHaveBeenCalledWith(
+      'Couldn’t dismiss this brief yet. It retries in the background.'
+    );
+  });
+
   it('drops a stale batch rejection without announcing or persisting', async () => {
     const rejects: ((error: unknown) => void)[] = [];
     state.dismissBatch.mockImplementation(
@@ -301,6 +329,7 @@ describe('BriefingSyncMount dismissal drain', () => {
     });
 
     expect(state.toastError).not.toHaveBeenCalled();
+    expect(state.announceForAccessibility).not.toHaveBeenCalled();
     expect(state.saveJournal).not.toHaveBeenCalled();
     expect(invalidate).not.toHaveBeenCalled();
     expect(state.dismissals.every(entry => !entry.synced)).toBe(true);
@@ -375,9 +404,10 @@ describe('BriefingSyncMount dismissal drain', () => {
     await advance(0);
     expect(state.dismissBatch).toHaveBeenCalledTimes(1);
     expect(state.toastError).toHaveBeenCalledTimes(2);
-    expect(state.toastError).toHaveBeenCalledWith(
-      'Couldn’t dismiss this brief yet. It retries in the background.'
-    );
+    expect(state.toastError.mock.calls.map(([message]) => message)).toEqual([
+      'Couldn’t dismiss this brief yet. It retries in the background.',
+      'Couldn’t dismiss this brief yet. It retries in the background.',
+    ]);
 
     await advance(2000);
     expect(state.dismissBatch).toHaveBeenCalledTimes(2);
@@ -408,7 +438,7 @@ describe('BriefingSyncMount dismissal drain', () => {
     await rerender();
     await advance(0);
     expect(state.toastError).toHaveBeenCalledTimes(2);
-    expect(state.toastError).toHaveBeenLastCalledWith(
+    expect(state.toastError.mock.calls.at(-1)?.[0]).toBe(
       'Couldn’t dismiss this brief yet. It retries in the background.'
     );
 

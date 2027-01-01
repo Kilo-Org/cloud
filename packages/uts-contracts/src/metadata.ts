@@ -89,7 +89,7 @@ export type OpenIdProviderMetadata = z.infer<typeof OpenIdProviderMetadataSchema
 export const ProtectedResourceMetadataSchema = z.looseObject({
   /** RFC 9728 section 2: the only required member, an absolute URI with no query or fragment. */
   resource: z.url().refine(value => !value.includes('?') && !value.includes('#'), {
-    message: 'Protected resource identifier must not contain a query or fragment',
+    message: 'Protected resource identifier must not contain a query or fragment component',
   }),
   /** RFC 9728 section 2: authorization server issuer identifiers. */
   authorization_servers: z.array(z.url()).min(1).optional(),

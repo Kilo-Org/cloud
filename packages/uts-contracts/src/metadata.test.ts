@@ -38,8 +38,10 @@ describe('ProtectedResourceMetadataSchema (RFC 9728 section 2)', () => {
     expect(ProtectedResourceMetadataSchema.parse(document)).toEqual(document);
   });
 
-  it('accepts a resource URI with an encoded fragment delimiter', () => {
-    const resource = 'https://api.kilo.ai/%23section';
+  it.each([
+    ['a fragment delimiter', 'https://api.kilo.ai/%23section'],
+    ['a query delimiter', 'https://api.kilo.ai/%3Fversion=1'],
+  ])('accepts a resource URI with an encoded %s', (_name, resource) => {
     expect(ProtectedResourceMetadataSchema.parse({ resource })).toEqual({ resource });
   });
 
@@ -51,9 +53,21 @@ describe('ProtectedResourceMetadataSchema (RFC 9728 section 2)', () => {
     ['resource with a query component', { resource: 'https://api.kilo.ai?version=1' }],
     ['resource with a trailing query delimiter', { resource: 'https://api.kilo.ai?' }],
     ['resource with a host query', { resource: 'https://api.kilo.ai:443?version=1' }],
+    [
+      'resource with a path query component',
+      { resource: 'https://api.kilo.ai/resource?version=1' },
+    ],
     ['resource with a fragment', { resource: 'https://api.kilo.ai#section' }],
     ['resource with a trailing fragment delimiter', { resource: 'https://api.kilo.ai#' }],
     ['resource with a host fragment', { resource: 'https://api.kilo.ai:443#section' }],
+    [
+      'resource with a path fragment component',
+      { resource: 'https://api.kilo.ai/resource#section' },
+    ],
+    [
+      'resource with query and fragment components',
+      { resource: 'https://api.kilo.ai/resource?version=1#section' },
+    ],
     ['empty authorization_servers', { resource: RESOURCE, authorization_servers: [] }],
     ['invalid authorization_servers entry', { resource: RESOURCE, authorization_servers: ['x'] }],
     ['non-string scope', { resource: RESOURCE, scopes_supported: [1] }],
@@ -62,5 +76,21 @@ describe('ProtectedResourceMetadataSchema (RFC 9728 section 2)', () => {
     ['invalid resource_documentation', { resource: RESOURCE, resource_documentation: 'docs' }],
   ])('rejects %s', (_name, document) => {
     expect(ProtectedResourceMetadataSchema.safeParse(document).success).toBe(false);
+  });
+
+  it.each([
+    ['query', 'https://api.kilo.ai?version=1'],
+    ['fragment', 'https://api.kilo.ai#section'],
+  ])('reports the spec constraint for a resource URI with a %s component', (_name, resource) => {
+    const result = ProtectedResourceMetadataSchema.safeParse({ resource });
+    expect(result.success).toBe(false);
+    if (result.success) throw new Error('expected rejection');
+    expect(result.error.issues).toMatchObject([
+      {
+        code: 'custom',
+        path: ['resource'],
+        message: 'Protected resource identifier must not contain a query or fragment component',
+      },
+    ]);
   });
 });

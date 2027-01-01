@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 
+import { BUILD_STATUS_BATCH_MAX } from '@kilocode/cloud-agent-sdk/environment-build-status';
 import { type NewSessionRepository } from '@/components/agents/new-session-repository-state';
 import {
   chosenEnvironmentId,
@@ -26,9 +27,6 @@ const NO_REPOSITORY = { platform: 'github', fullName: '' } as const;
 
 /** While a build runs, its stage changes without a person asking. */
 const BUILD_POLL_MS = 3_000;
-
-/** Matches the server's `buildStatuses` input bound. */
-const BUILD_STATUS_BATCH_MAX = 100;
 
 type KnownBuildStatus = {
   status: EnvironmentBuildStatusRow;

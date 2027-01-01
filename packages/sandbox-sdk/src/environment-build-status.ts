@@ -1,4 +1,5 @@
 import { z } from 'zod';
+export const BUILD_STATUS_BATCH_MAX = 100;
 
 /**
  * Public environment build contracts (plan "Build admission and execution"),

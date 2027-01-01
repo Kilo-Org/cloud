@@ -2,6 +2,7 @@ import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/rea
 import { useEffect, useMemo, useRef } from 'react';
 import { toast } from 'sonner-native';
 
+import { BUILD_STATUS_BATCH_MAX } from '@kilocode/cloud-agent-sdk/environment-build-status';
 import {
   type EnvironmentBuildStatusRow,
   isBuildActive,
@@ -11,9 +12,6 @@ import { organizationErrorMessage } from '@/lib/server-error-copy';
 import { useTRPC } from '@/lib/trpc';
 
 const BUILD_POLL_MS = 3_000;
-
-/** Matches the server's `buildStatuses` input bound. */
-const BUILD_STATUS_BATCH_MAX = 100;
 
 type KnownBuildStatus = {
   status: EnvironmentBuildStatusRow;

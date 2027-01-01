@@ -467,6 +467,113 @@ it('expands an isolated blobless review without downloading unrelated or histori
   }
 });
 
+it('keeps local tags that conflict with remote tags and imports unreachable tags', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'workspace-network-git-tag-'));
+  try {
+    const fixture = await createFetchFixture(root, 2);
+    const localRevision = fixture.oldRevision;
+    const remoteRevision = await advanceFetchFixture(fixture);
+    const tag = ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.com', 'tag'];
+    const tree = await gitOutput(fixture.source, ['rev-parse', 'HEAD^{tree}'], fixture.env);
+    const unreachableRevision = await gitOutput(
+      fixture.source,
+      [
+        '-c',
+        'user.name=Fixture',
+        '-c',
+        'user.email=fixture@example.com',
+        'commit-tree',
+        tree,
+        '-m',
+        'unreachable',
+      ],
+      fixture.env
+    );
+    await gitOutput(fixture.source, [...tag, 'v1', remoteRevision], fixture.env);
+    await gitOutput(fixture.source, [...tag, 'v2', localRevision], fixture.env);
+    await gitOutput(fixture.source, [...tag, 'v-unreachable', unreachableRevision], fixture.env);
+    await gitOutput(fixture.source, [...tag, 'dir/child', remoteRevision], fixture.env);
+    await gitOutput(fixture.source, [...tag, 'tree/leaf', remoteRevision], fixture.env);
+    await gitOutput(fixture.source, [...tag, 'reverse', remoteRevision], fixture.env);
+    await gitOutput(fixture.checkout, [...tag, 'v1', localRevision], fixture.env);
+    await gitOutput(fixture.checkout, [...tag, 'dir', localRevision], fixture.env);
+    await gitOutput(fixture.checkout, [...tag, 'tree', localRevision], fixture.env);
+    await gitOutput(fixture.checkout, [...tag, 'reverse/child', localRevision], fixture.env);
+    const input = isolatedFetchInput(fixture, async () => {}, []);
+    expect(await fetchIsolatedWorkspace(input, undefined)).toMatchObject({ exitCode: 0 });
+    expect(await gitOutput(fixture.checkout, ['rev-parse', 'refs/tags/v1'], fixture.env)).toBe(
+      localRevision
+    );
+    expect(await gitOutput(fixture.checkout, ['rev-parse', 'refs/tags/v2'], fixture.env)).toBe(
+      localRevision
+    );
+    expect(
+      await gitOutput(fixture.checkout, ['rev-parse', 'refs/tags/v-unreachable'], fixture.env)
+    ).toBe(unreachableRevision);
+    expect(await gitOutput(fixture.checkout, ['rev-parse', 'refs/tags/dir'], fixture.env)).toBe(
+      localRevision
+    );
+    expect(await gitOutput(fixture.checkout, ['rev-parse', 'refs/tags/tree'], fixture.env)).toBe(
+      localRevision
+    );
+    expect(
+      await gitOutput(fixture.checkout, ['rev-parse', 'refs/tags/reverse/child'], fixture.env)
+    ).toBe(localRevision);
+    for (const skipped of ['dir/child', 'tree/leaf', 'reverse']) {
+      expect(
+        (
+          await git(['rev-parse', '--verify', `refs/tags/${skipped}`], {
+            cwd: fixture.checkout,
+            env: fixture.env,
+            inheritEnv: false,
+          })
+        ).exitCode
+      ).not.toBe(0);
+    }
+    expect(
+      await gitOutput(fixture.checkout, ['rev-parse', 'refs/remotes/origin/main'], fixture.env)
+    ).toBe(remoteRevision);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+it('imports many remote tags across bounded fetch invocations', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'workspace-network-git-tags-'));
+  try {
+    const fixture = await createFetchFixture(root, 1);
+    const tagCount = 1600;
+    const updates = Array.from(
+      { length: tagCount },
+      (_, index) => `create refs/tags/bulk-${index} ${fixture.oldRevision}\n`
+    ).join('');
+    const created = await git(['update-ref', '--stdin'], {
+      cwd: fixture.source,
+      env: fixture.env,
+      inheritEnv: false,
+      stdin: updates,
+    });
+    expect(created.exitCode).toBe(0);
+    const localCalls: string[][] = [];
+    const input = isolatedFetchInput(fixture, async () => {}, localCalls);
+    expect(await fetchIsolatedWorkspace(input, undefined)).toMatchObject({ exitCode: 0 });
+    const tagFetches = localCalls.filter(
+      args => args.includes('fetch') && args.some(arg => arg.endsWith('transfer.bundle'))
+    );
+    expect(tagFetches.length).toBeGreaterThan(1);
+    const imported = await git(['for-each-ref', 'refs/tags'], {
+      cwd: fixture.checkout,
+      env: fixture.env,
+      inheritEnv: false,
+      maxOutputBytes: 1024 * 1024,
+    });
+    expect(imported.exitCode).toBe(0);
+    expect(imported.stdout.split('\n').filter(Boolean)).toHaveLength(tagCount);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
 it('handles targeted fetches, pruning, and annotated tags', async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'workspace-network-git-refs-'));
   try {

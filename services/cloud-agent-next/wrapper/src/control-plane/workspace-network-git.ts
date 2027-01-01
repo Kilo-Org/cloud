@@ -14,6 +14,26 @@ type Git = (args: string[], options: ProcessOptions) => Promise<ExecResult>;
 
 const SNAPSHOT_DIRECTORY_MODE = 0o750;
 const SNAPSHOT_FILE_MODE = 0o640;
+const TAG_REFSPEC_BATCH_BYTES = 32 * 1024;
+const TAG_LIST_MAX_OUTPUT_BYTES = 32 * 1024 * 1024;
+
+function chunkRefspecs(refspecs: string[], maxBytes: number): string[][] {
+  const batches: string[][] = [];
+  let batch: string[] = [];
+  let bytes = 0;
+  for (const refspec of refspecs) {
+    const size = Buffer.byteLength(refspec) + 1;
+    if (batch.length > 0 && bytes + size > maxBytes) {
+      batches.push(batch);
+      batch = [];
+      bytes = 0;
+    }
+    batch.push(refspec);
+    bytes += size;
+  }
+  if (batch.length > 0) batches.push(batch);
+  return batches;
+}
 
 async function createBareRepository(bare: string): Promise<void> {
   await fs.mkdir(path.join(bare, 'objects', 'info'), { recursive: true });
@@ -124,10 +144,7 @@ export async function fetchIsolatedWorkspace(
     input.options.inactivityTimeoutMs !== undefined || historyStep || expandReview
       ? ['--progress']
       : [];
-  const localFetchFlags = [
-    ...progress,
-    ...(ref === undefined ? ['--prune', '--tags'] : ['--no-tags']),
-  ];
+  const localFetchFlags = [...progress, '--no-tags', ...(ref === undefined ? ['--prune'] : [])];
   const branch = ref === undefined || ref.startsWith('refs/') ? ref : `refs/heads/${ref}`;
   const fetchRef = branches ? '+refs/heads/*:refs/heads/*' : `${branch}:refs/kilo/fetched`;
   try {
@@ -157,7 +174,7 @@ export async function fetchIsolatedWorkspace(
           ? [`--depth=${1 + BITMAP_CLONE_HISTORY_DEEPEN + REVIEW_HISTORY_DEEPEN}`]
           : []),
         ...(blobless ? ['--filter=blob:none'] : []),
-        ...(ref === undefined ? [] : ['--no-tags']),
+        ...(ref === undefined ? ['--tags'] : ['--no-tags']),
         '--',
         input.remoteUrl,
         fetchRef,
@@ -230,16 +247,92 @@ export async function fetchIsolatedWorkspace(
     }
     await fs.chown(scratch, -1, input.workloadGid);
     await fs.chmod(scratch, SNAPSHOT_DIRECTORY_MODE);
+    const localRefs = [localRef];
+    if (ref === undefined) {
+      // Import only tags that do not exist locally. Fetching --tags would add a
+      // non-forced refspec for every remote tag and fail when a local tag has
+      // the same name, while dropping tags would skip tags not reachable from
+      // the fetched branches. Also skip tags that collide with an existing tag
+      // path, where Git cannot store both refs/tags/v1 and refs/tags/v1/extra.
+      const listOptions = { ...input.options, maxOutputBytes: TAG_LIST_MAX_OUTPUT_BYTES };
+      const existing = await input.runLocal(
+        ['for-each-ref', '--format=%(refname)', 'refs/tags'],
+        listOptions
+      );
+      if (existing.exitCode !== 0) return existing;
+      if (existing.stdoutTruncated)
+        return { ...existing, exitCode: 1, stderr: 'Unable to list all local tags' };
+      const existingTags = existing.stdout.split('\n').filter(Boolean).sort();
+      const existingTagSet = new Set(existingTags);
+      const tagPrefix = 'refs/tags/';
+      const collidesWithLocalTag = (tagRef: string): boolean => {
+        if (existingTagSet.has(tagRef)) return true;
+        for (
+          let slash = tagRef.indexOf('/', tagPrefix.length);
+          slash !== -1;
+          slash = tagRef.indexOf('/', slash + 1)
+        ) {
+          if (existingTagSet.has(tagRef.slice(0, slash))) return true;
+        }
+        const descendantPrefix = `${tagRef}/`;
+        let low = 0;
+        let high = existingTags.length;
+        while (low < high) {
+          const middle = (low + high) >>> 1;
+          if (existingTags[middle] < descendantPrefix) low = middle + 1;
+          else high = middle;
+        }
+        return existingTags[low]?.startsWith(descendantPrefix) ?? false;
+      };
+      const heads = await input.runLocal(['bundle', 'list-heads', bundle], listOptions);
+      if (heads.exitCode !== 0) return heads;
+      if (heads.stdoutTruncated)
+        return { ...heads, exitCode: 1, stderr: 'Unable to list all bundled tags' };
+      for (const line of heads.stdout.split('\n')) {
+        const tagRef = line.trim().split(/\s+/)[1];
+        if (tagRef?.startsWith(tagPrefix) && !collidesWithLocalTag(tagRef))
+          localRefs.push(`${tagRef}:${tagRef}`);
+      }
+    }
     if (tree) {
       // Import the objects directly: fetch can skip a tree it already knows
       // from the partial clone, even if its blobs are still missing.
       const imported = await input.runLocal(['bundle', 'unbundle', treeBundle], input.options);
       if (imported.exitCode !== 0) return imported;
     }
-    return await input.runLocal(
-      ['-c', 'protocol.file.allow=always', 'fetch', ...localFetchFlags, '--', bundle, localRef],
+    // Keep argv bounded for repositories with many tags by fetching refspecs
+    // in byte-sized batches. Pruning only applies to the first batch.
+    const batches = chunkRefspecs(localRefs, TAG_REFSPEC_BATCH_BYTES);
+    let result = await input.runLocal(
+      [
+        '-c',
+        'protocol.file.allow=always',
+        'fetch',
+        ...localFetchFlags,
+        '--',
+        bundle,
+        ...batches[0],
+      ],
       input.options
     );
+    if (result.exitCode !== 0) return result;
+    for (let index = 1; index < batches.length; index++) {
+      result = await input.runLocal(
+        [
+          '-c',
+          'protocol.file.allow=always',
+          'fetch',
+          ...progress,
+          '--no-tags',
+          '--',
+          bundle,
+          ...batches[index],
+        ],
+        input.options
+      );
+      if (result.exitCode !== 0) return result;
+    }
+    return result;
   } finally {
     await fs.rm(scratch, { recursive: true, force: true });
   }

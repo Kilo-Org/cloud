@@ -267,7 +267,7 @@ export const searchAgentWorkflows = <TWorkflow extends AgentWorkflowMetadata>(
  * Returns undefined when no workflow matches.
  */
 export const formatAgentWorkflowIndex = (
-  workflows: readonly AgentWorkflow[],
+  workflows: readonly AgentWorkflowMetadata[],
   currentUrl: string
 ): string | undefined => {
   const inScope = workflows.filter(workflow => matchesWorkflowScope(workflow, currentUrl));

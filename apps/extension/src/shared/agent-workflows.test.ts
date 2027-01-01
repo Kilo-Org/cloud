@@ -22,7 +22,7 @@ import {
   matchesWorkflowScope,
   searchAgentWorkflows,
 } from './agent-workflows';
-import type { AgentWorkflow } from './agent-workflows';
+import type { AgentWorkflow, AgentWorkflowMetadata } from './agent-workflows';
 
 const workflow = (
   overrides: Partial<AgentWorkflow> & Pick<AgentWorkflow, 'id' | 'name' | 'script'>
@@ -397,6 +397,30 @@ describe('formatAgentWorkflowIndex function', () => {
         '<workflows count="2">',
         '- [new] New — New with &lt;tag&gt; &amp; more (https://shop.example.com/products)',
         '- [old] Old — Older (https://shop.example.com)',
+        '</workflows>',
+      ].join('\n')
+    );
+  });
+
+  it('formats script-free metadata records with the same index lines', () => {
+    const metadata: AgentWorkflowMetadata[] = [
+      {
+        approvedScriptHash: 'hash-1',
+        createdAt: 2,
+        description: 'Metadata only',
+        id: 'meta',
+        name: 'Metadata workflow',
+        params: [{ description: 'Target', name: 'target', required: true }],
+        pathPrefix: '/cart',
+        scopeOrigin: 'https://shop.example.com',
+        updatedAt: 5,
+      },
+    ];
+
+    expect(formatAgentWorkflowIndex(metadata, 'https://shop.example.com/cart/1')).toBe(
+      [
+        '<workflows count="1">',
+        '- [meta] Metadata workflow — Metadata only (https://shop.example.com/cart) (inputs: target)',
         '</workflows>',
       ].join('\n')
     );

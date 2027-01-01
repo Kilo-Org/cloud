@@ -796,6 +796,7 @@ describe('workflow metadata index and cache', () => {
   });
 
   it('loads metadata from the index without reading the canonical scripts blob', async () => {
+    const workflowSafeParse = vi.spyOn(agentWorkflowSchema, 'safeParse');
     const getItem = vi.fn((key: string) => {
       if (key === AGENT_WORKFLOWS_INDEX_STORAGE_KEY) {
         return Promise.resolve({
@@ -823,11 +824,17 @@ describe('workflow metadata index and cache', () => {
       setItem: vi.fn(),
     };
 
-    const metadata = await loadAgentWorkflowMetadata(storage);
-    expect(metadata.map(item => item.id)).toStrictEqual(['wf-indexed']);
-    expect(getItem).toHaveBeenCalledTimes(2);
-    expect(getItem).toHaveBeenNthCalledWith(1, AGENT_WORKFLOWS_INDEX_STORAGE_KEY);
-    expect(getItem).toHaveBeenNthCalledWith(2, AGENT_WORKFLOWS_INDEX_REVISION_STORAGE_KEY);
+    try {
+      const metadata = await loadAgentWorkflowMetadata(storage);
+      expect(metadata.map(item => item.id)).toStrictEqual(['wf-indexed']);
+      expect(metadata[0]).not.toHaveProperty('script');
+      expect(workflowSafeParse).not.toHaveBeenCalled();
+      expect(getItem).toHaveBeenCalledTimes(2);
+      expect(getItem).toHaveBeenNthCalledWith(1, AGENT_WORKFLOWS_INDEX_STORAGE_KEY);
+      expect(getItem).toHaveBeenNthCalledWith(2, AGENT_WORKFLOWS_INDEX_REVISION_STORAGE_KEY);
+    } finally {
+      workflowSafeParse.mockRestore();
+    }
   });
 
   it('ignores a well-formed stale index when its revision does not match canonical', async () => {

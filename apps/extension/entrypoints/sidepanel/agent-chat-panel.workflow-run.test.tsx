@@ -9,7 +9,7 @@ import type * as AgentConversationStorageModule from './agent-conversation-stora
 import type { AgentConversationEvent } from '@/src/shared/agent-conversation';
 import { updateStoredConversationEvents } from '@/src/shared/agent-conversation-tabs';
 import type { StoredAgentConversationStore } from '@/src/shared/agent-conversation-tabs';
-import type { AgentWorkflow } from '@/src/shared/agent-workflows';
+import type { AgentWorkflowMetadata } from '@/src/shared/agent-workflows';
 import type { EvalTabResult, InspectableTab } from '@/src/shared/tab-debugger';
 
 interface CapturedRunOptions {
@@ -45,7 +45,7 @@ const fixture = vi.hoisted(() => ({
   storeWrites: 0,
   workflowToolCallArgs: undefined as readonly unknown[] | undefined,
   workflowToolResult: { ok: true, value: { done: true } } as EvalTabResult,
-  workflows: [] as AgentWorkflow[],
+  workflows: [] as AgentWorkflowMetadata[],
   workflowsLoadError: false,
   workflowsLoaded: true,
 }));
@@ -249,14 +249,13 @@ import { compactingConversationIdsAtom, runningConversationIdsAtom } from './age
 import { AgentChatPanel } from './agent-chat-panel';
 import { workflowRunRequestAtom } from './workflow-settings-state';
 
-const workflow: AgentWorkflow = {
+const workflow: AgentWorkflowMetadata = {
   approvedScriptHash: 'abc123',
   createdAt: 1_700_000_000_000,
   description: 'Test workflow',
   id: 'wf-1',
   name: 'Order pizza',
   scopeOrigin: 'https://fresh.test',
-  script: 'return 1;',
   updatedAt: 1_700_000_000_000,
 };
 

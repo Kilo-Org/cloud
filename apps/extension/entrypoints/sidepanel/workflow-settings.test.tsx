@@ -53,7 +53,6 @@ const approvedWorkflow = {
   name: 'Order pizza',
   description: 'Order a pizza',
   scopeOrigin: 'https://pizza.example.com',
-  script: 'return 1;',
   createdAt: 1_700_000_000_000,
   updatedAt: 1_700_000_000_000,
   approvedScriptHash: 'abc123',
@@ -584,7 +583,7 @@ describe('workflow settings', () => {
       ...DEFAULT_WORKFLOW_SETTINGS,
       allowWorkflowsInSafeMode: false,
     });
-    mockDeleteAgentWorkflow.mockResolvedValue(approvedWorkflow);
+    mockDeleteAgentWorkflow.mockResolvedValue({ ...approvedWorkflow, script: 'return 1;' });
 
     const { getByLabelText } = render(createElement(WorkflowSettings), {
       wrapper: createWrapper(store),
@@ -622,7 +621,7 @@ describe('workflow settings', () => {
       ...DEFAULT_WORKFLOW_SETTINGS,
       autoApproveWorkflowChanges: true,
     });
-    mockDeleteAgentWorkflow.mockResolvedValue(approvedWorkflow);
+    mockDeleteAgentWorkflow.mockResolvedValue({ ...approvedWorkflow, script: 'return 1;' });
 
     const { getByLabelText, queryByLabelText } = render(createElement(WorkflowSettings), {
       wrapper: createWrapper(store),
@@ -683,7 +682,7 @@ describe('workflow settings', () => {
     expect(getByText('Order pizza')).toBeDefined();
 
     // The row stays armed, so a later confirm retries and clears the error.
-    mockDeleteAgentWorkflow.mockResolvedValue(approvedWorkflow);
+    mockDeleteAgentWorkflow.mockResolvedValue({ ...approvedWorkflow, script: 'return 1;' });
     const retryButton = getByLabelText('Confirm delete "Order pizza"');
     if (retryButton instanceof HTMLButtonElement) {
       retryButton.click();

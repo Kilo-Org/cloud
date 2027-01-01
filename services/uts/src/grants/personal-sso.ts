@@ -285,6 +285,10 @@ export async function observePersonalDomainSso(
   const backoff = observeDomainBackoff.get(domain);
   if (backoff !== undefined && backoff.expiresAt > now) {
     if (backoff.unavailableReported) return;
+    if (observeGlobalBackoff?.unavailableReported) {
+      backoff.unavailableReported = true;
+      return;
+    }
     backoff.unavailableReported = true;
     const reportedUnavailable = runObservePersonalDomainSsoCheck({ kind: 'unavailable' }, input);
     if (reportedUnavailable && observeGlobalBackoff !== undefined) {

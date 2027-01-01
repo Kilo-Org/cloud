@@ -1074,6 +1074,31 @@ describe('identityStoreWebSessions mint observe-mode domain SSO deferral', () =>
     expect(warn).toHaveBeenCalledTimes(3);
   });
 
+  it('does not repeat the global unavailable warning when a timed-out domain retries in backoff', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const timeout = new Error('authority timed out');
+    timeout.name = 'TimeoutError';
+    const sso = vi.fn(async () => {
+      throw timeout;
+    });
+    const base = {
+      sessionSso: null,
+      proof: { connection: null, organization: null },
+      meta: { flow: 'browser_token' as const, clientKind: 'first_party' as const },
+      timeoutMs: 10,
+    };
+
+    await observePersonalDomainSso({ sso }, { ...base, primaryEmail: 'alice@timed-out.example' });
+    await observePersonalDomainSso({ sso }, { ...base, primaryEmail: 'bob@other.example' });
+    await observePersonalDomainSso({ sso }, { ...base, primaryEmail: 'alice@timed-out.example' });
+
+    expect(sso).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls.map(call => JSON.parse(String(call[0])).event)).toEqual([
+      'uts.grant.personal_domain_sso_timeout',
+      'uts.grant.personal_domain_sso_unavailable',
+    ]);
+  });
+
   it('reports a timeout that follows an unavailable failure in the same streak', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     let now = 5_000_000;

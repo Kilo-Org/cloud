@@ -126,6 +126,7 @@ export type FrameOwners = StopOwners &
     wakeup: {
       eligibility(route: RouteRecord, socket: WebSocket): ControlPlaneRouteSpec['cloudWakeup'];
       apply(sessionId: string, orgId: string, wakeup: CloudWakeup): void;
+      end(sessionId: string, id: string): void;
     };
     processes: Pick<
       WorkspaceProcesses,
@@ -733,7 +734,12 @@ async function requestWakeup(
         const result = await sessionPeer.changeWakeup(frame.command, scope);
         if (result.ok) {
           await platform.enqueue(async () => {
-            owners.wakeup.apply(frame.sessionId, orgId, result.wakeup);
+            if (result.wakeup.state === 'pending') {
+              owners.wakeup.apply(frame.sessionId, orgId, result.wakeup);
+            } else {
+              // A replayed cancel or settled schedule reply must not erase a newer pending projection.
+              owners.wakeup.end(frame.sessionId, result.wakeup.id);
+            }
             await platform.reschedule();
           });
         }

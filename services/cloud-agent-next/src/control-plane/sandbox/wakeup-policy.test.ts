@@ -52,7 +52,12 @@ describe('createSandboxWakeupPolicy', () => {
   it('does not request early capture while a stay-awake hold is active', () => {
     const policy = createSandboxWakeupPolicy(() => true);
     policy.apply('s1', ORG, wakeup({ id: 'awake', mode: 'stay-awake', dueAt: NOW + 60_000 }), NOW);
-    policy.apply('s2', ORG, wakeup({ id: 'sleep', mode: 'sleep', dueAt: NOW + 120_000 }), NOW);
+    policy.apply(
+      's2',
+      ORG,
+      wakeup({ id: 'sleep', mode: 'sleep', dueAt: NOW + CLOUD_WAKEUP_MIN_SLEEP_MS + 60_000 }),
+      NOW
+    );
 
     expect(policy.read(NOW)).toEqual({
       holdUntil: NOW + 60_000 + CLOUD_WAKEUP_HOLD_MARGIN_MS,
@@ -125,7 +130,12 @@ describe('createSandboxWakeupPolicy', () => {
       return true;
     });
     policy.apply('s1', ORG, wakeup({ id: 'w1', mode: 'stay-awake', dueAt: NOW + 60_000 }), NOW);
-    policy.apply('s2', ORG, wakeup({ id: 'w2', mode: 'sleep', dueAt: NOW + 120_000 }), NOW);
+    policy.apply(
+      's2',
+      ORG,
+      wakeup({ id: 'w2', mode: 'sleep', dueAt: NOW + CLOUD_WAKEUP_MIN_SLEEP_MS + 60_000 }),
+      NOW
+    );
     policy.apply(
       's3',
       OTHER_ORG,

@@ -96,6 +96,27 @@ export function createSandboxWakeupPolicy(isEnabledForOrg: (orgId: string) => bo
 }
 
 /**
+ * Whether a route's sandbox, credential source and org can carry Cloud wakeups at all, independent
+ * of a connected wrapper's advertised capabilities.
+ */
+export function wakeupRouteEligible(facts: {
+  env: Env;
+  sandboxId: string;
+  provider: AgentSandboxProvider;
+  route: RouteRecord;
+}): boolean {
+  const { env, route } = facts;
+  const source = route.credentialSource;
+  return (
+    facts.provider === 'cloudflare-containers' &&
+    source?.workspaceId !== undefined &&
+    isCloudWakeupEnabledForOrg(env, source.orgId) &&
+    isInteractiveSessionOrigin(source.createdOnPlatform) &&
+    workspaceSnapshotIdentity(facts.sandboxId, route.spec.directory, source) !== null
+  );
+}
+
+/**
  * The cloud wakeup a route's spec offers its wrapper, or none: `snapshot` when the wrapper can
  * capture the workspace and the route may snapshot it, `stay-awake` only on a local development
  * stack that asks for it.
@@ -110,16 +131,11 @@ export function wakeupEligibility(facts: {
   /** Logs why a route may or may not snapshot, so it is asked only once the rest allow a wakeup. */
   snapshotEligible: () => boolean;
 }): ControlPlaneRouteSpec['cloudWakeup'] {
-  const { env, wrapper, route } = facts;
-  const source = route.credentialSource;
+  const { env, wrapper } = facts;
   if (
     wrapper?.cloudWakeups !== true ||
     wrapper.runtimeHarness !== 'kilo2' ||
-    facts.provider !== 'cloudflare-containers' ||
-    source?.workspaceId === undefined ||
-    !isCloudWakeupEnabledForOrg(env, source.orgId) ||
-    !isInteractiveSessionOrigin(source.createdOnPlatform) ||
-    workspaceSnapshotIdentity(facts.sandboxId, route.spec.directory, source) === null
+    !wakeupRouteEligible(facts)
   )
     return undefined;
   if (wrapper.workspaceSnapshots === true && facts.snapshotEligible()) return 'snapshot';

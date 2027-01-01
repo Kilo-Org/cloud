@@ -757,10 +757,11 @@ export async function listUnreviewedEmergencyGrants(): Promise<SupportAccessGran
 }
 
 /**
- * Active grants for an organization, including grants on its live direct
- * parent when support access is on. A parent grant applies to the child, so the
- * org banner and the View Org button must see it; the grant row still names the
- * parent organization it was issued for.
+ * Active grants for an organization, including active support_read grants on
+ * its live direct parent when support access is on. A parent read grant applies
+ * to the child, so the org banner and the View Org button must see it; the
+ * grant row still names the parent organization it was issued for. Parent
+ * support_write grants stay scoped to the parent organization.
  *
  * The deadline decides: a row counts as active only while `expires_at` is
  * still ahead, the same rule `deriveGrantStatus` applies when a grant is
@@ -776,15 +777,18 @@ export async function getActiveSupportGrantsForOrganization(
       and(
         or(
           eq(support_access_grants.organization_id, organizationId),
-          sql`exists (
-            select 1
-            from organizations target
-            join organizations parent on parent.id = target.parent_organization_id
-            where target.id = ${organizationId}
-              and target.deleted_at is null
-              and parent.deleted_at is null
-              and parent.id = ${support_access_grants.organization_id}
-          )`
+          and(
+            eq(support_access_grants.action_class, 'support_read'),
+            sql`exists (
+              select 1
+              from organizations target
+              join organizations parent on parent.id = target.parent_organization_id
+              where target.id = ${organizationId}
+                and target.deleted_at is null
+                and parent.deleted_at is null
+                and parent.id = ${support_access_grants.organization_id}
+            )`
+          )
         ),
         eq(support_access_grants.status, 'active'),
         sql`${support_access_grants.expires_at} > now()`

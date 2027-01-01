@@ -55,20 +55,27 @@ function liveParentOfTarget(): SQL | undefined {
   );
 }
 
-/** A grant column names the target organization or its live direct parent. */
+/**
+ * A grant column names the target organization, or its live direct parent when
+ * the grant is read-only. Write grants apply strictly to the organization they
+ * were issued and approved for.
+ */
 function grantOnTargetOrLiveParent(
   organizationColumn: AnyPgColumn,
   targetOrganizationId: string
 ): SQL | undefined {
   return or(
     eq(organizationColumn, targetOrganizationId),
-    eq(organizationColumn, parentOrganization.id)
+    and(
+      eq(organizationColumn, parentOrganization.id),
+      eq(support_access_grants.action_class, 'support_read')
+    )
   );
 }
 
 /**
- * An active grant on the target organization, or on its live direct parent,
- * admits the target. Target liveness, the parent link, parent liveness, and
+ * An active grant on the target organization, or an active support_read grant
+ * on its live direct parent, admits the target. Target liveness, the parent link, parent liveness, and
  * the grant are all read in one statement, so a detach or a soft delete that
  * lands between checks cannot admit a child. The order prefers an exact
  * action-class match, then a grant on the organization itself over an
@@ -138,9 +145,10 @@ async function findUsableGrant(params: {
  * caller can return a specific cause code, per the Failure UX rule. The grant
  * read mirrors {@link findUsableGrant}'s placement rule: the target's own
  * lapsed grant reports even when the target is deleted, while only a still
- * linked, live direct parent's lapsed grant does — a lapsed inherited grant
- * reports the same reason as a lapsed direct one, and a deleted parent's does
- * not report at all.
+ * linked, live direct parent's lapsed support_read grant does — a lapsed
+ * inherited read grant reports the same reason as a lapsed direct one, and a
+ * deleted parent's or a lapsed parent support_write grant does not report at
+ * all.
  */
 export async function latestSupportGrantStatus(params: {
   actorKiloUserId: string;

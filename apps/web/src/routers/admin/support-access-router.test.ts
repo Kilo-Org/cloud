@@ -1270,6 +1270,56 @@ describe('admin.supportAccess viewAccess', () => {
     expect(active.map(item => item.id)).toContain(grant.id);
   });
 
+  test('getActiveForOrganization and viewAccess exclude a parent write grant for the child', async () => {
+    const admin = await insertRequester();
+    const other = await insertRequester();
+    const { parent, child } = await parentOrgWithChild();
+    const caller = await stepUpCaller(admin.id);
+    const now = Date.now();
+    const at = (offsetSeconds: number) => new Date(now + offsetSeconds * 1000).toISOString();
+
+    const [writeGrant, readGrant] = await db
+      .insert(support_access_grants)
+      .values([
+        {
+          actor_kilo_user_id: admin.id,
+          organization_id: parent.id,
+          action_class: 'support_write',
+          reason: 'investigating a customer report',
+          requested_duration_seconds: 1800,
+          status: 'active',
+          issued_at: at(-60),
+          expires_at: at(540),
+          approved_by_kilo_user_id: other.id,
+        },
+        {
+          actor_kilo_user_id: other.id,
+          organization_id: parent.id,
+          action_class: 'support_read',
+          reason: 'investigating a second customer report',
+          requested_duration_seconds: 1800,
+          status: 'active',
+          issued_at: at(-60),
+          expires_at: at(1800),
+        },
+      ])
+      .returning();
+
+    const active = await caller.admin.supportAccess.getActiveForOrganization({
+      organizationId: child.id,
+    });
+    const listedIds = active.map(item => item.id);
+    expect(listedIds).not.toContain(writeGrant.id);
+    expect(listedIds).toContain(readGrant.id);
+
+    await expect(
+      caller.admin.supportAccess.viewAccess({ organizationId: child.id })
+    ).resolves.toEqual({ grantRequired: true, expiresAt: null });
+    await expect(
+      (await stepUpCaller(other.id)).admin.supportAccess.viewAccess({ organizationId: child.id })
+    ).resolves.toEqual({ grantRequired: false, expiresAt: readGrant.expires_at });
+  });
+
   test('getActiveForOrganization returns only grants that are live at the organization and its parent', async () => {
     const viewer = await insertRequester();
     const liveHolder = await insertRequester();

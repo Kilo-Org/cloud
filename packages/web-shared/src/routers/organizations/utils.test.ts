@@ -472,6 +472,9 @@ describe('binary support organization access', () => {
   }) {
     const now = new Date();
     const past = params.status === 'expired' || params.expiresAtPassed === true;
+    const durationMs = (params.actionClass === 'support_write' ? 10 : 30) * 60 * 1000;
+    const expiresAt = now.getTime() + (past ? -30 * 60 * 1000 : durationMs);
+    const issuedAt = expiresAt - durationMs;
     const [grant] = await db
       .insert(support_access_grants)
       .values({
@@ -481,10 +484,8 @@ describe('binary support organization access', () => {
         status: params.status ?? 'active',
         reason: 'investigating a customer report',
         requested_duration_seconds: 1800,
-        issued_at: new Date(now.getTime() - (past ? 60 * 60 * 1000 : 0)).toISOString(),
-        expires_at: new Date(
-          now.getTime() + (past ? -30 * 60 * 1000 : 10 * 60 * 1000)
-        ).toISOString(),
+        issued_at: new Date(issuedAt).toISOString(),
+        expires_at: new Date(expiresAt).toISOString(),
         approved_by_kilo_user_id: params.approverKiloUserId ?? null,
       })
       .returning();
@@ -1430,7 +1431,7 @@ describe('binary support organization access', () => {
     });
   });
 
-  test('ON admits a write on a child through a fresh step-up and a write grant on its parent', async () => {
+  test('ON denies a write on a child with only a write grant on its parent, even with a fresh step-up', async () => {
     const admin = await staffAdmin();
     const approver = await insertTestUser({ is_admin: true });
     const { parent, child } = await parentAndChild();
@@ -1443,7 +1444,10 @@ describe('binary support organization access', () => {
 
     await expect(
       ensureOrganizationAccess(await writeCtxWithStepUp(admin, child.id), child.id)
-    ).resolves.toBe('admin');
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      cause: expect.objectContaining({ supportAccessReason: 'support_grant_required' }),
+    });
 
     const evidence = await db
       .select()
@@ -1454,14 +1458,27 @@ describe('binary support organization access', () => {
           eq(support_access_grant_events.event_type, 'used_write')
         )
       );
-    expect(evidence).toHaveLength(1);
-    expect(evidence[0]).toMatchObject({
-      organization_id: parent.id,
-      metadata: { targetOrganizationId: child.id },
+    expect(evidence).toHaveLength(0);
+  });
+
+  test('ON denies a read on a child with only a write grant on its parent', async () => {
+    const admin = await staffAdmin();
+    const approver = await insertTestUser({ is_admin: true });
+    const { parent, child } = await parentAndChild();
+    await insertGrant({
+      actorKiloUserId: admin.id,
+      organizationId: parent.id,
+      actionClass: 'support_write',
+      approverKiloUserId: approver.id,
+    });
+
+    await expect(ensureOrganizationAccess(readCtx(admin), child.id)).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      cause: expect.objectContaining({ supportAccessReason: 'support_grant_required' }),
     });
   });
 
-  test('ON inherited write on a child still rejects a bearer credential', async () => {
+  test('ON a child write with a parent write grant still rejects a bearer credential', async () => {
     const admin = await staffAdmin();
     const approver = await insertTestUser({ is_admin: true });
     const { parent, child } = await parentAndChild();
@@ -1485,35 +1502,6 @@ describe('binary support organization access', () => {
     ).rejects.toMatchObject({
       code: 'FORBIDDEN',
       cause: expect.objectContaining({ code: 'BEARER_NOT_ALLOWED' }),
-    });
-  });
-
-  test('ON inherited write on a child still requires a fresh proof', async () => {
-    const admin = await staffAdmin();
-    const approver = await insertTestUser({ is_admin: true });
-    const { parent, child } = await parentAndChild();
-    await insertGrant({
-      actorKiloUserId: admin.id,
-      organizationId: parent.id,
-      actionClass: 'support_write',
-      approverKiloUserId: approver.id,
-    });
-    await enroll(admin.id);
-
-    await expect(
-      ensureOrganizationAccess(
-        {
-          user: admin,
-          credential: 'session',
-          webSessionId: writeSessionId,
-          trpcPath: 'organizations.settings.updateDefaultModel',
-          trpcType: 'mutation',
-        },
-        child.id
-      )
-    ).rejects.toMatchObject({
-      code: 'FORBIDDEN',
-      cause: expect.objectContaining({ code: 'MFA_REQUIRED' }),
     });
   });
 
@@ -1614,6 +1602,26 @@ describe('binary support organization access', () => {
       code: 'FORBIDDEN',
       cause: expect.objectContaining({ supportAccessReason: 'support_grant_revoked' }),
     });
+  });
+
+  test('ON does not report lapsed parent write grants for a child', async () => {
+    for (const status of ['expired', 'revoked'] as const) {
+      const admin = await staffAdmin();
+      const approver = await insertTestUser({ is_admin: true });
+      const { parent, child } = await parentAndChild();
+      await insertGrant({
+        actorKiloUserId: admin.id,
+        organizationId: parent.id,
+        actionClass: 'support_write',
+        approverKiloUserId: approver.id,
+        status,
+      });
+
+      await expect(ensureOrganizationAccess(readCtx(admin), child.id)).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        cause: expect.objectContaining({ supportAccessReason: 'support_grant_required' }),
+      });
+    }
   });
 
   test('ON reports denied action-class telemetry with the inherited parent', async () => {

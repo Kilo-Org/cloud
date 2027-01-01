@@ -37,10 +37,7 @@ type ImportFailure =
 
 type ReadyKey = { readonly publicKey: string; readonly fingerprint: string };
 function failureMessageKey(failure: ImportFailure | null): string | null {
-  if (failure === null || failure.kind === 'wrongPassphrase') {
-    return null;
-  }
-  return failure.messageKey;
+  return failure === null || failure.kind === 'wrongPassphrase' ? null : failure.messageKey;
 }
 
 /**

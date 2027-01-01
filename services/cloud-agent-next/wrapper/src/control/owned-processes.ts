@@ -1,12 +1,9 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import {
-  closeSync,
-  constants,
   fstatSync,
   lstatSync,
   mkdirSync,
-  openSync,
   readFileSync,
   readdirSync,
   rmdirSync,
@@ -20,6 +17,14 @@ import { setTimeout as delay } from 'node:timers/promises';
 import type * as BunFFI from 'bun:ffi';
 import { pidStillMatches, readListenerOwnership, readProcessEntries } from '../tool-cgroup.js';
 import { nativeControlPlaneLogsEnabled } from '../../../src/shared/control-diagnostics.js';
+import {
+  closeDescriptors,
+  isLiveProcessState,
+  openCgroupDescriptor,
+  openOptionalCgroupDescriptor,
+  openPinnedDirectory,
+  removeDirectoryIfIdentity,
+} from './cgroup-leaf.js';
 import { releaseGate, spawnGated, type GatedSpawnOptionsWithoutStdio } from './gated-spawn.js';
 
 /**
@@ -256,10 +261,6 @@ function isDefinitelyGone(error: unknown): boolean {
   );
 }
 
-function isLiveProcessState(state: string): boolean {
-  return state !== 'Z' && state !== 'X' && state !== 'x';
-}
-
 const PR_SET_CHILD_SUBREAPER = 36;
 const PR_GET_CHILD_SUBREAPER = 37;
 const LIBC_NAMES = ['libc.so.6', 'libc.so', 'libc.musl-x86_64.so.1', 'libc.musl-aarch64.so.1'];
@@ -421,14 +422,8 @@ export function setupDescendants(
   );
 }
 
-function closeDescriptors(descriptors: number[]): void {
-  for (const descriptor of descriptors.splice(0)) {
-    try {
-      closeSync(descriptor);
-    } catch {
-      console.warn('Owned process descriptor close failed; continuing descriptor cleanup');
-    }
-  }
+function descriptorCloseError(): void {
+  console.warn('Owned process descriptor close failed; continuing descriptor cleanup');
 }
 
 function releaseChildStreams(child: OwnedChild): void {
@@ -483,10 +478,7 @@ function createCgroup(placement?: WorkloadPlacement): Cgroup | undefined {
         return undefined;
       }
       parent = path.join('/sys/fs/cgroup', membership);
-      const parentFd = openSync(
-        parent,
-        constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW
-      );
+      const { descriptor: parentFd } = openPinnedDirectory(parent);
       descriptors.push(parentFd);
       parentReference = `/proc/self/fd/${parentFd}`;
       if (
@@ -499,11 +491,11 @@ function createCgroup(placement?: WorkloadPlacement): Cgroup | undefined {
       }
       const parentProcs = path.join(parentReference, 'cgroup.procs');
       try {
-        descriptors.push(openSync(parentProcs, constants.O_WRONLY | constants.O_NOFOLLOW));
+        descriptors.push(openCgroupDescriptor(parentProcs));
       } catch (error) {
         if (!isErofs(error)) throw error;
         remountCgroupWritable(parent);
-        descriptors.push(openSync(parentProcs, constants.O_WRONLY | constants.O_NOFOLLOW));
+        descriptors.push(openCgroupDescriptor(parentProcs));
       }
       parentDescriptors = descriptors.length;
     }
@@ -516,12 +508,8 @@ function createCgroup(placement?: WorkloadPlacement): Cgroup | undefined {
       mkdirSync(path.join(parentReference, name));
     }
     const directory = path.join(parent, name);
-    const descriptor = openSync(
-      path.join(parentReference, name),
-      constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW
-    );
+    const { descriptor, dev, ino } = openPinnedDirectory(path.join(parentReference, name));
     descriptors.push(descriptor);
-    const { dev, ino } = fstatSync(descriptor);
     created = { directory, dev, ino };
     const reference = `/proc/self/fd/${descriptor}`;
     if (population(readFileSync(path.join(reference, 'cgroup.events'), 'utf8')) !== 0) {
@@ -534,14 +522,12 @@ function createCgroup(placement?: WorkloadPlacement): Cgroup | undefined {
     if (placement) {
       mkdirSync(path.join(reference, WORKLOAD_SERVER_NAME));
       mkdirSync(path.join(reference, WORKLOAD_TOOLS_NAME));
-      const serverFd = openSync(
-        path.join(reference, WORKLOAD_SERVER_NAME),
-        constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW
+      const { descriptor: serverFd } = openPinnedDirectory(
+        path.join(reference, WORKLOAD_SERVER_NAME)
       );
       descriptors.push(serverFd);
-      const toolsFd = openSync(
-        path.join(reference, WORKLOAD_TOOLS_NAME),
-        constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW
+      const { descriptor: toolsFd } = openPinnedDirectory(
+        path.join(reference, WORKLOAD_TOOLS_NAME)
       );
       descriptors.push(toolsFd);
       const serverReference = `/proc/self/fd/${serverFd}`;
@@ -552,15 +538,9 @@ function createCgroup(placement?: WorkloadPlacement): Cgroup | undefined {
         toolsReference,
         toolsMaxBytes: placement.toolsMaxBytes,
       });
-      procs = openSync(
-        path.join(serverReference, 'cgroup.procs'),
-        constants.O_WRONLY | constants.O_NOFOLLOW
-      );
+      procs = openCgroupDescriptor(path.join(serverReference, 'cgroup.procs'));
       descriptors.push(procs);
-      const toolsProcs = openSync(
-        path.join(toolsReference, 'cgroup.procs'),
-        constants.O_WRONLY | constants.O_NOFOLLOW
-      );
+      const toolsProcs = openCgroupDescriptor(path.join(toolsReference, 'cgroup.procs'));
       descriptors.push(toolsProcs);
       procsReference = serverReference;
       managed = {
@@ -572,23 +552,18 @@ function createCgroup(placement?: WorkloadPlacement): Cgroup | undefined {
         serverProtection,
       };
     } else {
-      procs = openSync(
-        path.join(reference, 'cgroup.procs'),
-        constants.O_WRONLY | constants.O_NOFOLLOW
-      );
+      procs = openCgroupDescriptor(path.join(reference, 'cgroup.procs'));
       descriptors.push(procs);
     }
-    let kill: number | undefined;
-    try {
-      kill = openSync(
-        path.join(reference, 'cgroup.kill'),
-        constants.O_WRONLY | constants.O_NOFOLLOW
-      );
+    const kill = openOptionalCgroupDescriptor(path.join(reference, 'cgroup.kill'));
+    if (kill !== undefined) {
       descriptors.push(kill);
-    } catch {
+    } else {
       console.warn('Owned process cgroup.kill unavailable; using verified child signals');
     }
-    if (!placement) closeDescriptors(descriptors.splice(0, parentDescriptors));
+    if (!placement) {
+      closeDescriptors(descriptors.splice(0, parentDescriptors), descriptorCloseError);
+    }
     return {
       directory,
       reference,
@@ -604,17 +579,12 @@ function createCgroup(placement?: WorkloadPlacement): Cgroup | undefined {
     const message = error instanceof Error ? error.message : 'unknown';
     warnContainmentUnavailable(unavailableLabel, message);
     if (created) {
-      try {
-        const fresh = lstatSync(created.directory);
-        if (fresh.dev === created.dev && fresh.ino === created.ino) {
-          if (placement) removeDirectories(created.directory);
-          else rmdirSync(created.directory);
-        }
-      } catch {
-        console.warn('Owned process containment creation cleanup failed');
-      }
+      removeDirectoryIfIdentity(created.directory, created, {
+        ...(placement ? { remove: removeDirectories } : {}),
+        onError: () => console.warn('Owned process containment creation cleanup failed'),
+      });
     }
-    closeDescriptors(descriptors);
+    closeDescriptors(descriptors, descriptorCloseError);
     return undefined;
   }
 }
@@ -838,7 +808,7 @@ async function removeCgroupBeforeDeadline(group: Cgroup, deadline: Deadline): Pr
       if (group.descriptors.length === 0) return true;
       rmdirSync(directory.path === `${group.reference}/.` ? group.directory : directory.path);
     }
-    closeDescriptors(group.descriptors);
+    closeDescriptors(group.descriptors, descriptorCloseError);
     return true;
   } catch {
     return false;
@@ -880,7 +850,7 @@ function removeCgroup(group: Cgroup, deadlineAt: number): boolean {
     removeChildren(group.reference);
     check();
     rmdirSync(group.directory);
-    closeDescriptors(group.descriptors);
+    closeDescriptors(group.descriptors, descriptorCloseError);
     return true;
   } catch {
     return false;
@@ -1599,7 +1569,7 @@ export function createOwnedProcessScope(
       stopSweep();
       releaseSubreaper();
       for (const child of children) releaseChildStreams(child);
-      if (group) closeDescriptors(group.descriptors);
+      if (group) closeDescriptors(group.descriptors, descriptorCloseError);
     },
     run: operation => current.run(scope, operation),
     observesOccupancy: occupancyObservable,

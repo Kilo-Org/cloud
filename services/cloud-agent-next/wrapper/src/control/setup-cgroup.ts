@@ -1,19 +1,17 @@
 import { spawn, type ChildProcess, type SpawnOptions } from 'node:child_process';
-import {
-  closeSync,
-  constants,
-  fstatSync,
-  lstatSync,
-  mkdirSync,
-  openSync,
-  readFileSync,
-  rmdirSync,
-  writeFileSync,
-  writeSync,
-} from 'node:fs';
+import { closeSync, mkdirSync, readFileSync, rmdirSync, writeFileSync, writeSync } from 'node:fs';
 import path from 'node:path';
 import { Writable } from 'node:stream';
 import type { ProcessSpawn } from '../utils.js';
+import {
+  closeDescriptors,
+  directoryStillMatches,
+  isLiveProcessState,
+  openCgroupDescriptor,
+  openOptionalCgroupDescriptor,
+  openPinnedDirectory,
+  removeDirectoryIfIdentity,
+} from './cgroup-leaf.js';
 import { releaseGate, spawnGated } from './gated-spawn.js';
 import { isKernelThread, processIdentity, type ProcessIdentity } from './owned-processes.js';
 import {
@@ -97,15 +95,12 @@ function openSetupCgroup(placement: WorkloadPlacement): SetupCgroup | undefined 
       // A restarted wrapper reuses the leaf its predecessor created.
       if (!isEexist(error)) throw error;
     }
-    descriptor = openSync(
-      directory,
-      constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW
-    );
+    descriptor = openPinnedDirectory(directory).descriptor;
     const reference = `/proc/self/fd/${descriptor}`;
     applySetupLimits(reference);
     const procsPath = path.join(reference, 'cgroup.procs');
     const leaf: SetupCgroup = {
-      procs: openSync(procsPath, constants.O_WRONLY | constants.O_NOFOLLOW),
+      procs: openCgroupDescriptor(procsPath),
       procsPath,
       createExecLeaf: () => openExecCgroup(placement),
     };
@@ -125,34 +120,23 @@ function openExecCgroup(placement: WorkloadPlacement): ExecCgroupLeaf | undefine
     const parent = placement.parentReference;
     mkdirSync(path.join(parent, name));
     directory = path.join(placement.parentDirectory, name);
-    const directoryFd = openSync(
-      path.join(parent, name),
-      constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW
-    );
+    const { descriptor: directoryFd, dev, ino } = openPinnedDirectory(path.join(parent, name));
     descriptors.push(directoryFd);
-    const stat = fstatSync(directoryFd);
-    created = { dev: stat.dev, ino: stat.ino };
+    created = { dev, ino };
     const reference = `/proc/self/fd/${directoryFd}`;
     const procsPath = path.join(reference, 'cgroup.procs');
-    const procs = openSync(procsPath, constants.O_WRONLY | constants.O_NOFOLLOW);
+    const procs = openCgroupDescriptor(procsPath);
     descriptors.push(procs);
-    let kill: number | undefined;
-    try {
-      kill = openSync(
-        path.join(reference, 'cgroup.kill'),
-        constants.O_WRONLY | constants.O_NOFOLLOW
-      );
-      descriptors.push(kill);
-    } catch {
-      // Older kernels expose no cgroup.kill; members are signaled individually.
-    }
+    // Older kernels expose no cgroup.kill; members are signaled individually.
+    const kill = openOptionalCgroupDescriptor(path.join(reference, 'cgroup.kill'));
+    if (kill !== undefined) descriptors.push(kill);
     return {
       procs,
       procsPath,
       directory,
       reference,
-      dev: stat.dev,
-      ino: stat.ino,
+      dev,
+      ino,
       descriptors,
       ...(kill === undefined ? {} : { kill }),
     };
@@ -163,42 +147,12 @@ function openExecCgroup(placement: WorkloadPlacement): ExecCgroupLeaf | undefine
   }
 }
 
-function closeDescriptors(descriptors: number[]): void {
-  for (const descriptor of descriptors.splice(0).reverse()) {
-    try {
-      closeSync(descriptor);
-    } catch {
-      // The descriptor is already closed.
-    }
-  }
-}
-
-function removeDirectoryIfIdentity(
-  directory: string,
-  expected: { dev: number; ino: number } | undefined
-): void {
-  try {
-    const stat = lstatSync(directory);
-    if (!stat.isDirectory()) return;
-    if (expected !== undefined && (stat.dev !== expected.dev || stat.ino !== expected.ino)) return;
-    rmdirSync(directory);
-  } catch {
-    // Best-effort cleanup; identity was checked before touching the directory.
-  }
-}
-
 function isErrno(error: unknown, code: string): boolean {
   return typeof error === 'object' && error !== null && 'code' in error && error.code === code;
 }
 
 function directoryMatches(leaf: ExecCgroupLeaf): boolean {
-  if (leaf.closed === true) return false;
-  try {
-    const stat = lstatSync(leaf.directory);
-    return stat.isDirectory() && stat.dev === leaf.dev && stat.ino === leaf.ino;
-  } catch {
-    return false;
-  }
+  return leaf.closed !== true && directoryStillMatches(leaf.directory, leaf);
 }
 
 function readLeafPids(leaf: ExecCgroupLeaf): number[] {
@@ -214,10 +168,6 @@ function readLeafPids(leaf: ExecCgroupLeaf): number[] {
   }
 }
 
-function isLiveState(state: string): boolean {
-  return state !== 'Z' && state !== 'X' && state !== 'x';
-}
-
 /** True while the leaf still contains a live process. */
 export function execCgroupHasLiveMembers(leaf: ExecCgroupLeaf): boolean {
   if (!directoryMatches(leaf)) return false;
@@ -225,7 +175,7 @@ export function execCgroupHasLiveMembers(leaf: ExecCgroupLeaf): boolean {
     if (pid <= 1) continue;
     try {
       const identity = processIdentity(pid, readFileSync(`/proc/${pid}/stat`, 'utf8'));
-      if (!isKernelThread(identity) && isLiveState(identity.state)) return true;
+      if (!isKernelThread(identity) && isLiveProcessState(identity.state)) return true;
     } catch {
       // The process is gone or unreadable; it cannot keep the leaf populated.
     }
@@ -241,7 +191,7 @@ export function signalExecCgroupMembers(leaf: ExecCgroupLeaf, signal: NodeJS.Sig
     if (pid <= 1 || pid === process.pid) continue;
     try {
       const identity = processIdentity(pid, readFileSync(`/proc/${pid}/stat`, 'utf8'));
-      if (isKernelThread(identity) || !isLiveState(identity.state)) continue;
+      if (isKernelThread(identity) || !isLiveProcessState(identity.state)) continue;
       before.set(pid, identity);
     } catch {
       // The member is gone or unreadable.
@@ -258,7 +208,7 @@ export function signalExecCgroupMembers(leaf: ExecCgroupLeaf, signal: NodeJS.Sig
       if (
         fresh.identity !== original.identity ||
         isKernelThread(fresh) ||
-        !isLiveState(fresh.state)
+        !isLiveProcessState(fresh.state)
       ) {
         continue;
       }

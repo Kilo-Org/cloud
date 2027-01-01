@@ -131,7 +131,7 @@ test('assertFileSha256 accepts matching bytes and rejects a different digest', (
   }
 });
 
-function runInspectionWithDownload(downloadScript, omittedUsageKey) {
+function runInspectionWithDownload(downloadScript, omittedUsageKey, emptyUsageKey) {
   const work = mkdtempSync(join(tmpdir(), 'kilo-inspection-test-'));
   const artifactPath = join(work, 'fixture.zip');
   const buildJsonPath = join(work, 'build.json');
@@ -143,7 +143,9 @@ function runInspectionWithDownload(downloadScript, omittedUsageKey) {
       AttributionCopyEndpoint: 'https://appsflyer-skadnetwork.com/',
     };
     for (const key of REQUIRED_USAGE_DESCRIPTIONS) {
-      if (key !== omittedUsageKey) {
+      if (key === emptyUsageKey) {
+        plist[key] = '';
+      } else if (key !== omittedUsageKey) {
         plist[key] = 'Prompt';
       }
     }
@@ -210,6 +212,14 @@ test('inspection rejects a missing iOS permission usage description for every ke
     const result = runInspectionWithDownload('process.exit(0);', omittedKey);
     assert.equal(result.status, 1, `${omittedKey}: ${result.stderr}`);
     assert.match(result.stderr, new RegExp(`Info\\.plist must contain a non-empty ${omittedKey}`));
+  }
+});
+
+test('inspection rejects an empty iOS permission usage description for every key', () => {
+  for (const emptyKey of REQUIRED_USAGE_DESCRIPTIONS) {
+    const result = runInspectionWithDownload('process.exit(0);', undefined, emptyKey);
+    assert.equal(result.status, 1, `${emptyKey}: ${result.stderr}`);
+    assert.match(result.stderr, new RegExp(`Info\\.plist must contain a non-empty ${emptyKey}`));
   }
 });
 

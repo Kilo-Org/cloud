@@ -125,6 +125,7 @@ type FileScanCoordination = {
 type FileScanOwnership = {
   coordinationKey: string;
   entry: FileScanCoordination;
+  shared: boolean;
 };
 
 const fileIndexCache = new Map<string, PullRequestFileIndex>();
@@ -205,7 +206,11 @@ function claimScanCoordinator(
 ): { role: 'owner' | 'waiter'; entry: FileScanCoordination } {
   pruneScanCoordinators(now);
   const existing = scanCoordinators.get(key);
-  if (existing !== undefined && !existing.terminated && !existing.cancelled) {
+  if (
+    existing !== undefined &&
+    !existing.cancelled &&
+    (!existing.terminated || existing.outcome?.kind === 'complete')
+  ) {
     return { role: 'waiter', entry: existing };
   }
   if (existing !== undefined) scanCoordinators.delete(key);
@@ -304,8 +309,13 @@ function commitFileIndex(
   writeFileIndex(key, index);
 }
 
-function releaseFileIndexOwnership(ownership: FileScanOwnership | null): void {
-  if (ownership !== null && scanCoordinators.get(ownership.coordinationKey) === ownership.entry) {
+function releaseFileIndexOwnership(
+  ownership: FileScanOwnership | null,
+  options: { preserveShared?: boolean } = {}
+): void {
+  if (ownership === null) return;
+  if (options.preserveShared === true && ownership.shared) return;
+  if (scanCoordinators.get(ownership.coordinationKey) === ownership.entry) {
     scanCoordinators.delete(ownership.coordinationKey);
   }
 }
@@ -770,7 +780,7 @@ async function listPullRequestFilesLookup(
         needsRevalidation: true,
         key,
         pendingIndex: waited.index,
-        ownership: { coordinationKey, entry: claim.entry },
+        ownership: { coordinationKey, entry: claim.entry, shared: true },
       };
     }
     if (waited.kind === 'failure') throw new GitHubRequestError(waited.failure);
@@ -791,7 +801,7 @@ async function listPullRequestFilesLookup(
     needsRevalidation: true,
     key,
     pendingIndex: result.complete ? result.index : null,
-    ownership: result.complete ? { coordinationKey, entry: claim.entry } : null,
+    ownership: result.complete ? { coordinationKey, entry: claim.entry, shared: false } : null,
   };
 }
 
@@ -864,7 +874,7 @@ async function findPullRequestFileLookup(
     needsRevalidation: true,
     key,
     pendingIndex: result.complete ? result.index : null,
-    ownership: result.complete ? { coordinationKey, entry: claim.entry } : null,
+    ownership: result.complete ? { coordinationKey, entry: claim.entry, shared: false } : null,
   };
 }
 
@@ -1284,9 +1294,13 @@ export const getHostedWorkspacePullRequest = protectedProcedure
             files: [],
           };
         }
-        if (revalidated.kind !== 'same') {
+        if (revalidated.kind === 'unverified') {
           deleteFileIndex(files.key);
           releaseFileIndexOwnership(files.ownership);
+          return failureOutput(workspace.workspaceId, revalidated);
+        }
+        if (revalidated.kind === 'unavailable') {
+          releaseFileIndexOwnership(files.ownership, { preserveShared: true });
           return failureOutput(workspace.workspaceId, revalidated);
         }
         if (files.pendingIndex !== null) {
@@ -1355,9 +1369,13 @@ export const getHostedWorkspacePullRequestFile = protectedProcedure
           patch: null,
         };
       }
-      if (revalidated.kind !== 'same') {
+      if (revalidated.kind === 'unverified') {
         deleteFileIndex(lookup.key);
         releaseFileIndexOwnership(lookup.ownership);
+        return fileFailureOutput(input.path, failureOutput(workspace.workspaceId, revalidated));
+      }
+      if (revalidated.kind === 'unavailable') {
+        releaseFileIndexOwnership(lookup.ownership, { preserveShared: true });
         return fileFailureOutput(input.path, failureOutput(workspace.workspaceId, revalidated));
       }
       if (lookup.pendingIndex !== null) {

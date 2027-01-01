@@ -844,10 +844,11 @@ describe('pull request file pagination', () => {
 
     const concurrent = await test.caller.getHostedWorkspacePullRequest({ workspaceId });
     expect(concurrent).toMatchObject({ status: 'linked' });
+    expect(files).toBe(1);
 
     revalidationGate.resolve(jsonResponse(livePullRequest()));
     await expect(owner).resolves.toMatchObject({ status: 'linked' });
-    expect(files).toBe(2);
+    expect(files).toBe(1);
     expect(pulls).toBe(4);
 
     const acceptedFiles = files;
@@ -867,13 +868,21 @@ describe('pull request file pagination', () => {
           })
         ),
       expectedStatus: 'stale',
+      invalidates: true,
     },
     {
-      label: 'a failed revalidation',
+      label: 'a non-retryable verification failure',
+      revalidation: () => jsonResponse({ message: 'Not Found' }, { status: 404 }),
+      expectedStatus: 'unverified',
+      invalidates: true,
+    },
+    {
+      label: 'a transient revalidation failure',
       revalidation: () => jsonResponse({ message: 'unavailable' }, { status: 503 }),
       expectedStatus: 'unavailable',
+      invalidates: false,
     },
-  ])('invalidates cached index data after $label', async ({ revalidation, expectedStatus }) => {
+  ])('$label for cached index data', async ({ revalidation, expectedStatus, invalidates }) => {
     const test = fixture({ rows: [cachedRow] });
     routeFetch({
       pullRequests: [jsonResponse(livePullRequest()), jsonResponse(livePullRequest())],
@@ -902,8 +911,52 @@ describe('pull request file pagination', () => {
     await expect(test.caller.getHostedWorkspacePullRequest({ workspaceId })).resolves.toMatchObject(
       { status: 'linked' }
     );
-    expect(refetch.mock.calls.some(([input]) => requestUrl(input).includes('/files?'))).toBe(true);
+    expect(refetch.mock.calls.some(([input]) => requestUrl(input).includes('/files?'))).toBe(
+      invalidates
+    );
   });
+
+  it.each(['list', 'file'] as const)(
+    'releases a fresh scan after a transient revalidation failure so the %s lookup can rescan and publish',
+    async kind => {
+      const test = fixture({ rows: [cachedRow] });
+      const request = () =>
+        kind === 'list'
+          ? test.caller.getHostedWorkspacePullRequest({ workspaceId })
+          : test.caller.getHostedWorkspacePullRequestFile({
+              workspaceId,
+              path: 'src/missing.ts',
+              expectedHeadSha: headSha,
+            });
+      const filesRequestCount = (fetch: MockInstance) =>
+        fetch.mock.calls.filter(([input]) => requestUrl(input).includes('/files?')).length;
+
+      const initial = routeFetch({
+        pullRequests: [
+          jsonResponse(livePullRequest()),
+          jsonResponse({ message: 'unavailable' }, { status: 503 }),
+        ],
+        filesPages: { 1: jsonResponse(filesPayload) },
+      });
+      await expect(request()).resolves.toMatchObject({ status: 'unavailable' });
+      expect(filesRequestCount(initial)).toBeGreaterThan(0);
+
+      const recovery = routeFetch({
+        pullRequests: [jsonResponse(livePullRequest()), jsonResponse(livePullRequest())],
+        filesPages: { 1: jsonResponse(filesPayload) },
+      });
+      await expect(request()).resolves.toMatchObject({
+        status: kind === 'list' ? 'linked' : 'not_listed',
+      });
+      expect(filesRequestCount(recovery)).toBeGreaterThan(0);
+
+      const cached = routeFetch({ pullRequests: [jsonResponse(livePullRequest())] });
+      await expect(request()).resolves.toMatchObject({
+        status: kind === 'list' ? 'linked' : 'not_listed',
+      });
+      expect(filesRequestCount(cached)).toBe(0);
+    }
+  );
 
   it('serves an absent path from the cached complete index without revalidation or a live page read', async () => {
     const test = fixture({ rows: [cachedRow] });

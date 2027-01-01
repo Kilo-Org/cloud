@@ -60,8 +60,10 @@ export type BuildSanitizedTelemetryErrorOptions = {
 
 /**
  * A fresh, credential-free Error carrying only the bounded message, name, and a
- * stack with the sanitized header (and optionally the original genuine frames).
- * No cause or other property of the thrown value is copied.
+ * stack. By default it keeps the fresh error's own call-site frames; when
+ * `preserveStackFrames` is set, the original genuine frames are kept under the
+ * sanitized header instead. No cause or other property of the thrown value is
+ * copied.
  */
 export function buildSanitizedTelemetryError(
   error: unknown,
@@ -71,10 +73,12 @@ export function buildSanitizedTelemetryError(
 ): Error {
   const sanitizedError = new Error(message);
   sanitizedError.name = errorName;
-  const header = `${errorName}: ${message}`;
-  const frameLines =
-    options.preserveStackFrames && error instanceof Error ? extractStackFrames(error) : [];
-  sanitizedError.stack = frameLines.length > 0 ? `${header}\n${frameLines.join('\n')}` : header;
+  if (options.preserveStackFrames && error instanceof Error) {
+    const frameLines = extractStackFrames(error);
+    if (frameLines.length > 0) {
+      sanitizedError.stack = `${errorName}: ${message}\n${frameLines.join('\n')}`;
+    }
+  }
   return sanitizedError;
 }
 

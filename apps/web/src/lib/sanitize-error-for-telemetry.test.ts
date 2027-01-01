@@ -1,7 +1,10 @@
 import { describe, expect, it } from '@jest/globals';
 import { DrizzleQueryError } from 'drizzle-orm';
 
-import { sanitizeErrorForTelemetry } from './sanitize-error-for-telemetry';
+import {
+  buildSanitizedTelemetryError,
+  sanitizeErrorForTelemetry,
+} from './sanitize-error-for-telemetry';
 
 const PURCHASE_TOKEN = 'play-purchase-token-abc123';
 
@@ -122,5 +125,29 @@ describe('sanitizeErrorForTelemetry', () => {
       'failed on [redacted]'
     );
     expect(sanitizeErrorForTelemetry(undefined).message).toBe('Unknown error');
+  });
+});
+
+describe('buildSanitizedTelemetryError', () => {
+  it('keeps the fresh error stack frames by default', () => {
+    const original = new Error(`provider failed: ${PURCHASE_TOKEN}`);
+    const sanitized = buildSanitizedTelemetryError(original, 'OAuth callback failed', 'Error');
+
+    const stack = sanitized.stack ?? '';
+    expect(stack.split('\n')[0]).toBe('Error: OAuth callback failed');
+    expect(stack).toMatch(/\n\s*at /);
+    expect(stack).not.toContain(PURCHASE_TOKEN);
+  });
+
+  it('replaces the header with the sanitized message when preserving frames', () => {
+    const original = new Error(`provider failed: ${PURCHASE_TOKEN}`);
+    const sanitized = buildSanitizedTelemetryError(original, 'OAuth callback failed', 'TypeError', {
+      preserveStackFrames: true,
+    });
+
+    const stack = sanitized.stack ?? '';
+    expect(stack.split('\n')[0]).toBe('TypeError: OAuth callback failed');
+    expect(stack).toMatch(/\n\s*at /);
+    expect(stack).not.toContain(PURCHASE_TOKEN);
   });
 });

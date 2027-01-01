@@ -184,6 +184,12 @@ const onFilter =
   ({ filters }) =>
     filters[name] === 'true';
 
+export const HARNESS_SDK_LEGS = Object.freeze([
+  'harness-sdk-checks',
+  'harness-sdk-test',
+  'harness-sdk-build',
+]);
+
 export const DEDICATED_RULES = [
   { check: 'format-check', when: () => true },
   { check: 'repo-guards', when: () => true },
@@ -195,7 +201,13 @@ export const DEDICATED_RULES = [
     steps: wiringLegSteps,
     when: onFilter('wiring'),
   },
-  { check: 'harness-sdk', when: onFilter('harness_sdk') },
+  {
+    check: 'harness-sdk',
+    legs: HARNESS_SDK_LEGS,
+    steps: ['Check harness-sdk'],
+    job: 'harness-sdk',
+    when: onFilter('harness_sdk'),
+  },
   { check: 'mobile-diagram-host', when: onFilter('mobile_diagram_host') },
   { check: 'session-sync-postgres', when: onFilter('session_sync') },
   { check: 'mobile-ssh-rust', when: onFilter('mobile_ssh_rust') },

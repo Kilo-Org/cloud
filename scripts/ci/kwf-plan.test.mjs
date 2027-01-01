@@ -1516,10 +1516,10 @@ test('standalone workspaces stay native and never poison suite ci', () => {
     });
     const utsTask = utsPlan.tasks.find(task =>
       task.input.members?.some(
-        member => member.name === 'cloudflare-uts' && member.suite === 'repo-script'
+        member => member.name === 'cloudflare-uts' && member.suite === 'repo-script-repo'
       )
     );
-    assert.ok(utsTask, 'cloudflare-uts repo-script task exists');
+    assert.ok(utsTask, 'cloudflare-uts repo-script-repo task exists');
     assert.equal(utsTask.profile, 'normal');
     assert.equal(resolveTaskCommand(utsTask).supported, true);
     assert.equal(
@@ -1544,6 +1544,98 @@ test('standalone workspaces stay native and never poison suite ci', () => {
       'execute',
       'the auto-routing-benchmark Python suite no longer poisons suite ci as unsupported'
     );
+  } finally {
+    git(['reset', '--quiet', '--hard', base]);
+    git(['clean', '--quiet', '-f']);
+  }
+});
+
+test('harness-sdk splits into parallel checks, test, and build native tasks', () => {
+  const { dir, base, git } = fixture;
+  try {
+    git(['reset', '--quiet', '--hard', base]);
+    git(['clean', '--quiet', '-f']);
+    const sdkDir = join(dir, 'packages/harness-sdk');
+    const target = join(sdkDir, 'src/index.ts');
+    mkdirSync(dirname(target), { recursive: true });
+    writeFileSync(
+      join(sdkDir, 'package.json'),
+      `${JSON.stringify(
+        {
+          name: '@kilocode/harness-sdk',
+          version: '0.0.0',
+          scripts: { test: 'echo fixture-test' },
+        },
+        null,
+        2
+      )}\n`
+    );
+    writeFileSync(join(sdkDir, 'tsconfig.json'), `${JSON.stringify({ files: [] })}\n`);
+    writeFileSync(join(sdkDir, 'src/index.test.ts'), 'export const test = true;\n');
+    writeFileSync(target, 'export const sdk = 1;\n');
+    const workspaceYaml = join(dir, 'pnpm-workspace.yaml');
+    writeFileSync(
+      workspaceYaml,
+      `${readFileSync(workspaceYaml, 'utf8')}  - 'packages/harness-sdk'\n`
+    );
+    git(['add', '-A']);
+    git(['commit', '--quiet', '-m', 'harness sdk workspace fixture']);
+    const fixtureBase = git(['rev-parse', 'HEAD']).trim();
+    writeFileSync(target, 'export const sdk = 2;\n');
+    git(['add', '-A']);
+    git(['commit', '--quiet', '-m', 'harness sdk change']);
+    const headSha = git(['rev-parse', 'HEAD']).trim();
+    const plan = buildNativePlan(
+      {
+        version: 1,
+        event: 'pull_request',
+        repo: 'Kilo-Org/cloud',
+        testedSha: headSha,
+        baseSha: fixtureBase,
+        policySha: fixtureBase,
+        prNumber: 23,
+      },
+      { cwd: dir, policyRoot: repoRoot }
+    );
+    assert.deepEqual(validateNativePlan(plan), { ok: true, problems: [] });
+    const selection = plan.tasks.map(task => task.input.affected).find(Boolean);
+    assert.ok(selection, 'plan carries the bounded affected selection');
+    assert.equal(selection.full, false, 'harness-sdk change selects incrementally');
+    const ciObligations = plan.suites.find(suite => suite.name === 'ci').obligations;
+    assert.ok(
+      !ciObligations.includes('dedicated/build-ai-gateway'),
+      'incremental plan has no full-only obligations'
+    );
+    assert.ok(!ciObligations.includes('dedicated/drizzle-check'));
+    const tasks = plan.tasks.filter(task =>
+      task.obligations.some(obligation => obligation.startsWith('dedicated/harness-sdk-'))
+    );
+    assert.deepEqual(tasks.flatMap(task => task.obligations).sort(), [
+      'dedicated/harness-sdk-build',
+      'dedicated/harness-sdk-checks',
+      'dedicated/harness-sdk-test',
+    ]);
+    const commands = {};
+    for (const task of tasks) {
+      const resolved = resolveTaskCommand(task);
+      assert.equal(resolved.supported, true);
+      assert.equal(resolved.steps[0].command, 'pnpm');
+      assert.equal(resolved.steps[0].args[0], 'install');
+      assert.ok(resolved.steps[0].args.includes('@kilocode/harness-sdk...'));
+      assert.ok(!resolved.steps.some(step => step.args.includes('check:ci')));
+      commands[task.obligations[0].slice('dedicated/'.length)] = resolved.steps
+        .slice(1)
+        .map(step => step.args.at(-1));
+    }
+    assert.deepEqual(commands['harness-sdk-checks'], [
+      'typecheck',
+      'typecheck:e2e',
+      'lint',
+      'check:boundaries',
+      'check:migrations',
+    ]);
+    assert.deepEqual(commands['harness-sdk-test'], ['test']);
+    assert.deepEqual(commands['harness-sdk-build'], ['build', 'check:platform', 'check:package']);
   } finally {
     git(['reset', '--quiet', '--hard', base]);
     git(['clean', '--quiet', '-f']);

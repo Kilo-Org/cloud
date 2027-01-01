@@ -955,7 +955,9 @@ function makeDedicatedTask(row, addTask, filters) {
     return;
   }
   const dedicated = new Map([
-    ['dedicated/harness-sdk', ['harness-sdk', TIMEOUT_SECONDS.typecheck]],
+    ['dedicated/harness-sdk-checks', ['harness-sdk-checks', TIMEOUT_SECONDS.typecheck]],
+    ['dedicated/harness-sdk-test', ['harness-sdk-test', TIMEOUT_SECONDS.typecheck]],
+    ['dedicated/harness-sdk-build', ['harness-sdk-build', TIMEOUT_SECONDS.typecheck]],
     ['dedicated/mobile-diagram-host', ['mobile-diagram-host', TIMEOUT_SECONDS.repoChecks]],
     ['dedicated/mobile-ssh-rust', ['mobile-ssh-rust', TIMEOUT_SECONDS.hostedLong]],
     [

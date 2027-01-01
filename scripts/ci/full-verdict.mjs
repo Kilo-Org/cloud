@@ -138,7 +138,6 @@ const DEDICATED_STEPS = {
   'format-check': ['Format check'],
   'repo-guards': ['Run plugin and inventory guards'],
   'browser-acl': ['Check browser table privileges'],
-  'harness-sdk': ['Check harness-sdk'],
   'mobile-diagram-host': ['Check the diagram host page in a browser'],
   'mobile-ssh-rust': ['Check formatting', 'Lint', 'Test'],
   'mobile-ssh-rust-integration': ['Run the integration suites'],
@@ -158,8 +157,11 @@ const DEDICATED_STEPS = {
   ],
 };
 
+function dedicatedRule(identity, rules) {
+  return rules.find(({ check, legs }) => (legs ?? [check]).includes(identity));
+}
 function dedicatedSteps(identity, rules) {
-  const rule = rules.find(({ check, legs }) => (legs ?? [check]).includes(identity));
+  const rule = dedicatedRule(identity, rules);
   if (rule?.steps) return rule.steps;
   return Object.hasOwn(DEDICATED_STEPS, identity) ? DEDICATED_STEPS[identity] : [];
 }
@@ -205,9 +207,10 @@ function workspaceSteps(identity) {
     return ['Run STS repo and runtime tests'];
   }
   if (name === 'cloudflare-uts') {
-    return suite === 'repo-script'
-      ? ['Run UTS repo, script, and unit tests']
-      : ['Run UTS Worker test shards'];
+    if (/^repo-script-unit-\d+$/.test(suite)) return ['Run UTS unit test shards'];
+    if (suite === 'repo-script-repo') return ['Run UTS repo tests'];
+    if (suite === 'repo-script-script') return ['Run UTS script tests'];
+    return ['Run UTS Worker test shards'];
   }
   if (name === 'auto-routing-benchmark') {
     if (suite === 'deploy') return ['Run auto-routing-benchmark deploy tests'];
@@ -249,7 +252,8 @@ export function expectedJobs(
     if (identity === 'vercel-firewall-rules') {
       add('dedicated', identity, 'vercel-firewall-rules / verify', { kind: 'job' });
     } else {
-      add('dedicated', identity, identity, {
+      const rule = dedicatedRule(identity, dedicatedRules);
+      add('dedicated', identity, rule?.job ?? identity, {
         kind: 'steps',
         steps: dedicatedSteps(identity, dedicatedRules),
       });

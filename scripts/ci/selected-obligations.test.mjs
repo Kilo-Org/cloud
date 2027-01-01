@@ -15,6 +15,7 @@ import { dirname, join, resolve } from 'node:path';
 import test, { after, before } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
+import { HARNESS_SDK_LEGS } from './full-inventory.mjs';
 import { evaluateFilters, matchesFilterPattern } from './match-path-filters.mjs';
 import {
   buildSelectedObligations,
@@ -1254,7 +1255,7 @@ function runCase(fixture, scratchDir, caseDef) {
     ['build-ai-gateway', 'build-ai-gateway'],
     ['build-ai-gateway-secure-proxy', 'build-ai-gateway-secure-proxy'],
     ['dependency-cycle-check', 'dependency-cycle-check'],
-    ['harness-sdk', 'harness-sdk'],
+    ['harness-sdk', ['harness-sdk-checks', 'harness-sdk-test', 'harness-sdk-build']],
     ['mobile-diagram-host', 'mobile-diagram-host'],
     ['session-sync-postgres', 'session-sync-postgres'],
     ['mobile-ssh-rust', 'mobile-ssh-rust'],
@@ -1262,8 +1263,9 @@ function runCase(fixture, scratchDir, caseDef) {
     ['sts-db-lease-postgres', 'sts-db-lease-postgres'],
     ['webhook-execution-callbacks', 'webhook-execution-callbacks'],
   ];
-  for (const [job, rowId] of dedicatedIfJobs) {
-    if (evalJobIf(CI_TEXT, job, ciCtx)) oracleAdd('dedicated', `dedicated/${rowId}`);
+  for (const [job, rowIds] of dedicatedIfJobs) {
+    if (!evalJobIf(CI_TEXT, job, ciCtx)) continue;
+    for (const rowId of [rowIds].flat()) oracleAdd('dedicated', `dedicated/${rowId}`);
   }
   if (evalJobIf(CI_TEXT, 'ci-wiring', ciCtx)) {
     const denominator = jobShardDenominator(CI_TEXT, 'ci-wiring');
@@ -1834,7 +1836,7 @@ const CASES = [
         rowsByFamily(doc, 'workspace-tests')
           .filter(id => id.startsWith('workspace-tests/cloudflare-uts'))
           .sort(),
-        ['workspace-tests/cloudflare-uts#repo-script']
+        ['workspace-tests/cloudflare-uts#repo-script-repo']
       );
     },
   },
@@ -1956,7 +1958,9 @@ const CASES = [
     opts: { ttscMissing: true },
     mutate: mutateText('packages/shared/src/index.ts', 'export const sharedSeed = 2;\n'),
     spot: ({ doc }) => {
-      assert.ok(rowsByFamily(doc, 'dedicated').includes('dedicated/harness-sdk'));
+      for (const leg of HARNESS_SDK_LEGS) {
+        assert.ok(rowsByFamily(doc, 'dedicated').includes(`dedicated/${leg}`));
+      }
       assert.ok(
         !rowsByFamily(doc, 'workspace-tests').some(id => id.includes('harness-sdk')),
         'harness-sdk workspace row is excluded when the seed is missing'
@@ -3000,7 +3004,9 @@ test('compiler seed excludes the harness-sdk workspace row when rows are supplie
     })
   );
   assert.ok(!rowsByFamily(doc, 'workspace-tests').some(id => id.includes('harness-sdk')));
-  assert.ok(rowsByFamily(doc, 'dedicated').includes('dedicated/harness-sdk'));
+  for (const leg of HARNESS_SDK_LEGS) {
+    assert.ok(rowsByFamily(doc, 'dedicated').includes(`dedicated/${leg}`));
+  }
 });
 
 test('KWF cycle-check scope clears the cycle row on pull requests only', () => {

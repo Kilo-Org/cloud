@@ -66,7 +66,10 @@ function broad() {
   for (let i = 1; i <= 2; i++)
     rows.push(row('cloudflare-internal-read-proxy', 'services/internal-read-proxy', `shard-${i}`));
   for (let i = 1; i <= 12; i++) rows.push(row('cloudflare-uts', 'services/uts', `shard-${i}`));
-  rows.push(row('cloudflare-uts', 'services/uts', 'repo-script'));
+  for (let i = 1; i <= 3; i++)
+    rows.push(row('cloudflare-uts', 'services/uts', `repo-script-unit-${i}`));
+  rows.push(row('cloudflare-uts', 'services/uts', 'repo-script-repo'));
+  rows.push(row('cloudflare-uts', 'services/uts', 'repo-script-script'));
   for (let i = 1; i <= 4; i++)
     rows.push(row('auto-routing-benchmark', 'services/auto-routing-benchmark', `vitest-${i}`));
   rows.push(row('auto-routing-benchmark', 'services/auto-routing-benchmark', 'deploy'));
@@ -97,7 +100,7 @@ const commands = list =>
 
 test('broad selection preserves every logical workspace and suite exactly once', () => {
   const rows = broad();
-  assert.equal(rows.length, 76);
+  assert.equal(rows.length, 80);
   const { matrix, expected } = packMatrix(rows, {
     enabled: true,
     runnerMedium: MED,
@@ -114,7 +117,7 @@ test('broad selection preserves every logical workspace and suite exactly once',
   );
   const packed = matrix.filter(r => r.bin);
   assert.equal(packed.length, 45);
-  assert.equal(matrix.filter(r => !r.bin).length, 5);
+  assert.equal(matrix.filter(r => !r.bin).length, 9);
   assert.equal(Object.keys(expected).length, 45);
   // Shard denominators are logical identity: /12 must survive.
   assert.ok(commands(flat(matrix)).some(c => c.includes('--shard=12/12')));
@@ -201,7 +204,7 @@ test('repository-only STS and UTS selections never widen', () => {
     row('cloudflare-sts', 'services/sts', 'node-2'),
     row('cloudflare-sts', 'services/sts', 'node-3'),
     row('cloudflare-sts', 'services/sts', 'node-4'),
-    row('cloudflare-uts', 'services/uts', 'repo-script'),
+    row('cloudflare-uts', 'services/uts', 'repo-script-repo'),
     row('@kilocode/db', 'packages/db', null, DEF),
   ];
   const { matrix } = packMatrix(rows, { enabled: true, runnerMedium: MED, runnerDefault: DEF });
@@ -214,7 +217,11 @@ test('isolated profiles retain their original runner and suite', () => {
   assert.deepEqual(ids(iso), [
     'auto-routing-benchmark#python',
     'cloudflare-latency-ingest',
-    'cloudflare-uts#repo-script',
+    'cloudflare-uts#repo-script-repo',
+    'cloudflare-uts#repo-script-script',
+    'cloudflare-uts#repo-script-unit-1',
+    'cloudflare-uts#repo-script-unit-2',
+    'cloudflare-uts#repo-script-unit-3',
     'kilo-extension#shard-1',
     'kilo-extension#shard-2',
   ]);

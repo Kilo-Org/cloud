@@ -1647,6 +1647,27 @@ test('the real inventory expects every wiring leg to run its suites', () => {
   );
 });
 
+test('cloudflare-uts suites outside the repo-script partitions keep the Worker shard step', () => {
+  const expectations = expectedJobs({
+    families: {
+      workspaces: [
+        'cloudflare-uts#shard-1',
+        'cloudflare-uts#future-suite',
+        'cloudflare-uts#repo-script-unit-1',
+        'cloudflare-uts#repo-script-repo',
+        'cloudflare-uts#repo-script-script',
+      ],
+    },
+    cloudAgentRows: [],
+  });
+  const steps = Object.fromEntries(expectations.map(entry => [entry.identity, entry.steps]));
+  assert.deepEqual(steps['cloudflare-uts#shard-1'], ['Run UTS Worker test shards']);
+  assert.deepEqual(steps['cloudflare-uts#future-suite'], ['Run UTS Worker test shards']);
+  assert.deepEqual(steps['cloudflare-uts#repo-script-unit-1'], ['Run UTS unit test shards']);
+  assert.deepEqual(steps['cloudflare-uts#repo-script-repo'], ['Run UTS repo tests']);
+  assert.deepEqual(steps['cloudflare-uts#repo-script-script'], ['Run UTS script tests']);
+});
+
 test('dedicated steps carried by the inventory rule are required', () => {
   nextJobId = 3745;
   const dedicatedRules = [

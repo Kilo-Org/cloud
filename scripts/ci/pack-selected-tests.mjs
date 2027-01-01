@@ -31,7 +31,12 @@ export const MEMBER_TIMEOUT_MINUTES = 8;
 export const SPECIAL_SUITES = {
   'cloudflare-sts': ['mint', ...range('rest-', 12), ...range('node-', 4)],
   'cloudflare-internal-read-proxy': range('shard-', 2),
-  'cloudflare-uts': [...range('shard-', 12), 'repo-script'],
+  'cloudflare-uts': [
+    ...range('shard-', 12),
+    ...range('repo-script-unit-', 3),
+    'repo-script-repo',
+    'repo-script-script',
+  ],
   'auto-routing-benchmark': [...range('vitest-', 4), 'deploy', 'python'],
   'kilo-chat': range('shard-', 3),
   'kilo-extension': range('shard-', 2),
@@ -55,11 +60,20 @@ const ALWAYS_ISOLATED = new Set([
 export const HEAVY_WORKERD_SUITES = new Set(['cloudflare-sts', 'cloudflare-uts']);
 
 // Rows whose measured wall time at the packed worker cap exceeds the lane
-// target stay in their own legacy job. Measured at cap 4 on a 16-vCPU
-// merge-pool-shaped host: cloudflare-uts#repo-script 90s (cap 2: 174s).
-// Every other packed row runs at cap 4; rows heavier than the lane
-// target get a lane of their own in packMatrix instead of stacking.
-export const UNPACKED_CAPPED = new Set(['cloudflare-uts#repo-script']);
+// target stay in their own legacy job. Every other packed row runs at cap 4;
+// rows heavier than the lane target get a lane of their own in packMatrix
+// instead of stacking. The UTS Node suites all stay unpacked: the unit shards
+// are the former 66-80s repo-script workload spread across three processes,
+// and repo-script-repo (9s) plus repo-script-script (7s) spawn subprocesses
+// (`wrangler --dry-run`, child timers, and git-driven fixtures) that do not
+// belong inside a packed bin beside another workspace's process tree.
+export const UNPACKED_CAPPED = new Set([
+  'cloudflare-uts#repo-script-unit-1',
+  'cloudflare-uts#repo-script-unit-2',
+  'cloudflare-uts#repo-script-unit-3',
+  'cloudflare-uts#repo-script-repo',
+  'cloudflare-uts#repo-script-script',
+]);
 
 // Measured successful command-step durations (seconds) from the broad run.
 // Measured on 2026-12-30 post-#25922/#25992/#26317/#26340 (rescaled to the
@@ -76,7 +90,11 @@ export const WEIGHTS = {};
   [53, 27, 40, 40, 34, 61, 32, 40, 32, 44, 49, 23].forEach((s, i) =>
     put('cloudflare-uts', `shard-${i + 1}`, s)
   );
-  put('cloudflare-uts', 'repo-script', 90);
+  put('cloudflare-uts', 'repo-script-unit-1', 36);
+  put('cloudflare-uts', 'repo-script-unit-2', 32);
+  put('cloudflare-uts', 'repo-script-unit-3', 31);
+  put('cloudflare-uts', 'repo-script-repo', 9);
+  put('cloudflare-uts', 'repo-script-script', 7);
   [54, 48, 63, 30].forEach((s, i) => put('auto-routing-benchmark', `vitest-${i + 1}`, s));
   put('auto-routing-benchmark', 'deploy', 59);
   [50, 55, 34].forEach((s, i) => put('kilo-chat', `shard-${i + 1}`, s));
@@ -197,7 +215,8 @@ export function commandFor(member, scriptsFiles = null) {
   if (name === 'cloudflare-uts') {
     if (suite?.startsWith('shard-'))
       return ['pnpm', '--filter', name, 'run', 'test:workers', `--shard=${shard('shard-')}/12`];
-    if (suite === 'repo-script')
+    const unitShard = /^repo-script-unit-([1-3])$/.exec(suite ?? '');
+    if (unitShard)
       return [
         'pnpm',
         '--filter',
@@ -209,10 +228,20 @@ export function commandFor(member, scriptsFiles = null) {
         'vitest.node.config.ts',
         '--project',
         'unit',
+        `--shard=${unitShard[1]}/3`,
+      ];
+    if (suite === 'repo-script-repo' || suite === 'repo-script-script')
+      return [
+        'pnpm',
+        '--filter',
+        name,
+        'exec',
+        'vitest',
+        'run',
+        '--config',
+        'vitest.node.config.ts',
         '--project',
-        'repo',
-        '--project',
-        'script',
+        suite === 'repo-script-repo' ? 'repo' : 'script',
       ];
   }
   if (name === 'auto-routing-benchmark') {

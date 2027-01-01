@@ -222,6 +222,9 @@ describe('environment build status contracts', () => {
   });
 
   it('reuses the canonical sandbox-sdk schemas instead of copying them', () => {
+    expect(canonical.BUILD_STATUS_BATCH_MAX).toBe(100);
+    expect(shared.BUILD_STATUS_BATCH_MAX).toBe(canonical.BUILD_STATUS_BATCH_MAX);
+    expect(sdk.BUILD_STATUS_BATCH_MAX).toBe(canonical.BUILD_STATUS_BATCH_MAX);
     expect(shared.ENVIRONMENT_BUILD_PUBLIC_STATES).toBe(canonical.ENVIRONMENT_BUILD_PUBLIC_STATES);
     expect(shared.ENVIRONMENT_BUILD_OUTCOMES).toBe(canonical.ENVIRONMENT_BUILD_OUTCOMES);
     expect(shared.ENVIRONMENT_BUILD_ACTIVE_STATES).toBe(canonical.ENVIRONMENT_BUILD_ACTIVE_STATES);

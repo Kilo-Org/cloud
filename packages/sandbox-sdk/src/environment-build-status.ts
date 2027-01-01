@@ -1,4 +1,6 @@
 import { z } from 'zod';
+
+/** Largest number of environment ids one `buildStatuses` request may carry. */
 export const BUILD_STATUS_BATCH_MAX = 100;
 
 /**

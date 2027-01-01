@@ -243,7 +243,10 @@ test('cloudflare-latency-ingest is isolated by name without fast metadata', () =
   });
   const packed = matrix.filter(r => r.bin);
   assert.ok(packed.length > 0, 'the eligible rows actually pack into bins');
-  assert.ok(packed.some(r => r.bin && r.members.length > 0), 'packed bins have members');
+  assert.ok(
+    packed.some(r => r.bin && r.members.length > 0),
+    'packed bins have members'
+  );
   assert.ok(
     matrix.some(r => !r.bin && r.name === 'cloudflare-latency-ingest'),
     'the latency-ingest row stays a standalone job'

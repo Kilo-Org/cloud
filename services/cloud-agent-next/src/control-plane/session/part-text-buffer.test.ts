@@ -627,7 +627,7 @@ describe('createPartTextBuffer', () => {
     batches.length = 0;
     const small = buffer.get('part/small', 'part');
     expect(small?.lastFlushedBytes).toBeGreaterThan(0);
-    if (small === undefined) return;
+    if (small === undefined) throw new Error('expected buffered small row');
     buffer.set('part/small', {
       ...small,
       text: 'hello world',
@@ -660,7 +660,7 @@ describe('createPartTextBuffer', () => {
     batches.length = 0;
     const large = buffer.get('part/large', 'part');
     expect(large?.lastFlushedBytes).toBeGreaterThan(PART_TEXT_ADAPTIVE_THRESHOLD_BYTES);
-    if (large === undefined) return;
+    if (large === undefined) throw new Error('expected buffered large row');
     buffer.set('part/large', {
       ...large,
       text: `${large.text}y`,
@@ -695,7 +695,7 @@ describe('createPartTextBuffer', () => {
     buffer.flush();
     batches.length = 0;
     const large = buffer.get('part/large', 'part');
-    if (large === undefined) return;
+    if (large === undefined) throw new Error('expected buffered large row');
     buffer.set('part/large', {
       ...large,
       text: `${large.text}y`,
@@ -730,7 +730,7 @@ describe('createPartTextBuffer', () => {
     buffer.flush();
     batches.length = 0;
     const large = buffer.get('part/large', 'part');
-    if (large === undefined) return;
+    if (large === undefined) throw new Error('expected buffered large row');
     buffer.set('part/large', {
       ...large,
       text: `${large.text}y`,
@@ -765,7 +765,7 @@ describe('createPartTextBuffer', () => {
     buffer.flush();
     batches.length = 0;
     const large = buffer.get('part/large', 'part');
-    if (large === undefined) return;
+    if (large === undefined) throw new Error('expected buffered large row');
     const lastFlushedBytes = large.lastFlushedBytes ?? 0;
     buffer.set('part/large', {
       ...large,
@@ -776,7 +776,7 @@ describe('createPartTextBuffer', () => {
     expect(batches).toEqual([]);
 
     const grown = buffer.get('part/large', 'part');
-    if (grown === undefined) return;
+    if (grown === undefined) throw new Error('expected grown buffered row');
     buffer.set('part/large', {
       ...grown,
       text: `${grown.text}${'z'.repeat(lastFlushedBytes)}`,
@@ -808,7 +808,7 @@ describe('createPartTextBuffer', () => {
     buffer.flush();
     batches.length = 0;
     const large = buffer.get('part/large', 'part');
-    if (large === undefined) return;
+    if (large === undefined) throw new Error('expected buffered large row');
     buffer.set('part/large', {
       ...large,
       text: `${large.text}y`,
@@ -845,13 +845,13 @@ describe('createPartTextBuffer', () => {
     buffer.flush();
     batches.length = 0;
     const original = buffer.get('part/large', 'part');
-    if (original === undefined) return;
+    if (original === undefined) throw new Error('expected buffered large row');
     const oldFlushedBytes = original.lastFlushedBytes ?? 0;
 
     expect(() =>
       buffer.transaction(() => {
         const current = buffer.get('part/large', 'part');
-        if (current === undefined) return;
+        if (current === undefined) throw new Error('expected buffered large row');
         buffer.set('part/large', {
           ...current,
           text: `${current.text}${'x'.repeat(oldFlushedBytes * 4)}`,
@@ -866,7 +866,7 @@ describe('createPartTextBuffer', () => {
     const restored = buffer.get('part/large', 'part');
     expect(restored?.text).toBe(original.text);
     expect(restored?.lastFlushedBytes).toBe(oldFlushedBytes);
-    if (restored === undefined) return;
+    if (restored === undefined) throw new Error('expected restored buffered row');
     buffer.set('part/large', {
       ...restored,
       text: `${restored.text}y`,

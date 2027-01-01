@@ -407,24 +407,41 @@ export function createSessionEventQueries(
     },
     /**
      * Upsert a batch of entity rows atomically in their given order, reserving
-     * one consecutive, distinct mutation cursor per row with a single cursor
-     * update. Used for snapshots that must commit together.
+     * one consecutive, distinct mutation cursor per physical row with a single
+     * cursor update. Used for snapshots that must commit together. A repeated
+     * entity id collapses to its last occurrence so one row is written and
+     * tracked once.
      */
     upsertMany(entries: readonly UpsertEventParams[]): number[] {
       if (entries.length === 0) return [];
+      const lastIndexByEntityId = new Map<string, number>();
+      entries.forEach((entry, index) => lastIndexByEntityId.set(entry.entityId, index));
+      const uniqueEntries: { params: UpsertEventParams; originalIndex: number }[] = [];
+      const duplicates: { index: number; sourceIndex: number }[] = [];
+      for (const [index, params] of entries.entries()) {
+        const lastIndex = lastIndexByEntityId.get(params.entityId);
+        if (lastIndex === undefined) continue;
+        if (lastIndex === index) uniqueEntries.push({ params, originalIndex: index });
+        else duplicates.push({ index, sourceIndex: lastIndex });
+      }
       let overflow = false;
       const ids = storage.transactionSync(() => {
-        const rows = entries.map(params => ({
-          params,
-          trackInsertion: shouldTrackInsertion(params),
+        const rows = uniqueEntries.map(entry => ({
+          ...entry,
+          trackInsertion: shouldTrackInsertion(entry.params),
         }));
         const lastCursor = advanceCursor(rows.length);
         const firstCursor = lastCursor - rows.length + 1;
-        return rows.map((entry, index) => {
+        const writtenIds = new Array<number>(entries.length);
+        rows.forEach((entry, index) => {
           const row = writeRow(entry.params, firstCursor + index, entry.trackInsertion);
           if (row.overflow) overflow = true;
-          return row.id;
+          writtenIds[entry.originalIndex] = row.id;
         });
+        for (const duplicate of duplicates) {
+          writtenIds[duplicate.index] = writtenIds[duplicate.sourceIndex];
+        }
+        return writtenIds;
       });
       // Arm outside the transaction: the hook reads and writes alarm state.
       if (overflow) queueMicrotask(() => options?.onPrunableOverflow?.());

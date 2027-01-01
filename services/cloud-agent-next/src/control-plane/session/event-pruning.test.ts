@@ -3,7 +3,7 @@ import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import { describe, expect, it, onTestFinished } from 'vitest';
 import migrations from './drizzle/migrations.js';
-import { eventPruneDue } from './event-pruning.js';
+import { EVENT_PRUNABLE_COUNT_KEY, eventPruneDue } from './event-pruning.js';
 import { createSessionEventQueries } from './event-queries.js';
 
 const base = {
@@ -13,11 +13,22 @@ const base = {
   timestamp: 1,
 };
 
-async function fixture() {
+async function fixture(options: { withKv?: boolean } = {}) {
   const sqlite = new DatabaseSync(':memory:');
   onTestFinished(() => sqlite.close());
   const statements: { sql: string; params: SQLInputValue[] }[] = [];
+  const kvStore = new Map<string, unknown>();
   const storage = {
+    ...(options.withKv
+      ? {
+          kv: {
+            get: (key: string) => kvStore.get(key),
+            put: (key: string, value: unknown) => {
+              kvStore.set(key, value);
+            },
+          },
+        }
+      : {}),
     sql: {
       exec(query: string, ...params: SQLInputValue[]) {
         statements.push({ sql: query, params });
@@ -47,7 +58,7 @@ async function fixture() {
   await migrate(db, migrations);
   const queries = createSessionEventQueries(db, storage);
   statements.length = 0;
-  return { queries, sqlite, statements };
+  return { queries, sqlite, statements, kvStore };
 }
 
 function queryPlan(sqlite: DatabaseSync, statement: { sql: string; params: SQLInputValue[] }) {
@@ -136,5 +147,27 @@ describe('prunable event queries', () => {
     expect(queries.findByEntityId('workspace-artifacts/1')).not.toBeNull();
     for (const entityId of [...protectedIds, ...boundaryIds])
       expect(queries.findByEntityId(entityId), entityId).not.toBeNull();
+  });
+
+  it('collapses repeated entity ids in one batch to a single write and insertion', async () => {
+    const { queries, kvStore } = await fixture({ withKv: true });
+    expect(queries.revalidatePrunableCount()).toBe(0);
+
+    const ids = queries.upsertMany([
+      { ...base, entityId: 'worktree-changes/dup', payload: '{"value":1}' },
+      { ...base, entityId: 'worktree-changes/dup', payload: '{"value":2}' },
+      { ...base, entityId: 'message/kept', payload: '{}' },
+    ]);
+
+    expect(ids).toHaveLength(3);
+    expect(ids[0]).toBe(ids[1]);
+    expect(ids[2]).not.toBe(ids[0]);
+    expect(queries.findByEntityId('worktree-changes/dup')?.payload).toBe('{"value":2}');
+    expect(queries.countPrunable()).toBe(1);
+    expect(queries.getUpdateCursor()).toBe(2);
+    expect(kvStore.get(EVENT_PRUNABLE_COUNT_KEY)).toEqual({
+      count: 1,
+      latestEventId: ids[2],
+    });
   });
 });

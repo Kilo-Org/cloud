@@ -396,65 +396,6 @@ describe('GitLab credential fence SQL guards', () => {
       '"platform_integrations"."auth_invalid_at" is null'
     );
 
-    const enrollmentLiveQuery = db
-      .select({ id: platform_access_token_credentials.id })
-      .from(platform_access_token_credentials)
-      .where(
-        and(
-          ...buildGitLabAccessTokenFenceConditions(db, {
-            credentialTable: 'access-token',
-            integrationId,
-            credentialId,
-            credentialVersion: 1,
-            actor: { userId: 'user-1' },
-            enrollmentRead: {
-              projectId: '42',
-              ownerUserId: 'user-1',
-              ownerOrgId: null,
-              providerAccountId: '77',
-              binding: grantBinding,
-            },
-          })
-        )
-      )
-      .toSQL();
-
-    expect(enrollmentLiveQuery.sql).toContain('"platform_integrations"."metadata"');
-    expect(enrollmentLiveQuery.sql).toContain('selected_repository_ids');
-    expect(enrollmentLiveQuery.sql).toContain('"platform_integrations"."suspended_at" is null');
-    expect(enrollmentLiveQuery.sql).toContain('::jsonb');
-    expect(enrollmentLiveQuery.sql).not.toContain('::int');
-    expect(enrollmentLiveQuery.params).toContain(JSON.stringify(grantBinding));
-    expect(enrollmentLiveQuery.params).toContain('uts_forge_grant');
-
-    const enrollmentRetiredQuery = db
-      .select({ id: platform_access_token_credentials.id })
-      .from(platform_access_token_credentials)
-      .where(
-        and(
-          ...buildGitLabAccessTokenFenceConditions(db, {
-            credentialTable: 'access-token',
-            integrationId,
-            credentialId,
-            credentialVersion: 1,
-            actor: { userId: 'user-1' },
-            enrollmentRead: {
-              projectId: '42',
-              ownerUserId: 'user-1',
-              ownerOrgId: null,
-              providerAccountId: '77',
-              binding: null,
-            },
-          })
-        )
-      )
-      .toSQL();
-
-    expect(enrollmentRetiredQuery.sql).toContain("'null'::jsonb");
-    expect(enrollmentRetiredQuery.sql).toContain('"platform_integrations"."metadata"');
-    expect(enrollmentRetiredQuery.sql).not.toContain('jsonb_typeof');
-    expect(enrollmentRetiredQuery.params).toContain('uts_forge_grant');
-
     const projectExactAbsentQuery = db
       .select({ id: platform_access_token_credentials.id })
       .from(platform_access_token_credentials)

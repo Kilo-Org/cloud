@@ -8,12 +8,10 @@ import {
   buildGitLabOAuthCredentialAad,
   buildGitLabPersonalAccessTokenAad,
   buildGitLabProjectAccessTokenAad,
-  type GitLabForgeGrantBinding,
 } from '@kilocode/worker-utils/gitlab-credential';
 import { describe, expect, it, vi } from 'vitest';
 import { GitLabCredentialCrypto } from './gitlab-credential-crypto.js';
 import {
-  GITLAB_ENROLLMENT_READ_COMPAT_UNTIL_MS,
   GitLabCredentialService,
   classifyGitLabForgeGrantState,
   type GitLabCredentialFence,
@@ -760,7 +758,7 @@ describe('GitLabCredentialService workflow grant reads', () => {
     projects: { '42': projectSource },
   };
 
-  const enrollmentReadNow = Date.parse('2026-12-24T12:00:00.000Z');
+  const fixedNow = Date.parse('2026-12-24T12:00:00.000Z');
 
   describe('classifyGitLabForgeGrantState', () => {
     it.each([
@@ -796,7 +794,7 @@ describe('GitLabCredentialService workflow grant reads', () => {
     ) => Promise<boolean> = async () => true,
     expiresOn = '2027-07-13',
     verifyFence: (fence: GitLabCredentialFence) => Promise<boolean> = async () => true,
-    nowMs = enrollmentReadNow
+    nowMs = fixedNow
   ) {
     const fixture = encryptedProjectTokenFixture();
     const store: GitLabCredentialStore = {
@@ -950,7 +948,7 @@ describe('GitLabCredentialService workflow grant reads', () => {
         verifyFence: async () => true,
         markUsed: async () => true,
       };
-      const nowMs = () => enrollmentReadNow;
+      const nowMs = () => fixedNow;
       const service = new GitLabCredentialService(store, fixture.crypto, undefined, nowMs);
 
       await expect(
@@ -978,7 +976,7 @@ describe('GitLabCredentialService workflow grant reads', () => {
         verifyFence: async () => true,
         markUsed: async () => true,
       };
-      const nowMs = () => enrollmentReadNow;
+      const nowMs = () => fixedNow;
       const service = new GitLabCredentialService(store, fixture.crypto, undefined, nowMs);
 
       await expect(
@@ -1054,129 +1052,6 @@ describe('GitLabCredentialService workflow grant reads', () => {
       providerAccountId: '77',
       binding: grant,
     });
-  });
-
-  it('releases an enrolled project credential for an older enrollment read when the binding matches', async () => {
-    const fences: GitLabCredentialFence[] = [];
-    const service = serviceFor({ projectSelected: true }, async fence => {
-      fences.push(fence);
-      return true;
-    });
-    await expect(
-      service.getCredential({ userId: 'user-1' }, project, undefined, {
-        unenrolledFallback: true,
-        enrollmentRead: true,
-      })
-    ).resolves.toMatchObject({
-      status: 'available',
-      source: { type: 'project', projectId: '42' },
-    });
-    expect(fences[0]?.unenrolledFallback).toBeUndefined();
-    expect(fences[0]?.enrollmentRead).toEqual({
-      projectId: '42',
-      ownerUserId: 'user-1',
-      ownerOrgId: null,
-      providerAccountId: '77',
-      binding: grant,
-    });
-  });
-
-  it('releases a retired binding credential for an older enrollment read', async () => {
-    const fences: GitLabCredentialFence[] = [];
-    const service = serviceFor(
-      { forgeGrantState: { status: 'tombstone' }, projectSelected: true },
-      async fence => {
-        fences.push(fence);
-        return true;
-      }
-    );
-    await expect(
-      service.getCredential({ userId: 'user-1' }, project, undefined, {
-        unenrolledFallback: true,
-        enrollmentRead: true,
-      })
-    ).resolves.toMatchObject({
-      status: 'available',
-      source: { type: 'project', projectId: '42' },
-    });
-    expect(fences[0]?.enrollmentRead).toEqual({
-      projectId: '42',
-      ownerUserId: 'user-1',
-      ownerOrgId: null,
-      providerAccountId: '77',
-      binding: null,
-    });
-  });
-
-  it.each([
-    ['a deselected project', { projectSelected: false }],
-    ['an unconfirmed selection', {}],
-    ['a replaced GitLab account', { projectSelected: true, providerSubjectId: '78' }],
-    [
-      'a malformed binding value',
-      { forgeGrantState: { status: 'invalid' }, projectSelected: true },
-    ],
-    ['a missing binding state', { forgeGrantState: undefined, projectSelected: true }],
-    [
-      'a different binding account',
-      {
-        forgeGrantState: {
-          status: 'live',
-          binding: { ...grant, provider_account_id: '78' },
-        },
-        projectSelected: true,
-      },
-    ],
-  ] as const)('refuses an older enrollment read for %s', async (_name, parent) => {
-    await expect(
-      serviceFor(parent).getCredential({ userId: 'user-1' }, project, undefined, {
-        unenrolledFallback: true,
-        enrollmentRead: true,
-      })
-    ).resolves.toEqual({ status: 'reconnect_required' });
-  });
-
-  it('releases an older enrollment read with a stale or unbound project binding', async () => {
-    const forgeGrants: GitLabForgeGrantBinding[] = [
-      { ...grant, projects: { '42': { ...projectSource, credential_version: 2 } } },
-      { ...grant, projects: {} },
-    ];
-    for (const binding of forgeGrants) {
-      await expect(
-        serviceFor({
-          forgeGrantState: { status: 'live', binding },
-          projectSelected: true,
-        }).getCredential({ userId: 'user-1' }, project, undefined, {
-          unenrolledFallback: true,
-          enrollmentRead: true,
-        })
-      ).resolves.toMatchObject({ status: 'available' });
-    }
-  });
-
-  it('closes the older enrollment read lane after the rollout window', async () => {
-    await expect(
-      serviceFor(
-        { projectSelected: true },
-        async () => true,
-        '2027-07-13',
-        async () => true,
-        GITLAB_ENROLLMENT_READ_COMPAT_UNTIL_MS + 1
-      ).getCredential({ userId: 'user-1' }, project, undefined, {
-        unenrolledFallback: true,
-        enrollmentRead: true,
-      })
-    ).resolves.toEqual({ status: 'reconnect_required' });
-  });
-
-  it('refuses an expired older enrollment credential', async () => {
-    const service = serviceFor({ projectSelected: true }, async () => true, '2026-01-01');
-    await expect(
-      service.getCredential({ userId: 'user-1' }, project, undefined, {
-        unenrolledFallback: true,
-        enrollmentRead: true,
-      })
-    ).resolves.toEqual({ status: 'reconnect_required' });
   });
 
   it('refuses the claimed unenrolled fallback once the integration carries a grant key', async () => {

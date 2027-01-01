@@ -145,8 +145,12 @@ type ReaderAdmission =
  * The named entrypoint Worker verifiers bind for the revocation feed and the bootstrap
  * (`UTS_FEED_READER_ENTRYPOINT`), the transport of `feedReaderSources` in
  * `@kilocode/uts-contracts`. Every caller must name itself; production restricts that name to
- * the receiver lists above. Any failure to read answers `unavailable` with the 5-second wait, as
- * the HTTPS routes answer 503 (design 7: a missing feed blocks only requests that need it).
+ * the receiver lists above. Failed head, list, lists and bootstrap reads answer `unavailable`
+ * with the 5-second wait (`FEED_RETRY_AFTER_SECONDS`), as the HTTPS routes answer 503 (design 7:
+ * a missing feed blocks only requests that need it). `jwks()` answers a failed key-set read with
+ * the 10-second key-set read guard (`KEY_SET_READ_GUARD_MS / 1000`), while `widgetRevocations()`
+ * passes through a validated upstream `unavailable` answer's `retryAfterSeconds` and normalizes a
+ * plain upstream `unavailable` to the 5-second wait.
  */
 export class FeedReader extends WorkerEntrypoint<Env> implements FeedReaderBinding {
   /** Whether `caller` may invoke `method` in this environment. */

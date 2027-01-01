@@ -231,6 +231,20 @@ describe('projectStoredRuntimeSkills', () => {
     expect(projected[1]).not.toBe(legacySkill);
     expect(projected[1].files).toEqual({ 'b.txt': 'ok' });
   });
+
+  it('keeps an own __proto__ companion entry when another entry is dropped', () => {
+    const files = Object.fromEntries([
+      ['__proto__', 'kept'],
+      ['./bad.md', 'drop'],
+    ]);
+    const skills = [{ name: 'legacy', rawMarkdown: '# Legacy', files }];
+
+    const projected = projectStoredRuntimeSkills(skills) as typeof skills;
+    const projectedFiles = projected[0].files;
+
+    expect(Object.keys(projectedFiles)).toEqual(['__proto__']);
+    expect(Object.getOwnPropertyDescriptor(projectedFiles, '__proto__')?.value).toBe('kept');
+  });
 });
 
 describe('RuntimeAgentSchema permission and options bounds', () => {

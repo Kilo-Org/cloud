@@ -230,16 +230,16 @@ export function projectStoredRuntimeSkills(value: unknown): unknown {
     if (typeof skill !== 'object' || skill === null || !('files' in skill)) return skill;
     const files = skill.files;
     if (typeof files !== 'object' || files === null || Array.isArray(files)) return skill;
-    const companions: Record<string, string> = {};
+    const companions: Array<[string, string]> = [];
     let filesChanged = false;
     for (const [path, content] of Object.entries(files as Record<string, unknown>)) {
       if (typeof content === 'string') {
-        companions[path] = content;
+        companions.push([path, content]);
       } else {
         filesChanged = true;
       }
     }
-    const accepted = acceptedRuntimeSkillFiles(companions);
+    const accepted = acceptedRuntimeSkillFiles(Object.fromEntries(companions));
     if (accepted.rejected.length > 0) filesChanged = true;
     if (!filesChanged) return skill;
     changed = true;

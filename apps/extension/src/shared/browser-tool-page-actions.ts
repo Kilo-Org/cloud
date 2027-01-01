@@ -5,8 +5,9 @@ import {
   AGENT_TAB_OUTSIDE_GROUP_ERROR,
   RUN_CODE_UNSUPPORTED_ERROR,
   ambiguousSelectorError,
-  originPatternMatches,
+  grantsNavigationOrigin,
   toBrowserOrigin,
+  validateNavigationUrl,
   webMcpCallArgumentError,
   webMcpCallArgumentsSchema,
 } from './browser-agent-checks';
@@ -759,44 +760,6 @@ const resizedViewports = new WeakSet<object>();
 const viewportKeyOf = (session: BrowserToolPageActionSession): object =>
   session.viewportState ?? session;
 
-const grantsOrigin = (origins: readonly string[], url: string | undefined): boolean => {
-  const origin = toBrowserOrigin(url);
-
-  return origin !== undefined && origins.some(pattern => originPatternMatches(pattern, origin));
-};
-
-type NavigationUrlValidation =
-  | { readonly ok: true; readonly url: string }
-  | { readonly error: string; readonly ok: false };
-
-const parseNavigationUrl = (url: string): URL | undefined => {
-  try {
-    return new URL(url);
-  } catch {
-    return undefined;
-  }
-};
-
-const validateNavigationUrl = (url: string, allowFile: boolean): NavigationUrlValidation => {
-  const parsed = parseNavigationUrl(url);
-
-  if (parsed === undefined) {
-    return { error: `Refusing to navigate to a relative or malformed URL: ${url}`, ok: false };
-  }
-
-  const scheme = parsed.protocol.slice(0, -1);
-
-  if (
-    parsed.protocol === 'http:' ||
-    parsed.protocol === 'https:' ||
-    (allowFile && parsed.protocol === 'file:')
-  ) {
-    return { ok: true, url };
-  }
-
-  return { error: `Refusing to navigate to a ${scheme}: URL.`, ok: false };
-};
-
 const runNavigate = async (
   session: BrowserToolPageActionSession,
   args: Record<string, unknown>,
@@ -811,13 +774,14 @@ const runNavigate = async (
 
   if (
     options.agentAccess !== undefined &&
-    !grantsOrigin(options.agentAccess.navigateOrigins, url)
+    !grantsNavigationOrigin(options.agentAccess.navigateOrigins, url)
   ) {
     return fail(`Navigating to ${url} needs a navigate grant for that origin (blocked).`);
   }
 
   const allowFile =
-    options.agentAccess !== undefined && grantsOrigin(options.agentAccess.navigateOrigins, url);
+    options.agentAccess !== undefined &&
+    grantsNavigationOrigin(options.agentAccess.navigateOrigins, url);
   const validation = validateNavigationUrl(url, allowFile);
 
   if (!validation.ok) {
@@ -885,7 +849,7 @@ const runNavigateBack = async (
   const isBlankStart = previous.url === 'about:blank';
   const granted =
     options.agentAccess !== undefined &&
-    grantsOrigin(options.agentAccess.navigateOrigins, previous.url);
+    grantsNavigationOrigin(options.agentAccess.navigateOrigins, previous.url);
 
   if (options.agentAccess !== undefined && !granted && !isBlankStart) {
     return fail(
@@ -1133,14 +1097,15 @@ const runTabs = async (
     if (
       options.agentAccess !== undefined &&
       url !== undefined &&
-      !grantsOrigin(options.agentAccess.navigateOrigins, url)
+      !grantsNavigationOrigin(options.agentAccess.navigateOrigins, url)
     ) {
       return fail(`Opening a tab at ${url} needs a navigate grant for that origin (blocked).`);
     }
 
     if (url !== undefined) {
       const allowFile =
-        options.agentAccess !== undefined && grantsOrigin(options.agentAccess.navigateOrigins, url);
+        options.agentAccess !== undefined &&
+        grantsNavigationOrigin(options.agentAccess.navigateOrigins, url);
       const validation = validateNavigationUrl(url, allowFile);
 
       if (!validation.ok) {

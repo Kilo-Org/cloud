@@ -348,6 +348,50 @@ export const isOriginGranted = (
     candidate => candidate.class === grantClass && originPatternMatches(candidate.origin, origin)
   );
 
+/**
+ * True when any of the caller's navigate grants covers the destination url's
+ * origin. A missing or unsupported origin (relative, malformed, or a
+ * browser-internal scheme) is never granted.
+ */
+export const grantsNavigationOrigin = (
+  origins: readonly string[],
+  url: string | undefined
+): boolean => {
+  const origin = toBrowserOrigin(url);
+
+  return origin !== undefined && origins.some(pattern => originPatternMatches(pattern, origin));
+};
+
+export type NavigationUrlValidation =
+  | { readonly ok: true; readonly url: string }
+  | { readonly error: string; readonly ok: false };
+
+/**
+ * The one navigation destination policy: http(s) pages, plus `file:` pages
+ * only when the caller's navigate grants cover them. Relative or malformed
+ * URLs are refused rather than resolved; scripting callers resolve against
+ * the tab's current URL before validating the destination.
+ */
+export const validateNavigationUrl = (url: string, allowFile: boolean): NavigationUrlValidation => {
+  const parsed = parseUrl(url);
+
+  if (parsed === undefined) {
+    return { error: `Refusing to navigate to a relative or malformed URL: ${url}`, ok: false };
+  }
+
+  const scheme = parsed.protocol.slice(0, -1);
+
+  if (
+    parsed.protocol === 'http:' ||
+    parsed.protocol === 'https:' ||
+    (allowFile && parsed.protocol === 'file:')
+  ) {
+    return { ok: true, url };
+  }
+
+  return { error: `Refusing to navigate to a ${scheme}: URL.`, ok: false };
+};
+
 export interface BrowserPermissionItem {
   readonly class: 'read' | 'act' | 'navigate' | 'sensitive';
   readonly origin: string;

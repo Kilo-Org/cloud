@@ -5969,5 +5969,20 @@
     "jetbrainsSubtitle": "Tāuta te mono Kilo Code mō ngā IDE JetBrains.",
     "cliSubtitle": "Tāuta te Kilo CLI.",
     "allOptions": "Tirohia ngā kōwhiringa tāuta katoa"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "Kāore i taea ngā rangitaki tono te uta.",
+    "entrySubtitle": "Ō tono kūaha whaiaro",
+    "loadErrorTitle": "Kāore i taea te uta i ngā rangitaki tono",
+    "permissionDenied": "Kāore ō whakaaetanga ki te pānui i ō rangitaki tono.",
+    "detailTitle": "Ngā taipitopito tono",
+    "detail": {
+      "cacheHitTokens": "Ngā tohu pānui keteroki",
+      "latency": "Tōmuri",
+      "generationTime": "Wā whakaputa",
+      "userAgent": "Māngai kaiwhakamahi",
+      "timestamp": "Waitohu wā",
+      "requestId": "Tohu tono"
+    }
   }
 }

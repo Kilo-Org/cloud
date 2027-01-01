@@ -5969,5 +5969,20 @@
     "jetbrainsSubtitle": "Cài đặt plugin Kilo Code cho các IDE JetBrains.",
     "cliSubtitle": "Cài đặt Kilo CLI.",
     "allOptions": "Xem tất cả tùy chọn cài đặt"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "Không thể tải nhật ký yêu cầu.",
+    "entrySubtitle": "Các yêu cầu gateway cá nhân của bạn",
+    "loadErrorTitle": "Không thể tải nhật ký yêu cầu",
+    "permissionDenied": "Bạn không có quyền đọc nhật ký yêu cầu của mình.",
+    "detailTitle": "Chi tiết yêu cầu",
+    "detail": {
+      "cacheHitTokens": "Token đọc bộ nhớ đệm",
+      "latency": "Độ trễ",
+      "generationTime": "Thời gian tạo",
+      "userAgent": "Tác nhân người dùng",
+      "timestamp": "Dấu thời gian",
+      "requestId": "ID yêu cầu"
+    }
   }
 }

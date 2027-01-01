@@ -5969,5 +5969,20 @@
     "jetbrainsSubtitle": "Shigar da plugin ɗin Kilo Code don JetBrains IDEs.",
     "cliSubtitle": "Shigar da Kilo CLI.",
     "allOptions": "Duba duk zaɓuɓɓukan shigarwa"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "Ba a iya loda rajistan buƙatun ba.",
+    "entrySubtitle": "Buƙatun gateway ɗinka na kanka",
+    "loadErrorTitle": "Ba a iya loda bayanan buƙatun ba",
+    "permissionDenied": "Ba ka da izinin karanta rajistan buƙatunka.",
+    "detailTitle": "Bayanan buƙata",
+    "detail": {
+      "cacheHitTokens": "tokens ɗin karanta cache",
+      "latency": "Jinkiri",
+      "generationTime": "Lokacin samarwa",
+      "userAgent": "Wakilin mai amfani",
+      "timestamp": "Alamar lokaci",
+      "requestId": "ID ɗin buƙata"
+    }
   }
 }

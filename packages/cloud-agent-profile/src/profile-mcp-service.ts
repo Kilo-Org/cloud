@@ -21,7 +21,11 @@ import {
   type ProfileMcpServerResponse,
   type ProfileOwner,
 } from './types';
-import { lockProfileOwnership, verifyProfileOwnership } from './profile-utils';
+import {
+  buildProfileCollectionCondition,
+  lockProfileOwnership,
+  verifyProfileOwnership,
+} from './profile-utils';
 import { withProfileTransaction } from './database';
 import {
   MAX_MCP_ENV_OR_HEADERS,
@@ -292,16 +296,24 @@ function toResponse(server: AgentEnvironmentProfileMcpServer): ProfileMcpServerR
 /**
  * List all MCP servers for a profile.
  * Secret env/header values are masked in the response.
- * Internal: no ownership check; used by `profile-service.getProfile` which has already verified.
+ * Internal: pass `owner` to constrain the read to that owner; callers that
+ * omit it authorize separately.
  */
 export async function listMcpServersForProfile(
   db: WorkerDb,
-  profileId: string
+  profileId: string,
+  owner?: ProfileOwner
 ): Promise<ProfileMcpServerResponse[]> {
   const servers = await db
     .select()
     .from(agent_environment_profile_mcp_servers)
-    .where(eq(agent_environment_profile_mcp_servers.profile_id, profileId))
+    .where(
+      buildProfileCollectionCondition(
+        agent_environment_profile_mcp_servers.profile_id,
+        profileId,
+        owner
+      )
+    )
     .orderBy(agent_environment_profile_mcp_servers.name);
 
   return servers.map(toResponse);

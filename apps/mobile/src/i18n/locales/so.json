@@ -5969,5 +5969,20 @@
     "jetbrainsSubtitle": "Ku rakib plugin-ka Kilo Code ee IDE-yada JetBrains.",
     "cliSubtitle": "Ku rakib Kilo CLI.",
     "allOptions": "Arag dhammaan ikhtiyaarada rakibidda"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "Diiwaannada codsiga lama soo rari karin.",
+    "entrySubtitle": "Codsiyadaada gateway-ka gaarka ah",
+    "loadErrorTitle": "Diiwaannada codsiyada lama soo rari karin",
+    "permissionDenied": "Ma haysatid ogolaansho aad ku akhrido diiwaannada codsiyadaada.",
+    "detailTitle": "Faahfaahinta codsiga",
+    "detail": {
+      "cacheHitTokens": "Token-yada akhrinta cache-ka",
+      "latency": "Daahitaanka",
+      "generationTime": "Waqtiga soo saarista",
+      "userAgent": "Wakiilka isticmaalaha",
+      "timestamp": "Timestamp-ka",
+      "requestId": "Aqoonsiga codsiga"
+    }
   }
 }

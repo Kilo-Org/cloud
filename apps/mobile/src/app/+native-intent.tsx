@@ -411,6 +411,15 @@ export function redirectSystemPath({
       /(?:^|\/)dev\/usage-breakdown-fixture\/(happy|org|empty|loading|error)\/?$/.exec(path);
     // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
     if (usageBreakdown) return `/(auth)/usage-breakdown-fixture?state=${usageBreakdown[1]}`;
+    // Dev-only personal request log states
+    // (`kiloapp:///dev/request-logs-fixture/<state>`): each link opens one fixed
+    // state of the personal Request logs screen without a backend.
+    const requestLogsFixture =
+      /(?:^|\/)dev\/request-logs-fixture\/(happy|detail|empty|loading|error|terminal-error|permission)\/?$/.exec(
+        path
+      );
+    // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
+    if (requestLogsFixture) return `/(auth)/request-logs-fixture?state=${requestLogsFixture[1]}`;
     // Dev-only usage breakdown section states (`kiloapp:///dev/usage-breakdowns-fixture/<state>`):
     // each link opens one fixed ranked-breakdown state without a backend.
     const usageBreakdowns =

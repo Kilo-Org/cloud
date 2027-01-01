@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -111,6 +111,76 @@ it('keeps local database passwords out of command arguments and output', () => {
     }
   );
   expect(output).not.toContain('fixture-');
+});
+
+describe('scripts/local-db.sh identifier validation', () => {
+  const message = 'UTS_ADMIN_USER and UTS_PG_DATABASE must be valid local identifiers';
+
+  it.each([
+    ['UTS_ADMIN_USER', 'invalid@host'],
+    ['UTS_ADMIN_USER', '1leading_digit'],
+    ['UTS_ADMIN_USER', 'bad-name'],
+    ['UTS_ADMIN_USER', 'name;drop'],
+    ['UTS_PG_DATABASE', 'invalid@host'],
+    ['UTS_PG_DATABASE', '1leading_digit'],
+    ['UTS_PG_DATABASE', 'bad-name'],
+    ['UTS_PG_DATABASE', 'name;drop'],
+  ])('rejects an invalid %s before calling docker', (name, value) => {
+    const result = spawnSync(
+      'bash',
+      [
+        '-c',
+        `
+    docker() {
+      echo docker-called >&2
+      exit 99
+    }
+    source scripts/local-db.sh up
+  `,
+      ],
+      {
+        cwd: process.cwd(),
+        encoding: 'utf8',
+        env: { PATH: process.env.PATH, [name]: value },
+      }
+    );
+    expect(result.status).toBe(1);
+    expect(result.stderr.trim()).toBe(message);
+  });
+
+  it.each([
+    ['isolated_admin', 'isolated_1'],
+    ['_admin2', 'db_2'],
+  ])('accepts valid custom identifiers (%s, %s)', (adminUser, adminDatabase) => {
+    const result = spawnSync(
+      'bash',
+      [
+        '-c',
+        `
+    docker() {
+      echo "docker:$1" >&2
+      if [[ "$1" == container ]]; then
+        return 1
+      fi
+      return 0
+    }
+    source scripts/local-db.sh up
+  `,
+      ],
+      {
+        cwd: process.cwd(),
+        encoding: 'utf8',
+        env: {
+          PATH: process.env.PATH,
+          UTS_ADMIN_USER: adminUser,
+          UTS_PG_DATABASE: adminDatabase,
+        },
+      }
+    );
+    expect(result.status).toBe(0);
+    expect(result.stderr).toContain('docker:run');
+    expect(result.stderr).not.toContain('must be valid local identifiers');
+  });
 });
 
 describe('localDatabaseUrl', () => {

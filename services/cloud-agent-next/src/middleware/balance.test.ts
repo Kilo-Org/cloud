@@ -13,11 +13,13 @@ import { serviceToken, stubKeySet, testSigner } from '../internal-service-auth.t
 
 const {
   requireCurrentSessionAccessMock,
+  resolveCurrentSessionsAccessMock,
   validateUtsWriteAdmissionMock,
   validateUtsPrepareAdmissionMock,
   loggerWarnMock,
 } = vi.hoisted(() => ({
   requireCurrentSessionAccessMock: vi.fn(),
+  resolveCurrentSessionsAccessMock: vi.fn(),
   validateUtsWriteAdmissionMock: vi.fn(),
   validateUtsPrepareAdmissionMock: vi.fn(),
   loggerWarnMock: vi.fn(),
@@ -55,11 +57,15 @@ vi.mock('../session-access.js', async importOriginal => {
   return {
     ...original,
     requireCurrentSessionAccess: requireCurrentSessionAccessMock,
-    projectSessionAccessHttpError: () => new Response('Session access denied', { status: 403 }),
+    resolveCurrentSessionsAccess: resolveCurrentSessionsAccessMock,
+    projectSessionAccessHttpError: (error: unknown) =>
+      error instanceof TRPCError && error.code === 'FORBIDDEN'
+        ? new Response('Session access denied', { status: 403 })
+        : new Response('Session access is temporarily unavailable', { status: 503 }),
   };
 });
 
-const { balanceMiddleware } = await import('./balance.js');
+const { balanceMiddleware, MAX_SESSION_ACCESS_PAGE_SIZE } = await import('./balance.js');
 const { validateBalanceOnly } = await import('../balance-validation.js');
 const { createSessionManagementHandlers } =
   await import('../router/handlers/session-management.js');
@@ -99,6 +105,18 @@ describe('balanceMiddleware', () => {
       kiloSessionId: 'ses_12345678901234567890123456',
       organizationId: 'org-current',
     });
+    resolveCurrentSessionsAccessMock.mockImplementation(
+      async ({ cloudAgentSessionIds }: { cloudAgentSessionIds: readonly string[] }) =>
+        new Map(
+          cloudAgentSessionIds.map(sessionId => [
+            sessionId,
+            {
+              kiloSessionId: 'ses_12345678901234567890123456',
+              organizationId: 'org-current',
+            },
+          ])
+        )
+    );
     validateUtsWriteAdmissionMock.mockResolvedValue({ success: true });
     validateUtsPrepareAdmissionMock.mockResolvedValue({ success: true });
   });
@@ -824,10 +842,18 @@ describe('balanceMiddleware', () => {
         ? { success: true }
         : { success: false, status: 402, message: 'Insufficient credits' }
     );
-    requireCurrentSessionAccessMock.mockImplementation(async ({ cloudAgentSessionId }) => ({
-      kiloSessionId: 'ses_12345678901234567890123456',
-      organizationId: cloudAgentSessionId === 'agent-funded' ? 'org-funded' : 'org-unfunded',
-    }));
+    resolveCurrentSessionsAccessMock.mockImplementation(
+      async ({ cloudAgentSessionIds }: { cloudAgentSessionIds: readonly string[] }) =>
+        new Map(
+          cloudAgentSessionIds.map(sessionId => [
+            sessionId,
+            {
+              kiloSessionId: 'ses_12345678901234567890123456',
+              organizationId: sessionId === 'agent-funded' ? 'org-funded' : 'org-unfunded',
+            },
+          ])
+        )
+    );
     const { app, calls } = createTrpcApp();
 
     const response = await postTrpcApp(app, '/trpc/send,,send?batch=1', {
@@ -836,12 +862,14 @@ describe('balanceMiddleware', () => {
     });
 
     expect(response.status).toBe(402);
-    expect(requireCurrentSessionAccessMock).toHaveBeenCalledWith(
-      expect.objectContaining({ cloudAgentSessionId: 'agent-funded' })
-    );
-    expect(requireCurrentSessionAccessMock).toHaveBeenCalledWith(
-      expect.objectContaining({ cloudAgentSessionId: 'agent-unfunded' })
-    );
+    expect(resolveCurrentSessionsAccessMock).toHaveBeenCalledTimes(1);
+    expect(resolveCurrentSessionsAccessMock).toHaveBeenCalledWith({
+      env,
+      kiloUserId: 'user-123',
+      cloudAgentSessionIds: ['agent-funded', 'agent-unfunded'],
+      expectedOrganizationId: undefined,
+    });
+    expect(requireCurrentSessionAccessMock).not.toHaveBeenCalled();
     expect(calls).toEqual([]);
   });
 
@@ -935,10 +963,18 @@ describe('balanceMiddleware', () => {
         ? { success: true }
         : { success: false, status: 402, message: 'Insufficient credits' }
     );
-    requireCurrentSessionAccessMock.mockImplementation(async ({ cloudAgentSessionId }) => ({
-      kiloSessionId: 'ses_12345678901234567890123456',
-      organizationId: cloudAgentSessionId === 'agent-a' ? 'org-a' : 'org-b',
-    }));
+    resolveCurrentSessionsAccessMock.mockImplementation(
+      async ({ cloudAgentSessionIds }: { cloudAgentSessionIds: readonly string[] }) =>
+        new Map(
+          cloudAgentSessionIds.map(sessionId => [
+            sessionId,
+            {
+              kiloSessionId: 'ses_12345678901234567890123456',
+              organizationId: sessionId === 'agent-a' ? 'org-a' : 'org-b',
+            },
+          ])
+        )
+    );
     const { app, calls } = createTrpcApp();
 
     const response = await postTrpcApp(app, '/trpc/send,send?batch=1', {
@@ -947,6 +983,14 @@ describe('balanceMiddleware', () => {
     });
 
     expect(response.status).toBe(402);
+    expect(resolveCurrentSessionsAccessMock).toHaveBeenCalledTimes(1);
+    expect(resolveCurrentSessionsAccessMock).toHaveBeenCalledWith({
+      env,
+      kiloUserId: 'user-123',
+      cloudAgentSessionIds: ['agent-a', 'agent-b'],
+      expectedOrganizationId: undefined,
+    });
+    expect(requireCurrentSessionAccessMock).not.toHaveBeenCalled();
     expect(validateBalanceOnly).toHaveBeenCalledWith('token-123', 'org-a', env, undefined);
     expect(validateBalanceOnly).toHaveBeenCalledWith('token-123', 'org-b', env, undefined);
     expect(calls).toEqual([]);
@@ -1273,7 +1317,7 @@ describe('balanceMiddleware', () => {
     expect(calls).toEqual(['sendMessageV2']);
   });
 
-  it('bounds concurrent call validation to fixed-size chunks in a large batch', async () => {
+  it('bounds concurrent call validation to a four-call sliding window in a large batch', async () => {
     let active = 0;
     let maxActive = 0;
     requireCurrentSessionAccessMock.mockImplementation(async () => {
@@ -1289,12 +1333,12 @@ describe('balanceMiddleware', () => {
     const { app, calls } = createTrpcApp();
 
     const response = await postTrpcApp(app, '/trpc/send,send,send,send,send,send?batch=1', {
-      0: { cloudAgentSessionId: 'agent-0' },
-      1: { cloudAgentSessionId: 'agent-1' },
-      2: { cloudAgentSessionId: 'agent-2' },
-      3: { cloudAgentSessionId: 'agent-3' },
-      4: { cloudAgentSessionId: 'agent-4' },
-      5: { cloudAgentSessionId: 'agent-5' },
+      0: { cloudAgentSessionId: 'agent-0', kilocodeOrganizationId: 'org-0' },
+      1: { cloudAgentSessionId: 'agent-1', kilocodeOrganizationId: 'org-1' },
+      2: { cloudAgentSessionId: 'agent-2', kilocodeOrganizationId: 'org-2' },
+      3: { cloudAgentSessionId: 'agent-3', kilocodeOrganizationId: 'org-3' },
+      4: { cloudAgentSessionId: 'agent-4', kilocodeOrganizationId: 'org-4' },
+      5: { cloudAgentSessionId: 'agent-5', kilocodeOrganizationId: 'org-5' },
     });
 
     expect(response.status).toBe(200);
@@ -1302,7 +1346,7 @@ describe('balanceMiddleware', () => {
     expect(calls).toEqual(['send', 'send', 'send', 'send', 'send', 'send']);
   });
 
-  it('does not start later batch chunks after a chunk fails', async () => {
+  it('stops launching queued calls after an in-flight failure', async () => {
     const started: string[] = [];
     requireCurrentSessionAccessMock.mockImplementation(async ({ cloudAgentSessionId }) => {
       started.push(cloudAgentSessionId);
@@ -1317,12 +1361,12 @@ describe('balanceMiddleware', () => {
     const { app, calls } = createTrpcApp();
 
     const response = await postTrpcApp(app, '/trpc/send,send,send,send,send,send?batch=1', {
-      0: { cloudAgentSessionId: 'agent-0' },
-      1: { cloudAgentSessionId: 'agent-1' },
-      2: { cloudAgentSessionId: 'agent-2' },
-      3: { cloudAgentSessionId: 'agent-3' },
-      4: { cloudAgentSessionId: 'agent-4' },
-      5: { cloudAgentSessionId: 'agent-5' },
+      0: { cloudAgentSessionId: 'agent-0', kilocodeOrganizationId: 'org-0' },
+      1: { cloudAgentSessionId: 'agent-1', kilocodeOrganizationId: 'org-1' },
+      2: { cloudAgentSessionId: 'agent-2', kilocodeOrganizationId: 'org-2' },
+      3: { cloudAgentSessionId: 'agent-3', kilocodeOrganizationId: 'org-3' },
+      4: { cloudAgentSessionId: 'agent-4', kilocodeOrganizationId: 'org-4' },
+      5: { cloudAgentSessionId: 'agent-5', kilocodeOrganizationId: 'org-5' },
     });
 
     expect(response.status).toBe(403);
@@ -1400,12 +1444,264 @@ describe('balanceMiddleware', () => {
     expect(requireCurrentSessionAccessMock).toHaveBeenCalledTimes(2);
   });
 
+  it('rejects an empty session id in a batch without issuing session access queries', async () => {
+    const { app, calls } = createTrpcApp();
+
+    const response = await postTrpcApp(app, '/trpc/send,send?batch=1', {
+      0: { cloudAgentSessionId: 'agent-valid' },
+      1: { cloudAgentSessionId: '' },
+    });
+
+    expect(response.status).toBe(400);
+    expect(requireCurrentSessionAccessMock).not.toHaveBeenCalled();
+    expect(resolveCurrentSessionsAccessMock).not.toHaveBeenCalled();
+    expect(calls).toEqual([]);
+  });
+
+  it('batches distinct sessions per organization scope and keeps single-session scopes separate', async () => {
+    const { app, calls } = createTrpcApp();
+
+    const response = await postTrpcApp(app, '/trpc/send,send,send,send?batch=1', {
+      0: { cloudAgentSessionId: 'agent-shared', kilocodeOrganizationId: 'ORG-A' },
+      1: { cloudAgentSessionId: 'agent-shared', kilocodeOrganizationId: 'org-a' },
+      2: { cloudAgentSessionId: 'agent-other', kilocodeOrganizationId: 'org-a' },
+      3: { cloudAgentSessionId: 'agent-shared' },
+    });
+
+    expect(response.status).toBe(200);
+    expect(resolveCurrentSessionsAccessMock).toHaveBeenCalledTimes(1);
+    expect(resolveCurrentSessionsAccessMock).toHaveBeenCalledWith({
+      env,
+      kiloUserId: 'user-123',
+      cloudAgentSessionIds: ['agent-shared', 'agent-other'],
+      expectedOrganizationId: 'ORG-A',
+    });
+    expect(requireCurrentSessionAccessMock).toHaveBeenCalledTimes(1);
+    expect(requireCurrentSessionAccessMock).toHaveBeenCalledWith({
+      env,
+      kiloUserId: 'user-123',
+      cloudAgentSessionId: 'agent-shared',
+      expectedOrganizationId: undefined,
+    });
+    expect(calls).toEqual(['send', 'send', 'send', 'send']);
+  });
+
+  it('chunks batched session access lookups into bounded pages', async () => {
+    const sessionIds = Array.from(
+      { length: MAX_SESSION_ACCESS_PAGE_SIZE + 1 },
+      (_, index) => `agent-${index}`
+    );
+    const { app, calls } = createTrpcApp();
+    const procedurePath = Array.from({ length: sessionIds.length }, () => 'send').join(',');
+    const body = Object.fromEntries(
+      sessionIds.map((cloudAgentSessionId, index) => [index, { cloudAgentSessionId }])
+    );
+
+    const response = await postTrpcApp(app, `/trpc/${procedurePath}?batch=1`, body);
+
+    expect(response.status).toBe(200);
+    expect(calls).toHaveLength(sessionIds.length);
+    expect(resolveCurrentSessionsAccessMock).toHaveBeenCalledTimes(2);
+    expect(resolveCurrentSessionsAccessMock).toHaveBeenNthCalledWith(1, {
+      env,
+      kiloUserId: 'user-123',
+      cloudAgentSessionIds: sessionIds.slice(0, MAX_SESSION_ACCESS_PAGE_SIZE),
+      expectedOrganizationId: undefined,
+    });
+    expect(resolveCurrentSessionsAccessMock).toHaveBeenNthCalledWith(2, {
+      env,
+      kiloUserId: 'user-123',
+      cloudAgentSessionIds: sessionIds.slice(MAX_SESSION_ACCESS_PAGE_SIZE),
+      expectedOrganizationId: undefined,
+    });
+  });
+
+  it('maps sessions omitted from a batched access resolution to a 403', async () => {
+    resolveCurrentSessionsAccessMock.mockResolvedValue(new Map());
+    const { app, calls } = createTrpcApp();
+
+    const response = await postTrpcApp(app, '/trpc/send,send?batch=1', {
+      0: { cloudAgentSessionId: 'agent-missing' },
+      1: { cloudAgentSessionId: 'agent-forbidden' },
+    });
+
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toMatchObject({
+      error: { message: 'Session access denied' },
+    });
+    expect(resolveCurrentSessionsAccessMock).toHaveBeenCalledTimes(1);
+    expect(validateBalanceOnly).not.toHaveBeenCalled();
+    expect(calls).toEqual([]);
+  });
+
+  it('maps a transient batched access failure to a 503', async () => {
+    resolveCurrentSessionsAccessMock.mockRejectedValue(
+      new TRPCError({
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'Session access is temporarily unavailable',
+      })
+    );
+    const { app, calls } = createTrpcApp();
+
+    const response = await postTrpcApp(app, '/trpc/send,send?batch=1', {
+      0: { cloudAgentSessionId: 'agent-first' },
+      1: { cloudAgentSessionId: 'agent-second' },
+    });
+
+    expect(response.status).toBe(503);
+    await expect(response.json()).resolves.toMatchObject({
+      error: { message: 'Session access is temporarily unavailable' },
+    });
+    expect(resolveCurrentSessionsAccessMock).toHaveBeenCalledTimes(1);
+    expect(validateBalanceOnly).not.toHaveBeenCalled();
+    expect(calls).toEqual([]);
+  });
+
+  it('starts call 5 before an earlier slow call finishes without a wave barrier', async () => {
+    const started: string[] = [];
+    const pending = new Map<
+      string,
+      (value: { kiloSessionId: string; organizationId: string }) => void
+    >();
+    let active = 0;
+    let maxActive = 0;
+    requireCurrentSessionAccessMock.mockImplementation(
+      ({ cloudAgentSessionId }: { cloudAgentSessionId: string }) => {
+        started.push(cloudAgentSessionId);
+        active += 1;
+        maxActive = Math.max(maxActive, active);
+        return new Promise(resolve => {
+          pending.set(cloudAgentSessionId, value => {
+            active -= 1;
+            resolve(value);
+          });
+        });
+      }
+    );
+    const { app, calls } = createTrpcApp();
+    const responsePromise = postTrpcApp(app, '/trpc/send,send,send,send,send,send?batch=1', {
+      0: { cloudAgentSessionId: 'agent-0', kilocodeOrganizationId: 'org-0' },
+      1: { cloudAgentSessionId: 'agent-1', kilocodeOrganizationId: 'org-1' },
+      2: { cloudAgentSessionId: 'agent-2', kilocodeOrganizationId: 'org-2' },
+      3: { cloudAgentSessionId: 'agent-3', kilocodeOrganizationId: 'org-3' },
+      4: { cloudAgentSessionId: 'agent-4', kilocodeOrganizationId: 'org-4' },
+      5: { cloudAgentSessionId: 'agent-5', kilocodeOrganizationId: 'org-5' },
+    });
+
+    const waitFor = async (condition: () => boolean) => {
+      for (let attempt = 0; attempt < 100 && !condition(); attempt += 1) {
+        await new Promise(resolve => setTimeout(resolve, 0));
+      }
+      expect(condition()).toBe(true);
+    };
+    const resolveSession = (sessionId: string) => {
+      pending.get(sessionId)!({
+        kiloSessionId: 'ses_12345678901234567890123456',
+        organizationId: 'org-current',
+      });
+    };
+
+    await waitFor(() => started.length === 4);
+    expect(started).toEqual(['agent-0', 'agent-1', 'agent-2', 'agent-3']);
+
+    resolveSession('agent-1');
+    await waitFor(() => started.includes('agent-4'));
+    expect(started).toHaveLength(5);
+    expect(started).toContain('agent-4');
+
+    resolveSession('agent-4');
+    await waitFor(() => started.includes('agent-5'));
+    expect(maxActive).toBe(4);
+
+    resolveSession('agent-0');
+    resolveSession('agent-2');
+    resolveSession('agent-3');
+    resolveSession('agent-5');
+
+    const response = await responsePromise;
+    expect(response.status).toBe(200);
+    expect(maxActive).toBe(4);
+    expect(started).toHaveLength(6);
+    expect(calls).toEqual(['send', 'send', 'send', 'send', 'send', 'send']);
+  });
+
+  it('stops launching calls after a failure and reports the earliest failure in request order', async () => {
+    const started: string[] = [];
+    const pending = new Map<
+      string,
+      (value: { kiloSessionId: string; organizationId: string }) => void
+    >();
+    vi.mocked(validateBalanceOnly).mockImplementation(async (_token, orgId) => {
+      if (orgId === 'org-0') {
+        return { success: false, status: 402, message: 'First failure in request order' };
+      }
+      if (orgId === 'org-3') {
+        return { success: false, status: 404, message: 'Later failure in request order' };
+      }
+      return { success: true };
+    });
+    requireCurrentSessionAccessMock.mockImplementation(
+      ({ cloudAgentSessionId }: { cloudAgentSessionId: string }) => {
+        started.push(cloudAgentSessionId);
+        return new Promise(resolve => {
+          pending.set(cloudAgentSessionId, resolve);
+        });
+      }
+    );
+    const { app, calls } = createTrpcApp();
+    const responsePromise = postTrpcApp(app, '/trpc/send,send,send,send,send,send?batch=1', {
+      0: { cloudAgentSessionId: 'agent-0', kilocodeOrganizationId: 'org-0' },
+      1: { cloudAgentSessionId: 'agent-1', kilocodeOrganizationId: 'org-1' },
+      2: { cloudAgentSessionId: 'agent-2', kilocodeOrganizationId: 'org-2' },
+      3: { cloudAgentSessionId: 'agent-3', kilocodeOrganizationId: 'org-3' },
+      4: { cloudAgentSessionId: 'agent-4', kilocodeOrganizationId: 'org-4' },
+      5: { cloudAgentSessionId: 'agent-5', kilocodeOrganizationId: 'org-5' },
+    });
+
+    const waitFor = async (condition: () => boolean) => {
+      for (let attempt = 0; attempt < 100 && !condition(); attempt += 1) {
+        await new Promise(resolve => setTimeout(resolve, 0));
+      }
+      expect(condition()).toBe(true);
+    };
+    const resolveSession = (sessionId: string, organizationId: string) => {
+      pending.get(sessionId)!({
+        kiloSessionId: 'ses_12345678901234567890123456',
+        organizationId,
+      });
+    };
+
+    await waitFor(() => started.length === 4);
+    resolveSession('agent-3', 'org-3');
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(started).toEqual(['agent-0', 'agent-1', 'agent-2', 'agent-3']);
+
+    resolveSession('agent-0', 'org-0');
+    resolveSession('agent-1', 'org-1');
+    resolveSession('agent-2', 'org-2');
+
+    const response = await responsePromise;
+    expect(response.status).toBe(402);
+    await expect(response.json()).resolves.toMatchObject({
+      error: { message: 'First failure in request order' },
+    });
+    expect(started).toEqual(['agent-0', 'agent-1', 'agent-2', 'agent-3']);
+    expect(calls).toEqual([]);
+  });
+
   it('propagates all batch-validated session access records to downstream handlers', async () => {
-    requireCurrentSessionAccessMock.mockImplementation(async ({ cloudAgentSessionId }) => ({
-      kiloSessionId: 'ses_12345678901234567890123456',
-      organizationId: null,
-      cloudAgentSessionId,
-    }));
+    resolveCurrentSessionsAccessMock.mockImplementation(
+      async ({ cloudAgentSessionIds }: { cloudAgentSessionIds: readonly string[] }) =>
+        new Map(
+          cloudAgentSessionIds.map(sessionId => [
+            sessionId,
+            {
+              kiloSessionId: 'ses_12345678901234567890123456',
+              organizationId: null,
+            },
+          ])
+        )
+    );
     const { app, calls } = createTrpcApp();
 
     const response = await postTrpcApp(app, '/trpc/send,send,reuseAccess,reuseAccess?batch=1', {
@@ -1416,7 +1712,8 @@ describe('balanceMiddleware', () => {
     });
 
     expect(response.status).toBe(200);
-    expect(requireCurrentSessionAccessMock).toHaveBeenCalledTimes(2);
+    expect(resolveCurrentSessionsAccessMock).toHaveBeenCalledTimes(1);
+    expect(requireCurrentSessionAccessMock).not.toHaveBeenCalled();
     expect(calls).toEqual(['send', 'send', 'reuseAccess', 'reuseAccess']);
     const body = (await response.json()) as Array<{ result: { data: unknown } }>;
     expect(body[2]?.result.data).toEqual({
@@ -1446,8 +1743,8 @@ describe('balanceMiddleware', () => {
     const { app, calls } = createTrpcApp();
 
     const response = await postTrpcApp(app, '/trpc/send,send?batch=1', {
-      0: { cloudAgentSessionId: 'agent-first' },
-      1: { cloudAgentSessionId: 'agent-second' },
+      0: { cloudAgentSessionId: 'agent-first', kilocodeOrganizationId: 'org-first' },
+      1: { cloudAgentSessionId: 'agent-second', kilocodeOrganizationId: 'org-second' },
     });
 
     expect(response.status).toBe(200);

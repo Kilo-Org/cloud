@@ -168,6 +168,9 @@ export function ImageViewer({
               >
                 <Image
                   source={{ uri }}
+                  accessible
+                  accessibilityRole="image"
+                  accessibilityLabel={filename}
                   cachePolicy="memory"
                   // ResumableZoom measures an unconstrained child; percentages collapse it to zero.
                   style={viewport}

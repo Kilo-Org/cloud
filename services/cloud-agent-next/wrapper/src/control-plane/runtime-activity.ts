@@ -150,6 +150,8 @@ export function createRuntimeActivity(options: RuntimeActivityOptions) {
   }
 
   return {
+    hasLiveTreeExecutions: (root: string) =>
+      lifetime.signal.aborted || faulted ? undefined : supervisor.hasLiveTreeExecutions(root),
     liveTreeExecutions: (root: string) =>
       lifetime.signal.aborted || faulted ? undefined : supervisor.liveTreeExecutions(root),
     state: (id: string) => supervisor.state(id),

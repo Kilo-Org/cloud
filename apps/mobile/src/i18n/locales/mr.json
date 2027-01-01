@@ -5969,5 +5969,20 @@
     "jetbrainsSubtitle": "JetBrains IDE साठी Kilo Code प्लगइन इंस्टॉल करा.",
     "cliSubtitle": "Kilo CLI इंस्टॉल करा.",
     "allOptions": "सर्व इंस्टॉल पर्याय पहा"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "विनंती लॉग लोड करता आले नाहीत.",
+    "entrySubtitle": "तुमच्या वैयक्तिक गेटवे विनंत्या",
+    "loadErrorTitle": "विनंती लॉग लोड करू शकलो नाही",
+    "permissionDenied": "तुम्हाला तुमचे विनंती लॉग वाचण्याची परवानगी नाही.",
+    "detailTitle": "विनंती तपशील",
+    "detail": {
+      "cacheHitTokens": "कॅश वाचन टोकन्स",
+      "latency": "लेटन्सी",
+      "generationTime": "निर्मिती वेळ",
+      "userAgent": "वापरकर्ता एजंट",
+      "timestamp": "टाइमस्टॅम्प",
+      "requestId": "विनंती ID"
+    }
   }
 }

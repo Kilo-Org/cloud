@@ -39,7 +39,7 @@ export type WidgetApprovalKeyRequest = z.infer<typeof widgetApprovalKeyRequestSc
 /** The most sessions one batched approval-key request may name. */
 export const WIDGET_APPROVAL_KEY_BATCH_LIMIT = 100;
 
-/** Authorized Session DO reads per wave in the batched read. */
+/** Maximum concurrent authorized Session DO reads in the batched read. */
 export const WIDGET_APPROVAL_KEY_BATCH_CONCURRENCY = 8;
 
 /**
@@ -179,7 +179,8 @@ export async function readWidgetApprovalKey(
  * live membership, and exact Kilo/cloud session pairing; inaccessible, paired
  * to another Kilo session, or non-control targets yield null fields without
  * touching a Session DO. Authorized reads are deduplicated by cloud session id
- * and run in bounded waves under one batch deadline. A Session DO failure or
+ * and run in a bounded sliding pool under one batch deadline, so each finished
+ * read immediately frees its slot for the next target. A Session DO failure or
  * hang drops only that session's identity (logged by error name only); a
  * transient access-lookup failure propagates so the caller can answer 503
  * instead of mistaking it for no pending request.
@@ -220,26 +221,33 @@ export async function readWidgetApprovalKeys(
 
   const pendingByCloudSession = new Map<string, WidgetApproval>();
   const targetList = [...targets.values()];
-  for (let index = 0; index < targetList.length; index += WIDGET_APPROVAL_KEY_BATCH_CONCURRENCY) {
-    if (Date.now() >= deadlineAt) break;
-    const wave = targetList.slice(index, index + WIDGET_APPROVAL_KEY_BATCH_CONCURRENCY);
-    await Promise.all(
-      wave.map(async target => {
-        try {
-          const approval = await readSessionPendingApproval(
-            env,
-            request.userId,
-            target.kiloSessionId,
-            target.cloudAgentSessionId,
-            deadlineAt
-          );
-          pendingByCloudSession.set(target.cloudAgentSessionId, approval);
-        } catch (error) {
-          logSessionApprovalReadFailure(error);
-        }
-      })
-    );
-  }
+  let nextTargetIndex = 0;
+  const runWorker = async () => {
+    while (nextTargetIndex < targetList.length) {
+      if (Date.now() >= deadlineAt) return;
+      const target = targetList[nextTargetIndex];
+      if (target === undefined) return;
+      nextTargetIndex += 1;
+      try {
+        const approval = await readSessionPendingApproval(
+          env,
+          request.userId,
+          target.kiloSessionId,
+          target.cloudAgentSessionId,
+          deadlineAt
+        );
+        pendingByCloudSession.set(target.cloudAgentSessionId, approval);
+      } catch (error) {
+        logSessionApprovalReadFailure(error);
+      }
+    }
+  };
+  await Promise.all(
+    Array.from(
+      { length: Math.min(WIDGET_APPROVAL_KEY_BATCH_CONCURRENCY, targetList.length) },
+      runWorker
+    )
+  );
 
   return request.sessions.map(entry => {
     if (!isControlSession(entry.cloudAgentSessionId)) return noApproval();

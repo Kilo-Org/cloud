@@ -5878,5 +5878,20 @@
     "jetbrainsSubtitle": "Pasang pemalam Kilo Code untuk IDE JetBrains.",
     "cliSubtitle": "Pasang Kilo CLI.",
     "allOptions": "Lihat semua pilihan pemasangan"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "Log permintaan tidak dapat dimuatkan.",
+    "entrySubtitle": "Permintaan gerbang peribadi anda",
+    "loadErrorTitle": "Tidak dapat memuatkan log permintaan",
+    "permissionDenied": "Anda tidak mempunyai kebenaran untuk membaca log permintaan anda.",
+    "detailTitle": "Butiran permintaan",
+    "detail": {
+      "cacheHitTokens": "Token baca cache",
+      "latency": "Kependaman",
+      "generationTime": "Masa penjanaan",
+      "userAgent": "Agen pengguna",
+      "timestamp": "Cap masa",
+      "requestId": "ID permintaan"
+    }
   }
 }

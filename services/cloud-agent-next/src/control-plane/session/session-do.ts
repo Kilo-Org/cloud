@@ -5901,9 +5901,9 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     return this.worktreeChanges.getFile(input);
   }
 
-  async getWorktreeChangeStates(): Promise<WorktreeChangeStates> {
+  async getWorktreeChangeStates(options?: { seedLegacy?: boolean }): Promise<WorktreeChangeStates> {
     await this.initialized;
-    return this.worktreeChanges.changeStates();
+    return this.worktreeChanges.changeStates(options);
   }
 
   async refreshWorktreeChanges(): Promise<RefreshWorktreeChangesOutput> {

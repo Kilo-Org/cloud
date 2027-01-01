@@ -39,7 +39,7 @@ type PartRendererProps = {
   defaultReasoningExpanded?: boolean;
   onOpenChildSession?: OpenChildSession;
   modelOptions?: SessionModelOption[];
-  resolveRemoteMcpView?: (toolName: string) => RemoteMcpToolView | undefined;
+  resolveRemoteMcpView?: (toolName: string, callId: string) => RemoteMcpToolView | undefined;
 };
 
 function renderNestedPart(props: PartRendererProps) {

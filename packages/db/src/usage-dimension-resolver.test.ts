@@ -203,7 +203,7 @@ describe('resolveUsageDimensions', () => {
       },
     ]);
 
-    expect(values).toEqual({
+    expect(values).toStrictEqual({
       usage_model: [
         'model-a',
         'requested-model-a',

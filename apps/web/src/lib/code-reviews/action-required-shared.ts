@@ -1,17 +1,23 @@
 import {
   CODE_REVIEW_ACTION_REQUIRED_REASONS,
   getCodeReviewActionRequiredCopy as getSharedCodeReviewActionRequiredCopy,
+  getCodeReviewRepositoryUrl,
+  getGitLabProjectAccessTokenSettingsUrl,
   isCodeReviewActionRequiredReason,
+  matchesCodeReviewUrlSuffix,
   type CodeReviewActionRequiredCopy as SharedCodeReviewActionRequiredCopy,
+  type CodeReviewActionRequiredProjectContext,
   type CodeReviewActionRequiredReason,
   type CodeReviewActionRequiredState,
 } from '@kilocode/app-shared/code-review';
 import { SUPPORT_EMAIL } from '@kilocode/app-shared/support';
 import { GITHUB_IP_ALLOW_LIST_ERROR } from '@/lib/cloud-agent/github-branch-errors';
+import { toSafeHttpUrl } from '@/lib/safe-http-url';
 
 export {
   CODE_REVIEW_ACTION_REQUIRED_REASONS,
   isCodeReviewActionRequiredReason,
+  type CodeReviewActionRequiredProjectContext,
   type CodeReviewActionRequiredReason,
   type CodeReviewActionRequiredState,
 };
@@ -60,9 +66,10 @@ const WEB_COPY_BY_REASON: Record<
 };
 
 export function getCodeReviewActionRequiredCopy(
-  reason: CodeReviewActionRequiredReason
+  reason: CodeReviewActionRequiredReason,
+  context?: CodeReviewActionRequiredProjectContext
 ): CodeReviewActionRequiredCopy {
-  const shared = getSharedCodeReviewActionRequiredCopy(reason);
+  const shared = getSharedCodeReviewActionRequiredCopy(reason, context);
   const web = WEB_COPY_BY_REASON[reason];
   return {
     ...shared,
@@ -70,6 +77,13 @@ export function getCodeReviewActionRequiredCopy(
     checkSummary: shared.description,
     ...web,
   };
+}
+
+export function getGitLabProjectUrlFromReviewUrl(
+  reviewUrl: string | null | undefined
+): string | undefined {
+  if (!reviewUrl || !matchesCodeReviewUrlSuffix('gitlab', reviewUrl)) return undefined;
+  return toSafeHttpUrl(getCodeReviewRepositoryUrl('gitlab', reviewUrl));
 }
 
 export function getGitLabIntegrationHref(organizationId?: string): string {
@@ -81,7 +95,8 @@ export function getGitLabIntegrationHref(organizationId?: string): string {
 export function getCodeReviewActionRequiredRecoveryHref(
   reason: CodeReviewActionRequiredReason,
   organizationId?: string,
-  platform?: 'github' | 'gitlab' | 'bitbucket'
+  platform?: 'github' | 'gitlab' | 'bitbucket',
+  context?: CodeReviewActionRequiredProjectContext
 ): string {
   if (reason === 'github_installation_required') {
     return organizationId
@@ -98,7 +113,9 @@ export function getCodeReviewActionRequiredRecoveryHref(
   }
 
   if (reason === 'gitlab_project_access_required') {
-    return getGitLabIntegrationHref(organizationId);
+    const settingsUrl = getGitLabProjectAccessTokenSettingsUrl(context?.projectUrl);
+    if (settingsUrl) return settingsUrl;
+    return `mailto:${SUPPORT_EMAIL}?subject=GitLab%20project%20access%20tokens%20for%20Code%20Reviewer`;
   }
 
   if (reason === 'selected_model_unavailable') {

@@ -19,6 +19,11 @@ export function isCodeReviewActionRequiredReason(
   return reason !== null && reason !== undefined && ACTION_REQUIRED_REASON_SET.has(reason);
 }
 
+export type CodeReviewActionRequiredProjectContext = {
+  projectFullName?: string;
+  projectUrl?: string;
+};
+
 export type CodeReviewActionRequiredState = {
   reason: CodeReviewActionRequiredReason;
   detectedAt: string;
@@ -26,6 +31,8 @@ export type CodeReviewActionRequiredState = {
   triggeringReviewId?: string;
   lastErrorMessage: string;
   emailSentAt?: string;
+  projectFullName?: string;
+  projectUrl?: string;
 };
 
 export type CodeReviewActionRequiredCopy = {
@@ -235,7 +242,7 @@ const COPY_BY_REASON: Record<CodeReviewActionRequiredReason, CodeReviewActionReq
     title: CODE_REVIEW_ACTION_REQUIRED_TITLE,
     description:
       'Code Reviewer was disabled because Kilo cannot create a GitLab Project Access Token for this project. Grant Maintainer access or enable Project Access Tokens, then enable Code Reviewer again.',
-    recoveryLabel: 'Update GitLab integration',
+    recoveryLabel: 'Contact support',
   },
   byok_invalid_key: {
     title: CODE_REVIEW_ACTION_REQUIRED_TITLE,
@@ -256,8 +263,44 @@ const COPY_BY_REASON: Record<CodeReviewActionRequiredReason, CodeReviewActionReq
   },
 };
 
+const GITLAB_PROJECT_ACCESS_REQUIRED_GENERIC_DESCRIPTION =
+  'Code Reviewer was disabled because Kilo cannot create a GitLab Project Access Token for this project. Grant Maintainer access or enable Project Access Tokens, then enable Code Reviewer again.';
+
+function normalizeProjectFullName(value: string | undefined): string | undefined {
+  const trimmed = value?.trim();
+  return trimmed ? trimmed : undefined;
+}
+
+function normalizeHttpProjectUrl(value: string | undefined): string | undefined {
+  const trimmed = value?.trim();
+  if (!trimmed || !/^https?:\/\/[^/?#\s<>"']+(?:[/?#][^\s<>"']*)?$/i.test(trimmed)) {
+    return undefined;
+  }
+  return trimmed.replace(/\/+$/, '');
+}
+
+export function getGitLabProjectAccessTokenSettingsUrl(
+  projectUrl: string | undefined
+): string | undefined {
+  const normalized = normalizeHttpProjectUrl(projectUrl);
+  return normalized ? `${normalized}/-/settings/access_tokens` : undefined;
+}
+
 export function getCodeReviewActionRequiredCopy(
-  reason: CodeReviewActionRequiredReason
+  reason: CodeReviewActionRequiredReason,
+  context?: CodeReviewActionRequiredProjectContext
 ): CodeReviewActionRequiredCopy {
-  return COPY_BY_REASON[reason];
+  const base = COPY_BY_REASON[reason];
+  if (reason !== 'gitlab_project_access_required') return base;
+
+  const projectFullName = normalizeProjectFullName(context?.projectFullName);
+  const hasSettingsUrl = getGitLabProjectAccessTokenSettingsUrl(context?.projectUrl) !== undefined;
+
+  return {
+    ...base,
+    description: projectFullName
+      ? `Code Reviewer was disabled because Kilo cannot create a GitLab Project Access Token for ${projectFullName}. Grant Maintainer access or enable Project Access Tokens, then enable Code Reviewer again.`
+      : GITLAB_PROJECT_ACCESS_REQUIRED_GENERIC_DESCRIPTION,
+    recoveryLabel: hasSettingsUrl ? 'Open project access token settings' : 'Contact support',
+  };
 }

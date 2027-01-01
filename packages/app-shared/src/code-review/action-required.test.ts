@@ -19,6 +19,7 @@ import {
   buildGitLabReviewProjectAccessTokenMaintainerRoleMessage,
   classifyCodeReviewActionRequiredFailure,
   getCodeReviewActionRequiredCopy,
+  getGitLabProjectAccessTokenSettingsUrl,
   isCodeReviewActionRequiredReason,
   isGitLabMaintainerRoleRefusalMessage,
   isGitLabProjectAccessTokenGroupPlanRefusalMessage,
@@ -49,6 +50,42 @@ describe('getCodeReviewActionRequiredCopy', () => {
     }
   );
 
+  it('keeps generic GitLab copy when no project context is provided', () => {
+    const copy = getCodeReviewActionRequiredCopy('gitlab_project_access_required');
+    expect(copy.description).toBe(
+      'Code Reviewer was disabled because Kilo cannot create a GitLab Project Access Token for this project. Grant Maintainer access or enable Project Access Tokens, then enable Code Reviewer again.'
+    );
+    expect(copy.recoveryLabel).toBe('Contact support');
+  });
+
+  it('names the affected GitLab project and links to its access token settings', () => {
+    const copy = getCodeReviewActionRequiredCopy('gitlab_project_access_required', {
+      projectFullName: ' group/sub/project ',
+      projectUrl: 'https://gitlab.example.com/group/sub/project/',
+    });
+    expect(copy.description).toContain('Access Token for group/sub/project.');
+    expect(copy.recoveryLabel).toBe('Open project access token settings');
+    expect(
+      getGitLabProjectAccessTokenSettingsUrl('https://gitlab.example.com/group/sub/project/')
+    ).toBe('https://gitlab.example.com/group/sub/project/-/settings/access_tokens');
+  });
+
+  it('falls back to support copy when the GitLab project URL is missing or not http(s)', () => {
+    for (const projectUrl of [
+      undefined,
+      '',
+      'javascript:alert(1)',
+      'https://gitlab.example.com/group/project bad',
+    ]) {
+      const copy = getCodeReviewActionRequiredCopy('gitlab_project_access_required', {
+        projectFullName: 'group/project',
+        projectUrl,
+      });
+      expect(copy.recoveryLabel).toBe('Contact support');
+      expect(getGitLabProjectAccessTokenSettingsUrl(projectUrl)).toBeUndefined();
+    }
+  });
+
   it('returns a non-empty title, description, and recovery label for every reason', () => {
     for (const reason of CODE_REVIEW_ACTION_REQUIRED_REASONS) {
       const copy = getCodeReviewActionRequiredCopy(reason);
@@ -66,7 +103,7 @@ describe('getCodeReviewActionRequiredCopy', () => {
       'Contact support'
     );
     expect(getCodeReviewActionRequiredCopy('gitlab_project_access_required').recoveryLabel).toBe(
-      'Update GitLab integration'
+      'Contact support'
     );
     expect(getCodeReviewActionRequiredCopy('byok_invalid_key').recoveryLabel).toBe(
       'Update BYOK settings'

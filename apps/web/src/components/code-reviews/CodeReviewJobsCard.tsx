@@ -73,7 +73,9 @@ import {
 import {
   getCodeReviewActionRequiredCopy,
   getCodeReviewActionRequiredRecoveryHref,
+  getGitLabProjectUrlFromReviewUrl,
   isCodeReviewActionRequiredReason,
+  type CodeReviewActionRequiredProjectContext,
 } from '@/lib/code-reviews/action-required-shared';
 import {
   getCodeReviewRepositoryUrl,
@@ -796,14 +798,27 @@ export function CodeReviewJobsCard({
               const actionRequiredReason = isCodeReviewActionRequiredReason(review.terminal_reason)
                 ? review.terminal_reason
                 : null;
+              const actionRequiredProjectContext:
+                | CodeReviewActionRequiredProjectContext
+                | undefined =
+                actionRequiredReason === 'gitlab_project_access_required'
+                  ? {
+                      projectFullName: review.repo_full_name,
+                      projectUrl: getGitLabProjectUrlFromReviewUrl(review.pr_url),
+                    }
+                  : undefined;
               const actionRequiredCopy = actionRequiredReason
-                ? getCodeReviewActionRequiredCopy(actionRequiredReason)
+                ? getCodeReviewActionRequiredCopy(
+                    actionRequiredReason,
+                    actionRequiredProjectContext
+                  )
                 : null;
               const actionRequiredRecoveryHref = actionRequiredReason
                 ? getCodeReviewActionRequiredRecoveryHref(
                     actionRequiredReason,
                     organizationId,
-                    platform
+                    platform,
+                    actionRequiredProjectContext
                   )
                 : null;
               const terminalReasonCopy = getCodeReviewTerminalReasonCopy(review.terminal_reason, {
@@ -997,6 +1012,15 @@ export function CodeReviewJobsCard({
                             <Button variant="outline" size="sm" asChild className="gap-2">
                               {actionRequiredRecoveryHref.startsWith('mailto:') ? (
                                 <a href={actionRequiredRecoveryHref}>
+                                  {actionRequiredCopy.recoveryLabel}
+                                  <ExternalLink className="h-3 w-3" />
+                                </a>
+                              ) : /^https?:\/\//i.test(actionRequiredRecoveryHref) ? (
+                                <a
+                                  href={actionRequiredRecoveryHref}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                >
                                   {actionRequiredCopy.recoveryLabel}
                                   <ExternalLink className="h-3 w-3" />
                                 </a>

@@ -266,13 +266,34 @@ describe('classifyCodeReviewActionRequiredFailure', () => {
     jest.dontMock('@kilocode/app-shared/code-review');
   });
 
-  it('routes GitLab project access recovery to GitLab integrations', () => {
+  it('routes GitLab project access recovery to project settings or support, never integration reconnect', () => {
+    const supportHref = `mailto:${SUPPORT_EMAIL}?subject=GitLab%20project%20access%20tokens%20for%20Code%20Reviewer`;
     expect(getCodeReviewActionRequiredRecoveryHref('gitlab_project_access_required')).toBe(
-      '/integrations/gitlab'
+      supportHref
     );
     expect(getCodeReviewActionRequiredRecoveryHref('gitlab_project_access_required', 'org-1')).toBe(
-      '/organizations/org-1/integrations/gitlab'
+      supportHref
     );
+    expect(
+      getCodeReviewActionRequiredRecoveryHref('gitlab_project_access_required', 'org-1', 'gitlab', {
+        projectFullName: 'group/project',
+        projectUrl: 'https://gitlab.example.com/group/project',
+      })
+    ).toBe('https://gitlab.example.com/group/project/-/settings/access_tokens');
+    expect(
+      getCodeReviewActionRequiredRecoveryHref('gitlab_project_access_required', 'org-1', 'gitlab', {
+        projectUrl: 'javascript:alert(1)',
+      })
+    ).toBe(supportHref);
+    expect(getCodeReviewActionRequiredCopy('gitlab_project_access_required').recoveryLabel).toBe(
+      'Contact support'
+    );
+    expect(
+      getCodeReviewActionRequiredCopy('gitlab_project_access_required', {
+        projectFullName: 'group/project',
+        projectUrl: 'https://gitlab.example.com/group/project',
+      }).recoveryLabel
+    ).toBe('Open project access token settings');
   });
 
   it('routes selected model recovery to Code Reviewer settings', () => {
@@ -392,6 +413,8 @@ describe('disableCodeReviewForActionRequiredFailure', () => {
     ownerId?: string;
     platform?: 'github' | 'gitlab';
     platformProjectId?: number;
+    repoFullName?: string;
+    prUrl?: string;
     errorMessage: string;
     completedAt?: Date;
   }): Promise<string> {
@@ -399,9 +422,9 @@ describe('disableCodeReviewForActionRequiredFailure', () => {
     await db.insert(cloud_agent_code_reviews).values({
       id,
       owned_by_user_id: params.ownerId ?? testUser.id,
-      repo_full_name: `clone-timeout-test/repo-${id}`,
+      repo_full_name: params.repoFullName ?? `clone-timeout-test/repo-${id}`,
       pr_number: 1,
-      pr_url: `https://example.com/clone-timeout-test/repo-${id}/pull/1`,
+      pr_url: params.prUrl ?? `https://example.com/clone-timeout-test/repo-${id}/pull/1`,
       pr_title: 'Test PR',
       pr_author: 'author',
       base_ref: 'main',
@@ -736,10 +759,65 @@ describe('disableCodeReviewForActionRequiredFailure', () => {
     });
 
     const config = await getStoredConfig('gitlab');
+    const state = getCodeReviewActionRequiredState(config);
     expect(config?.is_enabled).toBe(false);
-    expect(getCodeReviewActionRequiredState(config)?.reason).toBe('gitlab_project_access_required');
+    expect(state?.reason).toBe('gitlab_project_access_required');
+    expect(state?.projectFullName).toBe('group/one');
+    expect(state?.projectUrl).toBeUndefined();
+    expect(state?.lastErrorMessage).toContain('for group/one.');
     expect(config?.config).toEqual(expect.objectContaining(selection));
     expect(mockSendCodeReviewDisabledEmail).toHaveBeenCalledTimes(1);
+    expect(mockSendCodeReviewDisabledEmail).toHaveBeenCalledWith(
+      testUser.google_user_email,
+      expect.objectContaining({
+        reason: expect.stringContaining('for group/one.'),
+        recoveryUrl: `mailto:${SUPPORT_EMAIL}?subject=GitLab%20project%20access%20tokens%20for%20Code%20Reviewer`,
+        recoveryLabel: 'Contact support',
+      })
+    );
+  });
+
+  it('stores GitLab review project details and emails the project settings link', async () => {
+    const owner = { type: 'user' as const, id: testUser.id, userId: testUser.id };
+    await insertGitLabConfig({
+      selected_repository_ids: [101],
+      manually_added_repositories: [
+        { id: 101, name: 'one', full_name: 'group/one', private: false },
+      ],
+    });
+    const reviewId = await seedFailedReview({
+      platform: 'gitlab',
+      platformProjectId: 101,
+      repoFullName: 'group/one',
+      prUrl: 'https://gitlab.example.com/group/one/-/merge_requests/7',
+      errorMessage:
+        'Dispatch failed: Failed to create Project Access Token for GitLab code review on group/one. Error: GitLab create Project Access Token failed: 400 - {"message":"400 Bad request - User does not have permission"}',
+    });
+
+    await disableCodeReviewForActionRequiredFailure({
+      owner,
+      platform: 'gitlab',
+      reviewId,
+      reason: 'gitlab_project_access_required',
+      errorMessage:
+        'Dispatch failed: Failed to create Project Access Token for GitLab code review on group/one. Error: GitLab create Project Access Token failed: 400 - {"message":"400 Bad request - User does not have permission"}',
+    });
+
+    const config = await getStoredConfig('gitlab');
+    const state = getCodeReviewActionRequiredState(config);
+    expect(config?.is_enabled).toBe(false);
+    expect(state?.projectFullName).toBe('group/one');
+    expect(state?.projectUrl).toBe('https://gitlab.example.com/group/one');
+    expect(state?.lastErrorMessage).toContain('for group/one.');
+    expect(mockSendCodeReviewDisabledEmail).toHaveBeenCalledTimes(1);
+    expect(mockSendCodeReviewDisabledEmail).toHaveBeenCalledWith(
+      testUser.google_user_email,
+      expect.objectContaining({
+        reason: expect.stringContaining('for group/one.'),
+        recoveryUrl: 'https://gitlab.example.com/group/one/-/settings/access_tokens',
+        recoveryLabel: 'Open project access token settings',
+      })
+    );
   });
 
   it('resolves the failing GitLab project from the review when platformProjectId is omitted', async () => {

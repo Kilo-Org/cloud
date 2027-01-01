@@ -21,13 +21,15 @@ export function CodeReviewActionRequiredAlert({
   platform,
   compact = false,
 }: CodeReviewActionRequiredAlertProps) {
-  const copy = getCodeReviewActionRequiredCopy(actionRequired.reason);
+  const copy = getCodeReviewActionRequiredCopy(actionRequired.reason, actionRequired);
   const recoveryHref = getCodeReviewActionRequiredRecoveryHref(
     actionRequired.reason,
     organizationId,
-    platform
+    platform,
+    actionRequired
   );
   const isMailto = recoveryHref.startsWith('mailto:');
+  const isExternalHttp = /^https?:\/\//i.test(recoveryHref);
 
   const cta = (
     <Button
@@ -36,8 +38,11 @@ export function CodeReviewActionRequiredAlert({
       asChild
       className="min-h-11 focus-visible:ring-[3px] focus-visible:ring-ring/50 sm:min-h-9"
     >
-      {isMailto ? (
-        <a href={recoveryHref}>
+      {isMailto || isExternalHttp ? (
+        <a
+          href={recoveryHref}
+          {...(isExternalHttp ? { target: '_blank', rel: 'noopener noreferrer' } : {})}
+        >
           {copy.recoveryLabel}
           <ExternalLink className="h-3 w-3" aria-hidden="true" />
         </a>

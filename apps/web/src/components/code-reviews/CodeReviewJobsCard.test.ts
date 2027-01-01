@@ -448,6 +448,70 @@ describe('CodeReviewJobsCard', () => {
     expect(findButton(dom.container, 'Retry')).toBeDefined();
   });
 
+  it('links a GitLab project access failure to the affected project access token settings', async () => {
+    await render(
+      'gitlab',
+      {
+        isLoading: false,
+        data: {
+          success: true,
+          reviews: [
+            {
+              ...REVIEW,
+              platform: 'gitlab',
+              status: 'failed',
+              terminal_reason: 'gitlab_project_access_required',
+              pr_title: 'GitLab merge request',
+              repo_full_name: 'group/project',
+              pr_url: 'https://gitlab.example.com/group/project/-/merge_requests/12',
+            },
+          ],
+          total: 1,
+          hasMore: false,
+        },
+      },
+      'org-1'
+    );
+
+    const settingsLink = Array.from(dom.container.querySelectorAll('a')).find(anchor =>
+      anchor.textContent?.includes('Open project access token settings')
+    );
+    expect(settingsLink?.getAttribute('href')).toBe(
+      'https://gitlab.example.com/group/project/-/settings/access_tokens'
+    );
+    expect(settingsLink?.getAttribute('target')).toBe('_blank');
+    expect(settingsLink?.getAttribute('rel')).toBe('noopener noreferrer');
+    expect(findButton(dom.container, 'Retry')).toBeUndefined();
+  });
+
+  it('falls back to support contact when a GitLab project access failure has no safe project URL', async () => {
+    await render('gitlab', {
+      isLoading: false,
+      data: {
+        success: true,
+        reviews: [
+          {
+            ...REVIEW,
+            platform: 'gitlab',
+            status: 'failed',
+            terminal_reason: 'gitlab_project_access_required',
+            pr_title: 'GitLab merge request',
+            repo_full_name: 'group/project',
+            pr_url: 'javascript:alert(1)',
+          },
+        ],
+        total: 1,
+        hasMore: false,
+      },
+    });
+
+    const supportLink = Array.from(dom.container.querySelectorAll('a')).find(anchor =>
+      anchor.textContent?.includes('Contact support')
+    );
+    expect(supportLink?.getAttribute('href')).toMatch(/^mailto:/);
+    expect(dom.container.textContent).not.toContain('/integrations/gitlab');
+  });
+
   it('shows a GitLab reconnect link alongside Retry for a rejected GitLab credential', async () => {
     const errorMessage = new GitLabReviewCredentialRejectedError('integration-1', 'group/project')
       .message;

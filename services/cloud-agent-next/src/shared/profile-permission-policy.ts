@@ -74,10 +74,14 @@ function tokensEqual(left: readonly GlobToken[], right: readonly GlobToken[]): b
   return true;
 }
 
-function globTokenToRegexSource(token: GlobToken): string {
-  if (token.kind === 'run') return '.*';
-  if (token.kind === 'one') return '.';
-  return token.value.replace(/[.+^${}()|[\]\\]/g, '\\$&');
+function globSource(tokens: readonly GlobToken[]): string {
+  return tokens
+    .map(token => {
+      if (token.kind === 'run') return '.*';
+      if (token.kind === 'one') return '.';
+      return token.value.replace(/[.+^${}()|[\]\\]/g, '\\$&');
+    })
+    .join('');
 }
 
 function isOptionalTrailingSpaceRun(
@@ -94,7 +98,7 @@ function isOptionalTrailingSpaceRun(
 /**
  * Match a command or pattern with the CLI's rule syntax. A permission rule is
  * anchored at both ends of the whole value, `*` matches any run of characters,
- * and `?` matches one.
+ * and `?` matches one. A trailing ` *` is optional, as tokenized.
  */
 const COMPILED_PERMISSION_PATTERN_CACHE = new Map<string, RegExp>();
 const MAX_COMPILED_PERMISSION_PATTERN_CACHE = 16_384;
@@ -103,12 +107,12 @@ function compileKiloPermissionPattern(pattern: string): RegExp {
   const cached = COMPILED_PERMISSION_PATTERN_CACHE.get(pattern);
   if (cached) return cached;
   const branches = tokenizeGlobPattern(pattern);
-  const first = branches[0] ?? [];
+  const base = branches[0] ?? [];
   const second = branches[1];
   const escapedSource =
-    branches.length === 2 && second !== undefined && isOptionalTrailingSpaceRun(first, second)
-      ? `${first.map(globTokenToRegexSource).join('')}(?: .*)?`
-      : `(?:${branches.map(branch => branch.map(globTokenToRegexSource).join('')).join('|')})`;
+    branches.length === 2 && second !== undefined && isOptionalTrailingSpaceRun(base, second)
+      ? `${globSource(base)}(?: .*)?`
+      : `(?:${branches.map(globSource).join('|')})`;
   const compiled = new RegExp(`^${escapedSource}$`, 's');
   if (COMPILED_PERMISSION_PATTERN_CACHE.size >= MAX_COMPILED_PERMISSION_PATTERN_CACHE) {
     const oldest = COMPILED_PERMISSION_PATTERN_CACHE.keys().next().value;

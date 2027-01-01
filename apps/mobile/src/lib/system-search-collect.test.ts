@@ -1265,11 +1265,10 @@ describe('collectSystemSearchDocuments session catalog', () => {
     expect(sessions).toEqual([{ id: 'personal', title: 'Personal session' }]);
   });
 
-  it('publishes the catalog only from a settled read of an openable scope', async () => {
-    // The publish replaces the device's titles, so it needs a read of a scope
-    // the account can open: a settled read of any other scope carries only
-    // that scope's rows, and replacing with them would drop the titles the run
-    // did not re-read.
+  it('publishes an empty catalog when the only settled read belongs to a revoked organization', async () => {
+    // The membership list settled without this organization, so its cached
+    // rows are revoked. Publishing an empty catalog clears the device's stored
+    // titles instead of leaving the revoked organization's sessions offered.
     const client = new QueryClient();
     client.setQueryData(
       [['cliSessionsV2', 'list'], { type: 'infinite', input: { organizationId: 'org-1' } }],
@@ -1286,7 +1285,47 @@ describe('collectSystemSearchDocuments session catalog', () => {
 
     const { sessions } = await collectSystemSearchDocuments(client);
 
+    expect(sessions).toEqual([]);
+  });
+
+  it('keeps the catalog untouched when no sessions read settled', async () => {
+    // A cold launch collects before the history loads. A settled membership
+    // list alone is not evidence that a scope's sessions were read, so the
+    // stored catalog must be preserved.
+    const client = new QueryClient();
+    client.setQueryData(ORGANIZATIONS_KEY, [{ organizationId: 'org-2' }]);
+
+    const { sessions } = await collectSystemSearchDocuments(client);
+
     expect(sessions).toBeNull();
+  });
+
+  it('attributes a row missing its organization to the query scope', async () => {
+    // The organization list dropped org-1 while another openable scope settled.
+    // A row from org-1's query that omits organization_id still belongs to
+    // org-1 and must not pass the catalog filter as a personal session.
+    const client = new QueryClient();
+    client.setQueryData(SESSION_LIST_KEY, {
+      pages: [
+        { cliSessions: [{ session_id: 'personal', title: 'Personal session' }], nextCursor: null },
+      ],
+    });
+    client.setQueryData(
+      [['cliSessionsV2', 'list'], { type: 'infinite', input: { organizationId: 'org-1' } }],
+      {
+        pages: [
+          {
+            cliSessions: [{ session_id: 'org-session', title: 'Org session' }],
+            nextCursor: null,
+          },
+        ],
+      }
+    );
+    client.setQueryData(ORGANIZATIONS_KEY, [{ organizationId: 'org-2' }]);
+
+    const { sessions } = await collectSystemSearchDocuments(client);
+
+    expect(sessions).toEqual([{ id: 'personal', title: 'Personal session' }]);
   });
 
   it('leaves an unattributed live session out of a published picker', async () => {

@@ -22,7 +22,12 @@ import {
   type SessionCatalogEntry,
   type SystemSearchCollection,
 } from '@/lib/system-search-collect';
-import { planSystemSearchUpdate, type SystemSearchDocument } from '@/lib/system-search-entries';
+import {
+  isClosedOrganizationScope,
+  planSystemSearchUpdate,
+  sourceKeysOfIndexedDocument,
+  type SystemSearchDocument,
+} from '@/lib/system-search-entries';
 
 /** How long a burst of cache writes coalesces before one sync runs. */
 const SYSTEM_SEARCH_SYNC_COALESCE_MS = 750;
@@ -159,6 +164,13 @@ export class SystemSearchIndexSync {
     expiresAt: number;
     entries: readonly SessionCatalogEntry[];
   } | null = null;
+  /**
+   * The auth epoch for which a revoked organization forced the native catalog
+   * clear, when that clear has not succeeded yet. The index ledger advances in
+   * the same run, so later runs may no longer carry the removed entries; this
+   * keeps the clear retryable until it lands.
+   */
+  private pendingRevokedCatalogClearEpoch: number | null = null;
 
   constructor(deps: SystemSearchSyncDeps) {
     // Copy the inputs so a caller cannot retarget this owner by changing them.
@@ -311,6 +323,12 @@ export class SystemSearchIndexSync {
       if (this.sessionCatalogCache !== null && this.sessionCatalogCache.epoch !== epoch) {
         this.sessionCatalogCache = null;
       }
+      if (
+        this.pendingRevokedCatalogClearEpoch !== null &&
+        this.pendingRevokedCatalogClearEpoch !== epoch
+      ) {
+        this.pendingRevokedCatalogClearEpoch = null;
+      }
       if (!this.deps.isEnabled()) {
         return { result: 'skipped', synced: false };
       }
@@ -320,8 +338,9 @@ export class SystemSearchIndexSync {
         this.deps.collect(),
         this.deps.fingerprints(),
       ]);
+      const indexed = indexedDocuments(fingerprints);
       const plan = planSystemSearchUpdate({
-        indexed: indexedDocuments(fingerprints),
+        indexed,
         documents: documents.documents,
         observedSources: documents.observedSources,
         accessibleOrganizations: documents.accessibleOrganizations,
@@ -357,7 +376,30 @@ export class SystemSearchIndexSync {
       // cold launch, or the list entry a rename dropped while it refetches).
       // The device keeps the titles it already stored: replacing them with the
       // none this run saw would break every saved shortcut that names one.
-      const catalog = documents.sessions;
+      // The one exception is when the plan removes an indexed entry from a
+      // closed organization scope: that evidence is strong enough to clear the
+      // catalog too, so revoked organization titles do not stay exposed.
+      const accessibleOrganizations = documents.accessibleOrganizations;
+      const closedOrganizationRemoved =
+        documents.sessions === null &&
+        accessibleOrganizations !== null &&
+        plan.remove.length > 0 &&
+        (() => {
+          const removed = new Set(plan.remove);
+          return indexed.some(
+            document =>
+              removed.has(document.id) &&
+              sourceKeysOfIndexedDocument(document).some(source =>
+                isClosedOrganizationScope(source, accessibleOrganizations)
+              )
+          );
+        })();
+      if (closedOrganizationRemoved) {
+        this.pendingRevokedCatalogClearEpoch = epoch;
+      }
+      const catalog =
+        documents.sessions ??
+        (closedOrganizationRemoved || this.pendingRevokedCatalogClearEpoch === epoch ? [] : null);
       if (applySessions !== undefined && catalog !== null) {
         // The index write awaited, so the fences are read once more for the
         // second write: the catalog is account-scoped for the same reason.
@@ -382,6 +424,7 @@ export class SystemSearchIndexSync {
             this.sessionCatalogCache = null;
             throw error;
           }
+          this.pendingRevokedCatalogClearEpoch = null;
           this.sessionCatalogCache = {
             epoch,
             expiresAt: Date.now() + SYSTEM_SEARCH_SESSION_CATALOG_TTL_MS,

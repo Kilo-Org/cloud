@@ -590,7 +590,7 @@ export function planSystemSearchUpdate(input: {
  * remove another organization's rows. Every other document — a session or a
  * finding, whose id already carries its scope — falls back to the id.
  */
-function sourceKeysOfIndexedDocument(document: SystemSearchDocument): string[] {
+export function sourceKeysOfIndexedDocument(document: SystemSearchDocument): string[] {
   let cached = sourceKeysByDocument.get(document);
   if (
     cached === undefined ||
@@ -619,7 +619,7 @@ function sourceKeysOfIndexedDocument(document: SystemSearchDocument): string[] {
  * personal and account-level scopes belong to no organization, so neither is
  * ever evidence of a loss.
  */
-function isClosedOrganizationScope(
+export function isClosedOrganizationScope(
   source: string,
   accessibleOrganizations: ReadonlySet<string> | null | undefined
 ): boolean {

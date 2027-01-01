@@ -5492,6 +5492,19 @@
       "sandboxRetry": "Reîncearcă opțiunile de sandbox",
       "sandboxDedicatedLegacy": "Standard dedicat (legacy)",
       "sandboxUnavailableSuffix": "(indisponibil)"
+    },
+    "environments": {
+      "title": "Medii Cloud Agent",
+      "subtitle": "Gestionează mediile de repository pentru sesiunile Cloud Agent.",
+      "new": "Mediu nou",
+      "create": "Creează mediu",
+      "editA11y": "Editează {{name}}",
+      "deleteA11y": "Șterge {{name}}",
+      "emptyTitle": "Nu există medii încă",
+      "emptyDescription": "Creează un mediu pentru a reutiliza configurarea, variabilele și secretele în sesiunile Cloud Agent.",
+      "deleteMessage": "Sesiunile Cloud Agent nu vor mai folosi {{name}}. Această acțiune nu poate fi anulată.",
+      "webTitle": "Editor de medii",
+      "webDescription": "Creează și editează medii în setările Cloud Agent de pe web."
     }
   },
   "sessionShare": {

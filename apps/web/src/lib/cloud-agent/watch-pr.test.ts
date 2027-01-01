@@ -110,7 +110,7 @@ const watch = {
   generation: 1,
   policy,
   projection: emptyWatchPrProjection(),
-  expires_at: '2099-01-01 00:00:00+00',
+  expires_at: new Date(Date.now() + 3_600_000).toISOString(),
   created_at: '2026-10-14 01:16:12.945+00',
   updated_at: '2026-10-14 01:16:12.945+00',
   last_event_at: '2026-10-14 01:17:12.945+00',

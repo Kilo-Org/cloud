@@ -123,10 +123,14 @@ async function provisionTestPartitions(testDb: TestPartitionDb): Promise<void> {
     );
   }
 
-  const { errors: manualLabelErrors } = await provisionManualRequestLabelPartitions(testDb);
-  if (manualLabelErrors.length > 0) {
-    const [{ name, error }] = manualLabelErrors;
-    throw new Error(`Failed to create manual request label partition ${name}`, { cause: error });
+  // Auto-routing turn fixtures use fixed December 2026 timestamps in addition to the current
+  // month; provision both windows so label partitions exist regardless of when the template runs.
+  for (const now of [new Date(), new Date('2026-12-01T00:00:00.000Z')]) {
+    const { errors: manualLabelErrors } = await provisionManualRequestLabelPartitions(testDb, now);
+    if (manualLabelErrors.length > 0) {
+      const [{ name, error }] = manualLabelErrors;
+      throw new Error(`Failed to create manual request label partition ${name}`, { cause: error });
+    }
   }
 
   const { errors: usageHourlyPartitionErrors } = await provisionUsageHourlyPartitions(testDb);

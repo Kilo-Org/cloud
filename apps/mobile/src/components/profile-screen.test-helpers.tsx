@@ -223,6 +223,7 @@ vi.mock('@/components/ui/icons', () => ({
   Building2: 'Building2',
   Check: 'Check',
   ChevronDown: 'ChevronDown',
+  FolderGit2: 'FolderGit2',
   GitMerge: 'GitMerge',
   GitPullRequest: 'GitPullRequest',
   Globe: 'Globe',

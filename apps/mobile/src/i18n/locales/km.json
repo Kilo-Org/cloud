@@ -5301,6 +5301,19 @@
       "sandboxRetry": "ព្យាយាមផ្ទុកជម្រើស Sandbox ម្ដងទៀត",
       "sandboxDedicatedLegacy": "Dedicated Standard (ចាស់)",
       "sandboxUnavailableSuffix": "(មិនអាចប្រើបាន)"
+    },
+    "environments": {
+      "title": "បរិស្ថាន Cloud Agent",
+      "subtitle": "គ្រប់គ្រងបរិស្ថានឃ្លាំងកូដសម្រាប់វគ្គ Cloud Agent។",
+      "new": "បរិស្ថានថ្មី",
+      "create": "បង្កើតបរិស្ថាន",
+      "editA11y": "កែសម្រួល {{name}}",
+      "deleteA11y": "លុប {{name}}",
+      "emptyTitle": "មិនទាន់មានបរិស្ថាននៅឡើយទេ",
+      "emptyDescription": "បង្កើតបរិស្ថាន ដើម្បីប្រើឡើងវិញនូវការរៀបចំ អថេរ និងអាថ៌កំបាំង នៅទូទាំងវគ្គ Cloud Agent។",
+      "deleteMessage": "វគ្គ Cloud Agent នឹងលែងប្រើ {{name}} ទៀតទេ។ មិនអាចត្រឡប់ក្រោយវិញបានទេ។",
+      "webTitle": "កម្មវិធីកែសម្រួលបរិស្ថាន",
+      "webDescription": "បង្កើត និងកែសម្រួលបរិស្ថាននៅក្នុងការកំណត់ Cloud Agent នៅលើវេប។"
     }
   },
   "sessionShare": {

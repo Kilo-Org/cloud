@@ -5393,6 +5393,19 @@
       "sandboxRetry": "Опитайте отново да заредите опциите за пясъчник",
       "sandboxDedicatedLegacy": "Отделен стандартен (наследен)",
       "sandboxUnavailableSuffix": "(не е наличен)"
+    },
+    "environments": {
+      "title": "Среди на Cloud Agent",
+      "subtitle": "Управлявайте среди на хранилища за сесии на Cloud Agent.",
+      "new": "Нова среда",
+      "create": "Създайте среда",
+      "editA11y": "Редактирай {{name}}",
+      "deleteA11y": "Изтрий {{name}}",
+      "emptyTitle": "Все още няма среди",
+      "emptyDescription": "Създайте среда, за да използвате повторно настройката, променливите и тайните в сесиите на Cloud Agent.",
+      "deleteMessage": "Сесиите на Cloud Agent вече няма да използват {{name}}. Това не може да бъде отменено.",
+      "webTitle": "Редактор на среда",
+      "webDescription": "Създавайте и редактирайте среди в настройките на Cloud Agent в уеб версията."
     }
   },
   "sessionShare": {

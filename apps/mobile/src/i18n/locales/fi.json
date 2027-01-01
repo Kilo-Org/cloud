@@ -5393,6 +5393,19 @@
       "sandboxRetry": "Yritä ladata hiekkalaatikkovaihtoehdot uudelleen",
       "sandboxDedicatedLegacy": "Dedicated Standard (vanha)",
       "sandboxUnavailableSuffix": "(ei käytettävissä)"
+    },
+    "environments": {
+      "title": "Cloud Agent -ympäristöt",
+      "subtitle": "Hallinnoi tietovarastojen ympäristöjä Cloud Agent -istunnoille.",
+      "new": "Uusi ympäristö",
+      "create": "Luo ympäristö",
+      "editA11y": "Muokkaa kohdetta {{name}}",
+      "deleteA11y": "Poista kohde {{name}}",
+      "emptyTitle": "Ei ympäristöjä vielä",
+      "emptyDescription": "Luo ympäristö, jonka asetuksia, muuttujia ja salaisuuksia voit käyttää uudelleen Cloud Agent -istunnoissa.",
+      "deleteMessage": "Cloud Agent -istunnot eivät enää käytä ympäristöä {{name}}. Tätä ei voi perua.",
+      "webTitle": "Ympäristöeditori",
+      "webDescription": "Luo ja muokkaa ympäristöjä Cloud Agent -asetuksissa verkossa."
     }
   },
   "sessionShare": {

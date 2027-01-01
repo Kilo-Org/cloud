@@ -5393,6 +5393,19 @@
       "sandboxRetry": "Subukan ulit ang mga opsyon sa sandbox",
       "sandboxDedicatedLegacy": "Dedikadong Standard (legacy)",
       "sandboxUnavailableSuffix": "(hindi available)"
+    },
+    "environments": {
+      "title": "Mga kapaligiran ng Cloud Agent",
+      "subtitle": "Pamahalaan ang mga kapaligiran ng repository para sa mga session ng Cloud Agent.",
+      "new": "Bagong kapaligiran",
+      "create": "Gumawa ng kapaligiran",
+      "editA11y": "I-edit ang {{name}}",
+      "deleteA11y": "Tanggalin ang {{name}}",
+      "emptyTitle": "Wala pang kapaligiran",
+      "emptyDescription": "Gumawa ng kapaligiran para muling gamitin ang setup, mga variable, at mga secret sa mga session ng Cloud Agent.",
+      "deleteMessage": "Hindi na gagamitin ng mga session ng Cloud Agent ang {{name}}. Hindi na ito maibabalik.",
+      "webTitle": "Editor ng kapaligiran",
+      "webDescription": "Gumawa at mag-edit ng mga kapaligiran sa mga setting ng Cloud Agent sa web."
     }
   },
   "sessionShare": {

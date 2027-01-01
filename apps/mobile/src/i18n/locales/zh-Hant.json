@@ -5301,6 +5301,19 @@
       "sandboxRetry": "重試載入沙箱選項",
       "sandboxDedicatedLegacy": "專用標準（舊版）",
       "sandboxUnavailableSuffix": "（無法使用）"
+    },
+    "environments": {
+      "title": "Cloud Agent 環境",
+      "subtitle": "管理 Cloud Agent 工作階段的儲存庫環境。",
+      "new": "新增環境",
+      "create": "建立環境",
+      "editA11y": "編輯 {{name}}",
+      "deleteA11y": "刪除 {{name}}",
+      "emptyTitle": "尚無環境",
+      "emptyDescription": "建立環境，以便在 Cloud Agent 工作階段之間重複使用設定、變數和密鑰。",
+      "deleteMessage": "Cloud Agent 工作階段將不再使用 {{name}}。此動作無法復原。",
+      "webTitle": "環境編輯器",
+      "webDescription": "在網頁版的 Cloud Agent 設定中建立及編輯環境。"
     }
   },
   "sessionShare": {

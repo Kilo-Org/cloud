@@ -5591,6 +5591,19 @@
       "sandboxRetry": "Повторити завантаження варіантів пісочниці",
       "sandboxDedicatedLegacy": "Виділений стандарт (застарілий)",
       "sandboxUnavailableSuffix": "(недоступна)"
+    },
+    "environments": {
+      "title": "Середовища Cloud Agent",
+      "subtitle": "Керуйте середовищами репозиторіїв для сеансів Cloud Agent.",
+      "new": "Нове середовище",
+      "create": "Створити середовище",
+      "editA11y": "Редагувати {{name}}",
+      "deleteA11y": "Видалити {{name}}",
+      "emptyTitle": "Середовищ ще немає",
+      "emptyDescription": "Створіть середовище, щоб повторно використовувати налаштування, змінні та секрети в сеансах Cloud Agent.",
+      "deleteMessage": "Сеанси Cloud Agent більше не використовуватимуть {{name}}. Цю дію не можна скасувати.",
+      "webTitle": "Редактор середовища",
+      "webDescription": "Створюйте та редагуйте середовища в налаштуваннях Cloud Agent у вебверсії."
     }
   },
   "sessionShare": {

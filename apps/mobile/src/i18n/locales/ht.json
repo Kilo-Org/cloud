@@ -5393,6 +5393,19 @@
       "sandboxRetry": "Eseye ankò opsyon sandbox yo",
       "sandboxDedicatedLegacy": "Estanda dedye (ansyen)",
       "sandboxUnavailableSuffix": "(pa disponib)"
+    },
+    "environments": {
+      "title": "Anviwònman Cloud Agent",
+      "subtitle": "Jere anviwònman depo yo pou sesyon Cloud Agent yo.",
+      "new": "Nouvo anviwònman",
+      "create": "Kreye anviwònman",
+      "editA11y": "Modifye {{name}}",
+      "deleteA11y": "Efase {{name}}",
+      "emptyTitle": "Pa gen anviwònman ankò",
+      "emptyDescription": "Kreye yon anviwònman pou reutilize konfigirasyon, varyab ak sekrè yo nan tout sesyon Cloud Agent yo.",
+      "deleteMessage": "Sesyon Cloud Agent yo p ap itilize {{name}} ankò. Sa pa ka defèt.",
+      "webTitle": "Editè anviwònman",
+      "webDescription": "Kreye ak modifye anviwònman nan paramèt Cloud Agent sou wèb la."
     }
   },
   "sessionShare": {

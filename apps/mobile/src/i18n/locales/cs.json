@@ -5591,6 +5591,19 @@
       "sandboxRetry": "Znovu načíst možnosti sandboxu",
       "sandboxDedicatedLegacy": "Vyhrazený Standard (starší)",
       "sandboxUnavailableSuffix": "(nedostupné)"
+    },
+    "environments": {
+      "title": "Prostředí Cloud Agenta",
+      "subtitle": "Spravujte prostředí repozitářů pro relace Cloud Agenta.",
+      "new": "Nové prostředí",
+      "create": "Vytvořit prostředí",
+      "editA11y": "Upravit {{name}}",
+      "deleteA11y": "Smazat {{name}}",
+      "emptyTitle": "Zatím žádná prostředí",
+      "emptyDescription": "Vytvořte prostředí pro opakované použití nastavení, proměnných a tajných údajů napříč relacemi Cloud Agenta.",
+      "deleteMessage": "Relace Cloud Agenta již nebudou používat {{name}}. Tuto akci nelze vrátit zpět.",
+      "webTitle": "Editor prostředí",
+      "webDescription": "Vytvářejte a upravujte prostředí v nastavení Cloud Agenta na webu."
     }
   },
   "sessionShare": {

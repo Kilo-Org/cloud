@@ -5393,6 +5393,19 @@
       "sandboxRetry": "স্যান্ডবক্স অপশন আবার চেষ্টা করুন",
       "sandboxDedicatedLegacy": "ডেডিকেটেড স্ট্যান্ডার্ড (লিগ্যাসি)",
       "sandboxUnavailableSuffix": "(উপলব্ধ নেই)"
+    },
+    "environments": {
+      "title": "Cloud Agent পরিবেশ",
+      "subtitle": "Cloud Agent সেশনের জন্য রিপোজিটরি পরিবেশ পরিচালনা করুন।",
+      "new": "নতুন পরিবেশ",
+      "create": "পরিবেশ তৈরি করুন",
+      "editA11y": "{{name}} সম্পাদনা করুন",
+      "deleteA11y": "{{name}} মুছে ফেলুন",
+      "emptyTitle": "এখনও কোনো পরিবেশ নেই",
+      "emptyDescription": "Cloud Agent সেশনগুলিতে সেটআপ, ভেরিয়েবল ও সিক্রেট পুনরায় ব্যবহার করতে একটি পরিবেশ তৈরি করুন।",
+      "deleteMessage": "Cloud Agent সেশন আর {{name}} ব্যবহার করবে না। এটি পূর্বাবস্থায় ফেরানো যাবে না।",
+      "webTitle": "পরিবেশ এডিটর",
+      "webDescription": "ওয়েবে Cloud Agent সেটিংসে পরিবেশ তৈরি ও সম্পাদনা করুন।"
     }
   },
   "sessionShare": {

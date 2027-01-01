@@ -1469,6 +1469,14 @@ describe('named policy v2 member snapshot', () => {
         expected: 'invalid',
       },
       {
+        label: 'non-string org_permission_policy entry',
+        setConfig: () =>
+          setConfig({
+            organization_features: { org_permission_policy: [organizationId, 1] },
+          }),
+        expected: 'invalid',
+      },
+      {
         label: 'missing organization_features key',
         setConfig: () => setConfig({}),
         expected: 'disabled',

@@ -5393,6 +5393,19 @@
       "sandboxRetry": "Sandbox seçimləri üçün yenidən cəhd et",
       "sandboxDedicatedLegacy": "Fərdi Standart (köhnə)",
       "sandboxUnavailableSuffix": "(mövcud deyil)"
+    },
+    "environments": {
+      "title": "Cloud Agent mühitləri",
+      "subtitle": "Cloud Agent sessiyaları üçün repozitoriya mühitlərini idarə edin.",
+      "new": "Yeni mühit",
+      "create": "Mühit yaradın",
+      "editA11y": "{{name}} redaktə et",
+      "deleteA11y": "{{name}} sil",
+      "emptyTitle": "Hələ mühit yoxdur",
+      "emptyDescription": "Quraşdırmanı, dəyişənləri və sirləri Cloud Agent sessiyaları üzrə təkrar istifadə etmək üçün mühit yaradın.",
+      "deleteMessage": "Cloud Agent sessiyaları artıq {{name}} istifadə etməyəcək. Bu geri qaytarıla bilməz.",
+      "webTitle": "Mühit redaktoru",
+      "webDescription": "Mühitləri veb versiyada Cloud Agent ayarlarında yaradın və redaktə edin."
     }
   },
   "sessionShare": {

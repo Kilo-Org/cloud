@@ -5393,6 +5393,19 @@
       "sandboxRetry": "ਸੈਂਡਬਾਕਸ ਵਿਕਲਪਾਂ ਦੀ ਦੁਬਾਰਾ ਕੋਸ਼ਿਸ਼ ਕਰੋ",
       "sandboxDedicatedLegacy": "ਡੈਡੀਕੇਟਿਡ ਸਟੈਂਡਰਡ (ਲੈਗੇਸੀ)",
       "sandboxUnavailableSuffix": "(ਉਪਲਬਧ ਨਹੀਂ)"
+    },
+    "environments": {
+      "title": "Cloud Agent ਵਾਤਾਵਰਣ",
+      "subtitle": "Cloud Agent ਸੈਸ਼ਨਾਂ ਲਈ ਰਿਪੋਜ਼ਟਰੀ ਵਾਤਾਵਰਣ ਪ੍ਰਬੰਧਿਤ ਕਰੋ।",
+      "new": "ਨਵਾਂ ਵਾਤਾਵਰਣ",
+      "create": "ਵਾਤਾਵਰਣ ਬਣਾਓ",
+      "editA11y": "{{name}} ਸੋਧੋ",
+      "deleteA11y": "{{name}} ਮਿਟਾਓ",
+      "emptyTitle": "ਹਾਲੇ ਕੋਈ ਵਾਤਾਵਰਣ ਨਹੀਂ",
+      "emptyDescription": "Cloud Agent ਸੈਸ਼ਨਾਂ ਵਿੱਚ ਸੈੱਟਅੱਪ, ਵੈਰੀਏਬਲ ਅਤੇ ਸੀਕਰੇਟ ਦੁਬਾਰਾ ਵਰਤਣ ਲਈ ਇੱਕ ਵਾਤਾਵਰਣ ਬਣਾਓ।",
+      "deleteMessage": "Cloud Agent ਸੈਸ਼ਨ ਹੁਣ {{name}} ਦੀ ਵਰਤੋਂ ਨਹੀਂ ਕਰਨਗੇ। ਇਸਨੂੰ ਵਾਪਸ ਨਹੀਂ ਕੀਤਾ ਜਾ ਸਕਦਾ।",
+      "webTitle": "ਵਾਤਾਵਰਣ ਸੰਪਾਦਕ",
+      "webDescription": "ਵੈੱਬ 'ਤੇ Cloud Agent ਸੈਟਿੰਗਾਂ ਵਿੱਚ ਵਾਤਾਵਰਣ ਬਣਾਓ ਅਤੇ ਸੋਧੋ।"
     }
   },
   "sessionShare": {

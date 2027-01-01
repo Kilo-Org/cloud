@@ -5393,6 +5393,19 @@
       "sandboxRetry": "ସାଣ୍ଡବକ୍ସ ବିକଳ୍ପ ପୁଣି ଚେଷ୍ଟା କରନ୍ତୁ",
       "sandboxDedicatedLegacy": "ଡେଡିକେଟେଡ୍ ଷ୍ଟାଣ୍ଡାର୍ଡ (ଲେଗାସି)",
       "sandboxUnavailableSuffix": "(ଉପଲବ୍ଧ ନାହିଁ)"
+    },
+    "environments": {
+      "title": "Cloud Agent ପରିବେଶ",
+      "subtitle": "Cloud Agent ସେସନ୍ ପାଇଁ ରିପୋଜିଟୋରୀ ପରିବେଶ ପରିଚାଳନା କରନ୍ତୁ।",
+      "new": "ନୂଆ ପରିବେଶ",
+      "create": "ପରିବେଶ ସୃଷ୍ଟି କରନ୍ତୁ",
+      "editA11y": "{{name}} ସମ୍ପାଦନ କରନ୍ତୁ",
+      "deleteA11y": "{{name}} ବିଲୋପ କରନ୍ତୁ",
+      "emptyTitle": "ଏପର୍ଯ୍ୟନ୍ତ କୌଣସି ପରିବେଶ ନାହିଁ",
+      "emptyDescription": "Cloud Agent ସେସନ୍‌ଗୁଡ଼ିକରେ ସେଟଅପ୍, ଭେରିଏବଲ୍ ଏବଂ ସିକ୍ରେଟ୍ ପୁନଃବ୍ୟବହାର କରିବାକୁ ଏକ ପରିବେଶ ସୃଷ୍ଟି କରନ୍ତୁ।",
+      "deleteMessage": "Cloud Agent ସେସନ୍‌ଗୁଡ଼ିକ ଆଉ {{name}} ବ୍ୟବହାର କରିବେ ନାହିଁ। ଏହାକୁ ପୂର୍ବାବସ୍ଥାକୁ ଫେରାଯାଇପାରିବ ନାହିଁ।",
+      "webTitle": "ପରିବେଶ ସମ୍ପାଦକ",
+      "webDescription": "ୱେବ୍‌ରେ Cloud Agent ସେଟିଂସ୍‌ରେ ପରିବେଶ ସୃଷ୍ଟି ଏବଂ ସମ୍ପାଦନ କରନ୍ତୁ।"
     }
   },
   "sessionShare": {

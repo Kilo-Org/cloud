@@ -5393,6 +5393,19 @@
       "sandboxRetry": "የsandbox አማራጮችን እንደገና ይሞክሩ",
       "sandboxDedicatedLegacy": "የተወሰነ መደበኛ (አሮጌ)",
       "sandboxUnavailableSuffix": "(አይገኝም)"
+    },
+    "environments": {
+      "title": "የCloud Agent አካባቢዎች",
+      "subtitle": "የCloud Agent ክፍለ ጊዜዎችን የማከማቻ አካባቢዎች ያስተዳድሩ።",
+      "new": "አዲስ አካባቢ",
+      "create": "አካባቢ ፍጠር",
+      "editA11y": "{{name}}ን አስተካክል",
+      "deleteA11y": "{{name}}ን ሰርዝ",
+      "emptyTitle": "እስካሁን አካባቢዎች የሉም",
+      "emptyDescription": "ዝግጅትን፣ ተለዋዋጮችን እና ምስጢሮችን በCloud Agent ክፍለ ጊዜዎች ላይ በድጋሚ ለመጠቀም አካባቢ ይፍጠሩ።",
+      "deleteMessage": "የCloud Agent ክፍለ ጊዜዎች ከእንግዲህ {{name}}ን አይጠቀሙም። ይህ ሊቀለበስ አይችልም።",
+      "webTitle": "የአካባቢ አርታዒ",
+      "webDescription": "በድር ላይ ባሉ የCloud Agent ቅንብሮች ውስጥ አካባቢዎችን ይፍጠሩ እና ያስተካክሉ።"
     }
   },
   "sessionShare": {

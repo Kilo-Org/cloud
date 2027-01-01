@@ -154,6 +154,9 @@ export function EditWebhookTriggerContent({
         void refetchTrigger();
       },
       onError: err => {
+        if ((err as { data?: { code?: string } }).data?.code === 'CONFLICT') {
+          void refetchTrigger();
+        }
         toast.error(`Failed to update trigger: ${err.message}`);
       },
     })
@@ -215,6 +218,8 @@ export function EditWebhookTriggerContent({
         condenseOnComplete: formData.condenseOnComplete ?? null,
         skipIfRunning: formData.skipIfRunning,
         isActive: formData.isActive,
+        expectedUpdatedAt: triggerData?.updatedAt,
+        expectedIsActive: triggerData?.isActive,
         ...(webhookAuth !== undefined ? { webhookAuth } : {}),
         organizationId: organizationId ?? undefined,
       });
@@ -222,6 +227,8 @@ export function EditWebhookTriggerContent({
     [
       updateTrigger,
       organizationId,
+      triggerData?.updatedAt,
+      triggerData?.isActive,
       triggerIsScheduled,
       triggerWebhookAuthConfigured,
       triggerWebhookAuthHeader,

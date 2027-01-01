@@ -1898,6 +1898,38 @@ describe('TriggerForm save and invoke', () => {
     expect(mounted.onSubmit).not.toHaveBeenCalled();
     expect(toast.error).toHaveBeenCalledWith('Please fix form errors before submitting');
   });
+
+  it('omits isActive when editing another field without toggling activation', () => {
+    const { container, onSubmit } = render({ initialData: initialData('high') });
+    const prompt = container.querySelector<HTMLTextAreaElement>('#promptTemplate');
+    if (!prompt) throw new Error('prompt template missing');
+    changeValue(prompt, 'Edited prompt');
+
+    submit(container);
+
+    const [submission] = onSubmit.mock.calls.at(-1) ?? [];
+    if (!submission) throw new Error('form submission missing');
+    expect(submission.isActive).toBeUndefined();
+  });
+
+  it.each([
+    [true, false],
+    [false, true],
+  ])(
+    'submits isActive when the toggle changes from %s to %s',
+    (initialIsActive, toggledIsActive) => {
+      const { container, onSubmit } = render({
+        initialData: { ...initialData('high'), isActive: initialIsActive },
+      });
+      const toggle = container.querySelector<HTMLInputElement>('#isActive');
+      if (!toggle) throw new Error('activation toggle missing');
+      setCheckbox(toggle, toggledIsActive);
+
+      submit(container);
+
+      expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ isActive: toggledIsActive }));
+    }
+  );
 });
 
 describe('TriggerForm webhook authentication', () => {

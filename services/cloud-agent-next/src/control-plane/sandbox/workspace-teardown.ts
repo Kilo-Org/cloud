@@ -48,6 +48,7 @@ import {
   type WorkspaceSpecSnapshot,
   readWorkspaceSpec,
   requiresExactWorkspaceStop,
+  snapshotWorkspaceSpec,
   workspaceIdleTimeoutMs,
 } from './workspace-spec.js';
 import { FACTORY_EXPLICIT_STOP_PREFIX } from './workspace-stop.js';
@@ -509,8 +510,7 @@ export function pruneDeletedWorkspaceStopRecords(
   db: TeardownDatabase,
   snapshot?: WorkspaceSpecSnapshot
 ): void {
-  const workspace =
-    snapshot?.workspaceSpec !== undefined ? snapshot.workspaceSpec.value : readWorkspaceSpec(db);
+  const workspace = snapshotWorkspaceSpec(db, snapshot, readWorkspaceSpec);
   if (!requiresExactWorkspaceStop(workspace) || workspace.desiredState !== 'deleted') return;
   storage.transactionSync(() => {
     let remaining = WORKSPACE_STOP_PRUNE_BATCH_SIZE;
@@ -530,8 +530,7 @@ export async function workspaceDeletionRetryAt(
   owners: TeardownOwners,
   snapshot?: WorkspaceSpecSnapshot
 ): Promise<number | null> {
-  const workspace =
-    snapshot?.workspaceSpec !== undefined ? snapshot.workspaceSpec.value : readWorkspaceSpec(db);
+  const workspace = snapshotWorkspaceSpec(db, snapshot, readWorkspaceSpec);
   if (workspace?.desiredState !== 'deleted') return null;
   const hasStopRecords =
     requiresExactWorkspaceStop(workspace) &&

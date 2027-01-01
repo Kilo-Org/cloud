@@ -578,6 +578,7 @@ export async function applyAllocationEvent(
           : 'create_exhausted'
     );
   }
+  const closesSocket = effects.some(effect => effect.type === 'close-socket');
   const effectsMayWrite =
     routeFailure !== undefined ||
     previous.kind !== state.kind ||
@@ -587,16 +588,18 @@ export async function applyAllocationEvent(
     event.type === 'hello-accepted' ||
     event.type === 'startup-failed' ||
     event.type === 'stop-requested' ||
-    event.type === 'stop-result';
+    event.type === 'stop-result' ||
+    closesSocket;
   if (effectsMayWrite) {
     invalidateSnapshotWorkspaceSpec(snapshot);
     invalidateSnapshotRoutes(snapshot);
   }
   await owners.routes.applyEffects(previous, state, event, stopReason);
   for (const effect of effects) {
-    await runAllocationEffect(platform, storage, db, owners, effect, state);
+    await runAllocationEffect(platform, storage, db, owners, effect, state, options);
   }
-  return state;
+  // A close-socket effect dispatches socket-closed synchronously and commits the newer state.
+  return closesSocket ? owners.allocation.read() : state;
 }
 
 async function runAllocationEffect(
@@ -605,7 +608,8 @@ async function runAllocationEffect(
   db: AllocationDatabase,
   owners: AllocationEventOwners,
   effect: AllocationEffect,
-  state: AllocationState
+  state: AllocationState,
+  options?: DispatchOptions
 ): Promise<void> {
   switch (effect.type) {
     case 'create':
@@ -623,7 +627,7 @@ async function runAllocationEffect(
       platform.waitUntil(renewAllocationLease(platform, db, owners));
       return;
     case 'close-socket':
-      await closeWrapperConnection(platform, owners, state);
+      await closeWrapperConnection(platform, owners, state, options);
       return;
   }
 }

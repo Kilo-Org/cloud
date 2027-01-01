@@ -46,6 +46,15 @@ vi.mock('../../sandbox-control/diagnostics.js', () => ({ logControlDiagnostic: v
 vi.mock('../../workspace.js', () => ({ getWorktreeWorkspacePath: () => '/workspace' }));
 vi.mock('./workspace-spec.js', () => ({
   readWorkspaceSpec: vi.fn(() => null),
+  snapshotWorkspaceSpec: (
+    db: unknown,
+    snapshot?: { workspaceSpec?: { value: WorkspaceSpecRecord | null } },
+    read: (db: unknown) => WorkspaceSpecRecord | null = () => null
+  ) => {
+    if (snapshot === undefined) return read(db);
+    if (snapshot.workspaceSpec === undefined) snapshot.workspaceSpec = { value: read(db) };
+    return snapshot.workspaceSpec.value;
+  },
   isSandboxV1Workspace: vi.fn(() => false),
   requiresExactWorkspaceStop: vi.fn(() => false),
   workspaceIdleTimeoutMs: vi.fn(() => null),

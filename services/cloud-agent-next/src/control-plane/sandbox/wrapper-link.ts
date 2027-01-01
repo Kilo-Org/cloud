@@ -41,7 +41,7 @@ import type { ControlPlaneWrapperFrame } from '../../shared/control-plane-protoc
 import { SandboxRuntimeVersionSchema } from '../../shared/sandbox-status.js';
 import type { AgentSandboxProvider } from '../../types.js';
 import type { AllocationState } from './allocation.js';
-import type { Platform } from './platform.js';
+import type { DispatchOptions, Platform } from './platform.js';
 import type { StoredProviderPin } from './provider-adapters.js';
 import { readObservedRuntimeVersions } from './runtime-identity.js';
 
@@ -408,16 +408,21 @@ export async function acceptWrapperSocket(
 export async function closeWrapperConnection(
   platform: Platform,
   owners: { wrapper: WrapperLink; pending: { disconnect(socket: WebSocket): void } },
-  state: AllocationState
+  state: AllocationState,
+  options?: DispatchOptions
 ): Promise<void> {
   if (state.allocationId === null || state.connectionId === null) return;
-  await platform.dispatch({
-    type: 'socket-closed',
-    at: Date.now(),
-    allocationId: state.allocationId,
-    connectionId: state.connectionId,
-    origin: 'heartbeat_timeout',
-  });
+  await platform.dispatch(
+    {
+      type: 'socket-closed',
+      at: Date.now(),
+      allocationId: state.allocationId,
+      connectionId: state.connectionId,
+      origin: 'heartbeat_timeout',
+    },
+    undefined,
+    options
+  );
   owners.wrapper.closeTimedOut(state.allocationId, state.connectionId, socket =>
     owners.pending.disconnect(socket)
   );

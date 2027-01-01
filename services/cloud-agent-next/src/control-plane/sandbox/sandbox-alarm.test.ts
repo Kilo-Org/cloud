@@ -213,7 +213,10 @@ function alarmHarness(
   const db = fake.db;
   const adapter: Record<string, unknown> = {};
   const owners = {
-    allocation: { read: vi.fn(async () => state), commit: vi.fn(async () => {}) },
+    allocation: {
+      read: vi.fn(async () => state),
+      commit: vi.fn(async (_state: AllocationState, _previous: AllocationState) => {}),
+    },
     provider: {
       adapter: () => adapter,
       durable: () => true,
@@ -1139,6 +1142,8 @@ describe('sandbox alarm maintenance pass work and invalidation', () => {
 
   it('re-reads a workspace spec changed during the pass instead of reusing a stale snapshot', async () => {
     const now = Date.now();
+    vi.useFakeTimers();
+    vi.setSystemTime(now);
     const spec = workspaceSpecRow({
       desired_state: 'preparing',
       allocation_generation: 'gen-1',
@@ -1166,7 +1171,67 @@ describe('sandbox alarm maintenance pass work and invalidation', () => {
     expect(h.workspaceSpecRow?.desired_state).toBe('stopped');
     expect(h.workspaceSpecRow?.prepare_deadline_at).toBeNull();
     expect(h.storage.setAlarm).toHaveBeenCalledTimes(1);
-    expect(h.storage.setAlarm.mock.calls[0]?.[0]).toBeGreaterThan(now);
+    expect(h.storage.setAlarm).toHaveBeenCalledWith(now + CONTROL_PLANE_TIMERS.sandbox.heartbeatMs);
+  });
+
+  it('uses the state committed by a nested socket-close dispatch for the rest of the pass', async () => {
+    const now = Date.now();
+    const lastFrameAt = now - CONTROL_PLANE_TIMERS.sandbox.heartbeatMs - 1_000;
+    const h = alarmHarness(
+      {
+        kind: 'connected',
+        allocationId: 'alloc-1',
+        connectionId: 'conn-1',
+        providerRef: 'provider-ref-1',
+        lastActivityAt: now,
+        lastFrameAt,
+      },
+      [],
+      undefined,
+      workspaceSpecRow()
+    );
+    h.owners.lease.nextCheckAt = () => now + 60_000;
+    Object.assign(h.owners.wrapper, { closeTimedOut: vi.fn() });
+    Object.assign(h.owners.pending, { disconnect: vi.fn() });
+    let current = h.state;
+    h.owners.allocation.read.mockImplementation(async () => current);
+    h.owners.allocation.commit.mockImplementation(async (next: AllocationState) => {
+      current = next;
+    });
+    h.platform.dispatch = vi.fn(
+      async (
+        event: Parameters<typeof applyAllocationEvent>[4],
+        commit?: Parameters<typeof applyAllocationEvent>[5],
+        options?: Parameters<typeof applyAllocationEvent>[6]
+      ) =>
+        applyAllocationEvent(
+          h.platform as never,
+          h.storage as never,
+          h.db,
+          h.owners as never,
+          event,
+          commit,
+          options
+        )
+    ) as never;
+
+    await runAlarm(h);
+    await Promise.all(h.pending);
+
+    expect(current.kind).toBe('disconnected');
+    expect(h.owners.credentials.refreshReadyRuntime).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: 'disconnected' })
+    );
+    expect(h.owners.processes.reconcileWorkspaceProcessSignals).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: 'disconnected' })
+    );
+    expect(h.platform.dispatch).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'socket-closed' }),
+      undefined,
+      expect.objectContaining({ suppressReschedule: true, snapshot: expect.any(Object) })
+    );
+    expect(h.storage.setAlarm).toHaveBeenCalledTimes(1);
+    expect(h.storage.setAlarm.mock.calls[0]?.[0]).toBeGreaterThan(now + 1_000);
   });
 
   it('hydrates routes and validates the workspace spec once across an unchanged full pass', async () => {
@@ -1203,7 +1268,9 @@ describe('sandbox alarm maintenance pass work and invalidation', () => {
     h.adapter.workspaceSnapshots = { capture: vi.fn(async () => ({ status: 'failed' })) };
     h.owners.stop.inFlight = () => true;
     h.owners.lease.nextCheckAt = () => now + 60_000;
-    h.owners.allocation.commit = vi.fn(async () => {});
+    h.owners.allocation.commit = vi.fn(
+      async (_state: AllocationState, _previous: AllocationState) => {}
+    );
     h.owners.routes.applyEffects = vi.fn(async () => {});
     h.owners.routes.failPreparing = vi.fn(async () => {});
     h.platform.dispatch = vi.fn(

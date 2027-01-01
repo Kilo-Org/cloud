@@ -1,8 +1,54 @@
-import type { DatabaseSync } from 'node:sqlite';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { afterEach, beforeEach, vi } from 'vitest';
+import { applyBenchmarkMigrations, sqliteD1 } from '../test/sqlite-d1';
 import { claimScheduledChunks } from './scheduler';
 import type { SchedulerClaim, SchedulerConfig } from './scheduler';
 
 export const NOW = Date.parse('2026-10-15T12:00:00.000Z');
+
+export function useSchedulerSqliteLifecycle(
+  onDatabase: (sqlite: DatabaseSync, db: D1Database) => void,
+  prefix = 'benchmark-scheduler-'
+) {
+  let directory = '';
+  let filename = '';
+  let current: DatabaseSync | undefined;
+
+  const open = () => {
+    current = new DatabaseSync(filename);
+    onDatabase(current, sqliteD1(current));
+  };
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW);
+    directory = mkdtempSync(join(tmpdir(), prefix));
+    filename = join(directory, 'scheduler.sqlite');
+    current = new DatabaseSync(filename);
+    applyBenchmarkMigrations(current);
+    current
+      .prepare('INSERT INTO benchmark_cutover (id, cutover_at) VALUES (1, ?)')
+      .run('1970-01-01T00:00:00.000Z');
+    onDatabase(current, sqliteD1(current));
+  });
+
+  afterEach(() => {
+    current?.close();
+    current = undefined;
+    rmSync(directory, { recursive: true, force: true });
+    vi.useRealTimers();
+  });
+
+  return {
+    reopen() {
+      current?.close();
+      open();
+    },
+  };
+}
 
 export type TestEntry = { model: string; variant: string | null };
 export type StoredChunk = Omit<SchedulerClaim, 'slot' | 'token'> & {

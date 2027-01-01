@@ -1,9 +1,5 @@
-import { mkdtempSync, rmSync } from 'node:fs';
-import { join } from 'node:path';
-import { tmpdir } from 'node:os';
-import { DatabaseSync } from 'node:sqlite';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { applyBenchmarkMigrations, sqliteD1 } from '../test/sqlite-d1';
+import type { DatabaseSync } from 'node:sqlite';
+import { describe, expect, it } from 'vitest';
 import {
   acquireInitializationLease,
   renewDispatchLease,
@@ -33,31 +29,16 @@ import {
   claimMany,
   paidCase,
   independentEntries,
+  useSchedulerSqliteLifecycle,
 } from './scheduler.helpers';
 
 describe('scheduler (production migrations and real SQLite)', () => {
-  let directory: string;
-  let filename: string;
   let sqlite: DatabaseSync;
   let db: D1Database;
 
-  beforeEach(() => {
-    vi.useFakeTimers();
-    vi.setSystemTime(NOW);
-    directory = mkdtempSync(join(tmpdir(), 'benchmark-scheduler-'));
-    filename = join(directory, 'scheduler.sqlite');
-    sqlite = new DatabaseSync(filename);
-    applyBenchmarkMigrations(sqlite);
-    sqlite
-      .prepare('INSERT INTO benchmark_cutover (id, cutover_at) VALUES (1, ?)')
-      .run('1970-01-01T00:00:00.000Z');
-    db = sqliteD1(sqlite);
-  });
-
-  afterEach(() => {
-    sqlite.close();
-    rmSync(directory, { recursive: true, force: true });
-    vi.useRealTimers();
+  useSchedulerSqliteLifecycle((nextSqlite, nextDb) => {
+    sqlite = nextSqlite;
+    db = nextDb;
   });
 
   it('uses safe defaults and rejects a configured budget above the container ceiling', () => {

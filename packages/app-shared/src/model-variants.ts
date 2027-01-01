@@ -41,6 +41,16 @@ export function isReasoningEffort(value: unknown): value is ReasoningEffort {
   return typeof value === 'string' && (REASONING_EFFORTS as readonly string[]).includes(value);
 }
 
+/**
+ * Effort of a catalog variant key: `thinking` -> `high`, legacy `instant` -> `none`, effort keys
+ * -> themselves.
+ */
+export function reasoningEffortOfVariant(variant: string | undefined): ReasoningEffort | undefined {
+  if (variant === 'thinking') return 'high';
+  if (variant === 'instant') return 'none';
+  return isReasoningEffort(variant) ? variant : undefined;
+}
+
 function isOptionObject(value: unknown): value is { type?: unknown; values?: unknown } {
   return typeof value === 'object' && value !== null;
 }
@@ -133,11 +143,6 @@ export function reasoningOptionsToVariantKeys(
   );
 }
 
-function toVariant(key: string): ModelVariant {
-  const effort = key === 'thinking' ? 'high' : (key as ReasoningEffort);
-  return { reasoning: { enabled: key !== 'none', effort } };
-}
-
 /**
  * Builds the variant record from `reasoning_options`. Undefined when the options offer no
  * variant, which is the case for `[]` (reasoning that is always on).
@@ -149,7 +154,9 @@ export function reasoningOptionsToVariants(
 ): Record<string, ModelVariant> | undefined {
   const keys = options ? reasoningOptionsToVariantKeys(options, aiSdkProvider, modelID) : [];
   if (keys.length === 0) return undefined;
-  return Object.fromEntries(keys.map(({ key }) => [key, toVariant(key)]));
+  return Object.fromEntries(
+    keys.map(({ key, effort }) => [key, { reasoning: { enabled: effort !== 'none', effort } }])
+  );
 }
 
 /**

@@ -705,6 +705,31 @@ describe('kilo gateway chat stream client', () => {
     }
   });
 
+  it('maps the thinking variant to high gateway reasoning', async () => {
+    let seenBody: unknown = null;
+    const fetch: FetchLike = (_input, init) => {
+      seenBody = parseJsonRequestBody(init?.body);
+
+      return streamResponse(['data: [DONE]\n\n']);
+    };
+
+    await fetchKiloGatewayChatCompletionStream({
+      apiBaseUrl: 'https://app.kilo.ai',
+      fetch,
+      messages: [{ content: 'Think', role: 'user' }],
+      model: 'anthropic/claude-sonnet-4',
+      onContentDelta: () => {},
+      thinkingEffort: 'thinking',
+      token: 'token-1',
+      tools: [],
+    });
+
+    expect(seenBody).toMatchObject({
+      reasoning: { effort: 'high', enabled: true },
+    });
+    expect(seenBody).not.toHaveProperty('verbosity');
+  });
+
   it('sends selected thinking effort as gateway reasoning', async () => {
     let seenBody: unknown = null;
     const fetch: FetchLike = (_input, init) => {

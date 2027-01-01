@@ -6,6 +6,7 @@ import {
   getModelVariants,
   isReasoningEffort,
   REASONING_EFFORTS,
+  reasoningEffortOfVariant,
   reasoningOptionsToVariantKeys,
   reasoningOptionsToVariants,
 } from './model-variants';
@@ -298,6 +299,18 @@ describe('getModelVariants', () => {
     expect(getModelVariantKeys({})).toEqual([]);
     expect(findModelVariantKeys({})).toBeUndefined();
     expect(findModelVariantKeys({ variants: {} })).toEqual([]);
+  });
+});
+
+describe('reasoningEffortOfVariant', () => {
+  it('maps catalog variants to their canonical reasoning effort', () => {
+    expect(reasoningEffortOfVariant('thinking')).toBe('high');
+    expect(reasoningEffortOfVariant('instant')).toBe('none');
+    expect(reasoningEffortOfVariant('max')).toBe('max');
+    expect(reasoningEffortOfVariant('minimal')).toBe('minimal');
+    expect(reasoningEffortOfVariant('none')).toBe('none');
+    expect(reasoningEffortOfVariant('bogus')).toBeUndefined();
+    expect(reasoningEffortOfVariant(undefined)).toBeUndefined();
   });
 });
 

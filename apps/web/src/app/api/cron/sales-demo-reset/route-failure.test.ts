@@ -14,39 +14,15 @@ jest.mock('@/lib/organizations/sales-demo', () => ({
 }));
 
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import {
-  compute_usage_charge,
-  credit_transactions,
-  exa_usage_log,
-  kilocode_users,
-  microdollar_usage,
-  organization_memberships,
-  organizations,
-} from '@kilocode/db/schema';
-import { inArray, sql } from 'drizzle-orm';
+import { kilocode_users, organizations } from '@kilocode/db/schema';
+import { inArray } from 'drizzle-orm';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import type { User } from '@kilocode/db/schema';
+import { deleteAllSalesDemoOrgs } from '@/tests/helpers/sales-demo.helper';
 import { GET } from './route';
 
 const mockedCaptureException = jest.mocked(captureException);
 const mockedRestoreSalesDemoOrganization = jest.mocked(restoreSalesDemoOrganization);
-
-async function deleteAllSalesDemoOrgs() {
-  const rows = await db
-    .select({ id: organizations.id })
-    .from(organizations)
-    .where(sql`${organizations.settings}->>'is_sales_demo' = 'true'`);
-  const ids = rows.map(row => row.id);
-  if (ids.length === 0) return;
-  await db.delete(credit_transactions).where(inArray(credit_transactions.organization_id, ids));
-  await db.delete(microdollar_usage).where(inArray(microdollar_usage.organization_id, ids));
-  await db.delete(exa_usage_log).where(inArray(exa_usage_log.organization_id, ids));
-  await db.delete(compute_usage_charge).where(inArray(compute_usage_charge.organization_id, ids));
-  await db
-    .delete(organization_memberships)
-    .where(inArray(organization_memberships.organization_id, ids));
-  await db.delete(organizations).where(inArray(organizations.id, ids));
-}
 
 describe('GET /api/cron/sales-demo-reset failure handling', () => {
   let admin: User;

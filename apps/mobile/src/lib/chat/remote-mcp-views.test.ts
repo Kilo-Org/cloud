@@ -224,6 +224,69 @@ describe('the view a tool carries', () => {
       resourceUri: 'ui://beta/chart.html',
     });
   });
+
+  it('resolves a call only against the server and config it was recorded with', async () => {
+    const alpha = server({ id: 'alpha' });
+    const view = await discoveredWithChart();
+    world.calls[0]?.deps.onCallResult?.({
+      tool: 'chart',
+      callId: 'call_1',
+      content: [],
+      structuredContent: undefined,
+    });
+
+    expect(remoteServerView('mcp_alpha_chart', 'call_1')).toEqual(view);
+    expect(remoteServerView('mcp_alpha_chart', 'call_unrecorded')).toBeUndefined();
+
+    world.servers = [{ ...alpha, url: 'https://moved.example/mcp' }];
+    emit(world.listeners);
+    await ensureRemoteMcp(place, { retry: true });
+
+    expect(remoteServerView('mcp_alpha_chart')).toBeDefined();
+    expect(remoteServerView('mcp_alpha_chart', 'call_1')).toBeUndefined();
+  });
+
+  it('does not resurrect a call when an edited server is changed back', async () => {
+    const alpha = server({ id: 'alpha' });
+    await discoveredWithChart();
+    world.calls[0]?.deps.onCallResult?.({
+      tool: 'chart',
+      callId: 'call_1',
+      content: [],
+      structuredContent: undefined,
+    });
+
+    world.servers = [{ ...alpha, url: 'https://moved.example/mcp' }];
+    emit(world.listeners);
+    await ensureRemoteMcp(place, { retry: true });
+    world.servers = [alpha];
+    emit(world.listeners);
+    await ensureRemoteMcp(place, { retry: true });
+
+    expect(remoteServerView('mcp_alpha_chart')).toBeDefined();
+    expect(remoteServerView('mcp_alpha_chart', 'call_1')).toBeUndefined();
+  });
+
+  it('does not attach a shadowing server’s view to an earlier call', async () => {
+    const alpha = server({ id: 'alpha' });
+    const beta = server({ id: 'beta' });
+    world.servers = [alpha, beta];
+    answers.tools = chartFrom;
+    await ensureRemoteMcp(place);
+    world.calls[0]?.deps.onCallResult?.({
+      tool: 'chart',
+      callId: 'call_1',
+      content: [],
+      structuredContent: undefined,
+    });
+    expect(remoteServerView('mcp_alpha_chart', 'call_1')?.serverId).toBe('alpha');
+
+    world.servers = [{ ...alpha, enabled: false }, beta];
+    emit(world.listeners);
+
+    expect(remoteServerView('mcp_alpha_chart')?.serverId).toBe('beta');
+    expect(remoteServerView('mcp_alpha_chart', 'call_1')).toBeUndefined();
+  });
 });
 
 describe('the document a view is drawn from', () => {

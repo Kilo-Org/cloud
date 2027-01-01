@@ -154,7 +154,10 @@ function McpAppView({ part, view }: Readonly<McpAppViewProps>) {
       });
       app.onInitialized(() => {
         void app.input(viewArguments(part.state.status === 'completed' ? part.state.input : {}));
-        const answered = mcpCallResultOf(part.callID);
+        const answered = mcpCallResultOf(part.callID, {
+          serverId: view.serverId,
+          serverToolName: view.serverToolName,
+        });
         if (answered !== undefined) {
           void app.result(answered);
         }

@@ -1,6 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { forgetCallResults, mcpCallResultOf, rememberCallResult } from './remote-mcp-call-results';
+import {
+  forgetCallResults,
+  forgetCallResultsFor,
+  mcpCallResultOf,
+  rememberCallResult,
+} from './remote-mcp-call-results';
 
 /**
  * The answers kept for the rows that draw them: the newest is what a row asks
@@ -41,6 +46,41 @@ beforeEach(() => {
 });
 
 describe('the answers kept for a view', () => {
+  it('delivers an answer only to the server and tool it was recorded for', () => {
+    rememberCallResult(answered('call_1', 'one'), {
+      serverId: 'alpha',
+      config: 'https://alpha.example/mcp\u001Fnone\u001F1',
+    });
+
+    expect(mcpCallResultOf('call_1', { serverId: 'alpha', serverToolName: 'chart' })?.callId).toBe(
+      'call_1'
+    );
+    expect(
+      mcpCallResultOf('call_1', { serverId: 'beta', serverToolName: 'chart' })
+    ).toBeUndefined();
+    expect(
+      mcpCallResultOf('call_1', { serverId: 'alpha', serverToolName: 'other' })
+    ).toBeUndefined();
+  });
+
+  it('drops one server’s answers without touching another server’s', () => {
+    rememberCallResult(answered('call_alpha', 'alpha'), {
+      serverId: 'alpha',
+      config: 'https://alpha.example/mcp\u001Fnone\u001F1',
+    });
+    rememberCallResult(answered('call_beta', 'beta'), {
+      serverId: 'beta',
+      config: 'https://beta.example/mcp\u001Fnone\u001F1',
+    });
+
+    forgetCallResultsFor('alpha');
+
+    expect(mcpCallResultOf('call_alpha')).toBeUndefined();
+    expect(
+      mcpCallResultOf('call_beta', { serverId: 'beta', serverToolName: 'chart' })?.callId
+    ).toBe('call_beta');
+  });
+
   it('keeps what a row asks for and drops the rest', () => {
     rememberCallResult(answered('call_1', 'one'));
     rememberCallResult(answered('call_2', 'two'));

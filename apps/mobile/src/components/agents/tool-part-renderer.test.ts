@@ -447,7 +447,7 @@ describe('ToolPartRenderer routing', () => {
       part: makeToolPart('mcp_alpha_chart', completedState),
       resolveRemoteMcpView,
     });
-    expect(resolveRemoteMcpView).toHaveBeenCalledWith('mcp_alpha_chart');
+    expect(resolveRemoteMcpView).toHaveBeenCalledWith('mcp_alpha_chart', 'call-1');
     expect(findByType(root, McpAppToolCard)).toHaveLength(1);
     expect(findByType(root, GenericToolCard)).toHaveLength(0);
     expect(findByType(root, McpAppToolCard)[0]?.props).toMatchObject({ view });

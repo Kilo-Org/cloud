@@ -24,18 +24,17 @@ import type {
   AgentConversationEvent,
   GroupedConversationItem,
 } from '@/src/shared/agent-conversation';
-import type * as ReactMarkdownModule from 'react-markdown';
 
 const markdownRenderCount = vi.hoisted(() => ({ value: 0 }));
 
-vi.mock('react-markdown', async importOriginal => {
-  const actual = await importOriginal<typeof ReactMarkdownModule>();
+vi.mock(import('react-markdown'), async importOriginal => {
+  const actual = await importOriginal();
   const { createElement } = await import('react');
   const Original = actual.default;
 
   return {
     ...actual,
-    default: function CountedMarkdown(props: Parameters<typeof Original>[0]) {
+    default: (props: Parameters<typeof Original>[0]) => {
       markdownRenderCount.value += 1;
       return createElement(Original, props);
     },

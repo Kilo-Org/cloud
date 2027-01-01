@@ -43,7 +43,6 @@ const paid = vi.hoisted(() => ({
   read: { offline: false, isError: false, isFetching: false },
   catalog: { isError: false, refetch: vi.fn() },
   appState: { currentState: 'active' },
-  announceError: vi.fn(),
   // The locale every formatter was handed, in call order. The card's copy is
   // written in the tag whose catalog loaded, so the numbers beside it must be
   // formatted in that tag and not in the requested regional one.
@@ -105,9 +104,6 @@ vi.mock('react-i18next', () => ({
   }),
 }));
 vi.mock('sonner-native', () => ({ toast: { error: vi.fn() } }));
-vi.mock('@/lib/a11y/announcing-toast', () => ({
-  announcingToast: { success: vi.fn(), error: paid.announceError, warning: vi.fn() },
-}));
 vi.mock('@tanstack/react-query', () => ({
   // The component only hands this to the real hook, which the mock replaces. The
   // mock marks a placeholder as present so the query stub below can tell a call
@@ -596,7 +592,7 @@ it('settles the confirm flow when the dialog is dismissed', async () => {
   });
 });
 
-it('routes a failed save through the announcing toast', () => {
+it('announces a failed save to screen readers while keeping the error toast', () => {
   const mounted = mount(true);
   const onError = paid.mutationOptions?.onError;
   if (!onError) {
@@ -605,8 +601,8 @@ it('routes a failed save through the announcing toast', () => {
   act(() => {
     onError(new Error('save failed'), {}, undefined);
   });
-  expect(paid.announceError).toHaveBeenCalledWith('Could not save setting.');
-  expect(toast.error).not.toHaveBeenCalled();
+  expect(toast.error).toHaveBeenCalledWith('Could not save setting.', undefined);
+  expect(paid.announceForAccessibility).toHaveBeenCalledWith('Could not save setting.');
   act(() => {
     mounted.unmount();
   });
@@ -666,7 +662,7 @@ it('declines a confirm press after the account changed', async () => {
   });
 });
 
-it('announces the invalid-safeguards refusal without a raw toast', () => {
+it('announces the invalid-safeguards refusal to screen readers while keeping the error toast', () => {
   const mounted = mount(true);
   const [durationField] = mounted.root.findAll(node => (node.type as string) === 'FormField');
   if (!durationField) {
@@ -681,8 +677,8 @@ it('announces the invalid-safeguards refusal without a raw toast', () => {
     onValueChange(true);
   });
 
-  expect(paid.announceError).toHaveBeenCalledWith('Invalid limits');
-  expect(toast.error).not.toHaveBeenCalled();
+  expect(toast.error).toHaveBeenCalledWith('Invalid limits', undefined);
+  expect(paid.announceForAccessibility).toHaveBeenCalledWith('Invalid limits');
   act(() => {
     mounted.unmount();
   });
@@ -894,8 +890,8 @@ describe('briefing estimate debounce', () => {
 
     expect(paid.alert).not.toHaveBeenCalled();
     expect(paid.mutate).not.toHaveBeenCalled();
-    expect(paid.announceError).toHaveBeenCalledWith('agentBriefing.estimateUnavailable');
-    expect(toast.error).not.toHaveBeenCalled();
+    expect(toast.error).toHaveBeenCalledWith('agentBriefing.estimateUnavailable', undefined);
+    expect(paid.announceForAccessibility).toHaveBeenCalledWith('agentBriefing.estimateUnavailable');
     const switchNode = mounted.root.find(node => (node.type as string) === 'Switch');
     const state = switchNode.props as { accessibilityState?: { busy?: boolean } };
     expect(state.accessibilityState?.busy).toBe(false);

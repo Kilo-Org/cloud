@@ -162,8 +162,20 @@ export async function readOptionalCloudAgentNextSecret(
   name: CloudAgentNextSecretName,
   ctx?: SecretsExecutionContext
 ): Promise<string | undefined> {
-  const value = await readCloudAgentNextSecret(env, name, ctx).catch(() => undefined);
-  return value !== undefined && /\S/.test(value) ? value : undefined;
+  const source = secretsSource(env);
+  let value: string;
+  if (source === 'secrets-store') {
+    if (env[BINDINGS[name]] === undefined) return undefined;
+    value = await readCloudAgentNextSecret(env, name, ctx);
+  } else {
+    try {
+      value = await readCloudAgentNextSecret(env, name, ctx);
+    } catch (error) {
+      if (error instanceof SecretUnavailableError && error.reason === 'missing') return undefined;
+      throw error;
+    }
+  }
+  return /\S/.test(value) ? value : undefined;
 }
 
 /**
@@ -217,7 +229,12 @@ export async function readCloudAgentStreamTicketSecret(
   }
 
   if (isProduction) return null;
-  return (await readOptionalCloudAgentNextSecret(env, 'NEXTAUTH_SECRET', ctx)) ?? null;
+  try {
+    const fallback = await readCloudAgentNextSecret(env, 'NEXTAUTH_SECRET', ctx);
+    return /\S/.test(fallback) ? fallback : null;
+  } catch {
+    return null;
+  }
 }
 
 /**

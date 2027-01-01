@@ -140,16 +140,24 @@ const STATUS: Readonly<Record<UtsNativeSignInError, number>> = {
   temporarily_unavailable: 503,
 };
 
+/** RFC 9110 section 15.5.2's challenge on a 401 for a refused native client. */
+const INVALID_CLIENT_CHALLENGE = 'OAuth-Client-Attestation realm="uts", error="invalid_client"';
+
 function refusal(
   error: UtsNativeSignInError,
   description?: string,
   extra: Record<string, unknown> = {},
   headers: Record<string, string> = {}
 ): Response {
+  const status = STATUS[error];
+  const responseHeaders =
+    status === 401 && headers['WWW-Authenticate'] === undefined
+      ? { ...headers, 'WWW-Authenticate': INVALID_CLIENT_CHALLENGE }
+      : headers;
   return jsonResponse(
     { error, ...(description === undefined ? {} : { error_description: description }), ...extra },
-    STATUS[error],
-    headers
+    status,
+    responseHeaders
   );
 }
 

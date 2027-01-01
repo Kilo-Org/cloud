@@ -4,6 +4,7 @@ import { type QueryKey, useMutation, useQueryClient } from '@tanstack/react-quer
 import { announcingToast } from '@/lib/a11y/announcing-toast';
 
 import { agentProfileMutationErrorMessage } from '@/lib/agent-profile-error-copy';
+import { invalidateAgentProfileAgents } from '@/lib/hooks/agent-profile-agents-invalidation';
 import {
   applyOptimisticFilterUpdate,
   createdAgentProfileSummary,
@@ -149,6 +150,9 @@ export function useAgentProfileMutations(
       organizationId: scope,
     });
   };
+  const invalidateAgents = () => {
+    invalidateAgentProfileAgents(queryClient, trpc.agentProfiles);
+  };
   const invalidateSection = (section: 'vars' | 'commands' | 'skills', profileId: string) => {
     invalidateAgentProfileSection(queryClient, trpc.agentProfiles, {
       section,
@@ -289,6 +293,7 @@ export function useAgentProfileMutations(
           if (variables.setAsDefault === true) {
             // The server clears `isDefault` on the previous default sibling.
             invalidateAgentProfileOwnerSummaries(queryClient, trpc.agentProfiles, scope);
+            invalidateAgents();
           }
         },
       }),
@@ -317,11 +322,16 @@ export function useAgentProfileMutations(
         ...callbacks,
         // The deleted profile's screens stay mounted until navigation ends.
         // Refetching that profile's own reads can only fail with NOT_FOUND, so
-        // only the scoped lists, metadata list, and repo bindings refetch.
+        // only the scoped lists, metadata list, repo bindings, and default
+        // (omitted-`profileId`) agents reads refetch.
         onSuccess: (_data, variables) => {
           const scope = variables.organizationId ?? organizationId;
           invalidateListsAndBindings(scope);
           invalidateMetadata(scope);
+          // A deleted default can change which profile's agents the omitted
+          // `profileId` reads resolve to; the predicate leaves the deleted
+          // profile's explicit reads alone.
+          invalidateAgents();
         },
       }),
       organizationId
@@ -424,6 +434,7 @@ export function useAgentProfileMutations(
         onSettled: () => {
           invalidateLists();
           invalidateAgentProfileOwnerSummaries(queryClient, trpc.agentProfiles, organizationId);
+          invalidateAgents();
         },
       }),
       organizationId
@@ -446,6 +457,7 @@ export function useAgentProfileMutations(
         onSettled: () => {
           invalidateLists();
           invalidateAgentProfileOwnerSummaries(queryClient, trpc.agentProfiles, organizationId);
+          invalidateAgents();
         },
       }),
       organizationId

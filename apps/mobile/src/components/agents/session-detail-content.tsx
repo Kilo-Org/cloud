@@ -907,9 +907,12 @@ export function SessionDetailContent({
       ? { sessionId, ownerConnectionId: remoteModelState.ownerConnectionId }
       : null
   );
+  // Read the session's recorded profile when it has one; otherwise let the
+  // server resolve the effective default under the omitted-`profileId` key,
+  // instead of switching keys when the profile list resolves that default.
   const { profileAgents: reportedProfileAgents } = useEffectiveProfileCustomModes(
     organizationId,
-    activeSessionProfileId,
+    recordedSessionProfileId ?? undefined,
     { enabled: sessionDataLoaded }
   );
   // The profile hook rebuilds its projection array on every render even when

@@ -698,16 +698,42 @@ describe('useAgentProfileMutations', () => {
   });
 
   /**
-   * The delete path invalidates only the scoped lists and repo bindings and
-   * never a per-profile read: the deleted profile's screens stay mounted until
-   * navigation ends, and their only possible answer is NOT_FOUND. Parsed with
-   * zod because the spy's arguments are untyped.
+   * The delete path invalidates the scoped lists, repo bindings, and only the
+   * omitted-`profileId` agents queries whose server-resolved default may have
+   * changed. It never invalidates a per-profile read, including the deleted
+   * profile's explicit-profile agents query: the deleted profile's screens
+   * stay mounted until navigation ends, and their only possible answer is
+   * NOT_FOUND. Parsed with zod because the spy's arguments are untyped.
    */
-  it('delete invalidates only scoped lists and bindings, not the deleted profile reads', async () => {
+  it('delete invalidates scoped lists, bindings, and default agents reads, not per-profile reads', async () => {
     const holder: { current: MutationsResult | null } = { current: null };
     const { queryClient, unmount } = await renderWithProviders(
       createElement(MutationsProbe, { holder })
     );
+    const agentKey = (input: Record<string, unknown>) => ['agentProfiles', 'agents', input];
+    const nestedAgentKey = (input: Record<string, unknown>) => [
+      'agentProfiles',
+      'agents',
+      { input, type: 'query' },
+    ];
+    const defaultPersonalKey = agentKey({ organizationId: undefined });
+    const defaultOrgKey = agentKey({ organizationId: 'org-1', includePersonal: true });
+    const deletedProfileKey = agentKey({ profileId: 'profile-1', organizationId: undefined });
+    const otherProfileKey = agentKey({ profileId: 'profile-2', organizationId: undefined });
+    const nestedDefaultKey = nestedAgentKey({ organizationId: null, includePersonal: true });
+    const nestedDeletedKey = nestedAgentKey({ profileId: 'profile-1', organizationId: null });
+    const nestedOtherKey = nestedAgentKey({ profileId: 'profile-2', organizationId: null });
+    for (const key of [
+      defaultPersonalKey,
+      defaultOrgKey,
+      deletedProfileKey,
+      otherProfileKey,
+      nestedDefaultKey,
+      nestedDeletedKey,
+      nestedOtherKey,
+    ]) {
+      queryClient.setQueryData(key, []);
+    }
     const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
     const invalidateArg = z.object({
       queryKey: z.array(z.unknown()),
@@ -717,19 +743,19 @@ describe('useAgentProfileMutations', () => {
       await current(holder).deleteProfile.mutateAsync({ profileId: 'profile-1' });
     });
 
-    await waitFor(() => invalidateSpy.mock.calls.length === 4);
+    await waitFor(() => invalidateSpy.mock.calls.length === 5);
     const keys = invalidateSpy.mock.calls.map(([arg]) => invalidateArg.parse(arg).queryKey);
     expect(keys).toEqual([
       ['agentProfiles', 'list', { organizationId: undefined }],
       ['agentProfiles', 'listCombined'],
       ['agentProfiles', 'listRepoBindings', { organizationId: undefined }],
       ['agentProfiles', 'listMetadata', { organizationId: undefined }],
+      ['agentProfiles', 'agents'],
     ]);
     for (const key of keys) {
       expect([
         'get',
         'overview',
-        'agents',
         'vars',
         'commands',
         'skills',
@@ -738,6 +764,13 @@ describe('useAgentProfileMutations', () => {
         'kiloCommands',
       ]).not.toContain(key[1]);
     }
+    expect(queryClient.getQueryState(defaultPersonalKey)?.isInvalidated).toBe(true);
+    expect(queryClient.getQueryState(defaultOrgKey)?.isInvalidated).toBe(true);
+    expect(queryClient.getQueryState(deletedProfileKey)?.isInvalidated).toBe(false);
+    expect(queryClient.getQueryState(otherProfileKey)?.isInvalidated).toBe(false);
+    expect(queryClient.getQueryState(nestedDefaultKey)?.isInvalidated).toBe(true);
+    expect(queryClient.getQueryState(nestedDeletedKey)?.isInvalidated).toBe(false);
+    expect(queryClient.getQueryState(nestedOtherKey)?.isInvalidated).toBe(false);
     unmount();
   });
 
@@ -815,7 +848,7 @@ describe('useAgentProfileMutations', () => {
       await current(holder).create.mutateAsync({ name: 'Org profile', setAsDefault: true });
     });
 
-    await waitFor(() => invalidateSpy.mock.calls.length === 5);
+    await waitFor(() => invalidateSpy.mock.calls.length === 6);
     const keys = invalidateSpy.mock.calls.map(([arg]) => arg?.queryKey);
     expect(keys).toEqual([
       ['agentProfiles', 'list', { organizationId: 'org-1' }],
@@ -823,6 +856,7 @@ describe('useAgentProfileMutations', () => {
       ['agentProfiles', 'listMetadata', { organizationId: 'org-1' }],
       ['agentProfiles', 'overview', { organizationId: 'org-1' }],
       ['agentProfiles', 'get', { organizationId: 'org-1' }],
+      ['agentProfiles', 'agents'],
     ]);
     unmount();
   });
@@ -867,19 +901,25 @@ describe('useAgentProfileMutations', () => {
     const { queryClient, unmount } = await renderWithProviders(
       createElement(MutationsProbe, { holder, organizationId: 'org-1' })
     );
+    const agentKey = (input: Record<string, unknown>) => ['agentProfiles', 'agents', input];
+    const defaultKey = agentKey({ organizationId: 'org-1', includePersonal: true });
+    const explicitKey = agentKey({ profileId: 'profile-1', organizationId: 'org-1' });
+    queryClient.setQueryData(defaultKey, []);
+    queryClient.setQueryData(explicitKey, []);
     const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
 
     await act(async () => {
       await mutate(current(holder));
     });
 
-    await waitFor(() => invalidateSpy.mock.calls.length === 4);
+    await waitFor(() => invalidateSpy.mock.calls.length === 5);
     const keys = invalidateSpy.mock.calls.map(([arg]) => arg?.queryKey);
     expect(keys).toEqual([
       ['agentProfiles', 'list', { organizationId: 'org-1' }],
       ['agentProfiles', 'listCombined', { organizationId: 'org-1' }],
       ['agentProfiles', 'overview', { organizationId: 'org-1' }],
       ['agentProfiles', 'get', { organizationId: 'org-1' }],
+      ['agentProfiles', 'agents'],
     ]);
     for (const key of keys) {
       expect(key).not.toEqual(['agentProfiles']);
@@ -892,6 +932,8 @@ describe('useAgentProfileMutations', () => {
         'instructions',
       ]).not.toContain(key?.[1]);
     }
+    expect(queryClient.getQueryState(defaultKey)?.isInvalidated).toBe(true);
+    expect(queryClient.getQueryState(explicitKey)?.isInvalidated).toBe(false);
     unmount();
   });
 
@@ -1733,7 +1775,7 @@ describe('useAgentProfileSectionMutations', () => {
     {
       name: 'updateAgent',
       procedure: 'agents',
-      sectionInput: { profileId: 'profile-1' },
+      sectionInput: 'path',
       mutate: (mutations: SectionMutationsResult) =>
         mutations.updateAgent.mutateAsync({
           profileId: 'profile-1',
@@ -1767,7 +1809,9 @@ describe('useAgentProfileSectionMutations', () => {
 
     const keys = invalidateSpy.mock.calls.map(([arg]) => arg?.queryKey);
     expect(keys).toEqual([
-      ['agentProfiles', scenario.procedure, scenario.sectionInput],
+      scenario.sectionInput === 'path'
+        ? ['agentProfiles', scenario.procedure]
+        : ['agentProfiles', scenario.procedure, scenario.sectionInput],
       ['agentProfiles', 'get', { profileId: 'profile-1', organizationId: 'org-1' }],
     ]);
     expect(keys).not.toContainEqual([
@@ -1778,11 +1822,33 @@ describe('useAgentProfileSectionMutations', () => {
     unmount();
   });
 
-  it('invalidates every agents query once for createAgent', async () => {
+  it('invalidates the mutated profile and default agents reads once for createAgent', async () => {
     const holder: { current: SectionMutationsResult | null } = { current: null };
     const { queryClient, unmount } = await renderWithProviders(
       createElement(SectionMutationsProbe, { holder, organizationId: 'org-1' })
     );
+    const agentKey = (input: Record<string, unknown>) => ['agentProfiles', 'agents', input];
+    const nestedAgentKey = (input: Record<string, unknown>) => [
+      'agentProfiles',
+      'agents',
+      { input, type: 'query' },
+    ];
+    const defaultKey = agentKey({ organizationId: 'org-1', includePersonal: true });
+    const mutatedProfileKey = agentKey({ profileId: 'profile-1', organizationId: 'org-1' });
+    const otherProfileKey = agentKey({ profileId: 'profile-2', organizationId: 'org-1' });
+    const nestedDefaultKey = nestedAgentKey({ organizationId: null, includePersonal: true });
+    const nestedMutatedKey = nestedAgentKey({ profileId: 'profile-1', organizationId: null });
+    const nestedOtherKey = nestedAgentKey({ profileId: 'profile-2', organizationId: null });
+    for (const key of [
+      defaultKey,
+      mutatedProfileKey,
+      otherProfileKey,
+      nestedDefaultKey,
+      nestedMutatedKey,
+      nestedOtherKey,
+    ]) {
+      queryClient.setQueryData(key, []);
+    }
     const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
 
     await act(async () => {
@@ -1796,9 +1862,13 @@ describe('useAgentProfileSectionMutations', () => {
 
     await waitFor(() => invalidateSpy.mock.calls.length === 5);
     const keys = invalidateSpy.mock.calls.map(([arg]) => arg?.queryKey);
-    expect(keys.filter(key => key?.[1] === 'agents')).toEqual([
-      ['agentProfiles', 'agents', { profileId: 'profile-1' }],
-    ]);
+    expect(keys.filter(key => key?.[1] === 'agents')).toEqual([['agentProfiles', 'agents']]);
+    expect(queryClient.getQueryState(defaultKey)?.isInvalidated).toBe(true);
+    expect(queryClient.getQueryState(mutatedProfileKey)?.isInvalidated).toBe(true);
+    expect(queryClient.getQueryState(otherProfileKey)?.isInvalidated).toBe(false);
+    expect(queryClient.getQueryState(nestedDefaultKey)?.isInvalidated).toBe(true);
+    expect(queryClient.getQueryState(nestedMutatedKey)?.isInvalidated).toBe(true);
+    expect(queryClient.getQueryState(nestedOtherKey)?.isInvalidated).toBe(false);
     unmount();
   });
 });

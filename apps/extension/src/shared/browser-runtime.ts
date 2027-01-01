@@ -36,6 +36,7 @@ import { ATTRIBUTION_WAIT_MS, DOWNLOAD_PATH_SEPARATOR, targetOf } from './browse
 import type {
   DownloadHold,
   DownloadHoldNavigation,
+  DownloadHoldReport,
   DownloadSettle,
   DownloadSign,
   DownloadStep,
@@ -7110,7 +7111,8 @@ export const createBrowserRuntime = ({
       let hasAttachmentResponse = (): boolean => false;
       let guardSettlement: GuardSettlement = { kept: [], stopped: 0 };
       let interceptSettlement: InterceptSettlement = { stopped: [] };
-      let holdReports: readonly DownloadReport[] = [];
+      let holdReports: readonly DownloadHoldReport[] = [];
+      let holdOwnReports: readonly DownloadHoldReport[] = [];
       let holdSettleState: DownloadSettle | null = null;
       /**
        * The file the browser announced during this call, if it announced one: the item the settle waits for.
@@ -7179,7 +7181,7 @@ export const createBrowserRuntime = ({
       const settleHold = async (
         since: number,
         sessionKey: string
-      ): Promise<readonly DownloadReport[]> => {
+      ): Promise<readonly DownloadHoldReport[]> => {
         if (!holdGuards || downloadHold === undefined) {
           return [];
         }
@@ -7195,7 +7197,11 @@ export const createBrowserRuntime = ({
 
         holdSettleState = settledHold;
 
-        return settledHold === null ? [] : downloadHold.drain(sessionKey);
+        const reports = settledHold === null ? [] : downloadHold.drain(sessionKey);
+
+        holdOwnReports = reports.filter(file => file.since >= since);
+
+        return reports;
       };
 
       if (caller.kind === 'agent') {
@@ -7516,7 +7522,7 @@ export const createBrowserRuntime = ({
         }
 
         const possiblySaved =
-          holdSettleState === 'waiting_for_item' && holdReports.length === 0
+          holdSettleState === 'waiting_for_item' && holdOwnReports.length === 0
             ? (signedDownload()?.filename ?? 'the downloaded file')
             : undefined;
         const stoppedNames = [
@@ -7532,13 +7538,15 @@ export const createBrowserRuntime = ({
             possiblySaved !== undefined ||
             guardSettlement.kept.length > 0 ||
             holdReports.some(file => file.kept);
+          const names =
+            possiblySaved === undefined ? stoppedNames : [...stoppedNames, possiblySaved];
 
           return {
             kind: 'result',
             result: {
               error: kept
-                ? `The download of ${stoppedNames.join(', ')} may have been saved: downloading a file needs your approval.`
-                : `The download of ${stoppedNames.join(', ')} was stopped before it was saved: downloading a file needs your approval.`,
+                ? `The download of ${names.join(', ')} may have been saved: downloading a file needs your approval.`
+                : `The download of ${names.join(', ')} was stopped before it was saved: downloading a file needs your approval.`,
               ok: false,
             },
           };

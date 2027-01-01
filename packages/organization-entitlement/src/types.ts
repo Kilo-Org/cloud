@@ -150,7 +150,7 @@ export function toOrganizationSeatPurchaseSubscriptionStatus(
 
 export type OrganizationEntitlementSettings = {
   suppress_trial_messaging?: boolean;
-  oss_sponsorship_tier?: 1 | 2 | 3 | null;
+  oss_sponsorship_tier?: OssTier | null;
 };
 
 export type OrganizationEntitlementOrganization = {

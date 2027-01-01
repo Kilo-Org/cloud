@@ -32,6 +32,7 @@ import {
   MODE_TOOL_GROUPS as APP_SHARED_MODE_TOOL_GROUPS,
   ORGANIZATION_BROWSER_CONTROL_MODES as APP_SHARED_ORGANIZATION_BROWSER_CONTROL_MODES,
   ORGANIZATION_ROLES as APP_SHARED_ORGANIZATION_ROLES,
+  OSS_TIERS as APP_SHARED_OSS_TIERS,
 } from '@kilocode/app-shared/organizations';
 import {
   ENKRYPT_DETECTOR_IDS as USAGE_CONTRACT_ENKRYPT_DETECTOR_IDS,
@@ -1664,6 +1665,20 @@ describe('OrganizationSettingsSchema browser control', () => {
       browserAllowedOrigins: ['https://example.com/checkout'],
     });
     expect(parsed.success).toBe(false);
+  });
+});
+
+describe('OrganizationSettingsSchema OSS sponsorship tier', () => {
+  it('accepts every canonical OSS tier and rejects values outside the tier set', () => {
+    for (const tier of APP_SHARED_OSS_TIERS) {
+      expect(
+        OrganizationSettingsSchema.parse({ oss_sponsorship_tier: tier }).oss_sponsorship_tier
+      ).toBe(tier);
+    }
+    for (const tier of [0, 4, '1', null]) {
+      const result = OrganizationSettingsSchema.safeParse({ oss_sponsorship_tier: tier });
+      expect(result.success).toBe(tier === null);
+    }
   });
 });
 

@@ -260,6 +260,7 @@ export function parseCsv(text: string): { rows: CsvRow[]; skippedRows: SkippedRo
       });
       continue;
     }
+
     seenRepos.add(repoNameLower);
     rows.push({ githubUrl: normalizedGithubUrl, email, creditsDollars, tier });
   }

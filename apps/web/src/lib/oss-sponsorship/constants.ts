@@ -1,8 +1,8 @@
 import * as z from 'zod';
-import { isOssTier, type OssTier } from '@kilocode/organization-entitlement';
+import { OSS_TIERS, isOssTier, type OssTier } from '@kilocode/organization-entitlement';
 
-export { OSS_TIERS, isOssTier } from '@kilocode/organization-entitlement';
-export type { OssTier } from '@kilocode/organization-entitlement';
+export { OSS_TIERS, isOssTier };
+export type { OssTier };
 
 export const MAX_OSS_MONTHLY_CREDITS_DOLLARS = 10_000;
 

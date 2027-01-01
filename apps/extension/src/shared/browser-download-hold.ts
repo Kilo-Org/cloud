@@ -430,8 +430,27 @@ const nameOfItem = (
   return candidate === undefined || candidate === '' ? 'the downloaded file' : candidate;
 };
 
+/** Whether an armed approval has outlived its token's lifetime. */
+export const approvalExpired = (need: ApprovalNeed, at: number): boolean =>
+  need.kind === 'armed' && need.expiresAt <= at;
+
+/** Marks an approval spent: the one file it bought has landed, so no second file can use it. */
+export const spendApproval = (
+  need: ApprovalNeed,
+  itemId: number,
+  filename: string
+): ApprovalNeed => ({
+  filename,
+  itemId,
+  kind: 'spent',
+  session: need.session,
+  step: need.step,
+  tabId: need.tabId,
+  target: need.target,
+});
+
 /** Whether this download is the file a target names. */
-const targetMatches = (
+export const targetMatches = (
   target: DownloadTarget,
   item: DownloadHoldItem,
   announcement: DownloadHoldAnnouncement | undefined
@@ -670,7 +689,7 @@ export const createDownloadHold = ({
       return undefined;
     }
 
-    if (need.kind === 'armed' && need.expiresAt <= now()) {
+    if (approvalExpired(need, now())) {
       // The token that carried it is gone, so the approval it asked for is gone too.
       needs.delete(session);
 
@@ -904,15 +923,7 @@ export const createDownloadHold = ({
 
   /** Marks the need spent: the approval bought this one item and no other. */
   const spend = (need: ApprovalNeed, itemId: number, filename: string): ApprovalNeed => {
-    const spent: ApprovalNeed = {
-      filename,
-      itemId,
-      kind: 'spent',
-      session: need.session,
-      step: need.step,
-      tabId: need.tabId,
-      target: need.target,
-    };
+    const spent = spendApproval(need, itemId, filename);
 
     needs.set(need.session, spent);
     // The one file the approval bought is spent: a record that keeps the armed need would let a restarted worker

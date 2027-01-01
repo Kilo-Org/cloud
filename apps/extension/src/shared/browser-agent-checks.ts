@@ -652,6 +652,20 @@ export interface StepTokenIssue extends StepTokenBinding {
   readonly reason: string;
 }
 
+/** The step alone, without a tab, identifies the download approval filed under it. */
+export interface StepTokenStep {
+  readonly argumentHash: string;
+  readonly session: string;
+  readonly toolName: string;
+}
+
+/** The binding a download approval for a step on a tab was issued under. */
+export interface StepTokenApprovedBinding {
+  readonly element?: string | undefined;
+  readonly origin: string;
+  readonly tabId: number;
+}
+
 /** What consuming a token answered: whether it named the call, the file its approval buys, and what it approved. */
 export interface StepTokenTake {
   readonly need?: StepTokenNeed | undefined;
@@ -663,6 +677,8 @@ export interface StepTokenTake {
 export interface StepTokenStore {
   /** Burns every token a session still holds: an ended session's approvals must not outlive it. */
   readonly clearSession: (session: string) => void;
+  /** Drops the tokens bound to a tab, so its step-tab and approval metadata go with them. */
+  readonly forgetTab: (tabId: number, session?: string) => void;
   /** Issues a single-use token bound to one call; the clock is the store's, not the caller's. */
   readonly issue: (input: StepTokenIssue) => string;
   /**
@@ -673,6 +689,16 @@ export interface StepTokenStore {
    */
   readonly take: (token: string, bindings: readonly StepTokenBinding[]) => StepTokenTake;
   readonly size: () => number;
+  /** The tab a refused `browser_tabs` step opened, while its download token lives. */
+  readonly peekStepTab: (step: StepTokenStep) => number | undefined;
+  readonly stepTab: (step: StepTokenStep) => number | undefined;
+  /** The binding a download approval for this step on this tab was issued under, while its token lives. */
+  readonly peekApprovedBinding: (
+    step: StepTokenStep & { readonly tabId: number }
+  ) => StepTokenApprovedBinding | undefined;
+  readonly approvedBinding: (
+    step: StepTokenStep & { readonly tabId: number }
+  ) => StepTokenApprovedBinding | undefined;
 }
 
 /**
@@ -864,10 +890,18 @@ export const stepTokenBindingMatches = (
   (stored.element ?? '') === (binding.element ?? '') &&
   stored.origin === binding.origin;
 
+/** One live token: its binding, what it buys, why it was issued, and when it dies. */
+type StoredStepToken = StepTokenBinding & {
+  readonly expiresAt: number;
+  readonly need?: StepTokenNeed | undefined;
+  readonly reason: string;
+};
+
 /**
  * The session's sensitive approvals. A token is single use and lives 60 s;
  * an expired token is dropped on read so the store cannot grow without bound
- * after a session stops retrying.
+ * after a session stops retrying. Step-tab and approval-binding metadata are
+ * derived from the live tokens themselves, so they expire and clear with them.
  */
 export const createStepTokenStore = ({
   now = Date.now,
@@ -876,14 +910,7 @@ export const createStepTokenStore = ({
   readonly now?: () => number;
   readonly random?: () => string;
 } = {}): StepTokenStore => {
-  const tokens = new Map<
-    string,
-    StepTokenBinding & {
-      readonly expiresAt: number;
-      readonly need?: StepTokenNeed | undefined;
-      readonly reason: string;
-    }
-  >();
+  const tokens = new Map<string, StoredStepToken>();
 
   const prune = (): void => {
     const time = now();
@@ -893,6 +920,54 @@ export const createStepTokenStore = ({
         tokens.delete(token);
       }
     }
+  };
+
+  /** The newest live download token matching a predicate: the metadata is derived from the token itself. */
+  const latestDownloadToken = (
+    matches: (stored: StoredStepToken) => boolean
+  ): StoredStepToken | undefined => {
+    prune();
+
+    let found: StoredStepToken | undefined;
+
+    for (const stored of tokens.values()) {
+      if (stored.reason === SENSITIVE_REASON.download && matches(stored)) {
+        found = stored;
+      }
+    }
+
+    return found;
+  };
+
+  const peekStepTab: StepTokenStore['peekStepTab'] = step => {
+    if (step.toolName !== 'browser_tabs') {
+      return undefined;
+    }
+
+    return latestDownloadToken(
+      stored =>
+        stored.session === step.session &&
+        stored.toolName === step.toolName &&
+        stored.argumentHash === step.argumentHash
+    )?.tabId;
+  };
+
+  const peekApprovedBinding: StepTokenStore['peekApprovedBinding'] = step => {
+    const stored = latestDownloadToken(
+      token =>
+        token.session === step.session &&
+        token.toolName === step.toolName &&
+        token.argumentHash === step.argumentHash &&
+        token.tabId === step.tabId
+    );
+
+    return stored === undefined
+      ? undefined
+      : {
+          ...(stored.element === undefined ? {} : { element: stored.element }),
+          origin: stored.origin,
+          tabId: stored.tabId,
+        };
   };
 
   const take: StepTokenStore['take'] = (token, bindings) => {
@@ -927,6 +1002,18 @@ export const createStepTokenStore = ({
         }
       }
     },
+    approvedBinding: peekApprovedBinding,
+    forgetTab: (tabId, session) => {
+      for (const [token, stored] of tokens) {
+        if (
+          stored.reason === SENSITIVE_REASON.download &&
+          stored.tabId === tabId &&
+          (session === undefined || stored.session === session)
+        ) {
+          tokens.delete(token);
+        }
+      }
+    },
     issue: input => {
       prune();
 
@@ -946,11 +1033,14 @@ export const createStepTokenStore = ({
 
       return token;
     },
+    peekApprovedBinding,
+    peekStepTab,
     size: () => {
       prune();
 
       return tokens.size;
     },
+    stepTab: peekStepTab,
     take,
   };
 };

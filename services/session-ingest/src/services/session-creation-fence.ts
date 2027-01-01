@@ -2,11 +2,7 @@ import { cli_session_retirements } from '@kilocode/db/schema';
 import { and, eq, sql } from 'drizzle-orm';
 import { getWorkerDb, type WorkerDb } from '@kilocode/db/client';
 import type { Env } from '../env';
-import {
-  dbFailureFields,
-  isRetryableTransportFailure,
-  reportDbFailureOnce,
-} from '../util/db-failure';
+import { RETHROW_UNTOUCHED, reportDbFailureOnce, retryDbOperation } from '../util/db-failure';
 import type { SessionDeleteTransaction } from './session-delete-serialization';
 import { lockSessionRetirement, lockWriterRetirementFence } from './session-row';
 
@@ -59,27 +55,15 @@ export async function readCommittedSessionRetirement(
   kiloUserId: string,
   sessionId: string
 ): Promise<boolean> {
-  for (let attempt = 1; ; attempt += 1) {
-    try {
-      return await isSessionRetired(
-        getWorkerDb(env.HYPERDRIVE.connectionString),
-        kiloUserId,
-        sessionId
-      );
-    } catch (error) {
-      const retried = attempt < RETIREMENT_READ_ATTEMPTS && isRetryableTransportFailure(error);
-      if (retried) {
-        console.warn({
-          event: 'db_operation_retry',
-          attempt,
-          ...dbFailureFields('session_retirement_read', error),
-        });
-      } else {
-        reportDbFailureOnce('session_retirement_read', error, { attempt });
-        throw error;
-      }
-    }
-  }
+  return retryDbOperation('session_retirement_read', {
+    attempts: RETIREMENT_READ_ATTEMPTS,
+    run: () =>
+      isSessionRetired(getWorkerDb(env.HYPERDRIVE.connectionString), kiloUserId, sessionId),
+    onFinalFailure: (error, attempt) => {
+      reportDbFailureOnce('session_retirement_read', error, { attempt });
+      throw error;
+    },
+  });
 }
 
 /**
@@ -126,8 +110,10 @@ export async function sendWithSessionRetirementFence(
   send: (retired: ReadonlySet<string>) => void
 ): Promise<void> {
   let released = false;
-  for (let attempt = 1; ; attempt += 1) {
-    try {
+  await retryDbOperation('relay_retirement_fence', {
+    attempts: RELAY_FENCE_ATTEMPTS,
+    failureOf: error => (released ? RETHROW_UNTOUCHED : error),
+    run: async () => {
       await db.transaction(
         async tx => {
           await tx.execute(
@@ -145,16 +131,9 @@ export async function sendWithSessionRetirementFence(
         },
         { isolationLevel: 'read committed' }
       );
-      return;
-    } catch (error) {
-      const repeated =
-        !released && attempt < RELAY_FENCE_ATTEMPTS && isRetryableTransportFailure(error);
-      if (!repeated) throw error;
-      console.warn({
-        event: 'db_operation_retry',
-        attempt,
-        ...dbFailureFields('relay_retirement_fence', error),
-      });
-    }
-  }
+    },
+    onFinalFailure: error => {
+      throw error;
+    },
+  });
 }

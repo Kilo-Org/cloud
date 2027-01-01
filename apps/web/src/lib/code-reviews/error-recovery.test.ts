@@ -25,10 +25,17 @@ describe('getCodeReviewFailureRecovery', () => {
     });
   });
 
-  it.each([null, undefined, '', 'Some unrelated failure'])(
-    'returns null for messages that are not GitLab credential rejections (%p)',
-    message => {
-      expect(getCodeReviewFailureRecovery(message)).toBeNull();
-    }
-  );
+  it.each([
+    null,
+    undefined,
+    '',
+    'Some unrelated failure',
+    'GitLab rejected the connected credential while preparing this review of . Reconnect the GitLab integration, then retry.',
+    'GitLab rejected the connected credential while preparing this review of    . Reconnect the GitLab integration, then retry.',
+    'Dispatch failed: GitLab rejected the connected credential while preparing this review of . Reconnect the GitLab integration, then retry.',
+    'Dispatch failed: GitLab rejected the connected credential while preparing this review of    . Reconnect the GitLab integration, then retry.',
+    'Dispatch failed: Dispatch failed: GitLab rejected the connected credential while preparing this review of group/project. Reconnect the GitLab integration, then retry.',
+  ])('returns null for messages that are not GitLab credential rejections (%p)', message => {
+    expect(getCodeReviewFailureRecovery(message)).toBeNull();
+  });
 });

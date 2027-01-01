@@ -2,6 +2,7 @@ import type { KiloSessionId } from './types';
 
 export const SPAWNED_NOT_FOUND_MAX_ATTEMPTS = 8;
 export const FETCH_SESSION_NOT_FOUND_RETRY_DELAY_MS = 1000;
+const SPAWNED_NOT_FOUND_RETRY_BASE_DELAY_MS = 200;
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
@@ -43,7 +44,23 @@ async function defaultFetchSessionSleep(ms: number): Promise<void> {
   });
 }
 
-/** Retry NOT_FOUND at a flat 1s cadence so a just-created session can open. */
+function notFoundRetryDelayMs(options: {
+  retryIndex: number;
+  baseMs: number;
+  capMs: number;
+  random: () => number;
+}): number {
+  const { retryIndex, baseMs, capMs, random } = options;
+  const exponentialMs = Math.min(capMs, baseMs * 2 ** retryIndex);
+  const jitteredMs = exponentialMs * (0.5 + random());
+  return Math.floor(Math.min(capMs, jitteredMs));
+}
+
+/**
+ * Retry NOT_FOUND with bounded exponential backoff and jitter so a
+ * just-created session can open after a brief propagation miss without
+ * stalling for a flat delay.
+ */
 export async function fetchSessionWithNotFoundRetry<Session>(
   kiloSessionId: KiloSessionId,
   options: {
@@ -51,11 +68,14 @@ export async function fetchSessionWithNotFoundRetry<Session>(
     sleep?: (ms: number) => Promise<void>;
     maxAttempts?: number;
     delayMs?: number;
+    random?: () => number;
   }
 ): Promise<Session> {
   const sleep = options.sleep ?? defaultFetchSessionSleep;
   const maxAttempts = options.maxAttempts ?? SPAWNED_NOT_FOUND_MAX_ATTEMPTS;
-  const delayMs = options.delayMs ?? FETCH_SESSION_NOT_FOUND_RETRY_DELAY_MS;
+  const baseMs = options.delayMs ?? SPAWNED_NOT_FOUND_RETRY_BASE_DELAY_MS;
+  const capMs = Math.max(FETCH_SESSION_NOT_FOUND_RETRY_DELAY_MS, baseMs);
+  const random = options.random ?? Math.random;
 
   let attempt = 0;
   for (;;) {
@@ -66,6 +86,7 @@ export async function fetchSessionWithNotFoundRetry<Session>(
       if (readFetchSessionErrorCode(error) !== 'NOT_FOUND' || attempt >= maxAttempts) {
         throw error;
       }
+      const delayMs = notFoundRetryDelayMs({ retryIndex: attempt, baseMs, capMs, random });
       attempt += 1;
       // eslint-disable-next-line no-await-in-loop -- intentional sequential retry delay
       await sleep(delayMs);

@@ -441,36 +441,37 @@ describe('fetchSessionWithNotFoundRetry', () => {
       .mockRejectedValueOnce(notFoundError())
       .mockRejectedValueOnce(notFoundError())
       .mockResolvedValueOnce(ok);
-    const sleep = vi.fn(async () => undefined);
+    const sleep = vi.fn(async (_ms: number) => undefined);
 
     await expect(
       fetchSessionWithNotFoundRetry(SESSION_ID, {
         query: queryMock as unknown as QueryFn,
         sleep,
+        random: () => 0.5,
       })
     ).resolves.toBe(ok);
 
     expect(queryMock).toHaveBeenCalledTimes(3);
-    expect(sleep).toHaveBeenCalledTimes(2);
-    expect(sleep).toHaveBeenCalledWith(1000);
+    expect(sleep.mock.calls.map(([ms]) => ms)).toEqual([200, 400]);
   });
 
   it('exhausts SPAWNED_NOT_FOUND_MAX_ATTEMPTS retries then throws', async () => {
     const queryMock = vi.fn(async () => {
       throw notFoundError();
     });
-    const sleep = vi.fn(async () => undefined);
+    const sleep = vi.fn(async (_ms: number) => undefined);
 
     await expect(
       fetchSessionWithNotFoundRetry(SESSION_ID, {
         query: queryMock as unknown as QueryFn,
         sleep,
+        random: () => 0,
       })
     ).rejects.toMatchObject({ data: { code: 'NOT_FOUND' } });
 
     // 1 initial + SPAWNED_NOT_FOUND_MAX_ATTEMPTS retries
     expect(queryMock).toHaveBeenCalledTimes(SPAWNED_NOT_FOUND_MAX_ATTEMPTS + 1);
-    expect(sleep).toHaveBeenCalledTimes(SPAWNED_NOT_FOUND_MAX_ATTEMPTS);
+    expect(sleep.mock.calls.map(([ms]) => ms)).toEqual([100, 200, 400, 500, 500, 500, 500, 500]);
   });
 
   it('fails immediately on a non-NOT_FOUND error', async () => {

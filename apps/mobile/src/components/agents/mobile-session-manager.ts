@@ -209,7 +209,7 @@ async function defaultFetchSessionSleep(ms: number): Promise<void> {
  * route-level `cliSessionsV2.get` query is disabled). Personal routes get
  * the same budget harmlessly. Non-NOT_FOUND errors fail immediately.
  *
- * `query` and `sleep` are injectable for unit tests.
+ * `query`, `sleep`, and `random` are injectable for unit tests.
  */
 export function fetchSessionWithNotFoundRetry(
   kiloSessionId: KiloSessionId,
@@ -218,6 +218,7 @@ export function fetchSessionWithNotFoundRetry(
     sleep?: (ms: number) => Promise<void>;
     maxAttempts?: number;
     delayMs?: number;
+    random?: () => number;
   }
 ): Promise<SessionWithRuntimeState> {
   return sharedFetchSessionWithNotFoundRetry(kiloSessionId, {

@@ -623,15 +623,55 @@ describe('readChatEventPage', () => {
       JSON.stringify('quote " slash \\ newline \n tab \t control \u0001'),
       JSON.stringify('héllo😀'),
       JSON.stringify('lone \ud800 surrogate'),
+      JSON.stringify('literal \\ud83d\\ude00 escapes'),
       JSON.stringify({ nested: ['a', 'é', '😀', 1, true, null] }),
     ];
     for (const [index, payload] of payloads.entries()) {
       const cursor = index * 2 + 1;
-      const rows = [pageRow(cursor, payload), pageRow(cursor + 1, payload)];
+      const row = pageRow(cursor, payload);
+      const rows = [row, { ...row, mutation_cursor: cursor + 1 }];
       const item: ChatEventItem = {
-        entityId: `entity-${cursor}`,
-        type: 'other',
-        timestamp: new Date(1000 + cursor).toISOString(),
+        entityId: row.entity_id,
+        type: row.stream_event_type,
+        timestamp: new Date(row.timestamp).toISOString(),
+        data: JSON.parse(payload),
+      };
+      const size = itemBytes(item);
+      const exact = fakePageInput(rows);
+      const fits = readChatEventPage(exact.db, exact.storage, {
+        after: 0,
+        limit: 2,
+        maxBytes: size * 2,
+      });
+      expect(fits.items).toHaveLength(2);
+      expect(fits).toMatchObject({ lastCursor: cursor + 1, hasMore: false });
+      const under = fakePageInput(rows);
+      const overflow = readChatEventPage(under.db, under.storage, {
+        after: 0,
+        limit: 2,
+        maxBytes: size * 2 - 1,
+      });
+      expect(overflow).toMatchObject({ items: [item], lastCursor: cursor, hasMore: true });
+    }
+  });
+
+  it('measures non-canonical stored JSON from the serialized item', () => {
+    const payloads = [
+      '{ "nested": [ "a", 1 ] }',
+      '"a\\/b"',
+      '"\\u0041"',
+      '"\\ud83d\\ude00"',
+      '"\ud800"',
+      '[1.0,1e2,-0]',
+    ];
+    for (const [index, payload] of payloads.entries()) {
+      const cursor = index * 2 + 1;
+      const row = pageRow(cursor, payload);
+      const rows = [row, { ...row, mutation_cursor: cursor + 1 }];
+      const item: ChatEventItem = {
+        entityId: row.entity_id,
+        type: row.stream_event_type,
+        timestamp: new Date(row.timestamp).toISOString(),
         data: JSON.parse(payload),
       };
       const size = itemBytes(item);

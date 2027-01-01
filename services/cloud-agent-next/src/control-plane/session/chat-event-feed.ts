@@ -250,10 +250,39 @@ export function readChatEventPage(
 
 /**
  * A compact JSON item is the envelope object with its closing `}` replaced by `,"data":<data>}`.
- * The stored payload is already compact JSON for `data` when parsing and projection preserved it,
- * so its UTF-8 byte length is measured directly without re-serializing the data.
+ * When the stored payload is already the exact JSON text for `data` and projection preserved it,
+ * its UTF-8 byte length is measured directly without re-serializing the data.
  */
 const FEED_DATA_OVERHEAD_BYTES = Buffer.byteLength(',"data":}', 'utf8') - 1;
+const JSON_STRING = /"[^"\\]*(?:\\.[^"\\]*)*"/g;
+const CANONICAL_JSON_STRING =
+  /^"(?:[^"\\\ud800-\udfff]|\\["\\bfnrt]|\\u00(?:0[0-7]|0b|0[ef]|1[0-9a-f])|\\ud[89a-f][0-9a-f]{2}|[\ud800-\udbff][\udc00-\udfff])*"$/;
+const ESCAPED_SURROGATE_PAIR = /(?<!\\)(?:\\\\)*\\ud[89ab][0-9a-f]{2}\\ud[c-f][0-9a-f]{2}/;
+const JSON_NUMBER = /-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/g;
+
+function isCanonicalJsonString(token: string): boolean {
+  if (!token.includes('\\') && token.isWellFormed()) return true;
+  return CANONICAL_JSON_STRING.test(token);
+}
+
+/**
+ * Whether `JSON.stringify(JSON.parse(payload))` would reproduce the stored text exactly.
+ * Projection-free rows only need the payload bytes when this holds; otherwise the item is
+ * measured from its serialized form.
+ */
+function isCanonicalStoredJson(payload: string): boolean {
+  if (ESCAPED_SURROGATE_PAIR.test(payload)) return false;
+  let canonical = true;
+  const residual = payload.replace(JSON_STRING, token => {
+    if (!isCanonicalJsonString(token)) canonical = false;
+    return '';
+  });
+  if (!canonical || /\s/.test(residual)) return false;
+  for (const match of residual.matchAll(JSON_NUMBER)) {
+    if (String(Number(match[0])) !== match[0]) return false;
+  }
+  return true;
+}
 
 function feedItemByteLength(item: ChatEventItem, dataJson: string | undefined): number {
   if (dataJson !== undefined) {
@@ -276,7 +305,7 @@ function feedItem(row: FeedRow): { item: ChatEventItem; dataJson: string | undef
   let dataJson: string | undefined;
   try {
     data = JSON.parse(row.payload);
-    dataJson = row.payload;
+    if (isCanonicalStoredJson(row.payload)) dataJson = row.payload;
   } catch {
     data = null;
   }

@@ -105,6 +105,19 @@ const toSnapshot = (memories: AgentMemory[]): AgentMemoriesSnapshot => ({
   memories,
 });
 
+/**
+ * Per-storage-area snapshot cache state.
+ *
+ * Invariants:
+ * - `generation` increments whenever cached data is invalidated so an in-flight read from an older
+ *   generation cannot commit its result.
+ * - `accountGeneration` tracks the account scope the cached snapshot belongs to; a mismatch means
+ *   the snapshot is stale and must be invalidated and rewired to the new scoped key.
+ * - `expiresAt` bounds snapshot freshness; zero or past timestamps mean no usable snapshot.
+ * - `watchable` is true only when the storage area provides a working `watch` subscription (local
+ *   writes do not fire watchers, so invalidation must also happen around writes).
+ * - `snapshot` retains the raw stored value alongside the parsed snapshot for raw-identity reuse.
+ */
 interface MemoriesCacheEntry {
   generation: number;
   accountGeneration: number;
@@ -237,6 +250,20 @@ export const invalidateAgentMemoriesCache = (storageArea?: AgentMemoriesStorageA
   }
 };
 
+/**
+ * Resolves the agent memories snapshot for `entry`, using the cache only when all consistency
+ * conditions hold.
+ *
+ * - Fast path: return the cached snapshot only when the storage area is watchable, the entry is
+ *   fresh (`expiresAt > Date.now()`), and a snapshot exists.
+ * - When re-reading storage, reuse the parsed snapshot if it is still fresh and the raw stored
+ *   value is identical, avoiding re-parsing unchanged data.
+ * - If the account scope changes while the read is in flight, return an empty snapshot rather than
+ *   exposing data from the previous account.
+ * - Commit the snapshot and reset expiry only when `isEntryCurrent` confirms the entry is still
+ *   mapped to this storage area, its generation is unchanged, and the account scope generation is
+ *   unchanged; otherwise a stale in-flight read must not overwrite a newer or invalidated entry.
+ */
 const loadSnapshotWithEntry = async (
   storageArea: AgentMemoriesStorageArea,
   entry: MemoriesCacheEntry
@@ -292,6 +319,9 @@ export const saveAgentMemories = async (
   if (!isScopeCurrent(scope)) {
     return;
   }
+  // Local writes do not fire storage watchers, so invalidate both before and after `setItem`
+  // (also clearing the memory search token cache) to prevent serving stale data or racing an
+  // in-flight read with a newer snapshot.
   invalidateAgentMemoriesCache(storageArea);
   await storageArea.setItem(scope.memoriesKey, normalized);
   invalidateAgentMemoriesCache(storageArea);

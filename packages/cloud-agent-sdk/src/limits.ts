@@ -46,6 +46,13 @@ export const NATIVE_SYNC_RETAINED_WORK_FRAMES = 1024;
  */
 export const NATIVE_SNAPSHOT_BLOB_CACHE_BYTES = 32 * 1024 * 1024;
 
+/**
+ * Longest an entry in the native snapshot blob cache may sit idle before it is dropped. Hits
+ * refresh the deadline, so an actively read session keeps its bodies while a closed or idle one
+ * releases them without another snapshot read.
+ */
+export const NATIVE_SNAPSHOT_BLOB_CACHE_TTL_MS = 10 * 60 * 1000;
+
 /** Largest JSON body one native sync exchange accepts. The service caps one blob at 8 MiB. */
 export const NATIVE_SYNC_JSON_MAX_BYTES = 16 * 1024 * 1024;
 

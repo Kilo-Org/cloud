@@ -72,3 +72,87 @@ it('drops a body whose advertised size disagrees with the settled one', () => {
   // The disagreement drops the entry instead of leaving a body the caller cannot use.
   expect(cache.read('ses_a', hash, 3)).toBeUndefined();
 });
+
+it('caches entity JSON bodies under a separate namespace, including falsy values', () => {
+  const cache = new NativeSnapshotBlobCache(1024);
+  cache.write('ses_a', hash, body);
+  cache.writeEntity('ses_a', hash, 3, false);
+  expect(cache.read('ses_a', hash, 3)).toEqual(body);
+  expect(cache.readEntity('ses_a', hash, 3)).toEqual({ bytes: 3, value: false });
+
+  for (const [key, value] of [
+    [other, null],
+    [third, 0],
+    ['d'.repeat(64), ''],
+  ] as const) {
+    cache.writeEntity('ses_a', key, 4, value);
+    expect(cache.readEntity('ses_a', key, 4)).toEqual({ bytes: 4, value });
+  }
+});
+
+it('forgets a session’s entity bodies without affecting another session’s identical hash', () => {
+  const cache = new NativeSnapshotBlobCache(1024);
+  cache.writeEntity('ses_a', hash, 3, { owner: 'a' });
+  cache.writeEntity('ses_b', hash, 3, { owner: 'b' });
+  cache.forgetSession('ses_a');
+  expect(cache.readEntity('ses_a', hash, 3)).toBeUndefined();
+  expect(cache.readEntity('ses_b', hash, 3)).toEqual({ bytes: 3, value: { owner: 'b' } });
+});
+
+it('shares one LRU budget across asset and entity entries', () => {
+  // The asset entry costs 146 bytes; an entity entry with 3 wire bytes costs 6 + 138 = 144.
+  const cache = new NativeSnapshotBlobCache(290);
+  cache.write('ses_a', hash, body);
+  cache.writeEntity('ses_a', other, 3, { cached: true });
+  // Refreshing the asset leaves the entity entry the oldest.
+  expect(cache.read('ses_a', hash, 3)).toEqual(body);
+  cache.writeEntity('ses_a', third, 3, { evicted: false });
+  expect(cache.readEntity('ses_a', other, 3)).toBeUndefined();
+  expect(cache.read('ses_a', hash, 3)).toEqual(body);
+  expect(cache.readEntity('ses_a', third, 3)).toEqual({ bytes: 3, value: { evicted: false } });
+});
+
+it('rejects an oversized entity entry without evicting fitting entries', () => {
+  // 40 wire bytes cost 80 + 138 = 218, above the 200-byte budget.
+  const cache = new NativeSnapshotBlobCache(200);
+  cache.write('ses_a', hash, body);
+  cache.writeEntity('ses_a', other, 40, { tooLarge: true });
+  expect(cache.readEntity('ses_a', other, 40)).toBeUndefined();
+  expect(cache.read('ses_a', hash, 3)).toEqual(body);
+});
+
+it('charges zero-byte entity bodies their keys so a tiny budget cannot accumulate them', () => {
+  // Each zero-byte entity still costs (5 + 64) * 2 = 138 bytes.
+  const cache = new NativeSnapshotBlobCache(300);
+  cache.writeEntity('ses_a', hash, 0, null);
+  cache.writeEntity('ses_a', other, 0, false);
+  expect(cache.readEntity('ses_a', hash, 0)).toEqual({ bytes: 0, value: null });
+  expect(cache.readEntity('ses_a', other, 0)).toEqual({ bytes: 0, value: false });
+  cache.writeEntity('ses_a', third, 0, 0);
+  expect(cache.readEntity('ses_a', hash, 0)).toBeUndefined();
+  expect(cache.readEntity('ses_a', other, 0)).toEqual({ bytes: 0, value: false });
+  expect(cache.readEntity('ses_a', third, 0)).toEqual({ bytes: 0, value: 0 });
+});
+
+it('drops an entity body whose advertised size disagrees with the settled one', () => {
+  const cache = new NativeSnapshotBlobCache(1024);
+  cache.writeEntity('ses_a', hash, 3, { settled: true });
+  expect(cache.readEntity('ses_a', hash, 4)).toBeUndefined();
+  expect(cache.readEntity('ses_a', hash, 3)).toBeUndefined();
+});
+
+it('expires idle entries with a sliding TTL refreshed on hits', () => {
+  let now = 1_000;
+  const cache = new NativeSnapshotBlobCache(1024, 100, () => now);
+  cache.writeEntity('ses_a', hash, 3, { body: true });
+  cache.write('ses_a', other, otherBody);
+  now = 1_050;
+  expect(cache.readEntity('ses_a', hash, 3)).toEqual({ bytes: 3, value: { body: true } });
+  now = 1_100;
+  // The asset was last touched at 1_000, so its deadline has passed.
+  expect(cache.read('ses_a', other, 3)).toBeUndefined();
+  // The entity was refreshed at 1_050 and again at 1_100, so it expires at 1_200.
+  expect(cache.readEntity('ses_a', hash, 3)).toEqual({ bytes: 3, value: { body: true } });
+  now = 1_200;
+  expect(cache.readEntity('ses_a', hash, 3)).toBeUndefined();
+});

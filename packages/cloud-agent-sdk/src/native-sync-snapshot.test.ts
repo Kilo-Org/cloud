@@ -2039,6 +2039,267 @@ describe('retained native attachment bodies', () => {
   });
 });
 
+describe('retained native entity bodies', () => {
+  type EntityBlob = {
+    hash: string;
+    bytes: number;
+    entity: {
+      kind: 'instruction-blob';
+      id: string;
+      revision: number;
+      blob: { hash: string; bytes: number };
+    };
+    value: unknown;
+  };
+
+  function entityBlobs(values: unknown[], bytes = 7): EntityBlob[] {
+    return values.map((value, index) => ({
+      hash: hashOf(index),
+      bytes,
+      entity: {
+        kind: 'instruction-blob' as const,
+        id: `instruction-${index}`,
+        revision: 4,
+        blob: { hash: hashOf(index), bytes },
+      },
+      value,
+    }));
+  }
+
+  /** A request double serving one entity-blob snapshot while counting blob reads. */
+  function entityReader(entries: EntityBlob[], session = sessionID) {
+    let blobRequests = 0;
+    const values = new Map(entries.map(entry => [entry.hash, entry.value]));
+    const request = async <T>(path: string): Promise<T> => {
+      if (path === `/v1/sessions/${session}`) {
+        return { version: 1, sessionID: session, deleted: false, position: 20, revision: 4 } as T;
+      }
+      if (path === `/v1/sessions/${session}/entities?revision=4&limit=100`) {
+        return {
+          version: 1,
+          sessionID: session,
+          revision: 4,
+          position: 20,
+          entities: entries.map(entry => entry.entity),
+          next: null,
+        } as T;
+      }
+      const prefix = `/v1/sessions/${session}/blobs/`;
+      if (path.startsWith(prefix)) {
+        blobRequests++;
+        const key = path.slice(prefix.length);
+        if (!values.has(key)) {
+          throw Object.assign(new Error('Missing'), { code: 'blob_not_found' });
+        }
+        return values.get(key) as T;
+      }
+      throw new Error(`Unexpected fetch ${path}`);
+    };
+    return { request, blobRequests: () => blobRequests };
+  }
+
+  function blobEntity(index: number, bytes = 3) {
+    return {
+      kind: 'instruction-blob' as const,
+      id: `instruction-${index}`,
+      revision: 4,
+      blob: { hash: hashOf(index), bytes },
+    };
+  }
+
+  it('reuses settled entity JSON blobs across snapshot reads with a shared cache', async () => {
+    const cache = new NativeSnapshotBlobCache(1024 * 1024);
+    const entries = entityBlobs([{ index: 0 }, { index: 1 }, { index: 2 }]);
+    const reader = entityReader(entries);
+    const first = await fetchNativeSnapshot(reader.request, sessionID, undefined, undefined, cache);
+    expect(first.entities).toEqual(entries.map(entry => entry.entity));
+    expect(reader.blobRequests()).toBe(3);
+
+    const second = await fetchNativeSnapshot(
+      reader.request,
+      sessionID,
+      undefined,
+      undefined,
+      cache
+    );
+    expect(second).toEqual(first);
+    expect(reader.blobRequests()).toBe(3);
+
+    // Without a supplied cache, entity JSON stays call-local and refetches every time.
+    const uncached = entityReader(entries);
+    await fetchNativeSnapshot(uncached.request, sessionID);
+    await fetchNativeSnapshot(uncached.request, sessionID);
+    expect(uncached.blobRequests()).toBe(6);
+  });
+
+  it('serves falsy entity JSON bodies from the shared cache without refetching', async () => {
+    const cache = new NativeSnapshotBlobCache(1024 * 1024);
+    const entries = entityBlobs([null, false, 0, ''], 4);
+    const reader = entityReader(entries);
+    await fetchNativeSnapshot(reader.request, sessionID, undefined, undefined, cache);
+    await fetchNativeSnapshot(reader.request, sessionID, undefined, undefined, cache);
+    expect(reader.blobRequests()).toBe(4);
+  });
+
+  it('invalidates a session’s entity bodies on forgetSession and isolates sessions', async () => {
+    const cache = new NativeSnapshotBlobCache(1024 * 1024);
+    const entries = entityBlobs([{ owner: 'a' }]);
+    const own = entityReader(entries);
+    await fetchNativeSnapshot(own.request, sessionID, undefined, undefined, cache);
+    expect(own.blobRequests()).toBe(1);
+    cache.forgetSession(sessionID);
+    await fetchNativeSnapshot(own.request, sessionID, undefined, undefined, cache);
+    expect(own.blobRequests()).toBe(2);
+
+    const otherSession = 'ses_other';
+    const other = entityReader(entries, otherSession);
+    await fetchNativeSnapshot(own.request, sessionID, undefined, undefined, cache);
+    await fetchNativeSnapshot(other.request, otherSession, undefined, undefined, cache);
+    expect(own.blobRequests()).toBe(2);
+    expect(other.blobRequests()).toBe(1);
+    // The identical content hash in another session stayed a separate cached entry.
+    await fetchNativeSnapshot(own.request, sessionID, undefined, undefined, cache);
+    expect(own.blobRequests()).toBe(2);
+    expect(other.blobRequests()).toBe(1);
+  });
+
+  it('drops an entity cache entry when the advertised size changes', async () => {
+    const cache = new NativeSnapshotBlobCache(1024 * 1024);
+    const entries = entityBlobs([{ settled: true }], 7);
+    const first = entityReader(entries);
+    await fetchNativeSnapshot(first.request, sessionID, undefined, undefined, cache);
+    expect(first.blobRequests()).toBe(1);
+
+    const changed = entityBlobs([{ settled: true }], 8);
+    const second = entityReader(changed);
+    await fetchNativeSnapshot(second.request, sessionID, undefined, undefined, cache);
+    expect(second.blobRequests()).toBe(1);
+
+    // The mismatched read dropped the entry, so the original size must fetch again.
+    const third = entityReader(entries);
+    await fetchNativeSnapshot(third.request, sessionID, undefined, undefined, cache);
+    expect(third.blobRequests()).toBe(1);
+  });
+
+  it('checks duplicate entity references for size disagreement before fetching', async () => {
+    const blobHash = hashOf(0);
+    let blobRequests = 0;
+    const request = async <T>(path: string): Promise<T> => {
+      if (path === sessionPath) {
+        return { version: 1, sessionID, deleted: false, position: 20, revision: 4 } as T;
+      }
+      if (path === pagePath()) {
+        return {
+          version: 1,
+          sessionID,
+          revision: 4,
+          position: 20,
+          entities: [
+            {
+              kind: 'instruction-blob',
+              id: 'one',
+              revision: 4,
+              blob: { hash: blobHash, bytes: 4 },
+            },
+            {
+              kind: 'instruction-blob',
+              id: 'two',
+              revision: 4,
+              blob: { hash: blobHash, bytes: 5 },
+            },
+          ],
+          next: null,
+        } as T;
+      }
+      if (path.startsWith(`${sessionPath}/blobs/`)) blobRequests++;
+      throw new Error(`Unexpected fetch ${path}`);
+    };
+    await expect(fetchNativeSnapshot(request, sessionID)).rejects.toThrow(
+      'disagree about blob size'
+    );
+    expect(blobRequests).toBe(0);
+  });
+
+  it('looks up a shared entity cache entry once per distinct hash per snapshot attempt', async () => {
+    const cache = new NativeSnapshotBlobCache(1024 * 1024);
+    const readEntity = jest.spyOn(cache, 'readEntity');
+    const entries = entityBlobs([{ shared: true }]);
+    const [entry] = entries;
+    const duplicate = { ...entry!.entity, id: 'instruction-duplicate' };
+    let blobRequests = 0;
+    const request = async <T>(path: string): Promise<T> => {
+      if (path === sessionPath) {
+        return { version: 1, sessionID, deleted: false, position: 20, revision: 4 } as T;
+      }
+      if (path === pagePath()) {
+        return {
+          version: 1,
+          sessionID,
+          revision: 4,
+          position: 20,
+          entities: [entry!.entity, duplicate],
+          next: null,
+        } as T;
+      }
+      if (path === `${sessionPath}/blobs/${entry!.hash}`) {
+        blobRequests++;
+        return entry!.value as T;
+      }
+      throw new Error(`Unexpected fetch ${path}`);
+    };
+    await fetchNativeSnapshot(request, sessionID, undefined, undefined, cache);
+    expect(blobRequests).toBe(1);
+    expect(readEntity).toHaveBeenCalledTimes(1);
+  });
+
+  it('pins a snapshot larger than the shared entity budget and reuses pinned bodies on retry', async () => {
+    // Each entity with 3 wire bytes costs 6 + (10 + 64) * 2 = 154 bytes, so this budget holds one.
+    const cache = new NativeSnapshotBlobCache(154);
+    const entities = [blobEntity(0), blobEntity(1), blobEntity(2)];
+    const first = fakeFetch([
+      { path: sessionPath, body: state() },
+      { path: pagePath(), body: page(entities) },
+      { path: `${sessionPath}/blobs/${hashOf(0)}`, body: { index: 0 } },
+      { path: `${sessionPath}/blobs/${hashOf(1)}`, body: { index: 1 } },
+      { path: `${sessionPath}/blobs/${hashOf(2)}`, body: { index: 2 } },
+    ]);
+    const result = await fetchNativeSnapshot(first.request, sessionID, undefined, undefined, cache);
+    expect(result.entities).toEqual(entities);
+    expect(first.fetch.mock.calls.filter(([path]) => path.includes('/blobs/'))).toHaveLength(3);
+
+    // The shared cache retained only one entity, so a second call reads the other two again.
+    const again = entityReader(entityBlobs([{ index: 0 }, { index: 1 }, { index: 2 }], 3));
+    await fetchNativeSnapshot(again.request, sessionID, undefined, undefined, cache);
+    expect(again.blobRequests()).toBe(2);
+
+    const retrying = fakeFetch([
+      { path: sessionPath, body: state() },
+      { path: pagePath(), body: page(entities) },
+      { path: `${sessionPath}/blobs/${hashOf(0)}`, body: { index: 0 } },
+      { path: `${sessionPath}/blobs/${hashOf(1)}`, body: { index: 1 } },
+      {
+        path: `${sessionPath}/blobs/${hashOf(2)}`,
+        status: 409,
+        body: { error: { code: 'blob_not_found', message: 'Reclaimed' } },
+      },
+      { path: sessionPath, body: state() },
+      { path: pagePath(), body: page(entities) },
+      { path: `${sessionPath}/blobs/${hashOf(2)}`, body: { index: 2 } },
+    ]);
+    await fetchNativeSnapshot(
+      retrying.request,
+      sessionID,
+      undefined,
+      undefined,
+      new NativeSnapshotBlobCache(154)
+    );
+    const blobCalls = (index: number) =>
+      retrying.fetch.mock.calls.filter(([path]) => path === `${sessionPath}/blobs/${hashOf(index)}`)
+        .length;
+    expect([blobCalls(0), blobCalls(1), blobCalls(2)]).toEqual([1, 1, 2]);
+  });
+});
+
 it('restarts the revision-pinned read when an authorized attachment blob was reclaimed', async () => {
   const mediaHash = 'e'.repeat(64);
   const message = native('msg_blob_race', 'user', {

@@ -103,6 +103,19 @@ export type SessionFailureStagesCoverDatabase = [
 const sessionFailureStagesCoverDatabase: SessionFailureStagesCoverDatabase = true;
 void sessionFailureStagesCoverDatabase;
 
+/**
+ * Compile-time guard for the other direction: the shared contract must not
+ * accept a stage that the database type does not define.
+ */
+export type SessionFailureStagesAreDatabaseStages = [
+  Exclude<(typeof CLOUD_AGENT_SESSION_FAILURE_STAGES)[number], CloudAgentSessionFailureStage>,
+] extends [never]
+  ? true
+  : never;
+
+const sessionFailureStagesAreDatabaseStages: SessionFailureStagesAreDatabaseStages = true;
+void sessionFailureStagesAreDatabaseStages;
+
 export const SESSION_FAILURE_MESSAGES = {
   sandbox_id_derivation_failed: 'Could not create the session (sandbox identity)',
   do_registration_rejected: 'Could not create the session (registration rejected)',

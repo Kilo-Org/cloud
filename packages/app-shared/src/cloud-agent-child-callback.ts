@@ -1,5 +1,8 @@
 import { z } from 'zod';
-import { CloudAgentCallbackFailureSchema } from './cloud-agent-failure-contracts';
+import {
+  CloudAgentCallbackFailureSchema,
+  type CloudAgentSafeFailure,
+} from './cloud-agent-failure-contracts';
 
 export const CHILD_SESSION_CALLBACK_INTRO =
   'A child Cloud Agent task finished. Use its result to continue the original task.';
@@ -93,37 +96,34 @@ export function stripChildCallbackFreeText(
   callback: ChildSessionCallbackPayload
 ): ChildSessionCallbackPayload {
   const originalFailure = callback.failure;
-  const failure =
-    originalFailure === undefined
-      ? undefined
-      : {
-          ...(originalFailure.stage !== undefined ? { stage: originalFailure.stage } : {}),
-          ...(originalFailure.code !== undefined ? { code: originalFailure.code } : {}),
-          ...(originalFailure.subtype !== undefined ? { subtype: originalFailure.subtype } : {}),
-          ...(originalFailure.attempts !== undefined ? { attempts: originalFailure.attempts } : {}),
-          ...(originalFailure.assistantReason !== undefined
-            ? { assistantReason: originalFailure.assistantReason }
-            : {}),
-          ...(originalFailure.providerOwnership !== undefined
-            ? { providerOwnership: originalFailure.providerOwnership }
-            : {}),
-        };
-  return {
+  const failure: CloudAgentSafeFailure = {};
+  if (originalFailure !== undefined) {
+    if (originalFailure.stage !== undefined) failure.stage = originalFailure.stage;
+    if (originalFailure.code !== undefined) failure.code = originalFailure.code;
+    if (originalFailure.subtype !== undefined) failure.subtype = originalFailure.subtype;
+    if (originalFailure.attempts !== undefined) failure.attempts = originalFailure.attempts;
+    if (originalFailure.assistantReason !== undefined) {
+      failure.assistantReason = originalFailure.assistantReason;
+    }
+    if (originalFailure.providerOwnership !== undefined) {
+      failure.providerOwnership = originalFailure.providerOwnership;
+    }
+  }
+  const stripped: ChildSessionCallbackPayload = {
     version: callback.version,
     cloudAgentSessionId: callback.cloudAgentSessionId,
-    ...(callback.callbackSessionId !== undefined
-      ? { callbackSessionId: callback.callbackSessionId }
-      : {}),
-    ...(callback.kiloSessionId !== undefined ? { kiloSessionId: callback.kiloSessionId } : {}),
-    ...(callback.messageId !== undefined ? { messageId: callback.messageId } : {}),
     status: callback.status,
-    ...(callback.gateResult !== undefined ? { gateResult: callback.gateResult } : {}),
-    ...(failure !== undefined && Object.keys(failure).length > 0 ? { failure } : {}),
-    ...(callback.failureStage !== undefined ? { failureStage: callback.failureStage } : {}),
-    ...(callback.resultTruncated !== undefined
-      ? { resultTruncated: callback.resultTruncated }
-      : {}),
   };
+  if (callback.callbackSessionId !== undefined) {
+    stripped.callbackSessionId = callback.callbackSessionId;
+  }
+  if (callback.kiloSessionId !== undefined) stripped.kiloSessionId = callback.kiloSessionId;
+  if (callback.messageId !== undefined) stripped.messageId = callback.messageId;
+  if (callback.gateResult !== undefined) stripped.gateResult = callback.gateResult;
+  if (Object.keys(failure).length > 0) stripped.failure = failure;
+  if (callback.failureStage !== undefined) stripped.failureStage = callback.failureStage;
+  if (callback.resultTruncated !== undefined) stripped.resultTruncated = callback.resultTruncated;
+  return stripped;
 }
 
 export function formatChildSessionCallbackMetadataPrompt(

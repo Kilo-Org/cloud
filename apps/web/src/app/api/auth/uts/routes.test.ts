@@ -2297,15 +2297,17 @@ describe('signup JA4 forwarding on /api/auth/uts/start', () => {
       | 'storeBrowserContinuation'
       | 'recoverBrowserAuthority',
     expectedStatus: number,
-    invoke: () => Promise<Response>
+    invoke: () => Promise<Response>,
+    options: { reject?: boolean } = {}
   ) {
     const authorityModule = jest.requireMock<typeof WebBrowserAuthority>(
       '@kilocode/web-shared/lib/uts-bff/web-browser-authority'
     );
     const spy = jest.spyOn(authorityModule, method) as jest.SpyInstance;
-    if (method === 'recoverBrowserAuthority') spy.mockResolvedValue(undefined);
-    else if (method === 'storeBrowserContinuation') spy.mockResolvedValue(false);
-    else spy.mockRejectedValue(new Error('authority write failed'));
+    if (options.reject || method === 'createBrowserBindingWithContinuation') {
+      spy.mockRejectedValue(new Error('authority write failed'));
+    } else if (method === 'recoverBrowserAuthority') spy.mockResolvedValue(undefined);
+    else spy.mockResolvedValue(false);
     let releaseMint!: () => void;
     const mintGate = new Promise<void>(resolve => {
       releaseMint = resolve;
@@ -2338,6 +2340,7 @@ describe('signup JA4 forwarding on /api/auth/uts/start', () => {
       const response = await withDeadline(responsePromise, 'start did not answer');
       expect(response.status).toBe(expectedStatus);
       expect(calls).toHaveLength(0);
+      return { status: response.status, calls };
     } finally {
       releaseMint();
       spy.mockRestore();
@@ -2365,6 +2368,25 @@ describe('signup JA4 forwarding on /api/auth/uts/start', () => {
         })
       )
     );
+  });
+
+  test('cancels signup JA4 registration when a continuation write rejects', async () => {
+    const user = await insertTestUser();
+    const { binding } = await signIn(user.id);
+    const result = await expectJa4CancelledWhenWriteDoesNotAdmit(
+      'storeBrowserContinuation',
+      503,
+      () =>
+        start(
+          navigation(`${APP}/api/auth/uts/start?callbackPath=/profile`, {
+            cookie: binding,
+            'x-vercel-ja4-digest': JA4,
+          })
+        ),
+      { reject: true }
+    );
+    expect(result.status).toBe(503);
+    expect(result.calls).toHaveLength(0);
   });
 
   test('cancels signup JA4 registration when a recovery write does not admit', async () => {

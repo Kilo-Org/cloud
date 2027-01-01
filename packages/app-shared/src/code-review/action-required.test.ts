@@ -204,25 +204,45 @@ describe('action-required failure contract', () => {
     const prATFailure = `Failed to create Project Access Token for GitLab code review on ${repoName}. Error: GitLab create Project Access Token failed: 500`;
     const credentialRejection = `GitLab rejected the connected credential while preparing this review of ${repoName}. Reconnect the GitLab integration, then retry.`;
     const cloneFailure = `Repository clone failed for https://gitlab.com/${repoName}.git`;
+    const nonErrorContexts = [
+      '"repo":"group/provider_not_allowed"',
+      '{"repo":"provider_not_allowed"}',
+      '{"name":"provider_not_allowed"}',
+      '{"error_type":"other","message":"provider_not_allowed"}',
+      '{"some_error_type":"provider_not_allowed"}',
+      '{"error_type":"prefix_provider_not_allowed"}',
+      '{"error_type":"provider_not_allowed_extra"}',
+      '?repo=provider_not_allowed',
+      'error_type=provider_not_allowed',
+      'Failed to clone provider_not_allowed.',
+      'provider_not_allowed_extra',
+      'group/provider_not_allowed/file.ts',
+    ];
 
-    for (const message of [prATFailure, credentialRejection, cloneFailure]) {
+    for (const message of [prATFailure, credentialRejection, cloneFailure, ...nonErrorContexts]) {
       expect(isSelectedModelActionRequiredMessage(message)).toBe(false);
       expect(classifyCodeReviewActionRequiredFailure(message)).toBeNull();
     }
-
-    expect(isSelectedModelActionRequiredMessage('"repo":"group/provider_not_allowed"')).toBe(false);
-    expect(
-      isSelectedModelActionRequiredMessage('{"error_type":"provider_not_allowed_extra"}')
-    ).toBe(false);
   });
 
   it('matches provider_not_allowed JSON error_type fields in raw and escaped envelopes', () => {
     const raw = '{"error_type":"provider_not_allowed"}';
     const spaced = '{ "error_type" : "provider_not_allowed" }';
+    const multiline = '{\n  "error_type" :\n  "provider_not_allowed"\n}';
     const escaped = String.raw`{\"error_type\":\"provider_not_allowed\"}`;
+    const doubleEscaped = String.raw`{\\"error_type\\":\\"provider_not_allowed\\"}`;
+    const tripleEscaped = String.raw`{\\\"error_type\\\":\\\"provider_not_allowed\\\"}`;
     const withMessage = `Not Found: {"error_type":"provider_not_allowed","message":"No eligible provider can serve the selected model."}`;
 
-    for (const message of [raw, spaced, escaped, withMessage]) {
+    for (const message of [
+      raw,
+      spaced,
+      multiline,
+      escaped,
+      doubleEscaped,
+      tripleEscaped,
+      withMessage,
+    ]) {
       expect(isSelectedModelActionRequiredMessage(message)).toBe(true);
       expect(classifyCodeReviewActionRequiredFailure(message)).toBe('selected_model_unavailable');
     }

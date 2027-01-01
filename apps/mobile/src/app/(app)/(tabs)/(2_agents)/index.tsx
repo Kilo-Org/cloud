@@ -136,8 +136,9 @@ export function buildGitHubInstallOutcomeAlert(
 /**
  * Recovery for a retryable installation outcome: the consumed install state
  * token is single-use, so mint a fresh shell hand-off and reopen the install
- * flow. The flow returns to /cloud/sessions so the outcome can reach this tab
- * again.
+ * flow. The flow opens /app-shell/github-app, which renders the install
+ * outcome; its ShellOutcome view then closes the in-app browser back to this
+ * agents tab.
  *
  * When the original outcome was org-scoped, the retry hands off with the same
  * organizationId so the GitHub install stays on the original organization

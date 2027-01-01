@@ -110,7 +110,11 @@ export function SuggestionCard({ requestId, text, actions }: SuggestionCardProps
       <div className="border-muted space-y-3 border-t px-3 py-2">
         <div className="text-sm">{text}</div>
 
-        {error && <div className="text-xs text-red-500">{error}</div>}
+        {error && (
+          <div role="alert" className="text-xs text-red-500">
+            {error}
+          </div>
+        )}
 
         {/* Actions — each shows the full prompt that clicking it submits */}
         <div className="space-y-2">

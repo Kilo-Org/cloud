@@ -4,9 +4,10 @@ import { PREPARATION_STEP_KEYS } from './preparation-steps';
 import type { PreparationAttempt, PreparationStepSnapshot } from './types';
 
 /**
- * Steps `ensureWrapper` emits unconditionally on every message delivery, even
- * when reusing a warm sandbox/wrapper. Their presence alone does not prove a
- * cold start happened.
+ * Route allocation phase markers: `sandbox_create` maps to
+ * `sandbox_provision` and `sandbox_start` maps to `sandbox_boot`. They are
+ * sandbox acquisition and boot phases, not workspace preparation, so their
+ * presence alone does not prove a cold start ran workspace preparation.
  */
 const SYNTHETIC_PREPARATION_STEPS = new Set<PreparationStepSnapshot['key']>([
   PREPARATION_STEP_KEYS.sandboxProvision,

@@ -17,8 +17,11 @@ import type {
   BrowserSnapshotCaptureOptions,
   BrowserToolPageSession,
 } from './browser-tool-snapshot';
-import { ambiguousSelectorError, originPatternMatches } from './browser-agent-checks';
-import { KILO_BROWSER_TOOL_PREFIX } from './browser-tool-contract';
+import {
+  ambiguousSelectorError,
+  originPatternMatches,
+  toUpstreamToolName,
+} from './browser-agent-checks';
 import type {
   BrowserConsoleMessage,
   BrowserNetworkRequest,
@@ -80,9 +83,6 @@ export const READ_BROWSER_TOOL_NAMES = [
 export type ReadBrowserToolName = (typeof READ_BROWSER_TOOL_NAMES)[number];
 
 const READ_BROWSER_TOOL_NAME_SET: ReadonlySet<string> = new Set(READ_BROWSER_TOOL_NAMES);
-
-const toUpstreamToolName = (name: string): string =>
-  name.startsWith(KILO_BROWSER_TOOL_PREFIX) ? name.slice(KILO_BROWSER_TOOL_PREFIX.length) : name;
 
 export const isReadBrowserToolName = (name: string): name is ReadBrowserToolName =>
   READ_BROWSER_TOOL_NAME_SET.has(name);

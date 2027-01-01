@@ -49,15 +49,17 @@ export const webMcpCallArgumentError = (error: z.ZodError): string => {
   return 'browser_webmcp_call arguments were invalid.';
 };
 
+/** Strips the model-facing `kilo_` prefix when present; upstream names pass through unchanged. */
+export const toUpstreamToolName = (name: string): string =>
+  name.startsWith(KILO_BROWSER_TOOL_PREFIX) ? name.slice(KILO_BROWSER_TOOL_PREFIX.length) : name;
+
 /**
  * Whether a call hands local file contents to the page: `browser_file_upload` does, and so
  * does `browser_drop` when its `paths` lists at least one local file. A drop that carries
  * only `data`, or an empty or malformed `paths`, names no file and is not an upload.
  */
 export const isUploadCall = (toolName: string, args: Record<string, unknown> = {}): boolean => {
-  const upstreamName = toolName.startsWith(KILO_BROWSER_TOOL_PREFIX)
-    ? toolName.slice(KILO_BROWSER_TOOL_PREFIX.length)
-    : toolName;
+  const upstreamName = toUpstreamToolName(toolName);
 
   if (upstreamName === 'browser_file_upload') {
     return true;

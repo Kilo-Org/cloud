@@ -22,10 +22,8 @@ import type {
   WebMcpToolCallEvent,
   WorkflowToolCallEvent,
 } from '@/src/shared/agent-conversation';
-import {
-  KILO_BROWSER_TOOL_PREFIX,
-  isSafeBrowserToolName,
-} from '@/src/shared/browser-tool-contract';
+import { toUpstreamToolName } from '@/src/shared/browser-agent-checks';
+import { isSafeBrowserToolName } from '@/src/shared/browser-tool-contract';
 import type { KiloGatewayToolCallRequest } from '@/src/shared/kilo-api-client';
 import type { RemoteMcpToolRoute } from '@/src/shared/remote-mcp-tools';
 import type { WebMcpToolRoute } from '@/src/shared/web-mcp-tools';
@@ -53,10 +51,6 @@ export { isKiloBrowserToolCallName, isRemoteMcpToolName, isWorkflowToolName };
 export const isKiloBrowserToolCallEvent = (toolCall: {
   readonly name: string;
 }): toolCall is KiloBrowserToolCallEvent => isKiloBrowserToolCallName(toolCall.name);
-
-/** The upstream Playwright MCP name (`kilo_browser_click` -> `browser_click`). */
-const toUpstreamToolName = (name: KiloBrowserToolName): string =>
-  name.slice(KILO_BROWSER_TOOL_PREFIX.length);
 
 // Pinned verbatim: the end-to-end spec asserts this text.
 const toSafeModeRefusal = (name: KiloBrowserToolName): string =>

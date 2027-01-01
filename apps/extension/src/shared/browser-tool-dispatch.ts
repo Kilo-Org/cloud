@@ -1,5 +1,5 @@
 /* eslint-disable import/max-dependencies, max-lines -- One dispatch table owns handler coverage, contract validation and backend routing, and shares its agent frame and screenshot helpers across tool families; splitting it would scatter the tool boundary. */
-import { BROWSER_TOOL_CONTRACT, KILO_BROWSER_TOOL_PREFIX } from './browser-tool-contract';
+import { BROWSER_TOOL_CONTRACT } from './browser-tool-contract';
 import type { BrowserToolContractEntry } from './browser-tool-contract';
 import {
   browserDropPathsRefusal,
@@ -16,7 +16,7 @@ import type {
 import { READ_BROWSER_TOOL_NAMES, runReadBrowserTool } from './browser-tool-read-actions';
 import type { BrowserReadToolOptions } from './browser-tool-read-actions';
 import type { BrowserToolPageSession } from './browser-tool-snapshot';
-import { toolGrantClass } from './browser-agent-checks';
+import { toUpstreamToolName, toolGrantClass } from './browser-agent-checks';
 import { createAgentFrameReader, mainFrameOf, readAgentFrames } from './browser-agent-frames';
 import type { AgentFrameInventory, AgentReadScope } from './browser-agent-frames';
 import {
@@ -88,9 +88,6 @@ export type BrowserToolHandler = (
 ) => Promise<EvalTabResult>;
 
 const dispatchArgumentsSchema = z.record(z.string(), z.unknown());
-
-export const toUpstreamToolName = (name: string): string =>
-  name.startsWith(KILO_BROWSER_TOOL_PREFIX) ? name.slice(KILO_BROWSER_TOOL_PREFIX.length) : name;
 
 const readToolOptions = (options: BrowserToolDispatchOptions): BrowserReadToolOptions => ({
   ...(options.agentScope === undefined ? {} : { agentScope: options.agentScope }),

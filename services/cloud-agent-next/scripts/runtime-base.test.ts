@@ -7,6 +7,7 @@ import path from 'node:path';
 import { localDirectoryArtifactStore } from './publish-runtime.js';
 import { baseBinaryCheckScript } from '../src/shared/runtime-toolchain.js';
 import { RUNTIME_BASE_ABI } from '../src/sandbox-control/runtime-release.js';
+import { RUNTIME_DISTRIBUTION } from '../src/shared/runtime-distribution.js';
 import {
   RUNTIME_BASE_PLATFORM,
   ensureRuntimeBase,
@@ -15,6 +16,10 @@ import {
   verifyRuntimeBase,
   withRuntimeRegistry,
 } from './runtime-base.js';
+
+it('derives the runtime base platform from the shared runtime distribution', () => {
+  expect(RUNTIME_BASE_PLATFORM).toBe(RUNTIME_DISTRIBUTION.platform);
+});
 
 it('publication builds once across wrapper, CLI and Worker changes, then rebuilds for base changes', async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'runtime-base-matrix-'));

@@ -10,9 +10,10 @@ import {
 } from '../src/sandbox-control/runtime-artifact-keys.js';
 import { RUNTIME_BASE_ABI } from '../src/sandbox-control/runtime-release.js';
 import { baseBinaryCheckScript } from '../src/shared/runtime-toolchain.js';
+import { RUNTIME_DISTRIBUTION } from '../src/shared/runtime-distribution.js';
 import { sha256 } from './runtime-publication.js';
 
-export const RUNTIME_BASE_PLATFORM = 'linux/amd64';
+export const RUNTIME_BASE_PLATFORM = RUNTIME_DISTRIBUTION.platform;
 const inputLabel = 'io.kilo.runtime-base-input';
 const digestReference = z
   .string()

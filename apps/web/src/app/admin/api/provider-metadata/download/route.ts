@@ -1,4 +1,3 @@
-import { connection, type NextRequest } from 'next/server';
 import { and, asc, eq, inArray, type SQL } from 'drizzle-orm';
 import * as z from 'zod';
 import { microdollar_usage, microdollar_usage_metadata } from '@kilocode/db/schema';
@@ -7,28 +6,15 @@ import {
   getAiProviderMetadataBucket,
   readAiProviderMetadata,
 } from '@kilocode/web-shared/lib/r2/ai-provider-metadata-bucket';
-import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
-import { isAppOriginRequest } from '@kilocode/web-shared/lib/admin/admin-guard';
-import { canCurrentUserExportApiRequestLogs } from '@/lib/admin/admin-permissions';
-import {
-  adminActionContextFromHeaders,
-  auditedAdminRoute,
-  recordAdminAction,
-  setAdminAuditActor,
-} from '@kilocode/web-shared/lib/admin/admin-action-audit';
 import {
   buildLogExportFilterConditions,
   formatExportPayload,
   formatTimestamp,
   jsonError,
   keysetAfterCondition,
-  logExportAuditDetails,
-  logExportFilename,
-  parseLogExportFilters,
-  streamBatchedZipExport,
-  zipDownloadResponse,
   type LogExportFilters,
 } from '@/lib/admin/log-export';
+import { createAdminLogExportRoute } from '@/lib/admin/log-export-route';
 import { microdollarUsageModelStartsWith } from '@/lib/request-logs/model-prefix';
 
 // Without a raised maxDuration, Vercel kills large exports mid-stream and the
@@ -117,28 +103,18 @@ function exportFilterError(filters: LogExportFilters, usageId: string | null): R
   return null;
 }
 
+type Params = { usageId: string | null };
+
 // A GET that writes: the export records its own row once it has matches.
-export const GET = auditedAdminRoute(
-  { kind: 'handler', actions: ['provider_metadata.download'] },
-  async (request: NextRequest) => {
-    if (!isAppOriginRequest(request.headers)) {
-      return jsonError('Cross-origin request refused', 403);
-    }
-    const startedAt = Date.now();
-    await connection();
-
-    const { user, authFailedResponse, webSessionPepper } = await getUserFromAuth({
-      adminOnly: true,
-    });
-    if (authFailedResponse) {
-      return authFailedResponse;
-    }
-    setAdminAuditActor(user);
-    if (!(await canCurrentUserExportApiRequestLogs(user.id, { webSessionPepper }))) {
-      return jsonError('API request log export access required', 403);
-    }
-
-    const searchParams = request.nextUrl.searchParams;
+export const GET = createAdminLogExportRoute<Params, Row>({
+  auditAction: 'provider_metadata.download',
+  trpcPath: '/admin/api/provider-metadata/download',
+  auditMessage: 'Started provider metadata ZIP export',
+  filenamePrefix: 'provider-metadata',
+  maxDurationSeconds: maxDuration,
+  auditMetadata: ({ usageId }) => ({ usageId }),
+  filenameSuffix: ({ usageId }) => (usageId !== null ? `_id-${usageId}` : ''),
+  parseParams: searchParams => {
     const usageId = searchParams.get('id') || null;
     if (usageId !== null && !z.uuid().safeParse(usageId).success) {
       return jsonError('Invalid usage ID. Use a UUID.', 400);
@@ -147,16 +123,11 @@ export const GET = auditedAdminRoute(
     if (organizationId !== null && !z.uuid().safeParse(organizationId).success) {
       return jsonError('Invalid organization ID. Use a UUID.', 400);
     }
-
-    const parsedFilters = await parseLogExportFilters(searchParams);
-    if (!parsedFilters.ok) {
-      return parsedFilters.response;
-    }
-    const { filters } = parsedFilters;
+    return { usageId };
+  },
+  prepare: async (filters, { usageId }) => {
     const validationError = exportFilterError(filters, usageId);
-    if (validationError) {
-      return validationError;
-    }
+    if (validationError) return validationError;
     if (!(await getAiProviderMetadataBucket(LOG_SOURCE))) {
       return jsonError('The AI provider metadata bucket is not configured', 503);
     }
@@ -170,39 +141,10 @@ export const GET = auditedAdminRoute(
         .orderBy(asc(microdollar_usage.created_at), asc(microdollar_usage.id))
         .limit(BATCH_SIZE);
 
-    // microdollar_usage is too large to count matches, so an empty first batch is the 404 check.
-    const firstBatch = await fetchBatch(null);
-    if (firstBatch.length === 0) {
-      return jsonError('No records found for the given criteria', 404);
-    }
-
-    const audit = logExportAuditDetails(filters);
-    await recordAdminAction(
-      {
-        ...adminActionContextFromHeaders(user, request.headers),
-        trpcPath: '/admin/api/provider-metadata/download',
-      },
-      {
-        action: 'provider_metadata.download',
-        target: audit.target,
-        message: 'Started provider metadata ZIP export',
-        metadata: { usageId, ...audit.metadata },
-      }
-    );
-
     let exportedRows = 0;
     let missingRows = 0;
-    const stream = streamBatchedZipExport<Row>({
-      startedAt,
-      maxDurationSeconds: maxDuration,
-      order: 'creation time',
-      firstBatch,
+    return {
       fetchBatch,
-      assertAuthorized: async () => {
-        if (!(await canCurrentUserExportApiRequestLogs(user.id, { webSessionPepper }))) {
-          throw new Error('API request log export access required');
-        }
-      },
       remainingRows: async lastRow => {
         const [next] = await readDb
           .select({ id: microdollar_usage.id })
@@ -246,9 +188,6 @@ export const GET = auditedAdminRoute(
           );
         }
       },
-    });
-
-    const suffix = usageId !== null ? `_id-${usageId}` : '';
-    return zipDownloadResponse(stream, logExportFilename('provider-metadata', filters, suffix));
-  }
-);
+    };
+  },
+});

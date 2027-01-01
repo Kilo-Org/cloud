@@ -115,7 +115,6 @@ vi.mock('./gitlab-credential-broker-handler.js', async importOriginal => {
       options?: {
         includeIdentity?: boolean;
         unenrolledFallback?: boolean;
-        enrollmentRead?: boolean;
       }
     ) => {
       serviceMocks.brokerOptions(options);

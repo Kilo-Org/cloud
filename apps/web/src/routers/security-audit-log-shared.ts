@@ -418,14 +418,6 @@ function formatSecurityAuditLogCsvRow(log: SecurityAuditLogRow): string {
   );
 }
 
-export function formatSecurityAuditLogsCsv(logs: SecurityAuditLogRow[]): string {
-  const lines = [CSV_HEADER];
-  for (const log of logs) {
-    lines.push(formatSecurityAuditLogCsvRow(log));
-  }
-  return lines.join('\n');
-}
-
 type ExportSecurityAuditLogsParams = {
   owner: SecurityAuditLogOwner;
   input: ExportSecurityAuditLogsInput;

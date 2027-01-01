@@ -13,12 +13,9 @@ import {
   startBenchmarkRun,
 } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-benchmark-admin-client';
 import { workerAdminResponseInit } from '@kilocode/web-shared/lib/ai-gateway/worker-admin-fetch';
-import {
-  addAdminAuditMetadata,
-  auditedAdminRoute,
-  setAdminAuditActor,
-} from '@kilocode/web-shared/lib/admin/admin-action-audit';
+import { addAdminAuditMetadata } from '@kilocode/web-shared/lib/admin/admin-action-audit';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import { createAutoRoutingAdminMutationRoute } from '../mutation-route';
 
 export async function GET(request: NextRequest) {
   const { authFailedResponse } = await getUserFromAuth({ adminOnly: true });
@@ -40,29 +37,15 @@ export async function GET(request: NextRequest) {
   return NextResponse.json(result.body, workerAdminResponseInit(result));
 }
 
-export const POST = auditedAdminRoute(
-  { kind: 'declarative', action: 'auto_routing.benchmark_run.start' },
-  async (request: NextRequest) => {
-    const { authFailedResponse, user } = await getUserFromAuth({ adminOnly: true });
-    if (authFailedResponse) return authFailedResponse;
-    setAdminAuditActor(user);
-
-    let rawBody: unknown;
-    try {
-      rawBody = await request.json();
-    } catch {
-      return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
-    }
-
-    const parsed = StartBenchmarkRunRequestSchema.safeParse(rawBody);
-    if (!parsed.success) {
-      return NextResponse.json({ error: 'Invalid start benchmark run request' }, { status: 400 });
-    }
-    const { kind, force, queue, router } = parsed.data;
+export const POST = createAutoRoutingAdminMutationRoute({
+  action: 'auto_routing.benchmark_run.start',
+  schema: StartBenchmarkRunRequestSchema,
+  invalidBodyError: 'Invalid start benchmark run request',
+  async run(parsed) {
+    const { kind, force, queue, router } = parsed;
     const effectiveRouter = resolveBenchmarkRunRouter(kind, router);
     addAdminAuditMetadata({ kind, force, queue, router: effectiveRouter });
 
-    const result = await startBenchmarkRun(kind, force, queue, effectiveRouter);
-    return NextResponse.json(result.body, workerAdminResponseInit(result));
-  }
-);
+    return startBenchmarkRun(kind, force, queue, effectiveRouter);
+  },
+});

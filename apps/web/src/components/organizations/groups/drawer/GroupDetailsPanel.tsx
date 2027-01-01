@@ -60,7 +60,11 @@ export function toggleVisibleMemberSelection(
 
 type GroupModelAccessMode = 'default' | OrganizationGroupModelAccessPolicy['data']['mode'];
 type NamedPolicySelections = Partial<Record<NamedPolicyKind, string | null>>;
-type PolicyDraft = NamedPolicyEditorValue & { id: string; isNew: boolean };
+type PolicyDraft = NamedPolicyEditorValue & {
+  id: string;
+  isNew: boolean;
+  expectedPolicyRevision?: number;
+};
 
 function isIncompatiblePolicy(policy: object): policy is { compatible: false } {
   return 'compatible' in policy && policy.compatible === false;
@@ -241,7 +245,9 @@ export function GroupDetailsPanel({
 
   function openNamedPolicyEditor(policyId: string) {
     const localDraft = policyDrafts.find(draft => draft.id === policyId);
-    let draftPolicy: (NamedPolicyEditorValue & { id: string }) | undefined;
+    let draftPolicy:
+      | (NamedPolicyEditorValue & { id: string; expectedPolicyRevision?: number })
+      | undefined;
     if (localDraft) {
       const { isNew: _isNew, ...rest } = localDraft;
       draftPolicy = rest;
@@ -250,10 +256,15 @@ export function GroupDetailsPanel({
       type: 'named-policy-draft',
       policyId,
       ...(draftPolicy ? { policy: draftPolicy } : {}),
-      onApply: edited =>
+      onApply: (edited, expectedPolicyRevision) =>
         setPolicyDrafts(current => {
           const previous = current.find(draft => draft.id === policyId);
-          const draft = { ...edited, id: policyId, isNew: previous?.isNew ?? false };
+          const draft = {
+            ...edited,
+            id: policyId,
+            isNew: previous?.isNew ?? false,
+            expectedPolicyRevision,
+          };
           return previous
             ? current.map(item => (item.id === draft.id ? draft : item))
             : [...current, draft];
@@ -278,6 +289,7 @@ export function GroupDetailsPanel({
         name,
         document,
         restrictToOrganization,
+        expectedPolicyRevision,
         schema_version: _schemaVersion,
       }): NamedPolicyDraft => {
         const changes = {
@@ -286,7 +298,13 @@ export function GroupDetailsPanel({
           document,
           ...organizationLockChange(organizationLocksEnabled, restrictToOrganization),
         };
-        return isNew ? { type: 'create', kind, ...changes } : { type: 'update', ...changes };
+        return isNew
+          ? { type: 'create', kind, ...changes }
+          : {
+              type: 'update',
+              ...changes,
+              ...(expectedPolicyRevision === undefined ? {} : { expectedPolicyRevision }),
+            };
       }
     );
     const details = {

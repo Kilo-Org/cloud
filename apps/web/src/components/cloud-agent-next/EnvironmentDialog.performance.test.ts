@@ -21,10 +21,20 @@ let mockBindings: Array<{ platform: string; repoFullName: string; profileId: str
 let mockBaseProfile: { id: string; name: string; vars: Array<{ key: string; value?: string }> };
 let mockTopProfile: { id: string; name: string; vars: Array<{ key: string; value?: string }> };
 let mockUpdatePayload: Record<string, unknown> | undefined;
+let mockBrowserViewer: { status: string; kiloUserId?: string } = { status: 'loading' };
+let mockUtsStatus: {
+  viewerAttempt: string | null;
+  viewerSession: string | null;
+} | null = null;
 const mockUpdateEnvironment = jest.fn(async (input: Record<string, unknown>) => {
   mockUpdatePayload = input;
   return { configurationRevision: 2 };
 });
+
+jest.mock('@/components/auth/UtsSessionProvider', () => ({
+  useBrowserViewer: () => mockBrowserViewer,
+  useUtsBrowserStatus: () => mockUtsStatus,
+}));
 
 jest.mock('@/hooks/useEnvironmentSetupRuns', () => ({
   useEnvironmentSetupEnabled: () => ({ data: { enabled: false, canStart: false } }),
@@ -203,7 +213,11 @@ jest.mock('./EnvironmentBuildPanel', () => {
 jest.mock('./EnvironmentDeleteDialog', () => {
   const react = jest.requireActual<typeof React>('react');
   return {
-    EnvironmentDeleteDialog: () => react.createElement('div', { 'data-testid': 'delete' }),
+    EnvironmentDeleteDialog: ({ disabled }: { disabled: boolean }) =>
+      react.createElement('div', {
+        'data-testid': 'delete',
+        'data-disabled': String(disabled),
+      }),
   };
 });
 
@@ -244,15 +258,18 @@ jest.mock('./EnvironmentScriptsEditor', () => {
     EnvironmentScriptsEditor: ({
       script,
       onChange,
+      readOnly,
     }: {
       script: string;
       onChange: (script: string) => void;
+      readOnly: boolean;
     }) =>
       react.createElement(
         'button',
         {
           type: 'button',
           'data-testid': 'edit-script',
+          'data-readonly': String(readOnly),
           onClick: () => onChange(`${script}\necho changed`),
         },
         'edit script'
@@ -267,15 +284,21 @@ jest.mock('./EnvironmentVariablesEditor', () => {
       text,
       onChange,
       error,
+      readOnly,
     }: {
       text: string;
       onChange: (text: string) => void;
       error: string | null;
+      readOnly: boolean;
     }) =>
       react.createElement(
         'div',
         null,
-        react.createElement('pre', { 'data-testid': 'variables-text' }, text),
+        react.createElement(
+          'pre',
+          { 'data-testid': 'variables-text', 'data-readonly': String(readOnly) },
+          text
+        ),
         error &&
           react.createElement('p', { 'data-testid': 'variables-error', role: 'alert' }, error),
         react.createElement(
@@ -326,15 +349,22 @@ jest.mock('./NetworkSecretsEditor', () => {
       onChange,
       form,
       onFormChange,
+      readOnly,
     }: {
       value: Array<{ key: string; allowedHosts: string[]; locations: string[]; value?: string }>;
       onChange: (value: unknown[]) => void;
       form: { key: string };
       onFormChange: (form: unknown) => void;
+      readOnly: boolean;
     }) =>
       react.createElement(
         'div',
         null,
+        react.createElement(
+          'pre',
+          { 'data-testid': 'network-editor-state', 'data-readonly': String(readOnly) },
+          JSON.stringify({ value, form })
+        ),
         react.createElement(
           'button',
           {
@@ -429,6 +459,8 @@ beforeEach(() => {
   jest.clearAllMocks();
   mockUpdateEnvironment.mockClear();
   mockUpdatePayload = undefined;
+  mockBrowserViewer = { status: 'loading' };
+  mockUtsStatus = null;
   mockEnvironment = environmentDetail;
   mockProfiles = [
     { id: 'base', name: baseProfile.name, isDefault: false },
@@ -736,6 +768,118 @@ describe('environment editor parsing and profile impact work', () => {
       expect(text).toContain('NODE_ENV="changed"');
       expect(text).toContain('SECOND=');
       expect(content().querySelector('[data-testid="variables-error"]')).toBeNull();
+    } finally {
+      mounted.cleanup();
+    }
+  });
+
+  test('clears environment variable and network secret drafts on a peer sign-out notice', () => {
+    const mounted = mount(dialogElement(undefined, 'variables'));
+    try {
+      const content = () => dialogContent(mounted.container);
+      const editorState = () =>
+        content().querySelector('[data-testid="network-editor-state"]')?.textContent ?? '';
+      const dispatchStorage = (
+        key: string | null,
+        newValue: string | null,
+        storageArea: unknown = null
+      ) => {
+        act(() => {
+          const event = new window.Event('storage');
+          Object.assign(event, { key, newValue, storageArea });
+          window.dispatchEvent(event);
+        });
+      };
+
+      clickTestId(content(), 'append-variable');
+      expect(content().querySelector('[data-testid="variables-text"]')?.textContent).toContain(
+        'NEW_VAR=entered-value'
+      );
+      click(content().querySelector('[aria-label="Back to environment"]'));
+      clickButton(content(), 'Network secrets');
+      clickTestId(content(), 'edit-network-form');
+      clickTestId(content(), 'add-network-secret');
+      expect(editorState()).toContain('synthetic-network-secret');
+
+      dispatchStorage('unrelated-key', 'changed');
+      dispatchStorage(
+        'nextauth.message',
+        JSON.stringify({ event: 'session', data: { trigger: 'signin' } })
+      );
+      dispatchStorage(
+        'nextauth.message',
+        JSON.stringify({ event: 'session', data: { trigger: 'signout' } }),
+        {}
+      );
+      expect(editorState()).toContain('synthetic-network-secret');
+      expect(editorState()).toContain('PENDING_TOKEN');
+
+      dispatchStorage(
+        'nextauth.message',
+        JSON.stringify({ event: 'session', data: { trigger: 'signout' } })
+      );
+
+      expect(editorState()).not.toContain('synthetic-network-secret');
+      expect(editorState()).not.toContain('PENDING_TOKEN');
+      expect(editorState()).toContain('"value":[]');
+      expect(
+        content()
+          .querySelector('[data-testid="network-editor-state"]')
+          ?.getAttribute('data-readonly')
+      ).toBe('true');
+      expect(content().querySelector('fieldset')?.hasAttribute('disabled')).toBe(true);
+
+      const save = Array.from(content().querySelectorAll('button')).find(
+        button => button.textContent === 'Save environment'
+      );
+      expect(save?.disabled).toBe(true);
+      click(save);
+      expect(mockUpdateEnvironment).not.toHaveBeenCalled();
+
+      click(content().querySelector('[aria-label="Back to environment"]'));
+      expect(content().querySelector('[data-testid="delete"]')?.getAttribute('data-disabled')).toBe(
+        'true'
+      );
+      clickButton(content(), 'Environment variables');
+      expect(content().querySelector('[data-testid="variables-text"]')?.textContent).toBe('');
+      expect(
+        content().querySelector('[data-testid="variables-text"]')?.getAttribute('data-readonly')
+      ).toBe('true');
+    } finally {
+      mounted.cleanup();
+    }
+  });
+
+  test('retires drafts when the viewer identity changes without a storage notice', () => {
+    const mounted = mount(dialogElement(undefined, 'variables'));
+    try {
+      const content = () => dialogContent(mounted.container);
+      clickTestId(content(), 'append-variable');
+      expect(content().querySelector('[data-testid="variables-text"]')?.textContent).toContain(
+        'NEW_VAR=entered-value'
+      );
+
+      mockBrowserViewer = { status: 'authenticated', kiloUserId: 'first' };
+      mockUtsStatus = { viewerAttempt: 'attempt-1', viewerSession: 'uts:first' };
+      mounted.rerender(dialogElement(undefined, 'variables'));
+      expect(content().querySelector('[data-testid="variables-text"]')?.textContent).toContain(
+        'NEW_VAR=entered-value'
+      );
+      expect(content().querySelector('fieldset')?.hasAttribute('disabled')).not.toBe(true);
+
+      mockBrowserViewer = { status: 'authenticated', kiloUserId: 'second' };
+      mockUtsStatus = { viewerAttempt: 'attempt-2', viewerSession: 'uts:second' };
+      mounted.rerender(dialogElement(undefined, 'variables'));
+
+      expect(content().querySelector('[data-testid="variables-text"]')?.textContent).toBe('');
+      expect(content().querySelector('fieldset')?.hasAttribute('disabled')).toBe(true);
+      expect(
+        content().querySelector('[data-testid="variables-text"]')?.getAttribute('data-readonly')
+      ).toBe('true');
+      const save = Array.from(content().querySelectorAll('button')).find(
+        button => button.textContent === 'Save environment'
+      );
+      expect(save?.disabled).toBe(true);
     } finally {
       mounted.cleanup();
     }

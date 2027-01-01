@@ -1106,21 +1106,33 @@ export const organizationMcpGuardrailsRouter = createTRPCRouter({
       await requireGuardrailsOrganization(input.organizationId);
       const guardrail = await findGuardrail(input.organizationId, input.guardrailId);
       if (guardrail.status === input.status) return serializeGuardrail(guardrail);
-      const [updated] = await db
-        .update(organization_guardrails)
-        .set({ status: input.status })
-        .where(eq(organization_guardrails.id, guardrail.id))
-        .returning();
-      await createAuditLog({
-        action: 'organization.guardrail.update',
-        ...auditEntry(ctx, input.organizationId),
-        details: {
-          id: 'guardrail.status',
-          type: updated.type,
-          name: updated.name,
-          enabled: input.status === 'enabled',
-        },
-        message: `${input.status === 'enabled' ? 'Enabled' : 'Disabled'} ${describeGuardrail(updated)}`,
+      const updated = await db.transaction(async tx => {
+        const [row] = await tx
+          .update(organization_guardrails)
+          .set({ status: input.status })
+          .where(
+            and(
+              eq(organization_guardrails.organization_id, input.organizationId),
+              eq(organization_guardrails.id, guardrail.id)
+            )
+          )
+          .returning();
+        if (!row) {
+          throw new TRPCError({ code: 'NOT_FOUND', message: 'Guardrail not found' });
+        }
+        await createAuditLog({
+          action: 'organization.guardrail.update',
+          ...auditEntry(ctx, input.organizationId),
+          details: {
+            id: 'guardrail.status',
+            type: row.type,
+            name: row.name,
+            enabled: input.status === 'enabled',
+          },
+          message: `${input.status === 'enabled' ? 'Enabled' : 'Disabled'} ${describeGuardrail(row)}`,
+          tx,
+        });
+        return row;
       });
       return serializeGuardrail(updated);
     }),

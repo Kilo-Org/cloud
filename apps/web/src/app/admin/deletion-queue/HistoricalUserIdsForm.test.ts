@@ -777,25 +777,41 @@ describe('HistoricalUserIdsForm', () => {
     expect(lru.get('user-0', 1002)).toBeUndefined();
   });
 
-  it('clears drafts, results, and preview cache on peer-tab sign-out', async () => {
-    mockPreview.mockResolvedValue([{ userId: 'cached-user', status: 'eligible' }]);
-    editText('cached-user');
+  it('clears results and cancels pending previews on a peer-tab sign-out notice', async () => {
+    mockPreview.mockResolvedValueOnce([{ userId: 'visible-user', status: 'eligible' }]);
+    editText('visible-user');
     await advanceTime(401);
+    expect(resultText()).toContain('visible-user');
+    expect(button('Confirm ID-only cleanup').disabled).toBe(false);
+
+    await act(async () => {
+      const event = new Event('storage');
+      Object.assign(event, { key: 'unrelated-key', newValue: 'value', storageArea: null });
+      window.dispatchEvent(event);
+      const sessionEvent = new Event('storage');
+      Object.assign(sessionEvent, {
+        key: 'nextauth.message',
+        newValue: JSON.stringify({ event: 'session', data: { trigger: 'signout' }, timestamp: 1 }),
+        storageArea: {},
+      });
+      window.dispatchEvent(sessionEvent);
+    });
+    expect(resultText()).toContain('visible-user');
+    expect(button('Confirm ID-only cleanup').disabled).toBe(false);
+
+    editText('pending-user');
+    await act(async () => {
+      const event = new Event('storage');
+      Object.assign(event, {
+        key: 'nextauth.message',
+        newValue: JSON.stringify({ event: 'session', data: { trigger: 'signout' }, timestamp: 1 }),
+        storageArea: null,
+      });
+      window.dispatchEvent(event);
+    });
+    expect(dom.container.innerHTML).toBe('');
+    await advanceTime(1000);
     expect(mockPreview).toHaveBeenCalledTimes(1);
-    expect(resultText()).toContain('cached-user');
-
-    await dispatchPeerSignOut();
-
-    expect(textarea().value).toBe('');
-    expect(resultText()).toBe('');
-    expect(findButton('Retry check')).toBeUndefined();
-    expect(onSubmittingChange).not.toHaveBeenCalled();
-
-    editText('cached-user');
-    expect(resultText()).toBe('');
-    await advanceTime(401);
-    expect(mockPreview).toHaveBeenCalledTimes(2);
-    expect(resultText()).toContain('cached-user');
   });
 
   it('clears drafts and results when the viewer session changes', async () => {
@@ -826,13 +842,65 @@ describe('HistoricalUserIdsForm', () => {
 
     await dispatchPeerSignOut();
 
+    expect(dom.container.innerHTML).toBe('');
+    expect(onSubmittingChange.mock.calls).toEqual([[true], [false]]);
+
+    await settle(() =>
+      submission.resolve([
+        { userId: 'submitted-user', status: 'enqueued', requestId: 'request-after-signout' },
+      ])
+    );
+    expect(dom.container.innerHTML).toBe('');
+    expect(onSubmitted).not.toHaveBeenCalled();
+    expect(mockToast.success).not.toHaveBeenCalled();
+    expect(mockToast.error).not.toHaveBeenCalled();
+    expect(onSubmittingChange.mock.calls).toEqual([[true], [false]]);
+  });
+
+  it('ignores an in-flight submit rejection after peer-tab sign-out', async () => {
+    const submission = Promise.withResolvers<HistoricalResults>();
+    mockPreview.mockResolvedValue([{ userId: 'submitted-user', status: 'eligible' }]);
+    mockSubmit.mockReturnValueOnce(submission.promise);
+    editText('submitted-user');
+    await advanceTime(401);
+    await settle(() => button('Confirm ID-only cleanup').click());
+    expect(onSubmittingChange.mock.calls).toEqual([[true]]);
+    expect(textarea().disabled).toBe(true);
+
+    await dispatchPeerSignOut();
+
+    expect(dom.container.innerHTML).toBe('');
+    expect(onSubmittingChange.mock.calls).toEqual([[true], [false]]);
+
+    await settle(() => submission.reject(new Error('Late submit failure')));
+    expect(dom.container.innerHTML).toBe('');
+    expect(onSubmitted).not.toHaveBeenCalled();
+    expect(mockToast.success).not.toHaveBeenCalled();
+    expect(mockToast.error).not.toHaveBeenCalled();
+    expect(onSubmittingChange.mock.calls).toEqual([[true], [false]]);
+  });
+
+  it('ignores an in-flight submit completion after the viewer changes', async () => {
+    const submission = Promise.withResolvers<HistoricalResults>();
+    mockPreview.mockResolvedValue([{ userId: 'submitted-user', status: 'eligible' }]);
+    mockSubmit.mockReturnValueOnce(submission.promise);
+    editText('submitted-user');
+    await advanceTime(401);
+    await settle(() => button('Confirm ID-only cleanup').click());
+    expect(onSubmittingChange.mock.calls).toEqual([[true]]);
+
+    mockKiloUserId = 'user-2';
+    mockViewerAttempt = 'attempt-2';
+    mockViewerSession = 'session-2';
+    renderForm();
+
     expect(textarea().value).toBe('');
     expect(resultText()).toBe('');
     expect(onSubmittingChange.mock.calls).toEqual([[true], [false]]);
 
     await settle(() =>
       submission.resolve([
-        { userId: 'submitted-user', status: 'enqueued', requestId: 'request-after-signout' },
+        { userId: 'submitted-user', status: 'enqueued', requestId: 'request-after-viewer-change' },
       ])
     );
     expect(textarea().value).toBe('');
@@ -841,6 +909,69 @@ describe('HistoricalUserIdsForm', () => {
     expect(mockToast.success).not.toHaveBeenCalled();
     expect(mockToast.error).not.toHaveBeenCalled();
     expect(onSubmittingChange.mock.calls).toEqual([[true], [false]]);
+  });
+
+  it('ignores an in-flight submit rejection after the viewer changes', async () => {
+    const submission = Promise.withResolvers<HistoricalResults>();
+    mockPreview.mockResolvedValue([{ userId: 'submitted-user', status: 'eligible' }]);
+    mockSubmit.mockReturnValueOnce(submission.promise);
+    editText('submitted-user');
+    await advanceTime(401);
+    await settle(() => button('Confirm ID-only cleanup').click());
+    expect(onSubmittingChange.mock.calls).toEqual([[true]]);
+
+    mockKiloUserId = 'user-2';
+    mockViewerAttempt = 'attempt-2';
+    mockViewerSession = 'session-2';
+    renderForm();
+
+    await settle(() => submission.reject(new Error('Late submit failure')));
+    expect(textarea().value).toBe('');
+    expect(resultText()).toBe('');
+    expect(onSubmitted).not.toHaveBeenCalled();
+    expect(mockToast.success).not.toHaveBeenCalled();
+    expect(mockToast.error).not.toHaveBeenCalled();
+    expect(onSubmittingChange.mock.calls).toEqual([[true], [false]]);
+  });
+
+  it('ignores an in-flight preview result after the viewer changes', async () => {
+    const preview = Promise.withResolvers<HistoricalResults>();
+    mockPreview.mockReturnValueOnce(preview.promise);
+    editText('late-user');
+    await advanceTime(401);
+    expect(mockPreview).toHaveBeenCalledTimes(1);
+
+    mockKiloUserId = 'user-2';
+    mockViewerAttempt = 'attempt-2';
+    mockViewerSession = 'session-2';
+    renderForm();
+
+    await settle(() => preview.resolve([{ userId: 'late-user', status: 'eligible' }]));
+    expect(textarea().value).toBe('');
+    expect(resultText()).toBe('');
+    expect(onSubmitted).not.toHaveBeenCalled();
+    expect(mockToast.success).not.toHaveBeenCalled();
+    expect(mockToast.error).not.toHaveBeenCalled();
+  });
+
+  it('ignores an in-flight preview rejection after the viewer changes', async () => {
+    const preview = Promise.withResolvers<HistoricalResults>();
+    mockPreview.mockReturnValueOnce(preview.promise);
+    editText('late-user');
+    await advanceTime(401);
+    expect(mockPreview).toHaveBeenCalledTimes(1);
+
+    mockKiloUserId = 'user-2';
+    mockViewerAttempt = 'attempt-2';
+    mockViewerSession = 'session-2';
+    renderForm();
+
+    await settle(() => preview.reject(new Error('Late preview failure')));
+    expect(textarea().value).toBe('');
+    expect(resultText()).toBe('');
+    expect(onSubmitted).not.toHaveBeenCalled();
+    expect(mockToast.success).not.toHaveBeenCalled();
+    expect(mockToast.error).not.toHaveBeenCalled();
   });
 
   it('ignores an in-flight preview result after peer-tab sign-out', async () => {
@@ -853,9 +984,7 @@ describe('HistoricalUserIdsForm', () => {
     await dispatchPeerSignOut();
     await settle(() => preview.resolve([{ userId: 'late-user', status: 'eligible' }]));
 
-    expect(textarea().value).toBe('');
-    expect(resultText()).toBe('');
-    expect(button('Confirm ID-only cleanup').disabled).toBe(true);
+    expect(dom.container.innerHTML).toBe('');
   });
 
   it('disables View request navigation while historical cleanup is submitting', async () => {

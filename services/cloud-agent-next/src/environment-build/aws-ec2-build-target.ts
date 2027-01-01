@@ -274,24 +274,26 @@ export async function resolveAwsEc2EnvironmentBuildTarget(
       if (cacheConnection) resolutionToken = beginConnectionResolution(env, owner);
       connection =
         preloadedConnection ?? (await fetchAwsByocConnection(env, owner, undefined, ctx));
+      const key = connectionCacheKey(ownerKey, connectionBackendKey(env));
+      const isSuperseded =
+        resolutionToken !== undefined && connectionResolutionTokens.get(key) !== resolutionToken;
       if (connection.setupStatus !== 'ready') {
-        invalidateAwsEc2BuildTargetRuntimeCache({ owner, credentialId: connection.credentialId });
+        // A non-ready connection supersedes any cached ready entry for the owner, even when it
+        // names a different credential than the cached entry. A newer resolution owns the cache
+        // state if this resolution has already been superseded.
+        if (!isSuperseded) invalidateAwsEc2BuildTargetRuntimeCache({ owner });
         return unavailable;
       }
       const cachedEntry = cachedConnection(env, owner);
       if (cachedEntry !== undefined && !sameConnection(cachedEntry.connection, connection)) {
-        // An observed connection change supersedes the cached connection, its decrypted
-        // configuration and the runtime access derived from the old credential.
-        const key = connectionCacheKey(ownerKey, connectionBackendKey(env));
-        if (connectionCache.get(key) === cachedEntry) connectionCache.delete(key);
-        invalidateRuntimeAccessEntries(ownerKey, cachedEntry.connection.credentialId);
-        if (
-          resolutionToken !== undefined &&
-          connectionResolutionTokens.get(key) !== resolutionToken
-        ) {
+        if (isSuperseded) {
+          // A newer resolution owns the cache state; do not clobber what it observed.
           resolutionToken = undefined;
-        } else if (resolutionToken === undefined) {
-          connectionResolutionTokens.delete(key);
+        } else {
+          // An observed connection change supersedes the cached connection, its decrypted
+          // configuration and the runtime access derived from the old credential.
+          if (connectionCache.get(key) === cachedEntry) connectionCache.delete(key);
+          invalidateRuntimeAccessEntries(ownerKey, cachedEntry.connection.credentialId);
         }
       }
       cacheTarget = { owner, credentialId: connection.credentialId };

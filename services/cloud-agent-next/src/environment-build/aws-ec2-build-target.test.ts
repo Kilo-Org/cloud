@@ -446,6 +446,73 @@ describe('resolveAwsEc2EnvironmentBuildTarget', () => {
     expect(fetchConnection).toHaveBeenCalledTimes(2);
   });
 
+  it('invalidates a cached ready connection when a fresh lookup reports a different credential not ready', async () => {
+    const aws = installAwsFetch();
+    const { env } = bundleEnv();
+
+    await resolveAwsEc2EnvironmentBuildTarget(env, REFERENCE, CONTEXT, undefined, {
+      cacheConnection: true,
+    });
+    expect(fetchConnection).toHaveBeenCalledTimes(1);
+    expect(aws.stsCalls()).toBe(2);
+
+    fetchConnection.mockResolvedValueOnce(connectionFor(OTHER_CREDENTIAL_ID, OWNER_ID, 'pending'));
+    await expect(resolveAwsEc2EnvironmentBuildTarget(env, REFERENCE, CONTEXT)).resolves.toEqual({
+      ok: false,
+      provider: 'aws-ec2',
+      reason: 'AWS compute setup is not ready',
+    });
+
+    await expect(
+      resolveAwsEc2EnvironmentBuildTarget(env, REFERENCE, CONTEXT, undefined, {
+        cacheConnection: true,
+      })
+    ).resolves.toEqual(expectedTarget());
+    expect(fetchConnection).toHaveBeenCalledTimes(3);
+    expect(decryptConnection).toHaveBeenCalledTimes(2);
+    // The Hop-1 Kilo role session is tenant-neutral and cached outside the per-owner runtime
+    // access cache; only the invalidated per-credential Hop-2 assumption is repeated.
+    expect(aws.stsCalls()).toBe(3);
+  });
+
+  it('does not let a superseded resolution invalidate a newer cached connection', async () => {
+    const firstStarted = Promise.withResolvers<void>();
+    const releaseFirst = Promise.withResolvers<void>();
+    let calls = 0;
+    fetchConnection.mockImplementation(async () => {
+      calls += 1;
+      if (calls === 1) {
+        firstStarted.resolve();
+        await releaseFirst.promise;
+        return connectionFor(CREDENTIAL_ID, OWNER_ID);
+      }
+      return connectionFor(OTHER_CREDENTIAL_ID, OWNER_ID);
+    });
+    installAwsFetch();
+    const { env } = bundleEnv();
+
+    const first = resolveAwsEc2EnvironmentBuildTarget(env, REFERENCE, CONTEXT, undefined, {
+      cacheConnection: true,
+    });
+    await firstStarted.promise;
+    await expect(
+      resolveAwsEc2EnvironmentBuildTarget(env, REFERENCE, CONTEXT, undefined, {
+        cacheConnection: true,
+      })
+    ).resolves.toEqual(expectedTarget(OTHER_CREDENTIAL_ID));
+
+    releaseFirst.resolve();
+    await expect(first).resolves.toEqual(expectedTarget(CREDENTIAL_ID));
+
+    await expect(
+      resolveAwsEc2EnvironmentBuildTarget(env, REFERENCE, CONTEXT, undefined, {
+        cacheConnection: true,
+      })
+    ).resolves.toEqual(expectedTarget(OTHER_CREDENTIAL_ID));
+    expect(fetchConnection).toHaveBeenCalledTimes(2);
+    expect(decryptConnection).toHaveBeenCalledTimes(2);
+  });
+
   it('does not share in-flight connection resolutions or cache failures', async () => {
     const gate = Promise.withResolvers<void>();
     const fetchStarted = Promise.withResolvers<void>();

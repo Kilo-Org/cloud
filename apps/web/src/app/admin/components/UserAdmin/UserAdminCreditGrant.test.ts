@@ -276,4 +276,17 @@ describe('UserAdminCreditGrant', () => {
     expect(body.creditKind).toBe('paid');
     expect(body).not.toHaveProperty('never_expire');
   });
+
+  it('submits the displayed user id instead of the email prop', async () => {
+    await settle(() => setInput('amount', '10'));
+    await settle(() => selectCreditKind('paid'));
+
+    await submitGrant();
+
+    const body = submittedBody();
+    expect(body.kilo_user_id).toBe('user-1');
+    expect(body).not.toHaveProperty('email');
+    expect(dom.container.textContent).toContain('Successfully added credit transaction to user-1');
+    expect(dom.container.textContent).not.toContain('recipient@example.com');
+  });
 });

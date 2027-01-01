@@ -773,9 +773,11 @@ async function runAuditReportQuery<T>(
 
 async function getDatabaseNow(tx: DrizzleTransaction, budget: AuditReportBudget): Promise<string> {
   const { rows } = await runAuditReportQuery(tx, budget, 'data_through', () =>
-    tx.execute<{ data_through: string }>(sql`SELECT now() AS data_through`)
+    tx.execute<{ data_through: string }>(
+      sql`SELECT to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS data_through`
+    )
   );
-  return new Date(rows[0].data_through).toISOString();
+  return rows[0].data_through;
 }
 
 async function scanReportRows(
@@ -891,7 +893,7 @@ async function loadReportFindingContext(
       WITH cutoff AS (
         SELECT
           ${cutoffFindingId} AS finding_id,
-          (array_agg(${security_audit_log.finding_snapshot} ORDER BY ${effectiveAt} DESC, ${security_audit_log.created_at} DESC, ${security_audit_log.id} DESC) FILTER (WHERE ${security_audit_log.finding_snapshot} IS NOT NULL))[1] AS snapshot,
+          (array_agg(${security_audit_log.finding_snapshot} ORDER BY ${effectiveAt} DESC, ${security_audit_log.id} DESC) FILTER (WHERE ${security_audit_log.finding_snapshot} IS NOT NULL))[1] AS snapshot,
           coalesce(bool_or(${security_audit_log.action} = ${SecurityAuditLogAction.FindingDeleted}), false) AS deleted
         FROM ${security_audit_log}
         WHERE ${and(...cutoffConditions)}
@@ -1237,7 +1239,7 @@ async function loadSummaryFindingContext(
         SELECT DISTINCT ON (finding_id) finding_id, snapshot
         FROM cutoff_rows
         WHERE snapshot IS NOT NULL
-        ORDER BY finding_id, effective_at DESC, created_at DESC, id DESC
+        ORDER BY finding_id, effective_at DESC, id DESC
       ),
       cutoff_deleted AS (
         SELECT
@@ -1378,7 +1380,76 @@ export async function getSecurityAgentAuditReportSummary(params: {
     repoFullName: parsedInput.repoFullName,
   };
   const generatedAt = new Date().toISOString();
+  const startedAt = Date.now();
   const budget = createAuditReportBudget(params.timeouts ?? {});
+  let eventCount: number | null = null;
+
+  return await startSpan(
+    {
+      name: 'security-agent.audit-report-summary',
+      op: 'security_agent.report',
+    },
+    async span => {
+      span.setAttribute('security_agent.audit_report.owner_type', params.owner.type);
+      span.setAttribute(
+        'security_agent.audit_report.report_version',
+        SECURITY_AGENT_AUDIT_REPORT_VERSION
+      );
+
+      try {
+        const report = await withSecurityAgentAuditReportTimeout(
+          assembleSecurityAgentAuditReportSummary({
+            owner: params.owner,
+            period,
+            filters,
+            generatedAt,
+            budget,
+            onEventCount: count => {
+              eventCount = count;
+            },
+          }),
+          Math.max(1, budget.requestDeadlineAt - Date.now()),
+          'request'
+        );
+
+        span.setAttribute('security_agent.audit_report.duration_ms', Date.now() - startedAt);
+        span.setAttribute(
+          'security_agent.audit_report.event_count_bucket',
+          securityAgentAuditReportEventCountBucket(report.summary.activityCount)
+        );
+        span.setAttribute('security_agent.audit_report.failure_stage', 'none');
+        return report;
+      } catch (error) {
+        const failureStage =
+          error instanceof SecurityAgentAuditReportQueryError ? error.stage : 'request';
+        const eventCountBucket = securityAgentAuditReportEventCountBucket(eventCount);
+        span.setAttribute('security_agent.audit_report.duration_ms', Date.now() - startedAt);
+        span.setAttribute('security_agent.audit_report.event_count_bucket', eventCountBucket);
+        span.setAttribute('security_agent.audit_report.failure_stage', failureStage);
+        captureException(error, {
+          tags: {
+            operation: 'security_agent.audit_report_summary',
+            owner_type: params.owner.type,
+            report_version: String(SECURITY_AGENT_AUDIT_REPORT_VERSION),
+            failure_stage: failureStage,
+            event_count_bucket: eventCountBucket,
+          },
+        });
+        throw error;
+      }
+    }
+  );
+}
+
+async function assembleSecurityAgentAuditReportSummary(params: {
+  owner: SecurityAgentAuditReportOwner;
+  period: NormalizedAuditReportPeriod;
+  filters: SecurityAgentAuditReportFilters;
+  generatedAt: string;
+  budget: AuditReportBudget;
+  onEventCount: (eventCount: number) => void;
+}): Promise<SecurityAgentAuditReportSummary> {
+  const { period, filters, generatedAt, budget } = params;
   const { dataThrough, rows, cutoffStates, currentFindings } = await db.transaction(
     async tx => {
       const dataThrough = await getDatabaseNow(tx, budget);
@@ -1424,7 +1495,7 @@ export async function getSecurityAgentAuditReportSummary(params: {
             SELECT DISTINCT ON (finding_id) finding_id, snapshot_fields
             FROM scoped
             WHERE snapshot_fields IS NOT NULL
-            ORDER BY finding_id, effective_at DESC, created_at DESC, id DESC
+            ORDER BY finding_id, effective_at DESC, id DESC
           ),
           first_detected_fallback AS (
             SELECT DISTINCT ON (finding_id)
@@ -1432,7 +1503,7 @@ export async function getSecurityAgentAuditReportSummary(params: {
               snapshot_fields->'first_detected_at' AS value
             FROM scoped
             WHERE snapshot_fields IS NOT NULL AND snapshot_fields ? 'first_detected_at'
-            ORDER BY finding_id, effective_at DESC, created_at DESC, id DESC
+            ORDER BY finding_id, effective_at DESC, id DESC
           ),
           sla_due_fallback AS (
             SELECT DISTINCT ON (finding_id)
@@ -1440,7 +1511,7 @@ export async function getSecurityAgentAuditReportSummary(params: {
               snapshot_fields->'sla_due_at' AS value
             FROM scoped
             WHERE snapshot_fields IS NOT NULL AND snapshot_fields ? 'sla_due_at'
-            ORDER BY finding_id, effective_at DESC, created_at DESC, id DESC
+            ORDER BY finding_id, effective_at DESC, id DESC
           )
           SELECT
             pf.finding_id,
@@ -1475,6 +1546,11 @@ export async function getSecurityAgentAuditReportSummary(params: {
     },
     { isolationLevel: 'repeatable read', accessMode: 'read only' }
   );
+
+  if (Date.now() >= budget.requestDeadlineAt) {
+    throw new SecurityAgentAuditReportQueryError('Report query did not finish', 'request');
+  }
+  params.onEventCount(rows.reduce((count, row) => count + Number(row.event_count), 0));
 
   const cutoffStateByFindingId = new Map(cutoffStates.map(state => [state.findingId, state]));
   const currentFindingByFindingId = new Map(
@@ -1595,7 +1671,7 @@ export async function getSecurityAgentAuditReportSummary(params: {
     )
   ).sort((left, right) => left.localeCompare(right));
 
-  return {
+  const report: SecurityAgentAuditReportSummary = {
     reportVersion: SECURITY_AGENT_AUDIT_REPORT_VERSION,
     owner: params.owner,
     period,
@@ -1617,6 +1693,8 @@ export async function getSecurityAgentAuditReportSummary(params: {
     },
     findings,
   };
+  assertSecurityAgentAuditReportSerializedByteBudget(report);
+  return report;
 }
 
 export async function listSecurityAgentAuditReportFindingEvents(params: {
@@ -1887,14 +1965,18 @@ function walkJsonByteLength(value: unknown, stopAt: number): JsonByteLengthWalk 
   return walk;
 }
 
+type SecurityAgentAuditReportSerializable =
+  | SecurityAgentAuditReport
+  | SecurityAgentAuditReportSummary;
+
 export function securityAgentAuditReportSerializedByteLength(
-  report: SecurityAgentAuditReport
+  report: SecurityAgentAuditReportSerializable
 ): number {
   return walkJsonByteLength(report, Number.POSITIVE_INFINITY).bytes;
 }
 
 export function assertSecurityAgentAuditReportSerializedByteBudget(
-  report: SecurityAgentAuditReport
+  report: SecurityAgentAuditReportSerializable
 ): void {
   const walk = walkJsonByteLength(report, SECURITY_AGENT_AUDIT_REPORT_MAX_SERIALIZED_BYTES);
   if (walk.exceeded) {

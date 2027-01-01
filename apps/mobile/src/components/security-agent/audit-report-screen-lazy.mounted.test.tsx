@@ -462,7 +462,11 @@ describe('AuditReportScreen lazy finding event loading', () => {
     const enabledOptions = useInfiniteQuery.mock.calls
       .map(call => call[0] as { enabled?: boolean; maxPages?: number })
       .find(options => options.enabled === true);
-    expect(enabledOptions?.maxPages).toBe(5);
+    expect(enabledOptions).toMatchObject({
+      maxPages: 5,
+      refetchOnMount: false,
+      refetchOnReconnect: false,
+    });
     expect(textStrings(root.root)).toContain('p event 0');
     expect(textStrings(root.root)).toContain('p event 19');
     expect(eventTimestampReads()).toBe(1 + 20);
@@ -513,6 +517,26 @@ describe('AuditReportScreen lazy finding event loading', () => {
           node.props.accessibilityLabel === i18n.t('common.loadMore')
       )
     ).toHaveLength(0);
+    expect(textStrings(root.root)).toContain(i18n.t('common.truncated'));
+  });
+
+  it('does not claim truncation when the server has no further pages', () => {
+    setEvents({
+      data: {
+        pages: [
+          {
+            status: 'ok',
+            events: paginatedEvents('p', 20),
+            nextCursor: null,
+          },
+        ],
+        pageParams: [undefined],
+      },
+    });
+    const root = renderScreen();
+    press(root.root, FINDING.title);
+
+    expect(textStrings(root.root)).not.toContain(i18n.t('common.truncated'));
   });
 
   it('renders the initial loading, empty, and retryable error states inside an expanded finding', () => {

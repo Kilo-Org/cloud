@@ -2050,6 +2050,8 @@ describe('getSecurityAgentAuditReportSummary', () => {
     });
 
     expect(summary.summary).toEqual(report.summary);
+    expect(summary.dataThrough).toMatch(/\.\d{6}Z$/);
+    expect(report.dataThrough).toMatch(/\.\d{6}Z$/);
     expect(summary.totalFindingCount).toBe(report.totalFindingCount);
     expect(summary.availableRepositories).toEqual(report.availableRepositories);
     expect(summary.hasLegacySupplementalActivity).toBe(report.hasLegacySupplementalActivity);
@@ -2209,6 +2211,142 @@ describe('getSecurityAgentAuditReportSummary', () => {
     expect(summary.findings).toHaveLength(1);
     expect(summary.findings[0]?.eventCount).toBe(10_001);
   }, 30_000);
+
+  it('breaks same-effective_at snapshot ties by id in timeline order', async () => {
+    const owner = await createIntegrationOwner();
+    const findingId = randomUUID();
+    const lowId = '00000000-0000-4000-8000-0000000000a1';
+    const highId = '00000000-0000-4000-8000-0000000000a2';
+    const occurredAt = '2026-06-05T10:00:00.000Z';
+    await db.insert(security_audit_log).values([
+      {
+        id: lowId,
+        owned_by_user_id: owner.id,
+        actor_type: SecurityAuditLogActorType.System,
+        action: SecurityAuditLogAction.FindingStatusChange,
+        resource_type: 'security_finding',
+        resource_id: findingId,
+        finding_id: findingId,
+        occurred_at: occurredAt,
+        created_at: '2026-06-06T10:00:00.000Z',
+        finding_snapshot: {
+          ...findingSnapshot(findingId),
+          title: 'Later created lower id',
+          status: 'fixed',
+        },
+      },
+      {
+        id: highId,
+        owned_by_user_id: owner.id,
+        actor_type: SecurityAuditLogActorType.System,
+        action: SecurityAuditLogAction.FindingStatusChange,
+        resource_type: 'security_finding',
+        resource_id: findingId,
+        finding_id: findingId,
+        occurred_at: occurredAt,
+        created_at: '2026-06-05T09:00:00.000Z',
+        finding_snapshot: {
+          ...findingSnapshot(findingId),
+          title: 'Earlier created higher id',
+          status: 'open',
+        },
+      },
+    ]);
+    const input = { startDate: '2026-06-05', endDate: '2026-06-05' };
+
+    const [summary, report] = await Promise.all([
+      getSecurityAgentAuditReportSummary({ owner, input }),
+      getSecurityAgentAuditReport({
+        owner,
+        input,
+        isRequestingUserKiloAdmin: false,
+      }),
+    ]);
+
+    expect(report.findings[0]?.title).toBe('Earlier created higher id');
+    expect(summary.findings[0]?.title).toBe(report.findings[0]?.title);
+    expect(summary.findings[0]?.status).toBe(report.findings[0]?.status);
+  }, 20_000);
+
+  it('rejects a summary whose serialized payload exceeds the byte budget', async () => {
+    const owner = await createIntegrationOwner();
+    const findingId = randomUUID();
+    const occurredAt = new Date(Date.now() - 1_000).toISOString();
+    await db.insert(security_audit_log).values({
+      owned_by_user_id: owner.id,
+      actor_type: SecurityAuditLogActorType.System,
+      action: SecurityAuditLogAction.FindingCreated,
+      resource_type: 'security_finding',
+      resource_id: findingId,
+      finding_id: findingId,
+      occurred_at: occurredAt,
+      finding_snapshot: {
+        ...findingSnapshot(findingId),
+        title: 'x'.repeat(SECURITY_AGENT_AUDIT_REPORT_MAX_SERIALIZED_BYTES + 1_000),
+      },
+    });
+
+    await expect(
+      getSecurityAgentAuditReportSummary({
+        owner,
+        input: { startDate: dateOnly(occurredAt), endDate: dateOnly(occurredAt) },
+      })
+    ).rejects.toMatchObject({
+      name: 'SecurityAgentAuditReportQueryError',
+      stage: 'budget',
+    });
+  }, 20_000);
+
+  it('cancels a blocked summary statement at the query budget', async () => {
+    const owner = await createIntegrationOwner();
+    const occurredAt = new Date(Date.now() - 1_000).toISOString();
+    await db.insert(security_audit_log).values({
+      owned_by_user_id: owner.id,
+      actor_type: SecurityAuditLogActorType.System,
+      action: SecurityAuditLogAction.FindingCreated,
+      resource_type: 'security_finding',
+      resource_id: randomUUID(),
+      occurred_at: occurredAt,
+      finding_snapshot: findingSnapshot(randomUUID()),
+    });
+
+    const lockClient = await pool.connect();
+    const monitor = await pool.connect();
+    let summaryPromise: Promise<unknown> | null = null;
+    try {
+      await lockClient.query('BEGIN');
+      await lockClient.query('LOCK TABLE security_audit_log IN ACCESS EXCLUSIVE MODE');
+      const pidResult = await lockClient.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+      const lockingPid = pidResult.rows[0]?.pid;
+      if (lockingPid === undefined) {
+        throw new Error('Could not determine locking database process');
+      }
+
+      const startedAt = Date.now();
+      summaryPromise = getSecurityAgentAuditReportSummary({
+        owner,
+        input: { startDate: dateOnly(occurredAt), endDate: dateOnly(occurredAt) },
+        timeouts: { requestMs: 20_000, queryMs: 300 },
+      });
+      const blockedPid = await waitForAuditReportReadBlockedBy(monitor, lockingPid);
+      await expect(summaryPromise).rejects.toMatchObject({
+        name: 'SecurityAgentAuditReportQueryError',
+        stage: 'scan',
+      });
+      const elapsedMs = Date.now() - startedAt;
+      expect(elapsedMs).toBeGreaterThanOrEqual(150);
+      expect(elapsedMs).toBeLessThan(1_400);
+      await expect(waitForBackendIdle(monitor, blockedPid)).resolves.toEqual({
+        state: 'idle',
+        xactOpen: false,
+      });
+    } finally {
+      if (summaryPromise) await summaryPromise.catch(() => undefined);
+      monitor.release();
+      await lockClient.query('ROLLBACK').catch(() => undefined);
+      lockClient.release();
+    }
+  }, 20_000);
 });
 
 describe('listSecurityAgentAuditReportFindingEvents', () => {

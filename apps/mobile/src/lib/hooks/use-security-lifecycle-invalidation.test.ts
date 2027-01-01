@@ -95,6 +95,7 @@ function makeTrpcStub() {
       getAuditReportSummary: { queryKey: () => ['securityAgent', 'getAuditReportSummary'] },
       listAuditReportFindingEvents: {
         queryKey: () => ['securityAgent', 'listAuditReportFindingEvents'],
+        pathKey: () => ['securityAgent', 'listAuditReportFindingEvents'],
       },
     },
     organizations: {
@@ -116,7 +117,25 @@ function makeTrpcStub() {
         getOrphanedRepositories: { queryKey: orgKey('getOrphanedRepositories') },
         getAuditReport: { queryKey: orgKey('getAuditReport') },
         getAuditReportSummary: { queryKey: orgKey('getAuditReportSummary') },
-        listAuditReportFindingEvents: { queryKey: orgKey('listAuditReportFindingEvents') },
+        listAuditReportFindingEvents: {
+          queryKey: orgKey('listAuditReportFindingEvents'),
+          pathKey: () => ['organizations', 'securityAgent', 'listAuditReportFindingEvents'],
+          infiniteQueryKey: (input?: { organizationId: string }) =>
+            input
+              ? [
+                  'organizations',
+                  'securityAgent',
+                  'listAuditReportFindingEvents',
+                  input,
+                  { type: 'infinite' },
+                ]
+              : [
+                  'organizations',
+                  'securityAgent',
+                  'listAuditReportFindingEvents',
+                  { type: 'infinite' },
+                ],
+        },
       },
     },
   };
@@ -556,6 +575,15 @@ describe('scope-aware refresh coalescing', () => {
         { organizationId: 'org_b' },
       ],
     });
+    expect(queryClient.invalidateQueries).toHaveBeenCalledWith({
+      queryKey: [
+        'organizations',
+        'securityAgent',
+        'listAuditReportFindingEvents',
+        { organizationId: 'org_b' },
+        { type: 'infinite' },
+      ],
+    });
   });
 
   it('invalidates shared and recovery families for the personal scope', () => {
@@ -574,6 +602,9 @@ describe('scope-aware refresh coalescing', () => {
       'securityAgent',
       'listFindings',
     ]);
+    expect(queryClient.invalidateQueries).toHaveBeenCalledWith({
+      queryKey: ['securityAgent', 'listAuditReportFindingEvents'],
+    });
   });
 
   it('skips a scope a route refresh just covered when the app-wide trigger runs', () => {

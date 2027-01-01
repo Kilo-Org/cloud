@@ -5,9 +5,14 @@ import {
   SecurityAuditLogAction,
 } from '@kilocode/app-shared/security-agent';
 import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
-import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
+import {
+  onlineManager,
+  QueryClientContext,
+  useInfiniteQuery,
+  useQuery,
+} from '@tanstack/react-query';
 import { type TFunction } from 'i18next';
-import { memo, type ReactNode, useCallback, useMemo, useState } from 'react';
+import { memo, type ReactNode, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { FileText, ShieldOff } from '@/components/ui/icons';
 import { useTranslation } from 'react-i18next';
 import { View, type ViewStyle } from 'react-native';
@@ -29,7 +34,14 @@ import { TabScreenScrollView, useTabBarBottomPadding } from '@/components/tab-sc
 import { i18n } from '@/i18n';
 import { formatCalendarDate, formatDate } from '@/lib/format';
 import { SCREEN_BODY_CLASS, SCREEN_GUTTER_DP } from '@/lib/layout';
-import { hasRetentionBudget, withInfiniteRetention } from '@/lib/query/infinite-retention';
+import {
+  hasInFlightFirstPageFetch,
+  hasRetentionBudget,
+  reconcileFirstPage,
+  retryFailedInfiniteFirstPage,
+  stoppedAtRetentionBound,
+  withInfiniteRetention,
+} from '@/lib/query/infinite-retention';
 import { useSideInsetMarginStyle } from '@/lib/screen-insets';
 import { useTRPC } from '@/lib/trpc';
 import { cn, parseTimestamp } from '@/lib/utils';
@@ -175,7 +187,12 @@ function useFindingEvents(
   }
 ) {
   const trpc = useTRPC();
+  const queryClient = useContext(QueryClientContext);
   const infiniteOptions = {
+    // A reopen over retained pages reconciles page one below instead of letting
+    // React Query refetch every retained page, one after another.
+    refetchOnMount: false,
+    refetchOnReconnect: false,
     getNextPageParam: (
       lastPage: AuditReportFindingEventsResponse,
       pages: AuditReportFindingEventsResponse[]
@@ -184,21 +201,50 @@ function useFindingEvents(
         ? pageNextCursor(lastPage)
         : undefined,
   };
-  const personal = useInfiniteQuery({
-    ...withInfiniteRetention(
-      trpc.securityAgent.listAuditReportFindingEvents.infiniteQueryOptions(input, infiniteOptions),
-      FINDING_EVENTS_MAX_PAGES
+  const personalOptions = withInfiniteRetention(
+    trpc.securityAgent.listAuditReportFindingEvents.infiniteQueryOptions(input, infiniteOptions),
+    FINDING_EVENTS_MAX_PAGES
+  );
+  const organizationOptions = withInfiniteRetention(
+    trpc.organizations.securityAgent.listAuditReportFindingEvents.infiniteQueryOptions(
+      { organizationId: scope, ...input },
+      infiniteOptions
     ),
+    FINDING_EVENTS_MAX_PAGES
+  );
+  const activeQueryKey = isPersonalSecurityScope(scope)
+    ? personalOptions.queryKey
+    : organizationOptions.queryKey;
+
+  useEffect(() => {
+    if (!queryClient) {
+      return undefined;
+    }
+    const reconcileStaleFirstPage = () => {
+      const entry = queryClient.getQueryCache().find({ queryKey: activeQueryKey, exact: true });
+      if (entry?.state.data !== undefined && entry.isStale() && !hasInFlightFirstPageFetch(entry)) {
+        void reconcileFirstPage(queryClient, activeQueryKey, { exact: true });
+      }
+    };
+    reconcileStaleFirstPage();
+    return onlineManager.subscribe(online => {
+      if (!online) {
+        return;
+      }
+      reconcileStaleFirstPage();
+      const entry = queryClient.getQueryCache().find({ queryKey: activeQueryKey, exact: true });
+      if (entry !== undefined && entry.state.data === undefined && entry.state.status === 'error') {
+        void retryFailedInfiniteFirstPage(entry);
+      }
+    });
+  }, [activeQueryKey, queryClient]);
+
+  const personal = useInfiniteQuery({
+    ...personalOptions,
     enabled: isPersonalSecurityScope(scope),
   });
   const organization = useInfiniteQuery({
-    ...withInfiniteRetention(
-      trpc.organizations.securityAgent.listAuditReportFindingEvents.infiniteQueryOptions(
-        { organizationId: scope, ...input },
-        infiniteOptions
-      ),
-      FINDING_EVENTS_MAX_PAGES
-    ),
+    ...organizationOptions,
     enabled: !isPersonalSecurityScope(scope),
   });
   return isPersonalSecurityScope(scope) ? personal : organization;
@@ -296,6 +342,9 @@ const FindingEventsCard = memo(function FindingEventsCard({
   const nextCursor = lastPage === undefined ? undefined : pageNextCursor(lastPage);
   const hasNextPage =
     nextCursor !== undefined && hasRetentionBudget(pages?.length ?? 0, FINDING_EVENTS_MAX_PAGES);
+  const capped =
+    pages !== undefined &&
+    stoppedAtRetentionBound(pages.length, nextCursor !== undefined, FINDING_EVENTS_MAX_PAGES);
   const initialLoading = !query.data && (query.isLoading || (query.isPending && !query.isPaused));
   const initialError = query.isError && query.data === undefined;
   const errorCode = query.error?.data?.code;
@@ -349,6 +398,11 @@ const FindingEventsCard = memo(function FindingEventsCard({
           >
             <Text>{t('common.retryLoadingMore')}</Text>
           </Button>
+        ) : null}
+        {capped ? (
+          <Text variant="muted" className="text-xs">
+            {t('common.truncated')}
+          </Text>
         ) : null}
       </View>
     </Card>

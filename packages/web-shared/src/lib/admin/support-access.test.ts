@@ -50,6 +50,21 @@ describe('support access allowlists', () => {
     ).toBeUndefined();
   });
 
+  test('organization audit report summary and finding events use the billing stand-in', () => {
+    for (const key of [
+      'organizations.securityAgent.getAuditReportSummary',
+      'organizations.securityAgent.listAuditReportFindingEvents',
+    ]) {
+      const entry = findSupportAllowEntry({
+        surface: 'trpc',
+        key,
+        actionClass: 'support_read',
+      });
+      expect(entry?.key).toBe(key);
+      expect(entry?.standsInFor).toBe('billing');
+    }
+  });
+
   test('organization expiring credits reuse the member stand-in beside credit blocks', () => {
     const entry = findSupportAllowEntry({
       surface: 'trpc',

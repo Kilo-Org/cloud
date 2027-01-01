@@ -99,7 +99,7 @@ function personalCommandMetadataKeys(trpc: ReturnType<typeof useTRPC>): (readonl
     trpc.securityAgent.getCommandStatuses.queryKey(),
     trpc.securityAgent.getCommandStatus.queryKey(),
     trpc.securityAgent.listActiveCommands.queryKey(),
-    trpc.securityAgent.listAuditReportFindingEvents.queryKey(),
+    trpc.securityAgent.listAuditReportFindingEvents.pathKey(),
   ];
 }
 
@@ -121,7 +121,7 @@ function organizationRecoveryMetadataKeys(
     agent.getCommandStatuses.queryKey(ownerInput),
     agent.getCommandStatus.queryKey(ownerInput),
     agent.listActiveCommands.queryKey(ownerInput),
-    agent.listAuditReportFindingEvents.queryKey(ownerInput),
+    agent.listAuditReportFindingEvents.infiniteQueryKey(ownerInput),
     agent.getOrphanedRepositories.queryKey(ownerInput),
     agent.getAuditReport.queryKey(ownerInput),
     agent.getAuditReportSummary.queryKey(ownerInput),
@@ -137,7 +137,7 @@ function organizationVolatilePrefixKeys(trpc: ReturnType<typeof useTRPC>): (read
     agent.getCommandStatuses.queryKey(),
     agent.getCommandStatus.queryKey(),
     agent.listActiveCommands.queryKey(),
-    agent.listAuditReportFindingEvents.queryKey(),
+    agent.listAuditReportFindingEvents.pathKey(),
   ];
 }
 

@@ -258,6 +258,42 @@ describe('organizations.securityAgent.getAuditReport staff actor unmask', () => 
       ).resolves.toMatchObject({ status: 'ok' });
       expect(auditReportElevations()).toEqual([]);
       expect(await organizationReportAccessRows(organization.id)).toEqual([]);
+      await expect(
+        caller.organizations.securityAgent.getAuditReportSummary({
+          organizationId: organization.id,
+          ...REPORT_RANGE,
+        })
+      ).resolves.toMatchObject({ status: 'ok' });
+      const findingId = crypto.randomUUID();
+      await db.insert(security_audit_log).values({
+        id: crypto.randomUUID(),
+        owned_by_organization_id: organization.id,
+        actor_type: SecurityAuditLogActorType.System,
+        action: SecurityAuditLogAction.FindingCreated,
+        resource_type: 'security_finding',
+        resource_id: findingId,
+        finding_id: findingId,
+        occurred_at: '2026-07-02T10:00:00.000Z',
+        created_at: '2026-07-02T10:00:00.000Z',
+        finding_snapshot: {
+          finding_id: findingId,
+          source: 'dependabot',
+          source_id: '42',
+          repo_full_name: 'kilo/repo',
+          title: 'Support visible finding',
+          severity: 'high',
+          status: 'open',
+        },
+      });
+      await expect(
+        caller.organizations.securityAgent.listAuditReportFindingEvents({
+          organizationId: organization.id,
+          ...REPORT_RANGE,
+          findingId,
+          limit: 20,
+        })
+      ).resolves.toMatchObject({ status: 'ok' });
+      expect(auditReportElevations()).toEqual([]);
     } finally {
       await db
         .delete(support_access_grants)

@@ -2446,6 +2446,22 @@ test('task cache eligibility fails closed for every unaudited input', () => {
       }),
     ],
     [
+      'workspace worker-utils directory sensitive',
+      workspaceCacheArgs(
+        { members: [{ name: '@kilocode/worker-utils', dir: 'packages/worker-utils' }] },
+        {},
+        { changedFiles: ['packages/db/src/client.ts'] }
+      ),
+    ],
+    [
+      'workspace sts-contracts directory sensitive',
+      workspaceCacheArgs(
+        { members: [{ name: '@kilocode/sts-contracts', dir: 'packages/sts-contracts' }] },
+        {},
+        { changedFiles: ['packages/db/src/client.ts'] }
+      ),
+    ],
+    [
       'workspace unexpected member key',
       workspaceCacheArgs({
         members: [{ name: '@kilocode/shared', dir: 'packages/shared', runner: 'x' }],

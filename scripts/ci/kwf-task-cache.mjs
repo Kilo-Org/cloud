@@ -112,7 +112,8 @@ function isForbiddenWorkspaceMember(member) {
   if (lower.includes('end-to-end') || lower.includes('end_to_end')) return true;
   const tokens = [...pathTokens(member.name), ...pathTokens(member.dir)];
   if (tokens.some(token => FORBIDDEN_SCOPE_TOKENS.has(token))) return true;
-  return isSensitivePath(member.name) || isSensitivePath(member.dir);
+  const directory = member.dir.endsWith('/') ? member.dir : `${member.dir}/`;
+  return isSensitivePath(member.name) || isSensitivePath(directory);
 }
 
 function isAllowedWorkspaceMember(member) {

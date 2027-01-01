@@ -8,6 +8,10 @@ import type { SubscriptionWithPeriod } from './types';
 // @swc/jest compiles JSX with the classic runtime, which reads React from scope.
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
 
+let mockDialogOnOpenChange: ((open: boolean) => void) | undefined;
+let mockClosePrevented = false;
+let mockCancelIsPending = false;
+
 const mockToastSuccess = jest.fn<(...args: unknown[]) => void>();
 const mockToastError = jest.fn<(...args: unknown[]) => void>();
 const mockCancelMutateAsync = jest.fn<(args: unknown) => Promise<{ message: string }>>();
@@ -37,7 +41,7 @@ jest.mock('next/link', () => ({
 jest.mock('@/app/api/organizations/hooks', () => ({
   useCancelOrganizationSubscription: () => ({
     mutateAsync: mockCancelMutateAsync,
-    isPending: false,
+    isPending: mockCancelIsPending,
   }),
   useChangeBillingCycle: () => ({
     mutateAsync: mockChangeBillingCycleMutateAsync,
@@ -90,7 +94,16 @@ jest.mock('@/components/ui/button', () => ({
       : React.createElement('button', { type: 'button', ...props }, children),
 }));
 jest.mock('@/components/ui/dialog', () => {
-  function Dialog({ open, children }: { open: boolean; children?: React.ReactNode }) {
+  function Dialog({
+    open,
+    onOpenChange,
+    children,
+  }: {
+    open: boolean;
+    onOpenChange?: (open: boolean) => void;
+    children?: React.ReactNode;
+  }) {
+    mockDialogOnOpenChange = onOpenChange;
     return open ? React.createElement(React.Fragment, null, children) : null;
   }
 
@@ -110,7 +123,11 @@ jest.mock('@/components/ui/dialog', () => {
       callbacks.current.onOpenAutoFocus?.();
       contentRef.current?.focus();
       return () => {
-        callbacks.current.onCloseAutoFocus?.({ preventDefault: () => undefined });
+        callbacks.current.onCloseAutoFocus?.({
+          preventDefault: () => {
+            mockClosePrevented = true;
+          },
+        });
       };
     }, []);
     return React.createElement('div', { ref: contentRef, role: 'dialog', tabIndex: -1 }, children);
@@ -138,6 +155,9 @@ beforeAll(async () => {
 });
 
 beforeEach(() => {
+  mockDialogOnOpenChange = undefined;
+  mockClosePrevented = false;
+  mockCancelIsPending = false;
   mockToastSuccess.mockClear();
   mockToastError.mockClear();
   mockCancelMutateAsync.mockReset();
@@ -203,12 +223,15 @@ describe('SubscriptionQuickActions cancellation focus handoff', () => {
     cleanup = undefined;
   });
 
-  function renderQuickActions(dom: ReturnType<typeof installDomWithFocus>) {
-    root = createRoot(dom.container);
+  function renderQuickActions(
+    dom: ReturnType<typeof installDomWithFocus>,
+    subscriptionOverride: SubscriptionWithPeriod = subscription
+  ) {
+    if (!root) root = createRoot(dom.container);
     act(() =>
       root?.render(
         createElement(SubscriptionQuickActions, {
-          subscription,
+          subscription: subscriptionOverride,
           organizationId: 'org_1',
           userRole: 'owner',
         })
@@ -247,6 +270,7 @@ describe('SubscriptionQuickActions cancellation focus handoff', () => {
     expect(mockToastSuccess).toHaveBeenCalledWith('Subscription canceled');
     expect(mockToastError).not.toHaveBeenCalled();
     expect(dom.document.querySelector('[role="dialog"]')).toBeNull();
+    expect(mockClosePrevented).toBe(true);
     expect(dom.focused.at(-1)).toBe(card);
     expect(dom.document.activeElement).toBe(card);
   });
@@ -264,8 +288,65 @@ describe('SubscriptionQuickActions cancellation focus handoff', () => {
 
     expect(mockCancelMutateAsync).not.toHaveBeenCalled();
     expect(dom.document.querySelector('[role="dialog"]')).toBeNull();
+    expect(mockClosePrevented).toBe(true);
     expect(dom.document.activeElement).toBe(opener);
     expect(dom.document.activeElement).not.toBe(card);
+  });
+
+  it('ignores dismissal requests while the cancellation request is pending', async () => {
+    const dom = installDomWithFocus();
+    cleanup = dom.cleanup;
+    mockCancelIsPending = true;
+    renderQuickActions(dom);
+    await openCancellationModal(dom);
+    expect(mockDialogOnOpenChange).toBeDefined();
+
+    act(() => {
+      mockDialogOnOpenChange?.(false);
+    });
+
+    expect(mockCancelMutateAsync).not.toHaveBeenCalled();
+    expect(dom.document.querySelector('[role="dialog"]')).not.toBeNull();
+  });
+
+  it('falls back to the card when the opener unmounts before dismissal', async () => {
+    const dom = installDomWithFocus();
+    cleanup = dom.cleanup;
+    renderQuickActions(dom);
+    const card = getCard(dom);
+    const opener = await openCancellationModal(dom);
+
+    const canceledSubscription = {
+      ...subscription,
+      status: 'canceled',
+    } as unknown as SubscriptionWithPeriod;
+    renderQuickActions(dom, canceledSubscription);
+    expect(opener.isConnected).toBe(false);
+
+    act(() => {
+      findButton(dom, 'Keep Subscription').click();
+    });
+
+    expect(dom.document.querySelector('[role="dialog"]')).toBeNull();
+    expect(dom.document.activeElement).toBe(card);
+    expect(dom.document.activeElement).not.toBe(opener);
+  });
+
+  it('falls back to the card when the opener is disabled before dismissal', async () => {
+    const dom = installDomWithFocus();
+    cleanup = dom.cleanup;
+    renderQuickActions(dom);
+    const card = getCard(dom);
+    const opener = await openCancellationModal(dom);
+
+    opener.disabled = true;
+    act(() => {
+      findButton(dom, 'Keep Subscription').click();
+    });
+
+    expect(dom.document.querySelector('[role="dialog"]')).toBeNull();
+    expect(dom.document.activeElement).toBe(card);
+    expect(dom.document.activeElement).not.toBe(opener);
   });
 
   it('resets the card fallback preference when cancellation is reopened after a success', async () => {

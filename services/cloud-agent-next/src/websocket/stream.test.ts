@@ -1,5 +1,11 @@
 import { describe, it, expect, vi, beforeAll, afterAll } from 'vitest';
-import { createStreamHandler, formatStreamEvent, type StreamHandler } from './stream.js';
+import {
+  closeExpiredStreamViewer,
+  createStreamHandler,
+  formatStreamEvent,
+  nextStreamViewerExpiry,
+  type StreamHandler,
+} from './stream.js';
 import { parseStreamFilters } from './filters.js';
 import { WORKTREE_CHANGES_READY_EVENT } from '../shared/worktree-changes-wire.js';
 import type { StoredEvent, StreamFilters } from './types.js';
@@ -8,7 +14,7 @@ import type { SessionEventQueries } from '../control-plane/session/event-queries
 import type { EventQueryFilters } from '../session/queries/index.js';
 import { DEFAULT_SLASH_COMMANDS } from '../shared/default-slash-commands.generated';
 import { logger } from '../logger.js';
-import { setUtsSocketHeaders } from '../uts-socket-revocation.js';
+import { setUtsSocketHeaders, UTS_SOCKET_MAX_UNCHECKED_MS } from '../uts-socket-revocation.js';
 import { normalize, isChatEvent } from '../../../../packages/cloud-agent-sdk/src/normalizer';
 import { createServiceState } from '../../../../packages/cloud-agent-sdk/src/service-state';
 
@@ -2652,6 +2658,191 @@ describe('stream handler handleStreamRequest', () => {
         messageId: 'msg_sibling',
       },
     ]);
+  });
+
+  it('bounds a ticketed non-UTS socket to the unchecked interval and arms the alarm', async () => {
+    const serverWs = makeFakeWebSocket();
+    mockWebSocketPair(serverWs);
+    const now = 10_000_000;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    try {
+      const armUtsSocketAlarm = vi.fn(async () => {});
+      const handler = createStreamHandler(makeFakeState(), makeFakeEventQueries([]), SESSION_ID, {
+        armUtsSocketAlarm,
+      });
+
+      const response = await handler.handleStreamRequest(
+        new Request(`https://example.com/stream?ticket=tkt&viewerExpiresAt=${now + 999_999_999}`, {
+          headers: { Upgrade: 'websocket' },
+        })
+      );
+
+      expect(response.status).toBe(200);
+      expect(serverWs.serializeAttachment).toHaveBeenCalledWith(
+        expect.objectContaining({ viewerExpiresAt: now + UTS_SOCKET_MAX_UNCHECKED_MS })
+      );
+      const attachment = vi.mocked(serverWs.serializeAttachment).mock.calls[0]?.[0] as Record<
+        string,
+        unknown
+      >;
+      expect(attachment.viewerExpiresAt).not.toBe(now + 999_999_999);
+      expect(armUtsSocketAlarm).toHaveBeenCalledOnce();
+      expect(parseSentMessages(serverWs).length).toBeGreaterThan(0);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('leaves unticketed internal sockets without a viewer expiry and unarmed', async () => {
+    const serverWs = makeFakeWebSocket();
+    mockWebSocketPair(serverWs);
+    const armUtsSocketAlarm = vi.fn(async () => {});
+    const handler = createStreamHandler(makeFakeState(), makeFakeEventQueries([]), SESSION_ID, {
+      armUtsSocketAlarm,
+    });
+
+    const response = await handler.handleStreamRequest(
+      new Request('https://example.com/stream', { headers: { Upgrade: 'websocket' } })
+    );
+
+    expect(response.status).toBe(200);
+    const attachment = vi.mocked(serverWs.serializeAttachment).mock.calls[0]?.[0] as Record<
+      string,
+      unknown
+    >;
+    expect(attachment).not.toHaveProperty('viewerExpiresAt');
+    expect(armUtsSocketAlarm).not.toHaveBeenCalled();
+  });
+
+  it('leaves UTS-backed sockets without a viewer expiry even with a ticket', async () => {
+    const serverWs = makeFakeWebSocket();
+    mockWebSocketPair(serverWs);
+    const armUtsSocketAlarm = vi.fn(async () => {});
+    const headers = new Headers({ Upgrade: 'websocket' });
+    const expiresAt = Math.floor(Date.now() / 1000) + 60;
+    setUtsSocketHeaders(headers, {
+      sid: 'abcdefab-0000-4000-8000-000000000001',
+      sub: 'user-1',
+      issuedAt: expiresAt - 60,
+      expiresAt,
+    });
+    const handler = createStreamHandler(makeFakeState(), makeFakeEventQueries([]), SESSION_ID, {
+      armUtsSocketAlarm,
+    });
+
+    const response = await handler.handleStreamRequest(
+      new Request('https://example.com/stream?ticket=tkt', { headers })
+    );
+
+    expect(response.status).toBe(200);
+    const attachment = vi.mocked(serverWs.serializeAttachment).mock.calls[0]?.[0] as Record<
+      string,
+      unknown
+    >;
+    expect(attachment).not.toHaveProperty('viewerExpiresAt');
+    expect(armUtsSocketAlarm).toHaveBeenCalledOnce();
+  });
+});
+
+describe('stream viewer expiry', () => {
+  it('closes an expired ticketed socket before broadcasting and still serves a live one', async () => {
+    const now = 20_000_000;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    try {
+      const expired = Object.assign(makeFakeWebSocket(), {
+        deserializeAttachment: () => ({
+          filters: { sessionId: SESSION_ID },
+          connectedAt: now - UTS_SOCKET_MAX_UNCHECKED_MS,
+          viewerExpiresAt: now,
+        }),
+      });
+      const live = Object.assign(makeFakeWebSocket(), {
+        deserializeAttachment: () => ({
+          filters: { sessionId: SESSION_ID },
+          connectedAt: now,
+          viewerExpiresAt: now + 1000,
+        }),
+      });
+      const state = makeFakeState();
+      vi.spyOn(state, 'getWebSockets').mockReturnValue([expired, live]);
+      const handler = createStreamHandler(state, makeFakeEventQueries([]), SESSION_ID);
+
+      await handler.broadcastEvent(makeEvent(7));
+
+      expect(expired.close).toHaveBeenCalledExactlyOnceWith(1013, 'Session revalidation required');
+      expect(expired.sentMessages).toEqual([]);
+      expect(parseSentMessages(live)).toEqual([formatStreamEvent(makeEvent(7), SESSION_ID)]);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('stops historical replay and closes once a ticketed viewer expires', async () => {
+    const now = 30_000_000;
+    const expiresAt = now + 100;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    try {
+      const queries = makeFakeEventQueries([makeEvent(1), makeEvent(2)]);
+      const handler = createStreamHandler(makeFakeState(), queries, SESSION_ID);
+      const ws = makeFakeWebSocket();
+      const send = ws.send.bind(ws);
+      vi.spyOn(ws, 'send').mockImplementation(message => {
+        send(message);
+        clock.mockReturnValue(expiresAt);
+      });
+      const filters = { sessionId: SESSION_ID };
+
+      await expect(
+        handler.replayEvents(ws, filters, undefined, {
+          filters,
+          connectedAt: now,
+          viewerExpiresAt: expiresAt,
+        })
+      ).resolves.toBe(false);
+
+      expect(parseSentMessages(ws).map(message => message.eventId)).toEqual([1]);
+      expect(ws.close).toHaveBeenCalledExactlyOnceWith(1013, 'Session revalidation required');
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('computes the earliest open viewer expiry and closes expired viewers', () => {
+    const now = 40_000_000;
+    const expired = makeFakeWebSocket();
+    const close = closeExpiredStreamViewer(
+      expired,
+      { filters: { sessionId: SESSION_ID }, connectedAt: 0, viewerExpiresAt: now },
+      now
+    );
+    expect(close).toBe(true);
+    expect(expired.close).toHaveBeenCalledExactlyOnceWith(1013, 'Session revalidation required');
+    expect(
+      closeExpiredStreamViewer(
+        makeFakeWebSocket(),
+        { filters: { sessionId: SESSION_ID }, connectedAt: 0, viewerExpiresAt: now + 1 },
+        now
+      )
+    ).toBe(false);
+
+    const open = (expiresAt?: number, readyState = WebSocket.OPEN) =>
+      Object.assign(makeFakeWebSocket(), {
+        readyState,
+        deserializeAttachment: () => ({
+          filters: { sessionId: SESSION_ID },
+          connectedAt: 0,
+          ...(expiresAt === undefined ? {} : { viewerExpiresAt: expiresAt }),
+        }),
+      });
+    expect(
+      nextStreamViewerExpiry([
+        open(now + 50),
+        open(now + 20),
+        open(now + 1, WebSocket.CLOSED),
+        open(),
+      ])
+    ).toBe(now + 20);
+    expect(nextStreamViewerExpiry([open()])).toBeNull();
   });
 });
 

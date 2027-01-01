@@ -385,10 +385,12 @@ import type {
 } from '../../shared/workspace-runtime-status.js';
 import type { SessionId } from '../../types/ids.js';
 import type { Env } from '../../types.js';
-import type { StreamEvent, StoredEvent } from '../../websocket/types.js';
+import type { StreamAttachment, StreamEvent, StoredEvent } from '../../websocket/types.js';
 import {
+  closeExpiredStreamViewer,
   createStreamHandler,
   formatStreamEvent,
+  nextStreamViewerExpiry,
   type QueuedMessageSnapshot,
 } from '../../websocket/stream.js';
 import {
@@ -8061,8 +8063,10 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   }
 
   private utsSocketAlarmAt(): number | null {
+    const streams = this.ctx.getWebSockets('stream');
     const at = Math.min(
-      nextUtsSocketAlarm(this.ctx.getWebSockets('stream')) ?? Infinity,
+      nextUtsSocketAlarm(streams) ?? Infinity,
+      nextStreamViewerExpiry(streams) ?? Infinity,
       nextUtsSocketAlarm(this.ctx.getWebSockets('terminal')) ?? Infinity
     );
     return Number.isFinite(at) ? at : null;
@@ -8080,8 +8084,12 @@ export class SandboxSessionV2 extends DurableObject<Env> {
 
   private async recheckUtsSocketLiveness(): Promise<void> {
     const check = this.utsSocketRevocationChecker();
+    const streams = this.ctx.getWebSockets('stream');
+    for (const socket of streams) {
+      closeExpiredStreamViewer(socket, socket.deserializeAttachment() as StreamAttachment | null);
+    }
     await Promise.all([
-      recheckUtsSockets(this.ctx.getWebSockets('stream'), check),
+      recheckUtsSockets(streams, check),
       recheckUtsSockets(this.ctx.getWebSockets('terminal'), check),
     ]);
   }

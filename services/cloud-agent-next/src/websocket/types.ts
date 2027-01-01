@@ -129,4 +129,6 @@ export type StoredEvent = {
 export type StreamAttachment = UtsSocketLivenessState & {
   filters: StreamFilters;
   connectedAt: number;
+  /** End of a ticketed viewer socket with no UTS session to recheck. */
+  viewerExpiresAt?: number;
 };

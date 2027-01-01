@@ -167,6 +167,84 @@ it('ignores opening arguments and input on gateway frames while indexed call fra
   expect(isIndexedMessageCall({ ...messageCall, index: 0 })).toBeFalsy();
 });
 
+const counted = (value: unknown) => {
+  const proxies = new WeakMap<object, object>();
+  let choicesReads = 0;
+  const wrap = (current: unknown): unknown => {
+    if (typeof current !== 'object' || current === null) {
+      return current;
+    }
+    const cached = proxies.get(current);
+    if (cached !== undefined) {
+      return cached;
+    }
+    const proxy = new Proxy(current, {
+      get(target, property, receiver) {
+        if (target === value && property === 'choices') {
+          choicesReads += 1;
+        }
+        return wrap(Reflect.get(target, property, receiver));
+      },
+    });
+    proxies.set(current, proxy);
+    return proxy;
+  };
+  return { value: wrap(value), choicesReads: () => choicesReads };
+};
+
+it('reads a chat token frame once rather than once per independent validator', () => {
+  const frame = { choices: [{ delta: { content: 'hi' } }] };
+  const gateway = counted(frame);
+  expect(completionsWire.readFrame?.(gateway.value)?.part).toEqual({ kind: 'delta', text: 'hi' });
+  expect(gateway.choicesReads()).toBeLessThan(6);
+  const remote = counted(frame);
+  expect(remoteWireFor('chat_completions').readFrame?.(remote.value)?.part).toEqual({
+    kind: 'delta',
+    text: 'hi',
+  });
+  expect(remote.choicesReads()).toBeLessThan(6);
+});
+
+it('keeps valid chat fields when unrelated fields are malformed', () => {
+  const frame = {
+    model: 42,
+    usage: { prompt_tokens: 4, completion_tokens: 2 },
+    choices: [{ delta: { content: 7, reasoning_content: 'thought' } }],
+  };
+  const gateway = completionsWire.readFrame?.(frame);
+  expect(gateway?.part).toEqual({ kind: 'reasoning', text: 'thought' });
+  expect(gateway?.usage).toMatchObject({ inputTokens: 4, outputTokens: 2 });
+  const remote = remoteWireFor('chat_completions').readFrame?.(frame);
+  expect(remote?.part).toEqual({ kind: 'reasoning', text: 'thought' });
+  expect(remote?.usage).toMatchObject({ inputTokens: 4, outputTokens: 2 });
+});
+
+it('keeps remote indexed chat parts in order and latches only non-empty refusal', () => {
+  const wire = remoteWireFor('chat_completions');
+  const empty = wire.readFrame?.({ choices: [{ delta: { refusal: '' } }] });
+  expect(empty?.stop).toBeUndefined();
+  expect(empty?.parts).toEqual([{ kind: 'delta', text: '' }]);
+  const indexed = wire.readFrame?.({
+    choices: [
+      {
+        delta: {
+          tool_calls: [
+            { index: 1, id: 'call-b', function: { name: 'b', arguments: '{}' } },
+            { index: 0, id: 'call-a', function: { name: 'a', arguments: '[]' } },
+          ],
+        },
+      },
+    ],
+  });
+  expect(indexed?.parts).toEqual([
+    { kind: 'callStart', key: '1', id: 'call-b', name: 'b', text: '{}' },
+    { kind: 'callStart', key: '0', id: 'call-a', name: 'a', text: '[]' },
+  ]);
+  const refused = wire.readFrame?.({ choices: [{ delta: { refusal: 'no' } }] });
+  expect(refused?.stop).toBe('refusal');
+  expect(wire.readFrame?.({ choices: [{ delta: { content: 'after' } }] })?.stop).toBe('refusal');
+});
+
 it('parses classified Chat Completions frames without re-dispatching through completionsWire.toDelta', () => {
   const toDelta = vi.spyOn(completionsWire, 'toDelta');
   const wire = remoteWireFor('chat_completions');

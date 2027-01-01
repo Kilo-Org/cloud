@@ -1,8 +1,9 @@
 import { Effect, Stream } from 'effect';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import type { ApiKind } from '../../core/catalog.js';
 import { ModelClient } from '../../core/model.js';
 import { fakeFetch, sampleRequest, sse } from './fake.js';
+import { completionsWire } from './wire/completions.js';
 import { readCached } from './wire/usage.js';
 import { testGateway } from './test-gateway.js';
 
@@ -69,6 +70,28 @@ const collect = async (kind: ApiKind, frames: readonly unknown[]) => {
   );
   return { done: [...events].at(-1), calls };
 };
+
+it('reads each chat frame through the combined reader without the legacy methods', async () => {
+  const legacy = [
+    vi.spyOn(completionsWire, 'toDelta'),
+    vi.spyOn(completionsWire, 'toUsage'),
+    vi.spyOn(completionsWire, 'toStop'),
+    vi.spyOn(completionsWire, 'toModel'),
+  ];
+  const readFrame = vi.spyOn(completionsWire, 'readFrame');
+  try {
+    const { done } = await collect('chat_completions', [
+      { choices: [{ delta: { content: 'hi' } }] },
+      { choices: [{ delta: {}, finish_reason: 'stop' }] },
+      { choices: [], usage: { prompt_tokens: 4, completion_tokens: 2 } },
+    ]);
+    expect(done).toMatchObject({ kind: 'done', stop: 'end' });
+    expect(readFrame).toHaveBeenCalledTimes(3);
+    expect(legacy.map(spy => spy.mock.calls.length)).toEqual([0, 0, 0, 0]);
+  } finally {
+    vi.restoreAllMocks();
+  }
+});
 
 it.each<ApiKind>(['chat_completions', 'messages', 'responses'])(
   'preserves the served model and billed cost for %s without changing the requested target',

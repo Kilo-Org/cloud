@@ -46,20 +46,53 @@ const trackFrame = (state: StreamState, event: unknown): void => {
   tally.model = wire.toModel?.(event) ?? tally.model;
 };
 
-/** Everything one frame says: what it cost, why the model stopped, what it said. */
-const read = (state: StreamState, event: unknown): void => {
+const pushParts = (events: ModelEvent[], tally: Tally, parts: readonly WirePart[]): void => {
+  for (const part of parts) {
+    pushPart(events, tally, part);
+  }
+};
+
+const readCombined = (
+  state: StreamState,
+  event: unknown,
+  readFrame: NonNullable<Wire['readFrame']>
+): void => {
+  const frame = readFrame(event);
+  const { tally } = state;
+  if (frame.usage !== undefined) {
+    tally.usage = raise(tally.usage, frame.usage);
+  }
+  tally.stop = frame.stop ?? tally.stop;
+  tally.model = frame.model ?? tally.model;
+  if (frame.parts !== undefined) {
+    pushParts(state.events, tally, frame.parts);
+  } else if (frame.part !== undefined) {
+    pushPart(state.events, tally, frame.part);
+  }
+};
+
+const readLegacy = (state: StreamState, event: unknown): void => {
+  const { wire, events, tally } = state;
   trackFrame(state, event);
-  const parts = state.wire.toParts?.(event);
+  const parts = wire.toParts?.(event);
   if (parts !== undefined) {
-    for (const part of parts) {
-      pushPart(state.events, state.tally, part);
-    }
+    pushParts(events, tally, parts);
     return;
   }
-  const part = state.wire.toDelta(event);
+  const part = wire.toDelta(event);
   if (part !== undefined) {
-    pushPart(state.events, state.tally, part);
+    pushPart(events, tally, part);
   }
+};
+
+/** Everything one frame says: what it cost, why the model stopped, what it said. */
+const read = (state: StreamState, event: unknown): void => {
+  const { readFrame } = state.wire;
+  if (readFrame !== undefined) {
+    readCombined(state, event, readFrame);
+    return;
+  }
+  readLegacy(state, event);
 };
 
 /**

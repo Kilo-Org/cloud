@@ -58,9 +58,19 @@ type WirePart =
  * One event carries text, or reasoning, or token counts, or a stop reason, or
  * nothing at all.
  */
+interface WireFrame {
+  readonly usage: Partial<ModelUsage> | undefined;
+  readonly stop: StopReason | undefined;
+  readonly model: string | undefined;
+  readonly part: WirePart | undefined;
+  readonly parts: readonly WirePart[] | undefined;
+}
+
 interface Wire {
   readonly path: string;
   readonly toBody: (request: ModelRequest) => unknown;
+  /** Reads every field one frame carries in one structural pass, when supported. */
+  readonly readFrame?: (event: unknown) => WireFrame;
   readonly toDelta: (event: unknown) => WirePart | undefined;
   /** Remote providers may interleave multiple tool fragments in one frame. */
   readonly toParts?: (event: unknown) => readonly WirePart[] | undefined;
@@ -105,5 +115,5 @@ type FailureEvent =
 
 const isFailure = createIs<FailureEvent>();
 
-export type { Wire, WirePart };
+export type { Wire, WireFrame, WirePart };
 export { isFailure, stopFrom };

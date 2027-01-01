@@ -1,16 +1,8 @@
 import type { ModelUsage, StopReason } from '../../../core/model.js';
-import { stopFrom, type Wire, type WirePart } from './wire.js';
+import { stopFrom, type Wire, type WireFrame, type WirePart } from './wire.js';
 import { costOf, readCached } from './usage.js';
 import { toBody } from './completions-body.js';
-import {
-  type ChatCounts,
-  isChatCall,
-  isChatDelta,
-  isChatModel,
-  isChatReasoning,
-  isChatStop,
-  isChatUsage,
-} from './events-chat.js';
+import { type ChatCounts, type ChatFrameFields, readChatFrame } from './events-chat.js';
 
 const stopReasons: Readonly<Record<string, StopReason>> = {
   stop: 'end',
@@ -39,22 +31,20 @@ const readUsage = (usage: ChatCounts): Partial<ModelUsage> => ({
  * carries the thinking, not a word, so only a non-empty one is a text delta.
  * Reading the empty string as an answer would shadow the thinking beside it.
  */
-const toDelta = (event: unknown): WirePart | undefined => {
-  const said = isChatDelta(event) ? (event.choices[0]?.delta.content ?? undefined) : undefined;
+const toDelta = (frame: ChatFrameFields): WirePart | undefined => {
+  const said = frame.text;
   if (said !== undefined && said.length > 0) {
     return { kind: 'delta', text: said };
   }
-  if (!isChatReasoning(event)) {
-    return toCall(event);
+  if (frame.thought !== undefined) {
+    return { kind: 'reasoning', text: frame.thought };
   }
-  const thought = event.choices[0]?.delta;
-  const text = thought?.reasoning ?? thought?.reasoning_content ?? undefined;
-  return text === undefined ? toCall(event) : { kind: 'reasoning', text };
+  return toCall(frame);
 };
 
 /** The pieces of a call, kept apart from the per-token path above. */
-const toCall = (event: unknown): WirePart | undefined => {
-  const call = isChatCall(event) ? event.choices[0]?.delta.tool_calls[0] : undefined;
+const toCall = (frame: ChatFrameFields): WirePart | undefined => {
+  const call = frame.calls?.[0];
   if (call === undefined) {
     return undefined;
   }
@@ -70,22 +60,43 @@ const toCall = (event: unknown): WirePart | undefined => {
   };
 };
 
-const toUsage = (event: unknown): Partial<ModelUsage> | undefined =>
-  isChatUsage(event) ? readUsage(event.usage) : undefined;
+const usageOf = (frame: ChatFrameFields): Partial<ModelUsage> | undefined =>
+  frame.usage === undefined ? undefined : readUsage(frame.usage);
 
-const toStop = (event: unknown): StopReason | undefined =>
-  isChatStop(event) ? asStop(event.choices[0]?.finish_reason) : undefined;
+const stopOf = (frame: ChatFrameFields): StopReason | undefined => asStop(frame.finishReason);
 
-const toModel = (event: unknown): string | undefined =>
-  isChatModel(event) && event.model.length > 0 ? event.model : undefined;
+const modelOf = (frame: ChatFrameFields): string | undefined =>
+  frame.model !== undefined && frame.model.length > 0 ? frame.model : undefined;
 
-const completionsWire: Wire = {
-  path: '/api/gateway/v1/chat/completions',
-  toBody,
-  toDelta,
-  toUsage,
-  toModel,
-  toStop,
+interface ChatCompletionsRead {
+  readonly frame: ChatFrameFields;
+  readonly result: WireFrame;
+}
+
+/** Reads one frame once for both the gateway methods and the remote chat wire. */
+const readChatCompletions = (event: unknown): ChatCompletionsRead => {
+  const frame = readChatFrame(event);
+  return {
+    frame,
+    result: {
+      usage: usageOf(frame),
+      stop: stopOf(frame),
+      model: modelOf(frame),
+      part: toDelta(frame),
+      parts: undefined,
+    },
+  };
 };
 
-export { completionsWire };
+const completionsWire = {
+  path: '/api/gateway/v1/chat/completions',
+  toBody,
+  readFrame: event => readChatCompletions(event).result,
+  toDelta: event => toDelta(readChatFrame(event)),
+  toUsage: event => usageOf(readChatFrame(event)),
+  toModel: event => modelOf(readChatFrame(event)),
+  toStop: event => stopOf(readChatFrame(event)),
+} satisfies Wire;
+
+export type { ChatCompletionsRead };
+export { completionsWire, readChatCompletions };

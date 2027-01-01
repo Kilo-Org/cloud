@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Env } from '../types.js';
 import type { SandboxStatusSnapshot } from '../shared/sandbox-status.js';
 import { logger } from '../logger.js';
+import type { HostedTenant } from '../hosted-tenant.js';
 import { openSystemFeedStream, projectSystemFeedEvent } from './system-feed.js';
 
 const kiloSessionId = 'ses_0123456789abcdefghijklmnop';
@@ -139,11 +140,23 @@ function socketDouble() {
   };
 }
 
+type RootResolver = (params: {
+  env: Env;
+  userId: string;
+  kiloSessionId: string;
+  tenant?: HostedTenant;
+}) => Promise<{ cloudAgentSessionId: string } | null>;
+
 function openFeed(
   reply: (url: URL) => Response | Promise<Response>,
   ctx?: Pick<ExecutionContext, 'waitUntil'>,
   onClose?: () => void,
-  requests?: URL[]
+  requests?: URL[],
+  options?: {
+    env?: Partial<Env>;
+    tenant?: HostedTenant;
+    resolveRootSession?: RootResolver | null;
+  }
 ) {
   const env = {
     SANDBOX_SESSION: {
@@ -156,13 +169,21 @@ function openFeed(
         },
       }),
     },
+    ...options?.env,
   } as unknown as Env;
+  const resolveRootSession =
+    options?.resolveRootSession === null
+      ? undefined
+      : (options?.resolveRootSession ??
+        (async () => ({ cloudAgentSessionId }) satisfies { cloudAgentSessionId: string }));
   return openSystemFeedStream({
     env,
     ctx,
     userId: 'user-1',
     cloudAgentSessionId,
     kiloSessionId,
+    ...(options?.tenant === undefined ? {} : { tenant: options.tenant }),
+    ...(resolveRootSession === undefined ? {} : { resolveRootSession }),
     onClose,
   });
 }
@@ -218,6 +239,7 @@ describe('openSystemFeedStream', () => {
     const url = requests[0]!;
     expect(url.pathname).toBe('/stream');
     expect(url.searchParams.get('eventTypes')).toBe('preparing,cloud.status,cloud.sandbox.status');
+    expect(url.searchParams.get('kiloSessionId')).toBe(kiloSessionId);
     expect(url.searchParams.has('sandboxStatus')).toBe(false);
     await reader.cancel();
   });
@@ -424,5 +446,223 @@ describe('openSystemFeedStream', () => {
     upstream.end();
     expect((await reader.read()).done).toBe(true);
     expect(upstream.socket.close).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ['missing', null],
+    [
+      'mismatched',
+      { cloudAgentSessionId: `workspace_${'f'.repeat(8)}-0000-0000-0000-000000000000` },
+    ],
+  ] as const)(
+    'refuses a %s root mapping before opening the upstream socket',
+    async (_case, root) => {
+      const upstream = socketDouble();
+      const requests: URL[] = [];
+      const response = await openFeed(() => upstream.upgrade, undefined, undefined, requests, {
+        resolveRootSession: async () => root,
+      });
+
+      expect(response.status).toBe(404);
+      await expect(response.json()).resolves.toMatchObject({ error: 'KILO_SESSION_NOT_FOUND' });
+      expect(requests).toHaveLength(0);
+      expect(upstream.socket.accept).not.toHaveBeenCalled();
+    }
+  );
+
+  it('retries transient initial resolution failures and fails closed after three attempts', async () => {
+    const resolveRootSession = vi.fn(async () => {
+      throw new Error('session ingest unavailable');
+    });
+    const upstream = socketDouble();
+    const requests: URL[] = [];
+    const response = await openFeed(() => upstream.upgrade, undefined, undefined, requests, {
+      resolveRootSession,
+    });
+
+    expect(response.status).toBe(503);
+    await expect(response.json()).resolves.toMatchObject({ error: 'KILO_SESSION_READ_RETRYABLE' });
+    expect(resolveRootSession).toHaveBeenCalledTimes(3);
+    expect(requests).toHaveLength(0);
+  });
+
+  it('fails closed when initial identity resolution times out', async () => {
+    vi.useFakeTimers();
+    const resolveRootSession = vi.fn(
+      () => Promise.withResolvers<{ cloudAgentSessionId: string } | null>().promise
+    );
+    const upstream = socketDouble();
+    const requests: URL[] = [];
+    const responsePromise = openFeed(() => upstream.upgrade, undefined, undefined, requests, {
+      resolveRootSession,
+    });
+    await vi.advanceTimersByTimeAsync(2_000);
+    const response = await responsePromise;
+
+    expect(response.status).toBe(503);
+    await expect(response.json()).resolves.toMatchObject({ error: 'KILO_SESSION_READ_RETRYABLE' });
+    expect(resolveRootSession).toHaveBeenCalledOnce();
+    expect(requests).toHaveLength(0);
+  });
+
+  it('resolves the default root mapping through the tenant-bound SESSION_INGEST method', async () => {
+    const resolveTenant = vi.fn(async () => ({ cloudAgentSessionId }));
+    const resolveGlobal = vi.fn(async () => ({ cloudAgentSessionId }));
+    const env = {
+      SESSION_INGEST: {
+        resolveTenantCloudAgentRootSession: resolveTenant,
+        resolveCloudAgentRootSessionForKiloSession: resolveGlobal,
+      },
+    } as unknown as Partial<Env>;
+    const upstream = socketDouble();
+    const response = await openFeed(() => upstream.upgrade, undefined, undefined, undefined, {
+      env,
+      tenant: { organizationId: 'organization-1' },
+      resolveRootSession: null,
+    });
+
+    expect(response.status).toBe(200);
+    expect(resolveTenant).toHaveBeenCalledWith('organization-1', {
+      kiloUserId: 'user-1',
+      kiloSessionId,
+    });
+    expect(resolveGlobal).not.toHaveBeenCalled();
+    await response.body?.cancel();
+  });
+
+  it('returns not found when SESSION_INGEST is unavailable to default resolution', async () => {
+    const upstream = socketDouble();
+    const requests: URL[] = [];
+    const response = await openFeed(() => upstream.upgrade, undefined, undefined, requests, {
+      resolveRootSession: null,
+    });
+
+    expect(response.status).toBe(404);
+    await expect(response.json()).resolves.toMatchObject({ error: 'KILO_SESSION_NOT_FOUND' });
+    expect(requests).toHaveLength(0);
+  });
+
+  it('buffers live frames during revalidation and drops them without emitting when access is revoked', async () => {
+    vi.useFakeTimers();
+    let deny!: (root: { cloudAgentSessionId: string } | null) => void;
+    const resolveRootSession = vi
+      .fn<RootResolver>()
+      .mockResolvedValueOnce({ cloudAgentSessionId })
+      .mockImplementationOnce(
+        () =>
+          new Promise(resolve => {
+            deny = resolve;
+          })
+      );
+    const upstream = socketDouble();
+    const onClose = vi.fn();
+    const reader = streamReader(
+      await openFeed(() => upstream.upgrade, undefined, onClose, undefined, { resolveRootSession })
+    );
+    await vi.advanceTimersByTimeAsync(1_000);
+    upstream.push({ streamEventType: 'preparing', data: { step: 'ready' } });
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(resolveRootSession).toHaveBeenCalledTimes(2);
+    const pendingRead = reader.read();
+    let settled = false;
+    void pendingRead.then(() => {
+      settled = true;
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(settled).toBe(false);
+
+    deny(null);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(await pendingRead).toEqual({ done: true, value: undefined });
+    expect(onClose).toHaveBeenCalledOnce();
+    expect(upstream.socket.close).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('closes without emitting buffered frames when post-open revalidation exhausts retries', async () => {
+    vi.useFakeTimers();
+    const resolveRootSession = vi
+      .fn<RootResolver>()
+      .mockResolvedValueOnce({ cloudAgentSessionId })
+      .mockRejectedValue(new Error('session ingest unavailable'));
+    const upstream = socketDouble();
+    const onClose = vi.fn();
+    const reader = streamReader(
+      await openFeed(() => upstream.upgrade, undefined, onClose, undefined, { resolveRootSession })
+    );
+    await vi.advanceTimersByTimeAsync(1_000);
+    upstream.push({ streamEventType: 'preparing', data: { step: 'ready' } });
+    await vi.advanceTimersByTimeAsync(1);
+
+    expect(await reader.read()).toEqual({ done: true, value: undefined });
+    expect(resolveRootSession).toHaveBeenCalledTimes(4);
+    expect(onClose).toHaveBeenCalledOnce();
+    expect(upstream.socket.close).toHaveBeenCalledOnce();
+  });
+
+  it('revalidates before an idle heartbeat and closes the stream on denial', async () => {
+    vi.useFakeTimers();
+    const resolveRootSession = vi
+      .fn<RootResolver>()
+      .mockResolvedValueOnce({ cloudAgentSessionId })
+      .mockResolvedValueOnce(null);
+    const upstream = socketDouble();
+    const onClose = vi.fn();
+    const reader = streamReader(
+      await openFeed(() => upstream.upgrade, undefined, onClose, undefined, { resolveRootSession })
+    );
+    const pendingRead = reader.read();
+    await vi.advanceTimersByTimeAsync(10_000);
+
+    expect(await pendingRead).toEqual({ done: true, value: undefined });
+    expect(resolveRootSession).toHaveBeenCalledTimes(2);
+    expect(onClose).toHaveBeenCalledOnce();
+    expect(upstream.socket.close).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('reuses one in-flight revalidation across frames and emits them in FIFO order', async () => {
+    vi.useFakeTimers();
+    let approve!: (root: { cloudAgentSessionId: string } | null) => void;
+    const resolveRootSession = vi
+      .fn<RootResolver>()
+      .mockResolvedValueOnce({ cloudAgentSessionId })
+      .mockImplementationOnce(
+        () =>
+          new Promise(resolve => {
+            approve = resolve;
+          })
+      );
+    const upstream = socketDouble();
+    const reader = streamReader(
+      await openFeed(() => upstream.upgrade, undefined, undefined, undefined, {
+        resolveRootSession,
+      })
+    );
+    await vi.advanceTimersByTimeAsync(1_000);
+    upstream.push({ streamEventType: 'preparing', data: { step: 'one' } });
+    upstream.push({ streamEventType: 'preparing', data: { step: 'two' } });
+    upstream.push({ streamEventType: 'preparing', data: { step: 'three' } });
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(resolveRootSession).toHaveBeenCalledTimes(2);
+    approve({ cloudAgentSessionId });
+    await vi.advanceTimersByTimeAsync(0);
+    const events = await readSseEvents(reader, 3);
+    expect(
+      events.map(
+        event =>
+          (event as { properties: { preparation: { step: string } } }).properties.preparation.step
+      )
+    ).toEqual(['one', 'two', 'three']);
+
+    upstream.push({ streamEventType: 'preparing', data: { step: 'four' } });
+    const [next] = await readSseEvents(reader, 1);
+    expect(
+      (next as { properties: { preparation: { step: string } } }).properties.preparation.step
+    ).toBe('four');
+    expect(resolveRootSession).toHaveBeenCalledTimes(2);
+    await reader.cancel();
   });
 });

@@ -1,3 +1,4 @@
+import { withTimeout } from '@kilocode/worker-utils';
 import type { CloudStatusType } from '../shared/protocol.js';
 import {
   SandboxStatusSnapshotSchema,
@@ -6,6 +7,8 @@ import {
 import { getSandboxSessionStub } from '../sandbox-session/session-stub.js';
 import type { Env } from '../types.js';
 import { logger } from '../logger.js';
+import { sessionIngest } from '../session-ingest-auth.js';
+import type { HostedTenant } from '../hosted-tenant.js';
 import { openSessionStreamSocket, type SessionStreamOpenResult } from './session-stream-socket.js';
 import { projectPublicCloudAgentExtensionEvent } from './cloud-agent-extension-events.js';
 import {
@@ -39,11 +42,20 @@ const MAX_SYSTEM_FEED_EVENT_BYTES = 256 * 1024;
 const MAX_PENDING_REPLAY_FRAMES = 1_024;
 const MAX_PENDING_REPLAY_BYTES = MAX_SYSTEM_FEED_QUEUE_SIZE * MAX_SYSTEM_FEED_EVENT_BYTES;
 const SLOW_SUBSCRIBER_ERROR = 'System event subscriber fell behind';
+const IDENTITY_TTL_MS = 1_000;
+const IDENTITY_RESOLVE_DEADLINE_MS = 2_000;
+const IDENTITY_RESOLVE_MAX_ATTEMPTS = 3;
 
 const encoder = new TextEncoder();
 
 type JsonRecord = Record<string, unknown>;
 type FeedOpenResult = SessionStreamOpenResult | { kind: 'rejected' };
+export type SystemFeedRootSessionResolver = (params: {
+  env: Env;
+  userId: string;
+  kiloSessionId: string;
+  tenant?: HostedTenant;
+}) => Promise<{ cloudAgentSessionId: string } | null>;
 type FeedStartupFailure = {
   upstream: Exclude<FeedOpenResult['kind'], 'open'> | 'ended' | 'replay_buffer_full';
 };
@@ -124,6 +136,64 @@ export function projectSystemFeedEvent(
   }
 }
 
+function defaultSystemFeedRootSessionResolver(params: {
+  env: Env;
+  ctx?: Pick<ExecutionContext, 'waitUntil'>;
+}): SystemFeedRootSessionResolver {
+  return async ({ env, userId, kiloSessionId, tenant }) => {
+    if (!params.env.SESSION_INGEST) return null;
+    const lookup = { kiloUserId: userId, kiloSessionId };
+    const ingest = sessionIngest(env, params.ctx);
+    return tenant !== undefined
+      ? ingest.resolveTenantCloudAgentRootSession(tenant.organizationId, lookup)
+      : ingest.resolveCloudAgentRootSessionForKiloSession(lookup);
+  };
+}
+
+async function verifySystemFeedIdentity(
+  resolveRoot: SystemFeedRootSessionResolver,
+  params: {
+    env: Env;
+    userId: string;
+    kiloSessionId: string;
+    cloudAgentSessionId: string;
+    tenant?: HostedTenant;
+  }
+): Promise<'verified' | 'denied' | 'unavailable'> {
+  const deadlineAt = Date.now() + IDENTITY_RESOLVE_DEADLINE_MS;
+  for (let attempt = 0; attempt < IDENTITY_RESOLVE_MAX_ATTEMPTS; attempt += 1) {
+    const remaining = deadlineAt - Date.now();
+    if (remaining <= 0) return 'unavailable';
+    const pending = (async () =>
+      resolveRoot({
+        env: params.env,
+        userId: params.userId,
+        kiloSessionId: params.kiloSessionId,
+        tenant: params.tenant,
+      }))();
+    // A timed-out resolve may settle later; absorb it so it never rejects unhandled.
+    pending.catch(() => undefined);
+    try {
+      const root = await withTimeout(pending, remaining, 'System feed identity resolve timed out');
+      if (root?.cloudAgentSessionId !== params.cloudAgentSessionId) return 'denied';
+      return 'verified';
+    } catch {
+      // A transient resolver failure or timeout is retried within the deadline.
+    }
+  }
+  return 'unavailable';
+}
+
+function systemFeedIdentityDenied(): Response {
+  return Response.json(
+    {
+      error: 'KILO_SESSION_NOT_FOUND',
+      message: 'Cloud Agent root Kilo session was not found',
+    },
+    { status: 404 }
+  );
+}
+
 function systemFeedStartupFailure(failure: FeedStartupFailure): Response {
   const liveRuntimeUnavailable = failure.upstream === 'stopped';
   const outcome = liveRuntimeUnavailable
@@ -154,9 +224,20 @@ export async function openSystemFeedStream(params: {
   userId: string;
   cloudAgentSessionId: string;
   kiloSessionId: string;
+  tenant?: HostedTenant;
+  resolveRootSession?: SystemFeedRootSessionResolver;
   /** Called once when an opened feed ends for any reason; never for a failed start. */
   onClose?: () => void;
 }): Promise<Response> {
+  const resolveRoot =
+    params.resolveRootSession ??
+    defaultSystemFeedRootSessionResolver({ env: params.env, ctx: params.ctx });
+  const initialIdentity = await verifySystemFeedIdentity(resolveRoot, params);
+  if (initialIdentity === 'denied') return systemFeedIdentityDenied();
+  if (initialIdentity === 'unavailable') {
+    return systemFeedStartupFailure({ upstream: 'unavailable' });
+  }
+
   const pendingFrames: Uint8Array[] = [];
   let bufferedFrames = 0;
   let pendingBytes = 0;
@@ -188,7 +269,7 @@ export async function openSystemFeedStream(params: {
   try {
     result = await openSessionStreamSocket({
       stub: getSandboxSessionStub(params.env, params.userId, params.cloudAgentSessionId),
-      search: `?eventTypes=${SYSTEM_FEED_EVENT_TYPES}`,
+      search: `?eventTypes=${SYSTEM_FEED_EVENT_TYPES}&kiloSessionId=${encodeURIComponent(params.kiloSessionId)}`,
       operationName: 'systemFeedEvents',
       onMessage(payload) {
         if (closed || !isRecord(payload) || typeof payload.streamEventType !== 'string') return;
@@ -216,14 +297,71 @@ export async function openSystemFeedStream(params: {
   }
 
   let heartbeat: ReturnType<typeof setInterval> | null = null;
+  let streamDone = false;
+  let cancelled = false;
+  let activeController: ReadableStreamDefaultController<Uint8Array> | null = null;
+  let identityVerifiedAt: number | null = Date.now();
+  let revalidation: Promise<boolean> | null = null;
   const closeUpstream = (): void => {
     if (closed) return;
     closed = true;
-    if (heartbeat !== null) clearInterval(heartbeat);
+    if (heartbeat !== null) {
+      clearInterval(heartbeat);
+      heartbeat = null;
+    }
     result.socket.close();
     params.onClose?.();
   };
-  const drainReplay = (controller: ReadableStreamDefaultController<Uint8Array>): void => {
+  const dropPending = (): void => {
+    pendingFrames.length = 0;
+    bufferedFrames = 0;
+    pendingBytes = 0;
+  };
+  const identityFresh = (): boolean =>
+    identityVerifiedAt !== null && Date.now() - identityVerifiedAt < IDENTITY_TTL_MS;
+  const revalidateIdentity = (): Promise<boolean> => {
+    if (identityFresh()) return Promise.resolve(true);
+    if (revalidation !== null) return revalidation;
+    const run = (async () => {
+      const outcome = await verifySystemFeedIdentity(resolveRoot, params);
+      if (outcome !== 'verified') return false;
+      identityVerifiedAt = Date.now();
+      return true;
+    })();
+    const tracked: Promise<boolean> = run.finally(() => {
+      if (revalidation === tracked) revalidation = null;
+    });
+    revalidation = tracked;
+    return tracked;
+  };
+  const abortStreamForIdentity = (): void => {
+    closeUpstream();
+    dropPending();
+    const controller = activeController;
+    if (controller === null || cancelled || streamDone) return;
+    streamDone = true;
+    controller.close();
+  };
+  const flushPending = (controller: ReadableStreamDefaultController<Uint8Array>): void => {
+    if (cancelled || streamDone) return;
+    if (pendingFrames.length === 0) {
+      if (closed) {
+        streamDone = true;
+        controller.close();
+      }
+      return;
+    }
+    if (!identityFresh()) {
+      void revalidateIdentity().then(verified => {
+        if (cancelled || streamDone) return;
+        if (!verified) {
+          abortStreamForIdentity();
+          return;
+        }
+        flushPending(controller);
+      });
+      return;
+    }
     while ((controller.desiredSize ?? 0) > 0) {
       const frame = pendingFrames.shift();
       if (frame === undefined) break;
@@ -231,31 +369,31 @@ export async function openSystemFeedStream(params: {
       pendingBytes -= frame.byteLength;
       controller.enqueue(frame);
     }
-    if (closed && pendingFrames.length === 0) controller.close();
+    if (closed && pendingFrames.length === 0) {
+      streamDone = true;
+      controller.close();
+    }
   };
 
   const stream = new ReadableStream<Uint8Array>(
     {
       start(controller) {
-        onEnd = (): void => {
-          if (closed) return;
-          closeUpstream();
-          if (pendingFrames.length === 0) controller.close();
-        };
-        reportOverflow = (): void => {
-          if (closed) return;
-          closeUpstream();
-          controller.error(new Error(SLOW_SUBSCRIBER_ERROR));
-        };
+        activeController = controller;
         const failSlowSubscriber = (): void => {
+          if (closed || cancelled || streamDone) return;
           closeUpstream();
+          dropPending();
+          streamDone = true;
           controller.error(new Error(SLOW_SUBSCRIBER_ERROR));
         };
         const send = (frame: Uint8Array): void => {
-          if (closed) return;
-          if (pendingFrames.length !== 0) {
-            if (bufferFrame(frame)) return;
-            failSlowSubscriber();
+          if (closed || cancelled || streamDone) return;
+          if (pendingFrames.length !== 0 || !identityFresh()) {
+            if (!bufferFrame(frame)) {
+              failSlowSubscriber();
+              return;
+            }
+            flushPending(controller);
             return;
           }
           if ((controller.desiredSize ?? 0) > 0) {
@@ -266,18 +404,32 @@ export async function openSystemFeedStream(params: {
           // than grow past the bounded replay buffer.
           failSlowSubscriber();
         };
+        onEnd = (): void => {
+          if (closed || cancelled || streamDone) return;
+          closeUpstream();
+          flushPending(controller);
+        };
+        reportOverflow = (): void => {
+          if (closed || cancelled || streamDone) return;
+          closeUpstream();
+          dropPending();
+          streamDone = true;
+          controller.error(new Error(SLOW_SUBSCRIBER_ERROR));
+        };
         enqueue = send;
-        drainReplay(controller);
+        flushPending(controller);
         heartbeat = setInterval(
           () => send(encoder.encode(': heartbeat\n\n')),
           HEARTBEAT_INTERVAL_MS
         );
       },
       pull(controller) {
-        drainReplay(controller);
+        flushPending(controller);
       },
       cancel() {
+        cancelled = true;
         closeUpstream();
+        dropPending();
       },
     },
     { highWaterMark: MAX_SYSTEM_FEED_QUEUE_SIZE, size: () => 1 }

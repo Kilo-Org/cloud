@@ -8,6 +8,7 @@ const logoutMock = vi.hoisted(() => ({
 }));
 
 const notificationsMock = vi.hoisted(() => ({
+  DEVICE_PUSH_TOKEN_QUERY_KEY: ['devicePushToken'] as const,
   emitNotificationTokenUpdated: vi.fn(),
   getDevicePushTokenOutcome: vi.fn(),
   getPlatform: vi.fn(),
@@ -251,7 +252,10 @@ describe('attemptPushRegistrationReconciliation', () => {
       appVersion: '1.0.4',
       locale: 'en',
     });
-    expect(queryClientMock.invalidateQueries).toHaveBeenCalledTimes(1);
+    expect(queryClientMock.invalidateQueries).toHaveBeenCalledTimes(2);
+    expect(queryClientMock.invalidateQueries).toHaveBeenCalledWith({
+      queryKey: ['devicePushToken'],
+    });
   });
 
   it('returns register-failed when the token lookup query rejects', async () => {
@@ -561,7 +565,16 @@ describe('subscribeToPushTokenRotation', () => {
       token: 'push-1',
     });
     trpcMock.lookupDeliveryRegistrations.query.mockResolvedValue({ expo: null, activity: [] });
-    trpcMock.registerPushToken.mutate.mockResolvedValue({ success: true });
+    const registration = {
+      resolve: (_result: { success: boolean }): void => {
+        void _result;
+      },
+    };
+    trpcMock.registerPushToken.mutate.mockReturnValue(
+      new Promise<{ success: boolean }>(resolve => {
+        registration.resolve = resolve;
+      })
+    );
 
     const unsubscribe = subscribeToPushTokenRotation('u1');
     expect(expoNotificationsMock.addPushTokenListener).toHaveBeenCalledTimes(1);
@@ -573,9 +586,10 @@ describe('subscribeToPushTokenRotation', () => {
     // Invoke the listener as Expo would, carrying a native DevicePushToken.
     listener({ type: 'android', data: 'native-fcm-token' });
 
-    // The listener body must not call the token getter synchronously — that
-    // would retrigger the event and loop.
+    // The listener body must not call the token getter or invalidate the
+    // device-token query synchronously — that would retrigger the event and loop.
     expect(notificationsMock.getDevicePushTokenOutcome).not.toHaveBeenCalled();
+    expect(queryClientMock.invalidateQueries).not.toHaveBeenCalled();
 
     // The deferred reconciliation runs on the next tick and registers the
     // Expo token (never the native token the event carries).
@@ -587,6 +601,17 @@ describe('subscribeToPushTokenRotation', () => {
         locale: 'en',
       });
     });
+
+    // The rotation callback itself must invalidate the device-token query
+    // before registration settles; otherwise reconciliation's post-register
+    // invalidation would mask a missing deferred invalidation here.
+    await vi.waitFor(() => {
+      expect(queryClientMock.invalidateQueries).toHaveBeenCalledWith({
+        queryKey: ['devicePushToken'],
+      });
+    });
+
+    registration.resolve({ success: true });
 
     unsubscribe();
     const remove = expoNotificationsMock.lastRemove();
@@ -633,6 +658,7 @@ describe('subscribeToPushTokenRotation', () => {
     await vi.advanceTimersByTimeAsync(0);
 
     expect(notificationsMock.getDevicePushTokenOutcome).not.toHaveBeenCalled();
+    expect(queryClientMock.invalidateQueries).not.toHaveBeenCalled();
     expect(trpcMock.getMyPushTokens.query).not.toHaveBeenCalled();
     expect(trpcMock.lookupDeliveryRegistrations.query).not.toHaveBeenCalled();
   });

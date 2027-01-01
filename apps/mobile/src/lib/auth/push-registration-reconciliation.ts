@@ -11,6 +11,7 @@ import {
 } from '@/lib/auth/logout-reconciliation';
 import { getResolvedLanguage } from '@/lib/hooks/use-language-preference';
 import {
+  DEVICE_PUSH_TOKEN_QUERY_KEY,
   emitNotificationTokenUpdated,
   getDevicePushTokenOutcome,
   getPlatform,
@@ -201,6 +202,7 @@ async function runReconciliation(userId: string, locale: string): Promise<PushRe
   // the spacing skip and retries instead of waiting out the window.
   lastAttemptLocale = locale;
   void queryClient.invalidateQueries({ queryKey: trpcOptions.user.getMyPushTokens.queryKey() });
+  void queryClient.invalidateQueries({ queryKey: DEVICE_PUSH_TOKEN_QUERY_KEY });
   return { kind: 'registered' };
 }
 
@@ -226,6 +228,7 @@ export function subscribeToPushTokenRotation(userId: string): () => void {
     // Deferred out of the listener body — see the retrigger note above.
     const timeout = setTimeout(() => {
       pendingTimeouts.delete(timeout);
+      void queryClient.invalidateQueries({ queryKey: DEVICE_PUSH_TOKEN_QUERY_KEY });
       void attemptPushRegistrationReconciliation(userId);
     }, 0);
     pendingTimeouts.add(timeout);

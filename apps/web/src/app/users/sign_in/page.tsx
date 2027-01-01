@@ -1,13 +1,7 @@
-import { headers } from 'next/headers';
 import { redirect } from 'next/navigation';
 import Link from 'next/link';
 import { signInRoutingHintFromSearch } from '@kilocode/web-shared/lib/uts-bff/browser-signin-hint';
-import {
-  hasUtsBrowserCookie,
-  SessionCheckUnavailableError,
-} from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
-import { getBrowserSessionState } from '@kilocode/web-shared/lib/user/server';
-import getSignInCallbackUrl from '@/lib/getSignInCallbackUrl';
+import { redirectIfLiveUtsSession } from '@/lib/auth/redirect-live-uts-session';
 import { utsStartPath } from '@/lib/auth/uts-start-path';
 import { AuthPageLayout } from '@/components/auth/AuthPageLayout';
 import { AuthFlowErrorCard } from '@/components/auth/AuthFlowErrorCard';
@@ -56,20 +50,8 @@ export default async function SignInPage({
   const params = await searchParams;
   if (params.signup === 'true') return SignUpPage({ searchParams: Promise.resolve(params) });
   const localSignOut = params[SIGN_OUT_SCOPE_PARAM] === LOCAL_SIGN_OUT_SCOPE;
-  const headersList = await headers();
-  const cookieHeader = headersList.get('cookie');
 
-  // Only a browser that carries a UTS cookie can name a session, so only it pays for the read.
-  // A live session returns to the app; an explicit reauth or the `?uts=1` opt-in skips the
-  // redirect. A bound but dead handle renders the UTS entry below: the next sign-in rotates it,
-  // and the previous handle is retired by the authority publication on success. No GET clears a
-  // cookie.
-  if (hasUtsBrowserCookie(cookieHeader) && params.reauth === undefined && params.uts !== '1') {
-    const state = await getBrowserSessionState();
-    if (state.status === 'unavailable')
-      throw new SessionCheckUnavailableError(state.retryAfterSeconds);
-    if (state.status === 'signed_in') redirect(getSignInCallbackUrl(params));
-  }
+  await redirectIfLiveUtsSession(params);
 
   const hint = signInRoutingHintFromSearch(params);
   const startPath = utsStartPath(params, hint);

@@ -47,37 +47,53 @@ async function clearArchivedStsStreams(): Promise<void> {
   } while (cursor);
 }
 
+/** Patches `method` on the owner of `target`'s property (its shared prototype) and returns a restore callback. */
+function patchStorageMethod(
+  target: object,
+  method: string,
+  replace: (
+    original: (...args: unknown[]) => unknown
+  ) => (this: unknown, ...args: unknown[]) => unknown
+): () => void {
+  const originalList = (target as Record<string, unknown>)[method] as (
+    this: unknown,
+    ...args: unknown[]
+  ) => unknown;
+  let owner: object = target;
+  while (!Object.prototype.hasOwnProperty.call(owner, method)) {
+    const parent = Object.getPrototypeOf(owner) as object | null;
+    if (parent === null) break;
+    owner = parent;
+  }
+  const descriptor = Object.getOwnPropertyDescriptor(owner, method);
+  Object.defineProperty(owner, method, {
+    configurable: true,
+    value: replace(originalList),
+  });
+  return () => {
+    if (descriptor === undefined) Reflect.deleteProperty(owner, method);
+    else Object.defineProperty(owner, method, descriptor);
+  };
+}
+
 /** Counts synchronous `storage.kv.list` calls while `restore` is not called. */
 function countKvLists(storage: DurableObjectStorage): {
   calls: () => number;
   restore: () => void;
 } {
-  const kv = storage.kv;
-  const originalList = kv.list as unknown as (...args: unknown[]) => unknown;
   let calls = 0;
   // Patch the method on its owner (the shared prototype) so every DurableObjectKV
   // wrapper for this object is counted, even if `storage.kv` returns a fresh one.
-  let owner: object = kv;
-  while (!Object.prototype.hasOwnProperty.call(owner, 'list')) {
-    const parent = Object.getPrototypeOf(owner) as object | null;
-    if (parent === null) break;
-    owner = parent;
-  }
-  const descriptor = Object.getOwnPropertyDescriptor(owner, 'list');
-  Object.defineProperty(owner, 'list', {
-    configurable: true,
-    value: function (this: unknown, ...args: unknown[]) {
-      calls += 1;
-      return originalList.apply(this, args);
-    },
-  });
-  return {
-    calls: () => calls,
-    restore: () => {
-      if (descriptor === undefined) Reflect.deleteProperty(owner, 'list');
-      else Object.defineProperty(owner, 'list', descriptor);
-    },
-  };
+  const restore = patchStorageMethod(
+    storage.kv,
+    'list',
+    originalList =>
+      function (this: unknown, ...args: unknown[]) {
+        calls += 1;
+        return originalList.apply(this, args);
+      }
+  );
+  return { calls: () => calls, restore };
 }
 
 type StorageListOptions = { prefix?: string; limit?: number; startAfter?: string };
@@ -87,65 +103,40 @@ function stubStorageList(
   storage: DurableObjectStorage,
   respond: (options: StorageListOptions) => Map<string, unknown> | undefined
 ): { calls: StorageListOptions[]; restore: () => void } {
-  const originalList = storage.list as unknown as (
-    ...args: unknown[]
-  ) => Promise<Map<string, unknown>>;
-  let owner: object = storage;
-  while (!Object.prototype.hasOwnProperty.call(owner, 'list')) {
-    const parent = Object.getPrototypeOf(owner) as object | null;
-    if (parent === null) break;
-    owner = parent;
-  }
-  const descriptor = Object.getOwnPropertyDescriptor(owner, 'list');
   const calls: StorageListOptions[] = [];
-  Object.defineProperty(owner, 'list', {
-    configurable: true,
-    value: function (this: unknown, ...args: unknown[]) {
-      const options = (args[0] ?? {}) as StorageListOptions;
-      const mocked = respond(options);
-      if (mocked !== undefined) {
-        calls.push(options);
-        return Promise.resolve(mocked);
+  const restore = patchStorageMethod(
+    storage,
+    'list',
+    originalList =>
+      function (this: unknown, ...args: unknown[]) {
+        const options = (args[0] ?? {}) as StorageListOptions;
+        const mocked = respond(options);
+        if (mocked !== undefined) {
+          calls.push(options);
+          return Promise.resolve(mocked);
+        }
+        return originalList.apply(this, args);
       }
-      return originalList.apply(this, args);
-    },
-  });
-  return {
-    calls,
-    restore: () => {
-      if (descriptor === undefined) Reflect.deleteProperty(owner, 'list');
-      else Object.defineProperty(owner, 'list', descriptor);
-    },
-  };
+  );
+  return { calls, restore };
 }
 
 /** Makes the next synchronous `storage.kv.list` for `prefix` throw once, like a storage fault. */
 function failNextKvList(storage: DurableObjectStorage, prefix: string): () => void {
-  const kv = storage.kv;
-  const originalList = kv.list as unknown as (...args: unknown[]) => unknown;
-  let owner: object = kv;
-  while (!Object.prototype.hasOwnProperty.call(owner, 'list')) {
-    const parent = Object.getPrototypeOf(owner) as object | null;
-    if (parent === null) break;
-    owner = parent;
-  }
-  const descriptor = Object.getOwnPropertyDescriptor(owner, 'list');
   let pending = true;
-  Object.defineProperty(owner, 'list', {
-    configurable: true,
-    value: function (this: unknown, ...args: unknown[]) {
-      const options = args[0] as { prefix?: string } | undefined;
-      if (pending && options?.prefix === prefix) {
-        pending = false;
-        throw new Error('transient list failure');
+  return patchStorageMethod(
+    storage.kv,
+    'list',
+    originalList =>
+      function (this: unknown, ...args: unknown[]) {
+        const options = args[0] as { prefix?: string } | undefined;
+        if (pending && options?.prefix === prefix) {
+          pending = false;
+          throw new Error('transient list failure');
+        }
+        return originalList.apply(this, args);
       }
-      return originalList.apply(this, args);
-    },
-  });
-  return () => {
-    if (descriptor === undefined) Reflect.deleteProperty(owner, 'list');
-    else Object.defineProperty(owner, 'list', descriptor);
-  };
+  );
 }
 
 it('counts parked and Axiom-owed custody rows per stream object', async () => {

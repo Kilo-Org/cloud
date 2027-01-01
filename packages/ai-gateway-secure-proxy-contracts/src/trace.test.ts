@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  extractQueueTraceContext,
   parseQueueTraceContext,
   parseTraceContext,
   parseTraceparent,
@@ -195,5 +196,75 @@ describe('parseQueueTraceContext', () => {
         tracestate: 'evil=1\r\nX-Injected: yes',
       })
     ).toEqual({ traceparent: VALID_TRACEPARENT, traceId: TRACE_ID });
+  });
+});
+
+describe('extractQueueTraceContext', () => {
+  it('extracts and strips trace_context while preserving other keys', () => {
+    const body = {
+      trace_context: { traceparent: VALID_TRACEPARENT, tracestate: 'congo=t61rcWkgMzE' },
+      kind: 'tagged',
+      unknown: 'kept',
+    };
+    expect(extractQueueTraceContext(body)).toEqual({
+      body: { kind: 'tagged', unknown: 'kept' },
+      trace: {
+        traceparent: VALID_TRACEPARENT,
+        tracestate: 'congo=t61rcWkgMzE',
+        traceId: TRACE_ID,
+      },
+    });
+  });
+
+  it('strips a malformed own trace_context without leaving it on the body', () => {
+    expect(extractQueueTraceContext({ trace_context: 'bad', other: 1 })).toEqual({
+      body: { other: 1 },
+      trace: undefined,
+    });
+  });
+
+  it.each([
+    ['undefined', undefined],
+    ['null', null],
+    ['string', 'value'],
+    ['number', 42],
+    ['array', ['x']],
+    ['object without trace_context', { kind: 'tagged' }],
+  ])('returns the original %s body unchanged', (_description, body) => {
+    const result = extractQueueTraceContext(body);
+    expect(result.body).toBe(body);
+    expect(result.trace).toBeUndefined();
+  });
+
+  it('does not extract an inherited trace_context property', () => {
+    const body = Object.create({ trace_context: { traceparent: VALID_TRACEPARENT } }) as object;
+    const result = extractQueueTraceContext(body);
+    expect(result.body).toBe(body);
+    expect(result.trace).toBeUndefined();
+  });
+
+  it('leaves own-kind envelopes untouched when skipTagged is set', () => {
+    const body = { kind: 'tagged', trace_context: { traceparent: VALID_TRACEPARENT } };
+    const result = extractQueueTraceContext(body, { skipTagged: true });
+    expect(result.body).toBe(body);
+    expect(result.trace).toBeUndefined();
+  });
+
+  it('extracts from an own-kind envelope by default', () => {
+    const body = { kind: 'tagged', trace_context: { traceparent: VALID_TRACEPARENT } };
+    expect(extractQueueTraceContext(body, { skipTagged: false })).toEqual({
+      body: { kind: 'tagged' },
+      trace: { traceparent: VALID_TRACEPARENT, traceId: TRACE_ID },
+    });
+  });
+
+  it('extracts when kind is inherited even with skipTagged set', () => {
+    const body = Object.assign(Object.create({ kind: 'tagged' }) as object, {
+      trace_context: { traceparent: VALID_TRACEPARENT },
+    });
+    expect(extractQueueTraceContext(body, { skipTagged: true })).toEqual({
+      body: {},
+      trace: { traceparent: VALID_TRACEPARENT, traceId: TRACE_ID },
+    });
   });
 });

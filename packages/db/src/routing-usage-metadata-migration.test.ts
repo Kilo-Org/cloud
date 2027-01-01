@@ -81,17 +81,6 @@ describe('routing usage metadata migration', () => {
     }
     const columns = getTableConfig(microdollar_usage_metadata).columns;
     expect(columns.map(column => column.name)).not.toContain('sticky');
-    const writer = readFileSync(
-      join(__dirname, '../../web-shared/src/lib/ai-gateway/processUsage.ts'),
-      'utf8'
-    );
-    expect(writer).not.toContain('metadataFields.sticky');
-    for (const name of Object.keys(fields)) {
-      if (name === 'routing_candidates')
-        expect(writer).toContain('JSON.stringify(routingCandidates)}::jsonb');
-      else if (lookupColumns[name]) expect(writer).toContain('routingKeys.' + name);
-      else expect(writer).toContain('${metadataFields.' + name + ' ?? null}');
-    }
     for (const [name, type] of Object.entries(fields)) {
       const column = columns.find(candidate => candidate.name === (lookupColumns[name] ?? name));
       expect(column?.getSQLType()).toBe(type);

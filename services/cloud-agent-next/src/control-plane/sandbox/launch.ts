@@ -138,11 +138,11 @@ import {
 import {
   isSandboxV1Workspace,
   markWorkspacePrepareFailed,
-  requiresExactWorkspaceStop,
   readWorkspaceSpec,
+  readWorkspaceSpecForLaunch,
+  requiresExactWorkspaceStop,
   requireLiveWorkspace,
   requiresSandboxV1,
-  workspaceMutable,
   workspacePrepareDeadlineAt,
   type WorkspaceSpecRecord,
 } from './workspace-spec.js';
@@ -582,8 +582,8 @@ export async function ensureCompute(
   const stopRequestCount = (owners.stop as { requestCount?: () => number }).requestCount?.();
   const snapshot: EnsureSnapshot = await platform.enqueue(async () => {
     const state = await owners.allocation.read();
-    const requiresV1 = requiresSandboxV1(db);
     const workspace = readWorkspaceSpec(db);
+    const requiresV1 = isSandboxV1Workspace(workspace);
     return {
       state,
       requiresV1,
@@ -678,8 +678,9 @@ export async function ensureCompute(
         clearAdmissionHandoff(owners);
         throw startRefusal('compute_not_entitled', 'Factory workflow authorization denied', false);
       }
+      let workspace: WorkspaceSpecRecord | null = null;
       if (snapshot.requiresV1) {
-        const workspace = requireLiveWorkspace(readWorkspaceSpec(db));
+        workspace = requireLiveWorkspace(readWorkspaceSpec(db));
         if (
           !sameAdmissionWorkspace(snapshot.workspaceIdentity, admissionWorkspaceIdentity(workspace))
         )
@@ -694,7 +695,7 @@ export async function ensureCompute(
         clearAdmissionHandoff(owners);
         throw new Error('The workspace is stopping');
       }
-      const workspace = readWorkspaceSpec(db);
+      if (!snapshot.requiresV1) workspace = readWorkspaceSpec(db);
       if ((snapshot.workspace === null) !== (workspace === null))
         return { kind: 'discard' } as const;
       const workspaceOwned = isSandboxV1Workspace(workspace);
@@ -1112,8 +1113,9 @@ export async function runCreate(
       // here, but await its result off the queue so an outage cannot block alarms.
       const pendingCreate = await platform.enqueue(async () => {
         const afterPreflight = await owners.allocation.read();
+        const workspaceRead = readWorkspaceSpecForLaunch(db);
         if (
-          !workspaceMutable(db) ||
+          workspaceRead.kind === 'deleted' ||
           owners.stop.inFlight() ||
           afterPreflight.kind !== 'creating' ||
           afterPreflight.allocationId !== allocationId
@@ -1126,8 +1128,8 @@ export async function runCreate(
             false
           );
         }
-        const currentWorkspace = readWorkspaceSpec(db);
-        if (requiresSandboxV1(db)) {
+        const currentWorkspace = workspaceRead.kind === 'present' ? workspaceRead.record() : null;
+        if (isSandboxV1Workspace(currentWorkspace)) {
           if (
             currentWorkspace === null ||
             currentWorkspace.desiredState !== desiredStateAtStart ||
@@ -1189,8 +1191,8 @@ export async function runCreate(
             throw new Error('Native billing admission deadline reached');
           }
         }
-        const workspace = requiresSandboxV1(db)
-          ? requireLiveWorkspace(readWorkspaceSpec(db))
+        const workspace = isSandboxV1Workspace(currentWorkspace)
+          ? requireLiveWorkspace(currentWorkspace)
           : null;
         if (freshOnly) clearWorkspaceSnapshotAllocation(db);
         if (workspace?.spec.factoryGrantId !== undefined) {

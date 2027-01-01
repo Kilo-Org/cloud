@@ -229,7 +229,7 @@ function installDom() {
     '<!doctype html><html><body><div id="root"></div></body></html>'
   );
   const globals = globalThis as typeof globalThis & Record<string, unknown>;
-  const previous = new Map<string, unknown>();
+  const previous = new Map<string, PropertyDescriptor | undefined>();
   for (const name of [
     'React',
     'window',
@@ -241,7 +241,7 @@ function installDom() {
     'Event',
     'IS_REACT_ACT_ENVIRONMENT',
   ]) {
-    previous.set(name, globals[name]);
+    previous.set(name, Object.getOwnPropertyDescriptor(globals, name));
   }
   Object.assign(globals, {
     React,
@@ -258,10 +258,45 @@ function installDom() {
   if (!container) throw new Error('React root missing');
   return {
     container: container as HTMLElement,
-    cleanup: () => previous.forEach((value, key) => (globals[key] = value)),
+    cleanup: () => {
+      previous.forEach((descriptor, key) => {
+        if (descriptor) Object.defineProperty(globals, key, descriptor);
+        else delete globals[key];
+      });
+    },
   };
 }
 
+describe('installDom', () => {
+  it('restores pre-existing global descriptors without leaking absent globals', () => {
+    const names = [
+      'React',
+      'window',
+      'document',
+      'HTMLElement',
+      'HTMLInputElement',
+      'Element',
+      'Node',
+      'Event',
+      'IS_REACT_ACT_ENVIRONMENT',
+    ];
+    const before = new Map(
+      names.map(name => [name, Object.getOwnPropertyDescriptor(globalThis, name)])
+    );
+
+    const dom = installDom();
+    dom.cleanup();
+
+    for (const name of names) {
+      const descriptor = before.get(name);
+      if (descriptor) {
+        expect(Object.getOwnPropertyDescriptor(globalThis, name)).toEqual(descriptor);
+      } else {
+        expect(Object.hasOwn(globalThis, name)).toBe(false);
+      }
+    }
+  });
+});
 describe('ProviderDetailsDialog virtualization', () => {
   let root: Root | undefined;
   let cleanup: (() => void) | undefined;

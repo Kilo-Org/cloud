@@ -111,17 +111,7 @@ export async function planPromptTransportRemeasure(
   // probe measurement of a chosen set instead of the whole pool — and a `cancel` with one
   // removes only those pairs' queued rows.
   const scopedPairs = params.pairs && params.pairs.length > 0 ? params.pairs : null;
-  const pairFilter = scopedPairs
-    ? `AND (SELECT 1 FROM json_each(?) AS wanted
-         WHERE wanted.value = json_array(p.model, p.variant))`
-    : '';
-  const pairFilterBindings = scopedPairs
-    ? [
-        JSON.stringify(
-          scopedPairs.map(pair => JSON.stringify([pair.model, variantToStorage(pair.variant)]))
-        ),
-      ]
-    : [];
+  const { clause: pairFilter, bindings: pairFilterBindings } = pairScopeFilter(scopedPairs, 'p');
   const [{ results }, { results: measured }] = await Promise.all([
     db
       .prepare(`
@@ -228,6 +218,23 @@ export async function planPromptTransportRemeasure(
   };
 }
 
+function pairScopeFilter(
+  scopedPairs: readonly { model: string; variant: string | null }[] | null,
+  alias = ''
+): { clause: string; bindings: string[] } {
+  if (!scopedPairs) return { clause: '', bindings: [] };
+  const prefix = alias === '' ? '' : `${alias}.`;
+  return {
+    clause: `AND (SELECT 1 FROM json_each(?) AS wanted
+         WHERE wanted.value = json_array(${prefix}model, ${prefix}variant))`,
+    bindings: [
+      JSON.stringify(
+        scopedPairs.map(pair => JSON.stringify([pair.model, variantToStorage(pair.variant)]))
+      ),
+    ],
+  };
+}
+
 async function queueRemeasures(
   db: D1Database,
   current: { router: AutoRouter; engineIdentity: string; repetitions: number },
@@ -263,17 +270,7 @@ async function cancelQueuedRemeasures(
   current: { router: AutoRouter; engineIdentity: string; repetitions: number },
   scopedPairs: readonly { model: string; variant: string | null }[] | null
 ): Promise<number> {
-  const pairFilter = scopedPairs
-    ? `AND (SELECT 1 FROM json_each(?) AS wanted
-         WHERE wanted.value = json_array(model, variant))`
-    : '';
-  const pairFilterBindings = scopedPairs
-    ? [
-        JSON.stringify(
-          scopedPairs.map(pair => JSON.stringify([pair.model, variantToStorage(pair.variant)]))
-        ),
-      ]
-    : [];
+  const { clause: pairFilter, bindings: pairFilterBindings } = pairScopeFilter(scopedPairs);
   const result = await db
     .prepare(`
       DELETE FROM profile_remeasures

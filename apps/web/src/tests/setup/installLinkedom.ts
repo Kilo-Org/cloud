@@ -3,7 +3,10 @@ import { createRequire } from 'node:module';
 export type LinkedomWindow = Window & typeof globalThis & Record<string, unknown>;
 
 export type LinkedomModule = {
-  parseHTML: (html: string) => { window: LinkedomWindow; document: Document };
+  parseHTML: (
+    html: string,
+    options?: { location?: URL }
+  ) => { window: LinkedomWindow; document: Document };
 };
 
 export type LinkedomInstance = {
@@ -16,6 +19,7 @@ export type LinkedomInstance = {
 export type InstallLinkedomOptions = {
   html?: string;
   globals?: Record<string, unknown>;
+  location?: URL;
 };
 
 const DEFAULT_HTML = '<!doctype html><html><body><div id="root"></div></body></html>';
@@ -49,10 +53,12 @@ export function loadLinkedom(): LinkedomModule {
 export function installLinkedom({
   html = DEFAULT_HTML,
   globals: extraGlobals = {},
+  location,
 }: InstallLinkedomOptions = {}): LinkedomInstance {
-  const { window, document } = loadLinkedom().parseHTML(html);
+  const { window, document } = loadLinkedom().parseHTML(html, location ? { location } : undefined);
   const installed: Record<string, unknown> = {
     window,
+    self: window,
     document,
     HTMLElement: window.HTMLElement,
     HTMLInputElement: window.HTMLInputElement,

@@ -6327,9 +6327,10 @@ describe('kiloPassRouter', () => {
         where: eq(kilo_pass_scheduled_changes.id, pending.id),
       });
 
-      // The API releases the schedule; the DB row is deleted asynchronously by the Stripe
-      // `subscription_schedule.updated` webhook when it transitions to released/canceled/completed.
-      expect(updated).toBeTruthy();
+      // releaseScheduledChangeForSubscription synchronously soft-deletes the row and marks it
+      // Released before releasing the Stripe schedule.
+      expect(updated?.status).toBe(KiloPassScheduledChangeStatus.Released);
+      expect(updated?.deleted_at).not.toBeNull();
     });
 
     it('reconciles and succeeds when Stripe reports the schedule was already released', async () => {

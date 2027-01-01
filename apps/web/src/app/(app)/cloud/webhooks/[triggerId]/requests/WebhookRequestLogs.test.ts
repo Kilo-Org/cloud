@@ -18,25 +18,22 @@ import { WebhookRequestLogs } from './WebhookRequestLogs';
 import { MessageErrorBoundary } from '@/components/cloud-agent-next/MessageErrorBoundary';
 
 type QueryOptionsInput = Record<string, unknown>;
-type MockQueryContext = { queryKey: readonly unknown[] };
 
 const mockFetchLogs = jest.fn();
-const mockPersonalOptions = jest.fn((input: QueryOptionsInput) => ({
-  queryKey: ['personal', input] as const,
-  queryFn: (context: MockQueryContext) =>
-    mockFetchLogs((context.queryKey[1] ?? {}) as QueryOptionsInput),
-}));
-const mockAdminOptions = jest.fn((input: QueryOptionsInput) => ({
-  queryKey: ['admin', input] as const,
-  queryFn: (context: MockQueryContext) =>
-    mockFetchLogs((context.queryKey[1] ?? {}) as QueryOptionsInput),
-}));
+const mockPersonalQueryKey = jest.fn((input: QueryOptionsInput) => ['personal', input] as const);
+const mockAdminQueryKey = jest.fn((input: QueryOptionsInput) => ['admin', input] as const);
+const mockPersonalQuery = jest.fn((input: QueryOptionsInput, options?: unknown) =>
+  options ? mockFetchLogs(input, options) : mockFetchLogs(input)
+);
+const mockAdminQuery = jest.fn((input: QueryOptionsInput, options?: unknown) =>
+  options ? mockFetchLogs(input, options) : mockFetchLogs(input)
+);
 const mockUseQuery = jest.fn();
 
 jest.mock('@/lib/trpc/utils', () => ({
   useTRPC: () => ({
-    webhookTriggers: { getRequestLogs: { queryOptions: mockPersonalOptions } },
-    admin: { webhookTriggers: { getRequestLogs: { queryOptions: mockAdminOptions } } },
+    webhookTriggers: { getRequestLogs: { queryKey: mockPersonalQueryKey } },
+    admin: { webhookTriggers: { getRequestLogs: { queryKey: mockAdminQueryKey } } },
     organizations: {
       effectivePolicies: {
         getPermissionPolicy: {
@@ -46,6 +43,10 @@ jest.mock('@/lib/trpc/utils', () => ({
         },
       },
     },
+  }),
+  useRawTRPCClient: () => ({
+    webhookTriggers: { getRequestLogs: { query: mockPersonalQuery } },
+    admin: { webhookTriggers: { getRequestLogs: { query: mockAdminQuery } } },
   }),
 }));
 jest.mock('@tanstack/react-query', () => ({
@@ -124,6 +125,7 @@ function capturedQueryOptions() {
     queryFn: (context: {
       queryKey: readonly unknown[];
       client: QueryClient;
+      signal?: AbortSignal;
     }) => Promise<WebhookRequestLogsResult>;
   };
 }
@@ -155,25 +157,25 @@ beforeEach(() => {
 
 it('loads logs by request and trigger in the organization scope without sharing a session', () => {
   expect(render({ organizationId: 'org' })).toContain('Waiting for cloud agent logs');
-  expect(mockPersonalOptions).toHaveBeenCalledWith({
+  expect(mockPersonalQueryKey).toHaveBeenCalledWith({
     triggerId: 'trigger',
     requestId: 'request',
     organizationId: 'org',
     errorsOnly: true,
   });
-  expect(mockAdminOptions).not.toHaveBeenCalled();
+  expect(mockAdminQueryKey).not.toHaveBeenCalled();
 });
 
 it('uses the separately authorized admin endpoint', () => {
   render({ adminScope: { scope: 'user', userId: 'owner' } });
-  expect(mockAdminOptions).toHaveBeenCalledWith({
+  expect(mockAdminQueryKey).toHaveBeenCalledWith({
     triggerId: 'trigger',
     requestId: 'request',
     scope: 'user',
     userId: 'owner',
     errorsOnly: true,
   });
-  expect(mockPersonalOptions).not.toHaveBeenCalled();
+  expect(mockPersonalQueryKey).not.toHaveBeenCalled();
 });
 
 it('reads the cached cursor from the query cache and merges incremental deltas', async () => {
@@ -337,7 +339,7 @@ it('reads the cursor for the admin endpoint from its own cached snapshot', async
   render({ adminScope: { scope: 'organization', organizationId: 'org' } });
   const options = capturedQueryOptions();
   expect(options.queryKey).toEqual(['admin', baseAdminInput]);
-  expect(mockPersonalOptions).not.toHaveBeenCalled();
+  expect(mockPersonalQueryKey).not.toHaveBeenCalled();
 
   const client = new QueryClient();
   const context = { queryKey: options.queryKey, client };
@@ -348,8 +350,30 @@ it('reads the cursor for the admin endpoint from its own cached snapshot', async
     ...baseAdminInput,
     cursor: initial.nextCursor,
   });
+  expect(mockAdminQuery).toHaveBeenCalled();
+  expect(mockPersonalQuery).not.toHaveBeenCalled();
   expect(result.transcript?.messages).toEqual([...messages, appended]);
-  expect(mockPersonalOptions).not.toHaveBeenCalled();
+  expect(mockPersonalQueryKey).not.toHaveBeenCalled();
+});
+
+it('forwards the abort signal to the raw query and omits it when absent', async () => {
+  const baseInput = {
+    triggerId: 'trigger',
+    requestId: 'request',
+    organizationId: 'org',
+    errorsOnly: true,
+  };
+  mockFetchLogs.mockResolvedValue(applyWebhookRequestLogsCursor(logsSnapshot([], [])));
+  render({ organizationId: 'org' });
+  const options = capturedQueryOptions();
+  const client = new QueryClient();
+
+  await options.queryFn({ queryKey: options.queryKey, client });
+  expect(mockFetchLogs).toHaveBeenLastCalledWith(baseInput);
+
+  const controller = new AbortController();
+  await options.queryFn({ queryKey: options.queryKey, client, signal: controller.signal });
+  expect(mockFetchLogs).toHaveBeenLastCalledWith(baseInput, { signal: controller.signal });
 });
 
 it('renders shared-session chat with collapsed tool work and escaped output', () => {

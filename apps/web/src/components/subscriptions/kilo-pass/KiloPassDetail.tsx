@@ -3,7 +3,7 @@
 import { useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import { AlertTriangle, Calendar, Coins, ExternalLink, Loader2 } from 'lucide-react';
+import { AlertTriangle, Coins, ExternalLink, Loader2 } from 'lucide-react';
 import { KiloPassIcon } from '@/components/icons/KiloPassIcon';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -18,9 +18,8 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
-import { cn } from '@/lib/utils';
 import { useRawTRPCClient, useTRPC } from '@/lib/trpc/utils';
-import { formatDollars, formatIsoDateString_UsaDateOnlyFormat } from '@/lib/utils';
+import { formatIsoDateString_UsaDateOnlyFormat } from '@/lib/utils';
 import { DetailPageHeader } from '@/components/subscriptions/DetailPageHeader';
 import { KiloPassReferralButton } from '@/components/referrals/KiloPassReferralButton';
 import { BillingHistoryTable } from '@/components/subscriptions/BillingHistoryTable';
@@ -34,16 +33,13 @@ import type { KiloPassSubscription } from '@/components/profile/kilo-pass/kiloPa
 import { invalidateKiloPassSubscriptionCache } from '@/components/profile/kilo-pass/kiloPassSubscriptionCache';
 import { KiloPassSubscriptionSettingsModal } from '@/components/profile/kilo-pass/KiloPassSubscriptionSettingsModal';
 import { KiloPassBonusRampDialog } from '@/components/profile/kilo-pass/KiloPassBonusRampDialog';
-import {
-  KiloPassCadence,
-  type KiloPassPaymentProvider,
-} from '@kilocode/web-shared/lib/kilo-pass/enums';
-import {
-  computeCurrentPeriodBonusModel,
-  computeUsageProgressModel,
-  computeRenewInfoRowModel,
-} from '@/components/profile/kilo-pass/KiloPassActiveSubscriptionCard.logic';
+import type { KiloPassPaymentProvider } from '@kilocode/web-shared/lib/kilo-pass/enums';
 import type { KiloPassScheduledChange } from '@/components/profile/kilo-pass/KiloPassActiveSubscriptionCard.logic';
+import {
+  KiloPassBonusClarification,
+  KiloPassRenewInfoRows,
+  KiloPassUsageProgress,
+} from '@/components/profile/kilo-pass/KiloPassUsageSummary';
 import {
   formatKiloPassCadenceLabel,
   formatKiloPassPrice,
@@ -455,175 +451,18 @@ function BonusStreakContent({
 }) {
   const { view } = useKiloPassSubscriptionInfo();
 
-  const bonus = computeCurrentPeriodBonusModel(subscription.currentPeriodBonus);
-  const model = bonus
-    ? computeUsageProgressModel({
-        baseUsd: subscription.currentPeriodBaseCreditsUsd,
-        usageUsd: subscription.currentPeriodUsageUsd,
-        bonusUsd: bonus.amountUsd,
-        isBonusUnlocked: subscription.isBonusUnlocked,
-        isBonusAvailableToUnlock: subscription.isBonusAvailableToUnlock,
-      })
-    : null;
-
-  const renewRows = computeRenewInfoRowModel({
-    subscription,
-    isPendingCancellation: Boolean(view.pendingCancellation),
-    isPaused: subscription.status === 'paused',
-    resumesAtIso: subscription.resumesAt,
-    scheduledChange,
-  });
-
-  const expiresAt =
-    subscription.status === 'paused'
-      ? subscription.resumesAt
-      : (subscription.refillAt ?? subscription.nextBillingAt);
-  const expiresAtLabel = expiresAt ? formatIsoDateString_UsaDateOnlyFormat(expiresAt) : null;
-
   return (
     <div className="space-y-4">
-      {model && bonus ? (
-        <div className="bg-muted/20 border-border/60 grid gap-3 rounded-lg border p-3">
-          <div className="flex items-center justify-between gap-3 text-sm">
-            <span className="text-muted-foreground">This month&apos;s usage</span>
-            <span className={cn('font-mono font-semibold', model.statusClass)}>
-              {formatDollars(model.nonNegativeUsageUsd)} / {formatDollars(model.totalAvailableUsd)}
-            </span>
-          </div>
-
-          <div className="space-y-2">
-            <div className="bg-muted/50 relative h-3 overflow-visible rounded-full">
-              <div
-                className="absolute inset-y-0 left-0 opacity-40"
-                style={{
-                  width: `${model.pctOfBaseInTotal}%`,
-                  background: 'rgba(245,158,11,0.20)',
-                }}
-              />
-              <div
-                className="absolute inset-y-0 opacity-40"
-                style={{
-                  left: `${model.pctOfBaseInTotal}%`,
-                  width: `${100 - model.pctOfBaseInTotal}%`,
-                  background: 'rgba(16,185,129,0.20)',
-                }}
-              />
-              <div
-                className="absolute inset-y-0 left-0 rounded-l-full bg-linear-to-r from-amber-500 to-amber-300 transition-[width]"
-                style={{ width: `${model.paidFillPct}%` }}
-              />
-              <div
-                className="absolute inset-y-0 rounded-r-full bg-linear-to-r from-emerald-500 to-emerald-300 transition-[width]"
-                style={{ left: `${model.pctOfBaseInTotal}%`, width: `${model.bonusFillPct}%` }}
-              />
-              <div
-                className="absolute top-full mt-0.5 h-1.5 w-0.5 rounded bg-white/40"
-                style={{ left: `calc(${model.pctOfBaseInTotal}% - 1px)` }}
-              />
-            </div>
-
-            <div className="relative h-4">
-              <span
-                className="absolute -translate-x-1/2 font-mono text-xs font-semibold text-amber-300"
-                style={{ left: `${model.pctOfBaseInTotal}%` }}
-              >
-                {formatDollars(model.baseUsd)}
-              </span>
-              <span className="absolute right-0 font-mono text-xs font-semibold text-emerald-300">
-                {formatDollars(model.bonusUsd)}
-              </span>
-            </div>
-
-            <div className="text-muted-foreground flex items-center justify-between text-xs">
-              <div className="flex items-center gap-2">
-                <span className="h-2 w-2 rounded-sm bg-amber-400/80" />
-                Paid
-              </div>
-              <div className="flex items-center gap-2">
-                <span className="h-2 w-2 rounded-sm bg-emerald-400/80" />
-                {bonus.label}
-              </div>
-            </div>
-          </div>
-        </div>
-      ) : null}
-
-      {renewRows.map(row => {
-        if (row.kind === 'paused_until') {
-          const dateLabel = formatIsoDateString_UsaDateOnlyFormat(row.resumesAtIso);
-          return (
-            <div
-              key={`paused_until:${row.resumesAtIso}`}
-              className="bg-muted/20 border-border/60 flex items-center justify-between gap-3 rounded-lg border px-3 py-2 text-sm"
-            >
-              <div className="flex items-start gap-2">
-                <Calendar className="mt-0.5 h-4 w-4 text-white/40" />
-                <div className="text-muted-foreground">Paused until</div>
-              </div>
-              <span className="text-muted-foreground">{dateLabel}</span>
-            </div>
-          );
-        }
-
-        const dateLabel = formatIsoDateString_UsaDateOnlyFormat(row.refillAtIso);
-
-        if (row.kind === 'active_until') {
-          return (
-            <div
-              key={`active_until:${row.refillAtIso}`}
-              className="bg-muted/20 border-border/60 flex items-center justify-between gap-3 rounded-lg border px-3 py-2 text-sm"
-            >
-              <div className="flex items-start gap-2">
-                <Calendar className="mt-0.5 h-4 w-4 text-white/40" />
-                <div className="text-muted-foreground">Active until</div>
-              </div>
-              <span className="text-muted-foreground">{dateLabel}</span>
-            </div>
-          );
-        }
-
-        return (
-          <div
-            key={`renews_and_adds_bonus:${row.refillAtIso}`}
-            className="bg-muted/20 border-border/60 rounded-lg border px-3 py-2 text-sm"
-          >
-            <div className="flex items-start gap-2">
-              <Calendar className="mt-0.5 h-4 w-4 text-white/40" />
-              <div className="text-muted-foreground">
-                <div>
-                  {row.labelPrefix}: <span className="text-foreground">{dateLabel}</span>
-                </div>
-                <div className="mt-1">
-                  Adds{' '}
-                  <span className="font-mono font-semibold text-amber-300">
-                    {formatDollars(row.baseUsd)}
-                  </span>{' '}
-                  paid +{' '}
-                  <span className="font-mono font-semibold text-emerald-300">
-                    {formatDollars(row.bonusUsd)}
-                  </span>{' '}
-                  free bonus credits
-                </div>
-              </div>
-            </div>
-          </div>
-        );
-      })}
-
-      {subscription.cadence === KiloPassCadence.Monthly ? (
-        subscription.status === 'paused' ? (
-          <div className="text-muted-foreground text-xs">
-            Free bonus credits are not renewed while your subscription is paused; monthly credits
-            resume when the subscription resumes.
-          </div>
-        ) : subscription.isBonusUnlocked || subscription.isBonusAvailableToUnlock ? (
-          <div className="text-muted-foreground text-xs">
-            Free bonus credits are earned after using the month&apos;s paid credits. Unused free
-            bonus credits do not roll over
-            {expiresAtLabel ? ` and will expire on ${expiresAtLabel}.` : '.'}
-          </div>
-        ) : null
-      ) : null}
+      <KiloPassUsageProgress subscription={subscription} />
+      <KiloPassRenewInfoRows
+        subscription={{ ...subscription, scheduledChange }}
+        isPendingCancellation={Boolean(view.pendingCancellation)}
+        variant="stacked"
+      />
+      <KiloPassBonusClarification
+        subscription={subscription}
+        includeWillExpireWithoutDate={false}
+      />
     </div>
   );
 }

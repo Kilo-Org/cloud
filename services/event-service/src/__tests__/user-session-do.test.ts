@@ -217,6 +217,14 @@ describe('UserSessionDO', () => {
     ws.send(JSON.stringify({ type: 'ack', seq: 2 }));
     await new Promise(r => setTimeout(r, 100));
 
+    const ackState = await runInDurableObject(stub, async (_instance, state) => {
+      const server = state.getWebSockets()[0]!;
+      return server.deserializeAttachment() as Record<string, unknown>;
+    });
+    expect(ackState.seq).toBe(2);
+    expect(ackState.acked).toBe(2);
+    expect(ackState.ackReceived).toBe(true);
+
     // Push one more event — socket should still be open (gap is 1)
     const msg3Promise = nextMessage(ws, 2000);
     await stub.pushEvent('project:ack', 'e3', {});

@@ -61,10 +61,8 @@ import {
 import {
   fetchRepositoryUsageByKey,
   filterRepositoriesBySearch,
-  paginateRepositories,
   REPOSITORY_PAGE_MAX_LIMIT,
   REPOSITORY_SEARCH_MAX_LENGTH,
-  sortRepositoriesByUsage,
 } from '@/lib/cloud-agent/order-repositories';
 import {
   listProviderRepositoryBranches,
@@ -170,7 +168,12 @@ import {
   GITHUB_INTEGRATION_UNAVAILABLE_REASONS,
   PLATFORM,
 } from '@/lib/integrations/core/constants';
-import { mintTerminalTicket, type EntryTicketAuth } from '@/lib/cloud-agent/uts-entry-ticket';
+import {
+  createTerminalTicket,
+  readPassiveSessionInventory,
+  sortAndPaginateRepositoryListing,
+  withHostedWorkspaceClient,
+} from './cloud-agent-next-router-shared';
 import { issuePreviewOpen, buildPreviewUrlTemplate } from '@/lib/cloud-agent/preview-open-url';
 import { verifyUserOwnsPreviewWorktree } from '@/lib/cloud-agent-next/preview-worktree-access';
 import { db } from '@kilocode/web-shared/lib/drizzle';
@@ -183,6 +186,7 @@ import { APP_CLIENT_HEADER, isMobileClient } from '@kilocode/web-shared/lib/app-
 import {
   agentBoardSchema,
   backgroundActivityInventorySchema,
+  storedCloudAgentSessionIdSchema,
 } from '@kilocode/session-ingest-contracts';
 import { buildCloudAgentNextEligibility } from './cloud-agent-next-eligibility';
 import {
@@ -213,21 +217,12 @@ import {
 import { observeArtifactPathRefusal } from '@kilocode/web-shared/lib/trpc/artifact-path-refusal';
 import {
   CLOUD_AGENT_READ_ERRORS,
-  passiveSessionReadTrpcError,
   sessionItemNotFoundError,
   sessionReadNotRegisteredError,
   sessionReadPreconditionTrpcError,
   sessionReadTrpcError,
   throwIfCallerAborted,
 } from '@/lib/session-trpc-errors';
-
-function hasRepositoryQuery(input: { search?: string; limit?: number; offset?: number }): boolean {
-  return (
-    input.search !== undefined ||
-    input.limit !== undefined ||
-    (input.offset !== undefined && input.offset !== 0)
-  );
-}
 
 /**
  * Loads the provider snapshot and, when it can affect the result, the caller's
@@ -288,39 +283,6 @@ function previewOptionsUnavailable(): TRPCError {
     code: 'SERVICE_UNAVAILABLE',
     message: 'Preview options are unavailable. Try again.',
   });
-}
-
-function buildTerminalUrl(params: {
-  cloudAgentSessionId: string;
-  ptyId: string;
-  ticket: string;
-}): string {
-  const search = new URLSearchParams({
-    cloudAgentSessionId: params.cloudAgentSessionId,
-    ptyId: params.ptyId,
-    ticket: params.ticket,
-  });
-  return `/terminal?${search.toString()}`;
-}
-
-async function createTerminalTicket(params: {
-  headers: Headers | undefined;
-  userId: string;
-  cloudAgentSessionId: string;
-  ptyId: string;
-  auth?: EntryTicketAuth;
-}) {
-  const signed = await mintTerminalTicket(params);
-
-  return {
-    wsUrl: buildTerminalUrl({
-      cloudAgentSessionId: params.cloudAgentSessionId,
-      ptyId: params.ptyId,
-      ticket: signed.ticket,
-    }),
-    ticket: signed.ticket,
-    expiresAt: signed.expiresAt,
-  };
 }
 
 async function assertUserOwnsSession(
@@ -498,37 +460,6 @@ const artifactProcedure = personalProcedure.use(async ({ getRawInput, next }) =>
   observeArtifactPathRefusal(await getRawInput());
   return next();
 });
-
-/**
- * Maps one hosted workspace Worker failure onto the tRPC answer clients
- * already retry, preserving the Worker's not-found and refusal codes.
- */
-function rethrowHostedWorkspaceError(error: unknown): never {
-  if (error instanceof TRPCClientError) {
-    const { code, httpStatus } = readCloudAgentErrorFields(error);
-    if (code === 'SERVICE_UNAVAILABLE' || httpStatus === 503) {
-      throw new TRPCError({
-        code: 'SERVICE_UNAVAILABLE',
-        message: CLOUD_AGENT_READ_ERRORS.hostedWorkspaceData,
-        cause: error,
-      });
-    }
-  }
-  rethrowCloudAgentError(error);
-}
-
-async function withPersonalHostedWorkspaceClient<T>(
-  ctx: SessionAuthorizationContext,
-  call: (client: CloudAgentNextClient) => Promise<T>
-): Promise<T> {
-  const authToken = await createCloudAgentControlToken(ctx.user, ctx.headersList);
-  const client = createCloudAgentNextClient(authToken);
-  try {
-    return await call(client);
-  } catch (error) {
-    rethrowHostedWorkspaceError(error);
-  }
-}
 
 type PersonalSessionMessagesPageInput = z.infer<typeof baseGetSessionMessagesPageNextSchema>;
 
@@ -1747,71 +1678,31 @@ export const cloudAgentNextRouter = createTRPCRouter({
     }),
 
   getBackgroundActivity: personalProcedure
-    .input(z.object({ cloudAgentSessionId: z.string().regex(/^workspace_[\w-]+$/) }).strict())
+    .input(z.object({ cloudAgentSessionId: storedCloudAgentSessionIdSchema }).strict())
     .output(backgroundActivityInventorySchema.nullable())
     .query(async ({ ctx, input, signal }) => {
       const ingressAt = Date.now();
       const client = await authorizeSessionWithPersonalReadClient(ctx, input.cloudAgentSessionId);
-      const readBudgetMs = controlPlaneReadBudgetMs(ctx);
-      const readStartedAt = performance.now();
-      try {
-        return await withControlPlaneReadBudget({
-          clock: ctx,
-          message: CLOUD_AGENT_READ_ERRORS.sessionState,
-          read: () =>
-            client.getBackgroundActivity(input.cloudAgentSessionId, {
-              signal,
-              ...(readBudgetMs === null
-                ? { replayDeadlineAt: ingressAt + WORKER_CALL_REPLAY_DEADLINE_MS }
-                : { deadlineAt: Date.now() + readBudgetMs }),
-            }),
-        });
-      } catch (error) {
-        const messages = {
-          notFound: SESSION_NOT_FOUND_MESSAGE,
-          unavailable: CLOUD_AGENT_READ_ERRORS.sessionState,
-        };
-        throw (
-          passiveSessionReadTrpcError(error, messages, {
-            path: ctx.trpcPath,
-            startedAt: readStartedAt,
-          }) ?? error
-        );
-      }
+      return readPassiveSessionInventory({
+        ctx,
+        ingressAt,
+        signal,
+        read: options => client.getBackgroundActivity(input.cloudAgentSessionId, options),
+      });
     }),
 
   getAgentBoard: personalProcedure
-    .input(z.object({ cloudAgentSessionId: z.string().regex(/^workspace_[\w-]+$/) }).strict())
+    .input(z.object({ cloudAgentSessionId: storedCloudAgentSessionIdSchema }).strict())
     .output(agentBoardSchema.nullable())
     .query(async ({ ctx, input, signal }) => {
       const ingressAt = Date.now();
       const client = await authorizeSessionWithPersonalReadClient(ctx, input.cloudAgentSessionId);
-      const readBudgetMs = controlPlaneReadBudgetMs(ctx);
-      const readStartedAt = performance.now();
-      try {
-        return await withControlPlaneReadBudget({
-          clock: ctx,
-          message: CLOUD_AGENT_READ_ERRORS.sessionState,
-          read: () =>
-            client.getAgentBoard(input.cloudAgentSessionId, {
-              signal,
-              ...(readBudgetMs === null
-                ? { replayDeadlineAt: ingressAt + WORKER_CALL_REPLAY_DEADLINE_MS }
-                : { deadlineAt: Date.now() + readBudgetMs }),
-            }),
-        });
-      } catch (error) {
-        const messages = {
-          notFound: SESSION_NOT_FOUND_MESSAGE,
-          unavailable: CLOUD_AGENT_READ_ERRORS.sessionState,
-        };
-        throw (
-          passiveSessionReadTrpcError(error, messages, {
-            path: ctx.trpcPath,
-            startedAt: readStartedAt,
-          }) ?? error
-        );
-      }
+      return readPassiveSessionInventory({
+        ctx,
+        ingressAt,
+        signal,
+        read: options => client.getAgentBoard(input.cloudAgentSessionId, options),
+      });
     }),
 
   /** Complete stored details for an expanded tool preview; authorized on every read. */
@@ -1923,26 +1814,20 @@ export const cloudAgentNextRouter = createTRPCRouter({
         ...(input.search === undefined ? {} : { search: input.search }),
         fetchRepositories: () => fetchGitHubRepositoriesForUser(ctx.user.id, input.forceRefresh),
       });
-      const sortedRepositories = sortRepositoriesByUsage({
+      const listing = sortAndPaginateRepositoryListing({
         platform: 'github',
         repositories,
         usageByKey,
+        input,
       });
-      const page = hasRepositoryQuery(input)
-        ? paginateRepositories({
-            repositories: sortedRepositories,
-            ...(input.limit === undefined ? {} : { limit: input.limit }),
-            ...(input.offset === undefined ? {} : { offset: input.offset }),
-          })
-        : null;
       return {
-        repositories: page === null ? sortedRepositories : page.repositories,
+        repositories: listing.repositories,
         integrationInstalled: result.integrationInstalled,
         syncedAt: result.syncedAt,
         errorMessage: result.errorMessage,
         unavailableReason: result.unavailableReason,
         partial: result.partial,
-        ...(page === null ? {} : { totalCount: page.totalCount, hasMore: page.hasMore }),
+        ...(listing.pagination === null ? {} : listing.pagination),
       };
     }),
 
@@ -1983,25 +1868,19 @@ export const cloudAgentNextRouter = createTRPCRouter({
         ...(input.search === undefined ? {} : { search: input.search }),
         fetchRepositories: () => fetchGitLabRepositoriesForUser(ctx.user.id, input.forceRefresh),
       });
-      const sortedRepositories = sortRepositoriesByUsage({
+      const listing = sortAndPaginateRepositoryListing({
         platform: 'gitlab',
         repositories,
         usageByKey,
         gitlabInstanceUrl: result.instanceUrl,
+        input,
       });
-      const page = hasRepositoryQuery(input)
-        ? paginateRepositories({
-            repositories: sortedRepositories,
-            ...(input.limit === undefined ? {} : { limit: input.limit }),
-            ...(input.offset === undefined ? {} : { offset: input.offset }),
-          })
-        : null;
       return {
-        repositories: page === null ? sortedRepositories : page.repositories,
+        repositories: listing.repositories,
         integrationInstalled: result.integrationInstalled,
         syncedAt: result.syncedAt,
         errorMessage: result.errorMessage,
-        ...(page === null ? {} : { totalCount: page.totalCount, hasMore: page.hasMore }),
+        ...(listing.pagination === null ? {} : listing.pagination),
       };
     }),
 
@@ -2041,56 +1920,62 @@ export const cloudAgentNextRouter = createTRPCRouter({
     .input(baseListHostedWorkspacesNextSchema)
     .output(baseListHostedWorkspacesNextOutputSchema)
     .query(({ ctx, input }) =>
-      withPersonalHostedWorkspaceClient(ctx, client => client.listHostedWorkspaces(input))
+      withHostedWorkspaceClient(ctx, undefined, client => client.listHostedWorkspaces(input))
     ),
 
   getHostedWorkspace: personalProcedure
     .input(baseGetHostedWorkspaceNextSchema)
     .output(baseGetHostedWorkspaceNextOutputSchema)
     .query(({ ctx, input }) =>
-      withPersonalHostedWorkspaceClient(ctx, client => client.getHostedWorkspace(input))
+      withHostedWorkspaceClient(ctx, undefined, client => client.getHostedWorkspace(input))
     ),
 
   getHostedWorkspaceStatus: personalProcedure
     .input(baseGetHostedWorkspaceStatusNextSchema)
     .output(baseGetHostedWorkspaceStatusNextOutputSchema)
     .query(({ ctx, input }) =>
-      withPersonalHostedWorkspaceClient(ctx, client => client.getHostedWorkspaceStatus(input))
+      withHostedWorkspaceClient(ctx, undefined, client => client.getHostedWorkspaceStatus(input))
     ),
 
   getHostedWorkspaceChanges: personalProcedure
     .input(baseGetHostedWorkspaceChangesNextSchema)
     .output(baseGetHostedWorkspaceChangesNextOutputSchema)
     .query(({ ctx, input }) =>
-      withPersonalHostedWorkspaceClient(ctx, client => client.getHostedWorkspaceChanges(input))
+      withHostedWorkspaceClient(ctx, undefined, client => client.getHostedWorkspaceChanges(input))
     ),
 
   refreshHostedWorkspaceChanges: personalProcedure
     .input(baseRefreshHostedWorkspaceChangesNextSchema)
     .output(baseRefreshHostedWorkspaceChangesNextOutputSchema)
     .mutation(({ ctx, input }) =>
-      withPersonalHostedWorkspaceClient(ctx, client => client.refreshHostedWorkspaceChanges(input))
+      withHostedWorkspaceClient(ctx, undefined, client =>
+        client.refreshHostedWorkspaceChanges(input)
+      )
     ),
 
   getHostedWorkspaceChangeFile: personalProcedure
     .input(baseGetHostedWorkspaceChangeFileNextSchema)
     .output(baseGetHostedWorkspaceChangeFileNextOutputSchema)
     .query(({ ctx, input }) =>
-      withPersonalHostedWorkspaceClient(ctx, client => client.getHostedWorkspaceChangeFile(input))
+      withHostedWorkspaceClient(ctx, undefined, client =>
+        client.getHostedWorkspaceChangeFile(input)
+      )
     ),
 
   getHostedWorkspacePullRequest: personalProcedure
     .input(baseGetHostedWorkspacePullRequestNextSchema)
     .output(baseGetHostedWorkspacePullRequestNextOutputSchema)
     .query(({ ctx, input }) =>
-      withPersonalHostedWorkspaceClient(ctx, client => client.getHostedWorkspacePullRequest(input))
+      withHostedWorkspaceClient(ctx, undefined, client =>
+        client.getHostedWorkspacePullRequest(input)
+      )
     ),
 
   refreshHostedWorkspacePullRequest: personalProcedure
     .input(baseRefreshHostedWorkspacePullRequestNextSchema)
     .output(baseRefreshHostedWorkspacePullRequestNextOutputSchema)
     .mutation(({ ctx, input }) =>
-      withPersonalHostedWorkspaceClient(ctx, client =>
+      withHostedWorkspaceClient(ctx, undefined, client =>
         client.refreshHostedWorkspacePullRequest(input)
       )
     ),
@@ -2099,7 +1984,7 @@ export const cloudAgentNextRouter = createTRPCRouter({
     .input(baseGetHostedWorkspacePullRequestFileNextSchema)
     .output(baseGetHostedWorkspacePullRequestFileNextOutputSchema)
     .query(({ ctx, input }) =>
-      withPersonalHostedWorkspaceClient(ctx, client =>
+      withHostedWorkspaceClient(ctx, undefined, client =>
         client.getHostedWorkspacePullRequestFile(input)
       )
     ),
@@ -2108,13 +1993,13 @@ export const cloudAgentNextRouter = createTRPCRouter({
     .input(baseListHostedSessionsNextSchema)
     .output(baseListHostedSessionsNextOutputSchema)
     .query(({ ctx, input }) =>
-      withPersonalHostedWorkspaceClient(ctx, client => client.listHostedSessions(input))
+      withHostedWorkspaceClient(ctx, undefined, client => client.listHostedSessions(input))
     ),
 
   getHostedTurnResult: personalProcedure
     .input(baseGetHostedTurnResultNextSchema)
     .output(baseGetHostedTurnResultNextOutputSchema)
     .query(({ ctx, input }) =>
-      withPersonalHostedWorkspaceClient(ctx, client => client.getHostedTurnResult(input))
+      withHostedWorkspaceClient(ctx, undefined, client => client.getHostedTurnResult(input))
     ),
 });

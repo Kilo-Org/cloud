@@ -223,4 +223,76 @@ describe('getSessionUsageSummary', () => {
     expect(counts.idReads).toBe(0);
     expect(counts.typeReads).toBe(parts.length);
   });
+
+  it('counts consumed input from an errored assistant response with zero output', () => {
+    const summary = getSessionUsageSummary([
+      {
+        info: assistantInfo({
+          tokens: { input: 400, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+          error: { name: 'MessageAbortedError', data: { message: 'aborted' } },
+        }),
+        parts: [],
+      },
+    ]);
+
+    expect(summary.tokens).toEqual({
+      input: 400,
+      output: 0,
+      reasoning: 0,
+      cacheRead: 0,
+      cacheWrite: 0,
+    });
+  });
+
+  it('sanitizes non-finite and negative token counts in a stepless assistant snapshot', () => {
+    const summary = getSessionUsageSummary([
+      {
+        info: assistantInfo({
+          tokens: {
+            input: Number.NaN,
+            output: Number.POSITIVE_INFINITY,
+            reasoning: Number.NEGATIVE_INFINITY,
+            cache: { read: -1, write: -2 },
+          },
+        }),
+        parts: [textPart('text-1')],
+      },
+    ]);
+
+    expect(summary.tokens).toEqual({
+      input: 0,
+      output: 0,
+      reasoning: 0,
+      cacheRead: 0,
+      cacheWrite: 0,
+    });
+  });
+
+  it('does not fall back to the assistant snapshot when step-finish tokens are malformed', () => {
+    const summary = getSessionUsageSummary([
+      {
+        info: assistantInfo({
+          tokens: { input: 100, output: 50, reasoning: 0, cache: { read: 0, write: 0 } },
+        }),
+        parts: [
+          stepFinishPart('sf-1', {
+            tokens: {
+              input: Number.NaN,
+              output: -1,
+              reasoning: Number.POSITIVE_INFINITY,
+              cache: { read: -2, write: Number.NaN },
+            },
+          }),
+        ],
+      },
+    ]);
+
+    expect(summary.tokens).toEqual({
+      input: 0,
+      output: 0,
+      reasoning: 0,
+      cacheRead: 0,
+      cacheWrite: 0,
+    });
+  });
 });

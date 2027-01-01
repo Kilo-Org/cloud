@@ -25,6 +25,7 @@ import { Search } from '@/components/ui/icons';
 import { memo, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Platform, View, type ViewStyle } from 'react-native';
+import { AccessibleStatus } from '@/components/ui/accessible-status';
 import { ActivityIndicator } from '@/components/ui/activity-indicator';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -464,7 +465,7 @@ export function PrDiffFileNavigator({
 
           {showRetry ? (
             <Card className="mx-4 mt-2 flex-row items-center justify-between gap-3">
-              <Text className="text-xs text-destructive">{retryMessage}</Text>
+              <AccessibleStatus message={retryMessage} tone="error" className="text-xs" />
               <Button
                 variant="outline"
                 size="sm"

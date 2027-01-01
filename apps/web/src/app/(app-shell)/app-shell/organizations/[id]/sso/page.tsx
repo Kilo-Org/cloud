@@ -4,11 +4,8 @@ import {
   authorizeAppShellOrganization,
 } from '@/lib/app-shell/guards';
 import { loadOrganizationSsoView } from '@/lib/organizations/organization-sso-view';
-import { readOrganizationSsoStatus } from '@/lib/organizations/sso-status';
-import type {
-  InitialSsoConfig,
-  SSOSignupOrganization,
-} from '@/components/organizations/SSOSignupCard';
+import { loadInitialSsoConfig } from '@/lib/organizations/initial-sso-config';
+import type { SSOSignupOrganization } from '@/components/organizations/SSOSignupCard';
 import { AppShellSsoCard } from '../../../components/organization-cards';
 import { ShellOutcome } from '../../../components/shell-outcome';
 
@@ -16,16 +13,6 @@ export const metadata: Metadata = {
   title: 'SSO and domain',
   robots: { index: false, follow: false },
 };
-
-async function loadInitialSsoConfig(organizationId: string): Promise<InitialSsoConfig | undefined> {
-  try {
-    const read = await readOrganizationSsoStatus(organizationId);
-    return read === false ? false : { kind: 'status' as const, ...read.status };
-  } catch {
-    // Fall back to the client read, whose failure state offers a retry.
-    return undefined;
-  }
-}
 
 /** The organization's SSO card, without the billing surfaces of its dashboard. */
 export default async function AppShellOrganizationSsoPage({

@@ -1,7 +1,12 @@
 import { describe, expect, it } from '@jest/globals';
 import { DrizzleQueryError } from 'drizzle-orm';
 
-import { sanitizeErrorForTelemetry } from './sanitize-error-for-telemetry';
+import {
+  buildSanitizedReportedError,
+  sanitizeErrorForTelemetry,
+  sanitizedErrorCode,
+  sanitizedErrorName,
+} from './sanitize-error-for-telemetry';
 
 const PURCHASE_TOKEN = 'play-purchase-token-abc123';
 
@@ -122,5 +127,124 @@ describe('sanitizeErrorForTelemetry', () => {
       'failed on [redacted]'
     );
     expect(sanitizeErrorForTelemetry(undefined).message).toBe('Unknown error');
+  });
+});
+
+describe('sanitizedErrorName', () => {
+  it('returns NonError for non-Error values', () => {
+    expect(sanitizedErrorName('plain')).toBe('NonError');
+    expect(sanitizedErrorName(null)).toBe('NonError');
+  });
+
+  it('keeps a valid error name', () => {
+    const error = new TypeError('boom');
+    expect(sanitizedErrorName(error)).toBe('TypeError');
+    expect(sanitizedErrorName(Object.assign(new Error('boom'), { name: 'sync_error.v2' }))).toBe(
+      'sync_error.v2'
+    );
+  });
+
+  it('collapses unsafe, overlong, or non-string names to Error', () => {
+    const unsafe = Object.assign(new Error('boom'), { name: 'bad name\nwith logs' });
+    const overlong = Object.assign(new Error('boom'), { name: `A${'b'.repeat(64)}` });
+    const nonString = Object.assign(new Error('boom'), { name: 123 });
+    expect(sanitizedErrorName(unsafe)).toBe('Error');
+    expect(sanitizedErrorName(overlong)).toBe('Error');
+    expect(sanitizedErrorName(nonString)).toBe('Error');
+  });
+
+  it('accepts cross-realm DOMException only when opted in', () => {
+    const crossRealmDomException = { [Symbol.toStringTag]: 'DOMException', name: 'TimeoutError' };
+    expect(sanitizedErrorName(crossRealmDomException)).toBe('NonError');
+    expect(sanitizedErrorName(crossRealmDomException, { allowDomException: true })).toBe(
+      'TimeoutError'
+    );
+  });
+
+  it('enforces route-specific allowlists and name predicates', () => {
+    const allowedNames = new Set(['TypeError']);
+    expect(sanitizedErrorName(new TypeError('boom'), { allowedNames })).toBe('TypeError');
+    expect(sanitizedErrorName(new RangeError('boom'), { allowedNames })).toBe('Error');
+    expect(
+      sanitizedErrorName(new TypeError('boom'), { isNameAllowed: name => name !== 'TypeError' })
+    ).toBe('Error');
+    expect(
+      sanitizedErrorName(new TypeError('boom'), { isNameAllowed: name => name === 'TypeError' })
+    ).toBe('TypeError');
+  });
+});
+
+describe('buildSanitizedReportedError', () => {
+  it('keeps genuine frames and strips multiline message headers verbatim', () => {
+    const error = new Error('raw\n    at spoofed (/app/spoofed.ts:1:1)');
+    error.stack = [`Error: ${error.message}`, '    at genuine (/app/genuine.ts:2:2)'].join('\n');
+
+    const reported = buildSanitizedReportedError(error, 'Error', 'reported failure');
+
+    expect(reported.name).toBe('Error');
+    expect(reported.message).toBe('reported failure');
+    expect(reported.stack).toBe('Error: reported failure\n    at genuine (/app/genuine.ts:2:2)');
+  });
+
+  it('checks the empty-message header with the colon before the bare name', () => {
+    const error = new Error('');
+    error.stack = ['Error: ', '    at genuine (/app/genuine.ts:2:2)'].join('\n');
+
+    const reported = buildSanitizedReportedError(error, 'Error', 'reported failure');
+
+    expect(reported.stack).toBe('Error: reported failure\n    at genuine (/app/genuine.ts:2:2)');
+  });
+
+  it('ignores stacks that depend on non-string name or message values', () => {
+    const badName = new Error('boom');
+    Object.defineProperty(badName, 'name', { value: 123, configurable: true });
+    badName.stack = ['123: boom', '    at genuine (/app/genuine.ts:2:2)'].join('\n');
+
+    const badMessage = new Error('boom');
+    Object.defineProperty(badMessage, 'message', { value: 123, configurable: true });
+    badMessage.stack = ['Error: 123', '    at genuine (/app/genuine.ts:2:2)'].join('\n');
+
+    expect(buildSanitizedReportedError(badName, 'Error', 'reported failure').stack).toBe(
+      'Error: reported failure'
+    );
+    expect(buildSanitizedReportedError(badMessage, 'Error', 'reported failure').stack).toBe(
+      'Error: reported failure'
+    );
+  });
+
+  it('fails closed to the sanitized header when no header matches', () => {
+    const error = new Error('state=canary');
+    error.stack = ['UnknownHeader state=canary', '    at spoofed (/app/spoofed.ts:1:1)'].join('\n');
+
+    expect(buildSanitizedReportedError(error, 'Error', 'reported failure').stack).toBe(
+      'Error: reported failure'
+    );
+    expect(buildSanitizedReportedError('raw', 'NonError', 'reported failure').stack).toBe(
+      'NonError: reported failure'
+    );
+  });
+});
+
+describe('sanitizedErrorCode', () => {
+  it('returns undefined when no code exists', () => {
+    expect(sanitizedErrorCode(new Error('boom'))).toBeUndefined();
+    expect(sanitizedErrorCode({ code: undefined })).toBeUndefined();
+    expect(sanitizedErrorCode({ code: null })).toBeUndefined();
+    expect(sanitizedErrorCode(undefined)).toBeUndefined();
+  });
+
+  it('keeps a valid direct code or falls back to the cause code', () => {
+    expect(sanitizedErrorCode({ code: '23505' })).toBe('23505');
+    expect(sanitizedErrorCode({ cause: { code: 'ERR_SOCKET' } })).toBe('ERR_SOCKET');
+  });
+
+  it('does not use the cause when the direct code is defined', () => {
+    expect(sanitizedErrorCode({ code: 'direct', cause: { code: 'cause' } })).toBe('direct');
+  });
+
+  it('collapses unsafe or non-string codes to Unknown', () => {
+    expect(sanitizedErrorCode({ code: 'bad code' })).toBe('Unknown');
+    expect(sanitizedErrorCode({ code: 42 })).toBe('Unknown');
+    expect(sanitizedErrorCode({ cause: { code: 'x'.repeat(65) } })).toBe('Unknown');
   });
 });

@@ -1,36 +1,16 @@
-import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
-import { createRequire } from 'node:module';
+import { afterAll, afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import React, { act, createElement, useEffect, useState } from 'react';
 import type { Root } from 'react-dom/client';
+import { installLinkedom } from '@/tests/setup/installLinkedom';
 import type { SessionTraceViewer as SessionTraceViewerComponent } from './SessionTraceViewer';
+import { prepareLinkedomForReact } from './session-trace-test-utils';
 
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
 
-type LinkedomModule = {
-  parseHTML: (html: string) => { window: typeof globalThis; document: Document };
-};
+const dom = installLinkedom();
+prepareLinkedomForReact(dom);
 
-const requireFromHere = createRequire(__filename);
-const requireFromNext = createRequire(requireFromHere.resolve('next/package.json'));
-
-function installDom() {
-  const { window, document } = (requireFromNext('linkedom') as LinkedomModule).parseHTML(
-    '<html><body><div id="root"></div></body></html>'
-  );
-  Object.assign(globalThis as unknown as Record<string, unknown>, {
-    window,
-    document,
-    HTMLElement: window.HTMLElement,
-    HTMLInputElement: window.HTMLInputElement,
-    Event: window.Event,
-    IS_REACT_ACT_ENVIRONMENT: true,
-  });
-  const container = document.getElementById('root');
-  if (!container) throw new Error('Missing test root');
-  return { container: container as HTMLElement, window };
-}
-
-const dom = installDom();
+afterAll(() => dom.cleanup());
 
 const UUID_ONE = '00000000-0000-4000-8000-000000000001';
 const UUID_TWO = '00000000-0000-4000-8000-000000000002';

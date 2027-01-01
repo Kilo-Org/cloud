@@ -171,7 +171,6 @@ jest.mock('@tanstack/react-query', () => ({
     fetchQuery: mockFetchQuery,
   }),
 }));
-jest.mock('@/app/api/organizations/hooks', () => ({ useOrganizationWithMembers: () => ({}) }));
 jest.mock('@/lib/hooks/use-openrouter-models', () => ({
   useModelSelectorList: (organizationId: string | undefined, enabled?: boolean) => {
     mockModelSelectorCalls.push({ organizationId, enabled });

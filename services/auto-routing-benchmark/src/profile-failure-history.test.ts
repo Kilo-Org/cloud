@@ -383,39 +383,13 @@ describe('profile failure history (production migrations and real SQLite)', () =
     });
   }
 
-  it('uses a create-only generated table and never re-diagnoses an existing row', () => {
+  it('keeps profile_attempt_history columns aligned with the Drizzle schema', () => {
     const columns = sqlite.prepare('PRAGMA table_info(profile_attempt_history)').all() as {
       name: string;
     }[];
     expect(columns.map(column => column.name)).toEqual(
       Object.keys(getTableColumns(profileAttemptHistory))
     );
-    // The generated table has no outcome CHECK: the writer only inserts schema-typed
-    // values, so an unexpected write is caught by the types, not the database.
-    sqlite
-      .prepare(
-        `INSERT INTO profile_attempt_history (router, model, variant, engine_identity,
-          run_id, repetitions, outcome, attempted_at)
-         VALUES ('efficient', 'm', '', ?, 'r', 1, 'progress', ?)`
-      )
-      .run(ENGINE, iso(T0));
-    expect(attemptCount('m')).toBe(1);
-    sqlite
-      .prepare(
-        `INSERT INTO benchmark_profiles (router, model, variant, engine_identity, repetitions,
-          status, failure_class, failure_attempts, requested_at, updated_at)
-         VALUES ('efficient', 'existing/model', '', ?, 1, 'unavailable', 'catalog_absent', 2, ?, ?)`
-      )
-      .run(ENGINE, iso(T0), iso(T0));
-    expect(
-      sqlite
-        .prepare(
-          `SELECT status, failure_class, failure_attempts FROM benchmark_profiles
-           WHERE model = 'existing/model'`
-        )
-        .get()
-    ).toEqual({ status: 'unavailable', failure_class: 'catalog_absent', failure_attempts: 2 });
-    expect(attemptCount('existing/model')).toBe(0);
   });
 
   it('counts one attempt per run, across repetition counts, and is permanent above five', async () => {

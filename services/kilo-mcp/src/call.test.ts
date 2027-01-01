@@ -962,6 +962,27 @@ describe('callCatalogEndpoint', () => {
     expect((error as Error).message).not.toContain('tok_123');
   });
 
+  it('rejects a non-byte response stream chunk as a retryable read failure', async () => {
+    const body = new ReadableStream({
+      start(controller) {
+        controller.enqueue('not-bytes' as unknown as Uint8Array);
+        controller.close();
+      },
+    });
+    const fetchImpl = vi.fn(async () => new Response(body, { status: 200 }));
+    const error = await callCatalogEndpoint({
+      catalog: testCatalog,
+      path: 'organizations.list',
+      input: undefined,
+      auth,
+      webBaseUrl: WEB_BASE_URL,
+      fetchImpl,
+    }).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(JsonRpcFailure);
+    expect((error as JsonRpcFailure).data).toMatchObject({ retryable: true });
+    expect((error as Error).message).toContain('Retry the call');
+  });
+
   it('logs structured diagnostics and preserves the fetch error cause for query failures', async () => {
     const logged: string[] = [];
     const spy = vi.spyOn(console, 'error').mockImplementation((...args: unknown[]) => {

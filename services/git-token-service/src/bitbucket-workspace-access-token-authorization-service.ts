@@ -18,6 +18,7 @@ import {
   BitbucketWorkspaceAccessTokenCredentialRowSchema,
   BitbucketWorkspaceSlugSchema,
   hasBitbucketAccessTokenFamilyPrefix,
+  hasNonVisibleAscii,
   hasRequiredBitbucketWorkspaceAccessTokenScopes,
   normalizeBitbucketUuid,
   normalizeBitbucketWorkspaceAccessTokenScopes,
@@ -150,14 +151,6 @@ function isExactBitbucketWorkspaceDisconnectFence(metadata: unknown): boolean {
     (metadata as Record<string, unknown>).workflowGrantSubjectId === null &&
     !Object.hasOwn(metadata, 'workflowGrantId')
   );
-}
-
-function hasVisibleAsciiOnly(value: string): boolean {
-  for (let index = 0; index < value.length; index += 1) {
-    const code = value.charCodeAt(index);
-    if (code < 0x21 || code > 0x7e) return false;
-  }
-  return true;
 }
 
 function authorizationFence(
@@ -544,7 +537,7 @@ class DrizzleBitbucketWorkspaceAccessTokenAuthorizationStore implements Bitbucke
 function acceptedWorkspaceToken(
   token: string
 ): { status: 'available'; token: string } | { status: 'unreadable' } {
-  if (!hasBitbucketAccessTokenFamilyPrefix(token) || !hasVisibleAsciiOnly(token)) {
+  if (!hasBitbucketAccessTokenFamilyPrefix(token) || hasNonVisibleAscii(token)) {
     return { status: 'unreadable' };
   }
   return { status: 'available', token };

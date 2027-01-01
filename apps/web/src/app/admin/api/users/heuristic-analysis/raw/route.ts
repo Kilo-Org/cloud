@@ -6,63 +6,9 @@ import { microdollar_usage_view } from '@kilocode/db/schema';
 import { eq, desc, and, gte, lte, lt, or, sql } from 'drizzle-orm';
 import type { HeuristicAnalysisResponse } from '../types';
 import { parseTimeWindow, timeWindowToInterval } from '../timeWindow';
+import { decodeTimestampIdCursor, encodeTimestampIdCursor } from '@/lib/timestamp-cursor';
 
-type RawCursor = {
-  createdAt: string;
-  id: string;
-};
-
-const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const TIMESTAMP_PATTERN =
-  /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2}):(\d{2})(?:\.\d{1,6})?(?:Z|[+-](\d{2})(?::?(\d{2}))?)$/i;
 const MAX_CURSOR_LENGTH = 256;
-
-function isValidTimestamp(value: string): boolean {
-  const match = TIMESTAMP_PATTERN.exec(value);
-  if (!match) return false;
-  const year = Number(match[1]);
-  const month = Number(match[2]);
-  const day = Number(match[3]);
-  const hour = Number(match[4]);
-  const minute = Number(match[5]);
-  const second = Number(match[6]);
-  const tzHour = match[7] ? Number(match[7]) : 0;
-  const tzMinute = match[8] ? Number(match[8]) : 0;
-  if (hour > 23 || minute > 59 || second > 59 || tzHour > 14 || tzMinute > 59) return false;
-  const date = new Date(Date.UTC(year, month - 1, day));
-  return (
-    date.getUTCFullYear() === year &&
-    date.getUTCMonth() === month - 1 &&
-    date.getUTCDate() === day &&
-    !Number.isNaN(Date.parse(value))
-  );
-}
-
-function encodeCursor(row: { created_at: string; id: string }): string {
-  return Buffer.from(
-    JSON.stringify({ createdAt: row.created_at, id: row.id } satisfies RawCursor)
-  ).toString('base64url');
-}
-
-function decodeCursor(value: string): RawCursor | null {
-  if (value.length === 0 || value.length > MAX_CURSOR_LENGTH || !/^[A-Za-z0-9_-]+$/.test(value)) {
-    return null;
-  }
-  const decoded = Buffer.from(value, 'base64url');
-  if (decoded.toString('base64url') !== value) return null;
-  try {
-    const parsed: unknown = JSON.parse(decoded.toString('utf8'));
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
-    const entries = Object.entries(parsed);
-    if (entries.length !== 2) return null;
-    const { createdAt, id } = parsed as Record<string, unknown>;
-    if (typeof createdAt !== 'string' || !isValidTimestamp(createdAt)) return null;
-    if (typeof id !== 'string' || !UUID_PATTERN.test(id)) return null;
-    return { createdAt, id };
-  } catch {
-    return null;
-  }
-}
 
 function parsePage(value: string | null): number | null {
   if (value === null) return 1;
@@ -81,7 +27,10 @@ export async function GET(request: NextRequest): Promise<NextResponse<HeuristicA
   const parsedLimit = Number.parseInt(searchParams.get('limit') || '100', 10);
   const limit = Number.isFinite(parsedLimit) ? Math.min(100, Math.max(1, parsedLimit)) : 100;
   const cursorParam = searchParams.get('cursor');
-  const cursor = cursorParam === null ? null : decodeCursor(cursorParam);
+  const cursor =
+    cursorParam === null
+      ? null
+      : decodeTimestampIdCursor(cursorParam, { maxLength: MAX_CURSOR_LENGTH });
   const timeWindow = parseTimeWindow(searchParams.get('since'));
   const interval = timeWindowToInterval(timeWindow);
 
@@ -132,7 +81,10 @@ export async function GET(request: NextRequest): Promise<NextResponse<HeuristicA
   const hasMore = rawData.length > limit;
   const pageRows = hasMore ? rawData.slice(0, limit) : rawData;
   const lastRow = pageRows[pageRows.length - 1];
-  const nextCursor = hasMore && lastRow ? encodeCursor(lastRow) : null;
+  const nextCursor =
+    hasMore && lastRow
+      ? encodeTimestampIdCursor({ createdAt: lastRow.created_at, id: lastRow.id })
+      : null;
 
   return NextResponse.json({
     data: pageRows.map(o => ({

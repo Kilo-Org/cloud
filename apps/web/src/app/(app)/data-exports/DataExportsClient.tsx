@@ -1,9 +1,15 @@
 'use client';
 
-import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  useInfiniteQuery,
+  useMutation,
+  useQuery,
+  useQueryClient,
+  type InfiniteData,
+} from '@tanstack/react-query';
 import { format } from 'date-fns';
 import { AlertCircle, Download, Loader2, RefreshCw } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { toast } from 'sonner';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
@@ -17,14 +23,18 @@ import { formatBytes } from '@/lib/kiloclaw/instance-display';
 import { useRawTRPCClient, useTRPC } from '@/lib/trpc/utils';
 import {
   canReuseDownloadCodeChallenge,
+  collectActiveExportIds,
   findActiveExport,
   findReadyExport,
   getDisplayStatus,
-  getRefetchInterval,
+  getNextExportExpiryDelayMs,
+  mergeExportStatuses,
+  USER_EXPORTS_POLL_INTERVAL_MS,
   USER_EXPORT_STATUS_COPY,
   type DownloadCodeChallenge,
   type ExportableOrganization,
   type UserExport,
+  type UserExportsList,
   type UserExportDisplayStatus,
 } from './data-export-contract';
 import { DownloadCodeDialog } from './DownloadCodeDialog';
@@ -84,26 +94,25 @@ export function DataExportsClient() {
 
   const listQuery = useInfiniteQuery({
     queryKey: listQueryKey,
-    queryFn: ({ pageParam }) =>
-      trpcClient.userExports.list.query(pageParam ? { cursor: pageParam } : undefined),
+    queryFn: ({ pageParam, signal }) =>
+      trpcClient.userExports.list.query(pageParam ? { cursor: pageParam } : undefined, { signal }),
     initialPageParam: null as string | null,
     getNextPageParam: page => page.nextCursor ?? undefined,
-    refetchInterval: query => {
-      const records = query.state.data?.pages.flatMap(page => page.exports);
-      const activeInterval = getRefetchInterval(
-        records ? { exports: records, nextCursor: null } : undefined
-      );
-      if (activeInterval !== false) return activeInterval;
-      const now = Date.now();
-      const nextExpiry = records
-        ?.map(record => (record.status === 'ready' ? record.expiresAt : null))
-        .filter((expiresAt): expiresAt is string => expiresAt !== null)
-        .map(expiresAt => Date.parse(expiresAt))
-        .filter(expiresAt => Number.isFinite(expiresAt) && expiresAt > now)
-        .sort((left, right) => left - right)[0];
-      return nextExpiry ? Math.min(2_147_483_647, Math.max(1_000, nextExpiry - now)) : false;
-    },
   });
+
+  const exports = useMemo(
+    () => listQuery.data?.pages.flatMap(page => page.exports),
+    [listQuery.data?.pages]
+  );
+  const activeExportIds = useMemo(() => collectActiveExportIds(exports), [exports]);
+  const statusesQueryKey = trpc.userExports.statuses.queryKey({ exportIds: activeExportIds });
+  const initialStatusesData = useMemo<UserExportsList>(() => {
+    const activeIds = new Set(activeExportIds);
+    return {
+      exports: (exports ?? []).filter(record => activeIds.has(record.id)),
+      nextCursor: null,
+    };
+  }, [activeExportIds, exports]);
 
   // Empty for anyone who is not an owner or admin somewhere, which is what hides the
   // organization section entirely rather than showing a control that always fails.
@@ -119,6 +128,7 @@ export function DataExportsClient() {
             description: "We'll email you when it's ready to download.",
           });
         }
+        await queryClient.cancelQueries({ queryKey: statusesQueryKey });
         await queryClient.resetQueries({ queryKey: listQueryKey });
       },
       onError: error => {
@@ -142,6 +152,7 @@ export function DataExportsClient() {
             description: "We'll email you when it's ready to download.",
           });
         }
+        await queryClient.cancelQueries({ queryKey: statusesQueryKey });
         await queryClient.resetQueries({ queryKey: listQueryKey });
       },
       onError: error => {
@@ -154,6 +165,45 @@ export function DataExportsClient() {
       },
     })
   );
+
+  useQuery({
+    queryKey: statusesQueryKey,
+    queryFn: async ({ signal }) => {
+      const result = await trpcClient.userExports.statuses.query(
+        { exportIds: activeExportIds },
+        { signal }
+      );
+      if (!signal.aborted) {
+        queryClient.setQueryData<InfiniteData<UserExportsList, string | null>>(
+          listQueryKey,
+          current => {
+            if (!current) return current;
+            return {
+              ...current,
+              pages: mergeExportStatuses(current.pages, result.exports, activeExportIds),
+            };
+          }
+        );
+      }
+      return result;
+    },
+    enabled: activeExportIds.length > 0,
+    refetchInterval: activeExportIds.length > 0 ? USER_EXPORTS_POLL_INTERVAL_MS : false,
+    refetchIntervalInBackground: false,
+    refetchOnMount: false,
+    staleTime: Number.POSITIVE_INFINITY,
+    initialData: activeExportIds.length > 0 ? initialStatusesData : undefined,
+  });
+
+  // Derive expiry transitions locally instead of refetching every loaded page.
+  const [expiryTick, setExpiryTick] = useState(0);
+  // expiryTick re-arms a timer clamped at the 32-bit limit.
+  const nextExpiryDelayMs = getNextExportExpiryDelayMs(exports, Date.now() + expiryTick * 0);
+  useEffect(() => {
+    if (nextExpiryDelayMs === null) return;
+    const timer = setTimeout(() => setExpiryTick(tick => tick + 1), nextExpiryDelayMs);
+    return () => clearTimeout(timer);
+  }, [nextExpiryDelayMs, expiryTick]);
 
   // Downloading is a two-step step-up: mail a single-use code, then redeem it for
   // one signed URL. A held session alone cannot reach the artifact.
@@ -180,7 +230,6 @@ export function DataExportsClient() {
     })
   );
 
-  const exports = listQuery.data?.pages.flatMap(page => page.exports);
   const organizations: ExportableOrganization[] = organizationsQuery.data?.organizations ?? [];
   const personalActiveExport = findActiveExport(exports, null);
   const personalReadyExport = findReadyExport(exports, null);

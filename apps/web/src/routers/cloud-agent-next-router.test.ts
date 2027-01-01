@@ -4268,3 +4268,48 @@ describe('cloudAgentNextRouter hosted workspace procedures', () => {
     expect(mod.cloudAgentNextRouter._def.procedures).toHaveProperty('getHostedTurnResult');
   });
 });
+
+describe('cloudAgentNextRouter board and activity input validation', () => {
+  const user = { id: 'oauth/board-validation-owner', is_admin: false } as User;
+  const legacyStoredId = 'workspace_legacy-session-id';
+
+  it.each(['getBackgroundActivity', 'getAgentBoard'] as const)(
+    '%s accepts a legacy stored session id and checks ownership with it',
+    async procedure => {
+      mockVerifyUserOwnsSessionV2ByCloudAgentId.mockReset().mockResolvedValue(null);
+      mockGetBackgroundActivity.mockReset();
+      mockGetAgentBoard.mockReset();
+      mockCreateCloudAgentNextClient.mockReset();
+
+      await expect(
+        createCaller({ user })[procedure]({ cloudAgentSessionId: legacyStoredId })
+      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+      expect(mockVerifyUserOwnsSessionV2ByCloudAgentId).toHaveBeenCalledWith(
+        expect.anything(),
+        user.id,
+        legacyStoredId
+      );
+      expect(mockGetBackgroundActivity).not.toHaveBeenCalled();
+      expect(mockGetAgentBoard).not.toHaveBeenCalled();
+      expect(mockCreateCloudAgentNextClient).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each(['getBackgroundActivity', 'getAgentBoard'] as const)(
+    '%s rejects empty and oversized stored session ids before ownership or Worker lookup',
+    async procedure => {
+      mockVerifyUserOwnsSessionV2ByCloudAgentId.mockReset();
+      mockCreateCloudAgentNextClient.mockReset();
+
+      for (const cloudAgentSessionId of ['', 'a'.repeat(257)]) {
+        await expect(
+          createCaller({ user })[procedure]({ cloudAgentSessionId })
+        ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+      }
+
+      expect(mockVerifyUserOwnsSessionV2ByCloudAgentId).not.toHaveBeenCalled();
+      expect(mockCreateCloudAgentNextClient).not.toHaveBeenCalled();
+    }
+  );
+});

@@ -7,94 +7,10 @@ import {
   shouldReplaceAlarm,
   type AlarmStorage,
 } from './durable-object-alarm.js';
-
-/**
- * Local strict-FIFO async storage stub: every getAlarm/setAlarm enters one queue
- * and each operation runs to completion before the next starts, matching
- * serialized Durable Object storage ordering. Deterministic microtask turning
- * exposes overlapping read-modify-write races without timers.
- */
-function createStrictFifoAlarmStorage(initial: number | null = null) {
-  let alarm = initial;
-  const queue: Array<() => Promise<void>> = [];
-  let draining = false;
-
-  async function drain(): Promise<void> {
-    if (draining) return;
-    draining = true;
-    while (queue.length > 0) {
-      const operation = queue.shift()!;
-      await operation();
-    }
-    draining = false;
-  }
-
-  function enqueue<T>(operation: () => T): Promise<T> {
-    return new Promise<T>((resolve, reject) => {
-      queue.push(async () => {
-        try {
-          resolve(operation());
-        } catch (error) {
-          reject(error);
-        }
-      });
-      void drain();
-    });
-  }
-
-  return {
-    peek: () => alarm,
-    getAlarm: () => enqueue(() => alarm),
-    setAlarm: (scheduledTime: number | Date) =>
-      enqueue(() => {
-        alarm = scheduledTime instanceof Date ? scheduledTime.getTime() : scheduledTime;
-      }),
-  } satisfies AlarmStorage & { peek: () => number | null };
-}
-
-/**
- * Strict-FIFO storage whose next setAlarm blocks until released. Lets tests
- * hold an in-flight write open while issuing another call deterministically.
- */
-function createGatedFifoAlarmStorage() {
-  const base = createStrictFifoAlarmStorage(null);
-  let releaseSet: (() => void) | undefined;
-  let setEntered: (() => void) | undefined;
-  const entered = new Promise<void>(resolve => {
-    setEntered = resolve;
-  });
-  let blockNextSet = false;
-
-  const storage: AlarmStorage & {
-    blockSet: () => Promise<void>;
-    releaseSet: () => void;
-    peek: () => number | null;
-  } = {
-    peek: base.peek,
-    async getAlarm() {
-      return await base.getAlarm();
-    },
-    async setAlarm(scheduledTime: number | Date) {
-      if (blockNextSet) {
-        blockNextSet = false;
-        const gate = new Promise<void>(resolve => {
-          releaseSet = resolve;
-        });
-        setEntered?.();
-        await gate;
-      }
-      await base.setAlarm(scheduledTime);
-    },
-    blockSet() {
-      blockNextSet = true;
-      return entered;
-    },
-    releaseSet() {
-      releaseSet?.();
-    },
-  };
-  return storage;
-}
+import {
+  createGatedFifoAlarmStorage,
+  createStrictFifoAlarmStorage,
+} from './durable-object-alarm-test-helpers.js';
 
 describe('durable-object-alarm', () => {
   const now = 1_800_000_000_000;

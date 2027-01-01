@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import fs, { type Stats } from 'node:fs';
+import type { Stats } from 'node:fs';
 import { mkdir, mkdtemp, realpath, rm, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
 import { basename, dirname, join } from 'path';
@@ -43,6 +43,7 @@ import {
 import { git, withTimeoutAndAbort } from '../utils.js';
 import {
   WorktreeFileCaptureError,
+  canonicalWorktreeFileState,
   decodeWorktreeUtf8,
   fileOmissionReason,
   inspectWorktreeFile,
@@ -173,10 +174,6 @@ export function parseWorktreeDiff(
   return result;
 }
 
-function sameDirectory(before: Stats, after: Stats): boolean {
-  return before.dev === after.dev && before.ino === after.ino && before.mode === after.mode;
-}
-
 function currentChildMatches(
   parents: WorktreeFileState['parents'],
   name: string,
@@ -205,18 +202,13 @@ async function readUntracked(
   captured?: Map<string, CapturedUntrackedFile>
 ): Promise<WorktreeChangesFile> {
   checkDeadline();
-  const fullPath = join(directory, path);
-  const parentPath = dirname(fullPath);
-  if ((await realpath(parentPath)) !== parentPath) {
-    throw new WorktreeFileCaptureError('unsupported');
-  }
   if (loadLibc() === null) throw new WorktreeFileCaptureError('capture_failed');
   const relativeParent = dirname(path);
   const parentInput = relativeParent === '.' ? '' : relativeParent;
   const pinned = openPinnedDirectoryPath(directory, parentInput, 'inconsistent');
   const parentFd = pinned.fd;
   try {
-    const name = basename(fullPath);
+    const name = basename(path);
     if (
       name.length === 0 ||
       name === '.' ||
@@ -259,17 +251,9 @@ async function readUntracked(
       return { ...file, additions: lineCount(target), countsComplete: true };
     }
     if (!before.isFile()) throw new WorktreeFileCaptureError('unsupported');
-    const state = captured ? await inspectWorktreeFile(directory, path) : undefined;
-    if (state) {
-      const stateParent = state.parents[state.parents.length - 1];
-      if (
-        !sameFile(state.stat, before) ||
-        !stateParent?.stat ||
-        !sameDirectory(stateParent.stat, fs.fstatSync(parentFd))
-      ) {
-        throw new Error(CAPTURE_FAILED);
-      }
-    }
+    const state = captured
+      ? canonicalWorktreeFileState(join(directory, path), pinned.parents, before)
+      : undefined;
     const opened = openPinnedFileAtResult(parentFd, name);
     if (!opened.ok) {
       if (opened.code === null) throw new WorktreeFileCaptureError('capture_failed');

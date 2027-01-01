@@ -372,17 +372,24 @@ describe('network secret admission', () => {
     it('makes one KMS call for repeated admissions until the entry expires', async () => {
       const { fixture, kms, keys } = await kmsFixture(aad);
       let now = fixture.deps.now?.() ?? Date.now();
-      const deps = { ...fixture.deps, now: () => now };
-      for (let index = 0; index < 3; index++) {
-        await expect(
-          admitNetworkSecretCredential(fixture.alias, deps, keys, [], TARGET)
-        ).resolves.toMatchObject({ type: 'network', value: fixture.value });
-      }
-      expect(kms.calls).toHaveLength(1);
+      let perfNow = 1000;
+      const perfNowSpy = vi.spyOn(performance, 'now').mockImplementation(() => perfNow);
+      try {
+        const deps = { ...fixture.deps, now: () => now };
+        for (let index = 0; index < 3; index++) {
+          await expect(
+            admitNetworkSecretCredential(fixture.alias, deps, keys, [], TARGET)
+          ).resolves.toMatchObject({ type: 'network', value: fixture.value });
+        }
+        expect(kms.calls).toHaveLength(1);
 
-      now += NETWORK_SECRET_DECRYPT_CACHE_TTL_MS;
-      await admitNetworkSecretCredential(fixture.alias, deps, keys, [], TARGET);
-      expect(kms.calls).toHaveLength(2);
+        now += NETWORK_SECRET_DECRYPT_CACHE_TTL_MS;
+        perfNow += NETWORK_SECRET_DECRYPT_CACHE_TTL_MS;
+        await admitNetworkSecretCredential(fixture.alias, deps, keys, [], TARGET);
+        expect(kms.calls).toHaveLength(2);
+      } finally {
+        perfNowSpy.mockRestore();
+      }
     });
 
     it('misses the cache for the same ciphertext under another AAD', async () => {

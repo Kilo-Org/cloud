@@ -288,6 +288,8 @@ export interface DownloadHold {
   readonly flush?: () => Promise<void>;
   /** The permanent `onDeterminingFilename` listener, as Chrome calls it. */
   readonly handle: (item: DownloadHoldItem, suggest: SuggestFilename) => boolean;
+  /** Drops one session's approval when it was issued for this tab; answers whether it dropped one. */
+  readonly forgetSessionTab?: (session: string, tabId: number) => boolean;
   /** The session's live approval: `armed` until a download spends it, `spent` for good. */
   readonly needOf: (session: string) => ApprovalNeed | undefined;
   /**
@@ -1393,6 +1395,7 @@ export const createDownloadHold = ({
 
       return reports;
     },
+    forgetSessionTab: (session, tabId) => approvals.forgetSessionTab(session, tabId),
     handle,
     navigate: navigation => {
       navigations.set(navigation.tabId, navigation);

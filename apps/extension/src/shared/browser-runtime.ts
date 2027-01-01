@@ -41,6 +41,7 @@ import {
 } from './browser-download-hold';
 import type {
   ApprovalNeed,
+  DownloadApprovalStore,
   DownloadHold,
   DownloadHoldNavigation,
   DownloadSettle,
@@ -284,6 +285,8 @@ export interface BrowserRuntimeDeps {
    * holds a download: there the legacy guard cancels a file after it starts.
    */
   readonly downloadHold?: DownloadHold | undefined;
+  /** The session's download approvals; one store per background runtime. */
+  readonly downloadApprovals?: DownloadApprovalStore | undefined;
   readonly leases: TabLeaseRegistry;
   /** Keeps armed interceptors and delayed stops across service-worker restarts. */
   readonly responseInterceptPersistence?: ResponseInterceptPersistence | undefined;
@@ -2240,6 +2243,7 @@ export const createSessionIncarnationRegistry = (
  */
 export const createBrowserRuntime = ({
   debuggerApi,
+  downloadApprovals,
   downloadHold,
   downloadsApi,
   leases,
@@ -2253,7 +2257,8 @@ export const createBrowserRuntime = ({
 }: BrowserRuntimeDeps): BrowserRuntime => {
   const tokens = stepTokens ?? createStepTokenStore(now === undefined ? {} : { now });
   /** The one approval a session's download redeemed, used by the guard when no hold persists its own copy. */
-  const approvals = createDownloadApprovalStore(now === undefined ? {} : { now });
+  const approvals =
+    downloadApprovals ?? createDownloadApprovalStore(now === undefined ? {} : { now });
   const nowMs = (): number => (now === undefined ? Date.now() : now());
   /** The bounded windows this runtime pays: a test may shorten them while it runs on real timers. */
   const currentTimings = (): ResolvedRuntimeTimings => resolveRuntimeTimings(timingOverrides?.());
@@ -4125,7 +4130,10 @@ export const createBrowserRuntime = ({
 
     tokens.clearSessionTab(sessionHandle, tabId);
 
-    if (approvals.forgetSessionTab(sessionHandle, tabId)) {
+    const forgotHoldApproval = downloadHold?.forgetSessionTab?.(sessionHandle, tabId) ?? false;
+    const forgotRuntimeApproval = approvals.forgetSessionTab(sessionHandle, tabId);
+
+    if (forgotHoldApproval || forgotRuntimeApproval) {
       lastApprovedAt.delete(sessionHandle);
     }
 

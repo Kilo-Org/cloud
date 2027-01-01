@@ -84,6 +84,10 @@ export const startDownloadHold = (globals: DownloadHoldGlobals): DownloadHold | 
   const closed = new Set<string>();
   /** Tabs this worker forgot before its record was read: restoring one would re-register a page that is gone. */
   const detached = new Set<number>();
+  /** Session approvals forgotten before the record was read: restoring one would arm an approval that is gone. */
+  const forgotten = new Set<string>();
+  const forgottenKey = (session: string, tabId: number): string =>
+    `${session}\u0000${String(tabId)}`;
   /** A registration made before the record was read; a close or detach since then wins over it (see `applyPending`). */
   const pending: { apply: () => boolean; session: string; tabId?: number }[] = [];
   /** Restored once, before the first write: a write must not erase a record this worker has not read yet. */
@@ -281,6 +285,7 @@ export const startDownloadHold = (globals: DownloadHoldGlobals): DownloadHold | 
 
   void (async (): Promise<void> => {
     let stored: HoldState = {};
+    let storedForgotten = false;
 
     try {
       stored = await readState(storageOf());
@@ -289,6 +294,15 @@ export const startDownloadHold = (globals: DownloadHoldGlobals): DownloadHold | 
       // And the record merges into it — never over it. The drain reads `closed`/`detached` again, so a close or a
       // Detach during the read still wins over a call that started before it.
       applyPending();
+
+      // An approval forgotten while the record was being read may not come back either.
+      for (const [session, record] of Object.entries(stored)) {
+        if (record.need !== undefined && forgotten.has(forgottenKey(session, record.need.tabId))) {
+          delete record.need;
+          storedForgotten = true;
+        }
+      }
+
       restoreSessions({ closed, detached, hold, state, stored });
     } catch {
       // A record that cannot be applied leaves the live hold: fewer tabs are owned, never more.
@@ -296,10 +310,11 @@ export const startDownloadHold = (globals: DownloadHoldGlobals): DownloadHold | 
       // Whatever was registered while the record was applied lands last, over the record's older copy.
       applyPending();
       // A record that already matches the mirror is left alone: a worker that only restored has nothing new to save.
-      if (!sameValue(state, stored)) {
+      if (storedForgotten || !sameValue(state, stored)) {
         void write();
       }
       detached.clear();
+      forgotten.clear();
 
       // Whatever the record said, the hold is answerable now: a decision may wait no longer than the read, and never
       // Hangs on one that threw.
@@ -372,6 +387,30 @@ export const startDownloadHold = (globals: DownloadHoldGlobals): DownloadHold | 
           break;
         }
       }
+    },
+    forgetSessionTab: (session, tabId) => {
+      const liveForgot = hold.forgetSessionTab?.(session, tabId) ?? false;
+      const clearMirror = (): boolean => {
+        const record = state[session];
+
+        if (record?.need?.tabId !== tabId) {
+          return false;
+        }
+
+        delete record.need;
+        void write();
+
+        return true;
+      };
+
+      if (decision.kind === 'restoring') {
+        forgotten.add(forgottenKey(session, tabId));
+        pending.push({ apply: clearMirror, session });
+
+        return liveForgot;
+      }
+
+      return clearMirror() || liveForgot;
     },
     handle: decide,
     navigate: navigation => {

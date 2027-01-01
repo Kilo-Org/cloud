@@ -49,9 +49,10 @@ import {
   RESPONSE_INTERCEPT_STATE_KEY,
 } from './browser-download-intercept-state';
 import type { ResponseInterceptPersistence } from './browser-download-intercept-state';
-import { createDownloadHold } from './browser-download-hold';
+import { createDownloadApprovalStore, createDownloadHold } from './browser-download-hold';
 import type {
   ApprovalNeed,
+  DownloadApprovalStore,
   DownloadHold,
   DownloadHoldNavigation,
   DownloadHoldReport,
@@ -620,6 +621,7 @@ const createFakeDownloads = (
 
 const createHarness = async (
   options: {
+    readonly downloadApprovals?: DownloadApprovalStore | undefined;
     readonly downloadHold?: DownloadHold | undefined;
     readonly downloadsApi?: BrowserDownloadsApi | undefined;
     readonly downloadsGranted?: boolean;
@@ -653,6 +655,9 @@ const createHarness = async (
   const runtime = createBrowserRuntime({
     debuggerApi: options.wrapDebuggerApi?.(cdp.api) ?? cdp.api,
     ...(downloadsApi === undefined ? {} : { downloadsApi }),
+    ...(options.downloadApprovals === undefined
+      ? {}
+      : { downloadApprovals: options.downloadApprovals }),
     ...(options.downloadHold === undefined ? {} : { downloadHold: options.downloadHold }),
     leases,
     ...(options.now === undefined ? {} : { now: options.now }),
@@ -10003,6 +10008,35 @@ describe('agent browser calls', () => {
       result: { error: TAB_TAKEN_ERROR, ok: false },
     });
     expect(cdp.detachedTabs()).toContain(TAB_ID);
+  });
+
+  it('revokes both the runtime and hold approvals issued on the revoked session tab', async () => {
+    const approvals = createDownloadApprovalStore({ now: () => Date.now() });
+    const hold = createDownloadHold({ cancel: async () => {} });
+    const { controller } = createGroups();
+    const { runtime } = await createHarness({
+      downloadApprovals: approvals,
+      downloadHold: hold,
+      tabGroups: controller,
+    });
+    const need: ApprovalNeed = {
+      expiresAt: Date.now() + STEP_TOKEN_TTL_MS,
+      kind: 'armed',
+      session: 'session-1',
+      step: undefined,
+      tabId: TAB_ID,
+      target: { kind: 'exact', url: `${MAIN_ORIGIN}/report.txt` },
+    };
+
+    approvals.arm(need);
+    hold.arm(need);
+    expect(approvals.needOf('session-1')?.kind).toBe('armed');
+    expect(hold.needOf('session-1')?.kind).toBe('armed');
+
+    await runtime.noteTabGroupUpdated(TAB_ID, -1);
+
+    expect(approvals.needOf('session-1')).toBeUndefined();
+    expect(hold.needOf('session-1')).toBeUndefined();
   });
 
   it('revokes only the revoked session retry metadata on a shared tab', async () => {

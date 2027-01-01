@@ -1302,6 +1302,63 @@ describe('the recorded state', () => {
     expect(secondHold.drain('session-1')).toEqual([]);
   });
 
+  it('clears a persisted approval only when the revoked tab matches it', async () => {
+    const storage = makeStorage({});
+    const downloads = makeDownloads();
+    const hold = startChrome(downloads, storage);
+    const persistedNeed = (): unknown => {
+      const record = z
+        .object({})
+        .catchall(z.object({ need: z.unknown().optional() }))
+        .parse(storage.store());
+
+      return record['session-1']?.need;
+    };
+
+    hold.tab(agentTab());
+    hold.arm(armedNeed({ url: 'https://app.example/reports/q4.pdf' }));
+    await hold.flush?.();
+
+    expect(persistedNeed()).toMatchObject({ kind: 'armed', tabId: 7 });
+
+    expect(hold.forgetSessionTab?.('session-1', 8)).toBe(false);
+    await hold.flush?.();
+    expect(hold.needOf('session-1')?.kind).toBe('armed');
+    expect(persistedNeed()).toMatchObject({ kind: 'armed', tabId: 7 });
+
+    expect(hold.forgetSessionTab?.('session-1', 7)).toBe(true);
+    await hold.flush?.();
+    expect(hold.needOf('session-1')).toBeUndefined();
+    expect(persistedNeed()).toBeUndefined();
+  });
+
+  it('keeps a revoked approval forgotten when revocation beats the record read', async () => {
+    const storage = makeStorage({
+      deferred: true,
+      initial: {
+        'session-1': {
+          need: armedNeed({ url: 'https://app.example/reports/q4.pdf' }),
+          owed: [],
+          tabs: [{ page, session: 'session-1', step, tabId: 7 }],
+        },
+      },
+    });
+    const hold = startChrome(makeDownloads(), storage);
+
+    expect(hold.forgetSessionTab?.('session-1', 7)).toBe(false);
+
+    storage.release();
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(hold.needOf('session-1')).toBeUndefined();
+    await hold.flush?.();
+    const record = z
+      .object({})
+      .catchall(z.object({ need: z.unknown().optional() }))
+      .parse(storage.store());
+    expect(record['session-1']?.need).toBeUndefined();
+  });
+
   it('preserves optional step, target, and report fields in a JSON-serialized record', async () => {
     const storedStep = {
       ...step,
@@ -2310,6 +2367,21 @@ describe('a sign-gated settle', () => {
     expect(approvals.needOf('session-1')).toBeUndefined();
     expect(approvals.needOf('session-2')).toStrictEqual(other);
     expect(approvals.forgetSessionTab('session-1', 7)).toBe(false);
+  });
+
+  it('forgets the hold approval issued for a revoked tab only when the tab matches', () => {
+    const downloads = makeDownloads();
+    const { hold } = makeHold(downloads);
+
+    hold.tab(agentTab());
+    hold.arm(armedNeed({ url: attachment }));
+
+    expect(hold.forgetSessionTab).toBeDefined();
+    expect(hold.forgetSessionTab!('session-1', 8)).toBe(false);
+    expect(hold.needOf('session-1')?.kind).toBe('armed');
+    expect(hold.forgetSessionTab!('session-1', 7)).toBe(true);
+    expect(hold.needOf('session-1')).toBeUndefined();
+    expect(hold.forgetSessionTab!('session-1', 7)).toBe(false);
   });
 
   it('wakes an attribution wait as soon as the announcement names the item', async () => {

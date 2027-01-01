@@ -826,20 +826,26 @@ describe('useSubmitReviewMutation (s6 provider arms)', () => {
     );
   });
 
-  it('bitbucket: ignores the reviewed head SHA in the input and the fingerprint', async () => {
+  it('bitbucket: forwards the reviewed head SHA in the input and the fingerprint', async () => {
     scopeOverride = { ref: BITBUCKET_REF, organizationId: 'org-9' };
     providerSubmitReviewMutateMock.mockResolvedValueOnce({ done: true, replayed: false });
     useSubmitReviewMutation(BITBUCKET_REF);
 
+    const expectedHeadSha = 'b'.repeat(40);
     await lastCapturedOptions?.mutationFn?.({
       event: 'approve',
       body: 'LGTM',
-      expectedHeadSha: 'abcdef123456',
+      expectedHeadSha,
     });
-    const sent = providerSubmitReviewMutateMock.mock.calls[0]?.[0] as Record<string, unknown>;
-    expect(sent).not.toHaveProperty('expectedHeadSha');
+    expect(providerSubmitReviewMutateMock).toHaveBeenCalledWith({
+      ...BITBUCKET_IDENTITY,
+      event: 'approve',
+      body: 'LGTM',
+      expectedHeadSha,
+      operationKey: 'hoisted-op-key',
+    });
     expect(hoistedKeys.getKey).toHaveBeenCalledWith(
-      '{"resource":["bitbucket","acme","widgets",77],"event":"approve","body":"LGTM"}'
+      `{"resource":["bitbucket","acme","widgets",77],"event":"approve","body":"LGTM","commitSha":"${expectedHeadSha}"}`
     );
   });
 

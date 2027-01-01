@@ -85,11 +85,11 @@ export function secretCrudChallengeLookup(
     const proofOptions = validateBrokerProofOptions(
       typeof brokerProof === 'function' ? brokerProof() : brokerProof
     );
-    // Opt in to the requester/reason/ticket context (`x-sts-challenge-context: 1` on the
-    // HTTP form of this pattern): this consumer's schema accepts the extra fields, and an
-    // older STS simply ignores the option and answers the legacy six-field view. The caller
-    // proof is a fresh trailing argument, minted per call. The deadline bounds a stalled
-    // service-binding call; a late answer is disposed by raceRpcCall without use.
+    // Opt in to the requester/reason/ticket context solely via the `{ includeContext: true }`
+    // broker RPC option: this consumer's schema accepts the extra fields, and an older STS
+    // simply ignores the option and answers the legacy six-field view. The caller proof is a
+    // fresh trailing argument, minted per call. The deadline bounds a stalled service-binding
+    // call; a late answer is disposed by raceRpcCall without use.
     const raced = await raceRpcCall(
       async () =>
         lookup.call(

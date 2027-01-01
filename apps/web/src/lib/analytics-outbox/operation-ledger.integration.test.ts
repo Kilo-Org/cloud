@@ -1851,6 +1851,94 @@ describe('operation ledger (integration)', () => {
     );
   });
 
+  it('shallow-merges canonical results and persists outcome codes in the batch fast path', async () => {
+    const first = await admitOperation(db, {
+      userId: 'batch-canonical-first-user',
+      domain: SESSION_DOMAIN,
+      intent: 'create_cloud',
+      operationKey: randomUUID(),
+      taxonomy: 'safe-retry',
+      leaseSeconds: 60,
+      initialCanonicalResult: {
+        untouched: { keep: true },
+        overlapping: 'before',
+        nested: { keepNested: true, replaced: 1 },
+      },
+    });
+    const second = await admitOperation(db, {
+      userId: 'batch-canonical-second-user',
+      domain: SESSION_DOMAIN,
+      intent: 'create_cloud',
+      operationKey: randomUUID(),
+      taxonomy: 'safe-retry',
+      leaseSeconds: 60,
+      initialCanonicalResult: { untouched: 'second' },
+    });
+    if (first.admission !== 'admitted' || second.admission !== 'admitted') {
+      throw new Error('Expected admissions');
+    }
+    await db
+      .update(operation_ledgers)
+      .set({ outcome_code: 'stale' })
+      .where(eq(operation_ledgers.id, second.row.id));
+
+    const { result: settled, statements } = await measureStatements(() =>
+      settleOperationsBatch(db, [
+        {
+          rowId: first.row.id,
+          status: 'completed',
+          outcomeCode: 'session_created',
+          canonicalResult: {
+            overlapping: 'after',
+            nested: { replaced: 2, addedNested: true },
+            added: 'new',
+          },
+        },
+        {
+          rowId: second.row.id,
+          status: 'failed',
+          canonicalResult: { added: 'second-new' },
+        },
+      ])
+    );
+
+    expect(statements).toBe(1);
+    const settledById = new Map(settled.map(row => [row.id, row]));
+    expect([...settledById.keys()].sort()).toEqual([first.row.id, second.row.id].sort());
+
+    const expectedByType = {
+      first: {
+        status: 'completed',
+        outcome_code: 'session_created',
+        canonical_result: {
+          untouched: { keep: true },
+          overlapping: 'after',
+          nested: { replaced: 2, addedNested: true },
+          added: 'new',
+        },
+      },
+      second: {
+        status: 'failed',
+        outcome_code: null,
+        canonical_result: { untouched: 'second', added: 'second-new' },
+      },
+    } as const;
+
+    for (const [rowId, expected] of [
+      [first.row.id, expectedByType.first],
+      [second.row.id, expectedByType.second],
+    ] as const) {
+      const returned = settledById.get(rowId);
+      expect(returned).toMatchObject(expected);
+      const [persisted] = await db
+        .select()
+        .from(operation_ledgers)
+        .where(eq(operation_ledgers.id, rowId));
+      expect(persisted).toEqual(returned);
+      expect(persisted).toMatchObject(expected);
+    }
+  });
+
   it('rolls back every batch row when the outbox insert fails in PostgreSQL', async () => {
     const first = await admitSession('batch-outbox-failure-first-user');
     const second = await admitSession('batch-outbox-failure-second-user');

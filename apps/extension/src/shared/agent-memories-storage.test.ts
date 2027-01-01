@@ -6,6 +6,8 @@ import {
   MAX_MEMORY_NOTE_LENGTH,
   MAX_MEMORY_PAGE_TITLE_LENGTH,
   agentMemoryInputSchema,
+  extractMemorySearchTokens,
+  invalidateMemorySearchTokenCache,
   sanitizeMemoryPageTitle,
   storedAgentMemoriesSchema,
 } from './agent-memories';
@@ -365,6 +367,72 @@ describe('agent memories storage', () => {
       expect(getItem).toHaveBeenCalledTimes(4);
     } finally {
       now.mockRestore();
+    }
+  });
+
+  it('invalidates only changed memory search tokens on local mutations', async () => {
+    invalidateMemorySearchTokenCache();
+    const storage = createStorage();
+    const first: AgentMemory = {
+      ...baseInput,
+      id: 'keep-first',
+      text: 'alpha first',
+    };
+    const second: AgentMemory = {
+      ...baseInput,
+      id: 'keep-second',
+      text: 'beta second',
+    };
+    await saveAgentMemories(storage, [first, second]);
+    const toLowerCase = vi.spyOn(String.prototype, 'toLowerCase');
+    try {
+      extractMemorySearchTokens(first);
+      extractMemorySearchTokens(second);
+
+      const added = await addAgentMemory(storage, {
+        ...baseInput,
+        createdAt: baseInput.createdAt + 1,
+        text: 'gamma added',
+      });
+      toLowerCase.mockClear();
+      extractMemorySearchTokens(first);
+      extractMemorySearchTokens(second);
+      expect(toLowerCase).not.toHaveBeenCalled();
+      extractMemorySearchTokens(added);
+      // eslint-disable-next-line vitest/prefer-called-once -- Only the newly added memory is re-tokenized.
+      expect(toLowerCase).toHaveBeenCalledTimes(1);
+
+      await deleteAgentMemory(storage, added.id);
+      toLowerCase.mockClear();
+      extractMemorySearchTokens(first);
+      extractMemorySearchTokens(second);
+      expect(toLowerCase).not.toHaveBeenCalled();
+      await expect(loadAgentMemoryById(storage, added.id)).resolves.toBeUndefined();
+
+      const changedFirst: AgentMemory = { ...first, text: 'delta changed' };
+      await saveAgentMemories(storage, [changedFirst, second]);
+      toLowerCase.mockClear();
+      expect(extractMemorySearchTokens(changedFirst)).toStrictEqual([
+        'delta',
+        'changed',
+        'https',
+        'example',
+        'com',
+        'path',
+      ]);
+      expect(extractMemorySearchTokens(second)).toStrictEqual([
+        'beta',
+        'second',
+        'https',
+        'example',
+        'com',
+        'path',
+      ]);
+      // eslint-disable-next-line vitest/prefer-called-times -- Both incoming memories are re-tokenized once.
+      expect(toLowerCase).toHaveBeenCalledTimes(2);
+    } finally {
+      toLowerCase.mockRestore();
+      invalidateMemorySearchTokenCache();
     }
   });
 

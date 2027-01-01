@@ -222,8 +222,17 @@ const isEntryCurrent = (
   entry.generation === generation &&
   entry.accountGeneration === accountScopeGeneration();
 
-export const invalidateAgentMemoriesCache = (storageArea?: AgentMemoriesStorageArea): void => {
-  invalidateMemorySearchTokenCache();
+export const invalidateAgentMemoriesCache = (
+  storageArea?: AgentMemoriesStorageArea,
+  memoryIds?: readonly string[]
+): void => {
+  if (memoryIds === undefined) {
+    invalidateMemorySearchTokenCache();
+  } else {
+    for (const memoryId of memoryIds) {
+      invalidateMemorySearchTokenCache(memoryId);
+    }
+  }
   if (storageArea !== undefined) {
     const entry = cacheEntries.get(storageArea);
     if (entry !== undefined) {
@@ -292,9 +301,10 @@ export const saveAgentMemories = async (
   if (!isScopeCurrent(scope)) {
     return;
   }
-  invalidateAgentMemoriesCache(storageArea);
+  const memoryIds = normalized.map(memory => memory.id);
+  invalidateAgentMemoriesCache(storageArea, memoryIds);
   await storageArea.setItem(scope.memoriesKey, normalized);
-  invalidateAgentMemoriesCache(storageArea);
+  invalidateAgentMemoriesCache(storageArea, memoryIds);
 };
 
 const loadMemoriesForScope = async (
@@ -336,9 +346,9 @@ export const addAgentMemory = async (
 
   const memory = toAgentMemory(agentMemorySchema.parse(candidate));
   if (isScopeCurrent(scope)) {
-    invalidateAgentMemoriesCache(storageArea);
+    invalidateAgentMemoriesCache(storageArea, [memory.id]);
     await storageArea.setItem(scope.memoriesKey, [...memories, memory]);
-    invalidateAgentMemoriesCache(storageArea);
+    invalidateAgentMemoriesCache(storageArea, [memory.id]);
   }
   return memory;
 };
@@ -352,12 +362,12 @@ export const deleteAgentMemory = async (
   if (!isScopeCurrent(scope)) {
     return;
   }
-  invalidateAgentMemoriesCache(storageArea);
+  invalidateAgentMemoriesCache(storageArea, [id]);
   await storageArea.setItem(
     scope.memoriesKey,
     memories.filter(memory => memory.id !== id)
   );
-  invalidateAgentMemoriesCache(storageArea);
+  invalidateAgentMemoriesCache(storageArea, [id]);
 };
 
 export const savePendingAgentMemoryDraft = async (

@@ -439,10 +439,21 @@ describe('account API authentication', () => {
     const proof = await dpopProofFor(fixture, htu, `acct-dpop-${crypto.randomUUID()}`, 'POST');
     let held = false;
     const events: string[] = [];
+    // The body's first chunk is queued; the stream asks for more only once the handler has taken
+    // it and waits on the rest, which is after the held connection has been released.
+    const reachedBody = Promise.withResolvers<void>();
     let bodyController: ReadableStreamDefaultController<Uint8Array> | undefined;
     const body = new ReadableStream<Uint8Array>({
       start(controller) {
         bodyController = controller;
+        controller.enqueue(
+          new TextEncoder().encode(
+            JSON.stringify({ name: 'ci', scope: KILO_GATEWAY_INFERENCE_SCOPE })
+          )
+        );
+      },
+      pull() {
+        reachedBody.resolve();
       },
     });
     const store = fakeAccount({
@@ -481,12 +492,9 @@ describe('account API authentication', () => {
       }),
       accountDeps
     );
-    await new Promise(resolve => setTimeout(resolve, 0));
+    await reachedBody.promise;
     expect(events).toEqual(['consume', 'release']);
     expect(held).toBe(false);
-    bodyController?.enqueue(
-      new TextEncoder().encode(JSON.stringify({ name: 'ci', scope: KILO_GATEWAY_INFERENCE_SCOPE }))
-    );
     bodyController?.close();
     const response = await pending;
     expect(response.status).toBe(201);

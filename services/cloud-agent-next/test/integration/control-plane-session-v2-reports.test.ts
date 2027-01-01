@@ -86,6 +86,9 @@ async function installCapturedQueues(stub: DurableObjectStub<SandboxSessionV2>):
       send: async (report: CloudAgentQueueReport) => {
         captured.reports.push(report);
       },
+      sendBatch: async (messages: Iterable<{ body: CloudAgentQueueReport }>) => {
+        for (const message of messages) captured.reports.push(message.body);
+      },
     } as never;
     instance.env.CALLBACK_QUEUE = {
       send: async (job: CallbackJob) => {
@@ -125,7 +128,12 @@ async function installQueues(
   sendCallback: (job: CallbackJob) => Promise<void>
 ): Promise<void> {
   await runInDurableObject(stub, instance => {
-    instance.env.CLOUD_AGENT_REPORT_QUEUE = { send: sendReport } as never;
+    instance.env.CLOUD_AGENT_REPORT_QUEUE = {
+      send: sendReport,
+      sendBatch: async (messages: Iterable<{ body: CloudAgentQueueReport }>) => {
+        for (const message of messages) await sendReport(message.body);
+      },
+    } as never;
     instance.env.CALLBACK_QUEUE = { send: sendCallback } as never;
   });
 }

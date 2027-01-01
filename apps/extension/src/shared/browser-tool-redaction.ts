@@ -498,8 +498,11 @@ const redactBodyText = (text: string): RedactedBody | undefined => {
 };
 
 /**
- * Returns the body text with the value of every field whose key matches a
- * listed fragment replaced, or `undefined` when the text is not structured.
+ * Returns the body text with the values of sensitive fields and PEM
+ * private-key blocks replaced across JSON, form, multipart, and unstructured
+ * text. A parsed JSON container is returned reserialized even when nothing
+ * matched; `undefined` is returned only when the text is not a parsed JSON
+ * container and nothing matched.
  */
 export const redactSensitiveBody = (text: string): string | undefined => redactBodyText(text)?.text;
 
@@ -559,9 +562,11 @@ export const renderResponseBody = (body: string, base64Encoded: boolean | undefi
 
 /**
  * Replaces urlencoded and multipart form field values whose name matches a
- * listed fragment. Multipart detection is anchored to a real delimiter line;
- * anything else is treated as urlencoded and redacted pair by pair, so a
- * stray non-pair segment never disables the pass.
+ * listed fragment, or whose value carries PEM private-key material under any
+ * name, including percent-encoded urlencoded values. Multipart detection is
+ * anchored to a real delimiter line; anything else is treated as urlencoded
+ * and redacted pair by pair, so a stray non-pair segment never disables the
+ * pass.
  */
 const redactFormBody = (text: string): string | undefined => {
   // A line of `--<boundary>` delimiters plus a part header marks a multipart

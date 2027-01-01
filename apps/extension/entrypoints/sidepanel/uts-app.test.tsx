@@ -4,6 +4,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type * as AccountStorageModule from '@/src/shared/account-storage';
 import { ACCOUNT_MIGRATION_KEY } from '@/src/shared/account-lifecycle';
 import { UTS_TARGETS } from '@/src/shared/uts-target';
 import { UtsApp } from './uts-app';
@@ -94,12 +95,14 @@ vi.mock('./account-state', () => ({
     state.clearAccountScopedState(queryClient, subject),
 }));
 
-vi.mock('@/src/shared/account-storage', () => ({
-  LEGACY_ACCOUNT_FENCE_KEY: 'local:kiloLegacyAccountFence',
-  RETIRED_AUTH_STORAGE_KEY: 'local:kiloAuth',
-  migrateAccountStorage: () => state.migrate(),
-  quarantineAccountStorage: () => state.quarantine(),
-}));
+vi.mock('@/src/shared/account-storage', async importOriginal => {
+  const actual = await importOriginal<typeof AccountStorageModule>();
+  return {
+    ...actual,
+    migrateAccountStorage: () => state.migrate(),
+    quarantineAccountStorage: () => state.quarantine(),
+  };
+});
 
 vi.mock('@/src/shared/uts-org-session', () => ({
   retireUtsOrgSessions: () => state.retireOrgSessions(),

@@ -31,13 +31,9 @@ import type {
   CleanupIntent,
   CleanupReason,
 } from '@/src/shared/account-lifecycle';
+import { setAccountScope } from '@/src/shared/account-scope';
 import {
-  ACCOUNT_SCOPED_STORE_KEYS,
-  AGENT_CONVERSATION_ITEM_STORE_KEY,
-  AGENT_WORKFLOW_ITEM_STORE_KEY,
-  setAccountScope,
-} from '@/src/shared/account-scope';
-import {
+  hasUnkeyedAccountStores,
   LEGACY_ACCOUNT_FENCE_KEY,
   migrateAccountStorage,
   quarantineAccountStorage,
@@ -197,24 +193,6 @@ const signOutRevocationKey = (
   environment: UtsTarget['environment'],
   grantId: string | null
 ): string => `${environment}\n${grantId ?? 'unidentified'}`;
-
-const isStoredValue = (value: unknown): boolean => value !== null && value !== undefined;
-
-const UNKEYED_ITEM_PREFIXES = [
-  AGENT_CONVERSATION_ITEM_STORE_KEY,
-  AGENT_WORKFLOW_ITEM_STORE_KEY,
-].map(key => `${key.slice('local:'.length)}::`);
-
-const hasUnkeyedAccountStores = async (): Promise<boolean> => {
-  const snapshot = await storage.snapshot('local');
-  return (
-    ACCOUNT_SCOPED_STORE_KEYS.some(key => isStoredValue(snapshot[key.slice('local:'.length)])) ||
-    Object.entries(snapshot).some(
-      ([name, value]) =>
-        UNKEYED_ITEM_PREFIXES.some(prefix => name.startsWith(prefix)) && isStoredValue(value)
-    )
-  );
-};
 
 const signedInState = (
   status: Extract<UtsSessionStatus, { kind: 'signedIn' }>
@@ -812,7 +790,7 @@ export function UtsApp({ target }: { readonly target: UtsTarget }): JSX.Element 
                 (await isMigrationComplete(storage, grant.subject));
               if (
                 !migrationComplete &&
-                (owner?.subject !== grant.subject || (await hasUnkeyedAccountStores()))
+                (owner?.subject !== grant.subject || (await hasUnkeyedAccountStores(storage)))
               ) {
                 /*
                  * A completed marker skips the full scan; unkeyed stores from a newly scoped

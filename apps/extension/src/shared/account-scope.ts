@@ -3,13 +3,20 @@
  * mounted can only ever write its own account's keys: a stale document or a stale result cannot
  * put data back under another account's key, and a cleanup deletes exactly one account's key set.
  */
+export const ACCOUNT_ITEM_STORE_KEYS = Object.freeze([
+  'local:kiloAgentConversationItem',
+  'local:kiloAgentWorkflowItem',
+] as const);
+export const AGENT_CONVERSATION_ITEM_STORE_KEY = ACCOUNT_ITEM_STORE_KEYS[0];
+export const AGENT_WORKFLOW_ITEM_STORE_KEY = ACCOUNT_ITEM_STORE_KEYS[1];
+
 export const ACCOUNT_STORE_KEYS = {
   agentConversation: 'local:kiloAgentConversation',
-  agentConversationItem: 'local:kiloAgentConversationItem',
+  agentConversationItem: AGENT_CONVERSATION_ITEM_STORE_KEY,
   agentConversations: 'local:kiloAgentConversations',
   agentDrafts: 'local:kiloAgentDrafts',
   agentMemories: 'local:kiloAgentMemories',
-  agentWorkflowItem: 'local:kiloAgentWorkflowItem',
+  agentWorkflowItem: AGENT_WORKFLOW_ITEM_STORE_KEY,
   agentWorkflows: 'local:kiloAgentWorkflows',
   agentWorkflowsIndex: 'local:kiloAgentWorkflowsIndex',
   agentWorkflowsIndexRevision: 'local:kiloAgentWorkflowsIndexRevision',
@@ -25,8 +32,6 @@ export type AccountScopedStoreKey = (typeof ACCOUNT_STORE_KEYS)[keyof typeof ACC
 export const ACCOUNT_SCOPED_STORE_KEYS = Object.freeze(
   Object.values(ACCOUNT_STORE_KEYS) as readonly AccountScopedStoreKey[]
 );
-export const AGENT_CONVERSATION_ITEM_STORE_KEY = ACCOUNT_STORE_KEYS.agentConversationItem;
-export const AGENT_WORKFLOW_ITEM_STORE_KEY = ACCOUNT_STORE_KEYS.agentWorkflowItem;
 
 const itemStoreKey = (
   base: (typeof ACCOUNT_STORE_KEYS)[keyof typeof ACCOUNT_STORE_KEYS],
@@ -90,7 +95,7 @@ const decodeAccountSubject = (value: string): string => {
 /** The account a scoped key belongs to, or `null` for an unkeyed (legacy) key. */
 export const scopedKeyAccount = (key: string): string | null => {
   for (const base of ACCOUNT_SCOPED_STORE_KEYS) {
-    if (base === AGENT_CONVERSATION_ITEM_STORE_KEY || base === AGENT_WORKFLOW_ITEM_STORE_KEY) {
+    if (ACCOUNT_ITEM_STORE_KEYS.some(itemKey => itemKey === base)) {
       if (key.startsWith(`${base}::`)) {
         return null;
       }

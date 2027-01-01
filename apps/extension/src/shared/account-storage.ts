@@ -1,8 +1,7 @@
 import { ACCOUNT_CLEANUP_KEY, ACCOUNT_MIGRATION_KEY, ACCOUNT_OWNER_KEY } from './account-lifecycle';
 import {
+  ACCOUNT_ITEM_STORE_KEYS,
   ACCOUNT_SCOPED_STORE_KEYS,
-  AGENT_CONVERSATION_ITEM_STORE_KEY,
-  AGENT_WORKFLOW_ITEM_STORE_KEY,
   scopedKeyAccount,
 } from './account-scope';
 import { LOCAL_AGENT_ENDPOINTS_STORAGE_KEY } from './local-agents/endpoints';
@@ -53,6 +52,24 @@ export const LEGACY_ACCOUNT_FENCE_KEY: LocalStorageKey = 'local:kiloLegacyAccoun
 /** Quarantined legacy stores are recoverable data and survive every cleanup. */
 export const QUARANTINED_STORAGE_PREFIX = 'local:kiloQuarantined:';
 
+const isStoredValue = (value: unknown): boolean => value !== null && value !== undefined;
+
+const UNKEYED_ITEM_PREFIXES = ACCOUNT_ITEM_STORE_KEYS.map(key => `${key.slice('local:'.length)}::`);
+
+/* Whether any scoped store still sits under an unkeyed legacy key. */
+export const hasUnkeyedAccountStores = async (
+  storageArea: AccountStorageArea
+): Promise<boolean> => {
+  const snapshot = await storageArea.snapshot('local');
+  return (
+    ACCOUNT_SCOPED_STORE_KEYS.some(key => isStoredValue(snapshot[key.slice('local:'.length)])) ||
+    Object.entries(snapshot).some(
+      ([name, value]) =>
+        UNKEYED_ITEM_PREFIXES.some(prefix => name.startsWith(prefix)) && isStoredValue(value)
+    )
+  );
+};
+
 /*
  * Removes every non-exempt `local:` key of the account being cleaned: the subject's scoped keys
  * and all unkeyed keys (owner null, including unlisted keys). Device-owned local-agent keys,
@@ -95,30 +112,26 @@ export const migrateAccountStorage = async (
       return [[base as LocalStorageKey, `${base}:${subject}` as LocalStorageKey, snapshot[name]]];
     }
   );
-  const itemMoves = [AGENT_CONVERSATION_ITEM_STORE_KEY, AGENT_WORKFLOW_ITEM_STORE_KEY].flatMap(
-    base => {
-      const itemPrefix = `${base.slice('local:'.length)}::`;
-      const itemNamePrefix = `${base.slice('local:'.length)}:${encodeURIComponent(subject)}::`;
-      return Object.keys(snapshot).flatMap(
-        (name): [LocalStorageKey, LocalStorageKey, unknown][] => {
-          if (!name.startsWith(itemPrefix)) {
-            return [];
-          }
-          const suffix = name.slice(itemPrefix.length);
-          if (Object.hasOwn(snapshot, `${itemNamePrefix}${suffix}`)) {
-            return [];
-          }
-          return [
-            [
-              `local:${name}` as LocalStorageKey,
-              `local:${itemNamePrefix}${suffix}` as LocalStorageKey,
-              snapshot[name],
-            ],
-          ];
-        }
-      );
-    }
-  );
+  const itemMoves = ACCOUNT_ITEM_STORE_KEYS.flatMap(base => {
+    const itemPrefix = `${base.slice('local:'.length)}::`;
+    const itemNamePrefix = `${base.slice('local:'.length)}:${encodeURIComponent(subject)}::`;
+    return Object.keys(snapshot).flatMap((name): [LocalStorageKey, LocalStorageKey, unknown][] => {
+      if (!name.startsWith(itemPrefix)) {
+        return [];
+      }
+      const suffix = name.slice(itemPrefix.length);
+      if (Object.hasOwn(snapshot, `${itemNamePrefix}${suffix}`)) {
+        return [];
+      }
+      return [
+        [
+          `local:${name}` as LocalStorageKey,
+          `local:${itemNamePrefix}${suffix}` as LocalStorageKey,
+          snapshot[name],
+        ],
+      ];
+    });
+  });
   const allMoves = [...moves, ...itemMoves];
   await Promise.all(
     allMoves.map(async ([, target, value]) => {

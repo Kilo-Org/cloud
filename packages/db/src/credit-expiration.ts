@@ -612,7 +612,13 @@ function openCreditLotsQuery(
   owner: CreditOwner,
   fromDb: CreditLotQueryable,
   expiryCondition: SQL,
-  closed = openCreditLotClosures(owner, fromDb)
+  {
+    closed = openCreditLotClosures(owner, fromDb),
+    matchClosureOwner = true,
+  }: {
+    closed?: ReturnType<typeof openCreditLotClosures>;
+    matchClosureOwner?: boolean;
+  } = {}
 ) {
   return fromDb
     .select(expiringTransactionColumns)
@@ -620,7 +626,7 @@ function openCreditLotsQuery(
     .leftJoinLateral(
       closed,
       and(
-        eq(closed.owner, owner.id),
+        matchClosureOwner ? eq(closed.owner, owner.id) : undefined,
         inArray(closed.credit_category, [...CREDIT_EXPIRATION_CLOSURE_CATEGORIES])
       )
     )
@@ -677,12 +683,16 @@ export async function reconcileCreditExpirationsInTransaction(
   // baseline propagation from usage claimed by due lots, and loading them on
   // every not-due scan would pull each owner's full positive history. The
   // literal amount predicate matches the partial positive-expiry indexes.
+  // Reconcile matches closures by `original_transaction_id` regardless of the closure's owner
+  // column. The unique link index means any closure row already closed the lot; matching only the
+  // owner would reopen legacy mismatched closures (for example an organization expiration without
+  // `organization_id`) and emit a duplicate closing row that violates that index.
   const closed = openCreditLotClosures(owner, tx);
   const expiringLots = await openCreditLotsQuery(
     owner,
     tx,
     isNotNull(creditTransactionsTable.expiry_date),
-    closed
+    { closed, matchClosureOwner: false }
   );
   const somethingDue = expiringLots.some(
     lot => lot.expiry_date !== null && new Date(lot.expiry_date) <= now
@@ -690,12 +700,10 @@ export async function reconcileCreditExpirationsInTransaction(
   const transactions = somethingDue
     ? [
         ...expiringLots,
-        ...(await openCreditLotsQuery(
-          owner,
-          tx,
-          isNull(creditTransactionsTable.expiry_date),
-          closed
-        )),
+        ...(await openCreditLotsQuery(owner, tx, isNull(creditTransactionsTable.expiry_date), {
+          closed,
+          matchClosureOwner: false,
+        })),
       ]
     : expiringLots;
   const result = computeExpiration(

@@ -214,8 +214,10 @@ Run `pnpm dev:status` to get the web app's port.
 
 The local STS broker, UTS issuer, revocation feed, synthetic manager, and Session Ingest listen on
 ports `8825`, `8800`, `8801`, `8826`, and `8821`, each plus the worktree's `KILO_PORT_OFFSET`.
-The local identity Postgres listens on `55432` plus the same offset. Offset worktrees can
-therefore run their identity stacks side by side without port conflicts. Do not point a local
+At offset zero the identity stack uses ports 8825, 8800, 8801, 8826 and 8821. The local identity
+Postgres listens on `55432` plus the same offset. Offset worktrees can therefore run their
+identity stacks side by side without port conflicts; read the current ports from
+`pnpm dev:status --json` and use each port on `localhost` for its origin. Do not point a local
 client at a hosted issuer to resolve a port conflict.
 
 The Workers that use this stack run from generated dev-only profiles. The

@@ -44,6 +44,15 @@ const foregroundRefresh = vi.hoisted(() => ({
     options?: { recoveryScope?: boolean; onRefresh?: () => void | Promise<void> };
   }[],
 }));
+const creditHistoryForegroundRefreshKeysSentinel = vi.hoisted(() => {
+  const deductionKey = [['user', 'getCreditDeductionHistorySentinel']] as const;
+  const purchaseKey = [['user', 'getCreditPurchaseHistorySentinel']] as const;
+  return { deductionKey, purchaseKey, keys: [deductionKey, purchaseKey] as const };
+});
+vi.mock('@/lib/credit-history-query-key', () => ({
+  CREDIT_HISTORY_FOREGROUND_REFRESH_KEYS: creditHistoryForegroundRefreshKeysSentinel.keys,
+}));
+
 vi.mock('@/lib/hooks/use-route-foreground-refresh', () => ({
   useRouteForegroundRefresh: (
     keys: readonly (readonly unknown[])[],
@@ -420,10 +429,7 @@ describe('PersonalCreditHistoryScreen foreground refresh', () => {
     const registration = foregroundRefresh.calls.findLast(
       call => call.options?.onRefresh !== undefined
     );
-    expect(registration?.keys).toEqual([
-      [['user', 'getCreditDeductionHistory']],
-      [['user', 'getCreditPurchaseHistory']],
-    ]);
+    expect(registration?.keys).toEqual(creditHistoryForegroundRefreshKeysSentinel.keys);
     expect(registration?.options?.recoveryScope).toBe(false);
     const onRefresh = registration?.options?.onRefresh;
     if (!onRefresh) {
@@ -467,8 +473,8 @@ describe('PersonalCreditHistoryScreen foreground refresh', () => {
       };
     };
 
-    const deductions = probe([['user', 'getCreditDeductionHistory']]);
-    const purchases = probe([['user', 'getCreditPurchaseHistory']]);
+    const deductions = probe(creditHistoryForegroundRefreshKeysSentinel.deductionKey);
+    const purchases = probe(creditHistoryForegroundRefreshKeysSentinel.purchaseKey);
     const prime = async (p: ReturnType<typeof probe>) => {
       await p.observer.refetch();
       await p.observer.fetchNextPage();

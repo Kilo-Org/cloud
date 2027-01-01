@@ -40,15 +40,16 @@ export function findReviewComputeOption(
 }
 
 /**
- * Why an option cannot be used for reviews. The offer's own reason wins; a
- * review-ineligible allocation otherwise reports the shared eligibility reason
- * instead of appearing offered.
+ * Why an option cannot be used for reviews. A review-ineligible allocation
+ * reports the shared eligibility reason instead of appearing offered, even
+ * when the server reports a reason; review-eligible offers otherwise report
+ * the offer's own reason.
  */
 export function reviewComputeOptionReason(option: SandboxSelectionOption): string | undefined {
   const allocation = getSandboxAllocation(option.allocation);
-  const reportedReason = option.unavailableReason ?? option.repositoryUnavailableReason;
-  if (reportedReason !== undefined) return reportedReason;
-  return reviewComputeAllocationReason(allocation);
+  const eligibilityReason = reviewComputeAllocationReason(allocation);
+  if (eligibilityReason !== undefined) return eligibilityReason;
+  return option.unavailableReason ?? option.repositoryUnavailableReason;
 }
 
 /**

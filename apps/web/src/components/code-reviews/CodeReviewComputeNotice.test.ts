@@ -12,6 +12,9 @@ let CodeReviewComputeNotice: typeof CodeReviewComputeNoticeComponent;
 let reviewComputeNoticeKind: typeof ReviewComputeNoticeKindFn;
 let reviewComputeRatePlan: typeof ReviewComputeRatePlanFn;
 
+type Capabilities = NonNullable<Parameters<typeof reviewComputeNoticeKind>[1]>;
+type AllocationRequest = Capabilities['options'][number]['allocation'];
+
 beforeAll(async () => {
   ({ CodeReviewComputeNotice, reviewComputeNoticeKind, reviewComputeRatePlan } =
     await import('./CodeReviewComputeNotice'));
@@ -216,6 +219,31 @@ describe('reviewComputeNoticeKind', () => {
     expect(reviewComputeNoticeKind('aws-ec2-4g', sessionCapabilities)).toEqual({
       kind: 'fallback',
       reason: 'AWS is not enabled for this repository',
+    });
+  });
+
+  it('reports ineligible offers by their canonical reason before any server reason', () => {
+    const sessionCapabilities = {
+      enabled: true,
+      options: [
+        {
+          allocation: getSandboxAllocationRequest('cloudflare-containers-standard-3'),
+          unavailableReason: UNAVAILABLE_REASON,
+        },
+        {
+          allocation: getSandboxAllocationRequest('vercel-large') as unknown as AllocationRequest,
+          unavailableReason: UNAVAILABLE_REASON,
+        },
+      ],
+    };
+
+    expect(
+      reviewComputeNoticeKind('cloudflare-containers-standard-3', sessionCapabilities)
+    ).toEqual({ kind: 'fallback', reason: KILO_HOSTED_REASON });
+    expect(reviewComputeNoticeKind('vercel-large', sessionCapabilities)).toEqual({
+      kind: 'fallback',
+      reason:
+        'This compute provider is not available for code reviews. Choose Kilo default or a supported BYOC allocation.',
     });
   });
 

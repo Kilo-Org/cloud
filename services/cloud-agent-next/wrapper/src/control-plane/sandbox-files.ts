@@ -1,4 +1,4 @@
-import fs, { type Stats } from 'node:fs';
+import fs, { type Dirent, type Stats } from 'node:fs';
 import path from 'node:path';
 import type * as BunFFI from 'bun:ffi';
 import {
@@ -622,6 +622,13 @@ export function lstatPinnedChildAt(parentFd: number, name: string): PinnedStatRe
   const libc = loadLibc();
   if (libc === null) return { ok: false, code: null };
   const flags = flagsForArch();
+  if (typeof libc.fstatat === 'function') {
+    const buffer = Buffer.alloc(STAT_BUFFER_BYTES);
+    if (libc.fstatat(parentFd, cstring(name), buffer, flags.AT_SYMLINK_NOFOLLOW) < 0) {
+      return { ok: false, code: errnoCode(libc.errno()) };
+    }
+    return { ok: true, stat: decodedStats(buffer) };
+  }
   if (process.platform === 'darwin') return lstatDarwinChildAt(libc, parentFd, name, flags);
   const probe = libc.openat(parentFd, cstring(name), probeOpenFlags(flags), 0);
   if (probe >= 0) {
@@ -820,6 +827,59 @@ function darwinStats(buffer: Buffer): Stats {
     timespecMs(view, 64),
     timespecMs(view, 80)
   );
+}
+
+/**
+ * Decodes Linux's `struct stat` for the architectures the wrapper runs on.
+ * x86-64 and asm-generic (AArch64) order the fields differently, so both
+ * layouts are decoded explicitly.
+ */
+function linuxStats(buffer: Buffer): Stats {
+  const view = new DataView(buffer.buffer, buffer.byteOffset, buffer.byteLength);
+  if (process.arch === 'arm64') {
+    const atimeMs = timespecMs(view, 72);
+    const mtimeMs = timespecMs(view, 88);
+    const ctimeMs = timespecMs(view, 104);
+    return new StatsConstructor(
+      Number(view.getBigUint64(0, true)),
+      view.getUint32(16, true),
+      view.getUint32(20, true),
+      view.getUint32(24, true),
+      view.getUint32(28, true),
+      Number(view.getBigUint64(32, true)),
+      view.getInt32(56, true),
+      Number(view.getBigUint64(8, true)),
+      Number(view.getBigInt64(48, true)),
+      Number(view.getBigInt64(64, true)),
+      atimeMs,
+      mtimeMs,
+      ctimeMs,
+      ctimeMs
+    );
+  }
+  const atimeMs = timespecMs(view, 72);
+  const mtimeMs = timespecMs(view, 88);
+  const ctimeMs = timespecMs(view, 104);
+  return new StatsConstructor(
+    Number(view.getBigUint64(0, true)),
+    view.getUint32(24, true),
+    Number(view.getBigUint64(16, true)),
+    view.getUint32(28, true),
+    view.getUint32(32, true),
+    Number(view.getBigUint64(40, true)),
+    Number(view.getBigInt64(56, true)),
+    Number(view.getBigUint64(8, true)),
+    Number(view.getBigInt64(48, true)),
+    Number(view.getBigInt64(64, true)),
+    atimeMs,
+    mtimeMs,
+    ctimeMs,
+    ctimeMs
+  );
+}
+
+function decodedStats(buffer: Buffer): Stats {
+  return process.platform === 'darwin' ? darwinStats(buffer) : linuxStats(buffer);
 }
 
 function lstatDarwinChildAt(
@@ -1777,6 +1837,66 @@ const MAX_TREE_ENTRIES = 10_000;
 const COPY_BUFFER_BYTES = 64 * 1024;
 /** Linux and macOS refuse a longer path segment with ENAMETOOLONG. */
 const NAME_MAX = 255;
+const LIST_SNAPSHOT_TTL_MS = 1_000;
+const MAX_LIST_SNAPSHOTS = 32;
+const MAX_LIST_SNAPSHOT_ENTRIES = 4_096;
+const MAX_LIST_CACHE_ENTRIES = 8_192;
+const REMOVE_YIELD_INTERVAL = 32;
+
+type ListedEntryKind = SandboxFileEntry['type'] | 'unknown';
+type ListedEntry = { name: string; kind: ListedEntryKind };
+type DirectoryIdentity = {
+  key: string;
+  dev: bigint;
+  ino: bigint;
+  size: bigint;
+  nlink: bigint;
+  mtimeNs: bigint;
+  ctimeNs: bigint;
+};
+type DirectorySnapshot = {
+  entries: readonly ListedEntry[];
+  identity: DirectoryIdentity;
+  storedAt: number;
+};
+
+function directoryIdentity(fd: number): DirectoryIdentity {
+  const stats = fs.fstatSync(fd, { bigint: true });
+  return {
+    key: `${stats.dev}:${stats.ino}`,
+    dev: stats.dev,
+    ino: stats.ino,
+    size: stats.size,
+    nlink: stats.nlink,
+    mtimeNs: stats.mtimeNs,
+    ctimeNs: stats.ctimeNs,
+  };
+}
+
+function sameDirectoryIdentity(left: DirectoryIdentity, right: DirectoryIdentity): boolean {
+  return (
+    left.dev === right.dev &&
+    left.ino === right.ino &&
+    left.size === right.size &&
+    left.nlink === right.nlink &&
+    left.mtimeNs === right.mtimeNs &&
+    left.ctimeNs === right.ctimeNs
+  );
+}
+
+function listedKindFromDirent(entry: Dirent): ListedEntryKind {
+  if (entry.isSymbolicLink()) return 'symlink';
+  if (entry.isDirectory()) return 'directory';
+  if (entry.isFile()) return 'file';
+  if (entry.isFIFO() || entry.isSocket() || entry.isCharacterDevice() || entry.isBlockDevice()) {
+    return 'other';
+  }
+  return 'unknown';
+}
+
+function yieldToEventLoop(): Promise<void> {
+  return new Promise(resolve => setImmediate(resolve));
+}
 
 /**
  * The workspace file service. Every operation resolves its parent directory by
@@ -1790,6 +1910,8 @@ const NAME_MAX = 255;
  */
 export class SandboxFiles {
   private readonly writeStates = new Map<string, WriteState>();
+  private readonly directorySnapshots = new Map<string, DirectorySnapshot>();
+  private directorySnapshotEntries = 0;
 
   constructor(private readonly options: SandboxFilesOptions) {}
 
@@ -1891,6 +2013,7 @@ export class SandboxFiles {
       if (this.entryTypeAt(dirfd, name) !== null) return null;
       throw this.mkdirFailure(name);
     }
+    this.invalidateDirectoryAt(dirfd);
     const fd = this.openDirAt(dirfd, name);
     const owner = this.options.owner;
     if (
@@ -1954,6 +2077,74 @@ export class SandboxFiles {
     return process.platform === 'darwin' ? `/dev/fd/${fd}` : `/proc/self/fd/${fd}`;
   }
 
+  private deleteDirectorySnapshot(key: string): void {
+    const snapshot = this.directorySnapshots.get(key);
+    if (snapshot === undefined) return;
+    this.directorySnapshots.delete(key);
+    this.directorySnapshotEntries -= snapshot.entries.length;
+  }
+
+  private invalidateDirectoryAt(dirfd: number): void {
+    if (this.directorySnapshots.size === 0) return;
+    try {
+      this.deleteDirectorySnapshot(directoryIdentity(dirfd).key);
+    } catch {
+      this.directorySnapshots.clear();
+      this.directorySnapshotEntries = 0;
+    }
+  }
+
+  private storeDirectorySnapshot(
+    identity: DirectoryIdentity,
+    entries: readonly ListedEntry[]
+  ): void {
+    this.deleteDirectorySnapshot(identity.key);
+    if (entries.length > MAX_LIST_SNAPSHOT_ENTRIES || entries.length > MAX_LIST_CACHE_ENTRIES)
+      return;
+    while (
+      this.directorySnapshots.size >= MAX_LIST_SNAPSHOTS ||
+      this.directorySnapshotEntries + entries.length > MAX_LIST_CACHE_ENTRIES
+    ) {
+      const oldest = this.directorySnapshots.keys().next();
+      if (oldest.done === true) break;
+      this.deleteDirectorySnapshot(oldest.value);
+    }
+    this.directorySnapshots.set(identity.key, {
+      entries,
+      identity,
+      storedAt: Date.now(),
+    });
+    this.directorySnapshotEntries += entries.length;
+  }
+
+  private loadDirectoryEntries(dirfd: number): readonly ListedEntry[] {
+    const before = directoryIdentity(dirfd);
+    const cached = this.directorySnapshots.get(before.key);
+    if (cached !== undefined) {
+      if (
+        Date.now() - cached.storedAt <= LIST_SNAPSHOT_TTL_MS &&
+        sameDirectoryIdentity(before, cached.identity)
+      ) {
+        this.directorySnapshots.delete(cached.identity.key);
+        this.directorySnapshots.set(cached.identity.key, cached);
+        return cached.entries;
+      }
+      this.deleteDirectorySnapshot(before.key);
+    }
+    const dirents = fs.readdirSync(this.dirFdPath(dirfd), { withFileTypes: true });
+    const entries = dirents
+      .map(entry => ({ name: entry.name, kind: listedKindFromDirent(entry) }))
+      .sort((left, right) => (left.name < right.name ? -1 : left.name > right.name ? 1 : 0));
+    const after = directoryIdentity(dirfd);
+    if (sameDirectoryIdentity(before, after) && entries.length <= MAX_LIST_SNAPSHOT_ENTRIES) {
+      this.storeDirectorySnapshot(after, entries);
+    } else {
+      this.deleteDirectorySnapshot(before.key);
+      if (!sameDirectoryIdentity(before, after)) this.deleteDirectorySnapshot(after.key);
+    }
+    return entries;
+  }
+
   /**
    * The entry type of one name in a pinned directory.
    *
@@ -1966,6 +2157,47 @@ export class SandboxFiles {
    */
   private entryTypeAt(dirfd: number, name: string): SandboxFileEntry['type'] | null {
     return this.inspectEntryAt(dirfd, name)?.type ?? null;
+  }
+
+  /**
+   * Metadata of one listed entry. Directory, symlink and special entries from
+   * the directory listing are already classified; regular files and unknown
+   * types read metadata with descriptor-relative `fstatat`, falling back to the
+   * safe open probe when it is unavailable.
+   */
+  private inspectListedEntryAt(
+    dirfd: number,
+    name: string,
+    kind: ListedEntryKind,
+    listedNames: ReadonlySet<string>,
+    scratch: { buffer: Buffer | null }
+  ): { type: SandboxFileEntry['type']; size: number | null; mtimeMs: number | null } | null {
+    if (kind !== 'file' && kind !== 'unknown') {
+      return { type: kind, size: null, mtimeMs: null };
+    }
+    const libc = this.libc();
+    if (typeof libc.fstatat === 'function') {
+      if (scratch.buffer === null) scratch.buffer = Buffer.allocUnsafe(STAT_BUFFER_BYTES);
+      if (
+        libc.fstatat(dirfd, cstring(name), scratch.buffer, this.flags.AT_SYMLINK_NOFOLLOW) === 0
+      ) {
+        const stat = decodedStats(scratch.buffer);
+        const type = stat.isFile()
+          ? 'file'
+          : stat.isDirectory()
+            ? 'directory'
+            : stat.isSymbolicLink()
+              ? 'symlink'
+              : 'other';
+        return {
+          type,
+          size: type === 'file' ? stat.size : null,
+          mtimeMs: type === 'file' && Number.isFinite(stat.mtimeMs) ? stat.mtimeMs : null,
+        };
+      }
+      if (errnoCode(libc.errno()) === 'ENOENT') return null;
+    }
+    return this.inspectEntryAt(dirfd, name, listedNames);
   }
 
   /**
@@ -2192,14 +2424,23 @@ export class SandboxFiles {
     }
     try {
       await this.waitHook(resolved);
-      const names = fs.readdirSync(this.dirFdPath(listFd)).sort();
+      const listed = this.loadDirectoryEntries(listFd);
       const parsed = frame.cursor === undefined ? 0 : Number.parseInt(frame.cursor, 10);
       const offset = Number.isSafeInteger(parsed) && parsed > 0 ? parsed : 0;
       const limit = Math.min(Math.max(frame.limit ?? 200, 1), MAX_LIST_LIMIT);
       const entries: SandboxFileEntry[] = [];
-      const page = new Set(names.slice(offset, offset + limit));
-      for (const name of page) {
-        const inspected = this.inspectEntryAt(listFd, name, page);
+      const page = listed.slice(offset, offset + limit);
+      const pageNames = new Set(page.map(entry => entry.name));
+      const scratch: { buffer: Buffer | null } = { buffer: null };
+      for (const listedEntry of page) {
+        const name = listedEntry.name;
+        const inspected = this.inspectListedEntryAt(
+          listFd,
+          name,
+          listedEntry.kind,
+          pageNames,
+          scratch
+        );
         if (inspected === null) continue;
         entries.push({
           name,
@@ -2214,7 +2455,7 @@ export class SandboxFiles {
         data: [],
         result: ok(requestId, {
           entries,
-          nextCursor: next < names.length ? String(next) : null,
+          nextCursor: next < listed.length ? String(next) : null,
         }),
       };
     } finally {
@@ -2260,7 +2501,8 @@ export class SandboxFiles {
     try {
       await this.waitHook(resolved);
       const leaf = resolved.segments.at(-1) as string;
-      const removed = this.removeEntryAt(pin.parentFd, leaf, 0, {
+      this.invalidateDirectoryAt(pin.parentFd);
+      const removed = await this.removeEntryAt(pin.parentFd, leaf, 0, {
         remaining: this.maxTreeEntries,
       });
       if (removed === 'missing') throw new SandboxFileError('ENOENT', 'The path does not exist');
@@ -2276,49 +2518,115 @@ export class SandboxFiles {
    * Bounded recursive delete. Unlinking is attempted first so files and
    * symlinks never need a probe and links are never followed. A directory is
    * opened once with `O_DIRECTORY|O_NOFOLLOW`, its listing is consumed from
-   * that descriptor, and the same descriptor is used to recurse before the
-   * directory itself is removed.
+   * that descriptor, and the directory is removed after its children. The
+   * traversal is iterative and yields after bounded work so other wrapper
+   * frames can make progress during a large removal.
    */
-  private removeEntryAt(
+  private async removeEntryAt(
     parentFd: number,
     name: string,
     depth: number,
     budget: { remaining: number }
-  ): 'removed' | 'missing' {
+  ): Promise<'removed' | 'missing'> {
     const libc = this.libc();
-    if (libc.unlinkat(parentFd, cstring(name), 0) === 0) return 'removed';
-    if (errnoCode(libc.errno()) === 'ENOENT') return 'missing';
-    const dirFd = libc.openat(
-      parentFd,
-      cstring(name),
-      O_RDONLY | this.flags.O_DIRECTORY | this.flags.O_NOFOLLOW | this.flags.O_CLOEXEC,
-      0
-    );
-    if (dirFd >= 0) {
-      try {
-        if (depth > (this.options.maxDepth ?? 64))
-          throw new SandboxFileError('EACCES', 'The directory tree is too deep');
-        const children = fs.readdirSync(this.dirFdPath(dirFd));
-        if (children.length > budget.remaining)
-          throw new SandboxFileError('EACCES', 'The directory tree has too many entries');
-        budget.remaining -= children.length;
-        for (const child of children) this.removeEntryAt(dirFd, child, depth + 1, budget);
-      } finally {
-        fs.closeSync(dirFd);
+    type Frame = {
+      parentFd: number;
+      name: string;
+      depth: number;
+      dirFd: number;
+      children: string[];
+      index: number;
+    };
+    type Started = { kind: 'done'; result: 'removed' | 'missing' } | { kind: 'dir'; frame: Frame };
+    const start = (parent: number, entryName: string, entryDepth: number): Started => {
+      if (libc.unlinkat(parent, cstring(entryName), 0) === 0) {
+        return { kind: 'done', result: 'removed' };
       }
-      if (libc.unlinkat(parentFd, cstring(name), this.flags.AT_REMOVEDIR) !== 0) {
-        const code = errnoCode(libc.errno());
-        if (code === 'ENOENT') return 'missing';
-        if (code === 'EACCES' || code === 'EPERM')
-          throw new SandboxFileError('EACCES', 'The path was not removed');
-        throw new SandboxFileError('ENOTEMPTY', 'The directory was not removed');
+      if (errnoCode(libc.errno()) === 'ENOENT') {
+        return { kind: 'done', result: 'missing' };
       }
-      return 'removed';
+      const dirFd = libc.openat(
+        parent,
+        cstring(entryName),
+        O_RDONLY | this.flags.O_DIRECTORY | this.flags.O_NOFOLLOW | this.flags.O_CLOEXEC,
+        0
+      );
+      if (dirFd >= 0) {
+        try {
+          if (entryDepth > (this.options.maxDepth ?? 64))
+            throw new SandboxFileError('EACCES', 'The directory tree is too deep');
+          const children = fs.readdirSync(this.dirFdPath(dirFd));
+          if (children.length > budget.remaining)
+            throw new SandboxFileError('EACCES', 'The directory tree has too many entries');
+          budget.remaining -= children.length;
+          this.invalidateDirectoryAt(dirFd);
+          return {
+            kind: 'dir',
+            frame: {
+              parentFd: parent,
+              name: entryName,
+              depth: entryDepth,
+              dirFd,
+              children,
+              index: 0,
+            },
+          };
+        } catch (error) {
+          fs.closeSync(dirFd);
+          throw error;
+        }
+      }
+      if (errnoCode(libc.errno()) === 'ENOENT') {
+        return { kind: 'done', result: 'missing' };
+      }
+      const entry = this.entryTypeAt(parent, entryName);
+      if (entry === null) return { kind: 'done', result: 'missing' };
+      throw new SandboxFileError('EACCES', 'The path was not removed');
+    };
+    const stack: Frame[] = [];
+    try {
+      const started = start(parentFd, name, depth);
+      if (started.kind === 'done') return started.result;
+      stack.push(started.frame);
+      let work = 0;
+      let completed: 'removed' | 'missing' = 'removed';
+      while (stack.length > 0) {
+        const frame = stack[stack.length - 1];
+        if (frame.index < frame.children.length) {
+          const child = frame.children[frame.index];
+          frame.index += 1;
+          const childStarted = start(frame.dirFd, child, frame.depth + 1);
+          if (childStarted.kind === 'dir') stack.push(childStarted.frame);
+          work += 1;
+          if (work >= REMOVE_YIELD_INTERVAL) {
+            work = 0;
+            await yieldToEventLoop();
+          }
+          continue;
+        }
+        stack.pop();
+        fs.closeSync(frame.dirFd);
+        if (libc.unlinkat(frame.parentFd, cstring(frame.name), this.flags.AT_REMOVEDIR) !== 0) {
+          const code = errnoCode(libc.errno());
+          if (code === 'ENOENT') completed = 'missing';
+          else if (code === 'EACCES' || code === 'EPERM')
+            throw new SandboxFileError('EACCES', 'The path was not removed');
+          else throw new SandboxFileError('ENOTEMPTY', 'The directory was not removed');
+        } else {
+          completed = 'removed';
+        }
+      }
+      return completed;
+    } catch (error) {
+      for (const frame of stack) {
+        try {
+          fs.closeSync(frame.dirFd);
+        } catch {
+          // Already closed.
+        }
+      }
+      throw error;
     }
-    if (errnoCode(libc.errno()) === 'ENOENT') return 'missing';
-    const entry = this.entryTypeAt(parentFd, name);
-    if (entry === null) return 'missing';
-    throw new SandboxFileError('EACCES', 'The path was not removed');
   }
 
   private async rename(
@@ -2359,6 +2667,8 @@ export class SandboxFiles {
             message: 'Only regular files and directories can be renamed',
             retryable: false,
           });
+        this.invalidateDirectoryAt(sourcePin.parentFd);
+        this.invalidateDirectoryAt(targetPin.parentFd);
         if (
           this.libc().renameat(
             sourcePin.parentFd,
@@ -2417,6 +2727,7 @@ export class SandboxFiles {
         });
       }
       tempName = `.kilo-upload-${crypto.randomUUID()}`;
+      this.invalidateDirectoryAt(pin.parentFd);
       // Staging stays private while the upload is in flight; the publish sets the final mode.
       const fd = this.openLeafAt(
         pin.parentFd,
@@ -2446,7 +2757,10 @@ export class SandboxFiles {
       return ok(requestId, { size: 0 });
     } catch (error) {
       if (pin !== null) {
-        if (tempName !== null) this.libc().unlinkat(pin.parentFd, cstring(tempName), 0);
+        if (tempName !== null) {
+          this.libc().unlinkat(pin.parentFd, cstring(tempName), 0);
+          this.invalidateDirectoryAt(pin.parentFd);
+        }
         this.releasePin(pin);
       }
       return refuse(requestId, sandboxFileError(error));
@@ -2492,39 +2806,49 @@ export class SandboxFiles {
       if (!stat.isFile()) throw new SandboxFileError('ELOOP', 'The path is not a regular file');
       const limit = this.maxBytes - state.size;
       if (stat.size > limit) throw new SandboxFileError('EFBIG', 'The file is too large');
-      const previous = Buffer.alloc(stat.size + 1);
-      let size = 0;
-      while (size < previous.byteLength) {
-        const read = fs.readSync(fd, previous, size, previous.byteLength - size, size);
-        if (read === 0) break;
-        size += read;
-      }
-      if (size !== stat.size) throw new SandboxFileError('EIO', 'The file changed while reading');
-      const uploaded = Buffer.alloc(state.size);
-      let offset = 0;
-      while (offset < uploaded.byteLength) {
-        const read = fs.readSync(state.fd, uploaded, offset, uploaded.byteLength - offset, offset);
-        if (read <= 0) throw new SandboxFileError('EIO', 'The upload could not be read');
-        offset += read;
-      }
-      for (const [bytes, start] of [
-        [previous.subarray(0, size), 0],
-        [uploaded, size],
-      ] as const) {
-        let written = 0;
-        while (written < bytes.byteLength) {
-          const count = fs.writeSync(
-            state.fd,
-            bytes,
-            written,
-            bytes.byteLength - written,
-            start + written
-          );
-          if (count <= 0) throw new SandboxFileError('EIO', 'The append could not be written');
-          written += count;
+      const oldSize = stat.size;
+      const scratch = Buffer.allocUnsafe(COPY_BUFFER_BYTES);
+      let remaining = state.size;
+      while (remaining > 0) {
+        const count = Math.min(scratch.length, remaining);
+        const sourceOffset = remaining - count;
+        let read = 0;
+        while (read < count) {
+          const bytes = fs.readSync(state.fd, scratch, read, count - read, sourceOffset + read);
+          if (bytes <= 0) throw new SandboxFileError('EIO', 'The upload could not be read');
+          read += bytes;
         }
+        let written = 0;
+        while (written < count) {
+          const bytes = fs.writeSync(
+            state.fd,
+            scratch,
+            written,
+            count - written,
+            oldSize + sourceOffset + written
+          );
+          if (bytes <= 0) throw new SandboxFileError('EIO', 'The append could not be written');
+          written += bytes;
+        }
+        remaining = sourceOffset;
       }
-      return { size: size + state.size, mode: stat.mode & 0o777 };
+      let copied = 0;
+      while (copied < oldSize) {
+        const count = Math.min(scratch.length, oldSize - copied);
+        const read = fs.readSync(fd, scratch, 0, count, copied);
+        if (read <= 0) throw new SandboxFileError('EIO', 'The file changed while reading');
+        let written = 0;
+        while (written < read) {
+          const bytes = fs.writeSync(state.fd, scratch, written, read - written, copied + written);
+          if (bytes <= 0) throw new SandboxFileError('EIO', 'The append could not be written');
+          written += bytes;
+        }
+        copied += read;
+      }
+      if (fs.readSync(fd, scratch, 0, 1, oldSize) !== 0) {
+        throw new SandboxFileError('EIO', 'The file changed while reading');
+      }
+      return { size: oldSize + state.size, mode: stat.mode & 0o777 };
     } finally {
       fs.closeSync(fd);
     }
@@ -2538,6 +2862,7 @@ export class SandboxFiles {
       return refuse(requestId, { code: 'not_found', message: 'Unknown upload', retryable: false });
     this.writeStates.delete(requestId);
     clearTimeout(state.idleTimer);
+    this.invalidateDirectoryAt(state.parentFd);
     let closed = false;
     try {
       if (state.written !== state.size)
@@ -2574,6 +2899,7 @@ export class SandboxFiles {
         }
       }
       this.libc().unlinkat(state.parentFd, cstring(state.tempName), 0);
+      this.invalidateDirectoryAt(state.parentFd);
       return refuse(requestId, sandboxFileError(error));
     } finally {
       this.releasePin(state);
@@ -2590,6 +2916,7 @@ export class SandboxFiles {
     if (state === undefined) return;
     this.writeStates.delete(requestId);
     clearTimeout(state.idleTimer);
+    this.invalidateDirectoryAt(state.parentFd);
     try {
       fs.closeSync(state.fd);
     } finally {

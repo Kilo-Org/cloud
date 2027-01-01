@@ -566,8 +566,9 @@ export const AgentsSessionView = ({
               </p>
             ) : null}
           </div>
-          {/* The donut sits in the header here, so its popover opens downward. Agent
-              sessions never compact, so no compaction handler is passed. */}
+          {/* The donut sits in the header here, so its popover opens downward.
+              Compaction in agent sessions is owned by the runner/SDK rather than a
+              local view handler, so no onCompact callback is passed. */}
           {showContextMetrics ? (
             <ContextDonut
               contextLength={contextWindow}

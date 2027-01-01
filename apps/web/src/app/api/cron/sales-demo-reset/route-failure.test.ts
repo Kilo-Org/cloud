@@ -17,8 +17,8 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import { kilocode_users, organizations } from '@kilocode/db/schema';
 import { inArray } from 'drizzle-orm';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
-import type { User } from '@kilocode/db/schema';
 import { deleteAllSalesDemoOrgs } from '@/tests/helpers/sales-demo.helper';
+import type { User } from '@kilocode/db/schema';
 import { GET } from './route';
 
 const mockedCaptureException = jest.mocked(captureException);

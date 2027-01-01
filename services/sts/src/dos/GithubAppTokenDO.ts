@@ -887,8 +887,9 @@ export class GithubAppTokenDO extends DurableObject<Env> {
 
   /**
    * The signed App JWT for `(clientId, keyThumbprint)`, reused until 60 seconds before its
-   * `exp`. `signAppJwt` back-dates `iat` 60 seconds and lives 9 minutes past it, so the
-   * cached expiry is the signing time plus that span.
+   * `exp`. `signAppJwt` back-dates `iat` by 60 seconds and sets `exp` to 9 minutes past
+   * signing time (10 minutes past `iat`), so the cached expiry is the signing time plus that
+   * lifetime.
    */
   async #jwtFor(key: CryptoKey, clientId: string, keyThumbprint: string): Promise<string> {
     const now = Date.now();

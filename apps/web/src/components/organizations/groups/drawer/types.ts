@@ -23,7 +23,7 @@ export type OrganizationGroupsDrawerRef =
   | {
       type: 'named-policy-draft';
       policyId: string;
-      policy?: NamedPolicyEditorValue & { id: string };
-      onApply: (policy: NamedPolicyEditorValue) => void;
+      policy?: NamedPolicyEditorValue & { id: string; expectedPolicyRevision?: number };
+      onApply: (policy: NamedPolicyEditorValue, expectedPolicyRevision?: number) => void;
     }
   | { type: 'permission-policy-diagnostics' };

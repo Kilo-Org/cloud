@@ -13,7 +13,8 @@ import {
   buildGitLabOAuthCredentialAad,
 } from '@kilocode/worker-utils/gitlab-credential';
 import { normalizeGitLabInstanceUrl } from '@kilocode/worker-utils/gitlab-url';
-import { and, eq, exists, isNull, sql, type SQL } from 'drizzle-orm';
+import { and, eq, exists, isNull, sql } from 'drizzle-orm';
+import type { SelectedFields } from 'drizzle-orm/pg-core';
 import { z } from 'zod';
 import { availableAccountCondition } from './account-availability.js';
 import {
@@ -269,10 +270,10 @@ function liveGitLabOAuthParentSql(input: Pick<RefreshInput, 'actor' | 'owner' | 
   ];
 }
 
-function buildRefreshRowQuery(
+function buildRefreshRowQuery<T extends SelectedFields>(
   db: WorkerDb | WorkerTransaction,
   input: Pick<RefreshInput, 'actor' | 'owner' | 'parent'>,
-  selection: typeof refreshRowColumns | (typeof refreshRowColumns & { hasLiveLease: SQL<boolean> })
+  selection: T
 ) {
   return selectAuthorizedGitLabIntegrations(db, selection, { userId: input.actor.userId })
     .innerJoin(
@@ -468,7 +469,7 @@ export class GitLabOAuthCredentialRefresher implements GitLabOAuthCredentialRefr
     ) {
       return { status: 'temporarily_unavailable' };
     }
-    if ((loaded as { hasLiveLease?: boolean }).hasLiveLease) {
+    if (loaded.hasLiveLease) {
       return { status: 'temporarily_unavailable' };
     }
     if (parsed.metadata.client_id && !credential.oauth_client_secret_encrypted) {

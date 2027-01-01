@@ -1,3 +1,4 @@
+import { inArray, sql } from 'drizzle-orm';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { isSalesDemoSettings } from '@kilocode/web-shared/lib/organizations/sales-demo-settings';
 import {
@@ -6,13 +7,13 @@ import {
   exa_monthly_usage,
   exa_usage_log,
   microdollar_usage,
+  organization_invitations,
   organization_memberships,
   organization_user_limits,
   organization_user_usage,
   organizations,
   sales_demo_spend_ledger,
 } from '@kilocode/db/schema';
-import { inArray, sql } from 'drizzle-orm';
 import { deleteUsageRows } from '@kilocode/db/microdollar-usage-v2';
 
 export async function deleteAllSalesDemoOrgs(): Promise<void> {
@@ -33,6 +34,9 @@ export async function deleteAllSalesDemoOrgs(): Promise<void> {
   await db.delete(exa_usage_log).where(inArray(exa_usage_log.organization_id, ids));
   await db.delete(exa_monthly_usage).where(inArray(exa_monthly_usage.organization_id, ids));
   await db.delete(compute_usage_charge).where(inArray(compute_usage_charge.organization_id, ids));
+  await db
+    .delete(organization_invitations)
+    .where(inArray(organization_invitations.organization_id, ids));
   await db
     .delete(organization_memberships)
     .where(inArray(organization_memberships.organization_id, ids));

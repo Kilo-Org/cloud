@@ -28,6 +28,8 @@ const PROOF_PATTERN = /^[A-Za-z0-9_-]{43}$/;
 
 const FACADE_DESCRIPTOR_CACHE_MAX_ENTRIES = 16;
 const FACADE_DESCRIPTOR_CACHE_TTL_MS = 5 * 60 * 1000;
+const ORIGIN_SECRET_FINGERPRINT_CACHE_MAX_ENTRIES = 16;
+const ORIGIN_SECRET_FINGERPRINT_CACHE_TTL_MS = 5 * 60 * 1000;
 const ORIGIN_HMAC_KEY_CACHE_MAX_ENTRIES = 16;
 const ORIGIN_HMAC_KEY_CACHE_TTL_MS = 5 * 60 * 1000;
 const ORIGIN_PROOF_CACHE_MAX_ENTRIES = 1024;
@@ -44,6 +46,7 @@ interface FacadeDescriptor {
 }
 
 const facadeDescriptorCache = new Map<string, CacheEntry<FacadeDescriptor | null>>();
+const secretFingerprintCache = new Map<string, CacheEntry<string>>();
 const hmacKeyCache = new Map<string, CacheEntry<CryptoKey>>();
 const originProofCache = new Map<string, CacheEntry<string>>();
 
@@ -81,9 +84,10 @@ function cacheSet<T>(
   }
 }
 
-/** Drops all cached facade descriptors, HMAC keys, and origin proofs. */
+/** Drops all cached facade descriptors, secret fingerprints, HMAC keys, and origin proofs. */
 export function clearRuntimeProxyOriginCaches(): void {
   facadeDescriptorCache.clear();
+  secretFingerprintCache.clear();
   hmacKeyCache.clear();
   originProofCache.clear();
 }
@@ -117,8 +121,11 @@ async function secretFingerprint(secret: string): Promise<string> {
   return Buffer.from(digest).toString('hex');
 }
 
-async function hmacKeyForSecret(secret: string, fingerprint: string): Promise<CryptoKey> {
-  const now = Date.now();
+async function hmacKeyForSecret(
+  secret: string,
+  fingerprint: string,
+  now: number
+): Promise<CryptoKey> {
   const cached = cacheGet(hmacKeyCache, fingerprint, now);
   if (cached.hit) return cached.value;
   const key = await crypto.subtle.importKey(
@@ -185,12 +192,26 @@ export async function runtimeProxyOriginProof(
     return null;
   }
   const secret = read.value;
-  const fingerprint = await secretFingerprint(secret);
-  const proofKey = `${fingerprint}:${outboundId}`;
   const now = Date.now();
+  const cachedFingerprint = cacheGet(secretFingerprintCache, secret, now);
+  let fingerprint: string;
+  if (cachedFingerprint.hit) {
+    fingerprint = cachedFingerprint.value;
+  } else {
+    fingerprint = await secretFingerprint(secret);
+    cacheSet(
+      secretFingerprintCache,
+      secret,
+      fingerprint,
+      ORIGIN_SECRET_FINGERPRINT_CACHE_MAX_ENTRIES,
+      ORIGIN_SECRET_FINGERPRINT_CACHE_TTL_MS,
+      now
+    );
+  }
+  const proofKey = `${fingerprint}:${outboundId}`;
   const cachedProof = cacheGet(originProofCache, proofKey, now);
   if (cachedProof.hit) return cachedProof.value;
-  const key = await hmacKeyForSecret(secret, fingerprint);
+  const key = await hmacKeyForSecret(secret, fingerprint, now);
   const mac = await crypto.subtle.sign('HMAC', key, encoder.encode(PROOF_CONTEXT + outboundId));
   const proof = Buffer.from(mac).toString('base64url');
   cacheSet(

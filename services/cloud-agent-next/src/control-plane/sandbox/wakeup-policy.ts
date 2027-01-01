@@ -54,9 +54,15 @@ export function createSandboxWakeupPolicy(
   function accumulate(
     result: { holdUntil: number; earlyCapture: boolean },
     wakeup: WakeupProjection,
-    now: number
+    now: number,
+    orgEnabled: Map<string, boolean>
   ) {
-    if (!isEnabledForOrg(wakeup.orgId)) return;
+    let enabled = orgEnabled.get(wakeup.orgId);
+    if (enabled === undefined) {
+      enabled = isEnabledForOrg(wakeup.orgId);
+      orgEnabled.set(wakeup.orgId, enabled);
+    }
+    if (!enabled) return;
     if (wakeup.mode === 'stay-awake' && wakeup.dueAt + CLOUD_WAKEUP_HOLD_MARGIN_MS > now)
       result.holdUntil = Math.max(result.holdUntil, wakeup.dueAt + CLOUD_WAKEUP_HOLD_MARGIN_MS);
     if (wakeup.mode === 'sleep' && wakeup.dueAt - now >= CLOUD_WAKEUP_MIN_SLEEP_MS)
@@ -74,6 +80,7 @@ export function createSandboxWakeupPolicy(
     cache.clear();
     cacheComplete = true;
     const result = { holdUntil: 0, earlyCapture: false };
+    const orgEnabled = new Map<string, boolean>();
     for (const [key, data] of kv.list({ prefix })) {
       const wakeup = projectionSchema.safeParse(data).data;
       if (!wakeup || isExpired(wakeup, now)) {
@@ -82,7 +89,7 @@ export function createSandboxWakeupPolicy(
       }
       if (cache.size < maxCachedProjections) cache.set(key, wakeup);
       else cacheComplete = false;
-      accumulate(result, wakeup, now);
+      accumulate(result, wakeup, now, orgEnabled);
     }
     hydratedAt = now;
     return evaluate(result);
@@ -112,13 +119,14 @@ export function createSandboxWakeupPolicy(
     read(now: number) {
       if (!cacheComplete || now - hydratedAt >= cacheTtlMs) return hydrate(now);
       const result = { holdUntil: 0, earlyCapture: false };
+      const orgEnabled = new Map<string, boolean>();
       for (const [key, wakeup] of cache) {
         if (isExpired(wakeup, now)) {
           cache.delete(key);
           kv.delete(key);
           continue;
         }
-        accumulate(result, wakeup, now);
+        accumulate(result, wakeup, now, orgEnabled);
       }
       return evaluate(result);
     },

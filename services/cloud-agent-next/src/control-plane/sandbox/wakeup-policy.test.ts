@@ -197,6 +197,32 @@ describe('createSandboxWakeupPolicy', () => {
     expect(listCalls()).toBe(2);
   });
 
+  it('evaluates org enablement once per distinct org per read evaluation', () => {
+    const { kv, listCalls } = fakeKv();
+    kv.put(
+      'cloud-wakeup/s1',
+      projection({ id: 'w1', mode: 'stay-awake', dueAt: NOW + 10_000, orgId: ORG })
+    );
+    kv.put(
+      'cloud-wakeup/s2',
+      projection({ id: 'w2', mode: 'stay-awake', dueAt: NOW + 20_000, orgId: ORG })
+    );
+    kv.put(
+      'cloud-wakeup/s3',
+      projection({ id: 'w3', mode: 'stay-awake', dueAt: NOW + 30_000, orgId: OTHER_ORG })
+    );
+    const isEnabledForOrg = vi.fn(() => true);
+    const policy = createSandboxWakeupPolicy(kv, isEnabledForOrg);
+
+    expect(policy.read(NOW).holdUntil).toBe(NOW + 30_000 + CLOUD_WAKEUP_HOLD_MARGIN_MS);
+    expect(isEnabledForOrg).toHaveBeenCalledTimes(2);
+    expect(listCalls()).toBe(1);
+
+    expect(policy.read(NOW + 1).holdUntil).toBe(NOW + 30_000 + CLOUD_WAKEUP_HOLD_MARGIN_MS);
+    expect(isEnabledForOrg).toHaveBeenCalledTimes(4);
+    expect(listCalls()).toBe(1);
+  });
+
   it('evaluates org enablement dynamically without evicting cached projections', () => {
     const { kv, listCalls } = fakeKv();
     kv.put(

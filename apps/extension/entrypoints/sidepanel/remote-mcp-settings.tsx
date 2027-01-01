@@ -184,10 +184,15 @@ const ServerForm = ({
     ev.preventDefault();
     setError(null);
     setSaving(true);
-    const saveError = await onSave(form);
-    setSaving(false);
-    if (saveError !== null) {
-      setError(saveError);
+    try {
+      const saveError = await onSave(form);
+      if (saveError !== null) {
+        setError(saveError);
+      }
+    } catch {
+      setError('Could not save the server. Try again.');
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -467,6 +472,7 @@ export const RemoteMcpSettings = (): JSX.Element => {
   const [editingServer, setEditingServer] = useState<RemoteMcpServer | null>(null);
   /* A saved server connects immediately, so its row must show that attempt rather than read as idle. */
   const [connectingIds, setConnectingIds] = useState<readonly string[]>([]);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -486,6 +492,7 @@ export const RemoteMcpSettings = (): JSX.Element => {
   }, [setStore]);
 
   const connectServer = async (server: RemoteMcpServer): Promise<void> => {
+    setActionError(null);
     setConnectingIds(prev => (prev.includes(server.id) ? prev : [...prev, server.id]));
 
     try {
@@ -497,6 +504,8 @@ export const RemoteMcpSettings = (): JSX.Element => {
       if (nextServers !== undefined) {
         setStore({ servers: nextServers });
       }
+    } catch {
+      setActionError(`Could not connect to ${server.displayName}. Try again.`);
     } finally {
       setConnectingIds(prev => prev.filter(id => id !== server.id));
     }
@@ -504,6 +513,7 @@ export const RemoteMcpSettings = (): JSX.Element => {
 
   const handleSave = async (form: FormState): Promise<string | null> => {
     const existing = editingServer;
+    setActionError(null);
     const outcome = await updateRemoteMcpStore<SaveOutcome>(storage, freshStore => {
       const existingServer = freshStore.servers.find(server => server.id === form.id);
       const draft = buildDraftFromForm(form, existingServer?.auth, existingServer?.url);
@@ -516,7 +526,10 @@ export const RemoteMcpSettings = (): JSX.Element => {
         result: { error: null, previousIds, store: upserted.store },
         store: upserted.store,
       };
-    });
+    }).catch(() => null);
+    if (outcome === null) {
+      return 'Could not save the server. Try again.';
+    }
     if (outcome.status === 'superseded') {
       return 'The account changed while saving. Try again.';
     }
@@ -539,10 +552,15 @@ export const RemoteMcpSettings = (): JSX.Element => {
   };
 
   const handleRemove = async (serverId: string): Promise<void> => {
+    setActionError(null);
     const outcome = await updateRemoteMcpStore(storage, freshStore => {
       const removedStore = removeServer(freshStore, serverId);
       return { result: removedStore, store: removedStore };
-    });
+    }).catch(() => null);
+    if (outcome === null) {
+      setActionError('Could not remove the server. Try again.');
+      return;
+    }
     if (outcome.status === 'superseded') {
       return;
     }
@@ -563,6 +581,7 @@ export const RemoteMcpSettings = (): JSX.Element => {
   return (
     <div className="flex min-w-0 flex-col gap-2">
       <h2 className="type-label text-foreground-muted">Remote MCP servers</h2>
+      {actionError === null ? null : <ErrorNotice retryable={false} title={actionError} />}
       {store.servers.map(server =>
         editingServer?.id === server.id ? (
           <div className="rounded-xl border border-border bg-surface-raised p-3" key={server.id}>

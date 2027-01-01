@@ -513,6 +513,79 @@ describe('SandboxTerminals', () => {
   );
 
   it.skipIf(Bun.which('setsid') === null || !existsSync('/proc'))(
+    'retries a transient wrapper stat failure during SIGKILL escalation',
+    async () => {
+      startTerminals({ maxLifetimeMs: 5_000 }, 100);
+      const { connection, marker, shellPid, jobPid } = await startHupIgnoringShell(
+        crypto.randomUUID()
+      );
+      const ownStat = `/proc/${process.pid}/stat`;
+      const originalReadFile = fs.readFile;
+      const originalKill = process.kill;
+      let failNextOwnStat = false;
+      let failedOwnStat = false;
+      const readSpy = spyOn(fs, 'readFile').mockImplementation(((...args: unknown[]) => {
+        if (args[0] === ownStat && failNextOwnStat) {
+          failNextOwnStat = false;
+          failedOwnStat = true;
+          return Promise.reject(
+            Object.assign(new Error('injected transient /proc EIO'), { code: 'EIO' })
+          );
+        }
+        return Reflect.apply(originalReadFile, fs, args);
+      }) as unknown as typeof fs.readFile);
+      const killSpy = spyOn(process, 'kill').mockImplementation(((...args: unknown[]) => {
+        const result = Reflect.apply(originalKill, process, args);
+        if (args[1] === 'SIGHUP') failNextOwnStat = true;
+        return result;
+      }) as unknown as typeof process.kill);
+      try {
+        await withDeadline(terminals.closeAll(), 1_500, 'SIGKILL escalation retry teardown');
+      } finally {
+        killSpy.mockRestore();
+        readSpy.mockRestore();
+      }
+      expect(failedOwnStat).toBe(true);
+      expect(await connection.closed).toBe(1000);
+      const exit = sandboxTerminalExitMessageSchema.parse(JSON.parse(connection.texts[0] ?? '{}'));
+      expect(exit).toEqual({ type: 'exit', exitCode: null, signal: 'SIGKILL' });
+      await expectSessionTerminated(marker, shellPid, jobPid);
+    }
+  );
+
+  it.skipIf(Bun.which('setsid') === null || !existsSync('/proc') || Bun.which('python3') === null)(
+    'kills a remaining session member after the session leader has exited',
+    async () => {
+      startTerminals({}, 200);
+      const id = crypto.randomUUID();
+      create(id);
+      const connection = await connect(id);
+      await waitForShellReady(connection);
+      type(
+        connection,
+        `python3 -c 'import os,signal,sys,time; signal.signal(signal.SIGHUP, signal.SIG_IGN); os.setpgid(0, int(sys.argv[1])); print("KILO_JOINED=%d" % os.getpid(), flush=True); time.sleep(30)' $$ &\n`
+      );
+      await until(
+        () => /KILO_JOINED=\d+/.test(connection.output),
+        'the helper to join the shell process group'
+      );
+      const joinedPid = Number(/KILO_JOINED=(\d+)/.exec(connection.output)?.[1]);
+      try {
+        await withDeadline(terminals.closeAll(), 1_500, 'remaining session member teardown');
+        await until(() => !isRunning(joinedPid), 'the remaining session member to exit');
+      } finally {
+        try {
+          process.kill(joinedPid, 'SIGKILL');
+        } catch {
+          // Already exited.
+        }
+      }
+      expect(await connection.closed).toBe(1000);
+      expect(terminals.live).toBe(0);
+    }
+  );
+
+  it.skipIf(Bun.which('setsid') === null || !existsSync('/proc'))(
     'signals the whole shell session when session discovery recovers within the retry budget',
     async () => {
       startTerminals({}, 400);

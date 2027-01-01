@@ -661,16 +661,19 @@ export class SandboxTerminals {
     if (!this.signalStillAllowed(state, token)) return;
     if (session !== null) {
       state.shellSession = session;
-      state.signalAttempts = 0;
-      state.signalDeadline = 0;
-      await this.signalSession(state, session, signal, token);
+      const outcome = await this.signalSession(state, session, signal, token);
       if (!this.signalStillAllowed(state, token)) return;
-      onSent?.();
-      return;
+      if (outcome !== 'retry') {
+        state.signalAttempts = 0;
+        state.signalDeadline = 0;
+        onSent?.();
+        return;
+      }
     }
-    if (state.usesSetsid && HAS_PROC && signal !== 'SIGKILL') {
-      // `setsid` may not have created the shell session yet; signalling its group would kill
-      // only the wrapper. Retry within a bounded budget, then fall back to the direct child.
+    if (session !== null || (state.usesSetsid && HAS_PROC && signal !== 'SIGKILL')) {
+      // A discovered session that could not be signalled (for example, a transient /proc read
+      // failure) and `setsid` before it has created the shell session both retry within a
+      // bounded budget. Signalling an unverified group would kill only the wrapper.
       const now = Date.now();
       if (state.signalDeadline === 0) {
         state.signalDeadline = now + SESSION_DISCOVERY_TIMEOUT_MS;
@@ -731,7 +734,11 @@ export class SandboxTerminals {
     const session = state.shellSession ?? (await this.terminalSession(state));
     if (session !== null) {
       state.shellSession = session;
-      await this.signalSession(state, session, 'SIGKILL', null);
+      for (let attempt = 0; attempt < SESSION_DISCOVERY_MAX_ATTEMPTS; attempt += 1) {
+        if (!this.signalStillAllowed(state, null)) return;
+        if ((await this.signalSession(state, session, 'SIGKILL', null)) !== 'retry') return;
+        await new Promise(resolve => setTimeout(resolve, SESSION_DISCOVERY_POLL_MS));
+      }
       return;
     }
     if (state.usesSetsid && HAS_PROC) return;
@@ -785,19 +792,21 @@ export class SandboxTerminals {
     session: ProcIdentity,
     signal: NodeJS.Signals,
     token: number | null
-  ): Promise<void> {
+  ): Promise<'sent' | 'empty' | 'retry'> {
     const own = HAS_PROC ? await readProcStat(process.pid) : null;
-    if (!this.signalStillAllowed(state, token)) return;
-    if (HAS_PROC && own === null) return;
+    if (!this.signalStillAllowed(state, token)) return 'retry';
+    if (HAS_PROC && own === null) return 'retry';
     if (
       session.pid <= 1 ||
       session.pid === process.pid ||
       (own !== null && (session.pid === own.session || session.pid === own.pgrp))
     ) {
-      return;
+      return 'empty';
     }
     const leader = HAS_PROC ? await readProcStat(session.pid) : null;
-    if (!this.signalStillAllowed(state, token)) return;
+    if (!this.signalStillAllowed(state, token)) return 'retry';
+    let signaled = false;
+    let groupSignaled = false;
     if (
       leader !== null &&
       leader.startTime === session.startTime &&
@@ -807,30 +816,34 @@ export class SandboxTerminals {
     ) {
       try {
         process.kill(-session.pid, signal);
+        groupSignaled = true;
+        signaled = true;
       } catch {
         // The process group may already be gone; signal any remaining session members below.
       }
     }
-    if (!HAS_PROC) return;
+    if (!HAS_PROC) return signaled ? 'sent' : 'empty';
     const snapshot = await getProcSnapshot();
-    if (!this.signalStillAllowed(state, token)) return;
-    if (snapshot === null) return;
+    if (!this.signalStillAllowed(state, token)) return 'retry';
+    if (snapshot === null) return 'retry';
     for (const stat of snapshot.entries) {
       if (stat.session !== session.pid || stat.pid === process.pid || stat.pid <= 1) continue;
-      if (stat.pgrp === session.pid || stat.pgrp === own?.pgrp) continue;
-      if (!this.signalStillAllowed(state, token)) return;
+      if ((groupSignaled && stat.pgrp === session.pid) || stat.pgrp === own?.pgrp) continue;
+      if (!this.signalStillAllowed(state, token)) return 'retry';
       const fresh = await readProcStat(stat.pid);
-      if (!this.signalStillAllowed(state, token)) return;
+      if (!this.signalStillAllowed(state, token)) return 'retry';
       if (fresh === null || fresh.startTime !== stat.startTime) continue;
       if (fresh.pid <= 1 || fresh.pid === process.pid) continue;
       if (fresh.session !== session.pid) continue;
-      if (fresh.pgrp === session.pid || fresh.pgrp === own?.pgrp) continue;
+      if ((groupSignaled && fresh.pgrp === session.pid) || fresh.pgrp === own?.pgrp) continue;
       if (own !== null && (fresh.pid === own.pid || fresh.pgrp === own.pgrp)) continue;
       try {
         process.kill(fresh.pid, signal);
+        signaled = true;
       } catch {
         // Already exited.
       }
     }
+    return signaled ? 'sent' : 'empty';
   }
 }

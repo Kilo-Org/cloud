@@ -63,6 +63,7 @@ import type * as UtsEntryTicketModule from '@/lib/cloud-agent/uts-entry-ticket';
 import type { releaseRefusedSend } from '@/lib/cloud-agent-next/release-refused-send';
 import type * as ReleaseRefusedSendModule from '@/lib/cloud-agent-next/release-refused-send';
 import type { createControlTokenForRequest } from '@/lib/auth/resource-delegation';
+import type * as OrderRepositoriesModule from '@/lib/cloud-agent/order-repositories';
 
 type AttachmentReference = { path: string; files: string[] };
 
@@ -345,10 +346,19 @@ jest.mock('@/lib/cloud-agent/gitlab-integration-helpers', () => ({
   getGitLabInstanceUrlForUser: jest.fn(),
 }));
 
-jest.mock('@/lib/cloud-agent/order-repositories', () => ({
-  fetchRepositoryUsageByKey: mockFetchRepositoryUsageByKey,
-  sortRepositoriesByUsage: mockSortRepositoriesByUsage,
-}));
+jest.mock('@/lib/cloud-agent/order-repositories', () => {
+  const actual = jest.requireActual<typeof OrderRepositoriesModule>(
+    '@/lib/cloud-agent/order-repositories'
+  );
+  return {
+    fetchRepositoryUsageByKey: mockFetchRepositoryUsageByKey,
+    sortRepositoriesByUsage: mockSortRepositoriesByUsage,
+    filterRepositoriesBySearch: actual.filterRepositoriesBySearch,
+    paginateRepositories: actual.paginateRepositories,
+    REPOSITORY_SEARCH_MAX_LENGTH: actual.REPOSITORY_SEARCH_MAX_LENGTH,
+    REPOSITORY_PAGE_MAX_LIMIT: actual.REPOSITORY_PAGE_MAX_LIMIT,
+  };
+});
 
 jest.mock('@/lib/r2/cloud-agent-attachments', () => ({
   generateCloudAgentAttachmentUploadUrl: mockGenerateCloudAgentAttachmentUploadUrl,
@@ -483,8 +493,30 @@ let createCaller: (
     isEligible: boolean;
     accessLevel: 'full' | 'limited' | 'blocked';
   }>;
-  listGitHubRepositories: (input: { forceRefresh: boolean }) => Promise<unknown>;
-  listGitLabRepositories: (input: { forceRefresh: boolean }) => Promise<unknown>;
+  listGitHubRepositories: (input: {
+    forceRefresh: boolean;
+    search?: string;
+    limit?: number;
+    offset?: number;
+  }) => Promise<{
+    repositories: { id: number; name: string; fullName: string; private: boolean }[];
+    integrationInstalled: boolean;
+    syncedAt?: string | null;
+    totalCount?: number;
+    hasMore?: boolean;
+  }>;
+  listGitLabRepositories: (input: {
+    forceRefresh: boolean;
+    search?: string;
+    limit?: number;
+    offset?: number;
+  }) => Promise<{
+    repositories: { id: number; name: string; fullName: string; private: boolean }[];
+    integrationInstalled: boolean;
+    syncedAt?: string | null;
+    totalCount?: number;
+    hasMore?: boolean;
+  }>;
   listHostedWorkspaces: CloudAgentNextClient['listHostedWorkspaces'];
   getHostedWorkspace: CloudAgentNextClient['getHostedWorkspace'];
   getHostedWorkspaceStatus: CloudAgentNextClient['getHostedWorkspaceStatus'];
@@ -2791,10 +2823,7 @@ describe('cloudAgentNextRouter helper procedures', () => {
 
       await expect(caller[method]({ forceRefresh: true })).resolves.toEqual(repositories);
       expect(fetchRepositories).toHaveBeenCalledWith('user-repositories', true);
-      expect(mockFetchRepositoryUsageByKey).toHaveBeenCalledWith({
-        userId: 'user-repositories',
-        organizationId: null,
-      });
+      expect(mockFetchRepositoryUsageByKey).not.toHaveBeenCalled();
       expect(mockSortRepositoriesByUsage).toHaveBeenCalledWith({
         platform,
         repositories: [],
@@ -2811,7 +2840,10 @@ describe('cloudAgentNextRouter helper procedures', () => {
     'forwards request headers when ranking personal %s repositories',
     async (_, method, fetchRepositories) => {
       fetchRepositories.mockResolvedValue({
-        repositories: [],
+        repositories: [
+          { id: 1, name: 'repo-a', fullName: 'acme/repo-a', private: false },
+          { id: 2, name: 'repo-b', fullName: 'acme/repo-b', private: false },
+        ],
         integrationInstalled: true,
         syncedAt: null,
       });
@@ -2830,6 +2862,82 @@ describe('cloudAgentNextRouter helper procedures', () => {
       });
     }
   );
+
+  it('filters personal repositories before usage lookup and omits pagination metadata for legacy callers', async () => {
+    const repositories = [
+      { id: 1, name: 'api', fullName: 'Acme/API', private: false },
+      { id: 2, name: 'web', fullName: 'acme/web', private: true },
+      { id: 3, name: 'cafe', fullName: 'acme/Café', private: false },
+    ];
+    mockFetchGitHubRepositoriesForUser.mockResolvedValue({
+      repositories,
+      integrationInstalled: true,
+      syncedAt: null,
+    });
+    const caller = createCaller({ user: { id: 'user-repositories', is_admin: false } as User });
+
+    const filtered = await caller.listGitHubRepositories({
+      forceRefresh: false,
+      search: 'cafe',
+    });
+    expect(filtered.repositories).toEqual([repositories[2]]);
+    expect(filtered.totalCount).toBe(1);
+    expect(filtered.hasMore).toBe(false);
+    expect(mockFetchRepositoryUsageByKey).not.toHaveBeenCalled();
+    expect(mockSortRepositoriesByUsage).toHaveBeenCalledWith({
+      platform: 'github',
+      repositories: [repositories[2]],
+      usageByKey: null,
+    });
+
+    jest.clearAllMocks();
+    mockFetchGitHubRepositoriesForUser.mockResolvedValue({
+      repositories,
+      integrationInstalled: true,
+      syncedAt: null,
+    });
+    const legacy = await caller.listGitHubRepositories({ forceRefresh: false, offset: 0 });
+    expect(legacy).toEqual({
+      repositories,
+      integrationInstalled: true,
+      syncedAt: null,
+    });
+    expect(legacy).not.toHaveProperty('totalCount');
+    expect(legacy).not.toHaveProperty('hasMore');
+  });
+
+  it('paginates personal repositories after usage ordering', async () => {
+    const repositories = [
+      { id: 1, name: 'repo-1', fullName: 'acme/repo-1', private: false },
+      { id: 2, name: 'repo-2', fullName: 'acme/repo-2', private: false },
+      { id: 3, name: 'repo-3', fullName: 'acme/repo-3', private: false },
+      { id: 4, name: 'repo-4', fullName: 'acme/repo-4', private: false },
+    ];
+    const ordered = [repositories[3], repositories[2], repositories[1], repositories[0]];
+    mockFetchGitHubRepositoriesForUser.mockResolvedValue({
+      repositories,
+      integrationInstalled: true,
+      syncedAt: null,
+    });
+    mockFetchRepositoryUsageByKey.mockResolvedValueOnce(new Map());
+    mockSortRepositoriesByUsage.mockImplementationOnce((() => ordered) as never);
+    const caller = createCaller({ user: { id: 'user-repositories', is_admin: false } as User });
+
+    const result = await caller.listGitHubRepositories({
+      forceRefresh: false,
+      limit: 2,
+      offset: 1,
+    });
+
+    expect(result.repositories).toEqual([ordered[1], ordered[2]]);
+    expect(result.totalCount).toBe(4);
+    expect(result.hasMore).toBe(true);
+    expect(mockSortRepositoriesByUsage).toHaveBeenCalledWith({
+      platform: 'github',
+      repositories,
+      usageByKey: new Map(),
+    });
+  });
 
   it('passes the GitLab instance URL to repository ranking', async () => {
     const repositories = [{ id: 1, name: 'repo', fullName: 'acme/repo', private: false }];

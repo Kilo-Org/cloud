@@ -44,6 +44,7 @@ import {
   useRepoBindings,
   useRepoOptions,
 } from '@/lib/hooks/use-repo-bindings';
+import { useRepoPickerSearch } from '@/lib/hooks/use-repo-picker-search';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { SCREEN_BODY_CLASS, SCREEN_GUTTER_DP } from '@/lib/layout';
 import { getNewProfilePath, type ProfileManagementStack } from '@/lib/profile-agent-navigation';
@@ -146,7 +147,12 @@ export function RepoBindingsScreen({
     setProfilePickerOpen(false);
   }, [canManage, readErrorTerminal]);
 
-  const repoOptions = useRepoOptions(organizationId, isAdding);
+  const repoPickerSearch = useRepoPickerSearch(repoPickerOpen);
+  const repoOptions = useRepoOptions(organizationId, repoPickerOpen, {
+    search: repoPickerSearch.query,
+  });
+  const handleRepoSearchChange = repoPickerSearch.onSearchChange;
+  const handleRepoLoadMore = repoOptions.loadMore;
   const profileChoices = profileList.profiles;
   const selectedRepoKey = selectedRepo === null ? null : repositoryOptionKey(selectedRepo);
   const chosenRepo: ChosenRepo =
@@ -352,11 +358,18 @@ export function RepoBindingsScreen({
             repoOptions.refetch();
           }}
           selectedKey={selectedRepoKey}
+          search={repoPickerSearch.search}
+          onSearchChange={handleRepoSearchChange}
+          hasMore={repoOptions.hasMore}
+          isFetchingMore={repoOptions.isFetchingMore}
+          onLoadMore={handleRepoLoadMore}
           onSelect={repo => {
             setSelectedRepo(repo);
+            repoPickerSearch.reset();
             setRepoPickerOpen(false);
           }}
           onClose={() => {
+            repoPickerSearch.reset();
             setRepoPickerOpen(false);
           }}
           connectedServicesHref={connectedServicesHref(organizationId)}

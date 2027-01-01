@@ -16,6 +16,7 @@ type ParsedKey = {
 
 type StoredKey = {
   id: string;
+  label: string;
   publicKeyOpenssh: string;
   fingerprintSha256: string;
 };
@@ -50,6 +51,7 @@ const parsedKey: ParsedKey = {
 
 const storedKey: StoredKey = {
   id: 'key-1',
+  label: 'stored-key-label',
   publicKeyOpenssh: 'ssh-ed25519 AAAA stored-public',
   fingerprintSha256: 'SHA256:stored-fingerprint',
 };
@@ -315,6 +317,7 @@ it('awaits parsing before saving and admits one import at a time', async () => {
   );
   expect(state.setCreatedKeyId).toHaveBeenCalledWith('key-1');
   const block = renderer.root.find(node => (node.type as string) === 'SshPublicKeyBlock');
+  expect(block.props.name).toBe(storedKey.label);
   expect(block.props.publicKey).toBe(storedKey.publicKeyOpenssh);
   expect(block.props.fingerprint).toBe(storedKey.fingerprintSha256);
 });

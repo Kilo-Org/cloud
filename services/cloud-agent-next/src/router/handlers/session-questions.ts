@@ -289,6 +289,7 @@ export function createSessionQuestionHandlers() {
             cloudAgentSessionId: sessionId,
             expectedOrganizationId:
               utsSessionReaderUserId === undefined ? expectedSessionOrganizationId(ctx) : null,
+            validatedSessionAccess: ctx.validatedSessionAccess,
           });
         }
         const pending = await readPendingInteractions(

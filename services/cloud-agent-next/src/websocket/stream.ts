@@ -509,18 +509,23 @@ export function createStreamHandler(
               if (!socketMaySend(server, attachment)) {
                 return new Response(null, { status: 101, webSocket: client });
               }
-              const status = sandboxStatusState(sandbox);
-              if (status === null || shouldSendSandboxStatus(server, status)) {
-                sendIfAuthorized(
-                  JSON.stringify({
-                    eventId: 0,
-                    sessionId,
-                    streamEventType: 'cloud.sandbox.status' as const,
-                    timestamp: new Date().toISOString(),
-                    data: sandbox,
-                  })
-                );
-                if (status !== null) rememberSandboxStatus(server, status);
+              // A live frame that arrived while this read was in flight already
+              // carries current status; a late (possibly unavailable) snapshot
+              // must not replace it.
+              if (!sentSandboxStatuses.has(server)) {
+                const status = sandboxStatusState(sandbox);
+                if (status === null || shouldSendSandboxStatus(server, status)) {
+                  sendIfAuthorized(
+                    JSON.stringify({
+                      eventId: 0,
+                      sessionId,
+                      streamEventType: 'cloud.sandbox.status' as const,
+                      timestamp: new Date().toISOString(),
+                      data: sandbox,
+                    })
+                  );
+                  if (status !== null) rememberSandboxStatus(server, status);
+                }
               }
             } catch {
               // Optional state must not fail the bootstrap: the next connect tries again.

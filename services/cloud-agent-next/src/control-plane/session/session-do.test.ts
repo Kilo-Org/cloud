@@ -831,19 +831,43 @@ it('ignores an invalid sandbox status frame without publishing or broadcasting',
 it('bounds a sandbox status snapshot read by the sandbox RPC deadline', async () => {
   vi.useFakeTimers();
   const openSandboxStatusSubscription = vi.fn(async () => {});
+  const workspaceId = 'worktree_00000000-0000-4000-8000-000000000001';
+  const getStatusSnapshot = vi.fn(() => new Promise(() => {}));
   const instance = Object.assign(Object.create(SandboxSessionV2.prototype), {
     initialized: Promise.resolve(),
-    registration: { sandboxId: 'sandbox-1' },
+    registration: {
+      sandboxId: 'sandbox-1',
+      spec: { directory: '/workspace' },
+      credentials: {
+        userId: 'user-1',
+        kiloSessionId: 'ses_1',
+        orgId: 'org-1',
+        workspaceId,
+        scopeId: workspaceId,
+      },
+    },
     sessionTimers: () => ({ sandboxRpcDeadlineMs: 1_000 }),
-    sandboxPeer: () => ({
-      getStatusSnapshot: () => new Promise(() => {}),
-    }),
+    sandboxPeer: () => ({ getStatusSnapshot }),
     openSandboxStatusSubscription,
     ctx: { waitUntil: vi.fn() },
   }) as unknown as { getSandboxStatus(): Promise<Record<string, unknown>> };
 
   const pending = instance.getSandboxStatus();
+  let settled = false;
+  void pending.then(() => {
+    settled = true;
+  });
   await Promise.resolve();
+  await Promise.resolve();
+
+  expect(getStatusSnapshot).toHaveBeenCalledExactlyOnceWith({
+    sandboxId: 'sandbox-1',
+    directory: '/workspace',
+    workspaceId,
+    userId: 'user-1',
+    orgId: 'org-1',
+  });
+  expect(settled).toBe(false);
   await vi.advanceTimersByTimeAsync(1_000);
 
   await expect(pending).resolves.toMatchObject({

@@ -33,6 +33,12 @@ import { spliceScriptingFrames } from './browser-tool-scripting-frames';
 import { KILO_BROWSER_TOOL_PREFIX, toKiloBrowserToolName } from './browser-tool-contract';
 import { BROWSER_TOOL_DIALOG_OPEN_ERROR, BrowserToolDialogOpenError } from './browser-tool-dialog';
 import { buildFillElementPageHelper } from './browser-page-fill-helper';
+import {
+  redactSensitiveBody,
+  redactSensitiveHeaders,
+  redactSensitiveUrl,
+  renderResponseBody,
+} from './browser-tool-redaction';
 import { compileSearchPattern, UNSAFE_PATTERN_PROBLEM } from './browser-tool-search-pattern';
 import {
   buildDomAriaSnapshotFunction,
@@ -1603,6 +1609,19 @@ const browserToolSelectOptionArgsSchema = z.object({
 const browserToolPressKeyArgsSchema = z.object({ key: z.string().min(1) });
 const browserToolNavigateArgsSchema = z.object({ url: z.string().min(1) });
 const browserToolResizeArgsSchema = z.object({ height: z.number(), width: z.number() });
+const browserToolConsoleMessagesArgsSchema = z.object({
+  all: z.boolean().optional(),
+  level: z.enum(['debug', 'error', 'info', 'warning']).optional(),
+});
+const browserToolHandleDialogArgsSchema = z.object({
+  accept: z.boolean(),
+  promptText: z.string().optional(),
+});
+const browserToolNetworkRequestArgsSchema = z.object({
+  number: z.number().int().positive().optional(),
+  part: z.enum(['body', 'request', 'response']).optional(),
+  requestId: z.string().optional(),
+});
 const browserToolScreenshotArgsSchema = z.object({
   filename: z.string().optional(),
   fullPage: z.boolean().optional(),
@@ -1666,6 +1685,11 @@ const parseScriptingSnapshotResult = (value: unknown, maxLines: number) => {
     truncated: parsed.data.truncated === true || parsed.data.lines.length > maxLines,
   };
 };
+const networkBodySchema = z.object({
+  base64Encoded: z.boolean().optional(),
+  body: z.string(),
+});
+
 const downloadWillBeginSchema = z.object({
   guid: z.string().optional(),
   suggestedFilename: z.string().optional(),
@@ -1683,6 +1707,77 @@ const SCRIPTING_UNSUPPORTED_METHOD_TOOLS = new Map<string, string>([
   ['Page.handleJavaScriptDialog', 'browser_handle_dialog'],
   ['Page.setInterceptFileChooserEnabled', 'browser_file_upload'],
 ]);
+
+/** Console severity, so a requested level includes every more severe one. */
+const CONSOLE_LEVEL_SEVERITY = new Map<string, number>([
+  ['debug', 0],
+  ['error', 3],
+  ['info', 1],
+  ['log', 1],
+  ['warning', 2],
+]);
+
+const formatConsoleMessages = (
+  messages: readonly BrowserConsoleMessage[],
+  level: 'debug' | 'error' | 'info' | 'warning'
+): string => {
+  const minimum = CONSOLE_LEVEL_SEVERITY.get(level) ?? 0;
+  const lines = messages
+    .filter(message => (CONSOLE_LEVEL_SEVERITY.get(message.level) ?? 1) >= minimum)
+    .map(message => `[${message.level}] ${message.text}`);
+
+  return lines.length === 0 ? 'No console messages.' : lines.join('\n');
+};
+
+const formatNetworkRequests = (requests: readonly BrowserNetworkRequest[]): string => {
+  if (requests.length === 0) {
+    return 'No network requests.';
+  }
+
+  return requests
+    .map((request, index) => {
+      const status = request.status === undefined ? '' : ` ${String(request.status)}`;
+
+      return `${String(index + 1)}. ${request.method ?? 'GET'} ${redactSensitiveUrl(request.url)}${status}`;
+    })
+    .join('\n');
+};
+
+const formatNetworkRequestDetail = (
+  request: BrowserNetworkRequest,
+  part?: 'body' | 'request' | 'response'
+): string => {
+  const lines: string[] = [`${request.method ?? 'GET'} ${redactSensitiveUrl(request.url)}`];
+  const includeRequest = part !== 'response';
+  const includeResponse = part !== 'request';
+
+  if (includeResponse) {
+    if (request.status !== undefined) {
+      lines.push(`status: ${String(request.status)} ${request.statusText ?? ''}`.trim());
+    }
+    if (request.failure !== undefined) {
+      lines.push(`failure: ${request.failure}`);
+    }
+    if (request.mimeType !== undefined) {
+      lines.push(`mimeType: ${request.mimeType}`);
+    }
+  }
+  if (includeRequest && request.requestHeaders !== undefined) {
+    lines.push(
+      `request headers: ${JSON.stringify(redactSensitiveHeaders(request.requestHeaders))}`
+    );
+  }
+  if (includeResponse && request.responseHeaders !== undefined) {
+    lines.push(
+      `response headers: ${JSON.stringify(redactSensitiveHeaders(request.responseHeaders))}`
+    );
+  }
+  if (includeRequest && request.postData !== undefined) {
+    lines.push(`request body: ${redactSensitiveBody(request.postData) ?? request.postData}`);
+  }
+
+  return lines.join('\n');
+};
 
 interface MutableNetworkRequestMeta {
   committed?: boolean;
@@ -4303,6 +4398,158 @@ export const createBrowserToolSession = ({
     }
   };
 
+  const isReadableOrigin = (scope: BrowserToolCallScope, origin: string | undefined): boolean =>
+    origin !== undefined &&
+    scope.readableOrigins.some(pattern => originPatternMatches(pattern, origin));
+
+  /** Scoped callers only read console entries produced by frames whose origin they were granted. */
+  const readableConsoleMessages = (
+    messages: readonly BrowserConsoleMessage[],
+    scope: BrowserToolCallScope | undefined
+  ): readonly BrowserConsoleMessage[] => {
+    if (scope === undefined) {
+      return messages;
+    }
+
+    return messages.filter(message => {
+      if (message.frameUnknown === true) {
+        return false;
+      }
+
+      if (message.frameId !== undefined) {
+        return isReadableOrigin(scope, normalizeDocumentOrigin(frameOrigins.get(message.frameId)));
+      }
+
+      return isReadableOrigin(scope, toBrowserOrigin(message.url));
+    });
+  };
+
+  /** Scoped callers only read network requests issued by frames whose origin they were granted. */
+  const readableNetworkRequests = (
+    scope: BrowserToolCallScope | undefined
+  ): readonly BrowserNetworkRequest[] => {
+    const requests = [...networkById.values()];
+
+    if (scope === undefined) {
+      return requests;
+    }
+
+    return requests.filter(request =>
+      isReadableOrigin(
+        scope,
+        request.frameId === undefined
+          ? undefined
+          : normalizeDocumentOrigin(frameOrigins.get(request.frameId))
+      )
+    );
+  };
+
+  const runDebuggerOnlyTool = async (
+    baseName: string,
+    args: Record<string, unknown>,
+    scope?: BrowserToolCallScope
+  ): Promise<BrowserToolCallResult> => {
+    if (baseName === 'browser_console_messages') {
+      const parsed = browserToolConsoleMessagesArgsSchema.safeParse(args);
+
+      if (!parsed.success) {
+        return { error: 'browser_console_messages arguments were invalid.', ok: false };
+      }
+
+      return {
+        ok: true,
+        value: formatConsoleMessages(
+          readableConsoleMessages(readConsoleMessages({ all: parsed.data.all === true }), scope),
+          parsed.data.level ?? 'info'
+        ),
+      };
+    }
+
+    if (baseName === 'browser_network_requests') {
+      return { ok: true, value: formatNetworkRequests(readableNetworkRequests(scope)) };
+    }
+
+    if (baseName === 'browser_network_request') {
+      const parsed = browserToolNetworkRequestArgsSchema.safeParse(args);
+
+      if (!parsed.success) {
+        return { error: 'browser_network_request arguments were invalid.', ok: false };
+      }
+
+      const requests = readableNetworkRequests(scope);
+      const byNumber =
+        parsed.data.number === undefined ? undefined : requests[parsed.data.number - 1];
+      const byId =
+        parsed.data.requestId === undefined
+          ? undefined
+          : requests.find(request => request.requestId === parsed.data.requestId);
+      const request = byId ?? byNumber;
+
+      if (request === undefined) {
+        return {
+          error: 'No matching network request. List the network requests for the numbered list.',
+          ok: false,
+        };
+      }
+
+      let detail = formatNetworkRequestDetail(request, parsed.data.part);
+
+      if (parsed.data.part === 'body') {
+        try {
+          const body = await send('Network.getResponseBody', { requestId: request.requestId });
+          const parsedBody = networkBodySchema.safeParse(body);
+
+          detail += parsedBody.success
+            ? `\nresponse body: ${renderResponseBody(
+                parsedBody.data.body,
+                parsedBody.data.base64Encoded === true
+              )}`
+            : '\nresponse body: unavailable.';
+        } catch (error) {
+          detail += `\nresponse body: ${error instanceof Error ? error.message : 'unavailable'}`;
+        }
+      }
+
+      return { ok: true, value: detail };
+    }
+
+    if (baseName === 'browser_handle_dialog') {
+      const parsed = browserToolHandleDialogArgsSchema.safeParse(args);
+
+      if (!parsed.success) {
+        return { error: 'browser_handle_dialog needs an accept argument.', ok: false };
+      }
+
+      const pending = takeDialog();
+
+      if (pending === undefined) {
+        return { error: 'No dialog is currently open.', ok: false };
+      }
+
+      try {
+        await send('Page.handleJavaScriptDialog', {
+          accept: parsed.data.accept,
+          ...(parsed.data.promptText === undefined ? {} : { promptText: parsed.data.promptText }),
+        });
+      } catch (error) {
+        return {
+          error: error instanceof Error ? error.message : 'Answering the dialog failed.',
+          ok: false,
+        };
+      }
+
+      return {
+        ok: true,
+        value: parsed.data.accept ? 'Accepted the dialog.' : 'Dismissed the dialog.',
+      };
+    }
+
+    return {
+      error: `${toKiloBrowserToolName(baseName)} runs through the debugger tool handlers, not the scripting tool path.`,
+      ok: false,
+    };
+  };
+
   const runCallTool = async (
     toolName: string,
     args: Record<string, unknown>,
@@ -4326,10 +4573,7 @@ export const createBrowserToolSession = ({
     if (firefoxUnsupported !== undefined) {
       return backend === 'scripting'
         ? { error: firefoxUnsupported, ok: false }
-        : {
-            error: `${toKiloBrowserToolName(baseName)} runs through the debugger tool handlers, not the scripting tool path.`,
-            ok: false,
-          };
+        : runDebuggerOnlyTool(baseName, args, call.scope);
     }
 
     switch (baseName) {

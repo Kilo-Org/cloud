@@ -56,6 +56,7 @@ const pngOfSize = (width: number, height: number): string => {
 };
 
 const createDebuggerApi = ({
+  commandFailures,
   documentNodeId = 11,
   gate,
   layoutViewport,
@@ -64,6 +65,8 @@ const createDebuggerApi = ({
   selectorMatches = [42],
   visibilityState = 'visible',
 }: {
+  /** Commands that reject with the given message instead of answering. */
+  commandFailures?: Readonly<Record<string, string>>;
   documentNodeId?: number;
   /** When set, `sendCommand` waits on `gate.wait` before resolving the gated method. */
   gate?: { readonly command: string; readonly wait: Promise<void> };
@@ -149,6 +152,12 @@ const createDebuggerApi = ({
         params,
         ...(target.sessionId === undefined ? {} : { sessionId: target.sessionId }),
       });
+
+      const failure = commandFailures?.[method];
+
+      if (failure !== undefined) {
+        throw new Error(failure);
+      }
 
       if (gate !== undefined && method === gate.command) {
         await gate.wait;
@@ -263,6 +272,7 @@ const createTabsApi = ({ url = 'https://example.com/' }: { url?: string } = {}):
 const createSession = ({
   tabId = 7,
   url = 'https://example.com/',
+  commandFailures,
   gate,
   layoutViewport,
   responseBodies,
@@ -271,6 +281,7 @@ const createSession = ({
 }: {
   tabId?: number;
   url?: string;
+  commandFailures?: Readonly<Record<string, string>>;
   gate?: { readonly command: string; readonly wait: Promise<void> };
   layoutViewport?: { readonly clientHeight: number; readonly clientWidth: number };
   responseBodies?: Record<string, { base64Encoded?: boolean; body: string }>;
@@ -282,6 +293,7 @@ const createSession = ({
   selectorMatches?: readonly number[];
 } = {}) => {
   const debuggerApi = createDebuggerApi({
+    ...(commandFailures === undefined ? {} : { commandFailures }),
     ...(gate === undefined ? {} : { gate }),
     ...(layoutViewport === undefined ? {} : { layoutViewport }),
     ...(responseBodies === undefined ? {} : { responseBodies }),
@@ -1218,6 +1230,20 @@ describe('browser tool session', () => {
     expect(session.consoleMessages().map(message => message.text)).toStrictEqual([
       'after same-origin navigation',
     ]);
+    await expect(session.callTool('browser_console_messages', {})).resolves.toStrictEqual({
+      ok: true,
+      value: '[log] after same-origin navigation',
+    });
+    await expect(
+      session.callTool('browser_console_messages', { all: true })
+    ).resolves.toStrictEqual({
+      ok: true,
+      value: [
+        '[log] before subframe navigation',
+        '[log] before same-origin navigation',
+        '[log] after same-origin navigation',
+      ].join('\n'),
+    });
 
     log('before cross-origin navigation');
     debuggerApi.emitEvent(7, 'Page.frameNavigated', {
@@ -1241,6 +1267,314 @@ describe('browser tool session', () => {
       'after cross-origin navigation',
       'before document update',
     ]);
+  });
+
+  it('filters console messages by level and rejects invalid arguments', async () => {
+    const { debuggerApi, session } = createSession();
+
+    await session.attach();
+    for (const [type, text] of [
+      ['debug', 'detail'],
+      ['info', 'info line'],
+      ['warning', 'warn line'],
+      ['error', 'error line'],
+    ] as const) {
+      debuggerApi.emitEvent(7, 'Runtime.consoleAPICalled', {
+        args: [{ type: 'string', value: text }],
+        type,
+      });
+    }
+
+    await expect(session.callTool('browser_console_messages', {})).resolves.toStrictEqual({
+      ok: true,
+      value: '[info] info line\n[warning] warn line\n[error] error line',
+    });
+    await expect(
+      session.callTool('browser_console_messages', { level: 'warning' })
+    ).resolves.toStrictEqual({
+      ok: true,
+      value: '[warning] warn line\n[error] error line',
+    });
+    await expect(
+      session.callTool('browser_console_messages', { level: 'debug' })
+    ).resolves.toStrictEqual({
+      ok: true,
+      value: '[debug] detail\n[info] info line\n[warning] warn line\n[error] error line',
+    });
+    await expect(
+      session.callTool('browser_console_messages', { level: 'verbose' })
+    ).resolves.toStrictEqual({
+      error: 'browser_console_messages arguments were invalid.',
+      ok: false,
+    });
+  });
+
+  it('filters console messages and network requests to readable origins for scoped callers', async () => {
+    const { debuggerApi, session } = createSession();
+
+    await session.attach();
+    debuggerApi.emitEvent(7, 'Page.frameNavigated', {
+      frame: {
+        id: 'main',
+        loaderId: 'loader-a',
+        securityOrigin: 'https://granted.example',
+        url: 'https://granted.example/',
+      },
+    });
+    debuggerApi.emitEvent(7, 'Page.frameNavigated', {
+      frame: {
+        id: 'other',
+        loaderId: 'loader-other',
+        parentId: 'main',
+        securityOrigin: 'https://other.example',
+        url: 'https://other.example/frame',
+      },
+    });
+    debuggerApi.emitEvent(7, 'Runtime.executionContextCreated', {
+      context: { auxData: { frameId: 'main' }, id: 1 },
+    });
+    debuggerApi.emitEvent(7, 'Runtime.executionContextCreated', {
+      context: { auxData: { frameId: 'other' }, id: 2 },
+    });
+    debuggerApi.emitEvent(7, 'Runtime.consoleAPICalled', {
+      args: [{ type: 'string', value: 'granted log' }],
+      executionContextId: 1,
+      type: 'log',
+    });
+    debuggerApi.emitEvent(7, 'Runtime.consoleAPICalled', {
+      args: [{ type: 'string', value: 'other log' }],
+      executionContextId: 2,
+      type: 'log',
+    });
+    debuggerApi.emitEvent(7, 'Log.entryAdded', {
+      entry: { level: 'log', text: 'url grant', url: 'https://granted.example/a.js' },
+    });
+    debuggerApi.emitEvent(7, 'Log.entryAdded', {
+      entry: { level: 'log', text: 'url other', url: 'https://other.example/a.js' },
+    });
+    debuggerApi.emitEvent(7, 'Network.requestWillBeSent', {
+      frameId: 'main',
+      loaderId: 'loader-a',
+      request: { url: 'https://granted.example/api' },
+      requestId: 'granted-req',
+      type: 'XHR',
+    });
+    debuggerApi.emitEvent(7, 'Network.requestWillBeSent', {
+      frameId: 'other',
+      loaderId: 'loader-other',
+      request: { url: 'https://other.example/api' },
+      requestId: 'other-req',
+      type: 'XHR',
+    });
+    debuggerApi.emitEvent(7, 'Network.requestWillBeSent', {
+      request: { url: 'https://granted.example/frameless' },
+      requestId: 'frameless-req',
+      type: 'Ping',
+    });
+
+    const scope = { readableOrigins: ['https://granted.example'] };
+    const noMatch = {
+      error: 'No matching network request. List the network requests for the numbered list.',
+      ok: false,
+    };
+
+    await expect(session.callTool('browser_console_messages', {}, scope)).resolves.toStrictEqual({
+      ok: true,
+      value: '[log] granted log\n[log] url grant',
+    });
+    await expect(session.callTool('browser_network_requests', {}, scope)).resolves.toStrictEqual({
+      ok: true,
+      value: '1. GET https://granted.example/api',
+    });
+    await expect(
+      session.callTool('browser_network_request', { number: 1 }, scope)
+    ).resolves.toMatchObject({ ok: true });
+    await expect(
+      session.callTool('browser_network_request', { requestId: 'other-req' }, scope)
+    ).resolves.toStrictEqual(noMatch);
+    await expect(
+      session.callTool('browser_network_request', { requestId: 'frameless-req' }, scope)
+    ).resolves.toStrictEqual(noMatch);
+  });
+
+  it('returns only the requested network request part', async () => {
+    const { debuggerApi, session } = createSession();
+
+    await session.attach();
+    debuggerApi.emitEvent(7, 'Network.requestWillBeSent', {
+      request: {
+        headers: { authorization: 'fixture-credential', 'x-kept': 'yes' },
+        method: 'POST',
+        postData: 'password=fixture',
+        url: 'https://example.com/api',
+      },
+      requestId: 'r1',
+      type: 'XHR',
+    });
+    debuggerApi.emitEvent(7, 'Network.responseReceived', {
+      requestId: 'r1',
+      response: {
+        headers: { 'set-cookie': 'session=fixture', 'x-kept': 'yes' },
+        mimeType: 'application/json',
+        status: 201,
+        statusText: 'Created',
+      },
+    });
+
+    await expect(
+      session.callTool('browser_network_request', { number: 1, part: 'request' })
+    ).resolves.toStrictEqual({
+      ok: true,
+      value: [
+        'POST https://example.com/api',
+        'request headers: {"authorization":"[REDACTED]","x-kept":"yes"}',
+        'request body: password=[REDACTED]',
+      ].join('\n'),
+    });
+    await expect(
+      session.callTool('browser_network_request', { number: 1, part: 'response' })
+    ).resolves.toStrictEqual({
+      ok: true,
+      value: [
+        'POST https://example.com/api',
+        'status: 201 Created',
+        'mimeType: application/json',
+        'response headers: {"set-cookie":"[REDACTED]","x-kept":"yes"}',
+      ].join('\n'),
+    });
+    await expect(session.callTool('browser_network_request', { number: 1 })).resolves.toStrictEqual(
+      {
+        ok: true,
+        value: [
+          'POST https://example.com/api',
+          'status: 201 Created',
+          'mimeType: application/json',
+          'request headers: {"authorization":"[REDACTED]","x-kept":"yes"}',
+          'response headers: {"set-cookie":"[REDACTED]","x-kept":"yes"}',
+          'request body: password=[REDACTED]',
+        ].join('\n'),
+      }
+    );
+    await expect(
+      session.callTool('browser_network_request', { number: 'one', part: 'request' })
+    ).resolves.toStrictEqual({
+      error: 'browser_network_request arguments were invalid.',
+      ok: false,
+    });
+    await expect(
+      session.callTool('browser_network_request', { part: 'headers' })
+    ).resolves.toStrictEqual({
+      error: 'browser_network_request arguments were invalid.',
+      ok: false,
+    });
+    await expect(session.callTool('browser_network_request', { number: 9 })).resolves.toStrictEqual(
+      {
+        error: 'No matching network request. List the network requests for the numbered list.',
+        ok: false,
+      }
+    );
+  });
+
+  it('reports a rejected or malformed response body without failing the request detail', async () => {
+    const failing = createSession({
+      commandFailures: { 'Network.getResponseBody': 'body refused' },
+    });
+    const malformed = createSession();
+
+    await Promise.all(
+      [failing, malformed].map(async ({ debuggerApi, session }) => {
+        await session.attach();
+        debuggerApi.emitEvent(7, 'Network.requestWillBeSent', {
+          request: { url: 'https://example.com/api' },
+          requestId: 'r1',
+        });
+        debuggerApi.emitEvent(7, 'Network.responseReceived', {
+          requestId: 'r1',
+          response: { status: 200 },
+        });
+      })
+    );
+
+    await expect(
+      failing.session.callTool('kilo_browser_network_request', { number: 1, part: 'body' })
+    ).resolves.toStrictEqual({
+      ok: true,
+      value: 'GET https://example.com/api\nstatus: 200\nresponse body: body refused',
+    });
+    await expect(
+      malformed.session.callTool('kilo_browser_network_request', { number: 1, part: 'body' })
+    ).resolves.toStrictEqual({
+      ok: true,
+      value: 'GET https://example.com/api\nstatus: 200\nresponse body: unavailable.',
+    });
+  });
+
+  it('answers an open dialog and reports validation, missing dialogs, and rejections', async () => {
+    const { debuggerApi, session } = createSession();
+
+    await session.attach();
+    await expect(session.callTool('kilo_browser_handle_dialog', {})).resolves.toStrictEqual({
+      error: 'browser_handle_dialog needs an accept argument.',
+      ok: false,
+    });
+    await expect(
+      session.callTool('browser_handle_dialog', { accept: 'yes' })
+    ).resolves.toStrictEqual({
+      error: 'browser_handle_dialog needs an accept argument.',
+      ok: false,
+    });
+    await expect(
+      session.callTool('browser_handle_dialog', { accept: true })
+    ).resolves.toStrictEqual({
+      error: 'No dialog is currently open.',
+      ok: false,
+    });
+
+    debuggerApi.emitEvent(7, 'Page.javascriptDialogOpening', {
+      defaultPrompt: 'name',
+      message: 'Prompt?',
+      type: 'prompt',
+    });
+    await expect(
+      session.callTool('browser_handle_dialog', { accept: true, promptText: 'Ada' })
+    ).resolves.toStrictEqual({
+      ok: true,
+      value: 'Accepted the dialog.',
+    });
+    expect(
+      debuggerApi.commands.find(command => command.method === 'Page.handleJavaScriptDialog')?.params
+    ).toStrictEqual({ accept: true, promptText: 'Ada' });
+
+    debuggerApi.emitEvent(7, 'Page.javascriptDialogOpening', {
+      message: 'Leave?',
+      type: 'confirm',
+    });
+    await expect(
+      session.callTool('browser_handle_dialog', { accept: false })
+    ).resolves.toStrictEqual({
+      ok: true,
+      value: 'Dismissed the dialog.',
+    });
+    expect(
+      debuggerApi.commands.findLast(command => command.method === 'Page.handleJavaScriptDialog')
+        ?.params
+    ).toStrictEqual({ accept: false });
+
+    const rejecting = createSession({
+      commandFailures: { 'Page.handleJavaScriptDialog': 'dialog rejected' },
+    });
+
+    await rejecting.session.attach();
+    rejecting.debuggerApi.emitEvent(7, 'Page.javascriptDialogOpening', {
+      message: 'Leave?',
+      type: 'confirm',
+    });
+    await expect(
+      rejecting.session.callTool('browser_handle_dialog', { accept: true })
+    ).resolves.toStrictEqual({
+      error: 'dialog rejected',
+      ok: false,
+    });
   });
 
   it('keys network requests by requestId and merges request, response and finish events', async () => {
@@ -1327,6 +1661,61 @@ describe('browser tool session', () => {
     expect(requests).toHaveLength(MAX_BROWSER_TOOL_NETWORK_REQUESTS);
     expect(requests.at(-1)?.requestId).toBe(`r-${MAX_BROWSER_TOOL_NETWORK_REQUESTS + 2}`);
     expect(requests.some(request => request.requestId === 'fail-1')).toBe(false);
+  });
+
+  it('renders the body part with the shared field rules', async () => {
+    const { debuggerApi, session } = createSession({
+      responseBodies: { r1: { body: '{"ok":true,"refreshToken":"rt-fixture-1"}' } },
+    });
+
+    await session.attach();
+    debuggerApi.emitEvent(7, 'Network.requestWillBeSent', {
+      request: { url: 'https://example.com/api' },
+      requestId: 'r1',
+    });
+    debuggerApi.emitEvent(7, 'Network.responseReceived', {
+      requestId: 'r1',
+      response: { status: 200 },
+    });
+
+    const result = await session.callTool('kilo_browser_network_request', {
+      number: 1,
+      part: 'body',
+    });
+
+    const text = JSON.stringify(result);
+
+    expect(text).toContain(String.raw`\"refreshToken\": \"[REDACTED]\"`);
+    expect(text).not.toContain('rt-fixture-1');
+  });
+
+  it('replaces fields inside a base64 response body', async () => {
+    const { debuggerApi, session } = createSession({
+      responseBodies: {
+        r1: { base64Encoded: true, body: btoa('{"ok":true,"sessionId":"s-fixture-1"}') },
+      },
+    });
+
+    await session.attach();
+    debuggerApi.emitEvent(7, 'Network.requestWillBeSent', {
+      request: { url: 'https://example.com/api' },
+      requestId: 'r1',
+    });
+    debuggerApi.emitEvent(7, 'Network.responseReceived', {
+      requestId: 'r1',
+      response: { status: 200 },
+    });
+
+    const result = await session.callTool('kilo_browser_network_request', {
+      number: 1,
+      part: 'body',
+    });
+
+    const text = JSON.stringify(result);
+
+    expect(text).toContain('(base64, decoded)');
+    expect(text).toContain(String.raw`\"sessionId\": \"[REDACTED]\"`);
+    expect(text).not.toContain('s-fixture-1');
   });
 
   it('records the frame id and scopes requests since load to the main-frame document', async () => {
@@ -1463,6 +1852,23 @@ describe('browser tool session', () => {
     expect(session.networkRequests()).toStrictEqual([]);
     expect(session.networkRequestsSinceLoad()).toStrictEqual([]);
 
+    const scope = { readableOrigins: ['https://granted.example'] };
+    await expect(
+      session.callTool('kilo_browser_network_requests', {}, scope)
+    ).resolves.toStrictEqual({ ok: true, value: 'No network requests.' });
+    await expect(
+      session.callTool('kilo_browser_network_request', { number: 1 }, scope)
+    ).resolves.toStrictEqual({
+      error: 'No matching network request. List the network requests for the numbered list.',
+      ok: false,
+    });
+    await expect(
+      session.callTool('kilo_browser_network_request', { part: 'body', requestId: 'api-a' }, scope)
+    ).resolves.toStrictEqual({
+      error: 'No matching network request. List the network requests for the numbered list.',
+      ok: false,
+    });
+
     // Requests from the new page are then cleared by a non-Document navigation.
     debuggerApi.emitEvent(7, 'Network.requestWillBeSent', {
       frameId: 'main',
@@ -1480,6 +1886,9 @@ describe('browser tool session', () => {
     });
 
     expect(session.networkRequests()).toStrictEqual([]);
+    await expect(
+      session.callTool('kilo_browser_network_requests', {}, scope)
+    ).resolves.toStrictEqual({ ok: true, value: 'No network requests.' });
   });
 
   it('keeps only the committed navigation requests on normal navigations', async () => {
@@ -1648,8 +2057,15 @@ describe('browser tool session', () => {
     expect(session.networkRequests().map(request => request.requestId)).toStrictEqual(['doc-next']);
   });
 
-  it('clears a failed same-URL document on a bfcache restore', async () => {
-    const { debuggerApi, session } = createSession();
+  it('clears a failed same-URL document on a bfcache restore for scoped tools', async () => {
+    const { debuggerApi, session } = createSession({
+      responseBodies: { 'failed-post': { body: '{"value":"restored"}' } },
+    });
+    const scope = { readableOrigins: ['https://granted.example'] };
+    const noMatch = {
+      error: 'No matching network request. List the network requests for the numbered list.',
+      ok: false,
+    };
 
     await session.attach();
     debuggerApi.emitEvent(7, 'Page.frameNavigated', {
@@ -1686,6 +2102,19 @@ describe('browser tool session', () => {
     });
 
     expect(session.networkRequests()).toStrictEqual([]);
+    await expect(
+      session.callTool('kilo_browser_network_requests', {}, scope)
+    ).resolves.toStrictEqual({ ok: true, value: 'No network requests.' });
+    await expect(
+      session.callTool('kilo_browser_network_request', { number: 1 }, scope)
+    ).resolves.toStrictEqual(noMatch);
+    await expect(
+      session.callTool(
+        'kilo_browser_network_request',
+        { part: 'body', requestId: 'failed-post' },
+        scope
+      )
+    ).resolves.toStrictEqual(noMatch);
   });
 
   it('restricts loader-id-less URL fallback to a single pending document', async () => {
@@ -1752,6 +2181,7 @@ describe('browser tool session', () => {
 
   it('ignores late requests for a retired main-frame loader across frame swaps', async () => {
     const { debuggerApi, session } = createSession();
+    const scope = { readableOrigins: ['https://granted.example'] };
 
     await session.attach();
     debuggerApi.emitEvent(7, 'Page.frameNavigated', {
@@ -1815,10 +2245,32 @@ describe('browser tool session', () => {
     });
 
     expect(session.networkRequests().map(request => request.requestId)).toStrictEqual(['api-b']);
+    await expect(
+      session.callTool('kilo_browser_network_requests', {}, scope)
+    ).resolves.toStrictEqual({ ok: true, value: '1. GET https://granted.example/api' });
+    await expect(
+      session.callTool('kilo_browser_network_request', { requestId: 'late-no-frame' }, scope)
+    ).resolves.toStrictEqual({
+      error: 'No matching network request. List the network requests for the numbered list.',
+      ok: false,
+    });
+    await expect(
+      session.callTool('kilo_browser_network_request', { requestId: 'late-old-frame' }, scope)
+    ).resolves.toStrictEqual({
+      error: 'No matching network request. List the network requests for the numbered list.',
+      ok: false,
+    });
+    await expect(
+      session.callTool('kilo_browser_network_request', { requestId: 'late-aux' }, scope)
+    ).resolves.toStrictEqual({
+      error: 'No matching network request. List the network requests for the numbered list.',
+      ok: false,
+    });
   });
 
   it('keeps retired main-frame loaders rejected after many navigations', async () => {
     const { debuggerApi, session } = createSession();
+    const scope = { readableOrigins: ['https://granted.example'] };
 
     await session.attach();
     debuggerApi.emitEvent(7, 'Page.frameNavigated', {
@@ -1850,10 +2302,20 @@ describe('browser tool session', () => {
     });
 
     expect(session.networkRequests()).toStrictEqual([]);
+    await expect(
+      session.callTool('kilo_browser_network_requests', {}, scope)
+    ).resolves.toStrictEqual({ ok: true, value: 'No network requests.' });
+    await expect(
+      session.callTool('kilo_browser_network_request', { requestId: 'late-0' }, scope)
+    ).resolves.toStrictEqual({
+      error: 'No matching network request. List the network requests for the numbered list.',
+      ok: false,
+    });
   });
 
   it('ignores late requests for cleared subframe, frameless, and detached loaders', async () => {
     const { debuggerApi, session } = createSession();
+    const scope = { readableOrigins: ['https://granted.example'] };
 
     await session.attach();
     debuggerApi.emitEvent(7, 'Page.frameNavigated', {
@@ -1952,6 +2414,9 @@ describe('browser tool session', () => {
     });
 
     expect(session.networkRequests().map(request => request.requestId)).toStrictEqual(['api-b']);
+    await expect(
+      session.callTool('kilo_browser_network_requests', {}, scope)
+    ).resolves.toStrictEqual({ ok: true, value: '1. GET https://granted.example/api' });
   });
 
   it('treats an empty loader id as absent so worker requests stay visible after a navigation', async () => {
@@ -4473,17 +4938,20 @@ describe('browser tool session scripting backend', () => {
     ).toBeUndefined();
   });
 
-  it('guides a debugger-backed direct callTool for debugger-only tools to the debugger handlers', async () => {
+  it('runs supported debugger-only direct callTool calls and still guides unsupported ones', async () => {
     const { session } = createSession();
 
     await expect(session.callTool('kilo_browser_console_messages', {})).resolves.toStrictEqual({
-      error:
-        'kilo_browser_console_messages runs through the debugger tool handlers, not the scripting tool path.',
-      ok: false,
+      ok: true,
+      value: 'No console messages.',
     });
     await expect(session.callTool('browser_network_requests', {})).resolves.toStrictEqual({
+      ok: true,
+      value: 'No network requests.',
+    });
+    await expect(session.callTool('browser_drag', {})).resolves.toStrictEqual({
       error:
-        'kilo_browser_network_requests runs through the debugger tool handlers, not the scripting tool path.',
+        'kilo_browser_drag runs through the debugger tool handlers, not the scripting tool path.',
       ok: false,
     });
   });

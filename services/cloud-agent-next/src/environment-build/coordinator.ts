@@ -305,14 +305,6 @@ export class EnvironmentBuildCoordinator {
       }
       return { status: 'conflict', reason: 'build_in_progress', buildId: active.id };
     }
-    const reference = await this.currentReference();
-    if (reference === null) {
-      store.markDeleted(this.deps.now());
-      return { status: 'rejected', reason: 'not_found' };
-    }
-    if (reference.configurationRevision !== request.expectedRevision) {
-      return { status: 'conflict', reason: 'revision_changed', buildId: null };
-    }
     const input = await this.deps.environment.buildInput(this.environmentId);
     if (input === null) {
       store.markDeleted(this.deps.now());
@@ -647,7 +639,13 @@ export class EnvironmentBuildCoordinator {
       now,
       current
     )
-      ? await this.admitAutomatic(request.reference, request.actorUserId, request.admission)
+      ? await this.admitAutomatic(
+          request.reference,
+          input,
+          target.target,
+          request.actorUserId,
+          request.admission
+        )
       : ({ status: 'not_needed' } as const);
     if (admission.status === 'skipped' && admission.reason === 'environment_deleted') {
       return {
@@ -676,6 +674,8 @@ export class EnvironmentBuildCoordinator {
 
   private async admitAutomatic(
     reference: EnvironmentScope,
+    input: ProfileBuildInput,
+    target: EnvironmentBuildTarget,
     actorUserId: string,
     admission: BuildAdmission | undefined
   ): Promise<SnapshotAdmission> {
@@ -710,28 +710,16 @@ export class EnvironmentBuildCoordinator {
       this.deps.now()
     );
     if (!backoff.admit) return { status: 'skipped', reason: 'backoff', retryAt: backoff.retryAt };
-    const input = await this.deps.environment.buildInput(this.environmentId);
-    if (
-      input === null ||
-      input.reference.configurationRevision !== reference.configurationRevision
-    ) {
+    if (input.reference.configurationRevision !== reference.configurationRevision) {
       return { status: 'skipped', reason: 'revision_superseded' };
     }
-    const target = await this.deps.environment.buildTarget({
-      reference: input.reference,
-      repoFullName: input.repoFullName,
-      commands: input.commands,
-      sandboxAllocation: input.sandboxAllocation,
-      egressMode: input.egressMode,
-    });
-    if (!target.ok) return { status: 'skipped', reason: 'unsupported' };
-    if (networkSecretBuildRejection(input.networkSecrets, target.target))
+    if (networkSecretBuildRejection(input.networkSecrets, target))
       return { status: 'skipped', reason: 'unsupported' };
     if (admission === 'sandbox_v1' && this.deps.sandboxV1Admission !== undefined) {
       const entitled = await this.deps.sandboxV1Admission({
         owner: input.reference.owner,
         actorUserId,
-        target: target.target,
+        target,
         recordedAdmission: false,
       });
       if (!entitled.ok) {
@@ -747,7 +735,7 @@ export class EnvironmentBuildCoordinator {
     try {
       admitted = await this.admit(
         input,
-        target.target,
+        target,
         `session:${reference.configurationRevision}:${this.deps.uuid()}`,
         'session',
         actorUserId,

@@ -6,6 +6,7 @@
  * entity-upserted message events are slimmed before persist.
  */
 
+import { jsonStringUtf8ByteLength, utf8ByteLength } from '@kilocode/app-shared/cloud-agent';
 import {
   kilo2ConversationEventSchema,
   kilo2ConversationMessageSchema,
@@ -24,33 +25,6 @@ import { projectSafeAssistantError } from './assistant-failure.js';
  */
 export const MAX_INGEST_EVENT_BYTES = 1 * 1024 * 1024;
 
-export function utf8ByteLength(value: string): number {
-  let bytes = 0;
-  for (let index = 0; index < value.length; index++) {
-    const code = value.charCodeAt(index);
-    if (code < 0x80) bytes += 1;
-    else if (code < 0x800) bytes += 2;
-    else if (
-      code >= 0xd800 &&
-      code <= 0xdbff &&
-      index + 1 < value.length &&
-      (value.charCodeAt(index + 1) & 0xfc00) === 0xdc00
-    ) {
-      bytes += 4;
-      index++;
-    } else bytes += 3;
-  }
-  return bytes;
-}
-
-/**
- * UTF-8 byte length of `JSON.stringify(value)` for a string value, including
- * the surrounding quotes.
- */
-export function jsonStringByteLength(value: string): number {
-  return utf8ByteLength(JSON.stringify(value));
-}
-
 /**
  * Additional serialized UTF-8 bytes contributed by appending `delta` to
  * `previous` inside a JSON string. A surrogate pair split across the boundary
@@ -58,7 +32,7 @@ export function jsonStringByteLength(value: string): number {
  */
 export function jsonStringAppendByteLength(previous: string, delta: string): number {
   if (delta.length === 0) return 0;
-  let bytes = jsonStringByteLength(delta) - 2;
+  let bytes = jsonStringUtf8ByteLength(delta) - 2;
   if (previous.length > 0) {
     const high = previous.charCodeAt(previous.length - 1);
     const low = delta.charCodeAt(0);

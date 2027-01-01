@@ -16,6 +16,7 @@ import {
 } from '@kilocode/worker-utils/cloud-agent-authority';
 import { workspaceArtifactDownloadPathError } from '@kilocode/worker-utils/cloud-agent-workspace-artifacts';
 import { CLOUD_AGENT_PARENT_AUTHORITY_DENIED } from './cloud-agent-authority.js';
+import type { WorkspaceChildPage } from './control-plane/workspace/workspace-do.js';
 import { getWorkspaceStub } from './control-plane/workspace/workspace-stub.js';
 import { logger } from './logger.js';
 import type { SessionMetadata } from './persistence/session-metadata.js';
@@ -84,20 +85,24 @@ function targetFromRawInput(path: CloudAgentManagementPath, rawInput: unknown) {
     : undefined;
 }
 
+function mapParentAuthorityError(error: unknown): TRPCError {
+  if (error instanceof Error && error.message.includes(CLOUD_AGENT_PARENT_AUTHORITY_DENIED)) {
+    return forbidden(CLOUD_AGENT_PARENT_AUTHORITY_DENIED);
+  }
+  return new TRPCError({
+    code: 'SERVICE_UNAVAILABLE',
+    message: 'Cloud Agent parent authority is temporarily unavailable',
+    cause: { error: 'CLOUD_AGENT_PARENT_AUTHORITY_UNAVAILABLE', retryable: true },
+  });
+}
+
 async function assertParentAuthority(env: Env, authority: CloudAgentAuthority): Promise<void> {
   try {
     await getWorkspaceStub(env, authority.ownerId, authority.parentSessionId).assertAuthority(
       authority
     );
   } catch (error) {
-    if (error instanceof Error && error.message.includes(CLOUD_AGENT_PARENT_AUTHORITY_DENIED)) {
-      throw forbidden(CLOUD_AGENT_PARENT_AUTHORITY_DENIED);
-    }
-    throw new TRPCError({
-      code: 'SERVICE_UNAVAILABLE',
-      message: 'Cloud Agent parent authority is temporarily unavailable',
-      cause: { error: 'CLOUD_AGENT_PARENT_AUTHORITY_UNAVAILABLE', retryable: true },
-    });
+    throw mapParentAuthorityError(error);
   }
 }
 
@@ -295,8 +300,8 @@ export async function assertCloudAgentManagementRequest(input: {
         }
       : targetFromRawInput(input.path, input.rawInput);
   if (target === undefined) {
-    await assertParentAuthority(input.env, input.authority);
     if (input.path === 'listChildSessions') return undefined;
+    await assertParentAuthority(input.env, input.authority);
     throw forbidden('Cloud Agent management target is invalid');
   }
   // Workspace authority validation above checks the stored setup claim.
@@ -341,10 +346,16 @@ export async function listCloudAgentChildSessions(input: {
     input.authority.ownerId,
     input.authority.parentSessionId
   );
-  const page = await workspace.listChildren({
-    limit: input.limit,
-    ...(input.cursor === undefined ? {} : { cursor: input.cursor }),
-  });
+  let page: WorkspaceChildPage;
+  try {
+    page = await workspace.listChildren({
+      authority: input.authority,
+      limit: input.limit,
+      ...(input.cursor === undefined ? {} : { cursor: input.cursor }),
+    });
+  } catch (error) {
+    throw mapParentAuthorityError(error);
+  }
   const pageResult = (sessions: ListedChildSession[]) => ({
     sessions,
     ...(page.nextCursor === undefined ? {} : { nextCursor: page.nextCursor }),

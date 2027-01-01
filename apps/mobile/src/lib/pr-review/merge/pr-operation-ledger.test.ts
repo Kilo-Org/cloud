@@ -8,7 +8,10 @@
 import { describe, expect, it } from 'vitest';
 
 import { i18n } from '@/i18n';
-import { OPERATION_IN_PROGRESS_MESSAGE } from '@/lib/operation-markers';
+import {
+  OPERATION_IN_PROGRESS_MESSAGE,
+  OPERATION_KEY_REUSE_MISMATCH_MESSAGE,
+} from '@/lib/operation-markers';
 import {
   isPrMutationRetryable,
   isPrOperationPersistenceFailed,
@@ -176,6 +179,13 @@ describe('isPrMutationRetryable (operation-key rotation policy)', () => {
         trpcError('CONFLICT', 'Head branch was modified. Review and try the merge again.')
       )
     ).toBe(true);
+  });
+
+  it('regenerates the key on an operation-key reuse mismatch, in any error shape', () => {
+    expect(isPrMutationRetryable(trpcError('CONFLICT', OPERATION_KEY_REUSE_MISMATCH_MESSAGE))).toBe(
+      false
+    );
+    expect(isPrMutationRetryable(new Error(OPERATION_KEY_REUSE_MISMATCH_MESSAGE))).toBe(false);
   });
 
   it('regenerates the key on a refused admission, which no retry can satisfy', () => {

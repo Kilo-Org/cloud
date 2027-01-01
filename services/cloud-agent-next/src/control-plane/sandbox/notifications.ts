@@ -186,36 +186,23 @@ function jsonValueBytes(value: unknown): number {
   return jsonObjectBytes(value as Record<string, unknown>);
 }
 
-function jsonObjectBytes(value: Record<string, unknown>): number {
+function jsonObjectBytes(value: Record<string, unknown>, fallbackSessionId?: string): number {
   let bytes = 2;
   let properties = 0;
+  if (fallbackSessionId !== undefined) {
+    const sessionValue: unknown = Object.prototype.hasOwnProperty.call(value, 'sessionId')
+      ? value.sessionId
+      : fallbackSessionId;
+    const sessionType = typeof sessionValue;
+    if (sessionValue !== undefined && sessionType !== 'function' && sessionType !== 'symbol') {
+      bytes += JSON_KEY_SESSION_ID + 1 + jsonValueBytes(sessionValue);
+      properties++;
+    }
+  }
   for (const key in value) {
     if (!Object.prototype.hasOwnProperty.call(value, key)) continue;
+    if (fallbackSessionId !== undefined && key === 'sessionId') continue;
     const item = value[key];
-    const type = typeof item;
-    if (item === undefined || type === 'function' || type === 'symbol') continue;
-    if (properties > 0) bytes += 1;
-    bytes += jsonStringBytes(key) + 1 + jsonValueBytes(item);
-    properties++;
-  }
-  return bytes;
-}
-
-function queuedNotificationBytes(sessionId: string, notification: SandboxNotification): number {
-  const record = notification as unknown as Record<string, unknown>;
-  let bytes = 2;
-  let properties = 0;
-  const sessionValue: unknown = Object.prototype.hasOwnProperty.call(record, 'sessionId')
-    ? record.sessionId
-    : sessionId;
-  const sessionType = typeof sessionValue;
-  if (sessionValue !== undefined && sessionType !== 'function' && sessionType !== 'symbol') {
-    bytes += JSON_KEY_SESSION_ID + 1 + jsonValueBytes(sessionValue);
-    properties++;
-  }
-  for (const key in record) {
-    if (!Object.prototype.hasOwnProperty.call(record, key) || key === 'sessionId') continue;
-    const item = record[key];
     const type = typeof item;
     if (item === undefined || type === 'function' || type === 'symbol') continue;
     if (properties > 0) bytes += 1;
@@ -894,7 +881,7 @@ export function createSandboxNotificationDispatcher(options: {
         entryBytes = emptyBytes + eventsContentBytes(events);
       } else {
         queued = notification;
-        entryBytes = queuedNotificationBytes(sessionId, queued);
+        entryBytes = jsonObjectBytes(queued, sessionId);
       }
       const entry: Entry = {
         sessionId,

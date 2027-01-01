@@ -4,13 +4,15 @@
  * Fetch and manage Dependabot alerts from GitHub API.
  */
 
-import { Octokit } from '@octokit/rest';
+import type { Octokit } from '@octokit/rest';
 import pLimit from 'p-limit';
+import { isGitHubRateLimitPhrase } from '@kilocode/worker-utils';
 import {
   generateGitHubInstallationToken,
   generateGitHubRepositoryInstallationToken,
   type GitHubAppType,
 } from '@/lib/integrations/platforms/github/adapter';
+import { createGitHubOctokit } from '@/lib/integrations/platforms/github/octokit';
 import { assertGitHubInstallationRuntimeAuthorized } from '@/lib/integrations/github/runtime-authorization';
 import type {
   DependabotAlertRaw,
@@ -150,7 +152,8 @@ const DEPENDABOT_AVAILABILITY_CACHE_TTL_MS = 30 * 60_000;
 // A non-definitive probe answer can turn definitive once a transient provider condition
 // clears, so it is retried far sooner than a definitive answer. It is still cached for
 // that short window so one repository-list read cannot repeat the same outbound request
-// on the very next read.
+// on the very next read. Permanent access-blocked denials are the exception: they are
+// cached as unknown for the normal availability TTL to avoid repeating denied requests.
 const DEPENDABOT_AVAILABILITY_UNKNOWN_RETRY_TTL_MS = 2 * 60_000;
 const DEPENDABOT_AVAILABILITY_CACHE_MAX_ENTRIES = 10_000;
 // Mobile control-plane procedures time out after 10 s. Probing stops starting new
@@ -160,7 +163,14 @@ const dependabotAvailabilityCache = new Map<
   string,
   { status: DependabotAlertsAvailability; expiresAtMs: number }
 >();
-const dependabotAvailabilityInFlight = new Map<string, Promise<DependabotAlertsAvailability>>();
+type DependabotAvailabilityProbeResult = {
+  status: DependabotAlertsAvailability;
+  ttlMs: number;
+};
+const dependabotAvailabilityInFlight = new Map<
+  string,
+  Promise<DependabotAvailabilityProbeResult>
+>();
 
 const DEPENDABOT_DISMISS_TOKEN_CACHE_TTL_MS = 5 * 60_000;
 const DEPENDABOT_DISMISS_TOKEN_CACHE_MAX_ENTRIES = 1_000;
@@ -181,9 +191,44 @@ function matchesAnyHint(message: string | undefined, hints: readonly string[]): 
   return hints.some(hint => normalized.includes(hint));
 }
 
-export function classifyFetchAlertsError(
-  httpStatus?: number,
-  message?: string
+type DependabotErrorHeaders = Record<string, unknown> | Headers | undefined;
+
+function getErrorResponseHeaders(error: unknown): DependabotErrorHeaders {
+  const candidate = error as {
+    response?: { headers?: unknown };
+    headers?: unknown;
+  };
+  const headers = candidate?.response?.headers ?? candidate?.headers;
+  if (!headers || typeof headers !== 'object') return undefined;
+  return headers as DependabotErrorHeaders;
+}
+
+function getHeaderValue(headers: DependabotErrorHeaders, name: string): string | undefined {
+  if (!headers) return undefined;
+  if (typeof Headers !== 'undefined' && headers instanceof Headers) {
+    return headers.get(name) ?? undefined;
+  }
+  const entry = Object.entries(headers).find(([key]) => key.toLowerCase() === name);
+  const value = entry?.[1];
+  if (typeof value === 'string') return value;
+  if (typeof value === 'number') return String(value);
+  if (Array.isArray(value) && value.length > 0) return String(value[0]);
+  return undefined;
+}
+
+function hasRateLimitHeaders(headers: DependabotErrorHeaders): boolean {
+  const remaining = getHeaderValue(headers, 'x-ratelimit-remaining')?.trim();
+  if (remaining) {
+    const parsedRemaining = Number(remaining);
+    if (Number.isFinite(parsedRemaining) && parsedRemaining <= 0) return true;
+  }
+  const retryAfter = getHeaderValue(headers, 'retry-after')?.trim();
+  return Boolean(retryAfter);
+}
+
+function classifyKnownFetchAlertsError(
+  httpStatus: number | undefined,
+  message: string | undefined
 ): FetchAlertsSkipStatus | null {
   if (httpStatus === 401) {
     return 'auth_invalid';
@@ -212,6 +257,35 @@ export function classifyFetchAlertsError(
   return null;
 }
 
+export function classifyFetchAlertsError(
+  httpStatus?: number,
+  message?: string
+): FetchAlertsSkipStatus | null {
+  const known = classifyKnownFetchAlertsError(httpStatus, message);
+  if (known !== null) return known;
+  if (httpStatus === 403 && !isGitHubRateLimitPhrase(message ?? '')) {
+    return 'access_blocked';
+  }
+  return null;
+}
+
+function classifyDependabotError(
+  httpStatus: number | undefined,
+  message: string | undefined,
+  headers: DependabotErrorHeaders
+): FetchAlertsSkipStatus | null {
+  const known = classifyKnownFetchAlertsError(httpStatus, message);
+  if (known !== null) return known;
+  if (
+    httpStatus === 403 &&
+    !isGitHubRateLimitPhrase(message ?? '') &&
+    !hasRateLimitHeaders(headers)
+  ) {
+    return 'access_blocked';
+  }
+  return null;
+}
+
 /**
  * Checks whether GitHub's Dependabot alerts API is available for each repository.
  * A successful request is enough to prove alerts are enabled, even when no alerts exist.
@@ -221,7 +295,10 @@ export function classifyFetchAlertsError(
  * in flight still populate the cache, so later calls cover more repositories. A
  * non-definitive outcome is cached briefly and retried after that short TTL, so a
  * transient provider condition does not pin the repository to an unknown answer for the
- * full cache window. A cached non-definitive outcome is never reported as disabled.
+ * full cache window. Permanent access-blocked denials are the exception: they are cached
+ * as unknown for the normal availability TTL because they are stable repository-level
+ * settings and should not be re-probed every few minutes. A cached non-definitive outcome
+ * is never reported as disabled.
  */
 export async function checkDependabotAlertsAvailability(
   installationId: string,
@@ -261,7 +338,7 @@ export async function checkDependabotAlertsAvailability(
     }));
   }
 
-  const octokit = new Octokit({ auth: token });
+  const octokit = createGitHubOctokit({ auth: token });
   const limit = pLimit(5);
   const checkedResultsById = new Map<number, DependabotAlertsAvailability>();
   const probes = Promise.all(
@@ -316,7 +393,7 @@ async function checkRepositoryDependabotAlertsAvailability(input: {
   );
   if (!cacheKey) return 'unknown';
   const inFlight = dependabotAvailabilityInFlight.get(cacheKey);
-  if (inFlight) return await inFlight;
+  if (inFlight) return (await inFlight).status;
 
   const promise = fetchRepositoryDependabotAlertsAvailability(
     input.repositoryFullName,
@@ -325,9 +402,9 @@ async function checkRepositoryDependabotAlertsAvailability(input: {
   dependabotAvailabilityInFlight.set(cacheKey, promise);
 
   try {
-    const status = await promise;
-    setCachedDependabotAvailability(cacheKey, status, Date.now());
-    return status;
+    const result = await promise;
+    setCachedDependabotAvailability(cacheKey, result.status, Date.now(), result.ttlMs);
+    return result.status;
   } finally {
     dependabotAvailabilityInFlight.delete(cacheKey);
   }
@@ -336,9 +413,11 @@ async function checkRepositoryDependabotAlertsAvailability(input: {
 async function fetchRepositoryDependabotAlertsAvailability(
   repositoryFullName: string,
   octokit: Octokit
-): Promise<DependabotAlertsAvailability> {
+): Promise<DependabotAvailabilityProbeResult> {
   const [owner, repo, ...extraParts] = repositoryFullName.split('/');
-  if (!owner || !repo || extraParts.length > 0) return 'unknown';
+  if (!owner || !repo || extraParts.length > 0) {
+    return { status: 'unknown', ttlMs: DEPENDABOT_AVAILABILITY_UNKNOWN_RETRY_TTL_MS };
+  }
 
   try {
     await octokit.rest.dependabot.listAlertsForRepo({
@@ -347,20 +426,19 @@ async function fetchRepositoryDependabotAlertsAvailability(
       state: 'open',
       per_page: 1,
     });
-    return 'enabled';
+    return { status: 'enabled', ttlMs: DEPENDABOT_AVAILABILITY_CACHE_TTL_MS };
   } catch (error) {
     const httpStatus = (error as { status?: number }).status;
     const message = (error as { message?: string }).message;
-    return classifyFetchAlertsError(httpStatus, message) === 'alerts_disabled'
-      ? 'disabled'
-      : 'unknown';
+    const skipStatus = classifyDependabotError(httpStatus, message, getErrorResponseHeaders(error));
+    if (skipStatus === 'alerts_disabled') {
+      return { status: 'disabled', ttlMs: DEPENDABOT_AVAILABILITY_CACHE_TTL_MS };
+    }
+    if (skipStatus === 'access_blocked') {
+      return { status: 'unknown', ttlMs: DEPENDABOT_AVAILABILITY_CACHE_TTL_MS };
+    }
+    return { status: 'unknown', ttlMs: DEPENDABOT_AVAILABILITY_UNKNOWN_RETRY_TTL_MS };
   }
-}
-
-function dependabotAvailabilityTtlMs(status: DependabotAlertsAvailability): number {
-  return status === 'unknown'
-    ? DEPENDABOT_AVAILABILITY_UNKNOWN_RETRY_TTL_MS
-    : DEPENDABOT_AVAILABILITY_CACHE_TTL_MS;
 }
 
 function dependabotAvailabilityCacheKey(
@@ -394,12 +472,13 @@ function getCachedDependabotAvailability(
 function setCachedDependabotAvailability(
   key: string,
   status: DependabotAlertsAvailability,
-  now: number
+  now: number,
+  ttlMs: number
 ): void {
   dependabotAvailabilityCache.delete(key);
   dependabotAvailabilityCache.set(key, {
     status,
-    expiresAtMs: now + dependabotAvailabilityTtlMs(status),
+    expiresAtMs: now + ttlMs,
   });
 
   while (dependabotAvailabilityCache.size > DEPENDABOT_AVAILABILITY_CACHE_MAX_ENTRIES) {
@@ -496,7 +575,7 @@ async function getOrMintDependabotDismissClient(
         repositoryId === undefined
           ? await generateGitHubInstallationToken(installationId)
           : await generateGitHubRepositoryInstallationToken(installationId, repositoryId);
-      const octokit = new Octokit({ auth: tokenData.token });
+      const octokit = createGitHubOctokit({ auth: tokenData.token });
       const expiresAtMs = dependabotDismissTokenExpiresAtMs(tokenData.expires_at);
       if (!state.invalidated && expiresAtMs > Date.now()) {
         setCachedDependabotDismissClient(key, { octokit, expiresAtMs });
@@ -601,7 +680,7 @@ export async function fetchAllDependabotAlerts(
 
   const apiStartTime = performance.now();
   const tokenData = await generateGitHubInstallationToken(installationId);
-  const octokit = new Octokit({ auth: tokenData.token });
+  const octokit = createGitHubOctokit({ auth: tokenData.token });
 
   try {
     // Use Octokit's paginate helper which handles cursor-based pagination automatically
@@ -639,7 +718,7 @@ export async function fetchAllDependabotAlerts(
     const apiDurationMs = Math.round(performance.now() - apiStartTime);
     const httpStatus = (error as { status?: number }).status;
     const message = (error as { message?: string }).message;
-    const skipStatus = classifyFetchAlertsError(httpStatus, message);
+    const skipStatus = classifyDependabotError(httpStatus, message, getErrorResponseHeaders(error));
 
     if (skipStatus === 'auth_invalid') {
       warnExceptInTest(`GitHub App installation auth invalid for ${owner}/${repo}, skipping`, {
@@ -692,7 +771,7 @@ export async function fetchOpenDependabotAlerts(
   repo: string
 ): Promise<FetchAlertsResult> {
   const tokenData = await generateGitHubInstallationToken(installationId);
-  const octokit = new Octokit({ auth: tokenData.token });
+  const octokit = createGitHubOctokit({ auth: tokenData.token });
 
   try {
     const data = await octokit.paginate(octokit.rest.dependabot.listAlertsForRepo, {
@@ -709,7 +788,7 @@ export async function fetchOpenDependabotAlerts(
   } catch (error) {
     const httpStatus = (error as { status?: number }).status;
     const message = (error as { message?: string }).message;
-    const skipStatus = classifyFetchAlertsError(httpStatus, message);
+    const skipStatus = classifyDependabotError(httpStatus, message, getErrorResponseHeaders(error));
 
     if (skipStatus === 'auth_invalid') {
       warnExceptInTest(`GitHub App installation auth invalid for ${owner}/${repo}, skipping`, {
@@ -737,7 +816,7 @@ export async function fetchDependabotAlert(
   alertNumber: number
 ): Promise<DependabotAlertRaw | null> {
   const tokenData = await generateGitHubInstallationToken(installationId);
-  const octokit = new Octokit({ auth: tokenData.token });
+  const octokit = createGitHubOctokit({ auth: tokenData.token });
 
   try {
     const { data } = await octokit.rest.dependabot.getAlert({
@@ -825,7 +904,7 @@ export async function isDependabotEnabled(
   repo: string
 ): Promise<boolean> {
   const tokenData = await generateGitHubInstallationToken(installationId);
-  const octokit = new Octokit({ auth: tokenData.token });
+  const octokit = createGitHubOctokit({ auth: tokenData.token });
 
   try {
     await octokit.rest.dependabot.listAlertsForRepo({

@@ -65,7 +65,7 @@ export type ControlPlaneWorktreeChangesDeps = {
  */
 export function createControlPlaneWorktreeChanges(deps: ControlPlaneWorktreeChangesDeps) {
   let seededWorktree: string | undefined;
-  const seeding = new Map<string, Promise<void>>();
+  const seeding = new Map<string, Promise<GetWorktreeChangesOutput | undefined>>();
   function context() {
     const metadata = deps.getMetadata();
     if (metadata === null) return null;
@@ -108,7 +108,18 @@ export function createControlPlaneWorktreeChanges(deps: ControlPlaneWorktreeChan
     saveSnapshotEvent: snapshot => saveReadyEvent(snapshot.revision),
     refreshSnapshot: async (current, request) => {
       if (!current.worktreeId) return undefined;
-      return shared(current, (peer, input) => peer.refreshWorktreeChanges(input, request));
+      return shared(current, async (peer, input, migrated) => {
+        const result = await peer.refreshWorktreeChanges(input, request);
+        if (
+          result.status !== 'refreshed' &&
+          result.snapshot === null &&
+          migrated !== undefined &&
+          !request?.includeChangeStates
+        ) {
+          return { ...result, snapshot: migrated.snapshot };
+        }
+        return result;
+      });
     },
     requestCapture: async (worktreeContext, payload, operation) => {
       const sandboxId = worktreeContext.sandboxId;
@@ -143,18 +154,20 @@ export function createControlPlaneWorktreeChanges(deps: ControlPlaneWorktreeChan
   function seedLegacyWorktree(
     current: NonNullable<ReturnType<typeof context>>,
     peer: SharedWorktreeChangesPeer
-  ): Promise<void> {
+  ): Promise<GetWorktreeChangesOutput | undefined> {
     const worktreeId = current.worktreeId;
-    if (!worktreeId) return Promise.resolve();
+    if (!worktreeId) return Promise.resolve(undefined);
     const pending = seeding.get(worktreeId);
     if (pending) return pending;
     const promise = (async () => {
       const saved = manager.saved();
+      let migrated: GetWorktreeChangesOutput | undefined;
       if (saved !== undefined) {
-        await peer.getWorktreeChanges({ context: current, saved });
+        migrated = await peer.getWorktreeChanges({ context: current, saved });
         deps.storage.transactionSync(() => manager.purge());
       }
       seededWorktree = worktreeId;
+      return migrated;
     })();
     seeding.set(worktreeId, promise);
     const settle = () => {
@@ -166,14 +179,19 @@ export function createControlPlaneWorktreeChanges(deps: ControlPlaneWorktreeChan
 
   async function shared<T>(
     current: NonNullable<ReturnType<typeof context>>,
-    operation: (peer: SharedWorktreeChangesPeer, input: SharedWorktreeChangesInput) => Promise<T>
+    operation: (
+      peer: SharedWorktreeChangesPeer,
+      input: SharedWorktreeChangesInput,
+      migrated: GetWorktreeChangesOutput | undefined
+    ) => Promise<T>
   ): Promise<T> {
     const peer = deps.getSharedPeer(current.sandboxId);
     if (!peer) throw new Error('Sandbox is not available');
+    let migrated: GetWorktreeChangesOutput | undefined;
     if (current.worktreeId && seededWorktree !== current.worktreeId) {
-      await seedLegacyWorktree(current, peer);
+      migrated = await seedLegacyWorktree(current, peer);
     }
-    return operation(peer, { context: current, saved: undefined });
+    return operation(peer, { context: current, saved: undefined }, migrated);
   }
 
   return {
@@ -189,7 +207,9 @@ export function createControlPlaneWorktreeChanges(deps: ControlPlaneWorktreeChan
     get(): Promise<GetWorktreeChangesOutput> {
       const current = context();
       if (current?.worktreeId)
-        return shared(current, (peer, input) => peer.getWorktreeChanges(input));
+        return shared(current, async (peer, input, migrated) => {
+          return migrated ?? peer.getWorktreeChanges(input);
+        });
       return manager.get();
     },
     async getFile(query: unknown): Promise<GetWorktreeFileOutput> {
@@ -222,7 +242,9 @@ export function createControlPlaneWorktreeChanges(deps: ControlPlaneWorktreeChan
           const saved = await shared(current, (peer, input) => peer.getWorktreeChangeStates(input));
           return { ...result, snapshot: saved.snapshot, states: saved.states };
         }
-        const saved = await shared(current, (peer, input) => peer.getWorktreeChanges(input));
+        const saved = await shared(current, async (peer, input, migrated) => {
+          return migrated ?? peer.getWorktreeChanges(input);
+        });
         return { ...result, snapshot: saved.snapshot };
       }
       return result;

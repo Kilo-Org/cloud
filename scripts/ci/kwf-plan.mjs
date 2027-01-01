@@ -20,6 +20,7 @@ import { isValidCommit } from './resolve-base-sha.mjs';
 import { buildSelectedObligations, validateSelectedObligations } from './selected-obligations.mjs';
 import { TASK_CACHE_KEY_RE, computeTaskCacheKey } from './kwf-task-cache.mjs';
 import { readLocalCommitTreeSha } from './verify-main-tree-reuse.mjs';
+import { computeWebShardProfiles } from './web-test-partition.mjs';
 
 export const NATIVE_PLAN_VERSION = 1;
 export const MAX_TASKS = 512;
@@ -627,6 +628,8 @@ function buildTasksFromObligations({
   affectedSelection,
   filters,
   mobile,
+  repoDir,
+  changedFiles,
 }) {
   const rows = doc.obligations.filter(row => !GHA_DELEGATED_CI_OBLIGATION_SET.has(row.id));
   const tasks = [];
@@ -737,6 +740,24 @@ function buildTasksFromObligations({
   }
 
   // Web test obligations: full shards or one unioned related batch.
+  // Full-mode shards inherit the DB/pure boundary from the same partition Jest
+  // runs; any discovery/partition failure keeps every shard on postgres.
+  let fullWebShardProfiles;
+  const fullWebShardProfile = shard => {
+    if (fullWebShardProfiles === undefined) {
+      try {
+        const computed = computeWebShardProfiles(repoDir, {
+          shardCount: FULL_WEB_SHARDS.length,
+          changedFiles,
+        });
+        fullWebShardProfiles = computed?.profiles ?? null;
+      } catch {
+        fullWebShardProfiles = null;
+      }
+    }
+    if (!fullWebShardProfiles) return 'postgres';
+    return fullWebShardProfiles[shard - 1] === 'normal' ? 'normal' : 'postgres';
+  };
   const relatedRows = [];
   for (const row of rows.filter(entry => entry.family === 'web-test')) {
     if (row.id.startsWith('web-test/shard-')) {
@@ -747,7 +768,7 @@ function buildTasksFromObligations({
       addTask({
         key: `ci/${row.id}`,
         suite: 'ci',
-        profile: row.profile.lane,
+        profile: fullWebShardProfile(shard),
         obligations: [row.id],
         timeoutSeconds: TIMEOUT_SECONDS.webTest,
         input: {
@@ -1198,6 +1219,8 @@ export function buildNativePlan(rawInput, options = {}) {
     affectedSelection,
     filters,
     mobile,
+    repoDir,
+    changedFiles,
   });
   makeCatalogTasks({ catalogSelection, event: input.event }, task => {
     if (!task.suite || !SUITE_NAMES.includes(task.suite)) {

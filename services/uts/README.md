@@ -69,8 +69,9 @@ modulo 16.
 
 Each object:
 
-- generates its own Ed25519 keys and keeps them in its KV storage, one record, never in SQL rows
-  (a trace would record bound SQL values);
+- generates its own `ML-DSA-87` (`AKP`, RFC 9964) keys for new rotations and keeps them in its KV
+  storage, one record, never in SQL rows (a trace would record bound SQL values); existing
+  Ed25519 keys drain until the next rotation promotes the pre-published `ML-DSA-87` `next` key;
 - exposes only `publicKeys`, `sign`, `signMany`, `signManyWithIdToken`, `signIdToken`,
   `signLogoutToken`, `signCommittedBatch`, `removeKid` and the platform's `alarm`. Workers RPC
   serves every public method of the class, so every other member is
@@ -89,7 +90,8 @@ Each object:
   `publicKeys` returns them only to a caller that asks with `oidcAlgs`. The emergency removal of one
   also drops it from the held keys of every key-set shard (`evictOidcKid`), because relying parties
   read only the key set, never the revocation feed;
-- signs with `sign(claims)`: a compact JWS with header `alg: EdDSA`, `typ: at+jwt`, `kid`. It refuses
+- signs with `sign(claims)`: a compact JWS with header `alg` from the current token key's metadata
+  (`ML-DSA-87`, or `EdDSA` for a draining Ed25519 key), `typ: at+jwt`, `kid`. It refuses
   a claim set with another issuer or environment, an `iat` more than 60 seconds from now, an `exp`
   at or before now, or an `exp` more than 1 hour ahead, the longest UTS token lifetime.
   `src/keys/claims.ts` is the signer's admission check; the published claim contract is phase 2's
@@ -109,7 +111,11 @@ Each object:
 - removes a key at once with `removeKid(kid)`, a direct call, not an alarm. A removed current key
   is replaced by the published next key, which verifiers already hold, and a new next key is
   created to sign 30 days later; a removed next key is replaced by a new one published at least 7
-  days before it signs. When the signer's storage itself is exposed, remove the next key first and
+  days before it signs. It also removes a retired key still published (leaving the published set)
+  and a recently expired forgotten key retained within the 24-hour `UTS_SIGNER_KEYS_HOLD_MS`
+  window after it left the published set (`forgotten-kids` for token keys; the `forgotten` list
+  inside `oidc-es384-state` for `ES384` OIDC keys), because a verifier that read the key set before
+  can still hold it. When the signer's storage itself is exposed, remove the next key first and
   the current key second: the second removal signs with the key the first removal created.
   Verifiers hold that key once it has been in the key set for 5 minutes and 17 seconds (the feed
   Worker's 17 seconds plus the 5-minute `max-age`, while every signer read succeeds), so wait that
@@ -216,8 +222,12 @@ only it writes entries. Each one:
   backfill and moves an alarm set farther out into the regular interval. A cold head waits for
   that first backfill within its RPC budget and otherwise stays fail-closed as `unavailable`,
   logging `uts_feed.head.startup_wait_timed_out`;
-- signs a head (`typ: kilo-feed-head+jwt`, `{iat, list_hash}`) with its own Ed25519 key, kept in
-  its KV storage with the signer's 30-day rotation and published next key (`uts-feed-<n>-<thumbprint>`).
+- signs a head (`typ: kilo-feed-head+jwt`, `{iat, list_hash, rev, shards}`) with its own feed key,
+  whose `alg` comes from the persisted key metadata (`ML-DSA-87` for new keys, `EdDSA` while
+  existing Ed25519 keys drain), kept in its KV storage with the signer's 30-day rotation and
+  published next key (`uts-feed-<n>-<thumbprint>`). `rev` is the feed revision the list was built
+  from and `shards` names the same list's per-shard hashes beside `list_hash` (a verifier that
+  knows only `list_hash` ignores it).
   `iat` is the start of its last good backfill, so every revocation committed before it is in the
   list. It signs one list per `iat`: a verifier that holds a head refuses another list under the
   same `iat`, so a publish that changes the list after a head of that `iat` went out keeps that
@@ -430,6 +440,14 @@ A client with a grant of more than eight scopes must select a subset of at most 
 exchange, device poll or refresh. Omitting both `scope` and `resource` for a larger grant returns
 `invalid_scope`. Issuing a subset leaves the grant's approved scope set intact.
 
+DPoP server nonces (RFC 9449 section 8) are stateless HMAC nonces under the direct
+`UTS_DO_RPC_HMAC_KEY` Worker secret. `UTS_DPOP_NONCE_MODE` selects enforcement: `expand` (the
+default) issues `DPoP-Nonce` and checks a proof's nonce only when it carries one, while `strict`
+also refuses a proof without one; with no valid key and `strict`, first-party proofs fail closed
+with 503. `UTS_BIND_DPOP_ACCESS_TOKENS` controls sender-constrained access tokens: `on` emits
+`cnf.jkt` and `token_type: 'DPoP'` on access tokens minted with a verified DPoP proof; `off` (the
+default) emits Bearer access tokens.
+
 Each call verifies at most one DPoP proof before the grant read. The grant statement records the
 proof's `jti` in `uts.dpop_proofs` under the RFC 7638 thumbprint of the proof's key (primary key
 `jkt` and `jti`), so a second use of the proof fails that statement with `dpop_replay`, which
@@ -447,10 +465,13 @@ to the same signer, falling back to `signMany` plus `signIdToken` when the combi
 `unavailable` (for example an older signer object during a rollout).
 `UtsAccessTokenClaimsSchema` is the source of truth for the claims: the required claims `iss exp
 aud sub client_id iat jti scope env`, and the optional claims `org sso_org act req sid grant_exp
-grant_rev cloud_session decision_binding auth_time amr acr bot_user sandbox_grant
+grant_rev cloud_session decision_binding auth_time amr acr cnf bot_user sandbox_grant
 root_session_id workflow_grant workflow_root workflow_source automation_runtime target dlg
 authorization_details bot_purpose bot_provider`. `acr` carries the sign-in's authentication
-level (`acrOfAmr`), and `bot_user` is `true` on bot tokens only. A dependency that does not
+level (`acrOfAmr`); `cnf` carries `jkt` on sender-constrained access tokens (see DPoP); and
+`bot_user` is `true` on bot-token mints (`src/bot-token/route.ts`), bot-runtime delegations for
+`cloud-agent-next:webhook.org-bot.execute` (`src/exchange/bot-runtime.ts`), and `webhook_bot`
+workflow-grant exchanges (`src/workflow-grants/work-source.ts`). A dependency that does not
 answer gives 503 with `Retry-After`; a failure no retry fixes gives 500.
 
 A refused stored grant logs `uts.token.refused` with the OAuth error, the outcome, the grant type
@@ -2408,6 +2429,8 @@ secrets have no Worker secret (Production sign-in providers).
 | `UTS_STAFF_ACCOUNT_IDS` | var | Comma-separated app account ids on the platform-admin staff list; gates staff-only scope mints and both staff-only routes (emergency signing-key removal and credential-recovery clear). Absent or empty refuses every staff mint and both routes; production names three operator account ids. |
 | `SANDBOX_V1_ENABLED_IDS` | var | Comma-separated account ids, organization ids or `*` that may mint a `/v1` Sandbox API personal access token; absent or empty keeps `/v1` sandbox credentials off. Production sets the Kilo organization id `9d278969-5453-4ae3-a51f-a8d2274a7b56`. |
 | `UTS_PERSONAL_DOMAIN_SSO_MODE` | var | `observe` (the default) logs personal grants whose primary-email domain requires SSO they do not prove; `enforce` refuses them. Production sets `observe`. |
+| `UTS_DPOP_NONCE_MODE` | var | `expand` (the default) issues `DPoP-Nonce` and checks a proof's nonce only when it carries one; `strict` also refuses a DPoP proof without a server nonce. |
+| `UTS_BIND_DPOP_ACCESS_TOKENS` | var | `off` (the default) emits Bearer access tokens; `on` emits `cnf.jkt` and `token_type: 'DPoP'` on access tokens minted with a verified DPoP proof. |
 | `LOGIN_ROTATION` | var | `on` runs the identity-store login rotation job from the minute cron; absent or `off` keeps it off. Production sets `off` (its `STS_ROTATION` binding and policy are not deployed). |
 | `BOT_TOKEN_POLICIES` | var | JSON array of bot-token policies, or `bundled:production` (admitted only when `UTS_ENVIRONMENT === "production"`) or `bundled:development` (admitted only when `UTS_ENVIRONMENT === "development"`) for the reviewed policies in `src/bot-token/production-policies.ts`; absent or `[]` makes `/internal/bot-tokens` answer `404 not_found`. Production sets `bundled:production`; `wrangler.dev.jsonc` sets `bundled:development`. |
 | `WORKFLOW_TOKEN_POLICIES` | var | JSON array of workflow token policies (`workload`, `purpose`, `scopes`); absent leaves the workflow token routes closed with 404. Production grants the `web` workload the six `git-forge` scopes. |

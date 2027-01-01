@@ -1019,16 +1019,6 @@ async function updateEnvironmentInternal(
     await replacePlainVars(tx, input.environmentId, plainVars);
   }
 
-  // The cap is enforced above from the resulting set; this keeps the stored
-  // rows as the last word for a set that predates the limit.
-  if (changesVariables) {
-    const [row] = await tx
-      .select({ count: count() })
-      .from(cloud_agent_environment_vars)
-      .where(eq(cloud_agent_environment_vars.environment_id, input.environmentId));
-    validateEnvironmentVarCount(Number(row?.count ?? 0));
-  }
-
   // Name, allocation and network policy are not build inputs; they never advance the revision.
   // All column changes go into one UPDATE (none for a no-op edit).
   const updateValues = {

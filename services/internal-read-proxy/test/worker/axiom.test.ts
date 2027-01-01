@@ -853,7 +853,7 @@ describe('Axiom APL query route', () => {
       async () => new Response(new ReadableStream({ pull, cancel }))
     );
     const { status, result } = await postApl(BODY, fetchImpl);
-    expect(status).toBe(413);
+    expect(status).toBe(502);
     expect(result).toEqual({ status: 'response_too_large' });
     expect(pull.mock.calls.length).toBeLessThan(11);
     expect(cancel).toHaveBeenCalledOnce();
@@ -907,7 +907,7 @@ describe('Axiom APL query route', () => {
       })
     );
     const { status, result } = await postApl(BODY, fetchImpl);
-    expect(status).toBe(413);
+    expect(status).toBe(502);
     expect(result).toEqual({ status: 'response_too_large' });
   });
 

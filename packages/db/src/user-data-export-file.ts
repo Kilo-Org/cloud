@@ -232,12 +232,27 @@
  *
  *      One entry, following the same rule as 5, 8, 10, 11, 12, 15 and 17: 18 has shipped,
  *      so the shape change gets its own version rather than extending a released one.
+ *  20  two new sources, each with personal and organization readings:
+ *        `cloud_agent_workspace_folders`
+ *                                 workspace folders: name, color, position, kind, smart
+ *                                 preset, sort mode and manual worktree order
+ *        `cloud_agent_worktrees`  durable workspace worktrees: version, folder and parent
+ *                                 references, base branch and SHA, git URL and branch,
+ *                                 sidebar position, name, closed session ids, tab order,
+ *                                 last activity timestamp and session manifest. Owner
+ *                                 columns and internal deletion/runtime bookkeeping are
+ *                                 omitted. Text arrays and the session manifest are capped
+ *                                 without producing invalid JSON
+ *
+ *      One entry for the two, because they ship in the same change. Arrays and JSON are
+ *      bounded with valid-JSON truncation wrappers, and page sizes are derived from the
+ *      field caps to keep each serialized page inside the export budget.
  *
  * The column's database default stays at 1 deliberately. Every insert sets this value
  * explicitly, so bumping the format never needs a migration, and a row written without it
  * is visibly stale rather than quietly wrong.
  */
-export const EXPORT_FILE_SCHEMA_VERSION = 19;
+export const EXPORT_FILE_SCHEMA_VERSION = 20;
 
 /**
  * Canonical export queue/download message contract, re-exported through this existing

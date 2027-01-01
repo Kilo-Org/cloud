@@ -87,6 +87,17 @@ export type PinnedDirectoryWalk = {
   parents: Array<{ path: string; stat: Stats }>;
 };
 
+export function canonicalWorktreeFileState(
+  path: string,
+  parents: PinnedDirectoryWalk['parents'],
+  stat: Stats,
+  deleted = false
+): WorktreeFileState {
+  const state: WorktreeFileState = { path, parents, stat, deleted };
+  canonicalStates.add(state);
+  return state;
+}
+
 export function openPinnedDirectoryPath(
   root: string,
   relativePath: string,
@@ -110,7 +121,12 @@ export function openPinnedDirectoryPath(
       const opened = openPinnedDirectoryAtResult(currentFd, part);
       closePinnedDescriptor(currentFd);
       currentFd = -1;
-      if (!opened.ok) directoryOpenError(opened.code, reason);
+      if (!opened.ok) {
+        if (opened.code === 'ELOOP' || opened.code === 'ENOTDIR') {
+          throw new WorktreeFileCaptureError('unsupported');
+        }
+        directoryOpenError(opened.code, reason);
+      }
       currentFd = opened.fd;
       const stat = fs.fstatSync(currentFd);
       if (!stat.isDirectory()) throw new WorktreeFileCaptureError(reason);

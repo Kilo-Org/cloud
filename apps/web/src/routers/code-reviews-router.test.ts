@@ -139,7 +139,7 @@ jest.mock('@/lib/integrations/platforms/gitlab/adapter', () => {
   };
 });
 
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import { Client, db } from '@kilocode/web-shared/lib/drizzle';
 import * as browserSessions from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { verifyOrgOwnsSessionV2ByCloudAgentId } from '@/lib/cloud-agent/session-ownership';
 import type { SessionSnapshot } from '@/lib/session-ingest-client';
@@ -687,6 +687,184 @@ describe('codeReviewRouter.listForUser organization scope enforcement', () => {
         .where(eq(organization_memberships.organization_id, org.id));
       await db.delete(organizations).where(eq(organizations.id, org.id));
       await db.delete(kilocode_users).where(eq(kilocode_users.id, user.id));
+    }
+  });
+});
+
+function capturedQueryText(call: unknown[]) {
+  const first = call[0];
+  if (typeof first === 'string') return first;
+  if (first && typeof first === 'object' && 'text' in first) {
+    return String((first as { text?: unknown }).text ?? '');
+  }
+  return '';
+}
+
+function codeReviewQueries(querySpy: jest.SpyInstance) {
+  return (querySpy.mock.calls as unknown as unknown[][])
+    .map(capturedQueryText)
+    .filter(sql => /cloud_agent_code_reviews/i.test(sql));
+}
+
+describe('codeReviewRouter list cursor pagination and total skipping', () => {
+  const personalIds = [
+    '00000000-0000-4000-8000-000000000001',
+    '00000000-0000-4000-8000-000000000002',
+    '00000000-0000-4000-8000-000000000003',
+  ];
+  const organizationIds = [
+    '00000000-0000-4000-8000-000000000004',
+    '00000000-0000-4000-8000-000000000005',
+  ];
+  const createdAt = '2099-01-01T00:00:00.123456Z';
+  let user: User;
+  let organization: Organization;
+
+  beforeAll(async () => {
+    user = await insertTestUser({
+      google_user_email: 'list-cursor@example.com',
+      google_user_name: 'List Cursor',
+      is_admin: false,
+    });
+    organization = await createTestOrganization('List Cursor Org', user.id, 0, {}, false);
+    await db.insert(cloud_agent_code_reviews).values([
+      ...personalIds.map((id, index) => ({
+        ...reviewValues(user.id, 'completed', {
+          id,
+          pr_number: index + 1,
+          created_at: createdAt,
+        }),
+      })),
+      ...organizationIds.map((id, index) => ({
+        ...reviewValues(user.id, 'completed', {
+          id,
+          owned_by_user_id: null,
+          owned_by_organization_id: organization.id,
+          pr_number: index + 1,
+          created_at: createdAt,
+        }),
+      })),
+    ]);
+  });
+
+  afterAll(async () => {
+    await db
+      .delete(cloud_agent_code_reviews)
+      .where(inArray(cloud_agent_code_reviews.id, [...personalIds, ...organizationIds]));
+    await db
+      .delete(organization_memberships)
+      .where(eq(organization_memberships.organization_id, organization.id));
+    await db.delete(organizations).where(eq(organizations.id, organization.id));
+    await db.delete(kilocode_users).where(eq(kilocode_users.id, user.id));
+  });
+
+  it('pages personal reviews by cursor without an owner count when includeTotal is false', async () => {
+    const caller = await createCallerForUser(user.id);
+    const querySpy = jest.spyOn(Client.prototype, 'query');
+    try {
+      querySpy.mockClear();
+      const first = await caller.codeReviews.listForUser({
+        limit: 2,
+        includeTotal: false,
+      });
+      expect(codeReviewQueries(querySpy)).toHaveLength(1);
+      expect(first.success).toBe(true);
+      if (!first.success) throw new Error('expected first page success');
+      expect(first.reviews.map(review => review.id)).toEqual(personalIds.slice(0, 2));
+      expect(first.total).toBeNull();
+      expect(first.hasMore).toBe(true);
+      expect(first.nextCursor).toEqual({
+        createdAt: expect.stringContaining('.123456'),
+        id: personalIds[1],
+      });
+
+      querySpy.mockClear();
+      const second = await caller.codeReviews.listForUser({
+        limit: 2,
+        includeTotal: false,
+        cursor: first.nextCursor ?? undefined,
+      });
+      expect(codeReviewQueries(querySpy)).toHaveLength(1);
+      expect(second.success).toBe(true);
+      if (!second.success) throw new Error('expected second page success');
+      expect(second.reviews.map(review => review.id)).toEqual(personalIds.slice(2));
+      expect(second.total).toBeNull();
+      expect(second.hasMore).toBe(false);
+      expect(second.nextCursor).toBeNull();
+    } finally {
+      querySpy.mockRestore();
+    }
+  });
+
+  it('rejects a malformed cursor timestamp before querying Postgres', async () => {
+    const caller = await createCallerForUser(user.id);
+    const querySpy = jest.spyOn(Client.prototype, 'query');
+    try {
+      querySpy.mockClear();
+      await expect(
+        caller.codeReviews.listForUser({
+          limit: 2,
+          includeTotal: false,
+          cursor: { createdAt: 'not-a-timestamp', id: personalIds[0] },
+        })
+      ).rejects.toThrow();
+      expect(codeReviewQueries(querySpy)).toHaveLength(0);
+    } finally {
+      querySpy.mockRestore();
+    }
+  });
+
+  it('keeps the default total and offset pagination for existing callers', async () => {
+    const caller = await createCallerForUser(user.id);
+    const querySpy = jest.spyOn(Client.prototype, 'query');
+    try {
+      querySpy.mockClear();
+      const result = await caller.codeReviews.listForUser({ limit: 2 });
+      expect(codeReviewQueries(querySpy)).toHaveLength(2);
+      expect(result.success).toBe(true);
+      if (!result.success) throw new Error('expected legacy page success');
+      expect(result.reviews.map(review => review.id)).toEqual(personalIds.slice(0, 2));
+      expect(result.total).toBe(personalIds.length);
+      expect(result.hasMore).toBe(true);
+    } finally {
+      querySpy.mockRestore();
+    }
+  });
+
+  it('pages organization reviews by cursor without an owner count when includeTotal is false', async () => {
+    const caller = await createCallerForUser(user.id);
+    const querySpy = jest.spyOn(Client.prototype, 'query');
+    try {
+      querySpy.mockClear();
+      const first = await caller.codeReviews.listForOrganization({
+        organizationId: organization.id,
+        limit: 1,
+        includeTotal: false,
+      });
+      expect(codeReviewQueries(querySpy)).toHaveLength(1);
+      expect(first.success).toBe(true);
+      if (!first.success) throw new Error('expected org page success');
+      expect(first.reviews.map(review => review.id)).toEqual(organizationIds.slice(0, 1));
+      expect(first.total).toBeNull();
+      expect(first.hasMore).toBe(true);
+      expect(first.nextCursor).toEqual({
+        createdAt: expect.stringContaining('.123456'),
+        id: organizationIds[0],
+      });
+
+      const second = await caller.codeReviews.listForOrganization({
+        organizationId: organization.id,
+        limit: 1,
+        includeTotal: false,
+        cursor: first.nextCursor ?? undefined,
+      });
+      expect(second.success).toBe(true);
+      if (!second.success) throw new Error('expected org second page success');
+      expect(second.reviews.map(review => review.id)).toEqual(organizationIds.slice(1));
+      expect(second.hasMore).toBe(false);
+      expect(second.nextCursor).toBeNull();
+    } finally {
+      querySpy.mockRestore();
     }
   });
 });

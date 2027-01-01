@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { WorkerDb } from '@kilocode/db';
+import type { AadBoundEnvelope } from '@kilocode/encryption';
 import type { ProfileOwner } from './types';
 import {
   mergeExplicitProfileConfiguration,
@@ -305,7 +306,7 @@ describe('encrypted profile values', () => {
     tag: Buffer.alloc(16, 3).toString('base64'),
     ciphertext: Buffer.from('sealed').toString('base64'),
   };
-  const rsaEnvelope = {
+  const rsaEnvelope: AadBoundEnvelope = {
     encryptedData: 'data',
     encryptedDEK: 'dek',
     algorithm: 'rsa-aes-256-gcm',
@@ -340,6 +341,22 @@ describe('encrypted profile values', () => {
       locations: ['header'],
       envelope: { ...kmsEnvelope, aad: `agent-profile-network-secret:v1:${PROFILE_ID}:NPM_TOKEN` },
     });
+  });
+
+  it('resolves same-key variables by representation precedence within and across layers', async () => {
+    getVarsForSession.mockResolvedValue([
+      { ...environmentVar('SHARED', JSON.stringify(rsaEnvelope)), isSecret: true },
+    ]);
+
+    const merged = await mergeExplicitProfileConfiguration(fakeDb(), {
+      profileId: PROFILE_ID,
+      owner: OWNER,
+      envVars: { SHARED: 'inline-plain', SAME_LAYER: 'inline-plain' },
+      encryptedSecrets: { SAME_LAYER: rsaEnvelope },
+    });
+
+    expect(merged.envVars).toEqual({ SHARED: 'inline-plain' });
+    expect(merged.encryptedSecrets).toEqual({ SAME_LAYER: rsaEnvelope });
   });
 
   it('refuses a tampered KMS secret instead of reading it as legacy RSA', async () => {

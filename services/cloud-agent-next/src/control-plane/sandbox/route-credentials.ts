@@ -1964,10 +1964,19 @@ async function sendSessionPrepareWithAdoptedScope(
   const canonical = await selectCanonicalForScope(platform, storage, grant, fence, sessionId);
   const needsMint = canonical === null || !canonical.usable || canonical.exp - now < threshold;
   const mintKey = canonicalMintKey(scopeGrantId(grant), fence);
-  let candidate = needsMint ? await cred.mints.shared(mintKey, peer, fence, attemptId) : null;
-  if (needsMint && candidate === null) {
-    const own = await cred.mints.direct(peer, fence, attemptId);
-    candidate = own !== null && 'handle' in own ? own : null;
+  let candidate: CanonicalHandleMint | null = null;
+  let mintDenied = false;
+  if (needsMint) {
+    const shared = await cred.mints.shared(mintKey, peer, fence, attemptId);
+    if (shared !== null && 'handle' in shared) {
+      candidate = shared;
+    } else if (shared !== null) {
+      mintDenied = true;
+    } else {
+      const own = await cred.mints.direct(peer, fence, attemptId);
+      if (own !== null && 'handle' in own) candidate = own;
+      else if (own !== null) mintDenied = true;
+    }
   }
   let claim = await claimAdoptedScopeHandle(platform, storage, db, owners, {
     sessionId,
@@ -1980,20 +1989,25 @@ async function sendSessionPrepareWithAdoptedScope(
   if (claim.kind === 'per-session') return 'per-session';
   let failureStage: 'runtime_authorization_denied' | undefined;
   if (claim.kind === 'remint') {
-    const own = await cred.mints.direct(peer, fence, attemptId);
-    claim = await claimAdoptedScopeHandle(platform, storage, db, owners, {
-      sessionId,
-      attemptId,
-      ownerId,
-      kiloSessionId: route.spec.kiloSessionId,
-      candidate: own !== null && 'handle' in own ? own : null,
-      mintFence: fence,
-    });
-    if (claim.kind === 'per-session') return 'per-session';
-    // A remint that still cannot mint leaves no handle to serve.
-    if (claim.kind === 'remint') {
+    if (mintDenied) {
       claim = { kind: 'fail' };
-      if (own !== null && 'type' in own) failureStage = 'runtime_authorization_denied';
+      failureStage = 'runtime_authorization_denied';
+    } else {
+      const own = await cred.mints.direct(peer, fence, attemptId);
+      claim = await claimAdoptedScopeHandle(platform, storage, db, owners, {
+        sessionId,
+        attemptId,
+        ownerId,
+        kiloSessionId: route.spec.kiloSessionId,
+        candidate: own !== null && 'handle' in own ? own : null,
+        mintFence: fence,
+      });
+      if (claim.kind === 'per-session') return 'per-session';
+      // A remint that still cannot mint leaves no handle to serve.
+      if (claim.kind === 'remint') {
+        claim = { kind: 'fail' };
+        if (own !== null && 'type' in own) failureStage = 'runtime_authorization_denied';
+      }
     }
   }
   if (claim.kind === 'stale') return 'done';

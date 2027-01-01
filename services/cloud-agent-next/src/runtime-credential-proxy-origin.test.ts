@@ -262,6 +262,54 @@ describe('runtime proxy origin caches', () => {
     expect(secondProof).toBe(firstProof);
   });
 
+  it('forces manual redirects whenever a proof is attached', async () => {
+    const env = { NEXTAUTH_SECRET: 'secret', WORKER_URL: 'https://worker.example/base' };
+    const facade = await withRuntimeProxyOrigin(
+      new Request('https://worker.example/base/api/foo', { redirect: 'follow' }),
+      env,
+      'sandbox-1'
+    );
+    const sessionSync = await withRuntimeProxyOrigin(
+      new Request('https://session-sync.kiloapps.io/v1/sessions/ses_synthetic', {
+        redirect: 'follow',
+      }),
+      env,
+      'sandbox-1'
+    );
+    expect(facade.redirect).toBe('manual');
+    expect(facade.headers.has('x-kilo-runtime-proxy-origin')).toBe(true);
+    expect(sessionSync.redirect).toBe('manual');
+    expect(sessionSync.headers.has('x-kilo-runtime-proxy-origin')).toBe(true);
+  });
+
+  it('preserves redirect mode when no proof is attached', async () => {
+    const env = { NEXTAUTH_SECRET: 'secret', WORKER_URL: 'https://worker.example/base' };
+    const plain = new Request('https://example.com/start', { redirect: 'follow' });
+    expect(await withRuntimeProxyOrigin(plain, env, 'sandbox-1')).toBe(plain);
+
+    const forged = await withRuntimeProxyOrigin(
+      new Request('https://example.com/start', {
+        redirect: 'follow',
+        headers: { 'x-kilo-runtime-proxy-origin': 'forged' },
+      }),
+      env,
+      'sandbox-1'
+    );
+    expect(forged.redirect).toBe('follow');
+    expect(forged.headers.has('x-kilo-runtime-proxy-origin')).toBe(false);
+
+    const noProof = await withRuntimeProxyOrigin(
+      new Request('https://worker.example/base/api/foo', {
+        redirect: 'follow',
+        headers: { 'x-kilo-runtime-proxy-origin': 'forged' },
+      }),
+      { WORKER_URL: 'https://worker.example/base' },
+      'sandbox-1'
+    );
+    expect(noProof.redirect).toBe('follow');
+    expect(noProof.headers.has('x-kilo-runtime-proxy-origin')).toBe(false);
+  });
+
   it('keeps facade path matching limited to origin and /api/ prefix', async () => {
     const env = { NEXTAUTH_SECRET: 'secret', WORKER_URL: 'https://worker.example/base' };
     const otherOrigin = await withRuntimeProxyOrigin(

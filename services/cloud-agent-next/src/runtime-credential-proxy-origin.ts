@@ -260,5 +260,8 @@ export async function withRuntimeProxyOrigin(
   headers.delete(RUNTIME_PROXY_ORIGIN_HEADER);
   const proof = needsProof ? await runtimeProxyOriginProof(env, outboundId, ctx) : null;
   if (proof !== null) headers.set(RUNTIME_PROXY_ORIGIN_HEADER, proof);
-  return new Request(request, { headers });
+  return new Request(request, {
+    headers,
+    ...(proof !== null ? { redirect: 'manual' } : {}),
+  });
 }

@@ -192,14 +192,24 @@ export async function resolveEnvironmentBuildTarget(args: {
   );
   if (firstAws === -1) return nativeBuildTarget(env, args.commands);
 
-  const deniedInstances = new Set<string>();
+  const seenInstances = new Set<string>();
+  const instances: CloudflareContainersInstance[] = [];
   for (const allocation of allocations.slice(0, firstAws)) {
     const instance = getSandboxAllocationInstance(allocation);
-    if (instance === undefined || deniedInstances.has(instance)) continue;
-    if (await containerInstanceBillingAdmitted(env, owner, instance)) {
-      return nativeBuildTarget(env, args.commands);
-    }
-    deniedInstances.add(instance);
+    if (instance === undefined || seenInstances.has(instance)) continue;
+    seenInstances.add(instance);
+    instances.push(instance);
+  }
+  // Billing checks are independent per distinct instance, so start them all
+  // together and inspect their results in allocation order. A later rejection
+  // stays observed even when an earlier admission returns before it settles.
+  const admissions = instances.map(instance => {
+    const admission = containerInstanceBillingAdmitted(env, owner, instance);
+    void admission.catch(() => {});
+    return admission;
+  });
+  for (const admission of admissions) {
+    if (await admission) return nativeBuildTarget(env, args.commands);
   }
   return resolveAwsEc2EnvironmentBuildTarget(env, reference, args.ctx);
 }

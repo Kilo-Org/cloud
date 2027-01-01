@@ -57,6 +57,22 @@ const CONNECTION = {
 
 const CONTEXT = { waitUntil: vi.fn() };
 
+type BillingAdmission = { policy: 'charged' | 'shadow'; admitted: boolean };
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+async function nextMacrotask() {
+  await new Promise<void>(resolve => setImmediate(resolve));
+}
+
 function target(
   commands: string[] = [],
   options: {
@@ -290,6 +306,93 @@ describe('resolveEnvironmentBuildTarget', () => {
       'cloud-agent-next-sandbox-containers-standard4',
     ]);
     expect(fetchAwsConnection).toHaveBeenCalledTimes(1);
+  });
+
+  it('starts every distinct preceding instance billing check concurrently', async () => {
+    getCandidates.mockResolvedValue({
+      repositoryAllocation: 'cloudflare-containers-standard-4',
+      contextAllocation: 'aws-ec2-8g',
+    });
+    const pending = new Map<string, ReturnType<typeof deferred<BillingAdmission>>>();
+    getBillingPolicy.mockImplementation((input: { service: string }) => {
+      const admission = deferred<BillingAdmission>();
+      pending.set(input.service, admission);
+      return admission.promise;
+    });
+
+    const resolution = target([], { sandboxAllocation: 'cloudflare-containers-standard-3' });
+    await nextMacrotask();
+
+    expect([...pending.keys()]).toEqual([
+      'cloud-agent-next-sandbox-containers-standard3',
+      'cloud-agent-next-sandbox-containers-standard4',
+    ]);
+    pending
+      .get('cloud-agent-next-sandbox-containers-standard3')
+      ?.resolve({ policy: 'shadow', admitted: false });
+    pending
+      .get('cloud-agent-next-sandbox-containers-standard4')
+      ?.resolve({ policy: 'shadow', admitted: false });
+    await expect(resolution).resolves.toMatchObject({
+      ok: true,
+      target: { provider: 'aws-ec2' },
+    });
+    expect(getBillingPolicy).toHaveBeenCalledTimes(2);
+  });
+
+  it('uses an earlier admitted instance without waiting for later checks', async () => {
+    getCandidates.mockResolvedValue({
+      repositoryAllocation: 'cloudflare-containers-standard-4',
+      contextAllocation: 'aws-ec2-8g',
+    });
+    const pending = new Map<string, ReturnType<typeof deferred<BillingAdmission>>>();
+    getBillingPolicy.mockImplementation((input: { service: string }) => {
+      const admission = deferred<BillingAdmission>();
+      pending.set(input.service, admission);
+      return admission.promise;
+    });
+
+    const resolution = target([], { sandboxAllocation: 'cloudflare-containers-standard-3' });
+    await nextMacrotask();
+    expect(getBillingPolicy).toHaveBeenCalledTimes(2);
+
+    pending
+      .get('cloud-agent-next-sandbox-containers-standard3')
+      ?.resolve({ policy: 'charged', admitted: true });
+    await expect(resolution).resolves.toMatchObject({
+      ok: true,
+      target: { provider: 'cloudflare-containers', instance: 'standard-3' },
+    });
+
+    pending
+      .get('cloud-agent-next-sandbox-containers-standard4')
+      ?.reject(new Error('late billing outage'));
+    await nextMacrotask();
+    expect(fetchAwsConnection).not.toHaveBeenCalled();
+  });
+
+  it('propagates a billing failure before the first admitted allocation', async () => {
+    getCandidates.mockResolvedValue({
+      repositoryAllocation: 'cloudflare-containers-standard-4',
+      contextAllocation: 'aws-ec2-8g',
+    });
+    const later = deferred<BillingAdmission>();
+    getBillingPolicy.mockImplementation((input: { service: string }) =>
+      input.service === 'cloud-agent-next-sandbox-containers-standard3'
+        ? Promise.reject(new Error('billing unavailable'))
+        : later.promise
+    );
+
+    const resolution = target([], { sandboxAllocation: 'cloudflare-containers-standard-3' });
+    await expect(resolution).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'Could not check compute billing eligibility. Try again shortly.',
+    });
+    expect(getBillingPolicy).toHaveBeenCalledTimes(3);
+    expect(fetchAwsConnection).not.toHaveBeenCalled();
+
+    later.resolve({ policy: 'charged', admitted: true });
+    await nextMacrotask();
   });
 
   it('refuses the EC2 builder when the BYOC connection lookup fails', async () => {

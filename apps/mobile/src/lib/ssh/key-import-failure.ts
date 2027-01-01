@@ -1,4 +1,4 @@
-export type ImportMessageKey =
+type ImportMessageKey =
   | 'ssh.keys.unsupported'
   | 'ssh.keys.unreadable'
   | 'ssh.import.unreadableFile';

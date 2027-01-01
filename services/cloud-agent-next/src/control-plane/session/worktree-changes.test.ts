@@ -3,6 +3,7 @@ import {
   WORKTREE_CHANGES_SCHEMA_VERSION,
   WORKTREE_FILE_SCHEMA_VERSION,
   worktreeFileIdentity,
+  type GetWorktreeChangesOutput,
   type WorktreeChangesSnapshot,
   type WorktreeFileRecord,
 } from '@kilocode/worker-utils/cloud-agent-worktree-changes';
@@ -109,8 +110,10 @@ function deferred<T>() {
 function fixture(options: { metadata?: SessionMetadata | null } = {}) {
   const { values, storage } = fakeStorage();
   const savedPayloads: NonNullable<SharedWorktreeChangesInput['saved']>[] = [];
-  const seedResult = { snapshot: null };
-  let seed: (input: SharedWorktreeChangesInput) => Promise<unknown> = async () => seedResult;
+  const seedResult: GetWorktreeChangesOutput = { snapshot: null };
+  let seed: (
+    input: SharedWorktreeChangesInput
+  ) => Promise<GetWorktreeChangesOutput | undefined> = async () => undefined;
   const refresh = vi.fn<SharedWorktreeChangesPeer['refreshWorktreeChanges']>(async () => ({
     status: 'failed' as const,
     snapshot: null,
@@ -118,7 +121,8 @@ function fixture(options: { metadata?: SessionMetadata | null } = {}) {
   const getWorktreeChanges = vi.fn<SharedWorktreeChangesPeer['getWorktreeChanges']>(async input => {
     if (input.saved !== undefined) {
       savedPayloads.push(input.saved);
-      await seed(input);
+      const migrated = await seed(input);
+      if (migrated !== undefined) return migrated;
     }
     return seedResult;
   });
@@ -164,7 +168,9 @@ function fixture(options: { metadata?: SessionMetadata | null } = {}) {
     getWorktreeChanges,
     savedPayloads,
     flush,
-    setSeed: (next: (input: SharedWorktreeChangesInput) => Promise<unknown>) => {
+    setSeed: (
+      next: (input: SharedWorktreeChangesInput) => Promise<GetWorktreeChangesOutput | undefined>
+    ) => {
       seed = next;
     },
   };
@@ -311,10 +317,22 @@ describe('control-plane worktree changes', () => {
   });
 
   it('coalesces concurrent legacy seeding and purges Session DO KV once the peer accepts it', async () => {
-    const { changes, values, savedPayloads, getWorktreeChanges, setSeed } = fixture();
+    const { changes, values, savedPayloads, getWorktreeChanges } = fixture();
     seedLegacy(values);
-    const gate = deferred<unknown>();
-    setSeed(() => gate.promise);
+    const migrated: GetWorktreeChangesOutput = {
+      snapshot: { ...legacySnapshot, revision: 7 },
+    };
+    const postSeed: GetWorktreeChangesOutput = {
+      snapshot: { ...legacySnapshot, revision: 8 },
+    };
+    const gate = deferred<GetWorktreeChangesOutput>();
+    getWorktreeChanges.mockImplementation(async input => {
+      if (input.saved !== undefined) {
+        savedPayloads.push(input.saved);
+        return gate.promise;
+      }
+      return postSeed;
+    });
     const keys = legacyKeys();
 
     const first = changes.get();
@@ -323,17 +341,55 @@ describe('control-plane worktree changes', () => {
     expect(savedPayloads).toHaveLength(1);
     expect(savedPayloads[0].snapshot.revision).toBe(legacySnapshot.revision);
 
-    gate.resolve({ snapshot: null });
-    await Promise.all([first, second]);
-
+    gate.resolve(migrated);
+    await expect(first).resolves.toEqual(migrated);
+    await expect(second).resolves.toEqual(migrated);
+    expect(getWorktreeChanges).toHaveBeenCalledTimes(1);
     expect(savedPayloads).toHaveLength(1);
     for (const key of [keys.snapshot, keys.recovery, keys.file]) {
       expect(values.has(key)).toBe(false);
     }
 
-    setSeed(async () => ({ snapshot: null }));
-    await changes.get();
+    await expect(changes.get()).resolves.toEqual(postSeed);
+    expect(getWorktreeChanges).toHaveBeenCalledTimes(2);
     expect(savedPayloads).toHaveLength(1);
+  });
+
+  it('reuses the migrated snapshot for the refresh fallback without a second peer read', async () => {
+    const { changes, values, savedPayloads, peer, getWorktreeChanges, setSeed } = fixture();
+    seedLegacy(values);
+    const migrated: GetWorktreeChangesOutput = {
+      snapshot: { ...legacySnapshot, revision: 6 },
+    };
+    setSeed(async () => migrated);
+
+    await expect(changes.refresh()).resolves.toEqual({
+      status: 'failed',
+      snapshot: migrated.snapshot,
+    });
+    expect(peer.refreshWorktreeChanges).toHaveBeenCalledTimes(1);
+    expect(getWorktreeChanges).toHaveBeenCalledTimes(1);
+    expect(savedPayloads).toHaveLength(1);
+    const keys = legacyKeys();
+    for (const key of [keys.snapshot, keys.recovery, keys.file]) {
+      expect(values.has(key)).toBe(false);
+    }
+  });
+
+  it('routes non-snapshot operations to their own shared peer method after migration', async () => {
+    const { changes, values, peer, getWorktreeChanges } = fixture();
+    seedLegacy(values);
+    await changes.get();
+    getWorktreeChanges.mockClear();
+
+    await changes.getFile({ path: 'src/example.ts' });
+    await changes.recovery();
+    await changes.changeStates();
+
+    expect(peer.getWorktreeFile).toHaveBeenCalledTimes(1);
+    expect(peer.getWorktreeRecovery).toHaveBeenCalledTimes(1);
+    expect(peer.getWorktreeChangeStates).toHaveBeenCalledTimes(1);
+    expect(getWorktreeChanges).not.toHaveBeenCalled();
   });
 
   it('reads a legacy session capture passively without seeding the shared worktree', async () => {

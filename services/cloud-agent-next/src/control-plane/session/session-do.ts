@@ -389,6 +389,7 @@ import type { StreamEvent, StoredEvent } from '../../websocket/types.js';
 import {
   createStreamHandler,
   formatStreamEvent,
+  getConnectedStreamClientCount,
   type QueuedMessageSnapshot,
 } from '../../websocket/stream.js';
 import {
@@ -7791,18 +7792,6 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         return new Response('Sandbox unavailable', { status: 503 });
       }
     }
-    try {
-      // Replay ends with bootstrap.complete, so history must land before the replay starts.
-      await this.ensureClientHistory();
-    } catch (error) {
-      // The live stream does not need old history; hydration resumes on the next read.
-      logger
-        .withFields({ sessionId: this.sessionId, error: errorMessage(error) })
-        .warn('Session history hydration failed before stream connect');
-    }
-    if (this.registration === null) return new Response('Session not found', { status: 404 });
-    // Replay sends the stored part row; later deltas must extend all text sent before it.
-    this.partText.flush();
     const response = this.streamHandler().handleStreamRequest(request);
     if (request.headers.get('Upgrade')?.toLowerCase() === 'websocket')
       this.ctx.waitUntil(this.openSandboxStatusSubscription());
@@ -8100,6 +8089,19 @@ export class SandboxSessionV2 extends DurableObject<Env> {
 
   private streamHandler() {
     return createStreamHandler(this.ctx, this.eventQueries, this.sessionId, {
+      prepareReplay: async () => {
+        try {
+          await this.ensureClientHistory();
+        } catch (error) {
+          // The live stream does not need old history; hydration resumes on the next read.
+          logger
+            .withFields({ sessionId: this.sessionId, error: errorMessage(error) })
+            .warn('Session history hydration failed before stream connect');
+        }
+        if (this.registration === null) throw new Error('Session not found');
+        // Replay sends the stored part row; later deltas must extend all text sent before it.
+        this.partText.flush();
+      },
       deriveCloudStatus: async () => this.deriveCloudStatus(),
       deriveHostedStorageLimit: () => readHostedRefusal(this.ctx.storage.kv) !== undefined,
       deriveQueuedMessages: async () => this.deriveQueuedMessages(),
@@ -9492,6 +9494,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   }
 
   private dispatchStreamEvent(event: StoredEvent): void {
+    if (getConnectedStreamClientCount(this.ctx) === 0) return;
     const stored =
       event.id > 0 && event.mutation_cursor === undefined
         ? this.eventQueries.findById(event.id)

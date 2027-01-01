@@ -573,23 +573,30 @@ export function createSessionEventQueries(
         lt(events.entity_id, 'commit0'),
         eq(sql<string>`json_extract(${events.payload}, '$.event')`, 'autocommit_completed')
       );
-      const total = db.select({ count: count() }).from(events).where(commit).get()?.count ?? 0;
+      const candidateLimit = Math.max(0, Math.trunc(limit));
+      if (candidateLimit === 0) {
+        const total = db.select({ count: count() }).from(events).where(commit).get()?.count ?? 0;
+        return { events: [], omittedItemCount: total };
+      }
       const candidates = db
-        .select({ id: events.id, bytes: sql<number>`length(cast(${events.payload} as blob))` })
+        .select({
+          ...columns,
+          bytes: sql<number>`length(cast(${events.payload} as blob))`,
+          total: sql<number>`count(*) over ()`,
+        })
         .from(events)
         .where(commit)
         .orderBy(desc(events.timestamp), desc(events.id))
-        .limit(limit)
+        .limit(candidateLimit)
         .all();
       const result: StoredEvent[] = [];
       let bytes = 0;
-      for (const candidate of candidates) {
-        if (bytes + candidate.bytes + 512 > maximumBytes) continue;
-        const row = db.select(columns).from(events).where(eq(events.id, candidate.id)).get();
-        if (row === undefined) continue;
-        bytes += candidate.bytes + 512;
+      for (const { bytes: candidateBytes, total: _total, ...row } of candidates) {
+        if (bytes + candidateBytes + 512 > maximumBytes) continue;
+        bytes += candidateBytes + 512;
         result.push(row);
       }
+      const total = candidates[0]?.total ?? 0;
       return { events: result.reverse(), omittedItemCount: total - result.length };
     },
   };

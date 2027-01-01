@@ -800,6 +800,31 @@ describe('kilo gateway chat stream client', () => {
     expect(seenBody).not.toHaveProperty('verbosity');
   });
 
+  it('maps the thinking catalog variant to high reasoning without verbosity', async () => {
+    let seenBody: unknown = null;
+    const fetch: FetchLike = (_input, init) => {
+      seenBody = parseJsonRequestBody(init?.body);
+
+      return streamResponse(['data: [DONE]\n\n']);
+    };
+
+    await fetchKiloGatewayChatCompletionStream({
+      apiBaseUrl: 'https://app.kilo.ai',
+      fetch,
+      messages: [{ content: 'Think with catalog toggle', role: 'user' }],
+      model: 'anthropic/claude-sonnet-4',
+      onContentDelta: () => {},
+      thinkingEffort: 'thinking',
+      token: 'token-1',
+      tools: [],
+    });
+
+    expect(seenBody).toMatchObject({
+      reasoning: { effort: 'high', enabled: true },
+    });
+    expect(seenBody).not.toHaveProperty('verbosity');
+  });
+
   it('maps max thinking effort to xhigh reasoning with max verbosity', async () => {
     let seenBody: unknown = null;
     const fetch: FetchLike = (_input, init) => {

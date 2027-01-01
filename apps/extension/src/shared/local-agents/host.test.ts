@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { base64UrlEncode, computeHubMac, decodePairingKey } from './encoding';
 import { LOCAL_AGENT_ENDPOINT_STALE_MS, LOCAL_AGENT_ENDPOINTS_STORAGE_KEY } from './endpoints';
 import type { LoopbackSocketConnect, LoopbackSocketHandlers } from './loopback-transport';
+import type { NativeMessagingPort } from './native-transport';
 import {
   LOCAL_AGENT_CONTROLLERS_STORAGE_KEY,
   loadLocalAgentControllers,
@@ -20,7 +21,7 @@ import type {
 import { LOCAL_AGENT_STATUS_STORAGE_KEY, loadLocalAgentStatus } from './status';
 import { LocalAgentRpcError, LOCAL_AGENT_ERROR_CODES } from './jsonrpc';
 import { readLocalAgentsHostApis, startLocalAgentsHost } from './host';
-import type { LocalAgentTabsApi, LocalAgentWebNavigationApi } from './host';
+import type { LocalAgentRuntimeApi, LocalAgentTabsApi, LocalAgentWebNavigationApi } from './host';
 import { LOCAL_AGENTS_COMMAND_MESSAGE } from './commands';
 
 const HUB_ID = '6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f';
@@ -669,10 +670,12 @@ describe('local agents host over a loopback endpoint', () => {
 
       harness.clock.now += 60_000;
       harness.listeners.alarm?.({ name: 'kilo-local-agents-watchdog' });
+      // eslint-disable-next-line no-await-in-loop -- each attempt waits for its own socket before failing it.
       await vi.waitFor(() => {
         expect(harness.sockets).toHaveLength(previousSockets + 1);
       });
       harness.sockets.at(-1)?.handlers.onError();
+      // eslint-disable-next-line no-await-in-loop -- each attempt's failure settles before the next retry.
       await flushTasks();
     }
 
@@ -1206,6 +1209,103 @@ describe('local agents host over a loopback endpoint', () => {
         kind: 'host_missing',
         reason: 'permission_denied',
       });
+    });
+    host.stop();
+  });
+
+  it('keeps the missing-host status stable across asynchronous native retry attempts', async () => {
+    const harness = createHarness();
+    harness.storage.items.set(LOCAL_AGENT_SETTINGS_STORAGE_KEY, { enabled: true });
+    let statusWrites = 0;
+    const baseStorage = { ...harness.storage };
+    harness.storage.setItem = (key, value) => {
+      if (key === LOCAL_AGENT_STATUS_STORAGE_KEY) {
+        statusWrites += 1;
+      }
+
+      return baseStorage.setItem(key, value);
+    };
+    const scheduled = new Map<number, { callback: () => void; delayMs: number }>();
+    let nextTimer = 0;
+    const timers = {
+      clearTimeout: (handle: number) => {
+        scheduled.delete(handle);
+      },
+      setTimeout: (callback: () => void, delayMs: number) => {
+        nextTimer += 1;
+        scheduled.set(nextTimer, { callback, delayMs });
+        return nextTimer;
+      },
+    };
+    const portDrops: (() => void)[] = [];
+    const runtime: LocalAgentRuntimeApi = {
+      ...harness.runtime,
+      connectNative: () => {
+        const disconnectListeners: (() => void)[] = [];
+        const port: NativeMessagingPort = {
+          disconnect: vi.fn(),
+          onDisconnect: {
+            addListener: listener => {
+              disconnectListeners.push(listener);
+            },
+          },
+          onMessage: { addListener: vi.fn() },
+          postMessage: vi.fn(),
+        };
+
+        portDrops.push(() => {
+          runtime.lastError = { message: 'Specified native messaging host not found.' };
+
+          for (const listener of disconnectListeners) {
+            listener();
+          }
+
+          delete runtime.lastError;
+        });
+
+        return port;
+      },
+    };
+    const host = startLocalAgentsHost({
+      ...harness.hostOptions,
+      alarms: harness.alarms,
+      commands: harness.commands,
+      runtime,
+      tabs: harness.tabs,
+      timers,
+    });
+
+    await host.ready;
+    await vi.waitFor(() => {
+      expect(portDrops).toHaveLength(1);
+    });
+    portDrops[0]?.();
+    await vi.waitFor(async () => {
+      const status = await loadLocalAgentStatus(harness.storage);
+
+      expect(status.find(endpoint => endpoint.transport === 'native')?.state).toStrictEqual({
+        kind: 'host_missing',
+        reason: 'not_installed',
+      });
+    });
+    await flushTasks();
+    const baseline = statusWrites;
+    const retry = [...scheduled.values()].find(timer => timer.delayMs === 30_000);
+
+    expect(retry).toBeDefined();
+    retry?.callback();
+    await vi.waitFor(() => {
+      expect(portDrops).toHaveLength(2);
+    });
+    portDrops[1]?.();
+    await flushTasks();
+
+    expect(statusWrites).toBe(baseline);
+    const status = await loadLocalAgentStatus(harness.storage);
+
+    expect(status.find(endpoint => endpoint.transport === 'native')?.state).toStrictEqual({
+      kind: 'host_missing',
+      reason: 'not_installed',
     });
     host.stop();
   });

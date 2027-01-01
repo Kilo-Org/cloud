@@ -1,7 +1,7 @@
 /* eslint-disable import/first, jest/no-hooks, jest/no-untyped-mock-factory, max-lines, vitest/prefer-import-in-mock -- the WXT module mock must precede the component import; one suite covers the section's settings, status, and command paths */
 // @vitest-environment jsdom
 
-import { fireEvent, render } from '@testing-library/react';
+import { act, fireEvent, render } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const fixture = vi.hoisted(() => ({
@@ -334,6 +334,44 @@ describe('local agents settings', () => {
         view.getByRole('switch', { name: 'Allow local agents' }).getAttribute('aria-checked')
       ).toBe('true');
     });
+  });
+
+  it('leaves the reconnect grace window when no further status write arrives', async () => {
+    vi.useFakeTimers({ toFake: ['clearTimeout', 'Date', 'setTimeout'] });
+    const now = 1_000_000;
+
+    vi.setSystemTime(now);
+    fixture.items.set('local:kiloLocalAgentSettings', { enabled: true });
+    fixture.items.set('session:kiloLocalAgentControllers', { controllers: [] });
+    fixture.items.set('session:kiloLocalAgentStatus', {
+      endpoints: [
+        {
+          address: 'hub.example.test:47917',
+          endpointId: HUB_ID,
+          hubId: HUB_ID,
+          lastConnectedAt: now - 30_000,
+          state: { attempt: 1, kind: 'backoff', until: now + 30_000 },
+          transport: 'loopback',
+        },
+      ],
+    });
+    const view = render(<LocalAgentsSettings />);
+
+    try {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(view.getByText('Reconnecting…')).toBeDefined();
+      const reads = fixture.getItemCalls.length;
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(30_000);
+      });
+      expect(view.getByText('Not reachable')).toBeDefined();
+      expect(fixture.getItemCalls).toHaveLength(reads);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('refreshes statusReadAt when the status watcher fires', async () => {

@@ -12,7 +12,7 @@ import {
 import type { LocalAgentPanelCommand } from './commands';
 import { createLocalAgentConnection } from './connection';
 import type { LocalAgentConnection, LocalAgentEndpoint } from './connection';
-import type { LocalAgentConnectionState } from './connection-state';
+import type { LocalAgentConnectionState, LocalAgentHostMissingReason } from './connection-state';
 import { createLocalAgentDispatcher } from './dispatcher';
 import type { LocalAgentBrowserBridge } from './browser-bridge';
 import { createUnavailableBrowserBridge } from './browser-bridge';
@@ -289,13 +289,33 @@ export const readLocalAgentsHostApis = (): LocalAgentsHostApis => {
   };
 };
 
+const presentedState = (
+  state: LocalAgentConnectionState,
+  hostMissingReason: LocalAgentHostMissingReason | undefined
+): LocalAgentConnectionState => {
+  if (
+    hostMissingReason === undefined ||
+    state.kind === 'connected' ||
+    state.kind === 'off' ||
+    state.kind === 'host_missing'
+  ) {
+    return state;
+  }
+
+  // A missing host's retry attempt is the same presentation: the CLI still needs installing.
+  return { kind: 'host_missing', reason: hostMissingReason };
+};
+
 const statusOf = (
   connections: Map<string, LocalAgentConnection>,
-  lastConnectedAt: Map<string, number>
+  lastConnectedAt: Map<string, number>,
+  hostMissingReasons: Map<string, LocalAgentHostMissingReason>
 ): LocalAgentEndpointStatus[] => {
   const statuses: LocalAgentEndpointStatus[] = [];
 
   for (const connection of connections.values()) {
+    const hostMissingReason = hostMissingReasons.get(connection.endpoint.endpointId);
+
     if (connection.endpoint.transport === 'loopback') {
       const seen = lastConnectedAt.get(connection.endpoint.hubId);
 
@@ -305,13 +325,13 @@ const statusOf = (
         endpointId: connection.endpoint.endpointId,
         hubId: connection.endpoint.hubId,
         ...(seen === undefined ? {} : { lastConnectedAt: seen }),
-        state: connection.state(),
+        state: presentedState(connection.state(), hostMissingReason),
         transport: 'loopback',
       });
     } else {
       statuses.push({
         endpointId: connection.endpoint.endpointId,
-        state: connection.state(),
+        state: presentedState(connection.state(), hostMissingReason),
         transport: 'native',
       });
     }
@@ -324,19 +344,16 @@ const statusOf = (
  * The side panel presents connection states by kind: attempt counters, retry
  * deadlines, and transient reconnect phases are not distinct presentations.
  */
-const statusDedupeState = (state: LocalAgentConnectionState): { kind: string; reason?: string } => {
-  switch (state.kind) {
-    case 'off':
-    case 'connected': {
-      return { kind: state.kind };
-    }
-    case 'host_missing': {
-      return { kind: state.kind, reason: state.reason };
-    }
-    default: {
-      return { kind: 'retrying' };
-    }
+const statusDedupeState = (state: LocalAgentConnectionState) => {
+  if (state.kind === 'off' || state.kind === 'connected') {
+    return { kind: state.kind };
   }
+
+  if (state.kind === 'host_missing') {
+    return { kind: state.kind, reason: state.reason };
+  }
+
+  return { kind: 'retrying' };
 };
 
 const statusDedupeKey = (endpoints: LocalAgentEndpointStatus[]): string =>
@@ -388,6 +405,8 @@ export const startLocalAgentsHost = (
   >();
   /* Per loopback hub, the last time it was reachable, for the settings section's reconnecting/unreachable split. */
   const lastConnectedAt = new Map<string, number>();
+  /* Per endpoint, a missing native host stays presented as missing through the retry attempts that follow it. */
+  const hostMissingReasons = new Map<string, LocalAgentHostMissingReason>();
   const cleanup: (() => void)[] = [];
   const publish = createSerialAsyncChain();
   /* Pairing navigations can arrive before the first settings read answers. */
@@ -415,7 +434,7 @@ export const startLocalAgentsHost = (
 
   const publishStatus = (): Promise<void> =>
     publish.enqueue(async () => {
-      const endpoints = statusOf(connections, lastConnectedAt);
+      const endpoints = statusOf(connections, lastConnectedAt, hostMissingReasons);
       const serialized = statusDedupeKey(endpoints);
 
       if (serialized === publishedStatus) {
@@ -726,6 +745,12 @@ export const startLocalAgentsHost = (
 
           lastConnectedAt.set(endpoint.hubId, at);
           runTask(() => touchLocalAgentEndpoint(storage, endpoint.hubId, at));
+        }
+
+        if (next.kind === 'host_missing') {
+          hostMissingReasons.set(endpoint.endpointId, next.reason);
+        } else if (next.kind === 'connected' || next.kind === 'off') {
+          hostMissingReasons.delete(endpoint.endpointId);
         }
 
         lastState = next;

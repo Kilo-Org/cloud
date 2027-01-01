@@ -26,7 +26,10 @@ import { setLocalAgentsEnabled } from './local-agent-toggle';
 import { LOCAL_AGENTS_COMMAND_ERRORS, sendLocalAgentCommand } from './local-agents-commands';
 import type { LocalAgentsCommand } from './local-agents-commands';
 import { LocalAgentsPairedClis } from './local-agents-paired-clis';
-import { deriveLocalAgentsSettingsView } from './local-agents-settings-state';
+import {
+  LOOPBACK_RECONNECT_GRACE_MS,
+  deriveLocalAgentsSettingsView,
+} from './local-agents-settings-state';
 import { SettingsToggle } from './workflow-settings';
 
 const SWITCH_LABEL = 'Allow local agents';
@@ -122,6 +125,45 @@ export const LocalAgentsSettings = (): JSX.Element => {
   const saveChainRef = useRef(createSerialAsyncChain());
   const loadError =
     settingsLoadError || controllersLoadError || statusLoadError || pairingNoticeLoadError;
+
+  /*
+   * The background dedupes repeated retrying status writes, so an open panel
+   * still needs its own clock to leave the reconnect grace window.
+   */
+  useEffect(() => {
+    if (enabled !== true) {
+      return;
+    }
+
+    const current = Date.now();
+    const deadlines = status.flatMap(endpoint => {
+      if (
+        endpoint.transport !== 'loopback' ||
+        endpoint.state.kind === 'connected' ||
+        endpoint.lastConnectedAt === undefined
+      ) {
+        return [];
+      }
+
+      const deadline = endpoint.lastConnectedAt + LOOPBACK_RECONNECT_GRACE_MS;
+
+      return deadline > current ? [deadline] : [];
+    });
+
+    if (deadlines.length === 0) {
+      return;
+    }
+
+    const nextCheckAt = Math.min(...deadlines);
+
+    const timer = setTimeout(() => {
+      setStatusReadAt(Date.now());
+    }, nextCheckAt - current);
+
+    return () => {
+      clearTimeout(timer);
+    };
+  }, [enabled, status, statusReadAt]);
 
   useEffect(() => {
     const refreshSettings = async () => {

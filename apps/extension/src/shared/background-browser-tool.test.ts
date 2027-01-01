@@ -1,4 +1,4 @@
-/* eslint-disable max-lines, require-await, typescript-eslint/require-await, unicorn/no-useless-undefined -- Fake extension runtime returns verbatim responses for assertions. */
+/* eslint-disable import/max-dependencies, max-lines, require-await, typescript-eslint/require-await, unicorn/no-useless-undefined -- Fake extension runtime returns verbatim responses for assertions across the background's browser tool paths. */
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import {
@@ -21,6 +21,7 @@ import type {
 import type { BrowserDownloadsApi } from '@/src/shared/browser-runtime';
 import type { BrowserTabGroupsApi } from '@/src/shared/browser-tab-groups';
 import { startDownloadHold } from '@/src/shared/browser-download-hold-host';
+import { TAB_LEASES_STORAGE_KEY } from '@/src/shared/browser-tab-leases';
 import { storage } from '#imports';
 import { ACCOUNT_OWNER_KEY, ACCOUNT_STORES_LOCK } from '@/src/shared/account-lifecycle';
 import { ADD_TO_MEMORY_MENU_ID } from '@/src/shared/side-panel';
@@ -599,6 +600,93 @@ describe('the cached browser runtime', () => {
       type: DISPOSE_BROWSER_CALLER_MESSAGE,
     });
     expect(state.removedListeners).toHaveLength(0);
+  });
+
+  it('clears persisted leases on release and non-agent dispose cache misses', async () => {
+    const { api: tabsApi, state } = createFakeTabsApi(new Map());
+    const panelCaller = {
+      conversationId: 'conversation-1',
+      kind: 'panel',
+      panelId: 'panel-1',
+    } as const;
+    const otherPanelCaller = {
+      conversationId: 'conversation-2',
+      kind: 'panel',
+      panelId: 'panel-1',
+    } as const;
+    const agentCaller = {
+      controllerId: 'controller-1',
+      kind: 'agent',
+      sessionHandle: 'session-1',
+    } as const;
+    const values = new Map<string, unknown>([
+      [
+        TAB_LEASES_STORAGE_KEY,
+        {
+          leases: [
+            { caller: panelCaller, tabId: 7, title: 'Panel' },
+            { caller: otherPanelCaller, tabId: 8, title: 'Other panel' },
+            { caller: agentCaller, tabId: 9, title: 'Agent' },
+          ],
+          owedTaken: [{ sessionHandle: 'session-1', tabId: 10 }],
+        },
+      ],
+    ]);
+    const getItemSpy = vi
+      .spyOn(storage, 'getItem')
+      .mockImplementation(async key => values.get(key));
+    const setItemSpy = vi.spyOn(storage, 'setItem').mockImplementation(async (key, value) => {
+      values.set(key, value);
+    });
+
+    try {
+      const released = await handleTabDebuggerRequest({
+        debuggerApi: undefined,
+        request: { caller: agentCaller, type: RELEASE_BROWSER_CALLER_MESSAGE },
+        scriptingApi: undefined,
+        tabsApi,
+      });
+
+      expect(released).toStrictEqual({
+        ok: true,
+        released: 0,
+        type: RELEASE_BROWSER_CALLER_MESSAGE,
+      });
+
+      const disposed = await handleTabDebuggerRequest({
+        debuggerApi: undefined,
+        request: { caller: panelCaller, type: DISPOSE_BROWSER_CALLER_MESSAGE },
+        scriptingApi: undefined,
+        tabsApi,
+      });
+
+      expect(disposed).toStrictEqual({
+        ok: true,
+        released: 0,
+        type: DISPOSE_BROWSER_CALLER_MESSAGE,
+      });
+      expect(state.removedListeners).toHaveLength(0);
+
+      const runtime = getBrowserRuntime({
+        debuggerApi: undefined,
+        scriptingApi: undefined,
+        tabsApi,
+      });
+
+      await expect(runtime.claimTab({ caller: otherPanelCaller, tabId: 100 })).resolves.toBe(true);
+      await vi.waitFor(() => {
+        expect(values.get(TAB_LEASES_STORAGE_KEY)).toStrictEqual({
+          leases: [
+            { caller: otherPanelCaller, tabId: 8, title: 'Other panel' },
+            { caller: otherPanelCaller, tabId: 100 },
+          ],
+          owedTaken: [],
+        });
+      });
+    } finally {
+      getItemSpy.mockRestore();
+      setItemSpy.mockRestore();
+    }
   });
 
   it('does not resolve a caller dispose until the hold has flushed', async () => {

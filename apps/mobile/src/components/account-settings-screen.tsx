@@ -51,12 +51,10 @@ import { ACCOUNT_SETTINGS } from '@/lib/settings-search/preference-sources';
 const SKELETON_ROWS = [0, 1, 2, 3, 4, 5, 6, 7];
 
 /**
- * Account settings subpage. The first three rows are unchanged from the former
- * PreferencesScreen (that slice was a move only): every label, subtitle,
- * disabled condition, default, and effect is the same. The rows below them are
- * the account surfaces the web already had: the profile links, the sign-in
- * methods, the caller's provider keys, their data export, the people they hid,
- * and the browser sessions they can revoke.
+ * Account settings subpage. Renders twelve rows in order: Edit profile,
+ * Sign-in methods, Language, Trusted hosts, Passkeys, Personal access tokens,
+ * Provider keys, Your data, Blocked and muted people, Reports, Device sessions,
+ * and Sign out of web sessions.
  */
 export function AccountSettingsScreen({ settingsTarget }: Readonly<{ settingsTarget?: string }>) {
   const router = useRouter();

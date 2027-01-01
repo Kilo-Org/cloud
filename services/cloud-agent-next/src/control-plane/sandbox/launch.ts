@@ -136,11 +136,14 @@ import {
   markWorkspacePrepareFailed,
   requiresExactWorkspaceStop,
   readWorkspaceSpec,
+  readWorkspaceSpecRow,
   requireLiveWorkspace,
+  workspaceSpecRecordFromRow,
   requiresSandboxV1,
-  workspaceMutable,
   workspacePrepareDeadlineAt,
+  workspaceSpecIdentityKey,
   type WorkspaceSpecRecord,
+  type WorkspaceSpecRow,
 } from './workspace-spec.js';
 import type { StoredProviderPin } from './provider-adapters.js';
 import {
@@ -226,7 +229,20 @@ function admissionWorkspaceIdentity(
     specRevision: workspace.specRevision,
     allocationGeneration: workspace.allocationGeneration,
     prepareAttempt: workspace.prepareAttempt,
-    specKey: JSON.stringify(workspace.spec),
+    specKey: workspaceSpecIdentityKey(workspace),
+  };
+}
+
+function admissionWorkspaceIdentityFromRow(
+  row: WorkspaceSpecRow | null
+): AdmissionWorkspaceIdentity | null {
+  if (row === null) return null;
+  return {
+    workspaceId: row.workspace_id,
+    specRevision: row.spec_revision,
+    allocationGeneration: row.allocation_generation,
+    prepareAttempt: row.prepare_attempt,
+    specKey: row.spec_json,
   };
 }
 
@@ -409,7 +425,7 @@ function ensureRuntimeFor(owners: LaunchOwners): EnsureRuntime {
 type EnsureSnapshot = {
   state: AllocationState;
   requiresV1: boolean;
-  workspace: WorkspaceSpecRecord | null;
+  workspacePresent: boolean;
   workspaceIdentity: AdmissionWorkspaceIdentity | null;
   desiredState: WorkspaceSpecRecord['desiredState'] | null;
   stopRequestCount: number | undefined;
@@ -550,7 +566,7 @@ async function validateCommitWorkspace(
       return { kind: 'discard' };
     }
   } else if (
-    (snapshot.workspace === null) !== (workspace === null) ||
+    snapshot.workspacePresent !== (workspace !== null) ||
     (workspace !== null && workspace.desiredState !== snapshot.desiredState)
   ) {
     return { kind: 'discard' };
@@ -578,14 +594,16 @@ export async function ensureCompute(
   const stopRequestCount = (owners.stop as { requestCount?: () => number }).requestCount?.();
   const snapshot: EnsureSnapshot = await platform.enqueue(async () => {
     const state = await owners.allocation.read();
-    const requiresV1 = requiresSandboxV1(db);
-    const workspace = readWorkspaceSpec(db);
+    const workspaceRow = readWorkspaceSpecRow(db);
     return {
       state,
-      requiresV1,
-      workspace,
-      workspaceIdentity: admissionWorkspaceIdentity(workspace),
-      desiredState: workspace?.desiredState ?? null,
+      requiresV1: workspaceRow?.contract === 'sandbox_v1',
+      workspacePresent: workspaceRow !== null,
+      workspaceIdentity: admissionWorkspaceIdentityFromRow(workspaceRow),
+      desiredState:
+        workspaceRow === null
+          ? null
+          : (workspaceRow.desired_state as WorkspaceSpecRecord['desiredState']),
       stopRequestCount,
     };
   });
@@ -674,15 +692,19 @@ export async function ensureCompute(
         clearAdmissionHandoff(owners);
         throw startRefusal('compute_not_entitled', 'Factory workflow authorization denied', false);
       }
+      let v1Workspace: WorkspaceSpecRecord | null = null;
       if (snapshot.requiresV1) {
-        const workspace = requireLiveWorkspace(readWorkspaceSpec(db));
+        v1Workspace = requireLiveWorkspace(readWorkspaceSpec(db));
         if (
-          !sameAdmissionWorkspace(snapshot.workspaceIdentity, admissionWorkspaceIdentity(workspace))
+          !sameAdmissionWorkspace(
+            snapshot.workspaceIdentity,
+            admissionWorkspaceIdentity(v1Workspace)
+          )
         )
           return { kind: 'discard' } as const;
         if (
-          workspace.desiredState !== 'preparing' ||
-          !owners.prepare.authorizes(workspace.allocationGeneration)
+          v1Workspace.desiredState !== 'preparing' ||
+          !owners.prepare.authorizes(v1Workspace.allocationGeneration)
         )
           throw new Error('The workspace has no active preparation');
       }
@@ -690,9 +712,8 @@ export async function ensureCompute(
         clearAdmissionHandoff(owners);
         throw new Error('The workspace is stopping');
       }
-      const workspace = readWorkspaceSpec(db);
-      if ((snapshot.workspace === null) !== (workspace === null))
-        return { kind: 'discard' } as const;
+      const workspace = v1Workspace ?? readWorkspaceSpec(db);
+      if (snapshot.workspacePresent !== (workspace !== null)) return { kind: 'discard' } as const;
       const workspaceOwned = isSandboxV1Workspace(workspace);
       const freshOnly = workspace?.spec.repositoryPolicy === 'isolated-read-only';
       const pin = pinFromInput(
@@ -1113,8 +1134,10 @@ export async function runCreate(
       // here, but await its result off the queue so an outage cannot block alarms.
       const pendingCreate = await platform.enqueue(async () => {
         const afterPreflight = await owners.allocation.read();
+        const workspaceRow = readWorkspaceSpecRow(db);
         if (
-          !workspaceMutable(db) ||
+          workspaceRow === null ||
+          workspaceRow.desired_state === 'deleted' ||
           owners.stop.inFlight() ||
           afterPreflight.kind !== 'creating' ||
           afterPreflight.allocationId !== allocationId
@@ -1127,10 +1150,10 @@ export async function runCreate(
             false
           );
         }
-        const currentWorkspace = readWorkspaceSpec(db);
-        if (requiresSandboxV1(db)) {
+        const currentWorkspace =
+          workspaceRow === null ? null : workspaceSpecRecordFromRow(workspaceRow);
+        if (currentWorkspace !== null && currentWorkspace.contract === 'sandbox_v1') {
           if (
-            currentWorkspace === null ||
             currentWorkspace.desiredState !== desiredStateAtStart ||
             !sameAdmissionWorkspace(
               workspaceIdentityAtStart,
@@ -1190,9 +1213,10 @@ export async function runCreate(
             throw new Error('Native billing admission deadline reached');
           }
         }
-        const workspace = requiresSandboxV1(db)
-          ? requireLiveWorkspace(readWorkspaceSpec(db))
-          : null;
+        const workspace =
+          currentWorkspace !== null && currentWorkspace.contract === 'sandbox_v1'
+            ? requireLiveWorkspace(currentWorkspace)
+            : null;
         if (freshOnly) clearWorkspaceSnapshotAllocation(db);
         if (workspace?.spec.factoryGrantId !== undefined) {
           const retry =

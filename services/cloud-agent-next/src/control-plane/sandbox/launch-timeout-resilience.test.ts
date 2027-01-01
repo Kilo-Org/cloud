@@ -23,7 +23,11 @@ import {
   previewWorkspaceComputeAdmission,
   workspaceComputeAdmission,
 } from './workspace-lease.js';
-import { adoptWorkspaceSpec, beginWorkspacePrepare } from './workspace-spec.js';
+import {
+  adoptWorkspaceSpec,
+  beginWorkspacePrepare,
+  patchWorkspaceLabel,
+} from './workspace-spec.js';
 
 const diagnosticsLog = vi.hoisted(() => vi.fn());
 const downloadedStartupMock = vi.hoisted(() =>
@@ -1680,8 +1684,7 @@ describe('ensureCompute queue split and admission handoff', () => {
     expect(settleAdmission).not.toHaveBeenCalled();
   });
 
-  it('reuses the fresh admission for the matching create across the dispatched pin name', async () => {
-    const f = await sqliteFixture();
+  function launchCreateFixture(f: Awaited<ReturnType<typeof sqliteFixture>>) {
     adoptWorkspaceSpec(f.db, {
       workspaceId: WORKSPACE_ID,
       contract: 'sandbox_v1',
@@ -1802,7 +1805,13 @@ describe('ensureCompute queue split and admission handoff', () => {
       reschedule: vi.fn(async () => {}),
       armBy: vi.fn(async () => {}),
     } as never;
+    return { platform, owners, dispatch, admit, create, secretGet, stopRef };
+  }
 
+  it('reuses the fresh admission for the matching create across the dispatched pin name', async () => {
+    const f = await sqliteFixture();
+    const { platform, owners, dispatch, admit, create, secretGet, stopRef } =
+      launchCreateFixture(f);
     downloadedStartupMock.mockImplementationOnce(async input => {
       await input.readSigningSecret?.();
       return { argv: [] as readonly string[] };
@@ -1823,6 +1832,27 @@ describe('ensureCompute queue split and admission handoff', () => {
     expect(create).toHaveBeenCalledTimes(1);
     expect(secretGet).toHaveBeenCalledTimes(1);
     expect(stopRef).toHaveBeenCalledWith('provider-ref-1', allocationId);
+  });
+
+  it('discards a create when workspace identity changes during preflight', async () => {
+    const f = await sqliteFixture();
+    const { platform, owners, dispatch, create } = launchCreateFixture(f);
+    downloadedStartupMock.mockImplementationOnce(async () => {
+      patchWorkspaceLabel(f.db, 'changed-during-preflight');
+      return { argv: [] as readonly string[] };
+    });
+    let allocationId = '';
+    try {
+      await ensureCompute(platform, f.db as never, owners, {} as never);
+      allocationId = dispatch.mock.calls[0]![0].allocationId;
+      await expect(
+        settleWithin(runCreate(platform, f.storage, f.db as never, owners, allocationId), 1_000)
+      ).resolves.toBeUndefined();
+    } finally {
+      downloadedStartupMock.mockImplementation(async () => ({ argv: [] as readonly string[] }));
+    }
+
+    expect(create).not.toHaveBeenCalled();
   });
 
   it('discards a running-allocation commit when a workspace appears after the snapshot', async () => {

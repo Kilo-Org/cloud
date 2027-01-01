@@ -165,6 +165,8 @@ export type WorkspaceSpecRecord = {
   origin: string | null;
   idleTimeoutMs: number | null;
   spec: WorkspaceSpecPayload;
+  /** The stored `spec_json` text when the record was read from a row. */
+  specJson?: string;
   /** Serialized first preparation input, without env or credentials. */
   prepareSpecJson: string | null;
   specRevision: number;
@@ -178,7 +180,7 @@ export type WorkspaceSpecRecord = {
   updatedAt: number;
 };
 
-type WorkspaceSpecRow = typeof workspaceSpecTable.$inferSelect;
+export type WorkspaceSpecRow = typeof workspaceSpecTable.$inferSelect;
 
 export class WorkspaceSpecUnreadableError extends Error {
   constructor() {
@@ -187,7 +189,7 @@ export class WorkspaceSpecUnreadableError extends Error {
   }
 }
 
-function toRecord(row: WorkspaceSpecRow): WorkspaceSpecRecord {
+export function workspaceSpecRecordFromRow(row: WorkspaceSpecRow): WorkspaceSpecRecord {
   let json: unknown;
   try {
     json = JSON.parse(row.spec_json);
@@ -203,6 +205,7 @@ function toRecord(row: WorkspaceSpecRow): WorkspaceSpecRecord {
     origin: row.origin,
     idleTimeoutMs: row.idle_timeout_ms,
     spec: parsed.data,
+    specJson: row.spec_json,
     prepareSpecJson: row.prepare_spec_json,
     specRevision: row.spec_revision,
     desiredState: row.desired_state as WorkspaceDesiredState,
@@ -216,13 +219,24 @@ function toRecord(row: WorkspaceSpecRow): WorkspaceSpecRecord {
   };
 }
 
-export function readWorkspaceSpec(db: WorkspaceSpecDatabase): WorkspaceSpecRecord | null {
+/** The identity key of the stored specification without re-serializing a parsed record. */
+export function workspaceSpecIdentityKey(record: WorkspaceSpecRecord): string {
+  return record.specJson ?? JSON.stringify(record.spec);
+}
+
+/** The raw workspace row, for scalar gates that must not eagerly parse `spec_json`. */
+export function readWorkspaceSpecRow(db: WorkspaceSpecDatabase): WorkspaceSpecRow | null {
   const row = db
     .select()
     .from(workspaceSpecTable)
     .where(eq(workspaceSpecTable.id, WORKSPACE_SPEC_ROW_ID))
     .get();
-  return row === undefined ? null : toRecord(row);
+  return row === undefined ? null : row;
+}
+
+export function readWorkspaceSpec(db: WorkspaceSpecDatabase): WorkspaceSpecRecord | null {
+  const row = readWorkspaceSpecRow(db);
+  return row === null ? null : workspaceSpecRecordFromRow(row);
 }
 
 export type WorkspaceSpecState = Pick<
@@ -304,7 +318,7 @@ export function adoptWorkspaceSpec(
     last_error: null,
     updated_at: Date.now(),
   };
-  const record = toRecord(row);
+  const record = workspaceSpecRecordFromRow(row);
   db.insert(workspaceSpecTable).values(row).run();
   return record;
 }

@@ -1123,6 +1123,76 @@ describe('adminCodeReviewsRouter', () => {
     expect(segmentation.ownershipBreakdown[0]).toMatchObject({ failed: 1 });
   });
 
+  it('separates billing failures and excludes abandoned durations across overview, daily, and segmentation', async () => {
+    const owner = { type: 'user', id: adminUser.id } satisfies ReviewOwner;
+
+    await db.insert(cloud_agent_code_reviews).values([
+      reviewValues({
+        owner,
+        status: 'completed',
+        createdAt: timestamp(600),
+        startedAt: timestamp(600),
+        completedAt: timestamp(620),
+      }),
+      reviewValues({
+        owner,
+        status: 'completed',
+        createdAt: timestamp(700),
+        startedAt: timestamp(700),
+        completedAt: timestamp(1000),
+        terminalReason: 'abandoned',
+      }),
+      reviewValues({
+        owner,
+        status: 'failed',
+        createdAt: timestamp(1100),
+        terminalReason: 'billing',
+      }),
+    ]);
+
+    const caller = await createSessionCallerForRouter(testRouter, adminUser.id);
+    const [dashboard, overview, daily, segmentation] = await Promise.all([
+      caller.admin.codeReviews.getDashboardStats(filterInput()),
+      caller.admin.codeReviews.getOverviewStats(filterInput()),
+      caller.admin.codeReviews.getDailyStats(filterInput()),
+      caller.admin.codeReviews.getUserSegmentation(filterInput()),
+    ]);
+
+    expect(overview).toMatchObject({
+      totalReviews: 3,
+      completedCount: 2,
+      failedCount: 0,
+      billingErrorCount: 1,
+      avgDurationSeconds: 1200,
+    });
+    expect(dashboard.overview).toEqual(overview);
+    expect(daily).toEqual([
+      {
+        day: '2035-01-10',
+        total: 3,
+        completed: 2,
+        failed: 0,
+        cancelled: 0,
+        interrupted: 0,
+        inProgress: 0,
+        billingErrors: 1,
+      },
+    ]);
+    expect(dashboard.daily).toEqual(daily);
+    expect(segmentation.ownershipBreakdown).toEqual([
+      {
+        type: 'personal',
+        count: 3,
+        completed: 2,
+        failed: 0,
+        waitStartedCount: 2,
+        avgWaitSeconds: 0,
+        p95WaitSeconds: 0,
+      },
+    ]);
+    expect(dashboard.segmentation.ownershipBreakdown).toEqual(segmentation.ownershipBreakdown);
+  });
+
   it('returns ownership wait breakdown and daily trend series', async () => {
     await insertWaitMetricRows();
 

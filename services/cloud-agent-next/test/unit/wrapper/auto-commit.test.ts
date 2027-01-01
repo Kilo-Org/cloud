@@ -1835,6 +1835,14 @@ describe('runAutoCommit', () => {
     ['credential.https://example.test.helper', '!false'],
     ['core.gitProxy', 'false'],
     ['core.askPass', 'false'],
+    ['push.followTags', 'true'],
+    ['push.gpgSign', 'true'],
+    ['push.pushOption', '--force'],
+    ['push.recurseSubmodules', 'on-demand'],
+    ['push.useForceIfIncludes', 'true'],
+    ['gpg.program', 'false'],
+    ['gpg.ssh.program', 'false'],
+    ['gpg.ssh.defaultKeyCommand', 'false'],
   ])('refuses a push when non-command git config sets %s', async (key, value) => {
     mockGetCurrentBranch.mockResolvedValue('feature/topic');
     setupHappyPathGit('feature/topic');
@@ -1876,7 +1884,7 @@ describe('runAutoCommit', () => {
     expect(mockGit.mock.calls.some(([args]) => args[0] === 'push')).toBe(false);
   });
 
-  it('allows command-scope credentials and benign local HTTP settings on push', async () => {
+  it('allows command-scope credentials and benign local credential settings on push', async () => {
     mockGetCurrentBranch.mockResolvedValue('feature/topic');
     setupHappyPathGit('feature/topic');
     const implementation = mockGit.getMockImplementation();
@@ -1885,7 +1893,10 @@ describe('runAutoCommit', () => {
       if (args[0] === 'config' && args.includes('--get-regexp')) {
         return ok(
           'command\0credential.helper\n!kilo-credential-helper\0' +
-            'command\0credential.usehttppath\ntrue\0'
+            'command\0credential.usehttppath\ntrue\0' +
+            'local\0credential.usehttppath\ntrue\0' +
+            'local\0credential.username\nagent\0' +
+            'local\0push.default\nsimple\0'
         );
       }
       return implementation(args, options);
@@ -1950,6 +1961,14 @@ describe('runAutoCommit', () => {
         'core.askPass=',
         'credential.helper=',
         'credential.helper=!kilo-credential-helper',
+        'push.followTags=false',
+        'push.gpgSign=false',
+        'push.useForceIfIncludes=false',
+        'push.pushOption=',
+        'push.recurseSubmodules=no',
+        'gpg.program=',
+        'gpg.ssh.program=',
+        'gpg.ssh.defaultKeyCommand=',
       ])
     );
     expect(configValues.indexOf('credential.helper=')).toBeLessThan(
@@ -2085,6 +2104,31 @@ describe('runAutoCommit', () => {
         input: { branch: { repositoryNameWithOwner: 'kilo-org/repo' } },
       },
     });
+  });
+
+  it('clears env-supplied git config files on the signed commit git commands', async () => {
+    mockGetCurrentBranch.mockResolvedValue('feature/cool-stuff');
+    setupSignedCommitGit({ owner: 'kilo-org', existingBranch: true });
+    const { opts } = createOpts({
+      env: {
+        GH_TOKEN: signedCredential,
+        HOME: '/home/session',
+        GIT_CONFIG: '/tmp/untrusted-config',
+        GIT_CONFIG_PARAMETERS: "'http.sslVerify=false'",
+      },
+      remoteUrl: 'https://github.com/kilo-org/repo.git',
+    });
+
+    expect(await runAutoCommit(opts)).toEqual({ success: true });
+    const networkCalls = mockGit.mock.calls.filter(
+      ([args]) => args.includes('ls-remote') || args[0] === 'fetch'
+    );
+    expect(networkCalls.some(([args]) => args.includes('ls-remote'))).toBe(true);
+    expect(networkCalls.some(([args]) => args[0] === 'fetch')).toBe(true);
+    for (const [, options] of networkCalls) {
+      expect(options?.env?.GIT_CONFIG).toBeUndefined();
+      expect(options?.env?.GIT_CONFIG_PARAMETERS).toBeUndefined();
+    }
   });
 
   it('rejects a redirected destination before publishing a signed commit', async () => {

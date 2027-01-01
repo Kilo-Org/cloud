@@ -129,9 +129,10 @@ type ConfigEntry = { key: string; value: string };
 type ScopedConfigEntry = ConfigEntry & { scope: string };
 
 const PUSH_CONFIG_KEY_PATTERN =
-  '^(remote\\..*|credential\\..*|core\\.(gitproxy|askpass)|url\\..*\\.(push)?insteadof|http\\.(.+\\.)?(proxy.*|ssl.*|schannel.*|extraheader|cookiefile|savecookies|followredirects|proactiveauth|curloptresolve|pinnedpubkey|emptyauth|delegation))$';
+  '^(remote\\..*|credential\\..*|core\\.(gitproxy|askpass)|push\\..*|gpg\\..*|url\\..*\\.(push)?insteadof|http\\.(.+\\.)?(proxy.*|ssl.*|schannel.*|extraheader|cookiefile|savecookies|followredirects|proactiveauth|curloptresolve|pinnedpubkey|emptyauth|delegation))$';
 const PUSH_CONFIG_KEY_RE = new RegExp(PUSH_CONFIG_KEY_PATTERN, 'i');
-const SENSITIVE_PUSH_CONFIG_KEY_RE = /^(?:http\.|credential\.|core\.)/i;
+const SENSITIVE_PUSH_CONFIG_KEY_RE =
+  /^(?:http\.|credential\.(?:.+\.)?helper$|core\.|push\.(?:followtags|gpgsign|pushoption|recursesubmodules|useforceifincludes)$|gpg\.(?:program|ssh\.(?:defaultkeycommand|program))$)/i;
 
 function parseScopedNullConfigEntries(output: string): ScopedConfigEntry[] | undefined {
   if (output === '') return [];
@@ -185,6 +186,22 @@ function pushHardeningConfigArgs(env: NodeJS.ProcessEnv): string[] {
     'core.askPass=',
     '-c',
     'credential.helper=',
+    '-c',
+    'push.followTags=false',
+    '-c',
+    'push.gpgSign=false',
+    '-c',
+    'push.useForceIfIncludes=false',
+    '-c',
+    'push.pushOption=',
+    '-c',
+    'push.recurseSubmodules=no',
+    '-c',
+    'gpg.program=',
+    '-c',
+    'gpg.ssh.program=',
+    '-c',
+    'gpg.ssh.defaultKeyCommand=',
   ];
   for (const entry of commandEntries) {
     if (entry.key === 'credential.helper') {
@@ -947,7 +964,7 @@ export async function runAutoCommit(opts: AutoCommitOptions): Promise<AutoCommit
         remoteUrl: destination.url,
         branch,
         upstream: committedUpstreamName,
-        ...(env === undefined ? {} : { env }),
+        ...(env === undefined ? {} : { env: hardenedBaseEnv }),
         ...(workload === undefined ? {} : { workload }),
         ...(signal === undefined ? {} : { signal }),
         log: logToFile,

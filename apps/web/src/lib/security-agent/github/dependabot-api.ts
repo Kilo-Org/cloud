@@ -9,8 +9,10 @@ import pLimit from 'p-limit';
 import {
   generateGitHubInstallationToken,
   generateGitHubRepositoryInstallationToken,
+  isGitHubRateLimitError,
   type GitHubAppType,
 } from '@/lib/integrations/platforms/github/adapter';
+import { createGitHubOctokit } from '@/lib/integrations/platforms/github/octokit';
 import { assertGitHubInstallationRuntimeAuthorized } from '@/lib/integrations/github/runtime-authorization';
 import type {
   DependabotAlertRaw,
@@ -160,7 +162,14 @@ const dependabotAvailabilityCache = new Map<
   string,
   { status: DependabotAlertsAvailability; expiresAtMs: number }
 >();
-const dependabotAvailabilityInFlight = new Map<string, Promise<DependabotAlertsAvailability>>();
+type DependabotAvailabilityProbeOutcome = {
+  status: DependabotAlertsAvailability;
+  ttlMs: number;
+};
+const dependabotAvailabilityInFlight = new Map<
+  string,
+  Promise<DependabotAvailabilityProbeOutcome>
+>();
 
 const DEPENDABOT_DISMISS_TOKEN_CACHE_TTL_MS = 5 * 60_000;
 const DEPENDABOT_DISMISS_TOKEN_CACHE_MAX_ENTRIES = 1_000;
@@ -200,12 +209,19 @@ export function classifyFetchAlertsError(
     return 'access_blocked';
   }
 
+  if (httpStatus === 403 && isGitHubRateLimitError({ status: httpStatus, message })) {
+    return null;
+  }
+
   if (httpStatus === 403 || httpStatus === 422) {
     if (matchesAnyHint(message, ACCESS_BLOCKED_HINTS)) {
       return 'access_blocked';
     }
     if (matchesAnyHint(message, DEPENDABOT_DISABLED_HINTS)) {
       return 'alerts_disabled';
+    }
+    if (httpStatus === 403) {
+      return 'access_blocked';
     }
   }
 
@@ -261,7 +277,7 @@ export async function checkDependabotAlertsAvailability(
     }));
   }
 
-  const octokit = new Octokit({ auth: token });
+  const octokit = createGitHubOctokit({ auth: token });
   const limit = pLimit(5);
   const checkedResultsById = new Map<number, DependabotAlertsAvailability>();
   const probes = Promise.all(
@@ -316,7 +332,7 @@ async function checkRepositoryDependabotAlertsAvailability(input: {
   );
   if (!cacheKey) return 'unknown';
   const inFlight = dependabotAvailabilityInFlight.get(cacheKey);
-  if (inFlight) return await inFlight;
+  if (inFlight) return (await inFlight).status;
 
   const promise = fetchRepositoryDependabotAlertsAvailability(
     input.repositoryFullName,
@@ -325,9 +341,9 @@ async function checkRepositoryDependabotAlertsAvailability(input: {
   dependabotAvailabilityInFlight.set(cacheKey, promise);
 
   try {
-    const status = await promise;
-    setCachedDependabotAvailability(cacheKey, status, Date.now());
-    return status;
+    const outcome = await promise;
+    setCachedDependabotAvailability(cacheKey, outcome.status, Date.now(), outcome.ttlMs);
+    return outcome.status;
   } finally {
     dependabotAvailabilityInFlight.delete(cacheKey);
   }
@@ -336,9 +352,11 @@ async function checkRepositoryDependabotAlertsAvailability(input: {
 async function fetchRepositoryDependabotAlertsAvailability(
   repositoryFullName: string,
   octokit: Octokit
-): Promise<DependabotAlertsAvailability> {
+): Promise<DependabotAvailabilityProbeOutcome> {
   const [owner, repo, ...extraParts] = repositoryFullName.split('/');
-  if (!owner || !repo || extraParts.length > 0) return 'unknown';
+  if (!owner || !repo || extraParts.length > 0) {
+    return { status: 'unknown', ttlMs: DEPENDABOT_AVAILABILITY_UNKNOWN_RETRY_TTL_MS };
+  }
 
   try {
     await octokit.rest.dependabot.listAlertsForRepo({
@@ -347,20 +365,22 @@ async function fetchRepositoryDependabotAlertsAvailability(
       state: 'open',
       per_page: 1,
     });
-    return 'enabled';
+    return { status: 'enabled', ttlMs: DEPENDABOT_AVAILABILITY_CACHE_TTL_MS };
   } catch (error) {
+    if (isGitHubRateLimitError(error)) {
+      return { status: 'unknown', ttlMs: DEPENDABOT_AVAILABILITY_UNKNOWN_RETRY_TTL_MS };
+    }
     const httpStatus = (error as { status?: number }).status;
     const message = (error as { message?: string }).message;
-    return classifyFetchAlertsError(httpStatus, message) === 'alerts_disabled'
-      ? 'disabled'
-      : 'unknown';
+    const skipStatus = classifyFetchAlertsError(httpStatus, message);
+    if (skipStatus === 'alerts_disabled') {
+      return { status: 'disabled', ttlMs: DEPENDABOT_AVAILABILITY_CACHE_TTL_MS };
+    }
+    if (skipStatus === 'access_blocked') {
+      return { status: 'unknown', ttlMs: DEPENDABOT_AVAILABILITY_CACHE_TTL_MS };
+    }
+    return { status: 'unknown', ttlMs: DEPENDABOT_AVAILABILITY_UNKNOWN_RETRY_TTL_MS };
   }
-}
-
-function dependabotAvailabilityTtlMs(status: DependabotAlertsAvailability): number {
-  return status === 'unknown'
-    ? DEPENDABOT_AVAILABILITY_UNKNOWN_RETRY_TTL_MS
-    : DEPENDABOT_AVAILABILITY_CACHE_TTL_MS;
 }
 
 function dependabotAvailabilityCacheKey(
@@ -394,12 +414,13 @@ function getCachedDependabotAvailability(
 function setCachedDependabotAvailability(
   key: string,
   status: DependabotAlertsAvailability,
-  now: number
+  now: number,
+  ttlMs: number
 ): void {
   dependabotAvailabilityCache.delete(key);
   dependabotAvailabilityCache.set(key, {
     status,
-    expiresAtMs: now + dependabotAvailabilityTtlMs(status),
+    expiresAtMs: now + ttlMs,
   });
 
   while (dependabotAvailabilityCache.size > DEPENDABOT_AVAILABILITY_CACHE_MAX_ENTRIES) {
@@ -639,7 +660,9 @@ export async function fetchAllDependabotAlerts(
     const apiDurationMs = Math.round(performance.now() - apiStartTime);
     const httpStatus = (error as { status?: number }).status;
     const message = (error as { message?: string }).message;
-    const skipStatus = classifyFetchAlertsError(httpStatus, message);
+    const skipStatus = isGitHubRateLimitError(error)
+      ? null
+      : classifyFetchAlertsError(httpStatus, message);
 
     if (skipStatus === 'auth_invalid') {
       warnExceptInTest(`GitHub App installation auth invalid for ${owner}/${repo}, skipping`, {
@@ -709,7 +732,9 @@ export async function fetchOpenDependabotAlerts(
   } catch (error) {
     const httpStatus = (error as { status?: number }).status;
     const message = (error as { message?: string }).message;
-    const skipStatus = classifyFetchAlertsError(httpStatus, message);
+    const skipStatus = isGitHubRateLimitError(error)
+      ? null
+      : classifyFetchAlertsError(httpStatus, message);
 
     if (skipStatus === 'auth_invalid') {
       warnExceptInTest(`GitHub App installation auth invalid for ${owner}/${repo}, skipping`, {

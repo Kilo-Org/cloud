@@ -23,23 +23,29 @@ const mockWarnExceptInTest = jest.fn();
 const mockErrorExceptInTest = jest.fn();
 const mockSentryLog = jest.fn();
 const mockSentryLogger = jest.fn(() => mockSentryLog);
+const mockOctokit = jest.fn().mockImplementation(() => ({
+  paginate: mockPaginate,
+  request: mockRequest,
+  rest: {
+    dependabot: {
+      listAlertsForRepo: mockListAlertsForRepo,
+      updateAlert: mockUpdateAlert,
+    },
+  },
+}));
 
 jest.mock('@octokit/rest', () => ({
-  Octokit: jest.fn().mockImplementation(() => ({
-    paginate: mockPaginate,
-    request: mockRequest,
-    rest: {
-      dependabot: {
-        listAlertsForRepo: mockListAlertsForRepo,
-        updateAlert: mockUpdateAlert,
-      },
-    },
-  })),
+  Octokit: mockOctokit,
 }));
 
 jest.mock('@/lib/integrations/platforms/github/adapter', () => ({
   generateGitHubInstallationToken: mockGenerateGitHubInstallationToken,
   generateGitHubRepositoryInstallationToken: mockGenerateGitHubRepositoryInstallationToken,
+  isGitHubRateLimitError: (
+    jest.requireActual('@/tests/setup/__mocks__/lib/integrations/platforms/github/adapter') as {
+      isGitHubRateLimitError: (error: unknown) => boolean;
+    }
+  ).isGitHubRateLimitError,
 }));
 
 jest.mock('@/lib/integrations/github/runtime-authorization', () => ({
@@ -64,9 +70,71 @@ describe('dependabot-api', () => {
     expect(classifyFetchAlertsError(404, 'Not Found')).toBe('repo_not_found');
     expect(classifyFetchAlertsError(451, 'Unavailable For Legal Reasons')).toBe('access_blocked');
     expect(classifyFetchAlertsError(403, 'Repository access blocked')).toBe('access_blocked');
+    expect(classifyFetchAlertsError(403, 'Forbidden')).toBe('access_blocked');
+    expect(classifyFetchAlertsError(403, 'Resource not accessible by integration')).toBe(
+      'access_blocked'
+    );
+    expect(classifyFetchAlertsError(403, 'API rate limit exceeded')).toBeNull();
+    expect(classifyFetchAlertsError(403, 'You have exceeded a secondary rate limit')).toBeNull();
     expect(classifyFetchAlertsError(422, 'Dependabot alerts are disabled')).toBe('alerts_disabled');
+    expect(classifyFetchAlertsError(422, 'Unprocessable Entity')).toBeNull();
     expect(classifyFetchAlertsError(403, 'Dependabot alerts are not available')).toBe(
       'alerts_disabled'
+    );
+  });
+
+  it('constructs the availability probe client with silenced logging', async () => {
+    const { checkDependabotAlertsAvailability } = await import('./dependabot-api');
+    mockListAlertsForRepo.mockResolvedValueOnce({ data: [] });
+    const consoleError = jest.spyOn(console, 'error').mockImplementation(() => {});
+
+    try {
+      await checkDependabotAlertsAvailability('octokit-log-installation', 'standard', [
+        { id: 1, fullName: 'octokit-log/widgets' },
+      ]);
+
+      const options = mockOctokit.mock.calls.at(-1)?.[0] as {
+        auth?: string;
+        log?: Record<string, (...args: unknown[]) => void>;
+      };
+      expect(options.auth).toBe('token');
+      expect(options.log).toEqual({
+        debug: expect.any(Function),
+        info: expect.any(Function),
+        warn: expect.any(Function),
+        error: expect.any(Function),
+      });
+      options.log?.error('expected permission denial');
+      expect(consoleError).not.toHaveBeenCalled();
+    } finally {
+      consoleError.mockRestore();
+    }
+  });
+
+  it('returns access_blocked for forbidden responses and throws rate limits', async () => {
+    const { fetchAllDependabotAlerts, fetchOpenDependabotAlerts } =
+      await import('./dependabot-api');
+    const forbidden = Object.assign(new Error('Forbidden'), { status: 403 });
+    mockPaginate.mockRejectedValueOnce(forbidden);
+    await expect(fetchAllDependabotAlerts('forbidden', 'acme', 'widgets')).resolves.toEqual({
+      status: 'access_blocked',
+    });
+    mockPaginate.mockRejectedValueOnce(forbidden);
+    await expect(fetchOpenDependabotAlerts('forbidden', 'acme', 'widgets')).resolves.toEqual({
+      status: 'access_blocked',
+    });
+
+    const rateLimited = Object.assign(new Error('Forbidden'), {
+      status: 403,
+      response: { headers: { 'x-ratelimit-remaining': '0' } },
+    });
+    mockPaginate.mockRejectedValueOnce(rateLimited);
+    await expect(fetchAllDependabotAlerts('rate-limited', 'acme', 'widgets')).rejects.toBe(
+      rateLimited
+    );
+    mockPaginate.mockRejectedValueOnce(rateLimited);
+    await expect(fetchOpenDependabotAlerts('rate-limited', 'acme', 'widgets')).rejects.toBe(
+      rateLimited
     );
   });
 
@@ -272,7 +340,7 @@ describe('dependabot-api', () => {
 
     it('does not probe again inside the retry TTL', async () => {
       const { checkDependabotAlertsAvailability } = await import('./dependabot-api');
-      mockListAlertsForRepo.mockRejectedValue({ status: 403, message: 'Forbidden' });
+      mockListAlertsForRepo.mockRejectedValue({ status: 503, message: 'Service Unavailable' });
       const repositories = [{ id: 1, fullName: 'unknown-cache/widgets' }];
 
       await expect(
@@ -287,7 +355,7 @@ describe('dependabot-api', () => {
 
     it('probes again after the retry TTL', async () => {
       const { checkDependabotAlertsAvailability } = await import('./dependabot-api');
-      mockListAlertsForRepo.mockRejectedValue({ status: 403, message: 'Forbidden' });
+      mockListAlertsForRepo.mockRejectedValue({ status: 503, message: 'Service Unavailable' });
       const repositories = [{ id: 1, fullName: 'unknown-retry/widgets' }];
 
       await checkDependabotAlertsAvailability(
@@ -307,7 +375,7 @@ describe('dependabot-api', () => {
 
     it('reports a cached non-definitive outcome as unknown, never disabled', async () => {
       const { checkDependabotAlertsAvailability } = await import('./dependabot-api');
-      mockListAlertsForRepo.mockRejectedValue({ status: 403, message: 'Forbidden' });
+      mockListAlertsForRepo.mockRejectedValue({ status: 503, message: 'Service Unavailable' });
       const repositories = [{ id: 1, fullName: 'unknown-not-disabled/widgets' }];
 
       const first = await checkDependabotAlertsAvailability(
@@ -331,7 +399,7 @@ describe('dependabot-api', () => {
       mockListAlertsForRepo.mockImplementation((...args: unknown[]) => {
         return probedRepositoryName(args) === 'enabled'
           ? Promise.resolve({ data: [] })
-          : Promise.reject({ status: 403, message: 'Forbidden' });
+          : Promise.reject({ status: 503, message: 'Service Unavailable' });
       });
       const repositories = [
         { id: 1, fullName: 'ttl-separation/enabled' },
@@ -362,6 +430,48 @@ describe('dependabot-api', () => {
       ]);
 
       expect(probedRepositoryCounts()).toEqual({ enabled: 1, unknown: 2 });
+    });
+
+    it('caches non-rate-limit forbidden responses for the availability cache TTL', async () => {
+      const { checkDependabotAlertsAvailability } = await import('./dependabot-api');
+      mockListAlertsForRepo.mockRejectedValue({ status: 403, message: 'Forbidden' });
+      const repositories = [{ id: 1, fullName: 'forbidden-cache/widgets' }];
+
+      await expect(
+        checkDependabotAlertsAvailability('forbidden-cache-installation', 'standard', repositories)
+      ).resolves.toEqual([{ id: 1, status: 'unknown' }]);
+
+      await jest.advanceTimersByTimeAsync(29 * 60_000);
+      await expect(
+        checkDependabotAlertsAvailability('forbidden-cache-installation', 'standard', repositories)
+      ).resolves.toEqual([{ id: 1, status: 'unknown' }]);
+      expect(mockListAlertsForRepo).toHaveBeenCalledTimes(1);
+
+      await jest.advanceTimersByTimeAsync(2 * 60_000);
+      await expect(
+        checkDependabotAlertsAvailability('forbidden-cache-installation', 'standard', repositories)
+      ).resolves.toEqual([{ id: 1, status: 'unknown' }]);
+      expect(mockListAlertsForRepo).toHaveBeenCalledTimes(2);
+    });
+
+    it('keeps header-signaled rate-limit 403 responses on the retry TTL', async () => {
+      const { checkDependabotAlertsAvailability } = await import('./dependabot-api');
+      mockListAlertsForRepo.mockRejectedValue({
+        status: 403,
+        message: 'Forbidden',
+        response: { headers: { 'x-ratelimit-remaining': '0' } },
+      });
+      const repositories = [{ id: 1, fullName: 'rate-limit-cache/widgets' }];
+
+      await expect(
+        checkDependabotAlertsAvailability('rate-limit-cache-installation', 'standard', repositories)
+      ).resolves.toEqual([{ id: 1, status: 'unknown' }]);
+
+      await jest.advanceTimersByTimeAsync(180_000);
+      await expect(
+        checkDependabotAlertsAvailability('rate-limit-cache-installation', 'standard', repositories)
+      ).resolves.toEqual([{ id: 1, status: 'unknown' }]);
+      expect(mockListAlertsForRepo).toHaveBeenCalledTimes(2);
     });
   });
 

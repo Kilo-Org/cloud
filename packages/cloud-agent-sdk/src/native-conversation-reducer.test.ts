@@ -1767,3 +1767,41 @@ test('content index cache eviction and expiry fall back to correct projection', 
     clearNativeConversationContentIndexCache();
   }
 });
+
+test('content index cache sweeps expired entries on insert', () => {
+  const nowSpy = jest.spyOn(Date, 'now').mockReturnValue(1_000);
+  const originalDelete = Map.prototype.delete;
+  const deleted: unknown[] = [];
+  const deleteSpy = jest.spyOn(Map.prototype, 'delete').mockImplementation(function (
+    this: Map<unknown, unknown>,
+    key: unknown
+  ) {
+    deleted.push(key);
+    return originalDelete.call(this, key);
+  });
+  try {
+    clearNativeConversationContentIndexCache();
+    const expired: unknown[] = [];
+    for (let index = 0; index < 3; index++) {
+      let messages = startAnswer([], 1);
+      messages = applyNativeEvent(
+        messages,
+        frame('session.text.delta', { assistantMessageID: 'msg_answer', ordinal: 0, delta: 'a' }, 2)
+      );
+      expired.push(messages[0]?.message.content);
+    }
+    nowSpy.mockReturnValue(61_001);
+    deleted.length = 0;
+    let fresh = startAnswer([], 1);
+    fresh = applyNativeEvent(
+      fresh,
+      frame('session.text.delta', { assistantMessageID: 'msg_answer', ordinal: 0, delta: 'b' }, 2)
+    );
+    expect(fresh[0]?.message.content?.[0]?.text).toBe('b');
+    for (const key of expired) expect(deleted).toContain(key);
+  } finally {
+    deleteSpy.mockRestore();
+    nowSpy.mockRestore();
+    clearNativeConversationContentIndexCache();
+  }
+});

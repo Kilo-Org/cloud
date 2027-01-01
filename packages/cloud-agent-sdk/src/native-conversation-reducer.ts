@@ -5,6 +5,7 @@ import {
   kilo2EventSchema,
   kilo2MessageSchema,
 } from '@kilocode/session-ingest-contracts';
+import { setBoundedExpiring } from './bounded-map';
 import {
   NATIVE_MESSAGE_CONTENT_MAX_LENGTH,
   NATIVE_MESSAGE_MAX_PARTS,
@@ -359,17 +360,13 @@ function rememberContentPartIndex(
   index: ContentPartIndex
 ): void {
   const now = Date.now();
-  contentPartIndexes.delete(content);
-  contentPartIndexes.set(content, {
-    index,
-    length: content.length,
-    expiresAt: now + CONTENT_PART_INDEX_CACHE_TTL_MS,
-  });
-  while (contentPartIndexes.size > CONTENT_PART_INDEX_CACHE_MAX_SIZE) {
-    const oldest = contentPartIndexes.keys().next();
-    if (oldest.done) break;
-    contentPartIndexes.delete(oldest.value);
-  }
+  setBoundedExpiring(
+    contentPartIndexes,
+    content,
+    { index, length: content.length, expiresAt: now + CONTENT_PART_INDEX_CACHE_TTL_MS },
+    CONTENT_PART_INDEX_CACHE_MAX_SIZE,
+    now
+  );
 }
 
 function contentPartIndexFor(content: readonly StoredContentPart[]): ContentPartIndex {

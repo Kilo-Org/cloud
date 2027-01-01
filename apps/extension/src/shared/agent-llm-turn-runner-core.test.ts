@@ -1,4 +1,5 @@
 /* eslint-disable max-lines, sort-keys, no-promise-executor-return, promise/avoid-new, promise/prefer-await-to-then, jest/no-conditional-in-test, consistent-type-imports, jest/no-untyped-mock-factory, vitest/prefer-import-in-mock -- Retry fixtures need attempt-conditional fakes and raw promises; the typed stream-client mock needs importOriginal. */
+import { ERROR_FINISH_REASONS } from '@kilocode/app-shared/utils';
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { createToolCall, createToolResult, createUserMessage } from './agent-conversation';
@@ -1507,6 +1508,52 @@ describe('truncated completion retry', () => {
     expect(updates.at(-1)).toBe('Saved the workflow.');
     expect(appended.some(event => event.type === 'error')).toBe(false);
   });
+
+  it.each(ERROR_FINISH_REASONS.filter(reason => reason !== 'model_context_window_exceeded'))(
+    'retries a completion cut short by canonical error finish_reason %s',
+    async finishReason => {
+      let calls = 0;
+      const fetch: FetchLike = () => {
+        calls += 1;
+        if (calls === 1) {
+          return Promise.resolve(
+            streamResponse([
+              `data: {"choices":[{"delta":{"content":"Creating"},"finish_reason":"${finishReason}"}]}\n\n`,
+              'data: [DONE]\n\n',
+            ])
+          );
+        }
+        return Promise.resolve(
+          streamResponse([
+            'data: {"choices":[{"delta":{"content":"Saved."},"finish_reason":"stop"}]}\n\n',
+            'data: [DONE]\n\n',
+          ])
+        );
+      };
+      const appended: AgentConversationEvent[] = [];
+
+      await runLlmTurn({
+        apiBaseUrl: 'https://app.kilo.ai',
+        appendEvents: (events: AgentConversationEvent[]) => appended.push(...events),
+        conversationEvents: [createUserMessage('Create a workflow')],
+        executeToolCall: () => Promise.resolve({ ok: true as const, value: {} }),
+        fetch,
+        maxToolRounds: 4,
+        model: 'kilo-auto/efficient',
+        noResponseMessage: 'no response',
+        retryDelaysMs: FAST_RETRY_DELAYS_MS,
+        getToken: () => Promise.resolve('token'),
+        tools: [],
+        tooManyToolRoundsMessage: 'too many rounds',
+        toToolCallEvents: () => [],
+        updateAssistantMessage: () => {},
+        updateThinkingBlock: () => {},
+      });
+
+      expect(calls).toBe(2);
+      expect(appended.some(event => event.type === 'error')).toBe(false);
+    }
+  );
 
   it('does not retry a completion that stopped normally', async () => {
     let calls = 0;

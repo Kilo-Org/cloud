@@ -162,6 +162,12 @@ export {
 } from './ip-address';
 
 export {
+  ERROR_FINISH_REASONS,
+  NON_ERROR_FINISH_REASONS,
+  isErrorFinishReason,
+} from './finish-reason';
+
+export {
   TODO_LIST_EMOJI_MAX_LENGTH,
   TODO_LIST_NAME_MAX_LENGTH,
   TODO_NOTES_MAX_LENGTH,

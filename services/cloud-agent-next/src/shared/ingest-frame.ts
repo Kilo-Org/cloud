@@ -6,7 +6,7 @@
  * entity-upserted message events are slimmed before persist.
  */
 
-import { jsonStringUtf8ByteLength, utf8ByteLength } from '@kilocode/app-shared/cloud-agent';
+import { jsonStringUtf8ByteLength, utf8ByteLengthExceeds } from '@kilocode/app-shared/cloud-agent';
 import {
   kilo2ConversationEventSchema,
   kilo2ConversationMessageSchema,
@@ -41,24 +41,26 @@ export function jsonStringAppendByteLength(previous: string, delta: string): num
   return bytes;
 }
 
-function serializedIngestByteLength(value: unknown): number | undefined {
+function serializedIngestExceedsLimit(value: unknown): boolean {
   let serialized: string | undefined;
   if (typeof value === 'string') serialized = value;
   else {
     try {
       serialized = JSON.stringify(value);
     } catch {
-      return undefined;
+      return true;
     }
   }
-  if (serialized === undefined) return 0;
-  return utf8ByteLength(serialized);
+  if (serialized === undefined) return false;
+  // Every UTF-16 code unit encodes to at least one UTF-8 byte, so a string longer
+  // than the byte cap is over the limit without scanning it.
+  if (serialized.length > MAX_INGEST_EVENT_BYTES) return true;
+  return utf8ByteLengthExceeds(serialized, MAX_INGEST_EVENT_BYTES);
 }
 
 /** Whether a serialized or serializable ingest value fits in the persisted byte cap. */
 export function isWithinIngestEventLimit(value: unknown): boolean {
-  const bytes = serializedIngestByteLength(value);
-  return bytes !== undefined && bytes <= MAX_INGEST_EVENT_BYTES;
+  return !serializedIngestExceedsLimit(value);
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -244,7 +246,8 @@ export function boundIngestEvent(
     const normalized = normalizedConversationEvent(projected);
     return normalized !== null && withinIngestEventLimit(normalized) ? normalized : null;
   }
-  if (withinIngestEventLimit(projected)) return projected;
+  const projectionChanged = projected.properties !== event.properties;
+  if (projectionChanged && withinIngestEventLimit(projected)) return projected;
   const slimmed = slimPersistedKilocodeEvent({
     type: projected.type,
     event: projected.type,
@@ -253,6 +256,7 @@ export function boundIngestEvent(
   if (!isRecord(slimmed)) return null;
   const slimmedProperties = slimmed.properties;
   if (!isRecord(slimmedProperties)) return null;
+  if (slimmedProperties === projected.properties) return null;
   const bounded = withIngestProperties(projected, slimmedProperties);
   return withinIngestEventLimit(bounded) ? bounded : null;
 }

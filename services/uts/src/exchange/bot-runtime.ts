@@ -16,6 +16,7 @@ import {
   UTS_EXCHANGED_TOKEN_MAX_LIFETIME_SECONDS,
   UTS_REVIEW_SESSION_RESUME_SCOPE,
   UTS_RUNTIME_DELEGATION_ACTOR,
+  UTS_WEBHOOK_ORG_BOT_EXECUTE_SCOPE,
   UtsAccessTokenClaimsSchema,
   UtsWorkflowPurposeSchema,
   type BotRuntimeLink,
@@ -799,7 +800,7 @@ async function issuedTokenResponse(
     workflow_root: 'rootGrantId' in link ? link.rootGrantId : row.grant_id,
     ...('scope' in link ? { automation_runtime: true } : {}),
     ...('rootGrantId' in link ? { workflow_source: row.grant_id } : {}),
-    ...('scope' in link && link.scope === 'cloud-agent-next:webhook.org-bot.execute'
+    ...('scope' in link && link.scope === UTS_WEBHOOK_ORG_BOT_EXECUTE_SCOPE
       ? { bot_user: true }
       : {}),
     ...('purpose' in link

@@ -27,6 +27,7 @@ export const TYPESCRIPT_OUTPUT_PATH = join(typescriptDir, 'ssh-events.ts');
 export const SWIFT_MODULE_PATH = join(iosDir, 'ReactNativeSshModule.swift');
 export const SWIFT_SINKS_PATH = join(iosDir, 'SshEventSinks.swift');
 export const KOTLIN_MODULE_PATH = join(androidDir, 'ReactNativeSshModule.kt');
+export const KOTLIN_REGISTRY_PATH = join(androidDir, 'SshRegistry.kt');
 export const TYPESCRIPT_TYPES_PATH = join(typescriptDir, 'ReactNativeSsh.types.ts');
 export const TYPESCRIPT_SFTP_PATH = join(typescriptDir, 'sftp.ts');
 
@@ -223,7 +224,7 @@ function checkKotlinModuleSource(catalog, errors) {
       errors.push(`${displayPath(KOTLIN_MODULE_PATH)}: contains hardcoded event name "${name}"`);
     }
     const constant = toKotlinConstant(name);
-    if (!source.includes(constant)) {
+    if (!new RegExp(`\\b${constant}\\b`).test(source)) {
       errors.push(
         `${displayPath(KOTLIN_MODULE_PATH)}: must reference generated ${constant} constant`
       );
@@ -232,6 +233,35 @@ function checkKotlinModuleSource(catalog, errors) {
       errors.push(
         `${displayPath(KOTLIN_MODULE_PATH)}: must not redeclare ${constant}; use SshEvents.kt`
       );
+    }
+  }
+}
+
+function checkKotlinRegistrySource(catalog, errors) {
+  const source = readSource(KOTLIN_REGISTRY_PATH, errors);
+  if (source === null) {
+    return;
+  }
+  for (const name of catalog) {
+    if (source.includes(`"${name}"`)) {
+      errors.push(`${displayPath(KOTLIN_REGISTRY_PATH)}: contains hardcoded event name "${name}"`);
+    }
+    const constant = toKotlinConstant(name);
+    if (new RegExp(`\\b(?:internal\\s+)?const\\s+val\\s+${constant}\\b`).test(source)) {
+      errors.push(
+        `${displayPath(KOTLIN_REGISTRY_PATH)}: must not redeclare ${constant}; use SshEvents.kt`
+      );
+    }
+  }
+  if (/\bemit\(\s*"/.test(source)) {
+    errors.push(
+      `${displayPath(KOTLIN_REGISTRY_PATH)}: emit must reference generated event constants`
+    );
+  }
+  for (const name of ['onCommandFinished', 'onDisconnectAll', 'onSessionsChanged']) {
+    const constant = toKotlinConstant(name);
+    if (catalog.includes(name) && !new RegExp(`\\b${constant}\\b`).test(source)) {
+      errors.push(`${displayPath(KOTLIN_REGISTRY_PATH)}: must emit ${constant}`);
     }
   }
 }
@@ -291,6 +321,7 @@ export function checkSshEvents() {
   checkSwiftModuleSource(catalog, errors);
   checkSwiftSinksSource(catalog, errors);
   checkKotlinModuleSource(catalog, errors);
+  checkKotlinRegistrySource(catalog, errors);
   checkTypeScriptTypesSource(catalog, errors);
   checkTypeScriptSftpSource(catalog, errors);
   return errors;

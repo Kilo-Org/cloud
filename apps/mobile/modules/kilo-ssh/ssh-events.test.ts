@@ -30,6 +30,10 @@ const kotlinModuleSource = readFileSync(
   new URL('android/src/main/java/ai/kilo/reactnativessh/ReactNativeSshModule.kt', import.meta.url),
   'utf8'
 );
+const kotlinRegistrySource = readFileSync(
+  new URL('android/src/main/java/ai/kilo/reactnativessh/SshRegistry.kt', import.meta.url),
+  'utf8'
+);
 const typesSource = readFileSync(new URL('src/ReactNativeSsh.types.ts', import.meta.url), 'utf8');
 const sftpSource = readFileSync(new URL('src/sftp.ts', import.meta.url), 'utf8');
 
@@ -92,14 +96,22 @@ describe('SSH bridge event catalog parity', () => {
   it('keeps Android on generated constants without redeclaring them in the module', () => {
     for (const name of catalog) {
       expect(kotlinModuleSource).not.toContain(`"${name}"`);
+      expect(kotlinRegistrySource).not.toContain(`"${name}"`);
     }
     for (const name of catalog) {
       const constant = toKotlinConstant(name);
-      expect(kotlinModuleSource).toContain(constant);
+      expect(kotlinModuleSource).toMatch(new RegExp(`\\b${constant}\\b`));
       expect(kotlinModuleSource).not.toMatch(
         new RegExp(`\\b(?:internal\\s+)?const\\s+val\\s+${constant}\\b`)
       );
+      expect(kotlinRegistrySource).not.toMatch(
+        new RegExp(`\\b(?:internal\\s+)?const\\s+val\\s+${constant}\\b`)
+      );
     }
+    expect(kotlinRegistrySource).not.toMatch(/\bemit\(\s*"/);
+    expect(kotlinRegistrySource).toMatch(/\bEVENT_COMMAND_FINISHED\b/);
+    expect(kotlinRegistrySource).toMatch(/\bEVENT_DISCONNECT_ALL\b/);
+    expect(kotlinRegistrySource).toMatch(/\bEVENT_SESSIONS_CHANGED\b/);
   });
 
   it('keeps the TypeScript SshEvents type keys aligned with the catalog order', () => {

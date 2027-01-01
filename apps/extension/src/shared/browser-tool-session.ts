@@ -2863,6 +2863,9 @@ export const createBrowserToolSession = ({
       frameOrigins.set(frame.id, frame.securityOrigin);
     }
 
+    // A new top-level document does not inherit focus emulation, so reapply it before the next input or capture.
+    focusEmulated = false;
+
     // Keep prior documents' console messages for `all: true` only across same-origin navigations; a cross-origin or unknown transition clears them.
     invalidateDocument({ clearConsole: !sameDocumentOrigin(previousOrigin, nextOrigin) });
   };

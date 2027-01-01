@@ -835,6 +835,23 @@ describe('browser tool session', () => {
     ).toHaveLength(1);
   });
 
+  it('re-applies focus emulation after a main-frame navigation before dispatching input', async () => {
+    const { debuggerApi, session } = createSession();
+
+    await session.attach();
+    debuggerApi.emitEvent(7, 'Page.frameNavigated', {
+      frame: { id: 'main', url: 'https://example.com/next' },
+    });
+    const commandsAfterNavigation = debuggerApi.commands.length;
+
+    await session.send('Input.dispatchKeyEvent', { key: 'a', type: 'keyDown' });
+
+    expect(debuggerApi.commands.slice(commandsAfterNavigation)).toStrictEqual([
+      { method: 'Emulation.setFocusEmulationEnabled', params: { enabled: true } },
+      { method: 'Input.dispatchKeyEvent', params: { key: 'a', type: 'keyDown' } },
+    ]);
+  });
+
   it('rejects an input command at the timeout bound with background-tab guidance', async () => {
     vi.useFakeTimers();
 

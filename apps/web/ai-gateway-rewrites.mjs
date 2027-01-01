@@ -1,4 +1,5 @@
 const PRODUCTION_AI_GATEWAY_ORIGIN = 'https://ai-gateway.kilo.ai';
+export const LOCAL_WEB_BASE_PORT = 3000;
 export const LOCAL_AI_GATEWAY_BASE_PORT = 3010;
 
 // apps/ai-gateway serves every route under /api/v1 (see apps/ai-gateway/AGENTS.md).

@@ -4,19 +4,22 @@
 // An unusable value falls back to the service default plus the stack's port offset.
 // Manual run: pnpm -s -w dev:status --json | node apps/extension/scripts/resolve-e2e-ports.mjs
 import { readFileSync } from 'node:fs';
-import { pathToFileURL } from 'node:url';
-import { LOCAL_AI_GATEWAY_BASE_PORT } from '../../web/ai-gateway-rewrites.mjs';
+import { join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { LOCAL_AI_GATEWAY_BASE_PORT, LOCAL_WEB_BASE_PORT } from '../../web/ai-gateway-rewrites.mjs';
+import { readWranglerPort } from '../../../dev/local/wrangler-port.mjs';
 
 const MAX_PORT = 65_535;
 const ESCAPED_SINGLE_QUOTE = String.raw`'\''`;
+const REPO_ROOT = fileURLToPath(new URL('../../../', import.meta.url));
 
 /** @type {Record<string, number>} */
 const DEFAULT_PORTS = {
   'ai-gateway': LOCAL_AI_GATEWAY_BASE_PORT,
-  'cloud-agent-next': 8794,
-  'cloudflare-session-ingest': 8821,
-  nextjs: 3000,
-  uts: 8800,
+  'cloud-agent-next': readWranglerPort(join(REPO_ROOT, 'services/cloud-agent-next')),
+  'cloudflare-session-ingest': readWranglerPort(join(REPO_ROOT, 'services/session-ingest')),
+  nextjs: LOCAL_WEB_BASE_PORT,
+  uts: readWranglerPort(join(REPO_ROOT, 'services/uts'), 'wrangler.dev.jsonc'),
 };
 
 const isRecord = value => typeof value === 'object' && value !== null;

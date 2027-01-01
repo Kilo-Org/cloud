@@ -1,8 +1,9 @@
 /* eslint-disable import/no-nodejs-modules -- Runs the resolver as a real process to observe its command line contract. */
 import { spawnSync } from 'node:child_process';
+import type * as NodeFs from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { resolveE2ePorts } from './resolve-e2e-ports.mjs';
 
 const SCRIPT_PATH = join(dirname(fileURLToPath(import.meta.url)), 'resolve-e2e-ports.mjs');
@@ -80,6 +81,62 @@ describe('e2e port resolution', () => {
       VITE_SESSION_INGEST_WS_URL: 'ws://localhost:8821',
       VITE_UTS_ISSUER: 'http://localhost:8800',
     });
+  });
+
+  it('derives fallback ports from canonical configs and shared base ports', async () => {
+    const configPorts = new Map([
+      ['services/cloud-agent-next/wrangler.jsonc', 18794],
+      ['services/session-ingest/wrangler.jsonc', 18821],
+      ['services/uts/wrangler.dev.jsonc', 18800],
+    ]);
+    const suffixFor = (path: unknown) =>
+      [...configPorts.keys()].find(suffix => String(path).endsWith(suffix));
+
+    vi.resetModules();
+    vi.doMock('node:fs', async importOriginal => {
+      const actual = await importOriginal<typeof NodeFs>();
+      return {
+        ...actual,
+        existsSync: (path: unknown) =>
+          suffixFor(path) !== undefined ? true : actual.existsSync(path as string),
+        readFileSync: (path: unknown, ...rest: unknown[]) => {
+          const suffix = suffixFor(path);
+          if (suffix === undefined) {
+            return (actual.readFileSync as (...args: unknown[]) => unknown)(path, ...rest);
+          }
+          return `/* block */ { "name": "not // a comment", // line
+            "dev": { "port": ${configPorts.get(suffix)}, }, } // trailing`;
+        },
+      };
+    });
+    vi.doMock(fileURLToPath(new URL('../../web/ai-gateway-rewrites.mjs', import.meta.url)), () => ({
+      LOCAL_WEB_BASE_PORT: 13000,
+      LOCAL_AI_GATEWAY_BASE_PORT: 13010,
+    }));
+
+    try {
+      const { resolveE2ePorts: derivePorts } = await import('./resolve-e2e-ports.mjs');
+      const resolved = derivePorts({ portOffset: 0, services: [] }, {});
+      const endpoints = Object.fromEntries(
+        Object.entries(resolved).map(([key, value]) => {
+          const url = new URL(value);
+          return [key, `${url.protocol}//:${url.port}`];
+        })
+      );
+      expect(endpoints).toStrictEqual({
+        LOCAL_BACKEND_ORIGIN: 'http://:13000',
+        UTS_ISSUER: 'http://:18800',
+        VITE_CLOUD_AGENT_WS_URL: 'ws://:18794',
+        VITE_KILO_API_BASE_URL: 'http://:13000',
+        VITE_KILO_GATEWAY_URL: 'http://:13010',
+        VITE_SESSION_INGEST_WS_URL: 'ws://:18821',
+        VITE_UTS_ISSUER: 'http://:18800',
+      });
+    } finally {
+      vi.doUnmock('node:fs');
+      vi.doUnmock(fileURLToPath(new URL('../../web/ai-gateway-rewrites.mjs', import.meta.url)));
+      vi.resetModules();
+    }
   });
 
   it('leaves variables that are already set alone', () => {

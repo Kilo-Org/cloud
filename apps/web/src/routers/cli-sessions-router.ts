@@ -947,7 +947,9 @@ export const cliSessionsRouter = createTRPCRouter({
       }
 
       await assertCliSessionTenant(ctx, review.owned_by_organization_id);
-      if (!review.owned_by_organization_id && review.owned_by_user_id) {
+      if (review.owned_by_organization_id) {
+        // Organization access was verified by assertCliSessionTenant above.
+      } else if (review.owned_by_user_id) {
         if (review.owned_by_user_id !== ctx.user.id) {
           throw new TRPCError({
             code: 'FORBIDDEN',

@@ -16,6 +16,7 @@ import {
 import {
   assertSignedOrganizationScope,
   ensureOrganizationAccess,
+  signedOrganizationIdFromContext,
 } from '@kilocode/web-shared/routers/organizations/utils';
 import { TRPCError } from '@trpc/server';
 import {
@@ -33,7 +34,7 @@ export type AccessibleOrganizationsContext = Parameters<typeof ensureOrganizatio
 
 /** A UTS history grant without a signed organization. */
 function isPersonalUtsBearer(ctx: AccessibleOrganizationsContext): boolean {
-  return ctx.userBearerFamily === 'uts' && ctx.signedOrganizationId === undefined;
+  return ctx.userBearerFamily === 'uts' && signedOrganizationIdFromContext(ctx) === undefined;
 }
 
 /**
@@ -112,7 +113,7 @@ export async function resolveSessionTenants(
   organizationId: string | null | undefined
 ): Promise<(string | null)[]> {
   const scopedOrganizationId =
-    organizationId === undefined ? ctx.signedOrganizationId : organizationId;
+    organizationId === undefined ? signedOrganizationIdFromContext(ctx) : organizationId;
   assertSignedOrganizationScope(ctx, scopedOrganizationId ?? undefined);
   // Personal-only UTS history grants never list sessions in any organization.
   if (isPersonalOnlyUtsBearer(ctx)) {

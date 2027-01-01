@@ -10,6 +10,7 @@ import { REFRESH_HISTORY_TTL_MS } from './session-lifetime';
 import { REFRESH_TOKEN_REUSE_DETAIL } from '../analytics';
 import type { McpAnalytics } from '../analytics';
 import type { RefreshTokenRole } from '../db/sqlite-schema';
+import { exceedsDeclaredContentLength, readBoundedReaderBytes } from '../bounded-body';
 
 export const TOKEN_ENDPOINT_PATH = '/token';
 
@@ -118,31 +119,19 @@ async function verifyPresentedToken(
  * the request itself; `forwardable` rebuilds the request from them.
  */
 export async function readTokenBody(request: Request): Promise<TokenBody> {
-  const declared = request.headers.get('Content-Length');
-  if (declared !== null && Number(declared) > TOKEN_REQUEST_MAX_BYTES) {
+  if (exceedsDeclaredContentLength(request.headers, TOKEN_REQUEST_MAX_BYTES)) {
     await request.body?.cancel().catch(() => {});
     return { kind: 'too_large' };
   }
   const reader = request.body?.getReader() as ReadableStreamDefaultReader<Uint8Array> | undefined;
-  const chunks: Uint8Array[] = [];
-  let bytes = 0;
+  let body = new Uint8Array(0);
   if (reader) {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      bytes += value.byteLength;
-      if (bytes > TOKEN_REQUEST_MAX_BYTES) {
-        await reader.cancel().catch(() => {});
-        return { kind: 'too_large' };
-      }
-      chunks.push(value);
+    const read = await readBoundedReaderBytes(reader, TOKEN_REQUEST_MAX_BYTES);
+    if (!read.ok) {
+      if (read.reason === 'too_large') return { kind: 'too_large' };
+      throw read.error;
     }
-  }
-  const body = new Uint8Array(bytes);
-  let offset = 0;
-  for (const chunk of chunks) {
-    body.set(chunk, offset);
-    offset += chunk.byteLength;
+    body = read.bytes;
   }
   return isFormEncoded(request)
     ? { kind: 'form', params: new URLSearchParams(new TextDecoder().decode(body)), body }

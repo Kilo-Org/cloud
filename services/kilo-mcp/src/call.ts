@@ -34,6 +34,7 @@ import {
   type ProtectedRequestsApi,
 } from './types';
 import { traceHeaders, type TraceContext } from './trace';
+import { exceedsDeclaredContentLength, readBoundedReaderBytes } from './bounded-body';
 import { createToolSchemaCache } from './tool-schema-cache';
 import {
   labelSavingsModes,
@@ -106,13 +107,9 @@ async function readBoundedResponseJson(
   maxBytes: number,
   signal?: AbortSignal
 ): Promise<BoundedResponseRead> {
-  const declared = response.headers?.get?.('content-length') ?? null;
-  if (declared !== null) {
-    const declaredBytes = Number(declared);
-    if (Number.isFinite(declaredBytes) && declaredBytes > maxBytes) {
-      await response.body?.cancel().catch(() => {});
-      return { ok: false, reason: 'too_large' };
-    }
+  if (exceedsDeclaredContentLength(response.headers, maxBytes)) {
+    await response.body?.cancel().catch(() => {});
+    return { ok: false, reason: 'too_large' };
   }
   const reader = response.body?.getReader?.() as
     | ReadableStreamDefaultReader<Uint8Array>
@@ -144,44 +141,14 @@ async function readBoundedResponseJson(
       return { ok: true, body: null };
     }
   }
-  if (signal?.aborted) {
-    await reader.cancel(signal.reason).catch(() => {});
-    return { ok: false, reason: 'read_error', error: signal.reason };
-  }
-  const onAbort = () => {
-    void reader.cancel(signal?.reason).catch(() => {});
-  };
-  signal?.addEventListener('abort', onAbort, { once: true });
-  const chunks: Uint8Array[] = [];
-  let totalBytes = 0;
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (signal?.aborted) {
-        return { ok: false, reason: 'read_error', error: signal.reason };
-      }
-      if (done) break;
-      totalBytes += value.byteLength;
-      if (totalBytes > maxBytes) {
-        await reader.cancel().catch(() => {});
-        return { ok: false, reason: 'too_large' };
-      }
-      chunks.push(value);
-    }
-  } catch (error) {
-    await reader.cancel().catch(() => {});
-    return { ok: false, reason: 'read_error', error: signal?.aborted ? signal.reason : error };
-  } finally {
-    signal?.removeEventListener('abort', onAbort);
-  }
-  const combined = new Uint8Array(totalBytes);
-  let offset = 0;
-  for (const chunk of chunks) {
-    combined.set(chunk, offset);
-    offset += chunk.byteLength;
+  const read = await readBoundedReaderBytes(reader, maxBytes, signal);
+  if (!read.ok) {
+    return read.reason === 'too_large'
+      ? { ok: false, reason: 'too_large' }
+      : { ok: false, reason: 'read_error', error: read.error };
   }
   try {
-    return { ok: true, body: JSON.parse(UTF8_DECODER.decode(combined)) };
+    return { ok: true, body: JSON.parse(UTF8_DECODER.decode(read.bytes)) };
   } catch {
     return { ok: true, body: null };
   }
@@ -593,6 +560,41 @@ function logUpstreamFetchFailure(input: {
       ...(errorCode !== undefined ? { errorCode } : {}),
       ...(input.trace !== undefined ? { traceId: input.trace.traceId } : {}),
     })
+  );
+}
+
+/**
+ * Log a failed upstream fetch and throw the caller-visible classification: an
+ * ambiguous failure for mutations, a retryable network error for queries.
+ */
+function throwUpstreamFetchFailure(input: {
+  path: string;
+  row: CatalogRow;
+  method: string;
+  aborted: boolean;
+  error: unknown;
+  trace?: TraceContext;
+}): never {
+  logUpstreamFetchFailure({
+    path: input.path,
+    kind: input.row.kind,
+    method: input.method,
+    aborted: input.aborted,
+    error: input.error,
+    trace: input.trace,
+  });
+  if (input.row.kind === 'mutation') {
+    // The request may have reached apps/web before the connection failed, so
+    // the write's outcome is unknown: say so instead of telling the agent to
+    // retry blindly.
+    throw ambiguousMutationFailure(input.path, { cause: input.error });
+  }
+  // Network-level failure: retryable, and safe to surface — no token in it.
+  throw new JsonRpcFailure(
+    INTERNAL_ERROR,
+    `Could not reach the Kilo API for "${input.path}". Retry the call.`,
+    { path: input.path, retryable: true },
+    { cause: input.error }
   );
 }
 
@@ -1021,9 +1023,9 @@ async function fetchCatalogCallAfterAuthority(options: {
       ) {
         throw error;
       }
-      logUpstreamFetchFailure({
+      throwUpstreamFetchFailure({
         path,
-        kind: row.kind,
+        row,
         method: postInput ? 'POST' : 'GET',
         aborted:
           controller.signal.aborted === true ||
@@ -1033,19 +1035,6 @@ async function fetchCatalogCallAfterAuthority(options: {
         error,
         trace: options.trace,
       });
-      if (row.kind === 'mutation') {
-        // The request may have reached apps/web before the connection failed, so
-        // the write's outcome is unknown: say so instead of telling the agent to
-        // retry blindly.
-        throw ambiguousMutationFailure(path, { cause: error });
-      }
-      // Network-level failure: retryable, and safe to surface — no token in it.
-      throw new JsonRpcFailure(
-        INTERNAL_ERROR,
-        `Could not reach the Kilo API for "${path}". Retry the call.`,
-        { path, retryable: true },
-        { cause: error }
-      );
     }
 
     if (
@@ -1074,9 +1063,9 @@ async function fetchCatalogCallAfterAuthority(options: {
       if (options.signal?.aborted) {
         throw bodyRead.error;
       }
-      logUpstreamFetchFailure({
+      throwUpstreamFetchFailure({
         path,
-        kind: row.kind,
+        row,
         method: postInput ? 'POST' : 'GET',
         aborted:
           controller.signal.aborted === true ||
@@ -1086,15 +1075,6 @@ async function fetchCatalogCallAfterAuthority(options: {
         error: bodyRead.error,
         trace: options.trace,
       });
-      if (row.kind === 'mutation') {
-        throw ambiguousMutationFailure(path, { cause: bodyRead.error });
-      }
-      throw new JsonRpcFailure(
-        INTERNAL_ERROR,
-        `Could not reach the Kilo API for "${path}". Retry the call.`,
-        { path, retryable: true },
-        { cause: bodyRead.error }
-      );
     }
     if (row.kind === 'mutation') {
       throw ambiguousMutationFailure(path);

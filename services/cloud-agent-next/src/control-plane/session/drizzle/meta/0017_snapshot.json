@@ -112,23 +112,17 @@
       "indexes": {
         "cloud_wakeups_call_id_unique": {
           "name": "cloud_wakeups_call_id_unique",
-          "columns": [
-            "call_id"
-          ],
+          "columns": ["call_id"],
           "isUnique": true
         },
         "cloud_wakeups_message_id_unique": {
           "name": "cloud_wakeups_message_id_unique",
-          "columns": [
-            "message_id"
-          ],
+          "columns": ["message_id"],
           "isUnique": true
         },
         "cloud_wakeups_one_pending": {
           "name": "cloud_wakeups_one_pending",
-          "columns": [
-            "state"
-          ],
+          "columns": ["state"],
           "isUnique": true,
           "where": "\"cloud_wakeups\".\"state\" = 'pending'"
         }
@@ -340,24 +334,17 @@
       "indexes": {
         "events_entity_id_unique": {
           "name": "events_entity_id_unique",
-          "columns": [
-            "entity_id"
-          ],
+          "columns": ["entity_id"],
           "isUnique": true
         },
         "idx_events_execution": {
           "name": "idx_events_execution",
-          "columns": [
-            "execution_id"
-          ],
+          "columns": ["execution_id"],
           "isUnique": false
         },
         "idx_events_id_execution": {
           "name": "idx_events_id_execution",
-          "columns": [
-            "id",
-            "execution_id"
-          ],
+          "columns": ["id", "execution_id"],
           "isUnique": false
         },
         "idx_events_kilo2_messages": {
@@ -386,9 +373,7 @@
         },
         "idx_events_malformed_messages": {
           "name": "idx_events_malformed_messages",
-          "columns": [
-            "session_id"
-          ],
+          "columns": ["session_id"],
           "isUnique": false,
           "where": "\"events\".\"stream_event_type\" = 'kilocode' AND \"events\".\"entity_id\" >= 'message/' AND \"events\".\"entity_id\" < 'message0' AND json_valid(\"events\".\"payload\") = 0"
         },
@@ -407,51 +392,35 @@
         },
         "idx_events_messages_session_id": {
           "name": "idx_events_messages_session_id",
-          "columns": [
-            "session_id",
-            "id"
-          ],
+          "columns": ["session_id", "id"],
           "isUnique": false,
           "where": "\"events\".\"entity_id\" >= 'message/' AND \"events\".\"entity_id\" < 'message0'"
         },
         "idx_events_mutation_cursor": {
           "name": "idx_events_mutation_cursor",
-          "columns": [
-            "mutation_cursor"
-          ],
+          "columns": ["mutation_cursor"],
           "isUnique": false
         },
         "idx_events_preparation_attempt_mutation_cursor": {
           "name": "idx_events_preparation_attempt_mutation_cursor",
-          "columns": [
-            "stream_event_type",
-            "mutation_cursor",
-            "id"
-          ],
+          "columns": ["stream_event_type", "mutation_cursor", "id"],
           "isUnique": false,
           "where": "\"events\".\"stream_event_type\" = 'preparing' AND \"events\".\"entity_id\" >= 'preparation/attempt/' AND \"events\".\"entity_id\" < 'preparation/attempt0'"
         },
         "idx_events_prunable_mutation_cursor": {
           "name": "idx_events_prunable_mutation_cursor",
-          "columns": [
-            "mutation_cursor",
-            "entity_id"
-          ],
+          "columns": ["mutation_cursor", "entity_id"],
           "isUnique": false,
           "where": "\"events\".\"entity_id\" IS NULL OR (\"events\".\"entity_id\" >= 'worktree-changes/' AND \"events\".\"entity_id\" < 'worktree-changes0') OR (\"events\".\"entity_id\" >= 'workspace-artifacts/' AND \"events\".\"entity_id\" < 'workspace-artifacts0')"
         },
         "idx_events_timestamp": {
           "name": "idx_events_timestamp",
-          "columns": [
-            "timestamp"
-          ],
+          "columns": ["timestamp"],
           "isUnique": false
         },
         "idx_events_type": {
           "name": "idx_events_type",
-          "columns": [
-            "stream_event_type"
-          ],
+          "columns": ["stream_event_type"],
           "isUnique": false
         },
         "idx_events_v1_messages": {
@@ -534,11 +503,7 @@
       "indexes": {
         "idx_history_import_scope_timestamp_entity": {
           "name": "idx_history_import_scope_timestamp_entity",
-          "columns": [
-            "kilo_session_id",
-            "timestamp",
-            "entity_id"
-          ],
+          "columns": ["kilo_session_id", "timestamp", "entity_id"],
           "isUnique": false
         }
       },
@@ -576,10 +541,7 @@
       "foreignKeys": {},
       "compositePrimaryKeys": {
         "session_cost_totals_session_id_kilo_session_id_pk": {
-          "columns": [
-            "session_id",
-            "kilo_session_id"
-          ],
+          "columns": ["session_id", "kilo_session_id"],
           "name": "session_cost_totals_session_id_kilo_session_id_pk"
         }
       },

@@ -143,7 +143,7 @@ it('redispatches an abandoned lease and prevents the old producer from settling 
   });
   if (abandoned === null) throw new Error('Missing initial claim');
 
-  const send = vi.fn(async () => {
+  const sendBatch = vi.fn(async () => {
     await state.completeOutboxClaim(abandoned);
     await state.releaseOutboxClaim(abandoned);
     const { rows } = await pool.query(
@@ -155,22 +155,26 @@ it('redispatches an abandoned lease and prevents the old producer from settling 
   });
   const env = {
     EXPORT_BUCKET: { delete: vi.fn(), resumeMultipartUpload: vi.fn() },
-    EXPORT_QUEUE: { send },
+    EXPORT_QUEUE: { sendBatch },
   };
   await processScheduledExportWork(env, state);
-  expect(send).not.toHaveBeenCalled();
+  expect(sendBatch).not.toHaveBeenCalled();
 
   await pool.query(
     "UPDATE user_data_export_outbox SET available_at = now() - interval '1 second' WHERE id = $1",
     [abandoned.id]
   );
   await processScheduledExportWork(env, state);
-  expect(send).toHaveBeenCalledExactlyOnceWith({
-    version: 1,
-    operation: 'generate',
-    exportId,
-    generation: 0,
-  });
+  expect(sendBatch).toHaveBeenCalledExactlyOnceWith([
+    {
+      body: {
+        version: 1,
+        operation: 'generate',
+        exportId,
+        generation: 0,
+      },
+    },
+  ]);
 
   const { rows } = await pool.query(
     'SELECT sent_at, attempt_count FROM user_data_export_outbox WHERE id = $1',
@@ -178,7 +182,7 @@ it('redispatches an abandoned lease and prevents the old producer from settling 
   );
   expect(rows).toEqual([{ sent_at: expect.any(Date), attempt_count: 0 }]);
   await processScheduledExportWork(env, state);
-  expect(send).toHaveBeenCalledTimes(1);
+  expect(sendBatch).toHaveBeenCalledTimes(1);
 });
 
 it('queues the archive of every export it fails, and of no other', async () => {

@@ -1237,9 +1237,7 @@ export async function reconcile(env: ExportEnv, ctx?: SecretsExecutionContext): 
 export async function processScheduledExportWork(
   env: {
     EXPORT_BUCKET: Pick<R2Bucket, 'delete' | 'resumeMultipartUpload'>;
-    EXPORT_QUEUE: Pick<Queue<ExportQueueMessage>, 'send'> & {
-      sendBatch?: Queue<ExportQueueMessage>['sendBatch'];
-    };
+    EXPORT_QUEUE: Pick<Queue<ExportQueueMessage>, 'sendBatch'>;
   },
   state: Pick<
     ReturnType<typeof createStateDb>,
@@ -1325,49 +1323,23 @@ export async function processScheduledExportWork(
     }
   };
 
-  if (env.EXPORT_QUEUE.sendBatch) {
-    try {
-      for (let index = 0; index < messages.length; index += 100) {
-        await env.EXPORT_QUEUE.sendBatch(
-          messages.slice(index, index + 100).map(body => ({ body }))
-        );
-      }
-    } catch (error) {
-      await releaseClaims(claimed);
-      for (const item of claimed) {
-        logExportEvent('warn', 'export_outbox_dispatch_failed', {
-          exportId: item.export_id,
-          generation: item.generation,
-          ...safeError(error),
-        });
-      }
-      return;
+  try {
+    for (let index = 0; index < messages.length; index += 100) {
+      await env.EXPORT_QUEUE.sendBatch(messages.slice(index, index + 100).map(body => ({ body })));
     }
-    if (!(await completeClaims(claimed))) return;
+  } catch (error) {
+    await releaseClaims(claimed);
     for (const item of claimed) {
-      logExportEvent('info', 'export_outbox_dispatched', {
-        exportId: item.export_id,
-        generation: item.generation,
-      });
-    }
-    return;
-  }
-
-  for (const [index, item] of claimed.entries()) {
-    const message = messages[index];
-    if (message === undefined) continue;
-    try {
-      await env.EXPORT_QUEUE.send(message);
-    } catch (error) {
-      await releaseClaims([item]);
       logExportEvent('warn', 'export_outbox_dispatch_failed', {
         exportId: item.export_id,
         generation: item.generation,
         ...safeError(error),
       });
-      continue;
     }
-    if (!(await completeClaims([item]))) continue;
+    return;
+  }
+  if (!(await completeClaims(claimed))) return;
+  for (const item of claimed) {
     logExportEvent('info', 'export_outbox_dispatched', {
       exportId: item.export_id,
       generation: item.generation,

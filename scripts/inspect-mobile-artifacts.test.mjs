@@ -131,7 +131,17 @@ test('assertFileSha256 accepts matching bytes and rejects a different digest', (
   }
 });
 
-function runInspectionWithDownload(downloadScript, omittedUsageKey, emptyUsageKey) {
+function plistXmlValue(value) {
+  if (Array.isArray(value)) {
+    return `<array>${value.map(plistXmlValue).join('')}</array>`;
+  }
+  if (typeof value === 'number') {
+    return `<integer>${value}</integer>`;
+  }
+  return `<string>${value}</string>`;
+}
+
+function runInspectionWithDownload(downloadScript, omittedUsageKey, usageOverrides = {}) {
   const work = mkdtempSync(join(tmpdir(), 'kilo-inspection-test-'));
   const artifactPath = join(work, 'fixture.zip');
   const buildJsonPath = join(work, 'build.json');
@@ -143,8 +153,8 @@ function runInspectionWithDownload(downloadScript, omittedUsageKey, emptyUsageKe
       AttributionCopyEndpoint: 'https://appsflyer-skadnetwork.com/',
     };
     for (const key of REQUIRED_USAGE_DESCRIPTIONS) {
-      if (key === emptyUsageKey) {
-        plist[key] = '';
+      if (Object.hasOwn(usageOverrides, key)) {
+        plist[key] = usageOverrides[key];
       } else if (key !== omittedUsageKey) {
         plist[key] = 'Prompt';
       }
@@ -153,7 +163,7 @@ function runInspectionWithDownload(downloadScript, omittedUsageKey, emptyUsageKe
       [
         'Payload/Fixture.app/Info.plist',
         `<plist version="1.0"><dict>${Object.entries(plist)
-          .map(([key, value]) => `<key>${key}</key><string>${value}</string>`)
+          .map(([key, value]) => `<key>${key}</key>${plistXmlValue(value)}`)
           .join('')}</dict></plist>`,
       ],
       ['Payload/Fixture.app/PrivacyInfo.xcprivacy', ''],
@@ -217,7 +227,7 @@ test('inspection rejects a missing iOS permission usage description for every ke
 
 test('inspection rejects an empty iOS permission usage description for every key', () => {
   for (const emptyKey of REQUIRED_USAGE_DESCRIPTIONS) {
-    const result = runInspectionWithDownload('process.exit(0);', undefined, emptyKey);
+    const result = runInspectionWithDownload('process.exit(0);', undefined, { [emptyKey]: '' });
     assert.equal(result.status, 1, `${emptyKey}: ${result.stderr}`);
     assert.equal(
       result.stderr.match(/Info\.plist must contain a non-empty/g)?.length,
@@ -231,6 +241,21 @@ test('inspection rejects an empty iOS permission usage description for every key
         new RegExp(`Info\\.plist must contain a non-empty ${otherKey}`),
         `${emptyKey}: ${otherKey} must remain valid`
       );
+    }
+  }
+});
+
+test('inspection rejects non-string iOS permission usage descriptions for every key', () => {
+  for (const key of REQUIRED_USAGE_DESCRIPTIONS) {
+    for (const value of [1, ['Prompt']]) {
+      const result = runInspectionWithDownload('process.exit(0);', undefined, { [key]: value });
+      assert.equal(result.status, 1, `${key}: ${result.stderr}`);
+      assert.equal(
+        result.stderr.match(/Info\.plist must contain a non-empty/g)?.length,
+        1,
+        `${key}: only the non-string key must fail: ${result.stderr}`
+      );
+      assert.match(result.stderr, new RegExp(`Info\\.plist must contain a non-empty ${key}`));
     }
   }
 });

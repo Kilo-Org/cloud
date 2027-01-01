@@ -217,8 +217,9 @@ Total under 12 MB, against the 128 MB Worker isolate limit.
 No SQL statement, Durable Object hop, database connection, audit row, queue message or deploy.
 The library has active workspace callers (`apps/web`, `packages/web-shared` and
 `apps/ai-gateway-secure-proxy`) built through the implemented transport ports
-(`httpJwksSource`, `httpsFeedSources`/`feedReaderSources`, bootstrap, PAT lookup and shared-cache
-ports); the network calls above describe their request paths.
+(`httpJwksSource`, `httpsFeedSources`/`feedReaderSources`, bootstrap and PAT lookup ports); the
+network calls above describe their request paths. The shared-cache port exists in the library but
+no active caller configures it yet.
 
 The record checks add no I/O of their own: a warm check reads only the held feed copy, and its
 refreshes are the ones the feed and key-set caches already make for `verify`, merged with them.

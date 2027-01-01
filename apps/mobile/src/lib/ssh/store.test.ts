@@ -354,6 +354,14 @@ describe('known hosts', () => {
     expect(findKnownHosts(db, 'example.com')).toEqual([]);
   });
 
+  it('finds trusted keys regardless of pattern letter case and preserves stored text', () => {
+    const trusted = trustHostKey(db, hostKey);
+
+    expect(findKnownHosts(db, '[EXAMPLE.COM]:2222')).toEqual([trusted]);
+    expect(findKnownHosts(db, '[Example.Com]:2222')).toEqual([trusted]);
+    expect(trusted.hostPattern).toBe('[example.com]:2222');
+  });
+
   it('rejects a second key for the same pattern and algorithm', () => {
     trustHostKey(db, hostKey);
 

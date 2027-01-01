@@ -1196,7 +1196,6 @@ describe('source advance', () => {
 
 describe('streamExportSources', () => {
   const subject = { type: 'user' as const, kiloUserId: 'user-1' };
-  const snapshotAt = '2026-01-01T00:00:00.000000Z';
 
   function streamingWriter(onWrite?: (call: number) => Promise<void> | void): {
     chunks: Uint8Array[];
@@ -1246,7 +1245,6 @@ describe('streamExportSources', () => {
       adapters: [adapter],
       initialAdapter: adapter,
       subject,
-      snapshotAt,
       writer,
       encoder: new TextEncoder(),
       processingStartedAt: Date.now(),
@@ -1304,7 +1302,6 @@ describe('streamExportSources', () => {
       adapters: [first, second],
       initialAdapter: first,
       subject,
-      snapshotAt,
       writer,
       encoder: new TextEncoder(),
       processingStartedAt: Date.now(),
@@ -1356,7 +1353,6 @@ describe('streamExportSources', () => {
       adapters: [a, b, c],
       initialAdapter: a,
       subject,
-      snapshotAt,
       writer,
       encoder: new TextEncoder(),
       processingStartedAt: Date.now(),
@@ -1399,7 +1395,6 @@ describe('streamExportSources', () => {
         adapters: [a, b],
         initialAdapter: a,
         subject,
-        snapshotAt,
         writer: streamingWriter(),
         encoder: new TextEncoder(),
         processingStartedAt: Date.now(),
@@ -1423,7 +1418,6 @@ describe('streamExportSources', () => {
         adapters: [adapter],
         initialAdapter: adapter,
         subject,
-        snapshotAt,
         writer: streamingWriter(),
         encoder: new TextEncoder(),
         processingStartedAt: 0,
@@ -1532,7 +1526,6 @@ describe('contributor champion export telemetry', () => {
       adapters,
       initialAdapter: adapters[0]!,
       subject: { type: 'user', kiloUserId: 'user-1' },
-      snapshotAt: '2026-01-01T00:00:00.000000Z',
       writer,
       encoder: new TextEncoder(),
       processingStartedAt: Date.now(),
@@ -1651,7 +1644,6 @@ describe('api request log export telemetry', () => {
       adapters: streamingAdapters,
       initialAdapter: streamingAdapters[0]!,
       subject: { type: 'user', kiloUserId: 'user-1' },
-      snapshotAt: '2026-01-01T00:00:00.000000Z',
       writer,
       encoder: new TextEncoder(),
       processingStartedAt: Date.now(),
@@ -2048,7 +2040,6 @@ describe('v2 session transcript export', () => {
       adapters: [adapter],
       initialAdapter: adapter,
       subject: { type: 'user', kiloUserId: 'user-1' },
-      snapshotAt: '2026-01-01T00:00:00.000000Z',
       writer: {
         write: vi.fn(async (chunk: Uint8Array) => {
           chunks.push(chunk);
@@ -2067,7 +2058,6 @@ describe('v2 session transcript export', () => {
   const warehouseQuery: ReplicaQuery = async () => [SESSION_ROW];
   const readInput = {
     subject: { type: 'user', kiloUserId: 'user-1' },
-    snapshotAt: '2026-01-01T00:00:00.000Z',
     cursor: null,
     limit: 10,
   } as const;
@@ -2427,7 +2417,6 @@ describe('v2 session transcript export', () => {
       adapters,
       initialAdapter: adapters[0]!,
       subject: { type: 'user', kiloUserId: 'user-1' },
-      snapshotAt: '2026-01-01T00:00:00.000000Z',
       writer,
       encoder: new TextEncoder(),
       processingStartedAt: Date.now(),
@@ -2474,7 +2463,6 @@ describe('v2 session transcript export', () => {
       adapters,
       initialAdapter: adapters[0]!,
       subject: { type: 'user', kiloUserId: 'user-1' },
-      snapshotAt: '2026-01-01T00:00:00.000000Z',
       writer,
       encoder: new TextEncoder(),
       processingStartedAt: Date.now(),
@@ -2661,7 +2649,6 @@ describe('cloud agent workspace metadata export telemetry', () => {
       adapters,
       initialAdapter: adapters[0]!,
       subject: { type: 'user', kiloUserId: 'user-1' },
-      snapshotAt: '2026-01-01T00:00:00.000000Z',
       writer,
       encoder: new TextEncoder(),
       processingStartedAt: Date.now(),

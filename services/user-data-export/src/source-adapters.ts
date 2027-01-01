@@ -199,7 +199,6 @@ export type SourceAdapter = {
   pageSize?: number;
   readPage?: (input: {
     subject: ExportSubject;
-    snapshotAt: string;
     cursor: ExportCursor | null;
     limit: number;
   }) => Promise<SourcePage>;

@@ -649,7 +649,6 @@ export type StreamExportSourcesInput = {
   adapters: SourceAdapter[];
   initialAdapter: SourceAdapter;
   subject: ExportSubject;
-  snapshotAt: string;
   writer: ExportChunkWriter;
   encoder: TextEncoder;
   processingStartedAt: number;
@@ -692,7 +691,7 @@ type StartedPageRead = {
 export async function streamExportSources(
   input: StreamExportSourcesInput
 ): Promise<StreamExportSourcesResult> {
-  const { adapters, subject, snapshotAt, writer, encoder } = input;
+  const { adapters, subject, writer, encoder } = input;
   const now = input.now ?? Date.now;
   const failedSources: string[] = [];
   let pageCount = 0;
@@ -720,7 +719,7 @@ export async function streamExportSources(
       try {
         return {
           ok: true,
-          page: await readPage({ subject, snapshotAt, cursor, limit: pageLimit }),
+          page: await readPage({ subject, cursor, limit: pageLimit }),
         };
       } catch (error) {
         return { ok: false, error };
@@ -1022,7 +1021,6 @@ export async function processGenerateMessage(
       adapters,
       initialAdapter: adapter,
       subject,
-      snapshotAt: job.snapshot_at,
       writer: activeWriter,
       encoder,
       processingStartedAt,

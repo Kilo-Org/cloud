@@ -578,6 +578,58 @@ describe('preview service discovery scanner', () => {
     expect(await scan).toEqual([{ port: 5000, name: 'Vite' }]);
   });
 
+  it('reads process metadata only for listening socket owners', async () => {
+    const root = makeProcRoot([
+      { pid: 100, argv: ['node', 'next'], cwd: 'web-app', socketInodes: [40] },
+      { pid: 101, argv: ['node', 'vite'], cwd: 'ignored-app' },
+      { pid: 102, argv: ['node', 'astro'], cwd: 'ignored-server' },
+      { pid: 103, argv: ['node', 'nuxt'] },
+    ]);
+    writeTcp(root, [tcpLine(5000, 40)]);
+
+    const metadataReads: string[] = [];
+    const isMetadata = (path: string): boolean => /\/(stat|cmdline|exe)$/.test(path);
+    const record = (path: string): void => {
+      if (isMetadata(path)) metadataReads.push(path);
+    };
+
+    const services = await scanPreviewServices({
+      procRoot: root,
+      readFile: path => {
+        record(path);
+        return fsReadFile(path, 'utf8');
+      },
+      readlink: path => {
+        record(path);
+        return fsReadlink(path);
+      },
+    });
+
+    expect(services).toEqual([{ port: 5000, name: 'Next.js', description: 'in web-app' }]);
+    expect(metadataReads.sort()).toEqual(
+      [join(root, '100', 'stat'), join(root, '100', 'cmdline'), join(root, '100', 'exe')].sort()
+    );
+  });
+
+  it('falls back to the next valid owner when owner metadata is unreadable', async () => {
+    const root = makeProcRoot([
+      { pid: 100, argv: ['node', 'next'], socketInodes: [40] },
+      { pid: 200, argv: ['node', 'vite'], socketInodes: [40] },
+    ]);
+    writeTcp(root, [tcpLine(5000, 40)]);
+    const unreadableStat = join(root, '100', 'stat');
+
+    const services = await scanPreviewServices({
+      procRoot: root,
+      readFile: path =>
+        path === unreadableStat
+          ? Promise.reject(new Error('process exited'))
+          : fsReadFile(path, 'utf8'),
+    });
+
+    expect(services).toEqual([{ port: 5000, name: 'Vite' }]);
+  });
+
   it('caps in-flight process and fd scans', async () => {
     const processes = Array.from({ length: 20 }, (_, index) => ({
       pid: 100 + index,

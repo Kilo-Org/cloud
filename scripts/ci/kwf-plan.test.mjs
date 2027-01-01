@@ -629,7 +629,7 @@ for (const caseDef of CASES) {
       .filter(Boolean);
 
     const policyChanged = changedFiles.some(file =>
-      /^(?:\.github\/(?:workflows|actions)\/.+|scripts\/ci\/.+|scripts\/(?:affected-workspaces|changed-dependencies|ci-wiring-suites|validate|build-key-inputs|ttsc-plugin-key)\.mjs|scripts\/changed-workspaces\.sh|scripts\/(?:typecheck-all|lint-all)\.sh|services\/uts\/scripts\/ci-postgres\.ts)$/.test(
+      /^(?:\.github\/(?:workflows|actions)\/.+|scripts\/ci\/.+|scripts\/(?:affected-workspaces|changed-dependencies|ci-wiring-suites|validate|build-key-inputs|harness-sdk-build-key|trpc-declaration-key|ttsc-plugin-key)\.mjs|scripts\/changed-workspaces\.sh|scripts\/(?:typecheck-all|lint-all)\.sh|services\/uts\/scripts\/ci-postgres\.ts)$/.test(
         file
       )
     );

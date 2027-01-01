@@ -26,6 +26,7 @@ const COMPUTE_ADMISSION_CHECK_KEY = 'workspace_compute_admission_check';
 const COMPUTE_ADMISSION_INTERVAL_MS = 60_000;
 const COMPUTE_ADMISSION_RETRY_MS = 5_000;
 const COMPUTE_ADMISSION_RETRY_WINDOW_MS = 20_000;
+const ACTIVITY_LEASE_RENEWAL_MARGIN_MS = DEADLINE_MS.idleStopLeaseMargin / 2;
 const WORKSPACE_PROVIDER_LEASE_KEY = 'workspace_provider_lease';
 const WORKSPACE_BILLING_ADMISSION_KEY = 'workspace_billing_admission';
 
@@ -565,11 +566,27 @@ export async function renewWorkspaceLease(
   owners: LeaseOwners,
   state: AllocationState
 ): Promise<void> {
+  const lease = owners.lease.read(state.allocationId);
+  const now = Date.now();
+  const nextCheckAt = owners.lease.nextCheckAt();
+  if (lease?.retryUntil !== undefined && now < (nextCheckAt ?? Infinity)) return;
   if (
-    owners.lease.read(state.allocationId)?.retryUntil !== undefined &&
-    Date.now() < (owners.lease.nextCheckAt() ?? Infinity)
-  )
-    return;
+    lease !== undefined &&
+    lease.retryUntil === undefined &&
+    nextCheckAt !== undefined &&
+    nextCheckAt > now &&
+    lease.expiresAt !== undefined &&
+    nextCheckAt < lease.expiresAt - DEADLINE_MS.idleStopLeaseMargin
+  ) {
+    let leaseMs = 0;
+    try {
+      leaseMs = owners.provider.leaseMs();
+    } catch {
+      // Fall through to the bounded recheck so the failure takes the existing diagnostic path.
+    }
+    const margin = Math.min(ACTIVITY_LEASE_RENEWAL_MARGIN_MS, leaseMs / 2);
+    if (leaseMs > 0 && lease.expiresAt > now && lease.expiresAt - now >= leaseMs - margin) return;
+  }
   await recheckWorkspaceLease(platform, db, owners, state, true);
 }
 

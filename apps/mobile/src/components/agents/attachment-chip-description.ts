@@ -55,11 +55,12 @@ export function progressLabel(progress: number | null): string {
 }
 
 /**
- * Pure projection of the document-kind attachment chip. Kept separate
- * from the React component so every feature state (happy, retryable,
- * terminal, indeterminate progress) can be unit-tested without a
- * renderer. The image-kind chip is a thumbnail overlay and shares no
- * state-dependent text; the description below covers the document chip.
+ * Pure projection of an attachment chip, used for both document and image
+ * chips. Kept separate from the React component so every feature state
+ * (happy, retryable, terminal, indeterminate progress) can be unit-tested
+ * without a renderer. Image chips use the same state-dependent projection
+ * (accessibility label, retry/remove affordances, and error styling) but
+ * render a thumbnail overlay instead of the visible document text column.
  */
 export function describeAttachmentChip(state: ChipStateInput): ChipDescription {
   const { filename, size, status, progress, terminal } = state;

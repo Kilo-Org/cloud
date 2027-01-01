@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- the import flow, passphrase and picker state share this screen. */
 import * as DocumentPicker from 'expo-document-picker';
 import { File } from 'expo-file-system';
 import { useRouter } from 'expo-router';
@@ -7,6 +8,7 @@ import { type TextInput, View } from 'react-native';
 
 import { DetailScreenScrollView } from '@/components/detail-screen';
 import { ScreenHeader } from '@/components/screen-header';
+import { failureMessageKey, type ImportFailure } from '@/components/ssh/key-import-failure';
 import { SshPublicKeyBlock } from '@/components/ssh/public-key-block';
 import { AccessibleStatus } from '@/components/ui/accessible-status';
 import { Button } from '@/components/ui/button';
@@ -27,23 +29,12 @@ import { useSshKeyMutations } from '@/lib/ssh/use-ssh';
 import { registerTempFile } from '@/lib/temp-file-registry';
 
 const PEM_LINES = 8;
-// prettier-ignore
-type ImportMessageKey = 'ssh.keys.unsupported' | 'ssh.keys.unreadable' | 'ssh.import.unreadableFile';
-type ImportFailure =
-  | { readonly kind: 'wrongPassphrase' }
-  | { readonly kind: 'unreadable'; readonly messageKey: ImportMessageKey };
 
 type ReadyKey = {
   readonly label: string;
   readonly publicKey: string;
   readonly fingerprint: string;
 };
-function failureMessageKey(failure: ImportFailure | null): string | null {
-  if (failure === null || failure.kind === 'wrongPassphrase') {
-    return null;
-  }
-  return failure.messageKey;
-}
 
 /**
  * Reads an OpenSSH or PEM private key with the native core and stores it.
@@ -122,6 +113,7 @@ export function SshKeyImportScreen() {
           return;
         }
         pemRef.current = text;
+        passphraseRef.current = '';
         inputRef.current?.setNativeProps({ text });
         setHasText(text.trim().length > 0);
         setReady(null);

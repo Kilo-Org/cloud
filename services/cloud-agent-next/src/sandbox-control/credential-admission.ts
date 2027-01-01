@@ -46,7 +46,9 @@ export type CredentialAdmissionDependencies<
   now?: () => number;
 };
 
-function live(context: CredentialAdmissionContext<CredentialAuthority>): boolean {
+export function isCredentialAdmissionLive(
+  context: CredentialAdmissionContext<CredentialAuthority>
+): boolean {
   return (
     context.available &&
     context.containmentEnabled &&
@@ -59,12 +61,12 @@ function live(context: CredentialAdmissionContext<CredentialAuthority>): boolean
   );
 }
 
-function sameAllocation(
+export function sameCredentialAdmissionAllocation(
   current: CredentialAdmissionContext<CredentialAuthority>,
   initial: CredentialAdmissionContext<CredentialAuthority>
 ): boolean {
   return (
-    live(current) &&
+    isCredentialAdmissionLive(current) &&
     current.sandboxId === initial.sandboxId &&
     current.ownerId === initial.ownerId &&
     current.provider === initial.provider &&
@@ -93,26 +95,5 @@ export function activeCredentialGrants<G extends CredentialAuthority>(
       grant.expiresAt > now &&
       grant.members.some(member => context.liveSessionIds.includes(member.sessionId)) &&
       (context.organizationId === undefined || grant.orgId === context.organizationId)
-  );
-}
-
-export async function withCredentialAdmission<
-  G extends CredentialAuthority,
-  C extends CredentialAdmissionContext<G>,
-  T,
->(
-  deps: CredentialAdmissionDependencies<G, C>,
-  use: (context: C, currentGrants: () => Promise<G[] | null>) => Promise<T>
-): Promise<T | CredentialAdmissionDenial> {
-  const context = await deps.serial(deps.readContext);
-  if (!live(context)) return { ok: false, status: 403, code: 'allocation_unavailable' };
-  const identity = await deps.authenticate(context);
-  if (!identity.ok) return identity;
-  return deps.serial(() =>
-    use(context, async () => {
-      const current = await deps.readContext();
-      if (!sameAllocation(current, context) || !identity.isCurrent()) return null;
-      return activeCredentialGrants(current, (deps.now ?? Date.now)(), deps.grantAdmitted);
-    })
   );
 }

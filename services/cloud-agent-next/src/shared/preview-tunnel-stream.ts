@@ -1,5 +1,6 @@
 import {
   PREVIEW_TUNNEL_DATA_MAX_BYTES,
+  PREVIEW_TUNNEL_FRAME_HEADER_BYTES,
   PREVIEW_TUNNEL_WINDOW_BYTES,
 } from './preview-tunnel-protocol.js';
 
@@ -161,9 +162,16 @@ export class InboundBody {
     if (this.queuedBytes + length > PREVIEW_TUNNEL_WINDOW_BYTES) return false;
     if (length === 0) return true;
     if (this.queuedBytes === 0 && length <= PREVIEW_TUNNEL_DATA_MAX_BYTES) {
-      // One frame can be handed straight to the reader; keep an owned copy so a
-      // later caller mutation or an oversized backing ArrayBuffer is not kept.
-      this.single = new Uint8Array(chunk);
+      // One frame can be handed straight to the reader. Decoded tunnel frames
+      // are single-use views of an owned message buffer only a protocol header
+      // larger than the payload, so adopt near-sized buffers without copying;
+      // copy anything backed by a larger allocation so it is not retained and
+      // later caller mutations remain isolated.
+      const backend = chunk.buffer;
+      const nearSized =
+        backend instanceof ArrayBuffer &&
+        backend.byteLength - chunk.byteLength <= PREVIEW_TUNNEL_FRAME_HEADER_BYTES;
+      this.single = nearSized ? chunk : new Uint8Array(chunk);
       this.queuedBytes = length;
       this.wake();
       return true;

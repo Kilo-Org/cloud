@@ -601,7 +601,19 @@ function catalogBaseUrlEncodedInToken(token: string | undefined): string | undef
   }
 }
 
+function tokenWithoutCatalogBase(token: string): string {
+  const encodedBase = catalogBaseUrlEncodedInToken(token);
+  return encodedBase ? token.slice(token.lastIndexOf(':') + 1) : token;
+}
+
 // Decoding only selects the stricter path; every claim used to issue proof is verified below.
+function hasRuntimeAuthorizationClaim(token: string | undefined): boolean {
+  if (!token) return false;
+  const decoded = jwt.decode(tokenWithoutCatalogBase(token));
+  return Boolean(decoded && typeof decoded !== 'string' && 'runtimeAuthorization' in decoded);
+}
+
+// Every claim used to issue proof is verified here before the validation request is sent.
 async function attestCatalogContext(
   env: ModelValidationEnv,
   context: EffectiveCatalogContext,
@@ -672,10 +684,11 @@ export async function assertKiloModelAvailable(
       context.organizationId
     );
   }
-  await attestCatalogContext(input.env, context, selectedUrl, officialUrl, input.ctx);
+  context.runtimeCredential = hasRuntimeAuthorizationClaim(context.token);
   const cacheKey = modelValidationCacheKey(selectedUrl, officialUrl, modelId, context);
   let result: ModelValidationResult | undefined = readModelValidationCache(cacheKey);
   if (!result) {
+    await attestCatalogContext(input.env, context, selectedUrl, officialUrl, input.ctx);
     result = await validateFromSource(selectedUrl, publicOfficialUrl, source, modelId, context);
     if (result.type === 'valid') {
       writeModelValidationCache(cacheKey, result);

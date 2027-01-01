@@ -45,6 +45,15 @@ afterEach(async () => {
   await fs.rm(root, { recursive: true, force: true });
 });
 
+async function expectRejection(promise: Promise<unknown>): Promise<unknown> {
+  try {
+    await promise;
+  } catch (error) {
+    return error;
+  }
+  throw new Error('Expected promise to reject');
+}
+
 function service(options: Omit<SandboxFilesOptions, 'root'> = {}): SandboxFiles {
   return new SandboxFiles({ root: workspace, ...options });
 }
@@ -1665,7 +1674,7 @@ describe('pinned trusted entries', () => {
         fsSync.constants.O_RDONLY | fsSync.constants.O_DIRECTORY
       );
       try {
-        expect(removeTrustedEntryAt(rootFd, 'secret.txt')).toBe('removed');
+        expect(await removeTrustedEntryAt(rootFd, 'secret.txt')).toBe('removed');
         expect(fsSync.existsSync(file)).toBe(false);
       } finally {
         closePinnedDescriptor(rootFd);
@@ -1741,7 +1750,7 @@ describe('pinned trusted entries', () => {
       fsSync.constants.O_RDONLY | fsSync.constants.O_DIRECTORY
     );
     try {
-      expect(() => removeTrustedEntryAt(rootFd, 'a'.repeat(256))).toThrow(
+      expect(await expectRejection(removeTrustedEntryAt(rootFd, 'a'.repeat(256)))).toEqual(
         expect.objectContaining({ code: 'ENAMETOOLONG' })
       );
     } finally {
@@ -1768,16 +1777,108 @@ describe('pinned trusted entries', () => {
         name: `entry-${index}`,
       })) as unknown as ReturnType<typeof fsSync.readdirSync>
     );
+    const names = Array.from({ length: 10_001 }, (_, index) => ({
+      name: `entry-${index}`,
+    }));
+    const closed: number[] = [];
+    const opendir = spyOn(fsSync, 'opendirSync').mockImplementation((() => {
+      let index = 0;
+      const handle = closed.length;
+      return {
+        readSync: () => names[index++] ?? null,
+        closeSync: () => {
+          closed.push(handle);
+        },
+      } as unknown as ReturnType<typeof fsSync.opendirSync>;
+    }) as unknown as typeof fsSync.opendirSync);
     try {
-      expect(() => removeTrustedEntryAt(sourceFd, 'tree')).toThrow(
+      expect(await expectRejection(removeTrustedEntryAt(sourceFd, 'tree'))).toEqual(
         expect.objectContaining({ code: 'EACCES' })
       );
+      expect(closed).toEqual([0]);
       expect(() => copyTrustedDirectoryAt(sourceFd, destinationFd, 'copy')).toThrow(
         expect.objectContaining({ code: 'EACCES' })
       );
     } finally {
+      opendir.mockRestore();
       readdir.mockRestore();
       closePinnedDescriptor(destinationFd);
+      closePinnedDescriptor(sourceFd);
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('applies one aggregate entry budget across nested directories while removing', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'trusted-tree-aggregate-'));
+    const source = path.join(root, 'source');
+    await fs.mkdir(path.join(source, 'tree', 'nested'), { recursive: true });
+    const sourceFd = fsSync.openSync(
+      source,
+      fsSync.constants.O_RDONLY | fsSync.constants.O_DIRECTORY
+    );
+    const realOpendir = fsSync.opendirSync.bind(fsSync);
+    let readCalls = 0;
+    const closed: number[] = [];
+    const opendir = spyOn(fsSync, 'opendirSync').mockImplementation(((target: fsSync.PathLike) => {
+      const realDir = realOpendir(target);
+      const entries: string[] = [];
+      for (let entry = realDir.readSync(); entry !== null; entry = realDir.readSync()) {
+        entries.push(entry.name);
+      }
+      realDir.closeSync();
+      entries.push(...Array.from({ length: 6_000 }, (_, index) => `fake-${index}`));
+      let index = 0;
+      const handle = closed.length;
+      return {
+        readSync: () => {
+          readCalls += 1;
+          return index < entries.length ? { name: entries[index++] } : null;
+        },
+        closeSync: () => {
+          closed.push(handle);
+        },
+      } as unknown as ReturnType<typeof fsSync.opendirSync>;
+    }) as unknown as typeof fsSync.opendirSync);
+    try {
+      expect(await expectRejection(removeTrustedEntryAt(sourceFd, 'tree'))).toEqual(
+        expect.objectContaining({ code: 'EACCES' })
+      );
+      expect(readCalls).toBeLessThanOrEqual(10_002);
+      expect(closed).toEqual([...Array.from({ length: closed.length }, (_, index) => index)]);
+      expect(closed.length).toBe(2);
+    } finally {
+      opendir.mockRestore();
+      closePinnedDescriptor(sourceFd);
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('yields while removing trusted directory trees with many entries', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'trusted-tree-yield-'));
+    const source = path.join(root, 'source');
+    const tree = path.join(source, 'tree');
+    await fs.mkdir(tree, { recursive: true });
+    await Promise.all(
+      Array.from({ length: 40 }, (_, index) => fs.writeFile(path.join(tree, `entry-${index}`), 'x'))
+    );
+    const sourceFd = fsSync.openSync(
+      source,
+      fsSync.constants.O_RDONLY | fsSync.constants.O_DIRECTORY
+    );
+    const realSetImmediate = globalThis.setImmediate;
+    let yields = 0;
+    const immediate = spyOn(globalThis, 'setImmediate').mockImplementation(((
+      callback: (...args: unknown[]) => void,
+      ...args: unknown[]
+    ) => {
+      yields += 1;
+      return realSetImmediate(callback, ...args);
+    }) as unknown as typeof setImmediate);
+    try {
+      expect(await removeTrustedEntryAt(sourceFd, 'tree')).toBe('removed');
+      expect(yields).toBeGreaterThan(0);
+    } finally {
+      immediate.mockRestore();
       closePinnedDescriptor(sourceFd);
       await fs.rm(root, { recursive: true, force: true });
     }
@@ -1852,13 +1953,15 @@ describe('pinned trusted entries', () => {
       fsSync.constants.O_RDONLY | fsSync.constants.O_DIRECTORY
     );
     try {
-      expect(removeTrustedPathAt(cacheFd, path.join('pnpm-cache', 'dlx', 'entry'))).toBe('removed');
+      expect(await removeTrustedPathAt(cacheFd, path.join('pnpm-cache', 'dlx', 'entry'))).toBe(
+        'removed'
+      );
       expect(fsSync.existsSync(path.join(cache, 'pnpm-cache', 'dlx', 'entry'))).toBe(false);
-      expect(removeTrustedPathAt(cacheFd, 'missing')).toBe('missing');
-      expect(() => removeTrustedPathAt(cacheFd, path.join('..', 'outside'))).toThrow();
+      expect(await removeTrustedPathAt(cacheFd, 'missing')).toBe('missing');
+      await expectRejection(removeTrustedPathAt(cacheFd, path.join('..', 'outside')));
       let linkedResult: string | undefined;
       try {
-        linkedResult = removeTrustedPathAt(cacheFd, path.join('link', 'keep.txt'));
+        linkedResult = await removeTrustedPathAt(cacheFd, path.join('link', 'keep.txt'));
       } catch {
         linkedResult = undefined;
       }

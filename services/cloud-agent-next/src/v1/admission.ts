@@ -199,6 +199,23 @@ async function assertOrganizationAccess(
   principal: V1Principal,
   accountAdmission?: AccountAdmissionContext
 ): Promise<LiveIdentityAdmission> {
+  const organizationId = principal.orgId;
+  let membership: Promise<{ ok: true; member: boolean } | { ok: false }> | undefined;
+  if (organizationId !== null) {
+    try {
+      membership = Promise.resolve(
+        hasEffectiveOrganizationAccess(getPgDb(env), {
+          kiloUserId: principal.userId,
+          organizationId,
+        })
+      ).then(
+        member => ({ ok: true as const, member: member === true }),
+        () => ({ ok: false as const })
+      );
+    } catch {
+      membership = Promise.resolve({ ok: false as const });
+    }
+  }
   try {
     await assertAccountHealthy(env, principal.userId, accountAdmission);
   } catch (error) {
@@ -207,18 +224,12 @@ async function assertOrganizationAccess(
     }
     throw error;
   }
-  if (principal.orgId !== null) {
-    let member: boolean;
-    try {
-      member = await hasEffectiveOrganizationAccess(getPgDb(env), {
-        kiloUserId: principal.userId,
-        organizationId: principal.orgId,
-      });
-    } catch {
-      return { ok: false, reason: 'organization_membership_unavailable', retryable: true };
-    }
-    if (!member) return { ok: false, reason: 'organization_access_revoked', retryable: false };
+  if (membership === undefined) return { ok: true };
+  const result = await membership;
+  if (!result.ok) {
+    return { ok: false, reason: 'organization_membership_unavailable', retryable: true };
   }
+  if (!result.member) return { ok: false, reason: 'organization_access_revoked', retryable: false };
   return { ok: true };
 }
 

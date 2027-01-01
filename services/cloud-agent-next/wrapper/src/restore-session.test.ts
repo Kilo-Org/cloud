@@ -4458,15 +4458,115 @@ exec ${JSON.stringify(realGit ?? 'git')} "$@"
             message.includes('hunkHeaders=0')
         )
       ).toBe(true);
-      for (const mode of ['stat', 'recount-stat', 'check', 'recount-check']) {
-        expect(
-          logs.some(message =>
-            message.includes(`git patch diagnostic file=src/index.ts mode=${mode}`)
-          )
-        ).toBe(true);
-      }
+      const diagnostics = logs.filter(message => message.includes('git patch diagnostic '));
+      expect(diagnostics).toHaveLength(1);
+      expect(diagnostics[0]).toContain('file=src/index.ts mode=numstat');
+      expect(diagnostics[0]).toMatch(/ exitCode=\d+/);
+      expect(diagnostics[0]).toContain('stderr=');
+      expect(diagnostics[0]).not.toContain('\n');
       expect(logs.every(message => !message.includes('private source content'))).toBe(true);
     } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  it('spawns only the failing preflight git apply for unparseable patch diagnostics', async () => {
+    fs.mkdirSync(path.join(workspace, 'src'), { recursive: true });
+    Bun.spawnSync(['git', 'init'], { cwd: workspace, stdout: 'pipe', stderr: 'pipe' });
+    const originalSpawn = Bun.spawn;
+    const applyCalls: string[][] = [];
+    Bun.spawn = ((command: unknown, options?: unknown) => {
+      if (Array.isArray(command)) {
+        const args = command as string[];
+        if (args[0] === 'git' && args.includes('apply')) applyCalls.push([...args]);
+      }
+      return originalSpawn(command as never, options as never);
+    }) as typeof Bun.spawn;
+    const errorSpy = spyOn(console, 'error').mockImplementation(() => undefined);
+    mockFetchOk(
+      JSON.stringify({
+        info: snapshotInfo(),
+        sessionDiff: [
+          {
+            file: 'src/index.ts',
+            patch: 'not a git patch with private source content',
+            status: 'modified',
+          },
+        ],
+      })
+    );
+
+    try {
+      const result = await restoreSession(SESSION_ID, workspace);
+      expect(result.ok).toBe(true);
+      expect(applyCalls).toHaveLength(1);
+      expect(applyCalls[0]).toContain('--numstat');
+      for (const arg of ['--stat', '--recount', '--check']) {
+        expect(applyCalls.some(call => call.includes(arg))).toBe(false);
+      }
+      const diagnostics = errorSpy.mock.calls
+        .map(args => String(args[0]))
+        .filter(message => message.includes('git patch diagnostic '));
+      expect(diagnostics).toHaveLength(1);
+      expect(diagnostics[0]).toContain('mode=numstat');
+    } finally {
+      Bun.spawn = originalSpawn;
+      errorSpy.mockRestore();
+    }
+  });
+
+  it('reuses three-way and plain apply stderr without diagnostic git apply spawns', async () => {
+    fs.mkdirSync(path.join(workspace, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(workspace, 'src/index.ts'), 'current\n');
+    Bun.spawnSync(['git', 'init'], { cwd: workspace, stdout: 'pipe', stderr: 'pipe' });
+    const originalSpawn = Bun.spawn;
+    const applyCalls: string[][] = [];
+    Bun.spawn = ((command: unknown, options?: unknown) => {
+      if (Array.isArray(command)) {
+        const args = command as string[];
+        if (args[0] === 'git' && args.includes('apply')) applyCalls.push([...args]);
+      }
+      return originalSpawn(command as never, options as never);
+    }) as typeof Bun.spawn;
+    const errorSpy = spyOn(console, 'error').mockImplementation(() => undefined);
+    mockFetchOk(
+      JSON.stringify({
+        info: snapshotInfo(),
+        sessionDiff: [
+          {
+            file: 'src/index.ts',
+            patch: [
+              'diff --git a/src/index.ts b/src/index.ts',
+              '--- a/src/index.ts',
+              '+++ b/src/index.ts',
+              '@@ -1 +1 @@',
+              '-before',
+              '+after',
+              '',
+            ].join('\n'),
+            status: 'modified',
+          },
+        ],
+      })
+    );
+
+    try {
+      const result = await restoreSession(SESSION_ID, workspace);
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.diffs.skipped).toBe(1);
+      expect(applyCalls).toHaveLength(3);
+      expect(applyCalls.some(call => call.includes('--numstat'))).toBe(true);
+      expect(applyCalls.some(call => call.includes('--3way'))).toBe(true);
+      for (const arg of ['--stat', '--recount', '--check']) {
+        expect(applyCalls.some(call => call.includes(arg))).toBe(false);
+      }
+      const logs = errorSpy.mock.calls.map(args => String(args[0]));
+      expect(logs.some(message => message.includes('git apply --3way failed '))).toBe(true);
+      expect(logs.some(message => message.includes('git apply fallback failed '))).toBe(true);
+      expect(logs.some(message => message.includes('git patch diagnostic '))).toBe(false);
+    } finally {
+      Bun.spawn = originalSpawn;
       errorSpy.mockRestore();
     }
   });
@@ -5079,6 +5179,115 @@ exec ${JSON.stringify(realGit ?? 'git')} "$@"
     expect(fs.readFileSync(path.join(workspace, 'single-pass.txt'), 'utf8')).toBe('ok');
     const jqCalls = fs.readFileSync(jqLog, 'utf8').trim().split('\n').filter(Boolean);
     expect(jqCalls).toHaveLength(1);
+  });
+
+  it('validates downloaded metadata from the jq pass without a JS snapshot read', async () => {
+    const realJq = Bun.which('jq');
+    expect(realJq).toBeTruthy();
+    const jqLog = path.join(tmpDir, 'jq-calls.log');
+    writeLoggingWrapper(binDir, 'jq', realJq ?? 'jq', jqLog);
+    mockFetchOk(
+      JSON.stringify({
+        info: { id: SESSION_ID },
+        messages: [{ info: { id: 'msg_1' }, parts: [{ type: 'text', text: 'hello' }] }],
+        sessionDiff: [],
+      })
+    );
+    const realOpen = fs.promises.open.bind(fs.promises);
+    const readSnapshotPaths: string[] = [];
+    const open = spyOn(fs.promises, 'open').mockImplementation(async (filePath, flags, mode) => {
+      const pathString = String(filePath);
+      if (
+        flags === 'r' &&
+        path.basename(path.dirname(pathString)).startsWith('kilo-session-export-')
+      ) {
+        readSnapshotPaths.push(pathString);
+      }
+      return realOpen(filePath, flags, mode);
+    });
+
+    try {
+      const result = await restoreSession(SESSION_ID, workspace);
+
+      expect(result.ok).toBe(true);
+      expect(readSnapshotPaths).toEqual([]);
+    } finally {
+      open.mockRestore();
+    }
+    const jqCalls = fs.readFileSync(jqLog, 'utf8').trim().split('\n').filter(Boolean);
+    expect(jqCalls).toHaveLength(1);
+  });
+
+  it('extracts metadata in the sanitize-only jq pass for restoreFiles=false', async () => {
+    const realJq = Bun.which('jq');
+    expect(realJq).toBeTruthy();
+    const jqLog = path.join(tmpDir, 'jq-calls.log');
+    writeLoggingWrapper(binDir, 'jq', realJq ?? 'jq', jqLog);
+    mockFetchOk(makeSnapshot([]));
+
+    const result = await restoreSession(SESSION_ID, workspace, undefined, {
+      restoreFiles: false,
+    });
+
+    expect(result).toEqual({
+      ok: true,
+      downloaded: true,
+      imported: true,
+      diffs: { applied: 0, skipped: 0, total: 0 },
+    });
+    const jqCalls = fs.readFileSync(jqLog, 'utf8').trim().split('\n').filter(Boolean);
+    expect(jqCalls).toHaveLength(1);
+    expect(jqCalls[0]).toContain('sanitize_session');
+  });
+
+  it('rejects multiple top-level JSON documents downloaded through the jq path', async () => {
+    const document = JSON.stringify({ info: snapshotInfo(), messages: [] });
+    mockFetchOk(`${document}\n${document}`);
+    const capturePath = path.join(tmpDir, 'import-input.json');
+    writeCapturingMockKilo(binDir, capturePath);
+
+    const result = await restoreSession(SESSION_ID, workspace);
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error).toContain('snapshot is not valid JSON');
+      expect(result.code).toBeNull();
+      expect(result.step).toBe('download');
+    }
+    expect(fs.existsSync(capturePath)).toBe(false);
+    expect(snapshotDirectories()).toEqual([]);
+  });
+
+  it('rejects valid non-object JSON downloaded through the jq path', async () => {
+    mockFetchOk('[1,2,3]');
+    const capturePath = path.join(tmpDir, 'import-input.json');
+    writeCapturingMockKilo(binDir, capturePath);
+
+    const result = await restoreSession(SESSION_ID, workspace);
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error).toContain('snapshot is not valid JSON');
+      expect(result.code).toBeNull();
+      expect(result.step).toBe('download');
+    }
+    expect(fs.existsSync(capturePath)).toBe(false);
+    expect(snapshotDirectories()).toEqual([]);
+  });
+
+  it('falls back to the streaming validator and Bun diff extraction when jq is missing', async () => {
+    const snapshot = makeSnapshot([
+      { file: 'fallback-no-jq.txt', after: 'fallback content', status: 'modified' },
+    ]);
+    mockFetchOk(snapshot);
+    const env = { ...process.env, PATH: binDir };
+
+    const result = await restoreSession(SESSION_ID, workspace, undefined, { env });
+
+    expect(result.ok).toBe(true);
+    expect(fs.readFileSync(path.join(workspace, 'fallback-no-jq.txt'), 'utf8')).toBe(
+      'fallback content'
+    );
   });
 
   it('does not spawn jq when combined sanitization temp files cannot be created', async () => {

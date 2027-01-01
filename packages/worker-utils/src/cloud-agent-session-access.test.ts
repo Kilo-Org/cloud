@@ -9,6 +9,7 @@ import {
   queryAccessibleCloudAgentSessions,
   queryAccessibleKiloSession,
   queryAccessibleKiloSessionWithSessionScope,
+  queryPersonalRuntimeControlAccountAndTarget,
   resolveWorktreeAccess,
 } from './cloud-agent-session-access.js';
 
@@ -85,7 +86,15 @@ function createUnionCapturingDb(rows: unknown[] = []) {
     whereConditions: unknown[];
     limits: unknown[];
   }> = [];
-  const unionAll = vi.fn(async () => rows);
+  const unionAll = vi.fn();
+  const unionResult = {
+    unionAll: (branch: unknown): unknown => {
+      unionAll(branch);
+      return unionResult;
+    },
+    then: (resolve: (value: unknown) => void, reject?: (reason: unknown) => void) =>
+      Promise.resolve(rows).then(resolve, reject),
+  };
 
   const select = vi.fn((selection: Record<string, unknown>) => {
     const branch = {
@@ -109,7 +118,10 @@ function createUnionCapturingDb(rows: unknown[] = []) {
         branch.limits.push(limit);
         return chain;
       }),
-      unionAll,
+      unionAll: (branch: unknown): unknown => {
+        unionAll(branch);
+        return unionResult;
+      },
     };
     return chain;
   });
@@ -700,6 +712,145 @@ describe('queryAccessibleKiloSession', () => {
     expect(manifestWhere.sql).not.toContain(kiloSessionId);
     expect(manifestWhere.params).toContain(JSON.stringify([{ sessionId: kiloSessionId }]));
     expect(manifestWhere.params).not.toContain(kiloSessionId);
+  });
+});
+
+describe('queryPersonalRuntimeControlAccountAndTarget', () => {
+  const cloudAgentSessionId = 'workspace_11111111-1111-4111-8111-111111111111';
+
+  it('merges the account, manifest, and legacy lookups into one round trip', async () => {
+    const row = {
+      source_priority: 0,
+      blocked_at: null,
+      blocked_reason: null,
+      kilo_session_id: null,
+      session_manifest: null,
+      worktree_id: null,
+    };
+    const captured = createUnionCapturingDb([row]);
+
+    await expect(
+      queryPersonalRuntimeControlAccountAndTarget(
+        captured.db as never,
+        'usr_1',
+        cloudAgentSessionId
+      )
+    ).resolves.toEqual({ account: { blocked: false }, target: null });
+
+    expect(captured.select).toHaveBeenCalledTimes(3);
+    expect(captured.unionAll).toHaveBeenCalledTimes(2);
+    expect(captured.branches).toHaveLength(3);
+    expect(captured.branches.map(branch => branch.limits)).toEqual([[1], [1], [1]]);
+    const keys = captured.branches.map(branch => Object.keys(branch.selection));
+    expect(keys[1]).toEqual(keys[0]);
+    expect(keys[2]).toEqual(keys[0]);
+
+    const dialect = new PgDialect();
+    const accountWhere = dialect.sqlToQuery(captured.branches[0]!.whereConditions[0] as never);
+    expect(accountWhere.sql).toContain('"kilocode_users"."id" = $1');
+    expect(accountWhere.params).toEqual(['usr_1']);
+    const manifestWhere = dialect.sqlToQuery(captured.branches[1]!.whereConditions[0] as never);
+    expect(manifestWhere.sql).toContain('"cloud_agent_worktrees"."kilo_user_id" = $1');
+    expect(manifestWhere.sql).toContain('"cloud_agent_worktrees"."organization_id" is null');
+    expect(manifestWhere.sql).toContain('@>');
+    expect(manifestWhere.sql).toContain('::jsonb');
+    const legacyWhere = dialect.sqlToQuery(captured.branches[2]!.whereConditions[0] as never);
+    expect(legacyWhere.sql).toContain('"cli_sessions_v2"."cloud_agent_session_id" = $');
+    expect(legacyWhere.sql).toContain('"cli_sessions_v2"."organization_id" is null');
+    expect(legacyWhere.sql).toContain('"cli_sessions_v2"."parent_session_id" is null');
+    expect(legacyWhere.params).toEqual(expect.arrayContaining(['usr_1', cloudAgentSessionId]));
+    expect(captured.branches[2]!.joins).toHaveLength(1);
+  });
+
+  it('reports missing and blocked accounts from the account branch', async () => {
+    const missing = createUnionCapturingDb([]);
+    await expect(
+      queryPersonalRuntimeControlAccountAndTarget(missing.db as never, 'usr_1', cloudAgentSessionId)
+    ).resolves.toEqual({ account: null, target: null });
+
+    const blocked = createUnionCapturingDb([
+      {
+        source_priority: 0,
+        blocked_at: '2026-01-01T00:00:00.000Z',
+        blocked_reason: null,
+        kilo_session_id: null,
+        session_manifest: null,
+        worktree_id: null,
+      },
+    ]);
+    await expect(
+      queryPersonalRuntimeControlAccountAndTarget(blocked.db as never, 'usr_1', cloudAgentSessionId)
+    ).resolves.toEqual({ account: { blocked: true }, target: null });
+  });
+
+  it('resolves a manifest member and falls back to the legacy row', async () => {
+    const manifest = createUnionCapturingDb([
+      {
+        source_priority: 0,
+        blocked_at: null,
+        blocked_reason: null,
+        kilo_session_id: null,
+        session_manifest: null,
+        worktree_id: null,
+      },
+      {
+        source_priority: 1,
+        blocked_at: null,
+        blocked_reason: null,
+        kilo_session_id: null,
+        session_manifest: [
+          {
+            sessionId: 'ses_000000000000AbCdEfGhIjKlMn',
+            cloudAgentSessionId,
+            createdAt: '2026-01-01T00:00:00.000Z',
+          },
+        ],
+        worktree_id: 'worktree_1',
+      },
+      {
+        source_priority: 2,
+        blocked_at: null,
+        blocked_reason: null,
+        kilo_session_id: 'ses_legacy',
+        session_manifest: null,
+        worktree_id: 'worktree_legacy',
+      },
+    ]);
+    await expect(
+      queryPersonalRuntimeControlAccountAndTarget(
+        manifest.db as never,
+        'usr_1',
+        cloudAgentSessionId
+      )
+    ).resolves.toEqual({
+      account: { blocked: false },
+      target: { kiloSessionId: 'ses_000000000000AbCdEfGhIjKlMn', worktreeId: 'worktree_1' },
+    });
+
+    const legacy = createUnionCapturingDb([
+      {
+        source_priority: 0,
+        blocked_at: null,
+        blocked_reason: null,
+        kilo_session_id: null,
+        session_manifest: null,
+        worktree_id: null,
+      },
+      {
+        source_priority: 2,
+        blocked_at: null,
+        blocked_reason: null,
+        kilo_session_id: 'ses_legacy',
+        session_manifest: null,
+        worktree_id: 'worktree_legacy',
+      },
+    ]);
+    await expect(
+      queryPersonalRuntimeControlAccountAndTarget(legacy.db as never, 'usr_1', cloudAgentSessionId)
+    ).resolves.toEqual({
+      account: { blocked: false },
+      target: { kiloSessionId: 'ses_legacy', worktreeId: 'worktree_legacy' },
+    });
   });
 });
 

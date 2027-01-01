@@ -81,6 +81,7 @@ export const wiringSuites = [
   'scripts/ci/oxfmt-cache.test.mjs',
   'scripts/ci/trpc-program-probe.test.mjs',
   'scripts/ci/pnpm-seed.test.mjs',
+  'scripts/ci/ttsc-seed.test.mjs',
   'scripts/ci/pnpm-seed-consumer.test.mjs',
   'scripts/ci-wiring-shards.test.mjs',
 ];
@@ -149,6 +150,7 @@ export const wiringSuiteSeconds = {
   'scripts/ci/oxfmt-cache.test.mjs': 1,
   'scripts/ci/trpc-program-probe.test.mjs': 1,
   'scripts/ci/pnpm-seed.test.mjs': 3,
+  'scripts/ci/ttsc-seed.test.mjs': 1,
   'scripts/ci/pnpm-seed-consumer.test.mjs': 8,
   'scripts/ci-wiring-shards.test.mjs': 2,
 };

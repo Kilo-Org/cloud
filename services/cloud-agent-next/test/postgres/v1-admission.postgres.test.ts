@@ -559,6 +559,140 @@ it('preserves a live claim past retention, then fences a takeover from a stale c
   });
 });
 
+it('idempotencyFastPath replays settled receipts and preserves mismatch conflicts', async () => {
+  const request = {
+    userId,
+    orgId: null,
+    operation: 'exec',
+    parentId: workspaceId(),
+    key: 'fast-path-completed',
+    intent: { argv: ['pwd'] },
+  };
+  const first = await claimIdempotency(env, request);
+  if (first.kind !== 'fresh') throw new Error('Expected a fresh claim');
+  await first.complete({
+    status: 200,
+    body: { stdout: 'ok' },
+    resourceId: first.resourceId,
+  });
+  await expect(claimIdempotency(env, request)).resolves.toEqual({
+    kind: 'replay',
+    status: 200,
+    body: { stdout: 'ok' },
+    resourceId: first.resourceId,
+  });
+  await expect(
+    claimIdempotency(env, { ...request, intent: { argv: ['ls'] } })
+  ).rejects.toMatchObject({ status: 409, code: 'idempotency_key_reused' });
+
+  await client.db.update(operation_ledgers).set({ organization_id: orgId }).where(ledgers());
+  await expect(claimIdempotency(env, request)).rejects.toMatchObject({
+    status: 409,
+    code: 'idempotency_key_reused',
+  });
+  await client.db.update(operation_ledgers).set({ organization_id: null }).where(ledgers());
+
+  const concurrentRequest = {
+    userId,
+    orgId: null,
+    operation: 'exec',
+    parentId: workspaceId(),
+    key: 'fast-path-concurrent',
+    intent: { argv: ['echo', 'race'] },
+  };
+  const outcomes = await Promise.allSettled([
+    claimIdempotency(env, concurrentRequest),
+    claimIdempotency(env, concurrentRequest),
+  ]);
+  expect(outcomes.filter(outcome => outcome.status === 'fulfilled')).toHaveLength(1);
+  const rejected = outcomes.filter(outcome => outcome.status === 'rejected');
+  expect(rejected).toHaveLength(1);
+  expect(rejected[0]?.reason).toMatchObject({
+    status: 409,
+    code: 'idempotency_in_progress',
+  });
+});
+
+it('idempotencyFastPath keeps admission semantics for retries, leases and stale claims', async () => {
+  const request = {
+    userId,
+    orgId: null,
+    operation: 'sandbox.create',
+    key: 'fast-path-admission',
+    intent: { label: 'one' },
+  };
+  const initial = await claimIdempotency(env, request);
+  if (initial.kind !== 'fresh') throw new Error('Expected a fresh claim');
+  const operationKey = formatSandboxV1OperationKey({
+    orgId: null,
+    operation: request.operation,
+    idempotencyKey: request.key,
+  });
+  const rowFilter = and(ledgers(), eq(operation_ledgers.operation_key, operationKey));
+  const future = new Date(Date.now() + 60_000).toISOString();
+  const past = new Date(Date.now() - 60_000).toISOString();
+
+  await client.db.update(operation_ledgers).set({ expires_at: future }).where(rowFilter);
+  await expect(claimIdempotency(env, request)).rejects.toMatchObject({
+    status: 409,
+    code: 'idempotency_in_progress',
+    options: { retryable: true, retryAfterSeconds: 1 },
+  });
+
+  await client.db.update(operation_ledgers).set({ expires_at: past }).where(rowFilter);
+  await expect(claimIdempotency(env, request)).rejects.toMatchObject({
+    status: 409,
+    code: 'idempotency_in_progress',
+  });
+
+  await client.db
+    .update(operation_ledgers)
+    .set({ status: 'failed', expires_at: future, lease_expires_at: future })
+    .where(rowFilter);
+  const retried = await claimIdempotency(env, request);
+  if (retried.kind !== 'fresh') throw new Error('Expected a retried claim');
+  expect(retried.resourceId).toBe(initial.resourceId);
+
+  await client.db
+    .update(operation_ledgers)
+    .set({ status: 'reconcile_pending', expires_at: future, lease_expires_at: future })
+    .where(rowFilter);
+  await expect(claimIdempotency(env, request)).rejects.toMatchObject({
+    status: 409,
+    code: 'idempotency_in_progress',
+  });
+
+  await client.db
+    .update(operation_ledgers)
+    .set({ status: 'admitted', expires_at: future, lease_expires_at: past })
+    .where(rowFilter);
+  const takeover = await claimIdempotency(env, request);
+  if (takeover.kind !== 'fresh') throw new Error('Expected a stale-lease takeover');
+  expect(takeover.resourceId).toBe(initial.resourceId);
+  await expect(retried.complete({ status: 200, body: { stale: true } })).rejects.toMatchObject({
+    status: 409,
+    code: 'idempotency_in_progress',
+  });
+
+  await client.db
+    .update(operation_ledgers)
+    .set({ status: 'reconcile_pending', expires_at: future, lease_expires_at: past })
+    .where(rowFilter);
+  const reclaimed = await claimIdempotency(env, request);
+  if (reclaimed.kind !== 'fresh') throw new Error('Expected a reconcile claim');
+  expect(reclaimed.resourceId).toBe(initial.resourceId);
+  await reclaimed.complete({
+    status: 201,
+    body: { id: reclaimed.resourceId },
+    resourceId: reclaimed.resourceId,
+  });
+  await expect(claimIdempotency(env, request)).resolves.toMatchObject({
+    kind: 'replay',
+    status: 201,
+    body: { id: reclaimed.resourceId },
+  });
+});
+
 it('resumes POST create from the adopted placement when a default changes within the same provider', async () => {
   establishFromWorkspace.mockRejectedValueOnce(
     new Error('Workspace authority temporarily unavailable')

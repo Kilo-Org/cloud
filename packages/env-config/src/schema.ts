@@ -213,7 +213,9 @@ const ManagedVarEntrySchema = z
     targets: z.array(TargetBindingSchema).min(1).optional(),
     /**
      * Required when an ambiguous key name (such as `*_API_KEY` or `*_TOKEN`) is genuinely public
-     * (e.g. a bundled client analytics key). Never overrides hard-blocked secret names or secret value checks.
+     * (e.g. a bundled client analytics key). Never overrides secret value checks or hard-blocked
+     * secret names, except for the legacy `PROXY_SIGNING_KEY` entry when its non-JSON production
+     * value matches the `us-east-1` AWS KMS key ARN pattern.
      */
     allowPublicName: z.string().min(8).max(300).optional(),
     /** Render and compare this Worker variable as native JSON rather than a quoted string. */

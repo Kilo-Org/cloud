@@ -448,11 +448,22 @@ export function NewSessionScreenBody() {
   // default profile instead of leaking the Cloud override's agents into the
   // remote mode picker. The lock applies only to the Cloud Agent target; a
   // remote target keeps the unlocked model view and never sends a gateway pin.
+  // Only an explicit override names a profile here; with none, the agents read
+  // resolves the effective default server-side under the omitted-`profileId`
+  // key, avoiding a second request once the profile list resolves that default.
+  // A remote target also ignores the Cloud override, so its id never depends on
+  // the profile list. Hold the read only while a prefilled Cloud override is
+  // still resolving, so a default read stays parallel with the profile list
+  // instead of waiting on it.
+  const customModesProfileId = isCloudTarget ? (resolvedOverrideProfileId ?? undefined) : undefined;
+  const customModesProfilePending = isCloudTarget && overrideProfileId != null && isProfileLoading;
   const {
     customOptions,
     profileAgents,
     settled: profileSettled,
-  } = useEffectiveProfileCustomModes(organizationId, isCloudTarget ? profileId : undefined);
+  } = useEffectiveProfileCustomModes(organizationId, customModesProfileId, {
+    enabled: !customModesProfilePending,
+  });
   // A computer also offers the agents its CLI loads for the selected launch
   // folder, including project agents from `.kilo/agents`.
   const { agents: cliAgents, settled: cliAgentsSettled } = useCliAgents(

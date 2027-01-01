@@ -29,8 +29,10 @@ import { listRoutes, type RouteDatabase, type RouteRecord } from './routes.js';
 import { workspaceDiskAllocation, workspaceDiskSnapshots } from './sqlite-schema.js';
 import {
   readWorkspaceSpec,
+  readWorkspaceSpecPolicy,
   requiresSandboxV1,
   type WorkspaceSpecDatabase,
+  type WorkspaceSpecPolicy,
   type WorkspaceSpecRecord,
 } from './workspace-spec.js';
 
@@ -410,11 +412,13 @@ export type WorkspaceSnapshotStatus = { workspaceSnapshot?: { capturedAt: number
 export function workspaceSnapshotStatus(
   db: WorkspaceSpecDatabase,
   identity: WorkspaceSnapshotIdentity | null,
-  workspaceSpec?: WorkspaceSpecRecord | null
+  workspaceSpec?: WorkspaceSpecRecord | WorkspaceSpecPolicy | null
 ): WorkspaceSnapshotStatus {
   if (identity === null) return {};
-  const spec = workspaceSpec === undefined ? readWorkspaceSpec(db) : workspaceSpec;
-  if (spec?.spec.repositoryPolicy === 'isolated-read-only') return {};
+  const spec = workspaceSpec === undefined ? readWorkspaceSpecPolicy(db) : workspaceSpec;
+  const repositoryPolicy =
+    spec === null ? undefined : 'spec' in spec ? spec.spec.repositoryPolicy : spec.repositoryPolicy;
+  if (repositoryPolicy === 'isolated-read-only') return {};
   const descriptor = readWorkspaceSnapshot(db, identity.workspaceId);
   return descriptor !== null && sameWorkspaceSnapshotIdentity(descriptor, identity)
     ? { workspaceSnapshot: { capturedAt: descriptor.capturedAt } }
@@ -662,7 +666,7 @@ export function snapshotOwner(
  * The snapshot owner a zero-chat workspace already has. Snapshot capture and
  * restore must not wait for `routes`: the workspace spec carries the identity.
  */
-function workspaceSpecSnapshotOwner(
+export function workspaceSpecSnapshotOwner(
   sandboxId: string,
   record: WorkspaceSpecRecord | null
 ): WorkspaceSnapshotIdentity | null {

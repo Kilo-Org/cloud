@@ -5,6 +5,7 @@ import {
   isReservedProfileEnvVar,
   isStrippedGitConfigEnvVar,
   isStrippedInheritedEnvVar,
+  isStrippedRepositorySelectionGitEnvVar,
 } from '../../../src/shared/runtime-environment.js';
 import {
   CONTROL_PLANE_SETUP_EVENTS,
@@ -29,8 +30,9 @@ import {
   isTimeoutTermination,
   mapWithConcurrency,
   type ExecResult,
-  type ProcessOptions,
+  type GitOptions,
 } from '../utils.js';
+import { WORKLOAD_HARDENED_GIT_CONFIG_ARGS } from '../control-plane/workload-identity.js';
 import {
   LOCAL_GIT_TIMEOUT_MS,
   type RepositoryPreparation,
@@ -75,13 +77,19 @@ export function builderSetupEnvironment(input: {
       value !== undefined &&
       !isStrippedInheritedEnvVar(name) &&
       !builderOwned(name) &&
-      !isStrippedGitConfigEnvVar(name)
+      !isStrippedGitConfigEnvVar(name) &&
+      !isStrippedRepositorySelectionGitEnvVar(name)
     ) {
       env[name] = value;
     }
   }
   for (const [name, value] of Object.entries(input.vars)) {
-    if (!isReservedProfileEnvVar(name) && !builderOwned(name) && !isStrippedGitConfigEnvVar(name)) {
+    if (
+      !isReservedProfileEnvVar(name) &&
+      !builderOwned(name) &&
+      !isStrippedGitConfigEnvVar(name) &&
+      !isStrippedRepositorySelectionGitEnvVar(name)
+    ) {
       env[name] = value;
     }
   }
@@ -117,7 +125,7 @@ export type BuildRunDeps = {
   input: EnvironmentBuildInput;
   reporter: Pick<BuildReporter, 'setStep' | 'line'>;
   repository: Pick<RepositoryPreparation, 'cloneRepository' | 'runSetupCommands'>;
-  runGit: (args: string[], options?: ProcessOptions) => Promise<ExecResult>;
+  runGit: (args: string[], options?: GitOptions) => Promise<ExecResult>;
   stopProcesses: () => Promise<void>;
   /** Acknowledged authority retirement after setup descendants stop. */
   retireScm?: () => Promise<void>;
@@ -137,6 +145,38 @@ function failure(
   detail?: string
 ): EnvironmentBuildResult {
   return { outcome: 'failed', step, reason, ...(detail === undefined ? {} : { detail }) };
+}
+
+/** Leading Git flags that keep repository-local configuration inert. */
+const BUILDER_GIT_CONFIG_ARGS = [
+  '--no-pager',
+  ...WORKLOAD_HARDENED_GIT_CONFIG_ARGS,
+  '-c',
+  'core.attributesFile=/dev/null',
+  '-c',
+  'filter.lfs.smudge=',
+  '-c',
+  'filter.lfs.clean=',
+  '-c',
+  'filter.lfs.process=',
+  '-c',
+  'filter.lfs.required=false',
+] as const;
+
+/**
+ * The minimal Git environment for commands run outside the sealed owned process
+ * scope: only PATH from the setup environment, plus platform-pinned config.
+ */
+function builderGitCommandEnvironment(env: Record<string, string>): Record<string, string> {
+  return {
+    ...(env.PATH === undefined ? {} : { PATH: env.PATH }),
+    GIT_CONFIG_NOSYSTEM: '1',
+    GIT_CONFIG_GLOBAL: '/dev/null',
+    GIT_ATTR_NOSYSTEM: '1',
+    GIT_TERMINAL_PROMPT: '0',
+    GIT_NO_REPLACE_OBJECTS: '1',
+    GIT_LFS_SKIP_SMUDGE: '1',
+  };
 }
 
 function setupFailureReason(error: unknown): EnvironmentBuildRunnerFailure {
@@ -228,6 +268,7 @@ export async function runEnvironmentBuild(deps: BuildRunDeps): Promise<Environme
     directory,
     isV2,
   });
+  const gitEnv = builderGitCommandEnvironment(env);
   const redact = createSecretRedactor(
     {},
     [
@@ -283,8 +324,9 @@ export async function runEnvironmentBuild(deps: BuildRunDeps): Promise<Environme
           // One invocation resolves both the pinned commit and the default branch.
           const headResult = await deps.runGit(['rev-parse', 'HEAD', '--abbrev-ref', 'HEAD'], {
             cwd: target.directory,
-            env,
+            env: gitEnv,
             inheritEnv: false,
+            configArgs: BUILDER_GIT_CONFIG_ARGS,
             timeoutMs: LOCAL_GIT_TIMEOUT_MS,
             signal: targetSignal,
           });
@@ -369,8 +411,9 @@ export async function runEnvironmentBuild(deps: BuildRunDeps): Promise<Environme
           git: args =>
             deps.runGit(args, {
               cwd: target.directory,
-              env,
+              env: gitEnv,
               inheritEnv: false,
+              configArgs: BUILDER_GIT_CONFIG_ARGS,
               timeoutMs: LOCAL_GIT_TIMEOUT_MS,
               signal: targetSignal,
             }),

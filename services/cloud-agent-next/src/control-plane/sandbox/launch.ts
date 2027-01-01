@@ -84,6 +84,9 @@ import {
   recordRepositoryLaunch,
 } from './repository-launch.js';
 import {
+  listPreparingRouteAttemptDeadlines,
+  listPreparingRouteCohortHints,
+  listPreparingRoutes,
   listRoutes,
   pendingRouteDeadlineAt,
   routeRetryAllowed,
@@ -128,7 +131,8 @@ import {
   readWorkspaceSnapshotAllocation,
   retainedWorkspaceRestore,
   sameWorkspaceSnapshotIdentity,
-  snapshotOwner,
+  workspaceSnapshotOwner,
+  workspaceSpecSnapshotOwner,
   writeWorkspaceSnapshotAllocation,
 } from './workspace-snapshot.js';
 import {
@@ -946,12 +950,7 @@ export async function runCreate(
         );
       }
       const cohort = {
-        preparingRoutes: (await listRoutes(db))
-          .filter(route => route.state === 'preparing')
-          .map(route => ({
-            orgId: route.credentialSource?.orgId,
-            billingOrigin: route.credentialSource?.billingOrigin,
-          })),
+        preparingRoutes: listPreparingRouteCohortHints(db),
         sandboxKind: pin.sandboxKind,
         sandboxId: platform.sandboxId,
       };
@@ -1174,7 +1173,7 @@ export async function runCreate(
         if (providerSupports(pin.provider, 'meteredBilling')) {
           billingAdmissionDeadlineAt = await nativeBillingAdmissionDeadlineAt(
             storage,
-            await listRoutes(db),
+            listPreparingRouteAttemptDeadlines(db),
             allocationId,
             platform.timers(),
             Date.now()
@@ -1505,8 +1504,8 @@ export async function runCreate(
           );
           return;
         }
-        for (const route of await listRoutes(db)) {
-          if (route.state === 'preparing') owners.routes.sendPrepare(latest, route);
+        for (const route of listPreparingRoutes(db)) {
+          owners.routes.sendPrepare(latest, route);
         }
       });
       await recordLaunch(platform, storage, owners, allocationId, launched.result.startSource);
@@ -1757,7 +1756,7 @@ async function runtimeHarness(
     : 'kilo';
 }
 
-async function trackRetainedWorkspace(
+export async function trackRetainedWorkspace(
   platform: Platform,
   db: LaunchDatabase,
   owners: LaunchOwners,
@@ -1767,7 +1766,10 @@ async function trackRetainedWorkspace(
   await platform.enqueue(async () => {
     const current = await owners.allocation.read();
     if (current.kind !== 'creating' || current.allocationId !== allocationId) return;
-    const owner = snapshotOwner(db, platform.sandboxId, await listRoutes(db));
+    const workspace = readWorkspaceSpec(db);
+    const owner =
+      workspaceSpecSnapshotOwner(platform.sandboxId, workspace) ??
+      workspaceSnapshotOwner(platform.sandboxId, await listRoutes(db));
     if (owner === null) {
       clearWorkspaceSnapshotAllocation(db);
       return;

@@ -54,22 +54,24 @@ class JsonParseError extends Error {
 /** Deeper arguments can exhaust the stack in either the parser or the clone walk. */
 const maxJsonDepth = 256;
 
+const skipJsonString = (text: string, start: number): number => {
+  for (let index = start + 1; index < text.length; index += 1) {
+    const char = text.charAt(index);
+    if (char === '\\') {
+      index += 1;
+    } else if (char === '"') {
+      return index;
+    }
+  }
+  return text.length;
+};
+
 const nestedTooDeep = (text: string): boolean => {
   let depth = 0;
-  let quoted = false;
-  let escaped = false;
   for (let index = 0; index < text.length; index += 1) {
     const char = text.charAt(index);
-    if (quoted) {
-      if (escaped) {
-        escaped = false;
-      } else if (char === '\\') {
-        escaped = true;
-      } else if (char === '"') {
-        quoted = false;
-      }
-    } else if (char === '"') {
-      quoted = true;
+    if (char === '"') {
+      index = skipJsonString(text, index);
     } else if (char === '[' || char === '{') {
       depth += 1;
       if (depth > maxJsonDepth) {
@@ -83,7 +85,7 @@ const nestedTooDeep = (text: string): boolean => {
 };
 
 const isStackOverflow = (error: unknown): boolean =>
-  error instanceof RangeError && /stack/i.test(error.message);
+  error instanceof RangeError && /(?:stack|recursion)/i.test(error.message);
 
 /**
  * The arguments as this shape wants them: an object, not the text the model

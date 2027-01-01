@@ -2330,6 +2330,25 @@ describe('reportNetworkError', () => {
     });
     expect(JSON.stringify(event)).not.toContain('my-super-secret-prod-token');
   });
+
+  it.each([
+    'https://example.com/api/trpc/my-long-descriptive-path-value',
+    'https://example.com/proxy/api/trpc/my-long-descriptive-path-value',
+  ])('scrubs a word-shaped tRPC URL procedure across the event for %s', url => {
+    reportNetworkError({
+      source: 'trpc',
+      url,
+      method: 'POST',
+      status: 500,
+      durationMs: 4,
+    });
+
+    const event = reportedEvent();
+    expect(event?.tags).toMatchObject({ 'trpc.procedure': '[redacted]' });
+    expect(event?.contexts?.network).toMatchObject({ procedure: '[redacted]' });
+    expect(event?.fingerprint).toEqual(['network-error', 'trpc', '[redacted]', 'http.500']);
+    expect(JSON.stringify(event)).not.toContain('my-long-descriptive-path-value');
+  });
 });
 
 describe('network error telemetry egress', () => {

@@ -668,10 +668,12 @@ function failureIdentity(
   trpc: TrpcErrorContext,
   normalizedPath: string
 ): FailureIdentity {
-  const urlProcedure = trpcProcedureFromUrl(context.url);
+  const rawUrlProcedure = trpcProcedureFromUrl(context.url);
+  const urlProcedure =
+    rawUrlProcedure === undefined ? undefined : redactTrpcProcedureText(rawUrlProcedure);
   const bodyPath = bodyProcedure(trpc);
   if (bodyPath === undefined) {
-    if (urlProcedure?.includes(TRPC_BATCH_SEPARATOR) === true) {
+    if (rawUrlProcedure?.includes(TRPC_BATCH_SEPARATOR) === true) {
       return { procedure: BATCH_PROCEDURE, messagePath: `${TRPC_PATH}${BATCH_PROCEDURE}` };
     }
     return { procedure: urlProcedure, messagePath: normalizedPath };

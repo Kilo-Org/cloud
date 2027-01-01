@@ -146,11 +146,13 @@ function scrubNetworkContext(value: unknown): unknown {
  * failure named, and everything else a response body offers is untrusted text
  * the event does not need, so it is dropped rather than scrubbed.
  *
- * `code`, `path` and the comma-separated `invalidFields` are identifier-shaped
- * like the `trpc.code` and `trpc.procedure` tags ({@link IDENTIFIER_PATHS}), so
- * their word chains stay readable; a token-shaped or `Bearer ` value is redacted
- * either way. The paths are capped where they are read, so no further bound is
- * applied here.
+ * `code` and the comma-separated `invalidFields` are identifier-shaped like the
+ * `trpc.code` tag ({@link IDENTIFIER_PATHS}), so their word chains stay
+ * readable; a long opaque run or a scheme-prefixed value is redacted either
+ * way. `path` goes through {@link redactTrpcProcedureText}: only a strict
+ * dotted tRPC procedure list keeps word-chain identifiers, while a URL, path,
+ * or word-shaped credential is redacted. The paths are capped where they are
+ * read, so no further bound is applied here.
  */
 function scrubPayloadField(field: string, value: unknown): unknown {
   switch (field) {

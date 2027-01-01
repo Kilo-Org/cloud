@@ -8,7 +8,6 @@ export {
   RETIRED_CLOUD_AGENT_SESSION_PREFIXES,
   WORKSPACE_SESSION_ID_PREFIX_PATTERN,
   WORKTREE_ID_PREFIX_PATTERN,
-  cloudAgentSessionIdInputSchema,
   lowercaseCloudAgentSessionIdSchema,
   lowercaseCloudAgentWorktreeIdSchema,
   lowercaseUuidSchema,

@@ -5299,12 +5299,13 @@ describe('organizationCloudAgentNextRouter hosted workspace procedures', () => {
 
 describe('organizationCloudAgentNextRouter board and activity input validation', () => {
   const user = { id: 'oauth/org-board-validation-owner', is_admin: false } as User;
+  const legacyStoredId = 'workspace_legacy-session-id';
 
   it.each(['getBackgroundActivity', 'getAgentBoard'] as const)(
-    '%s rejects a malformed workspace session id before ownership or Worker lookup',
+    '%s accepts a legacy stored session id and checks ownership with it',
     async procedure => {
       mockEnsureOrganizationAccess.mockReset().mockResolvedValue('member');
-      mockVerifyOrgOwnsSessionV2ByCloudAgentId.mockReset();
+      mockVerifyOrgOwnsSessionV2ByCloudAgentId.mockReset().mockResolvedValue(null);
       mockGetBackgroundActivity.mockReset();
       mockGetAgentBoard.mockReset();
       mockCreateCloudAgentNextClient.mockReset();
@@ -5312,13 +5313,39 @@ describe('organizationCloudAgentNextRouter board and activity input validation',
       await expect(
         createCaller({ user })[procedure]({
           organizationId: ORGANIZATION_ID,
-          cloudAgentSessionId: 'workspace_not-a-uuid',
+          cloudAgentSessionId: legacyStoredId,
         })
-      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
 
-      expect(mockVerifyOrgOwnsSessionV2ByCloudAgentId).not.toHaveBeenCalled();
+      expect(mockVerifyOrgOwnsSessionV2ByCloudAgentId).toHaveBeenCalledWith(
+        expect.anything(),
+        ORGANIZATION_ID,
+        user.id,
+        legacyStoredId
+      );
       expect(mockGetBackgroundActivity).not.toHaveBeenCalled();
       expect(mockGetAgentBoard).not.toHaveBeenCalled();
+      expect(mockCreateCloudAgentNextClient).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each(['getBackgroundActivity', 'getAgentBoard'] as const)(
+    '%s rejects empty and oversized stored session ids before ownership or Worker lookup',
+    async procedure => {
+      mockEnsureOrganizationAccess.mockReset().mockResolvedValue('member');
+      mockVerifyOrgOwnsSessionV2ByCloudAgentId.mockReset();
+      mockCreateCloudAgentNextClient.mockReset();
+
+      for (const cloudAgentSessionId of ['', 'a'.repeat(257)]) {
+        await expect(
+          createCaller({ user })[procedure]({
+            organizationId: ORGANIZATION_ID,
+            cloudAgentSessionId,
+          })
+        ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+      }
+
+      expect(mockVerifyOrgOwnsSessionV2ByCloudAgentId).not.toHaveBeenCalled();
       expect(mockCreateCloudAgentNextClient).not.toHaveBeenCalled();
     }
   );

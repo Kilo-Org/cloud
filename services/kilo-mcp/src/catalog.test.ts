@@ -259,13 +259,16 @@ describe('cloud agent session id catalog schemas', () => {
     'cloudAgentNext.getAgentBoard',
     'organizations.cloudAgentNext.getBackgroundActivity',
     'organizations.cloudAgentNext.getAgentBoard',
-  ])('publishes the canonical workspace UUID pattern on %s', path => {
-    const validator = new Validator(catalog[path].inputSchema as Schema, '2020-12');
+  ])('publishes the stored 256-character contract on %s', path => {
+    const schema = catalog[path].inputSchema;
+    const validator = new Validator(schema as Schema, '2020-12');
     const base = path.startsWith('organizations.') ? { organizationId } : {};
 
     expect(validator.validate({ ...base, cloudAgentSessionId }).valid).toBe(true);
-    expect(validator.validate({ ...base, cloudAgentSessionId: 'workspace_not-a-uuid' }).valid).toBe(
-      false
-    );
+    expect(
+      validator.validate({ ...base, cloudAgentSessionId: 'workspace_legacy-session-id' }).valid
+    ).toBe(true);
+    expect(validator.validate({ ...base, cloudAgentSessionId: '' }).valid).toBe(false);
+    expect(validator.validate({ ...base, cloudAgentSessionId: 'a'.repeat(257) }).valid).toBe(false);
   });
 });

@@ -473,6 +473,43 @@ describe('POST /v1/environments', () => {
     });
   });
 
+  it('reuses the handler database client for repository lookup and the create transaction', async () => {
+    profile.readEnvironmentReference.mockResolvedValue(null);
+    profile.createEnvironment.mockResolvedValue({ id: environmentResponse.id });
+    const accessDb = { select: vi.fn(), transaction: vi.fn() };
+    const handlerDb = {
+      select: vi.fn().mockReturnValue({
+        from: () => ({
+          where: () => ({
+            limit: async () => [{ metadata: { gitlab_instance_url: 'https://gitlab.example' } }],
+          }),
+        }),
+      }),
+      transaction: vi.fn(async (write: (tx: unknown) => Promise<unknown>) => write({})),
+    };
+    getPgDb.mockReset();
+    getPgDb.mockReturnValueOnce(accessDb).mockReturnValueOnce(handlerDb);
+    const response = await create(
+      context(
+        'https://x.test/v1/environments',
+        {},
+        personal,
+        {
+          name: 'prod',
+          repository: { platform: 'gitlab', projectPath: 'group/one' },
+        },
+        {},
+        { 'idempotency-key': 'k1' }
+      )
+    );
+    expect(response.status).toBe(201);
+    expect(getPgDb).toHaveBeenCalledTimes(2);
+    expect(handlerDb.select).toHaveBeenCalledTimes(1);
+    expect(handlerDb.transaction).toHaveBeenCalledTimes(1);
+    expect(accessDb.select).not.toHaveBeenCalled();
+    expect(accessDb.transaction).not.toHaveBeenCalled();
+  });
+
   it('answers a duplicate repository with 409, not an internal error', async () => {
     profile.readEnvironmentReference.mockResolvedValue(null);
     const duplicate = Object.assign(new Error('duplicate key'), { code: '23505' });

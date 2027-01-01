@@ -573,6 +573,37 @@ describe('environment network secret pins', () => {
     ).resolves.toEqual({ safe: false, parameters: [] });
     expect(collect).toHaveBeenCalled();
   });
+
+  it('uses one database client for organization access, reference, and pins', async () => {
+    const database = { marker: 'shared' } as unknown as WorkerDb;
+    getPgDb.mockReturnValue(database);
+    access.mockResolvedValue('manage');
+    readReference.mockResolvedValue({
+      owner: { type: 'organization', id: organizationId },
+      configurationRevision: 3,
+    });
+    collect.mockResolvedValue({ safe: true, parameters: [] });
+    const harness = setup();
+    await expect(
+      harness.caller.getEnvironmentNetworkSecretPins({
+        environmentId,
+        kilocodeOrganizationId: organizationId,
+      })
+    ).resolves.toEqual({ safe: true, parameters: [] });
+    expect(getPgDb).toHaveBeenCalledTimes(1);
+    expect(access).toHaveBeenCalledWith(
+      database,
+      { type: 'organization', id: organizationId },
+      'customer-user'
+    );
+    expect(readReference).toHaveBeenCalledWith(database, environmentId);
+    expect(collect).toHaveBeenCalledWith(
+      harness.context.env,
+      database,
+      { type: 'organization', id: organizationId },
+      environmentId
+    );
+  });
 });
 
 describe('forwarded kilo-api environment build status reads', () => {

@@ -450,7 +450,7 @@ export const environmentHandlers = {
       if (body.repositories !== undefined) {
         assertMultiRepositoryAllocation(body.sandboxAllocation);
       }
-      const entries = await repositoryEntries(getPgDb(c.env), owner, selections);
+      const entries = await repositoryEntries(database, owner, selections);
       if (body.sandboxAllocation) {
         await assertEnvironmentAllocationOffered(
           c.env,

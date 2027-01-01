@@ -215,8 +215,9 @@ export const getEnvironmentNetworkSecretPins = protectedProcedure
     const owner: EnvironmentReference['owner'] = input.kilocodeOrganizationId
       ? { type: 'organization', id: input.kilocodeOrganizationId }
       : { type: 'user', id: ctx.userId };
+    const database = getPgDb(ctx.env);
     if (owner.type === 'organization') {
-      const access = await environmentActorAccess(getPgDb(ctx.env), owner, ctx.userId);
+      const access = await environmentActorAccess(database, owner, ctx.userId);
       if (access !== 'manage') {
         throw new TRPCError({
           code: 'FORBIDDEN',
@@ -225,19 +226,14 @@ export const getEnvironmentNetworkSecretPins = protectedProcedure
       }
       await requireInteractiveSessionSso(ctx.env, input.kilocodeOrganizationId);
     }
-    const reference = await readEnvironmentReference(getPgDb(ctx.env), input.environmentId);
+    const reference = await readEnvironmentReference(database, input.environmentId);
     if (
       reference !== null &&
       (reference.owner.type !== owner.type || reference.owner.id !== owner.id)
     ) {
       throw new TRPCError({ code: 'NOT_FOUND', message: 'Environment not found' });
     }
-    return await collectEnvironmentSecretPins(
-      ctx.env,
-      getPgDb(ctx.env),
-      owner,
-      input.environmentId
-    );
+    return await collectEnvironmentSecretPins(ctx.env, database, owner, input.environmentId);
   });
 
 /**

@@ -54,6 +54,9 @@ export async function readStreamTicketRefusalMessage(
   }
 }
 
+/** Default deadline applied when a caller does not supply its own `timeoutMs`. */
+export const DEFAULT_STREAM_TICKET_TIMEOUT_MS = 15_000;
+
 const MAX_RETRY_AFTER_MS = 60_000;
 
 function parseRetryAfterMs(headerValue: string | null): number | undefined {
@@ -167,7 +170,10 @@ export async function requestCloudAgentStreamTicket(
   options: StreamTicketRequestOptions
 ): Promise<{ ticket: string; expiresAt: number }> {
   const token = options.token;
-  const { signal, cleanup } = createRequestSignal(options.signal, options.timeoutMs);
+  const { signal, cleanup } = createRequestSignal(
+    options.signal,
+    options.timeoutMs ?? DEFAULT_STREAM_TICKET_TIMEOUT_MS
+  );
   try {
     let response: Response;
     try {

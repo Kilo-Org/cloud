@@ -81,35 +81,36 @@ export function slashCommandCatalogStatus(
     : undefined;
 }
 
-/**
- * Bound a catalog to the shared limits, giving up skill rows last.
- *
- * Skill rows survive the shared limits: non-skill rows fill the remaining count
- * budget in their original order, and if the payload is still over the byte
- * limit, non-skill rows are dropped from the end. When only skill rows remain
- * and the payload is still over the byte limit the skills are kept anyway, and
- * the result is flagged `overLimit` so the caller reports it. Only a skill row
- * past the catalog ceilings is dropped, and `dropped` counts it.
- */
-export function boundSlashCommandCatalog(commands: SlashCommandInfo[]): BoundedSlashCommandCatalog {
-  const entries: { command: SlashCommandInfo; bytes: number }[] = [];
+type CatalogEntry = { command: SlashCommandInfo; bytes: number };
+
+type BoundedEntries = {
+  kept: Uint8Array;
+  keptCount: number;
+  dropped: number;
+  overLimit: boolean;
+};
+
+function toCatalogEntry(command: SlashCommandInfo): CatalogEntry {
+  return { command, bytes: serializedEntryBytes(command) };
+}
+
+function boundCatalogEntries(entries: CatalogEntry[]): BoundedEntries {
   let skillCount = 0;
   // JSON array framing: `[]` is two bytes, and each comma between elements is one byte.
   let skillBytes = 2;
-  const pastCeiling = new Set<number>();
-  for (const [index, command] of commands.entries()) {
-    const bytes = serializedEntryBytes(command);
-    entries.push({ command, bytes });
-    if (command.source !== 'skill') continue;
+  const pastCeiling = new Uint8Array(entries.length);
+  for (let index = 0; index < entries.length; index += 1) {
+    const entry = entries[index];
+    if (entry.command.source !== 'skill') continue;
     if (
       skillCount >= SLASH_COMMAND_CATALOG_CEILING_COMMANDS ||
-      skillBytes + bytes + 1 > SLASH_COMMAND_CATALOG_CEILING_SERIALIZED_BYTES
+      skillBytes + entry.bytes + 1 > SLASH_COMMAND_CATALOG_CEILING_SERIALIZED_BYTES
     ) {
-      pastCeiling.add(index);
+      pastCeiling[index] = 1;
       continue;
     }
     skillCount += 1;
-    skillBytes += bytes + 1;
+    skillBytes += entry.bytes + 1;
   }
 
   const countBudget = Math.max(0, SLASH_COMMAND_CATALOG_MAX_COMMANDS - skillCount);
@@ -117,8 +118,9 @@ export function boundSlashCommandCatalog(commands: SlashCommandInfo[]): BoundedS
   let keptCount = 0;
   let nonSkillCount = 0;
   let totalBytes = 2;
-  for (const [index, entry] of entries.entries()) {
-    if (pastCeiling.has(index)) continue;
+  for (let index = 0; index < entries.length; index += 1) {
+    if (pastCeiling[index] === 1) continue;
+    const entry = entries[index];
     if (entry.command.source !== 'skill') {
       if (nonSkillCount >= countBudget) continue;
       nonSkillCount += 1;
@@ -134,20 +136,42 @@ export function boundSlashCommandCatalog(commands: SlashCommandInfo[]): BoundedS
     scan -= 1
   ) {
     const entry = entries[scan];
-    if (entry === undefined || kept[scan] === 0 || entry.command.source === 'skill') continue;
+    if (kept[scan] === 0 || entry.command.source === 'skill') continue;
     kept[scan] = 0;
     totalBytes -= entry.bytes + (keptCount > 1 ? 1 : 0);
     keptCount -= 1;
   }
 
-  const bounded =
-    keptCount === commands.length ? commands : commands.filter((_, index) => kept[index] === 1);
   return {
-    commands: bounded,
-    dropped: commands.length - keptCount,
+    kept,
+    keptCount,
+    dropped: entries.length - keptCount,
     overLimit:
       keptCount > SLASH_COMMAND_CATALOG_MAX_COMMANDS ||
       totalBytes > SLASH_COMMAND_CATALOG_MAX_SERIALIZED_BYTES,
+  };
+}
+
+/**
+ * Bound a catalog to the shared limits, giving up skill rows last.
+ *
+ * Skill rows survive the shared limits: non-skill rows fill the remaining count
+ * budget in their original order, and if the payload is still over the byte
+ * limit, non-skill rows are dropped from the end. When only skill rows remain
+ * and the payload is still over the byte limit the skills are kept anyway, and
+ * the result is flagged `overLimit` so the caller reports it. Only a skill row
+ * past the catalog ceilings is dropped, and `dropped` counts it.
+ */
+export function boundSlashCommandCatalog(commands: SlashCommandInfo[]): BoundedSlashCommandCatalog {
+  const entries = commands.map(toCatalogEntry);
+  const bounded = boundCatalogEntries(entries);
+  return {
+    commands:
+      bounded.keptCount === commands.length
+        ? commands
+        : commands.filter((_, index) => bounded.kept[index] === 1),
+    dropped: bounded.dropped,
+    overLimit: bounded.overLimit,
   };
 }
 
@@ -159,16 +183,38 @@ export function boundSlashCommandCatalog(commands: SlashCommandInfo[]): BoundedS
 export function boundSessionSlashCommandCatalog(
   commands: SlashCommandInfo[]
 ): BoundedSlashCommandCatalog {
-  const own = boundSlashCommandCatalog(commands);
-  const present = new Set(own.commands);
-  const appended = commandsOrDefault(own.commands).filter(command => !present.has(command));
+  const entries = commands.map(toCatalogEntry);
+  const ownBounded = boundCatalogEntries(entries);
+  const ownCommands =
+    ownBounded.keptCount === commands.length
+      ? commands
+      : commands.filter((_, index) => ownBounded.kept[index] === 1);
+  const own: BoundedSlashCommandCatalog = {
+    commands: ownCommands,
+    dropped: ownBounded.dropped,
+    overLimit: ownBounded.overLimit,
+  };
+  const appended = commandsOrDefault(ownCommands).slice(ownCommands.length);
   if (appended.length === 0) return own;
-  // Bounding drops rows from the end, so the appended rows lead here.
-  const together = boundSlashCommandCatalog([...appended, ...own.commands]);
-  const kept = new Set(together.commands);
-  const restored = appended.filter(command => !kept.has(command)).length;
+
+  // Bounding drops rows from the end, so the appended rows lead here. Reuse the measured own
+  // entries instead of serializing and byte-counting surviving rows a second time.
+  const togetherEntries: CatalogEntry[] = appended.map(toCatalogEntry);
+  for (let index = 0; index < entries.length; index += 1) {
+    if (ownBounded.kept[index] === 1) togetherEntries.push(entries[index]);
+  }
+  const together = boundCatalogEntries(togetherEntries);
+  let restored = 0;
+  for (let index = 0; index < appended.length; index += 1) {
+    if (together.kept[index] === 0) restored += 1;
+  }
+  const bounded: SlashCommandInfo[] = [];
+  for (let index = appended.length; index < togetherEntries.length; index += 1) {
+    if (together.kept[index] === 1) bounded.push(togetherEntries[index].command);
+  }
+  bounded.push(...appended);
   return {
-    commands: [...own.commands.filter(command => kept.has(command)), ...appended],
+    commands: bounded,
     dropped: own.dropped + together.dropped - restored,
     overLimit: together.overLimit || restored > 0,
   };

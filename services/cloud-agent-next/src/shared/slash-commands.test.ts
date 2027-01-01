@@ -11,6 +11,7 @@ import {
 import { describe, expect, it, vi } from 'vitest';
 import {
   boundSlashCommandCatalog,
+  boundSessionSlashCommandCatalog,
   slashCommandCatalogStatus,
   toSlashCommandInfo,
   commandsOrDefault,
@@ -482,6 +483,118 @@ describe('boundSlashCommandCatalog', () => {
       }
     } finally {
       stringifySpy.mockRestore();
+    }
+  });
+});
+
+describe('boundSessionSlashCommandCatalog', () => {
+  it('appends the compact session command after bounded rows and counts its place', () => {
+    const commands: SlashCommandInfo[] = Array.from(
+      { length: SLASH_COMMAND_CATALOG_MAX_COMMANDS },
+      (_, index) => ({ name: `row-${index}`, hints: [] })
+    );
+
+    const result = boundSessionSlashCommandCatalog(commands);
+
+    expect(result.commands).toHaveLength(SLASH_COMMAND_CATALOG_MAX_COMMANDS);
+    expect(result.commands[0]).toBe(commands[0]);
+    expect(result.commands.at(-1)).toMatchObject({ name: 'compact' });
+    expect(result.commands.some(command => command.name === 'row-255')).toBe(false);
+    expect(result.dropped).toBe(1);
+    expect(result.overLimit).toBe(false);
+  });
+
+  it('does not append a duplicate when the live catalog already has the session command', () => {
+    const compact: SlashCommandInfo = {
+      name: 'compact',
+      description: 'live compact',
+      hints: [],
+    };
+    const commands: SlashCommandInfo[] = [compact, { name: 'review', hints: [] }];
+
+    const result = boundSessionSlashCommandCatalog(commands);
+
+    expect(result.commands).toBe(commands);
+    expect(result.commands.filter(command => command.name === 'compact')).toEqual([compact]);
+    expect(result.dropped).toBe(0);
+    expect(result.overLimit).toBe(false);
+  });
+
+  it('reports overLimit for a full skill catalog while restoring the session command', () => {
+    const skills: SlashCommandInfo[] = Array.from(
+      { length: SLASH_COMMAND_CATALOG_MAX_COMMANDS },
+      (_, index) => ({ name: `skill-${index}`, source: 'skill', hints: [] })
+    );
+
+    const result = boundSessionSlashCommandCatalog(skills);
+
+    expect(result.commands).toHaveLength(SLASH_COMMAND_CATALOG_MAX_COMMANDS + 1);
+    expect(result.commands.slice(0, -1)).toEqual(skills);
+    expect(result.commands.at(-1)).toMatchObject({ name: 'compact' });
+    expect(result.dropped).toBe(0);
+    expect(result.overLimit).toBe(true);
+  });
+
+  it('restores a dropped session command at the end after oversized skills', () => {
+    const skill: SlashCommandInfo = {
+      name: 'big-skill',
+      description: 'x'.repeat(SLASH_COMMAND_CATALOG_MAX_SERIALIZED_BYTES + 1),
+      source: 'skill',
+      hints: [],
+    };
+
+    const result = boundSessionSlashCommandCatalog([skill]);
+
+    expect(result.commands).toEqual([
+      skill,
+      { name: 'compact', description: 'compact the current session context', hints: [] },
+    ]);
+    expect(result.dropped).toBe(0);
+    expect(result.overLimit).toBe(true);
+  });
+
+  it('falls back to defaults plus compact when every row is dropped', () => {
+    const huge: SlashCommandInfo = {
+      name: 'huge',
+      description: 'x'.repeat(SLASH_COMMAND_CATALOG_MAX_SERIALIZED_BYTES),
+      hints: [],
+    };
+
+    const result = boundSessionSlashCommandCatalog([huge]);
+
+    expect(result.commands).toEqual(commandsOrDefault(undefined));
+    expect(result.dropped).toBe(1);
+    expect(result.overLimit).toBe(false);
+  });
+
+  it('serializes each input and appended row once without serializing the full catalog', () => {
+    const commands: SlashCommandInfo[] = Array.from({ length: 200 }, (_, index) => ({
+      name: `cmd-${index}`,
+      description: 'x'.repeat(1_500),
+      hints: [],
+    }));
+    const { result, calls } = (() => {
+      const stringifySpy = vi.spyOn(JSON, 'stringify');
+      try {
+        const bounded = boundSessionSlashCommandCatalog(commands);
+        return { result: bounded, calls: stringifySpy.mock.calls.slice() };
+      } finally {
+        stringifySpy.mockRestore();
+      }
+    })();
+
+    expect(result.commands).toHaveLength(commands.length + 1);
+    expect(result.commands.at(-1)).toMatchObject({ name: 'compact' });
+    expect(calls).toHaveLength(commands.length + 1);
+    const serializedRows = new Map<object, number>();
+    for (const call of calls) {
+      const value = call[0];
+      expect(Array.isArray(value)).toBe(false);
+      if (value && typeof value === 'object') {
+        const seen = (serializedRows.get(value) ?? 0) + 1;
+        expect(seen, 'row serialized more than once').toBe(1);
+        serializedRows.set(value, seen);
+      }
     }
   });
 });

@@ -1656,7 +1656,12 @@ it('binds Discord tickets to the admitted run and never extends its authority', 
   expect(await (await call(register, binding)).json()).toEqual({ reference });
   expect((await call(register, { ...binding, kiloSessionId: 'ses_other' })).status).toBe(403);
   expect((await call(register, { ...binding, deadline: absoluteDeadline + 1 })).status).toBe(403);
-  expect((await call(issueTicket, { reference })).status).toBe(401);
+  const wrongWorkload = await call(issueTicket, { reference });
+  expect(wrongWorkload.status).toBe(403);
+  expect(await wrongWorkload.json()).toEqual({ error: 'insufficient_scope' });
+  expect(wrongWorkload.headers.get('WWW-Authenticate')).toBe(
+    'Bearer realm="uts", error="insufficient_scope"'
+  );
   const first = discordStreamTicket.parse(
     await (await call(issueTicket, { reference }, 'web')).json()
   );

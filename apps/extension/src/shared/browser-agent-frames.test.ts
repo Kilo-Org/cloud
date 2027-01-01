@@ -14,6 +14,7 @@ import {
   readAgentScreenshotGeometry,
   readSensitiveFieldBoxes,
   readWithheldFrameBoxes,
+  renderAgentSnapshotLine,
   screenshotScale,
   withheldFramesOf,
   withheldFrameLine,
@@ -690,11 +691,43 @@ describe('scoped snapshot', () => {
     });
 
     expect(snapshot.lines).toStrictEqual([
-      { depth: 0, name: 'Submit', ref: 'e2', role: 'button' },
+      { attributes: '', depth: 0, name: 'Submit', ref: 'e2', role: 'button' },
       withheldFrameLine('https://pay.example.com', 0, 'e10'),
     ]);
     // The owner's ref is registered, so a targeted snapshot can resolve it.
     expect(snapshot.refs).toContainEqual({ backendNodeId: 10, ref: 'e10' });
+  });
+
+  it('renders AX attributes like the shared snapshot path', () => {
+    const snapshot = buildScopedSnapshot({
+      ownerFrameByBackendNodeId: new Map(),
+      readableTrees: new Map(),
+      topNodes: [
+        {
+          backendDOMNodeId: 5,
+          name: { value: 'Question' },
+          nodeId: '1',
+          properties: [{ name: 'level', value: { value: 2 } }],
+          role: { value: 'heading' },
+        },
+        {
+          backendDOMNodeId: 6,
+          name: { value: 'Accept' },
+          nodeId: '2',
+          properties: [
+            { name: 'disabled', value: { value: true } },
+            { name: 'checked', value: { value: true } },
+          ],
+          role: { value: 'checkbox' },
+        },
+      ],
+      withheld: new Map(),
+    });
+
+    expect(snapshot.lines.map(renderAgentSnapshotLine)).toStrictEqual([
+      '- heading "Question"[level=2]',
+      '- checkbox "Accept" [ref=e6][disabled][checked]',
+    ]);
   });
 
   it('nests lines, spliced frames and withheld frames only under printed lines', () => {
@@ -731,11 +764,11 @@ describe('scoped snapshot', () => {
     });
 
     expect(snapshot.lines).toStrictEqual([
-      { depth: 0, name: 'Dashboard', role: 'RootWebArea' },
-      { depth: 1, name: 'Submit', ref: 'e3', role: 'button' },
+      { attributes: '', depth: 0, name: 'Dashboard', role: 'RootWebArea' },
+      { attributes: '', depth: 1, name: 'Submit', ref: 'e3', role: 'button' },
       { depth: 1, name: 'idle', role: '', textLeaf: true },
-      { depth: 1, name: 'Widget', role: 'RootWebArea' },
-      { depth: 2, name: 'Pay', ref: 'e31', role: 'button' },
+      { attributes: '', depth: 1, name: 'Widget', role: 'RootWebArea' },
+      { attributes: '', depth: 2, name: 'Pay', ref: 'e31', role: 'button' },
       withheldFrameLine('https://ads.example.com', 1, 'e20'),
     ]);
   });
@@ -760,8 +793,8 @@ describe('scoped snapshot', () => {
     });
 
     expect(snapshot.lines).toStrictEqual([
-      { depth: 0, name: 'Dashboard', role: 'RootWebArea' },
-      { depth: 1, name: 'Help', role: 'navigation' },
+      { attributes: '', depth: 0, name: 'Dashboard', role: 'RootWebArea' },
+      { attributes: '', depth: 1, name: 'Help', role: 'navigation' },
     ]);
   });
 });

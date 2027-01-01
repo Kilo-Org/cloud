@@ -2385,8 +2385,8 @@ describe('Agent Profiles Router', () => {
                 name: 'member-server',
                 type: 'remote',
                 enabled: true,
-                config: { type: 'remote', url: 'https://member.example.com/mcp' },
-              } as never,
+                config: { url: 'https://member.example.com/mcp' },
+              },
             })
           );
 
@@ -2397,8 +2397,8 @@ describe('Agent Profiles Router', () => {
               name: 'admin-server',
               type: 'remote',
               enabled: true,
-              config: { type: 'remote', url: 'https://admin.example.com/mcp' },
-            } as never,
+              config: { url: 'https://admin.example.com/mcp' },
+            },
           });
 
           await expectMemberRejected(
@@ -2410,8 +2410,8 @@ describe('Agent Profiles Router', () => {
                 name: 'admin-server',
                 type: 'remote',
                 enabled: true,
-                config: { type: 'remote', url: 'https://member.example.com/mcp' },
-              } as never,
+                config: { url: 'https://member.example.com/mcp' },
+              },
             })
           );
         });
@@ -2428,10 +2428,9 @@ describe('Agent Profiles Router', () => {
               type: 'remote',
               enabled: true,
               config: {
-                type: 'remote',
                 url: 'https://gateway.example.com/mcp',
                 headers: { Authorization: 'Bearer original-value' },
-              } as never,
+              },
             },
           });
 
@@ -2445,10 +2444,9 @@ describe('Agent Profiles Router', () => {
               type: 'remote',
               enabled: true,
               config: {
-                type: 'remote',
                 url: 'https://gateway.example.com/mcp',
                 headers: { Authorization: MASKED_SECRET_VALUE },
-              } as never,
+              },
             },
           });
 
@@ -2464,10 +2462,9 @@ describe('Agent Profiles Router', () => {
                 type: 'remote',
                 enabled: true,
                 config: {
-                  type: 'remote',
                   url: 'https://other.example.com/mcp',
                   headers: { Authorization: MASKED_SECRET_VALUE },
-                } as never,
+                },
               },
             })
           ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
@@ -2485,10 +2482,9 @@ describe('Agent Profiles Router', () => {
               type: 'local',
               enabled: true,
               config: {
-                type: 'local',
                 command: ['node', 'server.js', '--config', 'my config.json'],
                 environment: { API_KEY: 'original-value' },
-              } as never,
+              },
             },
           });
 
@@ -2503,10 +2499,9 @@ describe('Agent Profiles Router', () => {
               type: 'local',
               enabled: false,
               config: {
-                type: 'local',
                 command: ['node', 'server.js', '--config', 'my config.json'],
                 environment: { API_KEY: MASKED_SECRET_VALUE },
-              } as never,
+              },
             },
           });
 
@@ -2520,10 +2515,9 @@ describe('Agent Profiles Router', () => {
                 type: 'local',
                 enabled: true,
                 config: {
-                  type: 'local',
                   command: ['node', 'other.js'],
                   environment: { API_KEY: MASKED_SECRET_VALUE },
-                } as never,
+                },
               },
             })
           ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
@@ -2539,10 +2533,9 @@ describe('Agent Profiles Router', () => {
                 type: 'remote',
                 enabled: true,
                 config: {
-                  type: 'remote',
                   url: 'https://gateway.example.com/mcp',
                   headers: { Authorization: MASKED_SECRET_VALUE },
-                } as never,
+                },
               },
             })
           ).rejects.toMatchObject({ code: 'BAD_REQUEST' });

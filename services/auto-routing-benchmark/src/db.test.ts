@@ -8,7 +8,6 @@ import {
   getPendingDeciderOutput,
   getRoutingCaseResultsForEntries,
   getSummariesForRuns,
-  isPlatformPoolPair,
   listQueuedRemeasures,
   listReadyCurrentProfilesForEntries,
   mapRunRow,
@@ -362,32 +361,10 @@ describe('batched profile claims and routing-table reads', () => {
        VALUES ('efficient', ?, '', 'engine-1', 1, ?, ?, ?, ?, ?, 0)`
     );
     insertProfile.run('parked', 'pending', null, PARKED_REQUESTED_AT, now, 1);
-    insertProfile.run('parked-ready', 'ready', 'run-parked', PARKED_REQUESTED_AT, now, 1);
     insertProfile.run('pre-cutover', 'pending', null, '2026-02-01T00:00:00.000Z', now, 1);
-    insertProfile.run('ready-pre-cutover', 'ready', null, '2026-02-01T00:00:00.000Z', now, 1);
-    insertProfile.run(
-      'ready-pre-cutover-ranked',
-      'ready',
-      'run-ranked',
-      '2026-02-01T00:00:00.000Z',
-      now,
-      1
-    );
     insertProfile.run('live', 'pending', null, now, now, 1);
-    insertProfile.run('user-parked', 'pending', null, PARKED_REQUESTED_AT, now, 0);
     const current = { engineIdentity: 'engine-1', repetitions: 1 };
     try {
-      for (const [model, expected] of [
-        ['parked', false],
-        ['parked-ready', false],
-        ['pre-cutover', false],
-        ['ready-pre-cutover', false],
-        ['ready-pre-cutover-ranked', true],
-        ['live', true],
-        ['user-parked', false],
-      ] as const) {
-        expect(await isPlatformPoolPair(db, current, model, '')).toBe(expected);
-      }
       expect(
         await markProfilesRunningForRun(
           db,

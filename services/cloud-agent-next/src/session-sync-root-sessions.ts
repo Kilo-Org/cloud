@@ -190,13 +190,10 @@ async function readSummaries(
     logUnavailable('tenant_discovery_failed');
     return null;
   }
-  const limit = params.limit ?? 100;
-  const target = Math.min(limit + 1, ROOT_SESSION_ROW_CAP);
-  const unfiltered =
-    cursor === undefined && params.start === undefined && params.workspaceId === undefined;
-  const pageLimit = unfiltered
-    ? Math.min(target, SESSION_SYNC_LIST_MAX_LIMIT)
-    : SESSION_SYNC_LIST_MAX_LIMIT;
+  // Session Sync pages are ordered by last activity, not update time, so a recently updated
+  // summary can sit anywhere in a tenant's index. Every tenant is scanned up to the shared row
+  // cap before the merged rows are ordered by `updatedAt`.
+  const pageLimit = SESSION_SYNC_LIST_MAX_LIMIT;
   const start = params.start === undefined ? undefined : new Date(params.start).getTime();
   const cursorBound =
     cursor === undefined
@@ -206,7 +203,6 @@ async function readSummaries(
   let scannedRows = 0;
   for (const tenant of tenants) {
     let pageCursor: string | undefined;
-    let eligibleForTenant = 0;
     for (;;) {
       const page = await client.listSessionSummaries(params.userId, {
         version: 1,
@@ -235,7 +231,6 @@ async function readSummaries(
         scannedRows++;
         if (summary.cloudAgentSessionId !== null && summaryEligible(summary, cursorBound, start)) {
           summaries.push(summary);
-          eligibleForTenant++;
         }
         // The cap covers every tenant and every scanned row together, so tenants full of
         // unlistable rows cannot page indefinitely either.
@@ -245,11 +240,7 @@ async function readSummaries(
             .warn('Cloud Agent root sessions are truncated');
           return summaries;
         }
-        if (params.workspaceId === undefined && eligibleForTenant >= target) break;
       }
-      // A workspace filter is evaluated against workspace manifests after the summaries are
-      // collected, so it keeps paging until the global cap or the end of the tenant index.
-      if (params.workspaceId === undefined && eligibleForTenant >= target) break;
       if (page.value.nextCursor === null) break;
       pageCursor = page.value.nextCursor;
     }
@@ -334,6 +325,11 @@ async function readLegacyRootSessions(
   cursor: RootSessionsCursor | undefined
 ): Promise<Map<string, LegacyRootSession>> {
   const limit = params.limit ?? 100;
+  // Compare and order at the cursor's millisecond precision: `updated_at` stores microseconds,
+  // while the JS merge sorts millisecond-truncated timestamps and breaks ties by session id.
+  const updatedAtMillisecond = sql`date_trunc('milliseconds', ${cli_sessions_v2.updated_at})`;
+  const cursorUpdatedAt =
+    cursor === undefined ? undefined : new Date(cursor.updatedAt).toISOString();
   const rows = await getPgDb(env)
     .select({
       sessionId: cli_sessions_v2.session_id,
@@ -376,12 +372,12 @@ async function readLegacyRootSessions(
         params.start === undefined
           ? undefined
           : gte(cli_sessions_v2.updated_at, new Date(params.start).toISOString()),
-        cursor === undefined
+        cursor === undefined || cursorUpdatedAt === undefined
           ? undefined
           : or(
-              lt(cli_sessions_v2.updated_at, cursor.updatedAt),
+              sql`${updatedAtMillisecond} < ${cursorUpdatedAt}`,
               and(
-                eq(cli_sessions_v2.updated_at, cursor.updatedAt),
+                sql`${updatedAtMillisecond} = ${cursorUpdatedAt}`,
                 lt(cli_sessions_v2.session_id, cursor.sessionId)
               )
             ),
@@ -398,7 +394,7 @@ async function readLegacyRootSessions(
         )
       )
     )
-    .orderBy(desc(cli_sessions_v2.updated_at), desc(cli_sessions_v2.session_id))
+    .orderBy(desc(updatedAtMillisecond), desc(cli_sessions_v2.session_id))
     .limit(Math.min(limit + 1, ROOT_SESSION_ROW_CAP));
   return new Map(
     rows.flatMap(row =>

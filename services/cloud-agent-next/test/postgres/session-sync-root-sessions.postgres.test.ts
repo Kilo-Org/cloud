@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { eq, sql } from 'drizzle-orm';
 import { createDrizzleClient } from '@kilocode/db/client';
-import { cloud_agent_worktrees, kilocode_users } from '@kilocode/db/schema';
+import { cli_sessions_v2, cloud_agent_worktrees, kilocode_users } from '@kilocode/db/schema';
 import { listHostedRootSessions } from '../../src/session-sync-root-sessions.js';
 import type { Env } from '../../src/types.js';
 
@@ -92,4 +92,52 @@ it('places a listed session while another workspace has a malformed manifest', a
   expect(page?.items).toEqual([
     expect.objectContaining({ kiloSessionId: chat.sessionId, workspaceId: worktreeId }),
   ]);
+
+  const legacyUserId = `oauth/legacy-roots-${randomUUID()}`;
+  const prefix = randomUUID().replace(/-/g, '').slice(0, 24);
+  const laterSessionId = `ses_${prefix}02`;
+  const earlierSessionId = `ses_${prefix}01`;
+  await client.db.insert(kilocode_users).values({
+    id: legacyUserId,
+    google_user_email: `${randomUUID()}@example.test`,
+    google_user_name: 'Legacy root sessions fixture',
+    google_user_image_url: '',
+    stripe_customer_id: '',
+  });
+  await client.db.insert(cli_sessions_v2).values([
+    {
+      session_id: laterSessionId,
+      kilo_user_id: legacyUserId,
+      cloud_agent_session_id: `workspace_${randomUUID()}`,
+      created_on_platform: 'cloud-agent-web',
+      updated_at: '2030-01-01T00:00:00.100002+00',
+    },
+    {
+      session_id: earlierSessionId,
+      kilo_user_id: legacyUserId,
+      cloud_agent_session_id: `workspace_${randomUUID()}`,
+      created_on_platform: 'cloud-agent-web',
+      updated_at: '2030-01-01T00:00:00.100001+00',
+    },
+  ]);
+  try {
+    const first = await listHostedRootSessions(env, undefined, {
+      userId: legacyUserId,
+      organizationId: null,
+      limit: 1,
+    });
+    expect(first?.items.map(item => item.kiloSessionId)).toEqual([laterSessionId]);
+    expect(first?.nextCursor).not.toBeNull();
+
+    const second = await listHostedRootSessions(env, undefined, {
+      userId: legacyUserId,
+      organizationId: null,
+      limit: 1,
+      cursor: first?.nextCursor ?? undefined,
+    });
+    expect(second?.items[0]?.kiloSessionId).toBe(earlierSessionId);
+  } finally {
+    await client.db.delete(cli_sessions_v2).where(eq(cli_sessions_v2.kilo_user_id, legacyUserId));
+    await client.db.delete(kilocode_users).where(eq(kilocode_users.id, legacyUserId));
+  }
 });

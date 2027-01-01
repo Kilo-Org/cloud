@@ -160,7 +160,7 @@ describe('listHostedRootSessions discovery', () => {
         version: 1,
         tenant: { type: 'user', id: USER_ID },
         cloudAgentOnly: true,
-        limit: 101,
+        limit: 200,
       },
     ]);
   });
@@ -180,7 +180,7 @@ describe('listHostedRootSessions discovery', () => {
         version: 1,
         tenant: { type: 'organization', id: ORG_ID },
         cloudAgentOnly: true,
-        limit: 101,
+        limit: 200,
       },
     ]);
   });
@@ -241,7 +241,7 @@ describe('listHostedRootSessions discovery', () => {
 
     await listHostedRootSessions(env, undefined, { userId: USER_ID, organizationId: undefined });
 
-    expect(summaries.requests).toHaveLength(20);
+    expect(summaries.requests).toHaveLength(10);
   });
 
   it('asks the workspace registry only for the listed sessions', async () => {
@@ -322,7 +322,7 @@ describe('listHostedRootSessions discovery', () => {
     expect(logged).not.toContain('password');
   });
 
-  it('bounds the Session Sync request to the page size when absent filters need no scan', async () => {
+  it('uses full Session Sync pages even when no cursor, start, or workspace filter is present', async () => {
     pgResults.rows = [[], []];
 
     await listHostedRootSessions(env, undefined, {
@@ -331,7 +331,7 @@ describe('listHostedRootSessions discovery', () => {
       limit: 25,
     });
 
-    expect(summaries.requests[0]?.limit).toBe(26);
+    expect(summaries.requests[0]?.limit).toBe(200);
   });
 
   it('uses full Session Sync pages when a cursor, start, or workspace filter is present', async () => {
@@ -357,10 +357,10 @@ describe('listHostedRootSessions discovery', () => {
     }
   });
 
-  it('filters cursor and start rows as pages arrive and stops each tenant at limit + 1', async () => {
+  it('filters cursor and start rows as pages arrive and keeps paging past limit + 1 eligible rows', async () => {
     const cursorId = 'ses_cccccccccccccccccccccccccc';
     const cursor = encodeCloudAgentRootSessionsCursor({
-      updatedAt: new Date(5_000).toISOString(),
+      updatedAt: new Date(9_000).toISOString(),
       sessionId: cursorId,
     });
     const eligibleOlderTime = 'ses_aa000000000000000000000000';
@@ -374,17 +374,16 @@ describe('listHostedRootSessions discovery', () => {
     summaries.responses = [
       {
         summaries: [
-          withId('ses_bbbbbbbbbbbbbbbbbbbbbbbbbb', 6_000),
+          withId('ses_bbbbbbbbbbbbbbbbbbbbbbbbbb', 9_500),
           withId('ses_cccccccccccccccccccccccccc', 1_000),
-          withId('ses_dddddddddddddddddddddddddd', 5_000),
+          withId('ses_dddddddddddddddddddddddddd', 9_000),
           withId(eligibleOlderTime, 4_000),
-          withId(eligibleSameTime, 5_000),
           withId('ses_eeeeeeeeeeeeeeeeeeeeeeeeee', 3_000),
         ],
         nextCursor: 'page-2',
       },
       {
-        summaries: [withId('ses_ffffffffffffffffffffffff', 1_000)],
+        summaries: [withId(eligibleSameTime, 9_000), withId('ses_ffffffffffffffffffffffff', 1_000)],
         nextCursor: null,
       },
     ];
@@ -398,7 +397,7 @@ describe('listHostedRootSessions discovery', () => {
       start: 2_000,
     });
 
-    expect(summaries.requests).toHaveLength(1);
+    expect(summaries.requests).toHaveLength(2);
     expect(page?.items.map(item => item.kiloSessionId)).toEqual([eligibleSameTime]);
     const [placementJoinTable] = pgConditions.joinTables;
     if (!(placementJoinTable instanceof SQL)) throw new Error('Expected a manifest join table');
@@ -408,6 +407,7 @@ describe('listHostedRootSessions discovery', () => {
     expect(params).not.toContain('ses_bbbbbbbbbbbbbbbbbbbbbbbbbb');
     expect(params).not.toContain('ses_cccccccccccccccccccccccccc');
     expect(params).not.toContain('ses_dddddddddddddddddddddddddd');
+    expect(params).not.toContain('ses_eeeeeeeeeeeeeeeeeeeeeeeeee');
   });
 
   it('keeps paging past summaries without a cloud agent id instead of ending early', async () => {
@@ -446,6 +446,7 @@ describe('listHostedRootSessions discovery', () => {
         ],
         nextCursor: 'page-3',
       },
+      { summaries: [], nextCursor: null },
     ];
     pgResults.rows = [[], []];
 
@@ -455,7 +456,7 @@ describe('listHostedRootSessions discovery', () => {
       limit: 1,
     });
 
-    expect(summaries.requests).toHaveLength(2);
+    expect(summaries.requests).toHaveLength(3);
     expect(page?.items.map(item => item.kiloSessionId)).toEqual(['ses_00000000000000000000000003']);
     expect(page?.nextCursor).not.toBeNull();
   });
@@ -556,7 +557,12 @@ describe('listHostedRootSessions discovery', () => {
     const legacyQuery = new PgDialect().sqlToQuery(legacyCondition);
     expect(legacyQuery.sql).toContain('"cloud_agent_worktree_id" = ');
     expect(legacyQuery.sql).toContain('"updated_at" >= ');
-    expect(legacyQuery.sql).toContain('"updated_at" < ');
+    expect(legacyQuery.sql).toContain(
+      `date_trunc('milliseconds', "cli_sessions_v2"."updated_at") < `
+    );
+    expect(legacyQuery.sql).toContain(
+      `date_trunc('milliseconds', "cli_sessions_v2"."updated_at") = `
+    );
     expect(legacyQuery.sql).toContain('"session_id" < ');
     const legacyParams = sqlParams(legacyCondition);
     expect(legacyParams).toContain(workspaceId);
@@ -574,7 +580,9 @@ describe('listHostedRootSessions discovery', () => {
       if (!(arg instanceof SQL)) throw new Error('Expected a SQL ordering expression');
       return new PgDialect().sqlToQuery(arg).sql;
     });
-    expect(legacyOrderSql?.[0]).toMatch(/"updated_at"\s+desc/i);
+    expect(legacyOrderSql?.[0]).toMatch(
+      /date_trunc\('milliseconds',\s+"cli_sessions_v2"\."updated_at"\)\s+desc/i
+    );
     expect(legacyOrderSql?.[1]).toMatch(/"session_id"\s+desc/i);
 
     const placementCondition = pgConditions.values.find(condition => {

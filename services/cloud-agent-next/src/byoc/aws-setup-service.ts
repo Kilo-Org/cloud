@@ -15,6 +15,17 @@ import type { CloudAgentNextSecretsEnv } from '../secrets.js';
 
 type SetupFailureStage = 'kilo_role' | 'customer_role' | 'external_id_probe' | 'stack' | 'template';
 
+/**
+ * Internal cancellation for speculative setup work whose result is already discarded. It must not
+ * be reported as a customer-visible AWS setup failure.
+ */
+export class AwsSetupDiscardedError extends Error {
+  constructor() {
+    super('AWS setup work was discarded');
+    this.name = 'AwsSetupDiscardedError';
+  }
+}
+
 function setupFailure(
   stage: SetupFailureStage,
   code: AwsSetupError['code'],
@@ -61,6 +72,7 @@ export function createAwsSetupService(
     try {
       return await safeRead(() => assumeAwsKiloRole(env, input.ctx, fetcher, signal), signal);
     } catch (error) {
+      if (error instanceof AwsSetupDiscardedError) throw error;
       throw setupFailure('kilo_role', AWS_SETUP_UNAVAILABLE_CODE, error);
     }
   }
@@ -99,6 +111,7 @@ export function createAwsSetupService(
       granted = await primary;
     } catch (error) {
       probeController.abort();
+      if (error instanceof AwsSetupDiscardedError) throw error;
       // A timeout or AWS outage is not a trust-policy problem the customer can fix.
       if (signal.aborted || isTransientAwsRequestError(error))
         throw setupFailure('customer_role', AWS_SETUP_UNAVAILABLE_CODE, error);
@@ -108,6 +121,7 @@ export function createAwsSetupService(
     const rejected = probeResults.find(probe => probe.status === 'rejected');
     const reasonOf = (probe: PromiseSettledResult<AwsCredentials>): unknown =>
       probe.status === 'rejected' ? (probe.reason as unknown) : undefined;
+    if (signal.reason instanceof AwsSetupDiscardedError) throw signal.reason;
     if (probeResults.some(probe => probe.status === 'fulfilled'))
       throw setupFailure('external_id_probe', 'byoc_aws_external_id_not_enforced');
     const transient = probeResults.find(

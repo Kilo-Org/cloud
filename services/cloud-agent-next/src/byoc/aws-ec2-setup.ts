@@ -57,7 +57,7 @@ import {
   type AwsEc2StackParameter,
   type AwsEc2TierSupport,
 } from './aws-ec2-stack.js';
-import { createAwsSetupService } from './aws-setup-service.js';
+import { AwsSetupDiscardedError, createAwsSetupService } from './aws-setup-service.js';
 import { readAwsEc2HostAmiIds, readAwsEc2Release } from './aws-ec2-release-config.js';
 import { readAwsBootstrapConfiguration, readAwsKiloRoleArn } from './aws-account-access.js';
 import { AwsSetupError, ByocAwsProviderError } from './aws-errors.js';
@@ -416,6 +416,24 @@ export async function openAwsEc2PutSecretValue(input: {
   );
 }
 
+function rejectOnAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  signal.throwIfAborted();
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason);
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      value => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(value);
+      },
+      error => {
+        signal.removeEventListener('abort', onAbort);
+        reject(error);
+      }
+    );
+  });
+}
+
 export function createAwsEc2SetupService(env: Env, ctx?: SecretsExecutionContext) {
   const transport = createAwsSetupService(env, { ctx });
   const keys = cloudAgentEnvelopeKeys(env, 'byoc-credentials');
@@ -544,7 +562,7 @@ export function createAwsEc2SetupService(env: Env, ctx?: SecretsExecutionContext
     const addressSignal = AbortSignal.any([signal, addressController.signal]);
     // Resolve the stack and verify its launch template while the live address lookup is already
     // in flight. Keep the resolver error as the winning failure when both reject.
-    const resolvedPromise = input.resolve(client);
+    const resolvedPromise = Promise.resolve().then(() => input.resolve(client));
     let addressPromise: Promise<AwsEc2Address | undefined>;
     try {
       addressPromise = Promise.resolve(client.describeAddressDetails(allocationId, addressSignal));
@@ -818,7 +836,7 @@ export function createAwsEc2SetupService(env: Env, ctx?: SecretsExecutionContext
           sealed,
         });
       } catch (error) {
-        prepController.abort();
+        prepController.abort(new AwsSetupDiscardedError());
         if (error instanceof AwsSetupError) throw error;
         // Cloud KMS outages, auth refusals, and missing bindings are ours, not the customer's AWS stack.
         if (
@@ -863,11 +881,22 @@ export function createAwsEc2SetupService(env: Env, ctx?: SecretsExecutionContext
       }
     },
   };
-  async function readConfig(binding: AwsSetupBinding, envelope: unknown, roleArn: string) {
+  async function readConfig(
+    binding: AwsSetupBinding,
+    envelope: unknown,
+    roleArn: string,
+    signal?: AbortSignal
+  ) {
+    signal?.throwIfAborted();
     requireAwsSetupEnrollment(env, binding.owner);
-    const config = awsEc2ByocConfigurationSchema.parse(
-      await read(envelope, awsEc2ConfigurationEnvelope(binding.owner, binding.credentialId))
+    const decrypted = read(
+      envelope,
+      awsEc2ConfigurationEnvelope(binding.owner, binding.credentialId)
     );
+    const config = awsEc2ByocConfigurationSchema.parse(
+      await (signal ? rejectOnAbort(decrypted, signal) : decrypted)
+    );
+    signal?.throwIfAborted();
     if (roleArn !== config.roleArn) throw new AwsSetupError('byoc_aws_stack_mismatch');
     return config;
   }
@@ -878,7 +907,8 @@ export function createAwsEc2SetupService(env: Env, ctx?: SecretsExecutionContext
     roleArn: string,
     signal: AbortSignal
   ) {
-    const config = await readConfig(binding, envelope, roleArn);
+    const config = await readConfig(binding, envelope, roleArn, signal);
+    signal.throwIfAborted();
     const credentials = await transport.customer(roleArn, config.externalId, signal);
     return { config, credentials };
   }

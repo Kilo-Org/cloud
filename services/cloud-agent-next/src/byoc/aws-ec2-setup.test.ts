@@ -34,6 +34,7 @@ import {
   openAwsEc2PutSecretValue,
 } from './aws-ec2-setup.js';
 import { cloudAgentEnvelopeKeys } from '../kms-envelope.js';
+import { logger } from '../logger.js';
 import { fakeKmsBinding } from '../../test/helpers/fake-kms.js';
 import { assertAwsEc2Stack } from './aws-ec2-stack.js';
 import { AwsSetupError, ByocAwsProviderError } from './aws-errors.js';
@@ -1080,7 +1081,10 @@ describe('updateInstructions staged v1->v2 migration gate', () => {
         ) {
           addressStarted.resolve();
           await addressGate.promise;
-          return new Response('failed', { status: 500 });
+          return new Response('failed', {
+            status: 500,
+            headers: { 'x-amzn-errortype': 'RequestRejected' },
+          });
         }
         return baseFetch(input, init);
       })
@@ -1091,9 +1095,13 @@ describe('updateInstructions staged v1->v2 migration gate', () => {
       f.roleArn
     );
     await Promise.all([templateStarted.promise, addressStarted.promise]);
+    addressGate.resolve();
+    // Let the address lookup finish rejecting before the template failure is released so the
+    // earlier address failure is actually available to the resolver.
+    await new Promise(resolve => setTimeout(resolve, 0));
     templateGate.resolve();
     await expect(result).rejects.toMatchObject({ code: 'byoc_aws_setup_unavailable' });
-    addressGate.resolve();
+    await new Promise(resolve => setTimeout(resolve, 0));
   });
 
   it('starts the live address lookup while revalidation template validation is pending', async () => {
@@ -1152,13 +1160,18 @@ describe('updateInstructions staged v1->v2 migration gate', () => {
           body.includes('Action=DescribeAddresses')
         ) {
           addressStarted.resolve();
-          return new Response('failed', { status: 500 });
+          return new Response('failed', {
+            status: 500,
+            headers: { 'x-amzn-errortype': 'RequestRejected' },
+          });
         }
         return baseFetch(input, init);
       })
     );
     const result = createAwsEc2SetupService(f.env).revalidate(f.binding, f.envelope, f.roleArn);
     await Promise.all([templateStarted.promise, addressStarted.promise]);
+    // Wait until the address lookup has settled with its failure before releasing the resolver.
+    await new Promise(resolve => setTimeout(resolve, 0));
     templateGate.resolve();
     await expect(result).rejects.toMatchObject({ code: 'byoc_aws_stack_mismatch' });
   });
@@ -1366,6 +1379,143 @@ describe('updateInstructions staged v1->v2 migration gate', () => {
         )
       ).rejects.toMatchObject({ code: scenario.code });
       expect(ssmRequests).toHaveLength(0);
+    });
+
+    it('cancels pending config preparation without STS work or warnings when the value is rejected', async () => {
+      const f = sealedConnectedFixture(2);
+      const baseFetch = globalThis.fetch;
+      const kms = fakeKmsBinding();
+      const configEnvelope = await sealConfig(f, kms);
+      const previous = previousRef(f);
+      const valueEnvelope = await kms.seal(
+        'byoc-credentials',
+        'network-value',
+        awsEc2PutSecretAad({ userId: 'owner-2' }, previous)
+      );
+      const configAadBase64 = Buffer.from(
+        awsEc2ConfigurationEnvelope(f.binding.owner, f.binding.credentialId).aad,
+        'utf8'
+      ).toString('base64');
+      const configGate = deferred<void>();
+      const configStarted = deferred<void>();
+      const wrappedBinding: GcpFederatedBinding = {
+        async fetch(input, init) {
+          const url = String(input instanceof Request ? input.url : input);
+          const body =
+            typeof init?.body === 'string'
+              ? (JSON.parse(init.body) as { additionalAuthenticatedData?: string })
+              : {};
+          if (url.endsWith(':decrypt') && body.additionalAuthenticatedData === configAadBase64) {
+            configStarted.resolve();
+            await configGate.promise;
+          }
+          return kms.binding.fetch(input, init);
+        },
+      };
+      let stsRequests = 0;
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+          const url = input instanceof Request ? input.url : String(input);
+          if (url.includes('sts.us-east-1.amazonaws.com')) stsRequests += 1;
+          return baseFetch(input, init);
+        })
+      );
+      const warn = vi.fn();
+      const withFields = vi.spyOn(logger, 'withFields').mockReturnValue({ warn } as never);
+      try {
+        const result = createAwsEc2SetupService(envWith(f, wrappedBinding)).putSecret(
+          f.binding,
+          configEnvelope,
+          f.roleArn,
+          previous,
+          valueEnvelope
+        );
+        await configStarted.promise;
+        await expect(result).rejects.toMatchObject({ code: 'byoc_aws_secret_unavailable' });
+        expect(stsRequests).toBe(0);
+        configGate.resolve();
+        await new Promise(resolve => setTimeout(resolve, 0));
+        expect(stsRequests).toBe(0);
+        expect(warn).not.toHaveBeenCalled();
+      } finally {
+        withFields.mockRestore();
+        configGate.resolve();
+      }
+    });
+
+    it('cancels speculative STS preparation silently when the value is rejected', async () => {
+      const f = sealedConnectedFixture(2);
+      const baseFetch = globalThis.fetch;
+      const kms = fakeKmsBinding();
+      const configEnvelope = await sealConfig(f, kms);
+      const previous = previousRef(f);
+      const valueEnvelope = await kms.seal(
+        'byoc-credentials',
+        'network-value',
+        awsEc2PutSecretAad(f.binding.owner, previous)
+      );
+      const valueAadBase64 = Buffer.from(
+        awsEc2PutSecretAad(f.binding.owner, previous),
+        'utf8'
+      ).toString('base64');
+      const valueGate = deferred<void>();
+      const valueStarted = deferred<void>();
+      const stsStarted = deferred<void>();
+      const wrappedBinding: GcpFederatedBinding = {
+        async fetch(input, init) {
+          const url = String(input instanceof Request ? input.url : input);
+          const body =
+            typeof init?.body === 'string'
+              ? (JSON.parse(init.body) as { additionalAuthenticatedData?: string })
+              : {};
+          if (url.endsWith(':decrypt') && body.additionalAuthenticatedData === valueAadBase64) {
+            valueStarted.resolve();
+            await valueGate.promise;
+            return new Response(JSON.stringify({ error: { code: 400, message: 'rejected' } }), {
+              status: 400,
+            });
+          }
+          return kms.binding.fetch(input, init);
+        },
+      };
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+          const url = input instanceof Request ? input.url : String(input);
+          if (url.includes('sts.us-east-1.amazonaws.com')) {
+            stsStarted.resolve();
+            return new Promise<Response>((_, reject) => {
+              const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
+              if (signal?.aborted) {
+                reject(signal.reason);
+                return;
+              }
+              signal?.addEventListener('abort', () => reject(signal.reason), { once: true });
+            });
+          }
+          return baseFetch(input, init);
+        })
+      );
+      const warn = vi.fn();
+      const withFields = vi.spyOn(logger, 'withFields').mockReturnValue({ warn } as never);
+      try {
+        const result = createAwsEc2SetupService(envWith(f, wrappedBinding)).putSecret(
+          f.binding,
+          configEnvelope,
+          f.roleArn,
+          previous,
+          valueEnvelope
+        );
+        await Promise.all([valueStarted.promise, stsStarted.promise]);
+        valueGate.resolve();
+        await expect(result).rejects.toMatchObject({ code: 'byoc_aws_secret_unavailable' });
+        await new Promise(resolve => setTimeout(resolve, 0));
+        expect(warn).not.toHaveBeenCalled();
+      } finally {
+        withFields.mockRestore();
+        valueGate.resolve();
+      }
     });
   });
 });

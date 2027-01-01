@@ -1,8 +1,9 @@
 /* eslint-disable import/first, jest/no-hooks, jest/no-untyped-mock-factory, no-unsafe-type-assertion, vitest/prefer-import-in-mock -- test fixture constraints */
 // @vitest-environment jsdom
 
+import { StrictMode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, waitFor } from '@testing-library/react';
 
 vi.mock('#imports', () => ({ storage: {} }));
 
@@ -185,17 +186,38 @@ describe('analytics settings row', () => {
     expect(toggle.disabled).toBe(true);
   });
 
-  it('does not update state when unmounted before the initial load resolves', async () => {
-    const load = Promise.withResolvers<boolean>();
-    mockLoadAnalyticsOptOut.mockReturnValueOnce(load.promise);
-    const errorSpy = vi.spyOn(console, 'error').mockReturnValue();
+  it('ignores a stale initial load that resolves after the active StrictMode load', async () => {
+    const staleLoad = Promise.withResolvers<boolean>();
+    const activeLoad = Promise.withResolvers<boolean>();
+    mockLoadAnalyticsOptOut
+      .mockReturnValueOnce(staleLoad.promise)
+      .mockReturnValueOnce(activeLoad.promise);
 
-    const { unmount } = renderRow();
-    unmount();
-    load.resolve(true);
-    await load.promise;
+    const view = render(
+      <StrictMode>
+        <AnalyticsSettingsRow userEmail="user@example.com" />
+      </StrictMode>
+    );
+    const toggle = view.getByLabelText(TOGGLE_NAME) as HTMLButtonElement;
 
-    expect(errorSpy).not.toHaveBeenCalled();
+    await act(async () => {
+      activeLoad.resolve(false);
+      await activeLoad.promise;
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(toggle.disabled).toBe(false);
+    expect(toggle.getAttribute('aria-checked')).toBe('true');
+
+    await act(async () => {
+      staleLoad.resolve(true);
+      await staleLoad.promise;
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(toggle.getAttribute('aria-checked')).toBe('true');
   });
 
   it('retries the read and enables the toggle once it succeeds', async () => {

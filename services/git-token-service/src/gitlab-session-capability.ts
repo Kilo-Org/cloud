@@ -556,9 +556,11 @@ export function validateGitLabSessionCapabilityPath(
         decodedProjectSelector === String(session.source.projectId));
     if (!selectorMatches) return { failure: 'repository_mismatch', authSurface: 'api' };
     // Only the exact project root (no following segments) answers reads only.
-    // Any empty or disallowed segment (rejecting decoded slashes on
-    // keyword/ID segments, backslashes, nested percent-encoding, control
-    // characters, encoded dot segments, and leading dots) is refused.
+    // Empty segments and unsafe decoded segments (exact '.' or '..',
+    // backslashes, nested percent-encoding, and ASCII control characters
+    // <= 0x1f or 0x7f) are refused here. Decoded slashes and leading dots are
+    // rejected only by stricter downstream keyword, ID, identifier, and archive
+    // matchers; encoded-path segments allow dotfiles.
     if (
       remainingSegments.some(segment => segment === '') ||
       decodedSegments.some(segment => isUnsafeDecodedGitLabSegment(segment))

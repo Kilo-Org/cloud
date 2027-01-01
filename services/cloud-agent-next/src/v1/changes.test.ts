@@ -434,10 +434,13 @@ describe('the legacy session capture fallback', () => {
     ]);
     const gates = new Map<string, ReturnType<typeof deferred<SessionStates>>>();
     const started: string[] = [];
+    const calls: Array<{ id: string; options: unknown }> = [];
     let active = 0;
     let maxActive = 0;
     mocks.getSandboxSessionStub.mockImplementation((_env: Env, _owner: string, id: string) => ({
-      getWorktreeChangeStates: vi.fn(() => {
+      getWorktreeChangeStates: vi.fn((options?: { seedLegacy?: boolean }) => {
+        calls.push({ id, options });
+        if (started.includes(id)) return Promise.resolve({ snapshot, states: [] });
         started.push(id);
         active++;
         maxActive = Math.max(maxActive, active);
@@ -468,6 +471,13 @@ describe('the legacy session capture fallback', () => {
     gates.get('session_14')!.resolve({ snapshot, states: [] });
     await expect(pending).resolves.toMatchObject({ revision: 101 });
     expect(mocks.getSandboxSessionStub).not.toHaveBeenCalledWith(env, 'user_test', '');
+    expect(calls.filter(call => call.options !== undefined).map(call => call.id)).toEqual(
+      ids.slice(1)
+    );
+    expect(calls.filter(call => call.options === undefined).map(call => call.id)).toEqual([
+      'session_1',
+      'session_14',
+    ]);
   });
 
   it('returns the earliest chat hit even when a later probe settles first', async () => {
@@ -479,7 +489,7 @@ describe('the legacy session capture fallback', () => {
       gates.set(id, gate);
       return {
         getWorktreeChangeStates: vi.fn(() => {
-          started.push(id);
+          if (!started.includes(id)) started.push(id);
           return gate.promise;
         }),
       };
@@ -537,7 +547,7 @@ describe('the legacy session capture fallback', () => {
       gates.set(id, gate);
       return {
         getWorktreeChangeStates: vi.fn(() => {
-          started.push(id);
+          if (!started.includes(id)) started.push(id);
           return gate.promise;
         }),
       };
@@ -640,7 +650,7 @@ describe('the legacy session capture fallback', () => {
       gates.set(id, gate);
       const stub = legacySession();
       stub.getWorktreeChangeStates.mockImplementation(() => {
-        started.push(id);
+        if (!started.includes(id)) started.push(id);
         return gate.promise;
       });
       stubs.set(id, stub);
@@ -670,7 +680,7 @@ describe('the legacy session capture fallback', () => {
     expect(stubs.get('session_3')?.getWorktreeFile).not.toHaveBeenCalled();
   });
 
-  it('keeps a stale tuple as revision_mismatch when a concurrent probe promoted the shared capture', async () => {
+  it('keeps a stale tuple as revision_mismatch from the winning session', async () => {
     const control = controlStub({ file: { status: 'not_captured' } });
     mocks.listWorkspaceChats.mockResolvedValue(chats('session_1', 'session_2', 'session_3'));
     const gates = new Map<string, ReturnType<typeof deferred<SessionStates>>>();
@@ -681,7 +691,7 @@ describe('the legacy session capture fallback', () => {
       gates.set(id, gate);
       return {
         getWorktreeChangeStates: vi.fn(() => {
-          started.push(id);
+          if (!started.includes(id)) started.push(id);
           return gate.promise;
         }),
         getWorktreeFile: selectedFile,
@@ -713,6 +723,63 @@ describe('the legacy session capture fallback', () => {
     });
     gates.get('session_3')!.reject(new Error('late probe failure'));
     await new Promise(resolve => setImmediate(resolve));
+  });
+
+  it('promotes only the earliest chat hit even when a later sibling settled first', async () => {
+    const control = controlStub({ file: { status: 'not_captured' } });
+    mocks.listWorkspaceChats.mockResolvedValue(chats('session_1', 'session_2', 'session_3'));
+    const gates = new Map<string, ReturnType<typeof deferred<SessionStates>>>();
+    const calls: Array<{ id: string; options: unknown }> = [];
+    const stubs = new Map<
+      string,
+      {
+        getWorktreeChangeStates: ReturnType<typeof vi.fn>;
+        getWorktreeFile: ReturnType<typeof vi.fn>;
+      }
+    >();
+    mocks.getSandboxSessionStub.mockImplementation((_env: Env, _owner: string, id: string) => {
+      const gate = deferred<SessionStates>();
+      gates.set(id, gate);
+      const getWorktreeChangeStates = vi.fn((options?: { seedLegacy?: boolean }) => {
+        calls.push({ id, options });
+        return gate.promise;
+      });
+      const stub = {
+        getWorktreeChangeStates,
+        getWorktreeFile: vi.fn(async () => fileResult),
+      };
+      stubs.set(id, stub);
+      return stub;
+    });
+
+    const pending = readChangeFile(env, auth, control, worktreeId, repositoryWorkspace, {
+      path: 'src/a.ts',
+      scope: 'uncommitted',
+      revision: 9,
+    });
+    await vi.waitFor(() => expect(calls).toEqual([{ id: 'session_1', options: undefined }]));
+    gates.get('session_1')!.resolve({ snapshot: null, states: [] });
+    await vi.waitFor(() =>
+      expect(calls.map(call => call.id)).toEqual(['session_1', 'session_2', 'session_3'])
+    );
+
+    gates.get('session_3')!.resolve({ snapshot: snapshotAt(202), states: [] });
+    gates.get('session_2')!.resolve({ snapshot, states: [] });
+    const response = await pending;
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe('export const a = 1;\n');
+    expect(calls).toEqual([
+      { id: 'session_1', options: undefined },
+      { id: 'session_2', options: { seedLegacy: false } },
+      { id: 'session_3', options: { seedLegacy: false } },
+      { id: 'session_2', options: undefined },
+    ]);
+    expect(stubs.get('session_2')?.getWorktreeFile).toHaveBeenCalledExactlyOnceWith({
+      path: 'src/a.ts',
+      scope: 'uncommitted',
+      expectedRevision: 9,
+    });
+    expect(stubs.get('session_3')?.getWorktreeFile).not.toHaveBeenCalled();
   });
 
   it('seeds a session-local capture when the Sandbox object has none', async () => {

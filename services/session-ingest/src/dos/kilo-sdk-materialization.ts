@@ -441,6 +441,22 @@ export async function readLatestAssistantResult(
   return { kind: 'value', text: null };
 }
 
+export function boundedMessagePageWhere(
+  messageRange: ReturnType<typeof getMessageItemIdentityRange>,
+  scanBeforeRowId: number | undefined
+) {
+  return and(
+    eq(ingestItems.item_type, 'message'),
+    gte(ingestItems.item_id, messageRange.start),
+    lt(ingestItems.item_id, messageRange.end),
+    scanBeforeRowId === undefined ? undefined : lt(ingestItems.id, scanBeforeRowId)
+  );
+}
+
+export function unboundedMessagePageWhere(afterRowId: number) {
+  return and(eq(ingestItems.item_type, 'message'), gt(ingestItems.id, afterRowId));
+}
+
 // Message rows use `message/<id>` item ids. Part rows (`msg_…/prt_…`) and the
 // singleton rows (`session`, `session_diff`, …) sort after them, so a
 // newest-first scan without an upper bound walks every part row before it
@@ -597,14 +613,7 @@ async function enumerateBoundedKiloSdkMessageInfos(
           : sql<string | null>`NULL`,
       })
       .from(ingestItems)
-      .where(
-        and(
-          eq(ingestItems.item_type, 'message'),
-          gte(ingestItems.item_id, messageRange.start),
-          lt(ingestItems.item_id, messageRange.end),
-          scanBeforeRowId === undefined ? undefined : lt(ingestItems.id, scanBeforeRowId)
-        )
-      )
+      .where(boundedMessagePageWhere(messageRange, scanBeforeRowId))
       .orderBy(desc(ingestItems.id))
       .limit(
         Math.min(
@@ -754,7 +763,7 @@ async function enumerateUnboundedKiloSdkMessageInfos(
         item_data_r2_key: ingestItems.item_data_r2_key,
       })
       .from(ingestItems)
-      .where(and(eq(ingestItems.item_type, 'message'), gt(ingestItems.id, lastMessageRowId)))
+      .where(unboundedMessagePageWhere(lastMessageRowId))
       .orderBy(ingestItems.id)
       .limit(KILO_SDK_HISTORY_ENUMERATION_BATCH_SIZE)
       .all();

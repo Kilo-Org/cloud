@@ -609,6 +609,209 @@ it.each(['UTS', 'PAT'] as const)('coalesces concurrent %s account lookups', asyn
   expect(mocks.pepper).toHaveBeenCalledTimes(callsAfterAdmission + 1);
 });
 
+it.each(['UTS', 'organization PAT'] as const)(
+  'starts %s organization and account revalidation concurrently',
+  async kind => {
+    const bearer =
+      kind === 'UTS'
+        ? await interactive(ORG_ID)
+        : (await personalAccessToken({ org: ORG_ID, ssoOrg: 'workos-own' })).token;
+    const admitted = await admit(bearer, ORG_ID);
+    if (!admitted) throw new Error('Missing authorization');
+    clearOrgRevalidationCache();
+    clearAccountRevalidationCache();
+    let accessStarted!: () => void;
+    let releaseAccess!: () => void;
+    let releaseAccount!: () => void;
+    const started = new Promise<void>(resolve => {
+      accessStarted = resolve;
+    });
+    const accessGate = new Promise<void>(resolve => {
+      releaseAccess = resolve;
+    });
+    const accountGate = new Promise<void>(resolve => {
+      releaseAccount = resolve;
+    });
+    mocks.access.mockImplementation(async () => {
+      accessStarted();
+      await accessGate;
+      return 'admitted';
+    });
+    mocks.pepper.mockImplementation(async () => {
+      await accountGate;
+      return { pepper: 'fixture-pepper', blocked: false };
+    });
+    const pending = admitted.revalidate();
+    try {
+      await started;
+      expect(mocks.pepper).toHaveBeenCalled();
+      releaseAccount();
+      releaseAccess();
+      expect(await pending).toBe(true);
+    } finally {
+      releaseAccount();
+      releaseAccess();
+      await pending.catch(() => undefined);
+    }
+  }
+);
+
+it('starts workflow grant and account revalidation concurrently', async () => {
+  liveGrant();
+  const token = await workflow();
+  const admitted = await admit(token, ORG_ID);
+  if (!admitted) throw new Error('Missing authorization');
+  clearOrgRevalidationCache();
+  clearAccountRevalidationCache();
+  let verifyStarted!: () => void;
+  let releaseVerify!: () => void;
+  let releaseAccount!: () => void;
+  const started = new Promise<void>(resolve => {
+    verifyStarted = resolve;
+  });
+  const verifyGate = new Promise<void>(resolve => {
+    releaseVerify = resolve;
+  });
+  const accountGate = new Promise<void>(resolve => {
+    releaseAccount = resolve;
+  });
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () => {
+      verifyStarted();
+      await verifyGate;
+      return Response.json({ factory });
+    })
+  );
+  mocks.pepper.mockImplementation(async () => {
+    await accountGate;
+    return { pepper: 'fixture-pepper', blocked: false };
+  });
+  const pending = admitted.revalidate();
+  try {
+    await started;
+    expect(mocks.pepper).toHaveBeenCalled();
+    releaseAccount();
+    releaseVerify();
+    expect(await pending).toBe(true);
+  } finally {
+    releaseAccount();
+    releaseVerify();
+    await pending.catch(() => undefined);
+  }
+});
+
+it.each(['UTS', 'organization PAT'] as const)(
+  'keeps organization refusal precedence over a rejecting %s account lookup',
+  async kind => {
+    const bearer =
+      kind === 'UTS'
+        ? await interactive(ORG_ID)
+        : (await personalAccessToken({ org: ORG_ID, ssoOrg: 'workos-own' })).token;
+    const admitted = await admit(bearer, ORG_ID);
+    if (!admitted) throw new Error('Missing authorization');
+    clearOrgRevalidationCache();
+    clearAccountRevalidationCache();
+    mocks.access.mockResolvedValue('not_member');
+    mocks.pepper.mockRejectedValue(new Error('database unavailable'));
+    await expect(admitted.revalidate()).resolves.toBe(false);
+  }
+);
+
+it.each(['UTS', 'organization PAT'] as const)(
+  'keeps %s organization lookup failure precedence over a denied account',
+  async kind => {
+    const bearer =
+      kind === 'UTS'
+        ? await interactive(ORG_ID)
+        : (await personalAccessToken({ org: ORG_ID, ssoOrg: 'workos-own' })).token;
+    const admitted = await admit(bearer, ORG_ID);
+    if (!admitted) throw new Error('Missing authorization');
+    clearOrgRevalidationCache();
+    clearAccountRevalidationCache();
+    mocks.access.mockRejectedValue(new Error('database unavailable'));
+    mocks.pepper.mockResolvedValue({ pepper: 'fixture-pepper', blocked: true });
+    await expect(admitted.revalidate()).rejects.toMatchObject({
+      status: 503,
+      code: 'authentication_unavailable',
+    });
+  }
+);
+
+it.each(['UTS', 'organization PAT'] as const)(
+  'reports %s account lookup failure after organization admission',
+  async kind => {
+    const bearer =
+      kind === 'UTS'
+        ? await interactive(ORG_ID)
+        : (await personalAccessToken({ org: ORG_ID, ssoOrg: 'workos-own' })).token;
+    const admitted = await admit(bearer, ORG_ID);
+    if (!admitted) throw new Error('Missing authorization');
+    clearOrgRevalidationCache();
+    clearAccountRevalidationCache();
+    mocks.access.mockResolvedValue('admitted');
+    mocks.pepper.mockRejectedValue(new Error('database unavailable'));
+    await expect(admitted.revalidate()).rejects.toMatchObject({
+      status: 503,
+      code: 'authentication_unavailable',
+    });
+  }
+);
+
+it('keeps factory grant mismatch precedence over a rejecting account lookup', async () => {
+  liveGrant();
+  const token = await workflow();
+  const admitted = await admit(token, ORG_ID);
+  if (!admitted) throw new Error('Missing authorization');
+  clearOrgRevalidationCache();
+  clearAccountRevalidationCache();
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () =>
+      Response.json({ factory: { ...factory, activationVersion: crypto.randomUUID() } })
+    )
+  );
+  mocks.pepper.mockRejectedValue(new Error('database unavailable'));
+  await expect(admitted.revalidate()).resolves.toBe(false);
+});
+
+it.each(['UTS', 'organization PAT'] as const)(
+  'reuses cached %s organization access when only the account cache is cold',
+  async kind => {
+    const bearer =
+      kind === 'UTS'
+        ? await interactive(ORG_ID)
+        : (await personalAccessToken({ org: ORG_ID, ssoOrg: 'workos-own' })).token;
+    const admitted = await admit(bearer, ORG_ID);
+    if (!admitted) throw new Error('Missing authorization');
+    clearOrgRevalidationCache();
+    clearAccountRevalidationCache();
+    expect(await admitted.revalidate()).toBe(true);
+    const accessCalls = mocks.access.mock.calls.length;
+    clearAccountRevalidationCache();
+    mocks.pepper.mockClear();
+    expect(await admitted.revalidate()).toBe(true);
+    expect(mocks.access).toHaveBeenCalledTimes(accessCalls);
+    expect(mocks.pepper).toHaveBeenCalled();
+  }
+);
+
+it('revalidates personal credentials without a concurrent organization wrapper', async () => {
+  const input = await credentialFor('PAT');
+  const admitted = await admit(input);
+  if (!admitted) throw new Error('Missing authorization');
+  clearOrgRevalidationCache();
+  clearAccountRevalidationCache();
+  const allSettled = vi.spyOn(Promise, 'allSettled');
+  try {
+    expect(await admitted.revalidate()).toBe(true);
+    expect(allSettled).not.toHaveBeenCalled();
+    expect(mocks.access).not.toHaveBeenCalled();
+  } finally {
+    allSettled.mockRestore();
+  }
+});
+
 it.each(['UTS', 'PAT'] as const)(
   'coalesces concurrent %s /v1 admissions within one execution context',
   async kind => {

@@ -807,6 +807,37 @@ async function accountAllowsRevalidation(
 }
 
 /**
+ * Starts two independent revalidation checks together and resolves them with strict precedence:
+ * the first check's refusal (or failure) always wins over the second check's outcome.
+ */
+async function revalidateBothInOrder(
+  first: () => Promise<boolean>,
+  second: () => Promise<boolean>
+): Promise<boolean> {
+  const [firstResult, secondResult] = await Promise.allSettled([first(), second()]);
+  if (firstResult.status === 'rejected') throw firstResult.reason;
+  if (!firstResult.value) return false;
+  if (secondResult.status === 'rejected') throw secondResult.reason;
+  return secondResult.value;
+}
+
+function revalidateOrgAndAccount(
+  gateEnv: GateEnv,
+  env: Env,
+  userId: string,
+  orgId: string | null,
+  proof: UtsAuthOrgProof,
+  routeId: V1RouteId,
+  ctx?: HonoExecutionContext
+): Promise<boolean> {
+  if (orgId === null) return accountAllowsRevalidation(env, userId, routeId, ctx);
+  return revalidateBothInOrder(
+    () => revalidateOrg(gateEnv, userId, orgId, proof),
+    () => accountAllowsRevalidation(env, userId, routeId, ctx)
+  );
+}
+
+/**
  * The `/v1` admission entry point. Returns `null` for a public route and throws a `V1Failure`
  * for every refusal. The returned caller is the only identity a handler reads.
  */
@@ -875,8 +906,7 @@ export async function authenticateV1(
           if (again.status === 503) throw authenticationUnavailable();
           return false;
         }
-        if (!(await revalidateOrg(gateEnv, userId, orgId, patProof))) return false;
-        return accountAllowsRevalidation(env, userId, routeId, ctx);
+        return revalidateOrgAndAccount(gateEnv, env, userId, orgId, patProof, routeId, ctx);
       },
     };
   }
@@ -921,33 +951,40 @@ export async function authenticateV1(
       }
       if (factory !== undefined) {
         if (orgId === null) return false;
-        const binding = await verifyFactoryGrant(
-          env,
-          { userId, orgId, grantId: sid },
-          ctx,
-          gateEnv.traceContext
-        );
-        return (
-          binding !== null &&
-          binding.activationVersion === factory.activationVersion &&
-          binding.repository === factory.repository &&
-          binding.workspaceId === factory.workspaceId &&
-          binding.workflowId === factory.workflowId &&
-          Math.floor(Date.now() / 1000) < claims.exp &&
-          (await accountAllowsRevalidation(env, userId, routeId, ctx))
+        return revalidateBothInOrder(
+          async () => {
+            const binding = await verifyFactoryGrant(
+              env,
+              { userId, orgId, grantId: sid },
+              ctx,
+              gateEnv.traceContext
+            );
+            return (
+              binding !== null &&
+              binding.activationVersion === factory.activationVersion &&
+              binding.repository === factory.repository &&
+              binding.workspaceId === factory.workspaceId &&
+              binding.workflowId === factory.workflowId &&
+              Math.floor(Date.now() / 1000) < claims.exp
+            );
+          },
+          () => accountAllowsRevalidation(env, userId, routeId, ctx)
         );
       }
-      if (
-        !(await revalidateOrg(gateEnv, userId, orgId, {
+      return revalidateOrgAndAccount(
+        gateEnv,
+        env,
+        userId,
+        orgId,
+        {
           kind: 'interactive',
           amr: claims.amr,
           tokenOrganizationId: orgId,
           ssoOrganizationId: claims.sso_org ?? null,
-        }))
-      ) {
-        return false;
-      }
-      return accountAllowsRevalidation(env, userId, routeId, ctx);
+        },
+        routeId,
+        ctx
+      );
     },
   };
   if (factory !== undefined) {

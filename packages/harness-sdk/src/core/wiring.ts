@@ -3,6 +3,7 @@ import type { SessionBusyError } from './ask.js';
 import { ModelCatalog, type ModelCatalogService } from './catalog.js';
 import { EntropySource, type EntropySourceService } from './entropy.js';
 import {
+  type FactsOutcome,
   ModelClient,
   type ModelClientService,
   type ModelError,
@@ -28,6 +29,8 @@ import { resolveTools, type Tool, type ToolCall, type ToolMissingError } from '.
 interface Wiring extends Omit<SessionOptions, 'tools'> {
   readonly id: string;
   readonly catalog: ModelCatalogService;
+  /** The model's catalog answer for the current question, success or failure. */
+  readonly facts: Ref.Ref<Option.Option<FactsOutcome>>;
   readonly entropy: EntropySourceService;
   readonly assembler: PromptAssemblerService;
   readonly client: ModelClientService;
@@ -144,6 +147,7 @@ const wiringFor = (
       assembler: yield* PromptAssembler,
       client: yield* ModelClient,
       catalog: yield* ModelCatalog,
+      facts: yield* Ref.make<Option.Option<FactsOutcome>>(Option.none()),
       store: yield* Effect.serviceOption(SessionStore),
       state: yield* Ref.make(session),
       totals: yield* Ref.make(zeroUsage),

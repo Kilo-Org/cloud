@@ -6365,5 +6365,20 @@
     "jetbrainsSubtitle": "ثبّت إضافة Kilo Code لبيئات تطوير JetBrains.",
     "cliSubtitle": "ثبّت Kilo CLI.",
     "allOptions": "عرض جميع خيارات التثبيت"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "تعذر تحميل سجلات الطلبات.",
+    "entrySubtitle": "طلبات البوابة الشخصية الخاصة بك",
+    "loadErrorTitle": "تعذّر تحميل سجلات الطلبات",
+    "permissionDenied": "ليس لديك إذن لقراءة سجلات طلباتك.",
+    "detailTitle": "تفاصيل الطلب",
+    "detail": {
+      "cacheHitTokens": "رموز قراءة ذاكرة التخزين المؤقت",
+      "latency": "زمن الاستجابة",
+      "generationTime": "وقت التوليد",
+      "userAgent": "وكيل المستخدم",
+      "timestamp": "الطابع الزمني",
+      "requestId": "معرّف الطلب"
+    }
   }
 }

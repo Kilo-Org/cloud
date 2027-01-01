@@ -1,7 +1,11 @@
 import { closeWebSocketQuietly as closeQuietly } from '../shared/websocket-close.js';
+import { utf8ByteLength } from '../shared/worktree-changes-wire.js';
 import {
   gateUtsSocketFrame,
+  utsSocketAuthorizationExpired,
   utsSocketLiveness,
+  utsSocketRecheckDue,
+  utsSocketUncheckedGap,
   UTS_SOCKET_MAX_UNCHECKED_MS,
   UTS_SOCKET_RECHECK_INTERVAL_MS,
   type UtsSocketRecord,
@@ -14,32 +18,10 @@ export type PreviewSocketAuthorization = {
   check: UtsSocketRevocationChecker;
 };
 
-const frameEncoder = new TextEncoder();
-
-async function messageData(event: MessageEvent): Promise<string | ArrayBuffer> {
-  const raw: unknown = event.data;
-  return raw instanceof Blob ? raw.arrayBuffer() : (raw as string | ArrayBuffer);
-}
-
-function frameBytes(data: string | ArrayBuffer): number {
-  return typeof data === 'string' ? frameEncoder.encode(data).byteLength : data.byteLength;
-}
-
 /** The most one direction may hold while a frame waits for the gate or a Blob conversion. */
 export const RELAY_MAX_QUEUED_BYTES = 16 * 1024 * 1024;
 /** Counted per queued frame, so a flood of empty frames is bounded too. */
 const QUEUED_FRAME_OVERHEAD_BYTES = 256;
-
-function queuedFrameBytes(event: MessageEvent): number {
-  const raw: unknown = event.data;
-  const size =
-    typeof raw === 'string'
-      ? frameEncoder.encode(raw).byteLength
-      : raw instanceof Blob
-        ? raw.size
-        : (raw as ArrayBuffer).byteLength;
-  return size + QUEUED_FRAME_OVERHEAD_BYTES;
-}
 
 type ForwardOptions = {
   isClosed: () => boolean;
@@ -60,39 +42,118 @@ function forwardMessages(
   from: WebSocket,
   to: WebSocket,
   failureReason: string,
-  mayForward: (() => Promise<boolean>) | undefined,
+  mayForward: (() => boolean | Promise<boolean>) | undefined,
   options: ForwardOptions
 ): ForwardQueue {
   let previous: Promise<void> = Promise.resolve();
   let pending = 0;
   let queuedBytes = 0;
+  // Set only while an immediately attempted frame is running, so a reentrant
+  // message waits for it without allocating a promise on the common path.
+  let deferCurrent: (() => void) | undefined;
+
+  const processPayload = (payload: string | ArrayBuffer, size: number): true | Promise<void> => {
+    if (options.maxFrameBytes !== undefined && size > options.maxFrameBytes) {
+      options.onFrameTooLarge?.();
+      return true;
+    }
+    if (mayForward === undefined) {
+      if (!options.isClosed()) to.send(payload);
+      return true;
+    }
+    const allowed = mayForward();
+    if (typeof allowed === 'boolean') {
+      if (allowed && !options.isClosed()) to.send(payload);
+      return true;
+    }
+    return allowed.then(ok => {
+      if (!ok || options.isClosed()) return;
+      to.send(payload);
+    });
+  };
+
   from.addEventListener('message', event => {
     if (options.isClosed()) return;
-    const bytes = queuedFrameBytes(event);
+    const raw: unknown = event.data;
+    const isBlob = raw instanceof Blob;
+    const frameSize =
+      typeof raw === 'string'
+        ? utf8ByteLength(raw)
+        : isBlob
+          ? raw.size
+          : (raw as ArrayBuffer).byteLength;
+    const bytes = frameSize + QUEUED_FRAME_OVERHEAD_BYTES;
     if (pending > 0 && queuedBytes + bytes > RELAY_MAX_QUEUED_BYTES) {
       options.onQueueFull();
       return;
     }
     pending += 1;
     queuedBytes += bytes;
-    previous = previous
-      .then(async () => {
-        if (options.isClosed()) return;
-        const payload = await messageData(event);
-        if (options.maxFrameBytes !== undefined && frameBytes(payload) > options.maxFrameBytes) {
-          options.onFrameTooLarge?.();
-          return;
+
+    if (!isBlob && pending === 1) {
+      let release: (() => void) | undefined;
+      const ensureTail = () => {
+        if (release === undefined) {
+          previous = new Promise<void>(resolve => {
+            release = resolve;
+          });
         }
-        if (mayForward !== undefined && !(await mayForward())) return;
-        if (options.isClosed()) return;
-        to.send(payload);
-      })
-      .catch(() => closeQuietly(from, 1011, failureReason))
-      .finally(() => {
+      };
+      deferCurrent = ensureTail;
+      let result: true | Promise<void>;
+      try {
+        result = processPayload(raw as string | ArrayBuffer, frameSize);
+      } catch {
+        deferCurrent = undefined;
+        closeQuietly(from, 1011, failureReason);
         pending -= 1;
         queuedBytes -= bytes;
         if (pending === 0) options.onIdle?.();
-      });
+        release?.();
+        return;
+      }
+      deferCurrent = undefined;
+      if (result === true) {
+        pending -= 1;
+        queuedBytes -= bytes;
+        if (pending === 0) options.onIdle?.();
+        release?.();
+        return;
+      }
+      ensureTail();
+      void result
+        .then(
+          () => undefined,
+          () => closeQuietly(from, 1011, failureReason)
+        )
+        .finally(() => {
+          pending -= 1;
+          queuedBytes -= bytes;
+          if (pending === 0) options.onIdle?.();
+          release?.();
+        });
+      return;
+    }
+
+    // A reentrant message from the frame currently being attempted must wait
+    // for it before starting, so materialize that frame's completion promise.
+    deferCurrent?.();
+    const run = async () => {
+      try {
+        if (options.isClosed()) return;
+        const payload = isBlob ? await raw.arrayBuffer() : (raw as string | ArrayBuffer);
+        const size = typeof payload === 'string' ? frameSize : payload.byteLength;
+        const result = processPayload(payload, size);
+        if (result !== true) await result;
+      } catch {
+        closeQuietly(from, 1011, failureReason);
+      } finally {
+        pending -= 1;
+        queuedBytes -= bytes;
+        if (pending === 0) options.onIdle?.();
+      }
+    };
+    previous = previous.then(run);
   });
   return { pending: () => pending };
 }
@@ -101,10 +162,12 @@ const MAX_TIMER_MS = 2_147_483_647;
 const UPSTREAM_CLOSE_DRAIN_MS = 5_000;
 
 /** Decides whether frames may still cross a relay; a close decision ends both sockets. */
+export type SocketRelayDecision =
+  | { action: 'allow' }
+  | { action: 'close'; closeCode: number; reason: string };
+
 export type SocketRelayGate = {
-  check(
-    signal?: AbortSignal
-  ): Promise<{ action: 'allow' } | { action: 'close'; closeCode: number; reason: string }>;
+  check(signal?: AbortSignal): SocketRelayDecision | Promise<SocketRelayDecision>;
   /** How often the gate also runs while no frame crosses. */
   intervalMs: number;
 };
@@ -160,18 +223,31 @@ export function relaySockets(
     closeDeferredUpstream();
   }
 
-  let mayForward: (() => Promise<boolean>) | undefined;
+  let mayForward: (() => boolean | Promise<boolean>) | undefined;
   const gate = options.gate;
   if (gate !== undefined) {
-    mayForward = async () => {
+    const closeUnavailable = (): false => {
+      closeBoth(1013, 'Session check unavailable');
+      return false;
+    };
+    mayForward = () => {
       if (closed) return false;
-      const result = await gate.check(abort.signal);
-      if (closed) return false;
-      if (result.action === 'close') {
-        closeBoth(result.closeCode, result.reason);
-        return false;
+      let result: SocketRelayDecision | Promise<SocketRelayDecision>;
+      try {
+        result = gate.check(abort.signal);
+      } catch {
+        return closeUnavailable();
       }
-      return true;
+      const apply = (decision: SocketRelayDecision): boolean => {
+        if (closed) return false;
+        if (decision.action === 'close') {
+          closeBoth(decision.closeCode, decision.reason);
+          return false;
+        }
+        return true;
+      };
+      if ('action' in result) return apply(result);
+      return result.then(apply, closeUnavailable);
     };
     const recheck = mayForward;
     recheckTimer = setInterval(() => {
@@ -269,9 +345,16 @@ export function previewSocketGate(options: PreviewSocketGateOptions): SocketRela
     closeCode,
     reason,
   });
+  const decide = (result: PreviewSocketCheck) => {
+    if (result.kind === 'live') return { action: 'allow' as const };
+    if (result.kind === 'expired') return close(1008, 'Preview session expired');
+    if (result.kind === 'unchecked') return close(1013, 'Session revalidation required');
+    if (result.kind === 'revoked') return close(1008, 'Preview session revoked');
+    return close(1013, 'Session check unavailable');
+  };
   return {
     intervalMs,
-    async check() {
+    check() {
       const now = Date.now();
       if (expiresAtMs !== undefined && now >= expiresAtMs) {
         return close(1008, 'Preview session expired');
@@ -279,7 +362,7 @@ export function previewSocketGate(options: PreviewSocketGateOptions): SocketRela
       if (now - lastConfirmedAt > UTS_SOCKET_MAX_UNCHECKED_MS) {
         return close(1013, 'Session revalidation required');
       }
-      if (now - lastCheckStartedAt < intervalMs) return { action: 'allow' };
+      if (now - lastCheckStartedAt < intervalMs) return { action: 'allow' as const };
       if (pending === undefined) {
         const checkStartedAt = now;
         const created = Promise.resolve()
@@ -307,12 +390,7 @@ export function previewSocketGate(options: PreviewSocketGateOptions): SocketRela
           })
           .catch(() => {});
       }
-      const result = await pending;
-      if (result.kind === 'live') return { action: 'allow' };
-      if (result.kind === 'expired') return close(1008, 'Preview session expired');
-      if (result.kind === 'unchecked') return close(1013, 'Session revalidation required');
-      if (result.kind === 'revoked') return close(1008, 'Preview session revoked');
-      return close(1013, 'Session check unavailable');
+      return pending.then(decide);
     },
   };
 }
@@ -323,16 +401,29 @@ export function utsSocketGate({ record, check }: PreviewSocketAuthorization): So
   let pending: Promise<UtsSocketRevocationOutcome> | undefined;
   return {
     intervalMs: UTS_SOCKET_RECHECK_INTERVAL_MS,
-    async check() {
-      const result = await gateUtsSocketFrame(state, () => {
-        pending ??= check(record).finally(() => {
-          pending = undefined;
-        });
-        return pending;
+    check() {
+      const now = Date.now();
+      if (
+        !utsSocketAuthorizationExpired(state, now) &&
+        !utsSocketUncheckedGap(state, now) &&
+        !utsSocketRecheckDue(state, now)
+      ) {
+        return { action: 'allow' as const };
+      }
+      return gateUtsSocketFrame(
+        state,
+        () => {
+          pending ??= check(record).finally(() => {
+            pending = undefined;
+          });
+          return pending;
+        },
+        now
+      ).then(result => {
+        if (result.action === 'close') return result;
+        Object.assign(state, result.patch);
+        return { action: 'allow' as const };
       });
-      if (result.action === 'close') return result;
-      Object.assign(state, result.patch);
-      return { action: 'allow' };
     },
   };
 }

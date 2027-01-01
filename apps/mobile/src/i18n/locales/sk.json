@@ -6167,5 +6167,20 @@
     "jetbrainsSubtitle": "Nainštalujte plugin Kilo Code pre JetBrains IDE.",
     "cliSubtitle": "Nainštalujte Kilo CLI.",
     "allOptions": "Zobraziť všetky možnosti inštalácie"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "Záznamy požiadaviek sa nepodarilo načítať.",
+    "entrySubtitle": "Vaše osobné požiadavky brány",
+    "loadErrorTitle": "Nepodarilo sa načítať záznamy požiadaviek",
+    "permissionDenied": "Nemáte oprávnenie čítať svoje záznamy požiadaviek.",
+    "detailTitle": "Podrobnosti požiadavky",
+    "detail": {
+      "cacheHitTokens": "Tokeny čítania z vyrovnávacej pamäte",
+      "latency": "Latencia",
+      "generationTime": "Čas generovania",
+      "userAgent": "Používateľský agent",
+      "timestamp": "Časová pečiatka",
+      "requestId": "ID požiadavky"
+    }
   }
 }

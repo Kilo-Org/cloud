@@ -277,6 +277,76 @@ describe('InboundBody', () => {
     expect(cancelled).toBe(true);
     expect(body.buffered).toBe(0);
   });
+
+  it('discards an ended body when the caller requires discard', async () => {
+    const body = new InboundBody({ onConsumed: () => {}, onCancel: () => {} });
+    body.push(new Uint8Array(10));
+    body.end();
+    body.fail(new Error('authorization expired'), true);
+    expect(body.buffered).toBe(0);
+    await expect(body.stream.getReader().read()).rejects.toThrow('authorization expired');
+  });
+
+  it('delivers synchronously when beforeRead allows and waits when it returns a promise', async () => {
+    let calls = 0;
+    const deferred = Promise.withResolvers<string | null>();
+    const body = new InboundBody({
+      onConsumed: () => {},
+      onCancel: () => {},
+      beforeRead: () => {
+        calls += 1;
+        return calls === 1 ? null : deferred.promise;
+      },
+      onAuthorizationFailure: () => {},
+    });
+    body.push(new Uint8Array([1]));
+    const reader = body.stream.getReader();
+    expect((await reader.read()).value).toEqual(new Uint8Array([1]));
+    expect(calls).toBe(1);
+
+    body.push(new Uint8Array([2]));
+    const read = reader.read();
+    await Promise.resolve();
+    expect(calls).toBe(2);
+    deferred.resolve(null);
+    expect((await read).value).toEqual(new Uint8Array([2]));
+  });
+
+  it('rejects synchronously from beforeRead and reports the authorization failure', async () => {
+    const reasons: string[] = [];
+    const body = new InboundBody({
+      onConsumed: () => {},
+      onCancel: () => {},
+      beforeRead: () => 'Session revoked',
+      onAuthorizationFailure: reason => reasons.push(reason),
+    });
+    body.push(new Uint8Array([1]));
+    await expect(body.stream.getReader().read()).rejects.toThrow('Session revoked');
+    expect(reasons).toEqual(['Session revoked']);
+    expect(body.buffered).toBe(0);
+  });
+
+  it('does not deliver bytes when cancelled while a pre-read check is pending', async () => {
+    const deferred = Promise.withResolvers<string | null>();
+    const body = new InboundBody({
+      onConsumed: () => {},
+      onCancel: () => {},
+      beforeRead: () => deferred.promise,
+      onAuthorizationFailure: () => {},
+    });
+    body.push(new Uint8Array([1]));
+    const reader = body.stream.getReader();
+    const read = reader.read();
+    await Promise.resolve();
+    await reader.cancel();
+    deferred.resolve(null);
+    const outcome = await read.then(
+      next => (next.done ? 'done' : 'value'),
+      () => 'rejected'
+    );
+    expect(outcome).not.toBe('value');
+    expect(body.buffered).toBe(0);
+  });
 });
 
 async function readAll(reader: ReadableStreamDefaultReader<Uint8Array>): Promise<Uint8Array[]> {

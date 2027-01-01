@@ -5969,5 +5969,20 @@
     "jetbrainsSubtitle": "JetBrains IDE-களுக்கான Kilo Code செருகுநிரலை நிறுவவும்.",
     "cliSubtitle": "Kilo CLI ஐ நிறுவவும்.",
     "allOptions": "அனைத்து நிறுவல் விருப்பங்களையும் காண்க"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "கோரிக்கை பதிவுகளை ஏற்ற முடியவில்லை.",
+    "entrySubtitle": "உங்கள் தனிப்பட்ட கேட்வே கோரிக்கைகள்",
+    "loadErrorTitle": "கோரிக்கைப் பதிவுகளை ஏற்ற முடியவில்லை",
+    "permissionDenied": "உங்கள் கோரிக்கை பதிவுகளைப் படிக்க உங்களுக்கு அனுமதி இல்லை.",
+    "detailTitle": "கோரிக்கை விவரங்கள்",
+    "detail": {
+      "cacheHitTokens": "கேச் வாசிப்பு டோக்கன்கள்",
+      "latency": "தாமதம்",
+      "generationTime": "உருவாக்க நேரம்",
+      "userAgent": "பயனர் முகவர்",
+      "timestamp": "நேர முத்திரை",
+      "requestId": "கோரிக்கை ID"
+    }
   }
 }

@@ -186,7 +186,10 @@ vi.mock('@/lib/settings-search/integration-source', () => {
 });
 vi.mock('@/components/ui/button', () => ({ Button: 'Button' }));
 vi.mock('@/components/ui/configure-row', () => ({ ConfigureRow: 'ConfigureRow' }));
-vi.mock('@/components/ui/directional-icons', () => ({ DirectionalLogOut: 'DirectionalLogOut' }));
+vi.mock('@/components/ui/directional-icons', () => ({
+  DirectionalLogOut: 'DirectionalLogOut',
+  DirectionalLogs: 'DirectionalLogs',
+}));
 vi.mock('@/components/ui/form-field', () => ({ FormField: 'FormField' }));
 vi.mock('@/components/ui/skeleton', () => ({ Skeleton: 'Skeleton' }));
 vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));

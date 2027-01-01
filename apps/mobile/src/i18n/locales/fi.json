@@ -5969,5 +5969,20 @@
     "jetbrainsSubtitle": "Asenna Kilo Code -lisäosa JetBrains IDE:ihin.",
     "cliSubtitle": "Asenna Kilo CLI.",
     "allOptions": "Näytä kaikki asennusvaihtoehdot"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "Pyyntölokeja ei voitu ladata.",
+    "entrySubtitle": "Henkilökohtaiset yhdyskäytäväpyyntösi",
+    "loadErrorTitle": "Pyyntölokeja ei voitu ladata",
+    "permissionDenied": "Sinulla ei ole oikeutta lukea pyyntölokejasi.",
+    "detailTitle": "Pyynnön tiedot",
+    "detail": {
+      "cacheHitTokens": "Välimuistin lukutokenit",
+      "latency": "Viive",
+      "generationTime": "Tuotantoaika",
+      "userAgent": "Käyttäjäagentti",
+      "timestamp": "Aikaleima",
+      "requestId": "Pyyntötunnus"
+    }
   }
 }

@@ -5969,5 +5969,20 @@
     "jetbrainsSubtitle": "JetBrains IDE-এর জন্য Kilo Code প্লাগইন ইনস্টল করুন।",
     "cliSubtitle": "Kilo CLI ইনস্টল করুন।",
     "allOptions": "সব ইনস্টল অপশন দেখুন"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "অনুরোধের লগগুলো লোড করা যায়নি।",
+    "entrySubtitle": "আপনার ব্যক্তিগত গেটওয়ে অনুরোধসমূহ",
+    "loadErrorTitle": "অনুরোধ লগ লোড করা যায়নি",
+    "permissionDenied": "আপনার অনুরোধ লগ পড়ার অনুমতি আপনার নেই।",
+    "detailTitle": "অনুরোধের বিবরণ",
+    "detail": {
+      "cacheHitTokens": "ক্যাশ রিড টোকেন",
+      "latency": "লেটেন্সি",
+      "generationTime": "জেনারেশন সময়",
+      "userAgent": "ইউজার এজেন্ট",
+      "timestamp": "টাইমস্ট্যাম্প",
+      "requestId": "অনুরোধ আইডি"
+    }
   }
 }

@@ -6167,5 +6167,20 @@
     "jetbrainsSubtitle": "Встановіть плагін Kilo Code для JetBrains IDE.",
     "cliSubtitle": "Встановіть Kilo CLI.",
     "allOptions": "Переглянути всі варіанти встановлення"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "Не вдалося завантажити журнали запитів.",
+    "entrySubtitle": "Ваші особисті запити через шлюз",
+    "loadErrorTitle": "Не вдалося завантажити журнали запитів",
+    "permissionDenied": "У вас немає дозволу на перегляд журналів ваших запитів.",
+    "detailTitle": "Деталі запиту",
+    "detail": {
+      "cacheHitTokens": "Токени читання кешу",
+      "latency": "Затримка",
+      "generationTime": "Час генерації",
+      "userAgent": "Агент користувача",
+      "timestamp": "Часова мітка",
+      "requestId": "ID запиту"
+    }
   }
 }

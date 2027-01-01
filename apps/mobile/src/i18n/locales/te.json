@@ -5971,5 +5971,20 @@
     "jetbrainsSubtitle": "JetBrains IDEల కోసం Kilo Code ప్లగిన్‌ను ఇన్‌స్టాల్ చేయండి.",
     "cliSubtitle": "Kilo CLIని ఇన్‌స్టాల్ చేయండి.",
     "allOptions": "అన్ని ఇన్‌స్టాల్ ఎంపికలను చూడండి"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "అభ్యర్థన లాగ్‌లను లోడ్ చేయలేకపోయాము.",
+    "entrySubtitle": "మీ వ్యక్తిగత గేట్‌వే అభ్యర్థనలు",
+    "loadErrorTitle": "అభ్యర్థన లాగ్‌లను లోడ్ చేయలేకపోయాము",
+    "permissionDenied": "మీ అభ్యర్థన లాగ్‌లను చదవడానికి మీకు అనుమతి లేదు.",
+    "detailTitle": "అభ్యర్థన వివరాలు",
+    "detail": {
+      "cacheHitTokens": "క్యాష్ రీడ్ టోకెన్‌లు",
+      "latency": "లేటెన్సీ",
+      "generationTime": "జనరేషన్ సమయం",
+      "userAgent": "యూజర్ ఏజెంట్",
+      "timestamp": "టైమ్‌స్టాంప్",
+      "requestId": "అభ్యర్థన ID"
+    }
   }
 }

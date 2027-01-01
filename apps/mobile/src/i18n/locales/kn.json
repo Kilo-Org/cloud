@@ -5969,5 +5969,20 @@
     "jetbrainsSubtitle": "JetBrains IDEಗಳಿಗಾಗಿ Kilo Code ಪ್ಲಗಿನ್ ಸ್ಥಾಪಿಸಿ.",
     "cliSubtitle": "Kilo CLI ಸ್ಥಾಪಿಸಿ.",
     "allOptions": "ಎಲ್ಲಾ ಸ್ಥಾಪನೆ ಆಯ್ಕೆಗಳನ್ನು ವೀಕ್ಷಿಸಿ"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "ವಿನಂತಿ ಲಾಗ್‌ಗಳನ್ನು ಲೋಡ್ ಮಾಡಲು ಸಾಧ್ಯವಾಗಿಲ್ಲ.",
+    "entrySubtitle": "ನಿಮ್ಮ ವೈಯಕ್ತಿಕ ಗೇಟ್‌ವೇ ವಿನಂತಿಗಳು",
+    "loadErrorTitle": "ವಿನಂತಿ ಲಾಗ್‌ಗಳನ್ನು ಲೋಡ್ ಮಾಡಲು ಸಾಧ್ಯವಾಗಿಲ್ಲ",
+    "permissionDenied": "ನಿಮ್ಮ ವಿನಂತಿ ಲಾಗ್‌ಗಳನ್ನು ಓದಲು ನಿಮಗೆ ಅನುಮತಿ ಇಲ್ಲ.",
+    "detailTitle": "ವಿನಂತಿಯ ವಿವರಗಳು",
+    "detail": {
+      "cacheHitTokens": "ಕ್ಯಾಶ್ ಓದಿದ ಟೋಕನ್‌ಗಳು",
+      "latency": "ಲೇಟೆನ್ಸಿ",
+      "generationTime": "ಉತ್ಪಾದನೆಯ ಸಮಯ",
+      "userAgent": "ಬಳಕೆದಾರ ಏಜೆಂಟ್",
+      "timestamp": "ಸಮಯಮುದ್ರೆ",
+      "requestId": "ವಿನಂತಿ ID"
+    }
   }
 }

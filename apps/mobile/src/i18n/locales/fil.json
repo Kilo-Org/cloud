@@ -5969,5 +5969,20 @@
     "jetbrainsSubtitle": "I-install ang plugin ng Kilo Code para sa mga JetBrains IDE.",
     "cliSubtitle": "I-install ang Kilo CLI.",
     "allOptions": "Tingnan ang lahat ng opsyon sa pag-install"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "Hindi ma-load ang mga request log.",
+    "entrySubtitle": "Ang iyong mga personal na kahilingan sa gateway",
+    "loadErrorTitle": "Hindi ma-load ang mga request log",
+    "permissionDenied": "Wala kang pahintulot na basahin ang iyong mga log ng kahilingan.",
+    "detailTitle": "Mga detalye ng kahilingan",
+    "detail": {
+      "cacheHitTokens": "Mga token na nabasa mula sa cache",
+      "latency": "Pagkaantala",
+      "generationTime": "Oras ng pagbuo",
+      "userAgent": "Ahente ng gumagamit",
+      "timestamp": "Petsa at oras",
+      "requestId": "ID ng kahilingan"
+    }
   }
 }

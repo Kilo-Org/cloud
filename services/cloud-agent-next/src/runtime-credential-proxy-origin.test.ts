@@ -1,27 +1,35 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { logger } from './logger.js';
 import {
+  cacheSet,
   clearRuntimeProxyOriginCaches,
+  isLocalRuntimeProxyFacade,
   parseRuntimeProxyOriginProof,
   runtimeProxyOriginProof,
   withRuntimeProxyOrigin,
 } from './runtime-credential-proxy-origin.js';
-import { runtimeCredentialProxyFacadeBaseUrl } from './runtime-credential-proxy.js';
+import {
+  isLocalFacadeUrl,
+  runtimeCredentialProxyFacadeBaseUrl,
+} from './runtime-credential-proxy.js';
 import type * as RuntimeCredentialProxyModule from './runtime-credential-proxy.js';
 
 vi.mock('./runtime-credential-proxy.js', async importOriginal => {
   const actual = await importOriginal<typeof RuntimeCredentialProxyModule>();
   return {
     ...actual,
+    isLocalFacadeUrl: vi.fn(actual.isLocalFacadeUrl),
     runtimeCredentialProxyFacadeBaseUrl: vi.fn(actual.runtimeCredentialProxyFacadeBaseUrl),
   };
 });
 
 const facadeUrlMock = vi.mocked(runtimeCredentialProxyFacadeBaseUrl);
+const localFacadeUrlMock = vi.mocked(isLocalFacadeUrl);
 
 beforeEach(() => {
   clearRuntimeProxyOriginCaches();
   facadeUrlMock.mockClear();
+  localFacadeUrlMock.mockClear();
 });
 
 afterEach(() => {
@@ -136,6 +144,104 @@ describe('runtime proxy origin caches', () => {
     expect(after).not.toBe(before);
     expect(importKey).toHaveBeenCalledTimes(2);
     expect(sign).toHaveBeenCalledTimes(2);
+  });
+
+  it('reuses the secret fingerprint across outbound ids and rotates on secret change', async () => {
+    const digest = vi.spyOn(crypto.subtle, 'digest');
+    const env = { NEXTAUTH_SECRET: 'secret-a' };
+
+    await runtimeProxyOriginProof(env, 'sandbox-1');
+    await runtimeProxyOriginProof(env, 'sandbox-2');
+    expect(digest).toHaveBeenCalledTimes(1);
+
+    await runtimeProxyOriginProof({ NEXTAUTH_SECRET: 'secret-b' }, 'sandbox-1');
+    expect(digest).toHaveBeenCalledTimes(2);
+  });
+
+  it('expires the cached secret fingerprint after its TTL', async () => {
+    let now = 10_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const digest = vi.spyOn(crypto.subtle, 'digest');
+    const env = { NEXTAUTH_SECRET: 'secret' };
+
+    await runtimeProxyOriginProof(env, 'sandbox-1');
+    await runtimeProxyOriginProof(env, 'sandbox-2');
+    expect(digest).toHaveBeenCalledTimes(1);
+
+    now += 6 * 60 * 1000;
+    await runtimeProxyOriginProof(env, 'sandbox-3');
+    expect(digest).toHaveBeenCalledTimes(2);
+  });
+
+  it('evicts the least recently used secret fingerprint at the bound', async () => {
+    const digest = vi.spyOn(crypto.subtle, 'digest');
+    const proofFor = (n: number) =>
+      runtimeProxyOriginProof({ NEXTAUTH_SECRET: `secret-${n}` }, 'sandbox-1');
+
+    for (let n = 0; n < 16; n++) await proofFor(n);
+    expect(digest).toHaveBeenCalledTimes(16);
+
+    // Touch secret-0 so secret-1 becomes least recently used, then add secret-16.
+    await proofFor(0);
+    expect(digest).toHaveBeenCalledTimes(16);
+    await proofFor(16);
+    expect(digest).toHaveBeenCalledTimes(17);
+
+    await proofFor(0);
+    expect(digest).toHaveBeenCalledTimes(17);
+    await proofFor(1);
+    expect(digest).toHaveBeenCalledTimes(18);
+  });
+
+  it('sweeps expired entries when inserting into a cache', () => {
+    const cache = new Map<string, { value: string; expiresAt: number }>();
+    cacheSet(cache, 'expired', 'a', 16, 100, 0);
+    cacheSet(cache, 'live', 'b', 16, 100, 50);
+    expect([...cache.keys()]).toEqual(['expired', 'live']);
+
+    cacheSet(cache, 'new', 'c', 16, 100, 100);
+    expect([...cache.keys()]).toEqual(['live', 'new']);
+  });
+
+  it('does not cache rejected secret fingerprints', async () => {
+    const env = { NEXTAUTH_SECRET: 'secret' };
+    const digest = vi
+      .spyOn(crypto.subtle, 'digest')
+      .mockRejectedValueOnce(new Error('digest unavailable'));
+
+    await expect(runtimeProxyOriginProof(env, 'sandbox-1')).rejects.toThrow('digest unavailable');
+    expect(digest).toHaveBeenCalledTimes(1);
+
+    await expect(runtimeProxyOriginProof(env, 'sandbox-1')).resolves.not.toBeNull();
+    expect(digest).toHaveBeenCalledTimes(2);
+  });
+
+  it('reuses the cached facade descriptor for local facade checks', async () => {
+    expect(isLocalRuntimeProxyFacade(undefined)).toBe(false);
+    expect(facadeUrlMock).not.toHaveBeenCalled();
+
+    const httpFacade = 'http://example.test:8794';
+    const httpsFacade = 'https://example.test:8794';
+    facadeUrlMock.mockImplementationOnce(url => url);
+    localFacadeUrlMock.mockImplementationOnce(() => true);
+    expect(isLocalRuntimeProxyFacade(httpFacade)).toBe(true);
+    expect(facadeUrlMock).toHaveBeenCalledTimes(1);
+
+    facadeUrlMock.mockImplementationOnce(() => httpsFacade);
+    expect(isLocalRuntimeProxyFacade(httpsFacade)).toBe(false);
+    expect(localFacadeUrlMock).toHaveBeenCalledTimes(1);
+
+    expect(isLocalRuntimeProxyFacade(httpFacade)).toBe(true);
+    expect(facadeUrlMock).toHaveBeenCalledTimes(2);
+
+    expect(isLocalRuntimeProxyFacade('not a url')).toBe(false);
+    expect(facadeUrlMock).toHaveBeenCalledTimes(3);
+
+    clearRuntimeProxyOriginCaches();
+    facadeUrlMock.mockImplementationOnce(url => url);
+    localFacadeUrlMock.mockImplementationOnce(() => true);
+    expect(isLocalRuntimeProxyFacade(httpFacade)).toBe(true);
+    expect(facadeUrlMock).toHaveBeenCalledTimes(4);
   });
 
   it('caches the parsed facade descriptor across outbound requests', async () => {

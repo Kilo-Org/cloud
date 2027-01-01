@@ -5877,5 +5877,20 @@
     "jetbrainsSubtitle": "為 JetBrains IDE 安裝 Kilo Code 外掛。",
     "cliSubtitle": "安裝 Kilo CLI。",
     "allOptions": "查看所有安裝選項"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "無法載入請求日誌。",
+    "entrySubtitle": "您的個人閘道請求",
+    "loadErrorTitle": "無法載入請求日誌",
+    "permissionDenied": "您沒有權限讀取您的請求日誌。",
+    "detailTitle": "請求詳情",
+    "detail": {
+      "cacheHitTokens": "快取讀取 Token",
+      "latency": "延遲",
+      "generationTime": "生成時間",
+      "userAgent": "使用者代理",
+      "timestamp": "時間戳記",
+      "requestId": "請求 ID"
+    }
   }
 }

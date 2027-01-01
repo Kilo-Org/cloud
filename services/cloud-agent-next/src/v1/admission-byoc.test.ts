@@ -471,6 +471,113 @@ describe('the default provider of a new create', () => {
       code: 'unsupported_size',
     });
   });
+
+  function meterEnv(getBillingPolicy: ReturnType<typeof vi.fn>, managedIds = ''): Env {
+    return {
+      ...env,
+      SANDBOX_V1_MANAGED_COMPUTE_IDS: managedIds,
+      CONTAINER_USAGE_METER: { getBillingPolicy },
+    } as unknown as Env;
+  }
+
+  it.each([
+    {
+      label: 'default',
+      requested: {},
+      allocation: 'cloudflare-containers-standard-3',
+      service: 'cloud-agent-next-sandbox-containers-standard3',
+    },
+    {
+      label: 'small',
+      requested: { size: 'small' as const },
+      allocation: 'cloudflare-containers-standard-3',
+      service: 'cloud-agent-next-sandbox-containers-standard3',
+    },
+    {
+      label: 'large',
+      requested: { size: 'large' as const },
+      allocation: 'cloudflare-containers-standard-4',
+      service: 'cloud-agent-next-sandbox-containers-standard4',
+    },
+  ])(
+    'evaluates managed entitlement once for the selected $label allocation',
+    async ({ label, requested, allocation, service }) => {
+      const getBillingPolicy = vi.fn().mockResolvedValue({ policy: 'charged', admitted: true });
+      const owner = { userId: `user-default-meter-${label}`, orgId: null };
+      vi.mocked(fetchAwsByocConnection).mockRejectedValueOnce(
+        new ByocAwsProviderError('byoc_aws_not_ready', { retryable: true })
+      );
+
+      await expect(
+        resolvePlacement(meterEnv(getBillingPolicy), owner, requested)
+      ).resolves.toMatchObject({ provider: 'kilo-managed', allocation });
+      expect(getBillingPolicy).toHaveBeenCalledOnce();
+      expect(getBillingPolicy).toHaveBeenCalledWith({
+        service,
+        subject: { type: 'user', id: owner.userId },
+      });
+    }
+  );
+
+  it('bypasses the meter for an allowlisted default managed placement', async () => {
+    const getBillingPolicy = vi.fn();
+    const owner = { userId: 'user-default-allowlisted', orgId: null };
+    vi.mocked(fetchAwsByocConnection).mockRejectedValueOnce(
+      new ByocAwsProviderError('byoc_aws_not_ready', { retryable: true })
+    );
+
+    await expect(
+      resolvePlacement(meterEnv(getBillingPolicy, '*'), owner, { size: 'large' })
+    ).resolves.toMatchObject({
+      provider: 'kilo-managed',
+      allocation: 'cloudflare-containers-standard-4',
+    });
+    expect(getBillingPolicy).not.toHaveBeenCalled();
+  });
+
+  it('fails closed for a denied default managed policy', async () => {
+    const getBillingPolicy = vi.fn().mockResolvedValue({ policy: 'shadow', admitted: false });
+    const owner = { userId: 'user-default-denied', orgId: null };
+    vi.mocked(fetchAwsByocConnection).mockRejectedValueOnce(
+      new ByocAwsProviderError('byoc_aws_not_ready')
+    );
+
+    await expect(
+      resolvePlacement(meterEnv(getBillingPolicy), owner, { size: 'large' })
+    ).rejects.toMatchObject({ status: 403, code: 'byoc_or_paid_compute_required' });
+    expect(getBillingPolicy).toHaveBeenCalledOnce();
+  });
+
+  it('answers a retryable meter failure for a default managed placement', async () => {
+    const getBillingPolicy = vi.fn().mockRejectedValue(new Error('meter unavailable'));
+    const owner = { userId: 'user-default-meter-down', orgId: null };
+    vi.mocked(fetchAwsByocConnection).mockRejectedValueOnce(
+      new ByocAwsProviderError('byoc_aws_not_ready', { retryable: true })
+    );
+
+    await expect(resolvePlacement(meterEnv(getBillingPolicy), owner, {})).rejects.toMatchObject({
+      status: 503,
+      code: 'billing_policy_unavailable',
+      options: { retryable: true },
+    });
+  });
+
+  it('keeps a single fresh meter check for an explicit managed provider', async () => {
+    const getBillingPolicy = vi.fn().mockResolvedValue({ policy: 'charged', admitted: true });
+    const owner = { userId: 'user-explicit-managed', orgId: null };
+
+    await expect(
+      resolvePlacement(meterEnv(getBillingPolicy), owner, {
+        provider: 'kilo-managed',
+        size: 'large',
+      })
+    ).resolves.toMatchObject({
+      provider: 'kilo-managed',
+      allocation: 'cloudflare-containers-standard-4',
+    });
+    expect(getBillingPolicy).toHaveBeenCalledOnce();
+    expect(fetchAwsByocConnection).not.toHaveBeenCalled();
+  });
 });
 
 describe('entitled providers for the options catalog', () => {

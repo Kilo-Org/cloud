@@ -34,6 +34,7 @@ import {
   prepareBrowserSessionRetirement,
   reconcileBrowserSessionRetirements,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-retirement';
+import { sanitizedErrorName } from '@/lib/sanitize-error-for-telemetry';
 const ROUTE = KILO_WEB_CALLBACK_PATH;
 
 type CallbackOperation =
@@ -45,15 +46,6 @@ type CallbackOperation =
   | 'record_auth_event'
   | 'attribution_proof'
   | 'dbsc_registration';
-
-const ERROR_NAME_PATTERN = /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/;
-
-function sanitizedErrorName(error: unknown): string {
-  if (!(error instanceof Error)) return 'NonError';
-  return typeof error.name === 'string' && ERROR_NAME_PATTERN.test(error.name)
-    ? error.name
-    : 'Error';
-}
 
 function extractStackFrames(error: Error): string[] {
   const originalStack = error.stack;

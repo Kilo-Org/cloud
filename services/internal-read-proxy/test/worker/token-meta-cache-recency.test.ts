@@ -19,7 +19,10 @@ const okQuery = () => ({
 
 describe('token metadata cache recency', () => {
   it('moves a warm token to the tail so eviction drops the least recently used entry', async () => {
-    const baseNow = Math.floor(Date.now() / 60_000) * 60_000 + 1_000;
+    // Keep the simulated clock aligned with real time: the concurrency lease deadline is checked
+    // against Date.now() during execution, so a minute-truncated past timestamp can trip a
+    // spurious timeout depending on where the test lands within the current minute.
+    const baseNow = Date.now();
     const authDeps = fakeAuthDeps({}, 'admin-token-meta-cache-recency');
     const dbLedger = tokenLedgerStub(env, config, 'db');
 

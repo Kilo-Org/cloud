@@ -456,30 +456,36 @@ export function recordSandboxProcessStart(
   };
 }
 
+function runningTransitionPredicate(allocationId: string | undefined) {
+  return allocationId === undefined
+    ? eq(sandboxProcessesTable.status, 'starting')
+    : or(
+        eq(sandboxProcessesTable.status, 'starting'),
+        and(
+          eq(sandboxProcessesTable.status, 'lost'),
+          eq(sandboxProcessesTable.allocation_generation, allocationId)
+        )
+      );
+}
+
+function runningTransitionPatch(now: number) {
+  return {
+    status: 'running',
+    started_at: sql<number | null>`coalesce(${sandboxProcessesTable.started_at}, ${now})`,
+    ended_at: null,
+    updated_at: now,
+  };
+}
+
 export function markSandboxProcessRunning(
   db: SandboxProcessDatabase,
   pid: string,
   allocationId?: string
 ): void {
   const now = Date.now();
-  const transitionable =
-    allocationId === undefined
-      ? eq(sandboxProcessesTable.status, 'starting')
-      : or(
-          eq(sandboxProcessesTable.status, 'starting'),
-          and(
-            eq(sandboxProcessesTable.status, 'lost'),
-            eq(sandboxProcessesTable.allocation_generation, allocationId)
-          )
-        );
   db.update(sandboxProcessesTable)
-    .set({
-      status: 'running',
-      started_at: sql<number | null>`coalesce(${sandboxProcessesTable.started_at}, ${now})`,
-      ended_at: null,
-      updated_at: now,
-    })
-    .where(and(eq(sandboxProcessesTable.pid, pid), transitionable))
+    .set(runningTransitionPatch(now))
+    .where(and(eq(sandboxProcessesTable.pid, pid), runningTransitionPredicate(allocationId)))
     .run();
 }
 
@@ -689,27 +695,12 @@ export function reconcileSandboxProcesses(
     return { adopted, lost, exited };
 
   const runningNow = Date.now();
-  const runningCondition =
-    allocationId === undefined
-      ? eq(sandboxProcessesTable.status, 'starting')
-      : or(
-          eq(sandboxProcessesTable.status, 'starting'),
-          and(
-            eq(sandboxProcessesTable.status, 'lost'),
-            eq(sandboxProcessesTable.allocation_generation, allocationId)
-          )
-        );
+  const runningCondition = runningTransitionPredicate(allocationId);
+  const runningPatch = runningTransitionPatch(runningNow);
   db.transaction(tx => {
     for (const chunk of chunks(running, RECONCILE_UPDATE_CHUNK_SIZE)) {
       tx.update(sandboxProcessesTable)
-        .set({
-          status: 'running',
-          started_at: sql<
-            number | null
-          >`coalesce(${sandboxProcessesTable.started_at}, ${runningNow})`,
-          ended_at: null,
-          updated_at: runningNow,
-        })
+        .set(runningPatch)
         .where(and(inArray(sandboxProcessesTable.pid, chunk), runningCondition))
         .run();
     }

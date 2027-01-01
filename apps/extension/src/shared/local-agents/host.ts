@@ -59,7 +59,8 @@ import { connectLoopbackSocket } from './websocket';
  * controller registry (SPEC "Extension architecture" + "Transport").
  *
  * The browser runtime that executes tools is not part of this slice; the
- * dispatcher is injected with a placeholder that answers `browser_unavailable`.
+ * dispatcher uses the caller-supplied bridge when one is injected and falls
+ * back to a placeholder that answers `browser_unavailable`.
  */
 
 const WATCHDOG_PERIOD_MINUTES = 0.5;

@@ -412,7 +412,8 @@ export const createRuntimeBrowserBridge = ({
   /**
    * The first call of a session with no tab. `browser_navigate` opens its own
    * tab on `about:blank` and then runs through the gate; `browser_tabs new`
-   * opens the tab it was asked for directly. Everything else is refused.
+   * opens a blank session tab and loads its requested URL through the guarded
+   * navigate path. Everything else is refused.
    */
   const callOnOwnTab = async (
     parsed: z.infer<typeof toolCallSchema>,

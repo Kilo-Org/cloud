@@ -73,7 +73,8 @@ export const localAgentControllersSchema = z
     /** Adoptable ended sessions, oldest first; disjoint from every live session handle. */
     endedSessions: z.array(endedSessionSchema).default([]),
     /* Controllers the user disconnected. The hub announces them again after every
-       reconnect, so they stay refused until their CLI connection ends. */
+       reconnect, so they stay refused for the browser session, even after a plain
+       CLI disconnect. */
     revoked: z.array(z.uuid()).default([]),
     /** Handles a Stop all, a switch-off or a Disconnect ended, oldest first. */
     stopped: z.array(z.string()).default([]),
@@ -96,7 +97,10 @@ export type LocalAgentControllerRegistry = {
     transport: LocalAgentTransport;
     hubId?: string;
   }): Promise<boolean>;
-  /** The controller's CLI connection ended: its row goes, and so does any refusal. */
+  /**
+   * The controller's CLI connection ended: its row goes, but any existing
+   * refusal stays until the browser session ends.
+   */
   removeController(controllerId: string): Promise<LocalAgentController | null>;
   /**
    * The user disconnected the controller: its row goes, it is refused from now

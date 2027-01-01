@@ -8,7 +8,7 @@
  * reconcile-pending, deterministic event UUID, progress, and provider ref.
  */
 import { randomUUID } from 'crypto';
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 
 import { Client, db } from '@kilocode/web-shared/lib/drizzle';
 import { analytics_event_outbox, operation_ledgers } from '@kilocode/db/schema';
@@ -1706,6 +1706,117 @@ describe('operation ledger (integration)', () => {
     expect(settled[0]?.status).toBe('completed');
     expect(settled[0]?.canonical_result).toEqual(canonicalResult);
     expect(await db.select().from(analytics_event_outbox)).toHaveLength(1);
+  });
+
+  it('settles a batch in one statement with shallow merges and outcome codes', async () => {
+    const merged = await admitOperation(db, {
+      userId: 'batch-merge-user',
+      domain: SESSION_DOMAIN,
+      intent: 'create_cloud',
+      operationKey: randomUUID(),
+      taxonomy: 'safe-retry',
+      leaseSeconds: 60,
+      initialCanonicalResult: {
+        existing: 'keep',
+        override: 'old',
+        nested: { a: 1, b: 2 },
+      },
+    });
+    const omittedOutcome = await admitOperation(db, {
+      userId: 'batch-omitted-outcome-user',
+      domain: SESSION_DOMAIN,
+      intent: 'create_cloud',
+      operationKey: randomUUID(),
+      taxonomy: 'safe-retry',
+      leaseSeconds: 60,
+      initialCanonicalResult: { keep: true },
+    });
+    const terminal = await admitSession('batch-already-terminal-user');
+    if (
+      merged.admission !== 'admitted' ||
+      omittedOutcome.admission !== 'admitted' ||
+      terminal.admission !== 'admitted'
+    ) {
+      throw new Error('Expected admissions');
+    }
+
+    const terminalSettled = await settleOperation(db, {
+      rowId: terminal.row.id,
+      status: 'failed',
+      outcomeCode: 'old_outcome',
+      canonicalResult: { terminal: 'keep' },
+    });
+    expect(terminalSettled.settled).toBe(true);
+
+    const settled = await measureStatements(() =>
+      settleOperationsBatch(db, [
+        {
+          rowId: merged.row.id,
+          status: 'completed',
+          outcomeCode: 'merged_ok',
+          canonicalResult: { override: 'new', nested: { c: 3 } },
+        },
+        {
+          rowId: omittedOutcome.row.id,
+          status: 'failed',
+          canonicalResult: { added: 1 },
+        },
+        {
+          rowId: terminal.row.id,
+          status: 'completed',
+          outcomeCode: 'should_not_apply',
+          canonicalResult: { terminal: 'changed' },
+        },
+      ])
+    );
+    expect(settled.statements).toBe(1);
+    expect(settled.result).toHaveLength(2);
+    const returnedMerged = settled.result.find(row => row.id === merged.row.id);
+    const returnedOmitted = settled.result.find(row => row.id === omittedOutcome.row.id);
+    expect(returnedMerged).toMatchObject({
+      status: 'completed',
+      outcome_code: 'merged_ok',
+    });
+    expect(returnedMerged?.canonical_result).toEqual({
+      existing: 'keep',
+      override: 'new',
+      nested: { c: 3 },
+    });
+    expect(returnedOmitted).toMatchObject({
+      status: 'failed',
+      outcome_code: null,
+    });
+    expect(returnedOmitted?.canonical_result).toEqual({ keep: true, added: 1 });
+    expect(settled.result.some(row => row.id === terminal.row.id)).toBe(false);
+
+    const persisted = await db
+      .select()
+      .from(operation_ledgers)
+      .where(
+        inArray(operation_ledgers.id, [merged.row.id, omittedOutcome.row.id, terminal.row.id])
+      );
+    const persistedMerged = persisted.find(row => row.id === merged.row.id);
+    const persistedOmitted = persisted.find(row => row.id === omittedOutcome.row.id);
+    const persistedTerminal = persisted.find(row => row.id === terminal.row.id);
+    expect(persistedMerged).toMatchObject({
+      status: 'completed',
+      outcome_code: 'merged_ok',
+    });
+    expect(persistedMerged?.canonical_result).toEqual({
+      existing: 'keep',
+      override: 'new',
+      nested: { c: 3 },
+    });
+    expect(persistedOmitted).toMatchObject({
+      status: 'failed',
+      outcome_code: null,
+    });
+    expect(persistedOmitted?.canonical_result).toEqual({ keep: true, added: 1 });
+    expect(persistedTerminal).toMatchObject({
+      status: 'failed',
+      outcome_code: 'old_outcome',
+    });
+    expect(persistedTerminal?.canonical_result).toEqual({ terminal: 'keep' });
   });
 
   it('fails a batch in input order without committing rows after an oversized locked settle', async () => {

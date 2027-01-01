@@ -36,19 +36,14 @@ type ActiveSessionRecord = z.infer<typeof activeSessionsSchema>;
 type ExpiringEntry = { expiresAt: number };
 type CachedActiveSession = ExpiringEntry & { value: ActiveSessionInfo | null };
 type CachedActiveList = ExpiringEntry & { active: ActiveSessionRecord };
-type ActiveSessionLookup = {
-  id: string;
-  promise: Promise<ActiveSessionInfo | null>;
+type SharedLookup<T> = {
+  promise: Promise<T>;
   controller: AbortController;
   waiters: number;
   settled: boolean;
 };
-type ActiveListLookup = {
-  promise: Promise<ActiveSessionRecord>;
-  controller: AbortController;
-  waiters: number;
-  settled: boolean;
-};
+type ActiveSessionLookup = SharedLookup<ActiveSessionInfo | null> & { id: string };
+type ActiveListLookup = SharedLookup<ActiveSessionRecord>;
 
 export function projectKilo2Question(form: z.infer<typeof kilo2FormSchema>): QuestionRequest {
   return {
@@ -166,6 +161,28 @@ export function createKilo2Reads(
     pruneInactiveSessions(activeSessionCache, active);
     pruneInactiveSessions(activeSessionFailures, active);
   }
+  function raceAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+    if (signal.aborted) {
+      void promise.catch(() => {});
+      return Promise.reject(signal.reason);
+    }
+    return new Promise<T>((resolve, reject) => {
+      const onAbort = (): void => {
+        reject(signal.reason);
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
+      promise.then(
+        value => {
+          signal.removeEventListener('abort', onAbort);
+          resolve(value);
+        },
+        error => {
+          signal.removeEventListener('abort', onAbort);
+          reject(error);
+        }
+      );
+    });
+  }
   function invalidateActiveListCache() {
     cachedActiveList = null;
     activeListLookup = null;
@@ -188,7 +205,10 @@ export function createKilo2Reads(
       settled: false,
     } as ActiveListLookup;
     const promise = (async (): Promise<ActiveSessionRecord> => {
-      const raw = await api.data('/api/session/active', { signal: requestSignal });
+      const raw = await raceAbort(
+        api.data('/api/session/active', { signal: requestSignal }),
+        requestSignal
+      );
       requestSignal.throwIfAborted();
       const active = activeSessionsSchema.parse(raw);
       if (
@@ -209,10 +229,11 @@ export function createKilo2Reads(
     void promise.then(finish, finish);
     return lookup;
   }
-  function waitForActiveListLookup(
-    lookup: ActiveListLookup,
-    signal?: AbortSignal
-  ): Promise<ActiveSessionRecord> {
+  function waitForLookup<T>(
+    lookup: SharedLookup<T>,
+    signal: AbortSignal | undefined,
+    onAbandon: () => void
+  ): Promise<T> {
     if (signal === undefined) {
       lookup.waiters += 1;
       const release = (): void => {
@@ -223,13 +244,13 @@ export function createKilo2Reads(
     }
     signal.throwIfAborted();
     lookup.waiters += 1;
-    return new Promise<ActiveSessionRecord>((resolve, reject) => {
+    return new Promise<T>((resolve, reject) => {
       let settled = false;
       const release = (): void => {
         lookup.waiters -= 1;
         signal.removeEventListener('abort', onAbort);
         if (lookup.waiters === 0 && !lookup.settled) {
-          if (activeListLookup === lookup) activeListLookup = null;
+          onAbandon();
           lookup.controller.abort(signal.reason);
         }
       };
@@ -261,14 +282,16 @@ export function createKilo2Reads(
     const cached = readActiveListCache();
     if (cached) return cached;
     const lookup = activeListLookup ?? startActiveListLookup();
-    return await waitForActiveListLookup(lookup, signal);
+    return await waitForLookup(lookup, signal, () => {
+      if (activeListLookup === lookup) activeListLookup = null;
+    });
   }
   function startActiveSessionLookup(id: string): ActiveSessionLookup {
     const controller = new AbortController();
     const lookupSignal = AbortSignal.any([controller.signal, AbortSignal.timeout(lookupTimeoutMs)]);
     const promise = (async (): Promise<ActiveSessionInfo | null> => {
       try {
-        const info = await session(id, lookupSignal);
+        const info = await raceAbort(session(id, lookupSignal), lookupSignal);
         lookupSignal.throwIfAborted();
         const value = { id: info.id, directory: info.location.directory };
         writeActiveSessionCache(id, value);
@@ -297,55 +320,6 @@ export function createKilo2Reads(
     void promise.then(finish, finish);
     return lookup;
   }
-  function waitForActiveSessionLookup(
-    lookup: ActiveSessionLookup,
-    signal?: AbortSignal
-  ): Promise<ActiveSessionInfo | null> {
-    if (signal === undefined) {
-      lookup.waiters += 1;
-      const release = (): void => {
-        lookup.waiters -= 1;
-      };
-      void lookup.promise.then(release, release);
-      return lookup.promise;
-    }
-    signal.throwIfAborted();
-    lookup.waiters += 1;
-    return new Promise<ActiveSessionInfo | null>((resolve, reject) => {
-      let settled = false;
-      const release = (): void => {
-        lookup.waiters -= 1;
-        signal.removeEventListener('abort', onAbort);
-        if (lookup.waiters === 0 && !lookup.settled) {
-          if (activeSessionLookups.get(lookup.id) === lookup) {
-            activeSessionLookups.delete(lookup.id);
-          }
-          lookup.controller.abort(signal.reason);
-        }
-      };
-      const onAbort = (): void => {
-        if (settled) return;
-        settled = true;
-        release();
-        reject(signal.reason);
-      };
-      signal.addEventListener('abort', onAbort, { once: true });
-      lookup.promise.then(
-        value => {
-          if (settled) return;
-          settled = true;
-          release();
-          resolve(value);
-        },
-        error => {
-          if (settled) return;
-          settled = true;
-          release();
-          reject(error);
-        }
-      );
-    });
-  }
   async function lookupActiveSession(
     id: string,
     signal?: AbortSignal
@@ -355,7 +329,9 @@ export function createKilo2Reads(
     if (cached) return cached.value;
     const existing = activeSessionLookups.get(id);
     const lookup = existing ?? startActiveSessionLookup(id);
-    return await waitForActiveSessionLookup(lookup, signal);
+    return await waitForLookup(lookup, signal, () => {
+      if (activeSessionLookups.get(id) === lookup) activeSessionLookups.delete(id);
+    });
   }
   async function list(directory?: string, signal?: AbortSignal) {
     const sessions: z.infer<typeof kilo2SessionSchema>[] = [];

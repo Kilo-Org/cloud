@@ -20,6 +20,11 @@ import { generateDrizzleJson, generateMigration } from 'drizzle-kit/api';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as schema from './schema';
+import {
+  readMigrationJournal,
+  readMigrationSql,
+  readSnapshot,
+} from './__tests__/migration-test-helpers';
 
 const MIGRATIONS_DIR = path.join(__dirname, 'migrations');
 const META_DIR = path.join(MIGRATIONS_DIR, 'meta');
@@ -943,23 +948,11 @@ describe('concurrent index migrations', () => {
     ).toBe(true);
 
     const migrationTag = '0669_security_finding_notifications_pending_created_at_index';
-    const migration = readJournalEntries().find(entry => entry.tag === migrationTag);
+    const migration = readMigrationJournal().entries.find(entry => entry.tag === migrationTag);
     if (!migration) throw new Error(`migration journal entry not found: ${migrationTag}`);
-    const snapshotPath = path.join(
-      META_DIR,
-      `${migration.idx.toString().padStart(4, '0')}_snapshot.json`
-    );
-    const snapshot = JSON.parse(fs.readFileSync(snapshotPath, 'utf-8')) as {
-      tables: Record<
-        string,
-        {
-          indexes: Record<
-            string,
-            SnapshotIndex & { isUnique?: boolean; method?: string; with?: Record<string, unknown> }
-          >;
-        }
-      >;
-    };
+    const snapshot = readSnapshot<
+      SnapshotIndex & { isUnique?: boolean; method?: string; with?: Record<string, unknown> }
+    >(migration.idx);
 
     const indexes = snapshot.tables['public.security_finding_notifications']?.indexes;
     expect(indexes?.['idx_security_finding_notifications_pending_created_at']).toEqual({
@@ -974,12 +967,10 @@ describe('concurrent index migrations', () => {
       method: 'btree',
       with: {},
     });
-
-    // selectPendingDue filters on next_attempt_at and orders by next_attempt_at, created_at, id.
+    // The existing pending index remains for due-claim scans ordered by next_attempt_at.
     expect(indexes?.['idx_security_finding_notifications_pending']).toBeDefined();
 
-    const statements = fs
-      .readFileSync(path.join(MIGRATIONS_DIR, `${migrationTag}.sql`), 'utf-8')
+    const statements = readMigrationSql(migrationTag)
       .split('--> statement-breakpoint')
       .map(statement => statement.trim());
     expect(statements).toEqual([

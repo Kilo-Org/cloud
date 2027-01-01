@@ -733,7 +733,10 @@ export const buildUnifiedScriptDiff = (oldScript: string, newScript: string): Sc
       kind: ScriptDiffLineKind,
       text: string,
       leadingTerminator: string | undefined
-    ): ScriptDiffLine => (leadingTerminator ? { kind, leadingTerminator, text } : { kind, text });
+    ): ScriptDiffLine =>
+      leadingTerminator === undefined || leadingTerminator === ''
+        ? { kind, text }
+        : { kind, leadingTerminator, text };
     const prefixEnd = Math.min(oldEnd, prefixLength);
     for (let oldIndex = oldStart; oldIndex < prefixEnd; oldIndex += 1) {
       const text = oldLines[oldIndex];

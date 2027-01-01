@@ -1,4 +1,4 @@
-/* eslint-disable consistent-type-definitions, import/first, import/no-duplicates, import/no-namespace, jsx-props-no-spreading, max-expects, jest/no-untyped-mock-factory, vitest/prefer-called-once, vitest/prefer-called-with, vitest/prefer-import-in-mock, vitest/prefer-lowercase-title, vitest/prefer-to-have-length -- call-count assertions over mocked diff and highlight work */
+/* eslint-disable consistent-type-definitions, import/first, import/no-duplicates, import/no-namespace, jsx-props-no-spreading, max-expects, max-lines, jest/no-untyped-mock-factory, vitest/prefer-called-once, vitest/prefer-called-with, vitest/prefer-import-in-mock, vitest/prefer-lowercase-title, vitest/prefer-to-have-length -- call-count assertions over mocked diff and highlight work */
 // @vitest-environment jsdom
 
 import { describe, expect, it, vi } from 'vitest';
@@ -154,16 +154,20 @@ describe('WorkflowScriptDiff memoization', () => {
     mockBuildDiff.mockClear();
     mockHighlight.mockClear();
 
-    const script = '// note\u2028alert(1)\rconst a = 2;\r\nconst b = 3;';
-    const normalized = '// note\nalert(1)\nconst a = 2;\nconst b = 3;';
+    const script = '// note\u2028alert(1)\rconst a = 2;\r\nconst b = 3;\u2029const c = 4;';
+    const normalized = '// note\nalert(1)\nconst a = 2;\nconst b = 3;\nconst c = 4;';
 
     const createView = render(<Parent newScript={script} oldScript={undefined} tick={0} />);
     expect(createView.container.querySelector('code')?.textContent).toBe(normalized);
+    expect(createView.container.textContent).toContain('Unicode line separators: U+2028, U+2029');
     createView.unmount();
 
     const unchangedView = render(<Parent newScript={script} oldScript={script} tick={0} />);
     expect(unchangedView.container.textContent).toContain('Script (unchanged)');
     expect(unchangedView.container.querySelector('code')?.textContent).toBe(normalized);
+    expect(unchangedView.container.textContent).toContain(
+      'Unicode line separators: U+2028, U+2029'
+    );
     unchangedView.unmount();
 
     const oversized = Array.from(
@@ -173,6 +177,7 @@ describe('WorkflowScriptDiff memoization', () => {
     const tooLargeView = render(<Parent newScript={oversized} oldScript="small" tick={0} />);
     expect(tooLargeView.container.textContent).toContain('Script too large to diff line by line.');
     expect(tooLargeView.container.querySelector('code')?.textContent).toContain('line 0\nline 1\n');
+    expect(tooLargeView.container.textContent).toContain('Unicode line separators: U+2028');
     tooLargeView.unmount();
   });
 
@@ -238,6 +243,26 @@ describe('WorkflowScriptDiff memoization', () => {
     expect(unicodeView.container.textContent).toContain('+[U+2028]b');
     unicodeView.unmount();
 
+    const contextView = render(
+      <Parent
+        newScript={'const s = "a\u2028b";\nlet x = 2;'}
+        oldScript={'const s = "a\u2028b";\nlet x = 1;'}
+        tick={0}
+      />
+    );
+    expect(
+      contextView.container.querySelector('[title="Unicode line separator U+2028"]')?.textContent
+    ).toBe('[U+2028]');
+    contextView.unmount();
+
+    const paragraphView = render(<Parent newScript={'a\u2029b'} oldScript={'a\rb'} tick={0} />);
+    expect(
+      paragraphView.container.querySelector('[title="Unicode paragraph separator U+2029"]')
+        ?.textContent
+    ).toBe('[U+2029]');
+    expect(paragraphView.container.textContent).toContain('+[U+2029]b');
+    paragraphView.unmount();
+
     const templateView = render(
       <Parent
         newScript={'const v = String.raw`a\nb`;'}
@@ -250,6 +275,21 @@ describe('WorkflowScriptDiff memoization', () => {
     ).toBe('[CRLF]');
     expect(templateView.container.querySelector('[title="Line feed"]')?.textContent).toBe('[LF]');
     templateView.unmount();
+
+    const carriageReturnView = render(
+      <Parent
+        newScript={'const v = String.raw`a\nb`;'}
+        oldScript={'const v = String.raw`a\rb`;'}
+        tick={0}
+      />
+    );
+    expect(
+      carriageReturnView.container.querySelector('[title="Carriage return"]')?.textContent
+    ).toBe('[CR]');
+    expect(carriageReturnView.container.querySelector('[title="Line feed"]')?.textContent).toBe(
+      '[LF]'
+    );
+    carriageReturnView.unmount();
   });
 
   it('updates a memoized row when only its leading terminator changes', () => {

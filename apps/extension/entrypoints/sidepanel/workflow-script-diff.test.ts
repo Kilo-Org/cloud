@@ -574,9 +574,30 @@ describe('workflow script unified diff', () => {
   });
 
   it('splits lines on CR, U+2028, and U+2029 without phantom empty lines', () => {
-    for (const terminator of ['\r', '\u2028', '\u2029']) {
-      const leadingTerminator =
-        terminator === '\u2028' || terminator === '\u2029' ? terminator : undefined;
+    const terminatorCases = [
+      {
+        terminator: '\r',
+        expectedLines: [
+          { kind: 'del', text: 'alert(1)' },
+          { kind: 'add', text: 'alert(2)' },
+        ],
+      },
+      {
+        terminator: '\u2028',
+        expectedLines: [
+          { kind: 'del', leadingTerminator: '\u2028', text: 'alert(1)' },
+          { kind: 'add', leadingTerminator: '\u2028', text: 'alert(2)' },
+        ],
+      },
+      {
+        terminator: '\u2029',
+        expectedLines: [
+          { kind: 'del', leadingTerminator: '\u2029', text: 'alert(1)' },
+          { kind: 'add', leadingTerminator: '\u2029', text: 'alert(2)' },
+        ],
+      },
+    ];
+    for (const { terminator, expectedLines } of terminatorCases) {
       expect(
         buildUnifiedScriptDiff(`// note${terminator}alert(1)`, `// note${terminator}alert(2)`)
       ).toStrictEqual({
@@ -584,15 +605,7 @@ describe('workflow script unified diff', () => {
         hunks: [
           {
             header: '@@ -1,2 +1,2 @@',
-            lines: [
-              { kind: 'context', text: '// note' },
-              leadingTerminator === undefined
-                ? { kind: 'del', text: 'alert(1)' }
-                : { kind: 'del', leadingTerminator, text: 'alert(1)' },
-              leadingTerminator === undefined
-                ? { kind: 'add', text: 'alert(2)' }
-                : { kind: 'add', leadingTerminator, text: 'alert(2)' },
-            ],
+            lines: [{ kind: 'context', text: '// note' }, ...expectedLines],
           },
         ],
       });

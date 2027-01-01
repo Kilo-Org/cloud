@@ -64,9 +64,7 @@ async function archiveFailure({ tool, code, tail, fakeTar, fakeZstd }) {
     mkdirSync(repo);
     writeExecutable(join(bin, 'tar'), fakeTar);
     writeExecutable(join(bin, 'zstd'), fakeZstd);
-    const error = await withFakePath(bin, () =>
-      T.archiveTtscPlugins(repo).catch(caught => caught)
-    );
+    const error = await withFakePath(bin, () => T.archiveTtscPlugins(repo).catch(caught => caught));
     assert.equal(error.code, 'archive_failed');
     assert.match(error.message, new RegExp(`^${tool} exited ${code}: `));
     assert.ok(error.message.includes(tail));

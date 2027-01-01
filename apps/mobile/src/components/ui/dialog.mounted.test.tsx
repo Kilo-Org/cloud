@@ -1,8 +1,9 @@
-import { createElement, type ReactElement } from 'react';
+import { createElement, type ReactElement, useState } from 'react';
 import { act, TestRenderer } from '@/test/renderer';
 import { beforeEach, expect, it, vi } from 'vitest';
 
 import { DialogCard } from './dialog';
+import { type AppLockStatus, AppUnlockStatusContext } from '@/lib/app-unlock-status-context';
 import { isModalSurfacePresented } from '@/lib/modal-surface-veil';
 
 // If the card ever stops holding the modal veil, an open rename dialog silently
@@ -19,7 +20,7 @@ vi.mock('@rn-primitives/dialog', () => ({
   Close: 'DialogClose',
   Trigger: 'DialogTrigger',
 }));
-vi.mock('react-native', () => ({ Pressable: 'Pressable', View: 'View' }));
+vi.mock('react-native', () => ({ Pressable: 'Pressable', View: 'View', Text: 'Text' }));
 // The confirm surface is a native sheet, which this suite does not measure; its
 // module graph needs the sheet library.
 vi.mock('@/components/destructive-confirm-dialog', () => ({
@@ -28,6 +29,8 @@ vi.mock('@/components/destructive-confirm-dialog', () => ({
 vi.mock('@/lib/utils', () => ({
   cn: (...values: unknown[]) => values.filter(Boolean).join(' '),
 }));
+
+const Text = 'Text';
 
 const mounted: TestRenderer.ReactTestRenderer[] = [];
 
@@ -57,6 +60,89 @@ it('holds the modal veil while the card is mounted and releases it on unmount', 
   });
 
   expect(isModalSurfacePresented()).toBe(false);
+});
+
+function providers(status: AppLockStatus, child: ReactElement): ReactElement {
+  return <AppUnlockStatusContext.Provider value={status}>{child}</AppUnlockStatusContext.Provider>;
+}
+
+it.each(['locked', 'preference-loading'] as const)(
+  'renders nothing and holds no modal veil while %s',
+  status => {
+    const body: ReactElement = createElement('Text');
+    const element = providers(status, <DialogCard onClose={() => undefined}>{body}</DialogCard>);
+    act(() => {
+      mounted.push(TestRenderer.create(element));
+    });
+    const [renderer] = mounted;
+    if (!renderer) {
+      throw new Error('the dialog card did not mount');
+    }
+
+    expect(renderer.root.findAllByType('DialogContent' as never)).toHaveLength(0);
+    expect(renderer.root.findAllByType('Text' as never)).toHaveLength(0);
+    expect(isModalSurfacePresented()).toBe(false);
+  }
+);
+
+it('releases the portal and veil while locked without closing, then re-presents on unlock', () => {
+  const onClose = vi.fn<() => void>();
+  // The caller owns the draft state above DialogCard, as RenameModal does.
+  function Caller({ status }: { status: AppLockStatus }) {
+    const [draft, setDraft] = useState('goal text');
+    return (
+      <AppUnlockStatusContext.Provider value={status}>
+        {createElement(Text, null, draft)}
+        <DialogCard onClose={onClose}>
+          {createElement(
+            Text,
+            {
+              onPress: () => {
+                setDraft('edited');
+              },
+            },
+            draft
+          )}
+        </DialogCard>
+      </AppUnlockStatusContext.Provider>
+    );
+  }
+
+  act(() => {
+    mounted.push(TestRenderer.create(<Caller status="unlocked" />));
+  });
+  const [renderer] = mounted;
+  if (!renderer) {
+    throw new Error('the dialog card did not mount');
+  }
+  expect(renderer.root.findAllByType('DialogContent' as never)).toHaveLength(1);
+  expect(isModalSurfacePresented()).toBe(true);
+
+  const dialogText = renderer.root.findAllByType('Text' as never)[1];
+  const onPress = dialogText?.props.onPress as (() => void) | undefined;
+  if (!onPress) {
+    throw new Error('the dialog draft text did not expose an edit handler');
+  }
+  act(() => {
+    onPress();
+  });
+  expect(renderer.root.findAllByType('Text' as never)[0]?.props.children).toBe('edited');
+
+  act(() => {
+    renderer.update(<Caller status="locked" />);
+  });
+  expect(renderer.root.findAllByType('DialogContent' as never)).toHaveLength(0);
+  expect(renderer.root.findAllByType('Text' as never)[0]?.props.children).toBe('edited');
+  expect(isModalSurfacePresented()).toBe(false);
+  expect(onClose).not.toHaveBeenCalled();
+
+  act(() => {
+    renderer.update(<Caller status="unlocked" />);
+  });
+  expect(renderer.root.findAllByType('DialogContent' as never)).toHaveLength(1);
+  expect(renderer.root.findAllByType('Text' as never)[1]?.props.children).toBe('edited');
+  expect(isModalSurfacePresented()).toBe(true);
+  expect(onClose).not.toHaveBeenCalled();
 });
 
 it('keeps the dialog backdrop out of focus order while preserving tap-to-dismiss', () => {

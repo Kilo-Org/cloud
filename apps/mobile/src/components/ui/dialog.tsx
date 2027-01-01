@@ -3,6 +3,7 @@ import { useCallback, useState } from 'react';
 import { Pressable, View } from 'react-native';
 
 import { DestructiveConfirmDialog } from '@/components/destructive-confirm-dialog';
+import { useAppUnlocked } from '@/lib/app-unlock-status-context';
 import { useModalSurfaceHold } from '@/lib/modal-surface-veil';
 import { cn } from '@/lib/utils';
 
@@ -39,9 +40,31 @@ export function DialogCard({
   placement = 'centred',
   children,
 }: Readonly<DialogCardProps>) {
+  // DialogCard renders through the app-root PortalHost, outside the scene
+  // wrapper that App Lock hides. Presenting it while locked would leave it
+  // visible, focusable and interactive above the unlock screen, and holding the
+  // modal veil would disable touches and accessibility on the unlock UI itself.
+  // Returning null tears down only the portal, so caller-owned draft state
+  // survives and the dialog re-presents when the app unlocks.
+  if (!useAppUnlocked()) {
+    return null;
+  }
+  return (
+    <PresentedDialogCard onClose={onClose} placement={placement}>
+      {children}
+    </PresentedDialogCard>
+  );
+}
+
+function PresentedDialogCard({
+  onClose,
+  placement = 'centred',
+  children,
+}: Readonly<DialogCardProps>) {
   // A portal card renders inside the app window, so the screen it covers must be
   // taken out of the app's own tree by the root: Android ignores
-  // `accessibilityViewIsModal`, which is set on the card's content below.
+  // `accessibilityViewIsModal`, which is set on the card's content below. Hold
+  // the veil only while presented: the lock screen lives in the covered tree.
   useModalSurfaceHold();
   return (
     <Root

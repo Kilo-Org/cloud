@@ -45,6 +45,7 @@ jest.mock('@tanstack/react-query', () => ({
 jest.mock('@kilocode/db/user-soft-delete-reasons', () => ({
   isGoneOrDeletingBlockedReason: () => false,
   isRetiredInternalBotBlockedReason: () => false,
+  SERVICE_ACCOUNT_DELETED_REASON: 'service-account-deleted',
 }));
 jest.mock('@/lib/admin-utils', () => ({
   formatDate: () => '2026-01-01',
@@ -250,6 +251,20 @@ describe('UserAdminNotes', () => {
     expect(refreshedText.indexOf('refreshed note')).toBeLessThan(
       refreshedText.indexOf('newer note')
     );
+  });
+
+  it('hides block and unblock controls for a deleted service account', async () => {
+    const props = {
+      ...userProps('user-1', []),
+      blocked_reason: 'service-account-deleted',
+    } as UserDetailProps;
+    await render(props);
+
+    const labels = Array.from(dom.container.querySelectorAll('button')).map(
+      button => button.textContent
+    );
+    expect(labels).not.toContain('Block User');
+    expect(labels).not.toContain('Unblock User');
   });
 
   it('closes the delete dialog when switched to a user without the pending note', async () => {

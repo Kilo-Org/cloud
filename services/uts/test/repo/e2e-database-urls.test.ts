@@ -56,6 +56,24 @@ describe('localAdminUrl', () => {
     expect(localAdminUrl()).toBe('postgres://uts_admin:uts-local-admin@127.0.0.1:55432/uts');
   });
 
+  it.each(['UTS_PG_DATABASE', 'UTS_ADMIN_USER', 'UTS_ADMIN_PASSWORD'])(
+    'falls back to the local admin defaults when %s is empty',
+    name => {
+      process.env[name] = '';
+      const expectedIdentity = `${encodeURIComponent(LOCAL_ADMIN_USER)}:${encodeURIComponent(LOCAL_ADMIN_PASSWORD)}`;
+      const expectedPath = encodeURIComponent(LOCAL_ADMIN_DATABASE);
+      const expectedUrl = `postgres://${expectedIdentity}@${LOCAL_ADMIN_HOST}:${DEFAULT_UTS_PG_PORT}/${expectedPath}`;
+      expect(localAdminUrl()).toBe(expectedUrl);
+      expect(localAdminConfig()).toMatchObject({
+        host: LOCAL_ADMIN_HOST,
+        port: DEFAULT_UTS_PG_PORT,
+        database: LOCAL_ADMIN_DATABASE,
+        user: LOCAL_ADMIN_USER,
+        password: LOCAL_ADMIN_PASSWORD,
+      });
+    }
+  );
+
   it('round-trips reserved password characters without changing the connection target', () => {
     const password = 'fixture@:/#?%2F &=';
     process.env.UTS_ADMIN_USER = 'isolated_admin';

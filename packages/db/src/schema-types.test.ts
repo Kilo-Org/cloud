@@ -32,7 +32,6 @@ import {
   MODE_TOOL_GROUPS as APP_SHARED_MODE_TOOL_GROUPS,
   ORGANIZATION_BROWSER_CONTROL_MODES as APP_SHARED_ORGANIZATION_BROWSER_CONTROL_MODES,
   ORGANIZATION_ROLES as APP_SHARED_ORGANIZATION_ROLES,
-  OSS_TIERS as APP_SHARED_OSS_TIERS,
 } from '@kilocode/app-shared/organizations';
 import {
   ENKRYPT_DETECTOR_IDS as USAGE_CONTRACT_ENKRYPT_DETECTOR_IDS,
@@ -1669,8 +1668,8 @@ describe('OrganizationSettingsSchema browser control', () => {
 });
 
 describe('OrganizationSettingsSchema OSS sponsorship tier', () => {
-  it('accepts every canonical OSS tier and rejects values outside the tier set', () => {
-    for (const tier of APP_SHARED_OSS_TIERS) {
+  it('accepts every OSS tier and rejects values outside the tier set', () => {
+    for (const tier of [1, 2, 3]) {
       expect(
         OrganizationSettingsSchema.parse({ oss_sponsorship_tier: tier }).oss_sponsorship_tier
       ).toBe(tier);

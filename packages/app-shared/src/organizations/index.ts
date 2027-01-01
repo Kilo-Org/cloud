@@ -18,5 +18,3 @@ export * from './organization-defaults';
 export * from './request-logs';
 export * from './organization-id';
 export * from './support-access';
-export { OSS_TIERS, isOssTier } from '@kilocode/organization-entitlement';
-export type { OssTier } from '@kilocode/organization-entitlement';

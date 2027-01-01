@@ -60,7 +60,6 @@ import {
   ORGANIZATION_LOCAL_SESSION_SYNC_POLICIES,
   ORGANIZATION_LOCAL_SESSION_SYNC_SETTING_KEY,
   DEFAULT_ORGANIZATION_LOCAL_SESSION_SYNC_POLICY,
-  OSS_TIERS,
   hasRequiredPiiGroups,
   hasUniquePiiGroups,
   isOrganizationLocalSessionSyncPolicy,
@@ -1985,7 +1984,7 @@ const OrganizationSettingsSchema = z.object({
   // OSS Sponsorship fields
   // null/undefined = not an OSS org, values: 1, 2, or 3
   oss_sponsorship_tier: z
-    .union([z.literal(OSS_TIERS[0]), z.literal(OSS_TIERS[1]), z.literal(OSS_TIERS[2])])
+    .union([z.literal(1), z.literal(2), z.literal(3)])
     .nullable()
     .optional(),
   github_app_type: z.enum(['lite', 'standard']).nullable().optional(),

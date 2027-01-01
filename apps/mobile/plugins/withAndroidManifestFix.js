@@ -27,7 +27,7 @@ const DATA_EXTRACTION_RULES_RES = '@xml/kilo_data_extraction_rules';
  * earlier `kilo_shrink_sentinel_unused` survived shrinking once the app gained a
  * `kilo` literal, and the inspector gate then failed every release.
  */
-const SHRINK_SENTINEL_NAME = 'zz_unused_shrink_sentinel';
+const { name: SHRINK_SENTINEL_NAME } = require('./android-shrink-sentinel.json');
 
 /**
  * Features Google Play treats as required because a permission implies them.

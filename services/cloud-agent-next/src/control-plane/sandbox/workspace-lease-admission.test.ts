@@ -1,6 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  COMPUTE_ADMISSION_TIMEOUT_MS,
+  FACTORY_DELIVERY_ADMISSION_TIMEOUT_MS,
+} from '../../shared/control-plane-timers.js';
 import type * as WorkspaceSpecModule from './workspace-spec.js';
-import { previewWorkspaceComputeAdmission, workspaceComputeAdmission } from './workspace-lease.js';
+import {
+  computeAdmissionTimeoutMs,
+  previewWorkspaceComputeAdmission,
+  workspaceComputeAdmission,
+} from './workspace-lease.js';
 
 const spec = vi.hoisted(() => {
   const payload = {
@@ -14,6 +22,7 @@ const spec = vi.hoisted(() => {
       contract: 'sandbox_v1',
       spec: { ...payload, factoryGrantId: '00000000-0000-4000-8000-000000000002' },
     },
+    legacy: { contract: 'legacy_chat_workspace', spec: payload },
     current: null as unknown,
     reads: 0,
   };
@@ -25,7 +34,8 @@ vi.mock('./workspace-spec.js', async importOriginal => ({
     spec.reads += 1;
     return spec.current;
   },
-  isSandboxV1Workspace: () => true,
+  isSandboxV1Workspace: (record: unknown) =>
+    (record as { contract?: string } | null)?.contract === 'sandbox_v1',
 }));
 
 beforeEach(() => {
@@ -108,17 +118,104 @@ describe('workspaceComputeAdmission spec reads', () => {
       ).resolves.toEqual({ ok: true });
       expect(spec.reads).toBe(1);
       expect(h.lease.admit).toHaveBeenCalledTimes(1);
-      expect(h.lease.admit).toHaveBeenCalledWith(
-        expect.objectContaining(
-          factory
-            ? {
-                factoryWorkspace: expect.objectContaining({
-                  factoryGrantId: expect.anything(),
-                }),
-              }
-            : {}
+      if (factory) {
+        expect(h.lease.admit).toHaveBeenCalledWith(
+          expect.objectContaining({
+            factoryWorkspace: expect.objectContaining({
+              factoryGrantId: expect.anything(),
+            }),
+          })
+        );
+      } else {
+        expect(h.lease.admit).toHaveBeenCalledWith(
+          expect.not.objectContaining({ factoryWorkspace: expect.anything() })
+        );
+      }
+    }
+  );
+
+  it('admits a non sandbox v1 workspace without calling billing admission', async () => {
+    spec.current = spec.legacy;
+    const h = harness();
+
+    await expect(
+      workspaceComputeAdmission(h.platform as never, {} as never, h.owners as never, 'alloc-1')
+    ).resolves.toEqual({ ok: true });
+    expect(h.lease.admit).not.toHaveBeenCalled();
+    expect(spec.reads).toBe(1);
+  });
+});
+
+describe('workspaceComputeAdmission timeouts', () => {
+  it.each([
+    ['an ordinary workspace', () => spec.ordinary, COMPUTE_ADMISSION_TIMEOUT_MS],
+    ['a factory workspace', () => spec.factory, FACTORY_DELIVERY_ADMISSION_TIMEOUT_MS],
+  ] as const)('uses the %s timeout', (_case, workspace, expected) => {
+    spec.current = workspace();
+    expect(computeAdmissionTimeoutMs({} as never)).toBe(expected);
+  });
+
+  it('returns retryable when the caller deadline has already passed', async () => {
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
+    try {
+      const h = harness();
+      h.lease.admit.mockResolvedValue({ ok: true });
+
+      await expect(
+        workspaceComputeAdmission(
+          h.platform as never,
+          {} as never,
+          h.owners as never,
+          'alloc-1',
+          999_999
         )
-      );
+      ).resolves.toEqual({
+        ok: false,
+        reason: 'entitlement_check_unavailable',
+        retryable: true,
+      });
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it.each([
+    ['ordinary', () => spec.ordinary, COMPUTE_ADMISSION_TIMEOUT_MS],
+    ['factory', () => spec.factory, FACTORY_DELIVERY_ADMISSION_TIMEOUT_MS],
+  ] as const)(
+    'bounds a %s admission by its workspace timeout even with a later caller deadline',
+    async (_case, workspace, timeoutMs) => {
+      vi.useFakeTimers();
+      try {
+        vi.setSystemTime(1_000_000);
+        spec.current = workspace();
+        const h = harness();
+        h.lease.admit.mockReturnValue(new Promise(() => {}));
+
+        const pending = workspaceComputeAdmission(
+          h.platform as never,
+          {} as never,
+          h.owners as never,
+          'alloc-1',
+          2_000_000
+        );
+        let settled = false;
+        void pending.then(() => {
+          settled = true;
+        });
+
+        await vi.advanceTimersByTimeAsync(timeoutMs - 1);
+        expect(settled).toBe(false);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(settled).toBe(true);
+        await expect(pending).resolves.toEqual({
+          ok: false,
+          reason: 'entitlement_check_unavailable',
+          retryable: true,
+        });
+      } finally {
+        vi.useRealTimers();
+      }
     }
   );
 });

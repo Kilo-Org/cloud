@@ -221,12 +221,21 @@ describe('what a page can hide from the isolated probe', () => {
   });
 
   it('inspects each rendered parent for a closed root at most once when no text matches', () => {
-    const page =
-      '<div id="wrapper">' +
-      Array.from({ length: 8 }, (_, index) => `<span>Plain sentence ${index}</span>`).join('') +
-      '</div>';
-    const inspections = new Map<Node, number>();
+    const page = `<div id="wrapper">${Array.from(
+      { length: 8 },
+      (_unused, index) => `<span>Plain sentence ${index}</span>`
+    ).join('')}</div>`;
+    const inspections: Node[] = [];
     const answer = runInPage(page, 'hidden-text', {
+      chrome: {
+        dom: {
+          openOrClosedShadowRoot: (node: Node) => {
+            inspections.push(node);
+
+            return null;
+          },
+        },
+      },
       selector: JSON.stringify(['Absent']),
       setup: window => {
         const rect = { height: 20, left: 10, top: 10, width: 100 };
@@ -234,22 +243,13 @@ describe('what a page can hide from the isolated probe', () => {
         window.Element.prototype.getClientRects = () =>
           [rect] as unknown as ReturnType<Element['getClientRects']>;
       },
-      chrome: {
-        dom: {
-          openOrClosedShadowRoot: (node: Node) => {
-            if (node.nodeName !== 'HTML') {
-              inspections.set(node, (inspections.get(node) ?? 0) + 1);
-            }
-
-            return null;
-          },
-        },
-      },
     });
 
+    const renderedParents = inspections.filter(node => node.nodeName !== 'HTML');
+
     expect(answer).toStrictEqual({ hidden: [] });
-    expect(inspections.size).toBe(10);
-    expect([...inspections.values()].every(count => count === 1)).toBe(true);
+    expect(renderedParents).toHaveLength(10);
+    expect(new Set(renderedParents).size).toBe(10);
   });
 });
 

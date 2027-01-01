@@ -25,7 +25,17 @@ type SshFilesScreenProps = Readonly<{
   dev?: 'transfers' | 'preview' | 'forwards' | null;
 }>;
 
-type DialogState = { mode: 'rename'; entry: SftpEntry } | { mode: 'create' };
+type DirectoryScope = Readonly<{
+  connectionId: string;
+  sftpId: string;
+  path: string;
+}>;
+
+type MenuState = Readonly<{ entry: SftpEntry; scope: DirectoryScope }>;
+
+type DialogState =
+  | Readonly<{ mode: 'rename'; entry: SftpEntry; scope: DirectoryScope }>
+  | Readonly<{ mode: 'create'; scope: DirectoryScope }>;
 
 /** The text the design gate opens in the preview sheet, with no server behind it. */
 const FIXTURE_PREVIEW = {
@@ -55,7 +65,7 @@ export function SshFilesScreen({ sessionId, initialPath = null, dev = null }: Ss
   const browser = useSftpBrowser(connectionId);
   const { confirm, dialog } = useConfirmDialog();
 
-  const [menuEntry, setMenuEntry] = useState<SftpEntry | null>(null);
+  const [menuEntry, setMenuEntry] = useState<MenuState | null>(null);
   const [uploadSource, setUploadSource] = useState(false);
   const [forwardsOpen, setForwardsOpen] = useState(false);
   const [nameDialog, setNameDialog] = useState<DialogState | null>(null);
@@ -68,6 +78,42 @@ export function SshFilesScreen({ sessionId, initialPath = null, dev = null }: Ss
     [browser.entries, i18n.language]
   );
   const currentPath = browser.path;
+  const scope = useMemo<DirectoryScope | null>(() => {
+    if (connectionId === null || browser.sftpId === null || currentPath === null) {
+      return null;
+    }
+    return { connectionId, sftpId: browser.sftpId, path: currentPath };
+  }, [connectionId, browser.sftpId, currentPath]);
+  const activeForScope = useCallback(
+    (target: DirectoryScope) =>
+      target.connectionId === connectionId &&
+      target.sftpId === browser.sftpId &&
+      target.path === currentPath,
+    [connectionId, browser.sftpId, currentPath]
+  );
+  useEffect(() => {
+    setMenuEntry(null);
+    setNameDialog(null);
+  }, [connectionId, browser.sftpId, currentPath]);
+
+  const openMenu = useCallback(
+    (entry: SftpEntry) => {
+      if (scope === null) {
+        return;
+      }
+      setMenuEntry({ entry, scope });
+    },
+    [scope]
+  );
+  const newFolder = useCallback(() => {
+    if (scope === null) {
+      return;
+    }
+    setNameDialog({ mode: 'create', scope });
+  }, [scope]);
+  const activeMenu = menuEntry !== null && activeForScope(menuEntry.scope) ? menuEntry : null;
+  const activeNameDialog =
+    nameDialog !== null && activeForScope(nameDialog.scope) ? nameDialog : null;
   const actions = useFileActions({
     sessionId,
     sftpId: browser.sftpId,
@@ -131,13 +177,13 @@ export function SshFilesScreen({ sessionId, initialPath = null, dev = null }: Ss
     actions.showPreview(FIXTURE_PREVIEW);
   }, [dev, actions]);
 
-  function entryActions(entry: SftpEntry) {
+  function entryActions(entry: SftpEntry, target: DirectoryScope) {
     const options: MenuSheetOption[] = [];
     const run: (() => void)[] = [];
     if (entry.kind === 'directory') {
       options.push({ label: t('ssh.files.openFolder') });
       run.push(() => {
-        browser.open(joinRemotePath(currentPath ?? '/', entry.name));
+        browser.open(joinRemotePath(target.path, entry.name));
       });
     } else {
       if (previewKindOf(entry) !== null) {
@@ -153,7 +199,7 @@ export function SshFilesScreen({ sessionId, initialPath = null, dev = null }: Ss
     }
     options.push({ label: t('common.rename') });
     run.push(() => {
-      setNameDialog({ mode: 'rename', entry });
+      setNameDialog({ mode: 'rename', entry, scope: target });
     });
     options.push({ label: t('common.delete'), destructive: true });
     run.push(() => {
@@ -162,7 +208,7 @@ export function SshFilesScreen({ sessionId, initialPath = null, dev = null }: Ss
     return { options, run };
   }
 
-  const menu = menuEntry === null ? null : entryActions(menuEntry);
+  const menu = activeMenu === null ? null : entryActions(activeMenu.entry, activeMenu.scope);
 
   return (
     <View className="flex-1 bg-background">
@@ -175,9 +221,7 @@ export function SshFilesScreen({ sessionId, initialPath = null, dev = null }: Ss
         onForwards={() => {
           setForwardsOpen(true);
         }}
-        onNewFolder={() => {
-          setNameDialog({ mode: 'create' });
-        }}
+        onNewFolder={newFolder}
         onUpload={() => {
           setUploadSource(true);
         }}
@@ -196,15 +240,15 @@ export function SshFilesScreen({ sessionId, initialPath = null, dev = null }: Ss
         onRefresh={handleRefresh}
         onUpload={openUpload}
         onOpen={openEntry}
-        onLongPress={setMenuEntry}
+        onLongPress={openMenu}
         onBackToHosts={backToHosts}
         onOpenPath={handleOpenPath}
       />
 
       <FilesSurfaces
-        menuTitle={menuEntry?.name}
+        menuTitle={activeMenu?.entry.name}
         menuOptions={menu?.options ?? []}
-        menuVisible={menuEntry !== null}
+        menuVisible={activeMenu !== null}
         onMenuClose={() => {
           setMenuEntry(null);
         }}
@@ -221,13 +265,13 @@ export function SshFilesScreen({ sessionId, initialPath = null, dev = null }: Ss
           setUploadSource(false);
           void actions.pick(source);
         }}
-        nameDialog={nameTargetOf(nameDialog)}
+        nameDialog={nameTargetOf(activeNameDialog)}
         busy={actions.busy}
         onNameCancel={() => {
           setNameDialog(null);
         }}
         onNameSubmit={name => {
-          const target = nameDialog;
+          const target = activeNameDialog;
           setNameDialog(null);
           if (target === null) {
             return;

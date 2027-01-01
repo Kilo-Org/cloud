@@ -835,12 +835,14 @@ apply_rc=0
 gcloud_ssh "$REMOTE_APPLY_SCRIPT" < /dev/null || apply_rc=$?
 if [[ "$apply_rc" -eq 255 ]]; then
   echo "::error::SSH transport failed during apply on ${RELAY_GCP_INSTANCE} (exit 255); attempting guarded rollback..." >&2
-  gcloud_ssh "$REMOTE_ROLLBACK_SCRIPT" < /dev/null || true
-  cleanup_remote_stage
+  rollback_rc=0
+  gcloud_ssh "$REMOTE_ROLLBACK_SCRIPT" < /dev/null || rollback_rc=$?
+  if [[ "$rollback_rc" -eq 255 ]]; then
+    cleanup_remote_stage
+  fi
   exit 1
 fi
 if [[ "$apply_rc" -ne 0 ]]; then
-  cleanup_remote_stage
   exit "$apply_rc"
 fi
 
@@ -860,14 +862,21 @@ done
 
 if [[ "$external_ok" != "true" ]]; then
   echo "::error::External verification failed (healthz='${health_body:-}', refusal_code='${refusal_code:-}'); rolling back..." >&2
-  gcloud_ssh "$REMOTE_ROLLBACK_SCRIPT" < /dev/null || true
-  cleanup_remote_stage
+  rollback_rc=0
+  gcloud_ssh "$REMOTE_ROLLBACK_SCRIPT" < /dev/null || rollback_rc=$?
+  if [[ "$rollback_rc" -eq 255 ]]; then
+    cleanup_remote_stage
+  fi
   exit 1
 fi
 
 # Only remove the retired legacy github-relay unit after external HTTPS is verified.
-if ! gcloud_ssh "$REMOTE_FINALIZE_LEGACY_SCRIPT" < /dev/null; then
-  cleanup_remote_stage
+finalize_rc=0
+gcloud_ssh "$REMOTE_FINALIZE_LEGACY_SCRIPT" < /dev/null || finalize_rc=$?
+if [[ "$finalize_rc" -ne 0 ]]; then
+  if [[ "$finalize_rc" -eq 255 ]]; then
+    cleanup_remote_stage
+  fi
   exit 1
 fi
 

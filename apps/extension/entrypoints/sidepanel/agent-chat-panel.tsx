@@ -1655,6 +1655,7 @@ export const AgentChatPanel = ({
 
     captureEvent(CONVERSATION_CREATED_EVENT);
 
+    // eslint-disable-next-line init-declarations -- assigned synchronously by setConversationStore before any use.
     let createdConversationId: string | undefined;
     setConversationStore(currentStore => {
       const nextStore = createNextStoredConversation(currentStore, {

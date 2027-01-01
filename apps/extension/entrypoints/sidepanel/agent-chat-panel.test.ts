@@ -950,6 +950,7 @@ describe('streamed conversation updates', () => {
     act(() => {
       store.set(conversationStoreAtom, {
         ...updated,
+        // eslint-disable-next-line oxc/no-map-spread -- Preserve every conversation in the store while resetting load state.
         conversations: updated.conversations.map(conversation => ({
           ...conversation,
           eventsLoaded: false,

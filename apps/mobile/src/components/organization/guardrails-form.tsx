@@ -130,13 +130,9 @@ export function GuardrailsForm({
       return;
     }
     restoredRef.current = true;
-    // A draft stored by a build before versions existed still saves against
-    // the server version loaded for this form.
-    replaceDraft(
-      restoredDraft.version === undefined
-        ? { ...restoredDraft, version: baseline.version }
-        : restoredDraft
-    );
+    // A draft stored by a build before versions existed has no trustworthy
+    // base version, so it stays stale until the person reloads the server copy.
+    replaceDraft(restoredDraft);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- see above
   }, [restoredDraft]);
 
@@ -166,10 +162,12 @@ export function GuardrailsForm({
   const issues = guardrailsIssues(draft);
   const firstIssue = issues[0];
   const isStale = hasConflict || draft.version !== baseline.version;
+  const editRevisionRef = useRef(0);
   const editDraft = (update: (current: GuardrailsDraft) => GuardrailsDraft) => {
     clearWhere(() => true);
     const next = update(draftRef.current);
     draftRef.current = next;
+    editRevisionRef.current += 1;
     // An edit owns the form: a stored draft that lands later must not replace
     // the fields the person has already typed into.
     touchedRef.current = true;
@@ -244,10 +242,15 @@ export function GuardrailsForm({
     }
     const attemptId = saveAttemptRef.current + 1;
     saveAttemptRef.current = attemptId;
+    const editRevision = editRevisionRef.current;
     setIsReloading(true);
     try {
       const latest = onReload ? await onReload() : data;
-      if (!latest || attemptId !== saveAttemptRef.current) {
+      if (
+        !latest ||
+        attemptId !== saveAttemptRef.current ||
+        editRevision !== editRevisionRef.current
+      ) {
         return;
       }
       const latestConfig: OrgGuardrailsConfig = {
@@ -296,7 +299,7 @@ export function GuardrailsForm({
         key={`input-${draftGeneration}`}
         draft={draft}
         groups={groups}
-        disabled={saving}
+        disabled={saving || isReloading}
         onChange={editDraft}
       />
 

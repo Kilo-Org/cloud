@@ -387,22 +387,21 @@ describe('GuardrailsForm durable draft', () => {
     expect(h.mutateAsync).not.toHaveBeenCalled();
   });
 
-  it('upgrades a stored draft without a version to the loaded server version', async () => {
+  it('treats a stored draft without a version as stale until reload', async () => {
     const { version: _version, ...legacyDraft } = serverDraft();
     h.formDraft.kind = 'ready';
     h.formDraft.value = { ...legacyDraft, inputEnabled: false };
     const renderer = await mountForm('refused');
     await flush();
 
-    expect(statusText(renderer.root)).not.toBe(i18n.t('prReview.mutationError.conflict'));
+    expect(statusText(renderer.root)).toBe(i18n.t('prReview.mutationError.conflict'));
+    expect(findLabelledButton(renderer.root, i18n.t('common.refresh'))).toBeDefined();
 
     h.mutateAsync.mockReset();
     h.mutateAsync.mockResolvedValue(serverGuardrails());
     pressLabelledButton(renderer.root, i18n.t('common.save'));
     await flush();
-    expect(h.mutateAsync).toHaveBeenCalledWith(
-      expect.objectContaining({ expected_version: serverGuardrails().version })
-    );
+    expect(h.mutateAsync).not.toHaveBeenCalled();
   });
 
   it('keeps the draft and reports the conflict when the server version moved', async () => {
@@ -467,6 +466,35 @@ describe('GuardrailsForm reload', () => {
     expect(h.mutateAsync).toHaveBeenCalledWith(
       expect.objectContaining({ expected_version: newerVersion })
     );
+  });
+
+  it('keeps edits made while a reload is in flight', async () => {
+    h.formDraft.kind = 'ready';
+    h.formDraft.value = staleDraft();
+    let resolveReload: ((value: OrgGuardrails) => void) | undefined = undefined;
+    const onReload = vi.fn(
+      () =>
+        new Promise<OrgGuardrails>(resolve => {
+          resolveReload = resolve;
+        })
+    );
+    const renderer = await mountForm('refused', { onReload });
+    await flush();
+
+    pressLabelledButton(renderer.root, i18n.t('common.refresh'));
+    await flush();
+    editInputToggle();
+    await act(async () => {
+      resolveReload?.(newerSnapshot());
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(h.sectionDraft).toEqual({ ...staleDraft(), inputEnabled: true });
+    expect(h.sectionDraft?.version).toBe(olderVersion);
+    expect(h.formDraft.clear).not.toHaveBeenCalled();
+    expect(findLabelledButton(renderer.root, i18n.t('common.refresh'))).toBeDefined();
   });
 
   it('ignores a newer prop while a save is in flight and keeps the save result', async () => {

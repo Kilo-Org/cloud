@@ -208,6 +208,11 @@ function GuardrailsForm({
   );
   const { isPending, mutate } = saveMutation;
   const saveAttemptRef = useRef(0);
+  const draftRevisionRef = useRef(0);
+  const updateDraft: UpdateDraft = update => {
+    draftRevisionRef.current += 1;
+    setDraft(update);
+  };
   const submitSave = useCallback(
     (config: EnkryptGuardrailsConfig, key: string) => {
       const attempt = saveAttemptRef.current + 1;
@@ -271,14 +276,20 @@ function GuardrailsForm({
   const reloadLatest = async () => {
     if (saveMutation.isPending || isReloading) return;
     saveAttemptRef.current += 1;
+    const draftRevision = draftRevisionRef.current;
     setIsReloading(true);
     try {
       const latest = await onReload();
-      if (!latest) return;
-      const next = toDraft(latest);
+      if (!latest || draftRevision !== draftRevisionRef.current) return;
+      const latestConfig: EnkryptGuardrailsConfig = {
+        enabled: latest.enabled,
+        group_id: latest.group_id,
+        detectors: latest.detectors,
+      };
+      const next = toDraft(latestConfig);
       setDraft(next);
       setSavedDraft(next);
-      setSyncedKey(configKey(latest));
+      setSyncedKey(configKey(latestConfig));
       setSyncedVersion(latest.version);
       setBaseVersion(latest.version);
       setHasConflict(false);
@@ -313,7 +324,7 @@ function GuardrailsForm({
   ]);
 
   const updateDetector: UpdateEnkryptDetector = (id, patch) =>
-    setDraft(current => ({
+    updateDraft(current => ({
       ...current,
       detectors: {
         ...current.detectors,
@@ -362,7 +373,7 @@ function GuardrailsForm({
             draft={draft}
             groups={groups}
             issues={issues}
-            onChange={setDraft}
+            onChange={updateDraft}
             onUpdateDetector={updateDetector}
           />
         </CardContent>

@@ -34,6 +34,7 @@ const support = { id: 'cccccccc-3333-4333-8333-333333333333', name: 'Support' };
 const queryKey = ['organization-guardrails', organizationId];
 const initialVersion = '1'.repeat(64);
 let mockConfig: GuardrailsResponse;
+let mockRefetchGate: Promise<void> | null = null;
 const mockUpdate = jest.fn<(input: GuardrailsUpdate) => Promise<GuardrailsResponse>>();
 
 jest.mock('./enkrypt-guardrails-draft', () => {
@@ -57,7 +58,10 @@ jest.mock('@/lib/trpc/utils', () => ({
         get: {
           queryOptions: () => ({
             queryKey,
-            queryFn: () => Promise.resolve(mockConfig),
+            queryFn: async () => {
+              if (mockRefetchGate) await mockRefetchGate;
+              return mockConfig;
+            },
             initialData: mockConfig,
             staleTime: Infinity,
           }),
@@ -160,6 +164,7 @@ describe('OrganizationGuardrailsPage', () => {
     jest.mocked(configKey).mockClear();
     jest.mocked(fromDraft).mockClear();
     jest.mocked(getEnkryptGuardrailsIssues).mockClear();
+    mockRefetchGate = null;
     mockUpdate.mockReset().mockImplementation(async input => {
       mockConfig = {
         ...mockConfig,
@@ -796,6 +801,60 @@ describe('OrganizationGuardrailsPage', () => {
 
     const keyed = jest.mocked(configKey).mock.calls.map(([config]) => config);
     expect(keyed.some(config => 'version' in config)).toBe(false);
+  });
+
+  it('reloads using the snapshot configuration without the response version', async () => {
+    const newerVersion = '2'.repeat(64);
+    render();
+    choose('Prompt injection', 'Block');
+    mockUpdate.mockRejectedValueOnce(
+      Object.assign(new Error('AI Guardrails changed on the server.'), {
+        data: { code: 'CONFLICT' },
+      })
+    );
+    mockConfig = { ...mockConfig, enabled: false, version: newerVersion };
+    await advance();
+    jest.mocked(configKey).mockClear();
+
+    await act(async () => button('Reload latest settings').click());
+    await advance(0);
+
+    const keyed = jest.mocked(configKey).mock.calls.map(([config]) => config);
+    expect(keyed.length).toBeGreaterThan(0);
+    expect(keyed.some(config => 'version' in config)).toBe(false);
+    expect(container.textContent).not.toContain('Reload latest settings');
+  });
+
+  it('keeps edits made while a reload is in flight', async () => {
+    const newerVersion = '2'.repeat(64);
+    render();
+    choose('Prompt injection', 'Block');
+    mockUpdate.mockRejectedValueOnce(
+      Object.assign(new Error('AI Guardrails changed on the server.'), {
+        data: { code: 'CONFLICT' },
+      })
+    );
+    mockConfig = { ...mockConfig, enabled: false, version: newerVersion };
+    await advance();
+    expect(container.textContent).toContain('Reload latest settings');
+
+    let releaseRefetch: (() => void) | undefined;
+    mockRefetchGate = new Promise(resolve => {
+      releaseRefetch = resolve;
+    });
+    await act(async () => {
+      button('Reload latest settings').click();
+      await Promise.resolve();
+    });
+    choose('Prompt injection', 'Log only');
+    await act(async () => {
+      releaseRefetch?.();
+      await Promise.resolve();
+    });
+    await advance(0);
+
+    expect(checkedChoice('Prompt injection')).toBe('Log only');
+    expect(container.textContent).toContain('Reload latest settings');
   });
 
   it('advances the version on save success so edits made during the save use the new version', async () => {

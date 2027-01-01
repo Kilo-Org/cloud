@@ -1626,50 +1626,15 @@ export function recordSettledIncompleteLanesStatement(
 }
 
 /**
- * The per-run paid-execution ledger insert, prepared so it can join the global case fence
- * in one D1 batch (`beginPaidCaseGeneration`, src/run.ts). It never creates an attempt the
- * case run did not grant: with `requireClaimedCaseRun`, the row is written only while the
- * global case run is `running` under this exact run and claim token, and this run holds no
- * result for the slot yet. Both parts face the same predicates the ledger insert already
- * enforces, so a batch that loses the fence writes nothing at all.
+ * The per-run paid-execution ledger insert. It writes a row only while the run holds an
+ * active chunk lease covering this key's case, the run is still running, and the lane has
+ * not failed.
  */
-export function beginPaidCaseStatement(
+function beginPaidCaseStatement(
   db: D1Database,
   key: PaidExecutionKey,
-  now: number,
-  options: { requireClaimedCaseRun?: boolean } = {}
+  now: number
 ): D1PreparedStatement {
-  const claimGuard = options.requireClaimedCaseRun
-    ? `
-      AND EXISTS (
-        SELECT 1 FROM benchmark_case_runs AS case_run
-        JOIN benchmark_runs AS run ON run.id = ? AND run.engine_identity = case_run.engine_identity
-        WHERE case_run.model = ? AND case_run.variant = ? AND case_run.rep = ?
-          AND case_run.case_id = ? AND case_run.executor_run_id = ? AND case_run.executor_token = ?
-          AND case_run.status = 'running'
-      )
-      AND NOT EXISTS (
-        SELECT 1 FROM case_results AS held
-        WHERE held.run_id = ? AND held.model = ? AND held.variant = ? AND held.rep = ?
-          AND held.case_id = ?
-      )`
-    : '';
-  const claimBindings = options.requireClaimedCaseRun
-    ? [
-        key.runId,
-        key.model,
-        key.variant,
-        key.rep,
-        key.caseId,
-        key.runId,
-        key.token,
-        key.runId,
-        key.model,
-        key.variant,
-        key.rep,
-        key.caseId,
-      ]
-    : [];
   return db
     .prepare(`
     INSERT INTO scheduler_executions (run_id, model, variant, rep, case_id, token, started_at,
@@ -1685,7 +1650,7 @@ export function beginPaidCaseStatement(
           WHERE failure.run_id = scheduler_chunks.run_id AND failure.model = scheduler_chunks.model
             AND failure.variant = scheduler_chunks.variant AND failure.rep = scheduler_chunks.rep
         )
-    )${claimGuard}
+    )
     ON CONFLICT DO NOTHING
   `)
     .bind(
@@ -1703,8 +1668,7 @@ export function beginPaidCaseStatement(
       key.rep,
       key.token,
       now,
-      key.caseId,
-      ...claimBindings
+      key.caseId
     );
 }
 

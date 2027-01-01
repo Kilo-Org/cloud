@@ -471,7 +471,8 @@ async function runRetryBatch(lookupExisting: boolean): Promise<void> {
               isCurrent(scope) &&
               pending.get(scope.sessionId) === scope &&
               tokensBySession.get(scope.sessionId) !== upsertToken &&
-              registration !== undefined
+              registration !== undefined &&
+              !hasPendingUnregister
             ) {
               androidSessionActivityTokens.add(upsertToken);
               rememberSessionTokenIdentity(

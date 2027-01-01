@@ -922,6 +922,41 @@ describe('registerAndroidSessionTokens cold-start deduplication', () => {
     expect(isAndroidSessionTokenPending('session-2')).toBe(false);
   });
 
+  it('does not claim an existing row while a pending unregister blocks it', async () => {
+    vi.clearAllMocks();
+    mocks.register.mockResolvedValue({ success: true });
+    mocks.lookup.mockResolvedValue({
+      expo: null,
+      activity: [
+        {
+          id: 'reg:existing:session-1',
+          updatedAt: '7',
+          token: 'ExponentPushToken[device]',
+          sessionId: 'session-1',
+        },
+      ],
+    });
+    vi.mocked(hasPendingActivityUnregister).mockResolvedValue(true);
+
+    await registerAndroidSessionTokens([FOLLOW]);
+
+    expect(mocks.register).not.toHaveBeenCalled();
+    expect(androidSessionActivityTokens.has('ExponentPushToken[device]')).toBe(false);
+    expect(isAndroidSessionTokenPending('session-1')).toBe(true);
+
+    vi.mocked(hasPendingActivityUnregister).mockResolvedValue(false);
+    await retryAndroidSessionTokens();
+
+    expect(mocks.register).toHaveBeenCalledExactlyOnceWith({
+      token: 'ExponentPushToken[device]',
+      kind: 'android_session_ongoing',
+      platform: 'android',
+      organizationId: null,
+      sessionId: 'session-1',
+    });
+    expect(isAndroidSessionTokenPending('session-1')).toBe(false);
+  });
+
   it('falls through to upserts when the lookup fails', async () => {
     vi.clearAllMocks();
     mocks.register.mockResolvedValue({ success: true });

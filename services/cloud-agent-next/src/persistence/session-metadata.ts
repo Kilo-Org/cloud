@@ -441,6 +441,12 @@ const MetadataWorkspaceSchema = egressPolicySchema
         sandboxId: workspace.sandboxId,
         sandboxKind: workspace.sandboxKind,
         sandboxRoute: workspace.sandboxRoute,
+        // The replay origin omits the standard forge hosts in the compiled
+        // allowlist; its metadata pairs the code-review kind with allowlist mode.
+        includeStandardGitDomains:
+          workspace.sandboxKind === 'code-review' && workspace.egressMode === 'allowlist'
+            ? false
+            : undefined,
       }),
     'Egress policy requires an isolated sandbox whose provider enforces it'
   )

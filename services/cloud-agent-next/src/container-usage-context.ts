@@ -147,6 +147,7 @@ const KNOWN_ORIGINS = new Set([
   'cloud-agent',
   'cloud-agent-web',
   'code-review',
+  'code-review-replay',
   'environment-build',
   'discord',
   'github',

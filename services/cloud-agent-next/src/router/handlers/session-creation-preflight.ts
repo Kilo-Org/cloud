@@ -77,6 +77,15 @@ import { SKIP_BALANCE_CHECK_HEADER, decideBalanceBypass } from '../../internal-s
 import { callerLabel, observeInternalAuth } from '@kilocode/worker-utils/internal-auth-observation';
 import { logger } from '../../logger.js';
 import { NETWORK_SECRET_LIMITS } from '@kilocode/worker-utils/network-secrets';
+import {
+  isCodeReviewReplayOrigin,
+  isTrustedCodeReviewReplayOrigin,
+} from '../../session-identity.js';
+import {
+  assertReplayEgressPolicy,
+  profileNetworkSecretHosts,
+  ReplayEgressPolicyError,
+} from '../../sandbox-control/replay-egress.js';
 
 const WEB_ORIGIN = 'cloud-agent-web';
 
@@ -497,6 +506,28 @@ async function loadUserSettingsForSession(
   }
 }
 
+function enforceReplayEgressPolicy(
+  request: SessionCreateRequest,
+  snapshotOrigin: string | undefined
+): void {
+  try {
+    assertReplayEgressPolicy({
+      ...(request.options?.createdOnPlatform === undefined
+        ? {}
+        : { createdOnPlatform: request.options.createdOnPlatform }),
+      repository: request.repository,
+      ...(request.runtime === undefined ? {} : { runtime: request.runtime }),
+      profileNetworkSecretHosts: profileNetworkSecretHosts(request.profile),
+      ...(snapshotOrigin === undefined ? {} : { snapshotOrigin }),
+    });
+  } catch (error) {
+    if (error instanceof ReplayEgressPolicyError) {
+      throw new TRPCError({ code: 'BAD_REQUEST', message: error.message });
+    }
+    throw error;
+  }
+}
+
 export async function resolveEffectiveSessionConfiguration(
   ctx: Pick<TRPCContext, 'env' | 'userId'> & CredentialScopeContext,
   input: SessionCreateRequest,
@@ -600,10 +631,12 @@ export async function resolveEffectiveSessionConfiguration(
   };
   if (binding?.role === 'setup') {
     const { egressAllowlist: _allowlist, ...runtime } = effectiveRequest.runtime ?? {};
-    return {
+    const setupRequest = {
       ...effectiveRequest,
-      runtime: { ...runtime, egressMode: 'unrestricted', egressAudit: true },
+      runtime: { ...runtime, egressMode: 'unrestricted' as const, egressAudit: true },
     };
+    enforceReplayEgressPolicy(setupRequest, ctx.env.CODE_REVIEW_EVAL_SNAPSHOT_ORIGIN);
+    return setupRequest;
   }
   // A saved allowlist enters the same runtime slot as explicit input, but only
   // when the request named no policy. Full and legacy null policies are already
@@ -641,6 +674,7 @@ export async function resolveEffectiveSessionConfiguration(
       runtime: { ...effectiveRequest.runtime, egressAllowlist: merged ?? [] },
     };
   }
+  enforceReplayEgressPolicy(effectiveRequest, ctx.env.CODE_REVIEW_EVAL_SNAPSHOT_ORIGIN);
   return effectiveRequest;
 }
 
@@ -900,6 +934,22 @@ export async function preflightSessionCreation(
         });
     }
   }
+  // The replay origin is internal-only: only the trusted eval worker workload
+  // may create it. A public or other-workload caller is refused before any
+  // ownership, profile or billing work runs.
+  if (
+    isCodeReviewReplayOrigin(request.options?.createdOnPlatform) &&
+    !isTrustedCodeReviewReplayOrigin({
+      ...(ctx.internalServiceWorkload === undefined
+        ? {}
+        : { internalServiceWorkload: ctx.internalServiceWorkload }),
+    })
+  ) {
+    throw new TRPCError({
+      code: 'FORBIDDEN',
+      message: 'Code-review replay requires the internal eval workload',
+    });
+  }
   const organizationId = request.options?.kilocodeOrganizationId;
   assertHostedTenant(effectiveHostedTenant(ctx), organizationId);
   let db: WorkerDb | undefined;
@@ -962,6 +1012,7 @@ export async function preflightSessionCreation(
       binding,
       policyOptions?.hostedEnvironmentSelection
     ));
+  enforceReplayEgressPolicy(resolvedRequest, ctx.env.CODE_REVIEW_EVAL_SNAPSHOT_ORIGIN);
   if (policyOptions?.continuationModeResolution) {
     // Replace the agent object instead of mutating it: the resolution result
     // shares the caller's `agent` reference, and the continuation handler derives

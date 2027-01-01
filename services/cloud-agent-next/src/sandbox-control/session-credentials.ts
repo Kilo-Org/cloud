@@ -57,6 +57,7 @@ import {
   KILO_BITBUCKET_WORKSPACE_SLUG_ENV,
   KILO_BITBUCKET_WORKSPACE_UUID_ENV,
 } from '../shared/bitbucket-review-target.js';
+import { CODE_REVIEW_ORIGIN, isUnattendedReadOnlyReviewOrigin } from '../shared/review-origin.js';
 import { SESSION_CREDENTIAL_UPGRADE_REQUIRED_MESSAGE } from '../shared/credential-upgrade.js';
 import type { GitHubReviewTarget } from '../shared/github-review-target.js';
 import {
@@ -773,6 +774,21 @@ function repositoryFromSource(
   diagnostic?: GrantDiagnostic
 ): CredentialRepository | undefined {
   if (!repository) return undefined;
+  // The replay origin is an unattended read-only review run. Unlike the live
+  // code-review origin it never receives an SCM or provider capability: its
+  // only repository source is the sealed generic HTTPS git snapshot, which
+  // carries no token and no forge identity.
+  if (
+    isUnattendedReadOnlyReviewOrigin(context.createdOnPlatform) &&
+    context.createdOnPlatform !== CODE_REVIEW_ORIGIN &&
+    repository.type !== 'git'
+  ) {
+    diagnostic?.record({
+      grantPhase: 'validation',
+      grantFailureReason: 'code_review_replay_repository',
+    });
+    invalidCredentials();
+  }
   if (repository.type === 'github') {
     if (
       repository.repo.split('/').length !== 2 ||
@@ -1283,13 +1299,18 @@ function preparedPayload(input: {
   // token. The emitted `git` comes only from the issued grant below (B3 review 2, N3).
   const { git: _inputGit, ...payloadWithoutGit } = payload;
   if (!hasRuntimeCredentialProxy(grant)) throw new SessionCredentialUpgradeRequiredError();
+  const replayReview =
+    isUnattendedReadOnlyReviewOrigin(input.source.createdOnPlatform) &&
+    input.source.createdOnPlatform !== CODE_REVIEW_ORIGIN;
+  if (replayReview && grant.scm) invalidCredentials();
   const kiloToken = grant.kilo.alias ?? invalidCredentials();
   const scmToken = grant.scm?.alias;
   let githubReviewTarget: GitHubReviewTarget | undefined;
   let reviewPublicationTarget: ControlPlaneReviewPublicationTarget | undefined;
   const reviewRepository = input.source.repository;
+  // Live code review only: replay sessions carry no review and publication targets.
   if (
-    input.source.createdOnPlatform === 'code-review' &&
+    input.source.createdOnPlatform === CODE_REVIEW_ORIGIN &&
     reviewRepository?.type === 'github' &&
     reviewRepository.pullRequestNumber !== undefined &&
     grant.scm?.githubAppType
@@ -1309,7 +1330,7 @@ function preparedPayload(input: {
   // skips recovery rather than guessing.
   const gitlabProjectPath = grant.scm?.gitlab?.projectPath;
   if (
-    input.source.createdOnPlatform === 'code-review' &&
+    input.source.createdOnPlatform === CODE_REVIEW_ORIGIN &&
     reviewRepository?.type === 'gitlab' &&
     reviewRepository.mergeRequestIid !== undefined &&
     gitlabProjectPath
@@ -1354,7 +1375,7 @@ function preparedPayload(input: {
   Object.assign(env, networkEnv);
   delete env[BITBUCKET_REVIEW_TARGET_ENV];
   if (grant.scm?.purpose === 'github' && scmToken) {
-    if (input.source.createdOnPlatform === 'code-review') {
+    if (input.source.createdOnPlatform === CODE_REVIEW_ORIGIN) {
       env.GH_TOKEN = scmToken;
     } else {
       if (
@@ -1388,7 +1409,7 @@ function preparedPayload(input: {
     env[KILO_BITBUCKET_WORKSPACE_UUID_ENV] = `{${repository.workspaceUuid}}`;
     env[KILO_BITBUCKET_REPOSITORY_UUID_ENV] = `{${repository.repositoryUuid}}`;
     if (
-      input.source.createdOnPlatform === 'code-review' &&
+      input.source.createdOnPlatform === CODE_REVIEW_ORIGIN &&
       reviewRepository?.type === 'bitbucket' &&
       reviewRepository.reviewTarget
     ) {

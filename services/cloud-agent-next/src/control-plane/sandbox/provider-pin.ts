@@ -15,6 +15,8 @@ import {
   isolatedRepositoryWorkerOrigin,
   nativeEgressAllowlistSchema,
 } from '../../sandbox-control/egress-policy.js';
+import { STANDARD_GIT_DOMAINS } from '../../shared/standard-git-domains.js';
+import { parseReplaySnapshotUrl } from '../../shared/replay-snapshot.js';
 import {
   ProviderCreationError,
   type SandboxProviderConfiguration,
@@ -51,6 +53,7 @@ export type EnsureAllocationInput = {
   egressAllowlist?: string[];
   egressAudit?: boolean;
   isolatedReadOnlyRepository?: string;
+  includeStandardGitDomains?: boolean;
 };
 
 export type LegacyCutover = {
@@ -73,6 +76,16 @@ export function pinFromInput(
   if (!sandboxKindMatchesKey(sandboxId, input.sandboxKind)) {
     throw new Error('Sandbox selection kind does not match the sandbox key');
   }
+  const replay = input.includeStandardGitDomains === false;
+  if (
+    replay &&
+    (input.sandboxKind !== 'code-review' ||
+      policy.data.egressMode !== 'allowlist' ||
+      policy.data.egressAudit !== true ||
+      parseReplaySnapshotUrl(repositoryUrl, env.CODE_REVIEW_EVAL_SNAPSHOT_ORIGIN) === null)
+  ) {
+    throw new ProviderCreationError('invalid_configuration');
+  }
   // `ensureAllocation` forwards its input unparsed, so an unknown id must
   // fail as a creation error rather than a descriptor lookup `TypeError`.
   const parsedProvider = agentSandboxProviderSchema.safeParse(
@@ -87,6 +100,7 @@ export function pinFromInput(
       sandboxKind: input.sandboxKind,
       egressMode: policy.data.egressMode,
       egressAudit: policy.data.egressAudit,
+      includeStandardGitDomains: input.includeStandardGitDomains,
     })
   ) {
     throw new ProviderCreationError('invalid_configuration');
@@ -127,19 +141,30 @@ export function pinFromInput(
     ...(policy.data.egressMode !== 'allowlist'
       ? {}
       : {
-          egressAllowlist: buildNativeEgressAllowlist({
-            allowlist: policy.data.egressAllowlist ?? [],
-            networkSecretHosts: networkSecrets.flatMap(secret => secret.allowedHosts),
-            env: env,
-            repositoryUrl,
-            cloudAgentMcp,
-          }),
+          egressAllowlist: replay
+            ? buildNativeEgressAllowlist({
+                allowlist: [],
+                env,
+                repositoryUrl,
+                includeStandardGitDomains: false,
+              })
+            : buildNativeEgressAllowlist({
+                allowlist: policy.data.egressAllowlist ?? [],
+                networkSecretHosts: networkSecrets.flatMap(secret => secret.allowedHosts),
+                env: env,
+                repositoryUrl,
+                cloudAgentMcp,
+                ...(input.includeStandardGitDomains === undefined
+                  ? {}
+                  : { includeStandardGitDomains: input.includeStandardGitDomains }),
+              }),
         }),
     ...(input.byoc ? { byoc: input.byoc } : {}),
     ...(policy.data.egressAudit === true ? { egressAudit: true } : {}),
     ...(isolatedRepository.data === undefined
       ? {}
       : { isolatedReadOnlyRepository: isolatedRepository.data }),
+    ...(input.includeStandardGitDomains === false ? { includeStandardGitDomains: false } : {}),
     // Only an EC2 stack proxy needs the list: it terminates TLS for these hosts in open mode too.
     ...(provider === 'aws-ec2' && networkSecrets.length > 0
       ? {
@@ -162,11 +187,23 @@ export async function readProviderPin(
   } catch {
     return null;
   }
-  if (!z.boolean().optional().safeParse(pin.egressAudit).success) {
+  if (
+    !z.boolean().optional().safeParse(pin.egressAudit).success ||
+    !z.boolean().optional().safeParse(pin.includeStandardGitDomains).success
+  ) {
     throw new ProviderCreationError('invalid_configuration');
   }
   if (pin.egressAllowlist !== undefined) {
     pin.egressAllowlist = nativeEgressAllowlistSchema.parse(pin.egressAllowlist);
+  }
+  if (
+    pin.includeStandardGitDomains === false &&
+    (pin.sandboxKind !== 'code-review' ||
+      pin.egressAllowlist === undefined ||
+      pin.egressAudit !== true ||
+      pin.egressAllowlist.some(host => (STANDARD_GIT_DOMAINS as readonly string[]).includes(host)))
+  ) {
+    throw new ProviderCreationError('invalid_configuration');
   }
   pin.networkSecretHosts = awsStackProxyGrantSchema.shape.networkSecretHosts.parse(
     pin.networkSecretHosts
@@ -197,6 +234,7 @@ export async function readProviderPin(
       sandboxKind: pin.sandboxKind,
       egressMode: request.egressMode,
       egressAudit: request.egressAudit,
+      includeStandardGitDomains: pin.includeStandardGitDomains,
     })
   ) {
     throw new ProviderCreationError('invalid_configuration');

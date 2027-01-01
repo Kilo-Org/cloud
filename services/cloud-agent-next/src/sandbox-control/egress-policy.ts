@@ -10,6 +10,8 @@ import {
   resolveCloudAgentMcpUrl,
 } from '../cloud-agent-authority.js';
 import { logger } from '../logger.js';
+import { parseReplaySnapshotUrl } from '../shared/replay-snapshot.js';
+import { STANDARD_GIT_DOMAINS } from '../shared/standard-git-domains.js';
 
 /** The canonical effective allowlist of a sandbox, for every provider. */
 export const nativeEgressAllowlistSchema = z
@@ -30,22 +32,10 @@ export function isolatedRepositoryWorkerOrigin(workerUrl?: string): string | nul
 
 export { isAllowedEgressUrl } from '@kilocode/worker-utils/egress-allowlist';
 
-const GIT_DOMAINS = [
-  'github.com',
-  'api.github.com',
-  'uploads.github.com',
-  'codeload.github.com',
-  'raw.githubusercontent.com',
-  'objects.githubusercontent.com',
-  'media.githubusercontent.com',
-  'gitlab.com',
-  'bitbucket.org',
-  'api.bitbucket.org',
-];
-
 type AllowlistContext = {
   env: KiloTargetEnv & {
     WORKER_URL?: string;
+    CODE_REVIEW_EVAL_SNAPSHOT_ORIGIN?: string;
     CLOUD_AGENT_MCP_URL_OVERRIDE?: string;
     R2_ENDPOINT?: string;
   };
@@ -53,6 +43,12 @@ type AllowlistContext = {
   repositoryUrls?: readonly string[];
   networkSecretHosts?: readonly string[];
   cloudAgentMcp?: boolean;
+  /**
+   * Whether the standard forge hosts (`GIT_DOMAINS`) join every allowlist.
+   * Defaults to true. Code Review Eval replay passes false so the container
+   * reaches only the facade, session sync and its sealed snapshot host.
+   */
+  includeStandardGitDomains?: boolean;
 };
 
 function repositoryTargets(input: AllowlistContext): string[] {
@@ -88,14 +84,18 @@ function contextHosts(input: AllowlistContext): string[] {
   ];
 }
 
-function compileAllowlist(allowlist: readonly string[], targets: string[]): string[] {
+function compileAllowlist(
+  allowlist: readonly string[],
+  targets: string[],
+  includeStandardGitDomains = true
+): string[] {
   try {
     const urls = targets.map(value => new URL(value));
     if (urls.some(url => url.protocol !== 'https:' || url.port || url.username || url.password))
       throw new ProviderCreationError('invalid_configuration');
     return nativeEgressAllowlistSchema.parse([
       ...allowlist,
-      ...GIT_DOMAINS,
+      ...(includeStandardGitDomains ? STANDARD_GIT_DOMAINS : []),
       ...urls.map(url => url.hostname),
     ]);
   } catch {
@@ -112,6 +112,17 @@ export function buildNativeEgressAllowlist(
 ): string[] {
   const facade = input.env.WORKER_URL && runtimeCredentialProxyFacadeBaseUrl(input.env.WORKER_URL);
   if (!facade) throw new ProviderCreationError('invalid_configuration');
+  if (input.includeStandardGitDomains === false) {
+    // Replay derives the allowlist on the server: caller hosts, profile
+    // network secrets, MCP/R2 endpoints and extra repository targets never
+    // enter it. The only added host is the validated snapshot source.
+    const snapshot = parseReplaySnapshotUrl(
+      input.repositoryUrl,
+      input.env.CODE_REVIEW_EVAL_SNAPSHOT_ORIGIN
+    );
+    if (snapshot === null) throw new ProviderCreationError('invalid_configuration');
+    return compileAllowlist([], [facade, CLOUD_AGENT_SESSION_SYNC_ORIGIN, snapshot.url], false);
+  }
   return compileAllowlist(
     [...input.allowlist, ...contextHosts(input)],
     [
@@ -119,7 +130,8 @@ export function buildNativeEgressAllowlist(
       CLOUD_AGENT_SESSION_SYNC_ORIGIN,
       ...(input.providerRoutingTargets ?? []),
       ...repositoryTargets(input),
-    ]
+    ],
+    true
   );
 }
 
@@ -128,7 +140,12 @@ type EgressPin = {
   egressAudit?: boolean;
   isolatedReadOnlyRepository?: string;
 };
-type EgressRequest = { egressMode?: EgressMode; egressAllowlist?: string[]; egressAudit?: boolean };
+type EgressRequest = {
+  egressMode?: EgressMode;
+  egressAllowlist?: string[];
+  egressAudit?: boolean;
+  includeStandardGitDomains?: boolean;
+};
 
 /**
  * Match the deployed baseline only for an immutable active pin. Never rewrite that pin or broaden its access.
@@ -149,6 +166,14 @@ export function matchesActiveEgressPolicy(
   if ((input.stored?.egressAudit === true) !== (input.selected?.egressAudit === true)) return false;
   const stored = input.stored?.egressAllowlist;
   if (JSON.stringify(stored) === JSON.stringify(input.selected?.egressAllowlist)) return true;
+  if (
+    input.includeStandardGitDomains === false ||
+    input.request?.includeStandardGitDomains === false
+  ) {
+    // A replay baseline is the exact server-derived allowlist. Older stored
+    // baselines with extra hosts must not be reconstructed or accepted.
+    return false;
+  }
   if (!stored || !input.selected?.egressAllowlist || input.request?.egressMode !== 'allowlist')
     return false;
   // Prior releases included Worker-side upstream targets. Reconstruct that exact request for comparison only.
@@ -164,7 +189,8 @@ export function matchesActiveEgressPolicy(
         CLOUD_AGENT_SESSION_SYNC_ORIGIN,
         ...Object.values(targets.targets),
         ...repositoryTargets(input),
-      ]
+      ],
+      true
     );
     return JSON.stringify(previous) === JSON.stringify(stored);
   } catch {

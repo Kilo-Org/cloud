@@ -34,6 +34,8 @@ export type StoredProviderPin = {
   egressAllowlist?: string[];
   egressAudit?: boolean;
   isolatedReadOnlyRepository?: string;
+  /** False only for a code-review-replay allocation without standard forge hosts. */
+  includeStandardGitDomains?: boolean;
   /** EC2 only: the hosts whose TLS the stack proxy terminates to replace network secrets. */
   networkSecretHosts?: string[];
 };

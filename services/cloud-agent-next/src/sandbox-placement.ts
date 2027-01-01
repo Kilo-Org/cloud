@@ -145,13 +145,16 @@ export function isEgressEligibleSandbox(input: {
   sandboxKind?: SandboxKind;
   sandboxRoute?: unknown;
   keyAgnostic?: boolean;
+  includeStandardGitDomains?: boolean;
 }): boolean {
   if (input.egressMode !== 'allowlist' && input.egressAudit !== true) return true;
   if (input.provider === undefined || !egressRequestSupported(input.provider, input)) return false;
   if (input.sandboxRoute !== undefined) return false;
+  const replayCodeReview =
+    input.sandboxKind === 'code-review' && input.includeStandardGitDomains === false;
   return input.keyAgnostic
-    ? input.sandboxKind === undefined || input.sandboxKind === 'isolated'
-    : isIsolatedSandboxPlacement(input);
+    ? input.sandboxKind === undefined || input.sandboxKind === 'isolated' || replayCodeReview
+    : isIsolatedSandboxPlacement(input) || replayCodeReview;
 }
 
 /** The sandbox class from the stored kind, or from a legacy key's prefix. */

@@ -123,10 +123,20 @@ import { createWithInitialAdmissionReplay } from './initial-admission-rpc.js';
 import type { GroupedRegisterSessionInput } from './session-registration-metadata.js';
 import { getPgDb } from '../db/pg.js';
 import {
+  CODE_REVIEW_PLATFORM,
+  CODE_REVIEW_REPLAY_PLATFORM,
   generateSessionId,
+  isCodeReviewReplayOrigin,
   isControlSession,
   isTrustedCodeReviewAllocationOrigin,
+  isTrustedCodeReviewReplayOrigin,
+  isUnattendedReadOnlyReviewOrigin,
 } from '../session-identity.js';
+import {
+  assertReplayEgressPolicy,
+  profileNetworkSecretHosts,
+  ReplayEgressPolicyError,
+} from '../sandbox-control/replay-egress.js';
 import { getWorktreeWorkspacePath } from '../workspace.js';
 import {
   cloudflareSandboxSmallNativeReplacement,
@@ -226,13 +236,42 @@ function trustedCodeReviewAllocation(ctx: SessionRegistrationContext): boolean {
   });
 }
 
+function trustedCodeReviewReplayAllocation(ctx: SessionRegistrationContext): boolean {
+  return isTrustedCodeReviewReplayOrigin({
+    ...(ctx.internalServiceWorkload === undefined
+      ? {}
+      : { internalServiceWorkload: ctx.internalServiceWorkload }),
+  });
+}
+
 function assertSupportedSandboxAllocation(
   input: SessionRegistrationInput,
   options?: { billingOrigin?: string },
-  trustedCodeReview?: boolean
+  trustedCodeReview?: boolean,
+  trustedCodeReviewReplay?: boolean,
+  snapshotOrigin?: string
 ): void {
   if (!egressPolicySchema.safeParse(input.runtime ?? {}).success) {
     throw new TRPCError({ code: 'BAD_REQUEST', message: 'Invalid egress policy' });
+  }
+  if (
+    isCodeReviewReplayOrigin(options?.billingOrigin) ||
+    isCodeReviewReplayOrigin(input.options?.createdOnPlatform)
+  ) {
+    try {
+      assertReplayEgressPolicy({
+        createdOnPlatform: CODE_REVIEW_REPLAY_PLATFORM,
+        repository: input.repository,
+        ...(input.runtime === undefined ? {} : { runtime: input.runtime }),
+        profileNetworkSecretHosts: profileNetworkSecretHosts(input.profile),
+        ...(snapshotOrigin === undefined ? {} : { snapshotOrigin }),
+      });
+    } catch (error) {
+      if (error instanceof ReplayEgressPolicyError) {
+        throw new TRPCError({ code: 'BAD_REQUEST', message: error.message });
+      }
+      throw error;
+    }
   }
   if (input.runtime && 'devcontainer' in input.runtime && input.runtime.devcontainer === true) {
     throw new TRPCError({ code: 'BAD_REQUEST', message: DEVCONTAINER_RETIRED_MESSAGE });
@@ -248,16 +287,27 @@ function assertSupportedSandboxAllocation(
   // A retired key from a public request keeps its specific refusal. A trusted
   // code-review choice is a saved value: it reaches the logged fallback, which
   // drops it to the default before registration.
+  // The replay origin is admitted only from the trusted internal eval worker.
+  if (
+    (isCodeReviewReplayOrigin(options?.billingOrigin) ||
+      isCodeReviewReplayOrigin(input.options?.createdOnPlatform)) &&
+    trustedCodeReviewReplay !== true
+  ) {
+    throw new TRPCError({
+      code: 'FORBIDDEN',
+      message: 'Code-review replay requires the internal eval workload',
+    });
+  }
   const trustedReviewChoice =
     trustedCodeReview === true &&
-    (options?.billingOrigin === 'code-review' ||
-      input.options?.createdOnPlatform === 'code-review');
+    (options?.billingOrigin === CODE_REVIEW_PLATFORM ||
+      input.options?.createdOnPlatform === CODE_REVIEW_PLATFORM);
   if (isRetiredSandboxAllocation(allocation) && !trustedReviewChoice) {
     throw new TRPCError({ code: 'BAD_REQUEST', message: RETIRED_SANDBOX_ALLOCATION_MESSAGE });
   }
   if (
-    (options?.billingOrigin === 'code-review' ||
-      input.options?.createdOnPlatform === 'code-review') &&
+    (options?.billingOrigin === CODE_REVIEW_PLATFORM ||
+      input.options?.createdOnPlatform === CODE_REVIEW_PLATFORM) &&
     trustedCodeReview !== true
   ) {
     throw new TRPCError({
@@ -769,7 +819,8 @@ function ownershipRequestForCreate(
     sandboxProvider: SessionRegistrationResult['sandboxProvider'];
     worktreeId?: CloudAgentWorktreeId;
     generatedBranch: string;
-  }
+  },
+  billingOrigin?: string
 ): CreateSessionForCloudAgentParams {
   const worktreeId = allocation.worktreeId;
   // With automatic branch creation off and no explicit branch, the wrapper
@@ -779,6 +830,9 @@ function ownershipRequestForCreate(
     input.finalization?.autoBranch !== false ||
     input.repository.baseBranch !== undefined ||
     input.hostedGitHubRepositories !== undefined;
+  const replay =
+    isCodeReviewReplayOrigin(input.options?.createdOnPlatform) ||
+    isCodeReviewReplayOrigin(billingOrigin);
   return {
     sessionId: allocation.kiloSessionId,
     kiloUserId: ctx.userId,
@@ -786,7 +840,7 @@ function ownershipRequestForCreate(
     organizationId: input.options?.kilocodeOrganizationId,
     createdOnPlatform: input.options?.createdOnPlatform ?? 'cloud-agent',
     title: input.ownershipTitle ?? formatDefaultSessionTitle(),
-    gitUrl: deriveCanonicalRepositoryUrl(input.repository),
+    ...(replay ? {} : { gitUrl: deriveCanonicalRepositoryUrl(input.repository) }),
     gitBranch:
       input.repository.branch ?? (usesGeneratedBranch ? allocation.generatedBranch : undefined),
     ...stackedOwnershipFields(input),
@@ -1485,7 +1539,7 @@ async function allocateNewSession(
       sessionId: cloudAgentSessionId,
       userId: ctx.userId,
       orgId,
-      codeReview: options?.billingOrigin === 'code-review',
+      codeReview: isUnattendedReadOnlyReviewOrigin(options?.billingOrigin),
       sandboxAllocation,
       ...(requestedAllocation !== undefined ? { requestedAllocation } : {}),
     });
@@ -1577,14 +1631,19 @@ async function allocateNewSession(
       logger.info('Creating new session ownership row');
       ingestResult = await createIngestOwnershipRow(
         ctx.env,
-        ownershipRequestForCreate(input, ctx, {
-          cloudAgentSessionId,
-          kiloSessionId,
-          sandboxId,
-          sandboxProvider,
-          generatedBranch,
-          ...(worktreeId ? { worktreeId } : {}),
-        })
+        ownershipRequestForCreate(
+          input,
+          ctx,
+          {
+            cloudAgentSessionId,
+            kiloSessionId,
+            sandboxId,
+            sandboxProvider,
+            generatedBranch,
+            ...(worktreeId ? { worktreeId } : {}),
+          },
+          options?.billingOrigin
+        )
       );
     }
   } catch (error) {
@@ -2112,7 +2171,13 @@ export async function registerNewSession(
   ctx: SessionRegistrationContext,
   options?: { billingOrigin?: string; signal?: AbortSignal }
 ): Promise<SessionRegistrationResult> {
-  assertSupportedSandboxAllocation(rawInput, options, trustedCodeReviewAllocation(ctx));
+  assertSupportedSandboxAllocation(
+    rawInput,
+    options,
+    trustedCodeReviewAllocation(ctx),
+    trustedCodeReviewReplayAllocation(ctx),
+    ctx.env.CODE_REVIEW_EVAL_SNAPSHOT_ORIGIN
+  );
   const input = await withTrustedCodeReviewAllocationFallback(
     rawInput,
     trustedCodeReviewFallbackArgs(ctx, options)
@@ -2135,7 +2200,9 @@ export async function registerNewSession(
       ctx.botWorkGrant !== undefined
         ? (getStub, register) => register(getStub())
         : (getStub, register) => registerSplitSessionWithReplay(getStub, register, options?.signal),
-      ctx.botWorkGrant ? ownershipRequestForCreate(input, ctx, allocation) : undefined
+      ctx.botWorkGrant
+        ? ownershipRequestForCreate(input, ctx, allocation, options?.billingOrigin)
+        : undefined
     );
   } catch (error) {
     await recordPostSetupFailure(() =>
@@ -2465,7 +2532,13 @@ export async function startNewSession(
   options?: { billingOrigin?: string },
   ledger?: SessionCreationLedgerHooks
 ): Promise<StartedSessionResult> {
-  assertSupportedSandboxAllocation(rawInput, options, trustedCodeReviewAllocation(ctx));
+  assertSupportedSandboxAllocation(
+    rawInput,
+    options,
+    trustedCodeReviewAllocation(ctx),
+    trustedCodeReviewReplayAllocation(ctx),
+    ctx.env.CODE_REVIEW_EVAL_SNAPSHOT_ORIGIN
+  );
   // A ledger create has resolved the saved allocation already; this is a no-op then.
   const resolved = await withSavedSandboxAllocation(rawInput, savedAllocationArgs(ctx, options));
   const input = await withTrustedCodeReviewAllocationFallback(
@@ -3033,7 +3106,9 @@ export async function createSessionWithLedger(
   assertSupportedSandboxAllocation(
     rawInput,
     { billingOrigin: options.billingOrigin },
-    trustedCodeReviewAllocation(ctx)
+    trustedCodeReviewAllocation(ctx),
+    trustedCodeReviewReplayAllocation(ctx),
+    ctx.env.CODE_REVIEW_EVAL_SNAPSHOT_ORIGIN
   );
   await assertSandboxAllocationMembership(rawInput, ctx);
   const db = getPgDb(ctx.env);
@@ -3551,7 +3626,7 @@ async function resumeCloneCreate(
   try {
     ingestResult = await createIngestOwnershipRow(
       ctx.env,
-      ownershipRequestForCreate(input, ctx, allocation)
+      ownershipRequestForCreate(input, ctx, allocation, options.billingOrigin)
     );
   } catch (error) {
     await recordPostSetupFailure(() =>
@@ -3618,7 +3693,7 @@ async function resumeFirstWorktreeCreate(
     try {
       ingestResult = await createIngestOwnershipRow(
         ctx.env,
-        ownershipRequestForCreate(input, ctx, allocation)
+        ownershipRequestForCreate(input, ctx, allocation, options.billingOrigin)
       );
     } catch (error) {
       await recordPostSetupFailure(() =>

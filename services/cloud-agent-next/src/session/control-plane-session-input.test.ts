@@ -478,6 +478,44 @@ describe('buildControlPlaneCreateInput', () => {
     });
   });
 
+  it('marks a code-review-replay selection to omit standard git domains', async () => {
+    const input = await buildControlPlaneCreateInput({
+      command: {
+        generatedBranch: 'kilo/replay-hub-j9o',
+        identity: {
+          sessionId: 'workspace_12345678-1234-1234-1234-123456789abc',
+          userId: 'usr_1',
+          createdOnPlatform: 'code-review-replay',
+        },
+        auth: { kiloSessionId: 'ses_12345678901234567890123456', kilocodeToken: MODERN_KILO_TOKEN },
+        message: {
+          initialMessageId: 'msg_000000000000AAAAAAAAAAAAAA',
+          turn: { type: 'prompt', prompt: 'hi' },
+        },
+        agent: { mode: 'code', model: FULL_MODEL },
+        workspace: {
+          sandboxId: 'sbx-0123456789abcdef0123456789abcdef0123456789abcdef',
+          sandboxProvider: 'cloudflare-containers',
+          sandboxKind: 'code-review',
+          egressMode: 'allowlist',
+          egressAllowlist: [],
+          egressAudit: true,
+        },
+      },
+      env: {} as Env,
+      attachments: [],
+      agent: { mode: 'code', model: FULL_MODEL },
+    });
+    expect(input.sandboxSelection).toMatchObject({
+      provider: 'cloudflare-containers',
+      configuration: { provider: 'cloudflare-containers', instance: 'code-review' },
+      sandboxKind: 'code-review',
+      egressMode: 'allowlist',
+      egressAudit: true,
+      includeStandardGitDomains: false,
+    });
+  });
+
   it('keeps the full model in stored metadata while dispatching the stripped id', async () => {
     const input = await buildControlPlaneCreateInput({
       command: {

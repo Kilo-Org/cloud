@@ -79,7 +79,10 @@ export interface ScriptingSplice {
   readonly refs: readonly ScriptingFrameRef[];
   /** The root frame and every child frame accepted into the snapshot, in document order. */
   readonly readableFrameIds: readonly number[];
-  /** True when the splice dropped lines past the snapshot line cap. */
+  /**
+   * True when the splice dropped lines past the snapshot line cap, or when
+   * the root snapshot or an accepted child snapshot was already truncated.
+   */
   readonly truncated: boolean;
 }
 

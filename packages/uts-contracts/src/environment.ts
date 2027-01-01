@@ -55,7 +55,7 @@ export const UTS_JWKS_STALE_IF_ERROR_SECONDS = 24 * 60 * 60;
 export type UtsEndpoints = {
   /** The exact `iss` of every token this environment's UTS signs (design 7). */
   issuer: string;
-  /** Origin of the feed Worker, which serves the key set and, later, the revocation feed. */
+  /** Origin of the feed Worker, which serves both the key set and the revocation feed. */
   feedOrigin: string;
   /** The `jwks_uri` of the issuer's metadata. */
   jwksUri: string;
@@ -67,7 +67,8 @@ function endpoints(issuer: string, feedOrigin: string): UtsEndpoints {
 
 /**
  * Where each environment's UTS lives. The mint Worker serves the issuer origin; the feed Worker,
- * which runs without placement, serves the key set. Development is `wrangler dev` on fixed ports.
+ * which runs without placement, serves the key set and the revocation feed. Development is
+ * `wrangler dev` on fixed ports.
  */
 export const UTS_ENDPOINTS: Readonly<Record<UtsEnvironment, UtsEndpoints>> = {
   production: endpoints('https://uts.kiloapps.io', 'https://uts-feed.kiloapps.io'),

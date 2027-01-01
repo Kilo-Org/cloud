@@ -45,7 +45,7 @@ export type RemoteMcpServerDraft = Pick<
     >
   >;
 
-type RemoteMcpServerRecord = Omit<RemoteMcpServer, 'cachedTools'>;
+export type RemoteMcpServerRecord = Omit<RemoteMcpServer, 'cachedTools'>;
 interface StoredRemoteMcpServerStore {
   servers: RemoteMcpServerRecord[];
 }
@@ -619,6 +619,30 @@ export const loadRemoteMcpStore = (storageArea: RemoteMcpStorageArea): Promise<R
   });
 };
 
+export const loadRemoteMcpServerRecord = (
+  storageArea: RemoteMcpStorageArea,
+  serverId: string
+): Promise<RemoteMcpServerRecord | undefined> => {
+  const key = scopedStoreKey(REMOTE_MCP_STORAGE_KEY);
+  const generation = accountScopeGeneration();
+  return storeUpdateChain.enqueue(async () => {
+    if (accountScopeGeneration() !== generation) {
+      return;
+    }
+    const raw = await storageArea.getItem(key);
+    if (accountScopeGeneration() !== generation) {
+      return;
+    }
+    const store = normalizeOAuthStore(raw);
+    const current = store.servers.find(server => server.id === serverId);
+    if (current === undefined) {
+      return;
+    }
+    const { cachedTools: _cachedTools, ...record } = current;
+    return record;
+  });
+};
+
 export const loadRemoteMcpOAuthState = (
   storageArea: RemoteMcpStorageArea,
   serverId: string
@@ -921,7 +945,7 @@ const createUniqueSlug = (displayName: string, servers: readonly RemoteMcpServer
   return `${base}-${suffix}`;
 };
 
-const authChanged = (existing: RemoteMcpAuth, draft: RemoteMcpAuth): boolean => {
+export const remoteMcpAuthChanged = (existing: RemoteMcpAuth, draft: RemoteMcpAuth): boolean => {
   switch (draft.type) {
     case 'bearer': {
       if (existing.type !== 'bearer') {
@@ -963,7 +987,7 @@ export const upsertRemoteMcpServer = (
 
   const auth = toRemoteMcpAuth(authSchema.parse(draft.auth));
   const connectionChanged =
-    existing !== undefined && (existing.url !== url || authChanged(existing.auth, auth));
+    existing !== undefined && (existing.url !== url || remoteMcpAuthChanged(existing.auth, auth));
   const draftCachedTools = draft.cachedTools ?? existing?.cachedTools ?? [];
   const cachedTools = connectionChanged
     ? emptyCachedTools()

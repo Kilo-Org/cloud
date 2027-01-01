@@ -99,7 +99,7 @@ import { ConversationList } from './conversation-list';
 import { ConversationTabs } from './conversation-tabs';
 import { MessageComposer } from './message-composer';
 import { useGatewayModels } from './use-gateway-models';
-import { loadRemoteMcpStore } from '@/src/shared/remote-mcp-storage';
+import { loadRemoteMcpStore, remoteMcpAuthChanged } from '@/src/shared/remote-mcp-storage';
 import { buildRemoteMcpToolDefinitions } from '@/src/shared/remote-mcp-tools';
 import { refreshRemoteMcpServersOnMount } from './remote-mcp-client';
 import { executeRemoteMcpToolCall } from './agent-remote-mcp-tool-runtime';
@@ -1146,15 +1146,25 @@ export const AgentChatPanel = ({
         appendEvents: runState.appendRunEvents,
         browserCaller,
         conversationEvents: conversationEventsForGateway,
-        executeRemoteMcpToolCall: event =>
-          executeRemoteMcpToolCall({
+        executeRemoteMcpToolCall: event => {
+          const liveServers = store.get(remoteMcpStoreAtom).servers;
+          const verifiedServers = remoteMcpServers.flatMap(initial => {
+            const live = liveServers.find(current => current.id === initial.id);
+            return live !== undefined &&
+              live.url === initial.url &&
+              !remoteMcpAuthChanged(initial.auth, live.auth)
+              ? [live]
+              : [];
+          });
+          return executeRemoteMcpToolCall({
             event,
             fetch: globalThis.fetch,
             routes: remoteMcpRoutes,
-            servers: remoteMcpServers,
+            servers: verifiedServers,
             signal: runState.abort.signal,
             storageArea: storage,
-          }),
+          });
+        },
         fetch: fetchFromWindow,
         getGatewayToken: () => credential.tokenFor(EXTENSION_UTS_SCOPES.gatewayInference),
         getWebSearchToken: () => credential.tokenFor(EXTENSION_UTS_SCOPES.exaSearch),

@@ -1,7 +1,8 @@
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import type { RemoteMcpToolCallEvent } from '@/src/shared/agent-conversation';
 import type { RemoteMcpServer } from '@/src/shared/remote-mcp';
-import type { RemoteMcpStorageArea } from '@/src/shared/remote-mcp-storage';
+import { loadRemoteMcpServerRecord, remoteMcpAuthChanged } from '@/src/shared/remote-mcp-storage';
+import type { RemoteMcpServerRecord, RemoteMcpStorageArea } from '@/src/shared/remote-mcp-storage';
 import type { RemoteMcpToolRoute } from '@/src/shared/remote-mcp-tools';
 import {
   capRemoteMcpToolResult,
@@ -52,6 +53,24 @@ export const executeRemoteMcpToolCall = async ({
 
   if (server === undefined || !server.enabled || server.status !== 'connected') {
     return { error: `Remote MCP tool ${event.name} is no longer available.`, ok: false };
+  }
+
+  if (storageArea !== undefined) {
+    let persisted: RemoteMcpServerRecord | undefined;
+    try {
+      persisted = await loadRemoteMcpServerRecord(storageArea, server.id);
+    } catch {
+      return { error: `Remote MCP tool ${event.name} is no longer available.`, ok: false };
+    }
+    if (
+      persisted === undefined ||
+      !persisted.enabled ||
+      persisted.status !== 'connected' ||
+      persisted.url !== server.url ||
+      remoteMcpAuthChanged(persisted.auth, server.auth)
+    ) {
+      return { error: `Remote MCP tool ${event.name} is no longer available.`, ok: false };
+    }
   }
 
   const raw = await callRemoteMcpTool({

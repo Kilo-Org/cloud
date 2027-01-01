@@ -1,5 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { RemoteMcpServer } from '@/src/shared/remote-mcp';
+import {
+  REMOTE_MCP_STORAGE_KEY,
+  REMOTE_MCP_TOOLS_STORAGE_KEY,
+} from '@/src/shared/remote-mcp-storage';
+import type { RemoteMcpStorageArea } from '@/src/shared/remote-mcp-storage';
 import type { RemoteMcpToolRoute } from '@/src/shared/remote-mcp-tools';
 import type { KiloGatewayToolCallRequest } from '@/src/shared/kilo-api-client';
 
@@ -28,7 +33,7 @@ const connectedServer = (overrides: Partial<RemoteMcpServer> = {}): RemoteMcpSer
   id: 'server-1',
   slug: 'acme',
   status: 'connected',
-  url: 'https://mcp.example.com/',
+  url: 'https://mcp.example.com',
   ...overrides,
 });
 
@@ -48,6 +53,29 @@ const searchEvent = (
     serverId: 'server-1',
     serverName: 'Acme',
   });
+
+const createStorage = (
+  servers: readonly RemoteMcpServer[],
+  readError?: Error
+): { readonly reads: string[]; readonly storage: RemoteMcpStorageArea } => {
+  const values = new Map<string, unknown>([[REMOTE_MCP_STORAGE_KEY, { servers }]]);
+  const reads: string[] = [];
+  return {
+    reads,
+    storage: {
+      getItem: key => {
+        reads.push(key);
+        if (readError !== undefined) {
+          throw readError;
+        }
+        return values.get(key);
+      },
+      setItem: (key, value) => {
+        values.set(key, value);
+      },
+    },
+  };
+};
 
 const remoteMcpRouting = (routes: ReadonlyMap<string, RemoteMcpToolRoute>) => ({
   mode: 'dangerous' as const,
@@ -196,6 +224,121 @@ describe('remote MCP tool executor', () => {
     });
 
     expect(result).toStrictEqual({ error: 'boom', ok: false });
+  });
+
+  it('calls the tool for a still-connected persisted server', async () => {
+    mocks.callRemoteMcpTool.mockClear();
+    mocks.callRemoteMcpTool.mockResolvedValueOnce({ content: [{ text: 'ok', type: 'text' }] });
+    const server = connectedServer();
+    const { reads, storage } = createStorage([server]);
+
+    const result = await executeRemoteMcpToolCall({
+      event: searchEvent(),
+      fetch: plainFetch,
+      routes: routesFor([server]),
+      servers: [server],
+      storageArea: storage,
+    });
+
+    expect(result).toStrictEqual({ ok: true, value: { content: [{ text: 'ok', type: 'text' }] } });
+    expect(mocks.callRemoteMcpTool).toHaveBeenCalledTimes(1);
+    expect(reads).toStrictEqual([REMOTE_MCP_STORAGE_KEY]);
+    expect(reads).not.toContain(REMOTE_MCP_TOOLS_STORAGE_KEY);
+  });
+
+  it('refuses a tool call after the server is removed from storage', async () => {
+    mocks.callRemoteMcpTool.mockClear();
+    const server = connectedServer();
+    const { storage } = createStorage([]);
+
+    const result = await executeRemoteMcpToolCall({
+      event: searchEvent(),
+      fetch: plainFetch,
+      routes: routesFor([server]),
+      servers: [server],
+      storageArea: storage,
+    });
+
+    expect(result).toStrictEqual({
+      error: 'Remote MCP tool mcp_acme_search is no longer available.',
+      ok: false,
+    });
+    expect(mocks.callRemoteMcpTool).not.toHaveBeenCalled();
+  });
+
+  it('refuses a tool call after the persisted server is disabled or disconnected', async () => {
+    mocks.callRemoteMcpTool.mockClear();
+    const server = connectedServer();
+    const disabled = createStorage([{ ...server, enabled: false }]).storage;
+
+    const disabledResult = await executeRemoteMcpToolCall({
+      event: searchEvent(),
+      fetch: plainFetch,
+      routes: routesFor([server]),
+      servers: [server],
+      storageArea: disabled,
+    });
+
+    const disconnected = createStorage([{ ...server, status: 'needs_auth' }]).storage;
+    const disconnectedResult = await executeRemoteMcpToolCall({
+      event: searchEvent(),
+      fetch: plainFetch,
+      routes: routesFor([server]),
+      servers: [server],
+      storageArea: disconnected,
+    });
+
+    expect(disabledResult.ok).toBe(false);
+    expect(disconnectedResult.ok).toBe(false);
+    expect(mocks.callRemoteMcpTool).not.toHaveBeenCalled();
+  });
+
+  it('refuses a tool call after the persisted URL or non-OAuth credentials change', async () => {
+    mocks.callRemoteMcpTool.mockClear();
+    const server = connectedServer({
+      auth: { headerName: 'X-Key', headerValue: 'old-value', type: 'header' },
+    });
+
+    const urlStorage = createStorage([{ ...server, url: 'https://other.example.com/' }]).storage;
+    const urlResult = await executeRemoteMcpToolCall({
+      event: searchEvent(),
+      fetch: plainFetch,
+      routes: routesFor([server]),
+      servers: [server],
+      storageArea: urlStorage,
+    });
+
+    const authStorage = createStorage([
+      { ...server, auth: { headerName: 'X-Key', headerValue: 'new-value', type: 'header' } },
+    ]).storage;
+    const authResult = await executeRemoteMcpToolCall({
+      event: searchEvent(),
+      fetch: plainFetch,
+      routes: routesFor([server]),
+      servers: [server],
+      storageArea: authStorage,
+    });
+
+    expect(urlResult.ok).toBe(false);
+    expect(authResult.ok).toBe(false);
+    expect(mocks.callRemoteMcpTool).not.toHaveBeenCalled();
+  });
+
+  it('fails closed when reading the persisted server fails', async () => {
+    mocks.callRemoteMcpTool.mockClear();
+    const server = connectedServer();
+    const { storage } = createStorage([server], new Error('storage unavailable'));
+
+    const result = await executeRemoteMcpToolCall({
+      event: searchEvent(),
+      fetch: plainFetch,
+      routes: routesFor([server]),
+      servers: [server],
+      storageArea: storage,
+    });
+
+    expect(result.ok).toBe(false);
+    expect(mocks.callRemoteMcpTool).not.toHaveBeenCalled();
   });
 
   it('caps an oversized isError message', async () => {

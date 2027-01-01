@@ -448,14 +448,18 @@ export type OrganizationAccessWithOrganization = ResolvedOrganizationAccess & {
 /**
  * The single support-access decision point for organization access.
  *
+ * - The tenant check via {@link assertSignedOrganizationTarget} runs before
+ *   reading membership rows or performing any staff admission.
  * - A real membership role the request allows always passes, for staff too,
  *   and never reaches a staff check or a grant.
+ * - An existing membership that does not qualify for the request is denied
+ *   with `UNAUTHORIZED`; a support grant never elevates over an existing
+ *   membership.
  * - Every other staff path passes {@link requireOrganizationStaffAuthority}:
- *   primary role, browser session and network first, then the liveness and
- *   grant checks, and the step-up proof only once those approved the request.
- * - OFF then keeps today's `is_admin` -> `owner` shortcut.
- * - ON admits only an active, allowlisted `SupportContext`, and never over an
- *   existing membership.
+ *   primary role, browser session, network, liveness and grant checks first,
+ *   then the step-up proof only once those approved the request.
+ * - Staff without a membership are admitted only with an active, allowlisted
+ *   `SupportContext`.
  */
 export async function resolveOrganizationAccess(
   ctx: OrganizationAccessContext,
@@ -868,25 +872,21 @@ function groupRolesByOrganization(rows: CallerRoleRow[]): Map<string, Organizati
  * Resolves the caller's effective role for each of `organizationIds` in a fixed
  * number of queries instead of one per organization.
  *
- * A signed credential binds the whole batch, so every requested organization
- * must equal it before any membership row is read.
+ * Requested ids are deduplicated to canonical UUIDs and an empty batch returns
+ * an empty map without reading rows. A signed credential binds the whole
+ * batch, so {@link assertSignedOrganizationTarget} runs for every requested
+ * organization id before any membership row is read.
  *
  * The role is the highest one among the caller's direct and inherited
  * membership rows (a parent org owner, admin, or billing_manager inherits on
- * its children; only live organizations contribute rows). Organizations
- * without such a role are absent from the returned map.
+ * its children via `ORGANIZATION_PARENT_ACCESS_ROLES`; only live
+ * organizations contribute rows). The returned map is keyed by canonical
+ * organization id, and organizations without such a role are absent.
  *
- * With support access OFF, a platform admin whose memberships do not give an
- * allowed role in every requested organization passes the staff admission
- * once for the batch (`support_read`, no single organization target), and
- * then every live organization (not deleted) gets `owner`; the elevation is
- * recorded once with reason `organization_access_batch`. Only queries batch
- * organization roles: a write needs a proof bound to one organization, so a
- * staff batch outside a query is refused.
- *
- * This batch path never consults a support grant. Grants are resolved per
- * organization by {@link resolveOrganizationAccess} against the procedure
- * allowlist, even when a procedure also accepts a batch of organizations.
+ * This helper performs membership-only lookups: there is no platform-admin
+ * elevation and no support grant lookup. Grants are resolved per organization
+ * by {@link resolveOrganizationAccess} against the procedure allowlist, even
+ * when a procedure also accepts a batch of organizations.
  */
 export async function getOrganizationsAccessRoles(
   ctx: TRPCContext,

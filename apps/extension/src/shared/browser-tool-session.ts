@@ -3868,30 +3868,27 @@ export const createBrowserToolSession = ({
     {
       mask,
       truncatedAt,
-      unchecked,
     }: {
       readonly mask?: ((text: string) => string) | undefined;
       /** The line cap the snapshot was cut at, when it was cut. */
       readonly truncatedAt: number | undefined;
-      /** True when the snapshot holds text the hidden-text probe could not check. */
-      readonly unchecked?: boolean | undefined;
     }
-  ): readonly string[] => {
+  ): {
+    readonly lines: readonly string[];
+    readonly truncatedLine?: string;
+  } => {
     const rendered = lines.map(line =>
       renderBrowserAriaSnapshotLine(
         mask === undefined ? line : maskRenderedScriptingLine(line, mask)
       )
     );
 
-    if (unchecked === true) {
-      rendered.push(UNCHECKED_TEXT_NOTE);
-    }
-
-    if (truncatedAt !== undefined) {
-      rendered.push(`... (snapshot truncated at ${String(truncatedAt)} lines)`);
-    }
-
-    return rendered;
+    return {
+      lines: rendered,
+      ...(truncatedAt === undefined
+        ? {}
+        : { truncatedLine: `... (snapshot truncated at ${String(truncatedAt)} lines)` }),
+    };
   };
 
   const handleDownloadWillBegin = (params: Record<string, unknown> | undefined): void => {
@@ -4055,7 +4052,12 @@ export const createBrowserToolSession = ({
     },
     call: ScriptingCallContext
   ): Promise<
-    | { readonly lines: readonly string[]; readonly ok: true }
+    | {
+        readonly lines: readonly string[];
+        readonly ok: true;
+        readonly truncatedLine?: string;
+        readonly uncheckedTextNote?: string;
+      }
     | { readonly error: string; readonly ok: false }
   > => {
     const { boxes, depth, frameId, maxLines, merge, targetSelector } = options;
@@ -4090,7 +4092,7 @@ export const createBrowserToolSession = ({
       registerRefs(call.refs, shownRefEntries(rootRefs, snapshot.lines), { merge });
 
       return {
-        lines: renderScriptingLines(snapshot.lines, {
+        ...renderScriptingLines(snapshot.lines, {
           truncatedAt: snapshot.truncated ? maxLines : undefined,
         }),
         ok: true,
@@ -4192,10 +4194,9 @@ export const createBrowserToolSession = ({
       probes.sensitiveValues.length === 0
         ? undefined
         : createSensitiveValueMasker(probes.sensitiveValues);
-    const lines = renderScriptingLines(kept, {
+    const rendered = renderScriptingLines(kept, {
       mask,
       truncatedAt: spliced.truncated ? MAX_BROWSER_TOOL_SNAPSHOT_LINES : undefined,
-      unchecked: probes.hiddenTextUnchecked === true,
     });
     const dropped = new Set(spliced.readableFrameRefs);
 
@@ -4208,7 +4209,11 @@ export const createBrowserToolSession = ({
       { merge }
     );
 
-    return { lines, ok: true };
+    return {
+      ...rendered,
+      ok: true,
+      ...(probes.hiddenTextUnchecked === true ? { uncheckedTextNote: UNCHECKED_TEXT_NOTE } : {}),
+    };
   };
 
   const resolveTargetArg = (
@@ -4742,7 +4747,12 @@ export const createBrowserToolSession = ({
           return captured;
         }
 
-        const { lines } = captured;
+        const lines = [
+          ...captured.lines,
+          ...(captured.truncatedLine === undefined ? [] : [captured.truncatedLine]),
+        ];
+        const uncheckedNote =
+          captured.uncheckedTextNote === undefined ? '' : `\n${captured.uncheckedTextNote}`;
         const blocks = lines.flatMap((line, index) =>
           matches(line)
             ? [
@@ -4758,14 +4768,14 @@ export const createBrowserToolSession = ({
             ok: true,
             value:
               parsed.data.text === undefined
-                ? `No matches for /${parsed.data.regex ?? ''}/.`
-                : `No matches for "${parsed.data.text}".`,
+                ? `No matches for /${parsed.data.regex ?? ''}/.${uncheckedNote}`
+                : `No matches for "${parsed.data.text}".${uncheckedNote}`,
           };
         }
 
         return {
           ok: true,
-          value: `Found ${String(blocks.length)} matching line(s):\n\n${blocks.join('\n--\n')}`,
+          value: `Found ${String(blocks.length)} matching line(s):${uncheckedNote}\n\n${blocks.join('\n--\n')}`,
         };
       }
 
@@ -4913,7 +4923,13 @@ export const createBrowserToolSession = ({
             ? ''
             : `\nFilename "${parsed.data.filename}" was not written: this extension has no workspace root, so the snapshot is returned inline.`;
 
-        return { ok: true, value: `${captured.lines.join('\n')}${note}` };
+        const lines = [
+          ...captured.lines,
+          ...(captured.uncheckedTextNote === undefined ? [] : [captured.uncheckedTextNote]),
+          ...(captured.truncatedLine === undefined ? [] : [captured.truncatedLine]),
+        ];
+
+        return { ok: true, value: `${lines.join('\n')}${note}` };
       }
 
       case 'browser_take_screenshot': {

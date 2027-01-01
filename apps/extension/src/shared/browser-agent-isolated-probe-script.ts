@@ -49,8 +49,32 @@ export const runIsolatedAgentProbe = (
   // `tagName` is upper case only for HTML documents; an XHTML page reports `iframe`, so names come from the namespace.
   const htmlNameOf = (element: Element): string =>
     element.namespaceURI === 'http://www.w3.org/1999/xhtml' ? element.localName : '';
+  const shadowHostableNames = new Set([
+    'article',
+    'aside',
+    'blockquote',
+    'body',
+    'div',
+    'footer',
+    'h1',
+    'h2',
+    'h3',
+    'h4',
+    'h5',
+    'h6',
+    'header',
+    'main',
+    'nav',
+    'p',
+    'section',
+    'span',
+  ]);
+  const mayHostClosedShadowRoot = (element: Element): boolean => {
+    const name = htmlNameOf(element);
+    return name.includes('-') || shadowHostableNames.has(name);
+  };
   // Firefox gives content scripts `openOrClosedShadowRoot` and Chrome gives `chrome.dom.openOrClosedShadowRoot`, so a closed root is read like an open one, as the debugger's pierced DOM is.
-  // A failed read means the world lacks closed-root access, so the walk treats unreadable custom elements as possibly closed.
+  // A failed read means the world lacks closed-root access, so the walk treats any element that may host a shadow root as possibly closed.
   let closedRootReadFailed = false;
   const openOrClosedShadowRootOf = (element: Element): ShadowRoot | null => {
     try {
@@ -492,26 +516,6 @@ export const runIsolatedAgentProbe = (
   }
 
   if (kind === 'focused') {
-    const shadowHostableNames = new Set([
-      'article',
-      'aside',
-      'blockquote',
-      'body',
-      'div',
-      'footer',
-      'h1',
-      'h2',
-      'h3',
-      'h4',
-      'h5',
-      'h6',
-      'header',
-      'main',
-      'nav',
-      'p',
-      'section',
-      'span',
-    ]);
     let current: Document = document;
     let element: Element | null = current.activeElement;
 
@@ -895,8 +899,8 @@ export const runIsolatedAgentProbe = (
 
       if (shadow !== null) {
         roots.push(shadow);
-      } else if (htmlNameOf(element).includes('-') && !closedRootsReadable()) {
-        // A custom element may host a closed root this world cannot read, so the snapshot treats its text as unchecked.
+      } else if (mayHostClosedShadowRoot(element) && !closedRootsReadable()) {
+        // A custom or built-in shadow host may hold a closed root this world cannot read, so the snapshot treats its text as unchecked.
         closed = true;
       }
 
@@ -944,7 +948,7 @@ export const runIsolatedAgentProbe = (
         visible.add(text);
       }
     };
-    const visitTextNode = (raw: string, parent: Element | null): boolean => {
+    const visitTextNode = (raw: string, node: Node): boolean => {
       if (raw.length < minCandidateLength || !NO_WHITESPACE.test(raw)) {
         return false;
       }
@@ -962,7 +966,7 @@ export const runIsolatedAgentProbe = (
           : boundedCollapse(raw, maxCandidateLength);
 
       if (text !== null && text.length >= minCandidateLength && candidateSet.has(text)) {
-        recordCandidate(text, parent);
+        recordCandidate(text, renderedParentOf(node));
       }
 
       return seen.size >= candidateCount;
@@ -980,7 +984,7 @@ export const runIsolatedAgentProbe = (
       while (node !== null && !done) {
         const raw: string | null = node.nodeType === 3 ? (node.textContent ?? '') : null;
 
-        done = raw !== null && visitTextNode(raw, renderedParentOf(node));
+        done = raw !== null && visitTextNode(raw, node);
         node = done ? null : walker.nextNode();
       }
     }

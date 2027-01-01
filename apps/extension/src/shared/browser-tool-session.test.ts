@@ -354,6 +354,20 @@ const createScriptingApi = (
 
       codes.push(code);
 
+      if (details.func.name === 'runIsolatedAgentProbe') {
+        if (code === 'hidden-text' || code === 'values') {
+          return Promise.resolve([
+            {
+              documentId: 'doc-1',
+              frameId: 0,
+              result: JSON.stringify(code === 'hidden-text' ? { hidden: [] } : { values: [] }),
+            },
+          ]);
+        }
+
+        return Promise.resolve([]);
+      }
+
       const payload = resultForCode(code);
 
       return Promise.resolve([
@@ -573,14 +587,30 @@ const createFramedScriptingSession = (payUrl = `${PAY_ORIGIN}/`, shopUrl = `${SH
   const scriptingApi: BrowserScriptingApi = {
     executeScript: async details => {
       if (details.func.name === 'runIsolatedAgentProbe') {
-        isolatedKinds.push(details.args[0] ?? '');
+        const kind = details.args[0] ?? '';
 
-        return details.args[0] === 'frame'
-          ? frameAnswers.map(({ frameId, ...answer }) => ({
-              frameId,
-              result: JSON.stringify({ ...answer, url: `${answer.origin}/` }),
-            }))
-          : [];
+        isolatedKinds.push(kind);
+
+        if (kind === 'frame') {
+          return frameAnswers.map(({ frameId, ...answer }) => ({
+            frameId,
+            result: JSON.stringify({ ...answer, url: `${answer.origin}/` }),
+          }));
+        }
+
+        if (kind === 'hidden-text' || kind === 'values') {
+          const requested = details.target.frameIds;
+          const results =
+            requested === undefined ? frameAnswers.map(answer => answer.frameId) : requested;
+
+          return results.map(frameId => ({
+            documentId: `doc-${String(frameId)}`,
+            frameId,
+            result: JSON.stringify(kind === 'hidden-text' ? { hidden: [] } : { values: [] }),
+          }));
+        }
+
+        return [];
       }
 
       const frameId = details.target.frameIds?.[0];
@@ -664,6 +694,7 @@ const createRedactingScriptingSession = (
   options: {
     readonly hiddenText?: readonly string[];
     readonly hiddenTextClosed?: boolean;
+    readonly hiddenTextTruncated?: boolean;
     readonly html?: string;
     readonly sensitiveValues?: readonly string[];
   } = {}
@@ -714,6 +745,7 @@ const createRedactingScriptingSession = (
               result: JSON.stringify({
                 hidden: hiddenText.filter(text => candidates.includes(text)),
                 ...(options.hiddenTextClosed === true ? { closed: true } : {}),
+                ...(options.hiddenTextTruncated === true ? { truncated: true } : {}),
               }),
             },
           ];
@@ -3862,6 +3894,33 @@ describe('browser tool session scripting backend', () => {
     ).resolves.toStrictEqual({
       ok: true,
       value: UNCHECKED_TEXT_NOTE,
+    });
+  });
+
+  it('keeps the unchecked text note out of find matches and reports it on find results', async () => {
+    const { session } = createRedactingScriptingSession({
+      hiddenTextClosed: true,
+      html: '<body><button id="go">Go</button></body>',
+    });
+    const closedScope = { readableOrigins: [SHOP_ORIGIN] };
+
+    await expect(
+      session.callTool('browser_find', { text: 'text left out' }, closedScope)
+    ).resolves.toStrictEqual({
+      ok: true,
+      value: `No matches for "text left out".\n${UNCHECKED_TEXT_NOTE}`,
+    });
+
+    const { session: truncatedSession } = createRedactingScriptingSession({
+      hiddenTextTruncated: true,
+      html: '<body><button id="go">Go</button></body>',
+    });
+
+    await expect(
+      truncatedSession.callTool('browser_find', { text: 'go' }, closedScope)
+    ).resolves.toStrictEqual({
+      ok: true,
+      value: `Found 1 matching line(s):\n${UNCHECKED_TEXT_NOTE}\n\n- button "Go" [ref=e1]`,
     });
   });
 

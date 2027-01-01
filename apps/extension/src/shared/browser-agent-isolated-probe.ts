@@ -296,11 +296,14 @@ export const readIsolatedSnapshotProbes = async (
   const hiddenText = new Set<string>();
   const sensitiveValues = new Set<string>();
   let hiddenTextUnchecked = false;
+  const checkedHiddenFrames = new Set<number>();
 
-  for (const { result } of hiddenResults) {
+  for (const { frameId, result } of hiddenResults) {
     const payload = parsePayload(result, hiddenTextPayloadSchema);
 
     if (payload !== undefined) {
+      checkedHiddenFrames.add(frameId);
+
       if (payload.closed === true) {
         hiddenTextUnchecked = true;
 
@@ -318,6 +321,14 @@ export const readIsolatedSnapshotProbes = async (
           hiddenText.add(text);
         }
       }
+    }
+  }
+
+  if (candidates.length > 0 && ids.some(frameId => !checkedHiddenFrames.has(frameId))) {
+    hiddenTextUnchecked = true;
+
+    for (const candidate of candidates.filter(value => value !== '')) {
+      hiddenText.add(candidate);
     }
   }
 

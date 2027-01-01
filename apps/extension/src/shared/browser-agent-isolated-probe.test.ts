@@ -247,11 +247,29 @@ describe('what a page can hide from the isolated probe', () => {
     });
   });
 
+  it('reports closed when a built-in shadow host may hide a closed root it cannot read', () => {
+    const answer = runInPage('<div><slot></slot>Secret</div>', 'hidden-text', {
+      selector: JSON.stringify(['Secret']),
+      setup: window => {
+        window.Element.prototype.getClientRects = () =>
+          [{ height: 20, left: 0, top: 0, width: 100 } as DOMRect] as unknown as DOMRectList;
+      },
+    });
+
+    expect(answer).toStrictEqual({
+      closed: true,
+      hidden: [],
+      truncated: false,
+      unproven: true,
+    });
+  });
+
   it('fails closed and reports truncated when the hidden-text scan reaches the passed cap', () => {
     const answer = runInPage(
       '<p>filler one x</p><p>filler two x</p><p style="display: none">Late hidden</p>',
       'hidden-text',
       {
+        chrome: { dom: { openOrClosedShadowRoot: () => null } },
         maxHiddenTextNodes: 2,
         selector: JSON.stringify(['Late hidden', 'Absent name']),
       }
@@ -487,6 +505,7 @@ describe('isolated agent probe in the page', () => {
 
     expect(
       runInPage(page, 'hidden-text', {
+        chrome: { dom: { openOrClosedShadowRoot: () => null } },
         selector: JSON.stringify(['Visible', 'Invisible', 'Gone', 'Aria hidden', 'Unseen']),
         setup: window => {
           window.Element.prototype.getClientRects = function getClientRects() {
@@ -546,6 +565,27 @@ describe('isolated agent probe in the page', () => {
       hiddenTextUnchecked: true,
       sensitiveValues: [],
     });
+  });
+
+  it('hides every candidate and marks the snapshot unchecked when a frame has no valid hidden-text answer', async () => {
+    const missing = fakeProbe({
+      0: { 'hidden-text': { hidden: [], truncated: false, unproven: false } },
+    });
+    const malformed = fakeProbe({
+      0: { 'hidden-text': { hidden: [], truncated: false, unproven: false } },
+      4: { 'hidden-text': { hidden: 'not-an-array' } },
+    });
+
+    for (const probe of [missing, malformed]) {
+      // eslint-disable-next-line no-await-in-loop -- one probe after the other
+      await expect(
+        readIsolatedSnapshotProbes(probe, [0, 4], ['Secret', 'Other'])
+      ).resolves.toStrictEqual({
+        hiddenText: new Set(['Secret', 'Other']),
+        hiddenTextUnchecked: true,
+        sensitiveValues: [],
+      });
+    }
   });
 
   it('runs hidden-text and sensitive-value probes across readable frames', async () => {

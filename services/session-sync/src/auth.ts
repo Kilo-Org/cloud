@@ -6,7 +6,12 @@ import {
   ORGANIZATION_LOCAL_SESSION_SYNC_POLICIES,
 } from '@kilocode/db/schema-types';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
-import { developmentScopeEntry, SESSION_SYNC_GRANTS_EXCHANGE_SCOPE } from '@kilocode/uts-contracts';
+import {
+  developmentScopeEntry,
+  isInteractiveUserUtsGrant,
+  SESSION_SYNC_GRANTS_EXCHANGE_SCOPE,
+  type UtsAccessTokenClaims,
+} from '@kilocode/uts-contracts';
 import { isBlockedAccount } from '@kilocode/worker-utils/account-access';
 import { clientGeoContext } from '@kilocode/worker-utils/client-geo';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
@@ -31,7 +36,6 @@ import {
   organizationSsoDomainsSql,
 } from '@kilocode/worker-utils/organization-sso';
 import { observeUserAuth } from '@kilocode/worker-utils/user-auth-observation';
-import { isInteractiveUserUtsGrant } from '@kilocode/uts-contracts';
 import { and, eq, exists, isNull, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import { decodeJwt, jwtVerify, SignJWT } from 'jose';
@@ -154,6 +158,13 @@ const grantClaims = z
 
 type ExchangeBody = z.infer<typeof exchangeRequestSchema>;
 
+type UtsAccountIdentity = {
+  amr: readonly string[] | undefined;
+  interactive: boolean;
+  ssoOrganizationId?: string;
+  tokenOrganizationId?: string;
+};
+
 /**
  * A verified Kilo credential. A legacy credential carries the pepper and the device session the
  * database must still confirm; a UTS token was checked against the revocation feed, which covers
@@ -166,14 +177,7 @@ type AccountCredential =
       pepper: string | null;
       deviceSessionID: string | undefined;
     }
-  | {
-      kind: 'uts';
-      userID: string;
-      amr: readonly string[] | undefined;
-      interactive: boolean;
-      ssoOrganizationId?: string;
-      tokenOrganizationId?: string;
-    };
+  | ({ kind: 'uts'; userID: string } & UtsAccountIdentity);
 type Credential = AccountCredential & { expiresAt: number };
 
 /** Refuses a secret that is missing or shorter than the minimum this Worker requires. */
@@ -182,6 +186,33 @@ function requireSecret(value: string, minBytes: number): string {
     throw new Error('Secret is not configured');
   }
   return value;
+}
+
+function requireAuthEnvironment(env: AuthEnv): string | Response {
+  if (env.ENVIRONMENT) return env.ENVIRONMENT;
+  console.error('Session sync auth configuration error', { missing: 'ENVIRONMENT' });
+  return failure(503, 'auth_unavailable', 'Authentication is temporarily unavailable');
+}
+
+function utsGateContext(env: AuthEnv, environment: string, ctx?: SecretsExecutionContext) {
+  const bearerEnv: UserBearerEnv = {
+    environment,
+    feed: env.UTS_FEED,
+    feedAuth: stsFeedAuthFromEnv(env, environment, 'session-sync'),
+  };
+  return { bearerEnv, waitUntil: (promise: Promise<unknown>) => ctx?.waitUntil(promise) };
+}
+
+type UtsAccountIdentityClaims = Pick<UtsAccessTokenClaims, 'amr' | 'org' | 'sso_org'> &
+  Parameters<typeof isInteractiveUserUtsGrant>[0];
+
+function utsAccountIdentity(claims: UtsAccountIdentityClaims): UtsAccountIdentity {
+  return {
+    amr: claims.amr,
+    interactive: isInteractiveUserUtsGrant(claims),
+    ...(claims.org !== undefined && { tokenOrganizationId: claims.org }),
+    ...(claims.sso_org !== undefined && { ssoOrganizationId: claims.sso_org }),
+  };
 }
 
 /** Shared signing key; ticket audiences remain distinct from sync grants. */
@@ -494,12 +525,7 @@ async function checkAccount(
 export async function authorizeUtsAccount(
   env: Pick<AuthEnv, 'HYPERDRIVE'>,
   principal: Principal,
-  identity: {
-    amr: readonly string[] | undefined;
-    interactive: boolean;
-    ssoOrganizationId?: string;
-    tokenOrganizationId?: string;
-  } = {
+  identity: UtsAccountIdentity = {
     amr: undefined,
     interactive: false,
   },
@@ -599,19 +625,11 @@ async function exchangeRequest(
   if (request.method !== 'POST') {
     return failure(405, 'method_not_allowed', 'Use POST for credential exchange');
   }
-  const environment = env.ENVIRONMENT;
-  if (!environment) {
-    console.error('Session sync auth configuration error', { missing: 'ENVIRONMENT' });
-    return failure(503, 'auth_unavailable', 'Authentication is temporarily unavailable');
-  }
+  const environment = requireAuthEnvironment(env);
+  if (environment instanceof Response) return environment;
   const ipDenied = await rateLimit(env.EXCHANGE_IP_LIMITER, exchangeRateLimitKey(request));
   if (ipDenied) return ipDenied;
-  const bearerEnv: UserBearerEnv = {
-    environment,
-    feed: env.UTS_FEED,
-    feedAuth: stsFeedAuthFromEnv(env, environment, 'session-sync'),
-  };
-  const waitUntil = (promise: Promise<unknown>) => ctx?.waitUntil(promise);
+  const { bearerEnv, waitUntil } = utsGateContext(env, environment, ctx);
   const token = extractBearerToken(request.headers.get('Authorization'));
   if (!token) return missingCredential(bearerEnv, gate, waitUntil);
   const body = await readExchangeBody(request);
@@ -656,12 +674,7 @@ async function exchangeRequest(
         kind: 'uts',
         userID: decision.caller.userId,
         expiresAt: decision.claims.exp,
-        amr: decision.claims.amr,
-        interactive: isInteractiveUserUtsGrant(decision.claims),
-        ...(decision.claims.org !== undefined && { tokenOrganizationId: decision.claims.org }),
-        ...(decision.claims.sso_org !== undefined && {
-          ssoOrganizationId: decision.claims.sso_org,
-        }),
+        ...utsAccountIdentity(decision.claims),
       };
     } else {
       const nextAuthSecret = requireSecret(
@@ -825,17 +838,9 @@ export async function verifyUtsCredential(
   gate: UtsUserGate<SessionSyncUserRoute>,
   localWrite = false
 ): Promise<SyncCredential | Response | undefined> {
-  const environment = env.ENVIRONMENT;
-  if (!environment) {
-    console.error('Session sync auth configuration error', { missing: 'ENVIRONMENT' });
-    return failure(503, 'auth_unavailable', 'Authentication is temporarily unavailable');
-  }
-  const bearerEnv: UserBearerEnv = {
-    environment,
-    feed: env.UTS_FEED,
-    feedAuth: stsFeedAuthFromEnv(env, environment, 'session-sync'),
-  };
-  const waitUntil = (promise: Promise<unknown>) => void ctx?.waitUntil(promise);
+  const environment = requireAuthEnvironment(env);
+  if (environment instanceof Response) return environment;
+  const { bearerEnv, waitUntil } = utsGateContext(env, environment, ctx);
   const { route, org } = utsRouteOf(token);
   try {
     const decision = await gate.decide(token, bearerEnv, route, waitUntil, org);
@@ -850,14 +855,7 @@ export async function verifyUtsCredential(
     const denied = await authorizeUtsAccount(
       env,
       principal.data,
-      {
-        amr: decision.claims.amr,
-        interactive: isInteractiveUserUtsGrant(decision.claims),
-        ...(decision.claims.org !== undefined && { tokenOrganizationId: decision.claims.org }),
-        ...(decision.claims.sso_org !== undefined && {
-          ssoOrganizationId: decision.claims.sso_org,
-        }),
-      },
+      utsAccountIdentity(decision.claims),
       localWrite
     );
     if (denied) return denied;

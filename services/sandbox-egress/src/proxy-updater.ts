@@ -434,7 +434,6 @@ export async function runProxyUpdate(
     await syncDirectory(deps.stateDir);
   };
   const rollbackActivation = async (pending: PendingActivation): Promise<ProxyUpdateResult> => {
-    throwIfAborted(signal);
     invalidateCache();
     if (pending.rollbackTarget) {
       await atomicSymlink(currentLink, pending.rollbackTarget);
@@ -453,8 +452,9 @@ export async function runProxyUpdate(
     return { status: 'rolled_back', version: pending.version, sha256: pending.sha256 };
   };
 
-  throwIfAborted(signal);
   // Complete any activation that was interrupted before readiness or rollback finished.
+  // This recovery deliberately ignores abort so an interrupted activation cannot leave an
+  // unconfirmed release live.
   let pending: PendingActivation | undefined;
   try {
     pending = await readPendingActivation(pendingFile);
@@ -471,9 +471,7 @@ export async function runProxyUpdate(
   throwIfAborted(signal);
 
   const restartAndConfirmReady = async () => {
-    throwIfAborted(signal);
     await rm(deps.readyFile, { force: true });
-    throwIfAborted(signal);
     try {
       await deps.restartProxy();
       return await waitForReady({
@@ -484,8 +482,8 @@ export async function runProxyUpdate(
         now,
       });
     } catch {
-      if (signal?.aborted) throw abortError(signal);
-      // A restart error is not readiness. Fall through and restore the known-good release.
+      // A restart error or abort during readiness polling is not readiness. Fall through and
+      // restore the known-good release.
       return false;
     }
   };

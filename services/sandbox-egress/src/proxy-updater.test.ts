@@ -1609,7 +1609,7 @@ describe('proxy update loop', () => {
     expect(existsSync(join(stateDir, 'current'))).toBe(false);
   });
 
-  it('stops readiness polling on abort without restarting the proxy again', async () => {
+  it('rolls back an unconfirmed release when aborted during readiness polling', async () => {
     const stateDir = await makeTempDir();
     const readyFile = join(stateDir, 'ready');
     const bytes = Buffer.from('console.log("slow ready release");\n');
@@ -1635,9 +1635,68 @@ describe('proxy update loop', () => {
         },
         controller.signal
       )
-    ).rejects.toMatchObject({ name: 'AbortError' });
+    ).resolves.toEqual({
+      status: 'rolled_back',
+      version: manifest.version,
+      sha256: manifest.sha256,
+    });
 
     expect(downloadBytes).toHaveBeenCalledWith(manifest.url, controller.signal);
-    expect(restartProxy).toHaveBeenCalledTimes(1);
+    expect(restartProxy).toHaveBeenCalledTimes(2);
+    expect(existsSync(join(stateDir, 'current'))).toBe(false);
+    expect((await readFile(join(stateDir, 'failed-sha256'), 'utf8')).trim()).toBe(manifest.sha256);
+    expect(existsSync(join(stateDir, 'pending-activation.json'))).toBe(false);
+  });
+
+  it('recovers a pending activation journal even when already aborted', async () => {
+    const stateDir = await makeTempDir();
+    const readyFile = join(stateDir, 'ready');
+    const releasesDir = join(stateDir, 'releases');
+    const previousDir = join(releasesDir, 'previous-release');
+    const targetDir = join(releasesDir, 'unconfirmed-release');
+    await mkdir(previousDir, { recursive: true });
+    await mkdir(targetDir, { recursive: true });
+    await symlink('releases/unconfirmed-release', join(stateDir, 'current'));
+    await writeFile(
+      join(stateDir, 'pending-activation.json'),
+      `${JSON.stringify({
+        kind: 'release',
+        version: '2026.12.08-99',
+        sha256: 'a'.repeat(64),
+        target: 'releases/unconfirmed-release',
+        rollbackTarget: 'releases/previous-release',
+      })}\n`
+    );
+    const controller = new AbortController();
+    controller.abort();
+    const restartProxy = vi.fn(async () => {});
+
+    await expect(
+      runProxyUpdate(
+        {
+          stateDir,
+          readyFile,
+          keys: trustedKeys,
+          readReleaseParameter: vi.fn(async () => {
+            throw new Error('must not read the SSM parameter while recovering');
+          }),
+          downloadBytes: vi.fn(async () => {
+            throw new Error('must not download while recovering');
+          }),
+          checkSyntax: vi.fn(async () => {}),
+          restartProxy,
+        },
+        controller.signal
+      )
+    ).resolves.toEqual({
+      status: 'rolled_back',
+      version: '2026.12.08-99',
+      sha256: 'a'.repeat(64),
+    });
+
+    expect(restartProxy).toHaveBeenCalledOnce();
+    expect(await readlink(join(stateDir, 'current'))).toBe('releases/previous-release');
+    expect((await readFile(join(stateDir, 'failed-sha256'), 'utf8')).trim()).toBe('a'.repeat(64));
+    expect(existsSync(join(stateDir, 'pending-activation.json'))).toBe(false);
   });
 });

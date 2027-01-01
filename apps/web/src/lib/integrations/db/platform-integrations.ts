@@ -280,10 +280,11 @@ export async function findIntegrationByInstallationIdForOwner(
 export async function getIntegrationForOrganization(
   organizationId: string,
   platform: string,
-  purpose: 'workflow' | 'management' = 'workflow'
+  purpose: 'workflow' | 'management' = 'workflow',
+  connection: DrizzleConnection = db
 ) {
   const isGithubWorkflow = platform === PLATFORM.GITHUB && purpose === 'workflow';
-  const [integration] = await db
+  const [integration] = await connection
     .select()
     .from(platform_integrations)
     .where(

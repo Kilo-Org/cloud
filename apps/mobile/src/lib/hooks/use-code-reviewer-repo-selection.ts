@@ -30,9 +30,9 @@ import {
   useReviewConfigQueryKey,
 } from './use-code-reviewer';
 
-type RepoSelectionSaveResult = Awaited<
-  ReturnType<typeof trpcClient.personalReviewAgent.patchReviewConfig.mutate>
->;
+type RepoSelectionSaveResult =
+  | Awaited<ReturnType<typeof trpcClient.personalReviewAgent.patchReviewConfig.mutate>>
+  | Awaited<ReturnType<typeof trpcClient.organizations.reviewAgent.patchReviewConfig.mutate>>;
 
 // Reservations made synchronously when a repo delta is dispatched, keyed by
 // the dispatched vars so the mutation pipeline can await the already-registered

@@ -437,6 +437,9 @@ export function ReviewConfigForm({
     ? `/organizations/${organizationId}/code-reviews/review-md`
     : '/code-reviews/review-md';
   const hydrationContextKey = `${organizationId ?? 'personal'}:${platform}`;
+  const configQueryKey = organizationId
+    ? trpc.organizations.reviewAgent.getReviewConfig.queryKey({ organizationId, platform })
+    : trpc.personalReviewAgent.getReviewConfig.queryKey({ platform });
 
   const organizationConfigQuery = useQuery({
     ...trpc.organizations.reviewAgent.getReviewConfig.queryOptions({
@@ -458,6 +461,7 @@ export function ReviewConfigForm({
     refetch,
   } = organizationId ? organizationConfigQuery : personalConfigQuery;
   const hasConfigError = !configData && (Boolean(configError) || Boolean(isConfigError));
+  type ReviewConfigData = NonNullable<typeof configData>;
 
   const {
     data: repositoriesData,
@@ -594,7 +598,6 @@ export function ReviewConfigForm({
   >([]);
   const [isToggleFlowPending, setIsToggleFlowPending] = useState(false);
   const preserveDraftOnNextHydrationRef = useRef(false);
-  const skipNextSaveRefetchRef = useRef(false);
   const savedDraftSnapshotBeforeToggleRef = useRef<string | null>(null);
   const pendingToggleDraftSnapshotRef = useRef<string | null>(null);
   const toggleFlowRefetchPendingRef = useRef(false);
@@ -1017,11 +1020,39 @@ export function ReviewConfigForm({
     toggleFlowRefetchPendingRef.current = true;
   };
 
-  const handleToggleSuccess = async (data: {
+  const clearToggleFlowRefetchHydration = () => {
+    savedDraftSnapshotBeforeToggleRef.current = null;
+    toggleFlowRefetchPendingRef.current = false;
+  };
+
+  const refreshConfigWithHydrationGuard = async () => {
+    // Compare the returned config against the cache reference captured before
+    // refetch instead of a stale render-scope `configData`, so a genuinely new
+    // object still hydrates while an unchanged reference disarms the guard.
+    const previousConfig = queryClient.getQueryData(configQueryKey);
+    armToggleFlowRefetchHydration();
+    const refreshed = await refetch();
+    const nextConfig = refreshed?.data;
+    if (nextConfig !== undefined && nextConfig === previousConfig) {
+      clearToggleFlowRefetchHydration();
+    }
+    return refreshed;
+  };
+
+  const updateConfigCacheWithHydrationGuard = (config: ReviewConfigData) => {
+    const previousConfig = queryClient.getQueryData(configQueryKey);
+    const updatedConfig = queryClient.setQueryData(configQueryKey, config);
+    // TanStack Query structural sharing returns the previous cached reference
+    // when the payload is deeply equal, so the hydration effect will not fire.
+    if (updatedConfig !== undefined && updatedConfig === previousConfig) {
+      clearToggleFlowRefetchHydration();
+    }
+  };
+
+  const applyToggleSuccessState = (data: {
     isEnabled: boolean;
     skippedRepositories?: SkippedRepository[];
   }) => {
-    setMutationError(null);
     const skipped = data.skippedRepositories ?? [];
     setSkippedRepositoriesOnEnable(skipped);
     if (data.isEnabled && skipped.length > 0) {
@@ -1035,8 +1066,23 @@ export function ReviewConfigForm({
     if (!data.isEnabled && hasUnsavedChangesRef.current) {
       preserveDraftOnNextHydrationRef.current = true;
     }
-    armToggleFlowRefetchHydration();
-    await refetch();
+  };
+
+  const handleToggleSuccess = async (data: {
+    isEnabled: boolean;
+    skippedRepositories?: SkippedRepository[];
+    config?: ReviewConfigData;
+  }) => {
+    setMutationError(null);
+    applyToggleSuccessState(data);
+    if (data.config) {
+      armToggleFlowRefetchHydration();
+      updateConfigCacheWithHydrationGuard(data.config);
+      reconcileSkippedRepositoriesAfterSave(data.config);
+      return;
+    }
+    const refreshed = await refreshConfigWithHydrationGuard();
+    reconcileSkippedRepositoriesAfterSave(refreshed?.data);
   };
 
   const handleToggleError = (error: { message: string }) => {
@@ -1046,7 +1092,13 @@ export function ReviewConfigForm({
     });
   };
 
-  const handleSaveSuccess = async (data: { webhookSync?: WebhookSyncSummary | null }) => {
+  const handleSaveSuccess = async (data: {
+    webhookSync?: WebhookSyncSummary | null;
+    isEnabled?: boolean;
+    skippedRepositories?: SkippedRepository[];
+    config?: ReviewConfigData;
+    enableError?: { code?: string; message: string };
+  }) => {
     setMutationError(null);
     if (data.webhookSync) {
       setWebhookSyncResult(data.webhookSync);
@@ -1065,16 +1117,34 @@ export function ReviewConfigForm({
     } else {
       toast.success('Review configuration saved');
     }
-    if (skipNextSaveRefetchRef.current) {
-      skipNextSaveRefetchRef.current = false;
+    const isCombinedEnable = data.isEnabled !== undefined || data.enableError !== undefined;
+    if (data.enableError) {
+      setMutationError(data.enableError.message);
+      toast.error('Failed to toggle Code Reviewer', {
+        description: data.enableError.message,
+      });
+    } else if (data.isEnabled !== undefined) {
+      applyToggleSuccessState({
+        isEnabled: data.isEnabled,
+        skippedRepositories: data.skippedRepositories,
+      });
+    }
+    if (data.config) {
+      if (isCombinedEnable) {
+        armToggleFlowRefetchHydration();
+      }
+      updateConfigCacheWithHydrationGuard(data.config);
+      if (data.enableError) {
+        setIsEnabled(data.config.isEnabled);
+      }
+      reconcileSkippedRepositoriesAfterSave(data.config);
       return;
     }
-    const refreshed = await refetch();
-    reconcileSkippedRepositoriesAfterSave(refreshed.data);
+    const refreshed = isCombinedEnable ? await refreshConfigWithHydrationGuard() : await refetch();
+    reconcileSkippedRepositoriesAfterSave(refreshed?.data);
   };
 
   const handleSaveError = (error: { message: string }) => {
-    skipNextSaveRefetchRef.current = false;
     setMutationError(error.message);
     toast.error('Failed to save configuration', {
       description: error.message,
@@ -1430,39 +1500,26 @@ export function ReviewConfigForm({
       const patch = buildSavePatch();
       if (!patch) return;
       setIsToggleFlowPending(true);
-      let didSave = false;
-      skipNextSaveRefetchRef.current = true;
       pendingToggleDraftSnapshotRef.current = currentConfigSnapshot;
       try {
         if (organizationId) {
-          await orgSaveMutation.mutateAsync({ organizationId, ...patch });
-          didSave = true;
-          await orgToggleMutation.mutateAsync({
+          await orgSaveMutation.mutateAsync({
             organizationId,
-            platform,
+            ...patch,
             isEnabled: true,
             ...(isGitLab ? { allowPartialEnable: true } : {}),
           });
         } else {
-          await personalSaveMutation.mutateAsync(patch);
-          didSave = true;
-          await personalToggleMutation.mutateAsync({
-            platform,
+          await personalSaveMutation.mutateAsync({
+            ...patch,
             isEnabled: true,
             ...(isGitLab ? { allowPartialEnable: true } : {}),
           });
         }
       } catch {
-        // Mutation onError handlers already show the user-facing toast.
-        if (didSave) {
-          armToggleFlowRefetchHydration();
-          const refreshed = await refetch();
-          reconcileSkippedRepositoriesAfterSave(refreshed.data);
-        } else {
-          skipNextSaveRefetchRef.current = false;
-          savedDraftSnapshotBeforeToggleRef.current = null;
-          toggleFlowRefetchPendingRef.current = false;
-        }
+        // The mutation onError handler shows the failure toast and the draft
+        // stays in place.
+        clearToggleFlowRefetchHydration();
       } finally {
         pendingToggleDraftSnapshotRef.current = null;
         setIsToggleFlowPending(false);

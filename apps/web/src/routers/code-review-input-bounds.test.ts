@@ -55,6 +55,8 @@ const patchKeys = [
   'gateThreshold',
   'sandboxAllocation',
   'autoConfigureWebhooks',
+  'isEnabled',
+  'allowPartialEnable',
 ];
 
 describe('review config input schema builders', () => {
@@ -175,6 +177,10 @@ describe('review config input schema builders', () => {
     expect(patchSchema.shape.sandboxAllocation.safeParse(true).success).toBe(false);
     expect(patchSchema.shape.autoConfigureWebhooks.safeParse(true).success).toBe(true);
     expect(patchSchema.shape.autoConfigureWebhooks.safeParse('yes').success).toBe(false);
+    expect(patchSchema.shape.isEnabled.safeParse(true).success).toBe(true);
+    expect(patchSchema.shape.isEnabled.safeParse('yes').success).toBe(false);
+    expect(patchSchema.shape.allowPartialEnable.safeParse(true).success).toBe(true);
+    expect(patchSchema.shape.allowPartialEnable.safeParse('yes').success).toBe(false);
     expect(patchSchema.shape.council.safeParse(true).success).toBe(true);
     expect(patchSchema.shape.council.safeParse('yes').success).toBe(false);
 

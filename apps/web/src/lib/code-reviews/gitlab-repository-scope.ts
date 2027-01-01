@@ -1,6 +1,7 @@
 import 'server-only';
 
 import { TRPCError } from '@trpc/server';
+import { db, type DrizzleConnection } from '@kilocode/web-shared/lib/drizzle';
 import { CodeReviewAgentConfigSchema } from '@/lib/agent-config/core/types';
 import {
   configSelectedGitLabProjectIds,
@@ -16,11 +17,11 @@ import {
   getIntegrationForOwner,
 } from '@/lib/integrations/db/platform-integrations';
 
-async function loadActiveGitLabIntegration(owner: Owner) {
+async function loadActiveGitLabIntegration(owner: Owner, connection: DrizzleConnection = db) {
   const integration =
     owner.type === 'org'
-      ? await getIntegrationForOrganization(owner.id, PLATFORM.GITLAB)
-      : await getIntegrationForOwner(owner, PLATFORM.GITLAB, 'active');
+      ? await getIntegrationForOrganization(owner.id, PLATFORM.GITLAB, 'workflow', connection)
+      : await getIntegrationForOwner(owner, PLATFORM.GITLAB, 'active', connection);
 
   if (!integration || !isPlatformIntegrationHealthy(integration)) {
     return null;
@@ -41,7 +42,8 @@ export async function requireGitLabRepositorySelection(
     selectedRepositoryIds?: readonly unknown[];
     manuallyAddedRepositories?: readonly unknown[];
     extraProjectIds?: readonly number[];
-  }
+  },
+  connection: DrizzleConnection = db
 ): Promise<void> {
   const rawSelected = selection.selectedRepositoryIds ?? [];
   const rawManuallyAdded = selection.manuallyAddedRepositories ?? [];
@@ -64,7 +66,7 @@ export async function requireGitLabRepositorySelection(
   ];
   if (effectiveProjectIds.length === 0) return;
 
-  const integration = await loadActiveGitLabIntegration(owner);
+  const integration = await loadActiveGitLabIntegration(owner, connection);
   if (!integration) {
     throw new TRPCError({
       code: 'PRECONDITION_FAILED',
@@ -108,7 +110,8 @@ export async function requireGitLabRepositorySelection(
  */
 export async function requireStoredGitLabReviewConfigScope(
   owner: Owner,
-  storedConfig: unknown
+  storedConfig: unknown,
+  connection: DrizzleConnection = db
 ): Promise<void> {
   const parsedConfig = CodeReviewAgentConfigSchema.safeParse(storedConfig);
   if (!parsedConfig.success) {
@@ -118,9 +121,13 @@ export async function requireStoredGitLabReviewConfigScope(
     });
   }
 
-  await requireGitLabRepositorySelection(owner, {
-    selectedRepositoryIds: parsedConfig.data.selected_repository_ids,
-    manuallyAddedRepositories: parsedConfig.data.manually_added_repositories,
-    extraProjectIds: configSelectedGitLabProjectIds(storedConfig),
-  });
+  await requireGitLabRepositorySelection(
+    owner,
+    {
+      selectedRepositoryIds: parsedConfig.data.selected_repository_ids,
+      manuallyAddedRepositories: parsedConfig.data.manually_added_repositories,
+      extraProjectIds: configSelectedGitLabProjectIds(storedConfig),
+    },
+    connection
+  );
 }

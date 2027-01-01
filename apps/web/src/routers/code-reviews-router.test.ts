@@ -2166,7 +2166,13 @@ describe('review agent config REVIEW.md setting', () => {
       isEnabled: true,
     });
 
-    expect(result).toEqual({ success: true, isEnabled: true });
+    expect(result).toEqual(
+      expect.objectContaining({
+        success: true,
+        isEnabled: true,
+        config: expect.objectContaining({ isEnabled: true }),
+      })
+    );
     const config = await db.query.agent_configs.findFirst({
       where: and(
         eq(agent_configs.agent_type, 'code_review'),
@@ -2249,7 +2255,13 @@ describe('review agent config REVIEW.md setting', () => {
       isEnabled: false,
     });
 
-    expect(result).toEqual({ success: true, isEnabled: false });
+    expect(result).toEqual(
+      expect.objectContaining({
+        success: true,
+        isEnabled: false,
+        config: expect.objectContaining({ isEnabled: false }),
+      })
+    );
     const config = await db.query.agent_configs.findFirst({
       where: and(
         eq(agent_configs.agent_type, 'code_review'),
@@ -4810,12 +4822,23 @@ describe('personalReviewAgent.patchReviewConfig', () => {
     const caller = await createCallerForUser(testUser.id);
     const defaults = await caller.personalReviewAgent.getReviewConfig({ platform: 'github' });
 
-    await caller.personalReviewAgent.patchReviewConfig({
+    const result = await caller.personalReviewAgent.patchReviewConfig({
       platform: 'github',
       reviewStyle: 'strict',
       selectedRepositoryDelta: { add: [303], remove: [] },
     });
 
+    expect(result).toEqual(
+      expect.objectContaining({
+        success: true,
+        webhookSync: null,
+        config: {
+          ...defaults,
+          reviewStyle: 'strict',
+          selectedRepositoryIds: [303],
+        },
+      })
+    );
     expect(await caller.personalReviewAgent.getReviewConfig({ platform: 'github' })).toEqual({
       ...defaults,
       reviewStyle: 'strict',
@@ -4828,6 +4851,140 @@ describe('personalReviewAgent.patchReviewConfig', () => {
       ),
     });
     expect(stored?.is_enabled).toBe(false);
+  });
+
+  it('enables the config and returns the updated mapping when a patch carries isEnabled', async () => {
+    const caller = await createCallerForUser(testUser.id);
+
+    const result = await caller.personalReviewAgent.patchReviewConfig({
+      platform: 'github',
+      reviewStyle: 'strict',
+      isEnabled: true,
+    });
+
+    expect(result).toEqual(
+      expect.objectContaining({
+        success: true,
+        isEnabled: true,
+        webhookSync: null,
+        config: expect.objectContaining({
+          isEnabled: true,
+          reviewStyle: 'strict',
+        }),
+      })
+    );
+    const stored = await db.query.agent_configs.findFirst({
+      where: and(
+        eq(agent_configs.agent_type, 'code_review'),
+        eq(agent_configs.owned_by_user_id, testUser.id)
+      ),
+    });
+    expect(stored?.is_enabled).toBe(true);
+    expect(stored?.config).toEqual(expect.objectContaining({ review_style: 'strict' }));
+  });
+
+  it('rejects a combined GitLab enable with an out-of-scope stored config before writing', async () => {
+    await db.insert(platform_integrations).values({
+      owned_by_user_id: testUser.id,
+      platform: 'gitlab',
+      integration_type: 'oauth',
+      integration_status: 'active',
+      repositories: [{ id: 101, name: 'one', full_name: 'group/one', private: true }],
+      repositories_synced_at: new Date().toISOString(),
+      metadata: { gitlab_instance_url: 'https://gitlab.example.com' },
+    });
+    await db.insert(agent_configs).values({
+      owned_by_user_id: testUser.id,
+      agent_type: 'code_review',
+      platform: 'gitlab',
+      config: {
+        review_style: 'balanced',
+        focus_areas: [],
+        model_slug: 'test-model',
+        custom_instructions: 'before',
+        repository_selection_mode: 'selected',
+        selected_repository_ids: [999999],
+      },
+      is_enabled: false,
+      created_by: testUser.id,
+    });
+    const caller = await createCallerForUser(testUser.id);
+
+    await expect(
+      caller.personalReviewAgent.patchReviewConfig({
+        platform: 'gitlab',
+        customInstructions: 'after',
+        isEnabled: true,
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+
+    const stored = await db.query.agent_configs.findFirst({
+      where: and(
+        eq(agent_configs.agent_type, 'code_review'),
+        eq(agent_configs.owned_by_user_id, testUser.id)
+      ),
+    });
+    expect(stored?.is_enabled).toBe(false);
+    expect(stored?.config).toEqual(expect.objectContaining({ custom_instructions: 'before' }));
+  });
+
+  it('returns the saved config with enableError when enabling fails after the GitLab patch write', async () => {
+    await db.insert(platform_integrations).values({
+      owned_by_user_id: testUser.id,
+      platform: 'gitlab',
+      integration_type: 'oauth',
+      integration_status: 'active',
+      repositories: [{ id: 101, name: 'one', full_name: 'group/one', private: true }],
+      repositories_synced_at: new Date().toISOString(),
+      metadata: { gitlab_instance_url: 'https://gitlab.example.com' },
+    });
+    await db.insert(agent_configs).values({
+      owned_by_user_id: testUser.id,
+      agent_type: 'code_review',
+      platform: 'gitlab',
+      config: {
+        review_style: 'balanced',
+        focus_areas: [],
+        model_slug: 'test-model',
+        custom_instructions: 'before',
+        repository_selection_mode: 'selected',
+        selected_repository_ids: [101],
+      },
+      is_enabled: false,
+      created_by: testUser.id,
+    });
+    mockEnrollSelectedGitLabProjects.mockRejectedValueOnce(new Error('enrollment unavailable'));
+    const caller = await createCallerForUser(testUser.id);
+
+    const result = await caller.personalReviewAgent.patchReviewConfig({
+      platform: 'gitlab',
+      customInstructions: 'after',
+      isEnabled: true,
+    });
+
+    expect(result).toEqual(
+      expect.objectContaining({
+        success: true,
+        webhookSync: null,
+        isEnabled: false,
+        enableError: expect.objectContaining({
+          code: 'INTERNAL_SERVER_ERROR',
+          message: 'Code review could not finish enabling. Try again.',
+        }),
+        config: expect.objectContaining({
+          isEnabled: false,
+          customInstructions: 'after',
+        }),
+      })
+    );
+    const stored = await db.query.agent_configs.findFirst({
+      where: and(
+        eq(agent_configs.agent_type, 'code_review'),
+        eq(agent_configs.owned_by_user_id, testUser.id)
+      ),
+    });
+    expect(stored?.is_enabled).toBe(false);
+    expect(stored?.config).toEqual(expect.objectContaining({ custom_instructions: 'after' }));
   });
 
   it.each([

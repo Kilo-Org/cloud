@@ -13,6 +13,7 @@ import {
   type SkippedGitLabRepository,
 } from '@/lib/integrations/platforms/gitlab/forge-grant';
 import { cleanupManagedGitLabWebhooksForOwner } from '@/lib/integrations/platforms/gitlab/reconcile-stored-webhooks';
+import { requireStoredGitLabReviewConfigScope } from './gitlab-repository-scope';
 import { createDefaultCodeReviewConfig } from './core/default-config';
 import type { ReviewWorkGrantConsent } from './work-grant-consent';
 
@@ -91,6 +92,10 @@ export async function setCodeReviewEnabled(params: {
           params.owner,
           params.createdBy,
           async (tx, skippedProjects = []) => {
+            // Validate the stored scope through the enrollment transaction so
+            // validation shares its connection instead of checking out another
+            // pool connection while the config row is locked.
+            await requireStoredGitLabReviewConfigScope(params.owner, written.config, tx);
             const removeGitLabProjectIds = skippedProjects.map(project => project.projectId);
             settlement = await written.runDeferredSettlement(tx, {
               removeGitLabProjectIds,

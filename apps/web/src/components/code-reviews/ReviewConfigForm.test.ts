@@ -35,6 +35,7 @@ const mockToggle = jest.fn<(variables: unknown) => Promise<unknown>>();
 const mockReconcile = jest.fn<(variables: unknown) => Promise<unknown>>();
 const mockRotate = jest.fn<(variables: unknown) => Promise<unknown>>();
 const mockRefetch = jest.fn<() => Promise<unknown>>(() => Promise.resolve({ data: undefined }));
+const mockSetQueryData = jest.fn();
 const mockQueryOptions: Array<{ __query?: QueryRoute; enabled?: boolean }> = [];
 const mockToast = { success: jest.fn(), error: jest.fn(), warning: jest.fn() };
 
@@ -92,6 +93,7 @@ const mutationOptions =
 
 const configQuery = (route: QueryRoute, tag: string) => ({
   queryOptions: () => ({ queryKey: [tag], __query: route }),
+  queryKey: () => [tag],
 });
 
 const mockElement = (tag: string, props: Record<string, unknown>, children?: React.ReactNode) =>
@@ -170,7 +172,8 @@ jest.mock('@tanstack/react-query', () => ({
   }),
   useQueryClient: () => ({
     invalidateQueries: () => Promise.resolve(),
-    setQueryData: () => undefined,
+    getQueryData: () => queryStates.config.data,
+    setQueryData: (...args: unknown[]) => mockSetQueryData(...args),
     query: () => Promise.resolve(undefined),
   }),
 }));
@@ -1816,15 +1819,16 @@ describe('ReviewConfigForm', () => {
     expect(mockToggle).toHaveBeenCalledTimes(1);
   });
 
-  it('enables with unsaved edits using a single post-toggle refetch in organization mode', async () => {
+  it('enables with unsaved edits in a single organization patch mutation', async () => {
     const order: string[] = [];
+    const enabledConfig = {
+      ...organizationConfig,
+      isEnabled: true,
+      reviewGuidelineSourceRepositories: ['acme/repo'],
+    };
     mockPatch.mockImplementationOnce(async () => {
       order.push('patch');
-      return { webhookSync: null };
-    });
-    mockToggle.mockImplementationOnce(async () => {
-      order.push('toggle');
-      return { isEnabled: true, skippedRepositories: [] };
+      return { webhookSync: null, isEnabled: true, skippedRepositories: [], config: enabledConfig };
     });
     mockRefetch.mockImplementationOnce(async () => {
       order.push('refetch');
@@ -1846,24 +1850,30 @@ describe('ReviewConfigForm', () => {
     });
     await flush(6);
 
-    expect(order).toEqual(['patch', 'toggle', 'refetch']);
+    expect(order).toEqual(['patch']);
     expect(mockPatch).toHaveBeenCalledTimes(1);
-    expect(mockToggle).toHaveBeenCalledTimes(1);
-    expect(mockToggle).toHaveBeenCalledWith(
-      expect.objectContaining({ organizationId: 'org-1', isEnabled: true })
+    expect(mockPatch).toHaveBeenCalledWith(
+      expect.objectContaining({
+        organizationId: 'org-1',
+        isEnabled: true,
+        reviewGuidelineSourceRepositories: ['acme/repo'],
+      })
     );
-    expect(mockRefetch).toHaveBeenCalledTimes(1);
+    expect(mockToggle).not.toHaveBeenCalled();
+    expect(mockRefetch).not.toHaveBeenCalled();
+    expect(mockSetQueryData).toHaveBeenCalledWith(['org.config'], enabledConfig);
   });
 
-  it('enables with unsaved edits using a single post-toggle refetch in personal mode', async () => {
+  it('enables with unsaved edits in a single personal patch mutation', async () => {
     const order: string[] = [];
+    const enabledConfig = {
+      ...organizationConfig,
+      isEnabled: true,
+      reviewGuidelineSourceRepositories: ['acme/repo'],
+    };
     mockPatch.mockImplementationOnce(async () => {
       order.push('patch');
-      return { webhookSync: null };
-    });
-    mockToggle.mockImplementationOnce(async () => {
-      order.push('toggle');
-      return { isEnabled: true, skippedRepositories: [] };
+      return { webhookSync: null, isEnabled: true, skippedRepositories: [], config: enabledConfig };
     });
     mockRefetch.mockImplementationOnce(async () => {
       order.push('refetch');
@@ -1885,16 +1895,59 @@ describe('ReviewConfigForm', () => {
     });
     await flush(6);
 
-    expect(order).toEqual(['patch', 'toggle', 'refetch']);
+    expect(order).toEqual(['patch']);
     expect(mockPatch).toHaveBeenCalledTimes(1);
-    expect(mockToggle).toHaveBeenCalledTimes(1);
-    expect(mockToggle).toHaveBeenCalledWith(
-      expect.objectContaining({ platform: 'github', isEnabled: true })
+    expect(mockPatch).toHaveBeenCalledWith(
+      expect.objectContaining({
+        isEnabled: true,
+        reviewGuidelineSourceRepositories: ['acme/repo'],
+      })
     );
-    expect(mockToggle).toHaveBeenCalledWith(
+    expect(mockPatch).toHaveBeenCalledWith(
       expect.not.objectContaining({ organizationId: expect.anything() })
     );
-    expect(mockRefetch).toHaveBeenCalledTimes(1);
+    expect(mockToggle).not.toHaveBeenCalled();
+    expect(mockRefetch).not.toHaveBeenCalled();
+    expect(mockSetQueryData).toHaveBeenCalledWith(['personal.config'], enabledConfig);
+  });
+
+  it('passes allowPartialEnable when enabling with unsaved edits on GitLab', async () => {
+    const enabledConfig = { ...organizationConfig, isEnabled: true };
+    mockPatch.mockResolvedValueOnce({
+      webhookSync: null,
+      isEnabled: true,
+      skippedRepositories: [{ projectId: 202, repoFullName: 'group/broken', reason: 'HTTP 500' }],
+      config: enabledConfig,
+    });
+
+    await renderForm({ platform: 'gitlab', integrationConnected: true });
+    const reviewMdSwitch = container.querySelector<HTMLButtonElement>('#use-review-md');
+    if (!reviewMdSwitch) throw new Error('REVIEW.md switch missing');
+    await act(async () => {
+      reviewMdSwitch.dispatchEvent(new Event('click', { bubbles: true }));
+    });
+    await flush();
+
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('#enable-agent')
+        ?.dispatchEvent(new Event('click', { bubbles: true }));
+    });
+    await flush(6);
+
+    expect(mockPatch).toHaveBeenCalledWith(
+      expect.objectContaining({
+        organizationId: 'org-1',
+        platform: 'gitlab',
+        isEnabled: true,
+        allowPartialEnable: true,
+      })
+    );
+    expect(mockToggle).not.toHaveBeenCalled();
+    expect(mockToast.warning).toHaveBeenCalledWith(
+      'Code Reviewer enabled with skipped repositories',
+      expect.objectContaining({ description: expect.stringContaining('1 repository was') })
+    );
   });
 
   it('hydrates server-adjusted config after save-and-enable clears draft dirtiness', async () => {
@@ -1921,8 +1974,8 @@ describe('ReviewConfigForm', () => {
       isLoading: false,
       error: null,
     };
-    mockPatch.mockResolvedValueOnce({ webhookSync: null });
-    mockToggle.mockResolvedValueOnce({
+    mockPatch.mockResolvedValueOnce({
+      webhookSync: null,
       isEnabled: true,
       skippedRepositories: [{ projectId: 2, repoFullName: 'acme/other', reason: 'no access' }],
     });
@@ -1979,7 +2032,6 @@ describe('ReviewConfigForm', () => {
           resolvePatch = resolve;
         })
     );
-    mockToggle.mockResolvedValueOnce({ isEnabled: true, skippedRepositories: [] });
 
     await renderForm({ platform: 'github', integrationConnected: true });
     const guidelineSources = container.querySelector<HTMLTextAreaElement>(
@@ -2026,13 +2078,13 @@ describe('ReviewConfigForm', () => {
       await Promise.resolve();
     });
     await flush(6);
-    expect(mockToggle).toHaveBeenCalledTimes(1);
+    expect(mockToggle).not.toHaveBeenCalled();
+    expect(mockPatch).toHaveBeenCalledTimes(1);
   });
 
   it('clears the save-and-enable snapshot when the user edits during the flow', async () => {
     let resolveRefetch: (value: { data: undefined }) => void = () => {};
     mockPatch.mockResolvedValueOnce({ webhookSync: null });
-    mockToggle.mockResolvedValueOnce({ isEnabled: true, skippedRepositories: [] });
     mockRefetch.mockImplementationOnce(
       () =>
         new Promise<unknown>(resolve => {
@@ -2109,24 +2161,20 @@ describe('ReviewConfigForm', () => {
     );
   });
 
-  it('recovery-refetches when save succeeds but toggle fails during save-and-enable', async () => {
-    const order: string[] = [];
-    mockPatch.mockImplementationOnce(async () => {
-      order.push('patch');
-      return { webhookSync: null };
-    });
-    mockToggle.mockImplementationOnce(async () => {
-      order.push('toggle');
-      throw new Error('Toggle failed');
-    });
-    mockRefetch.mockImplementationOnce(async () => {
-      order.push('refetch');
-      return {
-        data: {
-          repositorySelectionMode: 'selected',
-          selectedRepositoryIds: [1],
-        },
-      };
+  it('keeps the saved config and reports an enable failure from the combined save-and-enable response', async () => {
+    const savedConfig = {
+      ...organizationConfig,
+      reviewGuidelineSourceRepositories: ['acme/repo'],
+    };
+    mockPatch.mockResolvedValueOnce({
+      webhookSync: null,
+      isEnabled: false,
+      skippedRepositories: [],
+      config: savedConfig,
+      enableError: {
+        code: 'PRECONDITION_FAILED',
+        message: 'Connect an active GitLab integration before configuring Code Reviewer',
+      },
     });
 
     await renderForm({ platform: 'github', integrationConnected: true });
@@ -2144,13 +2192,210 @@ describe('ReviewConfigForm', () => {
     });
     await flush(6);
 
-    expect(order).toEqual(['patch', 'toggle', 'refetch']);
     expect(mockPatch).toHaveBeenCalledTimes(1);
-    expect(mockToggle).toHaveBeenCalledTimes(1);
-    expect(mockRefetch).toHaveBeenCalledTimes(1);
+    expect(mockToggle).not.toHaveBeenCalled();
+    expect(mockRefetch).not.toHaveBeenCalled();
+    expect(mockSetQueryData).toHaveBeenCalledWith(['org.config'], savedConfig);
+    expect(mockToast.success).toHaveBeenCalledWith('Review configuration saved');
+    expect(mockToast.success).not.toHaveBeenCalledWith('Code Reviewer enabled');
     expect(mockToast.error).toHaveBeenCalledWith(
       'Failed to toggle Code Reviewer',
-      expect.objectContaining({ description: 'Toggle failed' })
+      expect.objectContaining({
+        description: 'Connect an active GitLab integration before configuring Code Reviewer',
+      })
+    );
+  });
+
+  it('disarms toggle hydration when the cache update returns the previous config reference', async () => {
+    const initialConfig = {
+      ...organizationConfig,
+      isEnabled: false,
+      reviewGuidelineSourceRepositories: [],
+    };
+    queryStates.config = { data: initialConfig, isLoading: false, error: null };
+    mockPatch.mockResolvedValueOnce({
+      webhookSync: null,
+      isEnabled: true,
+      skippedRepositories: [],
+      config: { ...initialConfig, isEnabled: true },
+    });
+    // TanStack Query structural sharing returns the old reference for a deeply
+    // equal payload, so the hydration effect never runs for the update itself.
+    mockSetQueryData.mockReturnValueOnce(initialConfig);
+
+    await renderForm({ platform: 'github', integrationConnected: true });
+    const guidelineSources = container.querySelector<HTMLTextAreaElement>(
+      '#review-guideline-sources'
+    );
+    if (!guidelineSources) throw new Error('Guideline sources textarea missing');
+    setFieldValue(guidelineSources, 'acme/repo');
+    await flush();
+
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('#enable-agent')
+        ?.dispatchEvent(new Event('click', { bubbles: true }));
+    });
+    await flush(6);
+
+    queryStates.config = {
+      data: {
+        ...initialConfig,
+        isEnabled: true,
+        reviewGuidelineSourceRepositories: ['server/adjusted'],
+      },
+      isLoading: false,
+      error: null,
+    };
+    await act(async () => {
+      root?.render(
+        createElement(ReviewConfigForm, {
+          organizationId: 'org-1',
+          platform: 'github',
+          integrationConnected: true,
+        })
+      );
+    });
+    await flush();
+
+    expect(container.querySelector<HTMLTextAreaElement>('#review-guideline-sources')?.value).toBe(
+      'acme/repo'
+    );
+  });
+
+  it('disarms toggle hydration when the fallback refetch returns the cached config reference', async () => {
+    const initialConfig = {
+      ...organizationConfig,
+      isEnabled: false,
+      reviewGuidelineSourceRepositories: [],
+    };
+    queryStates.config = { data: initialConfig, isLoading: false, error: null };
+    mockPatch.mockResolvedValueOnce({
+      webhookSync: null,
+      isEnabled: true,
+      skippedRepositories: [],
+    });
+    mockRefetch.mockResolvedValueOnce({ data: initialConfig });
+
+    await renderForm({ platform: 'github', integrationConnected: true });
+    const guidelineSources = container.querySelector<HTMLTextAreaElement>(
+      '#review-guideline-sources'
+    );
+    if (!guidelineSources) throw new Error('Guideline sources textarea missing');
+    setFieldValue(guidelineSources, 'acme/repo');
+    await flush();
+
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('#enable-agent')
+        ?.dispatchEvent(new Event('click', { bubbles: true }));
+    });
+    await flush(6);
+    expect(mockRefetch).toHaveBeenCalledTimes(1);
+
+    queryStates.config = {
+      data: {
+        ...initialConfig,
+        isEnabled: true,
+        reviewGuidelineSourceRepositories: ['server/adjusted'],
+      },
+      isLoading: false,
+      error: null,
+    };
+    await act(async () => {
+      root?.render(
+        createElement(ReviewConfigForm, {
+          organizationId: 'org-1',
+          platform: 'github',
+          integrationConnected: true,
+        })
+      );
+    });
+    await flush();
+
+    expect(container.querySelector<HTMLTextAreaElement>('#review-guideline-sources')?.value).toBe(
+      'acme/repo'
+    );
+  });
+
+  it('hydrates a new config reference from the fallback refetch despite a stale render config', async () => {
+    const initialConfig = {
+      ...organizationConfig,
+      isEnabled: false,
+      reviewGuidelineSourceRepositories: [],
+    };
+    const refreshedConfig = {
+      ...organizationConfig,
+      isEnabled: true,
+      reviewGuidelineSourceRepositories: ['acme/repo'],
+    };
+    queryStates.config = { data: initialConfig, isLoading: false, error: null };
+    mockPatch.mockResolvedValueOnce({
+      webhookSync: null,
+      isEnabled: true,
+      skippedRepositories: [],
+    });
+    mockRefetch.mockImplementationOnce(async () => {
+      queryStates.config = { data: refreshedConfig, isLoading: false, error: null };
+      return { data: refreshedConfig };
+    });
+
+    await renderForm({ platform: 'github', integrationConnected: true });
+    const guidelineSources = container.querySelector<HTMLTextAreaElement>(
+      '#review-guideline-sources'
+    );
+    if (!guidelineSources) throw new Error('Guideline sources textarea missing');
+    setFieldValue(guidelineSources, 'acme/repo');
+    await flush();
+
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('#enable-agent')
+        ?.dispatchEvent(new Event('click', { bubbles: true }));
+    });
+    await flush(6);
+    await act(async () => {
+      root?.render(
+        createElement(ReviewConfigForm, {
+          organizationId: 'org-1',
+          platform: 'github',
+          integrationConnected: true,
+        })
+      );
+    });
+    await flush();
+
+    expect(mockRefetch).toHaveBeenCalledTimes(1);
+    expect(container.querySelector<HTMLTextAreaElement>('#review-guideline-sources')?.value).toBe(
+      'acme/repo'
+    );
+    expect(container.querySelector('[data-testid="unsaved-scope-note"]')).toBeNull();
+  });
+
+  it('does not toggle or refetch when the combined save-and-enable request fails', async () => {
+    mockPatch.mockRejectedValueOnce(new Error('Enable failed'));
+
+    await renderForm({ platform: 'github', integrationConnected: true });
+    const guidelineSources = container.querySelector<HTMLTextAreaElement>(
+      '#review-guideline-sources'
+    );
+    if (!guidelineSources) throw new Error('Guideline sources textarea missing');
+    setFieldValue(guidelineSources, 'acme/repo');
+    await flush();
+
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('#enable-agent')
+        ?.dispatchEvent(new Event('click', { bubbles: true }));
+    });
+    await flush(6);
+
+    expect(mockPatch).toHaveBeenCalledTimes(1);
+    expect(mockToggle).not.toHaveBeenCalled();
+    expect(mockRefetch).not.toHaveBeenCalled();
+    expect(mockToast.error).toHaveBeenCalledWith(
+      'Failed to save configuration',
+      expect.objectContaining({ description: 'Enable failed' })
     );
   });
 
@@ -2192,7 +2437,7 @@ describe('ReviewConfigForm', () => {
     expect(mockRefetch).toHaveBeenCalledTimes(1);
   });
 
-  it('keeps refetching after standalone saves', async () => {
+  it('keeps refetching after standalone saves when the response omits config', async () => {
     const order: string[] = [];
     mockPatch.mockImplementationOnce(async () => {
       order.push('patch');
@@ -2218,6 +2463,56 @@ describe('ReviewConfigForm', () => {
 
     expect(order).toEqual(['patch', 'refetch']);
     expect(mockRefetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('updates the config query cache from a save response without refetching', async () => {
+    const savedConfig = {
+      ...organizationConfig,
+      reviewGuidelineSourceRepositories: ['acme/repo'],
+    };
+    mockPatch.mockResolvedValueOnce({
+      webhookSync: null,
+      config: savedConfig,
+    });
+
+    await renderForm({ platform: 'github', integrationConnected: true });
+    const guidelineSources = container.querySelector<HTMLTextAreaElement>(
+      '#review-guideline-sources'
+    );
+    if (!guidelineSources) throw new Error('Guideline sources textarea missing');
+    setFieldValue(guidelineSources, 'acme/repo');
+    await flush();
+
+    await act(async () => {
+      buttonByText('Save Configuration').dispatchEvent(new Event('click', { bubbles: true }));
+    });
+    await flush(6);
+
+    expect(mockPatch).toHaveBeenCalledTimes(1);
+    expect(mockRefetch).not.toHaveBeenCalled();
+    expect(mockSetQueryData).toHaveBeenCalledWith(['org.config'], savedConfig);
+  });
+
+  it('updates the config query cache from a toggle response without refetching', async () => {
+    const enabledConfig = { ...organizationConfig, isEnabled: true };
+    mockToggle.mockResolvedValueOnce({
+      isEnabled: true,
+      skippedRepositories: [],
+      config: enabledConfig,
+    });
+
+    await renderForm({ platform: 'github', integrationConnected: true });
+
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('#enable-agent')
+        ?.dispatchEvent(new Event('click', { bubbles: true }));
+    });
+    await flush(6);
+
+    expect(mockToggle).toHaveBeenCalledTimes(1);
+    expect(mockRefetch).not.toHaveBeenCalled();
+    expect(mockSetQueryData).toHaveBeenCalledWith(['org.config'], enabledConfig);
   });
 
   it('drops GitLab manually added projects from draft coverage after deselection', async () => {

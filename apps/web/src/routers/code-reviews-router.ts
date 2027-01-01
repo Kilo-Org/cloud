@@ -33,6 +33,7 @@ import {
   PERSONAL_REVIEW_PLATFORMS,
   applyCodeReviewConfigPatch,
   type CodeReviewFieldMergePatch,
+  type CodeReviewPlatform,
 } from '@kilocode/app-shared/code-review';
 import { repositoryModeForPlatform } from '@/lib/code-reviews/core/repository-mode';
 import {
@@ -179,6 +180,60 @@ function rethrowReviewConfigWriteError(
     code: 'INTERNAL_SERVER_ERROR',
     message: context.errorMessage,
   });
+}
+
+async function setPersonalReviewAgentEnabled(params: {
+  ctx: Parameters<typeof reviewWorkGrantConsent>[0];
+  owner: { type: 'user'; id: string; userId: string };
+  platform: CodeReviewPlatform;
+  isEnabled: boolean;
+  allowPartialEnable?: boolean;
+}) {
+  try {
+    if (params.platform === PLATFORM.GITLAB && params.isEnabled) {
+      const existingConfig = await getAgentConfigForOwner(
+        params.owner,
+        'code_review',
+        params.platform
+      );
+      if (existingConfig) {
+        await requireStoredGitLabReviewConfigScope(params.owner, existingConfig.config);
+      }
+    }
+
+    const toggle = await setCodeReviewEnabled({
+      owner: params.owner,
+      platform: params.platform,
+      isEnabled: params.isEnabled,
+      createdBy: params.ctx.user.id,
+      workGrantConsent: params.isEnabled
+        ? reviewWorkGrantConsent(params.ctx, params.owner, params.platform, 'enable')
+        : undefined,
+      allowPartialEnable: params.allowPartialEnable === true,
+    });
+
+    const storedConfig = await getAgentConfigForOwner(params.owner, 'code_review', params.platform);
+    const config = storedConfig
+      ? mapStoredReviewConfig(params.platform, 'personal', storedConfig)
+      : buildDefaultReviewConfig(params.platform, 'personal');
+
+    const success: boolean = true;
+    return {
+      success,
+      isEnabled: params.isEnabled,
+      ...(toggle.skippedRepositories.length > 0
+        ? { skippedRepositories: toggle.skippedRepositories }
+        : {}),
+      config,
+    };
+  } catch (error) {
+    if (error instanceof TRPCError) throw error;
+    console.error('Error toggling review agent:', error);
+    throw new TRPCError({
+      code: 'INTERNAL_SERVER_ERROR',
+      message: 'Failed to toggle review agent',
+    });
+  }
 }
 
 export const personalReviewAgentRouter = createTRPCRouter({
@@ -450,6 +505,8 @@ export const personalReviewAgentRouter = createTRPCRouter({
           platform: _ignored,
           selectedRepositoryDelta: _delta,
           sandboxAllocation: _sandboxAllocation,
+          isEnabled: _isEnabled,
+          allowPartialEnable: _allowPartialEnable,
           ...rest
         } = input;
         const patch: CodeReviewFieldMergePatch = rest;
@@ -497,40 +554,48 @@ export const personalReviewAgentRouter = createTRPCRouter({
           patchesSelection ||
           input.manuallyAddedRepositories !== undefined;
 
+        const storedConfigForWrite = buildStoredReviewConfig({
+          platform,
+          scope: 'personal',
+          reviewStyle: merged.reviewStyle,
+          focusAreas: merged.focusAreas,
+          customInstructions: merged.customInstructions,
+          modelSlug: merged.modelSlug,
+          thinkingEffort: merged.thinkingEffort,
+          gateThreshold: merged.gateThreshold,
+          repositorySelectionMode,
+          selectedRepositoryIds: deduplicatedEffectiveSelectedRepositoryIds,
+          manuallyAddedRepositories: merged.manuallyAddedRepositories,
+          repositoryModelOverrides: merged.repositoryModelOverrides,
+          disableReviewMd: merged.disableReviewMd,
+          reviewGuidelineSourceRepositories: merged.reviewGuidelineSourceRepositories,
+          skipBotPullRequests: merged.skipBotPullRequests,
+          // Omission preserves the stored value atomically in the upsert, so a
+          // PATCH built from an earlier read cannot turn the setting back on.
+          autoResolveFixedThreads:
+            input.autoResolveFixedThreads !== undefined
+              ? merged.autoResolveFixedThreads
+              : undefined,
+          exclusionFields: storedExclusionFieldsForWrite(input),
+        });
+
+        // Validate enable preconditions before committing the config write so a
+        // rejected enable cannot leave a saved config behind with a failed response.
+        if (input.isEnabled === true && isGitLab) {
+          await requireStoredGitLabReviewConfigScope(owner, storedConfigForWrite);
+        }
+
         // GitLab webhook sync runs ONLY when the patch actually carries
         // `selectedRepositoryIds` or `selectedRepositoryDelta`. A patch that
         // doesn't touch selection (e.g. mobile updating `focusAreas`) must
         // not mutate integration metadata. Auto-configure is honored when
         // present, defaulting to true to match the full-save default.
-        return await writePersonalReviewConfig({
+        const writeResult = await writePersonalReviewConfig({
           ctx,
           owner,
           platform,
           previousConfig,
-          config: buildStoredReviewConfig({
-            platform,
-            scope: 'personal',
-            reviewStyle: merged.reviewStyle,
-            focusAreas: merged.focusAreas,
-            customInstructions: merged.customInstructions,
-            modelSlug: merged.modelSlug,
-            thinkingEffort: merged.thinkingEffort,
-            gateThreshold: merged.gateThreshold,
-            repositorySelectionMode,
-            selectedRepositoryIds: deduplicatedEffectiveSelectedRepositoryIds,
-            manuallyAddedRepositories: merged.manuallyAddedRepositories,
-            repositoryModelOverrides: merged.repositoryModelOverrides,
-            disableReviewMd: merged.disableReviewMd,
-            reviewGuidelineSourceRepositories: merged.reviewGuidelineSourceRepositories,
-            skipBotPullRequests: merged.skipBotPullRequests,
-            // Omission preserves the stored value atomically in the upsert, so a
-            // PATCH built from an earlier read cannot turn the setting back on.
-            autoResolveFixedThreads:
-              input.autoResolveFixedThreads !== undefined
-                ? merged.autoResolveFixedThreads
-                : undefined,
-            exclusionFields: storedExclusionFieldsForWrite(input),
-          }),
+          config: storedConfigForWrite,
           authorizesScope,
           gitlabSettlement: {
             enroll:
@@ -551,6 +616,46 @@ export const personalReviewAgentRouter = createTRPCRouter({
             logLabel: 'patchReviewConfig',
           },
         });
+
+        if (input.isEnabled === undefined) {
+          const storedConfig = await getAgentConfigForOwner(owner, 'code_review', platform);
+          const config = storedConfig
+            ? mapStoredReviewConfig(platform, 'personal', storedConfig)
+            : buildDefaultReviewConfig(platform, 'personal');
+          return { ...writeResult, config };
+        }
+
+        let toggleResult: Awaited<ReturnType<typeof setPersonalReviewAgentEnabled>> | undefined;
+        let enableError: { code: TRPCError['code']; message: string } | undefined;
+        try {
+          toggleResult = await setPersonalReviewAgentEnabled({
+            ctx,
+            owner,
+            platform,
+            isEnabled: input.isEnabled,
+            allowPartialEnable: input.allowPartialEnable,
+          });
+        } catch (error) {
+          enableError =
+            error instanceof TRPCError
+              ? { code: error.code, message: error.message }
+              : { code: 'INTERNAL_SERVER_ERROR', message: 'Failed to toggle review agent' };
+        }
+
+        if (toggleResult) {
+          return { ...writeResult, ...toggleResult };
+        }
+
+        const storedConfig = await getAgentConfigForOwner(owner, 'code_review', platform);
+        const config = storedConfig
+          ? mapStoredReviewConfig(platform, 'personal', storedConfig)
+          : buildDefaultReviewConfig(platform, 'personal');
+        return {
+          ...writeResult,
+          isEnabled: config.isEnabled,
+          config,
+          ...(enableError ? { enableError } : {}),
+        };
       } catch (error) {
         rethrowReviewConfigWriteError(error, {
           logMessage: 'Error patching review config:',
@@ -624,42 +729,14 @@ export const personalReviewAgentRouter = createTRPCRouter({
       })
     )
     .mutation(async ({ input, ctx }) => {
-      try {
-        const owner = { type: 'user' as const, id: ctx.user.id, userId: ctx.user.id };
-        const platform = input.platform ?? 'github';
-
-        if (platform === PLATFORM.GITLAB && input.isEnabled) {
-          const existingConfig = await getAgentConfigForOwner(owner, 'code_review', platform);
-          if (existingConfig) {
-            await requireStoredGitLabReviewConfigScope(owner, existingConfig.config);
-          }
-        }
-
-        const toggle = await setCodeReviewEnabled({
-          owner,
-          platform,
-          isEnabled: input.isEnabled,
-          createdBy: ctx.user.id,
-          workGrantConsent: input.isEnabled
-            ? reviewWorkGrantConsent(ctx, owner, platform, 'enable')
-            : undefined,
-          allowPartialEnable: input.allowPartialEnable === true,
-        });
-
-        return {
-          success: true,
-          isEnabled: input.isEnabled,
-          ...(toggle.skippedRepositories.length > 0
-            ? { skippedRepositories: toggle.skippedRepositories }
-            : {}),
-        };
-      } catch (error) {
-        if (error instanceof TRPCError) throw error;
-        console.error('Error toggling review agent:', error);
-        throw new TRPCError({
-          code: 'INTERNAL_SERVER_ERROR',
-          message: 'Failed to toggle review agent',
-        });
-      }
+      const owner = { type: 'user' as const, id: ctx.user.id, userId: ctx.user.id };
+      const platform = input.platform ?? 'github';
+      return setPersonalReviewAgentEnabled({
+        ctx,
+        owner,
+        platform,
+        isEnabled: input.isEnabled,
+        allowPartialEnable: input.allowPartialEnable,
+      });
     }),
 });

@@ -48,9 +48,15 @@ export const CloudAgentExecutionStatusEntrySchema = z.object({
   lastHeartbeat: z
     .number()
     .nullable()
-    .describe('Last heartbeat timestamp from runner (null if never received)'),
-  processId: z.string().nullable().describe('Sandbox process ID (null if not yet started)'),
-  error: z.string().nullable().describe('Error message if execution failed (null if no error)'),
+    .describe('Legacy compatibility field; always null in the message-native projection'),
+  processId: z
+    .string()
+    .nullable()
+    .describe('Legacy compatibility field; always null in the message-native projection'),
+  error: z
+    .string()
+    .nullable()
+    .describe('Legacy compatibility field; always null in the message-native projection'),
   health: CloudAgentExecutionHealthSchema.describe(
     'Health status: healthy (<1min heartbeat), unknown (1-10min), stale (>10min)'
   ),

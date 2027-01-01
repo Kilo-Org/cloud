@@ -185,6 +185,12 @@ function seedWorkspace(db: ReturnType<typeof drizzle>, options: { factoryGrantId
   });
 }
 
+function workspaceSpecSelectCount(statements: { sql: string }[]): number {
+  return statements.filter(
+    ({ sql }) => /^\s*select\b/i.test(sql.trim()) && /\bfrom\s+"?workspace_spec"?\b/i.test(sql)
+  ).length;
+}
+
 function admissionPlatform() {
   return {
     sandboxId: SANDBOX_ID,
@@ -1581,6 +1587,43 @@ describe('ensureCompute queue split and admission handoff', () => {
     } as never;
   }
 
+  it('reads the workspace once in each queued stopped ensure phase', async () => {
+    const f = await sqliteFixture();
+    prepareWorkspace(f);
+    const queue = serialQueue();
+    const phaseWorkspaceReads: number[] = [];
+    const enqueue = <T>(task: () => Promise<T>): Promise<T> =>
+      queue(async () => {
+        f.statements.length = 0;
+        const result = await task();
+        phaseWorkspaceReads.push(workspaceSpecSelectCount(f.statements));
+        return result;
+      });
+    const dispatch = vi.fn(async (event: { allocationId: string }) => ({
+      ...initialAllocationState(),
+      kind: 'creating' as const,
+      allocationId: event.allocationId,
+    }));
+    const bind = vi.fn(async () => {});
+    const owners = ensureOwners({
+      read: async () => initialAllocationState(),
+      admit: vi.fn(async () => ({
+        ok: true as const,
+        freshAdmission: { policy: 'charged' as const, admitted: true as const },
+      })),
+      bind,
+    });
+    const platform = ensurePlatform(enqueue, dispatch);
+
+    await expect(
+      settleWithin(ensureCompute(platform, f.db as never, owners, {} as never), 1_000)
+    ).resolves.toBeUndefined();
+
+    expect(bind).toHaveBeenCalledTimes(1);
+    expect(dispatch).toHaveBeenCalledTimes(1);
+    expect(phaseWorkspaceReads).toEqual([1, 1, 1]);
+  });
+
   it('releases the serial queue while the meter admission is stalled and records once on commit', async () => {
     const f = await sqliteFixture();
     prepareWorkspace(f);
@@ -1931,6 +1974,8 @@ describe('ensureCompute queue split and admission handoff', () => {
       pending: {},
       snapshots: {},
     } as never;
+    const phaseWorkspaceReads: number[] = [];
+    let createPhaseWorkspaceReads: number | undefined;
     const platform = {
       sandboxId: SANDBOX_ID,
       env: () => ({
@@ -1943,7 +1988,16 @@ describe('ensureCompute queue split and admission handoff', () => {
       }),
       timers: () => CONTROL_PLANE_TIMERS.sandbox,
       waitUntil: vi.fn(),
-      enqueue,
+      enqueue: <T>(task: () => Promise<T>): Promise<T> =>
+        enqueue(async () => {
+          f.statements.length = 0;
+          const createsBefore = create.mock.calls.length;
+          const result = await task();
+          const reads = workspaceSpecSelectCount(f.statements);
+          phaseWorkspaceReads.push(reads);
+          if (create.mock.calls.length > createsBefore) createPhaseWorkspaceReads = reads;
+          return result;
+        }),
       dispatch,
       reschedule: vi.fn(async () => {}),
       armBy: vi.fn(async () => {}),
@@ -1958,6 +2012,7 @@ describe('ensureCompute queue split and admission handoff', () => {
       await ensureCompute(platform, f.db as never, owners, {} as never);
       expect(admit).toHaveBeenCalledTimes(1);
       allocationId = dispatch.mock.calls[0]![0].allocationId;
+      phaseWorkspaceReads.length = 0;
       await expect(
         settleWithin(runCreate(platform, f.storage, f.db as never, owners, allocationId), 1_000)
       ).resolves.toBeUndefined();
@@ -1969,6 +2024,8 @@ describe('ensureCompute queue split and admission handoff', () => {
     expect(create).toHaveBeenCalledTimes(1);
     expect(secretGet).toHaveBeenCalledTimes(1);
     expect(stopRef).toHaveBeenCalledWith('provider-ref-1', allocationId);
+    expect(phaseWorkspaceReads.length).toBeGreaterThan(0);
+    expect(createPhaseWorkspaceReads).toBe(1);
   });
 
   it('discards a running-allocation commit when a workspace appears after the snapshot', async () => {

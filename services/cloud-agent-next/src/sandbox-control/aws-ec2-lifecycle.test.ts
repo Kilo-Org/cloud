@@ -399,6 +399,136 @@ describe('EC2 retained workspace lifecycle', () => {
     expect(await controller.stop(firstAllocation)).toBe('ready');
   });
 
+  it('coalesces adjacent launch workspace writes without exposing half-updated records', async () => {
+    const puts: AwsEc2Workspace[] = [];
+    const f = fixture(undefined, {
+      beforePut: value => puts.push(structuredClone(value)),
+    });
+    const ref = await f.controller.reserve(firstAllocation);
+    puts.length = 0;
+    expect(await f.controller.launch(ref, startup, 5000)).toEqual({ startSource: 'image' });
+    const snapshots = puts.map(value => ({
+      phase: value.phase,
+      instanceId: value.instanceId,
+      rootVolume: value.rootVolume,
+      privateIp: value.privateIp,
+      submittedAt: value.submittedAt,
+      document: value.allocation.document,
+      deadlineAt: value.allocation.deadlineAt,
+      grantPending: value.allocation.grantPending,
+      granted: value.allocation.granted,
+    }));
+    expect(snapshots).toEqual([
+      {
+        phase: 'starting',
+        instanceId: undefined,
+        rootVolume: undefined,
+        privateIp: undefined,
+        submittedAt: undefined,
+        document: undefined,
+        deadlineAt: 5000,
+        grantPending: undefined,
+        granted: undefined,
+      },
+      {
+        phase: 'starting',
+        instanceId: undefined,
+        rootVolume: undefined,
+        privateIp: undefined,
+        submittedAt: 1000,
+        document: undefined,
+        deadlineAt: 5000,
+        grantPending: undefined,
+        granted: undefined,
+      },
+      {
+        phase: 'starting',
+        instanceId,
+        rootVolume: undefined,
+        privateIp: undefined,
+        submittedAt: 1000,
+        document: undefined,
+        deadlineAt: 5000,
+        grantPending: undefined,
+        granted: undefined,
+      },
+      {
+        phase: 'starting',
+        instanceId,
+        rootVolume: root.id,
+        privateIp,
+        submittedAt: 1000,
+        document: 'pending',
+        deadlineAt: 5000,
+        grantPending: undefined,
+        granted: undefined,
+      },
+      {
+        phase: 'starting',
+        instanceId,
+        rootVolume: root.id,
+        privateIp,
+        submittedAt: 1000,
+        document: 'ready',
+        deadlineAt: 5000,
+        grantPending: true,
+        granted: undefined,
+      },
+      {
+        phase: 'active',
+        instanceId,
+        rootVolume: root.id,
+        privateIp,
+        submittedAt: 1000,
+        document: 'ready',
+        deadlineAt: 5000,
+        grantPending: undefined,
+        granted: true,
+      },
+    ]);
+  });
+
+  it('coalesces granted with resume submission before starting a stopped VM', async () => {
+    const puts: AwsEc2Workspace[] = [];
+    let putsBeforeStart = -1;
+    const f = fixture(undefined, {
+      beforePut: value => puts.push(structuredClone(value)),
+    });
+    const firstRef = await f.controller.reserve(firstAllocation);
+    await f.controller.launch(firstRef, startup, 5000);
+    await f.controller.confirmAdmission(firstRef);
+    f.state('stopped');
+    expect(await f.controller.stop(firstAllocation)).toBe('ready');
+    const resumeRef = await f.controller.reserve(nextAllocation);
+    puts.length = 0;
+    f.ec2.start.mockImplementationOnce(async () => {
+      putsBeforeStart = puts.length;
+      f.events.push('start');
+      return 'pending' as const;
+    });
+    await f.controller.launch(resumeRef, startup, 5000);
+    expect(putsBeforeStart).toBe(4);
+    expect(puts).toHaveLength(5);
+    expect(puts[3]).toMatchObject({
+      phase: 'starting',
+      allocation: {
+        document: 'ready',
+        granted: true,
+        grantPending: undefined,
+        resumeSubmittedAt: 1000,
+      },
+    });
+    expect(puts[4]).toMatchObject({
+      phase: 'active',
+      allocation: {
+        document: 'ready',
+        granted: true,
+        grantPending: undefined,
+        resumeSubmittedAt: 1000,
+      },
+    });
+  });
+
   it('resumes the retained disk after a confirmed idle stop and issues a fresh launch document', async () => {
     const f = fixture();
     const ref = await f.controller.reserve(firstAllocation, environmentImage);

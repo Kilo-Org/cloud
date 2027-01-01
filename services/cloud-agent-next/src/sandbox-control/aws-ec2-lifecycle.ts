@@ -425,16 +425,24 @@ export function createAwsEc2Lifecycle(deps: {
     if (!rootVolume || !vm.privateIp || deadlineAt <= now()) return undefined;
     if (workspace.privateIp && workspace.privateIp !== vm.privateIp)
       throw new ProviderCreationError('invalid_configuration');
-    if (!workspace.rootVolume || !workspace.privateIp)
-      workspace = await write({ ...workspace, rootVolume, privateIp: vm.privateIp });
-    const key = awsEc2LaunchKey(workspace);
-    if (workspace.allocation.document === undefined) {
-      if (!startup) return undefined;
+    const missingIdentity = !workspace.rootVolume || !workspace.privateIp;
+    const pendingDocument = workspace.allocation.document === undefined;
+    if (pendingDocument && !startup) {
+      if (missingIdentity)
+        workspace = await write({ ...workspace, rootVolume, privateIp: vm.privateIp });
+      return undefined;
+    }
+    if (missingIdentity || pendingDocument) {
       workspace = await write({
         ...workspace,
-        allocation: { ...workspace.allocation, document: 'pending' },
+        ...(missingIdentity ? { rootVolume, privateIp: vm.privateIp } : {}),
+        ...(pendingDocument
+          ? { allocation: { ...workspace.allocation, document: 'pending' as const } }
+          : {}),
       });
     }
+    const key = awsEc2LaunchKey(workspace);
+    let readyNeeded = false;
     if (workspace.allocation.document === 'pending') {
       if (startup) {
         if (deadlineAt <= now()) return undefined;
@@ -457,37 +465,102 @@ export function createAwsEc2Lifecycle(deps: {
       } else if (!(await objects.launchExists(key))) {
         return undefined;
       }
-      workspace = await write({
-        ...workspace,
-        allocation: { ...workspace.allocation, document: 'ready' },
-      });
+      readyNeeded = true;
     }
-    if (deadlineAt <= now()) return undefined;
+    if (deadlineAt <= now()) {
+      if (readyNeeded)
+        workspace = await write({
+          ...workspace,
+          allocation: { ...workspace.allocation, document: 'ready' },
+        });
+      return undefined;
+    }
+    let grantedThisPass = false;
     // The VM reads its launch document through the stack proxy, which serves only a granted address.
     if (!workspace.allocation.granted) {
-      deps.assertLaunchActive?.();
-      if (!workspace.allocation.grantPending) {
+      try {
+        deps.assertLaunchActive?.();
+      } catch (error) {
+        if (readyNeeded)
+          await write({
+            ...workspace,
+            allocation: { ...workspace.allocation, document: 'ready' },
+          });
+        throw error;
+      }
+      const grantPending = !workspace.allocation.grantPending;
+      if (readyNeeded) {
+        workspace = await write({
+          ...workspace,
+          allocation: {
+            ...workspace.allocation,
+            document: 'ready',
+            ...(grantPending ? { grantPending: true as const } : {}),
+          },
+        });
+        readyNeeded = false;
+      } else if (grantPending) {
         workspace = await write({
           ...workspace,
           allocation: { ...workspace.allocation, grantPending: true },
         });
       }
       await deps.egress.grant({ ...workspace, instanceId: vm.id, privateIp: vm.privateIp });
+      grantedThisPass = true;
+    } else if (readyNeeded) {
       workspace = await write({
         ...workspace,
-        allocation: { ...workspace.allocation, granted: true, grantPending: undefined },
+        allocation: { ...workspace.allocation, document: 'ready' },
       });
     }
-    if (deadlineAt <= now()) return undefined;
+    if (deadlineAt <= now()) {
+      if (grantedThisPass)
+        workspace = await write({
+          ...workspace,
+          allocation: { ...workspace.allocation, granted: true, grantPending: undefined },
+        });
+      return undefined;
+    }
     if (vm.state === 'stopped') {
-      deps.assertLaunchActive?.();
+      try {
+        deps.assertLaunchActive?.();
+      } catch (error) {
+        if (grantedThisPass)
+          await write({
+            ...workspace,
+            allocation: {
+              ...workspace.allocation,
+              granted: true as const,
+              grantPending: undefined,
+            },
+          });
+        throw error;
+      }
       workspace = await write({
         ...workspace,
-        allocation: { ...workspace.allocation, resumeSubmittedAt: now() },
+        allocation: {
+          ...workspace.allocation,
+          ...(grantedThisPass ? { granted: true as const, grantPending: undefined } : {}),
+          resumeSubmittedAt: now(),
+        },
       });
       await ec2.start(vm.id);
+      await write({ ...workspace, phase: 'active' });
+      return launchResult(workspace);
     }
-    await write({ ...workspace, phase: 'active' });
+    await write({
+      ...workspace,
+      phase: 'active',
+      ...(grantedThisPass
+        ? {
+            allocation: {
+              ...workspace.allocation,
+              granted: true as const,
+              grantPending: undefined,
+            },
+          }
+        : {}),
+    });
     return launchResult(workspace);
   }
 

@@ -1,5 +1,6 @@
 import 'server-only';
 import { redirect } from 'next/navigation';
+import * as Sentry from '@sentry/nextjs';
 import {
   loadCliSessionForPrefetch,
   type PrefetchedCliSession,
@@ -31,7 +32,10 @@ export async function redirectToSessionScope({
   anchorMessageId: string | null;
   resolvedAuth?: GetAuthResponse;
 }): Promise<PrefetchedCliSession | null> {
-  const scope = await loadCliSessionForPrefetch(sessionId, userId).catch(() => null);
+  const scope = await loadCliSessionForPrefetch(sessionId, userId).catch((error: unknown) => {
+    Sentry.captureException(error);
+    return null;
+  });
   if (!scope) return null;
   const href = sessionScopeHref(scope, organizationId, anchorMessageId);
   if (!href) return scope;

@@ -123,23 +123,48 @@ export async function listAgentsForProfile(
  * modes from these agents only; reading the whole profile for them transfers
  * every skill's markdown and companion files for nothing.
  *
- * Ownership and the agent rows are resolved by one LEFT JOIN: an accessible
- * profile with no agents yields a single row with no agent columns, while an
- * absent or unowned profile yields no rows and throws `NOT_FOUND`. When the
- * owner is an organization and `personalUserId` is supplied, the profile may
- * also belong to that user, so an org-context session can read a personal
- * profile without an extra ownership lookup.
+ * With no `profileId`, one query resolves the winning effective default profile
+ * in a scalar `LIMIT 1` subquery and reads only that profile's agents; personal
+ * and organization defaults can never merge, and no default yields `[]`. When
+ * the owner is an organization and `personalUserId` is supplied, the personal
+ * default is allowed and ordered ahead of the organization default.
+ *
+ * With an explicit `profileId`, ownership and the agent rows are resolved by
+ * one LEFT JOIN: an accessible profile with no agents yields a single row with
+ * no agent columns, while an absent or unowned profile yields no rows and
+ * throws `NOT_FOUND`. When the owner is an organization and `personalUserId`
+ * is supplied, the profile may also belong to that user, so an org-context
+ * session can read a personal profile without an extra ownership lookup.
  */
 export async function getProfileAgents(
   db: WorkerDb,
-  profileId: string,
+  profileId: string | undefined,
   owner: ProfileOwner,
   options: { personalUserId?: string } = {}
 ): Promise<ProfileAgentResponse[]> {
-  const ownership =
+  const personalUserId =
     owner.type === 'organization' && options.personalUserId !== undefined
-      ? sql`(${agent_environment_profiles.owned_by_organization_id} = ${owner.id} OR ${agent_environment_profiles.owned_by_user_id} = ${options.personalUserId})`
+      ? options.personalUserId
+      : undefined;
+  const ownership =
+    personalUserId !== undefined
+      ? sql`(${agent_environment_profiles.owned_by_organization_id} = ${owner.id} OR ${agent_environment_profiles.owned_by_user_id} = ${personalUserId})`
       : buildOwnershipCondition(owner);
+
+  if (profileId === undefined) {
+    const precedence =
+      personalUserId !== undefined
+        ? sql` ORDER BY CASE WHEN ${agent_environment_profiles.owned_by_user_id} = ${personalUserId} THEN 0 ELSE 1 END`
+        : sql``;
+    const winningDefaultProfileId = sql`(SELECT ${agent_environment_profiles.id} FROM ${agent_environment_profiles} WHERE ${agent_environment_profiles.is_default} = true AND ${ownership}${precedence} LIMIT 1)`;
+    const rows = await db
+      .select()
+      .from(agent_environment_profile_agents)
+      .where(sql`${agent_environment_profile_agents.profile_id} = ${winningDefaultProfileId}`)
+      .orderBy(agent_environment_profile_agents.slug);
+    return rows.map(toResponse);
+  }
+
   const profileAndOwnership = sql`${agent_environment_profiles.id} = ${profileId} AND ${ownership}`;
 
   const rows = await db

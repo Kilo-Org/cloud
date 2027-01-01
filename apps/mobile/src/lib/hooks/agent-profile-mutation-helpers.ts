@@ -1,5 +1,6 @@
 import { type MutationOptions, type QueryClient, type QueryKey } from '@tanstack/react-query';
 
+import { invalidateAgentProfileAgents } from '@/lib/hooks/agent-profile-agents-invalidation';
 import { type OptimisticMutationContext } from '@/lib/hooks/agent-profile-mutation-bursts';
 import {
   type AgentProfileListCombined,
@@ -351,10 +352,7 @@ export function invalidateAgentProfileSection(
       return;
     }
     case 'agents': {
-      // Match only `profileId` so a personal profile's agents cached under an
-      // organization context that requested the personal fallback are
-      // invalidated too, in a single call with no overlapping filters.
-      void queryClient.invalidateQueries(trpc.agents.queryFilter({ profileId }));
+      invalidateAgentProfileAgents(queryClient, trpc, { profileId });
       return;
     }
     default: {

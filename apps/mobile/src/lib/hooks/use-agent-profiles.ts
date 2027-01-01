@@ -272,18 +272,22 @@ export function useAgentProfileInstruction(
  * key used by callers that stay within one owner.
  */
 export function useAgentProfileAgents(
-  profileId: string,
+  profileId: string | undefined,
   organizationId: string | undefined,
   options: { enabled?: boolean; includePersonal?: boolean } = {}
 ) {
   const trpc = useTRPC();
   const enabled = options.enabled ?? true;
   const includePersonal = options.includePersonal ?? false;
-  const input = includePersonal
-    ? { profileId, organizationId, includePersonal: true }
-    : { profileId, organizationId };
+  const input = {
+    ...(profileId !== undefined ? { profileId } : {}),
+    organizationId,
+    ...(includePersonal ? { includePersonal: true } : {}),
+  };
   return useQuery({
-    ...trpc.agentProfiles.agents.queryOptions(input, { enabled: enabled && Boolean(profileId) }),
+    ...trpc.agentProfiles.agents.queryOptions(input, {
+      enabled: enabled && profileId !== '',
+    }),
     ...PROFILE_READ_OPTIONS,
   });
 }

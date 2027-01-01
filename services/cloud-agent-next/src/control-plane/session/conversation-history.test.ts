@@ -1,10 +1,9 @@
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
-import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { readKilo2MessagesPage } from './conversation-history.js';
-import migrations from './drizzle/migrations.js';
 import { createSessionEventQueries } from './event-queries.js';
+import { migrateSessionDatabase } from './session-migrations.js';
 import { events } from './sqlite-schema.js';
 
 const sessionId = 'workspace_history_test';
@@ -52,7 +51,7 @@ async function fixture() {
     },
   } as unknown as DurableObjectStorage;
   const db = drizzle(storage);
-  await migrate(db, migrations);
+  await migrateSessionDatabase(db);
   // The fixture starts from an already-backfilled session so payload query counts
   // measure only history page reads.
   sqlite.exec('INSERT INTO cost_backfill_state (id, cursor, complete) VALUES (1, 0, 1)');

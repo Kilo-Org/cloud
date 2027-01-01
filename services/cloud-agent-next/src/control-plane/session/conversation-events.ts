@@ -141,7 +141,17 @@ export function persistConversationEvent(input: {
     if (delta) {
       // Take the cursor before the buffer change: a failed write must not keep the text.
       const cursor = queries.advanceCursor();
-      input.partText.set(messageEntityId, { ...buffered, properties: next, timestamp });
+      input.partText.set(messageEntityId, {
+        ...buffered,
+        properties: next,
+        timestamp,
+        pendingOps: {
+          type: kind,
+          ordinal: text.data.ordinal,
+          delta: text.data.delta ?? '',
+          next: buffered.pendingOps,
+        },
+      });
       input.onBuffered?.();
       return stored(buffered.rowId, cursor);
     }

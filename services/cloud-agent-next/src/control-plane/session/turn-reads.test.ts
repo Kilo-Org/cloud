@@ -1,10 +1,9 @@
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
-import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import { describe, expect, it, onTestFinished } from 'vitest';
-import migrations from './drizzle/migrations.js';
 import { createSessionEventQueries } from './event-queries.js';
 import type { SessionMessage } from './messages.js';
+import { migrateSessionDatabase } from './session-migrations.js';
 import { events } from './sqlite-schema.js';
 import { readTurnDigest } from './turn-reads.js';
 
@@ -44,7 +43,7 @@ async function fixture() {
     },
   } as unknown as DurableObjectStorage;
   const db = drizzle(storage);
-  await migrate(db, migrations);
+  await migrateSessionDatabase(db);
   const queries = createSessionEventQueries(db, storage);
   let mutationCursor = 0;
 

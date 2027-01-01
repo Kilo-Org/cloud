@@ -1,7 +1,6 @@
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { jsonStringUtf8ByteLength } from '@kilocode/app-shared/cloud-agent';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
-import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { KILO2_IDENTIFIER_MAX_LENGTH } from '@kilocode/session-ingest-contracts';
 import type { SandboxControlSessionEventInput } from '../../sandbox-session/sandbox-control-event.js';
@@ -11,10 +10,11 @@ import {
   readLatestPreparationAttemptForMessage,
 } from '../../session/preparation-history.js';
 import type { PreparingEventDataV2 } from '../../shared/protocol.js';
-import migrations from './drizzle/migrations.js';
-import { createSessionEventQueries } from './event-queries.js';
+import { readChatEventPage } from './chat-event-feed.js';
+import { createSessionEventQueries, EVENT_TEXT_CHUNKS_PRESENT_KEY } from './event-queries.js';
 import { persistSessionEvent } from './native-events.js';
-import { createPartTextBuffer } from './part-text-buffer.js';
+import { createPartTextBuffer, PART_TEXT_FLUSH_MS } from './part-text-buffer.js';
+import { migrateSessionDatabase } from './session-migrations.js';
 
 const sessionId = 'workspace_child';
 const kiloSessionId = 'ses_child';
@@ -32,7 +32,20 @@ async function fixture() {
   const sqlite = new DatabaseSync(':memory:');
   onTestFinished(() => sqlite.close());
   const statements: { sql: string; params: SQLInputValue[] }[] = [];
+  const kvStore = new Map<string, unknown>();
+  const kv = {
+    get(key: string) {
+      return kvStore.get(key);
+    },
+    put(key: string, value: unknown) {
+      kvStore.set(key, value);
+    },
+    delete(key: string) {
+      return kvStore.delete(key);
+    },
+  };
   const storage = {
+    kv,
     sql: {
       exec(query: string, ...params: SQLInputValue[]) {
         statements.push({ sql: query, params });
@@ -47,6 +60,7 @@ async function fixture() {
       },
     },
     transactionSync<T>(action: () => T): T {
+      const kvSnapshot = new Map(kvStore);
       sqlite.exec('BEGIN');
       try {
         const result = action();
@@ -54,12 +68,14 @@ async function fixture() {
         return result;
       } catch (error) {
         sqlite.exec('ROLLBACK');
+        kvStore.clear();
+        for (const [key, value] of kvSnapshot) kvStore.set(key, value);
         throw error;
       }
     },
   } as unknown as DurableObjectStorage;
   const db = drizzle(storage);
-  await migrate(db, migrations);
+  await migrateSessionDatabase(db);
   const queries = createSessionEventQueries(db, storage);
   const partText = createPartTextBuffer({
     queries,
@@ -73,6 +89,9 @@ async function fixture() {
     sqlite,
     statements,
     partText,
+    storage,
+    db,
+    kv,
     publish: (event: SandboxControlSessionEventInput, seed = false, onBuffered?: () => void) =>
       persistSessionEvent({ sessionId, queries, partText, event, seed, onBuffered }),
   };
@@ -2033,4 +2052,204 @@ it('invalidates a warm v1 buffered part on full updates and removals', async () 
   expect(queries.findByEntityId('part/msg_invalidate_v1/prt_invalidate_v1')?.payload).toContain(
     'message.part.removed'
   );
+});
+
+it('flushes streamed v1 text as chunks and overlays them for every read and a fresh instance', async () => {
+  vi.useFakeTimers();
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  const { queries, partText, statements, publish, db, storage, sqlite, kv } = await fixture();
+  const base = publish({
+    type: 'message.part.updated',
+    properties: {
+      part: {
+        id: 'prt_chunk_overlay',
+        messageID: 'msg_chunk_overlay',
+        sessionID: kiloSessionId,
+        type: 'text',
+        text: 'Hello',
+      },
+    },
+  });
+  if (base === null) throw new Error('missing base part');
+  const delta = (text: string) =>
+    publish({
+      type: 'message.part.delta',
+      properties: {
+        messageID: 'msg_chunk_overlay',
+        sessionID: kiloSessionId,
+        partID: 'prt_chunk_overlay',
+        field: 'text',
+        delta: text,
+      },
+    });
+  delta(' world');
+  delta('!');
+  statements.length = 0;
+  vi.advanceTimersByTime(PART_TEXT_FLUSH_MS);
+
+  expect(
+    statements.filter(
+      statement =>
+        /^\s*update\s+"?events"?/i.test(statement.sql.trim()) &&
+        /"events"\."id"\s*=/i.test(statement.sql)
+    )
+  ).toHaveLength(0);
+  expect(
+    statements.filter(statement => insertInto(statement.sql, 'event_text_chunks'))
+  ).toHaveLength(1);
+  expect(kv.get(EVENT_TEXT_CHUNKS_PRESENT_KEY)).toBe(true);
+  const raw = sqlite
+    .prepare('SELECT payload FROM events WHERE entity_id = ?')
+    .get('part/msg_chunk_overlay/prt_chunk_overlay') as { payload: string };
+  expect(JSON.parse(raw.payload).properties.part.text).toBe('Hello');
+
+  const assertText = (row: { payload: string; mutation_cursor?: number } | null | undefined) => {
+    expect(row).toBeTruthy();
+    expect(JSON.parse(row?.payload ?? 'null').properties.part.text).toBe('Hello world!');
+    expect(row?.mutation_cursor).toBe(queries.getUpdateCursor());
+  };
+  assertText(queries.findById(base.id));
+  assertText(queries.findByEntityId('part/msg_chunk_overlay/prt_chunk_overlay'));
+  assertText(queries.findByEntityPrefix('part/msg_chunk_overlay/')[0]);
+  assertText(
+    queries
+      .findByFilters({ materialized: 'updates' })
+      .find(row => JSON.parse(row.payload).properties.part?.id === 'prt_chunk_overlay')
+  );
+  assertText(
+    [...queries.iterateByFilters({})].find(
+      row => JSON.parse(row.payload).properties.part?.id === 'prt_chunk_overlay'
+    )
+  );
+
+  const restarted = createSessionEventQueries(db, storage);
+  assertText(restarted.findByEntityId('part/msg_chunk_overlay/prt_chunk_overlay'));
+  expect(restarted.hasCursor(queries.getUpdateCursor())).toBe(true);
+  const page = readChatEventPage(db, storage, {
+    after: 0,
+    limit: 100,
+    maxBytes: 1_048_576,
+  });
+  expect(
+    page.items.filter(item => item.entityId === 'part/msg_chunk_overlay/prt_chunk_overlay')
+  ).toHaveLength(1);
+  expect(
+    page.items.find(item => item.entityId === 'part/msg_chunk_overlay/prt_chunk_overlay')?.data
+  ).toMatchObject({ properties: { part: { text: 'Hello world!' } } });
+
+  partText.flush();
+  expect(
+    sqlite.prepare('SELECT count(*) AS count FROM event_text_chunks').get() as { count: number }
+  ).toEqual({ count: 0 });
+  expect(kv.get(EVENT_TEXT_CHUNKS_PRESENT_KEY)).toBeUndefined();
+  const compacted = sqlite
+    .prepare('SELECT payload FROM events WHERE entity_id = ?')
+    .get('part/msg_chunk_overlay/prt_chunk_overlay') as { payload: string };
+  expect(JSON.parse(compacted.payload).properties.part.text).toBe('Hello world!');
+});
+
+it('overlays chunked kilo2 text operations and deletes stale chunks on a full upsert', async () => {
+  const { queries, partText, publish, sqlite, kv } = await fixture();
+  publish({
+    type: 'conversation.message.updated',
+    properties: {
+      sessionID: kiloSessionId,
+      source: { ...source, session: { ...source.session, id: kiloSessionId } },
+      message: {
+        id: 'msg_chunk_kilo2',
+        type: 'assistant',
+        time: { created: 2 },
+        content: [{ type: 'text', text: 'Hello' }],
+      },
+    },
+  });
+  const delta = (text: string) =>
+    publish({
+      type: 'conversation.event',
+      properties: {
+        sessionID: kiloSessionId,
+        source: { version: 'v2' },
+        event: {
+          id: `evt_chunk_${text}`,
+          type: 'session.text.delta',
+          data: {
+            sessionID: kiloSessionId,
+            assistantMessageID: 'msg_chunk_kilo2',
+            ordinal: 0,
+            delta: text,
+          },
+        },
+      },
+    });
+  delta(' world');
+  delta('!');
+  partText.flushChunks();
+  expect(kv.get(EVENT_TEXT_CHUNKS_PRESENT_KEY)).toBe(true);
+  expect(
+    JSON.parse(queries.findByEntityId('message/msg_chunk_kilo2')?.payload ?? 'null').properties
+      .message.content
+  ).toEqual([{ type: 'text', text: 'Hello world!' }]);
+
+  queries.upsertWithCursor({
+    executionId: '',
+    sessionId,
+    streamEventType: 'kilocode',
+    payload: JSON.stringify({
+      type: 'conversation.message.updated',
+      event: 'conversation.message.updated',
+      properties: {
+        ...assistantUpdate('msg_chunk_kilo2', 'Replacement').properties,
+        message: {
+          ...assistantUpdate('msg_chunk_kilo2', 'Replacement').properties.message,
+          time: { created: 2 },
+        },
+      },
+    }),
+    timestamp: 50,
+    entityId: 'message/msg_chunk_kilo2',
+  });
+  expect(
+    sqlite.prepare('SELECT count(*) AS count FROM event_text_chunks').get() as { count: number }
+  ).toEqual({ count: 0 });
+  expect(
+    JSON.parse(queries.findByEntityId('message/msg_chunk_kilo2')?.payload ?? 'null').properties
+      .message.content
+  ).toEqual([{ type: 'text', text: 'Replacement' }]);
+  partText.clear();
+});
+
+it('round-trips lone UTF-16 surrogates through JSON-encoded text chunks', async () => {
+  const { queries, partText, publish } = await fixture();
+  publish({
+    type: 'message.part.updated',
+    properties: {
+      part: {
+        id: 'prt_surrogate',
+        messageID: 'msg_surrogate',
+        sessionID: kiloSessionId,
+        type: 'text',
+        text: '',
+      },
+    },
+  });
+  const high = String.fromCharCode(0xd83d);
+  const low = String.fromCharCode(0xde00);
+  publish({
+    type: 'message.part.delta',
+    properties: {
+      messageID: 'msg_surrogate',
+      sessionID: kiloSessionId,
+      partID: 'prt_surrogate',
+      field: 'text',
+      delta: `${high}x${low}`,
+    },
+  });
+  partText.flushChunks();
+  expect(
+    JSON.parse(queries.findByEntityId('part/msg_surrogate/prt_surrogate')?.payload ?? 'null')
+      .properties.part.text
+  ).toBe(`${high}x${low}`);
+  partText.clear();
 });

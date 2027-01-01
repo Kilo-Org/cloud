@@ -21,12 +21,24 @@ export type BufferedPartText = BufferedRow & {
   text: string;
   /** UTF-8 byte length of the matching slimmed `message.part.updated` payload. */
   serializedBytes?: number;
+  /** Unflushed delta text appended after the last stored or chunked revision. */
+  pendingText?: string;
+};
+
+/** One immutable pending kilo2 text operation; the head is the newest operation. */
+export type PendingMessageOp = {
+  type: 'text' | 'reasoning';
+  ordinal: number;
+  delta: string;
+  next: PendingMessageOp | undefined;
 };
 
 /** A kilo2 message row (`message/...`) whose content grows by deltas. */
 export type BufferedMessageText = BufferedRow & {
   kind: 'message';
   properties: z.infer<typeof kilo2ConversationMessageSchema>;
+  /** Unflushed text operations for this message, newest first. */
+  pendingOps?: PendingMessageOp;
 };
 
 type Buffered = BufferedPartText | BufferedMessageText;
@@ -133,6 +145,43 @@ type JournalFrame = {
   beforeDeadline: number | undefined;
 };
 
+function cleanBuffered(buffered: Buffered): Buffered {
+  if (buffered.kind === 'part') {
+    const { pendingText: _pending, ...rest } = buffered;
+    return rest;
+  }
+  const { pendingOps: _pending, ...rest } = buffered;
+  return rest;
+}
+
+function pendingChunk(
+  buffered: Buffered
+): { eventId: number; delta: string; timestamp: number } | undefined {
+  if (buffered.kind === 'part') {
+    if (buffered.pendingText === undefined) return undefined;
+    return {
+      eventId: buffered.rowId,
+      delta: JSON.stringify(buffered.pendingText),
+      timestamp: buffered.timestamp,
+    };
+  }
+  if (buffered.pendingOps === undefined) return undefined;
+  const operations: { type: PendingMessageOp['type']; ordinal: number; delta: string }[] = [];
+  for (
+    let node: PendingMessageOp | undefined = buffered.pendingOps;
+    node !== undefined;
+    node = node.next
+  ) {
+    operations.push({ type: node.type, ordinal: node.ordinal, delta: node.delta });
+  }
+  operations.reverse();
+  return {
+    eventId: buffered.rowId,
+    delta: JSON.stringify(operations),
+    timestamp: buffered.timestamp,
+  };
+}
+
 function storedEvent(buffered: Buffered) {
   if (buffered.kind === 'part') {
     const event = 'message.part.updated';
@@ -158,7 +207,8 @@ function storedEvent(buffered: Buffered) {
  * cannot block other rows or grow without bound.
  */
 export function createPartTextBuffer(input: {
-  queries: Pick<SessionEventQueries, 'updateBufferedTextRows'>;
+  queries: Pick<SessionEventQueries, 'updateBufferedTextRows'> &
+    Partial<Pick<SessionEventQueries, 'appendBufferedTextChunks' | 'materializeTextChunks'>>;
   onFlushError: (error: unknown) => void;
 }) {
   const rows = new OrderedMap<Buffered>();
@@ -277,7 +327,7 @@ export function createPartTextBuffer(input: {
   function arm(): void {
     if (timer !== undefined) return;
     timerDeadline = Date.now() + PART_TEXT_FLUSH_MS;
-    timer = setTimeout(flush, PART_TEXT_FLUSH_MS);
+    timer = setTimeout(flushChunks, PART_TEXT_FLUSH_MS);
   }
 
   function stopTimer(): void {
@@ -313,15 +363,10 @@ export function createPartTextBuffer(input: {
     }
   }
 
-  /**
-   * A caller may pass its own error handler for one flush. The constructor
-   * handler remains the default for the timer and every other caller.
-   */
-  function flush(onFlushError: (error: unknown) => void = input.onFlushError): void {
-    stopTimer();
-    if (rows.size === 0) return;
-    const entries = rows.toArray();
-    clearRows(entries);
+  function persistFullEntries(
+    entries: [string, Buffered][],
+    onFlushError: (error: unknown) => void
+  ): void {
     const updates: {
       entityId: string;
       buffered: Buffered;
@@ -367,8 +412,81 @@ export function createPartTextBuffer(input: {
       }
     }
     for (const entry of updates) {
-      if (persisted.has(entry.entityId)) cacheSet(entry.entityId, entry.buffered);
+      if (persisted.has(entry.entityId)) cacheSet(entry.entityId, cleanBuffered(entry.buffered));
       else deleteCache(entry.entityId);
+    }
+  }
+
+  /**
+   * A caller may pass its own error handler for one flush. The constructor
+   * handler remains the default for the timer and every other caller.
+   */
+  function flush(onFlushError: (error: unknown) => void = input.onFlushError): void {
+    stopTimer();
+    if (rows.size > 0) {
+      const entries = rows.toArray();
+      clearRows(entries);
+      persistFullEntries(entries, onFlushError);
+    }
+    try {
+      input.queries.materializeTextChunks?.();
+    } catch (error) {
+      onFlushError(error);
+    }
+  }
+
+  /**
+   * Throttle flush: append only the new deltas as chunks, without rewriting
+   * the stored `events` row. Full `flush()` compacts any remaining chunks.
+   */
+  function flushChunks(onFlushError: (error: unknown) => void = input.onFlushError): void {
+    stopTimer();
+    if (rows.size === 0) return;
+    const append = input.queries.appendBufferedTextChunks;
+    if (append === undefined) {
+      flush(onFlushError);
+      return;
+    }
+    const entries = rows.toArray();
+    const fullEntries: [string, Buffered][] = [];
+    const chunkEntries: {
+      entityId: string;
+      buffered: Buffered;
+      chunk: { eventId: number; delta: string; timestamp: number };
+    }[] = [];
+    for (const [entityId, buffered] of entries) {
+      const chunk = pendingChunk(buffered);
+      if (chunk === undefined) fullEntries.push([entityId, buffered]);
+      else chunkEntries.push({ entityId, buffered, chunk });
+    }
+    for (const entry of chunkEntries) deleteRow(entry.entityId);
+    if (chunkEntries.length > 0) {
+      const persisted = new Set<string>();
+      try {
+        append(chunkEntries.map(entry => entry.chunk));
+        for (const entry of chunkEntries) persisted.add(entry.entityId);
+      } catch (error) {
+        if (chunkEntries.length === 1) {
+          onFlushError(error);
+        } else {
+          for (const entry of chunkEntries) {
+            try {
+              append([entry.chunk]);
+              persisted.add(entry.entityId);
+            } catch (rowError) {
+              onFlushError(rowError);
+            }
+          }
+        }
+      }
+      for (const entry of chunkEntries) {
+        if (persisted.has(entry.entityId)) cacheSet(entry.entityId, cleanBuffered(entry.buffered));
+        else deleteCache(entry.entityId);
+      }
+    }
+    if (fullEntries.length > 0) {
+      clearRows(fullEntries);
+      persistFullEntries(fullEntries, onFlushError);
     }
   }
 
@@ -391,6 +509,7 @@ export function createPartTextBuffer(input: {
       deleteCache(entityId);
     },
     flush,
+    flushChunks,
     /**
      * Runs a SQL transaction that can buffer or flush text. If it throws, its
      * rows and cursors roll back, so the buffer returns to its earlier state too.
@@ -412,7 +531,7 @@ export function createPartTextBuffer(input: {
         undoJournal(frame.entries);
         if (frame.beforeDeadline !== undefined) {
           timerDeadline = frame.beforeDeadline;
-          timer = setTimeout(flush, Math.max(0, frame.beforeDeadline - Date.now()));
+          timer = setTimeout(flushChunks, Math.max(0, frame.beforeDeadline - Date.now()));
         }
         throw error;
       }

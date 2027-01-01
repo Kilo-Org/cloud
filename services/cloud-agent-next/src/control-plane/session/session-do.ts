@@ -133,7 +133,6 @@ import {
 import { cli_sessions_v2, cloud_agent_worktrees } from '@kilocode/db/schema';
 import { asc, eq } from 'drizzle-orm';
 import { drizzle, type DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
-import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import { z } from 'zod';
 import { type CustomerBillingFailure } from '@kilocode/session-ingest-contracts';
 import { SESSION_AUTHORIZATION_UNAVAILABLE_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';
@@ -273,7 +272,11 @@ import type {
   TurnResultRPCResponse,
 } from '../../session/message-result.js';
 import { selectTurnMessage } from '../../session/message-result.js';
-import { createSessionEventQueries, type SessionEventQueries } from './event-queries.js';
+import {
+  createSessionEventQueries,
+  EVENT_TEXT_CHUNKS_PRESENT_KEY,
+  type SessionEventQueries,
+} from './event-queries.js';
 import {
   EVENT_PRUNE_BATCH_DELAY_MS,
   EVENT_PRUNE_NEXT_AT_KEY,
@@ -396,7 +399,7 @@ import {
   toNativePublicEvent,
 } from '../../kilo-facade/native-event-source.js';
 import { sandboxControlPeerNamespace } from '../peer-bindings.js';
-import migrations from './drizzle/migrations';
+import { migrateSessionDatabase } from './session-migrations.js';
 import {
   acceptMessages,
   dueBackstopMessages,
@@ -515,6 +518,7 @@ import {
   cloudWakeups,
   controlPlaneMessages,
   costBackfillState,
+  eventTextChunks,
   events,
   historyImport,
   sessionCostTotals,
@@ -1860,11 +1864,11 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         CONTROL_PLANE_STORAGE_GENERATION_KEY,
         CONTROL_PLANE_STORAGE_GENERATION
       );
-      await migrate(this.db, migrations);
+      await migrateSessionDatabase(this.db);
       this.botRuntime.invalidate();
       return;
     }
-    await migrate(this.db, migrations);
+    await migrateSessionDatabase(this.db);
     const raw = await this.ctx.storage.get<unknown>(REGISTRATION_KEY);
     const parsed = storedControlPlaneSessionRegistrationSchema.safeParse(raw);
     this.registration = parsed.success ? parsed.data : null;
@@ -5168,7 +5172,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         updateCursor: () => this.eventQueries.getUpdateCursor(),
         prunedThrough: () => this.eventQueries.getPrunedThrough(),
         hasCursor: cursor => this.eventQueries.hasCursor(cursor),
-        flush: () => this.partText.flush(),
+        flush: () => this.partText.flushChunks(),
         read: (after, limit) =>
           readChatEventPage(this.db, this.ctx.storage, {
             after,
@@ -7573,7 +7577,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       CONTROL_PLANE_STORAGE_GENERATION_KEY,
       CONTROL_PLANE_STORAGE_GENERATION
     );
-    await migrate(this.db, migrations);
+    await migrateSessionDatabase(this.db);
     this.clearSessionInMemoryState();
   }
 
@@ -7605,9 +7609,11 @@ export class SandboxSessionV2 extends DurableObject<Env> {
             },
       deleteApplicationTables: () => {
         this.db.delete(controlPlaneMessages).run();
+        this.db.delete(eventTextChunks).run();
         this.db.delete(events).run();
         this.ctx.storage.kv.delete(EVENT_PRUNABLE_COUNT_KEY);
         this.ctx.storage.kv.delete(EVENT_PRUNE_NEXT_AT_KEY);
+        this.ctx.storage.kv.delete(EVENT_TEXT_CHUNKS_PRESENT_KEY);
         this.db.delete(cloudAgentChildSessions).run();
         this.db.delete(historyImport).run();
         this.db.delete(sessionCostTotals).run();

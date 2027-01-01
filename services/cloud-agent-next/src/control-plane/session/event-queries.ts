@@ -33,7 +33,7 @@ import {
   EVENT_RETENTION_BATCH,
   EVENT_RETENTION_KEEP,
 } from './event-pruning.js';
-import { eventMutationCursor, events } from './sqlite-schema.js';
+import { eventMutationCursor, eventTextChunks, events } from './sqlite-schema.js';
 
 // Nearly every row is `kilocode`, so its index matches the whole table. The unary `+`
 // keeps SQLite on the `entity_id` range for entity-prefixed reads.
@@ -153,6 +153,142 @@ export type BufferedTextRowUpdate = {
   timestamp: number;
 };
 
+/** One incremental streamed-text chunk, addressed by its event row primary key. */
+export type BufferedTextChunk = {
+  eventId: number;
+  delta: string;
+  timestamp: number;
+};
+
+/** A durable streamed-text chunk row in `event_text_chunks`. */
+export type EventTextChunkRow = {
+  id: number;
+  event_id: number;
+  delta: string;
+  timestamp: number;
+  mutation_cursor: number;
+};
+
+/** DO KV flag set while `event_text_chunks` may hold un-compacted deltas. */
+export const EVENT_TEXT_CHUNKS_PRESENT_KEY = 'event_text_chunks_present';
+
+type StoredEventLike = {
+  payload: string;
+  timestamp: number;
+  mutation_cursor?: number;
+};
+
+type JsonObject = Record<string, unknown>;
+
+function isJsonObject(value: unknown): value is JsonObject {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isUnknownArray(value: unknown): value is unknown[] {
+  return Array.isArray(value);
+}
+
+function applyMessageTextOp(
+  content: unknown[],
+  operation: { type: string; ordinal: number; delta: string }
+): void {
+  let index: number | undefined;
+  let seen = 0;
+  for (let partIndex = 0; partIndex < content.length; partIndex++) {
+    const part = content[partIndex];
+    if (!isJsonObject(part) || part.type !== operation.type) continue;
+    if (seen === operation.ordinal) {
+      index = partIndex;
+      break;
+    }
+    seen++;
+  }
+  const existing = index === undefined ? undefined : content[index];
+  const existingText =
+    isJsonObject(existing) && typeof existing.text === 'string' ? existing.text : '';
+  const nextPart = {
+    ...(isJsonObject(existing) ? existing : {}),
+    type: operation.type,
+    text: existingText + operation.delta,
+  };
+  if (index === undefined) content.push(nextPart);
+  else content[index] = nextPart;
+}
+
+/**
+ * Applies pending streamed-text chunks in `(event_id, id)` order to one stored
+ * event row. Chunk deltas are JSON-encoded so lone UTF-16 surrogates survive
+ * the SQLite UTF-8 round-trip unchanged.
+ */
+export function overlayStoredTextChunks<T extends StoredEventLike>(
+  row: T,
+  chunks: readonly EventTextChunkRow[]
+): T {
+  if (chunks.length === 0) return row;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(row.payload);
+  } catch {
+    return row;
+  }
+  if (!isJsonObject(parsed)) return row;
+  const rawProperties = parsed.properties;
+  if (!isJsonObject(rawProperties)) return row;
+  const properties = rawProperties;
+  const event = parsed.event ?? parsed.type;
+  if (event === 'message.part.updated') {
+    const part = properties.part;
+    if (!isJsonObject(part)) return row;
+    let text = typeof part.text === 'string' ? part.text : '';
+    for (const chunk of chunks) {
+      let delta: unknown;
+      try {
+        delta = JSON.parse(chunk.delta);
+      } catch {
+        continue;
+      }
+      if (typeof delta === 'string') text += delta;
+    }
+    part.text = text;
+  } else if (event === 'conversation.message.updated') {
+    const message = properties.message;
+    if (!isJsonObject(message)) return row;
+    const content = isUnknownArray(message.content) ? [...message.content] : [];
+    for (const chunk of chunks) {
+      let operations: unknown;
+      try {
+        operations = JSON.parse(chunk.delta);
+      } catch {
+        continue;
+      }
+      if (!Array.isArray(operations)) continue;
+      for (const rawOperation of operations) {
+        if (!isJsonObject(rawOperation)) continue;
+        const { type, ordinal, delta } = rawOperation;
+        if (
+          typeof type !== 'string' ||
+          typeof ordinal !== 'number' ||
+          !Number.isInteger(ordinal) ||
+          ordinal < 0 ||
+          typeof delta !== 'string'
+        ) {
+          continue;
+        }
+        applyMessageTextOp(content, { type, ordinal, delta });
+      }
+    }
+    message.content = content;
+  } else return row;
+  const latest = chunks[chunks.length - 1];
+  if (latest === undefined) return row;
+  return {
+    ...row,
+    payload: JSON.stringify(parsed),
+    timestamp: latest.timestamp,
+    mutation_cursor: latest.mutation_cursor,
+  };
+}
+
 export function createSessionEventQueries(
   db: DrizzleSqliteDODatabase,
   storage: DurableObjectStorage,
@@ -161,6 +297,47 @@ export function createSessionEventQueries(
   const costTotals = createSessionCostTotals(db, storage);
   // A unit-test storage may be a bare SQLite shim with no KV namespace.
   const kv: DurableObjectStorage['kv'] | undefined = storage.kv;
+  const chunksPresent = (): boolean => kv?.get<unknown>(EVENT_TEXT_CHUNKS_PRESENT_KEY) === true;
+  const chunkColumns = {
+    id: eventTextChunks.id,
+    event_id: eventTextChunks.event_id,
+    delta: eventTextChunks.delta,
+    timestamp: eventTextChunks.timestamp,
+    mutation_cursor: eventTextChunks.mutation_cursor,
+  };
+  function readChunkMap(): Map<number, EventTextChunkRow[]> {
+    const chunks = db
+      .select(chunkColumns)
+      .from(eventTextChunks)
+      .orderBy(asc(eventTextChunks.event_id), asc(eventTextChunks.id))
+      .all();
+    const map = new Map<number, EventTextChunkRow[]>();
+    for (const chunk of chunks) {
+      const list = map.get(chunk.event_id);
+      if (list === undefined) map.set(chunk.event_id, [chunk]);
+      else list.push(chunk);
+    }
+    return map;
+  }
+  function overlayOne(row: StoredEvent | null): StoredEvent | null {
+    if (row === null || !chunksPresent()) return row;
+    const chunks = db
+      .select(chunkColumns)
+      .from(eventTextChunks)
+      .where(eq(eventTextChunks.event_id, row.id))
+      .orderBy(asc(eventTextChunks.id))
+      .all();
+    return overlayStoredTextChunks(row, chunks);
+  }
+  function overlayMany(rows: StoredEvent[]): StoredEvent[] {
+    if (rows.length === 0 || !chunksPresent()) return rows;
+    const map = readChunkMap();
+    if (map.size === 0) return rows;
+    return rows.map(row => {
+      const chunks = map.get(row.id);
+      return chunks === undefined ? row : overlayStoredTextChunks(row, chunks);
+    });
+  }
   const read = (filters: EventQueryFilters) =>
     db
       .select(columns)
@@ -340,6 +517,9 @@ export function createSessionEventQueries(
               };
         costTotals.recordWrite(insertedId, before, after);
       }
+      if (chunksPresent()) {
+        db.delete(eventTextChunks).where(eq(eventTextChunks.event_id, insertedId)).run();
+      }
       if (trackInsertion) overflow = noteInsertedRow(insertedId, params.entityId);
       return { id: insertedId, cursor };
     });
@@ -421,49 +601,136 @@ export function createSessionEventQueries(
           if (updated.length !== 1) {
             throw new Error(`Buffered text update found no event row ${row.id}`);
           }
+          if (chunksPresent()) {
+            db.delete(eventTextChunks).where(eq(eventTextChunks.event_id, row.id)).run();
+          }
         });
       });
     },
+    /**
+     * Append incremental streamed-text chunks in one transaction. Each row's
+     * target event must still exist, checked by a primary-key-only read so a
+     * growing payload is never loaded back into SQLite's pager or index code.
+     */
+    appendBufferedTextChunks(chunks: readonly BufferedTextChunk[]): void {
+      if (chunks.length === 0) return;
+      storage.transactionSync(() => {
+        const lastCursor = advanceCursor(chunks.length);
+        const firstCursor = lastCursor - chunks.length + 1;
+        chunks.forEach((chunk, index) => {
+          const exists = db
+            .select({ id: events.id })
+            .from(events)
+            .where(eq(events.id, chunk.eventId))
+            .get();
+          if (exists === undefined) {
+            throw new Error(`Buffered text chunk found no event row ${chunk.eventId}`);
+          }
+          db.insert(eventTextChunks)
+            .values({
+              event_id: chunk.eventId,
+              delta: chunk.delta,
+              timestamp: chunk.timestamp,
+              mutation_cursor: firstCursor + index,
+            })
+            .run();
+        });
+        kv?.put(EVENT_TEXT_CHUNKS_PRESENT_KEY, true);
+      });
+    },
+    /**
+     * Compact every remaining pending chunk into its event row and delete the
+     * chunks inside one transaction. Reads (`findByEntityId`, …) overlay the
+     * same chunks, so this is an optimization rather than a correctness step.
+     */
+    materializeTextChunks(): void {
+      if (!chunksPresent()) return;
+      storage.transactionSync(() => {
+        const eventIds = [
+          ...storage.sql.exec<{ event_id: number } & Record<string, SqlStorageValue>>(
+            `SELECT DISTINCT "event_id" FROM "event_text_chunks" ORDER BY "event_id"`
+          ),
+        ].map(row => row.event_id);
+        for (const eventId of eventIds) {
+          const row = db.select(columns).from(events).where(eq(events.id, eventId)).get();
+          const chunks = db
+            .select(chunkColumns)
+            .from(eventTextChunks)
+            .where(eq(eventTextChunks.event_id, eventId))
+            .orderBy(asc(eventTextChunks.id))
+            .all();
+          if (row !== undefined && chunks.length > 0) {
+            const compacted = overlayStoredTextChunks(row, chunks);
+            db.update(events)
+              .set({
+                payload: compacted.payload,
+                timestamp: compacted.timestamp,
+                mutation_cursor: compacted.mutation_cursor,
+              })
+              .where(eq(events.id, eventId))
+              .run();
+          }
+          db.delete(eventTextChunks).where(eq(eventTextChunks.event_id, eventId)).run();
+        }
+        kv?.delete(EVENT_TEXT_CHUNKS_PRESENT_KEY);
+      });
+    },
     findById(id: number): StoredEvent | null {
-      return db.select(columns).from(events).where(eq(events.id, id)).get() ?? null;
+      return overlayOne(db.select(columns).from(events).where(eq(events.id, id)).get() ?? null);
     },
     findByEntityId(entityId: string): StoredEvent | null {
-      return db.select(columns).from(events).where(eq(events.entity_id, entityId)).get() ?? null;
+      return overlayOne(
+        db.select(columns).from(events).where(eq(events.entity_id, entityId)).get() ?? null
+      );
     },
     findByEntityPrefix(prefix: string): StoredEvent[] {
       const upper = prefixUpperBound(prefix);
-      return db
-        .select(columns)
-        .from(events)
-        .where(
-          and(
-            gte(events.entity_id, prefix),
-            upper === null ? undefined : lt(events.entity_id, upper)
+      return overlayMany(
+        db
+          .select(columns)
+          .from(events)
+          .where(
+            and(
+              gte(events.entity_id, prefix),
+              upper === null ? undefined : lt(events.entity_id, upper)
+            )
           )
-        )
-        .orderBy(asc(events.entity_id), asc(events.id))
-        .all();
+          .orderBy(asc(events.entity_id), asc(events.id))
+          .all()
+      );
     },
     findByFilters(filters: EventQueryFilters): StoredEvent[] {
       const query = read(filters);
-      return (filters.limit === undefined ? query : query.limit(filters.limit)).all();
+      return overlayMany((filters.limit === undefined ? query : query.limit(filters.limit)).all());
     },
     *iterateByFilters(filters: Omit<EventQueryFilters, 'limit'>): Generator<StoredEvent> {
       const query = read(filters).toSQL();
+      const chunkMap = chunksPresent() ? readChunkMap() : undefined;
       for (const row of storage.sql.exec<StoredEvent & Record<string, SqlStorageValue>>(
         query.sql,
         ...query.params
       )) {
-        yield row;
+        const chunks = chunkMap?.get(row.id);
+        yield chunks === undefined ? row : overlayStoredTextChunks(row, chunks);
       }
     },
     /** Whether a retained row still carries this mutation cursor. */
     hasCursor(cursor: number): boolean {
-      return (
+      if (
         db
           .select({ id: events.id })
           .from(events)
           .where(eq(events.mutation_cursor, cursor))
+          .get() !== undefined
+      ) {
+        return true;
+      }
+      if (!chunksPresent()) return false;
+      return (
+        db
+          .select({ id: eventTextChunks.id })
+          .from(eventTextChunks)
+          .where(eq(eventTextChunks.mutation_cursor, cursor))
           .get() !== undefined
       );
     },

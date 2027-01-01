@@ -87,6 +87,21 @@ export const eventMutationCursor = sqliteTable('event_mutation_cursor', {
   cursor: integer('cursor').notNull().default(0),
 });
 
+export const eventTextChunks = sqliteTable(
+  'event_text_chunks',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    event_id: integer('event_id').notNull(),
+    delta: text('delta').notNull(),
+    timestamp: integer('timestamp').notNull(),
+    mutation_cursor: integer('mutation_cursor').notNull().default(0),
+  },
+  table => [
+    index('idx_event_text_chunks_event_id_id').on(table.event_id, table.id),
+    index('idx_event_text_chunks_mutation_cursor').on(table.mutation_cursor),
+  ]
+);
+
 export const historyImport = sqliteTable(
   'history_import',
   {

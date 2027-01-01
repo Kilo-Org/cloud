@@ -227,6 +227,7 @@ export function persistSessionEvent(input: {
         text: nextText,
         serializedBytes: nextBytes,
         timestamp,
+        pendingText: (buffered.pendingText ?? '') + parsed.data.delta,
       });
       input.onBuffered?.();
       // The delta live payload was already validated above and is unchanged by buffering.

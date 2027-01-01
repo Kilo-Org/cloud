@@ -1,8 +1,13 @@
 import { Buffer } from 'node:buffer';
-import { asc, gt } from 'drizzle-orm';
+import { and, asc, gt, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import type { DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
 import { projectKilocodeEventForDisplay } from '../../shared/tool-display-projection.js';
+import {
+  EVENT_TEXT_CHUNKS_PRESENT_KEY,
+  overlayStoredTextChunks,
+  type EventTextChunkRow,
+} from './event-queries.js';
 import type { SessionMessage } from './messages.js';
 import { PART_TEXT_FLUSH_MS } from './part-text-buffer.js';
 import { events } from './sqlite-schema.js';
@@ -201,6 +206,7 @@ export function resolveFeedStart(input: {
 }
 
 type FeedRow = {
+  id?: number;
   entity_id: string | null;
   stream_event_type: string;
   payload: string;
@@ -215,26 +221,72 @@ type FeedRow = {
  */
 export function readChatEventPage(
   db: DrizzleSqliteDODatabase,
-  storage: Pick<DurableObjectStorage, 'sql'>,
+  storage: Pick<DurableObjectStorage, 'sql'> & Partial<Pick<DurableObjectStorage, 'kv'>>,
   input: { after: number; limit: number; maxBytes: number }
 ): { items: ChatEventItem[]; lastCursor: number | null; hasMore: boolean } {
+  const chunksPresent = storage.kv?.get<unknown>(EVENT_TEXT_CHUNKS_PRESENT_KEY) === true;
+  const selection = {
+    id: events.id,
+    entity_id: events.entity_id,
+    stream_event_type: events.stream_event_type,
+    payload: events.payload,
+    timestamp: events.timestamp,
+    mutation_cursor: events.mutation_cursor,
+  };
   const query = db
-    .select({
-      entity_id: events.entity_id,
-      stream_event_type: events.stream_event_type,
-      payload: events.payload,
-      timestamp: events.timestamp,
-      mutation_cursor: events.mutation_cursor,
-    })
+    .select(selection)
     .from(events)
-    .where(gt(events.mutation_cursor, input.after))
+    .where(
+      chunksPresent
+        ? and(
+            gt(events.mutation_cursor, input.after),
+            sql`NOT EXISTS (SELECT 1 FROM "event_text_chunks" WHERE "event_text_chunks"."event_id" = ${events.id})`
+          )
+        : gt(events.mutation_cursor, input.after)
+    )
     .orderBy(asc(events.mutation_cursor))
     .limit(input.limit + 1)
     .toSQL();
+  let rows: FeedRow[] = [...storage.sql.exec<FeedRow>(query.sql, ...query.params)];
+  if (chunksPresent) {
+    const latestChunkCursor = sql<number>`(SELECT max("event_text_chunks"."mutation_cursor") FROM "event_text_chunks" WHERE "event_text_chunks"."event_id" = ${events.id})`;
+    const chunkedQuery = db
+      .select({
+        id: events.id,
+        entity_id: events.entity_id,
+        stream_event_type: events.stream_event_type,
+        payload: events.payload,
+        timestamp: events.timestamp,
+        mutation_cursor: latestChunkCursor,
+      })
+      .from(events)
+      .where(gt(latestChunkCursor, input.after))
+      .orderBy(asc(latestChunkCursor))
+      .limit(input.limit + 1)
+      .toSQL();
+    const chunkedRows = [...storage.sql.exec<FeedRow>(chunkedQuery.sql, ...chunkedQuery.params)];
+    if (chunkedRows.length > 0) {
+      const chunksByEvent = new Map<number, EventTextChunkRow[]>();
+      for (const chunk of storage.sql.exec<EventTextChunkRow>(
+        `SELECT "id", "event_id", "delta", "timestamp", "mutation_cursor" FROM "event_text_chunks" ORDER BY "event_id", "id"`
+      )) {
+        const list = chunksByEvent.get(chunk.event_id);
+        if (list === undefined) chunksByEvent.set(chunk.event_id, [chunk]);
+        else list.push(chunk);
+      }
+      const overlaid = chunkedRows.map(row => {
+        const chunks = row.id === undefined ? undefined : chunksByEvent.get(row.id);
+        return chunks === undefined ? row : overlayStoredTextChunks(row, chunks);
+      });
+      rows = [...rows, ...overlaid].sort(
+        (left, right) => left.mutation_cursor - right.mutation_cursor
+      );
+    }
+  }
   const items: ChatEventItem[] = [];
   let bytes = 0;
   let lastCursor: number | null = null;
-  for (const row of storage.sql.exec<FeedRow>(query.sql, ...query.params)) {
+  for (const row of rows) {
     if (items.length >= input.limit) return { items, lastCursor, hasMore: true };
     const { item, dataJson } = feedItem(row);
     const size = feedItemByteLength(item, dataJson);

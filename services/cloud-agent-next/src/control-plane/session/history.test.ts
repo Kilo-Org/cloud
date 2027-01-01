@@ -1,14 +1,13 @@
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
-import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import { expect, it, onTestFinished } from 'vitest';
-import migrations from './drizzle/migrations.js';
 import { createSessionEventQueries } from './event-queries.js';
 import {
   MAX_SESSION_PAGE_BYTES,
   readSessionMessagesPage,
   type SessionMessagesPage,
 } from './history.js';
+import { migrateSessionDatabase } from './session-migrations.js';
 import { events } from './sqlite-schema.js';
 
 type V1MessagesPage = Extract<SessionMessagesPage, { source: { version: 'v1' } }>;
@@ -70,7 +69,7 @@ async function fixture() {
     },
   } as unknown as DurableObjectStorage;
   const db = drizzle(storage);
-  await migrate(db, migrations);
+  await migrateSessionDatabase(db);
   sqlite.exec('INSERT INTO cost_backfill_state (id, cursor, complete) VALUES (1, 0, 1)');
   const queries = createSessionEventQueries(db, storage);
   const insertMessage = (input: {

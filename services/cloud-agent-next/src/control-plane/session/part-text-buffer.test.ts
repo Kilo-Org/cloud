@@ -601,4 +601,145 @@ describe('createPartTextBuffer', () => {
     expect(buffer.get('part/c', 'part')).toBeUndefined();
     buffer.clear();
   });
+
+  it('appends only pending deltas on the throttle timer and compacts on full flush', () => {
+    vi.useFakeTimers();
+    const updates: number[][] = [];
+    const chunks: { eventId: number; delta: string; timestamp: number }[][] = [];
+    let materialized = 0;
+    const buffer = createPartTextBuffer({
+      queries: {
+        updateBufferedTextRows(rows) {
+          updates.push(rows.map(row => row.id));
+        },
+        appendBufferedTextChunks(rows) {
+          chunks.push([...rows]);
+        },
+        materializeTextChunks() {
+          materialized += 1;
+        },
+      },
+      onFlushError: error => {
+        throw error;
+      },
+    });
+    buffer.set('part/a', {
+      ...partText('a', 'Hello world', 10),
+      pendingText: ' world',
+    });
+    buffer.set('part/b', {
+      ...partText('b', 'Other!', 11),
+      pendingText: '!',
+    });
+
+    vi.advanceTimersByTime(PART_TEXT_FLUSH_MS);
+
+    expect(updates).toEqual([]);
+    expect(chunks).toEqual([
+      [
+        { eventId: 10, delta: JSON.stringify(' world'), timestamp: 1 },
+        { eventId: 11, delta: JSON.stringify('!'), timestamp: 1 },
+      ],
+    ]);
+    expect(materialized).toBe(0);
+    expect(buffer.get('part/a', 'part')?.text).toBe('Hello world');
+    expect(buffer.get('part/a', 'part')?.pendingText).toBeUndefined();
+
+    buffer.flush();
+    expect(materialized).toBe(1);
+    buffer.clear();
+  });
+
+  it('serializes pending message operations in arrival order with JSON escapes', () => {
+    const chunks: { eventId: number; delta: string; timestamp: number }[][] = [];
+    const buffer = createPartTextBuffer({
+      queries: {
+        updateBufferedTextRows() {},
+        appendBufferedTextChunks(rows) {
+          chunks.push([...rows]);
+        },
+      },
+      onFlushError: error => {
+        throw error;
+      },
+    });
+    const properties = {
+      sessionID: 'ses_child',
+      source: {
+        version: 'v2' as const,
+        session: {
+          id: 'ses_child',
+          location: { directory: '/workspace/app' },
+          time: { created: 1, updated: 2 },
+        },
+      },
+      message: {
+        id: 'msg_a',
+        type: 'assistant' as const,
+        time: { created: 2 },
+        content: [{ type: 'text' as const, text: 'Hello world!' }],
+      },
+    };
+    buffer.set('message/msg_a', {
+      kind: 'message',
+      rowId: 7,
+      sessionId: 'workspace_child',
+      timestamp: 5,
+      properties,
+      pendingOps: {
+        type: 'text',
+        ordinal: 0,
+        delta: '!',
+        next: {
+          type: 'text',
+          ordinal: 0,
+          delta: String.fromCharCode(0xd83d),
+          next: { type: 'text', ordinal: 0, delta: ' world', next: undefined },
+        },
+      },
+    });
+
+    buffer.flushChunks();
+
+    expect(chunks).toEqual([
+      [
+        {
+          eventId: 7,
+          delta: JSON.stringify([
+            { type: 'text', ordinal: 0, delta: ' world' },
+            { type: 'text', ordinal: 0, delta: String.fromCharCode(0xd83d) },
+            { type: 'text', ordinal: 0, delta: '!' },
+          ]),
+          timestamp: 5,
+        },
+      ],
+    ]);
+    expect(chunks[0]?.[0]?.delta).toContain('\\ud83d');
+    buffer.clear();
+  });
+
+  it('drops only the row whose chunk append fails', () => {
+    const errors: unknown[] = [];
+    const appended: number[] = [];
+    const buffer = createPartTextBuffer({
+      queries: {
+        updateBufferedTextRows() {},
+        appendBufferedTextChunks(rows) {
+          for (const row of rows) appended.push(row.eventId);
+          if (rows.some(row => row.eventId === 1)) throw new Error('missing row');
+        },
+      },
+      onFlushError: error => errors.push(error),
+    });
+    buffer.set('part/poison', { ...partText('poison', 'ab', 1), pendingText: 'b' });
+    buffer.set('part/healthy', { ...partText('healthy', 'cd', 2), pendingText: 'd' });
+
+    buffer.flushChunks();
+
+    expect(appended).toEqual([1, 2, 1, 2]);
+    expect(errors).toHaveLength(1);
+    expect(buffer.get('part/poison', 'part')).toBeUndefined();
+    expect(buffer.get('part/healthy', 'part')?.text).toBe('cd');
+    buffer.clear();
+  });
 });

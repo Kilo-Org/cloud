@@ -6,12 +6,14 @@ import { getTableConfig, SQLiteSyncDialect } from 'drizzle-orm/sqlite-core';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import migrations from './drizzle/migrations.js';
+import { CREATE_EVENT_TEXT_CHUNKS_TABLE_SQL } from './session-migrations.js';
 import {
   cloudAgentChildSessions,
   cloudWakeups,
   controlPlaneMessages,
   costBackfillState,
   eventMutationCursor,
+  eventTextChunks,
   events,
   historyImport,
   sessionCostTotals,
@@ -52,6 +54,7 @@ const snapshots = [
   '0012',
   '0013',
   '0014',
+  '0015',
 ].map(version =>
   snapshotSchema.parse(
     JSON.parse(
@@ -72,7 +75,7 @@ describe('restored history migration bundle', () => {
     const baseline = snapshots[0];
     for (let index = 1; index < snapshots.length; index += 1)
       expect(snapshots[index].prevId).toBe(snapshots[index - 1].id);
-    expect(snapshots.at(-5)?.prevId).toBe('ccca5a73-b369-4993-8b81-c47d308fa91b');
+    expect(snapshots[9]?.prevId).toBe('ccca5a73-b369-4993-8b81-c47d308fa91b');
     // Only the history migrations (0003–0005) must preserve the original message schema.
     for (const snapshot of snapshots.slice(2, 5)) {
       expect(snapshot.tables.control_plane_messages).toEqual(
@@ -108,6 +111,7 @@ describe('restored history migration bundle', () => {
       cloudWakeups,
       events,
       eventMutationCursor,
+      eventTextChunks,
       historyImport,
       controlPlaneMessages,
       sessionCostTotals,
@@ -137,6 +141,7 @@ describe('restored history migration bundle', () => {
       '0012_events_prunable_mutation_cursor_index',
       '0013_events_messages_session_id_index',
       '0014_events_v1_messages_index',
+      '0015_event_text_chunks',
     ]);
     expect(Object.keys(migrations.migrations)).toEqual([
       'm0000',
@@ -154,6 +159,7 @@ describe('restored history migration bundle', () => {
       'm0012',
       'm0013',
       'm0014',
+      'm0015',
     ]);
     expect(migrations.migrations.m0003).toContain('UPDATE `events` SET `mutation_cursor` = `id`');
     expect(migrations.migrations.m0003).toContain('coalesce(max(`mutation_cursor`), 0)');
@@ -588,6 +594,87 @@ CREATE INDEX \`${malformedName}\` ON \`events\` (\`session_id\`) WHERE ${malform
       expect(() => updatePayload.run('{', 'message/msg_removed')).not.toThrow();
       expect(() => updatePayload.run('{', 'part/msg_valid/prt_removed')).not.toThrow();
       expect(() => updatePayload.run('{', 'message/msg_valid')).not.toThrow();
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  it('stores streamed text chunks with event and cursor indexes', () => {
+    const table = getTableConfig(eventTextChunks);
+    expect(table.name).toBe('event_text_chunks');
+    expect(table.columns.map(column => column.name)).toEqual([
+      'id',
+      'event_id',
+      'delta',
+      'timestamp',
+      'mutation_cursor',
+    ]);
+    expect(table.indexes.map(index => index.config.name)).toEqual([
+      'idx_event_text_chunks_event_id_id',
+      'idx_event_text_chunks_mutation_cursor',
+    ]);
+    const final = snapshots.at(-1);
+    expect(final?.tables.event_text_chunks.columns).toMatchObject({
+      id: { type: 'integer', primaryKey: true, notNull: true, autoincrement: true },
+      event_id: { type: 'integer', notNull: true },
+      delta: { type: 'text', notNull: true },
+      timestamp: { type: 'integer', notNull: true },
+      mutation_cursor: { type: 'integer', notNull: true, default: 0 },
+    });
+    expect(final?.tables.event_text_chunks.indexes).toEqual({
+      idx_event_text_chunks_event_id_id: {
+        name: 'idx_event_text_chunks_event_id_id',
+        columns: ['event_id', 'id'],
+        isUnique: false,
+      },
+      idx_event_text_chunks_mutation_cursor: {
+        name: 'idx_event_text_chunks_mutation_cursor',
+        columns: ['mutation_cursor'],
+        isUnique: false,
+      },
+    });
+    expect(CREATE_EVENT_TEXT_CHUNKS_TABLE_SQL).toContain(
+      'CREATE TABLE IF NOT EXISTS `event_text_chunks`'
+    );
+    expect(migrations.migrations.m0015).not.toContain('CREATE TABLE');
+    expect(migrations.migrations.m0015).toContain(
+      'CREATE INDEX `idx_event_text_chunks_event_id_id` ON `event_text_chunks` (`event_id`,`id`)'
+    );
+    expect(migrations.migrations.m0015).toContain(
+      'CREATE INDEX `idx_event_text_chunks_mutation_cursor` ON `event_text_chunks` (`mutation_cursor`)'
+    );
+    const sqlite = new DatabaseSync(':memory:');
+    try {
+      sqlite.exec(CREATE_EVENT_TEXT_CHUNKS_TABLE_SQL);
+      for (const migration of [
+        'm0000',
+        'm0001',
+        'm0002',
+        'm0003',
+        'm0004',
+        'm0005',
+        'm0006',
+        'm0007',
+        'm0008',
+        'm0009',
+        'm0010',
+        'm0011',
+        'm0012',
+        'm0013',
+        'm0014',
+        'm0015',
+      ] as const) {
+        for (const part of migrations.migrations[migration].split('--> statement-breakpoint')) {
+          if (part.trim()) sqlite.exec(part);
+        }
+      }
+      const plan = sqlite
+        .prepare(
+          `EXPLAIN QUERY PLAN SELECT "delta" FROM event_text_chunks WHERE "event_id" = 1 ORDER BY "id"`
+        )
+        .all()
+        .map(row => String((row as { detail: unknown }).detail));
+      expect(plan.some(detail => detail.includes('idx_event_text_chunks_event_id_id'))).toBe(true);
     } finally {
       sqlite.close();
     }

@@ -1,8 +1,7 @@
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
-import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import { describe, expect, it, onTestFinished } from 'vitest';
-import migrations from './drizzle/migrations.js';
+import { migrateSessionDatabase } from './session-migrations.js';
 import { CLOUD_WAKEUP_HISTORY_LIMIT, createCloudWakeups } from './wakeups.js';
 
 const now = 60_000;
@@ -44,7 +43,7 @@ async function fixture() {
     },
   } as unknown as DurableObjectStorage;
   const db = drizzle(storage);
-  await migrate(db, migrations);
+  await migrateSessionDatabase(db);
   statements.length = 0;
   return { db, sqlite, statements, wakeups: createCloudWakeups(db) };
 }

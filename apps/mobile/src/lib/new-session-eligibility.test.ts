@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest';
 
-import { CLOUD_AGENT_MIN_BALANCE_DOLLARS } from '@kilocode/app-shared/cloud-agent';
+import {
+  CLOUD_AGENT_MIN_BALANCE_DOLLARS,
+  isFreeOrByokModel,
+} from '@kilocode/app-shared/cloud-agent';
 
 import {
-  isModelAllowedWithLimitedAccess,
   resolveNewSessionEligibility,
   resolveNewSessionModelBlock,
 } from './new-session-eligibility';
@@ -54,18 +56,12 @@ describe('resolveNewSessionEligibility', () => {
   });
 });
 
-describe('isModelAllowedWithLimitedAccess', () => {
+describe('isFreeOrByokModel', () => {
   it('allows only free or user-BYOK models', () => {
-    expect(isModelAllowedWithLimitedAccess({ isFree: true, hasUserByokAvailable: false })).toBe(
-      true
-    );
-    expect(isModelAllowedWithLimitedAccess({ isFree: false, hasUserByokAvailable: true })).toBe(
-      true
-    );
-    expect(isModelAllowedWithLimitedAccess({ isFree: false, hasUserByokAvailable: false })).toBe(
-      false
-    );
-    expect(isModelAllowedWithLimitedAccess({})).toBe(false);
+    expect(isFreeOrByokModel({ isFree: true, hasUserByokAvailable: false })).toBe(true);
+    expect(isFreeOrByokModel({ isFree: false, hasUserByokAvailable: true })).toBe(true);
+    expect(isFreeOrByokModel({ isFree: false, hasUserByokAvailable: false })).toBe(false);
+    expect(isFreeOrByokModel({})).toBe(false);
   });
 });
 

@@ -9,6 +9,7 @@ import { useAtom, useSetAtom } from 'jotai';
 import { toast } from 'sonner';
 import { v4 as uuidv4 } from 'uuid';
 import { cloudAgentWorktreeIdSchema } from '@kilocode/session-ingest-contracts';
+import { isFreeOrByokModel } from '@kilocode/app-shared/cloud-agent';
 import {
   AlertCircle,
   Brain,
@@ -242,7 +243,7 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
 
   const modelOptions = useMemo<ModelOption[]>(() => {
     if (!hasLimitedAccess) return allModelOptions;
-    return allModelOptions.filter(option => option.isFree || option.hasUserByokAvailable);
+    return allModelOptions.filter(option => isFreeOrByokModel(option));
   }, [allModelOptions, hasLimitedAccess]);
 
   const [prompt, setPrompt] = useState(() => discardedPrompt ?? '');
@@ -1232,9 +1233,7 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
   // Submit readiness follows the submitted model and the composer's catalog
   // rules, matching what the session creation request sends.
   const limitedAccessModelIsAllowed =
-    hasLimitedAccess &&
-    !!displayModelOption &&
-    (displayModelOption.isFree || displayModelOption.hasUserByokAvailable);
+    hasLimitedAccess && !!displayModelOption && isFreeOrByokModel(displayModelOption);
   const isModelCatalogLoaded = modelsData !== undefined;
   // Both notes require the catalog: it decides what a model costs, and the
   // failed case has its own note.

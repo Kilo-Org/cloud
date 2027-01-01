@@ -1,13 +1,13 @@
 import { useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
+import { isFreeOrByokModel } from '@kilocode/app-shared/cloud-agent';
 
 import { NewSessionConfigureForm } from '@/components/agents/new-session-configure-form';
 import { ScreenHeader } from '@/components/screen-header';
 import { type ModelOption } from '@/lib/hooks/use-available-models';
 import { type InstancePickerInstance } from '@/lib/picker-bridge';
 import {
-  isModelAllowedWithLimitedAccess,
   resolveNewSessionEligibility,
   resolveNewSessionModelBlock,
 } from '@/lib/new-session-eligibility';
@@ -99,7 +99,7 @@ export function NewSessionEligibilityFixture({ state }: Readonly<{ state?: strin
   });
   const modelOptions =
     eligibility.status === 'limited'
-      ? MODEL_OPTIONS.filter(option => isModelAllowedWithLimitedAccess(option))
+      ? MODEL_OPTIONS.filter(option => isFreeOrByokModel(option))
       : MODEL_OPTIONS;
   let startBlockedReason: string | null = null;
   if (modelBlock === 'selection') {

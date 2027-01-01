@@ -19,6 +19,7 @@ import {
   cloudAgentAttachmentKey,
   cloudAgentFileLabel,
   computeHourlyUsdFromCentsPerSecond,
+  isFreeOrByokModel,
   meetsCloudAgentMinimumBalance,
   parseGitHubPrUrl,
 } from './cloud-agent';
@@ -199,6 +200,28 @@ describe('Cloud Agent minimum balance contract', () => {
   it('admits the threshold exactly and refuses below it', () => {
     expect(meetsCloudAgentMinimumBalance(CLOUD_AGENT_MIN_BALANCE_DOLLARS)).toBe(true);
     expect(meetsCloudAgentMinimumBalance(CLOUD_AGENT_MIN_BALANCE_DOLLARS - 0.01)).toBe(false);
+  });
+});
+
+describe('isFreeOrByokModel', () => {
+  it('is true for free models', () => {
+    expect(isFreeOrByokModel({ isFree: true, hasUserByokAvailable: false })).toBe(true);
+  });
+
+  it('is true for user-BYOK models', () => {
+    expect(isFreeOrByokModel({ isFree: false, hasUserByokAvailable: true })).toBe(true);
+  });
+
+  it('is true when both flags are set', () => {
+    expect(isFreeOrByokModel({ isFree: true, hasUserByokAvailable: true })).toBe(true);
+  });
+
+  it('is false when both flags are false', () => {
+    expect(isFreeOrByokModel({ isFree: false, hasUserByokAvailable: false })).toBe(false);
+  });
+
+  it('is false when optional flags are omitted', () => {
+    expect(isFreeOrByokModel({})).toBe(false);
   });
 });
 

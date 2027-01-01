@@ -5,8 +5,8 @@ import {
   type RemoteModelState,
 } from '@kilocode/cloud-agent-sdk/remote-model-catalog';
 
+import { isFreeOrByokModel } from '@kilocode/app-shared/cloud-agent';
 import { type ModelOption } from '@/lib/hooks/use-available-models';
-import { isModelAllowedWithLimitedAccess } from '@/lib/new-session-eligibility';
 import {
   buildSessionModelOptions,
   type SessionModelOption,
@@ -143,7 +143,7 @@ export function resolveNewSessionModelView(
     });
     const options =
       input.limitedAccess === true
-        ? allOptions.filter(option => isModelAllowedWithLimitedAccess(option))
+        ? allOptions.filter(option => isFreeOrByokModel(option))
         : allOptions;
     return {
       options,

@@ -1,6 +1,7 @@
 import React from 'react';
-import { HydrationBoundary, QueryClient, hydrate } from '@tanstack/react-query';
+import { QueryClient } from '@tanstack/react-query';
 import { beforeEach, describe, expect, it, jest } from '@jest/globals';
+import { collectElements, hydratedQueryData } from '@/tests/helpers/react-tree.helper';
 import type { GetAuthResponse } from '@kilocode/web-shared/lib/user/server';
 
 Object.assign(globalThis, { React });
@@ -79,24 +80,6 @@ type PrefetchedSecurityAgentProviderComponent = (props: {
 }) => Promise<React.ReactElement>;
 
 let PrefetchedSecurityAgentProvider: PrefetchedSecurityAgentProviderComponent;
-
-type ElementProps = { children?: React.ReactNode; state?: unknown } & Record<string, unknown>;
-type PageElement = React.ReactElement<ElementProps>;
-
-function collectElements(node: React.ReactNode): PageElement[] {
-  if (!React.isValidElement<ElementProps>(node)) return [];
-  return [node, ...React.Children.toArray(node.props.children).flatMap(collectElements)];
-}
-
-function hydratedQueryData(node: React.ReactNode, key: unknown[]): unknown {
-  const boundary = collectElements(node).find(element => element.type === HydrationBoundary);
-  if (!boundary) throw new Error('missing HydrationBoundary');
-  const client = new QueryClient();
-  hydrate(client, boundary.props.state as Parameters<typeof hydrate>[1]);
-  const data = client.getQueryData(key);
-  client.clear();
-  return data;
-}
 
 beforeEach(async () => {
   jest.clearAllMocks();

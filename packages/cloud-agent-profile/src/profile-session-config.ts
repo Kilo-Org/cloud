@@ -590,29 +590,36 @@ async function mergeProfileLayers(
   // Load all resolved profile layers and their child tables in one SELECT.
   // PostgreSQL evaluates a single statement against a single MVCC snapshot, so
   // a session prepared during a profile import still sees either the complete
-  // old or the complete new bundle without a multi-statement transaction.
+  // old or the complete new bundle. The outer transaction only supplies the
+  // Worker DB transaction bounds (lock and idle-in-transaction timeouts); it
+  // does not add other read statements.
   const profileRows =
     profilesToLoad.length === 0
       ? []
-      : await db
-          .select({
-            profileId: agent_environment_profiles.id,
-            vars: varsForSessionSql,
-            commands: commandsForSessionSql,
-            mcpServers: mcpServersForSessionSql,
-            skills: skillsForSessionSql,
-            agents: agentsForSessionSql,
-            kiloCommands: kiloCommandsForSessionSql,
-            instructions: instructionsForSessionSql,
-          })
-          .from(agent_environment_profiles)
-          .where(inArray(agent_environment_profiles.id, profilesToLoad));
+      : await db.transaction(tx =>
+          tx
+            .select({
+              profileId: agent_environment_profiles.id,
+              vars: varsForSessionSql,
+              commands: commandsForSessionSql,
+              mcpServers: mcpServersForSessionSql,
+              skills: skillsForSessionSql,
+              agents: agentsForSessionSql,
+              kiloCommands: kiloCommandsForSessionSql,
+              instructions: instructionsForSessionSql,
+            })
+            .from(agent_environment_profiles)
+            .where(inArray(agent_environment_profiles.id, profilesToLoad))
+        );
 
-  const layerRowsById = new Map(profileRows.map(row => [row.profileId, row]));
+  // PostgreSQL returns uuid columns in canonical lowercase, while callers may
+  // pass the same UUID with uppercase or mixed-case hex. Key by lowercase so
+  // the row lookup cannot silently miss a non-canonical spelling.
+  const layerRowsById = new Map(profileRows.map(row => [row.profileId.toLowerCase(), row]));
   // Keep profileData in layer order regardless of the row order Postgres
   // returns, so layer and skipped-agent ordering stay deterministic.
   const profileData: ProfileLayerData[] = profilesToLoad.flatMap(id => {
-    const row = layerRowsById.get(id);
+    const row = layerRowsById.get(id.toLowerCase());
     if (!row) return [];
     return [
       {

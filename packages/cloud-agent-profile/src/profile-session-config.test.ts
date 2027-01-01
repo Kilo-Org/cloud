@@ -153,7 +153,12 @@ function matchesCondition(condition: unknown, row: SeededProfile): boolean {
     const param = tokens[index];
     if (param?.kind !== 'param') throw new Error('expected predicate parameter');
     index += 1;
-    return row[column.name as keyof SeededProfile] === param.value;
+    const rowValue = row[column.name as keyof SeededProfile];
+    // PostgreSQL's uuid equality is case-insensitive for non-canonical input.
+    if (column.name === 'id' && typeof rowValue === 'string' && typeof param.value === 'string') {
+      return rowValue.toLowerCase() === param.value.toLowerCase();
+    }
+    return rowValue === param.value;
   };
   const parseConjunction = (): boolean => {
     let value = parsePrimary();
@@ -196,7 +201,6 @@ function createFakeDb(
 ) {
   const dialect = new PgDialect();
   const queries: QueryRecord[] = [];
-  const transaction = vi.fn(async (callback: (tx: unknown) => unknown) => callback({}));
   const select = vi.fn((selection?: Record<string, unknown>) => {
     const kind: QueryRecord['kind'] =
       selection && 'profileId' in selection ? 'layers' : 'ownership';
@@ -220,12 +224,15 @@ function createFakeDb(
             new Set(params.filter((param): param is string => typeof param === 'string'))
           );
           const ordered = options.rowOrder === 'reverse' ? [...ids].reverse() : ids;
-          return ordered
-            .filter(id => profiles.some(profile => profile.id === id))
-            .map(id => {
-              const layer = layers[id] ?? {};
-              return {
-                profileId: id,
+          return ordered.flatMap(id => {
+            const profile = profiles.find(
+              candidate => candidate.id.toLowerCase() === id.toLowerCase()
+            );
+            if (!profile) return [];
+            const layer = layers[profile.id] ?? {};
+            return [
+              {
+                profileId: profile.id,
                 vars: layer.vars ?? [],
                 commands: layer.commands ?? [],
                 mcpServers: layer.mcpServers ?? [],
@@ -233,8 +240,9 @@ function createFakeDb(
                 agents: layer.agents ?? [],
                 kiloCommands: layer.kiloCommands ?? [],
                 instructions: layer.instructions ?? [],
-              };
-            });
+              },
+            ];
+          });
         };
         Object.assign(query, {
           limit: async (count: number) => (await resolveRows()).slice(0, count),
@@ -248,6 +256,7 @@ function createFakeDb(
     };
     return query;
   });
+  const transaction = vi.fn(async (callback: (tx: unknown) => unknown) => callback({ select }));
   return { db: { select, transaction } as unknown as WorkerDb, select, transaction, queries };
 }
 
@@ -330,11 +339,24 @@ describe('explicit-profile-only resolution', () => {
     expect(merged.envVars).toEqual({ EXPLICIT_VAR: 'explicit' });
     expect(getBindingForRepo).not.toHaveBeenCalled();
     expect(getDefaultProfileId).not.toHaveBeenCalled();
-    expect(transaction).not.toHaveBeenCalled();
+    expect(transaction).toHaveBeenCalledTimes(1);
     const layerQueries = queries.filter(query => query.kind === 'layers');
     expect(layerQueries).toHaveLength(1);
     const params = new PgDialect().sqlToQuery(layerQueries[0].where as SQL).params;
     expect(params).toEqual([PROFILE_ID]);
+  });
+
+  it('loads an explicit profile whose UUID is spelled in uppercase', async () => {
+    const { db } = createFakeDb(seededProfiles(), defaultLayers());
+    const uppercaseProfileId = PROFILE_ID.toUpperCase();
+
+    const merged = await mergeExplicitProfileConfiguration(db, {
+      profileId: uppercaseProfileId,
+      owner: OWNER,
+    });
+
+    expect(merged.resolvedProfileId).toBe(uppercaseProfileId);
+    expect(merged.envVars).toEqual({ EXPLICIT_VAR: 'explicit' });
   });
 
   it('keeps the environment layer under the explicit profile', async () => {
@@ -500,7 +522,7 @@ describe('profile access verification', () => {
 });
 
 describe('layered profile loading', () => {
-  it('loads one resolved layer in one SELECT with no transaction', async () => {
+  it('loads one resolved layer in one SELECT inside one transaction', async () => {
     getDefaultProfileId.mockResolvedValue(DEFAULT_PROFILE_ID);
     const { db, select, transaction, queries } = createFakeDb(seededProfiles(), defaultLayers());
 
@@ -508,11 +530,11 @@ describe('layered profile loading', () => {
 
     expect(merged.envVars).toEqual({ DEFAULT_VAR: 'default' });
     expect(select).toHaveBeenCalledTimes(1);
-    expect(transaction).not.toHaveBeenCalled();
+    expect(transaction).toHaveBeenCalledTimes(1);
     expect(queries.filter(query => query.kind === 'layers')).toHaveLength(1);
   });
 
-  it('loads two resolved layers in one SELECT with no transaction', async () => {
+  it('loads two resolved layers in one SELECT inside one transaction', async () => {
     getBindingForRepo.mockResolvedValue(BINDING_PROFILE_ID);
     getDefaultProfileId.mockResolvedValue(DEFAULT_PROFILE_ID);
     const { db, select, transaction, queries } = createFakeDb(seededProfiles(), defaultLayers());
@@ -525,7 +547,7 @@ describe('layered profile loading', () => {
 
     expect(merged.envVars).toEqual({ BINDING_VAR: 'binding', DEFAULT_VAR: 'default' });
     expect(select).toHaveBeenCalledTimes(1);
-    expect(transaction).not.toHaveBeenCalled();
+    expect(transaction).toHaveBeenCalledTimes(1);
     const layerQueries = queries.filter(query => query.kind === 'layers');
     expect(layerQueries).toHaveLength(1);
     const params = new PgDialect().sqlToQuery(layerQueries[0].where as SQL);

@@ -817,6 +817,11 @@ describe('Profile config import', () => {
       const profileId = await createProfile(owner.id, 'Snapshot Resolution Profile');
       await seedAgent(profileId, 'agent-a-1', { prompt: 'a1' });
       await seedAgent(profileId, 'agent-a-2', { prompt: 'a2' });
+      await db.insert(agent_environment_profile_commands).values({
+        profile_id: profileId,
+        sequence: 0,
+        command: 'setup-a',
+      });
       await seedCommand(profileId, 'command-a', 'template-a');
       await seedSkill(profileId, 'skill-a', '---\nname: skill-a\n---\na');
       await seedInstruction(profileId, 'instruction-a', 'content-a');
@@ -827,7 +832,7 @@ describe('Profile config import', () => {
         await lockClient.query('BEGIN');
         // ACCESS EXCLUSIVE blocks plain SELECTs on this table. Resolution reads
         // every child table in one statement, so it waits on this lock before
-        // the statement observes either side of the import's commit.
+        // the statement observes either side of the commit.
         await lockClient.query(
           'LOCK TABLE agent_environment_profile_mcp_servers IN ACCESS EXCLUSIVE MODE'
         );
@@ -838,24 +843,35 @@ describe('Profile config import', () => {
         // overlaps the import.
         await waitForBlockedLockWaiters(lockClient, 1);
 
-        // Apply commits while resolution is blocked mid-read. It touches no
-        // MCP table, so it does not wait on the lock we hold.
+        // Commit changes on both sides of the blocked table's position in the
+        // previous sequential read order. Setup commands are read before MCP
+        // servers; the imported collections are read after it. A regression to
+        // sequential READ COMMITTED reads would keep the old setup commands and
+        // see the new imported collections, failing both complete-state checks.
         await applyImport(db, profileId, makeSnapshot('B'), ownerRef);
+        await db.insert(agent_environment_profile_commands).values({
+          profile_id: profileId,
+          sequence: 1,
+          command: 'setup-b',
+        });
 
         await lockClient.query('COMMIT');
 
         const result = await resolution;
+        const setupCommands = result.setupCommands;
         const agents = result.agents?.map(agent => agent.slug).sort();
         const commands = result.kiloCommands?.map(command => command.name).sort();
         const skills = result.skills?.map(skill => skill.name).sort();
         const instructions = result.instructions?.map(instruction => instruction.name).sort();
 
         const beforeCommit =
+          JSON.stringify(setupCommands) === JSON.stringify(['setup-a']) &&
           JSON.stringify(agents) === JSON.stringify(['agent-a-1', 'agent-a-2']) &&
           JSON.stringify(commands) === JSON.stringify(['command-a']) &&
           JSON.stringify(skills) === JSON.stringify(['skill-a']) &&
           JSON.stringify(instructions) === JSON.stringify(['instruction-a']);
         const afterCommit =
+          JSON.stringify(setupCommands) === JSON.stringify(['setup-a', 'setup-b']) &&
           JSON.stringify(agents) ===
             JSON.stringify(['agent-a-1', 'agent-a-2', 'agent-b-1', 'agent-b-2']) &&
           JSON.stringify(commands) === JSON.stringify(['command-a', 'command-b']) &&

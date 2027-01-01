@@ -1,6 +1,7 @@
 'use client';
 
-import { useState, useCallback, useRef } from 'react';
+import { useState, useCallback, useEffect, useRef } from 'react';
+import { isPeerSignOutNotice } from '@/lib/auth/browser-sign-out';
 import Link from 'next/link';
 import { useMutation } from '@tanstack/react-query';
 import { useTRPC } from '@/lib/trpc/utils';
@@ -48,6 +49,8 @@ export function BulkCreditsTab() {
   const [amountUsd, setAmountUsd] = useState<string>('');
   const [expirationDate, setExpirationDate] = useState<string>('');
   const [description, setDescription] = useState<string>('');
+  const [signedOut, setSignedOut] = useState(false);
+  const signedOutRef = useRef(false);
 
   // A YYYY-MM-DD value is midnight UTC, so the earliest acceptable date is the next UTC day.
   const minExpiryDate = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
@@ -77,9 +80,25 @@ export function BulkCreditsTab() {
     return batch;
   }, [resetMatchUsers, resetGrantCredits]);
 
+  useEffect(() => {
+    const onStorage = (event: StorageEvent) => {
+      if (event.storageArea && event.storageArea !== window.localStorage) return;
+      if (!isPeerSignOutNotice(event.key, event.newValue)) return;
+      signedOutRef.current = true;
+      setSignedOut(true);
+      startNewBatch();
+      setAmountUsd('');
+      setExpirationDate('');
+      setDescription('');
+      setIsDragging(false);
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, [startNewBatch]);
+
   const handleFile = useCallback(
     (file: File) => {
-      if (isGrantPending) return;
+      if (signedOutRef.current || isGrantPending) return;
       const batch = startNewBatch();
       const reader = new FileReader();
       reader.onload = e => {
@@ -98,7 +117,7 @@ export function BulkCreditsTab() {
     (e: React.DragEvent) => {
       e.preventDefault();
       setIsDragging(false);
-      if (isGrantPending) return;
+      if (signedOutRef.current || isGrantPending) return;
       const file = e.dataTransfer.files[0];
       if (file) handleFile(file);
     },
@@ -108,7 +127,7 @@ export function BulkCreditsTab() {
   const handleDragOver = useCallback(
     (e: React.DragEvent) => {
       e.preventDefault();
-      if (!isGrantPending) setIsDragging(true);
+      if (!signedOutRef.current && !isGrantPending) setIsDragging(true);
     },
     [isGrantPending]
   );
@@ -127,7 +146,7 @@ export function BulkCreditsTab() {
   );
 
   const handleMatchUsers = () => {
-    if (parsedEmails.length === 0) return;
+    if (signedOutRef.current || parsedEmails.length === 0) return;
     const batch = batchRef.current;
     resetGrantCredits();
     matchUsersMutation.mutate(
@@ -152,7 +171,7 @@ export function BulkCreditsTab() {
   };
 
   const handleGrantCredits = () => {
-    if (!canManageCredits || matchedUsers.length === 0) return;
+    if (signedOutRef.current || !canManageCredits || matchedUsers.length === 0) return;
     const amount = parseFloat(amountUsd);
     if (isNaN(amount) || amount <= 0) {
       toast.error('Please enter a valid credit amount');
@@ -187,7 +206,7 @@ export function BulkCreditsTab() {
   };
 
   const handleClear = () => {
-    if (isGrantPending) return;
+    if (signedOutRef.current || isGrantPending) return;
     startNewBatch();
     setAmountUsd('');
     setExpirationDate('');
@@ -195,7 +214,7 @@ export function BulkCreditsTab() {
   };
 
   const handleDownloadSuccessful = () => {
-    if (!creditResults) return;
+    if (signedOutRef.current || !creditResults) return;
     const successfulEmails = creditResults.filter(r => r.success).map(r => r.email);
     if (successfulEmails.length === 0) {
       toast.error('No successful credits to export');
@@ -206,7 +225,7 @@ export function BulkCreditsTab() {
   };
 
   const handleDownloadFailed = () => {
-    if (!creditResults) return;
+    if (signedOutRef.current || !creditResults) return;
     const failedEmails = creditResults.filter(r => !r.success).map(r => r.email);
     if (failedEmails.length === 0) {
       toast.info('No failed credits to export');
@@ -217,10 +236,14 @@ export function BulkCreditsTab() {
   };
 
   const handleDownloadUnmatched = () => {
-    if (unmatchedEmails.length === 0) return;
+    if (signedOutRef.current || unmatchedEmails.length === 0) return;
     const csvContent = generateEmailsCsv(unmatchedEmails.map(u => u.email));
     downloadCsv(csvContent, 'unmatched-emails.csv');
   };
+
+  if (signedOut) {
+    return null;
+  }
 
   const isFormValid = matchedUsers.length > 0 && parseFloat(amountUsd) > 0;
 

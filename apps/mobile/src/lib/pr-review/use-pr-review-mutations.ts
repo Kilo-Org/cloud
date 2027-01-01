@@ -91,6 +91,10 @@ export function useReviewWriteScope(ref: ReviewWriteRef): ProviderPrScope {
   return 'platform' in ref ? { ref, organizationId: scope.organizationId } : scope;
 }
 
+function supportsHeadFence(platform: ProviderPrRef['platform']): boolean {
+  return platform === 'gitlab' || platform === 'bitbucket';
+}
+
 function usePrRefKeys(scope: ProviderPrScope) {
   const trpc = useTRPC();
   return {
@@ -221,10 +225,10 @@ export function useSubmitReviewMutation(ref: ReviewWriteRef) {
         // call so the batch compiles against the router input type the
         // client is typed against (provider-review-router.ts).
         const comments = vars.comments?.length ? vars.comments : undefined;
-        // The head fence is a Bitbucket-only field here: GitLab already keeps
-        // its existing request body and fingerprint bytes untouched.
         const expectedHeadSha =
-          scope.ref.platform === 'bitbucket' ? vars.expectedHeadSha : undefined;
+          supportsHeadFence(scope.ref.platform) && vars.expectedHeadSha
+            ? vars.expectedHeadSha
+            : undefined;
         const submitReviewInput = {
           ...providerWriteIdentity(scope),
           event: vars.event,
@@ -237,8 +241,11 @@ export function useSubmitReviewMutation(ref: ReviewWriteRef) {
               providerFingerprintInput(scope.ref, {
                 event: vars.event,
                 body: vars.body,
-                ...(expectedHeadSha ? { commitSha: expectedHeadSha } : {}),
                 comments,
+                // The shared submit_review field list folds the reviewed head
+                // SHA under `commitSha`; keep the frozen list unchanged while
+                // both sides rotate their key when the head moves.
+                ...(expectedHeadSha ? { commitSha: expectedHeadSha } : {}),
               })
             )
           ),

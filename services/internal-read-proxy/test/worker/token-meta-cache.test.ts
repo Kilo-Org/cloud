@@ -19,7 +19,9 @@ const okQuery = () => ({
 
 describe('token metadata cache recency', () => {
   it('keeps a recently used token cached across more than 512 distinct token insertions', async () => {
-    const baseNow = Math.floor(Date.now() / 60_000) * 60_000 + 1_000;
+    // Keep the injected clock ahead of the wall clock: lease deadlines computed from `nowMs`
+    // are compared against `Date.now()` when the admitted query starts.
+    const baseNow = Math.ceil(Date.now() / 60_000) * 60_000 + 1_000;
     const authDeps = fakeAuthDeps({}, 'admin-token-meta-cache');
     const dbLedger = tokenLedgerStub(env, config, 'db');
 

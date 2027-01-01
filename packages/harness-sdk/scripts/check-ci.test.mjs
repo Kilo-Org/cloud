@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
+import { readFileSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
 import { PassThrough } from 'node:stream';
 import { test } from 'node:test';
@@ -46,6 +47,24 @@ const signalSourceWith = () => {
 const writeCapture = () => {
   let text = '';
   return { write: chunk => (text += chunk), read: () => text };
+};
+
+const processIsAlive = pid => {
+  try {
+    process.kill(pid, 0);
+  } catch {
+    return false;
+  }
+  if (process.platform !== 'linux') {
+    return true;
+  }
+  try {
+    const stat = readFileSync(`/proc/${String(pid)}/stat`, 'utf8');
+    const state = stat.charAt(stat.lastIndexOf(')') + 2);
+    return state !== 'Z';
+  } catch {
+    return false;
+  }
 };
 
 test('defaultParallelism is bounded to 2..4', () => {
@@ -208,17 +227,14 @@ setInterval(() => {}, 1000);`,
       state.abort({ kind: 'signal', signal: 'SIGTERM' });
       const exit = await closed;
       assert.equal(exit.signal, 'SIGTERM');
-      let alive = true;
-      for (let attempt = 0; attempt < 100 && alive; attempt += 1) {
-        try {
-          process.kill(grandchild, 0);
-        } catch {
-          alive = false;
-          break;
-        }
+      for (let attempt = 0; attempt < 100 && processIsAlive(grandchild); attempt += 1) {
         await new Promise(resolve => setTimeout(resolve, 10));
       }
-      assert.equal(alive, false, 'grandchild in the process group should be dead');
+      assert.equal(
+        processIsAlive(grandchild),
+        false,
+        'grandchild in the process group should be dead'
+      );
     } finally {
       state.unregister(parent);
       try {

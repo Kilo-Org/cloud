@@ -144,7 +144,13 @@ test('full inventory covers every family with the real base preserved', () => {
   assert.deepEqual(inventory.families.lint, groups.lint_groups);
   assert.equal(inventory.families.uts.length, 6);
   assert.ok(inventory.families.workspaces.includes('cloudflare-sts#mint'));
-  assert.ok(inventory.families.workspaces.includes('cloudflare-uts#repo-script'));
+  for (let shard = 1; shard <= 4; shard++) {
+    assert.ok(
+      inventory.families.workspaces.includes(`cloudflare-uts#repo-script-${shard}`),
+      `repo-script-${shard}`
+    );
+  }
+  assert.ok(!inventory.families.workspaces.includes('cloudflare-uts#repo-script'));
   assert.ok(inventory.families.dedicated.includes('webhook-execution-callbacks'));
   for (const leg of [
     'ci-wiring (1/12)',

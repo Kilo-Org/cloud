@@ -1,7 +1,7 @@
 import * as z from 'zod';
 
-// The routing effort bands. The catalog variant vocabulary adds its own controls on top of
-// these; it takes the bands from here rather than restating them.
+// The routing effort bands. The catalog variant vocabulary is separate and broader:
+// it takes its efforts from `@kilocode/app-shared/model-variants`.
 export const REASONING_EFFORT_BANDS = ['minimal', 'low', 'medium', 'high'] as const;
 export type ReasoningEffort = (typeof REASONING_EFFORT_BANDS)[number];
 

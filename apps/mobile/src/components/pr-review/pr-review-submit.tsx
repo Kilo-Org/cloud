@@ -259,7 +259,9 @@ export function PrReviewSubmit(props: PrReviewSubmitProps) {
       const provider = buildProviderSubmitInput(body, fresh);
       const providerEvent = selectProviderReviewEvent(event);
       const includeHeadFence =
-        prRef?.platform === 'bitbucket' && providerEvent === 'approve' && headSha.length >= 6;
+        prRef?.platform === 'gitlab'
+          ? headSha.length > 0
+          : prRef?.platform === 'bitbucket' && providerEvent === 'approve' && headSha.length >= 6;
       await submitReview.mutateAsync(
         prRef
           ? {

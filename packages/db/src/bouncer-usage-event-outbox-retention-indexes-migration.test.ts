@@ -86,22 +86,6 @@ function recordingPurgeDb(rowCounts: (number | null)[]) {
   };
 }
 
-/**
- * Deterministic model of the delivered retention purge: an ordered index scan
- * visits expired entries in delivered_at order and stops at `limit`, while a
- * heap scan must read every retained delivered row and sort them.
- */
-function deliveredPurgeWork(
-  indexed: boolean,
-  retainedDeliveredRows: number,
-  expiredDeliveredRows: number,
-  limit: number
-): number {
-  const expired = Math.min(expiredDeliveredRows, limit);
-  if (indexed) return expired;
-  return retainedDeliveredRows + expired + Math.ceil((retainedDeliveredRows + expired) * 2);
-}
-
 describe('bouncer_usage_event_outbox retention indexes', () => {
   it('declares both partial retention indexes as concurrent in the schema', () => {
     const indexes = indexDefinitions(schema.bouncer_usage_event_outbox);
@@ -228,7 +212,7 @@ describe('bouncer_usage_event_outbox retention indexes', () => {
     expect(sql).not.toMatch(/CREATE (?:UNIQUE )?INDEX(?! CONCURRENTLY)/);
   });
 
-  it('matches the retention query predicates and bounds ordered index scan work', async () => {
+  it('matches the retention query predicates', async () => {
     const recorder = recordingPurgeDb([5, 2]);
     await expect(purgeExpiredBouncerUsageEvents(recorder.db, 75)).resolves.toEqual({
       deliveredPurged: 5,
@@ -267,19 +251,7 @@ describe('bouncer_usage_event_outbox retention indexes', () => {
       failedIndex.columns[0] === 'created_at' &&
       failedIndex.where?.sql === `"bouncer_usage_event_outbox"."status" = 'failed'`;
 
-    const retainedRows = 50_000;
-    const expiredRows = 100;
-    const limit = 100;
-
-    const indexedWork = deliveredPurgeWork(true, retainedRows, expiredRows, limit);
-    const unindexedWork = deliveredPurgeWork(false, retainedRows, expiredRows, limit);
     expect(deliveredIndexed).toBe(true);
     expect(failedIndexed).toBe(true);
-    expect(indexedWork).toBe(limit);
-    expect(indexedWork).toBeLessThan(unindexedWork / 100);
-
-    const actualWork = deliveredPurgeWork(deliveredIndexed, retainedRows, expiredRows, limit);
-    expect(actualWork).toBe(limit);
-    expect(actualWork).toBeLessThan(unindexedWork / 100);
   });
 });

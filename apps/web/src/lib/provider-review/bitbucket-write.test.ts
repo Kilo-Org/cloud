@@ -463,6 +463,44 @@ describe('submitReview', () => {
     expect(bitbucketCalls().some(call => call.init.method === 'POST')).toBe(false);
   });
 
+  it('reports a closed pull request before a moved head when approving with an expected head', async () => {
+    fetchMock.mockImplementation(async (url: string | URL) => {
+      const full = url.toString();
+      if (full.includes('token-service.example.com')) {
+        return jsonResponse({
+          status: 'available',
+          token: 'at-mock-token',
+          workspace: WORKSPACE,
+        });
+      }
+      const parsed = new URL(full);
+      if (parsed.pathname.endsWith('/pullrequests/12')) {
+        return jsonResponse({
+          ...openPr,
+          state: 'DECLINED',
+          source: { commit: { hash: 'f'.repeat(40) } },
+        });
+      }
+      return jsonResponse({});
+    });
+
+    const error = await captureRejection(
+      submitReview({
+        owner: ORG_OWNER,
+        workspace: 'acme',
+        repoSlug: 'repo',
+        prId: 12,
+        event: 'approve',
+        expectedHeadSha: HEAD_SHA,
+      })
+    );
+
+    expect(error.kind).toBe('bad_request');
+    expect(error.message).toBe('The pull request is closed.');
+    expect(bitbucketCalls().some(call => call.init.method === 'PUT')).toBe(false);
+    expect(bitbucketCalls().some(call => call.init.method === 'POST')).toBe(false);
+  });
+
   it('refuses to approve a non-open pull request before any write', async () => {
     fetchMock.mockImplementation(async (url: string | URL) => {
       const full = url.toString();
@@ -776,6 +814,44 @@ describe('submitReview', () => {
     expect(JSON.parse(String(effects[3].init.body))).toEqual({
       content: { raw: 'LGTM' },
     });
+  });
+
+  it('does not re-check the head for a comment-only inline batch with no summary body', async () => {
+    let prReads = 0;
+    fetchMock.mockImplementation(async (url: string | URL) => {
+      const full = url.toString();
+      if (full.includes('token-service.example.com')) {
+        return jsonResponse({
+          status: 'available',
+          token: 'at-mock-token',
+          workspace: WORKSPACE,
+        });
+      }
+      const parsed = new URL(full);
+      if (parsed.pathname.endsWith('/pullrequests/12')) {
+        prReads += 1;
+        return jsonResponse(
+          prReads === 1 ? openPr : { ...openPr, source: { commit: { hash: 'b'.repeat(40) } } }
+        );
+      }
+      if (parsed.pathname.endsWith('/comments')) {
+        return jsonResponse({ id: 101 });
+      }
+      return jsonResponse({});
+    });
+
+    const result = await submitReview({
+      owner: ORG_OWNER,
+      workspace: 'acme',
+      repoSlug: 'repo',
+      prId: 12,
+      event: 'comment',
+      expectedHeadSha: HEAD_SHA,
+      comments: [{ path: 'a.ts', side: 'RIGHT', line: 3, body: 'inline only' }],
+    });
+
+    expect(result).toEqual({ done: true, replayed: false });
+    expect(prReads).toBe(1);
   });
 
   it('a comment event with a batch and no body still posts the inline comments and clears approval', async () => {

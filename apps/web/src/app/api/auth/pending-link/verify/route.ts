@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import * as z from 'zod';
+import { captureException } from '@sentry/nextjs';
 import {
   EMAIL_VERIFICATION_CODE_PATTERN,
   PENDING_LINK_ERROR_CODES,
@@ -18,17 +19,9 @@ import {
   SIGN_IN_CODE_MAX_ATTEMPTS,
 } from '@kilocode/web-shared/lib/auth/magic-link-tokens';
 import { MAGIC_LINK_TOKEN_PURPOSE } from '@kilocode/web-shared/lib/auth/email-code-policy';
-import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
-import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
-import { accountMailboxProofStanding } from '@/lib/user';
-import { checkDomainSignInEligibility } from '@/lib/auth/email-signin-eligibility';
 import { isValidCallbackPath } from '@/lib/getSignInCallbackUrl';
-import {
-  clearPendingLinkCookie,
-  completePendingLink,
-  getPendingLinkBySecret,
-  readPendingLinkSecret,
-} from '@/lib/auth/pending-link';
+import { clearPendingLinkCookie, completePendingLink } from '@/lib/auth/pending-link';
+import { preflightPendingLinkEmailCode } from '@/lib/auth/pending-link-email-code-preflight';
 import { withRestTiming } from '@kilocode/web-shared/lib/observability/request-timing';
 import { isSameOriginSubmission } from '@/lib/auth/same-origin';
 import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
@@ -37,11 +30,39 @@ import {
   authAuditRequestFromHeaders,
   type AuthAuditAttempt,
 } from '@/lib/auth/auth-audit';
+import { safeDbErrorLog } from '@/lib/auth/safe-db-error-log';
+import { sanitizeErrorForTelemetry } from '@/lib/sanitize-error-for-telemetry';
 
+const VERIFY_PATH = '/api/auth/pending-link/verify';
 const bodySchema = z.object({
   code: z.string().regex(EMAIL_VERIFICATION_CODE_PATTERN),
 });
 const MAX_VERIFY_BODY_BYTES = 16 * 1024;
+
+/**
+ * Best-effort reservation release failures must stay observable without
+ * leaking the email, sign-in code, or challenge id that triggered them.
+ */
+function reportReleaseError(error: unknown, secrets: readonly string[]) {
+  const { errorName, code } = safeDbErrorLog(error);
+  console.error(
+    JSON.stringify({
+      event: 'pending_link_verify.cleanup_failed',
+      route: VERIFY_PATH,
+      operation: 'release_sign_in_code',
+      reason: 'email_settlement_error',
+      errorName,
+      ...(code ? { code } : {}),
+    })
+  );
+  captureException(sanitizeErrorForTelemetry(error, secrets), {
+    tags: {
+      route: VERIFY_PATH,
+      operation: 'release_sign_in_code',
+      reason: 'email_settlement_error',
+    },
+  });
+}
 
 async function attemptsLeft(challengeId: string): Promise<number | undefined> {
   const [row] = await db
@@ -53,14 +74,12 @@ async function attemptsLeft(challengeId: string): Promise<number | undefined> {
   return Math.max(0, SIGN_IN_CODE_MAX_ATTEMPTS - row.attempts);
 }
 
-export const POST = withRestTiming('/api/auth/pending-link/verify', async (request: Request) => {
+export const POST = withRestTiming(VERIFY_PATH, async (request: Request) => {
   // A refusal is recorded here; the link itself is recorded by
   // recordSignInMethodChange when completePendingLink attaches it.
   const attempt: AuthAuditAttempt = { action: 'auth.sign_in_method.link', skipSuccessRow: true };
-  return auditAuthRoute(
-    authAuditRequestFromHeaders(request.headers, '/api/auth/pending-link/verify'),
-    attempt,
-    () => verifyPendingLinkCode(request, attempt)
+  return auditAuthRoute(authAuditRequestFromHeaders(request.headers, VERIFY_PATH), attempt, () =>
+    verifyPendingLinkCode(request, attempt)
   );
 });
 
@@ -94,62 +113,9 @@ async function verifyPendingLinkCode(
     );
   }
 
-  const secret = await readPendingLinkSecret();
-  const row = secret ? await getPendingLinkBySecret(secret) : null;
-  if (!secret || !row) {
-    return NextResponse.json<PendingLinkErrorResponse>(
-      { error: PENDING_LINK_ERROR_CODES.expired },
-      { status: 404 }
-    );
-  }
-  attempt.userId = row.kilo_user_id;
-  attempt.method = row.provider;
-  if (!row.email_code_allowed) {
-    return NextResponse.json<PendingLinkErrorResponse>(
-      { error: PENDING_LINK_ERROR_CODES.emailCodeNotAllowed },
-      { status: 403 }
-    );
-  }
-
-  const user = await findUserById(row.kilo_user_id);
-  if (!user) {
-    return NextResponse.json<PendingLinkErrorResponse>(
-      { error: PENDING_LINK_ERROR_CODES.expired },
-      { status: 404 }
-    );
-  }
-  attempt.email = user.google_user_email;
-  if (isBlockedAccount(user)) {
-    return NextResponse.json<PendingLinkErrorResponse>(
-      { error: PENDING_LINK_ERROR_CODES.blocked },
-      { status: 403 }
-    );
-  }
-  const mailboxResult = accountMailboxProofStanding(db, user);
-  // Start the domain check alongside the mailbox gate, but settle its outcome
-  // so refusal paths can return without waiting on a check they do not need
-  // and a late rejection cannot go unhandled.
-  const domainResult = checkDomainSignInEligibility(user.google_user_email, {
-    knownExistingUser: user,
-  }).then(
-    value => ({ status: 'fulfilled' as const, value }),
-    reason => ({ status: 'rejected' as const, reason })
-  );
-  if (!(await mailboxResult).verified) {
-    return NextResponse.json<PendingLinkErrorResponse>(
-      { error: PENDING_LINK_ERROR_CODES.emailCodeNotAllowed },
-      { status: 403 }
-    );
-  }
-  const settledEligibility = await domainResult;
-  if (settledEligibility.status === 'rejected') throw settledEligibility.reason;
-  const eligibility = settledEligibility.value;
-  if (!eligibility.ok) {
-    return NextResponse.json<PendingLinkErrorResponse>(
-      { error: eligibility.errorCode },
-      { status: eligibility.status }
-    );
-  }
+  const preflight = await preflightPendingLinkEmailCode({ attempt });
+  if (!preflight.ok) return preflight.response;
+  const { secret, row, user } = preflight;
 
   if (!row.email_code_challenge_id) {
     return NextResponse.json<PendingLinkErrorResponse>(
@@ -219,7 +185,9 @@ async function verifyPendingLinkCode(
       parsed.data.code,
       challengeId,
       linkCodePurpose
-    ).catch(() => {});
+    ).catch(releaseError =>
+      reportReleaseError(releaseError, [user.google_user_email, parsed.data.code, challengeId])
+    );
     throw error;
   }
   if (!settled) {

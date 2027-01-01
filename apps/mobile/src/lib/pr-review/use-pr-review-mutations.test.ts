@@ -804,6 +804,28 @@ describe('useSubmitReviewMutation (s6 provider arms)', () => {
     );
   });
 
+  it('gitlab: forwards the reviewed head SHA in the input and the fingerprint', async () => {
+    scopeOverride = { ref: GITLAB_REF, organizationId: 'org-9' };
+    providerSubmitReviewMutateMock.mockResolvedValueOnce({ done: true, replayed: false });
+    useSubmitReviewMutation(GITLAB_REF);
+
+    await lastCapturedOptions?.mutationFn?.({
+      event: 'approve',
+      body: 'LGTM',
+      expectedHeadSha: 'abcdef123456',
+    });
+    expect(providerSubmitReviewMutateMock).toHaveBeenCalledWith({
+      ...GITLAB_IDENTITY,
+      event: 'approve',
+      body: 'LGTM',
+      expectedHeadSha: 'abcdef123456',
+      operationKey: 'hoisted-op-key',
+    });
+    expect(hoistedKeys.getKey).toHaveBeenCalledWith(
+      '{"resource":["gitlab","https://gl.example.com","group/sub/app",12],"event":"approve","body":"LGTM","commitSha":"abcdef123456"}'
+    );
+  });
+
   it('gitlab: an event-only review omits the body from the input and the fingerprint', async () => {
     scopeOverride = { ref: GITLAB_REF, organizationId: 'org-9' };
     providerSubmitReviewMutateMock.mockResolvedValueOnce({ done: true, replayed: false });

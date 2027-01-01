@@ -9,6 +9,7 @@ import {
   collectBitbucketWorkspaceRepositories,
   getMissingBitbucketWorkspaceAccessTokenScopes,
   hasBitbucketAccessTokenFamilyPrefix,
+  hasNonVisibleAscii,
   type BitbucketRepository,
   type BitbucketRepositoryTraversalErrorCode,
   type BitbucketWorkspaceAccessTokenRequiredScope,
@@ -148,14 +149,6 @@ export type ValidateBitbucketWorkspaceAccessTokenInput = {
   expectedWorkspaceUuid?: string;
   fetch?: typeof fetch;
 };
-
-function hasNonVisibleAscii(value: string): boolean {
-  for (let index = 0; index < value.length; index += 1) {
-    const code = value.charCodeAt(index);
-    if (code < 0x21 || code > 0x7e) return true;
-  }
-  return false;
-}
 
 function isValidBitbucketSlug(value: string): boolean {
   return BitbucketWorkspaceSlugSchema.safeParse(value).success;

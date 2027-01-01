@@ -34,7 +34,10 @@ export type AccountState =
       action: 'check' | 'resume';
       canSignOut: boolean;
       grant: AccountGrant | null;
-      /** The credential store could not be read; Reset clears it before checking again. */
+      /**
+       * The credential store could not be read or is malformed; Reset deletes only schema-corrupt
+       * stored session data before checking again.
+       */
       reset?: boolean;
     };
 

@@ -845,7 +845,10 @@ export function UtsApp({ target }: { readonly target: UtsTarget }): JSX.Element 
           return;
         }
         if (status.storage !== undefined) {
-          /* A rejected or malformed credential store: Retry re-reads it, Reset clears it. */
+          /*
+           * A rejected or malformed credential store: Retry re-reads it; Reset deletes corrupt data
+           * only.
+           */
           update({
             action: 'check',
             canSignOut: false,
@@ -1029,7 +1032,10 @@ export function UtsApp({ target }: { readonly target: UtsTarget }): JSX.Element 
     [runBarrier, startOperation, update]
   );
 
-  /* A credential store this build cannot read is cleared here, then checked again. */
+  /*
+   * A credential store this build cannot parse is cleared here, then checked again; a failed read
+   * stays untouched.
+   */
   const reset = useCallback((): void => {
     startOperation(
       async () => {

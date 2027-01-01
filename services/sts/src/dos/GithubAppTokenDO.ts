@@ -52,6 +52,7 @@ import { InfisicalClient } from '../infisical/client';
 import { MintingSecretCache } from '../infisical/minting-secret-cache';
 import { signManagerAssertion } from '../infisical/sign-manager-assertion';
 import { policyIndex } from '../policy';
+import { runWithRpcTraceContext, type RpcTraceContext } from '../trace';
 import { mintPolicyIdentityDigest, policyIdentityDigest, type PolicyIndex } from '../policy/load';
 import {
   GithubAppTokenGrantSchema,
@@ -396,7 +397,8 @@ export class GithubAppTokenDO extends DurableObject<Env> {
    */
   async mint(
     raw: GithubAppTokenMintRequest,
-    capability?: string
+    capability?: string,
+    traceContext?: RpcTraceContext
   ): Promise<GithubAppTokenMintResult> {
     if (
       await doCapabilityRefused(
@@ -412,6 +414,10 @@ export class GithubAppTokenDO extends DurableObject<Env> {
     if (this.#alarmRecoveryNeeded && !this.#servicingAlarm) {
       await this.#tryScheduleAlarm(Date.now(), false);
     }
+    return await runWithRpcTraceContext(traceContext, () => this.#mint(raw));
+  }
+
+  async #mint(raw: GithubAppTokenMintRequest): Promise<GithubAppTokenMintResult> {
     const input = GithubAppTokenMintRequestSchema.parse(raw);
     if (input.environment !== this.#config.environment) return UNAVAILABLE;
     const { caller } = input;

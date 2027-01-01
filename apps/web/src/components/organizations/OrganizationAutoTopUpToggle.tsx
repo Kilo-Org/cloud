@@ -51,8 +51,6 @@ export function OrganizationAutoTopUpToggle({ organizationId }: Props) {
   const currentThreshold = configData?.thresholdCents ?? DEFAULT_ORG_AUTO_TOP_UP_THRESHOLD_CENTS;
   const paymentMethodInfo = configData?.paymentMethod ?? null;
 
-  const [selectedAmount, setSelectedAmount] = useState<OrgAutoTopUpAmountCents>(currentAmount);
-
   const toggleMutation = useOrganizationAutoTopUpToggleMutation(organizationId);
 
   const changePaymentMethodMutation = useMutation(
@@ -102,7 +100,7 @@ export function OrganizationAutoTopUpToggle({ organizationId }: Props) {
     toggleMutation.mutate({
       organizationId,
       currentEnabled: !checked,
-      amountCents: selectedAmount,
+      amountCents: currentAmount,
     });
   };
 
@@ -116,7 +114,6 @@ export function OrganizationAutoTopUpToggle({ organizationId }: Props) {
 
   const handleAmountChange = (value: string) => {
     const amountCents = parseInt(value, 10) as OrgAutoTopUpAmountCents;
-    setSelectedAmount(amountCents);
     if (enabled) {
       updateAmountMutation.mutate({ organizationId, amountCents });
     }
@@ -132,8 +129,6 @@ export function OrganizationAutoTopUpToggle({ organizationId }: Props) {
     changePaymentMethodMutation.isPending ||
     updateAmountMutation.isPending ||
     updateThresholdMutation.isPending;
-
-  const displayAmount = enabled ? currentAmount : selectedAmount;
 
   if (isLoading) {
     return (
@@ -185,7 +180,7 @@ export function OrganizationAutoTopUpToggle({ organizationId }: Props) {
           <span>Automatically top up</span>
         </Label>
         <Select
-          value={String(displayAmount)}
+          value={String(currentAmount)}
           onValueChange={handleAmountChange}
           disabled={isPending}
         >

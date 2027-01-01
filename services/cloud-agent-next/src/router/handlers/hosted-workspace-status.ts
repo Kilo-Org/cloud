@@ -180,7 +180,10 @@ async function readWorkspaceRuntime(
   if (sandboxId !== null) {
     try {
       const stub = getSandboxControlStub(ctx.env, sandboxId) as unknown as ControlPlaneSandboxPeer;
-      const direct = await stub.getWorkspaceSandboxStatus();
+      const direct =
+        stub.getWorkspaceSandboxRuntime === undefined
+          ? await stub.getWorkspaceSandboxStatus()
+          : await stub.getWorkspaceSandboxRuntime();
       return direct.runtime;
     } catch {
       // Fall through to the session projection; a transient DO error must not

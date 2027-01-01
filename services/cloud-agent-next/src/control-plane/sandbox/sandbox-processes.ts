@@ -1,5 +1,6 @@
 import { and, desc, eq, gt, inArray, isNotNull, isNull, lt, ne, or, sql } from 'drizzle-orm';
 import type { drizzle } from 'drizzle-orm/durable-sqlite';
+import type { SQLiteColumn } from 'drizzle-orm/sqlite-core';
 import {
   SANDBOX_PROCESS_INVENTORY_MAX,
   type SandboxProcessInventoryEntry,
@@ -15,6 +16,28 @@ const TERMINAL_PRUNE_INTERVAL_MS = 5 * 60_000;
 const LIVE_PROCESS_STATES = ['starting', 'running'];
 /** Bounded inventory slice: all live rows (at most the admission cap) plus recent terminal rows. */
 const SANDBOX_PROCESS_LIST_LIMIT = Math.max(200, SANDBOX_PROCESS_INVENTORY_MAX);
+/** Each terminal probe is bounded independently, then merged with every live row. */
+const SANDBOX_PROCESS_TERMINAL_LIST_LIMIT = SANDBOX_PROCESS_LIST_LIMIT;
+/** Output sequence coalescing interval and per-database pending process bound. */
+const OUTPUT_SEQ_FLUSH_INTERVAL_MS = 50;
+const OUTPUT_SEQ_PENDING_MAX = SANDBOX_PROCESS_INVENTORY_MAX;
+
+type PendingOutputSequences = {
+  maxSeqByPid: Map<string, number>;
+  timer: ReturnType<typeof setTimeout> | null;
+};
+
+const pendingOutputSequences = new WeakMap<object, PendingOutputSequences>();
+
+/**
+ * Coalescing state belongs to the underlying Durable Object storage, not the
+ * drizzle wrapper: helpers and RPC paths may construct separate database
+ * wrappers over the same storage and must observe the same pending marks.
+ */
+function outputSequenceKey(db: SandboxProcessDatabase): object {
+  const client = (db as unknown as { $client?: object }).$client;
+  return client ?? db;
+}
 
 /** Last time each database pruned terminal rows from the heartbeat path. */
 const lastTerminalPruneAt = new WeakMap<SandboxProcessDatabase, number>();
@@ -45,6 +68,12 @@ export type SandboxProcessRecord = {
 
 /** A listed process omits `argv`, which the bounded list query does not select. */
 export type SandboxProcessListRecord = Omit<SandboxProcessRecord, 'argv'>;
+
+/** The public process-list projection: only fields the `/v1` process route presents. */
+export type SandboxProcessSummaryRecord = Pick<
+  SandboxProcessRecord,
+  'pid' | 'status' | 'exitCode' | 'signal' | 'startedAt' | 'endedAt'
+>;
 
 type SandboxProcessRow = typeof sandboxProcessesTable.$inferSelect;
 
@@ -82,6 +111,7 @@ export function readSandboxProcess(
   db: SandboxProcessDatabase,
   pid: string
 ): SandboxProcessRecord | null {
+  flushSandboxProcessOutputs(db);
   const row = db
     .select()
     .from(sandboxProcessesTable)
@@ -100,6 +130,7 @@ export function readSandboxProcessStatus(
   db: SandboxProcessDatabase,
   pid: string
 ): SandboxProcessStatus | null {
+  flushSandboxProcessOutputs(db);
   const row = db
     .select({
       status: sandboxProcessesTable.status,
@@ -196,54 +227,140 @@ function findSandboxProcessByIdempotencyKey(
   return row === undefined ? null : projectSandboxProcessStart(row);
 }
 
-export function listSandboxProcesses(db: SandboxProcessDatabase): SandboxProcessListRecord[] {
+const sandboxProcessListColumns = {
+  pid: sandboxProcessesTable.pid,
+  idempotencyKey: sandboxProcessesTable.idempotency_key,
+  requestSha256: sandboxProcessesTable.request_sha256,
+  cwd: sandboxProcessesTable.cwd,
+  status: sandboxProcessesTable.status,
+  allocationGeneration: sandboxProcessesTable.allocation_generation,
+  startedAt: sandboxProcessesTable.started_at,
+  endedAt: sandboxProcessesTable.ended_at,
+  exitCode: sandboxProcessesTable.exit_code,
+  signal: sandboxProcessesTable.signal,
+  timedOut: sandboxProcessesTable.timed_out,
+  error: sandboxProcessesTable.error,
+  lastSeq: sandboxProcessesTable.last_seq,
+  pendingSignal: sandboxProcessesTable.pending_signal,
+  pendingSignalExpiresAt: sandboxProcessesTable.pending_signal_expires_at,
+  pendingSignalRequestId: sandboxProcessesTable.pending_signal_request_id,
+  updatedAt: sandboxProcessesTable.updated_at,
+};
+
+const sandboxProcessSummaryColumns = {
+  pid: sandboxProcessesTable.pid,
+  status: sandboxProcessesTable.status,
+  exitCode: sandboxProcessesTable.exit_code,
+  signal: sandboxProcessesTable.signal,
+  startedAt: sandboxProcessesTable.started_at,
+  endedAt: sandboxProcessesTable.ended_at,
+};
+
+type SandboxProcessListRow = {
+  pid: string;
+  idempotencyKey: string | null;
+  requestSha256: string | null;
+  cwd: string | null;
+  status: string;
+  allocationGeneration: string | null;
+  startedAt: number | null;
+  endedAt: number | null;
+  exitCode: number | null;
+  signal: string | null;
+  timedOut: boolean;
+  error: string | null;
+  lastSeq: number;
+  pendingSignal: string | null;
+  pendingSignalExpiresAt: number | null;
+  pendingSignalRequestId: string | null;
+  updatedAt: number;
+};
+
+type SandboxProcessSummaryRow = {
+  pid: string;
+  status: string;
+  exitCode: number | null;
+  signal: string | null;
+  startedAt: number | null;
+  endedAt: number | null;
+};
+
+function boundedProcessRows<T>(
+  db: SandboxProcessDatabase,
+  columns: Record<string, SQLiteColumn>,
+  status: SandboxProcessRecordState,
+  limit: number
+): T[] {
   return db
-    .select({
-      pid: sandboxProcessesTable.pid,
-      idempotencyKey: sandboxProcessesTable.idempotency_key,
-      requestSha256: sandboxProcessesTable.request_sha256,
-      cwd: sandboxProcessesTable.cwd,
-      status: sandboxProcessesTable.status,
-      allocationGeneration: sandboxProcessesTable.allocation_generation,
-      startedAt: sandboxProcessesTable.started_at,
-      endedAt: sandboxProcessesTable.ended_at,
-      exitCode: sandboxProcessesTable.exit_code,
-      signal: sandboxProcessesTable.signal,
-      timedOut: sandboxProcessesTable.timed_out,
-      error: sandboxProcessesTable.error,
-      lastSeq: sandboxProcessesTable.last_seq,
-      pendingSignal: sandboxProcessesTable.pending_signal,
-      pendingSignalExpiresAt: sandboxProcessesTable.pending_signal_expires_at,
-      pendingSignalRequestId: sandboxProcessesTable.pending_signal_request_id,
-      updatedAt: sandboxProcessesTable.updated_at,
-    })
+    .select(columns)
     .from(sandboxProcessesTable)
-    .orderBy(
-      sql`case when ${sandboxProcessesTable.status} in ('starting', 'running') then 0 else 1 end`,
-      desc(sandboxProcessesTable.started_at)
-    )
-    .limit(SANDBOX_PROCESS_LIST_LIMIT)
-    .all()
-    .map(row => ({
+    .where(eq(sandboxProcessesTable.status, status))
+    .orderBy(desc(sandboxProcessesTable.ended_at))
+    .limit(limit)
+    .all() as unknown as T[];
+}
+
+function collectProcessListRows<T extends { startedAt: number | null; endedAt: number | null }>(
+  db: SandboxProcessDatabase,
+  columns: Record<string, SQLiteColumn>
+): T[] {
+  flushSandboxProcessOutputs(db);
+  const live = [
+    ...boundedProcessRows<T>(db, columns, 'starting', SANDBOX_PROCESS_LIST_LIMIT),
+    ...boundedProcessRows<T>(db, columns, 'running', SANDBOX_PROCESS_LIST_LIMIT),
+  ];
+  const terminal = [
+    ...boundedProcessRows<T>(db, columns, 'exited', SANDBOX_PROCESS_TERMINAL_LIST_LIMIT),
+    ...boundedProcessRows<T>(db, columns, 'lost', SANDBOX_PROCESS_TERMINAL_LIST_LIMIT),
+  ].sort((left, right) => {
+    const ended = (right.endedAt ?? -1) - (left.endedAt ?? -1);
+    if (ended !== 0) return ended;
+    return (right.startedAt ?? 0) - (left.startedAt ?? 0);
+  });
+  const terminalBudget = Math.max(0, SANDBOX_PROCESS_LIST_LIMIT - live.length);
+  const selected = [
+    ...live.slice(0, SANDBOX_PROCESS_LIST_LIMIT),
+    ...terminal.slice(0, terminalBudget),
+  ];
+  return selected.sort((left, right) => (left.startedAt ?? 0) - (right.startedAt ?? 0));
+}
+
+export function listSandboxProcesses(db: SandboxProcessDatabase): SandboxProcessListRecord[] {
+  return collectProcessListRows<SandboxProcessListRow>(db, sandboxProcessListColumns).map(row => ({
+    pid: row.pid,
+    idempotencyKey: row.idempotencyKey,
+    requestSha256: row.requestSha256,
+    cwd: row.cwd,
+    status: row.status as SandboxProcessRecordState,
+    allocationGeneration: row.allocationGeneration,
+    startedAt: row.startedAt,
+    endedAt: row.endedAt,
+    exitCode: row.exitCode,
+    signal: row.signal,
+    timedOut: row.timedOut,
+    error: row.error,
+    lastSeq: row.lastSeq,
+    pendingSignal: row.pendingSignal,
+    pendingSignalExpiresAt: row.pendingSignalExpiresAt,
+    pendingSignalRequestId: row.pendingSignalRequestId,
+    updatedAt: row.updatedAt,
+  }));
+}
+
+/** Bounded public process-list projection without unrelated row fields. */
+export function listSandboxProcessSummaries(
+  db: SandboxProcessDatabase
+): SandboxProcessSummaryRecord[] {
+  return collectProcessListRows<SandboxProcessSummaryRow>(db, sandboxProcessSummaryColumns).map(
+    row => ({
       pid: row.pid,
-      idempotencyKey: row.idempotencyKey,
-      requestSha256: row.requestSha256,
-      cwd: row.cwd,
       status: row.status as SandboxProcessRecordState,
-      allocationGeneration: row.allocationGeneration,
-      startedAt: row.startedAt,
-      endedAt: row.endedAt,
       exitCode: row.exitCode,
       signal: row.signal,
-      timedOut: row.timedOut,
-      error: row.error,
-      lastSeq: row.lastSeq,
-      pendingSignal: row.pendingSignal,
-      pendingSignalExpiresAt: row.pendingSignalExpiresAt,
-      pendingSignalRequestId: row.pendingSignalRequestId,
-      updatedAt: row.updatedAt,
-    }))
-    .sort((left, right) => (left.startedAt ?? 0) - (right.startedAt ?? 0));
+      startedAt: row.startedAt,
+      endedAt: row.endedAt,
+    })
+  );
 }
 
 /** Processes a snapshot capture must fence against: they can still write. */
@@ -317,6 +434,7 @@ export function nextRunningSandboxProcessSignalExpiry(
 }
 
 export function liveSandboxProcesses(db: SandboxProcessDatabase): SandboxProcessRecord[] {
+  flushSandboxProcessOutputs(db);
   return db
     .select()
     .from(sandboxProcessesTable)
@@ -389,6 +507,7 @@ export function classifySandboxProcessStart(
   | { kind: 'replayed'; record: SandboxProcessStartRecord }
   | { kind: 'conflict'; existing: SandboxProcessStartRecord }
   | null {
+  flushSandboxProcessOutputs(db);
   pruneTerminalSandboxProcesses(db, input.startedAt);
   const existing = readSandboxProcessStart(db, input.pid);
   if (existing !== null && existing.idempotencyKey !== input.idempotencyKey)
@@ -411,6 +530,7 @@ export function recordSandboxProcessStart(
   db: SandboxProcessDatabase,
   input: RecordProcessStartInput
 ): { kind: 'created'; record: SandboxProcessRecord } {
+  invalidatePendingOutput(db, input.pid);
   db.insert(sandboxProcessesTable)
     .values({
       pid: input.pid,
@@ -461,6 +581,7 @@ export function markSandboxProcessRunning(
   pid: string,
   allocationId?: string
 ): void {
+  flushSandboxProcessOutputs(db);
   const now = Date.now();
   const transitionable =
     allocationId === undefined
@@ -483,17 +604,91 @@ export function markSandboxProcessRunning(
     .run();
 }
 
+function pendingOutputState(db: SandboxProcessDatabase): PendingOutputSequences {
+  const key = outputSequenceKey(db);
+  let state = pendingOutputSequences.get(key);
+  if (state === undefined) {
+    state = { maxSeqByPid: new Map(), timer: null };
+    pendingOutputSequences.set(key, state);
+  }
+  return state;
+}
+
+function scheduleOutputFlush(db: SandboxProcessDatabase, state: PendingOutputSequences): void {
+  if (state.timer !== null) return;
+  const timer = setTimeout(() => {
+    const active = pendingOutputSequences.get(outputSequenceKey(db));
+    if (active === undefined || active.timer !== timer) return;
+    active.timer = null;
+    flushSandboxProcessOutputs(db);
+  }, OUTPUT_SEQ_FLUSH_INTERVAL_MS);
+  (timer as unknown as { unref?: () => void }).unref?.();
+  state.timer = timer;
+}
+
+function invalidatePendingOutput(db: SandboxProcessDatabase, pid: string): void {
+  const state = pendingOutputSequences.get(outputSequenceKey(db));
+  if (state === undefined) return;
+  state.maxSeqByPid.delete(pid);
+  if (state.maxSeqByPid.size === 0 && state.timer !== null) {
+    clearTimeout(state.timer);
+    state.timer = null;
+  }
+}
+
+function invalidateAllPendingOutput(db: SandboxProcessDatabase): void {
+  const state = pendingOutputSequences.get(outputSequenceKey(db));
+  if (state === undefined) return;
+  if (state.timer !== null) {
+    clearTimeout(state.timer);
+    state.timer = null;
+  }
+  state.maxSeqByPid.clear();
+}
+
+/**
+ * Writes every coalesced output sequence high-water mark for a database. Failed
+ * rows stay pending for the next interval or barrier; a later lower sequence
+ * can never lower an already recorded mark.
+ */
+export function flushSandboxProcessOutputs(db: SandboxProcessDatabase): boolean {
+  const state = pendingOutputSequences.get(outputSequenceKey(db));
+  if (state === undefined) return true;
+  if (state.timer !== null) {
+    clearTimeout(state.timer);
+    state.timer = null;
+  }
+  if (state.maxSeqByPid.size === 0) return true;
+  let failed = false;
+  for (const [pid, maxSeq] of [...state.maxSeqByPid]) {
+    try {
+      const nextSeq = maxSeq + 1;
+      db.update(sandboxProcessesTable)
+        .set({ last_seq: nextSeq, updated_at: Date.now() })
+        .where(and(eq(sandboxProcessesTable.pid, pid), lt(sandboxProcessesTable.last_seq, nextSeq)))
+        .run();
+      if (state.maxSeqByPid.get(pid) === maxSeq) state.maxSeqByPid.delete(pid);
+    } catch {
+      failed = true;
+    }
+  }
+  if (state.maxSeqByPid.size > 0) scheduleOutputFlush(db, state);
+  return !failed;
+}
+
 export function recordSandboxProcessOutput(
   db: SandboxProcessDatabase,
   input: { pid: string; seq: number }
 ): void {
-  const nextSeq = input.seq + 1;
-  db.update(sandboxProcessesTable)
-    .set({ last_seq: nextSeq, updated_at: Date.now() })
-    .where(
-      and(eq(sandboxProcessesTable.pid, input.pid), lt(sandboxProcessesTable.last_seq, nextSeq))
-    )
-    .run();
+  const state = pendingOutputState(db);
+  if (!state.maxSeqByPid.has(input.pid) && state.maxSeqByPid.size >= OUTPUT_SEQ_PENDING_MAX) {
+    // Flush instead of dropping pending work when the bounded map is full.
+    flushSandboxProcessOutputs(db);
+  }
+  const pending = state.maxSeqByPid.get(input.pid);
+  if (pending !== undefined && input.seq <= pending) return;
+  state.maxSeqByPid.set(input.pid, input.seq);
+  scheduleOutputFlush(db, state);
 }
 
 export function recordSandboxProcessExit(
@@ -507,6 +702,7 @@ export function recordSandboxProcessExit(
     endedAt: number;
   }
 ): SandboxProcessRecord | null {
+  flushSandboxProcessOutputs(db);
   // A terminal frame is authoritative for the exact allocation the DO has
   // already fenced by generation. It corrects a row the live inventory reported
   // lost, so a recoverable exit is not thrown away. An already exited row is
@@ -622,6 +818,7 @@ export function reconcileSandboxProcesses(
   now: number = Date.now(),
   allocationId?: string
 ): ProcessInventoryReconciliation {
+  flushSandboxProcessOutputs(db);
   const reported = new Map(inventory.map(entry => [entry.processId, entry.status]));
   const live = inArray(sandboxProcessesTable.status, LIVE_PROCESS_STATES);
   const known = new Map(
@@ -807,6 +1004,7 @@ export function abandonSandboxProcesses(
   db: SandboxProcessDatabase,
   now: number = Date.now()
 ): string[] {
+  flushSandboxProcessOutputs(db);
   return db
     .update(sandboxProcessesTable)
     .set({
@@ -825,12 +1023,16 @@ export function abandonSandboxProcesses(
 
 /** Releases an admission after the wrapper confirms no process started. */
 export function deleteSandboxProcess(db: SandboxProcessDatabase, pid: string): void {
+  flushSandboxProcessOutputs(db);
   db.delete(sandboxProcessesTable)
     .where(and(eq(sandboxProcessesTable.pid, pid), eq(sandboxProcessesTable.status, 'starting')))
     .run();
+  invalidatePendingOutput(db, pid);
 }
 
 export function deleteSandboxProcesses(db: SandboxProcessDatabase): void {
+  flushSandboxProcessOutputs(db);
   lastTerminalPruneAt.delete(db);
   db.delete(sandboxProcessesTable).where(isNotNull(sandboxProcessesTable.pid)).run();
+  invalidateAllPendingOutput(db);
 }

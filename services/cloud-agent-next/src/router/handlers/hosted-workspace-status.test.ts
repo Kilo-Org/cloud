@@ -9,11 +9,15 @@ import {
 
 const mocks = vi.hoisted(() => ({
   getSession: vi.fn(),
+  getControl: vi.fn(),
   getDb: vi.fn(),
   hasOrganizationAccess: vi.fn(),
 }));
 vi.mock('../../sandbox-session/session-stub', () => ({
   getSandboxSessionStub: mocks.getSession,
+}));
+vi.mock('../../sandbox-control/stub', () => ({
+  getSandboxControlStub: mocks.getControl,
 }));
 vi.mock('../../db/pg', () => ({ getPgDb: mocks.getDb }));
 vi.mock('@kilocode/worker-utils', async importOriginal => {
@@ -387,6 +391,66 @@ describe('getHostedWorkspaceStatus', () => {
     expect(test.getWorkspaceRuntimeStatus).not.toHaveBeenCalled();
     expect(mocks.getSession).not.toHaveBeenCalled();
     expect(test.select).not.toHaveBeenCalled();
+  });
+
+  it('reads hosted runtime status through the runtime-only sandbox RPC', async () => {
+    const test = fixture({
+      status: status({ sandboxId: 'sandbox-runtime-only' }),
+    });
+    const runtime = {
+      sandbox: sleepSnapshot,
+      billing: {
+        payer: { type: 'user', id: userId },
+        actor: { type: 'user', id: userId },
+        onBehalfOf: null,
+        sku: 'cloud-agent-standard',
+        blocked: false,
+        enforcementRequested: true,
+        intervalStartedAt: null,
+        meterInstanceId: 'sbx-meter',
+      },
+    };
+    const getWorkspaceSandboxRuntime = vi.fn(async () => ({ runtime }));
+    const getWorkspaceSandboxStatus = vi.fn(async () => ({
+      runtime,
+      workspace: null,
+      persistence: 'ephemeral' as const,
+      processes: [],
+    }));
+    mocks.getControl.mockReturnValue({
+      getWorkspaceSandboxRuntime,
+      getWorkspaceSandboxStatus,
+    });
+
+    const result = await test.caller.getHostedWorkspaceStatus({ workspaceId });
+
+    expect(result.compute).toMatchObject({ status: 'sleeping', detailCode: 'sandbox_stopped' });
+    expect(result.billing).toMatchObject({ sku: 'cloud-agent-standard', blocked: false });
+    expect(getWorkspaceSandboxRuntime).toHaveBeenCalledTimes(1);
+    expect(getWorkspaceSandboxStatus).not.toHaveBeenCalled();
+    expect(test.getWorkspaceRuntimeStatus).not.toHaveBeenCalled();
+  });
+
+  it('falls back to the session projection when the sandbox runtime RPC fails', async () => {
+    const test = fixture({
+      status: status({ sandboxId: 'sandbox-unavailable' }),
+    });
+    mocks.getControl.mockReturnValue({
+      getWorkspaceSandboxRuntime: vi.fn(async () => {
+        throw new Error('sandbox unavailable');
+      }),
+      getWorkspaceSandboxStatus: vi.fn(async () => ({
+        runtime: null,
+        workspace: null,
+        persistence: 'ephemeral',
+        processes: [],
+      })),
+    });
+
+    const result = await test.caller.getHostedWorkspaceStatus({ workspaceId });
+
+    expect(result.compute).toMatchObject({ status: 'sleeping' });
+    expect(test.getWorkspaceRuntimeStatus).toHaveBeenCalledTimes(1);
   });
 
   it('requires the current organization to match the workspace scope', async () => {

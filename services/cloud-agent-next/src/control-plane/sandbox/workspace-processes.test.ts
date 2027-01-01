@@ -14,18 +14,27 @@ import {
   acknowledgeSandboxProcessSignal,
   classifySandboxProcessStart,
   countLiveSandboxProcesses,
+  deleteSandboxProcess,
+  flushSandboxProcessOutputs,
   hasLiveSandboxProcesses,
+  listSandboxProcesses,
   liveSandboxProcessPidsForAllocation,
   nextRunningSandboxProcessSignalExpiry,
   pendingSandboxProcessSignals,
   readSandboxProcess,
+  readSandboxProcessStatus,
   reconcileSandboxProcesses,
   recordSandboxProcessExit,
+  recordSandboxProcessOutput,
   recordSandboxProcessStart,
   type SandboxProcessDatabase,
 } from './sandbox-processes.js';
 import { WorkspaceProcesses } from './workspace-processes.js';
-import { finishWrapperHello, handleWrapperFrame } from './wrapper-frames.js';
+import {
+  finishWrapperHello,
+  handleSandboxDataFrame,
+  handleWrapperFrame,
+} from './wrapper-frames.js';
 
 const row = (index: number) => ({
   pid: `p-${index}`,
@@ -865,7 +874,12 @@ describe('sandbox process narrow hot-path reads', () => {
     addProcess({ pid: 'live-starting', status: 'starting', startedAt: 10 });
     addProcess({ pid: 'live-running', status: 'running', startedAt: 20 });
     for (let index = 0; index < 250; index += 1) {
-      addProcess({ pid: `term-${index}`, status: 'exited', startedAt: 100 + index });
+      addProcess({
+        pid: `term-${index}`,
+        status: 'exited',
+        startedAt: 100 + index,
+        endedAt: 100 + index,
+      });
     }
     const processes = new WorkspaceProcesses({} as never, db, {} as never);
     statements.length = 0;
@@ -895,6 +909,84 @@ describe('sandbox process narrow hot-path reads', () => {
         listed[index - 1]!.startedAt ?? 0
       );
     }
+  });
+
+  it('lists bounded indexed live and terminal probes as the public summary projection', async () => {
+    const { db, sqlite, statements, addProcess } = await sqliteFixture();
+    addProcess({ pid: 'live-starting', status: 'starting', startedAt: 10 });
+    addProcess({ pid: 'live-running', status: 'running', startedAt: 20 });
+    for (let index = 0; index < 150; index += 1) {
+      addProcess({
+        pid: `exited-${index}`,
+        status: 'exited',
+        startedAt: 100 + index,
+        endedAt: 1_000 + index,
+      });
+    }
+    for (let index = 0; index < 100; index += 1) {
+      addProcess({
+        pid: `lost-${index}`,
+        status: 'lost',
+        startedAt: 500 + index,
+        endedAt: 5_000 + index,
+      });
+    }
+    const processes = new WorkspaceProcesses({} as never, db, {} as never);
+    statements.length = 0;
+
+    const listed = processes.list();
+
+    const selects = statements.filter(
+      statement => /^\s*select\b/i.test(statement.sql) && /sandbox_processes/i.test(statement.sql)
+    );
+    expect(selects).toHaveLength(4);
+    expect(selects.some(statement => statement.params.includes('exited'))).toBe(true);
+    expect(selects.some(statement => statement.params.includes('lost'))).toBe(true);
+    for (const statement of selects) {
+      expect(statement.sql).not.toMatch(/argv_json/i);
+      expect(statement.sql).toMatch(/order by/i);
+      expect(statement.sql).toMatch(/limit/i);
+      const plan = sqlite
+        .prepare(`EXPLAIN QUERY PLAN ${statement.sql}`)
+        .all(...(statement.params as SQLInputValue[]));
+      const details = plan.map(row => {
+        const detail = (row as { detail?: unknown }).detail;
+        return typeof detail === 'string' ? detail : '';
+      });
+      expect(details.some(detail => detail.includes('sandbox_processes_status_ended_at_idx'))).toBe(
+        true
+      );
+      expect(details.some(detail => /^SCAN sandbox_processes\b/i.test(detail))).toBe(false);
+      expect(details.some(detail => /TEMP B-TREE/i.test(detail))).toBe(false);
+    }
+
+    expect(listed.length).toBeLessThanOrEqual(200);
+    expect(listed.map(record => record.pid)).toEqual(
+      expect.arrayContaining(['live-starting', 'live-running', 'lost-99', 'exited-149'])
+    );
+    expect(listed.map(record => record.pid)).not.toContain('exited-0');
+    expect(Object.keys(listed[0]!).sort()).toEqual([
+      'endedAt',
+      'exitCode',
+      'pid',
+      'signal',
+      'startedAt',
+      'status',
+    ]);
+    for (let index = 1; index < listed.length; index += 1) {
+      expect(listed[index]!.startedAt ?? 0).toBeGreaterThanOrEqual(
+        listed[index - 1]!.startedAt ?? 0
+      );
+    }
+
+    const full = listSandboxProcesses(db);
+    expect(full.find(record => record.pid === 'live-running')).toMatchObject({
+      pid: 'live-running',
+      status: 'running',
+      lastSeq: 0,
+    });
+    expect(full[0]).toHaveProperty('idempotencyKey');
+    expect(full[0]).toHaveProperty('pendingSignal');
   });
 
   it('validates signals with a narrow process read without selecting argv_json', async () => {
@@ -939,6 +1031,204 @@ describe('sandbox process narrow hot-path reads', () => {
           !/argv_json/i.test(statement.sql)
       )
     ).toBe(true);
+  });
+});
+
+describe('sandbox process output sequence coalescing', () => {
+  const outputFrame = (pid: string, seq: number) =>
+    JSON.stringify({
+      type: 'sandbox.process.output',
+      processId: pid,
+      seq,
+      stream: 'stdout',
+      data: Buffer.from('x').toString('base64'),
+    });
+
+  const frameOwners = {
+    io: { acceptData: () => {} },
+    processes: { acceptOutput: () => {} },
+  };
+
+  it('coalesces output frames into one high-water write and flushes on reads and exit', async () => {
+    const { db, sqlite, statements, addProcess } = await sqliteFixture();
+    addProcess({
+      pid: 'p-stream',
+      status: 'running',
+      allocationGeneration: 'alloc-1',
+      startedAt: 1,
+    });
+    statements.length = 0;
+
+    for (const seq of [0, 1, 2]) {
+      expect(handleSandboxDataFrame(db, frameOwners as never, outputFrame('p-stream', seq))).toBe(
+        true
+      );
+    }
+    expect(statements.filter(statement => /^\s*update\b/i.test(statement.sql))).toHaveLength(0);
+    expect(
+      (
+        sqlite.prepare('SELECT last_seq FROM sandbox_processes WHERE pid = ?').get('p-stream') as {
+          last_seq: number;
+        }
+      ).last_seq
+    ).toBe(0);
+
+    // Out-of-order and lower sequences never lower the pending high-water mark.
+    for (const seq of [6, 3, 5]) {
+      handleSandboxDataFrame(db, frameOwners as never, outputFrame('p-stream', seq));
+    }
+    expect(statements.filter(statement => /^\s*update\b/i.test(statement.sql))).toHaveLength(0);
+
+    const status = readSandboxProcessStatus(db, 'p-stream');
+    expect(status?.lastSeq).toBe(7);
+    const updates = statements.filter(statement => /^\s*update\b/i.test(statement.sql));
+    expect(updates).toHaveLength(1);
+    expect(updates[0]!.sql).toMatch(/last_seq/i);
+
+    handleSandboxDataFrame(db, frameOwners as never, outputFrame('p-stream', 9));
+    const exited = recordSandboxProcessExit(db, {
+      pid: 'p-stream',
+      exitCode: 0,
+      signal: null,
+      timedOut: false,
+      error: null,
+      endedAt: 2_000,
+    });
+    expect(exited).toMatchObject({ status: 'exited', lastSeq: 10 });
+    expect(readSandboxProcessStatus(db, 'p-stream')).toMatchObject({
+      status: 'exited',
+      lastSeq: 10,
+    });
+  });
+
+  it('shares pending output across database wrappers over the same storage', async () => {
+    const { db, storage, addProcess } = await sqliteFixture();
+    addProcess({ pid: 'p-wrapper', status: 'running', startedAt: 1 });
+    recordSandboxProcessOutput(db, { pid: 'p-wrapper', seq: 4 });
+    const otherDb = drizzle(storage);
+    expect(readSandboxProcessStatus(otherDb, 'p-wrapper')?.lastSeq).toBe(5);
+    expect(flushSandboxProcessOutputs(db)).toBe(true);
+  });
+
+  it('flushes pending output on the bounded interval', async () => {
+    const { db, statements, addProcess } = await sqliteFixture();
+    addProcess({ pid: 'p-interval', status: 'running', startedAt: 1 });
+    statements.length = 0;
+    try {
+      vi.useFakeTimers();
+      recordSandboxProcessOutput(db, { pid: 'p-interval', seq: 2 });
+      expect(statements.filter(statement => /^\s*update\b/i.test(statement.sql))).toHaveLength(0);
+      await vi.advanceTimersByTimeAsync(100);
+      const updates = statements.filter(statement => /^\s*update\b/i.test(statement.sql));
+      expect(updates).toHaveLength(1);
+      expect(readSandboxProcessStatus(db, 'p-interval')?.lastSeq).toBe(3);
+    } finally {
+      vi.useRealTimers();
+      flushSandboxProcessOutputs(db);
+    }
+  });
+
+  it('flushes rather than drops at pending capacity and retains pending work on write failure', async () => {
+    const { db, sqlite, statements, addProcess } = await sqliteFixture();
+    for (let index = 0; index < 70; index += 1) {
+      addProcess({ pid: `p-cap-${index}`, status: 'running', startedAt: index + 1 });
+    }
+    statements.length = 0;
+
+    for (let index = 0; index < 70; index += 1) {
+      recordSandboxProcessOutput(db, { pid: `p-cap-${index}`, seq: 7 });
+    }
+    const updatesDuringEnqueue = statements.filter(statement =>
+      /^\s*update\b/i.test(statement.sql)
+    );
+    expect(updatesDuringEnqueue.length).toBeGreaterThan(0);
+    expect(updatesDuringEnqueue.length).toBeLessThan(70);
+    expect(flushSandboxProcessOutputs(db)).toBe(true);
+    for (let index = 0; index < 70; index += 1) {
+      const row = sqlite
+        .prepare('SELECT last_seq FROM sandbox_processes WHERE pid = ?')
+        .get(`p-cap-${index}`) as { last_seq: number };
+      expect(row.last_seq).toBe(8);
+    }
+
+    addProcess({ pid: 'p-fail', status: 'running', startedAt: 100 });
+    sqlite.exec(
+      `CREATE TRIGGER fail_output_seq BEFORE UPDATE OF last_seq ON sandbox_processes WHEN NEW.pid = 'p-fail' BEGIN SELECT RAISE(ABORT, 'injected write failure'); END`
+    );
+    recordSandboxProcessOutput(db, { pid: 'p-fail', seq: 4 });
+    expect(flushSandboxProcessOutputs(db)).toBe(false);
+    expect(
+      (
+        sqlite.prepare('SELECT last_seq FROM sandbox_processes WHERE pid = ?').get('p-fail') as {
+          last_seq: number;
+        }
+      ).last_seq
+    ).toBe(0);
+    sqlite.exec('DROP TRIGGER fail_output_seq');
+    expect(flushSandboxProcessOutputs(db)).toBe(true);
+    expect(
+      (
+        sqlite.prepare('SELECT last_seq FROM sandbox_processes WHERE pid = ?').get('p-fail') as {
+          last_seq: number;
+        }
+      ).last_seq
+    ).toBe(5);
+  });
+
+  it('flushes before abandonment and reconciliation and invalidates deleted or reused processes', async () => {
+    const { db, sqlite, statements, addProcess } = await sqliteFixture();
+    addProcess({
+      pid: 'p-abandon',
+      status: 'running',
+      allocationGeneration: 'alloc-1',
+      startedAt: 1,
+    });
+    recordSandboxProcessOutput(db, { pid: 'p-abandon', seq: 3 });
+    statements.length = 0;
+    expect(abandonSandboxProcesses(db, 5_000)).toContain('p-abandon');
+    expect(readSandboxProcessStatus(db, 'p-abandon')).toMatchObject({
+      status: 'lost',
+      lastSeq: 4,
+    });
+    const abandonWrites = statements.filter(statement => /^\s*update\b/i.test(statement.sql));
+    expect(abandonWrites.some(statement => /last_seq/i.test(statement.sql))).toBe(true);
+    expect(abandonWrites.some(statement => /status/i.test(statement.sql))).toBe(true);
+
+    addProcess({
+      pid: 'p-reconcile',
+      status: 'running',
+      allocationGeneration: 'alloc-1',
+      startedAt: 2,
+    });
+    recordSandboxProcessOutput(db, { pid: 'p-reconcile', seq: 4 });
+    reconcileSandboxProcesses(db, [], 6_000, 'alloc-1');
+    expect(readSandboxProcessStatus(db, 'p-reconcile')).toMatchObject({
+      status: 'lost',
+      lastSeq: 5,
+    });
+
+    addProcess({ pid: 'p-reuse', status: 'starting', startedAt: 3 });
+    recordSandboxProcessOutput(db, { pid: 'p-reuse', seq: 9 });
+    deleteSandboxProcess(db, 'p-reuse');
+    recordSandboxProcessStart(db, {
+      pid: 'p-reuse',
+      argv: ['echo'],
+      cwd: null,
+      allocationGeneration: 'alloc-1',
+      idempotencyKey: null,
+      requestSha256: null,
+      startedAt: 4,
+    });
+    statements.length = 0;
+    expect(
+      (
+        sqlite.prepare('SELECT last_seq FROM sandbox_processes WHERE pid = ?').get('p-reuse') as {
+          last_seq: number;
+        }
+      ).last_seq
+    ).toBe(0);
+    expect(readSandboxProcessStatus(db, 'p-reuse')?.lastSeq).toBe(0);
+    expect(statements.filter(statement => /^\s*update\b/i.test(statement.sql))).toHaveLength(0);
   });
 });
 

@@ -33,6 +33,7 @@ export type V1WorkspaceControl = Pick<
   | 'signalWorkspaceProcess'
   | 'getWorkspaceProcess'
   | 'getWorkspaceProcesses'
+  | 'getWorkspaceProcessSummaries'
   | 'readWorkspaceProcessOutput'
   | 'readWorkspaceFile'
   | 'writeWorkspaceFile'

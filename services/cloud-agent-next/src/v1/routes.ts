@@ -549,7 +549,7 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
       const id = c.req.param('id') ?? '';
       const handle = await requireSandbox(c.env, auth, id);
       await assertWorkspaceEntitled(c.env, auth.principal, handle.runtime?.workspace ?? null);
-      const processes = await handle.control.getWorkspaceProcesses();
+      const processes = await handle.control.getWorkspaceProcessSummaries();
       return json({ items: processes.map(processInfo) });
     },
 

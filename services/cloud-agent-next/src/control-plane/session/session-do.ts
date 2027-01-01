@@ -1013,6 +1013,8 @@ export type ControlPlaneSandboxPeer = SharedWorktreeChangesPeer & {
    * before its first chat has no Session DO to read through.
    */
   getWorkspaceSandboxStatus(): Promise<{ runtime: WorkspaceRuntimeStatus }>;
+  /** Runtime-only passive status for hosted polling; never projects process rows. */
+  getWorkspaceSandboxRuntime?(): Promise<{ runtime: WorkspaceRuntimeStatus }>;
   /**
    * Removes the workspace snapshot descriptor for this session's workspace on
    * explicit user action ("Start fresh"). The Sandbox DO only deletes on this

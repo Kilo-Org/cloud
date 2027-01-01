@@ -324,8 +324,10 @@ import {
   type WorkspaceSpecRecord,
 } from './workspace-spec.js';
 import {
+  flushSandboxProcessOutputs,
   listSandboxProcesses,
   type SandboxProcessListRecord,
+  type SandboxProcessSummaryRecord,
   type SandboxProcessRecord,
 } from './sandbox-processes.js';
 import { V1Terminals } from './v1-terminals.js';
@@ -3077,6 +3079,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
   async webSocketClose(ws: WebSocket): Promise<void> {
     return this.inLogContext(async () => {
       await this.initialized;
+      flushSandboxProcessOutputs(this.db);
       this.owners.pending.dropUploadsOn(ws);
       if (this.owners.status.is(ws)) {
         ws.close();
@@ -3317,6 +3320,12 @@ export class SandboxControlV2 extends DurableObject<Env> {
 
   async getWorkspaceProcesses(): Promise<SandboxProcessListRecord[]> {
     await this.initialized;
+    return listSandboxProcesses(this.db);
+  }
+
+  /** Public process-list projection: only fields the `/v1` route presents. */
+  async getWorkspaceProcessSummaries(): Promise<SandboxProcessSummaryRecord[]> {
+    await this.initialized;
     return this.processes.list();
   }
 
@@ -3430,6 +3439,14 @@ export class SandboxControlV2 extends DurableObject<Env> {
     );
   }
 
+  /** Runtime-only passive status for hosted polling: never computes process rows. */
+  async getWorkspaceSandboxRuntime(): Promise<{ runtime: WorkspaceRuntimeStatus }> {
+    await this.initialized;
+    const snapshot = await this.getStatusSnapshot(null);
+    const billing = await this.getWorkspaceBillingProjection();
+    return { runtime: { sandbox: snapshot, billing } };
+  }
+
   /** Passive status for a workspace that may have no chat route. */
   async getWorkspaceSandboxStatus(): Promise<{
     runtime: WorkspaceRuntimeStatus;
@@ -3438,10 +3455,9 @@ export class SandboxControlV2 extends DurableObject<Env> {
     processes: SandboxProcessListRecord[];
   }> {
     await this.initialized;
-    const snapshot = await this.getStatusSnapshot(null);
-    const billing = await this.getWorkspaceBillingProjection();
+    const { runtime } = await this.getWorkspaceSandboxRuntime();
     return {
-      runtime: { sandbox: snapshot, billing },
+      runtime,
       workspace: readWorkspaceSpec(this.db),
       persistence: this.owners.provider.durable() ? 'durable' : 'ephemeral',
       processes: listSandboxProcesses(this.db),

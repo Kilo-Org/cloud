@@ -1306,6 +1306,60 @@ describe('runtime profile trusted staging', () => {
     }
   });
 
+  it('returns successful materializations before gated cache maintenance and closes pinned descriptors', async () => {
+    const home = await fs.mkdtemp(path.join(os.tmpdir(), 'runtime-profile-cache-gated-'));
+    const cacheDir = path.join(home, '.cache', 'kilo', 'runtime-skills-pnpm');
+    const expired = path.join(cacheDir, 'expired.bin');
+    const maintenanceStarted = Promise.withResolvers<void>();
+    const releaseMaintenance = Promise.withResolvers<void>();
+    let gated = false;
+    const originalReaddir = fs.readdir.bind(fs);
+    const readdirSpy = spyOn(fs, 'readdir').mockImplementation(((
+      ...args: unknown[]
+    ): Promise<unknown> => {
+      const target = typeof args[0] === 'string' ? path.resolve(args[0]) : undefined;
+      if (!gated && target === path.resolve(cacheDir)) {
+        gated = true;
+        maintenanceStarted.resolve();
+        return releaseMaintenance.promise.then(
+          () => Reflect.apply(originalReaddir, fs, args) as Promise<unknown>
+        );
+      }
+      return Reflect.apply(originalReaddir, fs, args) as Promise<unknown>;
+    }) as unknown as typeof fs.readdir);
+    const tracker = trackOpenDescriptors();
+    try {
+      await fs.mkdir(cacheDir, { recursive: true });
+      await fs.writeFile(expired, 'old');
+      const past = new Date(Date.now() - 60 * 60 * 1_000);
+      await fs.utimes(expired, past, past);
+      const installer = skillsInstaller();
+      const materializing = materializeRuntimeProfile(home, skillsShProfile, {
+        pnpmCacheDir: cacheDir,
+        pnpmCacheTtlMs: 60_000,
+        run: installer.run,
+      });
+      await maintenanceStarted.promise;
+      const outcome = await Promise.race([
+        materializing.then(() => 'materialized'),
+        new Promise<'pending'>(resolve => setTimeout(() => resolve('pending'), 1_000)),
+      ]);
+      expect(outcome).toBe('materialized');
+      expect(installer.installs()).toBe(1);
+      expect(existsSync(expired)).toBe(true);
+      releaseMaintenance.resolve();
+      await waitForCondition(() => !existsSync(expired));
+      expect(existsSync(expired)).toBe(false);
+      await waitForCondition(() => tracker.leaked().length === 0);
+      expect(tracker.leaked()).toEqual([]);
+    } finally {
+      releaseMaintenance.resolve();
+      tracker.restore();
+      readdirSpy.mockRestore();
+      await fs.rm(home, { recursive: true, force: true });
+    }
+  });
+
   it('rejects symlinked and untrusted pnpm cache directories', async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'runtime-profile-cache-untrusted-'));
     const shared = path.join(root, 'shared');

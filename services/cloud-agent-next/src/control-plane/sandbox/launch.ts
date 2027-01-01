@@ -2,7 +2,13 @@ import { withTimeout } from '@kilocode/worker-utils';
 import { providerSupports } from '@kilocode/worker-utils/sandbox-provider-capabilities';
 import type { drizzle } from 'drizzle-orm/durable-sqlite';
 import { awsRequestCode } from '../../byoc/aws-errors.js';
-import { assertContainerAccountAvailable } from '../../container-account-admission.js';
+import {
+  assertContainerAccountAvailable,
+  containerAccountUserIds,
+  createAccountAdmissionContext,
+  requiresContainerAccountAdmission,
+  type AccountAdmissionContext,
+} from '../../container-account-admission.js';
 import { getContainerCapacityFailureReason } from '../../container-concurrency.js';
 import type { NetworkSecretGrant } from '../../network-secrets/grants.js';
 import { isContainersLaunchInterrupted } from '../../sandbox-containers/launch-interrupted.js';
@@ -104,7 +110,12 @@ import {
   type SnapshotStartOwners,
   type SnapshotStartSelection,
 } from './snapshot-start.js';
-import { workspaceComputeAdmission, type WorkspaceLeaseState } from './workspace-lease.js';
+import {
+  computeAdmissionTimeoutMs,
+  workspaceComputeAdmission,
+  type WorkspaceAdmissionResult,
+  type WorkspaceLeaseState,
+} from './workspace-lease.js';
 import { beginFactoryWorkspaceStop, type StopOwners } from './workspace-stop.js';
 import type { FreshBillingAdmission } from '../../v1/admission.js';
 import { V1Failure } from '../../v1/errors.js';
@@ -129,7 +140,9 @@ import {
   requiresSandboxV1,
   workspaceMutable,
   workspacePrepareDeadlineAt,
+  type WorkspaceSpecRecord,
 } from './workspace-spec.js';
+import type { StoredProviderPin } from './provider-adapters.js';
 import {
   cancelRetainedWorkspaceRelease,
   type RetainedWorkspaceReleaseState,
@@ -194,6 +207,200 @@ export function createLaunchState() {
   };
 }
 
+const ADMISSION_HANDOFF_TTL_MS = 1_000;
+
+type AdmissionWorkspaceIdentity = {
+  workspaceId: string;
+  specRevision: number;
+  allocationGeneration: string | null;
+  prepareAttempt: number;
+  specKey: string;
+};
+
+function admissionWorkspaceIdentity(
+  workspace: WorkspaceSpecRecord | null
+): AdmissionWorkspaceIdentity | null {
+  if (workspace === null) return null;
+  return {
+    workspaceId: workspace.workspaceId,
+    specRevision: workspace.specRevision,
+    allocationGeneration: workspace.allocationGeneration,
+    prepareAttempt: workspace.prepareAttempt,
+    specKey: JSON.stringify(workspace.spec),
+  };
+}
+
+function sameAdmissionWorkspace(
+  left: AdmissionWorkspaceIdentity | null,
+  right: AdmissionWorkspaceIdentity | null
+): boolean {
+  if (left === null || right === null) return left === right;
+  return (
+    left.workspaceId === right.workspaceId &&
+    left.specRevision === right.specRevision &&
+    left.allocationGeneration === right.allocationGeneration &&
+    left.prepareAttempt === right.prepareAttempt &&
+    left.specKey === right.specKey
+  );
+}
+
+function pinFingerprint(pin: StoredProviderPin): string {
+  return JSON.stringify(pin);
+}
+
+type AdmissionHandoff = {
+  allocationId: string;
+  workspace: AdmissionWorkspaceIdentity;
+  desiredState: WorkspaceSpecRecord['desiredState'];
+  pin: string;
+  billingGeneration: string | null;
+  freshAdmission: FreshBillingAdmission | undefined;
+  accountAdmission: AccountAdmissionContext;
+  expiresAt: number;
+};
+
+/**
+ * One in-memory, single-use entry per sandbox: the fresh workspace admission an ensure just made
+ * for its allocation, before dispatch can start the create. It expires on its own and is removed
+ * on consumption, supersession, stop, failure or a changed workspace, placement, pin, billing
+ * generation or preparation.
+ */
+const admissionHandoffs = new WeakMap<object, AdmissionHandoff>();
+
+function handoffKey(owners: LaunchOwners): object {
+  const launch = (owners as Partial<LaunchOwners>).launch;
+  return launch !== undefined && launch !== null ? launch : owners;
+}
+
+function clearAdmissionHandoff(owners: LaunchOwners, allocationId?: string): void {
+  const key = handoffKey(owners);
+  const entry = admissionHandoffs.get(key);
+  if (entry !== undefined && (allocationId === undefined || entry.allocationId === allocationId))
+    admissionHandoffs.delete(key);
+}
+
+function consumeAdmissionHandoff(
+  owners: LaunchOwners,
+  input: {
+    allocationId: string;
+    workspace: WorkspaceSpecRecord | null;
+    pin: StoredProviderPin | null;
+    createDeadlineAt: number | null;
+  }
+): AdmissionHandoff | undefined {
+  const key = handoffKey(owners);
+  const entry = admissionHandoffs.get(key);
+  if (entry === undefined) return undefined;
+  const remove = () => {
+    admissionHandoffs.delete(key);
+    return undefined;
+  };
+  if (entry.allocationId !== input.allocationId) return remove();
+  const now = Date.now();
+  if (now >= entry.expiresAt) return remove();
+  if (input.createDeadlineAt !== null && now >= input.createDeadlineAt) return remove();
+  if (input.pin === null || input.workspace === null) return remove();
+  const workspaceIdentity = admissionWorkspaceIdentity(input.workspace);
+  if (!sameAdmissionWorkspace(entry.workspace, workspaceIdentity)) return remove();
+  if (entry.desiredState !== input.workspace.desiredState) return remove();
+  if (entry.pin !== pinFingerprint(input.pin)) return remove();
+  if (owners.stop.inFlight() || owners.stop.factoryGrantDenied()) return remove();
+  if (!owners.prepare.authorizes(input.workspace.allocationGeneration)) return remove();
+  const recorded = owners.lease.readBillingAdmission(input.allocationId)?.billingGeneration;
+  if (recorded !== undefined && recorded !== entry.billingGeneration) return remove();
+  admissionHandoffs.delete(key);
+  return entry;
+}
+
+function sameEnsureState(left: AllocationState, right: AllocationState): boolean {
+  return (
+    left.kind === right.kind &&
+    left.allocationId === right.allocationId &&
+    left.providerRef === right.providerRef
+  );
+}
+
+type EnsureAdmissionFlight = {
+  key: string;
+  deadlineAt: number;
+  accountAdmission: AccountAdmissionContext;
+  promise: Promise<WorkspaceAdmissionResult>;
+};
+
+type EnsureMeterFlight = {
+  key: string;
+  promise: Promise<ProviderBillingAdmission | void>;
+};
+
+type EnsureRuntime = {
+  sequence: number;
+  admissionFlight?: EnsureAdmissionFlight;
+  meterFlight?: EnsureMeterFlight;
+};
+
+const ensureRuntimes = new WeakMap<object, EnsureRuntime>();
+
+function ensureRuntimeFor(owners: LaunchOwners): EnsureRuntime {
+  const existing = ensureRuntimes.get(owners);
+  if (existing !== undefined) return existing;
+  const created: EnsureRuntime = { sequence: 0 };
+  ensureRuntimes.set(owners, created);
+  return created;
+}
+
+type EnsureSnapshot = {
+  state: AllocationState;
+  requiresV1: boolean;
+  workspace: WorkspaceSpecRecord | null;
+  workspaceIdentity: AdmissionWorkspaceIdentity | null;
+  desiredState: WorkspaceSpecRecord['desiredState'] | null;
+};
+
+async function assertV1ComputeAdmission(
+  platform: Platform,
+  db: LaunchDatabase,
+  owners: LaunchOwners,
+  allocationId: string | null,
+  onQueue = false,
+  deadlineAt?: number,
+  options?: {
+    admission?: Promise<WorkspaceAdmissionResult>;
+    accountAdmission?: AccountAdmissionContext;
+    onWorkflowNotAuthorized?: () => Promise<void>;
+  }
+): Promise<FreshBillingAdmission | undefined> {
+  if (owners.stop.factoryGrantDenied())
+    throw startRefusal('compute_not_entitled', 'Factory workflow authorization denied', false);
+  const admission = options?.admission
+    ? await options.admission
+    : await workspaceComputeAdmission(
+        platform,
+        db,
+        owners,
+        allocationId,
+        deadlineAt,
+        options?.accountAdmission
+      );
+  if (admission.ok) return admission.freshAdmission;
+  if (admission.reason === 'workflow_not_authorized') {
+    const fence =
+      options?.onWorkflowNotAuthorized ??
+      (async () => {
+        const current = await owners.allocation.read();
+        await beginFactoryWorkspaceStop(platform, db, owners, current.allocationId, true);
+      });
+    if (onQueue) await fence();
+    else await platform.enqueue(fence);
+  }
+  if (admission.retryable)
+    throw startRefusal('compute_admission_unavailable', 'Compute admission is unavailable', true);
+  throw startRefusal(
+    'compute_not_entitled',
+    'The workspace is not entitled to sandbox compute',
+    false
+  );
+}
+
 type LaunchDatabase = ReturnType<typeof drizzle>;
 
 /**
@@ -236,7 +443,8 @@ export type LaunchOwners = SnapshotStartOwners &
 
 /**
  * Admits compute and starts the allocation, from the pin `input` sets when the sandbox is
- * stopped. Enqueues itself.
+ * stopped. Takes a short queued snapshot, runs the bounded admission and meter work off the
+ * serial queue, and revalidates everything in a short queued commit before binding or dispatch.
  */
 export async function ensureCompute(
   platform: Platform,
@@ -244,75 +452,232 @@ export async function ensureCompute(
   owners: LaunchOwners,
   input: EnsureAllocationInput
 ): Promise<void> {
-  await platform.enqueue(async () => {
+  const runtime = ensureRuntimeFor(owners);
+  const attempt = ++runtime.sequence;
+  clearAdmissionHandoff(owners);
+  const allocationId = crypto.randomUUID();
+  const snapshot: EnsureSnapshot = await platform.enqueue(async () => {
     const state = await owners.allocation.read();
-    let freshAdmission: FreshBillingAdmission | undefined;
-    if (requiresSandboxV1(db)) {
+    const requiresV1 = requiresSandboxV1(db);
+    const workspace = readWorkspaceSpec(db);
+    return {
+      state,
+      requiresV1,
+      workspace,
+      workspaceIdentity: admissionWorkspaceIdentity(workspace),
+      desiredState: workspace?.desiredState ?? null,
+    };
+  });
+  if (runtime.sequence !== attempt) return;
+
+  let freshAdmission: FreshBillingAdmission | undefined;
+  let admissionDeadlineAt: number | undefined;
+  let accountAdmission: AccountAdmissionContext | undefined;
+  if (snapshot.requiresV1) {
+    try {
+      if (owners.stop.factoryGrantDenied()) {
+        clearAdmissionHandoff(owners);
+        throw startRefusal('compute_not_entitled', 'Factory workflow authorization denied', false);
+      }
+      const admissionKey = JSON.stringify({
+        allocationId: snapshot.state.allocationId,
+        workspace: snapshot.workspaceIdentity,
+        desiredState: snapshot.desiredState,
+      });
+      let flight = runtime.admissionFlight;
+      if (flight?.key !== admissionKey) {
+        const account = createAccountAdmissionContext(platform.env());
+        const deadlineAt = Date.now() + computeAdmissionTimeoutMs(db);
+        const promise = workspaceComputeAdmission(
+          platform,
+          db,
+          owners,
+          snapshot.state.allocationId,
+          deadlineAt,
+          account
+        );
+        flight = { key: admissionKey, deadlineAt, accountAdmission: account, promise };
+        runtime.admissionFlight = flight;
+        const clear = () => {
+          if (runtime.admissionFlight === flight) runtime.admissionFlight = undefined;
+        };
+        promise.then(clear, clear);
+      }
+      const shared = flight;
+      if (shared === undefined) return;
+      accountAdmission = shared.accountAdmission;
+      admissionDeadlineAt = shared.deadlineAt;
       freshAdmission = await assertV1ComputeAdmission(
         platform,
         db,
         owners,
-        state.allocationId,
-        true
+        snapshot.state.allocationId,
+        false,
+        shared.deadlineAt,
+        {
+          admission: shared.promise,
+          onWorkflowNotAuthorized: async () => {
+            if (runtime.sequence !== attempt) return;
+            const current = await owners.allocation.read();
+            if (!sameEnsureState(snapshot.state, current)) return;
+            const currentWorkspace = readWorkspaceSpec(db);
+            if (
+              !sameAdmissionWorkspace(
+                snapshot.workspaceIdentity,
+                admissionWorkspaceIdentity(currentWorkspace)
+              )
+            )
+              return;
+            if (
+              snapshot.desiredState !== null &&
+              currentWorkspace?.desiredState !== snapshot.desiredState
+            )
+              return;
+            await beginFactoryWorkspaceStop(platform, db, owners, current.allocationId, true);
+          },
+        }
       );
-      const workspace = requireLiveWorkspace(readWorkspaceSpec(db));
-      if (
-        state.kind === 'stopped' &&
-        (workspace.desiredState !== 'preparing' ||
-          !owners.prepare.authorizes(workspace.allocationGeneration))
-      )
-        throw new Error('The workspace has no active preparation');
-      if (owners.stop.inFlight()) throw new Error('The workspace is stopping');
+    } catch (error) {
+      if (runtime.sequence !== attempt) return;
+      throw error;
     }
-    if (state.kind === 'stopped') {
+  }
+  if (runtime.sequence !== attempt) return;
+
+  if (snapshot.state.kind === 'stopped') {
+    const prepared = await platform.enqueue(async () => {
+      if (runtime.sequence !== attempt) return { kind: 'discard' } as const;
+      const state = await owners.allocation.read();
+      if (!sameEnsureState(snapshot.state, state)) return { kind: 'discard' } as const;
+      if (owners.stop.inFlight()) {
+        clearAdmissionHandoff(owners);
+        throw new Error('The workspace is stopping');
+      }
+      if (owners.stop.factoryGrantDenied()) {
+        clearAdmissionHandoff(owners);
+        throw startRefusal('compute_not_entitled', 'Factory workflow authorization denied', false);
+      }
+      if (snapshot.requiresV1) {
+        const workspace = requireLiveWorkspace(readWorkspaceSpec(db));
+        if (
+          !sameAdmissionWorkspace(snapshot.workspaceIdentity, admissionWorkspaceIdentity(workspace))
+        )
+          return { kind: 'discard' } as const;
+        if (
+          workspace.desiredState !== 'preparing' ||
+          !owners.prepare.authorizes(workspace.allocationGeneration)
+        )
+          throw new Error('The workspace has no active preparation');
+      }
       const workspace = readWorkspaceSpec(db);
+      if ((snapshot.workspace === null) !== (workspace === null))
+        return { kind: 'discard' } as const;
       const workspaceOwned = isSandboxV1Workspace(workspace);
       const freshOnly = workspace?.spec.repositoryPolicy === 'isolated-read-only';
-      const allocationId = crypto.randomUUID();
       const pin = pinFromInput(
         { sandboxId: platform.sandboxId, env: platform.env() },
         workspaceOwned ? workspacePlacementInput(workspace, platform.sandboxId) : input,
         workspaceOwned && !freshOnly ? safeGitRepositoryUrl(workspace?.prepareSpecJson) : undefined,
         workspaceOwned ? (owners.workspace.networkSecretGrants() ?? []) : []
       );
-      const provider = owners.provider.build(pin);
-      let billingAdmission: ProviderBillingAdmission | undefined;
-      // The native meter can reuse this admitted start when the provider creates the container.
-      if (workspaceOwned && provider.admitStart !== undefined) {
-        try {
-          billingAdmission =
-            (await withTimeout(
-              absorbLateRejection(provider.admitStart(pin.billing ?? undefined)),
-              5_000,
-              'Container billing admission timed out'
-            )) ?? undefined;
-        } catch (error) {
-          if (getContainerCapacityFailureReason(error) === 'container_limit_reached') {
-            throw startRefusal(
-              'quota_exceeded',
-              'The account holds the maximum active containers',
-              false
-            );
-          }
-          if (
-            workspace?.spec.factoryGrantId !== undefined &&
-            error instanceof ProviderCreationError &&
-            error.code === 'insufficient_credits'
-          ) {
-            throw startRefusal(
-              'insufficient_credits',
-              'Insufficient credits for sandbox compute',
-              false
-            );
-          }
+      return { kind: 'prepared', pin, workspace } as const;
+    });
+    if (prepared.kind === 'discard') return;
+
+    const provider = owners.provider.build(prepared.pin);
+    const workspaceOwned = isSandboxV1Workspace(prepared.workspace);
+    let billingAdmission: ProviderBillingAdmission | undefined;
+    // The native meter can reuse this admitted start when the provider creates the container.
+    if (workspaceOwned && provider.admitStart !== undefined) {
+      const meterKey = pinFingerprint(prepared.pin);
+      let meterFlight = runtime.meterFlight;
+      if (meterFlight?.key !== meterKey) {
+        const promise = withTimeout(
+          absorbLateRejection(provider.admitStart(prepared.pin.billing ?? undefined)),
+          5_000,
+          'Container billing admission timed out'
+        );
+        meterFlight = { key: meterKey, promise };
+        runtime.meterFlight = meterFlight;
+        const clear = () => {
+          if (runtime.meterFlight === meterFlight) runtime.meterFlight = undefined;
+        };
+        promise.then(clear, clear);
+      }
+      const sharedMeter = meterFlight;
+      if (sharedMeter === undefined) return;
+      try {
+        billingAdmission = (await sharedMeter.promise) ?? undefined;
+      } catch (error) {
+        if (runtime.sequence !== attempt) return;
+        if (getContainerCapacityFailureReason(error) === 'container_limit_reached') {
           throw startRefusal(
-            'compute_admission_unavailable',
-            'Compute admission is unavailable',
-            true
+            'quota_exceeded',
+            'The account holds the maximum active containers',
+            false
           );
         }
+        if (
+          prepared.workspace?.spec.factoryGrantId !== undefined &&
+          error instanceof ProviderCreationError &&
+          error.code === 'insufficient_credits'
+        ) {
+          throw startRefusal(
+            'insufficient_credits',
+            'Insufficient credits for sandbox compute',
+            false
+          );
+        }
+        throw startRefusal(
+          'compute_admission_unavailable',
+          'Compute admission is unavailable',
+          true
+        );
       }
-      if (workspaceOwned && billingAdmission?.billingGeneration !== undefined) {
+    }
+    if (runtime.sequence !== attempt) return;
+
+    await platform.enqueue(async () => {
+      if (runtime.sequence !== attempt) return;
+      const state = await owners.allocation.read();
+      if (!sameEnsureState(snapshot.state, state)) return;
+      const workspace = readWorkspaceSpec(db);
+      if (owners.stop.inFlight()) {
+        clearAdmissionHandoff(owners);
+        throw new Error('The workspace is stopping');
+      }
+      if (owners.stop.factoryGrantDenied()) {
+        clearAdmissionHandoff(owners);
+        throw startRefusal('compute_not_entitled', 'Factory workflow authorization denied', false);
+      }
+      if (snapshot.requiresV1) {
+        const live = requireLiveWorkspace(workspace);
+        if (!sameAdmissionWorkspace(snapshot.workspaceIdentity, admissionWorkspaceIdentity(live)))
+          return;
+        if (
+          live.desiredState !== 'preparing' ||
+          !owners.prepare.authorizes(live.allocationGeneration)
+        )
+          throw new Error('The workspace has no active preparation');
+      } else if (
+        (snapshot.workspace === null) !== (workspace === null) ||
+        (snapshot.workspace !== null && workspace?.desiredState !== snapshot.desiredState)
+      ) {
+        return;
+      }
+      const currentWorkspaceOwned = isSandboxV1Workspace(workspace);
+      const currentFreshOnly = workspace?.spec.repositoryPolicy === 'isolated-read-only';
+      const currentPin = pinFromInput(
+        { sandboxId: platform.sandboxId, env: platform.env() },
+        currentWorkspaceOwned ? workspacePlacementInput(workspace, platform.sandboxId) : input,
+        currentWorkspaceOwned && !currentFreshOnly
+          ? safeGitRepositoryUrl(workspace?.prepareSpecJson)
+          : undefined,
+        currentWorkspaceOwned ? (owners.workspace.networkSecretGrants() ?? []) : []
+      );
+      if (pinFingerprint(currentPin) !== pinFingerprint(prepared.pin)) return;
+      await owners.provider.bind(currentPin, provider);
+      if (currentWorkspaceOwned && billingAdmission?.billingGeneration !== undefined) {
         owners.lease.recordBillingAdmission({
           allocationId,
           admitted: true,
@@ -320,49 +685,69 @@ export async function ensureCompute(
           billingGeneration: billingAdmission.billingGeneration,
         });
       }
-      await owners.provider.bind(pin, provider);
-      await platform.dispatch({
-        type: 'ensure',
-        at: Date.now(),
-        allocationId,
-      });
+      const handoffWorkspace = admissionWorkspaceIdentity(workspace);
+      if (
+        snapshot.requiresV1 &&
+        currentWorkspaceOwned &&
+        workspace !== null &&
+        handoffWorkspace !== null
+      ) {
+        const now = Date.now();
+        const providerCreateMs =
+          typeof platform.timers === 'function' ? platform.timers().providerCreateMs : 120_000;
+        const expiresAt = Math.min(
+          now + ADMISSION_HANDOFF_TTL_MS,
+          admissionDeadlineAt ?? Infinity,
+          now + providerCreateMs
+        );
+        admissionHandoffs.set(handoffKey(owners), {
+          allocationId,
+          workspace: handoffWorkspace,
+          desiredState: workspace.desiredState,
+          pin: pinFingerprint(currentPin),
+          billingGeneration: billingAdmission?.billingGeneration ?? null,
+          freshAdmission,
+          accountAdmission: accountAdmission ?? createAccountAdmissionContext(platform.env()),
+          expiresAt,
+        });
+      }
+      const at = Date.now();
+      let dispatched: AllocationState;
+      try {
+        dispatched = await platform.dispatch({ type: 'ensure', at, allocationId });
+      } catch (error) {
+        clearAdmissionHandoff(owners, allocationId);
+        throw error;
+      }
+      if (dispatched.kind !== 'creating' || dispatched.allocationId !== allocationId)
+        clearAdmissionHandoff(owners, allocationId);
+    });
+    return;
+  }
+
+  await platform.enqueue(async () => {
+    if (runtime.sequence !== attempt) return;
+    const state = await owners.allocation.read();
+    if (!sameEnsureState(snapshot.state, state)) return;
+    const workspace = readWorkspaceSpec(db);
+    if (owners.stop.inFlight()) {
+      clearAdmissionHandoff(owners);
+      throw new Error('The workspace is stopping');
+    }
+    if (owners.stop.factoryGrantDenied()) {
+      clearAdmissionHandoff(owners);
+      throw startRefusal('compute_not_entitled', 'Factory workflow authorization denied', false);
+    }
+    if (snapshot.requiresV1) {
+      const live = requireLiveWorkspace(workspace);
+      if (!sameAdmissionWorkspace(snapshot.workspaceIdentity, admissionWorkspaceIdentity(live)))
+        return;
+      if (live.desiredState !== snapshot.desiredState) return;
+    } else if (snapshot.workspace !== null && workspace?.desiredState !== snapshot.desiredState) {
       return;
     }
-    await platform.dispatch({
-      type: 'ensure',
-      at: Date.now(),
-      allocationId: crypto.randomUUID(),
-    });
+    await platform.dispatch({ type: 'ensure', at: Date.now(), allocationId });
   });
-}
-
-async function assertV1ComputeAdmission(
-  platform: Platform,
-  db: LaunchDatabase,
-  owners: LaunchOwners,
-  allocationId: string | null,
-  onQueue = false,
-  deadlineAt?: number
-): Promise<FreshBillingAdmission | undefined> {
-  if (owners.stop.factoryGrantDenied())
-    throw startRefusal('compute_not_entitled', 'Factory workflow authorization denied', false);
-  const admission = await workspaceComputeAdmission(platform, db, owners, allocationId, deadlineAt);
-  if (admission.ok) return admission.freshAdmission;
-  if (admission.reason === 'workflow_not_authorized') {
-    const fence = async () => {
-      const current = await owners.allocation.read();
-      await beginFactoryWorkspaceStop(platform, db, owners, current.allocationId, true);
-    };
-    if (onQueue) await fence();
-    else await platform.enqueue(fence);
-  }
-  if (admission.retryable)
-    throw startRefusal('compute_admission_unavailable', 'Compute admission is unavailable', true);
-  throw startRefusal(
-    'compute_not_entitled',
-    'The workspace is not entitled to sandbox compute',
-    false
-  );
 }
 
 export async function runCreate(
@@ -375,22 +760,37 @@ export async function runCreate(
   owners.launch.begin(allocationId);
   try {
     const state = await owners.allocation.read();
-    if (state.kind !== 'creating' || state.allocationId !== allocationId) return;
+    if (state.kind !== 'creating' || state.allocationId !== allocationId) {
+      clearAdmissionHandoff(owners, allocationId);
+      return;
+    }
     let createdRef: string | null = null;
     let createFreshAdmission: FreshBillingAdmission | undefined;
     let billingAdmissionDeadlineAt: number | undefined;
     let billingAdmissionTimedOut = false;
     let logSnapshotCreateFailure: ((willRetry: boolean) => void) | undefined;
     let willRetrySnapshotCreate = false;
+    let launchPin: StoredProviderPin | null = null;
+    let launchAccountAdmission: AccountAdmissionContext | undefined;
+    let handoff: AdmissionHandoff | undefined;
     let selectedLaunch:
       | { options: ProviderLaunchOptions; selection: SnapshotStartSelection | null }
       | undefined;
     try {
       const pin = owners.provider.pin();
       if (pin === null) throw new ProviderCreationError('invalid_configuration');
+      launchPin = pin;
       const workspaceSpec = readWorkspaceSpec(db);
       const freshOnly = workspaceSpec?.spec.repositoryPolicy === 'isolated-read-only';
+      const createDeadline =
+        state.createDeadlineAt ?? Date.now() + platform.timers().providerCreateMs;
       const adapter = owners.provider.adapter();
+      handoff = consumeAdmissionHandoff(owners, {
+        allocationId,
+        workspace: workspaceSpec,
+        pin,
+        createDeadlineAt: createDeadline,
+      });
       if (freshOnly) {
         const repository = workspaceSpec.spec.repositories[0]?.fullName;
         const organizationId = workspaceSpec.spec.owner.orgId;
@@ -426,8 +826,10 @@ export async function runCreate(
       const harness = await runtimeHarness(platform, owners, pin.provider, cohort);
       const credential = generateSandboxCredential();
       const selection = selectStartup(platform.env(), pin.provider, cohort, harness);
-      const createDeadline =
-        state.createDeadlineAt ?? Date.now() + platform.timers().providerCreateMs;
+      const signingSecret = createAttemptSigningSecret(platform);
+      const accountAdmission =
+        handoff?.accountAdmission ?? createAccountAdmissionContext(platform.env());
+      launchAccountAdmission = accountAdmission;
       const startupCommandFor = (launchDeadline: number) =>
         withTimeout(
           downloadedStartup({
@@ -439,21 +841,57 @@ export async function runCreate(
             sandboxId: platform.sandboxId,
             allocationId,
             deadlineAt: launchDeadline + platform.timers().wrapperFirstConnectMs,
+            readSigningSecret: signingSecret.read,
           }),
           remainingMs(launchDeadline),
           'Runtime preflight timed out'
         );
-      const startupCommand = await startupCommandFor(createDeadline);
-      const launchEnv = await wrapperLaunchEnv(platform, credential, allocationId, pin.provider);
-      if (pin.billing) await assertContainerAccountAvailable(platform.env(), pin.billing);
-      createFreshAdmission = await assertV1ComputeAdmission(
-        platform,
-        db,
-        owners,
-        allocationId,
-        false,
-        createDeadline
+      const workspaceIdentityAtStart = admissionWorkspaceIdentity(workspaceSpec);
+      const desiredStateAtStart = workspaceSpec?.desiredState ?? null;
+      const startupCommandTask = absorbLateRejection(startupCommandFor(createDeadline));
+      const launchEnvTask = absorbLateRejection(
+        wrapperLaunchEnv(platform, credential, allocationId, pin.provider, signingSecret.read)
       );
+      const containerAccountTask = absorbLateRejection(
+        pin.billing
+          ? assertContainerAccountAvailable(platform.env(), pin.billing, {
+              accountAdmission,
+              coveredPersonalUserId:
+                workspaceSpec?.contract === 'sandbox_v1'
+                  ? workspaceSpec.spec.owner.userId
+                  : undefined,
+            })
+          : Promise.resolve()
+      );
+      const admissionTask = handoff
+        ? Promise.resolve(handoff.freshAdmission)
+        : absorbLateRejection(
+            assertV1ComputeAdmission(platform, db, owners, allocationId, false, createDeadline, {
+              accountAdmission,
+              onWorkflowNotAuthorized: async () => {
+                const current = await owners.allocation.read();
+                if (current.kind !== 'creating' || current.allocationId !== allocationId) return;
+                const currentWorkspace = readWorkspaceSpec(db);
+                if (
+                  !sameAdmissionWorkspace(
+                    workspaceIdentityAtStart,
+                    admissionWorkspaceIdentity(currentWorkspace)
+                  )
+                )
+                  return;
+                if (currentWorkspace?.desiredState !== desiredStateAtStart) return;
+                if (owners.stop.inFlight()) return;
+                await beginFactoryWorkspaceStop(platform, db, owners, allocationId, true);
+              },
+            })
+          );
+      const [startupCommand, launchEnv, , freshAdmission] = await Promise.all([
+        startupCommandTask,
+        launchEnvTask,
+        containerAccountTask,
+        admissionTask,
+      ]);
+      createFreshAdmission = handoff ? handoff.freshAdmission : freshAdmission;
       const retainedWorkspace = adapter.retainedWorkspace;
       let restoringRetainedDisk = false;
       if (retainedWorkspace && owners.teardown.retained()) {
@@ -550,6 +988,39 @@ export async function runCreate(
           afterPreflight.allocationId !== allocationId
         )
           return undefined;
+        if (owners.stop.factoryGrantDenied()) {
+          throw startRefusal(
+            'compute_not_entitled',
+            'Factory workflow authorization denied',
+            false
+          );
+        }
+        const currentWorkspace = readWorkspaceSpec(db);
+        if (requiresSandboxV1(db)) {
+          if (
+            currentWorkspace === null ||
+            currentWorkspace.desiredState !== desiredStateAtStart ||
+            !sameAdmissionWorkspace(
+              workspaceIdentityAtStart,
+              admissionWorkspaceIdentity(currentWorkspace)
+            )
+          )
+            return undefined;
+        } else if (
+          workspaceSpec !== null &&
+          currentWorkspace?.desiredState !== desiredStateAtStart
+        ) {
+          return undefined;
+        }
+        const currentPin = owners.provider.pin();
+        if (currentPin === null || pinFingerprint(currentPin) !== pinFingerprint(pin))
+          return undefined;
+        if (handoff !== undefined) {
+          const currentGeneration =
+            owners.lease.readBillingAdmission(allocationId)?.billingGeneration;
+          if (currentGeneration !== undefined && currentGeneration !== handoff.billingGeneration)
+            return undefined;
+        }
 
         // Preflight failures must not pin a harness or mark this sandbox as legacy v1.
         await storage.put({
@@ -928,6 +1399,20 @@ export async function runCreate(
         logControlDiagnostic('launch_interrupted', { sandboxId: platform.sandboxId, allocationId });
         return;
       }
+      const failureBilling = launchPin === null ? null : launchPin.billing;
+      if (
+        error instanceof V1Failure &&
+        error.code === 'account_check_unavailable' &&
+        failureBilling !== null &&
+        launchAccountAdmission !== undefined &&
+        requiresContainerAccountAdmission(platform.env(), failureBilling) &&
+        containerAccountUserIds(failureBilling).some(
+          userId => launchAccountAdmission?.failed?.(userId) === true
+        )
+      ) {
+        await owners.routes.failCreation(allocationId, false, 'billing_unavailable');
+        return;
+      }
       if (error instanceof V1Failure) {
         const unavailable = error.status >= 500;
         await platform.enqueue(async () => {
@@ -945,7 +1430,18 @@ export async function runCreate(
         return;
       }
       if (error instanceof WorkspaceStartRefusal && error.refusal.code === 'compute_not_entitled') {
-        await owners.routes.failCreation(allocationId, false, 'billing_blocked');
+        const blockedAccount =
+          failureBilling !== null &&
+          launchAccountAdmission !== undefined &&
+          requiresContainerAccountAdmission(platform.env(), failureBilling) &&
+          containerAccountUserIds(failureBilling).some(
+            userId => launchAccountAdmission?.peek?.(userId)?.blocked === true
+          );
+        await owners.routes.failCreation(
+          allocationId,
+          false,
+          blockedAccount ? 'account_blocked' : 'billing_blocked'
+        );
         return;
       }
       if (error instanceof RetainedWorkspaceReleasePendingError) {
@@ -1088,6 +1584,7 @@ export async function runCreate(
       logSnapshotCreateFailure?.(willRetrySnapshotCreate);
     }
   } finally {
+    clearAdmissionHandoff(owners, allocationId);
     owners.launch.end();
     await resumePreparationAfterStop(platform, owners);
   }
@@ -1263,14 +1760,45 @@ async function dispatchResult(platform: Platform, event: AllocationEvent): Promi
   await platform.enqueue(() => platform.dispatch(event));
 }
 
+function createAttemptSigningSecret(platform: Platform): {
+  read: () => Promise<string | null>;
+} {
+  let pending: Promise<string | null> | undefined;
+  let resolved: string | null | undefined;
+  const read = (): Promise<string | null> => {
+    if (resolved !== undefined) return Promise.resolve(resolved);
+    if (pending !== undefined) return pending;
+    const next: Promise<string | null> = Promise.resolve()
+      .then(() => readCloudAgentNextSecret(platform.env(), 'NEXTAUTH_SECRET', platform))
+      .then(
+        value => value ?? null,
+        () => null
+      )
+      .then(value => {
+        const usable = value !== null && value.length > 0 ? value : null;
+        if (usable !== null) resolved = usable;
+        else pending = undefined;
+        return usable;
+      });
+    pending = next;
+    return next;
+  };
+  return { read };
+}
+
 async function wrapperLaunchEnv(
   platform: Platform,
   credential: string,
   allocationId: string,
-  provider: AgentSandboxProvider
+  provider: AgentSandboxProvider,
+  readSigningSecret?: () => Promise<string | null>
 ): Promise<Record<string, string>> {
   const signingSecret = await withTimeout(
-    readCloudAgentNextSecret(platform.env(), 'NEXTAUTH_SECRET', platform),
+    Promise.resolve().then(() =>
+      readSigningSecret !== undefined
+        ? readSigningSecret()
+        : readCloudAgentNextSecret(platform.env(), 'NEXTAUTH_SECRET', platform)
+    ),
     1_000,
     'Wrapper launch signing secret lookup timed out'
   ).catch(() => null);

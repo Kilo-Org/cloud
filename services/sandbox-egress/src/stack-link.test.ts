@@ -380,6 +380,47 @@ describe('stack proxy link', () => {
     await f.stop();
   });
 
+  it('retains a zero-failure capacity interval across reconnect', async () => {
+    const f = link({ reconnectDelayMs: () => 0 });
+    const [socket] = f.sockets;
+    await handshake(socket);
+    socket.close(4409);
+    await vi.waitFor(() => expect(f.sockets.length).toBe(2));
+    const second = f.sockets[1];
+    if (!second) throw new Error('Missing reconnected socket');
+    const report = {
+      intervalMs: 60_000,
+      endedAt: '2026-01-01T00:05:00.000Z',
+      counts: [],
+      capacity: [
+        {
+          protocol: 'http' as const,
+          limit: 30,
+          activeSockets: 0,
+          peakSockets: 0,
+          peakUtilization: 0,
+          rejected: 0,
+          sustainedHighUtilization: false,
+        },
+        {
+          protocol: 'https' as const,
+          limit: 50,
+          activeSockets: 2,
+          peakSockets: 45,
+          peakUtilization: 0.9,
+          rejected: 0,
+          sustainedHighUtilization: true,
+        },
+      ],
+    };
+    expect(f.stack.publishEgressDiagnostics(report)).toBe(false);
+    await handshake(second);
+    expect(second.sent.filter(message => message.type === 'egress_diagnostics')).toEqual([
+      { type: 'egress_diagnostics', diagnostics: report },
+    ]);
+    await f.stop();
+  });
+
   it('retains a diagnostics interval flushed while the socket is closing', async () => {
     const f = link({ reconnectDelayMs: () => 0 });
     const [socket] = f.sockets;

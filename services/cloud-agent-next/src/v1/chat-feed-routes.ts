@@ -66,8 +66,12 @@ async function readSession<T>(
     );
     throw unavailable('chat_unavailable', 'The chat could not be read; retry the request', 1);
   }
-  if ((auth.factory || waited) && !(await auth.revalidate())) {
-    throw unauthorized(auth.factory ? 'Workflow access expired' : 'Access expired');
+  if (auth.factory) {
+    if (!(await auth.revalidate())) throw unauthorized('Workflow access expired');
+  } else if (waited) {
+    if (!(await auth.revalidate(undefined, { fresh: false }))) {
+      throw unauthorized('Access expired');
+    }
   }
   return result;
 }

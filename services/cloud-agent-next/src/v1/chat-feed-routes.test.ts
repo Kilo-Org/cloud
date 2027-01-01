@@ -253,6 +253,27 @@ describe('GET /v1/chats/:id/events', () => {
     expect(error.code).toBe('chat_unavailable');
   });
 
+  it('revalidates a waited owner credential without forcing fresh organization reads', async () => {
+    stub.pollChatEvents.mockResolvedValue({
+      type: 'page',
+      items: [{ entityId: 'message/msg_1', type: 'kilocode', timestamp: 't', data: {} }],
+      cursor: { mutationCursor: 7, prunedThrough: 0, epoch: 'epoch-1' },
+      cursorExpired: false,
+      hasMore: false,
+      chatStatus: 'running',
+    });
+    const revalidate = vi.fn(async () => true);
+    const response = await events(
+      context(
+        'https://x.test/v1/chats/chat-1/events?wait=25',
+        { id: 'chat-1' },
+        ownerAuth(revalidate)
+      )
+    );
+    expect(response.status).toBe(200);
+    expect(revalidate).toHaveBeenCalledWith(undefined, { fresh: false });
+  });
+
   it.each([false, authenticationUnavailable()])(
     'withholds the page when an owner credential is no longer valid after the wait: %s',
     async outcome => {
@@ -314,6 +335,7 @@ describe('GET /v1/chats/:id/events', () => {
     });
     const refused = (await response).response();
     expect(revalidate).toHaveBeenCalledOnce();
+    expect(revalidate).toHaveBeenCalledWith();
     expect(refused.status).toBe(401);
     await expect(refused.json()).resolves.toEqual({
       error: {

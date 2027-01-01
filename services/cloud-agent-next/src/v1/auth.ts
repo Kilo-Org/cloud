@@ -69,7 +69,7 @@ export type V1Auth = {
    * Re-proves the credential against the live revocation state; used by long-lived streams.
    * Throws a 503 `V1Failure` when the check cannot run, distinct from a revoked credential.
    */
-  revalidate: (signal?: AbortSignal) => Promise<boolean>;
+  revalidate: (signal?: AbortSignal, options?: { fresh?: boolean }) => Promise<boolean>;
 } & (
   | { credential: 'access_token' | 'pat'; previewCredential: PreviewCredential; factory?: never }
   | {
@@ -559,12 +559,40 @@ async function revalidateOrg(
   gateEnv: GateEnv,
   userId: string,
   orgId: string | null,
-  proof: UtsAuthOrgProof
+  proof: UtsAuthOrgProof,
+  options: { fresh: boolean; expiresAtMs: number | undefined }
 ): Promise<boolean> {
   if (orgId === null) return true;
-  const decision = await authorizeOrganization(gateEnv, { userId, orgId, proof });
+  const decision = await authorizePreviewOrganization(gateEnv, { userId, orgId, proof }, options);
   if (decision === 'unavailable') throw authenticationUnavailable();
   return decision === 'admitted';
+}
+
+/**
+ * Runs the independent organization and account checks concurrently while keeping the exact
+ * sequential refusal precedence: an organization error beats any account outcome, an
+ * organization denial beats an account error, and the account result surfaces only when the
+ * organization admits.
+ */
+async function revalidateOrgAndAccount(
+  gateEnv: GateEnv,
+  env: Env,
+  userId: string,
+  orgId: string | null,
+  proof: UtsAuthOrgProof,
+  routeId: V1RouteId,
+  ctx: HonoExecutionContext | undefined,
+  options: { fresh: boolean; expiresAtMs: number | undefined }
+): Promise<boolean> {
+  if (orgId === null) return accountAllowsRevalidation(env, userId, routeId, ctx);
+  const [org, account] = await Promise.allSettled([
+    revalidateOrg(gateEnv, userId, orgId, proof, options),
+    accountAllowsRevalidation(env, userId, routeId, ctx),
+  ]);
+  if (org.status === 'rejected') throw org.reason;
+  if (!org.value) return false;
+  if (account.status === 'rejected') throw account.reason;
+  return account.value;
 }
 
 export const REVALIDATION_INFLIGHT_TTL_MS = 20_000;
@@ -835,7 +863,7 @@ export async function authenticateV1(
       },
       scope,
       token: workerToken,
-      revalidate: async () => {
+      revalidate: async (_signal?: AbortSignal, options?: { fresh?: boolean }) => {
         if (Math.floor(Date.now() / 1000) >= decision.pat.expiresAt) return false;
         let again: Awaited<ReturnType<typeof v1AuthGate.checkPatRecord>>;
         try {
@@ -852,8 +880,10 @@ export async function authenticateV1(
           if (again.status === 503) throw authenticationUnavailable();
           return false;
         }
-        if (!(await revalidateOrg(gateEnv, userId, orgId, patProof))) return false;
-        return accountAllowsRevalidation(env, userId, routeId, ctx);
+        return revalidateOrgAndAccount(gateEnv, env, userId, orgId, patProof, routeId, ctx, {
+          fresh: options?.fresh !== false,
+          expiresAtMs: decision.pat.expiresAt * 1000,
+        });
       },
     };
   }
@@ -884,7 +914,7 @@ export async function authenticateV1(
     principal: { userId, orgId },
     scope,
     token: workerToken,
-    revalidate: async () => {
+    revalidate: async (_signal?: AbortSignal, options?: { fresh?: boolean }) => {
       if (Math.floor(Date.now() / 1000) >= claims.exp) return false;
       let again: Awaited<ReturnType<typeof v1AuthGate.checkTokenRecord>>;
       try {
@@ -914,17 +944,24 @@ export async function authenticateV1(
           (await accountAllowsRevalidation(env, userId, routeId, ctx))
         );
       }
-      if (
-        !(await revalidateOrg(gateEnv, userId, orgId, {
+      return revalidateOrgAndAccount(
+        gateEnv,
+        env,
+        userId,
+        orgId,
+        {
           kind: 'interactive',
           amr: claims.amr,
           tokenOrganizationId: orgId,
           ssoOrganizationId: claims.sso_org ?? null,
-        }))
-      ) {
-        return false;
-      }
-      return accountAllowsRevalidation(env, userId, routeId, ctx);
+        },
+        routeId,
+        ctx,
+        {
+          fresh: options?.fresh !== false,
+          expiresAtMs: claims.exp * 1000,
+        }
+      );
     },
   };
   if (factory !== undefined) {

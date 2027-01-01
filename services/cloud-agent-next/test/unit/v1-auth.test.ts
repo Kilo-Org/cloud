@@ -1343,6 +1343,148 @@ it.each(['UTS', 'PAT'] as const)(
   }
 );
 
+it.each(['UTS', 'PAT'] as const)(
+  'starts %s organization and account revalidation concurrently',
+  async kind => {
+    const input = await organizationCredential(kind);
+    const auth = await admit(input, ORG_ID);
+    if (!auth) throw new Error('Missing authorization');
+    const accessBefore = mocks.access.mock.calls.length;
+    const pepperBefore = mocks.pepper.mock.calls.length;
+    let releaseOrg!: () => void;
+    let releaseAccount!: () => void;
+    const orgGate = new Promise<void>(resolve => {
+      releaseOrg = resolve;
+    });
+    const accountGate = new Promise<void>(resolve => {
+      releaseAccount = resolve;
+    });
+    mocks.access.mockImplementationOnce(async () => {
+      await orgGate;
+      return 'admitted';
+    });
+    mocks.pepper.mockImplementationOnce(async () => {
+      await accountGate;
+      return { pepper: 'fixture-pepper', blocked: false };
+    });
+    const revalidation = auth.revalidate();
+    try {
+      await vi.waitFor(() => {
+        expect(mocks.access).toHaveBeenCalledTimes(accessBefore + 1);
+        expect(mocks.pepper).toHaveBeenCalledTimes(pepperBefore + 1);
+      });
+    } finally {
+      releaseOrg();
+      releaseAccount();
+    }
+    expect(await revalidation).toBe(true);
+  }
+);
+
+it.each(['UTS', 'PAT'] as const)(
+  'keeps organization denial precedence over %s account unavailability',
+  async kind => {
+    const input = await organizationCredential(kind);
+    const auth = await admit(input, ORG_ID);
+    if (!auth) throw new Error('Missing authorization');
+    mocks.access.mockResolvedValueOnce('not_member');
+    mocks.pepper.mockRejectedValueOnce(new Error('database unavailable'));
+    expect(await auth.revalidate()).toBe(false);
+  }
+);
+
+it.each(['UTS', 'PAT'] as const)(
+  'keeps organization unavailability precedence over %s account denial',
+  async kind => {
+    const input = await organizationCredential(kind);
+    const auth = await admit(input, ORG_ID);
+    if (!auth) throw new Error('Missing authorization');
+    mocks.access.mockResolvedValueOnce('unavailable');
+    mocks.pepper.mockResolvedValueOnce({ pepper: 'fixture-pepper', blocked: true });
+    await expect(auth.revalidate()).rejects.toMatchObject({
+      status: 503,
+      code: 'authentication_unavailable',
+    });
+  }
+);
+
+it.each(['UTS', 'PAT'] as const)(
+  'surfaces %s account unavailability only when the organization admits',
+  async kind => {
+    const input = await organizationCredential(kind);
+    const auth = await admit(input, ORG_ID);
+    if (!auth) throw new Error('Missing authorization');
+    mocks.access.mockResolvedValueOnce('admitted');
+    mocks.pepper.mockRejectedValueOnce(new Error('database unavailable'));
+    await expect(auth.revalidate()).rejects.toMatchObject({
+      status: 503,
+      code: 'authentication_unavailable',
+    });
+  }
+);
+
+it.each(['UTS', 'PAT'] as const)(
+  'surfaces %s account denial only when the organization admits',
+  async kind => {
+    const input = await organizationCredential(kind);
+    const auth = await admit(input, ORG_ID);
+    if (!auth) throw new Error('Missing authorization');
+    mocks.access.mockResolvedValueOnce('admitted');
+    mocks.pepper.mockResolvedValueOnce({ pepper: 'fixture-pepper', blocked: true });
+    expect(await auth.revalidate()).toBe(false);
+  }
+);
+
+it.each(['UTS', 'PAT'] as const)(
+  'reuses cached %s organization SSO for non-fresh auth revalidation within TTL and bypasses it by default',
+  async kind => {
+    const input = await organizationCredential(kind);
+    const auth = await admit(input, ORG_ID);
+    if (!auth) throw new Error('Missing authorization');
+    const start = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
+    try {
+      const afterAdmit = mocks.access.mock.calls.length;
+      expect(await auth.revalidate(undefined, { fresh: false })).toBe(true);
+      expect(await auth.revalidate(undefined, { fresh: false })).toBe(true);
+      expect(mocks.access).toHaveBeenCalledTimes(afterAdmit + 1);
+      expect(await auth.revalidate()).toBe(true);
+      expect(mocks.access).toHaveBeenCalledTimes(afterAdmit + 2);
+      clock.mockReturnValue(start + ORG_REVALIDATION_CACHE_TTL_MS);
+      expect(await auth.revalidate(undefined, { fresh: false })).toBe(true);
+      expect(mocks.access).toHaveBeenCalledTimes(afterAdmit + 3);
+    } finally {
+      clock.mockRestore();
+    }
+  }
+);
+
+it.each(['UTS', 'PAT'] as const)(
+  'refreshes the revocation feed on non-fresh %s auth revalidation',
+  async kind => {
+    const pat = await personalAccessToken({ org: ORG_ID, ssoOrg: 'workos-own' });
+    const bearer = kind === 'UTS' ? await interactive(ORG_ID) : pat.token;
+    const auth = await admit(bearer, ORG_ID);
+    if (!auth) throw new Error('Missing authorization');
+    fixture.advanceHeadClockSeconds(1);
+    if (kind === 'PAT') await fixture.setRevokedPats([pat.patId]);
+    else await fixture.setRevokedSessions([interactiveSession]);
+    expect(await auth.revalidate(undefined, { fresh: false })).toBe(false);
+  }
+);
+
+it.each(['UTS', 'PAT'] as const)(
+  'revalidates personal %s credentials without organization lookups',
+  async kind => {
+    const bearer = kind === 'UTS' ? await interactive() : (await personalAccessToken()).token;
+    const auth = await admit(bearer);
+    if (!auth) throw new Error('Missing authorization');
+    const accessBefore = mocks.access.mock.calls.length;
+    expect(await auth.revalidate(undefined, { fresh: false })).toBe(true);
+    expect(mocks.access).toHaveBeenCalledTimes(accessBefore);
+  }
+);
+
 const SANDBOX_ID = crypto.randomUUID();
 const SANDBOX = `/v1/sandboxes/${SANDBOX_ID}`;
 const CHAT = '/v1/chats/chat-1';

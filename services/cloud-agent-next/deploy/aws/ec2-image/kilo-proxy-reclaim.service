@@ -1,8 +1,7 @@
 [Unit]
 Description=Kilo stack proxy Option B rollback reclaim watch
 ConditionPathExists=/etc/kilo/proxy.env
-Wants=network-online.target
-Requires=kilo-role.service
+Wants=network-online.target kilo-role.service
 After=network-online.target kilo-role.service kilo-proxy-claim.service
 
 [Service]

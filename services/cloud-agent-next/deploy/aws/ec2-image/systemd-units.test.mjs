@@ -51,7 +51,8 @@ test('proxy reclaim runs as a persistent watch service ordered after role and cl
 
   assert.equal(existsSync(new URL('kilo-proxy-reclaim.timer', import.meta.url)), false);
   assert.deepEqual(values(unit, 'ConditionPathExists'), ['/etc/kilo/proxy.env']);
-  assert.deepEqual(words('Requires'), ['kilo-role.service']);
+  assert.equal(words('Requires').includes('kilo-role.service'), false);
+  assert.ok(words('Wants').includes('kilo-role.service'));
   assert.ok(words('After').includes('kilo-role.service'));
   assert.ok(words('After').includes('kilo-proxy-claim.service'));
   assert.equal(words('Requires').includes('kilo-proxy-claim.service'), false);
@@ -98,6 +99,9 @@ test('the proxy keeps its claim dependency so the address is owned before it sta
   const words = key => values(section(service, 'Unit'), key).flatMap(value => value.split(/\s+/));
   assert.ok(words('Requires').includes('kilo-proxy-claim.service'));
   assert.ok(words('After').includes('kilo-proxy-claim.service'));
+  const stopPost = values(section(service, 'Service'), 'ExecStopPost');
+  assert.equal(stopPost.length, 1);
+  assert.match(stopPost[0], /rm -f .*KILO_READY_FILE:-.*\/run\/kilo-proxy\/ready/);
 });
 
 test('the manifest lists every unit on disk with [Install] matching its enablement mode', () => {

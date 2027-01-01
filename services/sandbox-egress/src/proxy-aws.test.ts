@@ -533,6 +533,85 @@ describe('createInstanceRole metadata caching', () => {
     ).toHaveLength(2);
   });
 
+  it('keeps an old-session MAC failure from failing a retry with a refreshed token', async () => {
+    let currentTime = 0;
+    let tokenCount = 0;
+    let releaseOldPrefix!: () => void;
+    const oldPrefixGate = new Promise<void>(resolve => {
+      releaseOldPrefix = resolve;
+    });
+    let releaseOldMac!: () => void;
+    const oldMacGate = new Promise<void>(resolve => {
+      releaseOldMac = resolve;
+    });
+    let markOldPrefixStarted!: () => void;
+    const oldPrefixStarted = new Promise<void>(resolve => {
+      markOldPrefixStarted = resolve;
+    });
+    let markOldMacStarted!: () => void;
+    const oldMacStarted = new Promise<void>(resolve => {
+      markOldMacStarted = resolve;
+    });
+    let markToken3!: () => void;
+    const token3Issued = new Promise<void>(resolve => {
+      markToken3 = resolve;
+    });
+    const fetcher: AwsFetch = async request => {
+      const url = new URL(request.url);
+      const token = request.headers.get('x-aws-ec2-metadata-token');
+      if (url.pathname === '/latest/api/token') {
+        const value = `token-${++tokenCount}`;
+        if (tokenCount === 3) markToken3();
+        return new Response(value);
+      }
+      if (url.pathname === '/latest/dynamic/instance-identity/document') {
+        return new Response(JSON.stringify(identity));
+      }
+      if (url.pathname === '/latest/meta-data/mac') {
+        if (token === 'token-2') {
+          markOldMacStarted();
+          await oldMacGate;
+          return new Response(null, { status: 401 });
+        }
+        return new Response('12:34:56:78:9a:bc');
+      }
+      if (url.pathname.startsWith('/latest/meta-data/network/interfaces/macs/')) {
+        if (token === 'token-2') {
+          markOldPrefixStarted();
+          await oldPrefixGate;
+          return new Response(null, { status: 401 });
+        }
+        if (url.pathname.endsWith('/interface-id')) return new Response('eni-0123456789abcdef0');
+        if (url.pathname.endsWith('/local-ipv4s')) return new Response('10.0.0.25');
+        if (url.pathname.endsWith('/public-ipv4s')) return new Response('203.0.113.7');
+      }
+      return new Response('missing', { status: 404 });
+    };
+    const role = createInstanceRole(fetcher, () => currentTime);
+
+    await role.networkState();
+    currentTime = 55_000;
+    await role.identity();
+    currentTime = 59_000;
+    const heldMacRequest = role.networkState();
+    await oldPrefixStarted;
+    currentTime = 60_000;
+    const firstMacRequest = role.networkState();
+    await oldMacStarted;
+    releaseOldPrefix();
+    await token3Issued;
+    releaseOldMac();
+
+    await expect(heldMacRequest).resolves.toMatchObject({
+      interfaceId: 'eni-0123456789abcdef0',
+      publicIp: '203.0.113.7',
+    });
+    await expect(firstMacRequest).resolves.toMatchObject({
+      interfaceId: 'eni-0123456789abcdef0',
+      publicIp: '203.0.113.7',
+    });
+  });
+
   it('invalidates the cached MAC and retries once when the MAC lookup returns 404', async () => {
     let currentTime = 0;
     let failNextMac = false;

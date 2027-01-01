@@ -1991,6 +1991,60 @@ describe('proxy reconcile loop and steady-state work guards', () => {
     }
   });
 
+  it('rejects non-positive reconcile intervals', async () => {
+    const f = createFixture({ initialState: healthyState, expectedIpFile: '203.0.113.7' });
+    const signal = new AbortController().signal;
+    for (const intervalMs of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
+      await expect(proxyClaimReconcileLoop(f.deps, { intervalMs, signal })).rejects.toThrow(
+        'positive finite number'
+      );
+    }
+  });
+
+  it('aborts an in-flight reconcile promptly without mutating state after stop', async () => {
+    const staleState: InstanceNetworkState = {
+      interfaceId: 'eni-old',
+      primaryPrivateIp: '10.84.0.20',
+      localIpv4s: ['10.84.0.20'],
+      publicIp: '198.51.100.77',
+    };
+    const f = createFixture({
+      initialState: staleState,
+      expectedIpFile: '203.0.113.7',
+    });
+    f.deps.networkState = async () => staleState;
+    let markSleepStarted!: () => void;
+    const sleepStarted = new Promise<void>(resolve => {
+      markSleepStarted = resolve;
+    });
+    f.deps.sleep = () => {
+      markSleepStarted();
+      return new Promise(() => {});
+    };
+    const controller = new AbortController();
+    const onError = vi.fn();
+    const loop = proxyClaimReconcileLoop(f.deps, {
+      signal: controller.signal,
+      onError,
+    });
+
+    await sleepStarted;
+    expect(f.aws.assignPrivateIpAddress).toHaveBeenCalledWith(
+      'eni-old',
+      '10.84.0.10',
+      false,
+      controller.signal
+    );
+    const removeLocalCalls = f.removeLocalAddress.mock.calls.length;
+    controller.abort();
+    await loop;
+
+    expect(onError).not.toHaveBeenCalled();
+    expect(f.aws.unassignPrivateIpAddress).not.toHaveBeenCalled();
+    expect(f.restartProxy).not.toHaveBeenCalled();
+    expect(f.removeLocalAddress).toHaveBeenCalledTimes(removeLocalCalls);
+  });
+
   it('skips spawning ip when the configured address is already on an interface', async () => {
     const withAddress = {
       eth0: [

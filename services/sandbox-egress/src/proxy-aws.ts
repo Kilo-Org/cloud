@@ -96,7 +96,7 @@ export function createInstanceRole(fetcher: AwsFetch = fetch, now = Date.now): I
   let identityCache: { value: InstanceIdentity; refreshAt: number } | undefined;
   let identityLoading: Promise<InstanceIdentity> | undefined;
   let macCache: { value: string; refreshAt: number } | undefined;
-  let macLoading: Promise<string> | undefined;
+  let macLoading: { session: string; promise?: Promise<string> } | undefined;
 
   function isTokenRejection(error: unknown): error is MetadataFetchError {
     return error instanceof MetadataFetchError && (error.status === 401 || error.status === 403);
@@ -164,19 +164,24 @@ export function createInstanceRole(fetcher: AwsFetch = fetch, now = Date.now): I
       return parseMac(await metadata('/latest/meta-data/mac', session));
     } catch (error) {
       if (!(error instanceof MetadataFetchError) || error.status !== 404) throw error;
-      macCache = undefined;
       return parseMac(await metadata('/latest/meta-data/mac', session));
     }
   }
   async function primaryMac(session: string) {
     if (macCache && macCache.refreshAt > now()) return macCache.value;
-    macLoading ??= fetchMac(session)
+    if (macLoading?.session === session && macLoading.promise) return macLoading.promise;
+    const entry: { session: string; promise?: Promise<string> } = { session };
+    macLoading = entry;
+    const promise = fetchMac(session)
       .then(value => {
-        macCache = { value, refreshAt: now() + MAC_CACHE_MS };
+        if (macLoading === entry) macCache = { value, refreshAt: now() + MAC_CACHE_MS };
         return value;
       })
-      .finally(() => (macLoading = undefined));
-    return macLoading;
+      .finally(() => {
+        if (macLoading === entry) macLoading = undefined;
+      });
+    entry.promise = promise;
+    return promise;
   }
   async function fetchIdentity(session: string) {
     return identitySchema.parse(

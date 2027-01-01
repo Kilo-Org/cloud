@@ -1098,7 +1098,7 @@ describe('CliLiveTransport unified user web connection', () => {
 
     userWebConnection.emitCli({
       ...childFrame,
-      event: 'queue.changed',
+      event: 'session.queue.changed',
       data: { sessionID: child, queued: [] },
     });
     userWebConnection.emitCli({
@@ -4028,7 +4028,7 @@ describe('CliLiveTransport page-seam + reconnect', () => {
 
       userWebConnection.emitCli({
         ...childFrame,
-        event: 'queue.changed',
+        event: 'session.queue.changed',
         data: { sessionID: child, queued: [] },
       });
       userWebConnection.emitCli({

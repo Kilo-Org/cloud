@@ -1,9 +1,10 @@
-import { describe, expect, it } from 'vitest';
-
 import {
-  decideGlobalExcludedBranchAdd,
+  ExcludedBaseBranchNameSchema,
   MAX_EXCLUDED_BASE_BRANCHES,
-} from './code-reviewer-excluded-branches';
+} from '@kilocode/app-shared/code-review';
+import { describe, expect, it, vi } from 'vitest';
+
+import { decideGlobalExcludedBranchAdd } from './code-reviewer-excluded-branches';
 
 describe('decideGlobalExcludedBranchAdd', () => {
   it('treats blank and whitespace-only input as a silent no-op', () => {
@@ -78,5 +79,18 @@ describe('decideGlobalExcludedBranchAdd', () => {
       accepted: false,
       silent: true,
     });
+  });
+
+  it('delegates name validation to the shared schema', () => {
+    const safeParse = vi.spyOn(ExcludedBaseBranchNameSchema, 'safeParse');
+    try {
+      expect(decideGlobalExcludedBranchAdd({ value: ' release ', existingBranches: [] })).toEqual({
+        accepted: true,
+        branch: 'release',
+      });
+      expect(safeParse).toHaveBeenCalledWith('release');
+    } finally {
+      safeParse.mockRestore();
+    }
   });
 });

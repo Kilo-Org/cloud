@@ -105,6 +105,25 @@ const toSnapshot = (memories: AgentMemory[]): AgentMemoriesSnapshot => ({
   memories,
 });
 
+/**
+ * Per-storage-area snapshot cache.
+ *
+ * Cache invariants:
+ * - `generation` increases on every invalidation, and `accountGeneration` tracks
+ *   the active account scope. Both fence in-flight reads: a read that started
+ *   before an invalidation or account switch is only allowed to populate the
+ *   cache (`isEntryCurrent`) and only returns data if its account scope is
+ *   still current; its result is never written back over newer state.
+ * - `watchable` means the storage area reported a change subscription.
+ *   Time-based TTL reuse of `snapshot.value` applies only to watchable entries,
+ *   because external changes are pushed to them. Non-watchable entries still
+ *   re-read storage, but reuse the parsed snapshot when the raw value is equal.
+ * - `unwatch` is owned by the entry and must be released on eviction and on
+ *   account switches so old watchers cannot invalidate the wrong scope.
+ * - Cache entries are kept in insertion order; `getCacheEntry` refreshes an
+ *   entry's position and evicts the oldest beyond
+ *   `AGENT_MEMORIES_CACHE_MAX_SIZE`.
+ */
 interface MemoriesCacheEntry {
   generation: number;
   accountGeneration: number;
@@ -117,6 +136,7 @@ interface MemoriesCacheEntry {
 const cacheEntries = new Map<AgentMemoriesStorageArea, MemoriesCacheEntry>();
 let generationCounter = 0;
 
+/** Drop cached data and bump the entry generation so in-flight reads go stale. */
 const clearEntryData = (entry: MemoriesCacheEntry): void => {
   entry.generation = ++generationCounter;
   entry.expiresAt = 0;
@@ -127,6 +147,7 @@ const invalidateEntry = (entry: MemoriesCacheEntry): void => {
   clearEntryData(entry);
 };
 
+/** Evict the least-recently-used entry and release its storage watcher. */
 const evictOldestEntry = (): void => {
   const oldest = cacheEntries.keys().next();
   if (oldest.done === true) {
@@ -137,6 +158,11 @@ const evictOldestEntry = (): void => {
   entry?.unwatch?.();
 };
 
+/**
+ * Subscribe to external storage changes when supported. External changes
+ * invalidate this entry and the memory search token cache, unless an account
+ * switch has already moved the cache to another scope.
+ */
 const subscribeToChanges = (
   storageArea: AgentMemoriesStorageArea,
   entry: MemoriesCacheEntry
@@ -165,6 +191,11 @@ const subscribeToChanges = (
   }
 };
 
+/**
+ * Rebind a cache entry after an account switch: release the old watcher,
+ * invalidate cached snapshots and search tokens, and resubscribe in the new
+ * account scope. Runs whenever an entry is accessed.
+ */
 const syncEntryAccountScope = (
   storageArea: AgentMemoriesStorageArea,
   entry: MemoriesCacheEntry
@@ -182,6 +213,11 @@ const syncEntryAccountScope = (
   subscribeToChanges(storageArea, entry);
 };
 
+/**
+ * Look up or create the cache entry for a storage area, preserving LRU order,
+ * syncing account scope, dropping expired snapshots, and subscribing new
+ * entries.
+ */
 const getCacheEntry = (storageArea: AgentMemoriesStorageArea): MemoriesCacheEntry => {
   let entry = cacheEntries.get(storageArea);
   if (entry === undefined) {
@@ -213,6 +249,11 @@ const getCacheEntry = (storageArea: AgentMemoriesStorageArea): MemoriesCacheEntr
   return entry;
 };
 
+/**
+ * True only when the entry is still installed for this storage area, has not
+ * been invalidated since `generation` was captured, and belongs to the active
+ * account scope. Guards against late in-flight reads repopulating stale data.
+ */
 const isEntryCurrent = (
   storageArea: AgentMemoriesStorageArea,
   entry: MemoriesCacheEntry,
@@ -237,6 +278,15 @@ export const invalidateAgentMemoriesCache = (storageArea?: AgentMemoriesStorageA
   }
 };
 
+/**
+ * Load a snapshot through a cache entry.
+ *
+ * Watchable entries may return the cached snapshot without reading storage
+ * while the TTL is fresh. All other cases read storage and reuse the parsed
+ * snapshot only when the raw stored value is unchanged and still fresh. Reads
+ * started under one account generation return an empty snapshot if the account
+ * switches before storage resolves, and only current entries are updated.
+ */
 const loadSnapshotWithEntry = async (
   storageArea: AgentMemoriesStorageArea,
   entry: MemoriesCacheEntry
@@ -283,6 +333,12 @@ export const loadAgentMemoryById = async (
   return snapshot.byId.get(id);
 };
 
+/**
+ * Replace all stored memories for the current account scope. Writes are
+ * skipped if the scope went stale, and the snapshot cache is invalidated both
+ * before and after the storage write so reads during the write cannot observe
+ * stale cached data.
+ */
 export const saveAgentMemories = async (
   storageArea: AgentMemoriesStorageArea,
   memories: readonly AgentMemory[],
@@ -311,6 +367,7 @@ const loadMemoriesForScope = async (
   return normalizeAgentMemories(raw);
 };
 
+/** Append one validated memory, re-reading storage and fencing writes by scope. */
 export const addAgentMemory = async (
   storageArea: AgentMemoriesStorageArea,
   input: AgentMemoryInput,
@@ -343,6 +400,7 @@ export const addAgentMemory = async (
   return memory;
 };
 
+/** Remove one memory by id, re-reading storage and invalidating around the write. */
 export const deleteAgentMemory = async (
   storageArea: AgentMemoriesStorageArea,
   id: string,
@@ -372,6 +430,10 @@ export const savePendingAgentMemoryDraft = async (
   await storageArea.setItem(scope.pendingDraftKey, parsed);
 };
 
+/**
+ * Load the pending draft for the active account scope. Returns `undefined` if
+ * the account changes while reading, and removes malformed persisted drafts.
+ */
 export const loadPendingAgentMemoryDraft = async (
   storageArea: AgentMemoriesStorageArea
 ): Promise<PendingAgentMemoryDraft | undefined> => {

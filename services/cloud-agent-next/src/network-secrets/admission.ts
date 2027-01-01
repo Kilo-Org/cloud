@@ -26,7 +26,11 @@ import { parseControlPlaneCredential } from '../shared/control-plane-credential.
 import type { SessionCredentialGrant } from '../sandbox-control/session-credentials.js';
 import type { NetworkSecretGrant } from './grants.js';
 import { resolvedNetworkSecretSchema, type NetworkSecretResolution } from './contract.js';
-import { openStoredEnvelope, type EnvelopeKeys } from '../kms-envelope.js';
+import {
+  invalidateCloudAgentKmsDekCacheScope,
+  openStoredEnvelope,
+  type EnvelopeKeys,
+} from '../kms-envelope.js';
 
 export type NetworkSecretAuthority = CredentialAuthority & {
   networkSecrets?: NetworkSecretGrant[];
@@ -116,6 +120,7 @@ export function clearNetworkSecretDecryptCache(): void {
   dekCache.clear();
   privateKeyCache.clear();
   kmsValueCache.clear();
+  invalidateCloudAgentKmsDekCacheScope('cloud-agent-env');
 }
 
 type KmsGrantEnvelope = Extract<NetworkSecretGrantEnvelope, { scheme: string }>;

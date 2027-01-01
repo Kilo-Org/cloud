@@ -1456,15 +1456,26 @@ function createSessionManager(config: CreateSessionManagerConfig): SessionManage
   }
 
   let previousOrderedMessageIds: readonly string[] = [];
-  // The messages map is a stable reference now: a row upsert rewrites it in
-  // place and republishes through `messagesRevision`, so every derivation that
-  // reads a row must subscribe to the revision too.
+  let orderedMessageIdsStorage: JotaiSessionStorage | null = null;
+  let orderedMessageIdsRevision = -1;
+  // Transcript order depends only on the id list and the ordering fields of
+  // each row. Memoize behind the active storage identity and its ordering-only
+  // revision so non-ordering row metadata updates never re-run the sort.
   const orderedMessageIdsAtom = atom(get => {
     const storage = get(sessionStorageAtom);
-    if (storage) get(storage.atoms.messagesRevision);
-    const next = storage
-      ? orderMessageIds(get(storage.atoms.messageIds), get(storage.atoms.messages))
-      : [];
+    if (!storage) {
+      orderedMessageIdsStorage = null;
+      orderedMessageIdsRevision = -1;
+      previousOrderedMessageIds = [];
+      return [];
+    }
+    const revision = get(storage.atoms.messageOrderRevision);
+    if (storage === orderedMessageIdsStorage && revision === orderedMessageIdsRevision) {
+      return previousOrderedMessageIds;
+    }
+    const next = orderMessageIds(get(storage.atoms.messageIds), get(storage.atoms.messages));
+    orderedMessageIdsStorage = storage;
+    orderedMessageIdsRevision = revision;
     if (
       next.length === previousOrderedMessageIds.length &&
       next.every((id, index) => id === previousOrderedMessageIds[index])

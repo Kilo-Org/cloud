@@ -180,4 +180,24 @@ function resolveTurns(
   return turns;
 }
 
-export { orderMessageIds };
+/**
+ * Whether two accepted rows differ in any field `orderMessageIds` reads.
+ * Metadata-only updates (completion time, usage, cost, error) leave the
+ * transcript order untouched and must not invalidate its projection.
+ */
+function sameMessageOrderInputs(previous: MessageInfo, next: MessageInfo): boolean {
+  if (previous.role !== next.role) return false;
+  if (previous.sessionID !== next.sessionID) return false;
+  if (previous.time?.created !== next.time?.created) return false;
+  const previousParent = 'parentID' in previous ? previous.parentID : undefined;
+  const nextParent = 'parentID' in next ? next.parentID : undefined;
+  if (previousParent !== nextParent) return false;
+  const previousSynthetic = 'synthetic' in previous ? previous.synthetic : undefined;
+  const nextSynthetic = 'synthetic' in next ? next.synthetic : undefined;
+  if (previousSynthetic !== nextSynthetic) return false;
+  const previousQueuedAt = 'queuedAt' in previous ? previous.queuedAt : undefined;
+  const nextQueuedAt = 'queuedAt' in next ? next.queuedAt : undefined;
+  return previousQueuedAt === nextQueuedAt;
+}
+
+export { orderMessageIds, sameMessageOrderInputs };

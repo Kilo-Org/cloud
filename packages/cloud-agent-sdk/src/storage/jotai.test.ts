@@ -64,6 +64,7 @@ describe('createJotaiStorage', () => {
       s.upsertMessage(makeMsg('msg-1'));
       const messages = store.get(s.atoms.messages);
       const revision = store.get(s.atoms.messagesRevision);
+      const orderRevision = store.get(s.atoms.messageOrderRevision);
       const messageCb = jest.fn();
       const idsCb = jest.fn();
       s.subscribe('message:msg-1', messageCb);
@@ -73,8 +74,79 @@ describe('createJotaiStorage', () => {
 
       expect(store.get(s.atoms.messages)).toBe(messages);
       expect(store.get(s.atoms.messagesRevision)).toBe(revision);
+      expect(store.get(s.atoms.messageOrderRevision)).toBe(orderRevision);
       expect(messageCb).not.toHaveBeenCalled();
       expect(idsCb).not.toHaveBeenCalled();
+    });
+
+    test('messageOrderRevision advances only for ordering fields and id changes', () => {
+      const orderRevision = () => store.get(s.atoms.messageOrderRevision);
+      const messagesRevision = () => store.get(s.atoms.messagesRevision);
+
+      s.upsertMessage(makeMsg('msg-1'));
+      expect(orderRevision()).toBe(1);
+      expect(messagesRevision()).toBe(1);
+
+      const metadataUpdate = {
+        ...(s.getMessageInfo('msg-1') as MessageInfo),
+        agent: 'other-agent',
+      } as MessageInfo;
+      s.upsertMessage(metadataUpdate);
+      expect(orderRevision()).toBe(1);
+      expect(messagesRevision()).toBe(2);
+
+      const roleUpdate = {
+        ...(s.getMessageInfo('msg-1') as MessageInfo),
+        role: 'assistant',
+        parentID: 'msg-0',
+      } as MessageInfo;
+      s.upsertMessage(roleUpdate);
+      expect(orderRevision()).toBe(2);
+
+      const sessionUpdate = {
+        ...(s.getMessageInfo('msg-1') as MessageInfo),
+        sessionID: 'ses-2',
+      } as MessageInfo;
+      s.upsertMessage(sessionUpdate);
+      expect(orderRevision()).toBe(3);
+
+      const created = (s.getMessageInfo('msg-1') as MessageInfo).time.created;
+      const timeUpdate = {
+        ...(s.getMessageInfo('msg-1') as MessageInfo),
+        time: { created: created + 1 },
+      } as MessageInfo;
+      s.upsertMessage(timeUpdate);
+      expect(orderRevision()).toBe(4);
+
+      const parentUpdate = {
+        ...(s.getMessageInfo('msg-1') as MessageInfo),
+        parentID: 'msg-parent',
+      } as MessageInfo;
+      s.upsertMessage(parentUpdate);
+      expect(orderRevision()).toBe(5);
+
+      const synthetic = {
+        ...(s.getMessageInfo('msg-1') as MessageInfo),
+        role: 'user',
+        synthetic: true,
+      } as MessageInfo;
+      s.upsertMessage(synthetic);
+      expect(orderRevision()).toBe(6);
+
+      const queuedAt = {
+        ...(s.getMessageInfo('msg-1') as MessageInfo),
+        queuedAt: 100,
+      } as MessageInfo;
+      s.upsertMessage(queuedAt);
+      expect(orderRevision()).toBe(7);
+
+      s.deleteMessage('msg-1');
+      expect(orderRevision()).toBe(8);
+
+      s.upsertMessage(makeMsg('msg-2'));
+      expect(orderRevision()).toBe(9);
+      s.clear();
+      expect(orderRevision()).toBe(10);
     });
 
     test('messages are sorted by ID', () => {
@@ -944,6 +1016,7 @@ describe('createJotaiStorage', () => {
         return {
           ids: get(instance.atoms.messageIds),
           messagesRevision: get(instance.atoms.messagesRevision),
+          messageOrderRevision: get(instance.atoms.messageOrderRevision),
           partsRevision: get(instance.atoms.partsRevision),
         };
       });
@@ -1089,6 +1162,38 @@ describe('createJotaiStorage', () => {
         s.deleteMessage('tmp');
       });
       expect(s.getMessageIds()).toEqual(['keep']);
+    });
+
+    test('a batch publishes at most one messageOrderRevision bump and derived recomputation', () => {
+      const counter = countDerivedRecomputations(s);
+      const orderRevisionBefore = store.get(s.atoms.messageOrderRevision);
+      counter.reset();
+
+      s.batch(() => {
+        s.upsertMessage(makeMsg('msg-1'));
+        s.upsertMessage(makeMsg('msg-2'));
+        const first = s.getMessageInfo('msg-1') as MessageInfo;
+        s.upsertMessage({ ...first, time: { created: 2 } } as MessageInfo);
+      });
+
+      counter.read();
+      expect(store.get(s.atoms.messageOrderRevision)).toBe(orderRevisionBefore + 1);
+      expect(counter.count()).toBe(1);
+
+      counter.reset();
+      const metadataRevisionBefore = store.get(s.atoms.messagesRevision);
+      const metadataOrderRevisionBefore = store.get(s.atoms.messageOrderRevision);
+      s.batch(() => {
+        const first = s.getMessageInfo('msg-1') as MessageInfo;
+        const second = s.getMessageInfo('msg-2') as MessageInfo;
+        s.upsertMessage({ ...first, agent: 'metadata-1' } as MessageInfo);
+        s.upsertMessage({ ...second, agent: 'metadata-2' } as MessageInfo);
+      });
+      counter.read();
+      expect(store.get(s.atoms.messagesRevision)).toBe(metadataRevisionBefore + 1);
+      expect(store.get(s.atoms.messageOrderRevision)).toBe(metadataOrderRevisionBefore);
+      expect(counter.count()).toBe(1);
+      counter.unsubscribe();
     });
 
     test('a throwing subscriber does not drop queued notifications or mask the batch error', () => {

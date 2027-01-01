@@ -27,6 +27,8 @@ import type {
   CloudAgentSessionDismissSuggestionInput,
 } from './session';
 import type { JotaiSessionStorage } from './storage/jotai';
+import { orderMessageIds } from './storage/helpers';
+import type * as StorageHelpers from './storage/helpers';
 import { createChatProcessor } from './chat-processor';
 import { sessionSnapshotFailureMessage, type SessionSnapshotFailure } from './snapshot-page';
 import { readKilo2Messages } from './kilo2-source-messages';
@@ -175,6 +177,11 @@ const mockSessionCallbacks: {
 } = {};
 
 let latestStorage: JotaiSessionStorage | null = null;
+
+jest.mock('./storage/helpers', () => {
+  const actual = jest.requireActual('./storage/helpers') as typeof StorageHelpers;
+  return { ...actual, orderMessageIds: jest.fn(actual.orderMessageIds) };
+});
 
 jest.mock('./session', () => ({
   REMOTE_SESSION_EXIT_NOT_SUPPORTED: 'Remote session exit is not supported for the current session',
@@ -11147,6 +11154,97 @@ describe('createSessionManager', () => {
 
       expect(atomValue(config.store, externalAtom)).toBe(99);
       expect(atomValue(config.store, mgr.atoms.chatUI)).toEqual({ shouldAutoScroll: true });
+    });
+  });
+
+  describe('orderMessageIds memoization', () => {
+    it('does not re-run orderMessageIds for metadata-only row updates', async () => {
+      const config = createMockConfig();
+      const mgr = createSessionManager(config);
+
+      mockSession.connect.mockImplementation(() => {
+        mockSessionCallbacks.onSessionCreated?.({ id: 'ses-root' });
+      });
+
+      await mgr.switchSession(kiloId('ses-root'));
+      if (!latestStorage) throw new Error('expected session storage');
+      const storage = latestStorage;
+
+      storage.upsertMessage(createStoredMessage('msg-c', 'ses-root', 'user', 10).info);
+      storage.upsertMessage(createStoredMessage('msg-b', 'ses-root', 'user', 20).info);
+      storage.upsertMessage(createStoredMessage('msg-a', 'ses-root', 'user', 30).info);
+
+      const initial = atomValue<StoredMessage[]>(config.store, mgr.atoms.messagesList);
+      expect(initial.map(row => row.info.id)).toEqual(['msg-c', 'msg-b', 'msg-a']);
+
+      const orderSpy = jest.mocked(orderMessageIds);
+      orderSpy.mockClear();
+      for (let index = 0; index < 5; index += 1) {
+        const info = storage.getMessageInfo('msg-c');
+        if (!info) throw new Error('expected stored row');
+        storage.upsertMessage({ ...info, agent: `metadata-${index}` });
+        const rows = atomValue<StoredMessage[]>(config.store, mgr.atoms.messagesList);
+        expect(rows.map(row => row.info.id)).toEqual(['msg-c', 'msg-b', 'msg-a']);
+        expect(rows[0]?.info.agent).toBe(`metadata-${index}`);
+      }
+      expect(orderSpy).not.toHaveBeenCalled();
+
+      const info = storage.getMessageInfo('msg-c');
+      if (!info) throw new Error('expected stored row');
+      storage.upsertMessage({ ...info, time: { created: 40 } });
+      expect(
+        atomValue<StoredMessage[]>(config.store, mgr.atoms.messagesList).map(row => row.info.id)
+      ).toEqual(['msg-b', 'msg-a', 'msg-c']);
+      expect(orderSpy).toHaveBeenCalled();
+
+      orderSpy.mockClear();
+      storage.upsertMessage(createStoredMessage('msg-d', 'ses-root', 'user', 5).info);
+      expect(
+        atomValue<StoredMessage[]>(config.store, mgr.atoms.messagesList).map(row => row.info.id)
+      ).toEqual(['msg-d', 'msg-b', 'msg-a', 'msg-c']);
+      expect(orderSpy).toHaveBeenCalled();
+
+      orderSpy.mockClear();
+      storage.deleteMessage('msg-b');
+      expect(
+        atomValue<StoredMessage[]>(config.store, mgr.atoms.messagesList).map(row => row.info.id)
+      ).toEqual(['msg-d', 'msg-a', 'msg-c']);
+      expect(orderSpy).toHaveBeenCalled();
+
+      orderSpy.mockClear();
+      storage.clear();
+      expect(atomValue<StoredMessage[]>(config.store, mgr.atoms.messagesList)).toEqual([]);
+      expect(orderSpy).toHaveBeenCalled();
+      mgr.destroy();
+    });
+
+    it('keeps orderMessageIds isolated across sessions with equal revision numbers', async () => {
+      const config = createMockConfig({
+        fetchSession: async id => ({ ...defaultFetchedSession, kiloSessionId: id }),
+      });
+      const mgr = createSessionManager(config);
+
+      await mgr.switchSession(kiloId('ses-1'));
+      const firstStorage = latestStorage;
+      if (!firstStorage) throw new Error('expected session storage');
+      firstStorage.upsertMessage(createStoredMessage('msg-1a', 'ses-1', 'user', 20).info);
+      firstStorage.upsertMessage(createStoredMessage('msg-1b', 'ses-1', 'user', 10).info);
+      expect(
+        atomValue<StoredMessage[]>(config.store, mgr.atoms.messagesList).map(row => row.info.id)
+      ).toEqual(['msg-1b', 'msg-1a']);
+      const firstRevision = config.store.get(firstStorage.atoms.messageOrderRevision);
+
+      await mgr.switchSession(kiloId('ses-2'));
+      const secondStorage = latestStorage;
+      if (!secondStorage) throw new Error('expected session storage');
+      expect(secondStorage).not.toBe(firstStorage);
+      secondStorage.upsertMessage(createStoredMessage('msg-2a', 'ses-2', 'user', 20).info);
+      secondStorage.upsertMessage(createStoredMessage('msg-2b', 'ses-2', 'user', 10).info);
+      expect(config.store.get(secondStorage.atoms.messageOrderRevision)).toBe(firstRevision);
+      expect(
+        atomValue<StoredMessage[]>(config.store, mgr.atoms.messagesList).map(row => row.info.id)
+      ).toEqual(['msg-2b', 'msg-2a']);
+      mgr.destroy();
     });
   });
 

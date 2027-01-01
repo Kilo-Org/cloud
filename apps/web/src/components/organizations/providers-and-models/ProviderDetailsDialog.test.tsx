@@ -297,6 +297,16 @@ describe('ProviderDetailsDialog virtualization', () => {
     );
   });
 
+  it('names each per-model checkbox with its model name', () => {
+    const document = renderStatic(createElement(ProviderDetailsDialog, dialogProps()));
+    const rows = dataRows(document);
+    expect(rows).toHaveLength(3);
+    rows.forEach((row, index) => {
+      const checkbox = row.querySelector('input[type="checkbox"]');
+      expect(checkbox?.getAttribute('aria-label')).toBe(`Enable Model ${index}`);
+    });
+  });
+
   it('mounts only a bounded window of rows between measured-height spacer rows', () => {
     const rows = makeRows(604);
     const document = renderStatic(

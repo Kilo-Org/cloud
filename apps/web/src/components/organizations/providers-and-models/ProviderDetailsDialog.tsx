@@ -82,6 +82,7 @@ const ProviderModelTableRow = memo(function ProviderModelTableRow({
     <TableRow data-variant-id={model.variantId} aria-rowindex={rowIndex + 2}>
       <TableCell>
         <Checkbox
+          aria-label={`Enable ${model.modelName}`}
           checked={isAllowed}
           disabled={!canEdit}
           onCheckedChange={nextChecked => {

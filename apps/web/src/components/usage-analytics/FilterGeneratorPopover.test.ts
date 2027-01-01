@@ -117,8 +117,8 @@ jest.mock('@/components/ui/select', () => {
     children?: React.ReactNode;
   }) =>
     mockReact.createElement(SelectContext.Provider, { value: { value, onValueChange } }, children);
-  const SelectTrigger = ({ children }: { children?: React.ReactNode }) =>
-    mockReact.createElement('span', null, children);
+  const SelectTrigger = ({ id, children }: { id?: string; children?: React.ReactNode }) =>
+    mockReact.createElement('span', { id }, children);
   const SelectValue = () => {
     const context = mockReact.useContext(SelectContext);
     return mockReact.createElement('span', { 'data-select-value': context.value }, context.value);
@@ -629,5 +629,22 @@ describe('FilterGeneratorPopover inferenceProvider interactions', () => {
     expect(onAdd).not.toHaveBeenCalled();
     await click(container, '[data-command-item="openai openai"]');
     expect(onAdd).toHaveBeenCalledWith('inferenceProvider', 'exclude', 'openai');
+  });
+});
+
+describe('FilterGeneratorPopover field label accessibility', () => {
+  it('associates the Field label with the dimension select trigger', async () => {
+    const { container } = await mountPopover();
+    await openPopover(container);
+
+    const label = Array.from(container.querySelectorAll('label')).find(
+      candidate => candidate.textContent?.trim() === 'Field'
+    );
+    expect(label).toBeDefined();
+    const triggerId = label?.getAttribute('for');
+    expect(triggerId).toBeTruthy();
+    expect(Array.from(container.querySelectorAll('[id]')).some(el => el.id === triggerId)).toBe(
+      true
+    );
   });
 });

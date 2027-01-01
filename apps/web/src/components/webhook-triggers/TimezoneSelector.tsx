@@ -1,6 +1,7 @@
 'use client';
 
-import { memo, useMemo, useState } from 'react';
+// React must be in scope for the classic JSX runtime used by the jest transform.
+import React, { memo, useId, useMemo, useState } from 'react';
 import { Label } from '@/components/ui/label';
 import { Button } from '@/components/ui/button';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
@@ -49,14 +50,16 @@ export const TimezoneSelector = memo(function TimezoneSelector({
   disabled,
 }: TimezoneSelectorProps) {
   const [open, setOpen] = useState(false);
+  const timezoneId = useId();
   const timezones = useMemo(() => getTimezones(), []);
 
   return (
     <div className="space-y-2">
-      <Label>Timezone</Label>
+      <Label htmlFor={timezoneId}>Timezone</Label>
       <Popover open={open} onOpenChange={setOpen}>
         <PopoverTrigger asChild>
           <Button
+            id={timezoneId}
             variant="outline"
             role="combobox"
             aria-expanded={open}

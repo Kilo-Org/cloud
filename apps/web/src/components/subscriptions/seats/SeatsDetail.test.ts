@@ -1,5 +1,23 @@
+import { createRequire } from 'node:module';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+jest.mock('@/components/ui/dialog', () => {
+  const mockReact = jest.requireActual<typeof React>('react');
+  const Dialog = ({ open, children }: { open?: boolean; children?: React.ReactNode }) =>
+    open ? mockReact.createElement(mockReact.Fragment, null, children) : null;
+  const PassThrough = ({ children }: { children?: React.ReactNode }) =>
+    mockReact.createElement('div', null, children);
+  const DialogTitle = ({ children }: { children?: React.ReactNode }) =>
+    mockReact.createElement('h2', null, children);
+  return {
+    Dialog,
+    DialogContent: PassThrough,
+    DialogFooter: PassThrough,
+    DialogHeader: PassThrough,
+    DialogTitle,
+  };
+});
+
 import {
   SeatsDetail,
   ScheduledSeatCountNotice,
@@ -380,5 +398,64 @@ describe('ScheduledSeatCountNotice', () => {
     expect(html).toContain('change from 25 to 10');
     expect(html).toContain('Aug 27, 2026');
     expect(html).toContain('continue using all 25 seats until then');
+  });
+});
+
+describe('SeatsDetail seat count dialog accessibility', () => {
+  test('labels the seat count input in the change-seat-count dialog', async () => {
+    const requireHere = createRequire(__filename);
+    const requireNext = createRequire(requireHere.resolve('next/package.json'));
+    const { parseHTML } = requireNext('linkedom') as {
+      parseHTML: (html: string) => { window: Record<string, any>; document: Document };
+    };
+    const { window, document } = parseHTML(
+      '<!doctype html><html><body><div id="root"></div></body></html>'
+    );
+    const globals: Record<string, unknown> = {
+      window,
+      document,
+      React,
+      HTMLElement: window.HTMLElement,
+      Element: window.Element,
+      Node: window.Node,
+      Event: window.Event,
+      IS_REACT_ACT_ENVIRONMENT: true,
+    };
+    const previous = new Map<string, PropertyDescriptor | undefined>();
+    for (const [name, value] of Object.entries(globals)) {
+      previous.set(name, Object.getOwnPropertyDescriptor(globalThis, name));
+      Object.defineProperty(globalThis, name, { configurable: true, writable: true, value });
+    }
+    try {
+      const { createRoot } = await import('react-dom/client');
+      const { act } = await import('react');
+      const container = document.getElementById('root');
+      if (!container) throw new Error('Missing root');
+      const root = createRoot(container);
+      try {
+        await act(async () => {
+          root.render(React.createElement(SeatsDetail, { organizationId: 'org-1' }));
+        });
+        const trigger = Array.from(container.querySelectorAll('button')).find(button =>
+          button.textContent?.includes('Change Seat Count')
+        );
+        expect(trigger).toBeDefined();
+        await act(async () => {
+          trigger!.dispatchEvent(new window.Event('click', { bubbles: true }));
+        });
+        const input = container.querySelector('input[aria-label="Seat count"]');
+        expect(input).not.toBeNull();
+        expect(input?.getAttribute('inputmode') ?? input?.getAttribute('inputMode')).toBe(
+          'numeric'
+        );
+      } finally {
+        await act(async () => root.unmount());
+      }
+    } finally {
+      for (const [name, descriptor] of previous) {
+        if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+        else Reflect.deleteProperty(globalThis, name);
+      }
+    }
   });
 });

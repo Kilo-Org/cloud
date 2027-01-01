@@ -43,20 +43,28 @@ jest.mock('@/components/ui/button', () => ({
     onClick?: () => void;
     disabled?: boolean;
     type?: 'button' | 'submit';
+    'aria-label'?: string;
   }) =>
     mockReact.createElement(
       'button',
-      { type: props.type ?? 'button', onClick: props.onClick, disabled: props.disabled },
+      {
+        type: props.type ?? 'button',
+        onClick: props.onClick,
+        disabled: props.disabled,
+        'aria-label': props['aria-label'],
+      },
       props.children
     ),
 }));
 jest.mock('@/components/ui/input', () => ({
   Input: (props: {
+    id?: string;
     value?: number;
     disabled?: boolean;
     onChange?: (event: { target: { value: string } }) => void;
   }) =>
     mockReact.createElement('input', {
+      id: props.id,
       value: props.value,
       disabled: props.disabled,
       onChange: props.onChange,
@@ -183,5 +191,25 @@ describe('SeatsSubscribeCard above-maximum seats', () => {
     });
 
     expect(mockMutateAsync).not.toHaveBeenCalled();
+  });
+});
+
+describe('SeatsSubscribeCard accessibility', () => {
+  test('associates the visible seat count label with the input and names the stepper buttons', async () => {
+    await withSeatsSubscribeCard(async container => {
+      const label = Array.from(container.querySelectorAll('label')).find(
+        candidate => candidate.textContent?.trim() === 'Number of seats'
+      );
+      const input = container.querySelector('input');
+      expect(label).toBeDefined();
+      expect(input).not.toBeNull();
+      expect(label?.getAttribute('for')).toBeTruthy();
+      expect(input?.id).toBe(label?.getAttribute('for'));
+
+      const decrement = container.querySelector('button[aria-label="Decrease seat count"]');
+      const increment = container.querySelector('button[aria-label="Increase seat count"]');
+      expect(decrement).not.toBeNull();
+      expect(increment).not.toBeNull();
+    });
   });
 });

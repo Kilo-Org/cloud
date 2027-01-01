@@ -91,6 +91,14 @@ const PRUNABLE_EVENT_PREDICATE_PARAMS = prunablePredicate.params as SqlStorageVa
 /** Stay under SQLite's 100 bound-parameter cap for batched existence checks. */
 const UPSERT_MANY_EXISTS_CHUNK = 90;
 
+/**
+ * Internal per-step output rows are merged into their step snapshot by
+ * `getPreparationSnapshots`; generic event queries must not expose their
+ * `step_output_snapshot` payload as a raw client-visible preparing event.
+ */
+const PREPARATION_OUTPUT_PREFIX = 'preparation/output/';
+const PREPARATION_OUTPUT_UPPER = 'preparation/output0';
+
 /** Whether a row written under this entity id may ever be pruned. */
 export function isPrunableEntityId(entityId?: string | null): boolean {
   return (
@@ -122,6 +130,9 @@ function conditions(filters: EventQueryFilters): SQL[] {
     assertFilterBounds('eventTypes', filters.eventTypes);
     result.push(inArray(events.stream_event_type, filters.eventTypes));
   }
+  result.push(
+    sql`(${events.entity_id} IS NULL OR ${events.entity_id} < ${PREPARATION_OUTPUT_PREFIX} OR ${events.entity_id} >= ${PREPARATION_OUTPUT_UPPER})`
+  );
   if (filters.startTime !== undefined) result.push(gte(events.timestamp, filters.startTime));
   if (filters.endTime !== undefined) result.push(lte(events.timestamp, filters.endTime));
   if (filters.materialized) {
@@ -540,7 +551,7 @@ export function createSessionEventQueries(
       const upper = prefixUpperBound(prefix);
       return db
         .select({
-          payload: sql<string>`json_remove(${events.payload}, '$.stepSnapshot.outputTail', '$.stepSnapshot.outputTruncated')`,
+          payload: sql<string>`CASE WHEN json_valid(${events.payload}) THEN json_remove(${events.payload}, '$.stepSnapshot.outputTail', '$.stepSnapshot.outputTruncated') ELSE ${events.payload} END`,
         })
         .from(events)
         .where(
@@ -550,7 +561,7 @@ export function createSessionEventQueries(
             sql`+${events.stream_event_type} = 'preparing'`
           )
         )
-        .orderBy(asc(events.entity_id), asc(events.id))
+        .orderBy(sql`+${events.mutation_cursor} DESC`, sql`+${events.id} DESC`)
         .limit(limit)
         .all();
     },

@@ -28,6 +28,7 @@ function stripInlineStepOutput(payload: string): string {
 export function createMemoryEventQueries(): SessionEventQueries {
   const rows = new Map<string, StoredEvent>();
   let nextId = 1;
+  let nextCursor = 1;
   const upsert = (params: {
     executionId: string;
     sessionId: string;
@@ -45,6 +46,7 @@ export function createMemoryEventQueries(): SessionEventQueries {
       stream_event_type: params.streamEventType,
       payload: params.payload,
       timestamp: params.timestamp,
+      mutation_cursor: nextCursor++,
     });
     return id;
   };
@@ -62,9 +64,7 @@ export function createMemoryEventQueries(): SessionEventQueries {
         .filter(
           ([entityId, row]) => entityId.startsWith(prefix) && row.stream_event_type === 'preparing'
         )
-        .sort(([aEntity, a], [bEntity, b]) =>
-          aEntity < bEntity ? -1 : aEntity > bEntity ? 1 : a.id - b.id
-        )
+        .sort(([, a], [, b]) => (b.mutation_cursor ?? 0) - (a.mutation_cursor ?? 0) || b.id - a.id)
         .slice(0, Math.max(0, limit))
         .map(([, row]) => ({ payload: stripInlineStepOutput(row.payload) })),
   } as unknown as SessionEventQueries;

@@ -1144,4 +1144,153 @@ describe('preparation snapshot SQL queries', () => {
     expect(plan.some(detail => detail.includes('events_entity_id_unique'))).toBe(true);
     expect(plan.some(detail => detail === 'SCAN events')).toBe(false);
   });
+
+  it('gives a merged step snapshot the output row identity and cursor', async () => {
+    const { queries } = await sqliteFixture();
+    const { attemptId } = seedRunningAttempt(queries);
+    const stepRow = queries.findByEntityId(
+      `preparation/attempt/${attemptId}/step/phase:kilo_server`
+    );
+    if (stepRow === null) throw new Error('Expected step snapshot row');
+    materializePreparationEvent(queries, storedEvent(7000), {
+      version: 2,
+      attemptId,
+      triggerMessageId: 'msg-1',
+      revision: 3,
+      timestamp: 7000,
+      step: 'kilo_server',
+      message: 'Starting Kilo output',
+      action: 'step_output',
+      stepId: 'phase:kilo_server',
+      output: 'listening',
+    });
+    const outputRow = queries.findByEntityId(
+      `preparation/output/${attemptId}/step/phase:kilo_server`
+    );
+    if (outputRow === null) throw new Error('Expected output snapshot row');
+
+    const snapshots = getPreparationSnapshots(queries);
+    const merged = snapshots.find(row => row.payload.includes('"step_snapshot"'));
+    expect(merged).toBeDefined();
+    expect(merged?.id).toBe(Math.max(stepRow.id, outputRow.id));
+    expect(merged?.mutation_cursor).toBe(
+      Math.max(stepRow.mutation_cursor ?? 0, outputRow.mutation_cursor ?? 0)
+    );
+    expect(merged?.mutation_cursor ?? 0).toBeGreaterThan(stepRow.mutation_cursor ?? 0);
+  });
+
+  it('excludes internal step output rows from generic event queries', async () => {
+    const { queries } = await sqliteFixture();
+    const { attemptId } = seedRunningAttempt(queries);
+    materializePreparationEvent(queries, storedEvent(7000), {
+      version: 2,
+      attemptId,
+      triggerMessageId: 'msg-1',
+      revision: 3,
+      timestamp: 7000,
+      step: 'kilo_server',
+      message: 'Starting Kilo output',
+      action: 'step_output',
+      stepId: 'phase:kilo_server',
+      output: 'listening',
+    });
+
+    const iterated = [...queries.iterateByFilters({})];
+    expect(iterated.some(row => row.payload.includes('step_output_snapshot'))).toBe(false);
+    expect(iterated.some(row => row.payload.includes('"step_snapshot"'))).toBe(true);
+    expect(
+      queries.findByFilters({}).some(row => row.payload.includes('step_output_snapshot'))
+    ).toBe(false);
+  });
+
+  it('keeps the newest attempts when preparation history exceeds the summary bound', async () => {
+    const { queries } = await sqliteFixture();
+    const attemptCount = Math.ceil(MAX_PREPARATION_SUMMARY_ROWS / 2) + 1;
+    const newestId = 'zzzz-newest';
+    queries.upsertMany(
+      Array.from({ length: attemptCount }, (_, index) => {
+        const id =
+          index === attemptCount - 1 ? newestId : `attempt-${String(index).padStart(4, '0')}`;
+        const startedAt = index;
+        return [
+          {
+            executionId: '',
+            sessionId: 'sess-1',
+            streamEventType: 'preparing',
+            entityId: `preparation/attempt/${id}`,
+            timestamp: startedAt,
+            payload: JSON.stringify({
+              action: 'attempt_snapshot',
+              attemptId: id,
+              attempt: {
+                id,
+                triggerMessageId: `msg-${index}`,
+                status: 'completed',
+                startedAt,
+                revision: 1,
+              },
+            }),
+          },
+          {
+            executionId: '',
+            sessionId: 'sess-1',
+            streamEventType: 'preparing',
+            entityId: `preparation/attempt/${id}/step/step-1`,
+            timestamp: startedAt,
+            payload: JSON.stringify({
+              action: 'step_snapshot',
+              attemptId: id,
+              stepSnapshot: {
+                id: 'step-1',
+                key: 'workspace_setup',
+                kind: 'phase',
+                label: 'workspace setup',
+                status: 'completed',
+                startedAt,
+                startedRevision: 1,
+                revision: 1,
+              },
+            }),
+          },
+        ];
+      }).flat()
+    );
+
+    const attempts = listPreparationAttempts(queries);
+    expect(attempts.at(-1)?.id).toBe(newestId);
+    expect(attempts.at(-1)?.steps.map(step => step.id)).toEqual(['step-1']);
+    expect(attempts.some(attempt => attempt.id === newestId)).toBe(true);
+  });
+
+  it('ignores malformed preparation payloads during the summary projection', async () => {
+    const { queries } = await sqliteFixture();
+    const base = { executionId: '', sessionId: 'sess-1', streamEventType: 'preparing' };
+    queries.upsert({
+      ...base,
+      entityId: 'preparation/attempt/broken',
+      payload: '{not json',
+      timestamp: 1,
+    });
+    queries.upsert({
+      ...base,
+      entityId: 'preparation/attempt/valid',
+      payload: JSON.stringify({
+        action: 'attempt_snapshot',
+        attemptId: 'valid',
+        attempt: {
+          id: 'valid',
+          triggerMessageId: 'msg-1',
+          status: 'running',
+          startedAt: 2,
+          revision: 1,
+        },
+      }),
+      timestamp: 2,
+    });
+
+    const rows = queries.findPreparationSnapshotSummaries('preparation/attempt/', 1024);
+    expect(rows).toHaveLength(2);
+    expect(rows.some(row => row.payload === '{not json')).toBe(true);
+    expect(listPreparationAttempts(queries).map(attempt => attempt.id)).toEqual(['valid']);
+  });
 });

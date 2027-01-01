@@ -1057,7 +1057,7 @@ export function finalizePreparationAttempt(
 
 export function getPreparationSnapshots(eventQueries: SessionEventQueries): StoredEvent[] {
   flushOutputBuffers(eventQueries);
-  const outputs = new Map<string, { snapshot: PreparationOutputSnapshot; timestamp: number }>();
+  const outputs = new Map<string, { snapshot: PreparationOutputSnapshot; row: StoredEvent }>();
   for (const row of eventQueries.findByEntityPrefix(PREPARATION_OUTPUT_PREFIX)) {
     const entry = parseSnapshotEntry(row.payload);
     if (
@@ -1069,7 +1069,7 @@ export function getPreparationSnapshots(eventQueries: SessionEventQueries): Stor
     }
     outputs.set(`${entry.attemptId}\u0000${entry.snapshot.outputSnapshot.stepId}`, {
       snapshot: entry.snapshot.outputSnapshot,
-      timestamp: row.timestamp,
+      row,
     });
   }
   const rows = eventQueries.findByEntityPrefix(PREPARATION_ATTEMPT_PREFIX);
@@ -1093,10 +1093,15 @@ export function getPreparationSnapshots(eventQueries: SessionEventQueries): Stor
       continue;
     }
     const mergedStep = mergeStepOutput(snapshot.stepSnapshot, output.snapshot);
-    const timestamp = Math.max(row.timestamp, output.timestamp);
+    const timestamp = Math.max(row.timestamp, output.row.timestamp);
+    const mutationCursor = Math.max(row.mutation_cursor ?? 0, output.row.mutation_cursor ?? 0);
     const payload = JSON.parse(row.payload) as Record<string, unknown>;
     steps.push({
       ...row,
+      id: Math.max(row.id, output.row.id),
+      ...(row.mutation_cursor === undefined && output.row.mutation_cursor === undefined
+        ? {}
+        : { mutation_cursor: mutationCursor }),
       timestamp,
       payload: JSON.stringify({
         ...payload,

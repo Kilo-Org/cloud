@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { createClient } from '../src/index.js';
 import {
+  api,
   chunk,
   droppedJson,
   exitFrame,
@@ -182,6 +184,134 @@ void test('exec keeps bounded output but delivers the entire stream to onOutput'
   assert.equal(result.truncated, true);
 });
 
+void test('exec skips decoding output after the retention cap without onOutput', async () => {
+  const cap = 1024 * 1024;
+  const frames = [
+    startFrame,
+    {
+      type: 'output',
+      seq: 0,
+      stream: 'stdout',
+      encoding: 'base64',
+      data: Buffer.alloc(cap, 'a').toString('base64'),
+    },
+    output(1, 'post-cap'),
+    exitFrame,
+  ];
+  const typedArrayWithBase64 = Uint8Array as unknown as {
+    fromBase64?: (value: string) => Uint8Array;
+  };
+  const original = typedArrayWithBase64.fromBase64;
+  let decodes = 0;
+  typedArrayWithBase64.fromBase64 = function (value: string) {
+    decodes++;
+    return new Uint8Array(Buffer.from(value, 'base64'));
+  };
+  try {
+    const { client } = mock(call =>
+      call.url.pathname === sandboxPath ? Response.json(sandbox) : stream(frames)
+    );
+    const box = await client.sandboxes.get(sandboxId);
+    const result = await box.exec(['test']);
+    assert.equal(result.stdout.length, cap);
+    assert.equal(result.truncated, true);
+    assert.equal(decodes, 1);
+  } finally {
+    if (original) typedArrayWithBase64.fromBase64 = original;
+    else delete typedArrayWithBase64.fromBase64;
+  }
+});
+
+void test('exec still decodes and delivers live output for chunks beyond the retention cap', async () => {
+  const cap = 1024 * 1024;
+  const frames = [
+    startFrame,
+    {
+      type: 'output',
+      seq: 0,
+      stream: 'stdout',
+      encoding: 'base64',
+      data: Buffer.alloc(cap, 'a').toString('base64'),
+    },
+    output(1, 'post-cap'),
+    exitFrame,
+  ];
+  const typedArrayWithBase64 = Uint8Array as unknown as {
+    fromBase64?: (value: string) => Uint8Array;
+  };
+  const original = typedArrayWithBase64.fromBase64;
+  let decodes = 0;
+  typedArrayWithBase64.fromBase64 = function (value: string) {
+    decodes++;
+    return new Uint8Array(Buffer.from(value, 'base64'));
+  };
+  try {
+    const { client } = mock(call =>
+      call.url.pathname === sandboxPath ? Response.json(sandbox) : stream(frames)
+    );
+    const box = await client.sandboxes.get(sandboxId);
+    let live = '';
+    const result = await box.exec(['test'], {
+      onOutput: (_target, text) => {
+        live += text;
+      },
+    });
+    assert.equal(result.stdout.length, cap);
+    assert.equal(result.truncated, true);
+    assert.equal(live.length, cap + 'post-cap'.length);
+    assert.ok(live.endsWith('post-cap'));
+    assert.equal(decodes, 2);
+  } finally {
+    if (original) typedArrayWithBase64.fromBase64 = original;
+    else delete typedArrayWithBase64.fromBase64;
+  }
+});
+
+void test('exec fallback decoders accept whitespace and unpadded base64', async () => {
+  const typedArrayWithBase64 = Uint8Array as unknown as {
+    fromBase64?: (value: string) => Uint8Array;
+  };
+  const originalFromBase64 = typedArrayWithBase64.fromBase64;
+  const globalWithBuffer = globalThis as { Buffer?: typeof Buffer };
+  const originalBuffer = globalWithBuffer.Buffer;
+  const frames = [
+    startFrame,
+    { type: 'output', seq: 0, stream: 'stdout', encoding: 'base64', data: 'YW\nJj' },
+    { type: 'output', seq: 1, stream: 'stdout', encoding: 'base64', data: 'YQ' },
+    exitFrame,
+  ];
+  const run = async () => {
+    const { client } = mock(call =>
+      call.url.pathname === sandboxPath ? Response.json(sandbox) : stream(frames)
+    );
+    const box = await client.sandboxes.get(sandboxId);
+    return box.exec(['test']);
+  };
+  try {
+    typedArrayWithBase64.fromBase64 = undefined;
+    const withBuffer = await run();
+    assert.equal(withBuffer.stdout, 'abca');
+    assert.equal(withBuffer.truncated, false);
+    const sandboxResponse = Response.json(sandbox);
+    const execResponse = stream(frames);
+    let requests = 0;
+    const client = createClient({
+      url: api,
+      token: 'fixture-use',
+      fetch: async () => (++requests === 1 ? sandboxResponse : execResponse),
+    });
+    const box = await client.sandboxes.get(sandboxId);
+    globalWithBuffer.Buffer = undefined;
+    const withoutBuffer = await box.exec(['test']);
+    assert.equal(withoutBuffer.stdout, 'abca');
+    assert.equal(withoutBuffer.truncated, false);
+  } finally {
+    if (originalFromBase64) typedArrayWithBase64.fromBase64 = originalFromBase64;
+    else delete typedArrayWithBase64.fromBase64;
+    globalWithBuffer.Buffer = originalBuffer;
+  }
+});
+
 void test('process creation preserves a generated key across wake and an ambiguous network failure', async () => {
   let posts = 0;
   const { client, calls } = mock(call => {
@@ -240,21 +370,37 @@ void test('a write without an idempotency key does not retry a response body dis
 });
 
 void test('exec rejects invalid base64 process output', async () => {
-  const invalid = {
-    type: 'output',
-    seq: 0,
-    stream: 'stdout',
-    encoding: 'base64',
-    data: 'not base64!',
+  const typedArrayWithBase64 = Uint8Array as unknown as {
+    fromBase64?: (value: string) => Uint8Array;
   };
-  const { client } = mock(call =>
-    call.url.pathname === sandboxPath ? Response.json(sandbox) : stream([startFrame, invalid])
-  );
-  const box = await client.sandboxes.get(sandboxId);
-  await assert.rejects(box.exec(['test']), {
-    code: 'invalid_response',
-    message: 'The sandbox API returned invalid process output.',
-  });
+  const originalFromBase64 = typedArrayWithBase64.fromBase64;
+  const rejectInvalid = async () => {
+    for (const data of ['not base64!', 'YQ=', 'YQ===', '=YQ', 'Y', 'YWJj=']) {
+      const invalid = {
+        type: 'output',
+        seq: 0,
+        stream: 'stdout',
+        encoding: 'base64',
+        data,
+      };
+      const { client } = mock(call =>
+        call.url.pathname === sandboxPath ? Response.json(sandbox) : stream([startFrame, invalid])
+      );
+      const box = await client.sandboxes.get(sandboxId);
+      await assert.rejects(box.exec(['test']), {
+        code: 'invalid_response',
+        message: 'The sandbox API returned invalid process output.',
+      });
+    }
+  };
+  await rejectInvalid();
+  try {
+    typedArrayWithBase64.fromBase64 = undefined;
+    await rejectInvalid();
+  } finally {
+    if (originalFromBase64) typedArrayWithBase64.fromBase64 = originalFromBase64;
+    else delete typedArrayWithBase64.fromBase64;
+  }
 });
 
 void test('exec preserves split UTF-8 across the output truncation boundary', async () => {

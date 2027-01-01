@@ -128,6 +128,17 @@ function decodeBase64(data: string): Uint8Array<ArrayBuffer> {
   const fromBase64 = (Uint8Array as unknown as { fromBase64?: (value: string) => Uint8Array })
     .fromBase64;
   if (fromBase64) return fromBase64.call(Uint8Array, data) as Uint8Array<ArrayBuffer>;
+  if (typeof Buffer !== 'undefined') {
+    const normalized = data.replace(/[\t\n\f\r ]+/g, '');
+    const match = /^([A-Za-z0-9+/]*)(={0,2})$/.exec(normalized);
+    if (!match) throw new Error('Invalid base64 input.');
+    const [, body = '', padding = ''] = match;
+    if (padding ? normalized.length % 4 !== 0 : body.length % 4 === 1) {
+      throw new Error('Invalid base64 input.');
+    }
+    // Copy into a standalone array so the result does not retain Node's shared Buffer pool.
+    return new Uint8Array(Buffer.from(normalized, 'base64'));
+  }
   const binary = atob(data);
   const bytes = new Uint8Array(binary.length);
   for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index);
@@ -236,6 +247,12 @@ function outputAccumulator(onOutput: ExecOptions['onOutput']) {
     if (record.data.length > maxEncodedChunkLength) {
       throw invalidResponse('The process output chunk is too large.');
     }
+    const channel = channels[record.stream];
+    if (!onOutput && channel.bytes >= maxOutputBytes) {
+      next = record.seq + 1;
+      if (/[A-Za-z0-9+/]/.test(record.data)) truncated = true;
+      return;
+    }
     let bytes: Uint8Array<ArrayBuffer>;
     try {
       bytes = decodeBase64(record.data);
@@ -244,7 +261,6 @@ function outputAccumulator(onOutput: ExecOptions['onOutput']) {
     }
     next = record.seq + 1;
     if (!bytes.length) return;
-    const channel = channels[record.stream];
     const kept = bytes.subarray(0, maxOutputBytes - channel.bytes);
     if (kept.length !== bytes.length) truncated = true;
     if (kept.length) {

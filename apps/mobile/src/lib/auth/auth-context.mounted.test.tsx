@@ -21,6 +21,7 @@ import {
 import { chainSave } from '@/lib/hooks/save-chain';
 import { clearGitHubIdentityHintDismissed } from '@/lib/hooks/use-github-identity-hint-dismissed';
 import { clearToolSummaryTranslationsForSignOut } from '@/lib/persist/tool-summary-translation-cache';
+import { discardMobileSession } from '@/lib/auth/uts-login';
 import { discardPostHog } from '@/lib/analytics/posthog';
 import { clearPendingConsentOutcome } from '@/lib/consent';
 import { resetAppsFlyerState } from '@/lib/appsflyer';
@@ -472,6 +473,17 @@ describe('AuthProvider durable session-scoped clear awaiting', () => {
       await signingOut;
     });
     expect(settled).toBe(true);
+  });
+
+  it('completes sign-out when the session-scoped clear rejects', async () => {
+    const auth = await mount();
+    hoisted.clearSessionScopedState.mockRejectedValueOnce(new Error('search clear failed'));
+
+    await act(async () => {
+      await expect(auth.signOut()).resolves.toBeUndefined();
+    });
+
+    expect(hoisted.clearSessionScopedState).toHaveBeenCalledTimes(1);
   });
 
   it('waits for async PostHog purge before sign-out completes', async () => {
@@ -1512,6 +1524,50 @@ describe('AuthProvider SSH row cleanup', () => {
     expect(restarted.hasSession).toBe(false);
     expect(hoisted.claimLegacySshRowsForAccount).not.toHaveBeenCalled();
     expect(hoisted.clearSshRowsForSignOut).toHaveBeenCalledExactlyOnceWith(null);
+  });
+
+  it('blocks a fresh sign-in grant when clearing session-scoped state rejects', async () => {
+    const auth = await mount();
+    hoisted.clearSessionScopedState.mockRejectedValueOnce(new Error('search clear failed'));
+    let storedSession: typeof session | null = null;
+    hoisted.persistMobileGrant.mockImplementationOnce(
+      async (_session: unknown, _signal: unknown, prepare?: () => Promise<void>) => {
+        await prepare?.();
+        storedSession = session;
+      }
+    );
+
+    await act(async () => {
+      await expect(
+        auth.signInWithUtsSession(session, new AbortController().signal)
+      ).rejects.toThrow('search clear failed');
+    });
+
+    expect(storedSession).toBeNull();
+    expect(hoisted.publishMobileGrant).not.toHaveBeenCalled();
+    expect(discardMobileSession).toHaveBeenCalledWith(session);
+  });
+
+  it('blocks a direct account switch when clearing session-scoped state rejects', async () => {
+    const auth = await mountSignedIn();
+    hoisted.clearSessionScopedState.mockRejectedValueOnce(new Error('search clear failed'));
+    let storedSession: typeof session | null = null;
+    hoisted.persistMobileGrant.mockImplementationOnce(
+      async (_session: unknown, _signal: unknown, prepare?: () => Promise<void>) => {
+        await prepare?.();
+        storedSession = session;
+      }
+    );
+
+    await act(async () => {
+      await expect(
+        auth.signInWithUtsSession(session, new AbortController().signal)
+      ).rejects.toThrow('search clear failed');
+    });
+
+    expect(storedSession).toBeNull();
+    expect(hoisted.publishMobileGrant).not.toHaveBeenCalled();
+    expect(discardMobileSession).toHaveBeenCalledWith(session);
   });
 
   it('blocks a direct account switch when clearing the leaving account SSH rows rejects', async () => {

@@ -865,17 +865,16 @@ describe('clearSessionScopedState', () => {
     });
   });
 
-  it('stays synchronous and reports a rejected native clear instead of swallowing it', async () => {
+  it('rejects when the native search-index clear fails after starting every sibling clear', async () => {
     const failure = new Error('The system search index failed with code 2.');
     nativeSearchMock.clearSystemSearchIndex.mockRejectedValue(failure);
 
-    expect(() => {
-      void clearSessionScopedState();
-    }).not.toThrow();
+    const clearing = clearSessionScopedState();
     expect(nativeSearchMock.clearSystemSearchIndex).toHaveBeenCalledTimes(1);
+    expect(sessionCatalogMock.clearNativeSessionCatalog).toHaveBeenCalledTimes(1);
+    expect(recentPrsMock.clearRecentPrs).toHaveBeenCalledTimes(1);
 
-    // The fire-and-forget clear owns its own rejection handler: the failure is
-    // reported, never left unhandled (an unhandled rejection fails this file).
+    await expect(clearing).rejects.toBe(failure);
     await vi.waitFor(() => {
       expect(telemetryMock.captureTelemetry).toHaveBeenCalledWith({
         error: failure,

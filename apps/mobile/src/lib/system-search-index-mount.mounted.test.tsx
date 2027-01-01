@@ -21,12 +21,14 @@ vi.mock('@/lib/app-unlock-context', () => ({
 
 const nativeSearch = vi.hoisted(() => ({
   applySystemSearchUpdate: vi.fn(async () => undefined),
+  clearSystemSearchIndex: vi.fn<() => Promise<void>>(async () => undefined),
   indexedSystemSearchFingerprints: vi.fn<() => Promise<Record<string, string>>>(async () => ({})),
 }));
 
 vi.mock('@/lib/native-system-search', () => ({
   isSystemSearchAvailable: true,
   applySystemSearchUpdate: nativeSearch.applySystemSearchUpdate,
+  clearSystemSearchIndex: nativeSearch.clearSystemSearchIndex,
   indexedSystemSearchFingerprints: nativeSearch.indexedSystemSearchFingerprints,
 }));
 
@@ -166,14 +168,18 @@ async function mountSync(): Promise<Mounted> {
   };
 }
 
-beforeEach(() => {
+beforeEach(async () => {
   vi.clearAllMocks();
+  const { runSearchIndexClear } = await import('@/lib/auth/device-clear-gate');
+  await runSearchIndexClear(async () => undefined);
   unlock.status = 'unlocked';
   unlock.enabled = false;
   appState.listeners.length = 0;
   client().clear();
   nativeBridge.replaceNativeSessionCatalog.mockResolvedValue(true);
   nativeBridge.clearNativeSessionCatalog.mockResolvedValue(true);
+  nativeSearch.clearSystemSearchIndex.mockResolvedValue(undefined);
+  nativeSearch.indexedSystemSearchFingerprints.mockResolvedValue({});
   renderer = undefined;
 });
 
@@ -321,6 +327,76 @@ describe('the App Intents catalog and the privacy lock', () => {
         ]);
       });
     });
+    mounted.unmount();
+  });
+
+  it('does not clear the search index again when the last clear succeeded', async () => {
+    const mounted = await mountSync();
+
+    expect(nativeSearch.clearSystemSearchIndex).not.toHaveBeenCalled();
+    mounted.unmount();
+  });
+
+  it('blocks syncing when retrying a failed search-index clear also fails', async () => {
+    const mounted = await mountSync();
+    const { hasSearchIndexClearFailed, runSearchIndexClear } =
+      await import('@/lib/auth/device-clear-gate');
+    await expect(
+      runSearchIndexClear(() => Promise.reject(new Error('first clear failed')))
+    ).rejects.toThrow('first clear failed');
+    expect(hasSearchIndexClearFailed()).toBe(true);
+    nativeSearch.clearSystemSearchIndex.mockClear();
+    nativeSearch.clearSystemSearchIndex.mockRejectedValueOnce(new Error('retry failed'));
+    nativeSearch.indexedSystemSearchFingerprints.mockClear();
+
+    seedSession('Next account');
+    await act(async () => {
+      for (const listener of appState.listeners) {
+        listener('active');
+      }
+      await new Promise<void>(resolve => {
+        setTimeout(resolve, 0);
+      });
+    });
+
+    expect(nativeSearch.clearSystemSearchIndex).toHaveBeenCalledTimes(1);
+    expect(nativeSearch.indexedSystemSearchFingerprints).not.toHaveBeenCalled();
+    expect(hasSearchIndexClearFailed()).toBe(true);
+    expect(nativeBridge.replaceNativeSessionCatalog).not.toHaveBeenCalled();
+    mounted.unmount();
+  });
+
+  it('wipes the search index before reading fingerprints after a failed clear', async () => {
+    const mounted = await mountSync();
+    const { hasSearchIndexClearFailed, runSearchIndexClear } =
+      await import('@/lib/auth/device-clear-gate');
+    await expect(
+      runSearchIndexClear(() => Promise.reject(new Error('first clear failed')))
+    ).rejects.toThrow('first clear failed');
+    const events: string[] = [];
+    nativeSearch.clearSystemSearchIndex.mockClear();
+    nativeSearch.clearSystemSearchIndex.mockImplementationOnce(async () => {
+      events.push('clear');
+    });
+    nativeSearch.indexedSystemSearchFingerprints.mockClear();
+    nativeSearch.indexedSystemSearchFingerprints.mockImplementationOnce(async () => {
+      events.push('read');
+      return {};
+    });
+
+    seedSession('Next account');
+    await act(async () => {
+      for (const listener of appState.listeners) {
+        listener('active');
+      }
+      await new Promise<void>(resolve => {
+        setTimeout(resolve, 0);
+      });
+    });
+
+    expect(nativeSearch.clearSystemSearchIndex).toHaveBeenCalledTimes(1);
+    expect(events).toEqual(['clear', 'read']);
+    expect(hasSearchIndexClearFailed()).toBe(false);
     mounted.unmount();
   });
 

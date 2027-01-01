@@ -17,7 +17,7 @@ import { rotateKey as rotateStartAgentOperationKey } from '@/lib/app-actions/sta
 import { clearArtifactMirror } from '@/lib/artifacts/artifact-mirror';
 import { resetArtifactMirrorSyncState } from '@/lib/artifacts/artifact-mirror-sync';
 import { notifyArtifactsChanged } from '@/lib/artifacts/artifact-provider-native';
-import { trackDeviceClear } from '@/lib/auth/device-clear-gate';
+import { runSearchIndexClear, trackDeviceClear } from '@/lib/auth/device-clear-gate';
 import { forgetMcpState, waitForMcpStateClears } from '@/lib/chat/sign-out';
 import { clearScopeNames, waitForScopeNamesClear } from '@/lib/code-reviewer-scope-name';
 import { clearDocumentPreviewCache } from '@/lib/document-preview';
@@ -76,18 +76,19 @@ async function dismissDeliveredNotificationsBestEffort(): Promise<void> {
 }
 
 /**
- * Clear the OS search index. The call starts at once and never rejects: a
- * rejection is reported instead of swallowed. A timeout
+ * Clear the OS search index. The call starts at once; a rejection is reported
+ * and rethrown so the account boundary can refuse the transition. A timeout
  * is not reported: the next signed-out launch repeats the clear. The clear
  * is idempotent: it wipes the app's whole search domain and the fingerprint
  * ledger the indexer diffs against, so the next sync re-indexes whatever the
  * active account can see.
  */
-async function clearSearchIndexBestEffort(): Promise<void> {
+async function clearSearchIndex(): Promise<void> {
   try {
-    await clearSystemSearchIndex();
+    await runSearchIndexClear(clearSystemSearchIndex);
   } catch (error) {
     reportSystemSearchFailure('clear', error);
+    throw error;
   }
 }
 
@@ -116,7 +117,7 @@ function clearPublishedLauncherSurfaces(): void {
 // The writers of these two device-wide stores wait for the clear, so a late one
 // cannot wipe what the next account published.
 async function clearSearchIndexTracked(): Promise<void> {
-  await trackDeviceClear(clearSearchIndexBestEffort());
+  await trackDeviceClear(clearSearchIndex());
 }
 
 async function clearSessionCatalogTracked(): Promise<void> {
@@ -247,7 +248,7 @@ async function clearRecentPrsBestEffort(): Promise<void> {
  * account the previous one's choice.
  */
 export async function clearSessionScopedState(): Promise<void> {
-  await runClears(SESSION_SCOPED_CLEARS);
+  await runClears(SESSION_SCOPED_CLEARS, REQUIRED_SESSION_CLEARS);
 }
 
 const IN_MEMORY_SESSION_CLEARS: readonly ClearStep[] = [
@@ -347,19 +348,35 @@ const SESSION_SCOPED_CLEARS: readonly ClearStep[] = [
 ];
 
 /**
- * Starts every clear in order before the first await, then waits for the ones
- * that finish later.
+ * The clears whose failure must refuse an account transition. Every other
+ * clear stays best effort.
  */
-async function runClears(clears: readonly ClearStep[]): Promise<void> {
-  await Promise.all(
+const REQUIRED_SESSION_CLEARS: ReadonlySet<ClearStep> = new Set([clearSearchIndexTracked]);
+
+/**
+ * Starts every clear in order before the first await, then waits for the ones
+ * that finish later. A required clear's failure rejects after every clear has
+ * settled; best-effort clears never reject the batch.
+ */
+async function runClears(
+  clears: readonly ClearStep[],
+  required: ReadonlySet<ClearStep> = new Set()
+): Promise<void> {
+  const failures = await Promise.all(
     clears.map(async clear => {
       try {
         await clear();
-      } catch {
+        return undefined;
+      } catch (error) {
         // One failed clear never stops the clears that follow it.
+        return required.has(clear) ? { error } : undefined;
       }
     })
   );
+  const failure = failures.find(result => result !== undefined);
+  if (failure !== undefined) {
+    throw failure.error;
+  }
 }
 
 /** A clear that schedules its own durable delete, settling when that delete has. */

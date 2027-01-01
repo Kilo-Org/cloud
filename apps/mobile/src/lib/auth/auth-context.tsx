@@ -496,13 +496,17 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
           // killed around the account switch cannot restore the new session over
           // the previous account's stored state.
           clearAccountPreferences();
-          await Promise.allSettled([
+          const sessionScopedCleanup = await Promise.allSettled([
             clearToolSummaryTranslations(),
             clearSessionAttentionForSignOut(),
             clearCacheScopeForSignOut(readCachedUserId(queryClient)),
             clearAccountTelemetry(),
             clearSessionScopedStateBounded(),
           ]);
+          const failedSessionScopedCleanup = sessionScopedCleanup[4];
+          if (failedSessionScopedCleanup.status === 'rejected') {
+            throw failedSessionScopedCleanup.reason;
+          }
         });
         // Close admission before publishing the pending generation. The second bump
         // fences what was scheduled while the clears and the grant write ran.

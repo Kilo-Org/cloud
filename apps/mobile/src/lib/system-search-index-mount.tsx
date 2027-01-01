@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react';
 import { AppState } from 'react-native';
 import {
   applySystemSearchUpdate,
+  clearSystemSearchIndex,
   indexedSystemSearchFingerprints,
 } from '@/lib/native-system-search';
 import { replaceNativeSessionCatalog } from '@/lib/app-actions/native-bridge';
@@ -11,7 +12,12 @@ import {
 } from '@/lib/app-actions/session-catalog';
 import { isAppUnlocked } from '@/lib/app-lock-state';
 import { BACKGROUND_LOCK_MS, useAppUnlock } from '@/lib/app-unlock-context';
-import { whenDeviceClearsSettled } from '@/lib/auth/device-clear-gate';
+import {
+  hasSearchIndexClearFailed,
+  runSearchIndexClear,
+  trackDeviceClear,
+  whenDeviceClearsSettled,
+} from '@/lib/auth/device-clear-gate';
 import { queryClient } from '@/lib/query-client';
 import {
   collectSystemSearchDocuments,
@@ -38,6 +44,14 @@ async function collectIndexUpdates(): Promise<SystemSearchCollection> {
  */
 async function readIndexedFingerprints(): Promise<Record<string, string>> {
   await whenDeviceClearsSettled();
+  if (hasSearchIndexClearFailed()) {
+    try {
+      await trackDeviceClear(runSearchIndexClear(clearSystemSearchIndex));
+    } catch (error) {
+      reportSystemSearchFailure('clear', error);
+      throw error;
+    }
+  }
   const fingerprints = await indexedSystemSearchFingerprints();
   return fingerprints;
 }

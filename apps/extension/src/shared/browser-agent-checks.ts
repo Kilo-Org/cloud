@@ -1003,6 +1003,26 @@ export const maskSnapshotLineName = (
   return line.textLeaf === true ? masked : mask(masked.replaceAll('"', ''));
 };
 
+/**
+ * Masks every rendered field of one snapshot line with the same masker. `browser_find` renders
+ * snippets from these lines itself, so attributes and roles must carry the mask too.
+ */
+export const maskSnapshotLine = <
+  Line extends Pick<AgentSnapshotLine, 'name' | 'role' | 'textLeaf'> & {
+    readonly attributes?: string;
+    readonly box?: string;
+  },
+>(
+  line: Line,
+  mask: (text: string) => string
+) => ({
+  ...line,
+  ...(line.attributes === undefined ? {} : { attributes: mask(line.attributes) }),
+  ...(line.box === undefined ? {} : { box: mask(line.box) }),
+  name: maskSnapshotLineName(line, mask),
+  role: mask(line.role),
+});
+
 export const maskSensitiveValues = (text: string, values: readonly string[]): string => {
   if (text === '') {
     return text;

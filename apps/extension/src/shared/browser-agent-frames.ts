@@ -4,7 +4,7 @@ import { z } from 'zod';
 import {
   applyAgentSnapshotLine,
   createSensitiveValueMasker,
-  maskSnapshotLineName,
+  maskSnapshotLine,
   originPatternMatches,
   toBrowserOrigin,
 } from './browser-agent-checks';
@@ -1938,7 +1938,7 @@ export const captureAgentSnapshotView = async (
     const kept = applyAgentSnapshotLine(line, { hiddenText, sensitiveValues });
 
     if (kept !== undefined) {
-      lines.push({ ...kept, name: maskSnapshotLineName(kept, mask) });
+      lines.push(maskSnapshotLine(kept, mask));
     }
   }
 

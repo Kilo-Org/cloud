@@ -12,7 +12,7 @@ import {
   createSensitiveValueMasker,
   dropPathsSchema,
   dropTargetSchema,
-  maskSnapshotLineName,
+  maskSnapshotLine,
   originPatternMatches,
   STALE_REF_ERROR,
   toBrowserOrigin,
@@ -3847,21 +3847,6 @@ export const createBrowserToolSession = ({
     return entries.filter(entry => shown.has(entry.ref));
   };
 
-  const maskRenderedScriptingLine = (
-    line: BrowserAriaSnapshotLine,
-    mask: (text: string) => string
-  ): BrowserAriaSnapshotLine => {
-    const name = maskSnapshotLineName(line, mask);
-
-    return {
-      ...line,
-      ...(line.attributes === undefined ? {} : { attributes: mask(line.attributes) }),
-      ...(line.box === undefined ? {} : { box: mask(line.box) }),
-      name,
-      role: mask(line.role),
-    };
-  };
-
   const renderScriptingLines = (
     lines: readonly BrowserAriaSnapshotLine[],
     {
@@ -3874,9 +3859,7 @@ export const createBrowserToolSession = ({
     }
   ): readonly string[] => {
     const rendered = lines.map(line =>
-      renderBrowserAriaSnapshotLine(
-        mask === undefined ? line : maskRenderedScriptingLine(line, mask)
-      )
+      renderBrowserAriaSnapshotLine(mask === undefined ? line : maskSnapshotLine(line, mask))
     );
 
     if (truncatedAt !== undefined) {

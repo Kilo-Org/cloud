@@ -348,6 +348,34 @@ describe('a page that changes while it is read', () => {
     // `browser_find` prints these lines itself, so they carry the mask too.
     expect(JSON.stringify(view.lines)).not.toMatch(/SYN.{0,2}VALUE/u);
   });
+
+  it('masks a sensitive value rendered in AX attributes before the lines leave', async () => {
+    const session = createFakeSession({
+      ...snapshotHandlers(CHILD_TREE),
+      'Accessibility.getFullAXTree': () => ({
+        nodes: [
+          { childIds: ['2'], nodeId: '1', role: { value: 'RootWebArea' } },
+          {
+            backendDOMNodeId: 6,
+            name: { value: 'Question' },
+            nodeId: '2',
+            properties: [{ name: 'level', value: { value: 4242 } }],
+            role: { value: 'heading' },
+          },
+        ],
+      }),
+      'DOM.getFrameOwner': () => ({ backendNodeId: 10 }),
+      'Runtime.evaluate': () => ({
+        result: { value: JSON.stringify({ hidden: [], values: ['4242'] }) },
+      }),
+    });
+    const view = await captureAgentSnapshotView(session, {
+      readableOrigins: ['https://app.example.com'],
+    });
+
+    expect(view.text).toContain('- heading "Question"[level=[masked]]');
+    expect(JSON.stringify(view.lines)).not.toContain('4242');
+  });
 });
 
 describe('scoped snapshot', () => {

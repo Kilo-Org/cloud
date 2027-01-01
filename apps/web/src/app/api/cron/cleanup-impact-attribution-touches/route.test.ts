@@ -286,6 +286,37 @@ describe('GET /api/cron/cleanup-impact-attribution-touches', () => {
     );
   });
 
+  it('sums both cleanup deletion counts in the scheduled-job success event', async () => {
+    mockCleanupTouches.mockResolvedValueOnce({
+      deletedCount: 3,
+      batchesRun: 2,
+      hasMore: false,
+      timedOut: false,
+    });
+    mockCleanupRegistrationAttempts.mockResolvedValueOnce({
+      deletedCount: 2,
+      batchesRun: 1,
+      hasMore: false,
+      timedOut: false,
+    });
+
+    const response = await GET(makeRequest());
+    const body = await response.json();
+
+    expect(response.status).toBe(200);
+    expect(body.deletedCount).toBe(3);
+    expect(body.deletedRegistrationAttemptsCount).toBe(2);
+    expect(mockEmitScheduledJobEvent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        deleted_impact_attribution_touches_count: 3,
+        deleted_impact_advocate_registration_attempts_count: 2,
+        deleted_count: 5,
+        has_more: false,
+        timed_out: false,
+      })
+    );
+  });
+
   it('deletes expired completed registration attempts while preserving active attempts', async () => {
     const owner = await insertTestUser({
       google_user_email: 'canary-route-owner@example.test',

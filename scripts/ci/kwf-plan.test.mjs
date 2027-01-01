@@ -1964,6 +1964,42 @@ test('web-test partition normalizes <rootDir> plus .. glob patterns', () => {
   assert.equal(regex.test('apps/web/pkg/foo.test.ts'), false);
 });
 
+test('web-test discovery parses block and line comments in jest.config.ts', () => {
+  const tempRepo = mkdtempSync(join(tmpdir(), 'kwf-web-config-comments-'));
+  try {
+    const write = (rel, body) => {
+      const target = join(tempRepo, rel);
+      mkdirSync(dirname(target), { recursive: true });
+      writeFileSync(target, body);
+    };
+    write(
+      'apps/web/jest.config.ts',
+      [
+        '/** @jest-config-loader esbuild-register */',
+        'export default {',
+        '  roots: [',
+        "    /* a block comment with ' and ] must not break parsing */",
+        "    // a line comment with ' and [ must not toggle a quote",
+        "    '<rootDir>',",
+        '  ],',
+        '  testMatch: [',
+        "    /* another ' comment */",
+        "    '**/src/**/*.test.ts',",
+        '  ],',
+        '  testPathIgnorePatterns: [],',
+        '};',
+        '',
+      ].join('\n')
+    );
+    write('apps/web/src/lib/foo.test.ts', 'export const foo = 1;\n');
+    assert.deepEqual(discoverWebTestFiles(tempRepo), [
+      join(tempRepo, 'apps/web/src/lib/foo.test.ts'),
+    ]);
+  } finally {
+    rmSync(tempRepo, { recursive: true, force: true });
+  }
+});
+
 test('web-test full shards partition every Jest file once and keep Postgres tests off normal profiles', () => {
   const files = discoverWebTestFiles(repoRoot);
   assert.ok(files.length > 0, 'discovered web Jest test files');
@@ -2238,6 +2274,44 @@ test('partition drift and protected changed files fail closed to postgres for al
       'modified delegation wrapper fails closed'
     );
     assertAllPostgres(planWith(['docs/note.md']));
+  } finally {
+    git(['reset', '--quiet', '--hard', base]);
+    git(['clean', '--quiet', '-f']);
+  }
+});
+
+test('web-test shard delegation fails closed when TimingSequencer.shard returns a custom slice', () => {
+  const { dir, base, git } = fixture;
+  try {
+    git(['reset', '--quiet', '--hard', base]);
+    git(['clean', '--quiet', '-f']);
+    const write = (rel, body) => {
+      const target = join(dir, rel);
+      mkdirSync(dirname(target), { recursive: true });
+      writeFileSync(target, body);
+    };
+    addWebShardPartitionFixture(write);
+    git(['add', '-A']);
+    git(['commit', '--quiet', '-m', 'shard delegation fixture']);
+    const wrapperPath = join(dir, 'apps/web/src/tests/setup/timing-sequencer.cjs');
+    const wrapperSource = readFileSync(wrapperPath, 'utf8');
+    assert.match(wrapperSource, /return shardTests\(tests, options\);/);
+    writeFileSync(
+      wrapperPath,
+      wrapperSource.replace(
+        'return shardTests(tests, options);',
+        'return tests.slice(0, 1);'
+      )
+    );
+    assert.equal(
+      computeWebShardProfiles(dir, {
+        shardCount: FULL_WEB_SHARDS.length,
+        changedFiles: [],
+        policyDir: repoRoot,
+      }),
+      undefined,
+      'mutated shard() body fails closed to postgres'
+    );
   } finally {
     git(['reset', '--quiet', '--hard', base]);
     git(['clean', '--quiet', '-f']);

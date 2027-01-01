@@ -60,6 +60,35 @@ function sharedModulesMatchPolicy(repoDir, policyDir) {
   return true;
 }
 
+function extractMethodBody(source, methodName) {
+  const signature = new RegExp(`\\b${escapeRegExpLiteral(methodName)}\\s*\\([^)]*\\)\\s*\\{`);
+  const match = signature.exec(source);
+  if (!match) return undefined;
+  let depth = 0;
+  for (let index = match.index + match[0].length - 1; index < source.length; index++) {
+    const char = source[index];
+    if (char === '{') depth += 1;
+    else if (char === '}') {
+      depth -= 1;
+      if (depth === 0) return source.slice(match.index + match[0].length, index);
+    }
+  }
+  return undefined;
+}
+
+function shardDelegatesToShardTests(source) {
+  const body = extractMethodBody(source, 'shard');
+  if (body === undefined) return false;
+  const returns = [...body.matchAll(/\breturn\b[^;]*;/g)].map(match =>
+    match[0].replace(/\s+/g, ' ').trim()
+  );
+  if (returns.length !== 1) return false;
+  if (!/^return shardTests\s*\(\s*tests\s*,\s*options\s*\)\s*;$/.test(returns[0])) {
+    return false;
+  }
+  return /\bsuper\.shard\s*\(\s*tests\s*,\s*options\s*\)\s*;/.test(body);
+}
+
 function delegatesToPolicyModules(repoDir) {
   const dbBytes = readOptionalBytes(join(repoDir, WEB_DB_DETECTION_WRAPPER));
   const timingBytes = readOptionalBytes(join(repoDir, WEB_TIMING_SEQUENCER_WRAPPER));
@@ -68,6 +97,7 @@ function delegatesToPolicyModules(repoDir) {
   const timingCleaned = stripComments(timingBytes.toString('utf8'));
   if (!hasDelegationRequire(dbCleaned, DELEGATING_DB_DETECTION)) return false;
   if (!hasDelegationRequire(timingCleaned, DELEGATING_TIMING_SHARDS)) return false;
+  if (!shardDelegatesToShardTests(timingCleaned)) return false;
   const forbiddenDefinitions =
     /function\s+(?:classifyTestFile|isDbTestFile|usesOwnPostgres|partitionTests|shardTests|testWeight|packLpt|statSizeBytes|categoryWeight)\b|(?:const|let|var)\s+(?:partitionTests|shardTests|testWeight|packLpt|statSizeBytes|categoryWeight|DB_SHARD_COST_MULTIPLIER|classifyTestFile|isDbTestFile|usesOwnPostgres|DB_PATH_RE|EXPLICIT_DB_PRAGMA_RE|OWN_POSTGRES_PRAGMA_RE)\b/;
   if (forbiddenDefinitions.test(dbCleaned) || forbiddenDefinitions.test(timingCleaned))
@@ -94,14 +124,20 @@ function arrayBody(text, marker) {
       else if (char === quote) quote = '';
       continue;
     }
-    if (char === "'" || char === '"' || char === '`') {
-      quote = char;
-      continue;
-    }
     if (char === '/' && text[index + 1] === '/') {
       const newline = text.indexOf('\n', index);
       if (newline < 0) break;
       index = newline;
+      continue;
+    }
+    if (char === '/' && text[index + 1] === '*') {
+      const end = text.indexOf('*/', index + 2);
+      if (end < 0) break;
+      index = end + 1;
+      continue;
+    }
+    if (char === "'" || char === '"' || char === '`') {
+      quote = char;
       continue;
     }
     if (char === '[') depth++;

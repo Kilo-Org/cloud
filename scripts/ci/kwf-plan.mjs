@@ -768,7 +768,7 @@ function buildTasksFromObligations({
       addTask({
         key: `ci/${row.id}`,
         suite: 'ci',
-        profile: row.profile.lane === 'normal' ? 'normal' : fullWebShardProfile(shard),
+        profile: fullWebShardProfile(shard),
         obligations: [row.id],
         timeoutSeconds: TIMEOUT_SECONDS.webTest,
         input: {

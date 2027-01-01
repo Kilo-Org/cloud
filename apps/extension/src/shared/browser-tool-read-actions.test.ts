@@ -1,5 +1,5 @@
-/* eslint-disable id-length, jest/no-conditional-in-test, jest/max-expects, max-lines, require-await, sort-keys, typescript-eslint/no-base-to-string, typescript-eslint/no-unsafe-assignment, typescript-eslint/no-unsafe-type-assertion, typescript-eslint/require-await, unicorn/no-useless-undefined -- Fake CDP session returns verbatim responses for assertions; masked-output tests assert many unrelated fields at once. */
-import { describe, expect, it } from 'vitest';
+/* eslint-disable id-length, jest/max-expects, jest/no-conditional-in-test, jest/no-hooks, max-lines, require-await, sort-keys, typescript-eslint/no-base-to-string, typescript-eslint/no-unsafe-assignment, typescript-eslint/no-unsafe-type-assertion, typescript-eslint/require-await, unicorn/no-useless-undefined -- Fake CDP session returns verbatim responses for assertions; masked-output tests assert many unrelated fields at once. */
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { TAB_NOT_INSPECTABLE_ERROR } from './tab-debugger';
 import { pngScanlinesOf, writeRgbPng } from './browser-png-test-images';
@@ -86,7 +86,9 @@ const createSession = ({
   requestsSinceLoad?: BrowserNetworkRequest[];
   pageBody?: () => FakePageBody | null;
   responseBody?: { base64Encoded?: boolean; body?: string };
-  runtimeResult?: (expression: string) => Record<string, unknown>;
+  runtimeResult?: (
+    expression: string
+  ) => Record<string, unknown> | Promise<Record<string, unknown>>;
   screenshot?: string;
 } = {}): {
   commands: RecordedCommand[];
@@ -187,6 +189,195 @@ const flushMicrotasks = async (): Promise<void> => {
     // eslint-disable-next-line no-await-in-loop -- each await drains one microtask turn of the handler chain
     await Promise.resolve();
   }
+};
+
+interface FakeMutationObserverRecord {
+  readonly callback: MutationCallback;
+  disconnected: boolean;
+  observedOptions: MutationObserverInit | undefined;
+  observedTarget: unknown;
+}
+
+interface FakePage {
+  readonly document: {
+    readonly body: { readonly innerText: unknown; readonly textContent: unknown } | null;
+  };
+  readonly MutationObserver: new (callback: MutationCallback) => {
+    disconnect: () => void;
+    observe: (target: unknown, options?: MutationObserverInit) => void;
+  };
+  readonly observers: FakeMutationObserverRecord[];
+  readonly reads: { innerTextCount: number; replacements: number; textContent: number };
+  notifyMutation: () => void;
+  replaceBody: (innerText: string | null, textContent?: string | null) => void;
+  setInnerText: (value: string | null, notify?: boolean) => void;
+  setTextContent: (value: string | null, notify?: boolean) => void;
+}
+
+const createFakePage = (
+  initial: {
+    readonly innerText?: string | null;
+    readonly textContent?: string | null;
+    readonly missingBody?: boolean;
+  } = {}
+): FakePage => {
+  const reads = { innerTextCount: 0, replacements: 0, textContent: 0 };
+  const observers: FakeMutationObserverRecord[] = [];
+  // eslint-disable-next-line unicorn/prefer-dom-node-text-content -- fake DOM property mirrors the browser API
+  const { innerText: initialInnerText, textContent: initialTextContent } = initial;
+  let innerText: string | null = initialInnerText ?? '';
+  let textContent = initialTextContent;
+  let innerTextSource: { readonly source: unknown; readonly value: string } | undefined = undefined;
+  let textContentSource: { readonly source: unknown; readonly value: string } | undefined =
+    undefined;
+
+  const sourceFor = (
+    value: string,
+    previous: { readonly source: unknown; readonly value: string } | undefined
+  ): { readonly source: unknown; readonly value: string } => {
+    if (previous?.value === value) {
+      return previous;
+    }
+
+    const source =
+      value.length === 0
+        ? ''
+        : {
+            length: value.length,
+            replace(pattern: RegExp, replacement: string): string {
+              reads.replacements += 1;
+              return value.replace(pattern, replacement);
+            },
+          };
+
+    return { source, value };
+  };
+
+  const makeBody = () => ({
+    get innerText() {
+      reads.innerTextCount += 1;
+
+      if (innerText === null) {
+        return null;
+      }
+
+      innerTextSource = sourceFor(innerText, innerTextSource);
+
+      return innerTextSource.source;
+    },
+    get textContent() {
+      reads.textContent += 1;
+
+      if (textContent === null || textContent === undefined) {
+        return textContent;
+      }
+
+      textContentSource = sourceFor(textContent, textContentSource);
+
+      return textContentSource.source;
+    },
+  });
+
+  let body: ReturnType<typeof makeBody> | null = initial.missingBody === true ? null : makeBody();
+  const pageDocument = {
+    get body() {
+      return body;
+    },
+  };
+
+  const notifyMutation = (): void => {
+    for (const observer of observers) {
+      if (!observer.disconnected) {
+        observer.callback(
+          [{ type: 'childList' } as MutationRecord],
+          observer as unknown as MutationObserver
+        );
+      }
+    }
+  };
+
+  class FakeMutationObserver {
+    readonly record: FakeMutationObserverRecord;
+
+    constructor(onMutations: MutationCallback) {
+      this.record = {
+        callback: onMutations,
+        disconnected: false,
+        observedOptions: undefined,
+        observedTarget: undefined,
+      };
+      observers.push(this.record);
+    }
+
+    observe(target: unknown, options?: MutationObserverInit): void {
+      this.record.observedTarget = target;
+      this.record.observedOptions = options;
+    }
+
+    disconnect(): void {
+      this.record.disconnected = true;
+    }
+  }
+
+  return {
+    MutationObserver: FakeMutationObserver,
+    document: pageDocument,
+    notifyMutation,
+    observers,
+    reads,
+    replaceBody: (nextInnerText, nextTextContent = null) => {
+      innerText = nextInnerText;
+      textContent = nextTextContent;
+      body = makeBody();
+    },
+    setInnerText: (value, notify = false) => {
+      innerText = value;
+
+      if (notify) {
+        notifyMutation();
+      }
+    },
+    setTextContent: (value, notify = false) => {
+      textContent = value;
+
+      if (notify) {
+        notifyMutation();
+      }
+    },
+  };
+};
+
+const evaluateInFakePage = async (page: FakePage, expression: string): Promise<unknown> => {
+  // eslint-disable-next-line eslint/no-new-func, typescript-eslint/no-implied-eval -- evaluates the generated in-page expression against the fake page document
+  const run = new Function('document', 'MutationObserver', `return (${expression});`) as (
+    document: unknown,
+    MutationObserver: unknown
+  ) => unknown;
+
+  return run(page.document, page.MutationObserver);
+};
+
+const createFakePageSession = (page: FakePage) =>
+  createSession({
+    runtimeResult: async expression => ({
+      result: { value: await evaluateInFakePage(page, expression) },
+    }),
+  });
+
+const startFakeWait = (
+  page: FakePage,
+  arguments_: Record<string, unknown>,
+  options: Parameters<typeof runReadBrowserTool>[3] = {}
+): {
+  readonly commands: RecordedCommand[];
+  readonly result: ReturnType<typeof runReadBrowserTool>;
+} => {
+  const { commands, session } = createFakePageSession(page);
+
+  return {
+    commands,
+    result: runReadBrowserTool('browser_wait_for', arguments_, session, options),
+  };
 };
 
 /** The next of several buffer reads, and an empty buffer after the last. */
@@ -1926,6 +2117,10 @@ describe('browser_take_screenshot', () => {
 });
 
 describe('browser_wait_for', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   it('waits the requested time', async () => {
     let nowMs = 0;
     const { session } = createSession();
@@ -1939,65 +2134,76 @@ describe('browser_wait_for', () => {
     expect(result).toMatchObject({ ok: true, value: 'Waited 2.0 seconds.' });
   });
 
-  it('returns when the text appears', async () => {
-    let nowMs = 0;
-    let text = '';
-    const { session, commands } = createSession({ pageBody: () => ({ innerText: text }) });
-    const result = await runReadBrowserTool('browser_wait_for', { text: 'Ready' }, session, {
-      now: () => nowMs,
-      pollIntervalMs: 100,
-      sleep: async milliseconds => {
-        nowMs += milliseconds;
-        text = 'Ready';
-      },
-      waitTimeoutMs: 5000,
+  it('runs one page evaluation, returns on a DOM mutation and cleans up', async () => {
+    vi.useFakeTimers();
+    const page = createFakePage({ innerText: '' });
+    const { commands, result: pending } = startFakeWait(
+      page,
+      { text: 'Ready' },
+      {
+        pollIntervalMs: 100,
+        waitTimeoutMs: 5000,
+      }
+    );
+    await flushMicrotasks();
+
+    expect(page.observers).toHaveLength(1);
+    expect(page.observers[0]?.observedOptions).toMatchObject({
+      attributes: true,
+      characterData: true,
+      childList: true,
+      subtree: true,
     });
+
+    await vi.advanceTimersByTimeAsync(100);
+    page.setInnerText('Ready', true);
+    await flushMicrotasks();
+    const result = await pending;
 
     expect(result.ok).toBe(true);
     expect(result.ok ? result.value : '').toBe('Text "Ready" appeared after 0.1 seconds.');
 
     const evaluations = commands.filter(command => command.method === 'Runtime.evaluate');
 
-    expect(evaluations.length).toBeGreaterThan(0);
+    expect(evaluations).toHaveLength(1);
     for (const evaluation of evaluations) {
       expect(evaluation.params?.['returnByValue']).toBe(true);
       expect(String(evaluation.params?.['expression'])).toContain('normalized.includes(');
-      expect(String(evaluation.params?.['expression'])).not.toContain(text);
+      expect(String(evaluation.params?.['expression'])).not.toContain('Ready');
     }
+
+    expect(page.observers[0]?.disconnected).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it('matches text case-insensitively and across whitespace, like the scripting backend', async () => {
-    let nowMs = 0;
-    const { session } = createSession({ pageBody: () => ({ innerText: 'READY   to\nstart' }) });
-    const result = await runReadBrowserTool(
-      'browser_wait_for',
+    vi.useFakeTimers();
+    const page = createFakePage({ innerText: 'READY   to\nstart' });
+    const { result } = startFakeWait(
+      page,
       { text: 'ready to start' },
-      session,
-      {
-        now: () => nowMs,
-        pollIntervalMs: 100,
-        sleep: async milliseconds => {
-          nowMs += milliseconds;
-        },
-        waitTimeoutMs: 5000,
-      }
+      { pollIntervalMs: 100, waitTimeoutMs: 5000 }
     );
+    const outcome = await result;
 
-    expect(result.ok).toBe(true);
-    expect(String(result.ok ? result.value : '')).toContain('Text "ready to start" appeared');
+    expect(outcome.ok).toBe(true);
+    expect(String(outcome.ok ? outcome.value : '')).toContain('Text "ready to start" appeared');
   });
 
   it('matches textGone case-insensitively too', async () => {
-    let nowMs = 0;
-    const { session } = createSession({ pageBody: () => ({ innerText: 'Loading' }) });
-    const result = await runReadBrowserTool('browser_wait_for', { textGone: 'LOADING' }, session, {
-      now: () => nowMs,
-      pollIntervalMs: 100,
-      sleep: async milliseconds => {
-        nowMs += milliseconds;
-      },
-      waitTimeoutMs: 1000,
-    });
+    vi.useFakeTimers();
+    const page = createFakePage({ innerText: 'Loading' });
+    const { result: pending } = startFakeWait(
+      page,
+      { textGone: 'LOADING' },
+      {
+        pollIntervalMs: 100,
+        waitTimeoutMs: 1000,
+      }
+    );
+    await flushMicrotasks();
+    await vi.advanceTimersByTimeAsync(1000);
+    const result = await pending;
 
     expect(result.ok).toBe(false);
     expect(result).toMatchObject({
@@ -2006,16 +2212,19 @@ describe('browser_wait_for', () => {
   });
 
   it('names the text and the elapsed seconds on a timeout', async () => {
-    let nowMs = 0;
-    const { session } = createSession();
-    const result = await runReadBrowserTool('browser_wait_for', { text: 'Never' }, session, {
-      now: () => nowMs,
-      pollIntervalMs: 100,
-      sleep: async milliseconds => {
-        nowMs += milliseconds;
-      },
-      waitTimeoutMs: 5000,
-    });
+    vi.useFakeTimers();
+    const page = createFakePage();
+    const { result: pending } = startFakeWait(
+      page,
+      { text: 'Never' },
+      {
+        pollIntervalMs: 100,
+        waitTimeoutMs: 5000,
+      }
+    );
+    await flushMicrotasks();
+    await vi.advanceTimersByTimeAsync(5000);
+    const result = await pending;
 
     expect(result.ok).toBe(false);
     expect(result).toMatchObject({
@@ -2024,21 +2233,19 @@ describe('browser_wait_for', () => {
   });
 
   it('reports a timed-out disappearance too', async () => {
-    let nowMs = 0;
-    const { session } = createSession({ pageBody: () => ({ innerText: 'Still here' }) });
-    const result = await runReadBrowserTool(
-      'browser_wait_for',
+    vi.useFakeTimers();
+    const page = createFakePage({ innerText: 'Still here' });
+    const { result: pending } = startFakeWait(
+      page,
       { textGone: 'Still here' },
-      session,
       {
-        now: () => nowMs,
         pollIntervalMs: 100,
-        sleep: async milliseconds => {
-          nowMs += milliseconds;
-        },
         waitTimeoutMs: 1000,
       }
     );
+    await flushMicrotasks();
+    await vi.advanceTimersByTimeAsync(1000);
+    const result = await pending;
 
     expect(result.ok).toBe(false);
     expect(result).toMatchObject({
@@ -2047,77 +2254,65 @@ describe('browser_wait_for', () => {
   });
 
   it('matches special characters literally via the escaped in-page needle', async () => {
-    let nowMs = 0;
+    vi.useFakeTimers();
     const needle = String.raw`She said "a\b".* [x]+ (y)`;
-    const { session } = createSession({ pageBody: () => ({ innerText: needle }) });
-    const result = await runReadBrowserTool('browser_wait_for', { text: needle }, session, {
-      now: () => nowMs,
-      pollIntervalMs: 100,
-      sleep: async milliseconds => {
-        nowMs += milliseconds;
-      },
-      waitTimeoutMs: 5000,
-    });
+    const page = createFakePage({ innerText: needle });
+    const { result } = startFakeWait(
+      page,
+      { text: needle },
+      {
+        pollIntervalMs: 100,
+        waitTimeoutMs: 5000,
+      }
+    );
 
-    expect(result.ok).toBe(true);
+    const outcome = await result;
+    expect(outcome.ok).toBe(true);
   });
 
   it('matches an empty or whitespace-only text immediately and never waits for its disappearance', async () => {
-    let nowMs = 0;
-    const { session } = createSession({ pageBody: () => ({ innerText: 'content' }) });
-    const appeared = await runReadBrowserTool('browser_wait_for', { text: '   ' }, session, {
-      now: () => nowMs,
-      pollIntervalMs: 100,
-      sleep: async milliseconds => {
-        nowMs += milliseconds;
-      },
-      waitTimeoutMs: 1000,
-    });
+    vi.useFakeTimers();
+    const page = createFakePage({ innerText: 'content' });
+    const { result: appearedPending } = startFakeWait(
+      page,
+      { text: '   ' },
+      { pollIntervalMs: 100, waitTimeoutMs: 1000 }
+    );
+    const appeared = await appearedPending;
 
     expect(appeared.ok).toBe(true);
 
-    const stillThere = await runReadBrowserTool('browser_wait_for', { textGone: '' }, session, {
-      now: () => nowMs,
-      pollIntervalMs: 100,
-      sleep: async milliseconds => {
-        nowMs += milliseconds;
-      },
-      waitTimeoutMs: 1000,
-    });
+    const { result: stillTherePending } = startFakeWait(
+      page,
+      { textGone: '' },
+      { pollIntervalMs: 100, waitTimeoutMs: 1000 }
+    );
+    await flushMicrotasks();
+    await vi.advanceTimersByTimeAsync(1000);
+    const stillThere = await stillTherePending;
 
     expect(stillThere.ok).toBe(false);
   });
 
   it('falls back to textContent when innerText is empty and tolerates a missing body', async () => {
-    let nowMs = 0;
-    const { session } = createSession({
-      pageBody: () => ({ innerText: '', textContent: 'Ready' }),
-    });
-    const fallback = await runReadBrowserTool('browser_wait_for', { text: 'ready' }, session, {
-      now: () => nowMs,
-      pollIntervalMs: 100,
-      sleep: async milliseconds => {
-        nowMs += milliseconds;
-      },
-      waitTimeoutMs: 1000,
-    });
+    vi.useFakeTimers();
+    const page = createFakePage({ innerText: '', textContent: 'Ready' });
+    const { result: fallbackPending } = startFakeWait(
+      page,
+      { text: 'ready' },
+      { pollIntervalMs: 100, waitTimeoutMs: 1000 }
+    );
+    const fallback = await fallbackPending;
 
     expect(fallback.ok).toBe(true);
 
-    const { session: noBodySession } = createSession({ pageBody: () => null });
-    const emptyWithNoBody = await runReadBrowserTool(
-      'browser_wait_for',
+    const noBodyPage = createFakePage({ missingBody: true });
+    const { result: noBodyPending } = startFakeWait(
+      noBodyPage,
       { text: '' },
-      noBodySession,
-      {
-        now: () => nowMs,
-        pollIntervalMs: 100,
-        sleep: async milliseconds => {
-          nowMs += milliseconds;
-        },
-        waitTimeoutMs: 1000,
-      }
+      { pollIntervalMs: 100, waitTimeoutMs: 1000 }
     );
+    const emptyWithNoBody = await noBodyPending;
 
     expect(emptyWithNoBody.ok).toBe(true);
   });
@@ -2146,6 +2341,212 @@ describe('browser_wait_for', () => {
     });
 
     expect(emptyMatched.ok).toBe(true);
+  });
+
+  it('evaluates condition after the time wait, then text, then textGone in order', async () => {
+    vi.useFakeTimers();
+    let nowMs = 0;
+    const page = createFakePage({ innerText: 'Ready' });
+    const { result } = startFakeWait(
+      page,
+      { text: 'Ready', textGone: 'Busy', time: 1 },
+      {
+        now: () => nowMs,
+        pollIntervalMs: 100,
+        sleep: async milliseconds => {
+          nowMs += milliseconds;
+        },
+        waitTimeoutMs: 1000,
+      }
+    );
+    const outcome = await result;
+
+    expect(outcome).toMatchObject({
+      ok: true,
+      value:
+        'Waited 1.0 seconds. Text "Ready" appeared after 0.0 seconds. Text "Busy" disappeared after 0.0 seconds.',
+    });
+  });
+
+  it('performs the initial and deadline checks and caches normalization for unchanged samples', async () => {
+    vi.useFakeTimers();
+    const page = createFakePage({ innerText: 'Loading' });
+    const { commands, result: pending } = startFakeWait(
+      page,
+      { text: 'Ready' },
+      {
+        pollIntervalMs: 100,
+        waitTimeoutMs: 1000,
+      }
+    );
+    await flushMicrotasks();
+
+    expect(page.reads.replacements).toBe(1);
+
+    for (let poll = 0; poll < 9; poll += 1) {
+      // eslint-disable-next-line no-await-in-loop -- each poll advances the wait's sampling cadence
+      await vi.advanceTimersByTimeAsync(100);
+      // eslint-disable-next-line no-await-in-loop -- each poll's check runs in a microtask
+      await flushMicrotasks();
+      expect(page.reads.replacements).toBe(1);
+    }
+
+    await vi.advanceTimersByTimeAsync(100);
+    const result = await pending;
+
+    expect(result).toMatchObject({
+      error: 'Timed out waiting for text "Ready" after 1.0 seconds.',
+      ok: false,
+    });
+    expect(commands.filter(command => command.method === 'Runtime.evaluate')).toHaveLength(1);
+    expect(page.reads.replacements).toBe(1);
+    expect(page.observers.every(observer => observer.disconnected)).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('invalidates cached normalization on mutations and coalesces them into one check', async () => {
+    vi.useFakeTimers();
+    const page = createFakePage({ innerText: 'Loading' });
+    const { commands, result: pending } = startFakeWait(
+      page,
+      { text: 'Ready' },
+      {
+        pollIntervalMs: 5000,
+        waitTimeoutMs: 5000,
+      }
+    );
+    await flushMicrotasks();
+
+    const readsBeforeMutating = page.reads.innerTextCount;
+
+    page.notifyMutation();
+    page.notifyMutation();
+    page.notifyMutation();
+    await flushMicrotasks();
+
+    expect(page.reads.innerTextCount).toBe(readsBeforeMutating + 1);
+    expect(page.reads.replacements).toBe(2);
+
+    page.setInnerText('Ready', true);
+    await flushMicrotasks();
+    const result = await pending;
+
+    expect(result.ok).toBe(true);
+    expect(result.ok ? result.value : '').toBe('Text "Ready" appeared after 0.0 seconds.');
+    expect(commands.filter(command => command.method === 'Runtime.evaluate')).toHaveLength(1);
+    expect(page.observers[0]?.disconnected).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('samples rendering-only changes and invalidates cached normalization when text changes', async () => {
+    vi.useFakeTimers();
+    const page = createFakePage({ innerText: 'Loading' });
+    const { result: pending } = startFakeWait(
+      page,
+      { text: 'Ready' },
+      {
+        pollIntervalMs: 100,
+        waitTimeoutMs: 5000,
+      }
+    );
+    await flushMicrotasks();
+
+    page.setInnerText('Still loading');
+    await vi.advanceTimersByTimeAsync(100);
+    await flushMicrotasks();
+    expect(page.reads.replacements).toBe(2);
+
+    page.setInnerText('Ready');
+    await vi.advanceTimersByTimeAsync(100);
+    await flushMicrotasks();
+    const result = await pending;
+
+    expect(result.ok).toBe(true);
+    expect(result.ok ? result.value : '').toBe('Text "Ready" appeared after 0.2 seconds.');
+    expect(page.reads.replacements).toBe(3);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('invalidates cached normalization on body replacement and matches at the deadline', async () => {
+    vi.useFakeTimers();
+    const page = createFakePage({ innerText: 'Loading' });
+    const { result: pending } = startFakeWait(
+      page,
+      { text: 'Ready' },
+      {
+        pollIntervalMs: 100,
+        waitTimeoutMs: 1000,
+      }
+    );
+    await flushMicrotasks();
+
+    page.replaceBody('Loading');
+    await vi.advanceTimersByTimeAsync(100);
+    await flushMicrotasks();
+    expect(page.reads.replacements).toBe(2);
+
+    await vi.advanceTimersByTimeAsync(898);
+    await flushMicrotasks();
+    expect(page.reads.replacements).toBe(2);
+
+    page.replaceBody('Ready');
+    await vi.advanceTimersByTimeAsync(2);
+    await flushMicrotasks();
+    const result = await pending;
+
+    expect(result.ok).toBe(true);
+    expect(result.ok ? result.value : '').toBe('Text "Ready" appeared after 1.0 seconds.');
+    expect(page.reads.replacements).toBe(3);
+    expect(page.observers.every(observer => observer.disconnected)).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('normalizes oversized text uncached on every sample', async () => {
+    vi.useFakeTimers();
+    const page = createFakePage({ innerText: 'x'.repeat(200_000) });
+    const { result: pending } = startFakeWait(
+      page,
+      { text: 'Ready' },
+      {
+        pollIntervalMs: 100,
+        waitTimeoutMs: 300,
+      }
+    );
+    await flushMicrotasks();
+
+    expect(page.reads.replacements).toBe(1);
+
+    for (let poll = 0; poll < 2; poll += 1) {
+      // eslint-disable-next-line no-await-in-loop -- each poll advances the wait's sampling cadence
+      await vi.advanceTimersByTimeAsync(100);
+      // eslint-disable-next-line no-await-in-loop -- each poll's check runs in a microtask
+      await flushMicrotasks();
+      expect(page.reads.replacements).toBe(poll + 2);
+    }
+
+    await vi.advanceTimersByTimeAsync(100);
+    const result = await pending;
+
+    expect(result).toMatchObject({
+      error: 'Timed out waiting for text "Ready" after 0.3 seconds.',
+      ok: false,
+    });
+    expect(page.reads.replacements).toBe(4);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('propagates page evaluation errors unchanged', async () => {
+    const { session } = createSession({
+      runtimeResult: () => {
+        throw new Error('Execution context was destroyed.');
+      },
+    });
+    const result = await runReadBrowserTool('browser_wait_for', { text: 'Ready' }, session, {
+      pollIntervalMs: 100,
+      waitTimeoutMs: 1000,
+    });
+
+    expect(result).toMatchObject({ error: 'Execution context was destroyed.', ok: false });
   });
 });
 

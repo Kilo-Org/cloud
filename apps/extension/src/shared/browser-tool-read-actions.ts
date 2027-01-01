@@ -258,9 +258,13 @@ const formatSeconds = (milliseconds: number): string => (milliseconds / 1000).to
 const normalizePageText = (value: string): string =>
   value.replaceAll(/\s+/gu, ' ').trim().toLowerCase();
 
+/** Text longer than this is normalized on every sample instead of cached in the page wait. */
+const MAX_CACHED_PAGE_TEXT_LENGTH = 100_000;
+
 /**
- * The in-page predicate for a normalized needle. Evaluating it in the page
- * returns only a boolean over CDP instead of the whole page text on every poll.
+ * The fallback in-page predicate for a normalized needle, used only when the
+ * page returns a non-boolean result for the asynchronous wait. Evaluating it
+ * in the page returns only a boolean over CDP instead of the whole page text.
  */
 const pageTextPredicateExpression = (normalizedNeedle: string): string =>
   `(() => {
@@ -268,6 +272,145 @@ const pageTextPredicateExpression = (normalizedNeedle: string): string =>
     const normalized = text.replace(/\\s+/gu, " ").trim().toLowerCase();
     return normalized.includes(${JSON.stringify(normalizedNeedle)});
   })()`;
+
+/**
+ * One awaited in-page evaluation that resolves when the normalized needle
+ * appears (or disappears when inverted) or the deadline passes. It observes
+ * document subtree mutations, coalesces checks, and also samples on the
+ * polling cadence because CSSOM, stylesheet, media query and animation changes
+ * can alter `innerText` without DOM mutations. The last normalized text is
+ * cached until the wait deadline or an observed mutation; oversized text is
+ * normalized without caching.
+ */
+const pageTextWaitExpression = (options: {
+  readonly inverted: boolean;
+  readonly needle: string;
+  readonly pollIntervalMs: number;
+  readonly timeoutMs: number;
+}): string =>
+  `(() => new Promise((resolve) => {
+    const needle = ${JSON.stringify(options.needle)};
+    const inverted = ${JSON.stringify(options.inverted)};
+    const pollIntervalMs = ${JSON.stringify(options.pollIntervalMs)};
+    const timeoutMs = ${JSON.stringify(options.timeoutMs)};
+    const maxCachedLength = ${JSON.stringify(MAX_CACHED_PAGE_TEXT_LENGTH)};
+    const start = Date.now();
+    const deadline = start + timeoutMs;
+    const initialDocument = document;
+    let cachedDocument;
+    let cachedBody;
+    let cachedText;
+    let cachedNormalized;
+    let cachedAt;
+    let observer;
+    let pollTimer;
+    let checkQueued = false;
+    let finished = false;
+
+    const invalidateCache = () => {
+      cachedDocument = undefined;
+      cachedBody = undefined;
+      cachedText = undefined;
+      cachedNormalized = undefined;
+      cachedAt = undefined;
+    };
+
+    const cleanup = () => {
+      invalidateCache();
+      if (observer !== undefined) {
+        observer.disconnect();
+        observer = undefined;
+      }
+      if (pollTimer !== undefined) {
+        clearTimeout(pollTimer);
+        pollTimer = undefined;
+      }
+    };
+
+    const finish = (matched) => {
+      if (finished) return;
+      finished = true;
+      cleanup();
+      resolve(matched);
+    };
+
+    const readNormalized = (body, text) => {
+      const now = Date.now();
+      if (
+        cachedAt !== undefined &&
+        now <= deadline &&
+        document === cachedDocument &&
+        body === cachedBody &&
+        text === cachedText
+      ) {
+        return cachedNormalized;
+      }
+      const normalized = text.replace(/\\s+/gu, " ").trim().toLowerCase();
+      if (text.length <= maxCachedLength) {
+        cachedDocument = document;
+        cachedBody = body;
+        cachedText = text;
+        cachedNormalized = normalized;
+        cachedAt = now;
+      } else {
+        invalidateCache();
+      }
+      return normalized;
+    };
+
+    const check = () => {
+      if (finished) return;
+      const body = document && document.body;
+      const text = (body && body.innerText) || (body && body.textContent) || "";
+      const normalized = readNormalized(body, text);
+      const matched = normalized.includes(needle);
+      if (inverted ? !matched : matched) {
+        finish(true);
+        return;
+      }
+      if (Date.now() >= deadline) {
+        finish(false);
+      }
+    };
+
+    const requestCheck = () => {
+      if (finished || checkQueued) return;
+      checkQueued = true;
+      Promise.resolve().then(() => {
+        checkQueued = false;
+        if (!finished) check();
+      });
+    };
+
+    const schedulePoll = () => {
+      if (finished) return;
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) return;
+      const delay = Math.max(1, Math.min(pollIntervalMs, remaining));
+      pollTimer = setTimeout(() => {
+        pollTimer = undefined;
+        if (finished) return;
+        requestCheck();
+        schedulePoll();
+      }, delay);
+    };
+
+    check();
+    if (finished) return;
+    if (typeof MutationObserver !== "undefined") {
+      observer = new MutationObserver(() => {
+        invalidateCache();
+        requestCheck();
+      });
+      observer.observe(initialDocument, {
+        attributes: true,
+        characterData: true,
+        childList: true,
+        subtree: true,
+      });
+    }
+    schedulePoll();
+  }))()`;
 
 const filenameNote = (filename: string | undefined): string =>
   filename === undefined ? '' : `\n\n${describeUnsupportedFilename(filename)}`;
@@ -301,6 +444,41 @@ const waitForCondition = async (
     // eslint-disable-next-line no-await-in-loop -- polling a page condition is inherently sequential
     await pause(Math.max(1, Math.min(pollInterval, timeoutMs - elapsed)));
   }
+};
+
+/**
+ * Wait for normalized page text with one in-page evaluation in the normal
+ * case. A non-boolean CDP result keeps the historical host-polling fallback.
+ */
+const waitForPageText = async (
+  deps: BrowserReadActionDeps,
+  options: { readonly inverted: boolean; readonly needle: string; readonly timeoutMs: number }
+): Promise<number | undefined> => {
+  const now = getNow(deps);
+  const start = now();
+  const { inverted, needle, timeoutMs } = options;
+  const expression = pageTextWaitExpression({
+    inverted,
+    needle,
+    pollIntervalMs: deps.pollIntervalMs ?? BROWSER_TOOL_WAIT_POLL_INTERVAL_MS,
+    timeoutMs,
+  });
+  const waitMet = await readPageBoolean(deps.session, expression);
+
+  if (waitMet !== undefined) {
+    return waitMet ? now() - start : undefined;
+  }
+
+  return waitForCondition(
+    deps,
+    async () => {
+      const fallback = await readPageBoolean(deps.session, pageTextPredicateExpression(needle));
+      const hasText = fallback ?? needle.length === 0;
+
+      return inverted ? !hasText : hasText;
+    },
+    timeoutMs
+  );
 };
 
 /**
@@ -1447,12 +1625,11 @@ const browserWaitForHandler: BrowserReadActionHandler = async (arguments_, deps)
 
   if (text !== undefined) {
     const normalizedText = normalizePageText(text);
-    const expression = pageTextPredicateExpression(normalizedText);
-    const elapsed = await waitForCondition(
-      deps,
-      async () => (await readPageBoolean(deps.session, expression)) ?? normalizedText.length === 0,
-      timeoutMs
-    );
+    const elapsed = await waitForPageText(deps, {
+      inverted: false,
+      needle: normalizedText,
+      timeoutMs,
+    });
 
     if (elapsed === undefined) {
       return fail(
@@ -1465,13 +1642,11 @@ const browserWaitForHandler: BrowserReadActionHandler = async (arguments_, deps)
 
   if (textGone !== undefined) {
     const normalizedTextGone = normalizePageText(textGone);
-    const expression = pageTextPredicateExpression(normalizedTextGone);
-    const elapsed = await waitForCondition(
-      deps,
-      async () =>
-        !((await readPageBoolean(deps.session, expression)) ?? normalizedTextGone.length === 0),
-      timeoutMs
-    );
+    const elapsed = await waitForPageText(deps, {
+      inverted: true,
+      needle: normalizedTextGone,
+      timeoutMs,
+    });
 
     if (elapsed === undefined) {
       return fail(

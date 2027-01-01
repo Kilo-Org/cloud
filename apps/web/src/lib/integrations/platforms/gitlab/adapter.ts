@@ -3338,8 +3338,7 @@ export async function revokeProjectAccessToken(
     }
   );
 
-  // 404 means token already deleted, which is fine
-  if (!response.ok && response.status !== 404) {
+  if (!response.ok) {
     logExceptInTest('[revokeProjectAccessToken] Failed:', {
       status: response.status,
       projectId,
@@ -3362,11 +3361,31 @@ export async function revokeProjectAccessToken(
       );
     }
 
-    throw new GitLabProjectAccessTokenRevocationError(
-      projectId,
-      response.status,
-      `GitLab revoke Project Access Token failed: ${response.status}`
-    );
+    if (response.status === 404) {
+      // GitLab also returns 404 when the credential cannot see the project.
+      // Only treat the token as already revoked when the caller still has
+      // Maintainer+ access on the project; otherwise callers must retain the
+      // handle so a later, authorized retry can revoke the live token.
+      const accessLevel = await fetchGitLabProjectAccessLevel(
+        accessToken,
+        String(projectId),
+        instanceUrl,
+        signal
+      );
+      if (accessLevel === null || accessLevel < GITLAB_ACCESS_LEVELS.MAINTAINER) {
+        throw new GitLabProjectAccessTokenRevocationError(
+          projectId,
+          404,
+          `GitLab revoke Project Access Token failed: 404 (project is not accessible with Maintainer role or higher)`
+        );
+      }
+    } else {
+      throw new GitLabProjectAccessTokenRevocationError(
+        projectId,
+        response.status,
+        `GitLab revoke Project Access Token failed: ${response.status}`
+      );
+    }
   }
 
   logExceptInTest('[revokeProjectAccessToken] Revoked token', {

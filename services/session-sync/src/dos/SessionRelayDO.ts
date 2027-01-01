@@ -35,7 +35,7 @@ import {
   type Tenant,
 } from '../protocol';
 import { getPresenceStub } from './SessionPresenceDO';
-import { migrationsCurrent } from './migrations';
+import { migrationsCurrent } from '@kilocode/worker-utils';
 import { diagnostic, metricsEnabled, phase, syncPhase } from '../metrics';
 import { tracedRpc, type RpcTraceMetadata } from '../trace';
 

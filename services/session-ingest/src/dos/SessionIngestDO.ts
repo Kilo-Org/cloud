@@ -125,7 +125,8 @@ import {
   seedStoredRunningAssistantCostUsd,
 } from './running-cost-seed';
 import migrations from '../../drizzle/migrations';
-import { hasStoredTable, migrationsCurrent } from './migrations';
+import { migrationsCurrent } from '@kilocode/worker-utils';
+import { hasStoredTable } from './migrations';
 import { refreshGlanceableSessions } from '../remote-session-notifications';
 import {
   applySessionLiveSummaryStatus,

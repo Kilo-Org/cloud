@@ -6,7 +6,8 @@ import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import { sessions } from '../db/sqlite-schema';
 import type { Env } from '../env';
 import migrations from '../../drizzle/migrations';
-import { hasStoredTable, migrationsCurrent } from './migrations';
+import { migrationsCurrent } from '@kilocode/worker-utils';
+import { hasStoredTable } from './migrations';
 
 const LATEST_MIGRATION_MILLIS = migrations.journal.entries.at(-1)?.when ?? 0;
 

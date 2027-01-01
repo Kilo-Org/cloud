@@ -18,17 +18,9 @@ import {
   SIGN_IN_CODE_MAX_ATTEMPTS,
 } from '@kilocode/web-shared/lib/auth/magic-link-tokens';
 import { MAGIC_LINK_TOKEN_PURPOSE } from '@kilocode/web-shared/lib/auth/email-code-policy';
-import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
-import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
-import { accountMailboxProofStanding } from '@/lib/user';
-import { checkDomainSignInEligibility } from '@/lib/auth/email-signin-eligibility';
 import { isValidCallbackPath } from '@/lib/getSignInCallbackUrl';
-import {
-  clearPendingLinkCookie,
-  completePendingLink,
-  getPendingLinkBySecret,
-  readPendingLinkSecret,
-} from '@/lib/auth/pending-link';
+import { clearPendingLinkCookie, completePendingLink } from '@/lib/auth/pending-link';
+import { preflightPendingLinkEmailCode } from '@/lib/auth/pending-link-email-code-preflight';
 import { withRestTiming } from '@kilocode/web-shared/lib/observability/request-timing';
 import { isSameOriginSubmission } from '@/lib/auth/same-origin';
 import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
@@ -94,62 +86,9 @@ async function verifyPendingLinkCode(
     );
   }
 
-  const secret = await readPendingLinkSecret();
-  const row = secret ? await getPendingLinkBySecret(secret) : null;
-  if (!secret || !row) {
-    return NextResponse.json<PendingLinkErrorResponse>(
-      { error: PENDING_LINK_ERROR_CODES.expired },
-      { status: 404 }
-    );
-  }
-  attempt.userId = row.kilo_user_id;
-  attempt.method = row.provider;
-  if (!row.email_code_allowed) {
-    return NextResponse.json<PendingLinkErrorResponse>(
-      { error: PENDING_LINK_ERROR_CODES.emailCodeNotAllowed },
-      { status: 403 }
-    );
-  }
-
-  const user = await findUserById(row.kilo_user_id);
-  if (!user) {
-    return NextResponse.json<PendingLinkErrorResponse>(
-      { error: PENDING_LINK_ERROR_CODES.expired },
-      { status: 404 }
-    );
-  }
-  attempt.email = user.google_user_email;
-  if (isBlockedAccount(user)) {
-    return NextResponse.json<PendingLinkErrorResponse>(
-      { error: PENDING_LINK_ERROR_CODES.blocked },
-      { status: 403 }
-    );
-  }
-  const mailboxResult = accountMailboxProofStanding(db, user);
-  // Start the domain check alongside the mailbox gate, but settle its outcome
-  // so refusal paths can return without waiting on a check they do not need
-  // and a late rejection cannot go unhandled.
-  const domainResult = checkDomainSignInEligibility(user.google_user_email, {
-    knownExistingUser: user,
-  }).then(
-    value => ({ status: 'fulfilled' as const, value }),
-    reason => ({ status: 'rejected' as const, reason })
-  );
-  if (!(await mailboxResult).verified) {
-    return NextResponse.json<PendingLinkErrorResponse>(
-      { error: PENDING_LINK_ERROR_CODES.emailCodeNotAllowed },
-      { status: 403 }
-    );
-  }
-  const settledEligibility = await domainResult;
-  if (settledEligibility.status === 'rejected') throw settledEligibility.reason;
-  const eligibility = settledEligibility.value;
-  if (!eligibility.ok) {
-    return NextResponse.json<PendingLinkErrorResponse>(
-      { error: eligibility.errorCode },
-      { status: eligibility.status }
-    );
-  }
+  const preflight = await preflightPendingLinkEmailCode({ attempt });
+  if (!preflight.ok) return preflight.response;
+  const { secret, row, user } = preflight;
 
   if (!row.email_code_challenge_id) {
     return NextResponse.json<PendingLinkErrorResponse>(

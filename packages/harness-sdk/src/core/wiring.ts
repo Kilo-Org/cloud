@@ -121,6 +121,22 @@ const continuedCapacity = 256;
 /** Everything a session needs from its context, whether it is new or resumed. */
 type SessionContext = PromptAssembler | ModelClient | ModelCatalog | EntropySource | Scope.Scope;
 
+/** What a resumed session knows before its wiring is built. */
+interface WiringSettings {
+  /**
+   * What the session's last request put in front of the model. A new session
+   * has made none, and a resumed one takes what the store recorded: without it
+   * a full conversation would go back out whole before anything compacts.
+   */
+  readonly prompted?: number;
+  /**
+   * Tools the caller already resolved for these options, in the session's
+   * order. A caller that must validate them before loading history supplies
+   * them here so the registry is not read twice.
+   */
+  readonly tools?: readonly Tool[];
+}
+
 /**
  * Bridges to every plugin and resolves each one once, so the handle carries no
  * requirement of its own. What each plugin then does is the plugin's decision.
@@ -132,20 +148,15 @@ const wiringFor = (
   options: SessionOptions,
   session: Session,
   /**
-   * What the session's last request put in front of the model. A new session
-   * has made none, and a resumed one takes what the store recorded: without it
-   * a full conversation would go back out whole before anything compacts.
+   * What the session's last request put in front of the model, or that count
+   * and the tools the caller already resolved for these options.
    */
-  prompted = 0,
-  /**
-   * Tools the caller already resolved for these options, in the session's
-   * order. A caller that must validate them before loading history supplies
-   * them here so the registry is not read twice.
-   */
-  resolvedTools?: readonly Tool[]
-): Effect.Effect<Wiring, ToolMissingError, SessionContext> =>
-  Effect.gen(function* () {
-    const tools = resolvedTools ?? (yield* resolveTools(options.tools ?? []));
+  settings: number | WiringSettings = 0
+): Effect.Effect<Wiring, ToolMissingError, SessionContext> => {
+  const prompted = typeof settings === 'number' ? settings : (settings.prompted ?? 0);
+  const supplied = typeof settings === 'number' ? undefined : settings.tools;
+  return Effect.gen(function* () {
+    const tools = supplied ?? (yield* resolveTools(options.tools ?? []));
     const wiring: Wiring = {
       ...options,
       id: session.id,
@@ -175,6 +186,7 @@ const wiringFor = (
     );
     return wiring;
   });
+};
 
 export type { ContinuedError, Running, SessionContext, SessionOptions, Wiring };
 export { wiringFor };

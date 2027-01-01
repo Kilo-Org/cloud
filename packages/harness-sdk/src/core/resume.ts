@@ -94,7 +94,11 @@ const continueSession = (
     const options = optionsOf(stored);
     const tools = yield* resolveTools(options.tools ?? []);
     const turns = yield* store.load(sessionId);
-    const wiring = yield* wiringFor(options, { id: sessionId, turns }, stored.prompted, tools);
+    const wiring = yield* wiringFor(
+      options,
+      { id: sessionId, turns },
+      { prompted: stored.prompted ?? 0, tools }
+    );
     return yield* handleOf(wiring);
   });
 
@@ -195,7 +199,9 @@ const copyOnto = (
       moved: from.moved,
       prompted,
     });
-    return yield* handleOf(yield* wiringFor(options, { id: opened.id, turns }, prompted, tools));
+    return yield* handleOf(
+      yield* wiringFor(options, { id: opened.id, turns }, { prompted, tools })
+    );
   });
 
 /**

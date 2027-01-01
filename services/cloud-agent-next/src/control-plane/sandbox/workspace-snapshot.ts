@@ -409,10 +409,12 @@ export type WorkspaceSnapshotStatus = { workspaceSnapshot?: { capturedAt: number
 
 export function workspaceSnapshotStatus(
   db: WorkspaceSpecDatabase,
-  identity: WorkspaceSnapshotIdentity | null
+  identity: WorkspaceSnapshotIdentity | null,
+  workspaceSpec?: WorkspaceSpecRecord | null
 ): WorkspaceSnapshotStatus {
-  if (identity === null || readWorkspaceSpec(db)?.spec.repositoryPolicy === 'isolated-read-only')
-    return {};
+  if (identity === null) return {};
+  const spec = workspaceSpec === undefined ? readWorkspaceSpec(db) : workspaceSpec;
+  if (spec?.spec.repositoryPolicy === 'isolated-read-only') return {};
   const descriptor = readWorkspaceSnapshot(db, identity.workspaceId);
   return descriptor !== null && sameWorkspaceSnapshotIdentity(descriptor, identity)
     ? { workspaceSnapshot: { capturedAt: descriptor.capturedAt } }

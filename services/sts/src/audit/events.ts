@@ -603,12 +603,14 @@ export function deployTokenMintedEvent(input: {
 
 /**
  * Why STS deletes a deploy token: its caller asked (`caller`); it expired (`expired`, the reaper);
- * or STS could not hand it over (`late`: the creation outlasted its budget; `expiry_mismatch`:
- * Cloudflare's expiry is not the one asked for or later than it; `grant_mismatch`: the answer
- * names the token but cannot be read otherwise, or the policies Cloudflare returns are unreadable
- * or differ from the ones sent in effect, groups or resources, a group's name is not the one the
- * policy declares for its id, or a group administers tokens or members; `audit_failed`: the mint
- * row could not be written).
+ * its workload's compiled grant was withdrawn or narrowed (`grant_withdrawn`: the live token's
+ * grant is gone, its permission set, identity or policy fingerprint no longer matches, or it
+ * violates a reserved script tag); or STS could not hand it over (`late`: the creation outlasted
+ * its budget; `expiry_mismatch`: Cloudflare's expiry is not the one asked for or later than it;
+ * `grant_mismatch`: the answer names the token but cannot be read otherwise, or the policies
+ * Cloudflare returns are unreadable or differ from the ones sent in effect, groups or resources, a
+ * group's name is not the one the policy declares for its id, or a group administers tokens or
+ * members; `audit_failed`: the mint row could not be written).
  */
 export type DeployTokenDeleteCause =
   | 'caller'
@@ -626,7 +628,10 @@ export type DeployTokenDeleteCause =
  */
 export type DeployTokenDeletionResult = 'deleted' | 'gone' | 'delete_failed';
 
-/** A deletion of a token STS handed over or tried to: the caller's revoke, or a failed hand-over. */
+/**
+ * A deletion of a token STS handed over or tried to: the caller's revoke, an active token whose
+ * workload's grant was withdrawn or narrowed (`grant_withdrawn`), or a failed hand-over.
+ */
 export function deployTokenRevokedEvent(input: {
   environment: StsEnvironment;
   caller: DeployTokenAuditCaller;
@@ -740,10 +745,13 @@ export function deployTokenMintFailedEvent(input: {
 
 /**
  * The window check (design Q65): a Worker script of the account changed while one or more
- * handed-over deploy tokens were live, and none of those tokens' `intendedScripts` names it. A
- * deploy token can change any Worker of the account, so this may be a misused token, or a change
- * by someone else in that window. `unexpectedInCheck` is the number of such scripts in this check;
- * at most `DEPLOY_TOKEN_UNEXPECTED_SCRIPT_EVENTS_PER_CHECK` rows are written per check.
+ * handed-over deploy tokens were live, and none of those tokens' `intendedScripts` names it. Also
+ * emitted for a script in the previous complete account list that is gone from the current
+ * complete list and that no token live since that list intends; a deletion carries no Cloudflare
+ * time, so `modifiedAt` is the check time. A deploy token can change any Worker of the account, so
+ * this may be a misused token, or a change by someone else in that window. `unexpectedInCheck` is
+ * the number of such scripts in this check; at most
+ * `DEPLOY_TOKEN_UNEXPECTED_SCRIPT_EVENTS_PER_CHECK` rows are written per check.
  */
 export function deployTokenUnexpectedScriptEvent(input: {
   environment: StsEnvironment;
@@ -869,8 +877,13 @@ export function deployTokenUnexpectedDomainEvent(input: {
 
 /**
  * The window check of one handed-over token failed `attempts` times (Cloudflare refused or failed
- * the lists, or the rows could not be written): it gives up, so the scripts and routes changed
- * while that token was live are not compared. `reason` is the last failure, status codes only.
+ * the lists, the rows could not be written, or evidence kept changing while paging): it gives up,
+ * so the scripts, routes and Workers Custom Domains changed while that token was live are not
+ * compared. The check covers scripts, zone routes and Custom Domains; a failed Custom Domains list
+ * only warns and skips that comparison, but a failure of the domain audit or its paging fails the
+ * check. `reason` is the last failure detail string, truncated to 256 characters (a credential or
+ * provider detail, dropped unreadable script count, evidence paging instability, or `audit append
+ * failed: <errorName>`), not only status codes.
  */
 export function deployTokenScriptCheckFailedEvent(input: {
   environment: StsEnvironment;
@@ -900,7 +913,10 @@ export function deployTokenScriptCheckFailedEvent(input: {
   });
 }
 
-/** Who asked for a GitHub App installation token: a verified GitHub job or Vercel deployment. */
+/**
+ * Who asked for a GitHub App installation token: a verified GitHub job, or a runless Vercel or GCP
+ * workload.
+ */
 export type GithubAppTokenAuditCaller = GithubAppTokenCaller;
 
 /**
@@ -940,9 +956,12 @@ export function githubAppTokenMintedEvent(input: {
 }
 
 /**
- * A mint that returned no token: GitHub refused the request (`refused`; `httpStatus` says how) or
- * its answer could not be verified against what was asked (`invalid_response`, `problem`). The
- * token, if one exists, is never handed over.
+ * A mint that returned no token: GitHub refused the request (`refused`; `httpStatus` says how);
+ * its answer could not be verified against what was asked (`invalid_response`, `problem`); or STS
+ * created a token it must not hand over (`late`: created after the mint budget, its budget expired
+ * after the minted audit row, or revocation material could not be persisted; `problem` names the
+ * case). STS attempts to revoke a live token first, and the token, if one exists, is never handed
+ * over.
  */
 export function githubAppTokenMintFailedEvent(input: {
   environment: StsEnvironment;

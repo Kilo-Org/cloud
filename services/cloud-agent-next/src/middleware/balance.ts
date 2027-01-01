@@ -582,6 +582,29 @@ export const balanceMiddleware = createMiddleware<HonoContext>(
       }
 
       if (accessPromise !== undefined) {
+        if (tenant !== undefined) {
+          const balancePromise = checkBalance(
+            authToken,
+            tenant.organizationId ?? undefined,
+            'user'
+          );
+          return Promise.all([accessPromise, balancePromise]).then(
+            ([access, balanceOutcome]): CallOutcome => {
+              if (!access.ok) {
+                return { ok: false, failure: { kind: 'sessionAccess', error: access.error } };
+              }
+              const balanceFailure = balanceFailureOf(balanceOutcome);
+              if (balanceFailure) return { ok: false, failure: balanceFailure };
+              return {
+                ok: true,
+                sessionAccess: {
+                  cloudAgentSessionId: access.cloudAgentSessionId,
+                  access: access.access,
+                },
+              };
+            }
+          );
+        }
         return accessPromise.then(async (access): Promise<CallOutcome> => {
           if (!access.ok) {
             return { ok: false, failure: { kind: 'sessionAccess', error: access.error } };

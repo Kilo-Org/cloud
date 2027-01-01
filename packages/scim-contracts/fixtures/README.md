@@ -28,9 +28,11 @@ the two sides already share, because neither side owns them.
 
 What the consumer test exists to catch is a **400**. The request schemas are
 `z.strictObject`, so a renamed or dropped field is a 400 — and the Worker
-classifies a 400 as `unavailable` and retries it indefinitely, holding its
-cursor silently instead of failing loudly. That is the drift this file makes
-visible in review.
+classifies a 400 as `unavailable` and retries it with exponential backoff for up
+to `UNAVAILABLE_MAX_ATTEMPTS` (10) consecutive attempts before parking the
+event and advancing the cursor. That bounded retry lets deploy skew clear on its
+own while still keeping a permanently rejected payload from stalling the shared
+cursor forever. That is the drift this file makes visible in review.
 
 ## `workos-directory-events.json` is real, and scrubbed
 
@@ -92,7 +94,8 @@ That is a signal, not a chore:
 2. Confirm the **app accepts the new shape** — run the consumer test against the
    updated file. The request schemas are strict and the two halves deploy
    independently, so a field the Worker starts sending must already be accepted
-   (optional) by a deployed app, or every event 400s and the cursor stalls.
+   (optional) by a deployed app, or every event 400s and holds the cursor for
+   up to 10 consecutive attempts before parking.
 3. Only then commit the new recording.
 
 Never blindly re-record: re-recording without step 2 converts a caught

@@ -9,11 +9,11 @@ import type { FeedConfig } from './env';
 import { jsonError } from './responses';
 
 /**
- * The caller check of the HTTPS feed (design 5.6): every head, list and bootstrap request carries
- * an STS service token for audience `uts-feed` and scope `uts-feed:revocation.read`, which
- * `@kilocode/verify` checks against the STS key set, and the token's workload must be one this
- * environment admits (`UTS_FEED_HTTPS_WORKLOADS`). Nothing is read from a feed object before the
- * check passes.
+ * The caller check of the HTTPS feed (design 5.6): every head, list, batched lists and
+ * bootstrap request carries an STS service token for audience `uts-feed` and scope
+ * `uts-feed:revocation.read`, which `@kilocode/verify` checks against the STS key set, and the
+ * token's workload must be one this environment admits (`UTS_FEED_HTTPS_WORKLOADS`). Nothing is
+ * read from a feed object before the check passes.
  */
 
 /** The wait a caller is asked for while the HTTPS feed is off or has no STS issuer. */

@@ -1303,6 +1303,13 @@
       "when": 1800012000000,
       "tag": "0185_mobile_browser_admission_access",
       "breakpoints": true
+    },
+    {
+      "idx": 186,
+      "version": "7",
+      "when": 1800012400000,
+      "tag": "0186_tier_b_checks_proven_auth_time",
+      "breakpoints": true
     }
   ]
 }

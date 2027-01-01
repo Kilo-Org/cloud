@@ -3,8 +3,11 @@ import {
   CLOUD_AGENT_NEXT_PRODUCTION_ORIGIN,
   EVENT_SERVICE_PRODUCTION_ORIGIN,
   GIT_TOKEN_SERVICE_PRODUCTION_ORIGIN,
+  LOCAL_STS_BASE_PORT,
   MODEL_EVAL_INGEST_PRODUCTION_ORIGIN,
+  O11Y_LOCAL_HOST,
   O11Y_LOCAL_ORIGIN,
+  O11Y_LOCAL_PORT,
   O11Y_PRODUCTION_ORIGIN,
   PAGES_DEV_PRODUCTION_ORIGIN,
   PAGES_PRODUCTION_ORIGIN,
@@ -101,6 +104,21 @@ const AUDIENCE_PRODUCTION_ORIGINS = {
   o11y: O11Y_PRODUCTION_ORIGIN,
 } as const;
 
+function localO11yOriginForIssuer(stsIssuer: string): string | null {
+  let issuer: URL;
+  try {
+    issuer = new URL(stsIssuer);
+  } catch {
+    return null;
+  }
+  if (issuer.protocol !== 'http:' || issuer.hostname !== O11Y_LOCAL_HOST) return null;
+  const port = Number(issuer.port);
+  if (!Number.isInteger(port) || port < LOCAL_STS_BASE_PORT) return null;
+  const offset = port - LOCAL_STS_BASE_PORT;
+  if (offset > 5000) return null;
+  return `http://${O11Y_LOCAL_HOST}:${O11Y_LOCAL_PORT + offset}`;
+}
+
 function matchesAudienceTarget(
   value: string,
   audience: string,
@@ -115,7 +133,8 @@ function matchesAudienceTarget(
   ) {
     return true;
   }
-  return audience === 'o11y' && environment === 'development' && value === O11Y_LOCAL_ORIGIN;
+  if (audience !== 'o11y' || environment !== 'development') return false;
+  return value === O11Y_LOCAL_ORIGIN || value === localO11yOriginForIssuer(stsIssuer);
 }
 
 export async function handleOAuthTokenExchange(params: {

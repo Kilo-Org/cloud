@@ -7,6 +7,7 @@ import {
 } from 'cloudflare:test';
 import {
   GIT_TOKEN_SERVICE_PRODUCTION_ORIGIN,
+  LOCAL_STS_ISSUER,
   O11Y_LOCAL_ORIGIN,
   O11Y_PRODUCTION_ORIGIN,
   SESSION_SYNC_PRODUCTION_ORIGIN,
@@ -950,6 +951,40 @@ describe('STS RFC 8693 OAuth 2.0 Token Exchange facade (POST /oauth/token)', () 
     );
     expect(crossAudience.status).toBe(400);
     expect(await crossAudience.json()).toMatchObject({ error: 'invalid_target' });
+
+    const portOffset = 5000;
+    const shiftedIssuer = new URL(LOCAL_STS_ISSUER);
+    shiftedIssuer.port = String(Number(shiftedIssuer.port) + portOffset);
+    const shiftedO11yOrigin = new URL(O11Y_LOCAL_ORIGIN);
+    shiftedO11yOrigin.port = String(Number(shiftedO11yOrigin.port) + portOffset);
+    const wrongO11yOrigin = new URL(O11Y_LOCAL_ORIGIN);
+    wrongO11yOrigin.port = String(Number(wrongO11yOrigin.port) + portOffset + 1);
+    const shiftedConfig: StsConfig = { ...config, issuer: shiftedIssuer.origin };
+    for (const field of ['audience', 'resource'] as const) {
+      const body = new URLSearchParams({
+        grant_type: OAUTH_TOKEN_EXCHANGE_GRANT_TYPE,
+        subject_token: '__VALID__',
+        subject_token_type: OAUTH_TOKEN_TYPE_ID_TOKEN,
+        scope: 'o11y:api-metrics.write',
+      });
+      body.set(field, shiftedO11yOrigin.origin);
+
+      const response = await exchange(body, { config: shiftedConfig, claims: webClaims });
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({ scope: 'o11y:api-metrics.write' });
+    }
+    const shiftedWrongOffset = await exchange(
+      new URLSearchParams({
+        grant_type: OAUTH_TOKEN_EXCHANGE_GRANT_TYPE,
+        subject_token: '__VALID__',
+        subject_token_type: OAUTH_TOKEN_TYPE_ID_TOKEN,
+        scope: 'o11y:api-metrics.write',
+        resource: wrongO11yOrigin.origin,
+      }),
+      { config: shiftedConfig, claims: webClaims }
+    );
+    expect(shiftedWrongOffset.status).toBe(400);
+    expect(await shiftedWrongOffset.json()).toMatchObject({ error: 'invalid_target' });
 
     const productionConfig: StsConfig = { ...config, environment: 'production' };
     const productionLocalOrigin = await exchange(

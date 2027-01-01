@@ -31,7 +31,8 @@ export function localServiceOrigin(port: number, offset: number = LOCAL_PORT_OFF
   return `http://${LOCAL_SERVICE_HOST}:${port + offset}`;
 }
 
-export const LOCAL_STS_PORT = 8825 + LOCAL_PORT_OFFSET;
+export const LOCAL_STS_BASE_PORT = 8825;
+export const LOCAL_STS_PORT = LOCAL_STS_BASE_PORT + LOCAL_PORT_OFFSET;
 
 /**
  * The issuer `sts-local` serves: the local block of `services/sts/wrangler.jsonc` runs the

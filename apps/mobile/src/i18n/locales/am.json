@@ -5555,7 +5555,22 @@
     "providerMetadataError": "የአቅራቢ ዝርዝሮችን መጫን አልተቻለም።",
     "providerMetadataErrorDescription": "የፖሊሲ ባጅዎችን እና የዋና መሥሪያ ቤት ማጣሪያዎችን ለማየት እንደገና ይሞክሩ።",
     "providerBadgeSafetyOnly": "ደህንነት ብቻ",
-    "providerBadgeByokRequired": "BYOK ያስፈልጋል"
+    "providerBadgeByokRequired": "BYOK ያስፈልጋል",
+    "providerDetails": "የአቅራቢ ዝርዝሮች",
+    "providerDetailsA11y": "የ{{provider}} ዝርዝሮችን ክፈት",
+    "providerDetailsEmpty": "ለዚህ አቅራቢ ሞዴሎች የሉም",
+    "providerDetailsEmptyDescription": "ይህ አቅራቢ በጌትዌይ ካታሎግ ውስጥ ሞዴሎች የሉትም።",
+    "providerEnabled": "ለድርጅቱ በርቷል",
+    "providerToggleA11y": "{{provider}}ን በዚህ ድርጅት ውስጥ ፍቀድ",
+    "providerModelsDescription": "እዚህ ሞዴልን ማስቻል ወይም ማሰናከል የሚያቀርቡትን ሁሉም አቅራቢዎች ይመለከታል። ይህን ሉህ ዘግተው ለመተግበር አስቀምጥን ይምረጡ።",
+    "badgeZdr": "ZDR (ዜሮ የመረጃ ማቆየት)",
+    "byokOnly": "BYOK ብቻ",
+    "byokOnlyDescription": "ለአቅራቢው የድርጅትዎን የራሱን የAPI ቁልፍ ይፈልጋል። ከአቅራቢው ጋር ያለዎት ስምምነት ውሂብዎን እንዴት እንደሚያስተናግድ ይወስናል።",
+    "inferenceRegions": "የኢንፈረንስ ክልሎች",
+    "selectAll": "ሁሉንም ይምረጡ",
+    "deselectAll": "ሁሉንም ከምርጫ ያስወግዱ",
+    "modelToggleA11y": "{{model}}ን ፍቀድ",
+    "pendingAutoEnable": "በራስ-ሰር ይበራል"
   },
   "settingsSearch": {
     "placeholder": "የምርጫዎች ፍለጋ",

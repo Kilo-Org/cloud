@@ -5654,7 +5654,22 @@
     "providerMetadataError": "No se pudieron cargar los detalles del proveedor.",
     "providerMetadataErrorDescription": "Reintenta para ver las insignias de políticas y los filtros de sede central.",
     "providerBadgeSafetyOnly": "Solo seguridad",
-    "providerBadgeByokRequired": "BYOK obligatorio"
+    "providerBadgeByokRequired": "BYOK obligatorio",
+    "providerDetails": "Detalles del proveedor",
+    "providerDetailsA11y": "Abrir los detalles de {{provider}}",
+    "providerDetailsEmpty": "No hay modelos para este proveedor",
+    "providerDetailsEmptyDescription": "Este proveedor no tiene modelos en el catálogo de la pasarela.",
+    "providerEnabled": "Activado para la organización",
+    "providerToggleA11y": "Permitir {{provider}} en esta organización",
+    "providerModelsDescription": "Activar o desactivar un modelo aquí se aplica a todos los proveedores que lo ofrecen. Cierra esta hoja y selecciona Guardar para aplicar los cambios.",
+    "badgeZdr": "ZDR (retención de datos cero)",
+    "byokOnly": "Solo BYOK",
+    "byokOnlyDescription": "Requiere la clave API propia de tu organización para el proveedor. Tu acuerdo con el proveedor decide cómo trata tus datos.",
+    "inferenceRegions": "Regiones de inferencia",
+    "selectAll": "Seleccionar todo",
+    "deselectAll": "Deseleccionar todo",
+    "modelToggleA11y": "Permitir {{model}}",
+    "pendingAutoEnable": "Se activará automáticamente"
   },
   "settingsSearch": {
     "placeholder": "Buscar preferencias",

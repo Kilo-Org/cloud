@@ -13,6 +13,7 @@ import { EnvironmentBuildCoordinator, type CoordinatorDeps } from './coordinator
 import {
   invalidateBuilderNetworkSecretCache,
   resolveBuilderNetworkSecret,
+  resolveBuilderNetworkSecrets,
 } from './network-secrets.js';
 import type { BuildRow, BuildStore } from './store.js';
 
@@ -534,5 +535,185 @@ describe('resolveBuilderNetworkSecret', () => {
     });
     expect(readSecret).toHaveBeenCalledTimes(2);
     expect(decryptSpy).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('resolveBuilderNetworkSecrets', () => {
+  function runBatch(input: {
+    store: ReturnType<typeof makeStore>['store'];
+    credentials: readonly string[];
+    env?: Env;
+    outboundContainerId?: string;
+    url?: string;
+    authority?: CheckBuildAuthority;
+    refuse?: (buildId: string, reason: BuilderRefusal) => Promise<void>;
+    now?: () => number;
+  }) {
+    return resolveBuilderNetworkSecrets({
+      env: input.env ?? makeEnv(),
+      store: input.store,
+      environmentId: ENVIRONMENT_ID,
+      physicalSandboxId: 'sbx-builder',
+      request: {
+        credentials: input.credentials,
+        outboundContainerId: input.outboundContainerId ?? CONTAINER_ID,
+        url: input.url ?? 'https://api.example.com/v1',
+        method: 'GET',
+      },
+      authority: input.authority ?? (async () => ({ ok: true as const })),
+      refuse: input.refuse ?? (async () => {}),
+      now: input.now ?? (() => NOW),
+    });
+  }
+
+  it('resolves every alias with one builder authority check and one key read', async () => {
+    const grants = makeGrants([
+      { key: 'SERVICE_TOKEN', value: 'service-value', hosts: ['api.example.com'] },
+      { key: 'OTHER_TOKEN', value: 'other-value', hosts: ['api.example.com'] },
+    ]);
+    const { store } = makeStore(makeBuild(JSON.stringify(grants)));
+    const service = grantFor(grants, 'SERVICE_TOKEN');
+    const other = grantFor(grants, 'OTHER_TOKEN');
+    const authority = vi.fn<CheckBuildAuthority>(async () => ({ ok: true as const }));
+
+    const outcomes = await runBatch({
+      store,
+      credentials: [service.alias, other.alias],
+      authority,
+    });
+
+    expect(outcomes).toEqual([
+      {
+        ok: true,
+        result: expect.objectContaining({
+          type: 'network',
+          key: 'SERVICE_TOKEN',
+          value: 'service-value',
+        }),
+      },
+      {
+        ok: true,
+        result: expect.objectContaining({
+          type: 'network',
+          key: 'OTHER_TOKEN',
+          value: 'other-value',
+        }),
+      },
+    ]);
+    expect(authority).toHaveBeenCalledTimes(1);
+    expect(readSecret).toHaveBeenCalledTimes(1);
+    expect(decryptSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('preserves presented-order denials and per-alias failures in the batch result', async () => {
+    const grants = makeGrants([
+      { key: 'OTHER_TOKEN', value: 'other-value', hosts: ['other.example.com'] },
+      { key: 'SERVICE_TOKEN', value: 'service-value', hosts: ['api.example.com'] },
+    ]);
+    const { store } = makeStore(makeBuild(JSON.stringify(grants)));
+    const denied = grantFor(grants, 'OTHER_TOKEN');
+    const service = grantFor(grants, 'SERVICE_TOKEN');
+    readSecret.mockReturnValue(undefined);
+    const authority = vi.fn<CheckBuildAuthority>(async () => ({ ok: true as const }));
+
+    const outcomes = await runBatch({
+      store,
+      credentials: [denied.alias, service.alias],
+      authority,
+    });
+
+    expect(outcomes[0]).toEqual({
+      ok: true,
+      result: { type: 'network-denied', key: 'OTHER_TOKEN', reason: 'host_mismatch' },
+    });
+    expect(outcomes[1]).toEqual({ ok: false, retryable: false });
+    expect(authority).toHaveBeenCalledTimes(1);
+  });
+
+  it('deduplicates repeated aliases before decrypting', async () => {
+    const grants = makeGrants();
+    const { store } = makeStore(makeBuild(JSON.stringify(grants)));
+    const service = grantFor(grants, 'SERVICE_TOKEN');
+    const authority = vi.fn<CheckBuildAuthority>(async () => ({ ok: true as const }));
+
+    const outcomes = await runBatch({
+      store,
+      credentials: [service.alias, service.alias],
+      authority,
+    });
+
+    expect(outcomes).toEqual([
+      {
+        ok: true,
+        result: expect.objectContaining({
+          type: 'network',
+          key: 'SERVICE_TOKEN',
+          value: 'synthetic-value',
+        }),
+      },
+      {
+        ok: true,
+        result: expect.objectContaining({
+          type: 'network',
+          key: 'SERVICE_TOKEN',
+          value: 'synthetic-value',
+        }),
+      },
+    ]);
+    expect(authority).toHaveBeenCalledTimes(1);
+    expect(readSecret).toHaveBeenCalledTimes(1);
+    expect(decryptSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects batches over the distinct alias limit before reading the build or key', async () => {
+    const grants = makeGrants();
+    const { store } = makeStore(makeBuild(JSON.stringify(grants)));
+    const authority = vi.fn<CheckBuildAuthority>(async () => ({ ok: true as const }));
+    const credentials = Array.from({ length: NETWORK_SECRET_LIMITS.MAX_SECRETS + 1 }, () =>
+      createControlPlaneCredential(SCOPE, 'secret')
+    );
+
+    const outcomes = await runBatch({ store, credentials, authority });
+
+    expect(outcomes).toHaveLength(NETWORK_SECRET_LIMITS.MAX_SECRETS + 1);
+    expect(outcomes.every(outcome => !outcome.ok && !outcome.retryable)).toBe(true);
+    expect(store.environment).not.toHaveBeenCalled();
+    expect(store.activeBuild).not.toHaveBeenCalled();
+    expect(authority).not.toHaveBeenCalled();
+    expect(readSecret).not.toHaveBeenCalled();
+    expect(decryptSpy).not.toHaveBeenCalled();
+  });
+
+  it('refuses and invalidates once when authority denies a batched request', async () => {
+    const grants = makeGrants([
+      { key: 'SERVICE_TOKEN', value: 'service-value', hosts: ['api.example.com'] },
+      { key: 'OTHER_TOKEN', value: 'other-value', hosts: ['api.example.com'] },
+    ]);
+    const { store } = makeStore(makeBuild(JSON.stringify(grants)));
+    const service = grantFor(grants, 'SERVICE_TOKEN');
+    const other = grantFor(grants, 'OTHER_TOKEN');
+    const refuse = vi.fn<(buildId: string, reason: BuilderRefusal) => Promise<void>>(
+      async () => {}
+    );
+    const authority = vi.fn<CheckBuildAuthority>(async () => ({
+      ok: false as const,
+      reason: 'actor_unauthorized' as const,
+    }));
+
+    const outcomes = await runBatch({
+      store,
+      credentials: [service.alias, other.alias],
+      authority,
+      refuse,
+    });
+
+    expect(outcomes).toEqual([
+      { ok: true, result: null },
+      { ok: true, result: null },
+    ]);
+    expect(authority).toHaveBeenCalledTimes(1);
+    expect(refuse).toHaveBeenCalledExactlyOnceWith('build-1', 'actor_unauthorized');
+    expect(readSecret).not.toHaveBeenCalled();
+    expect(decryptSpy).not.toHaveBeenCalled();
   });
 });

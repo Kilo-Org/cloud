@@ -5555,7 +5555,22 @@
     "providerMetadataError": "Palveluntarjoajan tietoja ei voitu ladata.",
     "providerMetadataErrorDescription": "Yritä uudelleen nähdäksesi käytäntömerkit ja pääkonttorisuodattimet.",
     "providerBadgeSafetyOnly": "Vain turvallisuus",
-    "providerBadgeByokRequired": "BYOK vaaditaan"
+    "providerBadgeByokRequired": "BYOK vaaditaan",
+    "providerDetails": "Palveluntarjoajan tiedot",
+    "providerDetailsA11y": "Avaa palveluntarjoajan {{provider}} tiedot",
+    "providerDetailsEmpty": "Ei malleja tälle palveluntarjoajalle",
+    "providerDetailsEmptyDescription": "Tällä palveluntarjoajalla ei ole malleja yhdyskäytävän luettelossa.",
+    "providerEnabled": "Käytössä organisaatiossa",
+    "providerToggleA11y": "Salli {{provider}} tässä organisaatiossa",
+    "providerModelsDescription": "Mallin ottaminen käyttöön tai käytöstä poistaminen tässä vaikuttaa kaikkiin palveluntarjoajiin, jotka tarjoavat sen. Sulje tämä paneeli ja valitse Tallenna ottaaksesi muutokset käyttöön.",
+    "badgeZdr": "ZDR (nollatietojen säilytys)",
+    "byokOnly": "Vain BYOK",
+    "byokOnlyDescription": "Vaatii organisaatiosi oman API-avaimen palveluntarjoajalle. Sopimuksesi palveluntarjoajan kanssa määrittää, miten se käsittelee tietojasi.",
+    "inferenceRegions": "Päättelyalueet",
+    "selectAll": "Valitse kaikki",
+    "deselectAll": "Poista kaikki valinnat",
+    "modelToggleA11y": "Salli {{model}}",
+    "pendingAutoEnable": "Otetaan käyttöön automaattisesti"
   },
   "settingsSearch": {
     "placeholder": "Hae asetuksia",

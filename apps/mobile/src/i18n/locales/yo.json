@@ -5470,7 +5470,22 @@
     "providerMetadataError": "Àwọn ìsọfúnni olùpèsè kò lè gbé wọlé.",
     "providerMetadataErrorDescription": "Tún gbìyànjú láti rí àwọn báàjì ìlànà àti àwọn àṣẹ́wọ́ ibùdó olórí.",
     "providerBadgeSafetyOnly": "Àbò nìkan",
-    "providerBadgeByokRequired": "A nílò BYOK"
+    "providerBadgeByokRequired": "A nílò BYOK",
+    "providerDetails": "Àlàyé olùpèsè",
+    "providerDetailsA11y": "Ṣí àwọn àlàyé {{provider}}",
+    "providerDetailsEmpty": "Kò sí àwòṣe fún olùpèsè yìí",
+    "providerDetailsEmptyDescription": "Olùpèsè yìí kò ní àwòṣe kankan nínú àkójọ ẹnu-ọ̀nà.",
+    "providerEnabled": "Ti gbà láàyè fún àjọ",
+    "providerToggleA11y": "Gbà {{provider}} láàyè nínú àjọ yìí",
+    "providerModelsDescription": "Gbígbà láàyè tàbí pípa àwòṣe kan dà níbí kan gbogbo olùpèsè tí ó ń pèsè rẹ̀. Pa ojú-ìwé yìí dé kí o sì yan Fipamọ́ láti lò ó.",
+    "badgeZdr": "ZDR (kò sí ìtọ́jú dátà)",
+    "byokOnly": "BYOK nìkan",
+    "byokOnlyDescription": "Ó nílò kọ́kọ́rọ́ API ti àjọ rẹ fún olùpèsè náà. Àdéhùn rẹ pẹ̀lú olùpèsè náà ló pinnu bí ó ṣe ń tójú dátà rẹ.",
+    "inferenceRegions": "Àwọn ẹkùn ìṣàyẹ̀wò àwòṣe",
+    "selectAll": "Yan gbogbo",
+    "deselectAll": "Yọ gbogbo àyàn",
+    "modelToggleA11y": "Gbà {{model}} láàyè",
+    "pendingAutoEnable": "Yóò tan fúnra rẹ̀"
   },
   "settingsSearch": {
     "placeholder": "Ṣàwárí àwọn ààyò",

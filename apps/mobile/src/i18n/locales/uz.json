@@ -5555,7 +5555,22 @@
     "providerMetadataError": "Provayder tafsilotlarini yuklab bo'lmadi.",
     "providerMetadataErrorDescription": "Siyosat belgilari va bosh ofis filtrlarini ko'rish uchun qayta urinib ko'ring.",
     "providerBadgeSafetyOnly": "Faqat xavfsizlik",
-    "providerBadgeByokRequired": "BYOK talab qilinadi"
+    "providerBadgeByokRequired": "BYOK talab qilinadi",
+    "providerDetails": "Provayder tafsilotlari",
+    "providerDetailsA11y": "{{provider}} tafsilotlarini ochish",
+    "providerDetailsEmpty": "Bu provayderda modellar yo'q",
+    "providerDetailsEmptyDescription": "Bu provayderda shlyuz katalogida modellar yo'q.",
+    "providerEnabled": "Tashkilot uchun yoqilgan",
+    "providerToggleA11y": "{{provider}} provayderiga bu tashkilotda ruxsat berish",
+    "providerModelsDescription": "Bu yerda modelni yoqish yoki o'chirish uni taklif qiladigan har bir provayderga taalluqli. Ushbu oynani yoping va qo'llash uchun Saqlashni tanlang.",
+    "badgeZdr": "ZDR (nol ma'lumot saqlash)",
+    "byokOnly": "Faqat BYOK",
+    "byokOnlyDescription": "Provayder uchun tashkilotingizning shaxsiy API kaliti kerak. Provayder bilan kelishuvingiz uning ma'lumotlaringizni qanday boshqarishini belgilaydi.",
+    "inferenceRegions": "Xulosa chiqarish hududlari",
+    "selectAll": "Barchasini tanlash",
+    "deselectAll": "Barchasini tanlashni bekor qilish",
+    "modelToggleA11y": "{{model}}ga ruxsat berish",
+    "pendingAutoEnable": "Avtomatik ravishda yoqiladi"
   },
   "settingsSearch": {
     "placeholder": "Sozlamalarni qidirish",

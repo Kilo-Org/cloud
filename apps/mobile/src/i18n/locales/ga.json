@@ -5852,7 +5852,22 @@
     "providerMetadataError": "Níorbh fhéidir sonraí an tsoláthraí a lódáil.",
     "providerMetadataErrorDescription": "Bain triail eile as chun suaitheantais bheartais agus scagairí ceanncheathrú a fheiceáil.",
     "providerBadgeSafetyOnly": "Sábháilteacht amháin",
-    "providerBadgeByokRequired": "Teastaíonn BYOK"
+    "providerBadgeByokRequired": "Teastaíonn BYOK",
+    "providerDetails": "Sonraí an tsoláthraí",
+    "providerDetailsA11y": "Oscail sonraí {{provider}}",
+    "providerDetailsEmpty": "Níl aon samhail ag an soláthraí seo",
+    "providerDetailsEmptyDescription": "Níl aon samhlacha ag an soláthraí seo i gcatalóg an gheata.",
+    "providerEnabled": "Cumasaithe don eagraíocht",
+    "providerToggleA11y": "Ceadaigh {{provider}} san eagraíocht seo",
+    "providerModelsDescription": "Má chuireann tú samhail ar siúl nó má mhúchann tú anseo í, baineann sé sin le gach soláthraí a thairgeann í. Dún an bhileog seo agus roghnaigh Sábháil chun é a chur i bhfeidhm.",
+    "badgeZdr": "ZDR (gan aon sonraí a choinneáil)",
+    "byokOnly": "BYOK amháin",
+    "byokOnlyDescription": "Teastaíonn eochair API de chuid d’eagraíochta féin don tsoláthraí. Is é do chomhaontú leis an soláthraí a chinnfidh conas a láimhseálann sé do chuid sonraí.",
+    "inferenceRegions": "Réigiúin tátail",
+    "selectAll": "Roghnaigh gach rud",
+    "deselectAll": "Díroghnaigh gach rud",
+    "modelToggleA11y": "Ceadaigh {{model}}",
+    "pendingAutoEnable": "Cuirfear ar siúl go huathoibríoch é"
   },
   "settingsSearch": {
     "placeholder": "Cuardach roghanna",

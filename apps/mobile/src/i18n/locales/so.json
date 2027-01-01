@@ -5555,7 +5555,22 @@
     "providerMetadataError": "Faahfaahinta bixiyaha lama soo dejisan karin.",
     "providerMetadataErrorDescription": "Isku day mar kale si aad u aragto calaamadaha siyaasadda iyo filtarrada xarunta.",
     "providerBadgeSafetyOnly": "Badbaado oo keliya",
-    "providerBadgeByokRequired": "BYOK waa loo baahan yahay"
+    "providerBadgeByokRequired": "BYOK waa loo baahan yahay",
+    "providerDetails": "Faahfaahinta bixiyaha",
+    "providerDetailsA11y": "Fur faahfaahinta {{provider}}",
+    "providerDetailsEmpty": "Bixiyahan ma laha moodeello",
+    "providerDetailsEmptyDescription": "Bixiyahan ma laha moodeello ku jira kataloogga albaabka.",
+    "providerEnabled": "Ururka loo shiday",
+    "providerToggleA11y": "Oggolow {{provider}} ururkan gudihiisa",
+    "providerModelsDescription": "Damin ama shid moodeel halkan wuxuu khuseeyaa bixiye kasta oo isaga bixiya. Xir xaashidan oo dooro Kaydi si aad u dabaqdo.",
+    "badgeZdr": "ZDR (kaydinta xogta eber)",
+    "byokOnly": "BYOK oo keliya",
+    "byokOnlyDescription": "Waxay u baahan tahay furaha API-ga gaarka ah ee ururkaaga ee bixiyaha. Heshiiskaaga bixiyaha ayaa go'aamiya sida uu ula macaamilo xogtaada.",
+    "inferenceRegions": "Gobollada falanqaynta",
+    "selectAll": "Dooro dhammaan",
+    "deselectAll": "Ka saar doorashada dhammaan",
+    "modelToggleA11y": "Oggolow {{model}}",
+    "pendingAutoEnable": "Si otomaatig ah ayuu u shidan doonaa"
   },
   "settingsSearch": {
     "placeholder": "Raadinta dookhyada",

@@ -5555,7 +5555,22 @@
     "providerMetadataError": "Detajet e ofruesit nuk u ngarkuan dot.",
     "providerMetadataErrorDescription": "Riprovo për të parë shenjat e politikës dhe filtrat e selisë.",
     "providerBadgeSafetyOnly": "Vetëm siguri",
-    "providerBadgeByokRequired": "Kërkohet BYOK"
+    "providerBadgeByokRequired": "Kërkohet BYOK",
+    "providerDetails": "Detajet e ofruesit",
+    "providerDetailsA11y": "Hap detajet e {{provider}}",
+    "providerDetailsEmpty": "Nuk ka modele për këtë ofrues",
+    "providerDetailsEmptyDescription": "Ky ofrues nuk ka modele në katalogun e portave.",
+    "providerEnabled": "Aktivizuar për organizatën",
+    "providerToggleA11y": "Lejo {{provider}} në këtë organizatë",
+    "providerModelsDescription": "Aktivizimi ose çaktivizimi i një modeli këtu zbatohet për çdo ofrues që e ofron atë. Mbylleni këtë panel dhe zgjidhni Ruaj për ta zbatuar.",
+    "badgeZdr": "ZDR (pa ruajtje të dhënash)",
+    "byokOnly": "Vetëm BYOK",
+    "byokOnlyDescription": "Kërkon çelësin API të vetë organizatës tuaj për ofruesin. Marrëveshja juaj me ofruesin përcakton se si ai i trajton të dhënat tuaja.",
+    "inferenceRegions": "Rajonet e inferencës",
+    "selectAll": "Zgjidh të gjitha",
+    "deselectAll": "Çzgjidh të gjitha",
+    "modelToggleA11y": "Lejo {{model}}",
+    "pendingAutoEnable": "Do të aktivizohet automatikisht"
   },
   "settingsSearch": {
     "placeholder": "Kërkim preferencash",

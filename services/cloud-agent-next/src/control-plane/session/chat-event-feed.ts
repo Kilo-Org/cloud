@@ -1,7 +1,7 @@
+import { Buffer } from 'node:buffer';
 import { asc, gt } from 'drizzle-orm';
 import { z } from 'zod';
 import type { DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
-import { serializedJsonByteLength } from '../../callbacks/queue-payload.js';
 import { projectKilocodeEventForDisplay } from '../../shared/tool-display-projection.js';
 import type { SessionMessage } from './messages.js';
 import { PART_TEXT_FLUSH_MS } from './part-text-buffer.js';
@@ -236,8 +236,8 @@ export function readChatEventPage(
   let lastCursor: number | null = null;
   for (const row of storage.sql.exec<FeedRow>(query.sql, ...query.params)) {
     if (items.length >= input.limit) return { items, lastCursor, hasMore: true };
-    const item = feedItem(row);
-    const size = serializedJsonByteLength(item) ?? 0;
+    const { item, dataJson } = feedItem(row);
+    const size = feedItemByteLength(item, dataJson);
     if (items.length > 0 && bytes + size > input.maxBytes) {
       return { items, lastCursor, hasMore: true };
     }
@@ -248,20 +248,80 @@ export function readChatEventPage(
   return { items, lastCursor, hasMore: false };
 }
 
-function feedItem(row: FeedRow): ChatEventItem {
+/**
+ * A compact JSON item is the envelope object with its closing `}` replaced by `,"data":<data>}`.
+ * When the stored payload is already the exact JSON text for `data` and projection preserved it,
+ * its UTF-8 byte length is measured directly without re-serializing the data.
+ */
+const FEED_DATA_OVERHEAD_BYTES = Buffer.byteLength(',"data":}', 'utf8') - 1;
+const JSON_STRING = /"[^"\\]*(?:\\.[^"\\]*)*"/g;
+const CANONICAL_JSON_STRING =
+  /^"(?:[^"\\\ud800-\udfff]|\\["\\bfnrt]|\\u00(?:0[0-7]|0b|0[ef]|1[0-9a-f])|\\ud[89a-f][0-9a-f]{2}|[\ud800-\udbff][\udc00-\udfff])*"$/;
+const ESCAPED_SURROGATE_PAIR = /(?<!\\)(?:\\\\)*\\ud[89ab][0-9a-f]{2}\\ud[c-f][0-9a-f]{2}/;
+const JSON_NUMBER = /-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/g;
+
+function isCanonicalJsonString(token: string): boolean {
+  if (!token.includes('\\') && token.isWellFormed()) return true;
+  return CANONICAL_JSON_STRING.test(token);
+}
+
+/**
+ * Whether `JSON.stringify(JSON.parse(payload))` would reproduce the stored text exactly.
+ * Projection-free rows only need the payload bytes when this holds; otherwise the item is
+ * measured from its serialized form.
+ */
+function isCanonicalStoredJson(payload: string): boolean {
+  if (ESCAPED_SURROGATE_PAIR.test(payload)) return false;
+  let canonical = true;
+  const residual = payload.replace(JSON_STRING, token => {
+    if (!isCanonicalJsonString(token)) canonical = false;
+    return '';
+  });
+  if (!canonical || /\s/.test(residual)) return false;
+  for (const match of residual.matchAll(JSON_NUMBER)) {
+    if (String(Number(match[0])) !== match[0]) return false;
+  }
+  return true;
+}
+
+function feedItemByteLength(item: ChatEventItem, dataJson: string | undefined): number {
+  if (dataJson !== undefined) {
+    const envelope = JSON.stringify({
+      entityId: item.entityId,
+      type: item.type,
+      timestamp: item.timestamp,
+    });
+    return (
+      Buffer.byteLength(envelope, 'utf8') +
+      FEED_DATA_OVERHEAD_BYTES +
+      Buffer.byteLength(dataJson, 'utf8')
+    );
+  }
+  return Buffer.byteLength(JSON.stringify(item) ?? '', 'utf8');
+}
+
+function feedItem(row: FeedRow): { item: ChatEventItem; dataJson: string | undefined } {
   let data: unknown;
+  let dataJson: string | undefined;
   try {
     data = JSON.parse(row.payload);
+    if (isCanonicalStoredJson(row.payload)) dataJson = row.payload;
   } catch {
     data = null;
   }
-  if (row.stream_event_type === 'kilocode')
-    data = projectKilocodeEventForDisplay(data, row.mutation_cursor);
+  if (row.stream_event_type === 'kilocode') {
+    const projected = projectKilocodeEventForDisplay(data, row.mutation_cursor);
+    if (projected !== data) dataJson = undefined;
+    data = projected;
+  }
   return {
-    entityId: row.entity_id,
-    type: row.stream_event_type,
-    timestamp: new Date(row.timestamp).toISOString(),
-    data,
+    item: {
+      entityId: row.entity_id,
+      type: row.stream_event_type,
+      timestamp: new Date(row.timestamp).toISOString(),
+      data,
+    },
+    dataJson,
   };
 }
 

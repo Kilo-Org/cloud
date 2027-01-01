@@ -5555,7 +5555,22 @@
     "providerMetadataError": "وردەکارییەکانی دابینکەر بار نەکران.",
     "providerMetadataErrorDescription": "دووبارە هەوڵ بدەرەوە بۆ بینینی نیشانەکانی سیاسەت و فلتەرەکانی بارەگای سەرەکی.",
     "providerBadgeSafetyOnly": "تەنها سەلامەتی",
-    "providerBadgeByokRequired": "BYOK پێویستە"
+    "providerBadgeByokRequired": "BYOK پێویستە",
+    "providerDetails": "وردەکارییەکانی دابینکەر",
+    "providerDetailsA11y": "وردەکارییەکانی {{provider}} بکەرەوە",
+    "providerDetailsEmpty": "هیچ مۆدێلێک بۆ ئەم دابینکەرە نییە",
+    "providerDetailsEmptyDescription": "ئەم دابینکەرە هیچ مۆدێلێکی لە کاتالۆگی دەروازەکەدا نییە.",
+    "providerEnabled": "بۆ ڕێکخراو چالاککراوە",
+    "providerToggleA11y": "ڕێگەدان بە {{provider}} لەم ڕێکخراوەدا",
+    "providerModelsDescription": "چالاککردن یان ناچالاککردنی مۆدێلێک لێرەدا کار دەکاتە سەر هەموو ئەو دابینکەرانەی کە پێشکەشی دەکەن. ئەم پەڕەیە دابخە و پاشەکەوتکردن هەڵبژێرە بۆ جێبەجێکردن.",
+    "badgeZdr": "ZDR (هێشتنەوەی داتا بە سفر)",
+    "byokOnly": "تەنها BYOK",
+    "byokOnlyDescription": "پێویستی بە کلیلی API ی ڕێکخراوەکەت بۆ دابینکەرەکە هەیە. ڕێککەوتنەکەت لەگەڵ دابینکەرەکە بڕیار دەدات کە چۆن مامەڵە لەگەڵ داتاکانت بکات.",
+    "inferenceRegions": "ناوچەکانی ئینفەرێنس",
+    "selectAll": "هەموو هەڵبژێرە",
+    "deselectAll": "هەموو هەڵبژاردنەکان لابە",
+    "modelToggleA11y": "ڕێگە بە {{model}} بدە",
+    "pendingAutoEnable": "بە شێوەی خۆکار چالاک دەبێت"
   },
   "settingsSearch": {
     "placeholder": "گەڕان بەدوای ڕێکخستنەکاندا",

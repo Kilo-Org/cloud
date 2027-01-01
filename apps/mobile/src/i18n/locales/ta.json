@@ -5555,7 +5555,22 @@
     "providerMetadataError": "வழங்குநர் விவரங்களை ஏற்ற முடியவில்லை.",
     "providerMetadataErrorDescription": "கொள்கை பேட்ஜ்கள் மற்றும் தலைமையக வடிகட்டிகளைப் பார்க்க மீண்டும் முயற்சிக்கவும்.",
     "providerBadgeSafetyOnly": "பாதுகாப்பு மட்டும்",
-    "providerBadgeByokRequired": "BYOK தேவை"
+    "providerBadgeByokRequired": "BYOK தேவை",
+    "providerDetails": "வழங்குநர் விவரங்கள்",
+    "providerDetailsA11y": "{{provider}} விவரங்களைத் திறக்கவும்",
+    "providerDetailsEmpty": "இந்த வழங்குநருக்கு மாடல்கள் இல்லை",
+    "providerDetailsEmptyDescription": "நுழைவாயில் அட்டவணையில் இந்த வழங்குநருக்கு மாடல்கள் இல்லை.",
+    "providerEnabled": "நிறுவனத்திற்கு இயக்கப்பட்டது",
+    "providerToggleA11y": "இந்த நிறுவனத்தில் {{provider}} ஐ அனுமதி",
+    "providerModelsDescription": "இங்கே ஒரு மாடலை இயக்குவது அல்லது முடக்குவது அதை வழங்கும் ஒவ்வொரு வழங்குநருக்கும் பொருந்தும். பயன்படுத்த இந்த ஷீட்டை மூடி சேமி என்பதைத் தேர்ந்தெடுக்கவும்.",
+    "badgeZdr": "ZDR (பூஜ்ஜிய தரவு தக்கவைப்பு)",
+    "byokOnly": "BYOK மட்டும்",
+    "byokOnlyDescription": "வழங்குநருக்கு உங்கள் நிறுவனத்தின் சொந்த API விசை தேவை. உங்கள் தரவை அது எவ்வாறு கையாளுகிறது என்பதை வழங்குநருடனான உங்கள் ஒப்பந்தம் தீர்மானிக்கிறது.",
+    "inferenceRegions": "அனுமானப் பிராந்தியங்கள்",
+    "selectAll": "அனைத்தையும் தேர்ந்தெடு",
+    "deselectAll": "அனைத்தையும் தேர்வுநீக்கு",
+    "modelToggleA11y": "{{model}} அனுமதி",
+    "pendingAutoEnable": "தானாக இயக்கப்படும்"
   },
   "settingsSearch": {
     "placeholder": "விருப்பத்தேர்வுத் தேடல்",

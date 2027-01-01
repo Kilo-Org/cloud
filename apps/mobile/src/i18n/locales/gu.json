@@ -5555,7 +5555,22 @@
     "providerMetadataError": "પ્રદાતાની વિગતો લોડ થઈ શકી નથી.",
     "providerMetadataErrorDescription": "નીતિ બેજ અને મુખ્યાલય ફિલ્ટર્સ જોવા ફરી પ્રયાસ કરો.",
     "providerBadgeSafetyOnly": "ફક્ત સલામતી",
-    "providerBadgeByokRequired": "BYOK જરૂરી છે"
+    "providerBadgeByokRequired": "BYOK જરૂરી છે",
+    "providerDetails": "પ્રદાતા વિગતો",
+    "providerDetailsA11y": "{{provider}}ની વિગતો ખોલો",
+    "providerDetailsEmpty": "આ પ્રદાતા માટે કોઈ મોડેલ નથી",
+    "providerDetailsEmptyDescription": "આ પ્રદાતા પાસે ગેટવે કૅટલૉગમાં કોઈ મોડેલ નથી.",
+    "providerEnabled": "સંસ્થા માટે ચાલુ છે",
+    "providerToggleA11y": "આ સંસ્થામાં {{provider}} ને મંજૂરી આપો",
+    "providerModelsDescription": "અહીં મોડેલને ચાલુ કે બંધ કરવું તે દરેક પ્રદાતાને લાગુ પડે છે જે તેને ઓફર કરે છે. લાગુ કરવા માટે આ શીટ બંધ કરો અને સાચવો પસંદ કરો.",
+    "badgeZdr": "ZDR (શૂન્ય ડેટા જાળવણી)",
+    "byokOnly": "ફક્ત BYOK",
+    "byokOnlyDescription": "પ્રદાતા માટે તમારી સંસ્થાની પોતાની API કી જરૂરી છે. તે તમારા ડેટાનું સંચાલન કેવી રીતે કરે છે તે પ્રદાતા સાથેનો તમારો કરાર નક્કી કરે છે.",
+    "inferenceRegions": "ઇન્ફરન્સ પ્રદેશો",
+    "selectAll": "બધું પસંદ કરો",
+    "deselectAll": "બધું પસંદગીમાંથી કાઢો",
+    "modelToggleA11y": "{{model}} ને મંજૂર કરો",
+    "pendingAutoEnable": "આપોઆપ ચાલુ થશે"
   },
   "settingsSearch": {
     "placeholder": "પસંદગીઓ શોધો",

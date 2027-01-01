@@ -5555,7 +5555,22 @@
     "providerMetadataError": "Provayder təfərrüatları yüklənmədi.",
     "providerMetadataErrorDescription": "Siyasət nişanlarını və baş qərargah filtrlərini görmək üçün yenidən cəhd edin.",
     "providerBadgeSafetyOnly": "Yalnız təhlükəsizlik",
-    "providerBadgeByokRequired": "BYOK tələb olunur"
+    "providerBadgeByokRequired": "BYOK tələb olunur",
+    "providerDetails": "Provayder təfərrüatları",
+    "providerDetailsA11y": "{{provider}} təfərrüatlarını aç",
+    "providerDetailsEmpty": "Bu provayder üçün model yoxdur",
+    "providerDetailsEmptyDescription": "Bu provayderin şlüz kataloqunda modeli yoxdur.",
+    "providerEnabled": "Təşkilat üçün aktivdir",
+    "providerToggleA11y": "Bu təşkilatda {{provider}} provayderinə icazə ver",
+    "providerModelsDescription": "Buradakı modeli aktivləşdirmək və ya deaktiv etmək onu təqdim edən hər bir provayderə tətbiq olunur. Tətbiq etmək üçün bu vərəqi bağlayın və Yadda saxla seçin.",
+    "badgeZdr": "ZDR (sıfır məlumat saxlanması)",
+    "byokOnly": "Yalnız BYOK",
+    "byokOnlyDescription": "Bu provayder üçün təşkilatınızın öz API açarı tələb olunur. Provayderlə müqaviləniz onun məlumatlarınızı necə idarə etdiyini müəyyənləşdirir.",
+    "inferenceRegions": "İnferens regionları",
+    "selectAll": "Hamısını seç",
+    "deselectAll": "Seçimi ləğv et",
+    "modelToggleA11y": "{{model}} üçün icazə ver",
+    "pendingAutoEnable": "Avtomatik aktivləşdiriləcək"
   },
   "settingsSearch": {
     "placeholder": "Seçim axtarışı",

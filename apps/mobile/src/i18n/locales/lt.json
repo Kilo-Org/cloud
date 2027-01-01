@@ -5753,7 +5753,22 @@
     "providerMetadataError": "Nepavyko įkelti teikėjo informacijos.",
     "providerMetadataErrorDescription": "Bandykite dar kartą, kad pamatytumėte politikos ženklelius ir būstinės filtrus.",
     "providerBadgeSafetyOnly": "Tik saugumas",
-    "providerBadgeByokRequired": "Reikia BYOK"
+    "providerBadgeByokRequired": "Reikia BYOK",
+    "providerDetails": "Teikėjo informacija",
+    "providerDetailsA11y": "Atidaryti {{provider}} informaciją",
+    "providerDetailsEmpty": "Šis teikėjas neturi modelių",
+    "providerDetailsEmptyDescription": "Šis teikėjas neturi modelių vartų kataloge.",
+    "providerEnabled": "Įjungta organizacijai",
+    "providerToggleA11y": "Leisti {{provider}} šioje organizacijoje",
+    "providerModelsDescription": "Įjungus arba išjungus modelį čia, tai taikoma kiekvienam teikėjui, kuris jį siūlo. Uždarykite šį skydelį ir pasirinkite „Išsaugoti“, kad pritaikytumėte.",
+    "badgeZdr": "ZDR (nulinis duomenų saugojimas)",
+    "byokOnly": "Tik BYOK",
+    "byokOnlyDescription": "Reikalingas jūsų organizacijos API raktas šiam teikėjui. Jūsų sutartis su teikėju lemia, kaip jis tvarko jūsų duomenis.",
+    "inferenceRegions": "Inferencijos regionai",
+    "selectAll": "Pasirinkti visus",
+    "deselectAll": "Panaikinti visų pasirinkimą",
+    "modelToggleA11y": "Leisti {{model}}",
+    "pendingAutoEnable": "Bus įjungtas automatiškai"
   },
   "settingsSearch": {
     "placeholder": "Nuostatų paieška",

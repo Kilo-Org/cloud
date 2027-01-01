@@ -5753,7 +5753,22 @@
     "providerMetadataError": "Не ўдалося загрузіць звесткі пра пастаўшчыка.",
     "providerMetadataErrorDescription": "Паўтарыце спробу, каб убачыць значкі палітык і фільтры штаб-кватэр.",
     "providerBadgeSafetyOnly": "Толькі бяспека",
-    "providerBadgeByokRequired": "Патрабуецца BYOK"
+    "providerBadgeByokRequired": "Патрабуецца BYOK",
+    "providerDetails": "Звесткі пра пастаўшчыка",
+    "providerDetailsA11y": "Адкрыць звесткі пра {{provider}}",
+    "providerDetailsEmpty": "Няма мадэляў для гэтага пастаўшчыка",
+    "providerDetailsEmptyDescription": "Гэты пастаўшчык не мае мадэляў у каталозе шлюза.",
+    "providerEnabled": "Уключана для арганізацыі",
+    "providerToggleA11y": "Дазволіць {{provider}} у гэтай арганізацыі",
+    "providerModelsDescription": "Уключэнне або выключэнне мадэлі тут прымяняецца да кожнага пастаўшчыка, які яе прапануе. Закрыйце гэты аркуш і выберыце Захаваць, каб прымяніць.",
+    "badgeZdr": "ZDR (нулявое захаванне даных)",
+    "byokOnly": "Толькі BYOK",
+    "byokOnlyDescription": "Патрабуе ўласны API-ключ вашай арганізацыі для гэтага пастаўшчыка. Ваша пагадненне з пастаўшчыком вызначае, як ён апрацоўвае вашы даныя.",
+    "inferenceRegions": "Рэгіёны інферэнсу",
+    "selectAll": "Выбраць усе",
+    "deselectAll": "Скасаваць выбар усіх",
+    "modelToggleA11y": "Дазволіць {{model}}",
+    "pendingAutoEnable": "Уключыцца аўтаматычна"
   },
   "settingsSearch": {
     "placeholder": "Пошук налад",

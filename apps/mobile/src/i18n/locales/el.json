@@ -5555,7 +5555,22 @@
     "providerMetadataError": "Δεν ήταν δυνατή η φόρτωση των λεπτομερειών του παρόχου.",
     "providerMetadataErrorDescription": "Δοκιμάστε ξανά για να δείτε ετικέτες πολιτικής και φίλτρα έδρας.",
     "providerBadgeSafetyOnly": "Μόνο ασφάλεια",
-    "providerBadgeByokRequired": "Απαιτείται BYOK"
+    "providerBadgeByokRequired": "Απαιτείται BYOK",
+    "providerDetails": "Λεπτομέρειες παρόχου",
+    "providerDetailsA11y": "Άνοιγμα λεπτομερειών {{provider}}",
+    "providerDetailsEmpty": "Δεν υπάρχουν μοντέλα για αυτόν τον πάροχο",
+    "providerDetailsEmptyDescription": "Αυτός ο πάροχος δεν έχει μοντέλα στον κατάλογο πυλών.",
+    "providerEnabled": "Ενεργοποιημένο για τον οργανισμό",
+    "providerToggleA11y": "Επιτρέψτε τον πάροχο {{provider}} σε αυτόν τον οργανισμό",
+    "providerModelsDescription": "Η ενεργοποίηση ή απενεργοποίηση ενός μοντέλου εδώ εφαρμόζεται σε κάθε πάροχο που το προσφέρει. Κλείστε αυτό το φύλλο και επιλέξτε Αποθήκευση για εφαρμογή.",
+    "badgeZdr": "ZDR (μηδενική διατήρηση δεδομένων)",
+    "byokOnly": "Μόνο BYOK",
+    "byokOnlyDescription": "Απαιτείται κλειδί API του οργανισμού σας για τον πάροχο. Η συμφωνία σας με τον πάροχο καθορίζει πώς διαχειρίζεται τα δεδομένα σας.",
+    "inferenceRegions": "Περιοχές εξαγωγής συμπερασμάτων",
+    "selectAll": "Επιλογή όλων",
+    "deselectAll": "Αποεπιλογή όλων",
+    "modelToggleA11y": "Επιτρέψτε {{model}}",
+    "pendingAutoEnable": "Θα ενεργοποιηθεί αυτόματα"
   },
   "settingsSearch": {
     "placeholder": "Αναζήτηση προτιμήσεων",

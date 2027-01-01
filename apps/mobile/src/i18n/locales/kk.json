@@ -5555,7 +5555,22 @@
     "providerMetadataError": "Провайдер мәліметтері жүктелмеді.",
     "providerMetadataErrorDescription": "Саясат белгілерін және штаб-пәтер сүзгілерін көру үшін қайталап көріңіз.",
     "providerBadgeSafetyOnly": "Тек қауіпсіздік",
-    "providerBadgeByokRequired": "BYOK қажет"
+    "providerBadgeByokRequired": "BYOK қажет",
+    "providerDetails": "Провайдер мәліметтері",
+    "providerDetailsA11y": "{{provider}} мәліметтерін ашу",
+    "providerDetailsEmpty": "Бұл провайдерде модельдер жоқ",
+    "providerDetailsEmptyDescription": "Бұл провайдердің шлюз каталогында модельдері жоқ.",
+    "providerEnabled": "Ұйым үшін қосулы",
+    "providerToggleA11y": "Осы ұйымда {{provider}} провайдеріне рұқсат ету",
+    "providerModelsDescription": "Модельді осы жерде қосу немесе өшіру оны ұсынатын әрбір провайдерге қолданылады. Қолдану үшін осы панельді жауып, Сақтау түймесін таңдаңыз.",
+    "badgeZdr": "ZDR (деректер сақталмайды)",
+    "byokOnly": "Тек BYOK",
+    "byokOnlyDescription": "Провайдер үшін ұйымыңыздың жеке API кілті қажет. Деректеріңіздің қалай өңделетінін провайдермен жасасқан келісіміңіз анықтайды.",
+    "inferenceRegions": "Инференс аймақтары",
+    "selectAll": "Барлығын таңдау",
+    "deselectAll": "Барлығын таңдаудан алып тастау",
+    "modelToggleA11y": "{{model}} рұқсат ету",
+    "pendingAutoEnable": "Автоматты түрде қосылады"
   },
   "settingsSearch": {
     "placeholder": "Параметрлерді іздеу",

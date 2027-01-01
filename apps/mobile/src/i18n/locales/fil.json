@@ -5555,7 +5555,22 @@
     "providerMetadataError": "Hindi ma-load ang mga detalye ng provider.",
     "providerMetadataErrorDescription": "Subukang muli para makita ang mga badge ng policy at mga filter ng punong tanggapan.",
     "providerBadgeSafetyOnly": "Kaligtasan lang",
-    "providerBadgeByokRequired": "Kailangan ng BYOK"
+    "providerBadgeByokRequired": "Kailangan ng BYOK",
+    "providerDetails": "Mga detalye ng provider",
+    "providerDetailsA11y": "Buksan ang mga detalye ng {{provider}}",
+    "providerDetailsEmpty": "Walang modelo para sa provider na ito",
+    "providerDetailsEmptyDescription": "Walang modelo ang provider na ito sa catalog ng gateway.",
+    "providerEnabled": "Naka-enable para sa organisasyon",
+    "providerToggleA11y": "Payagan ang {{provider}} sa organisasyong ito",
+    "providerModelsDescription": "Ang pag-on o pag-off ng isang modelo dito ay nalalapat sa bawat provider na nag-aalok nito. Isara ang sheet na ito at piliin ang I-save para ma-apply.",
+    "badgeZdr": "ZDR (walang pagpapanatili ng data)",
+    "byokOnly": "BYOK lang",
+    "byokOnlyDescription": "Kailangan ang sariling API key ng iyong organisasyon para sa provider. Ang kasunduan mo sa provider ang nagtatakda kung paano nito hinahawakan ang data mo.",
+    "inferenceRegions": "Mga rehiyon ng inference",
+    "selectAll": "Piliin lahat",
+    "deselectAll": "Alisin ang lahat ng pinili",
+    "modelToggleA11y": "Payagan ang {{model}}",
+    "pendingAutoEnable": "Awtomatikong mag-o-on"
   },
   "settingsSearch": {
     "placeholder": "Maghanap sa mga kagustuhan",

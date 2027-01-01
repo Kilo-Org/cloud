@@ -5555,7 +5555,22 @@
     "providerMetadataError": "Деталите за добавувачот не можеа да се вчитаат.",
     "providerMetadataErrorDescription": "Обидете се повторно за да ги видите значките за политики и филтрите за седиште.",
     "providerBadgeSafetyOnly": "Само за безбедност",
-    "providerBadgeByokRequired": "Потребен е BYOK"
+    "providerBadgeByokRequired": "Потребен е BYOK",
+    "providerDetails": "Детали за добавувачот",
+    "providerDetailsA11y": "Отворете ги деталите за {{provider}}",
+    "providerDetailsEmpty": "Нема модели за овој добавувач",
+    "providerDetailsEmptyDescription": "Овој добавувач нема модели во каталогот на портали.",
+    "providerEnabled": "Овозможено за организацијата",
+    "providerToggleA11y": "Дозволи {{provider}} во оваа организација",
+    "providerModelsDescription": "Вклучувањето или исклучувањето на модел овде важи за секој добавувач што го нуди. Затворете го овој лист и изберете Зачувај за да се примени.",
+    "badgeZdr": "ZDR (нула задржување на податоци)",
+    "byokOnly": "Само BYOK",
+    "byokOnlyDescription": "Потребен е сопствен API клуч на вашата организација за добавувачот. Вашиот договор со добавувачот одлучува како тој ги обработува вашите податоци.",
+    "inferenceRegions": "Региони за инференција",
+    "selectAll": "Изберете сите",
+    "deselectAll": "Откажете избор на сите",
+    "modelToggleA11y": "Дозволи {{model}}",
+    "pendingAutoEnable": "Ќе се вклучи автоматски"
   },
   "settingsSearch": {
     "placeholder": "Пребарување поставки",

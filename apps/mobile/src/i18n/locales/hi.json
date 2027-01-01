@@ -5556,7 +5556,22 @@
     "providerMetadataError": "प्रदाता विवरण लोड नहीं हो सके।",
     "providerMetadataErrorDescription": "नीति बैज और मुख्यालय फ़िल्टर देखने के लिए फिर से कोशिश करें।",
     "providerBadgeSafetyOnly": "केवल सुरक्षा",
-    "providerBadgeByokRequired": "BYOK आवश्यक"
+    "providerBadgeByokRequired": "BYOK आवश्यक",
+    "providerDetails": "प्रदाता विवरण",
+    "providerDetailsA11y": "{{provider}} का विवरण खोलें",
+    "providerDetailsEmpty": "इस प्रदाता के लिए कोई मॉडल नहीं",
+    "providerDetailsEmptyDescription": "गेटवे कैटलॉग में इस प्रदाता के कोई मॉडल नहीं हैं।",
+    "providerEnabled": "संगठन के लिए चालू",
+    "providerToggleA11y": "इस संगठन में {{provider}} की अनुमति दें",
+    "providerModelsDescription": "यहाँ किसी मॉडल को चालू या बंद करना उसे प्रदान करने वाले हर प्रदाता पर लागू होता है। लागू करने के लिए इस शीट को बंद करें और सहेजें चुनें।",
+    "badgeZdr": "ZDR (शून्य डेटा प्रतिधारण)",
+    "byokOnly": "केवल BYOK",
+    "byokOnlyDescription": "इसके लिए अपने संगठन की अपनी API कुंजी प्रदाता के लिए आवश्यक है। आपका डेटा कैसे संभाला जाता है, यह प्रदाता के साथ आपके समझौते से तय होता है।",
+    "inferenceRegions": "इन्फ़रेंस क्षेत्र",
+    "selectAll": "सभी चुनें",
+    "deselectAll": "सभी का चयन हटाएँ",
+    "modelToggleA11y": "{{model}} को अनुमति दें",
+    "pendingAutoEnable": "स्वचालित रूप से चालू हो जाएगा"
   },
   "settingsSearch": {
     "placeholder": "सेटिंग्स में खोजें",

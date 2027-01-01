@@ -5557,7 +5557,22 @@
     "providerMetadataError": "ప్రొవైడర్ వివరాలు లోడ్ కాలేదు.",
     "providerMetadataErrorDescription": "పాలసీ బ్యాడ్జీలు మరియు ప్రధాన కార్యాలయ ఫిల్టర్లను చూడటానికి మళ్లీ ప్రయత్నించండి.",
     "providerBadgeSafetyOnly": "భద్రత మాత్రమే",
-    "providerBadgeByokRequired": "BYOK అవసరం"
+    "providerBadgeByokRequired": "BYOK అవసరం",
+    "providerDetails": "ప్రొవైడర్ వివరాలు",
+    "providerDetailsA11y": "{{provider}} వివరాలను తెరవండి",
+    "providerDetailsEmpty": "ఈ ప్రొవైడర్ కోసం మోడల్లు లేవు",
+    "providerDetailsEmptyDescription": "ఈ ప్రొవైడర్‌కు గేట్‌వే కేటలాగ్‌లో మోడల్లు లేవు.",
+    "providerEnabled": "సంస్థ కోసం ఆన్‌లో ఉంది",
+    "providerToggleA11y": "ఈ సంస్థలో {{provider}} ను అనుమతించండి",
+    "providerModelsDescription": "ఇక్కడ మోడల్‌ను ఆన్ లేదా ఆఫ్ చేయడం దాన్ని అందించే ప్రతి ప్రొవైడర్‌కు వర్తిస్తుంది. వర్తించడానికి ఈ షీట్‌ను మూసి సేవ్ ఎంచుకోండి.",
+    "badgeZdr": "ZDR (సున్నా డేటా నిలుపుదల)",
+    "byokOnly": "BYOK మాత్రమే",
+    "byokOnlyDescription": "ప్రొవైడర్ కోసం మీ సంస్థ యొక్క స్వంత API కీ అవసరం. మీ డేటాను అది ఎలా నిర్వహిస్తుందో మీ ప్రొవైడర్‌తో మీ ఒప్పందం నిర్ణయిస్తుంది.",
+    "inferenceRegions": "ఇన్ఫరెన్స్ ప్రాంతాలు",
+    "selectAll": "అన్నీ ఎంచుకోండి",
+    "deselectAll": "అన్నీ ఎంపిక తీసివేయండి",
+    "modelToggleA11y": "{{model}}ని అనుమతించండి",
+    "pendingAutoEnable": "స్వయంచాలకంగా ఆన్ అవుతుంది"
   },
   "settingsSearch": {
     "placeholder": "ప్రాధాన్యతల కోసం శోధన",

@@ -5463,7 +5463,22 @@
     "providerMetadataError": "プロバイダーの詳細を読み込めませんでした",
     "providerMetadataErrorDescription": "ポリシーバッジと本社フィルターを表示するには、再試行してください。",
     "providerBadgeSafetyOnly": "安全性のみ",
-    "providerBadgeByokRequired": "BYOK必須"
+    "providerBadgeByokRequired": "BYOK必須",
+    "providerDetails": "プロバイダーの詳細",
+    "providerDetailsA11y": "{{provider}}の詳細を開く",
+    "providerDetailsEmpty": "このプロバイダーにモデルはありません",
+    "providerDetailsEmptyDescription": "このプロバイダーにはゲートウェイカタログにモデルがありません。",
+    "providerEnabled": "組織で有効",
+    "providerToggleA11y": "この組織で{{provider}}を許可",
+    "providerModelsDescription": "ここでモデルをオンまたはオフにすると、そのモデルを提供するすべてのプロバイダーに適用されます。適用するには、このシートを閉じて保存を選択してください。",
+    "badgeZdr": "ZDR（ゼロデータ保持）",
+    "byokOnly": "BYOKのみ",
+    "byokOnlyDescription": "このプロバイダーには組織独自のAPIキーが必要です。データの取り扱いはプロバイダーとの契約によって決まります。",
+    "inferenceRegions": "推論リージョン",
+    "selectAll": "すべて選択",
+    "deselectAll": "すべて解除",
+    "modelToggleA11y": "{{model}}を許可",
+    "pendingAutoEnable": "自動的にオンになります"
   },
   "settingsSearch": {
     "placeholder": "設定を検索",

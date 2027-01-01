@@ -5555,7 +5555,22 @@
     "providerMetadataError": "Udbyderdetaljer kunne ikke indlæses.",
     "providerMetadataErrorDescription": "Prøv igen for at se politikmærker og hovedkvarterfiltre.",
     "providerBadgeSafetyOnly": "Kun sikkerhed",
-    "providerBadgeByokRequired": "BYOK påkrævet"
+    "providerBadgeByokRequired": "BYOK påkrævet",
+    "providerDetails": "Udbyderdetaljer",
+    "providerDetailsA11y": "Åbn detaljer for {{provider}}",
+    "providerDetailsEmpty": "Ingen modeller for denne udbyder",
+    "providerDetailsEmptyDescription": "Denne udbyder har ingen modeller i gateway-kataloget.",
+    "providerEnabled": "Slået til for organisationen",
+    "providerToggleA11y": "Tillad {{provider}} i denne organisation",
+    "providerModelsDescription": "Når du slår en model til eller fra her, gælder det for alle udbydere, der tilbyder den. Luk dette ark, og vælg Gem for at anvende.",
+    "badgeZdr": "ZDR (nul datalagring)",
+    "byokOnly": "Kun BYOK",
+    "byokOnlyDescription": "Kræver din organisations egen API-nøgle til udbyderen. Din aftale med udbyderen afgør, hvordan udbyderen håndterer dine data.",
+    "inferenceRegions": "Inferensregioner",
+    "selectAll": "Vælg alle",
+    "deselectAll": "Fravælg alle",
+    "modelToggleA11y": "Tillad {{model}}",
+    "pendingAutoEnable": "Slås automatisk til"
   },
   "settingsSearch": {
     "placeholder": "Søg efter indstillinger",

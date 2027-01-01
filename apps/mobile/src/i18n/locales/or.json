@@ -5555,7 +5555,22 @@
     "providerMetadataError": "ପ୍ରଦାତା ବିବରଣୀ ଲୋଡ ହୋଇପାରିଲା ନାହିଁ।",
     "providerMetadataErrorDescription": "ନୀତି ବ୍ୟାଜ ଏବଂ ମୁଖ୍ୟାଳୟ ଫିଲ୍ଟରଗୁଡ଼ିକ ଦେଖିବାକୁ ପୁଣି ଚେଷ୍ଟା କରନ୍ତୁ।",
     "providerBadgeSafetyOnly": "କେବଳ ସୁରକ୍ଷା",
-    "providerBadgeByokRequired": "BYOK ଆବଶ୍ୟକ"
+    "providerBadgeByokRequired": "BYOK ଆବଶ୍ୟକ",
+    "providerDetails": "ପ୍ରଦାତା ବିବରଣୀ",
+    "providerDetailsA11y": "{{provider}} ବିବରଣୀ ଖୋଲନ୍ତୁ",
+    "providerDetailsEmpty": "ଏହି ପ୍ରଦାତା ପାଇଁ କୌଣସି ମଡେଲ ନାହିଁ",
+    "providerDetailsEmptyDescription": "ଗେଟୱେ କାଟାଲଗରେ ଏହି ପ୍ରଦାତାର କୌଣସି ମଡେଲ ନାହିଁ।",
+    "providerEnabled": "ସଂସ୍ଥା ପାଇଁ ସକ୍ଷମ",
+    "providerToggleA11y": "ଏହି ସଂସ୍ଥା ପାଇଁ {{provider}} କୁ ଅନୁମତି ଦିଅନ୍ତୁ",
+    "providerModelsDescription": "ଏଠାରେ ଏକ ମଡେଲକୁ ଚାଲୁ ବା ବନ୍ଦ କରିବା ଏହାକୁ ପ୍ରଦାନ କରୁଥିବା ପ୍ରତ୍ୟେକ ପ୍ରଦାତା ପାଇଁ ଲାଗୁ ହୁଏ। ଏହାକୁ ଲାଗୁ କରିବାକୁ ଏହି ସିଟ୍ ବନ୍ଦ କରନ୍ତୁ ଏବଂ ସେଭ୍ ଚୟନ କରନ୍ତୁ।",
+    "badgeZdr": "ZDR (ଶୂନ୍ୟ ଡାଟା ସଂରକ୍ଷଣ)",
+    "byokOnly": "କେବଳ BYOK",
+    "byokOnlyDescription": "ପ୍ରଦାତା ପାଇଁ ଆପଣଙ୍କ ସଂସ୍ଥାର ନିଜସ୍ୱ API କୀ ଆବଶ୍ୟକ। ସେହି ପ୍ରଦାତା ସହିତ ଆପଣଙ୍କ ଚୁକ୍ତି ନିର୍ଣ୍ଣୟ କରେ ଯେ ସେ ଆପଣଙ୍କ ତଥ୍ୟକୁ କିପରି ପରିଚାଳନା କରିବ।",
+    "inferenceRegions": "ଇନଫରେନ୍ସ ଅଞ୍ଚଳଗୁଡ଼ିକ",
+    "selectAll": "ସବୁ ବାଛନ୍ତୁ",
+    "deselectAll": "ସମସ୍ତଙ୍କୁ ଅଚୟନ କରନ୍ତୁ",
+    "modelToggleA11y": "{{model}} କୁ ଅନୁମତି ଦିଅନ୍ତୁ",
+    "pendingAutoEnable": "ସ୍ୱୟଂଚାଳିତ ଭାବରେ ଚାଲୁ ହେବ"
   },
   "settingsSearch": {
     "placeholder": "ପସନ୍ଦ ଖୋଜନ୍ତୁ",

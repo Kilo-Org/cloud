@@ -922,13 +922,12 @@ export class DeployTokenDO extends DurableObject<Env> {
     const index = (this.constructor as typeof DeployTokenDO).policyIndexOverride ?? policyIndex;
     const bundledPolicy = index.get(input.environment, caller.workload);
     const grant = bundledPolicy === null ? undefined : cloudflareDeployGrant(bundledPolicy);
-    if (grant === undefined) {
+    if (bundledPolicy === null || grant === undefined) {
       console.error('sts: deploy token refused: no compiled deploy grant for this workload', {
         workload: caller.workload,
       });
       return { status: 'refused', reason: 'grant_not_allowed' };
     }
-    if (bundledPolicy === null) return UNAVAILABLE;
     const computedPolicyIdentityDigest = await policyIdentityDigest(bundledPolicy);
     if (
       input.policyIdentityDigest !== undefined &&

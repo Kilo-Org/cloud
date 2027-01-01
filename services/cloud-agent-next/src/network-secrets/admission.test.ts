@@ -20,6 +20,8 @@ import {
   admitNetworkSecretCredential,
   admitNetworkSecretCredentials,
   clearNetworkSecretDecryptCache,
+  createWorkspaceNetworkSecretAuthority,
+  matchNetworkSecret,
   NETWORK_SECRET_DECRYPT_CACHE_TTL_MS,
   NETWORK_SECRET_DECRYPT_DEK_CACHE_MAX,
 } from './admission.js';
@@ -884,6 +886,45 @@ describe('network secret admission', () => {
         { ok: true, result: null },
       ]);
     });
+  });
+});
+
+describe('createWorkspaceNetworkSecretAuthority', () => {
+  it('builds the synthetic workspace authority shape and matches its grants', async () => {
+    const fixture = await networkSecretFixture();
+    const grants = fixture.grant.networkSecrets;
+    if (!grants) throw new Error('Missing network secret grants');
+    const authority = createWorkspaceNetworkSecretAuthority({
+      userId: 'synthetic-user',
+      sandboxId: fixture.context.sandboxId,
+      provider: 'cloudflare-containers',
+      outboundContainerId: 'synthetic-container',
+      memberId: fixture.preparation.sessionId,
+      grants,
+    });
+
+    expect(authority).toMatchObject({
+      userId: 'synthetic-user',
+      sandboxId: fixture.context.sandboxId,
+      provider: 'cloudflare-containers',
+      outboundContainerId: 'synthetic-container',
+      preparedAt: 0,
+      expiresAt: Number.MAX_SAFE_INTEGER,
+      members: [{ sessionId: fixture.preparation.sessionId }],
+      networkSecrets: grants,
+    });
+
+    const matched = matchNetworkSecret([authority], fixture.alias, [], 'https://api.example.com/');
+    expect(matched).not.toBeNull();
+    expect(matched && 'type' in matched).toBe(false);
+
+    const mismatched = matchNetworkSecret(
+      [authority],
+      fixture.alias,
+      [],
+      'https://other.example.com/'
+    );
+    expect(mismatched).toMatchObject({ type: 'network-denied', reason: 'host_mismatch' });
   });
 });
 

@@ -100,10 +100,10 @@ import {
 import {
   admitNetworkSecretCredential,
   admitNetworkSecretCredentials,
+  createWorkspaceNetworkSecretAuthority,
   matchNetworkSecret,
   networkSecretBatchFailure,
   openNetworkSecretEnvelope,
-  type NetworkSecretAuthority,
 } from '../../network-secrets/admission.js';
 import {
   beginNetworkSecretBatch,
@@ -2248,16 +2248,14 @@ export class SandboxControlV2 extends DurableObject<Env> {
         return null;
       }
       if (this.owners.credentials.outboundContainerId() !== input.outboundContainerId) return null;
-      const grantAuthority: NetworkSecretAuthority = {
+      const grantAuthority = createWorkspaceNetworkSecretAuthority({
         userId: authority.ownerId,
         sandboxId: this.sandboxId,
         provider: this.owners.provider.kind(),
         outboundContainerId: input.outboundContainerId,
-        preparedAt: 0,
-        expiresAt: Number.MAX_SAFE_INTEGER,
-        members: [{ sessionId: authority.memberId }],
-        networkSecrets: authority.grants,
-      };
+        memberId: authority.memberId,
+        grants: authority.grants,
+      });
       const match = matchNetworkSecret(
         [grantAuthority],
         input.credential,
@@ -2318,16 +2316,14 @@ export class SandboxControlV2 extends DurableObject<Env> {
       ) {
         return input.credentials.map(() => ({ kind: 'fallback' as const }));
       }
-      const grantAuthority: NetworkSecretAuthority = {
+      const grantAuthority = createWorkspaceNetworkSecretAuthority({
         userId: authority.ownerId,
         sandboxId: this.sandboxId,
         provider: providerKind,
         outboundContainerId: input.outboundContainerId,
-        preparedAt: 0,
-        expiresAt: Number.MAX_SAFE_INTEGER,
-        members: [{ sessionId: authority.memberId }],
-        networkSecrets: authority.grants,
-      };
+        memberId: authority.memberId,
+        grants: authority.grants,
+      });
       let excludedUrls: readonly string[];
       try {
         excludedUrls = networkSecretInfrastructureUrls(this.env);

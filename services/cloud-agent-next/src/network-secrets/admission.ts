@@ -48,6 +48,30 @@ export type NetworkSecretAuthority = CredentialAuthority & {
   additionalRepositories?: SessionCredentialGrant['additionalRepositories'];
 };
 
+/**
+ * Builds the synthetic workspace authority used where admission matches live workspace grants
+ * instead of a time-bounded session credential grant.
+ */
+export function createWorkspaceNetworkSecretAuthority(input: {
+  userId: string;
+  sandboxId: string;
+  provider: NetworkSecretAuthority['provider'];
+  outboundContainerId: string;
+  memberId: string;
+  grants: NetworkSecretGrant[];
+}): NetworkSecretAuthority {
+  return {
+    userId: input.userId,
+    sandboxId: input.sandboxId,
+    provider: input.provider,
+    outboundContainerId: input.outboundContainerId,
+    preparedAt: 0,
+    expiresAt: Number.MAX_SAFE_INTEGER,
+    members: [{ sessionId: input.memberId }],
+    networkSecrets: input.grants,
+  };
+}
+
 type NetworkSecretDenial = Extract<NetworkSecretResolution, { type: 'network-denied' }>;
 
 export function networkSecretBatchFailure(error: unknown): NetworkSecretBatchResolution {

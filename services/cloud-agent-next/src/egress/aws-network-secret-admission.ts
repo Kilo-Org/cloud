@@ -1,6 +1,9 @@
 import type { AwsStackProxyWorkerMessage } from '@kilocode/worker-utils/aws-stack-proxy';
 import { isAllowedEgressUrl } from '@kilocode/worker-utils/egress-allowlist';
-import { matchNetworkSecret } from '../network-secrets/admission.js';
+import {
+  createWorkspaceNetworkSecretAuthority,
+  matchNetworkSecret,
+} from '../network-secrets/admission.js';
 import type { SessionCredentialGrant } from '../sandbox-control/session-credentials.js';
 import type { NetworkSecretGrant } from '../network-secrets/grants.js';
 import { activeScopedScmGrants } from '../scm-broker/scoped-admission.js';
@@ -50,16 +53,14 @@ export function admitAwsNetworkSecret<C extends AwsScopedEgressContext<SessionCr
     if (workspace === null) return null;
     return matchNetworkSecret(
       [
-        {
+        createWorkspaceNetworkSecretAuthority({
           userId: context.ownerId ?? '',
           sandboxId: context.sandboxId,
           provider: context.provider,
           outboundContainerId: context.outboundContainerId ?? '',
-          preparedAt: 0,
-          expiresAt: Number.MAX_SAFE_INTEGER,
-          members: [{ sessionId: workspace.memberId }],
-          networkSecrets: workspace.grants,
-        },
+          memberId: workspace.memberId,
+          grants: workspace.grants,
+        }),
       ],
       request.credential,
       deps.excludedUrls,

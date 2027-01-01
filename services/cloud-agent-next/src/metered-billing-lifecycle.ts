@@ -14,6 +14,7 @@ import {
   type ContainerUsageClient,
   type UsageContext,
 } from '@kilocode/container-usage';
+import { serializeContainerUsageMetadata } from '@kilocode/worker-utils/cloud-agent-compute';
 import { z } from 'zod';
 import { logger } from './logger.js';
 import {
@@ -1076,15 +1077,13 @@ export class MeteredBillingLifecycle {
       service: usageServiceForSandboxClass(identity.sandboxClassName),
       instanceId: input.sandboxId,
       sku: SANDBOX_USAGE_SKUS[identity.sandboxClassName],
-      metadata: {
-        container_class: identity.sandboxClassName,
-        durable_object_id: this.host.durableObjectId,
-        vcpu: String(capacity.vcpu),
-        memory_mib: String(capacity.memoryMiB),
-        ...('diskMB' in capacity ? { disk_mb: String(capacity.diskMB) } : {}),
-        ...(input.metadata?.origin ? { origin: input.metadata.origin } : {}),
-        ...(input.metadata?.billingUserId ? { billingUserId: input.metadata.billingUserId } : {}),
-      },
+      metadata: serializeContainerUsageMetadata({
+        containerClass: identity.sandboxClassName,
+        durableObjectId: this.host.durableObjectId,
+        capacity,
+        origin: input.metadata?.origin,
+        billingUserId: input.metadata?.billingUserId,
+      }),
       startEpochMs,
     } satisfies UsageContext & { startEpochMs: number });
     await this.host.storage.delete(PENDING_STOP_REASON_STORAGE_KEY);

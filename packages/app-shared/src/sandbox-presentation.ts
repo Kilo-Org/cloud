@@ -223,14 +223,77 @@ export type ContainerCapacity = {
   diskBytes: number;
 };
 
-export function containerCapacityForService(service: string): ContainerCapacity | null {
-  const capacity = sandboxCapacityForService(service);
-  if (!capacity) return null;
+/** Container usage metadata written by the billing lifecycle and read by consumers. */
+export const containerUsageMetadataSchema = z
+  .object({
+    durable_object_id: z.string().trim().min(1).max(256),
+    container_class: z.string().optional(),
+    vcpu: z.string().optional(),
+    memory_mib: z.string().optional(),
+    disk_mb: z.string().optional(),
+  })
+  .passthrough();
+
+export type ContainerUsageMetadata = z.infer<typeof containerUsageMetadataSchema>;
+
+export type ContainerUsageMetadataInput = {
+  containerClass: string;
+  durableObjectId: string;
+  capacity: Pick<SandboxCapacity, 'vcpu' | 'memoryMiB'> & { diskMB?: number };
+  origin?: string;
+  billingUserId?: string;
+};
+
+export function serializeContainerUsageMetadata(
+  input: ContainerUsageMetadataInput
+): Record<string, string> {
+  const { capacity } = input;
+  return {
+    container_class: input.containerClass,
+    durable_object_id: input.durableObjectId,
+    vcpu: String(capacity.vcpu),
+    memory_mib: String(capacity.memoryMiB),
+    ...(capacity.diskMB !== undefined ? { disk_mb: String(capacity.diskMB) } : {}),
+    ...(input.origin ? { origin: input.origin } : {}),
+    ...(input.billingUserId ? { billingUserId: input.billingUserId } : {}),
+  };
+}
+
+export function containerCapacityFromSandboxCapacity(capacity: {
+  vcpu: number;
+  memoryMiB: number;
+  diskMB: number;
+}): ContainerCapacity {
   return {
     vcpu: capacity.vcpu,
     memoryBytes: capacity.memoryMiB * MEBIBYTE_BYTES,
     diskBytes: capacity.diskMB * MEGABYTE_BYTES,
   };
+}
+
+export function recordedContainerCapacity(
+  metadata: Pick<ContainerUsageMetadata, 'vcpu' | 'memory_mib' | 'disk_mb'>
+): ContainerCapacity | null {
+  const vcpu = Number(metadata.vcpu);
+  const memoryMiB = Number(metadata.memory_mib);
+  const diskMB = Number(metadata.disk_mb);
+  if (
+    !Number.isInteger(vcpu) ||
+    vcpu <= 0 ||
+    !Number.isInteger(memoryMiB) ||
+    memoryMiB <= 0 ||
+    !Number.isInteger(diskMB) ||
+    diskMB <= 0
+  ) {
+    return null;
+  }
+  return containerCapacityFromSandboxCapacity({ vcpu, memoryMiB, diskMB });
+}
+
+export function containerCapacityForService(service: string): ContainerCapacity | null {
+  const capacity = sandboxCapacityForService(service);
+  if (!capacity) return null;
+  return containerCapacityFromSandboxCapacity(capacity);
 }
 
 export function formatContainerCapacity(capacity: { vcpu: number; memoryBytes: number }): string {

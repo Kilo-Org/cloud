@@ -433,7 +433,14 @@ describe('ContainersBilling identity and admission', () => {
     expect(context.sku).toBe('cloud-agent-containers-standard-4-2026-09');
     expect(context.service).toBe('cloud-agent-next-sandbox-containers-standard4');
     expect(context.instanceId).toBe(BILLING_INPUT.sandboxId);
-    expect(context.metadata.container_class).toBe('SandboxContainersStandard4');
+    expect(context.metadata).toMatchObject({
+      container_class: 'SandboxContainersStandard4',
+      durable_object_id: 'do-id',
+      vcpu: '4',
+      memory_mib: '12288',
+      disk_mb: '20000',
+      origin: 'cloud-agent',
+    });
     expect(admitted.storage.map.get(START_ACK_KEY)).toBe(context.generation);
     expect(readRecord(admitted.storage).instance).toBe('standard-4');
     expect(readRecord(admitted.storage).billingConfigured).toBe(true);

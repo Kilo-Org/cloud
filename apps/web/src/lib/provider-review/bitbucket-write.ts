@@ -201,6 +201,7 @@ export async function submitReview(
     event: ProviderReviewEvent;
     body?: string;
     comments?: ProviderReviewInlineComment[];
+    expectedHeadSha?: string;
   } & BitbucketMutationInput
 ): Promise<BitbucketMutationResult> {
   if (target.event === 'comment' && !target.body && !target.comments?.length) {
@@ -210,6 +211,29 @@ export async function submitReview(
   let inlineCommitted = false;
   try {
     const comments = target.comments ?? [];
+    // Bitbucket Cloud's participants/approve endpoint accepts no revision
+    // field, so the head fence is a preflight read before any write (matching
+    // mergePullRequest). An approval always verifies the PR is OPEN and binds
+    // itself to the caller's expected head or the head read at submit start;
+    // it fails closed if no head SHA is available.
+    let fencedHeadSha: string | undefined;
+    if (target.event === 'approve' || target.expectedHeadSha) {
+      const pr = BitbucketPullRequestBaseSchema.parse(
+        await requestBitbucketJson(access, prPath(access, target.prId))
+      );
+      if (target.expectedHeadSha) {
+        requireHeadShaFence(pr, target.expectedHeadSha);
+      }
+      if (target.event === 'approve') {
+        if (pr.state !== 'OPEN') {
+          throw new BitbucketReviewError('bad_request', 'The pull request is closed.');
+        }
+        fencedHeadSha = target.expectedHeadSha ?? (pr.source?.commit?.hash || undefined);
+        if (!fencedHeadSha) {
+          throw new BitbucketReviewError('stale_head', BITBUCKET_STALE_HEAD_REASON);
+        }
+      }
+    }
     const postInline = (comment: ProviderReviewInlineComment) =>
       requestBitbucketJson(access, `${prPath(access, target.prId)}/comments`, {
         method: 'POST',
@@ -255,6 +279,17 @@ export async function submitReview(
       const workers = Math.min(SUBMIT_REVIEW_INLINE_CONCURRENCY, comments.length - 1);
       await Promise.all(Array.from({ length: workers }, () => postInlineBatch()));
       if (inlineFailed) throw firstInlineError;
+    }
+
+    // Re-check the fenced head immediately before the participant write: if
+    // the head moved while inline comments were posting, skip the approval
+    // and summary. The catch below classifies this as a partial apply, so a
+    // retry never re-posts the committed inline comments.
+    if (target.event === 'approve' && comments.length > 0 && fencedHeadSha) {
+      const currentPr = BitbucketPullRequestBaseSchema.parse(
+        await requestBitbucketJson(access, prPath(access, target.prId))
+      );
+      requireHeadShaFence(currentPr, fencedHeadSha);
     }
 
     const accountId = await ownAccountId(access);

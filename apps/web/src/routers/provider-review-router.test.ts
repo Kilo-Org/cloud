@@ -1191,6 +1191,41 @@ describe('providerReviewRouter inline anchors', () => {
     );
   });
 
+  it('Bitbucket submitReview forwards expectedHeadSha and folds it as commitSha into the fingerprint', async () => {
+    bitbucketWrite.submitReview.mockResolvedValueOnce({
+      done: true,
+      replayed: false,
+    });
+    const expectedHeadSha = 'a'.repeat(40);
+
+    await caller.submitReview({
+      ...bitbucketBase,
+      event: 'approve',
+      expectedHeadSha,
+      operationKey: 'key-1',
+    });
+
+    expect(bitbucketWrite.submitReview).toHaveBeenCalledWith(
+      expect.objectContaining({ event: 'approve', expectedHeadSha })
+    );
+    const expectedKey = providerLedgerResourceKey(
+      'submit_review',
+      { platform: 'bitbucket', workspace: 'acme', repoSlug: 'widgets', prId: 12 },
+      {
+        platform: 'bitbucket',
+        workspace: 'acme',
+        repoSlug: 'widgets',
+        number: 12,
+        event: 'approve',
+        commitSha: expectedHeadSha,
+      }
+    );
+    expect(mockAdmitOperation).toHaveBeenCalledWith(
+      {},
+      expect.objectContaining({ resourceKey: expectedKey })
+    );
+  });
+
   it('a submit without comments keeps the legacy fingerprint bytes', async () => {
     gitlabWrite.submitReview.mockResolvedValueOnce({
       done: true,

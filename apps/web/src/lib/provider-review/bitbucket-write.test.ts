@@ -444,6 +444,103 @@ describe('submitReview', () => {
     expect(bitbucketCalls()).toEqual([]);
   });
 
+  it('refuses a stale expected head on approve before any write', async () => {
+    const error = await captureRejection(
+      submitReview({
+        owner: ORG_OWNER,
+        workspace: 'acme',
+        repoSlug: 'repo',
+        prId: 12,
+        event: 'approve',
+        body: 'LGTM',
+        expectedHeadSha: 'f'.repeat(40),
+      })
+    );
+
+    expect(error.kind).toBe('stale_head');
+    expect(error.retryable).toBe(false);
+    expect(bitbucketCalls().some(call => call.init.method === 'PUT')).toBe(false);
+    expect(bitbucketCalls().some(call => call.init.method === 'POST')).toBe(false);
+  });
+
+  it('refuses to approve a non-open pull request before any write', async () => {
+    fetchMock.mockImplementation(async (url: string | URL) => {
+      const full = url.toString();
+      if (full.includes('token-service.example.com')) {
+        return jsonResponse({
+          status: 'available',
+          token: 'at-mock-token',
+          workspace: WORKSPACE,
+        });
+      }
+      const parsed = new URL(full);
+      if (parsed.pathname.endsWith('/pullrequests/12')) {
+        return jsonResponse({ ...openPr, state: 'DECLINED' });
+      }
+      return jsonResponse({});
+    });
+
+    const error = await captureRejection(
+      submitReview({
+        owner: ORG_OWNER,
+        workspace: 'acme',
+        repoSlug: 'repo',
+        prId: 12,
+        event: 'approve',
+        expectedHeadSha: HEAD_SHA,
+      })
+    );
+
+    expect(error.kind).toBe('bad_request');
+    expect(bitbucketCalls().some(call => call.init.method === 'PUT')).toBe(false);
+    expect(bitbucketCalls().some(call => call.init.method === 'POST')).toBe(false);
+  });
+
+  it('skips the approval and summary when the head moves while inline comments post', async () => {
+    let prReads = 0;
+    fetchMock.mockImplementation(async (url: string | URL) => {
+      const full = url.toString();
+      if (full.includes('token-service.example.com')) {
+        return jsonResponse({
+          status: 'available',
+          token: 'at-mock-token',
+          workspace: WORKSPACE,
+        });
+      }
+      const parsed = new URL(full);
+      if (parsed.pathname.endsWith('/pullrequests/12')) {
+        prReads += 1;
+        return jsonResponse(
+          prReads === 1 ? openPr : { ...openPr, source: { commit: { hash: 'b'.repeat(40) } } }
+        );
+      }
+      if (parsed.pathname.endsWith('/comments')) {
+        return jsonResponse({ id: 101 });
+      }
+      return jsonResponse({});
+    });
+
+    const error = await captureRejection(
+      submitReview({
+        owner: ORG_OWNER,
+        workspace: 'acme',
+        repoSlug: 'repo',
+        prId: 12,
+        event: 'approve',
+        body: 'LGTM',
+        expectedHeadSha: HEAD_SHA,
+        comments: [{ path: 'a.ts', side: 'RIGHT', line: 3, body: 'first' }],
+      })
+    );
+
+    expect(error.kind).toBe('retryable');
+    expect(error.retryable).toBe(true);
+    const calls = bitbucketCalls();
+    expect(calls.some(call => call.init.method === 'PUT')).toBe(false);
+    // Only the inline comment posted; the summary comment never ran.
+    expect(calls.filter(call => call.init.method === 'POST')).toHaveLength(1);
+  });
+
   it('posts every inline comment before the review state and the summary comment', async () => {
     const result = await submitReview({
       owner: ORG_OWNER,
@@ -522,6 +619,7 @@ describe('submitReview', () => {
         });
       }
       const parsed = new URL(full);
+      if (parsed.pathname.endsWith('/pullrequests/12')) return jsonResponse(openPr);
       if (parsed.pathname.endsWith('/comments')) {
         posts += 1;
         return posts === 1
@@ -569,6 +667,7 @@ describe('submitReview', () => {
         });
       }
       const parsed = new URL(full);
+      if (parsed.pathname.endsWith('/pullrequests/12')) return jsonResponse(openPr);
       if (parsed.pathname.endsWith('/comments')) {
         posts += 1;
         return jsonResponse({ error: { message: 'inline position invalid' } }, 400);
@@ -609,6 +708,7 @@ describe('submitReview', () => {
         return jsonResponse({ status: 'available', token: 'at-mock-token', workspace: WORKSPACE });
       }
       const parsed = new URL(full);
+      if (parsed.pathname.endsWith('/pullrequests/12')) return jsonResponse(openPr);
       if (parsed.pathname.endsWith('/comments') && init?.method === 'POST') {
         started += 1;
         const id = started;
@@ -657,6 +757,7 @@ describe('submitReview', () => {
         return jsonResponse({ status: 'available', token: 'at-mock-token', workspace: WORKSPACE });
       }
       const parsed = new URL(full);
+      if (parsed.pathname.endsWith('/pullrequests/12')) return jsonResponse(openPr);
       if (parsed.pathname.endsWith('/comments') && init?.method === 'POST') {
         started += 1;
         const index = started;
@@ -746,6 +847,7 @@ describe('submitReview', () => {
         return jsonResponse({ status: 'available', token: 'at-mock-token', workspace: WORKSPACE });
       }
       const parsed = new URL(full);
+      if (parsed.pathname.endsWith('/pullrequests/12')) return jsonResponse(openPr);
       if (parsed.pathname.endsWith('/comments')) {
         posts += 1;
         return posts === 1
@@ -785,6 +887,7 @@ describe('submitReview', () => {
         return jsonResponse({ status: 'available', token: 'at-mock-token', workspace: WORKSPACE });
       }
       const parsed = new URL(full);
+      if (parsed.pathname.endsWith('/pullrequests/12')) return jsonResponse(openPr);
       if (parsed.pathname.includes('/participants/') && init?.method === 'PUT') {
         return jsonResponse({ error: { message: 'forbidden' } }, 403);
       }
@@ -821,6 +924,7 @@ describe('submitReview', () => {
         });
       }
       const parsed = new URL(full);
+      if (parsed.pathname.endsWith('/pullrequests/12')) return jsonResponse(openPr);
       if (parsed.pathname.includes('/participants/')) {
         return jsonResponse({ error: { message: 'forbidden' } }, 403);
       }

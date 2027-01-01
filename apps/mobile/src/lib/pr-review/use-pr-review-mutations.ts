@@ -121,6 +121,7 @@ type ProviderSubmitReviewVars = {
   event: ProviderReviewEvent;
   body?: string;
   comments?: ProviderSubmitReviewComment[];
+  expectedHeadSha?: string;
 };
 export type SubmitReviewVars = SubmitReviewInput | ProviderSubmitReviewVars;
 
@@ -220,15 +221,25 @@ export function useSubmitReviewMutation(ref: ReviewWriteRef) {
         // call so the batch compiles against the router input type the
         // client is typed against (provider-review-router.ts).
         const comments = vars.comments?.length ? vars.comments : undefined;
+        // The head fence is a Bitbucket-only field here: GitLab already keeps
+        // its existing request body and fingerprint bytes untouched.
+        const expectedHeadSha =
+          scope.ref.platform === 'bitbucket' ? vars.expectedHeadSha : undefined;
         const submitReviewInput = {
           ...providerWriteIdentity(scope),
           event: vars.event,
           ...(vars.body !== undefined && vars.body.length > 0 ? { body: vars.body } : {}),
           ...(comments ? { comments } : {}),
+          ...(expectedHeadSha ? { expectedHeadSha } : {}),
           operationKey: getKey(
             prIntentFingerprint(
               'submit_review',
-              providerFingerprintInput(scope.ref, { event: vars.event, body: vars.body, comments })
+              providerFingerprintInput(scope.ref, {
+                event: vars.event,
+                body: vars.body,
+                ...(expectedHeadSha ? { commitSha: expectedHeadSha } : {}),
+                comments,
+              })
             )
           ),
         };

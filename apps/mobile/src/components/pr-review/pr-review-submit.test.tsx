@@ -161,6 +161,13 @@ const GITLAB_REF: ProviderPrRef = {
   mrIid: 42,
 };
 
+const BITBUCKET_REF: ProviderPrRef = {
+  platform: 'bitbucket',
+  workspace: 'acme',
+  repoSlug: 'kilo',
+  prId: 42,
+};
+
 function submitSheet(prRef?: ProviderPrRef): ReactElement {
   // The sheet requests the post-submit prompt through the
   // FeedbackPromptProvider host mounted by the PR-review layout, so the
@@ -490,6 +497,33 @@ describe('PrReviewSubmit provider arm (c3)', () => {
     await flush();
 
     expect(submitMutationMock.mutateAsync).toHaveBeenCalledWith({ event: 'approve' });
+  });
+
+  it('forwards the loaded head as expectedHeadSha for Bitbucket approvals', async () => {
+    const renderer = mount(BITBUCKET_REF);
+    selectEvent(renderer, 'APPROVE');
+
+    act(() => {
+      submitOnPress(renderer, 'Submit review')();
+    });
+    await flush();
+
+    expect(submitMutationMock.mutateAsync).toHaveBeenCalledWith({
+      event: 'approve',
+      expectedHeadSha: 'head-1',
+    });
+  });
+
+  it('omits expectedHeadSha for Bitbucket non-approval submits', async () => {
+    const renderer = mount(BITBUCKET_REF);
+    selectEvent(renderer, 'REQUEST_CHANGES');
+
+    act(() => {
+      submitOnPress(renderer, 'Submit review')();
+    });
+    await flush();
+
+    expect(submitMutationMock.mutateAsync).toHaveBeenCalledWith({ event: 'request_changes' });
   });
 });
 

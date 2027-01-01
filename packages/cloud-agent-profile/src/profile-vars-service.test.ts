@@ -10,6 +10,7 @@ import {
   parseGcpKmsEnvelope,
 } from '@kilocode/encryption';
 import { inMemoryKmsSealer } from './kms-test-double';
+import { bindNetworkSecretPolicyAad } from './network-secret-storage';
 import { createProfileWithContent } from './profile-create-service';
 
 const OWNER: ProfileOwner = { type: 'user', id: 'user_test' };
@@ -198,11 +199,18 @@ describe('profileVarColumns', () => {
         buildAgentProfileVarAad(TEST_PROFILE_ID, 'SECRET_VAR')
       )
     ).resolves.toBe('the-plaintext');
-    const { network: networkEnvelope } = JSON.parse(network.value) as { network: unknown };
+    const storedNetwork = JSON.parse(network.value) as {
+      network: unknown;
+      aadVersion: unknown;
+    };
+    expect(storedNetwork.aadVersion).toBe(2);
     await expect(
       decrypter.decrypt(
-        parseGcpKmsEnvelope(networkEnvelope),
-        buildAgentProfileNetworkSecretAad(TEST_PROFILE_ID, 'SERVICE_TOKEN')
+        parseGcpKmsEnvelope(storedNetwork.network),
+        bindNetworkSecretPolicyAad(
+          buildAgentProfileNetworkSecretAad(TEST_PROFILE_ID, 'SERVICE_TOKEN'),
+          { allowedHosts: ['registry.example.com'], locations: ['header'] }
+        )
       )
     ).resolves.toBe('the-network-plaintext');
   });

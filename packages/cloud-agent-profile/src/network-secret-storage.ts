@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { TRPCError } from '@trpc/server';
 import type { WorkerDb } from '@kilocode/db';
 import {
@@ -7,7 +8,7 @@ import {
   cloud_agent_environment_vars,
   cloud_agent_environments,
 } from '@kilocode/db/schema';
-import { bindEnvelopeAad } from '@kilocode/encryption';
+import { bindEnvelopeAad, gcpKmsEnvelopeSchema } from '@kilocode/encryption';
 import { and, eq, inArray, isNotNull, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import {
@@ -41,12 +42,32 @@ import {
 } from './environment-lookup';
 import { sealSecret, type SecretEncryption } from './secret-sealing';
 
+export const NETWORK_SECRET_POLICY_AAD_VERSION = 2;
+
+type NetworkSecretStoredPolicy = z.infer<typeof networkSecretStoredPolicySchema>;
+
+export function bindNetworkSecretPolicyAad(
+  aad: string,
+  policy: { allowedHosts: readonly string[]; locations: readonly string[] }
+): string {
+  const digest = createHash('sha256')
+    .update(JSON.stringify([policy.allowedHosts, policy.locations]))
+    .digest('hex');
+  return `${aad}:policy:${digest}`;
+}
+
 /**
  * A Cloudflare row seals the value to the Worker, as a legacy RSA or a GCP KMS envelope; an EC2
  * row names its stack's SSM version.
  */
 const storedNetworkValueSchema = z.union([
   z.object({ network: networkSecretEnvelopeSchema }).strict(),
+  z
+    .object({
+      network: gcpKmsEnvelopeSchema,
+      aadVersion: z.literal(NETWORK_SECRET_POLICY_AAD_VERSION),
+    })
+    .strict(),
   z.object({ aws: awsNetworkSecretRefSchema }).strict(),
 ]);
 export type StoredNetworkValue = z.infer<typeof storedNetworkValueSchema>;
@@ -65,8 +86,18 @@ export function storedAwsNetworkSecret(value: string): AwsNetworkSecretRef | und
   }
 }
 
-function storeShape(value: StoredNetworkValue, aad: () => string) {
-  return 'aws' in value ? { aws: value.aws } : { envelope: bindEnvelopeAad(value.network, aad) };
+function storeShape(
+  value: StoredNetworkValue,
+  aad: () => string,
+  policy: NetworkSecretStoredPolicy
+) {
+  if ('aws' in value) return { aws: value.aws };
+  if ('aadVersion' in value) {
+    return {
+      envelope: bindEnvelopeAad(value.network, () => bindNetworkSecretPolicyAad(aad(), policy)),
+    };
+  }
+  return { envelope: bindEnvelopeAad(value.network, aad) };
 }
 
 /**
@@ -244,9 +275,16 @@ export async function networkSecretColumns(
   aad: () => string
 ) {
   const policy = networkSecretPolicySchema.parse(input);
+  const envelope = await sealSecret(encryption, input.value, () =>
+    bindNetworkSecretPolicyAad(aad(), policy)
+  );
+  const value =
+    'scheme' in envelope
+      ? { network: envelope, aadVersion: NETWORK_SECRET_POLICY_AAD_VERSION }
+      : { network: envelope };
   return {
     key: input.key,
-    value: JSON.stringify({ network: await sealSecret(encryption, input.value, aad) }),
+    value: JSON.stringify(value),
     is_secret: true,
     delivery: 'network' as const,
     allowed_hosts: policy.allowedHosts,
@@ -321,11 +359,12 @@ export function storedNetworkSecret(
   },
   aad: () => string
 ): NetworkSecrets[string] {
+  const policy = networkSecretStoredPolicySchema.parse({
+    allowedHosts: variable.allowedHosts,
+    locations: variable.locations,
+  });
   return {
-    ...networkSecretStoredPolicySchema.parse({
-      allowedHosts: variable.allowedHosts,
-      locations: variable.locations,
-    }),
-    ...storeShape(parseStoredNetworkValue(variable.value), aad),
+    ...policy,
+    ...storeShape(parseStoredNetworkValue(variable.value), aad, policy),
   };
 }

@@ -395,6 +395,7 @@ const subscribeToChanges = (
   const watchedGeneration = accountScopeGeneration();
   const workflowsKey = scopedStoreKey(AGENT_WORKFLOWS_STORAGE_KEY);
   const indexKey = scopedStoreKey(AGENT_WORKFLOWS_INDEX_STORAGE_KEY);
+  const revisionKey = scopedStoreKey(AGENT_WORKFLOWS_INDEX_REVISION_STORAGE_KEY);
   const unwatchers: (() => void)[] = [];
   const onExternalChange = (): void => {
     if (accountScopeGeneration() !== watchedGeneration) {
@@ -406,6 +407,7 @@ const subscribeToChanges = (
   try {
     unwatchers.push(storageArea.watch(workflowsKey, onExternalChange));
     unwatchers.push(storageArea.watch(indexKey, onExternalChange));
+    unwatchers.push(storageArea.watch(revisionKey, onExternalChange));
     entry.watchable = true;
     entry.unwatch = () => {
       for (const unwatch of unwatchers) {
@@ -1455,6 +1457,15 @@ export const deleteAgentWorkflow = async (
   const metadata = await loadAgentWorkflowMetadata(storageArea);
   const deleted = await loadAgentWorkflowById(storageArea, id);
   if (deleted === undefined) {
+    if (!metadata.some(item => item.id === id)) {
+      return undefined;
+    }
+    await writeWorkflowStore(
+      storageArea,
+      metadata.filter(item => item.id !== id),
+      { changed: true, put: [], removeIds: [id] },
+      scope
+    );
     return undefined;
   }
 

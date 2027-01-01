@@ -993,6 +993,29 @@ describe('workflow metadata index and cache', () => {
     expect(setItem).not.toHaveBeenCalled();
   });
 
+  it('deleteAgentWorkflow removes index metadata for unloadable records', async () => {
+    const storage = createBatchedStorage();
+    const present = await baseCreate(storage, { name: 'Present' });
+    const corrupt = { ...present, id: 'wf-corrupt', name: 'Corrupt' };
+    const missing = { ...present, id: 'wf-missing', name: 'Missing' };
+    storage.values.set(itemKey(corrupt.id), 'not-a-workflow');
+    storage.values.set(AGENT_WORKFLOWS_INDEX_STORAGE_KEY, {
+      metadata: [workflowMetadata(present), workflowMetadata(corrupt), workflowMetadata(missing)],
+      revision: 'revision-2',
+    });
+    storage.values.set(AGENT_WORKFLOWS_INDEX_REVISION_STORAGE_KEY, 'revision-2');
+    invalidateAgentWorkflowsCache(storage);
+
+    await expect(deleteAgentWorkflow(storage, corrupt.id)).resolves.toBeUndefined();
+    await expect(deleteAgentWorkflow(storage, missing.id)).resolves.toBeUndefined();
+
+    const index = storedWorkflowMetadataIndexSchema.parse(
+      storage.values.get(AGENT_WORKFLOWS_INDEX_STORAGE_KEY)
+    );
+    expect(index.metadata).toStrictEqual([expect.objectContaining({ id: present.id })]);
+    expect(storage.values.has(itemKey(corrupt.id))).toBe(false);
+  });
+
   const createWatchableStorage = (values: Map<string, unknown>) => {
     const getItem = vi.fn((key: string) => values.get(key));
     const setItem = vi.fn((key: string, value: unknown) => {
@@ -1014,6 +1037,38 @@ describe('workflow metadata index and cache', () => {
     };
     return { callbacks, getItem, setItem, storage, unwatch, watch };
   };
+
+  it('invalidates cached metadata when only the index revision key changes', async () => {
+    const first: AgentWorkflow = {
+      ...baseInput,
+      approvedScriptHash: undefined,
+      createdAt: 1,
+      id: 'wf-1',
+      name: 'First',
+      updatedAt: 1,
+    };
+    const renamed: AgentWorkflow = { ...first, name: 'Renamed', updatedAt: 2 };
+    const values = new Map<string, unknown>([
+      [AGENT_WORKFLOWS_INDEX_STORAGE_KEY, { metadata: [workflowMetadata(first)], revision: 'r1' }],
+      [AGENT_WORKFLOWS_INDEX_REVISION_STORAGE_KEY, 'r1'],
+      [itemKey(first.id), first],
+    ]);
+    const { callbacks, getItem, storage } = createWatchableStorage(values);
+
+    await expect(loadAgentWorkflowMetadata(storage)).resolves.toMatchObject([{ name: 'First' }]);
+    getItem.mockClear();
+
+    values.set(itemKey(first.id), renamed);
+    values.set(AGENT_WORKFLOWS_INDEX_STORAGE_KEY, {
+      metadata: [workflowMetadata(renamed)],
+      revision: 'r2',
+    });
+    values.set(AGENT_WORKFLOWS_INDEX_REVISION_STORAGE_KEY, 'r2');
+    callbacks.get(AGENT_WORKFLOWS_INDEX_REVISION_STORAGE_KEY)?.();
+
+    await expect(loadAgentWorkflowMetadata(storage)).resolves.toMatchObject([{ name: 'Renamed' }]);
+    expect(getItem).toHaveBeenCalledWith(AGENT_WORKFLOWS_INDEX_STORAGE_KEY);
+  });
 
   it('caches watchable reads until TTL expiry, external watch notification, or explicit invalidation', async () => {
     const now = vi.spyOn(Date, 'now');
@@ -1304,7 +1359,7 @@ describe('workflow metadata index and cache', () => {
     }
 
     const [first] = storages;
-    expect(first?.unwatch).toHaveBeenCalledTimes(2);
+    expect(first?.unwatch).toHaveBeenCalledTimes(3);
     const last = storages.at(-1);
     expect(last?.unwatch).not.toHaveBeenCalled();
   });
@@ -1450,16 +1505,24 @@ describe('workflow metadata index and cache', () => {
       `${AGENT_WORKFLOWS_INDEX_STORAGE_KEY}:account-a`,
       expect.any(Function)
     );
+    expect(watch).toHaveBeenCalledWith(
+      `${AGENT_WORKFLOWS_INDEX_REVISION_STORAGE_KEY}:account-a`,
+      expect.any(Function)
+    );
 
     setAccountScope('account-b');
     await expect(loadAgentWorkflows(storage)).resolves.toStrictEqual([workflowB]);
-    expect(unwatch).toHaveBeenCalledTimes(2);
+    expect(unwatch).toHaveBeenCalledTimes(3);
     expect(watch).toHaveBeenCalledWith(
       `${AGENT_WORKFLOWS_STORAGE_KEY}:account-b`,
       expect.any(Function)
     );
     expect(watch).toHaveBeenCalledWith(
       `${AGENT_WORKFLOWS_INDEX_STORAGE_KEY}:account-b`,
+      expect.any(Function)
+    );
+    expect(watch).toHaveBeenCalledWith(
+      `${AGENT_WORKFLOWS_INDEX_REVISION_STORAGE_KEY}:account-b`,
       expect.any(Function)
     );
   });

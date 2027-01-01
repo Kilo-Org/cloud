@@ -217,7 +217,11 @@ function decideRule(
     return fireDecision(snapshot, rule, now, valueMicrodollars, thresholdMicrodollars);
   }
 
-  if (valueMicrodollars < thresholdMicrodollars * HYSTERESIS_RATIO) {
+  const belowBand =
+    rule.kind === 'anomaly' && thresholdMicrodollars === 0
+      ? valueMicrodollars <= 0
+      : valueMicrodollars < thresholdMicrodollars * HYSTERESIS_RATIO;
+  if (belowBand) {
     return { transition: clearTransition(rule, valueMicrodollars), deliveries: [] };
   }
 

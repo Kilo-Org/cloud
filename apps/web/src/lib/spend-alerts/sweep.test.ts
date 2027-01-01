@@ -427,6 +427,61 @@ describe('one alert per crossing', () => {
     expect(recrossed.deliveries[0].dedupeKey).not.toBe(firstKeys[0]);
   });
 
+  it('clears a zero-baseline anomaly when spend returns to zero and fires again on a spike', async () => {
+    const state = {
+      firing: false,
+      conditionStartedAt: null as string | null,
+    };
+    let currentHourMicrodollars = 100;
+    const store: SpendAlertSweepStore = {
+      loadScopeSnapshots: async scopeKeys =>
+        new Map(
+          scopeKeys.map(scopeKey => [
+            scopeKey,
+            snapshot({
+              scopeKey,
+              rules: [
+                anomalyRule({
+                  firing: state.firing,
+                  conditionStartedAt: state.conditionStartedAt,
+                }),
+              ],
+              currentHourMicrodollars,
+              baselineHourlyMicrodollars: 0,
+            }),
+          ])
+        ),
+    };
+    const apply = (evaluation: SpendAlertEvaluation) => {
+      for (const transition of evaluation.transitions) {
+        state.firing = transition.action === 'fire';
+        state.conditionStartedAt = transition.conditionStartedAt;
+      }
+    };
+
+    const fired = await evaluateScope(store, SCOPE_KEY, NOW);
+    expect(fired.transitions.map(transition => transition.action)).toEqual(['fire']);
+    expect(fired.deliveries).toHaveLength(1);
+    apply(fired);
+
+    const latched = await evaluateScope(store, SCOPE_KEY, NOW);
+    expect(latched.transitions).toEqual([]);
+    expect(latched.deliveries).toEqual([]);
+
+    currentHourMicrodollars = 0;
+    const cleared = await evaluateScope(store, SCOPE_KEY, NOW);
+    expect(cleared.transitions).toMatchObject([
+      { action: 'clear', kind: 'anomaly', lastValueMicrodollars: 0 },
+    ]);
+    expect(cleared.deliveries).toEqual([]);
+    apply(cleared);
+
+    currentHourMicrodollars = 250;
+    const refired = await evaluateScope(store, SCOPE_KEY, NOW);
+    expect(refired.transitions.map(transition => transition.action)).toEqual(['fire']);
+    expect(refired.deliveries).toHaveLength(1);
+  });
+
   it('clears a scope that went quiet: the re-arm pass sees the decayed window', async () => {
     const lifecycle = lifecycleStore({
       rule: anomalyRule({ firing: true, conditionStartedAt: '2026-09-16T12:00:00.000Z' }),

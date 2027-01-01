@@ -118,6 +118,70 @@ describe('scoped spend across historical and live usage', () => {
     expect(totals.get(trial)?.windowMicrodollars[24]).toBe(13);
   });
 
+  it('includes the partial oldest hour of each rolling window and excludes the exact cutoff', async () => {
+    const user = await insertTestUser();
+    const key = personalScopeKey(user.id);
+    await provisionComputeUsageChargePartitions(db, new Date(now.getTime() - 720 * 3_600_000));
+    const skuId = crypto.randomUUID();
+    await db
+      .insert(cloud_billing_sku)
+      .values({ id: skuId, name: 'Test', unit: 'second', rate_cents_per_unit: '1' });
+
+    // The 24h oldest boundary hour is built into usage_hourly; the 168h and
+    // 720h ones are unbuilt live hours.
+    const builtHour = ago(24);
+    await recordUsageHours(builtHour, ago(23));
+    await insertUsageHourly({
+      hour: builtHour,
+      userNumericId: user.user_numeric_id,
+      cost: 9_100,
+    });
+    await db
+      .insert(microdollar_usage)
+      .values([
+        request(user.id, 23.5, 100),
+        request(user.id, 24, 9_000),
+        request(user.id, 23, 1),
+        request(user.id, 167.5, 200),
+        request(user.id, 168, 9_000),
+        request(user.id, 167, 2),
+        request(user.id, 719.5, 400),
+        request(user.id, 720, 9_000),
+        request(user.id, 719, 4),
+      ]);
+    const computeAmounts = [10, 9_000, 1, 20, 9_000, 2, 40, 9_000, 4];
+    const computeHours = [23.5, 24, 23, 167.5, 168, 167, 719.5, 720, 719];
+    await db.insert(compute_usage_charge).values(
+      computeHours.map((hoursAgo, index) => ({
+        usage_source: 'test',
+        usage_source_id: crypto.randomUUID(),
+        user_id: user.id,
+        cloud_billing_sku_id: skuId,
+        quantity: '1',
+        rate_cents_per_unit: '1',
+        amount_microdollars: computeAmounts[index],
+        created_at: ago(hoursAgo),
+      }))
+    );
+
+    const totals = (await readSpendTotals(db, [key], now, { includeMonthly: true })).get(key);
+    expect(totals?.windowMicrodollars).toEqual({ 24: 112, 168: 18_336, 720: 36_784 });
+  });
+
+  it('returns a scope whose only spend is inside the partial oldest month hour', async () => {
+    const user = await insertTestUser();
+    const key = personalScopeKey(user.id);
+    await db
+      .insert(microdollar_usage)
+      .values([request(user.id, 719.5, 77), request(user.id, 720, 88)]);
+
+    const totals = (await readSpendTotals(db, [key], now, { includeMonthly: true })).get(key);
+    expect(totals).toMatchObject({
+      currentHourMicrodollars: 0,
+      windowMicrodollars: { 24: 0, 168: 0, 720: 77 },
+    });
+  });
+
   it('sums both ledgers before counting populated hours and computing the p95', async () => {
     const user = await insertTestUser();
     const key = personalScopeKey(user.id);

@@ -33,7 +33,7 @@ type SpendRow = {
 
 // Keep personal and organization predicates separate so each branch can use
 // its payer/time index. A user's organization charges never count as personal.
-function payerSpend(kind: 'personal' | 'organization', ids: string[], start: Date, now: Date): SQL {
+function payerQueryParts(kind: 'personal' | 'organization', ids: string[]) {
   const personal = kind === 'personal';
   const payers = personal
     ? sql`SELECT ${PERSONAL_SCOPE_PREFIX}::text || u.id AS scope_key, u.id, u.user_numeric_id AS numeric_id
@@ -53,6 +53,14 @@ function payerSpend(kind: 'personal' | 'organization', ids: string[], start: Dat
   const computePayer = personal
     ? sql`c.user_id = ANY(${sql.param(ids)}::text[])`
     : sql`c.organization_id = ANY(${sql.param(ids)}::uuid[])`;
+
+  return { payers, hourlyPayer, rawPayer, computeKey, computePayer };
+}
+
+// Keep personal and organization predicates separate so each branch can use
+// its payer/time index. A user's organization charges never count as personal.
+function payerSpend(kind: 'personal' | 'organization', ids: string[], start: Date, now: Date): SQL {
+  const { payers, hourlyPayer, rawPayer, computeKey, computePayer } = payerQueryParts(kind, ids);
 
   return sql`
     SELECT p.scope_key, charges.hour, charges.cost, charges.hourly_rows, charges.live_rows, 0 AS compute_rows
@@ -87,6 +95,38 @@ function payerSpend(kind: 'personal' | 'organization', ids: string[], start: Dat
     FROM compute_usage_charge c
     WHERE ${computePayer} AND c.created_at >= ${start} AND c.created_at <= ${now}
     GROUP BY 1, 2`;
+}
+
+type PartialWindow = { hours: number; since: Date; upper: Date };
+
+// The oldest bucket of a rolling window is only partially inside the window:
+// charges in (since, first full hour) do not map to a full hour bucket, so sum
+// them directly from both raw ledgers.
+function payerPartialSpend(
+  kind: 'personal' | 'organization',
+  ids: string[],
+  windows: PartialWindow[],
+  now: Date
+): SQL {
+  const { payers, rawPayer, computeKey, computePayer } = payerQueryParts(kind, ids);
+  const branches = windows.flatMap(({ hours, since, upper }) => [
+    sql`SELECT p.scope_key, ${hours}::int AS window_hours, sum(raw.cost) AS cost
+        FROM (${payers}) p
+        CROSS JOIN LATERAL (
+          SELECT mu.cost
+          FROM microdollar_usage mu
+          WHERE ${rawPayer} AND mu.created_at > ${since} AND mu.created_at < ${upper}
+            AND mu.created_at <= ${now}
+        ) raw
+        GROUP BY p.scope_key`,
+    sql`SELECT ${computeKey} AS scope_key, ${hours}::int AS window_hours,
+          sum(c.amount_microdollars) AS cost
+        FROM compute_usage_charge c
+        WHERE ${computePayer} AND c.created_at > ${since} AND c.created_at < ${upper}
+          AND c.created_at <= ${now}
+        GROUP BY 1`,
+  ]);
+  return sql.join(branches, sql` UNION ALL `);
 }
 
 /**
@@ -131,11 +171,25 @@ export async function readSpendTotals(
   const start = new Date(hour.getTime() - (hasMonthly ? 720 - 1 : BASELINE_HOURS) * HOUR_MS);
   const standardStart = new Date(hour.getTime() - BASELINE_HOURS * HOUR_MS);
   const since = (hours: number) => new Date(now.getTime() - hours * HOUR_MS);
+  const fullStart = (hours: number) => new Date(hour.getTime() - (hours - 1) * HOUR_MS);
+  const partialWindows = (hoursList: number[]): PartialWindow[] =>
+    hoursList.map(hours => ({ hours, since: since(hours), upper: fullStart(hours) }));
+  const standardPartialWindows = partialWindows([24, 168]);
+  const monthlyPartialWindows = partialWindows([24, 168, 720]);
   const sources: SQL[] = [];
   if (users.length) sources.push(payerSpend('personal', users, standardStart, now));
   if (orgs.length) sources.push(payerSpend('organization', orgs, standardStart, now));
   if (monthlyUsers.length) sources.push(payerSpend('personal', monthlyUsers, start, now));
   if (monthlyOrgs.length) sources.push(payerSpend('organization', monthlyOrgs, start, now));
+  const partialSources: SQL[] = [];
+  if (users.length)
+    partialSources.push(payerPartialSpend('personal', users, standardPartialWindows, now));
+  if (orgs.length)
+    partialSources.push(payerPartialSpend('organization', orgs, standardPartialWindows, now));
+  if (monthlyUsers.length)
+    partialSources.push(payerPartialSpend('personal', monthlyUsers, monthlyPartialWindows, now));
+  if (monthlyOrgs.length)
+    partialSources.push(payerPartialSpend('organization', monthlyOrgs, monthlyPartialWindows, now));
   const totals = new Map<string, SpendTotals>();
   if (!sources.length) return totals;
 
@@ -157,17 +211,40 @@ export async function readSpendTotals(
         sum(live_rows) AS live_rows, sum(compute_rows) AS compute_rows
       FROM (${sql.join(sources, sql` UNION ALL `)}) spend
       GROUP BY scope_key, hour
+    ), partial_buckets AS (
+      SELECT scope_key, window_hours, sum(cost) AS cost
+      FROM (${sql.join(partialSources, sql` UNION ALL `)}) partial
+      GROUP BY scope_key, window_hours
+    ), partial_totals AS (
+      SELECT scope_key,
+        coalesce(sum(cost) FILTER (WHERE window_hours = 24), 0) AS partial_24,
+        coalesce(sum(cost) FILTER (WHERE window_hours = 168), 0) AS partial_168,
+        coalesce(sum(cost) FILTER (WHERE window_hours = 720), 0) AS partial_720
+      FROM partial_buckets GROUP BY scope_key
+    ), full_totals AS (
+      SELECT scope_key,
+        sum(hourly_rows) AS hourly_rows, sum(live_rows) AS live_rows, sum(compute_rows) AS compute_rows,
+        coalesce(sum(cost) FILTER (WHERE hour = ${hour}), 0) AS current_hour,
+        coalesce(sum(cost) FILTER (WHERE hour >= ${fullStart(24)}), 0) AS full_24,
+        coalesce(sum(cost) FILTER (WHERE hour >= ${fullStart(168)}), 0) AS full_168,
+        coalesce(sum(cost) FILTER (WHERE hour >= ${fullStart(720)}), 0) AS full_720,
+        count(*) FILTER (WHERE hour >= ${since(BASELINE_HOURS)} AND hour < ${hour}) AS baseline_buckets,
+        percentile_cont(0.95) WITHIN GROUP (ORDER BY cost)
+          FILTER (WHERE hour >= ${since(BASELINE_HOURS)} AND hour < ${hour}) AS baseline
+      FROM buckets GROUP BY scope_key
     )
-    SELECT scope_key,
-      sum(hourly_rows) AS hourly_rows, sum(live_rows) AS live_rows, sum(compute_rows) AS compute_rows,
-      coalesce(sum(cost) FILTER (WHERE hour = ${hour}), 0) AS current_hour,
-      coalesce(sum(cost) FILTER (WHERE hour > ${since(24)}), 0) AS window_24,
-      coalesce(sum(cost) FILTER (WHERE hour > ${since(168)}), 0) AS window_168,
-      coalesce(sum(cost) FILTER (WHERE hour > ${since(720)}), 0) AS window_720,
-      count(*) FILTER (WHERE hour >= ${since(BASELINE_HOURS)} AND hour < ${hour}) AS baseline_buckets,
-      percentile_cont(0.95) WITHIN GROUP (ORDER BY cost)
-        FILTER (WHERE hour >= ${since(BASELINE_HOURS)} AND hour < ${hour}) AS baseline
-    FROM buckets GROUP BY scope_key
+    SELECT coalesce(f.scope_key, p.scope_key) AS scope_key,
+      coalesce(f.hourly_rows, 0) AS hourly_rows,
+      coalesce(f.live_rows, 0) AS live_rows,
+      coalesce(f.compute_rows, 0) AS compute_rows,
+      coalesce(f.current_hour, 0) AS current_hour,
+      coalesce(f.baseline_buckets, 0) AS baseline_buckets,
+      f.baseline AS baseline,
+      coalesce(f.full_24, 0) + coalesce(p.partial_24, 0) AS window_24,
+      coalesce(f.full_168, 0) + coalesce(p.partial_168, 0) AS window_168,
+      coalesce(f.full_720, 0) + coalesce(p.partial_720, 0) AS window_720
+    FROM full_totals f
+    FULL OUTER JOIN partial_totals p ON f.scope_key = p.scope_key
   `;
   const event = {
     type: 'spend_alert_read',

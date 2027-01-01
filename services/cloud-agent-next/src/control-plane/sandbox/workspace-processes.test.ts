@@ -21,6 +21,7 @@ import {
   readSandboxProcess,
   reconcileSandboxProcesses,
   recordSandboxProcessExit,
+  recordSandboxProcessStart,
   type SandboxProcessDatabase,
 } from './sandbox-processes.js';
 import { WorkspaceProcesses } from './workspace-processes.js';
@@ -96,7 +97,7 @@ async function sqliteFixture() {
       pid, idempotency_key, request_sha256, argv_json, cwd, status, allocation_generation,
       started_at, ended_at, exit_code, signal, timed_out, error, last_seq,
       pending_signal, pending_signal_expires_at, pending_signal_request_id, updated_at
-    ) VALUES (?, ?, ?, '["echo"]', '/workspace', ?, ?, 1, ?, NULL, NULL, 0, NULL, 0, ?, ?, ?, ?)`
+    ) VALUES (?, ?, ?, '["echo"]', '/workspace', ?, ?, ?, ?, NULL, NULL, 0, NULL, 0, ?, ?, ?, ?)`
   );
   const addProcess = (input: {
     pid: string;
@@ -104,6 +105,7 @@ async function sqliteFixture() {
     allocationGeneration?: string | null;
     idempotencyKey?: string | null;
     requestSha256?: string | null;
+    startedAt?: number;
     endedAt?: number | null;
     pendingSignal?: string | null;
     pendingSignalExpiresAt?: number | null;
@@ -116,6 +118,7 @@ async function sqliteFixture() {
       input.requestSha256 ?? null,
       input.status,
       input.allocationGeneration ?? null,
+      input.startedAt ?? 1,
       input.endedAt ?? null,
       input.pendingSignal ?? null,
       input.pendingSignalExpiresAt ?? null,
@@ -707,6 +710,234 @@ describe('sandbox process query projections and pruning', () => {
       startedAt: now + 9_000,
     });
     expect(readSandboxProcess(db, 'expired-5')).toBeNull();
+  });
+});
+
+describe('sandbox process narrow hot-path reads', () => {
+  it('queries workspace_spec once during start and projects start reads without argv_json', async () => {
+    const { db, statements } = await sqliteFixture();
+    const h = createExecHarness({ db });
+    statements.length = 0;
+
+    const result = await h.processes.start({
+      processId: 'p-narrow-start',
+      argv: ['echo', 'hello'],
+      timeoutMs: 60_000,
+    });
+
+    expect(result).toEqual({ ok: true, processId: 'p-narrow-start', replayed: false });
+    const selects = statements.filter(statement => /^\s*select\b/i.test(statement.sql));
+    expect(
+      selects.filter(statement => /from\s+"?workspace_spec"?\b/i.test(statement.sql))
+    ).toHaveLength(1);
+    for (const statement of selects) expect(statement.sql).not.toMatch(/argv_json/i);
+
+    const stored = readSandboxProcess(db, 'p-narrow-start');
+    expect(stored?.argv).toEqual(['echo', 'hello']);
+    expect(stored?.status).toBe('running');
+  });
+
+  it('classifies and records starts without reading or re-parsing argv_json', async () => {
+    const { db, statements } = await sqliteFixture();
+    const startedAt = 1_000;
+    const created = recordSandboxProcessStart(db, {
+      pid: 'p-classify',
+      argv: ['sleep', '60'],
+      cwd: null,
+      allocationGeneration: 'alloc-1',
+      idempotencyKey: 'idem-1',
+      requestSha256: 'sha-1',
+      startedAt,
+    });
+    expect(created.record.argv).toEqual(['sleep', '60']);
+    statements.length = 0;
+
+    const replayed = classifySandboxProcessStart(db, {
+      pid: 'p-classify',
+      idempotencyKey: 'idem-1',
+      requestSha256: 'sha-1',
+      startedAt: startedAt + 1,
+    });
+    expect(replayed).toEqual({
+      kind: 'replayed',
+      record: {
+        pid: 'p-classify',
+        idempotencyKey: 'idem-1',
+        requestSha256: 'sha-1',
+        status: 'starting',
+      },
+    });
+    if (replayed?.kind !== 'replayed') throw new Error('expected replay classification');
+    expect(replayed.record).not.toHaveProperty('argv');
+    for (const statement of statements) {
+      if (/^\s*select\b/i.test(statement.sql)) expect(statement.sql).not.toMatch(/argv_json/i);
+    }
+
+    const conflict = classifySandboxProcessStart(db, {
+      pid: 'p-classify',
+      idempotencyKey: 'idem-1',
+      requestSha256: 'sha-other',
+      startedAt: startedAt + 1,
+    });
+    expect(conflict?.kind).toBe('conflict');
+  });
+
+  it('reads synchronous exec exit status once without argv_json projections', async () => {
+    const { db, sqlite, statements } = await sqliteFixture();
+    const h = createExecHarness({
+      db,
+      start: async (_frame, onWrapperReply) => {
+        sqlite
+          .prepare(`UPDATE sandbox_processes SET status = 'exited', exit_code = 3 WHERE pid = ?`)
+          .run('p-sync-exit');
+        onWrapperReply?.();
+        return { ok: true as const, result: { processId: 'p-sync-exit' } };
+      },
+    });
+    statements.length = 0;
+
+    const result = await h.processes.exec({
+      processId: 'p-sync-exit',
+      argv: ['echo'],
+      timeoutMs: 60_000,
+    });
+
+    expect(result).toMatchObject({
+      ok: true,
+      processId: 'p-sync-exit',
+      exitCode: 3,
+      signal: null,
+      timedOut: false,
+      truncated: false,
+    });
+    const selects = statements.filter(statement => /^\s*select\b/i.test(statement.sql));
+    for (const statement of selects) expect(statement.sql).not.toMatch(/argv_json/i);
+    const statusReads = selects.filter(statement => /last_seq/i.test(statement.sql));
+    expect(statusReads).toHaveLength(1);
+  });
+
+  it('reads exec exit status at most twice for asynchronous exits and preserves terminal fields', async () => {
+    const { db, sqlite, statements } = await sqliteFixture();
+    const h = createExecHarness({ db });
+    statements.length = 0;
+    const execution = observeExec(
+      h.processes.exec({ processId: 'p-async-exit', argv: ['echo'], timeoutMs: 60_000 })
+    );
+    const readStatus = () => {
+      const statusRow = sqlite
+        .prepare(`SELECT status FROM sandbox_processes WHERE pid = ?`)
+        .get('p-async-exit') as { status?: string } | undefined;
+      return statusRow?.status;
+    };
+    await waitFor(
+      () => readStatus() === 'running' && creditFrames(h.sent).length === 1,
+      'exec did not start'
+    );
+
+    recordSandboxProcessExit(db, {
+      pid: 'p-async-exit',
+      exitCode: 7,
+      signal: 'TERM',
+      timedOut: true,
+      error: 'sync_exit',
+      endedAt: Date.now(),
+    });
+    h.processes.acceptExit(exitFrame('p-async-exit'));
+
+    const result = await execution.promise;
+    expect(result).toMatchObject({
+      ok: true,
+      processId: 'p-async-exit',
+      exitCode: 7,
+      signal: 'TERM',
+      timedOut: true,
+      truncated: false,
+      exitError: 'sync_exit',
+    });
+    const selects = statements.filter(statement => /^\s*select\b/i.test(statement.sql));
+    for (const statement of selects) expect(statement.sql).not.toMatch(/argv_json/i);
+    const statusReads = selects.filter(statement => /last_seq/i.test(statement.sql));
+    expect(statusReads.length).toBeLessThanOrEqual(2);
+  });
+
+  it('bounds and orders the process list without selecting argv_json', async () => {
+    const { db, statements, addProcess } = await sqliteFixture();
+    addProcess({ pid: 'live-starting', status: 'starting', startedAt: 10 });
+    addProcess({ pid: 'live-running', status: 'running', startedAt: 20 });
+    for (let index = 0; index < 250; index += 1) {
+      addProcess({ pid: `term-${index}`, status: 'exited', startedAt: 100 + index });
+    }
+    const processes = new WorkspaceProcesses({} as never, db, {} as never);
+    statements.length = 0;
+
+    const listed = processes.list();
+
+    const listSelect = statements.find(
+      statement => /^\s*select\b/i.test(statement.sql) && /sandbox_processes/i.test(statement.sql)
+    );
+    expect(listSelect).toBeDefined();
+    expect(listSelect!.sql).not.toMatch(/argv_json/i);
+    expect(listSelect!.sql).toMatch(/order by/i);
+    expect(listSelect!.sql).toMatch(/limit/i);
+    expect(
+      /limit\s+(?:200)\b/i.test(listSelect!.sql) ||
+        listSelect!.params.some(param => typeof param === 'number' && param >= 64)
+    ).toBe(true);
+
+    expect(listed.length).toBeLessThanOrEqual(200);
+    expect(listed.map(record => record.pid)).toContain('live-starting');
+    expect(listed.map(record => record.pid)).toContain('live-running');
+    expect(listed.map(record => record.pid)).not.toContain('term-0');
+    expect(listed.map(record => record.pid)).toContain('term-249');
+    for (let index = 1; index < listed.length; index += 1) {
+      expect(listed[index]!.startedAt ?? 0).toBeGreaterThanOrEqual(
+        listed[index - 1]!.startedAt ?? 0
+      );
+    }
+  });
+
+  it('validates signals with a narrow process read without selecting argv_json', async () => {
+    const { db, statements, addProcess } = await sqliteFixture();
+    addProcess({
+      pid: 'signal-target',
+      status: 'running',
+      allocationGeneration: 'alloc-1',
+      startedAt: 1,
+    });
+    const state = connectedState();
+    const socket = { readyState: WebSocket.OPEN } as unknown as WebSocket;
+    const owners = {
+      allocation: { read: async () => state },
+      wrapper: {
+        bound: () => socket,
+        send: () => true,
+      },
+      stop: { inFlight: () => false },
+      prepare: { ready: () => true },
+      io: { request: async () => ({ ok: true as const, result: null }) },
+      workspace: { networkSecretGrants: () => undefined },
+    };
+    const platform = {
+      sandboxId: 'sbx-test',
+      enqueue: async <T>(task: () => Promise<T>): Promise<T> => await task(),
+      reschedule: async () => {},
+    };
+    const processes = new WorkspaceProcesses(platform as never, db, owners as never);
+    statements.length = 0;
+
+    const result = await processes.signal({ processId: 'signal-target', signal: 'TERM' });
+
+    expect(result).toEqual({ ok: true });
+    const selects = statements.filter(statement => /^\s*select\b/i.test(statement.sql));
+    for (const statement of selects) expect(statement.sql).not.toMatch(/argv_json/i);
+    expect(
+      selects.some(
+        statement =>
+          /sandbox_processes/i.test(statement.sql) &&
+          /allocation_generation/i.test(statement.sql) &&
+          !/argv_json/i.test(statement.sql)
+      )
+    ).toBe(true);
   });
 });
 

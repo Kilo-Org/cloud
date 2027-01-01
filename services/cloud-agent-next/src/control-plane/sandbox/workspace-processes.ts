@@ -21,6 +21,7 @@ import {
   nextRunningSandboxProcessSignalExpiry,
   pendingSandboxProcessSignals,
   readSandboxProcess,
+  readSandboxProcessControl,
   readSandboxProcessStatus,
   recordSandboxProcessSignal,
   recordSandboxProcessStart,
@@ -123,7 +124,7 @@ export class WorkspaceProcesses {
     | { ok: false; error: ControlPlaneRequestError }
   > {
     const workspace = readWorkspaceSpec(this.db);
-    if (!workspaceMutable(this.db))
+    if (workspace?.desiredState === 'deleted')
       return {
         ok: false,
         error: {
@@ -164,8 +165,10 @@ export class WorkspaceProcesses {
         startedAt: Date.now(),
       };
       const existing = classifySandboxProcessStart(this.db, start);
-      if (existing === null && countLiveSandboxProcesses(this.db) >= SANDBOX_PROCESS_INVENTORY_MAX)
-        return { kind: 'capacity' as const };
+      if (existing === null) {
+        const live = countLiveSandboxProcesses(this.db);
+        if (live >= SANDBOX_PROCESS_INVENTORY_MAX) return { kind: 'capacity' as const, live };
+      }
       if (
         existing === null &&
         (!this.owners.prepare.ready(workspace?.allocationGeneration) ||
@@ -191,7 +194,7 @@ export class WorkspaceProcesses {
     if (recorded.kind === 'capacity') {
       logControlDiagnostic('sandbox_v1_process_capacity_refused', {
         sandboxId: this.platform.sandboxId,
-        live: countLiveSandboxProcesses(this.db),
+        live: recorded.live,
       });
       return {
         ok: false,
@@ -250,7 +253,7 @@ export class WorkspaceProcesses {
       if (refused) {
         await this.platform.enqueue(async () => deleteSandboxProcess(this.db, input.processId));
       } else {
-        const status = readSandboxProcess(this.db, input.processId)?.status;
+        const status = readSandboxProcessStatus(this.db, input.processId)?.status;
         if (status === 'running' || status === 'exited')
           return { ok: true, processId: input.processId, replayed: false };
       }
@@ -287,7 +290,7 @@ export class WorkspaceProcesses {
             retryable: true,
           },
         };
-      const record = readSandboxProcess(this.db, input.processId);
+      const record = readSandboxProcessControl(this.db, input.processId);
       if (
         record === null ||
         state.allocationId === null ||
@@ -445,19 +448,23 @@ export class WorkspaceProcesses {
       }
       await this.sendCredit(processId, creditBytes);
       const deadline = Date.now() + (input.timeoutMs ?? 5 * 60_000) + 5_000;
-      const exit = await new Promise<SandboxProcessRecord['status'] | null>(resolve => {
+      const exitStatus = await new Promise<SandboxProcessStatus | null>(resolve => {
         let timer: ReturnType<typeof setTimeout> | null = null;
-        const finish = () => {
+        let settled = false;
+        const finish = (status?: SandboxProcessStatus | null) => {
+          if (settled) return;
+          settled = true;
           if (timer !== null) clearTimeout(timer);
           collector.settle = null;
-          resolve(readSandboxProcess(this.db, processId)?.status ?? null);
+          resolve(status === undefined ? readSandboxProcessStatus(this.db, processId) : status);
         };
-        collector.settle = finish;
-        timer = setTimeout(finish, Math.max(1, deadline - Date.now()));
-        const record = readSandboxProcess(this.db, processId);
-        if (record === null || record.status === 'exited' || record.status === 'lost') finish();
+        collector.settle = () => finish();
+        timer = setTimeout(() => finish(), Math.max(1, deadline - Date.now()));
+        const current = readSandboxProcessStatus(this.db, processId);
+        if (current === null || current.status === 'exited' || current.status === 'lost')
+          finish(current);
       });
-      const record = readSandboxProcess(this.db, processId);
+      const record = exitStatus;
       const stdout = collector.stdout.join('');
       const stderr = collector.stderr.join('');
       // Output left in the ring behind an exhausted credit window is incomplete
@@ -475,7 +482,7 @@ export class WorkspaceProcesses {
       logControlDiagnostic('sandbox_v1_exec_finished', {
         sandboxId: this.platform.sandboxId,
         processId,
-        status: exit ?? 'unknown',
+        status: record?.status ?? 'unknown',
         exitCode: record?.exitCode ?? null,
         bytes: collector.bytes,
         truncated: incomplete,
@@ -549,9 +556,9 @@ export class WorkspaceProcesses {
   private async sendCredit(processId: string, bytes: number): Promise<void> {
     const state = await this.owners.allocation.read();
     const socket = this.owners.wrapper.bound(state);
-    const record = readSandboxProcess(this.db, processId);
+    if (socket === null) return;
+    const record = readSandboxProcessControl(this.db, processId);
     if (
-      socket === null ||
       record === null ||
       !workspaceMutable(this.db) ||
       (record.allocationGeneration !== null && record.allocationGeneration !== state.allocationId)

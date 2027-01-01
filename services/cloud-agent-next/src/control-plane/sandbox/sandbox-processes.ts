@@ -1,6 +1,9 @@
-import { and, eq, gt, inArray, isNotNull, isNull, lt, ne, or, sql } from 'drizzle-orm';
+import { and, desc, eq, gt, inArray, isNotNull, isNull, lt, ne, or, sql } from 'drizzle-orm';
 import type { drizzle } from 'drizzle-orm/durable-sqlite';
-import type { SandboxProcessInventoryEntry } from '../../shared/control-plane-protocol.js';
+import {
+  SANDBOX_PROCESS_INVENTORY_MAX,
+  type SandboxProcessInventoryEntry,
+} from '../../shared/control-plane-protocol.js';
 import { sandboxProcesses as sandboxProcessesTable } from './sqlite-schema.js';
 
 export type SandboxProcessDatabase = ReturnType<typeof drizzle>;
@@ -10,6 +13,8 @@ const STARTING_GRACE_MS = 60_000;
 const TERMINAL_RETENTION_MS = 24 * 60 * 60_000;
 const TERMINAL_PRUNE_INTERVAL_MS = 5 * 60_000;
 const LIVE_PROCESS_STATES = ['starting', 'running'];
+/** Bounded inventory slice: all live rows (at most the admission cap) plus recent terminal rows. */
+const SANDBOX_PROCESS_LIST_LIMIT = Math.max(200, SANDBOX_PROCESS_INVENTORY_MAX);
 
 /** Last time each database pruned terminal rows from the heartbeat path. */
 const lastTerminalPruneAt = new WeakMap<SandboxProcessDatabase, number>();
@@ -115,25 +120,127 @@ export function readSandboxProcessStatus(
   };
 }
 
+export type SandboxProcessControl = Pick<SandboxProcessRecord, 'status' | 'allocationGeneration'>;
+
+/** Reads only the lifecycle state and allocation generation by primary key, without parsing argv. */
+export function readSandboxProcessControl(
+  db: SandboxProcessDatabase,
+  pid: string
+): SandboxProcessControl | null {
+  const row = db
+    .select({
+      status: sandboxProcessesTable.status,
+      allocationGeneration: sandboxProcessesTable.allocation_generation,
+    })
+    .from(sandboxProcessesTable)
+    .where(eq(sandboxProcessesTable.pid, pid))
+    .get();
+  if (row === undefined) return null;
+  return {
+    status: row.status as SandboxProcessRecordState,
+    allocationGeneration: row.allocationGeneration,
+  };
+}
+
+export type SandboxProcessStartRecord = Pick<
+  SandboxProcessRecord,
+  'pid' | 'idempotencyKey' | 'requestSha256' | 'status'
+>;
+
+const sandboxProcessStartColumns = {
+  pid: sandboxProcessesTable.pid,
+  idempotencyKey: sandboxProcessesTable.idempotency_key,
+  requestSha256: sandboxProcessesTable.request_sha256,
+  status: sandboxProcessesTable.status,
+};
+
+function projectSandboxProcessStart(row: {
+  pid: string;
+  idempotencyKey: string | null;
+  requestSha256: string | null;
+  status: string;
+}): SandboxProcessStartRecord {
+  return {
+    pid: row.pid,
+    idempotencyKey: row.idempotencyKey,
+    requestSha256: row.requestSha256,
+    status: row.status as SandboxProcessRecordState,
+  };
+}
+
+function readSandboxProcessStart(
+  db: SandboxProcessDatabase,
+  pid: string
+): SandboxProcessStartRecord | null {
+  const row = db
+    .select(sandboxProcessStartColumns)
+    .from(sandboxProcessesTable)
+    .where(eq(sandboxProcessesTable.pid, pid))
+    .get();
+  return row === undefined ? null : projectSandboxProcessStart(row);
+}
+
 /** The process a client idempotency key already names, or null. */
 function findSandboxProcessByIdempotencyKey(
   db: SandboxProcessDatabase,
   idempotencyKey: string
-): SandboxProcessRecord | null {
+): SandboxProcessStartRecord | null {
   const row = db
-    .select()
+    .select(sandboxProcessStartColumns)
     .from(sandboxProcessesTable)
     .where(eq(sandboxProcessesTable.idempotency_key, idempotencyKey))
     .get();
-  return row === undefined ? null : toRecord(row);
+  return row === undefined ? null : projectSandboxProcessStart(row);
 }
 
 export function listSandboxProcesses(db: SandboxProcessDatabase): SandboxProcessRecord[] {
   return db
-    .select()
+    .select({
+      pid: sandboxProcessesTable.pid,
+      idempotencyKey: sandboxProcessesTable.idempotency_key,
+      requestSha256: sandboxProcessesTable.request_sha256,
+      cwd: sandboxProcessesTable.cwd,
+      status: sandboxProcessesTable.status,
+      allocationGeneration: sandboxProcessesTable.allocation_generation,
+      startedAt: sandboxProcessesTable.started_at,
+      endedAt: sandboxProcessesTable.ended_at,
+      exitCode: sandboxProcessesTable.exit_code,
+      signal: sandboxProcessesTable.signal,
+      timedOut: sandboxProcessesTable.timed_out,
+      error: sandboxProcessesTable.error,
+      lastSeq: sandboxProcessesTable.last_seq,
+      pendingSignal: sandboxProcessesTable.pending_signal,
+      pendingSignalExpiresAt: sandboxProcessesTable.pending_signal_expires_at,
+      pendingSignalRequestId: sandboxProcessesTable.pending_signal_request_id,
+      updatedAt: sandboxProcessesTable.updated_at,
+    })
     .from(sandboxProcessesTable)
+    .orderBy(
+      sql`case when ${sandboxProcessesTable.status} in ('starting', 'running') then 0 else 1 end`,
+      desc(sandboxProcessesTable.started_at)
+    )
+    .limit(SANDBOX_PROCESS_LIST_LIMIT)
     .all()
-    .map(toRecord)
+    .map(row => ({
+      pid: row.pid,
+      idempotencyKey: row.idempotencyKey,
+      requestSha256: row.requestSha256,
+      argv: [],
+      cwd: row.cwd,
+      status: row.status as SandboxProcessRecordState,
+      allocationGeneration: row.allocationGeneration,
+      startedAt: row.startedAt,
+      endedAt: row.endedAt,
+      exitCode: row.exitCode,
+      signal: row.signal,
+      timedOut: row.timedOut,
+      error: row.error,
+      lastSeq: row.lastSeq,
+      pendingSignal: row.pendingSignal,
+      pendingSignalExpiresAt: row.pendingSignalExpiresAt,
+      pendingSignalRequestId: row.pendingSignalRequestId,
+      updatedAt: row.updatedAt,
+    }))
     .sort((left, right) => (left.startedAt ?? 0) - (right.startedAt ?? 0));
 }
 
@@ -277,11 +384,11 @@ export function classifySandboxProcessStart(
   db: SandboxProcessDatabase,
   input: Pick<RecordProcessStartInput, 'pid' | 'idempotencyKey' | 'requestSha256' | 'startedAt'>
 ):
-  | { kind: 'replayed'; record: SandboxProcessRecord }
-  | { kind: 'conflict'; existing: SandboxProcessRecord }
+  | { kind: 'replayed'; record: SandboxProcessStartRecord }
+  | { kind: 'conflict'; existing: SandboxProcessStartRecord }
   | null {
   pruneTerminalSandboxProcesses(db, input.startedAt);
-  const existing = readSandboxProcess(db, input.pid);
+  const existing = readSandboxProcessStart(db, input.pid);
   if (existing !== null && existing.idempotencyKey !== input.idempotencyKey)
     return { kind: 'conflict', existing };
   const record =
@@ -302,8 +409,7 @@ export function recordSandboxProcessStart(
   db: SandboxProcessDatabase,
   input: RecordProcessStartInput
 ): { kind: 'created'; record: SandboxProcessRecord } {
-  const record = db
-    .insert(sandboxProcessesTable)
+  db.insert(sandboxProcessesTable)
     .values({
       pid: input.pid,
       idempotency_key: input.idempotencyKey,
@@ -322,17 +428,37 @@ export function recordSandboxProcessStart(
       pending_signal_request_id: null,
       updated_at: input.startedAt,
     })
-    .returning()
-    .get();
-  if (record === undefined) throw new Error(`Sandbox process ${input.pid} was not recorded`);
-  return { kind: 'created', record: toRecord(record) };
+    .run();
+  return {
+    kind: 'created',
+    record: {
+      pid: input.pid,
+      idempotencyKey: input.idempotencyKey,
+      requestSha256: input.requestSha256,
+      argv: input.argv,
+      cwd: input.cwd,
+      status: 'starting',
+      allocationGeneration: input.allocationGeneration,
+      startedAt: input.startedAt,
+      endedAt: null,
+      exitCode: null,
+      signal: null,
+      timedOut: false,
+      error: null,
+      lastSeq: 0,
+      pendingSignal: null,
+      pendingSignalExpiresAt: null,
+      pendingSignalRequestId: null,
+      updatedAt: input.startedAt,
+    },
+  };
 }
 
 export function markSandboxProcessRunning(
   db: SandboxProcessDatabase,
   pid: string,
   allocationId?: string
-): SandboxProcessRecord | null {
+): void {
   const now = Date.now();
   const transitionable =
     allocationId === undefined
@@ -344,8 +470,7 @@ export function markSandboxProcessRunning(
             eq(sandboxProcessesTable.allocation_generation, allocationId)
           )
         );
-  const updated = db
-    .update(sandboxProcessesTable)
+  db.update(sandboxProcessesTable)
     .set({
       status: 'running',
       started_at: sql<number | null>`coalesce(${sandboxProcessesTable.started_at}, ${now})`,
@@ -353,9 +478,7 @@ export function markSandboxProcessRunning(
       updated_at: now,
     })
     .where(and(eq(sandboxProcessesTable.pid, pid), transitionable))
-    .returning()
-    .get();
-  return updated === undefined ? readSandboxProcess(db, pid) : toRecord(updated);
+    .run();
 }
 
 export function recordSandboxProcessOutput(

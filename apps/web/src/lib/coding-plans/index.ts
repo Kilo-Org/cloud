@@ -1104,7 +1104,9 @@ export async function queueAvailableInventoryForRevocation(
     );
   }
 
-  // Claims up to `count` unassigned, never-issued rows the same way
+  // Claims up to `count` available unassigned rows that no live subscription
+  // references (including recycled rows whose old subscription was canceled)
+  // the same way
   // subscribeToCodingPlan claims one: a raw UPDATE against a
   // WHERE id IN (SELECT ... FOR UPDATE SKIP LOCKED) subquery, generalized
   // from LIMIT 1 to LIMIT count; SKIP LOCKED lets this run safely alongside

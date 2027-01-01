@@ -17,9 +17,10 @@ export const LINKING_COOKIE_NAME = 'account-linking-session';
 const LINKING_COOKIE_MAX_AGE = 60 * 15; // 15 minutes
 const LINKING_TOKEN_PURPOSE = 'account-linking';
 
-// The linking cookie is signed with its own key derived from the NextAuth secret
-// (`purpose-jwt-secret.ts`); a cookie minted before that key separation is
-// signed with the shared secret itself, so the claims still carry their own
+// The linking cookie is signed with its own HKDF-SHA-256 purpose-derived key
+// from the NextAuth secret and carries the `hkdf-v1` key id
+// (`purpose-jwt-secret.ts`). Verification requires that key id and the derived
+// key, with no fallback to the raw secret, so the claims still carry their own
 // purpose and pass a strict shape check before a callback may act on them.
 //
 // The link belongs to the browser session that started it: the cookie carries

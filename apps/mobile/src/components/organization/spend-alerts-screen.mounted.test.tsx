@@ -702,6 +702,100 @@ describe('SpendAlertsScreen foreground refresh', () => {
     // matches, so the refresh would be a silent no-op.
     expect(vi.mocked(useRouteForegroundRefresh)).toHaveBeenCalledWith([[['spendAlerts']]]);
   });
+
+  it('rebases a clean form onto a newer server payload', async () => {
+    const { renderer, queryClient } = await mountLoaded();
+
+    act(() => {
+      queryClient.setQueryData(
+        ['spendAlerts', 'get', {}],
+        settingsFixture({
+          rules: [
+            thresholdRule({
+              threshold: 50,
+              windowHours: 168,
+              emailEnabled: false,
+              pushEnabled: true,
+            }),
+            anomalyRule({
+              multiplierBasisPoints: 350,
+              emailEnabled: false,
+              pushEnabled: true,
+            }),
+          ],
+        })
+      );
+    });
+
+    await waitFor(() => fieldByLabel(renderer, LIMIT).props.defaultValue === '50');
+    expect(fieldByLabel(renderer, MULTIPLIER).props.defaultValue).toBe('3.5');
+    expect(byType(renderer, 'SegmentedControl')[0]?.props.value).toBe('168');
+    expect(channelSwitches(renderer, i18n.t('common.email'))[0]?.props.value).toBe(false);
+    expect(channelSwitches(renderer, i18n.t('notifications.push'))[0]?.props.value).toBe(true);
+
+    press(buttonByVariant(renderer));
+    await waitFor(() => saveMutationFn.mock.calls.length === 1);
+    expect(saveMutationFn.mock.calls[0]?.[0]).toMatchObject({
+      rules: [
+        expect.objectContaining({
+          kind: 'threshold',
+          threshold: 50,
+          windowHours: 168,
+          emailEnabled: false,
+          pushEnabled: true,
+        }),
+        expect.objectContaining({
+          kind: 'anomaly',
+          multiplierBasisPoints: 350,
+          emailEnabled: false,
+          pushEnabled: true,
+        }),
+      ],
+    });
+  });
+
+  it('keeps local edits when a newer server payload arrives', async () => {
+    const { renderer, queryClient } = await mountLoaded();
+
+    type(renderer, LIMIT, '40');
+    toggle(channelSwitches(renderer, i18n.t('common.email'))[0], false);
+
+    act(() => {
+      queryClient.setQueryData(
+        ['spendAlerts', 'get', {}],
+        settingsFixture({
+          rules: [
+            thresholdRule({
+              threshold: 99,
+              windowHours: 720,
+              emailEnabled: true,
+              pushEnabled: true,
+            }),
+            anomalyRule({ multiplierBasisPoints: 500, emailEnabled: true }),
+          ],
+        })
+      );
+    });
+
+    expect(fieldByLabel(renderer, LIMIT).props.defaultValue).toBe('40');
+    expect(fieldByLabel(renderer, MULTIPLIER).props.defaultValue).toBe('2');
+    expect(byType(renderer, 'SegmentedControl')[0]?.props.value).toBe('24');
+    expect(channelSwitches(renderer, i18n.t('common.email'))[0]?.props.value).toBe(false);
+
+    press(buttonByVariant(renderer));
+    await waitFor(() => saveMutationFn.mock.calls.length === 1);
+    expect(saveMutationFn.mock.calls[0]?.[0]).toMatchObject({
+      rules: [
+        expect.objectContaining({
+          kind: 'threshold',
+          threshold: 40,
+          windowHours: 24,
+          emailEnabled: false,
+        }),
+        expect.objectContaining({ kind: 'anomaly', multiplierBasisPoints: 200 }),
+      ],
+    });
+  });
 });
 
 describe('SpendAlertsScreen retryable states', () => {

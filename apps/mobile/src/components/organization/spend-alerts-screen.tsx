@@ -387,6 +387,33 @@ function SpendAlertsForm({
   const thresholdRef = useRef(restored?.threshold ?? storedThresholdText);
   const multiplierRef = useRef(restored?.multiplier ?? storedMultiplierText);
 
+  // The last server-derived baseline this form adopted. A foreground refresh
+  // can deliver a newer payload, so the form compares each payload against it
+  // and rebases the clean form onto the new server values.
+  const serverBaseline = JSON.stringify({
+    enabled: storedEnabled,
+    threshold:
+      threshold == null
+        ? null
+        : [
+            threshold.enabled,
+            threshold.threshold,
+            threshold.windowHours,
+            threshold.emailEnabled,
+            threshold.pushEnabled,
+          ],
+    anomaly:
+      anomaly == null
+        ? null
+        : [
+            anomaly.enabled,
+            anomaly.multiplierBasisPoints,
+            anomaly.emailEnabled,
+            anomaly.pushEnabled,
+          ],
+  });
+  const serverBaselineRef = useRef(serverBaseline);
+
   const [enabled, setEnabled] = useState(restored?.enabled ?? storedEnabled);
   const [thresholdEnabled, setThresholdEnabled] = useState(
     restored?.thresholdEnabled ?? threshold?.enabled ?? true
@@ -441,6 +468,44 @@ function SpendAlertsForm({
   const [formKey, setFormKey] = useState(0);
   const touchedRef = useRef(false);
   const restoredAppliedRef = useRef(restored != null);
+  useEffect(() => {
+    if (serverBaselineRef.current === serverBaseline) {
+      return;
+    }
+    serverBaselineRef.current = serverBaseline;
+    // A form with local edits or a restored draft keeps what the person has
+    // on screen; only an untouched form without a draft adopts the new row.
+    if (touchedRef.current || restoredAppliedRef.current || restored != null) {
+      return;
+    }
+    thresholdRef.current = storedThresholdText;
+    multiplierRef.current = storedMultiplierText;
+    const nextEnabled = storedEnabled;
+    const nextThresholdEnabled = threshold?.enabled ?? true;
+    const nextAnomalyEnabled = anomaly?.enabled ?? true;
+    setEnabled(nextEnabled);
+    setThresholdEnabled(nextThresholdEnabled);
+    setThresholdEmail(threshold?.emailEnabled ?? true);
+    setThresholdPush(threshold?.pushEnabled ?? false);
+    setWindowOption(windowOptionFor(threshold?.windowHours));
+    setAnomalyEnabled(nextAnomalyEnabled);
+    setAnomalyEmail(anomaly?.emailEnabled ?? true);
+    setAnomalyPush(anomaly?.pushEnabled ?? false);
+    setCanSave(
+      !nextEnabled ||
+        ((!nextThresholdEnabled || parseThreshold(storedThresholdText) != null) &&
+          (!nextAnomalyEnabled || parseMultiplier(storedMultiplierText) != null))
+    );
+    setFormKey(key => key + 1);
+  }, [
+    serverBaseline,
+    storedThresholdText,
+    storedMultiplierText,
+    storedEnabled,
+    threshold,
+    anomaly,
+    restored,
+  ]);
   useEffect(() => {
     if (restored == null || touchedRef.current || restoredAppliedRef.current) {
       return;

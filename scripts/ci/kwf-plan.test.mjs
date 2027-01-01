@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import {
   chmodSync,
   existsSync,
@@ -1956,77 +1956,76 @@ test('uts-postgres tasks run the normal profile without sidecar services', () =>
   }
 });
 
-test(
-  'CLI parses chunked stdin JSON without EAGAIN',
-  { skip: process.platform === 'win32' },
-  async () => {
-    const script = join(repoRoot, 'scripts/ci/kwf-plan.mjs');
-    const payload = JSON.stringify({ version: 1, tasks: [] });
-    let child = null;
-    let pendingTimer = null;
-    try {
-      child = spawn(
-        'python3',
-        [
-          '-c',
-          'import os, sys; os.set_blocking(0, False); os.execvp(sys.argv[1], sys.argv[1:])',
-          process.execPath,
-          script,
-          '--check',
-        ],
-        { stdio: ['pipe', 'pipe', 'pipe'] }
-      );
-      let childError = null;
-      let stdout = '';
-      let stderr = '';
-      const delay = ms =>
-        new Promise(resolveDelay => {
-          pendingTimer = setTimeout(() => {
-            pendingTimer = null;
-            resolveDelay();
-          }, ms);
-        });
-      child.stdout.setEncoding('utf8');
-      child.stderr.setEncoding('utf8');
-      child.stdout.on('data', chunk => {
-        stdout += chunk;
+const python3Unavailable =
+  process.platform === 'win32' || spawnSync('python3', ['--version']).status !== 0;
+
+test('CLI parses chunked stdin JSON without EAGAIN', { skip: python3Unavailable }, async () => {
+  const script = join(repoRoot, 'scripts/ci/kwf-plan.mjs');
+  const payload = JSON.stringify({ version: 1, tasks: [] });
+  let child = null;
+  let pendingTimer = null;
+  try {
+    child = spawn(
+      'python3',
+      [
+        '-c',
+        'import os, sys; os.set_blocking(0, False); os.execvp(sys.argv[1], sys.argv[1:])',
+        process.execPath,
+        script,
+        '--check',
+      ],
+      { stdio: ['pipe', 'pipe', 'pipe'] }
+    );
+    let childError = null;
+    let stdout = '';
+    let stderr = '';
+    const delay = ms =>
+      new Promise(resolveDelay => {
+        pendingTimer = setTimeout(() => {
+          pendingTimer = null;
+          resolveDelay();
+        }, ms);
       });
-      child.stderr.on('data', chunk => {
-        stderr += chunk;
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
+    child.stdout.on('data', chunk => {
+      stdout += chunk;
+    });
+    child.stderr.on('data', chunk => {
+      stderr += chunk;
+    });
+    child.stdin.on('error', () => {});
+    const exited = new Promise(resolveExit => {
+      let settled = false;
+      const finish = result => {
+        if (settled) return;
+        settled = true;
+        resolveExit(result);
+      };
+      child.on('error', error => {
+        childError ??= error;
+        finish({ code: null });
       });
-      child.stdin.on('error', () => {});
-      const exited = new Promise(resolveExit => {
-        let settled = false;
-        const finish = result => {
-          if (settled) return;
-          settled = true;
-          resolveExit(result);
-        };
-        child.on('error', error => {
-          childError ??= error;
-          finish({ code: null });
-        });
-        child.on('close', code => finish({ code }));
-      });
-      const mid = Math.floor(payload.length / 2);
-      await delay(500);
-      if (childError) throw childError;
-      child.stdin.write(payload.slice(0, mid));
-      await delay(30);
-      if (childError) throw childError;
-      child.stdin.write(payload.slice(mid));
-      await delay(30);
-      if (childError) throw childError;
-      child.stdin.end();
-      const { code } = await exited;
-      if (childError) throw childError;
-      assert.equal(code, 1);
-      assert.doesNotMatch(stderr, /EAGAIN/);
-      assert.match(stderr, /^invalid: /m);
-      assert.equal(stdout, '');
-    } finally {
-      clearTimeout(pendingTimer);
-      if (child && child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
-    }
+      child.on('close', code => finish({ code }));
+    });
+    const mid = Math.floor(payload.length / 2);
+    await delay(500);
+    if (childError) throw childError;
+    child.stdin.write(payload.slice(0, mid));
+    await delay(30);
+    if (childError) throw childError;
+    child.stdin.write(payload.slice(mid));
+    await delay(30);
+    if (childError) throw childError;
+    child.stdin.end();
+    const { code } = await exited;
+    if (childError) throw childError;
+    assert.equal(code, 1);
+    assert.doesNotMatch(stderr, /EAGAIN/);
+    assert.match(stderr, /^invalid: /m);
+    assert.equal(stdout, '');
+  } finally {
+    clearTimeout(pendingTimer);
+    if (child && child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
   }
-);
+});

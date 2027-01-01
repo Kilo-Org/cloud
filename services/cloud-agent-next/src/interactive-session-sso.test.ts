@@ -24,9 +24,9 @@ const {
   withInteractiveSessionSso,
 } = await import('./interactive-session-sso.js');
 
-const ORG_A = '00000000-0000-4000-8000-000000000001';
-const ORG_B = '00000000-0000-4000-8000-000000000002';
-const ORG_C = '00000000-0000-4000-8000-000000000003';
+const ORG_A = '00000000-0000-4000-8000-00000000000a';
+const ORG_B = '00000000-0000-4000-8000-00000000000b';
+const ORG_C = '00000000-0000-4000-8000-00000000000c';
 const PARENT_A = '00000000-0000-4000-8000-000000000004';
 const PARENT_B = '00000000-0000-4000-8000-000000000005';
 
@@ -555,34 +555,30 @@ describe('interactive session SSO request scope', () => {
       { id: 'b', organizationId: ORG_B },
     ];
 
-    mocks.getWorkerDb.mockImplementationOnce(() => {
-      throw setupError;
-    });
-    await expect(
-      withInteractiveSessionSso({ amr: ['oauth'] }, () =>
+    await withInteractiveSessionSso({ amr: ['oauth'] }, async () => {
+      mocks.getWorkerDb.mockImplementationOnce(() => {
+        throw setupError;
+      });
+      await expect(
         filterInteractiveSessionSso(env, batchedItems, item => item.organizationId)
-      )
-    ).rejects.toMatchObject({
-      code: 'SERVICE_UNAVAILABLE',
-      message: 'Organization SSO policy is unavailable',
-      cause: setupError,
-    });
+      ).rejects.toMatchObject({
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'Organization SSO policy is unavailable',
+        cause: setupError,
+      });
 
-    mocks.getWorkerDb.mockImplementationOnce(() => {
-      throw setupError;
-    });
-    await expect(
-      withInteractiveSessionSso({ amr: ['oauth'] }, () => requireInteractiveSessionSso(env, ORG_A))
-    ).rejects.toMatchObject({
-      code: 'SERVICE_UNAVAILABLE',
-      message: 'Organization SSO policy is unavailable',
-      cause: setupError,
-    });
+      mocks.getWorkerDb.mockImplementationOnce(() => {
+        throw setupError;
+      });
+      await expect(requireInteractiveSessionSso(env, ORG_A)).rejects.toMatchObject({
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'Organization SSO policy is unavailable',
+        cause: setupError,
+      });
 
-    mocks.admitsOrganizationCredentialMock.mockResolvedValue(true);
-    await expect(
-      withInteractiveSessionSso({ amr: ['oauth'] }, () => requireInteractiveSessionSso(env, ORG_A))
-    ).resolves.toBeUndefined();
+      mocks.admitsOrganizationCredentialMock.mockResolvedValue(true);
+      await expect(requireInteractiveSessionSso(env, ORG_A)).resolves.toBeUndefined();
+    });
     expect(mocks.getWorkerDb).toHaveBeenCalledTimes(3);
   });
 

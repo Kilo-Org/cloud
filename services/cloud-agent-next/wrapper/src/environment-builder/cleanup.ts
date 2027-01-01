@@ -39,15 +39,17 @@ export async function stopOtherProcesses(
   if (pid !== 1) throw new Error('Refusing to stop processes outside a builder container');
   const kill = deps.kill ?? ((target, signal) => process.kill(target, signal));
   const sleep = deps.sleep ?? (ms => new Promise(resolve => setTimeout(resolve, ms)));
-  const signalAll = (signal: NodeJS.Signals): void => {
+  const signalAll = (signal: NodeJS.Signals): boolean => {
     try {
       kill(-1, signal);
+      return true;
     } catch (error) {
       // ESRCH: no other process exists.
       if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error;
+      return false;
     }
   };
-  signalAll('SIGTERM');
+  if (!signalAll('SIGTERM')) return;
   await sleep(STOP_GRACE_MS);
   signalAll('SIGKILL');
 }

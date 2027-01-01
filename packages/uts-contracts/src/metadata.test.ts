@@ -39,10 +39,20 @@ describe('ProtectedResourceMetadataSchema (RFC 9728 section 2)', () => {
   });
 
   it.each([
+    ['a query component', 'https://api.kilo.ai?version=1'],
+    ['an encoded fragment delimiter', 'https://api.kilo.ai/%23section'],
+  ])('accepts a resource URI with %s', (_name, resource) => {
+    expect(ProtectedResourceMetadataSchema.parse({ resource })).toEqual({ resource });
+  });
+
+  it.each([
     ['missing resource', {}],
     ['empty document', { resource: undefined }],
     ['non-URL resource', { resource: 'not a url' }],
     ['empty resource', { resource: '' }],
+    ['resource with a fragment', { resource: 'https://api.kilo.ai#section' }],
+    ['resource with a trailing fragment delimiter', { resource: 'https://api.kilo.ai#' }],
+    ['resource with a host fragment', { resource: 'https://api.kilo.ai:443#section' }],
     ['empty authorization_servers', { resource: RESOURCE, authorization_servers: [] }],
     ['invalid authorization_servers entry', { resource: RESOURCE, authorization_servers: ['x'] }],
     ['non-string scope', { resource: RESOURCE, scopes_supported: [1] }],

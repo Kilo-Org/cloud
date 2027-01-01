@@ -1079,6 +1079,90 @@ describe('reconcileReviewListFirstPage', () => {
     expect(setQueryDataMock).not.toHaveBeenCalled();
   });
 
+  it('carries a mutation refresh through a superseding focus reconciliation', async () => {
+    const existing = asListCache(
+      [makePageWithIds(['a', 'b'], true), makePageWithIds(['c', 'd'])],
+      [null, { createdAt: '2026-01-01T00:00:00.123456Z', id: 'b' }]
+    );
+    const fresh = makePageWithIds(['a', 'b'], true);
+    const mutationPage = Promise.withResolvers<ReviewPage>();
+    const focusPage = Promise.withResolvers<ReviewPage>();
+    getQueryDataMock.mockReturnValue(existing);
+    listForUserQueryMock
+      .mockImplementationOnce(() => mutationPage.promise)
+      .mockImplementationOnce(() => focusPage.promise);
+    const queryClient = queryClientStub();
+
+    const mutation = reconcileReviewListForMutation(queryClient, LIST_KEY, {
+      scope: 'personal',
+      reviewId: 'c',
+    });
+    const focus = reconcileReviewListFirstPage(queryClient, LIST_KEY, 'personal');
+    focusPage.resolve(fresh);
+    await focus;
+
+    expect(refetchQueriesMock).toHaveBeenCalledWith({ queryKey: LIST_KEY, exact: true });
+    expect(setQueryDataMock).not.toHaveBeenCalled();
+
+    mutationPage.resolve(fresh);
+    await mutation;
+    expect(setQueryDataMock).not.toHaveBeenCalled();
+  });
+
+  it('keeps the mutation refresh pending when the mutation settles before the superseding focus', async () => {
+    const existing = asListCache(
+      [makePageWithIds(['a', 'b'], true), makePageWithIds(['c', 'd'])],
+      [null, { createdAt: '2026-01-01T00:00:00.123456Z', id: 'b' }]
+    );
+    const fresh = makePageWithIds(['a', 'b'], true);
+    const mutationPage = Promise.withResolvers<ReviewPage>();
+    const focusPage = Promise.withResolvers<ReviewPage>();
+    getQueryDataMock.mockReturnValue(existing);
+    listForUserQueryMock
+      .mockImplementationOnce(() => mutationPage.promise)
+      .mockImplementationOnce(() => focusPage.promise);
+    const queryClient = queryClientStub();
+
+    const mutation = reconcileReviewListForMutation(queryClient, LIST_KEY, {
+      scope: 'personal',
+      reviewId: 'c',
+    });
+    const focus = reconcileReviewListFirstPage(queryClient, LIST_KEY, 'personal');
+    mutationPage.resolve(fresh);
+    await mutation;
+    expect(refetchQueriesMock).not.toHaveBeenCalled();
+
+    focusPage.resolve(fresh);
+    await focus;
+
+    expect(refetchQueriesMock).toHaveBeenCalledWith({ queryKey: LIST_KEY, exact: true });
+    expect(setQueryDataMock).not.toHaveBeenCalled();
+  });
+
+  it('refetches retained pages when a probe write lands during a mutation reconcile', async () => {
+    const existing = asListCache(
+      [makePageWithIds(['a', 'b'], true), makePageWithIds(['c', 'd'])],
+      [null, { createdAt: '2026-01-01T00:00:00.123456Z', id: 'b' }]
+    );
+    const probeMerged = asListCache(
+      [makePageWithIds(['a', 'b'], true), makePageWithIds(['c', 'd'])],
+      [null, { createdAt: '2026-01-01T00:00:00.123456Z', id: 'b' }]
+    );
+    const mutationPage = Promise.withResolvers<ReviewPage>();
+    getQueryDataMock.mockReturnValueOnce(existing).mockReturnValue(probeMerged);
+    listForUserQueryMock.mockImplementationOnce(() => mutationPage.promise);
+
+    const mutation = reconcileReviewListForMutation(queryClientStub(), LIST_KEY, {
+      scope: 'personal',
+      reviewId: 'c',
+    });
+    mutationPage.resolve(makePageWithIds(['a', 'b'], true));
+    await mutation;
+
+    expect(refetchQueriesMock).toHaveBeenCalledWith({ queryKey: LIST_KEY, exact: true });
+    expect(setQueryDataMock).not.toHaveBeenCalled();
+  });
+
   it('keeps the page-one merge when the mutation target is not in the retained cache', async () => {
     const existing = asListCache(
       [makePageWithIds(['a', 'b'], true), makePageWithIds(['c'])],

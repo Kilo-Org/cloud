@@ -459,6 +459,63 @@ export function useReviewDetail(reviewId: string) {
  */
 const reconcileAttempts = new WeakMap<QueryClient, Map<string, object>>();
 
+/**
+ * Review ids whose retained-page refresh is still owed for a list query.
+ * Carried across overlapping reconciliation attempts so a superseding
+ * foreground/focus refresh or a page-one probe write cannot drop the later
+ * page refresh that a mutation reconciliation started.
+ */
+const reconcilePendingMutations = new WeakMap<QueryClient, Map<string, Set<string>>>();
+
+function addPendingReconcileMutation(
+  queryClient: QueryClient,
+  listQueryKey: readonly unknown[],
+  reviewId: string
+): void {
+  const key = JSON.stringify(listQueryKey);
+  let byKey = reconcilePendingMutations.get(queryClient);
+  if (byKey === undefined) {
+    byKey = new Map();
+    reconcilePendingMutations.set(queryClient, byKey);
+  }
+  let pending = byKey.get(key);
+  if (pending === undefined) {
+    pending = new Set();
+    byKey.set(key, pending);
+  }
+  pending.add(reviewId);
+}
+
+function pendingReconcileMutations(
+  queryClient: QueryClient,
+  listQueryKey: readonly unknown[]
+): string[] {
+  const key = JSON.stringify(listQueryKey);
+  return [...(reconcilePendingMutations.get(queryClient)?.get(key) ?? [])];
+}
+
+function clearPendingReconcileMutations(
+  queryClient: QueryClient,
+  listQueryKey: readonly unknown[],
+  reviewIds: readonly string[]
+): void {
+  const key = JSON.stringify(listQueryKey);
+  const byKey = reconcilePendingMutations.get(queryClient);
+  const pending = byKey?.get(key);
+  if (byKey === undefined || pending === undefined) {
+    return;
+  }
+  for (const reviewId of reviewIds) {
+    pending.delete(reviewId);
+  }
+  if (pending.size === 0) {
+    byKey.delete(key);
+    if (byKey.size === 0) {
+      reconcilePendingMutations.delete(queryClient);
+    }
+  }
+}
+
 type ReconcileAttempt = {
   isCurrent: () => boolean;
   finish: () => void;
@@ -542,6 +599,23 @@ function reviewListHasLaterPageReview(data: ReviewListData | undefined, reviewId
 }
 
 /**
+ * Whether any pending mutation still needs the retained later pages refetched:
+ * the review is cached on a later page and the fresh page one does not already
+ * carry its new state.
+ */
+function reviewListNeedsLaterPageRefresh(
+  data: ReviewListData | undefined,
+  freshFirstPage: ReviewListPage | undefined,
+  reviewIds: readonly string[]
+): boolean {
+  return reviewIds.some(
+    reviewId =>
+      reviewListHasLaterPageReview(data, reviewId) &&
+      !(freshFirstPage?.success && freshFirstPage.reviews.some(review => review.id === reviewId))
+  );
+}
+
+/**
  * Reconcile the cached review list with a fresh page one when the app returns
  * to the foreground, the route regains focus, or a review mutation settles.
  *
@@ -561,7 +635,8 @@ function reviewListHasLaterPageReview(data: ReviewListData | undefined, reviewId
  * a fresh page one cannot carry that row's new status. If the row still lives
  * on a retained later page and the boundary is unchanged, the retained pages
  * are refetched so the mutation is not hidden behind a stale page two or
- * beyond.
+ * beyond. That pending refresh is carried across overlapping attempts and
+ * page-one probe writes so a superseding refresh cannot drop it.
  */
 type ReconcileReviewListOptions = {
   scope: string;
@@ -574,6 +649,9 @@ async function reconcileReviewList(
   { scope, reviewId }: ReconcileReviewListOptions
 ): Promise<void> {
   const attempt = beginReconcileAttempt(queryClient, listQueryKey);
+  if (reviewId !== undefined) {
+    addPendingReconcileMutation(queryClient, listQueryKey, reviewId);
+  }
   try {
     const existing = queryClient.getQueryData<ReviewListData>(listQueryKey);
     const reconciledInPlace =
@@ -582,7 +660,11 @@ async function reconcileReviewList(
       isFirstReviewPageParam(existing.pageParams[0]);
     if (!reconciledInPlace) {
       if (attempt.isCurrent()) {
+        const pending = pendingReconcileMutations(queryClient, listQueryKey);
         await queryClient.refetchQueries({ queryKey: listQueryKey, exact: true });
+        if (attempt.isCurrent()) {
+          clearPendingReconcileMutations(queryClient, listQueryKey, pending);
+        }
       }
       return;
     }
@@ -612,22 +694,34 @@ async function reconcileReviewList(
       return;
     }
     const current = queryClient.getQueryData<ReviewListData>(listQueryKey);
+    const pending = pendingReconcileMutations(queryClient, listQueryKey);
     if (current !== existing) {
       // A newer writer (another refresh or the page-one probe) landed while
       // this request was in flight; do not overwrite it with this response.
+      // Still honor any pending mutation refresh against the newer cache so a
+      // probe write cannot leave a mutated later page stale.
+      if (reviewListNeedsLaterPageRefresh(current, current?.pages[0], pending)) {
+        await queryClient.refetchQueries({ queryKey: listQueryKey, exact: true });
+      }
+      if (attempt.isCurrent()) {
+        clearPendingReconcileMutations(queryClient, listQueryKey, pending);
+      }
       return;
     }
-    const mutatedReviewOnLaterPage =
-      reviewId !== undefined &&
-      !page.reviews.some(review => review.id === reviewId) &&
-      reviewListHasLaterPageReview(current, reviewId);
-    if (selectReviewFirstPageAction(current, page) === 'refetch' || mutatedReviewOnLaterPage) {
+    if (
+      selectReviewFirstPageAction(current, page) === 'refetch' ||
+      reviewListNeedsLaterPageRefresh(current, page, pending)
+    ) {
       await queryClient.refetchQueries({ queryKey: listQueryKey, exact: true });
+      if (attempt.isCurrent()) {
+        clearPendingReconcileMutations(queryClient, listQueryKey, pending);
+      }
       return;
     }
     queryClient.setQueryData<ReviewListData>(listQueryKey, cache =>
       mergeReviewFirstPage(cache, page)
     );
+    clearPendingReconcileMutations(queryClient, listQueryKey, pending);
   } catch {
     // A failed reconciliation must not reject the lifecycle refresh; the cache
     // keeps its retained pages for the next attempt.

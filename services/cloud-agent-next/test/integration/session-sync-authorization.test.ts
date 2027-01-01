@@ -8,12 +8,51 @@ import {
   issueRuntimeCredentialProxyHandle,
 } from '../../src/runtime-credential-proxy.js';
 import { getSandboxSessionStub } from '../../src/sandbox-session/session-stub.js';
+import type * as SessionRpc from '../../src/sandbox-session/session-rpc.js';
 import type { Env } from '../../src/types.js';
 import type { ScopeGrantView } from '../../src/control-plane/sandbox/scope-view.js';
 import { seedRegistration } from './helpers/seed-registration.js';
 
 const { getPgDb } = vi.hoisted(() => ({ getPgDb: vi.fn() }));
 vi.mock('../../src/db/pg.js', () => ({ getPgDb }));
+
+/**
+ * Injects faults at the session RPC call site instead of rejecting through a
+ * mocked Durable Object method, which the Workers runtime logs as an uncaught rejection.
+ */
+const rpcFaults = vi.hoisted(() => ({
+  runtimeCredentialGrant: undefined as Error | undefined,
+  presenceRunnerGrant: undefined as Error | undefined,
+  descendantState: undefined as
+    | ((
+        ...args: Parameters<typeof SessionRpc.readSessionSyncDescendantState>
+      ) => ReturnType<typeof SessionRpc.readSessionSyncDescendantState>)
+    | undefined,
+}));
+vi.mock('../../src/sandbox-session/session-rpc.js', async importOriginal => {
+  const actual = await importOriginal<typeof SessionRpc>();
+  return {
+    ...actual,
+    readRuntimeCredentialProxyGrant: (
+      ...args: Parameters<typeof actual.readRuntimeCredentialProxyGrant>
+    ) => {
+      if (rpcFaults.runtimeCredentialGrant) {
+        return Promise.reject(rpcFaults.runtimeCredentialGrant);
+      }
+      return actual.readRuntimeCredentialProxyGrant(...args);
+    },
+    readPresenceRunnerGrant: (...args: Parameters<typeof actual.readPresenceRunnerGrant>) => {
+      if (rpcFaults.presenceRunnerGrant) return Promise.reject(rpcFaults.presenceRunnerGrant);
+      return actual.readPresenceRunnerGrant(...args);
+    },
+    readSessionSyncDescendantState: (
+      ...args: Parameters<typeof actual.readSessionSyncDescendantState>
+    ) => {
+      if (rpcFaults.descendantState) return rpcFaults.descendantState(...args);
+      return actual.readSessionSyncDescendantState(...args);
+    },
+  };
+});
 
 type Statement = { sql: string; params: unknown[] };
 
@@ -102,6 +141,9 @@ function warnings(spy: { mock: { calls: unknown[][] } }) {
 }
 
 afterEach(async () => {
+  rpcFaults.runtimeCredentialGrant = undefined;
+  rpcFaults.presenceRunnerGrant = undefined;
+  rpcFaults.descendantState = undefined;
   vi.restoreAllMocks();
   await reset();
 });
@@ -173,12 +215,7 @@ describe('Session Sync binding-only authorization', () => {
   });
   it('propagates grant resolution faults so the uploader can retry', async () => {
     const f = await fixture();
-    await runInDurableObject(f.stub, instance => {
-      vi.spyOn(
-        Object.getPrototypeOf(instance),
-        'resolveRuntimeCredentialProxyGrant'
-      ).mockRejectedValue(new Error('storage unavailable'));
-    });
+    rpcFaults.runtimeCredentialGrant = new Error('storage unavailable');
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     await expect(
       f.service.authorizeUpload({ handle: f.handle, sessionID: f.kiloSessionId })
@@ -338,12 +375,8 @@ describe('Session Sync presence runner authorization', () => {
   const originProof = 'a'.repeat(43);
 
   /** Simulates a receiver on a Worker version that predates the presence-runner method. */
-  async function rejectGrant(f: Awaited<ReturnType<typeof fixture>>, error: Error) {
-    await runInDurableObject(f.stub, instance => {
-      vi.spyOn(Object.getPrototypeOf(instance), 'resolvePresenceRunnerGrant').mockRejectedValue(
-        error
-      );
-    });
+  async function rejectGrant(_f: Awaited<ReturnType<typeof fixture>>, error: Error) {
+    rpcFaults.presenceRunnerGrant = error;
   }
 
   it('reports a receiver without the grant method as retryable skew, not a dependency failure', async () => {
@@ -731,11 +764,9 @@ describe('Session Sync descendant authorization', () => {
   it('names the lineage RPC step when the root ancestry check fails', async () => {
     const f = await fixture();
     postgres({});
-    await runInDurableObject(f.stub, instance => {
-      vi.spyOn(Object.getPrototypeOf(instance), 'getSessionSyncDescendantState').mockRejectedValue(
-        new Error('synthetic lineage fault')
-      );
-    });
+    rpcFaults.descendantState = async () => {
+      throw new Error('synthetic lineage fault');
+    };
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     await expect(
       f.service.authorizeUpload({ handle: f.handle, sessionID: childId })
@@ -751,15 +782,11 @@ describe('Session Sync descendant authorization', () => {
     const f = await fixture();
     postgres({ roots: [[memberCloudSessionId, f.kiloSessionId]] });
     let checks = 0;
-    await runInDurableObject(f.stub, instance => {
-      vi.spyOn(Object.getPrototypeOf(instance), 'getSessionSyncDescendantState').mockImplementation(
-        async () => {
-          checks += 1;
-          if (checks === 1) return 'missing';
-          throw new Error('synthetic lineage fault');
-        }
-      );
-    });
+    rpcFaults.descendantState = async () => {
+      checks += 1;
+      if (checks === 1) return 'missing' as const;
+      throw new Error('synthetic lineage fault');
+    };
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     await expect(
       f.service.authorizeUpload({ handle: f.handle, sessionID: childId })
@@ -909,25 +936,20 @@ describe('Session Sync descendant authorization', () => {
       let started = 0;
       let active = 0;
       let maxActive = 0;
-      await runInDurableObject(f.stub, instance => {
-        vi.spyOn(
-          Object.getPrototypeOf(instance),
-          'getSessionSyncDescendantState'
-        ).mockImplementation(async (root: unknown) => {
-          const id = String(root);
-          const gate = gates.get(id);
-          if (gate === undefined) throw new Error(`unexpected root probe ${id}`);
-          calls.push(id);
-          started += 1;
-          active += 1;
-          maxActive = Math.max(maxActive, active);
-          try {
-            return await gate.promise;
-          } finally {
-            active -= 1;
-          }
-        });
-      });
+      rpcFaults.descendantState = async (_stub, root) => {
+        const id = String(root);
+        const gate = gates.get(id);
+        if (gate === undefined) throw new Error(`unexpected root probe ${id}`);
+        calls.push(id);
+        started += 1;
+        active += 1;
+        maxActive = Math.max(maxActive, active);
+        try {
+          return await gate.promise;
+        } finally {
+          active -= 1;
+        }
+      };
       const result = f.service.authorizeUpload({ handle: f.handle, sessionID: childId });
       try {
         await pump(() => started >= 4);
@@ -976,22 +998,18 @@ describe('Session Sync descendant authorization', () => {
     };
     const calls: string[] = [];
     let active = 0;
-    await runInDurableObject(f.stub, instance => {
-      vi.spyOn(Object.getPrototypeOf(instance), 'getSessionSyncDescendantState').mockImplementation(
-        async (root: unknown) => {
-          const id = String(root);
-          const gate = gates.get(id);
-          if (gate === undefined) throw new Error(`unexpected root probe ${id}`);
-          calls.push(id);
-          active += 1;
-          try {
-            return await gate.promise;
-          } finally {
-            active -= 1;
-          }
-        }
-      );
-    });
+    rpcFaults.descendantState = async (_stub, root) => {
+      const id = String(root);
+      const gate = gates.get(id);
+      if (gate === undefined) throw new Error(`unexpected root probe ${id}`);
+      calls.push(id);
+      active += 1;
+      try {
+        return await gate.promise;
+      } finally {
+        active -= 1;
+      }
+    };
     const result = f.service.authorizeUpload({ handle: f.handle, sessionID: childId });
     try {
       await pump(() => calls.length >= 2);

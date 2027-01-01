@@ -144,7 +144,7 @@ vi.mock('./context-donut', () => ({
 }));
 
 vi.mock('./conversation-history-button', () => ({
-  ConversationHistoryButton: () => null,
+  ConversationHistoryHeaderSlot: () => null,
 }));
 
 vi.mock('./conversation-list', () => ({

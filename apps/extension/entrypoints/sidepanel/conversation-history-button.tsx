@@ -219,52 +219,6 @@ const ConversationHistoryDialog = ({
   );
 };
 
-export const ConversationHistoryButton = ({
-  activeConversationId,
-  conversations,
-  conversationStore,
-  onDeleteConversation,
-  onOpenConversation,
-}: {
-  activeConversationId: string;
-  conversations: StoredAgentConversation[];
-  conversationStore: StoredAgentConversationStore;
-  onDeleteConversation: (conversationId: string) => void;
-  onOpenConversation: (conversationId: string) => void;
-}): JSX.Element => {
-  const [isOpen, setIsOpen] = useState(false);
-
-  return (
-    <div className="relative">
-      <button
-        aria-expanded={isOpen}
-        aria-label="History"
-        className="flex size-8 items-center justify-center rounded-md border border-border bg-surface-overlay text-foreground-on-secondary transition hover:bg-surface-hover outline-none focus-visible:ring-2 focus-visible:ring-brand-primary-ring focus-visible:ring-offset-2 focus-visible:ring-offset-surface-background"
-        onClick={() => {
-          setIsOpen(open => !open);
-        }}
-        title="History"
-        type="button"
-      >
-        <History aria-hidden="true" className="size-4" />
-      </button>
-
-      {isOpen ? (
-        <ConversationHistoryDialog
-          activeConversationId={activeConversationId}
-          conversations={conversations}
-          conversationStore={conversationStore}
-          onClose={() => {
-            setIsOpen(false);
-          }}
-          onDeleteConversation={onDeleteConversation}
-          onOpenConversation={onOpenConversation}
-        />
-      ) : null}
-    </div>
-  );
-};
-
 const ConversationHistoryDialogFromStore = ({
   onClose,
   onDeleteConversation,

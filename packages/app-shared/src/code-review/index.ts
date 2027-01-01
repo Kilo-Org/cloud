@@ -4,6 +4,7 @@ export * from './platform-capabilities';
 export * from './status';
 export * from './links';
 export * from './config';
+export * from './excluded-branches';
 export * from './council';
 export * from './summary-markers';
 export * from './action-required';

@@ -1,9 +1,7 @@
+import { MAX_EXCLUDED_BASE_BRANCHES } from '@kilocode/app-shared/code-review';
 import { describe, expect, it } from 'vitest';
 
-import {
-  decideGlobalExcludedBranchAdd,
-  MAX_EXCLUDED_BASE_BRANCHES,
-} from './code-reviewer-excluded-branches';
+import { decideGlobalExcludedBranchAdd } from './code-reviewer-excluded-branches';
 
 describe('decideGlobalExcludedBranchAdd', () => {
   it('treats blank and whitespace-only input as a silent no-op', () => {

@@ -1747,7 +1747,11 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
    * attachments in one admission transaction (organization context).
    */
   getAttachmentUploadUrls: organizationMemberMutationProcedure
-    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite, utsOrganizationBound: true })
+    .meta({
+      uts: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
+      utsOrganizationBound: true,
+      mcpExcluded: true,
+    })
     .input(AttachmentUploadUrlsInput)
     .mutation(async ({ ctx, input }) => {
       return generateCloudAgentAttachmentUploadUrls({

@@ -3,6 +3,7 @@ import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { TRPCError } from '@trpc/server';
 import { randomUUID } from 'crypto';
 import {
+  CLOUD_AGENT_ATTACHMENT_MAX_SIZE_BYTES,
   CLOUD_AGENT_ATTACHMENT_MIME_TO_EXTENSION,
   CLOUD_AGENT_ATTACHMENT_PRESIGNED_URL_EXPIRY_SECONDS,
   cloudAgentAttachmentKey,
@@ -12,11 +13,15 @@ import {
   normalizeAttachmentExtension,
   type CloudAgentAttachmentAllowedType,
 } from '@/lib/cloud-agent/constants';
-import { cloudAgentRelaxedAttachmentFilenameSchema } from '@/routers/cloud-agent-next-schemas';
+import {
+  cloudAgentGetAttachmentUploadUrlSchema,
+  cloudAgentRelaxedAttachmentFilenameSchema,
+} from '@/routers/cloud-agent-next-schemas';
 import { getR2Client, r2CloudAgentAttachmentsBucketName } from '@kilocode/web-shared/lib/r2/client';
 import {
   admitPendingUpload,
   admitPendingUploads,
+  releasePendingUploads,
   type AdmitPendingUploadParams,
 } from '@/lib/r2/cloud-agent-pending-uploads';
 
@@ -194,24 +199,37 @@ export async function generateCloudAgentAttachmentUploadUrls({
   for (const [index, upload] of uploads.entries()) {
     try {
       const suffix = resolveCloudAgentAttachmentSuffix(upload.contentType, upload.extension);
+      const parsed = cloudAgentGetAttachmentUploadUrlSchema.safeParse(upload);
+      if (!parsed.success) {
+        const message =
+          upload.contentLength > CLOUD_AGENT_ATTACHMENT_MAX_SIZE_BYTES
+            ? 'Attachment exceeds the maximum size'
+            : (parsed.error.issues[0]?.message ?? 'Invalid attachment input');
+        results[index] = {
+          ok: false,
+          attachmentId: upload.attachmentId,
+          error: { code: 'BAD_REQUEST', message },
+        };
+        continue;
+      }
       admissible.push({
         index,
-        upload,
+        upload: parsed.data,
         admit: {
           kiloUserId: userId,
-          messageUuid: upload.messageUuid,
-          attachmentId: upload.attachmentId,
+          messageUuid: parsed.data.messageUuid,
+          attachmentId: parsed.data.attachmentId,
           objectKey: cloudAgentAttachmentKey({
             userId,
-            messageUuid: upload.messageUuid,
-            filename: `${upload.attachmentId}.${suffix}`,
+            messageUuid: parsed.data.messageUuid,
+            filename: `${parsed.data.attachmentId}.${suffix}`,
           }),
           freshObjectKey: cloudAgentAttachmentKey({
             userId,
-            messageUuid: upload.messageUuid,
+            messageUuid: parsed.data.messageUuid,
             filename: `${randomUUID()}.${suffix}`,
           }),
-          byteSize: upload.contentLength,
+          byteSize: parsed.data.contentLength,
         },
       });
     } catch (error) {
@@ -228,11 +246,12 @@ export async function generateCloudAgentAttachmentUploadUrls({
     return results as GenerateCloudAgentAttachmentUploadUrlBatchItem[];
   }
 
-  const admitted = await admitPendingUploads(admissible.map(item => item.admit));
   const client = await getR2Client();
+  const admitted = await admitPendingUploads(admissible.map(item => item.admit));
   const expiresAt = new Date(
     Date.now() + CLOUD_AGENT_ATTACHMENT_PRESIGNED_URL_EXPIRY_SECONDS * 1000
   ).toISOString();
+  const failedSigningKeys: string[] = [];
 
   await Promise.all(
     admissible.map(async (item, admissionIndex) => {
@@ -257,19 +276,40 @@ export async function generateCloudAgentAttachmentUploadUrls({
         contentLength: item.upload.contentLength,
         key: admission.objectKey,
       });
-      const signedUrl = await getSignedUrl(client, command, {
-        expiresIn: CLOUD_AGENT_ATTACHMENT_PRESIGNED_URL_EXPIRY_SECONDS,
-        signableHeaders: new Set(['content-length', 'content-type']),
-      });
-      results[item.index] = {
-        ok: true,
-        attachmentId: item.upload.attachmentId,
-        signedUrl,
-        key: admission.objectKey,
-        expiresAt,
-      };
+      try {
+        const signedUrl = await getSignedUrl(client, command, {
+          expiresIn: CLOUD_AGENT_ATTACHMENT_PRESIGNED_URL_EXPIRY_SECONDS,
+          signableHeaders: new Set(['content-length', 'content-type']),
+        });
+        results[item.index] = {
+          ok: true,
+          attachmentId: item.upload.attachmentId,
+          signedUrl,
+          key: admission.objectKey,
+          expiresAt,
+        };
+      } catch (error) {
+        failedSigningKeys.push(admission.objectKey);
+        console.error('[cloud-agent] Failed to sign attachment upload URL', error);
+        results[item.index] = {
+          ok: false,
+          attachmentId: item.upload.attachmentId,
+          error: {
+            code: 'INTERNAL_SERVER_ERROR',
+            message: 'Failed to generate upload URL',
+          },
+        };
+      }
     })
   );
+
+  if (failedSigningKeys.length > 0) {
+    try {
+      await releasePendingUploads(userId, failedSigningKeys);
+    } catch (error) {
+      console.error('[cloud-agent] Failed to release unsigned upload rows', error);
+    }
+  }
 
   return results as GenerateCloudAgentAttachmentUploadUrlBatchItem[];
 }

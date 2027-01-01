@@ -1441,7 +1441,7 @@ export const cloudAgentNextRouter = createTRPCRouter({
    * inline so eligible siblings are still admitted and signed.
    */
   getAttachmentUploadUrls: personalProcedure
-    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite })
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite, mcpExcluded: true })
     .input(cloudAgentGetAttachmentUploadUrlsSchema)
     .mutation(async ({ ctx, input }) => {
       return generateCloudAgentAttachmentUploadUrls({

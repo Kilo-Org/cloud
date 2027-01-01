@@ -8,6 +8,11 @@ import type {
 import type { admitPendingUploads as AdmitPendingUploads } from '@/lib/r2/cloud-agent-pending-uploads';
 import type * as CloudAgentPendingUploads from '@/lib/r2/cloud-agent-pending-uploads';
 
+const mockGetR2Client = jest.fn<() => Promise<unknown>>(async () => ({}));
+const mockReleasePendingUploads = jest.fn<(userId: string, objectKeys: string[]) => Promise<void>>(
+  async () => undefined
+);
+
 jest.mock('@/lib/r2/cloud-agent-pending-uploads', () => {
   const actual = jest.requireActual<typeof CloudAgentPendingUploads>(
     '@/lib/r2/cloud-agent-pending-uploads'
@@ -15,11 +20,13 @@ jest.mock('@/lib/r2/cloud-agent-pending-uploads', () => {
   return {
     ...actual,
     admitPendingUploads: jest.fn(actual.admitPendingUploads),
+    releasePendingUploads: (...args: Parameters<typeof actual.releasePendingUploads>) =>
+      mockReleasePendingUploads(...args),
   };
 });
 
 jest.mock('@kilocode/web-shared/lib/r2/client', () => ({
-  getR2Client: async () => ({}),
+  getR2Client: () => mockGetR2Client(),
   r2CloudAgentAttachmentsBucketName: 'attachment-bucket',
 }));
 
@@ -63,6 +70,7 @@ describe('cloud-agent attachment upload URL signing', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    mockGetR2Client.mockResolvedValue({});
     mockGetSignedUrl.mockResolvedValue('https://example.test/signed');
   });
 
@@ -173,6 +181,7 @@ describe('cloud-agent attachment upload URL signing', () => {
 describe('cloud-agent batch attachment upload URL signing', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    mockGetR2Client.mockResolvedValue({});
     mockGetSignedUrl.mockResolvedValue('https://example.test/signed');
   });
 
@@ -234,11 +243,154 @@ describe('cloud-agent batch attachment upload URL signing', () => {
     });
     expect(mockGetSignedUrl).toHaveBeenCalledTimes(1);
   });
+
+  it('returns per-item refusals for denied extensions, malformed, oversized, and active items', async () => {
+    const userId = `batch-invalid-user-${crypto.randomUUID()}`;
+    const validAttachmentId = '00000000-0000-4000-8000-000000000004';
+    const results = await generateCloudAgentAttachmentUploadUrls({
+      userId,
+      uploads: [
+        {
+          messageUuid: MESSAGE_UUID,
+          attachmentId: ATTACHMENT_ID,
+          contentType: 'application/octet-stream',
+          contentLength: 42,
+          extension: 'exe',
+        },
+        {
+          messageUuid: MESSAGE_UUID,
+          attachmentId: 'not-a-uuid',
+          contentType: 'application/pdf',
+          contentLength: 42,
+          extension: 'pdf',
+        },
+        {
+          messageUuid: MESSAGE_UUID,
+          attachmentId: '00000000-0000-4000-8000-000000000003',
+          contentType: 'application/pdf',
+          contentLength: 20 * 1024 * 1024 + 1,
+          extension: 'pdf',
+        },
+        {
+          messageUuid: MESSAGE_UUID,
+          attachmentId: '00000000-0000-4000-8000-000000000005',
+          contentType: 'text/html',
+          contentLength: 42,
+          extension: 'kilo',
+        },
+        {
+          messageUuid: MESSAGE_UUID,
+          attachmentId: validAttachmentId,
+          contentType: 'application/octet-stream',
+          contentLength: 42,
+          extension: 'pdf',
+        },
+      ],
+    });
+
+    expect(results[0]).toMatchObject({
+      ok: false,
+      error: {
+        code: 'BAD_REQUEST',
+        message: 'Attachment extension "exe" is not allowed',
+      },
+    });
+    expect(results[1]).toMatchObject({
+      ok: false,
+      attachmentId: 'not-a-uuid',
+      error: { code: 'BAD_REQUEST' },
+    });
+    expect(results[2]).toMatchObject({
+      ok: false,
+      error: {
+        code: 'BAD_REQUEST',
+        message: 'Attachment exceeds the maximum size',
+      },
+    });
+    expect(results[3]).toMatchObject({
+      ok: false,
+      error: {
+        code: 'BAD_REQUEST',
+        message: 'Attachment contentType "text/html" is not allowed',
+      },
+    });
+    expect(results[4]).toMatchObject({ ok: true, attachmentId: validAttachmentId });
+    expect(admitPendingUploadsMock).toHaveBeenCalledTimes(1);
+    const admitted = admitPendingUploadsMock.mock.calls[0]?.[0] ?? [];
+    expect(admitted).toHaveLength(1);
+  });
+
+  it('signs healthy siblings when one R2 signing call fails and releases the failed key', async () => {
+    const userId = `batch-signing-user-${crypto.randomUUID()}`;
+    const secondAttachmentId = '00000000-0000-4000-8000-000000000005';
+    mockGetSignedUrl
+      .mockResolvedValueOnce('https://example.test/signed-first')
+      .mockRejectedValueOnce(new Error('signing failed'));
+
+    const results = await generateCloudAgentAttachmentUploadUrls({
+      userId,
+      uploads: [
+        {
+          messageUuid: MESSAGE_UUID,
+          attachmentId: ATTACHMENT_ID,
+          contentType: 'application/pdf',
+          contentLength: 42,
+          extension: 'pdf',
+        },
+        {
+          messageUuid: MESSAGE_UUID,
+          attachmentId: secondAttachmentId,
+          contentType: 'application/pdf',
+          contentLength: 42,
+          extension: 'pdf',
+        },
+      ],
+    });
+
+    expect(results[0]).toMatchObject({
+      ok: true,
+      attachmentId: ATTACHMENT_ID,
+      signedUrl: 'https://example.test/signed-first',
+    });
+    expect(results[1]).toMatchObject({
+      ok: false,
+      attachmentId: secondAttachmentId,
+      error: {
+        code: 'INTERNAL_SERVER_ERROR',
+        message: 'Failed to generate upload URL',
+      },
+    });
+    expect(mockReleasePendingUploads).toHaveBeenCalledWith(userId, [
+      `${userId}/cloud-agent/${MESSAGE_UUID}/${secondAttachmentId}.pdf`,
+    ]);
+  });
+
+  it('creates the R2 client before admitting pending uploads', async () => {
+    const userId = `batch-client-user-${crypto.randomUUID()}`;
+    mockGetR2Client.mockRejectedValueOnce(new Error('r2 unavailable'));
+
+    await expect(
+      generateCloudAgentAttachmentUploadUrls({
+        userId,
+        uploads: [
+          {
+            messageUuid: MESSAGE_UUID,
+            attachmentId: ATTACHMENT_ID,
+            contentType: 'application/pdf',
+            contentLength: 42,
+            extension: 'pdf',
+          },
+        ],
+      })
+    ).rejects.toThrow('r2 unavailable');
+    expect(admitPendingUploadsMock).not.toHaveBeenCalled();
+  });
 });
 
 describe('cloud-agent attachment download URL signing', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    mockGetR2Client.mockResolvedValue({});
     mockGetSignedUrl.mockResolvedValue('https://example.test/signed');
   });
 

@@ -720,11 +720,17 @@ describe('cloudAgentGetAttachmentUploadUrlsSchema', () => {
     ).toBe(false);
   });
 
-  it('rejects a batch when any item violates the single-file contract', () => {
+  it('keeps item validation structural so the helper returns per-item refusals', () => {
     const result = cloudAgentGetAttachmentUploadUrlsSchema.safeParse({
-      items: [item, { ...item, extension: 'exe' }],
+      items: [
+        item,
+        { ...item, extension: 'exe' },
+        { ...item, contentType: 'text/html' },
+        { ...item, contentLength: 20 * 1024 * 1024 + 1 },
+        { ...item, attachmentId: 'not-a-uuid' },
+      ],
     });
-    expect(result.success).toBe(false);
+    expect(result.success).toBe(true);
   });
 });
 

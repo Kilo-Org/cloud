@@ -3387,6 +3387,25 @@ test('workspace-packed-bin caps packed Vitest members with per-member VITEST_MAX
       `cloudflare-uts ${suite} is not capped to 2`
     );
   }
+  const notificationsNode = resolveTaskCommand(
+    {
+      version: 1,
+      taskKey: 'ci/workspace-tests/notifications-node',
+      suite: 'ci',
+      profile: 'normal',
+      input: {
+        kind: 'workspace-packed-bin',
+        bin: 1,
+        members: [{ name: 'notifications', dir: 'services/notifications', suite: 'node', lane: 0 }],
+      },
+    },
+    { cwd: repoRoot, runnerTemp: '/tmp' }
+  )
+    .steps.slice(1)
+    .find(entry => entry.args.includes('notifications'));
+  assert.ok(notificationsNode, 'notifications node step is emitted');
+  assert.ok(notificationsNode.args.includes('vitest.node.config.ts'));
+  assert.equal(notificationsNode.env.VITEST_MAX_WORKERS, '1');
 });
 
 test('workspace-packed-bin honors stricter caller worker overrides', () => {

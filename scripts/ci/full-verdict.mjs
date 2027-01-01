@@ -200,7 +200,7 @@ function workspaceSteps(identity) {
   }
   if (name === 'kilo-extension') return ['Run kilo-extension tests'];
   if (name === 'cloudflare-sts') {
-    if (suite === 'mint') return ['Run STS mint tests'];
+    if (suite.startsWith('mint-')) return ['Run STS mint tests'];
     if (suite.startsWith('rest-')) return ['Run remaining STS tests'];
     return ['Run STS repo and runtime tests'];
   }
@@ -215,6 +215,11 @@ function workspaceSteps(identity) {
     return ['Run auto-routing-benchmark vitest tests'];
   }
   if (name === 'kilo-chat') return ['Run kilo-chat tests'];
+  if (name === 'notifications') {
+    return suite === 'node'
+      ? ['Run notifications Node tests']
+      : ['Run notifications Worker test shards'];
+  }
   if (name === 'cloudflare-internal-read-proxy') return ['Run internal-read-proxy test shards'];
   if (name === 'cloudflare-session-sync') {
     return suite === 'scripts'

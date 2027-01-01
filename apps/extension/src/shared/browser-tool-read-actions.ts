@@ -601,6 +601,7 @@ const captureScopedSnapshot = async (
   return captureAgentSnapshotView(deps.session, deps.agentScope, {
     ...(options.depth === undefined ? {} : { depth: options.depth }),
     ...(options.maxLines === undefined ? {} : { maxLines: options.maxLines }),
+    ...(options.renderText === undefined ? {} : { renderText: options.renderText }),
     mergeRefs: mergeRefs || target !== '',
     ...(rootFrameId === undefined ? {} : { rootFrameId }),
     readFrames,
@@ -938,7 +939,7 @@ const browserFindHandler: BrowserReadActionHandler = async (arguments_, deps) =>
   // A search reads far more of the tree than one snapshot prints: a match past those lines still needs its ref, and its refs merge into the registry whatever the target.
   const capture = await captureScopedSnapshot(
     deps,
-    { maxLines: MAX_BROWSER_TOOL_FIND_LINES },
+    { maxLines: MAX_BROWSER_TOOL_FIND_LINES, renderText: false },
     true
   );
   const matches: number[] = [];

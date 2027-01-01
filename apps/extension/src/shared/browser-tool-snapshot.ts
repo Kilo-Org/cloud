@@ -260,6 +260,8 @@ export interface BrowserSnapshotArguments {
 export interface BrowserSnapshotCaptureOptions extends BrowserSnapshotArguments {
   /** Lines rendered before the walk stops; defaults to `MAX_BROWSER_TOOL_SNAPSHOT_LINES`. */
   readonly maxLines?: number | undefined;
+  /** Whether to assemble `text`; defaults to true. False leaves `text` empty and skips rendering and bounding. */
+  readonly renderText?: boolean | undefined;
 }
 
 export interface BrowserAriaSnapshotCapture {
@@ -1343,6 +1345,15 @@ export const captureBrowserAriaSnapshot = async (
   session.registerRefs(resolvedSnapshot.refs, {
     merge: targeted || registration.mergeRefs === true,
   });
+
+  if (options.renderText === false) {
+    return {
+      lines: resolvedSnapshot.lines,
+      refs: resolvedSnapshot.refs,
+      text: '',
+      truncated: resolvedSnapshot.truncated,
+    };
+  }
 
   const body =
     resolvedSnapshot.lines.length === 0

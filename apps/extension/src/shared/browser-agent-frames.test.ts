@@ -1,5 +1,5 @@
 /* eslint-disable max-lines, require-await -- the suite covers frame tree reading, scoped snapshots, masking, and filtering against one fake CDP session whose channel is async by contract. */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   UNCHECKED_TEXT_NOTE,
   buildScopedSnapshot,
@@ -208,6 +208,33 @@ const snapshotHandlers = (childTree: Record<string, unknown>): Record<string, Cd
   'Runtime.evaluate': () => ({ result: { value: '{"hidden":[],"values":[]}' } }),
 });
 
+const FIRST_QUOTE_TREE = {
+  nodes: [
+    { childIds: ['2', '3'], nodeId: '1', role: { value: 'RootWebArea' } },
+    {
+      backendDOMNodeId: 2,
+      name: { value: 'First "One' },
+      nodeId: '2',
+      role: { value: 'button' },
+    },
+    {
+      backendDOMNodeId: 3,
+      name: { value: 'Second' },
+      nodeId: '3',
+      role: { value: 'button' },
+    },
+  ],
+};
+
+const firstQuoteHandlers = (childTree: Record<string, unknown>): Record<string, CdpHandler> => ({
+  ...snapshotHandlers(childTree),
+  'Accessibility.getFullAXTree': params =>
+    (params ?? {})['frameId'] === 'main' ? FIRST_QUOTE_TREE : childTree,
+});
+
+const countQuoteStrips = (calls: readonly (readonly unknown[])[]): number =>
+  calls.filter(([search, replacement]) => search === '"' && replacement === '').length;
+
 /** The probes of a page past the node bound: its document is not handed out, and no name is proven visible. */
 const evaluateInTooLargePage: CdpHandler = params => ({
   result:
@@ -347,9 +374,56 @@ describe('a page that changes while it is read', () => {
     // `browser_find` prints these lines itself, so they carry the mask too.
     expect(JSON.stringify(view.lines)).not.toMatch(/SYN.{0,2}VALUE/u);
   });
+
+  it('renders its own text without rendering an intermediate snapshot text', async () => {
+    const session = createFakeSession({
+      ...firstQuoteHandlers(CHILD_TREE),
+      'DOM.getFrameOwner': () => ({ backendNodeId: 10 }),
+    });
+    const replaceAll = vi.spyOn(String.prototype, 'replaceAll');
+
+    try {
+      const view = await captureAgentSnapshotView(session, grants);
+      const quoteStrips = countQuoteStrips(replaceAll.mock.calls);
+      const namedLines = view.lines.filter(line => line.textLeaf !== true).length;
+
+      expect(view.text).toContain('- button "First One" [ref=e2]');
+      expect(quoteStrips).toBeLessThanOrEqual(namedLines * 2);
+    } finally {
+      replaceAll.mockRestore();
+    }
+  });
 });
 
 describe('scoped snapshot', () => {
+  it('leaves text empty when rendering is suppressed while keeping lines, refs, and withheld frames', async () => {
+    const session = createFakeSession({
+      ...snapshotHandlers(CHILD_TREE),
+      'DOM.getFrameOwner': () => ({ backendNodeId: 10 }),
+    });
+    const scope = { readableOrigins: ['https://app.example.com'] };
+    const full = await captureAgentAriaSnapshot(session, scope);
+    const suppressed = await captureAgentAriaSnapshot(session, scope, { renderText: false });
+
+    expect({
+      childSessions: suppressed.childSessions,
+      lines: suppressed.lines,
+      readableFrameIds: suppressed.readableFrameIds,
+      refs: suppressed.refs,
+      text: suppressed.text,
+      truncated: suppressed.truncated,
+      withheldFrames: suppressed.withheldFrames,
+    }).toStrictEqual({
+      childSessions: full.childSessions,
+      lines: full.lines,
+      readableFrameIds: full.readableFrameIds,
+      refs: full.refs,
+      text: '',
+      truncated: full.truncated,
+      withheldFrames: full.withheldFrames,
+    });
+  });
+
   it('replaces a withheld frame subtree with its origin line', async () => {
     const session = createFakeSession({
       ...snapshotHandlers(CHILD_TREE),
@@ -502,6 +576,69 @@ describe('scoped snapshot', () => {
     expect(capture.text).toContain('- text: card marker-42');
     expect(capture.text).not.toContain('origin withheld');
     expect(capture.withheldFrames).toStrictEqual([]);
+  });
+
+  it('leaves text empty on the view while keeping filtering, masking, metadata, and ref registration', async () => {
+    const session = createFakeSession({
+      ...snapshotHandlers({
+        nodes: [
+          { childIds: ['2', '3'], nodeId: '1', role: { value: 'RootWebArea' } },
+          {
+            backendDOMNodeId: 31,
+            name: { value: 'hidden banner' },
+            nodeId: '2',
+            role: { value: 'StaticText' },
+          },
+          {
+            backendDOMNodeId: 32,
+            name: { value: 'hunter2' },
+            nodeId: '3',
+            role: { value: 'StaticText' },
+          },
+        ],
+      }),
+      'DOM.getFrameOwner': () => ({ backendNodeId: 10 }),
+      'Runtime.evaluate': () => ({
+        result: { value: JSON.stringify({ hidden: ['hidden banner'], values: ['hunter2'] }) },
+      }),
+    });
+    const scope = { readableOrigins: ['https://app.example.com', 'https://pay.example.com'] };
+    const full = await captureAgentSnapshotView(session, scope);
+    const suppressed = await captureAgentSnapshotView(session, scope, { renderText: false });
+
+    expect({
+      hasWithheldFrames: suppressed.hasWithheldFrames,
+      lines: suppressed.lines,
+      refs: suppressed.refs,
+      text: suppressed.text,
+      uncheckedTextNote: suppressed.uncheckedTextNote,
+      withheldFrames: suppressed.withheldFrames,
+    }).toStrictEqual({
+      hasWithheldFrames: full.hasWithheldFrames,
+      lines: full.lines,
+      refs: full.refs,
+      text: '',
+      uncheckedTextNote: full.uncheckedTextNote,
+      withheldFrames: full.withheldFrames,
+    });
+    expect(JSON.stringify(suppressed.lines)).not.toContain('hidden banner');
+    expect(suppressed.lines.some(line => line.name === '[masked]')).toBe(true);
+    expect(session.refs.at(-1)?.map(entry => entry.ref)).toStrictEqual(['e2']);
+  });
+
+  it('keeps the unchecked-text note when text rendering is suppressed', async () => {
+    const session = createFakeSession({
+      ...snapshotHandlers(CHILD_TREE),
+      'DOM.getFrameOwner': () => ({ backendNodeId: 10 }),
+      'Runtime.evaluate': evaluateInTooLargePage,
+    });
+    const scope = { readableOrigins: ['https://app.example.com', 'https://pay.example.com'] };
+    const full = await captureAgentSnapshotView(session, scope);
+    const suppressed = await captureAgentSnapshotView(session, scope, { renderText: false });
+
+    expect(suppressed.text).toBe('');
+    expect(suppressed.lines).toStrictEqual(full.lines);
+    expect(suppressed.uncheckedTextNote).toBe(UNCHECKED_TEXT_NOTE);
   });
 
   it('drops hidden text and masks password values before the text leaves', async () => {

@@ -360,6 +360,37 @@ describe('captureBrowserAriaSnapshot', () => {
     ]);
   });
 
+  it('leaves text empty when rendering is suppressed while preserving lines, refs, and truncation', async () => {
+    const { registerOptions, registeredRefs, session } = createFakeSession({
+      axNodes: SAMPLE_TREE,
+    });
+    const full = await captureBrowserAriaSnapshot(session, {});
+    const suppressed = await captureBrowserAriaSnapshot(session, { renderText: false });
+    const truncated = await captureBrowserAriaSnapshot(session, {
+      maxLines: 1,
+      renderText: false,
+    });
+
+    expect({
+      lines: suppressed.lines,
+      refs: suppressed.refs,
+      text: suppressed.text,
+      truncated: suppressed.truncated,
+    }).toStrictEqual({
+      lines: full.lines,
+      refs: full.refs,
+      text: '',
+      truncated: full.truncated,
+    });
+    expect(truncated.text).toBe('');
+    expect(truncated.truncated).toBe(true);
+    expect(registerOptions).toStrictEqual([{ merge: false }, { merge: false }, { merge: false }]);
+    expect({ count: registeredRefs.length, slice: registeredRefs.slice(0, 2) }).toStrictEqual({
+      count: 3,
+      slice: [[{ backendNodeId: 12, ref: 'e12' }], [{ backendNodeId: 12, ref: 'e12' }]],
+    });
+  });
+
   it('adds viewport-relative boxes when boxes is true', async () => {
     const { session } = createFakeSession({
       axNodes: SAMPLE_TREE,
@@ -1036,6 +1067,18 @@ describe('captureBrowserAriaSnapshot', () => {
     const capture = await captureBrowserAriaSnapshot(session, {});
 
     expect(capture.text).toBe('(no accessibility nodes)');
+  });
+
+  it('suppresses text on the DOM-walker fallback too', async () => {
+    document.body.innerHTML = '<main><button>Go</button><p>idle</p></main>';
+    const { session } = createFakeSession({ axUnsupported: true });
+    const full = await captureBrowserAriaSnapshot(session, {});
+    const suppressed = await captureBrowserAriaSnapshot(session, { renderText: false });
+
+    expect(suppressed.text).toBe('');
+    expect(suppressed.lines).toStrictEqual(full.lines);
+    expect(suppressed.refs).toStrictEqual(full.refs);
+    expect(suppressed.truncated).toBe(full.truncated);
   });
 
   it('surfaces an uninspectable tab instead of an empty result', async () => {

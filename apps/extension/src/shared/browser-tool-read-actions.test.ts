@@ -1,5 +1,5 @@
 /* eslint-disable id-length, jest/no-conditional-in-test, jest/max-expects, max-lines, require-await, sort-keys, typescript-eslint/no-base-to-string, typescript-eslint/no-unsafe-assignment, typescript-eslint/no-unsafe-type-assertion, typescript-eslint/require-await, unicorn/no-useless-undefined -- Fake CDP session returns verbatim responses for assertions; masked-output tests assert many unrelated fields at once. */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { TAB_NOT_INSPECTABLE_ERROR } from './tab-debugger';
 import { pngScanlinesOf, writeRgbPng } from './browser-png-test-images';
@@ -911,6 +911,25 @@ describe('browser_find', () => {
 
     expect(String(result.ok ? result.value : '')).toContain('- button "Needle 777" [ref=e99999]');
     expect(registered.at(-1)).toContain('e99999');
+  });
+
+  it('renders only matched snippets instead of every captured line', async () => {
+    const { session } = createSession({ axNodes: LONG_TREE });
+    const replaceAll = vi.spyOn(String.prototype, 'replaceAll');
+
+    try {
+      const result = await runReadBrowserTool('browser_find', { text: 'Needle 777' }, session);
+
+      expect(result.ok).toBe(true);
+      const quoteStrips = (replaceAll.mock.calls as readonly (readonly unknown[])[]).filter(
+        ([search, replacement]) => search === '"' && replacement === ''
+      ).length;
+
+      expect(quoteStrips).toBeGreaterThan(0);
+      expect(quoteStrips).toBeLessThan(20);
+    } finally {
+      replaceAll.mockRestore();
+    }
   });
 
   it('leaves browser_snapshot capped at the printed-line limit', async () => {

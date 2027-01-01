@@ -83,25 +83,14 @@ const RELATED_WEB_HIGH_FANOUT_SECONDS = 1300;
 const RELATED_WEB_EXTRA_HIGH_FANOUT_SECONDS = 150;
 const RELATED_WEB_PER_SOURCE_SECONDS = 25;
 const RELATED_WEB_IMBALANCE = 1.5;
-// Unconditional floors keep small source or mixed batches from collapsing back
-// to the 133 s guard-job estimate on one runner.
-const RELATED_WEB_MIN_SHARDS = 4;
-const RELATED_WEB_SERVER_MIN_SHARDS = 6;
-// A single component leaf is a proven low-risk selection; every other source
-// change fans out. API, middleware, gateway and router/server sources pull in
-// broader shared readers than component leaves.
-const RELATED_WEB_LOW_RISK_LEAF_PATTERNS = [/^apps\/web\/src\/components\//];
-const RELATED_WEB_SERVER_SOURCE_PATTERNS = [
-  /^apps\/web\/src\/app\/api\//,
-  /^apps\/web\/src\/routers\//,
-  /^apps\/web\/src\/middleware/,
-  /^apps\/web\/src\/lib\//,
-  /^packages\/web-shared\//,
-  /^apps\/ai-gateway\//,
-];
-// Test-only batches fan out once they are large or span two heavy DB or
-// integration suites (path categories mirrored from web-test-timing-shards).
-const RELATED_WEB_MIN_TEST_ONLY_FILES = 4;
+// A single component leaf is a proven low-risk selection: it runs the 21
+// guards across two shards instead of collapsing them onto one runner.
+const RELATED_WEB_LOW_RISK_LEAF_RE = /^apps\/web\/src\/components\//;
+const RELATED_WEB_SMALL_TEST_BATCH_MAX = 3;
+// Test-only batches fan out once they are large or span heavy DB or
+// integration suites. Path categories mirror web-test-timing-shards.cjs, except
+// lib/kfactory/** test paths are treated as heavy conservatively here; that
+// sequencer weights them as heavy only when DB or own-Postgres use is detected.
 const RELATED_WEB_HEAVY_TEST_RE =
   /(?:\.integration(?:\.test)?\.[cm]?[jt]sx?$|(?:^|\/)(?:app\/api|routers)\/|(?:^|\/)lib\/(?:deletion-queue|integrations|kilo-pass|stripe|auto-routing-analytics|kfactory)\/)/;
 
@@ -109,8 +98,6 @@ const RELATED_WEB_HEAVY_TEST_RE =
 // and they never saturate a high-fanout root. Suffixes mirror testMatch in
 // apps/web/jest.config.ts (`**/src/**/*.test.ts(x)` plus its `.test.mts` files).
 const RELATED_WEB_TEST_FILE_RE = /\.test\.(?:ts|tsx|mts)$/;
-
-const matchesAnyPattern = (file, patterns) => patterns.some(pattern => pattern.test(file));
 
 const relatedWebCalculatedShards = summedSeconds => {
   const singleJobSeconds = RELATED_WEB_FIXED_SECONDS + (1.06 * summedSeconds) / RELATED_WEB_WORKERS;
@@ -138,13 +125,21 @@ const relatedWebShardCount = webSourceFiles => {
   ).length;
   if (sourceFiles.length === 0) {
     const heavyTests = testFiles.filter(file => RELATED_WEB_HEAVY_TEST_RE.test(file)).length;
-    if (testFiles.length < RELATED_WEB_MIN_TEST_ONLY_FILES && heavyTests < 2) return 1;
-  } else {
-    const singleLowRiskLeaf =
-      sourceFiles.length === 1 &&
-      testFiles.length === 0 &&
-      matchesAnyPattern(sourceFiles[0], RELATED_WEB_LOW_RISK_LEAF_PATTERNS);
-    if (singleLowRiskLeaf) return 1;
+    if (testFiles.length === 1 && heavyTests === 0) return 1;
+    if (
+      testFiles.length >= 2 &&
+      testFiles.length <= RELATED_WEB_SMALL_TEST_BATCH_MAX &&
+      heavyTests === 0
+    ) {
+      return 2;
+    }
+  } else if (
+    sourceFiles.length === 1 &&
+    testFiles.length === 0 &&
+    highFanout === 0 &&
+    RELATED_WEB_LOW_RISK_LEAF_RE.test(sourceFiles[0])
+  ) {
+    return 2;
   }
   const summedSeconds =
     RELATED_WEB_GUARD_SECONDS +
@@ -152,14 +147,7 @@ const relatedWebShardCount = webSourceFiles => {
       ? RELATED_WEB_HIGH_FANOUT_SECONDS + (highFanout - 1) * RELATED_WEB_EXTRA_HIGH_FANOUT_SECONDS
       : 0) +
     (webSourceFiles.length - highFanout) * RELATED_WEB_PER_SOURCE_SECONDS;
-  const calculated = relatedWebCalculatedShards(summedSeconds);
-  if (sourceFiles.length === 0) return Math.max(1, calculated);
-  const sourceFloor = sourceFiles.some(file =>
-    matchesAnyPattern(file, RELATED_WEB_SERVER_SOURCE_PATTERNS)
-  )
-    ? RELATED_WEB_SERVER_MIN_SHARDS
-    : RELATED_WEB_MIN_SHARDS;
-  return Math.min(MAX_RELATED_WEB_SHARDS, Math.max(sourceFloor, calculated));
+  return Math.max(1, Math.min(MAX_RELATED_WEB_SHARDS, relatedWebCalculatedShards(summedSeconds)));
 };
 
 const shardList = count => Array.from({ length: count }, (_, index) => index + 1);

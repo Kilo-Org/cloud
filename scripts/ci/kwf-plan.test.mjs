@@ -1208,9 +1208,9 @@ test('related web test-only batches honor the filter shard count', () => {
   }
 });
 
-test('related web test files stay a single web-test task', () => {
+test('related web non-heavy test file stays a single web-test task', () => {
   const { dir, base, git } = fixture;
-  const rel = 'apps/web/src/routers/foo.test.ts';
+  const rel = 'apps/web/src/components/non-heavy.test.tsx';
   try {
     git(['reset', '--quiet', '--hard', base]);
     git(['clean', '--quiet', '-f']);
@@ -1256,6 +1256,76 @@ test('related web test files stay a single web-test task', () => {
         task.obligations.some(taskObligation => taskObligation.startsWith(`${obligation}/shard-`))
       )
     );
+  } finally {
+    git(['reset', '--quiet', '--hard', base]);
+    git(['clean', '--quiet', '-f']);
+  }
+});
+
+test('related web small fast paths plan two shards', () => {
+  const { dir, base, git } = fixture;
+  const scenarios = [
+    [
+      '2-3 non-heavy test files',
+      [
+        'apps/web/src/components/small-1.test.tsx',
+        'apps/web/src/components/small-2.test.tsx',
+        'apps/web/src/components/small-3.test.tsx',
+      ],
+    ],
+    ['single component leaf', ['apps/web/src/components/leaf-1.tsx']],
+  ];
+  try {
+    for (const [label, rels] of scenarios) {
+      git(['reset', '--quiet', '--hard', base]);
+      git(['clean', '--quiet', '-f']);
+      for (const rel of rels) {
+        const target = join(dir, rel);
+        mkdirSync(dirname(target), { recursive: true });
+        writeFileSync(target, 'export const small = true;\n');
+      }
+      git(['add', '-A']);
+      git(['commit', '--quiet', '-m', `related web ${label}`]);
+      const headSha = git(['rev-parse', 'HEAD']).trim();
+      const plan = buildNativePlan(
+        {
+          version: 1,
+          event: 'pull_request',
+          repo: 'Kilo-Org/cloud',
+          testedSha: headSha,
+          baseSha: base,
+          policySha: base,
+          prNumber: 37,
+        },
+        { cwd: dir, policyRoot: repoRoot }
+      );
+      assert.deepEqual(validateNativePlan(plan), { ok: true, problems: [] }, label);
+      const filters = evaluateFilters({
+        changedFiles: rels,
+        baseValid: true,
+        mainReused: false,
+        full: false,
+        eventName: 'pull_request',
+      });
+      assert.equal(filters.web_test_mode, 'related-sharded', label);
+      assert.equal(filters.web_test_shard_count, '2', label);
+      const expectedFiles = JSON.parse(filters.web_test_files).sort();
+      const relatedTasks = plan.tasks.filter(task =>
+        task.key.startsWith('ci/web-test/related-shard-')
+      );
+      assert.equal(relatedTasks.length, 2, label);
+      assert.deepEqual(
+        relatedTasks.map(task => task.input.shard).sort((a, b) => a - b),
+        [1, 2],
+        label
+      );
+      for (const task of relatedTasks) {
+        assert.equal(task.input.kind, 'web-test-shard', label);
+        assert.equal(task.input.mode, 'related', label);
+        assert.equal(task.input.shardTotal, 2, label);
+        assert.deepEqual(task.input.files, expectedFiles, label);
+      }
+    }
   } finally {
     git(['reset', '--quiet', '--hard', base]);
     git(['clean', '--quiet', '-f']);

@@ -223,7 +223,7 @@ test('scoped PR and merge_group web source changes select related web test mode 
   assert.equal(push.web_test_shard_count, '72');
 });
 
-test('related web-test shard count follows the predicted six-worker test time and fanout floors', () => {
+test('related web-test shard count uses the six-worker estimate with narrow fast paths', () => {
   const components = count =>
     Array.from({ length: count }, (_, index) => `apps/web/src/components/C${index}.tsx`);
   const componentTests = count =>
@@ -231,32 +231,46 @@ test('related web-test shard count follows the predicted six-worker test time an
   const select = changedFiles =>
     evaluateFilters({ changedFiles, baseValid: true, eventName: 'merge_group' });
 
-  // A single ordinary test file or low-risk component leaf stays on one shard.
-  for (const changedFiles of [
-    ['apps/web/src/routers/user-router.test.ts'],
-    ['apps/web/src/components/C0.tsx'],
-  ]) {
-    const out = select(changedFiles);
-    assert.equal(out.web_test_mode, 'related', changedFiles[0]);
-    assert.equal(out.web_test_shards, '[1]', changedFiles[0]);
-    assert.equal(out.web_test_shard_count, '1', changedFiles[0]);
+  // A single non-heavy test file is the only one-shard related fast path.
+  const singleTest = select([componentTests(1)[0]]);
+  assert.equal(singleTest.web_test_mode, 'related');
+  assert.equal(singleTest.web_test_shards, '[1]');
+  assert.equal(singleTest.web_test_shard_count, '1');
+
+  // A single heavy test file misses the one-shard path and uses the estimate.
+  const singleHeavyTest = select(['apps/web/src/routers/user-router.test.ts']);
+  assert.equal(singleHeavyTest.web_test_mode, 'related-sharded');
+  assert.equal(singleHeavyTest.web_test_shard_count, '6');
+
+  // 2-3 non-heavy test files split the 21 guards across two shards.
+  for (const count of [2, 3]) {
+    const out = select(componentTests(count));
+    assert.equal(out.web_test_mode, 'related-sharded');
+    assert.equal(out.web_test_shards, '[1,2]');
+    assert.equal(out.web_test_shard_count, '2');
   }
 
-  // Other low-fanout source changes (including 2-3 files) and mixed batches
-  // fan out past the old one-shard shortcut.
+  // A single low-risk component leaf also runs across two shards.
+  const singleLeaf = select(['apps/web/src/components/C0.tsx']);
+  assert.equal(singleLeaf.web_test_mode, 'related-sharded');
+  assert.equal(singleLeaf.web_test_shards, '[1,2]');
+  assert.equal(singleLeaf.web_test_shard_count, '2');
+
+  // Every other source change, 2-3 sources, and mixed batches use the estimate.
   for (const changedFiles of [
+    ['apps/web/src/hooks/use-a.ts'],
     components(2),
     components(3),
     ['apps/web/src/hooks/use-a.ts', 'apps/web/src/hooks/use-b.ts'],
-    [...components(2), 'apps/web/src/components/C0.test.tsx'],
+    [...components(2), componentTests(1)[0]],
   ]) {
     const out = select(changedFiles);
     assert.equal(out.web_test_mode, 'related-sharded', changedFiles.join(','));
-    assert.ok(Number(out.web_test_shard_count) >= 4, changedFiles.join(','));
+    assert.ok(Number(out.web_test_shard_count) >= 6, changedFiles.join(','));
     assert.equal(out.web_test_shard_count, '6', changedFiles.join(','));
   }
 
-  // API/middleware/gateway sources keep the six-shard server floor.
+  // API/middleware/gateway sources use the same calculated estimate.
   for (const file of [
     'apps/web/src/app/api/foo/route.ts',
     'apps/web/src/middleware.ts',
@@ -264,7 +278,6 @@ test('related web-test shard count follows the predicted six-worker test time an
   ]) {
     const out = select([file]);
     assert.equal(out.web_test_mode, 'related-sharded', file);
-    assert.ok(Number(out.web_test_shard_count) >= 6, file);
     assert.equal(out.web_test_shard_count, '6', file);
   }
 
@@ -279,10 +292,14 @@ test('related web-test shard count follows the predicted six-worker test time an
   );
   assert.equal(testPlusSource.web_test_shard_count, '20');
 
-  // Small ordinary test-only batches stay on one shard; larger or heavy
-  // DB/integration test-only batches honor the calculated count.
-  assert.equal(select(componentTests(2)).web_test_shard_count, '1');
-  assert.equal(select(componentTests(3)).web_test_shard_count, '1');
+  // Larger or heavy DB/integration test-only batches honor the calculated count.
+  const mixedHeavyTests = select([
+    componentTests(1)[0],
+    'apps/web/src/lib/one.integration.test.ts',
+  ]);
+  assert.equal(mixedHeavyTests.web_test_mode, 'related-sharded');
+  assert.equal(mixedHeavyTests.web_test_shard_count, '6');
+
   const fourTests = select(componentTests(4));
   assert.equal(fourTests.web_test_mode, 'related-sharded');
   assert.equal(fourTests.web_test_shard_count, '8');
@@ -455,7 +472,8 @@ test('a neutral file outside the web test filter keeps related web tests', () =>
       baseValid: true,
       eventName,
     });
-    assert.equal(out.web_test_mode, 'related', eventName);
+    assert.equal(out.web_test_mode, 'related-sharded', eventName);
+    assert.equal(out.web_test_shards, '[1,2]', eventName);
     assert.deepEqual(JSON.parse(out.web_test_files), [
       'apps/web/src/components/X.tsx',
       ...WEB_SOURCE_GUARD_TESTS,
@@ -542,7 +560,7 @@ test('a neutral file beside a web source is full whenever it alone starts web te
   ];
   for (const file of neutralPaths) {
     assert.equal(isNeutral(file), true, file);
-    const expected = startsWebTestsAlone(file) ? 'full' : 'related';
+    const expected = startsWebTestsAlone(file) ? 'full' : 'related-sharded';
     for (const eventName of ['pull_request', 'merge_group']) {
       const out = evaluateFilters({
         changedFiles: [file, 'apps/web/src/components/X.tsx'],

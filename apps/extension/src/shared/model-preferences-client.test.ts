@@ -310,6 +310,42 @@ describe('model preferences client', () => {
     );
   });
 
+  it('maps an empty-body HTTP 403 to terminal status 403', async () => {
+    captureFetch(() => new Response(null, { status: 403 }));
+    await expectModelPreferencesError(
+      () => fetchModelPreferences(clientOpts()),
+      error => {
+        expect(error.status).toBe(403);
+        expect(classifyModelPreferencesError(error)).toBe('terminal');
+      }
+    );
+  });
+
+  it('maps a non-JSON HTTP 500 to retryable status 500', async () => {
+    captureFetch(() => new Response('<html>bad gateway</html>', { status: 500 }));
+    await expectModelPreferencesError(
+      () => fetchModelPreferences(clientOpts()),
+      error => {
+        expect(error.status).toBe(500);
+        expect(classifyModelPreferencesError(error)).toBe('retryable');
+      }
+    );
+  });
+
+  it.each([
+    ['empty', () => new Response(null, { status: 200 })],
+    ['non-JSON', () => new Response('<html>captive portal</html>', { status: 200 })],
+  ])('keeps HTTP 200 %s body failures retryable without a status', async (_label, makeResponse) => {
+    captureFetch(makeResponse);
+    await expectModelPreferencesError(
+      () => fetchModelPreferences(clientOpts()),
+      error => {
+        expect(error.status).toBeNull();
+        expect(classifyModelPreferencesError(error)).toBe('retryable');
+      }
+    );
+  });
+
   it('maps tRPC INTERNAL_SERVER_ERROR envelope to retryable', async () => {
     captureFetch(() =>
       trpcError({

@@ -1,10 +1,15 @@
 import { createTRPCClient, httpLink } from '@trpc/client';
+import type { HTTPLinkOptions } from '@trpc/client';
 import type { MobileRouter } from '@kilocode/trpc/mobile';
 import { trpcScopeFor } from './account-credential';
 import type { AccountCredential } from './account-credential';
 
 /** The client type the panel's Agents surface consumes. */
 export type ExtensionTrpcClient = ReturnType<typeof createTRPCClient<MobileRouter>>;
+
+type ExtensionTrpcFetch = NonNullable<
+  HTTPLinkOptions<MobileRouter['_def']['_config']['$types']>['fetch']
+>;
 
 const trimTrailingSlash = (value: string): string => value.replace(/\/+$/, '');
 
@@ -19,9 +24,11 @@ const trimTrailingSlash = (value: string): string => value.replace(/\/+$/, '');
 export const createExtensionTrpcClient = ({
   apiBaseUrl,
   credential,
+  fetch,
 }: {
   readonly apiBaseUrl: string;
   readonly credential: AccountCredential;
+  readonly fetch?: ExtensionTrpcFetch;
 }): ExtensionTrpcClient => {
   const trpcUrl = `${trimTrailingSlash(apiBaseUrl)}/api/trpc`;
 
@@ -31,6 +38,7 @@ export const createExtensionTrpcClient = ({
         headers: async ({ op }) => ({
           Authorization: `Bearer ${await credential.tokenFor(trpcScopeFor(op.path), op.path)}`,
         }),
+        ...(fetch === undefined ? {} : { fetch }),
         url: trpcUrl,
       }),
     ],

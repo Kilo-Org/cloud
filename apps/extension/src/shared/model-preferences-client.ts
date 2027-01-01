@@ -92,7 +92,10 @@ const malformedResponseError = (): ModelPreferencesError =>
 const getRequestOptions = (signal: AbortSignal | undefined): { signal: AbortSignal } | undefined =>
   signal === undefined ? undefined : { signal };
 
-const toModelPreferencesError = (error: unknown): ModelPreferencesError => {
+const toModelPreferencesError = (
+  error: unknown,
+  observedResponseStatus: number | undefined
+): ModelPreferencesError => {
   if (error instanceof ModelPreferencesError) {
     return error;
   }
@@ -108,16 +111,45 @@ const toModelPreferencesError = (error: unknown): ModelPreferencesError => {
 
   return new ModelPreferencesError(message, {
     cause: error,
-    status: direct?.httpStatus ?? nested?.httpStatus ?? responseStatus ?? null,
+    status:
+      direct?.httpStatus ?? nested?.httpStatus ?? responseStatus ?? observedResponseStatus ?? null,
     trpcCode: direct?.code ?? nested?.code ?? null,
   });
 };
 
-const runModelPreferencesRequest = async <Data>(request: () => Promise<Data>): Promise<Data> => {
+/*
+ * The tRPC httpLink wraps transport failures before it attaches the response to the error, so an
+ * empty or non-JSON HTTP response (for example a 403 from a proxy) loses its status. Record the
+ * status at fetch time so the error classification still sees it.
+ */
+interface ObservedResponse {
+  status: number | null;
+}
+
+const createModelPreferencesClient = (credential: AccountCredential) => {
+  const observed: ObservedResponse = { status: null };
+  const client = createExtensionTrpcClient({
+    apiBaseUrl: credential.apiBaseUrl,
+    credential,
+    fetch: async (input, init) => {
+      const response = await fetch(input, { ...init, signal: init?.signal ?? null });
+      if (!response.ok) {
+        observed.status = response.status;
+      }
+      return response;
+    },
+  });
+  return { client, observedResponseStatus: () => observed.status ?? undefined };
+};
+
+const runModelPreferencesRequest = async <Data>(
+  request: () => Promise<Data>,
+  observedResponseStatus: () => number | undefined
+): Promise<Data> => {
   try {
     return await request();
   } catch (error) {
-    throw toModelPreferencesError(error);
+    throw toModelPreferencesError(error, observedResponseStatus());
   }
 };
 
@@ -145,9 +177,11 @@ export const fetchModelPreferences = async ({
   favorites: string[];
   lastSelected: ModelPreferencesLastSelected | null;
 }> => {
-  const client = createExtensionTrpcClient({ apiBaseUrl: credential.apiBaseUrl, credential });
-  const data = await runModelPreferencesRequest(() =>
-    client.modelPreferences.get.query(getQueryInput(organizationId), getRequestOptions(signal))
+  const { client, observedResponseStatus } = createModelPreferencesClient(credential);
+  const data = await runModelPreferencesRequest(
+    () =>
+      client.modelPreferences.get.query(getQueryInput(organizationId), getRequestOptions(signal)),
+    observedResponseStatus
   );
   const parsed = favoritesDataSchema.safeParse(data);
 
@@ -167,9 +201,10 @@ export const addModelFavorite = async ({
   model,
   signal,
 }: ModelFavoriteMutationOptions): Promise<void> => {
-  const client = createExtensionTrpcClient({ apiBaseUrl: credential.apiBaseUrl, credential });
-  const data = await runModelPreferencesRequest(() =>
-    client.modelPreferences.addFavorite.mutate({ model }, getRequestOptions(signal))
+  const { client, observedResponseStatus } = createModelPreferencesClient(credential);
+  const data = await runModelPreferencesRequest(
+    () => client.modelPreferences.addFavorite.mutate({ model }, getRequestOptions(signal)),
+    observedResponseStatus
   );
 
   if (!mutationDataSchema.safeParse(data).success) {
@@ -182,9 +217,10 @@ export const removeModelFavorite = async ({
   model,
   signal,
 }: ModelFavoriteMutationOptions): Promise<void> => {
-  const client = createExtensionTrpcClient({ apiBaseUrl: credential.apiBaseUrl, credential });
-  const data = await runModelPreferencesRequest(() =>
-    client.modelPreferences.removeFavorite.mutate({ model }, getRequestOptions(signal))
+  const { client, observedResponseStatus } = createModelPreferencesClient(credential);
+  const data = await runModelPreferencesRequest(
+    () => client.modelPreferences.removeFavorite.mutate({ model }, getRequestOptions(signal)),
+    observedResponseStatus
   );
 
   if (!mutationDataSchema.safeParse(data).success) {

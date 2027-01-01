@@ -1257,9 +1257,14 @@ After any decider run completes, the worker assembles the platform table from re
 If a desired pair remains pending or running, the previous table stays live.
 Failed pairs do not contribute scores.
 If any taxonomy route has no measured candidate, the worker skips publication and keeps the previous table.
-A publication happens only when the desired serving set itself changed. Every publish records
-that exact membership; a deploy or an unchanged daily pass that finds the same set logs
-`routing_table_publish_skipped_unchanged_desired_set` and writes nothing. An unreadable cutover
+A publication happens when the desired serving set itself changed, when a ready pair's
+measurement run started after the live table was published (a genuinely new measurement), when
+an explicit admin policy change asks for it, when a serving pair settled into failure after the
+cutover marker, or on an explicit config-only publish. Every publish records that exact
+membership; a deploy or an unchanged daily pass that finds the same set and no other trigger
+logs `routing_table_publish_skipped_unchanged_desired_set` and writes nothing, unless an admin
+save asked for the cache flush, which re-points readers at the live version and logs
+`routing_table_unchanged_flushed` without building or writing a table. An unreadable cutover
 marker fails closed (`routing_table_publish_skipped_no_cutover`) rather than licensing a rebuild.
 Reusable stored results are enough for a publish that is otherwise due, so an unchanged pass needs
 no new inference.
@@ -1315,9 +1320,9 @@ keeps running.
 
 **What bounds native spending.** Only the payer's own balance or organization member limit, and
 an owner pause, bound it; the benchmark keeps no cap of its own. A pre-upstream `payment_refused`
-detaches that account and the next funded account is selected for the same model request; a
-`payer_changed` or `attempt_superseded` selection is re-resolved the same way, and a
-`payer_unavailable` refusal is not rotated. A refusal that means "the outcome is not known yet"
+or `payer_unavailable` refusal rotates and detaches that account, and the next funded account is
+selected for the same model request; a `payer_changed` or `attempt_superseded` selection is
+re-resolved the same way. A refusal that means "the outcome is not known yet"
 (`receipt_unconfirmed`, `admission_busy`, `outstanding_receipt`) is neither a payment failure nor a
 model failure: the case pauses retryably so the native receipt can land, and the model request is
 never reassigned. When no funded candidate remains the case stops without a retry (`no_payer`),
@@ -1910,10 +1915,14 @@ context; schemas live in `@kilocode/auto-routing-contracts`. Errors use
   output. Nonzero exits, timeouts, and empty output remain in the plan; a new upload replaces
   the failed attempt.
 - A judged upload grades under a per-case claim (`client_case_grading_claims`, one row per
-  profile, case and repetition). The claim holder runs the judge; a parallel upload of the
-  same case returns the stored score once the holder finishes, and otherwise fails with
-  `internal_error` instead of starting a second grading. The claim is released when its
-  grading ends, and a lease lets the next upload take over one left by a vanished request.
+  profile, case and repetition). The claim carries a 60-second lease; the holder runs the judge,
+  and a parallel upload of the same case returns the stored score once the holder finishes, and
+  otherwise fails with `internal_error` instead of starting a second grading. An expired lease
+  lets the next upload take over, and one case identity is limited to 3 judged grading attempts
+  per 24 hours: once exhausted, the upload fails with `quota_exceeded` (429) and a `retryAt`
+  time when another attempt is allowed. A successful grading deletes the claim; a failed or
+  unbilled grading releases only the active lease, keeping the row and its attempt count for
+  the retry.
 
 Rollout: apply the additive D1 migration (new tables and the `profile_request_events.router`
 column, defaulting existing rows to `efficient`) with the deploy; no queue pause is needed.

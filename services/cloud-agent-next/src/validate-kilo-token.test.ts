@@ -108,6 +108,7 @@ function signResourceToken(
 }
 
 const validParams = { secret: TEST_JWT_SECRET, connectionString: 'postgres://test' };
+const otherConnectionString = validParams.connectionString.replace('test', 'other');
 
 function bearerAuth(token: string): string {
   return ['Bearer', token].join(' ');
@@ -867,7 +868,7 @@ describe('validateKiloToken', () => {
     expect(organizationMembership.lookupCount).toBe(1);
 
     invalidateOrganizationMembershipCache({
-      connectionString: 'postgres://other',
+      connectionString: otherConnectionString,
       userId: 'user-1',
       organizationId,
     });
@@ -877,7 +878,7 @@ describe('validateKiloToken', () => {
     expect(organizationMembership.lookupCount).toBe(1);
 
     invalidateOrganizationMembershipCache({
-      connectionString: 'postgres://test',
+      connectionString: validParams.connectionString,
       userId: 'user-1',
       organizationId: organizationId.toUpperCase(),
     });
@@ -908,6 +909,35 @@ describe('validateKiloToken', () => {
       expect(organizationMembership.lookupCount).toBe(1);
     });
     invalidateOrganizationMembershipCache();
+    organizationMembership.beforeResolve = null;
+    release();
+    await expect(first).resolves.toMatchObject({ success: true, organizationId });
+
+    await expect(validateKiloToken(bearerAuth(token), validParams)).resolves.toMatchObject({
+      success: true,
+    });
+    expect(organizationMembership.lookupCount).toBe(2);
+  });
+
+  it('does not let an in-flight lookup repopulate an entry removed by targeted invalidation', async () => {
+    const organizationId = '11111111-1111-4111-8111-111111111111';
+    userRowByUserId.set('user-1', { pepper: 'pepper-current', blockedReason: null });
+    organizationMembership.accessible = true;
+    let release!: () => void;
+    organizationMembership.beforeResolve = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    const token = signResourceToken({ apiTokenPepper: 'pepper-current', organizationId });
+
+    const first = validateKiloToken(bearerAuth(token), validParams);
+    await vi.waitFor(() => {
+      expect(organizationMembership.lookupCount).toBe(1);
+    });
+    invalidateOrganizationMembershipCache({
+      connectionString: validParams.connectionString,
+      userId: 'user-1',
+      organizationId,
+    });
     organizationMembership.beforeResolve = null;
     release();
     await expect(first).resolves.toMatchObject({ success: true, organizationId });
@@ -1039,7 +1069,7 @@ describe('validateKiloToken', () => {
     await expect(
       validateKiloToken(bearerAuth(firstToken), {
         ...validParams,
-        connectionString: 'postgres://other',
+        connectionString: otherConnectionString,
       })
     ).resolves.toMatchObject({ success: true });
     expect(organizationMembership.lookupCount).toBe(2);

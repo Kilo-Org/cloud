@@ -131,6 +131,12 @@ type ObserveDomainBackoffEntry = {
   unavailableReported: boolean;
   timeoutReported: boolean;
 };
+type ObserveGlobalBackoffEntry = {
+  expiresAt: number;
+  failures: number;
+  unavailableReported: boolean;
+  timeoutReported: boolean;
+};
 type ObserveDomainWaiter = {
   sessionSso: OrgAuthority | null | undefined;
   proof: PersonalProof;
@@ -147,6 +153,7 @@ type ObserveDomainInflightEntry = {
 const observeDomainCache = new Map<string, ObserveDomainCacheEntry>();
 const observeDomainBackoff = new Map<string, ObserveDomainBackoffEntry>();
 const observeDomainInflight = new Map<string, ObserveDomainInflightEntry>();
+let observeGlobalBackoff: ObserveGlobalBackoffEntry | undefined;
 
 function observeDomainBackoffDelayMs(failures: number): number {
   if (failures <= 2) return OBSERVE_PERSONAL_DOMAIN_SSO_FAILURE_BACKOFF_MS;
@@ -171,6 +178,14 @@ function recordObserveDomainFailure(
   };
   setBoundedObserveEntry(observeDomainBackoff, domain, entry);
   observeDomainCache.delete(domain);
+  const previousGlobal = observeGlobalBackoff;
+  const globalFailures = (previousGlobal?.failures ?? 0) + 1;
+  observeGlobalBackoff = {
+    expiresAt: now + observeDomainBackoffDelayMs(globalFailures),
+    failures: globalFailures,
+    unavailableReported: options.unavailableReported ?? false,
+    timeoutReported: options.timeoutReported ?? previousGlobal?.timeoutReported ?? false,
+  };
   return entry;
 }
 
@@ -188,6 +203,7 @@ export function resetObservePersonalDomainSsoCache(): void {
   observeDomainCache.clear();
   observeDomainBackoff.clear();
   observeDomainInflight.clear();
+  observeGlobalBackoff = undefined;
 }
 
 function runObservePersonalDomainSsoCheck(
@@ -269,7 +285,21 @@ export async function observePersonalDomainSso(
   const backoff = observeDomainBackoff.get(domain);
   if (backoff !== undefined && backoff.expiresAt > now) {
     if (backoff.unavailableReported) return;
+    if (observeGlobalBackoff?.unavailableReported) {
+      backoff.unavailableReported = true;
+      return;
+    }
     backoff.unavailableReported = true;
+    const reportedUnavailable = runObservePersonalDomainSsoCheck({ kind: 'unavailable' }, input);
+    if (reportedUnavailable && observeGlobalBackoff !== undefined) {
+      observeGlobalBackoff.unavailableReported = true;
+    }
+    return;
+  }
+
+  if (observeGlobalBackoff !== undefined && observeGlobalBackoff.expiresAt > now) {
+    if (observeGlobalBackoff.unavailableReported) return;
+    observeGlobalBackoff.unavailableReported = true;
     runObservePersonalDomainSsoCheck({ kind: 'unavailable' }, input);
     return;
   }
@@ -355,14 +385,17 @@ export async function observePersonalDomainSso(
           expiresAt: Date.now() + OBSERVE_PERSONAL_DOMAIN_SSO_CACHE_TTL_MS,
         });
         observeDomainBackoff.delete(domain);
+        observeGlobalBackoff = undefined;
       }
       if (runObservePersonalDomainSsoCheck(domainSso, input) && failureEntry !== undefined) {
         failureEntry.unavailableReported = true;
+        if (observeGlobalBackoff !== undefined) observeGlobalBackoff.unavailableReported = true;
       }
     }
     for (const waiter of entry.waiters) {
       if (runObservePersonalDomainSsoCheck(domainSso, waiter) && failureEntry !== undefined) {
         failureEntry.unavailableReported = true;
+        if (observeGlobalBackoff !== undefined) observeGlobalBackoff.unavailableReported = true;
       }
     }
   } finally {

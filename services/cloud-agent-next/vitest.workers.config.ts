@@ -10,8 +10,10 @@ import { FAKE_DOWNLOADED_RUNTIME_ENV } from './test/integration/helpers/fake-run
 const WARM_VITE_CACHE_ROOT = '/home/runner/actions-runner/_work/.kwf-jest-cache';
 const KWF_TRANSFORM_CACHE_ROOT = '/cache/kwf-transforms';
 // Native KWF tasks bind an OverlayFS transform cache at the fixed root below
-// and set KWF_NATIVE=1 only after the mount is active and writable. Preserve
-// the per-lane suffix so concurrent lanes never share a cache directory.
+// and set KWF_NATIVE=1 only after the mount is active and writable. Laned
+// runs keep their suffix under that root so each lane writes its own OverlayFS
+// upper directory instead of colliding with the shared unsuffixed lowerdir
+// (the trusted warmer seeds only the unsuffixed base directory).
 function resolveKwfTransformCacheDir(): string | undefined {
   if (process.env.KWF_NATIVE !== '1') return undefined;
   const configured = process.env.KWF_TRANSFORM_CACHE_DIR ?? KWF_TRANSFORM_CACHE_ROOT;

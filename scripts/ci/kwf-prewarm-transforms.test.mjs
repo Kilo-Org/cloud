@@ -207,6 +207,18 @@ test('publishWarmedCache preserves mobile metadata and rejects missing metadata'
   );
 });
 
+test('publishWarmedCache rejects a mobile cache with only metadata', t => {
+  const root = makeTempDir(t);
+  const cacheRoot = join(root, 'cache');
+  writeFile(join(cacheRoot, 'mobile', '_metadata.json'), '{"version":"1"}');
+  const out = join(root, 'transforms');
+  assert.throws(
+    () => publishWarmedCache('mobile', cacheRoot, out),
+    /mobile warm produced no module cache entries/
+  );
+  assert.equal(existsSync(join(out, 'mobile')), false, 'empty mobile cache must not publish');
+});
+
 test('inspectOutputTree rejects symlinks and hardlinked output files', t => {
   const root = makeTempDir(t);
   const symlinked = join(root, 'symlinked');

@@ -257,6 +257,8 @@ function publishMobileTransforms(cacheRoot, destRoot) {
   if (!publishedMetadata || publishedMetadata.isSymbolicLink() || !publishedMetadata.isFile()) {
     fail('mobile cache metadata was not published');
   }
+  const counts = inspectOutputTree(destRoot);
+  if (counts.files < 2) fail('mobile warm produced no module cache entries');
 }
 
 export function inspectOutputTree(root) {

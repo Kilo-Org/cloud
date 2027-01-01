@@ -25,6 +25,8 @@ import {
 import { buildSelectedObligations, rowsByFamily } from './selected-obligations.mjs';
 import { GHA_DELEGATED_CI_OBLIGATIONS, buildNativePlan, validateNativePlan } from './kwf-plan.mjs';
 import { resolveTaskCommand } from './kwf-task.mjs';
+import { computeWebShardProfiles, discoverWebTestFiles } from './web-test-partition.mjs';
+import webTestShards from '../../apps/web/src/tests/setup/timing-sequencer-shards.cjs';
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const readRepo = rel => readFileSync(join(repoRoot, rel), 'utf8');
@@ -1902,6 +1904,143 @@ test('buildNativePlan fails closed when the tested checkout or git diff is broke
     }
   } finally {
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('web-test full shards partition every Jest file once and keep Postgres tests off normal profiles', () => {
+  const files = discoverWebTestFiles(repoRoot);
+  assert.ok(files.length > 0, 'discovered web Jest test files');
+  const webRootAbs = resolve(repoRoot, 'apps/web');
+  const webFiles = files.filter(file => file.startsWith(`${webRootAbs}/`));
+  assert.ok(webFiles.length > 0, 'discovered apps/web Jest test files');
+  const tests = files.map(path => ({ path }));
+  const { profiles, partition } = webTestShards.shardProfiles(tests, FULL_WEB_SHARDS.length);
+  assert.equal(partition.split, true, 'real web tree splits DB and pure shards');
+  assert.equal(partition.shards.length, FULL_WEB_SHARDS.length);
+  const shardOf = new Map();
+  for (let index = 0; index < FULL_WEB_SHARDS.length; index++) {
+    for (const test of partition.shards[index]) {
+      assert.ok(!shardOf.has(test.path), `duplicate shard assignment for ${test.path}`);
+      shardOf.set(test.path, index + 1);
+    }
+    if (profiles[index] === 'normal') {
+      assert.ok(
+        index >= partition.dbShardCount,
+        `normal shard ${index + 1} must be past the DB shard boundary`
+      );
+      for (const test of partition.shards[index]) {
+        assert.equal(
+          webTestShards.requiresPostgres(test.path),
+          false,
+          `normal shard ${index + 1} must not run Postgres-requiring ${test.path}`
+        );
+      }
+    } else {
+      assert.equal(profiles[index], 'postgres');
+    }
+  }
+  assert.equal(shardOf.size, files.length, 'all discovered Jest files covered exactly once');
+  const coveredWebFiles = new Set(webFiles.filter(file => shardOf.has(file)));
+  assert.equal(
+    coveredWebFiles.size,
+    webFiles.length,
+    '100% of apps/web test files are covered across the 72 shards'
+  );
+  for (const file of webFiles) {
+    if (!webTestShards.requiresPostgres(file)) continue;
+    assert.equal(
+      profiles[shardOf.get(file) - 1],
+      'postgres',
+      `DB-detected apps/web test ${file} must stay on a postgres shard`
+    );
+  }
+  const computed = computeWebShardProfiles(repoRoot, { shardCount: FULL_WEB_SHARDS.length });
+  assert.equal(computed.dbShardCount, partition.dbShardCount);
+  assert.equal(computed.pureShardCount, partition.pureShardCount);
+  assert.deepEqual(computed.profiles, profiles);
+  assert.ok(computed.dbShardCount > 0 && computed.pureShardCount > 0);
+  for (let index = 0; index < computed.dbShardCount; index++) {
+    assert.equal(computed.profiles[index], 'postgres', `DB shard ${index + 1} stays postgres`);
+  }
+  assert.ok(computed.profiles.includes('normal'), 'proven-pure shards route to the normal profile');
+});
+
+test('kwf-plan routes full web shards by the shared partition and fails closed on missing discovery', () => {
+  const { dir, base, git } = fixture;
+  try {
+    git(['reset', '--quiet', '--hard', base]);
+    git(['clean', '--quiet', '-f']);
+    const write = (rel, body) => {
+      const target = join(dir, rel);
+      mkdirSync(dirname(target), { recursive: true });
+      writeFileSync(target, body);
+    };
+    write('apps/web/jest.config.ts', readRepo('apps/web/jest.config.ts'));
+    write(
+      'packages/db/database-backed-suites.json',
+      readRepo('packages/db/database-backed-suites.json')
+    );
+    write('apps/ai-gateway/src/index.test.ts', 'export const test = true;\n');
+    write('apps/web/src/integration/db-1.integration.test.ts', 'export const dbTest = true;\n');
+    for (let index = 0; index < 12; index++) {
+      write(`apps/web/src/lib/pure-${index}.test.ts`, `export const pure = ${index};\n`);
+    }
+    git(['add', '-A']);
+    git(['commit', '--quiet', '-m', 'web shard partition fixture']);
+    const headSha = git(['rev-parse', 'HEAD']).trim();
+    const computed = computeWebShardProfiles(dir, { shardCount: FULL_WEB_SHARDS.length });
+    assert.equal(computed.split, true);
+    assert.ok(computed.dbShardCount > 0 && computed.pureShardCount > 0);
+    const plan = buildNativePlan(
+      {
+        version: 1,
+        event: 'pull_request',
+        repo: 'Kilo-Org/cloud',
+        testedSha: headSha,
+        baseSha: base,
+        policySha: base,
+        prNumber: 37,
+        forceFull: true,
+      },
+      { cwd: dir, policyRoot: repoRoot }
+    );
+    assert.deepEqual(validateNativePlan(plan), { ok: true, problems: [] });
+    const fullShardTasks = plan.tasks.filter(
+      task => task.input.kind === 'web-test-shard' && task.input.mode === 'full'
+    );
+    assert.equal(fullShardTasks.length, FULL_WEB_SHARDS.length);
+    for (const task of fullShardTasks) {
+      const expected = computed.profiles[task.input.shard - 1];
+      assert.equal(task.profile, expected, `${task.key} follows the shared partition profile`);
+      if (task.input.shard <= computed.dbShardCount) {
+        assert.equal(task.profile, 'postgres');
+      }
+    }
+    assert.ok(fullShardTasks.some(task => task.profile === 'postgres'));
+    assert.ok(fullShardTasks.some(task => task.profile === 'normal'));
+
+    rmSync(join(dir, 'apps/web/jest.config.ts'));
+    const failed = buildNativePlan(
+      {
+        version: 1,
+        event: 'pull_request',
+        repo: 'Kilo-Org/cloud',
+        testedSha: headSha,
+        baseSha: base,
+        policySha: base,
+        prNumber: 37,
+        forceFull: true,
+      },
+      { cwd: dir, policyRoot: repoRoot }
+    );
+    for (const task of failed.tasks.filter(
+      entry => entry.input.kind === 'web-test-shard' && entry.input.mode === 'full'
+    )) {
+      assert.equal(task.profile, 'postgres', `${task.key} fails closed without discovery`);
+    }
+  } finally {
+    git(['reset', '--quiet', '--hard', base]);
+    git(['clean', '--quiet', '-f']);
   }
 });
 

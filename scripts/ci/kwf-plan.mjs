@@ -18,6 +18,7 @@ import { DB_SUITES } from './full-inventory.mjs';
 import { logicalId, packMatrix } from './pack-selected-tests.mjs';
 import { isValidCommit } from './resolve-base-sha.mjs';
 import { buildSelectedObligations, validateSelectedObligations } from './selected-obligations.mjs';
+import { computeWebShardProfiles } from './web-test-partition.mjs';
 
 export const NATIVE_PLAN_VERSION = 1;
 export const MAX_TASKS = 512;
@@ -614,6 +615,7 @@ function buildTasksFromObligations({
   affectedSelection,
   filters,
   mobile,
+  repoDir,
 }) {
   const rows = doc.obligations.filter(row => !GHA_DELEGATED_CI_OBLIGATION_SET.has(row.id));
   const tasks = [];
@@ -724,6 +726,22 @@ function buildTasksFromObligations({
   }
 
   // Web test obligations: full shards or one unioned related batch.
+  // Full-mode shards inherit the DB/pure boundary from the same partition Jest
+  // runs; any discovery/partition failure keeps every shard on postgres.
+  let fullWebShardProfiles;
+  const fullWebShardProfile = shard => {
+    if (fullWebShardProfiles === undefined) {
+      try {
+        fullWebShardProfiles = computeWebShardProfiles(repoDir, {
+          shardCount: FULL_WEB_SHARDS.length,
+        }).profiles;
+      } catch {
+        fullWebShardProfiles = null;
+      }
+    }
+    if (!fullWebShardProfiles) return 'postgres';
+    return fullWebShardProfiles[shard - 1] === 'normal' ? 'normal' : 'postgres';
+  };
   const relatedRows = [];
   for (const row of rows.filter(entry => entry.family === 'web-test')) {
     if (row.id.startsWith('web-test/shard-')) {
@@ -734,7 +752,7 @@ function buildTasksFromObligations({
       addTask({
         key: `ci/${row.id}`,
         suite: 'ci',
-        profile: row.profile.lane,
+        profile: row.profile.lane === 'normal' ? 'normal' : fullWebShardProfile(shard),
         obligations: [row.id],
         timeoutSeconds: TIMEOUT_SECONDS.webTest,
         input: {
@@ -1185,6 +1203,7 @@ export function buildNativePlan(rawInput, options = {}) {
     affectedSelection,
     filters,
     mobile,
+    repoDir,
   });
   makeCatalogTasks({ catalogSelection, event: input.event }, task => {
     if (!task.suite || !SUITE_NAMES.includes(task.suite)) {

@@ -47,6 +47,9 @@ const TASK_KEY_RE = /^[a-zA-Z0-9._:/-]{1,256}$/;
 const POSTGRES_BASE_URL = 'postgresql://postgres:postgres@localhost:5432/postgres';
 const POSTGRES_LABEL_URL =
   'postgresql://postgres:postgres@localhost:5432/manual_request_labels_test';
+// Native web-test-shard containers are capped at 8 vCPUs; 6 Jest workers leave
+// headroom for Postgres/Redis and Node GC while avoiding host-vCPU oversubscription.
+const WEB_TEST_MAX_WORKERS = '6';
 const TIMEOUT_GRACE_MS = 5000;
 const FORCE_SETTLE_MS = 250;
 const EXIT_CLOSE_GRACE_MS = 250;
@@ -640,6 +643,16 @@ function validateInputFields(input, allowed) {
   }
 }
 
+function webTestWorkerEnv() {
+  const configured = process.env.JEST_MAX_WORKERS;
+  return {
+    JEST_MAX_WORKERS:
+      typeof configured === 'string' && configured.trim() !== ''
+        ? configured.trim()
+        : WEB_TEST_MAX_WORKERS,
+  };
+}
+
 function step(command, args, extra = {}) {
   if (typeof command !== 'string' || command === '') fail('step command must be non-empty');
   if (!Array.isArray(args) || args.some(arg => typeof arg !== 'string')) {
@@ -774,7 +787,7 @@ function buildCommands(kind, input, options = {}) {
                 'test',
                 `--shard=${shard}/${FULL_WEB_SHARDS.length}`,
               ],
-              { annotationCwd: 'apps/web' }
+              { annotationCwd: 'apps/web', env: webTestWorkerEnv() }
             ),
           ],
         };
@@ -808,7 +821,7 @@ function buildCommands(kind, input, options = {}) {
                 ...files.map(file => resolve(options.cwd ?? process.cwd(), file)),
                 '--passWithNoTests',
               ],
-              { annotationCwd: 'apps/web' }
+              { annotationCwd: 'apps/web', env: webTestWorkerEnv() }
             ),
           ],
         };

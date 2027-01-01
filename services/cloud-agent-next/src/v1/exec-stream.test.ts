@@ -146,7 +146,9 @@ it.each(['access-token revocation', 'access-token expiry', 'PAT revocation'])(
       const reading = frames(
         streamExec(control, credentials(Date.now() / 1000 + activeFor, revalidate), pid)
       );
-      await vi.advanceTimersByTimeAsync(activeFor === 1 ? 1_000 : 5_000);
+      // Idle polling backs off to at most 2s, so expiry or the periodic revalidation check
+      // lands on an idle poll within that window.
+      await vi.advanceTimersByTimeAsync(activeFor === 1 ? 2_000 : 8_000);
       await expect(reading).resolves.toEqual([
         { type: 'start', pid },
         { type: 'exit', exitCode: null, error: 'unauthorized' },
@@ -208,7 +210,7 @@ it('does not queue heartbeats while the client stream is full', async () => {
     await vi.advanceTimersByTimeAsync(16_000);
     const first = await reader.read();
     expect(JSON.parse(new TextDecoder().decode(first.value)).type).toBe('start');
-    await vi.advanceTimersByTimeAsync(100);
+    await vi.advanceTimersByTimeAsync(300);
     const second = await reader.read();
     expect(JSON.parse(new TextDecoder().decode(second.value)).type).toBe('output');
     await reader.cancel();
@@ -248,7 +250,8 @@ it('rechecks authorization after a capacity wait before sending retained output'
       data: btoa('first'),
       encoding: 'base64',
     });
-    await vi.advanceTimersByTimeAsync(50);
+    // Capacity polling has backed off to its 500ms cap; the next poll lands after expiry.
+    await vi.advanceTimersByTimeAsync(400);
     const third = await reader.read();
     expect(JSON.parse(new TextDecoder().decode(third.value))).toEqual({
       type: 'exit',
@@ -289,7 +292,7 @@ it('keeps streaming when the client resumes reading during a credential check', 
     const reader = response.body?.getReader();
     if (reader === undefined) throw new Error('expected a stream body');
     try {
-      await vi.advanceTimersByTimeAsync(30_000);
+      await vi.advanceTimersByTimeAsync(31_000);
       const first = await reader.read();
       expect(JSON.parse(new TextDecoder().decode(first.value))).toEqual({ type: 'start', pid });
       expect(resolveRevalidate).toBeDefined();
@@ -383,7 +386,9 @@ it.each(['revocation', 'expiry'])(
       const reader = response.body?.getReader();
       if (reader === undefined) throw new Error('expected a stream body');
       try {
-        await vi.advanceTimersByTimeAsync(activeFor === 1 ? 1_000 : 5_000);
+        // Capacity polling backs off to at most 500ms, so expiry or the periodic
+        // revalidation check lands on a capacity poll within that window.
+        await vi.advanceTimersByTimeAsync(activeFor === 1 ? 2_000 : 6_000);
         expect(await readStalledFrame(reader)).toEqual({ type: 'start', pid });
         expect(await readStalledFrame(reader)).toEqual({
           type: 'exit',
@@ -421,7 +426,8 @@ it('does not page output until the client takes the start frame', async () => {
       expect(readWorkspaceProcessOutput).not.toHaveBeenCalled();
       const first = await reader.read();
       expect(JSON.parse(new TextDecoder().decode(first.value)).type).toBe('start');
-      await vi.advanceTimersByTimeAsync(50);
+      // The capped capacity poll resumes within 500ms of the client freeing the slot.
+      await vi.advanceTimersByTimeAsync(300);
       expect(readWorkspaceProcessOutput).toHaveBeenCalledTimes(1);
     } finally {
       await reader.cancel();
@@ -471,6 +477,122 @@ it('drains active output pages continuously without a poll sleep', async () => {
     expect(readWorkspaceProcessOutput.mock.calls.map(([input]) => input.fromSeq)).toEqual([
       0, 1, 2,
     ]);
+  } finally {
+    setTimeoutSpy.mockRestore();
+    vi.useRealTimers();
+  }
+});
+
+it('backs off idle polls up to the cap and resets to the minimum after progress', async () => {
+  vi.useFakeTimers();
+  const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+  try {
+    let readCount = 0;
+    let produceOnRead = -1;
+    const readWorkspaceProcessOutput = vi.fn(async ({ fromSeq }: { fromSeq: number }) => {
+      readCount += 1;
+      if (readCount === produceOnRead) {
+        return {
+          ok: true as const,
+          chunks: [{ seq: fromSeq, stream: 'stdout' as const, data: btoa('page') }],
+          process: process('running'),
+        };
+      }
+      return { ok: true as const, chunks: [], process: process('running') };
+    });
+    const response = streamExec(
+      { readWorkspaceProcessOutput },
+      credentials(Date.now() / 1000 + 120),
+      pid
+    );
+    const reader = response.body?.getReader();
+    if (reader === undefined) throw new Error('expected a stream body');
+    try {
+      expect(await readStalledFrame(reader)).toEqual({ type: 'start', pid });
+      // Reads land at 0, 250, 750, and 1750ms, with idle delays growing to the 2000ms cap.
+      await vi.advanceTimersByTimeAsync(1_750);
+      expect(readWorkspaceProcessOutput).toHaveBeenCalledTimes(4);
+
+      produceOnRead = 5;
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(await reader.read()).toMatchObject({ done: false });
+      expect(readWorkspaceProcessOutput).toHaveBeenCalledTimes(5);
+
+      // The progressing page frees the buffer and resets the next idle poll to the minimum.
+      await vi.advanceTimersByTimeAsync(50);
+      expect(readWorkspaceProcessOutput).toHaveBeenCalledTimes(6);
+
+      const idleDelays = setTimeoutSpy.mock.calls
+        .map(([, delay]) => delay)
+        .filter(
+          (delay): delay is number => typeof delay === 'number' && delay >= 250 && delay <= 2_000
+        );
+      expect(idleDelays).toEqual([250, 500, 1_000, 2_000, 250]);
+    } finally {
+      await reader.cancel();
+    }
+  } finally {
+    setTimeoutSpy.mockRestore();
+    vi.useRealTimers();
+  }
+});
+
+it('bounds idle polling work over a long idle period', async () => {
+  vi.useFakeTimers();
+  try {
+    const readWorkspaceProcessOutput = vi.fn(async () => ({
+      ok: true as const,
+      chunks: [],
+      process: process('running'),
+    }));
+    const response = streamExec(
+      { readWorkspaceProcessOutput },
+      credentials(
+        Date.now() / 1000 - 1,
+        vi.fn(async () => true)
+      ),
+      pid
+    );
+    const reader = response.body?.getReader();
+    if (reader === undefined) throw new Error('expected a stream body');
+    try {
+      expect(await readStalledFrame(reader)).toEqual({ type: 'start', pid });
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(readWorkspaceProcessOutput).toHaveBeenCalledTimes(33);
+    } finally {
+      await reader.cancel();
+    }
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('backs off capacity polling up to the capped interval', async () => {
+  vi.useFakeTimers();
+  const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+  try {
+    const readWorkspaceProcessOutput = vi.fn(async () => ({
+      ok: true as const,
+      chunks: [],
+      process: process('running'),
+    }));
+    const response = streamExec(
+      { readWorkspaceProcessOutput },
+      credentials(Date.now() / 1000 + 120),
+      pid
+    );
+    const reader = response.body?.getReader();
+    if (reader === undefined) throw new Error('expected a stream body');
+    try {
+      await vi.advanceTimersByTimeAsync(3_000);
+      const capacityDelays = setTimeoutSpy.mock.calls
+        .map(([, delay]) => delay)
+        .filter((delay): delay is number => typeof delay === 'number' && delay < 15_000);
+      expect(capacityDelays).toEqual([50, 100, 200, 400, 500, 500, 500, 500, 500]);
+      expect(readWorkspaceProcessOutput).not.toHaveBeenCalled();
+    } finally {
+      await reader.cancel();
+    }
   } finally {
     setTimeoutSpy.mockRestore();
     vi.useRealTimers();
@@ -828,7 +950,7 @@ it('suppresses heartbeats after expiry while revalidation is stalled', async () 
     if (reader === undefined) throw new Error('expected a stream body');
     expect(await readStalledFrame(reader)).toEqual({ type: 'start', pid });
 
-    await vi.advanceTimersByTimeAsync(5_100);
+    await vi.advanceTimersByTimeAsync(8_000);
     expect(revalidate).toHaveBeenCalledTimes(1);
     // The 15s heartbeat tick fires after the 14s credential expiry while revalidation is
     // still pending; it must not emit a heartbeat.

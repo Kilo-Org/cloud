@@ -5,8 +5,10 @@ import type { V1WorkspaceControl } from './workspace-peer.js';
 const CAPACITY_WAIT_TIMEOUT_MS = 30_000;
 const OUTPUT_READ_TIMEOUT_MS = 30_000;
 const REVALIDATION_TIMEOUT_MS = 10_000;
-const CAPACITY_POLL_INTERVAL_MS = 50;
-const IDLE_POLL_INTERVAL_MS = 250;
+const CAPACITY_POLL_MIN_INTERVAL_MS = 50;
+const CAPACITY_POLL_MAX_INTERVAL_MS = 500;
+const IDLE_POLL_MIN_INTERVAL_MS = 250;
+const IDLE_POLL_MAX_INTERVAL_MS = 2_000;
 const HEARTBEAT_INTERVAL_MS = 15_000;
 
 type LimitedResult<T> =
@@ -166,6 +168,7 @@ export function streamExec(
       // client that stops reading cannot grow the Worker's buffer without bound.
       const waitForCapacity = async (): Promise<boolean> => {
         const startedAt = Date.now();
+        let pollDelay = CAPACITY_POLL_MIN_INTERVAL_MS;
         while (!cancelled) {
           if (hasCapacity()) return true;
           if (!(await authorized())) return false;
@@ -181,7 +184,8 @@ export function streamExec(
             send({ type: 'exit', exitCode: null, error: 'stream_unavailable' });
             return false;
           }
-          await sleep(CAPACITY_POLL_INTERVAL_MS);
+          await sleep(pollDelay);
+          pollDelay = Math.min(pollDelay * 2, CAPACITY_POLL_MAX_INTERVAL_MS);
         }
         return false;
       };
@@ -246,6 +250,7 @@ export function streamExec(
           }
           return { progressed: from > previous, process: output.process };
         };
+        let idleDelay = IDLE_POLL_MIN_INTERVAL_MS;
         while (await authorized()) {
           const page = await drain();
           if (page === null) return;
@@ -280,8 +285,12 @@ export function streamExec(
             });
             break;
           }
-          if (page.progressed) continue;
-          await sleep(IDLE_POLL_INTERVAL_MS);
+          if (page.progressed) {
+            idleDelay = IDLE_POLL_MIN_INTERVAL_MS;
+            continue;
+          }
+          await sleep(idleDelay);
+          idleDelay = Math.min(idleDelay * 2, IDLE_POLL_MAX_INTERVAL_MS);
         }
       } catch (error) {
         logControlDiagnostic(

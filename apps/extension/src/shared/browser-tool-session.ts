@@ -44,12 +44,8 @@ import type { AgentFrameInventory } from './browser-agent-frames';
 import { spliceScriptingFrames } from './browser-tool-scripting-frames';
 import { KILO_BROWSER_TOOL_PREFIX, toKiloBrowserToolName } from './browser-tool-contract';
 import { BROWSER_TOOL_DIALOG_OPEN_ERROR, BrowserToolDialogOpenError } from './browser-tool-dialog';
-import {
-  redactSensitiveBody,
-  redactSensitiveHeaders,
-  redactSensitiveUrl,
-  renderResponseBody,
-} from './browser-tool-redaction';
+import { formatRequestDetails, positionOf, requestPartText } from './browser-tool-network-request';
+import { redactSensitiveUrl } from './browser-tool-redaction';
 import { compileSearchPattern, UNSAFE_PATTERN_PROBLEM } from './browser-tool-search-pattern';
 import {
   buildDomAriaSnapshotFunction,
@@ -1642,11 +1638,6 @@ const parseScriptingSnapshotResult = (value: unknown, maxLines: number) => {
     truncated: parsed.data.truncated === true || parsed.data.lines.length > maxLines,
   };
 };
-const networkBodySchema = z.object({
-  base64Encoded: z.boolean().optional(),
-  body: z.string(),
-});
-
 const downloadWillBeginSchema = z.object({
   guid: z.string().optional(),
   suggestedFilename: z.string().optional(),
@@ -1698,35 +1689,6 @@ const formatNetworkRequests = (requests: readonly BrowserNetworkRequest[]): stri
       return `${String(index + 1)}. ${request.method ?? 'GET'} ${redactSensitiveUrl(request.url)}${status}`;
     })
     .join('\n');
-};
-
-const formatNetworkRequestDetail = (request: BrowserNetworkRequest): string => {
-  const lines: string[] = [`${request.method ?? 'GET'} ${redactSensitiveUrl(request.url)}`];
-
-  if (request.status !== undefined) {
-    lines.push(`status: ${String(request.status)} ${request.statusText ?? ''}`.trim());
-  }
-  if (request.failure !== undefined) {
-    lines.push(`failure: ${request.failure}`);
-  }
-  if (request.mimeType !== undefined) {
-    lines.push(`mimeType: ${request.mimeType}`);
-  }
-  if (request.requestHeaders !== undefined) {
-    lines.push(
-      `request headers: ${JSON.stringify(redactSensitiveHeaders(request.requestHeaders))}`
-    );
-  }
-  if (request.responseHeaders !== undefined) {
-    lines.push(
-      `response headers: ${JSON.stringify(redactSensitiveHeaders(request.responseHeaders))}`
-    );
-  }
-  if (request.postData !== undefined) {
-    lines.push(`request body: ${redactSensitiveBody(request.postData) ?? request.postData}`);
-  }
-
-  return lines.join('\n');
 };
 
 interface MutableNetworkRequestMeta {
@@ -4393,25 +4355,26 @@ export const createBrowserToolSession = ({
         };
       }
 
-      let detail = formatNetworkRequestDetail(request);
+      const resolvedPosition = index ?? positionOf(request, requests);
 
-      if (parsed.data.part === 'response-body') {
-        try {
-          const body = await send('Network.getResponseBody', { requestId: request.requestId });
-          const parsedBody = networkBodySchema.safeParse(body);
+      try {
+        const text =
+          parsed.data.part === undefined
+            ? formatRequestDetails(request, resolvedPosition)
+            : `${parsed.data.part} for request #${String(resolvedPosition)}:\n${await requestPartText(
+                { send },
+                request,
+                parsed.data.part,
+                resolvedPosition
+              )}`;
 
-          detail += parsedBody.success
-            ? `\nresponse body: ${renderResponseBody(
-                parsedBody.data.body,
-                parsedBody.data.base64Encoded === true
-              )}`
-            : '\nresponse body: unavailable.';
-        } catch (error) {
-          detail += `\nresponse body: ${error instanceof Error ? error.message : 'unavailable'}`;
-        }
+        return { ok: true, value: text };
+      } catch (error) {
+        return {
+          error: error instanceof Error ? error.message : 'The network request detail failed.',
+          ok: false,
+        };
       }
-
-      return { ok: true, value: detail };
     }
 
     if (baseName === 'browser_handle_dialog') {
@@ -4584,7 +4547,7 @@ export const createBrowserToolSession = ({
 
           fieldFrameIds.add(resolved.frameId);
 
-          const value = field.value;
+          const { value } = field;
           const parsedBoolean = booleanValueSchema.safeParse(value);
 
           fields.push({

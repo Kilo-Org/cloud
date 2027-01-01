@@ -40,6 +40,9 @@ const ENABLED_DOMAINS = [
   'Accessibility.enable',
 ];
 
+const okResultText = (result: { readonly ok: boolean; readonly value?: unknown }): string =>
+  result.ok && typeof result.value === 'string' ? result.value : '';
+
 /**
  * A base64 png whose IHDR reports this size: the capture checks the frame's own
  * pixels against the layout viewport, so a test frame has to carry a real header.
@@ -1396,6 +1399,73 @@ describe('browser tool session', () => {
     expect(text).toContain('(base64, decoded)');
     expect(text).toContain(String.raw`\"sessionId\": \"[REDACTED]\"`);
     expect(text).not.toContain('s-fixture-1');
+  });
+
+  it('returns only the requested part for request headers, request body and response headers', async () => {
+    const { debuggerApi, session } = createSession({
+      responseBodies: { r1: { body: '{"ok":true}' } },
+    });
+
+    await session.attach();
+    debuggerApi.emitEvent(7, 'Network.requestWillBeSent', {
+      request: {
+        headers: { 'x-api-key': 'fixture-key', 'x-test': '1' },
+        method: 'POST',
+        postData: JSON.stringify({ password: 'fixture-password', user: 'ada' }),
+        url: 'https://example.com/api',
+      },
+      requestId: 'r1',
+      type: 'XHR',
+    });
+    debuggerApi.emitEvent(7, 'Network.responseReceived', {
+      requestId: 'r1',
+      response: {
+        headers: { 'content-type': 'application/json', 'set-cookie': 'sid=fixture-cookie' },
+        status: 200,
+      },
+      type: 'XHR',
+    });
+
+    const requestHeaders = await session.callTool('kilo_browser_network_request', {
+      index: 1,
+      part: 'request-headers',
+    });
+    const requestBody = await session.callTool('kilo_browser_network_request', {
+      index: 1,
+      part: 'request-body',
+    });
+    const responseHeaders = await session.callTool('kilo_browser_network_request', {
+      index: 1,
+      part: 'response-headers',
+    });
+    const responseBody = await session.callTool('kilo_browser_network_request', {
+      index: 1,
+      part: 'response-body',
+    });
+
+    const requestHeadersText = okResultText(requestHeaders);
+    const requestBodyText = okResultText(requestBody);
+    const responseHeadersText = okResultText(responseHeaders);
+    const responseBodyText = okResultText(responseBody);
+
+    expect(requestHeadersText).toContain('request-headers for request #1:');
+    expect(requestHeadersText).toContain('  x-test: 1');
+    expect(requestHeadersText).toContain('  x-api-key: [REDACTED]');
+    expect(requestHeadersText).not.toContain('fixture-key');
+    expect(requestHeadersText).not.toContain('Request #1: POST');
+
+    expect(requestBodyText).toContain('request-body for request #1:');
+    expect(requestBodyText).toContain('"user": "ada"');
+    expect(requestBodyText).toContain('"password": "[REDACTED]"');
+    expect(requestBodyText).not.toContain('fixture-password');
+
+    expect(responseHeadersText).toContain('response-headers for request #1:');
+    expect(responseHeadersText).toContain('  content-type: application/json');
+    expect(responseHeadersText).toContain('  set-cookie: [REDACTED]');
+    expect(responseHeadersText).not.toContain('fixture-cookie');
+
+    expect(responseBodyText).toContain('response-body for request #1:');
+    expect(responseBodyText).toContain('"ok": true');
   });
 
   it('records the frame id and scopes requests since load to the main-frame document', async () => {
@@ -2889,9 +2959,6 @@ describe('page scripts of an agent on the scripting backend', () => {
     expect(file.expectedOrigins).toStrictEqual(['file://']);
     expect(blank.expectedOrigins).toStrictEqual([]);
   });
-
-  const okResultText = (result: { readonly ok: boolean; readonly value?: unknown }): string =>
-    result.ok && typeof result.value === 'string' ? result.value : '';
 
   it('cuts a snapshot in the page, and again when the page ignores the cap', async () => {
     const { session } = createScriptingSession({ result: truncatedSnapshotResultForCode });

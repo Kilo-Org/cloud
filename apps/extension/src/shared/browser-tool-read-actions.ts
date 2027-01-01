@@ -1,4 +1,4 @@
-/* eslint-disable max-lines -- One module owns the read-only browser tools; the shared helpers keep their shapes consistent. */
+/* eslint-disable max-lines, import/max-dependencies -- One module owns the read-only browser tools; the shared helpers keep their shapes consistent. */
 import { z } from 'zod';
 import {
   MAX_BROWSER_TOOL_FIND_CONTEXT_LINES,
@@ -27,7 +27,7 @@ import {
   browserWaitForArgumentsSchema,
   originPatternMatches,
 } from './browser-agent-checks';
-import type { ConsoleLevel, NetworkRequestPart } from './browser-agent-checks';
+import type { ConsoleLevel } from './browser-agent-checks';
 import { KILO_BROWSER_TOOL_PREFIX } from './browser-tool-contract';
 import type {
   BrowserConsoleMessage,
@@ -61,14 +61,17 @@ import type {
   ScreenshotMaskInput,
   ScreenshotMaskResult,
 } from './browser-screenshot-masking';
+import { redactSensitiveUrl } from './browser-tool-redaction';
 import {
-  redactSensitiveBody,
-  redactSensitiveHeaders,
-  redactSensitiveUrl,
-  renderResponseBody,
-} from './browser-tool-redaction';
+  formatNetworkRequestLine,
+  formatRequestDetails,
+  positionOf,
+  requestPartText,
+} from './browser-tool-network-request';
 import { compileSearchPattern, UNSAFE_PATTERN_PROBLEM } from './browser-tool-search-pattern';
 import type { SearchPattern } from './browser-tool-search-pattern';
+
+export { MAX_BROWSER_TOOL_RESPONSE_BODY_LENGTH } from './browser-tool-network-request';
 
 /**
  * The seven upstream Playwright MCP read-only tools (`readOnlyHint: true`)
@@ -139,9 +142,6 @@ export const BROWSER_TOOL_WAIT_POLL_INTERVAL_MS = 100;
 export const MAX_BROWSER_TOOL_WAIT_SECONDS = 60;
 /** `browser_find` reports at most this many matches. */
 export const MAX_BROWSER_TOOL_FIND_MATCHES = 20;
-/** Characters of `browser_network_request` `response-body` output. */
-export const MAX_BROWSER_TOOL_RESPONSE_BODY_LENGTH = 20_000;
-
 // Each level includes the more severe ones, so a message is kept when its rank is at least the requested rank.
 const CONSOLE_LEVEL_RANK = {
   debug: 0,
@@ -183,10 +183,6 @@ const elementClipSchema = z.object({
   x: z.number(),
   // eslint-disable-next-line id-length -- CDP `clip` fields are named x and y
   y: z.number(),
-});
-const responseBodySchema = z.object({
-  base64Encoded: z.boolean().optional(),
-  body: z.string().optional(),
 });
 
 const fail = (error: string): BrowserToolCallResult => ({ error, ok: false });
@@ -323,123 +319,6 @@ const isStaticRequest = (request: BrowserNetworkRequest): boolean =>
 
 const isSuccessfulStatus = (status: number | undefined): boolean =>
   status !== undefined && status >= 200 && status < 400;
-
-/**
- * The status rendered in the numbered request list: an empty string while the
- * request is still pending, ` failed: ...` when it failed, otherwise the
- * status code and reason phrase.
- */
-const formatLoadStatus = (request: BrowserNetworkRequest): string => {
-  if (request.failure !== undefined) {
-    return ` failed: ${request.failure}`;
-  }
-
-  if (request.status === undefined) {
-    return '';
-  }
-
-  return ` ${String(request.status)}${request.statusText === undefined ? '' : ` ${request.statusText}`}`;
-};
-
-/** The same status for one request's detail view, where "pending" is spelled out. */
-const formatDetailStatus = (request: BrowserNetworkRequest): string => {
-  if (request.failure !== undefined) {
-    return `failed: ${request.failure}`;
-  }
-
-  if (request.status === undefined) {
-    return '(pending)';
-  }
-
-  return `${String(request.status)}${request.statusText === undefined ? '' : ` ${request.statusText}`}`;
-};
-
-const formatNetworkRequestLine = (request: BrowserNetworkRequest, position: number): string => {
-  const method = request.method ?? 'GET';
-  const type = request.resourceType === undefined ? '' : ` [${request.resourceType}]`;
-  const status = formatLoadStatus(request);
-  const mime = request.mimeType === undefined ? '' : ` (${request.mimeType})`;
-
-  return `${String(position)}. ${method} ${redactSensitiveUrl(request.url)}${type}${status}${mime}`;
-};
-
-const formatHeaders = (headers: Readonly<Record<string, string>> | undefined): string => {
-  const redacted = redactSensitiveHeaders(headers);
-
-  if (redacted === undefined) {
-    return '(none)';
-  }
-
-  const entries = Object.entries(redacted);
-
-  return entries.length === 0
-    ? '(none)'
-    : entries.map(([name, value]) => `  ${name}: ${value}`).join('\n');
-};
-
-const positionOf = (
-  request: BrowserNetworkRequest,
-  requests: readonly BrowserNetworkRequest[]
-): number => {
-  const index = requests.findIndex(candidate => candidate.requestId === request.requestId);
-
-  return index === -1 ? 0 : index + 1;
-};
-
-// eslint-disable-next-line max-params -- the four positional values keep every call site's intent obvious
-const requestPartText = async (
-  session: BrowserToolPageSession,
-  request: BrowserNetworkRequest,
-  part: NetworkRequestPart,
-  position: number
-): Promise<string> => {
-  if (part === 'request-headers') {
-    return formatHeaders(request.requestHeaders);
-  }
-
-  if (part === 'request-body') {
-    if (request.postData === undefined || request.postData === '') {
-      return '(none)';
-    }
-
-    return redactSensitiveBody(request.postData) ?? request.postData;
-  }
-
-  if (part === 'response-headers') {
-    return formatHeaders(request.responseHeaders);
-  }
-
-  const parsed = responseBodySchema.safeParse(
-    await session.send('Network.getResponseBody', { requestId: request.requestId })
-  );
-  const body = parsed.success ? parsed.data.body : undefined;
-
-  if (body === undefined) {
-    throw new Error(`The response body for request #${String(position)} is not available.`);
-  }
-
-  const text = renderResponseBody(body, parsed.success && parsed.data.base64Encoded === true);
-
-  return text.length > MAX_BROWSER_TOOL_RESPONSE_BODY_LENGTH
-    ? `${text.slice(0, MAX_BROWSER_TOOL_RESPONSE_BODY_LENGTH)}... (body truncated)`
-    : text;
-};
-
-const formatRequestDetails = (request: BrowserNetworkRequest, position: number): string => {
-  const status = formatDetailStatus(request);
-
-  return [
-    `Request #${String(position)}: ${request.method ?? 'GET'} ${redactSensitiveUrl(request.url)}`,
-    `Status: ${status}`,
-    `Resource type: ${request.resourceType ?? '(unknown)'}`,
-    `MIME type: ${request.mimeType ?? '(unknown)'}`,
-    'Request headers:',
-    formatHeaders(request.requestHeaders),
-    'Response headers:',
-    formatHeaders(request.responseHeaders),
-    `Request body: ${request.postData === undefined || request.postData === '' ? '(none)' : "(use part: 'request-body')"}`,
-  ].join('\n');
-};
 
 const findableLineText = (line: BrowserAriaSnapshotLine): string => {
   if (line.textLeaf === true) {

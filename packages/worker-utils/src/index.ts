@@ -13,6 +13,8 @@ export {
 } from './durable-object-failure';
 export type { DurableObjectFailureKind } from './durable-object-failure';
 
+export { migrationsCurrent } from './durable-object-migrations';
+
 export { withTimeout } from './timeout';
 export { createTimeoutSignal, fetchWithTimeout, withTimeoutSignal } from './fetch-timeout';
 

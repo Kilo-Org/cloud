@@ -455,6 +455,46 @@ function parsePersistedKiloSdkMessageStorageIdentity(
   return parsed.success ? { itemId, messageId: parsed.data } : null;
 }
 
+function compactInlineDataProjection(eligible: boolean) {
+  return eligible
+    ? sql<
+        string | null
+      >`CASE WHEN ${ingestItems.item_data_r2_key} IS NULL AND length(CAST(${ingestItems.item_data} AS BLOB)) <= ${COMPACT_INLINE_MAX_BYTES} THEN ${ingestItems.item_data} END`
+    : sql<string | null>`NULL`;
+}
+
+async function readKiloSdkHistoryCandidateWithCompactInline(
+  db: DrizzleSqliteDODatabase,
+  row: { id: number; compact_item_data: string | null },
+  compactInlineEligible: boolean,
+  r2: R2Bucket,
+  budget: KiloSdkHistoryReadBudget,
+  phase: KiloSdkHistoryReadPhase,
+  prefetch?: R2PrefetchLookup
+): Promise<{ materialized: KiloSdkHistoryCandidateRead; awaitedExternalIo: boolean }> {
+  const compactItemData =
+    compactInlineEligible && row.compact_item_data !== null ? row.compact_item_data : null;
+  let compactItemDataConsumed = false;
+  let awaitedExternalIo = false;
+  const materialized = await readKiloSdkHistoryCandidate(
+    row.id,
+    rowId => {
+      if (compactItemData !== null && !compactItemDataConsumed) {
+        compactItemDataConsumed = true;
+        return { item_data: compactItemData, item_data_r2_key: null };
+      }
+      const reference = readItemReference(db, rowId);
+      if (reference?.item_data_r2_key) awaitedExternalIo = true;
+      return reference;
+    },
+    r2,
+    budget,
+    phase,
+    prefetch
+  );
+  return { materialized, awaitedExternalIo };
+}
+
 function readItemReference(db: DrizzleSqliteDODatabase, rowId: number): ItemDataRef | undefined {
   return db
     .select({ item_data: ingestItems.item_data, item_data_r2_key: ingestItems.item_data_r2_key })
@@ -590,11 +630,7 @@ async function enumerateBoundedKiloSdkMessageInfos(
         id: ingestItems.id,
         item_id: ingestItems.item_id,
         item_data_r2_key: ingestItems.item_data_r2_key,
-        compact_item_data: compactInlineEligible
-          ? sql<
-              string | null
-            >`CASE WHEN ${ingestItems.item_data_r2_key} IS NULL AND length(CAST(${ingestItems.item_data} AS BLOB)) <= ${COMPACT_INLINE_MAX_BYTES} THEN ${ingestItems.item_data} END`
-          : sql<string | null>`NULL`,
+        compact_item_data: compactInlineDataProjection(compactInlineEligible),
       })
       .from(ingestItems)
       .where(
@@ -634,26 +670,16 @@ async function enumerateBoundedKiloSdkMessageInfos(
           if (!storageIdentity) {
             return { kind: 'invalid_data' };
           }
-          const compactItemData =
-            compactInlineEligible && row.compact_item_data !== null ? row.compact_item_data : null;
-          let compactItemDataConsumed = false;
-          let awaitedExternalIo = false;
-          const materialized = await readKiloSdkHistoryCandidate(
-            row.id,
-            rowId => {
-              if (compactItemData !== null && !compactItemDataConsumed) {
-                compactItemDataConsumed = true;
-                return { item_data: compactItemData, item_data_r2_key: null };
-              }
-              const reference = readItemReference(db, rowId);
-              if (reference?.item_data_r2_key) awaitedExternalIo = true;
-              return reference;
-            },
-            r2,
-            budget,
-            'message_scan',
-            prefetch
-          );
+          const { materialized, awaitedExternalIo } =
+            await readKiloSdkHistoryCandidateWithCompactInline(
+              db,
+              row,
+              compactInlineEligible,
+              r2,
+              budget,
+              'message_scan',
+              prefetch
+            );
           if (awaitedExternalIo) compactInlineEligible = false;
           if (materialized.kind === 'too_large') {
             if (pageNewestFirst.length === 0) {
@@ -962,11 +988,7 @@ async function hydrateKiloSdkMessageParts(
           item_id: ingestItems.item_id,
           ingested_at: ingestItems.ingested_at,
           item_data_r2_key: ingestItems.item_data_r2_key,
-          compact_item_data: compactInlineEligible
-            ? sql<
-                string | null
-              >`CASE WHEN ${ingestItems.item_data_r2_key} IS NULL AND length(CAST(${ingestItems.item_data} AS BLOB)) <= ${COMPACT_INLINE_MAX_BYTES} THEN ${ingestItems.item_data} END`
-            : sql<string | null>`NULL`,
+          compact_item_data: compactInlineDataProjection(compactInlineEligible),
         })
         .from(ingestItems)
         .where(
@@ -1019,28 +1041,16 @@ async function hydrateKiloSdkMessageParts(
         if (!storageIdentity) {
           return { kind: 'invalid_data' };
         }
-        const compactItemData =
-          compactInlineEligible && partRowId.compact_item_data !== null
-            ? partRowId.compact_item_data
-            : null;
-        let compactItemDataConsumed = false;
-        let awaitedExternalIo = false;
-        const materialized = await readKiloSdkHistoryCandidate(
-          partRowId.id,
-          rowId => {
-            if (compactItemData !== null && !compactItemDataConsumed) {
-              compactItemDataConsumed = true;
-              return { item_data: compactItemData, item_data_r2_key: null };
-            }
-            const reference = readItemReference(db, rowId);
-            if (reference?.item_data_r2_key) awaitedExternalIo = true;
-            return reference;
-          },
-          r2,
-          budget,
-          'page_parts',
-          chunkPrefetch
-        );
+        const { materialized, awaitedExternalIo } =
+          await readKiloSdkHistoryCandidateWithCompactInline(
+            db,
+            partRowId,
+            compactInlineEligible,
+            r2,
+            budget,
+            'page_parts',
+            chunkPrefetch
+          );
         if (awaitedExternalIo) {
           compactInlineEligible = false;
           sawR2Parts = true;

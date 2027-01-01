@@ -15,9 +15,9 @@ import { type useTRPC } from '@/lib/trpc';
 
 type RepositoryTrpc = ReturnType<typeof useTRPC>;
 
-export type RepositoryProvider = 'github' | 'gitlab' | 'bitbucket';
+type RepositoryProvider = 'github' | 'gitlab' | 'bitbucket';
 
-export type RepositoryListInput = {
+type RepositoryListInput = {
   forceRefresh: boolean;
   search?: string;
   limit?: number;

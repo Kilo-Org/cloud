@@ -16,37 +16,48 @@ const read = (event: unknown, frame: WireFrame = emptyFrame()): WireFrame => {
   return frame;
 };
 
-const counted = (value: unknown): { value: unknown; reads: () => number } => {
+const asUnknown = (value: unknown): unknown => value;
+
+const countChoicesReads = (
+  raw: unknown
+): { value: unknown; reads: () => number; probes: () => number } => {
+  if (typeof raw !== 'object' || raw === null) {
+    throw new Error('expected a frame object');
+  }
   let reads = 0;
-  const proxies = new WeakMap<object, object>();
-  const wrap = (target: unknown): unknown => {
-    if (target === null || typeof target !== 'object') {
-      return target;
-    }
-    const cached = proxies.get(target);
-    if (cached !== undefined) {
-      return cached;
-    }
-    const proxy = new Proxy(target, {
-      get(object, key, receiver) {
+  let probes = 0;
+  const value = new Proxy(raw, {
+    get(target, key, receiver) {
+      if (key === 'choices') {
         reads += 1;
-        return wrap(Reflect.get(object, key, receiver));
-      },
-    });
-    proxies.set(target, proxy);
-    return proxy;
-  };
-  return { value: wrap(value), reads: () => reads };
+      }
+      return asUnknown(Reflect.get(target, key, receiver));
+    },
+    has(target, key) {
+      probes += 1;
+      return Reflect.has(target, key);
+    },
+  });
+  return { value, reads: () => reads, probes: () => probes };
 };
 
-const separateReads = (raw: unknown): number => {
-  const separate = counted(raw);
+const readIndividually = (
+  raw: unknown
+): { frame: WireFrame; reads: () => number; probes: () => number } => {
+  const separate = countChoicesReads(raw);
   const frame = emptyFrame();
   frame.part = completionsWire.toDelta(separate.value);
   frame.usage = completionsWire.toUsage(separate.value);
   frame.stop = completionsWire.toStop(separate.value);
   frame.model = completionsWire.toModel?.(separate.value);
-  return separate.reads();
+  return { frame, reads: separate.reads, probes: separate.probes };
+};
+
+const readSingle = (
+  raw: unknown
+): { frame: WireFrame; reads: () => number; probes: () => number } => {
+  const single = countChoicesReads(raw);
+  return { frame: read(single.value), reads: single.reads, probes: single.probes };
 };
 
 it('validates and reads every field of an ordinary chat frame in one pass', () => {
@@ -142,15 +153,47 @@ it('falls back to the individual validators for malformed or unusual fields', ()
   });
 });
 
-it('rejects a frame with a malformed optional delta field', () => {
-  const malformedReasoning = { choices: [{ delta: { content: 'x', reasoning: 42 } }] };
-  expect(isChatFrame(malformedReasoning)).toBeFalsy();
-  expect(read(malformedReasoning)).toEqual({
-    part: { kind: 'delta', text: 'x' },
-    usage: undefined,
-    stop: undefined,
-    model: undefined,
-  });
+it('rejects malformed optional fields on an otherwise readable frame', () => {
+  const malformed: unknown[] = [
+    { model: 42, choices: [{ delta: { content: 'x' } }] },
+    { choices: [{ delta: { content: 'x', reasoning: 42 } }] },
+    { choices: [{ delta: { content: 'x', reasoning_content: 42 } }] },
+    { choices: [{ delta: { content: 'x', refusal: 42 } }] },
+    { choices: [{ delta: { content: 'x', tool_calls: {} } }] },
+    { choices: [{ delta: { content: 'x', tool_calls: [{ function: { name: 42 } }] } }] },
+    { choices: [{ delta: { content: 'x' }, finish_reason: 42 }] },
+    {
+      choices: [{ delta: { content: 'x' } }],
+      usage: {
+        prompt_tokens: 1,
+        completion_tokens: 2,
+        prompt_tokens_details: { cached_tokens: -1 },
+      },
+    },
+  ];
+
+  for (const event of malformed) {
+    expect(isChatFrame(event)).toBeFalsy();
+    expect(read(event)).toEqual({
+      part: { kind: 'delta', text: 'x' },
+      usage: undefined,
+      stop: undefined,
+      model: undefined,
+    });
+  }
+});
+
+it('validates a chat frame once instead of through every field validator', () => {
+  const raw = {
+    choices: [{ delta: { content: 'token' } }],
+    usage: { prompt_tokens: 4, completion_tokens: 2 },
+  };
+
+  const fallback = readIndividually(raw);
+  const single = readSingle(raw);
+  expect(single.frame.part).toEqual({ kind: 'delta', text: 'token' });
+  expect(single.reads()).toBeLessThan(fallback.reads());
+  expect(single.probes()).toBe(0);
 });
 
 it('clears every output field between frames so stale values cannot leak', () => {
@@ -175,18 +218,6 @@ it('clears every output field between frames so stale values cannot leak', () =>
   });
 });
 
-it('reads an ordinary token frame with fewer property reads than separate validators', () => {
-  const raw = {
-    choices: [{ delta: { content: 'token' } }],
-    usage: { prompt_tokens: 4, completion_tokens: 2 },
-  };
-
-  const fallbackReads = separateReads(raw);
-  const single = counted(raw);
-  expect(read(single.value).part).toEqual({ kind: 'delta', text: 'token' });
-  expect(single.reads()).toBeLessThan(fallbackReads);
-});
-
 it('keeps ordinary null finish and usage fields on the single-pass path', () => {
   const raw: unknown = JSON.parse(
     '{"model":"served","choices":[{"delta":{"content":"token"},"finish_reason":null}],"usage":null}'
@@ -200,10 +231,10 @@ it('keeps ordinary null finish and usage fields on the single-pass path', () => 
     model: 'served',
   });
 
-  const fallbackReads = separateReads(raw);
-  const single = counted(raw);
-  expect(read(single.value).part).toEqual({ kind: 'delta', text: 'token' });
-  expect(single.reads()).toBeLessThan(fallbackReads);
+  const fallback = readIndividually(raw);
+  const single = readSingle(raw);
+  expect(single.frame.part).toEqual({ kind: 'delta', text: 'token' });
+  expect(single.reads()).toBeLessThan(fallback.reads());
 });
 
 it('keeps direct-provider chat keys and refusals without the single-pass reader', () => {

@@ -1,3 +1,4 @@
+import { isBlockedAccount } from '@kilocode/app-shared/auth';
 import type { WorkerDb } from '@kilocode/db/client';
 import {
   cloudAgentSessionIdSchema,
@@ -6,6 +7,7 @@ import {
 import {
   cli_sessions_v2,
   cloud_agent_worktrees,
+  kilocode_users,
   organization_memberships,
   organizations,
 } from '@kilocode/db/schema';
@@ -673,6 +675,145 @@ export async function queryPersonalRuntimeControlTarget(
     )
     .limit(1);
   return target ?? null;
+}
+
+export type PersonalRuntimeControlAccountAndTarget = {
+  account: { blocked: boolean } | null;
+  target: { kiloSessionId: string; worktreeId: string | null } | null;
+};
+
+type PersonalRuntimeControlLookupRow = {
+  source_priority: number;
+  blocked_at: string | null;
+  blocked_reason: string | null;
+  kilo_session_id: string | null;
+  session_manifest: unknown;
+  worktree_id: string | null;
+};
+
+/**
+ * Resolves the account block state and the personal runtime control target in one UNION ALL
+ * round trip. The account branch proves the user exists, the manifest branch resolves workspace
+ * membership, and the legacy branch covers chats whose workspace predates the registry.
+ */
+export async function queryPersonalRuntimeControlAccountAndTarget(
+  db: SessionAccessDb,
+  kiloUserId: string,
+  cloudAgentSessionId: string
+): Promise<PersonalRuntimeControlAccountAndTarget> {
+  const canLookupTarget = cloudAgentSessionIdSchema.safeParse(cloudAgentSessionId).success;
+
+  const accountBranch = db
+    .select({
+      source_priority: sql<number>`0`.as('source_priority'),
+      blocked_at: sql<string | null>`${kilocode_users.blocked_at}`.as('blocked_at'),
+      blocked_reason: sql<string | null>`${kilocode_users.blocked_reason}`.as('blocked_reason'),
+      kilo_session_id: sql<string | null>`NULL::text`.as('kilo_session_id'),
+      session_manifest: sql<unknown>`NULL::jsonb`.as('session_manifest'),
+      worktree_id: sql<string | null>`NULL::text`.as('worktree_id'),
+    })
+    .from(kilocode_users)
+    .where(eq(kilocode_users.id, kiloUserId))
+    .limit(1);
+
+  const manifestBranch = db
+    .select({
+      source_priority: sql<number>`1`.as('source_priority'),
+      blocked_at: sql<string | null>`NULL::timestamptz`.as('blocked_at'),
+      blocked_reason: sql<string | null>`NULL::text`.as('blocked_reason'),
+      kilo_session_id: sql<string | null>`NULL::text`.as('kilo_session_id'),
+      session_manifest: sql<unknown>`${cloud_agent_worktrees.session_manifest}`.as(
+        'session_manifest'
+      ),
+      worktree_id: cloud_agent_worktrees.worktree_id,
+    })
+    .from(cloud_agent_worktrees)
+    .where(
+      and(
+        canLookupTarget ? undefined : sql`false`,
+        eq(cloud_agent_worktrees.kilo_user_id, kiloUserId),
+        isNull(cloud_agent_worktrees.organization_id),
+        isNull(cloud_agent_worktrees.deletion_started_at),
+        isNull(cloud_agent_worktrees.deletion_completed_at),
+        manifestContains(
+          cloud_agent_worktrees.session_manifest,
+          'cloudAgentSessionId',
+          cloudAgentSessionId
+        )
+      )
+    )
+    .limit(1);
+
+  const legacyBranch = db
+    .select({
+      source_priority: sql<number>`2`.as('source_priority'),
+      blocked_at: sql<string | null>`NULL::timestamptz`.as('blocked_at'),
+      blocked_reason: sql<string | null>`NULL::text`.as('blocked_reason'),
+      kilo_session_id: cli_sessions_v2.session_id,
+      session_manifest: sql<unknown>`NULL::jsonb`.as('session_manifest'),
+      worktree_id: cli_sessions_v2.cloud_agent_worktree_id,
+    })
+    .from(cli_sessions_v2)
+    .leftJoin(
+      cloud_agent_worktrees,
+      eq(cli_sessions_v2.cloud_agent_worktree_id, cloud_agent_worktrees.worktree_id)
+    )
+    .where(
+      and(
+        canLookupTarget ? undefined : sql`false`,
+        eq(cli_sessions_v2.kilo_user_id, kiloUserId),
+        eq(cli_sessions_v2.cloud_agent_session_id, cloudAgentSessionId),
+        isNull(cli_sessions_v2.organization_id),
+        isNull(cli_sessions_v2.parent_session_id),
+        or(
+          isNull(cli_sessions_v2.cloud_agent_session_scope_id),
+          eq(cli_sessions_v2.cloud_agent_session_scope_id, cloudAgentSessionId)
+        ),
+        or(
+          isNull(cli_sessions_v2.cloud_agent_worktree_id),
+          and(
+            eq(cloud_agent_worktrees.kilo_user_id, kiloUserId),
+            isNull(cloud_agent_worktrees.organization_id),
+            isNull(cloud_agent_worktrees.deletion_started_at)
+          )
+        )
+      )
+    )
+    .limit(1);
+
+  const rows = (await accountBranch.unionAll(manifestBranch).unionAll(legacyBranch)) as
+    | PersonalRuntimeControlLookupRow[]
+    | undefined;
+  const resultRows = rows ?? [];
+  const accountRow = resultRows.find(row => row.source_priority === 0);
+  const manifestRow = resultRows.find(row => row.source_priority === 1);
+  const legacyRow = resultRows.find(row => row.source_priority === 2);
+
+  let target: PersonalRuntimeControlAccountAndTarget['target'] = null;
+  if (manifestRow !== undefined) {
+    const member = manifestMembers(manifestRow.session_manifest).find(
+      entry => entry.cloudAgentSessionId === cloudAgentSessionId
+    );
+    if (member !== undefined) {
+      target = { kiloSessionId: member.sessionId, worktreeId: manifestRow.worktree_id };
+    }
+  }
+  if (target === null && legacyRow !== undefined && legacyRow.kilo_session_id !== null) {
+    target = { kiloSessionId: legacyRow.kilo_session_id, worktreeId: legacyRow.worktree_id };
+  }
+
+  return {
+    account:
+      accountRow === undefined
+        ? null
+        : {
+            blocked: isBlockedAccount({
+              blocked_at: accountRow.blocked_at,
+              blocked_reason: accountRow.blocked_reason,
+            }),
+          },
+    target,
+  };
 }
 
 export async function queryOrgPendingInteractionsTarget(

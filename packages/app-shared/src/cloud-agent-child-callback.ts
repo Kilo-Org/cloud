@@ -23,7 +23,7 @@ export const ChildSessionCallbackPayloadSchema = z
     messageId: z.string().min(1).optional(),
     status: childSessionCallbackStatusSchema,
     gateResult: z.enum(['pass', 'fail']).optional(),
-    failure: CloudAgentCallbackFailureSchema,
+    failure: CloudAgentCallbackFailureSchema.optional(),
     failureStage: z.string().min(1).optional(),
     errorMessage: z.string().optional(),
     branch: z.string().optional(),

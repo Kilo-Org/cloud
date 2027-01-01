@@ -50,7 +50,6 @@ import {
   onRouteFailed,
   routeRetryAllowed,
   type RouteContext,
-  type RouteRecord,
 } from './routes.js';
 import {
   clearWorkspaceSnapshotAllocation,
@@ -63,7 +62,7 @@ import {
   selectWorkspaceSnapshotResult,
   snapshotOwner,
   workspaceSnapshotRestoreSkip,
-  workspaceSnapshotRouteEligible,
+  workspaceSnapshotRouteEligibility,
   workspaceSnapshotRoutesEligible,
   writeWorkspaceSnapshotAllocation,
   type WorkspaceSnapshotSelectionReason,
@@ -609,8 +608,6 @@ export async function workspaceSnapshotLaunch(
       workspaceId,
       reason,
     });
-  const eligible = (route: RouteRecord) =>
-    workspaceSnapshotRouteEligible(platform, db, owners, route);
   const candidate = await platform.enqueue(async () => {
     const current = await owners.allocation.read();
     const routes = await listRoutes(db);
@@ -620,8 +617,9 @@ export async function workspaceSnapshotLaunch(
       return null;
     }
     const previousDisk = readWorkspaceSnapshotAllocation(db);
-    const owner = snapshotOwner(db, platform.sandboxId, routes);
-    const specOwned = isSandboxV1Workspace(readWorkspaceSpec(db));
+    const workspace = readWorkspaceSpec(db);
+    const owner = snapshotOwner(db, platform.sandboxId, routes, workspace);
+    const specOwned = isSandboxV1Workspace(workspace);
     if (owner === null || (route === undefined && !specOwned)) {
       clearWorkspaceSnapshotAllocation(db);
       log(
@@ -659,7 +657,12 @@ export async function workspaceSnapshotLaunch(
       ? readWorkspaceSnapshotRaw(db, owner.workspaceId) === undefined
         ? 'missing_descriptor'
         : undefined
-      : workspaceSnapshotRestoreSkip(db, owner, routes, eligible);
+      : workspaceSnapshotRestoreSkip(
+          db,
+          owner,
+          routes,
+          workspaceSnapshotRouteEligibility(platform, db, owners, workspace)
+        );
     const sessionLabel = route?.sessionId ?? owner.workspaceId;
     if (skip === 'missing_descriptor') {
       // A malformed descriptor reads as missing. Keep it authoritative: the
@@ -738,7 +741,10 @@ export async function workspaceSnapshotLaunch(
           ? workspaceMutable(db) && sameWorkspaceSnapshotIdentity(disk.owner, candidate.owner)
             ? undefined
             : 'workspace_changed'
-          : !workspaceSnapshotRoutesEligible(routes, eligible)
+          : !workspaceSnapshotRoutesEligible(
+                routes,
+                workspaceSnapshotRouteEligibility(platform, db, owners)
+              )
             ? 'route_ineligible'
             : undefined;
     if (skip !== undefined) {

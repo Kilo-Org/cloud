@@ -41,7 +41,7 @@ import {
   readWorkspaceSnapshotRaw,
   snapshotOwner,
   workspaceSnapshotRestoreSkip,
-  workspaceSnapshotRouteEligible,
+  workspaceSnapshotRouteEligibility,
 } from './workspace-snapshot.js';
 import {
   isSandboxV1Workspace,
@@ -381,20 +381,23 @@ export async function applyAllocationEvent(
       };
     }
   }
+  const specOwned = isSandboxV1Workspace(workspaceSpec);
   if (
     (owners.provider.adapter().environmentSnapshots !== undefined ||
-      (requiresSandboxV1(db) && owners.provider.adapter().workspaceSnapshots !== undefined)) &&
+      (specOwned && owners.provider.adapter().workspaceSnapshots !== undefined)) &&
     (event.type === 'ensure' || event.type === 'tick')
   ) {
     const routes = await listRoutes(db);
-    const owner = snapshotOwner(db, platform.sandboxId, routes);
-    const workspace = readWorkspaceSpec(db);
-    const specOwned = isSandboxV1Workspace(workspace);
+    const owner = snapshotOwner(db, platform.sandboxId, routes, workspaceSpec);
+    const workspace = workspaceSpec;
     const skip =
       owner === null || specOwned
         ? 'missing_descriptor'
-        : workspaceSnapshotRestoreSkip(db, owner, routes, route =>
-            workspaceSnapshotRouteEligible(platform, db, owners, route)
+        : workspaceSnapshotRestoreSkip(
+            db,
+            owner,
+            routes,
+            workspaceSnapshotRouteEligibility(platform, db, owners, workspaceSpec)
           );
     const workspaceTail =
       owner !== null &&

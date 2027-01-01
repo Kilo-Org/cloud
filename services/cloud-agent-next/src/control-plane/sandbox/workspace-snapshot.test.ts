@@ -14,6 +14,8 @@ import {
   retainedWorkspaceRestore,
   runIdleSnapshotCapture,
   selectWorkspaceSnapshot,
+  workspaceSnapshotRouteEligibility,
+  workspaceSnapshotRoutesEligible,
   writeWorkspaceSnapshot,
   writeWorkspaceSnapshotAllocation,
   type CaptureOwners,
@@ -21,7 +23,12 @@ import {
   type WorkspaceSnapshotDescriptor,
   type WorkspaceSnapshotIdentity,
 } from './workspace-snapshot.js';
-import { routes as routesTable, workspaceDiskAllocation } from './sqlite-schema.js';
+import {
+  routes as routesTable,
+  workspaceDiskAllocation,
+  workspaceSpec as workspaceSpecTable,
+} from './sqlite-schema.js';
+import { readWorkspaceSpec } from './workspace-spec.js';
 import { initialAllocationState, type AllocationState } from './allocation.js';
 import type { RouteDatabase, RouteRecord } from './routes.js';
 import type { Platform } from './platform.js';
@@ -164,23 +171,30 @@ type FakeDatabaseState = {
   allocation?: unknown;
   snapshots: Map<string, unknown>;
   routes?: unknown[];
+  workspaceSpec?: unknown;
 };
 type FakeDatabaseOps = { selects: number; upserts: number; deletes: number };
 
 function fakeDatabase(
-  initial?: { allocation?: unknown; snapshots?: Record<string, unknown>; routes?: unknown[] },
+  initial?: {
+    allocation?: unknown;
+    snapshots?: Record<string, unknown>;
+    routes?: unknown[];
+    workspaceSpec?: unknown;
+  },
   shared?: { state: FakeDatabaseState; ops: FakeDatabaseOps; client: object }
 ) {
   const state: FakeDatabaseState = shared?.state ?? {
     allocation: initial?.allocation,
     snapshots: new Map(Object.entries(initial?.snapshots ?? {})),
     routes: initial?.routes ?? [],
+    workspaceSpec: initial?.workspaceSpec,
   };
   const ops: FakeDatabaseOps = shared?.ops ?? { selects: 0, upserts: 0, deletes: 0 };
   const queriedTables: unknown[] = [];
   const db = {
     $client: shared?.client ?? {},
-    select() {
+    select(fields?: unknown) {
       return {
         from(table: unknown) {
           queriedTables.push(table);
@@ -196,6 +210,22 @@ function fakeDatabase(
                 return state.allocation === undefined
                   ? undefined
                   : { data: structuredClone(state.allocation) };
+              }
+              if (table === workspaceSpecTable) {
+                if (state.workspaceSpec === undefined) return undefined;
+                const row = state.workspaceSpec as {
+                  contract?: unknown;
+                  desired_state?: unknown;
+                  allocation_generation?: unknown;
+                };
+                if (fields !== undefined) {
+                  return {
+                    contract: row.contract,
+                    desiredState: row.desired_state,
+                    allocationGeneration: row.allocation_generation,
+                  };
+                }
+                return structuredClone(state.workspaceSpec);
               }
               const id = conditionValue(condition);
               const value =
@@ -1076,6 +1106,31 @@ describe('idle workspace snapshot capture activation', () => {
     expect(enqueues).toBe(queuedBeforeTimeout);
   });
 
+  it('creates a fresh route eligibility evaluator for each async capture pass', async () => {
+    const { db } = fakeDatabase({
+      allocation: allocationFixture({ idleConnectionId: 'conn-1' }),
+      routes: [routeRow()],
+    });
+    let allowed = true;
+    const createEligible = vi.fn(() => {
+      const decision = allowed;
+      return () => decision;
+    });
+    const capture = vi.fn(async (_ref: string, request: WorkspaceSnapshotCaptureRequest) => {
+      allowed = false;
+      expect(await request.isCurrent()).toBe(false);
+      return storedResult;
+    });
+
+    const result = await captureIdleWorkspaceSnapshot({
+      ...captureInput(db, connectedState(Date.now() - 120_000), capture),
+      createEligible,
+    });
+
+    expect(result).toBe('failed');
+    expect(createEligible).toHaveBeenCalledTimes(3);
+  });
+
   it('fails without calling the provider when the capture deadline is not positive', async () => {
     const { db } = fakeDatabase({
       allocation: allocationFixture({ idleConnectionId: 'conn-1' }),
@@ -1120,4 +1175,198 @@ describe('idle workspace snapshot capture activation', () => {
       );
     }
   );
+});
+
+describe('workspace snapshot route eligibility passes', () => {
+  const workspaceSpecRow = (options: {
+    contract?: 'sandbox_v1' | 'legacy_chat_workspace';
+    repositoryPolicy?: 'isolated-read-only';
+    desiredState?: 'stopped' | 'preparing' | 'ready' | 'deleted';
+  }) => {
+    const spec =
+      options.repositoryPolicy === 'isolated-read-only'
+        ? {
+            mode: 'repository',
+            directory: '/workspace/app',
+            owner: { userId: 'user-1', orgId: 'org-1' },
+            provider: 'kilo-managed',
+            providerBinding: null,
+            allocation: 'cloudflare-containers-standard-3',
+            payer: { type: 'org', id: 'org-1' },
+            placement: {},
+            repositories: [{ fullName: 'owner/repo' }],
+            repositoryPolicy: 'isolated-read-only',
+            repositoryAuthority: {
+              integrationId: '00000000-0000-4000-8000-000000000001',
+              repositoryId: 1,
+            },
+          }
+        : {
+            mode: 'blank',
+            directory: '/workspace/app',
+            owner: { userId: 'user-1', orgId: null },
+            provider: 'kilo-managed',
+            providerBinding: null,
+            allocation: 'cloudflare-containers-standard-3',
+            payer: { type: 'user', id: 'user-1' },
+            placement: {},
+          };
+    return {
+      id: 'current',
+      workspace_id: WORKSPACE_ID,
+      contract: options.contract ?? 'sandbox_v1',
+      harness: 'kilo2',
+      origin: null,
+      idle_timeout_ms: null,
+      spec_json: JSON.stringify(spec),
+      prepare_spec_json: null,
+      spec_revision: 0,
+      desired_state: options.desiredState ?? 'ready',
+      allocation_generation: null,
+      prepare_attempt: 0,
+      prepare_deadline_at: null,
+      ready_generation: null,
+      setup_executed_generation: null,
+      last_error: null,
+      updated_at: 0,
+    };
+  };
+  const platform = { sandboxId: 'sbx-1' } as unknown as Platform;
+  const owners = (supported = true): Pick<CaptureOwners, 'provider'> => ({
+    provider: {
+      adapter: () => (supported ? { workspaceSnapshots: {} } : {}) as never,
+      pin: () => null,
+    },
+  });
+  const route = (index: number, overrides: Partial<RouteRecord> = {}): RouteRecord => ({
+    sessionId: `workspace-${index}`,
+    spec: {
+      sessionId: `workspace-${index}`,
+      kiloSessionId: `ses-${index}`,
+      directory: '/workspace/app',
+      attemptId: `attempt-${index}`,
+    },
+    grant: null,
+    credentialSource: {
+      userId: 'user-1',
+      kiloSessionId: `ses-${index}`,
+      kiloToken: 'not-a-real-token',
+      createdOnPlatform: 'cloud-agent-web',
+      workspaceId: WORKSPACE_ID,
+      scopeId: WORKSPACE_ID,
+    },
+    environment: null,
+    state: 'ready',
+    attemptId: `attempt-${index}`,
+    attemptDeadlineAt: 0,
+    reason: null,
+    ...overrides,
+  });
+
+  it('reads workspace_spec once for a multi-route pass and no more on further checks', () => {
+    const { db, queriedTables } = fakeDatabase({
+      workspaceSpec: workspaceSpecRow({ contract: 'sandbox_v1' }),
+    });
+    const evaluator = workspaceSnapshotRouteEligibility(platform, db, owners());
+    const routes = [route(1), route(2), route(3)];
+
+    expect(workspaceSnapshotRoutesEligible(routes, evaluator)).toBe(true);
+    expect(queriedTables.filter(table => table === workspaceSpecTable)).toHaveLength(1);
+
+    expect(evaluator(routes[0])).toBe(true);
+    expect(queriedTables.filter(table => table === workspaceSpecTable)).toHaveLength(1);
+  });
+
+  it('does not read workspace_spec when no live route is evaluated', () => {
+    const { db, queriedTables } = fakeDatabase({
+      workspaceSpec: workspaceSpecRow({ contract: 'sandbox_v1' }),
+    });
+    const failed = route(1, { state: 'failed' });
+    const evaluator = workspaceSnapshotRouteEligibility(platform, db, owners());
+
+    expect(workspaceSnapshotRoutesEligible([], evaluator)).toBe(true);
+    expect(workspaceSnapshotRoutesEligible([failed], evaluator)).toBe(true);
+    expect(queriedTables.filter(table => table === workspaceSpecTable)).toHaveLength(0);
+  });
+
+  it('reuses a workspace spec loaded by the caller', () => {
+    const { db, queriedTables } = fakeDatabase({
+      workspaceSpec: workspaceSpecRow({ contract: 'sandbox_v1' }),
+    });
+    const loaded = readWorkspaceSpec(db);
+    expect(queriedTables.filter(table => table === workspaceSpecTable)).toHaveLength(1);
+
+    const evaluator = workspaceSnapshotRouteEligibility(platform, db, owners(), loaded);
+    expect(workspaceSnapshotRoutesEligible([route(1), route(2), route(3)], evaluator)).toBe(true);
+    expect(queriedTables.filter(table => table === workspaceSpecTable)).toHaveLength(1);
+  });
+
+  it('preserves eligibility diagnostic reasons and ordering', () => {
+    vi.mocked(logControlDiagnostic).mockClear();
+    const isolated = fakeDatabase({
+      workspaceSpec: workspaceSpecRow({
+        contract: 'sandbox_v1',
+        repositoryPolicy: 'isolated-read-only',
+      }),
+    }).db;
+    const legacy = fakeDatabase({
+      workspaceSpec: workspaceSpecRow({ contract: 'legacy_chat_workspace' }),
+    }).db;
+    const sandboxV1 = fakeDatabase({
+      workspaceSpec: workspaceSpecRow({ contract: 'sandbox_v1' }),
+    }).db;
+
+    expect(
+      workspaceSnapshotRoutesEligible(
+        [route(1)],
+        workspaceSnapshotRouteEligibility(platform, isolated, owners(false))
+      )
+    ).toBe(false);
+    expect(
+      workspaceSnapshotRoutesEligible(
+        [route(2)],
+        workspaceSnapshotRouteEligibility(platform, legacy, owners(false))
+      )
+    ).toBe(false);
+    expect(
+      workspaceSnapshotRoutesEligible(
+        [route(3, { credentialSource: null })],
+        workspaceSnapshotRouteEligibility(platform, sandboxV1, owners())
+      )
+    ).toBe(true);
+    expect(
+      workspaceSnapshotRoutesEligible(
+        [route(4, { credentialSource: null })],
+        workspaceSnapshotRouteEligibility(platform, legacy, owners())
+      )
+    ).toBe(false);
+    const unattendedRoute = route(5);
+    expect(
+      workspaceSnapshotRoutesEligible(
+        [
+          unattendedRoute.credentialSource === null
+            ? unattendedRoute
+            : {
+                ...unattendedRoute,
+                credentialSource: {
+                  ...unattendedRoute.credentialSource,
+                  createdOnPlatform: 'sandbox-v1',
+                },
+              },
+        ],
+        workspaceSnapshotRouteEligibility(platform, legacy, owners())
+      )
+    ).toBe(false);
+
+    const reasons = vi
+      .mocked(logControlDiagnostic)
+      .mock.calls.map(call => (call[1] as { reason: string }).reason);
+    expect(reasons).toEqual([
+      'fresh_allocation_only',
+      'unsupported_provider',
+      'eligible',
+      'missing_credentials',
+      'non_interactive',
+    ]);
+  });
 });

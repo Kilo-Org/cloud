@@ -648,12 +648,11 @@ export function workspaceSnapshotOwner(
 export function snapshotOwner(
   db: WorkspaceSpecDatabase,
   sandboxId: string,
-  routes: RouteRecord[]
+  routes: RouteRecord[],
+  loadedSpec?: WorkspaceSpecRecord | null
 ): WorkspaceSnapshotIdentity | null {
-  return (
-    workspaceSpecSnapshotOwner(sandboxId, readWorkspaceSpec(db)) ??
-    workspaceSnapshotOwner(sandboxId, routes)
-  );
+  const record = loadedSpec === undefined ? readWorkspaceSpec(db) : loadedSpec;
+  return workspaceSpecSnapshotOwner(sandboxId, record) ?? workspaceSnapshotOwner(sandboxId, routes);
 }
 
 /**
@@ -729,7 +728,17 @@ export async function captureIdleWorkspaceSnapshot(input: {
   idleMs: number | (() => number);
   read(): Promise<CaptureContext>;
   enqueue<T>(operation: () => Promise<T>): Promise<T>;
-  eligible(route: RouteRecord): boolean;
+  /**
+   * Per-route eligibility callback. Callers with a `createEligible` factory
+   * should use that instead so one pass shares its workspace spec read.
+   */
+  eligible?(route: RouteRecord): boolean;
+  /**
+   * Builds a fresh route evaluator for each eligibility pass, so a pass over
+   * many routes reads the workspace spec at most once while async passes do
+   * not reuse stale state.
+   */
+  createEligible?(): (route: RouteRecord) => boolean;
   /**
    * A workspace-first sandbox has no chat route yet, and its persisted spec
    * owns the disk identity, so it is a capture candidate on its own.
@@ -814,7 +823,12 @@ export async function captureIdleWorkspaceSnapshot(input: {
     });
     if (live.length === 0 && input.allowNoRoutes !== true) return reject('no_routes');
     if (live.some(route => route.state !== 'ready')) return reject('route_not_ready');
-    if (!workspaceSnapshotRoutesEligible(routes, route => input.eligible(route)))
+    const eligible = input.createEligible
+      ? input.createEligible()
+      : input.eligible === undefined
+        ? undefined
+        : (route: RouteRecord) => Boolean(input.eligible?.(route));
+    if (eligible === undefined || !workspaceSnapshotRoutesEligible(routes, eligible))
       return reject('route_ineligible');
     return { ...current, routes, live };
   };
@@ -1070,6 +1084,34 @@ export function workspaceSnapshotRouteEligible(
   owners: Pick<CaptureOwners, 'provider'>,
   route: RouteRecord
 ): boolean {
+  return workspaceSnapshotRouteEligibility(platform, db, owners)(route);
+}
+
+/**
+ * One route-eligibility pass over a route cohort. The workspace spec is read
+ * lazily at most once and reused for the isolated-read-only policy and the
+ * sandbox_v1 contract gate of every route in the pass. Create a fresh
+ * evaluator for each async pass so a later pass never reuses stale state.
+ */
+export function workspaceSnapshotRouteEligibility(
+  platform: Platform,
+  db: WorkspaceSpecDatabase,
+  owners: Pick<CaptureOwners, 'provider'>,
+  loadedSpec?: WorkspaceSpecRecord | null
+): (route: RouteRecord) => boolean {
+  let spec: WorkspaceSpecRecord | null | undefined = loadedSpec;
+  return route => {
+    if (spec === undefined) spec = readWorkspaceSpec(db);
+    return workspaceSnapshotRouteEligibilityWithSpec(platform, owners, spec, route);
+  };
+}
+
+function workspaceSnapshotRouteEligibilityWithSpec(
+  platform: Platform,
+  owners: Pick<CaptureOwners, 'provider'>,
+  spec: WorkspaceSpecRecord | null,
+  route: RouteRecord
+): boolean {
   const result = (reason: string) => {
     logControlDiagnostic(
       'workspace_snapshot_eligibility',
@@ -1086,13 +1128,12 @@ export function workspaceSnapshotRouteEligible(
     );
     return reason === 'eligible';
   };
-  if (readWorkspaceSpec(db)?.spec.repositoryPolicy === 'isolated-read-only')
-    return result('fresh_allocation_only');
+  if (spec?.spec.repositoryPolicy === 'isolated-read-only') return result('fresh_allocation_only');
   if (owners.provider.adapter().workspaceSnapshots === undefined)
     return result('unsupported_provider');
   // A sandbox_v1 workspace owns its snapshot identity through its persisted
   // spec, so eligibility does not depend on a chat route's credentials.
-  if (requiresSandboxV1(db)) return result('eligible');
+  if (spec?.contract === 'sandbox_v1') return result('eligible');
   if (route.credentialSource === null) return result('missing_credentials');
   if (sandboxIdlePolicyForOrigins([route.credentialSource.createdOnPlatform]) !== 'interactive')
     return result('non_interactive');
@@ -1145,7 +1186,7 @@ export async function runIdleSnapshotCapture(
       },
       idleMs: () => owners.wakeup.snapshotIdleMs(),
       enqueue: operation => platform.enqueue(operation),
-      eligible: route => workspaceSnapshotRouteEligible(platform, db, owners, route),
+      createEligible: () => workspaceSnapshotRouteEligibility(platform, db, owners),
       allowNoRoutes: requiresSandboxV1(db),
       stored: async () => {
         if (owners.wakeup.earlyCapture() && !requiresSandboxV1(db)) {

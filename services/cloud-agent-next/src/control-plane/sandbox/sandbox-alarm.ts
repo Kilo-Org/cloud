@@ -16,7 +16,7 @@ import {
 import {
   readWorkspaceSnapshotAllocation,
   runIdleSnapshotCapture,
-  workspaceSnapshotRouteEligible,
+  workspaceSnapshotRouteEligibility,
   workspaceSnapshotIdleAt,
   workspaceSnapshotRoutesEligible,
   liveWorkspaceRoutes,
@@ -62,8 +62,6 @@ import {
   isSandboxV1Workspace,
   readWorkspaceSpec,
   workspacePrepareDeadlineAt,
-  requiresSandboxV1,
-  workspaceMutable,
 } from './workspace-spec.js';
 import {
   expireWorkspacePrepareGrant,
@@ -630,7 +628,9 @@ function allocationAlarmAt(
   if (factoryStopAt !== null) return null;
   const leaseStopAt = workspaceLeaseStopAt(owners, state);
   if (leaseStopAt !== null) return null;
-  const workspaceOwned = requiresSandboxV1(db) && workspaceMutable(db);
+  const workspaceSpec = readWorkspaceSpec(db);
+  const workspaceOwned =
+    isSandboxV1Workspace(workspaceSpec) && workspaceSpec?.desiredState !== 'deleted';
   if (workspaceOwned && owners.provider.durable() && state.kind === 'disconnected') {
     const reconnectAt = workspaceReconnectAt(platform, owners, state);
     const reconnectAlarmAt =
@@ -704,6 +704,7 @@ async function alarmCandidates(
   const snapshotRoutes = disk === undefined ? [] : liveWorkspaceRoutes(routes);
   const workspaceSpec = readWorkspaceSpec(db);
   const workspaceOwned = isSandboxV1Workspace(workspaceSpec);
+  const routeEligible = workspaceSnapshotRouteEligibility(platform, db, owners, workspaceSpec);
   const snapshotSocket = owners.wrapper.bound(state);
   let snapshotAt: number | null = null;
   let snapshotReason: string;
@@ -722,11 +723,7 @@ async function alarmCandidates(
   else if (snapshotRoutes.length === 0 && !workspaceOwned) snapshotReason = 'no_routes';
   else if (snapshotRoutes.some(route => route.state !== 'ready'))
     snapshotReason = 'route_not_ready';
-  else if (
-    !workspaceSnapshotRoutesEligible(snapshotRoutes, route =>
-      workspaceSnapshotRouteEligible(platform, db, owners, route)
-    )
-  )
+  else if (!workspaceSnapshotRoutesEligible(snapshotRoutes, routeEligible))
     snapshotReason = 'route_ineligible';
   else if (snapshotSocket === null) snapshotReason = 'no_socket';
   else if (!owners.wrapper.capturesWorkspace(snapshotSocket)) snapshotReason = 'not_capable';

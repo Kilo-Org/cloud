@@ -35,7 +35,7 @@ import {
   readWorkspaceSnapshotAllocation,
   sameWorkspaceSnapshotIdentity,
   WORKSPACE_SNAPSHOT_TTL_MS,
-  workspaceSnapshotRouteEligible,
+  workspaceSnapshotRouteEligibility,
   type WorkspaceSnapshotAllocation,
   type WorkspaceSnapshotIdentity,
 } from './workspace-snapshot.js';
@@ -961,7 +961,7 @@ async function captureAndStopWorkspace(
             return captureSignal;
           },
           enqueue: operation => platform.enqueue(operation),
-          eligible: route => workspaceSnapshotRouteEligible(platform, db, owners, route),
+          createEligible: () => workspaceSnapshotRouteEligibility(platform, db, owners),
           stored: () => commitWorkspaceStop(platform, db, owners),
           read: current,
         })) === 'stored'

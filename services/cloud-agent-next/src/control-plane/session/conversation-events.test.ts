@@ -1842,6 +1842,143 @@ it('rejects native part mutations when the owning message is only buffered', asy
   expect(partText.get(`message/${parentId}`, 'message')?.properties.sessionID).toBe(ownerSessionId);
 });
 
+it('rejects message-level writes and new parts under a message owned only by another session’s part', async () => {
+  const { queries, publish } = await fixture();
+  const messageId = 'msg_part_only_owner';
+  expect(
+    publish({
+      type: 'message.part.updated',
+      properties: {
+        part: {
+          id: 'prt_part_only_foreign',
+          messageID: messageId,
+          sessionID: 'ses_other',
+          type: 'text',
+          text: 'Foreign',
+        },
+      },
+    })
+  ).not.toBeNull();
+
+  const messageUpdate = (sessionID: string) => ({
+    type: 'message.updated' as const,
+    properties: {
+      info: {
+        id: messageId,
+        sessionID,
+        role: 'assistant',
+        time: { created: 1 },
+      },
+    },
+  });
+  expect(publish(messageUpdate(kiloSessionId))).toBeNull();
+  expect(
+    publish({
+      type: 'message.removed',
+      properties: { messageID: messageId, sessionID: kiloSessionId },
+    })
+  ).toBeNull();
+  expect(
+    publish({
+      type: 'message.part.updated',
+      properties: {
+        part: {
+          id: 'prt_owner_new',
+          messageID: messageId,
+          sessionID: kiloSessionId,
+          type: 'text',
+          text: 'New',
+        },
+      },
+    })
+  ).toBeNull();
+  expect(
+    publish({
+      type: 'message.part.delta',
+      properties: {
+        messageID: messageId,
+        sessionID: kiloSessionId,
+        partID: 'prt_owner_delta',
+        field: 'text',
+        delta: 'New',
+      },
+    })
+  ).toBeNull();
+  expect(
+    publish({
+      type: 'message.part.removed',
+      properties: {
+        messageID: messageId,
+        sessionID: kiloSessionId,
+        partID: 'prt_owner_missing',
+      },
+    })
+  ).toBeNull();
+
+  expect(queries.findByEntityId(`message/${messageId}`)).toBeNull();
+  expect(queries.findByEntityId(`part/${messageId}/prt_owner_new`)).toBeNull();
+  expect(queries.findByEntityId(`part/${messageId}/prt_owner_delta`)).toBeNull();
+  expect(queries.findByEntityId(`part/${messageId}/prt_owner_missing`)).toBeNull();
+  expect(queries.findByEntityId(`part/${messageId}/prt_part_only_foreign`)).not.toBeNull();
+  expect(publish(messageUpdate('ses_other'))).not.toBeNull();
+});
+
+it('rejects message-level writes and new parts when only a buffered part is owned by another session', async () => {
+  const { queries, partText, publish } = await fixture();
+  const messageId = 'msg_buffered_part_only';
+  partText.set(`part/${messageId}/prt_buffered_foreign`, {
+    kind: 'part',
+    rowId: 1,
+    sessionId,
+    timestamp: 1,
+    part: {
+      id: 'prt_buffered_foreign',
+      messageID: messageId,
+      sessionID: 'ses_other',
+      type: 'text',
+    },
+    text: 'Draft',
+  });
+
+  expect(
+    publish({
+      type: 'message.updated',
+      properties: {
+        info: {
+          id: messageId,
+          sessionID: kiloSessionId,
+          role: 'assistant',
+          time: { created: 1 },
+        },
+      },
+    })
+  ).toBeNull();
+  expect(
+    publish({
+      type: 'message.removed',
+      properties: { messageID: messageId, sessionID: kiloSessionId },
+    })
+  ).toBeNull();
+  expect(
+    publish({
+      type: 'message.part.updated',
+      properties: {
+        part: {
+          id: 'prt_buffered_owner_new',
+          messageID: messageId,
+          sessionID: kiloSessionId,
+          type: 'text',
+          text: 'New',
+        },
+      },
+    })
+  ).toBeNull();
+
+  expect(queries.findByEntityId(`message/${messageId}`)).toBeNull();
+  expect(queries.findByEntityId(`part/${messageId}/prt_buffered_owner_new`)).toBeNull();
+  expect(partText.get(`part/${messageId}/prt_buffered_foreign`, 'part')?.text).toBe('Draft');
+});
+
 it.each([
   { order: 'start time', laterRowStartedAt: 100, expectedAttempt: 'attempt-a-first' },
   {

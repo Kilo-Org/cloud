@@ -444,6 +444,20 @@ export function createSessionEventQueries(
         .orderBy(asc(events.entity_id), asc(events.id))
         .all();
     },
+    findPayloadsByEntityPrefix(prefix: string): string[] {
+      const upper = prefixUpperBound(prefix);
+      return db
+        .select({ payload: events.payload })
+        .from(events)
+        .where(
+          and(
+            gte(events.entity_id, prefix),
+            upper === null ? undefined : lt(events.entity_id, upper)
+          )
+        )
+        .all()
+        .map(row => row.payload);
+    },
     findByFilters(filters: EventQueryFilters): StoredEvent[] {
       const query = read(filters);
       return (filters.limit === undefined ? query : query.limit(filters.limit)).all();

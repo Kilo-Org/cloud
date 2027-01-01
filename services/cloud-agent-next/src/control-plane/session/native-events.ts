@@ -46,12 +46,30 @@ const persistedNames = new Set([
   'permission.replied',
 ]);
 
+function hasOwner(owner: unknown): boolean {
+  return typeof owner === 'string' && owner.length > 0;
+}
+
 function conflictsWithOwner(owner: unknown, sessionId: string): boolean {
-  return typeof owner === 'string' && owner.length > 0 && owner !== sessionId;
+  return hasOwner(owner) && owner !== sessionId;
 }
 
 function partSessionId(part: Record<string, unknown>): unknown {
   return part.sessionID;
+}
+
+function hasConflictingMessagePartOwner(
+  queries: SessionEventQueries,
+  partText: PartTextBuffer,
+  messageId: string,
+  sessionId: string
+): boolean {
+  if (partText.partSessionIds(messageId).some(owner => conflictsWithOwner(owner, sessionId))) {
+    return true;
+  }
+  return queries
+    .findPayloadsByEntityPrefix(`part/${messageId}/`)
+    .some(payload => conflictsWithOwner(storedEventSessionId(payload), sessionId));
 }
 
 export const nativeEventPayloadSchema = storedEventEnvelopeSchema;
@@ -168,16 +186,19 @@ export function persistSessionEvent(input: {
     if (!parsed.success) return liveOnly();
     entityId = getMessageItemIdentity(parsed.data.id);
     const previous = queries.findByEntityId(entityId);
-    if (
-      previous !== null &&
-      conflictsWithOwner(storedEventSessionId(previous.payload), parsed.data.sessionID)
-    ) {
+    const previousOwner = previous === null ? undefined : storedEventSessionId(previous.payload);
+    if (conflictsWithOwner(previousOwner, parsed.data.sessionID)) {
       return null;
     }
     const bufferedMessage = input.partText.get(entityId, 'message');
+    const bufferedMessageOwner = bufferedMessage?.properties.sessionID;
+    if (conflictsWithOwner(bufferedMessageOwner, parsed.data.sessionID)) {
+      return null;
+    }
     if (
-      bufferedMessage !== undefined &&
-      conflictsWithOwner(bufferedMessage.properties.sessionID, parsed.data.sessionID)
+      !hasOwner(previousOwner) &&
+      !hasOwner(bufferedMessageOwner) &&
+      hasConflictingMessagePartOwner(queries, input.partText, parsed.data.id, parsed.data.sessionID)
     ) {
       return null;
     }
@@ -202,30 +223,37 @@ export function persistSessionEvent(input: {
     entityId = `part/${parsed.data.messageID}/${parsed.data.id}`;
     const parentEntityId = getMessageItemIdentity(parsed.data.messageID);
     const bufferedParent = input.partText.get(parentEntityId, 'message');
-    if (
-      bufferedParent !== undefined &&
-      conflictsWithOwner(bufferedParent.properties.sessionID, parsed.data.sessionID)
-    ) {
+    const bufferedParentOwner = bufferedParent?.properties.sessionID;
+    if (conflictsWithOwner(bufferedParentOwner, parsed.data.sessionID)) {
       return null;
     }
     const parent = queries.findByEntityId(parentEntityId);
-    if (
-      parent !== null &&
-      conflictsWithOwner(storedEventSessionId(parent.payload), parsed.data.sessionID)
-    ) {
+    const parentOwner = parent === null ? undefined : storedEventSessionId(parent.payload);
+    if (conflictsWithOwner(parentOwner, parsed.data.sessionID)) {
       return null;
     }
     const bufferedPart = input.partText.get(entityId, 'part');
-    if (
-      bufferedPart !== undefined &&
-      conflictsWithOwner(partSessionId(bufferedPart.part), parsed.data.sessionID)
-    ) {
+    const bufferedPartOwner =
+      bufferedPart === undefined ? undefined : partSessionId(bufferedPart.part);
+    if (conflictsWithOwner(bufferedPartOwner, parsed.data.sessionID)) {
       return null;
     }
     const previous = queries.findByEntityId(entityId);
+    const previousOwner = previous === null ? undefined : storedEventSessionId(previous.payload);
+    if (conflictsWithOwner(previousOwner, parsed.data.sessionID)) {
+      return null;
+    }
     if (
-      previous !== null &&
-      conflictsWithOwner(storedEventSessionId(previous.payload), parsed.data.sessionID)
+      !hasOwner(bufferedParentOwner) &&
+      !hasOwner(parentOwner) &&
+      !hasOwner(bufferedPartOwner) &&
+      !hasOwner(previousOwner) &&
+      hasConflictingMessagePartOwner(
+        queries,
+        input.partText,
+        parsed.data.messageID,
+        parsed.data.sessionID
+      )
     ) {
       return null;
     }
@@ -260,24 +288,18 @@ export function persistSessionEvent(input: {
     if (buffered === undefined) {
       const parentEntityId = getMessageItemIdentity(parsed.data.messageID);
       const bufferedParent = input.partText.get(parentEntityId, 'message');
-      if (
-        bufferedParent !== undefined &&
-        conflictsWithOwner(bufferedParent.properties.sessionID, parsed.data.sessionID)
-      ) {
+      const bufferedParentOwner = bufferedParent?.properties.sessionID;
+      if (conflictsWithOwner(bufferedParentOwner, parsed.data.sessionID)) {
         return null;
       }
       const parent = queries.findByEntityId(parentEntityId);
-      if (
-        parent !== null &&
-        conflictsWithOwner(storedEventSessionId(parent.payload), parsed.data.sessionID)
-      ) {
+      const parentOwner = parent === null ? undefined : storedEventSessionId(parent.payload);
+      if (conflictsWithOwner(parentOwner, parsed.data.sessionID)) {
         return null;
       }
       const previous = queries.findByEntityId(entityId);
-      if (
-        previous !== null &&
-        conflictsWithOwner(storedEventSessionId(previous.payload), parsed.data.sessionID)
-      ) {
+      const previousOwner = previous === null ? undefined : storedEventSessionId(previous.payload);
+      if (conflictsWithOwner(previousOwner, parsed.data.sessionID)) {
         return null;
       }
       const priorPayload = previous === null ? undefined : readNativeEventPayload(previous.payload);
@@ -294,6 +316,20 @@ export function persistSessionEvent(input: {
           serializedBytes: slimPartUpdatedPayloadBytes(prior.data, text),
           timestamp,
         };
+      }
+      if (
+        buffered === undefined &&
+        !hasOwner(bufferedParentOwner) &&
+        !hasOwner(parentOwner) &&
+        !hasOwner(previousOwner) &&
+        hasConflictingMessagePartOwner(
+          queries,
+          input.partText,
+          parsed.data.messageID,
+          parsed.data.sessionID
+        )
+      ) {
+        return null;
       }
     }
     if (buffered !== undefined) {
@@ -335,40 +371,57 @@ export function persistSessionEvent(input: {
         ? getMessageItemIdentity(parsed.data.messageID)
         : `part/${parsed.data.messageID}/${parsed.data.partID}`;
     const previous = queries.findByEntityId(entityId);
-    if (
-      previous !== null &&
-      conflictsWithOwner(storedEventSessionId(previous.payload), parsed.data.sessionID)
-    ) {
+    const previousOwner = previous === null ? undefined : storedEventSessionId(previous.payload);
+    if (conflictsWithOwner(previousOwner, parsed.data.sessionID)) {
       return null;
     }
     if (type === 'message.part.removed') {
       const parentEntityId = getMessageItemIdentity(parsed.data.messageID);
       const bufferedParent = input.partText.get(parentEntityId, 'message');
-      if (
-        bufferedParent !== undefined &&
-        conflictsWithOwner(bufferedParent.properties.sessionID, parsed.data.sessionID)
-      ) {
+      const bufferedParentOwner = bufferedParent?.properties.sessionID;
+      if (conflictsWithOwner(bufferedParentOwner, parsed.data.sessionID)) {
         return null;
       }
       const parent = queries.findByEntityId(parentEntityId);
-      if (
-        parent !== null &&
-        conflictsWithOwner(storedEventSessionId(parent.payload), parsed.data.sessionID)
-      ) {
+      const parentOwner = parent === null ? undefined : storedEventSessionId(parent.payload);
+      if (conflictsWithOwner(parentOwner, parsed.data.sessionID)) {
         return null;
       }
       const bufferedPart = input.partText.get(entityId, 'part');
+      const bufferedPartOwner =
+        bufferedPart === undefined ? undefined : partSessionId(bufferedPart.part);
+      if (conflictsWithOwner(bufferedPartOwner, parsed.data.sessionID)) {
+        return null;
+      }
       if (
-        bufferedPart !== undefined &&
-        conflictsWithOwner(partSessionId(bufferedPart.part), parsed.data.sessionID)
+        !hasOwner(previousOwner) &&
+        !hasOwner(bufferedParentOwner) &&
+        !hasOwner(parentOwner) &&
+        !hasOwner(bufferedPartOwner) &&
+        hasConflictingMessagePartOwner(
+          queries,
+          input.partText,
+          parsed.data.messageID,
+          parsed.data.sessionID
+        )
       ) {
         return null;
       }
     } else {
       const bufferedMessage = input.partText.get(entityId, 'message');
+      const bufferedMessageOwner = bufferedMessage?.properties.sessionID;
+      if (conflictsWithOwner(bufferedMessageOwner, parsed.data.sessionID)) {
+        return null;
+      }
       if (
-        bufferedMessage !== undefined &&
-        conflictsWithOwner(bufferedMessage.properties.sessionID, parsed.data.sessionID)
+        !hasOwner(previousOwner) &&
+        !hasOwner(bufferedMessageOwner) &&
+        hasConflictingMessagePartOwner(
+          queries,
+          input.partText,
+          parsed.data.messageID,
+          parsed.data.sessionID
+        )
       ) {
         return null;
       }

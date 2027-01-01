@@ -382,6 +382,20 @@ export function createPartTextBuffer(input: {
       const buffered = rows.get(entityId) ?? cacheGet(entityId);
       return buffered?.kind === kind ? (buffered as Extract<Buffered, { kind: K }>) : undefined;
     },
+    /** Owners of buffered parts stored under a message id, in both dirty and warm rows. */
+    partSessionIds(messageId: string): unknown[] {
+      const prefix = `part/${messageId}/`;
+      const seen = new Set<string>();
+      const owners: unknown[] = [];
+      const add = (key: string, buffered: Buffered) => {
+        if (buffered.kind !== 'part' || !key.startsWith(prefix) || seen.has(key)) return;
+        seen.add(key);
+        owners.push(buffered.part.sessionID);
+      };
+      for (const [key, buffered] of rows.toArray()) add(key, buffered);
+      for (const [key, entry] of cache.toArray()) add(key, entry.buffered);
+      return owners;
+    },
     /** Entries are replaced, never changed, so the undo journal can restore them. */
     set(entityId: string, buffered: Buffered): void {
       deleteCache(entityId);

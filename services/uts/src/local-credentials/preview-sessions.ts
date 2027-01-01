@@ -14,7 +14,7 @@ import {
 import { z } from 'zod';
 import { errorFields } from '../audit/maintenance';
 import { byteaParameter } from '../bff/session-queries';
-import { withIdentityStore } from '../db/client';
+import { createIdentityStoreSession } from '../db/client';
 import { resolvePersonalDomainSsoMode } from '../grants/personal-domain-sso-mode';
 import {
   noPersonalGrantSso,
@@ -99,6 +99,17 @@ export async function handlePreviewSessionRequest(request: Request, deps: LocalC
     ]);
     return { authority, sessionSso, personal: noPersonalGrantSso };
   };
+  const needsOutboundAuthority = (target: {
+    orgId: string | null;
+    connection: string | null;
+    primaryEmail?: string | null;
+    sessionId?: string | null;
+  }): boolean =>
+    target.orgId !== null
+      ? true
+      : target.sessionId === null
+        ? false
+        : target.connection !== null || (target.primaryEmail ?? null) !== null;
   let operation: PreviewSessionOperation = issue ? 'inspect' : 'verify';
   let stage: PreviewSessionStage = 'crypto';
   try {
@@ -113,8 +124,11 @@ export async function handlePreviewSessionRequest(request: Request, deps: LocalC
       if ('target' in parsed.data) {
         const resource = previewTicketResource(parsed.data.target);
         stage = 'target_lookup';
-        const owner = await withIdentityStore(connectionString, deps.context, async store => {
-          const target = await store.drizzle(db => ticketAuthorityTarget(db, ticketHash));
+        const session = createIdentityStoreSession(connectionString, deps.context);
+        const owner = await session.scope(async () => {
+          const target = await session.access(store =>
+            store.drizzle(db => ticketAuthorityTarget(db, ticketHash))
+          );
           if (target === null) return null;
           const eligibility = ticketEligibility(target, {
             audience: UTS_PREVIEW_TICKET_AUDIENCE,
@@ -122,31 +136,36 @@ export async function handlePreviewSessionRequest(request: Request, deps: LocalC
             resource,
           });
           if (eligibility.outcome !== 'eligible') return null;
+          if (needsOutboundAuthority(target)) session.release();
           stage = 'authority';
           const { authority, sessionSso, personal } = await resolveTargetAuthority(target);
           stage = 'inspect_entry';
           const binding = { accountId: target.accountId, orgId: target.orgId };
           return target.orgId === null
-            ? store.drizzle(db =>
-                inspectPreviewEntry(
-                  db,
-                  ticketHash,
-                  resource,
-                  authority,
-                  sessionSso,
-                  personal,
-                  binding
+            ? session.access(store =>
+                store.drizzle(db =>
+                  inspectPreviewEntry(
+                    db,
+                    ticketHash,
+                    resource,
+                    authority,
+                    sessionSso,
+                    personal,
+                    binding
+                  )
                 )
               )
-            : store.transaction(tx =>
-                inspectPreviewEntry(
-                  tx,
-                  ticketHash,
-                  resource,
-                  authority,
-                  sessionSso,
-                  personal,
-                  binding
+            : session.access(store =>
+                store.transaction(tx =>
+                  inspectPreviewEntry(
+                    tx,
+                    ticketHash,
+                    resource,
+                    authority,
+                    sessionSso,
+                    personal,
+                    binding
+                  )
                 )
               );
         });
@@ -155,8 +174,11 @@ export async function handlePreviewSessionRequest(request: Request, deps: LocalC
       const { binding } = parsed.data;
       const resource = previewTicketResource(binding);
       stage = 'target_lookup';
-      const issued = await withIdentityStore(connectionString, deps.context, async store => {
-        const target = await store.drizzle(db => ticketAuthorityTarget(db, ticketHash));
+      const session = createIdentityStoreSession(connectionString, deps.context);
+      const issued = await session.scope(async () => {
+        const target = await session.access(store =>
+          store.drizzle(db => ticketAuthorityTarget(db, ticketHash))
+        );
         if (target === null) return null;
         const eligibility = ticketEligibility(target, {
           audience: UTS_PREVIEW_TICKET_AUDIENCE,
@@ -164,22 +186,25 @@ export async function handlePreviewSessionRequest(request: Request, deps: LocalC
           resource,
         });
         if (eligibility.outcome !== 'eligible') return null;
+        if (needsOutboundAuthority(target)) session.release();
         stage = 'crypto';
         const credential = UTS_PREVIEW_SESSION_PREFIX + randomCredential();
         const credentialHash = byteaParameter(await sha256(credential));
         stage = 'authority';
         const { authority, sessionSso, personal } = await resolveTargetAuthority(target);
         stage = 'issue_session';
-        const expiresAt = await store.transaction(tx =>
-          issuePreviewSession(
-            tx,
-            deps.config.environment,
-            ticketHash,
-            credentialHash,
-            binding,
-            authority,
-            sessionSso,
-            personal
+        const expiresAt = await session.access(store =>
+          store.transaction(tx =>
+            issuePreviewSession(
+              tx,
+              deps.config.environment,
+              ticketHash,
+              credentialHash,
+              binding,
+              authority,
+              sessionSso,
+              personal
+            )
           )
         );
         return expiresAt === null ? null : { credential, expiresAt };
@@ -193,19 +218,27 @@ export async function handlePreviewSessionRequest(request: Request, deps: LocalC
     stage = 'crypto';
     const hash = byteaParameter(await sha256(credential));
     stage = 'target_lookup';
-    const claims = await withIdentityStore(connectionString, deps.context, async store => {
-      const target = await store.drizzle(db => previewSessionAuthorityTarget(db, hash));
+    const session = createIdentityStoreSession(connectionString, deps.context);
+    const claims = await session.scope(async () => {
+      const target = await session.access(store =>
+        store.drizzle(db => previewSessionAuthorityTarget(db, hash))
+      );
       if (target === null) return null;
       const binding = { accountId: target.accountId, orgId: target.orgId };
+      if (needsOutboundAuthority(target)) session.release();
       stage = 'authority';
       const { authority, sessionSso, personal } = await resolveTargetAuthority(target);
       stage = 'verify_session';
       return target.orgId === null
-        ? store.drizzle(db =>
-            verifyPreviewSession(db, hash, host, authority, binding, sessionSso, personal)
+        ? session.access(store =>
+            store.drizzle(db =>
+              verifyPreviewSession(db, hash, host, authority, binding, sessionSso, personal)
+            )
           )
-        : store.transaction(tx =>
-            verifyPreviewSession(tx, hash, host, authority, binding, sessionSso, personal)
+        : session.access(store =>
+            store.transaction(tx =>
+              verifyPreviewSession(tx, hash, host, authority, binding, sessionSso, personal)
+            )
           );
     });
     if (!claims) return localCredentialRefused();

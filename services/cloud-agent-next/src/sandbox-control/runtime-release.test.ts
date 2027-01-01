@@ -1,10 +1,13 @@
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { renderRuntimeBootstrap } from './runtime-bootstrap.js';
 import { RUNTIME_BUN_PATH } from '../shared/runtime-distribution.js';
 import {
+  encodeRuntimeRelease,
+  parseRuntimeRelease,
   RUNTIME_DESCRIPTOR_MAX_BYTES,
+  runtimeReleaseDescriptorSchema,
   serializeRuntimeRelease,
   type RuntimeInventoryEntry,
   type RuntimeReleaseDescriptor,
@@ -130,6 +133,68 @@ describe('runtime release descriptor', () => {
   it('serializes the compact descriptor within the 64 KiB launch cap', () => {
     const bytes = serializeRuntimeRelease(descriptor());
     expect(bytes.byteLength).toBeLessThanOrEqual(RUNTIME_DESCRIPTOR_MAX_BYTES);
+  });
+
+  it('encodes an already-validated descriptor without schema validation', () => {
+    const value = descriptor();
+    const expected = serializeRuntimeRelease(value);
+    const parse = vi.spyOn(runtimeReleaseDescriptorSchema, 'parse');
+    try {
+      const bytes = encodeRuntimeRelease(value);
+      expect(bytes).toEqual(expected);
+      expect(parse).not.toHaveBeenCalled();
+    } finally {
+      parse.mockRestore();
+    }
+  });
+
+  it('enforces the descriptor byte cap without schema validation', () => {
+    const oversized: RuntimeReleaseDescriptor = {
+      ...descriptor(),
+      cliExecutable: 'x'.repeat(RUNTIME_DESCRIPTOR_MAX_BYTES),
+    };
+    const parse = vi.spyOn(runtimeReleaseDescriptorSchema, 'parse');
+    try {
+      expect(() => encodeRuntimeRelease(oversized)).toThrow('above the');
+      expect(() =>
+        renderRuntimeBootstrap({
+          descriptor: oversized,
+          artifactBaseUrl: 'https://runtime.example.com/artifacts',
+          reportUrl: 'https://runtime.example.com/startup',
+          allocationId: 'allocation_test',
+          grant: 'runtime-test-grant',
+          deadlineAt: Date.now() + 300_000,
+        })
+      ).toThrow('above the');
+      expect(parse).not.toHaveBeenCalled();
+    } finally {
+      parse.mockRestore();
+    }
+  });
+
+  it('renders validated descriptor objects without re-parsing and parses strings once', () => {
+    const value = descriptor();
+    const validated = parseRuntimeRelease(JSON.stringify(value));
+    const input = {
+      artifactBaseUrl: 'https://runtime.example.com/artifacts',
+      reportUrl: 'https://runtime.example.com/startup',
+      allocationId: 'allocation_test',
+      grant: 'runtime-test-grant',
+      deadlineAt: Date.now() + 300_000,
+    };
+    const parse = vi.spyOn(runtimeReleaseDescriptorSchema, 'parse');
+    try {
+      const fromObject = renderRuntimeBootstrap({ ...input, descriptor: validated });
+      expect(parse).not.toHaveBeenCalled();
+      const fromString = renderRuntimeBootstrap({
+        ...input,
+        descriptor: JSON.stringify(value),
+      });
+      expect(parse).toHaveBeenCalledTimes(1);
+      expect(fromObject).toEqual(fromString);
+    } finally {
+      parse.mockRestore();
+    }
   });
 
   it('names the setup lock state and the failing stage in the startup-failure report', () => {

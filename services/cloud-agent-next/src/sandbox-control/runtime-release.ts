@@ -212,14 +212,15 @@ export const runtimeReleaseDescriptorSchema = z
   });
 export type RuntimeReleaseDescriptor = z.infer<typeof runtimeReleaseDescriptorSchema>;
 
+const runtimeReleaseEncoder = new TextEncoder();
+const runtimeReleaseDecoder = new TextDecoder('utf-8');
+
 /**
- * Serialize to the exact UTF-8 bytes that are embedded in launch configuration and
- * published as release evidence. Throws when the descriptor exceeds the launch
- * cap: a descriptor that cannot start is a blocked release, not a runtime fallback.
+ * Encode an already-validated descriptor to the exact UTF-8 bytes embedded in
+ * launch configuration, enforcing the launch byte cap without re-validating.
  */
-export function serializeRuntimeRelease(descriptor: RuntimeReleaseDescriptor): Uint8Array {
-  const parsed = runtimeReleaseDescriptorSchema.parse(descriptor);
-  const bytes = new TextEncoder().encode(JSON.stringify(parsed));
+export function encodeRuntimeRelease(descriptor: RuntimeReleaseDescriptor): Uint8Array {
+  const bytes = runtimeReleaseEncoder.encode(JSON.stringify(descriptor));
   if (bytes.byteLength > RUNTIME_DESCRIPTOR_MAX_BYTES) {
     throw new Error(
       `runtime descriptor is ${bytes.byteLength} bytes, above the ${RUNTIME_DESCRIPTOR_MAX_BYTES} byte cap`
@@ -228,9 +229,18 @@ export function serializeRuntimeRelease(descriptor: RuntimeReleaseDescriptor): U
   return bytes;
 }
 
+/**
+ * Serialize to the exact UTF-8 bytes that are embedded in launch configuration and
+ * published as release evidence. Throws when the descriptor exceeds the launch
+ * cap: a descriptor that cannot start is a blocked release, not a runtime fallback.
+ */
+export function serializeRuntimeRelease(descriptor: RuntimeReleaseDescriptor): Uint8Array {
+  return encodeRuntimeRelease(runtimeReleaseDescriptorSchema.parse(descriptor));
+}
+
 /** Parse launch-supplied descriptor bytes. Any shape error rejects the launch. */
 export function parseRuntimeRelease(input: string | Uint8Array): RuntimeReleaseDescriptor {
-  const text = typeof input === 'string' ? input : new TextDecoder('utf-8').decode(input);
+  const text = typeof input === 'string' ? input : runtimeReleaseDecoder.decode(input);
   return runtimeReleaseDescriptorSchema.parse(JSON.parse(text));
 }
 

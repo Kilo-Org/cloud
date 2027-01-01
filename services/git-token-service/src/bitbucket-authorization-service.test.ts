@@ -10,7 +10,7 @@ import {
 } from '@kilocode/db/schema';
 import { encryptKeyedEnvelope } from '@kilocode/encryption';
 import { BITBUCKET_OAUTH_CREDENTIAL_ENVELOPE_SCHEME as scheme } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const database = vi.hoisted(() => ({
   row: undefined as Record<string, unknown> | undefined,
@@ -210,6 +210,10 @@ function service() {
     BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PUBLIC_KEY: Buffer.from(publicKeyPem).toString('base64'),
   } as unknown as CloudflareEnv);
 }
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
 
 describe('BitbucketAuthorizationService', () => {
   it('requires current membership for organization-scoped credentials', () => {

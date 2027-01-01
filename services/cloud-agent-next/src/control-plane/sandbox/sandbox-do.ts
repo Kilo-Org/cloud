@@ -206,6 +206,7 @@ import { type AllocationState, type AllocationView, type SandboxTimers } from '.
 import {
   deleteRoute,
   failReadyRoutesForScope,
+  hasAnyRoute,
   listRoutes,
   readRoute,
   rememberInteractiveOrigin,
@@ -1315,7 +1316,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       deleteNetworkSecretSnapshot(this.db, parsed.sessionId);
       const sandboxClass = classifySandboxId(this.sandboxId);
       if (sandboxClass === 'shared' || sandboxClass === 'legacy-shared') return null;
-      if ((await listRoutes(this.db)).length !== 0) return null;
+      if (hasAnyRoute(this.db)) return null;
       const allocation = await this.owners.allocation.read();
       return {
         allocation: { kind: allocation.kind, allocationId: allocation.allocationId },

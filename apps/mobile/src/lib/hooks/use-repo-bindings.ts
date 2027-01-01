@@ -11,6 +11,12 @@ import {
   type RepoSource,
 } from '@/components/profiles/repo-bindings-model';
 import { announcingToast } from '@/lib/a11y/announcing-toast';
+import {
+  githubRepositoryQueryKey,
+  githubRepositoryQueryOptions,
+  gitlabRepositoryQueryKey,
+  gitlabRepositoryQueryOptions,
+} from '@/lib/cloud-agent-repository-queries';
 import { withOrganization } from '@/lib/hooks/agent-profile-mutation-helpers';
 import { type AgentRepoBinding } from '@/lib/hooks/agent-profile-types';
 import { keepPreviousDataForQueryKey } from '@/lib/hooks/use-agent-profiles';
@@ -116,13 +122,7 @@ export function useRepoOptions(
     limit: REPO_PICKER_PAGE_SIZE,
   };
 
-  const githubQueryKey =
-    organizationId === undefined
-      ? trpc.cloudAgentNext.listGitHubRepositories.queryOptions(baseInput).queryKey
-      : trpc.organizations.cloudAgentNext.listGitHubRepositories.queryOptions({
-          organizationId,
-          ...baseInput,
-        }).queryKey;
+  const githubQueryKey = githubRepositoryQueryKey(trpc, organizationId, baseInput);
   const github = useInfiniteQuery({
     queryKey: githubQueryKey,
     enabled,
@@ -131,13 +131,10 @@ export function useRepoOptions(
     queryFn: context => {
       const offset = Math.max(0, context.pageParam);
       const pageInput = { ...baseInput, offset };
-      const pageOptions =
-        organizationId === undefined
-          ? trpc.cloudAgentNext.listGitHubRepositories.queryOptions(pageInput)
-          : trpc.organizations.cloudAgentNext.listGitHubRepositories.queryOptions({
-              organizationId,
-              ...pageInput,
-            });
+      const pageOptions = githubRepositoryQueryOptions(trpc, {
+        organizationId,
+        input: pageInput,
+      });
       if (!pageOptions.queryFn) {
         throw new Error('Repository query is unavailable');
       }
@@ -149,13 +146,7 @@ export function useRepoOptions(
     },
   });
 
-  const gitlabQueryKey =
-    organizationId === undefined
-      ? trpc.cloudAgentNext.listGitLabRepositories.queryOptions(baseInput).queryKey
-      : trpc.organizations.cloudAgentNext.listGitLabRepositories.queryOptions({
-          organizationId,
-          ...baseInput,
-        }).queryKey;
+  const gitlabQueryKey = gitlabRepositoryQueryKey(trpc, organizationId, baseInput);
   const gitlab = useInfiniteQuery({
     queryKey: gitlabQueryKey,
     enabled,
@@ -164,13 +155,10 @@ export function useRepoOptions(
     queryFn: context => {
       const offset = Math.max(0, context.pageParam);
       const pageInput = { ...baseInput, offset };
-      const pageOptions =
-        organizationId === undefined
-          ? trpc.cloudAgentNext.listGitLabRepositories.queryOptions(pageInput)
-          : trpc.organizations.cloudAgentNext.listGitLabRepositories.queryOptions({
-              organizationId,
-              ...pageInput,
-            });
+      const pageOptions = gitlabRepositoryQueryOptions(trpc, {
+        organizationId,
+        input: pageInput,
+      });
       if (!pageOptions.queryFn) {
         throw new Error('Repository query is unavailable');
       }

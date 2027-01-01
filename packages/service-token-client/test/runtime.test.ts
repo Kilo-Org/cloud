@@ -19,7 +19,7 @@ type LocalWorker = {
   dispose(): Promise<void>;
 };
 
-let worker: LocalWorker;
+let worker: LocalWorker | undefined;
 /** What workerd logged; it reports a promise or I/O object used across requests here. */
 let workerdLogs: string[];
 
@@ -35,21 +35,28 @@ beforeEach(async () => {
       structuredLogsHandler: (log: { message: string }) => workerdLogs.push(log.message),
     },
   });
-  await started.ready;
   worker = started;
+  await started.ready;
 }, 60_000);
 
 afterEach(async () => {
-  await worker.dispose();
+  const current = worker;
+  worker = undefined;
+  await current?.dispose();
 });
 
+function testWorker(): LocalWorker {
+  if (worker === undefined) throw new Error('test worker is not running');
+  return worker;
+}
+
 async function read(audiences: string): Promise<ReadReply> {
-  const reply = await worker.fetch(`http://runtime.test/read?audiences=${audiences}`);
+  const reply = await testWorker().fetch(`http://runtime.test/read?audiences=${audiences}`);
   return (await reply.json()) as ReadReply;
 }
 
 async function calls(): Promise<Call[]> {
-  return (await (await worker.fetch('http://runtime.test/calls')).json()) as Call[];
+  return (await (await testWorker().fetch('http://runtime.test/calls')).json()) as Call[];
 }
 
 function expectNoCrossRequestUse(): void {
@@ -57,7 +64,7 @@ function expectNoCrossRequestUse(): void {
 }
 
 it('serves two concurrent cold requests from one STS call', async () => {
-  await worker.fetch('http://runtime.test/plan?delayMs=1000');
+  await testWorker().fetch('http://runtime.test/plan?delayMs=1000');
 
   const replies = await Promise.all([read('web'), read('web')]);
   const [delivered, ...more] = await calls();
@@ -71,7 +78,7 @@ it('serves two concurrent cold requests from one STS call', async () => {
 }, 30_000);
 
 it('mints two audiences one request reads together in one call', async () => {
-  await worker.fetch('http://runtime.test/plan?delayMs=500');
+  await testWorker().fetch('http://runtime.test/plan?delayMs=500');
 
   expect(await read('web,usage-ingest')).toMatchObject({
     outcome: 'read',

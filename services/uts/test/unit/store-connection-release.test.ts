@@ -9,6 +9,7 @@ import {
 import pg from 'pg';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { type AccountAccess, accountAccess } from '../../src/account/store';
+import { createIdentityStoreSession } from '../../src/db/client';
 import type * as CredentialWritesModule from '../../src/account/credential-writes';
 import type * as AutomationAuthorityModule from '../../src/exchange/automation-runtime-authority';
 import type * as BotAuthorityModule from '../../src/exchange/bot-runtime-authority';
@@ -1256,6 +1257,57 @@ describe('account access connection release', () => {
     expect(connectedIds).toHaveLength(2);
     expect(useCounts.get(connectedIds[1]!)).toBeGreaterThanOrEqual(2);
     expect(endedClients.has(connectedIds[1]!)).toBe(true);
+  });
+
+  it('reuses one session connection for a replay write followed by a route statement', async () => {
+    const baseResponder = accountResponder(null);
+    responder = query => {
+      if (query.text.toLowerCase().includes('dpop_proofs')) {
+        return arrayRows(query, ['test-jti-00000001']);
+      }
+      return baseResponder(query);
+    };
+    const { context } = collector();
+    const session = createIdentityStoreSession(CONNECTION_STRING, context);
+    const access = accountAccess(
+      CONNECTION_STRING,
+      context,
+      portsWith(
+        async () => {
+          throw new Error('unexpected org read');
+        },
+        async () => {
+          throw new Error('unexpected SSO read');
+        }
+      ),
+      session
+    );
+
+    await session.scope(async () => {
+      await expect(
+        access(store =>
+          store.consumeDpopProof({
+            jkt: new Uint8Array(32),
+            jti: 'test-jti-00000001',
+            iat: 1,
+          })
+        )
+      ).resolves.toBe(true);
+      await expect(
+        access(store =>
+          store.listPats({
+            accountId: ACCOUNT,
+            grantId: GRANT_ID,
+            kid: SUBJECT_KID,
+            orgId: null,
+          })
+        )
+      ).resolves.toEqual({ outcome: 'listed', pats: [] });
+    });
+
+    expect(connectedIds).toHaveLength(1);
+    expect(useCounts.get(connectedIds[0]!)).toBeGreaterThanOrEqual(2);
+    expect(activeClients.size).toBe(0);
   });
 
   it('reuses one connection for sequential database statements without an intervening HTTP call', async () => {

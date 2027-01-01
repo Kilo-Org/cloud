@@ -2,7 +2,11 @@ import { type Href, Stack, useLocalSearchParams } from 'expo-router';
 
 import { InvalidRouteState } from '@/components/invalid-route-state';
 import { PrReviewScreen } from '@/components/pr-review/pr-review-screen';
-import { parseProviderPrRoute, providerPrTriple } from '@/lib/pr-review/provider-pr-ref';
+import {
+  parseProviderPrRoute,
+  providerPrTriple,
+  useProviderPrScopeOrNull,
+} from '@/lib/pr-review/provider-pr-ref';
 import { parseParam } from '@/lib/route-params';
 
 type Params = {
@@ -19,11 +23,14 @@ type Params = {
  */
 export default function ProviderPrReviewIndexRoute() {
   const params = useLocalSearchParams<Params>();
-  const ref = parseProviderPrRoute({
-    platform: parseParam(params.platform) ?? '',
-    identity: params.identity,
-    instance: params.instance,
-  });
+  const scope = useProviderPrScopeOrNull();
+  const ref =
+    scope?.ref ??
+    parseProviderPrRoute({
+      platform: parseParam(params.platform) ?? '',
+      identity: params.identity,
+      instance: params.instance,
+    });
 
   if (!ref) {
     return <InvalidRouteState backTo={'/(app)/pr-review' as Href} />;

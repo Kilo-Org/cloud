@@ -19,6 +19,7 @@ type SupportRow = {
   reason: string;
   ticketReference: string | null;
   requestedAt: string;
+  requestedDurationSeconds: number;
   requestExpiresAt: string | null;
   issuedAt: string | null;
   expiresAt: string | null;
@@ -35,6 +36,7 @@ function writeRow(params: {
   actorKiloUserId: string;
   grantKind?: 'standard' | 'emergency';
   status?: 'pending' | 'active';
+  requestedDurationSeconds?: number;
 }): SupportRow {
   const emergency = params.grantKind === 'emergency';
   return {
@@ -47,6 +49,7 @@ function writeRow(params: {
     reason: 'Investigating a customer incident',
     ticketReference: null,
     requestedAt: '2026-11-07T10:00:00.000Z',
+    requestedDurationSeconds: params.requestedDurationSeconds ?? 900,
     requestExpiresAt: '2026-11-07T11:00:00.000Z',
     issuedAt: emergency ? '2026-11-07T10:00:00.000Z' : null,
     expiresAt: '2026-11-07T10:15:00.000Z',
@@ -278,6 +281,30 @@ describe('SupportAccessContent', () => {
     expect(mockMutate).toHaveBeenCalledWith({ grantId: otherId });
     act(() => row.find('Deny').click());
     expect(mockMutate).toHaveBeenCalledWith({ grantId: otherId });
+  });
+
+  it('shows the exact requested duration in pending write approval rows', () => {
+    mockPending.data = [
+      writeRow({
+        id: requestId,
+        actorKiloUserId: requesterId,
+        requestedDurationSeconds: 900,
+      }),
+      writeRow({
+        id: otherId,
+        actorKiloUserId: approverId,
+        requestedDurationSeconds: 90,
+      }),
+    ];
+    mockSession = { status: 'authenticated', data: { kiloUserId: approverId } };
+    render();
+
+    const pendingRows = Array.from(container.querySelectorAll('tr')).filter(
+      row => row.textContent?.includes('Investigating a customer incident') ?? false
+    );
+    expect(pendingRows).toHaveLength(2);
+    expect(pendingRows[0].textContent).toContain('15 min');
+    expect(pendingRows[1].textContent).toContain('1 min 30 sec');
   });
 
   it('resolves the session for a different viewer of the same row', () => {

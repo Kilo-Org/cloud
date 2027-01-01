@@ -383,6 +383,7 @@ export function NewSessionPrompt({
     includeFontPadding: false,
     fontSize: PROMPT_INPUT_FONT_SIZE * fontScale,
     lineHeight: promptLineHeight,
+    paddingVertical: NEW_SESSION_PROMPT_VERTICAL_INSET,
     textAlignVertical: 'top',
   } satisfies TextStyle;
   // The one-line floor is shorter than the touch target. The slop makes the
@@ -650,7 +651,7 @@ export function NewSessionPrompt({
               // the Start button's own spinner. An edit made mid-flight is not
               // discarded: the creator cancels the attempt before it dispatches
               // and keeps this draft (see `createSessionFromDraft`).
-              className="w-full px-2 py-2 text-base leading-[1.5rem] text-foreground"
+              className="w-full px-2 text-base text-foreground"
               style={[
                 promptInputStyle,
                 promptHeightStyle,

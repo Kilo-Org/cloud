@@ -80,6 +80,7 @@ import { useLiveActivityPreference } from '@/lib/hooks/use-live-activity-prefere
 import { getResolvedLanguage } from '@/lib/hooks/use-language-preference';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import {
+  DEVICE_PUSH_TOKEN_QUERY_KEY,
   emitNotificationPermissionResponded,
   emitNotificationTokenUpdated,
   getNotificationPermissionStatus,
@@ -492,6 +493,7 @@ export function NotificationsScreen({ settingsTarget }: Readonly<SettingsTargetP
       },
       onSettled: () => {
         void queryClient.invalidateQueries({ queryKey: pushTokensQueryKey });
+        void queryClient.invalidateQueries({ queryKey: DEVICE_PUSH_TOKEN_QUERY_KEY });
       },
       // One fixed cache entry, so a single static scope id serializes the
       // network call (rule 2).

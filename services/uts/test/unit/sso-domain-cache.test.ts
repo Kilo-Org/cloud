@@ -200,6 +200,33 @@ describe('stsSsoAuthority domain-set cache', () => {
     expect(resolveCalls()).toBe(2);
   });
 
+  it('subtracts elapsed domain-set lookup time from the /sso/resolve timeout budget', async () => {
+    const resolveTimeouts: Array<number | undefined> = [];
+    vi.spyOn(webInternal, 'postWeb').mockImplementation(async (_b, _c, _ctx, call) => {
+      if (call.path === UTS_SSO_DOMAINS_PATH) {
+        vi.setSystemTime(Date.now() + 60);
+        return {
+          status: 'sent',
+          response: Response.json({ outcome: 'ok', domains: ['corp.example'] }),
+        };
+      }
+      if (call.path === UTS_SSO_RESOLVE_PATH) {
+        resolveTimeouts.push(call.timeoutMs);
+        return { status: 'sent', response: Response.json(okResolve('corp.example')) };
+      }
+      throw new Error(`unexpected path: ${call.path}`);
+    });
+
+    const sso = stsSsoAuthority(binding, config, context, brokerProof);
+    expect(
+      await sso(
+        { kind: 'domain', domain: 'corp.example' },
+        { allowCachedDomainMiss: true, timeoutMs: 100 }
+      )
+    ).toMatchObject({ outcome: 'ok' });
+    expect(resolveTimeouts).toEqual([40]);
+  });
+
   it('keeps an isolate-wide domain-set refresh alive after the caller aborts', async () => {
     const domainsGate = Promise.withResolvers<Response>();
     const seenCalls: Array<{ signal?: AbortSignal; timeoutMs?: number }> = [];

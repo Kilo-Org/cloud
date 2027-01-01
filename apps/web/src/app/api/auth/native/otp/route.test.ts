@@ -3,7 +3,7 @@ import {
   deleteSignInCode,
 } from '@kilocode/web-shared/lib/auth/magic-link-tokens';
 import { sendSignInCodeEmail } from '@kilocode/web-shared/lib/email';
-import { captureMessage } from '@sentry/nextjs';
+import { captureException, captureMessage } from '@sentry/nextjs';
 import {
   checkEmailSignInEligibility,
   isSendBudgetRefused,
@@ -43,6 +43,7 @@ const mockVerifyAdmissionAsync = jest.mocked(verifyAdmissionAsync);
 const mockCountAdmissionCondition = jest.mocked(countAdmissionCondition);
 const mockReportAttestedKeyCollision = jest.mocked(reportAttestedKeyCollision);
 const mockCaptureMessage = jest.mocked(captureMessage);
+const mockCaptureException = jest.mocked(captureException);
 
 const VALID_KEY_ID = 'A'.repeat(43);
 
@@ -517,6 +518,29 @@ describe('POST /api/auth/native/otp', () => {
     expect(mockDeleteSignInCode).toHaveBeenCalledWith('user@example.com', '123456');
   });
 
+  it('handles a rejected email send by reporting a sanitized error and deleting the unusable code', async () => {
+    const email = 'user@example.com';
+    mockSendSignInCodeEmail.mockRejectedValue(
+      new Error(`Mailgun delivery to ${email} failed for code 123456`)
+    );
+
+    const response = await POST(createRequest({ email }));
+
+    expect(response.status).toBe(500);
+    expect(await response.json()).toEqual({ success: false, error: 'EMAIL_DELIVERY_FAILED' });
+    expect(mockDeleteSignInCode).toHaveBeenCalledWith(email, '123456');
+    expect(mockCaptureException).toHaveBeenCalledTimes(1);
+    const [reportedError, context] = mockCaptureException.mock.calls[0];
+    expect(reportedError).toBeInstanceOf(Error);
+    const message = (reportedError as Error).message;
+    expect(message).not.toContain(email);
+    expect(message).not.toContain('123456');
+    expect(message).toContain('[redacted]');
+    expect(context).toEqual({
+      tags: { route: '/api/auth/native/otp', operation: 'send_sign_in_code_email' },
+    });
+  });
+
   it('returns an identical success body whether or not the user exists (anti-enumeration)', async () => {
     const existingUserResponse = await POST(createRequest({ email: 'exists@example.com' }));
     const newUserResponse = await POST(createRequest({ email: 'new@example.com' }));
@@ -680,6 +704,29 @@ describe('POST /api/auth/native/otp', () => {
 
       expect(resolved).toBe(true);
       expect(response.status).toBe(500);
+    });
+
+    it('enforces the floor when the email send rejects', async () => {
+      mockSendSignInCodeEmail.mockRejectedValue(new Error('mail provider unavailable'));
+
+      let resolved = false;
+      const promise = POST(createRequest({ email: 'user@example.com' }));
+      void promise.then(() => {
+        resolved = true;
+      });
+
+      await Promise.resolve();
+      expect(resolved).toBe(false);
+
+      await jest.advanceTimersByTimeAsync(249);
+      expect(resolved).toBe(false);
+
+      await jest.advanceTimersByTimeAsync(1);
+      const response = await promise;
+
+      expect(resolved).toBe(true);
+      expect(response.status).toBe(500);
+      expect(await response.json()).toEqual({ success: false, error: 'EMAIL_DELIVERY_FAILED' });
     });
   });
 });

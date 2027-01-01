@@ -101,6 +101,8 @@ const DIST_MANIFEST_MAX_BYTES = 16 * 1024 * 1024;
 const MAX_CACHED_DIST_FILE_BYTES = 32 * 1024 * 1024;
 const MAX_CACHED_DIST_TOTAL_BYTES = 128 * 1024 * 1024;
 const DIST_KEY_SCRIPT_TIMEOUT_MS = 120000;
+const TRPC_PROBE_TIMEOUT_MS = 60000;
+const PROBE_BASE_RE = /^[0-9a-f]{40}$/;
 const DIST_KEY_SCRIPT_CLOSURES = Object.freeze({
   'scripts/harness-sdk-build-key.mjs': Object.freeze([
     'scripts/harness-sdk-build-key.mjs',
@@ -713,8 +715,15 @@ function installPlanFor(kind, input) {
     case 'sts-db-lease-postgres':
       return { filters: [], ignoreScripts: true };
     case 'mobile-i18n-leftover':
-    case 'mobile-check-unused':
       return { filters: MOBILE_INSTALL_FILTERS, ignoreScripts: true };
+    case 'mobile-check-unused':
+      // The probe reads @kilocode/trpc through its declaration program and
+      // web through its path aliases, so the probe run installs both closures.
+      return {
+        filters:
+          input.probeBase === undefined ? MOBILE_INSTALL_FILTERS : MOBILE_TRPC_INSTALL_FILTERS,
+        ignoreScripts: true,
+      };
     case 'web-build':
       return { filters: WEB_INSTALL_FILTERS, ignoreScripts: false };
     case 'lint-group':
@@ -987,6 +996,28 @@ function validateInputFields(input, allowed) {
   for (const key of Object.keys(input)) {
     if (!allowedSet.has(key)) fail(`unexpected input field ${key} for ${input.kind}`);
   }
+}
+
+function readProbeBase(input) {
+  if (input.probeBase === undefined) return null;
+  if (typeof input.probeBase !== 'string' || !PROBE_BASE_RE.test(input.probeBase)) {
+    fail('probeBase must be a 40-character hex sha');
+  }
+  return input.probeBase;
+}
+
+// Run the declaration-program probe before the heavy mobile work. Only a
+// parsed `types_changed=false` skips the gated steps; any probe failure,
+// timeout, missing output or absent base leaves every step enabled.
+function withTrpcProbe(probeBase, steps) {
+  if (probeBase === null) return steps;
+  return [
+    step('node', ['scripts/ci/trpc-program-probe.mjs'], {
+      env: { TRPC_PROBE_BASE: probeBase },
+      trpcProbe: true,
+    }),
+    ...steps.map(entry => ({ ...entry, skipWhenTrpcUnchanged: true })),
+  ];
 }
 
 function prewarmedDistBuildStep(kind, extra = {}) {
@@ -1410,9 +1441,10 @@ function buildCommands(kind, input, options = {}) {
       };
     }
     case 'mobile-typecheck': {
-      validateInputFields(input, ['trpcOnly']);
+      validateInputFields(input, ['trpcOnly', 'probeBase']);
       const trpcOnly = input.trpcOnly ?? false;
       requireBoolean(trpcOnly, 'trpcOnly');
+      const probeBase = trpcOnly ? readProbeBase(input) : null;
       const steps = [
         prewarmedDistBuildStep('trpc'),
         prewarmedDistBuildStep('harnessSdk'),
@@ -1429,23 +1461,24 @@ function buildCommands(kind, input, options = {}) {
           step('pnpm', ['--filter', 'kilo-app', 'exec', 'expo', 'config', '--type', 'public'])
         );
       }
-      return { steps };
+      return { steps: withTrpcProbe(probeBase, steps) };
     }
-    case 'mobile-lint':
-      validateInputFields(input, []);
-      return {
-        steps: [
-          prewarmedDistBuildStep('trpc'),
-          prewarmedDistBuildStep('harnessSdk'),
-          step('node', [
-            'scripts/ci/kwf-oxlint-parallel.mjs',
-            '--config',
-            'apps/mobile/.oxlintrc.json',
-            'apps/mobile/src',
-            'apps/mobile/modules',
-          ]),
-        ],
-      };
+    case 'mobile-lint': {
+      validateInputFields(input, ['probeBase']);
+      const probeBase = readProbeBase(input);
+      const steps = [
+        prewarmedDistBuildStep('trpc'),
+        prewarmedDistBuildStep('harnessSdk'),
+        step('node', [
+          'scripts/ci/kwf-oxlint-parallel.mjs',
+          '--config',
+          'apps/mobile/.oxlintrc.json',
+          'apps/mobile/src',
+          'apps/mobile/modules',
+        ]),
+      ];
+      return { steps: withTrpcProbe(probeBase, steps) };
+    }
     case 'mobile-test-shard': {
       const shard = validateShardInput(input, { total: 24, label: 'mobile-test' });
       const vitestEnv = { VITEST_MAX_WORKERS: process.env.VITEST_MAX_WORKERS || '4' };
@@ -1499,14 +1532,15 @@ function buildCommands(kind, input, options = {}) {
           step('node', ['--test', 'tools/i18n/check-plurals.test.mjs']),
         ],
       };
-    case 'mobile-check-unused':
-      validateInputFields(input, []);
-      return {
-        steps: [
-          prewarmedDistBuildStep('harnessSdk'),
-          step('pnpm', ['--filter', 'kilo-app', 'run', 'check:unused']),
-        ],
-      };
+    case 'mobile-check-unused': {
+      validateInputFields(input, ['probeBase']);
+      const probeBase = readProbeBase(input);
+      const steps = [
+        prewarmedDistBuildStep('harnessSdk'),
+        step('pnpm', ['--filter', 'kilo-app', 'run', 'check:unused']),
+      ];
+      return { steps: withTrpcProbe(probeBase, steps) };
+    }
     case 'extension-verify':
       validateInputFields(input, []);
       return {
@@ -2599,6 +2633,8 @@ export async function executeTask(
   };
   const pluginCacheDir = ttscPluginCacheDir();
   let pluginCacheAttempted = false;
+  let trpcTypesChanged = true;
+  let trpcProbeSkipped = false;
   let stepIndex = 0;
   while (stepIndex < resolved.steps.length) {
     const current = resolved.steps[stepIndex];
@@ -2652,6 +2688,14 @@ export async function executeTask(
       }
       continue;
     }
+    if (current.skipWhenTrpcUnchanged === true && trpcTypesChanged === false) {
+      appendOutput(
+        `kwf-task: skipped ${current.command} ${current.args.join(' ')}: tRPC declaration program unchanged\n`
+      );
+      trpcProbeSkipped = true;
+      stepIndex++;
+      continue;
+    }
     if (externalTerminationSignal !== null) {
       status = 'error';
       exitCode = 1;
@@ -2667,6 +2711,45 @@ export async function executeTask(
       failureCwd = annotationCwd;
       failureOutput = '';
       break;
+    }
+    if (current.trpcProbe === true) {
+      const probeTimeout =
+        remaining === undefined
+          ? TRPC_PROBE_TIMEOUT_MS
+          : Math.min(remaining, TRPC_PROBE_TIMEOUT_MS);
+      const run = await runStepWithFallback(current, stepCwd, probeTimeout);
+      appendOutput(run.output);
+      stepIndex++;
+      if (externalTerminationSignal !== null) {
+        status = 'error';
+        exitCode = 1;
+        errorMessage = `terminated by ${externalTerminationSignal}`;
+        failureOutput = run.outcome?.output ?? run.output;
+        failureCwd = annotationCwd;
+        break;
+      }
+      const outcome = run.outcome;
+      if (
+        run.timedOutBeforeRun ||
+        !outcome ||
+        outcome.timedOut ||
+        outcome.error ||
+        outcome.code !== 0
+      ) {
+        trpcTypesChanged = true;
+        appendOutput('kwf-task: tRPC declaration probe failed; running the full check\n');
+        continue;
+      }
+      const verdicts = [...run.output.matchAll(/^types_changed=(true|false)\r?$/gm)];
+      trpcTypesChanged = !(verdicts.length === 1 && verdicts[0][1] === 'false');
+      if (trpcTypesChanged === false) {
+        appendOutput('kwf-task: tRPC declaration program unchanged; skipping gated steps\n');
+      } else if (verdicts.length !== 1) {
+        appendOutput(
+          'kwf-task: tRPC declaration probe produced no verdict; running the full check\n'
+        );
+      }
+      continue;
     }
     let remainingAfterRestore = remaining;
     if (current.prewarmDistCache) {
@@ -2782,7 +2865,10 @@ export async function executeTask(
     status,
     exitCode: status === 'success' ? 0 : exitCode,
     durationMs: Date.now() - started,
-    summary: summarize(status, exitCode, annotations, null, errorMessage, task.timeoutSeconds),
+    summary:
+      status === 'success' && trpcProbeSkipped === true
+        ? 'passed: tRPC declaration program unchanged; skipped gated steps'
+        : summarize(status, exitCode, annotations, null, errorMessage, task.timeoutSeconds),
     annotations,
     outputTail: truncateUtf8Tail(combined, 8192),
   });

@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { act, type ReactTestRenderer, TestRenderer } from '@/test/renderer';
 
+import { ProviderPrScopeProvider } from './provider-pr-ref';
 import { useProviderPrSheetRoute } from './provider-pr-sheet-route';
 
 const route = vi.hoisted((): { segments: string[] } => ({ segments: [] }));
@@ -112,6 +113,57 @@ describe('provider sheet route shape', () => {
       number: '42',
     });
     expect(provider.eyebrow).toBe('ws/repo#7');
+  });
+
+  it('prefers the mounted provider scope over stale local route params', () => {
+    route.segments = PROVIDER_SEGMENTS;
+    const ref = {
+      platform: 'gitlab' as const,
+      projectPath: 'other/project',
+      mrIid: 7,
+      instanceHint: 'https://gitlab.example.com',
+    };
+    const routes: ResolvedRoute[] = [];
+    function Probe() {
+      routes.push(
+        useProviderPrSheetRoute({
+          platform: 'bitbucket',
+          identity: ['stale', 'repo', '99'],
+          owner: 'spoofed',
+          repo: 'wrong',
+          number: '12',
+        })
+      );
+      return null;
+    }
+    let renderer: ReactTestRenderer | null = null;
+    act(() => {
+      renderer = TestRenderer.create(
+        <ProviderPrScopeProvider value={{ ref, organizationId: 'org-1' }}>
+          <Probe />
+        </ProviderPrScopeProvider>
+      );
+    });
+    const resolved = routes[0];
+    expect(resolved?.providerRef).toEqual(ref);
+    expect(resolved?.providerTriple).toEqual({
+      owner: 'other',
+      repo: 'project',
+      number: 7,
+    });
+    expect(resolved?.owner).toBe('other');
+    expect(resolved?.repo).toBe('project');
+    expect(resolved?.number).toBe(7);
+    expect(resolved?.identityValid).toBe(true);
+    expect(resolved?.eyebrow).toBe('other/project!7');
+    expect(resolved?.scopeFallback).toEqual({
+      owner: 'other',
+      repo: 'project',
+      number: 7,
+    });
+    act(() => {
+      renderer?.unmount();
+    });
   });
 
   it('keeps the resolved route stable across renders with a fresh catch-all identity array', () => {

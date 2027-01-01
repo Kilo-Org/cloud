@@ -410,6 +410,9 @@ describe('sandbox transfer authorization secret read failures', () => {
         ).status
       ).toBe(200);
       expect(
+        (await authorize('logs', env, { authorization: `Bearer ${legacyGrant}` })).status
+      ).toBe(401);
+      expect(
         (
           await authorize('workspace_artifacts', env, {
             authorization: `Bearer ${legacyGrant}`,

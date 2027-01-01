@@ -30,6 +30,8 @@ import { registerTempFile } from '@/lib/temp-file-registry';
 
 const PEM_LINES = 8;
 
+export { failureMessageKey };
+
 type ReadyKey = {
   readonly label: string;
   readonly publicKey: string;

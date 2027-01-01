@@ -124,7 +124,10 @@ export function setupEventLine(event: ControlPlaneSetupEvent): string | null {
 export type BuildRunDeps = {
   input: EnvironmentBuildInput;
   reporter: Pick<BuildReporter, 'setStep' | 'line'>;
-  repository: Pick<RepositoryPreparation, 'cloneRepository' | 'runSetupCommands'>;
+  repository: Pick<
+    RepositoryPreparation,
+    'validateCloneUrl' | 'cloneRepository' | 'runSetupCommands'
+  >;
   runGit: (args: string[], options?: GitOptions) => Promise<ExecResult>;
   stopProcesses: () => Promise<void>;
   /** Acknowledged authority retirement after setup descendants stop. */
@@ -282,6 +285,16 @@ export async function runEnvironmentBuild(deps: BuildRunDeps): Promise<Environme
   let step: EnvironmentBuildRunnerStep = 'clone';
   try {
     reporter.setStep('clone');
+    for (const target of targets) {
+      try {
+        repository.validateCloneUrl(target.url);
+      } catch (error) {
+        if (target.repoFullName === undefined || !(error instanceof WrapperBootstrapError)) {
+          throw error;
+        }
+        throw new TargetCloneError(cloneFailureDetail(target.repoFullName, 'clone failed'));
+      }
+    }
     if (isV2) {
       await writeGitCredentialRecordSet({
         home,

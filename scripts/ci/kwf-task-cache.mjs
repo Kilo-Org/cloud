@@ -232,8 +232,13 @@ function isAllowedKindInput(kind, input) {
   switch (kind) {
     case 'format-check':
     case 'repo-guards':
-    case 'mobile-lint':
       return onlyKeys(input, ['kind']);
+    case 'mobile-lint':
+      return (
+        onlyKeys(input, ['kind', 'probeBase']) &&
+        (input.probeBase === undefined ||
+          (typeof input.probeBase === 'string' && TREE_SHA_RE.test(input.probeBase)))
+      );
     case 'typecheck-group':
       return (
         onlyKeys(input, ['kind', 'group', 'affected']) &&
@@ -250,8 +255,10 @@ function isAllowedKindInput(kind, input) {
       );
     case 'mobile-typecheck':
       return (
-        onlyKeys(input, ['kind', 'trpcOnly']) &&
-        (input.trpcOnly === undefined || typeof input.trpcOnly === 'boolean')
+        onlyKeys(input, ['kind', 'trpcOnly', 'probeBase']) &&
+        (input.trpcOnly === undefined || typeof input.trpcOnly === 'boolean') &&
+        (input.probeBase === undefined ||
+          (typeof input.probeBase === 'string' && TREE_SHA_RE.test(input.probeBase)))
       );
     case 'mobile-test-shard':
       return (

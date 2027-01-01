@@ -590,8 +590,8 @@ last. A refused attestation answers `invalid_grant` and the code never exchanges
 attestation refusal also carries `X-Kilo-Attestation-Refused: 1`
 (`UTS_ATTESTATION_REFUSAL_HEADER`) so mobile clients can distinguish it from an unrelated
 `invalid_grant`; the header is returned alongside `400 invalid_grant` for terminal attestation
-refusals at `/token` (`src/attest/gate.ts`) and for malformed or refused Play Integrity email start
-proofs (`src/signin/native/routes.ts`), and is omitted on unrelated `invalid_grant` responses. A
+refusals at `/token` (`src/attest/gate.ts`) and for malformed or refused email start proofs
+(`src/signin/native/routes.ts`), and is omitted on unrelated `invalid_grant` responses. A
 dependency failure answers 503 with `Retry-After`; the app retries the same exchange. A retry of an
 attested exchange (same code, verifier and DPoP key, a fresh proof) needs no attestation and gets
 the same grant. UTS treats the Play Integrity token as opaque (base64url characters and dots, at

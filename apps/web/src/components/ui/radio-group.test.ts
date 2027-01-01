@@ -1,7 +1,7 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
-import { createRequire } from 'node:module';
 import React, { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
+import { installLinkedom } from '@/tests/setup/installLinkedom';
 import type * as RadioGroupModule from './radio-group';
 
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
@@ -10,54 +10,11 @@ jest.mock('lucide-react', () => ({
   Circle: () => createElement('span', { 'data-radio-indicator': 'true' }),
 }));
 
-type LinkedomModule = {
-  parseHTML: (
-    html: string,
-    options?: { location?: URL }
-  ) => {
-    window: Record<string, unknown> & {
-      Event: typeof Event;
-      HTMLElement: typeof HTMLElement;
-      Element: typeof Element;
-      Node: typeof Node;
-    };
-    document: Document;
-  };
-};
-
-function installDom() {
-  const requireFromHere = createRequire(__filename);
-  const requireFromNext = createRequire(requireFromHere.resolve('next/package.json'));
-  const { window, document } = (requireFromNext('linkedom') as LinkedomModule).parseHTML(
-    '<!doctype html><html><body><div id="root"></div></body></html>',
-    { location: new URL('https://example.test/') }
-  );
-  const globals = globalThis as typeof globalThis & Record<string, unknown>;
-  const values = {
-    React,
-    window,
-    document,
-    HTMLElement: window.HTMLElement,
-    Element: window.Element,
-    Node: window.Node,
-    Event: window.Event,
-    IS_REACT_ACT_ENVIRONMENT: true,
-  };
-  const previous = new Map(Object.keys(values).map(name => [name, globals[name]]));
-  Object.assign(globals, values);
-  const container = document.getElementById('root');
-  if (!container) throw new Error('radio-group test root missing');
-  return {
-    container: container as HTMLElement,
-    cleanup: () => previous.forEach((value, name) => (globals[name] = value)),
-  };
-}
-
 let RadioGroup: typeof RadioGroupModule.RadioGroup;
 let RadioGroupItem: typeof RadioGroupModule.RadioGroupItem;
 
 beforeAll(async () => {
-  const dom = installDom();
+  const dom = installLinkedom({ location: new URL('https://example.test/') });
   try {
     ({ RadioGroup, RadioGroupItem } = await import('./radio-group'));
   } finally {
@@ -90,7 +47,7 @@ describe('RadioGroup', () => {
     onValueChange?: (value: string) => void;
     disabled?: boolean;
   }) {
-    const dom = installDom();
+    const dom = installLinkedom({ location: new URL('https://example.test/') });
     container = dom.container;
     cleanup = dom.cleanup;
     root = createRoot(container);

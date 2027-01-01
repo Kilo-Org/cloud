@@ -1,4 +1,4 @@
-import { expect, test } from 'bun:test';
+import { expect, spyOn, test } from 'bun:test';
 import { readKilo2BackgroundActivity } from './kilo2-background.js';
 import type { Kilo2Api } from './kilo2-api.js';
 import type { BackgroundJob } from '../../../src/shared/background-activity.js';
@@ -213,6 +213,119 @@ test('bounds prefetched listing pages and falls back for sessions beyond the lis
   expect(result.sessions.map(session => session.id)).toEqual(['ses_root', listed[0], listed[350]]);
   expect(listRequests).toEqual(['first', 'cur:100', 'cur:200']);
   expect(sessionReads).toEqual(['ses_root', listed[350]]);
+});
+
+test('anchors listing expiry to completion so slow multi-page prefetches stay usable', async () => {
+  let now = 1_000_000;
+  const clock = spyOn(Date, 'now').mockImplementation(() => now);
+  try {
+    const listed = Array.from({ length: 300 }, (_, index) =>
+      sessionRecord(`ses_listed_${index}`, 'ses_root')
+    );
+    const target = listed[250].id;
+    const jobs = [{ ...shell, id: 'job_slow', sessionID: target, shellID: 'sh_slow' }];
+    const sessionReads: string[] = [];
+    const listRequests: string[] = [];
+    const api: Kilo2Api = {
+      request: async path => {
+        now += 3_000;
+        const cursor = new URL(path, 'https://example.test').searchParams.get('cursor');
+        const start = cursor ? Number(cursor.slice(4)) : 0;
+        listRequests.push(cursor ?? 'first');
+        const next = start + 100 < listed.length ? `cur:${start + 100}` : null;
+        return { data: listed.slice(start, start + 100), cursor: { next } };
+      },
+      data: async path => {
+        if (path.startsWith('/api/experimental/job?')) return jobs;
+        if (path.startsWith('/api/shell?')) return [{ id: 'sh_slow', status: 'running' }];
+        if (path.startsWith('/api/form?')) return [];
+        if (path.startsWith('/api/permission/request?')) return [];
+        const id = path.split('/').at(-1) ?? '';
+        sessionReads.push(id);
+        if (id === 'ses_root') return sessionRecord(id);
+        if (id === target) return sessionRecord(id, 'ses_root');
+        throw new Error(`Unexpected session ${id}`);
+      },
+    };
+    const result = await readKilo2BackgroundActivity(
+      api,
+      'ses_root',
+      '/workspace/app',
+      new AbortController().signal
+    );
+    expect(result.jobs.map(job => job.id)).toEqual(['job_slow']);
+    expect(result.sessions.map(session => session.id)).toEqual(['ses_root', target]);
+    expect(listRequests).toEqual(['first', 'cur:100', 'cur:200']);
+    expect(sessionReads).toEqual(['ses_root']);
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+test('refreshes the listing prefetch after TTL expiry within the same inventory read', async () => {
+  let now = 2_000_000;
+  const clock = spyOn(Date, 'now').mockImplementation(() => now);
+  try {
+    const jobs = [
+      ...Array.from({ length: 8 }, (_, index) => ({
+        ...shell,
+        id: `job_a_${index}`,
+        sessionID: 'ses_a',
+        shellID: `sh_a_${index}`,
+      })),
+      ...Array.from({ length: 8 }, (_, index) => ({
+        ...shell,
+        id: `job_b_${index}`,
+        sessionID: 'ses_b',
+        shellID: `sh_b_${index}`,
+      })),
+      { ...shell, id: 'job_c', sessionID: 'ses_c', shellID: 'sh_c' },
+    ];
+    const shells = jobs.map(job => ({ id: job.shellID, status: 'running' }));
+    const sessionReads: string[] = [];
+    let listAttempts = 0;
+    const api: Kilo2Api = {
+      request: async () => {
+        listAttempts += 1;
+        return {
+          data: listAttempts === 1 ? [] : [sessionRecord('ses_c', 'ses_root')],
+          cursor: { next: null },
+        };
+      },
+      data: async path => {
+        if (path.startsWith('/api/experimental/job?')) return jobs;
+        if (path.startsWith('/api/shell?')) return shells;
+        if (path.startsWith('/api/form?')) return [];
+        if (path.startsWith('/api/permission/request?')) return [];
+        const id = path.split('/').at(-1) ?? '';
+        sessionReads.push(id);
+        if (id === 'ses_root') return sessionRecord(id);
+        if (id === 'ses_a') {
+          now += 5_001;
+          return sessionRecord(id, 'ses_root');
+        }
+        if (id === 'ses_b' || id === 'ses_c') return sessionRecord(id, 'ses_root');
+        throw new Error(`Unexpected session ${id}`);
+      },
+    };
+    const result = await readKilo2BackgroundActivity(
+      api,
+      'ses_root',
+      '/workspace/app',
+      new AbortController().signal
+    );
+    expect(result.jobs).toHaveLength(17);
+    expect(result.sessions.map(session => session.id)).toEqual([
+      'ses_root',
+      'ses_a',
+      'ses_b',
+      'ses_c',
+    ]);
+    expect(listAttempts).toBe(2);
+    expect(sessionReads).toEqual(['ses_root', 'ses_a', 'ses_b']);
+  } finally {
+    clock.mockRestore();
+  }
 });
 
 test('stops on a repeated cursor and enforces directory isolation for prefetched sessions', async () => {

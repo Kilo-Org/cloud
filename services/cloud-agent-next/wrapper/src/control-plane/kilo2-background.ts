@@ -77,9 +77,10 @@ export async function readKilo2BackgroundActivity(
   }
 
   function readPrefetchedSession(id: string): SessionInfo | undefined {
-    if (prefetch === null) return undefined;
-    if (prefetchedExpiresAt === 0 || Date.now() >= prefetchedExpiresAt) {
+    if (prefetch === null || prefetchedExpiresAt === 0) return undefined;
+    if (Date.now() >= prefetchedExpiresAt) {
       clearPrefetchedSessions();
+      prefetch = null;
       return undefined;
     }
     return prefetchedSessions.get(id);
@@ -88,7 +89,6 @@ export async function readKilo2BackgroundActivity(
   function ensureSessionPrefetch(): Promise<void> {
     if (prefetch) return prefetch;
     prefetch = (async () => {
-      prefetchedExpiresAt = Date.now() + SESSION_LIST_TTL_MS;
       const seenCursors = new Set<string>();
       let cursor: string | undefined;
       for (let pageIndex = 0; pageIndex < MAX_SESSION_LIST_PAGES; pageIndex++) {
@@ -101,10 +101,6 @@ export async function readKilo2BackgroundActivity(
           await api.request(`/api/session?${query}`, { signal })
         );
         signal.throwIfAborted();
-        if (Date.now() >= prefetchedExpiresAt) {
-          clearPrefetchedSessions();
-          return;
-        }
         for (const info of page.data.slice(0, SESSION_LIST_PAGE_SIZE)) {
           if (!prefetchedSessions.has(info.id)) prefetchedSessions.set(info.id, info);
         }
@@ -112,6 +108,7 @@ export async function readKilo2BackgroundActivity(
         if (!cursor || seenCursors.has(cursor)) break;
         seenCursors.add(cursor);
       }
+      prefetchedExpiresAt = Date.now() + SESSION_LIST_TTL_MS;
     })().catch(() => {
       clearPrefetchedSessions();
       signal.throwIfAborted();

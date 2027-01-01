@@ -9,6 +9,13 @@ export type ReadApplyPatchPathsOptions = {
   includeMoveTo?: boolean;
   unique?: boolean;
 };
+export const APPLY_PATCH_DISPLAY_PATH_OPTIONS = {
+  requireEnvelope: true,
+  includeMoveTo: false,
+  unique: true,
+} as const satisfies ReadApplyPatchPathsOptions;
+export const isApplyPatchToolName = (tool: unknown): boolean =>
+  tool === 'apply_patch' || tool === 'patch';
 export function readApplyPatchEnvelopeMarker(line: string): 'begin' | 'end' | null {
   const marker = line.trim();
   return marker === '*** Begin Patch' ? 'begin' : marker === '*** End Patch' ? 'end' : null;

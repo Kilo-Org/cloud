@@ -3,13 +3,13 @@ import { View } from 'react-native';
 import { FileDiff } from '@/components/ui/icons';
 import { cloudAgentFileLabel } from '@kilocode/app-shared/cloud-agent';
 import { readToolDetailMarker } from '@kilocode/cloud-agent-sdk/tool-part-detail';
+import { isApplyPatchToolName } from '@kilocode/session-ingest-contracts';
 import { useTranslation } from 'react-i18next';
 import { type ToolPart } from '@kilocode/cloud-agent-sdk';
 
 import { Text } from '@/components/ui/text';
 import { markerPatchFilePaths } from '../tool-patch-marker-paths';
 import { toolInputFields } from '../tool-input-fields';
-import { getToolPresentationKind } from '../tool-presentation';
 import { GenericToolCardBody } from './generic-tool-card';
 import { ToolCardRow } from './tool-card-row';
 import { ToolErrorText } from './tool-error-text';
@@ -34,7 +34,7 @@ const PATCH_FALLBACK_CHARACTER_CAP = 100_000;
  * here, the generic fallback leaves it to `GenericToolCardBody`.
  */
 export function PatchToolCardBody({ part }: Readonly<{ part: ToolPart }>) {
-  const isPatchTool = getToolPresentationKind(part.tool) === 'patch';
+  const isPatchTool = isApplyPatchToolName(part.tool);
   const input = part.state.input;
   const patchText = useMemo(
     () => {

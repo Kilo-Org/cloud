@@ -300,6 +300,16 @@ describe('getToolDisplay mapping', () => {
     expect(getDisplay(part)).toEqual({ title: 'patch', subtitle: 'a.ts' });
   });
 
+  it('keeps a marker summary destination that is also separately patched', () => {
+    const patchText =
+      '*** Begin Patch\n*** Update File: src/a.ts\n*** Move to: src/b.ts\n@@\n+partial\n*** Add File: src/b.ts\n+x';
+    const part = makeToolPart('apply_patch', completed({ patchText }), {
+      ...previewMarker(['input.patchText']),
+      summary: { paths: ['src/a.ts', 'src/b.ts'] },
+    });
+    expect(getDisplay(part)).toEqual({ title: 'patch', subtitle: '2 files' });
+  });
+
   it('maps websearch, codesearch, and webfetch from query or url', () => {
     expect(getDisplay(makeToolPart('websearch', completed({ query: 'search terms' })))).toEqual({
       title: 'searching online',

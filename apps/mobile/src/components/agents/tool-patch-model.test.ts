@@ -583,7 +583,7 @@ describe('shared apply-patch grammar', () => {
 +x
 ${ENVELOPE.close}`;
     expect(readApplyPatchEnvelopeMarker('  *** End Patch  ')).toBe('end');
-    expect(listPatchFilePaths(patchText)).toEqual(['src/a.ts', 'src/a.ts']);
+    expect(listPatchFilePaths(patchText)).toEqual(['src/a.ts']);
     expect(readApplyPatchPaths(patchText)).toEqual(['src/a.ts', 'src/b.ts']);
     expect(
       buildToolPatchModel(makePatchPart('apply_patch', patchText))?.files.map(file => file.path)

@@ -1,4 +1,5 @@
 import { type Part } from '@kilocode/cloud-agent-sdk';
+import { isApplyPatchToolName } from '@kilocode/session-ingest-contracts';
 import { useMemo } from 'react';
 
 import { isToolPart } from './part-types';
@@ -54,7 +55,7 @@ export function usePartDetailSheetModels(part: Part) {
     [isTodoTool, todoStatus, todoMetadataTodos, todoInputTodos, todoOutput]
   );
   const patchTool = toolPart?.tool;
-  const isPatchTool = toolPart ? getToolPresentationKind(toolPart.tool) === 'patch' : false;
+  const isPatchTool = toolPart ? isApplyPatchToolName(toolPart.tool) : false;
   const patchInput = toolPart?.state.input;
   const patchText = useMemo(
     () => {

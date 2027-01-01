@@ -43,11 +43,7 @@ import {
   isSessionRetired,
   readCommittedSessionRetirement,
 } from '../services/session-creation-fence';
-import {
-  dbFailureFields,
-  isRetryableTransportFailure,
-  reportDbFailureOnce,
-} from '../util/db-failure';
+import { RETHROW_UNTOUCHED, reportDbFailureOnce, retryDbOperation } from '../util/db-failure';
 import { persistWorkspaceActivityForWorktree } from '../services/workspace-activity';
 import { ingestItems, ingestMeta, agentNotificationDispatch } from '../db/sqlite-schema';
 import {
@@ -868,39 +864,32 @@ export class SessionIngestDO extends DurableObject<Env> {
       checkRetired: (tx: Pick<WorkerDb, 'select'>) => Promise<boolean>
     ) => Promise<T>
   ): Promise<T> {
-    for (let attempt = 1; ; attempt += 1) {
-      // Recorded per attempt, before the read rethrows: a rollback of the
-      // broken transaction can reject with its own connection error and mask
-      // the callback's, so the attempt classifies and reports this recorded
-      // read failure instead of whatever the transaction boundary throws.
-      let retirementReadError: unknown = NO_RETIREMENT_READ_ERROR;
-      const checkRetired = async (tx: Pick<WorkerDb, 'select'>): Promise<boolean> => {
-        try {
-          return await isSessionRetired(tx, kiloUserId, sessionId);
-        } catch (error) {
-          retirementReadError = error;
-          throw error;
-        }
-      };
-      try {
-        return await run(getWorkerDb(this.env.HYPERDRIVE.connectionString), checkRetired);
-      } catch (error) {
-        if (retirementReadError === NO_RETIREMENT_READ_ERROR) throw error;
-        const failure = retirementReadError;
-        const retried =
-          attempt < SCOPED_RETIREMENT_READ_ATTEMPTS && isRetryableTransportFailure(failure);
-        if (retried) {
-          console.warn({
-            event: 'db_operation_retry',
-            attempt,
-            ...dbFailureFields('session_retirement_read', failure),
-          });
-        } else {
-          reportDbFailureOnce('session_retirement_read', failure, { attempt });
-          throw failure;
-        }
-      }
-    }
+    // Recorded per attempt, before the read rethrows: a rollback of the
+    // broken transaction can reject with its own connection error and mask
+    // the callback's, so the attempt classifies and reports this recorded
+    // read failure instead of whatever the transaction boundary throws.
+    let retirementReadError: unknown = NO_RETIREMENT_READ_ERROR;
+    return retryDbOperation('session_retirement_read', {
+      attempts: SCOPED_RETIREMENT_READ_ATTEMPTS,
+      failureOf: () =>
+        retirementReadError === NO_RETIREMENT_READ_ERROR ? RETHROW_UNTOUCHED : retirementReadError,
+      run: () => {
+        retirementReadError = NO_RETIREMENT_READ_ERROR;
+        const checkRetired = async (tx: Pick<WorkerDb, 'select'>): Promise<boolean> => {
+          try {
+            return await isSessionRetired(tx, kiloUserId, sessionId);
+          } catch (error) {
+            retirementReadError = error;
+            throw error;
+          }
+        };
+        return run(getWorkerDb(this.env.HYPERDRIVE.connectionString), checkRetired);
+      },
+      onFinalFailure: (failure, attempt) => {
+        reportDbFailureOnce('session_retirement_read', failure, { attempt });
+        throw failure;
+      },
+    });
   }
 
   /**

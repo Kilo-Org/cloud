@@ -297,6 +297,7 @@ vi.mock('@/src/shared/remote-mcp-storage', () => ({
 }));
 
 vi.mock('@/src/shared/web-mcp-settings', () => ({
+  DEFAULT_WEB_MCP_SETTINGS: { allowWebMcpInSafeMode: false },
   loadWebMcpSettings: async () => ({ allowWebMcpInSafeMode: false }),
 }));
 

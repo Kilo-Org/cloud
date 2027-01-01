@@ -7,6 +7,7 @@ import { fireEvent, render, waitFor } from '@testing-library/react';
 vi.mock('#imports', () => ({ storage: {} }));
 
 vi.mock('@/src/shared/web-mcp-settings', () => ({
+  DEFAULT_WEB_MCP_SETTINGS: { allowWebMcpInSafeMode: false },
   loadWebMcpSettings: vi.fn(),
   saveWebMcpSettings: vi.fn(),
 }));

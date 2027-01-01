@@ -78,7 +78,7 @@ import { createWorkflowToolDefinitions } from '@/src/shared/agent-llm-harness';
 import { formatAgentWorkflowIndex } from '@/src/shared/agent-workflows';
 import type { AgentWorkflow } from '@/src/shared/agent-workflows';
 import { loadWorkflowSettings } from '@/src/shared/agent-workflows-storage';
-import { loadWebMcpSettings } from '@/src/shared/web-mcp-settings';
+import { DEFAULT_WEB_MCP_SETTINGS, loadWebMcpSettings } from '@/src/shared/web-mcp-settings';
 import { executeWorkflowToolCall } from './agent-workflow-tool-runtime';
 import type { WorkflowToolContext } from './agent-workflow-tool-runtime';
 import {
@@ -1121,16 +1121,13 @@ export const AgentChatPanel = ({
       } = buildRemoteMcpToolDefinitions({ mode: runMode, servers: remoteMcpServers });
       setRemoteMcpToolWarning(remoteMcpWarning);
 
-      let allowWorkflowsInSafeMode = false;
-      let allowWebMcpInSafeMode = false;
-      if (runMode === 'safe') {
-        const [settings, webMcpSettings] = await Promise.all([
-          loadWorkflowSettings(storage),
-          loadWebMcpSettings(storage).catch(() => ({ allowWebMcpInSafeMode: false })),
-        ]);
-        ({ allowWorkflowsInSafeMode } = settings);
-        ({ allowWebMcpInSafeMode } = webMcpSettings);
-      }
+      const [{ allowWorkflowsInSafeMode }, { allowWebMcpInSafeMode }] =
+        runMode === 'safe'
+          ? await Promise.all([
+              loadWorkflowSettings(storage),
+              loadWebMcpSettings(storage).catch(() => DEFAULT_WEB_MCP_SETTINGS),
+            ])
+          : ([{ allowWorkflowsInSafeMode: false }, DEFAULT_WEB_MCP_SETTINGS] as const);
       if (!runState.isCurrentRun() || runState.abort.signal.aborted) {
         return;
       }

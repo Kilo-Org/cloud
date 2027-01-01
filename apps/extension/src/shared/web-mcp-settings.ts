@@ -18,7 +18,7 @@ export const DEFAULT_WEB_MCP_SETTINGS: WebMcpSettings = {
 
 export const webMcpSettingsSchema = z
   .object({
-    allowWebMcpInSafeMode: z.boolean().default(false),
+    allowWebMcpInSafeMode: z.boolean().default(DEFAULT_WEB_MCP_SETTINGS.allowWebMcpInSafeMode),
   })
   .strip();
 

@@ -232,8 +232,8 @@ export const KILO_API_INDEXING_SCOPES = {
  */
 export const KILO_API_HOME_WIDGET_SCOPE = 'kilo-api:home-widget.use';
 /**
- * The user's security view on the web app: sign-ins, sessions, credentials (devices and sign-in
- * methods), and notices (`SecurityViewSchema`).
+ * The user's security view on the web app: sign-ins, sessions, credentials (passkeys, sign-in
+ * methods, PATs, third-party clients, and CI trust policies), and notices (`SecurityViewSchema`).
  */
 export const UTS_SECURITY_READ_SCOPE = 'uts:security.read';
 /**

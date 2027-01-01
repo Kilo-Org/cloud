@@ -346,25 +346,21 @@ function mergeLayers(layers: Layer[]): MergeProfileConfigurationResult {
   const instructionByName = new Map<string, MergedInstructionForSession>();
 
   for (const layer of layers) {
-    for (const key of Object.keys(layer.envVars)) {
-      delete secrets[key];
-      delete networkSecrets[key];
-    }
-    for (const key of Object.keys(layer.secrets)) {
-      delete envVars[key];
-      delete networkSecrets[key];
-    }
-    for (const key of Object.keys(layer.networkSecrets)) {
-      delete envVars[key];
-      delete secrets[key];
-    }
     for (const [key, value] of Object.entries(layer.envVars)) {
-      if (Object.hasOwn(layer.secrets, key) || Object.hasOwn(layer.networkSecrets, key)) continue;
+      delete secrets[key];
+      delete networkSecrets[key];
       envVars[key] = value;
     }
-    Object.assign(secrets, layer.secrets);
-    Object.assign(networkSecrets, layer.networkSecrets);
-    for (const key of Object.keys(layer.networkSecrets)) delete secrets[key];
+    for (const [key, value] of Object.entries(layer.secrets)) {
+      delete envVars[key];
+      delete networkSecrets[key];
+      secrets[key] = value;
+    }
+    for (const [key, value] of Object.entries(layer.networkSecrets)) {
+      delete envVars[key];
+      delete secrets[key];
+      networkSecrets[key] = value;
+    }
     commands.push(...layer.commands);
     for (const server of layer.mcpServers) {
       if (!server.enabled) continue;

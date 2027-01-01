@@ -1,19 +1,8 @@
 /**
- * Create-session response parser and command helpers.
+ * Create-session response parser.
  *
- * `create_session` has two wire forms:
- *
- * - Session-scoped viewer form: sent on the user-web socket, fenced to a
- *   known Kilo session ID.
- * - Connection-scoped spawn form (`createRemoteSessionOnConnection`): targets
- *   a specific CLI viewer connection and omits `sessionId` on the wire so the
- *   CLI provisions a fresh session.
- *
- * This module owns the shared wire-data builder, durable mutation-id helpers,
- * and `executeCreateSessionCommand` runner used by both forms, including the
- * single old-CLI bare retry.
- *
- * Each successful response body is the strict `protocolVersion: 1` envelope
+ * `create_session` is a session-scoped viewer command sent on the user-web
+ * socket. Its success body is the strict `protocolVersion: 1` envelope
  * (see `createSessionResponseV1Schema`). Anything outside that shape — extra
  * fields, missing fields, the wrong protocol version, or a non-string
  * `sessionID` — is rejected; the relay is the source of truth for this

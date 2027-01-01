@@ -1,9 +1,11 @@
 'use client';
 
-import { useState, useCallback, useMemo } from 'react';
+import { useState, useCallback, useEffect, useMemo, useRef } from 'react';
 import Link from 'next/link';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTRPC } from '@/lib/trpc/utils';
+import { useBrowserViewer } from '@/components/auth/UtsSessionProvider';
+import { isPeerSignOutNotice } from '@/lib/auth/browser-sign-out';
 import { extractRepoName, normalizeGithubUrl, parseCsv, type CsvRow, type SkippedRow } from './csv';
 import { downloadCsv, parseCsvRecords } from '@/lib/admin-csv';
 import { adminFetch } from '@/lib/admin/admin-fetch';
@@ -66,7 +68,13 @@ type ImportResult = {
   error?: string;
 };
 
-function CsvUploadSection() {
+type ViewerProps = {
+  viewerKey: string | undefined;
+  viewerEpoch: number;
+  isViewerCurrent: (viewerKey: string | undefined, viewerEpoch: number) => boolean;
+};
+
+function CsvUploadSection({ viewerKey, viewerEpoch, isViewerCurrent }: ViewerProps) {
   const trpc = useTRPC();
   const [isDragging, setIsDragging] = useState(false);
   const [parsedRows, setParsedRows] = useState<CsvRow[]>([]);
@@ -76,6 +84,7 @@ function CsvUploadSection() {
   const processOssCsvMutation = useMutation(
     trpc.admin.ossSponsorship.processOssCsv.mutationOptions({
       onSuccess: results => {
+        if (!isViewerCurrent(viewerKey, viewerEpoch)) return;
         setImportResults(results);
         const successCount = results.filter(r => r.success).length;
         const failCount = results.length - successCount;
@@ -86,22 +95,27 @@ function CsvUploadSection() {
         }
       },
       onError: error => {
+        if (!isViewerCurrent(viewerKey, viewerEpoch)) return;
         toast.error(error.message || 'Failed to process CSV');
       },
     })
   );
 
-  const handleFile = useCallback((file: File) => {
-    setImportResults(null);
-    const reader = new FileReader();
-    reader.onload = e => {
-      const text = e.target?.result as string;
-      const { rows, skippedRows: skipped } = parseCsv(text);
-      setParsedRows(rows);
-      setSkippedRows(skipped);
-    };
-    reader.readAsText(file);
-  }, []);
+  const handleFile = useCallback(
+    (file: File) => {
+      setImportResults(null);
+      const reader = new FileReader();
+      reader.onload = e => {
+        if (!isViewerCurrent(viewerKey, viewerEpoch)) return;
+        const text = e.target?.result as string;
+        const { rows, skippedRows: skipped } = parseCsv(text);
+        setParsedRows(rows);
+        setSkippedRows(skipped);
+      };
+      reader.readAsText(file);
+    },
+    [isViewerCurrent, viewerKey, viewerEpoch]
+  );
 
   const handleDrop = useCallback(
     (e: React.DragEvent) => {
@@ -340,7 +354,14 @@ type SearchResult = {
 
 type SelectedOrg = SearchResult | null;
 
-function AddExistingOrgSection() {
+type SearchSectionProps = ViewerProps & { viewerActive: boolean };
+
+function AddExistingOrgSection({
+  viewerActive,
+  viewerKey,
+  viewerEpoch,
+  isViewerCurrent,
+}: SearchSectionProps) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
   const [searchQuery, setSearchQuery] = useState('');
@@ -359,13 +380,16 @@ function AddExistingOrgSection() {
 
   const searchQueryOptions = trpc.admin.ossSponsorship.searchOrganizations.queryOptions(
     { query: debouncedSearchQuery },
-    { enabled: debouncedSearchQuery.length >= 2 && trimmedSearchQuery.length >= 2 }
+    {
+      enabled: viewerActive && debouncedSearchQuery.length >= 2 && trimmedSearchQuery.length >= 2,
+    }
   );
   const { data: searchResults = [], isLoading: isSearching } = useQuery(searchQueryOptions);
 
   const addToOssMutation = useMutation(
     trpc.admin.ossSponsorship.addExistingOrgToOss.mutationOptions({
       onSuccess: result => {
+        if (!isViewerCurrent(viewerKey, viewerEpoch)) return;
         const initialGrantMsg = result.addInitialGrant
           ? `, $${result.monthlyTopUpDollars} initial credits`
           : '';
@@ -380,6 +404,7 @@ function AddExistingOrgSection() {
         });
       },
       onError: error => {
+        if (!isViewerCurrent(viewerKey, viewerEpoch)) return;
         toast.error(error.message || 'Failed to add organization to OSS program');
       },
     })
@@ -597,7 +622,12 @@ type Filters = {
 
 const PAGE_SIZE = 50;
 
-function SponsorshipsTable() {
+function SponsorshipsTable({
+  viewerActive,
+  viewerKey,
+  viewerEpoch,
+  isViewerCurrent,
+}: SearchSectionProps) {
   const trpc = useTRPC();
 
   const [sortField, setSortField] = useState<OssSponsorshipSortField>('createdAt');
@@ -647,11 +677,14 @@ function SponsorshipsTable() {
   };
 
   const { data, isLoading, error } = useQuery(
-    trpc.admin.ossSponsorship.listOssSponsorships.queryOptions({
-      ...listFilters,
-      limit: PAGE_SIZE,
-      offset: page * PAGE_SIZE,
-    })
+    trpc.admin.ossSponsorship.listOssSponsorships.queryOptions(
+      {
+        ...listFilters,
+        limit: PAGE_SIZE,
+        offset: page * PAGE_SIZE,
+      },
+      { enabled: viewerActive }
+    )
   );
 
   const sponsorships = useMemo(() => data?.items ?? [], [data]);
@@ -678,10 +711,12 @@ function SponsorshipsTable() {
   };
 
   const handleExportCsv = async () => {
+    if (!isViewerCurrent(viewerKey, viewerEpoch)) return;
     setIsExporting(true);
     try {
       const params = serializeOssSponsorshipListFilters(listFilters);
       const response = await adminFetch(`/admin/api/oss-sponsorships/export?${params.toString()}`);
+      if (!isViewerCurrent(viewerKey, viewerEpoch)) return;
       if (!response.ok) {
         let message = `Failed to export CSV (${response.status})`;
         try {
@@ -700,13 +735,15 @@ function SponsorshipsTable() {
         throw new Error(message);
       }
       const csv = await response.text();
+      if (!isViewerCurrent(viewerKey, viewerEpoch)) return;
       downloadCsv(csv, `oss-sponsorships-${new Date().toISOString().split('T')[0]}.csv`);
       const rowCount = Math.max(0, parseCsvRecords(csv).length - 1);
       toast.success(`Exported ${rowCount} sponsorships`);
     } catch (exportError) {
+      if (!isViewerCurrent(viewerKey, viewerEpoch)) return;
       toast.error(exportError instanceof Error ? exportError.message : 'Failed to export CSV');
     } finally {
-      setIsExporting(false);
+      if (isViewerCurrent(viewerKey, viewerEpoch)) setIsExporting(false);
     }
   };
 
@@ -1112,7 +1149,7 @@ function SponsorshipsTable() {
   );
 }
 
-function ManualEntrySection() {
+function ManualEntrySection({ viewerKey, viewerEpoch, isViewerCurrent }: ViewerProps) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
   const [githubUrl, setGithubUrl] = useState('');
@@ -1131,6 +1168,7 @@ function ManualEntrySection() {
   const processOssCsvMutation = useMutation(
     trpc.admin.ossSponsorship.processOssCsv.mutationOptions({
       onSuccess: results => {
+        if (!isViewerCurrent(viewerKey, viewerEpoch)) return;
         const result = results[0];
         if (result?.success) {
           toast.success(`Successfully created sponsorship for ${repoName}`);
@@ -1146,6 +1184,7 @@ function ManualEntrySection() {
         }
       },
       onError: error => {
+        if (!isViewerCurrent(viewerKey, viewerEpoch)) return;
         toast.error(error.message || 'Failed to create sponsorship');
       },
     })
@@ -1251,6 +1290,96 @@ function ManualEntrySection() {
 }
 
 export default function OssSponsorshipPage() {
+  const trpc = useTRPC();
+  const queryClient = useQueryClient();
+  const viewer = useBrowserViewer();
+  const viewerKey = viewer.kiloUserId ?? viewer.id;
+  const [peerSignedOut, setPeerSignedOut] = useState(false);
+  const peerSignedOutRef = useRef(false);
+  const viewerEpochRef = useRef(0);
+  const previousViewerKeyRef = useRef(viewerKey);
+  if (previousViewerKeyRef.current !== viewerKey) {
+    previousViewerKeyRef.current = viewerKey;
+    viewerEpochRef.current += 1;
+  }
+  const viewerEpoch = viewerEpochRef.current;
+  const viewerActive =
+    !peerSignedOut &&
+    viewerKey !== undefined &&
+    viewer.status !== 'unauthenticated' &&
+    viewer.status !== 'loading' &&
+    viewer.isAdmin !== false;
+  const currentViewerRef = useRef({ viewerKey, viewerActive, epoch: viewerEpoch });
+  currentViewerRef.current = { viewerKey, viewerActive, epoch: viewerEpoch };
+  const trpcRef = useRef(trpc);
+  trpcRef.current = trpc;
+
+  const clearQueries = useCallback(() => {
+    const admin = trpcRef.current.admin.ossSponsorship;
+    for (const queryKey of [
+      admin.listOssSponsorships.queryKey(),
+      admin.searchOrganizations.queryKey(),
+    ]) {
+      void queryClient.cancelQueries({ queryKey });
+      queryClient.removeQueries({ queryKey });
+    }
+  }, [queryClient]);
+
+  const isViewerCurrent = useCallback(
+    (expectedViewerKey: string | undefined, expectedEpoch: number) =>
+      !peerSignedOutRef.current &&
+      currentViewerRef.current.viewerActive &&
+      currentViewerRef.current.viewerKey === expectedViewerKey &&
+      currentViewerRef.current.epoch === expectedEpoch,
+    []
+  );
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onStorage = (event: StorageEvent) => {
+      if (event.storageArea && window.localStorage && event.storageArea !== window.localStorage) {
+        return;
+      }
+      if (!isPeerSignOutNotice(event.key, event.newValue)) return;
+      peerSignedOutRef.current = true;
+      viewerEpochRef.current += 1;
+      currentViewerRef.current = {
+        ...currentViewerRef.current,
+        viewerActive: false,
+        epoch: viewerEpochRef.current,
+      };
+      setPeerSignedOut(true);
+      clearQueries();
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, [clearQueries]);
+
+  const effectViewerKeyRef = useRef(viewerKey);
+  useEffect(() => {
+    const viewerChanged = effectViewerKeyRef.current !== viewerKey;
+    effectViewerKeyRef.current = viewerKey;
+    if (viewerChanged) {
+      peerSignedOutRef.current = false;
+      setPeerSignedOut(false);
+      clearQueries();
+    }
+    if (!viewerActive) clearQueries();
+  }, [viewerKey, viewerActive, clearQueries]);
+
+  const sessionEnded = peerSignedOut || viewer.status === 'unauthenticated';
+  const accessRequired = !sessionEnded && viewerKey !== undefined && viewer.isAdmin === false;
+  const statusTitle = sessionEnded
+    ? 'Session ended'
+    : accessRequired
+      ? 'Admin access required'
+      : 'Checking session';
+  const statusDescription = sessionEnded
+    ? 'Your session was signed out. Sign in again to manage OSS sponsorships.'
+    : accessRequired
+      ? 'You need an active admin viewer to manage OSS sponsorships.'
+      : 'Wait while your session is verified.';
+
   return (
     <div className="container mx-auto max-w-6xl space-y-8 p-8">
       <div>
@@ -1258,10 +1387,39 @@ export default function OssSponsorshipPage() {
         <p className="text-muted-foreground">Import and manage OSS sponsorships</p>
       </div>
 
-      <CsvUploadSection />
-      <ManualEntrySection />
-      <AddExistingOrgSection />
-      <SponsorshipsTable />
+      {!viewerActive ? (
+        <Card>
+          <CardHeader>
+            <CardTitle>{statusTitle}</CardTitle>
+            <CardDescription>{statusDescription}</CardDescription>
+          </CardHeader>
+        </Card>
+      ) : (
+        <div className="space-y-8" key={`${viewerKey}:${viewerEpoch}`}>
+          <CsvUploadSection
+            viewerKey={viewerKey}
+            viewerEpoch={viewerEpoch}
+            isViewerCurrent={isViewerCurrent}
+          />
+          <ManualEntrySection
+            viewerKey={viewerKey}
+            viewerEpoch={viewerEpoch}
+            isViewerCurrent={isViewerCurrent}
+          />
+          <AddExistingOrgSection
+            viewerActive={viewerActive}
+            viewerKey={viewerKey}
+            viewerEpoch={viewerEpoch}
+            isViewerCurrent={isViewerCurrent}
+          />
+          <SponsorshipsTable
+            viewerActive={viewerActive}
+            viewerKey={viewerKey}
+            viewerEpoch={viewerEpoch}
+            isViewerCurrent={isViewerCurrent}
+          />
+        </div>
+      )}
     </div>
   );
 }

@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   INTERNAL_READ_PROXY_DEFAULT_TTL_DAYS,
   INTERNAL_READ_PROXY_MAX_ACTIVE_PER_SERVICE,
@@ -20,6 +20,7 @@ import { toast } from 'sonner';
 import { useTRPC } from '@/lib/trpc/utils';
 import { STEP_UP_REQUIRED_ERROR } from '@/lib/admin/admin-error-codes';
 import { useBrowserViewer } from '@/components/auth/UtsSessionProvider';
+import { isPeerSignOutNotice } from '@/lib/auth/browser-sign-out';
 import { useAdminPermissions } from '@/app/admin/useAdminPermissions';
 import {
   REAUTH_REQUIRED_PARAM,
@@ -103,7 +104,8 @@ function formatIso(iso: string | null): string {
 export default function AdminReadProxyPage() {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
-  const permissions = useAdminPermissions();
+  const trpcRef = useRef(trpc);
+  trpcRef.current = trpc;
 
   const [mintOpen, setMintOpen] = useState(false);
   const [label, setLabel] = useState('');
@@ -112,13 +114,28 @@ export default function AdminReadProxyPage() {
   );
   const [service, setService] = useState<InternalReadProxyService>('db');
   const [allowedBuckets, setAllowedBuckets] = useState<InternalReadProxyR2Bucket[]>([]);
+  const [peerSignedOut, setPeerSignedOut] = useState(false);
   const [revealed, setRevealed] = useState<RevealedToken | null>(null);
   const viewer = useBrowserViewer();
   const viewerKey = viewer.kiloUserId ?? viewer.id;
+  const peerSignedOutRef = useRef(false);
   const viewerKeyRef = useRef(viewerKey);
-  useEffect(() => {
-    viewerKeyRef.current = viewerKey;
-  }, [viewerKey]);
+  viewerKeyRef.current = viewerKey;
+  const viewerEpochRef = useRef(0);
+  const previousViewerKeyRef = useRef(viewerKey);
+  if (previousViewerKeyRef.current !== viewerKey) {
+    previousViewerKeyRef.current = viewerKey;
+    viewerEpochRef.current += 1;
+  }
+  const viewerActive =
+    !peerSignedOut &&
+    viewerKey !== undefined &&
+    viewer.status !== 'unauthenticated' &&
+    viewer.status !== 'loading' &&
+    viewer.isAdmin !== false;
+  const viewerActiveRef = useRef(viewerActive);
+  viewerActiveRef.current = viewerActive;
+  const permissions = useAdminPermissions(viewerActive);
   // The reveal outlives nothing: sign-out, a different viewer, or permission loss clears the
   // minted bearer from state instead of leaving it visible to the next operator.
   useEffect(() => {
@@ -143,7 +160,8 @@ export default function AdminReadProxyPage() {
     window.history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`);
   }, []);
 
-  const canUse = permissions.isPermissionResolved && permissions.canUseInternalReadProxy;
+  const canUse =
+    viewerActive && permissions.isPermissionResolved && permissions.canUseInternalReadProxy;
   const visibleRevealed = resolveVisibleRevealedToken(revealed, viewerKey, canUse);
 
   const { data, isLoading, isSuccess, isError, error, refetch, isFetching } = useQuery({
@@ -151,6 +169,11 @@ export default function AdminReadProxyPage() {
     enabled: canUse,
     retry: false,
   });
+  const clearListTokens = useCallback(() => {
+    const queryKey = trpcRef.current.admin.readProxy.listTokens.queryKey();
+    void queryClient.cancelQueries({ queryKey });
+    queryClient.removeQueries({ queryKey });
+  }, [queryClient]);
   const invalidate = () => {
     void queryClient.invalidateQueries({
       queryKey: trpc.admin.readProxy.listTokens.queryKey(),
@@ -171,6 +194,7 @@ export default function AdminReadProxyPage() {
   const { mutationKey: mintMutationKey, mutationFn: rawMintToken } =
     trpc.admin.readProxy.mintToken.mutationOptions();
   type MintVariables = Parameters<NonNullable<typeof rawMintToken>>[0];
+  const mintRunRef = useRef<{ viewerKey: string | undefined; epoch: number } | null>(null);
   const mintMutation = useMutation({
     mutationKey: mintMutationKey,
     // Keep the one-time bearer token strictly in ephemeral React state: strip `token` before
@@ -180,9 +204,18 @@ export default function AdminReadProxyPage() {
         throw new Error('Mint mutation is unavailable.');
       }
       const startedAsViewer = viewerKeyRef.current;
+      const startedEpoch = viewerEpochRef.current;
+      mintRunRef.current = { viewerKey: startedAsViewer, epoch: startedEpoch };
       const result = await rawMintToken(variables, context);
-      // A late response that lands after a viewer change must not reveal the bearer.
-      if (viewerKeyRef.current !== startedAsViewer) return { summary: result.summary };
+      // A late response that lands after a viewer change or sign-out must not reveal the bearer.
+      if (
+        peerSignedOutRef.current ||
+        !viewerActiveRef.current ||
+        viewerKeyRef.current !== startedAsViewer ||
+        viewerEpochRef.current !== startedEpoch
+      ) {
+        return { summary: result.summary };
+      }
       const [firstBucket] = result.summary.allowedBuckets ?? [];
       setRevealed({
         token: result.token,
@@ -193,6 +226,16 @@ export default function AdminReadProxyPage() {
       return { summary: result.summary };
     },
     onSuccess: () => {
+      const run = mintRunRef.current;
+      if (
+        peerSignedOutRef.current ||
+        !viewerActiveRef.current ||
+        run === null ||
+        viewerKeyRef.current !== run.viewerKey ||
+        viewerEpochRef.current !== run.epoch
+      ) {
+        return;
+      }
       setMutationStepUpRequired(false);
       invalidate();
       setMintOpen(false);
@@ -205,6 +248,14 @@ export default function AdminReadProxyPage() {
       toast.success('Read proxy token minted. Copy it now — it will not be shown again.');
     },
     onError: err => {
+      if (
+        peerSignedOutRef.current ||
+        !viewerActiveRef.current ||
+        viewerKeyRef.current !== mintRunRef.current?.viewerKey ||
+        viewerEpochRef.current !== mintRunRef.current?.epoch
+      ) {
+        return;
+      }
       if (err.message === STEP_UP_REQUIRED_ERROR) {
         setMintOpen(false);
       }
@@ -212,16 +263,100 @@ export default function AdminReadProxyPage() {
     },
   });
 
-  const revokeMutation = useMutation(
-    trpc.admin.readProxy.revokeToken.mutationOptions({
-      onSuccess: () => {
-        setMutationStepUpRequired(false);
-        invalidate();
-        toast.success('Token revoked immediately.');
-      },
-      onError: handleMutationError,
-    })
-  );
+  const { mutationKey: revokeMutationKey, mutationFn: rawRevokeToken } =
+    trpc.admin.readProxy.revokeToken.mutationOptions();
+  type RevokeVariables = Parameters<NonNullable<typeof rawRevokeToken>>[0];
+  const revokeRunRef = useRef<{ viewerKey: string | undefined; epoch: number } | null>(null);
+  const revokeMutation = useMutation({
+    mutationKey: revokeMutationKey,
+    mutationFn: async (variables: RevokeVariables, context) => {
+      if (!rawRevokeToken) {
+        throw new Error('Revoke mutation is unavailable.');
+      }
+      revokeRunRef.current = {
+        viewerKey: viewerKeyRef.current,
+        epoch: viewerEpochRef.current,
+      };
+      return rawRevokeToken(variables, context);
+    },
+    onSuccess: () => {
+      const run = revokeRunRef.current;
+      if (
+        peerSignedOutRef.current ||
+        !viewerActiveRef.current ||
+        run === null ||
+        viewerKeyRef.current !== run.viewerKey ||
+        viewerEpochRef.current !== run.epoch
+      ) {
+        return;
+      }
+      setMutationStepUpRequired(false);
+      invalidate();
+      toast.success('Token revoked immediately.');
+    },
+    onError: err => {
+      if (
+        peerSignedOutRef.current ||
+        !viewerActiveRef.current ||
+        viewerKeyRef.current !== revokeRunRef.current?.viewerKey ||
+        viewerEpochRef.current !== revokeRunRef.current?.epoch
+      ) {
+        return;
+      }
+      handleMutationError(err);
+    },
+  });
+
+  const mintResetRef = useRef(mintMutation.reset);
+  mintResetRef.current = mintMutation.reset;
+  const revokeResetRef = useRef(revokeMutation.reset);
+  revokeResetRef.current = revokeMutation.reset;
+
+  const clearSessionScopedUi = useCallback(() => {
+    clearListTokens();
+    setRevealed(null);
+    setMintOpen(false);
+    setLabel('');
+    setTtlDays(INTERNAL_READ_PROXY_DEFAULT_TTL_DAYS);
+    setService('db');
+    setAllowedBuckets([]);
+    setCopiedToken(false);
+    setCopiedCmd(false);
+    setClipboardError(null);
+    setMutationStepUpRequired(false);
+    mintResetRef.current();
+    revokeResetRef.current();
+  }, [clearListTokens]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onStorage = (event: StorageEvent) => {
+      if (event.storageArea && window.localStorage && event.storageArea !== window.localStorage) {
+        return;
+      }
+      if (!isPeerSignOutNotice(event.key, event.newValue)) return;
+      peerSignedOutRef.current = true;
+      viewerActiveRef.current = false;
+      viewerEpochRef.current += 1;
+      setPeerSignedOut(true);
+      clearSessionScopedUi();
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, [clearSessionScopedUi]);
+
+  const effectViewerKeyRef = useRef(viewerKey);
+  useEffect(() => {
+    const viewerChanged = effectViewerKeyRef.current !== viewerKey;
+    effectViewerKeyRef.current = viewerKey;
+    if (viewerChanged) {
+      peerSignedOutRef.current = false;
+      setPeerSignedOut(false);
+    }
+    if (viewerChanged || !viewerActive) {
+      clearSessionScopedUi();
+    }
+  }, [viewerKey, viewerActive, clearSessionScopedUi]);
 
   async function copyToClipboard(text: string, which: 'token' | 'cmd') {
     setClipboardError(null);
@@ -237,6 +372,34 @@ export default function AdminReadProxyPage() {
       );
     }
   }
+  if (!viewerActive) {
+    const sessionEnded = peerSignedOut || viewer.status === 'unauthenticated';
+    const accessRequired = !sessionEnded && viewerKey !== undefined && viewer.isAdmin === false;
+    const title = sessionEnded
+      ? 'Session ended'
+      : accessRequired
+        ? 'Admin access required'
+        : 'Checking session';
+    const description = sessionEnded
+      ? 'Your session was signed out. Sign in again to manage read proxy tokens.'
+      : accessRequired
+        ? 'You need an active admin viewer to manage read proxy tokens.'
+        : 'Wait while your session is verified.';
+    return (
+      <div className="p-6 max-w-4xl space-y-4">
+        <Card>
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2">
+              <ShieldAlert className="h-5 w-5 text-destructive" />
+              {title}
+            </CardTitle>
+            <CardDescription>{description}</CardDescription>
+          </CardHeader>
+        </Card>
+      </div>
+    );
+  }
+
   if (permissions.isPermissionResolved && !permissions.canUseInternalReadProxy) {
     return (
       <div className="p-6 max-w-4xl space-y-4">
@@ -260,7 +423,7 @@ export default function AdminReadProxyPage() {
   const isStepUpError =
     error?.message === STEP_UP_REQUIRED_ERROR || mutationStepUpRequired || reauthRequired;
   const nowMs = Date.now();
-  const allTokens = isSuccess ? (data?.tokens ?? []) : [];
+  const allTokens = isSuccess && canUse ? (data?.tokens ?? []) : [];
   const activeTokens = allTokens.filter(
     t => t.revokedAt === null && new Date(t.expiresAt).getTime() > nowMs
   );
@@ -280,9 +443,9 @@ export default function AdminReadProxyPage() {
     setMintOpen(true);
   };
   const cliSnippet =
-    revealed === null
+    visibleRevealed === null
       ? ''
-      : `${CLI_QUICKSTART[revealed.service]}${revealed.firstBucket ? ` ${revealed.firstBucket}` : ''}`;
+      : `${CLI_QUICKSTART[visibleRevealed.service]}${visibleRevealed.firstBucket ? ` ${visibleRevealed.firstBucket}` : ''}`;
 
   return (
     <div className="p-6 max-w-5xl space-y-6">

@@ -3,6 +3,7 @@ import { createRequire } from 'node:module';
 import React, { act, createElement } from 'react';
 import type { createRoot as createReactRoot, Root } from 'react-dom/client';
 import type OssSponsorshipPageComponent from './page';
+import type { useBrowserViewer as UseBrowserViewer } from '@/components/auth/UtsSessionProvider';
 import { sponsorshipsCsv } from './export-csv';
 import { registerStepUpHandler } from '@/lib/trpc/step-up-link';
 
@@ -48,6 +49,13 @@ let mockProcessOssCsvCalls: unknown[] = [];
 let mockAddExistingOrgCalls: unknown[] = [];
 let mockFetchCalls: string[] = [];
 let mockFetchHandler: (url: string) => Response | Promise<Response>;
+const mockCancelQueries = jest.fn();
+const mockRemoveQueries = jest.fn();
+const peerSignOutNotice = JSON.stringify({
+  event: 'session',
+  data: { trigger: 'signout' },
+  timestamp: 1764331200,
+});
 
 const mockToast = {
   success: jest.fn<(message: string) => void>(),
@@ -57,6 +65,9 @@ const mockToast = {
 
 jest.mock('sonner', () => ({
   toast: mockToast,
+}));
+jest.mock('@/components/auth/UtsSessionProvider', () => ({
+  useBrowserViewer: jest.fn(),
 }));
 jest.mock('next/link', () => {
   const react = jest.requireActual<typeof React>('react');
@@ -118,6 +129,8 @@ jest.mock('@tanstack/react-query', () => ({
   }),
   useQueryClient: () => ({
     invalidateQueries: jest.fn(),
+    cancelQueries: mockCancelQueries,
+    removeQueries: mockRemoveQueries,
     fetchQuery: async (options: { input?: MockListInput }) => {
       const input = options.input ?? {};
       mockListInputs.push(input);
@@ -141,6 +154,7 @@ jest.mock('@/lib/trpc/utils', () => ({
             mockSearchOptionsCalls.push(input);
             return { queryKey: ['oss-search'], input, ...options };
           },
+          queryKey: () => ['oss-search'],
         },
         listOssSponsorships: {
           queryOptions: (input: object, options?: Record<string, unknown>) => {
@@ -192,6 +206,9 @@ jest.mock('@/components/ui/dialog', () => {
     DialogTitle: block('div'),
   };
 });
+const { useBrowserViewer } = jest.requireMock<{ useBrowserViewer: typeof UseBrowserViewer }>(
+  '@/components/auth/UtsSessionProvider'
+);
 
 type LinkedomModule = {
   parseHTML: (html: string) => { window: typeof globalThis; document: Document };
@@ -215,9 +232,16 @@ describe('OssSponsorshipPage organization search', () => {
     mockProcessOssCsvCalls = [];
     mockAddExistingOrgCalls = [];
     mockFetchCalls = [];
+    mockCancelQueries.mockReset();
+    mockRemoveQueries.mockReset();
     mockFetchHandler = () => new Response('Not found', { status: 404 });
     mockToast.success.mockReset();
     mockToast.error.mockReset();
+    (useBrowserViewer as unknown as jest.Mock).mockReturnValue({
+      id: 'viewer-a',
+      status: 'authenticated',
+      isAdmin: true,
+    });
     const previousFetch = globalThis.fetch;
     globalThis.fetch = (async (input: RequestInfo | URL) => {
       const url = typeof input === 'string' ? input : input.toString();
@@ -1152,6 +1176,147 @@ describe('OssSponsorshipPage organization search', () => {
         tier: 3,
       },
     ]);
+  });
+
+  function dispatchPeerSignOut() {
+    const win = (
+      globalThis as unknown as {
+        window: { Event: typeof Event; dispatchEvent: (event: Event) => boolean };
+      }
+    ).window;
+    const event = new win.Event('storage');
+    Object.assign(event, {
+      key: 'nextauth.message',
+      newValue: peerSignOutNotice,
+      storageArea: null,
+    });
+    win.dispatchEvent(event);
+  }
+
+  it.each([
+    [
+      'a signed-out viewer',
+      { id: 'viewer-a', status: 'unauthenticated', isAdmin: true },
+      'Session ended',
+    ],
+    [
+      'a non-admin viewer',
+      { id: 'viewer-a', status: 'authenticated', isAdmin: false },
+      'Admin access required',
+    ],
+    ['a pending viewer', { status: 'loading' }, 'Checking session'],
+  ])('does not render sponsorship data for %s', (_label, viewer, expectedTitle) => {
+    mockSponsorships = [
+      {
+        organizationName: 'Private Org',
+        organizationId: 'org_private',
+        email: 'private@example.com',
+        kiloUserId: 'user_private',
+        hasKiloAccount: true,
+        hasGitHubIntegration: true,
+        hasCodeReviewsEnabled: true,
+        isOnboardingComplete: true,
+        hasCompletedCodeReview: true,
+        hasKiloClawInstance: true,
+        lastCodeReviewDate: null,
+        tier: 1,
+        monthlyCreditsUsd: 500,
+        currentBalanceUsd: 250,
+        createdAt: '2026-01-01T00:00:00.000Z',
+      },
+    ];
+    mockTotal = 1;
+    (useBrowserViewer as unknown as jest.Mock).mockReturnValue(viewer);
+    render();
+
+    expect(container.textContent).not.toContain('Private Org');
+    expect(container.textContent).toContain(expectedTitle);
+    expect(mockListQueryOptionArgs.every(options => options?.enabled !== true)).toBe(true);
+    expect(mockSearchQueryStates.some(state => state.enabled)).toBe(false);
+  });
+
+  it('hides sponsorship rows and cancels cached queries on a peer-tab sign-out', () => {
+    mockSponsorships = [
+      {
+        organizationName: 'Private Org',
+        organizationId: 'org_private',
+        email: 'private@example.com',
+        kiloUserId: 'user_private',
+        hasKiloAccount: true,
+        hasGitHubIntegration: true,
+        hasCodeReviewsEnabled: true,
+        isOnboardingComplete: true,
+        hasCompletedCodeReview: true,
+        hasKiloClawInstance: true,
+        lastCodeReviewDate: null,
+        tier: 1,
+        monthlyCreditsUsd: 500,
+        currentBalanceUsd: 250,
+        createdAt: '2026-01-01T00:00:00.000Z',
+      },
+    ];
+    mockTotal = 1;
+    render();
+    expect(container.textContent).toContain('Private Org');
+
+    act(() => {
+      dispatchPeerSignOut();
+    });
+
+    expect(container.textContent).not.toContain('Private Org');
+    expect(container.textContent).toContain('Session ended');
+    expect(mockCancelQueries).toHaveBeenCalledWith({ queryKey: ['oss-list'] });
+    expect(mockRemoveQueries).toHaveBeenCalledWith({ queryKey: ['oss-list'] });
+    expect(mockCancelQueries).toHaveBeenCalledWith({ queryKey: ['oss-search'] });
+    expect(mockRemoveQueries).toHaveBeenCalledWith({ queryKey: ['oss-search'] });
+  });
+
+  it('does not download an export that resolves after a peer-tab sign-out', async () => {
+    mockSponsorships = [
+      {
+        organizationName: 'Private Org',
+        organizationId: 'org_private',
+        email: 'private@example.com',
+        kiloUserId: 'user_private',
+        hasKiloAccount: true,
+        hasGitHubIntegration: true,
+        hasCodeReviewsEnabled: true,
+        isOnboardingComplete: true,
+        hasCompletedCodeReview: true,
+        hasKiloClawInstance: true,
+        lastCodeReviewDate: null,
+        tier: 1,
+        monthlyCreditsUsd: 500,
+        currentBalanceUsd: 250,
+        createdAt: '2026-01-01T00:00:00.000Z',
+      },
+    ];
+    mockTotal = 1;
+    const exportResponse = Promise.withResolvers<Response>();
+    mockFetchHandler = () => exportResponse.promise;
+    render();
+
+    const exportButton = Array.from(container.querySelectorAll('button')).find(button =>
+      button.textContent?.includes('Export CSV')
+    );
+    if (!exportButton) throw new Error('Export CSV button missing');
+    act(() => {
+      exportButton.dispatchEvent(new Event('click', { bubbles: true }));
+    });
+    act(() => {
+      dispatchPeerSignOut();
+    });
+    await act(async () => {
+      exportResponse.resolve(
+        new Response(sponsorshipsCsv(mockSponsorships as Parameters<typeof sponsorshipsCsv>[0]), {
+          status: 200,
+        })
+      );
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
+
+    expect(downloadedBlobs).toHaveLength(0);
+    expect(mockToast.success).not.toHaveBeenCalled();
   });
 
   it('submits zero credits and no initial grant for Seed-tier existing organizations', () => {

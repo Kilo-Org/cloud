@@ -8,6 +8,14 @@ import { parseHTML } from 'linkedom';
 
 let mockRevealedState: unknown = undefined;
 let mockUseStateIndex = 0;
+let mockListTokens: unknown[] = [];
+const mockCancelQueries = jest.fn();
+const mockRemoveQueries = jest.fn();
+const mockQueryClient = {
+  invalidateQueries: jest.fn(),
+  cancelQueries: mockCancelQueries,
+  removeQueries: mockRemoveQueries,
+};
 jest.mock('react', () => {
   const actual = jest.requireActual('react');
   return {
@@ -15,7 +23,7 @@ jest.mock('react', () => {
     useState: (...args: unknown[]) => {
       const index = mockUseStateIndex++;
       const [state, setState] = actual.useState(...args);
-      if (index === 5 && mockRevealedState !== undefined) {
+      if (index === 6 && mockRevealedState !== undefined) {
         return [mockRevealedState, setState];
       }
       return [state, setState];
@@ -36,7 +44,7 @@ jest.mock('@/components/admin/step-up/UtsStepUpButton', () => ({
 jest.mock('sonner', () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
 jest.mock('@tanstack/react-query', () => ({
   useQuery: jest.fn(() => ({
-    data: { tokens: [] },
+    data: { tokens: mockListTokens },
     isLoading: false,
     isSuccess: true,
     isError: false,
@@ -49,7 +57,7 @@ jest.mock('@tanstack/react-query', () => ({
     reset: jest.fn(),
     isPending: false,
   })),
-  useQueryClient: jest.fn(() => ({ invalidateQueries: jest.fn() })),
+  useQueryClient: jest.fn(() => mockQueryClient),
 }));
 jest.mock('@/components/ui/dialog', () => ({
   Dialog: ({ children }: { children?: React.ReactNode }) => createElement('div', null, children),
@@ -319,6 +327,81 @@ describe('AdminReadProxyPage reveal dialog', () => {
     } finally {
       mockRevealedState = undefined;
       mockUseStateIndex = 0;
+    }
+  });
+});
+
+const peerSignOutNotice = JSON.stringify({
+  event: 'session',
+  data: { trigger: 'signout' },
+  timestamp: 1764331200,
+});
+
+const mockTokenRow = {
+  tokenId: 'token_123',
+  name: 'Sensitive token label',
+  service: 'db',
+  lastFour: 'abcd',
+  revokedAt: null,
+  expiresAt: '2099-01-01T00:00:00.000Z',
+  lastUsedAt: null,
+  allowedBuckets: undefined,
+};
+
+describe('AdminReadProxyPage session gating', () => {
+  afterEach(() => {
+    mockUseStateIndex = 0;
+    mockListTokens = [];
+    mockCancelQueries.mockReset();
+    mockRemoveQueries.mockReset();
+  });
+
+  it.each([
+    ['a signed-out viewer', { id: 'viewer-a', status: 'unauthenticated' }, 'Session ended'],
+    [
+      'a non-admin viewer',
+      { id: 'viewer-a', status: 'authenticated', isAdmin: false },
+      'Admin access required',
+    ],
+    ['a pending viewer', { status: 'loading' }, 'Checking session'],
+  ])('does not render token rows for %s', (_label, viewer, expectedTitle) => {
+    mockListTokens = [mockTokenRow];
+    mockAdminReadProxyDeps();
+    (useBrowserViewer as unknown as jest.Mock).mockReturnValue(viewer);
+    mockUseStateIndex = 0;
+    const html = renderToStaticMarkup(createElement(AdminReadProxyPage));
+    const { document } = parseHTML(`<!doctype html><html><body>${html}</body></html>`);
+    expect(document.body.textContent).not.toContain('Sensitive token label');
+    expect(document.body.textContent).toContain(expectedTitle);
+  });
+
+  it('clears token rows and cached token metadata on a peer-tab sign-out', async () => {
+    mockListTokens = [mockTokenRow];
+    try {
+      await withMountedPage(async container => {
+        expect(container.textContent).toContain('Sensitive token label');
+        act(() => {
+          const win = (
+            globalThis as unknown as {
+              window: { Event: typeof Event; dispatchEvent: (event: Event) => boolean };
+            }
+          ).window;
+          const event = new win.Event('storage');
+          Object.assign(event, {
+            key: 'nextauth.message',
+            newValue: peerSignOutNotice,
+            storageArea: null,
+          });
+          win.dispatchEvent(event);
+        });
+        await flush();
+        expect(container.textContent).not.toContain('Sensitive token label');
+        expect(container.textContent).toContain('Session ended');
+        expect(mockCancelQueries).toHaveBeenCalledWith({ queryKey: ['listTokens'] });
+        expect(mockRemoveQueries).toHaveBeenCalledWith({ queryKey: ['listTokens'] });
+      });
+    } finally {
+      mockListTokens = [];
     }
   });
 });

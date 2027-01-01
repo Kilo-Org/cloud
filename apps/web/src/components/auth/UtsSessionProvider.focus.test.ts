@@ -649,6 +649,8 @@ describe('UtsSessionProvider revalidation', () => {
     await mount();
     const deviceKey = ['uts-signed-in-devices', 'session-reference'] as const;
     client?.setQueryData(deviceKey, { status: 'empty' });
+    const adminKey = [['admin', 'getPermissions'], { type: 'query' }] as const;
+    client?.setQueryData(adminKey, { canUseInternalReadProxy: true });
 
     await act(async () => {
       jest.advanceTimersByTime(61_000);
@@ -661,6 +663,7 @@ describe('UtsSessionProvider revalidation', () => {
     });
     await settle(() => probe().status === 'unauthenticated', 'the ended session answer');
     expect(client?.getQueryData(deviceKey)).toBeUndefined();
+    expect(client?.getQueryData(adminKey)).toBeUndefined();
   });
 
   test('initial session resolution preserves a hydrated device list', async () => {
@@ -729,6 +732,8 @@ describe('UtsSessionProvider revalidation', () => {
     await mount();
     const deviceKey = ['uts-signed-in-devices', 'session-reference'] as const;
     client?.setQueryData(deviceKey, { status: 'empty' });
+    const adminKey = [['admin', 'getPermissions'], { type: 'query' }] as const;
+    client?.setQueryData(adminKey, { canUseInternalReadProxy: true });
 
     await act(async () => {
       jest.advanceTimersByTime(61_000);
@@ -752,6 +757,34 @@ describe('UtsSessionProvider revalidation', () => {
     await flush();
 
     expect(client?.getQueryData(deviceKey)).toBeUndefined();
+    expect(client?.getQueryData(adminKey)).toBeUndefined();
+  });
+
+  test('a peer sign-out cancels and removes cached admin queries', async () => {
+    jest.useFakeTimers({ now: START });
+    dom = installDom();
+    const peerCheck = Promise.withResolvers<Response>();
+    answerInOrder(signedInAnswer, () => peerCheck.promise);
+    await mount();
+    const adminKey = [['admin', 'getPermissions'], { type: 'query' }] as const;
+    client?.setQueryData(adminKey, { canUseInternalReadProxy: true });
+    const cancelSpy = jest.spyOn(client!, 'cancelQueries');
+    const removeSpy = jest.spyOn(client!, 'removeQueries');
+
+    await act(async () => {
+      dispatchStorage('nextauth.message', PEER_SIGN_OUT);
+    });
+    expect(cancelSpy).toHaveBeenCalledWith({ queryKey: [['admin']] });
+    expect(removeSpy).toHaveBeenCalledWith({ queryKey: [['admin']] });
+    expect(client?.getQueryData(adminKey)).toBeUndefined();
+    cancelSpy.mockRestore();
+    removeSpy.mockRestore();
+
+    await act(async () => {
+      peerCheck.resolve(endedAnswer());
+      await jest.advanceTimersByTimeAsync(25);
+    });
+    await settle(() => probe().status === 'unauthenticated', 'the signed-out answer');
   });
 
   test('a peer sign-out checks at once even before the first answer', async () => {

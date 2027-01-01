@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest';
 
 import {
   ANALYSIS_MODES,
+  AUTO_DISMISS_CONFIDENCE_THRESHOLDS,
   AnalysisModeSchema,
+  AutoDismissConfidenceThresholdSchema,
   canManageSecurityAgent,
   getSecurityAgentAuditUrl,
   getSecurityRepositoriesInScope,
@@ -182,6 +184,19 @@ describe('getSettingsBackGuardOptions', () => {
 
   it('offers save, discard, and keep-editing when dirty-valid', () => {
     expect(getSettingsBackGuardOptions('dirty-valid')).toEqual(['save', 'discard', 'keep-editing']);
+  });
+});
+
+describe('canonical security agent enums', () => {
+  it('derives auto-dismiss confidence thresholds schema from the canonical tuple', () => {
+    expect(AUTO_DISMISS_CONFIDENCE_THRESHOLDS).toEqual(['high', 'medium', 'low']);
+    expect(AutoDismissConfidenceThresholdSchema.options).toEqual([
+      ...AUTO_DISMISS_CONFIDENCE_THRESHOLDS,
+    ]);
+    for (const threshold of AUTO_DISMISS_CONFIDENCE_THRESHOLDS) {
+      expect(AutoDismissConfidenceThresholdSchema.parse(threshold)).toBe(threshold);
+    }
+    expect(AutoDismissConfidenceThresholdSchema.safeParse('other').success).toBe(false);
   });
 });
 

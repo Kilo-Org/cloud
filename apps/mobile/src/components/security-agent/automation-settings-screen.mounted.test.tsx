@@ -25,7 +25,10 @@ import {
   trackInteraction,
 } from './automation-settings-screen.mounted.test-helpers';
 
-import { SECURITY_AUTOMATION_MIN_SEVERITIES } from '@kilocode/app-shared/security-agent';
+import {
+  AUTO_DISMISS_CONFIDENCE_THRESHOLDS,
+  SECURITY_AUTOMATION_MIN_SEVERITIES,
+} from '@kilocode/app-shared/security-agent';
 import { createElement } from 'react';
 import { act, TestRenderer } from '@/test/renderer';
 import { beforeEach, describe, expect, it } from 'vitest';
@@ -303,6 +306,37 @@ describe('AutomationSettingsScreen approval gate', () => {
     });
     const saved = { autoAnalysisMinSeverity: 'critical', autoRemediationMinSeverity: 'medium' };
     expect(save.mutateAsync).toHaveBeenCalledWith(expect.objectContaining(saved));
+  });
+
+  it('maps confidence-threshold options from the shared order and persists the selection', async () => {
+    const labelKeys: Record<(typeof AUTO_DISMISS_CONFIDENCE_THRESHOLDS)[number], string> = {
+      high: 'securityAgent.automation.confidenceHighOnly',
+      medium: 'securityAgent.automation.confidenceMediumOrHigher',
+      low: 'securityAgent.automation.confidenceAny',
+    };
+    config.data = enabledConfig({ autoDismissEnabled: true });
+    renderScreen();
+
+    const group = pillGroups.groups.find(
+      pillGroup => pillGroup.label === i18n.t('securityAgent.automation.confidenceThreshold')
+    );
+    expect(group?.options).toEqual(
+      AUTO_DISMISS_CONFIDENCE_THRESHOLDS.map(value => ({
+        value,
+        label: i18n.t(labelKeys[value]),
+      }))
+    );
+
+    const next = AUTO_DISMISS_CONFIDENCE_THRESHOLDS[1];
+    act(() => {
+      group?.onChange(next);
+    });
+    await act(async () => {
+      await saveButton.onSave?.();
+    });
+    expect(save.mutateAsync).toHaveBeenCalledWith(
+      expect.objectContaining({ autoDismissConfidenceThreshold: next })
+    );
   });
 
   it('titles each section switch briefly with its description as muted copy', () => {

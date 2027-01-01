@@ -256,10 +256,16 @@ export function KiloPassAwardingCreditsClient() {
     activateCheckoutHosting.mutate({ sessionId: checkoutSessionId });
   }, [isClawAutoActivation, isReady, activateCheckoutHosting.mutate, checkoutSessionId]);
 
-  // Standard (non-KiloClaw) flow: redirect to /profile when ready
+  const redirectDestination: '/claw' | '/profile' | null = isClawAutoActivation
+    ? activationStep === 'done'
+      ? '/claw'
+      : null
+    : isReady
+      ? '/profile'
+      : null;
+
   useEffect(() => {
-    if (isClawAutoActivation) return;
-    if (!isReady) return;
+    if (redirectDestination == null) return;
 
     setRedirectSecondsRemaining(REDIRECT_SECONDS);
 
@@ -272,38 +278,14 @@ export function KiloPassAwardingCreditsClient() {
     }, 1000);
 
     const timeoutId = setTimeout(() => {
-      router.replace('/profile');
+      router.replace(redirectDestination);
     }, REDIRECT_SECONDS * 1000);
 
     return () => {
       clearInterval(intervalId);
       clearTimeout(timeoutId);
     };
-  }, [isClawAutoActivation, isReady, router]);
-
-  // KiloClaw flow: redirect to /claw when activation is done
-  useEffect(() => {
-    if (!isClawAutoActivation || activationStep !== 'done') return;
-
-    setRedirectSecondsRemaining(REDIRECT_SECONDS);
-
-    const intervalId = setInterval(() => {
-      setRedirectSecondsRemaining(previous => {
-        if (previous == null) return previous;
-        if (previous <= 0) return 0;
-        return previous - 1;
-      });
-    }, 1000);
-
-    const timeoutId = setTimeout(() => {
-      router.replace('/claw');
-    }, REDIRECT_SECONDS * 1000);
-
-    return () => {
-      clearInterval(intervalId);
-      clearTimeout(timeoutId);
-    };
-  }, [isClawAutoActivation, activationStep, router]);
+  }, [redirectDestination, router]);
 
   const fallbackDestination = isClawAutoActivation ? '/claw' : '/profile';
   const fallbackLabel = isClawAutoActivation ? 'Go to KiloClaw' : 'Go to profile';

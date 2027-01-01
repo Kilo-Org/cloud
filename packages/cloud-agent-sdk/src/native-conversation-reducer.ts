@@ -999,6 +999,9 @@ export function projectNativeEvent(
     let contentReplacement: NativeSnapshotMessage['message']['content'];
     // The one part a content-only frame replaces or adds.
     let touched = -1;
+    // Stored-character growth of a streamed delta, computed from the changed field instead of
+    // recursively walking the replaced part and its nested payloads.
+    let contentGrowth: number | undefined;
     let next: Record<string, unknown> = { ...message };
     if (event.type === 'session.step.started') {
       const { data } = event;
@@ -1074,6 +1077,7 @@ export function projectNativeEvent(
       ) {
         const ordinal = event.data.ordinal;
         let index: number | undefined;
+        let createdPart = false;
         let seen = 0;
         for (let position = 0; position < content.length; position++) {
           if (content[position]?.type === kind && seen++ === ordinal) {
@@ -1087,6 +1091,7 @@ export function projectNativeEvent(
           // Missing preceding parts stay incomplete until native snapshot recovery succeeds.
           if (ordinal !== seen) return withIncomplete(item);
           index = content.length;
+          createdPart = true;
           const basePart = {
             type: kind,
             text: '',
@@ -1127,10 +1132,16 @@ export function projectNativeEvent(
         if (event.type === 'session.text.delta' || event.type === 'session.reasoning.delta') {
           // The stored part was validated when it entered the projection; a delta only appends
           // to its text, so re-validating the accumulated part would cost what it grew to.
-          content[index] = {
-            ...previous,
-            text: appendPartText(message, previous.text ?? '', event.data.delta),
-          };
+          const previousText = previous.text;
+          const text = appendPartText(message, previousText ?? '', event.data.delta);
+          content[index] = { ...previous, text };
+          if (!createdPart) {
+            const previousHadText = Object.prototype.propertyIsEnumerable.call(previous, 'text');
+            const previousHeld =
+              (previousHadText ? 'text'.length : 0) +
+              (previousHadText && typeof previousText === 'string' ? previousText.length : 0);
+            contentGrowth = text.length + 'text'.length - previousHeld;
+          }
         } else if (
           event.type === 'session.text.started' ||
           event.type === 'session.reasoning.started'
@@ -1211,12 +1222,16 @@ export function projectNativeEvent(
         const part = { ...previous };
         content[index] = part;
         const state = previous.state;
-        if (event.type === 'session.tool.input.delta' && state.status === 'streaming')
-          part.state = {
-            ...state,
-            input: appendPartText(message, z.string().parse(state.input), event.data.delta),
-          };
-        else if (event.type === 'session.tool.input.ended' && state.status === 'streaming')
+        if (event.type === 'session.tool.input.delta') contentGrowth = 0;
+        if (event.type === 'session.tool.input.delta' && state.status === 'streaming') {
+          const previousInput = z.string().parse(state.input);
+          const input = appendPartText(message, previousInput, event.data.delta);
+          part.state = { ...state, input };
+          const previousHadInput = Object.prototype.propertyIsEnumerable.call(state, 'input');
+          const previousHeld =
+            (previousHadInput ? 'input'.length : 0) + (previousHadInput ? previousInput.length : 0);
+          contentGrowth = input.length + 'input'.length - previousHeld;
+        } else if (event.type === 'session.tool.input.ended' && state.status === 'streaming')
           part.state = {
             ...state,
             input: replacePartText(message, z.string().parse(state.input), event.data.text),
@@ -1332,6 +1347,7 @@ export function projectNativeEvent(
         : validateMessageWithoutContent(next, contentToKeep);
     if (contentReplacement !== undefined) {
       const growth =
+        contentGrowth ??
         valueLength(contentReplacement[touched]) - valueLength(message.content?.[touched]);
       liveLengths.set(validated, Math.max(0, (liveLengths.get(message) ?? 0) + growth));
     } else if (event.type === 'session.message.content.updated') {

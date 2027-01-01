@@ -1192,6 +1192,92 @@ test('content-only frames preserve untouched part references without reading the
   }
 });
 
+function trackedNestedRecord(reads: number[], fieldCount: number): Record<string, unknown> {
+  const record: Record<string, unknown> = {};
+  for (let index = 0; index < fieldCount; index++) record[`nested_${index}`] = `value_${index}`;
+  return new Proxy(record, {
+    get(target, key, receiver) {
+      if (typeof key === 'string') reads.push(1);
+      return Reflect.get(target, key, receiver);
+    },
+  });
+}
+
+test('streamed deltas keep nested payload reads bounded as frame count grows', () => {
+  const run = (frames: number) => {
+    const reads: number[] = [];
+    const payloads = [
+      trackedNestedRecord(reads, 100),
+      trackedNestedRecord(reads, 100),
+      trackedNestedRecord(reads, 100),
+    ];
+    const answer: NativeSnapshotMessage = {
+      seq: 1,
+      message: {
+        id: 'msg_answer',
+        type: 'assistant',
+        time: { created: 1 },
+        content: [
+          { type: 'text', text: '', native: payloads[0] },
+          { type: 'reasoning', text: '', time: { created: 1 }, native: payloads[1] },
+          {
+            type: 'tool',
+            id: 'call',
+            name: 'shell',
+            time: { created: 1 },
+            native: payloads[2],
+            state: { status: 'streaming', input: '' },
+          },
+        ],
+      },
+    };
+    let messages = [answer];
+    let seq = 10;
+    let text = '';
+    let reasoning = '';
+    let input = '';
+    for (let index = 0; index < frames; index++) {
+      const kind = index % 3;
+      let event: NativeEvent;
+      if (kind === 0) {
+        text += 'a';
+        event = frame(
+          'session.text.delta',
+          { assistantMessageID: 'msg_answer', ordinal: 0, delta: 'a' },
+          seq++
+        );
+      } else if (kind === 1) {
+        reasoning += 'b';
+        event = frame(
+          'session.reasoning.delta',
+          { assistantMessageID: 'msg_answer', ordinal: 0, delta: 'b' },
+          seq++
+        );
+      } else {
+        input += 'c';
+        event = frame(
+          'session.tool.input.delta',
+          { assistantMessageID: 'msg_answer', id: 'call', delta: 'c' },
+          seq++
+        );
+      }
+      messages = applyNativeEvent(messages, event);
+    }
+    const content = messages[0]?.message.content ?? [];
+    expect(content[0]?.text).toBe(text);
+    expect(content[1]?.text).toBe(reasoning);
+    expect(content[2]?.state).toEqual({ status: 'streaming', input });
+    expect(content[0]?.['native']).toBe(payloads[0]);
+    expect(content[1]?.['native']).toBe(payloads[1]);
+    expect(content[2]?.['native']).toBe(payloads[2]);
+    return reads.length;
+  };
+  const short = run(6);
+  const long = run(60);
+  expect(long).toBeLessThanOrEqual(short);
+  expect(long).toBeLessThan(3 * 100 * 4);
+});
+
 test('top-level step frames keep the content array reference without reading its parts', () => {
   const cases: Array<[string, Record<string, unknown>]> = [
     [

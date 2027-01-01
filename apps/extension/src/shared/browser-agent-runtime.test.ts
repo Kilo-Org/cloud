@@ -3837,6 +3837,19 @@ describe('agent browser calls', () => {
     expect(cdp.commands()).not.toContain('Fetch.enable');
   });
 
+  it('propagates session storage failures when writing the interceptor record', async () => {
+    const persistence = createStorageSessionResponseInterceptPersistence({
+      getItem: () => undefined,
+      setItem: async () => {
+        throw new Error('storage write failed');
+      },
+    });
+
+    await expect(persistence.write({ armed: [], late: {} })).rejects.toThrow(
+      'storage write failed'
+    );
+  });
+
   it('keeps the stored interceptor record when hydration cannot read it', async () => {
     let writes = 0;
     const persistence: ResponseInterceptPersistence = {

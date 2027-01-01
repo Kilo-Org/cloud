@@ -963,6 +963,7 @@ describe('paid billing outbox', () => {
       const seen: Headers[] = [];
       const readBundle = vi.fn();
       const minted: unknown[] = [];
+      const waitUntil = vi.fn<(promise: Promise<unknown>) => void>();
       const summary = await drainPaidBillingOutbox(
         {
           ...env(),
@@ -985,7 +986,7 @@ describe('paid billing outbox', () => {
             },
           },
         },
-        { limit: 5, fetchImpl: recordingFetch(seen) }
+        { limit: 5, fetchImpl: recordingFetch(seen), ctx: { waitUntil } }
       );
       expect(summary.pinned).toBe(1);
       expect(seen).toHaveLength(1);
@@ -995,6 +996,8 @@ describe('paid billing outbox', () => {
       expect(minted).toEqual([
         { tokens: [{ audience: 'web', scope: 'web:auto-routing.pool-pins.write' }] },
       ]);
+      expect(waitUntil).toHaveBeenCalledOnce();
+      await Promise.all(waitUntil.mock.calls.map(([promise]) => promise));
     });
 
     it('keeps the intent pending without a request when production has no STS binding', async () => {

@@ -55,8 +55,14 @@ export const SessionMetricsParamsSchema = z.object({
   terminationReason: z.enum(TerminationReasons),
 
   /**
-   * True when the counted figures cover only the newest part of the session: the emitting scan
-   * stopped at its read ceiling. `totalCost` stays exact, from the running session total.
+   * True when the counted figures cover only part of the session: the emitting scan stopped at
+   * its row or byte ceiling (`SESSION_METRICS_WINDOW_MAX_ROWS` /
+   * `SESSION_METRICS_WINDOW_MAX_BYTES`) with older counted rows left behind, or dropped a row
+   * body because it is R2-offloaded, empty, or exceeds the per-row byte limit
+   * (`SESSION_METRICS_WINDOW_MAX_ROW_BYTES`). When bounded, `totalCost` uses the stored running
+   * session total when available (or when seeding completes within the read budget); if no
+   * running total is stored and seeding does not complete, it falls back to the bounded window
+   * total.
    */
   metricsBounded: z.boolean().optional().default(false),
 

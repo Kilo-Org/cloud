@@ -22,6 +22,9 @@ interface ProbeBox {
   readonly width: number;
 }
 
+/** The most text nodes the hidden-text probe visits per frame; the serialized core carries the same literal. */
+export const MAX_HIDDEN_TEXT_NODES = 5000;
+
 export const runIsolatedAgentProbe = (
   kind: string,
   selector: string,
@@ -84,6 +87,16 @@ export const runIsolatedAgentProbe = (
         // A world without closed-root access falls back to the open root below.
         closedRootReadFailed = true;
       }
+    }
+
+    const kept = (
+      globalThis as typeof globalThis & {
+        __kiloClosedRoots?: { get(element: Element): ShadowRoot | undefined };
+      }
+    ).__kiloClosedRoots?.get(element);
+
+    if (kept !== undefined && kept !== null) {
+      return kept;
     }
 
     return element.shadowRoot;
@@ -563,7 +576,7 @@ export const runIsolatedAgentProbe = (
   }
 
   if (kind === 'hidden-text') {
-    // Mirrors `hiddenTextProbeExpression` in `browser-agent-probes.ts`: only the printed names the snapshot is about to show are checked, and a node walk past the cap fails closed by hiding every candidate neither seen visible nor hidden.
+    // Both backends run this branch through `hiddenTextProbeExpression`: only the printed names the snapshot is about to show are checked, and a node walk past the cap fails closed by hiding every candidate neither seen visible nor hidden.
     let candidates: string[] = [];
 
     try {
@@ -834,10 +847,8 @@ export const runIsolatedAgentProbe = (
 
       return styleOf(element).display === 'none' || boxHidden(element);
     };
-    const root: Element | null = document.body ?? document.documentElement;
-
-    if (root === null || candidateSet.size === 0) {
-      return JSON.stringify({ hidden: [] });
+    if (candidateSet.size === 0) {
+      return JSON.stringify({ closed: false, hidden: [], truncated: false, unproven: false });
     }
 
     let candidateCount = 0;
@@ -864,7 +875,13 @@ export const runIsolatedAgentProbe = (
     }
 
     if (candidateCount === 0) {
-      return JSON.stringify({ hidden: [] });
+      return JSON.stringify({ closed: false, hidden: [], truncated: false, unproven: false });
+    }
+
+    const root: Element | null = document.body ?? document.documentElement;
+
+    if (root === null) {
+      return JSON.stringify({ closed: false, hidden: [], truncated: false, unproven: true });
     }
 
     const rootHidden = isHiddenRoot(root);
@@ -872,12 +889,15 @@ export const runIsolatedAgentProbe = (
     const visible = new Set<string>();
     const hiddenLabels = new Set<string>();
     const roots: Node[] = [root];
+    let closed = false;
     // An attribute names an element without painting text, so only the element's own visibility decides it, never its colour.
     const visitElement = (element: Element): void => {
       const shadow = shadowRootOf(element);
 
       if (shadow !== null) {
         roots.push(shadow);
+      } else if (htmlNameOf(element).includes('-') && !closedRootsReadable()) {
+        closed = true;
       }
 
       for (const attribute of ['aria-label', 'alt', 'title', 'placeholder']) {
@@ -973,6 +993,8 @@ export const runIsolatedAgentProbe = (
       }
     }
 
+    const found = HIDDEN.length;
+
     if (truncated) {
       for (const candidate of candidateSet) {
         if (candidate !== '' && !seen.has(candidate) && !visible.has(candidate)) {
@@ -982,7 +1004,12 @@ export const runIsolatedAgentProbe = (
       }
     }
 
-    return JSON.stringify({ hidden: HIDDEN });
+    return JSON.stringify({
+      closed,
+      hidden: HIDDEN,
+      truncated: HIDDEN.length > found,
+      unproven: seen.size < candidateCount,
+    });
   }
 
   if (kind === 'values') {

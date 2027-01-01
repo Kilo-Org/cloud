@@ -591,7 +591,7 @@ describe('scoped snapshot', () => {
     // One probe per readable frame, each carrying the printed names once, trimmed, in print order.
     expect(hiddenProbes).toHaveLength(2);
     for (const probe of hiddenProbes) {
-      expect(probe).toContain('new Set(["Submit","hidden banner"])');
+      expect(probe).toContain('["Submit","hidden banner"]');
     }
   });
 

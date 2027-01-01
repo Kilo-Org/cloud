@@ -27,7 +27,12 @@ import {
   readIsolatedFrames,
   readIsolatedSnapshotProbes,
 } from './browser-agent-isolated-probe';
-import type { IsolatedAgentProbe, IsolatedFrameTree } from './browser-agent-isolated-probe';
+import type {
+  IsolatedAgentProbe,
+  IsolatedFrameTree,
+  IsolatedSnapshotProbes,
+} from './browser-agent-isolated-probe';
+import { UNCHECKED_TEXT_NOTE } from './browser-agent-frames';
 import type { AgentFrameInventory } from './browser-agent-frames';
 import { spliceScriptingFrames } from './browser-tool-scripting-frames';
 import { KILO_BROWSER_TOOL_PREFIX, toKiloBrowserToolName } from './browser-tool-contract';
@@ -3867,10 +3872,13 @@ export const createBrowserToolSession = ({
     {
       mask,
       truncatedAt,
+      unchecked = false,
     }: {
       readonly mask?: ((text: string) => string) | undefined;
       /** The line cap the snapshot was cut at, when it was cut. */
       readonly truncatedAt: number | undefined;
+      /** Whether the hidden-text check could not cover the whole frame. */
+      readonly unchecked?: boolean | undefined;
     }
   ): readonly string[] => {
     const rendered = lines.map(line =>
@@ -3878,6 +3886,10 @@ export const createBrowserToolSession = ({
         mask === undefined ? line : maskRenderedScriptingLine(line, mask)
       )
     );
+
+    if (unchecked) {
+      rendered.push(UNCHECKED_TEXT_NOTE);
+    }
 
     if (truncatedAt !== undefined) {
       rendered.push(`... (snapshot truncated at ${String(truncatedAt)} lines)`);
@@ -4167,7 +4179,7 @@ export const createBrowserToolSession = ({
     const candidates = [
       ...new Set(spliced.lines.map(line => line.name.trim()).filter(name => name !== '')),
     ];
-    const probes =
+    const probes: IsolatedSnapshotProbes =
       isolatedProbe === undefined
         ? { hiddenText: new Set<string>(), sensitiveValues: [] }
         : await readIsolatedSnapshotProbes(isolatedProbe, spliced.readableFrameIds, candidates);
@@ -4187,6 +4199,7 @@ export const createBrowserToolSession = ({
     const lines = renderScriptingLines(kept, {
       mask,
       truncatedAt: spliced.truncated ? MAX_BROWSER_TOOL_SNAPSHOT_LINES : undefined,
+      unchecked: probes.hiddenTextUnchecked === true,
     });
     const dropped = new Set(spliced.readableFrameRefs);
 

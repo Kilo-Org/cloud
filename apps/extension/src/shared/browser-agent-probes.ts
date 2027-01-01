@@ -8,7 +8,12 @@ import {
   readIsolatedTargetProbe,
 } from './browser-agent-isolated-probe';
 import type { IsolatedTargetProbeAnswer } from './browser-agent-isolated-probe';
-import { runIsolatedAgentProbe } from './browser-agent-isolated-probe-script';
+import {
+  MAX_HIDDEN_TEXT_NODES,
+  runIsolatedAgentProbe,
+} from './browser-agent-isolated-probe-script';
+
+export { MAX_HIDDEN_TEXT_NODES };
 
 /**
  * Page probes an agent call runs at action time: what the page hides, which
@@ -624,24 +629,6 @@ const readProbePayload = <Parsed>(
   return readProbePayloadFreshWorld(session, frameId, expression, schema, sessionId);
 };
 
-/**
- * Text the page hides from a human: `opacity:0`, a zero-size box, a box fully
- * outside the document's scroll area, `aria-hidden`, `display:none`,
- * `visibility:hidden`, or text whose colour equals its background. Returns the
- * hidden text nodes' collapsed text, which the snapshot renderer matches
- * against its lines. Open shadow roots are read too, and so are the attributes
- * that name a hidden element (`aria-label`, `alt`, `title`, `placeholder`),
- * unless a visible element carries the same name.
- *
- * Only text equal to one of `candidates` (the names the snapshot is about to
- * print) is checked and returned: the renderer asks about those names and no
- * other, so the answer for every printed line is the one a check of every text
- * node gives. Computed styles, resolved backgrounds and per-element verdicts
- * are read once per element, so a large page costs one style read per element
- * that holds printed text, not one per text node and ancestor.
- */
-export const MAX_HIDDEN_TEXT_NODES = 5000;
-
 /** The most nodes the search for one frame's closed shadow roots may serialize, over all its reads. */
 const MAX_CLOSED_ROOT_SCAN_NODES = 50_000;
 
@@ -683,248 +670,14 @@ export const KEEP_CLOSED_ROOT_FUNCTION = `function () {
  * `unproven` in its answer says that a candidate was not found hidden. A closed
  * shadow root can still hide it: around a slot that shows light text, which
  * nothing in the page's own tree tells, or as text of its own. `truncated` says
- * that a candidate counts as hidden only because the scan stopped before it.
+ * that a candidate counts as hidden only because the scan stopped before it,
+ * and `closed` that an unreadable closed shadow host was seen. The isolated
+ * probe is the one serialized core both backends run.
  */
 export const hiddenTextProbeExpression = (candidates: readonly string[]): string => `(() => {
-  var CANDIDATES = new Set(${JSON.stringify(candidates)});
-  var MAX_TEXT_NODES = ${MAX_HIDDEN_TEXT_NODES};
-  var HIDDEN = [];
-  var seen = new Set();
-  var WHITESPACE = /\\s/;
-  var collapse = function (value) { return String(value == null ? '' : value).replace(/\\s+/g, ' ').trim(); };
-  var add = function (value) {
-    var text = collapse(value);
-    if (text === '' || !CANDIDATES.has(text) || seen.has(text)) { return; }
-    seen.add(text);
-    HIDDEN.push(text);
-  };
-  var boundedCollapse = function (value, maxLength) {
-    var out = '';
-    var pendingSpace = false;
-    for (var index = 0; index < value.length; index += 1) {
-      var character = value.charAt(index);
-      if (WHITESPACE.test(character)) {
-        if (out !== '') { pendingSpace = true; }
-        continue;
-      }
-      if (pendingSpace) {
-        if (out.length >= maxLength) { return null; }
-        out += ' ';
-        pendingSpace = false;
-      }
-      if (out.length >= maxLength) { return null; }
-      out += character;
-    }
-    return out;
-  };
-  var CLOSED_ROOTS = globalThis.__kiloClosedRoots;
-  var closedRootOf = function (element) { return (CLOSED_ROOTS && element && CLOSED_ROOTS.get(element)) || null; };
-  var closedSlots = new Map();
-  var closedSlotOf = function (node) {
-    var shadow = closedRootOf(node.parentElement);
-    if (shadow === null) { return null; }
-    var assigned = closedSlots.get(shadow);
-    if (assigned === undefined) {
-      assigned = new Map();
-      closedSlots.set(shadow, assigned);
-      shadow.querySelectorAll('slot').forEach(function (slot) {
-        slot.assignedNodes().forEach(function (shown) { assigned.set(shown, slot); });
-      });
-    }
-    return assigned.get(node) || null;
-  };
-  var renderedParentOf = function (node) {
-    return node.assignedSlot || closedSlotOf(node) || node.parentElement || (node.parentNode && node.parentNode.host) || null;
-  };
-  var styles = new Map();
-  var styleOf = function (element) {
-    var style = styles.get(element);
-    if (style === undefined) { style = getComputedStyle(element); styles.set(element, style); }
-    return style;
-  };
-  var backgrounds = new Map();
-  var isTransparent = function (background) { return background === '' || background === 'transparent' || background === 'rgba(0, 0, 0, 0)' || /rgba\\(\\s*\\d+\\s*,\\s*\\d+\\s*,\\s*\\d+\\s*,\\s*0\\s*\\)/.test(background); };
-  var backgroundOf = function (element) {
-    var chain = [];
-    var node = element;
-    var resolved = null;
-    while (node !== null && node.nodeType === 1) {
-      if (backgrounds.has(node)) { resolved = backgrounds.get(node); break; }
-      chain.push(node);
-      var background = styleOf(node).backgroundColor;
-      if (!isTransparent(background)) { resolved = background; break; }
-      node = renderedParentOf(node);
-    }
-    for (var index = 0; index < chain.length; index += 1) { backgrounds.set(chain[index], resolved); }
-    return resolved;
-  };
-  var colorEqualsBackground = function (element) {
-    var background = backgroundOf(element);
-    return background !== null && styleOf(element).color === background;
-  };
-  var ariaHidden = new Map();
-  var isAriaHidden = function (element) {
-    var chain = [];
-    var node = element;
-    var hidden = false;
-    while (node !== null && node.nodeType === 1) {
-      var cached = ariaHidden.get(node);
-      if (cached !== undefined) { hidden = cached; break; }
-      chain.push(node);
-      if (node.getAttribute('aria-hidden') === 'true') { hidden = true; break; }
-      node = renderedParentOf(node);
-    }
-    for (var index = 0; index < chain.length; index += 1) { ariaHidden.set(chain[index], hidden); }
-    return hidden;
-  };
-  var opacityHidden = new Map();
-  var isOpacityHidden = function (element) {
-    var chain = [];
-    var node = element;
-    var hidden = false;
-    while (node !== null && node.nodeType === 1) {
-      var cached = opacityHidden.get(node);
-      if (cached !== undefined) { hidden = cached; break; }
-      chain.push(node);
-      if (styleOf(node).opacity === '0') { hidden = true; break; }
-      node = renderedParentOf(node);
-    }
-    for (var index = 0; index < chain.length; index += 1) { opacityHidden.set(chain[index], hidden); }
-    return hidden;
-  };
-  var viewport = null;
-  var viewportOf = function () {
-    if (viewport !== null) { return viewport; }
-    var doc = document.documentElement;
-    viewport = {
-      scrollHeight: Math.max(doc ? doc.scrollHeight : 0, window.innerHeight || 0),
-      scrollWidth: Math.max(doc ? doc.scrollWidth : 0, window.innerWidth || 0),
-      scrollX: window.scrollX || 0,
-      scrollY: window.scrollY || 0
-    };
-    return viewport;
-  };
-  var boxHidden = function (element) {
-    var rects = element.getClientRects();
-    if (rects.length === 0) { return true; }
-    var rect = rects[0];
-    if (rect.width === 0 || rect.height === 0) { return true; }
-    var bounds = viewportOf();
-    var left = rect.left + bounds.scrollX;
-    var top = rect.top + bounds.scrollY;
-    if (left + rect.width < 0 || top + rect.height < 0) { return true; }
-    if (left > bounds.scrollWidth || top > bounds.scrollHeight) { return true; }
-    return false;
-  };
-  var verdicts = new Map();
-  var checkHiddenElement = function (element) {
-    if (isAriaHidden(element) || isOpacityHidden(element)) { return true; }
-    var style = styleOf(element);
-    if (style.display === 'none' || style.visibility === 'hidden') { return true; }
-    return boxHidden(element) || colorEqualsBackground(element);
-  };
-  var isHiddenElement = function (element) {
-    var verdict = verdicts.get(element);
-    if (verdict === undefined) { verdict = checkHiddenElement(element); verdicts.set(element, verdict); }
-    return verdict;
-  };
-  var isHiddenRoot = function (element) {
-    if (isAriaHidden(element) || isOpacityHidden(element)) { return true; }
-    var style = styleOf(element);
-    if (style.display === 'none') { return true; }
-    return boxHidden(element);
-  };
-  var root = document.body || document.documentElement;
-  if (root === null || CANDIDATES.size === 0) { return JSON.stringify({ hidden: [] }); }
-  var candidateCount = 0;
-  var minCandidateLength = Infinity;
-  var maxCandidateLength = 0;
-  var normalizedCandidates = new Set();
-  CANDIDATES.forEach(function (candidate) {
-    if (candidate === '') { return; }
-    candidateCount += 1;
-    if (candidate.length < minCandidateLength) { minCandidateLength = candidate.length; }
-    if (candidate.length > maxCandidateLength) { maxCandidateLength = candidate.length; }
-    if (candidate === candidate.trim() && !/[^\\S ]|  /.test(candidate)) { normalizedCandidates.add(candidate); }
-  });
-  if (candidateCount === 0) { return JSON.stringify({ hidden: [] }); }
-  var rootHidden = isHiddenRoot(root);
-  var nonRendered = { SCRIPT: true, STYLE: true, NOSCRIPT: true, TEMPLATE: true, HEAD: true };
-  var visible = new Set();
-  var hiddenLabels = new Set();
-  var roots = [root];
-  var LABEL_ATTRIBUTES = ['aria-label', 'alt', 'title', 'placeholder'];
-  var visitElement = function (element) {
-    var shadow = element.shadowRoot || closedRootOf(element);
-    if (shadow) { roots.push(shadow); }
-    for (var index = 0; index < LABEL_ATTRIBUTES.length; index += 1) {
-      var raw = element.getAttribute(LABEL_ATTRIBUTES[index]);
-      var text = raw === null || raw.length < minCandidateLength ? null : boundedCollapse(raw, maxCandidateLength);
-      if (text !== null && CANDIDATES.has(text)) {
-        var hidden = rootHidden || isHiddenRoot(element) || styleOf(element).visibility === 'hidden';
-        (hidden ? hiddenLabels : visible).add(text);
-      }
-    }
-  };
-  var filter = {
-    acceptNode: function (node) {
-      if (node.nodeType === 1) {
-        if (nonRendered[String(node.nodeName).toUpperCase()]) { return NodeFilter.FILTER_REJECT; }
-        visitElement(node);
-        return NodeFilter.FILTER_SKIP;
-      }
-      return NodeFilter.FILTER_ACCEPT;
-    }
-  };
-  var NO_WHITESPACE = /\\S/;
-  var scannedTextNodes = 0;
-  var truncated = false;
-  visitElement(root);
-  for (var rootIndex = 0; rootIndex < roots.length; rootIndex += 1) {
-  var walker = document.createTreeWalker(roots[rootIndex], NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, filter);
-  var node = truncated || seen.size >= candidateCount ? null : walker.nextNode();
-  while (node !== null) {
-    if (node.nodeType !== 3) { node = walker.nextNode(); continue; }
-    var raw = node.data;
-    if (raw.length < minCandidateLength || !NO_WHITESPACE.test(raw)) {
-      node = walker.nextNode();
-      continue;
-    }
-    if (scannedTextNodes >= MAX_TEXT_NODES) {
-      truncated = true;
-      break;
-    }
-    scannedTextNodes += 1;
-    var text = raw.length <= maxCandidateLength && normalizedCandidates.has(raw) ? raw : boundedCollapse(raw, maxCandidateLength);
-    if (text !== null && text.length >= minCandidateLength && CANDIDATES.has(text)) {
-      var parent = renderedParentOf(node);
-      if (rootHidden || (parent !== null && isHiddenElement(parent))) {
-        if (!seen.has(text)) {
-          seen.add(text);
-          HIDDEN.push(text);
-          if (seen.size >= candidateCount) { break; }
-        }
-      } else if (!visible.has(text)) {
-        visible.add(text);
-      }
-    }
-    node = walker.nextNode();
-  }
-  }
-  hiddenLabels.forEach(function (label) {
-    if (visible.has(label) || seen.has(label)) { return; }
-    seen.add(label);
-    HIDDEN.push(label);
-  });
-  var found = HIDDEN.length;
-  if (truncated) {
-    CANDIDATES.forEach(function (candidate) {
-      if (candidate === '' || seen.has(candidate) || visible.has(candidate)) { return; }
-      seen.add(candidate);
-      HIDDEN.push(candidate);
-    });
-  }
-  return JSON.stringify({ hidden: HIDDEN, truncated: HIDDEN.length > found, unproven: seen.size < candidateCount });
+  var probe = ${runIsolatedAgentProbe.toString()};
+  var CANDIDATES = ${JSON.stringify(candidates)};
+  return probe('hidden-text', JSON.stringify(CANDIDATES));
 })()`;
 
 interface HiddenTextPayload {

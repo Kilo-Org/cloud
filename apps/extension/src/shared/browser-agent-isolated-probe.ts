@@ -105,7 +105,12 @@ const boxesPayloadSchema = z.object({
   ),
   viewport: z.object({ height: z.number(), width: z.number() }).optional(),
 });
-const hiddenTextPayloadSchema = z.object({ hidden: z.array(z.string()).optional() });
+const hiddenTextPayloadSchema = z.object({
+  closed: z.boolean().optional(),
+  hidden: z.array(z.string()).optional(),
+  truncated: z.boolean().optional(),
+  unproven: z.boolean().optional(),
+});
 const sensitiveValuesPayloadSchema = z.object({ values: z.array(z.string()).optional() });
 const capturedScreenshotSchema = z.object({ dataUrl: z.string() }).loose();
 
@@ -260,6 +265,8 @@ export const readIsolatedSensitivePresence = async (
 /** The hidden text and sensitive field values one or more readable frames report. */
 export interface IsolatedSnapshotProbes {
   readonly hiddenText: ReadonlySet<string>;
+  /** Set when a frame could not check all its text, so `hiddenText` hides names that may be visible. */
+  readonly hiddenTextUnchecked?: boolean;
   readonly sensitiveValues: readonly string[];
 }
 
@@ -288,9 +295,20 @@ export const readIsolatedSnapshotProbes = async (
   const [hiddenResults, valueResults] = await Promise.all([hiddenPromise, valuesPromise]);
   const hiddenText = new Set<string>();
   const sensitiveValues = new Set<string>();
+  let hiddenTextUnchecked = false;
 
   for (const { result } of hiddenResults) {
     const payload = parsePayload(result, hiddenTextPayloadSchema);
+
+    if (payload?.closed === true || payload?.truncated === true) {
+      hiddenTextUnchecked = true;
+
+      for (const text of candidates) {
+        if (text !== '') {
+          hiddenText.add(text);
+        }
+      }
+    }
 
     for (const text of payload?.hidden ?? []) {
       if (text !== '') {
@@ -309,7 +327,11 @@ export const readIsolatedSnapshotProbes = async (
     }
   }
 
-  return { hiddenText, sensitiveValues: [...sensitiveValues] };
+  return {
+    hiddenText,
+    ...(hiddenTextUnchecked ? { hiddenTextUnchecked: true } : {}),
+    sensitiveValues: [...sensitiveValues],
+  };
 };
 
 const translate = (box: ScreenshotBox, offset: { left: number; top: number }): ScreenshotBox => ({

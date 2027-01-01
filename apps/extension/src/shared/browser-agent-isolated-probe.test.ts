@@ -9,7 +9,11 @@ import {
 } from './browser-agent-isolated-probe';
 import type { IsolatedAgentProbe, IsolatedProbeResult } from './browser-agent-isolated-probe';
 import { runIsolatedAgentProbe } from './browser-agent-isolated-probe-script';
-import { classifyFocusedElement, classifyTargetElement } from './browser-agent-probes';
+import {
+  classifyFocusedElement,
+  classifyTargetElement,
+  MAX_HIDDEN_TEXT_NODES,
+} from './browser-agent-probes';
 import { readAgentFrames } from './browser-agent-frames';
 import { preflightAgentCall } from './browser-agent-gate';
 import { SENSITIVE_REASON } from './browser-agent-checks';
@@ -207,7 +211,12 @@ describe('what a page can hide from the isolated probe', () => {
       selector: JSON.stringify(['Ghost label', 'Ghost text', 'Shown text']),
     });
 
-    expect(answer).toStrictEqual({ hidden: ['Ghost text', 'Ghost label'] });
+    expect(answer).toStrictEqual({
+      closed: false,
+      hidden: ['Ghost text', 'Ghost label'],
+      truncated: false,
+      unproven: true,
+    });
   });
 
   it('finds page text a closed shadow root shows only inside a hidden wrapper', () => {
@@ -217,7 +226,56 @@ describe('what a page can hide from the isolated probe', () => {
       selector: JSON.stringify(['Slotted text', 'Slotted child', 'Shown text']),
     });
 
-    expect(answer).toStrictEqual({ hidden: ['Slotted text', 'Slotted child'] });
+    expect(answer).toStrictEqual({
+      closed: false,
+      hidden: ['Slotted text', 'Slotted child'],
+      truncated: false,
+      unproven: true,
+    });
+  });
+
+  it('reports an unreadable closed shadow host', () => {
+    const answer = runInPage('<x-card></x-card><p>Shown text</p>', 'hidden-text', {
+      selector: JSON.stringify(['Secret text', 'Shown text']),
+      setup: window => {
+        for (const host of window.document.querySelectorAll('x-card')) {
+          host.attachShadow({ mode: 'closed' }).innerHTML =
+            '<p style="display: none">Secret text</p>';
+        }
+
+        const rect = { height: 20, left: 0, top: 0, width: 100 };
+
+        window.Element.prototype.getClientRects = () =>
+          [rect] as unknown as ReturnType<Element['getClientRects']>;
+      },
+    });
+
+    expect(answer).toStrictEqual({
+      closed: true,
+      hidden: [],
+      truncated: false,
+      unproven: true,
+    });
+  });
+
+  it('keeps the exported hidden-text node cap equal to the serialized probe cap', () => {
+    const probe = (fillerNodes: number): unknown =>
+      runInPage(`${'<i>x</i>'.repeat(fillerNodes)}<p style="display: none">A</p>`, 'hidden-text', {
+        selector: JSON.stringify(['A', 'B']),
+      });
+
+    expect(probe(MAX_HIDDEN_TEXT_NODES)).toStrictEqual({
+      closed: false,
+      hidden: ['A', 'B'],
+      truncated: true,
+      unproven: false,
+    });
+    expect(probe(MAX_HIDDEN_TEXT_NODES - 1)).toStrictEqual({
+      closed: false,
+      hidden: ['A'],
+      truncated: false,
+      unproven: true,
+    });
   });
 });
 
@@ -452,7 +510,12 @@ describe('isolated agent probe in the page', () => {
           };
         },
       })
-    ).toStrictEqual({ hidden: ['Invisible', 'Gone', 'Aria hidden', 'Unseen'] });
+    ).toStrictEqual({
+      closed: false,
+      hidden: ['Invisible', 'Gone', 'Aria hidden', 'Unseen'],
+      truncated: false,
+      unproven: true,
+    });
   });
 
   it('reads sensitive values inside open and readable closed shadow roots', () => {
@@ -496,6 +559,26 @@ describe('isolated agent probe in the page', () => {
       { frameIds: [0, 4], kind: 'values', selector: undefined },
     ]);
   });
+
+  it.each([
+    { closed: true, hidden: [] },
+    { hidden: ['Secret'], truncated: true },
+  ])(
+    'hides every candidate and marks the snapshot unchecked when a probe fails closed',
+    async hiddenAnswer => {
+      await expect(
+        readIsolatedSnapshotProbes(
+          fakeProbe({ 0: { 'hidden-text': hiddenAnswer, values: { values: [] } } }),
+          [0],
+          ['Secret', 'Other']
+        )
+      ).resolves.toStrictEqual({
+        hiddenText: new Set(['Secret', 'Other']),
+        hiddenTextUnchecked: true,
+        sensitiveValues: [],
+      });
+    }
+  );
 
   it('includes sensitive field boxes inside open and readable closed shadow roots', () => {
     expect(

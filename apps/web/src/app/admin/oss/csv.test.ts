@@ -1,5 +1,6 @@
 import { describe, expect, it } from '@jest/globals';
 import { extractRepoName, normalizeGithubUrl, parseCsv } from '@/app/admin/oss/csv';
+import { MAX_OSS_CSV_ROWS } from '@/lib/oss-sponsorship/constants';
 
 describe('parseCsv', () => {
   it('parses valid four-column sponsorship rows and deduplicates repos case-insensitively', () => {
@@ -202,6 +203,26 @@ describe('parseCsv', () => {
     expect(result.skippedRows).toHaveLength(1);
     expect(result.skippedRows[0].reason).toMatch(/CSV parse error/);
     expect(result.skippedRows[0].lineNumber).toBe(2);
+  });
+
+  it('caps parsed rows at the server import limit and skips excess rows', () => {
+    const csv = [
+      'github,email,credits,tier',
+      ...Array.from(
+        { length: MAX_OSS_CSV_ROWS },
+        (_, index) => `https://github.com/owner/repo-${index},user-${index}@example.com,100,1`
+      ),
+      'https://github.com/owner/extra-valid,extra@example.com,100,1',
+      'https://github.com/owner/repo-0,duplicate@example.com,100,1',
+      'not-a-github-url,invalid@example.com,not-credits,9',
+    ].join('\n');
+
+    const result = parseCsv(csv);
+    expect(result.rows).toHaveLength(MAX_OSS_CSV_ROWS);
+    expect(result.skippedRows).toHaveLength(3);
+    for (const skipped of result.skippedRows) {
+      expect(skipped.reason).toBe(`CSV exceeds the maximum of ${MAX_OSS_CSV_ROWS} rows`);
+    }
   });
 
   it('normalizes http:// GitHub URLs to https:// and skips unsafe schemes during CSV preview', () => {

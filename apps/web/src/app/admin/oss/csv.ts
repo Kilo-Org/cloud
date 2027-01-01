@@ -1,17 +1,15 @@
 import { CsvParseError, parseCsvRecords, type CsvRecord } from '@/lib/admin-csv';
 import { isValidEmail } from '@/lib/email-validation';
 import {
+  extractOssRepoNameFromUrl,
+  isSafeOssGitHubUrl,
+  MAX_OSS_CSV_ROWS,
   MAX_OSS_MONTHLY_CREDITS_DOLLARS,
   OSS_TIERS,
-  type OssTier,
+  type OssCsvRow,
 } from '@/lib/oss-sponsorship/constants';
 
-export type CsvRow = {
-  githubUrl: string;
-  email: string;
-  creditsDollars: number;
-  tier: OssTier;
-};
+export type CsvRow = OssCsvRow;
 
 export type SkippedRow = {
   lineNumber: number;
@@ -101,22 +99,11 @@ export function normalizeGithubUrl(githubUrl: string): string | null {
   }
 
   try {
-    const parsed = new URL(candidate);
-    if (
-      parsed.protocol !== 'https:' ||
-      (parsed.hostname !== 'github.com' && parsed.hostname !== 'www.github.com')
-    ) {
+    const normalized = new URL(candidate).toString();
+    if (!isSafeOssGitHubUrl(normalized)) {
       return null;
     }
-    const pathParts = parsed.pathname.split('/').filter(Boolean);
-    if (pathParts.length < 2) {
-      return null;
-    }
-    const repoName = pathParts[1].replace(/\.git$/, '');
-    if (!repoName) {
-      return null;
-    }
-    return parsed.toString();
+    return extractOssRepoNameFromUrl(normalized) === null ? null : normalized;
   } catch {
     return null;
   }
@@ -132,12 +119,7 @@ export function normalizeGithubUrl(githubUrl: string): string | null {
  */
 export function extractRepoName(githubUrl: string): string | null {
   const normalized = normalizeGithubUrl(githubUrl);
-  if (!normalized) {
-    return null;
-  }
-  const pathParts = new URL(normalized).pathname.split('/').filter(Boolean);
-  const repoName = pathParts[1]?.replace(/\.git$/, '');
-  return repoName || null;
+  return normalized ? extractOssRepoNameFromUrl(normalized) : null;
 }
 
 export function parseCsv(text: string): { rows: CsvRow[]; skippedRows: SkippedRow[] } {
@@ -169,6 +151,15 @@ export function parseCsv(text: string): { rows: CsvRow[]; skippedRows: SkippedRo
     const rawLine = record.rawLine;
 
     if (i === 0 && isHeaderRecord(record.fields)) {
+      continue;
+    }
+
+    if (rows.length >= MAX_OSS_CSV_ROWS) {
+      skippedRows.push({
+        lineNumber: record.lineNumber,
+        rawLine,
+        reason: `CSV exceeds the maximum of ${MAX_OSS_CSV_ROWS} rows`,
+      });
       continue;
     }
 
@@ -269,6 +260,7 @@ export function parseCsv(text: string): { rows: CsvRow[]; skippedRows: SkippedRo
       });
       continue;
     }
+
     seenRepos.add(repoNameLower);
     rows.push({ githubUrl: normalizedGithubUrl, email, creditsDollars, tier });
   }

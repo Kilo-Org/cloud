@@ -36,11 +36,14 @@ import {
 import { TRPCError } from '@trpc/server';
 import { creditManagerProcedure } from '@/lib/trpc/admin-procedures';
 import {
-  isSafeOssGitHubUrl,
+  extractOssRepoNameFromUrl,
   MAX_OSS_MONTHLY_CREDITS_DOLLARS,
   normalizeOssCreditsForTier,
   ossSponsorshipListFiltersSchema,
   ossTierSchema,
+  processOssCsvInputSchema,
+  type OssCsvRow,
+  type OssTier,
 } from '@/lib/oss-sponsorship/constants';
 import {
   runOssCsvEnrollment,
@@ -49,33 +52,35 @@ import {
 import { escapeLikePattern } from '@/lib/sql-like';
 import { fetchOssSponsorshipListPage } from '@/lib/oss-sponsorship/list-query';
 
-const OssCsvRowSchema = z.object({
-  githubUrl: z.string().url().refine(isSafeOssGitHubUrl, {
-    message: 'GitHub URL must be an https://github.com URL',
-  }),
-  email: z.string().email(),
-  creditsDollars: z.number().nonnegative().max(MAX_OSS_MONTHLY_CREDITS_DOLLARS),
-  tier: ossTierSchema,
-});
+export { extractOssRepoNameFromUrl as extractRepoNameFromUrl } from '@/lib/oss-sponsorship/constants';
 
-export function extractRepoNameFromUrl(githubUrl: string): string | null {
-  if (!isSafeOssGitHubUrl(githubUrl)) {
-    return null;
-  }
-  try {
-    const parsed = new URL(githubUrl);
-    const pathParts = parsed.pathname.split('/').filter(Boolean);
-    if (pathParts.length < 2) {
-      return null;
-    }
-    const repoName = pathParts[1].replace(/\.git$/, '');
-    return repoName || null;
-  } catch {
-    return null;
-  }
+const OSS_SPONSORSHIP_TRIAL_DURATION_MS = 365 * 24 * 60 * 60 * 1000;
+
+function buildOssSponsorshipEnrollmentFields({
+  tier,
+  creditsDollars,
+  now,
+  githubUrl,
+}: {
+  tier: OssTier;
+  creditsDollars: number;
+  now: Date;
+  githubUrl?: string;
+}) {
+  const creditsMicrodollars = creditsDollars > 0 ? creditsDollars * 1_000_000 : null;
+  return {
+    plan: 'enterprise' as const,
+    require_seats: false,
+    free_trial_end_at: new Date(now.getTime() + OSS_SPONSORSHIP_TRIAL_DURATION_MS).toISOString(),
+    sponsorshipSettings: {
+      suppress_trial_messaging: true,
+      oss_sponsorship_tier: tier,
+      oss_monthly_credit_amount_microdollars: creditsMicrodollars,
+      oss_credits_last_reset_at: creditsMicrodollars ? now.toISOString() : null,
+      ...(githubUrl !== undefined ? { oss_github_url: githubUrl } : {}),
+    },
+  };
 }
-
-const ProcessOssCsvInputSchema = z.array(OssCsvRowSchema).max(1000);
 
 type ProcessOssCsvResult = {
   email: string;
@@ -86,7 +91,7 @@ type ProcessOssCsvResult = {
 
 async function enrollOssRow(
   adminUser: User,
-  row: z.infer<typeof OssCsvRowSchema>,
+  row: OssCsvRow,
   orgName: string,
   existingUserId: string | null
 ): Promise<OssCsvEnrollmentTask<ProcessOssCsvResult>> {
@@ -96,9 +101,12 @@ async function enrollOssRow(
 
   try {
     const now = new Date();
-    const oneYearFromNow = new Date(now.getTime() + 365 * 24 * 60 * 60 * 1000);
-    const creditsMicrodollars =
-      normalizedCreditsDollars > 0 ? normalizedCreditsDollars * 1_000_000 : null;
+    const enrollmentFields = buildOssSponsorshipEnrollmentFields({
+      tier,
+      creditsDollars: normalizedCreditsDollars,
+      now,
+      githubUrl,
+    });
 
     const result = await withWebAuthorityWriter(async (tx: DrizzleTransaction) => {
       // Two uploads naming the same repository must not both create and fund an organization.
@@ -124,16 +132,12 @@ async function enrollOssRow(
         .insert(organizations)
         .values({
           name: orgName,
-          plan: 'enterprise',
-          require_seats: false,
-          free_trial_end_at: oneYearFromNow.toISOString(),
+          plan: enrollmentFields.plan,
+          require_seats: enrollmentFields.require_seats,
+          free_trial_end_at: enrollmentFields.free_trial_end_at,
           settings: {
             ...defaultOrganizationSettings(),
-            suppress_trial_messaging: true,
-            oss_sponsorship_tier: tier,
-            oss_monthly_credit_amount_microdollars: creditsMicrodollars,
-            oss_credits_last_reset_at: creditsMicrodollars ? now.toISOString() : null,
-            oss_github_url: githubUrl,
+            ...enrollmentFields.sponsorshipSettings,
           },
         })
         .returning();
@@ -152,7 +156,7 @@ async function enrollOssRow(
         });
       } else {
         inviteToken = randomUUID();
-        const inviteExpiry = new Date(now.getTime() + 365 * 24 * 60 * 60 * 1000);
+        const inviteExpiry = new Date(now.getTime() + OSS_SPONSORSHIP_TRIAL_DURATION_MS);
 
         await tx.insert(organization_invitations).values({
           organization_id: organization.id,
@@ -242,11 +246,11 @@ async function enrollOssRow(
 export const ossSponsorshipRouter = createTRPCRouter({
   processOssCsv: creditManagerProcedure
     .meta({ adminAudit: { kind: 'handler', actions: ['oss_sponsorship.enroll'] } })
-    .input(ProcessOssCsvInputSchema)
+    .input(processOssCsvInputSchema)
     .mutation(async ({ input, ctx }): Promise<ProcessOssCsvResult[]> => {
       const parsedRows = input.map(row => ({
         row,
-        orgName: extractRepoNameFromUrl(row.githubUrl),
+        orgName: extractOssRepoNameFromUrl(row.githubUrl),
       }));
       const results = await runOssCsvEnrollment<(typeof parsedRows)[number], ProcessOssCsvResult>({
         rows: parsedRows,
@@ -400,9 +404,12 @@ export const ossSponsorshipRouter = createTRPCRouter({
       const effectiveMonthlyTopUpDollars = normalizeOssCreditsForTier(tier, monthlyTopUpDollars);
       const effectiveAddInitialGrant = effectiveMonthlyTopUpDollars > 0 && addInitialGrant;
       setAdminAuditTarget(organizationActionTarget(organizationId));
-      const creditsMicrodollars =
-        effectiveMonthlyTopUpDollars > 0 ? effectiveMonthlyTopUpDollars * 1_000_000 : null;
       const now = new Date();
+      const enrollmentFields = buildOssSponsorshipEnrollmentFields({
+        tier,
+        creditsDollars: effectiveMonthlyTopUpDollars,
+        now,
+      });
 
       const existingOrg = await db.transaction(async tx => {
         const [organization] = await tx
@@ -423,21 +430,13 @@ export const ossSponsorshipRouter = createTRPCRouter({
           });
         }
 
-        const oneYearFromNow = new Date(now.getTime() + 365 * 24 * 60 * 60 * 1000);
-        const sponsorshipSettings = {
-          suppress_trial_messaging: true,
-          oss_sponsorship_tier: tier,
-          oss_monthly_credit_amount_microdollars: creditsMicrodollars,
-          oss_credits_last_reset_at: creditsMicrodollars ? now.toISOString() : null,
-        } satisfies Partial<typeof organization.settings>;
-
         await tx
           .update(organizations)
           .set({
-            plan: 'enterprise',
-            require_seats: false,
-            free_trial_end_at: oneYearFromNow.toISOString(),
-            settings: sql`${organizations.settings} || ${JSON.stringify(sponsorshipSettings)}::jsonb`,
+            plan: enrollmentFields.plan,
+            require_seats: enrollmentFields.require_seats,
+            free_trial_end_at: enrollmentFields.free_trial_end_at,
+            settings: sql`${organizations.settings} || ${JSON.stringify(enrollmentFields.sponsorshipSettings)}::jsonb`,
           })
           .where(eq(organizations.id, organizationId));
 

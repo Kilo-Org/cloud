@@ -1,10 +1,10 @@
 import * as z from 'zod';
+import { OSS_TIERS, isOssTier, type OssTier } from '@kilocode/organization-entitlement';
+
+export { OSS_TIERS, isOssTier };
+export type { OssTier };
 
 export const MAX_OSS_MONTHLY_CREDITS_DOLLARS = 10_000;
-
-export const OSS_TIERS = [1, 2, 3] as const;
-
-export type OssTier = (typeof OSS_TIERS)[number];
 
 export const OSS_SPONSORSHIP_SORT_FIELDS = [
   'organizationName',
@@ -24,10 +24,6 @@ export const OSS_SPONSORSHIP_SORT_FIELDS = [
 export type OssSponsorshipSortField = (typeof OSS_SPONSORSHIP_SORT_FIELDS)[number];
 
 export type OssSponsorshipSortDirection = 'asc' | 'desc';
-
-export function isOssTier(value: unknown): value is OssTier {
-  return typeof value === 'number' && (OSS_TIERS as readonly number[]).includes(value);
-}
 
 export const ossTierSchema = z.custom<OssTier>(isOssTier, { message: 'Invalid OSS tier' });
 
@@ -144,3 +140,35 @@ export function isSafeOssGitHubUrl(url: string): boolean {
     return false;
   }
 }
+
+export function extractOssRepoNameFromUrl(githubUrl: string): string | null {
+  if (!isSafeOssGitHubUrl(githubUrl)) {
+    return null;
+  }
+  try {
+    const parsed = new URL(githubUrl);
+    const pathParts = parsed.pathname.split('/').filter(Boolean);
+    if (pathParts.length < 2) {
+      return null;
+    }
+    const repoName = pathParts[1].replace(/\.git$/, '');
+    return repoName || null;
+  } catch {
+    return null;
+  }
+}
+
+export const MAX_OSS_CSV_ROWS = 1000;
+
+export const ossCsvRowSchema = z.object({
+  githubUrl: z.string().url().refine(isSafeOssGitHubUrl, {
+    message: 'GitHub URL must be an https://github.com URL',
+  }),
+  email: z.string().email(),
+  creditsDollars: z.number().nonnegative().max(MAX_OSS_MONTHLY_CREDITS_DOLLARS),
+  tier: ossTierSchema,
+});
+
+export type OssCsvRow = z.infer<typeof ossCsvRowSchema>;
+
+export const processOssCsvInputSchema = z.array(ossCsvRowSchema).max(MAX_OSS_CSV_ROWS);

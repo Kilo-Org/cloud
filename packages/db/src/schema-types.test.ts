@@ -1667,6 +1667,20 @@ describe('OrganizationSettingsSchema browser control', () => {
   });
 });
 
+describe('OrganizationSettingsSchema OSS sponsorship tier', () => {
+  it('accepts every OSS tier and rejects values outside the tier set', () => {
+    for (const tier of [1, 2, 3]) {
+      expect(
+        OrganizationSettingsSchema.parse({ oss_sponsorship_tier: tier }).oss_sponsorship_tier
+      ).toBe(tier);
+    }
+    for (const tier of [0, 4, '1', null, [1, 2, 3]]) {
+      const result = OrganizationSettingsSchema.safeParse({ oss_sponsorship_tier: tier });
+      expect(result.success).toBe(tier === null);
+    }
+  });
+});
+
 describe('ModelPricingSchema', () => {
   const tier = { start_context_length: 0, input: 1, output: 4 };
   const window = { days: [1], start: '01:00', end: '04:00' };

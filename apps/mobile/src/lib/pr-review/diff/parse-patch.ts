@@ -96,7 +96,7 @@ export type ParsedPatch = {
   hunks: ParsedHunk[];
 };
 
-const HUNK_HEADER_RE = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(.*)$/;
+const HUNK_HEADER_RE = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(.*)$/s;
 const NO_NEWLINE_MARKER = String.raw`\ No newline at end of file`;
 // `git apply` accepts " " / "+" / "-" / "\" as line-type markers.
 const LINE_MARKERS = new Set([' ', '+', '-', '\\']);
@@ -129,17 +129,20 @@ function processRenameFrom(state: ParseState, line: string): void {
 }
 
 function processHunkHeader(state: ParseState, line: string): void {
-  if (state.currentHunk) {
-    state.hunks.push(state.currentHunk);
-  }
   const match = HUNK_HEADER_RE.exec(line);
   if (!match) {
     // Unparseable hunk header — bail out of the rest of this
-    // patch. The file DTO still has its path / status / counts
-    // so the user can read the file via "Open on GitHub".
+    // patch and discard any earlier hunks so callers see the
+    // whole file as unparseable instead of silently rendering a
+    // truncated subset. The file DTO still has its path / status /
+    // counts so the user can read the file via "Open on GitHub".
+    state.hunks = [];
     state.currentHunk = null;
     state.abort = true;
     return;
+  }
+  if (state.currentHunk) {
+    state.hunks.push(state.currentHunk);
   }
   const oldStart = Number(match[1]);
   const oldLines = match[2] === undefined ? 1 : Number(match[2]);

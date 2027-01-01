@@ -118,6 +118,7 @@ import {
   baseListPreviewServicesNextSchema,
   baseListPreviewServicesNextOutputSchema,
   cloudAgentGetAttachmentUploadUrlSchema,
+  cloudAgentGetAttachmentUploadUrlsSchema,
   cloudAgentReleasePendingUploadsSchema,
   baseListHostedWorkspacesNextOutputSchema,
   organizationListHostedWorkspacesNextSchema,
@@ -142,7 +143,10 @@ import {
   baseListHostedWorkspaceRepositoriesNextSchema,
   baseListHostedWorkspaceRepositoriesNextOutputSchema,
 } from '../cloud-agent-next-schemas';
-import { generateCloudAgentAttachmentUploadUrl } from '@/lib/r2/cloud-agent-attachments';
+import {
+  generateCloudAgentAttachmentUploadUrl,
+  generateCloudAgentAttachmentUploadUrls,
+} from '@/lib/r2/cloud-agent-attachments';
 import {
   linkAttachmentsForDispatch,
   releasePendingUploads,
@@ -507,6 +511,10 @@ const CancelQueuedMessageInput = baseCancelQueuedMessageNextSchema.extend({
 });
 
 const AttachmentUploadUrlInput = cloudAgentGetAttachmentUploadUrlSchema.extend({
+  organizationId: canonicalOrganizationIdSchema,
+});
+
+const AttachmentUploadUrlsInput = cloudAgentGetAttachmentUploadUrlsSchema.extend({
   organizationId: canonicalOrganizationIdSchema,
 });
 
@@ -1731,6 +1739,26 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
         contentType: input.contentType,
         contentLength: input.contentLength,
         ...(input.extension ? { extension: input.extension } : {}),
+      });
+    }),
+
+  /**
+   * Generate presigned URLs for uploading multiple canonical Cloud Agent
+   * attachments in one admission transaction (organization context).
+   */
+  getAttachmentUploadUrls: organizationMemberMutationProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite, utsOrganizationBound: true })
+    .input(AttachmentUploadUrlsInput)
+    .mutation(async ({ ctx, input }) => {
+      return generateCloudAgentAttachmentUploadUrls({
+        userId: ctx.user.id,
+        uploads: input.items.map(item => ({
+          messageUuid: item.messageUuid,
+          attachmentId: item.attachmentId,
+          contentType: item.contentType,
+          contentLength: item.contentLength,
+          ...(item.extension ? { extension: item.extension } : {}),
+        })),
       });
     }),
 

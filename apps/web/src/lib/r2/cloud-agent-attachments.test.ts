@@ -3,7 +3,20 @@ import { beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals
 import type {
   generateCloudAgentAttachmentDownloadUrl as GenerateCloudAgentAttachmentDownloadUrl,
   generateCloudAgentAttachmentUploadUrl as GenerateCloudAgentAttachmentUploadUrl,
+  generateCloudAgentAttachmentUploadUrls as GenerateCloudAgentAttachmentUploadUrls,
 } from './cloud-agent-attachments';
+import type { admitPendingUploads as AdmitPendingUploads } from '@/lib/r2/cloud-agent-pending-uploads';
+import type * as CloudAgentPendingUploads from '@/lib/r2/cloud-agent-pending-uploads';
+
+jest.mock('@/lib/r2/cloud-agent-pending-uploads', () => {
+  const actual = jest.requireActual<typeof CloudAgentPendingUploads>(
+    '@/lib/r2/cloud-agent-pending-uploads'
+  );
+  return {
+    ...actual,
+    admitPendingUploads: jest.fn(actual.admitPendingUploads),
+  };
+});
 
 jest.mock('@kilocode/web-shared/lib/r2/client', () => ({
   getR2Client: async () => ({}),
@@ -31,16 +44,21 @@ let mockGetSignedUrl: jest.Mock<
 >;
 let generateCloudAgentAttachmentDownloadUrl: typeof GenerateCloudAgentAttachmentDownloadUrl;
 let generateCloudAgentAttachmentUploadUrl: typeof GenerateCloudAgentAttachmentUploadUrl;
+let generateCloudAgentAttachmentUploadUrls: typeof GenerateCloudAgentAttachmentUploadUrls;
+let admitPendingUploadsMock: jest.MockedFunction<typeof AdmitPendingUploads>;
 
 describe('cloud-agent attachment upload URL signing', () => {
   beforeAll(async () => {
     const signer = await import('@aws-sdk/s3-request-presigner');
+    const pendingUploads = await import('@/lib/r2/cloud-agent-pending-uploads');
     const attachments = await import('./cloud-agent-attachments');
     mockGetSignedUrl = signer.getSignedUrl as unknown as jest.Mock<
       (client: unknown, command: unknown, options: unknown) => Promise<string>
     >;
     generateCloudAgentAttachmentDownloadUrl = attachments.generateCloudAgentAttachmentDownloadUrl;
     generateCloudAgentAttachmentUploadUrl = attachments.generateCloudAgentAttachmentUploadUrl;
+    generateCloudAgentAttachmentUploadUrls = attachments.generateCloudAgentAttachmentUploadUrls;
+    admitPendingUploadsMock = jest.mocked(pendingUploads.admitPendingUploads);
   });
 
   beforeEach(() => {
@@ -149,6 +167,72 @@ describe('cloud-agent attachment upload URL signing', () => {
       message: 'Attachment extension "exe" is not allowed',
     });
     expect(mockGetSignedUrl).not.toHaveBeenCalled();
+  });
+});
+
+describe('cloud-agent batch attachment upload URL signing', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockGetSignedUrl.mockResolvedValue('https://example.test/signed');
+  });
+
+  it('admits eligible siblings in one batch, refuses invalid or oversized items, and signs only admitted items', async () => {
+    const userId = `batch-user-${crypto.randomUUID()}`;
+    const secondAttachmentId = '00000000-0000-4000-8000-000000000002';
+    const admitSpy = admitPendingUploadsMock;
+
+    const results = await generateCloudAgentAttachmentUploadUrls({
+      userId,
+      uploads: [
+        {
+          messageUuid: MESSAGE_UUID,
+          attachmentId: ATTACHMENT_ID,
+          contentType: 'application/pdf',
+          contentLength: 42,
+          extension: 'pdf',
+        },
+        {
+          messageUuid: MESSAGE_UUID,
+          attachmentId: secondAttachmentId,
+          contentType: 'application/pdf',
+          contentLength: 20 * 1024 * 1024 + 1,
+          extension: 'pdf',
+        },
+        {
+          messageUuid: MESSAGE_UUID,
+          attachmentId: '00000000-0000-4000-8000-000000000003',
+          contentType: 'text/html',
+          contentLength: 42,
+          extension: 'kilo',
+        },
+      ],
+    });
+
+    expect(admitSpy).toHaveBeenCalledTimes(1);
+    expect(results).toHaveLength(3);
+    expect(results[0]).toMatchObject({
+      ok: true,
+      attachmentId: ATTACHMENT_ID,
+    });
+    expect(results[0]?.ok && results[0].key).toBe(
+      `${userId}/cloud-agent/${MESSAGE_UUID}/${ATTACHMENT_ID}.pdf`
+    );
+    expect(results[1]).toMatchObject({
+      ok: false,
+      attachmentId: secondAttachmentId,
+      error: {
+        code: 'BAD_REQUEST',
+        message: 'Attachment exceeds the maximum size',
+      },
+    });
+    expect(results[2]).toMatchObject({
+      ok: false,
+      error: {
+        code: 'BAD_REQUEST',
+        message: 'Attachment contentType "text/html" is not allowed',
+      },
+    });
+    expect(mockGetSignedUrl).toHaveBeenCalledTimes(1);
   });
 });
 

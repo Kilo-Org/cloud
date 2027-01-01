@@ -39,9 +39,11 @@ import {
 } from '@/lib/agent-attachments/attachment-progress';
 import { stripImageMetadata } from '@/lib/agent-attachments/strip-image-metadata';
 import {
+  type AttachmentPresignResult,
   describeTerminalReason,
   measureLocalSize,
   normalizeFilename,
+  presignAttachments,
   releasePendingUploads,
   uploadOne,
 } from '@/lib/agent-attachments/upload-task';
@@ -459,6 +461,17 @@ type UploadRunResult =
   | { id: string; failed: false; remoteFilename: string; remoteKey: string }
   | { id: string; failed: true };
 
+type UploadAttemptController = {
+  attempt: ProgressUploadAttempt;
+  isCancelled: () => boolean;
+  isLive: () => boolean;
+  cleanup: () => void;
+  setTask: (task: { cancel: () => void }) => void;
+  onAdmitted: (key: string) => void;
+  succeed: (key: string) => UploadRunResult;
+  fail: (error: unknown) => UploadRunResult;
+};
+
 export function useAgentAttachmentUpload(
   options: UseAgentAttachmentUploadOptions = {}
 ): UseAgentAttachmentUploadReturn {
@@ -633,105 +646,102 @@ export function useAgentAttachmentUpload(
     [flushPendingProgress]
   );
 
-  const startUpload = useCallback(
-    // eslint-disable-next-line typescript-eslint/promise-function-async -- returns run()'s promise so callers control the timing
-    (attachment: AgentAttachment, path: string): Promise<UploadRunResult> => {
-      const run = async (): Promise<UploadRunResult> => {
-        const attempt: ProgressUploadAttempt = { id: attachment.id, active: true };
-        const previousAttempt = activeAttemptsRef.current.get(attachment.id);
-        const previousHandle = cancelHandlesRef.current.get(attachment.id);
-        if (previousHandle) {
-          // Cancel the superseded task without deleting the file the new
-          // attempt is about to upload, and never orphan its task handle.
-          try {
-            previousHandle.cancelTask();
-          } catch {
-            // Best-effort: a failed cancel must not block the replacement.
-          }
-        }
-        if (previousAttempt) {
-          retireAttempt(previousAttempt);
-        }
-        progressStore.delete(attachment.id);
-        activeAttemptsRef.current.set(attachment.id, attempt);
-        updateAttachment(attachment.id, {
-          status: 'uploading',
-          error: undefined,
-          terminal: undefined,
-          progress: 0,
-        });
-        // Register the cancel handle BEFORE the presign `await` so a
-        // remove/reset/unmount during that window still deletes the
-        // cache-owned file and blocks task creation after the signed URL
-        // returns.
-        let cancelled = false;
-        let previousKey = attachment.remoteKey;
-        let task: { cancel: () => void } | undefined = undefined;
-        const cancelTask = () => {
-          cancelled = true;
-          retireAttempt(attempt);
-          progressStore.delete(attachment.id);
-          task?.cancel();
-        };
-        cancelHandlesRef.current.set(attachment.id, {
-          attempt,
-          cancelTask,
-          cancel: () => {
-            try {
-              cancelTask();
-            } finally {
-              deleteCacheOwnedFile(attachment.localUri);
-            }
-          },
-        });
+  const beginUploadAttempt = useCallback(
+    (attachment: AgentAttachment): UploadAttemptController => {
+      const attempt: ProgressUploadAttempt = { id: attachment.id, active: true };
+      const previousAttempt = activeAttemptsRef.current.get(attachment.id);
+      const previousHandle = cancelHandlesRef.current.get(attachment.id);
+      if (previousHandle) {
+        // Cancel the superseded task without deleting the file the new
+        // attempt is about to upload, and never orphan its task handle.
         try {
-          const { key } = await uploadOne({
-            organizationId,
-            attachmentId: attachment.id,
-            path,
-            extension: attachment.extension,
-            contentType: attachment.mimeType,
-            contentLength: attachment.size,
-            localUri: attachment.localUri,
-            onProgress: progress => {
-              queueProgress(attempt, progress);
-            },
-            onTask: t => {
-              task = t;
-            },
-            onAdmitted: admittedKey => {
-              if (
-                !liveIdsRef.current.has(attachment.id) ||
-                activeAttemptsRef.current.get(attachment.id) !== attempt
-              ) {
-                return;
-              }
-              // A retry after a rotated path presigns under a new key. Release
-              // the prior pending row best-effort so it stops consuming quota
-              // until the reaper would otherwise clear it.
-              if (previousKey !== undefined && previousKey !== admittedKey) {
-                const keyToRelease = previousKey;
-                void runBestEffort(async () => {
-                  await releasePendingUploads({ organizationId, objectKeys: [keyToRelease] });
-                });
-              }
-              previousKey = admittedKey;
-              // Record the admitted key the moment the presign returns, so a
-              // remove/leave that races the PUT still releases the pending
-              // ledger row. `remoteFilename` is only set on success, so this
-              // pre-PUT key never leaks into the wire payload.
-              updateAttachment(attachment.id, { remoteKey: admittedKey });
-            },
-            isCancelled: () => cancelled,
-          });
+          previousHandle.cancelTask();
+        } catch {
+          // Best-effort: a failed cancel must not block the replacement.
+        }
+      }
+      if (previousAttempt) {
+        retireAttempt(previousAttempt);
+      }
+      progressStore.delete(attachment.id);
+      activeAttemptsRef.current.set(attachment.id, attempt);
+      updateAttachment(attachment.id, {
+        status: 'uploading',
+        error: undefined,
+        terminal: undefined,
+        progress: 0,
+      });
+      // Register the cancel handle BEFORE the presign `await` so a
+      // remove/reset/unmount during that window still deletes the
+      // cache-owned file and blocks task creation after the signed URL
+      // returns.
+      let cancelled = false;
+      let previousKey = attachment.remoteKey;
+      let task: { cancel: () => void } | undefined = undefined;
+      const cancelTask = () => {
+        cancelled = true;
+        retireAttempt(attempt);
+        progressStore.delete(attachment.id);
+        task?.cancel();
+      };
+      cancelHandlesRef.current.set(attachment.id, {
+        attempt,
+        cancelTask,
+        cancel: () => {
+          try {
+            cancelTask();
+          } finally {
+            deleteCacheOwnedFile(attachment.localUri);
+          }
+        },
+      });
+      const isLive = () =>
+        liveIdsRef.current.has(attachment.id) &&
+        activeAttemptsRef.current.get(attachment.id) === attempt;
+      const cleanup = () => {
+        // The upload settled (success or failure): drop the cancel handle so a
+        // later remove/reset does not try to cancel a finished task, but never
+        // remove a newer attempt's handle for the same id.
+        const handle = cancelHandlesRef.current.get(attachment.id);
+        if (handle?.attempt === attempt) {
+          cancelHandlesRef.current.delete(attachment.id);
+        }
+        retireAttempt(attempt);
+      };
+      return {
+        attempt,
+        isCancelled: () => cancelled,
+        isLive,
+        cleanup,
+        setTask: nextTask => {
+          task = nextTask;
+        },
+        onAdmitted: admittedKey => {
+          if (!isLive()) {
+            return;
+          }
+          // A retry after a rotated path presigns under a new key. Release the
+          // prior pending row best-effort so it stops consuming quota until the
+          // reaper would otherwise clear it.
+          if (previousKey !== undefined && previousKey !== admittedKey) {
+            const keyToRelease = previousKey;
+            void runBestEffort(async () => {
+              await releasePendingUploads({ organizationId, objectKeys: [keyToRelease] });
+            });
+          }
+          previousKey = admittedKey;
+          // Record the admitted key the moment the presign returns, so a
+          // remove/leave that races the PUT still releases the pending ledger
+          // row. `remoteFilename` is only set on success, so this pre-PUT key
+          // never leaks into the wire payload.
+          updateAttachment(attachment.id, { remoteKey: admittedKey });
+        },
+        succeed: key => {
           // Row 3.3 stale-outcome guard: a removed or reset upload must not
           // flip state or announce for the current composer. Ids are UUIDs, so
           // a cleared id can never come back. Unmount is suppressed separately
           // via `isMountedRef`.
-          if (
-            !liveIdsRef.current.has(attachment.id) ||
-            activeAttemptsRef.current.get(attachment.id) !== attempt
-          ) {
+          if (!isLive()) {
             return { id: attachment.id, failed: true };
           }
           // Retire this attempt first: queued progress must never land after
@@ -755,11 +765,9 @@ export function useAgentAttachmentUpload(
             announceForA11y(i18n.t('chat.attachment.announceUploaded'));
           }
           return { id: attachment.id, failed: false, remoteFilename, remoteKey };
-        } catch (error) {
-          if (
-            !liveIdsRef.current.has(attachment.id) ||
-            activeAttemptsRef.current.get(attachment.id) !== attempt
-          ) {
+        },
+        fail: error => {
+          if (!isLive()) {
             return { id: attachment.id, failed: true };
           }
           // Retire this attempt first: queued progress must never land after
@@ -777,20 +785,136 @@ export function useAgentAttachmentUpload(
           // its own chip copy so the toast only needs to echo the same intent.
           announcingToast.error(retryable ? reason : describeTerminalReason(reason));
           return { id: attachment.id, failed: true };
-        } finally {
-          // The upload settled (success or failure): drop the cancel handle so
-          // a later remove/reset does not try to cancel a finished task, but
-          // never remove a newer attempt's handle for the same id.
-          const handle = cancelHandlesRef.current.get(attachment.id);
-          if (handle?.attempt === attempt) {
-            cancelHandlesRef.current.delete(attachment.id);
-          }
-          retireAttempt(attempt);
-        }
+        },
       };
-      return run();
     },
-    [organizationId, progressStore, queueProgress, retireAttempt, updateAttachment]
+    [organizationId, progressStore, retireAttempt, updateAttachment]
+  );
+
+  const runUploadTransfer = useCallback(
+    async (input: {
+      attachment: AgentAttachment;
+      path: string;
+      controller: UploadAttemptController;
+      presigned?: { signedUrl: string; key: string };
+    }): Promise<UploadRunResult> => {
+      const { attachment, path, controller, presigned } = input;
+      try {
+        const { key } = await uploadOne({
+          organizationId,
+          attachmentId: attachment.id,
+          path,
+          extension: attachment.extension,
+          contentType: attachment.mimeType,
+          contentLength: attachment.size,
+          localUri: attachment.localUri,
+          ...(presigned ? { presigned } : {}),
+          onProgress: progress => {
+            queueProgress(controller.attempt, progress);
+          },
+          onTask: controller.setTask,
+          onAdmitted: controller.onAdmitted,
+          isCancelled: controller.isCancelled,
+        });
+        return controller.succeed(key);
+      } catch (error) {
+        return controller.fail(error);
+      } finally {
+        controller.cleanup();
+      }
+    },
+    [organizationId, queueProgress]
+  );
+
+  const startUpload = useCallback(
+    (attachment: AgentAttachment, path: string): Promise<UploadRunResult> => {
+      const controller = beginUploadAttempt(attachment);
+      return runUploadTransfer({ attachment, path, controller });
+    },
+    [beginUploadAttempt, runUploadTransfer]
+  );
+
+  // Uploads several chips together: registers every cancel handle and marks
+  // every chip uploading before awaiting one batch presign, then runs the
+  // native PUT transfers with the returned URLs. A refusal fails only its own
+  // chip, and a chip cancelled during the presign round-trip releases its
+  // admitted key best-effort.
+  const startUploads = useCallback(
+    async (chips: AgentAttachment[], path: string): Promise<UploadRunResult[]> => {
+      if (chips.length === 0) {
+        return [];
+      }
+      if (chips.length === 1) {
+        const only = chips[0];
+        return only ? [await startUpload(only, path)] : [];
+      }
+      const controllers = chips.map(chip => ({
+        chip,
+        controller: beginUploadAttempt(chip),
+      }));
+      let presigned: AttachmentPresignResult[] = [];
+      try {
+        presigned = await presignAttachments({
+          organizationId,
+          attachments: chips.map(chip => ({
+            attachmentId: chip.id,
+            path,
+            extension: chip.extension,
+            contentType: chip.mimeType,
+            contentLength: chip.size,
+          })),
+        });
+      } catch (error) {
+        return controllers.map(({ controller }) => {
+          const result = controller.fail(error);
+          controller.cleanup();
+          return result;
+        });
+      }
+
+      const resultById = new Map(presigned.map(result => [result.attachmentId, result]));
+      const cancelledKeys: string[] = [];
+      const runs = controllers.map(({ chip, controller }, index) => {
+        const result = resultById.get(chip.id) ?? presigned[index];
+        if (controller.isCancelled() || !controller.isLive()) {
+          if (result?.ok) {
+            cancelledKeys.push(result.key);
+          }
+          controller.cleanup();
+          return Promise.resolve<UploadRunResult>({ id: chip.id, failed: true });
+        }
+        if (!result) {
+          const failed = controller.fail(new Error('Attachment presign failed'));
+          controller.cleanup();
+          return Promise.resolve(failed);
+        }
+        if (!result.ok) {
+          const error = Object.assign(new Error(result.error.message), {
+            data: { code: result.error.code, message: result.error.message },
+          });
+          const failed = controller.fail(error);
+          controller.cleanup();
+          return Promise.resolve(failed);
+        }
+        return runUploadTransfer({
+          attachment: chip,
+          path,
+          controller,
+          presigned: {
+            signedUrl: result.signedUrl,
+            key: result.key,
+          },
+        });
+      });
+
+      if (cancelledKeys.length > 0) {
+        void runBestEffort(async () => {
+          await releasePendingUploads({ organizationId, objectKeys: cancelledKeys });
+        });
+      }
+      return Promise.all(runs);
+    },
+    [beginUploadAttempt, organizationId, runUploadTransfer, startUpload]
   );
 
   // Adds the candidates whose capacity the caller already claimed. Split from
@@ -980,18 +1104,20 @@ export function useAgentAttachmentUpload(
           })
         );
       }
-      // Upload-delivery images and documents upload at selection time. The
-      // upload is fire-and-forget: the chip flips to `uploading` synchronously
-      // in `startUpload`, and success/error states already exist in that path.
-      // A strip-failed or local-delivery image never uploads.
-      for (const addition of kept) {
-        // A local image is read at send time and never uploads.
-        if (addition.metadataStripFailed !== true && delivery === 'upload') {
-          void startUpload(addition, pathRef.current);
-        }
+      // Upload-delivery images and documents upload at selection time. A
+      // multi-file selection presigns once through the batch mutation; a
+      // single file keeps the single-file mutation path. Both are
+      // fire-and-forget: every chip flips to `uploading` synchronously, and
+      // success/error states already exist in that path. A strip-failed or
+      // local-delivery image never uploads.
+      const toStart = kept.filter(
+        addition => addition.metadataStripFailed !== true && delivery === 'upload'
+      );
+      if (toStart.length > 0) {
+        void startUploads(toStart, pathRef.current);
       }
     },
-    [commitAttachments, delivery, startUpload]
+    [commitAttachments, delivery, startUploads]
   );
 
   const addCandidates = useCallback(
@@ -1231,10 +1357,10 @@ export function useAgentAttachmentUpload(
       return { ok: false };
     }
     // Documents now upload at selection time, so a still-`pending` chip is the
-    // rare one whose fire-and-forget start has not begun; upload it here.
+    // rare one whose fire-and-forget start has not begun; upload it here. A
+    // multi-chip send presigns the batch in one mutation.
     const toUpload = chips.filter(chip => chip.status === 'pending');
-    // eslint-disable-next-line typescript-eslint/promise-function-async -- map callback returns startUpload's promise directly
-    const results = await Promise.all(toUpload.map(chip => startUpload(chip, pathRef.current)));
+    const results = await startUploads(toUpload, pathRef.current);
     if (results.some(result => result.failed)) {
       return { ok: false };
     }
@@ -1271,7 +1397,7 @@ export function useAgentAttachmentUpload(
     const wire = buildWirePayload(uploaded, pathRef.current);
     const submission = buildSubmissionPayload(uploaded, pathRef.current, messageUuidRef.current);
     return { ok: true, wire, submission };
-  }, [delivery, readLocalImages, startUpload]);
+  }, [delivery, readLocalImages, startUploads]);
 
   const isUploading = isAnyAttachmentUploading(attachments);
   const hasFailedAttachments = hasAnyFailedAttachment(attachments);

@@ -188,6 +188,18 @@ export const cloudAgentGetAttachmentUploadUrlSchema = z
   });
 
 /**
+ * Batch upload-presign input. Every item uses the single-file schema, so the
+ * per-file validation contract is identical; only the batch cardinality is
+ * bounded by the same per-message attachment ceiling.
+ */
+export const cloudAgentGetAttachmentUploadUrlsSchema = z.object({
+  items: z
+    .array(cloudAgentGetAttachmentUploadUrlSchema)
+    .min(1)
+    .max(CLOUD_AGENT_ATTACHMENT_MAX_COUNT),
+});
+
+/**
  * Download-presign input. The presign helper re-validates the filename with
  * the same relaxed regex + deny-list combination so the key prefix can never
  * accept an unsafe basename. There is intentionally no org mirror — remote

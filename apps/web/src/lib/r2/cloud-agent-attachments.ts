@@ -14,7 +14,11 @@ import {
 } from '@/lib/cloud-agent/constants';
 import { cloudAgentRelaxedAttachmentFilenameSchema } from '@/routers/cloud-agent-next-schemas';
 import { getR2Client, r2CloudAgentAttachmentsBucketName } from '@kilocode/web-shared/lib/r2/client';
-import { admitPendingUpload } from '@/lib/r2/cloud-agent-pending-uploads';
+import {
+  admitPendingUpload,
+  admitPendingUploads,
+  type AdmitPendingUploadParams,
+} from '@/lib/r2/cloud-agent-pending-uploads';
 
 export type GenerateCloudAgentAttachmentUploadUrlParams = {
   userId: string;
@@ -37,6 +41,78 @@ export type GenerateCloudAgentAttachmentUploadUrlResult = {
   expiresAt: string;
 };
 
+export type GenerateCloudAgentAttachmentUploadUrlItemParams = {
+  messageUuid: string;
+  attachmentId: string;
+  contentType: CloudAgentAttachmentAllowedType | (string & {});
+  contentLength: number;
+  /**
+   * Optional caller-supplied extension, validated exactly like the single-file
+   * upload helper.
+   */
+  extension?: string;
+};
+
+export type GenerateCloudAgentAttachmentUploadUrlBatchRefusal = {
+  code: TRPCError['code'];
+  message: string;
+};
+
+export type GenerateCloudAgentAttachmentUploadUrlBatchItem =
+  | ({
+      ok: true;
+      attachmentId: string;
+    } & GenerateCloudAgentAttachmentUploadUrlResult)
+  | {
+      ok: false;
+      attachmentId: string;
+      error: GenerateCloudAgentAttachmentUploadUrlBatchRefusal;
+    };
+
+function resolveCloudAgentAttachmentSuffix(
+  contentType: string,
+  extension?: string
+): string | undefined {
+  if (isActiveAttachmentContentType(contentType)) {
+    throw new TRPCError({
+      code: 'BAD_REQUEST',
+      message: `Attachment contentType "${contentType}" is not allowed`,
+    });
+  }
+  if (extension) {
+    const normalized = normalizeAttachmentExtension(extension);
+    if (isDeniedAttachmentExtension(normalized)) {
+      throw new TRPCError({
+        code: 'BAD_REQUEST',
+        message: `Attachment extension "${normalized}" is not allowed`,
+      });
+    }
+    return normalized;
+  }
+  return CLOUD_AGENT_ATTACHMENT_MIME_TO_EXTENSION[contentType as CloudAgentAttachmentAllowedType];
+}
+
+function createPutObjectCommand(input: {
+  userId: string;
+  messageUuid: string;
+  attachmentId: string;
+  contentType: string;
+  contentLength: number;
+  key: string;
+}): PutObjectCommand {
+  return new PutObjectCommand({
+    Bucket: r2CloudAgentAttachmentsBucketName,
+    Key: input.key,
+    ContentType: input.contentType,
+    ContentLength: input.contentLength,
+    Metadata: {
+      userId: input.userId,
+      messageUuid: input.messageUuid,
+      attachmentId: input.attachmentId,
+    },
+  });
+}
+
 export async function generateCloudAgentAttachmentUploadUrl({
   userId,
   messageUuid,
@@ -45,24 +121,7 @@ export async function generateCloudAgentAttachmentUploadUrl({
   contentLength,
   extension,
 }: GenerateCloudAgentAttachmentUploadUrlParams): Promise<GenerateCloudAgentAttachmentUploadUrlResult> {
-  if (isActiveAttachmentContentType(contentType)) {
-    throw new TRPCError({
-      code: 'BAD_REQUEST',
-      message: `Attachment contentType "${contentType}" is not allowed`,
-    });
-  }
-  const suffix = extension
-    ? (() => {
-        const normalized = normalizeAttachmentExtension(extension);
-        if (isDeniedAttachmentExtension(normalized)) {
-          throw new TRPCError({
-            code: 'BAD_REQUEST',
-            message: `Attachment extension "${normalized}" is not allowed`,
-          });
-        }
-        return normalized;
-      })()
-    : CLOUD_AGENT_ATTACHMENT_MIME_TO_EXTENSION[contentType as CloudAgentAttachmentAllowedType];
+  const suffix = resolveCloudAgentAttachmentSuffix(contentType, extension);
   // Admit into the pending-upload ledger before signing. Compatibility: old
   // clients presigned with no ledger; remove this admit call only when every
   // uploader has moved onto send-time finalization. Clients send back the
@@ -84,16 +143,13 @@ export async function generateCloudAgentAttachmentUploadUrl({
     byteSize: contentLength,
   });
 
-  const command = new PutObjectCommand({
-    Bucket: r2CloudAgentAttachmentsBucketName,
-    Key: key,
-    ContentType: contentType,
-    ContentLength: contentLength,
-    Metadata: {
-      userId,
-      messageUuid,
-      attachmentId,
-    },
+  const command = createPutObjectCommand({
+    userId,
+    messageUuid,
+    attachmentId,
+    contentType,
+    contentLength,
+    key,
   });
 
   const signedUrl = await getSignedUrl(await getR2Client(), command, {
@@ -108,6 +164,114 @@ export async function generateCloudAgentAttachmentUploadUrl({
       Date.now() + CLOUD_AGENT_ATTACHMENT_PRESIGNED_URL_EXPIRY_SECONDS * 1000
     ).toISOString(),
   };
+}
+
+/**
+ * Batch upload presign for one user's attachments. Validation runs per item so
+ * one invalid item is returned as a refusal without blocking its siblings;
+ * every valid item is then admitted through one `admitPendingUploads` call
+ * (one transaction, one per-user advisory lock, one pending-row read) and only
+ * admitted items are signed in R2.
+ */
+export async function generateCloudAgentAttachmentUploadUrls({
+  userId,
+  uploads,
+}: {
+  userId: string;
+  uploads: GenerateCloudAgentAttachmentUploadUrlItemParams[];
+}): Promise<GenerateCloudAgentAttachmentUploadUrlBatchItem[]> {
+  if (uploads.length === 0) return [];
+
+  const results: (GenerateCloudAgentAttachmentUploadUrlBatchItem | undefined)[] = uploads.map(
+    () => undefined
+  );
+  const admissible: {
+    index: number;
+    upload: GenerateCloudAgentAttachmentUploadUrlItemParams;
+    admit: AdmitPendingUploadParams;
+  }[] = [];
+
+  for (const [index, upload] of uploads.entries()) {
+    try {
+      const suffix = resolveCloudAgentAttachmentSuffix(upload.contentType, upload.extension);
+      admissible.push({
+        index,
+        upload,
+        admit: {
+          kiloUserId: userId,
+          messageUuid: upload.messageUuid,
+          attachmentId: upload.attachmentId,
+          objectKey: cloudAgentAttachmentKey({
+            userId,
+            messageUuid: upload.messageUuid,
+            filename: `${upload.attachmentId}.${suffix}`,
+          }),
+          freshObjectKey: cloudAgentAttachmentKey({
+            userId,
+            messageUuid: upload.messageUuid,
+            filename: `${randomUUID()}.${suffix}`,
+          }),
+          byteSize: upload.contentLength,
+        },
+      });
+    } catch (error) {
+      if (!(error instanceof TRPCError)) throw error;
+      results[index] = {
+        ok: false,
+        attachmentId: upload.attachmentId,
+        error: { code: error.code, message: error.message },
+      };
+    }
+  }
+
+  if (admissible.length === 0) {
+    return results as GenerateCloudAgentAttachmentUploadUrlBatchItem[];
+  }
+
+  const admitted = await admitPendingUploads(admissible.map(item => item.admit));
+  const client = await getR2Client();
+  const expiresAt = new Date(
+    Date.now() + CLOUD_AGENT_ATTACHMENT_PRESIGNED_URL_EXPIRY_SECONDS * 1000
+  ).toISOString();
+
+  await Promise.all(
+    admissible.map(async (item, admissionIndex) => {
+      const admission = admitted[admissionIndex];
+      if (admission === undefined || !admission.admitted) {
+        const refusal = admission === undefined ? undefined : admission.error;
+        results[item.index] = {
+          ok: false,
+          attachmentId: item.upload.attachmentId,
+          error: {
+            code: refusal?.code ?? 'BAD_REQUEST',
+            message: refusal?.message ?? 'Attachment was not admitted',
+          },
+        };
+        return;
+      }
+      const command = createPutObjectCommand({
+        userId,
+        messageUuid: item.upload.messageUuid,
+        attachmentId: item.upload.attachmentId,
+        contentType: item.upload.contentType,
+        contentLength: item.upload.contentLength,
+        key: admission.objectKey,
+      });
+      const signedUrl = await getSignedUrl(client, command, {
+        expiresIn: CLOUD_AGENT_ATTACHMENT_PRESIGNED_URL_EXPIRY_SECONDS,
+        signableHeaders: new Set(['content-length', 'content-type']),
+      });
+      results[item.index] = {
+        ok: true,
+        attachmentId: item.upload.attachmentId,
+        signedUrl,
+        key: admission.objectKey,
+        expiresAt,
+      };
+    })
+  );
+
+  return results as GenerateCloudAgentAttachmentUploadUrlBatchItem[];
 }
 
 export type GenerateCloudAgentAttachmentDownloadUrlParams = {

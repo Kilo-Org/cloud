@@ -54,6 +54,7 @@ type UploadOneArgs = {
   contentType: string;
   contentLength: number;
   localUri: string;
+  presigned?: { signedUrl: string; key: string };
   onProgress: (progress: number | null) => void;
   onTask?: (task: { cancel: () => void }) => void;
   onAdmitted?: (key: string) => void;
@@ -65,6 +66,34 @@ const hoisted = vi.hoisted(() => {
   return {
     randomUUID: vi.fn(() => `uuid-${(idCounter += 1)}`),
     uploadOne: vi.fn<(args: UploadOneArgs) => Promise<{ key: string }>>(),
+    presignAttachments: vi.fn<
+      (args: { organizationId?: string; attachments: { attachmentId: string }[] }) => Promise<
+        (
+          | {
+              ok: true;
+              attachmentId: string;
+              signedUrl: string;
+              key: string;
+              expiresAt: string;
+            }
+          | {
+              ok: false;
+              attachmentId: string;
+              error: { code: string; message: string };
+            }
+        )[]
+      >
+    >(args =>
+      Promise.resolve(
+        args.attachments.map(attachment => ({
+          ok: true as const,
+          attachmentId: attachment.attachmentId,
+          signedUrl: `https://r2.example.com/${attachment.attachmentId}`,
+          key: `${attachment.attachmentId}.pdf`,
+          expiresAt: new Date().toISOString(),
+        }))
+      )
+    ),
     releasePendingUploads: vi.fn<
       (args: { organizationId?: string; objectKeys: string[] }) => Promise<void> | undefined
     >(() => undefined),
@@ -113,6 +142,7 @@ vi.mock('@/lib/agent-attachments/upload-task', () => ({
   normalizeFilename: (name: string) => name,
   measureLocalSize: hoisted.measureLocalSize,
   describeTerminalReason: () => "This file can't be uploaded.",
+  presignAttachments: hoisted.presignAttachments,
   uploadOne: hoisted.uploadOne,
   releasePendingUploads: hoisted.releasePendingUploads,
 }));
@@ -3257,6 +3287,7 @@ describe('useAgentAttachmentUpload — batched upload progress', () => {
         { name: 'a.pdf', uri: 'file:///cache/a.pdf' },
         { name: 'b.pdf', uri: 'file:///cache/b.pdf' },
       ]);
+      await settle();
     });
   }
 
@@ -3544,5 +3575,159 @@ describe('attachment progress store', () => {
     expect(store.getProgress('second')).toBe(0.2);
     expect(store.getProgress('third')).toBe(0.3);
     expect(evicted).toEqual(['first']);
+  });
+});
+
+describe('multi-file batch presign', () => {
+  beforeEach(() => {
+    hoisted.uploadOne.mockReset();
+    hoisted.presignAttachments.mockReset();
+    hoisted.releasePendingUploads.mockReset();
+    hoisted.releasePendingUploads.mockReturnValue(undefined);
+    hoisted.announcingToastError.mockReset();
+    hoisted.measureLocalSize.mockReset();
+    hoisted.measureLocalSize.mockResolvedValue(1024);
+    hoisted.cancel.mockReset();
+    hoisted.fileDelete.mockReset();
+    hoisted.deletedUris.clear();
+  });
+
+  it('presigns a multi-file selection with one batch mutation and PUTs each admitted URL', async () => {
+    hoisted.presignAttachments.mockImplementation(args =>
+      Promise.resolve(
+        args.attachments.map((attachment, index) => ({
+          ok: true as const,
+          attachmentId: attachment.attachmentId,
+          signedUrl: `https://r2.example.com/${index}`,
+          key: `key-${index}.pdf`,
+          expiresAt: '2027-01-01T00:00:00.000Z',
+        }))
+      )
+    );
+    hoisted.uploadOne.mockImplementation(args => {
+      const key = args.presigned?.key ?? 'missing';
+      args.onAdmitted?.(key);
+      return Promise.resolve({ key });
+    });
+    const renderer = await mountHook();
+    await act(async () => {
+      await hookApi().addCandidates([
+        { name: 'a.pdf', uri: 'file:///cache/a.pdf' },
+        { name: 'b.pdf', uri: 'file:///cache/b.pdf' },
+      ]);
+      await settle();
+    });
+
+    expect(hoisted.presignAttachments).toHaveBeenCalledTimes(1);
+    expect(hoisted.presignAttachments.mock.calls[0]?.[0].attachments).toHaveLength(2);
+    expect(hoisted.uploadOne).toHaveBeenCalledTimes(2);
+    expect(hoisted.uploadOne.mock.calls.every(([args]) => args.presigned !== undefined)).toBe(true);
+    expect(hookApi().attachments.map(chip => chip.status)).toEqual(['uploaded', 'uploaded']);
+    renderer.unmount();
+  });
+
+  it('fails only the refused chip in a batch and still uploads eligible siblings', async () => {
+    hoisted.presignAttachments.mockImplementation(args =>
+      Promise.resolve(
+        args.attachments.map((attachment, index) =>
+          index === 0
+            ? {
+                ok: true as const,
+                attachmentId: attachment.attachmentId,
+                signedUrl: 'https://r2.example.com/ok',
+                key: 'good.pdf',
+                expiresAt: '2027-01-01T00:00:00.000Z',
+              }
+            : {
+                ok: false as const,
+                attachmentId: attachment.attachmentId,
+                error: { code: 'BAD_REQUEST', message: 'Attachment exceeds the maximum size' },
+              }
+        )
+      )
+    );
+    hoisted.uploadOne.mockImplementation(args => {
+      const key = args.presigned?.key ?? 'missing';
+      args.onAdmitted?.(key);
+      return Promise.resolve({ key });
+    });
+    const renderer = await mountHook();
+    await act(async () => {
+      await hookApi().addCandidates([
+        { name: 'a.pdf', uri: 'file:///cache/a.pdf' },
+        { name: 'b.pdf', uri: 'file:///cache/b.pdf' },
+      ]);
+      await settle();
+    });
+
+    expect(hoisted.uploadOne).toHaveBeenCalledTimes(1);
+    expect(hookApi().attachments[0]?.status).toBe('uploaded');
+    expect(hookApi().attachments[1]).toMatchObject({ status: 'error', terminal: true });
+    renderer.unmount();
+  });
+
+  it('marks chips uploading before the batch presign and releases a cancelled chip key when presign resolves', async () => {
+    const deferred = Promise.withResolvers<
+      {
+        ok: true;
+        attachmentId: string;
+        signedUrl: string;
+        key: string;
+        expiresAt: string;
+      }[]
+    >();
+    hoisted.presignAttachments.mockReturnValue(deferred.promise);
+    hoisted.uploadOne.mockImplementation(args => {
+      const key = args.presigned?.key ?? 'missing';
+      args.onAdmitted?.(key);
+      return Promise.resolve({ key });
+    });
+    const renderer = await mountHook();
+    await act(async () => {
+      await hookApi().addCandidates([
+        { name: 'a.pdf', uri: 'file:///cache/a.pdf' },
+        { name: 'b.pdf', uri: 'file:///cache/b.pdf' },
+      ]);
+    });
+
+    expect(hoisted.presignAttachments).toHaveBeenCalledTimes(1);
+    expect(hookApi().attachments.map(chip => chip.status)).toEqual(['uploading', 'uploading']);
+
+    const [first, second] = hookApi().attachments;
+    if (!first || !second) {
+      throw new Error('attachments missing');
+    }
+    await act(() => {
+      hookApi().removeAttachment(first.id);
+    });
+    await act(async () => {
+      deferred.resolve([
+        {
+          ok: true,
+          attachmentId: first.id,
+          signedUrl: 'https://r2.example.com/cancelled',
+          key: 'cancelled-key.pdf',
+          expiresAt: '2027-01-01T00:00:00.000Z',
+        },
+        {
+          ok: true,
+          attachmentId: second.id,
+          signedUrl: 'https://r2.example.com/kept',
+          key: 'kept-key.pdf',
+          expiresAt: '2027-01-01T00:00:00.000Z',
+        },
+      ]);
+      await settle();
+    });
+
+    expect(hoisted.releasePendingUploads).toHaveBeenCalledWith({
+      organizationId: undefined,
+      objectKeys: ['cancelled-key.pdf'],
+    });
+    expect(hoisted.uploadOne).toHaveBeenCalledTimes(1);
+    expect(hoisted.uploadOne.mock.calls[0]?.[0].presigned?.key).toBe('kept-key.pdf');
+    expect(hookApi().attachments).toHaveLength(1);
+    expect(hookApi().attachments[0]?.status).toBe('uploaded');
+    renderer.unmount();
   });
 });

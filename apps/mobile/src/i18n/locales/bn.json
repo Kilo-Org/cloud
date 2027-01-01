@@ -5555,7 +5555,22 @@
     "providerMetadataError": "প্রোভাইডারের বিবরণ লোড করা যায়নি।",
     "providerMetadataErrorDescription": "নীতিগত ব্যাজ ও সদর দপ্তর ফিল্টার দেখতে আবার চেষ্টা করুন।",
     "providerBadgeSafetyOnly": "শুধু নিরাপত্তা",
-    "providerBadgeByokRequired": "BYOK প্রয়োজন"
+    "providerBadgeByokRequired": "BYOK প্রয়োজন",
+    "providerDetails": "প্রোভাইডারের বিবরণ",
+    "providerDetailsA11y": "{{provider}}-এর বিস্তারিত খুলুন",
+    "providerDetailsEmpty": "এই প্রোভাইডারের জন্য কোনো মডেল নেই",
+    "providerDetailsEmptyDescription": "গেটওয়ে ক্যাটালগে এই প্রোভাইডারের কোনো মডেল নেই।",
+    "providerEnabled": "প্রতিষ্ঠানের জন্য চালু",
+    "providerToggleA11y": "এই প্রতিষ্ঠানে {{provider}} অনুমোদন করুন",
+    "providerModelsDescription": "এখানে কোনো মডেল চালু বা বন্ধ করলে, সেটি অফার করে এমন প্রতিটি প্রোভাইডারের ক্ষেত্রেই তা প্রযোজ্য হবে। প্রয়োগ করতে এই শিটটি বন্ধ করে সংরক্ষণ নির্বাচন করুন।",
+    "badgeZdr": "ZDR (শূন্য ডেটা রিটেনশন)",
+    "byokOnly": "শুধু BYOK",
+    "byokOnlyDescription": "প্রোভাইডারের জন্য আপনার প্রতিষ্ঠানের নিজস্ব API কী প্রয়োজন। আপনার ডেটা প্রোভাইডার কীভাবে পরিচালনা করবে, তা প্রোভাইডারের সাথে আপনার চুক্তি নির্ধারণ করে।",
+    "inferenceRegions": "ইনফারেন্স অঞ্চলসমূহ",
+    "selectAll": "সবগুলো নির্বাচন করুন",
+    "deselectAll": "সবগুলো নির্বাচন বাতিল করুন",
+    "modelToggleA11y": "{{model}} অনুমোদন করুন",
+    "pendingAutoEnable": "স্বয়ংক্রিয়ভাবে চালু হবে"
   },
   "settingsSearch": {
     "placeholder": "সেটিংস খুঁজুন",

@@ -5654,7 +5654,22 @@
     "providerMetadataError": "Detaliile furnizorului nu s-au putut încărca.",
     "providerMetadataErrorDescription": "Reîncercați pentru a vedea insignele privind politicile și filtrele pentru sediul central.",
     "providerBadgeSafetyOnly": "Doar siguranță",
-    "providerBadgeByokRequired": "BYOK obligatoriu"
+    "providerBadgeByokRequired": "BYOK obligatoriu",
+    "providerDetails": "Detalii furnizor",
+    "providerDetailsA11y": "Deschide detaliile {{provider}}",
+    "providerDetailsEmpty": "Nu există modele pentru acest furnizor",
+    "providerDetailsEmptyDescription": "Acest furnizor nu are modele în catalogul porții de acces.",
+    "providerEnabled": "Activat pentru organizație",
+    "providerToggleA11y": "Permiteți {{provider}} în această organizație",
+    "providerModelsDescription": "Activarea sau dezactivarea unui model aici se aplică fiecărui furnizor care îl oferă. Închideți această foaie și selectați Salvează pentru a aplica.",
+    "badgeZdr": "ZDR (fără retenție de date)",
+    "byokOnly": "Doar BYOK",
+    "byokOnlyDescription": "Necesită cheia API proprie a organizației dvs. pentru furnizor. Acordul dvs. cu furnizorul decide modul în care acesta vă gestionează datele.",
+    "inferenceRegions": "Regiuni de inferență",
+    "selectAll": "Selectați toate",
+    "deselectAll": "Deselectați toate",
+    "modelToggleA11y": "Permite {{model}}",
+    "pendingAutoEnable": "Se va activa automat"
   },
   "settingsSearch": {
     "placeholder": "Căutare preferințe",

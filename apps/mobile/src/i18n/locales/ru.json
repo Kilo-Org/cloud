@@ -5753,7 +5753,22 @@
     "providerMetadataError": "Не удалось загрузить сведения о провайдере.",
     "providerMetadataErrorDescription": "Повторите попытку, чтобы увидеть значки политик и фильтры по штаб-квартире.",
     "providerBadgeSafetyOnly": "Только безопасность",
-    "providerBadgeByokRequired": "Требуется BYOK"
+    "providerBadgeByokRequired": "Требуется BYOK",
+    "providerDetails": "Сведения о провайдере",
+    "providerDetailsA11y": "Открыть сведения о {{provider}}",
+    "providerDetailsEmpty": "Нет моделей для этого провайдера",
+    "providerDetailsEmptyDescription": "У этого провайдера нет моделей в каталоге шлюза.",
+    "providerEnabled": "Включено для организации",
+    "providerToggleA11y": "Разрешить {{provider}} в этой организации",
+    "providerModelsDescription": "Включение или отключение модели здесь применяется ко всем провайдерам, которые её предлагают. Закройте эту панель и нажмите «Сохранить», чтобы применить.",
+    "badgeZdr": "ZDR (нулевое хранение данных)",
+    "byokOnly": "Только BYOK",
+    "byokOnlyDescription": "Требуется собственный API-ключ вашей организации для этого провайдера. Ваше соглашение с провайдером определяет, как он обрабатывает ваши данные.",
+    "inferenceRegions": "Регионы инференса",
+    "selectAll": "Выбрать все",
+    "deselectAll": "Снять выбор со всех",
+    "modelToggleA11y": "Разрешить {{model}}",
+    "pendingAutoEnable": "Включится автоматически"
   },
   "settingsSearch": {
     "placeholder": "Поиск настроек",

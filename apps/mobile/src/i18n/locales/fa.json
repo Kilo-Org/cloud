@@ -5555,7 +5555,22 @@
     "providerMetadataError": "جزئیات ارائه‌دهنده بارگیری نشد.",
     "providerMetadataErrorDescription": "برای دیدن نشان‌های سیاست و فیلترهای دفتر مرکزی دوباره تلاش کنید.",
     "providerBadgeSafetyOnly": "فقط ایمنی",
-    "providerBadgeByokRequired": "BYOK الزامی است"
+    "providerBadgeByokRequired": "BYOK الزامی است",
+    "providerDetails": "جزئیات ارائه‌دهنده",
+    "providerDetailsA11y": "باز کردن جزئیات {{provider}}",
+    "providerDetailsEmpty": "هیچ مدلی برای این ارائه‌دهنده وجود ندارد",
+    "providerDetailsEmptyDescription": "این ارائه‌دهنده هیچ مدلی در کاتالوگ درگاه ندارد.",
+    "providerEnabled": "برای سازمان فعال است",
+    "providerToggleA11y": "مجاز کردن {{provider}} در این سازمان",
+    "providerModelsDescription": "فعال یا غیرفعال کردن یک مدل در اینجا روی هر ارائه‌دهنده‌ای که آن را ارائه می‌دهد اعمال می‌شود. این برگه را ببندید و برای اعمال، ذخیره را انتخاب کنید.",
+    "badgeZdr": "ZDR (عدم نگهداری داده)",
+    "byokOnly": "فقط BYOK",
+    "byokOnlyDescription": "به کلید API خود سازمان شما برای این ارائه‌دهنده نیاز دارد. توافق شما با ارائه‌دهنده تعیین می‌کند که با داده‌های شما چگونه رفتار کند.",
+    "inferenceRegions": "مناطق استنتاج",
+    "selectAll": "انتخاب همه",
+    "deselectAll": "لغو انتخاب همه",
+    "modelToggleA11y": "مجاز کردن {{model}}",
+    "pendingAutoEnable": "به‌طور خودکار روشن می‌شود"
   },
   "settingsSearch": {
     "placeholder": "جست‌وجوی تنظیمات دلخواه",

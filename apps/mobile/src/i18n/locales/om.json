@@ -5555,7 +5555,22 @@
     "providerMetadataError": "Odeeffannoon dhiyeessaa fe'uu hin dandeenye.",
     "providerMetadataErrorDescription": "Mallattoo imbaallaa fi filtariiwwan waajjira muummee ilaaluuf irra deebi'ii yaali.",
     "providerBadgeSafetyOnly": "Nageenya qofa",
-    "providerBadgeByokRequired": "BYOK barbaachisa"
+    "providerBadgeByokRequired": "BYOK barbaachisa",
+    "providerDetails": "Ibsa dhiyeessaa",
+    "providerDetailsA11y": "Bal'ina {{provider}} bani",
+    "providerDetailsEmpty": "Moodelaan dhiyeessaa kanaaf hin jiru",
+    "providerDetailsEmptyDescription": "Dhiyeessaan kun kaataalogii kallattii keessatti moodela hin qabu.",
+    "providerEnabled": "Dhaabbataaf hayyamame",
+    "providerToggleA11y": "{{provider}} dhaabbata kana keessatti hayyami",
+    "providerModelsDescription": "Moodela asitti banuun yookaan cufuun dhiyeessitoota isa dhiyeessan hunda irratti hojjeta. Fuula kana cufii Olkaa'i filadhu hojiirra oolchuuf.",
+    "badgeZdr": "ZDR (ragaa kuusuu zeeroo)",
+    "byokOnly": "BYOK qofa",
+    "byokOnlyDescription": "Dhiyeessaaf furtduu API dhuunfaa dhaabbata keetii barbaachisa. Waliigalteen kee dhiyeessaa wajjin odeeffannoo kee akkaataa inni itti bulchu murteessa.",
+    "inferenceRegions": "Naannoolee raawwii",
+    "selectAll": "Hunda filadhu",
+    "deselectAll": "Hunda filachuu dhiisi",
+    "modelToggleA11y": "{{model}} hayyami",
+    "pendingAutoEnable": "Ofumaa ni banama"
   },
   "settingsSearch": {
     "placeholder": "Barbaacha filannoowwanii",

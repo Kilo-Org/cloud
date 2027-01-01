@@ -5463,7 +5463,22 @@
     "providerMetadataError": "無法載入供應商詳細資料。",
     "providerMetadataErrorDescription": "重試即可查看政策徽章與總部篩選條件。",
     "providerBadgeSafetyOnly": "僅安全性",
-    "providerBadgeByokRequired": "需要 BYOK"
+    "providerBadgeByokRequired": "需要 BYOK",
+    "providerDetails": "供應商詳細資料",
+    "providerDetailsA11y": "開啟 {{provider}} 詳細資料",
+    "providerDetailsEmpty": "此供應商沒有模型",
+    "providerDetailsEmptyDescription": "此供應商在閘道目錄中沒有模型。",
+    "providerEnabled": "已為組織啟用",
+    "providerToggleA11y": "允許此組織使用 {{provider}}",
+    "providerModelsDescription": "在此啟用或停用模型會套用至所有提供該模型的供應商。請關閉此面板並選取「儲存」以套用。",
+    "badgeZdr": "ZDR（零資料保留）",
+    "byokOnly": "僅限 BYOK",
+    "byokOnlyDescription": "需要您組織自己的供應商 API 金鑰。資料的處理方式由您與供應商的協議決定。",
+    "inferenceRegions": "推論區域",
+    "selectAll": "全選",
+    "deselectAll": "取消全選",
+    "modelToggleA11y": "允許 {{model}}",
+    "pendingAutoEnable": "將自動開啟"
   },
   "settingsSearch": {
     "placeholder": "搜尋偏好設定",

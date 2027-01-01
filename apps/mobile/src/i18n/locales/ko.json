@@ -5461,7 +5461,22 @@
     "providerMetadataError": "공급자 세부 정보를 불러오지 못했습니다.",
     "providerMetadataErrorDescription": "정책 배지와 본사 필터를 보려면 다시 시도하세요.",
     "providerBadgeSafetyOnly": "안전 전용",
-    "providerBadgeByokRequired": "BYOK 필요"
+    "providerBadgeByokRequired": "BYOK 필요",
+    "providerDetails": "공급자 세부 정보",
+    "providerDetailsA11y": "{{provider}} 세부 정보 열기",
+    "providerDetailsEmpty": "이 공급자에 모델이 없습니다",
+    "providerDetailsEmptyDescription": "이 공급자는 게이트웨이 카탈로그에 모델이 없습니다.",
+    "providerEnabled": "조직에서 사용 설정됨",
+    "providerToggleA11y": "이 조직에서 {{provider}} 허용",
+    "providerModelsDescription": "여기에서 모델을 켜거나 끄면 해당 모델을 제공하는 모든 공급자에 적용됩니다. 이 시트를 닫고 저장을 선택해 적용하세요.",
+    "badgeZdr": "ZDR(데이터 보존 없음)",
+    "byokOnly": "BYOK 전용",
+    "byokOnlyDescription": "공급자에 대해 조직 자체의 API 키가 필요합니다. 데이터 처리 방식은 공급자와의 계약에 따라 결정됩니다.",
+    "inferenceRegions": "추론 리전",
+    "selectAll": "모두 선택",
+    "deselectAll": "모두 선택 해제",
+    "modelToggleA11y": "{{model}} 허용",
+    "pendingAutoEnable": "자동으로 켜짐"
   },
   "settingsSearch": {
     "placeholder": "환경설정 검색",

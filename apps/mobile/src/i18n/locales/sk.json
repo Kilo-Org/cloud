@@ -5753,7 +5753,22 @@
     "providerMetadataError": "Podrobnosti poskytovateľa sa nepodarilo načítať.",
     "providerMetadataErrorDescription": "Skúste to znova, aby sa zobrazili štítky politík a filtre sídla.",
     "providerBadgeSafetyOnly": "Iba bezpečnosť",
-    "providerBadgeByokRequired": "Vyžaduje sa BYOK"
+    "providerBadgeByokRequired": "Vyžaduje sa BYOK",
+    "providerDetails": "Podrobnosti poskytovateľa",
+    "providerDetailsA11y": "Otvoriť podrobnosti o {{provider}}",
+    "providerDetailsEmpty": "Žiadne modely pre tohto poskytovateľa",
+    "providerDetailsEmptyDescription": "Tento poskytovateľ nemá žiadne modely v katalógu brány.",
+    "providerEnabled": "Zapnuté pre organizáciu",
+    "providerToggleA11y": "Povoliť {{provider}} v tejto organizácii",
+    "providerModelsDescription": "Zapnutie alebo vypnutie modelu tu platí pre každého poskytovateľa, ktorý ho ponúka. Zatvorte tento panel a zmeny použite výberom položky Uložiť.",
+    "badgeZdr": "ZDR (nulové uchovávanie údajov)",
+    "byokOnly": "Iba BYOK",
+    "byokOnlyDescription": "Vyžaduje vlastný kľúč API vašej organizácie pre tohto poskytovateľa. O tom, ako nakladá s vašimi údajmi, rozhoduje vaša dohoda s poskytovateľom.",
+    "inferenceRegions": "Regióny inferencie",
+    "selectAll": "Vybrať všetko",
+    "deselectAll": "Odznačiť všetko",
+    "modelToggleA11y": "Povoliť {{model}}",
+    "pendingAutoEnable": "Zapne sa automaticky"
   },
   "settingsSearch": {
     "placeholder": "Hľadať predvoľby",

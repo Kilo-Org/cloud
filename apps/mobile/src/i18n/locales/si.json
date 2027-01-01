@@ -5555,7 +5555,22 @@
     "providerMetadataError": "සපයන්නාගේ විස්තර පූරණය කළ නොහැකි විය.",
     "providerMetadataErrorDescription": "ප්‍රතිපත්ති ලාංඡන සහ ප්‍රධාන කාර්යාල පෙරහන් බැලීමට නැවත උත්සාහ කරන්න.",
     "providerBadgeSafetyOnly": "ආරක්ෂාව පමණි",
-    "providerBadgeByokRequired": "BYOK අවශ්‍යයි"
+    "providerBadgeByokRequired": "BYOK අවශ්‍යයි",
+    "providerDetails": "සපයන්නාගේ විස්තර",
+    "providerDetailsA11y": "{{provider}} විස්තර විවෘත කරන්න",
+    "providerDetailsEmpty": "මෙම සපයන්නා සඳහා ආකෘති නැත",
+    "providerDetailsEmptyDescription": "මෙම සපයන්නාට ද්වාර නාමාවලියේ ආකෘති නැත.",
+    "providerEnabled": "සංවිධානය සඳහා සක්‍රීයයි",
+    "providerToggleA11y": "මෙම සංවිධානය තුළ {{provider}} සඳහා ඉඩ දෙන්න",
+    "providerModelsDescription": "මෙහි ආකෘතියක් සක්‍රිය හෝ ක්‍රියා විරහිත කිරීම එය සපයන සෑම සපයන්නෙකුටම බලපායි. යෙදීමට මෙම පත්‍රිකාව වසා සුරකින්න තෝරන්න.",
+    "badgeZdr": "ZDR (දත්ත රඳවා නොගැනීම)",
+    "byokOnly": "BYOK පමණි",
+    "byokOnlyDescription": "සපයන්නා සඳහා ඔබේ සංවිධානයේම API යතුරක් අවශ්‍ය වේ. එය ඔබේ දත්ත හසුරුවන ආකාරය ඔබ සපයන්නා සමඟ ඇති ගිවිසුම තීරණය කරයි.",
+    "inferenceRegions": "අනුමාන කලාප",
+    "selectAll": "සියල්ල තෝරන්න",
+    "deselectAll": "සියල්ල තේරීම ඉවත් කරන්න",
+    "modelToggleA11y": "{{model}} සඳහා ඉඩ දෙන්න",
+    "pendingAutoEnable": "ස්වයංක්‍රීයව සක්‍රීය වනු ඇත"
   },
   "settingsSearch": {
     "placeholder": "මනාප සොයන්න",

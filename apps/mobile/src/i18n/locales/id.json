@@ -5466,7 +5466,22 @@
     "providerMetadataError": "Detail penyedia tidak dapat dimuat.",
     "providerMetadataErrorDescription": "Coba lagi untuk melihat lencana kebijakan dan filter kantor pusat.",
     "providerBadgeSafetyOnly": "Hanya keamanan",
-    "providerBadgeByokRequired": "BYOK diperlukan"
+    "providerBadgeByokRequired": "BYOK diperlukan",
+    "providerDetails": "Detail penyedia",
+    "providerDetailsA11y": "Buka detail {{provider}}",
+    "providerDetailsEmpty": "Tidak ada model untuk penyedia ini",
+    "providerDetailsEmptyDescription": "Penyedia ini tidak memiliki model di katalog gerbang.",
+    "providerEnabled": "Diaktifkan untuk organisasi",
+    "providerToggleA11y": "Izinkan {{provider}} di organisasi ini",
+    "providerModelsDescription": "Mengaktifkan atau menonaktifkan model di sini berlaku untuk setiap penyedia yang menawarkannya. Tutup lembar ini dan pilih Simpan untuk menerapkan.",
+    "badgeZdr": "ZDR (retensi data nol)",
+    "byokOnly": "Hanya BYOK",
+    "byokOnlyDescription": "Memerlukan kunci API milik organisasi Anda untuk penyedia ini. Perjanjian Anda dengan penyedia menentukan cara mereka menangani data Anda.",
+    "inferenceRegions": "Wilayah inferensi",
+    "selectAll": "Pilih semua",
+    "deselectAll": "Batal pilih semua",
+    "modelToggleA11y": "Izinkan {{model}}",
+    "pendingAutoEnable": "Akan diaktifkan secara otomatis"
   },
   "settingsSearch": {
     "placeholder": "Cari preferensi",

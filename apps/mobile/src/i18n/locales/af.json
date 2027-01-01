@@ -5555,7 +5555,22 @@
     "providerMetadataError": "Verskafferdetails kon nie laai nie.",
     "providerMetadataErrorDescription": "Probeer weer om beleidskentekens en hoofkantoorfilters te sien.",
     "providerBadgeSafetyOnly": "Slegs veiligheid",
-    "providerBadgeByokRequired": "BYOK vereis"
+    "providerBadgeByokRequired": "BYOK vereis",
+    "providerDetails": "Verskafferdetails",
+    "providerDetailsA11y": "Maak die besonderhede van {{provider}} oop",
+    "providerDetailsEmpty": "Geen modelle vir hierdie verskaffer nie",
+    "providerDetailsEmptyDescription": "Hierdie verskaffer het geen modelle in die gateway-katalogus nie.",
+    "providerEnabled": "Aangeskakel vir organisasie",
+    "providerToggleA11y": "Laat {{provider}} in hierdie organisasie toe",
+    "providerModelsDescription": "As jy 'n model hier aan- of afskakel, geld dit vir elke verskaffer wat dit bied. Maak hierdie blad toe en kies Stoor om dit toe te pas.",
+    "badgeZdr": "ZDR (nul databewaring)",
+    "byokOnly": "Slegs BYOK",
+    "byokOnlyDescription": "Benodig jou organisasie se eie API-sleutel vir die verskaffer. Jou ooreenkoms met die verskaffer bepaal hoe dit jou data hanteer.",
+    "inferenceRegions": "Inferensiestreke",
+    "selectAll": "Kies alles",
+    "deselectAll": "Ontkies alles",
+    "modelToggleA11y": "Laat {{model}} toe",
+    "pendingAutoEnable": "Sal outomaties aanskakel"
   },
   "settingsSearch": {
     "placeholder": "Soek voorkeure",

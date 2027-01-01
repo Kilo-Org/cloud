@@ -5555,7 +5555,22 @@
     "providerMetadataError": "Tsy afaka nampiditra ny antsipirian'ny mpamatsy.",
     "providerMetadataErrorDescription": "Andramo indray mba hahitana ny marika politika sy ny sivana foibe.",
     "providerBadgeSafetyOnly": "Fiarovana ihany",
-    "providerBadgeByokRequired": "Ilaina ny BYOK"
+    "providerBadgeByokRequired": "Ilaina ny BYOK",
+    "providerDetails": "Antsipiriany momba ny mpamatsy",
+    "providerDetailsA11y": "Sokafy ny antsipirian'ny {{provider}}",
+    "providerDetailsEmpty": "Tsy misy modely ho an'ity mpamatsy ity",
+    "providerDetailsEmptyDescription": "Tsy manana modely ao amin'ny katalaogin'ny vavahady ity mpamatsy ity.",
+    "providerEnabled": "Avela ho an'ny fikambanana",
+    "providerToggleA11y": "Avelao ny {{provider}} amin'ity fikambanana ity",
+    "providerModelsDescription": "Ny famelana na fanakanana modely eto dia mihatra amin'ny mpamatsy rehetra manolotra azy. Akatona ity takelaka ity ary safidio ny Tehirizo mba hampiharina.",
+    "badgeZdr": "ZDR (tsy fitahirizana angona)",
+    "byokOnly": "BYOK ihany",
+    "byokOnlyDescription": "Mila fanalahidin'ny API an'ny fikambananareo manokana ho an'ny mpamatsy. Ny fifanarahanao amin'ny mpamatsy no mamaritra ny fomba itantanany ny angonao.",
+    "inferenceRegions": "Faritra fanodinana",
+    "selectAll": "Safidio daholo",
+    "deselectAll": "Esory daholo",
+    "modelToggleA11y": "Avelao hiasa {{model}}",
+    "pendingAutoEnable": "Hivelona ho azy"
   },
   "settingsSearch": {
     "placeholder": "Karohy ny safidy",

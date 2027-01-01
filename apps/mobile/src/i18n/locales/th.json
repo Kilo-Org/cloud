@@ -5464,7 +5464,22 @@
     "providerMetadataError": "ไม่สามารถโหลดรายละเอียดผู้ให้บริการได้",
     "providerMetadataErrorDescription": "ลองอีกครั้งเพื่อดูป้ายนโยบายและตัวกรองสำนักงานใหญ่",
     "providerBadgeSafetyOnly": "เฉพาะความปลอดภัย",
-    "providerBadgeByokRequired": "ต้องใช้ BYOK"
+    "providerBadgeByokRequired": "ต้องใช้ BYOK",
+    "providerDetails": "รายละเอียดผู้ให้บริการ",
+    "providerDetailsA11y": "เปิดรายละเอียด {{provider}}",
+    "providerDetailsEmpty": "ไม่มีโมเดลสำหรับผู้ให้บริการนี้",
+    "providerDetailsEmptyDescription": "ผู้ให้บริการนี้ไม่มีโมเดลในแค็ตตาล็อกเกตเวย์",
+    "providerEnabled": "เปิดใช้งานสำหรับองค์กร",
+    "providerToggleA11y": "อนุญาต {{provider}} ในองค์กรนี้",
+    "providerModelsDescription": "การเปิดหรือปิดใช้งานโมเดลที่นี่จะมีผลกับผู้ให้บริการทุกรายที่มีโมเดลนั้น ปิดแผงนี้แล้วเลือกบันทึกเพื่อนำไปใช้",
+    "badgeZdr": "ZDR (ไม่เก็บข้อมูล)",
+    "byokOnly": "เฉพาะ BYOK",
+    "byokOnlyDescription": "ต้องใช้คีย์ API ขององค์กรคุณเองสำหรับผู้ให้บริการนี้ ข้อตกลงของคุณกับผู้ให้บริการจะเป็นตัวกำหนดวิธีจัดการข้อมูลของคุณ",
+    "inferenceRegions": "ภูมิภาคการอนุมาน",
+    "selectAll": "เลือกทั้งหมด",
+    "deselectAll": "ยกเลิกเลือกทั้งหมด",
+    "modelToggleA11y": "อนุญาต {{model}}",
+    "pendingAutoEnable": "จะเปิดใช้งานโดยอัตโนมัติ"
   },
   "settingsSearch": {
     "placeholder": "ค้นหาการตั้งค่า",

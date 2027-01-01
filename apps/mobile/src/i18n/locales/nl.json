@@ -5555,7 +5555,22 @@
     "providerMetadataError": "Aanbiederdetails konden niet worden geladen.",
     "providerMetadataErrorDescription": "Probeer het opnieuw om beleidsbadges en hoofdkantoorfilters te zien.",
     "providerBadgeSafetyOnly": "Alleen veiligheid",
-    "providerBadgeByokRequired": "BYOK vereist"
+    "providerBadgeByokRequired": "BYOK vereist",
+    "providerDetails": "Aanbiedergegevens",
+    "providerDetailsA11y": "Details van {{provider}} openen",
+    "providerDetailsEmpty": "Geen modellen voor deze aanbieder",
+    "providerDetailsEmptyDescription": "Deze aanbieder heeft geen modellen in de catalogus van de toegangspoort.",
+    "providerEnabled": "Ingeschakeld voor de organisatie",
+    "providerToggleA11y": "{{provider}} toestaan in deze organisatie",
+    "providerModelsDescription": "Als je een model hier in- of uitschakelt, geldt dat voor elke aanbieder die het aanbiedt. Sluit dit venster en selecteer Opslaan om toe te passen.",
+    "badgeZdr": "ZDR (geen gegevensbewaring)",
+    "byokOnly": "Alleen BYOK",
+    "byokOnlyDescription": "Vereist de eigen API-sleutel van je organisatie voor de aanbieder. Je overeenkomst met de aanbieder bepaalt hoe deze met je gegevens omgaat.",
+    "inferenceRegions": "Inferentieregio's",
+    "selectAll": "Alles selecteren",
+    "deselectAll": "Alles deselecteren",
+    "modelToggleA11y": "{{model}} toestaan",
+    "pendingAutoEnable": "Wordt automatisch ingeschakeld"
   },
   "settingsSearch": {
     "placeholder": "Voorkeuren zoeken",

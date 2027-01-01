@@ -5555,7 +5555,22 @@
     "providerMetadataError": "ಪೂರೈಕೆದಾರರ ವಿವರಗಳನ್ನು ಲೋಡ್ ಮಾಡಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ.",
     "providerMetadataErrorDescription": "ನೀತಿ ಬ್ಯಾಡ್ಜ್‌ಗಳು ಮತ್ತು ಪ್ರಧಾನ ಕಚೇರಿ ಫಿಲ್ಟರ್‌ಗಳನ್ನು ನೋಡಲು ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ.",
     "providerBadgeSafetyOnly": "ಸುರಕ್ಷತೆ ಮಾತ್ರ",
-    "providerBadgeByokRequired": "BYOK ಅಗತ್ಯವಿದೆ"
+    "providerBadgeByokRequired": "BYOK ಅಗತ್ಯವಿದೆ",
+    "providerDetails": "ಪೂರೈಕೆದಾರರ ವಿವರಗಳು",
+    "providerDetailsA11y": "{{provider}} ವಿವರಗಳನ್ನು ತೆರೆಯಿರಿ",
+    "providerDetailsEmpty": "ಈ ಪೂರೈಕೆದಾರರಿಗೆ ಯಾವುದೇ ಮಾದರಿಗಳಿಲ್ಲ",
+    "providerDetailsEmptyDescription": "ಈ ಪೂರೈಕೆದಾರರಿಗೆ ಪ್ರವೇಶದ್ವಾರ ಕ್ಯಾಟಲಾಗ್‌ನಲ್ಲಿ ಯಾವುದೇ ಮಾದರಿಗಳಿಲ್ಲ.",
+    "providerEnabled": "ಸಂಸ್ಥೆಗೆ ಸಕ್ರಿಯಗೊಳಿಸಲಾಗಿದೆ",
+    "providerToggleA11y": "ಈ ಸಂಸ್ಥೆಯಲ್ಲಿ {{provider}} ಅನ್ನು ಅನುಮತಿಸಿ",
+    "providerModelsDescription": "ಇಲ್ಲಿ ಮಾದರಿಯನ್ನು ಸಕ್ರಿಯಗೊಳಿಸುವುದು ಅಥವಾ ನಿಷ್ಕ್ರಿಯಗೊಳಿಸುವುದು ಅದನ್ನು ನೀಡುವ ಪ್ರತಿ ಪೂರೈಕೆದಾರರಿಗೂ ಅನ್ವಯಿಸುತ್ತದೆ. ಅನ್ವಯಿಸಲು ಈ ಶೀಟ್ ಅನ್ನು ಮುಚ್ಚಿ ಮತ್ತು ಉಳಿಸಿ ಆಯ್ಕೆಮಾಡಿ.",
+    "badgeZdr": "ZDR (ಶೂನ್ಯ ಡೇಟಾ ಧಾರಣೆ)",
+    "byokOnly": "BYOK ಮಾತ್ರ",
+    "byokOnlyDescription": "ಪೂರೈಕೆದಾರರಿಗಾಗಿ ನಿಮ್ಮ ಸಂಸ್ಥೆಯ ಸ್ವಂತ API ಕೀ ಅಗತ್ಯವಿದೆ. ನಿಮ್ಮ ಡೇಟಾವನ್ನು ಅದು ಹೇಗೆ ನಿರ್ವಹಿಸುತ್ತದೆ ಎಂಬುದನ್ನು ಪೂರೈಕೆದಾರರೊಂದಿಗಿನ ನಿಮ್ಮ ಒಪ್ಪಂದ ನಿರ್ಧರಿಸುತ್ತದೆ.",
+    "inferenceRegions": "ಇನ್ಫರೆನ್ಸ್ ಪ್ರದೇಶಗಳು",
+    "selectAll": "ಎಲ್ಲವನ್ನೂ ಆಯ್ಕೆಮಾಡಿ",
+    "deselectAll": "ಎಲ್ಲವನ್ನೂ ಆಯ್ಕೆ ತೆಗೆದುಹಾಕಿ",
+    "modelToggleA11y": "{{model}} ಅನ್ನು ಅನುಮತಿಸಿ",
+    "pendingAutoEnable": "ಸ್ವಯಂಚಾಲಿತವಾಗಿ ಆನ್ ಆಗುತ್ತದೆ"
   },
   "settingsSearch": {
     "placeholder": "ಆದ್ಯತೆಗಳನ್ನು ಹುಡುಕಿ",

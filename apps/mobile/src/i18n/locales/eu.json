@@ -5555,7 +5555,22 @@
     "providerMetadataError": "Ezin izan dira hornitzailearen xehetasunak kargatu.",
     "providerMetadataErrorDescription": "Saiatu berriro politika-bereizgarriak eta egoitza nagusiaren iragazkiak ikusteko.",
     "providerBadgeSafetyOnly": "Segurtasuna soilik",
-    "providerBadgeByokRequired": "BYOK beharrezkoa"
+    "providerBadgeByokRequired": "BYOK beharrezkoa",
+    "providerDetails": "Hornitzailearen xehetasunak",
+    "providerDetailsA11y": "Ireki {{provider}} hornitzailearen xehetasunak",
+    "providerDetailsEmpty": "Ez dago eredurik hornitzaile honentzat",
+    "providerDetailsEmptyDescription": "Hornitzaile honek ez du eredurik atebide-katalogoan.",
+    "providerEnabled": "Erakunderako gaituta",
+    "providerToggleA11y": "Baimendu {{provider}} erakunde honetan",
+    "providerModelsDescription": "Hemen eredu bat gaitzeak edo desgaitzeak hura eskaintzen duen hornitzaile guztiei eragiten die. Itxi orri hau eta hautatu Gorde aplikatzeko.",
+    "badgeZdr": "ZDR (zero datu-atxikipena)",
+    "byokOnly": "BYOK soilik",
+    "byokOnlyDescription": "Zure erakundearen API gako propioa behar du hornitzailearentzat. Hornitzailearekin duzun akordioak erabakitzen du nola kudeatzen dituen zure datuak.",
+    "inferenceRegions": "Inferentzia-eskualdeak",
+    "selectAll": "Hautatu guztiak",
+    "deselectAll": "Deshautatu guztiak",
+    "modelToggleA11y": "Baimendu {{model}}",
+    "pendingAutoEnable": "Automatikoki aktibatuko da"
   },
   "settingsSearch": {
     "placeholder": "Hobespenen bilaketa",

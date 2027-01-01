@@ -5555,7 +5555,22 @@
     "providerMetadataError": "პროვაიდერის დეტალები ვერ ჩაიტვირთა.",
     "providerMetadataErrorDescription": "ხელახლა სცადეთ პოლიტიკის ნიშნებისა და სათავო ოფისის ფილტრების სანახავად.",
     "providerBadgeSafetyOnly": "მხოლოდ უსაფრთხოება",
-    "providerBadgeByokRequired": "BYOK საჭიროა"
+    "providerBadgeByokRequired": "BYOK საჭიროა",
+    "providerDetails": "პროვაიდერის დეტალები",
+    "providerDetailsA11y": "{{provider}}-ის დეტალების გახსნა",
+    "providerDetailsEmpty": "ამ პროვაიდერისთვის მოდელები არ არის",
+    "providerDetailsEmptyDescription": "ამ პროვაიდერს გეითვეის კატალოგში მოდელები არ აქვს.",
+    "providerEnabled": "ორგანიზაციისთვის ჩართულია",
+    "providerToggleA11y": "{{provider}}-ის დაშვება ამ ორგანიზაციაში",
+    "providerModelsDescription": "მოდელის ჩართვა ან გამორთვა აქ ვრცელდება ყველა პროვაიდერზე, რომელიც მას გვთავაზობს. დახურეთ ეს პანელი და აირჩიეთ შენახვა გამოსაყენებლად.",
+    "badgeZdr": "ZDR (მონაცემთა ნულოვანი შენახვა)",
+    "byokOnly": "მხოლოდ BYOK",
+    "byokOnlyDescription": "საჭიროებს თქვენი ორგანიზაციის საკუთარ API გასაღებს ამ პროვაიდერისთვის. თქვენი შეთანხმება პროვაიდერთან განსაზღვრავს, როგორ ეპყრობა ის თქვენს მონაცემებს.",
+    "inferenceRegions": "ინფერენსის რეგიონები",
+    "selectAll": "ყველას მონიშვნა",
+    "deselectAll": "ყველას მონიშვნის მოხსნა",
+    "modelToggleA11y": "{{model}}-ის დაშვება",
+    "pendingAutoEnable": "ავტომატურად ჩაირთვება"
   },
   "settingsSearch": {
     "placeholder": "პარამეტრების ძებნა",

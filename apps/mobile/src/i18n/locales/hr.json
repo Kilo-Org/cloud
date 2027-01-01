@@ -5654,7 +5654,22 @@
     "providerMetadataError": "Nije moguće učitati pojedinosti pružatelja.",
     "providerMetadataErrorDescription": "Pokušajte ponovno kako biste vidjeli oznake politike i filtre sjedišta.",
     "providerBadgeSafetyOnly": "Samo sigurnost",
-    "providerBadgeByokRequired": "Potreban BYOK"
+    "providerBadgeByokRequired": "Potreban BYOK",
+    "providerDetails": "Pojedinosti pružatelja",
+    "providerDetailsA11y": "Otvori pojedinosti za {{provider}}",
+    "providerDetailsEmpty": "Nema modela za ovog pružatelja",
+    "providerDetailsEmptyDescription": "Ovaj pružatelj nema modela u katalogu pristupnika.",
+    "providerEnabled": "Omogućeno za organizaciju",
+    "providerToggleA11y": "Dopusti {{provider}} u ovoj organizaciji",
+    "providerModelsDescription": "Omogućavanje ili onemogućavanje modela ovdje primjenjuje se na svakog pružatelja koji ga nudi. Zatvorite ovaj panel i odaberite Spremi za primjenu.",
+    "badgeZdr": "ZDR (bez zadržavanja podataka)",
+    "byokOnly": "Samo BYOK",
+    "byokOnlyDescription": "Potreban je vlastiti API ključ vaše organizacije za pružatelja. Vaš ugovor s pružateljem određuje kako postupa s vašim podacima.",
+    "inferenceRegions": "Regije zaključivanja",
+    "selectAll": "Odaberi sve",
+    "deselectAll": "Odznači sve",
+    "modelToggleA11y": "Dopusti {{model}}",
+    "pendingAutoEnable": "Automatski će se uključiti"
   },
   "settingsSearch": {
     "placeholder": "Pretraga postavki",

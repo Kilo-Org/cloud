@@ -5555,7 +5555,22 @@
     "providerMetadataError": "Нийлүүлэгчийн дэлгэрэнгүй мэдээллийг ачаалж чадсангүй.",
     "providerMetadataErrorDescription": "Бодлогын тэмдэг болон төв байрны шүүлтүүрийг харахын тулд дахин оролдоно уу.",
     "providerBadgeSafetyOnly": "Зөвхөн аюулгүй байдал",
-    "providerBadgeByokRequired": "BYOK шаардлагатай"
+    "providerBadgeByokRequired": "BYOK шаардлагатай",
+    "providerDetails": "Нийлүүлэгчийн дэлгэрэнгүй мэдээлэл",
+    "providerDetailsA11y": "{{provider}}-ийн дэлгэрэнгүй мэдээллийг нээх",
+    "providerDetailsEmpty": "Энэ нийлүүлэгчид загвар байхгүй",
+    "providerDetailsEmptyDescription": "Энэ нийлүүлэгч гарцын каталогт загваргүй байна.",
+    "providerEnabled": "Байгууллагад идэвхжсэн",
+    "providerToggleA11y": "Энэ байгууллагад {{provider}}-г зөвшөөрөх",
+    "providerModelsDescription": "Энд загварыг идэвхжүүлэх эсвэл унтраах нь түүнийг санал болгодог бүх нийлүүлэгчид хамаарна. Энэ хуудсыг хааж, хэрэглэхийн тулд Хадгалах товчийг сонгоно уу.",
+    "badgeZdr": "ZDR (өгөгдөл хадгалахгүй байх)",
+    "byokOnly": "Зөвхөн BYOK",
+    "byokOnlyDescription": "Нийлүүлэгчид зориулсан танай байгууллагын өөрийн API түлхүүр шаардлагатай. Таны нийлүүлэгчтэй хийсэн гэрээ таны өгөгдлийг хэрхэн боловсруулахыг тодорхойлно.",
+    "inferenceRegions": "Дүгнэлт гаргах бүсүүд",
+    "selectAll": "Бүгдийг сонгох",
+    "deselectAll": "Бүгдийг сонгохгүй",
+    "modelToggleA11y": "{{model}}-г зөвшөөрөх",
+    "pendingAutoEnable": "Автоматаар асаана"
   },
   "settingsSearch": {
     "placeholder": "Тохиргоо хайх",

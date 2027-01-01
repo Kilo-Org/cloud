@@ -5753,7 +5753,22 @@
     "providerMetadataError": "Nie udało się wczytać szczegółów dostawcy.",
     "providerMetadataErrorDescription": "Spróbuj ponownie, aby zobaczyć plakietki zasad i filtry siedzib.",
     "providerBadgeSafetyOnly": "Tylko bezpieczeństwo",
-    "providerBadgeByokRequired": "Wymagane BYOK"
+    "providerBadgeByokRequired": "Wymagane BYOK",
+    "providerDetails": "Szczegóły dostawcy",
+    "providerDetailsA11y": "Otwórz szczegóły {{provider}}",
+    "providerDetailsEmpty": "Brak modeli dla tego dostawcy",
+    "providerDetailsEmptyDescription": "Ten dostawca nie ma modeli w katalogu bramy.",
+    "providerEnabled": "Włączony dla organizacji",
+    "providerToggleA11y": "Zezwól na {{provider}} w tej organizacji",
+    "providerModelsDescription": "Włączenie lub wyłączenie modelu w tym miejscu ma zastosowanie do każdego dostawcy, który go oferuje. Zamknij ten panel i wybierz Zapisz, aby zastosować zmiany.",
+    "badgeZdr": "ZDR (brak przechowywania danych)",
+    "byokOnly": "Tylko BYOK",
+    "byokOnlyDescription": "Wymaga własnego klucza API Twojej organizacji dla dostawcy. Umowa z dostawcą określa, w jaki sposób obchodzi się on z Twoimi danymi.",
+    "inferenceRegions": "Regiony wnioskowania",
+    "selectAll": "Zaznacz wszystkie",
+    "deselectAll": "Odznacz wszystkie",
+    "modelToggleA11y": "Zezwól na {{model}}",
+    "pendingAutoEnable": "Włączy się automatycznie"
   },
   "settingsSearch": {
     "placeholder": "Szukaj w preferencjach",

@@ -5951,7 +5951,22 @@
     "providerMetadataError": "تعذّر تحميل تفاصيل المزوّد.",
     "providerMetadataErrorDescription": "أعد المحاولة لعرض شارات السياسات وعوامل تصفية المقر الرئيسي.",
     "providerBadgeSafetyOnly": "السلامة فقط",
-    "providerBadgeByokRequired": "BYOK مطلوب"
+    "providerBadgeByokRequired": "BYOK مطلوب",
+    "providerDetails": "تفاصيل المزوّد",
+    "providerDetailsA11y": "فتح تفاصيل {{provider}}",
+    "providerDetailsEmpty": "لا توجد نماذج لهذا المزوّد",
+    "providerDetailsEmptyDescription": "لا يحتوي هذا المزوّد على نماذج في كتالوج البوابة.",
+    "providerEnabled": "مفعّل للمؤسسة",
+    "providerToggleA11y": "السماح بـ {{provider}} في هذه المؤسسة",
+    "providerModelsDescription": "تفعيل نموذج هنا أو تعطيله يُطبَّق على كل مزوّد يقدّمه. أغلق هذه اللوحة واختر حفظ للتطبيق.",
+    "badgeZdr": "ZDR (عدم الاحتفاظ بالبيانات)",
+    "byokOnly": "BYOK فقط",
+    "byokOnlyDescription": "يتطلب مفتاح API الخاص بمؤسستك لهذا المزوّد. تحدد اتفاقيتك مع المزوّد كيفية تعامله مع بياناتك.",
+    "inferenceRegions": "مناطق الاستدلال",
+    "selectAll": "تحديد الكل",
+    "deselectAll": "إلغاء تحديد الكل",
+    "modelToggleA11y": "السماح بـ{{model}}",
+    "pendingAutoEnable": "سيُفعَّل تلقائيًا"
   },
   "settingsSearch": {
     "placeholder": "البحث في الإعدادات",

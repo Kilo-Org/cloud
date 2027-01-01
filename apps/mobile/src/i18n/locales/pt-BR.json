@@ -5753,7 +5753,22 @@
     "providerMetadataError": "Não foi possível carregar os detalhes do provedor.",
     "providerMetadataErrorDescription": "Tente novamente para ver os selos de política e os filtros de sede.",
     "providerBadgeSafetyOnly": "Somente segurança",
-    "providerBadgeByokRequired": "BYOK obrigatório"
+    "providerBadgeByokRequired": "BYOK obrigatório",
+    "providerDetails": "Detalhes do provedor",
+    "providerDetailsA11y": "Abrir detalhes de {{provider}}",
+    "providerDetailsEmpty": "Nenhum modelo para este provedor",
+    "providerDetailsEmptyDescription": "Este provedor não tem modelos no catálogo do portal.",
+    "providerEnabled": "Ativado para a organização",
+    "providerToggleA11y": "Permitir {{provider}} nesta organização",
+    "providerModelsDescription": "Ativar ou desativar um modelo aqui se aplica a todos os provedores que o oferecem. Feche esta folha e selecione Salvar para aplicar.",
+    "badgeZdr": "ZDR (retenção zero de dados)",
+    "byokOnly": "Somente BYOK",
+    "byokOnlyDescription": "Requer a chave de API da própria organização para o provedor. O acordo com o provedor define como ele trata seus dados.",
+    "inferenceRegions": "Regiões de inferência",
+    "selectAll": "Selecionar tudo",
+    "deselectAll": "Desmarcar tudo",
+    "modelToggleA11y": "Permitir {{model}}",
+    "pendingAutoEnable": "Será ativado automaticamente"
   },
   "settingsSearch": {
     "placeholder": "Pesquisar preferências",

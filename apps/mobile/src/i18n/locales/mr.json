@@ -5555,7 +5555,22 @@
     "providerMetadataError": "प्रदात्याचे तपशील लोड होऊ शकले नाहीत.",
     "providerMetadataErrorDescription": "धोरण बॅज आणि मुख्यालय फिल्टर पाहण्यासाठी पुन्हा प्रयत्न करा.",
     "providerBadgeSafetyOnly": "केवळ सुरक्षितता",
-    "providerBadgeByokRequired": "BYOK आवश्यक"
+    "providerBadgeByokRequired": "BYOK आवश्यक",
+    "providerDetails": "प्रदात्याचा तपशील",
+    "providerDetailsA11y": "{{provider}} चे तपशील उघडा",
+    "providerDetailsEmpty": "या प्रदात्यासाठी कोणतेही मॉडेल नाही",
+    "providerDetailsEmptyDescription": "या प्रदात्याकडे गेटवे कॅटलॉगमध्ये कोणतेही मॉडेल नाही.",
+    "providerEnabled": "संस्थेसाठी चालू",
+    "providerToggleA11y": "या संस्थेत {{provider}} ला अनुमती द्या",
+    "providerModelsDescription": "येथे मॉडेल सक्षम किंवा अक्षम केल्यास ते ऑफर करणार्या प्रत्येक प्रदात्यावर लागू होते. हे पत्रक बंद करा आणि लागू करण्यासाठी जतन निवडा.",
+    "badgeZdr": "ZDR (शून्य डेटा धारण)",
+    "byokOnly": "केवळ BYOK",
+    "byokOnlyDescription": "प्रदात्यासाठी तुमच्या संस्थेची स्वतःची API की आवश्यक आहे. प्रदाता तुमच्या डेटाची कशी हाताळणी करतो हे तुमचा त्याच्याशी असलेला करार ठरवतो.",
+    "inferenceRegions": "इन्फरन्स प्रदेश",
+    "selectAll": "सर्व निवडा",
+    "deselectAll": "सर्व निवड रद्द करा",
+    "modelToggleA11y": "{{model}} ला अनुमती द्या",
+    "pendingAutoEnable": "स्वयंचलितपणे चालू होईल"
   },
   "settingsSearch": {
     "placeholder": "प्राधान्यांचा शोध",

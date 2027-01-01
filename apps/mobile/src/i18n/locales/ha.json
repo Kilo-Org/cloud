@@ -5555,7 +5555,22 @@
     "providerMetadataError": "Ba a iya loda bayanan mai bayarwa ba.",
     "providerMetadataErrorDescription": "Sake gwadawa don ganin alamun manufofi da matattarar hedkwata.",
     "providerBadgeSafetyOnly": "Aminci kawai",
-    "providerBadgeByokRequired": "Ana buƙatar BYOK"
+    "providerBadgeByokRequired": "Ana buƙatar BYOK",
+    "providerDetails": "Bayanin mai bayarwa",
+    "providerDetailsA11y": "Buɗe bayanan {{provider}}",
+    "providerDetailsEmpty": "Babu samfura ga wannan mai bayarwa",
+    "providerDetailsEmptyDescription": "Wannan mai bayarwa ba shi da samfura a cikin kundin ƙofar shiga.",
+    "providerEnabled": "An kunna ga ƙungiya",
+    "providerToggleA11y": "Ba da izini ga {{provider}} a cikin wannan ƙungiya",
+    "providerModelsDescription": "Kunna ko kashe samfuri a nan yana shafar kowane mai bayarwa da ke ba da shi. Rufe wannan takardar kuma zaɓi Ajiye don aiwatarwa.",
+    "badgeZdr": "ZDR (babu adana bayanai)",
+    "byokOnly": "BYOK kawai",
+    "byokOnlyDescription": "Yana buƙatar maɓallin API na ƙungiyarka don mai bayarwa. Yarjejeniyarka da mai bayarwa ce ke ƙayyade yadda yake sarrafa bayananka.",
+    "inferenceRegions": "Yankunan yin hasashe",
+    "selectAll": "Zaɓi duka",
+    "deselectAll": "Cire duka",
+    "modelToggleA11y": "Ba da izini ga {{model}}",
+    "pendingAutoEnable": "Za a kunna ta atomatik"
   },
   "settingsSearch": {
     "placeholder": "Nemo zaɓuɓɓuka",

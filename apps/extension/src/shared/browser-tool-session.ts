@@ -4148,7 +4148,6 @@ export const createBrowserToolSession = ({
         });
 
         if (
-          executedOrigin === undefined ||
           executedOrigin === '' ||
           !scope.readableOrigins.some(pattern => originPatternMatches(pattern, executedOrigin))
         ) {

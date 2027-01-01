@@ -82,17 +82,20 @@ describe('frame origin normalization', () => {
     ).toBe('file://');
     expect(
       normalizeFrameOrigin({
+        securityOrigin: '://',
+        url: 'https://shop.example.com/cart',
+      })
+    ).toBe('https://shop.example.com');
+  });
+
+  it('maps absent or opaque origins and non-browser urls to the opaque sentinel', () => {
+    expect(
+      normalizeFrameOrigin({
         childFrame: true,
         securityOrigin: undefined,
         url: 'file:///tmp/frame.html',
       })
     ).toBe(OPAQUE_ORIGIN);
-    expect(
-      normalizeFrameOrigin({
-        securityOrigin: '://',
-        url: 'https://shop.example.com/cart',
-      })
-    ).toBe('https://shop.example.com');
     expect(
       normalizeFrameOrigin({
         securityOrigin: '://',

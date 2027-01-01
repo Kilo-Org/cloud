@@ -64,9 +64,12 @@ export {
 
 // Utilities
 export {
+  buildEffectiveDefaultLookup,
   buildOwnershipCondition,
   profileExistsForOwner,
   verifyProfileOwnership,
+  type EffectiveDefaultLookup,
+  type EffectiveDefaultLookupOptions,
 } from './profile-utils';
 
 // Profile response contracts (single source of truth for API schemas)

@@ -520,6 +520,7 @@ describe('PrReviewScreen Merge action', () => {
     mergeable: true,
     mergeableState: 'clean',
     number: 7,
+    headSha: 'abc123',
     counts: { changedFiles: 1 },
     repo: { allowMergeCommit: true, allowSquashMerge: true, allowRebaseMerge: false },
   };
@@ -574,7 +575,14 @@ describe('PrReviewScreen Merge action', () => {
       expect(routerPush).toHaveBeenCalledTimes(1);
       expect(routerPush).toHaveBeenCalledWith({
         pathname: '/(app)/pr-review/[owner]/[repo]/[number]/merge',
-        params: { owner: 'octocat', repo: 'hello', number: '7', mode: 'merge', method: 'merge' },
+        params: {
+          owner: 'octocat',
+          repo: 'hello',
+          number: '7',
+          mode: 'merge',
+          method: 'merge',
+          expectedHeadSha: 'abc123',
+        },
       });
     }
   );
@@ -601,6 +609,17 @@ describe('PrReviewScreen Merge action', () => {
     expect(button?.props).toEqual(expect.objectContaining({ disabled: true }));
   });
 
+  it('disables Merge when the loaded head SHA is empty', () => {
+    prQueryResult = {
+      data: { ...MERGEABLE_OVERVIEW, headSha: '' },
+      isLoading: false,
+      isError: false,
+      isFetching: false,
+    };
+    const button = findHeaderMergeButton();
+    expect(button?.props).toEqual(expect.objectContaining({ disabled: true }));
+  });
+
   it('offers Merge for an open provider merge request and pushes its own sheet route', () => {
     // A GitLab/Bitbucket arm normalizes `mergeable` to null, so the gate keys
     // off the request state and the sheet reads the provider restrictions.
@@ -614,6 +633,7 @@ describe('PrReviewScreen Merge action', () => {
         mergeable: null,
         mergeableState: null,
         number: 12,
+        headSha: 'abc123',
         repo: { allowMergeCommit: true, allowSquashMerge: true, allowRebaseMerge: false },
       },
       isLoading: false,
@@ -636,7 +656,7 @@ describe('PrReviewScreen Merge action', () => {
     onPress?.();
 
     expect(routerPush).toHaveBeenCalledWith(
-      '/(app)/pr-review/gitlab/group/sub/repo/12/merge?mode=merge&method=merge'
+      '/(app)/pr-review/gitlab/group/sub/repo/12/merge?mode=merge&method=merge&expectedHeadSha=abc123'
     );
   });
 });
@@ -881,6 +901,7 @@ describe('PrReviewScreen fixed header and disabled actions', () => {
         title: 'Bump the dep',
         state: 'open',
         mergeable: true,
+        headSha: 'head-1',
         webUrl: 'https://gl.example.com/group/repo/-/merge_requests/12',
       },
       isLoading: false,

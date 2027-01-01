@@ -729,7 +729,14 @@ export async function publishSignedCommit(
     configArgs: gitConfigArgs,
     spawn: workloadSpawn,
     env: hardenedEnv,
-  } = hardenedWorkloadGitOptions(env, options.workload);
+  } = hardenedWorkloadGitOptions(
+    env === undefined
+      ? undefined
+      : { ...env, GIT_CONFIG: undefined, GIT_CONFIG_PARAMETERS: undefined },
+    options.workload
+  );
+  hardenedEnv.GIT_CONFIG = undefined;
+  hardenedEnv.GIT_CONFIG_PARAMETERS = undefined;
   const trackingUpstream = upstream !== undefined;
   const fetchImpl = options.fetchImpl ?? fetch;
   const run = (args: string[], timeoutMs: number): Promise<ExecResult> =>

@@ -63,14 +63,19 @@ const BITBUCKET_REF: ProviderPrRef = {
   prId: 42,
 };
 
+const HEAD_SHA = 'abc123def456';
+
 async function mount(
   prRef: ProviderPrRef,
-  state: 'open' | 'closed' | 'merged'
+  state: 'open' | 'closed' | 'merged',
+  headSha = HEAD_SHA
 ): Promise<TestRenderer.ReactTestRenderer> {
   let renderer: TestRenderer.ReactTestRenderer | null = null;
   await act(async () => {
     await Promise.resolve();
-    renderer = TestRenderer.create(createElement(PrMergeSectionProvider, { prRef, state }));
+    renderer = TestRenderer.create(
+      createElement(PrMergeSectionProvider, { prRef, headSha, state })
+    );
   });
   // eslint-disable-next-line typescript-eslint/no-unnecessary-condition -- the closure assignment cannot cross into TS's narrow
   if (!renderer) {
@@ -132,7 +137,7 @@ describe('PrMergeSectionProvider (s6)', () => {
       findButton(renderer, 'Merge')?.();
     });
     expect(routerPush).toHaveBeenCalledWith(
-      '/(app)/pr-review/gitlab/group/sub/repo/12/merge?mode=merge'
+      `/(app)/pr-review/gitlab/group/sub/repo/12/merge?mode=merge&expectedHeadSha=${HEAD_SHA}`
     );
     renderer.unmount();
   });
@@ -143,8 +148,14 @@ describe('PrMergeSectionProvider (s6)', () => {
       findButton(renderer, 'Enable auto-merge')?.();
     });
     expect(routerPush).toHaveBeenCalledWith(
-      '/(app)/pr-review/gitlab/group/sub/repo/12/merge?mode=enable-auto-merge'
+      `/(app)/pr-review/gitlab/group/sub/repo/12/merge?mode=enable-auto-merge&expectedHeadSha=${HEAD_SHA}`
     );
+    renderer.unmount();
+  });
+
+  it('offers no merge CTAs when the overview head SHA is empty', async () => {
+    const renderer = await mount(GITLAB_REF, 'open', '');
+    expect(renderer.root.findAll(node => String(node.type) === 'Button')).toHaveLength(0);
     renderer.unmount();
   });
 

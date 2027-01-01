@@ -28,11 +28,18 @@ import { beginControlRequest, type ControlOwners } from './control-requests.js';
 import { deleteNetworkSecretSnapshot } from './network-secret-snapshot.js';
 import type { Platform } from './platform.js';
 import {
+  retainedRestorePending,
   retainedWorkspaceGrace,
-  retainedWorkspaceReleaseBlocker,
+  retainedWorkspaceReleaseGuardBlocker,
   type RetainedWorkspaceReleaseBlocker,
 } from './retained-workspace-release.js';
-import { deleteRoute, listRoutes, type RouteRecord } from './routes.js';
+import {
+  deleteRoutes,
+  hasAnyRoute,
+  hasPreparingRoute,
+  listRoutes,
+  type RouteRecord,
+} from './routes.js';
 import { abandonSandboxProcesses } from './sandbox-processes.js';
 import {
   clearWorkspaceArtifactsForDeletion,
@@ -1088,10 +1095,12 @@ async function revokeWorktreeRoutes(
   owners: TeardownOwners,
   sessionIds: readonly string[]
 ): Promise<void> {
-  for (const sessionId of sessionIds) {
+  const uniqueSessionIds = [...new Set(sessionIds)];
+  if (uniqueSessionIds.length === 0) return;
+  for (const sessionId of uniqueSessionIds) {
     owners.sessions.retire(sessionId);
-    await deleteRoute(db, storage.kv, sessionId);
   }
+  await deleteRoutes(db, storage.kv, uniqueSessionIds);
 }
 
 async function observeWorktreeRuntime(
@@ -1246,7 +1255,7 @@ export async function retainedWorkspaceReleaseBlockerFor(
   state: AllocationState
 ): Promise<RetainedWorkspaceReleaseBlocker | undefined> {
   const workspace = readWorkspaceSpec(db);
-  return retainedWorkspaceReleaseBlocker({
+  const guardBlocker = retainedWorkspaceReleaseGuardBlocker({
     allocationKind: state.kind,
     unconfirmedStop: state.unconfirmedProviderRef !== null,
     workspace:
@@ -1258,9 +1267,12 @@ export async function retainedWorkspaceReleaseBlockerFor(
             // The canonical lifetime: a legacy record keeps it in the spec.
             idleTimeoutMs: workspaceIdleTimeoutMs(workspace),
           },
-    routes: await listRoutes(db),
-    disk: readWorkspaceSnapshotAllocation(db),
   });
+  if (guardBlocker !== undefined) return guardBlocker;
+  if (hasPreparingRoute(db)) return 'preparing_route';
+  return retainedRestorePending(readWorkspaceSnapshotAllocation(db))
+    ? 'pending_restore'
+    : undefined;
 }
 
 /** True when the lifecycle may still create a new unattended release. */
@@ -1550,7 +1562,7 @@ export async function scheduleRetainedWorkspaceDeletionCleanup(
     )
       return;
     // A route may have attached while the provider target read ran; leave it live.
-    if ((await listRoutes(db)).length !== 0) {
+    if (hasAnyRoute(db)) {
       owners.teardown.forgetDeletionScheduleRetry?.();
       return;
     }
@@ -1614,7 +1626,7 @@ async function retryRetainedWorkspaceDeletionSchedule(
     if (current === undefined || current.retryAt !== pending.retryAt) return undefined;
     if (current.retryAt > Date.now()) return undefined;
     // A route means the sandbox is in use again; abandon the cleanup retry.
-    if ((await listRoutes(db)).length !== 0) {
+    if (hasAnyRoute(db)) {
       owners.teardown.forgetDeletionScheduleRetry?.();
       return undefined;
     }

@@ -11,7 +11,14 @@ import {
 import { CONTROL_PLANE_TIMERS } from '../../shared/control-plane-timers.js';
 import type { Platform } from './platform.js';
 import type { StoredProviderPin } from './provider-adapters.js';
-import { deleteRoute, listRoutes, listRouteSessionIds } from './routes.js';
+import {
+  deleteRoute,
+  deleteRoutes,
+  hasAnyRoute,
+  hasPreparingRoute,
+  listRoutes,
+  listRouteSessionIds,
+} from './routes.js';
 import { initializeStorage, type StorageInitOwners } from './storage-init.js';
 import {
   CONTROL_PLANE_STORAGE_GENERATION,
@@ -33,7 +40,11 @@ function targets() {
   return derived.targets;
 }
 
-function grant(containmentEnabled: boolean, scopeId = 'scope-a'): SessionCredentialGrant {
+function grant(
+  containmentEnabled: boolean,
+  scopeId = 'scope-a',
+  sessionId = SESSION_ID
+): SessionCredentialGrant {
   const contained = containmentEnabled;
   const value = {
     version: 1,
@@ -44,7 +55,7 @@ function grant(containmentEnabled: boolean, scopeId = 'scope-a'): SessionCredent
     userId: 'user-1',
     provider: 'cloudflare-containers',
     ...(contained ? { outboundContainerId: 'outbound-1' } : {}),
-    members: [{ sessionId: SESSION_ID, kiloSessionId: KILO_SESSION_ID }],
+    members: [{ sessionId, kiloSessionId: KILO_SESSION_ID }],
     kilo: {
       ...(contained ? { alias: createControlPlaneCredential(SANDBOX_ID, 'kilo') } : {}),
       runtimeCredentialKind: 'uts-inference',
@@ -488,6 +499,99 @@ describe('deleteRoute', () => {
     expect(f.kvStore.has(noteKey)).toBe(false);
     expect(f.kvStore.has(otherNoteKey)).toBe(true);
     expect(f.routes().some(route => route.session_id === SESSION_ID)).toBe(false);
+  });
+});
+
+describe('deleteRoutes', () => {
+  it('deletes multiple routes in one transaction scanning scope_grants once', async () => {
+    const sessionA = 'workspace_aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const sessionB = 'workspace_bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    const f = await fixture({
+      grants: [
+        { id: 'scope-a:legacy', grant: JSON.stringify(grant(true, 'scope-a', sessionA)) },
+        { id: 'scope-b:legacy', grant: JSON.stringify(grant(true, 'scope-b', sessionB)) },
+      ],
+      routes: [
+        { sessionId: sessionA, grant: 'scope-a:legacy', state: 'preparing' },
+        { sessionId: sessionB, grant: 'scope-b:legacy', state: 'ready' },
+        { sessionId: 'workspace_keep', grant: null, state: 'ready' },
+      ],
+    });
+    const parseSpy = vi.spyOn(persistedSessionCredentialGrantSchema, 'safeParse');
+    onTestFinished(() => parseSpy.mockRestore());
+
+    await deleteRoutes(f.db, f.storage.kv, [sessionA, sessionB, sessionA]);
+
+    expect(f.scopeGrantSelects()).toHaveLength(1);
+    expect(f.routes().map(route => route.session_id)).toEqual(['workspace_keep']);
+    expect(f.sqlite.prepare('SELECT id FROM scope_grants').all()).toEqual([]);
+    expect(parseSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('short-circuits on no session ids and chunks route deletes to 32 bound parameters', async () => {
+    const ids = Array.from(
+      { length: 40 },
+      (_, index) => `workspace_${String(index).padStart(8, '0')}`
+    );
+    const f = await fixture({ routes: ids.map(sessionId => ({ sessionId })) });
+    const transactionSpy = vi.spyOn(f.storage, 'transactionSync');
+
+    await deleteRoutes(f.db, f.storage.kv, []);
+    expect(transactionSpy).not.toHaveBeenCalled();
+    expect(f.statements).toHaveLength(0);
+    transactionSpy.mockRestore();
+
+    await deleteRoutes(f.db, f.storage.kv, [...ids, ...ids]);
+
+    const routeDeletes = f.statements.filter(
+      ({ sql }) => /^\s*delete\b/i.test(sql.trim()) && /\bfrom\s+"?routes"?/i.test(sql)
+    );
+    expect(routeDeletes).toHaveLength(2);
+    expect(routeDeletes.every(({ params }) => params.length <= 32)).toBe(true);
+    expect(f.scopeGrantSelects()).toHaveLength(1);
+    expect(f.routes()).toEqual([]);
+  });
+});
+
+describe('narrow route existence queries', () => {
+  it('checks any and preparing routes with LIMIT 1 session_id queries without reading grants', async () => {
+    const f = await fixture({
+      grants: [{ id: 'scope-a', grant: JSON.stringify(grant(true)) }],
+      routes: [
+        { sessionId: 'workspace_a', state: 'preparing', grant: 'scope-a', credentialSource: '{}' },
+        { sessionId: 'workspace_b', state: 'ready', grant: 'scope-a', credentialSource: '{}' },
+      ],
+    });
+    const parseSpy = vi.spyOn(persistedSessionCredentialGrantSchema, 'safeParse');
+    onTestFinished(() => parseSpy.mockRestore());
+
+    expect(hasAnyRoute(f.db)).toBe(true);
+    expect(hasPreparingRoute(f.db)).toBe(true);
+    expect(f.scopeGrantSelects()).toHaveLength(0);
+    expect(parseSpy).toHaveBeenCalledTimes(0);
+
+    const routeSelects = f.statements.filter(
+      ({ sql }) => /^\s*select\b/i.test(sql.trim()) && /\bfrom\s+"?routes"?/i.test(sql)
+    );
+    expect(routeSelects).toHaveLength(2);
+    for (const select of routeSelects) {
+      expect(select.sql).toMatch(/\bsession_id\b/i);
+      expect(select.sql).toMatch(/\blimit\b/i);
+      expect(select.sql).not.toMatch(
+        /\b(?:spec|grant|credential_source|environment|attempt_id|attempt_deadline_at|reason|failure_subtype|billing_failure|updated_at)\b/i
+      );
+    }
+  });
+
+  it('reports false without matching rows', async () => {
+    const f = await fixture({ routes: [{ sessionId: 'workspace_ready', state: 'ready' }] });
+
+    expect(hasAnyRoute(f.db)).toBe(true);
+    expect(hasPreparingRoute(f.db)).toBe(false);
+
+    const empty = await fixture({ routes: [] });
+    expect(hasAnyRoute(empty.db)).toBe(false);
+    expect(hasPreparingRoute(empty.db)).toBe(false);
   });
 });
 

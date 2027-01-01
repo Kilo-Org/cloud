@@ -48,7 +48,7 @@ import { lastSentHandleKey } from './scope-handle-delivery.js';
 import {
   readScopeGrant,
   readScopeGrantsByIds,
-  removeScopeMember,
+  removeScopeMembers,
   scopeGrantId,
 } from './scope-grants.js';
 import { admissionFailureStage } from './scope-handle-adoption.js';
@@ -296,6 +296,25 @@ export function hasRoute(db: RouteDatabase, sessionId: string): boolean {
   );
 }
 
+/** True when any route exists, selected without reading route blobs or grants. */
+export function hasAnyRoute(db: RouteDatabase): boolean {
+  return (
+    db.select({ sessionId: routesTable.session_id }).from(routesTable).limit(1).get() !== undefined
+  );
+}
+
+/** True when any route is preparing, selected without reading route blobs or grants. */
+export function hasPreparingRoute(db: RouteDatabase): boolean {
+  return (
+    db
+      .select({ sessionId: routesTable.session_id })
+      .from(routesTable)
+      .where(eq(routesTable.state, 'preparing'))
+      .limit(1)
+      .get() !== undefined
+  );
+}
+
 export async function listRoutes(db: RouteDatabase): Promise<RouteRecord[]> {
   const rows = await db.select().from(routesTable);
   const grants = readScopeGrantsByIds(
@@ -318,21 +337,39 @@ export function writeRoute(db: Pick<RouteDatabase, 'insert'>, route: RouteRecord
     .run();
 }
 
+/** Durable Object SQLite allows at most 32 bound parameters per query. */
+const ROUTE_SESSION_ID_BATCH_SIZE = 32;
+
+export async function deleteRoutes(
+  db: RouteDatabase,
+  acceptedHandles: SyncAcceptedHandleStorage,
+  sessionIds: readonly string[]
+): Promise<void> {
+  const uniqueSessionIds = [...new Set(sessionIds)];
+  if (uniqueSessionIds.length === 0) return;
+  db.transaction(tx => {
+    removeScopeMembers(tx, acceptedHandles, uniqueSessionIds);
+    for (const sessionId of uniqueSessionIds) {
+      // The per-route credentials marker shares this lifecycle; deleting it here
+      // keeps every removal path (release, wipe, failed admission) from leaking it.
+      acceptedHandles.delete(lastSentHandleKey(sessionId));
+      // The startup failure note belongs to this route too; its key stays owned
+      // by command-failure-note so every removal path drops it with the row.
+      forgetCommandFailureNoteSync(acceptedHandles, sessionId);
+    }
+    for (let start = 0; start < uniqueSessionIds.length; start += ROUTE_SESSION_ID_BATCH_SIZE) {
+      const batch = uniqueSessionIds.slice(start, start + ROUTE_SESSION_ID_BATCH_SIZE);
+      tx.delete(routesTable).where(inArray(routesTable.session_id, batch)).run();
+    }
+  });
+}
+
 export async function deleteRoute(
   db: RouteDatabase,
   acceptedHandles: SyncAcceptedHandleStorage,
   sessionId: string
 ): Promise<void> {
-  db.transaction(tx => {
-    removeScopeMember(tx, acceptedHandles, sessionId);
-    // The per-route credentials marker shares this lifecycle; deleting it here
-    // keeps every removal path (release, wipe, failed admission) from leaking it.
-    acceptedHandles.delete(lastSentHandleKey(sessionId));
-    // The startup failure note belongs to this route too; its key stays owned
-    // by command-failure-note so every removal path drops it with the row.
-    forgetCommandFailureNoteSync(acceptedHandles, sessionId);
-    tx.delete(routesTable).where(eq(routesTable.session_id, sessionId)).run();
-  });
+  await deleteRoutes(db, acceptedHandles, [sessionId]);
 }
 
 /** Latest attempt deadline among preparing routes, or null when there is none. */

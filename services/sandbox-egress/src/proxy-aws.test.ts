@@ -28,7 +28,7 @@ function testRole(): InstanceRole {
   return {
     identity: async () => identity,
     credentials: async () => ({
-      accessKeyId: 'AKIAIOSFODNN7EXAMPLE',
+      accessKeyId: 'EXAMPLEACCESSKEY1',
       secretAccessKey: 'secret-access-key-value',
       sessionToken: 'session-token-value',
     }),
@@ -422,11 +422,13 @@ function createImdsFixture(
   const counts = {
     token: 0,
     identity: 0,
+    credentials: 0,
     mac: 0,
     interfaceId: 0,
     localIpv4s: 0,
     publicIpv4s: 0,
   };
+  const tokenTtls: string[] = [];
   const defaultMac = '0a:1b:2c:3d:4e:5f';
   const defaultInterfaceId = 'eni-0123456789abcdef0';
   const fetch: AwsFetch = async request => {
@@ -434,6 +436,7 @@ function createImdsFixture(
     const path = url.pathname;
     if (request.method === 'PUT' && path === '/latest/api/token') {
       counts.token += 1;
+      tokenTtls.push(request.headers.get('x-aws-ec2-metadata-token-ttl-seconds') ?? '');
       return new Response(`token-${counts.token}`, { status: 200 });
     }
     const requestToken = request.headers.get('x-aws-ec2-metadata-token');
@@ -454,6 +457,22 @@ function createImdsFixture(
     if (path === '/latest/meta-data/mac') {
       counts.mac += 1;
       return new Response(options.mac?.() ?? defaultMac, { status: 200 });
+    }
+    if (path === '/latest/meta-data/iam/security-credentials/') {
+      return new Response('proxy-role\n', { status: 200 });
+    }
+    if (path === '/latest/meta-data/iam/security-credentials/proxy-role') {
+      counts.credentials += 1;
+      return new Response(
+        JSON.stringify({
+          Code: 'Success',
+          AccessKeyId: 'EXAMPLEACCESSKEY1',
+          SecretAccessKey: 'secret',
+          Token: 'session-token',
+          Expiration: new Date(6 * 60 * 60_000).toISOString(),
+        }),
+        { status: 200 }
+      );
     }
     const macMatch = /\/network\/interfaces\/macs\/([^/]+)\//.exec(path);
     if (macMatch) {
@@ -477,6 +496,7 @@ function createImdsFixture(
   return {
     role,
     counts,
+    tokenTtls,
     setNow(value: number) {
       now = value;
     },
@@ -496,6 +516,7 @@ describe('createInstanceRole IMDS caching', () => {
     expect(f.counts).toEqual({
       token: 1,
       identity: 1,
+      credentials: 0,
       mac: 1,
       interfaceId: 1,
       localIpv4s: 1,
@@ -508,6 +529,7 @@ describe('createInstanceRole IMDS caching', () => {
     expect(f.counts).toEqual({
       token: 1,
       identity: 1,
+      credentials: 0,
       mac: 1,
       interfaceId: 1,
       localIpv4s: 2,
@@ -526,6 +548,7 @@ describe('createInstanceRole IMDS caching', () => {
     expect(f.counts).toEqual({
       token: 1,
       identity: 1,
+      credentials: 0,
       mac: 1,
       interfaceId: 1,
       localIpv4s: 2,
@@ -537,6 +560,7 @@ describe('createInstanceRole IMDS caching', () => {
     const f = createImdsFixture();
     await f.role.identity();
     await f.role.networkState();
+    expect(f.tokenTtls).toEqual(['300']);
 
     f.setNow(269_999);
     await f.role.identity();
@@ -579,6 +603,24 @@ describe('createInstanceRole IMDS caching', () => {
     expect(rejected.counts.identity).toBe(0);
   });
 
+  it('invalidates the cached token and retries credentials on HTTP 401', async () => {
+    const f = createImdsFixture({
+      authorization: token => (token === 'token-1' ? 'unauthorized' : 'ok'),
+    });
+    await expect(f.role.credentials()).resolves.toMatchObject({
+      accessKeyId: 'EXAMPLEACCESSKEY1',
+      sessionToken: 'session-token',
+    });
+    expect(f.counts.token).toBe(2);
+    expect(f.counts.credentials).toBe(1);
+
+    await expect(f.role.credentials()).resolves.toMatchObject({
+      accessKeyId: 'EXAMPLEACCESSKEY1',
+    });
+    expect(f.counts.token).toBe(2);
+    expect(f.counts.credentials).toBe(1);
+  });
+
   it('invalidates cached ENI metadata and retries once on local-ipv4s 404', async () => {
     const macs = ['0a:1b:2c:3d:4e:5f', '0a:1b:2c:3d:4e:60'];
     let macCall = 0;
@@ -614,6 +656,7 @@ describe('createInstanceRole IMDS caching', () => {
     expect(f.counts).toEqual({
       token: 56,
       identity: 5,
+      credentials: 0,
       mac: 50,
       interfaceId: 50,
       localIpv4s: 1_000,

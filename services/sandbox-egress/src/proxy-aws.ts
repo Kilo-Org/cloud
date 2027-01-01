@@ -77,6 +77,7 @@ const roleCredentialsSchema = z.object({
 
 const TOKEN_TTL_MS = 5 * 60_000;
 const TOKEN_REFRESH_MARGIN_MS = 30_000;
+const TOKEN_REQUEST_TTL_SECONDS = String(TOKEN_TTL_MS / 1000);
 const IDENTITY_CACHE_MS = 60 * 60_000;
 const NETWORK_META_CACHE_MS = 5 * 60_000;
 
@@ -111,7 +112,7 @@ export function createInstanceRole(fetcher: AwsFetch = fetch, now = Date.now): I
         method: token ? 'GET' : 'PUT',
         headers: token
           ? { 'x-aws-ec2-metadata-token': token }
-          : { 'x-aws-ec2-metadata-token-ttl-seconds': '60' },
+          : { 'x-aws-ec2-metadata-token-ttl-seconds': TOKEN_REQUEST_TTL_SECONDS },
         redirect: 'error',
         signal: AbortSignal.timeout(2_000),
       })
@@ -156,19 +157,20 @@ export function createInstanceRole(fetcher: AwsFetch = fetch, now = Date.now): I
     }
   }
   async function load() {
-    const session = await token();
-    const role = z
-      .string()
-      .regex(/^[A-Za-z0-9+=,.@_-]{1,128}$/)
-      .parse((await metadata('/latest/meta-data/iam/security-credentials/', session)).trim());
-    const grant = roleCredentialsSchema.parse(
-      JSON.parse(await metadata('/latest/meta-data/iam/security-credentials/' + role, session))
-    );
-    const credentials = awsCredentialsSchema.parse({
-      accessKeyId: grant.AccessKeyId,
-      secretAccessKey: grant.SecretAccessKey,
-      sessionToken: grant.Token,
-      expiresAt: Date.parse(grant.Expiration),
+    const credentials = await withSession(async session => {
+      const role = z
+        .string()
+        .regex(/^[A-Za-z0-9+=,.@_-]{1,128}$/)
+        .parse((await metadata('/latest/meta-data/iam/security-credentials/', session)).trim());
+      const grant = roleCredentialsSchema.parse(
+        JSON.parse(await metadata('/latest/meta-data/iam/security-credentials/' + role, session))
+      );
+      return awsCredentialsSchema.parse({
+        accessKeyId: grant.AccessKeyId,
+        secretAccessKey: grant.SecretAccessKey,
+        sessionToken: grant.Token,
+        expiresAt: Date.parse(grant.Expiration),
+      });
     });
     const expiresAt = credentials.expiresAt ?? 0;
     if (expiresAt <= now()) throw new Error('EC2 instance role expired');

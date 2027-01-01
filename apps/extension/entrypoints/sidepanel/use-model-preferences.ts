@@ -156,14 +156,16 @@ export const useModelPreferences = ({
               return;
             }
 
-            for (const favoriteId of action.models) {
-              await removeModelFavorite({
-                apiBaseUrl: credential.apiBaseUrl,
-                fetch: fetchFromWindow,
-                model: favoriteId,
-                token,
-              });
-            }
+            await Promise.all(
+              action.models.map(favoriteId =>
+                removeModelFavorite({
+                  apiBaseUrl: credential.apiBaseUrl,
+                  fetch: fetchFromWindow,
+                  model: favoriteId,
+                  token,
+                })
+              )
+            );
           },
           queryClient,
           queryKey: enqueuedQueryKey,

@@ -1,8 +1,8 @@
 import type { QueryClient, QueryKey } from '@tanstack/react-query';
-import {
-  favoriteToggleAction,
-  type FavoriteToggleAction,
-  type ModelFavoriteOption,
+import { favoriteToggleAction } from '@kilocode/app-shared/model-variants';
+import type {
+  FavoriteToggleAction,
+  ModelFavoriteOption,
 } from '@kilocode/app-shared/model-variants';
 import type {
   ModelPreferencesErrorKind,
@@ -27,12 +27,12 @@ export const emptyFavoriteIds: ReadonlySet<string> = new Set();
 export const applyFavoriteToggleAction = (
   favorites: readonly string[],
   action: FavoriteToggleAction
-): string[] =>
-  action.type === 'add'
-    ? favorites.includes(action.model)
-      ? [...favorites]
-      : [...favorites, action.model]
-    : favorites.filter(id => !action.models.includes(id));
+): string[] => {
+  if (action.type === 'add') {
+    return favorites.includes(action.model) ? [...favorites] : [...favorites, action.model];
+  }
+  return favorites.filter(id => !action.models.includes(id));
+};
 
 export const applyFavoriteToggle = (favorites: readonly string[], modelId: string): string[] =>
   applyFavoriteToggleAction(favorites, favoriteToggleAction({ id: modelId }, favorites));

@@ -540,7 +540,18 @@ describe('useModelPreferences hook', () => {
     const posts: { body: string; url: string }[] = [];
     const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
       if (init?.method === 'POST') {
-        posts.push({ body: String(init.body), url: String(input) });
+        if (typeof init.body !== 'string') {
+          throw new TypeError('expected JSON string body');
+        }
+        let url: string;
+        if (typeof input === 'string') {
+          url = input;
+        } else if (input instanceof URL) {
+          url = input.href;
+        } else {
+          ({ url } = input);
+        }
+        posts.push({ body: init.body, url });
         return Promise.resolve(mutationSuccessResponse());
       }
 
@@ -570,10 +581,7 @@ describe('useModelPreferences hook', () => {
       }))
     ).toStrictEqual([
       { body: { model: 'model-a' }, procedure: 'modelPreferences.removeFavorite' },
-      {
-        body: { model: 'remote:kilo:model-a' },
-        procedure: 'modelPreferences.removeFavorite',
-      },
+      { body: { model: 'remote:kilo:model-a' }, procedure: 'modelPreferences.removeFavorite' },
     ]);
   });
 

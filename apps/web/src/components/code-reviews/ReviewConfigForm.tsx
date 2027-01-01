@@ -576,6 +576,7 @@ export function ReviewConfigForm({
   const [copiedWebhookSecret, setCopiedWebhookSecret] = useState(false);
   const webhookUrlResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const webhookSecretResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const isMountedRef = useRef(true);
   const [regeneratedSecret, setRegeneratedSecret] = useState<string | null>(null);
   const [mutationError, setMutationError] = useState<string | null>(null);
   const [hydratedContextKey, setHydratedContextKey] = useState<string | null>(null);
@@ -585,15 +586,16 @@ export function ReviewConfigForm({
     setWebhookOrigin(window.location.origin);
   }, []);
 
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
       if (webhookUrlResetTimerRef.current) clearTimeout(webhookUrlResetTimerRef.current);
       if (webhookSecretResetTimerRef.current) clearTimeout(webhookSecretResetTimerRef.current);
       webhookUrlResetTimerRef.current = null;
       webhookSecretResetTimerRef.current = null;
-    },
-    []
-  );
+    };
+  }, []);
 
   const webhookUrl = `${webhookOrigin}/api/webhooks/gitlab`;
 
@@ -743,10 +745,12 @@ export function ReviewConfigForm({
     try {
       await navigator.clipboard.writeText(webhookUrl);
     } catch {
+      if (!isMountedRef.current) return;
       setCopiedWebhookUrl(false);
       toast.error('Failed to copy webhook URL to clipboard');
       return;
     }
+    if (!isMountedRef.current) return;
     setCopiedWebhookUrl(true);
     toast.success('Webhook URL copied to clipboard');
     if (webhookUrlResetTimerRef.current) clearTimeout(webhookUrlResetTimerRef.current);
@@ -765,10 +769,12 @@ export function ReviewConfigForm({
     try {
       await navigator.clipboard.writeText(regeneratedSecret);
     } catch {
+      if (!isMountedRef.current) return;
       setCopiedWebhookSecret(false);
       toast.error('Failed to copy webhook secret to clipboard');
       return;
     }
+    if (!isMountedRef.current) return;
     setCopiedWebhookSecret(true);
     toast.success('New webhook secret copied to clipboard');
     if (webhookSecretResetTimerRef.current) clearTimeout(webhookSecretResetTimerRef.current);

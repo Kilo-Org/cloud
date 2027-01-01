@@ -420,8 +420,8 @@ describe('ReviewConfigForm', () => {
     root = undefined;
     cleanup?.();
     cleanup = undefined;
-    jest.useRealTimers();
     jest.restoreAllMocks();
+    jest.useRealTimers();
     restoreClipboard?.();
     restoreClipboard = undefined;
   });

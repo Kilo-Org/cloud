@@ -81,6 +81,21 @@ export interface ConversationRunState {
 // Canonical active-run state and membership per conversation.
 export const runStatesAtom = atom<ReadonlyMap<string, ConversationRunState>>(new Map());
 
+export const withConversationRunState = (
+  runStates: ReadonlyMap<string, ConversationRunState>,
+  conversationId: string,
+  runState: ConversationRunState
+): ReadonlyMap<string, ConversationRunState> => {
+  const entry: [string, ConversationRunState] = [conversationId, runState];
+  return new Map([...runStates.entries(), entry]);
+};
+
+export const withoutConversationRunState = (
+  runStates: ReadonlyMap<string, ConversationRunState>,
+  conversationId: string
+): ReadonlyMap<string, ConversationRunState> =>
+  new Map([...runStates.entries()].filter(([id]) => id !== conversationId));
+
 const EMPTY_RUNNING_IDS: readonly string[] = Object.freeze([]);
 const runningIdsByRunStates = new WeakMap<
   ReadonlyMap<string, ConversationRunState>,

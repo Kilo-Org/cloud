@@ -15,6 +15,8 @@ import {
   remoteMcpStoreAtom,
   runStatesAtom,
   runningConversationIdsAtom,
+  withConversationRunState,
+  withoutConversationRunState,
   sessionCostAtomFamily,
   streamingAssistantTextAtomFamily,
   streamingMessageIdAtomFamily,
@@ -1016,15 +1018,16 @@ export const AgentChatPanel = ({
     };
     const currentRunHasUsage = (): boolean => hasUsage;
 
-    const nextRunStates = new Map(store.get(runStatesAtom));
-    nextRunStates.set(conversationId, {
-      abort,
-      selectedTabId: runTab.selectedTabId,
-      selectedTabTitle: runTab.selectedTab.title,
-      selectedTabUrl: runTab.selectedTab.url,
-      token: runToken,
-    });
-    store.set(runStatesAtom, nextRunStates);
+    store.set(
+      runStatesAtom,
+      withConversationRunState(store.get(runStatesAtom), conversationId, {
+        abort,
+        selectedTabId: runTab.selectedTabId,
+        selectedTabTitle: runTab.selectedTab.title,
+        selectedTabUrl: runTab.selectedTab.url,
+        token: runToken,
+      })
+    );
 
     return {
       abort,
@@ -1043,9 +1046,7 @@ export const AgentChatPanel = ({
     if (hasAtomFamilyParam(streamingMessageIdAtomFamily, conversationId)) {
       store.set(streamingMessageIdAtomFamily(conversationId), undefined);
     }
-    const nextRunStates = new Map(store.get(runStatesAtom));
-    nextRunStates.delete(conversationId);
-    store.set(runStatesAtom, nextRunStates);
+    store.set(runStatesAtom, withoutConversationRunState(store.get(runStatesAtom), conversationId));
   };
 
   const dropQueuedMessageIfAborted = (conversationId: string, aborted: boolean): void => {
@@ -1723,6 +1724,8 @@ export const AgentChatPanel = ({
       // A closed, deleted or signed-out conversation can never drain its pending message.
       store.set(queuedMessageAtomFamily(conversationId), undefined);
     },
+    // ClearRunState reads refs and stable setters.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
     [store]
   );
 

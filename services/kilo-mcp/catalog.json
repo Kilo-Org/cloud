@@ -13655,7 +13655,7 @@
       "properties": {
         "cloudAgentSessionId": {
           "type": "string",
-          "pattern": "^workspace_[\\w-]+$"
+          "pattern": "^workspace_[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
         }
       },
       "required": [
@@ -13762,7 +13762,7 @@
       "properties": {
         "cloudAgentSessionId": {
           "type": "string",
-          "pattern": "^workspace_[\\w-]+$"
+          "pattern": "^workspace_[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
         }
       },
       "required": [
@@ -28049,7 +28049,7 @@
           "properties": {
             "cloudAgentSessionId": {
               "type": "string",
-              "pattern": "^workspace_[\\w-]+$"
+              "pattern": "^workspace_[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
             },
             "organizationId": {
               "type": "string",
@@ -28158,7 +28158,7 @@
           "properties": {
             "cloudAgentSessionId": {
               "type": "string",
-              "pattern": "^workspace_[\\w-]+$"
+              "pattern": "^workspace_[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
             },
             "organizationId": {
               "type": "string",

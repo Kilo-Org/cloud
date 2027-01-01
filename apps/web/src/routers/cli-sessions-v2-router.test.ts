@@ -3586,6 +3586,27 @@ describe('cli-sessions-v2-router', () => {
       }
     });
 
+    it('getByCloudAgentSessionId accepts a stored cloud-agent session id at the 256-character boundary', async () => {
+      const sessionId = 'ses_read_auth_long_cloud_agent_id';
+      const longId = 'stored-id-'.repeat(28).slice(0, 256);
+      await db.insert(cli_sessions_v2).values({
+        session_id: sessionId,
+        cloud_agent_session_id: longId,
+        kilo_user_id: regularUser.id,
+        created_on_platform: 'cloud-agent',
+      });
+
+      try {
+        const caller = await createCallerForRouter(testRouter, regularUser.id);
+
+        await expect(
+          caller.cliSessionsV2.getByCloudAgentSessionId({ cloud_agent_session_id: longId })
+        ).resolves.toMatchObject({ session_id: sessionId, cloud_agent_session_id: longId });
+      } finally {
+        await db.delete(cli_sessions_v2).where(eq(cli_sessions_v2.session_id, sessionId));
+      }
+    });
+
     it('getByCloudAgentSessionId rejects an organization session after its creator loses membership', async () => {
       await removeCreatorMembership();
 

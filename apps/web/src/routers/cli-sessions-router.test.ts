@@ -3714,6 +3714,32 @@ describe('cli-sessions-router', () => {
       });
     });
 
+    it('accepts a stored cloud-agent session id at the 256-character boundary', async () => {
+      const longId = 'stored-id-'.repeat(28).slice(0, 256);
+      const [session] = await db
+        .insert(cliSessions)
+        .values({
+          kilo_user_id: regularUser.id,
+          title: 'Session with long Cloud Agent id',
+          created_on_platform: 'vscode',
+          cloud_agent_session_id: longId,
+        })
+        .returning({ session_id: cliSessions.session_id });
+
+      try {
+        const caller = await createCallerForRouter(testRouter, regularUser.id);
+
+        await expect(
+          caller.cliSessions.getByCloudAgentSessionId({ cloud_agent_session_id: longId })
+        ).resolves.toMatchObject({
+          session_id: session.session_id,
+          cloud_agent_session_id: longId,
+        });
+      } finally {
+        await db.delete(cliSessions).where(eq(cliSessions.session_id, session.session_id));
+      }
+    });
+
     it('should return NOT_FOUND when no session has the given cloud_agent_session_id', async () => {
       const caller = await createCallerForRouter(testRouter, regularUser.id);
 

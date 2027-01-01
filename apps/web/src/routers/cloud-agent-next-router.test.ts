@@ -1130,6 +1130,17 @@ describe('cloudAgentNextRouter session read failures', () => {
   ] as const)('%s session read failures', (procedure, readMock) => {
     const unavailableMessage = 'Session state is temporarily unavailable. Try again.';
 
+    it.each(['workspace_pending', 'workspace_', 'workspace_../../private'])(
+      'rejects malformed reference %s before ownership or Worker lookup',
+      async invalidId => {
+        await expect(read({ cloudAgentSessionId: invalidId })).rejects.toMatchObject({
+          code: 'BAD_REQUEST',
+        });
+        expect(mockVerifyUserOwnsSessionV2ByCloudAgentId).not.toHaveBeenCalled();
+        expect(readMock()).not.toHaveBeenCalled();
+      }
+    );
+
     function read(input: { cloudAgentSessionId: string }): Promise<unknown> {
       return createCaller({ user })[procedure](input);
     }

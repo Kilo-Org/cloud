@@ -175,6 +175,7 @@ import { APP_CLIENT_HEADER, isMobileClient } from '@kilocode/web-shared/lib/app-
 import {
   agentBoardSchema,
   backgroundActivityInventorySchema,
+  cloudAgentSessionIdSchema,
 } from '@kilocode/session-ingest-contracts';
 import { buildCloudAgentNextEligibility } from '../cloud-agent-next-eligibility';
 import {
@@ -2078,7 +2079,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
     .input(
       z
         .object({
-          cloudAgentSessionId: z.string().regex(/^workspace_[\w-]+$/),
+          cloudAgentSessionId: z.string().pipe(cloudAgentSessionIdSchema),
           organizationId: canonicalOrganizationIdSchema,
         })
         .strict()
@@ -2128,7 +2129,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
     .input(
       z
         .object({
-          cloudAgentSessionId: z.string().regex(/^workspace_[\w-]+$/),
+          cloudAgentSessionId: z.string().pipe(cloudAgentSessionIdSchema),
           organizationId: canonicalOrganizationIdSchema,
         })
         .strict()

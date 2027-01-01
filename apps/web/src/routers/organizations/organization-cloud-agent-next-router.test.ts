@@ -1120,6 +1120,17 @@ describe('organizationCloudAgentNextRouter board and activity session read failu
       return createCaller({ user })[procedure](input);
     }
 
+    it.each(['workspace_pending', 'workspace_', 'workspace_../../private'])(
+      'rejects malformed reference %s before session or Worker lookup',
+      async invalidId => {
+        await expect(
+          createCaller({ user })[procedure]({ ...input, cloudAgentSessionId: invalidId })
+        ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+        expect(mockVerifyOrgOwnsSessionV2ByCloudAgentId).not.toHaveBeenCalled();
+        expect(readMock()).not.toHaveBeenCalled();
+      }
+    );
+
     it.each([
       [
         'a marked wrapper socket loss',

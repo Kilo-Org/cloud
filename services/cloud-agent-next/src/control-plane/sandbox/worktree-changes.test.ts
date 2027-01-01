@@ -90,6 +90,7 @@ function fakeStorage(seed: Record<string, unknown> = {}) {
   let deletesOutsideTransaction = 0;
   const deleted: string[] = [];
   let failNextTransactionCommit = false;
+  let transactionMiddleware: <T>(callback: () => T) => T = callback => callback();
   const restore = (before: Map<string, unknown>) => {
     values.clear();
     for (const [key, value] of before) values.set(key, value);
@@ -118,7 +119,7 @@ function fakeStorage(seed: Record<string, unknown> = {}) {
       transactionDepth++;
       const before = new Map(values);
       try {
-        const result = callback();
+        const result = transactionMiddleware(callback);
         if (failNextTransactionCommit) {
           failNextTransactionCommit = false;
           restore(before);
@@ -143,6 +144,9 @@ function fakeStorage(seed: Record<string, unknown> = {}) {
     deleted: () => deleted,
     failNextTransactionCommit: () => {
       failNextTransactionCommit = true;
+    },
+    withTransactionMiddleware: (middleware: (callback: () => unknown) => unknown) => {
+      transactionMiddleware = middleware as <T>(callback: () => T) => T;
     },
     storage: storage as unknown as DurableObjectStorage,
   };
@@ -437,6 +441,52 @@ describe('shared worktree changes', () => {
           revision: 2,
           diff: { status: 'omitted', reason: 'inconsistent' },
           content: { status: 'unavailable', reason: 'inconsistent' },
+        },
+      ],
+    });
+  });
+
+  it('parses legacy records and derives rebased states outside the transaction', async () => {
+    const previous = snapshot(2, '2026-08-27T12:00:00.000Z');
+    const listed = previous.files[0]!;
+    const fileKey = `${PREFIX}${WORKTREE_FILE_PREFIX}${worktreeFileIdentity(listed)}`;
+    const f = fixture({
+      seed: {
+        [CHANGES_KEY]: previous,
+        [SOURCE_KEY]: 'migration',
+        [fileKey]: {
+          ...record('src/example.ts', 2),
+          diff: { status: 'available', patch: 'x'.repeat(50_000) },
+          content: { status: 'available', source: 'current', text: 'y'.repeat(20_000) },
+        },
+      },
+    });
+    const charCodeAt = vi.spyOn(String.prototype, 'charCodeAt');
+    let insideTransaction = 0;
+    f.withTransactionMiddleware(callback => {
+      const before = charCodeAt.mock.calls.length;
+      try {
+        return callback();
+      } finally {
+        insideTransaction += charCodeAt.mock.calls.length - before;
+      }
+    });
+    try {
+      charCodeAt.mockClear();
+      await f.changes.get(savedInput(snapshot(5), [record('src/example.ts', 5)]));
+    } finally {
+      charCodeAt.mockRestore();
+    }
+
+    expect(insideTransaction).toBe(0);
+    expect(f.values.get(`${PREFIX}${WORKTREE_STATES_KEY}`)).toEqual({
+      revision: 6,
+      states: [
+        {
+          path: 'src/example.ts',
+          revision: 2,
+          diff: { status: 'available' },
+          content: { status: 'available', source: 'current' },
         },
       ],
     });

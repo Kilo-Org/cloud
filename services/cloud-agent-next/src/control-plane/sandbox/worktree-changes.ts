@@ -147,21 +147,21 @@ export function createSharedWorktreeChanges(deps: {
         const revision = snapshot.revision + 1;
         if (!Number.isSafeInteger(revision)) throw new Error('Worktree revision exhausted');
         const rebased: WorktreeChangesSnapshot = { ...previous.data, revision };
+        let states = readWorktreeChangeStatesProjection(
+          storage.kv.get(WORKTREE_STATES_KEY),
+          previous.data
+        );
+        if (states === undefined) {
+          const records: WorktreeFileRecord[] = [];
+          for (const [, value] of storage.kv.list({ prefix: WORKTREE_FILE_PREFIX })) {
+            const parsed = worktreeFileRecordSchema.safeParse(value);
+            if (parsed.success) records.push(parsed.data);
+          }
+          states = worktreeChangeStatesFromRecords(rebased, records);
+        }
         snapshotCache.invalidate(worktreeId);
         try {
           storage.transactionSync(() => {
-            let states = readWorktreeChangeStatesProjection(
-              storage.kv.get(WORKTREE_STATES_KEY),
-              previous.data
-            );
-            if (states === undefined) {
-              const records: WorktreeFileRecord[] = [];
-              for (const [, value] of storage.kv.list({ prefix: WORKTREE_FILE_PREFIX })) {
-                const parsed = worktreeFileRecordSchema.safeParse(value);
-                if (parsed.success) records.push(parsed.data);
-              }
-              states = worktreeChangeStatesFromRecords(rebased, records);
-            }
             storage.kv.put(WORKTREE_CHANGES_KEY, rebased);
             storage.kv.put(WORKTREE_STATES_KEY, { revision, states });
           });

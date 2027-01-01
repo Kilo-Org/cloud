@@ -278,6 +278,43 @@ describe('flattenGroupedSnapshot', () => {
     expect(parseReportedSnapshot(oversizedGroup, '/workspace', route)).toBeNull();
   });
 
+  it('reuses validated record measurements when parsing and flattening escaped paths', () => {
+    const escapedPath = 'src/quote"\\漢.ts';
+    const patch = 'x'.repeat(40_000);
+    const text = 'y'.repeat(20_000);
+    const largeCapture = () => {
+      const value = capture(7, 'refs/remotes/origin/main', [escapedPath]);
+      value.files = value.files.map(record => ({
+        ...record,
+        diff: { status: 'available' as const, patch },
+        content: { status: 'available' as const, source: 'current' as const, text },
+      }));
+      return value;
+    };
+    const input = grouped([
+      { directory: '/workspace/web', repoFullName: 'acme/web', capture: largeCapture() },
+      { directory: '/workspace/api', repoFullName: 'acme/api', capture: largeCapture() },
+    ]);
+    const payloadLength = 2 * (patch.length + text.length);
+    const charCodeAt = vi.spyOn(String.prototype, 'charCodeAt');
+    let parsed: ReturnType<typeof parseReportedSnapshot>;
+    try {
+      const started = charCodeAt.mock.calls.length;
+      parsed = parseReportedSnapshot(input, '/workspace', route);
+      const calls = charCodeAt.mock.calls.length - started;
+      expect(calls).toBeGreaterThanOrEqual(payloadLength);
+      expect(calls).toBeLessThanOrEqual(payloadLength + 2_000);
+    } finally {
+      charCodeAt.mockRestore();
+    }
+    expect(parsed).not.toBeNull();
+    expect(parsed?.capture.summary.files.map(file => file.path)).toEqual([
+      `web/${escapedPath}`,
+      `api/${escapedPath}`,
+    ]);
+    expect(worktreeSnapshotCaptureSchema.safeParse(parsed?.capture).success).toBe(true);
+  });
+
   it('validates and flattens grouped snapshots without JSON.stringify or TextEncoder encoding', () => {
     const input = grouped([
       {

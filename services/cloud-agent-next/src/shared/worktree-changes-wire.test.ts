@@ -34,6 +34,7 @@ import {
   sessionGitSnapshotResultSchema,
   worktreeChangesFileSchema,
   worktreeFileOmissionReasonSchema,
+  worktreeFileRecordJsonByteLength,
   worktreeFileRecordSchema,
   worktreeSnapshotCaptureSchema,
   worktreeRecoverySchema,
@@ -613,6 +614,30 @@ describe('standalone worktree wire/public schema parity', () => {
       expect(jsonUtf8ByteLength(value)).toBe(
         new TextEncoder().encode(JSON.stringify(value)).byteLength
       );
+    }
+  });
+
+  it('walks each large record payload once while validating all record variants', () => {
+    const patch = 'x'.repeat(120_000);
+    const text = 'y'.repeat(40_000);
+    const value = {
+      ...savedFile,
+      path: 'src/example"\\漢.ts',
+      diff: { status: 'available' as const, patch },
+      content: { status: 'available' as const, source: 'current' as const, text },
+    };
+    const payloadLength = patch.length + text.length + value.path.length;
+    const charCodeAt = vi.spyOn(String.prototype, 'charCodeAt');
+    try {
+      charCodeAt.mockClear();
+      expect(worktreeFileRecordSchema.safeParse(value).success).toBe(true);
+      expect(charCodeAt.mock.calls.length).toBeGreaterThanOrEqual(payloadLength);
+      expect(charCodeAt.mock.calls.length).toBeLessThanOrEqual(payloadLength + 16);
+      expect(worktreeFileRecordJsonByteLength(value)).toBe(
+        Buffer.byteLength(JSON.stringify(value))
+      );
+    } finally {
+      charCodeAt.mockRestore();
     }
   });
 

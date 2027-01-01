@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- the persisted schema and event migration table are one cohesive contract; splitting them would scatter the union's cases. */
 import { z } from 'zod';
 import {
   AGENT_MODES,

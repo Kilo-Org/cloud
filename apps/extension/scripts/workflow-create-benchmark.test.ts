@@ -349,6 +349,27 @@ describe('benchmark conversation storage', () => {
     ]);
   });
 
+  it('fails a stored turn whose last event is an error so the poll loop does not stall', async () => {
+    const store = {
+      activeConversationId: 'conv-1',
+      conversations: [
+        {
+          id: 'conv-1',
+          events: [
+            { id: 'msg-1', type: 'message', role: 'user', text: 'create the workflow' },
+            { id: 'err-1', type: 'error', title: 'The gateway request failed.' },
+          ],
+        },
+      ],
+    };
+
+    const failure = await captureFailure(
+      snapshotTurn(snapshotPanel(), () => Promise.resolve(store))
+    );
+
+    expect(failure).toBeInstanceOf(StorageParseError);
+  });
+
   it('normalizes legacy page tool calls when hydrating a v2 partitioned store', async () => {
     const index = {
       activeConversationId: 'conv-1',

@@ -710,11 +710,11 @@ const hydratePartitionedConversationStore = async (
     return value;
   }
   const events = normalizeParsedConversationEvents(parsedItem.data.events);
+  const applyEvents = (conversation: (typeof index.conversations)[number]) =>
+    conversation.id === activeConversation.id ? { ...conversation, events } : conversation;
   return {
     ...parsedIndex.data,
-    conversations: index.conversations.map(conversation =>
-      conversation.id === activeConversation.id ? { ...conversation, events } : conversation
-    ),
+    conversations: index.conversations.map(applyEvents),
   };
 };
 
@@ -818,8 +818,18 @@ export const snapshotTurn = async (
     }
     parsedEvents.push(parsed.data);
   }
+  const normalizedEvents = normalizeParsedConversationEvents(parsedEvents);
+  let terminalError: Extract<AgentConversationEvent, { readonly type: 'error' }> | undefined;
+  for (const event of normalizedEvents) {
+    if (event.type !== 'compaction-summary') {
+      terminalError = event.type === 'error' ? event : undefined;
+    }
+  }
+  if (terminalError !== undefined) {
+    throw new StorageParseError(`conversation turn ended with an error: ${terminalError.title}`);
+  }
   const events: BenchEvent[] = [];
-  for (const event of normalizeParsedConversationEvents(parsedEvents)) {
+  for (const event of normalizedEvents) {
     const benchEvent = toBenchEventFromParsed(event);
     if (benchEvent !== undefined) {
       events.push(benchEvent);
@@ -1677,7 +1687,7 @@ const readStoredBenchWorkflows = async (sidePanel: Page): Promise<BenchWorkflow[
   if (workflows === undefined) {
     throw new StorageParseError('workflow storage changed while reading');
   }
-  return workflows.map(workflow => ({
+  const toBenchWorkflow = (workflow: (typeof workflows)[number]): BenchWorkflow => ({
     approvedScriptHash: workflow.approvedScriptHash,
     description: workflow.description,
     id: workflow.id,
@@ -1688,7 +1698,8 @@ const readStoredBenchWorkflows = async (sidePanel: Page): Promise<BenchWorkflow[
       ? {}
       : { params: workflow.params }),
     ...(workflow.pathPrefix === undefined ? {} : { pathPrefix: workflow.pathPrefix }),
-  }));
+  });
+  return workflows.map(toBenchWorkflow);
 };
 
 // ── Metrics and redaction ───────────────────────────────────────────────────

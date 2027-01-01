@@ -2,7 +2,7 @@ import 'server-only';
 import { createHash, createPublicKey, createVerify, X509Certificate } from 'node:crypto';
 import { decode as decodeCbor, decodeSequence, getEncoded } from 'cbor2';
 import { AsnParser } from '@peculiar/asn1-schema';
-import { Certificate } from '@peculiar/asn1-x509';
+import { BasicConstraints, Certificate, id_ce_basicConstraints } from '@peculiar/asn1-x509';
 import * as asn1js from 'asn1js';
 import { APPLE_APP_BUNDLE_ID, APPLE_TEAM_ID } from '@kilocode/web-shared/lib/config.server';
 import { resolveAppleAppBundleId } from '@kilocode/web-shared/lib/constants';
@@ -52,7 +52,7 @@ function developmentAttestationAllowed(): boolean {
  */
 function decodeCborMap(buf: Buffer): Map<unknown, unknown> | null {
   try {
-    const value: unknown = decodeCbor(buf, { preferMap: true });
+    const value: unknown = decodeCbor(buf, { preferMap: true, rejectDuplicateKeys: true });
     return value instanceof Map ? (value as Map<unknown, unknown>) : null;
   } catch {
     return null;
@@ -140,6 +140,58 @@ const APPLE_APP_ATTEST_ROOT_CERT = (() => {
   return cert;
 })();
 
+const APPLE_APP_ATTEST_ROOT_PARSED = AsnParser.parse(APPLE_APP_ATTEST_ROOT, Certificate);
+
+const EC_PUBLIC_KEY_OID = '1.2.840.10045.2.1';
+const P256_NAMED_CURVE_DER = Buffer.from([
+  0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07,
+]);
+
+function certificateValidAt(certificate: Certificate, now: Date): boolean {
+  const { notBefore, notAfter } = certificate.tbsCertificate.validity;
+  return (
+    notBefore.getTime().getTime() <= now.getTime() && now.getTime() <= notAfter.getTime().getTime()
+  );
+}
+
+function certificateIsCA(certificate: Certificate): boolean {
+  const extension = certificate.tbsCertificate.extensions?.find(
+    candidate => candidate.extnID === id_ce_basicConstraints
+  );
+  if (!extension) return false;
+  try {
+    return AsnParser.parse(extension.extnValue, BasicConstraints).cA === true;
+  } catch {
+    return false;
+  }
+}
+
+function certificatePoint(certificate: Certificate): Buffer | null {
+  const info = certificate.tbsCertificate.subjectPublicKeyInfo;
+  if (info.algorithm.algorithm !== EC_PUBLIC_KEY_OID || !info.algorithm.parameters) return null;
+  if (!Buffer.from(new Uint8Array(info.algorithm.parameters)).equals(P256_NAMED_CURVE_DER)) {
+    return null;
+  }
+  const point = Buffer.from(new Uint8Array(info.subjectPublicKey));
+  if (point.length !== 65 || point[0] !== 0x04) return null;
+  return point;
+}
+
+function nonceFromCertificate(certificate: Certificate): Buffer | null {
+  const found = certificate.tbsCertificate.extensions?.filter(
+    candidate => candidate.extnID === APPLE_APP_ATTEST_NONCE_OID
+  );
+  if (!found || found.length !== 1) return null;
+  const extension = found[0];
+  return parseAppleAttestNonceExtension(
+    Buffer.from(
+      extension.extnValue.buffer,
+      extension.extnValue.byteOffset,
+      extension.extnValue.byteLength
+    )
+  );
+}
+
 export type AppleAttestError =
   | 'INVALID_ATTEST_FORMAT'
   | 'CERT_CHAIN_INVALID'
@@ -175,7 +227,8 @@ export async function verifyAppleAttestation(
   attestationBase64: string,
   challenge: string,
   expectedKeyId: string,
-  bundleId: string = resolveAppleAppBundleId(APPLE_APP_BUNDLE_ID)
+  bundleId: string = resolveAppleAppBundleId(APPLE_APP_BUNDLE_ID),
+  now: Date = new Date()
 ): Promise<
   | { ok: true; credentialId: Buffer; publicKeySpkiBase64: string }
   | { ok: false; error: AppleAttestError }
@@ -226,15 +279,16 @@ export async function verifyAppleAttestation(
     return { ok: false, error: 'INVALID_ATTEST_FORMAT' };
   }
   const chainBuffers = chainDer as Buffer[];
-  const credCertBuf = chainBuffers[0];
 
   // Certificate chain verification. Every certificate must be signed by the
   // next one in the array (leaf → intermediate → … → root) and the chain must
   // terminate at Apple's pinned App Attest root. The terminal certificate must
   // either be the pinned root itself or be signed by it.
   let chain: X509Certificate[];
+  let parsedChain: Certificate[];
   try {
     chain = chainBuffers.map(der => new X509Certificate(der));
+    parsedChain = chainBuffers.map(der => AsnParser.parse(der, Certificate));
   } catch {
     return { ok: false, error: 'CERT_CHAIN_INVALID' };
   }
@@ -251,7 +305,11 @@ export async function verifyAppleAttestation(
 
   const terminalCert = chain[chain.length - 1];
   const terminalFingerprint = createHash('sha256').update(terminalCert.raw).digest('hex');
-  if (terminalFingerprint !== APPLE_APP_ATTEST_ROOT_SHA256) {
+  const terminalIsRoot = terminalFingerprint === APPLE_APP_ATTEST_ROOT_SHA256;
+  if (chain.length === 3 && !terminalIsRoot) {
+    return { ok: false, error: 'CERT_CHAIN_INVALID' };
+  }
+  if (!terminalIsRoot) {
     try {
       if (!terminalCert.verify(APPLE_APP_ATTEST_ROOT_CERT.publicKey)) {
         return { ok: false, error: 'CERT_CHAIN_INVALID' };
@@ -261,16 +319,36 @@ export async function verifyAppleAttestation(
     }
   }
 
+  for (let i = 1; i < parsedChain.length; i++) {
+    if (!certificateIsCA(parsedChain[i])) {
+      return { ok: false, error: 'CERT_CHAIN_INVALID' };
+    }
+  }
+  if (!certificateValidAt(APPLE_APP_ATTEST_ROOT_PARSED, now)) {
+    return { ok: false, error: 'CERT_CHAIN_INVALID' };
+  }
+  for (const certificate of parsedChain) {
+    if (!certificateValidAt(certificate, now)) {
+      return { ok: false, error: 'CERT_CHAIN_INVALID' };
+    }
+  }
+
   // Extract credential ID from authData
   const flagsByte = authData[32];
   if (flagsByte === undefined) return { ok: false, error: 'INVALID_ATTEST_FORMAT' };
   const flags = flagsByte;
   if (!(flags & 0x40)) return { ok: false, error: 'INVALID_ATTEST_FORMAT' }; // AT flag
+  if (authData.readUInt32BE(33) !== 0) {
+    return { ok: false, error: 'INVALID_ATTEST_FORMAT' };
+  }
 
   let pos = 37; // rpIdHash(32) + flags(1) + signCount(4)
   pos += 16; // aaguid
   const credIdLen = authData.readUInt16BE(pos);
   pos += 2;
+  if (credIdLen !== 32 || pos + credIdLen > authData.length) {
+    return { ok: false, error: 'INVALID_ATTEST_FORMAT' };
+  }
   const credentialId = authData.subarray(pos, pos + credIdLen);
   pos += credIdLen;
 
@@ -282,7 +360,8 @@ export async function verifyAppleAttestation(
   // never the re-encoded string: base64url of the same 32 bytes drops the
   // padding, so a string comparison against Apple's keyId never matches.
   // Node's base64 decoder accepts both alphabets, so either form works here.
-  if (!credentialId.equals(Buffer.from(expectedKeyId, 'base64'))) {
+  const expectedKeyIdBytes = Buffer.from(expectedKeyId, 'base64');
+  if (!credentialId.equals(expectedKeyIdBytes)) {
     return { ok: false, error: 'KEY_ID_MISMATCH' };
   }
 
@@ -301,9 +380,29 @@ export async function verifyAppleAttestation(
     .update(Buffer.concat([authData, clientDataHash]))
     .digest('hex');
 
-  const nonceExt = extractAppleAttestNonce(credCertBuf);
+  const nonceExt = nonceFromCertificate(parsedChain[0]);
   if (!nonceExt || nonceExt.toString('hex') !== expectedNonce) {
     return { ok: false, error: 'NONCE_MISMATCH' };
+  }
+
+  // The credential certificate's P-256 key, the keyId, and the attested COSE
+  // key must name the same key.
+  const leafPoint = certificatePoint(parsedChain[0]);
+  if (!leafPoint) return { ok: false, error: 'CERT_CHAIN_INVALID' };
+  if (!createHash('sha256').update(leafPoint).digest().equals(expectedKeyIdBytes)) {
+    return { ok: false, error: 'KEY_ID_MISMATCH' };
+  }
+  const coseX = asBuffer(coseKey.get(-2));
+  const coseY = asBuffer(coseKey.get(-3));
+  if (
+    !coseX ||
+    !coseY ||
+    coseX.length !== 32 ||
+    coseY.length !== 32 ||
+    !leafPoint.subarray(1, 33).equals(coseX) ||
+    !leafPoint.subarray(33, 65).equals(coseY)
+  ) {
+    return { ok: false, error: 'KEY_ID_MISMATCH' };
   }
 
   // Export the parsed COSE key as SPKI DER.
@@ -364,17 +463,7 @@ export function parseAppleAttestNonceExtension(extnValue: Buffer): Buffer | null
 export function extractAppleAttestNonce(certDer: Buffer): Buffer | null {
   try {
     const certificate = AsnParser.parse(certDer, Certificate);
-    const extension = certificate.tbsCertificate.extensions?.find(
-      candidate => candidate.extnID === APPLE_APP_ATTEST_NONCE_OID
-    );
-    if (!extension) return null;
-    return parseAppleAttestNonceExtension(
-      Buffer.from(
-        extension.extnValue.buffer,
-        extension.extnValue.byteOffset,
-        extension.extnValue.byteLength
-      )
-    );
+    return nonceFromCertificate(certificate);
   } catch {
     return null;
   }

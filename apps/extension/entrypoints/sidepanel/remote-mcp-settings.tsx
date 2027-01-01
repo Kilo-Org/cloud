@@ -4,7 +4,13 @@ import { useAtom } from 'jotai';
 import { ChevronDown, ChevronRight, KeyRound, Plus, RefreshCw, Server, Trash2 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import type { JSX } from 'react';
-import type { RemoteMcpServer, RemoteMcpStore } from '../../src/shared/remote-mcp';
+import {
+  REMOTE_MCP_AUTH_TYPES,
+  isRemoteMcpAuthType,
+  type RemoteMcpAuthType,
+  type RemoteMcpServer,
+  type RemoteMcpStore,
+} from '../../src/shared/remote-mcp';
 import { loadRemoteMcpStore, updateRemoteMcpStore } from '../../src/shared/remote-mcp-storage';
 import { remoteMcpStoreAtom } from './agent-chat-atoms';
 import { ErrorNotice } from './error-notice';
@@ -22,11 +28,9 @@ import {
   toolsToJsonString,
 } from './remote-mcp-settings-logic';
 
-type AuthType = 'none' | 'bearer' | 'header' | 'oauth';
-
 interface FormState {
   allowInSafeMode: boolean;
-  authType: AuthType;
+  authType: RemoteMcpAuthType;
   bearerToken: string;
   displayName: string;
   enabled: boolean;
@@ -36,10 +40,12 @@ interface FormState {
   url: string;
 }
 
-const authTypeValues: AuthType[] = ['none', 'bearer', 'header', 'oauth'];
-
-const isAuthType = (value: string): value is AuthType =>
-  (authTypeValues as string[]).includes(value);
+const AUTH_TYPE_LABELS = {
+  bearer: 'Bearer token',
+  header: 'Custom header',
+  none: 'None',
+  oauth: 'OAuth',
+} satisfies Record<RemoteMcpAuthType, string>;
 
 /* A rejected save keeps the store untouched; an accepted one carries the saved store. */
 type SaveOutcome =
@@ -63,12 +69,10 @@ const defaultForm = (): FormState => ({
 
 const formFromServer = (server: RemoteMcpServer): FormState => {
   const { auth } = server;
-  const authType: AuthType =
-    auth.type === 'bearer' || auth.type === 'header' || auth.type === 'oauth' ? auth.type : 'none';
   const headerName = auth.type === 'header' ? auth.headerName : '';
   return {
     allowInSafeMode: server.allowInSafeMode,
-    authType,
+    authType: auth.type,
     bearerToken: '',
     displayName: server.displayName,
     enabled: server.enabled,
@@ -225,16 +229,17 @@ const ServerForm = ({
           id="authType"
           onChange={ev => {
             const { value } = ev.target;
-            if (isAuthType(value)) {
+            if (isRemoteMcpAuthType(value)) {
               set('authType', value);
             }
           }}
           value={form.authType}
         >
-          <option value="none">None</option>
-          <option value="bearer">Bearer token</option>
-          <option value="header">Custom header</option>
-          <option value="oauth">OAuth</option>
+          {REMOTE_MCP_AUTH_TYPES.map(authType => (
+            <option key={authType} value={authType}>
+              {AUTH_TYPE_LABELS[authType]}
+            </option>
+          ))}
         </select>
       </Field>
       {form.authType === 'bearer' ? (

@@ -1,6 +1,11 @@
 /* eslint-disable max-lines -- cohesive unit suite for the remote MCP settings logic: draft building, storage application and formatting helpers */
-import { describe, expect, it } from 'vitest';
-import type { RemoteMcpStore } from '../../src/shared/remote-mcp';
+import { describe, expect, expectTypeOf, it } from 'vitest';
+import {
+  REMOTE_MCP_AUTH_TYPES,
+  isRemoteMcpAuthType,
+  type RemoteMcpAuthType,
+  type RemoteMcpStore,
+} from '../../src/shared/remote-mcp';
 import {
   applyUpsert,
   buildDraftFromForm,
@@ -174,6 +179,36 @@ describe('remote-mcp-settings pure logic', () => {
 
     it('returns empty array JSON for no tools', () => {
       expect(toolsToJsonString([])).toBe('[]');
+    });
+  });
+
+  describe('shared auth type contract', () => {
+    it('keeps the canonical auth type list in sync with the union', () => {
+      expect(REMOTE_MCP_AUTH_TYPES).toStrictEqual(['none', 'bearer', 'header', 'oauth']);
+      expectTypeOf<(typeof REMOTE_MCP_AUTH_TYPES)[number]>().toEqualTypeOf<RemoteMcpAuthType>();
+    });
+
+    it('accepts every canonical auth type and rejects unknown values', () => {
+      for (const authType of ['none', 'bearer', 'header', 'oauth'] as const) {
+        expect(isRemoteMcpAuthType(authType)).toBe(true);
+      }
+      expect(isRemoteMcpAuthType('basic')).toBe(false);
+    });
+
+    it('preserves every canonical auth type through draft building', () => {
+      for (const authType of ['none', 'bearer', 'header', 'oauth'] as const) {
+        const draft = buildDraftFromForm({
+          allowInSafeMode: false,
+          authType,
+          bearerToken: '',
+          displayName: 'Test',
+          enabled: true,
+          headerName: 'X-Key',
+          headerValue: '',
+          url: 'https://example.com/mcp',
+        });
+        expect(draft.auth.type).toBe(authType);
+      }
     });
   });
 

@@ -2,7 +2,7 @@
 // @vitest-environment jsdom
 
 import { createStore, Provider as JotaiProvider } from 'jotai';
-import { act, render, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('#imports', () => ({ storage: {} }));
@@ -66,6 +66,31 @@ describe('RemoteMcpSettings hydration lifecycle', () => {
       expect(mockLoad).toHaveBeenCalledOnce();
     });
     expect(store.get(remoteMcpStoreAtom)).toStrictEqual({ servers: [] });
+  });
+
+  it('renders the canonical auth type options in order', async () => {
+    mockLoad.mockResolvedValue({ servers: [] });
+    const store = createStore();
+    render(
+      <JotaiProvider store={store}>
+        <RemoteMcpSettings />
+      </JotaiProvider>
+    );
+    await waitFor(() => {
+      // eslint-disable-next-line vitest/prefer-called-times -- current linter requires CalledOnce; avoiding contradiction
+      expect(mockLoad).toHaveBeenCalledOnce();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /Add server/i }));
+    const select = screen.getByLabelText('Auth') as HTMLSelectElement;
+    expect(
+      Array.from(select.options).map(option => [option.value, option.textContent])
+    ).toStrictEqual([
+      ['none', 'None'],
+      ['bearer', 'Bearer token'],
+      ['header', 'Custom header'],
+      ['oauth', 'OAuth'],
+    ]);
   });
 
   it('keeps the shared store intact when hydration rejects', async () => {

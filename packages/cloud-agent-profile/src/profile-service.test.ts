@@ -38,7 +38,7 @@ type SelectQuery = {
   table: unknown;
   selection: Record<string, unknown>;
   where?: unknown;
-  joins: Array<{ cte: string; condition?: unknown }>;
+  joins: Array<{ kind: 'left' | 'inner'; cte?: string; table?: unknown; condition?: unknown }>;
   ctes: string[];
   orderBy?: unknown[];
   groupBy?: unknown[];
@@ -51,6 +51,7 @@ type RecordedCte = {
   selection: Record<string, unknown>;
   where?: unknown;
   groupBy: unknown[];
+  joins: SelectQuery['joins'];
 };
 
 type CteColumns = {
@@ -97,7 +98,12 @@ function createSelectTestDb(rows: unknown[]) {
         return query;
       },
       leftJoin(table: CteColumns, condition?: unknown) {
-        entry.joins.push({ cte: table.__name, condition });
+        entry.joins.push({ kind: 'left', cte: table.__name, condition });
+        return query;
+      },
+      innerJoin(table: unknown, condition?: unknown) {
+        const cte = (table as { __name?: string } | undefined)?.__name;
+        entry.joins.push({ kind: 'inner', cte, table, condition });
         return query;
       },
       groupBy(...args: unknown[]) {
@@ -130,6 +136,7 @@ function createSelectTestDb(rows: unknown[]) {
             selection: entry.selection,
             where: entry.where,
             groupBy: entry.groupBy ?? [],
+            joins: entry.joins,
           });
           return cteColumns(name);
         },
@@ -201,7 +208,8 @@ describe('profile listing queries', () => {
   function expectGroupedCounts(
     query: SelectQuery,
     ctes: RecordedCte[],
-    expected: ReadonlyArray<{ name: string; table: unknown }>
+    expected: ReadonlyArray<{ name: string; table: unknown }>,
+    scopeProfileId?: string
   ) {
     expect(query.ctes).toEqual(expected.map(item => item.name));
     expect(ctes.map(cte => cte.name)).toEqual(expected.map(item => item.name));
@@ -215,9 +223,24 @@ describe('profile listing queries', () => {
       const cte = ctes.find(candidate => candidate.name === name);
       expect(cte).toBeDefined();
       expect(cte?.table).toBe(table);
-      expect(cte?.where).toBeUndefined();
+      expect(cte?.where).toBeInstanceOf(SQL);
+      const cteWhere = renderCondition(cte?.where);
+      expect(cteWhere.sql).toContain('owned_by_user_id');
+      expect(cteWhere.params).toContain(OWNER.id);
+      if (scopeProfileId !== undefined) {
+        expect(cteWhere.sql).toContain('"agent_environment_profiles"."id" =');
+        expect(cteWhere.params).toContain(scopeProfileId);
+      }
       expect(cte?.groupBy).toHaveLength(1);
       expect(renderOrderBy(cte?.groupBy).toLowerCase()).toContain('"profile_id"');
+
+      const cteJoin = cte?.joins.find(
+        candidate => candidate.kind === 'inner' && candidate.table === agent_environment_profiles
+      );
+      expect(cteJoin).toBeDefined();
+      const cteJoinSql = renderCondition(cteJoin?.condition).sql;
+      expect(cteJoinSql).toContain('"profile_id"');
+      expect(cteJoinSql).toContain('"agent_environment_profiles"."id"');
 
       const cteSql = renderQuerySql(cte?.selection ?? {}, cte?.table);
       expect(cteSql).toContain('count(*)::int');
@@ -342,7 +365,7 @@ describe('profile listing queries', () => {
     expect(queries).toHaveLength(1);
     expect(queries[0].table).toBe(agent_environment_profiles);
     assertOwnershipFilter(queries[0].where, metadataRow.id, OWNER);
-    expectGroupedCounts(queries[0], ctes, SUMMARY_COUNT_CTES);
+    expectGroupedCounts(queries[0], ctes, SUMMARY_COUNT_CTES, metadataRow.id);
 
     const rendered = renderQuerySql(queries[0].selection, queries[0].table);
     expect(rendered).toContain('cli_sessions_v2');
@@ -377,7 +400,7 @@ describe('profile listing queries', () => {
       instructionCount: 0,
       lastUsedAt: null,
     });
-    expectGroupedCounts(queries[0], ctes, SUMMARY_COUNT_CTES);
+    expectGroupedCounts(queries[0], ctes, SUMMARY_COUNT_CTES, metadataRow.id);
   });
 
   test('getProfileOverview throws NOT_FOUND when the profile is absent or unowned', async () => {

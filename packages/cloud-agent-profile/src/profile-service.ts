@@ -158,7 +158,15 @@ export async function deleteProfile(
   });
 }
 
-function profileCountCte(db: WorkerDb, name: string, table: PgTable, profileId: AnyPgColumn) {
+function profileCountCte(
+  db: WorkerDb,
+  name: string,
+  table: PgTable,
+  profileId: AnyPgColumn,
+  owner: ProfileOwner,
+  scopeProfileId?: string
+) {
+  const ownership = buildOwnershipCondition(owner);
   return db.$with(name).as(
     db
       .select({
@@ -166,6 +174,12 @@ function profileCountCte(db: WorkerDb, name: string, table: PgTable, profileId: 
         count: sql<number>`count(*)::int`.as('count'),
       })
       .from(table)
+      .innerJoin(agent_environment_profiles, eq(profileId, agent_environment_profiles.id))
+      .where(
+        scopeProfileId === undefined
+          ? ownership
+          : and(ownership, eq(agent_environment_profiles.id, scopeProfileId))
+      )
       .groupBy(profileId)
   );
 }
@@ -183,49 +197,63 @@ const profileMetadataSelection = {
   updatedAt: agent_environment_profiles.updated_at,
 };
 
-function createProfileSummaryCounts(db: WorkerDb) {
+function createProfileSummaryCounts(db: WorkerDb, owner: ProfileOwner, scopeProfileId?: string) {
   return {
     varCounts: profileCountCte(
       db,
       'profile_var_counts',
       agent_environment_profile_vars,
-      agent_environment_profile_vars.profile_id
+      agent_environment_profile_vars.profile_id,
+      owner,
+      scopeProfileId
     ),
     commandCounts: profileCountCte(
       db,
       'profile_command_counts',
       agent_environment_profile_commands,
-      agent_environment_profile_commands.profile_id
+      agent_environment_profile_commands.profile_id,
+      owner,
+      scopeProfileId
     ),
     mcpServerCounts: profileCountCte(
       db,
       'profile_mcp_server_counts',
       agent_environment_profile_mcp_servers,
-      agent_environment_profile_mcp_servers.profile_id
+      agent_environment_profile_mcp_servers.profile_id,
+      owner,
+      scopeProfileId
     ),
     skillCounts: profileCountCte(
       db,
       'profile_skill_counts',
       agent_environment_profile_skills,
-      agent_environment_profile_skills.profile_id
+      agent_environment_profile_skills.profile_id,
+      owner,
+      scopeProfileId
     ),
     agentCounts: profileCountCte(
       db,
       'profile_agent_counts',
       agent_environment_profile_agents,
-      agent_environment_profile_agents.profile_id
+      agent_environment_profile_agents.profile_id,
+      owner,
+      scopeProfileId
     ),
     kiloCommandCounts: profileCountCte(
       db,
       'profile_kilo_command_counts',
       agent_environment_profile_kilo_commands,
-      agent_environment_profile_kilo_commands.profile_id
+      agent_environment_profile_kilo_commands.profile_id,
+      owner,
+      scopeProfileId
     ),
     instructionCounts: profileCountCte(
       db,
       'profile_instruction_counts',
       agent_environment_profile_instructions,
-      agent_environment_profile_instructions.profile_id
+      agent_environment_profile_instructions.profile_id,
+      owner,
+      scopeProfileId
     ),
   };
 }
@@ -346,13 +374,15 @@ export async function listProfileSelectorSummaries(
     db,
     'profile_var_counts',
     agent_environment_profile_vars,
-    agent_environment_profile_vars.profile_id
+    agent_environment_profile_vars.profile_id,
+    owner
   );
   const commandCounts = profileCountCte(
     db,
     'profile_command_counts',
     agent_environment_profile_commands,
-    agent_environment_profile_commands.profile_id
+    agent_environment_profile_commands.profile_id,
+    owner
   );
 
   const profiles = await db
@@ -375,7 +405,7 @@ export async function listProfileSelectorSummaries(
  * List all profiles for an owner with summary info.
  */
 export async function listProfiles(db: WorkerDb, owner: ProfileOwner): Promise<ProfileSummary[]> {
-  const counts = createProfileSummaryCounts(db);
+  const counts = createProfileSummaryCounts(db, owner);
   const profiles = await db
     .with(
       counts.varCounts,
@@ -430,7 +460,7 @@ export async function getProfileOverview(
   profileId: string,
   owner: ProfileOwner
 ): Promise<ProfileOverview> {
-  const counts = createProfileSummaryCounts(db);
+  const counts = createProfileSummaryCounts(db, owner, profileId);
   const [profile] = await db
     .with(
       counts.varCounts,

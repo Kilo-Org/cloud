@@ -16,6 +16,14 @@ export type { DurableObjectFailureKind } from './durable-object-failure';
 export { withTimeout } from './timeout';
 export { createTimeoutSignal, fetchWithTimeout, withTimeoutSignal } from './fetch-timeout';
 
+export { createDoCapabilityMacCache } from './do-capability-cache';
+export type {
+  DoCapabilityMacCache,
+  DoCapabilityMacCacheConfig,
+  DoCapabilityMacCacheEntry,
+  DoCapabilityMacHash,
+} from './do-capability-cache';
+
 export { createR2Client } from './r2-client';
 export type { R2Client, R2ClientConfig } from './r2-client';
 

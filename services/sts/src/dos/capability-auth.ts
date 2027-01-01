@@ -5,7 +5,8 @@ import {
   UTS_RPC_AUTH_V2_PROOF_REGEX,
   utsRpcAuthBucket,
 } from '@kilocode/uts-contracts';
-import { base64urlToBytes, bytesToBase64url } from '@kilocode/worker-utils/base64url';
+import { createDoCapabilityMacCache } from '@kilocode/worker-utils';
+import { base64urlToBytes } from '@kilocode/worker-utils/base64url';
 import { z } from 'zod';
 
 /**
@@ -53,64 +54,25 @@ const CAPABILITY_KEY_MAX_LENGTH = 512;
 
 const PresentedCapabilitySchema = z.string().regex(UTS_RPC_AUTH_V2_PROOF_REGEX);
 
-const TEXT_ENCODER = new TextEncoder();
-
-/** Imported HMAC keys by secret text; rotation keeps at most the current and previous. */
-const importedKeys = new Map<string, Promise<CryptoKey>>();
 let warnedInvalidKey = false;
 
 /** Per-bucket capability MACs; a bucket stays usable for three bucket widths. */
-const CAPABILITY_CACHE_MAX_ENTRIES = 256;
 const CAPABILITY_CACHE_TTL_MS = 3 * DO_CAPABILITY_BUCKET_MS;
 
-type CapabilityCacheEntry = { mac: Uint8Array; token: string; expiresAt: number };
-
-const capabilityCache = new Map<string, CapabilityCacheEntry>();
-
-function capabilityCacheKey(
-  secret: string,
-  doClass: string,
-  method: string,
-  objectName: string,
-  bucket: number
-): string {
-  // Length-prefix every component so no separator can appear inside a field and collide.
-  const prefix = `${secret.length}:${secret}|${doClass.length}:${doClass}|`;
-  return `${prefix}${method.length}:${method}|${objectName.length}:${objectName}|${bucket}`;
-}
+const capabilityMacCache = createDoCapabilityMacCache({
+  hash: 'SHA-384',
+  domain: 'sts-do-v2',
+  tokenPrefix: 'v2.',
+  ttlMs: CAPABILITY_CACHE_TTL_MS,
+  maxEntries: 256,
+  maxKeys: 4,
+});
 
 /** Clears cached capability key configuration and per-bucket capability MACs and tokens. */
 export function clearDoCapabilityCache(): void {
   capabilityConfigCache.clear();
   lastCapabilityConfig = undefined;
-  capabilityCache.clear();
-  importedKeys.clear();
-}
-
-function cachedCapability(key: string, now: number): CapabilityCacheEntry | undefined {
-  const entry = capabilityCache.get(key);
-  if (entry === undefined) return undefined;
-  if (entry.expiresAt <= now) {
-    capabilityCache.delete(key);
-    return undefined;
-  }
-  // Refresh recency so hot buckets survive capacity eviction.
-  capabilityCache.delete(key);
-  capabilityCache.set(key, entry);
-  return entry;
-}
-
-function storeCapability(key: string, entry: CapabilityCacheEntry, now: number): void {
-  if (capabilityCache.has(key)) capabilityCache.delete(key);
-  for (const [cachedKey, cached] of capabilityCache) {
-    if (cached.expiresAt <= now) capabilityCache.delete(cachedKey);
-  }
-  while (capabilityCache.size >= CAPABILITY_CACHE_MAX_ENTRIES) {
-    const oldest = capabilityCache.keys().next().value;
-    if (oldest === undefined) break;
-    capabilityCache.delete(oldest);
-  }
-  capabilityCache.set(key, entry);
+  capabilityMacCache.clear();
 }
 
 type CapabilityConfig =
@@ -223,53 +185,6 @@ function logMalformedConfig(): void {
   }
 }
 
-function importCapabilityKey(secret: string): Promise<CryptoKey> {
-  let imported = importedKeys.get(secret);
-  if (imported === undefined) {
-    if (importedKeys.size >= 4) importedKeys.clear();
-    imported = crypto.subtle.importKey(
-      'raw',
-      TEXT_ENCODER.encode(secret),
-      { name: 'HMAC', hash: 'SHA-384' },
-      false,
-      ['sign']
-    );
-    importedKeys.set(secret, imported);
-    imported.catch(() => {
-      if (importedKeys.get(secret) === imported) importedKeys.delete(secret);
-    });
-  }
-  return imported;
-}
-
-async function capabilityMac(
-  secret: string,
-  doClass: string,
-  method: string,
-  objectName: string,
-  bucket: number
-): Promise<CapabilityCacheEntry> {
-  const cacheKey = capabilityCacheKey(secret, doClass, method, objectName, bucket);
-  const now = Date.now();
-  const cached = cachedCapability(cacheKey, now);
-  if (cached !== undefined) return cached;
-  const key = await importCapabilityKey(secret);
-  const mac = new Uint8Array(
-    await crypto.subtle.sign(
-      'HMAC',
-      key,
-      TEXT_ENCODER.encode(`sts-do-v2\n${doClass}\n${method}\n${objectName}\n${bucket}`)
-    )
-  );
-  const entry: CapabilityCacheEntry = {
-    mac,
-    token: `v2.${bytesToBase64url(mac)}`,
-    expiresAt: now + CAPABILITY_CACHE_TTL_MS,
-  };
-  storeCapability(cacheKey, entry, now);
-  return entry;
-}
-
 /**
  * The capability token one internal RPC call carries, or `undefined` when no key is
  * configured on a local/test caller or the caller has only a verify-only key.
@@ -289,7 +204,9 @@ export async function mintDoCapability(
   }
   if (config.kind === 'unconfigured' || config.current === null) return undefined;
   const bucket = utsRpcAuthBucket(nowMs);
-  return (await capabilityMac(config.current, doClass, method, objectName, bucket)).token;
+  return (
+    await capabilityMacCache.capabilityMac(config.current, doClass, method, objectName, bucket)
+  ).token;
 }
 
 /** Verifies one presented capability token at a Durable Object's public RPC boundary. */
@@ -333,7 +250,7 @@ export async function verifyDoCapability(
     for (const secret of config.secrets) {
       for (const offset of UTS_RPC_AUTH_BUCKET_OFFSETS) {
         const candidate = bucket + offset;
-        const { mac: expected } = await capabilityMac(
+        const { mac: expected } = await capabilityMacCache.capabilityMac(
           secret,
           doClass,
           method,

@@ -480,14 +480,17 @@ export const targetMatches = (
     return url !== undefined && (url === target.url || pageOf(url) === target.page);
   }
 
-  if (schemeOf(item.url) !== target.scheme) {
+  const url = item.url === undefined || item.url === '' ? item.finalUrl : item.url;
+
+  if (schemeOf(url) !== target.scheme) {
     return false;
   }
 
   // Match the url's own basename alongside the item's local filename (a blob's last segment is a random id,
-  // not the name the browser saves); a target with no readable basename matches only its own url.
+  // not the name the browser saves); a target with no readable basename matches only its own url. A stored
+  // scheme target from before urls were recorded has neither, so it keeps the old scheme-wide match.
   if (target.name === undefined) {
-    return target.url !== undefined && (item.url === target.url || item.finalUrl === target.url);
+    return target.url === undefined || item.url === target.url || item.finalUrl === target.url;
   }
 
   return (

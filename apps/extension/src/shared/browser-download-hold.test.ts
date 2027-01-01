@@ -709,7 +709,15 @@ describe('the approved repeat', () => {
     const target = targetOf('data:text/plain,%ZZ');
 
     expect(targetMatches(target, { id: 1, url: 'data:text/plain,%ZZ' })).toBe(true);
+    expect(targetMatches(target, { finalUrl: 'data:text/plain,%ZZ', id: 1 })).toBe(true);
     expect(targetMatches(target, { id: 2, url: 'data:text/plain,other' })).toBe(false);
+  });
+
+  it('keeps matching a stored scheme target that recorded neither a name nor its own url', () => {
+    const target = { kind: 'scheme' as const, scheme: 'data' };
+
+    expect(targetMatches(target, { id: 1, url: 'data:text/plain,%ZZ' })).toBe(true);
+    expect(targetMatches(target, { id: 2, url: 'blob:https://app.example/6f1a' })).toBe(false);
   });
 
   it('keeps exactly its file and refuses a second one from the same gesture', async () => {

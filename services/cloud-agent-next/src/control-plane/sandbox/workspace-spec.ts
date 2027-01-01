@@ -269,7 +269,7 @@ export function readWorkspaceReleaseState(db: WorkspaceSpecDatabase): WorkspaceR
       desiredState: workspaceSpecTable.desired_state,
       idleTimeoutMs: sql<
         number | null
-      >`coalesce(${workspaceSpecTable.idle_timeout_ms}, json_extract(${workspaceSpecTable.spec_json}, '$.idleTimeoutMs'))`,
+      >`coalesce(${workspaceSpecTable.idle_timeout_ms}, case when json_valid(${workspaceSpecTable.spec_json}) then json_extract(${workspaceSpecTable.spec_json}, '$.idleTimeoutMs') end)`,
     })
     .from(workspaceSpecTable)
     .where(eq(workspaceSpecTable.id, WORKSPACE_SPEC_ROW_ID))

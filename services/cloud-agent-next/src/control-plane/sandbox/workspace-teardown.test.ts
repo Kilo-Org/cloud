@@ -145,12 +145,16 @@ function createPlatform(
   };
 }
 
+function cloneKvValue<T>(value: T): T {
+  return value === undefined ? value : structuredClone(value);
+}
+
 function createKv() {
   const values = new Map<string, unknown>();
   const kv = {
-    get: <T>(key: string) => values.get(key) as T | undefined,
+    get: <T>(key: string) => cloneKvValue(values.get(key)) as T | undefined,
     put: (key: string, value: unknown) => {
-      values.set(key, value);
+      values.set(key, cloneKvValue(value));
     },
     delete: (key: string) => values.delete(key),
     list: () => new Map<string, unknown>(),
@@ -160,9 +164,9 @@ function createKv() {
     kv,
     storage: {
       kv,
-      get: async (key: string) => values.get(key),
+      get: async (key: string) => cloneKvValue(values.get(key)),
       put: async (key: string, value: unknown) => {
-        values.set(key, value);
+        values.set(key, cloneKvValue(value));
       },
       delete: async (key: string) => values.delete(key),
       transactionSync: <T>(fn: () => T): T => fn(),

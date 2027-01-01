@@ -259,9 +259,9 @@ export function createWorkspaceTeardownState(kv: DurableObjectStorage['kv']) {
   const nextRetryAt = (): number => Date.now() + ALARM_FAILURE_BACKOFF_MS;
   let lifecycleCache:
     | {
-        canonical: unknown;
-        release: unknown;
-        deletion: unknown;
+        canonical: string | undefined;
+        release: string | undefined;
+        deletion: string | undefined;
         lifecycle: RetainedWorkspaceLifecycle | undefined;
         expiresAt: number;
       }
@@ -271,23 +271,24 @@ export function createWorkspaceTeardownState(kv: DurableObjectStorage['kv']) {
   };
   /*
    * Memoizes the last parsed lifecycle record in a bounded single slot. The
-   * cache is validated against the raw KV values' identity (and a short TTL),
-   * so a direct KV write stays observable while repeated reads in back-to-back
-   * predicates skip the legacy lookups' Zod parse.
+   * cache is validated against the serialized KV values (and a short TTL),
+   * because Durable Object KV returns a fresh clone on every read, so a direct
+   * KV write stays observable while repeated reads in back-to-back predicates
+   * skip the legacy lookups' Zod parse.
    */
   const readLifecycle = (): RetainedWorkspaceLifecycle | undefined => {
-    const canonical = kv.get(RETAINED_WORKSPACE_LIFECYCLE_KEY);
-    if (canonical !== undefined) {
+    const canonicalValue = kv.get(RETAINED_WORKSPACE_LIFECYCLE_KEY);
+    const canonical = canonicalValue === undefined ? undefined : JSON.stringify(canonicalValue);
+    if (canonicalValue !== undefined && canonical !== undefined) {
       const now = Date.now();
       if (
         lifecycleCache !== undefined &&
         lifecycleCache.expiresAt > now &&
-        lifecycleCache.canonical !== undefined &&
         lifecycleCache.canonical === canonical
       ) {
         return lifecycleCache.lifecycle;
       }
-      const lifecycle = retainedWorkspaceLifecycleSchema.parse(canonical);
+      const lifecycle = retainedWorkspaceLifecycleSchema.parse(canonicalValue);
       lifecycleCache = {
         canonical,
         release: undefined,
@@ -297,8 +298,10 @@ export function createWorkspaceTeardownState(kv: DurableObjectStorage['kv']) {
       };
       return lifecycle;
     }
-    const release = kv.get(RETAINED_WORKSPACE_RELEASE_KEY);
-    const deletion = kv.get(RETAINED_WORKSPACE_DELETION_KEY);
+    const releaseValue = kv.get(RETAINED_WORKSPACE_RELEASE_KEY);
+    const deletionValue = kv.get(RETAINED_WORKSPACE_DELETION_KEY);
+    const release = releaseValue === undefined ? undefined : JSON.stringify(releaseValue);
+    const deletion = deletionValue === undefined ? undefined : JSON.stringify(deletionValue);
     const now = Date.now();
     if (
       lifecycleCache !== undefined &&
@@ -309,7 +312,7 @@ export function createWorkspaceTeardownState(kv: DurableObjectStorage['kv']) {
     ) {
       return lifecycleCache.lifecycle;
     }
-    const lifecycle = readLegacyRetainedWorkspaceLifecycle(release, deletion);
+    const lifecycle = readLegacyRetainedWorkspaceLifecycle(releaseValue, deletionValue);
     lifecycleCache = {
       canonical: undefined,
       release,

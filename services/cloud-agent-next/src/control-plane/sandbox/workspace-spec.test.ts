@@ -167,6 +167,18 @@ describe('workspace idle timeout accessor', () => {
       desiredState: 'deleted',
       requiresExactStop: false,
     });
+
+    sqlite.prepare('DELETE FROM workspace_spec').run();
+    insertWorkspace(sqlite, {
+      desiredState: 'stopped',
+      idleTimeoutMs: null,
+      specJson: '{not-json',
+    });
+    expect(readWorkspaceReleaseState(db)).toEqual({
+      contract: 'sandbox_v1',
+      desiredState: 'stopped',
+      idleTimeoutMs: null,
+    });
   });
 
   it('validates the payload against the same canonical timeout bounds', () => {
@@ -313,6 +325,12 @@ function insertRoute(
     );
 }
 
+function limitsToSingleRow(statement: { sql: string; params: SQLInputValue[] }): boolean {
+  const match = /\blimit\s+(\?|\d+)/i.exec(statement.sql);
+  if (match === null) return false;
+  return match[1] === '?' ? statement.params.at(-1) === 1 : Number(match[1]) === 1;
+}
+
 function routeDeletes(statements: readonly { sql: string; params: SQLInputValue[] }[]) {
   return statements.filter(
     statement =>
@@ -331,7 +349,7 @@ describe('workspace hot-path gates', () => {
     expect(hasAnyRoute(db)).toBe(false);
     expect(hasPreparingRoute(db)).toBe(false);
     expect(selects()).toHaveLength(2);
-    expect(selects().every(statement => /limit\s+(1|\?)/i.test(statement.sql))).toBe(true);
+    expect(selects().every(limitsToSingleRow)).toBe(true);
 
     insertRoute(sqlite, {
       sessionId: 'ses_aaaaaaaaaaaaaaaaaaaaaaaaaa',
@@ -348,7 +366,7 @@ describe('workspace hot-path gates', () => {
     });
     expect(hasPreparingRoute(db)).toBe(true);
     expect(selects()).toHaveLength(5);
-    expect(selects().every(statement => /limit\s+(1|\?)/i.test(statement.sql))).toBe(true);
+    expect(selects().every(limitsToSingleRow)).toBe(true);
   });
 
   it('deletes routes in bounded parameter batches within one scope-grant scan', async () => {

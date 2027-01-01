@@ -169,6 +169,27 @@ export function createAwsBuildContexts(deps: AwsBuildContextDeps) {
   ): Promise<AwsBuildAuthority> {
     return buildAuthority.authority(authoritySubject(initial), options);
   }
+  function admissionEligibility(
+    initial: Pinned
+  ):
+    | { ok: true }
+    | { ok: false; kind: 'inactive' }
+    | { ok: false; kind: 'refused'; reason: BuilderRefusal } {
+    if (initial.build.state !== 'preparing') return { ok: false, kind: 'inactive' };
+    if (initial.build.deadline_at <= now())
+      return { ok: false, kind: 'refused', reason: 'deadline' };
+    if (initial.environment.deletedAt != null)
+      return { ok: false, kind: 'refused', reason: 'environment_deleted' };
+    const owner = initial.allocation.owner;
+    if (
+      !enrolledByocOwner(
+        deps.env.BYOC_AWS_IDS,
+        owner.type === 'organization' ? { orgId: owner.id } : { userId: owner.id }
+      )
+    )
+      return { ok: false, kind: 'refused', reason: 'unsupported' };
+    return { ok: true };
+  }
   /**
    * Synchronous local state for an admission. It never performs PostgreSQL or HTTP I/O, so callers
    * may read it while holding the Durable Object admission mutex.
@@ -180,40 +201,26 @@ export function createAwsBuildContexts(deps: AwsBuildContextDeps) {
   } {
     const initial = pin(buildId);
     const context = contextFor(initial, initial.build);
-    if (initial.build.state !== 'preparing') {
-      invalidate(buildId);
-      return { context, available: false };
+    const eligibility = admissionEligibility(initial);
+    if (!eligibility.ok) {
+      if (eligibility.kind === 'inactive') {
+        invalidate(buildId);
+        return { context, available: false };
+      }
+      return { context, available: false, refusal: eligibility.reason };
     }
-    if (initial.build.deadline_at <= now())
-      return { context, available: false, refusal: 'deadline' };
-    if (initial.environment.deletedAt != null)
-      return { context, available: false, refusal: 'environment_deleted' };
-    const owner = initial.allocation.owner;
-    if (
-      !enrolledByocOwner(
-        deps.env.BYOC_AWS_IDS,
-        owner.type === 'organization' ? { orgId: owner.id } : { userId: owner.id }
-      )
-    )
-      return { context, available: false, refusal: 'unsupported' };
     return { context, available: true };
   }
   async function active(buildId: string): Promise<Context> {
     const initial = pin(buildId);
-    if (initial.build.state !== 'preparing') {
-      invalidate(buildId);
-      throw new BuildInactiveError();
+    const eligibility = admissionEligibility(initial);
+    if (!eligibility.ok) {
+      if (eligibility.kind === 'inactive') {
+        invalidate(buildId);
+        throw new BuildInactiveError();
+      }
+      return refuse(initial, eligibility.reason);
     }
-    if (initial.build.deadline_at <= now()) return refuse(initial, 'deadline');
-    if (initial.environment.deletedAt != null) return refuse(initial, 'environment_deleted');
-    const owner = initial.allocation.owner;
-    if (
-      !enrolledByocOwner(
-        deps.env.BYOC_AWS_IDS,
-        owner.type === 'organization' ? { orgId: owner.id } : { userId: owner.id }
-      )
-    )
-      return refuse(initial, 'unsupported');
     const verdict = await authority(initial);
     if (!verdict.ok) return refuse(initial, verdict.reason);
     const current = assertActive(initial);

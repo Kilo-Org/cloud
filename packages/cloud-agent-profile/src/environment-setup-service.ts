@@ -1,4 +1,4 @@
-import type { WorkerDb } from '@kilocode/db';
+import { isUniqueViolation, type WorkerDb } from '@kilocode/db';
 import {
   cloud_agent_environment_setup_runs,
   cloud_agent_environment_vars,
@@ -122,24 +122,6 @@ function assertStatus(
 
 function assertAgentWritable(run: Pick<CloudAgentEnvironmentSetupRun, 'status'>): void {
   assertStatus(run, AGENT_WRITABLE_SETUP_RUN_STATUSES);
-}
-
-/**
- * PostgreSQL SQLSTATE 23505, with the cause chain drizzle and postgres-js wrap
- * it in. Only the five-character SQLSTATE shape counts, so unrelated `code`
- * fields such as `ENOTFOUND` are ignored.
- */
-function isUniqueViolation(error: unknown): boolean {
-  let current: unknown = error;
-  for (let depth = 0; depth < 5; depth++) {
-    if (current === null || typeof current !== 'object') return false;
-    const candidate = current as { code?: unknown; cause?: unknown };
-    if (typeof candidate.code === 'string' && /^[0-9A-Z]{5}$/.test(candidate.code)) {
-      return candidate.code === '23505';
-    }
-    current = candidate.cause;
-  }
-  return false;
 }
 
 async function lockOwnerOrganization(

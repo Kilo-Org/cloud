@@ -1288,19 +1288,19 @@ test('sensitive CI policy paths trigger conservative full planning', () => {
   }
 });
 
-test('CI tests and task execution runners do not trigger conservative full planning', () => {
+test('CI tests and task execution runners are policy paths that trigger conservative full planning', () => {
   const { dir, base, git } = fixture;
-  const nonPolicyPaths = [
+  const policyPaths = [
     'scripts/ci/cloud-agent-plan.test.mjs',
     'scripts/ci/run-cloud-agent-parts.sh',
   ];
   try {
-    for (const rel of nonPolicyPaths) {
+    for (const rel of policyPaths) {
       git(['reset', '--quiet', '--hard', base]);
       git(['clean', '--quiet', '-f']);
       const target = join(dir, rel);
       mkdirSync(dirname(target), { recursive: true });
-      writeFileSync(target, '// touched non-policy input\n');
+      writeFileSync(target, '// touched policy input\n');
       git(['add', '-A']);
       git(['commit', '--quiet', '-m', `touch ${rel}`]);
       const headSha = git(['rev-parse', 'HEAD']).trim();
@@ -1319,20 +1319,21 @@ test('CI tests and task execution runners do not trigger conservative full plann
       assert.deepEqual(validateNativePlan(plan), { ok: true, problems: [] });
       const suites = normalizeSuites(plan);
       assert.equal(
-        suites['extension-ci'].disposition,
-        'not_applicable',
-        `${rel} does not fan out the extension suite`
+        suites['extension-ci'].obligations.length,
+        EXTENSION_IDENTITIES.length,
+        `${rel} triggers full extension planning`
       );
       assert.equal(
-        suites['kilo-app-ci'].disposition,
-        'not_applicable',
-        `${rel} does not fan out the mobile suite`
+        suites['kilo-app-ci'].obligations.length,
+        MOBILE_IDENTITIES.length,
+        `${rel} triggers full mobile planning`
       );
       assert.equal(
         suites.ci.obligations.filter(id => id.startsWith('web-test/shard-')).length,
-        0,
-        `${rel} does not fan out full web shards`
+        FULL_WEB_SHARDS.length,
+        `${rel} triggers full web shards`
       );
+      assert.deepEqual(suites['kilo-mcp-catalog'].obligations, ['catalog/pr']);
     }
   } finally {
     git(['reset', '--quiet', '--hard', base]);

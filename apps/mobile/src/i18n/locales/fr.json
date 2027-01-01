@@ -371,7 +371,9 @@
       "linkAnother": "Associer un autre fournisseur",
       "linkAnotherSubtitle": "Ouvre la page des comptes connectés sur kilo.ai",
       "emptyTitle": "Aucune méthode de connexion",
-      "emptyDescription": "Associez un fournisseur pour vous connecter avec celui-ci."
+      "emptyDescription": "Associez un fournisseur pour vous connecter avec celui-ci.",
+      "manageConnectedApps": "Gérer les applications connectées",
+      "manageConnectedAppsSubtitle": "Consulter les applications tierces connectées à votre compte"
     },
     "providerKeys": {
       "title": "Clés de fournisseur",
@@ -452,7 +454,23 @@
         "loadFailed": "Ce paramètre n'a pas pu être chargé.",
         "personalDescriptionEnabled": "Les requêtes que vos clés BYOK, votre connexion ChatGPT ou votre liaison Claude ne peuvent pas traiter (limite de débit atteinte, quota épuisé ou échec) continuent sur les fournisseurs de Kilo et sont facturées sur vos crédits Kilo.",
         "personalDescriptionDisabled": "Les requêtes que vos clés BYOK, votre connexion ChatGPT ou votre liaison Claude ne peuvent pas traiter (limite de débit atteinte, quota épuisé ou échec) échouent avec une erreur à la place. Vos crédits Kilo ne sont jamais utilisés pour ces requêtes."
-      }
+      },
+      "catalogMode": {
+        "title": "Utiliser les ID de modèle du catalogue Kilo",
+        "enableTitle": "Utiliser les ID de modèle du catalogue Kilo pour la clé {{provider}} ?",
+        "enableMessage": "La clé servira les modèles du catalogue Kilo tels que moonshotai/kimi-k2.6, et les ID de modèle commençant par {{prefix}} ne fonctionneront plus avec elle. Les modèles sans ID de catalogue ne sont plus disponibles via cette clé.",
+        "enableConfirm": "Utiliser les ID de modèle du catalogue",
+        "disableTitle": "Utiliser les ID de modèle du fournisseur pour la clé {{provider}} ?",
+        "disableMessage": "La clé cessera de servir les modèles du catalogue Kilo et servira désormais les ID de modèle commençant par {{prefix}}.",
+        "disableOrgMessage": "La clé cessera de servir les modèles du catalogue Kilo et servira désormais les ID de modèle commençant par {{prefix}}. Les restrictions d'organisation concernant les modèles et les fournisseurs ne s'appliquent plus aux requêtes effectuées avec cette clé.",
+        "disableConfirm": "Utiliser les ID de modèle du fournisseur",
+        "enabled": "La clé sert désormais les ID de modèle du catalogue Kilo",
+        "disabled": "La clé sert désormais les ID de modèle du fournisseur"
+      },
+      "priority": "Priorité {{position}}",
+      "moveUp": "Déplacer {{provider}} vers le haut",
+      "moveDown": "Déplacer {{provider}} vers le bas",
+      "reordered": "{{provider}} déplacé en priorité {{position}} sur {{total}}."
     },
     "dataExport": {
       "title": "Vos données",
@@ -836,7 +854,10 @@
       "cancelReasonBitbucketReviewerDisabled": "Code Reviewer a été désactivé pour Bitbucket, cette revue a donc été annulée. Réactivez-le, puis relancez la revue.",
       "cancelReasonBitbucketPullRequestChanged": "La pull request Bitbucket a changé, cette revue a donc été remplacée.",
       "cancelReasonCancelled": "Cette revue a été annulée.",
-      "cancelReasonInterrupted": "Cette revue a été interrompue."
+      "cancelReasonInterrupted": "Cette revue a été interrompue.",
+      "gitlabCredentialRejected": "GitLab a rejeté les identifiants connectés lors de la préparation de cette revue.",
+      "selectAttempt": "Sélectionner la tentative",
+      "attemptNumber": "Tentative {{number}}"
     },
     "reviewList": {
       "configureProvider": "Configurer le fournisseur",
@@ -1041,6 +1062,87 @@
       "title": "Résoudre les fils de discussion de revue corrigés",
       "githubSubtitle": "Lorsqu'une revue ultérieure confirme qu'un signalement antérieur de Kilo est corrigé, résolvez ce fil de discussion de revue. Cela inclut une revue manuelle qui publie sur la PR. Les fils de discussion avec des réponses, ceux d'autres auteurs et les signalements sans preuve certaine restent ouverts.",
       "gitlabSubtitle": "Lorsqu'une revue ultérieure confirme qu'un signalement antérieur de Kilo est corrigé, résolvez ce fil de discussion de revue. Seules les revues automatiques résolvent les fils de discussion ; une revue manuelle les laisse ouverts. Les fils de discussion avec des réponses, ceux d'autres auteurs et les signalements sans preuve certaine restent ouverts."
+    },
+    "excludedBranches": {
+      "title": "Branches de base ignorées",
+      "hint": "Code Reviewer n'examinera pas automatiquement les PR provenant de ces branches dans aucun dépôt. Les noms sont exacts et sensibles à la casse.",
+      "fieldLabel": "Nom de la branche",
+      "placeholder": "nom-branche",
+      "listLabel": "Branches ignorées",
+      "add": "Ajouter",
+      "remove": "Supprimer {{branch}}",
+      "emptyTitle": "Aucune branche ignorée",
+      "invalid": "Utilisez un nom de branche de 1 à 255 caractères, sans espaces ni caractères de contrôle.",
+      "limit": "Vous pouvez ignorer jusqu'à {{max}} branches dans tous les dépôts.",
+      "count_one": "{{displayCount}} branche ignorée",
+      "count_many": "{{displayCount}} branches ignorées",
+      "count_other": "{{displayCount}} branches ignorées"
+    },
+    "bitbucketOAuth": {
+      "title": "Connexion Bitbucket",
+      "attentionTitle": "L'accès à Bitbucket nécessite votre attention",
+      "attentionOverviewDescription": "Cette connexion Bitbucket nécessite votre attention avant que les dépôts soient disponibles.",
+      "reconnectDescription": "La connexion OAuth Bitbucket ne peut pas utiliser ses identifiants actuels. Déconnectez Bitbucket de Kilo, puis reconnectez-le avec OAuth.",
+      "readOnlyTitle": "Intégration d'organisation en lecture seule",
+      "readOnlyWorkspaceSelection": "Vous pouvez consulter la connexion Bitbucket. Un propriétaire de l'organisation ou un responsable de la facturation doit choisir un espace de travail avant que l'accès aux dépôts ne soit disponible.",
+      "readOnlyReconnect": "Vous pouvez consulter la connexion Bitbucket. Un propriétaire de l'organisation ou un responsable de la facturation doit déconnecter Bitbucket et le reconnecter avec OAuth.",
+      "waitingOtherUserTitle": "La sélection de l'espace de travail attend un autre utilisateur",
+      "waitingOtherUserDescription": "Seul l'utilisateur qui a connecté Bitbucket peut choisir l'espace de travail. Demandez-lui de le sélectionner avant que l'accès aux dépôts ne soit disponible.",
+      "noWorkspacesTitle": "Aucun espace de travail Bitbucket disponible",
+      "noWorkspacesDescription": "Déconnectez Bitbucket, puis reconnectez OAuth avec un compte qui peut accéder à l'espace de travail.",
+      "chooseWorkspaceTitle": "Choisir un espace de travail",
+      "chooseWorkspaceDescription": "Sélectionnez l'espace de travail Bitbucket que cette organisation Kilo doit utiliser.",
+      "workspaceGroupLabel": "Espace de travail Bitbucket",
+      "selectWorkspace": "Sélectionner un espace de travail",
+      "selectFailed": "Impossible de sélectionner l'espace de travail Bitbucket. Réessayez.",
+      "manageConnection": "Gérer la connexion",
+      "disconnectTitle": "Déconnecter Bitbucket ?",
+      "disconnectMessage": "Kilo arrêtera d'examiner les pull requests Bitbucket pour cette organisation. Vous pourrez vous reconnecter à tout moment.",
+      "disconnectFailed": "Impossible de déconnecter Bitbucket. Réessayez."
+    },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "Le webhook géré n'a pas pu être supprimé automatiquement ; supprimez-le dans GitLab ou resynchronisez les webhooks.",
+      "followUp": "Corrigez les paramètres d'accès ou de projet dans GitLab, puis sélectionnez-les à nouveau et enregistrez.",
+      "toast_many": "Réviseur de code activé ; {{count}} dépôts ont été désactivés. Consultez les détails ci-dessous.",
+      "toast_other": "Réviseur de code activé ; {{count}} dépôts ont été désactivés. Consultez les détails ci-dessous.",
+      "title_many": "{{count}} dépôts ont été désactivés lors de l'activation de Code Reviewer",
+      "title_other": "{{count}} dépôts ont été désactivés lors de l'activation de Code Reviewer",
+      "description_one": "Code Reviewer est activé pour vos autres dépôts sélectionnés. Le dépôt ci-dessous n'a pas pu être configuré et a été retiré de votre sélection :",
+      "description_many": "Code Reviewer est activé pour vos autres dépôts sélectionnés. Les dépôts ci-dessous n'ont pas pu être configurés et ont été retirés de votre sélection :",
+      "description_other": "Code Reviewer est activé pour vos autres dépôts sélectionnés. Les dépôts ci-dessous n'ont pas pu être configurés et ont été retirés de votre sélection :",
+      "toast_one": "Réviseur de code activé ; {{count}} dépôt a été désactivé. Consultez les détails ci-dessous.",
+      "title_one": "{{count}} dépôt a été désactivé lors de l'activation du réviseur de code"
+    },
+    "compute": {
+      "description": "Choisissez la machine sur laquelle s'exécute chaque revue de code. $t(organization.auditLog.detail.dataCollection.followSetting) utilise le calcul dédié aux revues.",
+      "kiloDefaultDescription": "Infrastructure de calcul dédiée aux revues",
+      "rowTitle": "Allocation",
+      "rowLabel": "Calcul : {{value}}",
+      "savedUnavailable": "L'allocation de calcul enregistrée est indisponible. Choisissez Kilo par défaut ou une autre option.",
+      "loadFailed": "Impossible de charger les options de calcul.",
+      "reason": {
+        "kiloHosted": "Les tailles de conteneur hébergées par Kilo ne sont pas disponibles pour les revues de code. Choisissez l'option par défaut de Kilo ou une allocation BYOC.",
+        "unsupportedProvider": "Ce fournisseur de calcul n'est pas disponible pour les revues de code. Choisissez l'option par défaut de Kilo ou une allocation BYOC prise en charge.",
+        "disabled": "La sélection du calcul n'est pas activée pour cette organisation.",
+        "notOffered": "Cette allocation de calcul n'est plus proposée."
+      }
+    },
+    "computeNotice": {
+      "fallbackTitle": "Le calcul sélectionné est indisponible",
+      "fallbackDefaultReason": "L'allocation de calcul sélectionnée est indisponible.",
+      "fallbackRunsOnDefault": "Les revues de code s'exécutent sur le calcul par défaut de Kilo.",
+      "byocTitle": "Les revues de code utilisent votre calcul cloud",
+      "byocDescription": "Chaque revue de code s'exécute sur {{compute}}. Votre fournisseur cloud facture ce calcul sur votre compte ; les crédits Kilo couvrent uniquement l'utilisation des modèles.",
+      "errorTitle": "La tarification des Cloud Agents est indisponible",
+      "errorDescription": "Les revues de code utilisent des Cloud Agents. Nous n'avons pas pu vérifier la facturation du calcul pour ce compte.",
+      "policyTitle": "Calcul des revues de code",
+      "policyIncluded": "Inclus",
+      "policyRollout": "Sans frais (déploiement)",
+      "policyUnavailable": "Indisponible pour les revues de code",
+      "paidTitle": "Les revues de code utilisent des Cloud Agents payants",
+      "paidDescription": "Chaque revue de code utilise le calcul des Cloud Agents, une ressource payante.",
+      "paidUsage": "Utilisation du calcul : {{rate}}. Les coûts de calcul sont débités de vos crédits Kilo, séparément de l'utilisation des modèles.",
+      "priceUnavailable": "Prix non disponible"
     }
   },
   "securityAgent": {
@@ -1747,7 +1849,14 @@
       "manualOverrides": "Remplacements manuels",
       "openSettingsToReview": "Ouvrez les paramètres pour vérifier",
       "profileSelection": "Sélection de profil",
-      "profileLayerAccessibility": "{{label}} : {{detail}}"
+      "profileLayerAccessibility": "{{label}} : {{detail}}",
+      "eligibilityLimitedTitle": "Modèles gratuits disponibles",
+      "eligibilityLimitedDescription": "Votre solde est de {{balance}}. Cloud Agent nécessite au moins {{minimum}} pour utiliser tous les modèles. Les modèles gratuits et BYOK restent disponibles.",
+      "limitedAccessModelBlocked": "Le modèle sélectionné nécessite des crédits. Choisissez un modèle gratuit ou BYOK pour commencer.",
+      "limitedAccessPinnedModelBlocked": "Cet agent utilise un modèle payant. Choisissez un modèle gratuit, un modèle BYOK ou un autre agent pour commencer.",
+      "githubIdentityHintBody": "Validez en votre nom plutôt qu'en tant que bot Kilo.",
+      "githubIdentityHintConnect": "Configurer l'identité",
+      "githubIdentityHintDismiss": "Ignorer l'indication d'identité"
     },
     "environment": {
       "loadingEnvironments": "Chargement des environnements",
@@ -1836,7 +1945,9 @@
       "updatedFileCount_one": "{{displayCount}} fichier mis à jour",
       "updatedFileCount": "{{displayCount}} fichiers mis à jour",
       "updatedFileCount_other": "{{displayCount}} fichiers mis à jour",
-      "updatedFileCount_many": "{{displayCount}} fichiers mis à jour"
+      "updatedFileCount_many": "{{displayCount}} fichiers mis à jour",
+      "subtask": "Sous-tâche",
+      "subtaskPrompt": "Invite : {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Outil {{label}}, {{status}}",
@@ -1986,7 +2097,13 @@
         "header": "En-tête",
         "question": "Question",
         "options": "Options"
-      }
+      },
+      "fileDiagnostics": "Diagnostics de fichier",
+      "diagnosticError": "Erreur",
+      "loadingFullOutput": "Affichage d'un aperçu. Chargement de la sortie complète…",
+      "fullOutputUnavailable": "La sortie complète n'est plus disponible. Affichage d'un aperçu.",
+      "fullOutputTooLarge": "La sortie complète est trop volumineuse pour être affichée ici. Affichage d'un aperçu.",
+      "fullOutputFailed": "Impossible de charger la sortie complète. Affichage d'un aperçu."
     },
     "messageErrorBoundary": {
       "failedToRender": "Impossible d'afficher le contenu"
@@ -2461,6 +2578,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Résultat tronqué."
+    },
+    "runtimeContinuation": {
+      "title": "Continuation automatique",
+      "interrupted": "La réponse précédente a été interrompue.",
+      "restarted": "Le serveur a redémarré pendant que l'agent travaillait.",
+      "output-limit": "La réponse a atteint la limite de tokens de sortie."
     }
   },
   "bootstrap": {
@@ -2709,7 +2832,51 @@
     "productsUnavailablePlay": "Produits Google Play indisponibles",
     "purchaseDifferentAccountPlay": "Cet achat Google Play n'est pas lié à votre compte Kilo. Connectez-vous avec le compte Google utilisé pour l'achat, puis réessayez.",
     "purchaseMissingPurchaseToken": "L'achat Google Play ne comportait pas de jeton d'achat.",
-    "shareReferral": "Partager le parrainage"
+    "shareReferral": "Partager le parrainage",
+    "referrals": {
+      "appliedBonusValue": "Valeur du bonus appliqué",
+      "appliedRewards": "Récompenses appliquées",
+      "eligibilityActiveDescription": "Vous pouvez partager maintenant. Les récompenses gagnées restent en attente jusqu'à la prochaine émission mensuelle de base personnelle éligible de Kilo Pass, puis la plus ancienne récompense en attente s'applique automatiquement.",
+      "eligibilityActiveTitle": "Prêt pour votre prochaine émission mensuelle éligible.",
+      "eligibilityInactiveDescription": "Vous pouvez continuer à partager. Les récompenses gagnées restent en attente jusqu'à la création d'une émission mensuelle de base personnelle éligible de Kilo Pass, puis la plus ancienne récompense en attente s'applique automatiquement.",
+      "eligibilityInactiveTitle": "Les récompenses restent en attente jusqu'à l'activation de votre Kilo Pass mensuel.",
+      "eligibilityLabel": "Éligibilité",
+      "eligibilityNoPassDescription": "Chaque récompense s'applique automatiquement à votre prochain bonus de crédit mensuel éligible lorsque vous avez un Kilo Pass mensuel actif.",
+      "eligibilityNoPassTitle": "Tout utilisateur Kilo peut parrainer — une récompense nécessite un Kilo Pass actif.",
+      "eligibilityPausedDescription": "Les forfaits résiliés ou en pause conservent les récompenses gagnées en attente jusqu'à la reprise ou au renouvellement du Kilo Pass mensuel avec une émission de base éligible, puis la plus ancienne récompense en attente s'applique automatiquement.",
+      "eligibilityPausedTitle": "Les récompenses attendent votre prochaine émission mensuelle éligible.",
+      "eligibilityYearlyDescription": "Vous pouvez continuer à partager et à gagner des récompenses. Les récompenses en attente s'appliquent automatiquement uniquement à une future émission mensuelle éligible de Kilo Pass.",
+      "eligibilityYearlyTitle": "Les forfaits annuels ne peuvent pas encore appliquer les récompenses de parrainage.",
+      "errorTitle": "Impossible de charger les récompenses de parrainage",
+      "historyLabel": "Historique des récompenses",
+      "loadingLabel": "Chargement des récompenses de parrainage Kilo Pass",
+      "noRewardsDescription": "Partagez votre lien de parrainage Kilo Pass pour gagner un futur bonus mensuel qui reste en attente jusqu'à son application automatique.",
+      "noRewardsTitle": "Aucune récompense de parrainage pour le moment",
+      "pendingBonusValue": "Valeur du bonus en attente",
+      "pendingRewards": "Récompenses en attente",
+      "referrerCapReachedDescription": "{{granted}} sur {{limit}} récompenses de parrain accordées. Vous pouvez continuer à partager — les filleuls éligibles peuvent toujours gagner leur récompense, mais vous ne gagnerez plus de récompense de parrainage.",
+      "referrerCapReachedTitle": "Plafond de récompenses de parrainage atteint",
+      "referrerRewardsGranted": "Récompenses de parrain accordées",
+      "referrerRewardsGrantedValue": "{{granted}} sur {{limit}}",
+      "rewardApplied": "Appliquée le {{date}}",
+      "rewardEarned": "Gagnée le {{date}}",
+      "rewardExpires": "Expire le {{date}}",
+      "rewardReviewRequired": "Une vérification par le support est requise avant que cette récompense ne change.",
+      "roleReferee": "Parrainage que vous avez utilisé",
+      "roleReferrer": "Parrainage que vous avez partagé",
+      "rowTitle": "Récompenses de parrainage",
+      "statusApplied": "Appliquée",
+      "statusCanceled": "Récompense annulée",
+      "statusExpired": "Récompense expirée",
+      "statusPending": "En attente d'émission",
+      "statusReviewRequired": "Vérification requise",
+      "statusReversed": "Inversée",
+      "summaryLabel": "Résumé des récompenses",
+      "tierUnknown": "Forfait Kilo Pass",
+      "title": "Parrainages Kilo Pass",
+      "totalBonusValue": "Valeur totale du bonus",
+      "totalRewards": "Total des récompenses"
+    }
   },
   "consent": {
     "kilo": "Kilo",
@@ -3889,7 +4056,15 @@
         "mcp": "Utiliser MCP",
         "read": "Lire des fichiers"
       },
-      "whenToUseLabel": "Quand utiliser ce mode"
+      "whenToUseLabel": "Quand utiliser ce mode",
+      "builtInLockedHint": "Les modes intégrés conservent leur nom et leur identifiant.",
+      "builtInSection": "Modes intégrés",
+      "customSection": "Modes d'organisation personnalisés",
+      "revertAction": "Revenir à la valeur par défaut",
+      "revertMessage": "Les paramètres intégrés sont rétablis pour tous les membres de cette organisation. La route personnalisée est conservée.",
+      "revertTitle": "Rétablir ce mode ?",
+      "statusDefault": "Par défaut intégré",
+      "statusOverridden": "Surchargé"
     },
     "groups": {
       "create": "Nouveau groupe",
@@ -4778,7 +4953,25 @@
     "importConfigOverwriteTitle": "Écraser les définitions existantes ?",
     "importConfigOverwriteMessage": "Les définitions déjà présentes sur ce profil sont remplacées par celles sélectionnées lors de l'importation. Tout le reste reste inchangé.",
     "importConfigApplied": "Config importée",
+    "variablesLoadFailed": "Impossible de charger les variables d'environnement",
     "networkSecrets": {
+      "errors": {
+        "keyReserved": "Ce nom de variable est réservé par l'environnement d'exécution du bac à sable. Utilisez un autre nom.",
+        "valueMasked": "Saisissez une vraie valeur de secret, pas un espace réservé masqué.",
+        "keyEmpty": "Le nom de la variable est requis.",
+        "keyTooLong": "Le nom de la variable doit comporter {{max}} caractères ou moins.",
+        "keyInvalid": "Utilisez des lettres, des chiffres et des traits de soulignement, en commençant par une lettre ou un trait de soulignement.",
+        "keyScm": "Cette variable appartient au SCM géré. Utilisez un autre nom, comme NPM_TOKEN.",
+        "valueEmpty": "La valeur est requise.",
+        "valueTooLong": "La valeur doit comporter {{max}} caractères ou moins.",
+        "valueInvalid": "Un secret réseau ne peut pas contenir de saut de ligne ni de caractère NUL.",
+        "hostsEmpty": "Entrez au moins un domaine autorisé.",
+        "hostsTooMany": "Entrez au maximum {{max}} domaines autorisés.",
+        "hostTooLong": "Les domaines autorisés doivent comporter 253 caractères ou moins.",
+        "hostInvalid": "Entrez un nom de domaine valide, comme exemple.com.",
+        "hostForbidden": "Les secrets réseau requièrent un domaine public en dehors de Kilo et des hôtes SCM gérés",
+        "duplicate": "Ce nom de variable existe déjà dans le profil."
+      },
       "title": "Secrets réseau",
       "description": "Kilo ajoute chaque secret aux requêtes pour les domaines que vous choisissez. Les commandes voient un espace réservé, pas la valeur.",
       "empty": "Aucun secret réseau pour l’instant",
@@ -4798,22 +4991,7 @@
       "saveFailed": "Impossible d’enregistrer le secret réseau",
       "deleteFailed": "Impossible de supprimer le secret réseau",
       "limitReached": "Un profil peut contenir jusqu’à {{max}} secrets réseau.",
-      "formDescription": "Un secret réseau est envoyé sous forme d’en-tête de requête. Les commandes voient un espace réservé, pas la valeur.",
-      "errors": {
-        "keyEmpty": "Le nom de la variable est requis.",
-        "keyTooLong": "Le nom de la variable doit comporter {{max}} caractères ou moins.",
-        "keyInvalid": "Utilisez des lettres, des chiffres et des traits de soulignement, en commençant par une lettre ou un trait de soulignement.",
-        "keyScm": "Cette variable appartient au SCM géré. Utilisez un autre nom, comme NPM_TOKEN.",
-        "valueEmpty": "La valeur est requise.",
-        "valueTooLong": "La valeur doit comporter {{max}} caractères ou moins.",
-        "valueInvalid": "Un secret réseau ne peut pas contenir de saut de ligne ni de caractère NUL.",
-        "hostsEmpty": "Entrez au moins un domaine autorisé.",
-        "hostsTooMany": "Entrez au maximum {{max}} domaines autorisés.",
-        "hostTooLong": "Les domaines autorisés doivent comporter 253 caractères ou moins.",
-        "hostInvalid": "Entrez un nom de domaine valide, comme exemple.com.",
-        "hostForbidden": "Les secrets réseau requièrent un domaine public en dehors de Kilo et des hôtes SCM gérés",
-        "duplicate": "Ce nom de variable existe déjà dans le profil."
-      }
+      "formDescription": "Un secret réseau est envoyé sous forme d’en-tête de requête. Les commandes voient un espace réservé, pas la valeur."
     }
   },
   "credits": {
@@ -5096,7 +5274,8 @@
     "metadataFailureProvider": "erreur du fournisseur",
     "metadataFailureTool": "erreur d'outil",
     "metadataStopped": "Dernier tour arrêté",
-    "metadataFailureOther": "erreur non spécifiée"
+    "metadataFailureOther": "erreur non spécifiée",
+    "capped": "Affichage des briefings les plus récents."
   },
   "systemSearch": {
     "couldNotOpenResult": "Impossible d'ouvrir ce résultat de recherche"
@@ -5185,7 +5364,29 @@
     },
     "topProjects": "Principaux projets",
     "topUsers": "Principaux utilisateurs",
-    "unattributed": "Non attribué"
+    "unattributed": "Non attribué",
+    "activeUsers": "Utilisateurs actifs",
+    "activeBots": "Robots actifs",
+    "activeBotsCount_one": "+ {{displayCount}} robot",
+    "activeBotsCount_many": "+ {{displayCount}} robots",
+    "activeBotsCount_other": "+ {{displayCount}} robots",
+    "featureAdoption": {
+      "title": "Adoption des fonctionnalités",
+      "description": "Voyez quelles fonctionnalités de l'organisation sont configurées ou ont été utilisées.",
+      "featuresAdopted": "fonctionnalités adoptées",
+      "progressA11y": "{{percent}} % des fonctionnalités adoptées",
+      "emptyTitle": "Aucune donnée d'adoption des fonctionnalités pour l'instant",
+      "emptyDescription": "Les détails d'adoption apparaissent dès que l'organisation configure ou utilise une fonctionnalité Enterprise.",
+      "notEnabled": "Non activée",
+      "notUsed": "Non utilisée",
+      "sourceControlTitle": "Contrôle de code source",
+      "sourceControlDescription": "Connectez GitHub ou GitLab pour intégrer vos dépôts et workflows de développement dans Kilo.",
+      "codeReviewerDescription": "Exécutez des revues assistées par IA sur les pull requests ou merge requests.",
+      "securityAgentDescription": "Surveillez les dépôts pour détecter les constats de sécurité et les opportunités de remédiation.",
+      "teamWorkflowTitle": "Workflow d'équipe",
+      "teamWorkflowDescription": "Connectez Slack, Discord ou Linear pour intégrer Kilo dans le workflow de votre équipe.",
+      "cloudAgentDescription": "Démarrez une session Cloud Agent pour les travaux de développement de l'organisation."
+    }
   },
   "integrations": {
     "title": "Intégrations",
@@ -5241,6 +5442,7 @@
     "triggers": {
       "title": "Déclencheurs et webhooks",
       "subtitle": "Automatisez les exécutions de Cloud Agent à partir d’un appel webhook ou d’une planification.",
+      "capped": "Affichage des déclencheurs les plus récents.",
       "new": "Nouveau déclencheur",
       "create": "Créer un déclencheur",
       "emptyTitle": "Aucun déclencheur pour l’instant",
@@ -5318,7 +5520,31 @@
         "authHeaderRequired": "Saisissez le nom de l’en-tête.",
         "authSecretRequired": "Saisissez le secret partagé.",
         "authSecretTooShort": "Utilisez au moins 16 caractères."
-      }
+      },
+      "skipIfRunning": "Ignorer si une exécution précédente est toujours en cours",
+      "skipIfRunningDescriptionWebhook": "Les requêtes webhook sont acquittées et ignorées pendant qu’une exécution est en cours.",
+      "skipIfRunningDescriptionScheduled": "Les exécutions planifiées sont ignorées jusqu’à ce que l’exécution en cours se termine.",
+      "sandboxHelp": "Automatique utilise les paramètres par défaut de votre dépôt Cloud Agent et de votre organisation. Le choix du bac à sable peut affecter les frais de Compute.",
+      "sandboxLoading": "Chargement des options de bac à sable...",
+      "sandboxLoadFailed": "Impossible de charger les options de bac à sable. Réessayez pour changer de bac à sable, ou choisissez Automatique.",
+      "sandboxUnavailableSaved": "Le bac à sable enregistré n’est plus proposé. Il est conservé, sauf si vous choisissez un autre bac à sable ou Automatique.",
+      "sandboxUnavailableSelected": "Le bac à sable sélectionné n’est pas disponible. Choisissez un autre bac à sable ou Automatique.",
+      "sandboxRetry": "Réessayer les options de bac à sable",
+      "sandboxDedicatedLegacy": "Standard dédié (hérité)",
+      "sandboxUnavailableSuffix": "(indisponible)"
+    },
+    "environments": {
+      "title": "Environnements Cloud Agent",
+      "subtitle": "Gérez les environnements de dépôt pour les sessions Cloud Agent.",
+      "new": "Nouvel environnement",
+      "create": "Créer un environnement",
+      "editA11y": "Modifier {{name}}",
+      "deleteA11y": "Supprimer {{name}}",
+      "emptyTitle": "Aucun environnement pour l’instant",
+      "emptyDescription": "Créez un environnement pour réutiliser la configuration, les variables et les secrets dans les sessions Cloud Agent.",
+      "deleteMessage": "Les sessions Cloud Agent n’utiliseront plus {{name}}. Cette action est irréversible.",
+      "webTitle": "Éditeur d’environnement",
+      "webDescription": "Créez et modifiez des environnements dans les paramètres Cloud Agent sur le web."
     }
   },
   "sessionShare": {
@@ -5447,7 +5673,28 @@
     "autoRoutingModeDescription": "Choisissez Meilleure précision par dollar, Meilleure précision ou Le moins cher, ou héritez du mode de chaque membre.",
     "customRoutersTitle": "Routeurs personnalisés",
     "customRoutersDescription": "Acheminez les requêtes sur un ensemble de modèles que vous choisissez, avec l'état des entrées et la progression des benchmarks.",
-    "openAutoRouting": "Ouvrir le routage automatique"
+    "openAutoRouting": "Ouvrir le routage automatique",
+    "enableNewModels": "Activer les nouveaux modèles par défaut",
+    "enableNewModelsNote": "Les membres peuvent utiliser les nouveaux modèles dès qu'un fournisseur autorisé les propose.",
+    "disableNewModelsNote": "Les nouveaux modèles restent désactivés jusqu'à ce qu'un administrateur les active dans l'onglet Modèles. Chaque nouveau modèle est répertorié dans le journal d'audit.",
+    "newModelsAutoTierRefusal": "Remplacez tout niveau Organization Auto utilisé comme route ou solution de repli avant de désactiver les nouveaux modèles par défaut.",
+    "providersFilteredEmpty": "Aucun fournisseur ne correspond à ces filtres.",
+    "providerFiltersTitle": "Filtres de fournisseurs",
+    "providerFiltersOpen": "Filtres",
+    "providerFilterNoTraining": "Pas d'entraînement",
+    "providerFilterZdr": "Rétention zéro des données (ZDR)",
+    "providerFilterReported": "Déclaré",
+    "providerFilterNotGuaranteed": "Non garanti",
+    "providerFilterLocation": "Siège social",
+    "providerFilterLocationEmpty": "Aucune information sur le siège social n'est disponible.",
+    "providerFilterChipNoTraining": "Pas d'entraînement : {{value}}",
+    "providerFilterChipZdr": "ZDR : {{value}}",
+    "providerFilterChipLocation": "Localisation : {{value}}",
+    "providerFilterRemove": "Retirer {{filter}}",
+    "providerMetadataError": "Impossible de charger les détails du fournisseur.",
+    "providerMetadataErrorDescription": "Réessayez pour voir les badges de politique et les filtres de siège social.",
+    "providerBadgeSafetyOnly": "Sécurité uniquement",
+    "providerBadgeByokRequired": "BYOK requis"
   },
   "settingsSearch": {
     "placeholder": "Rechercher une préférence",
@@ -5480,7 +5727,14 @@
     "billingDateRenewsAt": "Renouvellement le",
     "attentionPastDue": "Un paiement de régularisation est requis avant le {{date}}.",
     "attentionPendingCancellation": "L'accès reste actif jusqu'au {{date}}.",
-    "staleRefresh": "Impossible d'actualiser vos forfaits de codage."
+    "staleRefresh": "Impossible d'actualiser vos forfaits de codage.",
+    "cancelDialogTitle": "Annuler {{plan}} ?",
+    "cancelDialogMessage": "Votre abonnement {{plan}} reste actif jusqu'au {{date}}. À ce moment-là, la facturation s'arrête, Kilo supprime la clé {{provider}} installée si vous ne l'avez pas remplacée, et révoque l'identifiant émis pour cet abonnement.",
+    "cancelAtPeriodEnd": "Annuler à la fin de la période",
+    "keepSubscription": "Conserver l'abonnement",
+    "cancelled": "L'abonnement au forfait de codage sera annulé à la fin de la période",
+    "detailEmptyTitle": "Abonnement introuvable",
+    "detailEmptyDescription": "Cet abonnement au forfait de codage n'est plus disponible."
   },
   "ssh": {
     "title": "SSH",

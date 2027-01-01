@@ -22,6 +22,7 @@ import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import {
   isAttentionAcked,
   reconcileSessionAttention,
+  sessionAttentionRaiseId,
   shouldShowNeedsInput,
   useSessionAttentionHydration,
   useSessionAttentionRevision,
@@ -132,7 +133,7 @@ export const RemoteSessionRow = memo(function RemoteSessionRow({
   // re-render with an unchanged payload and no ack reuses this result.
   const needsInput = useMemo(
     () => {
-      const raiseId = session.statusUpdatedAt ?? session.status;
+      const raiseId = sessionAttentionRaiseId(session.statusUpdatedAt, session.status);
       return shouldShowNeedsInput({
         status: session.status,
         hydration,
@@ -143,8 +144,8 @@ export const RemoteSessionRow = memo(function RemoteSessionRow({
     [session, revision, hydration]
   );
   useEffect(() => {
-    reconcileSessionAttention(session.id, session.status, null);
-  }, [session.id, session.status, revision]);
+    reconcileSessionAttention(session.id, session.status, session.statusUpdatedAt ?? null);
+  }, [session.id, session.status, session.statusUpdatedAt, revision]);
 
   const canExit = canExitSessionFromList(session);
   const statusKind = glanceableStatusKind(session.status);
@@ -247,6 +248,7 @@ export const RemoteSessionRow = memo(function RemoteSessionRow({
     if (exitingRef.current) {
       return;
     }
+    void prefetchSessionTranscript(queryClient, sessionTranscriptQueryOptions(session.id));
     openSessionPreviewStore({
       sessionId: session.id,
       title,
@@ -289,19 +291,12 @@ export const RemoteSessionRow = memo(function RemoteSessionRow({
     }
   };
 
-  const handlePressIn = canManage
-    ? () => {
-        void prefetchSessionTranscript(queryClient, sessionTranscriptQueryOptions(session.id));
-      }
-    : undefined;
-
   return (
     <Pressable
       ref={rowRef}
       onPress={() => {
         onPress(session);
       }}
-      onPressIn={handlePressIn}
       onLongPress={canManage ? handleLongPress : undefined}
       accessibilityRole="button"
       accessibilityLabel={sessionRowAccessibilityLabel({

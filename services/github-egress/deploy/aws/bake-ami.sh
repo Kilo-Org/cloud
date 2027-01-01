@@ -69,45 +69,51 @@ elif [[ -d ".git" || -f ".git" ]]; then
   NODE_METADATA_GIT_DIR="."
 fi
 
-if [[ -z "${NVMRC_PATH:-}" ]]; then
-  if [[ -f "${REPO_ROOT}/.nvmrc" ]]; then
-    NVMRC_PATH="${REPO_ROOT}/.nvmrc"
-  elif [[ -f ".nvmrc" ]]; then
-    NVMRC_PATH=".nvmrc"
-  fi
-fi
-if [[ -n "${NVMRC_PATH:-}" ]]; then
-  if [[ ! -f "$NVMRC_PATH" ]]; then
-    die "Node version file not found at ${NVMRC_PATH}"
-  fi
-  NODE_VERSION="$(tr -d '[:space:]' < "$NVMRC_PATH")"
-  NODE_VERSION_SOURCE="$NVMRC_PATH"
-elif [[ -n "$NODE_METADATA_GIT_DIR" ]] && git -C "$NODE_METADATA_GIT_DIR" show "HEAD:.nvmrc" >/dev/null 2>&1; then
-  NODE_VERSION="$(git -C "$NODE_METADATA_GIT_DIR" show "HEAD:.nvmrc" | tr -d '[:space:]')"
-  NODE_VERSION_SOURCE="git HEAD:.nvmrc"
-else
-  die "Node version file not found at ${REPO_ROOT}/.nvmrc"
-fi
+resolve_metadata_file() {
+  local explicit_path="$1"
+  local label="$2"
+  local candidate1="$3"
+  local candidate2="$4"
+  local missing_path="$5"
 
-if [[ -z "${NODE_CHECKSUMS_PATH:-}" ]]; then
-  if [[ -f "${REPO_ROOT}/.github/actions/pnpm-store/node-cache/checksums.json" ]]; then
-    NODE_CHECKSUMS_PATH="${REPO_ROOT}/.github/actions/pnpm-store/node-cache/checksums.json"
-  elif [[ -f ".github/actions/pnpm-store/node-cache/checksums.json" ]]; then
-    NODE_CHECKSUMS_PATH=".github/actions/pnpm-store/node-cache/checksums.json"
+  RESOLVED_SOURCE=""
+  RESOLVED_CONTENT=""
+
+  if [[ -n "$explicit_path" ]]; then
+    if [[ ! -f "$explicit_path" ]]; then
+      die "${label} not found at ${explicit_path}"
+    fi
+    RESOLVED_SOURCE="$explicit_path"
+  elif [[ -f "$candidate1" ]]; then
+    RESOLVED_SOURCE="$candidate1"
+  elif [[ -f "$candidate2" ]]; then
+    RESOLVED_SOURCE="$candidate2"
+  elif [[ -n "$NODE_METADATA_GIT_DIR" ]] && RESOLVED_CONTENT="$(git -C "$NODE_METADATA_GIT_DIR" show "HEAD:${candidate2}" 2>/dev/null)"; then
+    RESOLVED_SOURCE="git HEAD:${candidate2}"
+    return
+  else
+    die "${label} not found at ${missing_path}"
   fi
-fi
-if [[ -n "${NODE_CHECKSUMS_PATH:-}" ]]; then
-  if [[ ! -f "$NODE_CHECKSUMS_PATH" ]]; then
-    die "Node checksum manifest not found at ${NODE_CHECKSUMS_PATH}"
-  fi
-  NODE_CHECKSUMS_SOURCE="$NODE_CHECKSUMS_PATH"
-  NODE_CHECKSUMS_JSON="$(cat "$NODE_CHECKSUMS_PATH")"
-elif [[ -n "$NODE_METADATA_GIT_DIR" ]] && git -C "$NODE_METADATA_GIT_DIR" show "HEAD:.github/actions/pnpm-store/node-cache/checksums.json" >/dev/null 2>&1; then
-  NODE_CHECKSUMS_SOURCE="git HEAD:.github/actions/pnpm-store/node-cache/checksums.json"
-  NODE_CHECKSUMS_JSON="$(git -C "$NODE_METADATA_GIT_DIR" show "HEAD:.github/actions/pnpm-store/node-cache/checksums.json")"
-else
-  die "Node checksum manifest not found at ${REPO_ROOT}/.github/actions/pnpm-store/node-cache/checksums.json"
-fi
+  RESOLVED_CONTENT="$(cat "$RESOLVED_SOURCE")"
+}
+
+resolve_metadata_file \
+  "${NVMRC_PATH:-}" \
+  "Node version file" \
+  "${REPO_ROOT}/.nvmrc" \
+  ".nvmrc" \
+  "${REPO_ROOT}/.nvmrc"
+NODE_VERSION="${RESOLVED_CONTENT//[[:space:]]/}"
+NODE_VERSION_SOURCE="$RESOLVED_SOURCE"
+
+resolve_metadata_file \
+  "${NODE_CHECKSUMS_PATH:-}" \
+  "Node checksum manifest" \
+  "${REPO_ROOT}/.github/actions/pnpm-store/node-cache/checksums.json" \
+  ".github/actions/pnpm-store/node-cache/checksums.json" \
+  "${REPO_ROOT}/.github/actions/pnpm-store/node-cache/checksums.json"
+NODE_CHECKSUMS_SOURCE="$RESOLVED_SOURCE"
+NODE_CHECKSUMS_JSON="$RESOLVED_CONTENT"
 
 if [[ ! "$NODE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
   die "invalid Node version in ${NODE_VERSION_SOURCE}: ${NODE_VERSION}"
@@ -124,44 +130,105 @@ fi
 # staging prefix, and builder Purpose tag enforced on bake-ami.sh's AWS calls. Resolve and validate
 # all three before any AWS request so policy drift fails closed without staging or launching.
 BOOTSTRAP_TEMPLATE_PATH="${BOOTSTRAP_TEMPLATE_PATH:-}"
-BOOTSTRAP_TEMPLATE_SOURCE=""
-if [[ -n "$BOOTSTRAP_TEMPLATE_PATH" ]]; then
-  if [[ ! -f "$BOOTSTRAP_TEMPLATE_PATH" ]]; then
-    die "CI bootstrap template not found at ${BOOTSTRAP_TEMPLATE_PATH}"
-  fi
-  BOOTSTRAP_TEMPLATE_SOURCE="$BOOTSTRAP_TEMPLATE_PATH"
-  BOOTSTRAP_TEMPLATE_JSON="$(cat "$BOOTSTRAP_TEMPLATE_PATH")"
-elif [[ -f "${SCRIPT_DIR}/template.ci-bootstrap.json" ]]; then
-  BOOTSTRAP_TEMPLATE_SOURCE="${SCRIPT_DIR}/template.ci-bootstrap.json"
-  BOOTSTRAP_TEMPLATE_JSON="$(cat "$BOOTSTRAP_TEMPLATE_SOURCE")"
-elif [[ -f "services/github-egress/deploy/aws/template.ci-bootstrap.json" ]]; then
-  BOOTSTRAP_TEMPLATE_SOURCE="services/github-egress/deploy/aws/template.ci-bootstrap.json"
-  BOOTSTRAP_TEMPLATE_JSON="$(cat "$BOOTSTRAP_TEMPLATE_SOURCE")"
-elif [[ -n "$NODE_METADATA_GIT_DIR" ]] && git -C "$NODE_METADATA_GIT_DIR" show "HEAD:services/github-egress/deploy/aws/template.ci-bootstrap.json" >/dev/null 2>&1; then
-  BOOTSTRAP_TEMPLATE_SOURCE="git HEAD:services/github-egress/deploy/aws/template.ci-bootstrap.json"
-  BOOTSTRAP_TEMPLATE_JSON="$(git -C "$NODE_METADATA_GIT_DIR" show "HEAD:services/github-egress/deploy/aws/template.ci-bootstrap.json")"
-else
-  die "CI bootstrap template not found at ${SCRIPT_DIR}/template.ci-bootstrap.json"
-fi
+resolve_metadata_file \
+  "$BOOTSTRAP_TEMPLATE_PATH" \
+  "CI bootstrap template" \
+  "${SCRIPT_DIR}/template.ci-bootstrap.json" \
+  "services/github-egress/deploy/aws/template.ci-bootstrap.json" \
+  "${SCRIPT_DIR}/template.ci-bootstrap.json"
+BOOTSTRAP_TEMPLATE_SOURCE="$RESOLVED_SOURCE"
+BOOTSTRAP_TEMPLATE_JSON="$RESOLVED_CONTENT"
 
-if ! jq -e 'type == "object"' >/dev/null 2>&1 <<<"$BOOTSTRAP_TEMPLATE_JSON"; then
-  die "invalid CI bootstrap template JSON from ${BOOTSTRAP_TEMPLATE_SOURCE}"
-fi
-
-if ! BASE_AMI_RESOURCE="$(
+if ! BOOTSTRAP_POLICY_LINES="$(
   jq -er '
-    [
-      .Resources.CiDeployRole.Properties.Policies[]?
-      | .PolicyDocument.Statement[]?
-      | select(.Sid == "ReadBaseAmiParameter")
-      | .Resource? | select(type == "object") | .["Fn::Sub"]
-      | select(type == "string")
-    ]
-    | if length == 1 then .[0] else empty end
+    def single: if length == 1 then .[0] else null end;
+    def line:
+      if . == null then "MISSING"
+      elif test("[\r\n]") then "OK:"
+      else "OK:" + .
+      end;
+    def ci_statements:
+      .Resources? | .CiDeployRole? | .Properties? | .Policies[]?
+      | .PolicyDocument? | .Statement[]?;
+    if type != "object" then error("invalid CI bootstrap template JSON")
+    else
+      (
+        [
+          ci_statements
+          | select(.Sid? == "ReadBaseAmiParameter")
+          | .Resource? | select(type == "object") | .["Fn::Sub"]
+          | select(type == "string")
+        ] | single | line
+      ),
+      (
+        [
+          .Resources? | .BuilderInstanceRole? | .Properties? | .Policies[]?
+          | select(.PolicyName? == "ReadStagedArtifact")
+          | .PolicyDocument? | .Statement[]?
+          | select(
+              .Effect? == "Allow"
+              and ((.Action? | if type == "array" then . else [.] end) | index("s3:GetObject") != null)
+            )
+          | .Resource? | select(type == "object") | .["Fn::Sub"]
+          | select(type == "string")
+        ] | single | line
+      ),
+      (
+        [
+          ci_statements
+          | select(.Sid? == "StageArtifacts")
+          | .Resource? | select(type == "object") | .["Fn::Sub"]
+          | select(type == "string")
+        ] | single | line
+      ),
+      (
+        [
+          ci_statements
+          | select(.Sid? == "ListStagedArtifacts")
+          | .Condition? | select(type == "object")
+          | .StringLike? | select(type == "object")
+          | .["s3:prefix"]
+          | select(type == "string")
+        ] | single | line
+      ),
+      (
+        [
+          ci_statements
+          | select(.Sid? == "LaunchBuilderInstanceAndVolume")
+          | .Condition? | select(type == "object")
+          | .StringEquals? | select(type == "object")
+          | .["aws:RequestTag/Purpose"]
+          | select(type == "string")
+        ] | single | line
+      ),
+      (
+        [
+          ci_statements
+          | select(.Sid? == "ManageTaggedBuilders")
+          | .Condition? | select(type == "object")
+          | .StringEquals? | select(type == "object")
+          | .["ec2:ResourceTag/Purpose"]
+          | select(type == "string")
+        ] | single | line
+      )
+    end
   ' <<<"$BOOTSTRAP_TEMPLATE_JSON"
 )"; then
-  die "missing CiDeployRole ReadBaseAmiParameter policy in ${BOOTSTRAP_TEMPLATE_SOURCE}"
+  die "invalid CI bootstrap template JSON from ${BOOTSTRAP_TEMPLATE_SOURCE}"
 fi
+{
+  IFS= read -r BASE_AMI_LINE
+  IFS= read -r BUILDER_STAGED_LINE
+  IFS= read -r STAGE_ARTIFACTS_LINE
+  IFS= read -r LIST_STAGED_LINE
+  IFS= read -r LAUNCH_BUILDER_LINE
+  IFS= read -r MANAGE_BUILDER_LINE
+} <<<"$BOOTSTRAP_POLICY_LINES"
+
+case "$BASE_AMI_LINE" in
+  OK:*) BASE_AMI_RESOURCE="${BASE_AMI_LINE#OK:}" ;;
+  *) die "missing CiDeployRole ReadBaseAmiParameter policy in ${BOOTSTRAP_TEMPLATE_SOURCE}" ;;
+esac
 if [[ ! "$BASE_AMI_RESOURCE" =~ ^arn:\$\{AWS::Partition\}:ssm:us-east-1::parameter(/[A-Za-z0-9._/-]+)$ ]]; then
   die "invalid ReadBaseAmiParameter resource in ${BOOTSTRAP_TEMPLATE_SOURCE}: ${BASE_AMI_RESOURCE}"
 fi
@@ -170,24 +237,10 @@ if [[ ! "$BASE_AMI_SSM_PARAM" =~ ^/[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$ ]]; then
   die "invalid base AMI SSM parameter in ${BOOTSTRAP_TEMPLATE_SOURCE}: ${BASE_AMI_SSM_PARAM}"
 fi
 
-if ! BUILDER_STAGED_RESOURCE="$(
-  jq -er '
-    [
-      .Resources.BuilderInstanceRole.Properties.Policies[]?
-      | select(.PolicyName == "ReadStagedArtifact")
-      | .PolicyDocument.Statement[]?
-      | select(
-          .Effect == "Allow"
-          and ((.Action | if type == "array" then . else [.] end) | index("s3:GetObject") != null)
-        )
-      | .Resource? | select(type == "object") | .["Fn::Sub"]
-      | select(type == "string")
-    ]
-    | if length == 1 then .[0] else empty end
-  ' <<<"$BOOTSTRAP_TEMPLATE_JSON"
-)"; then
-  die "missing BuilderInstanceRole ReadStagedArtifact policy in ${BOOTSTRAP_TEMPLATE_SOURCE}"
-fi
+case "$BUILDER_STAGED_LINE" in
+  OK:*) BUILDER_STAGED_RESOURCE="${BUILDER_STAGED_LINE#OK:}" ;;
+  *) die "missing BuilderInstanceRole ReadStagedArtifact policy in ${BOOTSTRAP_TEMPLATE_SOURCE}" ;;
+esac
 if [[ ! "$BUILDER_STAGED_RESOURCE" =~ ^\$\{StagingBucket\.Arn\}/(.+)/\*$ ]]; then
   die "invalid BuilderInstanceRole ReadStagedArtifact resource in ${BOOTSTRAP_TEMPLATE_SOURCE}: ${BUILDER_STAGED_RESOURCE}"
 fi
@@ -196,20 +249,10 @@ if [[ ! "$BUILDER_STAGED_PREFIX" =~ ^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$ ]]; the
   die "invalid S3 staging prefix in BuilderInstanceRole ReadStagedArtifact: ${BUILDER_STAGED_PREFIX}"
 fi
 
-if ! STAGE_ARTIFACTS_RESOURCE="$(
-  jq -er '
-    [
-      .Resources.CiDeployRole.Properties.Policies[]?
-      | .PolicyDocument.Statement[]?
-      | select(.Sid == "StageArtifacts")
-      | .Resource? | select(type == "object") | .["Fn::Sub"]
-      | select(type == "string")
-    ]
-    | if length == 1 then .[0] else empty end
-  ' <<<"$BOOTSTRAP_TEMPLATE_JSON"
-)"; then
-  die "missing CiDeployRole StageArtifacts policy in ${BOOTSTRAP_TEMPLATE_SOURCE}"
-fi
+case "$STAGE_ARTIFACTS_LINE" in
+  OK:*) STAGE_ARTIFACTS_RESOURCE="${STAGE_ARTIFACTS_LINE#OK:}" ;;
+  *) die "missing CiDeployRole StageArtifacts policy in ${BOOTSTRAP_TEMPLATE_SOURCE}" ;;
+esac
 if [[ ! "$STAGE_ARTIFACTS_RESOURCE" =~ ^\$\{StagingBucket\.Arn\}/(.+)/\*$ ]]; then
   die "invalid CiDeployRole StageArtifacts resource in ${BOOTSTRAP_TEMPLATE_SOURCE}: ${STAGE_ARTIFACTS_RESOURCE}"
 fi
@@ -218,22 +261,10 @@ if [[ ! "$STAGE_ARTIFACTS_PREFIX" =~ ^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$ ]]; th
   die "invalid S3 staging prefix in CiDeployRole StageArtifacts: ${STAGE_ARTIFACTS_PREFIX}"
 fi
 
-if ! LIST_STAGED_PREFIX="$(
-  jq -er '
-    [
-      .Resources.CiDeployRole.Properties.Policies[]?
-      | .PolicyDocument.Statement[]?
-      | select(.Sid == "ListStagedArtifacts")
-      | .Condition? | select(type == "object")
-      | .StringLike? | select(type == "object")
-      | .["s3:prefix"]
-      | select(type == "string")
-    ]
-    | if length == 1 then .[0] else empty end
-  ' <<<"$BOOTSTRAP_TEMPLATE_JSON"
-)"; then
-  die "missing CiDeployRole ListStagedArtifacts s3:prefix condition in ${BOOTSTRAP_TEMPLATE_SOURCE}"
-fi
+case "$LIST_STAGED_LINE" in
+  OK:*) LIST_STAGED_PREFIX="${LIST_STAGED_LINE#OK:}" ;;
+  *) die "missing CiDeployRole ListStagedArtifacts s3:prefix condition in ${BOOTSTRAP_TEMPLATE_SOURCE}" ;;
+esac
 if [[ ! "$LIST_STAGED_PREFIX" =~ ^(.+)/\*$ ]]; then
   die "invalid CiDeployRole ListStagedArtifacts s3:prefix condition in ${BOOTSTRAP_TEMPLATE_SOURCE}: ${LIST_STAGED_PREFIX}"
 fi
@@ -247,32 +278,32 @@ if [[ "$BUILDER_STAGED_PREFIX" != "$STAGE_ARTIFACTS_PREFIX" || "$BUILDER_STAGED_
 fi
 S3_STAGING_PREFIX="$BUILDER_STAGED_PREFIX"
 
-if ! LAUNCH_BUILDER_PURPOSE="$(
-  jq -er '
-    [
-      .Resources.CiDeployRole.Properties.Policies[]?
-      | .PolicyDocument.Statement[]?
-      | select(.Sid == "LaunchBuilderInstanceAndVolume")
-      | .Condition? | select(type == "object")
-      | .StringEquals? | select(type == "object")
-      | .["aws:RequestTag/Purpose"]
-      | select(type == "string")
-    ]
-    | if length == 1 then .[0] else empty end
-  ' <<<"$BOOTSTRAP_TEMPLATE_JSON"
-)"; then
-  die "missing CiDeployRole LaunchBuilderInstanceAndVolume aws:RequestTag/Purpose condition in ${BOOTSTRAP_TEMPLATE_SOURCE}"
-fi
+case "$LAUNCH_BUILDER_LINE" in
+  OK:*) LAUNCH_BUILDER_PURPOSE="${LAUNCH_BUILDER_LINE#OK:}" ;;
+  *) die "missing CiDeployRole LaunchBuilderInstanceAndVolume aws:RequestTag/Purpose condition in ${BOOTSTRAP_TEMPLATE_SOURCE}" ;;
+esac
 if [[ ! "$LAUNCH_BUILDER_PURPOSE" =~ ^[A-Za-z0-9._-]+$ ]]; then
   die "invalid builder Purpose in CiDeployRole LaunchBuilderInstanceAndVolume: ${LAUNCH_BUILDER_PURPOSE}"
 fi
 
-if ! MANAGE_BUILDER_PURPOSE="$(
+case "$MANAGE_BUILDER_LINE" in
+  OK:*) MANAGE_BUILDER_PURPOSE="${MANAGE_BUILDER_LINE#OK:}" ;;
+  *) die "missing CiDeployRole ManageTaggedBuilders ec2:ResourceTag/Purpose condition in ${BOOTSTRAP_TEMPLATE_SOURCE}" ;;
+esac
+if [[ ! "$MANAGE_BUILDER_PURPOSE" =~ ^[A-Za-z0-9._-]+$ ]]; then
+  die "invalid builder Purpose in CiDeployRole ManageTaggedBuilders: ${MANAGE_BUILDER_PURPOSE}"
+fi
+if [[ "$LAUNCH_BUILDER_PURPOSE" != "$MANAGE_BUILDER_PURPOSE" ]]; then
+  die "builder Purpose mismatch in ${BOOTSTRAP_TEMPLATE_SOURCE}: LaunchBuilderInstanceAndVolume=${LAUNCH_BUILDER_PURPOSE} ManageTaggedBuilders=${MANAGE_BUILDER_PURPOSE}"
+fi
+BUILDER_PURPOSE="$LAUNCH_BUILDER_PURPOSE"
+
+if ! PRUNE_OLD_EGRESS_AMIS_PURPOSE="$(
   jq -er '
     [
       .Resources.CiDeployRole.Properties.Policies[]?
       | .PolicyDocument.Statement[]?
-      | select(.Sid == "ManageTaggedBuilders")
+      | select(.Sid == "PruneOldEgressAmis")
       | .Condition? | select(type == "object")
       | .StringEquals? | select(type == "object")
       | .["ec2:ResourceTag/Purpose"]
@@ -281,15 +312,11 @@ if ! MANAGE_BUILDER_PURPOSE="$(
     | if length == 1 then .[0] else empty end
   ' <<<"$BOOTSTRAP_TEMPLATE_JSON"
 )"; then
-  die "missing CiDeployRole ManageTaggedBuilders ec2:ResourceTag/Purpose condition in ${BOOTSTRAP_TEMPLATE_SOURCE}"
+  die "missing CiDeployRole PruneOldEgressAmis ec2:ResourceTag/Purpose condition in ${BOOTSTRAP_TEMPLATE_SOURCE}"
 fi
-if [[ ! "$MANAGE_BUILDER_PURPOSE" =~ ^[A-Za-z0-9._-]+$ ]]; then
-  die "invalid builder Purpose in CiDeployRole ManageTaggedBuilders: ${MANAGE_BUILDER_PURPOSE}"
+if [[ ! "$PRUNE_OLD_EGRESS_AMIS_PURPOSE" =~ ^[A-Za-z0-9._-]+$ ]]; then
+  die "invalid image Purpose in CiDeployRole PruneOldEgressAmis: ${PRUNE_OLD_EGRESS_AMIS_PURPOSE}"
 fi
-if [[ "$LAUNCH_BUILDER_PURPOSE" != "$MANAGE_BUILDER_PURPOSE" ]]; then
-  die "builder Purpose mismatch in ${BOOTSTRAP_TEMPLATE_SOURCE}: LaunchBuilderInstanceAndVolume=${LAUNCH_BUILDER_PURPOSE} ManageTaggedBuilders=${MANAGE_BUILDER_PURPOSE}"
-fi
-BUILDER_PURPOSE="$LAUNCH_BUILDER_PURPOSE"
 
 # CI runs the scripts from a sparse checkout that omits the candidate template, which is checked
 # out at the workspace root. Fall back to the repository-relative candidate path when the sibling
@@ -307,15 +334,16 @@ if [[ ! -f "$TEMPLATE_PATH" ]]; then
   die "template not found at ${TEMPLATE_PATH}"
 fi
 
-# The published AMI Purpose tag lives in the template metadata so baking, reuse discovery and
-# pruning cannot drift from the CI bootstrap IAM condition. Legacy templates without the metadata
-# keep the old value.
+# The published AMI Purpose tag lives in the template metadata and must match the CI bootstrap
+# pruning condition so baking, reuse discovery and pruning cannot drift. Legacy templates without
+# the metadata derive the value from the validated bootstrap condition.
 IMAGE_PURPOSE="$(jq -r '.Metadata.KiloImagePurpose // ""' "$TEMPLATE_PATH")"
 if [[ -z "$IMAGE_PURPOSE" ]]; then
-  IMAGE_PURPOSE="github-egress"
-fi
-if [[ ! "$IMAGE_PURPOSE" =~ ^[A-Za-z0-9._-]+$ ]]; then
+  IMAGE_PURPOSE="$PRUNE_OLD_EGRESS_AMIS_PURPOSE"
+elif [[ ! "$IMAGE_PURPOSE" =~ ^[A-Za-z0-9._-]+$ ]]; then
   die "invalid Metadata.KiloImagePurpose in ${TEMPLATE_PATH}: ${IMAGE_PURPOSE}"
+elif [[ "$IMAGE_PURPOSE" != "$PRUNE_OLD_EGRESS_AMIS_PURPOSE" ]]; then
+  die "AMI Purpose mismatch in ${TEMPLATE_PATH}: Metadata.KiloImagePurpose=${IMAGE_PURPOSE} PruneOldEgressAmis=${PRUNE_OLD_EGRESS_AMIS_PURPOSE}"
 fi
 
 ACTUAL_BUNDLE_SHA256="$(sha256_file "$BUNDLE_PATH")"
@@ -431,6 +459,7 @@ RUN_TOKEN="${GITHUB_RUN_ID:-local}-${GITHUB_RUN_ATTEMPT:-1}-$$"
 S3_KEY="${S3_STAGING_PREFIX}/${BUILD_KEY}-${RUN_TOKEN}/server.mjs"
 BUILDER_INSTANCE_ID=""
 USER_DATA_FILE="$(mktemp)"
+AWS_ERR_FILE="$(mktemp)"
 
 cleanup() {
   local rc=$?
@@ -444,7 +473,7 @@ cleanup() {
     log "removing staged artifact s3://${BAKE_BUCKET}/${S3_KEY}"
     aws s3 rm "s3://${BAKE_BUCKET}/${S3_KEY}" --region "$AWS_REGION" >/dev/null 2>&1 || true
   fi
-  rm -f "$USER_DATA_FILE"
+  rm -f "$USER_DATA_FILE" "$AWS_ERR_FILE"
   exit "$rc"
 }
 trap cleanup EXIT
@@ -606,19 +635,30 @@ CONSOLE_OK=0
 LAST_CONSOLE=""
 
 # Shared EC2 serial console poll for both the running wait loop and the post-stop check.
-# Nitro clears --latest output once an instance stops, so callers retain LAST_CONSOLE for diagnostics.
-# Returns 0 when the KILO-BAKE-OK marker is observed, 1 otherwise; dies on KILO-BAKE-FAILED.
+# Nitro clears --latest output once an instance stops, so live polling passes --latest while
+# post-stop polling omits it to read persisted console output. Callers retain LAST_CONSOLE for
+# diagnostics. Returns 0 when the KILO-BAKE-OK marker is observed, 1 otherwise; dies on
+# KILO-BAKE-FAILED.
 check_builder_console() {
   local phase="$1"
+  local use_latest="$2"
   local output
-  output="$(
-    aws ec2 get-console-output \
-      --region "$AWS_REGION" \
-      --instance-id "$BUILDER_INSTANCE_ID" \
-      --latest \
-      --query 'Output' \
-      --output text 2>/dev/null || true
-  )"
+  local err
+  local args=(
+    ec2 get-console-output
+    --region "$AWS_REGION"
+    --instance-id "$BUILDER_INSTANCE_ID"
+    --query Output
+    --output text
+  )
+  if [[ "$use_latest" -eq 1 ]]; then
+    args+=(--latest)
+  fi
+  if ! output="$(aws "${args[@]}" 2>"$AWS_ERR_FILE")"; then
+    err="$(tr '\n' ' ' < "$AWS_ERR_FILE")"
+    log "WARN: ec2 get-console-output failed for ${BUILDER_INSTANCE_ID}: ${err}"
+    return 1
+  fi
   if [[ -n "$output" && "$output" != "None" ]]; then
     LAST_CONSOLE="$output"
   fi
@@ -641,10 +681,15 @@ while true; do
       --region "$AWS_REGION" \
       --instance-ids "$BUILDER_INSTANCE_ID" \
       --query 'Reservations[0].Instances[0].{State:State.Name,ReasonCode:StateReason.Code}' \
-      --output json 2>/dev/null
+      --output json 2>"$AWS_ERR_FILE"
   )"; then
+    log "WARN: ec2 describe-instances failed for ${BUILDER_INSTANCE_ID}: $(tr '\n' ' ' < "$AWS_ERR_FILE")"
     if (( $(date +%s) >= DEADLINE )); then
       die "builder ${BUILDER_INSTANCE_ID} describe-instances failed past deadline"
+    fi
+    # Keep polling the live console so transient API errors do not shrink the poweroff window.
+    if [[ "$CONSOLE_OK" -ne 1 ]]; then
+      check_builder_console running 1 || true
     fi
     sleep "$POLL_INTERVAL_SECONDS"
     continue
@@ -652,13 +697,18 @@ while true; do
   STATE="$(printf '%s' "$INFO" | jq -r '.State // ""')"
   REASON_CODE="$(printf '%s' "$INFO" | jq -r '.ReasonCode // ""')"
   if [[ "$STATE" == "stopped" ]]; then
+    if [[ "$CONSOLE_OK" -ne 1 ]]; then
+      check_builder_console stopped 0 || true
+    fi
     break
   fi
   if [[ "$STATE" == "terminated" || "$STATE" == "shutting-down" ]]; then
     die "builder ${BUILDER_INSTANCE_ID} unexpectedly entered state ${STATE} (${REASON_CODE})"
   fi
   # Poll live serial console while running: Nitro clears --latest output once an instance stops.
-  check_builder_console running || true
+  if [[ "$CONSOLE_OK" -ne 1 ]]; then
+    check_builder_console running 1 || true
+  fi
   if (( $(date +%s) >= DEADLINE )); then
     printf '%s\n' "$LAST_CONSOLE" | tail -n 80 >&2
     die "builder ${BUILDER_INSTANCE_ID} did not stop within ${BAKE_TIMEOUT_SECONDS}s (last state=${STATE})"
@@ -674,7 +724,7 @@ if [[ "$CONSOLE_OK" -ne 1 ]]; then
   log "builder stopped cleanly (${REASON_CODE}); checking post-stop console for KILO-BAKE-OK:${BUILD_KEY}"
   CONSOLE_DEADLINE=$(( $(date +%s) + CONSOLE_POLL_SECONDS ))
   while true; do
-    if check_builder_console stopped; then
+    if check_builder_console stopped 0; then
       break
     fi
     if (( $(date +%s) >= CONSOLE_DEADLINE )); then

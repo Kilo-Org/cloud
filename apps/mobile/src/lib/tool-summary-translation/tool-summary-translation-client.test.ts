@@ -3,6 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { FEATURE_HEADER } from '@kilocode/app-shared/platforms';
 import { MobileUtsError } from '@/lib/auth/uts-error';
+import { writeOrganizationSelection } from '@/lib/organization-selection-storage';
+import { ORGANIZATION_STORAGE_KEY } from '@/lib/storage-keys';
 
 import {
   requestToolSummaryTranslations,
@@ -14,15 +16,27 @@ vi.mock('@/lib/config', () => ({
   WEB_BASE_URL: 'https://api.example.com',
 }));
 
-const { gatewayAccessToken, getItemAsync, reportSecureStoreFailure } = vi.hoisted(() => ({
+const {
+  gatewayAccessToken,
+  getItemAsync,
+  reportSecureStoreFailure,
+  setAccountMetadata,
+  deleteAccountMetadata,
+} = vi.hoisted(() => ({
   gatewayAccessToken: vi.fn<(epoch?: number) => Promise<string>>(),
   getItemAsync: vi.fn(),
   reportSecureStoreFailure: vi.fn(),
+  setAccountMetadata: vi.fn(),
+  deleteAccountMetadata: vi.fn(),
 }));
 
 vi.mock('@/lib/auth/uts-api', () => ({
   gatewayAccessToken,
   gatewayOrigin: () => 'https://api.example.com',
+}));
+vi.mock('@/lib/auth/account-metadata-write', () => ({
+  setAccountMetadata,
+  deleteAccountMetadata,
 }));
 vi.mock('expo-secure-store', () => ({ getItemAsync }));
 vi.mock('@/lib/telemetry/secure-store-events', () => ({ reportSecureStoreFailure }));
@@ -115,8 +129,12 @@ beforeEach(() => {
   gatewayAccessToken.mockReset();
   getItemAsync.mockReset();
   reportSecureStoreFailure.mockReset();
+  setAccountMetadata.mockReset();
+  deleteAccountMetadata.mockReset();
   gatewayAccessToken.mockResolvedValue('token-1');
   getItemAsync.mockResolvedValue('org-1');
+  setAccountMetadata.mockResolvedValue(undefined);
+  deleteAccountMetadata.mockResolvedValue(undefined);
 });
 
 afterEach(() => {
@@ -248,6 +266,39 @@ describe('requestToolSummaryTranslations', () => {
     ]);
     expect(fetchMock).not.toHaveBeenCalled();
     expect(reportSecureStoreFailure).toHaveBeenCalledExactlyOnceWith('read', error);
+  });
+
+  it('waits for an in-flight organization selection write before reading the scope', async () => {
+    const stored = new Map<string, string>([[ORGANIZATION_STORAGE_KEY, 'org-old']]);
+    const gate = Promise.withResolvers<undefined>();
+    getItemAsync.mockImplementation((key: string) => Promise.resolve(stored.get(key) ?? null));
+    setAccountMetadata.mockImplementation(async (key: string, value: string) => {
+      await gate.promise;
+      stored.set(key, value);
+    });
+    deleteAccountMetadata.mockImplementation((key: string) => {
+      stored.delete(key);
+      return Promise.resolve();
+    });
+    fetchMock.mockResolvedValue(arrayContent(['ok']));
+
+    const write = writeOrganizationSelection('org-new', () => true);
+    await vi.waitFor(() => {
+      expect(setAccountMetadata).toHaveBeenCalledWith(ORGANIZATION_STORAGE_KEY, 'org-new');
+    });
+    const pending = requestToolSummaryTranslations(INPUT);
+    for (let index = 0; index < 10; index += 1) {
+      // eslint-disable-next-line no-await-in-loop -- let the client reach its selection read
+      await Promise.resolve();
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+    gate.resolve(undefined);
+    await write;
+
+    expect(await pending).toEqual(['ok']);
+    expect(lastFetchCall().init.headers).toMatchObject({
+      'X-KiloCode-OrganizationId': 'org-new',
+    });
   });
 
   it('returns one null per text on non-2xx responses', async () => {
@@ -392,7 +443,7 @@ describe('requestToolSummaryTranslations', () => {
     ]);
   });
 
-  it('keeps at most four item requests in flight at once', async () => {
+  it('dispatches every request in a full batch concurrently and preserves order', async () => {
     const gates = new Map<string, PromiseWithResolvers<Response>>();
     let inFlight = 0;
     let maxInFlight = 0;
@@ -411,28 +462,23 @@ describe('requestToolSummaryTranslations', () => {
       }
     });
 
-    const texts = Array.from({ length: 8 }, (_unused, index) => `text ${index}`);
+    const texts = Array.from({ length: 20 }, (_unused, index) => `text ${index}`);
     const pending = requestToolSummaryTranslations({ ...INPUT, texts });
 
     await vi.waitFor(() => {
-      expect(gates.size).toBe(4);
+      expect(gates.size).toBe(20);
     });
-    expect(inFlight).toBe(4);
-    expect(fetchMock).toHaveBeenCalledTimes(4);
+    expect(inFlight).toBe(20);
+    expect(fetchMock).toHaveBeenCalledTimes(20);
 
-    await Promise.all(
-      texts.map(async text => {
-        await vi.waitFor(() => {
-          expect(gates.has(text)).toBe(true);
-        });
-        gates.get(text)?.resolve(arrayContent([`T:${text}`]));
-        await Promise.resolve();
-      })
-    );
+    for (let index = texts.length - 1; index >= 0; index -= 1) {
+      const text = texts[index] as string;
+      gates.get(text)?.resolve(arrayContent([`T:${text}`]));
+    }
 
     expect(await pending).toEqual(texts.map(text => `T:${text}`));
-    expect(maxInFlight).toBe(4);
-    expect(fetchMock).toHaveBeenCalledTimes(8);
+    expect(maxInFlight).toBe(20);
+    expect(fetchMock).toHaveBeenCalledTimes(20);
   });
 });
 
@@ -507,41 +553,27 @@ describe('requestToolSummaryTranslations batch fence', () => {
     }
   });
 
-  it('skips remaining items once the batch is fenced between dispatches', async () => {
+  it('checks the fence before each dispatch and skips remaining items once fenced', async () => {
     let current = true;
-    const gates: PromiseWithResolvers<Response>[] = [];
+    const gate = Promise.withResolvers<Response>();
     fetchMock.mockImplementation(async () => {
-      const gate = Promise.withResolvers<Response>();
-      gates.push(gate);
+      // The account changes while the first request is being dispatched.
+      current = false;
       return gate.promise;
     });
 
-    const texts = Array.from({ length: 8 }, (_unused, index) => `text ${index}`);
     const pending = requestToolSummaryTranslations({
       ...INPUT,
-      texts,
+      texts: ['text 0', 'text 1', 'text 2'],
       scope: { signal: new AbortController().signal, isCurrent: () => current },
     });
 
     await vi.waitFor(() => {
-      expect(fetchMock).toHaveBeenCalledTimes(4);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
     });
-    current = false;
-    for (let index = 0; index < 4; index += 1) {
-      const inputText = userTextsOfCall(index);
-      gates[index]?.resolve(arrayContent([`T:${String((inputText as unknown[])[0])}`]));
-    }
+    gate.resolve(arrayContent(['T:text 0']));
 
-    expect(await pending).toEqual([
-      'T:text 0',
-      'T:text 1',
-      'T:text 2',
-      'T:text 3',
-      null,
-      null,
-      null,
-      null,
-    ]);
-    expect(fetchMock).toHaveBeenCalledTimes(4);
+    expect(await pending).toEqual(['T:text 0', null, null]);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });

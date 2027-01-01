@@ -22,6 +22,7 @@ import type {
   ProfileMetadata,
   ProfileOverview,
   ProfileSummary,
+  ProfileSelectorSummary,
   ProfileResponse,
 } from './types';
 import {
@@ -202,6 +203,47 @@ const profileSummarySelection = {
   ),
 };
 
+const profileSelectorSummarySelection = {
+  id: agent_environment_profiles.id,
+  name: agent_environment_profiles.name,
+  description: agent_environment_profiles.description,
+  isDefault: agent_environment_profiles.is_default,
+  createdAt: agent_environment_profiles.created_at,
+  updatedAt: agent_environment_profiles.updated_at,
+  varCount: countForProfile(
+    agent_environment_profile_vars,
+    agent_environment_profile_vars.profile_id
+  ),
+  commandCount: countForProfile(
+    agent_environment_profile_commands,
+    agent_environment_profile_commands.profile_id
+  ),
+};
+
+type ProfileSelectorSummaryRow = {
+  id: string;
+  name: string;
+  description: string | null;
+  isDefault: boolean;
+  createdAt: string;
+  updatedAt: string;
+  varCount: number | string;
+  commandCount: number | string;
+};
+
+function toProfileSelectorSummary(profile: ProfileSelectorSummaryRow): ProfileSelectorSummary {
+  return {
+    id: profile.id,
+    name: profile.name,
+    description: profile.description,
+    isDefault: profile.isDefault,
+    createdAt: profile.createdAt,
+    updatedAt: profile.updatedAt,
+    varCount: Number(profile.varCount),
+    commandCount: Number(profile.commandCount),
+  };
+}
+
 type ProfileSummaryRow = {
   id: string;
   name: string;
@@ -274,6 +316,22 @@ export async function listProfileMetadata(
     .from(agent_environment_profiles)
     .where(buildOwnershipCondition(owner))
     .orderBy(agent_environment_profiles.name);
+}
+
+/**
+ * List an owner's profiles with only the counts the profile selector renders.
+ */
+export async function listProfileSelectorSummaries(
+  db: WorkerDb,
+  owner: ProfileOwner
+): Promise<ProfileSelectorSummary[]> {
+  const profiles = await db
+    .select(profileSelectorSummarySelection)
+    .from(agent_environment_profiles)
+    .where(buildOwnershipCondition(owner))
+    .orderBy(agent_environment_profiles.name);
+
+  return profiles.map(toProfileSelectorSummary);
 }
 
 /**

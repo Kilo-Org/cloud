@@ -4,7 +4,7 @@ import { connect, type AddressInfo } from 'node:net';
 import { PassThrough, Readable } from 'node:stream';
 import { describe, expect, it } from 'vitest';
 import type { EgressRequest, EgressResponse } from '../src/egress';
-import { createEgressServer } from '../src/server';
+import { createEgressServer, type EgressInternalErrorLog } from '../src/server';
 
 function responseOf(
   body: string | Readable | null,
@@ -19,9 +19,10 @@ function responseOf(
 
 async function start(
   handle: (request: EgressRequest) => Promise<EgressResponse>,
-  configure?: (server: Server) => void
+  configure?: (server: Server) => void,
+  options?: { onInternalError?: (line: EgressInternalErrorLog) => void; now?: () => number }
 ): Promise<{ server: Server; base: string }> {
-  const server = createEgressServer(handle);
+  const server = createEgressServer(handle, options?.onInternalError, options?.now);
   configure?.(server);
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -205,6 +206,112 @@ describe('createEgressServer', () => {
       await close(server);
     }
   }, 5_000);
+
+  it('logs bounded structured metadata when the handler throws', async () => {
+    const lines: EgressInternalErrorLog[] = [];
+    let clock = 1000;
+    const { server, base } = await start(
+      async () => {
+        throw new Error(
+          'handler failure in /git-token-service/api.github.com/repos?q=private-value'
+        );
+      },
+      undefined,
+      {
+        onInternalError: line => lines.push(line),
+        now: () => {
+          const current = clock;
+          clock += 25;
+          return current;
+        },
+      }
+    );
+    try {
+      const response = await fetch(
+        `${base}/git-token-service/api.github.com/repos?q=private-value`,
+        { method: 'POST', headers: { authorization: 'Bearer private-value' } }
+      );
+      expect(response.status).toBe(500);
+      await expect(response.json()).resolves.toEqual({ error: 'internal_error' });
+      expect(lines).toEqual([
+        {
+          event: 'github_egress_internal_error',
+          method: 'POST',
+          route: 'github-egress-rest',
+          status: 500,
+          reason: 'internal_error',
+          errorName: 'Error',
+          ms: 25,
+        },
+      ]);
+      const serialized = JSON.stringify(lines);
+      expect(serialized).not.toContain('private-value');
+      expect(serialized).not.toContain('repos');
+    } finally {
+      await close(server);
+    }
+  });
+
+  it('bounds route and errorName for healthz, git, unknown subclasses, non-errors and unrelated targets', async () => {
+    const lines: EgressInternalErrorLog[] = [];
+    const thrown: unknown[] = [
+      new Error('health'),
+      new Error('git'),
+      new (class CustomError extends Error {})(),
+      'not an error',
+    ];
+    let calls = 0;
+    const { server, base } = await start(
+      async () => {
+        throw thrown[calls++];
+      },
+      undefined,
+      { onInternalError: line => lines.push(line) }
+    );
+    try {
+      for (const target of [
+        '/healthz?q=private-value',
+        '/git-token-service/github.com/org/repo.git?q=private-value',
+        '/git-token-service/api.github.com/private-segment?q=private-value',
+        '/unknown/gist.github.com/private-segment?q=private-value',
+      ]) {
+        const response = await fetch(`${base}${target}`);
+        expect(response.status).toBe(500);
+        await expect(response.json()).resolves.toEqual({ error: 'internal_error' });
+      }
+      expect(lines).toHaveLength(4);
+      expect(lines[0]).toMatchObject({ route: 'healthz', errorName: 'Error' });
+      expect(lines[1]).toMatchObject({ route: 'github-egress-git', errorName: 'Error' });
+      expect(lines[2]).toMatchObject({ route: 'github-egress-rest', errorName: 'UnknownError' });
+      expect(lines[3]).toMatchObject({ route: null, errorName: 'NonError' });
+      for (const line of lines) {
+        expect(line.status).toBe(500);
+        expect(line.reason).toBe('internal_error');
+        expect(line.ms).toBeGreaterThanOrEqual(0);
+      }
+      const serialized = JSON.stringify(lines);
+      expect(serialized).not.toContain('private-value');
+      expect(serialized).not.toContain('private-segment');
+      expect(serialized).not.toContain('gist.github.com');
+    } finally {
+      await close(server);
+    }
+  });
+
+  it('does not report internal errors when the handler answers normally', async () => {
+    const lines: EgressInternalErrorLog[] = [];
+    const { server, base } = await start(async () => responseOf('ok'), undefined, {
+      onInternalError: line => lines.push(line),
+    });
+    try {
+      const response = await fetch(`${base}/healthz`);
+      expect(response.status).toBe(200);
+      await expect(response.text()).resolves.toBe('ok');
+      expect(lines).toHaveLength(0);
+    } finally {
+      await close(server);
+    }
+  });
 
   it('cuts off a caller that sends the request head slowly', async () => {
     const timedOut = Promise.withResolvers<void>();

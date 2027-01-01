@@ -46,6 +46,8 @@ describe('UTS token contract aliases', () => {
         UTS_CI_TOKEN_MAX_LIFETIME_SECONDS: 222,
         UTS_EXCHANGED_TOKEN_MAX_LIFETIME_SECONDS: 111,
         UTS_WORKFLOW_TOKEN_MAX_LIFETIME_SECONDS: 222,
+        KILO_GATEWAY_AUDIENCE: 'mock-gateway',
+        KILO_GATEWAY_INFERENCE_SCOPE: 'mock-gateway:inference',
       };
     });
     vi.doMock('@kilocode/sts-contracts', async importOriginal => {
@@ -93,6 +95,28 @@ describe('UTS token contract aliases', () => {
       expect(claimsModule.SignableClaimsSchema.safeParse(mcpBound).success).toBe(true);
       expect(
         claimsModule.SignableClaimsSchema.safeParse({ ...mcpBound, exp: 1_800_000_112 }).success
+      ).toBe(false);
+
+      const automationBound = claims({
+        aud: 'mock-gateway',
+        scope: 'mock-gateway:inference',
+        exp: 1_800_000_222,
+        client_id: 'kilo-web',
+        act: { sub: 'cloud-agent-next' },
+        req: 'cloud-agent-next',
+        sid: '60223b50-29a9-491c-aa4e-22e9921874bf',
+        workflow_grant: true,
+        workflow_root: '96e54677-4ce1-448f-9bdd-d6fed6443364',
+        target: 'workspace_60223b50-29a9-491c-aa4e-22e9921874bf',
+        automation_runtime: true,
+      });
+      expect(claimsModule.SignableClaimsSchema.safeParse(automationBound).success).toBe(true);
+      expect(
+        claimsModule.SignableClaimsSchema.safeParse({
+          ...automationBound,
+          aud: 'kilo-gateway',
+          scope: 'kilo-gateway:inference',
+        }).success
       ).toBe(false);
     } finally {
       vi.doUnmock('@kilocode/uts-contracts');

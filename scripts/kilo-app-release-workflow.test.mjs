@@ -219,173 +219,44 @@ function validate(workflow) {
     'the cap must be published as a job output'
   );
 
-  // Every path this workflow releases is inside the kilo-app CI change
-  // detection, so the push of an app change starts the CI run of the same
-  // commit. A schedule and a manual run of main stand on the tip of main and
-  // reuse that run, but only once it concluded. The lookup is fail-closed: the
-  // step publishes reuse=false before any decision, only a schedule or a manual
-  // run of main may reuse, and only a run that concluded successfully and whose
-  // shard job proves the suite is a validation for this commit.
-  const suite = step(workflow, 'check-changes', 'suite');
-  assert.ok(suite, 'check-changes: the suite reuse step (id suite) is missing');
+  // Every admitted release runs the full mobile suite through workflow_call:
+  // no push-run polling or partial native-check shortcut may skip the shards.
+  assert.equal(workflow.jobs.reuse, undefined, 'no reuse gate remains');
   assert.equal(
-    suite.if,
-    "steps.check.outputs.should_build == 'true' && steps.cap.outputs.allowed == 'true'",
-    'the suite lookup must run only for a build the cap admits'
+    checkChanges.steps.some(item => item.id === 'suite'),
+    false,
+    'check-changes must not poll or read a suite run of the commit'
   );
-  assert.equal(checkChanges.outputs.reuse, '${{ steps.suite.outputs.reuse }}');
-  assert.equal(checkChanges.outputs.suite_run, '${{ steps.suite.outputs.suite_run }}');
+  for (const output of ['reuse', 'suite_run', 'suite_check_run']) {
+    assert.equal(
+      checkChanges.outputs[output],
+      undefined,
+      `check-changes must not publish ${output}`
+    );
+  }
   assert.equal(
     checkChanges.permissions?.actions,
     'read',
-    'check-changes must read the run of the workflow it reuses'
+    'check-changes keeps actions: read for the deploy-gate issuer contract'
   );
-  const reuseDefault = suite.run.indexOf('echo "reuse=false" >> "$GITHUB_OUTPUT"');
-  assert.ok(reuseDefault >= 0, 'the suite step must default to running the suite');
-  assert.ok(
-    reuseDefault < suite.run.indexOf('GITHUB_EVENT_NAME'),
-    'the fail-closed default must be published before the lookup'
+  assert.equal(
+    checkChanges.permissions?.checks,
+    undefined,
+    'check-changes needs no checks read after removing the suite lookup'
   );
-  const gateStart = suite.run.indexOf('case "$GITHUB_EVENT_NAME" in');
-  assert.ok(gateStart >= 0, 'the suite step must gate the lookup on the event');
-  const eventGate = suite.run.slice(gateStart, suite.run.indexOf('esac', gateStart));
-  assert.doesNotMatch(
-    eventGate,
-    /push\)/,
-    'a push must never reach the reuse lookup: the release has no push trigger'
-  );
-  assert.match(
-    eventGate,
-    /schedule\)\s*;;/,
-    'the schedule reuses the push run of the commit it resumes at'
-  );
-  assert.match(
-    eventGate,
-    /workflow_dispatch\)\s*\n\s*if \[ "\$GITHUB_REF" != "refs\/heads\/main" \][\s\S]*?exit 0/,
-    'a manual run of another ref has no push run of its commit to reuse'
-  );
-  assert.match(
-    eventGate,
-    /\*\)\s*\n\s*echo "[^"]*"[\s\S]*?exit 0/,
-    'an event that is not a release run of main keeps the in-workflow suite'
+  const releaseWorkflowText = readFileSync(
+    new URL('../.github/workflows/kilo-app-release.yml', import.meta.url),
+    'utf8'
   );
   assert.doesNotMatch(
-    suite.run,
-    /REUSE_RUNNING/,
-    'no path waits on a suite this run did not start'
+    releaseWorkflowText,
+    /event=push|check-runs\?|kwf\/kilo-app-ci|mobile-test \(1\/24\)|seq 1 12/,
+    'the release must not poll removed push runs or trust partial native checks'
   );
-  assert.match(
-    suite.run,
-    /\[ "\$STATUS" != "completed" \][\s\S]*?exit 0/,
-    'a run still in flight is not a validation for this commit'
-  );
-  // A skipped suite still reports success, and the tip of main need not be a
-  // commit that touched an app path, so the shard job is the proof that the run
-  // this path reuses executed the suite.
-  assert.match(
-    suite.run,
-    /actions\/runs\/\$ID\/jobs\?per_page=100&filter=latest/,
-    'a schedule or a manual run of main must read the jobs of the run it reuses'
-  );
-  assert.match(
-    suite.run,
-    /select\(\.name == "mobile-test \(1\/6\)"\)/,
-    'the proof must read a shard job that runs only when the suite runs'
-  );
-  assert.match(
-    suite.run,
-    /\[ "\$SHARD" != "success" \][\s\S]*?exit 0/,
-    'a run that did not execute the suite leaves the suite to this workflow'
-  );
-  assert.match(
-    suite.run,
-    /actions\/workflows\/kilo-app-ci\.yml\/runs\?head_sha=\$GITHUB_SHA&event=push/,
-    'the lookup must read the kilo-app CI push run of this exact commit'
-  );
-  assert.match(
-    suite.run,
-    /\$CONCLUSION" != "success"[\s\S]*?exit 0/,
-    'a suite run that did not pass leaves the suite to run in this workflow'
-  );
-  assert.match(
-    suite.run,
-    /echo "reuse=true" >> "\$GITHUB_OUTPUT"[\s\S]*echo "suite_run=\$ID" >> "\$GITHUB_OUTPUT"/,
-    'the step must publish the run the gate reads'
-  );
-
-  // The gate publishes whether the run settled the validation, and the
-  // in-workflow suite covers every case it did not: a manual run of another
-  // ref, a lookup that cannot prove a run, and a run that ended without a
-  // pass, which includes a cancelled one.
-  const reuseJob = workflow.jobs.reuse;
-  assert.ok(reuseJob, 'the reuse gate job is missing');
-  assert.ok(
-    (reuseJob.needs ?? []).includes('check-changes'),
-    'the reuse gate must depend on check-changes'
-  );
-  assert.match(
-    reuseJob.if,
-    /needs\.check-changes\.outputs\.reuse == 'true'/,
-    'the reuse gate must run only for a suite run it can reuse'
-  );
-  assert.equal(
-    reuseJob.permissions?.actions,
-    'read',
-    'the reuse gate must read the suite run status'
-  );
-  assert.equal(
-    reuseJob.outputs?.suite,
-    '${{ steps.read.outputs.suite }}',
-    'the gate must publish its decision to the build condition'
-  );
-  // A single read, never a wait: check-changes selects only a concluded run, so
-  // a rerun made after the lookup falls back instead of burning the job's time.
-  assert.equal(reuseJob['timeout-minutes'], 10, 'the gate needs time for one read, not a wait');
-  const read = reuseJob.steps.find(item => item.id === 'read');
-  assert.ok(read, 'the reuse gate must read the suite run');
-  assert.equal(
-    read.env?.SUITE_RUN,
-    '${{ needs.check-changes.outputs.suite_run }}',
-    'the gate must read the run check-changes published'
-  );
-  assert.doesNotMatch(read.run, /\bseq\b|\bsleep\b/, 'the gate must never poll the run');
-  // Fail closed: only an observed pass may turn the decision over, so the
-  // default is published before the read.
-  const fallbackDefault = read.run.indexOf('echo "suite=fallback" >> "$GITHUB_OUTPUT"');
-  assert.ok(fallbackDefault >= 0, 'the gate must default to the in-workflow suite');
-  assert.ok(
-    fallbackDefault < read.run.indexOf('gh api'),
-    'the fallback default must be published before the gate reads a run'
-  );
-  // The gate has no checkout, so it names the repository in the path and reads
-  // the conclusion instead of the exit code of a watch: a failed or cancelled
-  // run leaves the suite to this workflow rather than failing the release.
-  assert.match(
-    read.run,
-    /gh api "repos\/\$GITHUB_REPOSITORY\/actions\/runs\/\$SUITE_RUN"/,
-    'the gate must read the run check-changes published'
-  );
-  assert.match(
-    read.run,
-    /\[ "\$STATUS" != "completed" \][\s\S]*?exit 0/,
-    'a run that is no longer completed falls back at once'
-  );
-  assert.match(read.run, /\[ "\$CONCLUSION" = "success" \]/, 'only a passed run is reused');
-  assert.match(
-    read.run,
-    /echo "suite=passed" >> "\$GITHUB_OUTPUT"/,
-    'an observed pass must publish the reuse decision'
-  );
-  assert.equal(
-    (read.run.match(/exit 1\b/g) ?? []).length,
-    1,
-    'the only failing exit is the missing run id; a run without a pass falls back'
-  );
-
   assert.equal(
     workflow.jobs.validate.uses,
     './.github/workflows/kilo-app-ci.yml',
-    'the schedule and manual paths must keep the in-workflow suite'
+    'every admitted release runs the full mobile suite through workflow_call'
   );
   assert.equal(
     workflow.jobs.validate.with?.force_full,
@@ -398,26 +269,19 @@ function validate(workflow) {
     'validate must grant only contents: read and actions: read (needed by mobile-changes main reuse)'
   );
   assert.deepEqual(
-    [...(workflow.jobs.validate.needs ?? [])].sort(),
-    ['check-changes', 'reuse'],
-    'the in-workflow suite must read the gate decision'
+    workflow.jobs.validate.needs,
+    ['check-changes'],
+    'the in-workflow suite needs only the change decision'
   );
   assert.match(
     workflow.jobs.validate.if,
     /\${{ !cancelled\(\)/,
-    'the in-workflow suite needs a status function because the gate is often skipped'
+    'the in-workflow suite needs a status function because the change decision is often skipped'
   );
-  assert.match(
-    workflow.jobs.validate.if,
-    /needs\.check-changes\.outputs\.reuse == 'false' \|\| needs\.reuse\.outputs\.suite == 'fallback'/,
-    'the in-workflow suite must run when no run is reused or the reused run ended without a pass'
-  );
+  assert.doesNotMatch(workflow.jobs.validate.if, /reuse/);
 
-  // The release reuses the push run of this commit, so the mobile workflow must
-  // let a main push it started reach a conclusion: only a superseded pull
-  // request run is cancelled, the rule ci.yml and extension-ci.yml already
-  // apply. A cancelled push run carries no verdict about its commit, so the
-  // release would run the whole suite a second time inside its own workflow.
+  // The mobile workflow keeps one concurrency group per pull request and
+  // unique groups on main for the in-workflow suite call.
   const mobileWorkflow = load(
     readFileSync(new URL(`../${ciWorkflowPath}`, import.meta.url), 'utf8')
   );
@@ -436,7 +300,6 @@ function validate(workflow) {
   // submits needs it, not only the build itself.
   for (const jobName of [
     'validate',
-    'reuse',
     'app-workspace',
     'preflight',
     'build-and-submit',
@@ -540,15 +403,14 @@ function validate(workflow) {
   assert.equal(buildJob.outputs.ios_build, '${{ steps.identity.outputs.ios_build }}');
   assert.equal(buildJob.outputs.android_build, '${{ steps.identity.outputs.android_build }}');
 
-  // The build starts only after a gate proved the suite for this commit, once:
-  // either the gate observed a passed run and the suite did not run here, or
-  // the suite ran here and passed and the gate reused nothing. A skipped need
-  // skips this job without a status function, and the status function alone
-  // would ignore a failed gate, so the condition carries both.
+  // The build starts only after the full mobile suite ran here and passed. A
+  // skipped need skips this job without a status function, and the status
+  // function alone would ignore a failed validation, so the condition carries
+  // both.
   assert.deepEqual(
     [...(buildJob.needs ?? [])].sort(),
-    ['app-workspace', 'check-changes', 'preflight', 'reuse', 'validate'],
-    'the build must need both suite gates, the change check, the preflight and the installed closure'
+    ['app-workspace', 'check-changes', 'preflight', 'validate'],
+    'the build must need the full suite validation, the change check, the preflight and the installed closure'
   );
   assert.match(
     buildJob.if,
@@ -567,14 +429,10 @@ function validate(workflow) {
   );
   assert.match(
     buildJob.if,
-    /needs\.reuse\.result == 'success' && needs\.reuse\.outputs\.suite == 'passed' && needs\.validate\.result == 'skipped'/,
-    'the reused run must be a passed one when the gate is what proved the suite'
+    /needs\.validate\.result == 'success'/,
+    'the full mobile suite must pass before the build'
   );
-  assert.match(
-    buildJob.if,
-    /needs\.validate\.result == 'success' && needs\.reuse\.outputs\.suite != 'passed'/,
-    'a passed in-workflow suite must stand in when no run was reused'
-  );
+  assert.doesNotMatch(buildJob.if, /reuse/, 'the build must not depend on a reused suite run');
 
   // The cap counts iOS submissions, and a run that uploads the IPA and then
   // fails at Submit Android is a real App Store Connect upload that writes no
@@ -1302,340 +1160,6 @@ test('an app-local tooling or docs range does not release', () => {
   }
 });
 
-test('the suite lookup reuses a passed run and otherwise runs the suite here', () => {
-  const workspace = mkdtempSync(join(tmpdir(), 'kilo-app-suite-'));
-  const stubDir = join(workspace, 'bin');
-  const runsPath = join(workspace, 'runs.json');
-  const callsPath = join(workspace, 'calls');
-  const output = join(workspace, 'output');
-  mkdirSync(stubDir, { recursive: true });
-  // `gh` answers with the newest run of the workflow and event the lookup asks
-  // for, in gojq's shape: an empty match prints the two empty fields it would
-  // emit for a null run. A jobs read answers with the shard conclusion the case
-  // gives it, which is the proof that the suite ran. A failure case answers
-  // like an API error. `sleep` is stubbed out so the bounded wait for the runs
-  // list does not slow the test.
-  writeFileSync(
-    join(stubDir, 'gh'),
-    `#!/usr/bin/env node
-const fs = require('node:fs');
-const calls = process.env.GH_STUB_CALLS;
-const prior = fs.existsSync(calls)
-  ? fs.readFileSync(calls, 'utf8').trim().split('\\n').filter(Boolean)
-  : [];
-const args = process.argv.slice(2);
-fs.appendFileSync(calls, args.join(' ') + '\\n');
-if (args.some(arg => arg.includes('/jobs?'))) {
-  if (process.env.GH_STUB_JOBS_ERROR === '1') {
-    process.stderr.write('HTTP 500: internal server error\\n');
-    process.exit(1);
-  }
-  process.stdout.write((process.env.GH_STUB_SHARD ?? 'success') + '\\n');
-  process.exit(0);
-}
-if (process.env.GH_STUB_ERROR === '1') {
-  process.stderr.write('HTTP 503: service unavailable\\n');
-  process.exit(1);
-}
-const seen = prior.filter(line => !line.includes('/jobs?')).length;
-const script = JSON.parse(fs.readFileSync(process.env.GH_STUB_RUNS, 'utf8'));
-const run = (script[Math.min(seen, script.length - 1)] ?? [])[0];
-process.stdout.write(run ? [run.id, run.status, run.conclusion ?? ''].join('\\t') + '\\n' : '\\t\\t\\n');
-`,
-    { mode: 0o755 }
-  );
-  writeFileSync(join(stubDir, 'sleep'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
-
-  const suite = step(readWorkflow(), 'check-changes', 'suite');
-  const sha = '0123456789abcdef0123456789abcdef01234567';
-  // `runs` is one entry per lookup: the last entry answers every later call.
-  // `shard` is the conclusion of the shard job in the jobs read.
-  const lookup = ({
-    event,
-    ref = 'refs/heads/main',
-    runs,
-    error,
-    shard = 'success',
-    jobsError = false,
-  }) => {
-    writeFileSync(runsPath, JSON.stringify(runs));
-    writeFileSync(callsPath, '');
-    writeFileSync(output, '');
-    execFileSync('bash', ['-e', '-o', 'pipefail', '-c', suite.run], {
-      encoding: 'utf8',
-      env: {
-        ...process.env,
-        PATH: `${stubDir}:${process.env.PATH}`,
-        GITHUB_OUTPUT: output,
-        GITHUB_REPOSITORY: 'Kilo-Org/cloud',
-        GITHUB_SHA: sha,
-        GITHUB_EVENT_NAME: event,
-        GITHUB_REF: ref,
-        GH_STUB_RUNS: runsPath,
-        GH_STUB_CALLS: callsPath,
-        GH_STUB_ERROR: error ? '1' : '0',
-        GH_STUB_SHARD: shard,
-        GH_STUB_JOBS_ERROR: jobsError ? '1' : '0',
-      },
-    });
-    const outputs = Object.fromEntries(
-      readFileSync(output, 'utf8')
-        .trim()
-        .split('\n')
-        .filter(Boolean)
-        .map(line => [line.slice(0, line.indexOf('=')), line.slice(line.indexOf('=') + 1)])
-    );
-    const calls = readFileSync(callsPath, 'utf8').trim().split('\n').filter(Boolean);
-    return { outputs, calls };
-  };
-
-  try {
-    // A schedule stands on the tip of main, which the push that put it there
-    // validated: it reuses that concluded pass instead of running the suite.
-    const scheduled = lookup({
-      event: 'schedule',
-      runs: [[{ id: 42, status: 'completed', conclusion: 'success' }]],
-    });
-    assert.deepEqual(scheduled.outputs, { reuse: 'true', suite_run: '42' });
-    assert.match(
-      scheduled.calls[0],
-      new RegExp(
-        `^api repos/Kilo-Org/cloud/actions/workflows/kilo-app-ci\\.yml/runs\\?head_sha=${sha}&event=push`
-      ),
-      'the schedule must read the push run of its own commit'
-    );
-    assert.match(
-      scheduled.calls[1],
-      /^api repos\/Kilo-Org\/cloud\/actions\/runs\/42\/jobs\?/,
-      'the schedule must prove the suite ran in the run it reuses'
-    );
-    assert.equal(scheduled.calls.length, 2, 'one run read and one jobs read');
-
-    // The runs list can lag the run it should describe: the step waits for it
-    // and reuses it once it appears.
-    const lagging = lookup({
-      event: 'schedule',
-      runs: [[], [{ id: 45, status: 'completed', conclusion: 'success' }]],
-    });
-    assert.deepEqual(lagging.outputs, { reuse: 'true', suite_run: '45' });
-    assert.equal(
-      lagging.calls.length,
-      3,
-      'the lookup must wait for the runs list to catch up, then prove the suite'
-    );
-
-    // Fail closed: a suite that did not pass, a lookup error, and an empty
-    // lookup each leave the suite to run in this workflow.
-    const failed = lookup({
-      event: 'schedule',
-      runs: [[{ id: 43, status: 'completed', conclusion: 'failure' }]],
-    });
-    assert.deepEqual(failed.outputs, { reuse: 'false' });
-    assert.equal(failed.calls.length, 1);
-
-    const errored = lookup({ event: 'schedule', runs: [[]], error: true });
-    assert.deepEqual(errored.outputs, { reuse: 'false' });
-    assert.equal(errored.calls.length, 1, 'a failed lookup must not keep retrying');
-
-    const empty = lookup({ event: 'schedule', runs: [[]] });
-    assert.deepEqual(empty.outputs, { reuse: 'false' });
-
-    // It never waits on a suite it did not start, and it reuses nothing that
-    // is not already a pass.
-    const scheduledRunning = lookup({
-      event: 'schedule',
-      runs: [[{ id: 47, status: 'in_progress', conclusion: null }]],
-    });
-    assert.deepEqual(scheduledRunning.outputs, { reuse: 'false' });
-    assert.equal(scheduledRunning.calls.length, 1);
-
-    const scheduledFailed = lookup({
-      event: 'schedule',
-      runs: [[{ id: 48, status: 'completed', conclusion: 'cancelled' }]],
-    });
-    assert.deepEqual(scheduledFailed.outputs, { reuse: 'false' });
-
-    // A run whose suite jobs were skipped for a commit that touched no app path
-    // still reports success, and that is no validation for the app change this
-    // release submits.
-    const skipped = lookup({
-      event: 'schedule',
-      runs: [[{ id: 53, status: 'completed', conclusion: 'success' }]],
-      shard: 'skipped',
-    });
-    assert.deepEqual(skipped.outputs, { reuse: 'false' });
-    assert.equal(skipped.calls.length, 2, 'the suite proof must read the jobs');
-
-    // A jobs read that fails proves nothing either.
-    const jobsErrored = lookup({
-      event: 'schedule',
-      runs: [[{ id: 54, status: 'completed', conclusion: 'success' }]],
-      jobsError: true,
-    });
-    assert.deepEqual(jobsErrored.outputs, { reuse: 'false' });
-
-    // A manual run of main follows the same rule.
-    const dispatched = lookup({
-      event: 'workflow_dispatch',
-      ref: 'refs/heads/main',
-      runs: [[{ id: 49, status: 'completed', conclusion: 'success' }]],
-    });
-    assert.deepEqual(dispatched.outputs, { reuse: 'true', suite_run: '49' });
-
-    const dispatchedSkipped = lookup({
-      event: 'workflow_dispatch',
-      ref: 'refs/heads/main',
-      runs: [[{ id: 55, status: 'completed', conclusion: 'success' }]],
-      shard: 'skipped',
-    });
-    assert.deepEqual(dispatchedSkipped.outputs, { reuse: 'false' });
-
-    const dispatchedRunning = lookup({
-      event: 'workflow_dispatch',
-      ref: 'refs/heads/main',
-      runs: [[{ id: 50, status: 'queued', conclusion: null }]],
-    });
-    assert.deepEqual(dispatchedRunning.outputs, { reuse: 'false' });
-
-    // A manual run of another ref has no push run of its commit, and an event
-    // that is not a release run of main has nothing to reuse.
-    const dispatchedBranch = lookup({
-      event: 'workflow_dispatch',
-      ref: 'refs/heads/kilo-app-version-bump-1.2.3',
-      runs: [[{ id: 51, status: 'completed', conclusion: 'success' }]],
-    });
-    assert.deepEqual(dispatchedBranch.outputs, { reuse: 'false' });
-    assert.equal(dispatchedBranch.calls.length, 0, 'a branch dispatch must not look up a run');
-
-    const other = lookup({
-      event: 'pull_request',
-      ref: 'refs/pull/1/merge',
-      runs: [[{ id: 52, status: 'completed', conclusion: 'success' }]],
-    });
-    assert.deepEqual(other.outputs, { reuse: 'false' });
-    assert.equal(other.calls.length, 0, 'only a release run of main may reuse a run');
-
-    // The release has no push trigger, so a push must never reach the lookup:
-    // a re-added trigger would otherwise start reusing suite runs.
-    const pushed = lookup({
-      event: 'push',
-      runs: [[{ id: 56, status: 'completed', conclusion: 'success' }]],
-    });
-    assert.deepEqual(pushed.outputs, { reuse: 'false' });
-    assert.equal(pushed.calls.length, 0, 'a push must not look up a suite run');
-  } finally {
-    rmSync(workspace, { recursive: true, force: true });
-  }
-});
-
-test('the reuse gate reads the run once and falls back when it never passed', () => {
-  const workspace = mkdtempSync(join(tmpdir(), 'kilo-app-gate-'));
-  const stubDir = join(workspace, 'bin');
-  const runPath = join(workspace, 'run');
-  const callsPath = join(workspace, 'calls');
-  const output = join(workspace, 'output');
-  mkdirSync(stubDir, { recursive: true });
-  // `gh` answers the single-run read in the shape the step asks for: status and
-  // conclusion as two tab-separated fields.
-  writeFileSync(
-    join(stubDir, 'gh'),
-    `#!/bin/sh
-printf '%s\\n' "$*" >> "$GH_STUB_CALLS"
-if [ "$GH_STUB_ERROR" = "1" ]; then
-  echo "HTTP 503: service unavailable" >&2
-  exit 1
-fi
-cat "$GH_STUB_RUN"
-`,
-    { mode: 0o755 }
-  );
-
-  const read = step(readWorkflow(), 'reuse', 'read');
-  const gate = ({
-    run = { status: 'completed', conclusion: 'success' },
-    error = false,
-    suiteRun = '77',
-  } = {}) => {
-    writeFileSync(runPath, `${[run.status, run.conclusion ?? ''].join('\t')}\n`);
-    writeFileSync(callsPath, '');
-    writeFileSync(output, '');
-    let status = 0;
-    try {
-      execFileSync('bash', ['-e', '-o', 'pipefail', '-c', read.run], {
-        encoding: 'utf8',
-        env: {
-          ...process.env,
-          PATH: `${stubDir}:${process.env.PATH}`,
-          GITHUB_OUTPUT: output,
-          GITHUB_REPOSITORY: 'Kilo-Org/cloud',
-          SUITE_RUN: suiteRun,
-          GH_STUB_RUN: runPath,
-          GH_STUB_CALLS: callsPath,
-          GH_STUB_ERROR: error ? '1' : '0',
-        },
-        stdio: ['pipe', 'pipe', 'pipe'],
-      });
-    } catch (failure) {
-      status = failure.status;
-    }
-    const outputs = Object.fromEntries(
-      readFileSync(output, 'utf8')
-        .trim()
-        .split('\n')
-        .filter(Boolean)
-        .map(line => [line.slice(0, line.indexOf('=')), line.slice(line.indexOf('=') + 1)])
-    );
-    const calls = readFileSync(callsPath, 'utf8').trim().split('\n').filter(Boolean);
-    return { status, outputs, calls };
-  };
-
-  try {
-    // The run check-changes selected was already a completed pass.
-    const passed = gate();
-    assert.equal(passed.status, 0);
-    assert.deepEqual(passed.outputs, { suite: 'passed' });
-    assert.equal(passed.calls.length, 1, 'a passed run needs one read');
-    assert.match(
-      passed.calls[0],
-      /^api repos\/Kilo-Org\/cloud\/actions\/runs\/77 /,
-      'the gate must read the run check-changes published'
-    );
-
-    // A run a human reran after the lookup is not waited for: the gate falls
-    // back in that same single read instead of polling.
-    for (const status of ['in_progress', 'queued', 'waiting', 'requested']) {
-      const rerun = gate({ run: { status } });
-      assert.equal(rerun.status, 0, `a ${status} rerun must not fail the release`);
-      assert.deepEqual(rerun.outputs, { suite: 'fallback' });
-      assert.equal(rerun.calls.length, 1, `a ${status} rerun must fall back in one read`);
-    }
-
-    // A cancelled run carries no verdict about this commit: the suite runs in
-    // this workflow and the release does not fail at the gate.
-    const cancelled = gate({ run: { status: 'completed', conclusion: 'cancelled' } });
-    assert.equal(cancelled.status, 0, 'a cancelled reuse must not fail the release');
-    assert.deepEqual(cancelled.outputs, { suite: 'fallback' });
-
-    // A failure is no validation of this commit either.
-    const failed = gate({ run: { status: 'completed', conclusion: 'failure' } });
-    assert.equal(failed.status, 0);
-    assert.deepEqual(failed.outputs, { suite: 'fallback' });
-
-    // An unreadable run falls back once, and never retries.
-    const errored = gate({ error: true });
-    assert.equal(errored.status, 0, 'a failed read must not fail the release');
-    assert.deepEqual(errored.outputs, { suite: 'fallback' });
-    assert.equal(errored.calls.length, 1, 'a failed read must not keep retrying');
-
-    // Only the run id check-changes never published fails the gate.
-    const missing = gate({ suiteRun: '' });
-    assert.equal(missing.status, 1);
-    assert.deepEqual(missing.calls, []);
-  } finally {
-    rmSync(workspace, { recursive: true, force: true });
-  }
-});
-
 // The change-detection diff is the only list of paths a release can submit: the
 // schedule carries no paths filter. Every positive pathspec is read strictly, so
 // an entry this parser cannot understand fails the check instead of being
@@ -1678,7 +1202,7 @@ function validateReleasePathCoverage(workflow, ciWorkflow) {
     if (prefix === 'packages/trpc') {
       assert.ok(
         detect.run.includes('scripts/affected-workspaces.mjs') &&
-          detect.run.includes('--omit-reader-edge apps/mobile:packages/trpc'),
+          detect.run.includes('--also-omit-reader-edge apps/mobile:packages/trpc'),
         'packages/trpc/ must select the app through the workspace selector; its trpc_only push run skips every shard, so the release is not reused and runs its own suite'
       );
       continue;
@@ -1733,7 +1257,7 @@ test('the release path coverage check rejects an uncovered or unparseable pathsp
   assert.doesNotThrow(() => validateReleasePathCoverage(inject('packages/trpc/'), ci));
   const withoutProbe = load(readFileSync(new URL(`../${ciWorkflowPath}`, import.meta.url), 'utf8'));
   const detect = withoutProbe.jobs['mobile-changes'].steps.find(item => item.id === 'detect');
-  detect.run = detect.run.replace('--omit-reader-edge apps/mobile:packages/trpc', '');
+  detect.run = detect.run.replace('--also-omit-reader-edge apps/mobile:packages/trpc', '');
   assert.throws(
     () => validateReleasePathCoverage(readWorkflow(), withoutProbe),
     /packages\/trpc\/ must select the app through the workspace selector; its trpc_only push run skips every shard, so the release is not reused/
@@ -1814,104 +1338,6 @@ const mutations = {
     const cap = step(workflow, 'check-changes', 'cap');
     cap.run = cap.run.replace('--prefix kilo-app-upload/', '--prefix kilo-app-release/');
   },
-  'the suite lookup defaults to reuse': workflow => {
-    const suite = step(workflow, 'check-changes', 'suite');
-    suite.run = suite.run.replace('echo "reuse=false" >> "$GITHUB_OUTPUT"\n', '');
-  },
-  'the suite lookup runs before the cap decision': workflow => {
-    const suite = step(workflow, 'check-changes', 'suite');
-    suite.if = "steps.check.outputs.should_build == 'true'";
-  },
-  'the suite lookup reads another commit': workflow => {
-    const suite = step(workflow, 'check-changes', 'suite');
-    suite.run = suite.run.replace('head_sha=$GITHUB_SHA&', 'head_sha=&');
-  },
-  'the suite lookup runs for a manual run of another ref': workflow => {
-    const suite = step(workflow, 'check-changes', 'suite');
-    suite.run = suite.run.replace(
-      'if [ "$GITHUB_REF" != "refs/heads/main" ]; then',
-      'if false; then'
-    );
-  },
-  'the suite lookup runs for any event': workflow => {
-    const suite = step(workflow, 'check-changes', 'suite');
-    suite.run = suite.run.replace(/(\*\)\n\s+echo "[^"]*"\n\s+)exit 0/, '$1:');
-  },
-  'the schedule reuses a suite run still in flight': workflow => {
-    const suite = step(workflow, 'check-changes', 'suite');
-    suite.run = suite.run.replace('[ "$STATUS" != "completed" ]', '[ "$STATUS" = "never" ]');
-  },
-  'the suite proof reads a job that runs for every commit': workflow => {
-    const suite = step(workflow, 'check-changes', 'suite');
-    suite.run = suite.run.replace(
-      'select(.name == "mobile-test (1/6)")',
-      'select(.name == "mobile-changes")'
-    );
-  },
-  'the suite proof accepts a skipped shard': workflow => {
-    const suite = step(workflow, 'check-changes', 'suite');
-    suite.run = suite.run.replace('[ "$SHARD" != "success" ]', '[ "$SHARD" = "stale" ]');
-  },
-  'the suite lookup reuses a run that did not pass': workflow => {
-    const suite = step(workflow, 'check-changes', 'suite');
-    suite.run = suite.run.replace(
-      '[ "$CONCLUSION" != "success" ]',
-      '[ "$CONCLUSION" = "success" ]'
-    );
-  },
-  'the suite step publishes no run id': workflow => {
-    const suite = step(workflow, 'check-changes', 'suite');
-    suite.run = suite.run.replace('echo "suite_run=$ID" >> "$GITHUB_OUTPUT"', '');
-  },
-  'the reuse output is dropped': workflow => {
-    delete workflow.jobs['check-changes'].outputs.reuse;
-  },
-  'check-changes cannot read runs': workflow => {
-    delete workflow.jobs['check-changes'].permissions.actions;
-  },
-  'validate ignores a reuse without a pass': workflow => {
-    workflow.jobs.validate.if = workflow.jobs.validate.if.replace(
-      " || needs.reuse.outputs.suite == 'fallback'",
-      ''
-    );
-  },
-  'the reuse gate accepts any run': workflow => {
-    workflow.jobs.reuse.if = workflow.jobs.reuse.if.replace(
-      " && needs.check-changes.outputs.reuse == 'true'",
-      ''
-    );
-  },
-  'the reuse gate reuses a run that did not pass': workflow => {
-    const read = workflow.jobs.reuse.steps.find(item => item.id === 'read');
-    read.run = read.run.replace('[ "$CONCLUSION" = "success" ]', '[ "$CONCLUSION" != "success" ]');
-  },
-  'the reuse gate defaults to a passed suite': workflow => {
-    const read = workflow.jobs.reuse.steps.find(item => item.id === 'read');
-    read.run = read.run.replace('echo "suite=fallback"', 'echo "suite=passed"');
-  },
-  'the reuse gate fails a release whose run never passed': workflow => {
-    const read = workflow.jobs.reuse.steps.find(item => item.id === 'read');
-    read.run = read.run.replace('echo "The suite runs in this workflow instead."', 'exit 1');
-  },
-  'the reuse gate reads another run': workflow => {
-    const read = workflow.jobs.reuse.steps.find(item => item.id === 'read');
-    read.run = read.run.replace('/actions/runs/$SUITE_RUN"', '/actions/runs/1"');
-  },
-  'the reuse gate reads without a run id': workflow => {
-    const read = workflow.jobs.reuse.steps.find(item => item.id === 'read');
-    delete read.env.SUITE_RUN;
-  },
-  'the reuse gate reuses a run that is no longer completed': workflow => {
-    const read = workflow.jobs.reuse.steps.find(item => item.id === 'read');
-    read.run = read.run.replace('[ "$STATUS" != "completed" ]', '[ "$STATUS" = "never" ]');
-  },
-  'the reuse gate polls the run': workflow => {
-    const read = workflow.jobs.reuse.steps.find(item => item.id === 'read');
-    read.run = read.run.replace('if ! ROW=', 'sleep 30\n          if ! ROW=');
-  },
-  'the reuse gate publishes no decision': workflow => {
-    delete workflow.jobs.reuse.outputs.suite;
-  },
   'the build runs without a status function': workflow => {
     const job = workflow.jobs['build-and-submit'];
     job.if = job.if.replace('!cancelled() && ', '');
@@ -1920,23 +1346,13 @@ const mutations = {
     const job = workflow.jobs['build-and-submit'];
     job.if = job.if.replace("needs.preflight.result == 'success' && ", '');
   },
-  'the build starts when the reused run never passed': workflow => {
+  'the build ignores a failed validation': workflow => {
     const job = workflow.jobs['build-and-submit'];
-    job.if = job.if.replace(
-      "needs.reuse.result == 'success' && needs.reuse.outputs.suite == 'passed' && needs.validate.result == 'skipped'",
-      "needs.validate.result == 'skipped'"
-    );
+    job.if = job.if.replace("needs.validate.result == 'success' && ", '');
   },
-  'the build starts without a passed in-workflow suite': workflow => {
+  'the build drops the validation gate': workflow => {
     const job = workflow.jobs['build-and-submit'];
-    job.if = job.if.replace(
-      "needs.validate.result == 'success' && needs.reuse.outputs.suite != 'passed'",
-      "needs.reuse.outputs.suite != 'passed'"
-    );
-  },
-  'the build drops the reuse gate': workflow => {
-    const job = workflow.jobs['build-and-submit'];
-    job.needs = job.needs.filter(need => need !== 'reuse');
+    job.needs = job.needs.filter(need => need !== 'validate');
   },
   'the release keeps a stored-secret fallback': workflow => {
     const consumer = workflow.jobs.preflight.steps.find(item => item.env?.EXPO_TOKEN);

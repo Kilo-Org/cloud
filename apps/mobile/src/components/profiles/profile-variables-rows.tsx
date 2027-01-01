@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- the variable row, edit form and screen skeleton share one row anatomy */
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Pressable, View } from 'react-native';
@@ -16,6 +17,8 @@ import { FormField } from '@/components/ui/form-field';
 import { Eye, EyeOff, Lock, Trash2 } from '@/components/ui/icons';
 import { RowGroup } from '@/components/ui/row-group';
 import { RowSkeleton } from '@/components/ui/row-skeleton';
+import { Section } from '@/components/ui/section';
+import { Skeleton } from '@/components/ui/skeleton';
 import { renderRowTrailing } from '@/components/ui/row-trailing';
 import { Text } from '@/components/ui/text';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
@@ -24,14 +27,36 @@ import { ICON_TARGET_BOX_CLASS, ROW_TARGET_CLASS } from '@/lib/a11y/tap-target';
 import { useFormDraftRef, useFormDraftState } from '@/lib/form-draft';
 import { cn } from '@/lib/utils';
 
-/** Content-shaped rows in the same slot, height and gap as loaded variable rows. */
+/** Content-shaped rows in the same slot, height and gap as the loaded Variables screen. */
 export function VariablesSkeleton() {
+  const { t } = useTranslation();
   return (
-    <RowGroup>
-      {[0, 1, 2].map(index => (
-        <RowSkeleton key={index} subtitle trailingControl />
-      ))}
-    </RowGroup>
+    <View className="gap-6">
+      <RowGroup>
+        {[0, 1].map(index => (
+          <RowSkeleton key={index} lines={1} trailingControl rowFrame />
+        ))}
+      </RowGroup>
+      <Section
+        label={t('profiles.networkSecrets.title')}
+        notice={
+          <View
+            pointerEvents="none"
+            accessibilityElementsHidden
+            importantForAccessibility="no-hide-descendants"
+          >
+            <Skeleton className="h-4 w-24 bg-muted-soft" />
+          </View>
+        }
+      >
+        <Skeleton className="h-4 w-full max-w-sm bg-muted-soft" />
+        <RowGroup>
+          {[0, 1].map(index => (
+            <RowSkeleton key={index} tile subtitle trailingControl rowFrame />
+          ))}
+        </RowGroup>
+      </Section>
+    </View>
   );
 }
 

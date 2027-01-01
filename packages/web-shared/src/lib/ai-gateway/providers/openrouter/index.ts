@@ -81,6 +81,7 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/metadata-cache';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { getVercelOnlyCatalogModels } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/vercel-only-models';
+import { withOpenRouterNamePrefix } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/virtual-models';
 import {
   getEndpointPricing,
   type PricingMode,
@@ -161,10 +162,7 @@ function buildAutoModels(): OpenRouterCatalogModel[] {
  * `(new)`, since the price warning matters most.
  */
 export function formatName(model: OpenRouterCatalogModel, isExpensive: boolean) {
-  const name =
-    model.id.startsWith('openrouter/') && !model.name.includes('OpenRouter')
-      ? 'OpenRouter ' + model.name
-      : model.name;
+  const name = withOpenRouterNamePrefix(model);
   if (isExpensive) return name + ' ($$$$)';
   const marker = nameMarkerFor(model);
   return marker === 'new' ? name + ' (new)' : name;

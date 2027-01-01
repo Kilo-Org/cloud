@@ -19,7 +19,6 @@ import {
   validateNetworkSecretInput,
 } from '@/components/profiles/profile-variables-model';
 import { Button } from '@/components/ui/button';
-import { useConfirmDialog } from '@/components/ui/dialog';
 import { FormField } from '@/components/ui/form-field';
 import { Eye, EyeOff, Globe, Trash2 } from '@/components/ui/icons';
 import { RowFrame } from '@/components/ui/row-frame';
@@ -27,6 +26,7 @@ import { RowGroup } from '@/components/ui/row-group';
 import { Section } from '@/components/ui/section';
 import { Sheet } from '@/components/ui/sheet';
 import { Text } from '@/components/ui/text';
+import { useSheetDismissGuard } from '@/components/ui/use-sheet-dismiss-guard';
 import { ICON_TARGET_BOX_CLASS, ROW_TARGET_CLASS } from '@/lib/a11y/tap-target';
 import { MAX_PROFILE_VARS } from '@/lib/agent-profile-forms';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
@@ -64,6 +64,9 @@ function networkSecretErrorText(t: TFunction, error: NetworkSecretInputError): s
     case 'key-invalid': {
       return t('profiles.networkSecrets.errors.keyInvalid');
     }
+    case 'key-reserved': {
+      return t('profiles.networkSecrets.errors.keyReserved');
+    }
     case 'key-scm': {
       return t('profiles.networkSecrets.errors.keyScm');
     }
@@ -77,6 +80,9 @@ function networkSecretErrorText(t: TFunction, error: NetworkSecretInputError): s
     }
     case 'value-invalid': {
       return t('profiles.networkSecrets.errors.valueInvalid');
+    }
+    case 'value-masked': {
+      return t('profiles.networkSecrets.errors.valueMasked');
     }
     case 'hosts-empty': {
       return t('profiles.networkSecrets.errors.hostsEmpty');
@@ -217,6 +223,7 @@ export function ProfileNetworkSecretsSection({
                 text: row.allowedHosts.join(', '),
                 face: 'mono',
                 numberOfLines: 2,
+                hiddenFromAccessibility: canManage,
               }}
               pressTarget={canManage ? 'content' : 'row'}
               onPress={
@@ -227,7 +234,14 @@ export function ProfileNetworkSecretsSection({
                   : undefined
               }
               contentAccessibilityLabel={
-                canManage ? t('profiles.networkSecrets.editNamed', { key: row.key }) : undefined
+                canManage
+                  ? [
+                      t('profiles.networkSecrets.editNamed', { key: row.key }),
+                      row.allowedHosts.join(', '),
+                    ]
+                      .filter(part => part.length > 0)
+                      .join(', ')
+                  : undefined
               }
               trailing={
                 canManage
@@ -271,8 +285,6 @@ export function ProfileNetworkSecretSheet({
   isSaving,
   onSave,
 }: ProfileNetworkSecretSheetProps) {
-  const { t } = useTranslation();
-  const { confirm, dialog } = useConfirmDialog();
   // The draft belongs to one open: a reopened sheet mounts a fresh body while
   // the previous one stays mounted through the native dismissal animation.
   const open = useRef<{
@@ -280,33 +292,29 @@ export function ProfileNetworkSecretSheet({
     generation: number;
     secret: NetworkSecretRow | null;
   }>({ visible: false, generation: 0, secret: null });
+  const draftDirty = useRef(false);
   if (open.current.visible !== visible) {
     open.current.visible = visible;
     if (visible) {
       open.current.generation += 1;
       open.current.secret = secret;
+      draftDirty.current = false;
     }
   }
 
-  const requestClose = () => {
-    confirm({
-      title: t('common.discardChangesTitle'),
-      message: t('common.discardChangesMessage'),
-      confirmLabel: t('common.discard'),
-      cancelLabel: t('common.continue'),
-      onConfirm: onClose,
-    });
-  };
+  const { requestClose, requestDismiss, dialog } = useSheetDismissGuard({
+    isDirty: () => draftDirty.current,
+    isRunning: () => isSaving,
+    onDiscard: onClose,
+  });
 
   return (
     <Sheet
       visible={visible}
       onClose={onClose}
       dismissGestures={false}
-      onRequestDismiss={() => {
-        requestClose();
-        return false;
-      }}
+      onRequestDismiss={requestDismiss}
+      showHandle={false}
     >
       <NetworkSecretDraft
         key={open.current.generation}
@@ -316,6 +324,7 @@ export function ProfileNetworkSecretSheet({
         isSaving={isSaving}
         onSave={onSave}
         onRequestClose={requestClose}
+        dirtyRef={draftDirty}
       />
       {dialog}
     </Sheet>
@@ -329,14 +338,17 @@ function NetworkSecretDraft({
   isSaving,
   onSave,
   onRequestClose,
+  dirtyRef,
 }: Omit<ProfileNetworkSecretSheetProps, 'visible' | 'onClose'> &
-  Readonly<{ onRequestClose: () => void }>) {
+  Readonly<{ onRequestClose: () => void; dirtyRef: { current: boolean } }>) {
   const { t } = useTranslation();
   const colors = useThemeColors();
   const insets = useSafeAreaInsets();
-  const keyRef = useRef(secret?.key ?? '');
+  const initialKey = secret?.key ?? '';
+  const initialHosts = secret?.allowedHosts.join(', ') ?? '';
+  const keyRef = useRef(initialKey);
   const valueRef = useRef('');
-  const hostsRef = useRef(secret?.allowedHosts.join(', ') ?? '');
+  const hostsRef = useRef(initialHosts);
   const [revealed, setRevealed] = useState(false);
   const [error, setError] = useState<NetworkSecretInputError | null>(null);
   const isReplacing = secret !== null;
@@ -344,6 +356,11 @@ function NetworkSecretDraft({
   const keyError = keyErrorOf(error);
   const valueError = valueErrorOf(error);
   const hostsError = hostsErrorOf(error);
+
+  const updateDirty = () => {
+    dirtyRef.current =
+      keyRef.current !== initialKey || valueRef.current !== '' || hostsRef.current !== initialHosts;
+  };
 
   const submit = async () => {
     if (isSaving) {
@@ -373,15 +390,21 @@ function NetworkSecretDraft({
 
   return (
     <>
+      <View
+        pointerEvents="none"
+        accessibilityElementsHidden
+        importantForAccessibility="no-hide-descendants"
+        className="items-center pb-1 pt-2.5"
+      >
+        <View className="h-1.5 w-10 rounded-full bg-muted-soft" />
+      </View>
       <SheetHeader
         title={
           isReplacing ? t('profiles.networkSecrets.editTitle') : t('profiles.networkSecrets.add')
         }
-        eyebrow={secret?.key}
         variant="close"
         onDone={onRequestClose}
         topInset="never"
-        underHandle
         surfaceClassName="bg-card"
       />
       <ScrollView
@@ -396,6 +419,7 @@ function NetworkSecretDraft({
           label={t('profiles.networkSecrets.variableNameLabel')}
           defaultValue={keyRef.current}
           disabled={isReplacing || isSaving}
+          className={isReplacing ? 'bg-muted text-foreground opacity-100' : undefined}
           required
           autoCapitalize="none"
           autoCorrect={false}
@@ -403,6 +427,7 @@ function NetworkSecretDraft({
           error={keyError === null ? undefined : networkSecretErrorText(t, keyError)}
           onChangeText={value => {
             keyRef.current = value;
+            updateDirty();
             setError(null);
           }}
         />
@@ -422,6 +447,7 @@ function NetworkSecretDraft({
             error={valueError === null ? undefined : networkSecretErrorText(t, valueError)}
             onChangeText={value => {
               valueRef.current = value;
+              updateDirty();
               setError(null);
             }}
           />
@@ -455,6 +481,7 @@ function NetworkSecretDraft({
           error={hostsError === null ? undefined : networkSecretErrorText(t, hostsError)}
           onChangeText={value => {
             hostsRef.current = value;
+            updateDirty();
             setError(null);
           }}
         />

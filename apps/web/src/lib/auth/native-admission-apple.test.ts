@@ -12,6 +12,7 @@
  */
 import { describe, test, expect } from '@jest/globals';
 import { createHash, createSign, generateKeyPairSync } from 'node:crypto';
+import { createRequire } from 'node:module';
 import { decode as decodeCbor, decodeSequence } from 'cbor2';
 import {
   appAttestClientDataHash,
@@ -773,5 +774,17 @@ describe('parseAppleAttestNonceExtension', () => {
     expect(
       parseAppleAttestNonceExtension(Buffer.from([0x30, 0x1c, 0xa1, 0x1a, 0x04, 0x18]))
     ).toBeNull();
+  });
+});
+
+describe('@peculiar/asn1 dependencies', () => {
+  test('pins the coupled schema and x509 packages to 3.1.0', () => {
+    const requireFromHere = createRequire(__filename);
+    const manifest = requireFromHere('../../../package.json') as {
+      dependencies: Record<string, string>;
+    };
+
+    expect(manifest.dependencies['@peculiar/asn1-schema']).toBe('3.1.0');
+    expect(manifest.dependencies['@peculiar/asn1-x509']).toBe('3.1.0');
   });
 });

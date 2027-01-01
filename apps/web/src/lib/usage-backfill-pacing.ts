@@ -2,7 +2,7 @@ import * as z from 'zod';
 
 export const BATCH_ROWS = { min: 100, max: 5_000 } as const;
 export const INTERVAL_MS = { min: 500, max: 10_000 } as const;
-export const RUN_BUDGET_MS = 50_000;
+export const RUN_BUDGET_MS = 58_000;
 
 export const BackfillPacing = z.object({
   batchRows: z.int().min(BATCH_ROWS.min).max(BATCH_ROWS.max),

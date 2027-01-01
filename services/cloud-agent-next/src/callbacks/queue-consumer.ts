@@ -15,6 +15,10 @@ import {
 import type { Env } from '../types.js';
 import { deliverWorkspaceSessionCallback } from './parent-session.js';
 import { deliverParentWorkspaceCallback } from './parent-workspace.js';
+import {
+  parseQueueTraceContext,
+  type TraceContext,
+} from '../../../../packages/ai-gateway-secure-proxy-contracts/src/trace';
 
 /**
  * Matches the queue consumer's max_batch_size in wrangler.jsonc and stays within
@@ -50,19 +54,29 @@ export function createCallbackQueueConsumer(env: Env, ctx: ServiceTokensExecutio
   };
 }
 
+type ReadJobResult =
+  | { job: CallbackQueueJob; trace: TraceContext | undefined }
+  | 'invalid_provenance'
+  | 'invalid_job';
+
 /** The job a message carries, or why this Worker never sent it. */
-function readJob(env: Env, body: unknown): CallbackQueueJob | 'invalid_provenance' | 'invalid_job' {
+function readJob(env: Env, body: unknown): ReadJobResult {
   if (typeof body !== 'object' || body === null) return 'invalid_job';
-  const { provenance, ...signed }: { provenance?: unknown } = body;
+  const { provenance, ...signed } = body as Record<string, unknown>;
   if (verifyQueueMessage(env, CALLBACK_PROVENANCE_QUEUE, signed, provenance) === 'refused') {
     return 'invalid_provenance';
   }
+  // Extract the trace carrier only after verifying the original signed body, and strip it
+  // so the job schema and callback payload never observe it.
+  const { trace_context: rawTrace, ...jobBody } = signed;
   // `CallbackJobSchema` passes unknown keys through, so only `type` tells the two jobs apart.
   const parsed =
-    'type' in signed
-      ? interactionCallbackJobSchema.safeParse(signed)
-      : CallbackJobSchema.safeParse(signed);
-  return parsed.data ?? 'invalid_job';
+    'type' in jobBody
+      ? interactionCallbackJobSchema.safeParse(jobBody)
+      : CallbackJobSchema.safeParse(jobBody);
+  return parsed.data === undefined
+    ? 'invalid_job'
+    : { job: parsed.data, trace: parseQueueTraceContext(rawTrace) };
 }
 
 async function processMessage(
@@ -79,26 +93,31 @@ async function processMessage(
     message.retry();
     return;
   }
-  const interaction = 'type' in job;
+  const { job: queuedJob, trace } = job;
+  const interaction = 'type' in queuedJob;
   const identity = interaction
-    ? { cloudAgentSessionId: job.payload.cloudAgentSessionId, questionId: job.payload.question.id }
+    ? {
+        cloudAgentSessionId: queuedJob.payload.cloudAgentSessionId,
+        questionId: queuedJob.payload.question.id,
+      }
     : {
-        sessionId: job.payload.sessionId,
-        cloudAgentSessionId: job.payload.cloudAgentSessionId,
-        messageId: job.payload.messageId,
+        sessionId: queuedJob.payload.sessionId,
+        cloudAgentSessionId: queuedJob.payload.cloudAgentSessionId,
+        messageId: queuedJob.payload.messageId,
       };
 
   const result =
-    job.target.url === PARENT_WORKSPACE_CALLBACK_URL
-      ? await deliverParentWorkspaceCallback(env, job, message.attempts)
-      : parseWorkspaceSessionCallbackTarget(job.target.url) !== null
-        ? await deliverWorkspaceSessionCallback(env, job, message.attempts)
+    queuedJob.target.url === PARENT_WORKSPACE_CALLBACK_URL
+      ? await deliverParentWorkspaceCallback(env, queuedJob, message.attempts)
+      : parseWorkspaceSessionCallbackTarget(queuedJob.target.url) !== null
+        ? await deliverWorkspaceSessionCallback(env, queuedJob, message.attempts)
         : interaction
           ? { type: 'failed' as const, error: 'Invalid question callback target' }
-          : await deliverCallbackJob(job.target, job.payload, message.attempts, {
+          : await deliverCallbackJob(queuedJob.target, queuedJob.payload, message.attempts, {
               env,
               ctx,
-              webhookAuth: job.webhookAuth,
+              webhookAuth: queuedJob.webhookAuth,
+              trace,
             });
 
   switch (result.type) {

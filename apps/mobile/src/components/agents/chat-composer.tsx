@@ -46,11 +46,12 @@ import Animated, {
 } from 'react-native-reanimated';
 import { usePreventRemove } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { toast } from 'sonner-native';
 
+import { announcingToast } from '@/lib/a11y/announcing-toast';
 import { useLiveFontScale } from '@/lib/font-scale/system-font-scale-context';
 import { i18n } from '@/i18n';
 import { AttachmentPreviewStrip } from '@/components/agents/attachment-preview-strip';
+import { AttachmentProgressProvider } from '@/lib/agent-attachments/attachment-progress';
 import { SharePrefillFailure } from '@/components/agents/share-prefill-failure';
 import { ChatToolbar, type ChatToolbarModeControl } from '@/components/agents/chat-toolbar';
 import { useInsideKeyboardFollowPane } from '@/components/keyboard-follow-pane';
@@ -89,7 +90,10 @@ import {
   ChatComposerMeasure,
   type ChatComposerMeasureHandle,
 } from '@/components/agents/chat-composer-measure';
-import { resolveChatComposerControlState } from '@/components/agents/chat-composer-input-state';
+import {
+  isChatComposerControlLocked,
+  resolveChatComposerControlState,
+} from '@/components/agents/chat-composer-input-state';
 import { useReturnSendsMessagePreference } from '@/lib/hooks/use-return-sends-message-preference';
 import { selectReducedMotionEntrance, useMotionPolicy } from '@/lib/a11y/motion';
 import {
@@ -136,7 +140,8 @@ import { createSubmitLock, type SubmitLock } from '@/lib/submit-lock';
 import { useVoiceInput } from '@/lib/voice-input/use-voice-input';
 import {
   applyVoiceDraftAtSelection,
-  type VoiceInputSelection,
+  type PreparedVoiceInsertion,
+  prepareVoiceInsertion,
 } from '@/lib/voice-input/voice-input-draft';
 import { settleVoiceInputBeforeSubmit } from '@/lib/voice-input/voice-input-submit';
 
@@ -385,13 +390,12 @@ export function ChatComposer({
   // Last caret the input reported. Paste inserts here so the button behaves
   // like the platform paste.
   const selectionRef = useRef<ComposerSelection | null>(null);
-  // Selection-aware dictation state: the caret captured at session start, the
-  // draft the last speech result produced, and the abort trigger. A user edit
-  // (including an IME edit, which fires onChangeText) diverges the live draft
-  // from the expected draft, so the next speech result aborts instead of
-  // inserting into the edit.
-  const voiceBaseDraftRef = useRef('');
-  const voiceBaseSelectionRef = useRef<VoiceInputSelection | null>(null);
+  // Selection-aware dictation state: the insertion cuts prepared once at
+  // session start, the draft the last speech result produced, and the abort
+  // trigger. A user edit (including an IME edit, which fires onChangeText)
+  // diverges the live draft from the expected draft, so the next speech result
+  // aborts instead of inserting into the edit.
+  const voicePreparedInsertionRef = useRef<PreparedVoiceInsertion | null>(null);
   const voiceExpectedDraftRef = useRef('');
   const abortVoiceInputRef = useRef<(() => Promise<boolean>) | null>(null);
   const inputFocusedRef = useRef(false);
@@ -757,8 +761,7 @@ export function ChatComposer({
   // `isStreaming` is intentionally NOT a composer gate (see
   // `chat-composer-input-state.ts`); the user must remain able to type and
   // send while the agent runs.
-  const toolbarDisabled = disabled || sendDisabled || isSending;
-  const voiceDisabled = toolbarDisabled;
+  const voiceDisabled = isChatComposerControlLocked(disabled, sendDisabled, isSending);
 
   // One place text is written into the live input from an external caller
   // (slash-command select, Retry / Copy to composer). Sets text, selection,
@@ -912,23 +915,29 @@ export function ChatComposer({
   const voiceInput = useVoiceInput({
     disabled: voiceDisabled,
     getDraft: () => {
-      // The controller calls getDraft exactly once, at session start, to
-      // snapshot the base draft. Capture the caret at the same instant so the
-      // selection-aware insert path knows where to splice the transcript.
-      voiceBaseDraftRef.current = textRef.current;
-      voiceBaseSelectionRef.current = selectionRef.current;
-      voiceExpectedDraftRef.current = textRef.current;
-      return textRef.current;
+      // Voice input calls getDraft once at session start to snapshot the base
+      // draft. Capture the caret and prepare the insertion cuts at the same
+      // instant so each result reuses them.
+      const baseDraft = textRef.current;
+      voicePreparedInsertionRef.current = prepareVoiceInsertion({
+        baseDraft,
+        baseSelection: selectionRef.current,
+        maxLength: CLOUD_AGENT_PROMPT_MAX_LENGTH,
+      });
+      voiceExpectedDraftRef.current = baseDraft;
+      return baseDraft;
     },
-    onDraftChange: draft => {
+    onTranscript: transcript => {
+      const preparedInsertion = voicePreparedInsertionRef.current;
+      if (preparedInsertion === null) {
+        return;
+      }
       const result = applyVoiceDraftAtSelection({
-        baseDraft: voiceBaseDraftRef.current,
-        baseSelection: voiceBaseSelectionRef.current,
+        preparedInsertion,
         currentDraft: textRef.current,
         expectedDraft: voiceExpectedDraftRef.current,
-        mergedDraft: draft,
+        transcript,
         input: inputRef.current,
-        maxLength: CLOUD_AGENT_PROMPT_MAX_LENGTH,
         onChangeText: handleChangeText,
       });
       if (result.kind === 'aborted') {
@@ -1045,7 +1054,9 @@ export function ChatComposer({
       });
     },
     onFailure: reason => {
-      toast.error(clipboardPasteFailureMessage(reason) ?? describeClassificationFailure(reason));
+      announcingToast.error(
+        clipboardPasteFailureMessage(reason) ?? describeClassificationFailure(reason)
+      );
     },
     maxBytes: AGENT_ATTACHMENT_MAX_BYTES,
   });
@@ -1252,19 +1263,17 @@ export function ChatComposer({
     ).length;
     if (
       (trimmed.length === 0 && sendableAttachmentsCount === 0) ||
-      disabled ||
-      sendDisabled ||
-      isSending
+      isChatComposerControlLocked(disabled, sendDisabled, isSending)
     ) {
       return;
     }
     if (upload.hasFailedAttachments) {
-      toast.error(i18n.t('agentChat.composer.removeFailedAttachments'));
+      announcingToast.error(i18n.t('agentChat.composer.removeFailedAttachments'));
       return;
     }
     // The model changed after the images were attached, to one that reads none.
     if (!attachmentsEnabled && attachmentDelivery === 'local' && upload.attachments.length > 0) {
-      toast.error(i18n.t('agentChat.composer.modelCannotReadImages'));
+      announcingToast.error(i18n.t('agentChat.composer.modelCannotReadImages'));
       return;
     }
 
@@ -1324,7 +1333,7 @@ export function ChatComposer({
           // by `hasFailedAttachments`, and an upload failure already toasted in
           // `startUpload`.
           if (upload.isUploading) {
-            toast.error(i18n.t('agentChat.composer.waitForUploads'));
+            announcingToast.error(i18n.t('agentChat.composer.waitForUploads'));
           }
           return;
         }
@@ -1649,13 +1658,15 @@ export function ChatComposer({
         ) : null}
 
         {showAttachments ? (
-          <AttachmentPreviewStrip
-            attachments={upload.attachments}
-            onRemove={removeAttachment}
-            onRetry={retryAttachment}
-            onMove={moveAttachment}
-            onReorder={reorderAttachments}
-          />
+          <AttachmentProgressProvider store={upload.attachmentProgress}>
+            <AttachmentPreviewStrip
+              attachments={upload.attachments}
+              onRemove={removeAttachment}
+              onRetry={retryAttachment}
+              onMove={moveAttachment}
+              onReorder={reorderAttachments}
+            />
+          </AttachmentProgressProvider>
         ) : null}
 
         {upload.attachments.some(attachment => attachment.metadataStripFailed === true) ? (

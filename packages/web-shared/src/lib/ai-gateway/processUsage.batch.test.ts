@@ -2,6 +2,7 @@ import { describe, expect, test } from '@jest/globals';
 import { BENCHMARK_PLATFORM_PROJECT_ID } from '@kilocode/auto-routing-contracts';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import {
+  bouncer_usage_event_outbox,
   kilocode_users,
   microdollar_usage,
   organization_memberships,
@@ -772,5 +773,78 @@ describe('insertUsageRecordBatch', () => {
       .from(kilocode_users)
       .where(eq(kilocode_users.id, userA.id));
     expect(userAfterRedelivery?.microdollars_used).toBe(100);
+  });
+
+  test('enqueues bouncer usage events in one insert inside the usage batch transaction', async () => {
+    const user = await insertTestUser({ microdollars_used: 0, has_usage: false });
+    const fixture = await defineMicrodollarUsage();
+    const ids = [
+      '00000000-0000-4000-8000-000000000141',
+      '00000000-0000-4000-8000-000000000142',
+      '00000000-0000-4000-8000-000000000143',
+    ] as const;
+    const items = ids.map((id, index) => ({
+      core: {
+        ...fixture.core,
+        id,
+        kilo_user_id: user.id,
+        organization_id: null,
+        cost: 10,
+      },
+      metadata: { ...fixture.metadata, id },
+      prior_microdollar_usage: 0,
+      posthog_distinct_id: null,
+      bouncer_usage_event: {
+        request_id: `batch-outbox-${id}`,
+        payload: { cost: 10 + index },
+      },
+    }));
+    const originalTransaction = db.transaction.bind(db);
+    let outboxInserts = 0;
+    const transactionSpy = jest.spyOn(db, 'transaction').mockImplementation(async callback => {
+      return originalTransaction(async tx => {
+        const countingTx = new Proxy(tx, {
+          get(target, prop) {
+            const value = Reflect.get(target, prop, target);
+            if (typeof value !== 'function') return value;
+            if (prop === 'insert') {
+              return (...args: unknown[]) => {
+                if (args[0] === bouncer_usage_event_outbox) outboxInserts += 1;
+                return Reflect.apply(value, target, args);
+              };
+            }
+            return value.bind(target);
+          },
+        });
+        return callback(countingTx as never);
+      });
+    });
+    try {
+      const results = await insertUsageRecordBatch(items);
+      expect(results.every(result => result && !result.wasRedelivery)).toBe(true);
+      expect(outboxInserts).toBe(1);
+      const outboxRows = await db
+        .select({
+          request_id: bouncer_usage_event_outbox.request_id,
+          user_id: bouncer_usage_event_outbox.user_id,
+        })
+        .from(bouncer_usage_event_outbox)
+        .where(
+          inArray(
+            bouncer_usage_event_outbox.request_id,
+            items.map(item => item.bouncer_usage_event.request_id)
+          )
+        );
+      expect(outboxRows.sort((a, b) => a.request_id.localeCompare(b.request_id))).toEqual(
+        items
+          .map(item => ({
+            request_id: item.bouncer_usage_event.request_id,
+            user_id: user.id,
+          }))
+          .sort((a, b) => a.request_id.localeCompare(b.request_id))
+      );
+    } finally {
+      transactionSpy.mockRestore();
+    }
   });
 });

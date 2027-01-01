@@ -5,7 +5,7 @@ import {
   codeReviewPlatformLabel,
   type CodeReviewPlatform,
 } from '@kilocode/app-shared/code-review';
-import { useRef, useState } from 'react';
+import { memo, useRef, useState } from 'react';
 import { Label } from '@/components/ui/label';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Button } from '@/components/ui/button';
@@ -143,7 +143,7 @@ function RepositoryItem({
   );
 }
 
-export function RepositoryCombobox({
+export const RepositoryCombobox = memo(function RepositoryCombobox({
   label = 'Repository',
   helperText = 'Select the repository you want to use',
   repositories,
@@ -283,16 +283,18 @@ export function RepositoryCombobox({
           align="start"
           style={{ width: triggerRef.current?.offsetWidth }}
         >
-          <Command>
-            <CommandInput placeholder={searchPlaceholder} />
-            <CommandEmpty>{noResultsText}</CommandEmpty>
-            <CommandList className="max-h-64 overflow-auto">
-              {groupByPlatform ? renderGroupedList() : renderFlatList()}
-            </CommandList>
-          </Command>
+          {open && (
+            <Command>
+              <CommandInput placeholder={searchPlaceholder} />
+              <CommandEmpty>{noResultsText}</CommandEmpty>
+              <CommandList className="max-h-64 overflow-auto">
+                {groupByPlatform ? renderGroupedList() : renderFlatList()}
+              </CommandList>
+            </Command>
+          )}
         </PopoverContent>
       </Popover>
       {helperText && <p className="text-muted-foreground text-xs">{helperText}</p>}
     </div>
   );
-}
+});

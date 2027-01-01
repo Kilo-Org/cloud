@@ -1,7 +1,7 @@
 import 'server-only';
 import { TRPCError } from '@trpc/server';
 import type { PlatformIntegration } from '@kilocode/db/schema';
-import { getAllIntegrationsForOwner } from '@/lib/integrations/db/platform-integrations';
+import { getGitLabAuthorizationRowsForOwner } from '@/lib/integrations/db/platform-integrations';
 import { PLATFORM } from '@/lib/integrations/core/constants';
 import { isPlatformIntegrationHealthy } from '@/lib/integrations/core/health';
 import { getValidGitLabToken } from '@/lib/integrations/gitlab-service';
@@ -128,7 +128,10 @@ async function requesterGitLabConnection(
   projectInstance: string,
   retryDelayMs: number
 ): Promise<RequesterGitLabConnection> {
-  const integrations = await getAllIntegrationsForOwner({ type: 'user', id: requesterUserId });
+  const integrations = await getGitLabAuthorizationRowsForOwner({
+    type: 'user',
+    id: requesterUserId,
+  });
   const healthy = integrations.filter(
     integration =>
       integration.platform === PLATFORM.GITLAB && isPlatformIntegrationHealthy(integration)

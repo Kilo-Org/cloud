@@ -7,6 +7,7 @@ import {
   UTS_FEED_HEAD_AGE_HEADER,
   UTS_FEED_HEAD_MAX_SERVED_AGE_MS,
   UTS_FEED_HTTPS_WORKLOADS,
+  UTS_FEED_LISTS_PATH,
   UTS_JWKS_INCOMPLETE_SIGNERS_HEADER,
   UtsBootstrapWireSchema,
   type FeedReadsBinding,
@@ -112,6 +113,13 @@ async function get(
   );
   await waitOnExecutionContext(ctx);
   return response;
+}
+
+class LimiterError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'LimiterError';
+  }
 }
 
 const bearer = async (options: Parameters<typeof stsToken>[0] = {}) => ({
@@ -801,6 +809,120 @@ describe('the production feed as deployed', () => {
     expect(response.headers.get('Retry-After')).toBe('10');
     // No STS key fetch and no feed read: the refusal happens pre-verification.
     expect(fetched).toEqual([]);
+    expect(reads.calls).toEqual([]);
+  });
+
+  it('logs bounded attribution when the post-auth limiter rejects a lists request', async () => {
+    const issuer = STS_ISSUERS.production;
+    await serveStsKeySet({ issuer });
+    const reads = feedReads();
+    const rawMessage = 'secret-limiter-detail';
+    const limit = vi.fn(async ({ key }: { key: string }) => {
+      if (key.startsWith('preauth:')) return { success: true };
+      throw new LimiterError(rawMessage);
+    });
+    const env = envOf(
+      { UTS_ENVIRONMENT: 'production', STS_URL: issuer, HTTPS_FEED_LIMITER: { limit } },
+      reads.binding
+    );
+    const token = await stsToken({
+      issuer,
+      environment: 'production',
+      workload: 'ai-gateway',
+    });
+    const errorLog = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const ip = '198.51.100.77';
+    const response = await get(`${UTS_FEED_LISTS_PATH}?hashes=${listHash}`, env, {
+      Authorization: `Bearer ${token}`,
+      'cf-connecting-ip': ip,
+    });
+    expect(response.status).toBe(503);
+    expect(response.headers.get('Retry-After')).toBe('10');
+    expect(response.headers.get('Cache-Control')).toBe('no-store');
+    expect(await response.json()).toEqual({ error: 'temporarily_unavailable' });
+    expect(errorLog).toHaveBeenCalledTimes(1);
+    const line = errorLog.mock.calls[0]?.[0] as string;
+    expect(JSON.parse(line)).toEqual({
+      event: 'uts_feed.https.limiter_unavailable',
+      route: 'list',
+      workload: 'ai-gateway',
+      status_code: 503,
+      error_category: 'limiter_error',
+      error: 'LimiterError',
+    });
+    expect(line).not.toContain(rawMessage);
+    expect(line).not.toContain(ip);
+    expect(line).not.toContain(token);
+    expect(line).not.toContain('preauth:');
+    expect(limit.mock.calls).toEqual([[{ key: `preauth:${ip}` }], [{ key: 'ai-gateway' }]]);
+    expect(reads.calls).toEqual([]);
+  });
+
+  it('attributes a pre-auth limiter failure without logging the client identity', async () => {
+    const issuer = STS_ISSUERS.production;
+    const reads = feedReads();
+    const rawMessage = 'secret-preauth-detail';
+    const token = 'not-a-real-token';
+    const env = envOf(
+      {
+        UTS_ENVIRONMENT: 'production',
+        STS_URL: issuer,
+        HTTPS_FEED_LIMITER: {
+          limit: vi.fn(async () => {
+            throw new LimiterError(rawMessage);
+          }),
+        },
+      },
+      reads.binding
+    );
+    const errorLog = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const ip = '198.51.100.78';
+    const response = await get('/revocation/bootstrap', env, {
+      Authorization: `Bearer ${token}`,
+      'cf-connecting-ip': ip,
+    });
+    expect(response.status).toBe(503);
+    expect(response.headers.get('Retry-After')).toBe('10');
+    expect(response.headers.get('Cache-Control')).toBe('no-store');
+    expect(errorLog).toHaveBeenCalledTimes(1);
+    const line = errorLog.mock.calls[0]?.[0] as string;
+    expect(JSON.parse(line)).toEqual({
+      event: 'uts_feed.https.preauth_limiter_unavailable',
+      route: 'bootstrap',
+      workload: 'preauth',
+      status_code: 503,
+      error_category: 'limiter_error',
+      error: 'LimiterError',
+    });
+    expect(line).not.toContain(rawMessage);
+    expect(line).not.toContain(ip);
+    expect(line).not.toContain(token);
+    expect(reads.calls).toEqual([]);
+  });
+
+  it('attributes a missing production limiter binding as a pre-auth failure', async () => {
+    const issuer = STS_ISSUERS.production;
+    const reads = feedReads();
+    const env = envOf({ UTS_ENVIRONMENT: 'production', STS_URL: issuer }, reads.binding);
+    const errorLog = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const ip = '198.51.100.79';
+    const response = await get(`${UTS_FEED_LISTS_PATH}?hashes=${listHash}`, env, {
+      'cf-connecting-ip': ip,
+    });
+    expect(response.status).toBe(503);
+    expect(response.headers.get('Retry-After')).toBe('10');
+    expect(response.headers.get('Cache-Control')).toBe('no-store');
+    expect(errorLog).toHaveBeenCalledTimes(1);
+    const line = errorLog.mock.calls[0]?.[0] as string;
+    expect(JSON.parse(line)).toEqual({
+      event: 'uts_feed.https.preauth_limiter_unavailable',
+      route: 'list',
+      workload: 'preauth',
+      status_code: 503,
+      error_category: 'missing_limiter',
+      error: 'Error',
+    });
+    expect(line).not.toContain(ip);
     expect(reads.calls).toEqual([]);
   });
 });

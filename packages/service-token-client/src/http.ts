@@ -6,7 +6,7 @@ import {
   bodyReadError,
   classifyHttpFailure,
   clearableTimeout,
-  identityWithin,
+  createIdentityRejectionTracker,
   isDeadlineAbort,
   mintResultHttpStatus,
   postStsWithIdentityRetry,
@@ -43,7 +43,6 @@ const ATTEMPT_DEADLINE_MARGIN_MS = 500;
 const MINT_RESERVE_MS = TOKEN_SIGNER_DEADLINE_MS;
 /** A mint answer carries at most `MAX_AUDIENCES_PER_MINT` tokens; cap its streamed body. */
 export const MINT_RESPONSE_MAX_BYTES = 256 * 1024;
-const MAX_REJECTED_TOKENS = 16;
 
 export type HttpServiceTokensOptions = {
   /** Base URL of the STS Worker, for example `https://sts.kilo-sts.dev`. */
@@ -100,154 +99,10 @@ export function createHttpServiceTokens(options: HttpServiceTokensOptions): Held
   const url = `${options.stsUrl.replace(/\/+$/, '')}${STS_TOKEN_HTTP_PATH}`;
   const fetchFn = options.fetch ?? fetch;
   const identity = options.getIdentityToken;
-  /**
-   * Rejected identity tokens mapped to the generation at which STS refused them. While an async
-   * `invalidate()` is in flight (or after it confirmed a drop), any concurrent try that receives
-   * the same rejected token clamps its generation to the rejected generation so it cannot publish
-   * held tokens. Removed if the source explicitly refuses to drop the token.
-   */
-  const rejectedTokens = new Map<string, { generation: number; confirmedDrop: boolean }>();
-  /**
-   * Active `invalidate(token)` promises per token so concurrent calls wait for all active
-   * evictions instead of reusing a rejected token. Each entry expires at its call's deadline so a
-   * hanging `invalidate()` cannot leak or stall later attempts forever.
-   */
-  const inFlightInvalidations = new Map<string, Set<Promise<void>>>();
-  const sourceInvalidate = identity.invalidate;
+  const tracker = createIdentityRejectionTracker(identity);
 
-  function removeInFlight(token: string, entry: Promise<void>): void {
-    const active = inFlightInvalidations.get(token);
-    if (active === undefined) return;
-    active.delete(entry);
-    if (active.size === 0) inFlightInvalidations.delete(token);
-  }
-
-  function trackedIdentityFor(deadline: number): IdentityTokenSource {
-    if (sourceInvalidate === undefined) return identity;
-    return Object.assign(() => identity(), {
-      invalidate: async (token: string) => {
-        const myRecord = rejectedTokens.get(token);
-        const pending = Promise.withResolvers<void>();
-        let active = inFlightInvalidations.get(token);
-        if (active === undefined) {
-          active = new Set();
-          inFlightInvalidations.set(token, active);
-        }
-        active.add(pending.promise);
-        const clearUnconfirmed = () => {
-          const current = rejectedTokens.get(token);
-          if (
-            myRecord !== undefined &&
-            current === myRecord &&
-            !myRecord.confirmedDrop &&
-            !inFlightInvalidations.has(token)
-          ) {
-            rejectedTokens.delete(token);
-          }
-        };
-        // Evict this tracking entry if `sourceInvalidate` hangs past the attempt deadline.
-        const release = () => {
-          removeInFlight(token, pending.promise);
-          clearUnconfirmed();
-          pending.resolve();
-        };
-        const expiry = clearableTimeout(deadline - Date.now());
-        expiry.signal.addEventListener('abort', release, { once: true });
-        try {
-          const dropped = await sourceInvalidate.call(identity, token);
-          const current = rejectedTokens.get(token);
-          if (dropped) {
-            if (current !== undefined) {
-              current.confirmedDrop = true;
-            } else if (myRecord !== undefined) {
-              storeRejectedToken(token, myRecord.generation, true);
-            }
-          } else {
-            removeInFlight(token, pending.promise);
-            clearUnconfirmed();
-          }
-          return dropped;
-        } catch (cause) {
-          removeInFlight(token, pending.promise);
-          clearUnconfirmed();
-          throw cause;
-        } finally {
-          expiry.signal.removeEventListener('abort', release);
-          expiry.clear();
-          release();
-        }
-      },
-    });
-  }
-
-  async function waitForInvalidation(token: string, identityDeadline: number): Promise<void> {
-    for (;;) {
-      const active = inFlightInvalidations.get(token);
-      if (active === undefined || active.size === 0) return;
-      const remaining = identityDeadline - Date.now();
-      if (remaining <= 0) {
-        throw new StsTransportError('timeout', 'STS identity invalidation timed out');
-      }
-      const snapshot = [...active];
-      const timeout = clearableTimeout(remaining);
-      const aborted = Promise.withResolvers<never>();
-      const onAbort = () =>
-        aborted.reject(new StsTransportError('timeout', 'STS identity invalidation timed out'));
-      timeout.signal.addEventListener('abort', onAbort, { once: true });
-      try {
-        await Promise.race([Promise.all(snapshot), aborted.promise]);
-      } finally {
-        timeout.signal.removeEventListener('abort', onAbort);
-        timeout.clear();
-      }
-    }
-  }
-
-  async function acquireToken(
-    identityDeadline: number,
-    hooks?: MintHooks
-  ): Promise<{ token: string; generation: number | undefined }> {
-    let generation = hooks?.getIdentityGeneration?.();
-    let token = await identityWithin(identity, identityDeadline, 'a mint');
-    if (!token) throw new StsTransportError('configuration', 'STS identity token is empty');
-    if (inFlightInvalidations.has(token)) {
-      await waitForInvalidation(token, identityDeadline);
-      generation = hooks?.getIdentityGeneration?.();
-      token = await identityWithin(identity, identityDeadline, 'a mint');
-      if (!token) throw new StsTransportError('configuration', 'STS identity token is empty');
-    }
-    if (rejectedTokens.has(token)) {
-      throw new StsTransportError(
-        'upstream_unavailable',
-        'STS identity source returned a previously rejected token'
-      );
-    }
-    return { token, generation };
-  }
-
-  function storeRejectedToken(token: string, generation: number, confirmedDrop: boolean): void {
-    const existing = rejectedTokens.get(token);
-    if (existing !== undefined) {
-      if (generation < existing.generation) existing.generation = generation;
-      if (confirmedDrop) existing.confirmedDrop = true;
-      return;
-    }
-    if (rejectedTokens.size >= MAX_REJECTED_TOKENS) {
-      const oldest = rejectedTokens.keys().next().value;
-      if (oldest !== undefined) rejectedTokens.delete(oldest);
-    }
-    rejectedTokens.set(token, { generation, confirmedDrop });
-  }
-
-  function recordRejectedToken(token: string, generation: number | undefined): void {
-    if (sourceInvalidate === undefined || generation === undefined) return;
-    storeRejectedToken(token, generation, false);
-  }
-
-  function effectiveGeneration(token: string, captured: number | undefined): number | undefined {
-    if (captured === undefined) return undefined;
-    const rejected = rejectedTokens.get(token);
-    return rejected === undefined ? captured : Math.min(captured, rejected.generation);
+  function acquireToken(identityDeadline: number, hooks?: MintHooks) {
+    return tracker.acquireToken(identityDeadline, 'a mint', () => hooks?.getIdentityGeneration?.());
   }
 
   async function mintWithToken(
@@ -355,20 +210,20 @@ export function createHttpServiceTokens(options: HttpServiceTokensOptions): Held
       // retry carries STS's retry delay into the pending denial instead. A second refusal
       // answers itself once its source confirms the drop (no `secondRefusalPendingOnDrop`).
       return postStsWithIdentityRetry({
-        identity: trackedIdentityFor(deadline),
+        identity: tracker.trackedIdentityFor(deadline),
         deadline,
         firstToken,
         // Fires only on the contract-validated `identity_rejected` `classify` reads below:
         // every held token drops at once, before the retry under a fresh identity runs.
         onIdentityRejected: () => {
-          const rejectedGen = effectiveGeneration(currentToken, tryGeneration);
-          recordRejectedToken(currentToken, rejectedGen);
+          const rejectedGen = tracker.effectiveGeneration(currentToken, tryGeneration);
+          tracker.recordRejectedToken(currentToken, rejectedGen);
           hooks?.onIdentityRejected?.(rejectedGen);
         },
         attempt: async token => {
           currentToken = token;
           const answer = await mintWithToken(request, token, deadline);
-          const generation = effectiveGeneration(token, tryGeneration);
+          const generation = tracker.effectiveGeneration(token, tryGeneration);
           return generation === undefined ? answer : { ...answer, identityGeneration: generation };
         },
         classify: answer =>

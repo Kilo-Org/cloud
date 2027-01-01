@@ -14,6 +14,7 @@ export default function OrganizationUsageRoute() {
   useRouteForegroundRefresh([
     [['usageAnalytics', 'getDashboard']],
     [['computeBilling', 'charges']],
+    [['organizations', 'usageDetails', 'getFeatureAdoption']],
   ]);
   if (stale) {
     return null;

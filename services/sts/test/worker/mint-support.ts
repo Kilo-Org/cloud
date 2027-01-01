@@ -62,7 +62,7 @@ import {
   type MintRequest,
   type MintResult,
 } from '@kilocode/sts-contracts';
-import { afterEach, beforeEach, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, vi } from 'vitest';
 import { clearDenialBuffers } from '../../src/audit/denials';
 import { serveWorkerMint } from '../../src/broker';
 import { TOKEN_SIGNER_SHARDS } from '../../src/constants';
@@ -153,6 +153,27 @@ export const waitUntil = (promise: Promise<unknown>) => {
   pending.push(promise);
 };
 
+let resetOptions: { resetSigners: boolean; resetDenials: boolean } = {
+  resetSigners: true,
+  resetDenials: true,
+};
+
+export function configureMintReset(options: {
+  resetSigners?: boolean;
+  resetDenials?: boolean;
+}): void {
+  resetOptions = {
+    resetSigners: options.resetSigners ?? true,
+    resetDenials: options.resetDenials ?? true,
+  };
+}
+
+export async function drainPending(): Promise<void> {
+  while (pending.length > 0) {
+    await Promise.all(pending.splice(0));
+  }
+}
+
 /**
  * Deploys `authority` to the token signers too: each signer re-checks a mint against its own
  * policies and registry, so a test authority must reach them as a deploy would.
@@ -172,15 +193,28 @@ beforeEach(async () => {
   clearDenialBuffers();
   resetMintRateBuckets();
   stubOfflineNetwork();
-  for (const shard of SHARDS) await resetTokenSignerObject(getTokenSignerStub(env, config, shard));
-  await resetDenialObject(getDenialStub(env, config));
+  const resets: Promise<unknown>[] = [];
+  if (resetOptions.resetSigners) {
+    resets.push(
+      ...SHARDS.map(shard => resetTokenSignerObject(getTokenSignerStub(env, config, shard)))
+    );
+  }
+  if (resetOptions.resetDenials) {
+    resets.push(resetDenialObject(getDenialStub(env, config)));
+  }
+  await Promise.all(resets);
 });
 
-afterEach(() => {
+afterEach(async () => {
+  await drainPending();
   stubOfflineNetwork();
   vi.restoreAllMocks();
   TokenSignerDO.policyIndexOverride = null;
   TokenSignerDO.scopeRegistryOverride = null;
+});
+
+afterAll(() => {
+  configureMintReset({ resetSigners: true, resetDenials: true });
 });
 
 export const SHARDS = Array.from({ length: TOKEN_SIGNER_SHARDS }, (_, shard) => shard);
@@ -210,7 +244,7 @@ async function issuedRows(): Promise<Array<{ data: { attributes: Record<string, 
 
 /** Writes the open denial windows as audit events and returns them. */
 export async function flushedDenials(): Promise<AuditEvent[]> {
-  await Promise.all(pending);
+  await drainPending();
   const stub = getDenialStub(env, config);
   await runInDurableObject(stub, (_instance, state) => {
     state.storage.sql.exec(`UPDATE denial_window SET minute = '2020-01-01T00:00'`);
@@ -228,7 +262,8 @@ export async function flushedDenials(): Promise<AuditEvent[]> {
 export async function mintAsShipped(
   environment: (typeof STS_ENVIRONMENTS)[number],
   workload: string,
-  entry: { audience: string; scope: string }
+  entry: { audience: string; scope: string },
+  options?: { drainPending?: boolean }
 ) {
   signUnder(defaultMintAuthority);
   const result = await serveMint(
@@ -241,7 +276,9 @@ export async function mintAsShipped(
       authority: defaultMintAuthority,
     }
   );
-  await Promise.all(pending);
+  if (options?.drainPending ?? true) {
+    await drainPending();
+  }
   return result;
 }
 

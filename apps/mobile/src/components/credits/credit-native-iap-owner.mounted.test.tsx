@@ -10,7 +10,6 @@ import {
 } from '@/lib/credits/store-products-loader';
 import { type StoreCreditProduct } from '@/lib/credits/store-products';
 import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
-import { resetCreditPurchaseIntentForTests } from '@/lib/credits/credit-purchase-intent';
 import { resetCreditPurchaseAuthorityForTests } from '@/lib/credits/credit-purchase-authority';
 import {
   resetInlinePurchaseErrorOwnership,
@@ -101,6 +100,7 @@ vi.mock('expo-iap', () => ({
 }));
 
 vi.mock('react-native', () => ({
+  AccessibilityInfo: { announceForAccessibility: vi.fn() },
   Platform: mockedPlatform,
 }));
 
@@ -124,6 +124,7 @@ vi.mock('@/lib/trpc', () => ({
     user: {
       getContextBalance: { pathFilter: () => ({ queryKey: ['balance'] }) },
       getCreditBlocks: { pathFilter: () => ({ queryKey: ['credits'] }) },
+      getCreditSummary: { pathFilter: () => ({ queryKey: ['credit-summary'] }) },
     },
   }),
 }));
@@ -229,7 +230,6 @@ beforeEach(() => {
   mockedIap.requestPurchase.mockReset();
   mockedIap.getAvailablePurchases.mockReset();
   mockedQuery.completePurchase.mockReset();
-  resetCreditPurchaseIntentForTests();
   resetCreditPurchaseAuthorityForTests();
   resetInlinePurchaseErrorOwnership();
   resetPurchaseErrorToastDedup();
@@ -396,6 +396,7 @@ describe('CreditNativeIapOwner', () => {
       await flushPromises();
       expect(mockedQuery.invalidateQueries).toHaveBeenCalledWith({ queryKey: ['balance'] });
       expect(mockedQuery.invalidateQueries).toHaveBeenCalledWith({ queryKey: ['credits'] });
+      expect(mockedQuery.invalidateQueries).toHaveBeenCalledWith({ queryKey: ['credit-summary'] });
       expect(handle.value?.completedPurchaseCount).toBe(1);
       expect(handle.value?.completingProductId).toBeNull();
       balanceRefresh.reject(new Error('balance refresh failed'));

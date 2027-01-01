@@ -1,7 +1,7 @@
 'use client';
 
 import dynamic from 'next/dynamic';
-import { memo, useLayoutEffect, useMemo, useRef, type ReactNode } from 'react';
+import { memo, useDeferredValue, useLayoutEffect, useMemo, useRef, type ReactNode } from 'react';
 import type { DiffEditorProps, DiffOnMount } from '@monaco-editor/react';
 import { cloudAgentFileLabel } from '@kilocode/app-shared/cloud-agent';
 import { getFilename } from './toolCardUtils';
@@ -22,7 +22,7 @@ const DiffEditor = dynamic(
   }
 );
 
-function MountedDiffEditor(props: DiffEditorProps) {
+const MountedDiffEditor = memo(function MountedDiffEditor(props: DiffEditorProps) {
   const editorRef = useRef<Parameters<DiffOnMount>[0] | null>(null);
 
   useLayoutEffect(() => {
@@ -45,7 +45,7 @@ function MountedDiffEditor(props: DiffEditorProps) {
       }}
     />
   );
-}
+});
 
 type ToolDiffProps = {
   patch?: string;
@@ -61,6 +61,36 @@ const LINE_HEADER_CLASS = `${LINE_BASE_CLASS} text-muted-foreground`;
 const LINE_HUNK_CLASS = `${LINE_BASE_CLASS} bg-muted text-muted-foreground`;
 const LINE_ADDITION_CLASS = `${LINE_BASE_CLASS} bg-diff-add-surface text-diff-add-text`;
 const LINE_DELETION_CLASS = `${LINE_BASE_CLASS} bg-diff-delete-surface text-diff-delete-text`;
+
+const DIFF_EDITOR_OPTIONS = {
+  readOnly: true,
+  renderSideBySide: false,
+  renderMarginRevertIcon: false,
+  renderGutterMenu: false,
+  minimap: { enabled: false },
+  lineNumbers: 'off',
+  scrollBeyondLastLine: false,
+  fontSize: 12,
+  lineHeight: 18,
+  folding: false,
+  wordWrap: 'on',
+  automaticLayout: true,
+  padding: { top: 8, bottom: 8 },
+  contextmenu: false,
+  links: false,
+  renderOverviewRuler: false,
+  hideUnchangedRegions: {
+    enabled: true,
+    contextLineCount: 2,
+    minimumLineCount: 3,
+    revealLineCount: 10,
+  },
+  ignoreTrimWhitespace: false,
+  diffAlgorithm: 'advanced',
+  maxComputationTime: 1000,
+} satisfies NonNullable<DiffEditorProps['options']>;
+
+const TOO_LARGE_MESSAGE = 'Diff preview unavailable: this change is too large to display inline.';
 
 type UnifiedPatchView =
   | { status: 'none' }
@@ -105,6 +135,61 @@ function parseUnifiedPatchView(
   return { status: 'ready', lines: elements };
 }
 
+type TextDiffViewProps = {
+  original: string;
+  modified: string;
+  filePath?: string;
+  textLabel?: string;
+};
+
+const TextDiffView = memo(function TextDiffView({
+  original,
+  modified,
+  filePath,
+  textLabel,
+}: TextDiffViewProps) {
+  const deferredOriginal = useDeferredValue(original);
+  const deferredModified = useDeferredValue(modified);
+  const textMetrics = useMemo(() => {
+    if (deferredOriginal.length + deferredModified.length > MAX_TOOL_DIFF_CHARACTERS) {
+      return { status: 'too-large' } as const;
+    }
+    const lineCount = countLines(deferredOriginal) + countLines(deferredModified);
+    if (lineCount > MAX_TOOL_DIFF_LINES) {
+      return { status: 'too-large' } as const;
+    }
+    return { status: 'ready', lineCount } as const;
+  }, [deferredOriginal, deferredModified]);
+
+  if (textMetrics.status === 'too-large') {
+    return <div className="text-muted-foreground text-xs">{TOO_LARGE_MESSAGE}</div>;
+  }
+
+  const { lineCount } = textMetrics;
+  return (
+    <div className="min-w-0 space-y-1">
+      {textLabel && <div className="text-muted-foreground text-xs">{textLabel}</div>}
+      {deferredOriginal === '' && deferredModified === '' && (
+        <div className="text-muted-foreground text-xs">Empty content.</div>
+      )}
+      <div
+        className="bg-background min-w-0 overflow-hidden rounded-md"
+        role="region"
+        aria-label={filePath ? `Inline diff for ${filePath}` : 'Inline diff'}
+      >
+        <MountedDiffEditor
+          height={Math.min(320, Math.max(96, lineCount * 18 + 16))}
+          original={deferredOriginal}
+          modified={deferredModified}
+          language="plaintext"
+          theme="vs-dark"
+          options={DIFF_EDITOR_OPTIONS}
+        />
+      </div>
+    </div>
+  );
+});
+
 export const ToolDiff = memo(function ToolDiff({
   patch,
   patchValidated = false,
@@ -117,10 +202,9 @@ export const ToolDiff = memo(function ToolDiff({
     () => parseUnifiedPatchView(patch, patchValidated),
     [patch, patchValidated]
   );
-  const tooLargeMessage = 'Diff preview unavailable: this change is too large to display inline.';
 
   if (unifiedPatchView.status === 'too-large') {
-    return <div className="text-muted-foreground text-xs">{tooLargeMessage}</div>;
+    return <div className="text-muted-foreground text-xs">{TOO_LARGE_MESSAGE}</div>;
   }
   if (unifiedPatchView.status === 'ready') {
     return (
@@ -142,61 +226,14 @@ export const ToolDiff = memo(function ToolDiff({
       </div>
     );
   }
-  if (original.length + modified.length > MAX_TOOL_DIFF_CHARACTERS) {
-    return <div className="text-muted-foreground text-xs">{tooLargeMessage}</div>;
-  }
-  const lineCount = countLines(original) + countLines(modified);
-  if (lineCount > MAX_TOOL_DIFF_LINES) {
-    return <div className="text-muted-foreground text-xs">{tooLargeMessage}</div>;
-  }
 
   return (
-    <div className="min-w-0 space-y-1">
-      {textLabel && <div className="text-muted-foreground text-xs">{textLabel}</div>}
-      {original === '' && modified === '' && (
-        <div className="text-muted-foreground text-xs">Empty content.</div>
-      )}
-      <div
-        className="bg-background min-w-0 overflow-hidden rounded-md"
-        role="region"
-        aria-label={filePath ? `Inline diff for ${filePath}` : 'Inline diff'}
-      >
-        <MountedDiffEditor
-          height={Math.min(320, Math.max(96, lineCount * 18 + 16))}
-          original={original}
-          modified={modified}
-          language="plaintext"
-          theme="vs-dark"
-          options={{
-            readOnly: true,
-            renderSideBySide: false,
-            renderMarginRevertIcon: false,
-            renderGutterMenu: false,
-            minimap: { enabled: false },
-            lineNumbers: 'off',
-            scrollBeyondLastLine: false,
-            fontSize: 12,
-            lineHeight: 18,
-            folding: false,
-            wordWrap: 'on',
-            automaticLayout: true,
-            padding: { top: 8, bottom: 8 },
-            contextmenu: false,
-            links: false,
-            renderOverviewRuler: false,
-            hideUnchangedRegions: {
-              enabled: true,
-              contextLineCount: 2,
-              minimumLineCount: 3,
-              revealLineCount: 10,
-            },
-            ignoreTrimWhitespace: false,
-            diffAlgorithm: 'advanced',
-            maxComputationTime: 1000,
-          }}
-        />
-      </div>
-    </div>
+    <TextDiffView
+      original={original}
+      modified={modified}
+      filePath={filePath}
+      textLabel={textLabel}
+    />
   );
 });
 

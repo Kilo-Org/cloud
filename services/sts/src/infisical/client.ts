@@ -5,7 +5,9 @@ import {
   ManagerLoginResponseSchema,
   isMintingFolder,
 } from '@kilocode/sts-contracts';
+import type { SHARED_SECRET_FOLDER_PATH } from '@kilocode/sts-contracts';
 import { MANAGER_FETCH_TIMEOUT_MS, MINTING_FOLDER } from '../constants';
+import { parseRetryAfterMs } from '../retry-after';
 import type { ManagerConfig } from '../env';
 import { currentTraceContext, withTraceRequestInit } from '../trace';
 import { hasSecretReferenceSyntax } from './reference';
@@ -20,7 +22,7 @@ export type MintingSecretRead =
   | { status: 'unreachable'; detail: string; retryAfterMs: number | null };
 
 /** The folders the refresher reads in each environment (design 4.2); `/ci` only for GitHub policies. */
-export type ManagerFolder = '/workloads' | '/shared' | '/ci';
+export type ManagerFolder = '/workloads' | typeof SHARED_SECRET_FOLDER_PATH | '/ci';
 
 const SecretSchema = z.object({
   id: z.string().min(1),
@@ -279,17 +281,12 @@ class ManagerUnreachableError extends Error {
   }
 }
 
-function retryAfterMs(response: Response): number | null {
-  const seconds = Number(response.headers.get('retry-after'));
-  return Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : null;
-}
-
 /** Status-only detail: no response body is kept, because a body can echo request data. */
 function unreachableFor(response: Response, action: string): ManagerUnreachableError {
   void response.body?.cancel().catch(() => undefined);
   return new ManagerUnreachableError(
     `manager ${action} failed with status ${response.status}`,
-    response.status === 429 ? retryAfterMs(response) : null
+    response.status === 429 ? parseRetryAfterMs(response) : null
   );
 }
 

@@ -14,7 +14,8 @@ import {
 import { is } from 'drizzle-orm';
 import { PgTable, getTableConfig } from 'drizzle-orm/pg-core';
 import * as schema from '../../src/db/schema';
-import { TestDatabase, insertAccount, sqlStateOf } from './harness';
+import { dropDatabase, waitForNoBackends } from './connection';
+import { TestDatabase, insertAccount, randomHash, sqlStateOf } from './harness';
 
 const factoryBindingCatalog = `SELECT
   format_type(atttypid, atttypmod) AS type,
@@ -29,15 +30,64 @@ const expectedFactoryBinding = [
   { type: 'jsonb', required: false, read: true, insert: true, update: false },
 ];
 
+let migrations: Migration[];
+let builder: TestDatabase | undefined;
+const checkpoints = new Map<number, string>();
+
+const checkpointDatabase = (index: number): Promise<TestDatabase> => {
+  const template = checkpoints.get(index);
+  if (template === undefined) throw new Error(`No migration checkpoint at index ${index}`);
+  return TestDatabase.createFromTemplate(template);
+};
+
+beforeAll(async () => {
+  migrations = await loadMigrations();
+  const indices = [
+    migrations.findIndex(migration => migration.name.endsWith('_factory_workflow_binding.sql')),
+    migrations.findIndex(migration =>
+      migration.name.endsWith('_allow_account_erasure_cascade_deletes.sql')
+    ),
+    migrations.findIndex(migration =>
+      migration.name.endsWith('_authority_hold_recovery_required.sql')
+    ),
+    migrations.findIndex(migration =>
+      migration.name.endsWith('_third_party_client_cache_seconds.sql')
+    ),
+    migrations.findIndex(migration =>
+      migration.name.endsWith('_personal_pat_sso_provenance_validate_and_backfill.sql')
+    ),
+    migrations.findIndex(({ name }) => name.endsWith('_drizzle_baseline.sql')),
+  ].filter(index => index > 0);
+  const ordered = [...new Set(indices)].sort((a, b) => a - b);
+  builder = await TestDatabase.create('empty');
+  let applied = 0;
+  for (const index of ordered) {
+    if (index > applied) {
+      const admin = await builder.connect();
+      await applyMigrations(admin, migrations.slice(0, index));
+      await builder.endConnections();
+      await waitForNoBackends(builder.name);
+      applied = index;
+    }
+    const snapshot = await TestDatabase.createFromTemplate(builder.name);
+    checkpoints.set(index, snapshot.name);
+  }
+}, 60_000);
+
+afterAll(async () => {
+  for (const template of checkpoints.values()) await dropDatabase(template);
+  await builder?.drop();
+});
+
 describe('identity-store migrations', () => {
   let db: TestDatabase;
-  let migrations: Migration[];
 
   beforeAll(async () => {
     db = await TestDatabase.create('empty');
-    migrations = await loadMigrations();
+  }, 60_000);
+  afterAll(async () => {
+    await db.drop();
   });
-  afterAll(() => db.drop());
 
   it('apply to an empty database, and a second run applies nothing', async () => {
     const admin = await db.connect();
@@ -80,7 +130,7 @@ describe('identity-store migrations', () => {
     );
     expect(index).toBeGreaterThan(0);
     const { name } = migrations[index];
-    const empty = await TestDatabase.create('empty');
+    const empty = await checkpointDatabase(index);
     try {
       const admin = await empty.connect();
       await applyMigrations(admin, migrations.slice(0, index));
@@ -131,7 +181,7 @@ describe('identity-store migrations', () => {
       migration.name.endsWith('_allow_account_erasure_cascade_deletes.sql')
     );
     expect(index).toBeGreaterThan(0);
-    const empty = await TestDatabase.create('empty');
+    const empty = await checkpointDatabase(index);
     try {
       const admin = await empty.connect();
       await applyMigrations(admin, migrations.slice(0, index));
@@ -172,7 +222,7 @@ describe('identity-store migrations', () => {
     );
     expect(addIndex).toBeGreaterThan(0);
     expect(validateIndex).toBe(addIndex + 1);
-    const empty = await TestDatabase.create('empty');
+    const empty = await checkpointDatabase(addIndex);
     try {
       const admin = await empty.connect();
       await applyMigrations(admin, migrations.slice(0, addIndex));
@@ -272,7 +322,7 @@ describe('identity-store migrations', () => {
       migration.name.endsWith('_third_party_client_cache_seconds.sql')
     );
     expect(index).toBeGreaterThan(0);
-    const empty = await TestDatabase.create('empty');
+    const empty = await checkpointDatabase(index);
     try {
       const admin = await empty.connect();
       await applyMigrations(admin, migrations.slice(0, index));
@@ -301,6 +351,307 @@ describe('identity-store migrations', () => {
         { client_id: 'https://client.example.test/long/client.json', cache_seconds: 86400 },
         { client_id: 'https://client.example.test/short/client.json', cache_seconds: 600 },
       ]);
+    } finally {
+      await empty.drop();
+    }
+  }, 60_000);
+
+  it('backfills personal PAT SSO provenance and validates the SSO shape constraint', async () => {
+    const index = migrations.findIndex(migration =>
+      migration.name.endsWith('_personal_pat_sso_provenance_validate_and_backfill.sql')
+    );
+    expect(index).toBeGreaterThan(0);
+    const empty = await checkpointDatabase(index);
+    try {
+      const admin = await empty.connect();
+      await applyMigrations(admin, migrations.slice(0, index));
+      const owner = await empty.connectAsOwner();
+      const shapeCatalog = `SELECT convalidated FROM pg_constraint
+        WHERE conrelid = 'uts.personal_access_tokens'::regclass
+          AND conname = 'personal_access_tokens_sso_shape'`;
+      expect((await owner.query<{ convalidated: boolean }>(shapeCatalog)).rows).toEqual([
+        { convalidated: false },
+      ]);
+
+      const account = await insertAccount(owner);
+
+      async function insertBrowserSessionFixture(
+        sso?: { organizationId: string; connectionId: string },
+        revoked = false
+      ): Promise<string> {
+        const { rows } = await owner.query<{ id: string }>(
+          `INSERT INTO uts.browser_sessions
+             (account_id, token_hash, auth_time, amr, idle_expires_at, expires_at,
+              sso_organization_id, sso_connection_id, status, revoked_at, revoke_reason)
+           VALUES ($1, $2, now(), $3, now() + interval '14 days', now() + interval '29 days',
+                   $4, $5, $6, $7, $8)
+           RETURNING id`,
+          [
+            account,
+            randomHash(),
+            sso ? ['sso'] : ['oauth'],
+            sso?.organizationId ?? null,
+            sso?.connectionId ?? null,
+            revoked ? 'revoked' : 'active',
+            revoked ? new Date() : null,
+            revoked ? 'sign_out' : null,
+          ]
+        );
+        return rows[0].id;
+      }
+
+      async function insertDeviceSessionFixture(): Promise<string> {
+        const { rows } = await owner.query<{ id: string }>(
+          `INSERT INTO uts.device_sessions
+             (account_id, client_class, device_label, platform, auth_time, amr)
+           VALUES ($1, 'desktop', 'test device', 'linux', now(), '{passkey}')
+           RETURNING id`,
+          [account]
+        );
+        return rows[0].id;
+      }
+
+      async function insertGatePassFixture(session: {
+        browserSessionId?: string;
+        deviceSessionId?: string;
+      }): Promise<string> {
+        const { rows } = await owner.query<{ id: string }>(
+          `INSERT INTO uts.gate_passes
+             (account_id, browser_session_id, device_session_id, tier, action, satisfied_by,
+              passed_at, expires_at, status, consumed_at)
+           VALUES ($1, $2, $3, 'b', 'pat_create', '{recent_sign_in}', now(),
+                   now() + interval '5 minutes', 'consumed', now())
+           RETURNING id`,
+          [account, session.browserSessionId ?? null, session.deviceSessionId ?? null]
+        );
+        return rows[0].id;
+      }
+
+      async function insertRefreshGrantFixture(
+        deviceSessionId: string,
+        sso?: { organizationId: string; connectionId: string },
+        revoked = false
+      ): Promise<void> {
+        await owner.query(
+          `INSERT INTO uts.refresh_grants
+             (account_id, device_session_id, client_id, client_class, token_hash, dpop_jkt,
+              allowed_scopes, idle_expires_at, expires_at, selected_sso_organization,
+              selected_sso_connection, selected_sso_activation, status, revoked_at, revoke_reason)
+           VALUES ($1, $2, 'kilo-cli', 'desktop', $3, $4, '{gateway:models.read}',
+                   now() + interval '29 days', now() + interval '179 days', $5, $6, $7, $8, $9, $10)`,
+          [
+            account,
+            deviceSessionId,
+            randomHash(),
+            randomHash(),
+            sso?.organizationId ?? null,
+            sso?.connectionId ?? null,
+            sso ? randomUUID() : null,
+            revoked ? 'revoked' : 'active',
+            revoked ? new Date() : null,
+            revoked ? 'sign_out' : null,
+          ]
+        );
+      }
+
+      async function insertPatFixture(
+        name: string,
+        gatePassId: string,
+        options: {
+          orgId?: string;
+          revoked?: boolean;
+          sso?: { organizationId: string; connectionId: string };
+        } = {}
+      ): Promise<string> {
+        const { rows } = await owner.query<{ id: string }>(
+          `INSERT INTO uts.personal_access_tokens
+             (account_id, name, token_hash, last_four, audience, scope, org_id, gate_pass_id,
+              expires_at, status, revoked_at, revoke_reason, sso_organization_id,
+              sso_connection_id)
+           VALUES ($1, $2, $3, 'abcd', 'uts', 'uts:probe.read', $4, $5,
+                   now() + interval '30 days', $6, $7, $8, $9, $10)
+           RETURNING id`,
+          [
+            account,
+            name,
+            randomHash(),
+            options.orgId ?? null,
+            gatePassId,
+            options.revoked ? 'revoked' : 'active',
+            options.revoked ? new Date() : null,
+            options.revoked ? 'user_revoke' : null,
+            options.sso?.organizationId ?? null,
+            options.sso?.connectionId ?? null,
+          ]
+        );
+        return rows[0].id;
+      }
+
+      const browserActive = await insertBrowserSessionFixture({
+        organizationId: 'org_browser_active',
+        connectionId: 'conn_browser_active',
+      });
+      const browserRevoked = await insertBrowserSessionFixture(
+        { organizationId: 'org_browser_revoked', connectionId: 'conn_browser_revoked' },
+        true
+      );
+      const browserPlain = await insertBrowserSessionFixture();
+      await insertPatFixture(
+        'browser-active',
+        await insertGatePassFixture({ browserSessionId: browserActive })
+      );
+      await insertPatFixture(
+        'browser-revoked-session',
+        await insertGatePassFixture({ browserSessionId: browserRevoked })
+      );
+      await insertPatFixture(
+        'browser-non-sso',
+        await insertGatePassFixture({ browserSessionId: browserPlain })
+      );
+      await insertPatFixture(
+        'browser-revoked-pat',
+        await insertGatePassFixture({ browserSessionId: browserActive }),
+        { revoked: true }
+      );
+      await insertPatFixture(
+        'browser-org-bound',
+        await insertGatePassFixture({ browserSessionId: browserActive }),
+        { orgId: randomUUID() }
+      );
+      await insertPatFixture(
+        'browser-already-sso',
+        await insertGatePassFixture({ browserSessionId: browserActive }),
+        {
+          sso: { organizationId: 'org_browser_existing', connectionId: 'conn_browser_existing' },
+        }
+      );
+
+      const deviceSingle = await insertDeviceSessionFixture();
+      const singleSso = {
+        organizationId: 'org_device_single',
+        connectionId: 'conn_device_single',
+      };
+      await insertRefreshGrantFixture(deviceSingle, singleSso);
+      await insertRefreshGrantFixture(deviceSingle);
+      await insertRefreshGrantFixture(deviceSingle, singleSso, true);
+      await insertPatFixture(
+        'device-single-active',
+        await insertGatePassFixture({ deviceSessionId: deviceSingle })
+      );
+      await insertPatFixture(
+        'device-single-revoked',
+        await insertGatePassFixture({ deviceSessionId: deviceSingle }),
+        { revoked: true }
+      );
+      await insertPatFixture(
+        'device-single-org-bound',
+        await insertGatePassFixture({ deviceSessionId: deviceSingle }),
+        { orgId: randomUUID() }
+      );
+
+      const deviceAmbiguous = await insertDeviceSessionFixture();
+      await insertRefreshGrantFixture(deviceAmbiguous, {
+        organizationId: 'org_device_ambiguous',
+        connectionId: 'conn_device_ambiguous_a',
+      });
+      await insertRefreshGrantFixture(deviceAmbiguous, {
+        organizationId: 'org_device_ambiguous',
+        connectionId: 'conn_device_ambiguous_b',
+      });
+      await insertPatFixture(
+        'device-ambiguous',
+        await insertGatePassFixture({ deviceSessionId: deviceAmbiguous })
+      );
+
+      const deviceAmbiguousOrg = await insertDeviceSessionFixture();
+      await insertRefreshGrantFixture(deviceAmbiguousOrg, {
+        organizationId: 'org_device_ambiguous_a',
+        connectionId: 'conn_device_shared',
+      });
+      await insertRefreshGrantFixture(deviceAmbiguousOrg, {
+        organizationId: 'org_device_ambiguous_b',
+        connectionId: 'conn_device_shared',
+      });
+      await insertPatFixture(
+        'device-ambiguous-org',
+        await insertGatePassFixture({ deviceSessionId: deviceAmbiguousOrg })
+      );
+
+      const deviceNonSso = await insertDeviceSessionFixture();
+      await insertRefreshGrantFixture(deviceNonSso);
+      await insertPatFixture(
+        'device-non-sso',
+        await insertGatePassFixture({ deviceSessionId: deviceNonSso })
+      );
+
+      expect(await applyMigrations(admin, migrations.slice(0, index + 1))).toMatchObject({
+        applied: [migrations[index].name],
+      });
+      expect((await owner.query<{ convalidated: boolean }>(shapeCatalog)).rows).toEqual([
+        { convalidated: true },
+      ]);
+      const rows = await owner.query<{
+        name: string;
+        sso_organization_id: string | null;
+        sso_connection_id: string | null;
+      }>(
+        `SELECT name, sso_organization_id, sso_connection_id
+         FROM uts.personal_access_tokens
+         WHERE account_id = $1
+         ORDER BY name`,
+        [account]
+      );
+      expect(rows.rows).toEqual([
+        {
+          name: 'browser-active',
+          sso_organization_id: 'org_browser_active',
+          sso_connection_id: 'conn_browser_active',
+        },
+        {
+          name: 'browser-already-sso',
+          sso_organization_id: 'org_browser_existing',
+          sso_connection_id: 'conn_browser_existing',
+        },
+        { name: 'browser-non-sso', sso_organization_id: null, sso_connection_id: null },
+        { name: 'browser-org-bound', sso_organization_id: null, sso_connection_id: null },
+        { name: 'browser-revoked-pat', sso_organization_id: null, sso_connection_id: null },
+        {
+          name: 'browser-revoked-session',
+          sso_organization_id: 'org_browser_revoked',
+          sso_connection_id: 'conn_browser_revoked',
+        },
+        { name: 'device-ambiguous', sso_organization_id: null, sso_connection_id: null },
+        { name: 'device-ambiguous-org', sso_organization_id: null, sso_connection_id: null },
+        { name: 'device-non-sso', sso_organization_id: null, sso_connection_id: null },
+        {
+          name: 'device-single-active',
+          sso_organization_id: 'org_device_single',
+          sso_connection_id: 'conn_device_single',
+        },
+        { name: 'device-single-org-bound', sso_organization_id: null, sso_connection_id: null },
+        { name: 'device-single-revoked', sso_organization_id: null, sso_connection_id: null },
+      ]);
+
+      await insertPatFixture(
+        'post-validate-valid-sso',
+        await insertGatePassFixture({ browserSessionId: browserActive }),
+        {
+          sso: { organizationId: 'org_post_validate', connectionId: 'conn_post_validate' },
+        }
+      );
+      const invalidGatePass = await insertGatePassFixture({ browserSessionId: browserActive });
+      expect(
+        await sqlStateOf(() =>
+          owner.query(
+            `INSERT INTO uts.personal_access_tokens
+               (account_id, name, token_hash, last_four, audience, scope, gate_pass_id, expires_at,
+                sso_organization_id, sso_connection_id)
+             VALUES ($1, 'post-validate-half-null', $2, 'abcd', 'uts', 'uts:probe.read', $3,
+                     now() + interval '30 days', 'org_post_validate', NULL)`,
+            [account, randomHash(), invalidGatePass]
+          )
+        )
+      ).toBe('23514');
     } finally {
       await empty.drop();
     }
@@ -436,7 +787,7 @@ describe('identity-store migrations', () => {
 describe('one ledger across the Drizzle baseline', () => {
   it('upgrades populated legacy data, applies a journal entry, and rolls back only the failing file', async () => {
     const dir = await mkdtemp(path.join(tmpdir(), 'uts-drizzle-rehearsal-'));
-    const db = await TestDatabase.create('empty');
+    let db: TestDatabase | undefined;
     try {
       await mkdir(path.join(dir, 'meta'));
       for (const file of ['0000_baseline.sql', 'meta/0000_snapshot.json']) {
@@ -476,10 +827,10 @@ describe('one ledger across the Drizzle baseline', () => {
       const manifest = await loadMigrations(MIGRATIONS_DIR, dir);
       const baseline = manifest.findIndex(({ name }) => name.endsWith('_drizzle_baseline.sql'));
       expect(baseline).toBeGreaterThan(0);
-      const legacy = manifest.slice(0, baseline);
-      const admin = await db.connect();
-      await applyMigrations(admin, legacy);
-      const owner = await db.connectAsOwner();
+      const rehearsalDb = await checkpointDatabase(baseline);
+      db = rehearsalDb;
+      const admin = await rehearsalDb.connect();
+      const owner = await rehearsalDb.connectAsOwner();
       const account = await insertAccount(owner);
       await expect(applyMigrations(admin, manifest)).rejects.toThrow('division by zero');
       const { rows } = await admin.query(`
@@ -500,7 +851,7 @@ describe('one ledger across the Drizzle baseline', () => {
       await expect(
         applyMigrations(admin, await loadMigrations(MIGRATIONS_DIR, dir))
       ).rejects.toThrow('Drizzle migrations may not control transactions');
-      const app = await db.connect('uts_app_a');
+      const app = await rehearsalDb.connect('uts_app_a');
       expect(
         (await app.query('SELECT id FROM uts.accounts WHERE id = $1', [account])).rows
       ).toEqual([{ id: account }]);
@@ -523,7 +874,7 @@ describe('one ledger across the Drizzle baseline', () => {
         'The Drizzle baseline artifact does not match its marker'
       );
     } finally {
-      await db.drop();
+      await db?.drop();
       await rm(dir, { recursive: true });
     }
   });

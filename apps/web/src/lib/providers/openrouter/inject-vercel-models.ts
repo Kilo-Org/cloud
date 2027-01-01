@@ -12,6 +12,7 @@ import type {
   OpenRouterProvider,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/openrouter-types';
 import { OrganizationDataRegionSchema, type Endpoint } from '@kilocode/db/schema-types';
+import { getPinnableInferenceRegions } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
 import type { GatewayModelMap } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-model-metadata';
 import { isFreeModel } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
 import { findVercelOnlyModels } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/find-vercel-only-models';
@@ -181,21 +182,37 @@ function addVercelEndpointModel(
 }
 
 /**
- * Records the regions Vercel can pin the provider's listing of `slug` to. Vercel may serve a model
- * through several endpoints of one provider (e.g. Vertex), so their regions are combined.
+ * Records the regions Vercel can pin the provider's listing of `slug` to, and their prices. Vercel
+ * may serve a model through several endpoints of one provider (e.g. Vertex), so their regions are
+ * combined, with the highest price for each. Free and other variants get no regional price, since
+ * Vercel serves the standard variant.
  */
 function addVercelInferenceRegions(
   modelIndex: ProviderSlugIndex,
   slug: string,
   endpoint: Endpoint
 ) {
-  const regions = new Set(endpoint.inference_regions?.flatMap(region => region.geo_region ?? []));
+  const pinnable = getPinnableInferenceRegions(endpoint);
   const listed = modelIndex.get(slug)?.[0]?.endpoint;
-  if (!listed || regions.size === 0) return;
-  for (const region of listed.vercel_inference_regions ?? []) regions.add(region);
+  if (!listed || pinnable.size === 0) return;
+  const regions = new Set([...(listed.vercel_inference_regions ?? []), ...pinnable.keys()]);
   listed.vercel_inference_regions = OrganizationDataRegionSchema.options.filter(region =>
     regions.has(region)
   );
+
+  if (listed.is_free || (listed.variant && listed.variant !== 'standard')) return;
+  const prices = { ...listed.vercel_regional_pricing };
+  for (const [region, entries] of pinnable) {
+    for (const { pricing } of entries) {
+      if (!pricing) continue;
+      const { prompt, completion } = maxEndpointPricing(
+        prices[region] ?? { prompt: '0', completion: '0' },
+        pricing
+      );
+      prices[region] = { prompt, completion };
+    }
+  }
+  if (Object.keys(prices).length > 0) listed.vercel_regional_pricing = prices;
 }
 
 /**

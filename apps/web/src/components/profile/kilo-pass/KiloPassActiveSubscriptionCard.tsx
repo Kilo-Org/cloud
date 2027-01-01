@@ -1,7 +1,7 @@
 'use client';
 
 import { Calendar, ExternalLink, Info, Settings } from 'lucide-react';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { SubscriptionStatusBadge } from '@/components/subscriptions/SubscriptionStatusBadge';
@@ -133,10 +133,15 @@ function RenewInfoRow() {
 function HeaderRow() {
   const { subscription, view } = useKiloPassSubscriptionInfo();
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const headerRef = useRef<HTMLDivElement>(null);
   const providerManagement = getKiloPassProviderManagementModel(subscription.paymentProvider);
 
   return (
-    <div className="flex items-start justify-between gap-3">
+    <div
+      ref={headerRef}
+      tabIndex={-1}
+      className="flex items-start justify-between gap-3 outline-none"
+    >
       <CardTitle className="flex items-center gap-2">
         <span className="grid h-9 w-9 place-items-center rounded-lg bg-linear-to-br from-amber-500/30 to-amber-300/10 ring-1 ring-amber-400/25">
           <KiloPassIcon className="h-5 w-5 text-amber-300" />
@@ -186,6 +191,7 @@ function HeaderRow() {
         <KiloPassSubscriptionSettingsModal
           isOpen={settingsOpen}
           onClose={() => setSettingsOpen(false)}
+          fallbackFocusRef={headerRef}
         />
       ) : null}
     </div>

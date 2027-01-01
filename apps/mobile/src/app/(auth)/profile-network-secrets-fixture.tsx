@@ -9,14 +9,12 @@ import {
   ProfileNetworkSecretSheet,
   ProfileNetworkSecretsSection,
 } from '@/components/profiles/profile-network-secrets-sheet';
-import {
-  NETWORK_SECRET_MAX_SECRETS,
-  type NetworkSecretRow,
-} from '@/components/profiles/profile-variables-model';
+import { type NetworkSecretRow } from '@/components/profiles/profile-variables-model';
 import { VariablesSkeleton } from '@/components/profiles/profile-variables-rows';
 import { QueryError } from '@/components/query-error';
 import { ScreenHeader } from '@/components/screen-header';
 import { KeyRound, Plus } from '@/components/ui/icons';
+import { MAX_PROFILE_VARS } from '@/lib/agent-profile-forms';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 
 const STATES = ['loading', 'empty', 'happy', 'sheet', 'error'] as const;
@@ -51,41 +49,45 @@ export default function ProfileNetworkSecretsFixtureRoute() {
   return (
     <View className="flex-1 bg-background">
       <ScreenHeader title={t('profiles.variablesTitle')} />
-      <DetailScreenScrollView
-        className="flex-1"
-        contentContainerClassName={SCREEN_BODY_CLASS}
-        showsVerticalScrollIndicator={false}
-      >
-        {active === 'loading' ? <VariablesSkeleton /> : null}
-        {active === 'error' ? (
-          <QueryError
-            variant="server"
-            placement="center"
-            title={t('profiles.loadFailed')}
-            onRetry={noop}
-          />
-        ) : null}
-        {active === 'empty' ? (
-          <EmptyState
-            icon={KeyRound}
-            title={t('profiles.variablesEmpty')}
-            description={null}
-            placement="top"
-            action={<StateAction label={t('profiles.addVariable')} icon={Plus} onPress={noop} />}
-          />
-        ) : null}
-        {active === 'loading' || active === 'error' ? null : (
-          <ProfileNetworkSecretsSection
-            rows={rows}
-            canManage
-            atVariableCap={rows.length >= NETWORK_SECRET_MAX_SECRETS}
-            isDeleting={false}
-            onAdd={noop}
-            onEdit={noop}
-            onDelete={noop}
-          />
-        )}
-      </DetailScreenScrollView>
+      {active === 'error' ? (
+        <QueryError
+          variant="server"
+          placement="center"
+          title={t('profiles.variablesLoadFailed')}
+          onRetry={noop}
+        />
+      ) : (
+        <DetailScreenScrollView
+          className="flex-1"
+          contentContainerClassName={SCREEN_BODY_CLASS}
+          showsVerticalScrollIndicator={false}
+        >
+          {active === 'loading' ? <VariablesSkeleton /> : null}
+          {active === 'loading' ? null : (
+            <>
+              <EmptyState
+                icon={KeyRound}
+                title={t('profiles.variablesEmpty')}
+                description={null}
+                placement="top"
+                align="start"
+                action={
+                  <StateAction label={t('profiles.addVariable')} icon={Plus} onPress={noop} />
+                }
+              />
+              <ProfileNetworkSecretsSection
+                rows={rows}
+                canManage
+                atVariableCap={rows.length >= MAX_PROFILE_VARS}
+                isDeleting={false}
+                onAdd={noop}
+                onEdit={noop}
+                onDelete={noop}
+              />
+            </>
+          )}
+        </DetailScreenScrollView>
+      )}
       {active === 'sheet' ? (
         <ProfileNetworkSecretSheet
           visible

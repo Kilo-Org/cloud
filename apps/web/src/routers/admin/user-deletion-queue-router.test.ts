@@ -29,11 +29,22 @@ import { catalogForVersion } from '@/lib/user/deletion-queue/deletion-catalog';
 import { encryptDeletionCredential } from '@/lib/user/deletion-queue/deletion-crypto';
 import { scrubControlPlanePii } from '@/lib/user/deletion-queue/deletion-enqueue';
 import type { inferRouterInputs } from '@trpc/server';
-import { createSessionCallerForUser } from '@/routers/test-utils';
-import type { RootRouter } from '@/routers/root-router';
+import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import {
+  createSessionCallerForRouter,
+  type SessionCallerForRouterOptions,
+} from '@/routers/router-test-caller';
+import type { adminRouter } from '@/routers/admin-router';
+import { adminUserDeletionQueueRouter } from './user-deletion-queue-router';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 
-type DeletionQueueInputs = inferRouterInputs<RootRouter>['admin']['userDeletionQueue'];
+const testRouter = createTRPCRouter({
+  admin: createTRPCRouter({ userDeletionQueue: adminUserDeletionQueueRouter }),
+});
+const createSessionCallerForUser = (userId: string, opts?: SessionCallerForRouterOptions) =>
+  createSessionCallerForRouter(testRouter, userId, opts);
+
+type DeletionQueueInputs = inferRouterInputs<typeof adminRouter>['userDeletionQueue'];
 type _AssertNoSetPaused = 'setPaused' extends keyof DeletionQueueInputs ? never : true;
 const _noSetPaused: _AssertNoSetPaused = true;
 void _noSetPaused;
@@ -714,133 +725,94 @@ describe('adminUserDeletionQueueRouter', () => {
       const lastUser = await historicalUser();
       const caller = await createSessionCallerForUser(admin.id);
       const transaction = db.transaction.bind(db);
-      jest
-        .spyOn(db, 'transaction')
-        .mockImplementationOnce((...args) => transaction(...args))
-        .mockImplementationOnce(async () => {
+      let invocations = 0;
+      const transactionSpy = jest.spyOn(db, 'transaction').mockImplementation(async (...args) => {
+        invocations++;
+        if (invocations === 1 || invocations === 3) {
           throw new Error('Private database failure details');
-        });
+        }
+        return transaction(...args);
+      });
       const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
 
-      const results = await caller.admin.userDeletionQueue.submitHistoricalUsers({
-        userIds: [firstUser.id, failedUser.id, regularUser.id, lastUser.id],
-      });
-      for (const result of results) {
-        if (result.status === 'enqueued') requestIds.push(result.requestId);
+      try {
+        const results = await caller.admin.userDeletionQueue.submitHistoricalUsers({
+          userIds: [firstUser.id, failedUser.id, regularUser.id, lastUser.id],
+        });
+        for (const result of results) {
+          if (result.status === 'enqueued') requestIds.push(result.requestId);
+        }
+        expect(invocations).toBe(5);
+        expect(results).toEqual([
+          { userId: firstUser.id, status: 'enqueued', requestId: expect.any(String) },
+          { userId: failedUser.id, status: 'failed' },
+          { userId: regularUser.id, status: 'refused', code: 'not_canonical_soft_deleted_user' },
+          { userId: lastUser.id, status: 'enqueued', requestId: expect.any(String) },
+        ]);
+        const requests = await db
+          .select({ userId: user_deletion_requests.user_id })
+          .from(user_deletion_requests)
+          .where(inArray(user_deletion_requests.user_id, historicalUserIds));
+        expect(requests.map(request => request.userId).sort()).toEqual(
+          [firstUser.id, lastUser.id].sort()
+        );
+        expect(errorSpy).not.toHaveBeenCalled();
+        expect(fetch).not.toHaveBeenCalled();
+      } finally {
+        transactionSpy.mockRestore();
       }
-      expect(results).toEqual([
-        { userId: firstUser.id, status: 'enqueued', requestId: expect.any(String) },
-        { userId: failedUser.id, status: 'failed' },
-        { userId: regularUser.id, status: 'refused', code: 'not_canonical_soft_deleted_user' },
-        { userId: lastUser.id, status: 'enqueued', requestId: expect.any(String) },
-      ]);
-      const requests = await db
-        .select({ userId: user_deletion_requests.user_id })
-        .from(user_deletion_requests)
-        .where(inArray(user_deletion_requests.user_id, historicalUserIds));
-      expect(requests.map(request => request.userId).sort()).toEqual(
-        [firstUser.id, lastUser.id].sort()
-      );
-      expect(errorSpy).not.toHaveBeenCalled();
-      expect(fetch).not.toHaveBeenCalled();
     });
 
-    it('submit runs bounded concurrent per-user transactions and preserves input ordering', async () => {
-      const userIds = Array.from(
-        { length: 8 },
-        (_, index) => `oauth/Concurrent/${crypto.randomUUID()}-${index}`
-      );
+    it('submit batches historical users into one transaction and preserves input ordering', async () => {
+      const users = await Promise.all(Array.from({ length: 8 }, () => historicalUser()));
+      const userIds = users.map(user => user.id);
       const caller = await createSessionCallerForUser(admin.id);
-      let inFlight = 0;
-      let maxInFlight = 0;
-      let released = false;
-      const waiters: Array<() => void> = [];
-      const release = () => {
-        released = true;
-        for (const resolve of waiters.splice(0)) resolve();
-      };
-      const fallback = setTimeout(release, 100);
-      jest.spyOn(db, 'transaction').mockImplementation(async () => {
-        inFlight++;
-        maxInFlight = Math.max(maxInFlight, inFlight);
-        if (inFlight === 5) release();
-        if (!released) {
-          await new Promise<void>(resolve => {
-            waiters.push(resolve);
-          });
-        }
-        inFlight--;
-        return { status: 'eligible' };
+      const transaction = db.transaction.bind(db);
+      let transactionCount = 0;
+      const transactionSpy = jest.spyOn(db, 'transaction').mockImplementation(async (...args) => {
+        transactionCount++;
+        return transaction(...args);
       });
 
       try {
         const results = await caller.admin.userDeletionQueue.submitHistoricalUsers({ userIds });
-        expect(maxInFlight).toBe(5);
-        expect(results).toEqual(userIds.map(userId => ({ userId, status: 'eligible' })));
+        expect(transactionCount).toBe(1);
+        expect(results).toEqual(
+          userIds.map(userId => ({
+            userId,
+            status: 'enqueued',
+            requestId: expect.any(String),
+          }))
+        );
+        for (const result of results) {
+          if (result.status === 'enqueued') requestIds.push(result.requestId);
+        }
+        const requests = await db
+          .select({ userId: user_deletion_requests.user_id })
+          .from(user_deletion_requests)
+          .where(inArray(user_deletion_requests.user_id, userIds));
+        expect(requests).toHaveLength(userIds.length);
       } finally {
-        clearTimeout(fallback);
-        release();
+        transactionSpy.mockRestore();
       }
     });
 
-    it('serializes case-colliding user IDs so the earlier ID wins the shared lock', async () => {
+    it('refuses a case-colliding user ID as active within one batch transaction', async () => {
       const firstUser = await historicalUser(`oauth/GitHub/CaseRace-${crypto.randomUUID()}-Alpha`);
       const secondUser = await historicalUser(firstUser.id.toLowerCase());
       const caller = await createSessionCallerForUser(admin.id);
-      let inFlight = 0;
-      let maxInFlight = 0;
-      let invocations = 0;
-      let markFirstStarted!: () => void;
-      const firstStarted = new Promise<void>(resolve => {
-        markFirstStarted = resolve;
+      const transaction = db.transaction.bind(db);
+      let transactionCount = 0;
+      const transactionSpy = jest.spyOn(db, 'transaction').mockImplementation(async (...args) => {
+        transactionCount++;
+        return transaction(...args);
       });
-      let markSecondStarted!: () => void;
-      const secondStarted = new Promise<void>(resolve => {
-        markSecondStarted = resolve;
-      });
-      let releaseFirst!: () => void;
-      const firstGate = new Promise<void>(resolve => {
-        releaseFirst = resolve;
-      });
-      const realTransaction = db.transaction.bind(db);
-      const transactionSpy = jest
-        .spyOn(db, 'transaction')
-        .mockImplementation(async (run, config) => {
-          invocations++;
-          const invocation = invocations;
-          inFlight++;
-          maxInFlight = Math.max(maxInFlight, inFlight);
-          try {
-            if (invocation === 1) {
-              markFirstStarted();
-              await firstGate;
-            }
-            if (invocation === 2) markSecondStarted();
-            return await realTransaction(run, config);
-          } finally {
-            inFlight--;
-          }
-        });
 
       try {
-        const pending = caller.admin.userDeletionQueue.submitHistoricalUsers({
+        const results = await caller.admin.userDeletionQueue.submitHistoricalUsers({
           userIds: [firstUser.id, secondUser.id],
         });
-        await firstStarted;
-        let timeoutId: ReturnType<typeof setTimeout> | undefined;
-        await Promise.race([
-          secondStarted,
-          new Promise<void>(resolve => {
-            timeoutId = setTimeout(resolve, 100);
-          }),
-        ]);
-        if (timeoutId) clearTimeout(timeoutId);
-        const observedMaxInFlight = maxInFlight;
-        releaseFirst();
-        const results = await pending;
-        expect(observedMaxInFlight).toBe(1);
-        expect(invocations).toBe(2);
-        expect(maxInFlight).toBe(1);
+        expect(transactionCount).toBe(1);
         expect(results[0]).toMatchObject({ userId: firstUser.id, status: 'enqueued' });
         if (results[0]?.status !== 'enqueued') return;
         requestIds.push(results[0].requestId);
@@ -851,7 +823,6 @@ describe('adminUserDeletionQueueRouter', () => {
           requestId: results[0].requestId,
         });
       } finally {
-        releaseFirst();
         transactionSpy.mockRestore();
       }
     });

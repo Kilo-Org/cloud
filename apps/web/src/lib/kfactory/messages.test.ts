@@ -1,15 +1,15 @@
+// @jest-own-postgres
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { eq } from 'drizzle-orm';
-import { drizzle } from 'drizzle-orm/node-postgres';
 import pg from 'pg';
 import type { KFactoryBlobStore } from './blob-store';
 import { createKFactoryConfiguration } from './configurations';
 import type { KFactoryDatabase } from './database';
 import { createKFactoryDocument, getKFactoryDocument, reviseKFactoryDocument } from './documents';
 import { readKFactoryJournalPage } from './journal';
-import { applyKFactoryMigrations } from './migrate';
+import { createKFactoryTestDatabase, type KFactoryTestDatabase } from '@/tests/helpers/kfactory-db';
 import { contentVersions } from './schema';
 import { createKFactoryTask, getKFactoryTaskSummary } from './tasks';
 import {
@@ -138,6 +138,17 @@ async function appliedDocumentRevision(
   return result.response;
 }
 
+function countingSelectDb(db: KFactoryDatabase) {
+  let count = 0;
+  const wrapper = {
+    select: (...args: unknown[]) => {
+      count += 1;
+      return Reflect.apply(db.select, db, args);
+    },
+  } as unknown as KFactoryDatabase;
+  return { db: wrapper, count: () => count };
+}
+
 async function countRows(client: pg.Client, table: string) {
   const result = await client.query<{ count: number }>(
     `select count(*)::int as count from ${table}`
@@ -162,48 +173,30 @@ async function countMessageIdempotencyRows(client: pg.Client, ownerId: string) {
 }
 
 describe('KFactory task messages with real PostgreSQL', () => {
-  const databaseName = `kfactory_messages_test_${randomUUID().replaceAll('-', '')}`;
-  let admin: pg.Client | undefined;
+  let testDatabase: KFactoryTestDatabase | undefined;
   let client: pg.Client | undefined;
-  let pool: pg.Pool | undefined;
   let db: KFactoryDatabase;
-  let created = false;
 
   beforeAll(async () => {
+    testDatabase = await createKFactoryTestDatabase('kfactory_messages_test');
+    db = testDatabase.db;
     const url = new URL(process.env.POSTGRES_URL ?? '');
-    if (!['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) {
-      throw new Error('KFactory message tests require loopback PostgreSQL');
-    }
-    const config = {
-      host: url.hostname,
+    client = new pg.Client({
+      host: url.hostname.replace(/^\[|\]$/g, ''),
       port: url.port ? Number(url.port) : 5432,
       user: decodeURIComponent(url.username),
       password: decodeURIComponent(url.password),
-    };
-    admin = new pg.Client({ ...config, database: 'postgres', query_timeout: 0 });
-    await admin.connect();
-    await admin.query(`CREATE DATABASE "${databaseName}"`);
-    created = true;
-    client = new pg.Client({ ...config, database: databaseName });
+      database: testDatabase.databaseName,
+    });
     await client.connect();
-    await applyKFactoryMigrations(client);
-    await applyKFactoryMigrations(client);
-    pool = new pg.Pool({ ...config, database: databaseName });
-    pool.on('error', () => console.error('Idle KFactory test connection failed'));
-    db = drizzle(pool);
   });
 
   afterAll(async () => {
-    await pool?.end();
     await client?.end();
-    try {
-      if (created) await admin?.query(`DROP DATABASE "${databaseName}"`);
-    } finally {
-      await admin?.end();
-    }
+    await testDatabase?.cleanup();
   });
 
-  it('applies the additive messages migration twice with expected schema and least-privilege grant', async () => {
+  it('applies the additive messages migration with expected schema and least-privilege grant', async () => {
     const migrations = await countRows(client!, 'factory_migrations.__drizzle_migrations');
     expect(migrations).toBe(16);
 
@@ -595,6 +588,36 @@ describe('KFactory task messages with real PostgreSQL', () => {
       'PRIVATE_MESSAGE_'
     );
     expect(JSON.stringify(openQuestions.messages)).not.toContain('PRIVATE_MESSAGE_');
+
+    const unfilteredCount = countingSelectDb(db);
+    const unfilteredRead = await listKFactoryMessages(unfilteredCount.db, ownerId, task.id, {
+      limit: 2,
+    });
+    expect(unfilteredRead.status).toBe('ok');
+    expect(unfilteredCount.count()).toBe(2);
+
+    const targetCount = countingSelectDb(db);
+    const targetedRead = await listKFactoryMessages(targetCount.db, ownerId, task.id, {
+      targetUnitId: 'B',
+    });
+    expect(targetedRead.status).toBe('ok');
+    expect(targetCount.count()).toBe(3);
+
+    const threadCount = countingSelectDb(db);
+    const threadRead = await listKFactoryMessages(threadCount.db, ownerId, task.id, {
+      threadId: question.id,
+      replyToMessageId: question.id,
+    });
+    expect(threadRead.status).toBe('ok');
+    expect(threadCount.count()).toBe(4);
+
+    const cursorCount = countingSelectDb(db);
+    const cursorRead = await listKFactoryMessages(cursorCount.db, ownerId, task.id, {
+      cursor: question.id,
+      limit: 2,
+    });
+    expect(cursorRead.status).toBe('ok');
+    expect(cursorCount.count()).toBe(3);
 
     const journalCountBeforeReads = await countRows(client!, 'factory.journal');
     const idempotencyCountBeforeReads = await countRows(client!, 'factory.idempotency_records');

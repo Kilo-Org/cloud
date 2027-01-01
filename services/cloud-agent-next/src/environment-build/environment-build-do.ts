@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import type { AwsScmAdmission } from '../egress/aws-scm-admission.js';
 import type { ControlPlaneScmForwardAdmissionResult } from '../shared/control-plane-protocol.js';
 import { createBuilderPreparation } from './builder-preparation.js';
@@ -71,6 +72,7 @@ import { ENVIRONMENT_SECRET_READ_TTL_MS } from '../environment-secret-reads.js';
 import { networkSecretInfrastructureUrls } from '../network-secrets/grants.js';
 import { builderCredentialEnvironmentId } from '../network-secrets/builder-scope.js';
 import { parseControlPlaneCredential } from '../shared/control-plane-credential.js';
+import { parseQueueTraceContext } from '../../../../packages/ai-gateway-secure-proxy-contracts/src/trace';
 import { resolveBuilderNetworkSecret } from './network-secrets.js';
 import type { NetworkSecretResolution } from '../network-secrets/contract.js';
 
@@ -79,6 +81,35 @@ import type { NetworkSecretResolution } from '../network-secrets/contract.js';
  * thin host: it migrates its SQLite, builds the coordinator's dependencies from
  * the Worker environment and forwards each RPC and the alarm.
  */
+
+export type EnvironmentBuildTraceCarrier = {
+  traceparent: string;
+  tracestate?: string;
+};
+
+type EnvironmentBuildTraceScope = { traceId: string };
+
+const environmentBuildTraceScope = new AsyncLocalStorage<EnvironmentBuildTraceScope | undefined>();
+
+function currentEnvironmentBuildTraceId(): string | undefined {
+  return environmentBuildTraceScope.getStore()?.traceId;
+}
+
+function withEnvironmentBuildTrace<T>(carrier: unknown, run: () => T): T {
+  const trace = parseQueueTraceContext(carrier);
+  return environmentBuildTraceScope.run(
+    trace === undefined ? undefined : { traceId: trace.traceId },
+    run
+  );
+}
+
+export function logEnvironmentBuildCoordinator(
+  message: string,
+  fields: Record<string, string | number | boolean | null | undefined>
+): void {
+  const traceId = currentEnvironmentBuildTraceId();
+  logger.withFields(traceId === undefined ? fields : { ...fields, traceId }).info(message);
+}
 
 /** The derived runner credential: an HMAC over the build and allocation, never stored. */
 async function deriveRunnerCredential(
@@ -306,7 +337,7 @@ export class EnvironmentBuild extends DurableObject<Env> {
       },
       builderSandboxId: sandboxId,
       unsupportedReason: () => snapshotsRuntimeUnsupportedReason(env),
-      log: (message, fields) => logger.withFields(fields).info(message),
+      log: logEnvironmentBuildCoordinator,
     };
   }
 
@@ -427,8 +458,14 @@ export class EnvironmentBuild extends DurableObject<Env> {
 
   // --- builder callbacks (authenticated Worker routes) ------------------------
 
-  async runnerStartupFailure(auth: RunnerAuth, code: StartupFailureCode) {
-    return await (await this.coordinatorFor(auth.environmentId)).runnerStartupFailure(auth, code);
+  async runnerStartupFailure(
+    auth: RunnerAuth,
+    code: StartupFailureCode,
+    trace?: EnvironmentBuildTraceCarrier
+  ) {
+    return await withEnvironmentBuildTrace(trace, async () => {
+      return await (await this.coordinatorFor(auth.environmentId)).runnerStartupFailure(auth, code);
+    });
   }
   async recordAwsBuildEgressAudit(
     environmentId: string,
@@ -447,12 +484,22 @@ export class EnvironmentBuild extends DurableObject<Env> {
     return (await this.awsFor(environmentId)).admitScm(buildId, proof, request);
   }
 
-  async runnerRetireScm(auth: RunnerAuth): Promise<'ok' | RunnerRefusal> {
-    return (await this.coordinatorFor(auth.environmentId)).runnerRetireScm(auth);
+  async runnerRetireScm(
+    auth: RunnerAuth,
+    trace?: EnvironmentBuildTraceCarrier
+  ): Promise<'ok' | RunnerRefusal> {
+    return await withEnvironmentBuildTrace(trace, async () => {
+      return await (await this.coordinatorFor(auth.environmentId)).runnerRetireScm(auth);
+    });
   }
 
-  async runnerInput(auth: RunnerAuth): Promise<EnvironmentBuildInput | RunnerRefusal> {
-    return await (await this.coordinatorFor(auth.environmentId)).runnerInput(auth);
+  async runnerInput(
+    auth: RunnerAuth,
+    trace?: EnvironmentBuildTraceCarrier
+  ): Promise<EnvironmentBuildInput | RunnerRefusal> {
+    return await withEnvironmentBuildTrace(trace, async () => {
+      return await (await this.coordinatorFor(auth.environmentId)).runnerInput(auth);
+    });
   }
 
   async resolveCredential(input: {
@@ -503,16 +550,22 @@ export class EnvironmentBuild extends DurableObject<Env> {
 
   async runnerEvents(
     auth: RunnerAuth,
-    events: EnvironmentBuildEvents
+    events: EnvironmentBuildEvents,
+    trace?: EnvironmentBuildTraceCarrier
   ): Promise<EnvironmentBuildEventsReply | RunnerRefusal> {
-    return await (await this.coordinatorFor(auth.environmentId)).runnerEvents(auth, events);
+    return await withEnvironmentBuildTrace(trace, async () => {
+      return await (await this.coordinatorFor(auth.environmentId)).runnerEvents(auth, events);
+    });
   }
 
   async runnerResult(
     auth: RunnerAuth,
-    result: EnvironmentBuildResult
+    result: EnvironmentBuildResult,
+    trace?: EnvironmentBuildTraceCarrier
   ): Promise<'ok' | RunnerRefusal> {
-    return await (await this.coordinatorFor(auth.environmentId)).runnerResult(auth, result);
+    return await withEnvironmentBuildTrace(trace, async () => {
+      return await (await this.coordinatorFor(auth.environmentId)).runnerResult(auth, result);
+    });
   }
 
   async alarm(): Promise<void> {

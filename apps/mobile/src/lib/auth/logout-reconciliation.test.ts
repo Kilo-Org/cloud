@@ -32,6 +32,7 @@ const cleanupMock = vi.hoisted(() => {
     },
     awaitActivityCleanupSettled: vi.fn().mockResolvedValue(undefined),
     readLogoutCleanupStore: vi.fn(),
+    readLogoutCleanupStoreReadOnly: vi.fn(),
     writeLogoutCleanupRecords: vi.fn().mockResolvedValue(undefined),
     hasLogoutCleanupObligation: (record: LogoutCleanupRecord) =>
       record.pushLookupPending || record.pushTokens.length > 0 || record.activityTokens.length > 0,
@@ -58,8 +59,8 @@ vi.mock('@/lib/notifications', () => notificationsMock);
 import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
 import {
   attemptLogoutReconciliation,
-  hasPendingActivityUnregister,
   fenceLegacyUpgradeCleanup,
+  hasPendingActivityUnregister,
   hasPendingPushUnregister,
   resetLogoutReconciliationForTests,
   TOMBSTONE_MAX_AGE_MS,
@@ -94,6 +95,7 @@ describe('attemptLogoutReconciliation', () => {
     cleanupMock.readState.unsupported = false;
     cleanupMock.readState.corrupt = false;
     cleanupMock.readLogoutCleanupStore.mockImplementation(cleanupMock.defaultStoreRead);
+    cleanupMock.readLogoutCleanupStoreReadOnly.mockImplementation(cleanupMock.defaultStoreRead);
     cleanupMock.writeLogoutCleanupRecords.mockResolvedValue(undefined);
   });
 
@@ -1054,4 +1056,172 @@ describe('attemptLogoutReconciliation', () => {
       expect(cleanupMock.writeLogoutCleanupRecords).not.toHaveBeenCalled();
     }
   );
+
+  it('batches activity deletes at 200 registrations per request', async () => {
+    const token = 'activity-many-rows';
+    cleanupMock.readState.records = [
+      makeRecord({
+        pushLookupPending: false,
+        activityTokens: [token],
+        activityRegistrations: [],
+      }),
+    ];
+    trpcMock.lookupDeliveryRegistrations.query.mockResolvedValue({
+      expo: null,
+      activity: Array.from({ length: 201 }, (_, index) => ({
+        token,
+        sessionId: `session-${index}`,
+        id: `registration-${index}`,
+        updatedAt: '10',
+      })),
+    });
+    trpcMock.unregisterActivityToken.mutate.mockResolvedValue({ success: true });
+
+    const outcome = await attemptLogoutReconciliation('u1');
+
+    expect(outcome).toEqual({ kind: 'attempted', tombstoneDeleted: true });
+    const deleteCalls = trpcMock.unregisterActivityToken.mutate.mock.calls as [
+      { registrations: unknown[] },
+    ][];
+    expect(deleteCalls.map(([input]) => input.registrations.length)).toEqual([200, 1]);
+    expect(cleanupMock.writeLogoutCleanupRecords).toHaveBeenCalledWith([]);
+  });
+
+  it('keeps tokens owning registrations in a failed delete chunk outstanding', async () => {
+    const tokens = ['activity-a', 'activity-b'];
+    cleanupMock.readState.records = [
+      makeRecord({
+        pushLookupPending: false,
+        activityTokens: tokens,
+        activityRegistrations: [],
+      }),
+    ];
+    trpcMock.lookupDeliveryRegistrations.query.mockResolvedValue({
+      expo: null,
+      activity: tokens.flatMap(token =>
+        Array.from({ length: 150 }, (_, index) => ({
+          token,
+          sessionId: `session-${index}`,
+          id: `${token}-registration-${index}`,
+          updatedAt: '10',
+        }))
+      ),
+    });
+    trpcMock.unregisterActivityToken.mutate
+      .mockResolvedValueOnce({ success: true })
+      .mockRejectedValueOnce(new Error('server 500'));
+
+    const outcome = await attemptLogoutReconciliation('u1');
+
+    expect(outcome).toEqual({ kind: 'attempted', tombstoneDeleted: false });
+    const written = cleanupMock.writeLogoutCleanupRecords.mock.calls[0]?.[0] as
+      | LogoutCleanupRecord[]
+      | undefined;
+    expect(written).toHaveLength(1);
+    expect(written?.[0]?.activityTokens).toEqual(['activity-b']);
+    expect(written?.[0]?.activityRegistrations).toEqual([]);
+  });
+
+  it.each([
+    ['missing', { success: false }],
+    ['non-array', { success: false, pendingRegistrationIds: 'registration-1' }],
+    ['chunk-mismatched', { success: false, pendingRegistrationIds: ['registration-1', 'other'] }],
+  ])(
+    'keeps every registration in the chunk unresolved when pendingRegistrationIds is %s',
+    async (_label, answer) => {
+      cleanupMock.readState.records = [
+        makeRecord({
+          pushLookupPending: false,
+          activityTokens: ['activity-1', 'activity-2'],
+          activityRegistrations: [],
+        }),
+      ];
+      trpcMock.lookupDeliveryRegistrations.query.mockResolvedValue({
+        expo: null,
+        activity: [
+          { token: 'activity-1', sessionId: null, id: 'registration-1', updatedAt: '10' },
+          { token: 'activity-2', sessionId: null, id: 'registration-2', updatedAt: '20' },
+        ],
+      });
+      trpcMock.unregisterActivityToken.mutate.mockResolvedValue(answer);
+
+      const outcome = await attemptLogoutReconciliation('u1');
+
+      expect(outcome).toEqual({ kind: 'attempted', tombstoneDeleted: false });
+      expect(cleanupMock.writeLogoutCleanupRecords).toHaveBeenCalledWith([
+        makeRecord({
+          pushLookupPending: false,
+          activityTokens: ['activity-1', 'activity-2'],
+          activityRegistrations: [
+            { token: 'activity-1', sessionId: null, id: 'registration-1', updatedAt: '10' },
+            { token: 'activity-2', sessionId: null, id: 'registration-2', updatedAt: '20' },
+          ],
+        }),
+      ]);
+    }
+  );
+
+  it('stops dispatching further delete chunks when the auth epoch moves', async () => {
+    const token = 'activity-many-rows';
+    cleanupMock.readState.records = [
+      makeRecord({
+        pushLookupPending: false,
+        activityTokens: [token],
+        activityRegistrations: [],
+      }),
+    ];
+    trpcMock.lookupDeliveryRegistrations.query.mockResolvedValue({
+      expo: null,
+      activity: Array.from({ length: 201 }, (_, index) => ({
+        token,
+        sessionId: `session-${index}`,
+        id: `registration-${index}`,
+        updatedAt: '10',
+      })),
+    });
+    trpcMock.unregisterActivityToken.mutate.mockImplementation(() => {
+      bumpAuthEpoch();
+      return Promise.resolve({ success: true });
+    });
+
+    const outcome = await attemptLogoutReconciliation('u1');
+
+    expect(outcome).toEqual({ kind: 'attempted', tombstoneDeleted: false });
+    expect(trpcMock.unregisterActivityToken.mutate).toHaveBeenCalledTimes(1);
+    expect(cleanupMock.writeLogoutCleanupRecords).not.toHaveBeenCalled();
+  });
+
+  it('preserves all matching activity token spelling aliases while a registration is pending', async () => {
+    const lower = 'a1b2c3d4'.repeat(8);
+    const upper = lower.toUpperCase();
+    cleanupMock.readState.records = [
+      makeRecord({
+        pushLookupPending: false,
+        activityTokens: [lower, upper],
+        activityRegistrations: [],
+      }),
+    ];
+    trpcMock.lookupDeliveryRegistrations.query.mockResolvedValue({
+      expo: null,
+      activity: [{ token: lower, sessionId: null, id: 'registration-1', updatedAt: '10' }],
+    });
+    trpcMock.unregisterActivityToken.mutate.mockResolvedValue({
+      success: false,
+      pendingRegistrationIds: ['registration-1'],
+    });
+
+    const outcome = await attemptLogoutReconciliation('u1');
+
+    expect(outcome).toEqual({ kind: 'attempted', tombstoneDeleted: false });
+    expect(cleanupMock.writeLogoutCleanupRecords).toHaveBeenCalledWith([
+      makeRecord({
+        pushLookupPending: false,
+        activityTokens: [lower, upper],
+        activityRegistrations: [
+          { token: lower, sessionId: null, id: 'registration-1', updatedAt: '10' },
+          { token: upper, sessionId: null, id: 'registration-1', updatedAt: '10' },
+        ],
+      }),
+    ]);
+  });
 });

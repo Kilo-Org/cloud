@@ -39,6 +39,12 @@ For React client-side server state, use the existing tRPC and React Query stack 
 
 When `subscriptionSchedules.create()` uses `from_subscription`, do not set `metadata` in the create call. Set custom metadata in a subsequent `subscriptionSchedules.update()` call and test both calls.
 
+## Public report caching
+
+Do not add Redis caching to the public reports (`src/lib/public-reports/`) without
+an explicit request. They are already cached at the edge and in process; earlier
+Redis caches (#17689, #22294) were reverted. If one is slow, improve its query.
+
 ## Database-Backed APIs
 
 For database-backed API work, consult `packages/db/AGENTS.md` for shared PostgreSQL data-contract requirements.

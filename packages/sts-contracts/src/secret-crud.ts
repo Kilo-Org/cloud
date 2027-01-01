@@ -15,11 +15,19 @@ import {
 
 export {
   APPROVER_STEP_UP_MAX_AGE_SECONDS,
+  SECRET_CRUD_DECISIONS,
   SECRET_CRUD_EXECUTE_WRITE_ACTION,
   SECRET_CRUD_VALUE_SHA256_PATTERN,
   STS_SECRET_CRUD,
   STS_SECRET_CRUD_APPROVE,
 };
+
+/** Fragment keys of the UTS→Web secret-CRUD confirmation return. */
+export const SECRET_CRUD_CONFIRM_RETURN_PARAMS = {
+  confirmCode: 'confirm_code',
+  requestId: 'request_id',
+  decision: 'decision',
+} as const;
 
 /**
  * Self-serve secret CRUD (Step 14 / IMP-18). Split custody:
@@ -172,8 +180,10 @@ export const TicketRefSchema = z.string().regex(/^[A-Z0-9#/_-]{2,40}$/);
 /** Secret key names are SCREAMING_SNAKE_CASE env names. */
 export const SecretKeySchema = SecretNameSchema;
 
+export const SHARED_SECRET_FOLDER_PATH = '/shared';
+
 const SECRET_FOLDER_PATTERN = new RegExp(
-  `^\\/(shared|(workloads|ci)\\/${WORKLOAD_NAME_PATTERN.source.slice(1, -1)})$`
+  `^\\/(${SHARED_SECRET_FOLDER_PATH.slice(1)}|(workloads|ci)\\/${WORKLOAD_NAME_PATTERN.source.slice(1, -1)})$`
 );
 
 /** Canonical Infisical folders: `/workloads/<w>`, `/shared`, `/ci/<w>`. */

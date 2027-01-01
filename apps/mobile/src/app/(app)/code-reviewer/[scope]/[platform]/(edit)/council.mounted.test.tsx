@@ -15,10 +15,9 @@ import { createElement, type ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import '@/i18n';
-import {
-  clearCouncilSaveSenders,
-  COUNCIL_SAVE_DEBOUNCE_MS,
-} from '@/lib/hooks/council-save-senders';
+import { councilRepositoryRowHeight } from '@/lib/code-reviewer-council-view';
+import { COUNCIL_SAVE_DEBOUNCE_MS } from '@/lib/hooks/council-save-senders';
+import { clearReviewConfigSaveSenders } from '@/lib/hooks/review-config-save-senders';
 import { CREATE_ORGANIZATION_HREF } from '@/lib/organization-navigation';
 import { billingHrefFor } from '@/lib/trial-refusal';
 import type * as TrialRefusal from '@/lib/trial-refusal';
@@ -39,7 +38,8 @@ type ToggleProps = {
 };
 
 type ChoiceProps = {
-  label: string;
+  label?: string;
+  accessibleName?: string;
   selected: boolean;
   disabled?: boolean;
   multi?: boolean;
@@ -65,9 +65,14 @@ const state = vi.hoisted(() => ({
   platform: 'github' as 'github' | 'gitlab' | 'bitbucket',
   gate: { allowed: true, pending: false },
   configEnabled: [] as boolean[],
+  githubEnabled: [] as boolean[],
+  gitlabEnabled: [] as boolean[],
+  configFailure: null as unknown,
   config: { data: null as unknown, isFetching: false, isError: false, refetch: vi.fn() },
   bodyStatus: 'ready' as 'ready' | 'loading',
+  fontScale: 1,
   repositories: [{ id: 1, fullName: 'kilo/app' }],
+  choiceRenders: new Map<string, number>(),
   toastErrors: [] as string[],
   toggleProps: [] as ToggleProps[],
   choiceProps: [] as ChoiceProps[],
@@ -113,6 +118,42 @@ const reviewConfigKey = vi.hoisted(() => (scope: string, platform: string): stri
   platform,
 ]);
 
+vi.mock('@shopify/flash-list', async () => {
+  const { createElement: create } = await import('react');
+  // Spell out the laid-out cell geometry instead of importing the production
+  // estimate, so an undercounted viewport height makes the stub hide the
+  // clipped row the way a real FlashList would.
+  const rowHeightForScale = (scale: number) => Math.max(48, 21 + 17.5 * scale) + 0.5;
+  type FlashItem = { id: number | string; fullName: string };
+  return {
+    FlashList: (props: {
+      data?: FlashItem[];
+      renderItem: (info: { item: FlashItem; index: number }) => ReactNode;
+      style?: { height?: number; flex?: number };
+    }) => {
+      const height =
+        props.style && typeof props.style.height === 'number'
+          ? props.style.height
+          : Number.POSITIVE_INFINITY;
+      const data = props.data ?? [];
+      const visible = Number.isFinite(height)
+        ? Math.min(
+            data.length,
+            Math.max(0, Math.floor(height / rowHeightForScale(state.fontScale) + 1e-9))
+          )
+        : data.length;
+      return create(
+        'FlashList',
+        props,
+        data
+          .slice(0, visible)
+          .map((item, index) =>
+            create('FlashListRow', { key: String(item.id) }, props.renderItem({ item, index }))
+          )
+      );
+    },
+  };
+});
 vi.mock('react-native', () => ({
   AccessibilityInfo: { announceForAccessibility: state.announceForAccessibility },
   View: 'View',
@@ -124,6 +165,7 @@ vi.mock('react-native', () => ({
     },
   },
   useColorScheme: () => 'light',
+  useWindowDimensions: () => ({ width: 400, height: 800, fontScale: state.fontScale }),
 }));
 // The reviewer permission hook now observes the shared memberships read, whose
 // owner gates it on the auth token; this suite exercises the council screen.
@@ -204,6 +246,7 @@ vi.mock('@tanstack/react-query', async importOriginal => {
 vi.mock('@/lib/hooks/use-code-reviewer', async () => {
   const { useSyncExternalStore } = await import('react');
   const { useQueryClient } = await import('@tanstack/react-query');
+  const emptyGitLabRepositories: never[] = [];
   return {
     isPersonal: (scope: string) => scope === 'personal',
     useReviewConfigQueryKey: reviewConfigKey,
@@ -233,12 +276,18 @@ vi.mock('@/lib/hooks/use-code-reviewer', async () => {
     announceReviewerSaveFailure: (error: unknown, fallback: string) => {
       state.toastErrors.push(error instanceof Error ? error.message : fallback);
     },
-    useGitHubRepositories: () => ({
-      data: { repositories: state.repositories },
-      isLoading: false,
-      isError: false,
-    }),
-    useGitLabRepositories: () => ({ data: { repositories: [] }, isLoading: false, isError: false }),
+    useGitHubRepositories: (_scope: string, enabled: boolean) => {
+      state.githubEnabled.push(enabled);
+      return {
+        data: { repositories: state.repositories },
+        isLoading: false,
+        isError: false,
+      };
+    },
+    useGitLabRepositories: (_scope: string, enabled: boolean) => {
+      state.gitlabEnabled.push(enabled);
+      return { data: { repositories: emptyGitLabRepositories }, isLoading: false, isError: false };
+    },
   };
 });
 vi.mock('@/lib/hooks/use-query-body-state', () => ({
@@ -247,7 +296,7 @@ vi.mock('@/lib/hooks/use-query-body-state', () => ({
     exhausted: false,
     retry: vi.fn(),
   }),
-  queryBodyFailure: () => null,
+  queryBodyFailure: () => state.configFailure,
 }));
 vi.mock('@/lib/a11y/announcing-toast', () => ({
   announcingToast: {
@@ -308,6 +357,10 @@ vi.mock('@/components/ui/icons', () => ({
 vi.mock('@/components/ui/choice-row', () => ({
   ChoiceRow: (props: ChoiceProps) => {
     state.choiceProps.push(props);
+    const name = props.accessibleName ?? props.label;
+    if (name) {
+      state.choiceRenders.set(name, (state.choiceRenders.get(name) ?? 0) + 1);
+    }
     return createElement('ChoiceRow', props);
   },
 }));
@@ -330,8 +383,8 @@ vi.mock('@/components/ui/text', async () => {
   return { Text: 'Text', TextClassContext: createContext<string | undefined>(undefined) };
 });
 vi.mock('@/components/tab-screen', () => ({
-  TabScreenScrollView: (props: { children?: ReactNode }) =>
-    createElement('ScrollView', null, props.children),
+  TabScreenScrollView: (props: { children?: ReactNode; nestedScrollEnabled?: boolean }) =>
+    createElement('TabScreenScrollView', props, props.children),
 }));
 
 type MountedRenderer = RenderWithProvidersResult['renderer'];
@@ -346,7 +399,7 @@ const specialistToggle = (title: string) =>
   state.toggleProps.findLast(props => props.title === title);
 
 const repositoryChoice = (label: string) =>
-  state.choiceProps.findLast(props => props.label === label);
+  state.choiceProps.findLast(props => props.accessibleName === label || props.label === label);
 
 type LabelFieldProps = {
   value: string;
@@ -392,7 +445,12 @@ beforeEach(() => {
   state.gate.allowed = true;
   state.gate.pending = false;
   state.bodyStatus = 'ready';
+  state.fontScale = 1;
   state.configEnabled.length = 0;
+  state.githubEnabled.length = 0;
+  state.gitlabEnabled.length = 0;
+  state.configFailure = null;
+  state.choiceRenders.clear();
   state.toggleProps.length = 0;
   state.choiceProps.length = 0;
   state.toastErrors.length = 0;
@@ -421,7 +479,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  clearCouncilSaveSenders();
+  clearReviewConfigSaveSenders();
   vi.useRealTimers();
   vi.clearAllMocks();
 });
@@ -443,6 +501,8 @@ describe('council route gate', () => {
     expect(renderer.root.findAll(node => String(node.type) === 'PreferenceRow')).toHaveLength(0);
     // The config read is what the editor needs; a refused platform never asks.
     expect(state.configEnabled).toEqual([false]);
+    expect(state.githubEnabled).toEqual([false]);
+    expect(state.gitlabEnabled).toEqual([false]);
 
     mounted.unmount();
   });
@@ -473,6 +533,8 @@ describe('council route gate', () => {
       onPress?.();
     });
     expect(state.routerPush).toHaveBeenCalledWith(CREATE_ORGANIZATION_HREF);
+    expect(state.configEnabled.every(enabled => !enabled)).toBe(true);
+    expect(state.githubEnabled.every(enabled => !enabled)).toBe(true);
 
     mounted.unmount();
   });
@@ -531,6 +593,8 @@ describe('council route gate', () => {
       'Council review is not available for this organization right now. Try again later.'
     );
     expect(renderer.root.findAll(node => String(node.type) === 'Pressable')).toHaveLength(0);
+    expect(state.configEnabled.every(enabled => !enabled)).toBe(true);
+    expect(state.githubEnabled.every(enabled => !enabled)).toBe(true);
 
     mounted.unmount();
   });
@@ -658,6 +722,8 @@ describe('council route gate', () => {
       'Council review needs the Enterprise plan with an active subscription or trial. This organization does not have it right now.'
     );
     expect(state.configEnabled).toContain(true);
+    expect(state.githubEnabled).toContain(true);
+    expect(state.gitlabEnabled.every(enabled => !enabled)).toBe(true);
 
     mounted.unmount();
   });
@@ -665,10 +731,25 @@ describe('council route gate', () => {
   it('keeps the surface blank while the entitlement read resolves', async () => {
     state.gate.allowed = false;
     state.gate.pending = true;
+    state.configFailure = {
+      variant: 'error',
+      onRetry: vi.fn(),
+      isRetrying: false,
+    };
 
     const mounted = await renderWithProviders(createElement(CouncilRoute));
     const { renderer } = mounted;
     await act(() => undefined);
+
+    // Config and repository reads start with the entitlement read rather than
+    // waiting for it to settle.
+    expect(state.configEnabled).toContain(true);
+    expect(state.githubEnabled).toContain(true);
+    expect(state.gitlabEnabled.every(enabled => !enabled)).toBe(true);
+    // A config error stays hidden behind the loading surface.
+    expect(renderer.root.findAll(node => String(node.type) === 'ReviewerErrorScreen')).toHaveLength(
+      0
+    );
 
     expect(renderedTexts(renderer)).not.toContain(
       'Council review needs the Enterprise plan with an active subscription or trial. This organization does not have it right now.'
@@ -679,6 +760,30 @@ describe('council route gate', () => {
     expect(placeholders.length).toBeGreaterThan(0);
     expect(placeholders.every(row => row.props.tile === true && row.props.subtitle === true)).toBe(
       true
+    );
+
+    mounted.unmount();
+  });
+
+  it('does not read config or repositories for a settled refusal', async () => {
+    state.gate.allowed = false;
+    state.gate.pending = false;
+    state.gateReason = 'refused';
+    state.configFailure = {
+      variant: 'error',
+      onRetry: vi.fn(),
+      isRetrying: false,
+    };
+
+    const mounted = await renderWithProviders(createElement(CouncilRoute));
+    const { renderer } = mounted;
+    await act(() => undefined);
+
+    expect(state.configEnabled.every(enabled => !enabled)).toBe(true);
+    expect(state.githubEnabled.every(enabled => !enabled)).toBe(true);
+    expect(state.gitlabEnabled.every(enabled => !enabled)).toBe(true);
+    expect(renderer.root.findAll(node => String(node.type) === 'ReviewerErrorScreen')).toHaveLength(
+      0
     );
 
     mounted.unmount();
@@ -818,7 +923,7 @@ describe('council unit of write', () => {
     // A repository opt-in is a multi-select choice row, and one only runs
     // against a stored council, so the row stays closed until the switch
     // stores one.
-    expect(state.choiceProps.findLast(props => props.label === 'kilo/app')?.disabled).toBe(true);
+    expect(repositoryChoice('kilo/app')?.disabled).toBe(true);
 
     mounted.unmount();
   });
@@ -965,6 +1070,170 @@ describe('council label gate', () => {
     expect(labelField(renderer)?.value).toBe('council');
     expect(state.choiceProps.length).toBe(choiceRendersBefore);
     expect(state.toggleProps.length).toBe(toggleRendersBefore);
+
+    mounted.unmount();
+  });
+});
+
+function makeRepositories(count: number) {
+  return Array.from({ length: count }, (_, index) => ({
+    id: index + 1,
+    fullName: `kilo/repo-${index + 1}`,
+  }));
+}
+
+function setSelectedRepositories(
+  repositories: readonly { id: number; fullName: string }[],
+  councilEnabledRepositoryIds: number[] = []
+) {
+  state.config.data = {
+    council: {
+      enabled: true,
+      aggregation_strategy: 'advisory',
+      specialists: [...specialists],
+    },
+    selectedRepositoryIds: repositories.map(repository => repository.id),
+    councilEnabledRepositoryIds,
+  };
+}
+
+function renderedRepositoryLabels(renderer: MountedRenderer): string[] {
+  return renderer.root
+    .findAll(node => String(node.type) === 'ChoiceRow')
+    .map(node => {
+      const props = node.props as { accessibleName?: string; label?: string };
+      return props.accessibleName ?? props.label;
+    })
+    .filter(
+      (label): label is string => typeof label === 'string' && label.startsWith('kilo/repo-')
+    );
+}
+
+describe('council repository opt-ins', () => {
+  it('keeps a grouped card at six rows and bounds longer selections to a six-row list', async () => {
+    state.repositories = makeRepositories(6);
+    setSelectedRepositories(state.repositories);
+
+    const six = await renderWithProviders(createElement(CouncilRoute));
+    await act(() => undefined);
+    expect(six.renderer.root.findAll(node => String(node.type) === 'FlashList')).toHaveLength(0);
+    expect(renderedRepositoryLabels(six.renderer)).toHaveLength(6);
+    six.unmount();
+
+    state.repositories = makeRepositories(10);
+    setSelectedRepositories(state.repositories);
+
+    const ten = await renderWithProviders(createElement(CouncilRoute));
+    await act(() => undefined);
+    const lists = ten.renderer.root.findAll(node => String(node.type) === 'FlashList');
+    expect(lists).toHaveLength(1);
+    const style = lists[0]?.props.style as { flex?: number; height?: number };
+    expect(style.flex).toBe(0);
+    // Six 48pt rows plus the 0.5pt hairline under each non-last grouped cell.
+    expect(style.height).toBe(291);
+    expect(lists[0]?.props.data).toHaveLength(10);
+    expect(lists[0]?.props.nestedScrollEnabled).toBe(true);
+    const outer = ten.renderer.root.find(node => String(node.type) === 'TabScreenScrollView');
+    expect((outer.props as { nestedScrollEnabled?: boolean }).nestedScrollEnabled).toBe(true);
+    expect(renderedRepositoryLabels(ten.renderer)).toEqual(
+      makeRepositories(6).map(repository => repository.fullName)
+    );
+
+    ten.unmount();
+  });
+
+  it('sizes the bounded viewport from Dynamic Type cell heights', async () => {
+    state.fontScale = 1.8;
+    state.repositories = makeRepositories(10);
+    setSelectedRepositories(state.repositories);
+
+    const mounted = await renderWithProviders(createElement(CouncilRoute));
+    await act(() => undefined);
+
+    const list = mounted.renderer.root.find(node => String(node.type) === 'FlashList');
+    const style = list.props.style as { height?: number };
+    expect(style.height).toBe(6 * councilRepositoryRowHeight(1.8));
+    expect(renderedRepositoryLabels(mounted.renderer)).toHaveLength(6);
+
+    mounted.unmount();
+  });
+
+  it('truncates long repository names to one line with the full accessible name', async () => {
+    const longName = `kilo/${'very-long-repository-'.repeat(6)}name`;
+    state.repositories = [{ id: 1, fullName: longName }];
+    setSelectedRepositories(state.repositories);
+
+    const mounted = await renderWithProviders(createElement(CouncilRoute));
+    await act(() => undefined);
+
+    const row = mounted.renderer.root
+      .findAll(node => String(node.type) === 'ChoiceRow')
+      .find(node => (node.props as { accessibleName?: string }).accessibleName === longName);
+    expect(row).toBeDefined();
+    expect((row?.props as { label?: string } | undefined)?.label).toBeUndefined();
+    const label = mounted.renderer.root
+      .findAll(node => String(node.type) === 'Text')
+      .find(node => (node.props as { children?: unknown }).children === longName);
+    const labelProps = label?.props as
+      | { numberOfLines?: number; ellipsizeMode?: string }
+      | undefined;
+    expect(labelProps?.numberOfLines).toBe(1);
+    expect(labelProps?.ellipsizeMode).toBe('middle');
+
+    mounted.unmount();
+  });
+
+  it('sizes the bounded viewport from measured cell heights', async () => {
+    state.repositories = makeRepositories(10);
+    setSelectedRepositories(state.repositories);
+
+    const mounted = await renderWithProviders(createElement(CouncilRoute));
+    await act(() => undefined);
+
+    const list = mounted.renderer.root.find(node => String(node.type) === 'FlashList');
+    const cell = list
+      .findAll(node => String(node.type) === 'View')
+      .find(node => typeof (node.props as { onLayout?: unknown }).onLayout === 'function');
+    expect(cell).toBeDefined();
+    if (!cell) {
+      throw new Error('expected a measured repository cell');
+    }
+    const onLayout = (
+      cell.props as {
+        onLayout?: (event: { nativeEvent: { layout: { height: number } } }) => void;
+      }
+    ).onLayout;
+
+    await act(() => {
+      onLayout?.({ nativeEvent: { layout: { height: 60 } } });
+    });
+
+    const updated = mounted.renderer.root.find(node => String(node.type) === 'FlashList');
+    const style = updated.props.style as { height?: number };
+    expect(style.height).toBe(60 + 5 * councilRepositoryRowHeight(1));
+    expect(renderedRepositoryLabels(mounted.renderer)).toHaveLength(6);
+
+    mounted.unmount();
+  });
+
+  it('repaints only the toggled repository row inside the bounded list', async () => {
+    state.repositories = makeRepositories(10);
+    setSelectedRepositories(state.repositories);
+
+    const mounted = await renderWithProviders(createElement(CouncilRoute));
+    await act(() => undefined);
+
+    const labels = makeRepositories(6).map(repository => repository.fullName);
+    const before = new Map(labels.map(label => [label, state.choiceRenders.get(label) ?? 0]));
+
+    await act(() => {
+      repositoryChoice('kilo/repo-2')?.onPress?.();
+    });
+
+    expect(state.choiceRenders.get('kilo/repo-2')).toBe((before.get('kilo/repo-2') ?? 0) + 1);
+    for (const name of labels.filter(label => label !== 'kilo/repo-2')) {
+      expect(state.choiceRenders.get(name)).toBe(before.get(name));
+    }
 
     mounted.unmount();
   });

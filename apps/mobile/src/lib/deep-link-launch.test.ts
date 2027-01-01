@@ -1,24 +1,35 @@
 /* eslint-disable max-lines -- the durable-slot, consume-once, and precedence suites share one owned test file */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const store = new Map<string, string>();
-
 // Fake SecureStore surface backed by an in-memory Map, injected through the
 // test-only setter so the durable mirror never loads the real native module.
-const secureStoreMock = {
-  setItemAsync: vi.fn(async (key: string, value: string) => {
-    store.set(key, value);
-    await Promise.resolve();
-  }),
-  deleteItemAsync: vi.fn(async (key: string) => {
-    store.delete(key);
-    await Promise.resolve();
-  }),
-  getItemAsync: vi.fn(async (key: string) => {
-    await Promise.resolve();
-    return store.get(key) ?? null;
-  }),
-};
+// The module mock shares the same spy functions so cross-module callers of
+// `deleteAccountMetadata` (sign-out) exercise the same store and ordering.
+const { store, secureStoreMock } = vi.hoisted(() => {
+  const storeMap = new Map<string, string>();
+  const storeSpies = {
+    setItemAsync: vi.fn(async (key: string, value: string) => {
+      storeMap.set(key, value);
+      await Promise.resolve();
+    }),
+    deleteItemAsync: vi.fn(async (key: string) => {
+      storeMap.delete(key);
+      await Promise.resolve();
+    }),
+    getItemAsync: vi.fn(async (key: string) => {
+      await Promise.resolve();
+      return storeMap.get(key) ?? null;
+    }),
+  };
+  return { store: storeMap, secureStoreMock: storeSpies };
+});
+
+vi.mock('expo-secure-store', () => ({
+  AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY: 1,
+  getItemAsync: secureStoreMock.getItemAsync,
+  setItemAsync: secureStoreMock.setItemAsync,
+  deleteItemAsync: secureStoreMock.deleteItemAsync,
+}));
 
 vi.mock('@sentry/react-native', () => ({
   captureException: vi.fn(),
@@ -26,6 +37,7 @@ vi.mock('@sentry/react-native', () => ({
 
 /* eslint-disable import/first */
 import * as Sentry from '@sentry/react-native';
+import { deleteAccountMetadata } from '@/lib/auth/account-metadata-write';
 import { PENDING_DEEP_LINK_KEY } from '@/lib/storage-keys';
 import { resolvePendingNavigation } from './pending-navigation';
 import { isShellReadyForShare } from './pending-share-navigation';
@@ -478,6 +490,28 @@ describe('deep-link-launch', () => {
         expect(secureStoreMock.deleteItemAsync).toHaveBeenCalledTimes(1);
       });
       // The delete landed after the persist: the key is gone.
+      expect(store.has(PENDING_DEEP_LINK_KEY)).toBe(false);
+    });
+
+    it('serializes the sign-out delete behind an in-flight persist through the shared key queue', async () => {
+      const persistGate = deferred();
+      secureStoreMock.setItemAsync.mockImplementationOnce(async (key: string, value: string) => {
+        await persistGate.promise;
+        store.set(key, value);
+      });
+
+      setPendingDeepLink('/(app)/(tabs)/(3_profile)', 'notification');
+      await vi.waitFor(() => {
+        expect(secureStoreMock.setItemAsync).toHaveBeenCalledTimes(1);
+      });
+
+      const signOutDelete = deleteAccountMetadata(PENDING_DEEP_LINK_KEY);
+      await Promise.resolve();
+      expect(secureStoreMock.deleteItemAsync).not.toHaveBeenCalled();
+
+      persistGate.resolve();
+      await signOutDelete;
+      expect(secureStoreMock.deleteItemAsync).toHaveBeenCalledWith(PENDING_DEEP_LINK_KEY);
       expect(store.has(PENDING_DEEP_LINK_KEY)).toBe(false);
     });
 

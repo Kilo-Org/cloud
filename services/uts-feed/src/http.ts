@@ -146,6 +146,11 @@ const LIST_CACHE = { 'Cache-Control': `private, max-age=${FEED_LIST_CACHE_SECOND
 const HTTPS_FEED_RETRY_HEADERS = { 'Retry-After': '10' };
 const UTF8_DECODER = new TextDecoder();
 
+type HttpsFeedLimitContext = {
+  route: 'head' | 'list' | 'bootstrap';
+  workload: string;
+};
+
 /**
  * Applies the production HTTPS feed rate limiter for `key`, failing closed when the limiter is
  * missing or fails, and returns the rejection response or null when the request may proceed.
@@ -153,17 +158,30 @@ const UTF8_DECODER = new TextDecoder();
 async function enforceHttpsFeedLimit(
   env: Env,
   key: string,
-  unavailableEvent: string
+  unavailableEvent: string,
+  { route, workload }: HttpsFeedLimitContext
 ): Promise<Response | null> {
+  const unavailable = (errorCategory: 'missing_limiter' | 'limiter_error', error: string) => {
+    console.error(
+      JSON.stringify({
+        event: unavailableEvent,
+        route,
+        workload,
+        status_code: 503,
+        error_category: errorCategory,
+        error,
+      })
+    );
+    return jsonError('temporarily_unavailable', 503, HTTPS_FEED_RETRY_HEADERS);
+  };
+  const limiter = env.HTTPS_FEED_LIMITER;
+  if (limiter === undefined) return unavailable('missing_limiter', 'Error');
   try {
-    const limiter = env.HTTPS_FEED_LIMITER;
-    if (limiter === undefined) throw new Error('missing HTTPS feed limiter');
     if (!(await limiter.limit({ key })).success) {
       return jsonError('rate_limited', 429, HTTPS_FEED_RETRY_HEADERS);
     }
-  } catch {
-    console.error(JSON.stringify({ event: unavailableEvent }));
-    return jsonError('temporarily_unavailable', 503, HTTPS_FEED_RETRY_HEADERS);
+  } catch (error) {
+    return unavailable('limiter_error', error instanceof Error ? error.name : typeof error);
   }
   return null;
 }
@@ -306,6 +324,7 @@ export async function handleRequest(
     }
     return await keySet(env, ctx);
   }
+  const routeName = route.kind === 'lists' ? 'list' : route.kind;
   if (request.method !== 'GET') return jsonError('method_not_allowed', 405, { Allow: 'GET' });
   const config = readConfig(env);
   // Fail closed with the unconfigured-issuer Retry-After before touching limiters or bearers.
@@ -321,7 +340,8 @@ export async function handleRequest(
     const rejection = await enforceHttpsFeedLimit(
       env,
       `preauth:${ingress}`,
-      'uts_feed.https.preauth_limiter_unavailable'
+      'uts_feed.https.preauth_limiter_unavailable',
+      { route: routeName, workload: 'preauth' }
     );
     if (rejection !== null) return rejection;
   }
@@ -331,7 +351,8 @@ export async function handleRequest(
     const rejection = await enforceHttpsFeedLimit(
       env,
       admission.workload,
-      'uts_feed.https.limiter_unavailable'
+      'uts_feed.https.limiter_unavailable',
+      { route: routeName, workload: admission.workload }
     );
     if (rejection !== null) return rejection;
   }

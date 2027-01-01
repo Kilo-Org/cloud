@@ -21,7 +21,13 @@ import {
   MAX_BATCH_SAMPLES,
   MAX_PAYLOAD_BYTES,
 } from '@kilocode/app-shared/observability';
-import { requestUrlString, TRPC_PATH, trpcProcedureText } from '@/lib/telemetry/request-target';
+import {
+  isTrpcResponseErrorStatus,
+  requestUrlString,
+  TRPC_BATCH_SEPARATOR,
+  TRPC_PATH,
+  trpcProcedureText,
+} from '@/lib/telemetry/request-target';
 
 export {
   type LatencyBatch,
@@ -59,17 +65,15 @@ export type LatencyFetchOptions = {
 };
 
 export function trpcProceduresFromUrl(url: string): string[] {
-  return (trpcProcedureText(url) ?? '').split(',').filter(procedure => procedure.length > 0);
+  return (trpcProcedureText(url) ?? '')
+    .split(TRPC_BATCH_SEPARATOR)
+    .filter(procedure => procedure.length > 0);
 }
 
-/** UTF-8 size of the serialized batch, matching the worker's 64 KiB limit. */
-function serializedBytes(samples: LatencySample[]): number {
-  try {
-    return new TextEncoder().encode(JSON.stringify({ samples })).byteLength;
-  } catch {
-    return 0;
-  }
-}
+const utf8Encoder = new TextEncoder();
+
+/** UTF-8 size of the serialized `{ samples: [] }` wrapper. */
+const EMPTY_BATCH_BYTES = utf8Encoder.encode(JSON.stringify({ samples: [] })).byteLength;
 
 /** Await an async `send` without letting its rejection reach app code. */
 async function swallow(result: Promise<void>): Promise<void> {
@@ -89,6 +93,8 @@ async function swallow(result: Promise<void>): Promise<void> {
  */
 export function createLatencyBuffer({ send, now, schedule }: LatencyBufferOptions): LatencyBuffer {
   let samples: LatencySample[] = [];
+  let sampleBytes: number[] = [];
+  let batchBytes = EMPTY_BATCH_BYTES;
   let firstPendingAt: number | undefined = undefined;
   let cancelScheduled: (() => void) | undefined = undefined;
 
@@ -106,10 +112,16 @@ export function createLatencyBuffer({ send, now, schedule }: LatencyBufferOption
   }
 
   function trimToPayloadCap(): void {
-    while (samples.length > 0 && serializedBytes(samples) > MAX_PAYLOAD_BYTES) {
+    while (samples.length > 0 && batchBytes > MAX_PAYLOAD_BYTES) {
       samples.shift();
+      const removedBytes = sampleBytes.shift() ?? 0;
+      batchBytes -= removedBytes;
+      if (samples.length > 0) {
+        batchBytes -= 1;
+      }
     }
     if (samples.length === 0) {
+      batchBytes = EMPTY_BATCH_BYTES;
       clearScheduled();
       firstPendingAt = undefined;
     }
@@ -123,6 +135,8 @@ export function createLatencyBuffer({ send, now, schedule }: LatencyBufferOption
     }
     const batch: LatencyBatch = { samples };
     samples = [];
+    sampleBytes = [];
+    batchBytes = EMPTY_BATCH_BYTES;
     try {
       const result = send(batch);
       if (result instanceof Promise) {
@@ -134,11 +148,22 @@ export function createLatencyBuffer({ send, now, schedule }: LatencyBufferOption
   }
 
   function record(sample: LatencySample): void {
+    let bytes = 0;
+    try {
+      bytes = utf8Encoder.encode(JSON.stringify(sample)).byteLength;
+    } catch {
+      // An unserializable sample is dropped; telemetry never throws into app code.
+      return;
+    }
     const at = now();
     if (samples.length === 0) {
       firstPendingAt = at;
+    } else {
+      batchBytes += 1;
     }
     samples.push(sample);
+    sampleBytes.push(bytes);
+    batchBytes += bytes;
     trimToPayloadCap();
     if (samples.length === 0) {
       return;
@@ -274,7 +299,7 @@ export function createLatencyFetch(
         // A batched call answers 207 when it mixes results and errors, and the
         // app counts that as a failed call (`isResponseError` in `lib/trpc.ts`),
         // so a mixed batch is not `ok` even though 207 is a 2xx status.
-        ok: response.status < 400 && response.status !== 207,
+        ok: !isTrpcResponseErrorStatus(response.status),
       },
       now,
       buffer,

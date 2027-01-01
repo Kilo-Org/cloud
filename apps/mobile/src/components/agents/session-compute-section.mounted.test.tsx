@@ -1,3 +1,4 @@
+import { SANDBOX_DESCRIPTOR_BY_COMPUTE_INSTANCE } from '@kilocode/app-shared/cloud-agent';
 import { createElement } from 'react';
 import type * as ReactI18next from 'react-i18next';
 import { act, TestRenderer } from '@/test/renderer';
@@ -6,7 +7,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { Text } from '@/components/ui/text';
 import { i18n } from '@/i18n';
 import { isolateLtrBidiText } from '@/lib/bidi';
-import { formatDuration } from '@/lib/format';
+import { formatClockTime, formatDate, formatDuration } from '@/lib/format';
 import { type SessionComputeCharges, type SessionComputeRate } from '@/lib/session-compute-total';
 
 import { SessionComputeSection } from './session-compute-section';
@@ -107,8 +108,16 @@ function measureLine(renderer: TestRenderer.ReactTestRenderer): string {
 function texts(renderer: TestRenderer.ReactTestRenderer): string[] {
   return renderer.root
     .findAll(node => node.type === Text)
-    .map(node => node.props.children)
-    .filter((value): value is string => typeof value === 'string');
+    .flatMap(node => {
+      const children: unknown = node.props.children;
+      if (typeof children === 'string') {
+        return [children];
+      }
+      if (Array.isArray(children)) {
+        return [children.filter((value): value is string => typeof value === 'string').join('')];
+      }
+      return [];
+    });
 }
 
 beforeEach(() => {
@@ -129,6 +138,28 @@ describe('SessionComputeSection run rows', () => {
     const renderer = renderSection(120);
 
     expect(measureLine(renderer)).toBe(`${formatDuration(120, i18n.language)} × ${RATE}`);
+
+    renderer.unmount();
+  });
+
+  it('paints the recorded end time for a closed run even when the legacy flag is true', () => {
+    const stoppedAt = '2026-11-12T10:30:00.000Z';
+    const charges = chargesFor(120);
+    const run = charges.runs[0];
+    if (run === undefined) {
+      throw new Error('expected a charged run');
+    }
+    Object.assign(run, { stoppedAt, running: true });
+    const renderer = renderCharges(charges);
+
+    const start = new Date('2026-11-12T10:00:00.000Z');
+    const startDay = formatDate(start, i18n.language, { month: 'short', day: 'numeric' });
+    const startLabel = `${startDay} ${formatClockTime(start, i18n.language)}`;
+    const endLabel = formatClockTime(new Date(stoppedAt), i18n.language);
+    expect(texts(renderer)).toContain(`${startLabel} – ${endLabel}`);
+    expect(texts(renderer).some(line => line.includes(i18n.t('cloudAgent.compute.now')))).toBe(
+      false
+    );
 
     renderer.unmount();
   });
@@ -218,6 +249,45 @@ describe('SessionComputeSection current rates', () => {
     const renderer = renderSection(60);
 
     expect(texts(renderer)).toContain(i18n.t('cloudAgent.compute.largeSandbox'));
+    expect(texts(renderer)).not.toContain(i18n.t('cloudAgent.compute.mediumSandbox'));
+
+    renderer.unmount();
+  });
+
+  it('follows a shared sandbox descriptor label when no localized copy matches it', () => {
+    const descriptor = SANDBOX_DESCRIPTOR_BY_COMPUTE_INSTANCE['standard-3'];
+    const originalLabel = descriptor.label;
+    descriptor.label = 'Extra large';
+    holder.rates = [
+      {
+        instance: 'standard-3',
+        skuId: 'cloud-agent-containers-standard-3-2026-09',
+        hourlyUsd: 7.2,
+        available: true,
+      },
+    ];
+    const renderer = renderSection(60);
+    try {
+      expect(texts(renderer)).toContain('Extra large');
+      expect(texts(renderer)).not.toContain(i18n.t('cloudAgent.compute.mediumSandbox'));
+    } finally {
+      descriptor.label = originalLabel;
+      renderer.unmount();
+    }
+  });
+
+  it('omits rows and the current rates heading for a rate without a shared SKU mapping', () => {
+    holder.rates = [
+      {
+        instance: 'standard-3',
+        skuId: 'cloud-agent-containers-unknown-2026-09' as SessionComputeRate['skuId'],
+        hourlyUsd: 7.2,
+        available: true,
+      },
+    ];
+    const renderer = renderSection(60);
+
+    expect(texts(renderer)).not.toContain(i18n.t('cloudAgent.compute.currentRates'));
     expect(texts(renderer)).not.toContain(i18n.t('cloudAgent.compute.mediumSandbox'));
 
     renderer.unmount();

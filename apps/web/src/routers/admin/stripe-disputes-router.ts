@@ -6,7 +6,7 @@ import {
   stripe_dispute_cases,
 } from '@kilocode/db/schema';
 import { StripeDisputeCaseStatus } from '@kilocode/db/schema-types';
-import { and, count, desc, eq, inArray, sql } from 'drizzle-orm';
+import { and, count, desc, eq, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import * as z from 'zod';
 
@@ -17,6 +17,7 @@ import {
   stripeDisputeDashboardUrl,
 } from '@/lib/stripe/disputes';
 import { adminProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import { creditManagerProcedure } from '@/lib/trpc/admin-procedures';
 import {
   DISPUTE_OWNER_FILTER_VALUES,
   DISPUTE_STATUS_FILTER_VALUES,
@@ -57,6 +58,21 @@ function normalizeTimestamp(value: string | null): string | null {
   return Number.isNaN(date.getTime()) ? null : date.toISOString();
 }
 
+type DisputeActionRow = {
+  id: string;
+  actionType: string;
+  targetKey: string;
+  status: string;
+  attemptCount: number;
+  nextRetryAt: string | null;
+  lastAttemptAt: string | null;
+  completedAt: string | null;
+  resultCode: string | null;
+  resultReferenceId: string | null;
+  failureContext: string | null;
+  createdAt: string;
+};
+
 export const adminStripeDisputesRouter = createTRPCRouter({
   summary: adminProcedure.query(async () => {
     const [pendingRow] = await db
@@ -77,91 +93,126 @@ export const adminStripeDisputesRouter = createTRPCRouter({
     if (input.ownerClassification !== 'all') {
       conditions.push(eq(stripe_dispute_cases.owner_classification, input.ownerClassification));
     }
+    const whereClause = conditions.length > 0 ? and(...conditions) : undefined;
 
-    const rows = await db
+    const page = db
       .select({
         id: stripe_dispute_cases.id,
-        stripeDisputeId: stripe_dispute_cases.stripe_dispute_id,
-        stripeEventId: stripe_dispute_cases.stripe_event_id,
-        stripeChargeId: stripe_dispute_cases.stripe_charge_id,
-        stripePaymentIntentId: stripe_dispute_cases.stripe_payment_intent_id,
-        stripeCustomerId: stripe_dispute_cases.stripe_customer_id,
-        amountMinorUnits: stripe_dispute_cases.amount_minor_units,
+        stripe_dispute_id: stripe_dispute_cases.stripe_dispute_id,
+        stripe_event_id: stripe_dispute_cases.stripe_event_id,
+        stripe_charge_id: stripe_dispute_cases.stripe_charge_id,
+        stripe_payment_intent_id: stripe_dispute_cases.stripe_payment_intent_id,
+        stripe_customer_id: stripe_dispute_cases.stripe_customer_id,
+        amount_minor_units: stripe_dispute_cases.amount_minor_units,
         currency: stripe_dispute_cases.currency,
-        disputeReason: stripe_dispute_cases.dispute_reason,
-        stripeStatus: stripe_dispute_cases.stripe_status,
-        ownerClassification: stripe_dispute_cases.owner_classification,
+        dispute_reason: stripe_dispute_cases.dispute_reason,
+        stripe_status: stripe_dispute_cases.stripe_status,
+        owner_classification: stripe_dispute_cases.owner_classification,
         status: stripe_dispute_cases.status,
-        statusReason: stripe_dispute_cases.status_reason,
-        failureContext: stripe_dispute_cases.failure_context,
-        stripeCreatedAt: stripe_dispute_cases.stripe_created_at,
-        evidenceDueBy: stripe_dispute_cases.evidence_due_by,
-        syncedAt: stripe_dispute_cases.synced_at,
-        acceptanceStartedAt: stripe_dispute_cases.acceptance_started_at,
-        nextRetryAt: stripe_dispute_cases.next_retry_at,
-        acceptedAt: stripe_dispute_cases.accepted_at,
-        enforcementCompletedAt: stripe_dispute_cases.enforcement_completed_at,
-        reviewRequiredAt: stripe_dispute_cases.review_required_at,
-        closedAt: stripe_dispute_cases.closed_at,
-        createdAt: stripe_dispute_cases.created_at,
-        userId: kilocode_users.id,
-        userEmail: kilocode_users.google_user_email,
-        userName: kilocode_users.google_user_name,
-        organizationId: organizations.id,
-        organizationName: organizations.name,
-        acceptedByUserId: acceptedByUser.id,
-        acceptedByUserEmail: acceptedByUser.google_user_email,
-        total: sql<number>`count(*) OVER()::int`.as('total'),
+        status_reason: stripe_dispute_cases.status_reason,
+        failure_context: stripe_dispute_cases.failure_context,
+        stripe_created_at: stripe_dispute_cases.stripe_created_at,
+        evidence_due_by: stripe_dispute_cases.evidence_due_by,
+        synced_at: stripe_dispute_cases.synced_at,
+        acceptance_started_at: stripe_dispute_cases.acceptance_started_at,
+        next_retry_at: stripe_dispute_cases.next_retry_at,
+        accepted_at: stripe_dispute_cases.accepted_at,
+        enforcement_completed_at: stripe_dispute_cases.enforcement_completed_at,
+        review_required_at: stripe_dispute_cases.review_required_at,
+        closed_at: stripe_dispute_cases.closed_at,
+        created_at: stripe_dispute_cases.created_at,
+        kilo_user_id: stripe_dispute_cases.kilo_user_id,
+        organization_id: stripe_dispute_cases.organization_id,
+        accepted_by_kilo_user_id: stripe_dispute_cases.accepted_by_kilo_user_id,
       })
       .from(stripe_dispute_cases)
-      .leftJoin(kilocode_users, eq(kilocode_users.id, stripe_dispute_cases.kilo_user_id))
-      .leftJoin(organizations, eq(organizations.id, stripe_dispute_cases.organization_id))
-      .leftJoin(
-        acceptedByUser,
-        eq(acceptedByUser.id, stripe_dispute_cases.accepted_by_kilo_user_id)
-      )
-      .where(conditions.length > 0 ? and(...conditions) : undefined)
+      .where(whereClause)
       .orderBy(
-        sql`${stripe_dispute_cases.status} = ${StripeDisputeCaseStatus.NeedsAction} DESC`,
+        ...(input.status === 'all'
+          ? [sql`${stripe_dispute_cases.status} = ${StripeDisputeCaseStatus.NeedsAction} DESC`]
+          : []),
         sql`${stripe_dispute_cases.evidence_due_by} ASC NULLS LAST`,
         desc(stripe_dispute_cases.stripe_created_at),
         desc(stripe_dispute_cases.created_at),
         desc(stripe_dispute_cases.id)
       )
       .limit(input.limit)
-      .offset(offset);
+      .offset(offset)
+      .as('page');
 
-    const caseIds = rows.map(row => row.id);
-    const actionRows =
-      caseIds.length > 0
-        ? await db
-            .select({
-              id: stripe_dispute_actions.id,
-              caseId: stripe_dispute_actions.case_id,
-              actionType: stripe_dispute_actions.action_type,
-              targetKey: stripe_dispute_actions.target_key,
-              status: stripe_dispute_actions.status,
-              attemptCount: stripe_dispute_actions.attempt_count,
-              nextRetryAt: stripe_dispute_actions.next_retry_at,
-              lastAttemptAt: stripe_dispute_actions.last_attempt_at,
-              completedAt: stripe_dispute_actions.completed_at,
-              resultCode: stripe_dispute_actions.result_code,
-              resultReferenceId: stripe_dispute_actions.result_reference_id,
-              failureContext: stripe_dispute_actions.failure_context,
-              createdAt: stripe_dispute_actions.created_at,
-            })
-            .from(stripe_dispute_actions)
-            .where(inArray(stripe_dispute_actions.case_id, caseIds))
-            .orderBy(desc(stripe_dispute_actions.created_at), desc(stripe_dispute_actions.id))
-        : [];
-    const actionsByCase = new Map<string, typeof actionRows>();
-    for (const action of actionRows) {
-      const actions = actionsByCase.get(action.caseId) ?? [];
-      actions.push(action);
-      actionsByCase.set(action.caseId, actions);
-    }
+    const [rows, [countRow]] = await Promise.all([
+      db
+        .select({
+          id: page.id,
+          stripeDisputeId: page.stripe_dispute_id,
+          stripeEventId: page.stripe_event_id,
+          stripeChargeId: page.stripe_charge_id,
+          stripePaymentIntentId: page.stripe_payment_intent_id,
+          stripeCustomerId: page.stripe_customer_id,
+          amountMinorUnits: page.amount_minor_units,
+          currency: page.currency,
+          disputeReason: page.dispute_reason,
+          stripeStatus: page.stripe_status,
+          ownerClassification: page.owner_classification,
+          status: page.status,
+          statusReason: page.status_reason,
+          failureContext: page.failure_context,
+          stripeCreatedAt: page.stripe_created_at,
+          evidenceDueBy: page.evidence_due_by,
+          syncedAt: page.synced_at,
+          acceptanceStartedAt: page.acceptance_started_at,
+          nextRetryAt: page.next_retry_at,
+          acceptedAt: page.accepted_at,
+          enforcementCompletedAt: page.enforcement_completed_at,
+          reviewRequiredAt: page.review_required_at,
+          closedAt: page.closed_at,
+          createdAt: page.created_at,
+          userId: kilocode_users.id,
+          userEmail: kilocode_users.google_user_email,
+          userName: kilocode_users.google_user_name,
+          organizationId: organizations.id,
+          organizationName: organizations.name,
+          acceptedByUserId: acceptedByUser.id,
+          acceptedByUserEmail: acceptedByUser.google_user_email,
+          actions: sql<DisputeActionRow[]>`coalesce((
+            select jsonb_agg(
+              jsonb_build_object(
+                'id', ${stripe_dispute_actions.id},
+                'actionType', ${stripe_dispute_actions.action_type},
+                'targetKey', ${stripe_dispute_actions.target_key},
+                'status', ${stripe_dispute_actions.status},
+                'attemptCount', ${stripe_dispute_actions.attempt_count},
+                'nextRetryAt', ${stripe_dispute_actions.next_retry_at},
+                'lastAttemptAt', ${stripe_dispute_actions.last_attempt_at},
+                'completedAt', ${stripe_dispute_actions.completed_at},
+                'resultCode', ${stripe_dispute_actions.result_code},
+                'resultReferenceId', ${stripe_dispute_actions.result_reference_id},
+                'failureContext', ${stripe_dispute_actions.failure_context},
+                'createdAt', ${stripe_dispute_actions.created_at}
+              )
+              order by ${stripe_dispute_actions.created_at} desc, ${stripe_dispute_actions.id} desc
+            )
+            from ${stripe_dispute_actions}
+            where ${stripe_dispute_actions.case_id} = ${page.id}
+          ), '[]'::jsonb)`.as('actions'),
+        })
+        .from(page)
+        .leftJoin(kilocode_users, eq(kilocode_users.id, page.kilo_user_id))
+        .leftJoin(organizations, eq(organizations.id, page.organization_id))
+        .leftJoin(acceptedByUser, eq(acceptedByUser.id, page.accepted_by_kilo_user_id))
+        .orderBy(
+          ...(input.status === 'all'
+            ? [sql`${page.status} = ${StripeDisputeCaseStatus.NeedsAction} DESC`]
+            : []),
+          sql`${page.evidence_due_by} ASC NULLS LAST`,
+          desc(page.stripe_created_at),
+          desc(page.created_at),
+          desc(page.id)
+        ),
+      db.select({ total: count() }).from(stripe_dispute_cases).where(whereClause),
+    ]);
 
-    const total = rows[0]?.total ?? 0;
+    const total = countRow?.total ?? 0;
     return {
       rows: rows.map(row => ({
         id: row.id,
@@ -208,7 +259,7 @@ export const adminStripeDisputesRouter = createTRPCRouter({
               email: row.acceptedByUserEmail,
             }
           : null,
-        actions: (actionsByCase.get(row.id) ?? []).map(action => ({
+        actions: row.actions.map(action => ({
           id: action.id,
           actionType: action.actionType,
           targetKey: action.targetKey,
@@ -232,7 +283,7 @@ export const adminStripeDisputesRouter = createTRPCRouter({
     };
   }),
 
-  accept: adminProcedure
+  accept: creditManagerProcedure
     .meta({
       adminAudit: {
         kind: 'declarative',

@@ -1,4 +1,8 @@
-import { BUNDLE_MAX_MISSING, BUNDLE_MAX_SECRETS } from '@kilocode/sts-contracts';
+import {
+  BUNDLE_MAX_MISSING,
+  BUNDLE_MAX_SECRETS,
+  SHARED_SECRET_FOLDER_PATH,
+} from '@kilocode/sts-contracts';
 import {
   BundleSecretSchema as SharedBundleSecretSchema,
   SecretNameSchema,
@@ -17,7 +21,7 @@ export function isNonOwnSecretSource(source: string | undefined): boolean {
 /** Emitted `sources[i]` value when a delivered secret carries no provenance. */
 export const UNKNOWN_SECRET_SOURCE = 'unknown';
 /** Prefix of the emitted `sources[i]` value encoding a shared reference target. */
-export const SHARED_REF_SOURCE_PREFIX = 'ref:/shared/';
+export const SHARED_REF_SOURCE_PREFIX = `ref:${SHARED_SECRET_FOLDER_PATH}/`;
 /** Encodes a shared reference target as the emitted `sources[i]` value. */
 export function formatSharedRefSource(key: string): string {
   return `${SHARED_REF_SOURCE_PREFIX}${key}`;

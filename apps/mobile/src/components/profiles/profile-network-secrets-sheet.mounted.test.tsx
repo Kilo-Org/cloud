@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ProfileNetworkSecretSheet } from '@/components/profiles/profile-network-secrets-sheet';
 import { NETWORK_SECRET_MAX_SECRETS } from '@/components/profiles/profile-variables-model';
 import { i18n } from '@/i18n';
-import { changeText, findAll, findField } from '@/test/mounted-tree.test-helpers';
+import { changeText, findAll, findField, findOne } from '@/test/mounted-tree.test-helpers';
 import { act } from '@/test/renderer';
 import { renderWithProviders, waitFor } from '@/test/render-with-providers';
 
@@ -26,7 +26,7 @@ vi.mock('@/components/ui/sheet', async () => {
   const React = await import('react');
   return {
     Sheet: (props: { visible?: boolean; children?: ReactNode }) =>
-      props.visible === false ? null : React.createElement('Sheet', null, props.children),
+      props.visible === false ? null : React.createElement('Sheet', props, props.children),
   };
 });
 vi.mock('@/components/sheet-header', async () => {
@@ -71,6 +71,7 @@ async function mountSheet(
     secret?: { key: string; allowedHosts: readonly string[] } | null;
     existingKeys?: readonly string[];
     networkSecretCount?: number;
+    isSaving?: boolean;
   } = {}
 ) {
   const onSave = vi.fn().mockResolvedValue(true);
@@ -83,7 +84,7 @@ async function mountSheet(
       secret: options.secret ?? null,
       existingKeys: options.existingKeys ?? [],
       networkSecretCount: options.networkSecretCount ?? 0,
-      isSaving: false,
+      isSaving: options.isSaving ?? false,
       onSave,
     })
   );
@@ -154,6 +155,70 @@ describe('ProfileNetworkSecretSheet', () => {
     unmount();
   });
 
+  it('closes an untouched sheet without asking', async () => {
+    const { renderer, unmount } = await mountSheet();
+
+    const sheet = findOne(renderer.root, 'Sheet');
+    const requestDismiss = (sheet.props as { onRequestDismiss: () => boolean }).onRequestDismiss;
+    expect(requestDismiss()).toBe(true);
+
+    const header = findOne(renderer.root, 'SheetHeader');
+    act(() => {
+      (header.props as { onDone: () => void }).onDone();
+    });
+
+    expect(h.onClose).toHaveBeenCalledTimes(1);
+    expect(h.confirm).not.toHaveBeenCalled();
+    unmount();
+  });
+
+  it('asks before closing a dirty sheet and refuses Android Back', async () => {
+    const { renderer, unmount } = await mountSheet();
+
+    changeText(renderer.root, KEY_LABEL, 'SENTRY_AUTH_TOKEN');
+
+    const sheet = findOne(renderer.root, 'Sheet');
+    const requestDismiss = (sheet.props as { onRequestDismiss: () => boolean }).onRequestDismiss;
+    let dismissed = false;
+    act(() => {
+      dismissed = requestDismiss();
+    });
+    expect(dismissed).toBe(false);
+    expect(h.confirm).toHaveBeenCalledTimes(1);
+    expect(h.confirm.mock.calls[0]?.[0]).toMatchObject({
+      title: i18n.t('common.discardChangesTitle'),
+      message: i18n.t('common.discardChangesMessage'),
+      confirmLabel: i18n.t('common.discard'),
+      cancelLabel: i18n.t('common.keepEditing'),
+    });
+
+    const header = findOne(renderer.root, 'SheetHeader');
+    act(() => {
+      (header.props as { onDone: () => void }).onDone();
+    });
+    expect(h.confirm).toHaveBeenCalledTimes(2);
+    expect(h.onClose).not.toHaveBeenCalled();
+    unmount();
+  });
+
+  it('closes a dirty sheet directly while a save is running', async () => {
+    const { renderer, unmount } = await mountSheet({ isSaving: true });
+
+    changeText(renderer.root, KEY_LABEL, 'SENTRY_AUTH_TOKEN');
+
+    const sheet = findOne(renderer.root, 'Sheet');
+    const requestDismiss = (sheet.props as { onRequestDismiss: () => boolean }).onRequestDismiss;
+    expect(requestDismiss()).toBe(true);
+
+    const header = findOne(renderer.root, 'SheetHeader');
+    act(() => {
+      (header.props as { onDone: () => void }).onDone();
+    });
+    expect(h.onClose).toHaveBeenCalledTimes(1);
+    expect(h.confirm).not.toHaveBeenCalled();
+    unmount();
+  });
+
   it('refuses a forbidden host inline without calling onSave', async () => {
     const { renderer, onSave, unmount } = await mountSheet();
 
@@ -166,6 +231,15 @@ describe('ProfileNetworkSecretSheet', () => {
     expect(findField(renderer.root, HOSTS_LABEL).props.error).toBe(
       i18n.t('profiles.networkSecrets.errors.hostForbidden')
     );
+    unmount();
+  });
+
+  it('draws one consistent handle instead of the native one', async () => {
+    const { renderer, unmount } = await mountSheet();
+
+    expect(findOne(renderer.root, 'Sheet').props.showHandle).toBe(false);
+    expect(findAll(renderer.root, 'View').length).toBeGreaterThan(0);
+
     unmount();
   });
 

@@ -96,22 +96,35 @@ describe('validateNetworkSecretInput', () => {
     ).toBeNull();
   });
 
-  it('enforces the key identifier, length and managed SCM rules', () => {
+  it('enforces the key identifier, length, reserved-name and managed SCM rules', () => {
     expect(validateNetworkSecretInput({ ...valid, key: '' })).toBe('key-empty');
     expect(validateNetworkSecretInput({ ...valid, key: 'a'.repeat(129) })).toBe('key-too-long');
     expect(validateNetworkSecretInput({ ...valid, key: '1TOKEN' })).toBe('key-invalid');
     expect(validateNetworkSecretInput({ ...valid, key: 'bad-key' })).toBe('key-invalid');
+    for (const key of [
+      'HOME',
+      'PATH',
+      'NODE_OPTIONS',
+      'KILO_DEBUG',
+      'OPENCODE_X',
+      'XDG_CACHE_HOME',
+      'LD_PRELOAD',
+    ]) {
+      expect(validateNetworkSecretInput({ ...valid, key })).toBe('key-reserved');
+    }
     expect(validateNetworkSecretInput({ ...valid, key: 'GH_TOKEN' })).toBe('key-scm');
     expect(validateNetworkSecretInput({ ...valid, key: 'GITLAB_HOST' })).toBe('key-scm');
   });
 
-  it('enforces the value bounds and rejects newline or NUL', () => {
+  it('enforces the value bounds and rejects newline, NUL and masked placeholders', () => {
     expect(validateNetworkSecretInput({ ...valid, value: '' })).toBe('value-empty');
     expect(validateNetworkSecretInput({ ...valid, value: 'a'.repeat(8193) })).toBe(
       'value-too-long'
     );
     expect(validateNetworkSecretInput({ ...valid, value: 'line1\nline2' })).toBe('value-invalid');
     expect(validateNetworkSecretInput({ ...valid, value: 'line1\0line2' })).toBe('value-invalid');
+    expect(validateNetworkSecretInput({ ...valid, value: '••••' })).toBe('value-masked');
+    expect(validateNetworkSecretInput({ ...valid, value: '<unchanged>' })).toBe('value-masked');
   });
 
   it('enforces the host list bounds and DNS hostname shape', () => {
@@ -134,6 +147,11 @@ describe('validateNetworkSecretInput', () => {
     expect(validateNetworkSecretInput({ ...valid, allowedHosts: ['127.0.0.1'] })).toBe(
       'host-invalid'
     );
+    for (const shorthand of ['127.1', '127.0.1', '0x7f.0.0.1']) {
+      expect(validateNetworkSecretInput({ ...valid, allowedHosts: [shorthand] })).toBe(
+        'host-invalid'
+      );
+    }
     expect(validateNetworkSecretInput({ ...valid, allowedHosts: ['localhost'] })).toBe(
       'host-invalid'
     );

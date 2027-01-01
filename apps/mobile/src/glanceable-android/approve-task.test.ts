@@ -6,10 +6,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { i18n } from '@/i18n';
 import { type SupportedLanguage } from '@/i18n/languages';
+import { type applyStoredLanguage as ApplyStoredLanguage } from '@/lib/glanceable/apply-stored-language';
 import { type GlanceableApproveResult } from '@/lib/glanceable/approve-ask';
 import { getGlanceableSinks } from '@/lib/glanceable/sink-registry';
 import { type WaitingAsk } from '@/lib/glanceable/waiting-ask';
-import { APP_UNLOCK_ENABLED_KEY } from '@/lib/storage-keys';
 
 import {
   APPROVE_AGENT_TASK_KEY,
@@ -69,25 +69,18 @@ const mocks = vi.hoisted(() => {
       startOrUpdate: vi.fn(),
     },
     order,
-    applyWidgetLanguage: vi.fn(async () => {
-      await Promise.resolve();
-      order.push('language');
-    }),
+    applyStoredLanguage: vi.fn<() => Promise<void>>(),
     approveFrontAgent: vi.fn(async () => {
       await Promise.resolve();
       order.push('approve');
     }),
     registerHeadlessTask: vi.fn(),
-    readStoredValue: vi.fn<() => Promise<string | null>>(),
-    reportSecureStoreFailure: vi.fn(),
+    readAppUnlockPreference: vi.fn<() => Promise<'enabled' | 'disabled' | 'unreadable'>>(),
   };
 });
 
-vi.mock('@/lib/auth/secure-store-value', () => ({
-  readStoredValue: mocks.readStoredValue,
-}));
-vi.mock('@/lib/telemetry/secure-store-events', () => ({
-  reportSecureStoreFailure: mocks.reportSecureStoreFailure,
+vi.mock('@/lib/auth/app-unlock-preference', () => ({
+  readAppUnlockPreference: mocks.readAppUnlockPreference,
 }));
 
 vi.mock('@/lib/glanceable/waiting-ask', () => ({
@@ -132,9 +125,14 @@ vi.mock('react-native', () => ({
   AppRegistry: { registerHeadlessTask: mocks.registerHeadlessTask },
 }));
 
-// The widget slice's language step is imported on task fire; stub it so the
-// headless flow is observed without loading the widget sink.
-vi.mock('./register', () => ({ applyWidgetLanguage: mocks.applyWidgetLanguage }));
+vi.mock('@/lib/glanceable/apply-stored-language', async importOriginal => {
+  const actual = await importOriginal<{ applyStoredLanguage: typeof ApplyStoredLanguage }>();
+  mocks.applyStoredLanguage.mockImplementation(async () => {
+    await actual.applyStoredLanguage();
+    mocks.order.push('language');
+  });
+  return { applyStoredLanguage: mocks.applyStoredLanguage };
+});
 vi.mock('@/lib/glanceable/approve-front-agent', () => ({
   approveFrontAgent: mocks.approveFrontAgent,
 }));
@@ -161,6 +159,16 @@ const SERVICE_SOURCE = readFileSync(
   'utf8'
 );
 const APP_ENTRY_SOURCE = readFileSync(join(__dirname, '..', '..', 'index.js'), 'utf8');
+const APPROVE_TASK_SOURCE = readFileSync(join(__dirname, 'approve-task.ts'), 'utf8');
+
+describe('the headless approve language step', () => {
+  it('applies the stored language directly without loading the widget register module', () => {
+    expect(APPROVE_TASK_SOURCE).toMatch(
+      /async function applyLanguageBestEffort[\s\S]*?await applyStoredLanguage\(\)/
+    );
+    expect(APPROVE_TASK_SOURCE).not.toContain("import('./register')");
+  });
+});
 
 beforeEach(async () => {
   vi.clearAllMocks();
@@ -180,7 +188,7 @@ beforeEach(async () => {
   mocks.runGlanceableApprove.mockResolvedValue({ kind: 'approved' });
   mocks.refreshGlanceableSnapshot.mockResolvedValue(undefined);
   mocks.restorePersistedGlanceable.mockResolvedValue(undefined);
-  mocks.readStoredValue.mockResolvedValue(null);
+  mocks.readAppUnlockPreference.mockResolvedValue('disabled');
   // The language case switches the shared instance; every other case is English.
   await i18n.changeLanguage('en');
   APPROVE_FAILED = i18n.t(APPROVE_FAILED_KEY);
@@ -521,11 +529,11 @@ describe('handleApproveTask', () => {
   });
 
   it('refuses to approve when Biometric App Lock is enabled', async () => {
-    mocks.readStoredValue.mockResolvedValueOnce('enabled');
+    mocks.readAppUnlockPreference.mockResolvedValueOnce('enabled');
 
     await expect(handleApproveTask()).resolves.toBeUndefined();
 
-    expect(mocks.readStoredValue).toHaveBeenCalledWith(APP_UNLOCK_ENABLED_KEY);
+    expect(mocks.readAppUnlockPreference).toHaveBeenCalledTimes(1);
     expect(mocks.runGlanceableApprove).not.toHaveBeenCalled();
     expect(mocks.recordWaitingAsk).not.toHaveBeenCalled();
     expect(mocks.dismissNeedsInputNotification).not.toHaveBeenCalled();
@@ -534,13 +542,12 @@ describe('handleApproveTask', () => {
     expect(mocks.setGlanceableActionNotice).not.toHaveBeenCalled();
   });
 
-  it('fails closed without approving when the App Lock preference cannot be read', async () => {
-    const error = new Error('keychain locked');
-    mocks.readStoredValue.mockRejectedValueOnce(error);
+  it('fails closed without approving when the App Lock preference is unreadable', async () => {
+    mocks.readAppUnlockPreference.mockResolvedValueOnce('unreadable');
 
     await expect(handleApproveTask()).resolves.toBeUndefined();
 
-    expect(mocks.reportSecureStoreFailure).toHaveBeenCalledExactlyOnceWith('read', error);
+    expect(mocks.readAppUnlockPreference).toHaveBeenCalledTimes(1);
     expect(mocks.runGlanceableApprove).not.toHaveBeenCalled();
     expect(mocks.recordWaitingAsk).not.toHaveBeenCalled();
     expect(mocks.dismissNeedsInputNotification).not.toHaveBeenCalled();
@@ -573,7 +580,7 @@ describe('runApproveTask', () => {
   });
 
   it('still approves when the language cannot be applied', async () => {
-    mocks.applyWidgetLanguage.mockRejectedValueOnce(new Error('SecureStore unavailable'));
+    mocks.applyStoredLanguage.mockRejectedValueOnce(new Error('SecureStore unavailable'));
     const approve = approveThatResolves();
 
     await expect(runApproveTask(approve)).resolves.toBeUndefined();
@@ -581,28 +588,27 @@ describe('runApproveTask', () => {
   });
 
   it('refuses to approve when Biometric App Lock is enabled', async () => {
-    mocks.readStoredValue.mockResolvedValueOnce('enabled');
+    mocks.readAppUnlockPreference.mockResolvedValueOnce('enabled');
     const approve = approveThatResolves();
 
     await expect(runApproveTask(approve)).resolves.toBeUndefined();
 
-    expect(mocks.readStoredValue).toHaveBeenCalledWith(APP_UNLOCK_ENABLED_KEY);
+    expect(mocks.readAppUnlockPreference).toHaveBeenCalledTimes(1);
     expect(approve).not.toHaveBeenCalled();
   });
 
-  it('fails closed without approving when the App Lock preference cannot be read', async () => {
-    const error = new Error('keychain locked');
-    mocks.readStoredValue.mockRejectedValueOnce(error);
+  it('fails closed without approving when the App Lock preference is unreadable', async () => {
+    mocks.readAppUnlockPreference.mockResolvedValueOnce('unreadable');
     const approve = approveThatResolves();
 
     await expect(runApproveTask(approve)).resolves.toBeUndefined();
 
-    expect(mocks.reportSecureStoreFailure).toHaveBeenCalledExactlyOnceWith('read', error);
+    expect(mocks.readAppUnlockPreference).toHaveBeenCalledTimes(1);
     expect(approve).not.toHaveBeenCalled();
   });
 
   it('approves when Biometric App Lock is disabled', async () => {
-    mocks.readStoredValue.mockResolvedValueOnce('disabled');
+    mocks.readAppUnlockPreference.mockResolvedValueOnce('disabled');
     const approve = approveThatResolves();
 
     await expect(runApproveTask(approve)).resolves.toBeUndefined();

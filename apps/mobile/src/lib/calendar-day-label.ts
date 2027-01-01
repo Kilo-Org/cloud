@@ -1,5 +1,5 @@
 import { i18n } from '@/i18n';
-import { calendarDaysBetween } from '@/lib/device-calendar-day';
+import { calendarDayIndex, calendarDaysBetween } from '@/lib/device-calendar-day';
 import { deviceTimeZone, relativeTimeFormat } from '@/lib/intl-cache';
 import { parseTimestamp, timeAgo } from '@/lib/utils';
 
@@ -28,7 +28,7 @@ const MONTH_UNIT_SECONDS = 30 * DAY_UNIT_SECONDS;
  */
 export function calendarDayRelativeLabel(
   timestamp: string | null | undefined,
-  options: { nowMs?: number; timeZone?: string } = {}
+  options: { nowMs?: number; timeZone?: string; todayIndex?: number } = {}
 ): string {
   const nowMs = options.nowMs;
   const timeZone = options.timeZone ?? deviceTimeZone();
@@ -37,16 +37,24 @@ export function calendarDayRelativeLabel(
     return '';
   }
   const now = Math.max(nowMs ?? Date.now(), date.getTime());
-  const elapsed = timeAgo(date, undefined, now);
   const magnitude = Math.abs(Math.floor((now - date.getTime()) / 1000));
   if (magnitude < DAY_UNIT_SECONDS || magnitude >= MONTH_UNIT_SECONDS) {
-    return elapsed;
+    return timeAgo(date, undefined, now);
   }
-  const days = calendarDaysBetween(date, new Date(now), timeZone);
+  // Only the day bucket needs the calendar. When the caller passes the shared
+  // current-day index, only this row's day index still has to be resolved.
+  const todayIndex = options.todayIndex;
+  let days = Number.NaN;
+  if (Number.isFinite(todayIndex)) {
+    const dateDayIndex = calendarDayIndex(date, timeZone);
+    days = Number.isFinite(dateDayIndex) ? (todayIndex as number) - dateDayIndex : Number.NaN;
+  } else {
+    days = calendarDaysBetween(date, new Date(now), timeZone);
+  }
   if (!Number.isFinite(days)) {
     // Nothing readable from the calendar: keep the elapsed-time word rather
     // than hand the formatter a NaN, which throws.
-    return elapsed;
+    return timeAgo(date, undefined, now);
   }
   return relativeTimeFormat(i18n.language, { numeric: 'auto' }).format(-days, 'day');
 }

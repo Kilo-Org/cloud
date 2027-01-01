@@ -1,6 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createMcpHandler } from './index';
-import { extractTraceContext, logTracedMcpOperation, traceHeaders } from './trace';
+import {
+  createServerTraceContext,
+  extractTraceContext,
+  logTracedMcpOperation,
+  resolveMcpTraceContext,
+  traceHeaders,
+} from './trace';
 import type { ForwardedAuth } from './types';
 
 describe('SEP-414 W3C trace context extraction', () => {
@@ -452,6 +458,217 @@ describe('SEP-414 W3C trace context extraction', () => {
         'mcp.protocol.version': '2025-11-25',
         success: true,
       });
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('starts a fresh valid sampled server trace when no inbound traceparent exists', () => {
+    const first = createServerTraceContext();
+    const second = createServerTraceContext();
+    for (const trace of [first, second]) {
+      expect(trace.traceparent).toMatch(/^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/);
+      expect(trace.traceId).toMatch(/^[0-9a-f]{32}$/);
+      expect(trace.spanId).toMatch(/^[0-9a-f]{16}$/);
+      expect(trace.traceId).not.toBe('0'.repeat(32));
+      expect(trace.spanId).not.toBe('0'.repeat(16));
+      expect(trace.traceFlags).toBe('01');
+      expect(extractTraceContext({ _meta: { traceparent: trace.traceparent } })).toEqual(trace);
+      expect(traceHeaders(trace)).toEqual({ traceparent: trace.traceparent });
+    }
+    expect(first.traceId).not.toBe(second.traceId);
+    expect(first.spanId).not.toBe(second.spanId);
+
+    expect(resolveMcpTraceContext({}).trace.traceparent).toMatch(
+      /^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/
+    );
+    expect(resolveMcpTraceContext({}).propagationTrace).toBeDefined();
+    const malformed = resolveMcpTraceContext({ _meta: { traceparent: '00-not-valid' } });
+    expect(malformed.trace.traceparent).toMatch(/^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/);
+    expect(malformed.propagationTrace).toBeUndefined();
+  });
+
+  it('emits MCP telemetry and propagates the generated trace when no inbound traceparent exists', async () => {
+    const spy = vi.spyOn(console, 'info').mockImplementation(() => {});
+    try {
+      const fetchImpl = vi.fn(
+        async () =>
+          new Response(JSON.stringify({ result: { data: [] } }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          })
+      );
+      const handler = createMcpHandler({
+        catalog: {
+          'organizations.list': {
+            path: 'organizations.list',
+            kind: 'query',
+            summary: 'List organizations.',
+            inputSchema: {},
+            tags: ['organizations'],
+            searchBlob: 'organizations.list',
+          },
+        },
+        webBaseUrl: 'https://app.kilo.ai',
+        fetchImpl,
+      });
+      const auth: ForwardedAuth = {
+        authorization: 'Bearer tok',
+        kiloUserId: 'u_1',
+        clientId: 'c_1',
+      };
+      const res = await handler(
+        new Request('https://mcp.kiloapps.io/mcp', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'MCP-Protocol-Version': '2025-11-25',
+          },
+          body: JSON.stringify({
+            jsonrpc: '2.0',
+            id: 1,
+            method: 'tools/call',
+            params: { name: 'call', arguments: { path: 'organizations.list' } },
+          }),
+        }),
+        auth
+      );
+      expect(res.status).toBe(200);
+      expect(fetchImpl).toHaveBeenCalledOnce();
+      const headers = (fetchImpl.mock.calls[0] as unknown as [string, RequestInit])[1]
+        .headers as Record<string, string>;
+      expect(spy).toHaveBeenCalledOnce();
+      const log = JSON.parse(String(spy.mock.calls[0]?.[0])) as Record<string, unknown>;
+      expect(log).toMatchObject({
+        event: 'mcp.server.operation',
+        'mcp.method.name': 'tools/call',
+        'gen_ai.tool.name': 'call',
+        success: true,
+      });
+      expect(headers['traceparent']).toBe(`00-${String(log.traceId)}-${String(log.spanId)}-01`);
+      expect(log.traceId).toMatch(/^[0-9a-f]{32}$/);
+      expect(log.spanId).toMatch(/^[0-9a-f]{16}$/);
+      expect(log.traceFlags).toBe('01');
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('logs a generated trace but suppresses outbound traceparent when an inbound one is malformed', async () => {
+    const spy = vi.spyOn(console, 'info').mockImplementation(() => {});
+    try {
+      const fetchImpl = vi.fn(
+        async () =>
+          new Response(JSON.stringify({ result: { data: [] } }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          })
+      );
+      const handler = createMcpHandler({
+        catalog: {
+          'organizations.list': {
+            path: 'organizations.list',
+            kind: 'query',
+            summary: 'List organizations.',
+            inputSchema: {},
+            tags: ['organizations'],
+            searchBlob: 'organizations.list',
+          },
+        },
+        webBaseUrl: 'https://app.kilo.ai',
+        fetchImpl,
+      });
+      const auth: ForwardedAuth = {
+        authorization: 'Bearer tok',
+        kiloUserId: 'u_1',
+        clientId: 'c_1',
+      };
+      const res = await handler(
+        new Request('https://mcp.kiloapps.io/mcp', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'MCP-Protocol-Version': '2025-11-25',
+          },
+          body: JSON.stringify({
+            jsonrpc: '2.0',
+            id: 1,
+            method: 'tools/call',
+            params: {
+              name: 'call',
+              arguments: { path: 'organizations.list' },
+              _meta: { traceparent: '00-not-valid' },
+            },
+          }),
+        }),
+        auth
+      );
+      expect(res.status).toBe(200);
+      const headers = (fetchImpl.mock.calls[0] as unknown as [string, RequestInit])[1]
+        .headers as Record<string, string>;
+      expect(headers['traceparent']).toBeUndefined();
+      expect(spy).toHaveBeenCalledOnce();
+      const log = JSON.parse(String(spy.mock.calls[0]?.[0])) as Record<string, unknown>;
+      expect(log.traceId).toMatch(/^[0-9a-f]{32}$/);
+      expect(log.traceId).not.toBe('0'.repeat(32));
+      expect(log.spanId).toMatch(/^[0-9a-f]{16}$/);
+      expect(log.spanId).not.toBe('0'.repeat(16));
+      expect(log).toMatchObject({
+        event: 'mcp.server.operation',
+        'mcp.method.name': 'tools/call',
+        'gen_ai.tool.name': 'call',
+        success: true,
+      });
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('treats non-string _meta.traceparent as supplied malformed context', () => {
+    const req = new Request('https://mcp.kiloapps.io/mcp', {
+      method: 'POST',
+      headers: { traceparent: httpTraceparent },
+    });
+    for (const bad of [null, 123, true, [], {}, ['00-not-valid']]) {
+      expect(extractTraceContext({ _meta: { traceparent: bad } })).toBeUndefined();
+      expect(extractTraceContext({ _meta: { traceparent: bad } }, req)).toBeUndefined();
+      const resolved = resolveMcpTraceContext({ _meta: { traceparent: bad } }, req);
+      expect(resolved.trace.traceparent).toMatch(/^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/);
+      expect(resolved.propagationTrace).toBeUndefined();
+    }
+  });
+
+  it('emits non-tools/call telemetry without an inbound traceparent', async () => {
+    const spy = vi.spyOn(console, 'info').mockImplementation(() => {});
+    try {
+      const handler = createMcpHandler({ catalog: {}, webBaseUrl: 'https://app.kilo.ai' });
+      const auth: ForwardedAuth = {
+        authorization: 'Bearer tok',
+        kiloUserId: 'u_1',
+        clientId: 'c_1',
+      };
+      const res = await handler(
+        new Request('https://mcp.kiloapps.io/mcp', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'MCP-Protocol-Version': '2025-11-25',
+          },
+          body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
+        }),
+        auth
+      );
+      expect(res.status).toBe(200);
+      expect(spy).toHaveBeenCalledOnce();
+      const log = JSON.parse(String(spy.mock.calls[0]?.[0])) as Record<string, unknown>;
+      expect(log).toMatchObject({
+        event: 'mcp.server.operation',
+        'mcp.method.name': 'tools/list',
+        success: true,
+        traceFlags: '01',
+      });
+      expect(log.traceId).toMatch(/^[0-9a-f]{32}$/);
+      expect(log.spanId).toMatch(/^[0-9a-f]{16}$/);
     } finally {
       spy.mockRestore();
     }

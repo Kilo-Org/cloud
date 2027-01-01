@@ -6,6 +6,7 @@ import {
   getAgentSessionPath,
   getSpawnedAgentSessionPath,
   replaceWithAgentSession,
+  replaceWithSpawnedAgentSession,
 } from './session-detail-routes';
 
 const SESSION_ID: KiloSessionId = 'ses_12345678901234567890123456' as KiloSessionId;
@@ -39,6 +40,19 @@ describe('getAgentSessionPath', () => {
     expect(getAgentSessionPath('../settings?x=1#y')).toBe(
       '/(app)/agent-chat/..%2Fsettings%3Fx%3D1%23y'
     );
+  });
+});
+
+describe('replaceWithSpawnedAgentSession', () => {
+  it('replaces with the spawned detail path and preserves the organizationId', () => {
+    const destinations: Href[] = [];
+    const router = { replace: (href: Href) => destinations.push(href) };
+
+    replaceWithSpawnedAgentSession(router, SESSION_ID, ORG_ID);
+
+    expect(destinations).toEqual([
+      `/(app)/agent-chat/${SESSION_ID}?organizationId=${ORG_ID}&spawned=1`,
+    ]);
   });
 });
 

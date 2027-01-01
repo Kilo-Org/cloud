@@ -3,6 +3,8 @@
 import { withBlacksmith } from '@useblacksmith/jest';
 import type { Config } from 'jest';
 
+import databaseBackedSuitePaths from '../../packages/db/database-backed-suites.json' with { type: 'json' };
+
 const useBlacksmithTestSelection =
   process.env.BLACKSMITH_TEST_SELECTION === '1' ||
   (process.env.GITHUB_ACTIONS === 'true' && process.env.BLACKSMITH_TEST_SELECTION !== '0');
@@ -75,7 +77,8 @@ const config: Config = {
     '**/src/components/cloud-agent-next/worktree-review.test.mts',
     // The workspace-tests job runs the other packages/db suites without a database.
     '!**/packages/db/src/**',
-    '<rootDir>/../../packages/db/src/{schema,kiloclaw-commit-switch-qualification-repository,webhook-events-partitioning,device-session-realtime-outbox}.test.ts',
+    // Database-backed packages/db suites are declared once in the shared manifest.
+    ...databaseBackedSuitePaths.map(suite => `<rootDir>/../../packages/db/${suite}`),
     ...(isDevLocalTestRun ? devLocalJestCompatibleTests : []),
   ],
   testPathIgnorePatterns: [
@@ -89,17 +92,18 @@ const config: Config = {
     '<rootDir>/../../packages/encryption/',
     '<rootDir>/../../packages/worker-utils/',
     // Script tests are DB-backed and run via `pnpm script`, not jest — except
-    // the mcp-catalog, script-outcome, script-entry-guard, openrouter test-inference,
-    // managed-indexing smoke, ai-attribution admin test, stripe trust backfill,
-    // fix-failed-top-ups, and link-workos tests, which only exercise pure library
-    // code or mocked modules, plus managed-indexing garbage-collect, a DB-backed test
-    // with a mocked Milvus client.
-    '<rootDir>/src/scripts/(?!mcp-catalog/|openrouter/test-inference\\.test\\.ts$|ai-attribution/test-admin-attributions\\.test\\.ts$|lib/script-outcome\\.test\\.ts$|lib/script-entry-guard\\.test\\.ts$|managed-indexing/smoke\\.test\\.ts$|managed-indexing/garbage-collect\\.test\\.ts$|d2025-07-15_fix-failed-top-ups\\.test\\.ts$|d2026-12-02_backfill-organization-stripe-trust-metadata\\.test\\.ts$|orgs/link-workos\\.test\\.ts$)',
+    // the mcp-catalog, dry-run helper, script-outcome, script-entry-guard, openrouter
+    // test-inference, managed-indexing smoke, ai-attribution admin test, stripe trust
+    // backfill, fix-failed-top-ups, remove-unreadable-slack-integration, and link-workos
+    // tests, which only exercise pure library code or mocked modules, plus
+    // managed-indexing garbage-collect, a DB-backed test with a mocked Milvus client,
+    // and the expire-free-credits revert test's pure filename-selection check.
+    '<rootDir>/src/scripts/(?!mcp-catalog/|openrouter/test-inference\\.test\\.ts$|ai-attribution/test-admin-attributions\\.test\\.ts$|lib/dry-run\\.test\\.ts$|lib/script-outcome\\.test\\.ts$|lib/script-entry-guard\\.test\\.ts$|lib/expire-credits-script-utils\\.test\\.ts$|d2026-03-18_expire-free-credits-revert\\.test\\.ts$|managed-indexing/smoke\\.test\\.ts$|managed-indexing/garbage-collect\\.test\\.ts$|d2025-07-15_fix-failed-top-ups\\.test\\.ts$|d2026-12-02_backfill-organization-stripe-trust-metadata\\.test\\.ts$|d2026-11-21_remove-unreadable-slack-integration\\.test\\.ts$|orgs/link-workos\\.test\\.ts$)',
     '<rootDir>/../../.worktrees/',
   ],
   modulePathIgnorePatterns: ['<rootDir>/../../.worktrees/'],
   transformIgnorePatterns: [
-    'node_modules/.pnpm/(?!(@assistant-ui|assistant-cloud|assistant-stream|radix-ui|zustand|safe-content-frame|nanoid@|@pierre\\+diffs|@octokit|universal-user-agent|universal-github-app-jwt|before-after-hook|bottleneck|p-limit|yocto-queue|jose@|ai@|@ai-sdk|@standard-schema|@workflow|eventsource-parser|cbor2|@cto\\.af|asn1js@|@peculiar\\+utils|htmlparser2@|domhandler@|domutils@|dom-serializer@|domelementtype@|entities@|@linear\\+sdk@))',
+    'node_modules/.pnpm/(?!(@assistant-ui|assistant-cloud|assistant-stream|radix-ui|zustand|safe-content-frame|nanoid@|@pierre\\+diffs|@octokit|universal-user-agent|universal-github-app-jwt|before-after-hook|bottleneck|p-limit|yocto-queue|jose@|ai@|@ai-sdk|@mistralai\\+mistralai@|@standard-schema|@workflow|eventsource-parser|cbor2|@cto\\.af|asn1js@|uuid@|@peculiar\\+asn1-schema|@peculiar\\+asn1-x509|@peculiar\\+utils|htmlparser2@|domhandler@|domutils@|dom-serializer@|domelementtype@|entities@|@linear\\+sdk@|archiver@|zip-stream@|compress-commons@|crc32-stream@|is-stream@))',
   ],
 
   // Parallel execution configuration

@@ -9,6 +9,7 @@ import type * as ApnsWidgetModule from './apns-widget';
 import type * as ExpoPushModule from './expo-push';
 import { glanceableDeliveryDeps, selectWidgetTargets } from './glanceable-delivery-deps';
 import { checkWidgetGrantRevocations } from '../auth';
+import { okBundle } from '../__tests__/sts-bundle';
 
 // Registration reads find no row unless a test sets `fakeDb.rows`; only the
 // provider gate and the cleanup failure label are under test.
@@ -19,6 +20,7 @@ const fakeDb = vi.hoisted(() => ({
   retired: [] as Record<string, unknown>[],
   selectCalls: 0,
   selectError: undefined as Error | undefined,
+  lastLimit: undefined as number | undefined,
 }));
 vi.mock('@kilocode/db/client', () => ({
   getWorkerDb: () => ({
@@ -28,10 +30,13 @@ vi.mock('@kilocode/db/client', () => ({
         from: () => ({
           where: () =>
             Object.assign(Promise.resolve(fakeDb.rows), {
-              orderBy: async () => {
-                if (fakeDb.selectError) throw fakeDb.selectError;
-                return fakeDb.rows;
-              },
+              orderBy: () => ({
+                limit: async (limit: number) => {
+                  fakeDb.lastLimit = limit;
+                  if (fakeDb.selectError) throw fakeDb.selectError;
+                  return fakeDb.rows.slice(0, limit);
+                },
+              }),
             }),
         }),
       };
@@ -704,6 +709,29 @@ describe('glanceableDeliveryDeps widget targets', () => {
     expect(vi.mocked(sendWidgetApns).mock.calls[0]?.[0].tokens).toEqual(['token-a', 'token-b']);
   });
 
+  it('caps scoped activity token reads at 500 rows', async () => {
+    fakeDb.lastLimit = undefined;
+    fakeDb.rows = Array.from({ length: 501 }, (_, index) =>
+      widgetRow({
+        id: `row-${index}`,
+        token: `token-${index}`,
+        grant_id: null,
+        updated_at: '2026-11-28T00:00:00.000Z',
+      })
+    );
+    const { env } = fakeEnv({ WORKER_ENV: 'development' });
+    const deps = glanceableDeliveryDeps(env, { waitUntil: vi.fn() });
+
+    try {
+      await deps.sendIosWidgetHints?.('user-1', null);
+    } finally {
+      fakeDb.rows = [];
+    }
+
+    expect(fakeDb.lastLimit).toBe(500);
+    expect(vi.mocked(sendWidgetApns).mock.calls[0]?.[0].tokens).toHaveLength(500);
+  });
+
   it('reads grants in chunks of 200 and keeps a confirmed chunk when another fails', async () => {
     fakeDb.rows = Array.from({ length: 201 }, (_, index) =>
       widgetRow({
@@ -813,6 +841,74 @@ describe('glanceableDeliveryDeps widget targets', () => {
     expect(checkWidgetGrantRevocations).not.toHaveBeenCalled();
     expect(apnsGet).not.toHaveBeenCalled();
     expect(getBundle).not.toHaveBeenCalled();
+  });
+});
+
+describe('glanceableDeliveryDeps APNs key read failures', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('logs a bounded read_failed reason without the error message when the store read rejects', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const sentinel = 'sensitive-apns-key-material-fixture';
+    const { env } = fakeEnv({
+      WORKER_ENV: 'development',
+      APNS_PRIVATE_KEY: { get: vi.fn(async () => Promise.reject(new Error(sentinel))) },
+    });
+    const deps = glanceableDeliveryDeps(env, { waitUntil: vi.fn() });
+
+    try {
+      await deps.sendIosLiveActivity?.(
+        [{ token: 'activity-token-fixture', event: 'update' }],
+        { name: 'fixture', props: '{}' },
+        {} as never,
+        0
+      );
+
+      expect(sendLiveActivityApns).not.toHaveBeenCalled();
+      expect(warn).toHaveBeenCalledWith(
+        'APNs Live Activity private key read failed; skipping Live Activity delivery',
+        { reason: 'read_failed' }
+      );
+      expect(JSON.stringify(warn.mock.calls)).not.toContain(sentinel);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('logs the structured STS refusal reason when the bundle marks the key missing', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const bundle = okBundle(
+      {
+        NEXTAUTH_SECRET: 'bundle-nextauth-fixture',
+        INTERNAL_API_SECRET: 'bundle-internal-fixture',
+        NOTIFICATIONS_EXPO_ACCESS_TOKEN: 'bundle-expo-fixture',
+      },
+      ['NOTIFICATIONS_APNS_PRIVATE_KEY']
+    );
+    const { env } = fakeEnv({
+      WORKER_ENV: 'production',
+      STS: { getBundle: vi.fn(async () => bundle) },
+    });
+    const deps = glanceableDeliveryDeps(env, { waitUntil: vi.fn() });
+
+    try {
+      await deps.sendIosLiveActivity?.(
+        [{ token: 'activity-token-fixture', event: 'update' }],
+        { name: 'fixture', props: '{}' },
+        {} as never,
+        0
+      );
+
+      expect(sendLiveActivityApns).not.toHaveBeenCalled();
+      expect(warn).toHaveBeenCalledWith(
+        'APNs Live Activity private key read failed; skipping Live Activity delivery',
+        { reason: 'missing' }
+      );
+    } finally {
+      warn.mockRestore();
+    }
   });
 });
 

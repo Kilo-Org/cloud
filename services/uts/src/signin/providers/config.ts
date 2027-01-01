@@ -59,6 +59,7 @@ const CLIENT_SECRET_VARS = {
 } as const satisfies Partial<Record<UtsOAuthProvider, UtsSecretName>>;
 
 const OTHER_VAR_NAMES = [
+  'SIGNIN_GOOGLE_NATIVE_CLIENT_IDS',
   'SIGNIN_APPLE_TEAM_ID',
   'SIGNIN_APPLE_KEY_ID',
   'SIGNIN_ANTHROPIC_ASSERTION_AUDIENCE',
@@ -115,6 +116,8 @@ export type ProviderConfig = Configured<{
   provider: UtsOAuthProvider;
   spec: ProviderSpec;
   credentials: ClientCredentials;
+  /** Additional native mobile OAuth client IDs accepted as OIDC ID-token audiences. */
+  nativeAudiences?: readonly string[];
 }>;
 export type SsoConfig = Configured<{
   clientId: string;
@@ -450,6 +453,26 @@ export function readOpenAiBackchannelConfig(
   };
 }
 
+const GoogleNativeClientIdSchema = z
+  .string()
+  .regex(/^[0-9]+-[A-Za-z0-9_-]+\.apps\.googleusercontent\.com$/);
+
+function parseGoogleNativeClientIds(
+  raw: string | undefined
+): { status: 'absent' } | { status: 'ok'; clientIds: readonly string[] } | { status: 'bad' } {
+  if (raw === undefined) return { status: 'absent' };
+  const parts = raw.split(',').map(part => part.trim());
+  if (parts.length > 8) return { status: 'bad' };
+  const unique = new Set<string>();
+  for (const part of parts) {
+    if (!GoogleNativeClientIdSchema.safeParse(part).success || unique.has(part)) {
+      return { status: 'bad' };
+    }
+    unique.add(part);
+  }
+  return { status: 'ok', clientIds: [...unique] };
+}
+
 /**
  * Reads the sign-in configuration. It never throws: a value that does not parse makes only its
  * method misconfigured, so a bad sign-in setting cannot fail the token or metadata routes.
@@ -461,13 +484,26 @@ export function readSignInConfig(input: SignInInput, config: UtsConfig): SignInC
   const overrides = dev.status === 'set' ? dev.endpoints : null;
   const provider = (id: UtsOAuthProvider): ProviderConfig => {
     const credentials = credentialsOf(id, input);
-    if (credentials.status !== 'on') return credentials;
+    const nativeGoogle =
+      id === 'google'
+        ? parseGoogleNativeClientIds(input.vars.SIGNIN_GOOGLE_NATIVE_CLIENT_IDS)
+        : null;
+    if (nativeGoogle?.status === 'bad') {
+      return { status: 'misconfigured', missing: ['SIGNIN_GOOGLE_NATIVE_CLIENT_IDS'] };
+    }
+    if (credentials.status !== 'on') {
+      if (credentials.status === 'off' && nativeGoogle?.status === 'ok') {
+        return { status: 'misconfigured', missing: ['SIGNIN_GOOGLE_CLIENT_ID'] };
+      }
+      return credentials;
+    }
     if (dev.status === 'bad') return DEV_ENDPOINTS_PROBLEM;
     return {
       status: 'on',
       provider: id,
       spec: specWithEndpoints(id, overrides),
       credentials: credentials.credentials,
+      ...(nativeGoogle?.status === 'ok' ? { nativeAudiences: nativeGoogle.clientIds } : {}),
     };
   };
   const providers: Record<UtsOAuthProvider, ProviderConfig> = {

@@ -1,3 +1,4 @@
+// @jest-needs-db
 import { afterAll, afterEach, beforeAll, describe, expect, test } from '@jest/globals';
 import { getProvider } from '@kilocode/web-shared/lib/ai-gateway/providers/get-provider';
 import { getProviderInput } from '@kilocode/web-shared/tests/helpers/get-provider-input.helper';

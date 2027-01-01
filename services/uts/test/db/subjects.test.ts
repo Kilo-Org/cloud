@@ -338,6 +338,7 @@ describe('credential removal authority', () => {
           .slice(request.primary_email.lastIndexOf('@') + 1)
           .toLowerCase(),
         required: false,
+        liveAuthority: async () => ({ outcome: 'not_found' as const }),
       },
       null,
       null

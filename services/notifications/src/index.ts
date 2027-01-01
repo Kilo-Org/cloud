@@ -743,7 +743,10 @@ export class NotificationsService extends WorkerEntrypoint<Env> {
         );
         return membership !== undefined;
       },
-      readPreferences: async userId => readPreferencesRow(getPreferencesDb(), userId),
+      readPreferences: async userId =>
+        withDiagnosticStage('preference_lookup', () =>
+          readPreferencesRow(getPreferencesDb(), userId)
+        ),
       dispatchPush: input => getNotificationChannelStub(this.env, input.userId).dispatchPush(input),
     };
   }

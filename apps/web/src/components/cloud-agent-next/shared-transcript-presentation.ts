@@ -4,6 +4,7 @@ import {
   isCompactionPart,
   isFilePart,
   isPatchPart,
+  isPartStreaming,
   isReasoningPart,
   isStepFinishPart,
   isStepStartPart,
@@ -140,39 +141,63 @@ function formatWorkedDuration(durationMs: number): string {
 }
 
 export function summarizeAgentWork(parts: Part[], working = false): string {
-  const tools = parts.filter(
-    (part): part is ToolPart => isToolPart(part) && readBackgroundResult(part)?.kind !== 'notice'
-  );
-  const reasoning = parts.filter(shouldRenderReasoningPart);
-  const subtasks = parts.filter(isSubtaskPart);
+  let toolCount = 0;
+  let failedToolCount = 0;
+  let reasoningCount = 0;
+  let subtaskCount = 0;
+  let durationMs = 0;
+  let hasDuration = false;
+
+  for (const part of parts) {
+    if (isToolPart(part)) {
+      if (readBackgroundResult(part)?.kind !== 'notice') {
+        toolCount++;
+        if (part.state.status === 'error') failedToolCount++;
+      }
+      if (!working) {
+        const duration = toolDurationMs(part);
+        if (duration !== null) {
+          durationMs += duration;
+          hasDuration = true;
+        }
+      }
+      continue;
+    }
+    if (isReasoningPart(part)) {
+      if (shouldRenderReasoningPart(part)) reasoningCount++;
+      if (!working) {
+        const duration = reasoningDurationMs(part);
+        if (duration !== null) {
+          durationMs += duration;
+          hasDuration = true;
+        }
+      }
+      continue;
+    }
+    if (isSubtaskPart(part)) {
+      subtaskCount++;
+    }
+  }
 
   const details: string[] = [];
-  if (tools.length === 1) {
+  if (toolCount === 1) {
     details.push('1 tool call');
-  } else if (tools.length > 1) {
-    details.push(`${tools.length} tool calls`);
+  } else if (toolCount > 1) {
+    details.push(`${toolCount} tool calls`);
   }
-  const failedTools = tools.filter(part => part.state.status === 'error');
-  if (failedTools.length > 0) {
-    details.push(`${failedTools.length} failed`);
+  if (failedToolCount > 0) {
+    details.push(`${failedToolCount} failed`);
   }
-  if (reasoning.length > 0) {
+  if (reasoningCount > 0) {
     details.push('reasoning');
   }
-  if (subtasks.length === 1) {
+  if (subtaskCount === 1) {
     details.push('1 subtask');
-  } else if (subtasks.length > 1) {
-    details.push(`${subtasks.length} subtasks`);
+  } else if (subtaskCount > 1) {
+    details.push(`${subtaskCount} subtasks`);
   }
 
-  const durations = parts
-    .map(part => (isToolPart(part) ? toolDurationMs(part) : reasoningDurationMs(part)))
-    .filter((duration): duration is number => duration !== null);
-  const worked = working
-    ? 'Working'
-    : durations.length > 0
-      ? formatWorkedDuration(durations.reduce((a, b) => a + b, 0))
-      : null;
+  const worked = working ? 'Working' : hasDuration ? formatWorkedDuration(durationMs) : null;
 
   if (worked && details.length > 0) {
     return `${worked} · ${details.join(' · ')}`;
@@ -188,7 +213,8 @@ export function summarizeAgentWork(parts: Part[], working = false): string {
 
 export function groupAssistantParts(
   parts: Part[],
-  mode: 'shared' | 'live' = 'shared'
+  mode: 'shared' | 'live' = 'shared',
+  streaming = false
 ): SharedTranscriptSegment[] {
   const segments: SharedTranscriptSegment[] = [];
   const toolSegmentTypes = new Map<string, SharedTranscriptSegment['type']>();
@@ -198,15 +224,16 @@ export function groupAssistantParts(
       continue;
     }
 
-    const backgroundResult = isToolPart(part) ? readBackgroundResult(part) : undefined;
     // Shell and subagent results need attention; passive notices stay in the work group.
-    const standaloneTool =
-      mode === 'live' &&
-      isToolPart(part) &&
-      (part.tool === 'question' ||
-        part.tool === 'task' ||
-        part.tool === 'suggest' ||
-        (backgroundResult !== undefined && backgroundResult.kind !== 'notice'));
+    let standaloneTool = false;
+    if (mode === 'live' && isToolPart(part)) {
+      if (part.tool === 'question' || part.tool === 'task' || part.tool === 'suggest') {
+        standaloneTool = true;
+      } else {
+        const backgroundResult = readBackgroundResult(part);
+        standaloneTool = backgroundResult !== undefined && backgroundResult.kind !== 'notice';
+      }
+    }
     const toolId = producingToolPartId(part);
     // A tool's returned files stay beside that tool instead of ending its group.
     const type =
@@ -227,7 +254,10 @@ export function groupAssistantParts(
   }
 
   for (const segment of segments) {
-    if (segment.type === 'agent-work') segment.summary = summarizeAgentWork(segment.parts);
+    if (segment.type === 'agent-work') {
+      const working = mode === 'live' && streaming && segment.parts.some(isPartStreaming);
+      segment.summary = summarizeAgentWork(segment.parts, working);
+    }
   }
 
   return segments;

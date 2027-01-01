@@ -15,6 +15,14 @@ const EFFORTS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as 
 type Effort = (typeof EFFORTS)[number];
 
 /**
+ * The Chat Completions field that carries the output token limit. Most providers
+ * use `max_completion_tokens`; some older endpoints still expect `max_tokens`.
+ */
+const completionTokenFields = ['max_completion_tokens', 'max_tokens'] as const;
+type CompletionTokenField = (typeof completionTokenFields)[number];
+const defaultCompletionTokenField: CompletionTokenField = completionTokenFields[0];
+
+/**
  * What the model was asked. `model` and `effort` are part of the cache key.
  * `maxTokens` is not: it never reaches the rendered prefix, so it may vary from
  * one call to the next at no cost.
@@ -162,5 +170,21 @@ const said = <E, R>(answer: Stream.Stream<ModelEvent, E, R>): Effect.Effect<stri
     (held: string, event) => (event.kind === 'delta' ? held + event.text : held)
   );
 
-export type { Effort, ModelClientService, ModelEvent, ModelRequest, ModelUsage, StopReason };
-export { EFFORTS, ModelClient, ModelError, said, zeroUsage };
+export type {
+  CompletionTokenField,
+  Effort,
+  ModelClientService,
+  ModelEvent,
+  ModelRequest,
+  ModelUsage,
+  StopReason,
+};
+export {
+  completionTokenFields,
+  defaultCompletionTokenField,
+  EFFORTS,
+  ModelClient,
+  ModelError,
+  said,
+  zeroUsage,
+};

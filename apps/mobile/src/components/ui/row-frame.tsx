@@ -14,6 +14,7 @@ import { type LucideProps } from '@/components/ui/icons';
 import { type RowEllipsizeMode } from '@/components/ui/row-value';
 import { renderRowTrailing, type RowTrailingSpec } from '@/components/ui/row-trailing';
 import { Text } from '@/components/ui/text';
+import { HIDDEN_LABEL_PROPS } from '@/lib/a11y/hidden-label';
 import { ROW_FRAME_CONTENT_PRESS_CLASS, rowTargetHostClass } from '@/lib/a11y/tap-target';
 import { useIsLargeFontScale } from '@/lib/font-scale/system-font-scale-context';
 import { NEUTRAL_TINT, type Tint } from '@/lib/agent-color';
@@ -57,6 +58,8 @@ type RowLine = Readonly<{
   numberOfLines?: number;
   ellipsizeMode?: RowEllipsizeMode;
   className?: string;
+  /** Hide the painted line when the row's content control announces it. */
+  hiddenFromAccessibility?: boolean;
 }>;
 
 type RowFrameProps = Readonly<{
@@ -139,6 +142,7 @@ function renderLine(line: RowLine | undefined, key: string): ReactNode {
       numberOfLines={line.numberOfLines}
       ellipsizeMode={line.ellipsizeMode}
       className={cn(SUBTITLE_CLASS, line.className)}
+      {...(line.hiddenFromAccessibility === true ? HIDDEN_LABEL_PROPS : {})}
     >
       {line.text}
     </Text>

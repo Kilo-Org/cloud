@@ -15,10 +15,11 @@ import { E2E_LATENCY_MESSAGES_MS, E2E_LATENCY_SESSION_MS } from '@/lib/config';
 import { createNetworkErrorFetch, readTrpcResponseError } from '@/lib/telemetry/network-errors';
 import { postLatencyBatch } from '@/lib/telemetry/latency-ingest';
 import { createLatencyBuffer, createLatencyFetch } from '@/lib/telemetry/request-latency';
-import { requestUrlString } from '@/lib/telemetry/request-target';
+import { isTrpcResponseErrorStatus, requestUrlString } from '@/lib/telemetry/request-target';
 import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { tagDispatchSessionAt } from '@/lib/auth/dispatch-epoch';
 import { MobileUtsError } from '@/lib/auth/uts-error';
+import { MOBILE_UTS_ORG_BOUND_PROCEDURES } from '@/lib/auth/uts-procedures';
 import { createMobileUtsTrpcLink } from '@/lib/auth/uts-trpc';
 import { withForceState } from '@/lib/force-state-fixture';
 
@@ -63,12 +64,14 @@ type AssertNever<T extends never> = T;
 // refuses every call in a mixed request, so the cleanup itself would fail.
 type UnlistedSelfCleanup = Exclude<SelfCleanupProcedure, UnbatchedProcedure>;
 
-// The set is typed with the assertion so the guard is consumed rather than an
-// exported alias no one imports: a shared cleanup missing above makes
-// `AssertNever` reject its own argument and the typecheck names it.
-export const UNBATCHED_PROCEDURES: ReadonlySet<string> = new Set<
-  UnbatchedProcedure | AssertNever<UnlistedSelfCleanup>
->(UNBATCHED_PROCEDURE_PATHS);
+// Check the literal cleanup list before adding the string-typed org-bound paths.
+const unbatched: Set<string> = new Set<UnbatchedProcedure | AssertNever<UnlistedSelfCleanup>>(
+  UNBATCHED_PROCEDURE_PATHS
+);
+for (const path of MOBILE_UTS_ORG_BOUND_PROCEDURES) {
+  unbatched.add(path);
+}
+export const UNBATCHED_PROCEDURES: ReadonlySet<string> = unbatched;
 
 /**
  * E2E-only artificial backend latency (repro for latency-dependent UI states,
@@ -185,7 +188,7 @@ export const deadlineFetch: typeof fetch = async (url, init) => {
 // error detail is unreadable, or the body cannot be read.
 const observedFetch = createNetworkErrorFetch(deadlineFetch, {
   source: 'trpc',
-  isResponseError: status => status >= 400 || status === 207,
+  isResponseError: isTrpcResponseErrorStatus,
   readResponseError: readTrpcResponseError,
 });
 

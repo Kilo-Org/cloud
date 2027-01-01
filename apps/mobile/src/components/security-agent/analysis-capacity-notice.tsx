@@ -1,6 +1,7 @@
 import { Pressable, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
 
+import { AccessibleStatus } from '@/components/ui/accessible-status';
 import { Text } from '@/components/ui/text';
 import { STATE_ACTION_CLASS } from '@/lib/a11y/tap-target';
 import { type SecurityAnalysisCapacityState } from '@/lib/security-analysis-capacity';
@@ -30,18 +31,22 @@ export function AnalysisCapacityNotice({
 
   if (state === 'full') {
     return (
-      <Text variant="muted" className={cn('text-xs', className)}>
-        {t('securityAgent.analysis.capacityFull')}
-      </Text>
+      <AccessibleStatus
+        tone="status"
+        message={t('securityAgent.analysis.capacityFull')}
+        className={cn('text-xs', className)}
+      />
     );
   }
 
   if (state === 'error') {
     return (
       <View className={cn('flex-row items-center gap-2', className)}>
-        <Text variant="muted" className="text-xs">
-          {t('securityAgent.analysis.couldNotCheckCapacity')}
-        </Text>
+        <AccessibleStatus
+          tone="status"
+          message={t('securityAgent.analysis.couldNotCheckCapacity')}
+          className="text-xs"
+        />
         <Pressable
           onPress={onRetry}
           accessibilityRole="button"

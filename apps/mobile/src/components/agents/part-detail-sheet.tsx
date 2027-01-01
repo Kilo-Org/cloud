@@ -1,4 +1,5 @@
 import { type Part } from '@kilocode/cloud-agent-sdk';
+import { readToolDetailMarker } from '@kilocode/cloud-agent-sdk/tool-part-detail';
 import { type ReactNode, useCallback, useMemo, useState } from 'react';
 import { ScrollView, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -23,9 +24,11 @@ import {
   shouldCenterPartDetail,
 } from './part-detail-model';
 import { isPartStreaming, isReasoningPart, isToolPart } from './part-types';
+import { usePartDetailSheetModels } from './part-detail-sheet-models';
+import { ownsResultRowsViewport } from './tool-presentation';
 import { useToolCardImageUri } from './tool-card-image-cache';
+import { ToolDetailNotice, ToolPartDetailBoundary } from './tool-part-detail-boundary';
 import { ToolPartDetailBody } from './tool-part-detail-body';
-import { buildResultRowsModel, type ResultRowsKind } from './tool-list-model';
 import { useIsUntrustedTranscript } from './untrusted-transcript-context';
 import { usePartDetailAutoScroll } from './use-part-detail-auto-scroll';
 import { VanishedPartState } from './vanished-part-state';
@@ -37,6 +40,8 @@ type PartDetailSheetProps = {
   /** Fires after the native dismiss animation completes. */
   onDismiss?: () => void;
 };
+
+type FailedImage = { partId: string; uri: string };
 
 function renderPartContent(part: Part): ReactNode {
   if (isReasoningPart(part)) {
@@ -85,27 +90,56 @@ export function PartDetailSheet({
   onClose,
   onDismiss,
 }: Readonly<PartDetailSheetProps>) {
+  const untrusted = useIsUntrustedTranscript();
+  if (part !== null && isToolPart(part) && readToolDetailMarker(part) !== undefined) {
+    return (
+      <ToolPartDetailBoundary part={part} visible={visible} untrusted={untrusted}>
+        {resolved => (
+          <PartDetailSheetFrame
+            visible={visible}
+            part={resolved}
+            previewed
+            untrusted={untrusted}
+            onClose={onClose}
+            onDismiss={onDismiss}
+          />
+        )}
+      </ToolPartDetailBoundary>
+    );
+  }
+  return (
+    <PartDetailSheetFrame
+      visible={visible}
+      part={part}
+      previewed={false}
+      untrusted={untrusted}
+      onClose={onClose}
+      onDismiss={onDismiss}
+    />
+  );
+}
+
+function PartDetailSheetFrame({
+  visible,
+  part,
+  previewed,
+  untrusted,
+  onClose,
+  onDismiss,
+}: Readonly<{
+  visible: boolean;
+  part: Part | null;
+  previewed: boolean;
+  untrusted: boolean;
+  onClose: () => void;
+  onDismiss?: () => void;
+}>) {
   const insets = useSafeAreaInsets();
   const { t } = useTranslation();
-  const untrusted = useIsUntrustedTranscript();
   const detailTitle = useMemo(
     () => (part ? getPartDetailTitle(part) : null),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- the language snapshot is a real input: getPartDetailTitle resolves its copy through i18n, so the title must re-derive when the app language changes
     [part, getLanguageSnapshot()]
-  );
-  const resultKind: ResultRowsKind | null =
-    part !== null &&
-    isToolPart(part) &&
-    (part.tool === 'glob' || part.tool === 'grep' || part.tool === 'list')
-      ? part.tool
-      : null;
-  const resultOutput =
-    part !== null && isToolPart(part) && part.state.status === 'completed'
-      ? part.state.output
-      : undefined;
-  const resultModel = useMemo(
-    () => (resultKind && resultOutput ? buildResultRowsModel(resultOutput, resultKind) : undefined),
-    [resultKind, resultOutput]
   );
   const shownText = useTranslatedToolSummary(
     detailTitle?.text ?? t('common.details'),
@@ -118,7 +152,7 @@ export function PartDetailSheet({
   const shownTitle = detailTitle?.prefix ? `${detailTitle.prefix}: ${shownText}` : shownText;
   const [textMode, setTextMode] = useState<MonoScrollTextMode>('wrap');
   const [monoCount, setMonoCount] = useState(0);
-  const [failedImage, setFailedImage] = useState<{ partId: string; uri: string } | null>(null);
+  const [failedImage, setFailedImage] = useState<FailedImage | null>(null);
   const trackMonoBlock = useCallback(() => {
     setMonoCount(count => count + 1);
     return () => {
@@ -130,37 +164,13 @@ export function PartDetailSheet({
     setFailedImage(null);
     onDismiss?.();
   }, [onDismiss]);
-  const sheetContext = useMemo(
-    () => ({ mode: textMode, track: trackMonoBlock }),
-    [textMode, trackMonoBlock]
-  );
+  const handleImageError = useCallback((partId: string, uri: string) => {
+    setFailedImage({ partId, uri });
+  }, []);
   const autoFollow = usePartDetailAutoScroll({
     enabled: visible && shouldAutoFollowPartDetail(part),
     resetKey: visible ? 'open' : 'closed',
   });
-  const attachmentUri = useToolCardImageUri(part?.id ?? '', !untrusted);
-  const imageFailed =
-    failedImage !== null && failedImage.partId === part?.id && failedImage.uri === attachmentUri;
-  const centered =
-    part !== null &&
-    shouldCenterPartDetail(part, attachmentUri !== undefined, { imageFailed, resultModel });
-  const content =
-    part === null ? null : (
-      <MonoScrollSheetProvider value={sheetContext}>
-        {isToolPart(part) ? (
-          <ToolPartDetailBody
-            part={part}
-            resultModel={resultModel}
-            imageFailed={imageFailed}
-            onImageError={uri => {
-              setFailedImage({ partId: part.id, uri });
-            }}
-          />
-        ) : (
-          renderPartContent(part)
-        )}
-      </MonoScrollSheetProvider>
-    );
 
   const renderBody = (): ReactNode => {
     if (part === null) {
@@ -168,29 +178,17 @@ export function PartDetailSheet({
       // block is the whole body, so it must not sit in a second CenteredState.
       return <VanishedPartState />;
     }
-    if (centered) {
-      return (
-        <CenteredState contentContainerClassName="px-4">
-          <View className="items-center py-6">{content}</View>
-        </CenteredState>
-      );
-    }
     return (
-      <ScrollView
-        ref={autoFollow.scrollRef}
-        className="flex-1"
-        contentContainerClassName={cn(SCREEN_BODY_CLASS, 'pb-6')}
-        onScroll={autoFollow.handleScroll}
-        onScrollBeginDrag={autoFollow.handleScrollBeginDrag}
-        onScrollEndDrag={autoFollow.handleScrollEndDrag}
-        onMomentumScrollBegin={autoFollow.handleMomentumScrollBegin}
-        onMomentumScrollEnd={autoFollow.handleMomentumScrollEnd}
-        onContentSizeChange={autoFollow.handleContentSizeChange}
-        onLayout={autoFollow.handleLayout}
-        scrollEventThrottle={16}
-      >
-        {content}
-      </ScrollView>
+      <PartDetailSheetBody
+        part={part}
+        previewed={previewed}
+        untrusted={untrusted}
+        textMode={textMode}
+        trackMonoBlock={trackMonoBlock}
+        failedImage={failedImage}
+        onImageError={handleImageError}
+        autoFollow={autoFollow}
+      />
     );
   };
 
@@ -221,5 +219,116 @@ export function PartDetailSheet({
 
       <View style={{ height: insets.bottom }} className="bg-background" />
     </SessionPageSheet>
+  );
+}
+
+function PartDetailSheetBody({
+  part,
+  previewed,
+  untrusted,
+  textMode,
+  trackMonoBlock,
+  failedImage,
+  onImageError,
+  autoFollow,
+}: Readonly<{
+  part: Part;
+  previewed: boolean;
+  untrusted: boolean;
+  textMode: MonoScrollTextMode;
+  trackMonoBlock: () => () => void;
+  failedImage: FailedImage | null;
+  onImageError: (partId: string, uri: string) => void;
+  autoFollow: ReturnType<typeof usePartDetailAutoScroll>;
+}>) {
+  const { toolPart, resultModel, readDisplay, todoModel, patchModel } =
+    usePartDetailSheetModels(part);
+  const imageUri = useToolCardImageUri(part.id, !untrusted);
+  const fileUri = useToolCardImageUri(part.id, !untrusted, 'file');
+  const imageFailed =
+    failedImage !== null && failedImage.partId === part.id && failedImage.uri === imageUri;
+  const centered =
+    !previewed &&
+    shouldCenterPartDetail(part, imageUri !== undefined || fileUri !== undefined, {
+      imageFailed,
+      resultModel,
+      readDisplay,
+      todoModel,
+    });
+  const resultRowsOwnViewport =
+    !centered &&
+    toolPart !== null &&
+    ownsResultRowsViewport(toolPart.tool, resultModel?.rows.length ?? 0, patchModel !== null);
+  const sheetContext = useMemo(
+    () => ({ mode: textMode, track: trackMonoBlock }),
+    [textMode, trackMonoBlock]
+  );
+  const toolPartId = toolPart?.id;
+  const handleImageError = useCallback(
+    (uri: string) => {
+      if (toolPartId !== undefined) {
+        onImageError(toolPartId, uri);
+      }
+    },
+    [onImageError, toolPartId]
+  );
+  const previewNotice = useMemo(() => (previewed ? <ToolDetailNotice /> : null), [previewed]);
+  const content = (
+    <MonoScrollSheetProvider value={sheetContext}>
+      {toolPart ? (
+        <ToolPartDetailBody
+          part={toolPart}
+          resultModel={resultModel}
+          readDisplay={readDisplay}
+          todoModel={todoModel}
+          imageFailed={imageFailed}
+          onImageError={handleImageError}
+          patchModel={patchModel}
+        />
+      ) : (
+        renderPartContent(part)
+      )}
+    </MonoScrollSheetProvider>
+  );
+  if (centered) {
+    return (
+      <CenteredState contentContainerClassName="px-4">
+        <View className="items-center py-6">{content}</View>
+      </CenteredState>
+    );
+  }
+  if (toolPart && (patchModel || resultRowsOwnViewport)) {
+    return (
+      <MonoScrollSheetProvider value={sheetContext}>
+        <ToolPartDetailBody
+          part={toolPart}
+          resultModel={resultModel}
+          readDisplay={readDisplay}
+          todoModel={todoModel}
+          imageFailed={imageFailed}
+          onImageError={handleImageError}
+          patchModel={patchModel}
+          previewNotice={previewNotice}
+        />
+      </MonoScrollSheetProvider>
+    );
+  }
+  return (
+    <ScrollView
+      ref={autoFollow.scrollRef}
+      className="flex-1"
+      contentContainerClassName={cn(SCREEN_BODY_CLASS, 'pb-6')}
+      onScroll={autoFollow.handleScroll}
+      onScrollBeginDrag={autoFollow.handleScrollBeginDrag}
+      onScrollEndDrag={autoFollow.handleScrollEndDrag}
+      onMomentumScrollBegin={autoFollow.handleMomentumScrollBegin}
+      onMomentumScrollEnd={autoFollow.handleMomentumScrollEnd}
+      onContentSizeChange={autoFollow.handleContentSizeChange}
+      onLayout={autoFollow.handleLayout}
+      scrollEventThrottle={16}
+    >
+      {previewed ? <ToolDetailNotice /> : null}
+      {content}
+    </ScrollView>
   );
 }

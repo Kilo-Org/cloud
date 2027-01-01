@@ -113,8 +113,8 @@ export function isVercelCustomEnvironment(claims: Record<string, unknown>): bool
   return claims['environment'] !== 'preview' && claims['environment'] !== 'production';
 }
 
-import { LOCAL_STS_ISSUER, STS_ISSUERS } from './issuers';
-export { LOCAL_STS_ISSUER, STS_ISSUERS };
+import { LOCAL_PORT_OFFSET, LOCAL_STS_ISSUER, localServiceOrigin, STS_ISSUERS } from './issuers';
+export { LOCAL_PORT_OFFSET, LOCAL_STS_ISSUER, localServiceOrigin, STS_ISSUERS };
 
 /**
  * The issuer a verifier checks for `environment`, from its own configuration: `STS_ISSUERS` when

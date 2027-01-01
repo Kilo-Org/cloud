@@ -18,9 +18,11 @@ import {
 } from '../constants';
 import { sha256Base64Url } from '../crypto/hash';
 import { deployGrantSnapshotKey } from '../deploy-tokens/grant-coverage';
+import grantPresets from './grant-presets.json';
 import {
   resolveCloudflareCatalogReferences,
   resolveCloudflareDerivedScriptTags,
+  resolveGrantPresets,
 } from './resolve-cloudflare-catalog.mjs';
 import {
   BOUNCER_PLAN_WORKLOAD,
@@ -331,17 +333,25 @@ function bindingKeys(policy: Policy): string[] {
 export function parsePolicySources(sources: Record<string, string>): Record<string, unknown> {
   const documents: Record<string, unknown> = {};
   for (const [file, source] of Object.entries(sources)) {
+    let document: unknown;
     try {
-      const document = parse(source) as unknown;
-      resolveCloudflareCatalogReferences(document, {
-        permissionGroups: CLOUDFLARE_DEPLOY_PERMISSION_GROUPS,
-        productionZones: CLOUDFLARE_PRODUCTION_ZONES,
-      });
-      documents[file] = document;
+      document = parse(source) as unknown;
     } catch (error) {
       const detail = error instanceof Error ? error.message : 'unknown parse error';
       throw new Error(`${file} is not valid YAML: ${detail}`);
     }
+    resolveGrantPresets(document, grantPresets, file);
+    try {
+      resolveCloudflareCatalogReferences(document, {
+        permissionGroups: CLOUDFLARE_DEPLOY_PERMISSION_GROUPS,
+        productionZones: CLOUDFLARE_PRODUCTION_ZONES,
+        reservedScriptTags: CLOUDFLARE_DEPLOY_PINS.reservedScriptTags,
+      });
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : 'unknown policy error';
+      throw new Error(`${file}: ${detail}`);
+    }
+    documents[file] = document;
   }
   resolveCloudflareDerivedScriptTags(documents);
   return documents;

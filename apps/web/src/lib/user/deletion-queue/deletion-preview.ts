@@ -1,4 +1,4 @@
-import { and, inArray, sql } from 'drizzle-orm';
+import { and, inArray, isNotNull, sql } from 'drizzle-orm';
 import { kilocode_users, user_deletion_requests, type User } from '@kilocode/db/schema';
 import { isSoftDeletedBlockedReason } from '@kilocode/db/user-soft-delete';
 import { db } from '@kilocode/web-shared/lib/drizzle';
@@ -260,6 +260,7 @@ async function findActiveRequestPylonTickets(tickets: string[]): Promise<Set<str
     .from(user_deletion_requests)
     .where(
       and(
+        isNotNull(user_deletion_requests.pylon_ticket_ref),
         inArray(normalized, tickets),
         inArray(user_deletion_requests.status, ACTIVE_REQUEST_STATUSES)
       )

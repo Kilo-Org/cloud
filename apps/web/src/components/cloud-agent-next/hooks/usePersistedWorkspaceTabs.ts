@@ -13,6 +13,7 @@ import {
   getWorkspaceTabsForScope,
   parseWorkspaceTabsByScope,
   setWorkspaceTabsForScope,
+  type WorkspaceTabsByScope,
 } from '../workspace-tabs-storage';
 
 type ScopedWorkspaceTabs = {
@@ -20,6 +21,12 @@ type ScopedWorkspaceTabs = {
   scope: string | null;
   tabs: WorkspaceTabsState;
   storageUnavailable?: boolean;
+};
+
+type ParsedTabsCache = {
+  storageKey: string;
+  raw: string | null;
+  tabsByScope: WorkspaceTabsByScope;
 };
 
 export function usePersistedWorkspaceTabs(
@@ -32,6 +39,7 @@ export function usePersistedWorkspaceTabs(
     tabs: createWorkspaceTabsState(),
   }));
   const entryRef = useRef(entry);
+  const parsedCacheRef = useRef<ParsedTabsCache | null>(null);
 
   const getScopedState = useCallback(() => {
     const current = entryRef.current;
@@ -46,7 +54,15 @@ export function usePersistedWorkspaceTabs(
     if (storageKey === null || scope === null || fallback.storageUnavailable)
       return { entry: fallback, tabsByScope: {} };
     try {
-      const tabsByScope = parseWorkspaceTabsByScope(window.localStorage.getItem(storageKey));
+      const raw = window.localStorage.getItem(storageKey);
+      const cached = parsedCacheRef.current;
+      const tabsByScope =
+        cached && cached.storageKey === storageKey && cached.raw === raw
+          ? cached.tabsByScope
+          : parseWorkspaceTabsByScope(raw);
+      if (tabsByScope !== cached?.tabsByScope) {
+        parsedCacheRef.current = { storageKey, raw, tabsByScope };
+      }
       return {
         entry: { storageKey, scope, tabs: getWorkspaceTabsForScope(tabsByScope, scope) },
         tabsByScope,
@@ -85,12 +101,14 @@ export function usePersistedWorkspaceTabs(
       if (current.storageKey === null || current.scope === null || tabs === current.tabs) return;
 
       try {
-        window.localStorage.setItem(
-          current.storageKey,
-          JSON.stringify({
-            tabsByScope: setWorkspaceTabsForScope(tabsByScope, current.scope, tabs),
-          })
-        );
+        const nextTabsByScope = setWorkspaceTabsForScope(tabsByScope, current.scope, tabs);
+        const raw = JSON.stringify({ tabsByScope: nextTabsByScope });
+        window.localStorage.setItem(current.storageKey, raw);
+        parsedCacheRef.current = {
+          storageKey: current.storageKey,
+          raw,
+          tabsByScope: nextTabsByScope,
+        };
       } catch {
         next.storageUnavailable = true;
       }

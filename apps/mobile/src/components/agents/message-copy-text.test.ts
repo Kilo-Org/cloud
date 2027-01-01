@@ -138,6 +138,56 @@ describe('collectCopyableText', () => {
     );
   });
 
+  it('notes truncation when a previewed tool part shortened its copied payload', () => {
+    const base = makeToolPart('bash', {
+      status: 'completed',
+      input: { command: 'ls -la' },
+      output: 'total 0',
+      title: 'bash',
+      metadata: {},
+      time: { start: 0, end: 1 },
+    });
+    const part = {
+      ...base,
+      cloudDetail: {
+        version: 1,
+        revision: 2,
+        omitted: ['output'],
+        omittedCount: 1,
+        omittedBytes: 4096,
+      },
+    } as unknown as ToolPart;
+    expect(collectCopyableText(message([part]))).toBe(
+      `bash\n{\n  "command": "ls -la"\n}\ntotal 0\n${i18n.t('common.contentTruncated')}`
+    );
+    const metadataOnly = {
+      ...base,
+      cloudDetail: {
+        version: 1,
+        revision: 2,
+        omitted: ['metadata.extra'],
+        omittedCount: 1,
+        omittedBytes: 4096,
+      },
+    } as unknown as ToolPart;
+    expect(collectCopyableText(message([metadataOnly]))).not.toContain(
+      i18n.t('common.contentTruncated')
+    );
+    const contentOmitted = {
+      ...base,
+      cloudDetail: {
+        version: 1,
+        revision: 2,
+        omitted: ['content.0.text'],
+        omittedCount: 1,
+        omittedBytes: 4096,
+      },
+    } as unknown as ToolPart;
+    expect(collectCopyableText(message([contentOmitted]))).toBe(
+      `bash\n{\n  "command": "ls -la"\n}\ntotal 0\n${i18n.t('common.contentTruncated')}`
+    );
+  });
+
   it('skips a tool part with no input, output, or error', () => {
     const part = makeToolPart('pending_tool', { status: 'pending', input: {}, raw: '' });
     expect(
@@ -245,6 +295,22 @@ describe('hasCopyableText', () => {
     for (const parts of cases) {
       expect(hasCopyableText(message(parts))).toBe(collectCopyableText(message(parts)).length > 0);
     }
+  });
+
+  it('counts a truncated-payload notice as copyable content', () => {
+    const part = {
+      ...makeToolPart('pending_tool', { status: 'pending', input: {}, raw: '' }),
+      cloudDetail: {
+        version: 1,
+        revision: 2,
+        omitted: ['output'],
+        omittedCount: 1,
+        omittedBytes: 4096,
+      },
+    } as unknown as ToolPart;
+    const parts = [part];
+    expect(collectCopyableText(message(parts)).length).toBeGreaterThan(0);
+    expect(hasCopyableText(message(parts))).toBe(true);
   });
 
   it('is true for a long streamed reasoning part without joining it', () => {

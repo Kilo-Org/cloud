@@ -16,11 +16,15 @@ const mockConfirm = jest.fn(async () => true);
 const mockToastSuccess = toast.success as jest.Mock;
 const mockToastError = toast.error as jest.Mock;
 let mockCapturedMutationOptions: MutationOptions | undefined;
+let mockMutationState: {
+  isPending: boolean;
+  variables: { type: 'mcp'; enforcement: 'off' | 'shadow' | 'enforce' } | undefined;
+} = { isPending: false, variables: undefined };
 
 jest.mock('@tanstack/react-query', () => ({
   useMutation: (options: MutationOptions) => {
     mockCapturedMutationOptions = options;
-    return { mutate: jest.fn(), isPending: false, variables: undefined };
+    return { mutate: jest.fn(), ...mockMutationState };
   },
   useQueryClient: () => ({
     setQueryData: mockSetQueryData,
@@ -81,14 +85,23 @@ const cachedList = {
   ],
 };
 
-function renderMcpCard(): MutationOptions | undefined {
+function renderMcpCard({
+  enforcement = 'enforce',
+  renderedAuditModes,
+}: {
+  enforcement?: 'off' | 'shadow' | 'enforce';
+  renderedAuditModes?: boolean[];
+} = {}): MutationOptions | undefined {
   mockCapturedMutationOptions = undefined;
   renderToStaticMarkup(
     React.createElement(McpGuardrailsCard, {
       organizationId,
-      enforcement: 'enforce',
+      enforcement,
       allowedCount: 1,
-      children: React.createElement('div'),
+      children: (auditMode: boolean) => {
+        renderedAuditModes?.push(auditMode);
+        return React.createElement('div');
+      },
     })
   );
   return mockCapturedMutationOptions;
@@ -109,6 +122,7 @@ beforeEach(() => {
   jest.clearAllMocks();
   mockSetQueryData.mockReset();
   mockInvalidateQueries.mockReset();
+  mockMutationState = { isPending: false, variables: undefined };
 });
 
 describe('guardrails enforcement cache patching', () => {
@@ -159,6 +173,40 @@ describe('guardrails enforcement cache patching', () => {
     expect(mockSetQueryData).toHaveBeenCalledTimes(1);
     expect(mockSetQueryData.mock.results[0]?.value).toBeUndefined();
     expect(mockInvalidateQueries).not.toHaveBeenCalled();
+  });
+
+  it('passes the pending MCP enforcement auditMode optimistically to children', () => {
+    mockMutationState = { isPending: true, variables: { type: 'mcp', enforcement: 'enforce' } };
+    const shadowEnforceModes: boolean[] = [];
+    renderMcpCard({ enforcement: 'shadow', renderedAuditModes: shadowEnforceModes });
+    expect(shadowEnforceModes).toEqual([false]);
+
+    mockMutationState = { isPending: true, variables: { type: 'mcp', enforcement: 'shadow' } };
+    const enforceShadowModes: boolean[] = [];
+    renderMcpCard({ enforcement: 'enforce', renderedAuditModes: enforceShadowModes });
+    expect(enforceShadowModes).toEqual([true]);
+
+    mockMutationState = { isPending: true, variables: { type: 'mcp', enforcement: 'shadow' } };
+    const offShadowModes: boolean[] = [];
+    renderMcpCard({ enforcement: 'off', renderedAuditModes: offShadowModes });
+    expect(offShadowModes).toEqual([true]);
+  });
+
+  it('does not render children when a pending MCP mutation disables guardrails', () => {
+    mockMutationState = { isPending: true, variables: { type: 'mcp', enforcement: 'off' } };
+    const renderedAuditModes: boolean[] = [];
+    renderMcpCard({ enforcement: 'shadow', renderedAuditModes });
+    expect(renderedAuditModes).toEqual([]);
+  });
+
+  it('derives children auditMode from server enforcement when idle', () => {
+    const shadowModes: boolean[] = [];
+    renderMcpCard({ enforcement: 'shadow', renderedAuditModes: shadowModes });
+    expect(shadowModes).toEqual([true]);
+
+    const enforceModes: boolean[] = [];
+    renderMcpCard({ enforcement: 'enforce', renderedAuditModes: enforceModes });
+    expect(enforceModes).toEqual([false]);
   });
 
   it('leaves cached enforcement unchanged when the mutation fails', () => {

@@ -66,9 +66,19 @@ vars:
     production: 'shadow'
     targets:
       - github:repo
+  CI_LEGACY_GHA_SHARDS:
+    description: Emergency rollback for the legacy inner-CI shard jobs in ci.yml ('true' re-enables them; unset or 'false' keeps them skipped because native KWF CI runs the shards). The GHA-delegated jobs stay active regardless.
+    production: 'false'
+    targets:
+      - github:repo
+  CI_PACK_AGENT_LANES:
+    description: Run packed Cloud Agent worker rows as two concurrent lanes on warm pull-request and merge-group jobs ('off' keeps every row sequential).
+    production: 'on'
+    targets:
+      - github:repo
   CI_PACK_TESTS:
     description: Pack workspace test matrix rows into bounded bins on pull requests and merge groups ('off' keeps one job per row).
-    production: 'off'
+    production: 'on'
     targets:
       - github:repo
   CI_EXECUTION_RECORDS:
@@ -148,6 +158,11 @@ vars:
   GCP_GITHUB_APP_RELAY_WORKLOAD_IDENTITY_PROVIDER:
     description: Workload Identity Provider resource for GitHub App relay deploys.
     production: projects/1000529458754/locations/global/workloadIdentityPools/github-relay-deploy/providers/github-actions
+    targets:
+      - github:repo
+  KWF_BAKED_TOOLS:
+    description: Use matching preinstalled pnpm and Bun versions on warm Linux CI runners ('on' enables; 'off' keeps vendor setup).
+    production: 'on'
     targets:
       - github:repo
   KWF_CI_SEED_PUBLISH:
@@ -237,13 +252,18 @@ vars:
     targets:
       - github:repo
   RUNNER_X64_LABEL:
-    description: Linux x64 runner label for jobs that must build x86_64 artifacts such as pnpm seed preparation; production must stay an x64 Blacksmith label. Run the variable sync after merge.
+    description: Linux x64 runner label for jobs that must build x86_64 artifacts such as pnpm seed preparation; temporary Blacksmith label until KWF replaces all allowlisted runners. Run the variable sync after merge.
     production: blacksmith-4vcpu-ubuntu-2404
     targets:
       - github:repo
   VERCEL_FIREWALL_OIDC_POLICY_ID:
     description: Vercel firewall OIDC policy identifier used by deploy workflows.
     production: pol_d0ece356-de3e-496a-8720-1692b9ae8ed3
+    targets:
+      - github:repo
+  VERCEL_FIREWALL_PR_OIDC_POLICY_ID:
+    description: Read-only Vercel OIDC policy used by the pull-request and merge-queue firewall rule check.
+    production: pol_1f6d73f8-6fba-401b-8acc-d5c9dd272136
     targets:
       - github:repo
   VERCEL_ORG_ID:

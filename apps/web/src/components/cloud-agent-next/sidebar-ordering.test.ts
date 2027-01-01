@@ -69,6 +69,42 @@ describe('workspace ordering', () => {
     expect(comparePositionKeys('a8', 'a9')).toBeLessThan(0);
   });
 
+  it('orders invalid manual positions as unpositioned', () => {
+    const groups = [
+      group('valid', { sidebarPosition: 'a', createdAt: '2025-01-01T00:00:00.000Z' }),
+      group('invalid-upper', { sidebarPosition: 'B', createdAt: '2026-01-01T00:00:00.000Z' }),
+      group('invalid-zero', { sidebarPosition: '0', createdAt: '2025-06-01T00:00:00.000Z' }),
+    ];
+    expect(sortWorkspaceGroups(groups, 'manual').map(item => item.root.worktreeId)).toEqual([
+      'invalid-upper',
+      'invalid-zero',
+      'valid',
+    ]);
+  });
+
+  it('breaks activity ties by root activity, creation time, then worktree id', () => {
+    const newestLayer = new Date(Date.UTC(2026, 0, 1)).toISOString();
+    const groups = [
+      group('b-old', { createdAt: '2025-01-01T00:00:00.000Z' }),
+      group('a-old', { createdAt: '2025-01-01T00:00:00.000Z' }),
+      group('newer', { createdAt: '2025-02-01T00:00:00.000Z' }),
+      group(
+        'layer-only',
+        {
+          createdAt: '2026-01-01T00:00:00.000Z',
+          lastActivityAt: '2025-06-01T00:00:00.000Z',
+        },
+        [row('layer', { lastActivityAt: newestLayer })]
+      ),
+    ];
+    expect(sortWorkspaceGroups(groups, 'activity').map(item => item.root.worktreeId)).toEqual([
+      'newer',
+      'a-old',
+      'b-old',
+      'layer-only',
+    ]);
+  });
+
   it('orders activity rows by last activity and falls back to created order on ties', () => {
     const groups = [
       group('old', { createdAt: '2025-01-01T00:00:00.000Z' }),

@@ -26,6 +26,7 @@ import {
   type Result,
   type Tenant,
 } from '../protocol';
+import { tracedRpc, type RpcTraceMetadata } from '../trace';
 import * as erasure from './session-sync/user-erasure';
 import {
   toSessionSummary,
@@ -234,7 +235,11 @@ export class SessionSyncTenantDO extends DurableObject<Env> {
     return ok(null);
   }
 
-  async listCreatedSessions(input: unknown) {
+  async listCreatedSessions(input: unknown, rpcMetadata?: RpcTraceMetadata) {
+    return tracedRpc('listCreatedSessions', rpcMetadata, () => this.listCreatedSessionsImpl(input));
+  }
+
+  private async listCreatedSessionsImpl(input: unknown) {
     const parsed = createdSessionListInputSchema.safeParse(input);
     if (!parsed.success) return fail('invalid_request', 'Invalid session list page');
     if (this.db.select().from(userErasure).get()) {
@@ -280,7 +285,16 @@ export class SessionSyncTenantDO extends DurableObject<Env> {
    * One batched summary read; the input order is preserved and unknown IDs are omitted. The
    * queries are chunked because Cloudflare DO SQLite caps a statement at 100 bound parameters.
    */
-  async getSessionSummaries(input: unknown): Promise<Result<{ summaries: SessionSummary[] }>> {
+  async getSessionSummaries(
+    input: unknown,
+    rpcMetadata?: RpcTraceMetadata
+  ): Promise<Result<{ summaries: SessionSummary[] }>> {
+    return tracedRpc('getSessionSummaries', rpcMetadata, () => this.getSessionSummariesImpl(input));
+  }
+
+  private async getSessionSummariesImpl(
+    input: unknown
+  ): Promise<Result<{ summaries: SessionSummary[] }>> {
     const parsed = summariesInputSchema.safeParse(input);
     if (!parsed.success) return fail('invalid_request', 'Invalid session summary lookup');
     if (this.db.select().from(userErasure).get()) return ok({ summaries: [] });
@@ -315,6 +329,15 @@ export class SessionSyncTenantDO extends DurableObject<Env> {
 
   /** A tenant-scoped, activity-ordered page with an opaque continuation cursor. */
   async listSessionSummaries(
+    input: unknown,
+    rpcMetadata?: RpcTraceMetadata
+  ): Promise<Result<{ summaries: SessionSummary[]; nextCursor: string | null }>> {
+    return tracedRpc('listSessionSummaries', rpcMetadata, () =>
+      this.listSessionSummariesImpl(input)
+    );
+  }
+
+  private async listSessionSummariesImpl(
     input: unknown
   ): Promise<Result<{ summaries: SessionSummary[]; nextCursor: string | null }>> {
     const parsed = listInputSchema.safeParse(input);
@@ -375,7 +398,14 @@ export class SessionSyncTenantDO extends DurableObject<Env> {
   }
 
   /** Finds one of the user's created sessions by either identifier, across its tenants. */
-  async lookupSession(input: unknown): Promise<Result<SessionSummary | null>> {
+  async lookupSession(
+    input: unknown,
+    rpcMetadata?: RpcTraceMetadata
+  ): Promise<Result<SessionSummary | null>> {
+    return tracedRpc('lookupSession', rpcMetadata, () => this.lookupSessionImpl(input));
+  }
+
+  private async lookupSessionImpl(input: unknown): Promise<Result<SessionSummary | null>> {
     const parsed = lookupInputSchema.safeParse(input);
     if (!parsed.success) return fail('invalid_request', 'Invalid session lookup');
     if (this.db.select().from(userErasure).get()) return ok(null);
@@ -397,7 +427,11 @@ export class SessionSyncTenantDO extends DurableObject<Env> {
     return ok(row === undefined ? null : toSessionSummary(row));
   }
 
-  async eraseUser(input: unknown): Promise<Result<null>> {
+  async eraseUser(input: unknown, rpcMetadata?: RpcTraceMetadata): Promise<Result<null>> {
+    return tracedRpc('eraseUser', rpcMetadata, () => this.eraseUserImpl(input));
+  }
+
+  private async eraseUserImpl(input: unknown): Promise<Result<null>> {
     return erasure.begin(this.db, this.ctx, input);
   }
 

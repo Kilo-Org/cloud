@@ -50,12 +50,16 @@ import { classifyAuthResponse, isAuthTerminalRoute } from '@/lib/auth/auth-respo
 import { addTelemetryBreadcrumb, captureTelemetry } from '@/lib/telemetry/error-sink';
 import { isAbortError, isRequestDeadlineError } from '@/lib/telemetry/abort-classification';
 import {
+  isTrpcResponseErrorStatus,
   requestUrlString,
   stripQueryString,
+  TRPC_BATCH_SEPARATOR,
+  TRPC_BATCH_STATUS,
   TRPC_PATH,
   trpcProcedureText,
 } from '@/lib/telemetry/request-target';
 import { NETWORK_BODY_CONTEXT, redactUrlText } from '@/lib/telemetry/sentry-scrub';
+import { isGuardrailsUnavailableRefusal } from '@/lib/trpc-error';
 
 // Re-exported for existing consumers and tests; the classifier lives in
 // `abort-classification.ts`.
@@ -100,6 +104,11 @@ export type TrpcErrorContext = {
   invalidFields?: string;
   /** How many whole-input failures the same validation answered. */
   formErrorCount?: number;
+  /**
+   * Classifier-only: a `FORBIDDEN` whose message is the guardrails
+   * feature-gating refusal the guardrails screen renders as unavailable.
+   */
+  guardrailsUnavailable?: boolean;
 };
 
 export type NetworkErrorContext = {
@@ -267,6 +276,9 @@ const FORBIDDEN_STATUS = 403;
  *   localized copy and treat `FORBIDDEN` as terminal (no retry is offered).
  * - `codeReviews.get` / `githubPrReview.listChecks`: the screens classify
  *   `FORBIDDEN` into a rendered permission state.
+ * - `organizations.guardrails.get` without Kilo Encrypt: the server's
+ *   feature-gating refusal, matched by its message so an organization access
+ *   refusal on the same procedure stays reported.
  * Procedures not listed stay reported: their `FORBIDDEN` also comes from the
  * organization access middleware, where it still names a state worth
  * reporting. The one outage typed as a refusal — a failed support-grant
@@ -319,8 +331,9 @@ const HANDLED_SECURITY_SYNC_PROCEDURES: ReadonlySet<string> = new Set([
 /**
  * True when a status is an expected answer: one of
  * {@link EXPECTED_HTTP_STATUSES}, a 403 with no tRPC error code, a
- * `FORBIDDEN` from {@link HANDLED_FORBIDDEN_PROCEDURES}, or a 403 whose body
- * carries the account-blocked marker (`data.accountBlocked`), which the app
+ * `FORBIDDEN` from {@link HANDLED_FORBIDDEN_PROCEDURES}, the guardrails
+ * feature-gating refusal, or a 403 whose body carries the account-blocked
+ * marker (`data.accountBlocked`), which the app
  * answers with the blocked-account explanation — the same refusal the 401
  * path exempted before the dedicated error shape landed. Production 403s
  * come from the edge firewall (OFAC-sanctioned regions, IP blocks), whose
@@ -350,6 +363,9 @@ function isExpectedStatus(status: number, trpc: TrpcErrorContext): boolean {
   }
   if (trpc.supportAccessReason === SUPPORT_GRANT_LOOKUP_FAILED_REASON) {
     return false;
+  }
+  if (trpc.guardrailsUnavailable === true) {
+    return true;
   }
   if (trpc.accountBlocked === true) {
     return true;
@@ -401,12 +417,25 @@ export function trpcProcedureFromUrl(url: string): string | undefined {
   return trpcProcedureText(url);
 }
 
+const TrpcErrorMessageSchema = z.looseObject({ message: z.string() });
+
+function readErrorMessage(error: unknown): string | undefined {
+  const envelope = parseTrpcErrorEnvelope(error);
+  for (const carrier of [envelope?.data, envelope?.shape?.data, error]) {
+    const parsed = TrpcErrorMessageSchema.safeParse(carrier);
+    if (parsed.success) {
+      return parsed.data.message;
+    }
+  }
+  return undefined;
+}
+
 /**
  * Read tRPC error metadata from a direct (`data.*`) or server-shaped
- * (`shape.data.*`) error. The body's own `message` is untrusted text and is
- * never read, and a `code` counts only when it names a code tRPC defines: a
- * status a proxy put there is not app code. Total: an unrecognized value yields
- * `{}`.
+ * (`shape.data.*`) error. The body's own `message` is never emitted: it is
+ * read only to recognize the guardrails feature-gating refusal, and a `code`
+ * counts only when it names a code tRPC defines: a status a proxy put there is
+ * not app code. Total: an unrecognized value yields `{}`.
  */
 export function readTrpcErrorContext(error: unknown): TrpcErrorContext {
   try {
@@ -416,6 +445,7 @@ export function readTrpcErrorContext(error: unknown): TrpcErrorContext {
     const directData = direct?.success ? direct.data : undefined;
     const shapedData = shaped?.success ? shaped.data : undefined;
     const code = directData?.code ?? shapedData?.code ?? readTrpcErrorTopLevelCode(error);
+    const guardrailsUnavailable = isGuardrailsUnavailableRefusal(code, readErrorMessage(error));
     return {
       code: code !== undefined && isTrpcErrorCode(code) ? code : undefined,
       httpStatus: directData?.httpStatus ?? shapedData?.httpStatus,
@@ -426,6 +456,7 @@ export function readTrpcErrorContext(error: unknown): TrpcErrorContext {
           : undefined,
       supportAccessReason: directData?.supportAccessReason ?? shapedData?.supportAccessReason,
       upstreamCode: directData?.upstreamCode ?? shapedData?.upstreamCode,
+      ...(guardrailsUnavailable ? { guardrailsUnavailable: true } : {}),
       ...readValidationContext(directData?.zodError ?? shapedData?.zodError),
     };
   } catch {
@@ -494,16 +525,11 @@ function statusClassFor(status: number | undefined): '4xx' | '5xx' | undefined {
 }
 
 function networkOutcome(context: NetworkErrorContext): NetworkOutcome {
-  if (context.status !== undefined && (context.status >= 400 || context.status === 207)) {
+  if (context.status !== undefined && isTrpcResponseErrorStatus(context.status)) {
     return 'http_error';
   }
   return 'failed';
 }
-
-// tRPC answers a batched call with the multi-status envelope `207`, which only
-// says the body is a batch. It is not the failing procedure's status, so it
-// must not replace the parsed inner status or code.
-const BATCH_ENVELOPE_STATUS = 207;
 
 /**
  * True for a batch envelope whose parsed body yields no tRPC error metadata:
@@ -513,7 +539,7 @@ const BATCH_ENVELOPE_STATUS = 207;
  * even the breadcrumb that an expected answer leaves.
  */
 function isBatchEnvelopeWithoutError(context: NetworkErrorContext): boolean {
-  if (context.status !== BATCH_ENVELOPE_STATUS) {
+  if (context.status !== TRPC_BATCH_STATUS) {
     return false;
   }
   const trpc = readTrpcErrorContext(context.error);
@@ -530,7 +556,7 @@ function effectiveHttpStatus(
   context: NetworkErrorContext,
   trpc: TrpcErrorContext
 ): number | undefined {
-  const transportStatus = context.status === BATCH_ENVELOPE_STATUS ? undefined : context.status;
+  const transportStatus = context.status === TRPC_BATCH_STATUS ? undefined : context.status;
   return transportStatus ?? trpc.httpStatus;
 }
 
@@ -617,11 +643,6 @@ type FailureIdentity = {
   procedure: string | undefined;
   messagePath: string;
 };
-
-/**
- * The separator tRPC joins a batch's procedures with in one request URL.
- */
-const TRPC_BATCH_SEPARATOR = ',';
 
 /**
  * How a batch that names no failing item is identified. The URL's procedure

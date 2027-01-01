@@ -28,6 +28,7 @@ import {
 import { findEffectiveOrganizationMemberRole } from '@kilocode/worker-utils/organization-membership';
 import {
   type OrganizationRole,
+  type SidebarOrganization,
   type UserOrganizationWithSeats,
   type OrganizationMember,
   type PublicOrganizationMember,
@@ -37,15 +38,11 @@ import {
 } from '@kilocode/web-shared/lib/organizations/organization-types';
 import {
   agent_briefing_context_preferences,
-  ai_gateway_config,
   cloud_agent_environments,
   github_review_repository_assignments,
   cli_sessions_v2,
   kiloclaw_instances,
   kilocode_users,
-  organization_default_policy_links,
-  organization_group_memberships,
-  organization_group_policy_links,
   organization_invitations,
   organization_membership_removals,
   organization_memberships,
@@ -60,6 +57,12 @@ import {
 } from '@kilocode/db/schema';
 import type { DrizzleConnection, DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { auto_deleted_at, db, sql } from '@kilocode/web-shared/lib/drizzle';
+import {
+  applicableNamedPolicyLinksSql,
+  hasApplicableNamedPolicyAssignmentSql,
+  organizationPermissionPolicyGateSql,
+  type NamedPolicyGateState,
+} from '@kilocode/web-shared/lib/organizations/group-policies/permission-policy/named-policy-enrollment.server';
 import { and, asc, eq, inArray, isNull, gt, or } from 'drizzle-orm';
 import { TRIAL_DURATION_DAYS } from '@kilocode/web-shared/lib/constants';
 import { randomUUID, createHash } from 'crypto';
@@ -109,6 +112,7 @@ import {
   latestBillingOrganizationSeatPurchaseStatus,
 } from '@kilocode/db/organization-entitlement';
 import { invalidateOrganizationEntitlementCache } from './organization-entitlement-cache';
+import { invalidateProfileRedirectPathCache } from './profile-redirect-path-cache';
 import type {
   OrganizationEntitlementOrganization,
   OrganizationEntitlementSettings,
@@ -203,6 +207,30 @@ export async function userHasEnterpriseOrganization(
     )
     .limit(1);
   return row != null;
+}
+
+/**
+ * Lean organization query for the authenticated app shell: reads only the
+ * identity and membership fields the sidebar renders, in canonical default
+ * order, without billing joins, seat-purchase subqueries, or member/invitation
+ * seat counts.
+ */
+export async function getUserOrganizationsForSidebar(
+  userId: User['id']
+): Promise<Array<Pick<SidebarOrganization, 'organizationId' | 'organizationName' | 'role'>>> {
+  return db
+    .select({
+      organizationId: organizations.id,
+      organizationName: organizations.name,
+      role: organization_memberships.role,
+    })
+    .from(organizations)
+    .innerJoin(
+      organization_memberships,
+      eq(organization_memberships.organization_id, organizations.id)
+    )
+    .where(userMembershipInLiveOrganization(userId))
+    .orderBy(...defaultOrganizationOrderBy());
 }
 
 export async function getUserOrganizationsWithSeats(
@@ -503,10 +531,9 @@ export type ClientProfileAttachedPolicy = Pick<
   'kind' | 'schema_version' | 'document' | 'restrict_to_organization'
 > & { policy_id: string };
 
-export type ClientProfilePermissionPolicyState = 'managed' | 'unmanaged' | 'invalid';
-
 export type ClientProfileOrganizationRow = ProfileOrganizationRow & {
-  permissionPolicyState: ClientProfilePermissionPolicyState;
+  permissionPolicyGate: NamedPolicyGateState;
+  hasApplicableNamedPolicy: boolean;
   attachedClientConfigurationPolicies: ClientProfileAttachedPolicy[];
 };
 
@@ -517,42 +544,15 @@ export type ClientProfileOrganizationRow = ProfileOrganizationRow & {
  * transaction or follow-up reads. Correlated subqueries keep exactly one row
  * per direct live membership (no join fan-out), and the enterprise gate means
  * non-enterprise rows never touch the gateway config or policy tables.
+ * Enrollment shares the applicable-link definition used by policy delivery.
  */
 export async function readClientProfileOrganizationRows(
   userId: User['id'],
   options: GetProfileOrganizationsOptions,
   fromDb: DrizzleConnection = db
 ): Promise<ClientProfileOrganizationRow[]> {
-  const permissionPolicyState = sql<ClientProfilePermissionPolicyState>`CASE
-    WHEN ${organizations.plan} = 'enterprise' THEN COALESCE((
-      SELECT CASE
-        WHEN jsonb_typeof(config) <> 'object' THEN 'invalid'
-        WHEN NOT (config ? 'organization_features') THEN 'unmanaged'
-        WHEN jsonb_typeof(config -> 'organization_features') <> 'object' THEN 'invalid'
-        WHEN NOT (config -> 'organization_features' ? 'org_permission_policy') THEN 'unmanaged'
-        WHEN jsonb_typeof(config -> 'organization_features' -> 'org_permission_policy') <> 'array'
-          THEN 'invalid'
-        WHEN EXISTS (
-          SELECT 1
-          FROM jsonb_array_elements(
-            config -> 'organization_features' -> 'org_permission_policy'
-          ) AS entries(entry)
-          WHERE jsonb_typeof(entry) <> 'string'
-        ) THEN 'invalid'
-        WHEN EXISTS (
-          SELECT 1
-          FROM jsonb_array_elements(
-            config -> 'organization_features' -> 'org_permission_policy'
-          ) AS entries(entry)
-          WHERE lower(entry #>> '{}') = lower(${organizations.id}::text)
-        ) THEN 'managed'
-        ELSE 'unmanaged'
-      END
-      FROM ${ai_gateway_config}
-      WHERE ${ai_gateway_config.id} = 1
-    ), 'unmanaged')
-    ELSE 'unmanaged'
-  END`;
+  const permissionPolicyGate = organizationPermissionPolicyGateSql(organizations.id);
+  const hasApplicableNamedPolicy = hasApplicableNamedPolicyAssignmentSql(organizations.id, userId);
   const attachedClientConfigurationPolicies = sql<ClientProfileAttachedPolicy[]>`CASE
     WHEN ${organizations.plan} = 'enterprise' THEN COALESCE((
       SELECT jsonb_agg(
@@ -572,32 +572,13 @@ export async function readClientProfileOrganizationRows(
           policies.document AS document,
           policies.restrict_to_organization AS restrict_to_organization,
           policies.id AS policy_id
-        FROM (
-          SELECT
-            ${organization_default_policy_links.organization_id} AS organization_id,
-            ${organization_default_policy_links.kind} AS kind,
-            ${organization_default_policy_links.policy_id} AS policy_id
-          FROM ${organization_default_policy_links}
-          WHERE ${organization_default_policy_links.organization_id} = ${organizations.id}
-            AND ${organization_default_policy_links.kind} = 'client_configuration'
-          UNION
-          SELECT
-            ${organization_group_policy_links.organization_id} AS organization_id,
-            ${organization_group_policy_links.kind} AS kind,
-            ${organization_group_policy_links.policy_id} AS policy_id
-          FROM ${organization_group_memberships}
-          INNER JOIN ${organization_group_policy_links}
-            ON ${organization_group_policy_links.organization_id} = ${organization_group_memberships.organization_id}
-            AND ${organization_group_policy_links.group_id} = ${organization_group_memberships.group_id}
-          WHERE ${organization_group_memberships.kilo_user_id} = ${userId}
-            AND ${organization_group_memberships.organization_id} = ${organizations.id}
-            AND ${organization_group_policy_links.kind} = 'client_configuration'
-        ) AS links
+        FROM (${applicableNamedPolicyLinksSql(organizations.id, userId)}) AS links
         INNER JOIN ${organization_named_policies} AS policies
-          ON policies.organization_id = links.organization_id
+          ON policies.organization_id = ${organizations.id}
           AND policies.kind = links.kind
           AND policies.id = links.policy_id
           AND policies.restrict_to_organization = true
+        WHERE links.kind = 'client_configuration'
         ORDER BY policies.organization_id, policies.kind, policies.id
       ) AS attached
     ), '[]'::jsonb)
@@ -607,7 +588,8 @@ export async function readClientProfileOrganizationRows(
   return await fromDb
     .select({
       ...profileOrganizationSelection(options),
-      permissionPolicyState,
+      permissionPolicyGate,
+      hasApplicableNamedPolicy,
       attachedClientConfigurationPolicies,
     })
     .from(organizations)
@@ -689,7 +671,9 @@ export async function createOrganization(
   };
 
   if (!userId || !addUserAsOwner) return db.transaction(create);
-  return withWebAuthorityWriter(create);
+  const organization = await withWebAuthorityWriter(create);
+  invalidateProfileRedirectPathCache(userId);
+  return organization;
 }
 
 /**
@@ -796,9 +780,13 @@ export async function addUserToOrganization(
   options?: { skipGroupPolicyRevision?: boolean }
 ): Promise<boolean> {
   if (txn) return insertOrganizationMembership(txn, { organizationId, userId, role }, options);
-  return withWebAuthorityWriter(tx =>
+  const added = await withWebAuthorityWriter(tx =>
     insertOrganizationMembership(tx, { organizationId, userId, role }, options)
   );
+  if (added) {
+    invalidateProfileRedirectPathCache(userId);
+  }
+  return added;
 }
 
 export async function clearOrganizationMembershipRemoval(
@@ -947,6 +935,11 @@ export async function tryLockOrganizationMembershipMutation(
   return result.rows[0]?.locked === true;
 }
 
+/**
+ * Adds an SSO-authenticated user to an organization. A caller-supplied `tx`
+ * keeps the caller's commit boundary and must call `invalidateProfileRedirectPathCache`
+ * for the user after commit when this reports `true`.
+ */
 export async function addSsoUserToOrganization(
   organizationId: Organization['id'],
   userId: User['id'],
@@ -1054,11 +1047,21 @@ export async function addSsoUserToOrganization(
   };
 
   if (options?.tx) return join(options.tx);
-  if (!webAuthorityEnabled()) return db.transaction(join);
+  if (!webAuthorityEnabled()) {
+    const added = await db.transaction(join);
+    if (added) {
+      invalidateProfileRedirectPathCache(userId);
+    }
+    return added;
+  }
   // Skip opening a Web authority writer transaction for no-op sign-ins. Recheck under
   // the membership lock after admission because membership or eligibility can change.
   if (!(await db.transaction(canJoin))) return false;
-  return withWebAuthorityWriter(join);
+  const added = await withWebAuthorityWriter(join);
+  if (added) {
+    invalidateProfileRedirectPathCache(userId);
+  }
+  return added;
 }
 
 export class OrganizationRoleUpdateLimitError extends Error {
@@ -2242,6 +2245,7 @@ export async function acceptOrganizationInvite(
     });
 
     if (result.success && result.membershipInserted) {
+      invalidateProfileRedirectPathCache(userId);
       if (joinedDistinctId) {
         captureOrganizationMemberJoined(joinedDistinctId, result.role);
       }

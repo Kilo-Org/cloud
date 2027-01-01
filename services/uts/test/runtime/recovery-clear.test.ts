@@ -6,6 +6,7 @@ import {
   UTS_STAFF_AUTHORIZATION_HEADER,
 } from '@kilocode/uts-contracts';
 import { describe, expect, it, vi } from 'vitest';
+import { IdentityStoreError } from '../../src/db/client';
 import { developmentServiceTokens } from '../../src/dev';
 import { staffStepUpRequired, type StaffCheck } from '../../src/operator/staff';
 import { handleClearCredentialRecovery } from '../../src/recovery/clear';
@@ -49,7 +50,7 @@ type Recorded = {
 function deps(
   overrides: {
     staff?: () => Promise<StaffCheck>;
-    outcome?: ClearCredentialRecoveryOutcome | 'throws';
+    outcome?: ClearCredentialRecoveryOutcome | Error;
     published?: 'published' | 'unpublished';
   } = {}
 ) {
@@ -66,7 +67,7 @@ function deps(
         (async () => ({ status: 'ok' as const, ...STAFF, decisionBinding: BINDING })),
       record: async (input: Recorded): Promise<ClearCredentialRecoveryOutcome> => {
         recorded.push(input);
-        if (outcome === 'throws') throw new Error('connection reset');
+        if (outcome instanceof Error) throw outcome;
         return outcome;
       },
       publish: async (entries: readonly FeedEntry[]) => {
@@ -352,13 +353,67 @@ describe('the credential-recovery clear route', () => {
     }
   );
 
-  it('answers 503, not success, when the store write throws', async () => {
-    const { published, route } = deps({ outcome: 'throws' });
-    const response = await handleClearCredentialRecovery(post(TOKEN, BODY), route);
-    expect(response.status).toBe(503);
-    expect(response.headers.get('Retry-After')).toBe('5');
-    expect(await response.json()).toEqual({ error: 'temporarily_unavailable' });
-    expect(published).toEqual([]);
+  it('logs structured fields and identity context when the store write throws', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const identityError = new IdentityStoreError('permanent', {
+        sqlState: '23505',
+        constraint: 'accounts_email_key',
+        table: 'accounts',
+        systemCode: 'ECONNREFUSED',
+      });
+      const { published, route } = deps({ outcome: identityError });
+      const response = await handleClearCredentialRecovery(post(TOKEN, BODY), route);
+      expect(response.status).toBe(503);
+      expect(response.headers.get('Retry-After')).toBe('5');
+      expect(await response.json()).toEqual({ error: 'temporarily_unavailable' });
+      expect(published).toEqual([]);
+      const errors = error.mock.calls.map(([line]) => JSON.parse(String(line)));
+      expect(errors).toEqual([
+        {
+          event: 'uts.recovery.clear.record_failed',
+          operationId: OPERATION_ID,
+          subject: SUBJECT,
+          staffAccountId: STAFF.accountId,
+          staffSessionId: STAFF.sessionId,
+          error: 'IdentityStoreError',
+          failure: 'permanent',
+          sqlState: '23505',
+          constraint: 'accounts_email_key',
+          table: 'accounts',
+          systemCode: 'ECONNREFUSED',
+        },
+      ]);
+    } finally {
+      error.mockRestore();
+    }
+  });
+
+  it('logs only the error name for a generic error without leaking its message', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const { published, route } = deps({
+        outcome: new Error('row contains secret-value'),
+      });
+      const response = await handleClearCredentialRecovery(post(TOKEN, BODY), route);
+      expect(response.status).toBe(503);
+      expect(response.headers.get('Retry-After')).toBe('5');
+      expect(await response.json()).toEqual({ error: 'temporarily_unavailable' });
+      expect(published).toEqual([]);
+      const errors = error.mock.calls.map(([line]) => JSON.parse(String(line)));
+      expect(errors).toEqual([
+        {
+          event: 'uts.recovery.clear.record_failed',
+          operationId: OPERATION_ID,
+          subject: SUBJECT,
+          staffAccountId: STAFF.accountId,
+          staffSessionId: STAFF.sessionId,
+          error: 'Error',
+        },
+      ]);
+    } finally {
+      error.mockRestore();
+    }
   });
 
   it('answers 503 with a failed-publish name, not a wait, when no feed object confirmed it', async () => {

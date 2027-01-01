@@ -4,6 +4,7 @@ import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import {
+  MutationObserver,
   QueryClient,
   QueryClientProvider,
   QueryObserver,
@@ -622,6 +623,8 @@ it('starts combined profile and settings cache invalidations concurrently and aw
     trpc.agentProfiles.list.queryKey({ organizationId: undefined }),
     trpc.agentProfiles.listMetadata.queryKey({ organizationId: 'org-1' }),
     trpc.agentProfiles.listMetadata.queryKey({ organizationId: undefined }),
+    trpc.agentProfiles.listSelectorSummaries.queryKey({ organizationId: 'org-1' }),
+    trpc.agentProfiles.listSelectorSummaries.queryKey({ organizationId: undefined }),
     trpc.cloudAgentSettings.get.queryKey({ organizationId: 'org-1' }),
     trpc.agentProfiles.listRepoBindings.queryKey({ organizationId: 'org-1' }),
     trpc.organizations.cloudAgentNext.getSandboxSelectionOptions.queryKey({
@@ -696,7 +699,11 @@ function createProfileMutationClient(
     holdDeletes?: boolean;
   } = {}
 ) {
-  const calls: Array<{ path: string; input: Record<string, any> }> = [];
+  const calls: Array<{
+    path: string;
+    input: Record<string, any>;
+    context: Record<string, unknown> | undefined;
+  }> = [];
   const pendingDeletes: Array<() => void> = [];
   const client = createTRPCClient<RootRouter>({
     links: [
@@ -704,7 +711,11 @@ function createProfileMutationClient(
         observable(observer => {
           const path = opts.op.path;
           const input = opts.op.input as Record<string, any>;
-          calls.push({ path, input });
+          calls.push({
+            path,
+            input,
+            context: opts.op.context as Record<string, unknown> | undefined,
+          });
           if (path === 'agentProfiles.deleteVar' && options.failDeleteKeys?.includes(input.key)) {
             observer.error(new TRPCClientError<RootRouter>(`Could not delete ${input.key}`));
             return;
@@ -730,16 +741,22 @@ function createProfileMutationClient(
 
 function expectedProfileInvalidationKeys(
   context: 'personal' | 'organization',
-  profileId: string
+  profileId: string,
+  collection: 'vars' | 'skills' = 'vars'
 ): unknown[] {
   const trpc = createTRPCOptionsProxy<RootRouter>({ client: trpcClient, queryClient });
+  const collectionKey = (organizationId: string | undefined) =>
+    collection === 'skills'
+      ? trpc.agentProfiles.skills.queryKey({ profileId, organizationId })
+      : trpc.agentProfiles.vars.queryKey({ profileId, organizationId });
   if (context === 'personal') {
     return [
       trpc.agentProfiles.get.queryKey({ profileId, organizationId: undefined }),
       trpc.agentProfiles.overview.queryKey({ profileId, organizationId: undefined }),
-      trpc.agentProfiles.vars.queryKey({ profileId, organizationId: undefined }),
+      collectionKey(undefined),
       trpc.agentProfiles.list.queryKey({ organizationId: undefined }),
       trpc.agentProfiles.listMetadata.queryKey({ organizationId: undefined }),
+      trpc.agentProfiles.listSelectorSummaries.queryKey({ organizationId: undefined }),
       trpc.agentProfiles.listCombined.queryKey(),
       trpc.agentProfiles.listCombinedMetadata.queryKey(),
     ];
@@ -747,13 +764,32 @@ function expectedProfileInvalidationKeys(
   return [
     trpc.agentProfiles.get.queryKey({ profileId, organizationId: 'org-1' }),
     trpc.agentProfiles.overview.queryKey({ profileId, organizationId: 'org-1' }),
-    trpc.agentProfiles.vars.queryKey({ profileId, organizationId: 'org-1' }),
+    collectionKey('org-1'),
     trpc.agentProfiles.listCombined.queryKey(),
     trpc.agentProfiles.listCombinedMetadata.queryKey(),
     trpc.agentProfiles.list.queryKey({ organizationId: 'org-1' }),
     trpc.agentProfiles.list.queryKey({ organizationId: undefined }),
     trpc.agentProfiles.listMetadata.queryKey({ organizationId: 'org-1' }),
     trpc.agentProfiles.listMetadata.queryKey({ organizationId: undefined }),
+    trpc.agentProfiles.listSelectorSummaries.queryKey({ organizationId: 'org-1' }),
+    trpc.agentProfiles.listSelectorSummaries.queryKey({ organizationId: undefined }),
+  ];
+}
+
+function expectedOrganizationProfileMutationSkillKeys(
+  organizationId: string,
+  profileId: string
+): unknown[] {
+  const trpc = createTRPCOptionsProxy<RootRouter>({ client: trpcClient, queryClient });
+  return [
+    trpc.agentProfiles.get.queryKey({ profileId, organizationId }),
+    trpc.agentProfiles.overview.queryKey({ profileId, organizationId }),
+    trpc.agentProfiles.skills.queryKey({ profileId, organizationId }),
+    trpc.agentProfiles.list.queryKey({ organizationId }),
+    trpc.agentProfiles.listMetadata.queryKey({ organizationId }),
+    trpc.agentProfiles.listSelectorSummaries.queryKey({ organizationId }),
+    trpc.agentProfiles.listCombined.queryKey(),
+    trpc.agentProfiles.listCombinedMetadata.queryKey(),
   ];
 }
 
@@ -955,6 +991,108 @@ it.each(['personal', 'organization'] as const)(
 );
 
 it.each(['personal', 'organization'] as const)(
+  'defers custom skill invalidation during a skill import batch and invalidates once afterward in %s context',
+  async context => {
+    const keys: unknown[] = [];
+    jest.spyOn(queryClient, 'invalidateQueries').mockImplementation((filters = {}) => {
+      keys.push(filters.queryKey);
+      return Promise.resolve();
+    });
+    const organizationId = context === 'organization' ? 'org-1' : undefined;
+    let mutations: ReturnType<typeof useProfileMutations> | undefined;
+    renderHook(() => {
+      mutations = useProfileMutations(organizationId ? { organizationId } : {});
+    });
+    if (!mutations) throw new Error('Profile mutations were not registered');
+
+    const variables = {
+      profileId: 'profile-1',
+      ...(organizationId ? { organizationId } : {}),
+      name: 'skill-a',
+      rawMarkdown: '# skill-a',
+    };
+    const endInnerBatch = mutations.beginSkillImportBatch();
+    const endOuterBatch = mutations.beginSkillImportBatch();
+    await mutations.createCustomSkill.mutateAsync(variables);
+    expect(keys).toHaveLength(0);
+
+    endInnerBatch();
+    endInnerBatch();
+    await mutations.createCustomSkill.mutateAsync({ ...variables, name: 'skill-b' });
+    expect(keys).toHaveLength(0);
+
+    endOuterBatch();
+    await mutations.invalidateProfile('profile-1', ['skills']);
+    const expected =
+      context === 'organization' && organizationId
+        ? expectedOrganizationProfileMutationSkillKeys(organizationId, 'profile-1')
+        : expectedProfileInvalidationKeys('personal', 'profile-1', 'skills');
+    expect(keys).toEqual(expected);
+
+    keys.length = 0;
+    await mutations.createCustomSkill.mutateAsync({ ...variables, name: 'skill-c' });
+    expect(keys).toEqual(expected);
+  }
+);
+
+it.each(['personal', 'organization'] as const)(
+  'sends custom skill creation outside HTTP batching in %s context',
+  async context => {
+    const { client, calls } = createProfileMutationClient();
+    trpcClient = client;
+    const organizationId = context === 'organization' ? 'org-1' : undefined;
+    let mutations: ReturnType<typeof useProfileMutations> | undefined;
+    renderHook(() => {
+      mutations = useProfileMutations(organizationId ? { organizationId } : {});
+    });
+    if (!mutations) throw new Error('Profile mutations were not registered');
+
+    await mutations.createCustomSkill.mutateAsync({
+      profileId: 'profile-1',
+      ...(organizationId ? { organizationId } : {}),
+      name: 'skill-a',
+      rawMarkdown: '# skill-a',
+    });
+
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.context).toEqual({ skipBatch: true });
+  }
+);
+
+it('defers custom skill invalidation during a skill import batch and invalidates once afterward for combined organization profiles', async () => {
+  const keys: unknown[] = [];
+  jest.spyOn(queryClient, 'invalidateQueries').mockImplementation((filters = {}) => {
+    keys.push(filters.queryKey);
+    return Promise.resolve();
+  });
+  let mutations: ReturnType<typeof useCombinedProfileMutations> | undefined;
+  renderHook(() => {
+    mutations = useCombinedProfileMutations({ organizationId: 'org-1' });
+  });
+  if (!mutations) throw new Error('Profile mutations were not registered');
+
+  const variables = {
+    profileId: 'profile-1',
+    organizationId: 'org-1',
+    name: 'skill-a',
+    rawMarkdown: '# skill-a',
+  };
+  const endBatch = mutations.beginSkillImportBatch();
+  await mutations.createCustomSkill.mutateAsync(variables);
+  await mutations.createCustomSkill.mutateAsync({ ...variables, name: 'skill-b' });
+  expect(keys).toHaveLength(0);
+
+  endBatch();
+  await mutations.invalidateProfile('profile-1', 'org-1', ['skills']);
+  const expected = expectedProfileInvalidationKeys('organization', 'profile-1', 'skills');
+  expect(keys).toEqual(expected);
+
+  keys.length = 0;
+  await mutations.createCustomSkill.mutateAsync({ ...variables, name: 'skill-c' });
+  expect(keys).toEqual(expected);
+});
+
+it.each(['personal', 'organization'] as const)(
   'returns failures in input order without invalidation when every operation fails in %s context',
   async context => {
     const { client, calls } = createProfileMutationClient({
@@ -1034,6 +1172,105 @@ it('does not issue network secret RPCs or invalidations when there are no change
   expect(invalidate).not.toHaveBeenCalled();
 });
 
+it('creates profile mutation observers lazily only for accessed keys', () => {
+  const setOptions = jest.spyOn(MutationObserver.prototype, 'setOptions');
+  const subscribe = jest.spyOn(MutationObserver.prototype, 'subscribe');
+  const mutations = renderHookResult(() => useProfileMutations());
+
+  expect(setOptions).not.toHaveBeenCalled();
+  expect(subscribe).not.toHaveBeenCalled();
+
+  const deleteMcp = mutations.deleteMcp;
+  const firstObservers = new Set(setOptions.mock.contexts);
+  expect(firstObservers.size).toBe(1);
+  expect(mutations.deleteMcp).toBe(deleteMcp);
+
+  expect(mutations.deleteSkill.isIdle).toBe(true);
+  expect(new Set(setOptions.mock.contexts).size).toBe(2);
+  expect(mutations.deleteMcp).toBe(deleteMcp);
+  expect(subscribe).not.toHaveBeenCalled();
+});
+
+it('updates accessed profile mutation state and releases observer subscriptions on unmount', async () => {
+  let finish: (() => void) | undefined;
+  trpcClient = createTRPCClient<RootRouter>({
+    links: [
+      () => () =>
+        observable(observer => {
+          finish = () => {
+            observer.next({ result: { data: { id: '00000000-0000-4000-8000-000000000001' } } });
+            observer.complete();
+          };
+        }),
+    ],
+  });
+  const setOptions = jest.spyOn(MutationObserver.prototype, 'setOptions');
+  const subscribe = jest.spyOn(MutationObserver.prototype, 'subscribe');
+  const dom = installDom();
+  const root = createRoot(dom.container);
+  let mutations: ReturnType<typeof useProfileMutations> | undefined;
+
+  function Harness() {
+    const bundle = useProfileMutations();
+    mutations = bundle;
+    const mutation = bundle.createSkillsShSkill;
+    return createElement('span', null, mutation.isPending ? 'pending' : 'idle');
+  }
+
+  try {
+    await act(async () => {
+      root.render(
+        createElement(
+          QueryClientProvider,
+          { client: queryClient },
+          createElement(TRPCProvider, {
+            trpcClient,
+            queryClient,
+            children: createElement(Harness),
+          })
+        )
+      );
+    });
+
+    expect(dom.container.textContent).toBe('idle');
+    const observers = [...new Set(setOptions.mock.contexts)] as MutationObserver<
+      unknown,
+      Error,
+      unknown,
+      unknown
+    >[];
+    expect(observers).toHaveLength(1);
+    expect(subscribe).toHaveBeenCalledTimes(1);
+    expect(observers.every(observer => observer.hasListeners())).toBe(true);
+
+    await act(async () => {
+      mutations?.createSkillsShSkill.mutate({
+        profileId: 'profile-1',
+        source: 'owner/repo@skill',
+      });
+      await new Promise<void>(resolve => setTimeout(resolve, 0));
+    });
+
+    expect(dom.container.textContent).toBe('pending');
+    expect(mutations?.createSkillsShSkill.isPending).toBe(true);
+
+    await act(async () => {
+      finish?.();
+      await new Promise<void>(resolve => setTimeout(resolve, 0));
+    });
+
+    expect(dom.container.textContent).toBe('idle');
+    expect(mutations?.createSkillsShSkill.isSuccess).toBe(true);
+
+    await act(async () => {
+      root.unmount();
+    });
+    expect(observers.every(observer => !observer.hasListeners())).toBe(true);
+  } finally {
+    dom.cleanup();
+  }
+});
+
 const updateProfileId = '00000000-0000-4000-8000-000000000001';
 const otherProfileId = '00000000-0000-4000-8000-000000000002';
 const updateOrgId = '00000000-0000-4000-8000-000000000003';
@@ -1093,11 +1330,22 @@ function seedProfileUpdateCaches(organizationId: string | undefined) {
   const matchingOverview = overviewProfile(updateProfileId, 'Original', 'Old description');
   const matchingSummary = summaryProfile(updateProfileId, 'Original', 'Old description');
   const matchingMetadata = metadataProfile(updateProfileId, 'Original', 'Old description');
+  const matchingSelectorSummary = {
+    ...matchingMetadata,
+    varCount: 2,
+    commandCount: 1,
+  };
   const otherSummary = summaryProfile(otherProfileId, 'Other', 'Other description');
   const otherMetadata = metadataProfile(otherProfileId, 'Other', 'Other description');
+  const otherSelectorSummary = {
+    ...otherMetadata,
+    varCount: 1,
+    commandCount: 0,
+  };
 
   const listData = [matchingSummary, otherSummary];
   const metadataListData = [matchingMetadata, otherMetadata];
+  const selectorSummariesData = [matchingSelectorSummary, otherSelectorSummary];
   const ownedListProfiles = [
     { ...matchingSummary, ownerType },
     { ...otherSummary, ownerType },
@@ -1152,6 +1400,7 @@ function seedProfileUpdateCaches(organizationId: string | undefined) {
     overview: trpc.agentProfiles.overview.queryKey({ profileId: updateProfileId, organizationId }),
     list: trpc.agentProfiles.list.queryKey({ organizationId }),
     listMetadata: trpc.agentProfiles.listMetadata.queryKey({ organizationId }),
+    listSelectorSummaries: trpc.agentProfiles.listSelectorSummaries.queryKey({ organizationId }),
     listCombined: trpc.agentProfiles.listCombined.queryKey({ organizationId: updateOrgId }),
     listCombinedMetadata: trpc.agentProfiles.listCombinedMetadata.queryKey({
       organizationId: updateOrgId,
@@ -1164,6 +1413,7 @@ function seedProfileUpdateCaches(organizationId: string | undefined) {
   queryClient.setQueryData(keys.overview, matchingOverview);
   queryClient.setQueryData(keys.list, listData);
   queryClient.setQueryData(keys.listMetadata, metadataListData);
+  queryClient.setQueryData(keys.listSelectorSummaries, selectorSummariesData);
   queryClient.setQueryData(keys.listCombined, combinedListData);
   queryClient.setQueryData(keys.listCombinedMetadata, combinedMetadataData);
   queryClient.setQueryData(keys.settings, settingsData);
@@ -1176,6 +1426,7 @@ function seedProfileUpdateCaches(organizationId: string | undefined) {
     matchingDetails,
     listData,
     metadataListData,
+    selectorSummariesData,
     combinedListData,
     combinedMetadataData,
     settingsData,
@@ -1252,6 +1503,20 @@ it.each([
       name: 'Renamed',
       description: 'New description',
       updatedAt: updatedDetails.updatedAt,
+    });
+
+    const updatedSelectorSummaries = queryClient.getQueryData<any[]>(
+      seeded.keys.listSelectorSummaries
+    );
+    expect(updatedSelectorSummaries?.map(profile => profile.name)).toEqual(['Other', 'Renamed']);
+    expect(updatedSelectorSummaries?.[0]).toEqual(seeded.selectorSummariesData[1]);
+    expect(updatedSelectorSummaries?.[1]).toMatchObject({
+      id: updateProfileId,
+      name: 'Renamed',
+      description: 'New description',
+      updatedAt: updatedDetails.updatedAt,
+      varCount: 2,
+      commandCount: 1,
     });
 
     const updatedCombined = queryClient.getQueryData<any>(seeded.keys.listCombined);
@@ -1359,6 +1624,15 @@ it.each([
     const updatedMetadata = queryClient.getQueryData<any[]>(seeded.keys.listMetadata);
     expect(updatedMetadata?.map(profile => profile.name)).toEqual(['Original', 'Other']);
     expect(updatedMetadata?.[0]).toMatchObject({
+      name: 'Original',
+      description: 'Description only',
+      updatedAt: updatedDetails.updatedAt,
+    });
+    const updatedSelectorSummaries = queryClient.getQueryData<any[]>(
+      seeded.keys.listSelectorSummaries
+    );
+    expect(updatedSelectorSummaries?.map(profile => profile.name)).toEqual(['Original', 'Other']);
+    expect(updatedSelectorSummaries?.[0]).toMatchObject({
       name: 'Original',
       description: 'Description only',
       updatedAt: updatedDetails.updatedAt,

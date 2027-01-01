@@ -456,6 +456,40 @@ describe('retryFailedCodeReview', () => {
     expect(mockedUpdateCheckRun).not.toHaveBeenCalled();
   });
 
+  it('publishes GitLab clone-failure guidance when closing a retried GitLab commit status', async () => {
+    mockedGetReview.mockResolvedValue(
+      makeReview({
+        status: 'failed',
+        terminal_reason: 'repository_clone_failed',
+        platform: 'gitlab',
+        platform_project_id: 42,
+        gitlab_instance_url: 'https://gitlab.com',
+      })
+    );
+
+    const result = await retryFailedCodeReview({
+      review: makeReview({
+        platform: 'gitlab',
+        platform_project_id: 42,
+        gitlab_instance_url: 'https://gitlab.com',
+      }),
+      owner: OWNER,
+      retryReason: 'automatic_recovery',
+    });
+
+    expect(result).toEqual({ outcome: 'still_failed', errorMessage: undefined });
+    expect(mockedSetCommitStatus).toHaveBeenLastCalledWith(
+      'project-token',
+      42,
+      'abc123',
+      'failed',
+      expect.objectContaining({
+        description: expect.stringContaining('GitLab integration has access'),
+      }),
+      'https://gitlab.com'
+    );
+  });
+
   it('closes the commit status of a GitLab review that did not start', async () => {
     mockedGetReview.mockResolvedValue(
       makeReview({

@@ -46,6 +46,7 @@ import {
 } from '@kilocode/db/user-soft-delete-reasons';
 import { scheduleDeviceSessionRealtimeClose } from '@/lib/auth/device-session-realtime';
 import { blockUser } from '@/lib/user/block';
+import { invalidateAccountDeduplicationCache } from '@/lib/admin/account-deduplication';
 import { evictBotInferenceTokens } from '@/lib/bot/inference-token-cache';
 import { invalidateOpenAiChatGptConnectorCache } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/connector-cache';
 import { revokeUserSessions } from '@/lib/user/session-revocation';
@@ -451,6 +452,7 @@ export const adminInternalBotUsersRouter = createTRPCRouter({
         };
       });
       if (outcome.newlyRetired || outcome.membershipsRemoved > 0) {
+        if (outcome.newlyRetired) invalidateAccountDeduplicationCache();
         invalidateOpenAiChatGptConnectorCache(input.userId);
         evictBotInferenceTokens({ subject: input.userId });
         await scheduleDeviceSessionRealtimeClose({ kiloUserId: input.userId });

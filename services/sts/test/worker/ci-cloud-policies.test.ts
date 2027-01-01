@@ -5,7 +5,7 @@ import { policyIndex } from '../../src/policy';
 import { loadPolicies } from '../../src/policy/load';
 import { bundleFolder, D53_M112_CI_BUNDLE_CARVE_OUT } from '../../src/policy/schema';
 import { CLOUD_WORKFLOW_FILES } from './cloud-workflow-files';
-import { createProvider, providerFetch, signToken, type TestProvider } from './support';
+import { providerFetch, sharedProvider, signToken, type TestProvider } from './support';
 
 // The shipped Kilo-Org/cloud CI bundle policies, checked against the exact GitHub Actions identities
 // their workflows present. Kilo-Org/cloud issues the immutable subject format.
@@ -603,7 +603,7 @@ function claims(
 async function fixture(environment: StsEnvironment): Promise<{
   verify: (claims: Record<string, string>) => Promise<VerifyOutcome>;
 }> {
-  const github: TestProvider = await createProvider(GITHUB_ISSUER, STS_ISSUER);
+  const github: TestProvider = await sharedProvider(GITHUB_ISSUER, STS_ISSUER);
   const verifier = new IdentityVerifier({
     policies: policyIndex.all(),
     environment,

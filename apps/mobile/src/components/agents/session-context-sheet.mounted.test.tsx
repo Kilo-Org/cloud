@@ -52,6 +52,7 @@ vi.mock('@/lib/trpc', () => {
       activeSessions: { listInstances: { queryOptions: () => ({}) } },
       cliSessionsV2: {
         get: { queryOptions: () => ({}), queryKey: () => ['get'] },
+        getShareIdentity: { queryOptions: () => ({}), queryKey: () => ['getShareIdentity'] },
         share: { mutationOptions: () => ({}) },
         unshare: { mutationOptions: () => ({}) },
       },
@@ -443,6 +444,7 @@ function pressByTestID(renderer: TestRenderer.ReactTestRenderer, testID: string)
 }
 
 beforeEach(() => {
+  routerPush.mockReset();
   holder.utsUserId = undefined;
   holder.instances = [];
   holder.isPending = false;
@@ -764,12 +766,11 @@ describe('SessionContextSheet copy row values', () => {
   );
 });
 
-it('opens the release changes route for the sheet session', async () => {
+it('opens the changes route with only the session id', async () => {
   holder.utsUserId = 'fixture-user';
-  const organizationId = '00000000-0000-4000-8000-000000000001';
   const renderer = await mountSheet({
-    cloudAgentSessionId: 'workspace-fixture',
-    organizationId,
+    cloudAgentSessionId: null,
+    organizationId: '00000000-0000-4000-8000-000000000001',
   });
   pressByTestID(renderer, 'session-context-sheet-view-changes');
   await act(async () => {
@@ -779,8 +780,24 @@ it('opens the release changes route for the sheet session', async () => {
     pathname: '/(app)/session-changes/[session-id]',
     params: {
       'session-id': 'ses-123',
-      cloudAgentSessionId: 'workspace-fixture',
-      organizationId,
+    },
+  });
+});
+
+it('opens the release changes route without scope params', async () => {
+  holder.utsUserId = 'fixture-user';
+  const renderer = await mountSheet({
+    cloudAgentSessionId: 'workspace-fixture',
+    organizationId: '00000000-0000-4000-8000-000000000001',
+  });
+  pressByTestID(renderer, 'session-context-sheet-view-changes');
+  await act(async () => {
+    await Promise.resolve();
+  });
+  expect(routerPush).toHaveBeenCalledWith({
+    pathname: '/(app)/session-changes/[session-id]',
+    params: {
+      'session-id': 'ses-123',
     },
   });
 });

@@ -16,6 +16,7 @@ import { base64urlToBytes } from '@kilocode/worker-utils/base64url';
 import { readStsToken } from '@kilocode/worker-utils/sts-sender';
 import type { WebInternalAuthEnv } from '@kilocode/worker-utils/web-internal-credential';
 import type { BundleBinding, SecretsExecutionContext } from '@kilocode/secrets-client';
+import { currentTraceContext, withTraceHeaders } from './trace';
 
 /**
  * The Worker's full `STS` handle: the secret bundle and the web service-token mint. Declared
@@ -202,7 +203,10 @@ async function mintBotToken(
   }
   const response = await fetchImpl(new URL(UTS_BOT_TOKEN_PATH, issuer), {
     method: 'POST',
-    headers: { 'content-type': 'application/json', authorization: `Bearer ${credential.token}` },
+    headers: withTraceHeaders(
+      { 'content-type': 'application/json', authorization: `Bearer ${credential.token}` },
+      currentTraceContext()
+    ),
     body: JSON.stringify({ account: userId, audience, scope }),
     signal: AbortSignal.timeout(10_000),
     redirect: 'manual',

@@ -74,7 +74,7 @@ const ALLOWED_NON_DISPLAY: Readonly<Record<string, string>> = {
   'components/agents/markdown-html-tree.ts': 'HTML tag-name comparison',
   'components/agents/markdown-image.tsx': 'hostname comparison',
   'components/agents/markdown-image-chips.tsx': 'hostname comparison',
-  'components/agents/markdown-link-confirm.ts': 'hostname comparison',
+  'components/agents/markdown-link-url.ts': 'URL scheme/hostname comparison',
   'components/agents/new-session-repository-state.ts': 'repository host comparison',
   'components/agents/new-session-prefill.ts': 'repo host comparison',
   'components/agents/session-preview-polling.ts': 'terminal session status comparison',

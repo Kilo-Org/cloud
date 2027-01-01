@@ -7,6 +7,8 @@ import {
 } from '@kilocode/sts-contracts';
 import cloudflareCatalog from './policy/cloudflare-catalog.json';
 
+export { GITHUB_APP_TOKEN_REQUEST_MAX_BODY_BYTES } from '@kilocode/sts-contracts';
+
 /** Refresher cadence: one read of each manager folder every four minutes (design 4.4). */
 export const REFRESH_INTERVAL_MS = 4 * 60 * 1000;
 
@@ -15,6 +17,14 @@ export const STALE_AFTER_MS = 2 * REFRESH_INTERVAL_MS;
 
 /** A retained last-good value stops serving after this long; its name is served missing instead. */
 export const RETAINED_LAST_GOOD_MAX_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Most often a conditional (304) revalidation may add a `bundle.delivered` audit row per
+ * ETag: a long-lived client that only ever revalidates stays visible to the secret-CRUD
+ * delete gate's 720 h zero-read proof (which reads those rows) at near-zero audit volume,
+ * instead of leaving only a per-minute counter no gate can see.
+ */
+export const REVALIDATION_AUDIT_INTERVAL_MS = 24 * 60 * 60 * 1000;
 
 /**
  * A stored manager read this young fills an empty bundle object without a new read. One minute
@@ -119,6 +129,13 @@ export const PRUNE_INTERVAL_MS = 6 * 60 * 60 * 1000;
 
 /** A failed audit append refuses the read; the caller retries after this many seconds. */
 export const AUDIT_RETRY_AFTER_SECONDS = 30;
+
+/** A 429 without a readable `Retry-After` still asks STS to wait this long. */
+export const RATE_LIMITED_DEFAULT_WAIT_MS = 60_000;
+
+/** Upper bound on an upstream `Retry-After` hint, in seconds and milliseconds. */
+export const RETRY_AFTER_CAP_SECONDS = 3_600;
+export const RETRY_AFTER_CAP_MS = RETRY_AFTER_CAP_SECONDS * 1_000;
 
 /**
  * Bound on one DenialDO.record RPC, including minting its capability token. A stalled object
@@ -330,19 +347,6 @@ export const KILO_INFRA_GITHUB_APP_PRIVATE_KEY_SECRET = 'KILO_INFRA_GITHUB_APP_P
 export const DB_MIGRATION_ISSUER_APP_PASSWORD_SECRET = 'DB_MIGRATION_ISSUER_APP_PASSWORD';
 export const DB_MIGRATION_ISSUER_UTS_PASSWORD_SECRET = 'DB_MIGRATION_ISSUER_UTS_PASSWORD';
 
-export const MINTING_SECRET_NAMES: readonly string[] = [
-  CLOUDFLARE_MINTING_TOKEN_SECRET,
-  GITHUB_APP_PRIVATE_KEY_SECRET,
-  KWF_READONLY_APP_PRIVATE_KEY_SECRET,
-  KWF_PUBLISHER_APP_PRIVATE_KEY_SECRET,
-  KILOCODE_RELEASE_COMMITTER_APP_PRIVATE_KEY_SECRET,
-  KILO_ENV_SYNC_APP_PRIVATE_KEY_SECRET,
-  KILO_KWF_GH_RUNNER_APP_PRIVATE_KEY_SECRET,
-  KILO_INFRA_GITHUB_APP_PRIVATE_KEY_SECRET,
-  DB_MIGRATION_ISSUER_APP_PASSWORD_SECRET,
-  DB_MIGRATION_ISSUER_UTS_PASSWORD_SECRET,
-];
-
 /**
  * The GitHub Apps STS signs installation tokens for, by the policy's name. `clientId` is the App's
  * public client id and the JWT's `iss`; `owner` and `slug` bind the resolved installation to this
@@ -396,6 +400,13 @@ export const GITHUB_APP_INSTALLATIONS = {
 export type GithubAppInstallationConfig =
   (typeof GITHUB_APP_INSTALLATIONS)[keyof typeof GITHUB_APP_INSTALLATIONS];
 
+export const MINTING_SECRET_NAMES: readonly string[] = [
+  CLOUDFLARE_MINTING_TOKEN_SECRET,
+  ...Object.values(GITHUB_APP_INSTALLATIONS).map(installation => installation.privateKeySecret),
+  DB_MIGRATION_ISSUER_APP_PASSWORD_SECRET,
+  DB_MIGRATION_ISSUER_UTS_PASSWORD_SECRET,
+];
+
 /** Bound on one GitHub API request. */
 export const GITHUB_FETCH_TIMEOUT_MS = 8_000;
 
@@ -410,9 +421,6 @@ export const GITHUB_APP_TOKEN_OBJECT_DEADLINE_MS = 30_000;
 
 /** A failed mint: the caller retries after this many seconds. */
 export const GITHUB_APP_TOKEN_RETRY_AFTER_SECONDS = 30;
-
-/** A GitHub App token request body is a repository and permission subset; above this it is refused. */
-export const GITHUB_APP_TOKEN_REQUEST_MAX_BODY_BYTES = 4 * 1024;
 
 /** A mint row stays this long: the hourly limit is the only reader. */
 export const GITHUB_APP_TOKEN_ROW_RETENTION_MS = 60 * 60 * 1000;
@@ -520,32 +528,10 @@ export const CLOUDFLARE_DEPLOY_PINS: CloudflareDeployPins = {
   // Proved live on 2026-12-08 (Step 08 IMP-05, `exec-github-cf-live-proof.md` section 5): the
   // `/tokens/permission_groups` ids `POST /tokens` accepts, and the nested resource shape.
   scriptsWriteGroupId: CLOUDFLARE_DEPLOY_PERMISSION_GROUPS.workersScriptsWrite.id,
-  perWorkerScriptsGroup: {
-    id: '7e79ec33834341f28dd431ab73884400', // Individual Workers Editor
-    name: 'Individual Workers Editor',
-  },
-  // The immutable production script tags of the six dedicated deploy policies
-  // (`policy/ci-deploy-{sts,uts,uts-feed,audit-relay,internal-read-proxy,cloud-agent-next}.yaml`). No staging deploy policies exist.
-  reservedScriptTags: {
-    '1c85818c62ee49379f27b2592db9330a': { script: 'sts', ownerWorkload: 'ci-deploy-sts' },
-    b9f7077af4ae4addbe235d82385fe75f: { script: 'uts', ownerWorkload: 'ci-deploy-uts' },
-    '944c7e786101476f93d024c78517d17b': {
-      script: 'uts-feed',
-      ownerWorkload: 'ci-deploy-uts-feed',
-    },
-    '154c59e51d944e0bbd17e07a3eb5e334': {
-      script: 'audit-relay',
-      ownerWorkload: 'ci-deploy-audit-relay',
-    },
-    cec5847b0e364a1389272729d561a5cf: {
-      script: 'internal-read-proxy',
-      ownerWorkload: 'ci-deploy-internal-read-proxy',
-    },
-    c9d11be997b14c28934f5ba5161bfa96: {
-      script: 'cloud-agent-next',
-      ownerWorkload: 'ci-deploy-cloud-agent-next',
-    },
-  },
+  // `perWorkerScriptsGroup` (Individual Workers Editor) and the immutable production script tags
+  // of the six dedicated deploy policies live in `policy/cloudflare-catalog.json`.
+  perWorkerScriptsGroup: cloudflareCatalog.perWorkerScriptsGroup,
+  reservedScriptTags: cloudflareCatalog.reservedScriptTags,
 };
 
 /**

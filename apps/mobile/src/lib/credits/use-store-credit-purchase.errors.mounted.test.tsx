@@ -7,7 +7,6 @@
  */
 
 import { createElement } from 'react';
-import { toast } from 'sonner-native';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { renderWithProviders } from '@/test/render-with-providers';
@@ -20,8 +19,17 @@ import {
   useInlinePurchaseErrorOwnership,
 } from './use-store-credit-purchase';
 
-vi.mock('sonner-native', () => ({
-  toast: { error: vi.fn(), info: vi.fn(), success: vi.fn() },
+const mockedToasts = vi.hoisted(() => ({
+  error: vi.fn(),
+  info: vi.fn(),
+  success: vi.fn(),
+}));
+const announceForAccessibility = vi.hoisted(() => vi.fn());
+
+vi.mock('sonner-native', () => ({ toast: mockedToasts }));
+
+vi.mock('react-native', () => ({
+  AccessibilityInfo: { announceForAccessibility },
 }));
 
 vi.mock('expo-iap', () => ({
@@ -57,7 +65,8 @@ describe('useInlinePurchaseErrorOwnership', () => {
     try {
       showDedupedPurchaseError(CREDIT_PURCHASE_FAILED_KEY);
 
-      expect(toast.error).not.toHaveBeenCalled();
+      expect(mockedToasts.error).not.toHaveBeenCalled();
+      expect(announceForAccessibility).not.toHaveBeenCalled();
     } finally {
       unmount();
     }
@@ -66,13 +75,16 @@ describe('useInlinePurchaseErrorOwnership', () => {
   it('toasts the failure once no inline error owner is mounted', async () => {
     const unmount = await mountInlineErrorOwner();
     showDedupedPurchaseError(CREDIT_PURCHASE_FAILED_KEY);
-    expect(toast.error).not.toHaveBeenCalled();
+    expect(mockedToasts.error).not.toHaveBeenCalled();
+    expect(announceForAccessibility).not.toHaveBeenCalled();
 
     unmount();
     showDedupedPurchaseError(CREDIT_PURCHASE_FAILED_KEY);
 
-    expect(toast.error).toHaveBeenCalledTimes(1);
-    expect(toast.error).toHaveBeenCalledWith(CREDIT_PURCHASE_FAILED_KEY);
+    expect(mockedToasts.error).toHaveBeenCalledTimes(1);
+    expect(mockedToasts.error).toHaveBeenCalledWith(CREDIT_PURCHASE_FAILED_KEY, undefined);
+    expect(announceForAccessibility).toHaveBeenCalledTimes(1);
+    expect(announceForAccessibility).toHaveBeenCalledWith(CREDIT_PURCHASE_FAILED_KEY);
   });
 
   it('keeps the toast suppressed until every mounted owner has unmounted', async () => {
@@ -80,19 +92,23 @@ describe('useInlinePurchaseErrorOwnership', () => {
     const unmountSecond = await mountInlineErrorOwner();
     try {
       showDedupedPurchaseError(CREDIT_PURCHASE_FAILED_KEY);
-      expect(toast.error).not.toHaveBeenCalled();
+      expect(mockedToasts.error).not.toHaveBeenCalled();
+      expect(announceForAccessibility).not.toHaveBeenCalled();
 
       // One owner leaves; the other still renders the failure inline.
       unmountFirst();
       showDedupedPurchaseError(CREDIT_PURCHASE_FAILED_KEY);
-      expect(toast.error).not.toHaveBeenCalled();
+      expect(mockedToasts.error).not.toHaveBeenCalled();
+      expect(announceForAccessibility).not.toHaveBeenCalled();
     } finally {
       unmountSecond();
     }
 
     showDedupedPurchaseError(CREDIT_PURCHASE_FAILED_KEY);
 
-    expect(toast.error).toHaveBeenCalledTimes(1);
-    expect(toast.error).toHaveBeenCalledWith(CREDIT_PURCHASE_FAILED_KEY);
+    expect(mockedToasts.error).toHaveBeenCalledTimes(1);
+    expect(mockedToasts.error).toHaveBeenCalledWith(CREDIT_PURCHASE_FAILED_KEY, undefined);
+    expect(announceForAccessibility).toHaveBeenCalledTimes(1);
+    expect(announceForAccessibility).toHaveBeenCalledWith(CREDIT_PURCHASE_FAILED_KEY);
   });
 });

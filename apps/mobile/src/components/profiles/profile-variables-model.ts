@@ -8,6 +8,8 @@
  * edit applies.
  */
 
+import { isReservedEnvironmentKey } from '@kilocode/app-shared/agent-profile';
+
 import {
   cleanVariableKey,
   isReservedVariableKey,
@@ -85,6 +87,13 @@ export const NETWORK_SECRET_MAX_HOSTS = 10;
 export const NETWORK_SECRET_MAX_KEY_LENGTH = 128;
 export const NETWORK_SECRET_MAX_VALUE_LENGTH = 8192;
 const NETWORK_SECRET_MAX_HOST_LENGTH = 253;
+/**
+ * Placeholders the server refuses as a network secret value, mirrored from
+ * `MASKED_SECRET_VALUE` and `ENVIRONMENT_SECRET_PLACEHOLDER` in
+ * `@kilocode/cloud-agent-profile`.
+ */
+const NETWORK_SECRET_MASKED_VALUE = '\u2022\u2022\u2022\u2022';
+const NETWORK_SECRET_PLACEHOLDER_VALUE = '<unchanged>';
 
 /** A network secret input, from the sheet. */
 type NetworkSecretInput = Readonly<{
@@ -98,10 +107,12 @@ export type NetworkSecretInputError =
   | 'key-empty'
   | 'key-too-long'
   | 'key-invalid'
+  | 'key-reserved'
   | 'key-scm'
   | 'value-empty'
   | 'value-too-long'
   | 'value-invalid'
+  | 'value-masked'
   | 'hosts-empty'
   | 'hosts-too-many'
   | 'host-too-long'
@@ -176,7 +187,14 @@ function isValidNetworkSecretHost(host: string): boolean {
   if (labels.length < 2 || labels.some(label => !DNS_LABEL_PATTERN.test(label))) {
     return false;
   }
-  return !IPV4_PATTERN.test(host);
+  if (IPV4_PATTERN.test(host)) {
+    return false;
+  }
+  try {
+    return new URL(`https://${host}`).hostname === host;
+  } catch {
+    return false;
+  }
 }
 
 function isForbiddenNetworkSecretHost(host: string): boolean {
@@ -208,6 +226,9 @@ export function validateNetworkSecretInput(
   if (!NETWORK_SECRET_KEY_PATTERN.test(key)) {
     return 'key-invalid';
   }
+  if (isReservedEnvironmentKey(key)) {
+    return 'key-reserved';
+  }
   if (NETWORK_SECRET_SCM_KEYS.has(key)) {
     return 'key-scm';
   }
@@ -221,6 +242,9 @@ export function validateNetworkSecretInput(
   }
   if (/[\r\n\0]/.test(value)) {
     return 'value-invalid';
+  }
+  if (value === NETWORK_SECRET_MASKED_VALUE || value === NETWORK_SECRET_PLACEHOLDER_VALUE) {
+    return 'value-masked';
   }
 
   const allowedHosts = input.allowedHosts;

@@ -1,6 +1,5 @@
 import { TRPCError } from '@trpc/server';
-import { and, asc, desc, eq, inArray, isNotNull, ne, sql } from 'drizzle-orm';
-import pLimit from 'p-limit';
+import { and, asc, desc, eq, inArray, isNotNull, ne, or, sql } from 'drizzle-orm';
 import * as z from 'zod';
 import {
   user_deletion_activity,
@@ -17,7 +16,6 @@ import {
   UserDeletionStepKey,
   UserDeletionStepStatus,
 } from '@kilocode/db/schema-types';
-import { createSoftDeletedEmail } from '@kilocode/db/user-soft-delete-reasons';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { adminProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import {
@@ -45,10 +43,9 @@ import {
   cancelPendingDeletionRequest,
   enqueueUserDeletionTargets,
 } from '@/lib/user/deletion-queue/deletion-enqueue';
-import { normalizeDeletionEmail } from '@/lib/user/deletion-queue/deletion-intake';
 import { hmacDeletionEmail } from '@/lib/user/deletion-queue/deletion-hmac';
 import {
-  enqueueHistoricalUserDeletion,
+  enqueueHistoricalUserDeletions,
   previewHistoricalUserDeletions,
   type BackfillResult,
 } from '@/lib/user/deletion-queue/deletion-legacy-backfill';
@@ -173,7 +170,6 @@ const ReplaceCredentialInputSchema = z.object({
 });
 
 const COMPLETED_WINDOW_DAYS = 7;
-const HISTORICAL_SUBMIT_CONCURRENCY = 5;
 
 type ListTab = DeletionQueueTab;
 type HistoricalUserResult = { userId: string } & (BackfillResult | { status: 'failed' });
@@ -183,41 +179,15 @@ async function processHistoricalUsers(params: {
   adminUserId: string;
   execute: boolean;
 }): Promise<HistoricalUserResult[]> {
-  // Case variants share a normalized synthetic-email advisory lock, so group
-  // them to run sequentially in input order. Distinct groups still run
-  // concurrently; each user keeps its own isolated transaction.
-  const groups = new Map<string, Array<{ index: number; userId: string }>>();
-  params.userIds.forEach((userId, index) => {
-    const lockKey = normalizeDeletionEmail(createSoftDeletedEmail(userId));
-    const group = groups.get(lockKey);
-    if (group) {
-      group.push({ index, userId });
-    } else {
-      groups.set(lockKey, [{ index, userId }]);
-    }
+  const results = await enqueueHistoricalUserDeletions({
+    userIds: params.userIds,
+    adminUserId: params.adminUserId,
+    execute: params.execute,
   });
-
-  const results = new Array<HistoricalUserResult>(params.userIds.length);
-  const limit = pLimit(HISTORICAL_SUBMIT_CONCURRENCY);
-  await Promise.all(
-    [...groups.values()].map(group =>
-      limit(async () => {
-        for (const { index, userId } of group) {
-          try {
-            const result = await enqueueHistoricalUserDeletion({
-              userId,
-              adminUserId: params.adminUserId,
-              execute: params.execute,
-            });
-            results[index] = { userId, ...result };
-          } catch {
-            results[index] = { userId, status: 'failed' };
-          }
-        }
-      })
-    )
-  );
-  return results;
+  return results.map((result, index) => ({
+    userId: params.userIds[index],
+    ...result,
+  }));
 }
 
 function statusCounts(results: readonly { status: string }[]): Record<string, number> {
@@ -646,32 +616,32 @@ export const adminUserDeletionQueueRouter = createTRPCRouter({
   }),
 
   summary: adminProcedure.query(async () => {
-    const count = async (condition: ReturnType<typeof tabCondition>) => {
-      const [row] = await readDb
-        .select({ count: sql<number>`count(*)::int` })
-        .from(user_deletion_requests)
-        .where(condition);
-      return Number(row?.count ?? 0) || 0;
-    };
+    const completedCondition = and(
+      eq(user_deletion_requests.status, UserDeletionRequestStatus.Completed),
+      sql`${user_deletion_requests.completed_at} >= now() - interval '7 days'`
+    );
+    const summaryFlags = readDb
+      .select({
+        queued: sql<boolean>`${tabCondition('open')}`.as('queued'),
+        needsAttention: sql<boolean>`${tabCondition('needs_attention')}`.as('needs_attention'),
+        completed: sql<boolean>`${completedCondition}`.as('completed'),
+      })
+      .from(user_deletion_requests)
+      .where(or(ACTIVE_STATUS_CONDITION, completedCondition))
+      .as('summary_flags');
 
-    const [queued, needsAttention, [completed]] = await Promise.all([
-      count(tabCondition('open')),
-      count(tabCondition('needs_attention')),
-      readDb
-        .select({ count: sql<number>`count(*)::int` })
-        .from(user_deletion_requests)
-        .where(
-          and(
-            eq(user_deletion_requests.status, UserDeletionRequestStatus.Completed),
-            sql`${user_deletion_requests.completed_at} >= now() - interval '7 days'`
-          )
-        ),
-    ]);
+    const [row] = await readDb
+      .select({
+        queued: sql<number>`count(*) FILTER (WHERE ${summaryFlags.queued})::int`,
+        needsAttention: sql<number>`count(*) FILTER (WHERE ${summaryFlags.needsAttention})::int`,
+        completedLast7Days: sql<number>`count(*) FILTER (WHERE ${summaryFlags.completed})::int`,
+      })
+      .from(summaryFlags);
 
     return {
-      queued,
-      needsAttention,
-      completedLast7Days: Number(completed?.count ?? 0) || 0,
+      queued: Number(row?.queued ?? 0) || 0,
+      needsAttention: Number(row?.needsAttention ?? 0) || 0,
+      completedLast7Days: Number(row?.completedLast7Days ?? 0) || 0,
       completedWindowDays: COMPLETED_WINDOW_DAYS,
     };
   }),

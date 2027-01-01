@@ -9,6 +9,7 @@ import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
 import { loadEffectiveMembershipRowsForUser } from '@kilocode/web-shared/lib/organizations/effective-membership';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { AUTO_ROUTING_SAVINGS_MIN_BUILD_VERSION } from '@/lib/auto-routing-usage-hourly-rollup';
 import { clearUsageCoverageCacheForTest } from '@/lib/usage-analytics/coverage';
 import {
   dimensionConditions,
@@ -332,12 +333,70 @@ describe('savingsRowSource', () => {
 });
 
 describe('savingsRead', () => {
+  const dialect = new PgDialect();
+  const statement = (savingsStart: string | null, options?: Parameters<typeof savingsRead>[2]) => {
+    const source = savingsRowSource(savingsStart)(
+      { rollup: [{ table: 'usage_hourly', ...WINDOW }], live: null },
+      () => [sql`u.user_numeric_id = 1`]
+    );
+    return dialect.sqlToQuery(savingsRead(WINDOW, savingsStart, options).statement(source));
+  };
+
+  // The daily savings read must not change when classifier charges are off.
+  test('without classifier charges, the statement is the answers and coverage read alone', () => {
+    const covered = statement(WINDOW.start);
+    expect(covered.sql).toMatch(
+      /^\n {8}SELECT 'answer' AS kind, a\.day, a\.subtask_type, a\.auto_model,\n {10}a\.answer_count, a\.answer_cost_microdollars, NULL::integer AS covered_hours\n {8}FROM \(\n/
+    );
+    expect(covered.sql).toContain(
+      ") a\n        UNION ALL\n        SELECT 'coverage', c.day, NULL, NULL, NULL, NULL, c.hours\n        FROM (\n"
+    );
+    expect(covered.sql).toMatch(/GROUP BY 1\) c\n {8}ORDER BY 1, 2, 3, 4$/);
+    expect(covered.params).toEqual([
+      WINDOW.start,
+      WINDOW.end,
+      WINDOW.start,
+      WINDOW.end,
+      AUTO_ROUTING_SAVINGS_MIN_BUILD_VERSION,
+      WINDOW.start,
+      WINDOW.end,
+      AUTO_ROUTING_SAVINGS_MIN_BUILD_VERSION,
+    ]);
+    expect(statement(null).sql).toMatch(/ORDER BY 1, 2, 3\) a\n {8}\n {8}ORDER BY 1, 2, 3, 4$/);
+    for (const text of [covered.sql, statement(null).sql]) {
+      expect(text).not.toContain('charges_microdollars');
+      expect(text).not.toContain('classifier');
+    }
+
+    const withCharges = statement(WINDOW.start, { classifierCharges: true }).sql;
+    expect(withCharges).toContain('covered_hours, NULL::bigint AS charges_microdollars');
+    expect(withCharges).toContain('c.hours, NULL, NULL\n');
+    expect(withCharges).toContain("SELECT 'classifier'");
+  });
+
+  test('answers and charges share one scoped source while coverage counts hours separately', () => {
+    for (const split of [undefined, 'mode', 'servedModel'] as const) {
+      const { sql: text } = statement(WINDOW.start, { split, classifierCharges: true });
+      const shared = text.slice(0, text.indexOf("SELECT 'answer' AS kind"));
+      expect(shared).toContain('WITH savings_rows AS MATERIALIZED');
+      expect(text.match(/FROM "auto_routing_usage_hourly" u/g)).toHaveLength(1);
+      expect(shared).toContain('u.user_numeric_id = 1');
+      expect(shared).toContain('WHERE u.auto_answer_count > 0 OR u.model_id = (');
+      expect(text.match(/FROM savings_rows u/g)).toHaveLength(2);
+      expect(text.match(/FROM "auto_routing_usage_hourly_hours" rh/g)).toHaveLength(2);
+      if (split === 'mode') expect(text).toContain('sd.mode_id = u.mode_id');
+      if (split === 'servedModel') expect(text).toContain('sd.usage_model_id = u.model_id');
+    }
+  });
+
   const render = (split?: 'mode' | 'servedModel') => {
     const source = savingsRowSource(WINDOW.start)(
       { rollup: [{ table: 'usage_hourly', ...WINDOW }], live: null },
       () => []
     );
-    return new PgDialect().sqlToQuery(savingsRead(WINDOW, WINDOW.start, split).statement(source));
+    return new PgDialect().sqlToQuery(
+      savingsRead(WINDOW, WINDOW.start, { split }).statement(source)
+    );
   };
 
   test('without a split, the daily statement has no label column and no split join', () => {

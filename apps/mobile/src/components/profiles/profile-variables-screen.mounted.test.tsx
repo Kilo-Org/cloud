@@ -76,7 +76,10 @@ vi.mock('@/lib/hooks/use-can-manage-profiles', () => ({
 
 vi.mock('@/lib/hooks/use-agent-profiles', () => ({
   useAgentProfileVars: () => h.query,
-  useAgentProfileOverview: () => ({ data: { name: 'Team profile' } }),
+  useAgentProfileMetadataList: () => ({
+    profiles: [{ id: 'profile-1', name: 'Team profile' }],
+    isLoading: false,
+  }),
   useAgentProfileMutations: () => h.mutations,
 }));
 vi.mock('sonner-native', () => ({ toast: { error: h.error } }));
@@ -205,10 +208,15 @@ describe('ProfileVariablesScreen', () => {
     Object.assign(h.mutations.deleteVar, { isPending: false });
   });
 
-  it('loading: renders skeletons and no rows', async () => {
+  it('loading: renders segmented skeletons and no rows', async () => {
     const { renderer, unmount } = await mountScreen();
 
     expect(findAll(renderer.root, 'Skeleton').length).toBeGreaterThan(0);
+    expect(
+      findAll(renderer.root, 'Section').some(
+        node => node.props.label === i18n.t('profiles.networkSecrets.title')
+      )
+    ).toBe(true);
     expect(findAll(renderer.root, 'FormField')).toHaveLength(0);
 
     unmount();
@@ -266,7 +274,7 @@ describe('ProfileVariablesScreen', () => {
     // The renderer keeps host props untyped; the stub's props are the screen's own.
     const queryError = findOne(renderer.root, 'QueryError').props as RenderedQueryError;
     expect(queryError.variant).toBe('server');
-    expect(queryError.title).toBe("Couldn't load profiles");
+    expect(queryError.title).toBe("Couldn't load environment variables");
     expect(typeof queryError.onRetry).toBe('function');
     act(() => {
       queryError.onRetry?.();
@@ -1192,10 +1200,18 @@ describe('ProfileVariablesScreen network secrets', () => {
 
     const { renderer, unmount } = await mountScreen();
     expect(findPressable(renderer.root, 'API_KEY')).toBeDefined();
-    expect(findOne(renderer.root, 'RowFrame').props.title).toBe('NPM_TOKEN');
-    expect(findOne(renderer.root, 'RowFrame').props.subtitle).toMatchObject({
+    const row = findOne(renderer.root, 'RowFrame');
+    expect(row.props.title).toBe('NPM_TOKEN');
+    expect(row.props.subtitle).toMatchObject({
       text: 'registry.npmjs.org',
+      hiddenFromAccessibility: true,
     });
+    expect(row.props.contentAccessibilityLabel).toBe(
+      [
+        i18n.t('profiles.networkSecrets.editNamed', { key: networkRow.key }),
+        'registry.npmjs.org',
+      ].join(', ')
+    );
     unmount();
   });
 
@@ -1245,10 +1261,21 @@ describe('ProfileVariablesScreen network secrets', () => {
     h.query.data = networkVars([networkRow]);
 
     const { renderer, unmount } = await mountScreen();
-    pressPressable(renderer.root, `Replace network secret ${networkRow.key}`);
+    pressPressable(
+      renderer.root,
+      [
+        i18n.t('profiles.networkSecrets.editNamed', { key: networkRow.key }),
+        'registry.npmjs.org',
+      ].join(', ')
+    );
     expect(
       findField(renderer.root, i18n.t('profiles.networkSecrets.variableNameLabel')).props
-    ).toMatchObject({ disabled: true, defaultValue: 'NPM_TOKEN' });
+    ).toMatchObject({
+      disabled: true,
+      defaultValue: 'NPM_TOKEN',
+      className: 'bg-muted text-foreground opacity-100',
+    });
+    expect(findOne(renderer.root, 'SheetHeader').props.eyebrow).toBeUndefined();
     expect(
       findField(renderer.root, i18n.t('profiles.networkSecrets.allowedHostsLabel')).props
     ).toMatchObject({ defaultValue: 'registry.npmjs.org' });
@@ -1321,6 +1348,68 @@ describe('ProfileVariablesScreen network secrets', () => {
     unmount();
   });
 
+  it('hides an open network secret sheet when management permission is resolving', async () => {
+    h.query.data = testVars();
+
+    const { renderer, queryClient, unmount } = await mountScreen();
+    pressPressable(renderer.root, i18n.t('profiles.networkSecrets.add'));
+    expect(findAll(renderer.root, 'FormField').length).toBeGreaterThan(0);
+
+    h.permission = 'resolving';
+    act(() => {
+      rerenderScreen(renderer, queryClient);
+    });
+    expect(findAll(renderer.root, 'FormField')).toHaveLength(0);
+    unmount();
+  });
+
+  it('does not let an older in-flight save close a newly reopened sheet', async () => {
+    let resolveSave: ((value: { success: boolean }) => void) | undefined = undefined;
+    h.mutations.setVar.mutateAsync = vi.fn(
+      () =>
+        new Promise<{ success: boolean }>(resolve => {
+          resolveSave = resolve;
+        })
+    );
+    h.query.data = testVars();
+
+    const { renderer, queryClient, unmount } = await mountScreen();
+    pressPressable(renderer.root, i18n.t('profiles.networkSecrets.add'));
+    changeText(
+      renderer.root,
+      i18n.t('profiles.networkSecrets.variableNameLabel'),
+      'SENTRY_AUTH_TOKEN'
+    );
+    changeText(renderer.root, i18n.t('profiles.valueLabel'), 's3cret');
+    changeText(renderer.root, i18n.t('profiles.networkSecrets.allowedHostsLabel'), 'sentry.io');
+    pressButton(renderer.root, i18n.t('common.save'));
+    await waitFor(() => h.mutations.setVar.mutateAsync.mock.calls.length === 1);
+
+    h.mutations.setVar.isPending = true;
+    act(() => {
+      rerenderScreen(renderer, queryClient);
+    });
+    const header = findOne(renderer.root, 'SheetHeader');
+    act(() => {
+      (header.props as { onDone: () => void }).onDone();
+    });
+    expect(findAll(renderer.root, 'FormField')).toHaveLength(0);
+
+    h.mutations.setVar.isPending = false;
+    act(() => {
+      rerenderScreen(renderer, queryClient);
+    });
+    pressPressable(renderer.root, i18n.t('profiles.networkSecrets.add'));
+    expect(findAll(renderer.root, 'FormField').length).toBeGreaterThan(0);
+
+    await act(async () => {
+      resolveSave?.({ success: true });
+      await Promise.resolve();
+    });
+    expect(findAll(renderer.root, 'FormField').length).toBeGreaterThan(0);
+    unmount();
+  });
+
   it('read-only hides network add, replace and delete controls', async () => {
     h.permission = 'read-only';
     h.query.data = networkVars([networkRow]);
@@ -1334,8 +1423,11 @@ describe('ProfileVariablesScreen network secrets', () => {
     expect(labels).not.toContain(
       i18n.t('profiles.networkSecrets.deleteNamed', { key: networkRow.key })
     );
-    expect(findOne(renderer.root, 'RowFrame').props.onPress).toBeUndefined();
-    expect(findOne(renderer.root, 'RowFrame').props.trailing).toBeUndefined();
+    const row = findOne(renderer.root, 'RowFrame');
+    expect(row.props.onPress).toBeUndefined();
+    expect(row.props.trailing).toBeUndefined();
+    expect(row.props.contentAccessibilityLabel).toBeUndefined();
+    expect(row.props.subtitle).toMatchObject({ hiddenFromAccessibility: false });
     unmount();
   });
 });

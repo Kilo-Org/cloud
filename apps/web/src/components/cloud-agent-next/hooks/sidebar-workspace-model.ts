@@ -6,29 +6,56 @@ import type { SidebarWorktreeDetails, SidebarWorktreeGroup } from './sidebar-ses
 
 import type { WorkspaceChatSummary } from '@/lib/cloud-agent/workspace-read-model';
 
+type WorkspaceSessionFields = Pick<
+  StoredSession,
+  | 'sessionId'
+  | 'prompt'
+  | 'status'
+  | 'createdAt'
+  | 'updatedAt'
+  | 'lastActivityAt'
+  | 'cloudAgentSessionId'
+  | 'sessionStatus'
+  | 'sessionStatusUpdatedAt'
+  | 'latestRunFailureKind'
+  | 'latestRunTerminalAt'
+>;
+
+function buildWorkspaceStoredSession(
+  workspace: WorkspaceSummary,
+  fields: WorkspaceSessionFields
+): StoredSession {
+  return {
+    repository: extractRepoFromGitUrl(workspace.gitUrl) ?? '',
+    branch: workspace.branch,
+    worktreeId: workspace.worktreeId,
+    mode: 'code',
+    model: '',
+    messages: [],
+    createdOnPlatform: null,
+    associatedPr: workspace.pr,
+    ...fields,
+  };
+}
+
 export function workspaceChatToStoredSession(
   workspace: WorkspaceSummary,
   chat: WorkspaceChatSummary
 ): StoredSession {
-  return {
+  const matchesStatus = chat.sessionId === workspace.status.sessionId;
+  return buildWorkspaceStoredSession(workspace, {
     sessionId: chat.sessionId,
-    repository: extractRepoFromGitUrl(workspace.gitUrl) ?? '',
-    branch: workspace.branch,
-    worktreeId: workspace.worktreeId,
     prompt: getChatDisplayTitle(chat.title),
-    mode: 'code',
-    model: '',
     status: chat.cloudAgentSessionId ? 'active' : 'completed',
     createdAt: chat.createdAt,
     updatedAt: chat.updatedAt,
     lastActivityAt: chat.lastActivityAt,
-    messages: [],
     cloudAgentSessionId: chat.cloudAgentSessionId,
-    createdOnPlatform: null,
     sessionStatus: chat.sessionStatus,
     sessionStatusUpdatedAt: chat.sessionStatusUpdatedAt,
-    associatedPr: workspace.pr,
-  };
+    latestRunFailureKind: matchesStatus ? workspace.status.latestRunFailureKind : null,
+    latestRunTerminalAt: matchesStatus ? workspace.status.latestRunTerminalAt : null,
+  });
 }
 
 export function workspaceHasNavigationSession(row: WorkspaceSummary, sessionId: string) {
@@ -42,24 +69,19 @@ export function workspaceHasNavigationSession(row: WorkspaceSummary, sessionId: 
 
 export function workspaceRowRepresentativeSession(row: WorkspaceSummary): StoredSession {
   const sessionId = row.latestOpenSessionId ?? row.latestSessionId ?? row.rootSessionId ?? '';
-  return {
+  return buildWorkspaceStoredSession(row, {
     sessionId,
-    repository: extractRepoFromGitUrl(row.gitUrl) ?? '',
-    branch: row.branch,
-    worktreeId: row.worktreeId,
     prompt: getChatDisplayTitle(row.defaultTitle),
-    mode: 'code',
-    model: '',
     status: row.cloudAgentSessionId ? 'active' : 'completed',
-    messages: [],
-    cloudAgentSessionId: row.cloudAgentSessionId,
-    associatedPr: row.pr,
     createdAt: row.createdAt,
     updatedAt: row.lastActivityAt,
     lastActivityAt: row.lastActivityAt,
+    cloudAgentSessionId: row.cloudAgentSessionId,
     sessionStatus: row.sessionStatus,
     sessionStatusUpdatedAt: row.status.statusUpdatedAt,
-  };
+    latestRunFailureKind: row.status.latestRunFailureKind,
+    latestRunTerminalAt: row.status.latestRunTerminalAt,
+  });
 }
 
 export function workspaceRowToSidebarDetails(row: WorkspaceSummary): SidebarWorktreeDetails {

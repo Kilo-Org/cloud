@@ -1,20 +1,18 @@
+import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
+
 /** Cadence for the lightweight live row poll while the preview is visible. */
 export const LIVE_PREVIEW_POLL_INTERVAL_MS = 2500;
 
+type PreviewStatusOutput = inferRouterOutputs<MobileRouter>['cliSessionsV2']['getPreviewStatus'];
+
 /**
  * The fields of the polled session row that can change its header or signal
- * that the transcript has new activity. Every other field is either static or
- * unrelated to the preview.
+ * that the transcript has new activity, derived from the API contract. Every
+ * other field is either static or unrelated to the preview. Fields beyond
+ * `status` stay optional so helpers accept partial rows.
  */
-export type SessionPreviewLiveRow = {
-  status: string | null;
-  status_updated_at?: string | null;
-  last_activity_at?: string | null;
-  updated_at?: string | null;
-  total_cost_microdollars?: number | null;
-  latest_run_status?: string | null;
-  latest_run_terminal_at?: string | null;
-};
+export type SessionPreviewLiveRow = Pick<PreviewStatusOutput, 'status'> &
+  Partial<Omit<PreviewStatusOutput, 'status'>>;
 
 const TERMINAL_SESSION_STATUSES = new Set([
   'completed',
@@ -42,6 +40,10 @@ export function isTerminalLiveRow(row: Pick<SessionPreviewLiveRow, 'status'> | u
 /**
  * Stable identity for the row fields that can change the preview. A row poll
  * that returns the same key carries no new work for the transcript.
+ *
+ * `total_cost_microdollars` is intentionally excluded: the preview header reads
+ * it directly from the polled row, so a cost-only update renders without any
+ * transcript work.
  */
 export function liveRowActivityKey(row: SessionPreviewLiveRow | undefined): string | null {
   if (row === undefined) {
@@ -52,19 +54,17 @@ export function liveRowActivityKey(row: SessionPreviewLiveRow | undefined): stri
     row.status_updated_at ?? null,
     row.last_activity_at ?? null,
     row.updated_at ?? null,
-    row.total_cost_microdollars ?? null,
-    row.latest_run_status ?? null,
-    row.latest_run_terminal_at ?? null,
   ]);
 }
 
-/** Non-live, hidden, and terminal previews stop polling the row. */
+/** Non-live, hidden, terminal, and errored previews stop polling the row. */
 export function liveRowPollInterval(options: {
   live: boolean;
   visible: boolean;
   row: SessionPreviewLiveRow | undefined;
+  hasError?: boolean;
 }): number | false {
-  if (!options.live || !options.visible || isTerminalLiveRow(options.row)) {
+  if (!options.live || !options.visible || options.hasError || isTerminalLiveRow(options.row)) {
     return false;
   }
   return LIVE_PREVIEW_POLL_INTERVAL_MS;

@@ -78,6 +78,29 @@ const CREDENTIAL_QUALIFIER_WINDOW = Math.max(
 // prefix match except for its `tokeniz*` morphological derivatives.
 const TOKEN_START_EXCLUDED_WORDS: Record<string, true> = { pass: true, key: true };
 
+/**
+ * Canonical, unflagged regex sources for provider credential tokens. Callers
+ * compile them with their own flags: `g` for `.replace()` in redactors and no
+ * flags for `.test()` in the env-config guard, so a stateful `lastIndex` is never
+ * shared across calls. Keep this module dependency-free and runtime-neutral.
+ */
+export const PROVIDER_TOKEN_PATTERN_SOURCES = {
+  jwt: String.raw`\beyJ(?:[A-Za-z0-9_]|-(?!eyJ))+(?:\.[A-Za-z0-9_-]*){2,4}`,
+  openaiAnthropic: String.raw`\bsk-[A-Za-z0-9_-]{20,}`,
+  githubToken: String.raw`\bgh[pousr]_[A-Za-z0-9]{20,}`,
+  githubFineGrainedPat: String.raw`\bgithub_pat_[A-Za-z0-9_]{20,}`,
+  slackToken: String.raw`\bxox[a-z]-[A-Za-z0-9-]{10,}`,
+  stripeKey: String.raw`\b[rs]k_(?:live|test)_[A-Za-z0-9]{16,}`,
+  stripeWebhookSecret: String.raw`\bwhsec_[A-Za-z0-9+/=]{16,}`,
+  gitlabPat: String.raw`\bglpat-[A-Za-z0-9_-]{20,}`,
+  googleOAuthToken: String.raw`\bya29\.[A-Za-z0-9_-]{20,}`,
+  googleApiKey: String.raw`\bAIza[A-Za-z0-9_-]{30,}`,
+  googleAuthKey: String.raw`\bAQ\.[A-Za-z0-9_-]{20,}`,
+  npmToken: String.raw`\bnpm_[A-Za-z0-9]{36}\b`,
+  sentryUserToken: String.raw`\bsntryu_[A-Fa-f0-9]{64}\b`,
+  awsAccessKeyId: String.raw`\b(?:AKIA|ASIA|ABIA|ACCA|AGPA|AIDA|AIPA|ANPA|ANVA|APKA|AROA)[A-Z0-9]{16}\b`,
+} as const;
+
 export function splitCredentialKeyTokens(key: string): string[] {
   return key
     .replace(/([a-z0-9])([A-Z])/g, '$1 $2')

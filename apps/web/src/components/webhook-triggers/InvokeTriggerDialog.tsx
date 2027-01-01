@@ -31,6 +31,7 @@ export const InvokeTriggerDialog = memo(function InvokeTriggerDialog({
 }: InvokeTriggerDialogProps) {
   const [isConfirming, setIsConfirming] = useState(false);
   const confirmationInFlightRef = useRef(false);
+  const openerRef = useRef<HTMLElement | null>(null);
   const isPending = isConfirming || isInvoking;
 
   const handleOpenChange = useCallback(
@@ -59,6 +60,32 @@ export const InvokeTriggerDialog = memo(function InvokeTriggerDialog({
     <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogContent
         showCloseButton={!isPending}
+        onOpenAutoFocus={() => {
+          const active = document.activeElement;
+          if (
+            active &&
+            active !== document.body &&
+            active !== document.documentElement &&
+            typeof (active as HTMLElement).focus === 'function'
+          ) {
+            openerRef.current = active as HTMLElement;
+          }
+        }}
+        onCloseAutoFocus={event => {
+          const opener = openerRef.current;
+          openerRef.current = null;
+          if (
+            !opener ||
+            !opener.isConnected ||
+            opener === document.body ||
+            opener === document.documentElement ||
+            Boolean((opener as { disabled?: unknown }).disabled)
+          ) {
+            return;
+          }
+          event.preventDefault();
+          opener.focus();
+        }}
         onEscapeKeyDown={event => {
           if (isPending) event.preventDefault();
         }}

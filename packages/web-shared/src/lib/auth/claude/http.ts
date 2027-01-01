@@ -14,10 +14,11 @@ export async function fetchClaudeWithRetry(
   url: string,
   init: () => Promise<RequestInit>,
   retryableStatus: (status: number) => boolean,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  fetchImpl: typeof fetch = fetch
 ): Promise<Response> {
   for (let attempt = 1; attempt <= CLAUDE_RETRY_MAX_ATTEMPTS; attempt++) {
-    const response = await fetch(url, { ...(await init()), signal, redirect: 'manual' });
+    const response = await fetchImpl(url, { ...(await init()), signal, redirect: 'manual' });
     if (attempt === CLAUDE_RETRY_MAX_ATTEMPTS || !retryableStatus(response.status)) return response;
     const retryAfter = response.headers.get('retry-after');
     const delay =

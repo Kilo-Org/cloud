@@ -151,7 +151,17 @@ beforeAll(async () => {
     request.on('end', async () => {
       if (pathname === '/api/openrouter/models') {
         response.writeHead(200, { 'Content-Type': 'application/json' });
-        response.end(JSON.stringify({ data: [] }));
+        response.end(
+          JSON.stringify({
+            data: [
+              { id: 'request/triage-model' },
+              { id: 'request/analysis-model' },
+              { id: 'restart/triage-model' },
+              { id: 'restart/analysis-model' },
+              { id: 'kilo-auto/efficient' },
+            ],
+          })
+        );
         return;
       }
       const parsed = JSON.parse(body || '{}') as { model?: string };

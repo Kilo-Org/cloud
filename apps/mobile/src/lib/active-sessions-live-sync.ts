@@ -231,13 +231,20 @@ export class ActiveSessionsLiveSync {
     this.kickFetch();
   }
 
-  /** False means no matching owner; canceled marks a detached owner result. */
-  async refreshNow(queryKey: QueryKey): Promise<false | { accepted: boolean; canceled?: true }> {
+  /**
+   * False means no matching owner; canceled marks a detached owner result.
+   * `attempted` marks a settled non-accepted result whose owner did start a
+   * fetch during this refresh, so the request already ran and failed.
+   */
+  async refreshNow(
+    queryKey: QueryKey
+  ): Promise<false | { accepted: boolean; canceled?: true; attempted?: true }> {
     const epoch = this.attachmentEpoch;
     if (!this.isCurrentAttachment(epoch) || hashKey(queryKey) !== hashKey(this.options.queryKey)) {
       return false;
     }
     const refresh = captureActiveSessionsQueryRefresh(this.options.queryClient, queryKey);
+    const fetchStartsBefore = this.fetchStartCount;
     this.scheduleRefresh('manual');
     // Cached-data cancellation can fulfill. Follow the replacement fetches.
     /* eslint-disable no-await-in-loop */
@@ -252,7 +259,12 @@ export class ActiveSessionsLiveSync {
     if (!this.isCurrentAttachment(epoch)) {
       return { accepted: false, canceled: true };
     }
-    return { accepted: !this.pendingReasons.has('manual') && refresh.hasAcceptedResult() };
+    if (!this.pendingReasons.has('manual') && refresh.hasAcceptedResult()) {
+      return { accepted: true };
+    }
+    return this.fetchStartCount > fetchStartsBefore
+      ? { accepted: false, attempted: true }
+      : { accepted: false };
   }
 
   async getWriteQueue(): Promise<void> {
@@ -611,7 +623,7 @@ export const refreshActiveSessionsFromPush = (): void => attachedSync?.scheduleR
 /** Returns false if no current owner handles this exact key. */
 export async function refreshActiveSessionsNow(
   queryKey: QueryKey
-): Promise<false | { accepted: boolean; canceled?: true }> {
+): Promise<false | { accepted: boolean; canceled?: true; attempted?: true }> {
   return (await attachedSync?.refreshNow(queryKey)) ?? false;
 }
 
@@ -623,7 +635,9 @@ type ActiveSessionsFallbackRefresh = {
 /**
  * Refresh one exact key through the live owner, falling back to the caller's
  * query refresh when no owner handles the key or the owner settles without an
- * accepted result and was not canceled. A stale scope never falls back.
+ * accepted result, was not canceled, and did not attempt a fetch. An owner
+ * that already fetched and failed does not trigger a duplicate fallback fetch;
+ * its pending manual reason remains for Retry. A stale scope never falls back.
  */
 export async function refreshActiveSessionsWithFallback(
   queryKey: QueryKey,
@@ -636,7 +650,7 @@ export async function refreshActiveSessionsWithFallback(
   if (!isCurrent()) {
     return false;
   }
-  if (handled === false || (!handled.accepted && !handled.canceled)) {
+  if (handled === false || (!handled.accepted && !handled.canceled && !handled.attempted)) {
     await fallback();
     return isCurrent();
   }

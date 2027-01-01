@@ -371,7 +371,9 @@
       "linkAnother": "Asociază alt furnizor",
       "linkAnotherSubtitle": "Deschide pagina conturilor conectate pe kilo.ai",
       "emptyTitle": "Nicio metodă de autentificare",
-      "emptyDescription": "Asociază un furnizor pentru a te autentifica prin el."
+      "emptyDescription": "Asociază un furnizor pentru a te autentifica prin el.",
+      "manageConnectedApps": "Gestionează aplicațiile conectate",
+      "manageConnectedAppsSubtitle": "Verifică aplicațiile terțe conectate la contul tău"
     },
     "providerKeys": {
       "title": "Chei de furnizor",
@@ -452,7 +454,23 @@
         "loadFailed": "Această setare nu a putut fi încărcată.",
         "personalDescriptionEnabled": "Cererile pe care cheile tale BYOK, conexiunea ChatGPT sau legătura Claude nu le pot deservi (limitate de rată, cotă epuizată sau eșuate) continuă pe furnizorii proprii ai Kilo și sunt debitate din creditele tale Kilo.",
         "personalDescriptionDisabled": "Cererile pe care cheile tale BYOK, conexiunea ChatGPT sau legătura Claude nu le pot deservi (limitate de rată, cotă epuizată sau eșuate) eșuează în schimb cu o eroare. Creditele tale Kilo nu sunt niciodată folosite pentru ele."
-      }
+      },
+      "catalogMode": {
+        "title": "Folosește ID-uri de modele din catalogul Kilo",
+        "enableTitle": "Folosești ID-uri de modele din catalogul Kilo pentru cheia {{provider}}?",
+        "enableMessage": "Cheia va servi modele din catalogul Kilo precum moonshotai/kimi-k2.6, iar ID-urile de modele care încep cu {{prefix}} nu vor mai funcționa cu ea. Modelele fără un ID de catalog nu mai sunt disponibile prin această cheie.",
+        "enableConfirm": "Folosește ID-uri de modele din catalog",
+        "disableTitle": "Folosești ID-uri de modele ale furnizorului pentru cheia {{provider}}?",
+        "disableMessage": "Cheia nu va mai servi modele din catalogul Kilo și va servi în schimb ID-uri de modele care încep cu {{prefix}}.",
+        "disableOrgMessage": "Cheia nu va mai servi modele din catalogul Kilo și va servi în schimb ID-uri de modele care încep cu {{prefix}}. Restricțiile de modele și furnizori ale organizației nu se mai aplică cererilor prin această cheie.",
+        "disableConfirm": "Folosește ID-uri de modele ale furnizorului",
+        "enabled": "Cheia servește acum ID-uri de modele din catalogul Kilo",
+        "disabled": "Cheia servește acum ID-uri de modele ale furnizorului"
+      },
+      "priority": "Prioritate {{position}}",
+      "moveUp": "Mută {{provider}} mai sus",
+      "moveDown": "Mută {{provider}} mai jos",
+      "reordered": "{{provider}} a fost mutat la prioritatea {{position}} din {{total}}."
     },
     "dataExport": {
       "title": "Datele tale",
@@ -1395,7 +1413,10 @@
       "cancelReasonBitbucketReviewerDisabled": "Code Reviewer a fost dezactivat pentru Bitbucket, deci această revizuire a fost anulată. Activează-l din nou, apoi reia revizuirea.",
       "cancelReasonBitbucketPullRequestChanged": "Cererea de pull Bitbucket s-a modificat, deci această revizuire a fost înlocuită.",
       "cancelReasonCancelled": "Această revizuire a fost anulată.",
-      "cancelReasonInterrupted": "Această revizuire a fost întreruptă."
+      "cancelReasonInterrupted": "Această revizuire a fost întreruptă.",
+      "gitlabCredentialRejected": "GitLab a respins acreditările conectate în timp ce pregătea această revizuire.",
+      "selectAttempt": "Selectează încercarea",
+      "attemptNumber": "Încercarea {{number}}"
     },
     "reviewMemory": {
       "title": "Memoria revizuirilor",
@@ -1663,6 +1684,87 @@
       "title": "Rezolvă firele de discuție ale revizuirilor remediate",
       "githubSubtitle": "Când o revizuire ulterioară confirmă că o constatare anterioară Kilo a fost remediată, rezolvă firul de discuție al revizuirii respective. Aceasta include o revizuire manuală care publică pe pull request. Firele de discuție cu răspunsuri, firele de discuție ale altor autori și constatările fără dovezi certe rămân deschise.",
       "gitlabSubtitle": "Când o revizuire ulterioară confirmă că o constatare anterioară Kilo a fost remediată, rezolvă firul de discuție al revizuirii respective. Doar revizuirile automate rezolvă firele de discuție; o revizuire manuală le lasă deschise. Firele de discuție cu răspunsuri, firele de discuție ale altor autori și constatările fără dovezi certe rămân deschise."
+    },
+    "excludedBranches": {
+      "title": "Ramuri de bază omise",
+      "hint": "Recenzorul de cod nu va revizui automat PR-urile din aceste ramuri în niciun depozit. Numele sunt exacte și sensibile la majuscule.",
+      "fieldLabel": "Numele ramurii",
+      "placeholder": "nume-ramură",
+      "listLabel": "Ramuri omise",
+      "add": "Adaugă",
+      "remove": "Elimină {{branch}}",
+      "emptyTitle": "Nicio ramură omisă",
+      "invalid": "Folosește un nume de ramură de 1-255 de caractere, fără spații sau caractere de control.",
+      "limit": "Poți omite până la {{max}} ramuri în toate depozitele.",
+      "count_one": "{{displayCount}} ramură",
+      "count_few": "{{displayCount}} ramuri",
+      "count_other": "{{displayCount}} de ramuri"
+    },
+    "bitbucketOAuth": {
+      "title": "Conexiune Bitbucket",
+      "attentionTitle": "Accesul la Bitbucket necesită atenție",
+      "attentionOverviewDescription": "Această conexiune Bitbucket necesită atenție înainte ca depozitele să fie disponibile.",
+      "reconnectDescription": "Conexiunea OAuth Bitbucket nu poate folosi acreditările actuale. Deconectează Bitbucket de la Kilo, apoi conectează-l din nou cu OAuth.",
+      "readOnlyTitle": "Integrare de organizație doar pentru citire",
+      "readOnlyWorkspaceSelection": "Poți vedea conexiunea Bitbucket. Un proprietar al organizației sau un manager de facturare trebuie să aleagă un spațiu de lucru înainte ca accesul la depozite să fie disponibil.",
+      "readOnlyReconnect": "Poți vedea conexiunea Bitbucket. Un proprietar al organizației sau un manager de facturare trebuie să deconecteze Bitbucket și să îl reconecteze cu OAuth.",
+      "waitingOtherUserTitle": "Selecția spațiului de lucru așteaptă un alt utilizator",
+      "waitingOtherUserDescription": "Doar utilizatorul care a conectat Bitbucket poate alege spațiul de lucru. Cere-i să îl selecteze înainte ca accesul la depozite să fie disponibil.",
+      "noWorkspacesTitle": "Nu există spații de lucru Bitbucket disponibile",
+      "noWorkspacesDescription": "Deconectează Bitbucket, apoi conectează din nou OAuth cu un cont care poate accesa spațiul de lucru.",
+      "chooseWorkspaceTitle": "Alege spațiul de lucru",
+      "chooseWorkspaceDescription": "Selectează spațiul de lucru Bitbucket pe care această organizație Kilo ar trebui să îl folosească.",
+      "workspaceGroupLabel": "Spațiu de lucru Bitbucket",
+      "selectWorkspace": "Selectează spațiul de lucru",
+      "selectFailed": "Nu s-a putut selecta spațiul de lucru Bitbucket. Încearcă din nou.",
+      "manageConnection": "Gestionează conexiunea",
+      "disconnectTitle": "Deconectezi Bitbucket?",
+      "disconnectMessage": "Kilo va înceta să revizuiască PR-urile Bitbucket pentru această organizație. Poți reconecta oricând.",
+      "disconnectFailed": "Nu s-a putut deconecta Bitbucket. Încearcă din nou."
+    },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "Webhook-ul gestionat nu a putut fi eliminat automat; șterge-l în GitLab sau resincronizează webhook-urile.",
+      "followUp": "Corectează accesul sau setările proiectului în GitLab, apoi selectează-le din nou și salvează.",
+      "toast_few": "Recenzor de cod activat; {{count}} depozite au fost dezactivate. Verifică detaliile de mai jos.",
+      "toast_other": "Recenzor de cod activat; {{count}} de depozite au fost dezactivate. Verifică detaliile de mai jos.",
+      "title_few": "{{count}} depozite au fost dezactivate în timpul activării Code Reviewer",
+      "title_other": "{{count}} de depozite au fost dezactivate în timpul activării Code Reviewer",
+      "description_one": "Code Reviewer este activat pentru celelalte depozite selectate. Depozitul de mai jos nu a putut fi configurat și a fost eliminat din selecția ta:",
+      "description_few": "Code Reviewer este activat pentru celelalte depozite selectate. Depozitele de mai jos nu au putut fi configurate și au fost eliminate din selecția ta:",
+      "description_other": "Code Reviewer este activat pentru celelalte depozite selectate. Depozitele de mai jos nu au putut fi configurate și au fost eliminate din selecția ta:",
+      "toast_one": "Code Reviewer activat; {{count}} depozit a fost dezactivat. Verifică detaliile de mai jos.",
+      "title_one": "{{count}} depozit a fost dezactivat la activarea Code Reviewer"
+    },
+    "compute": {
+      "description": "Alege mașina pe care rulează fiecare revizuire a codului. $t(organization.auditLog.detail.dataCollection.followSetting) folosește resursa de calcul dedicată revizuirii.",
+      "kiloDefaultDescription": "Resurse de calcul dedicate revizuirii",
+      "rowTitle": "Alocare",
+      "rowLabel": "Calcul: {{value}}",
+      "savedUnavailable": "Alocarea de calcul salvată nu este disponibilă. Alege valoarea implicită Kilo sau altă opțiune.",
+      "loadFailed": "Nu s-au putut încărca opțiunile de resurse de calcul.",
+      "reason": {
+        "kiloHosted": "Dimensiunile containerelor găzduite de Kilo nu sunt disponibile pentru revizuirile de cod. Alege Kilo implicit sau o alocare BYOC.",
+        "unsupportedProvider": "Acest furnizor de resurse de calcul nu este disponibil pentru revizuirile de cod. Alege Kilo implicit sau o alocare BYOC suportată.",
+        "disabled": "Selectarea resurselor de calcul nu este activată pentru această organizație.",
+        "notOffered": "Această alocare de resurse de calcul nu mai este oferită."
+      }
+    },
+    "computeNotice": {
+      "fallbackTitle": "Resursele de calcul selectate nu sunt disponibile",
+      "fallbackDefaultReason": "Alocarea de calcul selectată nu este disponibilă.",
+      "fallbackRunsOnDefault": "Revizuirile codului rulează pe resursele de calcul implicite Kilo.",
+      "byocTitle": "Revizuirile codului folosesc resursele tale de calcul din cloud",
+      "byocDescription": "Fiecare revizuire a codului rulează pe {{compute}}. Furnizorul tău cloud facturează acele resurse de calcul în contul tău; creditele Kilo acoperă doar utilizarea modelelor.",
+      "errorTitle": "Tarifarea agenților Cloud nu este disponibilă",
+      "errorDescription": "Revizuirile codului folosesc agenți Cloud. Nu am putut verifica facturarea resurselor de calcul pentru acest cont.",
+      "policyTitle": "Resurse de calcul pentru revizuirea codului",
+      "policyIncluded": "Inclus",
+      "policyRollout": "Fără cost (lansare)",
+      "policyUnavailable": "Indisponibil pentru revizuirile de cod",
+      "paidTitle": "Revizuirile codului folosesc agenți Cloud cu plată",
+      "paidDescription": "Fiecare revizuire a codului folosește resursele de calcul ale agenților Cloud, o resursă cu plată.",
+      "paidUsage": "Utilizarea resurselor de calcul: {{rate}}. Costurile resurselor de calcul sunt debitate din creditele tale Kilo, separat de utilizarea modelelor.",
+      "priceUnavailable": "Prețul nu este disponibil"
     }
   },
   "securityAgent": {
@@ -2443,7 +2545,14 @@
       "manualOverrides": "Anulări manuale",
       "openSettingsToReview": "Deschide Setări pentru a revizui",
       "profileSelection": "Selectarea profilului",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Modele gratuite disponibile",
+      "eligibilityLimitedDescription": "Soldul tău este {{balance}}. Cloud Agent necesită minimum {{minimum}} pentru a folosi toate modelele; modelele gratuite și cele cu propria cheie (BYOK) rămân disponibile.",
+      "limitedAccessModelBlocked": "Modelul selectat necesită credite. Alege un model gratuit sau BYOK pentru a începe.",
+      "limitedAccessPinnedModelBlocked": "Acest agent folosește un model plătit. Alege un model gratuit sau BYOK sau alt agent pentru a începe.",
+      "githubIdentityHintBody": "Fă commit în numele tău, nu al botului Kilo.",
+      "githubIdentityHintConnect": "Configurează identitatea",
+      "githubIdentityHintDismiss": "Închide sugestia privind identitatea"
     },
     "environment": {
       "loadingEnvironments": "Se încarcă mediile",
@@ -2532,7 +2641,9 @@
       "updatedFileCount_one": "S-a actualizat {{displayCount}} fișier.",
       "updatedFileCount": "Au fost actualizate {{displayCount}} de fișiere.",
       "updatedFileCount_other": "Au fost actualizate {{displayCount}} de fișiere.",
-      "updatedFileCount_few": "S-au actualizat {{displayCount}} fișiere."
+      "updatedFileCount_few": "S-au actualizat {{displayCount}} fișiere.",
+      "subtask": "Subsarcină",
+      "subtaskPrompt": "Prompt: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Instrumentul {{label}}, {{status}}",
@@ -2682,7 +2793,13 @@
         "header": "Titlu",
         "question": "Întrebare",
         "options": "Opțiuni"
-      }
+      },
+      "fileDiagnostics": "Diagnostice fișiere",
+      "diagnosticError": "Eroare",
+      "loadingFullOutput": "Se afișează o previzualizare. Se încarcă rezultatul complet…",
+      "fullOutputUnavailable": "Rezultatul complet nu mai este disponibil. Se afișează o previzualizare.",
+      "fullOutputTooLarge": "Rezultatul complet este prea mare pentru a fi afișat aici. Se afișează o previzualizare.",
+      "fullOutputFailed": "Nu s-a putut încărca rezultatul complet. Se afișează o previzualizare."
     },
     "messageErrorBoundary": {
       "failedToRender": "Nu s-a putut afișa conținutul."
@@ -3157,6 +3274,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Rezultat trunchiat."
+    },
+    "runtimeContinuation": {
+      "title": "Continuat automat",
+      "interrupted": "Răspunsul anterior a fost întrerupt.",
+      "restarted": "Serverul a repornit în timp ce agentul lucra.",
+      "output-limit": "Răspunsul a atins limita de tokeni de ieșire."
     }
   },
   "bootstrap": {
@@ -3375,7 +3498,51 @@
     "productsUnavailablePlay": "Produse Google Play indisponibile",
     "purchaseDifferentAccountPlay": "Această achiziție Google Play nu este asociată contului tău Kilo. Autentifică-te în contul Google folosit pentru achiziție, apoi încearcă din nou.",
     "purchaseMissingPurchaseToken": "Achiziția Google Play nu a inclus un token de achiziție.",
-    "shareReferral": "Partajează recomandarea"
+    "shareReferral": "Partajează recomandarea",
+    "referrals": {
+      "appliedBonusValue": "Valoare bonus aplicată",
+      "appliedRewards": "Recompense aplicate",
+      "eligibilityActiveDescription": "Poți distribui linkul acum. Recompensele câștigate rămân în așteptare până la următoarea emitere lunară eligibilă a bazei Kilo Pass personale, apoi se aplică automat cea mai veche recompensă în așteptare.",
+      "eligibilityActiveTitle": "Ești gata pentru următoarea emitere lunară eligibilă.",
+      "eligibilityInactiveDescription": "Poți continua să distribui. Recompensele câștigate rămân în așteptare până când este creată o emitere lunară eligibilă a bazei Kilo Pass personale, apoi se aplică automat cea mai veche recompensă în așteptare.",
+      "eligibilityInactiveTitle": "Recompensele rămân în așteptare până când abonamentul tău lunar devine activ.",
+      "eligibilityLabel": "Eligibilitate",
+      "eligibilityNoPassDescription": "Fiecare recompensă se aplică automat la următorul bonus lunar eligibil de credit atunci când ai un Kilo Pass lunar activ.",
+      "eligibilityNoPassTitle": "Orice utilizator Kilo poate recomanda — o recompensă necesită un Kilo Pass activ.",
+      "eligibilityPausedDescription": "Planurile anulate sau suspendate păstrează recompensele câștigate în așteptare până când abonamentul lunar se reia sau se reînnoiește cu o emitere de bază eligibilă, apoi se aplică automat cea mai veche recompensă în așteptare.",
+      "eligibilityPausedTitle": "Recompensele așteaptă următoarea emitere lunară eligibilă.",
+      "eligibilityYearlyDescription": "Poți continua să distribui și să câștigi. Recompensele în așteptare se aplică automat doar unei viitoare emiteri lunare eligibile Kilo Pass.",
+      "eligibilityYearlyTitle": "Planurile anuale nu pot aplica încă recompensele de recomandare.",
+      "errorTitle": "Nu s-au putut încărca recompensele de recomandare",
+      "historyLabel": "Istoric recompense",
+      "loadingLabel": "Se încarcă recompensele de recomandare Kilo Pass",
+      "noRewardsDescription": "Distribuie linkul tău de recomandare Kilo Pass pentru a câștiga un bonus lunar viitor care rămâne în așteptare până când se aplică automat.",
+      "noRewardsTitle": "Nu există încă recompense de recomandare",
+      "pendingBonusValue": "Valoare bonus în așteptare",
+      "pendingRewards": "Recompense în așteptare",
+      "referrerCapReachedDescription": "{{granted}} din {{limit}} recompense pentru cel care recomandă acordate. Poți continua să distribui — persoanele recomandate eligibile își pot primi în continuare recompensa, dar tu nu vei mai primi o altă recompensă pentru recomandare.",
+      "referrerCapReachedTitle": "Limita de recompense pentru recomandări a fost atinsă",
+      "referrerRewardsGranted": "Recompense de recomandare acordate",
+      "referrerRewardsGrantedValue": "{{granted}} din {{limit}}",
+      "rewardApplied": "Aplicată {{date}}",
+      "rewardEarned": "Câștigată {{date}}",
+      "rewardExpires": "Expiră {{date}}",
+      "rewardReviewRequired": "Este necesară verificarea de către asistență înainte ca această recompensă să se modifice.",
+      "roleReferee": "Recomandarea pe care ai folosit-o",
+      "roleReferrer": "Recomandarea pe care ai distribuit-o",
+      "rowTitle": "Recompense de recomandare",
+      "statusApplied": "Aplicată",
+      "statusCanceled": "Recompensă anulată",
+      "statusExpired": "Recompensă expirată",
+      "statusPending": "În așteptarea emiterii",
+      "statusReviewRequired": "Necesită verificare",
+      "statusReversed": "Stornată",
+      "summaryLabel": "Rezumat recompense",
+      "tierUnknown": "Plan Kilo Pass",
+      "title": "Recomandări Kilo Pass",
+      "totalBonusValue": "Valoare totală bonus",
+      "totalRewards": "Total recompense"
+    }
   },
   "consent": {
     "kilo": "Kilo",
@@ -3885,7 +4052,15 @@
         "mcp": "Folosește MCP",
         "read": "Citește fișiere"
       },
-      "whenToUseLabel": "Când se folosește acest mod"
+      "whenToUseLabel": "Când se folosește acest mod",
+      "builtInLockedHint": "Modurile predefinite își păstrează numele și identificatorul.",
+      "builtInSection": "Moduri predefinite",
+      "customSection": "Moduri de organizație personalizate",
+      "revertAction": "Revino la implicit",
+      "revertMessage": "Setările predefinite revin pentru toți membrii acestei organizații. Ruta personalizată este păstrată.",
+      "revertTitle": "Revenire la implicit pentru acest mod?",
+      "statusDefault": "Implicit integrat",
+      "statusOverridden": "Suprascris"
     },
     "groups": {
       "create": "Grup nou",
@@ -4778,7 +4953,25 @@
     "importConfigOverwriteTitle": "Suprascrii definițiile existente?",
     "importConfigOverwriteMessage": "Definițiile existente deja pe acest profil sunt înlocuite cu cele selectate la import. Restul rămâne neschimbat.",
     "importConfigApplied": "Configurație importată",
+    "variablesLoadFailed": "Variabilele de mediu nu au putut fi încărcate",
     "networkSecrets": {
+      "errors": {
+        "keyReserved": "Acest nume de variabilă este rezervat de runtime-ul sandbox. Folosiți alt nume.",
+        "valueMasked": "Introduceți o valoare secretă reală, nu un substituent mascat.",
+        "keyEmpty": "Numele variabilei este obligatoriu.",
+        "keyTooLong": "Numele variabilei trebuie să aibă cel mult {{max}} caractere.",
+        "keyInvalid": "Utilizați litere, cifre și caractere de subliniere, începând cu o literă sau un caracter de subliniere.",
+        "keyScm": "Această variabilă aparține SCM gestionat. Utilizați un alt nume, cum ar fi NPM_TOKEN.",
+        "valueEmpty": "Valoarea este obligatorie.",
+        "valueTooLong": "Valoarea trebuie să aibă cel mult {{max}} caractere.",
+        "valueInvalid": "Un secret de rețea nu poate conține un rând nou sau NUL.",
+        "hostsEmpty": "Introduceți cel puțin un domeniu permis.",
+        "hostsTooMany": "Introduceți cel mult {{max}} domenii permise.",
+        "hostTooLong": "Domeniile permise trebuie să aibă cel mult 253 de caractere.",
+        "hostInvalid": "Introduceți un nume de domeniu valid, cum ar fi exemplu.com.",
+        "hostForbidden": "Secretele de rețea necesită un domeniu public în afara Kilo și a gazdelor SCM gestionate",
+        "duplicate": "Acest nume de variabilă există deja în profil."
+      },
       "title": "Secrete de rețea",
       "description": "Kilo adaugă fiecare secret la cererile pentru domeniile pe care le alegeți. Comenzile văd un substituent, nu valoarea.",
       "empty": "Niciun secret de rețea încă",
@@ -4798,22 +4991,7 @@
       "saveFailed": "Nu s-a putut salva secretul de rețea",
       "deleteFailed": "Nu s-a putut șterge secretul de rețea",
       "limitReached": "Un profil poate conține până la {{max}} secrete de rețea.",
-      "formDescription": "Un secret de rețea este trimis ca antet al cererii. Comenzile văd un substituent, nu valoarea.",
-      "errors": {
-        "keyEmpty": "Numele variabilei este obligatoriu.",
-        "keyTooLong": "Numele variabilei trebuie să aibă cel mult {{max}} caractere.",
-        "keyInvalid": "Utilizați litere, cifre și caractere de subliniere, începând cu o literă sau un caracter de subliniere.",
-        "keyScm": "Această variabilă aparține SCM gestionat. Utilizați un alt nume, cum ar fi NPM_TOKEN.",
-        "valueEmpty": "Valoarea este obligatorie.",
-        "valueTooLong": "Valoarea trebuie să aibă cel mult {{max}} caractere.",
-        "valueInvalid": "Un secret de rețea nu poate conține un rând nou sau NUL.",
-        "hostsEmpty": "Introduceți cel puțin un domeniu permis.",
-        "hostsTooMany": "Introduceți cel mult {{max}} domenii permise.",
-        "hostTooLong": "Domeniile permise trebuie să aibă cel mult 253 de caractere.",
-        "hostInvalid": "Introduceți un nume de domeniu valid, cum ar fi exemplu.com.",
-        "hostForbidden": "Secretele de rețea necesită un domeniu public în afara Kilo și a gazdelor SCM gestionate",
-        "duplicate": "Acest nume de variabilă există deja în profil."
-      }
+      "formDescription": "Un secret de rețea este trimis ca antet al cererii. Comenzile văd un substituent, nu valoarea."
     }
   },
   "credits": {
@@ -5096,7 +5274,8 @@
     "metadataFailureProvider": "eroare de furnizor",
     "metadataFailureTool": "eroare de instrument",
     "metadataStopped": "Ultima rundă a fost oprită",
-    "metadataFailureOther": "eroare nespecificată"
+    "metadataFailureOther": "eroare nespecificată",
+    "capped": "Se afișează cele mai recente rapoarte."
   },
   "systemSearch": {
     "couldNotOpenResult": "Nu s-a putut deschide acest rezultat de căutare"
@@ -5185,7 +5364,29 @@
     },
     "topProjects": "Proiecte principale",
     "topUsers": "Utilizatori principali",
-    "unattributed": "Neatribuit"
+    "unattributed": "Neatribuit",
+    "activeUsers": "Utilizatori activi",
+    "activeBots": "Roboți activi",
+    "activeBotsCount_one": "+ {{displayCount}} robot",
+    "activeBotsCount_few": "+ {{displayCount}} roboți",
+    "activeBotsCount_other": "+ {{displayCount}} roboți",
+    "featureAdoption": {
+      "title": "Adoptarea funcțiilor",
+      "description": "Vezi ce funcții ale organizației sunt configurate sau au fost utilizate.",
+      "featuresAdopted": "funcții adoptate",
+      "progressA11y": "{{percent}}% din funcții adoptate",
+      "emptyTitle": "Încă nu există date despre adoptarea funcțiilor",
+      "emptyDescription": "Detaliile adopției apar odată ce organizația configurează sau utilizează o funcție Enterprise.",
+      "notEnabled": "Neactivată",
+      "notUsed": "Neutilizată",
+      "sourceControlTitle": "Controlul codului sursă",
+      "sourceControlDescription": "Conectează GitHub sau GitLab pentru a aduce depozitele și fluxurile de lucru de dezvoltare în Kilo.",
+      "codeReviewerDescription": "Rulează recenzii asistate de AI pe pull request-uri sau merge request-uri.",
+      "securityAgentDescription": "Monitorizează depozitele pentru Constatări de securitate și oportunități de remediere.",
+      "teamWorkflowTitle": "Fluxul de lucru al echipei",
+      "teamWorkflowDescription": "Conectează Slack, Discord sau Linear pentru a aduce Kilo în fluxul de lucru al echipei tale.",
+      "cloudAgentDescription": "Pornește o sesiune Cloud Agent pentru lucrul de dezvoltare al organizației."
+    }
   },
   "integrations": {
     "title": "Integrări",
@@ -5241,6 +5442,7 @@
     "triggers": {
       "title": "Declanșatoare și webhook-uri",
       "subtitle": "Automatizează rulările Cloud Agent dintr-un apel webhook sau conform unui program.",
+      "capped": "Se afișează cele mai recente declanșatoare.",
       "new": "Declanșator nou",
       "create": "Creează declanșator",
       "emptyTitle": "Nu există declanșatoare încă",
@@ -5318,7 +5520,31 @@
         "authHeaderRequired": "Introdu numele antetului.",
         "authSecretRequired": "Introdu secretul partajat.",
         "authSecretTooShort": "Folosește cel puțin 16 caractere."
-      }
+      },
+      "skipIfRunning": "Omite dacă o rulare anterioară este încă în desfășurare",
+      "skipIfRunningDescriptionWebhook": "Cererile webhook sunt confirmate și omise cât timp o rulare este în desfășurare.",
+      "skipIfRunningDescriptionScheduled": "Rulările programate sunt omise până când rularea curentă se încheie.",
+      "sandboxHelp": "Opțiunea Automat folosește valorile implicite ale depozitului și organizației Cloud Agent. Selectarea sandbox-ului poate afecta costurile Compute.",
+      "sandboxLoading": "Se încarcă opțiunile de sandbox...",
+      "sandboxLoadFailed": "Opțiunile de sandbox nu au putut fi încărcate. Reîncearcă pentru a schimba sandbox-ul sau alege Automat.",
+      "sandboxUnavailableSaved": "Sandbox-ul salvat nu mai este oferit. Este păstrat dacă nu alegi un alt sandbox sau Automat.",
+      "sandboxUnavailableSelected": "Sandbox-ul selectat nu este disponibil. Alege alt sandbox sau Automat.",
+      "sandboxRetry": "Reîncearcă opțiunile de sandbox",
+      "sandboxDedicatedLegacy": "Standard dedicat (legacy)",
+      "sandboxUnavailableSuffix": "(indisponibil)"
+    },
+    "environments": {
+      "title": "Medii Cloud Agent",
+      "subtitle": "Gestionează mediile de repository pentru sesiunile Cloud Agent.",
+      "new": "Mediu nou",
+      "create": "Creează mediu",
+      "editA11y": "Editează {{name}}",
+      "deleteA11y": "Șterge {{name}}",
+      "emptyTitle": "Nu există medii încă",
+      "emptyDescription": "Creează un mediu pentru a reutiliza configurarea, variabilele și secretele în sesiunile Cloud Agent.",
+      "deleteMessage": "Sesiunile Cloud Agent nu vor mai folosi {{name}}. Această acțiune nu poate fi anulată.",
+      "webTitle": "Editor de medii",
+      "webDescription": "Creează și editează medii în setările Cloud Agent de pe web."
     }
   },
   "sessionShare": {
@@ -5447,7 +5673,28 @@
     "autoRoutingModeDescription": "Alegeți Cea mai bună precizie pe dolar, Cea mai bună precizie sau Cea mai ieftină, ori moșteniți modul fiecărui membru.",
     "customRoutersTitle": "Rutere personalizate",
     "customRoutersDescription": "Direcționați cererile printr-un grup de modele pe care le alegeți, cu starea intrării și progresul benchmark-ului.",
-    "openAutoRouting": "Deschide rutarea automată"
+    "openAutoRouting": "Deschide rutarea automată",
+    "enableNewModels": "Activați noile modele implicit",
+    "enableNewModelsNote": "Membrii pot folosi noile modele de îndată ce un furnizor activat le oferă.",
+    "disableNewModelsNote": "Noile modele rămân dezactivate până când un administrator le activează în fila Modele. Fiecare model nou este listat în jurnalul de audit.",
+    "newModelsAutoTierRefusal": "Înainte de a dezactiva noile modele implicit, înlocuiți orice nivel Organization Auto folosit ca rută sau alternativă.",
+    "providersFilteredEmpty": "Niciun furnizor nu corespunde acestor filtre.",
+    "providerFiltersTitle": "Filtre pentru furnizori",
+    "providerFiltersOpen": "Filtre",
+    "providerFilterNoTraining": "Fără antrenare",
+    "providerFilterZdr": "Retenție zero a datelor (ZDR)",
+    "providerFilterReported": "Raportat",
+    "providerFilterNotGuaranteed": "Nu este garantat",
+    "providerFilterLocation": "Sediul central",
+    "providerFilterLocationEmpty": "Nu sunt disponibile informații despre sediul central.",
+    "providerFilterChipNoTraining": "Fără antrenare: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "Locație: {{value}}",
+    "providerFilterRemove": "Eliminați {{filter}}",
+    "providerMetadataError": "Detaliile furnizorului nu s-au putut încărca.",
+    "providerMetadataErrorDescription": "Reîncercați pentru a vedea insignele privind politicile și filtrele pentru sediul central.",
+    "providerBadgeSafetyOnly": "Doar siguranță",
+    "providerBadgeByokRequired": "BYOK obligatoriu"
   },
   "settingsSearch": {
     "placeholder": "Căutare preferințe",
@@ -5480,7 +5727,14 @@
     "billingDateRenewsAt": "Se reînnoiește pe",
     "attentionPastDue": "Este necesară recuperarea plății înainte de {{date}}.",
     "attentionPendingCancellation": "Accesul rămâne activ până la {{date}}.",
-    "staleRefresh": "Nu am putut actualiza planurile de codare."
+    "staleRefresh": "Nu am putut actualiza planurile de codare.",
+    "cancelDialogTitle": "Anulați {{plan}}?",
+    "cancelDialogMessage": "Abonamentul dumneavoastră {{plan}} rămâne activ până la {{date}}. În acel moment, facturarea se oprește, Kilo șterge cheia {{provider}} instalată dacă nu ați înlocuit-o și revocă credențiala emisă pentru acest abonament.",
+    "cancelAtPeriodEnd": "Anulați la sfârșitul perioadei",
+    "keepSubscription": "Păstrați abonamentul",
+    "cancelled": "Abonamentul la planul de codare se va anula la sfârșitul perioadei",
+    "detailEmptyTitle": "Abonamentul nu a fost găsit",
+    "detailEmptyDescription": "Acest abonament la planul de codare nu mai este disponibil."
   },
   "ssh": {
     "title": "SSH",

@@ -1,5 +1,6 @@
 import { TOKEN_CLOCK_SKEW_SECONDS, WorkloadNameSchema } from '@kilocode/sts-contracts';
 import { z } from 'zod';
+import { RETRY_AFTER_CAP_SECONDS } from '../constants';
 import { GithubRunSchema } from '../identity/verify';
 
 /** The error's class name, for logs; a thrown non-Error is `unknown`. */
@@ -26,8 +27,10 @@ export class AlarmRuns {
 
 /** A `Retry-After` hint in whole seconds, between 1 and an hour. */
 export function retryAfterSeconds(ms: number): number {
-  return Math.min(3600, Math.max(1, Math.ceil(ms / 1000)));
+  return Math.min(RETRY_AFTER_CAP_SECONDS, Math.max(1, Math.ceil(ms / 1000)));
 }
+
+export { parseRetryAfterMs } from '../retry-after';
 
 /**
  * One GitHub run attempt, for `maxPerRun` counting; a request without an attempt is attempt 1. A

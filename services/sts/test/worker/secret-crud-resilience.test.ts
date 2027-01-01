@@ -294,8 +294,8 @@ async function makeHttpContext() {
     sub: 'requester-serve',
     client_id: 'kilo-web',
     scope: STS_SECRET_CRUD.scope,
-    sid: 'resilience-http-session-1',
-    jti: 'resilience-http-staff-1',
+    sid: '00000000-0000-4000-8000-000000000007',
+    jti: '00000000-0000-4000-8000-000000000008',
     iat: nowSeconds,
     exp: nowSeconds + 300,
     env: config.environment,
@@ -2533,6 +2533,122 @@ describe('secret-crud distributed resilience', () => {
           row.attributes.refusalReason === 'unavailable'
       )
     ).toBe(true);
+  });
+
+  it('logs a structured route failure without the raw error message', async () => {
+    const real = getSecretCrudStub(env, config);
+    const d = deps();
+    const sentinel = 'sensitive-route-transport-detail';
+    d.ledger = ledgerWith(real, {
+      submit: async () => {
+        throw new Error(sentinel);
+      },
+    });
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      await expect(
+        serveSecretCrud(
+          STS_SECRET_CRUD_SUBMIT_REQUEST_PATH,
+          {
+            environment: 'production',
+            operation: 'delete',
+            folder: '/workloads/fly-app',
+            key: 'ROUTE_FAILURE_KEY',
+            reasonCode: 'decommission',
+            ticketRef: 'PR#9001',
+          },
+          staff('requester-delete'),
+          d
+        )
+      ).resolves.toEqual({ status: 'unavailable', retryAfterSeconds: 30 });
+      expect(spy).toHaveBeenCalledWith('sts: secret-crud route failed', {
+        action: 'submit_request',
+        targetEnvironment: 'production',
+        reason: 'Error',
+      });
+      expect(JSON.stringify(spy.mock.calls)).not.toContain(sentinel);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('logs a structured primary audit failure without the raw error message', async () => {
+    const real = getSecretCrudStub(env, config);
+    const d = deps();
+    const sentinel = 'sensitive-primary-audit-detail';
+    d.ledger = ledgerWith(real, {
+      recordAudit: async () => {
+        throw new Error(sentinel);
+      },
+    });
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      await expect(
+        serveSecretCrud(
+          STS_SECRET_CRUD_SUBMIT_REQUEST_PATH,
+          {
+            environment: 'production',
+            operation: 'delete',
+            folder: '/workloads/fly-app',
+            key: 'PRIMARY_AUDIT_FAILURE_KEY',
+            reasonCode: 'decommission',
+            ticketRef: 'PR#9002',
+          },
+          staff('requester-delete', 'wrong-scope'),
+          d
+        )
+      ).resolves.toEqual({ status: 'unavailable', retryAfterSeconds: 30 });
+      expect(spy).toHaveBeenCalledWith('sts: secret-crud audit failed', {
+        action: 'submit_request',
+        targetEnvironment: 'production',
+        reason: 'Error',
+        outcome: 'refused',
+      });
+      expect(JSON.stringify(spy.mock.calls)).not.toContain(sentinel);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('logs a structured denial audit failure without the raw error message', async () => {
+    const real = getSecretCrudStub(env, config);
+    const d = deps();
+    const sentinel = 'sensitive-denial-audit-detail';
+    let recordCalls = 0;
+    d.ledger = ledgerWith(real, {
+      recordAudit: async () => {
+        recordCalls += 1;
+        if (recordCalls === 1) return { reason: 'not_staff' as const };
+        throw new Error(sentinel);
+      },
+    });
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      await expect(
+        serveSecretCrud(
+          STS_SECRET_CRUD_SUBMIT_REQUEST_PATH,
+          {
+            environment: 'production',
+            operation: 'delete',
+            folder: '/workloads/fly-app',
+            key: 'DENIAL_AUDIT_FAILURE_KEY',
+            reasonCode: 'decommission',
+            ticketRef: 'PR#9003',
+          },
+          staff('requester-delete', 'wrong-scope'),
+          d
+        )
+      ).resolves.toEqual({ status: 'unavailable', retryAfterSeconds: 30 });
+      expect(spy).toHaveBeenCalledWith('sts: secret-crud denial audit failed', {
+        action: 'submit_request',
+        targetEnvironment: 'production',
+        reason: 'Error',
+        refusalReason: 'not_staff',
+      });
+      expect(JSON.stringify(spy.mock.calls)).not.toContain(sentinel);
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it('logs structured warnings and exhaustion errors when executed settlement fails', async () => {

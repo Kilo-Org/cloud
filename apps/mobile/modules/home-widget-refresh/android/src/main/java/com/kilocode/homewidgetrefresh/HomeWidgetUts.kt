@@ -263,6 +263,6 @@ internal object HomeWidgetUts {
     val refreshExpiresAt = minOf(grant.optLong("refreshExpiresAt", grantExp), grantExp)
     return JSONObject(grant.toString()).put("token", token).put("accessExpiresAt", minOf(exp, now + ttl * 1000))
       .put("refreshExpiresAt", refreshExpiresAt)
-      .put("refreshLimited", refreshExpiresAt - now < 7L * 86_400_000)
+      .put("refreshLimited", HomeWidgetUtsPolicy.refreshLimited(refreshExpiresAt, now, REPLACEMENT_MARGIN))
   }
 }

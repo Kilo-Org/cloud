@@ -7,7 +7,6 @@ import {
   STS_UTS_FEED_REVOCATION_READ,
   type SecretCrudDecisionBinding,
 } from '@kilocode/sts-contracts';
-import { SECRET_CRUD_EXECUTE_WRITE_ACTION } from '@kilocode/sts-contracts/service-names';
 import {
   createVerifier,
   inspectBearerScope,
@@ -21,6 +20,7 @@ import {
 import {
   KILO_WEB_CLIENT_ID,
   UTS_ENDPOINTS,
+  UtsClientAccessTokenClaimsSchema,
   feedReaderSources,
   isFreshPasskeyAuth,
   utsVerifierScopeRegistry,
@@ -54,17 +54,17 @@ export const staffScopeRequiresDecisionBinding = (scope: StaffScope): boolean =>
 
 export type StaffDecisionBinding = SecretCrudDecisionBinding;
 
-const StaffClaimsSchema = z.looseObject({
-  sub: z.string().min(1),
-  aud: z.literal(STS_SECRET_CRUD.audience),
-  scope: z.enum(STAFF_SCOPES),
-  client_id: z.literal(KILO_WEB_CLIENT_ID),
-  sid: z.string().min(1),
-  jti: z.string().min(1),
-  auth_time: z.number().int().nonnegative(),
-  amr: z.array(z.string().min(1)).min(1).max(8),
-  decision_binding: SecretCrudDecisionBindingSchema.optional(),
-});
+const StaffClaimsSchema = UtsClientAccessTokenClaimsSchema.and(
+  z.looseObject({
+    aud: z.literal(STS_SECRET_CRUD.audience),
+    scope: z.enum(STAFF_SCOPES),
+    client_id: z.literal(KILO_WEB_CLIENT_ID),
+    sid: UtsClientAccessTokenClaimsSchema.shape.sid.nonoptional(),
+    auth_time: UtsClientAccessTokenClaimsSchema.shape.auth_time.nonoptional(),
+    amr: UtsClientAccessTokenClaimsSchema.shape.amr.nonoptional(),
+    decision_binding: SecretCrudDecisionBindingSchema.optional(),
+  })
+);
 
 export type StaffIdentity = {
   sub: string;
@@ -141,16 +141,6 @@ async function verifyWith(
   }
   const claims = StaffClaimsSchema.safeParse(result.claims);
   if (!claims.success) return { ok: false, kind: 'rejected' };
-  // The approve scope requires an approval decision binding; the base scope allows either no
-  // binding (non-write routes) or a blind-write digest binding (required by execute-write).
-  const binding = claims.data.decision_binding;
-  if (staffScopeRequiresDecisionBinding(claims.data.scope)) {
-    if (binding === undefined || binding.action === SECRET_CRUD_EXECUTE_WRITE_ACTION) {
-      return { ok: false, kind: 'rejected' };
-    }
-  } else if (binding !== undefined && binding.action !== SECRET_CRUD_EXECUTE_WRITE_ACTION) {
-    return { ok: false, kind: 'rejected' };
-  }
   return {
     ok: true,
     staff: {

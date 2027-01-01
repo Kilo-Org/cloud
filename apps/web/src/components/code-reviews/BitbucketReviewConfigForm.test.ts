@@ -13,6 +13,7 @@ import { createRequire } from 'node:module';
 import React, { act, createElement, type ComponentProps } from 'react';
 import type { createRoot as createReactRoot, Root } from 'react-dom/client';
 import type { BitbucketReviewConfigForm as BitbucketReviewConfigFormComponent } from './BitbucketReviewConfigForm';
+import type * as RepositoryOverrideCardsModule from './repository-override-cards';
 
 const LISTED_REPOSITORY_ID = '11111111-1111-4111-8111-111111111111';
 const UNAVAILABLE_REPOSITORY_ID = '22222222-2222-4222-8222-222222222222';
@@ -27,6 +28,7 @@ type ConfigPayload = {
   modelSlug: string;
   thinkingEffort: string | null;
   selectedRepositoryIds: string[];
+  excludedBaseBranches?: string[];
   repositoryModelOverrides?: Array<{
     repositoryId: string;
     repoFullName: string;
@@ -117,6 +119,7 @@ const mockTriggerReview = jest.fn<(variables: unknown) => Promise<unknown>>();
 const mockInvalidateQueries = jest.fn<(...args: unknown[]) => Promise<void>>();
 const mockToast = { success: jest.fn(), error: jest.fn() };
 const mockCheckboxRenders = { count: 0 };
+const mockMergeBranchEntriesCalls = { count: 0 };
 
 function routeQuery(options: { __query?: QueryRoute } | undefined): QueryState {
   const route = options?.__query;
@@ -209,15 +212,21 @@ jest.mock('@tanstack/react-query', () => ({
   }),
 }));
 
-const modelState: { modelOptions: ModelOption[]; isLoadingModels: boolean } = {
+const modelState: {
+  modelOptions: ModelOption[];
+  isLoadingModels: boolean;
+  isCatalogLoaded: boolean;
+} = {
   modelOptions: [{ id: DEFAULT_MODEL_SLUG, name: 'Claude Sonnet 4', variants: [] }],
   isLoadingModels: false,
+  isCatalogLoaded: true,
 };
 
 jest.mock('@/components/cloud-agent/hooks/useOrganizationModels', () => ({
   useOrganizationModels: () => ({
     modelOptions: modelState.modelOptions,
     isLoadingModels: modelState.isLoadingModels,
+    isCatalogLoaded: modelState.isCatalogLoaded,
     defaultModel: undefined,
   }),
 }));
@@ -320,6 +329,21 @@ jest.mock('@/components/ui/select', () => ({
 }));
 
 jest.mock('sonner', () => ({ toast: mockToast }));
+
+jest.mock('./repository-override-cards', () => {
+  const actual = jest.requireActual<typeof RepositoryOverrideCardsModule>(
+    './repository-override-cards'
+  );
+  return {
+    ...actual,
+    mergeRepositoryBranchEntries: (
+      ...args: Parameters<typeof actual.mergeRepositoryBranchEntries>
+    ) => {
+      mockMergeBranchEntriesCalls.count += 1;
+      return actual.mergeRepositoryBranchEntries(...args);
+    },
+  };
+});
 
 jest.mock('@/components/ui/checkbox', () => {
   const actual = jest.requireActual('@/components/ui/checkbox') as {
@@ -466,8 +490,10 @@ describe('BitbucketReviewConfigForm', () => {
     jest.useFakeTimers();
     jest.clearAllMocks();
     mockCheckboxRenders.count = 0;
+    mockMergeBranchEntriesCalls.count = 0;
     modelState.modelOptions = [{ id: DEFAULT_MODEL_SLUG, name: 'Claude Sonnet 4', variants: [] }];
     modelState.isLoadingModels = false;
+    modelState.isCatalogLoaded = true;
     dom = installDom();
     // Loaded after the module mocks are registered: @swc/jest does not hoist
     // jest.mock above static imports in this setup.
@@ -555,19 +581,46 @@ describe('BitbucketReviewConfigForm', () => {
     });
   }
 
-  function setTextareaValue(field: HTMLTextAreaElement, value: string) {
+  function setInputValue(field: HTMLInputElement | HTMLTextAreaElement, value: string) {
     let prototype: object | null = Object.getPrototypeOf(field);
     let setter: ((next: string) => void) | undefined;
     while (prototype && !setter) {
       setter = Object.getOwnPropertyDescriptor(prototype, 'value')?.set;
       prototype = Object.getPrototypeOf(prototype);
     }
-    if (!setter) throw new Error('Textarea value setter not found');
+    if (!setter) throw new Error('Field value setter not found');
     const set = setter;
     return act(async () => {
       set.call(field, value);
       field.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
     });
+  }
+
+  function setTextareaValue(field: HTMLTextAreaElement, value: string) {
+    return setInputValue(field, value);
+  }
+
+  function installConfigStringifyCounter() {
+    const originalStringify = JSON.stringify;
+    let count = 0;
+    JSON.stringify = ((value: unknown, ...args: unknown[]) => {
+      if (
+        value !== null &&
+        typeof value === 'object' &&
+        'reviewStyle' in value &&
+        'focusAreas' in value &&
+        'repositoryExcludedBaseBranches' in value
+      ) {
+        count += 1;
+      }
+      return (originalStringify as (value: unknown, ...args: unknown[]) => string)(value, ...args);
+    }) as typeof JSON.stringify;
+    return {
+      count: () => count,
+      restore: () => {
+        JSON.stringify = originalStringify;
+      },
+    };
   }
 
   function mainForm() {
@@ -1192,5 +1245,163 @@ describe('BitbucketReviewConfigForm', () => {
     // the fix is to remove the stale selection, not to pick a listed one.
     expect(enableHint()).toContain('Remove the selected repositories');
     expect(enableHint()).not.toContain('Select at least one repository');
+  });
+
+  it('uses the first matching model override when duplicate repository entries are stored', async () => {
+    const otherModelSlug = 'anthropic/claude-haiku-4';
+    await render({
+      config: {
+        selectedRepositoryIds: [LISTED_REPOSITORY_ID],
+        repositoryModelOverrides: [
+          {
+            repositoryId: LISTED_REPOSITORY_ID,
+            repoFullName: 'fake-workspace/repo-one',
+            modelSlug: DEFAULT_MODEL_SLUG,
+            thinkingEffort: 'high',
+          },
+          {
+            repositoryId: LISTED_REPOSITORY_ID,
+            repoFullName: 'fake-workspace/repo-one',
+            modelSlug: otherModelSlug,
+            thinkingEffort: null,
+          },
+        ],
+      },
+      modelOptions: [
+        { id: DEFAULT_MODEL_SLUG, name: 'Claude Sonnet 4', variants: ['high'] },
+        { id: otherModelSlug, name: 'Claude Haiku 4', variants: [] },
+      ],
+    });
+
+    const modelSelectors = dom.container.querySelectorAll('[data-testid="model-combobox"]');
+    expect(modelSelectors.length).toBe(2);
+    expect(modelSelectors[1]?.getAttribute('data-value')).toBe(DEFAULT_MODEL_SLUG);
+
+    await click(reviewStyleButton('strict'));
+    await flush();
+    await act(async () => {
+      mainForm().dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
+    });
+    await flush();
+
+    expect(mockPatch).toHaveBeenCalledWith(
+      expect.objectContaining({
+        repositoryModelOverrides: [
+          {
+            repositoryId: LISTED_REPOSITORY_ID,
+            repoFullName: 'fake-workspace/repo-one',
+            modelSlug: DEFAULT_MODEL_SLUG,
+            thinkingEffort: 'high',
+          },
+        ],
+      })
+    );
+  });
+
+  it('preserves draft edits when a refetch reorders unchanged configuration lists', async () => {
+    await render({
+      config: {
+        selectedRepositoryIds: [LISTED_REPOSITORY_ID, UNAVAILABLE_REPOSITORY_ID],
+        focusAreas: ['security', 'tests'],
+        excludedBaseBranches: ['main', 'release'],
+        repositoryExcludedBaseBranches: [
+          {
+            repositoryId: LISTED_REPOSITORY_ID,
+            repoFullName: 'fake-workspace/repo-one',
+            branches: ['release', 'hotfix'],
+          },
+        ],
+      },
+      readiness: { repositoryCache: cacheWithEveryStoredRepository },
+    });
+
+    await click(reviewStyleButton('strict'));
+    await flush();
+    expect(statusText()).toBe('Unsaved changes');
+
+    queryStates.config = {
+      data: {
+        ...defaultConfig,
+        selectedRepositoryIds: [UNAVAILABLE_REPOSITORY_ID, LISTED_REPOSITORY_ID],
+        focusAreas: ['tests', 'security'],
+        excludedBaseBranches: ['release', 'main'],
+        repositoryExcludedBaseBranches: [
+          {
+            repositoryId: LISTED_REPOSITORY_ID,
+            repoFullName: 'fake-workspace/repo-one',
+            branches: ['hotfix', 'release'],
+          },
+        ],
+      },
+      isLoading: false,
+      error: null,
+    };
+    await act(async () => {
+      root?.render(createElement(Component, { organizationId: ORGANIZATION_ID }));
+    });
+    await flush();
+
+    expect(statusText()).toBe('Unsaved changes');
+    expect(saveButton().disabled).toBe(false);
+  });
+
+  it('does not reserialize configuration fingerprints for unrelated state updates', async () => {
+    await render({
+      config: { isEnabled: true, selectedRepositoryIds: [LISTED_REPOSITORY_ID] },
+      readiness: { canTriggerManualReview: true },
+    });
+
+    const counter = installConfigStringifyCounter();
+    try {
+      const manualReviewInput = dom.container.querySelector<HTMLInputElement>(
+        '#bitbucket-manual-review-url'
+      );
+      if (!manualReviewInput) throw new Error('Manual review input missing');
+      await setInputValue(
+        manualReviewInput,
+        'https://bitbucket.org/fake-workspace/repo-one/pull-requests/1'
+      );
+      await flush();
+
+      const startReviewButton = Array.from(dom.container.querySelectorAll('button')).find(button =>
+        button.textContent?.includes('Start review')
+      );
+      expect(startReviewButton?.disabled).toBe(false);
+      expect(counter.count()).toBe(0);
+      expect(statusText()).toBe('All changes saved');
+    } finally {
+      counter.restore();
+    }
+  });
+
+  it('computes the shared branch lookup once per branch edit', async () => {
+    await render({
+      config: {
+        selectedRepositoryIds: [LISTED_REPOSITORY_ID],
+        repositoryExcludedBaseBranches: [
+          {
+            repositoryId: LISTED_REPOSITORY_ID,
+            repoFullName: 'fake-workspace/repo-one',
+            branches: ['release'],
+          },
+          {
+            repositoryId: LISTED_REPOSITORY_ID,
+            repoFullName: 'fake-workspace/repo-one',
+            branches: ['hotfix'],
+          },
+        ],
+      },
+    });
+
+    mockMergeBranchEntriesCalls.count = 0;
+    const removeRelease = dom.container.querySelector('[aria-label="Remove release"]');
+    if (!removeRelease) throw new Error('Remove release button missing');
+    await click(removeRelease);
+    await flush();
+
+    expect(mockMergeBranchEntriesCalls.count).toBe(1);
+    expect(dom.container.querySelector('[aria-label="Remove release"]')).toBeNull();
+    expect(dom.container.querySelector('[aria-label="Remove hotfix"]')).not.toBeNull();
+    expect(statusText()).toBe('Unsaved changes');
   });
 });

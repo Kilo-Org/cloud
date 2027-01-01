@@ -1,6 +1,6 @@
 /* eslint-disable max-lines -- the environment variables editor and network secrets section share one profile variables screen */
 import { type Href } from 'expo-router';
-import { type ReactNode, useCallback, useState } from 'react';
+import { type ReactNode, useCallback, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 import { toast } from 'sonner-native';
@@ -103,8 +103,18 @@ export function ProfileVariablesScreen({
     'editingKey',
     null
   );
-  // `null` = closed, `'new'` = the add sheet, a row = the secret being replaced.
-  const [networkSheet, setNetworkSheet] = useState<NetworkSecretRow | 'new' | null>(null);
+  // `null` = closed; `'new'` = the add sheet; a row = the secret being replaced.
+  // The id fences an in-flight save from closing a sheet opened after it.
+  const [networkSheet, setNetworkSheet] = useState<{
+    id: number;
+    value: NetworkSecretRow | 'new';
+  } | null>(null);
+  const networkSheetSequence = useRef(0);
+
+  const openNetworkSheet = (value: NetworkSecretRow | 'new') => {
+    networkSheetSequence.current += 1;
+    setNetworkSheet({ id: networkSheetSequence.current, value });
+  };
 
   const rows = variableRows(vars);
   const networkRows = networkSecretRows(vars);
@@ -185,6 +195,7 @@ export function ProfileVariablesScreen({
     input: NetworkSecretSaveInput,
     replacing: boolean
   ): Promise<boolean> => {
+    const openedSheet = networkSheet;
     const isNewKey = !vars.some(variable => variable.key === input.key);
     if (isNewKey && atVariableCap) {
       toast.error(t('profiles.variableLimitReached', { max: MAX_PROFILE_VARS }));
@@ -208,7 +219,7 @@ export function ProfileVariablesScreen({
       }
       return false;
     }
-    setNetworkSheet(null);
+    setNetworkSheet(current => (current === openedSheet ? null : current));
     return true;
   };
 
@@ -277,6 +288,7 @@ export function ProfileVariablesScreen({
         title={t('profiles.variablesEmpty')}
         description={null}
         placement="top"
+        align="start"
         action={
           <ProfileManageSlot permission={permission}>
             <StateAction label={t('profiles.addVariable')} icon={Plus} onPress={startAdd} />
@@ -357,10 +369,10 @@ export function ProfileVariablesScreen({
         atVariableCap={atVariableCap}
         isDeleting={deleteVar.isPending}
         onAdd={() => {
-          setNetworkSheet('new');
+          openNetworkSheet('new');
         }}
         onEdit={row => {
-          setNetworkSheet(row);
+          openNetworkSheet(row);
         }}
         onDelete={confirmDeleteNetworkSecret}
       />
@@ -381,7 +393,7 @@ export function ProfileVariablesScreen({
         <QueryError
           variant={readError.variant}
           placement="center"
-          title={readError.titleKey ? t(readError.titleKey) : undefined}
+          title={readError.titleKey ? t('profiles.variablesLoadFailed') : undefined}
           message={readError.descriptionKey ? t(readError.descriptionKey) : undefined}
           onRetry={readError.showRetry ? () => void varsQuery.refetch() : undefined}
           isRetrying={varsQuery.isRefetching}
@@ -398,17 +410,20 @@ export function ProfileVariablesScreen({
         </TabScreenScrollView>
       )}
 
-      <ProfileNetworkSecretSheet
-        visible={networkSheet !== null}
-        secret={networkSheet !== null && networkSheet !== 'new' ? networkSheet : null}
-        existingKeys={vars.map(variable => variable.key)}
-        networkSecretCount={networkRows.length}
-        isSaving={setVar.isPending}
-        onClose={() => {
-          setNetworkSheet(null);
-        }}
-        onSave={saveNetworkSecret}
-      />
+      {networkSheet !== null && canManage ? (
+        <ProfileNetworkSecretSheet
+          key={networkSheet.id}
+          visible
+          secret={networkSheet.value === 'new' ? null : networkSheet.value}
+          existingKeys={vars.map(variable => variable.key)}
+          networkSecretCount={networkRows.length}
+          isSaving={setVar.isPending}
+          onClose={() => {
+            setNetworkSheet(null);
+          }}
+          onSave={saveNetworkSecret}
+        />
+      ) : null}
       {dialog}
     </View>
   );

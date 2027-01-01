@@ -11,6 +11,7 @@ import {
   buildKiloOverrideValidationUrl,
   clearModelValidationCache,
 } from './model-validation.js';
+import { parseTraceContext, runWithTraceContext } from './trace.js';
 
 const logRecords = vi.hoisted(() => ({
   entries: [] as { level: 'info' | 'warn' | 'error'; fields: Record<string, unknown> }[],
@@ -293,6 +294,74 @@ describe('model validation', () => {
     expect(serialized).not.toContain('stored-token-value');
     expect(serialized).not.toContain('api.kilo.test');
     expect(serialized).not.toContain('socket failure');
+  });
+
+  it('bounds slow and hanging validation attempts by one overall deadline', async () => {
+    vi.useFakeTimers({ now: 10_000 });
+    vi.spyOn(Math, 'random').mockImplementation(createSeededRandom(42));
+    const startedAt = Date.now();
+    fetchMock
+      .mockImplementationOnce(
+        () =>
+          new Promise<Response>((_resolve, reject) => {
+            setTimeout(() => reject(new Error('slow catalog failure')), 3_000);
+          })
+      )
+      .mockImplementation(
+        (_url: string, init: RequestInit) =>
+          new Promise<Response>((_resolve, reject) => {
+            init.signal?.addEventListener('abort', () => {
+              reject(new DOMException('The operation was aborted due to timeout', 'TimeoutError'));
+            });
+          })
+      );
+
+    let settled = false;
+    let settledAt: number | undefined;
+    const failure = assertKiloModelAvailable({
+      env: officialEnv,
+      submittedModel: 'available/model',
+      originalToken: 'stored-token',
+      procedure: 'send',
+    }).then(
+      () => {
+        settled = true;
+        settledAt = Date.now();
+        return undefined;
+      },
+      (error: unknown) => {
+        settled = true;
+        settledAt = Date.now();
+        return error;
+      }
+    );
+    await vi.advanceTimersByTimeAsync(6_000);
+
+    expect(settled).toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(settledAt).toBeLessThanOrEqual(startedAt + 5_000);
+    await expect(failure).resolves.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+      cause: { error: 'MODEL_VALIDATION_UNAVAILABLE', retryable: true },
+    });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('leaves no pending validation timer after an early successful response', async () => {
+    vi.useFakeTimers();
+    fetchMock.mockImplementation(async () => Response.json({ valid: true }));
+
+    const validation = assertKiloModelAvailable({
+      env: officialEnv,
+      submittedModel: 'available/model',
+      originalToken: 'stored-token',
+      procedure: 'send',
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    await expect(validation).resolves.toBeUndefined();
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it('attributes malformed JSON and invalid schema responses before a successful retry', async () => {
@@ -1477,6 +1546,100 @@ describe('model validation', () => {
     expect(fetchMock.mock.calls[0]?.[1]).toMatchObject({
       method: 'POST',
       body: JSON.stringify({ modelId: 'image/model' }),
+    });
+  });
+
+  describe('trace context propagation', () => {
+    const traceparent = '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01';
+    const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
+    const tracestate = 'congo=t61rcWkgMzE';
+
+    function withRequestTrace(headers: Record<string, string>) {
+      return runWithTraceContext(parseTraceContext(new Headers(headers)), () =>
+        assertKiloModelAvailable({
+          env: officialEnv,
+          submittedModel: 'available/model',
+          originalToken: 'stored-token',
+          originalOrganizationId: 'stored-org',
+          procedure: 'send',
+        })
+      );
+    }
+
+    it('propagates traceparent/tracestate on retries and credential fallback with traceId logs', async () => {
+      vi.useFakeTimers({ now: 7_000 });
+      vi.spyOn(Math, 'random').mockImplementation(createSeededRandom(42));
+      fetchMock
+        .mockResolvedValueOnce(new Response(null, { status: 503 }))
+        .mockResolvedValueOnce(new Response(null, { status: 401 }))
+        .mockResolvedValueOnce(Response.json({ valid: true }));
+
+      const validation = withRequestTrace({ traceparent, tracestate });
+      await vi.runAllTimersAsync();
+      await expect(validation).resolves.toBeUndefined();
+
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+      for (const [, init] of fetchMock.mock.calls as [string, RequestInit][]) {
+        const headers = init.headers as Headers;
+        expect(headers.get('traceparent')).toBe(traceparent);
+        expect(headers.get('tracestate')).toBe(tracestate);
+      }
+      expect(logRecords.entries.length).toBeGreaterThan(0);
+      for (const entry of logRecords.entries) {
+        expect(entry.fields).toMatchObject({ traceId });
+      }
+      expect(JSON.stringify(logRecords.entries)).not.toContain(tracestate);
+    });
+
+    it('drops traceparent and tracestate on a malformed traceparent and omits traceId', async () => {
+      fetchMock.mockResolvedValue(Response.json({ valid: true }));
+
+      await withRequestTrace({
+        traceparent: 'ff-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01',
+        tracestate,
+      });
+
+      const headers = fetchMock.mock.calls[0]?.[1]?.headers as Headers;
+      expect(headers.has('traceparent')).toBe(false);
+      expect(headers.has('tracestate')).toBe(false);
+      for (const entry of logRecords.entries) {
+        expect(entry.fields).not.toHaveProperty('traceId');
+      }
+    });
+
+    it('drops only an oversized tracestate while preserving traceparent and traceId', async () => {
+      fetchMock.mockResolvedValue(Response.json({ valid: false, reason: 'unavailable' }));
+
+      await expect(
+        withRequestTrace({ traceparent, tracestate: 'a'.repeat(513) })
+      ).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+      });
+
+      const headers = fetchMock.mock.calls[0]?.[1]?.headers as Headers;
+      expect(headers.get('traceparent')).toBe(traceparent);
+      expect(headers.has('tracestate')).toBe(false);
+      for (const entry of logRecords.entries) {
+        expect(entry.fields).toMatchObject({ traceId });
+      }
+    });
+
+    it('omits trace headers and traceId when no ambient trace context exists', async () => {
+      fetchMock.mockResolvedValue(Response.json({ valid: true }));
+
+      await assertKiloModelAvailable({
+        env: officialEnv,
+        submittedModel: 'available/model',
+        originalToken: 'stored-token',
+        procedure: 'send',
+      });
+
+      const headers = fetchMock.mock.calls[0]?.[1]?.headers as Headers;
+      expect(headers.has('traceparent')).toBe(false);
+      expect(headers.has('tracestate')).toBe(false);
+      for (const entry of logRecords.entries) {
+        expect(entry.fields).not.toHaveProperty('traceId');
+      }
     });
   });
 });

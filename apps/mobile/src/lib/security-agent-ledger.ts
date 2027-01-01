@@ -187,6 +187,33 @@ export function securitySyncPreconditionFor(error: unknown): SecuritySyncPrecond
   return securitySyncPreconditionForCode(readTrpcErrorField(source, 'upstreamCode'));
 }
 
+/** The catalog keys for markers whose retry is safe in every surface. */
+const RETRYABLE_MARKER_KEYS = {
+  ambiguous: 'securityAgent.mutations.ambiguous',
+  settleFailed: 'securityAgent.mutations.settleFailed',
+  serviceUnavailable: 'securityAgent.mutations.serviceUnavailable',
+} as const;
+
+/**
+ * Markers that rotate the operation key on failure (a resubmit is a fresh
+ * intent). The sync classification treats them as terminal, but their copy
+ * asks the reader to try again, so the dismissal sheet keeps its CTA live.
+ */
+const DISMISS_RETRY_INVITING_MARKER_KEYS = {
+  persistenceFailed: 'common.actionNotRecorded',
+  replayFailed: 'securityAgent.mutations.replayFailed',
+} as const;
+
+/** The fallback key for a failure the mapper can retry. */
+const FALLBACK_RETRYABLE_KEY = 'securityAgent.mutations.actionFailed';
+
+/**
+ * The fallback key for a failure the mapper does not recognise. The terminal
+ * class gets its own sentence: its controls stay down, so the copy must not
+ * tell the reader to try again.
+ */
+const FALLBACK_TERMINAL_KEY = 'securityAgent.mutations.actionBlocked';
+
 /**
  * The catalog key each known server marker's copy comes from, or null.
  *
@@ -201,32 +228,32 @@ function markerKeyFor(error: Error, canManageBilling: boolean): string | null {
   }
   switch (error.message) {
     case SECURITY_AMBIGUOUS_MESSAGE: {
-      return 'securityAgent.mutations.ambiguous';
+      return RETRYABLE_MARKER_KEYS.ambiguous;
     }
     case SECURITY_LEDGER_SETTLE_FAILED_MESSAGE: {
-      return 'securityAgent.mutations.settleFailed';
+      return RETRYABLE_MARKER_KEYS.settleFailed;
     }
     case SECURITY_LEDGER_PERSISTENCE_FAILED_MESSAGE: {
-      return 'common.actionNotRecorded';
+      return DISMISS_RETRY_INVITING_MARKER_KEYS.persistenceFailed;
     }
     case SECURITY_OPERATION_REPLAY_FAILED_MESSAGE: {
-      return 'securityAgent.mutations.replayFailed';
+      return DISMISS_RETRY_INVITING_MARKER_KEYS.replayFailed;
     }
     case SECURITY_SERVICE_NOT_CONFIGURED_MESSAGE: {
       return 'securityAgent.mutations.serviceNotConfiguredResubmit';
     }
     case SECURITY_SERVICE_UNAVAILABLE_MESSAGE: {
-      return 'securityAgent.mutations.serviceUnavailable';
+      return RETRYABLE_MARKER_KEYS.serviceUnavailable;
     }
     // The remediation client's definitive non-5xx rejection: a stable server
     // sentence, mapped so a non-English device does not render it verbatim.
     case SECURITY_REMEDIATION_REJECTED_MESSAGE: {
-      return 'securityAgent.mutations.actionBlocked';
+      return FALLBACK_TERMINAL_KEY;
     }
     // The analysis client's definitive non-auth rejection: same stable sentence
     // contract, so a non-English device does not render it verbatim either.
     case SECURITY_ANALYSIS_REJECTED_MESSAGE: {
-      return 'securityAgent.mutations.actionBlocked';
+      return FALLBACK_TERMINAL_KEY;
     }
     default: {
       // The subscription gate and the organization procedures refuse a write
@@ -252,14 +279,32 @@ const IN_PROGRESS_KEY_BY_SURFACE = {
 } as const satisfies Record<SecurityErrorSurface, string>;
 
 /**
- * The fallback key for a failure the mapper does not recognise. The terminal
- * class gets its own sentence: its controls stay down, so the copy must not
- * tell the reader to try again.
+ * The fallback key for a failure the mapper does not recognise, chosen by the
+ * retry class the raw error was classified with.
  */
 function fallbackKeyFor(retryable: boolean): string {
-  return retryable
-    ? 'securityAgent.mutations.actionFailed'
-    : 'securityAgent.mutations.actionBlocked';
+  return retryable ? FALLBACK_RETRYABLE_KEY : FALLBACK_TERMINAL_KEY;
+}
+
+/**
+ * Catalog keys whose dismissal failure keeps its CTA live. Shared with the
+ * marker, in-progress, and fallback key definitions above so a key rename
+ * reaches the retry decision too.
+ */
+const DISMISS_RETRYABLE_COPY_KEYS: ReadonlySet<string> = new Set([
+  ...Object.values(RETRYABLE_MARKER_KEYS),
+  ...Object.values(DISMISS_RETRY_INVITING_MARKER_KEYS),
+  IN_PROGRESS_KEY_BY_SURFACE.dismiss,
+  FALLBACK_RETRYABLE_KEY,
+]);
+
+/**
+ * Whether a dismissal failure with this catalog key invites a retry. Decided
+ * from the key rather than the translated sentence, so every locale and copy
+ * edit reaches the same decision.
+ */
+export function isSecurityDismissCopyKeyRetryable(key: string | null | undefined): boolean {
+  return key != null && DISMISS_RETRYABLE_COPY_KEYS.has(key);
 }
 
 function mapSecurityOperationError(

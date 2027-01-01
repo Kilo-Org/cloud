@@ -1,4 +1,4 @@
-import { SecretNameSchema } from '@kilocode/sts-contracts';
+import { SHARED_SECRET_FOLDER_PATH, SecretNameSchema } from '@kilocode/sts-contracts';
 import { z } from 'zod';
 import { RETAINED_LAST_GOOD_MAX_MS } from '../constants';
 import { ManagerEntrySchema, type ManagerEntry } from '../infisical/client';
@@ -96,13 +96,13 @@ export function entryKey(entry: { path: string; name: string }): string {
 export function sharedReferenceTargets(shared: FolderCopy): Map<string, ManagerEntry> {
   const targets = new Map<string, ManagerEntry>();
   for (const entry of shared.entries) {
-    if (entry.path === '/shared' && !hasSecretReferenceSyntax(entry.value)) {
+    if (entry.path === SHARED_SECRET_FOLDER_PATH && !hasSecretReferenceSyntax(entry.value)) {
       targets.set(entry.name, entry);
     }
   }
   // A last-good value can still serve its own name, but it is not a plain canonical row.
   for (const entry of shared.refused) {
-    if (entry.path === '/shared') targets.delete(entry.name);
+    if (entry.path === SHARED_SECRET_FOLDER_PATH) targets.delete(entry.name);
   }
   return targets;
 }
@@ -326,7 +326,7 @@ export function resolveWorkloadSecrets(
   const group = sharedFolder === undefined ? undefined : ownIndex.get(sharedFolder);
   // A `/shared` name held only as a reference or refused row is null here and served as missing,
   // exactly as an absent name is.
-  const common = (index(shared).get('/shared') ?? EMPTY_PATH_INDEX).entries;
+  const common = (index(shared).get(SHARED_SECRET_FOLDER_PATH) ?? EMPTY_PATH_INDEX).entries;
   const secrets: BundleSecrets = {};
   const retainedByName: Record<string, number> = {};
   const missing: string[] = [];

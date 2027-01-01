@@ -15,7 +15,7 @@ import {
   resolveScriptingTabNavigation,
 } from './browser-tool-session';
 import type { BrowserToolPageLoadEvent } from './browser-tool-session';
-import { BROWSER_TOOL_DIALOG_OPEN_ERROR } from './browser-tool-dialog';
+import { BROWSER_TOOL_DIALOG_OPEN_ERROR, BrowserToolDialogOpenError } from './browser-tool-dialog';
 import { TAB_NOT_INSPECTABLE_ERROR } from './tab-debugger';
 import { STALE_REF_ERROR } from './browser-agent-checks';
 import {
@@ -324,6 +324,33 @@ const flushPendingWork = (): Promise<void> =>
   new Promise<void>(resolve => {
     setTimeout(resolve, 0);
   });
+
+/**
+ * Counts dialog refusals issued by page commands so a test can tell whether a
+ * timed-out cleanup command still listens for a dialog to refuse.
+ */
+const trackDialogRefusals = (): { readonly count: () => number; readonly restore: () => void } => {
+  const originalWithResolvers = Promise.withResolvers.bind(Promise);
+  let count = 0;
+  const spy = vi.spyOn(Promise, 'withResolvers').mockImplementation(() => {
+    const deferred = originalWithResolvers();
+    const { reject } = deferred;
+    deferred.reject = reason => {
+      if (reason instanceof BrowserToolDialogOpenError) {
+        count += 1;
+      }
+      reject(reason);
+    };
+    return deferred;
+  });
+
+  return {
+    count: () => count,
+    restore: () => {
+      spy.mockRestore();
+    },
+  };
+};
 
 /** A promise whose resolution the test controls, so it can hold one CDP command open. */
 const createGate = (): { readonly release: () => void; readonly wait: Promise<void> } => {
@@ -1331,12 +1358,80 @@ describe('browser tool session', () => {
 
       await vi.advanceTimersByTimeAsync(1000);
       await releasing;
+
+      // The timeout cleared its timer and released the cleanup path for this session.
+      expect(vi.getTimerCount()).toBe(0);
     } finally {
       vi.useRealTimers();
     }
 
     expect(debuggerApi.detachCalls).toStrictEqual([7]);
     expect(session.isAttached()).toBe(false);
+    await session.attach();
+    expect(debuggerApi.attachCalls).toStrictEqual([7, 7]);
+  });
+
+  it('clears the probe world disposal deadline when the world answers first', async () => {
+    const disposalGate = createGate();
+    const { debuggerApi, session } = createSession({
+      gate: { command: 'Runtime.evaluate', wait: disposalGate.wait },
+    });
+    const worlds = probeWorldsOf(session);
+
+    await session.attach();
+    await worlds.resolve({ create: () => Promise.resolve(42), frameId: 'main' });
+
+    vi.useFakeTimers();
+
+    try {
+      const releasing = session.releaseAttachment();
+
+      await vi.advanceTimersByTimeAsync(0);
+      expect(vi.getTimerCount()).toBe(1);
+
+      disposalGate.release();
+      await releasing;
+
+      // The deadline is cancelled on the early answer instead of firing after the session detached.
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+
+    expect(debuggerApi.detachCalls).toStrictEqual([7]);
+  });
+
+  it('drops the probe world disposal dialog watcher once its deadline expires', async () => {
+    const silentGate = createGate();
+    const { debuggerApi, session } = createSession({
+      gate: { command: 'Runtime.evaluate', wait: silentGate.wait },
+    });
+    const worlds = probeWorldsOf(session);
+
+    await session.attach();
+    await worlds.resolve({ create: () => Promise.resolve(42), frameId: 'main' });
+
+    const dialogRefusals = trackDialogRefusals();
+
+    vi.useFakeTimers();
+
+    try {
+      const releasing = session.releaseAttachment();
+
+      await vi.advanceTimersByTimeAsync(1000);
+      await releasing;
+
+      debuggerApi.emitEvent(7, 'Page.javascriptDialogOpening', { message: 'Hi', type: 'alert' });
+      await Promise.resolve();
+
+      // The timed-out cleanup command no longer listens for a dialog to refuse.
+      expect(dialogRefusals.count()).toBe(0);
+    } finally {
+      dialogRefusals.restore();
+      vi.useRealTimers();
+    }
+
+    expect(debuggerApi.detachCalls).toStrictEqual([7]);
   });
 
   it('keeps refs across turns and drops every registry on navigation', async () => {

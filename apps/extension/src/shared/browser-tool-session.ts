@@ -1955,27 +1955,21 @@ export const createBrowserToolSession = ({
       nextProbeWorldDisposalId += 1;
       let settled = false;
       const disposal = (async () => {
-        const { promise: timedOut, resolve: finish } = Promise.withResolvers<void>();
-        const timer = setTimeout(finish, PROBE_WORLD_DISPOSAL_TIMEOUT_MS);
-
         try {
           // The dialog guard refuses while a dialog blocks the renderer and stops waiting if one opens, so cleanup cannot hold the detach.
-          await Promise.race([
-            pageCommand(
-              'Runtime.evaluate',
-              {
-                contextId: entry.executionContextId,
-                expression: DISPOSE_HIDDEN_TEXT_STATE_EXPRESSION,
-                returnByValue: true,
-              },
-              commandTarget
-            ),
-            timedOut,
-          ]);
+          await pageCommand(
+            'Runtime.evaluate',
+            {
+              contextId: entry.executionContextId,
+              expression: DISPOSE_HIDDEN_TEXT_STATE_EXPRESSION,
+              returnByValue: true,
+            },
+            commandTarget,
+            PROBE_WORLD_DISPOSAL_TIMEOUT_MS
+          );
         } catch {
-          // The world is gone, its page-side observer with it, or a dialog took the renderer.
+          // The world is gone, its page-side observer with it, the renderer took a dialog, or the bound elapsed.
         } finally {
-          clearTimeout(timer);
           settled = true;
           pendingProbeWorldDisposals.delete(disposalId);
         }
@@ -3444,10 +3438,12 @@ export const createBrowserToolSession = ({
    * refused at once while one is open, and stops waiting when one opens before
    * it answered: its late answer is dropped.
    */
+  // eslint-disable-next-line max-params -- an optional timeout bounds cleanup commands without duplicating the dialog guard
   const pageCommand = async (
     method: string,
     params?: Record<string, unknown>,
-    commandTarget: ChromeDebuggerTarget = target
+    commandTarget: ChromeDebuggerTarget = target,
+    timeoutMs?: number
   ): Promise<Record<string, unknown> | undefined> => {
     if (debuggerApi === undefined) {
       throw new Error(`${method} is not available in Firefox: ${FIREFOX_PLATFORM_LIMIT}.`);
@@ -3463,13 +3459,27 @@ export const createBrowserToolSession = ({
     };
 
     dialogListeners.add(refuse);
+    let timer: ReturnType<typeof setTimeout> | undefined = undefined;
 
     try {
-      return await Promise.race([
+      const answers: Promise<Record<string, unknown> | undefined>[] = [
         Promise.resolve(debuggerApi.sendCommand(commandTarget, method, params)),
         dialogOpened,
-      ]);
+      ];
+
+      if (timeoutMs !== undefined) {
+        const { promise: timedOut, reject: timeout } = Promise.withResolvers<never>();
+        timer = setTimeout(() => {
+          timeout(new Error(`${method} did not answer within ${String(timeoutMs)}ms`));
+        }, timeoutMs);
+        answers.push(timedOut);
+      }
+
+      return await Promise.race(answers);
     } finally {
+      if (timer !== undefined) {
+        clearTimeout(timer);
+      }
       dialogListeners.delete(refuse);
     }
   };

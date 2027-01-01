@@ -9559,11 +9559,51 @@ describe('agent browser calls', () => {
 
     await runtime.noteTabCreated(8, TAB_ID);
 
-    // The group was created from the session's own tab plus the opened one.
-    expect(groupCalls).toStrictEqual([{ tabIds: [TAB_ID] }, { groupId: 42, tabIds: [8] }]);
+    // The group was created from the session's own tab plus the opened one in one batch.
+    expect(groupCalls).toStrictEqual([{ tabIds: [TAB_ID, 8] }]);
     expect(controller.tabsForSession('session-1')).toStrictEqual([TAB_ID, 8]);
     expect(controller.listSessions()[0]?.groupId).toBe(42);
     expect(updates).toContainEqual({ groupId: 42, props: { color: 'grey', title: 'Kilo · Work' } });
+  });
+
+  it('groups the session tabs and its popup with one batch write', async () => {
+    const updates: { readonly groupId: number; readonly props: Record<string, unknown> }[] = [];
+    const groupCalls: { readonly groupId?: number; readonly tabIds: readonly number[] }[] = [];
+    let writes = 0;
+    const controller = createBrowserTabGroupController({
+      api: {
+        group: failFirstGroupCall(groupCalls),
+        tabQuery: async () => [{ active: true, id: TAB_ID }],
+        update: async (groupId, props) => {
+          updates.push({ groupId, props });
+        },
+      },
+      persistence: {
+        read: async () => [],
+        write: async () => {
+          writes += 1;
+        },
+      },
+    });
+    const { runtime } = await createHarness({ share: false, tabGroups: controller });
+    await controller.restore();
+
+    await runtime.openSession({
+      controllerId: 'controller-1',
+      sessionHandle: 'session-1',
+      title: 'Work',
+    });
+    await runtime.shareActiveTab({ sessionHandle: 'session-1' });
+    writes = 0;
+
+    await runtime.noteTabCreated(8, TAB_ID);
+
+    expect(groupCalls).toStrictEqual([{ tabIds: [TAB_ID, 8] }]);
+    expect(updates).toStrictEqual([
+      { groupId: 42, props: { color: 'grey', title: 'Kilo · Work' } },
+    ]);
+    expect(writes).toBe(1);
+    expect(controller.tabsForSession('session-1')).toStrictEqual([TAB_ID, 8]);
   });
 
   it('ends the group as `Kilo · ended` and stops targeting its tabs', async () => {

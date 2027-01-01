@@ -170,6 +170,118 @@ describe('browser tab groups', () => {
     expect(controller.tabsForSession('s1')).toStrictEqual([12]);
   });
 
+  it('shares several tabs with one group call and one persisted update', async () => {
+    const group = createGroupMock(9);
+    const update = createUpdateMock();
+    let writes = 0;
+    const controller = createBrowserTabGroupController({
+      api: { group, update },
+      persistence: {
+        read: async () => [],
+        write: async () => {
+          writes += 1;
+        },
+      },
+    });
+    await controller.restore();
+    await controller.openSession({ controllerId: 'c1', sessionHandle: 's1', title: 'Report' });
+    writes = 0;
+
+    await expect(
+      controller.shareTabs({ sessionHandle: 's1', tabIds: [7, 8, 7, 9] })
+    ).resolves.toStrictEqual({ groupId: 9, kind: 'shared', tabIds: [7, 8, 9] });
+
+    expect(group).toHaveBeenCalledExactlyOnceWith({ tabIds: [7, 8, 9] });
+    expect(update).toHaveBeenCalledExactlyOnceWith(9, { color: 'grey', title: 'Kilo · Report' });
+    expect(writes).toBe(1);
+    expect(controller.tabsForSession('s1')).toStrictEqual([7, 8, 9]);
+  });
+
+  it('moves every tab in a shared batch out of other sessions', async () => {
+    const controller = createBrowserTabGroupController({ api: {} });
+    await controller.openSession({ controllerId: 'c1', sessionHandle: 's1', title: 'First' });
+    await controller.openSession({ controllerId: 'c1', sessionHandle: 's2', title: 'Second' });
+    await controller.shareTabs({ sessionHandle: 's1', tabIds: [13, 14] });
+
+    await controller.shareTabs({ sessionHandle: 's2', tabIds: [13, 15] });
+
+    expect(controller.tabsForSession('s1')).toStrictEqual([14]);
+    expect(controller.tabsForSession('s2')).toStrictEqual([13, 15]);
+  });
+
+  it('records a shared batch without a group when tabs.group is missing', async () => {
+    const controller = createBrowserTabGroupController({ api: {} });
+    await controller.openSession({ controllerId: 'c1', sessionHandle: 's1', title: 'Report' });
+
+    await expect(
+      controller.shareTabs({ sessionHandle: 's1', tabIds: [12, 13] })
+    ).resolves.toStrictEqual({ kind: 'shared', tabIds: [12, 13] });
+    expect(controller.tabsForSession('s1')).toStrictEqual([12, 13]);
+  });
+
+  it('retries a shared batch once when the recorded group is gone', async () => {
+    const update = createUpdateMock();
+    const group = vi.fn(
+      async (options: { readonly groupId?: number; readonly tabIds: number[] }) => {
+        if (options.groupId === 1) {
+          throw new Error('No group with id 1');
+        }
+
+        return options.tabIds.includes(7) ? 1 : 5;
+      }
+    );
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const controller = createBrowserTabGroupController({ api: { group, update } });
+
+    await controller.openSession({ controllerId: 'c1', sessionHandle: 's1', title: 'Report' });
+    await controller.shareActiveTab({ sessionHandle: 's1', tabId: 7 });
+    group.mockClear();
+    update.mockClear();
+
+    await expect(
+      controller.shareTabs({ sessionHandle: 's1', tabIds: [8, 9] })
+    ).resolves.toStrictEqual({ groupId: 5, kind: 'shared', tabIds: [8, 9] });
+
+    expect(group.mock.calls.map(([options]) => options)).toStrictEqual([
+      { groupId: 1, tabIds: [8, 9] },
+      { tabIds: [8, 9] },
+    ]);
+    expect(update).toHaveBeenCalledExactlyOnceWith(5, { color: 'grey', title: 'Kilo · Report' });
+    expect(controller.tabsForSession('s1')).toStrictEqual([7, 8, 9]);
+    warn.mockRestore();
+  });
+
+  it('keeps the recorded group when a shared batch fails transiently', async () => {
+    const update = createUpdateMock();
+    let fail = false;
+    const group = vi.fn(
+      async (_options: { readonly groupId?: number; readonly tabIds: number[] }) => {
+        if (fail) {
+          throw new Error('group failed');
+        }
+
+        return 1;
+      }
+    );
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const controller = createBrowserTabGroupController({ api: { group, update } });
+
+    await controller.openSession({ controllerId: 'c1', sessionHandle: 's1', title: 'Report' });
+    await controller.shareActiveTab({ sessionHandle: 's1', tabId: 7 });
+    fail = true;
+    group.mockClear();
+
+    await expect(
+      controller.shareTabs({ sessionHandle: 's1', tabIds: [8, 9] })
+    ).resolves.toStrictEqual({ groupId: 1, kind: 'shared', tabIds: [8, 9] });
+
+    expect(group).toHaveBeenCalledExactlyOnceWith({ groupId: 1, tabIds: [8, 9] });
+    expect(controller.listSessions()).toStrictEqual([
+      { ended: false, groupId: 1, sessionHandle: 's1', tabs: [7, 8, 9], title: 'Report' },
+    ]);
+    warn.mockRestore();
+  });
+
   it('moves a tab another session shares out of the first session, as Chrome moves it between groups', async () => {
     const controller = createBrowserTabGroupController({ api: {} });
     await controller.openSession({ controllerId: 'c1', sessionHandle: 's1', title: 'First' });

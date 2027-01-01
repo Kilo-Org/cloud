@@ -72,6 +72,9 @@ export interface BrowserOpenSessionInput extends BrowserSessionRef {
 export interface BrowserShareTabInput extends BrowserSessionRef {
   readonly tabId?: number | undefined;
 }
+export interface BrowserShareTabsInput extends BrowserSessionRef {
+  readonly tabIds: readonly number[];
+}
 export interface BrowserTabGroupOpenResult {
   readonly groupId?: number | undefined;
 }
@@ -82,6 +85,14 @@ export type BrowserShareTabResult =
   | { readonly kind: 'no_tab' }
   /** The tab is in another live session's reach (D9). */
   | { readonly kind: 'held'; readonly tabId: number }
+  | { readonly kind: 'no_session' };
+/** `shareTabs`'s outcome; only `shared` grouped and recorded the batch. */
+export type BrowserShareTabsResult =
+  | {
+      readonly kind: 'shared';
+      readonly groupId?: number | undefined;
+      readonly tabIds: readonly number[];
+    }
   | { readonly kind: 'no_session' };
 /** `adoptEnded`'s outcome: `kept` is a session that already owns tabs, `none` means nothing had ended. */
 export type BrowserTabGroupAdoptResult =
@@ -109,6 +120,7 @@ export interface BrowserTabGroupController {
   readonly restore: () => Promise<boolean>;
   readonly sessionForTab: (tabId: number) => string | undefined;
   readonly shareActiveTab: (input: BrowserShareTabInput) => Promise<BrowserShareTabResult>;
+  readonly shareTabs: (input: BrowserShareTabsInput) => Promise<BrowserShareTabsResult>;
   readonly tabsForSession: (sessionHandle: string) => number[];
 }
 
@@ -654,10 +666,13 @@ export const createBrowserTabGroupController = ({
     }
   };
 
-  /** Moves a tab into the session's group, creating and titling the group on first use. */
-  const groupTab = async (session: SessionState, tabId: number): Promise<number | undefined> => {
+  /** Moves tabs into the session's group in one call, creating and titling the group on first use. */
+  const groupTabs = async (
+    session: SessionState,
+    tabIds: number[]
+  ): Promise<number | undefined> => {
     const recorded = session.groupId;
-    const created = await createGroup([tabId], recorded);
+    const created = await createGroup(tabIds, recorded);
     let { groupId } = created;
 
     // Only a confirmed dissolved group is stale: a transient failure keeps the recorded id and does not retry.
@@ -668,7 +683,7 @@ export const createBrowserTabGroupController = ({
       (await recordedGroupGone(recorded, created.message))
     ) {
       session.groupId = undefined;
-      const retried = await createGroup([tabId]);
+      const retried = await createGroup(tabIds);
 
       ({ groupId } = retried);
     }
@@ -755,12 +770,30 @@ export const createBrowserTabGroupController = ({
     }
     recordTab(session, resolved);
     if (api.group !== undefined) {
-      await groupTab(session, resolved);
+      await groupTabs(session, [resolved]);
     }
     await persist();
     return session.groupId === undefined
       ? { kind: 'shared', tabId: resolved }
       : { groupId: session.groupId, kind: 'shared', tabId: resolved };
+  };
+
+  const shareTabs = async (input: BrowserShareTabsInput): Promise<BrowserShareTabsResult> => {
+    const session = sessions.get(input.sessionHandle);
+    if (session === undefined) {
+      return { kind: 'no_session' };
+    }
+    const tabIds = [...new Set(input.tabIds)];
+    for (const tabId of tabIds) {
+      recordTab(session, tabId);
+    }
+    if (tabIds.length > 0 && api.group !== undefined) {
+      await groupTabs(session, tabIds);
+    }
+    await persist();
+    return session.groupId === undefined
+      ? { kind: 'shared', tabIds }
+      : { groupId: session.groupId, kind: 'shared', tabIds };
   };
 
   const tabsForSession = (sessionHandle: string): number[] => {
@@ -880,6 +913,7 @@ export const createBrowserTabGroupController = ({
     restore,
     sessionForTab,
     shareActiveTab,
+    shareTabs,
     tabsForSession,
   };
 };

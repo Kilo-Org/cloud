@@ -1045,6 +1045,64 @@ describe('createUpstream', () => {
     expect(error).toMatchObject({ code: 'connection_failed' });
   });
 
+  it('destroys the detached socket on an unexpected protocol upgrade', async () => {
+    const started = Promise.withResolvers<ClientRequest>();
+    const forward = createUpstream({
+      resolve: async () => ipv4(0x8c, 0x52, 0x70, 0x03),
+      request: () => {
+        const request = Object.assign(new EventEmitter(), {
+          socket: undefined,
+          setTimeout: vi.fn(),
+          destroy: vi.fn(),
+          end: vi.fn(),
+        });
+        const created = request as unknown as ClientRequest;
+        started.resolve(created);
+        return created;
+      },
+    });
+
+    const pending = forward(upstreamRequest(), NO_HOOKS);
+    const created = await started.promise;
+    const socket = { destroy: vi.fn() } as unknown as Duplex;
+    created.emit('upgrade', {}, socket, Buffer.alloc(0));
+
+    await expect(pending).rejects.toMatchObject({ code: 'connection_failed' });
+    expect(socket.destroy).toHaveBeenCalledTimes(1);
+  });
+
+  it('destroys an upgraded socket even after the exchange has settled', async () => {
+    const started = Promise.withResolvers<ClientRequest>();
+    const forward = createUpstream({
+      resolve: async () => ipv4(0x8c, 0x52, 0x70, 0x03),
+      request: () => {
+        const request = Object.assign(new EventEmitter(), {
+          socket: undefined,
+          setTimeout: vi.fn(),
+          destroy: vi.fn(),
+          end: vi.fn(),
+        });
+        const created = request as unknown as ClientRequest;
+        started.resolve(created);
+        return created;
+      },
+    });
+
+    const pending = forward(upstreamRequest({ method: 'HEAD' }), NO_HOOKS);
+    const created = await started.promise;
+    created.emit('response', {
+      statusCode: 200,
+      rawHeaders: [],
+      resume: vi.fn(),
+      destroy: vi.fn(),
+    });
+    await expect(pending).resolves.toMatchObject({ status: 200, body: null });
+
+    const socket = { destroy: vi.fn() } as unknown as Duplex;
+    created.emit('upgrade', {}, socket, Buffer.alloc(0));
+    expect(socket.destroy).toHaveBeenCalledTimes(1);
+  });
+
   describe('address invalidation', () => {
     function fakeRequestFactory(): {
       factory: HttpsRequestFactory;

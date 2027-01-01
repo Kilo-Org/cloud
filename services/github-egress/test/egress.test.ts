@@ -942,6 +942,48 @@ describe('request body size limit', () => {
     }
   });
 
+  it('keeps a single error listener on the caller body after stopping a refused upload', async () => {
+    const server = createServer((incoming, response) => {
+      incoming.resume();
+      incoming.on('end', () => {
+        response.writeHead(200);
+        response.end('accepted');
+      });
+    });
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const port = (server.address() as AddressInfo).port;
+    const forward = createUpstream({
+      resolve: async () => [0x8c, 0x52, 0x70, 0x03].join('.'),
+      request: options => httpRequest({ ...options, hostname: '127.0.0.1', port, agent: false }),
+      upstreamTimeoutMs: 2_000,
+    });
+    const { egress } = setup({ forward, maxRequestBytes: 16 });
+    const body = new PassThrough();
+    try {
+      const pending = egress(
+        request({
+          method: 'POST',
+          target: `/${CALLER}/api.github.com/graphql`,
+          headers: { 'content-type': 'application/json' },
+          body,
+        })
+      );
+      body.write('0123456789abcdef-overflow');
+      const response = await pending;
+      expect(response.status).toBe(413);
+      response.body?.resume();
+
+      expect(body.listenerCount('error')).toBe(1);
+      body.destroy(new Error('late reset'));
+      await new Promise(resolve => setImmediate(resolve));
+    } finally {
+      body.destroy();
+      server.closeAllConnections();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    }
+  });
+
   it('refuses a streamed upload when actual bytes exceed declared Content-Length below maxRequestBytes', async () => {
     const rawChunks: Buffer[] = [];
     const sockets = new Set<Socket>();

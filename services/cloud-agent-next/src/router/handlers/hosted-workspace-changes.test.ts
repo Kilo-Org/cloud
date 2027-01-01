@@ -706,6 +706,193 @@ describe('getHostedWorkspaceChangeFile', () => {
 });
 
 describe('refreshHostedWorkspaceChanges', () => {
+  it('returns bundled states from the session refresh without a second state read', async () => {
+    const files = [savedFile('src/app.ts')];
+    const saved = snapshot(files);
+    const first = stub({
+      refreshWorktreeChanges: vi
+        .fn()
+        .mockResolvedValue({ status: 'refreshed', snapshot: saved, states: statesFor(files) }),
+    });
+    const test = fixture({ stubs: { [firstSession]: first } });
+
+    const result = await test.caller.refreshHostedWorkspaceChanges({ workspaceId });
+
+    expect(result.status).toBe('refreshed');
+    expect(result.changes).toMatchObject({
+      status: 'captured',
+      revision: 7,
+      comparisons: [
+        {
+          files: [
+            {
+              path: 'src/app.ts',
+              diff: { status: 'available' },
+              content: { status: 'available', source: 'current' },
+            },
+          ],
+        },
+      ],
+    });
+    expect(first.refreshWorktreeChanges).toHaveBeenCalledTimes(1);
+    expect(first.refreshWorktreeChanges).toHaveBeenCalledWith({ includeChangeStates: true });
+    expect(first.getWorktreeChangeStates).not.toHaveBeenCalled();
+  });
+
+  it.each(['offline', 'failed'] as const)(
+    'returns bundled states for a %s saved snapshot without a fallback state read',
+    async status => {
+      const files = [savedFile('src/app.ts')];
+      const saved = snapshot(files);
+      const first = stub({
+        refreshWorktreeChanges: vi
+          .fn()
+          .mockResolvedValue({ status, snapshot: saved, states: statesFor(files) }),
+      });
+      const test = fixture({ stubs: { [firstSession]: first } });
+
+      const result = await test.caller.refreshHostedWorkspaceChanges({ workspaceId });
+
+      expect(result.status).toBe(status);
+      expect(result.changes.status).toBe('captured');
+      expect(result.changes.revision).toBe(7);
+      expect(result.changes.comparisons?.[0]?.files[0]).toMatchObject({
+        path: 'src/app.ts',
+        diff: { status: 'available' },
+      });
+      expect(first.refreshWorktreeChanges).toHaveBeenCalledTimes(1);
+      expect(first.getWorktreeChangeStates).not.toHaveBeenCalled();
+    }
+  );
+
+  it('returns bundled inconsistent states for missing records without a fallback read', async () => {
+    const files = [savedFile('src/app.ts')];
+    const saved = snapshot(files);
+    const first = stub({
+      refreshWorktreeChanges: vi.fn().mockResolvedValue({
+        status: 'refreshed',
+        snapshot: saved,
+        states: [
+          {
+            path: 'src/app.ts',
+            revision: 7,
+            diff: { status: 'omitted', reason: 'inconsistent' },
+            content: { status: 'unavailable', reason: 'inconsistent' },
+          },
+        ],
+      }),
+    });
+    const test = fixture({ stubs: { [firstSession]: first } });
+
+    const result = await test.caller.refreshHostedWorkspaceChanges({ workspaceId });
+
+    expect(result.changes.comparisons?.[0]?.files[0]).toMatchObject({
+      path: 'src/app.ts',
+      diff: { status: 'omitted', reason: 'inconsistent' },
+      content: { status: 'unavailable', reason: 'inconsistent' },
+    });
+    expect(first.refreshWorktreeChanges).toHaveBeenCalledTimes(1);
+    expect(first.getWorktreeChangeStates).not.toHaveBeenCalled();
+  });
+
+  it('returns bundled empty states for an empty capture without a state read', async () => {
+    const first = stub({
+      refreshWorktreeChanges: vi
+        .fn()
+        .mockResolvedValue({ status: 'refreshed', snapshot: snapshot([]), states: [] }),
+    });
+    const test = fixture({
+      workspace: workspace({ sessions: [workspace().sessions[0]!] }),
+      stubs: { [firstSession]: first },
+    });
+
+    const result = await test.caller.refreshHostedWorkspaceChanges({ workspaceId });
+
+    expect(result.status).toBe('refreshed');
+    expect(result.changes.status).toBe('captured');
+    expect(result.changes.comparisons).toEqual([
+      { repository: null, comparison, truncated: false, files: [] },
+    ]);
+    expect(first.refreshWorktreeChanges).toHaveBeenCalledTimes(1);
+    expect(first.getWorktreeChangeStates).not.toHaveBeenCalled();
+  });
+
+  it('refreshes a canonical sibling with bundled states without a post-refresh read', async () => {
+    const files = [savedFile('src/app.ts')];
+    const saved = snapshot(files);
+    const first = stub({
+      refreshWorktreeChanges: vi.fn().mockResolvedValue({ status: 'offline', snapshot: null }),
+      getWorktreeChangeStates: vi.fn().mockResolvedValue({ snapshot: null, states: [] }),
+    });
+    const second = stub({
+      getWorktreeChangeStates: vi
+        .fn()
+        .mockResolvedValue({ snapshot: saved, states: statesFor(files) }),
+      refreshWorktreeChanges: vi
+        .fn()
+        .mockResolvedValue({ status: 'refreshed', snapshot: saved, states: statesFor(files) }),
+    });
+    const test = fixture({ stubs: { [firstSession]: first, [secondSession]: second } });
+
+    const result = await test.caller.refreshHostedWorkspaceChanges({ workspaceId });
+
+    expect(result.status).toBe('refreshed');
+    expect(result.changes.status).toBe('captured');
+    expect(second.refreshWorktreeChanges).toHaveBeenCalledTimes(1);
+    expect(second.refreshWorktreeChanges).toHaveBeenCalledWith({ includeChangeStates: true });
+    expect(second.getWorktreeChangeStates).toHaveBeenCalledTimes(1);
+  });
+
+  it('falls back to a state read when a legacy refresh response lacks bundled states', async () => {
+    const files = [savedFile('src/app.ts')];
+    const saved = snapshot(files);
+    const first = stub({
+      refreshWorktreeChanges: vi.fn().mockResolvedValue({ status: 'refreshed', snapshot: saved }),
+      getWorktreeChangeStates: vi
+        .fn()
+        .mockResolvedValue({ snapshot: saved, states: statesFor(files) }),
+    });
+    const test = fixture({ stubs: { [firstSession]: first } });
+
+    const result = await test.caller.refreshHostedWorkspaceChanges({ workspaceId });
+
+    expect(result.status).toBe('refreshed');
+    expect(result.changes.comparisons?.[0]?.files[0]).toMatchObject({
+      path: 'src/app.ts',
+      diff: { status: 'available' },
+    });
+    expect(first.refreshWorktreeChanges).toHaveBeenCalledTimes(1);
+    expect(first.getWorktreeChangeStates).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not pair bundled states that belong to a different snapshot', async () => {
+    const newFiles = [savedFile('src/new.ts', { revision: 8 })];
+    const newSaved = snapshot(newFiles, { revision: 8 });
+    const first = stub({
+      refreshWorktreeChanges: vi.fn().mockResolvedValue({
+        status: 'refreshed',
+        snapshot: newSaved,
+        states: statesFor([savedFile('src/old.ts')]),
+      }),
+      getWorktreeChangeStates: vi
+        .fn()
+        .mockResolvedValue({ snapshot: newSaved, states: statesFor(newFiles) }),
+    });
+    const test = fixture({ stubs: { [firstSession]: first } });
+
+    const result = await test.caller.refreshHostedWorkspaceChanges({ workspaceId });
+
+    expect(result.changes.revision).toBe(8);
+    expect(result.changes.comparisons?.[0]?.files).toEqual([
+      expect.objectContaining({
+        path: 'src/new.ts',
+        revision: 8,
+        diff: { status: 'available' },
+      }),
+    ]);
+    expect(first.getWorktreeChangeStates).toHaveBeenCalledTimes(1);
+  });
+
   it('keeps the previous snapshot and reports offline when compute is stopped', async () => {
     const files = [savedFile('src/app.ts')];
     const saved = snapshot(files);

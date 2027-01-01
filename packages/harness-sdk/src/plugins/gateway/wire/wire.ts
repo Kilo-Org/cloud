@@ -58,6 +58,13 @@ type WirePart =
  * One event carries text, or reasoning, or token counts, or a stop reason, or
  * nothing at all.
  */
+interface WireFrame {
+  usage: Partial<ModelUsage> | undefined;
+  stop: StopReason | undefined;
+  model: string | undefined;
+  part: WirePart | undefined;
+}
+
 interface Wire {
   readonly path: string;
   readonly toBody: (request: ModelRequest) => unknown;
@@ -69,6 +76,12 @@ interface Wire {
   readonly toModel?: (event: unknown) => string | undefined;
   /** Absent until the event that says why the model stopped. */
   readonly toStop: (event: unknown) => StopReason | undefined;
+  /**
+   * Optional single-pass reader. It writes every field of `frame` on every
+   * call so nothing from an earlier frame can survive, and avoids the
+   * per-shape validators when one combined check succeeded.
+   */
+  readonly readFrame?: (event: unknown, frame: WireFrame) => void;
 }
 
 /**
@@ -105,5 +118,5 @@ type FailureEvent =
 
 const isFailure = createIs<FailureEvent>();
 
-export type { Wire, WirePart };
+export type { Wire, WireFrame, WirePart };
 export { isFailure, stopFrom };

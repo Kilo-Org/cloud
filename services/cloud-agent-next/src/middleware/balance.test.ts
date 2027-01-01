@@ -65,7 +65,7 @@ vi.mock('../session-access.js', async importOriginal => {
   };
 });
 
-const { balanceMiddleware } = await import('./balance.js');
+const { balanceMiddleware, MAX_SESSION_ACCESS_PAGE_SIZE } = await import('./balance.js');
 const { validateBalanceOnly } = await import('../balance-validation.js');
 const { createSessionManagementHandlers } =
   await import('../router/handlers/session-management.js');
@@ -1484,6 +1484,36 @@ describe('balanceMiddleware', () => {
       expectedOrganizationId: undefined,
     });
     expect(calls).toEqual(['send', 'send', 'send', 'send']);
+  });
+
+  it('chunks batched session access lookups into bounded pages', async () => {
+    const sessionIds = Array.from(
+      { length: MAX_SESSION_ACCESS_PAGE_SIZE + 1 },
+      (_, index) => `agent-${index}`
+    );
+    const { app, calls } = createTrpcApp();
+    const procedurePath = Array.from({ length: sessionIds.length }, () => 'send').join(',');
+    const body = Object.fromEntries(
+      sessionIds.map((cloudAgentSessionId, index) => [index, { cloudAgentSessionId }])
+    );
+
+    const response = await postTrpcApp(app, `/trpc/${procedurePath}?batch=1`, body);
+
+    expect(response.status).toBe(200);
+    expect(calls).toHaveLength(sessionIds.length);
+    expect(resolveCurrentSessionsAccessMock).toHaveBeenCalledTimes(2);
+    expect(resolveCurrentSessionsAccessMock).toHaveBeenNthCalledWith(1, {
+      env,
+      kiloUserId: 'user-123',
+      cloudAgentSessionIds: sessionIds.slice(0, MAX_SESSION_ACCESS_PAGE_SIZE),
+      expectedOrganizationId: undefined,
+    });
+    expect(resolveCurrentSessionsAccessMock).toHaveBeenNthCalledWith(2, {
+      env,
+      kiloUserId: 'user-123',
+      cloudAgentSessionIds: sessionIds.slice(MAX_SESSION_ACCESS_PAGE_SIZE),
+      expectedOrganizationId: undefined,
+    });
   });
 
   it('maps sessions omitted from a batched access resolution to a 403', async () => {

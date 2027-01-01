@@ -63,6 +63,7 @@ const SESSION_SCOPED_MUTATIONS = new Set([
 const HANDLER_VALIDATED_BALANCE_MUTATIONS = new Set(['continueHostedWorkspace']);
 
 const MAX_CONCURRENT_CALL_VALIDATIONS = 4;
+export const MAX_SESSION_ACCESS_PAGE_SIZE = 32;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -469,7 +470,8 @@ export const balanceMiddleware = createMiddleware<HonoContext>(
       expectedOrganizationId: string | null | undefined;
       sessionIds: string[];
       sessionIdSet: Set<string>;
-      resolved?: Promise<Map<string, AccessibleCloudAgentSession>>;
+      sessionPageIndex: Map<string, number>;
+      pages?: Map<number, Promise<Map<string, AccessibleCloudAgentSession>>>;
     };
 
     const sessionAccessGroups = new Map<string, SessionAccessGroup>();
@@ -483,13 +485,23 @@ export const balanceMiddleware = createMiddleware<HonoContext>(
       if (cached) return cached;
       const group = sessionAccessGroups.get(scopeKey);
       if (group !== undefined && group.sessionIds.length >= 2) {
-        group.resolved ??= resolveCurrentSessionsAccess({
-          env: c.env,
-          kiloUserId: userId,
-          cloudAgentSessionIds: group.sessionIds,
-          expectedOrganizationId: group.expectedOrganizationId,
-        });
-        const pending = group.resolved.then(
+        const pageIndex = group.sessionPageIndex.get(cloudAgentSessionId) ?? 0;
+        group.pages ??= new Map();
+        let resolved = group.pages.get(pageIndex);
+        if (resolved === undefined) {
+          const start = pageIndex * MAX_SESSION_ACCESS_PAGE_SIZE;
+          resolved = resolveCurrentSessionsAccess({
+            env: c.env,
+            kiloUserId: userId,
+            cloudAgentSessionIds: group.sessionIds.slice(
+              start,
+              start + MAX_SESSION_ACCESS_PAGE_SIZE
+            ),
+            expectedOrganizationId: group.expectedOrganizationId,
+          });
+          group.pages.set(pageIndex, resolved);
+        }
+        const pending = resolved.then(
           sessions => {
             const access = sessions.get(cloudAgentSessionId);
             if (access === undefined) {
@@ -654,12 +666,18 @@ export const balanceMiddleware = createMiddleware<HonoContext>(
             expectedOrganizationId,
             sessionIds: [],
             sessionIdSet: new Set(),
+            sessionPageIndex: new Map(),
           };
           sessionAccessGroups.set(scopeKey, group);
         }
         if (!group.sessionIdSet.has(scope.sessionId)) {
+          const index = group.sessionIds.length;
           group.sessionIdSet.add(scope.sessionId);
           group.sessionIds.push(scope.sessionId);
+          group.sessionPageIndex.set(
+            scope.sessionId,
+            Math.floor(index / MAX_SESSION_ACCESS_PAGE_SIZE)
+          );
         }
       }
     }

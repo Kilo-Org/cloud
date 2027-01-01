@@ -289,11 +289,7 @@ export async function submitReview(
     // since merging does not change the source head. The catch below
     // classifies this as a partial apply, so a retry never re-posts the
     // committed inline comments.
-    if (
-      comments.length > 0 &&
-      fencedHeadSha &&
-      (target.event !== 'comment' || Boolean(target.body))
-    ) {
+    if (comments.length > 0 && fencedHeadSha) {
       const currentPr = BitbucketPullRequestBaseSchema.parse(
         await requestBitbucketJson(access, prPath(access, target.prId))
       );

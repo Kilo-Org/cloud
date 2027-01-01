@@ -816,7 +816,7 @@ describe('submitReview', () => {
     });
   });
 
-  it('does not re-check the head for a comment-only inline batch with no summary body', async () => {
+  it('skips the participant write for a comment-only inline batch when the head moves', async () => {
     let prReads = 0;
     fetchMock.mockImplementation(async (url: string | URL) => {
       const full = url.toString();
@@ -840,18 +840,24 @@ describe('submitReview', () => {
       return jsonResponse({});
     });
 
-    const result = await submitReview({
-      owner: ORG_OWNER,
-      workspace: 'acme',
-      repoSlug: 'repo',
-      prId: 12,
-      event: 'comment',
-      expectedHeadSha: HEAD_SHA,
-      comments: [{ path: 'a.ts', side: 'RIGHT', line: 3, body: 'inline only' }],
-    });
+    const error = await captureRejection(
+      submitReview({
+        owner: ORG_OWNER,
+        workspace: 'acme',
+        repoSlug: 'repo',
+        prId: 12,
+        event: 'comment',
+        expectedHeadSha: HEAD_SHA,
+        comments: [{ path: 'a.ts', side: 'RIGHT', line: 3, body: 'inline only' }],
+      })
+    );
 
-    expect(result).toEqual({ done: true, replayed: false });
-    expect(prReads).toBe(1);
+    expect(error.kind).toBe('retryable');
+    expect(error.retryable).toBe(true);
+    expect(prReads).toBe(2);
+    const calls = bitbucketCalls();
+    expect(calls.some(call => call.init.method === 'PUT')).toBe(false);
+    expect(calls.filter(call => call.init.method === 'POST')).toHaveLength(1);
   });
 
   it('a comment event with a batch and no body still posts the inline comments and clears approval', async () => {

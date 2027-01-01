@@ -407,6 +407,7 @@ describe('PrReviewSubmit provider arm (c3)', () => {
         { path: 'src/a.ts', side: 'RIGHT', line: 1, body: 'A' },
         { path: 'src/b.ts', side: 'RIGHT', line: 2, body: 'B' },
       ],
+      expectedHeadSha: 'head-1',
     });
     expect(latestItems.map(item => item.id)).toEqual(['stale-c']);
   });
@@ -425,6 +426,7 @@ describe('PrReviewSubmit provider arm (c3)', () => {
     expect(submitMutationMock.mutateAsync).toHaveBeenCalledWith({
       event: 'comment',
       comments: [{ path: 'src/r.ts', side: 'LEFT', line: 8, startLine: 5, body: 'R' }],
+      expectedHeadSha: 'head-1',
     });
   });
 
@@ -440,6 +442,7 @@ describe('PrReviewSubmit provider arm (c3)', () => {
     expect(submitMutationMock.mutateAsync).toHaveBeenCalledWith({
       event: 'comment',
       body: '---\nReviewed via the [Kilo iOS app](https://apps.apple.com/app/id6761193135)',
+      expectedHeadSha: 'head-1',
     });
   });
 
@@ -459,6 +462,7 @@ describe('PrReviewSubmit provider arm (c3)', () => {
       event: 'comment',
       body: '---\nReviewed via the [Kilo iOS app](https://apps.apple.com/app/id6761193135)',
       comments: [{ path: 'src/a.ts', side: 'RIGHT', line: 1, body: 'A' }],
+      expectedHeadSha: 'head-1',
     });
   });
 
@@ -477,10 +481,11 @@ describe('PrReviewSubmit provider arm (c3)', () => {
     expect(submitMutationMock.mutateAsync).toHaveBeenCalledWith({
       event: 'request_changes',
       comments: [{ path: 'src/a.ts', side: 'RIGHT', line: 1, body: 'A' }],
+      expectedHeadSha: 'head-1',
     });
   });
 
-  it('sends the provider event matching the selected approve chip', async () => {
+  it('sends the provider event matching the selected approve chip with the reviewed head SHA', async () => {
     const renderer = mount(GITLAB_REF);
     selectEvent(renderer, 'APPROVE');
 
@@ -489,7 +494,10 @@ describe('PrReviewSubmit provider arm (c3)', () => {
     });
     await flush();
 
-    expect(submitMutationMock.mutateAsync).toHaveBeenCalledWith({ event: 'approve' });
+    expect(submitMutationMock.mutateAsync).toHaveBeenCalledWith({
+      event: 'approve',
+      expectedHeadSha: 'head-1',
+    });
   });
 });
 

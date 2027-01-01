@@ -760,10 +760,10 @@ describe('user.linkAuthProvider', () => {
       ssoSourceOrganizationId: organization.id,
     });
     const caller = await createSessionCallerForUser(member.id);
-    const { code, challengeId } = await requestCode(caller, 'link', 'openai');
+    const { code, challengeId } = await requestCode(caller, 'link', 'github');
 
     await expect(
-      caller.user.linkAuthProvider({ provider: 'openai', code, challengeId })
+      caller.user.linkAuthProvider({ provider: 'github', code, challengeId })
     ).resolves.toEqual({ success: true });
   });
 

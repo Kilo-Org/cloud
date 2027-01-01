@@ -1,10 +1,7 @@
 import { taggedWriterDb } from '@kilocode/web-shared/lib/drizzle';
 import { NextResponse } from 'next/server';
 import type { NextRequest } from 'next/server';
-import { authorizeUsageRecordRequest } from '@/lib/usage-record-auth';
-import { acquireQueueUsageAdmission } from '@/lib/usage-record-admission';
-import { describeDatabaseError } from '@kilocode/web-shared/lib/ai-gateway/usage-record-diagnostics';
-import { taggedWriterAdmission } from '@kilocode/web-shared/lib/ai-gateway/usage-writer-admission';
+import { handleUsageRecordPost } from '@/lib/usage-record-request';
 import {
   recordEnkryptUsageBatchLocally,
   recordEnkryptUsageLocally,
@@ -14,7 +11,6 @@ import {
   EnkryptUsageBatchWriteSchema,
   EnkryptUsageWriteSchema,
   type EnkryptUsageBatchWriteResponse,
-  type EnkryptUsageWrite,
   type EnkryptUsageWriteResponse,
 } from '@kilocode/usage-contracts';
 
@@ -25,75 +21,34 @@ export const preferredRegion = 'fra1';
 export const maxDuration = 150;
 
 export async function POST(request: NextRequest): Promise<Response> {
-  const unauthorized = await authorizeUsageRecordRequest(request, ENKRYPT_USAGE_WRITE_PATH);
-  if (unauthorized) return unauthorized;
-
-  let body: unknown;
-  try {
-    body = await request.json();
-  } catch (error) {
-    // A JSON SyntaxError message quotes the request body, which must not be logged.
-    console.error('[enkrypt-guardrail] usage handoff request body could not be read as JSON', {
-      error_name: error instanceof Error ? error.name : typeof error,
-    });
-    return NextResponse.json({ error: 'Invalid body' }, { status: 400 });
-  }
-
-  const isBatch = typeof body === 'object' && body !== null && Object.hasOwn(body, 'records');
-  const logValidationFailure = (issues: readonly { path: PropertyKey[]; code: string }[]) =>
-    console.error('[enkrypt-guardrail] usage handoff request failed validation', {
-      issues: issues.map(issue => ({ path: issue.path.join('.'), code: issue.code })),
-    });
-  let records: EnkryptUsageWrite[];
-  let batch: boolean;
-  if (isBatch) {
-    const parsed = EnkryptUsageBatchWriteSchema.safeParse(body);
-    if (!parsed.success) {
-      logValidationFailure(parsed.error.issues);
-      return NextResponse.json({ error: 'Invalid body' }, { status: 400 });
-    }
-    records = parsed.data.records;
-    batch = true;
-  } else {
-    const parsed = EnkryptUsageWriteSchema.safeParse(body);
-    if (!parsed.success) {
-      logValidationFailure(parsed.error.issues);
-      return NextResponse.json({ error: 'Invalid body' }, { status: 400 });
-    }
-    records = [parsed.data];
-    batch = false;
-  }
-  const usageId = records[0].id;
-
-  const admission = await acquireQueueUsageAdmission(request, taggedWriterAdmission, usageId);
-  if (admission && !admission.admitted) return admission.response;
-
-  try {
-    if (batch) {
-      const statuses = await recordEnkryptUsageBatchLocally(
-        records,
-        admission ? taggedWriterDb : undefined
+  return handleUsageRecordPost(request, {
+    path: ENKRYPT_USAGE_WRITE_PATH,
+    singleSchema: EnkryptUsageWriteSchema,
+    batchSchema: EnkryptUsageBatchWriteSchema,
+    readLogMessage: '[enkrypt-guardrail] usage handoff request body could not be read as JSON',
+    validationLogMessage: '[enkrypt-guardrail] usage handoff request failed validation',
+    writeFailureLogMessage: '[enkrypt-guardrail] failed to record usage in the primary region',
+    write: async ({ records, batch, useTaggedWriter }) => {
+      if (batch) {
+        const statuses = await recordEnkryptUsageBatchLocally(
+          records,
+          useTaggedWriter ? taggedWriterDb : undefined
+        );
+        return NextResponse.json({
+          results: records.map((record, index) => ({
+            status: statuses[index],
+            usageId: record.id,
+          })),
+        } satisfies EnkryptUsageBatchWriteResponse);
+      }
+      const status = await recordEnkryptUsageLocally(
+        records[0],
+        useTaggedWriter ? taggedWriterDb : undefined
       );
       return NextResponse.json({
-        results: records.map((record, index) => ({
-          status: statuses[index],
-          usageId: record.id,
-        })),
-      } satisfies EnkryptUsageBatchWriteResponse);
-    }
-    const status = await recordEnkryptUsageLocally(
-      records[0],
-      admission ? taggedWriterDb : undefined
-    );
-    return NextResponse.json({ status, usageId } satisfies EnkryptUsageWriteResponse);
-  } catch (error) {
-    console.error('[enkrypt-guardrail] failed to record usage in the primary region', {
-      usage_id: usageId,
-      ...(batch ? { record_count: records.length } : {}),
-      error: describeDatabaseError(error),
-    });
-    return NextResponse.json({ error: 'Usage write failed' }, { status: 500 });
-  } finally {
-    admission?.release();
-  }
+        status,
+        usageId: records[0].id,
+      } satisfies EnkryptUsageWriteResponse);
+    },
+  });
 }

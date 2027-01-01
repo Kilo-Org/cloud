@@ -545,19 +545,15 @@ const liveWorktreeJoin = and(
 );
 
 const joinedUserSessionAssociatedPr = createSessionAssociatedPr({
-  workspaceMatch: 'joined',
   tenant: 'user',
 });
 const joinedOrganizationSessionAssociatedPr = createSessionAssociatedPr({
-  workspaceMatch: 'joined',
   tenant: 'organization',
 });
 const joinedMixedSessionAssociatedPr = createSessionAssociatedPr({
-  workspaceMatch: 'joined',
   tenant: 'mixed',
 });
 export const joinedMixedSessionAssociatedPrRefresh = createSessionAssociatedPr({
-  workspaceMatch: 'joined',
   tenant: 'mixed',
   rawObservations: true,
 });

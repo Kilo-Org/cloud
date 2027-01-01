@@ -15,6 +15,7 @@ import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
 import { errorDetails } from '@/lib/auth/uts-error-details';
 import { verifyInternalServiceCall } from '@/lib/internal-api-auth';
+import { ServiceAccountNameSchema } from '@/routers/service-accounts-schemas';
 import {
   createOrganizationServiceAccount,
   ServiceAccountLimitReachedError,
@@ -24,15 +25,6 @@ import {
 const headers = { 'Cache-Control': 'no-store' };
 const grants = [{ scope: UTS_ORGS_LIST_SCOPE, workload: 'uts', caller: 'uts' }];
 const MAX_SERVICE_ACCOUNT_CREATE_BODY_BYTES = 16 * 1024;
-const INVISIBLE_CHAR_RE = /[\s\u200b-\u200f\u2028-\u202f\u2060-\u206f\ufeff]/g;
-
-function hasControlChar(value: string): boolean {
-  for (let i = 0; i < value.length; i++) {
-    const code = value.charCodeAt(i);
-    if (code < 0x20 || code === 0x7f) return true;
-  }
-  return false;
-}
 
 /**
  * Internal UTS-only endpoint allowing an organization owner/admin to create a new Service Account
@@ -72,11 +64,7 @@ export async function POST(request: Request): Promise<Response> {
     return reply({ outcome: 'retry' }, 503);
   }
   const idempotencyKey = parsedIdempotencyKey?.success ? parsedIdempotencyKey.data : undefined;
-  if (
-    name.length === 0 ||
-    hasControlChar(name) ||
-    name.replace(INVISIBLE_CHAR_RE, '').length === 0
-  ) {
+  if (!ServiceAccountNameSchema.safeParse(name).success) {
     return reply({ outcome: 'invalid_name' }, 200);
   }
 

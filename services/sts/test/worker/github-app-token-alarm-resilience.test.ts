@@ -20,6 +20,11 @@ import { GithubAppTokenDO, type GithubAppTokenMintRequest } from '../../src/dos/
 import { getGithubAppTokenStub } from '../../src/dos/stubs';
 import { loadPolicies, type PolicyIndex } from '../../src/policy/load';
 import { githubAppTokenGrant, type GithubAppTokenGrant } from '../../src/policy/schema';
+import {
+  extractLegacySealedRevocation,
+  replicateSealedRevocation,
+  sealedCount,
+} from './github-app-token-support';
 import { stubOfflineNetwork } from './manager';
 import { resetGithubAppTokenObject } from './reset';
 import { config, env, fixtureIdentityDigest } from './test-env';
@@ -239,45 +244,6 @@ async function coldStartAlarm(): Promise<number | null> {
   return await runInDurableObject(stub(), (_instance, state) => state.storage.getAlarm());
 }
 
-function sealedCount(state: DurableObjectState): number {
-  const sql = state.storage.sql
-    .exec<{ count: number }>(
-      'SELECT count(*) AS count FROM github_app_token WHERE sealed_token IS NOT NULL'
-    )
-    .one().count;
-  const legacy = [...state.storage.kv.list({ prefix: 'github-token-revoke:' })].length;
-  return sql + legacy;
-}
-
-async function replicateSealedRevocation(count: number): Promise<void> {
-  await runInDurableObject(stub(), (_instance, state) => {
-    const row = state.storage.sql
-      .exec<Record<string, string | number | null>>(
-        'SELECT workload, run_id, run_attempt, installation, repositories, permissions, state, created_at, expires_at, policy_identity_digest, sealed_token FROM github_app_token WHERE sealed_token IS NOT NULL LIMIT 1'
-      )
-      .toArray()[0];
-    if (row === undefined) throw new Error('no sealed revocation entry');
-    state.storage.sql.exec('DELETE FROM github_app_token');
-    for (let index = 0; index < count; index += 1) {
-      state.storage.sql.exec(
-        `INSERT INTO github_app_token (slot, workload, run_id, run_attempt, installation, repositories, permissions, state, created_at, expires_at, policy_identity_digest, sealed_token) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        index + 1,
-        row.workload ?? null,
-        row.run_id ?? null,
-        row.run_attempt ?? null,
-        row.installation ?? null,
-        row.repositories ?? null,
-        row.permissions ?? null,
-        row.state ?? null,
-        row.created_at ?? null,
-        row.expires_at ?? null,
-        row.policy_identity_digest ?? null,
-        row.sealed_token ?? null
-      );
-    }
-  });
-}
-
 let keyPem: string;
 
 beforeAll(async () => {
@@ -407,23 +373,9 @@ it('cold-starts with a legacy KV sealed sidecar and seeds the revocation check',
   installFakes(keyPem);
   await mintToken();
   await runInDurableObject(stub(), (_instance, state) => {
-    const row = state.storage.sql
-      .exec<Record<string, string | number | null>>(
-        'SELECT workload, policy_identity_digest, installation, repositories, permissions, expires_at, sealed_token FROM github_app_token WHERE sealed_token IS NOT NULL LIMIT 1'
-      )
-      .toArray()[0];
-    if (row === undefined) throw new Error('no sealed row');
-    state.storage.sql.exec('UPDATE github_app_token SET sealed_token = NULL');
+    const legacy = extractLegacySealedRevocation(state);
     clearAuditRows(state);
-    state.storage.kv.put('github-token-revoke:legacy', {
-      sealed: JSON.parse(String(row.sealed_token)),
-      workload: row.workload,
-      policyIdentityDigest: row.policy_identity_digest,
-      installation: row.installation,
-      repositories: JSON.parse(String(row.repositories)),
-      permissions: JSON.parse(String(row.permissions)),
-      expiresAt: row.expires_at,
-    });
+    state.storage.kv.put('github-token-revoke:legacy', legacy);
     return state.storage.deleteAlarm();
   });
   expect(await coldStartAlarm()).toBe(start + 60_000);
@@ -492,23 +444,8 @@ it('revokes legacy KV revocation sidecars whose metadata fails the canonical sch
   vi.spyOn(console, 'warn').mockImplementation(() => {});
   await mintToken();
   await runInDurableObject(stub(), (_instance, state) => {
-    const row = state.storage.sql
-      .exec<Record<string, string | number | null>>(
-        'SELECT workload, policy_identity_digest, installation, repositories, permissions, expires_at, sealed_token FROM github_app_token WHERE sealed_token IS NOT NULL LIMIT 1'
-      )
-      .toArray()[0];
-    if (row === undefined) throw new Error('no sealed revocation entry');
-    state.storage.sql.exec('UPDATE github_app_token SET sealed_token = NULL');
+    const base = extractLegacySealedRevocation(state);
     clearAuditRows(state);
-    const base = {
-      sealed: JSON.parse(String(row.sealed_token)),
-      workload: row.workload,
-      policyIdentityDigest: row.policy_identity_digest,
-      installation: row.installation,
-      repositories: JSON.parse(String(row.repositories)),
-      permissions: JSON.parse(String(row.permissions)),
-      expiresAt: row.expires_at,
-    };
     state.storage.kv.put('github-token-revoke:bad-permission', {
       ...base,
       permissions: { contents: 'read', not_a_permission: 'read' },
@@ -539,22 +476,11 @@ it('retains malformed legacy KV revocation sidecars when revocation fails', asyn
   vi.spyOn(console, 'warn').mockImplementation(() => {});
   await mintToken();
   await runInDurableObject(stub(), (_instance, state) => {
-    const row = state.storage.sql
-      .exec<Record<string, string | number | null>>(
-        'SELECT workload, policy_identity_digest, installation, repositories, permissions, expires_at, sealed_token FROM github_app_token WHERE sealed_token IS NOT NULL LIMIT 1'
-      )
-      .toArray()[0];
-    if (row === undefined) throw new Error('no sealed revocation entry');
-    state.storage.sql.exec('UPDATE github_app_token SET sealed_token = NULL');
+    const legacy = extractLegacySealedRevocation(state);
     clearAuditRows(state);
     state.storage.kv.put('github-token-revoke:malformed', {
-      sealed: JSON.parse(String(row.sealed_token)),
-      workload: row.workload,
-      policyIdentityDigest: row.policy_identity_digest,
-      installation: row.installation,
-      repositories: JSON.parse(String(row.repositories)),
+      ...legacy,
       permissions: { contents: 'read', not_a_permission: 'read' },
-      expiresAt: row.expires_at,
     });
   });
   fakes.deleteStatus = 500;

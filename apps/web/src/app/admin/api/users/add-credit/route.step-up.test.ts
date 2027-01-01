@@ -7,18 +7,15 @@ jest.mock('next/headers', () => ({
 
 import { NextRequest } from 'next/server';
 import { eq } from 'drizzle-orm';
-import {
-  credit_transactions,
-  passkey_credentials,
-  session_step_up_proofs,
-} from '@kilocode/db/schema';
+import { credit_transactions } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { setAdminStepUpEnabledForTest } from '@kilocode/web-shared/lib/config.server';
-
-import { hashStepUpBinding, hashWebSessionId } from '@kilocode/web-shared/lib/admin/step-up-store';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
-import { scopedWebSessionCookie } from '@kilocode/web-shared/tests/helpers/scoped-web-session.helper';
+import {
+  createAdminStepUpOperator,
+  getStepUpProofConsumedAt,
+  insertAdminRestOperationProof,
+} from '@/tests/helpers/admin-step-up.helper';
 import { POST } from './route';
 
 // The request uses an established browser session and a real operation proof.
@@ -35,55 +32,27 @@ afterEach(() => {
   mockHeaders.mockReset();
 });
 
-async function creditOperator(origin: string = APP_URL) {
-  const operator = await insertTestUser({
-    google_user_email: `add-credit-operator-${crypto.randomUUID()}@kilocode.ai`,
-    hosted_domain: 'kilocode.ai',
-    is_admin: true,
-    can_manage_credits: true,
-    web_session_pepper: pepper,
+async function creditOperator(origin?: string) {
+  return createAdminStepUpOperator({
+    route,
+    webSessionId,
+    pepper,
+    prefix: 'add-credit',
+    mockHeaders,
+    origin,
+    userOverrides: { can_manage_credits: true },
   });
-  const [credential] = await db
-    .insert(passkey_credentials)
-    .values({
-      kilo_user_id: operator.id,
-      credential_id: `add-credit-credential-${crypto.randomUUID()}`,
-      public_key: 'unused-public-key',
-    })
-    .returning();
-  mockHeaders.mockResolvedValue(
-    new Headers({
-      'x-pathname': route,
-      'x-http-method': 'POST',
-      origin,
-      cookie: await scopedWebSessionCookie(operator, { webSessionId }),
-    })
-  );
-  return { operator, credentialId: credential!.id };
 }
 
 /** A proof minted for crediting `recipientId`, as the confirmation stores it. */
 async function proofFor(operatorId: string, credentialId: string, recipientId: string) {
-  const verifiedAt = new Date();
-  const [proof] = await db
-    .insert(session_step_up_proofs)
-    .values({
-      kilo_user_id: operatorId,
-      session_id_hash: hashWebSessionId(webSessionId),
-      method: 'webauthn_uv',
-      passkey_credential_id: credentialId,
-      purpose: 'operation',
-      action_binding_hash: hashStepUpBinding('sensitive_write', {
-        surface: 'rest',
-        route,
-        method: 'post',
-        target: { kind: 'user', id: recipientId },
-      }),
-      verified_at: verifiedAt.toISOString(),
-      expires_at: new Date(verifiedAt.getTime() + 5 * 60_000).toISOString(),
-    })
-    .returning();
-  return proof!;
+  return insertAdminRestOperationProof({
+    route,
+    webSessionId,
+    operatorId,
+    credentialId,
+    targetId: recipientId,
+  });
 }
 
 function grant(email: string) {
@@ -103,11 +72,7 @@ function grantBody(body: Record<string, unknown>) {
 }
 
 async function consumedAt(proofId: string) {
-  const [row] = await db
-    .select({ consumed_at: session_step_up_proofs.consumed_at })
-    .from(session_step_up_proofs)
-    .where(eq(session_step_up_proofs.id, proofId));
-  return row!.consumed_at;
+  return getStepUpProofConsumedAt(proofId);
 }
 
 async function creditRows(userId: string) {

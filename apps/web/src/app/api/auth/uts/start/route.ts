@@ -47,9 +47,9 @@ import {
 import { registerSignupJa4 } from '@kilocode/web-shared/lib/uts-bff/signup-ja4';
 import { isUtsBrowserStartRateLimited } from '@/lib/auth/uts-browser-start-rate-limit';
 import { getPostgresErrorCode } from '@/lib/db-errors';
+import { sanitizedErrorName } from '@/lib/sanitize-error-for-telemetry';
 
 const FINISH_SIGN_OUT_PATH = '/users/finish-sign-out';
-const ERROR_NAME_PATTERN = /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/;
 
 type StartOperation =
   | 'read_authority'
@@ -58,11 +58,6 @@ type StartOperation =
   | 'recover_authority'
   | 'create_binding'
   | 'store_continuation';
-
-function sanitizedErrorName(error: unknown): string {
-  if (!(error instanceof Error)) return 'NonError';
-  return ERROR_NAME_PATTERN.test(error.name) ? error.name : 'Error';
-}
 
 /** One structured line per unexpected start exception: bounded operation and error metadata only. */
 function reportStartError(operation: StartOperation, error: unknown): void {

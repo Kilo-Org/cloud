@@ -99,6 +99,18 @@ export function decodeTimestampIdCursor(
   }
 }
 
+/**
+ * Whether a cursor timestamp's trailing `±HH:MM` / `±HHMM` / `±HH` offset is
+ * within the range PostgreSQL accepts when casting to `timestamptz`.
+ */
+export function isPostgresSupportedOffset(value: string): boolean {
+  const match = /([+-])(\d{2}):?(\d{2})?$/.exec(value);
+  if (!match) return true;
+  const hours = Number(match[2]);
+  const minutes = Number(match[3] ?? '0');
+  return hours < 15 || (hours === 15 && minutes <= 59);
+}
+
 export interface FormatPgTimestampOptions {
   minFractionDigits?: number;
 }

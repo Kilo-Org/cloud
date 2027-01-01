@@ -7,20 +7,27 @@ import { deliverWorkspaceSessionCallback, parentSessionCallbackPrompt } from './
 import { createCallbackQueueConsumer } from './queue-consumer.js';
 import type { CallbackJob } from './types.js';
 
-const { getMetadata, assertAccess, queuePrompt, describeWorkspace, findKiloUserPepper } =
-  vi.hoisted(() => ({
-    getMetadata: vi.fn(),
-    assertAccess: vi.fn(),
-    queuePrompt: vi.fn(),
-    describeWorkspace: vi.fn(),
-    findKiloUserPepper: vi.fn(),
-  }));
-vi.mock('@kilocode/worker-utils/kilo-token-auth', () => ({ findKiloUserPepper }));
+const {
+  getMetadata,
+  queuePrompt,
+  describeWorkspace,
+  getWorkerDb,
+  queryAccessibleCloudAgentSessionAndAccount,
+} = vi.hoisted(() => ({
+  getMetadata: vi.fn(),
+  queuePrompt: vi.fn(),
+  describeWorkspace: vi.fn(),
+  getWorkerDb: vi.fn(),
+  queryAccessibleCloudAgentSessionAndAccount: vi.fn(),
+}));
+vi.mock('@kilocode/db/client', () => ({ getWorkerDb }));
+vi.mock('@kilocode/worker-utils/cloud-agent-session-access', () => ({
+  queryAccessibleCloudAgentSessionAndAccount,
+}));
 vi.mock('../control-plane/workspace/workspace-stub.js', () => ({
   getWorkspaceStub: () => ({ describe: describeWorkspace }),
 }));
 vi.mock('../session/metadata.js', () => ({ fetchSessionMetadata: getMetadata }));
-vi.mock('../session-access.js', () => ({ requireCurrentSessionAccess: assertAccess }));
 vi.mock('../session/queue-message.js', () => ({ preflightAndQueuePromptMessage: queuePrompt }));
 
 const env = { HYPERDRIVE: { connectionString: 'postgres://callback-test' } } as unknown as Env;
@@ -30,6 +37,7 @@ const parentId = 'workspace_parent';
 const rootId = 'workspace_12345678-1234-4234-8234-123456789abc';
 const targetId = 'workspace_22345678-1234-4234-8234-123456789abc';
 const worktreeId = 'worktree_12345678-1234-4234-8234-123456789abc';
+const callbackDb = { marker: 'workspace-callback-db' };
 let child: SessionMetadata;
 let parent: SessionMetadata;
 let job: CallbackJob;
@@ -71,9 +79,12 @@ beforeEach(() => {
           : null
       : null
   );
-  assertAccess.mockReset().mockResolvedValue(undefined);
   queuePrompt.mockReset().mockResolvedValue({ delivery: 'queued' });
-  findKiloUserPepper.mockReset().mockResolvedValue({ pepper: null, blocked: false });
+  getWorkerDb.mockReset().mockReturnValue(callbackDb);
+  queryAccessibleCloudAgentSessionAndAccount.mockReset().mockResolvedValue({
+    account: { blocked: false },
+    session: { kiloSessionId: 'ses_parent', organizationId: null },
+  });
 });
 
 describe('child session callback envelope', () => {
@@ -209,9 +220,16 @@ describe('workspace session callback delivery', () => {
       callbackSessionId: targetId,
     });
     expect(JSON.parse(input.turn.prompt.split('\n')[2])).not.toHaveProperty('result');
-    expect(assertAccess).toHaveBeenCalledWith(
-      expect.objectContaining({ cloudAgentSessionId: targetId })
-    );
+    expect(getWorkerDb).toHaveBeenCalledTimes(1);
+    expect(getWorkerDb).toHaveBeenCalledWith('postgres://callback-test', {
+      connectionTimeoutMillis: 2_000,
+      query_timeout: 2_000,
+    });
+    expect(queryAccessibleCloudAgentSessionAndAccount).toHaveBeenCalledTimes(1);
+    expect(queryAccessibleCloudAgentSessionAndAccount).toHaveBeenCalledWith(callbackDb, {
+      kiloUserId: userId,
+      cloudAgentSessionId: targetId,
+    });
   });
 
   it('excludes child free text from the queued parent prompt', async () => {
@@ -272,20 +290,59 @@ describe('workspace session callback delivery', () => {
   });
 
   it('permanently refuses a blocked account without queueing', async () => {
-    findKiloUserPepper.mockResolvedValue({ pepper: null, blocked: true });
+    queryAccessibleCloudAgentSessionAndAccount.mockResolvedValue({
+      account: { blocked: true },
+      session: { kiloSessionId: 'ses_parent', organizationId: null },
+    });
     expect(await deliverWorkspaceSessionCallback(env, job, 1)).toMatchObject({ type: 'failed' });
-    expect(findKiloUserPepper).toHaveBeenCalledWith('postgres://callback-test', userId);
+    expect(getWorkerDb).toHaveBeenCalledTimes(1);
+    expect(queryAccessibleCloudAgentSessionAndAccount).toHaveBeenCalledWith(callbackDb, {
+      kiloUserId: userId,
+      cloudAgentSessionId: targetId,
+    });
     expect(queuePrompt).not.toHaveBeenCalled();
   });
 
   it('permanently refuses a missing account without queueing', async () => {
-    findKiloUserPepper.mockResolvedValue(undefined);
+    queryAccessibleCloudAgentSessionAndAccount.mockResolvedValue({
+      account: null,
+      session: { kiloSessionId: 'ses_parent', organizationId: null },
+    });
     expect(await deliverWorkspaceSessionCallback(env, job, 1)).toMatchObject({ type: 'failed' });
     expect(queuePrompt).not.toHaveBeenCalled();
   });
 
-  it('retries when the account lookup is temporarily unavailable', async () => {
-    findKiloUserPepper.mockRejectedValue(new Error('synthetic database outage'));
+  it('permanently refuses a missing session without queueing', async () => {
+    queryAccessibleCloudAgentSessionAndAccount.mockResolvedValue({
+      account: { blocked: false },
+      session: null,
+    });
+    expect(await deliverWorkspaceSessionCallback(env, job, 1)).toMatchObject({ type: 'failed' });
+    expect(queuePrompt).not.toHaveBeenCalled();
+  });
+
+  it('permanently refuses a session from another organization', async () => {
+    queryAccessibleCloudAgentSessionAndAccount.mockResolvedValue({
+      account: { blocked: false },
+      session: { kiloSessionId: 'ses_parent', organizationId: 'org-other' },
+    });
+    expect(await deliverWorkspaceSessionCallback(env, job, 1)).toMatchObject({ type: 'failed' });
+    expect(queuePrompt).not.toHaveBeenCalled();
+  });
+
+  it('permanently refuses a session with a different kilo session id', async () => {
+    queryAccessibleCloudAgentSessionAndAccount.mockResolvedValue({
+      account: { blocked: false },
+      session: { kiloSessionId: 'ses_other', organizationId: null },
+    });
+    expect(await deliverWorkspaceSessionCallback(env, job, 1)).toMatchObject({ type: 'failed' });
+    expect(queuePrompt).not.toHaveBeenCalled();
+  });
+
+  it('retries when the combined account and session lookup is temporarily unavailable', async () => {
+    queryAccessibleCloudAgentSessionAndAccount.mockRejectedValue(
+      new Error('synthetic database outage')
+    );
     expect(await deliverWorkspaceSessionCallback(env, job, 1)).toMatchObject({ type: 'retry' });
     expect(queuePrompt).not.toHaveBeenCalled();
   });
@@ -402,13 +459,18 @@ describe('workspace session callback delivery', () => {
     );
   });
 
-  it('overlaps the account lookup with workspace reads and settles it before access', async () => {
+  it('overlaps the combined account and session lookup with workspace reads', async () => {
     const events: string[] = [];
-    let resolveAccount: ((value: { pepper: string | null; blocked: boolean }) => void) | undefined;
-    findKiloUserPepper.mockImplementation(() => {
-      events.push('account');
+    let resolveLookup:
+      | ((value: {
+          account: { blocked: boolean };
+          session: { kiloSessionId: string; organizationId: string | null };
+        }) => void)
+      | undefined;
+    queryAccessibleCloudAgentSessionAndAccount.mockImplementation(() => {
+      events.push('lookup');
       return new Promise(resolve => {
-        resolveAccount = resolve;
+        resolveLookup = resolve;
       });
     });
     const baseGetMetadata = getMetadata.getMockImplementation()!;
@@ -426,39 +488,40 @@ describe('workspace session callback delivery', () => {
         organizationId: null,
       };
     });
-    assertAccess.mockImplementation(async () => {
-      events.push('access');
-    });
 
     const delivery = deliverWorkspaceSessionCallback(env, job, 1);
     try {
-      // Let workspace and target reads finish while the account query is still pending.
+      // Let workspace and target reads finish while the combined query is still pending.
       await new Promise(resolve => setTimeout(resolve, 0));
 
-      expect(events.indexOf('account')).toBe(0);
-      expect(events.indexOf('account')).toBeLessThan(events.indexOf(`metadata:${childId}`));
-      expect(events.indexOf('account')).toBeLessThan(events.indexOf('workspace'));
-      expect(events.indexOf('account')).toBeLessThan(events.indexOf(`metadata:${targetId}`));
-      expect(events).not.toContain('access');
+      expect(events.indexOf('lookup')).toBe(0);
+      expect(events.indexOf('lookup')).toBeLessThan(events.indexOf(`metadata:${childId}`));
+      expect(events.indexOf('lookup')).toBeLessThan(events.indexOf('workspace'));
+      expect(events.indexOf('lookup')).toBeLessThan(events.indexOf(`metadata:${targetId}`));
       expect(queuePrompt).not.toHaveBeenCalled();
     } finally {
-      resolveAccount?.({ pepper: null, blocked: false });
+      resolveLookup?.({
+        account: { blocked: false },
+        session: { kiloSessionId: 'ses_parent', organizationId: null },
+      });
     }
 
     await expect(delivery).resolves.toEqual({ type: 'success' });
-    expect(events.indexOf('access')).toBeGreaterThan(events.indexOf(`metadata:${targetId}`));
-    expect(events.indexOf('access')).toBeGreaterThan(events.indexOf('workspace'));
+    expect(getWorkerDb).toHaveBeenCalledTimes(1);
+    expect(queryAccessibleCloudAgentSessionAndAccount).toHaveBeenCalledTimes(1);
     expect(queuePrompt).toHaveBeenCalledOnce();
   });
 
-  it('preserves permanent denial precedence over a transient account lookup failure', async () => {
+  it('preserves permanent denial precedence over a transient lookup failure', async () => {
     describeWorkspace.mockResolvedValue({
       state: 'revoked',
       authorizationId: null,
       worktreeId,
       organizationId: null,
     });
-    findKiloUserPepper.mockRejectedValue(new Error('synthetic database outage'));
+    queryAccessibleCloudAgentSessionAndAccount.mockRejectedValue(
+      new Error('synthetic database outage')
+    );
     expect(await deliverWorkspaceSessionCallback(env, job, 1)).toMatchObject({ type: 'failed' });
     expect(queuePrompt).not.toHaveBeenCalled();
   });
@@ -471,7 +534,9 @@ describe('workspace session callback delivery', () => {
       worktreeId,
       organizationId: 'org-workspace',
     });
-    findKiloUserPepper.mockRejectedValue(new Error('synthetic database outage'));
+    queryAccessibleCloudAgentSessionAndAccount.mockRejectedValue(
+      new Error('synthetic database outage')
+    );
     expect(await deliverWorkspaceSessionCallback(env, job, 1)).toMatchObject({ type: 'failed' });
     expect(queuePrompt).not.toHaveBeenCalled();
   });

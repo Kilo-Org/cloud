@@ -665,6 +665,12 @@ async function reclaimStaleErasureRows(
     .returning();
 }
 
+function kfactoryErasurePayloadCursorSql(cursor: string | null) {
+  return cursor === null
+    ? sql`${external_side_effect_outbox.payload} - 'cursor'`
+    : sql`jsonb_build_object('organizationId', ${external_side_effect_outbox.payload}->>'organizationId', 'cursor', ${cursor}::text)`;
+}
+
 async function releaseErasureClaim(
   database: SideEffectOutboxDatabase,
   operation: ExternalSideEffectOutboxOperation,
@@ -1091,11 +1097,46 @@ export async function reclaimStaleKFactoryOrganizationErasures(
   return reclaimStaleErasureRows(database, KFACTORY_ORGANIZATION_ERASURE_OPERATION);
 }
 
+export async function saveKFactoryOrganizationErasureCursor(
+  database: SideEffectOutboxDatabase,
+  input: { id: string; claimedAt: string; cursor: string | null }
+): Promise<ExternalSideEffectOutboxRow | null> {
+  const [updated] = await database
+    .update(external_side_effect_outbox)
+    .set({ payload: kfactoryErasurePayloadCursorSql(input.cursor) })
+    .where(
+      and(
+        eq(external_side_effect_outbox.operation, KFACTORY_ORGANIZATION_ERASURE_OPERATION),
+        outboxClaimFence(external_side_effect_outbox, input)
+      )
+    )
+    .returning();
+  return updated ?? null;
+}
+
 export async function releaseKFactoryOrganizationErasureClaim(
   database: SideEffectOutboxDatabase,
-  input: { id: string; claimedAt: string }
+  input: { id: string; claimedAt: string; cursor?: string | null }
 ): Promise<ExternalSideEffectOutboxRow | null> {
-  return releaseErasureClaim(database, KFACTORY_ORGANIZATION_ERASURE_OPERATION, input);
+  if (input.cursor === undefined) {
+    return releaseErasureClaim(database, KFACTORY_ORGANIZATION_ERASURE_OPERATION, input);
+  }
+  const [updated] = await database
+    .update(external_side_effect_outbox)
+    .set({
+      status: 'pending',
+      next_attempt_at: sql`now()`,
+      claimed_at: null,
+      payload: kfactoryErasurePayloadCursorSql(input.cursor),
+    })
+    .where(
+      and(
+        eq(external_side_effect_outbox.operation, KFACTORY_ORGANIZATION_ERASURE_OPERATION),
+        outboxClaimFence(external_side_effect_outbox, input)
+      )
+    )
+    .returning();
+  return updated ?? null;
 }
 
 export async function rearmFailedKFactoryOrganizationErasures(

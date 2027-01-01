@@ -1,17 +1,15 @@
 const mockGetAuthorizedOrgContext = jest.fn();
 
 import { NextRequest, NextResponse } from 'next/server';
-import { utsScopeEntry } from '@kilocode/uts-contracts';
-import { mintFromRequestSession } from '@kilocode/web-shared/lib/uts-bff/browser-session';
+import { BFF_ORG_RESOURCE_SCOPES, utsScopeEntry } from '@kilocode/uts-contracts';
+import {
+  existingBrowserSessionSetup,
+  mintFromRequestSession,
+  type BrowserSessionSetup,
+} from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { fixtureBrowserMintClaims } from '@kilocode/web-shared/tests/helpers/uts-kilo-web.helper';
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
 import { POST } from './route';
-
-const ORG_RESOURCE_SCOPES = [
-  'kilo-gateway:inference',
-  'kilo-api:organizations.read',
-  'kilo-api:organizations.write',
-];
 
 jest.mock('@/lib/organizations/organization-auth', () => ({
   getAuthorizedOrgContext: (...args: unknown[]) => mockGetAuthorizedOrgContext(...args),
@@ -23,22 +21,19 @@ jest.mock('@kilocode/uts-contracts', () => {
 jest.mock('@kilocode/web-shared/lib/organizations/organization-audit-logs', () => ({
   createAuditLog: jest.fn(),
 }));
-jest.mock('@/lib/auth/resource-delegation', () => {
-  const base = [
-    'kilo-gateway:inference',
-    'kilo-api:organizations.read',
-    'kilo-api:organizations.write',
-  ];
-  const attribution = ['ai-attribution:identity.read', 'ai-attribution:attributions.write'];
-  const orgResourceScopes = () =>
-    process.env.AI_ATTRIBUTION_UTS_RECEIVER_READY === 'on' ? [...base, ...attribution] : base;
-  return {
-    orgResourceScopes,
-    isOrgResourceScope: (value: unknown) =>
-      typeof value === 'string' && orgResourceScopes().includes(value),
-  };
-});
+jest.mock('@kilocode/web-shared/lib/drizzle', () => ({ db: {} }));
+jest.mock('@kilocode/web-shared/lib/tokens', () => ({
+  readNextAuthSecret: jest.fn(),
+}));
+jest.mock('@kilocode/web-shared/lib/user/server', () => ({
+  getUserFromSessionForCredentialIssuance: jest.fn(),
+  isVerifiedCloudAgentBearerAuth: jest.fn(),
+}));
+jest.mock('@/lib/organizations/request-sso-policy', () => ({
+  resolveRequestSsoPolicy: jest.fn(),
+}));
 jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
+  existingBrowserSessionSetup: jest.fn(),
   mintFromRequestSession: jest.fn(),
 }));
 
@@ -85,9 +80,15 @@ async function post(body?: string, headers?: Record<string, string>) {
   return POST(request(body, headers), { params: Promise.resolve({ id: 'org' }) });
 }
 
+function enableAttribution(): void {
+  jest
+    .mocked(existingBrowserSessionSetup)
+    .mockReturnValue({ environment: 'development' } as BrowserSessionSetup);
+}
+
 beforeEach(() => {
   jest.clearAllMocks();
-  delete process.env.AI_ATTRIBUTION_UTS_RECEIVER_READY;
+  jest.mocked(existingBrowserSessionSetup).mockReturnValue(null);
   mockGetAuthorizedOrgContext.mockResolvedValue(orgContext());
   jest
     .mocked(utsScopeEntry)
@@ -98,7 +99,10 @@ describe('UTS issuer', () => {
   it('refuses the retired signed body and mints only the scoped contract', async () => {
     const retired = await post(JSON.stringify({ resource: 'api' }));
     expect(retired.status).toBe(400);
-    expect(await retired.json()).toEqual({ error: 'scope_required', scopes: ORG_RESOURCE_SCOPES });
+    expect(await retired.json()).toEqual({
+      error: 'scope_required',
+      scopes: BFF_ORG_RESOURCE_SCOPES,
+    });
 
     jest.mocked(mintFromRequestSession).mockResolvedValue({
       kind: 'issued',
@@ -163,7 +167,7 @@ describe('UTS issuer', () => {
     expect(response.status).toBe(400);
     expect(await response.json()).toEqual({
       error: 'unsupported_scope',
-      scopes: ORG_RESOURCE_SCOPES,
+      scopes: BFF_ORG_RESOURCE_SCOPES,
     });
     expect(mockGetAuthorizedOrgContext).not.toHaveBeenCalled();
     expect(mintFromRequestSession).not.toHaveBeenCalled();
@@ -176,7 +180,10 @@ describe('UTS issuer', () => {
     const response = await post(JSON.stringify({ scope }));
 
     expect(response.status).toBe(400);
-    expect(await response.json()).toEqual({ error: 'scope_required', scopes: ORG_RESOURCE_SCOPES });
+    expect(await response.json()).toEqual({
+      error: 'scope_required',
+      scopes: BFF_ORG_RESOURCE_SCOPES,
+    });
     expect(mockGetAuthorizedOrgContext).not.toHaveBeenCalled();
     expect(mintFromRequestSession).not.toHaveBeenCalled();
   });
@@ -216,7 +223,7 @@ describe('UTS issuer', () => {
     );
   });
 
-  it.each(ORG_RESOURCE_SCOPES)('accepts the registered organization scope %s', async scope => {
+  it.each(BFF_ORG_RESOURCE_SCOPES)('accepts the registered organization scope %s', async scope => {
     jest.mocked(mintFromRequestSession).mockResolvedValue({
       kind: 'issued',
       token: 'uts-token',
@@ -234,7 +241,10 @@ describe('UTS issuer', () => {
   ])('refuses %s as scope_required before authenticating', async (_label, body) => {
     const response = await post(body);
     expect(response.status).toBe(400);
-    expect(await response.json()).toEqual({ error: 'scope_required', scopes: ORG_RESOURCE_SCOPES });
+    expect(await response.json()).toEqual({
+      error: 'scope_required',
+      scopes: BFF_ORG_RESOURCE_SCOPES,
+    });
     expect(mockGetAuthorizedOrgContext).not.toHaveBeenCalled();
     expect(mintFromRequestSession).not.toHaveBeenCalled();
   });
@@ -244,7 +254,7 @@ describe('UTS issuer', () => {
     expect(response.status).toBe(400);
     expect(await response.json()).toEqual({
       error: 'unsupported_scope',
-      scopes: ORG_RESOURCE_SCOPES,
+      scopes: BFF_ORG_RESOURCE_SCOPES,
     });
     expect(mockGetAuthorizedOrgContext).not.toHaveBeenCalled();
     expect(mintFromRequestSession).not.toHaveBeenCalled();
@@ -268,7 +278,7 @@ describe('UTS issuer', () => {
       );
       const scope =
         kind === 'billing_manager' ? 'kilo-gateway:inference' : 'ai-attribution:identity.read';
-      if (kind !== 'billing_manager') process.env.AI_ATTRIBUTION_UTS_RECEIVER_READY = 'on';
+      if (kind !== 'billing_manager') enableAttribution();
       const response = await post(JSON.stringify({ scope }));
       expect(response.status).toBe(403);
       expect(mintFromRequestSession).not.toHaveBeenCalled();
@@ -312,7 +322,7 @@ describe('UTS issuer', () => {
   });
 
   it('refuses an inherited admin for the attribution scope', async () => {
-    process.env.AI_ATTRIBUTION_UTS_RECEIVER_READY = 'on';
+    enableAttribution();
     jest.mocked(mintFromRequestSession).mockResolvedValue({
       kind: 'issued',
       token: 'uts-token',
@@ -351,7 +361,7 @@ describe('UTS issuer', () => {
   });
 
   it('admits an inherited owner and member for the attribution scope', async () => {
-    process.env.AI_ATTRIBUTION_UTS_RECEIVER_READY = 'on';
+    enableAttribution();
     jest.mocked(mintFromRequestSession).mockResolvedValue({
       kind: 'issued',
       token: 'uts-token',
@@ -441,7 +451,7 @@ describe('UTS issuer', () => {
     });
     const body = JSON.stringify({ scope: 'ai-attribution:identity.read' });
     expect((await post(body)).status).toBe(400);
-    process.env.AI_ATTRIBUTION_UTS_RECEIVER_READY = 'on';
+    enableAttribution();
     expect((await post(body)).status).toBe(200);
   });
 

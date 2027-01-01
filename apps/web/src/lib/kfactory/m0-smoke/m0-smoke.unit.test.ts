@@ -558,4 +558,72 @@ describe('KFactory M0 smoke harness unit behavior', () => {
       KFACTORY_TOKEN: TOKEN_A,
     });
   });
+
+  it('surfaces unexpected runner failures during local-ai prepare', async () => {
+    const reportDir = mkdtempSync(path.join(os.tmpdir(), 'kfactory-m0-script-'));
+    const envKeys = [
+      'KFACTORY_M0_BASE_URL',
+      'KFACTORY_M0_ORG_X_ID',
+      'KFACTORY_M0_ORG_Y_ID',
+      'KFACTORY_M0_TOKEN_A',
+      'KFACTORY_M0_TOKEN_B',
+      'KFACTORY_M0_TOKEN_UNGRANTED',
+      'KFACTORY_M0_REPORT_DIR',
+    ];
+    const previousEnv = Object.fromEntries(envKeys.map(key => [key, process.env[key]]));
+    const previousArgv = process.argv;
+    const previousExitCode = process.exitCode;
+    const stdoutSpy = jest.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    const stderrSpy = jest.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    try {
+      Object.assign(
+        process.env,
+        baseEnv({
+          KFACTORY_M0_REPORT_DIR: reportDir,
+        })
+      );
+      process.argv = ['node', 'kfactory-m0-smoke.ts', 'local-ai', 'prepare'];
+      process.exitCode = undefined;
+      await jest.isolateModulesAsync(async () => {
+        try {
+          jest.doMock('@/lib/kfactory/m0-smoke/runner', () => {
+            const actual = jest.requireActual('@/lib/kfactory/m0-smoke/runner') as {
+              createSmokeRunner: typeof createSmokeRunner;
+              [key: string]: unknown;
+            };
+            return {
+              ...actual,
+              createSmokeRunner: (options: Parameters<typeof actual.createSmokeRunner>[0]) => {
+                const runner = actual.createSmokeRunner(options);
+                runner.runCase = async () => {
+                  throw new Error('runner bookkeeping failed');
+                };
+                return runner;
+              },
+            };
+          });
+          await import('@/scripts/kfactory-m0-smoke');
+        } finally {
+          jest.dontMock('@/lib/kfactory/m0-smoke/runner');
+        }
+      });
+      for (let attempt = 0; attempt < 400 && process.exitCode === undefined; attempt += 1) {
+        await new Promise(resolve => setTimeout(resolve, 5));
+      }
+      expect(process.exitCode).toBe(1);
+      expect(stderrSpy.mock.calls.map(call => String(call[0])).join('')).toContain(
+        'runner bookkeeping failed'
+      );
+    } finally {
+      stdoutSpy.mockRestore();
+      stderrSpy.mockRestore();
+      process.argv = previousArgv;
+      process.exitCode = previousExitCode;
+      for (const key of envKeys) {
+        const value = previousEnv[key];
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+  });
 });

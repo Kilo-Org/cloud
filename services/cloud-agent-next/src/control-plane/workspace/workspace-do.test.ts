@@ -112,6 +112,9 @@ class MemoryStorage {
     put: (key: string, value: unknown): void => {
       this.values.set(key, structuredClone(value));
     },
+    delete: (key: string): void => {
+      this.values.delete(key);
+    },
   };
   async get(key: string): Promise<unknown> {
     return structuredClone(this.values.get(key));
@@ -1073,6 +1076,153 @@ describe('workspace delegation and child registry', () => {
     await expect(
       workspace.recordChild({ cloudAgentSessionId: workspaceSessionId })
     ).rejects.toThrow();
+  });
+
+  it('persists verified lineage in a batch and lists it as lineage verified', async () => {
+    const { workspace, storage } = fixture();
+    const issued = await workspace.issueMcpGrant(binding);
+    const authority = CloudAgentAuthoritySchema.parse(scopeOf(issued?.token));
+    await expect(
+      workspace.recordVerifiedChildren({
+        authority,
+        children: [
+          {
+            cloudAgentSessionId: childSessionId,
+            initialMessageId: 'msg_verified',
+            worktreeId: childWorktreeId,
+          },
+        ],
+      })
+    ).resolves.toEqual({ success: true });
+    expect(await storage.get(`child:${childSessionId}`)).toMatchObject({
+      initialMessageId: 'msg_verified',
+      worktreeId: childWorktreeId,
+      verifiedLineage: {
+        ownerId,
+        organizationId: null,
+        parentSessionId: workspaceSessionId,
+      },
+    });
+    expect(await storage.get(`child_worktree:${childWorktreeId}:${childSessionId}`)).toBeDefined();
+    await expect(workspace.listChildren({ limit: 5 })).resolves.toEqual({
+      sessions: [
+        {
+          cloudAgentSessionId: childSessionId,
+          initialMessageId: 'msg_verified',
+          worktreeId: childWorktreeId,
+          lineageVerified: true,
+        },
+      ],
+    });
+    // A replay hint never overwrites the verified entry.
+    await workspace.recordChild({
+      cloudAgentSessionId: childSessionId,
+      initialMessageId: 'msg_unverified',
+      worktreeId: 'worktree_old',
+    });
+    await expect(workspace.listChildren({ limit: 5 })).resolves.toMatchObject({
+      sessions: [
+        {
+          cloudAgentSessionId: childSessionId,
+          initialMessageId: 'msg_verified',
+          worktreeId: childWorktreeId,
+          lineageVerified: true,
+        },
+      ],
+    });
+  });
+
+  it('updates the worktree index and deletes the stale key when verified worktree changes', async () => {
+    const { workspace, storage } = fixture();
+    const issued = await workspace.issueMcpGrant(binding);
+    const authority = CloudAgentAuthoritySchema.parse(scopeOf(issued?.token));
+    const staleWorktreeId = 'worktree_32345678-1234-4234-8234-123456789abc';
+    await workspace.recordChild({
+      cloudAgentSessionId: childChatSessionId,
+      worktreeId: staleWorktreeId,
+    });
+    await workspace.recordVerifiedChildren({
+      authority,
+      children: [
+        {
+          cloudAgentSessionId: childChatSessionId,
+          worktreeId: childWorktreeId,
+        },
+      ],
+    });
+    expect(
+      await storage.get(`child_worktree:${staleWorktreeId}:${childChatSessionId}`)
+    ).toBeUndefined();
+    expect(
+      await storage.get(`child_worktree:${childWorktreeId}:${childChatSessionId}`)
+    ).toMatchObject({ worktreeId: childWorktreeId });
+    expect(await storage.get(`child:${childChatSessionId}`)).toMatchObject({
+      worktreeId: childWorktreeId,
+      verifiedLineage: {
+        ownerId,
+        organizationId: null,
+        parentSessionId: workspaceSessionId,
+      },
+    });
+  });
+
+  it('rejects a mismatched verified lineage authority without writing', async () => {
+    const { workspace, storage } = fixture();
+    const issued = await workspace.issueMcpGrant(binding);
+    const authority = CloudAgentAuthoritySchema.parse(scopeOf(issued?.token));
+    const mismatches = [
+      { ownerId: 'other-user' },
+      { parentSessionId: siblingSessionId },
+      { organizationId: 'other-organization' },
+    ];
+    for (const mismatch of mismatches) {
+      await expect(
+        workspace.recordVerifiedChildren({
+          authority: { ...authority, ...mismatch },
+          children: [{ cloudAgentSessionId: childSessionId }],
+        })
+      ).rejects.toThrow('Cloud Agent parent authority denied');
+    }
+    expect(await storage.get(`child:${childSessionId}`)).not.toHaveProperty('verifiedLineage');
+  });
+
+  it('skips children removed from the registry and refuses a deleted workspace', async () => {
+    const { workspace, storage } = fixture();
+    const issued = await workspace.issueMcpGrant(binding);
+    const authority = CloudAgentAuthoritySchema.parse(scopeOf(issued?.token));
+    await workspace.forgetChild(childSessionId);
+    await expect(
+      workspace.recordVerifiedChildren({
+        authority,
+        children: [{ cloudAgentSessionId: childSessionId }],
+      })
+    ).resolves.toEqual({ success: true });
+    expect(await storage.get(`child:${childSessionId}`)).toBeUndefined();
+
+    await workspace.markDeleted();
+    await expect(
+      workspace.recordVerifiedChildren({
+        authority,
+        children: [{ cloudAgentSessionId: childSessionId }],
+      })
+    ).rejects.toThrow('Cloud Agent parent authority denied');
+    expect([...storage.values.keys()]).toEqual(['deleted']);
+  });
+
+  it('lists persisted lineage as unverified when it does not match the stored authority', async () => {
+    const { workspace, storage } = fixture();
+    await workspace.describe();
+    await storage.put(`child:${childSessionId}`, {
+      createdAt: Date.now(),
+      verifiedLineage: {
+        ownerId,
+        organizationId: null,
+        parentSessionId: siblingSessionId,
+      },
+    });
+    await expect(workspace.listChildren({ limit: 5 })).resolves.toEqual({
+      sessions: [{ cloudAgentSessionId: childSessionId }],
+    });
   });
 });
 

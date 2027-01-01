@@ -19,6 +19,7 @@ import type {
 } from '@kilocode/worker-utils/runtime-authorization-contract';
 import {
   CLOUD_AGENT_STACK_TARGET_DENIED,
+  CloudAgentAuthoritySchema,
   type CloudAgentAuthority,
 } from '@kilocode/worker-utils/cloud-agent-authority';
 import {
@@ -44,7 +45,7 @@ import {
   type WorkspaceIdentityRecord,
   type WorkspacePrincipal,
   type WorkspaceSpawnContext,
-  type WorkspaceChildEntry,
+  type WorkspaceListedChildEntry,
   type WorkspaceMcpBinding,
 } from '../../cloud-agent-authority.js';
 import { logger } from '../../logger.js';
@@ -83,11 +84,19 @@ function serverAllocatedSessionId(candidate: string): string {
   return parsed.data;
 }
 
+const verifiedLineageSchema = z
+  .object({
+    ownerId: z.string().min(1),
+    organizationId: z.string().min(1).nullable(),
+    parentSessionId: cloudAgentSessionIdSchema,
+  })
+  .strict();
 const childEntrySchema = z
   .object({
     initialMessageId: z.string().min(1).optional(),
     worktreeId: z.string().min(1).optional(),
     createdAt: z.number().int().nonnegative(),
+    verifiedLineage: verifiedLineageSchema.optional(),
   })
   .strict();
 const childRegistrationSchema = z
@@ -97,6 +106,19 @@ const childRegistrationSchema = z
     worktreeId: z.string().min(1).optional(),
   })
   .strict();
+const verifiedChildSchema = z
+  .object({
+    cloudAgentSessionId: cloudAgentSessionIdSchema,
+    initialMessageId: z.string().min(1).optional(),
+    worktreeId: z.string().min(1).optional(),
+  })
+  .strict();
+const recordVerifiedChildrenSchema = z
+  .object({
+    authority: CloudAgentAuthoritySchema,
+    children: z.array(verifiedChildSchema).max(50),
+  })
+  .strict();
 const childListSchema = z
   .object({
     limit: z.number().int().min(1).max(50),
@@ -104,7 +126,10 @@ const childListSchema = z
   })
   .strict();
 
-export type WorkspaceChildPage = { sessions: WorkspaceChildEntry[]; nextCursor?: string };
+export type WorkspaceChildPage = {
+  sessions: WorkspaceListedChildEntry[];
+  nextCursor?: string;
+};
 
 /**
  * `authorizationId` is null exactly when the workspace is unestablished or
@@ -651,6 +676,56 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
     return { success: true };
   }
 
+  /**
+   * Persists metadata-verified lineage for children that already exist in the
+   * registry. Existing entries are updated synchronously so a concurrent
+   * `forgetChild` or `markDeleted` can never be undone by this write.
+   */
+  async recordVerifiedChildren(input: unknown): Promise<{ success: true }> {
+    const { authority, children } = recordVerifiedChildrenSchema.parse(input);
+    const record = await this.record();
+    assertWorkspaceAuthority(record, authority);
+    if (
+      authority.ownerId !== record.ownerId ||
+      authority.parentSessionId !== record.workspaceSessionId ||
+      !sameOrganizationId(authority.organizationId, record.organizationId)
+    ) {
+      throw denied();
+    }
+    const { kv } = this.ctx.storage;
+    if (kv.get(DELETED_KEY) !== undefined) throw denied();
+    for (const child of children) {
+      if (child.cloudAgentSessionId === record.workspaceSessionId) continue;
+      const key = `${CHILD_PREFIX}${child.cloudAgentSessionId}`;
+      const raw = kv.get(key);
+      if (raw === undefined) continue;
+      const existing = childEntrySchema.safeParse(raw);
+      if (!existing.success) continue;
+      const entry = childEntrySchema.parse({
+        ...(child.initialMessageId === undefined
+          ? {}
+          : { initialMessageId: child.initialMessageId }),
+        ...(child.worktreeId === undefined ? {} : { worktreeId: child.worktreeId }),
+        createdAt: existing.data.createdAt,
+        verifiedLineage: {
+          ownerId: record.ownerId,
+          organizationId: record.organizationId,
+          parentSessionId: record.workspaceSessionId,
+        },
+      });
+      if (existing.data.worktreeId !== entry.worktreeId && existing.data.worktreeId !== undefined) {
+        kv.delete(
+          `${CHILD_WORKTREE_PREFIX}${existing.data.worktreeId}:${child.cloudAgentSessionId}`
+        );
+      }
+      if (entry.worktreeId !== undefined) {
+        kv.put(`${CHILD_WORKTREE_PREFIX}${entry.worktreeId}:${child.cloudAgentSessionId}`, entry);
+      }
+      kv.put(key, entry);
+    }
+    return { success: true };
+  }
+
   async forgetChild(input: unknown): Promise<{ success: true }> {
     const childSessionId = cloudAgentSessionIdSchema.parse(input);
     const key = `${CHILD_PREFIX}${childSessionId}`;
@@ -665,7 +740,8 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
 
   async listChildren(input: unknown): Promise<WorkspaceChildPage> {
     const page = childListSchema.parse(input);
-    if ((await this.record()) === undefined) throw denied();
+    const record = await this.record();
+    if (record === undefined) throw denied();
     const entries = await this.ctx.storage.list<unknown>({
       prefix: CHILD_PREFIX,
       ...(page.cursor === undefined
@@ -673,16 +749,23 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
         : { startAfter: `${CHILD_PREFIX}${CONTROL_PLANE_SESSION_PREFIX}${page.cursor}` }),
       limit: page.limit + 1,
     });
-    const sessions: WorkspaceChildEntry[] = [];
+    const sessions: WorkspaceListedChildEntry[] = [];
     for (const [key, value] of entries) {
       const entry = childEntrySchema.safeParse(value);
       if (!entry.success) continue;
+      const verified = entry.data.verifiedLineage;
+      const lineageVerified =
+        verified !== undefined &&
+        verified.ownerId === record.ownerId &&
+        sameOrganizationId(verified.organizationId, record.organizationId) &&
+        verified.parentSessionId === record.workspaceSessionId;
       sessions.push({
         cloudAgentSessionId: key.slice(CHILD_PREFIX.length),
         ...(entry.data.initialMessageId === undefined
           ? {}
           : { initialMessageId: entry.data.initialMessageId }),
         ...(entry.data.worktreeId === undefined ? {} : { worktreeId: entry.data.worktreeId }),
+        ...(lineageVerified ? { lineageVerified: true as const } : {}),
       });
     }
     const visible = sessions.slice(0, page.limit);

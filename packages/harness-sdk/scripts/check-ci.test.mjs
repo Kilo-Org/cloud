@@ -1,0 +1,161 @@
+import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import { availableParallelism } from 'node:os';
+import { PassThrough } from 'node:stream';
+import { test } from 'node:test';
+import { PHASES, defaultParallelism, runCheckCi } from './check-ci.mjs';
+
+const fakeSpawn = behavior => {
+  const spawned = [];
+  const spawnProcess = (command, args, options) => {
+    const script = args[0];
+    const child = new EventEmitter();
+    child.pid = undefined;
+    child.stdout = new PassThrough();
+    child.stderr = new PassThrough();
+    child.killed = false;
+    child.kill = signal => {
+      child.killed = true;
+      setImmediate(() => child.emit('close', null, signal ?? 'SIGTERM'));
+      return true;
+    };
+    child.on('close', () => {
+      child.stdout.end();
+      child.stderr.end();
+    });
+    spawned.push({ script, command, options, child });
+    behavior(script, child);
+    return child;
+  };
+  return { spawnProcess, spawned };
+};
+
+const writeCapture = () => {
+  let text = '';
+  return { write: chunk => (text += chunk), read: () => text };
+};
+
+test('defaultParallelism is bounded to 2..4', () => {
+  assert.equal(defaultParallelism(), Math.min(4, Math.max(2, availableParallelism())));
+  assert.ok(defaultParallelism() >= 2 && defaultParallelism() <= 4);
+});
+
+test('phases run in order and concurrency is bounded per phase', async () => {
+  const events = [];
+  let active = 0;
+  let maxActive = 0;
+  const phaseOne = new Set(PHASES[0]);
+  const phaseTwo = new Set(PHASES[1]);
+  const { spawnProcess } = fakeSpawn((script, child) => {
+    active += 1;
+    maxActive = Math.max(maxActive, active);
+    events.push(`start:${script}`);
+    const delay = script === 'build' ? 20 : 5;
+    setTimeout(() => {
+      active -= 1;
+      events.push(`end:${script}`);
+      child.emit('close', 0, null);
+    }, delay);
+  });
+  const out = writeCapture();
+  const result = await runCheckCi({
+    phases: PHASES,
+    parallelism: 2,
+    spawnProcess,
+    write: out.write,
+  });
+  assert.equal(result.ok, true);
+  assert.ok(maxActive <= 2, `expected <= 2 concurrent, saw ${String(maxActive)}`);
+  assert.equal(maxActive, 2, 'expected the pool to reach its bound');
+  const lastPhaseOneEnd = Math.max(
+    ...events.map((event, index) =>
+      event.startsWith('end:') && phaseOne.has(event.slice(4)) ? index : -1
+    )
+  );
+  const firstPhaseTwoStart = Math.min(
+    ...events
+      .map((event, index) =>
+        event.startsWith('start:') && phaseTwo.has(event.slice(6)) ? index : -1
+      )
+      .filter(index => index >= 0)
+  );
+  assert.ok(lastPhaseOneEnd < firstPhaseTwoStart);
+  for (const script of [...PHASES[0], ...PHASES[1]]) {
+    assert.equal(events.filter(event => event === `start:${script}`).length, 1);
+  }
+});
+
+test('buffered output prints each task contiguously under its label', async () => {
+  const { spawnProcess } = fakeSpawn((script, child) => {
+    if (script === 'typecheck') {
+      setTimeout(() => child.stdout.write('A1\n'), 1);
+      setTimeout(() => child.stdout.write('A2\n'), 15);
+      setTimeout(() => child.emit('close', 0, null), 20);
+    } else {
+      setTimeout(() => child.stderr.write('B1\n'), 2);
+      setTimeout(() => child.stdout.write('B2\n'), 5);
+      setTimeout(() => child.emit('close', 0, null), 10);
+    }
+  });
+  const out = writeCapture();
+  const result = await runCheckCi({
+    phases: [['typecheck', 'typecheck:e2e']],
+    parallelism: 2,
+    spawnProcess,
+    write: out.write,
+  });
+  assert.equal(result.ok, true);
+  const text = out.read();
+  assert.match(text, /--- typecheck: passed ---\nA1\nA2\n/);
+  assert.match(text, /--- typecheck:e2e: passed ---\nB1\nB2\n/);
+  assert.ok(!/A1\n[^\n]*B1/.test(text));
+});
+
+test('fail-fast stops queued work and skips the next phase', async () => {
+  const spawned = [];
+  const { spawnProcess } = fakeSpawn((script, child) => {
+    spawned.push(script);
+    setTimeout(() => child.emit('close', 1, null), 5);
+  });
+  const out = writeCapture();
+  const result = await runCheckCi({
+    phases: [['first', 'second', 'third'], ['after']],
+    parallelism: 1,
+    spawnProcess,
+    write: out.write,
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.failed.script, 'first');
+  assert.deepEqual(spawned, ['first']);
+  assert.match(out.read(), /--- first: failed \(exit 1\) ---/);
+});
+
+test('fail-fast kills running siblings and never starts the next phase', async () => {
+  const spawned = [];
+  const killed = [];
+  const { spawnProcess } = fakeSpawn((script, child) => {
+    spawned.push(script);
+    if (script === 'bad') {
+      setTimeout(() => child.emit('close', 2, null), 5);
+    } else {
+      child.on('close', (code, signal) => {
+        if (signal !== null) {
+          killed.push(script);
+        }
+      });
+      /* Long-running siblings settle only when terminated. */
+    }
+  });
+  const out = writeCapture();
+  const result = await runCheckCi({
+    phases: [['good-1', 'bad', 'good-2'], ['after']],
+    parallelism: 3,
+    spawnProcess,
+    write: out.write,
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.failed.script, 'bad');
+  assert.deepEqual(spawned.sort(), ['bad', 'good-1', 'good-2']);
+  assert.deepEqual(killed.sort(), ['good-1', 'good-2']);
+  assert.match(out.read(), /--- bad: failed \(exit 2\) ---/);
+});

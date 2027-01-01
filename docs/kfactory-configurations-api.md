@@ -9,9 +9,10 @@ membership. Omit `X-KiloCode-OrganizationId` for Personal (`user:<caller id>`) o
 lowercase organization UUID in `X-KiloCode-OrganizationId` for an organization (`org:<organization id>`)
 on every call, including list pages, cursors, downloads and idempotent retries; organization calls
 must match any signed credential binding and live membership and must satisfy the organization's
-live SSO policy. The SSO policy is enforced on every organization-scoped call against the
-credential's verified SSO provenance: device-session bearer tokens without SSO proof and browser
-sessions without matching SSO provenance are refused. An SSO policy refusal returns the same
+live SSO policy. The SSO policy is checked on every organization-scoped call against the
+credential's verified SSO provenance: when the organization's policy requires SSO, device-session
+credentials lacking SSO proof and browser sessions without matching SSO provenance are refused
+(and a misconfigured policy refuses them as well). An SSO policy refusal returns the same
 non-disclosing `404` and never falls back to Personal; an unavailable SSO policy check returns an
 empty `503`. A missing, duplicated, malformed, mismatched, foreign or ambiguous scope, an ungranted
 account or a wrong-workspace reference returns the same non-disclosing `404` and never falls back to

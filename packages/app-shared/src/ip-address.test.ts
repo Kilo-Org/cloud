@@ -37,6 +37,7 @@ describe('isPublicIp', () => {
     'fc00::1',
     'fe80::1',
     '::ffff:808:808',
+    '::ffff:127.0.0.1',
   ])('rejects non-public address %s', address => {
     expect(isPublicIp(address)).toBe(false);
   });

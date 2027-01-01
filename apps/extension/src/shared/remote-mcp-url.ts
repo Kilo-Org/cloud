@@ -1,11 +1,11 @@
 import {
-  isIpAddress,
-  isPrivateHostname,
-  isPublicIp,
+  isNonPublicHostname,
   normalizeRemoteMcpUrl as normalizeSharedRemoteMcpUrl,
   RemoteMcpUrlError,
 } from '@kilocode/app-shared/utils';
 import type { RemoteMcpUrlProblem } from '@kilocode/app-shared/utils';
+
+export { isNonPublicHostname };
 
 const REMOTE_MCP_URL_ERROR_MESSAGES = {
   credentials: 'Remote MCP URL must not include credentials.',
@@ -23,31 +23,6 @@ export const normalizeRemoteMcpUrl = (value: string): string => {
     }
     throw error;
   }
-};
-
-/**
- * True for loopback, private, link-local, unspecified, multicast, reserved, and
- * single-label hostnames/IPs that must not be reached over a public network.
- */
-export const isNonPublicHostname = (rawHostname: string): boolean => {
-  let hostname = rawHostname.toLowerCase();
-  if (hostname.startsWith('[') && hostname.endsWith(']')) {
-    hostname = hostname.slice(1, -1);
-  }
-  hostname = hostname.replace(/\.+$/u, '');
-  if (hostname === '') {
-    return true;
-  }
-  if (isPrivateHostname(hostname)) {
-    return true;
-  }
-  if (isIpAddress(hostname)) {
-    return !isPublicIp(hostname);
-  }
-  if (hostname.includes(':')) {
-    return true;
-  }
-  return !hostname.includes('.');
 };
 
 const isLoopbackHostname = (hostname: string): boolean => {

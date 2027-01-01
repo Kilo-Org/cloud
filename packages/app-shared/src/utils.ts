@@ -156,6 +156,7 @@ export {
 
 export {
   isIpAddress,
+  isNonPublicHostname,
   isPrivateHostname,
   isPublicIp,
   PRIVATE_HOSTNAME_SUFFIXES,

@@ -76,11 +76,21 @@ function parseIpv6Parts(value: string): number[] | null {
   return values;
 }
 
-function parseIpv6(address: string): number[] | null {
+function parseIpv6(address: string, allowEmbeddedIpv4 = false): number[] | null {
   const normalized = normalizeIpLiteral(address).toLowerCase();
   if (!normalized.includes(':')) return null;
-  if (normalized.includes('.')) return null;
-  const parts = normalized.split('::');
+  let value = normalized;
+  if (value.includes('.')) {
+    if (!allowEmbeddedIpv4) return null;
+    const separator = value.lastIndexOf(':');
+    if (separator === -1) return null;
+    const ipv4 = ipv4ToNumber(value.slice(separator + 1));
+    if (ipv4 === null) return null;
+    const high = ((ipv4 >>> 16) & 0xffff).toString(16);
+    const low = (ipv4 & 0xffff).toString(16);
+    value = `${value.slice(0, separator + 1)}${high}:${low}`;
+  }
+  const parts = value.split('::');
   if (parts.length > 2) return null;
   const left = parseIpv6Parts(parts[0] ?? '');
   if (!left) return null;
@@ -174,6 +184,57 @@ export function isPrivateHostname(hostname: string): boolean {
   return PRIVATE_HOSTNAME_SUFFIXES.some(
     suffix => normalized === suffix || normalized.endsWith(`.${suffix}`)
   );
+}
+
+/**
+ * True for loopback, private, link-local, unspecified, multicast, reserved, and
+ * single-label hostnames/IPs that must not be reached over a public network.
+ */
+export function isNonPublicHostname(rawHostname: string): boolean {
+  let hostname = rawHostname.toLowerCase();
+  if (hostname.startsWith('[') && hostname.endsWith(']')) {
+    hostname = hostname.slice(1, -1);
+  }
+  hostname = hostname.replace(/\.+$/u, '');
+  if (hostname === '') {
+    return true;
+  }
+  if (isPrivateHostname(hostname)) {
+    return true;
+  }
+  if (hostname.includes(':')) {
+    const parsed = parseIpv6(hostname.split('%')[0] ?? '', true);
+    if (!parsed) {
+      return true;
+    }
+    // IPv4-mapped (::ffff:0:0/96) delegates to the IPv4 classifier.
+    // This preserves the allowance for mapped public IPv4 addresses.
+    if (
+      (parsed[0] ?? 0) === 0 &&
+      (parsed[1] ?? 0) === 0 &&
+      (parsed[2] ?? 0) === 0 &&
+      (parsed[3] ?? 0) === 0 &&
+      (parsed[4] ?? 0) === 0 &&
+      (parsed[5] ?? 0) === 0xffff
+    ) {
+      const seventh = parsed[6] ?? 0;
+      const eighth = parsed[7] ?? 0;
+      const octets = [seventh >> 8, seventh & 255, eighth >> 8, eighth & 255];
+      return !isPublicIp(octets.join('.'));
+    }
+    return !isPublicIp(parsed.map(group => group.toString(16)).join(':'));
+  }
+  if (isIpAddress(hostname)) {
+    return !isPublicIp(hostname);
+  }
+  const ipv4Octets = hostname.split('.');
+  if (
+    ipv4Octets.length === 4 &&
+    ipv4Octets.every(part => /^\d{1,3}$/u.test(part) && Number(part) <= 255)
+  ) {
+    return true;
+  }
+  return !hostname.includes('.');
 }
 
 export function isPublicIp(address: string): boolean {

@@ -4,7 +4,6 @@ import {
   type AccessibilityActionEvent,
   type AccessibilityActionInfo,
   type LayoutChangeEvent,
-  Platform,
   Pressable,
   ScrollView,
   View,
@@ -24,7 +23,7 @@ import { useTranslation } from 'react-i18next';
 
 import { AlertCircle, File as FileIcon, RotateCcw, X } from '@/components/ui/icons';
 import { requestA11yFocus } from '@/lib/a11y/announce';
-import { TOUCH_TARGET_DP } from '@/lib/a11y/tap-target';
+import { platformTargetDp, TOUCH_TARGET_DP } from '@/lib/a11y/tap-target';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import { AttachmentChipErrorBoundary } from '@/components/agents/attachment-chip-error-boundary';
 
@@ -73,7 +72,7 @@ type Props = {
 const REMOVE_BADGE_DP = 28;
 
 function removeHitSlop() {
-  const slop = ((Platform.OS === 'android' ? 48 : REMOVE_BADGE_DP + 16) - REMOVE_BADGE_DP) / 2;
+  const slop = (platformTargetDp() - REMOVE_BADGE_DP) / 2;
   return { top: slop, bottom: slop, left: slop, right: slop };
 }
 

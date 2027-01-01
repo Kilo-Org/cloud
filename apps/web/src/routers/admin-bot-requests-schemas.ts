@@ -1,5 +1,6 @@
 import * as z from 'zod';
 import { DEFAULT_PAGE_SIZE, PAGE_SIZE_OPTIONS } from '@kilocode/web-shared/types/pagination';
+import { isPostgresSupportedOffset } from '@/lib/timestamp-cursor';
 
 export const BOT_REQUESTS_DEFAULT_DAYS = 30;
 export const BOT_REQUESTS_MIN_DAYS = 1;
@@ -13,14 +14,6 @@ export const BotRequestsDaysInputSchema = z.object({
     .max(BOT_REQUESTS_MAX_DAYS)
     .default(BOT_REQUESTS_DEFAULT_DAYS),
 });
-
-export function isPostgresSupportedOffset(value: string): boolean {
-  const match = /([+-])(\d{2}):?(\d{2})?$/.exec(value);
-  if (!match) return true;
-  const hours = Number(match[2]);
-  const minutes = Number(match[3] ?? '0');
-  return hours < 15 || (hours === 15 && minutes <= 59);
-}
 
 export const BotRequestsCursorSchema = z.object({
   createdAt: z

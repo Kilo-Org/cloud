@@ -43,11 +43,13 @@ type Scope = z.infer<typeof environmentScopeSchema>;
 type Access = 'manage' | 'read';
 
 /** The actor a request acts for: a scoped personal read's identity, or the customer token's. */
-async function authorize(
+async function authorize<T>(
   ctx: TRPCContext,
   scope: Scope,
-  required: Access
-): Promise<EnvironmentReference> {
+  required: Access,
+  load: (db: ReturnType<typeof getPgDb>) => Promise<T | null>,
+  referenceOf: (loaded: T) => EnvironmentReference
+): Promise<T> {
   assertHostedTenant(effectiveHostedTenant(ctx), scope.kilocodeOrganizationId);
   const db = getPgDb(ctx.env);
   const actor = ctx.utsEnvironmentBuildReadUserId ?? ctx.userId;
@@ -61,15 +63,53 @@ async function authorize(
   const owner: EnvironmentReference['owner'] = scope.kilocodeOrganizationId
     ? { type: 'organization', id: scope.kilocodeOrganizationId }
     : { type: 'user', id: actor };
-  const reference = await readEnvironmentReference(db, scope.environmentId);
-  if (
-    reference === null ||
-    reference.owner.type !== owner.type ||
-    reference.owner.id !== owner.id
-  ) {
+  let reference: EnvironmentReference;
+  let access: Awaited<ReturnType<typeof environmentActorAccess>>;
+  let loaded: T;
+  if (scope.kilocodeOrganizationId !== undefined) {
+    // The environment row and the actor's role are independent organization-scoped reads.
+    const [environmentResult, accessResult] = await Promise.allSettled([
+      load(db),
+      environmentActorAccess(db, owner, actor),
+    ]);
+    if (environmentResult.status === 'rejected') throw environmentResult.reason;
+    if (environmentResult.value === null) {
+      throw new TRPCError({ code: 'NOT_FOUND', message: 'Environment not found' });
+    }
+    loaded = environmentResult.value;
+    reference = referenceOf(loaded);
+    assertEnvironmentOwned(reference, owner);
+    if (accessResult.status === 'rejected') throw accessResult.reason;
+    access = accessResult.value;
+  } else {
+    // A personal scope checks ownership before asking for the actor's access.
+    const candidate = await load(db);
+    if (candidate === null) {
+      throw new TRPCError({ code: 'NOT_FOUND', message: 'Environment not found' });
+    }
+    loaded = candidate;
+    reference = referenceOf(loaded);
+    assertEnvironmentOwned(reference, owner);
+    access = await environmentActorAccess(db, owner, actor);
+  }
+  assertEnvironmentAccess(access, required);
+  await requireInteractiveSessionSso(ctx.env, scope.kilocodeOrganizationId);
+  return loaded;
+}
+
+function assertEnvironmentOwned(
+  reference: EnvironmentReference,
+  owner: EnvironmentReference['owner']
+) {
+  if (reference.owner.type !== owner.type || reference.owner.id !== owner.id) {
     throw new TRPCError({ code: 'NOT_FOUND', message: 'Environment not found' });
   }
-  const access = await environmentActorAccess(db, owner, actor);
+}
+
+function assertEnvironmentAccess(
+  access: Awaited<ReturnType<typeof environmentActorAccess>>,
+  required: Access
+) {
   if (access === 'none') {
     throw new TRPCError({ code: 'NOT_FOUND', message: 'Environment not found' });
   }
@@ -79,8 +119,6 @@ async function authorize(
       message: 'Managing environment builds requires an organization owner or admin',
     });
   }
-  await requireInteractiveSessionSso(ctx.env, scope.kilocodeOrganizationId);
-  return reference;
 }
 
 function coordinator(ctx: TRPCContext, environmentId: string) {
@@ -97,10 +135,14 @@ export const buildEnvironment = protectedProcedure
   )
   .output(environmentBuildRequestResultSchema)
   .mutation(async ({ input, ctx }) => {
-    const reference = await authorize(ctx, input, 'manage');
     const database = getPgDb(ctx.env);
-    const buildInput = await loadEnvironmentBuildInput(database, input.environmentId);
-    if (buildInput === null) return { status: 'rejected' as const, reason: 'not_found' as const };
+    const buildInput = await authorize(
+      ctx,
+      input,
+      'manage',
+      db => loadEnvironmentBuildInput(db, input.environmentId),
+      loaded => loaded.reference
+    );
     const target = await resolveEnvironmentBuildTarget({
       env: ctx.env,
       ctx: ctx.executionCtx,
@@ -143,7 +185,7 @@ export const buildEnvironment = protectedProcedure
     }
     return coordinator(ctx, input.environmentId)().requestBuild({
       environmentId: input.environmentId,
-      owner: reference.owner,
+      owner: buildInput.reference.owner,
       expectedRevision: input.expectedRevision,
       requestId: input.requestId,
       trigger: 'manual',
@@ -156,7 +198,13 @@ export const getEnvironmentBuildStatus = personalEnvironmentBuildReadProcedure
   .input(environmentScopeSchema)
   .output(environmentBuildStatusSchema)
   .query(async ({ input, ctx }) => {
-    const reference = await authorize(ctx, input, 'read');
+    const reference = await authorize(
+      ctx,
+      input,
+      'read',
+      db => readEnvironmentReference(db, input.environmentId),
+      loaded => loaded
+    );
     return coordinator(ctx, input.environmentId)().status({
       environmentId: input.environmentId,
       owner: reference.owner,
@@ -174,7 +222,13 @@ export const getEnvironmentBuildLogs = personalEnvironmentBuildReadProcedure
   )
   .output(environmentBuildLogsSchema)
   .query(async ({ input, ctx }) => {
-    await authorize(ctx, input, 'manage');
+    await authorize(
+      ctx,
+      input,
+      'manage',
+      db => readEnvironmentReference(db, input.environmentId),
+      loaded => loaded
+    );
     const logs = await coordinator(ctx, input.environmentId)().logs({
       environmentId: input.environmentId,
       buildId: input.buildId,
@@ -189,7 +243,13 @@ export const cancelEnvironmentBuild = protectedProcedure
   .input(environmentScopeSchema.extend({ buildId: z.string().uuid() }))
   .output(environmentBuildCancelResultSchema)
   .mutation(async ({ input, ctx }) => {
-    await authorize(ctx, input, 'manage');
+    await authorize(
+      ctx,
+      input,
+      'manage',
+      db => readEnvironmentReference(db, input.environmentId),
+      loaded => loaded
+    );
     return coordinator(ctx, input.environmentId)().cancel({
       environmentId: input.environmentId,
       buildId: input.buildId,

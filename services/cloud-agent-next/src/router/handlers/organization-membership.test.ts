@@ -437,8 +437,18 @@ describe('organization-scoped handlers enforce live SSO', () => {
     }
   });
 
-  it('enforces SSO for an authorized environment build before loading build input', async () => {
+  it('enforces SSO for an authorized environment build before resolving its target', async () => {
     handlerMocks.admitsInteractiveOrganizationCredential.mockResolvedValue(false);
+    handlerMocks.loadEnvironmentBuildInput.mockResolvedValue({
+      reference: {
+        owner: { type: 'organization', id: organizationId },
+        configurationRevision: 3,
+      },
+      repoFullName: 'acme/repo',
+      commands: [],
+      sandboxAllocation: null,
+      egressMode: null,
+    });
     const requestBuild = vi.fn();
     const getByName = vi.fn(() => ({ requestBuild }));
     const caller = router({ buildEnvironment }).createCaller(
@@ -458,7 +468,7 @@ describe('organization-scoped handlers enforce live SSO', () => {
       code: 'FORBIDDEN',
       message: 'This organization requires SSO sign-in',
     });
-    expect(handlerMocks.loadEnvironmentBuildInput).not.toHaveBeenCalled();
+    expect(handlerMocks.resolveEnvironmentBuildTarget).not.toHaveBeenCalled();
     expect(getByName).not.toHaveBeenCalled();
     expect(requestBuild).not.toHaveBeenCalled();
   });

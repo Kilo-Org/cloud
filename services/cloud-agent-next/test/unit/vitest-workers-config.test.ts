@@ -264,3 +264,17 @@ describe('vitest workers config cacheDir', () => {
     expect(await resolveCacheDir()).toBe(join(tmpdir(), 'vite-cloud-agent-next-lane-a'));
   });
 });
+
+describe('vitest workers config sequencer', () => {
+  it('uses the duration-weighted workers sequencer', async () => {
+    vi.resetModules();
+    const [configModule, sequencerModule] = await Promise.all([
+      import('../../vitest.workers.config'),
+      import('../../vitest-workers-sequencer'),
+    ]);
+    const config = configModule.default as {
+      test?: { sequence?: { sequencer?: unknown } };
+    };
+    expect(config.test?.sequence?.sequencer).toBe(sequencerModule.WorkersTimingSequencer);
+  });
+});

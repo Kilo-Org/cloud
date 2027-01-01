@@ -67,10 +67,11 @@ function providers(status: AppLockStatus, child: ReactElement): ReactElement {
 }
 
 it.each(['locked', 'preference-loading'] as const)(
-  'renders nothing and holds no modal veil while %s',
+  'keeps the portal mounted but hidden and holds no modal veil while %s',
   status => {
-    const body: ReactElement = createElement('Text');
-    const element = providers(status, <DialogCard onClose={() => undefined}>{body}</DialogCard>);
+    const onClose = vi.fn<() => void>();
+    const body: ReactElement = createElement(Text, null, 'draft');
+    const element = providers(status, <DialogCard onClose={onClose}>{body}</DialogCard>);
     act(() => {
       mounted.push(TestRenderer.create(element));
     });
@@ -79,15 +80,83 @@ it.each(['locked', 'preference-loading'] as const)(
       throw new Error('the dialog card did not mount');
     }
 
-    expect(renderer.root.findAllByType('DialogContent' as never)).toHaveLength(0);
-    expect(renderer.root.findAllByType('Text' as never)).toHaveLength(0);
+    expect(renderer.root.findAllByType('DialogContent' as never)).toHaveLength(1);
+    expect(renderer.root.findAllByType('Text' as never)).toHaveLength(1);
+    expect(renderer.root.findByType('Text' as never).props.children).toBe('draft');
+    const content = renderer.root.findByType('DialogContent' as never);
+    expect(content.props.accessibilityViewIsModal).toBe(false);
+    expect(content.props.accessibilityElementsHidden).toBe(true);
+    expect(content.props.importantForAccessibility).toBe('no-hide-descendants');
+    expect(content.props.pointerEvents).toBe('none');
+    expect(content.props.style).toEqual({ opacity: 0 });
     expect(isModalSurfacePresented()).toBe(false);
+
+    const root = renderer.root.findByType('DialogRoot' as never);
+    act(() => {
+      (root.props.onOpenChange as (open: boolean) => void)(false);
+    });
+    expect(onClose).not.toHaveBeenCalled();
   }
 );
 
-it('releases the portal and veil while locked without closing, then re-presents on unlock', () => {
+it('keeps an uncontrolled draft field mounted across a lock cycle', () => {
+  function DraftField() {
+    const [value, setValue] = useState('seed');
+    return createElement(
+      Text,
+      {
+        onPress: () => {
+          setValue('typed');
+        },
+      },
+      value
+    );
+  }
+
+  function Caller({ status }: { status: AppLockStatus }) {
+    return (
+      <AppUnlockStatusContext.Provider value={status}>
+        <DialogCard onClose={() => undefined}>
+          <DraftField />
+        </DialogCard>
+      </AppUnlockStatusContext.Provider>
+    );
+  }
+
+  act(() => {
+    mounted.push(TestRenderer.create(<Caller status="unlocked" />));
+  });
+  const [renderer] = mounted;
+  if (!renderer) {
+    throw new Error('the dialog card did not mount');
+  }
+  const field = renderer.root.findByType('Text' as never);
+  expect(field.props.children).toBe('seed');
+  act(() => {
+    (field.props.onPress as () => void)();
+  });
+  expect(renderer.root.findByType('Text' as never).props.children).toBe('typed');
+
+  act(() => {
+    renderer.update(<Caller status="locked" />);
+  });
+  expect(renderer.root.findAllByType('DialogContent' as never)).toHaveLength(1);
+  expect(renderer.root.findByType('Text' as never).props.children).toBe('typed');
+  expect(renderer.root.findByType('DialogContent' as never).props.pointerEvents).toBe('none');
+  expect(isModalSurfacePresented()).toBe(false);
+
+  act(() => {
+    renderer.update(<Caller status="unlocked" />);
+  });
+  expect(renderer.root.findAllByType('DialogContent' as never)).toHaveLength(1);
+  expect(renderer.root.findByType('Text' as never).props.children).toBe('typed');
+  expect(renderer.root.findByType('DialogContent' as never).props.pointerEvents).toBe('auto');
+  expect(isModalSurfacePresented()).toBe(true);
+});
+
+it('keeps the portal hidden while locked without closing, then re-presents on unlock', () => {
   const onClose = vi.fn<() => void>();
-  // The caller owns the draft state above DialogCard, as RenameModal does.
+  // The caller owns the draft state above DialogCard.
   function Caller({ status }: { status: AppLockStatus }) {
     const [draft, setDraft] = useState('goal text');
     return (
@@ -131,9 +200,16 @@ it('releases the portal and veil while locked without closing, then re-presents 
   act(() => {
     renderer.update(<Caller status="locked" />);
   });
-  expect(renderer.root.findAllByType('DialogContent' as never)).toHaveLength(0);
-  expect(renderer.root.findAllByType('Text' as never)[0]?.props.children).toBe('edited');
+  expect(renderer.root.findAllByType('DialogContent' as never)).toHaveLength(1);
+  expect(renderer.root.findAllByType('Text' as never)[1]?.props.children).toBe('edited');
+  expect(renderer.root.findByType('DialogContent' as never).props.pointerEvents).toBe('none');
   expect(isModalSurfacePresented()).toBe(false);
+  expect(onClose).not.toHaveBeenCalled();
+
+  const root = renderer.root.findByType('DialogRoot' as never);
+  act(() => {
+    (root.props.onOpenChange as (open: boolean) => void)(false);
+  });
   expect(onClose).not.toHaveBeenCalled();
 
   act(() => {
@@ -141,8 +217,16 @@ it('releases the portal and veil while locked without closing, then re-presents 
   });
   expect(renderer.root.findAllByType('DialogContent' as never)).toHaveLength(1);
   expect(renderer.root.findAllByType('Text' as never)[1]?.props.children).toBe('edited');
+  expect(renderer.root.findByType('DialogContent' as never).props.pointerEvents).toBe('auto');
   expect(isModalSurfacePresented()).toBe(true);
   expect(onClose).not.toHaveBeenCalled();
+
+  act(() => {
+    (renderer.root.findByType('DialogRoot' as never).props.onOpenChange as (open: boolean) => void)(
+      false
+    );
+  });
+  expect(onClose).toHaveBeenCalledTimes(1);
 });
 
 it('keeps the dialog backdrop out of focus order while preserving tap-to-dismiss', () => {

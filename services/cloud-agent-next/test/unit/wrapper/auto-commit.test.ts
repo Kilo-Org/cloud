@@ -120,10 +120,11 @@ function blockCommitMessageRequest() {
 
 const commitHash = 'a'.repeat(40);
 const workspaceOrigin = '/workspace/origin.git';
-const statusV2 = (input: { upstream?: string; dirty?: boolean } = {}): string =>
+type StatusV2Input = { branch?: string; upstream?: string; dirty?: boolean };
+const statusV2 = (input: StatusV2Input = {}): string =>
   [
     `# branch.oid ${commitHash}`,
-    '# branch.head feature/topic',
+    `# branch.head ${input.branch ?? 'feature/topic'}`,
     ...(input.upstream === undefined ? [] : [`# branch.upstream ${input.upstream}`]),
     ...(input.dirty === false ? [] : ['1 .M N... 100644 100644 100644 aaaaaaa bbbbbbb file.ts']),
   ].join('\n') + '\n';
@@ -155,10 +156,10 @@ function rawCommitList(commits: Array<{ oid: string; signed: boolean }>): Utils.
 function setupHappyPathGit(): void {
   let message = 'test commit';
   mockGit.mockImplementation(async args => {
-    if (args[0] === 'status')
-      return ok(
-        statusV2({ upstream: `origin/${(await mockGetCurrentBranch()) || 'feature/cool-stuff'}` })
-      );
+    if (args[0] === 'status') {
+      const branch = (await mockGetCurrentBranch()) || 'feature/cool-stuff';
+      return ok(statusV2({ branch, upstream: `origin/${branch}` }));
+    }
     if (args[0] === 'commit') message = args.at(-1) ?? '';
     if (args.includes('reflog')) return raw(`${commitHash}\n`);
     if (args.includes('cat-file')) return commitObject(message);
@@ -191,7 +192,8 @@ function setupSignedCommitGit(input: {
   mockGit.mockImplementation(async (args, options) => {
     if (args[0] === 'config' && args.includes('--get-all'))
       return ok(`${input.configUrl ?? `https://github.com/${input.owner}/repo.git`}\n`);
-    if (args[0] === 'status') return ok(statusV2({ upstream: 'origin/feature/cool-stuff' }));
+    if (args[0] === 'status')
+      return ok(statusV2({ branch: 'feature/cool-stuff', upstream: 'origin/feature/cool-stuff' }));
     if (args[0] === 'commit') return ok();
     if (args.includes('reflog')) return raw(`${commitHash}\n`);
     if (args.includes('cat-file') && args.includes('commit'))
@@ -265,7 +267,10 @@ describe('runAutoCommit', () => {
   });
 
   it('skips on detached HEAD', async () => {
-    mockGetCurrentBranch.mockResolvedValue('');
+    mockGit.mockImplementation(async args => {
+      if (args[0] === 'status') return ok(statusV2({ branch: '(detached)' }));
+      return ok();
+    });
 
     const { opts, events } = createOpts();
     const result = await runAutoCommit(opts);
@@ -278,30 +283,40 @@ describe('runAutoCommit', () => {
         data: expect.objectContaining({ skipped: true, message: 'Skipped: detached HEAD state' }),
       })
     );
+    expect(mockGit.mock.calls.map(([args]) => args)).toEqual([
+      ['status', '--porcelain=v2', '--branch'],
+    ]);
+    expect(mockGetCurrentBranch).not.toHaveBeenCalled();
   });
 
-  it('does not report aborted branch detection as detached HEAD', async () => {
-    mockGetCurrentBranch.mockRejectedValue(new Error('git branch aborted'));
+  it('treats a status response without a branch header as detached HEAD', async () => {
+    mockGit.mockImplementation(async args => {
+      if (args[0] === 'status')
+        return ok(
+          [
+            `# branch.oid ${commitHash}`,
+            '1 .M N... 100644 100644 100644 aaaaaaa bbbbbbb file.ts',
+          ].join('\n') + '\n'
+        );
+      return ok();
+    });
 
     const { opts, events } = createOpts();
     const result = await runAutoCommit(opts);
 
-    expect(result).toEqual({ success: false, error: 'git branch aborted' });
-    expect(events).toHaveLength(1);
-    expect(events[0]).toEqual(
-      expect.objectContaining({
-        streamEventType: 'autocommit_completed',
-        data: expect.objectContaining({
-          success: false,
-          message: 'Auto-commit failed: git branch aborted',
-        }),
-      })
-    );
-    expect(mockGit).not.toHaveBeenCalled();
+    expect(result).toEqual({ success: true, skipped: true });
+    expect(events[0]?.data.message).toBe('Skipped: detached HEAD state');
+    expect(mockGetCurrentBranch).not.toHaveBeenCalled();
   });
 
+  const protectedBranchStatus = (branch: string) =>
+    mockGit.mockImplementation(async args => {
+      if (args[0] === 'status') return ok(statusV2({ branch }));
+      return ok();
+    });
+
   it('skips on main when no upstreamBranch is set', async () => {
-    mockGetCurrentBranch.mockResolvedValue('main');
+    protectedBranchStatus('main');
 
     const { opts, events } = createOpts();
     const result = await runAutoCommit(opts);
@@ -313,12 +328,14 @@ describe('runAutoCommit', () => {
         data: expect.objectContaining({ message: 'Skipped: cannot commit to main' }),
       })
     );
-    // Should NOT call git status (bailed before reaching it)
-    expect(mockGit).not.toHaveBeenCalled();
+    expect(mockGit.mock.calls.map(([args]) => args)).toEqual([
+      ['status', '--porcelain=v2', '--branch'],
+    ]);
+    expect(mockGetCurrentBranch).not.toHaveBeenCalled();
   });
 
   it('skips on master when no upstreamBranch is set', async () => {
-    mockGetCurrentBranch.mockResolvedValue('master');
+    protectedBranchStatus('master');
 
     const { opts, events } = createOpts();
     const result = await runAutoCommit(opts);
@@ -332,7 +349,7 @@ describe('runAutoCommit', () => {
   });
 
   it('skips on main when upstreamBranch is a different branch', async () => {
-    mockGetCurrentBranch.mockResolvedValue('main');
+    protectedBranchStatus('main');
 
     const { opts, events } = createOpts({ upstreamBranch: 'feature/test' });
     const result = await runAutoCommit(opts);
@@ -343,11 +360,14 @@ describe('runAutoCommit', () => {
         data: expect.objectContaining({ message: 'Skipped: cannot commit to main' }),
       })
     );
-    expect(mockGit).not.toHaveBeenCalled();
+    expect(mockGit.mock.calls.map(([args]) => args)).toEqual([
+      ['status', '--porcelain=v2', '--branch'],
+    ]);
+    expect(mockGetCurrentBranch).not.toHaveBeenCalled();
   });
 
   it('skips on master when upstreamBranch is a different branch', async () => {
-    mockGetCurrentBranch.mockResolvedValue('master');
+    protectedBranchStatus('master');
 
     const { opts, events } = createOpts({ upstreamBranch: 'develop' });
     const result = await runAutoCommit(opts);
@@ -482,14 +502,20 @@ describe('runAutoCommit', () => {
   });
 
   it.each(['--force', 'feature:bad', '.hidden', 'feature/.hidden'])(
-    'rejects invalid local branch name %s before running git',
+    'rejects invalid local branch name %s from status before staging',
     async branch => {
-      mockGetCurrentBranch.mockResolvedValue(branch);
+      mockGit.mockImplementation(async args => {
+        if (args[0] === 'status') return ok(statusV2({ branch }));
+        return ok();
+      });
 
       const { opts, events } = createOpts();
       expect(await runAutoCommit(opts)).toEqual({ success: true, skipped: true });
       expect(events[0]?.data.message).toBe('Skipped: invalid branch name');
-      expect(mockGit).not.toHaveBeenCalled();
+      expect(mockGit.mock.calls.map(([args]) => args)).toEqual([
+        ['status', '--porcelain=v2', '--branch'],
+      ]);
+      expect(mockGetCurrentBranch).not.toHaveBeenCalled();
     }
   );
 
@@ -537,9 +563,7 @@ describe('runAutoCommit', () => {
   });
 
   it('re-checks the checked-out branch after committing before pushing', async () => {
-    mockGetCurrentBranch
-      .mockResolvedValueOnce('feature/topic')
-      .mockResolvedValueOnce('feature/other');
+    mockGetCurrentBranch.mockResolvedValue('feature/other');
     mockGit.mockImplementation(async args => {
       if (args[0] === 'rev-parse' && args.at(-1) === '@{u}') return ok('origin/feature/topic\n');
       if (args[0] === 'status') return ok(statusV2({ upstream: 'origin/feature/topic' }));
@@ -551,6 +575,7 @@ describe('runAutoCommit', () => {
     const { opts, events } = createOpts();
     expect(await runAutoCommit(opts)).toEqual({ success: true });
 
+    expect(mockGetCurrentBranch).toHaveBeenCalledTimes(1);
     expect(mockGit.mock.calls.some(([args]) => args[0] === 'commit')).toBe(true);
     expect(mockGit.mock.calls.some(([args]) => args[0] === 'push')).toBe(false);
     expect(events.at(-1)?.data).toMatchObject({ success: true, pushStatus: 'failed' });
@@ -606,7 +631,13 @@ describe('runAutoCommit', () => {
     mockGit.mockImplementation(async args => {
       if (args[0] === 'rev-parse' && args.at(-1) === '@{u}') return ok('origin/feature/foo\n');
       if (args[0] === 'status')
-        return ok(statusV2({ upstream: 'origin/feature/foo', dirty: false }));
+        return ok(
+          statusV2({
+            branch: 'feature/foo',
+            upstream: 'origin/feature/foo',
+            dirty: false,
+          })
+        );
       return ok();
     });
 
@@ -622,6 +653,30 @@ describe('runAutoCommit', () => {
     expect(mockGit.mock.calls.map(([args]) => args)).toEqual([
       ['status', '--porcelain=v2', '--branch'],
     ]);
+    expect(mockGetCurrentBranch).not.toHaveBeenCalled();
+  });
+
+  it('derives the branch and skips a clean turn with a single git status spawn', async () => {
+    const calls: string[][] = [];
+    const runGit: NonNullable<AutoCommitOptions['runGit']> = async args => {
+      calls.push([...args]);
+      if (args[0] === 'status')
+        return ok(
+          statusV2({
+            branch: 'feature/status-only',
+            upstream: 'origin/feature/status-only',
+            dirty: false,
+          })
+        );
+      return ok();
+    };
+
+    const { opts, events } = createOpts({ runGit });
+    expect(await runAutoCommit(opts)).toEqual({ success: true, skipped: true });
+    expect(calls).toEqual([['status', '--porcelain=v2', '--branch']]);
+    expect(mockGit).not.toHaveBeenCalled();
+    expect(mockGetCurrentBranch).not.toHaveBeenCalled();
+    expect(events.at(-1)?.data.message).toBe('No uncommitted changes');
   });
 
   it('commits and pushes on a feature branch', async () => {
@@ -767,7 +822,7 @@ describe('runAutoCommit', () => {
     async failure => {
       mockGetCurrentBranch.mockResolvedValue('work');
       mockGit.mockImplementation(async args => {
-        if (args[0] === 'status') return ok(statusV2({ upstream: 'origin/work' }));
+        if (args[0] === 'status') return ok(statusV2({ branch: 'work', upstream: 'origin/work' }));
         if (args.includes('reflog')) return raw('');
         if (args[0] === 'commit' || (failure === 'stage' && args[0] === 'add'))
           return { ...ok(), exitCode: 1 };
@@ -907,7 +962,10 @@ describe('runAutoCommit', () => {
     mockGit.mockImplementation(async args => {
       if (args[0] === 'rev-parse' && args.at(-1) === '@{u}')
         return ok('origin/feature/cool-stuff\n');
-      if (args[0] === 'status') return ok(statusV2({ upstream: 'origin/feature/cool-stuff' }));
+      if (args[0] === 'status')
+        return ok(
+          statusV2({ branch: 'feature/cool-stuff', upstream: 'origin/feature/cool-stuff' })
+        );
       return ok();
     });
     const { kiloClient, received, response } = blockCommitMessageRequest();
@@ -958,7 +1016,8 @@ describe('runAutoCommit', () => {
     mockGetCurrentBranch.mockResolvedValue('feature/worktree');
     mockGit.mockImplementation(async args => {
       if (args[0] === 'rev-parse' && args.at(-1) === '@{u}') return ok('origin/feature/worktree\n');
-      if (args[0] === 'status') return ok(statusV2({ upstream: 'origin/feature/worktree' }));
+      if (args[0] === 'status')
+        return ok(statusV2({ branch: 'feature/worktree', upstream: 'origin/feature/worktree' }));
       if (args[0] === 'commit') return ok('[feature/worktree abc1234] test commit');
       if (args.includes('reflog')) return raw(`${commitHash}\n`);
       if (args.includes('cat-file')) return commitObject('test commit');
@@ -986,7 +1045,8 @@ describe('runAutoCommit', () => {
     mockGetCurrentBranch.mockResolvedValue('feature/worktree');
     mockGit.mockImplementation(async args => {
       if (args[0] === 'rev-parse' && args.at(-1) === '@{u}') return ok('origin/feature/worktree\n');
-      if (args[0] === 'status') return ok(statusV2({ upstream: 'origin/feature/worktree' }));
+      if (args[0] === 'status')
+        return ok(statusV2({ branch: 'feature/worktree', upstream: 'origin/feature/worktree' }));
       if (args[0] === 'commit') return ok('[feature/worktree abc1234] test commit');
       if (args.includes('reflog')) return raw(`${commitHash}\n`);
       if (args.includes('cat-file')) return commitObject('test commit');
@@ -1016,7 +1076,9 @@ describe('runAutoCommit', () => {
   it('redacts authenticated GitHub remotes from push failure events', async () => {
     mockGetCurrentBranch.mockResolvedValue('feature/cool-stuff');
     mockGit
-      .mockResolvedValueOnce(ok(statusV2({ upstream: 'origin/feature/cool-stuff' })))
+      .mockResolvedValueOnce(
+        ok(statusV2({ branch: 'feature/cool-stuff', upstream: 'origin/feature/cool-stuff' }))
+      )
       .mockResolvedValueOnce(ok())
       .mockResolvedValueOnce(ok('[feature/cool-stuff abc1234] test commit'))
       .mockResolvedValueOnce(raw(`${commitHash}\n`))
@@ -1057,7 +1119,9 @@ describe('runAutoCommit', () => {
     mockGit.mockImplementation(async (args, options) => {
       const directory = options?.cwd ?? '';
       if (args[0] === 'status')
-        return ok(statusV2({ upstream: 'origin/work', dirty: dirty.has(directory) }));
+        return ok(
+          statusV2({ branch: 'work', upstream: 'origin/work', dirty: dirty.has(directory) })
+        );
       if (args[0] === 'commit') dirty.delete(directory);
       if (args.includes('reflog')) return raw(`${commitHash}\n`);
       if (args.includes('cat-file')) return commitObject('test commit');
@@ -1119,10 +1183,7 @@ describe('runAutoCommit', () => {
       expect(next.opts.kiloClient.generateCommitMessage).not.toHaveBeenCalled();
       expect(mockGetCurrentBranch.mock.calls.map(([directory]) => directory)).toEqual([
         workspacePath,
-        workspacePath,
         otherDirectory,
-        otherDirectory,
-        workspacePath,
       ]);
     } finally {
       for (const controller of controllers) controller.abort();
@@ -1430,14 +1491,14 @@ describe('runAutoCommit', () => {
         });
         pending.push(secondCommit);
         await new Promise<void>(resolve => setImmediate(resolve));
-        expect(mockGetCurrentBranch).toHaveBeenCalledTimes(1);
+        expect(mockGetCurrentBranch).not.toHaveBeenCalled();
         expect(second.events).toEqual([]);
         expect(secondSettled).toBe(false);
 
         generated.resolve({ message: 'Commit shared changes' });
         await pushing.promise;
         expect(await git(['status', '--porcelain'])).toBe('');
-        expect(mockGetCurrentBranch).toHaveBeenCalledTimes(2);
+        expect(mockGetCurrentBranch).toHaveBeenCalledTimes(1);
         expect(secondSettled).toBe(false);
         if (siblingEdits) {
           await fs.writeFile(path.join(workspacePath, 'sibling.txt'), 'later sibling changes\n');
@@ -1871,7 +1932,10 @@ describe('runAutoCommit', () => {
       mockGit.mockImplementation(async args => {
         if (args[0] === 'rev-parse' && args.at(-1) === '@{u}')
           return ok('origin/feature/cool-stuff\n');
-        if (args[0] === 'status') return ok(statusV2({ upstream: 'origin/feature/cool-stuff' }));
+        if (args[0] === 'status')
+          return ok(
+            statusV2({ branch: 'feature/cool-stuff', upstream: 'origin/feature/cool-stuff' })
+          );
         return ok();
       });
       const controller = new AbortController();
@@ -1932,7 +1996,10 @@ describe('runAutoCommit', () => {
     mockGit.mockImplementation(async args => {
       if (args[0] === 'rev-parse' && args.at(-1) === '@{u}')
         return ok('origin/feature/cool-stuff\n');
-      if (args[0] === 'status') return ok(statusV2({ upstream: 'origin/feature/cool-stuff' }));
+      if (args[0] === 'status')
+        return ok(
+          statusV2({ branch: 'feature/cool-stuff', upstream: 'origin/feature/cool-stuff' })
+        );
       return ok();
     });
     const controller = new AbortController();
@@ -1973,7 +2040,10 @@ describe('runAutoCommit', () => {
     const controller = new AbortController();
     const reason = new Error('Task cancelled');
     mockGit.mockImplementation(async args => {
-      if (args[0] === 'status') return ok(statusV2({ upstream: 'origin/feature/cool-stuff' }));
+      if (args[0] === 'status')
+        return ok(
+          statusV2({ branch: 'feature/cool-stuff', upstream: 'origin/feature/cool-stuff' })
+        );
       if (args[0] === 'add') {
         controller.abort(reason);
         throw reason;
@@ -2276,7 +2346,8 @@ describe('runAutoCommit with personal commit signing', () => {
 
   it('does not retry a definitive signing denial with --no-verify', async () => {
     mockGit.mockImplementation(async args => {
-      if (args[0] === 'status') return ok(statusV2({ upstream: 'origin/feature/signed' }));
+      if (args[0] === 'status')
+        return ok(statusV2({ branch: 'feature/signed', upstream: 'origin/feature/signed' }));
       if (args[0] === 'commit')
         return {
           ...ok(),
@@ -2299,7 +2370,8 @@ describe('runAutoCommit with personal commit signing', () => {
 
   it('pushes the locally signed commit without GraphQL replay', async () => {
     mockGit.mockImplementation(async args => {
-      if (args[0] === 'status') return ok(statusV2({ upstream: 'origin/feature/signed' }));
+      if (args[0] === 'status')
+        return ok(statusV2({ branch: 'feature/signed', upstream: 'origin/feature/signed' }));
       if (args[0] === 'commit') return ok();
       if (args.includes('reflog')) return raw(`${commitHash}\n`);
       if (args.includes('cat-file')) return commitObject('test commit');
@@ -2324,7 +2396,8 @@ describe('runAutoCommit with personal commit signing', () => {
   it('reports a signature rejection from the checked push without rewriting history', async () => {
     const unsignedAncestor = 'b'.repeat(40);
     mockGit.mockImplementation(async args => {
-      if (args[0] === 'status') return ok(statusV2({ upstream: 'origin/partner/branch' }));
+      if (args[0] === 'status')
+        return ok(statusV2({ branch: 'feature/signed', upstream: 'origin/partner/branch' }));
       if (args[0] === 'commit') return ok();
       if (args.includes('reflog')) return raw(`${commitHash}\n`);
       if (args.includes('cat-file')) return commitObject('test commit');
@@ -2382,7 +2455,8 @@ describe('runAutoCommit with personal commit signing', () => {
 
   it('pins the push destination and disables force for a signed commit', async () => {
     mockGit.mockImplementation(async args => {
-      if (args[0] === 'status') return ok(statusV2({ upstream: 'origin/feature/signed' }));
+      if (args[0] === 'status')
+        return ok(statusV2({ branch: 'feature/signed', upstream: 'origin/feature/signed' }));
       if (args[0] === 'commit') return ok();
       if (args.includes('reflog')) return raw(`${commitHash}\n`);
       if (args.includes('cat-file')) return commitObject('test commit');
@@ -2410,7 +2484,7 @@ describe('runAutoCommit with personal commit signing', () => {
   it('pins the destination when the branch has no upstream yet', async () => {
     mockHasGitUpstream.mockResolvedValue(false);
     mockGit.mockImplementation(async args => {
-      if (args[0] === 'status') return ok(statusV2());
+      if (args[0] === 'status') return ok(statusV2({ branch: 'feature/signed' }));
       if (args[0] === 'commit') return ok();
       if (args.includes('reflog')) return raw(`${commitHash}\n`);
       if (args.includes('cat-file')) return commitObject('test commit');
@@ -2435,7 +2509,8 @@ describe('runAutoCommit with personal commit signing', () => {
     mockGetCurrentBranch.mockResolvedValue('feature/signed');
     mockGit.mockImplementation(async args => {
       if (args[0] === 'rev-parse' && args.at(-1) === '@{u}') return ok('origin/main\n');
-      if (args[0] === 'status') return ok(statusV2({ upstream: 'origin/main' }));
+      if (args[0] === 'status')
+        return ok(statusV2({ branch: 'feature/signed', upstream: 'origin/main' }));
       if (args.includes('reflog')) return raw(`${commitHash}\n`);
       if (args.includes('cat-file')) return commitObject('test commit');
       return ok();
@@ -2452,7 +2527,8 @@ describe('runAutoCommit with personal commit signing', () => {
 
   it('keeps the non-origin upstream protection when skipping the replay', async () => {
     mockGit.mockImplementation(async args => {
-      if (args[0] === 'status') return ok(statusV2({ upstream: 'backup/feature/signed' }));
+      if (args[0] === 'status')
+        return ok(statusV2({ branch: 'feature/signed', upstream: 'backup/feature/signed' }));
       if (args[0] === 'commit') return ok();
       if (args.includes('reflog')) return raw(`${commitHash}\n`);
       if (args.includes('cat-file')) return commitObject('test commit');

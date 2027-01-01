@@ -63,7 +63,11 @@ import {
   restorePersistedGlanceable,
 } from '@/lib/glanceable/persist';
 import { setNotificationPermissionGrantedValue } from '@/lib/glanceable/live-activity-switch';
-import { getActiveUserId, getSelectedOrganizationId } from '@/lib/glanceable/scope';
+import {
+  getActiveUserId,
+  getSelectedOrganizationId,
+  readSignedInScope,
+} from '@/lib/glanceable/scope';
 import {
   getGlanceableSinks,
   type GlanceableSink,
@@ -758,23 +762,18 @@ export async function runGlanceableBackgroundRefresh(): Promise<BackgroundTask.B
   await readWaitingAsk();
   const authEpoch = currentAuthEpoch();
   const blankEpoch = getTerminalBlankEpoch();
-  const restoredScope = getRestoredSignedInScope();
-  if (restoredScope?.status === 'absent') {
+  const scope = getRestoredSignedInScope() ?? (await readSignedInScope());
+  if (scope.status === 'absent') {
     return BackgroundTask.BackgroundTaskResult.Success;
   }
-  let userId: string | null = null;
-  let organizationId: string | null = null;
-  if (restoredScope?.status === 'known') {
-    // The restore just read both identity hints concurrently; reuse its answer
-    // instead of paying for two more serial keychain round trips.
-    userId = restoredScope.userId;
-    organizationId = restoredScope.organizationId;
-  } else {
-    [userId, organizationId] = await Promise.all([getActiveUserId(), getSelectedOrganizationId()]);
-    if (userId === null) {
-      return BackgroundTask.BackgroundTaskResult.Success;
-    }
+  if (scope.status === 'unavailable') {
+    // A keychain that could not prove the scope is not the personal scope: keep
+    // the last published snapshot intact and let the OS retry.
+    return BackgroundTask.BackgroundTaskResult.Failed;
   }
+  // The restore just read both identity hints; reuse its answer instead of
+  // paying for two more keychain round trips.
+  const { userId, organizationId } = scope;
   if (currentAuthEpoch() !== authEpoch || getTerminalBlankEpoch() !== blankEpoch) {
     return BackgroundTask.BackgroundTaskResult.Failed;
   }

@@ -3264,8 +3264,94 @@ describe('runGlanceableBackgroundRefresh', () => {
     unregisterGlanceableSink(sink);
   });
 
+  it('fails without re-reading or publishing when the restored organization scope is unreadable', async () => {
+    _resetGlanceablePersistForTests();
+    useMockPersistStore();
+    _setGlanceableSinksLoaderForTests(() => undefined);
+    const sink = makeFakeSink();
+    registerGlanceableSink(sink);
+    let organizationReads = 0;
+    mocks.getItemAsync.mockImplementation((key: string) => {
+      if (key === WIDGET_STORE_CLASS_MARKER.key) {
+        return WIDGET_STORE_CLASS_MARKER.value;
+      }
+      if (key === ACTIVE_USER_ID_KEY) {
+        return 'u1';
+      }
+      if (key === ORGANIZATION_STORAGE_KEY) {
+        organizationReads += 1;
+        throw new Error('keychain unavailable');
+      }
+      return null;
+    });
+
+    try {
+      expect(await runGlanceableBackgroundRefresh()).toBe(FAILED);
+      expect(organizationReads).toBe(1);
+      expect(mocks.activeSessionsList).not.toHaveBeenCalled();
+      expect(sink.publish).not.toHaveBeenCalled();
+    } finally {
+      unregisterGlanceableSink(sink);
+    }
+  });
+
+  it('fails without fetching or publishing when the fallback organization read rejects', async () => {
+    _resetGlanceablePersistForTests();
+    _setLastGlanceableSnapshotForTests(glanceableSnapshot());
+    _setGlanceableSinksLoaderForTests(() => undefined);
+    const sink = makeFakeSink();
+    registerGlanceableSink(sink);
+    let organizationReads = 0;
+    mocks.getItemAsync.mockImplementation((key: string) => {
+      if (key === WIDGET_STORE_CLASS_MARKER.key) {
+        return WIDGET_STORE_CLASS_MARKER.value;
+      }
+      if (key === ACTIVE_USER_ID_KEY) {
+        return 'u1';
+      }
+      if (key === ORGANIZATION_STORAGE_KEY) {
+        organizationReads += 1;
+        throw new Error('keychain unavailable');
+      }
+      return null;
+    });
+
+    try {
+      expect(await runGlanceableBackgroundRefresh()).toBe(FAILED);
+      expect(organizationReads).toBe(1);
+      expect(mocks.activeSessionsList).not.toHaveBeenCalled();
+      expect(sink.publish).not.toHaveBeenCalled();
+    } finally {
+      unregisterGlanceableSink(sink);
+    }
+  });
+
+  it('fails without fetching or publishing when the fallback organization read cannot prove absence', async () => {
+    _resetGlanceablePersistForTests();
+    _setLastGlanceableSnapshotForTests(glanceableSnapshot());
+    _setGlanceableSinksLoaderForTests(() => undefined);
+    const sink = makeFakeSink();
+    registerGlanceableSink(sink);
+    mocks.getItemAsync.mockImplementation((key: string) => {
+      if (key === ACTIVE_USER_ID_KEY) {
+        return 'u1';
+      }
+      return null;
+    });
+
+    try {
+      expect(await runGlanceableBackgroundRefresh()).toBe(FAILED);
+      expect(mocks.activeSessionsList).not.toHaveBeenCalled();
+      expect(sink.publish).not.toHaveBeenCalled();
+    } finally {
+      unregisterGlanceableSink(sink);
+    }
+  });
+
   it('reads nothing and writes nothing while signed out', async () => {
-    mocks.getItemAsync.mockImplementation(() => null);
+    mocks.getItemAsync.mockImplementation((key: string) =>
+      key === WIDGET_STORE_CLASS_MARKER.key ? WIDGET_STORE_CLASS_MARKER.value : null
+    );
     _setGlanceableSinksLoaderForTests(() => undefined);
     const sink = makeFakeSink();
     registerGlanceableSink(sink);

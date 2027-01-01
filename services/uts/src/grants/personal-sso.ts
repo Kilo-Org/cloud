@@ -107,8 +107,11 @@ export async function resolvePersonalGrantSso(
   return { mode, sessionSso, domainSso };
 }
 
-/** Bounds background `observe`-mode domain-SSO telemetry probes so degraded Web lookups do not hold `waitUntil` or fallback callers for 18 s. */
+/** Bounds direct `observe`-mode domain-SSO telemetry probes so slow Web lookups never exhaust synchronous fallback callers. */
 export const OBSERVE_PERSONAL_DOMAIN_SSO_TIMEOUT_MS = 500;
+
+/** Bounds detached `waitUntil` `observe`-mode probes across cold authority phases while staying far below the request deadline. */
+export const OBSERVE_PERSONAL_DOMAIN_SSO_BACKGROUND_TIMEOUT_MS = 5_000;
 
 /** How long a resolved observe-mode domain authority is reused for telemetry. */
 export const OBSERVE_PERSONAL_DOMAIN_SSO_CACHE_TTL_MS = 60_000;
@@ -269,9 +272,14 @@ export async function observePersonalDomainSso(
     waitUntil?: WaitUntil;
   }
 ): Promise<void> {
-  const timeoutMs = input.timeoutMs ?? OBSERVE_PERSONAL_DOMAIN_SSO_TIMEOUT_MS;
+  const timeoutMs =
+    input.timeoutMs ??
+    (input.waitUntil !== undefined
+      ? OBSERVE_PERSONAL_DOMAIN_SSO_BACKGROUND_TIMEOUT_MS
+      : OBSERVE_PERSONAL_DOMAIN_SSO_TIMEOUT_MS);
   const domain = mailboxDomain(input.primaryEmail).toLowerCase();
   const now = Date.now();
+  const deadlineAt = now + timeoutMs;
 
   const cached = observeDomainCache.get(domain);
   if (cached !== undefined) {
@@ -341,14 +349,14 @@ export async function observePersonalDomainSso(
       controller.abort(error);
       timedOut.resolve(OBSERVE_TIMEOUT);
     };
-    const timer = setTimeout(triggerTimeout, timeoutMs);
+    const timer = setTimeout(triggerTimeout, Math.max(0, deadlineAt - Date.now()));
     try {
       const lookup = Promise.resolve()
         .then(() =>
           ssoAuthorityForDomain(ports.sso, domain, {
             allowCachedDomainMiss: true,
             signal: controller.signal,
-            timeoutMs,
+            timeoutMs: deadlineAt - Date.now(),
           })
         )
         .catch((error: unknown): OrgAuthority | typeof OBSERVE_TIMEOUT => {

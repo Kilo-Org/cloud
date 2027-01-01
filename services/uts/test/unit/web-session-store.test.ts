@@ -16,9 +16,11 @@ import {
 } from '../../src/bff/store';
 import type { IdentityStore, UtsDb, WaitUntil } from '../../src/db/client';
 import {
+  OBSERVE_PERSONAL_DOMAIN_SSO_BACKGROUND_TIMEOUT_MS,
   OBSERVE_PERSONAL_DOMAIN_SSO_CACHE_TTL_MS,
   OBSERVE_PERSONAL_DOMAIN_SSO_FAILURE_BACKOFF_MS,
   OBSERVE_PERSONAL_DOMAIN_SSO_MAX_FAILURE_BACKOFF_MS,
+  OBSERVE_PERSONAL_DOMAIN_SSO_TIMEOUT_MS,
   observePersonalDomainSso,
   personalGrantRefOf,
   resetObservePersonalDomainSsoCache,
@@ -729,6 +731,59 @@ describe('identityStoreWebSessions mint observe-mode domain SSO deferral', () =>
     } finally {
       stalled.reject(new Error('late failure after timeout'));
       await Promise.resolve();
+      warn.mockRestore();
+    }
+  });
+
+  it('uses the background deadline for waitUntil probes while direct probes keep the short default', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    vi.useFakeTimers();
+    try {
+      resetObservePersonalDomainSsoCache();
+      const stalled = Promise.withResolvers<UtsSsoResolveResponse>();
+      const sso = vi.fn(
+        (
+          _request: UtsSsoResolveRequest,
+          _options?: { allowCachedDomainMiss?: boolean; signal?: AbortSignal; timeoutMs?: number }
+        ) => stalled.promise
+      );
+      let settled = false;
+      const pending = observePersonalDomainSso(
+        { sso },
+        {
+          primaryEmail: 'alice@background-budget.example',
+          sessionSso: null,
+          proof: { connection: null, organization: null },
+          meta: { flow: 'browser_token', clientKind: 'first_party' },
+          waitUntil: { waitUntil: () => undefined },
+        }
+      ).then(() => {
+        settled = true;
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sso).toHaveBeenCalledTimes(1);
+      expect(sso.mock.calls[0]?.[1]?.timeoutMs).toBe(
+        OBSERVE_PERSONAL_DOMAIN_SSO_BACKGROUND_TIMEOUT_MS
+      );
+
+      await vi.advanceTimersByTimeAsync(OBSERVE_PERSONAL_DOMAIN_SSO_TIMEOUT_MS + 100);
+      expect(settled).toBe(false);
+      expect(
+        warn.mock.calls.filter(call =>
+          String(call[0]).includes('uts.grant.personal_domain_sso_timeout')
+        )
+      ).toHaveLength(0);
+
+      stalled.resolve({ ...ssoAuthority(), enforcement: 'off' });
+      await pending;
+      expect(settled).toBe(true);
+      expect(
+        warn.mock.calls.filter(call =>
+          String(call[0]).includes('uts.grant.personal_domain_sso_timeout')
+        )
+      ).toHaveLength(0);
+    } finally {
+      vi.useRealTimers();
       warn.mockRestore();
     }
   });

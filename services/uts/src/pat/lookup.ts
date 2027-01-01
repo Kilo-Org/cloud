@@ -17,7 +17,11 @@ import {
   resolvePersonalDomainSsoMode,
   type PersonalDomainSsoMode,
 } from '../grants/personal-domain-sso-mode';
-import { observePersonalDomainSso, personalGrantSsoAllows } from '../grants/personal-sso';
+import {
+  OBSERVE_PERSONAL_DOMAIN_SSO_BACKGROUND_TIMEOUT_MS,
+  observePersonalDomainSso,
+  personalGrantSsoAllows,
+} from '../grants/personal-sso';
 import {
   type OrgAuthority,
   type SsoAuthority,
@@ -610,7 +614,11 @@ async function probeObserveDomainSso(
   ssoAuthority: SsoAuthority | undefined,
   options: PatLookupSsoOptions
 ): Promise<void> {
-  const timeoutMs = options.observeTimeoutMs ?? PAT_OBSERVE_DOMAIN_SSO_TIMEOUT_MS;
+  const timeoutMs =
+    options.observeTimeoutMs ??
+    (options.waitUntil !== undefined
+      ? OBSERVE_PERSONAL_DOMAIN_SSO_BACKGROUND_TIMEOUT_MS
+      : PAT_OBSERVE_DOMAIN_SSO_TIMEOUT_MS);
   const proof = { connection, organization };
   const meta = {
     flow: 'pat_lookup' as const,

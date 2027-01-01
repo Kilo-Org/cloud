@@ -175,6 +175,70 @@ describe('postWeb cancellation', () => {
     }
   });
 
+  it('returns a timeout immediately without minting or fetching when the deadline is already spent', async () => {
+    const binding = sts();
+    const mintSpy = vi.spyOn(binding, 'mintTokens');
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    const result = await postWeb(binding, config, ctx, call({ timeoutMs: 0 }));
+    expect(result).toEqual({ status: 'request_failed', reason: 'timeout' });
+    expect(mintSpy).not.toHaveBeenCalled();
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('subtracts STS mint time from the fetch timeout budget', async () => {
+    vi.useFakeTimers();
+    try {
+      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation((_input, init) => {
+        const signal = init?.signal;
+        return new Promise<Response>((_resolve, reject) => {
+          if (signal?.aborted) {
+            reject(signal.reason);
+            return;
+          }
+          signal?.addEventListener('abort', () => reject(signal.reason), { once: true });
+        });
+      });
+      const mintStarted = Promise.withResolvers<void>();
+      const mintGate = Promise.withResolvers<void>();
+      const binding = {
+        mintTokens: vi.fn(async (request: MintRequest): Promise<MintResult> => {
+          mintStarted.resolve();
+          await mintGate.promise;
+          return {
+            status: 'ok',
+            tokens: request.tokens.map(({ audience, scope }) => ({
+              status: 'issued' as const,
+              audience,
+              scope,
+              token: 'synthetic-web-token',
+              jti: 'synthetic-jti',
+              expiresAt: Math.floor(Date.now() / 1000) + 3_600,
+            })),
+          };
+        }),
+      };
+      let settled = false;
+      const pending = postWeb(binding, config, ctx, call({ timeoutMs: 100 })).then(result => {
+        settled = true;
+        return result;
+      });
+      await vi.advanceTimersByTimeAsync(10);
+      await mintStarted.promise;
+      await vi.advanceTimersByTimeAsync(30);
+      mintGate.resolve();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(59);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(settled).toBe(true);
+      await expect(pending).resolves.toEqual({ status: 'request_failed', reason: 'timeout' });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('returns a timeout promptly without fetching when the signal aborts during the STS mint', async () => {
     vi.useFakeTimers();
     try {

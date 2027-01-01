@@ -19,6 +19,8 @@ export type BufferedPartText = BufferedRow & {
   kind: 'part';
   part: Record<string, unknown>;
   text: string;
+  /** UTF-8 byte length of the matching slimmed `message.part.updated` payload. */
+  serializedBytes?: number;
 };
 
 /** A kilo2 message row (`message/...`) whose content grows by deltas. */
@@ -33,6 +35,108 @@ export type BufferedMessageText = BufferedRow & {
 };
 
 type Buffered = BufferedPartText | BufferedMessageText;
+
+type CacheEntry = { buffered: Buffered; expiresAt: number };
+
+type OrderNode<V> = {
+  key: string;
+  value: V;
+  prev: OrderNode<V> | undefined;
+  next: OrderNode<V> | undefined;
+};
+
+/**
+ * Insertion-ordered map with O(1) updates and enough metadata to undo a
+ * deletion in place without walking the remaining entries.
+ */
+class OrderedMap<V> {
+  private readonly nodes = new Map<string, OrderNode<V>>();
+  private head: OrderNode<V> | undefined;
+  private tail: OrderNode<V> | undefined;
+
+  get size(): number {
+    return this.nodes.size;
+  }
+
+  get(key: string): V | undefined {
+    return this.nodes.get(key)?.value;
+  }
+
+  firstKey(): string | undefined {
+    return this.head?.key;
+  }
+
+  setRaw(key: string, value: V): void {
+    const existing = this.nodes.get(key);
+    if (existing !== undefined) {
+      existing.value = value;
+      return;
+    }
+    const node: OrderNode<V> = { key, value, prev: this.tail, next: undefined };
+    if (this.tail === undefined) this.head = node;
+    else this.tail.next = node;
+    this.tail = node;
+    this.nodes.set(key, node);
+  }
+
+  deleteRaw(key: string): { value: V; prevKey: string | undefined } | undefined {
+    const node = this.nodes.get(key);
+    if (node === undefined) return undefined;
+    if (node.prev === undefined) this.head = node.next;
+    else node.prev.next = node.next;
+    if (node.next === undefined) this.tail = node.prev;
+    else node.next.prev = node.prev;
+    this.nodes.delete(key);
+    return { value: node.value, prevKey: node.prev?.key };
+  }
+
+  insertAfterRaw(prevKey: string | undefined, key: string, value: V): void {
+    const prev = prevKey === undefined ? undefined : this.nodes.get(prevKey);
+    const next = prev === undefined ? this.head : prev.next;
+    const node: OrderNode<V> = { key, value, prev, next };
+    if (prev === undefined) this.head = node;
+    else prev.next = node;
+    if (next === undefined) this.tail = node;
+    else next.prev = node;
+    this.nodes.set(key, node);
+  }
+
+  clearRaw(): void {
+    this.nodes.clear();
+    this.head = undefined;
+    this.tail = undefined;
+  }
+
+  toArray(): [string, V][] {
+    const entries: [string, V][] = [];
+    for (let node = this.head; node !== undefined; node = node.next) {
+      entries.push([node.key, node.value]);
+    }
+    return entries;
+  }
+}
+
+type JournalEntry =
+  | {
+      type: 'set';
+      map: 'rows' | 'cache';
+      key: string;
+      oldValue: unknown;
+      hadOld: boolean;
+    }
+  | {
+      type: 'delete';
+      map: 'rows' | 'cache';
+      key: string;
+      value: unknown;
+      prevKey: string | undefined;
+    }
+  | { type: 'clear'; map: 'rows' | 'cache'; entries: [string, unknown][] };
+
+type JournalFrame = {
+  entries: JournalEntry[];
+  beforeDeadline: number | undefined;
+};
 
 function storedEvent(buffered: Buffered) {
   if (buffered.kind === 'part') {
@@ -62,10 +166,118 @@ export function createPartTextBuffer(input: {
   queries: Pick<SessionEventQueries, 'updateBufferedTextRows'>;
   onFlushError: (error: unknown) => void;
 }) {
-  const rows = new Map<string, Buffered>();
-  const cache = new Map<string, { buffered: Buffered; expiresAt: number }>();
+  const rows = new OrderedMap<Buffered>();
+  const cache = new OrderedMap<CacheEntry>();
+  const journal: JournalFrame[] = [];
   let timer: ReturnType<typeof setTimeout> | undefined;
   let timerDeadline: number | undefined;
+
+  function setRow(entityId: string, buffered: Buffered): void {
+    const frame = journal[journal.length - 1];
+    if (frame !== undefined) {
+      const oldValue = rows.get(entityId);
+      frame.entries.push({
+        type: 'set',
+        map: 'rows',
+        key: entityId,
+        hadOld: oldValue !== undefined,
+        oldValue,
+      });
+    }
+    rows.setRaw(entityId, buffered);
+  }
+
+  function deleteRow(entityId: string): void {
+    const frame = journal[journal.length - 1];
+    const removed = rows.deleteRaw(entityId);
+    if (removed !== undefined && frame !== undefined) {
+      frame.entries.push({
+        type: 'delete',
+        map: 'rows',
+        key: entityId,
+        value: removed.value,
+        prevKey: removed.prevKey,
+      });
+    }
+  }
+
+  function clearRows(precomputed?: [string, Buffered][]): void {
+    const frame = journal[journal.length - 1];
+    if (frame !== undefined && rows.size > 0) {
+      frame.entries.push({
+        type: 'clear',
+        map: 'rows',
+        entries: precomputed ?? rows.toArray(),
+      });
+    }
+    rows.clearRaw();
+  }
+
+  function setCache(entityId: string, entry: CacheEntry): void {
+    const frame = journal[journal.length - 1];
+    if (frame !== undefined) {
+      const oldValue = cache.get(entityId);
+      frame.entries.push({
+        type: 'set',
+        map: 'cache',
+        key: entityId,
+        hadOld: oldValue !== undefined,
+        oldValue,
+      });
+    }
+    cache.setRaw(entityId, entry);
+  }
+
+  function deleteCache(entityId: string): void {
+    const frame = journal[journal.length - 1];
+    const removed = cache.deleteRaw(entityId);
+    if (removed !== undefined && frame !== undefined) {
+      frame.entries.push({
+        type: 'delete',
+        map: 'cache',
+        key: entityId,
+        value: removed.value,
+        prevKey: removed.prevKey,
+      });
+    }
+  }
+
+  function clearCache(): void {
+    const frame = journal[journal.length - 1];
+    if (frame !== undefined && cache.size > 0) {
+      frame.entries.push({
+        type: 'clear',
+        map: 'cache',
+        entries: cache.toArray(),
+      });
+    }
+    cache.clearRaw();
+  }
+
+  function undoEntry<V>(map: OrderedMap<V>, entry: JournalEntry): void {
+    switch (entry.type) {
+      case 'set':
+        if (entry.hadOld) map.setRaw(entry.key, entry.oldValue as V);
+        else map.deleteRaw(entry.key);
+        break;
+      case 'delete':
+        map.insertAfterRaw(entry.prevKey, entry.key, entry.value as V);
+        break;
+      case 'clear':
+        map.clearRaw();
+        for (const [key, value] of entry.entries) map.setRaw(key, value as V);
+        break;
+    }
+  }
+
+  function undoJournal(entries: JournalEntry[]): void {
+    for (let index = entries.length - 1; index >= 0; index--) {
+      const entry = entries[index];
+      if (entry === undefined) continue;
+      if (entry.map === 'rows') undoEntry(rows, entry);
+      else undoEntry(cache, entry);
+    }
+  }
 
   function arm(): void {
     if (timer !== undefined) return;
@@ -84,23 +296,25 @@ export function createPartTextBuffer(input: {
     if (entry === undefined) return undefined;
     const now = Date.now();
     if (entry.expiresAt <= now) {
-      cache.delete(entityId);
+      deleteCache(entityId);
       return undefined;
     }
     // Refresh both LRU position and TTL on use.
-    cache.delete(entityId);
-    entry.expiresAt = now + PART_TEXT_CACHE_TTL_MS;
-    cache.set(entityId, entry);
+    deleteCache(entityId);
+    setCache(entityId, {
+      buffered: entry.buffered,
+      expiresAt: now + PART_TEXT_CACHE_TTL_MS,
+    });
     return entry.buffered;
   }
 
   function cacheSet(entityId: string, buffered: Buffered): void {
-    cache.delete(entityId);
-    cache.set(entityId, { buffered, expiresAt: Date.now() + PART_TEXT_CACHE_TTL_MS });
+    deleteCache(entityId);
+    setCache(entityId, { buffered, expiresAt: Date.now() + PART_TEXT_CACHE_TTL_MS });
     while (cache.size > PART_TEXT_CACHE_MAX_ROWS) {
-      const oldest = cache.keys().next().value;
+      const oldest = cache.firstKey();
       if (oldest === undefined) break;
-      cache.delete(oldest);
+      deleteCache(oldest);
     }
   }
 
@@ -111,8 +325,8 @@ export function createPartTextBuffer(input: {
   function flush(onFlushError: (error: unknown) => void = input.onFlushError): void {
     stopTimer();
     if (rows.size === 0) return;
-    const entries = [...rows];
-    rows.clear();
+    const entries = rows.toArray();
+    clearRows(entries);
     const updates: {
       entityId: string;
       buffered: Buffered;
@@ -133,7 +347,7 @@ export function createPartTextBuffer(input: {
           },
         });
       } catch (error) {
-        cache.delete(entityId);
+        deleteCache(entityId);
         onFlushError(error);
       }
     }
@@ -159,7 +373,7 @@ export function createPartTextBuffer(input: {
     }
     for (const entry of updates) {
       if (persisted.has(entry.entityId)) cacheSet(entry.entityId, entry.buffered);
-      else cache.delete(entry.entityId);
+      else deleteCache(entry.entityId);
     }
   }
 
@@ -171,15 +385,15 @@ export function createPartTextBuffer(input: {
       const buffered = rows.get(entityId) ?? cacheGet(entityId);
       return buffered?.kind === kind ? (buffered as Extract<Buffered, { kind: K }>) : undefined;
     },
-    /** Entries are replaced, never changed, so `transaction` can restore them. */
+    /** Entries are replaced, never changed, so the undo journal can restore them. */
     set(entityId: string, buffered: Buffered): void {
-      cache.delete(entityId);
-      rows.set(entityId, buffered);
+      deleteCache(entityId);
+      setRow(entityId, buffered);
       arm();
     },
     delete(entityId: string): void {
-      rows.delete(entityId);
-      cache.delete(entityId);
+      deleteRow(entityId);
+      deleteCache(entityId);
     },
     flush,
     /**
@@ -187,28 +401,31 @@ export function createPartTextBuffer(input: {
      * rows and cursors roll back, so the buffer returns to its earlier state too.
      */
     transaction<T>(write: () => T): T {
-      const beforeRows = new Map(rows);
-      const beforeCache = new Map([...cache].map(([entityId, entry]) => [entityId, { ...entry }]));
-      const beforeDeadline = timerDeadline;
+      const frame: JournalFrame = { entries: [], beforeDeadline: timerDeadline };
+      journal.push(frame);
       try {
-        return write();
+        const result = write();
+        journal.pop();
+        const parent = journal[journal.length - 1];
+        if (parent !== undefined) {
+          for (const entry of frame.entries) parent.entries.push(entry);
+        }
+        return result;
       } catch (error) {
+        journal.pop();
         stopTimer();
-        rows.clear();
-        for (const [entityId, buffered] of beforeRows) rows.set(entityId, buffered);
-        cache.clear();
-        for (const [entityId, entry] of beforeCache) cache.set(entityId, entry);
-        if (beforeDeadline !== undefined) {
-          timerDeadline = beforeDeadline;
-          timer = setTimeout(flush, Math.max(0, beforeDeadline - Date.now()));
+        undoJournal(frame.entries);
+        if (frame.beforeDeadline !== undefined) {
+          timerDeadline = frame.beforeDeadline;
+          timer = setTimeout(flush, Math.max(0, frame.beforeDeadline - Date.now()));
         }
         throw error;
       }
     },
     clear(): void {
       stopTimer();
-      rows.clear();
-      cache.clear();
+      clearRows();
+      clearCache();
     },
   };
 }

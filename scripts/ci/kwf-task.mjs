@@ -705,8 +705,14 @@ function buildCommands(kind, input, options = {}) {
       if (group === 'trpc') {
         return {
           steps: [
-            step('pnpm', ['--filter', '@kilocode/trpc', 'run', 'build']),
-            step('pnpm', ['--filter', '@kilocode/harness-sdk', 'run', 'build']),
+            step('pnpm', [
+              '--filter',
+              '@kilocode/trpc',
+              '--filter',
+              '@kilocode/harness-sdk',
+              'run',
+              'build',
+            ]),
             step('scripts/typecheck-all.sh', ['--group', 'trpc'], {
               env: { ...affectedEnv, KILO_TYPECHECK_TRPC_BUILT: '1' },
             }),
@@ -726,8 +732,14 @@ function buildCommands(kind, input, options = {}) {
       if (group === 'trpc') {
         return {
           steps: [
-            step('pnpm', ['--filter', '@kilocode/trpc', 'run', 'build']),
-            step('pnpm', ['--filter', '@kilocode/harness-sdk', 'run', 'build']),
+            step('pnpm', [
+              '--filter',
+              '@kilocode/trpc',
+              '--filter',
+              '@kilocode/harness-sdk',
+              'run',
+              'build',
+            ]),
             step('scripts/lint-all.sh', ['--group', 'trpc'], { env: affectedEnv }),
           ],
         };

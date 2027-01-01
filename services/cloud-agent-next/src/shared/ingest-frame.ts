@@ -34,19 +34,48 @@ export function utf8ByteLength(value: string): number {
   return bytes;
 }
 
-/** Whether a serialized or serializable ingest value fits in the persisted byte cap. */
-export function isWithinIngestEventLimit(value: unknown): boolean {
+/**
+ * UTF-8 byte length of `JSON.stringify(value)` for a string value, including
+ * the surrounding quotes.
+ */
+export function jsonStringByteLength(value: string): number {
+  return utf8ByteLength(JSON.stringify(value));
+}
+
+/**
+ * Additional serialized UTF-8 bytes contributed by appending `delta` to
+ * `previous` inside a JSON string. A surrogate pair split across the boundary
+ * joins into one 4-byte character instead of two escaped code units.
+ */
+export function jsonStringAppendByteLength(previous: string, delta: string): number {
+  if (delta.length === 0) return 0;
+  let bytes = jsonStringByteLength(delta) - 2;
+  if (previous.length > 0) {
+    const high = previous.charCodeAt(previous.length - 1);
+    const low = delta.charCodeAt(0);
+    if (high >= 0xd800 && high <= 0xdbff && low >= 0xdc00 && low <= 0xdfff) bytes -= 8;
+  }
+  return bytes;
+}
+
+function serializedIngestByteLength(value: unknown): number | undefined {
   let serialized: string | undefined;
   if (typeof value === 'string') serialized = value;
   else {
     try {
       serialized = JSON.stringify(value);
     } catch {
-      return false;
+      return undefined;
     }
   }
-  if (serialized === undefined) return true;
-  return utf8ByteLength(serialized) <= MAX_INGEST_EVENT_BYTES;
+  if (serialized === undefined) return 0;
+  return utf8ByteLength(serialized);
+}
+
+/** Whether a serialized or serializable ingest value fits in the persisted byte cap. */
+export function isWithinIngestEventLimit(value: unknown): boolean {
+  const bytes = serializedIngestByteLength(value);
+  return bytes !== undefined && bytes <= MAX_INGEST_EVENT_BYTES;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import {
   boundIngestEvent,
   isWithinIngestEventLimit,
+  jsonStringAppendByteLength,
+  jsonStringByteLength,
   MAX_INGEST_EVENT_BYTES,
   slimPersistedKilocodeEvent,
   utf8ByteLength,
@@ -370,6 +372,31 @@ describe('isWithinIngestEventLimit', () => {
     ];
     for (const sample of samples) {
       expect(utf8ByteLength(sample)).toBe(new TextEncoder().encode(sample).byteLength);
+    }
+  });
+});
+
+describe('jsonStringAppendByteLength', () => {
+  it('matches accumulated JSON UTF-8 bytes for escapes, multi-byte text, and split surrogate pairs', () => {
+    const high = String.fromCharCode(0xd83d);
+    const low = String.fromCharCode(0xde00);
+    const cases: { initial: string; chunks: string[] }[] = [
+      { initial: '', chunks: ['ascii', ' text'] },
+      { initial: '', chunks: ['é€', '"\\\n\u0001', 'more'] },
+      { initial: '', chunks: [high, low, high, 'x', low] },
+      { initial: `prefix${high}${low}`, chunks: ['tail', `${high}${low}`] },
+      { initial: `split${high}`, chunks: [`${low}tail`, 'é'] },
+    ];
+    for (const { initial, chunks } of cases) {
+      let text = initial;
+      let bytes = jsonStringByteLength(text);
+      for (const chunk of chunks) {
+        bytes += jsonStringAppendByteLength(text, chunk);
+        text += chunk;
+        const expected = new TextEncoder().encode(JSON.stringify(text)).byteLength;
+        expect(jsonStringByteLength(text)).toBe(expected);
+        expect(bytes).toBe(expected);
+      }
     }
   });
 });

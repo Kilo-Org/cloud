@@ -71,6 +71,7 @@ const LINT_ROOT_FILES = [
   'tools/oxlint',
   'apps/mobile/.oxlintrc.json',
   'scripts/lint-all.sh',
+  'scripts/ci/kwf-oxlint-parallel.mjs',
 ];
 
 // Typecheck reads the orchestration script on top of the shared inputs.

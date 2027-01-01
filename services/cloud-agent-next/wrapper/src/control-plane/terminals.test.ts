@@ -135,6 +135,7 @@ function fakeRuntime(
     applyPendingCredentials: async () => false,
     restartIdleCatalog: async () => false,
     sessionState: () => undefined,
+    hasLiveTreeExecutions: () => undefined,
     liveTreeExecutions: () => undefined,
     refreshActivity: async () => undefined,
     needsCompute: () => false,

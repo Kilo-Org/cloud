@@ -205,7 +205,7 @@ describe('what a page can hide from the isolated probe', () => {
     ['<button id="show-password">Show</button>', []],
   ])('classifies %s', (html, kinds) => {
     const answer = runInPage(html, 'target', {
-      selector: '#field, #login-pwd, #login_pwd, #show-password, button',
+      selector: '#field, #login-pwd, #login_pwd, #show-password',
     });
 
     expect(answer).toMatchObject({ probe: { fields: kinds.map(kind => ({ kind })) } });

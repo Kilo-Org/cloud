@@ -49,6 +49,9 @@ const CACHE_TTL_MS = 60_000;
 /** Bound one credential admission, including re-admission after a provider-state conflict. */
 const ADMISSION_REQUEST_MS = 15_000;
 const MAX_ADMISSION_ATTEMPTS = 3;
+/** Bounds concurrent external authority and broker work of one Durable Object. */
+const MAX_CONCURRENT_ADMISSIONS = 8;
+const MAX_WAITING_ADMISSIONS = 16;
 
 class ProviderStateConflictError extends Error {}
 class CredentialExpiredError extends Error {}
@@ -94,6 +97,59 @@ export function createNativeBuildScm(deps: {
 
   const inputCache = new Map<string, CacheEntry<BuildInputRecord>>();
   const cellCache = new Map<string, CellCacheEntry>();
+
+  type AdmissionWaiter = {
+    grant(release: () => void): void;
+    drop(): void;
+  };
+  let activeAdmissions = 0;
+  const admissionWaiters: AdmissionWaiter[] = [];
+
+  function admissionRelease(): () => void {
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      const next = admissionWaiters.shift();
+      if (next) next.grant(admissionRelease());
+      else activeAdmissions--;
+    };
+  }
+
+  /**
+   * Bounds concurrent external authority and broker work, while keeping only the persist
+   * transaction serialized. Waiting requests time out on their own; an active request keeps its
+   * slot until its in-flight external work settles so timed-out work cannot overlap fresh work.
+   */
+  function acquireAdmission(expired: () => boolean): Promise<(() => void) | null> {
+    if (expired()) return Promise.resolve(null);
+    if (activeAdmissions < MAX_CONCURRENT_ADMISSIONS) {
+      activeAdmissions++;
+      return Promise.resolve(admissionRelease());
+    }
+    if (admissionWaiters.length >= MAX_WAITING_ADMISSIONS)
+      return Promise.reject(new Error('Build admission queue is full'));
+    return new Promise(resolve => {
+      let settled = false;
+      const finish = (release: (() => void) | null) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(release);
+      };
+      const waiter: AdmissionWaiter = {
+        grant: release => finish(release),
+        drop: () => {
+          if (settled) return;
+          const index = admissionWaiters.indexOf(waiter);
+          if (index >= 0) admissionWaiters.splice(index, 1);
+          finish(null);
+        },
+      };
+      const timer = setTimeout(() => waiter.drop(), ADMISSION_REQUEST_MS);
+      admissionWaiters.push(waiter);
+    });
+  }
 
   function putCache<K, V>(cache: Map<K, V>, key: K, value: V): void {
     if (cache.has(key)) cache.delete(key);
@@ -440,7 +496,7 @@ export function createNativeBuildScm(deps: {
           reject(new Error('Build admission timed out'));
         }, ADMISSION_REQUEST_MS);
       });
-      const run = async (): Promise<{ credential: string } | null> => {
+      const admit = async (): Promise<{ credential: string } | null> => {
         for (let attempt = 0; attempt < MAX_ADMISSION_ATTEMPTS; attempt++) {
           if (state.expired) return null;
           const snapshot = admission();
@@ -500,8 +556,10 @@ export function createNativeBuildScm(deps: {
             selected.scm.alias !== request.credential ||
             resolved.credential !== capability.credential ||
             resolved.grant.expiresAt <= now()
-          )
+          ) {
+            await freshAuthority();
             return null;
+          }
           if (!(await freshAuthority())) return null;
           if (state.expired) return null;
           const credentialExpiresAt = Math.min(resolved.grant.expiresAt, capability.expiresAt);
@@ -524,6 +582,15 @@ export function createNativeBuildScm(deps: {
           }
         }
         return null;
+      };
+      const run = async (): Promise<{ credential: string } | null> => {
+        const release = await acquireAdmission(() => state.expired);
+        if (!release) return null;
+        try {
+          return await admit();
+        } finally {
+          release();
+        }
       };
       try {
         return await Promise.race([run(), timeout]);

@@ -115,6 +115,14 @@ async function issuedAlias(h: ReturnType<typeof harness>): Promise<string> {
   return source.token;
 }
 
+async function waitForCondition(predicate: () => boolean): Promise<void> {
+  const deadline = Date.now() + 5_000;
+  while (!predicate()) {
+    if (Date.now() > deadline) throw new Error('Timed out waiting for condition');
+    await new Promise(resolve => setImmediate(resolve));
+  }
+}
+
 describe('createNativeBuildScm live authority', () => {
   it('refuses and stops the build before issuing repository aliases when authority is denied', async () => {
     const authority = vi.fn<CheckBuildAuthority>(async () => ({
@@ -662,5 +670,146 @@ describe('createNativeBuildScm live authority', () => {
     expect(counts.get('acme/two')).toBe(2);
     expect(authority).toHaveBeenCalledTimes(3);
     expect(authority.mock.calls.every(call => call[1]?.fresh)).toBe(true);
+  });
+
+  it('checks live authority and stops the build when credential resolution fails', async () => {
+    let current = NOW;
+    const authority = vi.fn<CheckBuildAuthority>(async (_subject, options) =>
+      options?.fresh
+        ? { ok: false as const, reason: 'actor_unauthorized' as const }
+        : { ok: true as const }
+    );
+    const h = harness(authority, { now: () => current, deadlineAt: NOW + 4 * 60 * 60 * 1_000 });
+    const alias = await issuedAlias(h);
+    authority.mockClear();
+    h.issue.mockRejectedValueOnce(new Error('broker unavailable'));
+    current += 3 * 60 * 60 * 1_000 + 1_000;
+
+    await expect(
+      h.scm.resolveCredential({
+        credential: alias,
+        outboundContainerId: CONTAINER_ID,
+        url: 'https://github.com/acme/widgets.git/info/refs?service=git-upload-pack',
+        method: 'GET',
+      })
+    ).resolves.toBeNull();
+    expect(authority).toHaveBeenCalledWith(expect.anything(), { fresh: true });
+    expect(h.refuse).toHaveBeenCalledWith(BUILD_ID, 'actor_unauthorized');
+  });
+
+  it('bounds concurrent external authority checks per Durable Object', async () => {
+    let active = 0;
+    let peak = 0;
+    const release = Promise.withResolvers<void>();
+    const authority = vi.fn<CheckBuildAuthority>(async (_subject, options) => {
+      if (options?.fresh) {
+        active += 1;
+        peak = Math.max(peak, active);
+        await release.promise;
+        active -= 1;
+      }
+      return { ok: true as const };
+    });
+    const h = harness(authority);
+    const alias = await issuedAlias(h);
+    const request = {
+      credential: alias,
+      outboundContainerId: CONTAINER_ID,
+      url: 'https://github.com/acme/widgets.git/info/refs?service=git-upload-pack',
+      method: 'GET',
+    };
+    const pending = Array.from({ length: 24 }, () => h.scm.resolveCredential(request));
+    try {
+      await vi.waitFor(() => expect(active).toBeGreaterThan(1));
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(peak).toBeLessThanOrEqual(8);
+    } finally {
+      release.resolve();
+    }
+    await expect(Promise.all(pending)).resolves.toHaveLength(24);
+  });
+
+  it('bounds concurrent broker renewals per Durable Object', async () => {
+    let current = NOW;
+    const authority = vi.fn<CheckBuildAuthority>(async () => ({ ok: true as const }));
+    const h = harness(authority, { now: () => current, deadlineAt: NOW + 4 * 60 * 60 * 1_000 });
+    const alias = await issuedAlias(h);
+    const issue = h.issue.getMockImplementation()!;
+    let active = 0;
+    let peak = 0;
+    const release = Promise.withResolvers<void>();
+    h.issue.mockImplementation(async () => {
+      active += 1;
+      peak = Math.max(peak, active);
+      await release.promise;
+      active -= 1;
+      return issue();
+    });
+    current += 3 * 60 * 60 * 1_000 + 1_000;
+    const request = {
+      credential: alias,
+      outboundContainerId: CONTAINER_ID,
+      url: 'https://github.com/acme/widgets.git/info/refs?service=git-upload-pack',
+      method: 'GET',
+    };
+    const pending = Array.from({ length: 24 }, () => h.scm.resolveCredential(request));
+    try {
+      await vi.waitFor(() => expect(active).toBeGreaterThan(1));
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(peak).toBeLessThanOrEqual(8);
+    } finally {
+      release.resolve();
+    }
+    await expect(Promise.all(pending)).resolves.toHaveLength(24);
+  });
+
+  it('keeps a timed-out admission slot until its authority check settles', async () => {
+    const releases = Array.from({ length: 8 }, () => Promise.withResolvers<void>());
+    let calls = 0;
+    let active = 0;
+    let peak = 0;
+    const authority = vi.fn<CheckBuildAuthority>(async (_subject, options) => {
+      if (options?.fresh) {
+        const index = calls++;
+        active += 1;
+        peak = Math.max(peak, active);
+        if (index < 8) await releases[index]!.promise;
+        active -= 1;
+      }
+      return { ok: true as const };
+    });
+    const h = harness(authority);
+    const alias = await issuedAlias(h);
+    h.build.provider_state = null;
+    const request = {
+      credential: alias,
+      outboundContainerId: CONTAINER_ID,
+      url: 'https://github.com/acme/widgets.git/info/refs?service=git-upload-pack',
+      method: 'GET',
+    };
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const stalled = Array.from({ length: 8 }, () =>
+        h.scm.resolveCredential(request).catch(error => error)
+      );
+      await waitForCondition(() => calls === 8);
+      expect(active).toBe(8);
+      await vi.advanceTimersByTimeAsync(15_000);
+      await Promise.all(stalled);
+
+      const next = h.scm.resolveCredential(request);
+      await Promise.all(
+        Array.from({ length: 20 }, () => new Promise<void>(resolve => setImmediate(resolve)))
+      );
+      expect(calls).toBe(8);
+      expect(active).toBe(8);
+
+      for (const release of releases) release.resolve();
+      await expect(next).resolves.toBeNull();
+      expect(peak).toBe(8);
+    } finally {
+      for (const release of releases) release.resolve();
+      vi.useRealTimers();
+    }
   });
 });

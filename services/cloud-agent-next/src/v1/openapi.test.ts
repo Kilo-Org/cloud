@@ -3,19 +3,35 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Hono } from 'hono';
 import { z } from 'zod';
 import { environmentBuildAcceptedSchema } from '../../../../packages/sandbox-sdk/src/environment-build-status';
+import * as wire from '../../../../packages/sandbox-sdk/src/v1-wire-schemas';
+import { input as sdkInput } from '../../../../packages/sandbox-sdk/src/types';
 import { registerV1Routes } from './routes.js';
 import { invalidateV1OpenApiCache, v1OpenApiDocument, v1OpenApiJson } from './openapi.js';
 import {
+  execResultSchema,
   factoryQuestionAcceptedSchema,
   rejectInteractionResponseSchema,
   replyInteractionResponseSchema,
+  repositorySchema,
   sendMessageResponseSchema,
   turnSchema,
 } from './schemas.js';
 import {
   CLOUD_AGENT_MESSAGE_RESULT_STATUSES,
   CloudAgentMessageResultStatusSchema,
+  MAX_GIT_BRANCH_LENGTH,
 } from '@kilocode/session-ingest-contracts';
+import { SANDBOX_V1_SCOPE_VALUES as WORKER_SCOPE_VALUES } from '@kilocode/uts-contracts';
+import {
+  PUBLIC_SANDBOX_PROVIDERS,
+  SANDBOX_SIZES,
+  STORED_SANDBOX_PROVIDERS,
+} from '../sandbox-v1-catalog.js';
+import {
+  SANDBOX_IDLE_TIMEOUT_MAX_SECONDS,
+  SANDBOX_IDLE_TIMEOUT_MIN_SECONDS,
+} from '../shared/sandbox-idle-timeout.js';
+import { isolatedRepositoryPolicy } from '../shared/isolated-repository.js';
 import type { HonoContext } from '../hono-context.js';
 import type { Env } from '../types.js';
 
@@ -168,6 +184,64 @@ describe('the cached /v1 OpenAPI document', () => {
     const schema = document.paths['/v1/sandboxes']?.post?.requestBody?.content?.['application/json']
       ?.schema as { properties?: { repositories?: { maxItems?: number } } } | undefined;
     expect(schema?.properties?.repositories?.maxItems).toBe(ENVIRONMENT_LIMITS.MAX_REPOSITORIES);
+  });
+
+  it('derives SDK and Worker repository platforms from the canonical list', () => {
+    expect(wire.SANDBOX_V1_REPOSITORY_PLATFORMS).toEqual(['github', 'gitlab', 'bitbucket']);
+    expect(repositorySchema.shape.platform).toBe(wire.sandboxV1RepositoryPlatformSchema);
+    for (const platform of wire.SANDBOX_V1_REPOSITORY_PLATFORMS) {
+      const body = { platform, fullName: 'acme/repo' };
+      expect(repositorySchema.safeParse(body).success).toBe(true);
+      expect(sdkInput.sandbox.safeParse({ repositories: [body] }).success).toBe(true);
+    }
+    for (const body of [
+      { platform: 'unknown', fullName: 'acme/repo' },
+      { platform: 'github', fullName: 'acme/../repo' },
+    ]) {
+      expect(repositorySchema.safeParse(body).success).toBe(false);
+      expect(sdkInput.sandbox.safeParse({ repositories: [body] }).success).toBe(false);
+    }
+  });
+
+  it('keeps the shared vocabularies and bounds aligned with Worker catalogs', () => {
+    expect(wire.SANDBOX_V1_PUBLIC_PROVIDERS).toEqual(PUBLIC_SANDBOX_PROVIDERS);
+    expect(wire.SANDBOX_V1_STORED_PROVIDERS).toEqual(STORED_SANDBOX_PROVIDERS);
+    expect(wire.SANDBOX_V1_SIZES).toEqual(SANDBOX_SIZES);
+    expect(wire.SANDBOX_V1_IDLE_TIMEOUT_MIN_SECONDS).toBe(SANDBOX_IDLE_TIMEOUT_MIN_SECONDS);
+    expect(wire.SANDBOX_V1_IDLE_TIMEOUT_MAX_SECONDS).toBe(SANDBOX_IDLE_TIMEOUT_MAX_SECONDS);
+    expect(wire.SANDBOX_V1_MAX_REPOSITORIES).toBe(ENVIRONMENT_LIMITS.MAX_REPOSITORIES);
+    expect(wire.SANDBOX_V1_MAX_BRANCH_LENGTH).toBe(MAX_GIT_BRANCH_LENGTH);
+    expect(wire.SANDBOX_V1_SCOPE_VALUES).toEqual(WORKER_SCOPE_VALUES);
+    expect(isolatedRepositoryPolicy.parse(wire.SANDBOX_V1_REPOSITORY_POLICY)).toBe(
+      wire.SANDBOX_V1_REPOSITORY_POLICY
+    );
+    const branch = 'b'.repeat(wire.SANDBOX_V1_MAX_BRANCH_LENGTH);
+    expect(
+      repositorySchema.safeParse({ platform: 'github', fullName: 'acme/repo', branch }).success
+    ).toBe(true);
+    expect(
+      repositorySchema.safeParse({
+        platform: 'github',
+        fullName: 'acme/repo',
+        branch: `${branch}b`,
+      }).success
+    ).toBe(false);
+  });
+
+  it('keeps exec timeout boolean on the wire and nullable in SDK recovery', () => {
+    const base = {
+      pid: 'pid_1',
+      exitCode: 0,
+      signal: null,
+      stdout: '',
+      stderr: '',
+      truncated: false,
+      outputGaps: [],
+    };
+    expect(wire.sandboxV1ExecResultFields.timedOut.safeParse(true).success).toBe(true);
+    expect(wire.sandboxV1ExecResultFields.timedOut.safeParse(null).success).toBe(false);
+    expect(execResultSchema.safeParse({ ...base, timedOut: true }).success).toBe(true);
+    expect(execResultSchema.safeParse({ ...base, timedOut: null }).success).toBe(false);
   });
 
   it('freezes the cached document so callers cannot mutate shared state', () => {

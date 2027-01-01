@@ -8,6 +8,8 @@ import {
   KiloPassOrgProcessingCondition as APP_SHARED_KILO_PASS_ORG_PROCESSING_CONDITION,
 } from '@kilocode/app-shared/commerce';
 import {
+  AUTO_DISMISS_CONFIDENCE_THRESHOLDS as APP_SHARED_AUTO_DISMISS_CONFIDENCE_THRESHOLDS,
+  AutoDismissConfidenceThresholdSchema as APP_SHARED_AUTO_DISMISS_CONFIDENCE_THRESHOLD_SCHEMA,
   SECURITY_FINDING_NOTIFICATION_KINDS as APP_SHARED_SECURITY_FINDING_NOTIFICATION_KINDS,
   SecurityAuditLogAction as APP_SHARED_SECURITY_AUDIT_LOG_ACTION,
   SecurityFindingNotificationKind as APP_SHARED_SECURITY_FINDING_NOTIFICATION_KIND,
@@ -303,6 +305,11 @@ describe('security finding analysis schemas', () => {
     expect(TRIAGE_SUGGESTED_ACTIONS).toEqual(['dismiss', 'analyze_codebase', 'manual_review']);
     expect(TRIAGE_CONFIDENCE_LEVELS).toEqual(['high', 'medium', 'low']);
     expect(SANDBOX_SUGGESTED_ACTIONS).toEqual(['dismiss', 'open_pr', 'manual_review', 'monitor']);
+  });
+
+  it('reuses the shared confidence tuple and schema by reference', () => {
+    expect(TRIAGE_CONFIDENCE_LEVELS).toBe(APP_SHARED_AUTO_DISMISS_CONFIDENCE_THRESHOLDS);
+    expect(TriageConfidenceSchema).toBe(APP_SHARED_AUTO_DISMISS_CONFIDENCE_THRESHOLD_SCHEMA);
   });
 });
 

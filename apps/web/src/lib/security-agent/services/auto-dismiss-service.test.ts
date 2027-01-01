@@ -702,7 +702,8 @@ describe('maybeAutoDismissAnalysis', () => {
       });
       mockBulkFindings.push(
         { id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', analysis: triageCandidate('high') },
-        { id: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc', analysis: triageCandidate('medium') }
+        { id: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc', analysis: triageCandidate('medium') },
+        { id: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd', analysis: triageCandidate('low') }
       );
       mockGetSecurityAgentConfig.mockResolvedValue({
         auto_dismiss_enabled: true,
@@ -719,7 +720,7 @@ describe('maybeAutoDismissAnalysis', () => {
             name: 'Owner Example',
           }
         )
-      ).resolves.toEqual({ dismissed: 1, skipped: 1, errors: 0 });
+      ).resolves.toEqual({ dismissed: 1, skipped: 2, errors: 0 });
 
       expect(mockUpdatedRows).toHaveLength(1);
       expect(mockAuditRows).toHaveLength(1);

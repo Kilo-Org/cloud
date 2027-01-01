@@ -32,6 +32,8 @@ import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
 import {
   SecurityAuditLogAction,
   SecurityFindingAuditSourceContext,
+  TRIAGE_CONFIDENCE_LEVELS,
+  type TriageConfidence,
 } from '@kilocode/db/schema-types';
 import {
   SECURITY_FINDING_AUDIT_SYSTEM_ACTOR,
@@ -47,7 +49,9 @@ import { parseDependabotDismissalTarget } from '@kilocode/worker-utils/dependabo
 
 const log = sentryLogger('security-agent:auto-dismiss', 'info');
 const logError = sentryLogger('security-agent:auto-dismiss', 'error');
-const TRIAGE_CONFIDENCES = ['high', 'medium', 'low'] as const;
+const TRIAGE_CONFIDENCE_SQL_LIST = sql.raw(
+  TRIAGE_CONFIDENCE_LEVELS.map(level => `'${level}'`).join(', ')
+);
 
 const AUTO_DISMISS_CONCURRENCY = 5;
 // Bound in-flight + queued provider writebacks so DB paging cannot outrun the
@@ -55,10 +59,8 @@ const AUTO_DISMISS_CONCURRENCY = 5;
 const AUTO_DISMISS_MAX_PENDING_WRITEBACKS = AUTO_DISMISS_CONCURRENCY * 4;
 const AUTO_DISMISS_BATCH_SIZE = 100;
 
-type TriageConfidence = (typeof TRIAGE_CONFIDENCES)[number];
-
 function isTriageConfidence(value: unknown): value is TriageConfidence {
-  return TRIAGE_CONFIDENCES.includes(value as TriageConfidence);
+  return TRIAGE_CONFIDENCE_LEVELS.includes(value as TriageConfidence);
 }
 
 /**
@@ -714,7 +716,7 @@ export async function countEligibleForAutoDismiss(
         sql`jsonb_typeof(${security_findings.analysis}->'sandboxAnalysis') IS NULL`,
         sql`jsonb_typeof(${security_findings.analysis}->'triage'->'needsSandboxAnalysis') = 'boolean'`,
         sql`(${security_findings.analysis}->'triage'->>'needsSandboxAnalysis') = 'false'`,
-        sql`${confidence} IN ('high', 'medium', 'low')`
+        sql`${confidence} IN (${TRIAGE_CONFIDENCE_SQL_LIST})`
       )
     )
     .groupBy(confidence);

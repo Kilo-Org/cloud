@@ -20,9 +20,12 @@ import {
   type AgentPermissionAction,
 } from '@kilocode/session-ingest-contracts';
 import {
+  AUTO_DISMISS_CONFIDENCE_THRESHOLDS,
+  AutoDismissConfidenceThresholdSchema,
   DependabotAlertState,
   SecurityAuditLogAction,
   SecuritySeverity,
+  type AutoDismissConfidenceThreshold,
 } from '@kilocode/app-shared/security-agent';
 import {
   BYOK_PRIVATE_PROVIDER_ID_PREFIX,
@@ -3314,9 +3317,9 @@ export const TRIAGE_SUGGESTED_ACTIONS = ['dismiss', 'analyze_codebase', 'manual_
 export const TriageSuggestedActionSchema = z.enum(TRIAGE_SUGGESTED_ACTIONS);
 export type TriageSuggestedAction = z.infer<typeof TriageSuggestedActionSchema>;
 
-export const TRIAGE_CONFIDENCE_LEVELS = ['high', 'medium', 'low'] as const;
-export const TriageConfidenceSchema = z.enum(TRIAGE_CONFIDENCE_LEVELS);
-export type TriageConfidence = z.infer<typeof TriageConfidenceSchema>;
+export const TRIAGE_CONFIDENCE_LEVELS = AUTO_DISMISS_CONFIDENCE_THRESHOLDS;
+export const TriageConfidenceSchema = AutoDismissConfidenceThresholdSchema;
+export type TriageConfidence = AutoDismissConfidenceThreshold;
 
 export const SecurityFindingTriageSchema = z.object({
   needsSandboxAnalysis: z.boolean(),

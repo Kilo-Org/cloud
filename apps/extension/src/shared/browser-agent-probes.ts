@@ -72,6 +72,9 @@ const evaluateValueOf = (response: unknown): RuntimeEvaluateValue | undefined =>
   return isRecord(result) ? { value: result['value'] } : undefined;
 };
 
+/** What a frame's closed-shadow-root scan found, for reuse while its document is unchanged. */
+export type ClosedRootScanOutcome = 'kept' | 'none' | 'unread';
+
 /** A bounded, TTL-scoped cache of per-frame isolated-world execution contexts. */
 export interface IsolatedWorldCache {
   /** Returns a live cached context synchronously, refreshing its recency, without creating one. */
@@ -91,6 +94,29 @@ export interface IsolatedWorldCache {
     readonly cached: boolean;
     readonly executionContextId: number | undefined;
   }>;
+  /**
+   * Returns a cached closed-root scan outcome only when it belongs to the same
+   * live isolated world and the same document revision.
+   */
+  readonly readClosedRootScan: (input: {
+    readonly executionContextId: number;
+    readonly frameId: string;
+    readonly revision: number;
+    readonly sessionId?: string | undefined;
+  }) => ClosedRootScanOutcome | undefined;
+  /** Stores a closed-root scan outcome on the live isolated-world entry it belongs to. */
+  readonly rememberClosedRootScan: (input: {
+    readonly executionContextId: number;
+    readonly frameId: string;
+    readonly result: ClosedRootScanOutcome;
+    readonly revision: number;
+    readonly sessionId?: string | undefined;
+  }) => void;
+  /**
+   * Drops cached closed-root scan outcomes matching the given frame and/or
+   * child session without discarding the isolated worlds themselves.
+   */
+  readonly invalidateClosedRootScan: (frameId?: string, sessionId?: string) => void;
   /** Drops cached entries matching the given frame and/or child session. */
   readonly invalidate: (frameId?: string, sessionId?: string) => void;
   /** Drops the cached entry holding `executionContextId` in the given session. */
@@ -114,7 +140,14 @@ export interface IsolatedWorldCache {
   ) => Promise<string | undefined>;
 }
 
+interface CachedClosedRootScan {
+  readonly executionContextId: number;
+  readonly result: ClosedRootScanOutcome;
+  readonly revision: number;
+}
+
 interface CachedWorldEntry {
+  closedRootScan?: CachedClosedRootScan | undefined;
   readonly executionContextId: number;
   readonly expiresAt: number;
   readonly frameId: string;
@@ -165,7 +198,10 @@ export const createIsolatedWorldCache = ({
     (frameId === undefined || frameId === entry.frameId) &&
     (sessionId === undefined || sessionId === entry.sessionId);
 
-  const peek = (frameId: string, sessionId: string | undefined): number | undefined => {
+  const liveEntry = (
+    frameId: string,
+    sessionId: string | undefined
+  ): CachedWorldEntry | undefined => {
     const key = keyOf(frameId, sessionId);
     const cached = entries.get(key);
 
@@ -181,8 +217,11 @@ export const createIsolatedWorldCache = ({
     // Map insertion order is the LRU order: move the hit to the tail in O(1).
     entries.delete(key);
     entries.set(key, cached);
-    return cached.executionContextId;
+    return cached;
   };
+
+  const peek = (frameId: string, sessionId: string | undefined): number | undefined =>
+    liveEntry(frameId, sessionId)?.executionContextId;
 
   const evictOldest = (): void => {
     const oldestKey = entries.keys().next().value;
@@ -357,6 +396,13 @@ export const createIsolatedWorldCache = ({
         }
       }
     },
+    invalidateClosedRootScan: (frameId, sessionId) => {
+      for (const entry of entries.values()) {
+        if (matches(entry, frameId, sessionId)) {
+          entry.closedRootScan = undefined;
+        }
+      }
+    },
     invalidateContext: (executionContextId, sessionId) => {
       for (const [key, entry] of entries) {
         if (entry.executionContextId === executionContextId && entry.sessionId === sessionId) {
@@ -368,6 +414,30 @@ export const createIsolatedWorldCache = ({
     obtainMainFrameId,
     peek,
     peekMainFrameId,
+    readClosedRootScan: ({ executionContextId, frameId, revision, sessionId }) => {
+      const entry = liveEntry(frameId, sessionId);
+
+      if (entry === undefined || entry.executionContextId !== executionContextId) {
+        return;
+      }
+
+      const scan = entry.closedRootScan;
+
+      return scan !== undefined &&
+        scan.executionContextId === executionContextId &&
+        scan.revision === revision
+        ? scan.result
+        : undefined;
+    },
+    rememberClosedRootScan: ({ executionContextId, frameId, result, revision, sessionId }) => {
+      const entry = liveEntry(frameId, sessionId);
+
+      if (entry === undefined || entry.executionContextId !== executionContextId) {
+        return;
+      }
+
+      entry.closedRootScan = { executionContextId, result, revision };
+    },
     rememberMainFrameId,
     resolve: async ({ create, frameId, sessionId }) => {
       const cached = peek(frameId, sessionId);
@@ -676,6 +746,10 @@ export const boundedDocumentExpression = (limit: number): string => `(() => {
 export const KEEP_CLOSED_ROOT_FUNCTION = `function () {
   globalThis.__kiloClosedRoots = globalThis.__kiloClosedRoots || new WeakMap();
   globalThis.__kiloClosedRoots.set(this.host, this);
+  var state = globalThis.__kiloHiddenTextState;
+  if (state && state.document === this.ownerDocument && typeof state.watch === 'function') {
+    state.watch(this);
+  }
   return (${SPEND_SCAN_NODES_FUNCTION})(this);
 }`;
 
@@ -834,8 +908,40 @@ export const hiddenTextProbeExpression = (candidates: readonly string[]): string
     if (style.display === 'none') { return true; }
     return boxHidden(element);
   };
+  var REVISION = (function () {
+    var state = globalThis.__kiloHiddenTextState;
+    if (state && state.document !== document) {
+      if (state.observer) { state.observer.disconnect(); }
+      state = null;
+    }
+    if (!state) {
+      var view = document.defaultView || globalThis;
+      var Observer = view.MutationObserver || globalThis.MutationObserver;
+      state = { document: document, observer: null, revision: 0, watched: new WeakSet() };
+      state.watch = function (tree) {
+        if (!tree || state.watched.has(tree)) { return; }
+        state.watched.add(tree);
+        if (state.observer) {
+          state.observer.observe(tree, { attributes: true, childList: true, characterData: true, subtree: true });
+        }
+        state.revision += 1;
+      };
+      if (typeof Observer === 'function') {
+        state.observer = new Observer(function (records) {
+          if (records && records.length > 0) { state.revision += 1; }
+        });
+        state.observer.observe(document, { attributes: true, childList: true, characterData: true, subtree: true });
+      }
+      globalThis.__kiloHiddenTextState = state;
+    }
+    if (state.observer) {
+      var pending = state.observer.takeRecords();
+      if (pending && pending.length > 0) { state.revision += 1; }
+    }
+    return state;
+  })();
   var root = document.body || document.documentElement;
-  if (root === null || CANDIDATES.size === 0) { return JSON.stringify({ hidden: [] }); }
+  if (root === null || CANDIDATES.size === 0) { return JSON.stringify({ hidden: [], revision: REVISION.revision }); }
   var candidateCount = 0;
   var minCandidateLength = Infinity;
   var maxCandidateLength = 0;
@@ -847,7 +953,7 @@ export const hiddenTextProbeExpression = (candidates: readonly string[]): string
     if (candidate.length > maxCandidateLength) { maxCandidateLength = candidate.length; }
     if (candidate === candidate.trim() && !/[^\\S ]|  /.test(candidate)) { normalizedCandidates.add(candidate); }
   });
-  if (candidateCount === 0) { return JSON.stringify({ hidden: [] }); }
+  if (candidateCount === 0) { return JSON.stringify({ hidden: [], revision: REVISION.revision }); }
   var rootHidden = isHiddenRoot(root);
   var nonRendered = { SCRIPT: true, STYLE: true, NOSCRIPT: true, TEMPLATE: true, HEAD: true };
   var visible = new Set();
@@ -856,7 +962,7 @@ export const hiddenTextProbeExpression = (candidates: readonly string[]): string
   var LABEL_ATTRIBUTES = ['aria-label', 'alt', 'title', 'placeholder'];
   var visitElement = function (element) {
     var shadow = element.shadowRoot || closedRootOf(element);
-    if (shadow) { roots.push(shadow); }
+    if (shadow) { roots.push(shadow); REVISION.watch(shadow); }
     for (var index = 0; index < LABEL_ATTRIBUTES.length; index += 1) {
       var raw = element.getAttribute(LABEL_ATTRIBUTES[index]);
       var text = raw === null || raw.length < minCandidateLength ? null : boundedCollapse(raw, maxCandidateLength);
@@ -924,11 +1030,13 @@ export const hiddenTextProbeExpression = (candidates: readonly string[]): string
       HIDDEN.push(candidate);
     });
   }
-  return JSON.stringify({ hidden: HIDDEN, truncated: HIDDEN.length > found, unproven: seen.size < candidateCount });
+  return JSON.stringify({ hidden: HIDDEN, revision: REVISION.revision, truncated: HIDDEN.length > found, unproven: seen.size < candidateCount });
 })()`;
 
 interface HiddenTextPayload {
   readonly hidden?: readonly string[] | undefined;
+  /** Monotonic document revision; legacy payloads without one are revision 0. */
+  readonly revision: number;
   readonly truncated: boolean;
   readonly unproven: boolean;
 }
@@ -939,14 +1047,15 @@ const parseHiddenTextPayload: PayloadParser<HiddenTextPayload> = value => {
   }
 
   const { hidden } = value;
+  const revision = isNumber(value['revision']) ? value['revision'] : 0;
   const truncated = value['truncated'] === true;
   const unproven = value['unproven'] === true;
 
   if (hidden === undefined) {
-    return { truncated, unproven };
+    return { revision, truncated, unproven };
   }
 
-  return isStringArray(hidden) ? { hidden, truncated, unproven } : undefined;
+  return isStringArray(hidden) ? { hidden, revision, truncated, unproven } : undefined;
 };
 
 const recordsIn = (list: unknown): readonly Record<string, unknown>[] =>
@@ -1144,11 +1253,24 @@ const hiddenNamesOf = async ({
 }): Promise<HiddenNames> => {
   const hidden = new Set((first?.hidden ?? []).filter(text => text !== ''));
   let unchecked = first?.truncated === true;
-  const contextId =
-    first?.unproven === true ? isolatedWorldCacheOf(session).peek(frameId, sessionId) : undefined;
+  const cache = isolatedWorldCacheOf(session);
+  const contextId = first?.unproven === true ? cache.peek(frameId, sessionId) : undefined;
 
-  if (contextId === undefined) {
+  if (contextId === undefined || first === undefined) {
     return { names: hidden, unchecked };
+  }
+
+  const cachedScan = cache.readClosedRootScan({
+    executionContextId: contextId,
+    frameId,
+    revision: first.revision,
+    sessionId,
+  });
+
+  if (cachedScan !== undefined) {
+    return cachedScan === 'unread'
+      ? { names: new Set(candidates), unchecked: true }
+      : { names: hidden, unchecked };
   }
 
   const read: ClosedRootRead = {
@@ -1163,8 +1285,18 @@ const hiddenNamesOf = async ({
     const roots = await keepClosedRoots(read);
 
     if (roots === 'unread') {
+      cache.rememberClosedRootScan({
+        executionContextId: contextId,
+        frameId,
+        result: roots,
+        revision: first.revision,
+        sessionId,
+      });
+
       return { names: new Set(candidates), unchecked: true };
     }
+
+    let scanRevision = first.revision;
 
     if (roots === 'kept') {
       const second = await readProbePayloadInContext(
@@ -1177,7 +1309,19 @@ const hiddenNamesOf = async ({
 
       found = second?.hidden ?? [];
       unchecked ||= second?.truncated === true;
+
+      if (second !== undefined) {
+        scanRevision = second.revision;
+      }
     }
+
+    cache.rememberClosedRootScan({
+      executionContextId: contextId,
+      frameId,
+      result: roots,
+      revision: scanRevision,
+      sessionId,
+    });
   } catch {
     // The frame is gone or changed under the read: the first answer stands.
   } finally {

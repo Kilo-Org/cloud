@@ -216,6 +216,23 @@ const evaluateInTooLargePage: CdpHandler = params => ({
       : { subtype: 'null', type: 'object', value: null },
 });
 
+/** An unchanged revision whose probe leaves a printed name unproven, with the document handle for closed-root discovery. */
+const evaluateUnprovenWithRevision: CdpHandler = params => {
+  if (params?.['objectGroup'] !== undefined) {
+    return { result: { objectId: 'document-1' } };
+  }
+
+  if (String(params?.['expression']).includes('CANDIDATES')) {
+    return {
+      result: {
+        value: JSON.stringify({ hidden: [], revision: 5, unproven: true }),
+      },
+    };
+  }
+
+  return { result: { value: JSON.stringify({ values: [] }) } };
+};
+
 describe('frame tree reading', () => {
   it('flattens parent and child frames with their origins', async () => {
     const session = createFakeSession({ 'Page.getFrameTree': () => frameTreePayload(FRAMES) });
@@ -2539,6 +2556,31 @@ describe('out-of-process iframes', () => {
 });
 
 describe('snapshot probe caching', () => {
+  it('reuses each unchanged frame’s closed-root scan across snapshots', async () => {
+    let describeCount = 0;
+    const session = createFakeSession({
+      ...snapshotHandlers(CHILD_TREE),
+      'DOM.describeNode': () => {
+        describeCount += 1;
+        return { node: {} };
+      },
+      'DOM.getFrameOwner': () => ({ backendNodeId: 10 }),
+      'Runtime.evaluate': evaluateUnprovenWithRevision,
+      'Runtime.releaseObjectGroup': () => ({}),
+    });
+    const scope = {
+      readableOrigins: ['https://app.example.com', 'https://pay.example.com'],
+    };
+
+    const first = await captureAgentSnapshotView(session, scope);
+    const describesAfterFirst = describeCount;
+    const second = await captureAgentSnapshotView(session, scope);
+
+    expect(describesAfterFirst).toBe(2);
+    expect(describeCount).toBe(describesAfterFirst);
+    expect(second.text).toBe(first.text);
+  });
+
   it('reuses each readable frame’s isolated world across snapshots on one session', async () => {
     const worlds: string[] = [];
     let nextContextId = 0;

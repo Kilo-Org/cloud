@@ -3112,6 +3112,13 @@ export const createBrowserToolSession = ({
       return;
     }
 
+    if (method === 'DOM.shadowRootPushed') {
+      // A new closed root attached to an existing element escapes the in-page revision tracker.
+      // Keep the isolated world, but drop its cached closed-root scan so the next snapshot rescans.
+      probeWorlds.invalidateClosedRootScan(undefined, source.sessionId);
+      return;
+    }
+
     if (method === 'DOM.documentUpdated') {
       if (source.sessionId === undefined) {
         invalidateDocument();

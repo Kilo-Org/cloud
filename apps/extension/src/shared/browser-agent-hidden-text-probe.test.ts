@@ -2,6 +2,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { JSDOM } from 'jsdom';
 import {
+  KEEP_CLOSED_ROOT_FUNCTION,
   MAX_HIDDEN_TEXT_NODES,
   hiddenTextProbeExpression,
   readFrameHiddenText,
@@ -63,6 +64,7 @@ const UNSCOPED_HIDDEN_TEXT_PROBE = `(() => {
 })()`;
 
 interface ProbePage {
+  readonly document: Document;
   /** Every distinct collapsed text in the page: the names a snapshot of it could print. */
   readonly texts: readonly string[];
   /** Runs one probe expression in the page; returns its hidden texts and the work it did. */
@@ -229,6 +231,7 @@ const probePage = (
   }
 
   return {
+    document,
     elementCount: document.querySelectorAll('*').length,
     run: expression => {
       let getComputedStyleCalls = 0;
@@ -696,6 +699,69 @@ const closedRootSend =
       }
     }
   };
+
+describe('document revision', () => {
+  const revisionOf = (page: ProbePage, candidates: readonly string[]): number => {
+    const payload = JSON.parse(page.run(hiddenTextProbeExpression(candidates)).answer) as {
+      readonly revision?: unknown;
+    };
+
+    expect(payload.revision).toBeTypeOf('number');
+    return payload.revision as number;
+  };
+
+  it('advances for light-DOM and open-shadow-root changes and stays put when unchanged', () => {
+    const page = probePage('<div></div><p>Shown</p>');
+    const host = page.document.querySelector('div') as HTMLDivElement;
+    const start = revisionOf(page, ['Shown']);
+
+    expect(revisionOf(page, ['Shown'])).toBe(start);
+
+    page.document.body.append(page.document.createElement('p'));
+    const afterLightMutation = revisionOf(page, ['Shown']);
+    expect(afterLightMutation).toBeGreaterThan(start);
+
+    const openRoot = host.attachShadow({ mode: 'open' });
+    openRoot.innerHTML = '<p>Inside</p>';
+    const afterOpenRoot = revisionOf(page, ['Shown', 'Inside']);
+    expect(afterOpenRoot).toBeGreaterThan(afterLightMutation);
+
+    openRoot.append(page.document.createElement('span'));
+    const afterOpenMutation = revisionOf(page, ['Shown', 'Inside']);
+    expect(afterOpenMutation).toBeGreaterThan(afterOpenRoot);
+  });
+
+  it('advances for a kept closed root and mutations inside it', () => {
+    const page = probePage('<p>Shown</p>');
+    const before = revisionOf(page, ['Shown']);
+    const host = page.document.createElement('div');
+    page.document.body.append(host);
+    const closedRoot = host.attachShadow({ mode: 'closed' });
+    closedRoot.innerHTML = '<p>Closed</p>';
+    const afterAppend = revisionOf(page, ['Closed']);
+    expect(afterAppend).toBeGreaterThan(before);
+
+    const keep = new Function(
+      'document',
+      'NodeFilter',
+      `globalThis.__kiloScanNodesLeft = 100; return (${KEEP_CLOSED_ROOT_FUNCTION});`
+    )(page.document, page.document.defaultView?.NodeFilter) as (this: ShadowRoot) => boolean;
+
+    try {
+      expect(keep.call(closedRoot)).toBe(true);
+      const afterKeep = revisionOf(page, ['Closed']);
+      expect(afterKeep).toBeGreaterThan(afterAppend);
+
+      closedRoot.append(page.document.createElement('span'));
+      const afterClosedMutation = revisionOf(page, ['Closed']);
+      expect(afterClosedMutation).toBeGreaterThan(afterKeep);
+    } finally {
+      Reflect.deleteProperty(globalThis, '__kiloClosedRoots');
+      Reflect.deleteProperty(globalThis, '__kiloHiddenTextState');
+      Reflect.deleteProperty(globalThis, '__kiloScanNodesLeft');
+    }
+  });
+});
 
 describe('reading a frame’s hidden text', () => {
   it('hides light text that a closed shadow root shows inside a hidden wrapper', async () => {

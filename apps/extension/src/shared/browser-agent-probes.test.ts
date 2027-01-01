@@ -1068,6 +1068,91 @@ describe('isolated-world caching', () => {
     expect(cache.peek('oopif', 'child-session')).toBe(42);
   });
 
+  it('drops cached closed-root scans on expiry, invalidation, eviction and LRU eviction', async () => {
+    let clock = 0;
+    let nextContextId = 1;
+    const cache = createIsolatedWorldCache({ maxEntries: 2, now: () => clock, ttlMs: 100 });
+    const create = () => Promise.resolve(nextContextId++);
+    const remember = (frameId: string, executionContextId: number): void => {
+      cache.rememberClosedRootScan({
+        executionContextId,
+        frameId,
+        result: 'none',
+        revision: 7,
+      });
+    };
+    const read = (frameId: string, executionContextId: number, revision = 7) =>
+      cache.readClosedRootScan({ executionContextId, frameId, revision });
+    const contextIdOf = (result: { readonly executionContextId: number | undefined }): number => {
+      if (result.executionContextId === undefined) {
+        throw new Error('expected an isolated world context');
+      }
+
+      return result.executionContextId;
+    };
+
+    const main = await cache.resolve({ create, frameId: 'main' });
+    const mainContext = contextIdOf(main);
+    remember('main', mainContext);
+    expect(read('main', mainContext)).toBe('none');
+    expect(read('main', mainContext, 8)).toBeUndefined();
+    expect(read('main', mainContext + 1)).toBeUndefined();
+
+    cache.invalidateClosedRootScan('main');
+    expect(cache.peek('main')).toBe(mainContext);
+    expect(read('main', mainContext)).toBeUndefined();
+    remember('main', mainContext);
+
+    clock = 100;
+    const renewed = await cache.resolve({ create, frameId: 'main' });
+    const renewedContext = contextIdOf(renewed);
+    expect(renewed.cached).toBe(false);
+    expect(renewedContext).not.toBe(mainContext);
+    expect(read('main', mainContext)).toBeUndefined();
+    remember('main', renewedContext);
+    expect(read('main', renewedContext)).toBe('none');
+
+    cache.evict('main');
+    expect(read('main', renewedContext)).toBeUndefined();
+
+    const frameA = await cache.resolve({ create, frameId: 'a' });
+    const frameB = await cache.resolve({ create, frameId: 'b' });
+    const contextA = contextIdOf(frameA);
+    const contextB = contextIdOf(frameB);
+    remember('a', contextA);
+    remember('b', contextB);
+    await cache.resolve({ create, frameId: 'a' });
+    await cache.resolve({ create, frameId: 'c' });
+    expect(read('a', contextA)).toBe('none');
+    expect(read('b', contextB)).toBeUndefined();
+
+    cache.invalidate('a');
+    expect(read('a', contextA)).toBeUndefined();
+
+    const child = await cache.resolve({
+      create,
+      frameId: 'child',
+      sessionId: 'child-session',
+    });
+    const childContext = contextIdOf(child);
+    cache.rememberClosedRootScan({
+      executionContextId: childContext,
+      frameId: 'child',
+      result: 'kept',
+      revision: 7,
+      sessionId: 'child-session',
+    });
+    cache.invalidateContext(childContext, 'child-session');
+    expect(
+      cache.readClosedRootScan({
+        executionContextId: childContext,
+        frameId: 'child',
+        revision: 7,
+        sessionId: 'child-session',
+      })
+    ).toBeUndefined();
+  });
+
   it('bounds cache entries with LRU eviction and expires them by TTL', async () => {
     let clock = 0;
     const cache = createIsolatedWorldCache({ maxEntries: 2, now: () => clock, ttlMs: 100 });
@@ -1434,6 +1519,124 @@ describe('isolated-world caching', () => {
     expect([...probes.hiddenText].toSorted()).toStrictEqual(['secret', 'shown']);
     expect(probes.hiddenTextUnchecked).toBe(true);
     expect(sends.filter(entry => entry.method === 'DOM.describeNode')).toHaveLength(1);
+    expect(sends.filter(entry => entry.method === 'Runtime.releaseObjectGroup')).toHaveLength(1);
+
+    const again = await readFrameAgentProbes(session, 'main', ['secret', 'shown']);
+
+    expect([...again.hiddenText].toSorted()).toStrictEqual(['secret', 'shown']);
+    expect(again.hiddenTextUnchecked).toBe(true);
+    expect(sends.filter(entry => entry.method === 'DOM.describeNode')).toHaveLength(1);
+    expect(sends.filter(entry => entry.method === 'Runtime.releaseObjectGroup')).toHaveLength(1);
+  });
+
+  it('reuses the closed-root scan while the document revision is unchanged and rescans when it advances', async () => {
+    let kept = 0;
+    let revision = 3;
+    let hiddenEvaluations = 0;
+    const { sends, session } = createSession({
+      'DOM.describeNode': params => ({
+        node:
+          params?.['objectId'] === 'document-1'
+            ? { shadowRoots: [{ backendNodeId: 4, shadowRootType: 'closed' }] }
+            : {},
+      }),
+      'DOM.resolveNode': () => ({ object: { objectId: 'node-4' } }),
+      'Page.createIsolatedWorld': () => ({ executionContextId: 9 }),
+      'Runtime.callFunctionOn': () => {
+        kept += 1;
+        return {};
+      },
+      'Runtime.evaluate': params => {
+        if (params?.['objectGroup'] !== undefined) {
+          return { result: { objectId: 'document-1' } };
+        }
+
+        if (String(params?.['expression']).includes('CANDIDATES')) {
+          hiddenEvaluations += 1;
+
+          return {
+            result: {
+              value: JSON.stringify({
+                hidden: kept === 0 ? [] : ['secret'],
+                revision,
+                unproven: true,
+              }),
+            },
+          };
+        }
+
+        return { result: { value: JSON.stringify({ values: [] }) } };
+      },
+      'Runtime.releaseObjectGroup': () => ({}),
+    });
+    const fullFrameDescribes = () =>
+      sends.filter(entry => entry.method === 'DOM.describeNode' && entry.params?.['depth'] === -1)
+        .length;
+
+    await expect(
+      readFrameAgentProbes(session, 'main', ['secret', 'absent'])
+    ).resolves.toMatchObject({ hiddenText: new Set(['secret']) });
+    expect(fullFrameDescribes()).toBe(2);
+    expect(hiddenEvaluations).toBe(2);
+
+    await expect(
+      readFrameAgentProbes(session, 'main', ['secret', 'absent'])
+    ).resolves.toMatchObject({ hiddenText: new Set(['secret']) });
+    expect(fullFrameDescribes()).toBe(2);
+    expect(hiddenEvaluations).toBe(3);
+
+    revision = 4;
+    await expect(
+      readFrameAgentProbes(session, 'main', ['secret', 'absent'])
+    ).resolves.toMatchObject({ hiddenText: new Set(['secret']) });
+    expect(fullFrameDescribes()).toBe(4);
+    expect(hiddenEvaluations).toBe(5);
+  });
+
+  it('treats a legacy probe payload without a revision as unchanged revision 0', async () => {
+    let kept = 0;
+    const { sends, session } = createSession({
+      'DOM.describeNode': params => ({
+        node:
+          params?.['objectId'] === 'document-1'
+            ? { shadowRoots: [{ backendNodeId: 4, shadowRootType: 'closed' }] }
+            : {},
+      }),
+      'DOM.resolveNode': () => ({ object: { objectId: 'node-4' } }),
+      'Page.createIsolatedWorld': () => ({ executionContextId: 9 }),
+      'Runtime.callFunctionOn': () => {
+        kept += 1;
+        return {};
+      },
+      'Runtime.evaluate': params => {
+        if (params?.['objectGroup'] !== undefined) {
+          return { result: { objectId: 'document-1' } };
+        }
+
+        if (String(params?.['expression']).includes('CANDIDATES')) {
+          return {
+            result: {
+              value: JSON.stringify({
+                hidden: kept === 0 ? [] : ['secret'],
+                unproven: true,
+              }),
+            },
+          };
+        }
+
+        return { result: { value: JSON.stringify({ values: [] }) } };
+      },
+      'Runtime.releaseObjectGroup': () => ({}),
+    });
+
+    await readFrameAgentProbes(session, 'main', ['secret']);
+    const describesAfterFirst = sends.filter(entry => entry.method === 'DOM.describeNode').length;
+    await readFrameAgentProbes(session, 'main', ['secret']);
+
+    expect(describesAfterFirst).toBe(2);
+    expect(sends.filter(entry => entry.method === 'DOM.describeNode')).toHaveLength(
+      describesAfterFirst
+    );
   });
 
   it('describes no document past the node bound, and hides every name', async () => {

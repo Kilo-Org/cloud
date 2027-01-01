@@ -19,6 +19,7 @@ import { BROWSER_TOOL_DIALOG_OPEN_ERROR } from './browser-tool-dialog';
 import { TAB_NOT_INSPECTABLE_ERROR } from './tab-debugger';
 import { STALE_REF_ERROR } from './browser-agent-checks';
 import { frameExecutionContext } from './browser-agent-probes';
+import type { IsolatedWorldCache } from './browser-agent-probes';
 import { TAB_TAKEN_ERROR } from './browser-caller';
 import { MAX_BROWSER_TOOL_SNAPSHOT_LINES } from './browser-tool-snapshot';
 import type {
@@ -258,6 +259,16 @@ const createTabsApi = ({ url = 'https://example.com/' }: { url?: string } = {}):
       }
     },
   };
+};
+
+const probeWorldsOf = (session: {
+  readonly probeWorlds?: IsolatedWorldCache | undefined;
+}): IsolatedWorldCache => {
+  if (session.probeWorlds === undefined) {
+    throw new Error('expected the session to expose its probe world cache');
+  }
+
+  return session.probeWorlds;
 };
 
 const createSession = ({
@@ -1112,6 +1123,36 @@ describe('browser tool session', () => {
     expect(creates()).toBe(5);
     await expect(frameExecutionContext(caller, 'oopif', 'child-session')).resolves.toBe(42);
     expect(creates()).toBe(6);
+  });
+
+  it('drops a frame’s closed-root scan on a shadow-root push without discarding its isolated world', async () => {
+    const { debuggerApi, session } = createSession();
+    const worlds = probeWorldsOf(session);
+
+    await expect(frameExecutionContext(session, 'main')).resolves.toBe(42);
+    worlds.rememberClosedRootScan({
+      executionContextId: 42,
+      frameId: 'main',
+      result: 'none',
+      revision: 3,
+    });
+    expect(
+      worlds.readClosedRootScan({ executionContextId: 42, frameId: 'main', revision: 3 })
+    ).toBe('none');
+
+    debuggerApi.emitEvent(7, 'DOM.shadowRootPushed', {
+      host: { nodeId: 1 },
+      root: { nodeId: 2 },
+    });
+
+    expect(worlds.peek('main')).toBe(42);
+    expect(
+      worlds.readClosedRootScan({ executionContextId: 42, frameId: 'main', revision: 3 })
+    ).toBeUndefined();
+    await expect(frameExecutionContext(session, 'main')).resolves.toBe(42);
+    expect(
+      debuggerApi.commands.filter(command => command.method === 'Page.createIsolatedWorld')
+    ).toHaveLength(1);
   });
 
   it('keeps refs across turns and drops every registry on navigation', async () => {

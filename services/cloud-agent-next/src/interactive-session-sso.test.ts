@@ -526,6 +526,66 @@ describe('interactive session SSO request scope', () => {
     expect(mocks.admitsOrganizationCredentialMock).toHaveBeenCalledTimes(1);
   });
 
+  it('reuses batched admissions for each organization within one request regardless of casing', async () => {
+    const env = createEnv();
+    const fake = fakeDb([[organizationRow({ id: ORG_A }), organizationRow({ id: ORG_B })]]);
+    mocks.getWorkerDb.mockReturnValue(fake.db);
+    const items = [
+      { id: 'a', organizationId: ORG_A },
+      { id: 'b', organizationId: ORG_B },
+    ];
+
+    await withInteractiveSessionSso({ amr: undefined }, async () => {
+      await expect(
+        filterInteractiveSessionSso(env, items, item => item.organizationId)
+      ).resolves.toEqual(items);
+      await expect(requireInteractiveSessionSso(env, ORG_A.toUpperCase())).resolves.toBeUndefined();
+      await expect(requireInteractiveSessionSso(env, ORG_B.toUpperCase())).resolves.toBeUndefined();
+    });
+
+    expect(mocks.getWorkerDb).toHaveBeenCalledTimes(1);
+    expect(fake.select).toHaveBeenCalledTimes(1);
+  });
+
+  it('maps synchronous policy database setup failures without caching them', async () => {
+    const env = createEnv();
+    const setupError = new Error('bad connection string');
+    const batchedItems = [
+      { id: 'a', organizationId: ORG_A },
+      { id: 'b', organizationId: ORG_B },
+    ];
+
+    mocks.getWorkerDb.mockImplementationOnce(() => {
+      throw setupError;
+    });
+    await expect(
+      withInteractiveSessionSso({ amr: ['oauth'] }, () =>
+        filterInteractiveSessionSso(env, batchedItems, item => item.organizationId)
+      )
+    ).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'Organization SSO policy is unavailable',
+      cause: setupError,
+    });
+
+    mocks.getWorkerDb.mockImplementationOnce(() => {
+      throw setupError;
+    });
+    await expect(
+      withInteractiveSessionSso({ amr: ['oauth'] }, () => requireInteractiveSessionSso(env, ORG_A))
+    ).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'Organization SSO policy is unavailable',
+      cause: setupError,
+    });
+
+    mocks.admitsOrganizationCredentialMock.mockResolvedValue(true);
+    await expect(
+      withInteractiveSessionSso({ amr: ['oauth'] }, () => requireInteractiveSessionSso(env, ORG_A))
+    ).resolves.toBeUndefined();
+    expect(mocks.getWorkerDb).toHaveBeenCalledTimes(3);
+  });
+
   it('coalesces concurrent checks on a batched in-flight lookup', async () => {
     const env = createEnv();
     let resolveRows: (rows: unknown[]) => void = () => {};

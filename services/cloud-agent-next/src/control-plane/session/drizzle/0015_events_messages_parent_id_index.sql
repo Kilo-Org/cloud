@@ -1,0 +1,1 @@
+CREATE INDEX `idx_events_messages_parent_id` ON `events` (`session_id`,json_extract(`payload`, '$.properties.sessionID'),json_extract(`payload`, '$.properties.parentID'),`id`) WHERE "events"."entity_id" >= 'message/' AND "events"."entity_id" < 'message0' AND json_valid("events"."payload") AND json_extract("events"."payload", '$.properties.parentID') IS NOT NULL;

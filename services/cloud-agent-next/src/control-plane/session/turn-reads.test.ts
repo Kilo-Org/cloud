@@ -228,6 +228,30 @@ describe('readTurnDigest', () => {
     expect(foreign.fetchCalls.filter(id => id === 'message/msg_foreign')).toHaveLength(1);
   });
 
+  it('ignores malformed message payloads when reading a fallback turn start', async () => {
+    const { insertNativeMessage, read, sqlite } = await fixture();
+    const insertMalformed = sqlite.prepare(
+      `INSERT INTO events (execution_id, session_id, stream_event_type, payload, timestamp, entity_id)
+       VALUES ('', ?, 'kilocode', ?, ?, ?)`
+    );
+    for (const [index, payload] of ['{', '[', 'not json', 'null'].entries()) {
+      insertMalformed.run(sessionId, payload, index + 1, `message/malformed_${index}`);
+    }
+    insertNativeMessage({
+      messageId: 'msg_after_malformed',
+      role: 'assistant',
+      text: 'recovered answer',
+      created: 11,
+      parentID: 'msg_missing',
+    });
+
+    const missing = read({ messageId: 'msg_missing', prompt: 'recover turn' });
+    expect(missing.digest.text.split('\n')).toEqual([
+      'user: recover turn',
+      'agent: recovered answer',
+    ]);
+  });
+
   it('looks up next-turn boundaries in payload-free chunks of at most 64 ids', async () => {
     const { insertNativeMessage, read } = await fixture();
     insertNativeMessage({ messageId: 'msg_start', role: 'user', text: 'turn start', created: 10 });
@@ -393,7 +417,7 @@ describe('readTurnDigest', () => {
     ]);
   });
 
-  it('uses the message partial index without a TEMP B-TREE for turn digest reads', async () => {
+  it('uses the covering fallback index for turn starts and the session index for answers', async () => {
     const { insertNativeMessage, read, recorded, sqlite } = await fixture();
     insertNativeMessage({
       messageId: 'msg_a1',
@@ -425,6 +449,18 @@ describe('readTurnDigest', () => {
       for (const statement of [turnStart!, ...answers]) {
         expect(statement.sql).toContain(`"entity_id" >= 'message/'`);
         expect(statement.sql).toContain(`"entity_id" < 'message0'`);
+      }
+      const turnStartPlan = plansFor(turnStart!);
+      expect(turnStartPlan.length).toBeGreaterThan(0);
+      expect(
+        turnStartPlan.some(detail => detail.includes('USING INDEX idx_events_messages_parent_id'))
+      ).toBe(true);
+      expect(turnStartPlan.some(detail => detail.includes('idx_events_messages_session_id'))).toBe(
+        false
+      );
+      expect(turnStartPlan.some(detail => detail.includes('TEMP B-TREE'))).toBe(false);
+      expect(turnStartPlan.some(detail => detail === 'SCAN events')).toBe(false);
+      for (const statement of answers) {
         const plan = plansFor(statement);
         expect(plan.length).toBeGreaterThan(0);
         expect(

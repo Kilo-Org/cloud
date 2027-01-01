@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- canonical JSON signing and gateway tool definitions share this WebMCP contract. */
 import {
   isBuiltinGatewayToolName,
   isKiloBrowserToolCallName,
@@ -121,8 +122,28 @@ const isWebMcpGatewayToolName = (name: string): name is WebMcpGatewayToolName =>
  * JSON key order is not part of a tool definition. Writing the canonical JSON
  * directly avoids materializing a sorted copy of the schema tree.
  */
-const compareCanonicalKeys = (left: string, right: string): number =>
-  left < right ? -1 : Number(left > right);
+const asArrayIndex = (key: string): number | undefined => {
+  const index = Number(key);
+  return Number.isInteger(index) && index >= 0 && index < 4_294_967_295 && String(index) === key
+    ? index
+    : undefined;
+};
+
+// Match JSON.stringify's own-property ordering over the page's sorted object: integer-index keys ascending numerically, then the rest lexicographically.
+const compareCanonicalKeys = (left: string, right: string): number => {
+  const leftIndex = asArrayIndex(left);
+  const rightIndex = asArrayIndex(right);
+  if (leftIndex !== undefined && rightIndex !== undefined) {
+    return leftIndex - rightIndex;
+  }
+  if (leftIndex !== undefined) {
+    return -1;
+  }
+  if (rightIndex !== undefined) {
+    return 1;
+  }
+  return left < right ? -1 : Number(left > right);
+};
 
 const canonicalJson = (value: unknown): string | undefined => {
   if (Array.isArray(value)) {
@@ -225,15 +246,11 @@ export const buildWebMcpToolDefinitions = ({
   const gatewayTools: KiloGatewayToolDefinition[] = [];
   const omittedNames: string[] = [];
   const seenNames = new Set<string>();
+  const selectedTools =
+    onlyToolName === undefined ? tools : tools.filter(tool => tool.name === onlyToolName);
 
-  for (const tool of tools) {
-    const rawName = tool.name;
-
-    if (onlyToolName !== undefined && rawName !== onlyToolName) {
-      continue;
-    }
-
-    const name = normalizeString(rawName);
+  for (const tool of selectedTools) {
+    const name = normalizeString(tool.name);
     const normalized = normalizeBoundedWebMcpTool(tool, name);
     const origin = normalizeString(tool.origin);
 

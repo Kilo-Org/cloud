@@ -1,3 +1,4 @@
+/* eslint-disable max-lines, sort-keys -- signature tests intentionally use unsorted schemas and share one fixture; canonical key ordering is under test. */
 import { describe, expect, it, vi } from 'vitest';
 import { BUILTIN_GATEWAY_TOOL_NAMES } from './agent-conversation';
 import type { WebMcpToolDescriptor } from './tab-debugger';
@@ -361,10 +362,10 @@ describe('web mcp definition signature', () => {
           type: 'array',
           items: {
             properties: {
-              z: { type: 'string' },
-              a: { enum: ['b', 'a', 1, null] },
+              zeta: { type: 'string' },
+              alpha: { enum: ['b', 'a', 1, null] },
             },
-            required: ['a'],
+            required: ['alpha'],
             type: 'object',
           },
         },
@@ -377,10 +378,10 @@ describe('web mcp definition signature', () => {
         items: {
           items: {
             properties: {
-              a: { enum: ['b', 'a', 1, null] },
-              z: { type: 'string' },
+              alpha: { enum: ['b', 'a', 1, null] },
+              zeta: { type: 'string' },
             },
-            required: ['a'],
+            required: ['alpha'],
             type: 'object',
           },
           type: 'array',
@@ -414,5 +415,30 @@ describe('web mcp definition signature', () => {
 
     expect(recordSignature).toBe(expected);
     expect(stringSignature).toBe(expected);
+  });
+
+  it('orders integer-like keys before other keys like JSON.stringify', () => {
+    const schema = {
+      properties: {
+        '10': { type: 'string' },
+        '2': { type: 'string' },
+        '!': { type: 'string' },
+        '01': { type: 'string' },
+      },
+    };
+
+    const signature = buildWebMcpDefinitionSignature({
+      description: 'Does a thing',
+      inputSchema: schema,
+      name: 'do_thing',
+      origin: 'https://example.com',
+      title: 'Do thing',
+    });
+
+    expect(signature).toBe(
+      '["do_thing","Do thing","Does a thing","https://example.com",' +
+        '{"properties":{"2":{"type":"string"},"10":{"type":"string"},' +
+        '"!":{"type":"string"},"01":{"type":"string"}}}]'
+    );
   });
 });

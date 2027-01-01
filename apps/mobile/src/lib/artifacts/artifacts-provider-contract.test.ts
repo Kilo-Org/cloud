@@ -196,8 +196,26 @@ describe('artifacts DocumentsProvider contract', () => {
       'private const val KEY_LOCK_INTERVAL_MS = "lock_interval_ms"'
     );
     expect(lockStoreSource).toContain(
+      'private const val KEY_BACKGROUNDED_AT_ELAPSED_MS = "backgrounded_at_elapsed_ms"'
+    );
+    expect(lockStoreSource).toContain(
+      'private const val KEY_BACKGROUNDED_BOOT_COUNT = "backgrounded_boot_count"'
+    );
+    // The legacy wall-clock key is still recognised so an upgraded install
+    // with a persisted wall-clock window fails closed until it is cleared.
+    expect(lockStoreSource).toContain(
       'private const val KEY_BACKGROUNDED_AT_MS = "backgrounded_at_ms"'
     );
+    // The grace-period window uses the monotonic elapsed-realtime clock, which
+    // advances during deep sleep and ignores wall-clock changes, rather than
+    // System.currentTimeMillis().
+    expect(lockStoreSource).toContain('import android.os.SystemClock');
+    expect(lockStoreSource).toContain('import android.provider.Settings');
+    expect(lockStoreSource).not.toContain('System.currentTimeMillis');
+    expect(lockStoreSource).toContain('SystemClock.elapsedRealtime()');
+    expect(lockStoreSource).toContain('Settings.Global.BOOT_COUNT');
+    expect(lockStoreSource).toContain('fun recordBackgrounded(');
+    expect(lockStoreSource).toContain('now: Long = SystemClock.elapsedRealtime()');
     // An absent persisted switch is unsettled, not disabled: withhold until
     // the app pushes settled terms. Lock off serves unchanged; lock on
     // withholds until this launch is marked visible, and once backgrounded
@@ -205,10 +223,29 @@ describe('artifacts DocumentsProvider contract', () => {
     const loadBody = functionBody(lockStoreSource, 'ensureLoadedLocked');
     expect(loadBody).toContain('if (prefs.contains(KEY_LOCK_ENABLED)) {');
     expect(loadBody).toContain('} else {\n      null\n    }');
+    expect(loadBody).toContain('prefs.contains(KEY_BACKGROUNDED_AT_ELAPSED_MS)');
+    expect(loadBody).toContain('prefs.contains(KEY_BACKGROUNDED_BOOT_COUNT)');
+    expect(loadBody).toContain('legacyBackgroundedWindow = prefs.contains(KEY_BACKGROUNDED_AT_MS)');
     expect(lockStoreSource).toContain('val enabled = lockEnabled ?: return true');
     expect(lockStoreSource).toContain('if (!enabled) {');
+    expect(lockStoreSource).toContain('if (legacyBackgroundedWindow) {');
     expect(lockStoreSource).toContain('if (!visible) {');
-    expect(lockStoreSource).toContain('return elapsed < 0 || elapsed >= lockIntervalMs');
+    expect(lockStoreSource).toContain('requiresBootCount()');
+    expect(lockStoreSource).toContain('backgroundedBootCount != effectiveBootCount');
+    const withheldBody = functionBody(lockStoreSource, 'isWithheld');
+    expect(withheldBody).toContain('if (legacyBackgroundedWindow) {');
+    expect(withheldBody).toMatch(/if \(legacyBackgroundedWindow\) \{[\s\S]*?return true/);
+    expect(withheldBody).toMatch(
+      /requiresBootCount\(\)[\s\S]*?backgroundedBootCount != effectiveBootCount[\s\S]*?return true/
+    );
+    expect(withheldBody).toContain('val elapsed = now - backgroundedAt');
+    expect(withheldBody).toContain('return elapsed < 0 || elapsed >= lockIntervalMs');
+    // Legacy wall-clock-only windows and reboot-mismatched windows stay
+    // withheld; a snapshot write clears the legacy key.
+    const writeBody = functionBody(lockStoreSource, 'writeSnapshot');
+    expect(writeBody).toContain('editor.remove(KEY_BACKGROUNDED_AT_MS)');
+    expect(writeBody).toContain('putLong(KEY_BACKGROUNDED_AT_ELAPSED_MS');
+    expect(writeBody).toContain('putInt(KEY_BACKGROUNDED_BOOT_COUNT');
   });
 
   it('keeps the background window owned by the foreground lifecycle and lock terms', () => {
@@ -217,15 +254,15 @@ describe('artifacts DocumentsProvider contract', () => {
     // after the activity backgrounds must not erase the running window. No
     // disk commit happens on the calling thread.
     const visibleBody = functionBody(lockStoreSource, 'setVisible');
-    expect(visibleBody).toContain('if (visible && foreground && backgroundedAtMs != null) {');
-    expect(visibleBody).toContain('backgroundedAtMs = null');
+    expect(visibleBody).toContain('if (visible && foreground && hasBackgroundWindowLocked()) {');
+    expect(visibleBody).toContain('clearBackgroundWindowLocked()');
     expect(visibleBody).not.toContain('commit');
 
     // The foreground return closes the window without changing visibility;
     // the JS status edge re-pushes visibility on the foreground transition.
     const foregroundBody = functionBody(lockStoreSource, 'onForeground');
     expect(foregroundBody).toContain('foreground = true');
-    expect(foregroundBody).toContain('backgroundedAtMs = null');
+    expect(foregroundBody).toContain('clearBackgroundWindowLocked()');
     expect(foregroundBody).not.toContain('visible = false');
 
     // Every background transition records the timestamp even while the lock is
@@ -234,10 +271,12 @@ describe('artifacts DocumentsProvider contract', () => {
     const backgroundBody = functionBody(lockStoreSource, 'recordBackgrounded');
     expect(backgroundBody).not.toContain('getBoolean(KEY_LOCK_ENABLED, false)');
     expect(backgroundBody).toContain('foreground = false');
-    expect(backgroundBody).toContain('backgroundedAtMs = now');
+    expect(backgroundBody).toContain('backgroundedAtElapsedMs = now');
+    expect(backgroundBody).toContain('backgroundedBootCount = effectiveBootCount');
     const lockBody = functionBody(lockStoreSource, 'setLock');
-    expect(lockBody).toContain('!foreground -> if (backgroundedAtMs == null) {');
-    expect(lockBody).toContain('backgroundedAtMs = System.currentTimeMillis()');
+    expect(lockBody).toContain('!foreground -> if (!hasBackgroundWindowLocked()) {');
+    expect(lockBody).toContain('backgroundedAtElapsedMs = SystemClock.elapsedRealtime()');
+    expect(lockBody).toContain('backgroundedBootCount = readBootCount(context)');
   });
 
   it('writes lock terms off the main thread and fails closed on a rejected write', () => {

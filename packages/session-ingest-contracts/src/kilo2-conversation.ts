@@ -7,6 +7,14 @@ import { tokenUsageSchema } from './token-usage';
 const timestamp = z.number().finite();
 const model = z.object({ id: z.string(), providerID: z.string(), variant: z.string().optional() });
 /**
+ * Opaque native payload records are validated in place. Their inner shape is
+ * not interpreted here, so cloning large tool inputs, metadata, and event data
+ * on every parse would only add work.
+ */
+const opaqueRecord = z.custom<Record<string, unknown>>(
+  value => typeof value === 'object' && value !== null && !Array.isArray(value)
+);
+/**
  * The agent reads at most this many characters of a provider error body for
  * quota evidence. A larger body has no classification value, so the transport
  * schema drops it instead of carrying it.
@@ -73,9 +81,9 @@ const content = z
     state: z
       .object({
         status: z.enum(['streaming', 'running', 'completed', 'error']),
-        input: z.union([z.string(), z.record(z.string(), z.unknown())]),
+        input: z.union([z.string(), opaqueRecord]),
         content: z.array(toolContent).optional(),
-        metadata: z.record(z.string(), z.unknown()).optional(),
+        metadata: opaqueRecord.optional(),
         error: error.optional(),
       })
       .passthrough()
@@ -152,7 +160,7 @@ export const kilo2PermissionSchema = z.object({
   action: z.string(),
   resources: z.array(z.string()),
   save: z.array(z.string()).optional(),
-  metadata: z.record(z.string(), z.unknown()).optional(),
+  metadata: opaqueRecord.optional(),
   source: z.object({ type: z.literal('tool'), messageID: z.string(), id: z.string() }).optional(),
 });
 export const kilo2EventSchema = z.object({
@@ -160,7 +168,7 @@ export const kilo2EventSchema = z.object({
   type: z.string(),
   created: timestamp.optional(),
   location: z.object({ directory: z.string() }).optional(),
-  data: z.record(z.string(), z.unknown()),
+  data: opaqueRecord,
 });
 export type Kilo2Event = z.infer<typeof kilo2EventSchema>;
 
@@ -176,6 +184,7 @@ export const kilo2ConversationMessageSchema = z
     parentID: z.string().max(KILO2_IDENTIFIER_MAX_LENGTH).optional(),
   })
   .refine(value => value.sessionID === value.source.session.id);
+export type Kilo2ConversationMessage = z.infer<typeof kilo2ConversationMessageSchema>;
 export const kilo2ConversationEventSchema = z
   .object({
     sessionID: z.string().max(KILO2_IDENTIFIER_MAX_LENGTH),

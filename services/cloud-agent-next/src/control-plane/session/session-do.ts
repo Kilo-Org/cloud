@@ -128,6 +128,7 @@ import {
   type CreateSessionForCloudAgentParams,
   type CloudAgentChildSessionLineage,
   type CloudAgentWorktreeLocation,
+  type Kilo2ConversationMessage,
   type PublishCloudAgentSessionStatusParams,
 } from '@kilocode/session-ingest-contracts';
 import { cli_sessions_v2, cloud_agent_worktrees } from '@kilocode/db/schema';
@@ -5494,6 +5495,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         const rootRename = this.nativeRootRename(event);
         // A retried batch can be partially applied; commit its receipt with the row mutation.
         let buffered = false;
+        let conversationMessage: Kilo2ConversationMessage | undefined;
         const stored = this.partText.transaction(() =>
           this.ctx.storage.transactionSync(() => {
             const persisted = persistSessionEvent({
@@ -5505,9 +5507,16 @@ export class SandboxSessionV2 extends DurableObject<Env> {
               onBuffered: () => {
                 buffered = true;
               },
+              onConversationMessage: message => {
+                conversationMessage = message;
+              },
             });
             if (persisted !== null && persisted.id !== 0 && this.registration !== null)
-              this.nativeLiveSummary.observe(event, this.registration.spec.kiloSessionId);
+              this.nativeLiveSummary.observe(
+                event,
+                this.registration.spec.kiloSessionId,
+                conversationMessage
+              );
             if (receiptKey !== undefined) this.ctx.storage.kv.put(receiptKey, index + 1);
             return persisted;
           })

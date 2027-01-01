@@ -455,6 +455,54 @@ describe('boundIngestEvent', () => {
     });
   });
 
+  it('keeps opaque conversation records by reference when bounding oversized events', () => {
+    const opaqueInput = { command: 'pnpm test', nested: { deep: true } };
+    const metadata = { sessionId: 'ses_child' };
+    const boundedMessage = boundIngestEvent({
+      type: 'conversation.message.updated',
+      properties: {
+        sessionID,
+        source,
+        message: {
+          id: 'msg_1',
+          type: 'assistant',
+          time: { created: 2 },
+          content: [
+            {
+              type: 'tool',
+              id: 'call_1',
+              name: 'shell',
+              state: { status: 'completed', input: opaqueInput, metadata },
+            },
+          ],
+        },
+        extra: huge,
+      },
+    });
+    expect(boundedMessage).not.toBeNull();
+    const message = boundedMessage!.properties.message as {
+      content: Array<{ state: { input: unknown; metadata: unknown } }>;
+    };
+    expect(message.content[0]?.state.input).toBe(opaqueInput);
+    expect(message.content[0]?.state.metadata).toBe(metadata);
+    expect(boundedMessage!.properties).not.toHaveProperty('extra');
+
+    const eventData = { sessionID };
+    const boundedEvent = boundIngestEvent({
+      type: 'conversation.event',
+      properties: {
+        sessionID,
+        source: { version: 'v2' },
+        event: { id: 'evt_1', type: 'session.status', data: eventData },
+        extra: huge,
+      },
+    });
+    expect(boundedEvent).not.toBeNull();
+    const event = boundedEvent!.properties.event as { data: unknown };
+    expect(event.data).toBe(eventData);
+    expect(boundedEvent!.properties).not.toHaveProperty('extra');
+  });
+
   it('forwards the slimmed form of an oversized part update', () => {
     const bounded = boundIngestEvent({
       type: 'message.part.updated',

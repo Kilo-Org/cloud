@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
+  kilo2ConversationEventSchema,
+  kilo2EventSchema,
+  kilo2MessageSchema,
+  kilo2PermissionSchema,
+} from '@kilocode/session-ingest-contracts';
+import {
   storedConversationMessagePayloadSchema,
   storedConversationMessageSchema,
   storedEventEnvelopeSchema,
@@ -185,5 +191,100 @@ describe('stored session event payload schemas', () => {
         partID: 42,
       }).success
     ).toBe(false);
+  });
+});
+
+describe('opaque native conversation records', () => {
+  const opaqueInput = { command: 'pnpm test', nested: { deep: true } };
+  const opaqueMetadata = { diff: 'large', sessionId: 'ses_child' };
+  const message = {
+    id: 'msg_1',
+    type: 'assistant',
+    time: { created: 1 },
+    content: [
+      {
+        type: 'tool',
+        id: 'call_1',
+        name: 'shell',
+        state: { status: 'completed', input: opaqueInput, metadata: opaqueMetadata },
+      },
+    ],
+  };
+
+  it('validates opaque records in place without cloning', () => {
+    const parsed = kilo2MessageSchema.parse(message);
+    const state = parsed.content?.[0]?.state;
+    expect(state?.input).toBe(opaqueInput);
+    expect(state?.metadata).toBe(opaqueMetadata);
+
+    const permissionMetadata = { scope: 'workspace' };
+    expect(
+      kilo2PermissionSchema.parse({
+        id: 'perm_1',
+        sessionID: 'ses_contracts',
+        action: 'read',
+        resources: [],
+        metadata: permissionMetadata,
+      }).metadata
+    ).toBe(permissionMetadata);
+
+    const eventData = { sessionID: 'ses_contracts', value: 1 };
+    expect(
+      kilo2EventSchema.parse({ id: 'evt_1', type: 'session.status', data: eventData }).data
+    ).toBe(eventData);
+
+    const conversationData = { sessionID: 'ses_contracts', value: 2 };
+    const conversationEvent = kilo2ConversationEventSchema.parse({
+      sessionID: 'ses_contracts',
+      source: { version: 'v2' },
+      event: { id: 'evt_2', type: 'session.status', data: conversationData },
+    });
+    expect(conversationEvent.event.data).toBe(conversationData);
+  });
+
+  it('accepts string tool input and rejects non-object opaque records', () => {
+    const messageWithState = (state: Record<string, unknown>) => ({
+      id: 'msg_1',
+      type: 'assistant',
+      time: { created: 1 },
+      content: [{ type: 'tool', id: 'call_1', name: 'shell', state }],
+    });
+    expect(
+      kilo2MessageSchema.safeParse(messageWithState({ status: 'completed', input: 'echo ok' }))
+        .success
+    ).toBe(true);
+
+    for (const malformed of [null, [], 42, true, 'text']) {
+      expect(
+        kilo2MessageSchema.safeParse(
+          messageWithState({ status: 'completed', input: 'echo ok', metadata: malformed })
+        ).success
+      ).toBe(false);
+      expect(
+        kilo2PermissionSchema.safeParse({
+          id: 'perm_1',
+          sessionID: 'ses_contracts',
+          action: 'read',
+          resources: [],
+          metadata: malformed,
+        }).success
+      ).toBe(false);
+      expect(
+        kilo2EventSchema.safeParse({ id: 'evt_1', type: 'session.status', data: malformed }).success
+      ).toBe(false);
+      expect(
+        kilo2ConversationEventSchema.safeParse({
+          sessionID: 'ses_contracts',
+          source: { version: 'v2' },
+          event: { id: 'evt_1', type: 'session.status', data: malformed },
+        }).success
+      ).toBe(false);
+    }
+    for (const malformed of [null, [], 42, true]) {
+      expect(
+        kilo2MessageSchema.safeParse(messageWithState({ status: 'completed', input: malformed }))
+          .success
+      ).toBe(false);
+    }
   });
 });

@@ -30,6 +30,15 @@ export const storedConversationMessagePayloadSchema = z.object({
   ...conversationMessageFields,
 });
 
+/** Decode one stored native conversation row through its payload schema once. */
+export function parseStoredConversationMessagePayload(payload: string) {
+  try {
+    return storedConversationMessagePayloadSchema.safeParse(JSON.parse(payload)).data;
+  } catch {
+    return undefined;
+  }
+}
+
 // v1 `message.updated` info. Readers stay tolerant of partial legacy payloads;
 // writers apply the stricter id/session constraints through the write schema.
 const storedMessageInfoFields = {

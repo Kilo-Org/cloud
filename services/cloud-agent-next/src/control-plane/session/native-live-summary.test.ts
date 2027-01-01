@@ -1,5 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { Kilo2Message } from '@kilocode/session-ingest-contracts';
+import {
+  kilo2ConversationMessageSchema,
+  type Kilo2Message,
+} from '@kilocode/session-ingest-contracts';
 import {
   createNativeLiveSummary,
   EMPTY_NATIVE_LIVE_SUMMARY_STATE,
@@ -202,6 +205,52 @@ describe('native live summary', () => {
     summary.observe(status(root, 'busy'), root);
     expect(summary.settled('busy')).toEqual({
       step: null,
+      plan: null,
+      changes: null,
+      failure: null,
+    });
+  });
+
+  it('folds a pre-parsed root message without parsing it again', () => {
+    const values = new Map<string, unknown>();
+    const storage = {
+      kv: {
+        get: (key: string) => values.get(key),
+        put: (key: string, value: unknown) => {
+          values.set(key, structuredClone(value));
+        },
+        delete: (key: string) => values.delete(key),
+      },
+    } as Pick<DurableObjectStorage, 'kv'>;
+    const summary = createNativeLiveSummary(storage);
+    const root = 'ses_root';
+    const event = {
+      type: 'conversation.message.updated',
+      properties: {
+        sessionID: root,
+        source: {
+          version: 'v2',
+          session: {
+            id: root,
+            location: { directory: '/workspace' },
+            time: { created: 1, updated: 2 },
+          },
+        },
+        message: assistant([tool('edit', 'running', { filePath: 'a.ts' })]),
+      },
+    };
+    const parsed = kilo2ConversationMessageSchema.parse(event.properties);
+    const parseSpy = vi.spyOn(kilo2ConversationMessageSchema, 'safeParse');
+    try {
+      summary.observe(event, root, parsed);
+      expect(parseSpy).not.toHaveBeenCalled();
+      summary.observe(event, root, { ...parsed, sessionID: 'ses_child' });
+      expect(parseSpy).not.toHaveBeenCalled();
+    } finally {
+      parseSpy.mockRestore();
+    }
+    expect(summary.settled('busy')).toEqual({
+      step: { verb: 'editing', target: 'a.ts' },
       plan: null,
       changes: null,
       failure: null,

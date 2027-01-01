@@ -8,6 +8,7 @@ import {
   sessionLiveSummaryChanged,
   sessionLiveSummarySchema,
   sessionLiveToolStep,
+  type Kilo2ConversationMessage,
   type Kilo2Message,
   type PublishCloudAgentSessionStatusParams,
   type SessionLiveFailureKind,
@@ -131,7 +132,8 @@ export function createNativeLiveSummary(storage: Pick<DurableObjectStorage, 'kv'
      */
     observe(
       event: { type: string; properties: Record<string, unknown> },
-      rootKiloSessionId: string
+      rootKiloSessionId: string,
+      parsedMessage?: Kilo2ConversationMessage
     ): void {
       if (event.type === 'session.status') {
         const parsed = nativeStatusSchema.safeParse(event.properties);
@@ -144,12 +146,17 @@ export function createNativeLiveSummary(storage: Pick<DurableObjectStorage, 'kv'
         return;
       }
       if (event.type !== 'conversation.message.updated') return;
-      const parsed = kilo2ConversationMessageSchema.safeParse(event.properties);
-      if (!parsed.success || parsed.data.sessionID !== rootKiloSessionId) return;
+      let parsed = parsedMessage;
+      if (parsed === undefined) {
+        const result = kilo2ConversationMessageSchema.safeParse(event.properties);
+        if (!result.success) return;
+        parsed = result.data;
+      }
+      if (parsed.sessionID !== rootKiloSessionId) return;
       const previous = current();
       const next = foldNativeLiveSummary(
         previous ?? EMPTY_NATIVE_LIVE_SUMMARY_STATE,
-        parsed.data.message
+        parsed.message
       );
       if (
         previous === undefined ||

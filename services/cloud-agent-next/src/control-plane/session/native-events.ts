@@ -1,6 +1,9 @@
 import { utf8ByteLength } from '@kilocode/app-shared/cloud-agent';
 import { autoCommitRecordSchema } from '@kilocode/worker-utils/cloud-agent-commits';
-import { getMessageItemIdentity } from '@kilocode/session-ingest-contracts';
+import {
+  getMessageItemIdentity,
+  type Kilo2ConversationMessage,
+} from '@kilocode/session-ingest-contracts';
 import { z } from 'zod';
 import {
   autocommitEntityId,
@@ -79,6 +82,8 @@ export function persistSessionEvent(input: {
    * the stored part, but its text is not durable yet, so a feed waiter must coalesce it.
    */
   onBuffered?: () => void;
+  /** Receives the single parsed payload of a persisted native message update. */
+  onConversationMessage?: (message: Kilo2ConversationMessage) => void;
 }): StoredEvent | null {
   if (input.event.type.startsWith('conversation.')) return persistConversationEvent(input);
   const { queries, seed = false } = input;

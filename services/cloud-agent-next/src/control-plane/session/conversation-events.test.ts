@@ -3,7 +3,11 @@ import { jsonStringUtf8ByteLength } from '@kilocode/app-shared/cloud-agent';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import { expect, it, onTestFinished, vi } from 'vitest';
-import { KILO2_IDENTIFIER_MAX_LENGTH } from '@kilocode/session-ingest-contracts';
+import {
+  KILO2_IDENTIFIER_MAX_LENGTH,
+  kilo2ConversationMessageSchema,
+  type Kilo2ConversationMessage,
+} from '@kilocode/session-ingest-contracts';
 import type { SandboxControlSessionEventInput } from '../../sandbox-session/sandbox-control-event.js';
 import { MAX_INGEST_EVENT_BYTES, slimPersistedKilocodeEvent } from '../../shared/ingest-frame.js';
 import {
@@ -73,8 +77,21 @@ async function fixture() {
     sqlite,
     statements,
     partText,
-    publish: (event: SandboxControlSessionEventInput, seed = false, onBuffered?: () => void) =>
-      persistSessionEvent({ sessionId, queries, partText, event, seed, onBuffered }),
+    publish: (
+      event: SandboxControlSessionEventInput,
+      seed = false,
+      onBuffered?: () => void,
+      onConversationMessage?: (message: Kilo2ConversationMessage) => void
+    ) =>
+      persistSessionEvent({
+        sessionId,
+        queries,
+        partText,
+        event,
+        seed,
+        onBuffered,
+        onConversationMessage,
+      }),
   };
 }
 
@@ -767,6 +784,84 @@ it('invalidates a warm buffered row when a full message update replaces it', asy
   expect(partText.get('message/msg_invalidate', 'message')?.properties.message.content).toEqual([
     { type: 'text', text: 'Replacement extended' },
   ]);
+});
+
+it('parses a native message update once and forwards the parsed value for live summary folding', async () => {
+  const { queries, publish } = await fixture();
+  publish(assistantUpdate('msg_parse_once', 'Earlier activity', userMessageId));
+  const input = { command: 'pnpm test', nested: { deep: true } };
+  const received: Kilo2ConversationMessage[] = [];
+  const parseSpy = vi.spyOn(kilo2ConversationMessageSchema, 'safeParse');
+  try {
+    const stored = publish(
+      {
+        type: 'conversation.message.updated',
+        properties: {
+          sessionID: kiloSessionId,
+          source: { ...source, session: { ...source.session, id: kiloSessionId } },
+          message: {
+            id: 'msg_parse_once',
+            type: 'assistant',
+            time: { created: 2 },
+            content: [
+              {
+                type: 'tool',
+                id: 'call_once',
+                name: 'shell',
+                state: { status: 'completed', input, metadata: { nested: true } },
+              },
+            ],
+          },
+        },
+      },
+      false,
+      undefined,
+      message => received.push(message)
+    );
+
+    expect(stored).not.toBeNull();
+    expect(parseSpy).toHaveBeenCalledTimes(1);
+    expect(received).toHaveLength(1);
+    expect(received[0]?.message.id).toBe('msg_parse_once');
+    expect(received[0]?.message.content?.[0]?.state?.input).toBe(input);
+    const row = queries.findByEntityId('message/msg_parse_once');
+    expect(JSON.parse(row?.payload ?? 'null')).toMatchObject({
+      properties: { parentID: userMessageId },
+    });
+  } finally {
+    parseSpy.mockRestore();
+  }
+});
+
+it('does not forward synthesized conversation message rows to the live summary fold', async () => {
+  const { publish } = await fixture();
+  const received: Kilo2ConversationMessage[] = [];
+  publish(assistantUpdate('msg_synthesized_source', 'Hello'));
+  const stored = publish(
+    {
+      type: 'conversation.event',
+      properties: {
+        sessionID: kiloSessionId,
+        source: { version: 'v2' },
+        event: {
+          id: 'evt_synthesized_done',
+          type: 'session.text.done',
+          data: {
+            sessionID: kiloSessionId,
+            assistantMessageID: 'msg_synthesized_source',
+            ordinal: 0,
+            text: 'Hello world',
+          },
+        },
+      },
+    },
+    false,
+    undefined,
+    message => received.push(message)
+  );
+
+  expect(stored).not.toBeNull();
+  expect(received).toHaveLength(0);
 });
 
 it('reports a buffered native text delta before its text is stored', async () => {

@@ -5,6 +5,7 @@ import {
   kilo2ConversationEventSchema,
   kilo2ConversationMessageSchema,
   kilo2ConversationSourceSchema,
+  type Kilo2ConversationMessage,
 } from '@kilocode/session-ingest-contracts';
 import {
   publicEventProperties,
@@ -14,7 +15,7 @@ import { isWithinIngestEventLimit } from '../../shared/ingest-frame.js';
 import type { StoredEvent } from '../../websocket/types.js';
 import type { SessionEventQueries } from './event-queries.js';
 import type { BufferedMessageText, PartTextBuffer } from './part-text-buffer.js';
-import { storedConversationMessagePayloadSchema } from './stored-event-payload.js';
+import { parseStoredConversationMessagePayload } from './stored-event-payload.js';
 
 const textEventSchema = z.object({
   assistantMessageID: z.string().max(KILO2_IDENTIFIER_MAX_LENGTH),
@@ -31,6 +32,8 @@ export function persistConversationEvent(input: {
   partText: PartTextBuffer;
   /** Called when a native text delta only extends the buffer, so the feed coalesces it. */
   onBuffered?: () => void;
+  /** Receives the single parsed payload of a persisted native message update. */
+  onConversationMessage?: (message: Kilo2ConversationMessage) => void;
 }): StoredEvent | null {
   const { event, queries, sessionId } = input;
   const timestamp = Date.now();
@@ -38,6 +41,7 @@ export function persistConversationEvent(input: {
   let liveProperties = publicEventProperties(event);
   let properties: Record<string, unknown> = liveProperties;
   let type = event.type;
+  let conversationMessage: Kilo2ConversationMessage | undefined;
   const stored = (id: number, cursor: number): StoredEvent => ({
     id,
     execution_id: '',
@@ -60,6 +64,7 @@ export function persistConversationEvent(input: {
   } else if (type === 'conversation.message.updated') {
     const parsed = kilo2ConversationMessageSchema.safeParse(properties);
     if (!parsed.success) return null;
+    conversationMessage = parsed.data;
     entityId = getMessageItemIdentity(parsed.data.message.id);
     properties = parsed.data;
     liveProperties = publicEventProperties({ ...event, properties: parsed.data });
@@ -165,6 +170,7 @@ export function persistConversationEvent(input: {
   });
   // This full write supersedes any warm pre-flush row for the same entity.
   input.partText.delete(entityId);
+  if (conversationMessage !== undefined) input.onConversationMessage?.(conversationMessage);
   return stored(written.id, written.cursor);
 }
 
@@ -175,13 +181,8 @@ function payload(name: string, data: Record<string, unknown>) {
 function readStoredMessage(queries: SessionEventQueries, entityId: string) {
   const previous = queries.findByEntityId(entityId);
   if (previous === null) return undefined;
-  try {
-    const parsed = storedConversationMessagePayloadSchema.safeParse(JSON.parse(previous.payload));
-
-    return parsed.success ? { id: previous.id, properties: parsed.data.properties } : undefined;
-  } catch {
-    return undefined;
-  }
+  const parsed = parseStoredConversationMessagePayload(previous.payload);
+  return parsed === undefined ? undefined : { id: previous.id, properties: parsed.properties };
 }
 
 /**

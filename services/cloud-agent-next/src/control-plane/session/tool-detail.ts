@@ -1,6 +1,5 @@
 import {
   getMessageItemIdentity,
-  kilo2ConversationMessageSchema,
   sessionIdSchema,
   toolPartDetailRequestSchema,
   type CloudToolPartDetailWire,
@@ -11,6 +10,7 @@ import { readConversationSource } from './conversation-history.js';
 import type { SessionEventQueries } from './event-queries.js';
 import { MAX_SESSION_PAGE_BYTES } from './history.js';
 import { readNativeEventPayload } from './native-events.js';
+import { parseStoredConversationMessagePayload } from './stored-event-payload.js';
 
 /** Complete tool details never exceed the history page's hard cap. */
 export const MAX_TOOL_DETAIL_BYTES = MAX_SESSION_PAGE_BYTES;
@@ -56,25 +56,21 @@ export function readToolPartDetail(input: {
     row !== null && row.session_id === sessionId && row.mutation_cursor != null;
   const messageRow = queries.findByEntityId(getMessageItemIdentity(messageId));
   if (!owned(messageRow) || messageRow === null) return { kind: 'not_found' };
-  const messagePayload = readNativeEventPayload(messageRow.payload);
 
   const source = readConversationSource({ queries, kiloSessionId });
   if (source !== undefined) {
-    if (input.callId === undefined || messagePayload?.type !== 'conversation.message.updated')
-      return { kind: 'not_found' };
-    const parsed = kilo2ConversationMessageSchema.safeParse(messagePayload.properties);
-    if (
-      !parsed.success ||
-      parsed.data.sessionID !== kiloSessionId ||
-      parsed.data.message.id !== messageId
-    )
+    if (input.callId === undefined) return { kind: 'not_found' };
+    const storedMessage = parseStoredConversationMessagePayload(messageRow.payload);
+    if (storedMessage === undefined) return { kind: 'not_found' };
+    const parsed = storedMessage.properties;
+    if (parsed.sessionID !== kiloSessionId || parsed.message.id !== messageId)
       return { kind: 'not_found' };
     const revision = messageRow.mutation_cursor ?? 0;
-    const content = parsed.data.message.content ?? [];
+    const content = parsed.message.content ?? [];
     const index = content.findIndex(item => item.type === 'tool' && item.id === input.callId);
     if (index < 0) return { kind: 'not_found' };
     // Only the requested call is complete; sibling tools stay previews.
-    const projected = projectKilo2MessageForDisplay(parsed.data.message, revision) as {
+    const projected = projectKilo2MessageForDisplay(parsed.message, revision) as {
       content: unknown[];
     };
     const message = {
@@ -88,10 +84,11 @@ export function readToolPartDetail(input: {
       source,
       revision,
       message,
-      ...(parsed.data.parentID ? { parentID: parsed.data.parentID } : {}),
+      ...(parsed.parentID ? { parentID: parsed.parentID } : {}),
     });
   }
 
+  const messagePayload = readNativeEventPayload(messageRow.payload);
   if (messagePayload?.type !== 'message.updated') return { kind: 'not_found' };
   const info = v1MessageInfoSchema.safeParse(messagePayload.properties.info);
   if (!info.success || info.data.id !== messageId || info.data.sessionID !== kiloSessionId)

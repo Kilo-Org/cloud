@@ -1,11 +1,15 @@
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
-import { describe, expect, it, onTestFinished } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import migrations from './drizzle/migrations.js';
 import { createSessionEventQueries } from './event-queries.js';
 import type { SessionMessage } from './messages.js';
 import { events } from './sqlite-schema.js';
+import {
+  storedConversationMessagePayloadSchema,
+  storedEventEnvelopeSchema,
+} from './stored-event-payload.js';
 import { readTurnDigest } from './turn-reads.js';
 
 const sessionId = 'workspace_turn_reads';
@@ -434,6 +438,62 @@ describe('readTurnDigest', () => {
         expect(plan.some(detail => detail.includes('events_entity_id_unique'))).toBe(false);
         expect(plan.some(detail => detail === 'SCAN events')).toBe(false);
       }
+    }
+  });
+
+  it('decodes each stored native message row once and omits rows with another event literal', async () => {
+    const { insertNativeMessage, read, db } = await fixture();
+    insertNativeMessage({ messageId: 'msg_start', role: 'user', text: 'turn start', created: 10 });
+    insertNativeMessage({
+      messageId: 'msg_a1',
+      role: 'assistant',
+      text: 'inside turn',
+      created: 11,
+      parentID: 'msg_start',
+    });
+    db.insert(events)
+      .values({
+        execution_id: '',
+        session_id: sessionId,
+        stream_event_type: 'kilocode',
+        payload: JSON.stringify({
+          type: 'conversation.message.updated',
+          event: 'message.updated',
+          properties: {
+            sessionID: kiloSessionId,
+            source: {
+              version: 'v2',
+              session: {
+                id: kiloSessionId,
+                location: { directory: '/workspace/app' },
+                time: { created: 1, updated: 2 },
+              },
+            },
+            message: {
+              id: 'msg_bad_literal',
+              type: 'assistant',
+              time: { created: 12, completed: 13 },
+              content: [{ type: 'text', text: 'wrong literal' }],
+            },
+            parentID: 'msg_start',
+          },
+        }),
+        timestamp: 12,
+        entity_id: 'message/msg_bad_literal',
+        mutation_cursor: 99,
+      })
+      .run();
+
+    const payloadParse = vi.spyOn(storedConversationMessagePayloadSchema, 'safeParse');
+    const envelopeParse = vi.spyOn(storedEventEnvelopeSchema, 'safeParse');
+    try {
+      const { digest } = read({ messageId: 'msg_start' });
+      expect(digest.text.split('\n')).toEqual(['user: turn start', 'agent: inside turn']);
+      expect(payloadParse).toHaveBeenCalledTimes(3);
+      expect(envelopeParse).not.toHaveBeenCalled();
+    } finally {
+      payloadParse.mockRestore();
+      envelopeParse.mockRestore();
     }
   });
 

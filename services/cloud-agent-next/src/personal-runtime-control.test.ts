@@ -1,7 +1,7 @@
 import { trpcServer } from '@hono/trpc-server';
+import type { WorkerDb } from '@kilocode/db/client';
 import { PERSONAL_RUNTIME_CONTROL_SCOPES } from '@kilocode/uts-contracts';
 import { queryPersonalRuntimeControlTarget } from '@kilocode/worker-utils/cloud-agent-session-access';
-import { findKiloUserPepper } from '@kilocode/worker-utils/kilo-token-auth';
 import {
   createUtsFixture,
   FIXTURE_REVOKED_SESSION,
@@ -17,13 +17,18 @@ import { CurrentSessionMetadataSchema } from './persistence/session-metadata.js'
 import { router } from './router/auth.js';
 import { createSessionManagementHandlers } from './router/handlers/session-management.js';
 import { createSessionQuestionHandlers } from './router/handlers/session-questions.js';
-import { validatePersonalRuntimeControl } from './personal-runtime-control.js';
+import {
+  admitPersonalRuntimeControl,
+  validatePersonalRuntimeControl,
+} from './personal-runtime-control.js';
 import type { Env } from './types.js';
 
+const dbMocks = vi.hoisted(() => ({ getWorkerDb: vi.fn() }));
+
+vi.mock('@kilocode/db/client', () => ({ getWorkerDb: dbMocks.getWorkerDb }));
 vi.mock('@kilocode/worker-utils/cloud-agent-session-access', () => ({
   queryPersonalRuntimeControlTarget: vi.fn(),
 }));
-vi.mock('@kilocode/worker-utils/kilo-token-auth', () => ({ findKiloUserPepper: vi.fn() }));
 
 const sessionId = 'workspace_11111111-1111-4111-8111-111111111111';
 const otherSessionId = 'workspace_22222222-2222-4222-8222-222222222222';
@@ -118,7 +123,7 @@ function fixture(worktreeId: string | null = target.worktreeId) {
         UTS_FEED: signed.feed,
         NEXTAUTH_SECRET: { get: legacySecret },
         KILOCODE_BACKEND_BASE_URL: 'http://127.0.0.1:3000',
-        HYPERDRIVE: { connectionString: 'postgres://fixture' },
+        HYPERDRIVE: { connectionString: 'postgres://example.test/db' },
         SANDBOX_SESSION: { idFromName: (name: string) => name, get: () => control },
       } as unknown as Env,
       {
@@ -142,9 +147,35 @@ function fixture(worktreeId: string | null = target.worktreeId) {
   };
 }
 
+type AccountRow = { blocked_at: string | null; blocked_reason: string | null };
+
+function fakeDb(accounts: Array<AccountRow | null> = []) {
+  const queue = [...accounts];
+  const fallback: AccountRow = { blocked_at: null, blocked_reason: null };
+  const selections: Record<string, unknown>[] = [];
+  const select = vi.fn((selection: Record<string, unknown>) => {
+    selections.push(selection);
+    const chain: Record<string, unknown> = {};
+    chain.from = () => chain;
+    chain.where = () => chain;
+    chain.limit = () => {
+      const row = queue.length > 0 ? queue.shift() : fallback;
+      return Promise.resolve(row === null || row === undefined ? [] : [row]);
+    };
+    chain.then = (resolve: (rows: unknown[]) => unknown, reject?: (error: unknown) => unknown) =>
+      Promise.resolve([]).then(resolve, reject);
+    return chain;
+  });
+  return { db: { select } as unknown as WorkerDb, select, selections };
+}
+
+let accountDb = fakeDb();
+
 beforeEach(() => {
   vi.clearAllMocks();
-  vi.mocked(findKiloUserPepper).mockResolvedValue({ pepper: null, blocked: false });
+  accountDb = fakeDb();
+  dbMocks.getWorkerDb.mockReset();
+  dbMocks.getWorkerDb.mockReturnValue(accountDb.db);
   vi.mocked(queryPersonalRuntimeControlTarget).mockResolvedValue(target);
 });
 
@@ -153,15 +184,43 @@ it('cancels the queued message on the canonical runtime without supplying a lega
   const response = await call(await mint());
   expect(response.status).toBe(200);
   expect(await response.json()).toMatchObject({ result: { data: { dropped: true } } });
-  expect(queryPersonalRuntimeControlTarget).toHaveBeenCalledWith(
-    expect.anything(),
-    owner,
-    sessionId
-  );
+  const db = dbMocks.getWorkerDb.mock.results[0]?.value;
+  expect(dbMocks.getWorkerDb).toHaveBeenCalledExactlyOnceWith('postgres://example.test/db', {
+    connectionTimeoutMillis: 2_000,
+    query_timeout: 2_000,
+  });
+  expect(queryPersonalRuntimeControlTarget).toHaveBeenCalledExactlyOnceWith(db, owner, sessionId);
+  expect(Object.keys(accountDb.selections[0] ?? {})).toEqual(['blocked_at', 'blocked_reason']);
   expect(cancelQueuedMessage).toHaveBeenCalledExactlyOnceWith(messageId);
   expect(legacyContext).toHaveBeenCalledExactlyOnceWith(undefined);
   expect(legacySecret).not.toHaveBeenCalled();
 });
+
+it.each([
+  ['missing', null],
+  ['blocked by timestamp', { blocked_at: '2027-01-01T00:00:00.000Z', blocked_reason: null }],
+  ['blocked by reason', { blocked_at: null, blocked_reason: 'account closed' }],
+] as const)(
+  'returns 401 for a %s account without target lookup or mutation',
+  async (_, account) => {
+    const { call, cancelQueuedMessage, getMetadata, legacySecret } = fixture();
+    accountDb = fakeDb([account]);
+    dbMocks.getWorkerDb.mockReturnValue(accountDb.db);
+    const response = await call(await mint());
+    expect(response.status).toBe(401);
+    expect(await response.json()).toMatchObject({
+      error: { message: 'Invalid or expired token' },
+    });
+    expect(dbMocks.getWorkerDb).toHaveBeenCalledExactlyOnceWith('postgres://example.test/db', {
+      connectionTimeoutMillis: 2_000,
+      query_timeout: 2_000,
+    });
+    expect(queryPersonalRuntimeControlTarget).not.toHaveBeenCalled();
+    expect(getMetadata).not.toHaveBeenCalled();
+    expect(cancelQueuedMessage).not.toHaveBeenCalled();
+    expect(legacySecret).not.toHaveBeenCalled();
+  }
+);
 
 it('cancels on an owned standalone root but refuses a foreign standalone owner', async () => {
   const { call, cancelQueuedMessage, getMetadata } = fixture(null);
@@ -401,7 +460,7 @@ function metadata(overrides: Record<string, unknown> = {}) {
 function runtimeControlEnv(getMetadata: ReturnType<typeof vi.fn>) {
   return {
     ENVIRONMENT: 'development',
-    HYPERDRIVE: { connectionString: 'postgres://fixture' },
+    HYPERDRIVE: { connectionString: 'postgres://example.test/db' },
     SANDBOX_SESSION: { idFromName: (name: string) => name, get: () => ({ getMetadata }) },
   } as unknown as Env;
 }
@@ -433,6 +492,12 @@ it('starts the canonical target and metadata lookups concurrently', async () => 
     kiloUserId: owner,
     cloudAgentSessionId: sessionId,
   });
+  const db = dbMocks.getWorkerDb.mock.results[0]?.value;
+  expect(dbMocks.getWorkerDb).toHaveBeenCalledExactlyOnceWith('postgres://example.test/db', {
+    connectionTimeoutMillis: 2_000,
+    query_timeout: 2_000,
+  });
+  expect(queryPersonalRuntimeControlTarget).toHaveBeenCalledExactlyOnceWith(db, owner, sessionId);
 });
 
 it('preserves target error and refusal precedence while consuming metadata rejections', async () => {
@@ -478,4 +543,44 @@ it('preserves target error and refusal precedence while consuming metadata rejec
     code: 'SERVICE_UNAVAILABLE',
     cause: metadataError,
   });
+});
+
+function admissionContext() {
+  return {
+    env: {
+      ENVIRONMENT: 'development',
+      UTS_FEED: signed.feed,
+      HYPERDRIVE: { connectionString: 'postgres://example.test/db' },
+    },
+    req: { method: 'POST', header: () => undefined },
+  } as never;
+}
+
+const admissionUrl = new URL('https://example.test/trpc/cancelQueuedMessage');
+
+it('creates no database handle for refused or legacy admissions', async () => {
+  const context = admissionContext();
+  const refused = await admitPersonalRuntimeControl(
+    context,
+    await mint({ sid: FIXTURE_REVOKED_SESSION }),
+    admissionUrl
+  );
+  expect(refused).toBeInstanceOf(Response);
+  expect([401, 403]).toContain((refused as Response).status);
+  const legacy = await admitPersonalRuntimeControl(context, 'legacy-token', admissionUrl);
+  expect(legacy).toBeNull();
+  expect(dbMocks.getWorkerDb).not.toHaveBeenCalled();
+});
+
+it('propagates account database failures during admission', async () => {
+  const error = new Error('database unavailable');
+  dbMocks.getWorkerDb.mockReturnValue({
+    select: () => {
+      throw error;
+    },
+  });
+  await expect(
+    admitPersonalRuntimeControl(admissionContext(), await mint(), admissionUrl)
+  ).rejects.toBe(error);
+  expect(queryPersonalRuntimeControlTarget).not.toHaveBeenCalled();
 });

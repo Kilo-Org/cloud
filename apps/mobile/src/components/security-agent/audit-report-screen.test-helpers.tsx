@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- shared mounted-test harness and fixtures for the audit report suites. */
 // Test support for audit-report-screen.mounted.test.tsx,
 // audit-report-screen-evidence.mounted.test.tsx, and
 // audit-report-screen-timestamps.mounted.test.tsx: the module-mock harness, the
@@ -17,6 +18,7 @@ import { createElement, Fragment, type ReactNode } from 'react';
 import { act, TestRenderer } from '@/test/renderer';
 import { vi } from 'vitest';
 
+import type * as ReactQueryModule from '@tanstack/react-query';
 import type * as SecurityAgentModule from '@kilocode/app-shared/security-agent';
 import '@/i18n';
 import { AuditReportScreen } from './audit-report-screen';
@@ -24,7 +26,10 @@ import { AuditReportScreen } from './audit-report-screen';
 const hoisted = vi.hoisted(() => ({
   personalQueryOptions: vi.fn(),
   orgQueryOptions: vi.fn(),
+  personalEventsOptions: vi.fn(),
+  orgEventsOptions: vi.fn(),
   useQuery: vi.fn(),
+  useInfiniteQuery: vi.fn(),
   formatDate: vi.fn(String),
 }));
 
@@ -58,8 +63,11 @@ const flashListMock = vi.hoisted(
 
 export const personalQueryOptions = hoisted.personalQueryOptions;
 export const orgQueryOptions = hoisted.orgQueryOptions;
+export const personalEventsOptions = hoisted.personalEventsOptions;
+export const orgEventsOptions = hoisted.orgEventsOptions;
 export const formatDate = hoisted.formatDate;
 const useQuery = hoisted.useQuery;
+const useInfiniteQuery = hoisted.useInfiniteQuery;
 
 vi.mock('react-native', () => ({
   View: 'View',
@@ -72,11 +80,26 @@ vi.mock('@/components/ui/icons', () => ({
 }));
 vi.mock('@/lib/trpc', () => ({
   useTRPC: () => ({
-    securityAgent: { getAuditReport: { queryOptions: personalQueryOptions } },
-    organizations: { securityAgent: { getAuditReport: { queryOptions: orgQueryOptions } } },
+    securityAgent: {
+      getAuditReportSummary: { queryOptions: personalQueryOptions },
+      listAuditReportFindingEvents: { infiniteQueryOptions: personalEventsOptions },
+    },
+    organizations: {
+      securityAgent: {
+        getAuditReportSummary: { queryOptions: orgQueryOptions },
+        listAuditReportFindingEvents: { infiniteQueryOptions: orgEventsOptions },
+      },
+    },
   }),
 }));
-vi.mock('@tanstack/react-query', () => ({ useQuery: hoisted.useQuery }));
+vi.mock('@tanstack/react-query', async importOriginal => {
+  const actual = await importOriginal<typeof ReactQueryModule>();
+  return {
+    ...actual,
+    useQuery: hoisted.useQuery,
+    useInfiniteQuery: hoisted.useInfiniteQuery,
+  };
+});
 // Faithful mirror of the real classifier (covered by its own suite): only the
 // literal 'personal' scope is personal.
 vi.mock('@kilocode/app-shared/security-agent', async importOriginal => {
@@ -119,27 +142,35 @@ vi.mock('@/components/empty-state', () => ({
 }));
 vi.mock('@/components/query-error', () => ({ QueryError: 'QueryError' }));
 vi.mock('@/components/ui/button', () => ({ Button: 'Button' }));
-vi.mock('@/components/security-agent/collapsible-section', () => ({
+vi.mock('@/components/security-agent/collapsible-section', () => {
   // The real section resolves a function child inside its expanded branch; this
   // suite renders that body (host element kept, so findByType still sees it).
-  CollapsibleSection: (props: {
-    children: ReactNode | (() => ReactNode);
-    title: string;
-    expanded?: boolean;
-    onToggle?: () => void;
-    animateLayout?: boolean;
-  }) =>
-    createElement(
-      'CollapsibleSection',
-      {
-        title: props.title,
-        expanded: props.expanded,
-        onToggle: props.onToggle,
-        animateLayout: props.animateLayout,
-      },
-      typeof props.children === 'function' ? props.children() : props.children
-    ),
-}));
+  function renderBody(props: { children: ReactNode | (() => ReactNode); expanded?: boolean }) {
+    if (!props.expanded) {
+      return null;
+    }
+    return typeof props.children === 'function' ? props.children() : props.children;
+  }
+  return {
+    CollapsibleSection: (props: {
+      children: ReactNode | (() => ReactNode);
+      title: string;
+      expanded?: boolean;
+      onToggle?: () => void;
+      animateLayout?: boolean;
+    }) =>
+      createElement(
+        'CollapsibleSection',
+        {
+          title: props.title,
+          expanded: props.expanded,
+          onToggle: props.onToggle,
+          animateLayout: props.animateLayout,
+        },
+        renderBody(props)
+      ),
+  };
+});
 vi.mock('@/components/ui/skeleton', () => ({ Skeleton: 'Skeleton' }));
 vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
 vi.mock('@/components/tab-screen', () => ({
@@ -190,6 +221,8 @@ export function makeAuditFinding(overrides: Record<string, unknown> = {}) {
     deleted: false,
     sla: { status: 'unknown', deadline: null, reason: 'missing_recorded_deadline' },
     hasLegacySupplementalActivity: false,
+    firstOccurredAt: '2026-01-01T00:00:00.000Z',
+    eventCount: 1,
     events: [makeAuditEvent()],
     ...overrides,
   };
@@ -241,6 +274,27 @@ export function setQueryState(state: {
   });
 }
 
+export function defaultInfiniteQueryState(overrides: Record<string, unknown> = {}) {
+  return {
+    data: undefined,
+    isLoading: false,
+    isPending: false,
+    isPaused: false,
+    isError: false,
+    isFetchNextPageError: false,
+    isFetchingNextPage: false,
+    error: null,
+    refetch: vi.fn(),
+    fetchNextPage: vi.fn(),
+    hasNextPage: false,
+    ...overrides,
+  };
+}
+
+export function setInfiniteQueryState(overrides: Record<string, unknown> = {}) {
+  useInfiniteQuery.mockReturnValue(defaultInfiniteQueryState(overrides));
+}
+
 const mountedRenderers: R[] = [];
 
 export function renderScreen(scope: string): R {
@@ -266,6 +320,16 @@ export function unmountScreens(): void {
 
 export function findByType(root: I, type: string): I[] {
   return root.findAll(n => typeof n.type === 'string' && (n.type as string) === type);
+}
+
+export function expandFinding(root: I, title: string): void {
+  const section = findByType(root, 'CollapsibleSection').find(node => node.props.title === title);
+  if (!section) {
+    throw new Error(`no finding section titled ${title}`);
+  }
+  act(() => {
+    (section.props.onToggle as (() => void) | undefined)?.();
+  });
 }
 
 function isInstance(child: I | string): child is I {
@@ -300,7 +364,12 @@ export function useQueryEnabledFlags(): boolean[] {
 export function resetQueryMocks(): void {
   personalQueryOptions.mockClear();
   orgQueryOptions.mockClear();
+  personalEventsOptions.mockClear();
+  orgEventsOptions.mockClear();
   useQuery.mockClear();
   useQuery.mockReset();
+  useInfiniteQuery.mockClear();
+  useInfiniteQuery.mockReset();
+  useInfiniteQuery.mockImplementation(() => defaultInfiniteQueryState());
   formatDate.mockClear();
 }

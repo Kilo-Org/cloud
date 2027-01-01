@@ -5,6 +5,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import {
+  expandFinding,
   findByType,
   type I,
   makeAuditEvent,
@@ -12,6 +13,7 @@ import {
   makeReport,
   renderScreen,
   resetQueryMocks,
+  setInfiniteQueryState,
   setQueryState,
   unmountScreens,
 } from './audit-report-screen.test-helpers';
@@ -76,9 +78,15 @@ function summaryLabels(root: I): (string | undefined)[] {
     .map(node => node.props.accessibilityLabel);
 }
 
+const EVENTS_PAGE = {
+  pages: [{ status: 'ok', events: FINDING.events, nextCursor: null }],
+  pageParams: [undefined],
+};
+
 beforeEach(() => {
   resetQueryMocks();
   setQueryState({ data: { status: 'ok', report: evidenceReport() } });
+  setInfiniteQueryState({ data: EVENTS_PAGE });
 });
 
 afterEach(unmountScreens);
@@ -86,6 +94,7 @@ afterEach(unmountScreens);
 describe('AuditReportScreen evidence', () => {
   it('shows the reason and the confidence an auto-dismissal recorded', () => {
     const root = renderScreen('personal');
+    expandFinding(root.root, FINDING.title);
     const strings = textStrings(root.root);
 
     expect(strings).toContain('Reason: Vulnerable code is not used');
@@ -94,12 +103,14 @@ describe('AuditReportScreen evidence', () => {
 
   it('shows the confidence a finished analysis recorded', () => {
     const root = renderScreen('personal');
+    expandFinding(root.root, FINDING.title);
 
     expect(textStrings(root.root)).toContain('Confidence: Medium');
   });
 
   it('shows the previous and new value of a status and a severity change', () => {
     const root = renderScreen('personal');
+    expandFinding(root.root, FINDING.title);
     const strings = textStrings(root.root);
 
     expect(strings).toContain('Status: Open → Fixed');

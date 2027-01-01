@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- keeps the coalescing keys and invalidation routing together. */
 import {
   isPersonalSecurityScope,
   type SecurityQueryScope,
@@ -98,6 +99,7 @@ function personalCommandMetadataKeys(trpc: ReturnType<typeof useTRPC>): (readonl
     trpc.securityAgent.getCommandStatuses.queryKey(),
     trpc.securityAgent.getCommandStatus.queryKey(),
     trpc.securityAgent.listActiveCommands.queryKey(),
+    trpc.securityAgent.listAuditReportFindingEvents.queryKey(),
   ];
 }
 
@@ -106,6 +108,7 @@ function personalRecoveryMetadataKeys(trpc: ReturnType<typeof useTRPC>): (readon
     ...personalCommandMetadataKeys(trpc),
     trpc.securityAgent.getOrphanedRepositories.queryKey(),
     trpc.securityAgent.getAuditReport.queryKey(),
+    trpc.securityAgent.getAuditReportSummary.queryKey(),
   ];
 }
 
@@ -118,8 +121,10 @@ function organizationRecoveryMetadataKeys(
     agent.getCommandStatuses.queryKey(ownerInput),
     agent.getCommandStatus.queryKey(ownerInput),
     agent.listActiveCommands.queryKey(ownerInput),
+    agent.listAuditReportFindingEvents.queryKey(ownerInput),
     agent.getOrphanedRepositories.queryKey(ownerInput),
     agent.getAuditReport.queryKey(ownerInput),
+    agent.getAuditReportSummary.queryKey(ownerInput),
   ];
 }
 
@@ -132,6 +137,7 @@ function organizationVolatilePrefixKeys(trpc: ReturnType<typeof useTRPC>): (read
     agent.getCommandStatuses.queryKey(),
     agent.getCommandStatus.queryKey(),
     agent.listActiveCommands.queryKey(),
+    agent.listAuditReportFindingEvents.queryKey(),
   ];
 }
 
@@ -155,6 +161,7 @@ function organizationPrefixMetadataKeys(
     agent.getConfig.queryKey(),
     agent.getOrphanedRepositories.queryKey(),
     agent.getAuditReport.queryKey(),
+    agent.getAuditReportSummary.queryKey(),
   ];
 }
 

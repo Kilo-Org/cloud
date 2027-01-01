@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { i18n } from '@/i18n';
 import {
+  expandFinding,
   findByType,
   formatDate,
   type I,
@@ -14,6 +15,7 @@ import {
   makeReport,
   renderScreen,
   resetQueryMocks,
+  setInfiniteQueryState,
   setQueryState,
   unmountScreens,
 } from './audit-report-screen.test-helpers';
@@ -45,9 +47,13 @@ function timestampReport(
 
 function renderReport(
   findings: unknown[] = [FINDING],
-  owner: typeof PERSONAL_OWNER | typeof ORGANIZATION_OWNER = PERSONAL_OWNER
+  owner: typeof PERSONAL_OWNER | typeof ORGANIZATION_OWNER = PERSONAL_OWNER,
+  events: unknown[] = FINDING.events
 ): I {
   setQueryState({ data: { status: 'ok', report: timestampReport(findings, owner) } });
+  setInfiniteQueryState({
+    data: { pages: [{ status: 'ok', events, nextCursor: null }], pageParams: [undefined] },
+  });
   return renderScreen('personal').root;
 }
 
@@ -118,38 +124,34 @@ describe('AuditReportScreen timestamps and actor labels', () => {
 
   it('labels the event actor in the app language and keeps a named user verbatim', async () => {
     await i18n.changeLanguage('de');
-    const root = renderReport([
-      {
-        ...FINDING,
-        events: [
-          eventWithActor('system', {
-            type: 'system',
-            displayName: 'Kilo system',
-            masked: false,
-          }),
-          eventWithActor('admin', {
-            type: 'user',
-            id: '00000000-0000-0000-0000-000000000000',
-            displayName: 'Kilo Admin',
-            masked: true,
-            maskedKind: 'kilo_admin',
-          }),
-          // A response that predates `maskedKind` still gets a localized label.
-          eventWithActor('masked', {
-            type: 'user',
-            id: '00000000-0000-0000-0000-000000000000',
-            displayName: 'Masked user',
-            masked: true,
-          }),
-          eventWithActor('named', {
-            type: 'user',
-            id: 'customer-user',
-            displayName: 'Ada Lovelace',
-            masked: false,
-          }),
-        ],
-      },
+    const root = renderReport([FINDING], PERSONAL_OWNER, [
+      eventWithActor('system', {
+        type: 'system',
+        displayName: 'Kilo system',
+        masked: false,
+      }),
+      eventWithActor('admin', {
+        type: 'user',
+        id: '00000000-0000-0000-0000-000000000000',
+        displayName: 'Kilo Admin',
+        masked: true,
+        maskedKind: 'kilo_admin',
+      }),
+      // A response that predates `maskedKind` still gets a localized label.
+      eventWithActor('masked', {
+        type: 'user',
+        id: '00000000-0000-0000-0000-000000000000',
+        displayName: 'Masked user',
+        masked: true,
+      }),
+      eventWithActor('named', {
+        type: 'user',
+        id: 'customer-user',
+        displayName: 'Ada Lovelace',
+        masked: false,
+      }),
     ]);
+    expandFinding(root, FINDING.title);
 
     const prefix = '2026-01-01T00:00:00.000Z UTC · ';
     expect(renderedText(root).filter(line => line.startsWith(prefix))).toEqual([

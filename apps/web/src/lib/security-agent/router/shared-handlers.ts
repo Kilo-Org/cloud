@@ -56,9 +56,13 @@ import {
   type SecurityFindingWithRemediation,
 } from '@/lib/security-agent/db/security-remediation';
 import {
+  SecurityAgentAuditReportFindingEventsInputSchema,
   SecurityAgentAuditReportInputSchema,
   SecurityAgentAuditReportQueryError,
   getSecurityAgentAuditReport,
+  getSecurityAgentAuditReportSummary,
+  listSecurityAgentAuditReportFindingEvents,
+  type SecurityAgentAuditReportFindingEventsInput,
   type SecurityAgentAuditReportInput,
   type SecurityAgentAuditReportOwner,
 } from '@/lib/security-agent/db/security-audit-report';
@@ -375,14 +379,11 @@ async function logPlatformAdminAuditReportAccess(params: {
   });
 }
 
-async function assembleAuditReportResponse<TExtra>(params: {
+async function prepareAuditReportAccess<TExtra>(params: {
   ctx: AuditReportContext;
   input: SecurityAgentAuditReportInput & TExtra;
   deps: SecurityAgentDeps<TExtra>;
-}): Promise<
-  | { status: 'ok'; report: Awaited<ReturnType<typeof getSecurityAgentAuditReport>> }
-  | { status: 'query_failed'; message: 'Report query did not finish' }
-> {
+}): Promise<{ owner: SecurityAgentAuditReportOwner; unmaskActors: boolean }> {
   const owner = await resolveAuditReportOwner(
     params.ctx,
     params.deps.resolveOwner(params.ctx, params.input)
@@ -397,9 +398,9 @@ async function assembleAuditReportResponse<TExtra>(params: {
     canCallerReadStaffAuditActors(params.ctx.organizationAccess);
 
   if (unmaskActors) {
-    // `isRequestingUserKiloAdmin` below unmasks Kilo-admin and unattributed
-    // actors that a customer would see as "Kilo Admin"/"Masked user". Recorded
-    // before the query so an over-budget or failed report still attributes the
+    // `isRequestingUserKiloAdmin` unmask Kilo-admin and unattributed actors
+    // that a customer would see as "Kilo Admin"/"Masked user". Recorded before
+    // the query so an over-budget or failed report still attributes the
     // attempt; the DB-backed security audit log is written on success only.
     await recordKiloAdminElevation(params.ctx, {
       reason: 'security_agent_audit_report',
@@ -407,21 +408,119 @@ async function assembleAuditReportResponse<TExtra>(params: {
     });
   }
 
+  return { owner, unmaskActors };
+}
+
+async function logAuditReportAccessIfNeeded(params: {
+  ctx: AuditReportContext;
+  owner: SecurityAgentAuditReportOwner;
+  unmaskActors: boolean;
+  period: { start: string; endExclusive: string };
+}): Promise<void> {
+  if (!params.unmaskActors || params.owner.type !== 'organization') return;
+  await logPlatformAdminAuditReportAccess({
+    ctx: params.ctx,
+    organizationId: params.owner.id,
+    periodStart: params.period.start,
+    periodEndExclusive: params.period.endExclusive,
+  });
+}
+
+async function assembleAuditReportResponse<TExtra>(params: {
+  ctx: AuditReportContext;
+  input: SecurityAgentAuditReportInput & TExtra;
+  deps: SecurityAgentDeps<TExtra>;
+}): Promise<
+  | { status: 'ok'; report: Awaited<ReturnType<typeof getSecurityAgentAuditReport>> }
+  | { status: 'query_failed'; message: 'Report query did not finish' }
+> {
+  const { owner, unmaskActors } = await prepareAuditReportAccess(params);
+
   try {
     const report = await getSecurityAgentAuditReport({
       owner,
       input: params.input,
       isRequestingUserKiloAdmin: unmaskActors,
     });
-    if (unmaskActors) {
-      await logPlatformAdminAuditReportAccess({
-        ctx: params.ctx,
-        organizationId: owner.id,
-        periodStart: report.period.start,
-        periodEndExclusive: report.period.endExclusive,
-      });
-    }
+    await logAuditReportAccessIfNeeded({
+      ctx: params.ctx,
+      owner,
+      unmaskActors,
+      period: report.period,
+    });
     return { status: 'ok', report };
+  } catch (error) {
+    if (error instanceof SecurityAgentAuditReportQueryError) {
+      return { status: 'query_failed', message: 'Report query did not finish' };
+    }
+    throw error;
+  }
+}
+
+type AuditReportSummaryResult = Awaited<ReturnType<typeof getSecurityAgentAuditReportSummary>>;
+type AuditReportFindingEventsResult = Awaited<
+  ReturnType<typeof listSecurityAgentAuditReportFindingEvents>
+>;
+
+async function assembleAuditReportSummaryResponse<TExtra>(params: {
+  ctx: AuditReportContext;
+  input: SecurityAgentAuditReportInput & TExtra;
+  deps: SecurityAgentDeps<TExtra>;
+}): Promise<
+  | { status: 'ok'; report: AuditReportSummaryResult }
+  | { status: 'query_failed'; message: 'Report query did not finish' }
+> {
+  const { owner, unmaskActors } = await prepareAuditReportAccess(params);
+  try {
+    const report = await getSecurityAgentAuditReportSummary({
+      owner,
+      input: params.input,
+    });
+    await logAuditReportAccessIfNeeded({
+      ctx: params.ctx,
+      owner,
+      unmaskActors,
+      period: report.period,
+    });
+    return { status: 'ok', report };
+  } catch (error) {
+    if (error instanceof SecurityAgentAuditReportQueryError) {
+      return { status: 'query_failed', message: 'Report query did not finish' };
+    }
+    throw error;
+  }
+}
+
+async function assembleAuditReportFindingEventsResponse<TExtra>(params: {
+  ctx: AuditReportContext;
+  input: SecurityAgentAuditReportFindingEventsInput & TExtra;
+  deps: SecurityAgentDeps<TExtra>;
+}): Promise<
+  | {
+      status: 'ok';
+      events: AuditReportFindingEventsResult['events'];
+      nextCursor: AuditReportFindingEventsResult['nextCursor'];
+    }
+  | { status: 'query_failed'; message: 'Report query did not finish' }
+> {
+  const { owner, unmaskActors } = await prepareAuditReportAccess(params);
+  try {
+    const page = await listSecurityAgentAuditReportFindingEvents({
+      owner,
+      input: params.input,
+      isRequestingUserKiloAdmin: unmaskActors,
+    });
+    await logAuditReportAccessIfNeeded({
+      ctx: params.ctx,
+      owner,
+      unmaskActors,
+      period: page.period,
+    });
+    return {
+      status: 'ok',
+      events: page.events,
+      nextCursor: page.nextCursor,
+    };
   } catch (error) {
     if (error instanceof SecurityAgentAuditReportQueryError) {
       return { status: 'query_failed', message: 'Report query did not finish' };
@@ -2542,6 +2641,40 @@ export function createSecurityAgentHandlers<TExtra = {}>(deps: SecurityAgentDeps
         input: SecurityAgentAuditReportInput & TExtra;
       }) => {
         return assembleAuditReportResponse({
+          ctx,
+          input: rawInput,
+          deps,
+        });
+      },
+    },
+
+    getAuditReportSummary: {
+      inputSchema: SecurityAgentAuditReportInputSchema,
+      handler: async ({
+        ctx,
+        input: rawInput,
+      }: {
+        ctx: AuditReportContext;
+        input: SecurityAgentAuditReportInput & TExtra;
+      }) => {
+        return assembleAuditReportSummaryResponse({
+          ctx,
+          input: rawInput,
+          deps,
+        });
+      },
+    },
+
+    listAuditReportFindingEvents: {
+      inputSchema: SecurityAgentAuditReportFindingEventsInputSchema,
+      handler: async ({
+        ctx,
+        input: rawInput,
+      }: {
+        ctx: AuditReportContext;
+        input: SecurityAgentAuditReportFindingEventsInput & TExtra;
+      }) => {
+        return assembleAuditReportFindingEventsResponse({
           ctx,
           input: rawInput,
           deps,

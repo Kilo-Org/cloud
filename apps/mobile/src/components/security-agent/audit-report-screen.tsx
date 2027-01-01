@@ -5,7 +5,7 @@ import {
   SecurityAuditLogAction,
 } from '@kilocode/app-shared/security-agent';
 import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
-import { useQuery } from '@tanstack/react-query';
+import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { type TFunction } from 'i18next';
 import { memo, type ReactNode, useCallback, useMemo, useState } from 'react';
 import { FileText, ShieldOff } from '@/components/ui/icons';
@@ -29,20 +29,30 @@ import { TabScreenScrollView, useTabBarBottomPadding } from '@/components/tab-sc
 import { i18n } from '@/i18n';
 import { formatCalendarDate, formatDate } from '@/lib/format';
 import { SCREEN_BODY_CLASS, SCREEN_GUTTER_DP } from '@/lib/layout';
+import { hasRetentionBudget, withInfiniteRetention } from '@/lib/query/infinite-retention';
 import { useSideInsetMarginStyle } from '@/lib/screen-insets';
 import { useTRPC } from '@/lib/trpc';
 import { cn, parseTimestamp } from '@/lib/utils';
 
 type RouterOutputs = inferRouterOutputs<MobileRouter>;
-type AuditReportResponse = RouterOutputs['securityAgent']['getAuditReport'];
-type SecurityAgentAuditReport = Extract<AuditReportResponse, { status: 'ok' }>['report'];
-type SecurityFindingAuditSection = SecurityAgentAuditReport['findings'][number];
-type SecurityFindingAuditEvent = SecurityFindingAuditSection['events'][number];
+type AuditReportSummaryResponse = RouterOutputs['securityAgent']['getAuditReportSummary'];
+type SecurityAgentAuditReportSummary = Extract<
+  AuditReportSummaryResponse,
+  { status: 'ok' }
+>['report'];
+type SecurityFindingAuditSection = SecurityAgentAuditReportSummary['findings'][number];
+type AuditReportFindingEventsResponse =
+  RouterOutputs['securityAgent']['listAuditReportFindingEvents'];
+type SecurityFindingEventsPage = Extract<AuditReportFindingEventsResponse, { status: 'ok' }>;
+type SecurityFindingAuditEvent = SecurityFindingEventsPage['events'][number];
 type SecurityAgentAuditReportActor = SecurityFindingAuditEvent['actor'];
+type AuditReportCursor = NonNullable<SecurityFindingEventsPage['nextCursor']>;
 
-// Event rows paginate in memory so expanding a finding formats and mounts at
-// most one page of events, even when the server returned its 10,000-event cap.
+// Event rows paginate on the server in 20-row keyset pages; only an expanded
+// finding requests a page, so collapsing every finding fetches no events.
 const FINDING_EVENTS_PAGE_SIZE = 20;
+// Retained event pages per finding, bounded so long sessions stay small.
+const FINDING_EVENTS_MAX_PAGES = 5;
 
 const MASKED_ACTOR_LABEL_KEYS = {
   kilo_admin: 'securityAgent.auditReport.actorMaskedKiloAdmin',
@@ -131,11 +141,64 @@ function eventLabel(action: string, serverLabel: string): string {
 function useSecurityAgentAuditReport(scope: string) {
   const trpc = useTRPC();
   const personal = useQuery({
-    ...trpc.securityAgent.getAuditReport.queryOptions({}),
+    ...trpc.securityAgent.getAuditReportSummary.queryOptions({}),
     enabled: isPersonalSecurityScope(scope),
   });
   const organization = useQuery({
-    ...trpc.organizations.securityAgent.getAuditReport.queryOptions({ organizationId: scope }),
+    ...trpc.organizations.securityAgent.getAuditReportSummary.queryOptions({
+      organizationId: scope,
+    }),
+    enabled: !isPersonalSecurityScope(scope),
+  });
+  return isPersonalSecurityScope(scope) ? personal : organization;
+}
+
+function pageNextCursor(page: AuditReportFindingEventsResponse): AuditReportCursor | undefined {
+  if (page.status !== 'ok' || page.nextCursor === null) {
+    return undefined;
+  }
+  return page.nextCursor;
+}
+
+function pageEvents(page: AuditReportFindingEventsResponse): SecurityFindingAuditEvent[] {
+  return page.status === 'ok' ? page.events : [];
+}
+
+function useFindingEvents(
+  scope: string,
+  input: {
+    startDate: string;
+    endDate: string;
+    findingId: string;
+    limit: number;
+    dataThroughCursor: string;
+  }
+) {
+  const trpc = useTRPC();
+  const infiniteOptions = {
+    getNextPageParam: (
+      lastPage: AuditReportFindingEventsResponse,
+      pages: AuditReportFindingEventsResponse[]
+    ) =>
+      hasRetentionBudget(pages.length, FINDING_EVENTS_MAX_PAGES)
+        ? pageNextCursor(lastPage)
+        : undefined,
+  };
+  const personal = useInfiniteQuery({
+    ...withInfiniteRetention(
+      trpc.securityAgent.listAuditReportFindingEvents.infiniteQueryOptions(input, infiniteOptions),
+      FINDING_EVENTS_MAX_PAGES
+    ),
+    enabled: isPersonalSecurityScope(scope),
+  });
+  const organization = useInfiniteQuery({
+    ...withInfiniteRetention(
+      trpc.organizations.securityAgent.listAuditReportFindingEvents.infiniteQueryOptions(
+        { organizationId: scope, ...input },
+        infiniteOptions
+      ),
+      FINDING_EVENTS_MAX_PAGES
+    ),
     enabled: !isPersonalSecurityScope(scope),
   });
   return isPersonalSecurityScope(scope) ? personal : organization;
@@ -158,14 +221,14 @@ function AuditReportSkeleton() {
 // components are formatted as they are. The header and the empty state both
 // render these values through `periodUtc`, so neither can describe the window in
 // the reader's own calendar days without saying which zone it is.
-function reportPeriod(report: SecurityAgentAuditReport) {
+function reportPeriod(report: SecurityAgentAuditReportSummary) {
   return {
     start: formatDate(parseTimestamp(report.period.start), i18n.language, { timeZone: 'UTC' }),
     end: formatCalendarDate(report.period.displayEnd, i18n.language),
   };
 }
 
-function ReportHeader({ report }: Readonly<{ report: SecurityAgentAuditReport }>) {
+function ReportHeader({ report }: Readonly<{ report: SecurityAgentAuditReportSummary }>) {
   const { t } = useTranslation();
   const { start, end } = reportPeriod(report);
   const generatedAt = formatUtcTimestamp(report.generatedAt);
@@ -206,30 +269,85 @@ const AuditEventRow = memo(function AuditEventRow({
 const FindingEventsCard = memo(function FindingEventsCard({
   finding,
   meta,
+  scope,
+  period,
+  dataThroughCursor,
 }: Readonly<{
   finding: SecurityFindingAuditSection;
   meta: string;
+  scope: string;
+  period: { startDate: string; endDate: string };
+  dataThroughCursor: string;
 }>) {
   const { t } = useTranslation();
-  const [visibleCount, setVisibleCount] = useState(FINDING_EVENTS_PAGE_SIZE);
-  const visibleEvents = finding.events.slice(0, visibleCount);
-  const hasMoreEvents = visibleCount < finding.events.length;
-  const loadMore = useCallback(() => {
-    setVisibleCount(count => count + FINDING_EVENTS_PAGE_SIZE);
-  }, []);
+  const input = useMemo(
+    () => ({
+      ...period,
+      findingId: finding.findingId,
+      limit: FINDING_EVENTS_PAGE_SIZE,
+      dataThroughCursor,
+    }),
+    [dataThroughCursor, finding.findingId, period]
+  );
+  const query = useFindingEvents(scope, input);
+  const pages = query.data?.pages;
+  const events = pages?.flatMap(page => pageEvents(page)) ?? [];
+  const lastPage = pages?.at(-1);
+  const nextCursor = lastPage === undefined ? undefined : pageNextCursor(lastPage);
+  const hasNextPage =
+    nextCursor !== undefined && hasRetentionBudget(pages?.length ?? 0, FINDING_EVENTS_MAX_PAGES);
+  const initialLoading = !query.data && (query.isLoading || (query.isPending && !query.isPaused));
+  const initialError = query.isError && query.data === undefined;
+  const errorCode = query.error?.data?.code;
+  const forbidden = errorCode === 'FORBIDDEN' || errorCode === 'UNAUTHORIZED';
+  const queryFailed = pages?.some(page => page.status !== 'ok') ?? false;
 
   return (
     <Card>
       <Text variant="muted" className="text-xs">
         {meta}
       </Text>
+      {query.isPaused && query.isPending ? (
+        <QueryError
+          variant="offline"
+          message={t('organization.boundary.loadErrorMessage')}
+          onRetry={() => void query.refetch()}
+        />
+      ) : null}
+      {initialLoading ? <Skeleton className="h-4 w-2/3 rounded" /> : null}
+      {initialError ? (
+        <QueryError
+          message={t('securityAgent.auditReport.couldNotLoad')}
+          onRetry={forbidden ? undefined : () => void query.refetch()}
+        />
+      ) : null}
+      {queryFailed ? (
+        <QueryError
+          message={t('securityAgent.auditReport.queryFailed')}
+          onRetry={() => void query.refetch()}
+        />
+      ) : null}
       <View className="gap-3">
-        {visibleEvents.map(event => (
+        {events.map(event => (
           <AuditEventRow key={event.id} event={event} />
         ))}
-        {hasMoreEvents ? (
-          <Button variant="secondary" accessibilityLabel={t('common.loadMore')} onPress={loadMore}>
+        {hasNextPage && !query.isFetchNextPageError ? (
+          <Button
+            variant="secondary"
+            accessibilityLabel={t('common.loadMore')}
+            disabled={query.isFetchingNextPage}
+            onPress={() => void query.fetchNextPage()}
+          >
             <Text>{t('common.loadMore')}</Text>
+          </Button>
+        ) : null}
+        {query.isFetchNextPageError ? (
+          <Button
+            variant="secondary"
+            accessibilityLabel={t('common.retryLoadingMore')}
+            onPress={() => void query.fetchNextPage()}
+          >
+            <Text>{t('common.retryLoadingMore')}</Text>
           </Button>
         ) : null}
       </View>
@@ -241,10 +359,16 @@ const FindingSection = memo(function FindingSection({
   finding,
   expanded,
   toggleFinding,
+  scope,
+  period,
+  dataThroughCursor,
 }: Readonly<{
   finding: SecurityFindingAuditSection;
   expanded: boolean;
   toggleFinding: (findingId: string) => void;
+  scope: string;
+  period: { startDate: string; endDate: string };
+  dataThroughCursor: string;
 }>) {
   const { t } = useTranslation();
   const onToggle = useCallback(() => {
@@ -271,7 +395,15 @@ const FindingSection = memo(function FindingSection({
           built only while the section is expanded. The card is keyed by the
           finding through this section's key, so its page state never outlives
           a collapse or leaks onto a recycled cell. */}
-      {() => <FindingEventsCard finding={finding} meta={meta} />}
+      {() => (
+        <FindingEventsCard
+          finding={finding}
+          meta={meta}
+          scope={scope}
+          period={period}
+          dataThroughCursor={dataThroughCursor}
+        />
+      )}
     </CollapsibleSection>
   );
 });
@@ -289,9 +421,18 @@ function FindingSeparator() {
 
 function AuditReportView({
   report,
+  scope,
   onRetry,
-}: Readonly<{ report: SecurityAgentAuditReport; onRetry?: () => void }>) {
+}: Readonly<{ report: SecurityAgentAuditReportSummary; scope: string; onRetry?: () => void }>) {
   const { t } = useTranslation();
+  const period = useMemo(
+    () => ({
+      startDate: report.period.start.slice(0, 10),
+      endDate: report.period.displayEnd,
+    }),
+    [report.period.displayEnd, report.period.start]
+  );
+  const dataThroughCursor = report.dataThrough;
   // Finding expansion is owned here, keyed by findingId, so recycled cells
   // never inherit another finding's expanded state.
   const [expandedFindingIds, setExpandedFindingIds] = useState<ReadonlySet<string>>(
@@ -323,10 +464,13 @@ function AuditReportView({
           finding={finding}
           expanded={expandedFindingIds.has(finding.findingId)}
           toggleFinding={toggleFinding}
+          scope={scope}
+          period={period}
+          dataThroughCursor={dataThroughCursor}
         />
       );
     },
-    [expandedFindingIds, toggleFinding]
+    [dataThroughCursor, expandedFindingIds, period, scope, toggleFinding]
   );
 
   // Keep the header element stable across finding toggles: expanding a row only
@@ -350,7 +494,7 @@ function AuditReportView({
   );
 
   if (report.findings.length === 0) {
-    const period = reportPeriod(report);
+    const emptyPeriod = reportPeriod(report);
     // Explorer security-audit finding 3: CenteredState's measured path painted
     // the icon bubble but collapsed the copy, so the screen owns the layout and
     // EmptyState renders its plain content (`placement="static"`).
@@ -371,7 +515,7 @@ function AuditReportView({
             title={t('securityAgent.auditReport.noActivity')}
             description={
               <Text variant="muted" className="text-xs text-center">
-                {t('securityAgent.auditReport.periodUtc', period)}
+                {t('securityAgent.auditReport.periodUtc', emptyPeriod)}
               </Text>
             }
           />
@@ -402,10 +546,8 @@ export function AuditReportScreen({ scope }: Readonly<{ scope: string }>) {
   const { t } = useTranslation();
   const query = useSecurityAgentAuditReport(scope);
   const errorCode = query.error?.data?.code;
-  const hasReport = query.data?.status === 'ok' && query.data.report.findings.length > 0;
-  // An empty report has nowhere else to name its owner: the header carries the
-  // name, and the findings view names it in its own first line.
   const report = query.data?.status === 'ok' ? query.data.report : undefined;
+  const hasReport = report !== undefined && report.findings.length > 0;
   const ownerSubtitle =
     !query.isError && report?.findings.length === 0 ? report.owner.displayName : undefined;
   // The org procedure is `organizationBillingProcedure`, which rejects
@@ -460,15 +602,13 @@ export function AuditReportScreen({ scope }: Readonly<{ scope: string }>) {
         />
       )}
 
-      {!query.isLoading &&
-        !forbidden &&
-        (!query.isError || hasReport) &&
-        query.data?.status === 'ok' && (
-          <AuditReportView
-            report={query.data.report}
-            onRetry={query.isError ? () => void query.refetch() : undefined}
-          />
-        )}
+      {!query.isLoading && !forbidden && (!query.isError || hasReport) && report !== undefined && (
+        <AuditReportView
+          report={report}
+          scope={scope}
+          onRetry={query.isError ? () => void query.refetch() : undefined}
+        />
+      )}
     </View>
   );
 }

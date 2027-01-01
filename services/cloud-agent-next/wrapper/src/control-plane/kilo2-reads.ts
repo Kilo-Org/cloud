@@ -25,18 +25,26 @@ const messagePageSchema = z.object({
   cursor: z.object({ next: z.string().nullish() }),
 });
 const MAX_PARENT_LOOKBACK_PAGES = 8;
-const MAX_DIRECT_ACTIVE_SESSION_LOOKUPS = 16;
 const ACTIVE_SESSION_LOOKUP_CONCURRENCY = 8;
 export const ACTIVE_SESSION_CACHE_MAX_ENTRIES = 64;
 export const ACTIVE_SESSION_CACHE_TTL_MS = 5_000;
+export const ACTIVE_LIST_CACHE_MAX_IDS = 1_000;
 const activeSessionsSchema = z.record(z.string(), z.object({ type: z.literal('running') }));
 
 type ActiveSessionInfo = { id: string; directory: string };
+type ActiveSessionRecord = z.infer<typeof activeSessionsSchema>;
 type ExpiringEntry = { expiresAt: number };
 type CachedActiveSession = ExpiringEntry & { value: ActiveSessionInfo | null };
+type CachedActiveList = ExpiringEntry & { active: ActiveSessionRecord };
 type ActiveSessionLookup = {
   id: string;
   promise: Promise<ActiveSessionInfo | null>;
+  controller: AbortController;
+  waiters: number;
+  settled: boolean;
+};
+type ActiveListLookup = {
+  promise: Promise<ActiveSessionRecord>;
   controller: AbortController;
   waiters: number;
   settled: boolean;
@@ -100,6 +108,8 @@ export function createKilo2Reads(
   const activeSessionCache = new Map<string, CachedActiveSession>();
   const activeSessionFailures = new Map<string, ExpiringEntry>();
   const activeSessionLookups = new Map<string, ActiveSessionLookup>();
+  let cachedActiveList: CachedActiveList | null = null;
+  let activeListLookup: ActiveListLookup | null = null;
 
   async function session(id: string, signal?: AbortSignal) {
     return kilo2SessionSchema.parse(await api.data(kilo2SessionPath(id), { signal }));
@@ -155,6 +165,103 @@ export function createKilo2Reads(
   function pruneActiveSessionCaches(active: Record<string, unknown>) {
     pruneInactiveSessions(activeSessionCache, active);
     pruneInactiveSessions(activeSessionFailures, active);
+  }
+  function invalidateActiveListCache() {
+    cachedActiveList = null;
+    activeListLookup = null;
+  }
+  function readActiveListCache(): ActiveSessionRecord | null {
+    if (!cachedActiveList) return null;
+    if (cachedActiveList.expiresAt > now()) return cachedActiveList.active;
+    cachedActiveList = null;
+    return null;
+  }
+  function startActiveListLookup(): ActiveListLookup {
+    const controller = new AbortController();
+    const requestSignal = AbortSignal.any([
+      controller.signal,
+      AbortSignal.timeout(lookupTimeoutMs),
+    ]);
+    const lookup = {
+      controller,
+      waiters: 0,
+      settled: false,
+    } as ActiveListLookup;
+    const promise = (async (): Promise<ActiveSessionRecord> => {
+      const raw = await api.data('/api/session/active', { signal: requestSignal });
+      requestSignal.throwIfAborted();
+      const active = activeSessionsSchema.parse(raw);
+      if (
+        activeListLookup === lookup &&
+        !requestSignal.aborted &&
+        Object.keys(active).length <= ACTIVE_LIST_CACHE_MAX_IDS
+      ) {
+        cachedActiveList = { active, expiresAt: now() + cacheTtlMs };
+      }
+      return active;
+    })();
+    lookup.promise = promise;
+    activeListLookup = lookup;
+    const finish = (): void => {
+      lookup.settled = true;
+      if (activeListLookup === lookup) activeListLookup = null;
+    };
+    void promise.then(finish, finish);
+    return lookup;
+  }
+  function waitForActiveListLookup(
+    lookup: ActiveListLookup,
+    signal?: AbortSignal
+  ): Promise<ActiveSessionRecord> {
+    if (signal === undefined) {
+      lookup.waiters += 1;
+      const release = (): void => {
+        lookup.waiters -= 1;
+      };
+      void lookup.promise.then(release, release);
+      return lookup.promise;
+    }
+    signal.throwIfAborted();
+    lookup.waiters += 1;
+    return new Promise<ActiveSessionRecord>((resolve, reject) => {
+      let settled = false;
+      const release = (): void => {
+        lookup.waiters -= 1;
+        signal.removeEventListener('abort', onAbort);
+        if (lookup.waiters === 0 && !lookup.settled) {
+          if (activeListLookup === lookup) activeListLookup = null;
+          lookup.controller.abort(signal.reason);
+        }
+      };
+      const onAbort = (): void => {
+        if (settled) return;
+        settled = true;
+        release();
+        reject(signal.reason);
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
+      lookup.promise.then(
+        value => {
+          if (settled) return;
+          settled = true;
+          release();
+          resolve(value);
+        },
+        error => {
+          if (settled) return;
+          settled = true;
+          release();
+          reject(error);
+        }
+      );
+    });
+  }
+  async function getActiveSessions(signal?: AbortSignal): Promise<ActiveSessionRecord> {
+    signal?.throwIfAborted();
+    const cached = readActiveListCache();
+    if (cached) return cached;
+    const lookup = activeListLookup ?? startActiveListLookup();
+    return await waitForActiveListLookup(lookup, signal);
   }
   function startActiveSessionLookup(id: string): ActiveSessionLookup {
     const controller = new AbortController();
@@ -308,6 +415,7 @@ export function createKilo2Reads(
       return { id: info.id, directory: info.location.directory, parentID: info.parentID };
     },
     async listSessionMetadata(signal: AbortSignal) {
+      invalidateActiveListCache();
       return (await list(undefined, signal)).map(info => ({
         id: info.id,
         directory: info.location.directory,
@@ -333,14 +441,11 @@ export function createKilo2Reads(
       return message;
     },
     async getSessionStatuses(directory = defaultDirectory, signal?: AbortSignal) {
-      const active = activeSessionsSchema.parse(await api.data('/api/session/active', { signal }));
+      const active = await getActiveSessions(signal);
       const activeIds = Object.keys(active);
       pruneActiveSessionCaches(active);
       if (activeIds.length === 0) return {};
-      if (
-        activeIds.length <= MAX_DIRECT_ACTIVE_SESSION_LOOKUPS &&
-        !activeIds.some(id => hasActiveSessionFailure(id))
-      ) {
+      if (!activeIds.some(id => hasActiveSessionFailure(id))) {
         let fallbackToDirectoryListing = false;
         const lookupController = new AbortController();
         const abortFromCaller = (): void => lookupController.abort(signal?.reason);
@@ -383,6 +488,12 @@ export function createKilo2Reads(
       }
       signal?.throwIfAborted();
       const sessions = await list(directory, signal);
+      signal?.throwIfAborted();
+      for (const info of sessions) {
+        if (Object.hasOwn(active, info.id)) {
+          writeActiveSessionCache(info.id, { id: info.id, directory: info.location.directory });
+        }
+      }
       return Object.fromEntries(
         sessions
           .filter(info => Object.hasOwn(active, info.id))

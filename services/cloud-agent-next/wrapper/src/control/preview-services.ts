@@ -234,14 +234,14 @@ async function readOwnerPids(
   procRoot: string,
   inodes: ReadonlySet<number>,
   excludedPids: ReadonlySet<number>,
-  maxProcesses: number,
+  candidates: readonly number[],
   guard: ScanGuard,
   readdirHook: (path: string) => Promise<string[]>,
-  readlinkHook: (path: string) => Promise<string>
+  readlinkHook: (path: string) => Promise<string>,
+  scannedPids: Map<number, readonly number[]>
 ): Promise<Map<number, number>> {
   const owners = new Map<number, number>();
   if (inodes.size === 0) return owners;
-  const candidates = await readCandidatePids(procRoot, maxProcesses, guard, readdirHook);
 
   let failure: unknown;
   let maxOwnerPid = -1;
@@ -279,6 +279,13 @@ async function readOwnerPids(
       const pid = candidates[index];
       if (excludedPids.has(pid)) continue;
       if (!canImprove(pid)) return;
+      const cachedMatches = scannedPids.get(pid);
+      if (cachedMatches !== undefined) {
+        for (const inode of cachedMatches) {
+          if (inodes.has(inode)) recordOwner(inode, pid);
+        }
+        continue;
+      }
       try {
         assertNotAborted(guard);
         let names: string[];
@@ -290,18 +297,32 @@ async function readOwnerPids(
           }
           continue;
         }
+        const matches = new Set<number>();
+        let complete = true;
         for (let start = 0; start < names.length; start += PREVIEW_SCAN_FD_CONCURRENCY) {
-          if (failure !== undefined) return;
-          if (!canImprove(pid)) return;
+          if (failure !== undefined) {
+            complete = false;
+            return;
+          }
+          if (!canImprove(pid)) {
+            complete = false;
+            return;
+          }
           assertNotAborted(guard);
           const batch = names.slice(start, start + PREVIEW_SCAN_FD_CONCURRENCY);
           await Promise.all(
             batch.map(async name => {
-              if (failure !== undefined || !canImprove(pid)) return;
+              if (failure !== undefined || !canImprove(pid)) {
+                complete = false;
+                return;
+              }
               assertNotAborted(guard);
               await acquireLink();
               try {
-                if (failure !== undefined || !canImprove(pid)) return;
+                if (failure !== undefined || !canImprove(pid)) {
+                  complete = false;
+                  return;
+                }
                 assertNotAborted(guard);
                 let target: string;
                 try {
@@ -310,19 +331,27 @@ async function readOwnerPids(
                   if (isPastDeadline(guard)) {
                     throw new PreviewServiceScanTimeoutError();
                   }
+                  complete = false;
                   return;
                 }
-                if (failure !== undefined) return;
+                if (failure !== undefined) {
+                  complete = false;
+                  return;
+                }
                 const match = SOCKET_LINK.exec(target);
                 if (match === null) return;
                 const inode = Number.parseInt(match[1], 10);
                 if (!inodes.has(inode)) return;
+                matches.add(inode);
                 recordOwner(inode, pid);
               } finally {
                 releaseLink();
               }
             })
           );
+        }
+        if (complete && failure === undefined) {
+          scannedPids.set(pid, [...matches]);
         }
       } catch (error) {
         if (failure === undefined) failure = error;
@@ -421,37 +450,52 @@ export async function scanPreviewServices(
     assertNotAborted(guard);
 
     const inodes = new Set(listeners.map(listener => listener.inode));
+    const candidates = await readCandidatePids(procRoot, maxProcesses, guard, readdirHook);
     const owners = new Map<number, ProcessEntry>();
     const unresolved = new Set(inodes);
     const excludedPids = new Set<number>();
+    const scannedPids = new Map<number, readonly number[]>();
+    const processEntries = new Map<number, ProcessEntry>();
     while (unresolved.size > 0) {
       const ownerPids = await readOwnerPids(
         procRoot,
         unresolved,
         excludedPids,
-        maxProcesses,
+        candidates,
         guard,
         readdirHook,
-        readlinkHook
+        readlinkHook,
+        scannedPids
       );
       if (ownerPids.size === 0) break;
-      assertNotAborted(guard);
-      const entries = await readProcessEntries(procRoot, new Set(ownerPids.values()), {
-        concurrency: PREVIEW_SCAN_PROCESS_CONCURRENCY,
-        readFile: readFileHook,
-        readLink: readlinkHook,
-        readDirectory: readdirHook,
-        check: () => assertNotAborted(guard),
-      });
-      assertNotAborted(guard);
-      for (const [inode, pid] of ownerPids) {
-        const entry = entries.get(pid);
-        if (entry === undefined) {
-          excludedPids.add(pid);
-        } else {
-          owners.set(inode, entry);
-          unresolved.delete(inode);
+      const missingPids = new Set<number>();
+      for (const pid of ownerPids.values()) {
+        if (!processEntries.has(pid)) missingPids.add(pid);
+      }
+      if (missingPids.size > 0) {
+        assertNotAborted(guard);
+        const entries = await readProcessEntries(procRoot, missingPids, {
+          concurrency: PREVIEW_SCAN_PROCESS_CONCURRENCY,
+          readFile: readFileHook,
+          readLink: readlinkHook,
+          readDirectory: readdirHook,
+          check: () => assertNotAborted(guard),
+        });
+        assertNotAborted(guard);
+        for (const pid of missingPids) {
+          const entry = entries.get(pid);
+          if (entry === undefined) {
+            excludedPids.add(pid);
+          } else {
+            processEntries.set(pid, entry);
+          }
         }
+      }
+      for (const [inode, pid] of ownerPids) {
+        const entry = processEntries.get(pid);
+        if (entry === undefined) continue;
+        owners.set(inode, entry);
+        unresolved.delete(inode);
       }
     }
     const discoverable = listeners.filter(listener => {

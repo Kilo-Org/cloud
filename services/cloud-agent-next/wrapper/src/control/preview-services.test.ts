@@ -630,6 +630,50 @@ describe('preview service discovery scanner', () => {
     expect(services).toEqual([{ port: 5000, name: 'Vite' }]);
   });
 
+  it('reuses owner fd and metadata reads when retrying after an unreadable owner', async () => {
+    const root = makeProcRoot([
+      { pid: 100, argv: ['node', 'next'], socketInodes: [40] },
+      { pid: 200, argv: ['node', 'vite'], socketInodes: [40, 41] },
+    ]);
+    writeTcp(root, [tcpLine(5000, 40), tcpLine(5001, 41)]);
+    const unreadableStat = join(root, '100', 'stat');
+    const fdScans: string[] = [];
+    const metadataReads: string[] = [];
+    const ownerLinkReads: string[] = [];
+    const isMetadata = (path: string): boolean => /\/(stat|cmdline|exe)$/.test(path);
+
+    const services = await scanPreviewServices({
+      procRoot: root,
+      readdir: path => {
+        if (path.endsWith('/fd')) fdScans.push(path);
+        return fsReaddir(path);
+      },
+      readFile: path => {
+        if (isMetadata(path)) metadataReads.push(path);
+        return path === unreadableStat
+          ? Promise.reject(new Error('process exited'))
+          : fsReadFile(path, 'utf8');
+      },
+      readlink: path => {
+        if (isMetadata(path)) metadataReads.push(path);
+        if (path.startsWith(join(root, '200', 'fd'))) ownerLinkReads.push(path);
+        return fsReadlink(path);
+      },
+    });
+
+    expect(services).toEqual([
+      { port: 5000, name: 'Vite' },
+      { port: 5001, name: 'Vite' },
+    ]);
+    expect(fdScans.filter(path => path === join(root, '200', 'fd'))).toHaveLength(1);
+    expect(ownerLinkReads.sort()).toEqual(
+      [join(root, '200', 'fd', '3'), join(root, '200', 'fd', '4')].sort()
+    );
+    expect(metadataReads.filter(path => path.startsWith(`${join(root, '200')}/`)).sort()).toEqual(
+      [join(root, '200', 'stat'), join(root, '200', 'cmdline'), join(root, '200', 'exe')].sort()
+    );
+  });
+
   it('caps in-flight process and fd scans', async () => {
     const processes = Array.from({ length: 20 }, (_, index) => ({
       pid: 100 + index,

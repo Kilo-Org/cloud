@@ -219,7 +219,7 @@ export class HttpTunnelStream implements TunnelStream {
         this.finish();
       },
       onClosed: () => this.finish(),
-      ...(this.authState === null
+      ...(this.expiresAtMs === undefined && this.authState === null
         ? {}
         : {
             beforeRead: () => this.authBeforeRead(),
@@ -322,6 +322,9 @@ export class HttpTunnelStream implements TunnelStream {
   }
 
   private authBeforeRead(): string | null | Promise<string | null> {
+    if (this.expiresAtMs !== undefined && this.expiresAtMs <= Date.now()) {
+      return 'Preview session expired';
+    }
     const state = this.authState;
     if (state === null || state.utsSid === undefined) return null;
     const now = Date.now();

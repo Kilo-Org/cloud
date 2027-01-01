@@ -5881,5 +5881,20 @@
     "jetbrainsSubtitle": "ຕິດຕັ້ງປລັກອິນ Kilo Code ສຳລັບ JetBrains IDEs.",
     "cliSubtitle": "ຕິດຕັ້ງ Kilo CLI.",
     "allOptions": "ເບິ່ງຕົວເລືອກການຕິດຕັ້ງທັງໝົດ"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "ບໍ່ສາມາດໂຫຼດບັນທຶກການຮ້ອງຂໍໄດ້.",
+    "entrySubtitle": "ຄຳຂໍ gateway ສ່ວນຕົວຂອງທ່ານ",
+    "loadErrorTitle": "ບໍ່ສາມາດໂຫຼດບັນທຶກຄຳຮ້ອງຂໍໄດ້",
+    "permissionDenied": "ທ່ານບໍ່ມີສິດອ່ານບັນທຶກຄຳຂໍຂອງທ່ານ.",
+    "detailTitle": "ລາຍລະອຽດຄຳຂໍ",
+    "detail": {
+      "cacheHitTokens": "ໂທເຄັນການອ່ານ cache",
+      "latency": "ຄວາມໜ່ວງຊ້າ",
+      "generationTime": "ເວລາການສ້າງ",
+      "userAgent": "ຢູເຊີເອເຈນ",
+      "timestamp": "ເວລາແສດຕຳປ໌",
+      "requestId": "ID ຄຳຂໍ"
+    }
   }
 }

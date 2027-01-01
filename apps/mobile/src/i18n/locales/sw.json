@@ -5969,5 +5969,20 @@
     "jetbrainsSubtitle": "Sakinisha programu-jalizi ya Kilo Code kwa IDE za JetBrains.",
     "cliSubtitle": "Sakinisha Kilo CLI.",
     "allOptions": "Tazama chaguo zote za usakinishaji"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "Kumbukumbu za maombi hazikuweza kupakiwa.",
+    "entrySubtitle": "Maombi ya lango lako la kibinafsi",
+    "loadErrorTitle": "Imeshindwa kupakia kumbukumbu za maombi",
+    "permissionDenied": "Huna ruhusa ya kusoma kumbukumbu zako za maombi.",
+    "detailTitle": "Maelezo ya ombi",
+    "detail": {
+      "cacheHitTokens": "Tokeni za kusoma kache",
+      "latency": "Ucheleweshaji",
+      "generationTime": "Muda wa kuzalisha",
+      "userAgent": "Wakala wa mtumiaji",
+      "timestamp": "Muhuri wa muda",
+      "requestId": "Kitambulisho cha ombi"
+    }
   }
 }

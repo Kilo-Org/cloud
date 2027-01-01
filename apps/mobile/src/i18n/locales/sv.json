@@ -5969,5 +5969,20 @@
     "jetbrainsSubtitle": "Installera Kilo Code-plugin för JetBrains IDE:er.",
     "cliSubtitle": "Installera Kilo CLI.",
     "allOptions": "Visa alla installationsalternativ"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "Begäransloggarna kunde inte läsas in.",
+    "entrySubtitle": "Dina personliga gateway-förfrågningar",
+    "loadErrorTitle": "Kunde inte läsa in förfrågningsloggar",
+    "permissionDenied": "Du har inte behörighet att läsa dina förfrågningsloggar.",
+    "detailTitle": "Förfrågningsdetaljer",
+    "detail": {
+      "cacheHitTokens": "Cachelästa tokens",
+      "latency": "Latens",
+      "generationTime": "Genereringstid",
+      "userAgent": "Användaragent",
+      "timestamp": "Tidsstämpel",
+      "requestId": "Förfrågnings-ID"
+    }
   }
 }

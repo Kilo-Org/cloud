@@ -5969,5 +5969,20 @@
     "jetbrainsSubtitle": "JetBrains IDEs کے لیے Kilo Code پلگ ان انسٹال کریں۔",
     "cliSubtitle": "Kilo CLI انسٹال کریں۔",
     "allOptions": "تمام انسٹال آپشنز دیکھیں"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "درخواست کے لاگز لوڈ نہیں ہو سکے۔",
+    "entrySubtitle": "آپ کی ذاتی گیٹ وے کی درخواستیں",
+    "loadErrorTitle": "درخواست کے لاگز لوڈ نہیں ہو سکے",
+    "permissionDenied": "آپ کو اپنی درخواست لاگز پڑھنے کی اجازت نہیں ہے۔",
+    "detailTitle": "درخواست کی تفصیلات",
+    "detail": {
+      "cacheHitTokens": "کیش پڑھنے کے ٹوکنز",
+      "latency": "تاخیر",
+      "generationTime": "تولید کا وقت",
+      "userAgent": "یوزر ایجنٹ",
+      "timestamp": "ٹائم اسٹیمپ",
+      "requestId": "درخواست ID"
+    }
   }
 }

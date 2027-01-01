@@ -5969,5 +5969,20 @@
     "jetbrainsSubtitle": "Installeer die Kilo Code-inprop vir JetBrains IDE's.",
     "cliSubtitle": "Installeer die Kilo CLI.",
     "allOptions": "Bekyk alle installasie-opsies"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "Die versoeklogs kon nie gelaai word nie.",
+    "entrySubtitle": "Jou persoonlike poortwagversoeke",
+    "loadErrorTitle": "Kon nie versoeklogboeke laai nie",
+    "permissionDenied": "Jy het nie toestemming om jou versoeklogboeke te lees nie.",
+    "detailTitle": "Versoekbesonderhede",
+    "detail": {
+      "cacheHitTokens": "Kasgeleesde tokens",
+      "latency": "Vertraging",
+      "generationTime": "Genereringstyd",
+      "userAgent": "Gebruikersagent",
+      "timestamp": "Tydstempel",
+      "requestId": "Versoek-ID"
+    }
   }
 }

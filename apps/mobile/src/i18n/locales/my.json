@@ -5882,5 +5882,20 @@
     "jetbrainsSubtitle": "JetBrains IDE များအတွက် Kilo Code ပလပ်ဂင်ကို ထည့်သွင်းပါ။",
     "cliSubtitle": "Kilo CLI ကို ထည့်သွင်းပါ။",
     "allOptions": "ထည့်သွင်းမှု ရွေးချယ်စရာအားလုံးကို ကြည့်ပါ"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "တောင်းဆိုမှုမှတ်တမ်းများကို ဖွင့်၍မရပါ။",
+    "entrySubtitle": "သင်၏ ကိုယ်ပိုင် gateway တောင်းဆိုမှုများ",
+    "loadErrorTitle": "တောင်းဆိုချက်မှတ်တမ်းများကို ဖွင့်၍မရပါ",
+    "permissionDenied": "သင့်တောင်းဆိုမှုမှတ်တမ်းများကို ဖတ်ရှုရန် သင့်တွင် ခွင့်ပြုချက်မရှိပါ။",
+    "detailTitle": "တောင်းဆိုမှုအသေးစိတ်",
+    "detail": {
+      "cacheHitTokens": "ကက်ရှ် ဖတ်ရှုမှု တိုကင်များ",
+      "latency": "တုံ့ပြန်မှုကြာချိန်",
+      "generationTime": "ထုတ်လုပ်ချိန်",
+      "userAgent": "အသုံးပြုသူ agent",
+      "timestamp": "အချိန်တံဆိပ်",
+      "requestId": "တောင်းဆိုမှု ID"
+    }
   }
 }

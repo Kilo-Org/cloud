@@ -5969,5 +5969,20 @@
     "jetbrainsSubtitle": "Instalo shtojcën Kilo Code për IDE-të e JetBrains.",
     "cliSubtitle": "Instalo Kilo CLI.",
     "allOptions": "Shiko të gjitha opsionet e instalimit"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "Regjistrat e kërkesave nuk mund të ngarkoheshin.",
+    "entrySubtitle": "Kërkesat tuaja personale të portës",
+    "loadErrorTitle": "Nuk mund të ngarkoheshin regjistrat e kërkesave",
+    "permissionDenied": "Nuk keni leje të lexoni regjistrat e kërkesave tuaja.",
+    "detailTitle": "Detajet e kërkesës",
+    "detail": {
+      "cacheHitTokens": "Tokenët e leximit nga cache",
+      "latency": "Latenca",
+      "generationTime": "Koha e gjenerimit",
+      "userAgent": "Agjenti i përdoruesit",
+      "timestamp": "Vula kohore",
+      "requestId": "ID-ja e kërkesës"
+    }
   }
 }

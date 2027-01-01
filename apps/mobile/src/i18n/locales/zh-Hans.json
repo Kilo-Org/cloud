@@ -5876,5 +5876,20 @@
     "jetbrainsSubtitle": "为 JetBrains IDE 安装 Kilo Code 插件。",
     "cliSubtitle": "安装 Kilo CLI。",
     "allOptions": "查看所有安装选项"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "无法加载请求日志。",
+    "entrySubtitle": "你的个人网关请求",
+    "loadErrorTitle": "无法加载请求日志",
+    "permissionDenied": "你没有权限读取你的请求日志。",
+    "detailTitle": "请求详情",
+    "detail": {
+      "cacheHitTokens": "缓存读取令牌",
+      "latency": "延迟",
+      "generationTime": "生成时间",
+      "userAgent": "用户代理",
+      "timestamp": "时间戳",
+      "requestId": "请求 ID"
+    }
   }
 }

@@ -36,6 +36,7 @@ describe('isPublicIp', () => {
     '::1',
     'fc00::1',
     'fe80::1',
+    '::ffff:808:808',
   ])('rejects non-public address %s', address => {
     expect(isPublicIp(address)).toBe(false);
   });
@@ -63,6 +64,10 @@ describe('isPrivateHostname', () => {
       'internal',
       'localdomain',
       'arpa',
+      'corp',
+      'home',
+      'intranet',
+      'lan',
     ]);
   });
 
@@ -74,6 +79,10 @@ describe('isPrivateHostname', () => {
     'nas.localdomain',
     'router.home.arpa',
     'service.arpa',
+    'svc.corp',
+    'app.home',
+    'db.intranet',
+    'nas.lan',
   ])('rejects private hostname %s', hostname => {
     expect(isPrivateHostname(hostname)).toBe(true);
   });

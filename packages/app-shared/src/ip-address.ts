@@ -157,12 +157,17 @@ export const PRIVATE_HOSTNAME_SUFFIXES = [
   'internal',
   'localdomain',
   'arpa',
+  'corp',
+  'home',
+  'intranet',
+  'lan',
 ] as const;
 
 /**
  * True when `hostname` is a private or reserved name (`localhost`, `.local`,
- * `.internal`, `.localdomain`, `.arpa`), matching an exact label or a
- * dot-separated suffix, case-insensitively and ignoring a single trailing dot.
+ * `.internal`, `.localdomain`, `.arpa`, `.corp`, `.home`, `.intranet`, `.lan`),
+ * matching an exact label or a dot-separated suffix, case-insensitively and
+ * ignoring a single trailing dot.
  */
 export function isPrivateHostname(hostname: string): boolean {
   const normalized = hostname.toLowerCase().replace(/\.$/, '');

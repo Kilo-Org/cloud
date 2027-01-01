@@ -146,6 +146,7 @@ const SINGLE_LABEL_HOST = joined('corp', 'box');
 const RESERVED_TLD_HOST = [joined('app', 'svc'), joined('inter', 'nal')].join('.');
 const LOCAL_SUFFIX_HOST = [joined('serv', 'er'), joined('loc', 'al')].join('.');
 const HOME_ARPA_HOST = [joined('rou', 'ter'), joined('home', '.arpa')].join('.');
+const SERVICE_ARPA_HOST = [joined('serv', 'ice'), '.arpa'].join('');
 const LOCAL_DOMAIN_HOST = [joined('print', 'er'), joined('local', 'domain')].join('.');
 const LAN_HOST = [joined('na', 's'), joined('l', 'an')].join('.');
 
@@ -958,9 +959,12 @@ describe('remote MCP server connection', () => {
     endpoint(LOOPBACK_HOST),
     endpoint(SINGLE_LABEL_HOST),
     endpoint(RESERVED_TLD_HOST),
+    endpoint(SERVICE_ARPA_HOST),
     endpoint(HOME_ARPA_HOST),
     endpoint(LOCAL_DOMAIN_HOST),
     endpoint(LAN_HOST),
+    endpoint(ipv6('', '', 'ffff', '808', '808')),
+    endpoint(ipv6('', '', 'ffff', PUBLIC_V4)),
   ])('rejects non-public OAuth endpoint host %s', target => {
     expect(() => {
       assertAllowedRemoteMcpRequestUrl(new URL(target), new URL('https://mcp.example.com/'), {
@@ -969,18 +973,16 @@ describe('remote MCP server connection', () => {
     }).toThrow(/public host/u);
   });
 
-  it.each([
-    endpoint(PUBLIC_V4),
-    'https://mcp.example.com/token',
-    endpoint(PUBLIC_V6),
-    endpoint(ipv6('', '', 'ffff', PUBLIC_V4)),
-  ])('allows public HTTPS OAuth endpoint host %s', target => {
-    expect(() => {
-      assertAllowedRemoteMcpRequestUrl(new URL(target), new URL('https://mcp.example.com/'), {
-        allowCrossOrigin: true,
-      });
-    }).not.toThrow();
-  });
+  it.each([endpoint(PUBLIC_V4), 'https://mcp.example.com/token', endpoint(PUBLIC_V6)])(
+    'allows public HTTPS OAuth endpoint host %s',
+    target => {
+      expect(() => {
+        assertAllowedRemoteMcpRequestUrl(new URL(target), new URL('https://mcp.example.com/'), {
+          allowCrossOrigin: true,
+        });
+      }).not.toThrow();
+    }
+  );
 
   it('classifies reserved and single-label hostnames as non-public', () => {
     for (const hostname of [
@@ -1005,9 +1007,12 @@ describe('remote MCP server connection', () => {
       ipv6('ff02', '', '1'),
       `${ipv6('2606', '4700', '4700', '1111', '0', '0', '0', '0')}::`,
       ipv6('2606', '4700', '4700', '', '1000.0.1.1'),
+      ipv6('', '', 'ffff', PUBLIC_V4),
+      ipv6('2606', '4700', '4700', '', PUBLIC_V4),
       LOCAL_SUFFIX_HOST,
       RESERVED_TLD_HOST,
       `${LOOPBACK_HOST}.`,
+      SERVICE_ARPA_HOST,
       HOME_ARPA_HOST,
       LOCAL_DOMAIN_HOST,
       LAN_HOST,
@@ -1018,7 +1023,6 @@ describe('remote MCP server connection', () => {
     expect(isNonPublicHostname(`mcp.${HOME_ARPA_HOST}.example.com`)).toBe(false);
     expect(isNonPublicHostname(PUBLIC_V4)).toBe(false);
     expect(isNonPublicHostname(PUBLIC_V6)).toBe(false);
-    expect(isNonPublicHostname(ipv6('2606', '4700', '4700', '', PUBLIC_V4))).toBe(false);
   });
 
   it('says the sign-in did not complete when the browser flow is closed', async () => {

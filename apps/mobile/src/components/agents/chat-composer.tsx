@@ -959,6 +959,7 @@ export function ChatComposer({
         return;
       }
       voiceExpectedDraftRef.current = result.draft;
+      selectionRef.current = result.selection;
     },
   });
   abortVoiceInputRef.current = voiceInput.abort;

@@ -69,8 +69,9 @@ export function normalizeSessionMetricsModelLabel(model: string): string {
  *   double9 = stuckToolCallCount
  *   double10 = autoCompactionCount
  *   double11 = ingestVersion
- *   double12 = metricsBounded (1 when the counted figures cover only the newest part of the
- *              session, 0 otherwise; totalCost stays exact in both cases)
+ *   double12 = metricsBounded (1 when the counted figures cover only part of the session, 0
+ *              otherwise; when bounded, totalCost is the stored or seeded running session
+ *              total, falling back to the bounded window total only if neither is available)
  */
 export function writeSessionMetricsDataPoint(
   params: SessionMetricsParams,

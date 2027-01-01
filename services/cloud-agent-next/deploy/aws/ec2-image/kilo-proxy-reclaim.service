@@ -1,9 +1,15 @@
 [Unit]
-Description=Kilo stack proxy Option B rollback reclaim check
+Description=Kilo stack proxy Option B rollback reclaim watch
 ConditionPathExists=/etc/kilo/proxy.env
-After=kilo-proxy-claim.service
+Wants=network-online.target kilo-role.service
+After=network-online.target kilo-role.service kilo-proxy-claim.service
 
 [Service]
-Type=oneshot
+Type=simple
 EnvironmentFile=/etc/kilo/proxy.env
-ExecStart=/bin/sh -c 'test -z "$${KILO_EGRESS_ALLOCATION_ID:-}" || exec /usr/local/bin/node /opt/kilo/proxy/proxy-claim.mjs reconcile'
+ExecStart=/bin/sh -c 'test -z "$${KILO_EGRESS_ALLOCATION_ID:-}" || exec /usr/local/bin/node /opt/kilo/proxy/proxy-claim.mjs watch'
+Restart=on-failure
+RestartSec=15s
+
+[Install]
+WantedBy=multi-user.target

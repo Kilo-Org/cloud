@@ -456,6 +456,7 @@ export function NewSessionPrompt({
         return;
       }
       voiceExpectedDraftRef.current = result.draft;
+      promptSelectionRef.current = result.selection;
     },
   });
   abortVoiceInputRef.current = voiceInput.abort;

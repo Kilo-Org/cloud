@@ -53,6 +53,13 @@ const creditTransactionsQueryKeySentinel = vi.hoisted(
 vi.mock('@/lib/credit-transactions-query-key', () => ({
   CREDIT_TRANSACTIONS_QUERY_KEY: creditTransactionsQueryKeySentinel,
 }));
+const creditHistoryForegroundRefreshKeysSentinel = vi.hoisted(() => [
+  [['user', 'getCreditDeductionHistorySentinel']] as const,
+  [['user', 'getCreditPurchaseHistorySentinel']] as const,
+]);
+vi.mock('@/lib/credit-history-query-key', () => ({
+  CREDIT_HISTORY_FOREGROUND_REFRESH_KEYS: creditHistoryForegroundRefreshKeysSentinel,
+}));
 // The code-reviewer layouts validate the pair once and publish it to the
 // screens below; the shared shape stands in for both halves so each layout
 // reaches its Stack.

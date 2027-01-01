@@ -2,6 +2,7 @@ import type { AwsFetch } from '@kilocode/worker-utils/aws-client';
 import type { AwsNetworkSecretRef } from '@kilocode/worker-utils/network-secrets';
 import { describe, expect, it, vi } from 'vitest';
 import {
+  createInstanceRole,
   createProxyAws,
   createProxyControlAws,
   SecretReadError,
@@ -406,5 +407,217 @@ describe('createProxyControlAws readParameter', () => {
     expect(requestSignal?.aborted).toBe(true);
     release.resolve();
     await expect(read).resolves.toBe('value');
+  });
+});
+
+function createImdsFixture(
+  options: {
+    mac?: () => string;
+    interfaceId?: (mac: string) => string;
+    localIpv4s?: (mac: string) => Response;
+    authorization?: (token: string) => 'ok' | 'unauthorized';
+  } = {}
+) {
+  let now = 0;
+  const counts = {
+    token: 0,
+    identity: 0,
+    mac: 0,
+    interfaceId: 0,
+    localIpv4s: 0,
+    publicIpv4s: 0,
+  };
+  const defaultMac = '0a:1b:2c:3d:4e:5f';
+  const defaultInterfaceId = 'eni-0123456789abcdef0';
+  const fetch: AwsFetch = async request => {
+    const url = new URL(request.url);
+    const path = url.pathname;
+    if (request.method === 'PUT' && path === '/latest/api/token') {
+      counts.token += 1;
+      return new Response(`token-${counts.token}`, { status: 200 });
+    }
+    const requestToken = request.headers.get('x-aws-ec2-metadata-token');
+    if (requestToken && options.authorization?.(requestToken) === 'unauthorized') {
+      return new Response('unauthorized', { status: 401 });
+    }
+    if (path === '/latest/dynamic/instance-identity/document') {
+      counts.identity += 1;
+      return new Response(
+        JSON.stringify({
+          accountId: '123456789012',
+          region: 'us-east-1',
+          instanceId: 'i-0123456789abcdef0',
+        }),
+        { status: 200 }
+      );
+    }
+    if (path === '/latest/meta-data/mac') {
+      counts.mac += 1;
+      return new Response(options.mac?.() ?? defaultMac, { status: 200 });
+    }
+    const macMatch = /\/network\/interfaces\/macs\/([^/]+)\//.exec(path);
+    if (macMatch) {
+      const mac = macMatch[1]!;
+      if (path.endsWith('/interface-id')) {
+        counts.interfaceId += 1;
+        return new Response(options.interfaceId?.(mac) ?? defaultInterfaceId, { status: 200 });
+      }
+      if (path.endsWith('/local-ipv4s')) {
+        counts.localIpv4s += 1;
+        return options.localIpv4s?.(mac) ?? new Response('10.84.0.25\n', { status: 200 });
+      }
+      if (path.endsWith('/public-ipv4s')) {
+        counts.publicIpv4s += 1;
+        return new Response('198.51.100.42\n', { status: 200 });
+      }
+    }
+    return new Response('missing', { status: 404 });
+  };
+  const role = createInstanceRole(fetch, () => now);
+  return {
+    role,
+    counts,
+    setNow(value: number) {
+      now = value;
+    },
+  };
+}
+
+describe('createInstanceRole IMDS caching', () => {
+  it('reuses cached token, identity, and ENI metadata while fetching addresses fresh', async () => {
+    const f = createImdsFixture();
+    await expect(f.role.identity()).resolves.toEqual(identity);
+    await expect(f.role.networkState()).resolves.toEqual({
+      interfaceId: 'eni-0123456789abcdef0',
+      primaryPrivateIp: '10.84.0.25',
+      localIpv4s: ['10.84.0.25'],
+      publicIp: '198.51.100.42',
+    });
+    expect(f.counts).toEqual({
+      token: 1,
+      identity: 1,
+      mac: 1,
+      interfaceId: 1,
+      localIpv4s: 1,
+      publicIpv4s: 1,
+    });
+
+    f.setNow(15_000);
+    await expect(f.role.identity()).resolves.toEqual(identity);
+    await f.role.networkState();
+    expect(f.counts).toEqual({
+      token: 1,
+      identity: 1,
+      mac: 1,
+      interfaceId: 1,
+      localIpv4s: 2,
+      publicIpv4s: 2,
+    });
+  });
+
+  it('shares single-flight metadata reads across concurrent cold callers', async () => {
+    const f = createImdsFixture();
+    await Promise.all([
+      f.role.identity(),
+      f.role.identity(),
+      f.role.networkState(),
+      f.role.networkState(),
+    ]);
+    expect(f.counts).toEqual({
+      token: 1,
+      identity: 1,
+      mac: 1,
+      interfaceId: 1,
+      localIpv4s: 2,
+      publicIpv4s: 2,
+    });
+  });
+
+  it('refreshes each cache on its own TTL, renewing the token 30s early', async () => {
+    const f = createImdsFixture();
+    await f.role.identity();
+    await f.role.networkState();
+
+    f.setNow(269_999);
+    await f.role.identity();
+    await f.role.networkState();
+    expect(f.counts.token).toBe(1);
+
+    f.setNow(270_000);
+    await f.role.identity();
+    await f.role.networkState();
+    expect(f.counts.token).toBe(2);
+    expect(f.counts.identity).toBe(1);
+    expect(f.counts.mac).toBe(1);
+    expect(f.counts.interfaceId).toBe(1);
+
+    f.setNow(300_000);
+    await f.role.networkState();
+    expect(f.counts.mac).toBe(2);
+    expect(f.counts.interfaceId).toBe(2);
+    expect(f.counts.token).toBe(2);
+
+    f.setNow(3_600_000);
+    await f.role.identity();
+    expect(f.counts.identity).toBe(2);
+  });
+
+  it('invalidates the cached token and retries once on HTTP 401', async () => {
+    const f = createImdsFixture({
+      authorization: token => (token === 'token-1' ? 'unauthorized' : 'ok'),
+    });
+    await expect(f.role.identity()).resolves.toEqual(identity);
+    expect(f.counts.token).toBe(2);
+    expect(f.counts.identity).toBe(1);
+
+    await expect(f.role.identity()).resolves.toEqual(identity);
+    expect(f.counts.token).toBe(2);
+
+    const rejected = createImdsFixture({ authorization: () => 'unauthorized' });
+    await expect(rejected.role.identity()).rejects.toThrow('EC2 metadata unavailable');
+    expect(rejected.counts.token).toBe(2);
+    expect(rejected.counts.identity).toBe(0);
+  });
+
+  it('invalidates cached ENI metadata and retries once on local-ipv4s 404', async () => {
+    const macs = ['0a:1b:2c:3d:4e:5f', '0a:1b:2c:3d:4e:60'];
+    let macCall = 0;
+    const f = createImdsFixture({
+      mac: () => macs[Math.min(macCall++, macs.length - 1)]!,
+      interfaceId: mac => (mac === macs[0] ? 'eni-0123456789abcdef0' : 'eni-0123456789abcdef1'),
+      localIpv4s: mac =>
+        mac === macs[0]
+          ? new Response('missing', { status: 404 })
+          : new Response('10.84.0.25\n', { status: 200 }),
+    });
+    await expect(f.role.networkState()).resolves.toMatchObject({
+      interfaceId: 'eni-0123456789abcdef1',
+      localIpv4s: ['10.84.0.25'],
+    });
+    expect(f.counts.mac).toBe(2);
+    expect(f.counts.interfaceId).toBe(2);
+    expect(f.counts.localIpv4s).toBe(2);
+
+    await f.role.networkState();
+    expect(f.counts.mac).toBe(2);
+    expect(f.counts.interfaceId).toBe(2);
+    expect(f.counts.localIpv4s).toBe(3);
+  });
+
+  it('bounds IMDS work across 1,000 steady-state 15s ticks', async () => {
+    const f = createImdsFixture();
+    for (let tick = 0; tick < 1_000; tick += 1) {
+      f.setNow(tick * 15_000);
+      await f.role.identity();
+      await f.role.networkState();
+    }
+    expect(f.counts).toEqual({
+      token: 56,
+      identity: 5,
+      mac: 50,
+      interfaceId: 50,
+      localIpv4s: 1_000,
+      publicIpv4s: 1_000,
+    });
   });
 });

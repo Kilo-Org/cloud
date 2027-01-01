@@ -4,10 +4,13 @@ import type { AwsStackProxyMessage } from '@kilocode/worker-utils/aws-stack-prox
 import type { InstanceNetworkState, ProxyControlAws } from './proxy-aws.js';
 import { createProxyControlAws } from './proxy-aws.js';
 import {
+  DEFAULT_RECONCILE_INTERVAL_MS,
   proxyClaimBoot,
   proxyClaimReconcile,
   proxyClaimSignal,
+  runProxyClaimReconcileLoop,
   type ProxyClaimDeps,
+  type ProxyReconcileResult,
 } from './proxy-claim.js';
 import { createStackLink, type LinkSocket } from './stack-link.js';
 const config = {
@@ -30,6 +33,7 @@ function createFixture(
     initialState?: InstanceNetworkState;
     expectedIpFile?: string;
     ready?: boolean;
+    hasLocalAddress?: ProxyClaimDeps['hasLocalAddress'];
   } = {}
 ) {
   let state: InstanceNetworkState = overrides.initialState ?? {
@@ -100,6 +104,7 @@ function createFixture(
     networkState: async () => state,
     aws,
     configureLocalAddress,
+    ...(overrides.hasLocalAddress ? { hasLocalAddress: overrides.hasLocalAddress } : {}),
     removeLocalAddress,
     writeExpectedEgressIp: async (_path, ip) => {
       storedExpectedIp = ip;
@@ -780,6 +785,40 @@ describe('Option B proxy claim, signal, and rollback reclaim', () => {
     expect(f.aws.describeNetworkInterfacesByPrivateIp).not.toHaveBeenCalled();
     expect(f.configureLocalAddress).toHaveBeenCalledWith('10.84.0.10');
     expect(f.restartProxy).not.toHaveBeenCalled();
+  });
+
+  it('reconcile skips configuring the local address when the kernel already has it', async () => {
+    const hasLocalAddress = vi.fn(() => true);
+    const f = createFixture({
+      initialState: {
+        interfaceId: 'eni-0123456789abcdef0',
+        primaryPrivateIp: '10.84.0.25',
+        localIpv4s: ['10.84.0.25', '10.84.0.10'],
+        publicIp: '203.0.113.7',
+      },
+      expectedIpFile: '203.0.113.7',
+      hasLocalAddress,
+    });
+    expect(await proxyClaimReconcile(f.deps)).toEqual({ action: 'healthy' });
+    expect(hasLocalAddress).toHaveBeenCalledWith('10.84.0.10');
+    expect(f.configureLocalAddress).not.toHaveBeenCalled();
+    expect(f.aws.describeAddress).not.toHaveBeenCalled();
+    expect(f.aws.describeNetworkInterfacesByPrivateIp).not.toHaveBeenCalled();
+  });
+
+  it('reconcile configures the local address when the kernel check reports it missing', async () => {
+    const f = createFixture({
+      initialState: {
+        interfaceId: 'eni-0123456789abcdef0',
+        primaryPrivateIp: '10.84.0.25',
+        localIpv4s: ['10.84.0.25', '10.84.0.10'],
+        publicIp: '203.0.113.7',
+      },
+      expectedIpFile: '203.0.113.7',
+      hasLocalAddress: () => false,
+    });
+    expect(await proxyClaimReconcile(f.deps)).toEqual({ action: 'healthy' });
+    expect(f.configureLocalAddress).toHaveBeenCalledWith('10.84.0.10');
   });
 
   it('reconcile starts the proxy after a boot claim failed and marks ownership so the retry cannot take over', async () => {
@@ -1902,5 +1941,77 @@ describe('Option B re-verification, rollback, and seeded EC2 fault injection', (
     expect(f.files.has(PERSISTENT_YIELDED_FILE)).toBe(true);
     expect(f.getEipOwner()).toBe('new');
     expect(f.aws.signalResource).not.toHaveBeenCalled();
+  });
+});
+
+describe('proxy-claim reconcile loop', () => {
+  it('defaults to a 15s initial delay and interval', () => {
+    expect(DEFAULT_RECONCILE_INTERVAL_MS).toBe(15_000);
+  });
+
+  it('waits the initial delay, reconciles on the interval, and logs only transitions', async () => {
+    const controller = new AbortController();
+    const sleeps: number[] = [];
+    const logged: ProxyReconcileResult[] = [];
+    const sequence: ProxyReconcileResult[] = [
+      { action: 'healthy' },
+      { action: 'healthy' },
+      { action: 'yielded', ownerEni: 'eni-new' },
+    ];
+    let calls = 0;
+    const reconcile = vi.fn(async () => {
+      const result = sequence[calls]!;
+      calls += 1;
+      if (calls === sequence.length) controller.abort();
+      return result;
+    });
+
+    await runProxyClaimReconcileLoop(reconcile, {
+      signal: controller.signal,
+      sleep: async ms => {
+        sleeps.push(ms);
+      },
+      onResult: result => logged.push(result),
+    });
+
+    expect(reconcile).toHaveBeenCalledTimes(3);
+    expect(sleeps).toEqual([15_000, 15_000, 15_000]);
+    expect(logged).toEqual([{ action: 'healthy' }, { action: 'yielded', ownerEni: 'eni-new' }]);
+  });
+
+  it('survives transient reconcile errors without stopping the loop', async () => {
+    const controller = new AbortController();
+    const errors: unknown[] = [];
+    const logged: ProxyReconcileResult[] = [];
+    let calls = 0;
+    const reconcile = vi.fn(async () => {
+      calls += 1;
+      if (calls === 1) throw new Error('transient IMDS failure');
+      controller.abort();
+      return { action: 'healthy' } as const;
+    });
+
+    await runProxyClaimReconcileLoop(reconcile, {
+      signal: controller.signal,
+      sleep: async () => {},
+      onResult: result => logged.push(result),
+      onError: error => errors.push(error),
+    });
+
+    expect(reconcile).toHaveBeenCalledTimes(2);
+    expect(errors).toHaveLength(1);
+    expect(logged).toEqual([{ action: 'healthy' }]);
+  });
+
+  it('exits cleanly when aborted during the initial delay', async () => {
+    const controller = new AbortController();
+    const reconcile = vi.fn(async (): Promise<ProxyReconcileResult> => ({ action: 'healthy' }));
+    const loop = runProxyClaimReconcileLoop(reconcile, {
+      signal: controller.signal,
+      initialDelayMs: 60_000,
+    });
+    controller.abort();
+    await expect(loop).resolves.toBeUndefined();
+    expect(reconcile).not.toHaveBeenCalled();
   });
 });

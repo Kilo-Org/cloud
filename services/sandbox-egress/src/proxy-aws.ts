@@ -75,10 +75,35 @@ const roleCredentialsSchema = z.object({
   Expiration: z.iso.datetime(),
 });
 
+const TOKEN_TTL_MS = 5 * 60_000;
+const TOKEN_REFRESH_MARGIN_MS = 30_000;
+const IDENTITY_CACHE_MS = 60 * 60_000;
+const NETWORK_META_CACHE_MS = 5 * 60_000;
+
+class MetadataHttpError extends Error {
+  constructor(
+    readonly status: number,
+    readonly path: string
+  ) {
+    super('EC2 metadata unavailable');
+  }
+}
+
+interface NetworkMeta {
+  mac: string;
+  interfaceId: string;
+}
+
 /** The proxy instance role from IMDSv2. Credentials refresh well before AWS rotates them. */
 export function createInstanceRole(fetcher: AwsFetch = fetch, now = Date.now): InstanceRole {
   let cached: { credentials: AwsCredentials; refreshAt: number } | undefined;
   let loading: Promise<AwsCredentials> | undefined;
+  let cachedToken: { value: string; refreshAt: number } | undefined;
+  let tokenLoading: Promise<string> | undefined;
+  let cachedIdentity: { value: InstanceIdentity; expiresAt: number } | undefined;
+  let identityLoading: Promise<InstanceIdentity> | undefined;
+  let cachedNetworkMeta: { value: NetworkMeta; expiresAt: number } | undefined;
+  let networkMetaLoading: Promise<NetworkMeta> | undefined;
 
   async function metadataOptional(path: string, token?: string): Promise<string | undefined> {
     const response = await fetcher(
@@ -97,19 +122,38 @@ export function createInstanceRole(fetcher: AwsFetch = fetch, now = Date.now): I
     }
     if (!response.ok) {
       await response.body?.cancel();
-      throw new Error('EC2 metadata unavailable');
+      throw new MetadataHttpError(response.status, path);
     }
     return readAwsResponse(response, 32_768);
   }
   async function metadata(path: string, token?: string) {
     const value = await metadataOptional(path, token);
-    if (value === undefined) throw new Error('EC2 metadata unavailable');
+    if (value === undefined) throw new MetadataHttpError(404, path);
+    return value;
+  }
+  async function loadToken() {
+    const value = await metadata('/latest/api/token');
+    if (!value || value.length > 4096) throw new Error('EC2 metadata token unavailable');
+    cachedToken = { value, refreshAt: now() + TOKEN_TTL_MS - TOKEN_REFRESH_MARGIN_MS };
     return value;
   }
   async function token() {
-    const value = await metadata('/latest/api/token');
-    if (!value || value.length > 4096) throw new Error('EC2 metadata token unavailable');
-    return value;
+    if (cachedToken && cachedToken.refreshAt > now()) return cachedToken.value;
+    tokenLoading ??= loadToken().finally(() => {
+      tokenLoading = undefined;
+    });
+    return tokenLoading;
+  }
+  async function withSession<T>(run: (session: string) => Promise<T>): Promise<T> {
+    const session = await token();
+    try {
+      return await run(session);
+    } catch (error) {
+      if (!(error instanceof MetadataHttpError) || error.status !== 401) throw error;
+      if (cachedToken?.value === session) cachedToken = undefined;
+      const fresh = await token();
+      return run(fresh);
+    }
   }
   async function load() {
     const session = await token();
@@ -131,50 +175,99 @@ export function createInstanceRole(fetcher: AwsFetch = fetch, now = Date.now): I
     cached = { credentials, refreshAt: Math.max(now(), expiresAt - CREDENTIAL_REFRESH_MS) };
     return credentials;
   }
+  async function loadIdentity(): Promise<InstanceIdentity> {
+    const value = await withSession(async session =>
+      identitySchema.parse(
+        JSON.parse(await metadata('/latest/dynamic/instance-identity/document', session))
+      )
+    );
+    cachedIdentity = { value, expiresAt: now() + IDENTITY_CACHE_MS };
+    return value;
+  }
+  async function getIdentity(): Promise<InstanceIdentity> {
+    if (cachedIdentity && cachedIdentity.expiresAt > now()) return cachedIdentity.value;
+    identityLoading ??= loadIdentity().finally(() => {
+      identityLoading = undefined;
+    });
+    return identityLoading;
+  }
+  async function loadNetworkMeta(session: string): Promise<NetworkMeta> {
+    const mac = z
+      .string()
+      .regex(/^[0-9a-f:]{11,32}$/i)
+      .parse((await metadata('/latest/meta-data/mac', session)).split('\n')[0]?.trim());
+    const interfaceIdText = await metadata(
+      `/latest/meta-data/network/interfaces/macs/${mac}/interface-id`,
+      session
+    );
+    const interfaceId = awsEc2NetworkInterfaceIdSchema.parse(interfaceIdText.trim());
+    const value = { mac, interfaceId };
+    cachedNetworkMeta = { value, expiresAt: now() + NETWORK_META_CACHE_MS };
+    return value;
+  }
+  async function networkMeta(session: string): Promise<NetworkMeta> {
+    if (cachedNetworkMeta && cachedNetworkMeta.expiresAt > now()) return cachedNetworkMeta.value;
+    networkMetaLoading ??= loadNetworkMeta(session).finally(() => {
+      networkMetaLoading = undefined;
+    });
+    return networkMetaLoading;
+  }
+  async function fetchNetworkState(
+    session: string,
+    meta: NetworkMeta
+  ): Promise<InstanceNetworkState> {
+    const prefix = `/latest/meta-data/network/interfaces/macs/${meta.mac}`;
+    const [localIpv4sText, publicIpv4sText] = await Promise.all([
+      metadata(`${prefix}/local-ipv4s`, session),
+      metadataOptional(`${prefix}/public-ipv4s`, session),
+    ]);
+    const localIpv4s = localIpv4sText
+      .split(/\r?\n/)
+      .map(line => line.trim())
+      .filter(Boolean)
+      .map(ip => z.ipv4().parse(ip));
+    if (localIpv4s.length === 0) throw new Error('EC2 metadata local-ipv4s empty');
+    const firstPublic = publicIpv4sText
+      ?.split(/\r?\n/)
+      .map(line => line.trim())
+      .find(Boolean);
+    const publicIp = firstPublic ? z.ipv4().parse(firstPublic) : undefined;
+    return {
+      interfaceId: meta.interfaceId,
+      primaryPrivateIp: localIpv4s[0],
+      localIpv4s,
+      ...(publicIp ? { publicIp } : {}),
+    };
+  }
+  async function networkState(): Promise<InstanceNetworkState> {
+    return withSession(async session => {
+      let meta = await networkMeta(session);
+      try {
+        return await fetchNetworkState(session, meta);
+      } catch (error) {
+        if (
+          error instanceof MetadataHttpError &&
+          error.status === 404 &&
+          error.path.endsWith('/local-ipv4s') &&
+          cachedNetworkMeta?.value.mac === meta.mac
+        ) {
+          cachedNetworkMeta = undefined;
+          meta = await networkMeta(session);
+          return fetchNetworkState(session, meta);
+        }
+        throw error;
+      }
+    });
+  }
 
   return {
-    async identity(): Promise<InstanceIdentity> {
-      const session = await token();
-      return identitySchema.parse(
-        JSON.parse(await metadata('/latest/dynamic/instance-identity/document', session))
-      );
-    },
+    identity: getIdentity,
     async credentials(): Promise<AwsCredentials> {
       if (cached && cached.refreshAt > now()) return cached.credentials;
       loading ??= load().finally(() => (loading = undefined));
       return loading;
     },
-    async networkState(): Promise<InstanceNetworkState> {
-      const session = await token();
-      const mac = z
-        .string()
-        .regex(/^[0-9a-f:]{11,32}$/i)
-        .parse((await metadata('/latest/meta-data/mac', session)).split('\n')[0]?.trim());
-      const prefix = `/latest/meta-data/network/interfaces/macs/${mac}`;
-      const [interfaceIdText, localIpv4sText, publicIpv4sText] = await Promise.all([
-        metadata(`${prefix}/interface-id`, session),
-        metadata(`${prefix}/local-ipv4s`, session),
-        metadataOptional(`${prefix}/public-ipv4s`, session),
-      ]);
-      const interfaceId = awsEc2NetworkInterfaceIdSchema.parse(interfaceIdText.trim());
-      const localIpv4s = localIpv4sText
-        .split(/\r?\n/)
-        .map(line => line.trim())
-        .filter(Boolean)
-        .map(ip => z.ipv4().parse(ip));
-      if (localIpv4s.length === 0) throw new Error('EC2 metadata local-ipv4s empty');
-      const firstPublic = publicIpv4sText
-        ?.split(/\r?\n/)
-        .map(line => line.trim())
-        .find(Boolean);
-      const publicIp = firstPublic ? z.ipv4().parse(firstPublic) : undefined;
-      return {
-        interfaceId,
-        primaryPrivateIp: localIpv4s[0],
-        localIpv4s,
-        ...(publicIp ? { publicIp } : {}),
-      };
-    },
+    networkState,
   };
 }
 /** SSM returns its error type in the JSON body, sometimes with a namespace prefix. */

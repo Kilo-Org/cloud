@@ -915,6 +915,25 @@ describe('PasskeysCard', () => {
     expect(focus).toHaveBeenCalledTimes(1);
   });
 
+  it('dismisses the remove dialog and restores focus when Escape is pressed while idle', () => {
+    mockQueryResult.data = { passkeys: [ROW] };
+    mounted = mountCard();
+    const opener = button(mounted.container, 'Remove');
+    const focus = spyFocus(opener);
+
+    act(() => opener.click());
+    expect(dialog()).not.toBeNull();
+
+    act(() => {
+      const escape = new Event('keydown', { bubbles: true });
+      Object.defineProperty(escape, 'key', { value: 'Escape' });
+      document.dispatchEvent(escape);
+    });
+
+    expect(dialog()).toBeNull();
+    expect(focus).toHaveBeenCalledTimes(1);
+  });
+
   it('moves focus to Add a passkey after a successful removal', async () => {
     mockQueryResult.data = { passkeys: [ROW] };
     mounted = mountCard();

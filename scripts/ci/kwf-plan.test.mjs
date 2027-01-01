@@ -1956,32 +1956,45 @@ test('uts-postgres tasks run the normal profile without sidecar services', () =>
   }
 });
 
-test('CLI parses chunked stdin JSON without EAGAIN', async () => {
-  const script = join(repoRoot, 'scripts/ci/kwf-plan.mjs');
-  const payload = JSON.stringify({ version: 1, tasks: [] });
-  const child = spawn(process.execPath, [script, '--check'], {
-    stdio: ['pipe', 'pipe', 'pipe'],
-  });
-  let stdout = '';
-  let stderr = '';
-  child.stdout.setEncoding('utf8');
-  child.stderr.setEncoding('utf8');
-  child.stdout.on('data', chunk => {
-    stdout += chunk;
-  });
-  child.stderr.on('data', chunk => {
-    stderr += chunk;
-  });
-  const exited = new Promise(resolveExit => child.on('close', code => resolveExit(code)));
-  const mid = Math.floor(payload.length / 2);
-  child.stdin.write(payload.slice(0, mid));
-  await new Promise(resolveDelay => setTimeout(resolveDelay, 30));
-  child.stdin.write(payload.slice(mid));
-  await new Promise(resolveDelay => setTimeout(resolveDelay, 30));
-  child.stdin.end();
-  const code = await exited;
-  assert.equal(code, 1);
-  assert.doesNotMatch(stderr, /EAGAIN/);
-  assert.match(stderr, /^invalid: /m);
-  assert.equal(stdout, '');
-});
+test(
+  'CLI parses chunked stdin JSON without EAGAIN',
+  { skip: process.platform === 'win32' },
+  async () => {
+    const script = join(repoRoot, 'scripts/ci/kwf-plan.mjs');
+    const payload = JSON.stringify({ version: 1, tasks: [] });
+    const child = spawn(
+      'python3',
+      [
+        '-c',
+        'import os, sys; os.set_blocking(0, False); os.execvp(sys.argv[1], sys.argv[1:])',
+        process.execPath,
+        script,
+        '--check',
+      ],
+      { stdio: ['pipe', 'pipe', 'pipe'] }
+    );
+    let stdout = '';
+    let stderr = '';
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
+    child.stdout.on('data', chunk => {
+      stdout += chunk;
+    });
+    child.stderr.on('data', chunk => {
+      stderr += chunk;
+    });
+    const exited = new Promise(resolveExit => child.on('close', code => resolveExit(code)));
+    const mid = Math.floor(payload.length / 2);
+    await new Promise(resolveDelay => setTimeout(resolveDelay, 500));
+    child.stdin.write(payload.slice(0, mid));
+    await new Promise(resolveDelay => setTimeout(resolveDelay, 30));
+    child.stdin.write(payload.slice(mid));
+    await new Promise(resolveDelay => setTimeout(resolveDelay, 30));
+    child.stdin.end();
+    const code = await exited;
+    assert.equal(code, 1);
+    assert.doesNotMatch(stderr, /EAGAIN/);
+    assert.match(stderr, /^invalid: /m);
+    assert.equal(stdout, '');
+  }
+);

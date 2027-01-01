@@ -3512,44 +3512,55 @@ process.exit(result.status ?? 1);
   assert.equal(dbTask.steps.at(-1).env.JEST_MAX_WORKERS, '2', 'stricter per-task pin survives');
 });
 
-test('CLI parses chunked stdin JSON without EAGAIN', async () => {
-  const workDir = mkdtempSync(join(tmpdir(), 'kwf-task-stdin-'));
-  try {
-    const payload = JSON.stringify({
-      version: 1,
-      taskKey: 'ci/stdin-chunked',
-      suite: 'ci',
-      profile: 'normal',
-      input: { kind: 'not-a-real-kind' },
-    });
-    const child = spawn(process.execPath, [taskScript], {
-      cwd: workDir,
-      stdio: ['pipe', 'pipe', 'pipe'],
-    });
-    let stdout = '';
-    let stderr = '';
-    child.stdout.setEncoding('utf8');
-    child.stderr.setEncoding('utf8');
-    child.stdout.on('data', chunk => {
-      stdout += chunk;
-    });
-    child.stderr.on('data', chunk => {
-      stderr += chunk;
-    });
-    const exited = new Promise(resolveExit => child.on('close', code => resolveExit(code)));
-    const mid = Math.floor(payload.length / 2);
-    child.stdin.write(payload.slice(0, mid));
-    await new Promise(resolveDelay => setTimeout(resolveDelay, 30));
-    child.stdin.write(payload.slice(mid));
-    await new Promise(resolveDelay => setTimeout(resolveDelay, 30));
-    child.stdin.end();
-    const code = await exited;
-    assert.equal(code, 1);
-    assert.doesNotMatch(stderr, /EAGAIN/);
-    const result = JSON.parse(stdout);
-    assert.equal(result.status, 'error');
-    assert.match(result.summary, /unknown task kind not-a-real-kind/);
-  } finally {
-    rmSync(workDir, { recursive: true, force: true });
+test(
+  'CLI parses chunked stdin JSON without EAGAIN',
+  { skip: process.platform === 'win32' },
+  async () => {
+    const workDir = mkdtempSync(join(tmpdir(), 'kwf-task-stdin-'));
+    try {
+      const payload = JSON.stringify({
+        version: 1,
+        taskKey: 'ci/stdin-chunked',
+        suite: 'ci',
+        profile: 'normal',
+        input: { kind: 'not-a-real-kind' },
+      });
+      const child = spawn(
+        'python3',
+        [
+          '-c',
+          'import os, sys; os.set_blocking(0, False); os.execvp(sys.argv[1], sys.argv[1:])',
+          process.execPath,
+          taskScript,
+        ],
+        { cwd: workDir, stdio: ['pipe', 'pipe', 'pipe'] }
+      );
+      let stdout = '';
+      let stderr = '';
+      child.stdout.setEncoding('utf8');
+      child.stderr.setEncoding('utf8');
+      child.stdout.on('data', chunk => {
+        stdout += chunk;
+      });
+      child.stderr.on('data', chunk => {
+        stderr += chunk;
+      });
+      const exited = new Promise(resolveExit => child.on('close', code => resolveExit(code)));
+      const mid = Math.floor(payload.length / 2);
+      await new Promise(resolveDelay => setTimeout(resolveDelay, 500));
+      child.stdin.write(payload.slice(0, mid));
+      await new Promise(resolveDelay => setTimeout(resolveDelay, 30));
+      child.stdin.write(payload.slice(mid));
+      await new Promise(resolveDelay => setTimeout(resolveDelay, 30));
+      child.stdin.end();
+      const code = await exited;
+      assert.equal(code, 1);
+      assert.doesNotMatch(stderr, /EAGAIN/);
+      const result = JSON.parse(stdout);
+      assert.equal(result.status, 'error');
+      assert.match(result.summary, /unknown task kind not-a-real-kind/);
+    } finally {
+      rmSync(workDir, { recursive: true, force: true });
+    }
   }
-});
+);

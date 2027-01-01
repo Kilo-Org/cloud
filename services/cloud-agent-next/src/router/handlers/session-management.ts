@@ -418,26 +418,21 @@ export function createSessionManagementHandlers() {
             throw new TRPCError({ code: 'CONFLICT', message: WORKSPACE_STOP_RETRY_MESSAGE });
           }
 
-          const success = interruptResult !== undefined && interruptResult.state !== 'rejected';
-          const message =
-            interruptResult === undefined
-              ? 'No session work to interrupt'
-              : interruptResult.message;
+          const success = interruptResult !== undefined;
+          const message = success
+            ? 'Session interruption accepted'
+            : 'No session work to interrupt';
 
           if (!success) {
             logger
-              .withFields({
-                reason: message ?? 'No accepted current messages or pending queued messages',
-              })
+              .withFields({ reason: message })
               .info('No accepted current messages or pending queued messages to interrupt');
           }
 
           logger.info('Session interruption completed');
           return {
             success,
-            message: success
-              ? 'Session interruption accepted'
-              : (message ?? 'No session work to interrupt'),
+            message,
             processesFound: false,
           };
         });

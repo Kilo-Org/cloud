@@ -70,8 +70,40 @@ export interface ConversationHistoryActions {
 // Stable callbacks from the chat panel so the header slot does not re-render on store updates.
 export const conversationHistoryActionsAtom = atom<ConversationHistoryActions | undefined>();
 
+export interface ConversationRunState {
+  readonly abort: AbortController;
+  readonly selectedTabId: number;
+  readonly selectedTabTitle: string;
+  readonly selectedTabUrl: string;
+  readonly token: number;
+}
+
+// Canonical active-run state and membership per conversation.
+export const runStatesAtom = atom<ReadonlyMap<string, ConversationRunState>>(new Map());
+
+const EMPTY_RUNNING_IDS: readonly string[] = Object.freeze([]);
+const runningIdsByRunStates = new WeakMap<
+  ReadonlyMap<string, ConversationRunState>,
+  readonly string[]
+>();
+
+const getRunningIds = (runStates: ReadonlyMap<string, ConversationRunState>): readonly string[] => {
+  if (runStates.size === 0) {
+    return EMPTY_RUNNING_IDS;
+  }
+  const cached = runningIdsByRunStates.get(runStates);
+  if (cached !== undefined) {
+    return cached;
+  }
+  const ids = [...runStates.keys()];
+  runningIdsByRunStates.set(runStates, ids);
+  return ids;
+};
+
 // Ids of conversations with an in-flight run / compaction.
-export const runningConversationIdsAtom = atom<readonly string[]>([]);
+export const runningConversationIdsAtom = atom<readonly string[]>(get =>
+  getRunningIds(get(runStatesAtom))
+);
 export const compactingConversationIdsAtom = atom<readonly string[]>([]);
 
 // Evict a single conversation's in-memory atoms (draft + usage + session cost + streaming state + queued message).
@@ -107,7 +139,10 @@ export const clearPerConversationAtoms = (): void => {
     evictConversationAtoms(id);
   }
   const store = getDefaultStore();
-  store.set(runningConversationIdsAtom, []);
+  for (const runState of store.get(runStatesAtom).values()) {
+    runState.abort.abort();
+  }
+  store.set(runStatesAtom, new Map());
   store.set(compactingConversationIdsAtom, []);
   // The shared remote MCP servers carry the previous account's credentials.
   // The next account must start from an empty store and hydrate its own.

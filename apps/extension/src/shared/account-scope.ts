@@ -27,6 +27,10 @@ export const ACCOUNT_SCOPED_STORE_KEYS = Object.freeze(
 );
 export const AGENT_CONVERSATION_ITEM_STORE_KEY = ACCOUNT_STORE_KEYS.agentConversationItem;
 export const AGENT_WORKFLOW_ITEM_STORE_KEY = ACCOUNT_STORE_KEYS.agentWorkflowItem;
+export const ACCOUNT_ITEM_STORE_KEYS: readonly AccountScopedStoreKey[] = Object.freeze([
+  ACCOUNT_STORE_KEYS.agentConversationItem,
+  ACCOUNT_STORE_KEYS.agentWorkflowItem,
+]);
 
 const itemStoreKey = (
   base: (typeof ACCOUNT_STORE_KEYS)[keyof typeof ACCOUNT_STORE_KEYS],
@@ -90,7 +94,7 @@ const decodeAccountSubject = (value: string): string => {
 /** The account a scoped key belongs to, or `null` for an unkeyed (legacy) key. */
 export const scopedKeyAccount = (key: string): string | null => {
   for (const base of ACCOUNT_SCOPED_STORE_KEYS) {
-    if (base === AGENT_CONVERSATION_ITEM_STORE_KEY || base === AGENT_WORKFLOW_ITEM_STORE_KEY) {
+    if (ACCOUNT_ITEM_STORE_KEYS.includes(base)) {
       if (key.startsWith(`${base}::`)) {
         return null;
       }

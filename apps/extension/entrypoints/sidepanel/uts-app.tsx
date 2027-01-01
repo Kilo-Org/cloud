@@ -32,9 +32,8 @@ import type {
   CleanupReason,
 } from '@/src/shared/account-lifecycle';
 import {
+  ACCOUNT_ITEM_STORE_KEYS,
   ACCOUNT_SCOPED_STORE_KEYS,
-  AGENT_CONVERSATION_ITEM_STORE_KEY,
-  AGENT_WORKFLOW_ITEM_STORE_KEY,
   setAccountScope,
 } from '@/src/shared/account-scope';
 import {
@@ -200,10 +199,7 @@ const signOutRevocationKey = (
 
 const isStoredValue = (value: unknown): boolean => value !== null && value !== undefined;
 
-const UNKEYED_ITEM_PREFIXES = [
-  AGENT_CONVERSATION_ITEM_STORE_KEY,
-  AGENT_WORKFLOW_ITEM_STORE_KEY,
-].map(key => `${key.slice('local:'.length)}::`);
+const UNKEYED_ITEM_PREFIXES = ACCOUNT_ITEM_STORE_KEYS.map(key => `${key.slice('local:'.length)}::`);
 
 const hasUnkeyedAccountStores = async (): Promise<boolean> => {
   const snapshot = await storage.snapshot('local');

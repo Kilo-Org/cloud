@@ -593,6 +593,82 @@ describe('verifyPlayIntegrity decode endpoint', () => {
     expect(mockCaptureMessage).not.toHaveBeenCalled();
   });
 
+  test('refuses a PLAY_RECOGNIZED verdict with a mismatched appIntegrity.packageName', async () => {
+    mockFetch.mockResolvedValueOnce(Response.json({ access_token: 'test-access-token' }));
+    const requestHash = createHash('sha256').update('challenge-value').digest('base64');
+    mockFetch.mockResolvedValueOnce(
+      Response.json({
+        tokenPayloadExternal: {
+          requestDetails: {
+            requestPackageName: 'com.kilocode.kiloapp',
+            requestHash,
+            timestampMillis: freshTimestamp(),
+          },
+          appIntegrity: {
+            appRecognitionVerdict: 'PLAY_RECOGNIZED',
+            certificateSha256Digest: [VALID_CERT_DIGEST],
+            packageName: 'com.other.app',
+          },
+          deviceIntegrity: { deviceRecognitionVerdict: ['MEETS_DEVICE_INTEGRITY'] },
+        },
+      })
+    );
+
+    const result = await verifyPlayIntegrity('test-integrity-token', 'challenge-value');
+
+    expect(result).toEqual({
+      ok: false,
+      error: 'PACKAGE_MISMATCH',
+      diagnostics: {
+        appRecognition: 'play_recognized',
+        certificatePresent: true,
+        deviceIntegrity: 'meets_device_integrity',
+      },
+    });
+    expect(JSON.stringify(result)).not.toContain('com.other.app');
+    expect(mockCaptureMessage).not.toHaveBeenCalled();
+
+    now.mockReturnValue(6_061_000);
+    countAdmissionCondition('native_admission_missing');
+    const lines = metricLines('play_integrity_package_mismatch');
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatchObject({ count: 1 });
+  });
+
+  test('refuses a PLAY_RECOGNIZED verdict with an omitted appIntegrity.packageName', async () => {
+    mockFetch.mockResolvedValueOnce(Response.json({ access_token: 'test-access-token' }));
+    const requestHash = createHash('sha256').update('challenge-value').digest('base64');
+    mockFetch.mockResolvedValueOnce(
+      Response.json({
+        tokenPayloadExternal: {
+          requestDetails: {
+            requestPackageName: 'com.kilocode.kiloapp',
+            requestHash,
+            timestampMillis: freshTimestamp(),
+          },
+          appIntegrity: {
+            appRecognitionVerdict: 'PLAY_RECOGNIZED',
+            certificateSha256Digest: [VALID_CERT_DIGEST],
+          },
+          deviceIntegrity: { deviceRecognitionVerdict: ['MEETS_DEVICE_INTEGRITY'] },
+        },
+      })
+    );
+
+    const result = await verifyPlayIntegrity('test-integrity-token', 'challenge-value');
+
+    expect(result).toEqual({
+      ok: false,
+      error: 'PACKAGE_MISMATCH',
+      diagnostics: {
+        appRecognition: 'play_recognized',
+        certificatePresent: true,
+        deviceIntegrity: 'meets_device_integrity',
+      },
+    });
+    expect(mockCaptureMessage).not.toHaveBeenCalled();
+  });
+
   test('surfaces an API status error without exposing the configured package name', async () => {
     mockFetch.mockResolvedValueOnce({
       ok: true,

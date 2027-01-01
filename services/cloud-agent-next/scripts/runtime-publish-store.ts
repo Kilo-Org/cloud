@@ -1,4 +1,7 @@
-import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
+import {
+  NonByteStreamChunkError,
+  readBoundedStream,
+} from '@kilocode/worker-utils/bounded-stream-reader';
 import path from 'node:path';
 import { getPlatformProxy } from 'wrangler';
 import { AwsClient } from 'aws4fetch';
@@ -123,33 +126,12 @@ export function remoteArtifactStore(options: {
           throw new Error(`runtime store GET failed (${response.status})`);
         }
         if (!response.body) throw new Error('runtime store returned no object body');
-        const reader = response.body.getReader();
-        const chunks: Uint8Array[] = [];
-        let size = 0;
         const cap = isRuntimeArtifactPayloadKey(key)
           ? RUNTIME_HARD_MAX_TRANSFER_BYTES
           : RUNTIME_DESCRIPTOR_MAX_BYTES;
-        try {
-          for (;;) {
-            const result = await reader.read();
-            if (result.done) break;
-            const chunk: unknown = result.value;
-            if (!(chunk instanceof Uint8Array))
-              throw new Error('runtime store returned a non-binary chunk');
-            size += chunk.byteLength;
-            if (size > cap) throw new Error('runtime store object exceeds its byte cap');
-            chunks.push(chunk);
-          }
-        } finally {
-          await reader.cancel().catch(() => undefined);
-        }
-        const bytes = new Uint8Array(size);
-        let offset = 0;
-        for (const chunk of chunks) {
-          bytes.set(chunk, offset);
-          offset += chunk.byteLength;
-        }
-        return bytes;
+        const result = await readBoundedStream(response.body, cap);
+        if (!result.ok) throw new Error('runtime store object exceeds its byte cap');
+        return result.bytes;
       });
     },
   };
@@ -159,7 +141,7 @@ const STORE_ATTEMPTS = 3;
 
 /** Network failures, resets and timeouts, including those raised while reading a body. */
 const isTransportError = (error: unknown) =>
-  error instanceof TypeError ||
+  (error instanceof TypeError && !(error instanceof NonByteStreamChunkError)) ||
   (error instanceof DOMException && (error.name === 'TimeoutError' || error.name === 'AbortError'));
 
 /** Use the same private bucket API and persistence as local Wrangler development. */

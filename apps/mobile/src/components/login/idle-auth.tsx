@@ -534,27 +534,25 @@ export function IdleAuth({
         >
           <Button
             // Continue keeps its primary Button role in every state. While
-            // the field is empty it recedes onto the Focus disabled-primary
-            // pair (bg-primary-disabled with text-primary-foreground) so the
-            // active provider rows lead while the label keeps WCAG AA contrast.
-            // Entering an address or starting an OTP send promotes it to the
-            // full Focus primary fill (bg-primary with primary-foreground ink).
+            // the field is empty it recedes onto the Focus muted pair
+            // (bg-muted with text-muted-foreground) so the active provider rows
+            // lead while the label keeps WCAG AA contrast. Entering an address
+            // or starting an OTP send promotes it to the full Focus primary
+            // fill (bg-primary with primary-foreground ink).
             variant="default"
             size="lg"
-            className={
-              hasEmail || busy === 'otp-send' ? undefined : 'bg-primary-disabled shadow-none'
-            }
+            className={hasEmail || busy === 'otp-send' ? undefined : 'bg-muted shadow-none'}
             disabled={authBusy}
             loading={busy === 'otp-send'}
             onPress={() => void handleSendCode(readLoginDraft().email)}
             accessibilityLabel={t('login.continueWithEmail')}
           >
             <Text
-              // The empty-field state pairs the disabled-primary fill with
-              // primary-foreground ink so the label maintains WCAG AA contrast
+              // The empty-field state pairs the muted fill with
+              // muted-foreground ink so the label maintains WCAG AA contrast
               // in both light and dark schemes without competing with the
               // active sign-in controls.
-              className={hasEmail || busy === 'otp-send' ? undefined : 'text-primary-foreground'}
+              className={hasEmail || busy === 'otp-send' ? undefined : 'text-muted-foreground'}
             >
               {t('common.continue')}
             </Text>

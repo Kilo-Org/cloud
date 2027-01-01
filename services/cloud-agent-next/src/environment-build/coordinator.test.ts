@@ -1574,6 +1574,27 @@ describe('bounded member authorization', () => {
       repositories[0]!.repoFullName,
     ]);
   });
+
+  it('does not retry a GitLab lookup without a same-platform sibling', async () => {
+    const { record, repositories } = v2Fixture(2, 'gitlab');
+    record.reference.repositories![1] = {
+      identity: { platform: 'github', repoFullName: repositories[1]!.repoFullName },
+      repoFullName: repositories[1]!.repoFullName,
+      leaf: repositories[1]!.leaf,
+    };
+    const calls: string[] = [];
+    const harness = await createHarness({
+      environment: {
+        gitSource: async ({ member }) => {
+          calls.push(member.repoFullName);
+          return { ok: false, reason: 'unavailable' };
+        },
+      },
+    });
+
+    await expect(authorizeMembers(harness.coordinator, record)).resolves.toBe('unavailable');
+    expect(calls).toEqual([repositories[0]!.repoFullName, repositories[1]!.repoFullName]);
+  });
 });
 
 describe('member authorization during admission and publication', () => {

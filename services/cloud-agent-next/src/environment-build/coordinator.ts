@@ -1329,6 +1329,14 @@ export class EnvironmentBuildCoordinator {
     };
     for (let offset = 0; offset < members.length; offset += MEMBER_AUTHORIZATION_CONCURRENCY) {
       const batch = members.slice(offset, offset + MEMBER_AUTHORIZATION_CONCURRENCY);
+      const platformCounts = new Map<
+        EnvironmentReferenceRepository['identity']['platform'],
+        number
+      >();
+      for (const member of batch) {
+        const platform = member.identity.platform;
+        platformCounts.set(platform, (platformCounts.get(platform) ?? 0) + 1);
+      }
       const outcomes = batch.map(member => ({ member, pending: lookup(member) }));
       for (const { member, pending } of outcomes) {
         const outcome = await pending;
@@ -1337,8 +1345,8 @@ export class EnvironmentBuildCoordinator {
         if (
           !git.ok &&
           git.reason === 'unavailable' &&
-          batch.length > 1 &&
-          (member.identity.platform === 'gitlab' || member.identity.platform === 'bitbucket')
+          (member.identity.platform === 'gitlab' || member.identity.platform === 'bitbucket') &&
+          (platformCounts.get(member.identity.platform) ?? 0) > 1
         ) {
           // Siblings sharing one OAuth integration can pass the refresh precheck
           // together, then lose the exchange-lease race and report unavailable.

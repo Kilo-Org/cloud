@@ -3,6 +3,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { TAB_NOT_INSPECTABLE_ERROR } from './tab-debugger';
 import {
+  MAX_BROWSER_TOOL_NAME_LENGTH,
   buildBrowserAriaSnapshot,
   captureBrowserAriaSnapshot,
   describeUnsupportedFilename,
@@ -339,6 +340,117 @@ describe('buildBrowserAriaSnapshot', () => {
         '- button "Second" [ref=e22]',
       ].join('\n')
     );
+  });
+
+  const referenceNormalizeAriaName = (value: string): string =>
+    value.replaceAll(/\s+/gu, ' ').trim().slice(0, MAX_BROWSER_TOOL_NAME_LENGTH);
+
+  const normalizedSnapshotName = (name: string): string => {
+    const snapshot = buildBrowserAriaSnapshot([axNode({ nodeId: '1', role: 'generic', name })]);
+
+    return snapshot.lines[0]?.name ?? '';
+  };
+
+  it('normalizes long mixed-whitespace aria names to the reference result', () => {
+    const name = ' \t\nword\u00a0 \t'.repeat(4000);
+
+    expect(normalizedSnapshotName(name)).toBe(referenceNormalizeAriaName(name));
+    expect(normalizedSnapshotName(name)).toBe(
+      `word${' word'.repeat(Math.floor((MAX_BROWSER_TOOL_NAME_LENGTH - 4) / 5) + 1)}`.slice(
+        0,
+        MAX_BROWSER_TOOL_NAME_LENGTH
+      )
+    );
+  });
+
+  it('collapses every JavaScript whitespace code unit in aria names', () => {
+    const unicodeWhitespace = [
+      '\u0009',
+      '\u000a',
+      '\u000b',
+      '\u000c',
+      '\u000d',
+      '\u0020',
+      '\u00a0',
+      '\u1680',
+      '\u2000',
+      '\u2001',
+      '\u2002',
+      '\u2003',
+      '\u2004',
+      '\u2005',
+      '\u2006',
+      '\u2007',
+      '\u2008',
+      '\u2009',
+      '\u200a',
+      '\u2028',
+      '\u2029',
+      '\u202f',
+      '\u205f',
+      '\u3000',
+      '\ufeff',
+    ].join('');
+    const name = `${unicodeWhitespace}alpha${unicodeWhitespace}beta${unicodeWhitespace}`;
+
+    expect(normalizedSnapshotName(name)).toBe('alpha beta');
+    expect(normalizedSnapshotName(name)).toBe(referenceNormalizeAriaName(name));
+  });
+
+  it('preserves a collapsed space at the 300-character boundary and drops trailing whitespace', () => {
+    const boundarySpace = `${'a'.repeat(MAX_BROWSER_TOOL_NAME_LENGTH - 1)} ${'b'.repeat(5000)}`;
+    const trailingWhitespace = `${'a'.repeat(MAX_BROWSER_TOOL_NAME_LENGTH - 1)}${' \t\u00a0'.repeat(2000)}`;
+
+    expect(normalizedSnapshotName(boundarySpace)).toBe(
+      `${'a'.repeat(MAX_BROWSER_TOOL_NAME_LENGTH - 1)} `
+    );
+    expect(normalizedSnapshotName(trailingWhitespace)).toBe(
+      'a'.repeat(MAX_BROWSER_TOOL_NAME_LENGTH - 1)
+    );
+    expect(normalizedSnapshotName('a'.repeat(MAX_BROWSER_TOOL_NAME_LENGTH + 1000))).toBe(
+      'a'.repeat(MAX_BROWSER_TOOL_NAME_LENGTH)
+    );
+  });
+
+  it('bounds aria name normalization work to the emitted prefix', () => {
+    const hugeName = `${'word\u00a0 \t'.repeat(20_000)}tail`;
+    const expected = referenceNormalizeAriaName(hugeName);
+    let longestTransformedString = 0;
+    const originalReplaceAll = String.prototype.replaceAll;
+    const originalTrim = String.prototype.trim;
+    const replaceAllSpy = vi
+      .spyOn(String.prototype, 'replaceAll')
+      .mockImplementation(function replaceAll(
+        this: string,
+        searchValue: string | RegExp,
+        replaceValue: string | ((substring: string, ...args: unknown[]) => string)
+      ): string {
+        longestTransformedString = Math.max(longestTransformedString, this.length);
+
+        return (
+          originalReplaceAll as (
+            this: string,
+            search: string | RegExp,
+            replacement: typeof replaceValue
+          ) => string
+        ).call(this, searchValue, replaceValue);
+      } as typeof String.prototype.replaceAll);
+    const trimSpy = vi.spyOn(String.prototype, 'trim').mockImplementation(function trim(
+      this: string
+    ): string {
+      longestTransformedString = Math.max(longestTransformedString, this.length);
+
+      return (originalTrim as (this: string) => string).call(this);
+    });
+
+    try {
+      expect(normalizedSnapshotName(hugeName)).toBe(expected);
+    } finally {
+      replaceAllSpy.mockRestore();
+      trimSpy.mockRestore();
+    }
+
+    expect(longestTransformedString).toBeLessThan(hugeName.length);
   });
 });
 

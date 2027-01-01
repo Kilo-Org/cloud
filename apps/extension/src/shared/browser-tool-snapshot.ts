@@ -302,8 +302,64 @@ const TEXT_ROLES: ReadonlySet<string> = new Set([
 
 const collapseWhitespace = (value: string): string => value.replaceAll(/\s+/gu, ' ').trim();
 
-const normalizeAriaName = (value: string): string =>
-  collapseWhitespace(value).slice(0, MAX_BROWSER_TOOL_NAME_LENGTH);
+/** Matches the JavaScript `\s`/trim whitespace set without compiling a regex per character. */
+const isRegexWhitespace = (codeUnit: number): boolean =>
+  (codeUnit >= 0x09 && codeUnit <= 0x0d) ||
+  codeUnit === 0x20 ||
+  codeUnit === 0xa0 ||
+  codeUnit === 0x1680 ||
+  (codeUnit >= 0x2000 && codeUnit <= 0x200a) ||
+  codeUnit === 0x2028 ||
+  codeUnit === 0x2029 ||
+  codeUnit === 0x202f ||
+  codeUnit === 0x205f ||
+  codeUnit === 0x3000 ||
+  codeUnit === 0xfeff;
+
+/**
+ * Equivalent to `collapseWhitespace(value).slice(0, MAX_BROWSER_TOOL_NAME_LENGTH)`
+ * but scans only the prefix needed to fill the output limit, so a pathological
+ * accessible name does not allocate and regex-scan the discarded suffix.
+ */
+const normalizeAriaName = (value: string): string => {
+  const limit = MAX_BROWSER_TOOL_NAME_LENGTH;
+  const length = value.length;
+  let result = '';
+  let index = 0;
+
+  while (index < length && isRegexWhitespace(value.charCodeAt(index))) {
+    index += 1;
+  }
+
+  while (index < length && result.length < limit) {
+    if (isRegexWhitespace(value.charCodeAt(index))) {
+      let next = index + 1;
+
+      while (next < length && isRegexWhitespace(value.charCodeAt(next))) {
+        next += 1;
+      }
+
+      if (next >= length) {
+        // A trailing whitespace run is trimmed away, matching `collapseWhitespace(...).trim()`.
+        break;
+      }
+
+      result += ' ';
+      index = next;
+    } else {
+      const start = index;
+      const maxEnd = Math.min(length, start + (limit - result.length));
+
+      while (index < maxEnd && !isRegexWhitespace(value.charCodeAt(index))) {
+        index += 1;
+      }
+
+      result += value.slice(start, index);
+    }
+  }
+
+  return result;
+};
 
 /** `[ref=eN]` targets are encoded from the backend node id, so a ref survives every snapshot of the same document. */
 export const toAriaRef = (backendNodeId: number): string => `e${String(backendNodeId)}`;

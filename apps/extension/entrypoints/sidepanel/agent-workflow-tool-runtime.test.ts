@@ -26,21 +26,16 @@ import {
   resolveWorkflowStartUrl,
 } from './agent-workflow-tool-runtime';
 import { MAX_WORKFLOW_DESCRIPTION_LENGTH } from '@/src/shared/agent-workflows';
-import { sanitizeMemoryPageTitle } from '@/src/shared/agent-memories';
+import {
+  MAX_MEMORY_NOTE_LENGTH,
+  MAX_MEMORY_TEXT_LENGTH,
+  sanitizeMemoryPageTitle,
+} from '@/src/shared/agent-memories';
 
 // eslint-disable-next-line vitest/prefer-import-in-mock
 vi.mock('@/src/shared/agent-workflow-runner', () => ({
   runWorkflow: vi.fn().mockResolvedValue({ ok: true, pagesVisited: 1, result: 'success' }),
 }));
-
-vi.mock('@/src/shared/agent-memories', async importOriginal => {
-  const actual = await importOriginal<typeof import('@/src/shared/agent-memories')>();
-  return {
-    ...actual,
-    MAX_MEMORY_NOTE_LENGTH: 10,
-    MAX_MEMORY_TEXT_LENGTH: 20,
-  };
-});
 
 import { runWorkflow } from '@/src/shared/agent-workflow-runner';
 
@@ -1542,11 +1537,14 @@ describe('save_memory', () => {
     const ctx = createBaseCtx({ requestApproval });
 
     const longNote = await executeWorkflowToolCall(
-      createToolCall('save_memory', { note: 'x'.repeat(11), text: 'text' }),
+      createToolCall('save_memory', {
+        note: 'x'.repeat(MAX_MEMORY_NOTE_LENGTH + 1),
+        text: 'text',
+      }),
       ctx
     );
     const longText = await executeWorkflowToolCall(
-      createToolCall('save_memory', { text: 'x'.repeat(21) }),
+      createToolCall('save_memory', { text: 'x'.repeat(MAX_MEMORY_TEXT_LENGTH + 1) }),
       ctx
     );
 

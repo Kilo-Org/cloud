@@ -962,6 +962,43 @@ describe('stream delta coalescing', () => {
   });
 });
 
+describe('thinking effort timeout', () => {
+  it('uses the high-effort completion timeout for the thinking catalog variant', async () => {
+    let seenTimeoutMs: number | null = null;
+    kiloApiClientMocks.fetchKiloGatewayChatCompletionStream.mockImplementationOnce(
+      (options: { completionTimeoutMs?: number }) => {
+        seenTimeoutMs = options.completionTimeoutMs ?? null;
+        return {
+          content: 'Done.',
+          finishReason: 'stop',
+          toolCalls: [],
+        } satisfies KiloGatewayChatCompletion;
+      }
+    );
+
+    await runLlmTurn({
+      apiBaseUrl: 'https://app.kilo.ai',
+      appendEvents: () => {},
+      conversationEvents: [createUserMessage('Hello')],
+      executeToolCall: () => Promise.resolve({ ok: true, value: {} }),
+      fetch: () => Promise.resolve(new Response('', { status: 500 })),
+      maxToolRounds: 4,
+      model: 'anthropic/claude-sonnet-4',
+      noResponseMessage: 'No response.',
+      signal: undefined,
+      thinkingEffort: 'thinking',
+      toToolCallEvents: () => [],
+      getToken: () => Promise.resolve('token-1'),
+      tooManyToolRoundsMessage: 'Too many rounds.',
+      tools: [],
+      updateAssistantMessage: () => {},
+      updateThinkingBlock: () => {},
+    });
+
+    expect(seenTimeoutMs).toBe(300_000);
+  });
+});
+
 describe('prepareTools', () => {
   const preparedTools: KiloGatewayToolDefinition[] = [
     {

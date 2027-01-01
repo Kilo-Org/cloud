@@ -74,8 +74,12 @@ const withReasoningDetails = <ToolCall extends ToolCallEvent>(
 const isAbortError = (error: unknown): boolean =>
   error instanceof Error && error.name === 'AbortError';
 
+// `thinking` is the catalog alias for `high` effort, so it shares the long-running completion budget.
 const isHighEffort = (thinkingEffort: string | undefined): boolean =>
-  thinkingEffort === 'high' || thinkingEffort === 'xhigh' || thinkingEffort === 'max';
+  thinkingEffort === 'high' ||
+  thinkingEffort === 'thinking' ||
+  thinkingEffort === 'xhigh' ||
+  thinkingEffort === 'max';
 
 const isSignalAborted = (signal: AbortSignal | undefined): boolean => signal?.aborted === true;
 

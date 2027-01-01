@@ -1,5 +1,6 @@
 /* eslint-disable max-lines, max-classes-per-file */
-import { isReasoningEffort, type ReasoningEffort } from '@kilocode/app-shared/model-variants';
+import { isReasoningEffort } from '@kilocode/app-shared/model-variants';
+import type { ReasoningEffort } from '@kilocode/app-shared/model-variants';
 import type {
   KiloGatewayChatCompletion,
   KiloGatewayChatMessage,

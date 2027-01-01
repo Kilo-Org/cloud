@@ -19,6 +19,7 @@ import { logger } from './logger.js';
 import {
   assertSandboxBillingAllocation,
   billingCapacityForSandboxClass,
+  containerUsageMetadataFields,
   parseSandboxBillingInput,
   SANDBOX_USAGE_SKUS,
   usageServiceForSandboxClass,
@@ -1002,11 +1003,11 @@ export class MeteredBillingLifecycle {
       instanceId: input.sandboxId,
       sku: SANDBOX_USAGE_SKUS[identity.sandboxClassName],
       metadata: {
-        container_class: identity.sandboxClassName,
-        durable_object_id: this.host.durableObjectId,
-        vcpu: String(capacity.vcpu),
-        memory_mib: String(capacity.memoryMiB),
-        ...('diskMB' in capacity ? { disk_mb: String(capacity.diskMB) } : {}),
+        ...containerUsageMetadataFields({
+          containerClass: identity.sandboxClassName,
+          durableObjectId: this.host.durableObjectId,
+          capacity,
+        }),
         ...(input.metadata?.origin ? { origin: input.metadata.origin } : {}),
         ...(input.metadata?.billingUserId ? { billingUserId: input.metadata.billingUserId } : {}),
       },

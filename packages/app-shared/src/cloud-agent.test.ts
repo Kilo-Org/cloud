@@ -19,8 +19,12 @@ import {
   cloudAgentAttachmentKey,
   cloudAgentFileLabel,
   computeHourlyUsdFromCentsPerSecond,
+  containerUsageMetadataFields,
+  containerUsageMetadataSchema,
   meetsCloudAgentMinimumBalance,
   parseGitHubPrUrl,
+  parseRecordedContainerCapacity,
+  sandboxCapacityToContainerCapacity,
 } from './cloud-agent';
 
 describe('cloudAgentAttachmentKey', () => {
@@ -276,5 +280,74 @@ describe('parseGitHubPrUrl', () => {
     expect(parseGitHubPrUrl('https://github.com/kilo/re po/pull/42')).toBeNull();
     expect(parseGitHubPrUrl('not-a-url')).toBeNull();
     expect(parseGitHubPrUrl('')).toBeNull();
+  });
+});
+
+describe('containerUsageMetadataSchema', () => {
+  it('trims durable_object_id, enforces bounds, and preserves passthrough fields', () => {
+    expect(
+      containerUsageMetadataSchema.parse({
+        durable_object_id: '  do-id  ',
+        container_class: 'SandboxContainment',
+        origin: 'code-review',
+        billingUserId: 'u1',
+      })
+    ).toMatchObject({
+      durable_object_id: 'do-id',
+      container_class: 'SandboxContainment',
+      origin: 'code-review',
+      billingUserId: 'u1',
+    });
+    expect(containerUsageMetadataSchema.safeParse({ durable_object_id: '   ' }).success).toBe(
+      false
+    );
+    expect(
+      containerUsageMetadataSchema.safeParse({ durable_object_id: 'x'.repeat(257) }).success
+    ).toBe(false);
+    expect(
+      containerUsageMetadataSchema.safeParse({ durable_object_id: 'x'.repeat(256) }).success
+    ).toBe(true);
+  });
+});
+
+describe('containerUsageMetadataFields', () => {
+  it('serializes class, durable object id, and capacity fields as strings', () => {
+    expect(
+      containerUsageMetadataFields({
+        containerClass: 'SandboxContainment',
+        durableObjectId: 'do-id',
+        capacity: { vcpu: 4, memoryMiB: 12_288, diskMB: 20_000 },
+      })
+    ).toEqual({
+      container_class: 'SandboxContainment',
+      durable_object_id: 'do-id',
+      vcpu: '4',
+      memory_mib: '12288',
+      disk_mb: '20000',
+    });
+  });
+});
+
+describe('container capacity conversion', () => {
+  it('uses binary MiB for memory and decimal MB for disk', () => {
+    expect(
+      sandboxCapacityToContainerCapacity({ vcpu: 2, memoryMiB: 8_192, diskMB: 16_000 })
+    ).toEqual({ vcpu: 2, memoryBytes: 8_589_934_592, diskBytes: 16_000_000_000 });
+  });
+
+  it('parses recorded capacity only when every value is a positive integer', () => {
+    expect(
+      parseRecordedContainerCapacity({ vcpu: '4', memory_mib: '12288', disk_mb: '20000' })
+    ).toEqual({ vcpu: 4, memoryBytes: 12_884_901_888, diskBytes: 20_000_000_000 });
+    for (const invalid of [
+      {},
+      { vcpu: '4', memory_mib: '0', disk_mb: '20000' },
+      { vcpu: '-1', memory_mib: '12288', disk_mb: '20000' },
+      { vcpu: '4.5', memory_mib: '12288', disk_mb: '20000' },
+      { vcpu: '4', memory_mib: '12288.5', disk_mb: '20000' },
+      { vcpu: '4', memory_mib: '12288', disk_mb: 'abc' },
+    ]) {
+      expect(parseRecordedContainerCapacity(invalid)).toBeNull();
+    }
   });
 });

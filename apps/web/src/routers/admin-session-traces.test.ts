@@ -929,6 +929,83 @@ describe('admin.sessionTraces authorization', () => {
     );
   });
 
+  test('container telemetry rejects blank durable object ids and trims padded ids', async () => {
+    const owner = await insertTestUser();
+    const viewer = await insertAdmin({ can_view_sessions: true });
+    const sessionId = `ses_${crypto.randomUUID()}`;
+    const cloudAgentSessionId = `agent_${crypto.randomUUID()}`;
+    const sandboxId = `istd-${'c'.repeat(48)}`;
+    await db.insert(cli_sessions_v2).values({
+      session_id: sessionId,
+      kilo_user_id: owner.id,
+      cloud_agent_session_id: cloudAgentSessionId,
+      created_at: '2026-07-31T08:43:36.040Z',
+      updated_at: '2026-07-31T08:55:07.000Z',
+    });
+    await db.insert(cloud_agent_sessions).values({
+      cloud_agent_session_id: cloudAgentSessionId,
+      kilo_session_id: sessionId,
+      initial_message_id: `msg_${crypto.randomUUID()}`,
+      sandbox_id: sandboxId,
+      created_at: '2026-07-31T08:43:36.040Z',
+    });
+    await db.insert(cloud_billing_sku).values({
+      id: 'cloud-agent-standard-trim-test',
+      name: 'Cloud Agent Standard',
+      unit: 'second',
+      rate_cents_per_unit: '0.001',
+    });
+    await db.insert(container_usage_interval).values([
+      {
+        id: `cloud-agent-next-sandbox:${sandboxId}:1`,
+        service: 'cloud-agent-next-sandbox',
+        instance_id: sandboxId,
+        start_epoch_ms: 1,
+        cloud_billing_sku_id: 'cloud-agent-standard-trim-test',
+        context_fingerprint: 'd'.repeat(64),
+        subject_type: 'user',
+        subject_id: owner.id,
+        actor_type: 'user',
+        actor_id: owner.id,
+        session_id: cloudAgentSessionId,
+        started_at: '2026-07-31T08:20:00.000Z',
+        last_seen_at: '2026-07-31T09:30:00.000Z',
+        stopped_at: '2026-07-31T08:22:00.000Z',
+        close_reason: 'exit',
+        status: 'closed',
+        metadata: { durable_object_id: '   ' },
+      },
+      {
+        id: `cloud-agent-next-sandbox:${sandboxId}:2`,
+        service: 'cloud-agent-next-sandbox',
+        instance_id: sandboxId,
+        start_epoch_ms: 2,
+        cloud_billing_sku_id: 'cloud-agent-standard-trim-test',
+        context_fingerprint: 'e'.repeat(64),
+        subject_type: 'user',
+        subject_id: owner.id,
+        actor_type: 'user',
+        actor_id: owner.id,
+        session_id: cloudAgentSessionId,
+        started_at: '2026-07-31T08:25:00.000Z',
+        last_seen_at: '2026-07-31T09:30:00.000Z',
+        metadata: { durable_object_id: '  padded-id  ' },
+      },
+    ]);
+    const caller = await createSessionCallerForUser(viewer.id);
+    const result = await caller.admin.sessionTraces.getContainerInfo({ session_id: sessionId });
+    if (!result) throw new Error('Expected container info result');
+    expect(result.intervals).toHaveLength(2);
+    expect(result.intervals[0]).toMatchObject({
+      cloudflareInstanceId: null,
+      capacitySource: 'configured',
+    });
+    expect(result.intervals[1]).toMatchObject({
+      cloudflareInstanceId: 'padded-id',
+      capacitySource: 'configured',
+    });
+  });
+
   test('a session viewer can read Cloud Agent container identity, SKU, and recorded capacity', async () => {
     const owner = await insertTestUser();
     const viewer = await insertAdmin({ can_view_sessions: true });

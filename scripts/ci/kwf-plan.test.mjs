@@ -357,6 +357,8 @@ function suiteTaskObligations(plan, suiteName) {
 }
 
 const WEB_TEST_FILE_RE = /\.(test|spec)\.[cm]?[jt]sx?$/i;
+const NON_POLICY_CI_FILE_RE =
+  /^scripts\/ci\/(?:.*\.(?:test|spec)\.[cm]?[jt]sx?|run-cloud-agent-parts\.sh)$/;
 
 function expectedCiObligations(doc, filters) {
   const ids = doc.obligations
@@ -518,6 +520,20 @@ const CASES = [
     },
   },
   {
+    name: 'CI test and runner changes stay incremental',
+    event: 'pull_request',
+    mutate: {
+      'scripts/ci/cloud-agent-plan.test.mjs': '// touched test\n',
+      'scripts/ci/run-cloud-agent-parts.sh': '#!/usr/bin/env bash\n# touched runner\n',
+    },
+    spot: plan => {
+      const suites = normalizeSuites(plan);
+      assert.notEqual(suites['kilo-app-ci'].obligations.length, MOBILE_IDENTITIES.length);
+      assert.notEqual(suites['extension-ci'].obligations.length, EXTENSION_IDENTITIES.length);
+      assert.equal(suites.ci.obligations.filter(id => id.startsWith('web-test/shard-')).length, 0);
+    },
+  },
+  {
     name: 'forceFull merge group has no catalog PR obligation',
     event: 'merge_group',
     forceFull: true,
@@ -628,10 +644,11 @@ for (const caseDef of CASES) {
       .split('\0')
       .filter(Boolean);
 
-    const policyChanged = changedFiles.some(file =>
-      /^(?:\.github\/(?:workflows|actions)\/.+|scripts\/ci\/.+|scripts\/(?:affected-workspaces|changed-dependencies|ci-wiring-suites|validate|build-key-inputs|harness-sdk-build-key|trpc-declaration-key|ttsc-plugin-key)\.mjs|scripts\/changed-workspaces\.sh|scripts\/(?:typecheck-all|lint-all)\.sh|services\/uts\/scripts\/ci-postgres\.ts)$/.test(
-        file
-      )
+    const policyChanged = changedFiles.some(
+      file =>
+        /^(?:\.github\/(?:workflows|actions)\/.+|scripts\/ci\/.+|scripts\/(?:affected-workspaces|changed-dependencies|ci-wiring-suites|validate|build-key-inputs|harness-sdk-build-key|trpc-declaration-key|ttsc-plugin-key)\.mjs|scripts\/changed-workspaces\.sh|scripts\/(?:typecheck-all|lint-all)\.sh|services\/uts\/scripts\/ci-postgres\.ts)$/.test(
+          file
+        ) && !NON_POLICY_CI_FILE_RE.test(file)
     );
     const effectiveFull = caseDef.forceFull === true || policyChanged;
     const input = {

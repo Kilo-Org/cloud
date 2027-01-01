@@ -125,7 +125,11 @@ const assetMappingSchema = z
   })
   .passthrough();
 
-type Request = <T>(path: string, init?: RequestInit) => Promise<T>;
+/**
+ * Read one wire resource as JSON. Entity blob reads pass their advertised byte size so the
+ * transport can validate the actual body length before parsing and caching the value.
+ */
+type Request = <T>(path: string, init?: RequestInit, advertisedBytes?: number) => Promise<T>;
 /** Read at most the authorized blob size, canceling the response on overflow. */
 export type NativeAssetReader = (
   path: string,
@@ -610,8 +614,11 @@ async function readSnapshot(
   await readWithBoundedConcurrency(
     SNAPSHOT_READ_CONCURRENCY,
     unresolved.map(({ hash, bytes }) => async () => {
-      // Non-asset entity bodies are canonical JSON.
-      const value = z.json().parse(await request<unknown>(`${path}/blobs/${hash}`));
+      // Non-asset entity bodies are canonical JSON. The request carries the advertised byte size
+      // so the transport rejects a body that does not match it before parsing.
+      const value = z
+        .json()
+        .parse(await request<unknown>(`${path}/blobs/${hash}`, undefined, bytes));
       entityBodies.write(hash, bytes, value);
     })
   );
@@ -648,7 +655,8 @@ async function readSnapshot(
  * service errors with a `code` property. Revision races and reclaimed blobs
  * restart from state, at most three complete attempts; content-addressed blob
  * reads settled by an earlier attempt are reused, and the rest resolve with a
- * small bounded pool rather than one request at a time. Settled entity JSON and
+ * small bounded pool rather than one request at a time. Entity blob reads validate
+ * the actual body length against the advertised byte size. Settled entity JSON and
  * attachment reads are reused across retry attempts of this call, and across
  * reads of the same session when a `blobs` cache is supplied. Reads have a two-minute total
  * deadline, a 15-second request deadline, and non-cooperative cancellation. The
@@ -714,8 +722,13 @@ export async function fetchNativeSnapshot(
         }
       );
     });
-  const cancellable: Request = <T>(path: string) =>
-    runRequest(() => request<T>(path, { signal: controller.signal }));
+  const cancellable: Request = <T>(path: string, init?: RequestInit, advertisedBytes?: number) =>
+    runRequest(() => {
+      const next = { ...init, signal: controller.signal };
+      return advertisedBytes === undefined
+        ? request<T>(path, next)
+        : request<T>(path, next, advertisedBytes);
+    });
   const cancellableAsset = readAsset
     ? (path: string, advertisedBytes: number) =>
         runRequest(() => readAsset(path, advertisedBytes, { signal: controller.signal }))

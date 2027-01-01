@@ -579,6 +579,96 @@ describe('hosted share transcript', () => {
   });
 });
 
+describe('hosted share entity JSON blobs', () => {
+  const entityBlobHash = 'f'.repeat(64);
+  const entityBlobPath = `/v1/sessions/${SESSION_ID}/blobs/${entityBlobHash}`;
+  const entityBlobBytes = new TextEncoder().encode(
+    JSON.stringify({
+      seq: 1,
+      message: {
+        id: 'msg_entity_blob',
+        type: 'user',
+        time: { created: 11 },
+        text: 'entity blob text',
+      },
+    })
+  );
+
+  function entityBlobBinding(respond: () => Response, advertisedBytes: number) {
+    const paths: string[] = [];
+    const binding = {
+      fetch: async (input: RequestInfo | URL) => {
+        const url = new URL(String(input instanceof Request ? input.url : input));
+        paths.push(url.pathname);
+        if (url.pathname === `/v1/sessions/${SESSION_ID}`) {
+          return Response.json(state(6, 2));
+        }
+        if (url.pathname === `/v1/sessions/${SESSION_ID}/entities`) {
+          return Response.json(
+            page(
+              [
+                sessionEntity,
+                {
+                  kind: 'message',
+                  id: 'msg_entity_blob',
+                  revision: 4,
+                  blob: { hash: entityBlobHash, bytes: advertisedBytes },
+                },
+              ],
+              6,
+              2
+            )
+          );
+        }
+        if (url.pathname === entityBlobPath) return respond();
+        return Response.json(
+          { error: { code: 'not_found', message: 'not found' } },
+          { status: 404 }
+        );
+      },
+    } as unknown as Fetcher;
+    return { binding, paths };
+  }
+
+  function readEntityBlobShare(binding: Fetcher) {
+    return readHostedShareTranscript(envWith(binding), {
+      ...identity,
+      ...publication,
+      includeNewMessages: true,
+      syncRevision: null,
+    });
+  }
+
+  it('reads an exact-size entity JSON blob through the budgeted reader', async () => {
+    const { binding, paths } = entityBlobBinding(
+      () => new Response(entityBlobBytes),
+      entityBlobBytes.byteLength
+    );
+
+    const read = await readEntityBlobShare(binding);
+
+    expect(read.kind).toBe('snapshot');
+    if (read.kind !== 'snapshot') throw new Error('expected a snapshot');
+    expect(read.body).toContain('entity blob text');
+    expect(paths).toContain(entityBlobPath);
+  });
+
+  it.each([
+    ['a missing body', () => new Response(null), entityBlobBytes.byteLength],
+    ['an oversized body', () => new Response(entityBlobBytes), entityBlobBytes.byteLength - 1],
+    ['a short body', () => new Response(entityBlobBytes), entityBlobBytes.byteLength + 1],
+    ['invalid UTF-8', () => new Response(new Uint8Array([0xff])), 1],
+  ])('fails closed for an entity JSON blob with %s', async (_label, respond, advertised) => {
+    const { binding, paths } = entityBlobBinding(respond, advertised);
+
+    await expect(readEntityBlobShare(binding)).resolves.toEqual({
+      kind: 'unavailable',
+      reason: 'read_failed',
+    });
+    expect(paths).toContain(entityBlobPath);
+  });
+});
+
 describe('hosted share production transcript credentials', () => {
   it('sends the STS bearer and claims header in production', async () => {
     const { binding, headers } = sessionSyncBinding({ withLateBatch: false });

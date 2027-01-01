@@ -177,7 +177,11 @@ async function transcriptToken(
 }
 
 type TranscriptFetch = (path: string, init?: RequestInit) => Promise<Response>;
-type TranscriptRequest = <T>(path: string, init?: RequestInit) => Promise<T>;
+type TranscriptRequest = <T>(
+  path: string,
+  init?: RequestInit,
+  advertisedBytes?: number
+) => Promise<T>;
 
 function transcriptFetch(
   binding: Fetcher,
@@ -259,8 +263,38 @@ function transcriptRequest(
   fetch: TranscriptFetch,
   budget?: TranscriptReadBudget
 ): TranscriptRequest {
-  return async <T>(path: string, init?: RequestInit): Promise<T> => {
+  return async <T>(path: string, init?: RequestInit, advertisedBytes?: number): Promise<T> => {
     const response = await fetch(path, init);
+    if (response.ok && advertisedBytes !== undefined) {
+      if (response.body === null) {
+        throw Object.assign(new Error('The Session Sync entity blob is missing a body'), {
+          code: 'blob_hash_mismatch',
+        });
+      }
+      let bytes: Uint8Array<ArrayBuffer>;
+      if (budget === undefined) {
+        const read = await readBoundedStream(response.body, advertisedBytes);
+        if (!read.ok) {
+          throw Object.assign(new Error('The Session Sync entity blob exceeds its size'), {
+            code: 'blob_hash_mismatch',
+          });
+        }
+        bytes = read.bytes;
+      } else {
+        bytes = await readBudgetedStream(
+          response.body as ReadableStream<Uint8Array>,
+          advertisedBytes,
+          budget
+        );
+      }
+      if (bytes.byteLength !== advertisedBytes) {
+        throw Object.assign(new Error('The Session Sync entity blob does not match its size'), {
+          code: 'blob_hash_mismatch',
+        });
+      }
+      const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(bytes);
+      return JSON.parse(text) as T;
+    }
     let text: string;
     if (response.body === null) {
       text = '';

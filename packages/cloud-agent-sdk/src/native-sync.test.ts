@@ -3585,6 +3585,93 @@ test('rejects an asset stream that ends before the advertised byte count', async
   });
 });
 
+/** One stored entity-blob page whose body length must match the advertised byte size. */
+function entitySnapshotFixture(response: Response, advertisedBytes: number) {
+  const { client, fetcher } = fixture();
+  const ordinary = fetcher.getMockImplementation();
+  if (!ordinary) throw new Error('Missing fetch fixture');
+  const hash = 'd'.repeat(64);
+  const entity = {
+    kind: 'instruction-blob',
+    id: 'instruction-0',
+    revision: 1,
+    blob: { hash, bytes: advertisedBytes },
+  };
+  fetcher.mockImplementation(async (input, init) => {
+    const path = new URL(String(input)).pathname;
+    if (path.endsWith(`/blobs/${hash}`)) return response;
+    if (path === '/v1/sessions/ses_a') {
+      return Response.json({
+        version: 1,
+        sessionID: 'ses_a',
+        deleted: false,
+        position: 1,
+        revision: 1,
+      });
+    }
+    if (path === '/v1/sessions/ses_a/entities') {
+      return Response.json({
+        version: 1,
+        sessionID: 'ses_a',
+        revision: 1,
+        position: 1,
+        next: null,
+        entities: [entity],
+      });
+    }
+    return ordinary(input, init);
+  });
+  snapshot.mockImplementationOnce(
+    jest.requireActual<typeof NativeSnapshotModule>('./native-sync-snapshot').fetchNativeSnapshot
+  );
+  return { client, entity };
+}
+
+test('reads a fragmented entity JSON blob whose exact length matches its advertised size', async () => {
+  const body = new TextEncoder().encode(JSON.stringify({ nested: [1, true, 'ok'] }));
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(body.subarray(0, 3));
+      controller.enqueue(body.subarray(3));
+      controller.close();
+    },
+  });
+  const { client, entity } = entitySnapshotFixture(new Response(stream), body.byteLength);
+  const result = await client.getSnapshot('ses_a');
+  expect(result.entities).toEqual([entity]);
+  expect(stream.locked).toBe(false);
+});
+
+test('rejects an entity JSON blob that overflows its advertised size and cancels the stream', async () => {
+  let pulls = 0;
+  const cancel = jest.fn();
+  const stream = new ReadableStream<Uint8Array>(
+    {
+      pull(controller) {
+        pulls++;
+        controller.enqueue(pulls === 1 ? new Uint8Array([0x7b]) : new Uint8Array([0x7d, 0x20]));
+      },
+      cancel,
+    },
+    { highWaterMark: 0 }
+  );
+  const { client } = entitySnapshotFixture(new Response(stream), 1);
+  await expect(client.getSnapshot('ses_a')).rejects.toMatchObject({
+    code: 'blob_hash_mismatch',
+  });
+  expect(cancel).toHaveBeenCalledTimes(1);
+  expect(pulls).toBe(2);
+  expect(stream.locked).toBe(false);
+});
+
+test('rejects an entity JSON blob shorter than its advertised size', async () => {
+  const body = new TextEncoder().encode('{}');
+  const { client } = entitySnapshotFixture(new Response(body), body.byteLength + 1);
+  await expect(client.getSnapshot('ses_a')).rejects.toMatchObject({
+    code: 'blob_hash_mismatch',
+  });
+});
+
 test('closing a live session drops its retained attachment bodies', async () => {
   const { client, fetcher } = fixture();
   const ordinary = fetcher.getMockImplementation();

@@ -38,13 +38,74 @@ function assetRetained(sessionID: string, hash: string, base64: string): number 
   return base64.length * 2 + (sessionID.length + hash.length) * 2;
 }
 
+// Conservative per-node costs of the parsed JavaScript value retained for one entity JSON body.
+// JSON text can be much smaller than the object graph it parses into: a number, boolean or null
+// still occupies a value slot, and every string carries object overhead on top of its characters.
+const JSON_VALUE_SLOT_BYTES = 8;
+const JSON_STRING_OVERHEAD_BYTES = 16;
+const JSON_ARRAY_OVERHEAD_BYTES = 16;
+const JSON_OBJECT_OVERHEAD_BYTES = 24;
+
 /**
- * Memory one entity JSON entry keeps, in UTF-16 bytes. The JSON body is charged by its
- * advertised wire byte size (two UTF-16 bytes per byte) plus its keys, so a zero-byte entity
- * still costs its keys and cannot bypass the budget.
+ * Conservative retained memory of a parsed JSON value, in bytes. Strings are charged as UTF-16
+ * text plus an object header, containers by their header and value slots, and primitive values by
+ * a value slot. The traversal is iterative so a deeply nested body cannot overflow the stack while
+ * being measured.
  */
-function entityRetained(sessionID: string, hash: string, bytes: number): number {
-  return bytes * 2 + (sessionID.length + hash.length) * 2;
+function jsonValueRetained(value: unknown): number {
+  let retained = 0;
+  type Frame =
+    | { kind: 'array'; items: readonly unknown[]; index: number }
+    | { kind: 'object'; record: Record<string, unknown>; keys: readonly string[]; index: number };
+  const stack: Frame[] = [];
+  const addValue = (item: unknown) => {
+    if (typeof item === 'string') {
+      retained += JSON_STRING_OVERHEAD_BYTES + item.length * 2;
+    } else if (Array.isArray(item)) {
+      retained += JSON_ARRAY_OVERHEAD_BYTES + item.length * JSON_VALUE_SLOT_BYTES;
+      stack.push({ kind: 'array', items: item, index: 0 });
+    } else if (item !== null && typeof item === 'object') {
+      const record = item as Record<string, unknown>;
+      const keys = Object.keys(record);
+      retained += JSON_OBJECT_OVERHEAD_BYTES;
+      for (const key of keys) {
+        retained += JSON_STRING_OVERHEAD_BYTES + key.length * 2 + JSON_VALUE_SLOT_BYTES;
+      }
+      stack.push({ kind: 'object', record, keys, index: 0 });
+    } else {
+      // `null`, booleans and numbers all occupy a value slot.
+      retained += JSON_VALUE_SLOT_BYTES;
+    }
+  };
+  addValue(value);
+  while (stack.length > 0) {
+    const frame = stack[stack.length - 1];
+    if (frame === undefined) break;
+    if (frame.kind === 'array') {
+      if (frame.index >= frame.items.length) {
+        stack.pop();
+        continue;
+      }
+      addValue(frame.items[frame.index++]);
+    } else {
+      const key = frame.keys[frame.index++];
+      if (key === undefined) {
+        stack.pop();
+        continue;
+      }
+      addValue(frame.record[key]);
+    }
+  }
+  return retained;
+}
+
+/**
+ * Memory one entity JSON entry keeps, in bytes: a conservative estimate of its retained parsed
+ * value plus its two keys. A parsed object graph costs materially more than its wire JSON, and a
+ * zero-byte entity still costs its keys, so no entry can bypass the budget unmeasured.
+ */
+function entityRetained(sessionID: string, hash: string, value: unknown): number {
+  return jsonValueRetained(value) + (sessionID.length + hash.length) * 2;
 }
 
 /** One key per retained body; the separators cannot appear in a session ID or hash. */
@@ -54,10 +115,10 @@ function entryKey(namespace: Namespace, sessionID: string, hash: string): string
 
 /**
  * Attachment and entity JSON bodies retained across snapshot reads, keyed by session and content
- * hash under separate namespaces. The budget counts the retained UTF-16 text over every session
- * of one client plus the keys of each entry, so an empty body still costs its keys. The least
- * recently read entries are evicted first, entries idle longer than the sliding TTL expire, and a
- * session's entries leave together when it closes.
+ * hash under separate namespaces. The budget counts the retained text and parsed values over every
+ * session of one client plus the keys of each entry, so an empty body still costs its keys. The
+ * least recently read entries are evicted first, expired entries are swept lazily by the next
+ * lookup or write, and a session's entries leave together when it closes.
  */
 export class NativeSnapshotBlobCache {
   private readonly entries = new Map<string, Entry>();
@@ -114,7 +175,7 @@ export class NativeSnapshotBlobCache {
   writeEntity(sessionID: string, hash: string, bytes: number, value: unknown): void {
     const now = this.now();
     this.sweep(now);
-    const retained = entityRetained(sessionID, hash, bytes);
+    const retained = entityRetained(sessionID, hash, value);
     if (retained > this.budgetBytes) return;
     const key = entryKey('entity', sessionID, hash);
     const previous = this.entries.get(key);

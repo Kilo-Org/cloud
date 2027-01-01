@@ -2253,8 +2253,9 @@ describe('retained native entity bodies', () => {
   });
 
   it('pins a snapshot larger than the shared entity budget and reuses pinned bodies on retry', async () => {
-    // Each entity with 3 wire bytes costs 6 + (10 + 64) * 2 = 154 bytes, so this budget holds one.
-    const cache = new NativeSnapshotBlobCache(154);
+    // Each `{ index: n }` entity parses to 24 + (16 + 10 + 8) + 8 = 66 bytes plus (10 + 64) * 2
+    // for its keys, so this 214-byte budget holds only one entry.
+    const cache = new NativeSnapshotBlobCache(214);
     const entities = [blobEntity(0), blobEntity(1), blobEntity(2)];
     const first = fakeFetch([
       { path: sessionPath, body: state() },
@@ -2291,7 +2292,7 @@ describe('retained native entity bodies', () => {
       sessionID,
       undefined,
       undefined,
-      new NativeSnapshotBlobCache(154)
+      new NativeSnapshotBlobCache(214)
     );
     const blobCalls = (index: number) =>
       retrying.fetch.mock.calls.filter(([path]) => path === `${sessionPath}/blobs/${hashOf(index)}`)

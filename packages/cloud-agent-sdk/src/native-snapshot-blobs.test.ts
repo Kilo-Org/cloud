@@ -100,8 +100,9 @@ it('forgets a session’s entity bodies without affecting another session’s id
 });
 
 it('shares one LRU budget across asset and entity entries', () => {
-  // The asset entry costs 146 bytes; an entity entry with 3 wire bytes costs 6 + 138 = 144.
-  const cache = new NativeSnapshotBlobCache(290);
+  // The asset entry costs 146 bytes; `{ cached: true }` parses to 24 + (16 + 12 + 8) + 8 = 68
+  // bytes plus 138 for its keys, so the two fit in 360 while a second entity entry does not.
+  const cache = new NativeSnapshotBlobCache(360);
   cache.write('ses_a', hash, body);
   cache.writeEntity('ses_a', other, 3, { cached: true });
   // Refreshing the asset leaves the entity entry the oldest.
@@ -113,7 +114,8 @@ it('shares one LRU budget across asset and entity entries', () => {
 });
 
 it('rejects an oversized entity entry without evicting fitting entries', () => {
-  // 40 wire bytes cost 80 + 138 = 218, above the 200-byte budget.
+  // `{ tooLarge: true }` parses to 24 + (16 + 16 + 8) + 8 = 72 bytes plus 138 for its keys,
+  // above the 200-byte budget.
   const cache = new NativeSnapshotBlobCache(200);
   cache.write('ses_a', hash, body);
   cache.writeEntity('ses_a', other, 40, { tooLarge: true });
@@ -121,8 +123,21 @@ it('rejects an oversized entity entry without evicting fitting entries', () => {
   expect(cache.read('ses_a', hash, 3)).toEqual(body);
 });
 
+it('charges entity entries for the retained parsed value rather than only wire bytes', () => {
+  // A compact number-heavy JSON body parses into a much larger object graph than its wire size.
+  const cache = new NativeSnapshotBlobCache(500);
+  cache.writeEntity(
+    'ses_a',
+    hash,
+    3,
+    Array.from({ length: 100 }, () => 0)
+  );
+  expect(cache.readEntity('ses_a', hash, 3)).toBeUndefined();
+});
+
 it('charges zero-byte entity bodies their keys so a tiny budget cannot accumulate them', () => {
-  // Each zero-byte entity still costs (5 + 64) * 2 = 138 bytes.
+  // Each zero-byte primitive entity still costs its 8-byte value slot plus 138 key bytes, so two
+  // fit in 300 and a third evicts the oldest.
   const cache = new NativeSnapshotBlobCache(300);
   cache.writeEntity('ses_a', hash, 0, null);
   cache.writeEntity('ses_a', other, 0, false);

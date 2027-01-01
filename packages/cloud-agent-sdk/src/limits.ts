@@ -38,18 +38,19 @@ export const NATIVE_SYNC_RETAINED_WORK_BYTES = 4 * 1024 * 1024;
 export const NATIVE_SYNC_RETAINED_WORK_FRAMES = 1024;
 
 /**
- * Retained memory a native snapshot reader may hold for settled attachment bodies, in UTF-16
- * bytes of the base64 strings it keeps. Blobs are content addressed, so a retained body can
- * answer any later read of the same hash; the cache evicts the oldest entries to stay inside
- * this bound. A retained body costs about 2.67 times its raw size, so this budget holds one
- * maximum-size blob (the service caps one at 8 MiB) with room to spare.
+ * Estimated retained memory a native snapshot reader may hold for settled attachment bodies and
+ * entity JSON values, counting retained strings and parsed object graphs. Blobs are content
+ * addressed, so a retained body can answer any later read of the same hash; the cache evicts the
+ * oldest entries to stay inside this bound. A retained attachment costs about 2.67 times its raw
+ * size, so this budget holds one maximum-size blob (the service caps one at 8 MiB) with room to
+ * spare.
  */
 export const NATIVE_SNAPSHOT_BLOB_CACHE_BYTES = 32 * 1024 * 1024;
 
 /**
- * Longest an entry in the native snapshot blob cache may sit idle before it is dropped. Hits
- * refresh the deadline, so an actively read session keeps its bodies while a closed or idle one
- * releases them without another snapshot read.
+ * Longest an entry in the native snapshot blob cache may sit idle before it is treated as expired.
+ * Hits refresh the deadline; expired entries are dropped lazily by the next cache lookup or write,
+ * or immediately for one session when its connection closes.
  */
 export const NATIVE_SNAPSHOT_BLOB_CACHE_TTL_MS = 10 * 60 * 1000;
 

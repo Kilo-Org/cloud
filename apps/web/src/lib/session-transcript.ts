@@ -144,8 +144,38 @@ async function fetchSyncedTranscript({ sessionId, userId, organizationId }: Tran
     }
 
     return await fetchNativeSnapshot(
-      async <T>(path: string, init?: RequestInit): Promise<T> => {
+      async <T>(path: string, init?: RequestInit, advertisedBytes?: number): Promise<T> => {
         const { response, signal } = await request(path, init);
+        if (advertisedBytes !== undefined) {
+          if (!response.body) {
+            throw Object.assign(new Error('Session sync entity blob is missing a response body'), {
+              code: 'blob_hash_mismatch',
+            });
+          }
+          const result = await readBoundedBody(response.body, advertisedBytes, {
+            signal,
+            deadlineMs: remainingBudgetMs(),
+          });
+          if (!result.ok) {
+            if (result.reason === 'too_large') {
+              throw Object.assign(
+                new Error('Session sync entity blob exceeds its advertised size'),
+                { code: 'blob_hash_mismatch' }
+              );
+            }
+            if (result.reason === 'aborted' || result.reason === 'timeout') {
+              throw signal.reason instanceof Error ? signal.reason : deadlineError;
+            }
+            throw new Error('Session sync entity blob read failed');
+          }
+          if (result.bytes.byteLength !== advertisedBytes) {
+            throw Object.assign(
+              new Error('Session sync entity blob does not match its advertised size'),
+              { code: 'blob_hash_mismatch' }
+            );
+          }
+          return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(result.bytes)) as T;
+        }
         return readJsonWithinBudget<T>(
           response,
           remainingBudgetMs(),

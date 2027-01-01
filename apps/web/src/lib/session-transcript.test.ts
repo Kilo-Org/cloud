@@ -220,6 +220,102 @@ it('reports an unbound attachment as an incomplete message instead of rejecting'
   ]);
 });
 
+const entityBlobHash = 'c'.repeat(64);
+const entityBlobBytes = new TextEncoder().encode(
+  JSON.stringify({
+    seq: 1,
+    message: {
+      id: 'msg_entity_blob',
+      type: 'user',
+      time: { created: 2 },
+      text: 'entity blob text',
+    },
+  })
+);
+
+function mockEntityBlobSnapshot(response: Response, advertisedBytes: number) {
+  const state = { version: 1, sessionID: session.sessionId, revision, position };
+  fetchMock
+    .mockResolvedValueOnce(Response.json({ ...state, deleted: false }))
+    .mockResolvedValueOnce(
+      Response.json({
+        ...state,
+        next: null,
+        entities: [
+          entity('session', session.sessionId, {
+            id: session.sessionId,
+            origin: { directory: '/workspace' },
+            title: 'Transcript',
+            time: { created: 1, updated: 2 },
+          }),
+          {
+            kind: 'message',
+            id: 'msg_entity_blob',
+            revision,
+            blob: { hash: entityBlobHash, bytes: advertisedBytes },
+          },
+        ],
+      })
+    )
+    .mockResolvedValueOnce(response);
+}
+
+it('reads an exact-size entity JSON blob', async () => {
+  mockEntityBlobSnapshot(new Response(entityBlobBytes), entityBlobBytes.byteLength);
+
+  await expect(fetchSessionTranscript(session)).resolves.toMatchObject({
+    source: 'sync',
+    messages: [{ parts: [{ type: 'text', text: 'entity blob text' }] }],
+  });
+  expect(fetchMock.mock.calls.map(([url]) => String(url))).toContain(
+    `https://sync.test${path}/blobs/${entityBlobHash}`
+  );
+});
+
+it('rejects an entity JSON blob without a response body', async () => {
+  mockEntityBlobSnapshot(new Response(null, { status: 200 }), entityBlobBytes.byteLength);
+
+  await expect(fetchSessionTranscript(session)).rejects.toMatchObject({
+    code: 'blob_hash_mismatch',
+    message: 'Session sync entity blob is missing a response body',
+  });
+});
+
+it('rejects an entity JSON blob that exceeds its advertised size', async () => {
+  mockEntityBlobSnapshot(new Response(entityBlobBytes), entityBlobBytes.byteLength - 1);
+
+  await expect(fetchSessionTranscript(session)).rejects.toMatchObject({
+    code: 'blob_hash_mismatch',
+    message: 'Session sync entity blob exceeds its advertised size',
+  });
+});
+
+it('rejects an entity JSON blob shorter than its advertised size', async () => {
+  mockEntityBlobSnapshot(new Response(entityBlobBytes), entityBlobBytes.byteLength + 1);
+
+  await expect(fetchSessionTranscript(session)).rejects.toMatchObject({
+    code: 'blob_hash_mismatch',
+    message: 'Session sync entity blob does not match its advertised size',
+  });
+});
+
+it('rejects invalid UTF-8 in an entity JSON blob', async () => {
+  mockEntityBlobSnapshot(new Response(new Uint8Array([0xff])), 1);
+
+  await expect(fetchSessionTranscript(session)).rejects.toThrow(/encoded data|UTF-8/i);
+});
+
+it('preserves a non-OK entity JSON blob error instead of reading its body as JSON', async () => {
+  mockEntityBlobSnapshot(
+    Response.json({ error: { code: 'blob_forbidden' } }, { status: 403 }),
+    entityBlobBytes.byteLength
+  );
+
+  await expect(fetchSessionTranscript(session)).rejects.toMatchObject({
+    code: 'blob_forbidden',
+  });
+});
+
 it.each([
   ['under', () => new Response('pn'), { code: 'blob_hash_mismatch' }],
   [
@@ -771,6 +867,20 @@ describe('Session Sync upstream deadline', () => {
     mockAttachment();
     const { response, cancel } = stalledResponse({ status: 200 }, 'p');
     fetchMock.mockResolvedValueOnce(response);
+
+    const outcome = track(fetchSessionTranscript(session));
+    await flushMicrotasks();
+    await jest.advanceTimersByTimeAsync(CONTROL_PLANE_UPSTREAM_BUDGET_MS);
+    await flushMicrotasks();
+    expect(outcome.settled).toBe(true);
+    expect(outcome.error).toBeInstanceOf(ServiceFetchTimeoutError);
+    expect(cancel).toHaveBeenCalled();
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it('cancels a stalled entity JSON blob stream at the deadline', async () => {
+    const { response, cancel } = stalledResponse({ status: 200 }, '{"seq":');
+    mockEntityBlobSnapshot(response, 8);
 
     const outcome = track(fetchSessionTranscript(session));
     await flushMicrotasks();

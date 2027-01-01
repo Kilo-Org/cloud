@@ -720,6 +720,19 @@ export class NativeSyncClient {
       throw error;
     }
   }
+  /**
+   * Read an entity JSON blob only when its body is exactly the advertised byte size, parsing it
+   * after the bounded exact-size read succeeds.
+   */
+  private async requestEntityJson<T>(
+    path: string,
+    advertisedBytes: number,
+    init?: RequestInit,
+    organizationID?: string
+  ): Promise<T> {
+    const buffer = await this.requestAsset(path, advertisedBytes, init, organizationID);
+    return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(buffer)) as T;
+  }
   async listSessions(cursor?: string, organizationID?: string | null) {
     return listSchema.parse(
       await this.request(
@@ -1090,7 +1103,10 @@ export class NativeSyncClient {
     signal?: AbortSignal
   ): Promise<NativeSnapshot> {
     return fetchNativeSnapshot(
-      <T>(route: string, init?: RequestInit) => this.request<T>(route, init, organizationID),
+      <T>(route: string, init?: RequestInit, advertisedBytes?: number) =>
+        advertisedBytes === undefined
+          ? this.request<T>(route, init, organizationID)
+          : this.requestEntityJson<T>(route, advertisedBytes, init, organizationID),
       sessionID,
       signal,
       (route: string, advertisedBytes: number, init?: RequestInit) =>

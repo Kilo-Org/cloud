@@ -90,7 +90,11 @@ const exchange = await fetch(`${syncOrigin}/v1/auth/exchange`, {
 });
 assert(exchange.ok, 'The synthetic local reader could not authenticate');
 const { token: readerGrant } = z.object({ token: z.string() }).parse(await exchange.json());
-async function readSnapshotJSON<T>(path: string, init?: RequestInit): Promise<T> {
+async function readSnapshotJSON<T>(
+  path: string,
+  init?: RequestInit,
+  advertisedBytes?: number
+): Promise<T> {
   const headers = new Headers(init?.headers);
   headers.set('authorization', `Bearer ${readerGrant}`);
   const response = await fetch(`${syncOrigin}${path}`, {
@@ -98,6 +102,14 @@ async function readSnapshotJSON<T>(path: string, init?: RequestInit): Promise<T>
     headers,
   });
   assert(response.ok, `Local snapshot read failed: ${response.status}`);
+  if (advertisedBytes !== undefined) {
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    assert(
+      bytes.byteLength === advertisedBytes,
+      'Local snapshot entity blob does not match its advertised size'
+    );
+    return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)) as T;
+  }
   const value: unknown = await response.json();
   // fetchNativeSnapshot owns the wire validation for each requested resource.
   return value as T;

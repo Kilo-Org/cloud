@@ -3873,10 +3873,7 @@ export const createBrowserToolSession = ({
       /** The line cap the snapshot was cut at, when it was cut. */
       readonly truncatedAt: number | undefined;
     }
-  ): {
-    readonly lines: readonly string[];
-    readonly truncatedLine?: string;
-  } => {
+  ) => {
     const rendered = lines.map(line =>
       renderBrowserAriaSnapshotLine(
         mask === undefined ? line : maskRenderedScriptingLine(line, mask)

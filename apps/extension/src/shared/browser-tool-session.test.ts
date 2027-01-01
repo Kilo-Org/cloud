@@ -600,8 +600,7 @@ const createFramedScriptingSession = (payUrl = `${PAY_ORIGIN}/`, shopUrl = `${SH
 
         if (kind === 'hidden-text' || kind === 'values') {
           const requested = details.target.frameIds;
-          const results =
-            requested === undefined ? frameAnswers.map(answer => answer.frameId) : requested;
+          const results = requested ?? frameAnswers.map(answer => answer.frameId);
 
           return results.map(frameId => ({
             documentId: `doc-${String(frameId)}`,

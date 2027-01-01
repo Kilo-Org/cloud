@@ -16,8 +16,14 @@ import {
   readJsonWithinBudget,
   untilAborted,
 } from '@/lib/bounded-service-fetch';
-import { approvalKeySchema } from '@kilocode/app-shared/approval-key';
+import {
+  approvalKeySchema,
+  WIDGET_APPROVAL_KEY_BATCH_LIMIT,
+} from '@kilocode/app-shared/approval-key';
+import { SESSION_LIVE_COMMAND_LIMIT } from '@kilocode/session-ingest-contracts';
 import * as z from 'zod';
+
+export { WIDGET_APPROVAL_KEY_BATCH_LIMIT };
 
 function cloudAgentNextApiUrl(): string {
   return getEnvVariable('CLOUD_AGENT_NEXT_API_URL') || '';
@@ -72,13 +78,10 @@ async function remainingWidgetBodyBudget(
   throw new ServiceFetchTimeoutError(0, WIDGET_APPROVAL_KEY_BUDGET_MS, 'response_body');
 }
 
-/** The most sessions one batched approval-key request may name. */
-export const WIDGET_APPROVAL_KEY_BATCH_LIMIT = 100;
-
 const widgetApprovalKeyResponseSchema = z.object({
   approvalKey: approvalKeySchema,
   // Absent when an older Worker answers; the session card then shows no command.
-  command: z.string().max(60).nullable().optional(),
+  command: z.string().max(SESSION_LIVE_COMMAND_LIMIT).nullable().optional(),
 });
 
 const widgetApprovalKeysResponseSchema = z.object({
@@ -95,8 +98,8 @@ export type CloudAgentWidgetApprovalTarget = { kiloSessionId: string; cloudAgent
  * The binding of the oldest pending permission on one owned control-plane
  * session: SHA-256 of `JSON.stringify([kiloSessionId, permissionId])`, computed
  * in the Worker so the raw permission never reaches this process, plus that
- * request's command (one trimmed line, at most 60 characters) for the session
- * card. The Worker re-checks user, organization scope and the Kilo/cloud
+ * request's command (one trimmed line, bounded by the shared command limit) for
+ * the session card. The Worker re-checks user, organization scope and the Kilo/cloud
  * session pairing; the key grants no authority. Bounded, and throws on any
  * non-OK answer so the caller can drop the identity while keeping counts.
  */

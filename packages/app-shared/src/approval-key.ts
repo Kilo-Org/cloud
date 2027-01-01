@@ -10,6 +10,9 @@ export const approvalKeySchema = z
   .regex(/^[a-f0-9]{64}$/)
   .nullable();
 
+/** The most sessions one batched approval-key request may name. */
+export const WIDGET_APPROVAL_KEY_BATCH_LIMIT = 100;
+
 /**
  * The canonical approval-key payload: the `[kiloSessionId, permissionId]` pair
  * JSON-encoded in that order. Every producer of an approval key must use this

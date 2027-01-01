@@ -77,6 +77,14 @@ export const UpdateReviewStatusParamsSchema = z.object({
   completedAt: z.date().optional(),
 });
 
+export const ListCodeReviewsCursorSchema = z.object({
+  /** Raw Postgres timestamp string from the previous page's last row. */
+  createdAt: z.string().min(1),
+  id: z.string().uuid(),
+});
+
+export type ListCodeReviewsCursor = z.infer<typeof ListCodeReviewsCursorSchema>;
+
 /**
  * List reviews params schema
  */
@@ -84,6 +92,8 @@ export const ListReviewsParamsSchema = z.object({
   owner: OwnerSchema,
   limit: z.number().int().min(1).max(MAX_LIST_LIMIT).default(DEFAULT_LIST_LIMIT),
   offset: z.number().int().min(0).default(DEFAULT_LIST_OFFSET),
+  cursor: ListCodeReviewsCursorSchema.optional(),
+  includeTotal: z.boolean().optional(),
   status: CodeReviewStatusSchema.optional(),
   repoFullName: z.string().optional(),
   platform: CodeReviewPlatformSchema.optional(),
@@ -93,6 +103,8 @@ export const ListCodeReviewsInputSchema = z.object({
   organizationId: z.string().uuid(),
   limit: z.number().int().min(1).max(MAX_LIST_LIMIT).default(DEFAULT_LIST_LIMIT).optional(),
   offset: z.number().int().min(0).default(DEFAULT_LIST_OFFSET).optional(),
+  cursor: ListCodeReviewsCursorSchema.optional(),
+  includeTotal: z.boolean().optional(),
   status: CodeReviewStatusSchema.optional(),
   repoFullName: z.string().optional(),
   platform: CodeReviewPlatformSchema.optional(),
@@ -101,6 +113,8 @@ export const ListCodeReviewsInputSchema = z.object({
 export const ListCodeReviewsForUserInputSchema = z.object({
   limit: z.number().int().min(1).max(MAX_LIST_LIMIT).default(DEFAULT_LIST_LIMIT).optional(),
   offset: z.number().int().min(0).default(DEFAULT_LIST_OFFSET).optional(),
+  cursor: ListCodeReviewsCursorSchema.optional(),
+  includeTotal: z.boolean().optional(),
   status: CodeReviewStatusSchema.optional(),
   repoFullName: z.string().optional(),
   platform: CodeReviewPlatformSchema.optional(),

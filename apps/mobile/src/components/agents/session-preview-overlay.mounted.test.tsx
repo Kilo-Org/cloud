@@ -736,6 +736,24 @@ describe('SessionPreviewOverlay', () => {
     expect(restoreFocus).not.toHaveBeenCalled();
   });
 
+  it('drops a deferred focus restore when the app locks after the preview closes', async () => {
+    const restoreFocus = vi.fn<() => void>();
+    const renderer = mountOverlay();
+    openPreview(targetWith({ restoreFocus }));
+
+    pressByLabel(renderer, i18n.t('common.cancel'));
+    expect(getSessionPreviewSnapshot().target).toBeNull();
+    setOverlayLockStatus(renderer, 'locked');
+
+    await act(async () => {
+      await new Promise<void>(resolve => {
+        setTimeout(resolve, 0);
+      });
+    });
+
+    expect(restoreFocus).not.toHaveBeenCalled();
+  });
+
   it('does not restore focus when a menu action runs during the exit animation', async () => {
     const onOpen = vi.fn<() => void>();
     const restoreFocus = vi.fn<() => void>();

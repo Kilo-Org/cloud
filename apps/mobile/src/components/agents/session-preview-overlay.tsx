@@ -81,7 +81,7 @@ export function SessionPreviewOverlay() {
   const appUnlocked = useAppUnlocked();
   const { target, visible } = useSessionPreview();
   useEffect(() => {
-    if (!appUnlocked && target) {
+    if (!appUnlocked) {
       clearSessionPreviewStore();
     }
   }, [appUnlocked, target]);

@@ -16,7 +16,6 @@ import {
   type ControlDiagnosticReporter,
 } from '../../../src/shared/control-diagnostics.js';
 import { fenceDirectoryOperations } from './worktree-operations';
-import { directoryForSession, forgetAttachedRoot } from './session-directories';
 import { sessionChildSchema, type SessionChild } from './session-child-schema';
 import { invalidateChangesRemoteRefreshCache } from './worktree-git-operations';
 import {
@@ -292,6 +291,7 @@ export type WorktreeCleanupDeps = {
   removeDirectory?: (directory: string) => Promise<void>;
   detachRoot?: (sessionId: string) => void;
   detachTerminals?: (directory: string) => Promise<void>;
+  directoryForSession?: (kiloSessionId: string) => string | undefined;
 };
 
 function uniqueClients(clients: readonly WorktreeKiloCleanupClient[]): WorktreeKiloCleanupClient[] {
@@ -427,7 +427,7 @@ async function discoverWorktreeSessions(
     }
   }
   for (const sessionId of discovered) {
-    const rememberedDirectory = directoryForSession(sessionId);
+    const rememberedDirectory = deps.directoryForSession?.(sessionId);
     if (rememberedDirectory && rememberedDirectory !== input.directory)
       throw new Error('Worktree session directory conflict');
   }
@@ -523,7 +523,7 @@ async function discoverWorktreeSessions(
             throw new Error('Worktree child directory conflict');
           edges.add(child.id);
           if (!discovered.has(child.id)) {
-            const rememberedDirectory = directoryForSession(child.id);
+            const rememberedDirectory = deps.directoryForSession?.(child.id);
             if (rememberedDirectory && rememberedDirectory !== input.directory)
               throw new Error('Worktree session directory conflict');
             discovered.add(child.id);
@@ -679,7 +679,6 @@ export async function deleteWorktree(
     await (deps.removeDirectory ?? removeWorktreeDirectory)(input.directory);
     timing.setStage('root_detach');
     for (const sessionId of sessionIds) {
-      forgetAttachedRoot(sessionId, input.directory);
       deps.detachRoot?.(sessionId);
     }
     diagnostic('completed');

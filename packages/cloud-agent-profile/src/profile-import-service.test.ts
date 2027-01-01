@@ -195,7 +195,59 @@ describe('configImportPreviewSchema', () => {
 const IMPORT_OWNER: ProfileOwner = { type: 'user', id: 'user_test' };
 const IMPORT_PROFILE_ID = '11111111-1111-4111-8111-111111111111';
 
-function createImportDb(options: { profileExists?: boolean; maxSortOrder?: number | null } = {}) {
+function equalitiesOf(condition: unknown): ReadonlyArray<{ column: string; value: unknown }> {
+  const equalities: Array<{ column: string; value: unknown }> = [];
+
+  const visit = (node: unknown): void => {
+    if (typeof node !== 'object' || node === null || !('queryChunks' in node)) return;
+    const chunks = (node as { queryChunks?: unknown }).queryChunks;
+    if (!Array.isArray(chunks)) return;
+
+    let column: string | null = null;
+    let value: unknown;
+    let hasValue = false;
+
+    for (const chunk of chunks) {
+      if (
+        typeof chunk === 'object' &&
+        chunk !== null &&
+        'name' in chunk &&
+        typeof chunk.name === 'string' &&
+        'table' in chunk
+      ) {
+        column = chunk.name;
+      } else if (
+        typeof chunk === 'object' &&
+        chunk !== null &&
+        'value' in chunk &&
+        'encoder' in chunk
+      ) {
+        value = chunk.value;
+        hasValue = true;
+      }
+      visit(chunk);
+    }
+
+    if (column !== null && hasValue) equalities.push({ column, value });
+  };
+
+  visit(condition);
+  return equalities;
+}
+
+function createImportDb(
+  options: {
+    profileExists?: boolean;
+    profileOwner?: ProfileOwner;
+    maxSortOrder?: number | null;
+  } = {}
+) {
+  const profileOwner = options.profileOwner ?? IMPORT_OWNER;
+  const profileRow = {
+    id: IMPORT_PROFILE_ID,
+    owned_by_user_id: profileOwner.type === 'user' ? profileOwner.id : null,
+    owned_by_organization_id: profileOwner.type === 'organization' ? profileOwner.id : null,
+  };
   const state = {
     transactionCalls: 0,
     lockCalls: 0,
@@ -214,9 +266,14 @@ function createImportDb(options: { profileExists?: boolean; maxSortOrder?: numbe
       if (inTransaction) state.selectsInsideTransaction += 1;
       else state.selectsOutsideTransaction += 1;
       let table: unknown;
+      let condition: unknown;
       function resolveRows() {
         if (table === agent_environment_profiles) {
-          return options.profileExists === false ? [] : [{ id: IMPORT_PROFILE_ID }];
+          if (options.profileExists === false) return [];
+          const matches = equalitiesOf(condition).every(
+            ({ column, value }) => profileRow[column as keyof typeof profileRow] === value
+          );
+          return matches ? [profileRow] : [];
         }
         if (fields && 'lastSortOrder' in fields) {
           return [{ lastSortOrder: options.maxSortOrder ?? null }];
@@ -228,7 +285,10 @@ function createImportDb(options: { profileExists?: boolean; maxSortOrder?: numbe
           table = nextTable;
           return result;
         },
-        where: () => result,
+        where: (nextCondition: unknown) => {
+          condition = nextCondition;
+          return result;
+        },
         limit: () => result,
         for: () => {
           state.lockCalls += 1;
@@ -309,7 +369,7 @@ describe('applyImport transactional ownership', () => {
     expect(commandInsert?.config.set).not.toHaveProperty('sort_order');
   });
 
-  test('rejects an unowned profile before cap checks or writes', async () => {
+  test('rejects a missing profile before cap checks or writes', async () => {
     const { db, state } = createImportDb({ profileExists: false });
 
     await expect(
@@ -323,6 +383,39 @@ describe('applyImport transactional ownership', () => {
     expect(state.transactionCalls).toBe(1);
     expect(state.selectsOutsideTransaction).toBe(0);
     expect(state.selectsInsideTransaction).toBe(1);
+    expect(state.lockCalls).toBe(1);
+    expect(state.inserts).toHaveLength(0);
+  });
+
+  test('rejects a profile owned by another user before cap checks or writes', async () => {
+    const { db, state } = createImportDb({
+      profileOwner: { type: 'user', id: 'user_other' },
+    });
+
+    await expect(
+      applyImport(
+        db,
+        IMPORT_PROFILE_ID,
+        parsedImport({ commands: [{ name: 'deploy', template: 'Deploy' }] }),
+        IMPORT_OWNER
+      )
+    ).rejects.toMatchObject({ code: 'NOT_FOUND', message: 'Profile not found' });
+    expect(state.lockCalls).toBe(1);
+    expect(state.inserts).toHaveLength(0);
+  });
+
+  test('rejects a profile owned by another organization before cap checks or writes', async () => {
+    const organization = { type: 'organization' as const, id: 'org_test' };
+    const { db, state } = createImportDb({ profileOwner: organization });
+
+    await expect(
+      applyImport(
+        db,
+        IMPORT_PROFILE_ID,
+        parsedImport({ commands: [{ name: 'deploy', template: 'Deploy' }] }),
+        { type: 'organization', id: 'org_other' }
+      )
+    ).rejects.toMatchObject({ code: 'NOT_FOUND', message: 'Profile not found' });
     expect(state.lockCalls).toBe(1);
     expect(state.inserts).toHaveLength(0);
   });

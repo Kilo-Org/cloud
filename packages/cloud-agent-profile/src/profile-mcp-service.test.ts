@@ -36,6 +36,46 @@ const PUBLIC_KEY = Buffer.from(publicKey.export({ type: 'spki', format: 'pem' })
   'base64'
 );
 
+function equalitiesOf(condition: unknown): ReadonlyArray<{ column: string; value: unknown }> {
+  const equalities: Array<{ column: string; value: unknown }> = [];
+
+  const visit = (node: unknown): void => {
+    if (typeof node !== 'object' || node === null || !('queryChunks' in node)) return;
+    const chunks = (node as { queryChunks?: unknown }).queryChunks;
+    if (!Array.isArray(chunks)) return;
+
+    let column: string | null = null;
+    let value: unknown;
+    let hasValue = false;
+
+    for (const chunk of chunks) {
+      if (
+        typeof chunk === 'object' &&
+        chunk !== null &&
+        'name' in chunk &&
+        typeof chunk.name === 'string' &&
+        'table' in chunk
+      ) {
+        column = chunk.name;
+      } else if (
+        typeof chunk === 'object' &&
+        chunk !== null &&
+        'value' in chunk &&
+        'encoder' in chunk
+      ) {
+        value = chunk.value;
+        hasValue = true;
+      }
+      visit(chunk);
+    }
+
+    if (column !== null && hasValue) equalities.push({ column, value });
+  };
+
+  visit(condition);
+  return equalities;
+}
+
 function storedEnvelope(value: string): StoredMcpSecretValue {
   return {
     encryptedData: Buffer.from(`stored:${value}`).toString('base64'),
@@ -57,6 +97,7 @@ function createMcpServiceDb(options: {
   environment?: Record<string, StoredMcpSecretValue>;
   headers?: Record<string, StoredMcpSecretValue>;
   profileExists?: boolean;
+  profileOwner?: ProfileOwner;
   serverExists?: boolean;
   serverProfileId?: string;
 }) {
@@ -82,19 +123,30 @@ function createMcpServiceDb(options: {
     },
   };
 
-  const profileRow = { id: PROFILE_ID, owned_by_user_id: OWNER.id };
+  const profileOwner = options.profileOwner ?? OWNER;
+  const profileRow = {
+    id: PROFILE_ID,
+    owned_by_user_id: profileOwner.type === 'user' ? profileOwner.id : null,
+    owned_by_organization_id: profileOwner.type === 'organization' ? profileOwner.id : null,
+  };
 
   const db = {
     select() {
       state.selectCalls += 1;
       let baseTable: unknown;
       let joinedTable: unknown;
+      let condition: unknown;
+      const profileMatches = () =>
+        (options.profileExists ?? true) &&
+        equalitiesOf(condition).every(
+          ({ column, value }) => profileRow[column as keyof typeof profileRow] === value
+        );
       const resolveRows = () => {
         if (baseTable === agent_environment_profiles && joinedTable !== undefined) {
           if (joinedTable !== agent_environment_profile_mcp_servers) {
             throw new Error('MCP service test db: unexpected join');
           }
-          if (!(options.profileExists ?? true)) return [];
+          if (!profileMatches()) return [];
           const profile = profileRow;
           const serverMatches =
             (options.serverExists ?? true) &&
@@ -107,7 +159,7 @@ function createMcpServiceDb(options: {
           ];
         }
         if (baseTable === agent_environment_profiles) {
-          return options.profileExists === false ? [] : [profileRow];
+          return profileMatches() ? [profileRow] : [];
         }
         if (baseTable === agent_environment_profile_mcp_servers) {
           return [mcpRow];
@@ -123,7 +175,10 @@ function createMcpServiceDb(options: {
           joinedTable = table;
           return result;
         },
-        where: () => result,
+        where: (nextCondition: unknown) => {
+          condition = nextCondition;
+          return result;
+        },
         orderBy: () => result,
         limit: () => result,
         for: () => result,
@@ -266,7 +321,7 @@ describe('getProfileMcpServers ownership', () => {
     await expect(getProfileMcpServers(db, PROFILE_ID, OWNER)).resolves.toEqual([]);
   });
 
-  test('rejects a missing or unowned profile with NOT_FOUND', async () => {
+  test('rejects a missing profile with NOT_FOUND', async () => {
     const { db, state } = createMcpServiceDb({ type: 'remote', profileExists: false });
 
     await expect(getProfileMcpServers(db, PROFILE_ID, OWNER)).rejects.toMatchObject({
@@ -274,6 +329,26 @@ describe('getProfileMcpServers ownership', () => {
       message: 'Profile not found',
     });
     expect(state.selectCalls).toBe(1);
+  });
+
+  test('rejects a profile owned by another user with NOT_FOUND', async () => {
+    const { db, state } = createMcpServiceDb({
+      type: 'remote',
+      profileOwner: { type: 'user', id: 'user_other' },
+    });
+
+    await expect(getProfileMcpServers(db, PROFILE_ID, OWNER)).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+      message: 'Profile not found',
+    });
+    expect(state.selectCalls).toBe(1);
+  });
+
+  test('resolves servers for an organization owner', async () => {
+    const organization = { type: 'organization' as const, id: 'org_test' };
+    const { db } = createMcpServiceDb({ type: 'remote', profileOwner: organization });
+
+    await expect(getProfileMcpServers(db, PROFILE_ID, organization)).resolves.toHaveLength(1);
   });
 });
 
@@ -298,7 +373,7 @@ describe('updateMcpServer secret reuse', () => {
     expect(state.updateSets).toHaveLength(1);
   });
 
-  test('rejects a missing or unowned profile with Profile not found', async () => {
+  test('rejects a missing profile with Profile not found', async () => {
     const { db, state } = createMcpServiceDb({ type: 'remote', profileExists: false });
 
     await expect(
@@ -316,6 +391,49 @@ describe('updateMcpServer secret reuse', () => {
       )
     ).rejects.toMatchObject({ code: 'NOT_FOUND', message: 'Profile not found' });
     expect(state.updateSets).toHaveLength(0);
+  });
+
+  test('rejects a profile owned by another user with Profile not found', async () => {
+    const { db, state } = createMcpServiceDb({
+      type: 'remote',
+      profileOwner: { type: 'user', id: 'user_other' },
+    });
+
+    await expect(
+      updateMcpServer(
+        db,
+        PUBLIC_KEY,
+        PROFILE_ID,
+        SERVER_ID,
+        parseInput({
+          name: 'test-server',
+          type: 'remote',
+          config: { url: 'https://mcp.example.com' },
+        }),
+        OWNER
+      )
+    ).rejects.toMatchObject({ code: 'NOT_FOUND', message: 'Profile not found' });
+    expect(state.updateSets).toHaveLength(0);
+  });
+
+  test('updates a server for an organization owner', async () => {
+    const organization = { type: 'organization' as const, id: 'org_test' };
+    const { db, state } = createMcpServiceDb({ type: 'remote', profileOwner: organization });
+
+    await updateMcpServer(
+      db,
+      PUBLIC_KEY,
+      PROFILE_ID,
+      SERVER_ID,
+      parseInput({
+        name: 'test-server',
+        type: 'remote',
+        config: { url: 'https://mcp.example.com' },
+      }),
+      organization
+    );
+
+    expect(state.updateSets).toHaveLength(1);
   });
 
   test('rejects a missing or cross-profile server with MCP server not found', async () => {

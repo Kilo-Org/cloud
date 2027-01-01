@@ -1,10 +1,13 @@
 import { CONTROL_PLANE_TIMEOUT_MESSAGE } from '@kilocode/app-shared/control-plane';
+import { GUARDRAILS_UNAVAILABLE_MESSAGE } from '@kilocode/app-shared/organizations';
 import { RequestDeadlineError } from '@kilocode/event-service';
 import { describe, expect, it } from 'vitest';
 
 import {
   isAccountBlockedTrpcError,
   isControlPlaneTimeout,
+  isGuardrailsUnavailableError,
+  isGuardrailsUnavailableRefusal,
   readTrpcServerMessage,
   trpcErrorVariant,
 } from '@/lib/trpc-error';
@@ -24,6 +27,33 @@ function budgetTimeout(): unknown {
     },
   };
 }
+
+describe('guardrails unavailable refusal', () => {
+  it('matches FORBIDDEN with the shared refusal message only', () => {
+    expect(isGuardrailsUnavailableRefusal('FORBIDDEN', GUARDRAILS_UNAVAILABLE_MESSAGE)).toBe(true);
+    expect(isGuardrailsUnavailableRefusal('UNAUTHORIZED', GUARDRAILS_UNAVAILABLE_MESSAGE)).toBe(
+      false
+    );
+    expect(isGuardrailsUnavailableRefusal('FORBIDDEN', 'You are not a member.')).toBe(false);
+    expect(isGuardrailsUnavailableRefusal('FORBIDDEN', undefined)).toBe(false);
+  });
+
+  it('classifies tRPC errors carrying the refusal', () => {
+    expect(
+      isGuardrailsUnavailableError({
+        data: { code: 'FORBIDDEN', message: GUARDRAILS_UNAVAILABLE_MESSAGE },
+      })
+    ).toBe(true);
+    expect(
+      isGuardrailsUnavailableError({ data: { code: 'FORBIDDEN', message: 'Not allowed' } })
+    ).toBe(false);
+    expect(
+      isGuardrailsUnavailableError({
+        data: { code: 'UNAUTHORIZED', message: GUARDRAILS_UNAVAILABLE_MESSAGE },
+      })
+    ).toBe(false);
+  });
+});
 
 describe('isControlPlaneTimeout', () => {
   it('recognizes the budget message on a tRPC client error', () => {

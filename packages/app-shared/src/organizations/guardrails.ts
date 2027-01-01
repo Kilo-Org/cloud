@@ -11,6 +11,13 @@ export function isKiloEncryptEnabled(settings: KiloEncryptOrganizationSettings):
 }
 
 /**
+ * The server's refusal for an organization without Kilo Encrypt. AI Guardrails is feature-gated
+ * per organization, so this `FORBIDDEN` is an expected unavailable state, not a membership denial.
+ */
+export const GUARDRAILS_UNAVAILABLE_MESSAGE =
+  'AI Guardrails is not available for this organization.';
+
+/**
  * The Enkrypt input detectors admins can configure, in the order the guardrail page shows them.
  * Policy violation detection was configurable too; its support was removed, but may be re-added in
  * the future.

@@ -1,5 +1,7 @@
 import {
   GITHUB_APP_JWT_LIFETIME_SECONDS,
+  GITHUB_APP_TOKEN_EXPIRY_TOLERANCE_SECONDS,
+  GITHUB_APP_TOKEN_MAX_TTL_SECONDS,
   GITHUB_APP_TOKEN_MAX_REPOSITORIES,
   GithubAppPermissionMapSchema,
   GithubAppTokenPermissionMetadataSchema,
@@ -165,6 +167,30 @@ const RevocationBackoffSchema = z.strictObject({
   consecutiveFailures: z.number().int().positive(),
 });
 type RevocationBackoff = z.infer<typeof RevocationBackoffSchema>;
+type UnavailableRevocation = Extract<GithubTokenRevocation, { status: 'unavailable' }>;
+
+/** Log fields for a token revocation outcome; never includes token material. */
+function revocationLogFields(outcome: GithubTokenRevocation): Record<string, unknown> {
+  if (outcome.status === 'revoked') return { revoked: true };
+  if (outcome.status === 'already_revoked') return { revoked: true, alreadyRevoked: true };
+  return {
+    revoked: false,
+    httpStatus: outcome.httpStatus,
+    cause: outcome.cause,
+    retryAfterMs: outcome.retryAfterMs,
+  };
+}
+
+/** Whether a failed revocation should be paced by persisted backoff rather than the next check. */
+function isTransientRevocation(outcome: UnavailableRevocation): boolean {
+  return (
+    outcome.cause === 'rate_limit' ||
+    outcome.cause === 'secondary_rate_limit' ||
+    outcome.cause === 'transport' ||
+    outcome.cause === 'relay_refused' ||
+    (outcome.httpStatus !== null && outcome.httpStatus >= 500)
+  );
+}
 const SealedPayloadSchema = z.strictObject({
   iv: z.string().min(1),
   ciphertext: z.string().min(1),
@@ -676,9 +702,29 @@ export class GithubAppTokenDO extends DurableObject<Env> {
         workload: caller.workload,
         problem: created.problem,
         revoked: created.revoked,
+        ...(created.revocation?.status === 'unavailable'
+          ? { httpStatus: created.revocation.httpStatus, cause: created.revocation.cause }
+          : {}),
       });
+      if (created.revocation?.status === 'unavailable' && created.unverifiedToken !== undefined) {
+        // The client's single revocation attempt failed: keep the token sealed for the durable
+        // sweep instead of issuing a redundant DELETE now. Seal before audit so durability never
+        // depends on the failure audit append succeeding.
+        const expiresAt =
+          Date.now() +
+          (GITHUB_APP_TOKEN_MAX_TTL_SECONDS + GITHUB_APP_TOKEN_EXPIRY_TOLERANCE_SECONDS) * 1000;
+        await this.#retainFailedSlotToken(
+          slot,
+          created.unverifiedToken,
+          expiresAt,
+          created.revocation,
+          deadline,
+          caller.workload
+        );
+      } else {
+        this.#failSlot(slot, deadline);
+      }
       await this.#auditFailed(caller, grant, 'invalid_response', null, created.problem);
-      this.#failSlot(slot, deadline);
       return UNAVAILABLE;
     }
     if (created.status === 'unavailable') {
@@ -704,13 +750,18 @@ export class GithubAppTokenDO extends DurableObject<Env> {
     }
     const finishedAt = Date.now();
     if (finishedAt > deadline) {
-      const revoked = await this.#github.revokeInstallationToken(created.token.token);
+      const revocation = await this.#reconcileFailedToken(
+        slot,
+        created.token.token,
+        created.token.expiresAt,
+        deadline,
+        caller.workload
+      );
       console.error('sts: github app token came after its budget; it is not handed over', {
         workload: caller.workload,
-        revoked,
+        ...revocationLogFields(revocation),
       });
       await this.#auditFailed(caller, grant, 'late', null, 'created after the mint budget');
-      this.#failSlot(slot, deadline);
       return UNAVAILABLE;
     }
     try {
@@ -726,24 +777,34 @@ export class GithubAppTokenDO extends DurableObject<Env> {
         })
       );
     } catch (error) {
-      const revoked = await this.#github.revokeInstallationToken(created.token.token);
+      const revocation = await this.#reconcileFailedToken(
+        slot,
+        created.token.token,
+        created.token.expiresAt,
+        deadline,
+        caller.workload
+      );
       console.error('sts: github app token audit append failed; the token is not handed over', {
         workload: caller.workload,
         reason: errorName(error),
-        revoked,
+        ...revocationLogFields(revocation),
       });
-      this.#failSlot(slot, deadline);
       return UNAVAILABLE;
     }
     if (Date.now() > deadline) {
       // The audit row is written; the token still goes back only while STS is waiting for it.
-      const revoked = await this.#github.revokeInstallationToken(created.token.token);
+      const revocation = await this.#reconcileFailedToken(
+        slot,
+        created.token.token,
+        created.token.expiresAt,
+        deadline,
+        caller.workload
+      );
       console.error('sts: github app token minted but its budget ran out; it is not handed over', {
         workload: caller.workload,
-        revoked,
+        ...revocationLogFields(revocation),
       });
       await this.#auditFailed(caller, grant, 'late', null, 'aborted after the minted audit row');
-      this.#failSlot(slot, deadline);
       return UNAVAILABLE;
     }
     try {
@@ -800,11 +861,17 @@ export class GithubAppTokenDO extends DurableObject<Env> {
     } catch (error) {
       // Fail closed when revocation material cannot be persisted: revoke the live token, mark the
       // slot failed, and return UNAVAILABLE instead of delivering an unrevocable installation token.
-      const revoked = await this.#github.revokeInstallationToken(created.token.token);
+      const revocation = await this.#reconcileFailedToken(
+        slot,
+        created.token.token,
+        created.token.expiresAt,
+        deadline,
+        caller.workload
+      );
       console.error('sts: github app token revocation material could not be persisted; revoking', {
         workload: caller.workload,
         reason: errorName(error),
-        revoked,
+        ...revocationLogFields(revocation),
       });
       await this.#auditFailed(
         caller,
@@ -813,7 +880,6 @@ export class GithubAppTokenDO extends DurableObject<Env> {
         null,
         `revocation material persistence failed: ${errorName(error)}`
       );
-      this.#failSlot(slot, deadline);
       return UNAVAILABLE;
     }
     return {
@@ -821,6 +887,113 @@ export class GithubAppTokenDO extends DurableObject<Env> {
       token: created.token.token,
       expiresAt: created.token.expiresAt,
     };
+  }
+
+  /**
+   * Best-effort revocation after a token was created; when GitHub does not confirm the token is
+   * inactive, keeps it sealed on the failed row for the durable sweep to retry.
+   */
+  async #reconcileFailedToken(
+    slot: number,
+    token: string,
+    expiresAt: number,
+    deadline: number,
+    workload: string
+  ): Promise<GithubTokenRevocation> {
+    const outcome = await this.#github.revokeInstallationTokenWithOutcome(token);
+    if (outcome.status === 'revoked' || outcome.status === 'already_revoked') {
+      this.#failSlot(slot, deadline);
+      return outcome;
+    }
+    await this.#retainFailedSlotToken(slot, token, expiresAt, outcome, deadline, workload);
+    return outcome;
+  }
+
+  /**
+   * Keeps an unrevoked token sealed on its failed row, with no policy identity digest so the
+   * durable sweep fails closed and retries revocation, paced by the shared backoff. When sealing
+   * fails nothing plaintext is stored and the slot fails closed.
+   */
+  async #retainFailedSlotToken(
+    slot: number,
+    token: string,
+    expiresAt: number,
+    outcome: UnavailableRevocation,
+    deadline: number,
+    workload: string
+  ): Promise<void> {
+    try {
+      const sealed = await sealJson(await this.#tokenSealKey(), { token });
+      this.#db
+        .update(schema.githubAppToken)
+        .set({
+          state: 'failed',
+          expiresAt,
+          policyIdentityDigest: null,
+          sealedToken: JSON.stringify(sealed),
+        })
+        .where(eq(schema.githubAppToken.slot, slot))
+        .run();
+    } catch (error) {
+      console.error('sts: github app token revocation could not be tracked; failing closed', {
+        workload,
+        httpStatus: outcome.httpStatus,
+        cause: outcome.cause,
+        retryAfterMs: outcome.retryAfterMs,
+        tracked: false,
+        reason: errorName(error),
+      });
+      this.#failSlot(slot, deadline);
+      return;
+    }
+    const now = Date.now();
+    this.#revokeSweepGeneration += 1;
+    this.#revokeSweepMemo = null;
+    this.ctx.storage.kv.delete(TOKEN_REVOKE_CURSOR_KEY);
+    if (outcome.retryAfterMs !== null || isTransientRevocation(outcome)) {
+      this.#recordRevokeBackoff(now, outcome.retryAfterMs);
+    } else {
+      const storedBackoff = RevocationBackoffSchema.safeParse(
+        this.ctx.storage.kv.get(TOKEN_REVOKE_BACKOFF_KEY)
+      );
+      const activeUntil =
+        storedBackoff.success && storedBackoff.data.until > now ? storedBackoff.data.until : 0;
+      this.#nextRevokeCheckAt = Math.max(
+        Math.min(now + TOKEN_REVOKE_CHECK_MS, expiresAt),
+        activeUntil
+      );
+    }
+    console.warn('sts: github app token revocation unconfirmed; retained for the sweep', {
+      workload,
+      httpStatus: outcome.httpStatus,
+      cause: outcome.cause,
+      retryAfterMs: outcome.retryAfterMs,
+      tracked: true,
+    });
+  }
+
+  /** Records the shared revocation backoff and returns the next check time. */
+  #recordRevokeBackoff(now: number, retryAfterMs: number | null): number {
+    const stored = RevocationBackoffSchema.safeParse(
+      this.ctx.storage.kv.get(TOKEN_REVOKE_BACKOFF_KEY)
+    );
+    const previous: RevocationBackoff | null = stored.success ? stored.data : null;
+    const consecutiveFailures = (previous?.consecutiveFailures ?? 0) + 1;
+    const exponential = Math.min(
+      TOKEN_REVOKE_BACKOFF_BASE_MS * 2 ** (consecutiveFailures - 1),
+      TOKEN_REVOKE_BACKOFF_MAX_MS
+    );
+    const delay = Math.max(exponential, retryAfterMs ?? 0);
+    // Never pull an active longer Retry-After window earlier on a subsequent failure.
+    const until = Math.max(previous?.until ?? 0, now + delay);
+    this.ctx.storage.kv.put(TOKEN_REVOKE_BACKOFF_KEY, {
+      until,
+      consecutiveFailures,
+    } satisfies RevocationBackoff);
+    this.ctx.storage.kv.delete(TOKEN_REVOKE_CURSOR_KEY);
+    this.#revokeSweepMemo = null;
+    this.#nextRevokeCheckAt = until;
+    return until;
   }
 
   /** Ends a failed slot; the row still counts against the hourly limit. */
@@ -1560,21 +1733,8 @@ export class GithubAppTokenDO extends DurableObject<Env> {
       maxRetryAfterMs !== null ||
       (due.length > 0 && transientFailures * 2 >= due.length)
     ) {
-      const consecutiveFailures = (backoff?.consecutiveFailures ?? 0) + 1;
-      const exponential = Math.min(
-        TOKEN_REVOKE_BACKOFF_BASE_MS * 2 ** (consecutiveFailures - 1),
-        TOKEN_REVOKE_BACKOFF_MAX_MS
-      );
-      const delay = Math.max(exponential, maxRetryAfterMs ?? 0);
-      const until = now + delay;
-      this.ctx.storage.kv.put(TOKEN_REVOKE_BACKOFF_KEY, {
-        until,
-        consecutiveFailures,
-      } satisfies RevocationBackoff);
       // Retry the failed batch first once the backoff clears instead of resuming past it.
-      this.ctx.storage.kv.delete(TOKEN_REVOKE_CURSOR_KEY);
-      this.#revokeSweepMemo = null;
-      return until;
+      return this.#recordRevokeBackoff(now, maxRetryAfterMs);
     }
     if (storedBackoffRaw !== undefined) this.ctx.storage.kv.delete(TOKEN_REVOKE_BACKOFF_KEY);
     if (hitBudget) {

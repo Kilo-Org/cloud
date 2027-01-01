@@ -16,6 +16,9 @@ export const SANDBOX_FILE_MAX_CONCURRENT_TRANSFERS = 4;
 /** Bound on decoded bytes held by all in-flight file transfers in this DO. */
 export const SANDBOX_FILE_MAX_IN_FLIGHT_BYTES = 16 * 1024 * 1024;
 
+/** Bound on chunks accepted for one read transfer. */
+export const SANDBOX_FILE_MAX_CHUNKS = Math.ceil(SANDBOX_FILE_MAX_BYTES / SANDBOX_FILE_CHUNK_BYTES);
+
 export type SandboxFileEntry = {
   name: string;
   path: string;
@@ -123,13 +126,19 @@ function parseList(value: unknown): SandboxFileList | null {
   return { entries: parsed, nextCursor: typeof nextCursor === 'string' ? nextCursor : null };
 }
 
-type TransferRefusal = 'busy' | 'payload_too_large';
+type TransferRefusal =
+  | 'busy'
+  | 'payload_too_large'
+  | 'invalid_sequence'
+  | 'too_many_chunks'
+  | 'empty_chunk';
 
 type ReadTransferRecord = {
   kind: 'read';
   chargedBytes: number;
   chunks: Uint8Array[];
   bytes: number;
+  nextSeq: number;
   refusal?: TransferRefusal;
 };
 
@@ -141,9 +150,18 @@ type WriteTransferRecord = {
 type TransferRecord = ReadTransferRecord | WriteTransferRecord;
 
 function refusalFailure(refusal: TransferRefusal): SandboxFileError {
-  return refusal === 'busy'
-    ? failure('busy', 'Too many file bytes in flight', true)
-    : failure('payload_too_large', 'Files are at most 10 MiB');
+  switch (refusal) {
+    case 'busy':
+      return failure('busy', 'Too many file bytes in flight', true);
+    case 'payload_too_large':
+      return failure('payload_too_large', 'Files are at most 10 MiB');
+    case 'invalid_sequence':
+      return failure('protocol_error', 'File read chunk sequence is out of order');
+    case 'too_many_chunks':
+      return failure('protocol_error', 'File read exceeded the maximum chunk count');
+    case 'empty_chunk':
+      return failure('protocol_error', 'File read contained an empty chunk');
+  }
 }
 
 /**
@@ -188,7 +206,19 @@ export class SandboxFileTransfers {
     const record = this.transfers.get(frame.requestId);
     if (record === undefined || record.kind !== 'read') return;
     if (record.refusal !== undefined) return;
+    if (frame.seq !== record.nextSeq) {
+      this.refuseRead(record, 'invalid_sequence');
+      return;
+    }
+    if (record.chunks.length >= SANDBOX_FILE_MAX_CHUNKS) {
+      this.refuseRead(record, 'too_many_chunks');
+      return;
+    }
     const bytes = decodeBase64(frame.data);
+    if (bytes.byteLength === 0) {
+      this.refuseRead(record, 'empty_chunk');
+      return;
+    }
     const accepted = record.bytes + bytes.byteLength;
     // Accepted read bytes replace the initial reservation rather than adding to
     // it: four 10 MiB reads must not buffer 40 MiB in the Durable Object.
@@ -200,6 +230,7 @@ export class SandboxFileTransfers {
     record.chargedBytes = accepted;
     record.chunks.push(bytes);
     record.bytes = accepted;
+    record.nextSeq += 1;
     if (record.bytes > SANDBOX_FILE_MAX_BYTES) this.refuseRead(record, 'payload_too_large');
   }
 
@@ -223,6 +254,7 @@ export class SandboxFileTransfers {
       chargedBytes: SANDBOX_FILE_CHUNK_BYTES,
       chunks: [],
       bytes: 0,
+      nextSeq: 0,
     };
     const reserved = this.reserve(requestId, record);
     if (reserved !== null) return { ok: false, error: reserved };

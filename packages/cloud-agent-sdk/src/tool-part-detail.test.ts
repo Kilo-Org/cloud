@@ -568,6 +568,78 @@ describe('readToolPartDetail', () => {
     );
     expect(detail).toEqual({ kind: 'not_found' });
   });
+
+  test('degrades a native detail with malformed files to absent instead of throwing', () => {
+    const source = {
+      version: 'v2' as const,
+      session: {
+        id: 'ses_native',
+        location: { directory: '/workspace/app' },
+        time: { created: 1, updated: 2 },
+      },
+    };
+    const userPreview = {
+      id: 'msg_malformed_files_000000',
+      messageID: 'msg_malformed_files',
+      sessionID: 'ses_native',
+      type: 'tool',
+      callID: 'call_malformed_files',
+      tool: 'browser',
+      state: {
+        status: 'completed',
+        input: {},
+        output: 'browser preview',
+        title: 'browser',
+        metadata: {},
+        time: { start: 1, end: 2 },
+      },
+      cloudDetail: {
+        version: 1,
+        revision: 12,
+        omitted: ['output'],
+        omittedCount: 1,
+        omittedBytes: 10,
+      },
+    } as Part;
+    for (const files of ['not-an-array', [null], [{ invalid: true }]]) {
+      expect(() =>
+        readToolPartDetail(
+          {
+            kind: 'found',
+            source,
+            revision: 12,
+            message: {
+              id: 'msg_malformed_files',
+              type: 'user',
+              time: { created: 1 },
+              text: 'attached',
+              content: [{ type: 'text', text: 'attached' }],
+              files,
+            },
+          },
+          userPreview
+        )
+      ).not.toThrow();
+      expect(
+        readToolPartDetail(
+          {
+            kind: 'found',
+            source,
+            revision: 12,
+            message: {
+              id: 'msg_malformed_files',
+              type: 'user',
+              time: { created: 1 },
+              text: 'attached',
+              content: [{ type: 'text', text: 'attached' }],
+              files,
+            },
+          },
+          userPreview
+        )
+      ).toEqual({ kind: 'not_found' });
+    }
+  });
 });
 
 describe('preview merge guard', () => {

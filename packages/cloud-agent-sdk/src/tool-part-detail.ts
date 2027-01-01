@@ -38,6 +38,7 @@ const kilo2EnvelopeSchema = z
     type: z.string(),
     time: kilo2MessageSchema.shape.time,
     content: z.custom<readonly unknown[]>(Array.isArray),
+    files: kilo2MessageSchema.shape.files,
   })
   .passthrough();
 const kilo2ContentEntrySchema = kilo2MessageSchema.shape.content.unwrap().element;

@@ -130,18 +130,21 @@ export function isValidRuntimeDelegationClaim(claims: RuntimeDelegationClaims): 
 /**
  * The claims of a UTS access token, exactly (design 5.3, RFC 9068): `iss exp aud sub client_id iat
  * jti scope org sso_org act req sid grant_exp grant_rev cloud_session decision_binding auth_time
- * amr acr env bot_user sandbox_grant root_session_id workflow_grant workflow_root workflow_source
- * automation_runtime target dlg authorization_details bot_purpose bot_provider`, one audience and
- * one scope of that audience. `org` names the one bound organization; `sso_org` names the WorkOS
- * organization an SSO sign-in proved when UTS emits it; `act` appears only on a delegated token
- * (RFC 8693), and `req` on a delegated token, work-grant, or workload-minted bot/sandbox token;
- * `target` names a short-lived work-grant/bot-runtime target or a delegated
+ * amr acr cnf env bot_user sandbox_grant root_session_id workflow_grant workflow_root
+ * workflow_source automation_runtime target dlg authorization_details bot_purpose bot_provider`,
+ * one audience and one scope of that audience. `org` names the one bound organization; `sso_org`
+ * names the WorkOS organization an SSO sign-in proved when UTS emits it; `act` appears only on a
+ * delegated token (RFC 8693), and `req` on a delegated token, work-grant, or workload-minted
+ * bot/sandbox token; `target` names a short-lived work-grant/bot-runtime target or a delegated
  * `kilo-api:mcp.call` token's one exact procedure path; `sid`, `auth_time` and `amr` appear on
  * every token minted from a grant, and `acr` (`acr.ts`) beside them while UTS emits it;
  * `grant_exp` and `grant_rev` name a widget grant's deadline and immutable revision, and
  * `cloud_session` names a personal runtime control's Cloud Agent session; `decision_binding`
- * carries an STS secret-CRUD approval decision, a credential-recovery clear, or a signing-key
- * removal bound to its exact kid; `bot_user` is
+ * carries an STS secret-CRUD approval decision, an STS secret-CRUD blind write bound to its exact
+ * request id and secret-value SHA-256 digest, a credential-recovery clear, a signing-key removal
+ * bound to its exact kid, or an internal-read-proxy mint bound to its exact service, TTL days, and
+ * canonical parameter digest; `cnf` carries the optional RFC 9449 section 6.1 DPoP key thumbprint
+ * (`cnf.jkt`) when sender-constrained; `bot_user` is
  * `true` on bot-token policy tokens and on org-bot webhook work-grant/automation runtime tokens
  * and absent otherwise; `sandbox_grant` marks a sandbox-grant destination token;
  * `root_session_id` appears exactly on a runtime Session Ingest token

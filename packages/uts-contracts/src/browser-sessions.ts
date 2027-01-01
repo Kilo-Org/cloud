@@ -163,7 +163,11 @@ export const UTS_BROWSER_SESSION_END_PATH = '/account/browser-sessions/end';
 export const UTS_BROWSER_SESSION_END_ALL_PATH = '/account/browser-sessions/end-all';
 /** `1` confirms that a previous end-all batch was published, without changing its JSON shape. */
 export const UTS_BROWSER_SESSION_END_ALL_REPLAYED_HEADER = 'x-uts-end-all-replayed';
-/** `POST <issuer>/account/devices/revoke`: ends one CLI or mobile grant of the subject. */
+/**
+ * `POST <issuer>/account/devices/revoke`: ends one first-party refresh grant of the subject
+ * (matched by its id, device session id, or parent grant id, across first-party clients rather
+ * than only CLI or mobile) or one workflow grant (`revokeWebDevice`).
+ */
 export const UTS_DEVICE_REVOKE_PATH = '/account/devices/revoke';
 
 /** RFC 7523 section 2.2: the `client_assertion_type` of a private-key JWT. */

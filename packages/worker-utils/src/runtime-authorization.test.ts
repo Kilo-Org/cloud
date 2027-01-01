@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { decodeJwt } from 'jose';
 import { signModernKiloToken, verifyKiloTokenForPolicy } from './kilo-token-policy.js';
 import {
+  assertRuntimeAdmissionActive,
   checkRuntimeAuthorization,
   createRuntimeAuthorization,
   createRuntimeAuthorizationForAdmission,
@@ -265,6 +266,40 @@ describe('runtime authorization', () => {
         createRuntimeAuthorizationForAdmission({ ...commonInput, admission: admissionInput })
       ).rejects.toThrow('Invalid runtime admission');
     }
+  });
+
+  it('returns the verified principal and reuses a supplied snapshot after revalidating it', async () => {
+    const adapter = adapters();
+    const input = {
+      ...commonInput,
+      adapters: adapter,
+      admission: {
+        userId: 'user',
+        pepper: 'user-pepper',
+        organizationId: 'org',
+        tokenSource: 'cloud-agent',
+      },
+    };
+    const principal = await assertRuntimeAdmissionActive(input);
+    expect(principal).toMatchObject({ id: 'user', apiTokenPepper: 'user-pepper' });
+    expect(adapter.getPrincipal).toHaveBeenCalledTimes(1);
+
+    await expect(
+      createRuntimeAuthorizationForAdmission({ ...input, verifiedPrincipal: principal })
+    ).resolves.toMatchObject({ authorization: { userId: 'user', organizationId: 'org' } });
+    expect(adapter.getPrincipal).toHaveBeenCalledTimes(1);
+
+    for (const verifiedPrincipal of [
+      { ...principal, id: 'other' },
+      { ...principal, blockedAt: '2026-01-01T00:00:00.000Z' },
+      { ...principal, apiTokenPepper: 'rotated-away' },
+      { ...principal, id: '' },
+    ]) {
+      await expect(
+        createRuntimeAuthorizationForAdmission({ ...input, verifiedPrincipal })
+      ).rejects.toThrow('Invalid runtime admission');
+    }
+    expect(adapter.getPrincipal).toHaveBeenCalledTimes(1);
   });
 
   it('issues the earlier combined token unless per-destination tokens are requested', async () => {

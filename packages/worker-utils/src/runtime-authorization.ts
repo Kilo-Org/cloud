@@ -415,19 +415,27 @@ export type VerifiedRuntimeAdmission = {
   createdOnPlatform?: string;
 };
 
-async function requireAdmittedPrincipal(
-  input: PrincipalLookup & { admission: VerifiedRuntimeAdmission }
-): Promise<RuntimeAuthorizationPrincipal> {
-  const user = await getPrincipal(input, input.admission.userId);
+function validateAdmittedPrincipal(
+  admission: VerifiedRuntimeAdmission,
+  user: RuntimeAuthorizationPrincipal | null
+): RuntimeAuthorizationPrincipal {
   if (
     user === null ||
+    user.id !== admission.userId ||
     isBlockedAccount(user) ||
-    input.admission.pepper === null ||
-    user.apiTokenPepper !== input.admission.pepper
+    admission.pepper === null ||
+    user.apiTokenPepper !== admission.pepper
   ) {
     throw new Error('Invalid runtime admission');
   }
   return user;
+}
+
+async function requireAdmittedPrincipal(
+  input: PrincipalLookup & { admission: VerifiedRuntimeAdmission }
+): Promise<RuntimeAuthorizationPrincipal> {
+  const user = await getPrincipal(input, input.admission.userId);
+  return validateAdmittedPrincipal(input.admission, user);
 }
 
 /**
@@ -437,8 +445,8 @@ async function requireAdmittedPrincipal(
  */
 export async function assertRuntimeAdmissionActive(
   input: PrincipalLookup & { admission: VerifiedRuntimeAdmission }
-): Promise<void> {
-  await requireAdmittedPrincipal(input);
+): Promise<RuntimeAuthorizationPrincipal> {
+  return await requireAdmittedPrincipal(input);
 }
 
 /**
@@ -451,6 +459,8 @@ export async function createRuntimeAuthorizationForAdmission(
   input: CommonInput &
     BindingDiagnostics & {
       admission: VerifiedRuntimeAdmission;
+      /** A principal snapshot just verified for this exact admission; revalidated and reused once. */
+      verifiedPrincipal?: RuntimeAuthorizationPrincipal;
       resourceKind: RuntimeAuthorization['resourceKind'];
       resourceId: string;
       environment: RuntimeEnvironment;
@@ -473,9 +483,16 @@ export async function createRuntimeAuthorizationForAdmission(
   if ((input.organizationId ?? undefined) !== (input.admission.organizationId ?? undefined)) {
     throw new Error('Invalid runtime admission');
   }
-  const user = await requireAdmittedPrincipal(input);
+  const { verifiedPrincipal, ...rest } = input;
+  const user =
+    verifiedPrincipal === undefined
+      ? await requireAdmittedPrincipal(input)
+      : validateAdmittedPrincipal(
+          input.admission,
+          principalSchema.safeParse(verifiedPrincipal).data ?? null
+        );
   return await assembleRuntimeAuthorization({
-    ...input,
+    ...rest,
     user,
     authorizationUser: user,
     admissionSource: 'user',

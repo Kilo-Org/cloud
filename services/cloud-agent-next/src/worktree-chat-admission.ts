@@ -2,6 +2,8 @@ import {
   assertRuntimeAdmissionActive,
   createRuntimeAuthorizationForAdmission,
   type RuntimeAuthorization,
+  type RuntimeAuthorizationAdapters,
+  type RuntimeAuthorizationPrincipal,
   type VerifiedRuntimeAdmission,
 } from '@kilocode/worker-utils/runtime-authorization';
 import type {
@@ -38,6 +40,7 @@ export function createWorktreeChatAdmission(input: {
   userId: string;
   pepper: string | null;
   organizationId: string | null;
+  adapters?: RuntimeAuthorizationAdapters;
 }): WorktreeChatAdmission {
   const admitted: VerifiedRuntimeAdmission = {
     userId: input.userId,
@@ -45,17 +48,27 @@ export function createWorktreeChatAdmission(input: {
     ...(input.organizationId === null ? {} : { organizationId: input.organizationId }),
     tokenSource: 'cloud-agent',
   };
+  let verified: { connectionString: string; principal: RuntimeAuthorizationPrincipal } | undefined;
   return {
     kind: 'worktree-chat-browser',
     userId: input.userId,
     organizationId: input.organizationId,
     async assertStillAdmitted(lookup) {
-      await assertRuntimeAdmissionActive({
+      verified = undefined;
+      const principal = await assertRuntimeAdmissionActive({
         connectionString: lookup.connectionString,
         admission: admitted,
+        ...(input.adapters === undefined ? {} : { adapters: input.adapters }),
       });
+      verified = { connectionString: lookup.connectionString, principal };
     },
     async sealRuntimeAuthorization(seal) {
+      const snapshot = verified;
+      verified = undefined;
+      const verifiedPrincipal =
+        snapshot !== undefined && snapshot.connectionString === seal.connectionString
+          ? snapshot.principal
+          : undefined;
       return await createRuntimeAuthorizationForAdmission({
         secret: seal.secret,
         connectionString: seal.connectionString,
@@ -67,6 +80,8 @@ export function createWorktreeChatAdmission(input: {
         audienceMode: seal.audienceMode,
         now: seal.now,
         admission: admitted,
+        ...(input.adapters === undefined ? {} : { adapters: input.adapters }),
+        ...(verifiedPrincipal === undefined ? {} : { verifiedPrincipal }),
       });
     },
   };

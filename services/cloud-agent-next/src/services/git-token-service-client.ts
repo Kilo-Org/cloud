@@ -1,4 +1,5 @@
 import type { ServiceTokensExecutionContext } from '@kilocode/service-token-client';
+import { GITHUB_REPOSITORY_AUTHORIZATION_FAILED_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';
 import { CURRENT_CAPABILITY_PREFIX } from '@kilocode/worker-utils/scm-capability-contract';
 import type { GitLabAuthType } from '@kilocode/worker-utils/gitlab-credential';
 import { z } from 'zod';
@@ -415,7 +416,10 @@ export async function authorizeCloudAgentGitHubRepo(
       ? { success: true }
       : {
           success: false,
-          error: { reason: result.reason, message: 'GitHub repository authorization failed' },
+          error: {
+            reason: result.reason,
+            message: GITHUB_REPOSITORY_AUTHORIZATION_FAILED_MESSAGE,
+          },
         };
   } catch (error) {
     logger

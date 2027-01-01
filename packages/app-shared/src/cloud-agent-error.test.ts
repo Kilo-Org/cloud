@@ -8,7 +8,12 @@ import {
   CLOUD_AGENT_SAFE_FAILURE_MESSAGES,
   CLOUD_AGENT_USER_FAILURE_MESSAGES,
   CLOUD_AGENT_WORKSPACE_FAILURE_MESSAGES,
+  formatGitHubRepositoryAuthorizationErrorMessage,
+  GITHUB_REPOSITORY_ACCESS_DENIAL_REASONS,
+  GITHUB_REPOSITORY_AUTHORIZATION_FAILED_MESSAGE,
   isCloudAgentModelCatalogUnavailableMessage,
+  isGitHubRepositoryAccessDenialReason,
+  isGitHubRepositoryAuthorizationDenialMessage,
   isCloudAgentRefusalStatus,
   isTerminalCloudAgentAccessError,
   readCloudAgentErrorFields,
@@ -229,5 +234,66 @@ describe('isCloudAgentModelCatalogUnavailableMessage', () => {
     'The Kilo model catalog could not be loaded: detail',
   ])('rejects %s', message => {
     expect(isCloudAgentModelCatalogUnavailableMessage(message)).toBe(false);
+  });
+});
+
+describe('GitHub repository authorization denial contract', () => {
+  it('defines the canonical access-denial reasons', () => {
+    expect(GITHUB_REPOSITORY_ACCESS_DENIAL_REASONS).toEqual([
+      'no_installation_found',
+      'repository_not_installed',
+      'integration_mismatch',
+    ]);
+  });
+
+  it.each([...GITHUB_REPOSITORY_ACCESS_DENIAL_REASONS])('recognizes reason %s', reason => {
+    expect(isGitHubRepositoryAccessDenialReason(reason)).toBe(true);
+  });
+
+  it.each([
+    'database_not_configured',
+    'installation_login_repair_incomplete',
+    'rpc_error',
+    'service_not_configured',
+  ])('rejects non-access reason %s', reason => {
+    expect(isGitHubRepositoryAccessDenialReason(reason)).toBe(false);
+  });
+
+  it('formats authorization errors with the shared base message', () => {
+    expect(GITHUB_REPOSITORY_AUTHORIZATION_FAILED_MESSAGE).toBe(
+      'GitHub repository authorization failed'
+    );
+    expect(formatGitHubRepositoryAuthorizationErrorMessage('integration_mismatch')).toBe(
+      'GitHub repository authorization failed (integration_mismatch)'
+    );
+  });
+
+  it.each([...GITHUB_REPOSITORY_ACCESS_DENIAL_REASONS])(
+    'matches the exact denial message for %s',
+    reason => {
+      expect(
+        isGitHubRepositoryAuthorizationDenialMessage(
+          formatGitHubRepositoryAuthorizationErrorMessage(reason)
+        )
+      ).toBe(true);
+    }
+  );
+
+  it.each(['rpc_error', 'service_not_configured', 'database_not_configured'])(
+    'rejects the service-side reason %s',
+    reason => {
+      expect(
+        isGitHubRepositoryAuthorizationDenialMessage(
+          formatGitHubRepositoryAuthorizationErrorMessage(reason)
+        )
+      ).toBe(false);
+    }
+  );
+
+  it.each([
+    'prefix GitHub repository authorization failed (integration_mismatch)',
+    'GitHub repository authorization failed (integration_mismatch) suffix',
+  ])('rejects a prefixed or suffixed message: %s', message => {
+    expect(isGitHubRepositoryAuthorizationDenialMessage(message)).toBe(false);
   });
 });

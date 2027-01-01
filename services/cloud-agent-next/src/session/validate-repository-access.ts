@@ -9,6 +9,7 @@ import {
   GITHUB_INSTALLATION_LOGIN_REPAIR_ERROR_MESSAGE,
   GITHUB_INSTALLATION_LOGIN_REPAIR_INCOMPLETE,
 } from '@kilocode/worker-utils/github-authorization';
+import { formatGitHubRepositoryAuthorizationErrorMessage } from '@kilocode/app-shared/cloud-agent-error';
 import type { PersistenceEnv } from '../persistence/types.js';
 import {
   isServiceSideManagedGitLabTokenFailure,
@@ -74,7 +75,7 @@ async function assertGitHubAccess(
         reason === 'rpc_error'
           ? 'SERVICE_UNAVAILABLE'
           : 'BAD_REQUEST',
-      message: `GitHub repository authorization failed (${reason})`,
+      message: formatGitHubRepositoryAuthorizationErrorMessage(reason),
     });
   }
 }

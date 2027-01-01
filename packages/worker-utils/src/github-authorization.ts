@@ -6,6 +6,10 @@ import type {
 } from './github-task-grant';
 import type { GitLabCloneUrlFailureReason } from './gitlab-url';
 import type { GitLabAuthType } from './gitlab-credential';
+import {
+  formatGitHubRepositoryAuthorizationErrorMessage,
+  GITHUB_REPOSITORY_ACCESS_DENIAL_REASONS,
+} from '@kilocode/app-shared/cloud-agent-error';
 import { githubRepoPathSchema } from './cloud-agent-authority';
 
 export const githubBrokerRejectionProvenanceSchema = z.enum([
@@ -17,14 +21,13 @@ export type GitHubBrokerRejectionProvenance = z.infer<typeof githubBrokerRejecti
 
 export const GITHUB_INSTALLATION_LOGIN_REPAIR_INCOMPLETE = 'installation_login_repair_incomplete';
 export const GITHUB_INSTALLATION_LOGIN_REPAIR_COOLDOWN_SECONDS = 15 * 60;
-export const GITHUB_INSTALLATION_LOGIN_REPAIR_ERROR_MESSAGE = `GitHub repository authorization failed (${GITHUB_INSTALLATION_LOGIN_REPAIR_INCOMPLETE})`;
+export const GITHUB_INSTALLATION_LOGIN_REPAIR_ERROR_MESSAGE =
+  formatGitHubRepositoryAuthorizationErrorMessage(GITHUB_INSTALLATION_LOGIN_REPAIR_INCOMPLETE);
 
 export const githubRepositoryAuthorizationFailureReasonSchema = z.enum([
   'database_not_configured',
   'invalid_repo_format',
-  'no_installation_found',
-  'repository_not_installed',
-  'integration_mismatch',
+  ...GITHUB_REPOSITORY_ACCESS_DENIAL_REASONS,
   'invalid_org_id',
 ]);
 

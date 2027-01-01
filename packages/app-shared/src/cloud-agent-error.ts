@@ -500,6 +500,43 @@ export const CLOUD_AGENT_SAFE_FAILURE_MESSAGES = [
   ...Object.values(CLOUD_AGENT_CONTROL_REASON_MESSAGES),
 ] as const;
 
+/**
+ * The GitHub installation-lookup denials that mean the requested repository is
+ * not accessible to the account's GitHub App installation. One account action
+ * fixes all three: install the app on the repository or update its repository
+ * access.
+ */
+export const GITHUB_REPOSITORY_ACCESS_DENIAL_REASONS = [
+  'no_installation_found',
+  'repository_not_installed',
+  'integration_mismatch',
+] as const;
+
+export type GitHubRepositoryAccessDenialReason =
+  (typeof GITHUB_REPOSITORY_ACCESS_DENIAL_REASONS)[number];
+
+export function isGitHubRepositoryAccessDenialReason(
+  reason: string
+): reason is GitHubRepositoryAccessDenialReason {
+  return (GITHUB_REPOSITORY_ACCESS_DENIAL_REASONS as readonly string[]).includes(reason);
+}
+
+export const GITHUB_REPOSITORY_AUTHORIZATION_FAILED_MESSAGE =
+  'GitHub repository authorization failed';
+
+export function formatGitHubRepositoryAuthorizationErrorMessage(reason: string): string {
+  return `${GITHUB_REPOSITORY_AUTHORIZATION_FAILED_MESSAGE} (${reason})`;
+}
+
+const GITHUB_REPOSITORY_AUTHORIZATION_DENIAL_MESSAGES: ReadonlySet<string> = new Set(
+  GITHUB_REPOSITORY_ACCESS_DENIAL_REASONS.map(formatGitHubRepositoryAuthorizationErrorMessage)
+);
+
+/** Whether `message` is exactly a formatted repository-access denial sentence. */
+export function isGitHubRepositoryAuthorizationDenialMessage(message: string): boolean {
+  return GITHUB_REPOSITORY_AUTHORIZATION_DENIAL_MESSAGES.has(message);
+}
+
 export const WORKSPACE_STOP_RETRY_MESSAGE = 'Could not stop workspace preparation. Try Stop again.';
 
 export function workspaceStopRetryMessage(error: unknown): string | undefined {

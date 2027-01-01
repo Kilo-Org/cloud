@@ -6,19 +6,10 @@
 // actionable copy; everything else, including an unclassified BAD_REQUEST
 // detail, gets the localized generic line.
 
+import { isGitHubRepositoryAuthorizationDenialMessage } from '@kilocode/app-shared/cloud-agent-error';
 import { i18n } from '@/i18n';
 import { knownServerErrorMessage } from '@/lib/server-error-copy';
 import { readTrpcErrorField } from '@/lib/trpc-error';
-
-/**
- * The runtime's repository preflight refusal: the caller selected a GitHub
- * repository the connected installation cannot reach, so no session can be
- * created for it. Only the reasons a different repository (or a fixed
- * installation) can resolve are matched; a credential-service failure keeps the
- * generic, retryable line.
- */
-const REPOSITORY_AUTHORIZATION_REFUSAL_MESSAGE =
-  /^GitHub repository authorization failed \((?:integration_mismatch|no_installation_found|repository_not_installed)\)$/;
 
 /**
  * The localized failure copy for a rejected cloud prepare. Only failures the
@@ -42,7 +33,7 @@ export function cloudPrepareFailureMessage(error: unknown, canManageBilling = fa
     return known;
   }
   const message = readTrpcErrorField(error, 'message');
-  if (message !== undefined && REPOSITORY_AUTHORIZATION_REFUSAL_MESSAGE.test(message)) {
+  if (message !== undefined && isGitHubRepositoryAuthorizationDenialMessage(message)) {
     // The same guidance the branch row gives for the same refusal: check the
     // provider access, then pick another repository.
     return i18n.t('agentChat.newSession.branchUnavailable');

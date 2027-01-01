@@ -4084,3 +4084,86 @@ test('executeTask falls back to normal builds on every invalid prewarmed dist ca
     assertNoDistStaging(workDir, 'packages/harness-sdk', label);
   }
 });
+
+test('tryRestorePrewarmedDist clamps the key script timeout to the remaining budget', () => {
+  const workDir = makeDistCacheWorkDir('prewarmed-dist-timeout-work');
+  const cacheDir = join(rootDir, 'prewarmed-dist-timeout-cache');
+  mkdirSync(join(cacheDir, 'harness-sdk-dist'), { recursive: true });
+  const marker = join(workDir, 'key-script-ran.marker');
+  writeFileSync(
+    join(workDir, 'scripts', 'harness-sdk-build-key.mjs'),
+    [
+      "import { writeFileSync } from 'node:fs';",
+      `writeFileSync(${JSON.stringify(marker)}, 'ran');`,
+      'Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 800);',
+      `console.log('key=${'c'.repeat(64)}');`,
+      '',
+    ].join('\n')
+  );
+  const spec = {
+    cacheDir,
+    namespace: 'harness-sdk-dist',
+    keyScript: 'scripts/harness-sdk-build-key.mjs',
+    workDir,
+    targetRelDir: 'packages/harness-sdk/dist',
+    requiredEntries: ['index.js', 'index.d.ts'],
+  };
+  assert.deepEqual(tryRestorePrewarmedDist({ ...spec, remainingMs: 0 }), {
+    hit: false,
+    key: null,
+    reason: 'deadline-exceeded',
+  });
+  assert.equal(existsSync(marker), false, 'an expired budget skips the key script');
+  const started = Date.now();
+  assert.throws(
+    () => tryRestorePrewarmedDist({ ...spec, remainingMs: 50 }),
+    error => error && (error.code === 'ETIMEDOUT' || error.signal === 'SIGTERM')
+  );
+  const elapsed = Date.now() - started;
+  assert.ok(elapsed < 500, `key script timeout was clamped (${elapsed}ms)`);
+});
+
+test('executeTask times out when the deadline expires during a cache hit', async () => {
+  const workDir = makeDistCacheWorkDir('prewarmed-dist-hit-timeout');
+  const cacheDir = join(rootDir, 'prewarmed-dist-hit-timeout-cache');
+  mkdirSync(cacheDir, { recursive: true });
+  const key = distCacheKeyFor(workDir, 'packages/harness-sdk/src/index.ts');
+  writeDistCacheEntry(cacheDir, 'harness-sdk-dist', key, {
+    'index.js': 'export const sdk = 1;\n',
+    'index.d.ts': 'export declare const sdk: number;\n',
+  });
+  const marker = join(workDir, 'key-script-ran.marker');
+  writeFileSync(
+    join(workDir, 'scripts', 'harness-sdk-build-key.mjs'),
+    [
+      "import { writeFileSync } from 'node:fs';",
+      `writeFileSync(${JSON.stringify(marker)}, 'ran');`,
+      `console.log('key=${key}');`,
+      '',
+    ].join('\n')
+  );
+  const originalNow = Date.now;
+  const realNow = originalNow.bind(Date);
+  Date.now = () => (existsSync(marker) ? realNow() + 5000 : realNow());
+  let execution;
+  try {
+    const captured = await captureStderr(() =>
+      withPluginCacheEnv(cacheDir, () =>
+        executeTask(
+          { ...installTask({ kind: 'mobile-check-unused' }), timeoutSeconds: 1 },
+          { cwd: workDir, stream: false }
+        )
+      )
+    );
+    execution = captured.result;
+  } finally {
+    Date.now = originalNow;
+  }
+  assert.equal(execution.status, 'timed_out');
+  assert.equal(execution.exitCode, 124);
+  assert.equal(
+    execution.outputTail.includes('check:unused ran'),
+    false,
+    'steps after an expired cache hit never run'
+  );
+});

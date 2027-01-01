@@ -94,6 +94,7 @@ const TTSC_PLUGIN_KEY_RE = /^[0-9a-f]{64}$/;
 const DIST_MANIFEST_MAX_BYTES = 16 * 1024 * 1024;
 const MAX_CACHED_DIST_FILE_BYTES = 32 * 1024 * 1024;
 const MAX_CACHED_DIST_TOTAL_BYTES = 128 * 1024 * 1024;
+const DIST_KEY_SCRIPT_TIMEOUT_MS = 120000;
 const PREWARMED_DIST_CACHE = Object.freeze({
   harnessSdk: Object.freeze({
     packageName: '@kilocode/harness-sdk',
@@ -384,19 +385,24 @@ function parseDistManifest(content) {
   return entries;
 }
 
-function computeDistCacheKey(workDir, keyScript) {
+function computeDistCacheKey(workDir, keyScript, remainingMs) {
   const normalizedScript = normalizeDistRelativePath(keyScript, 'key script');
   const scriptPath = resolve(workDir, normalizedScript);
   const stats = safeLstat(scriptPath);
   if (stats === null || stats.isSymbolicLink() || !stats.isFile()) {
     throw new Error('key script is not a real file');
   }
+  const timeoutMs =
+    remainingMs === undefined
+      ? DIST_KEY_SCRIPT_TIMEOUT_MS
+      : Math.min(DIST_KEY_SCRIPT_TIMEOUT_MS, remainingMs);
+  if (timeoutMs <= 0) throw new Error('dist cache key deadline exceeded');
   const stdout = execFileSync(process.execPath, [scriptPath], {
     cwd: workDir,
     encoding: 'utf8',
     maxBuffer: 1024 * 1024,
     stdio: ['ignore', 'pipe', 'pipe'],
-    timeout: 120000,
+    timeout: timeoutMs,
   });
   const matches = [...stdout.matchAll(/^key=([0-9a-f]{64})$/gm)];
   if (matches.length !== 1) throw new Error('key script did not print a single 64-hex key');
@@ -471,7 +477,11 @@ export function tryRestorePrewarmedDist({
   workDir,
   targetRelDir,
   requiredEntries,
+  remainingMs,
 }) {
+  if (remainingMs !== undefined && remainingMs <= 0) {
+    return { hit: false, key: null, reason: 'deadline-exceeded' };
+  }
   if (typeof cacheDir !== 'string' || !isAbsolute(cacheDir)) {
     return { hit: false, key: null, reason: 'cache-dir-unavailable' };
   }
@@ -491,7 +501,7 @@ export function tryRestorePrewarmedDist({
   const workRoot = resolve(workDir);
   let key;
   try {
-    key = computeDistCacheKey(workRoot, keyScript);
+    key = computeDistCacheKey(workRoot, keyScript, remainingMs);
     const entryDir = realDirectoryInside(
       namespaceDir.real,
       resolve(namespaceDir.real, key),
@@ -2602,11 +2612,19 @@ export async function executeTask(
             workDir,
             targetRelDir: descriptor.targetRelDir,
             requiredEntries: descriptor.requiredEntries,
+            remainingMs: remaining,
           });
           if (restored.hit) {
             prewarmedDistCacheWarning(
               `hit namespace=${descriptor.namespace} key=${restored.key.slice(0, 12)}`
             );
+            if (deadline !== null && deadline - Date.now() <= 0) {
+              status = 'timed_out';
+              exitCode = 124;
+              failureCwd = annotationCwd;
+              failureOutput = '';
+              break;
+            }
             stepIndex++;
             continue;
           }

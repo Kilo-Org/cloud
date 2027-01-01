@@ -1,8 +1,9 @@
 import { postBackendAdmission } from './backend-admission.js';
 import type { BalanceOnlyResult } from './balance-validation.js';
-import { getWorkerDb } from '@kilocode/db/client';
+import { getWorkerDb, type WorkerDb } from '@kilocode/db/client';
+import { kilocode_users } from '@kilocode/db/schema';
+import { isBlockedAccount } from '@kilocode/worker-utils/account-access';
 import { queryPersonalRuntimeControlTarget } from '@kilocode/worker-utils/cloud-agent-session-access';
-import { findKiloUserPepper } from '@kilocode/worker-utils/kilo-token-auth';
 import { observeUserAuth } from '@kilocode/worker-utils/user-auth-observation';
 import { createUtsUserGate } from '@kilocode/worker-uts-auth';
 import {
@@ -12,6 +13,7 @@ import {
 } from '@kilocode/uts-contracts';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { TRPCError } from '@trpc/server';
+import { eq } from 'drizzle-orm';
 import type { Context } from 'hono';
 import { z } from 'zod';
 import type { HonoContext } from './hono-context.js';
@@ -31,11 +33,18 @@ const gate = createUtsUserGate({
   routes: personalRuntimeControlRoutes,
 });
 
+const personalRuntimeControlDbOptions = {
+  connectionTimeoutMillis: 2_000,
+  query_timeout: 2_000,
+};
+
 export type PersonalRuntimeControlAuthority = {
   operation: PersonalRuntimeControl;
   userId: string;
   cloudSession: string;
   bearer: string;
+  /** Request-scoped WorkerDb shared between admission and target validation. */
+  db?: WorkerDb;
 };
 
 function isOperation(path: string): path is PersonalRuntimeControl {
@@ -87,12 +96,26 @@ export async function admitPersonalRuntimeControl(
   )
     return buildTrpcErrorResponse(403, 'Runtime control access denied', operation);
 
-  const account = await findKiloUserPepper(c.env.HYPERDRIVE.connectionString, caller.userId);
-  if (!account || account.blocked) {
+  const db = getWorkerDb(c.env.HYPERDRIVE.connectionString, personalRuntimeControlDbOptions);
+  const [account] = await db
+    .select({
+      blocked_at: kilocode_users.blocked_at,
+      blocked_reason: kilocode_users.blocked_reason,
+    })
+    .from(kilocode_users)
+    .where(eq(kilocode_users.id, caller.userId))
+    .limit(1);
+  if (!account || isBlockedAccount(account)) {
     return buildTrpcErrorResponse(401, 'Invalid or expired token', operation);
   }
   observeUserAuth('cloud-agent-next', 'personal_runtime', 'uts');
-  return { operation, userId: caller.userId, cloudSession: cloudSession.data, bearer };
+  return {
+    operation,
+    userId: caller.userId,
+    cloudSession: cloudSession.data,
+    bearer,
+    db,
+  };
 }
 
 const controlInputSchema = z.object({
@@ -118,7 +141,8 @@ export async function validatePersonalRuntimeControl(
   const { userId: kiloUserId, cloudSession: cloudAgentSessionId } = authority;
   let allowedKiloSessionId: string | undefined;
   try {
-    const db = getWorkerDb(env.HYPERDRIVE.connectionString);
+    const db =
+      authority.db ?? getWorkerDb(env.HYPERDRIVE.connectionString, personalRuntimeControlDbOptions);
     const [targetResult, metadataResult] = await Promise.allSettled([
       queryPersonalRuntimeControlTarget(db, kiloUserId, cloudAgentSessionId),
       fetchSessionMetadata(env, kiloUserId, cloudAgentSessionId),

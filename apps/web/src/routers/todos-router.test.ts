@@ -1,9 +1,22 @@
 import type * as OrganizationUtils from '@kilocode/web-shared/routers/organizations/utils';
 import type { ensureOrganizationAccess as EnsureOrganizationAccessFn } from '@kilocode/web-shared/routers/organizations/utils';
+import type { HostedSessionCandidate } from '@/lib/cloud-agent/hosted-session-rows';
 import type { todosRouter as TodosRouterValue } from './todos-router';
 
 let activeTransactionDepth = 0;
 let ensureCallsInsideTransaction = 0;
+const mockHostedState = { configured: false };
+const mockReadHostedSessionCandidates =
+  jest.fn<(...args: unknown[]) => Promise<{ ok: boolean; candidates: HostedSessionCandidate[] }>>();
+
+jest.mock('@/lib/cloud-agent/session-sync-summaries', () => ({
+  hostedSummariesConfigured: () => mockHostedState.configured,
+  logHostedSummaryFallback: jest.fn(),
+}));
+
+jest.mock('@/lib/cloud-agent/hosted-session-rows', () => ({
+  readHostedSessionCandidates: (...args: unknown[]) => mockReadHostedSessionCandidates(...args),
+}));
 
 jest.mock('@kilocode/web-shared/routers/organizations/utils', () => {
   const actual = jest.requireActual<typeof OrganizationUtils>(
@@ -253,6 +266,8 @@ beforeAll(async () => {
 });
 
 beforeEach(async () => {
+  mockHostedState.configured = false;
+  mockReadHostedSessionCandidates.mockReset();
   const userIds = [USER_ID, OTHER_USER_ID];
   await db.delete(todo_lists).where(inArray(todo_lists.kilo_user_id, userIds));
   await db.delete(cli_sessions_v2).where(inArray(cli_sessions_v2.kilo_user_id, userIds));
@@ -910,6 +925,17 @@ describe('todos session candidates', () => {
         updated_at: new Date(baseTime + (index + 300) * 1000).toISOString(),
       }))
     );
+    const unparsedSuffixIds = Array.from({ length: 60 }, (_, index) => `ses_unparsed_${index}`);
+    await db.insert(cli_sessions_v2).values(
+      unparsedSuffixIds.map((sessionId, index) => ({
+        session_id: sessionId,
+        kilo_user_id: USER_ID,
+        title: `Unparsed suffix ${index}`,
+        created_on_platform: 'cloud-agent-web',
+        git_url: index % 2 === 0 ? 'drain-labs/notes.git' : 'drain-labs/notes?x',
+        updated_at: new Date(baseTime + (index + 500) * 1000).toISOString(),
+      }))
+    );
 
     const candidates = await caller.items.sessionCandidates({ id: item.id });
     const ids = candidates.map(candidate => candidate.sessionId);
@@ -918,6 +944,8 @@ describe('todos session candidates', () => {
     expect(ids).not.toContain(collisionIds[0]);
     expect(ids).not.toContain(malformedIds[0]);
     expect(ids).not.toContain(malformedIds[1]);
+    expect(ids).not.toContain(unparsedSuffixIds[0]);
+    expect(ids).not.toContain(unparsedSuffixIds[1]);
     expect(
       candidates.every(
         candidate => candidate.gitUrl !== 'https://github.com/drain-labs/notes-extra'
@@ -938,6 +966,161 @@ describe('todos session candidates', () => {
     });
     const unicodeCandidates = await caller.items.sessionCandidates({ id: unicodeItem.id });
     expect(unicodeCandidates.map(candidate => candidate.sessionId)).toEqual([encoded.session_id]);
+
+    const foldedList = await caller.lists.create({
+      name: 'Folded Unicode',
+      gitUrl: 'org/Équipe',
+    });
+    const foldedItem = await caller.items.create({
+      listId: foldedList.id,
+      title: 'Folded Unicode task',
+    });
+    const encodedUpper = await insertSession({
+      title: 'Encoded upper session',
+      git_url: 'https://github.com/org/%c3%89quipe',
+    });
+    const foldedCandidates = await caller.items.sessionCandidates({ id: foldedItem.id });
+    expect(foldedCandidates.map(candidate => candidate.sessionId)).toEqual([
+      encodedUpper.session_id,
+    ]);
+
+    const nestedList = await caller.lists.create({
+      name: 'Encoded separator',
+      gitUrl: 'org/team/repo',
+    });
+    const nestedItem = await caller.items.create({
+      listId: nestedList.id,
+      title: 'Encoded separator task',
+    });
+    const encodedSlash = await insertSession({
+      title: 'Encoded slash session',
+      git_url: 'https://github.com/org/team%2Frepo.git',
+    });
+    const nestedCandidates = await caller.items.sessionCandidates({ id: nestedItem.id });
+    expect(nestedCandidates.map(candidate => candidate.sessionId)).toEqual([
+      encodedSlash.session_id,
+    ]);
+
+    const emptySegmentList = await caller.lists.create({
+      name: 'Empty segment',
+      gitUrl: 'org//repo',
+    });
+    const emptySegmentItem = await caller.items.create({
+      listId: emptySegmentList.id,
+      title: 'Empty segment task',
+    });
+    const encodedEmpty = await insertSession({
+      title: 'Encoded empty segment session',
+      git_url: 'https://github.com/org/%2Frepo',
+    });
+    const emptySegmentCandidates = await caller.items.sessionCandidates({
+      id: emptySegmentItem.id,
+    });
+    expect(emptySegmentCandidates.map(candidate => candidate.sessionId)).toEqual([
+      encodedEmpty.session_id,
+    ]);
+
+    const mixedSlashList = await caller.lists.create({
+      name: 'Mixed encoded separator',
+      gitUrl: 'org//repo',
+    });
+    const mixedSlashItem = await caller.items.create({
+      listId: mixedSlashList.id,
+      title: 'Mixed encoded separator task',
+    });
+    const mixedSlash = await insertSession({
+      title: 'Mixed slash session',
+      git_url: 'https://github.com/org//%2Frepo.git',
+    });
+    const mixedSlashCandidates = await caller.items.sessionCandidates({ id: mixedSlashItem.id });
+    expect(mixedSlashCandidates.map(candidate => candidate.sessionId).sort()).toEqual(
+      [mixedSlash.session_id, encodedEmpty.session_id].sort()
+    );
+
+    const expansionList = await caller.lists.create({
+      name: 'Expanding lowercase',
+      gitUrl: 'org/İrepo',
+    });
+    const expansionItem = await caller.items.create({
+      listId: expansionList.id,
+      title: 'Expanding lowercase task',
+    });
+    const expansionSession = await insertSession({
+      title: 'Expanding lowercase session',
+      git_url: 'https://github.com/org/%C4%B0repo.git',
+    });
+    const expansionCandidates = await caller.items.sessionCandidates({ id: expansionItem.id });
+    expect(expansionCandidates.map(candidate => candidate.sessionId)).toEqual([
+      expansionSession.session_id,
+    ]);
+
+    const kelvinList = await caller.lists.create({
+      name: 'Kelvin',
+      gitUrl: 'org/K',
+    });
+    const kelvinItem = await caller.items.create({ listId: kelvinList.id, title: 'Kelvin task' });
+    const kelvinSession = await insertSession({
+      title: 'Kelvin session',
+      git_url: 'https://github.com/org/%E2%84%AA',
+    });
+    const kelvinCandidates = await caller.items.sessionCandidates({ id: kelvinItem.id });
+    expect(kelvinCandidates.map(candidate => candidate.sessionId)).toEqual([
+      kelvinSession.session_id,
+    ]);
+  });
+
+  it('keeps Session Sync hosted sessions when the Postgres row is a placeholder or has stale repo metadata', async () => {
+    const caller = callerFor();
+    const list = await caller.lists.create({ name: 'Cloud', gitUrl: 'org/repo' });
+    const item = await caller.items.create({ listId: list.id, title: 'Cloud task' });
+    const placeholder = await insertSession({
+      title: null,
+      status: null,
+      created_on_platform: 'unknown',
+      total_cost_microdollars: null,
+      git_url: null,
+    });
+    const stale = await insertSession({
+      title: 'Stale title',
+      git_url: 'https://github.com/other/repo.git',
+    });
+    mockHostedState.configured = true;
+    mockReadHostedSessionCandidates.mockResolvedValue({
+      ok: true,
+      candidates: [placeholder, stale].map((session, index) => ({
+        summary: {
+          sessionID: session.session_id,
+          tenant: { type: 'user', id: USER_ID },
+          title: `Hosted ${index}`,
+          status: 'idle',
+          statusUpdatedAt: null,
+          createdAt: index,
+          updatedAt: index,
+          lastActivityAt: index,
+          cloudAgentSessionId: `workspace_${index}`,
+          createdOnPlatform: 'cloud-agent-web',
+        },
+        worktreeId: null,
+        gitUrl: 'https://github.com/org/repo.git',
+        gitBranch: null,
+        run: undefined,
+        pr: null,
+      })),
+    });
+
+    const candidates = await caller.items.sessionCandidates({ id: item.id });
+    expect(candidates).toEqual([
+      {
+        sessionId: stale.session_id,
+        title: 'Hosted 1',
+        gitUrl: 'https://github.com/org/repo.git',
+      },
+      {
+        sessionId: placeholder.session_id,
+        title: 'Hosted 0',
+        gitUrl: 'https://github.com/org/repo.git',
+      },
+    ]);
   });
 
   it('orders candidates by updated_at descending and caps them at 50', async () => {

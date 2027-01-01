@@ -76,6 +76,10 @@ vi.mock('@/lib/trpc', () => {
             queryKey: queryKey('todos', 'items', 'candidatesForSession'),
             pathFilter: pathFilter('todos', 'items', 'candidatesForSession'),
           },
+          sessionCandidates: {
+            queryKey: queryKey('todos', 'items', 'sessionCandidates'),
+            pathFilter: pathFilter('todos', 'items', 'sessionCandidates'),
+          },
           create: { mutationOptions },
           update: { mutationOptions },
           move: { mutationOptions },
@@ -139,6 +143,7 @@ const candidatesKey = (sessionId: string) => [
   ['todos', 'items', 'candidatesForSession'],
   { sessionId },
 ];
+const sessionCandidatesKey = (id: string) => [['todos', 'items', 'sessionCandidates'], { id }];
 
 function list(id: string, overrides: Partial<TodoList> = {}): TodoList {
   return {
@@ -200,6 +205,7 @@ function seedQueries() {
   client.setQueryData(sessionKey('session-1'), null);
   client.setQueryData(sessionKey('session-2'), null);
   client.setQueryData(candidatesKey('session-1'), []);
+  client.setQueryData(sessionCandidatesKey('item-1'), []);
 }
 
 beforeEach(() => {
@@ -263,6 +269,7 @@ describe('todo list mutation invalidation scopes', () => {
     expect(isInvalidated(listsKey('org-2'))).toBe(false);
     expect(isInvalidated(upNextKey('org-1'))).toBe(true);
     expect(isInvalidated(candidatesKey('session-1'))).toBe(true);
+    expect(isInvalidated(sessionCandidatesKey('item-1'))).toBe(false);
     expect(isInvalidated(sessionKey('session-1'))).toBe(true);
     expect(isInvalidated(itemsKey('list-1'))).toBe(false);
     expect(isInvalidated(itemKey('item-1'))).toBe(false);
@@ -280,6 +287,7 @@ describe('todo list mutation invalidation scopes', () => {
       expect(isInvalidated(listsKey('org-2'))).toBe(false);
       expect(isInvalidated(upNextKey('org-1'))).toBe(true);
       expect(isInvalidated(candidatesKey('session-1'))).toBe(true);
+      expect(isInvalidated(sessionCandidatesKey('item-1'))).toBe(false);
       expect(isInvalidated(sessionKey('session-1'))).toBe(false);
       expect(isInvalidated(itemsKey('list-1'))).toBe(false);
       expect(isInvalidated(itemKey('item-1'))).toBe(false);
@@ -366,6 +374,7 @@ describe('todo list mutation invalidation scopes', () => {
     expect(isInvalidated(listsKey('org-1'))).toBe(true);
     expect(isInvalidated(upNextKey('org-1'))).toBe(true);
     expect(isInvalidated(candidatesKey('session-1'))).toBe(true);
+    expect(isInvalidated(sessionCandidatesKey('item-1'))).toBe(true);
     expect(isInvalidated(sessionKey('session-1'))).toBe(false);
   });
 
@@ -386,6 +395,7 @@ describe('todo list mutation invalidation scopes', () => {
 
     expect(isInvalidated(listsKey('org-1'))).toBe(true);
     expect(isInvalidated(candidatesKey('session-1'))).toBe(true);
+    expect(isInvalidated(sessionCandidatesKey('item-1'))).toBe(true);
     expect(isInvalidated(upNextKey('org-1'))).toBe(true);
     expect(isInvalidated(sessionKey('session-1'))).toBe(false);
   });
@@ -510,6 +520,7 @@ describe('todo item mutation invalidation scopes', () => {
     expect(isInvalidated(sessionKey('session-1'))).toBe(true);
     expect(isInvalidated(sessionKey('session-2'))).toBe(false);
     expect(isInvalidated(upNextKey('org-1'))).toBe(true);
+    expect(isInvalidated(sessionCandidatesKey('item-1'))).toBe(true);
     expect(isInvalidated(listsKey('org-1'))).toBe(false);
   });
 
@@ -531,6 +542,7 @@ describe('todo item mutation invalidation scopes', () => {
     expect(isInvalidated(itemKey('item-old'))).toBe(true);
     expect(isInvalidated(sessionKey('session-1'))).toBe(true);
     expect(isInvalidated(upNextKey('org-1'))).toBe(true);
+    expect(isInvalidated(sessionCandidatesKey('item-1'))).toBe(true);
     expect(isInvalidated(listsKey('org-1'))).toBe(false);
   });
 
@@ -547,6 +559,7 @@ describe('todo item mutation invalidation scopes', () => {
     expect(isInvalidated(sessionKey('session-1'))).toBe(true);
     expect(isInvalidated(sessionKey('session-2'))).toBe(false);
     expect(isInvalidated(upNextKey('org-1'))).toBe(true);
+    expect(isInvalidated(sessionCandidatesKey('item-1'))).toBe(true);
     expect(isInvalidated(listsKey('org-1'))).toBe(false);
   });
 

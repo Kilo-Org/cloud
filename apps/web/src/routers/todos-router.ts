@@ -10,6 +10,7 @@ import {
 } from '@kilocode/db/schema';
 import { TodoItemSessionOrigin } from '@kilocode/db/schema-types';
 import { STORED_SESSION_ID_MAX_LENGTH } from '@kilocode/session-ingest-contracts';
+import { SESSION_SYNC_LIST_MAX_LIMIT } from '@kilocode/worker-utils/session-sync-internal-contract';
 import { TRPCError } from '@trpc/server';
 import {
   and,
@@ -41,6 +42,11 @@ import {
   TODO_NOTES_MAX_LENGTH,
   TODO_TITLE_MAX_LENGTH,
 } from '@kilocode/app-shared/utils';
+import { readHostedSessionCandidates } from '@/lib/cloud-agent/hosted-session-rows';
+import {
+  hostedSummariesConfigured,
+  logHostedSummaryFallback,
+} from '@/lib/cloud-agent/session-sync-summaries';
 import { getPostgresErrorCode } from '@/lib/db-errors';
 import { sameGitProject } from '@/lib/todos/git-url-project';
 import { positionBetween } from '@/lib/todos/position';
@@ -527,33 +533,132 @@ function escapeRegexLiteral(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+function percentEncoded(char: string): string {
+  return Array.from(
+    utf8Encoder.encode(char),
+    byte => `%${byte.toString(16).padStart(2, '0')}`
+  ).join('');
+}
+
+function gitUrlCaseVariants(char: string): string[] {
+  const variants = new Set([char]);
+  for (const variant of [char.toLowerCase(), char.toUpperCase()]) {
+    // A codepoint whose case fold expands to several characters is not a
+    // single-character spelling of this position.
+    if (Array.from(variant).length === 1) variants.add(variant);
+  }
+  return [...variants];
+}
+
+function isAsciiOnly(value: string): boolean {
+  return Array.from(value).every(char => (char.codePointAt(0) ?? 0) <= 0x7f);
+}
+
+/**
+ * Every single stored character `sameGitProject` folds to `char` after
+ * lowercasing. U+0130 (`İ`) is the only code point whose lowercase expands to
+ * several code points (`i` + combining dot above), so it is handled as a
+ * two-character sequence by the callers.
+ */
+function gitUrlOriginCharacters(char: string): string[] {
+  if (char === 'k') return ['\u212a'];
+  return [];
+}
+
+function gitUrlCharAlternatives(char: string, encoded: boolean): Set<string> {
+  const alternatives = new Set<string>();
+  for (const variant of [char, ...gitUrlCaseVariants(char), ...gitUrlOriginCharacters(char)]) {
+    // `sameGitProject` folds to a single code point here, so a spelling that
+    // expands to several characters does not name this position.
+    if (Array.from(variant).length !== 1) continue;
+    alternatives.add(escapeRegexLiteral(variant));
+    if (encoded) alternatives.add(percentEncoded(variant));
+  }
+  if (!isAsciiOnly(char)) {
+    // A non-ASCII character whose simple case mapping does not invert (for
+    // example `ẞ` lowercasing to `ß`) or that uses a different UTF-8 spelling
+    // must still reach the post-filter instead of being rejected by the
+    // prefilter. Both anchors are fixed-width per position, so a longer
+    // repository name still cannot match.
+    alternatives.add('[^/?#\\s]');
+    if (encoded) alternatives.add('(?:%[0-9a-f]{2}){2,4}');
+  }
+  return alternatives;
+}
+
+function joinAlternatives(alternatives: Set<string>): string {
+  return alternatives.size === 1 ? [...alternatives][0] : `(?:${[...alternatives].join('|')})`;
+}
+
+const combiningDotAbove = '\u0307';
+const uppercaseIDot = '\u0130';
+
 function gitUrlSequencePattern(value: string): string {
-  return Array.from(value, char => {
-    const literal = escapeRegexLiteral(char);
-    const encoded = Array.from(
-      utf8Encoder.encode(char),
-      byte => `%${byte.toString(16).padStart(2, '0')}`
-    ).join('');
-    return `(?:${literal}|${encoded})`;
-  }).join('');
+  const chars = Array.from(value);
+  const parts: string[] = [];
+  for (let index = 0; index < chars.length; index++) {
+    const char = chars[index];
+    if (char === undefined) continue;
+    if (char === '/') {
+      // Any run of literal or percent-encoded separators folds to one or more
+      // `/` characters once decoded and empty segments are dropped.
+      parts.push('(?:/|%2f)+');
+      continue;
+    }
+    if (char === 'i' && chars[index + 1] === combiningDotAbove) {
+      const decoded = `${joinAlternatives(gitUrlCharAlternatives('i', true))}${joinAlternatives(
+        gitUrlCharAlternatives(combiningDotAbove, true)
+      )}`;
+      const expanded = joinAlternatives(gitUrlCharAlternatives(uppercaseIDot, true));
+      parts.push(`(?:${decoded}|${expanded})`);
+      index++;
+      continue;
+    }
+    parts.push(joinAlternatives(gitUrlCharAlternatives(char, true)));
+  }
+  return parts.join('');
+}
+
+function gitUrlLiteralPattern(value: string): string {
+  const chars = Array.from(value);
+  const parts: string[] = [];
+  for (let index = 0; index < chars.length; index++) {
+    const char = chars[index];
+    if (char === undefined) continue;
+    if (char === 'i' && chars[index + 1] === combiningDotAbove) {
+      const decoded = `${joinAlternatives(gitUrlCharAlternatives('i', false))}${joinAlternatives(
+        gitUrlCharAlternatives(combiningDotAbove, false)
+      )}`;
+      const expanded = joinAlternatives(gitUrlCharAlternatives(uppercaseIDot, false));
+      parts.push(`(?:${decoded}|${expanded})`);
+      index++;
+      continue;
+    }
+    parts.push(joinAlternatives(gitUrlCharAlternatives(char, false)));
+  }
+  return parts.join('');
 }
 
 /**
  * A SQL prefilter for `sameGitProject`, so repository matching happens before
- * the LIMIT instead of after it. The pattern accepts the same https, ssh,
- * scp-style, bare owner/repo, `.git`, GitLab `/-/`, and percent-encoded UTF-8
- * spellings as the shared formatter, and anchors the repository path so a
- * longer name (`owner/repo-extra`) cannot crowd out exact matches. The final
- * `sameGitProject` check keeps the exact comparison semantics.
+ * the LIMIT instead of after it. The URL branch accepts the same https, ssh,
+ * scp-style, `.git`, GitLab `/-/`, and percent-encoded UTF-8 spellings as the
+ * shared formatter, and anchors the repository path so a longer name
+ * (`owner/repo-extra`) cannot crowd out exact matches. The bare branch matches
+ * only the unparsed `owner/repo` form, which the formatter does not strip or
+ * decode. The final `sameGitProject` check keeps the exact comparison
+ * semantics.
  */
 function gitUrlRepositoryPattern(gitUrl: string): string {
   const project = formatGitUrlProject(gitUrl).trim().toLowerCase();
-  const path = project
-    .split('/')
-    .map(segment => gitUrlSequencePattern(segment))
-    .join('/');
+  const path = gitUrlSequencePattern(project);
   const gitSuffix = gitUrlSequencePattern('.git');
-  return `^(?:(?:(?:https?|ssh|git)://[^/?#\\s]+/+)|(?:[^@/\\s:]+@[^:/\\s]+:+/*))?${path}(?:${gitSuffix})?/*(?:$|[?#]|/-/)`;
+  const prefix = `(?:(?:(?:https?|ssh|git)://[^/?#\\s]+/*)|(?:[^@/\\s:]+@[^:/\\s]+:/*))`;
+  const urlPattern = `^${prefix}${path}(?:${gitSuffix})?/*(?:/-/.*)?(?:[?#].*)?$`;
+  // A bare stored value is not parsed or decoded by the formatter, and
+  // `sameGitProject` trims it before comparing.
+  const barePattern = `^\\s*${gitUrlLiteralPattern(project)}\\s*$`;
+  return `(?:${urlPattern})|(?:${barePattern})`;
 }
 
 async function selectOpenItemCandidates(
@@ -811,40 +916,120 @@ const itemsRouter = createTRPCRouter({
     .query(async ({ ctx, input }) => {
       const { item, list } = await requireItemWithList(db, ctx, input.id);
       const listGitUrl = list.git_url;
-      const rows = await db
-        .select({
-          sessionId: cli_sessions_v2.session_id,
-          title: cli_sessions_v2.title,
-          gitUrl: cli_sessions_v2.git_url,
-        })
-        .from(cli_sessions_v2)
-        .where(
-          and(
-            eq(cli_sessions_v2.kilo_user_id, ctx.user.id),
-            sql`${cli_sessions_v2.organization_id} IS NOT DISTINCT FROM ${list.organization_id}`,
-            isNull(cli_sessions_v2.parent_session_id),
-            sql`(
-              ${cli_sessions_v2.title} IS NOT NULL
-              OR ${cli_sessions_v2.status} IS NOT NULL
-              OR ${cli_sessions_v2.created_on_platform} != 'unknown'
-              OR ${cli_sessions_v2.total_cost_microdollars} IS NOT NULL
-            )`,
-            sql`NOT EXISTS (
-              SELECT 1
-              FROM todo_item_sessions AS linked
-              WHERE linked.session_id = cli_sessions_v2.session_id
-                AND linked.kilo_user_id = cli_sessions_v2.kilo_user_id
-                AND linked.todo_item_id = ${item.id}
-            )`,
-            listGitUrl === null
-              ? undefined
-              : sql`${cli_sessions_v2.git_url} ~* ${gitUrlRepositoryPattern(listGitUrl)}`
+      const hostedAvailable = hostedSummariesConfigured();
+      const [rows, hosted] = await Promise.all([
+        db
+          .select({
+            sessionId: cli_sessions_v2.session_id,
+            title: cli_sessions_v2.title,
+            gitUrl: cli_sessions_v2.git_url,
+            updatedAt: cli_sessions_v2.updated_at,
+          })
+          .from(cli_sessions_v2)
+          .where(
+            and(
+              eq(cli_sessions_v2.kilo_user_id, ctx.user.id),
+              sql`${cli_sessions_v2.organization_id} IS NOT DISTINCT FROM ${list.organization_id}`,
+              isNull(cli_sessions_v2.parent_session_id),
+              sql`(
+                ${cli_sessions_v2.title} IS NOT NULL
+                OR ${cli_sessions_v2.status} IS NOT NULL
+                OR ${cli_sessions_v2.created_on_platform} != 'unknown'
+                OR ${cli_sessions_v2.total_cost_microdollars} IS NOT NULL
+              )`,
+              sql`NOT EXISTS (
+                SELECT 1
+                FROM todo_item_sessions AS linked
+                WHERE linked.session_id = cli_sessions_v2.session_id
+                  AND linked.kilo_user_id = cli_sessions_v2.kilo_user_id
+                  AND linked.todo_item_id = ${item.id}
+              )`,
+              listGitUrl === null
+                ? undefined
+                : sql`${cli_sessions_v2.git_url} ~* ${gitUrlRepositoryPattern(listGitUrl)}`
+            )
           )
-        )
-        .orderBy(desc(cli_sessions_v2.updated_at))
-        .limit(SESSION_CANDIDATES_LIMIT);
-      if (listGitUrl === null) return rows;
-      return rows.filter(row => row.gitUrl !== null && sameGitProject(row.gitUrl, listGitUrl));
+          .orderBy(desc(cli_sessions_v2.updated_at))
+          .limit(SESSION_CANDIDATES_LIMIT),
+        hostedAvailable
+          ? readHostedSessionCandidates(db, {
+              userId: ctx.user.id,
+              organizationId: list.organization_id,
+              limit: SESSION_SYNC_LIST_MAX_LIMIT,
+            })
+          : Promise.resolve(null),
+      ]);
+
+      const candidates = new Map<
+        string,
+        { sessionId: string; title: string | null; gitUrl: string | null; updatedAt: number }
+      >();
+      for (const row of rows) {
+        if (
+          listGitUrl !== null &&
+          (row.gitUrl === null || !sameGitProject(row.gitUrl, listGitUrl))
+        ) {
+          continue;
+        }
+        candidates.set(row.sessionId, {
+          sessionId: row.sessionId,
+          title: row.title,
+          gitUrl: row.gitUrl,
+          updatedAt: Date.parse(row.updatedAt),
+        });
+      }
+
+      if (hosted !== null) {
+        if (!hosted.ok) {
+          logHostedSummaryFallback('session_list', {
+            userId: ctx.user.id,
+            organizationId: list.organization_id,
+          });
+        } else {
+          const linkedSessionIds = new Set(
+            hosted.candidates.length === 0
+              ? []
+              : (
+                  await db
+                    .select({ sessionId: todo_item_sessions.session_id })
+                    .from(todo_item_sessions)
+                    .where(
+                      and(
+                        eq(todo_item_sessions.todo_item_id, item.id),
+                        eq(todo_item_sessions.kilo_user_id, ctx.user.id)
+                      )
+                    )
+                ).map(row => row.sessionId)
+          );
+          // Session Sync owns hosted session summaries and workspace repository
+          // metadata, so its candidates replace their Postgres row just like
+          // the session list merges the two sources.
+          for (const candidate of hosted.candidates) {
+            candidates.delete(candidate.summary.sessionID);
+          }
+          for (const candidate of hosted.candidates) {
+            const sessionId = candidate.summary.sessionID;
+            if (linkedSessionIds.has(sessionId)) continue;
+            if (
+              listGitUrl !== null &&
+              (candidate.gitUrl === null || !sameGitProject(candidate.gitUrl, listGitUrl))
+            ) {
+              continue;
+            }
+            candidates.set(sessionId, {
+              sessionId,
+              title: candidate.summary.title,
+              gitUrl: candidate.gitUrl,
+              updatedAt: candidate.summary.updatedAt,
+            });
+          }
+        }
+      }
+
+      return [...candidates.values()]
+        .sort((left, right) => right.updatedAt - left.updatedAt)
+        .slice(0, SESSION_CANDIDATES_LIMIT)
+        .map(({ sessionId, title, gitUrl }) => ({ sessionId, title, gitUrl }));
     }),
 
   get: baseProcedure

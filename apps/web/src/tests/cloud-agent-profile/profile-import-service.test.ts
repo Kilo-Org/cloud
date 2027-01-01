@@ -825,33 +825,46 @@ describe('Profile config import', () => {
       const lockClient = await pool.connect();
       try {
         await lockClient.query('BEGIN');
-        // ACCESS EXCLUSIVE blocks plain SELECTs on this table. Resolution
-        // reads mcp servers third, after vars and setup commands, so its
-        // repeatable-read snapshot is established before the import commits.
+        // ACCESS EXCLUSIVE blocks the collection statement on this table while
+        // resolution can still finish its own lookup.
         await lockClient.query(
           'LOCK TABLE agent_environment_profile_mcp_servers IN ACCESS EXCLUSIVE MODE'
         );
 
         const resolution = mergeProfileConfiguration(db, { profileId, owner: ownerRef });
 
-        // Observing resolution blocked on the MCP table proves its earlier
-        // reads already ran, so its repeatable-read snapshot predates the apply
-        // that commits below and it must return the complete old bundle.
         await waitForBlockedLockWaiters(lockClient, 1);
 
-        // Apply commits while resolution is blocked mid-read. It touches no
-        // MCP table, so it does not wait on the lock we hold.
+        // Apply commits while the single collection statement is blocked. It
+        // touches no MCP table, so it does not wait on the lock we hold.
         await applyImport(db, profileId, makeSnapshot('B'), ownerRef);
 
         await lockClient.query('COMMIT');
 
         const result = await resolution;
-        expect(result.agents?.map(agent => agent.slug).sort()).toEqual(['agent-a-1', 'agent-a-2']);
-        expect(result.kiloCommands?.map(command => command.name)).toEqual(['command-a']);
-        expect(result.skills?.map(skill => skill.name)).toEqual(['skill-a']);
-        expect(result.instructions?.map(instruction => instruction.name)).toEqual([
-          'instruction-a',
-        ]);
+        const state = {
+          agents: result.agents?.map(agent => agent.slug).sort() ?? [],
+          commands: result.kiloCommands?.map(command => command.name).sort() ?? [],
+          skills: result.skills?.map(skill => skill.name).sort() ?? [],
+          instructions: result.instructions?.map(instruction => instruction.name).sort() ?? [],
+        };
+        // Imports upsert selected definitions and leave other rows untouched,
+        // so committing B extends the existing A definitions.
+        const oldBundle = {
+          agents: ['agent-a-1', 'agent-a-2'],
+          commands: ['command-a'],
+          skills: ['skill-a'],
+          instructions: ['instruction-a'],
+        };
+        const newBundle = {
+          agents: ['agent-a-1', 'agent-a-2', 'agent-b-1', 'agent-b-2'],
+          commands: ['command-a', 'command-b'],
+          skills: ['skill-a', 'skill-b'],
+          instructions: ['instruction-a', 'instruction-b'],
+        };
+        // The single-statement collection read observes either complete bundle,
+        // never a mix of rows from before and after the import committed.
+        expect([oldBundle, newBundle]).toContainEqual(state);
       } finally {
         await rollbackQuietly(lockClient);
         lockClient.release();

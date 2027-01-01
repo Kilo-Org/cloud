@@ -1,6 +1,16 @@
 import type { WorkerDb } from '@kilocode/db';
-import { agent_environment_profiles } from '@kilocode/db/schema';
-import { and, eq, or } from 'drizzle-orm';
+import {
+  agent_environment_profiles,
+  agent_environment_profile_agents,
+  agent_environment_profile_commands,
+  agent_environment_profile_instructions,
+  agent_environment_profile_kilo_commands,
+  agent_environment_profile_mcp_servers,
+  agent_environment_profile_repo_bindings,
+  agent_environment_profile_skills,
+  agent_environment_profile_vars,
+} from '@kilocode/db/schema';
+import { sql, type SQL } from 'drizzle-orm';
 import {
   anyEncryptedEnvelopeSchema,
   bindEnvelopeAad,
@@ -9,31 +19,25 @@ import {
   type AadBoundEnvelope,
 } from '@kilocode/encryption';
 import type { AgentConfig } from '@kilocode/db/schema-types';
-import { getEffectiveDefaultProfileId, getDefaultProfileId } from './profile-service';
-import { getBindingForRepo } from './repo-binding-service';
-import { getVarsForSession } from './profile-vars-service';
-import { getCommandsForSession } from './profile-commands-service';
+import type { VarForSession } from './profile-vars-service';
 import {
-  getMcpServersForSession,
+  mapMcpServerForSession,
   type McpServerForSession,
   type SessionMcpSecretValue,
 } from './profile-mcp-service';
-import { getSkillsForSession, type SkillForSession } from './profile-skills-service';
+import { mapSkillForSession, type SkillForSession } from './profile-skills-service';
 import {
-  getAgentsForSession,
+  mapAgentsForSession,
   type AgentForSession,
   type SessionAgents,
 } from './profile-agents-service';
+import type { KiloCommandForSession } from './profile-kilo-commands-service';
+import type { InstructionForSession } from './profile-instructions-service';
 import {
-  getKiloCommandsForSession,
-  type KiloCommandForSession,
-} from './profile-kilo-commands-service';
-import {
-  getInstructionsForSession,
-  type InstructionForSession,
-} from './profile-instructions-service';
-import { appliesRepoBindings, resolveProfileLayers } from './profile-resolution';
-import { buildOwnershipCondition } from './profile-utils';
+  appliesRepoBindings,
+  canonicalRepoFullName,
+  resolveProfileLayers,
+} from './profile-resolution';
 import type { EnvironmentSessionLayer } from './environment-contracts';
 import type { ProfileOwner } from './types';
 import type { NetworkSecrets } from '@kilocode/worker-utils/network-secrets';
@@ -152,26 +156,75 @@ export type MergeProfileConfigurationResult = {
   instructions?: MergedInstructionForSession[];
 };
 
-/** Ensure a profileId belongs to the given owner (or, for org context, to the user personally). */
-async function verifyProfileIdAccessible(
-  db: WorkerDb,
-  profileId: string,
-  owner: ProfileOwner,
-  userId?: string
-): Promise<void> {
-  // In org context, a user may also select their personal profile.
-  const ownership =
-    owner.type === 'organization' && userId
-      ? or(buildOwnershipCondition(owner), buildOwnershipCondition({ type: 'user', id: userId }))
-      : buildOwnershipCondition(owner);
-  const [accessible] = await db
-    .select({ id: agent_environment_profiles.id })
-    .from(agent_environment_profiles)
-    .where(and(eq(agent_environment_profiles.id, profileId), ownership))
-    .limit(1);
-  if (accessible) return;
+function profileOwnershipSql(owner: ProfileOwner, userId?: string): SQL {
+  const p = agent_environment_profiles;
+  if (owner.type === 'organization') {
+    // In org context, a user may also select their personal profile.
+    return userId
+      ? sql`(${p.owned_by_organization_id} = ${owner.id} OR ${p.owned_by_user_id} = ${userId})`
+      : sql`${p.owned_by_organization_id} = ${owner.id}`;
+  }
+  return sql`${p.owned_by_user_id} = ${owner.id}`;
+}
 
-  throw new ProfileNotFoundError(profileId);
+function bindingProfileSql(owner: ProfileOwner, repoFullName: string, platform: string): SQL {
+  const b = agent_environment_profile_repo_bindings;
+  const repo = canonicalRepoFullName(repoFullName);
+  const ownership =
+    owner.type === 'user'
+      ? sql`${b.owned_by_user_id} = ${owner.id} AND ${b.owned_by_organization_id} IS NULL`
+      : sql`${b.owned_by_organization_id} = ${owner.id} AND ${b.owned_by_user_id} IS NULL`;
+  return sql`(
+    SELECT ${b.profile_id} from ${b}
+    WHERE ${b.repo_full_name} = ${repo}
+      AND ${b.platform} = ${platform}
+      AND ${ownership}
+    LIMIT 1
+  )`;
+}
+
+function defaultProfileSql(
+  owner: ProfileOwner,
+  userId?: string,
+  includePersonalDefault?: boolean
+): SQL {
+  const p = agent_environment_profiles;
+  if (owner.type === 'organization') {
+    if (userId && (includePersonalDefault ?? true)) {
+      return sql`(
+        SELECT ${p.id} from ${p}
+        WHERE ${p.is_default} = true
+          AND (${p.owned_by_user_id} = ${userId} OR ${p.owned_by_organization_id} = ${owner.id})
+        ORDER BY CASE WHEN ${p.owned_by_user_id} = ${userId} THEN 0 ELSE 1 END
+        LIMIT 1
+      )`;
+    }
+    if (userId) {
+      return sql`(
+        SELECT ${p.id} from ${p}
+        WHERE ${p.is_default} = true AND ${p.owned_by_organization_id} = ${owner.id}
+        LIMIT 1
+      )`;
+    }
+    return sql`(
+      SELECT ${p.id} from ${p}
+      WHERE ${p.is_default} = true AND ${p.owned_by_organization_id} = ${owner.id}
+      LIMIT 1
+    )`;
+  }
+  return sql`(
+    SELECT ${p.id} from ${p}
+    WHERE ${p.is_default} = true AND ${p.owned_by_user_id} = ${owner.id}
+    LIMIT 1
+  )`;
+}
+
+function explicitProfileAccessSql(profileId: string, owner: ProfileOwner, userId?: string): SQL {
+  const p = agent_environment_profiles;
+  return sql`EXISTS (
+    SELECT 1 from ${p}
+    WHERE ${p.id} = ${profileId} AND ${profileOwnershipSql(owner, userId)}
+  )`;
 }
 
 /**
@@ -192,7 +245,7 @@ type Layer = {
 
 type ProfileLayerData = {
   profileId: string;
-  vars: Awaited<ReturnType<typeof getVarsForSession>>;
+  vars: VarForSession[];
   commands: string[];
   mcpServers: McpServerForSession[];
   skills: SkillForSession[];
@@ -432,93 +485,216 @@ export async function mergeExplicitProfileConfiguration(
   return mergeProfileLayers(db, args, 'explicit-only');
 }
 
+type ProfileSelection = {
+  repoBindingProfileId: string | null;
+  explicitOverrideProfileId: string | null;
+  effectiveDefaultProfileId: string | null;
+};
+
+/**
+ * Resolve the binding, explicit pick and default in one parameterized
+ * statement. An explicit-only request without a profile touches no table.
+ */
+async function resolveProfileSelection(
+  db: WorkerDb,
+  args: MergeProfileConfigurationArgs,
+  mode: ProfileResolutionMode
+): Promise<ProfileSelection> {
+  const { profileId, owner, userId, repoFullName, platform } = args;
+  const implicit = mode === 'implicit-defaults';
+  if (!implicit && !profileId) {
+    return {
+      repoBindingProfileId: null,
+      explicitOverrideProfileId: null,
+      effectiveDefaultProfileId: null,
+    };
+  }
+
+  // A V2 environment has no single repository, so the repository binding does
+  // not apply. The implicit default still does.
+  const binds = appliesRepoBindings(args.environment);
+  const bindingSelect =
+    implicit && binds && repoFullName && platform
+      ? bindingProfileSql(owner, repoFullName, platform)
+      : sql`NULL::uuid`;
+
+  if (profileId) {
+    const result = await db.execute<{
+      bindingProfileId: string | null;
+      explicitAccessible: boolean;
+    }>(sql`
+      SELECT
+        ${bindingSelect} AS "bindingProfileId",
+        ${explicitProfileAccessSql(profileId, owner, userId)} AS "explicitAccessible"
+    `);
+    const row = result.rows[0];
+    if (!row?.explicitAccessible) {
+      throw new ProfileNotFoundError(profileId);
+    }
+    return {
+      repoBindingProfileId: row.bindingProfileId ?? null,
+      explicitOverrideProfileId: profileId,
+      effectiveDefaultProfileId: null,
+    };
+  }
+
+  const defaultSelect = defaultProfileSql(owner, userId, args.includePersonalDefault);
+  const result = await db.execute<{
+    bindingProfileId: string | null;
+    effectiveDefaultProfileId: string | null;
+  }>(sql`
+    SELECT
+      ${bindingSelect} AS "bindingProfileId",
+      ${defaultSelect} AS "effectiveDefaultProfileId"
+  `);
+  const row = result.rows[0];
+  return {
+    repoBindingProfileId: row?.bindingProfileId ?? null,
+    explicitOverrideProfileId: null,
+    effectiveDefaultProfileId: row?.effectiveDefaultProfileId ?? null,
+  };
+}
+
+type BatchMcpServerRow = Parameters<typeof mapMcpServerForSession>[1];
+type BatchSkillRow = Parameters<typeof mapSkillForSession>[0];
+type BatchAgentRow = { slug: string; name: string; config: unknown };
+
+type BatchProfileCollectionsRow = {
+  profileId: string;
+  vars: VarForSession[];
+  commands: string[];
+  mcpServers: BatchMcpServerRow[];
+  skills: BatchSkillRow[];
+  agents: BatchAgentRow[];
+  kiloCommands: KiloCommandForSession[];
+  instructions: InstructionForSession[];
+};
+
+/**
+ * Read every collection for all resolved profiles in one statement. Scalar
+ * aggregates keep each collection independent (no Cartesian row
+ * multiplication), and the single statement snapshot makes the whole bundle
+ * consistent even while an import commits concurrently.
+ */
+async function loadProfileCollections(
+  db: WorkerDb,
+  profileIds: readonly string[]
+): Promise<Map<string, ProfileLayerData>> {
+  const ids = [...new Set(profileIds)];
+  if (ids.length === 0) return new Map();
+
+  const result = await db.execute<BatchProfileCollectionsRow>(sql`
+    WITH requested AS (
+      SELECT profile_id, ord
+      from unnest(${sql.param(ids)}::uuid[]) WITH ORDINALITY AS input(profile_id, ord)
+    )
+    SELECT
+      requested.profile_id AS "profileId",
+      coalesce((
+        SELECT jsonb_agg(jsonb_build_object(
+          'key', v.key,
+          'value', v.value,
+          'isSecret', v.is_secret,
+          'delivery', v.delivery,
+          'allowedHosts', v.allowed_hosts,
+          'locations', v.injection_locations
+        ) ORDER BY v.key)
+        from ${agent_environment_profile_vars} v
+        WHERE v.profile_id = requested.profile_id
+      ), '[]'::jsonb) AS "vars",
+      coalesce((
+        SELECT jsonb_agg(c.command ORDER BY c.sequence)
+        from ${agent_environment_profile_commands} c
+        WHERE c.profile_id = requested.profile_id
+      ), '[]'::jsonb) AS "commands",
+      coalesce((
+        SELECT jsonb_agg(jsonb_build_object(
+          'id', m.id,
+          'name', m.name,
+          'type', m.type,
+          'enabled', m.enabled,
+          'timeout', m.timeout,
+          'config', m.config
+        ) ORDER BY m.name)
+        from ${agent_environment_profile_mcp_servers} m
+        WHERE m.profile_id = requested.profile_id
+      ), '[]'::jsonb) AS "mcpServers",
+      coalesce((
+        SELECT jsonb_agg(jsonb_build_object(
+          'name', s.name,
+          'sourceType', s.source_type,
+          'sourceUrl', s.source_url,
+          'rawMarkdown', s.raw_markdown,
+          'files', s.files
+        ) ORDER BY s.name)
+        from ${agent_environment_profile_skills} s
+        WHERE s.profile_id = requested.profile_id AND s.enabled = true
+      ), '[]'::jsonb) AS "skills",
+      coalesce((
+        SELECT jsonb_agg(jsonb_build_object(
+          'slug', a.slug,
+          'name', a.name,
+          'config', a.config
+        ) ORDER BY a.slug)
+        from ${agent_environment_profile_agents} a
+        WHERE a.profile_id = requested.profile_id
+      ), '[]'::jsonb) AS "agents",
+      coalesce((
+        SELECT jsonb_agg(jsonb_build_object(
+          'name', k.name,
+          'description', k.description,
+          'template', k.template,
+          'agent', k.agent,
+          'model', k.model,
+          'subtask', k.subtask
+        ) ORDER BY k.sort_order, k.name)
+        from ${agent_environment_profile_kilo_commands} k
+        WHERE k.profile_id = requested.profile_id AND k.enabled = true
+      ), '[]'::jsonb) AS "kiloCommands",
+      coalesce((
+        SELECT jsonb_agg(jsonb_build_object(
+          'name', i.name,
+          'content', i.content
+        ) ORDER BY i.name)
+        from ${agent_environment_profile_instructions} i
+        WHERE i.profile_id = requested.profile_id AND i.enabled = true
+      ), '[]'::jsonb) AS "instructions"
+    from requested
+    ORDER BY requested.ord
+  `);
+
+  const byProfileId = new Map<string, ProfileLayerData>();
+  for (const row of result.rows) {
+    byProfileId.set(row.profileId, {
+      profileId: row.profileId,
+      vars: row.vars,
+      commands: row.commands,
+      mcpServers: row.mcpServers.map(server => mapMcpServerForSession(row.profileId, server)),
+      skills: row.skills.map(skill => mapSkillForSession(skill)),
+      agents: mapAgentsForSession(row.agents),
+      kiloCommands: row.kiloCommands,
+      instructions: row.instructions,
+    });
+  }
+  return byProfileId;
+}
+
 async function mergeProfileLayers(
   db: WorkerDb,
   args: MergeProfileConfigurationArgs,
   mode: ProfileResolutionMode
 ): Promise<MergeProfileConfigurationResult> {
-  const { profileId, owner, userId, repoFullName, platform } = args;
-  const implicit = mode === 'implicit-defaults';
-  // A V2 environment has no single repository, so the repository binding does
-  // not apply. The implicit default still does.
-  const binds = appliesRepoBindings(args.environment);
-
-  // Look up the inputs to resolution. The repository binding is independent of
-  // the top-profile lookup, so run them concurrently.
-  const repoBindingLookup =
-    implicit && binds && repoFullName && platform
-      ? getBindingForRepo(db, owner, repoFullName, platform)
-      : Promise.resolve(null);
-
-  const topProfileLookup = (async () => {
-    if (profileId) {
-      await verifyProfileIdAccessible(db, profileId, owner, userId);
-      return { explicitOverrideProfileId: profileId, effectiveDefaultProfileId: null };
-    }
-
-    // Default fills the top slot when no explicit pick is made — even if a
-    // repo binding is also present, in which case the default layers on top.
-    // The environment version does not affect the default. An explicit-only
-    // resolution never reads one.
-    const effectiveDefaultProfileId = implicit
-      ? owner.type === 'organization' && userId
-        ? await getEffectiveDefaultProfileId(db, userId, owner.id, {
-            includePersonalDefault: args.includePersonalDefault,
-          })
-        : await getDefaultProfileId(db, owner)
-      : null;
-    return { explicitOverrideProfileId: null, effectiveDefaultProfileId };
-  })();
-
-  const [repoBindingProfileId, topProfile] = await Promise.all([
-    repoBindingLookup,
-    topProfileLookup,
-  ]);
-  const { explicitOverrideProfileId, effectiveDefaultProfileId } = topProfile;
-
+  const selection = await resolveProfileSelection(db, args, mode);
   const { base, top } = resolveProfileLayers({
-    repoBindingProfileId,
-    effectiveDefaultProfileId,
-    explicitOverrideProfileId,
+    repoBindingProfileId: selection.repoBindingProfileId,
+    effectiveDefaultProfileId: selection.effectiveDefaultProfileId,
+    explicitOverrideProfileId: selection.explicitOverrideProfileId,
   });
 
   const profilesToLoad: string[] = [];
   if (base) profilesToLoad.push(base.profileId);
   if (top) profilesToLoad.push(top.profileId);
-
-  // Load profile data for the resolved layers in one read-only
-  // repeatable-read transaction. Each category is a separate SELECT, so without
-  // a shared snapshot a session prepared during a profile import could observe
-  // the new commands with the old agents. The snapshot makes resolution see
-  // either the complete old or the complete new bundle.
-  const profileData =
-    profilesToLoad.length === 0
-      ? []
-      : await db.transaction(
-          async tx => {
-            // The transaction handle has the same read builders as the
-            // pool-backed db these getters are typed for; only the nominal
-            // `$client` property differs between the two drizzle types.
-            const readDb = tx as unknown as WorkerDb;
-            const rows = [];
-            for (const id of profilesToLoad) {
-              // Sequential awaits keep every query on the transaction's single
-              // connection; the reads are cheap and the snapshot is what matters.
-              rows.push({
-                profileId: id,
-                vars: await getVarsForSession(readDb, id),
-                commands: await getCommandsForSession(readDb, id),
-                mcpServers: await getMcpServersForSession(readDb, id),
-                skills: await getSkillsForSession(readDb, id),
-                agents: await getAgentsForSession(readDb, id),
-                kiloCommands: await getKiloCommandsForSession(readDb, id),
-                instructions: await getInstructionsForSession(readDb, id),
-              });
-            }
-            return rows;
-          },
-          { isolationLevel: 'repeatable read', accessMode: 'read only' }
-        );
+  const profileData = await loadProfileCollections(db, profilesToLoad);
 
   // Stack layers in precedence order: environment < repo-binding base <
   // explicit/default top < inline. The inline layer is built from the args and
@@ -528,7 +704,7 @@ async function mergeProfileLayers(
   const environmentLayer = environmentToLayer(args.environment);
   if (environmentLayer) layers.push(environmentLayer);
   for (const layer of [base, top]) {
-    const data = layer ? profileData.find(d => d.profileId === layer.profileId) : undefined;
+    const data = layer ? profileData.get(layer.profileId) : undefined;
     if (!data) continue;
     // Profile setup commands are session setup: they run beside an environment
     // as non-fatal commands. A command that was also moved into the environment
@@ -546,7 +722,9 @@ async function mergeProfileLayers(
   const startCommands = args.environment?.startCommands ?? [];
   const environmentSetupCommandCount =
     args.environment === undefined ? undefined : (args.environment.setupCommands?.length ?? 0);
-  const skippedAgentSlugs = profileData.flatMap(data => data.agents.skippedSlugs);
+  const skippedAgentSlugs = [...new Set(profilesToLoad)].flatMap(
+    id => profileData.get(id)?.agents.skippedSlugs ?? []
+  );
   return {
     ...mergeLayers(layers),
     ...(startCommands.length > 0 ? { startCommands: [...startCommands] } : {}),

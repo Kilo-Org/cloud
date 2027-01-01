@@ -21,6 +21,7 @@ import {
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import {
+  mergeExplicitProfileConfiguration,
   mergeProfileConfiguration,
   ProfileNotFoundError,
   profileMcpServersToClientRecord,
@@ -1212,12 +1213,12 @@ describe('mergeProfileConfiguration', () => {
       expect(result.setupCommands).toEqual(['profile-setup-command']);
       expect(result.agents?.map(a => a.slug)).toEqual(['reviewer']);
 
-      // The default resolution reads each profile table exactly once: the
-      // session layer transaction holds the only collection reads.
+      // One resolution statement plus one collection statement read each
+      // profile table exactly once.
       for (const name of profileCollectionTables) {
         expect(`${name}: ${countTableReads(statements, name)}`).toBe(`${name}: 1`);
       }
-      expect(statements.length).toBeGreaterThanOrEqual(profileCollectionTables.length);
+      expect(statements).toHaveLength(2);
     });
 
     test('an explicit profileId reads its collections once', async () => {
@@ -1234,6 +1235,144 @@ describe('mergeProfileConfiguration', () => {
 
       expect(result.skills?.map(s => s.name)).toEqual(['selected-skill']);
 
+      for (const name of profileCollectionTables) {
+        expect(`${name}: ${countTableReads(statements, name)}`).toBe(`${name}: 1`);
+      }
+      expect(statements).toHaveLength(2);
+    });
+
+    test('an explicit-only request without a profile reads no tables', async () => {
+      const user = await insertTestUser();
+      const owner: ProfileOwner = { type: 'user', id: user.id };
+      const { countingDb, statements } = createQueryCountingDb();
+
+      const result = await mergeExplicitProfileConfiguration(countingDb, { owner });
+
+      expect(result.envVars).toBeUndefined();
+      expect(statements).toHaveLength(0);
+    });
+
+    test('an implicit request with no applicable profile uses one resolution statement', async () => {
+      const user = await insertTestUser();
+      const owner: ProfileOwner = { type: 'user', id: user.id };
+      const { countingDb, statements } = createQueryCountingDb();
+
+      const result = await mergeProfileConfiguration(countingDb, { owner });
+
+      expect(result.envVars).toBeUndefined();
+      expect(statements).toHaveLength(1);
+      for (const name of profileCollectionTables.slice(1)) {
+        expect(countTableReads(statements, name)).toBe(0);
+      }
+    });
+
+    test('rejects an inaccessible explicit profile without reading collections', async () => {
+      const user = await insertTestUser();
+      const other = await insertTestUser();
+      const owner: ProfileOwner = { type: 'user', id: user.id };
+      const profileId = await createProfile({ type: 'user', id: other.id }, 'private-profile');
+      const { countingDb, statements } = createQueryCountingDb();
+
+      await expect(
+        mergeProfileConfiguration(countingDb, { owner, profileId })
+      ).rejects.toBeInstanceOf(ProfileNotFoundError);
+
+      expect(statements).toHaveLength(1);
+      for (const name of profileCollectionTables.slice(1)) {
+        expect(countTableReads(statements, name)).toBe(0);
+      }
+    });
+
+    test('merges two populated layers with one collection statement and no duplicate reads', async () => {
+      const user = await insertTestUser();
+      const owner: ProfileOwner = { type: 'user', id: user.id };
+      const baseId = await createProfile(owner, 'bound-base');
+      const topId = await createProfile(owner, 'effective-default', { isDefault: true });
+      await addVar(baseId, 'SHARED', 'base');
+      await addVar(baseId, 'BASE_ONLY', 'base-only');
+      await addCommands(baseId, ['base-setup']);
+      await addSkill(baseId, 'base-skill', 'base skill body', { enabled: true });
+      await addAgent(baseId, 'base-agent', 'Base Agent', 'base prompt');
+      await addInstruction(baseId, 'shared-instruction', 'base instruction', { enabled: true });
+      await addVar(topId, 'SHARED', 'top');
+      await addVar(topId, 'TOP_ONLY', 'top-only');
+      await addCommands(topId, ['top-setup']);
+      await addSkill(topId, 'top-skill', 'top skill body', { enabled: true });
+      await addAgent(topId, 'top-agent', 'Top Agent', 'top prompt');
+      await addInstruction(topId, 'top-instruction', 'top instruction', { enabled: true });
+      await bindRepo(owner, 'org/repo', 'github', baseId);
+
+      const { countingDb, statements } = createQueryCountingDb();
+
+      const result = await mergeProfileConfiguration(countingDb, {
+        owner,
+        repoFullName: 'org/repo',
+        platform: 'github',
+      });
+
+      expect(result.envVars).toEqual({
+        SHARED: 'top',
+        BASE_ONLY: 'base-only',
+        TOP_ONLY: 'top-only',
+      });
+      expect(result.setupCommands).toEqual(['base-setup', 'top-setup']);
+      expect(result.skills?.map(skill => skill.name)).toEqual(['base-skill', 'top-skill']);
+      expect(result.agents?.map(agent => agent.slug)).toEqual(['base-agent', 'top-agent']);
+      expect(result.instructions?.map(instruction => instruction.name)).toEqual([
+        'shared-instruction',
+        'top-instruction',
+      ]);
+      expect(result.resolvedProfileId).toBe(topId);
+      expect(statements).toHaveLength(2);
+      for (const name of profileCollectionTables) {
+        expect(`${name}: ${countTableReads(statements, name)}`).toBe(`${name}: 1`);
+      }
+    });
+
+    test('deduplicates a binding and explicit profile that name the same layer', async () => {
+      const user = await insertTestUser();
+      const owner: ProfileOwner = { type: 'user', id: user.id };
+      const profileId = await createProfile(owner, 'shared-profile');
+      await addVar(profileId, 'ONLY_VAR', 'once');
+      await addCommands(profileId, ['once']);
+      await bindRepo(owner, 'org/repo', 'github', profileId);
+
+      const { countingDb, statements } = createQueryCountingDb();
+
+      const result = await mergeProfileConfiguration(countingDb, {
+        owner,
+        profileId,
+        repoFullName: 'org/repo',
+        platform: 'github',
+      });
+
+      expect(result.envVars).toEqual({ ONLY_VAR: 'once' });
+      expect(result.setupCommands).toEqual(['once']);
+      expect(result.resolvedProfileId).toBe(profileId);
+      expect(statements).toHaveLength(2);
+      for (const name of profileCollectionTables) {
+        expect(`${name}: ${countTableReads(statements, name)}`).toBe(`${name}: 1`);
+      }
+    });
+
+    test('explicit-only resolution loads only the named profile in two statements', async () => {
+      const user = await insertTestUser();
+      const owner: ProfileOwner = { type: 'user', id: user.id };
+      const defaultId = await createProfile(owner, 'ignored-default', { isDefault: true });
+      await addSkill(defaultId, 'default-skill', 'default body');
+      const selectedId = await createProfile(owner, 'selected-explicit');
+      await addSkill(selectedId, 'selected-skill', 'selected body', { enabled: true });
+
+      const { countingDb, statements } = createQueryCountingDb();
+
+      const result = await mergeExplicitProfileConfiguration(countingDb, {
+        owner,
+        profileId: selectedId,
+      });
+
+      expect(result.skills?.map(skill => skill.name)).toEqual(['selected-skill']);
+      expect(result.resolvedProfileId).toBe(selectedId);
+      expect(statements).toHaveLength(2);
       for (const name of profileCollectionTables) {
         expect(`${name}: ${countTableReads(statements, name)}`).toBe(`${name}: 1`);
       }

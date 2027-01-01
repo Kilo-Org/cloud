@@ -1007,6 +1007,7 @@ function sequenceDb(...results: unknown[][]): WorkerDb {
         where: vi.fn(() => ({ returning: vi.fn(async () => [{ id: 'claim' }]) })),
       })),
     })),
+    execute: vi.fn(async () => ({ rows: results.shift() ?? [] })),
     transaction: vi.fn(async (run: (tx: unknown) => Promise<unknown>) => run(db)),
   };
   return db as unknown as WorkerDb;

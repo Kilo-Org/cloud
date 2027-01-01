@@ -358,6 +358,24 @@ function writeResolved(value: unknown, writer: BoundedJsonWriter, stack: Set<obj
   }
 }
 
+/**
+ * Serializes `value` like `JSON.stringify` and stops once the output reaches
+ * `maxChars`, returning at most `maxChars` UTF-16 code units.
+ *
+ * The returned `text` is always a prefix of `JSON.stringify(value)` and is not
+ * necessarily valid JSON when truncated. `maxChars` is clamped to a
+ * non-negative integer (`Math.max(0, Math.floor(maxChars))`). The UTF-16 code
+ * unit boundary is honored exactly, so a surrogate pair may be split.
+ *
+ * Top-level values omitted by `JSON.stringify` (`undefined`, functions, and
+ * symbols) return `{ text: undefined, truncated: false }`. When the budget is
+ * exhausted mid-serialization, traversal stops early and returns
+ * `{ text, truncated: true }` with the partial prefix.
+ *
+ * Genuine serialization errors, such as circular references, `BigInt` values,
+ * and exceptions thrown by `toJSON` methods or getters, propagate as thrown
+ * errors rather than being reported as truncation.
+ */
 export const serializeJsonBounded = (value: unknown, maxChars: number): BoundedJsonResult => {
   const writer = new BoundedJsonWriter(Math.max(0, Math.floor(maxChars)));
 
@@ -379,5 +397,13 @@ export const serializeJsonBounded = (value: unknown, maxChars: number): BoundedJ
   }
 };
 
+/**
+ * Returns only the serialized text from {@link serializeJsonBounded}.
+ *
+ * Returns `undefined` for top-level values omitted by `JSON.stringify`
+ * (`undefined`, functions, and symbols). Truncation is reported by
+ * `serializeJsonBounded`; this helper returns the partial prefix when the
+ * budget is exhausted. Serialization errors propagate as thrown errors.
+ */
 export const stringifyJsonBounded = (value: unknown, maxChars: number): string | undefined =>
   serializeJsonBounded(value, maxChars).text;

@@ -1,4 +1,5 @@
-import { isUniqueViolation, type WorkerDb } from '@kilocode/db';
+import type { WorkerDb } from '@kilocode/db';
+import { isUniqueViolation } from '@kilocode/db/postgres-error';
 import {
   cloud_agent_environment_setup_runs,
   cloud_agent_environment_vars,

@@ -1,4 +1,4 @@
-import { getPostgresErrorCode, isUniqueViolation } from '@kilocode/db';
+import { getPostgresErrorCode, isUniqueViolation } from '@kilocode/db/postgres-error';
 
 export { getPostgresErrorCode, isUniqueViolation };
 

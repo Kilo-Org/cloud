@@ -146,7 +146,7 @@ const readValidatedFrame = (event: ChatFrame, frame: WireFrame): void => {
   const delta = choice?.delta;
   frame.part = framePart(choices, delta);
   const { usage, model } = event;
-  frame.usage = usage === undefined ? undefined : readUsage(usage);
+  frame.usage = usage === undefined || usage === null ? undefined : readUsage(usage);
   frame.stop = frameStop(choices, choice);
   frame.model = model !== undefined && model.length > 0 ? model : undefined;
 };

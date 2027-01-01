@@ -142,11 +142,28 @@ it('falls back to the individual validators for malformed or unusual fields', ()
   });
 });
 
+it('rejects a frame with a malformed optional delta field', () => {
+  const malformedReasoning = { choices: [{ delta: { content: 'x', reasoning: 42 } }] };
+  expect(isChatFrame(malformedReasoning)).toBeFalsy();
+  expect(read(malformedReasoning)).toEqual({
+    part: { kind: 'delta', text: 'x' },
+    usage: undefined,
+    stop: undefined,
+    model: undefined,
+  });
+});
+
 it('clears every output field between frames so stale values cannot leak', () => {
   const frame = read({
     model: 'served',
     choices: [{ delta: { content: 'hi' }, finish_reason: 'stop' }],
     usage: { prompt_tokens: 1, completion_tokens: 2 },
+  });
+  expect(frame).toEqual({
+    part: { kind: 'delta', text: 'hi' },
+    usage: { inputTokens: 1, outputTokens: 2, cacheReadTokens: 0 },
+    stop: 'end',
+    model: 'served',
   });
 
   read({ choices: [{ delta: {} }] }, frame);
@@ -163,6 +180,25 @@ it('reads an ordinary token frame with fewer property reads than separate valida
     choices: [{ delta: { content: 'token' } }],
     usage: { prompt_tokens: 4, completion_tokens: 2 },
   };
+
+  const fallbackReads = separateReads(raw);
+  const single = counted(raw);
+  expect(read(single.value).part).toEqual({ kind: 'delta', text: 'token' });
+  expect(single.reads()).toBeLessThan(fallbackReads);
+});
+
+it('keeps ordinary null finish and usage fields on the single-pass path', () => {
+  const raw: unknown = JSON.parse(
+    '{"model":"served","choices":[{"delta":{"content":"token"},"finish_reason":null}],"usage":null}'
+  );
+
+  expect(isChatFrame(raw)).toBe(true);
+  expect(read(raw)).toEqual({
+    part: { kind: 'delta', text: 'token' },
+    usage: undefined,
+    stop: undefined,
+    model: 'served',
+  });
 
   const fallbackReads = separateReads(raw);
   const single = counted(raw);

@@ -1,4 +1,4 @@
-import { createIs, type tags } from 'typia';
+import { createIs } from 'typia';
 import type { CostFields, TokenCount } from './usage.js';
 
 /*
@@ -86,37 +86,11 @@ interface ChatModelEvent {
  * combined check lets a reader validate the frame once and read every field
  * it carries from that validated object.
  *
- * The ordinary non-empty token frame is checked first with the smallest shape;
- * the other frame shapes are checked in one combined pass when that does not
- * match. Null-valued and other unusual frames fall back to the individual
- * checks below, which keep the provider tolerances exact.
+ * It checks optional fields without reading them when they are absent, so the
+ * ordinary token path stays cheaper than the individual validators. Frame
+ * shapes outside this check fall back to the individual checks below, which
+ * keep the provider tolerances exact.
  */
-interface ChatTokenFrame {
-  model?: string;
-  choices: {
-    delta: {
-      content: string & tags.MinLength<1>;
-    };
-    finish_reason?: string;
-  }[];
-  usage?: ChatCounts;
-}
-
-interface ChatOtherFrame {
-  model?: string;
-  choices: {
-    delta: {
-      content?: '' | null;
-      reasoning?: string | null;
-      reasoning_content?: string | null;
-      refusal?: string | null;
-      tool_calls?: ChatToolCallFragment[];
-    };
-    finish_reason?: string | null;
-  }[];
-  usage?: ChatCounts;
-}
-
 interface ChatFrame {
   model?: string;
   choices: {
@@ -129,7 +103,7 @@ interface ChatFrame {
     };
     finish_reason?: string | null;
   }[];
-  usage?: ChatCounts;
+  usage?: ChatCounts | null;
 }
 
 const isChatDelta = createIs<ChatDeltaEvent>();
@@ -141,10 +115,87 @@ const isChatCall = createIs<ChatCallEvent>();
 const isIndexedChatCall = createIs<IndexedChatCallEvent>();
 const isChatRefusal = createIs<ChatRefusalEvent>();
 const isChatModel = createIs<ChatModelEvent>();
-const isChatTokenFrame = createIs<ChatTokenFrame>();
-const isChatOtherFrame = createIs<ChatOtherFrame>();
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
+const isUint32 = (value: unknown): boolean =>
+  typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 4_294_967_295;
+
+const isUndefinedOrString = (value: unknown): boolean =>
+  value === undefined || typeof value === 'string';
+
+const isStringOrNullOrUndefined = (value: unknown): boolean =>
+  typeof value === 'string' || value === null || value === undefined;
+
+const isUint32OrNullOrUndefined = (value: unknown): boolean =>
+  value === null || value === undefined || isUint32(value);
+
+const isRecordOrNullOrUndefined = (
+  value: unknown
+): value is Record<string, unknown> | null | undefined =>
+  value === null || value === undefined || isRecord(value);
+
+const matchesOptional = (
+  object: Record<string, unknown>,
+  key: string,
+  matches: (value: unknown) => boolean
+): boolean => !(key in object) || matches(object[key]);
+
+const isPromptTokensDetails = (value: unknown): boolean =>
+  isRecordOrNullOrUndefined(value) &&
+  (value === null ||
+    value === undefined ||
+    matchesOptional(value, 'cached_tokens', isUint32OrNullOrUndefined));
+
+const isChatCounts = (value: unknown): boolean =>
+  isRecord(value) &&
+  'prompt_tokens' in value &&
+  isUint32(value['prompt_tokens']) &&
+  'completion_tokens' in value &&
+  isUint32(value['completion_tokens']) &&
+  matchesOptional(value, 'prompt_tokens_details', isPromptTokensDetails);
+
+const isChatFunction = (value: unknown): boolean =>
+  isRecordOrNullOrUndefined(value) &&
+  (value === null ||
+    value === undefined ||
+    (matchesOptional(value, 'name', isStringOrNullOrUndefined) &&
+      matchesOptional(value, 'arguments', isStringOrNullOrUndefined)));
+
+const isChatToolCallFragment = (value: unknown): boolean =>
+  isRecord(value) &&
+  matchesOptional(value, 'id', isStringOrNullOrUndefined) &&
+  matchesOptional(value, 'function', isChatFunction);
+
+const isChatToolCalls = (value: unknown): boolean =>
+  Array.isArray(value) && value.every(isChatToolCallFragment);
+
+const isChatChoiceDelta = (value: unknown): boolean =>
+  isRecord(value) &&
+  matchesOptional(value, 'content', isStringOrNullOrUndefined) &&
+  matchesOptional(value, 'reasoning', isStringOrNullOrUndefined) &&
+  matchesOptional(value, 'reasoning_content', isStringOrNullOrUndefined) &&
+  matchesOptional(value, 'refusal', isStringOrNullOrUndefined) &&
+  matchesOptional(value, 'tool_calls', isChatToolCalls);
+
+const isChatChoice = (value: unknown): boolean =>
+  isRecord(value) &&
+  'delta' in value &&
+  isChatChoiceDelta(value['delta']) &&
+  matchesOptional(value, 'finish_reason', isStringOrNullOrUndefined);
+
+const isChatChoices = (value: unknown): boolean =>
+  Array.isArray(value) && value.every(isChatChoice);
+
+const isChatUsageOrNullish = (value: unknown): boolean =>
+  value === null || value === undefined || isChatCounts(value);
+
 const isChatFrame = (input: unknown): input is ChatFrame =>
-  isChatTokenFrame(input) || isChatOtherFrame(input);
+  isRecord(input) &&
+  matchesOptional(input, 'model', isUndefinedOrString) &&
+  'choices' in input &&
+  isChatChoices(input['choices']) &&
+  matchesOptional(input, 'usage', isChatUsageOrNullish);
 
 export type {
   ChatCallEvent,

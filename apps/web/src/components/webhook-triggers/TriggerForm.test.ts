@@ -68,7 +68,27 @@ jest.mock('@/components/ui/label', () => ({
   Label: ({ children, ...props }: React.LabelHTMLAttributes<HTMLLabelElement>) =>
     createElement('label', props, children),
 }));
-jest.mock('@/components/ui/switch', () => ({ Switch: () => null }));
+jest.mock('@/components/ui/switch', () => ({
+  Switch: ({
+    id,
+    checked,
+    onCheckedChange,
+    disabled,
+  }: {
+    id?: string;
+    checked?: boolean;
+    onCheckedChange?: (checked: boolean) => void;
+    disabled?: boolean;
+  }) =>
+    createElement('input', {
+      id,
+      type: 'checkbox',
+      checked: checked === true,
+      disabled,
+      onChange: (event: React.ChangeEvent<HTMLInputElement>) =>
+        onCheckedChange?.(event.target.checked),
+    }),
+}));
 jest.mock('@/components/ui/checkbox', () => ({
   Checkbox: ({
     onCheckedChange,
@@ -1885,6 +1905,38 @@ describe('TriggerForm save and invoke', () => {
     expect(mounted.onSubmit).not.toHaveBeenCalled();
     expect(toast.error).toHaveBeenCalledWith('Please fix form errors before submitting');
   });
+
+  it('omits isActive when editing another field without toggling activation', () => {
+    const { container, onSubmit } = render({ initialData: initialData('high') });
+    const prompt = container.querySelector<HTMLTextAreaElement>('#promptTemplate');
+    if (!prompt) throw new Error('prompt template missing');
+    changeValue(prompt, 'Edited prompt');
+
+    submit(container);
+
+    const [submission] = onSubmit.mock.calls.at(-1) ?? [];
+    if (!submission) throw new Error('form submission missing');
+    expect(submission.isActive).toBeUndefined();
+  });
+
+  it.each([
+    [true, false],
+    [false, true],
+  ])(
+    'submits isActive when the toggle changes from %s to %s',
+    (initialIsActive, toggledIsActive) => {
+      const { container, onSubmit } = render({
+        initialData: { ...initialData('high'), isActive: initialIsActive },
+      });
+      const toggle = container.querySelector<HTMLInputElement>('#isActive');
+      if (!toggle) throw new Error('activation toggle missing');
+      setCheckbox(toggle, toggledIsActive);
+
+      submit(container);
+
+      expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ isActive: toggledIsActive }));
+    }
+  );
 });
 
 describe('TriggerForm webhook URL copy accessibility', () => {

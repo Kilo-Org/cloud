@@ -150,6 +150,9 @@ export function EditWebhookTriggerContent({
         void refetchTrigger();
       },
       onError: err => {
+        if ((err as { data?: { code?: string } }).data?.code === 'CONFLICT') {
+          void refetchTrigger();
+        }
         toast.error(`Failed to update trigger: ${err.message}`);
       },
     })
@@ -190,6 +193,8 @@ export function EditWebhookTriggerContent({
         condenseOnComplete: formData.condenseOnComplete ?? null,
         skipIfRunning: formData.skipIfRunning,
         isActive: formData.isActive,
+        expectedUpdatedAt: triggerData?.updatedAt,
+        expectedIsActive: triggerData?.isActive,
         webhookAuth: formData.webhookAuth.enabled
           ? {
               header: formData.webhookAuth.header,
@@ -199,7 +204,7 @@ export function EditWebhookTriggerContent({
         organizationId: organizationId ?? undefined,
       });
     },
-    [updateTrigger, organizationId]
+    [updateTrigger, organizationId, triggerData?.updatedAt, triggerData?.isActive]
   );
 
   const handleSaveAndInvoke = useCallback(

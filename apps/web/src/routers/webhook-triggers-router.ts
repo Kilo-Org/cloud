@@ -250,6 +250,8 @@ export const WebhookTriggerUpdateInput = z
     condenseOnComplete: z.boolean().nullable().optional(),
     skipIfRunning: z.boolean().optional(),
     isActive: z.boolean().optional(),
+    expectedUpdatedAt: z.string().min(1).max(64).optional(),
+    expectedIsActive: z.boolean().optional(),
     webhookAuth: webhookAuthUpdateSchema.optional(),
     // activationMode is immutable — not included in update
     cronExpression: z.string().max(TRIGGER_CRON_EXPRESSION_MAX_LENGTH).optional(),
@@ -1151,6 +1153,7 @@ export const webhookTriggersRouter = createTRPCRouter({
 
       const result: typeof workerResult.config & {
         inboundUrl: string;
+        updatedAt?: string;
         canEdit: boolean;
         canEditReason: WebhookTriggerEditRestriction | null;
         canRun: boolean;
@@ -1160,6 +1163,7 @@ export const webhookTriggersRouter = createTRPCRouter({
       } = {
         ...workerResult.config,
         inboundUrl,
+        updatedAt: dbTrigger.updated_at,
         canEdit,
         canEditReason,
         canRun,
@@ -1558,6 +1562,8 @@ export const webhookTriggersRouter = createTRPCRouter({
           key !== 'triggerId' &&
           key !== 'organizationId' &&
           key !== 'isActive' &&
+          key !== 'expectedUpdatedAt' &&
+          key !== 'expectedIsActive' &&
           value !== undefined
       );
       const isDeactivationOnly = input.isActive === false && !hasConfigurationUpdates;
@@ -1565,6 +1571,17 @@ export const webhookTriggersRouter = createTRPCRouter({
       const executionUserId = liveConfig.executionUserId ?? null;
       if (input.organizationId) {
         assertCanEditExecutionUserTrigger(executionUserId, userId, actorRole, isDeactivationOnly);
+      }
+
+      const updatedAtChanged =
+        input.expectedUpdatedAt !== undefined && dbTrigger.updated_at !== input.expectedUpdatedAt;
+      const activeStateChanged =
+        input.expectedIsActive !== undefined && liveConfig.isActive !== input.expectedIsActive;
+      if (updatedAtChanged || activeStateChanged) {
+        throw new TRPCError({
+          code: 'CONFLICT',
+          message: 'Trigger changed since it was loaded. Reload and try again.',
+        });
       }
 
       if (!isDeactivationOnly) {

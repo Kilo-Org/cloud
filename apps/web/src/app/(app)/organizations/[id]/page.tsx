@@ -27,7 +27,7 @@ async function loadInitialSsoConfig(organizationId: string): Promise<InitialSsoC
     const read = await readOrganizationSsoStatus(organizationId);
     return read === false ? false : { kind: 'status' as const, ...read.status };
   } catch {
-    // Fall back to the client read, whose failure state offers a retry.
+    // Fall back to the client read; on this dashboard a failed status read hides the card.
     return undefined;
   }
 }

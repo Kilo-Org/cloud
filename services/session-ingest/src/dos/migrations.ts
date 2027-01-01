@@ -1,8 +1,5 @@
-import { migrationsCurrent } from '@kilocode/worker-utils';
 import { sql } from 'drizzle-orm';
 import type { DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
-
-export { migrationsCurrent };
 
 /**
  * True when the object's SQLite storage holds `tableName`, or when the Drizzle

@@ -649,7 +649,6 @@ export type StreamExportSourcesInput = {
   adapters: SourceAdapter[];
   initialAdapter: SourceAdapter;
   subject: ExportSubject;
-  snapshotAt: string;
   writer: ExportChunkWriter;
   encoder: TextEncoder;
   processingStartedAt: number;
@@ -692,7 +691,7 @@ type StartedPageRead = {
 export async function streamExportSources(
   input: StreamExportSourcesInput
 ): Promise<StreamExportSourcesResult> {
-  const { adapters, subject, snapshotAt, writer, encoder } = input;
+  const { adapters, subject, writer, encoder } = input;
   const now = input.now ?? Date.now;
   const failedSources: string[] = [];
   let pageCount = 0;
@@ -720,7 +719,7 @@ export async function streamExportSources(
       try {
         return {
           ok: true,
-          page: await readPage({ subject, snapshotAt, cursor, limit: pageLimit }),
+          page: await readPage({ subject, cursor, limit: pageLimit }),
         };
       } catch (error) {
         return { ok: false, error };
@@ -1022,7 +1021,6 @@ export async function processGenerateMessage(
       adapters,
       initialAdapter: adapter,
       subject,
-      snapshotAt: job.snapshot_at,
       writer: activeWriter,
       encoder,
       processingStartedAt,
@@ -1237,9 +1235,7 @@ export async function reconcile(env: ExportEnv, ctx?: SecretsExecutionContext): 
 export async function processScheduledExportWork(
   env: {
     EXPORT_BUCKET: Pick<R2Bucket, 'delete' | 'resumeMultipartUpload'>;
-    EXPORT_QUEUE: Pick<Queue<ExportQueueMessage>, 'send'> & {
-      sendBatch?: Queue<ExportQueueMessage>['sendBatch'];
-    };
+    EXPORT_QUEUE: Pick<Queue<ExportQueueMessage>, 'sendBatch'>;
   },
   state: Pick<
     ReturnType<typeof createStateDb>,
@@ -1325,49 +1321,23 @@ export async function processScheduledExportWork(
     }
   };
 
-  if (env.EXPORT_QUEUE.sendBatch) {
-    try {
-      for (let index = 0; index < messages.length; index += 100) {
-        await env.EXPORT_QUEUE.sendBatch(
-          messages.slice(index, index + 100).map(body => ({ body }))
-        );
-      }
-    } catch (error) {
-      await releaseClaims(claimed);
-      for (const item of claimed) {
-        logExportEvent('warn', 'export_outbox_dispatch_failed', {
-          exportId: item.export_id,
-          generation: item.generation,
-          ...safeError(error),
-        });
-      }
-      return;
+  try {
+    for (let index = 0; index < messages.length; index += 100) {
+      await env.EXPORT_QUEUE.sendBatch(messages.slice(index, index + 100).map(body => ({ body })));
     }
-    if (!(await completeClaims(claimed))) return;
+  } catch (error) {
+    await releaseClaims(claimed);
     for (const item of claimed) {
-      logExportEvent('info', 'export_outbox_dispatched', {
-        exportId: item.export_id,
-        generation: item.generation,
-      });
-    }
-    return;
-  }
-
-  for (const [index, item] of claimed.entries()) {
-    const message = messages[index];
-    if (message === undefined) continue;
-    try {
-      await env.EXPORT_QUEUE.send(message);
-    } catch (error) {
-      await releaseClaims([item]);
       logExportEvent('warn', 'export_outbox_dispatch_failed', {
         exportId: item.export_id,
         generation: item.generation,
         ...safeError(error),
       });
-      continue;
     }
-    if (!(await completeClaims([item]))) continue;
+    return;
+  }
+  if (!(await completeClaims(claimed))) return;
+  for (const item of claimed) {
     logExportEvent('info', 'export_outbox_dispatched', {
       exportId: item.export_id,
       generation: item.generation,

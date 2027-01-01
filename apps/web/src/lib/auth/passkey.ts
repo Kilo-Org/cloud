@@ -512,7 +512,7 @@ export async function createAuthenticationOptions(): Promise<AuthenticationOptio
   const options = await generateAuthenticationOptions({
     rpID: rpId,
     allowCredentials: [],
-    userVerification: 'preferred',
+    userVerification: 'required',
   });
 
   const challengeId = await storeChallenge(options.challenge, 'authentication', null);
@@ -630,10 +630,14 @@ async function verifyAuthenticationAssertion(
         counter: credential.sign_count,
         transports: credential.transports ?? undefined,
       },
-      // Match the `userVerification: 'preferred'` request options.
-      requireUserVerification: false,
+      // Match the `userVerification: 'required'` request options.
+      requireUserVerification: true,
     })
   );
+
+  if (authenticationInfo.userVerified !== true) {
+    throw new PasskeyVerificationError(PASSKEY_STEP_UP_ERROR_CODES.verificationFailed);
+  }
 
   if (credential.sign_count !== 0 && authenticationInfo.newCounter <= credential.sign_count) {
     // The counter only moves forward; a lower or equal value is a replayed

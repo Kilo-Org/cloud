@@ -353,7 +353,7 @@ function validateInstallationReply(
   };
 }
 
-function relayErrorResponse(
+export function relayErrorResponse(
   status: number,
   error: string,
   relayError: string,

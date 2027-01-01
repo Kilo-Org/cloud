@@ -12,8 +12,9 @@ const LIVE = 'vendor/astra-old';
 const NEXT = 'vendor/astra-new';
 
 let targets: Record<string, string> = {};
-const catalogFetch = vi.fn<typeof fetch>(async () =>
-  Response.json({
+const catalogFetch = vi.fn<typeof fetch>();
+function defaultCatalogResponse() {
+  return Response.json({
     data: [
       ...Object.entries(targets).map(([id, slug]) => ({ id, alias_target: slug })),
       ...['astra-old', 'astra-new'].map(name => ({
@@ -21,8 +22,8 @@ const catalogFetch = vi.fn<typeof fetch>(async () =>
         pricing: { prompt: '0.000001', completion: '0.000002' },
       })),
     ],
-  })
-);
+  });
+}
 
 describe('publishPlatformRoutingTable — an alias move holds the live table, then switches', () => {
   let sqlite: DatabaseSync;
@@ -33,7 +34,8 @@ describe('publishPlatformRoutingTable — an alias move holds the live table, th
   beforeEach(() => {
     targets = { [ALIAS]: LIVE };
     invalidateBenchmarkModelCatalogCache();
-    catalogFetch.mockClear();
+    catalogFetch.mockReset();
+    catalogFetch.mockImplementation(async () => defaultCatalogResponse());
     sqlite = new DatabaseSync(':memory:');
     applyBenchmarkMigrations(sqlite);
     // The paid cutover is durable state: a worker that cannot read the marker refuses to publish,

@@ -24,7 +24,7 @@ import {
 } from '@kilocode/web-shared/lib/admin/support-access';
 
 import { userIsSuperadmin } from '@/lib/admin/admin-permissions';
-import { getPostgresErrorCode } from '@/lib/db-errors';
+import { isUniqueViolation } from '@/lib/db-errors';
 
 type GrantActorRow = typeof kilocode_users.$inferSelect;
 
@@ -791,8 +791,4 @@ export async function getActiveSupportGrantsForOrganization(
       )
     )
     .orderBy(asc(support_access_grants.expires_at));
-}
-
-function isUniqueViolation(error: unknown): boolean {
-  return getPostgresErrorCode(error) === '23505';
 }

@@ -4,12 +4,71 @@ const REDACTED = '[redacted]';
 export const ERROR_NAME_PATTERN = /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/;
 export const ERROR_CODE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
 
+export type SanitizedErrorNameOptions = {
+  allowDomException?: boolean;
+  allowedNames?: ReadonlySet<string>;
+  isNameAllowed?: (name: string) => boolean;
+};
+
 /** Bounded error-name metadata for structured logs; never a non-Error or invalid name. */
-export function sanitizedErrorName(error: unknown): string {
-  if (!(error instanceof Error)) return 'NonError';
-  return typeof error.name === 'string' && ERROR_NAME_PATTERN.test(error.name)
-    ? error.name
-    : 'Error';
+export function sanitizedErrorName(
+  error: unknown,
+  options: SanitizedErrorNameOptions = {}
+): string {
+  // DOMException can come from another realm (for example AbortSignal.timeout in tests).
+  const isDomException =
+    options.allowDomException === true &&
+    typeof error === 'object' &&
+    error !== null &&
+    Object.prototype.toString.call(error) === '[object DOMException]';
+  if (!(error instanceof Error) && !isDomException) return 'NonError';
+  const name = (error as { name?: unknown }).name;
+  if (typeof name !== 'string' || !ERROR_NAME_PATTERN.test(name)) return 'Error';
+  if (options.allowedNames !== undefined && !options.allowedNames.has(name)) return 'Error';
+  if (options.isNameAllowed !== undefined && !options.isNameAllowed(name)) return 'Error';
+  return name;
+}
+
+function extractStackFrames(error: Error): string[] {
+  const originalStack = error.stack;
+  if (typeof originalStack !== 'string') return [];
+  if (typeof error.name !== 'string' || typeof error.message !== 'string') return [];
+
+  // V8 stack strings start with `Name: message` (or just `Name` when the
+  // message is empty). The message may contain newlines and even lines shaped
+  // like stack frames, so strip the exact header verbatim before parsing
+  // frames. Unrecognized headers fail closed to no frames.
+  const headers: string[] = [];
+  if (error.name) {
+    if (!error.message) headers.push(`${error.name}: `);
+    headers.push(error.message ? `${error.name}: ${error.message}` : error.name);
+  }
+  if (error.message) headers.push(error.message);
+
+  const header = headers.find(candidate => originalStack.startsWith(candidate));
+  if (!header) return [];
+
+  const remainder = originalStack.slice(header.length);
+  if (!remainder.startsWith('\n')) return [];
+
+  return remainder
+    .split('\n')
+    .slice(1)
+    .filter(line => /^\s+at\s/.test(line));
+}
+
+/** Builds a bounded Error carrying only the sanitized header and genuine stack frames. */
+export function buildSanitizedReportedError(
+  error: unknown,
+  errorName: string,
+  message: string
+): Error {
+  const reported = new Error(message);
+  reported.name = errorName;
+  const frameLines = error instanceof Error ? extractStackFrames(error) : [];
+  const header = `${errorName}: ${message}`;
+  reported.stack = frameLines.length > 0 ? `${header}\n${frameLines.join('\n')}` : header;
+  return reported;
 }
 
 function rawErrorCode(error: unknown): unknown {

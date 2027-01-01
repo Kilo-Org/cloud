@@ -40,7 +40,7 @@ import {
   tenantSchema,
   type Tenant,
 } from '../protocol';
-import { migrationsCurrent } from './migrations';
+import { migrationsCurrent } from '@kilocode/worker-utils';
 import { diagnostic, phase } from '../metrics';
 import { tracedRpc, type RpcTraceMetadata } from '../trace';
 

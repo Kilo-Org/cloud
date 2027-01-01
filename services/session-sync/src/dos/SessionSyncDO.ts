@@ -60,7 +60,7 @@ import * as page from './session-sync/page';
 import * as session from './session-sync/session';
 import { initialSummaryFields, type SessionSummaryFields } from './session-sync/summary';
 import { leaseBytes } from './session-sync/lease';
-import { migrationsCurrent } from './migrations';
+import { migrationsCurrent } from '@kilocode/worker-utils';
 import { diagnostic, metricsEnabled, phase, syncPhase, type DiagnosticOperation } from '../metrics';
 import * as notifications from './session-sync/notifications';
 import { publishNotification } from '../notifications/publish';

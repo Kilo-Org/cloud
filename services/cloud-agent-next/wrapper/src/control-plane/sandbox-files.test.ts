@@ -1158,6 +1158,8 @@ describe('directory listing snapshots', () => {
   });
 
   it('invalidates a parent snapshot taken while a yielding removal is in progress', async () => {
+    const libc = loadLibc();
+    if (libc === null) return;
     const big = path.join(workspace, 'big');
     await fs.mkdir(big);
     for (let index = 0; index < 40; index += 1) {
@@ -1194,12 +1196,27 @@ describe('directory listing snapshots', () => {
       return realSetImmediate(callback, ...args);
     }) as unknown as typeof setImmediate);
     try {
-      const removal = files.operate(op({ op: 'remove', path: 'big' }));
-      while (releaseYield === null) await new Promise(resolve => realSetImmediate(resolve));
+      let settled = false;
+      const pendingRemoval = files.operate(op({ op: 'remove', path: 'big' }));
+      void pendingRemoval.then(
+        () => {
+          settled = true;
+        },
+        () => {
+          settled = true;
+        }
+      );
+      while (releaseYield === null && !settled) {
+        await new Promise(resolve => realSetImmediate(resolve));
+      }
+      if (releaseYield === null) {
+        expect(plain(await pendingRemoval).ok).toBe(true);
+        throw new Error('removal settled without yielding');
+      }
       const mid = await listPage(files, '');
       expect(mid.entries.some(entry => entry.name === 'big')).toBe(true);
       (releaseYield as () => void)();
-      expect(plain(await removal).ok).toBe(true);
+      expect(plain(await pendingRemoval).ok).toBe(true);
       const after = await listPage(files, '');
       expect(after.entries.some(entry => entry.name === 'big')).toBe(false);
     } finally {

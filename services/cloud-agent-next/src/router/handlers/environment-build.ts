@@ -68,9 +68,12 @@ async function authorize<T>(
   let loaded: T;
   if (scope.kilocodeOrganizationId !== undefined) {
     // The environment row and the actor's role are independent organization-scoped reads.
+    // getPgDb builds a single-connection pool, so the actor access read needs its own client to
+    // actually run concurrently with the environment read.
+    const accessDb = getPgDb(ctx.env);
     const [environmentResult, accessResult] = await Promise.allSettled([
       load(db),
-      environmentActorAccess(db, owner, actor),
+      environmentActorAccess(accessDb, owner, actor),
     ]);
     if (environmentResult.status === 'rejected') throw environmentResult.reason;
     if (environmentResult.value === null) {

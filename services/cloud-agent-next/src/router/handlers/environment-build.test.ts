@@ -155,7 +155,7 @@ beforeEach(() => {
   });
   targetPolicy.mockResolvedValue({ policy: 'charged', admitted: true });
   access.mockResolvedValue('manage');
-  getPgDb.mockReturnValue({} as WorkerDb);
+  getPgDb.mockImplementation(() => ({}) as WorkerDb);
   balance.mockResolvedValue({ success: true });
   admitsInteractiveOrganizationCredential.mockReset().mockResolvedValue(true);
 });
@@ -472,7 +472,7 @@ describe('single-read authorization', () => {
     expect(harness.stub.requestBuild).toHaveBeenCalledTimes(1);
   });
 
-  it('overlaps the environment read and actor access for organization scopes', async () => {
+  it('overlaps the environment read and actor access on separate clients for organization scopes', async () => {
     let readStarted = false;
     let accessStarted = false;
     readReference.mockImplementation(async () => {
@@ -498,6 +498,10 @@ describe('single-read authorization', () => {
         kilocodeOrganizationId: organizationId,
       })
     ).resolves.toEqual(status);
+    expect(getPgDb).toHaveBeenCalledTimes(2);
+    const environmentDb = readReference.mock.calls[0]![0];
+    const accessDb = access.mock.calls[0]![0];
+    expect(environmentDb).not.toBe(accessDb);
     expect(readReference).toHaveBeenCalledTimes(1);
     expect(access).toHaveBeenCalledTimes(1);
     expect(harness.stub.status).toHaveBeenCalledTimes(1);

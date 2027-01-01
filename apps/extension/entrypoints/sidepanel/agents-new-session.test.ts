@@ -73,6 +73,7 @@ describe('buildSubmitInput helper', () => {
 describe('buildPrepareSessionInput helper', () => {
   const baseInput = {
     githubRepo: 'owner/repo',
+    mode: 'code',
     model: 'gpt-4',
     prompt: 'Hello world',
   };

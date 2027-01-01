@@ -31,6 +31,7 @@ import {
 } from '@kilocode/cloud-agent-sdk';
 import type { CreateRemoteSessionInput } from '@kilocode/cloud-agent-sdk';
 import { generateMessageId } from '@kilocode/cloud-agent-sdk/message-id';
+import type { inferRouterInputs, MobileRouter } from '@kilocode/trpc/mobile';
 import { CONVERSATION_CREATED_EVENT, captureEvent } from '@/src/shared/analytics';
 import { getKiloApiBaseUrl } from '@/src/shared/kilo-api-url';
 import { getDefaultGatewayModelId } from '@/src/shared/default-gateway-model';
@@ -409,14 +410,24 @@ const VirtualizedRepoList = ({
   );
 };
 
-export interface PrepareSessionAction {
-  readonly path: 'cloudAgentNext.prepareSession' | 'organizations.cloudAgentNext.prepareSession';
-  readonly payload: Record<string, unknown>;
-}
+type MobileRouterInputs = inferRouterInputs<MobileRouter>;
+type PersonalPrepareSessionInput = MobileRouterInputs['cloudAgentNext']['prepareSession'];
+type OrganizationPrepareSessionInput =
+  MobileRouterInputs['organizations']['cloudAgentNext']['prepareSession'];
+
+export type PrepareSessionAction =
+  | {
+      readonly path: 'cloudAgentNext.prepareSession';
+      readonly payload: PersonalPrepareSessionInput;
+    }
+  | {
+      readonly path: 'organizations.cloudAgentNext.prepareSession';
+      readonly payload: OrganizationPrepareSessionInput;
+    };
 
 export const buildPrepareSessionInput = (
   organizationId: string | null | undefined,
-  baseInput: Record<string, unknown>
+  baseInput: PersonalPrepareSessionInput
 ): PrepareSessionAction => {
   if (organizationId !== null && organizationId !== undefined) {
     return {
@@ -568,8 +579,7 @@ export const AgentsNewSession = ({
 
   const setLastSelectedMutation = useMutation({
     mutationFn: (input: { model: string; variant?: string }) =>
-      // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- tRPC mutation input union
-      trpcClient.modelPreferences.setLastSelected.mutate(input as never),
+      trpcClient.modelPreferences.setLastSelected.mutate(input),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: MODEL_PREFERENCES_QUERY_ROOT }),
   });
 
@@ -583,28 +593,23 @@ export const AgentsNewSession = ({
     enabled: auth.identity !== '',
     queryFn: () =>
       organizationId === null
-        ? // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- personal endpoint is untyped
-          trpcClient.cloudAgentNext.listGitHubRepositories.query({
+        ? trpcClient.cloudAgentNext.listGitHubRepositories.query({
             forceRefresh: false,
-          } as never)
-        : // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- org endpoint adds organizationId
-          trpcClient.organizations.cloudAgentNext.listGitHubRepositories.query({
+          })
+        : trpcClient.organizations.cloudAgentNext.listGitHubRepositories.query({
             forceRefresh: false,
             organizationId,
-          } as never),
+          }),
     queryKey: sessionRepositoriesQueryKey({ organizationId, token }),
     retry: 2,
   });
 
-  const repos: RepoOption[] = useMemo(() => {
-    const raw = repoData as { repositories?: RepoOption[] } | undefined;
-    return raw?.repositories ?? [];
-  }, [repoData]);
+  const repos: RepoOption[] = useMemo(() => repoData?.repositories ?? [], [repoData]);
 
-  const integrationInstalled: boolean = useMemo(() => {
-    const raw = repoData as { integrationInstalled?: boolean } | undefined;
-    return raw?.integrationInstalled ?? true;
-  }, [repoData]);
+  const integrationInstalled: boolean = useMemo(
+    () => repoData?.integrationInstalled ?? true,
+    [repoData]
+  );
 
   // A failed query degrades to cloud-only; the form never blocks on this.
   const { data: instancesData } = useQuery({
@@ -846,18 +851,11 @@ export const AgentsNewSession = ({
     try {
       const result =
         action.path === 'organizations.cloudAgentNext.prepareSession'
-          ? // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- org endpoint payload is untyped
-            await trpcClient.organizations.cloudAgentNext.prepareSession.mutate(
-              // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- org endpoint payload is untyped
-              action.payload as never
-            )
-          : await trpcClient.cloudAgentNext.prepareSession.mutate(
-              // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- personal endpoint payload is untyped
-              action.payload as never
-            );
+          ? await trpcClient.organizations.cloudAgentNext.prepareSession.mutate(action.payload)
+          : await trpcClient.cloudAgentNext.prepareSession.mutate(action.payload);
 
-      const { kiloSessionId } = result as { kiloSessionId?: string };
-      if (kiloSessionId === undefined || kiloSessionId === '') {
+      const { kiloSessionId } = result;
+      if (kiloSessionId === '') {
         setSubmitError('Session creation failed. Please try again.');
         setIsSubmitting(false);
         return;

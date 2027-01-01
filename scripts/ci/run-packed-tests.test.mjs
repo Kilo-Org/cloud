@@ -523,11 +523,13 @@ test('no packed command loads a config whose worker limit the packed cap raises'
       const files = new Set(explicitConfigs);
       const invoked = `${argv.join(' ')} ${scriptText}`;
       const onDisk = readdirSync(join(root, dir));
-      // Only the default config is auto-loaded; an explicit --config replaces
-      // it (cloudflare-uts#repo-script loads vitest.node.config.ts, not the
-      // Workerd vitest.config.ts).
-      if (invoked.includes('vitest') && explicitConfigs.length === 0)
-        for (const f of onDisk) if (/^vitest\.config\./.test(f)) files.add(f);
+      // A bare vitest invocation auto-loads the default config even when
+      // another invocation in the same script passes an explicit --config
+      // (event-service runs both `vitest run` and `vitest run --config ...`).
+      const hasBareVitest = invoked
+        .split(/\s*(?:&&|\|\||[;&|\n])\s*/)
+        .some(segment => /(^|\s)vitest(\s|$)/.test(segment) && configArgs(segment).length === 0);
+      if (hasBareVitest) for (const f of onDisk) if (/^vitest\.config\./.test(f)) files.add(f);
       if (/(^|\s)jest(\s|$)/.test(scriptText))
         for (const f of onDisk) if (/^jest\.config\./.test(f)) files.add(f);
       for (const file of files) {

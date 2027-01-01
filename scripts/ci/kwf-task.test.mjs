@@ -3225,6 +3225,77 @@ test('workspace-packed-bin caps packed Vitest members with per-member VITEST_MAX
   );
 });
 
+test('workspace-packed-bin honors stricter caller worker overrides', () => {
+  const savedVitest = process.env.VITEST_MAX_WORKERS;
+  const savedJest = process.env.JEST_MAX_WORKERS;
+  const task = members => ({
+    version: 1,
+    taskKey: 'ci/workspace-tests/packed-worker-overrides',
+    suite: 'ci',
+    profile: 'normal',
+    input: { kind: 'workspace-packed-bin', bin: 1, members },
+  });
+  const vitestCaps = () => {
+    const resolved = resolveTaskCommand(
+      task([
+        { name: 'cloudflare-uts', dir: 'services/uts', suite: 'shard-1', lane: 0 },
+        { name: 'kilo-chat', dir: 'services/kilo-chat', lane: 0 },
+      ]),
+      { cwd: repoRoot, runnerTemp: '/tmp' }
+    );
+    const steps = resolved.steps.slice(1);
+    return {
+      uts: steps.find(entry => entry.args.includes('test:workers')).env.VITEST_MAX_WORKERS,
+      kiloChat: steps.find(entry => entry.args.includes('kilo-chat')).env.VITEST_MAX_WORKERS,
+    };
+  };
+  const jestMaxWorkers = () => {
+    const resolved = resolveTaskCommand(task([{ name: '@kilocode/db', dir: 'packages/db' }]), {
+      cwd: repoRoot,
+      runnerTemp: '/tmp',
+    });
+    const step = resolved.steps.slice(1).find(entry => entry.args.includes('@kilocode/db'));
+    return step.args.find(arg => arg.startsWith('--maxWorkers='));
+  };
+  try {
+    delete process.env.VITEST_MAX_WORKERS;
+    delete process.env.JEST_MAX_WORKERS;
+    assert.deepEqual(vitestCaps(), { uts: '2', kiloChat: '4' });
+    assert.equal(jestMaxWorkers(), '--maxWorkers=2');
+
+    process.env.VITEST_MAX_WORKERS = '1';
+    assert.deepEqual(
+      vitestCaps(),
+      { uts: '1', kiloChat: '1' },
+      'stricter Vitest override is honored'
+    );
+    process.env.VITEST_MAX_WORKERS = '16';
+    assert.deepEqual(
+      vitestCaps(),
+      { uts: '2', kiloChat: '4' },
+      'looser Vitest override stays capped to packedWorkerCap'
+    );
+    process.env.VITEST_MAX_WORKERS = 'nope';
+    assert.deepEqual(
+      vitestCaps(),
+      { uts: '2', kiloChat: '4' },
+      'invalid Vitest override is ignored'
+    );
+
+    process.env.JEST_MAX_WORKERS = '1';
+    assert.equal(jestMaxWorkers(), '--maxWorkers=1', 'stricter Jest override is honored');
+    process.env.JEST_MAX_WORKERS = '8';
+    assert.equal(jestMaxWorkers(), '--maxWorkers=2', 'looser Jest override stays capped at 2');
+    process.env.JEST_MAX_WORKERS = 'nope';
+    assert.equal(jestMaxWorkers(), '--maxWorkers=2', 'invalid Jest override is ignored');
+  } finally {
+    if (savedVitest === undefined) delete process.env.VITEST_MAX_WORKERS;
+    else process.env.VITEST_MAX_WORKERS = savedVitest;
+    if (savedJest === undefined) delete process.env.JEST_MAX_WORKERS;
+    else process.env.JEST_MAX_WORKERS = savedJest;
+  }
+});
+
 test('packed-bin lanes share one signal handler and kill every lane group', async () => {
   const workDir = join(rootDir, 'packed-lanes-signal');
   mkdirSync(workDir, { recursive: true });

@@ -551,6 +551,15 @@ function requirePositiveInt(value, name) {
   return value;
 }
 
+// A caller may ask for fewer workers than the packed cap, never more: an
+// unset, invalid, or looser override keeps the cap.
+function envWorkerCap(envName, cap) {
+  const raw = process.env[envName];
+  if (typeof raw !== 'string' || !/^[1-9]\d*$/.test(raw.trim())) return cap;
+  const value = Number(raw.trim());
+  return Number.isSafeInteger(value) ? Math.min(value, cap) : cap;
+}
+
 function requireSafePath(value, name, { allowAt = false } = {}) {
   const pattern = allowAt ? /^[A-Za-z0-9._@()[\]/-]+$/ : /^[A-Za-z0-9._()[\]/-]+$/;
   if (
@@ -926,7 +935,9 @@ function buildCommands(kind, input, options = {}) {
       const repoCwd = options.cwd ?? process.cwd();
       const stepsForMember = member => {
         const steps = [];
-        const workerEnv = { VITEST_MAX_WORKERS: String(packedWorkerCap(member)) };
+        const workerEnv = {
+          VITEST_MAX_WORKERS: String(envWorkerCap('VITEST_MAX_WORKERS', packedWorkerCap(member))),
+        };
         if (member.name === 'auto-routing-benchmark' && member.suite === 'python') {
           const venvDir = join(runnerTemp, 'auto-routing-python-venv');
           steps.push(
@@ -967,7 +978,7 @@ function buildCommands(kind, input, options = {}) {
           fail(`workspace ${member.name} produced no argv`);
         }
         if (isJestWorkspace(member, repoCwd)) {
-          const cap = Math.min(2, packedWorkerCap(member));
+          const cap = envWorkerCap('JEST_MAX_WORKERS', Math.min(2, packedWorkerCap(member)));
           argv = [...argv, `--maxWorkers=${cap}`];
         }
         steps.push(step(argv[0], argv.slice(1), { env: workerEnv }));

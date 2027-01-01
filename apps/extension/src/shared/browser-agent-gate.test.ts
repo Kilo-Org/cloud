@@ -13,6 +13,7 @@ import type { BrowserGrant, StepTokenStore } from './browser-agent-checks';
 import { postAgentNavigate, preflightAgentCall } from './browser-agent-gate';
 import type { AgentPreflight } from './browser-agent-gate';
 import type { AgentFrameInventory } from './browser-agent-frames';
+import { TARGET_ARGUMENT_KEYS } from './browser-agent-probes';
 import type { BrowserToolResolvedTarget } from './browser-tool-session';
 import type { WebMcpToolDescriptor } from './tab-debugger';
 
@@ -378,6 +379,47 @@ const fixtureElement = (html: string, id: string): Element => {
 
   return element;
 };
+
+describe('shared target argument keys', () => {
+  it('keeps every target argument key in extraction order', () => {
+    expect(TARGET_ARGUMENT_KEYS).toStrictEqual([
+      'target',
+      'ref',
+      'selector',
+      'startTarget',
+      'endTarget',
+    ]);
+  });
+
+  it.each(TARGET_ARGUMENT_KEYS)(
+    'gates the origin and sensitive classification for the %s argument',
+    async key => {
+      const refusedOrigin = await run({
+        args: { [key]: 'e12' },
+        authorized: [{ class: 'act', origin: 'https://app.example.com' }],
+        session: createSession({ frameIdForBackendNode: () => 'f1' }),
+        toolName: 'browser_click',
+      });
+
+      expect(failureOf(refusedOrigin)).toStrictEqual({
+        items: [{ class: 'act', frame: true, origin: 'https://pay.example.com' }],
+        kind: 'needs_permission',
+      });
+
+      const sensitive = await run({
+        args: { [key]: 'e12', text: 'hunter2' },
+        probe: { fields: [{ kind: 'password' }], paymentFormSubmit: false },
+        toolName: 'browser_type',
+      });
+
+      expect(sensitiveOf(sensitive)).toStrictEqual({
+        element: 'e12',
+        origin: 'https://app.example.com',
+        reason: SENSITIVE_REASON.password,
+      });
+    }
+  );
+});
 
 describe('origin grants', () => {
   it('refuses a read on an origin the CLI did not approve', async () => {

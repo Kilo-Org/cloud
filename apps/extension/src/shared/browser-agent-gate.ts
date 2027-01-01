@@ -41,6 +41,7 @@ import {
   frameExecutionContext,
   readFrameSensitiveFields,
   sensitiveTargetsOf,
+  TARGET_ARGUMENT_KEYS,
   targetArgumentsOf,
 } from './browser-agent-probes';
 import type { ClassifiableTarget } from './browser-agent-probes';
@@ -206,7 +207,7 @@ const targetReferencesOf = (args: Record<string, unknown>): readonly string[] =>
  * a reference and is never resolved.
  */
 const targetTextsOf = (args: Record<string, unknown>): readonly string[] =>
-  targetArgumentsOf(args, ['target', 'ref', 'selector', 'startTarget', 'endTarget']);
+  targetArgumentsOf(args, TARGET_ARGUMENT_KEYS);
 
 /**
  * Runs in the candidate frame's isolated world, where `document` is that

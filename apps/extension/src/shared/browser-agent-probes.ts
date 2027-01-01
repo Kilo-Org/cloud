@@ -2172,6 +2172,15 @@ const TARGETED_TOOLS: ReadonlySet<string> = new Set([
   'browser_type',
 ]);
 
+/** The argument keys that can carry an element reference, in extraction order. */
+export const TARGET_ARGUMENT_KEYS = [
+  'target',
+  'ref',
+  'selector',
+  'startTarget',
+  'endTarget',
+] as const;
+
 /**
  * The targets a call will type into or click. For targeted tools this collects
  * the non-empty `target`, legacy `ref`/`selector`, and `startTarget`/`endTarget`
@@ -2184,9 +2193,7 @@ export const sensitiveTargetsOf = (
   toolName: string,
   args: Record<string, unknown>
 ): readonly string[] =>
-  TARGETED_TOOLS.has(toolName)
-    ? targetArgumentsOf(args, ['target', 'ref', 'selector', 'startTarget', 'endTarget'])
-    : [];
+  TARGETED_TOOLS.has(toolName) ? targetArgumentsOf(args, TARGET_ARGUMENT_KEYS) : [];
 
 interface SensitiveFieldPresencePayload {
   readonly closed?: boolean | undefined;

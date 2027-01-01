@@ -356,7 +356,7 @@ type SelectedOrg = SearchResult | null;
 
 type SearchSectionProps = ViewerProps & { viewerActive: boolean };
 
-function AddExistingOrgSection({
+export function AddExistingOrgSection({
   viewerActive,
   viewerKey,
   viewerEpoch,
@@ -622,7 +622,7 @@ type Filters = {
 
 const PAGE_SIZE = 50;
 
-function SponsorshipsTable({
+export function SponsorshipsTable({
   viewerActive,
   viewerKey,
   viewerEpoch,
@@ -1295,6 +1295,7 @@ export default function OssSponsorshipPage() {
   const viewer = useBrowserViewer();
   const viewerKey = viewer.kiloUserId ?? viewer.id;
   const [peerSignedOut, setPeerSignedOut] = useState(false);
+  const [renderedViewerKey, setRenderedViewerKey] = useState(viewerKey);
   const peerSignedOutRef = useRef(false);
   const viewerEpochRef = useRef(0);
   const previousViewerKeyRef = useRef(viewerKey);
@@ -1309,6 +1310,8 @@ export default function OssSponsorshipPage() {
     viewer.status !== 'unauthenticated' &&
     viewer.status !== 'loading' &&
     viewer.isAdmin !== false;
+  // Wait for the previous viewer's cached queries to be cleared before mounting the sections.
+  const viewerReady = viewerActive && renderedViewerKey === viewerKey;
   const currentViewerRef = useRef({ viewerKey, viewerActive, epoch: viewerEpoch });
   currentViewerRef.current = { viewerKey, viewerActive, epoch: viewerEpoch };
   const trpcRef = useRef(trpc);
@@ -1360,11 +1363,14 @@ export default function OssSponsorshipPage() {
     const viewerChanged = effectViewerKeyRef.current !== viewerKey;
     effectViewerKeyRef.current = viewerKey;
     if (viewerChanged) {
-      peerSignedOutRef.current = false;
-      setPeerSignedOut(false);
+      if (viewerKey !== undefined) {
+        peerSignedOutRef.current = false;
+        setPeerSignedOut(false);
+      }
       clearQueries();
     }
     if (!viewerActive) clearQueries();
+    setRenderedViewerKey(current => (current === viewerKey ? current : viewerKey));
   }, [viewerKey, viewerActive, clearQueries]);
 
   const sessionEnded = peerSignedOut || viewer.status === 'unauthenticated';
@@ -1387,7 +1393,7 @@ export default function OssSponsorshipPage() {
         <p className="text-muted-foreground">Import and manage OSS sponsorships</p>
       </div>
 
-      {!viewerActive ? (
+      {!viewerReady ? (
         <Card>
           <CardHeader>
             <CardTitle>{statusTitle}</CardTitle>
@@ -1407,13 +1413,13 @@ export default function OssSponsorshipPage() {
             isViewerCurrent={isViewerCurrent}
           />
           <AddExistingOrgSection
-            viewerActive={viewerActive}
+            viewerActive={viewerReady}
             viewerKey={viewerKey}
             viewerEpoch={viewerEpoch}
             isViewerCurrent={isViewerCurrent}
           />
           <SponsorshipsTable
-            viewerActive={viewerActive}
+            viewerActive={viewerReady}
             viewerKey={viewerKey}
             viewerEpoch={viewerEpoch}
             isViewerCurrent={isViewerCurrent}

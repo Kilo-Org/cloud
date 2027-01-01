@@ -18,7 +18,7 @@ import {
   isPeerSignOutNotice,
   retryAfterSeconds,
 } from '@/lib/auth/browser-sign-out';
-import { invalidateSidebarAccessQueries } from '@/lib/sidebar-access-queries';
+import { invalidateSidebarAccessQueries, sidebarAccessRootKey } from '@/lib/sidebar-access-queries';
 import { signedInDevicesRootQueryKey } from '@/lib/auth/signed-in-devices-query';
 import {
   BROWSER_SESSION_CHECK_HEADER,
@@ -38,6 +38,10 @@ export { UtsBrowserStatusContext, useUtsBrowserStatus };
 const SESSION_PATH = '/api/auth/uts/session';
 const SESSION_VIEWER_PATH = '/api/auth/uts/session/viewer';
 const QUERY_KEY = ['browser-session'] as const;
+const SIDEBAR_ACCESS_ROOTS = [
+  sidebarAccessRootKey('userExports'),
+  sidebarAccessRootKey('kfactory'),
+] as const;
 /** When the server names no `Retry-After`, and the most a named one may delay a check. */
 const DEFAULT_RETRY_SECONDS = 5;
 const MAX_RETRY_SECONDS = 60;
@@ -234,11 +238,19 @@ export function UtsSessionProvider({ children }: PropsWithChildren) {
     queryClient.removeQueries({ queryKey: signedInDevicesRootQueryKey() });
   }, [queryClient]);
 
-  const clearAdminQueries = useCallback(() => {
-    // Admin permissions and admin data are bound to the signed-in session; drop them before the
-    // next session check settles so a client-side navigation cannot reuse them.
-    void queryClient.cancelQueries({ queryKey: [['admin']] });
-    queryClient.removeQueries({ queryKey: [['admin']] });
+  const clearIdentityScopedQueries = useCallback(() => {
+    // Identity-bound data can live under any query key: tRPC admin routers (nested keys such as
+    // `[['admin', ...], {...}]`), organizations admin routes, and manual keys on admin pages.
+    // Drop every cached query except the provider-owned session/viewer queries and the flat
+    // sidebar access roots (`[prefix, 'uiAccess', ...]`) invalidated separately for the current
+    // UI. The viewer query is attempt-keyed with `gcTime: 0`, so an abandoned attempt is dropped
+    // rather than reused.
+    const preserveQuery = (queryKey: readonly unknown[]) =>
+      queryKey[0] === QUERY_KEY[0] ||
+      (queryKey[0] === 'user' && queryKey[1] === 'browser-session') ||
+      SIDEBAR_ACCESS_ROOTS.some(root => queryKey[0] === root[0] && queryKey[1] === root[1]);
+    void queryClient.cancelQueries({ predicate: query => !preserveQuery(query.queryKey) });
+    queryClient.removeQueries({ predicate: query => !preserveQuery(query.queryKey) });
   }, [queryClient]);
 
   useEffect(() => {
@@ -246,7 +258,7 @@ export function UtsSessionProvider({ children }: PropsWithChildren) {
       if (event.storageArea && event.storageArea !== window.localStorage) return;
       if (!isPeerSignOutNotice(event.key, event.newValue)) return;
       clearSignedInDevices();
-      clearAdminQueries();
+      clearIdentityScopedQueries();
       if (!enabled) {
         // Legacy NextAuth mode owns a bare ['user'] query. Cancel any in-flight read, then
         // publish null so mounted observers drop stale identity immediately. Meanwhile keep the
@@ -284,7 +296,14 @@ export function UtsSessionProvider({ children }: PropsWithChildren) {
       window.removeEventListener('storage', onStorage);
       window.removeEventListener('pageshow', onPageShow);
     };
-  }, [enabled, queryClient, refetch, retireSeededUser, clearSignedInDevices, clearAdminQueries]);
+  }, [
+    enabled,
+    queryClient,
+    refetch,
+    retireSeededUser,
+    clearSignedInDevices,
+    clearIdentityScopedQueries,
+  ]);
 
   const check = data?.check;
   const signedIn = check?.kind === 'signed_out' ? null : (check?.signedIn ?? null);
@@ -337,10 +356,10 @@ export function UtsSessionProvider({ children }: PropsWithChildren) {
     if (signedOut && !previouslySignedOutRef.current) {
       invalidateSidebarAccessQueries(queryClient, { refetchType: 'none' });
       clearSignedInDevices();
-      clearAdminQueries();
+      clearIdentityScopedQueries();
     }
     previouslySignedOutRef.current = signedOut;
-  }, [enabled, check, queryClient, clearSignedInDevices, clearAdminQueries]);
+  }, [enabled, check, queryClient, clearSignedInDevices, clearIdentityScopedQueries]);
 
   const previousViewerSessionRef = useRef<string | null | undefined>(undefined);
   const lastSignedInViewerSessionRef = useRef<string | null>(null);
@@ -354,13 +373,13 @@ export function UtsSessionProvider({ children }: PropsWithChildren) {
       lastSignedInViewerSessionRef.current = viewerSession;
       if (lastSignedIn !== null && lastSignedIn !== viewerSession) {
         clearSignedInDevices();
-        clearAdminQueries();
+        clearIdentityScopedQueries();
       }
     }
     if (previous !== undefined && previous !== viewerSession) {
       invalidateSidebarAccessQueries(queryClient, { refetchType: 'none' });
     }
-  }, [viewerSession, queryClient, clearSignedInDevices, clearAdminQueries]);
+  }, [viewerSession, queryClient, clearSignedInDevices, clearIdentityScopedQueries]);
 
   useEffect(() => {
     if (

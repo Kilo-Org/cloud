@@ -118,6 +118,7 @@ export default function AdminReadProxyPage() {
   const [revealed, setRevealed] = useState<RevealedToken | null>(null);
   const viewer = useBrowserViewer();
   const viewerKey = viewer.kiloUserId ?? viewer.id;
+  const [renderedViewerKey, setRenderedViewerKey] = useState(viewerKey);
   const peerSignedOutRef = useRef(false);
   const viewerKeyRef = useRef(viewerKey);
   viewerKeyRef.current = viewerKey;
@@ -133,9 +134,11 @@ export default function AdminReadProxyPage() {
     viewer.status !== 'unauthenticated' &&
     viewer.status !== 'loading' &&
     viewer.isAdmin !== false;
+  // Wait for the previous viewer's cached queries to be cleared before enabling viewer queries.
+  const viewerReady = viewerActive && renderedViewerKey === viewerKey;
   const viewerActiveRef = useRef(viewerActive);
   viewerActiveRef.current = viewerActive;
-  const permissions = useAdminPermissions(viewerActive);
+  const permissions = useAdminPermissions(viewerReady);
   // The reveal outlives nothing: sign-out, a different viewer, or permission loss clears the
   // minted bearer from state instead of leaving it visible to the next operator.
   useEffect(() => {
@@ -161,7 +164,7 @@ export default function AdminReadProxyPage() {
   }, []);
 
   const canUse =
-    viewerActive && permissions.isPermissionResolved && permissions.canUseInternalReadProxy;
+    viewerReady && permissions.isPermissionResolved && permissions.canUseInternalReadProxy;
   const visibleRevealed = resolveVisibleRevealedToken(revealed, viewerKey, canUse);
 
   const { data, isLoading, isSuccess, isError, error, refetch, isFetching } = useQuery({
@@ -171,6 +174,11 @@ export default function AdminReadProxyPage() {
   });
   const clearListTokens = useCallback(() => {
     const queryKey = trpcRef.current.admin.readProxy.listTokens.queryKey();
+    void queryClient.cancelQueries({ queryKey });
+    queryClient.removeQueries({ queryKey });
+  }, [queryClient]);
+  const clearAdminPermissions = useCallback(() => {
+    const queryKey = trpcRef.current.admin.getPermissions.queryKey();
     void queryClient.cancelQueries({ queryKey });
     queryClient.removeQueries({ queryKey });
   }, [queryClient]);
@@ -314,6 +322,7 @@ export default function AdminReadProxyPage() {
 
   const clearSessionScopedUi = useCallback(() => {
     clearListTokens();
+    clearAdminPermissions();
     setRevealed(null);
     setMintOpen(false);
     setLabel('');
@@ -326,7 +335,7 @@ export default function AdminReadProxyPage() {
     setMutationStepUpRequired(false);
     mintResetRef.current();
     revokeResetRef.current();
-  }, [clearListTokens]);
+  }, [clearListTokens, clearAdminPermissions]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -349,13 +358,14 @@ export default function AdminReadProxyPage() {
   useEffect(() => {
     const viewerChanged = effectViewerKeyRef.current !== viewerKey;
     effectViewerKeyRef.current = viewerKey;
-    if (viewerChanged) {
+    if (viewerChanged && viewerKey !== undefined) {
       peerSignedOutRef.current = false;
       setPeerSignedOut(false);
     }
     if (viewerChanged || !viewerActive) {
       clearSessionScopedUi();
     }
+    setRenderedViewerKey(current => (current === viewerKey ? current : viewerKey));
   }, [viewerKey, viewerActive, clearSessionScopedUi]);
 
   async function copyToClipboard(text: string, which: 'token' | 'cmd') {
@@ -372,7 +382,7 @@ export default function AdminReadProxyPage() {
       );
     }
   }
-  if (!viewerActive) {
+  if (!viewerReady) {
     const sessionEnded = peerSignedOut || viewer.status === 'unauthenticated';
     const accessRequired = !sessionEnded && viewerKey !== undefined && viewer.isAdmin === false;
     const title = sessionEnded

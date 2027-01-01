@@ -3,6 +3,10 @@ import { createRequire } from 'node:module';
 import React, { act, createElement } from 'react';
 import type { createRoot as createReactRoot, Root } from 'react-dom/client';
 import type OssSponsorshipPageComponent from './page';
+import type {
+  AddExistingOrgSection as AddExistingOrgSectionComponentType,
+  SponsorshipsTable as SponsorshipsTableComponentType,
+} from './page';
 import type { useBrowserViewer as UseBrowserViewer } from '@/components/auth/UtsSessionProvider';
 import { sponsorshipsCsv } from './export-csv';
 import { registerStepUpHandler } from '@/lib/trpc/step-up-link';
@@ -41,6 +45,7 @@ type MockListInput = {
 };
 const mockListInputs: MockListInput[] = [];
 const mockListQueryOptionArgs: Array<Record<string, unknown> | undefined> = [];
+const mockTimeline: string[] = [];
 let mockStaleSearchLoading = false;
 let mockSponsorships: MockSponsorship[] = [];
 let mockTotal: number | null = null;
@@ -49,8 +54,8 @@ let mockProcessOssCsvCalls: unknown[] = [];
 let mockAddExistingOrgCalls: unknown[] = [];
 let mockFetchCalls: string[] = [];
 let mockFetchHandler: (url: string) => Response | Promise<Response>;
-const mockCancelQueries = jest.fn();
-const mockRemoveQueries = jest.fn();
+const mockCancelQueries = jest.fn<(options?: unknown) => void>();
+const mockRemoveQueries = jest.fn<(options?: unknown) => void>();
 const peerSignOutNotice = JSON.stringify({
   event: 'session',
   data: { trigger: 'signout' },
@@ -129,8 +134,14 @@ jest.mock('@tanstack/react-query', () => ({
   }),
   useQueryClient: () => ({
     invalidateQueries: jest.fn(),
-    cancelQueries: mockCancelQueries,
-    removeQueries: mockRemoveQueries,
+    cancelQueries: (options?: unknown) => {
+      mockTimeline.push('cancel');
+      mockCancelQueries(options);
+    },
+    removeQueries: (options?: unknown) => {
+      mockTimeline.push('remove');
+      mockRemoveQueries(options);
+    },
     fetchQuery: async (options: { input?: MockListInput }) => {
       const input = options.input ?? {};
       mockListInputs.push(input);
@@ -152,6 +163,7 @@ jest.mock('@/lib/trpc/utils', () => ({
         searchOrganizations: {
           queryOptions: (input: { query?: string }, options?: { enabled?: boolean }) => {
             mockSearchOptionsCalls.push(input);
+            mockTimeline.push(`search:${String(options?.enabled)}`);
             return { queryKey: ['oss-search'], input, ...options };
           },
           queryKey: () => ['oss-search'],
@@ -159,6 +171,7 @@ jest.mock('@/lib/trpc/utils', () => ({
         listOssSponsorships: {
           queryOptions: (input: object, options?: Record<string, unknown>) => {
             mockListQueryOptionArgs.push(options);
+            mockTimeline.push(`list:${String(options?.enabled)}`);
             return { queryKey: ['oss-list'], input };
           },
           queryKey: () => ['oss-list'],
@@ -219,6 +232,8 @@ describe('OssSponsorshipPage organization search', () => {
   let container: HTMLElement;
   let cleanup: () => void;
   let Page: typeof OssSponsorshipPageComponent;
+  let AddExistingOrgSection: typeof AddExistingOrgSectionComponentType;
+  let SponsorshipsTable: typeof SponsorshipsTableComponentType;
 
   beforeEach(async () => {
     mockSearchQueryStates.length = 0;
@@ -232,6 +247,7 @@ describe('OssSponsorshipPage organization search', () => {
     mockProcessOssCsvCalls = [];
     mockAddExistingOrgCalls = [];
     mockFetchCalls = [];
+    mockTimeline.length = 0;
     mockCancelQueries.mockReset();
     mockRemoveQueries.mockReset();
     mockFetchHandler = () => new Response('Not found', { status: 404 });
@@ -302,12 +318,18 @@ describe('OssSponsorshipPage organization search', () => {
     if (!element) throw new Error('Test root missing');
     container = element;
     const { createRoot }: { createRoot: typeof createReactRoot } = await import('react-dom/client');
+    const { default: OssSponsorshipPage }: { default: typeof OssSponsorshipPageComponent } =
+      await import('./page');
     const {
-      default: OssSponsorshipPage,
+      AddExistingOrgSection: AddExistingOrgSectionComponent,
+      SponsorshipsTable: SponsorshipsTableComponent,
     }: {
-      default: typeof OssSponsorshipPageComponent;
+      AddExistingOrgSection: typeof AddExistingOrgSectionComponentType;
+      SponsorshipsTable: typeof SponsorshipsTableComponentType;
     } = await import('./page');
     Page = OssSponsorshipPage;
+    AddExistingOrgSection = AddExistingOrgSectionComponent;
+    SponsorshipsTable = SponsorshipsTableComponent;
     root = createRoot(container);
   });
 
@@ -1231,8 +1253,95 @@ describe('OssSponsorshipPage organization search', () => {
 
     expect(container.textContent).not.toContain('Private Org');
     expect(container.textContent).toContain(expectedTitle);
-    expect(mockListQueryOptionArgs.every(options => options?.enabled !== true)).toBe(true);
-    expect(mockSearchQueryStates.some(state => state.enabled)).toBe(false);
+  });
+
+  it('keeps sponsorship and search queries disabled while the viewer is inactive', () => {
+    act(() => {
+      root.render(
+        createElement(
+          React.Fragment,
+          null,
+          createElement(AddExistingOrgSection, {
+            viewerActive: false,
+            viewerKey: 'viewer-a',
+            viewerEpoch: 0,
+            isViewerCurrent: () => false,
+          }),
+          createElement(SponsorshipsTable, {
+            viewerActive: false,
+            viewerKey: 'viewer-a',
+            viewerEpoch: 0,
+            isViewerCurrent: () => false,
+          })
+        )
+      );
+    });
+
+    expect(mockListQueryOptionArgs).toHaveLength(1);
+    expect(mockListQueryOptionArgs[0]).toMatchObject({ enabled: false });
+    expect(mockSearchQueryStates).toHaveLength(1);
+    expect(mockSearchQueryStates[0]?.enabled).toBe(false);
+  });
+
+  it('clears stale viewer queries before enabling the resolved viewer queries', () => {
+    (useBrowserViewer as unknown as jest.Mock).mockReturnValue({ status: 'loading' });
+    render();
+    expect(mockListQueryOptionArgs).toHaveLength(0);
+    expect(mockSearchQueryStates).toHaveLength(0);
+
+    mockTimeline.length = 0;
+    (useBrowserViewer as unknown as jest.Mock).mockReturnValue({
+      id: 'viewer-a',
+      status: 'authenticated',
+      isAdmin: true,
+    });
+    render();
+
+    const enabledListIndex = mockTimeline.indexOf('list:true');
+    expect(enabledListIndex).toBeGreaterThanOrEqual(0);
+    expect(mockTimeline.lastIndexOf('cancel')).toBeGreaterThanOrEqual(0);
+    expect(mockTimeline.lastIndexOf('remove')).toBeGreaterThanOrEqual(0);
+    expect(mockTimeline.lastIndexOf('cancel')).toBeLessThan(enabledListIndex);
+    expect(mockTimeline.lastIndexOf('remove')).toBeLessThan(enabledListIndex);
+  });
+
+  it('clears the previous viewer queries before enabling the next viewer queries', () => {
+    render();
+    mockTimeline.length = 0;
+    mockCancelQueries.mockClear();
+    mockRemoveQueries.mockClear();
+
+    (useBrowserViewer as unknown as jest.Mock).mockReturnValue({
+      id: 'viewer-b',
+      status: 'authenticated',
+      isAdmin: true,
+    });
+    render();
+
+    const enabledListIndex = mockTimeline.indexOf('list:true');
+    expect(enabledListIndex).toBeGreaterThanOrEqual(0);
+    expect(mockTimeline.lastIndexOf('cancel')).toBeGreaterThanOrEqual(0);
+    expect(mockTimeline.lastIndexOf('remove')).toBeGreaterThanOrEqual(0);
+    expect(mockTimeline.lastIndexOf('cancel')).toBeLessThan(enabledListIndex);
+    expect(mockTimeline.lastIndexOf('remove')).toBeLessThan(enabledListIndex);
+    expect(mockCancelQueries).toHaveBeenCalledWith({ queryKey: ['oss-list'] });
+    expect(mockRemoveQueries).toHaveBeenCalledWith({ queryKey: ['oss-list'] });
+  });
+
+  it('keeps the session-ended card after a peer sign-out clears the resolved viewer', () => {
+    render();
+    act(() => {
+      dispatchPeerSignOut();
+    });
+    expect(container.textContent).toContain('Session ended');
+
+    (useBrowserViewer as unknown as jest.Mock).mockReturnValue({ status: 'loading' });
+    act(() => {
+      root.render(createElement(Page));
+    });
+
+    expect(container.textContent).toContain('Session ended');
+    expect(container.textContent).not.toContain('Checking session');
   });
 
   it('hides sponsorship rows and cancels cached queries on a peer-tab sign-out', () => {

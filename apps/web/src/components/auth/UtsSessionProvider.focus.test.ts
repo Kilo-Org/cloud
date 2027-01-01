@@ -608,6 +608,7 @@ describe('UtsSessionProvider revalidation', () => {
     expect(requested).toEqual([SESSION_PATH, SESSION_PATH]);
     for (const key of keys) {
       expect(client?.getQueryState(key)?.isInvalidated).toBe(true);
+      expect(client?.getQueryData(key)).toEqual({ enabled: true, email: 'person@example.com' });
     }
 
     await act(async () => {
@@ -760,23 +761,34 @@ describe('UtsSessionProvider revalidation', () => {
     expect(client?.getQueryData(adminKey)).toBeUndefined();
   });
 
-  test('a peer sign-out cancels and removes cached admin queries', async () => {
+  test('a peer sign-out cancels and removes cached identity-scoped queries', async () => {
     jest.useFakeTimers({ now: START });
     dom = installDom();
     const peerCheck = Promise.withResolvers<Response>();
     answerInOrder(signedInAnswer, () => peerCheck.promise);
     await mount();
-    const adminKey = [['admin', 'getPermissions'], { type: 'query' }] as const;
-    client?.setQueryData(adminKey, { canUseInternalReadProxy: true });
+    const adminKeys = [
+      [['admin', 'getPermissions'], { type: 'query' }],
+      [['organizations', 'admin', 'getDetails'], { input: {}, type: 'query' }],
+      ['admin', 'secrets', 'listRequests', 'infinite'],
+      ['admin-users', '?page=1'],
+      ['auto-routing', 'classifier-model'],
+    ] as const;
+    for (const key of adminKeys) {
+      client?.setQueryData(key, { cached: true });
+    }
     const cancelSpy = jest.spyOn(client!, 'cancelQueries');
     const removeSpy = jest.spyOn(client!, 'removeQueries');
 
     await act(async () => {
       dispatchStorage('nextauth.message', PEER_SIGN_OUT);
     });
-    expect(cancelSpy).toHaveBeenCalledWith({ queryKey: [['admin']] });
-    expect(removeSpy).toHaveBeenCalledWith({ queryKey: [['admin']] });
-    expect(client?.getQueryData(adminKey)).toBeUndefined();
+    expect(cancelSpy).toHaveBeenCalledWith({ predicate: expect.any(Function) });
+    expect(removeSpy).toHaveBeenCalledWith({ predicate: expect.any(Function) });
+    for (const key of adminKeys) {
+      expect(client?.getQueryData(key)).toBeUndefined();
+    }
+    expect(client?.getQueryData(['browser-session'])).toBeDefined();
     cancelSpy.mockRestore();
     removeSpy.mockRestore();
 

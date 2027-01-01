@@ -1,5 +1,6 @@
 import {
-  assistantReportsNoActionableOutput,
+  assistantTextReportsNoActionableOutput,
+  assistantTextReportsOutputLimit,
   classifyBitbucketPublicationToolPart,
   classifyGitLabPublicationToolPart,
   classifyPublicationToolPart,
@@ -74,8 +75,44 @@ export function createReviewPublication(input: {
   let assistantMessage: { id: string; created?: number } | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const abort = new AbortController();
-  const texts = new Map<string, string>();
+  const texts = new Map<
+    string,
+    { text: string; noActionableOutput: boolean; outputLimit: boolean }
+  >();
+  let noActionableOutputParts = 0;
+  let outputLimitParts = 0;
+  /** The notice already recorded a failure for this message; later text cannot change it. */
+  let outputLimitReached = false;
   const messages = new Map<string, { role: ActivityMessage['role']; created?: number }>();
+
+  /**
+   * Replaces one bounded text window and updates fragment flags only for the
+   * changed part and any evicted oldest part.
+   */
+  function setText(partId: string, text: string) {
+    const previous = texts.get(partId);
+    if (previous !== undefined) {
+      if (previous.noActionableOutput) noActionableOutputParts--;
+      if (previous.outputLimit) outputLimitParts--;
+    }
+    const next = {
+      text,
+      noActionableOutput: assistantTextReportsNoActionableOutput(text),
+      outputLimit: assistantTextReportsOutputLimit(text),
+    };
+    texts.set(partId, next);
+    if (next.noActionableOutput) noActionableOutputParts++;
+    if (next.outputLimit) outputLimitParts++;
+    if (texts.size > 32) {
+      const oldest = texts.keys().next();
+      if (!oldest.done) {
+        const evicted = texts.get(oldest.value);
+        if (evicted?.noActionableOutput) noActionableOutputParts--;
+        if (evicted?.outputLimit) outputLimitParts--;
+        texts.delete(oldest.value);
+      }
+    }
+  }
 
   function clearTimer() {
     if (timer !== undefined) input.scheduler.clearTimeout(timer);
@@ -187,6 +224,9 @@ export function createReviewPublication(input: {
             }
             assistantMessage = { id: message.id, created };
             texts.clear();
+            noActionableOutputParts = 0;
+            outputLimitParts = 0;
+            outputLimitReached = false;
             failure = undefined;
           } else if (assistantMessage.created === undefined) {
             assistantMessage.created = created;
@@ -214,23 +254,21 @@ export function createReviewPublication(input: {
         }
       }
       if (messageId !== assistantMessage?.id) return;
+      if (outputLimitReached) return;
       if (activity.type === 'delta') {
-        texts.set(
+        setText(
           activity.partId,
-          `${texts.get(activity.partId) ?? ''}${activity.text}`.slice(-8192)
+          `${texts.get(activity.partId)?.text ?? ''}${activity.text}`.slice(-8192)
         );
       } else {
         const part = activity.part;
         if (part.kind === 'text' && part.text !== undefined)
-          texts.set(part.id, part.text.slice(-8192));
+          setText(part.id, part.text.slice(-8192));
       }
-      if (texts.size > 32) texts.delete(texts.keys().next().value ?? '');
-      if (
-        assistantReportsNoActionableOutput(
-          [...texts.values()].map(text => ({ type: 'text', text }))
-        )
-      )
+      if (noActionableOutputParts > 0 && outputLimitParts > 0) {
         failure = { name: 'MessageOutputLengthError' };
+        outputLimitReached = true;
+      }
     },
     recover(): boolean {
       if (state === 'submitted' || state === 'running') return true;

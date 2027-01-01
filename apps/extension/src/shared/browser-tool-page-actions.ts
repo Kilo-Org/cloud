@@ -20,7 +20,7 @@ import type {
   BrowserToolUniqueTarget,
   BrowserToolViewportState,
 } from './browser-tool-session';
-import { listInspectableTabsWithTabsApi } from './tab-debugger';
+import { listInspectableTabsWithTabsApi, serializeEvalResult } from './tab-debugger';
 import type {
   BrowserTabInfo,
   BrowserTabsApi,
@@ -77,7 +77,7 @@ export const BROWSER_TOOL_NO_DIALOG_ERROR = 'No dialog is currently open.';
 export const BROWSER_TOOL_NO_FILE_CHOOSER_ERROR =
   'browser_file_upload is not available: the Kilo extension does not intercept the page file chooser, so there is no chooser to set files on. This tool cannot be backed by the extension in Chrome or Firefox.';
 /** The old eval string guard, carried over so browser_evaluate matches the eval tool. */
-export const MAX_BROWSER_EVALUATE_STRING_LENGTH = 8000;
+export { MAX_EVAL_STRING_LENGTH as MAX_BROWSER_EVALUATE_STRING_LENGTH } from './tab-debugger';
 const DEFAULT_PAGE_LOAD_TIMEOUT_MS = 15_000;
 const PAGE_LOAD_POLL_INTERVAL_MS = 100;
 
@@ -247,34 +247,8 @@ const getExceptionMessage = (exceptionDetails: unknown): string => {
  * error, and a string longer than the guard is returned truncated with its
  * original length so the model can see how much it did not receive.
  */
-export const serializeBrowserEvaluateResult = (value: unknown): EvalTabResult => {
-  const stringValue = stringSchema.safeParse(value);
-
-  if (stringValue.success) {
-    if (stringValue.data.length > MAX_BROWSER_EVALUATE_STRING_LENGTH) {
-      return done({
-        originalLength: stringValue.data.length,
-        truncated: true,
-        type: 'string',
-        value: stringValue.data.slice(0, MAX_BROWSER_EVALUATE_STRING_LENGTH),
-      });
-    }
-
-    return done(stringValue.data);
-  }
-
-  if (value === undefined) {
-    return { ok: true };
-  }
-
-  try {
-    JSON.stringify(value);
-  } catch {
-    return fail('Eval result was not JSON-serializable.');
-  }
-
-  return done(value);
-};
+export const serializeBrowserEvaluateResult = (value: unknown): EvalTabResult =>
+  serializeEvalResult(value);
 
 const readEvaluateResponse = (response: Record<string, unknown> | undefined): EvalTabResult => {
   const parsed = cdpEvaluateResponseSchema.safeParse(response);

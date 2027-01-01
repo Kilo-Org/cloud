@@ -567,7 +567,8 @@ const chromeFrameTreeSchema = z.object({
 const chromeIsolatedWorldSchema = z.object({
   executionContextId: z.number().int().positive(),
 });
-const maxEvalStringLength = 8000;
+/** Maximum length of a browser eval string result before it is truncated with its original length. */
+export const MAX_EVAL_STRING_LENGTH = 8000;
 
 /** The page URLs the debugger can attach to: ordinary http(s)/file documents, never browser-internal pages. */
 export const isInspectablePageUrl = (url: string | undefined): url is string =>
@@ -864,10 +865,37 @@ const extractInjectionErrorText = (error: unknown): string | undefined => {
   return undefined;
 };
 const evalStringValueSchema = z.string();
-const toSerializableEvalResult = (
+/**
+ * Canonical eval-result normalizer shared by every browser eval path. Strings
+ * bypass JSON serialization, strings longer than MAX_EVAL_STRING_LENGTH are
+ * returned truncated with their original length, and undefined omits `value`.
+ */
+export const serializeEvalResult = (
   value: unknown,
   { skipSerializabilityCheck = false }: { readonly skipSerializabilityCheck?: boolean } = {}
 ): EvalTabResult => {
+  const stringValue = evalStringValueSchema.safeParse(value);
+
+  if (stringValue.success) {
+    if (stringValue.data.length > MAX_EVAL_STRING_LENGTH) {
+      return {
+        ok: true,
+        value: {
+          originalLength: stringValue.data.length,
+          truncated: true,
+          type: 'string',
+          value: stringValue.data.slice(0, MAX_EVAL_STRING_LENGTH),
+        },
+      };
+    }
+
+    return { ok: true, value: stringValue.data };
+  }
+
+  if (value === undefined) {
+    return { ok: true };
+  }
+
   // oxlint-disable-next-line anti-slop/no-runtime-typeof -- the eval result arrives as an untyped page value; bigint cannot cross the JSON boundary.
   if (typeof value === 'bigint') {
     return { error: 'Eval result was not JSON-serializable.', ok: false };
@@ -881,20 +909,6 @@ const toSerializableEvalResult = (
     } catch {
       return { error: 'Eval result was not JSON-serializable.', ok: false };
     }
-  }
-
-  const stringValue = evalStringValueSchema.safeParse(value);
-
-  if (stringValue.success && stringValue.data.length > maxEvalStringLength) {
-    return {
-      ok: true,
-      value: {
-        originalLength: stringValue.data.length,
-        truncated: true,
-        type: 'string',
-        value: stringValue.data.slice(0, maxEvalStringLength),
-      },
-    };
   }
 
   return { ok: true, value };
@@ -1278,7 +1292,7 @@ export const evaluateTabCode = async ({
     }
 
     const normalizedResult = Object.hasOwn(result, 'value')
-      ? toSerializableEvalResult(result.value, { skipSerializabilityCheck: true })
+      ? serializeEvalResult(result.value, { skipSerializabilityCheck: true })
       : ({ ok: true } satisfies EvalTabResult);
 
     return normalizedResult.ok && result.description !== undefined
@@ -1413,10 +1427,10 @@ export const evalInTabWithScripting = async ({
         return { error: `Page evaluation failed: ${envelope.error}`, ok: false };
       }
 
-      return toSerializableEvalResult(envelope.value, { skipSerializabilityCheck });
+      return serializeEvalResult(envelope.value, { skipSerializabilityCheck });
     }
 
-    return toSerializableEvalResult(response?.result, { skipSerializabilityCheck });
+    return serializeEvalResult(response?.result, { skipSerializabilityCheck });
   } catch (error) {
     return {
       error: error instanceof Error ? error.message : 'Page evaluation failed.',

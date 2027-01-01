@@ -2,6 +2,12 @@ import { db, pool, readDb } from '@kilocode/web-shared/lib/drizzle';
 import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import { createSessionCallerForRouter } from '@/routers/router-test-caller';
 import { adminCodeReviewsRouter } from '@/routers/admin-code-reviews-router';
+import {
+  collectPlanNodes,
+  readCapturedQuery,
+  type CapturedQuery,
+  type PlanNode,
+} from '@/tests/helpers/pg-explain.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import {
   admin_action_audit_logs,
@@ -57,45 +63,6 @@ function timestamp(minutesFromDayStart: number): string {
 
 function minutesAgo(minutes: number): string {
   return new Date(Date.now() - minutes * 60 * 1000).toISOString();
-}
-
-type CapturedQuery = { text: string; params: unknown[] };
-
-function readCapturedQuery(call: unknown[]): CapturedQuery {
-  const first = call[0];
-  let text = '';
-  if (typeof first === 'string') {
-    text = first;
-  } else if (first && typeof first === 'object' && 'text' in first) {
-    text = (first as { text?: string }).text ?? '';
-  }
-
-  const second = call[1];
-  if (second !== undefined) return { text, params: second as unknown[] };
-  if (first && typeof first === 'object' && 'values' in first) {
-    return { text, params: (first as { values?: unknown[] }).values ?? [] };
-  }
-  return { text, params: [] };
-}
-
-type PlanNode = {
-  'Node Type'?: string;
-  'Relation Name'?: string;
-  Plans?: PlanNode[];
-};
-
-function collectPlanNodes(value: unknown, nodes: PlanNode[] = []): PlanNode[] {
-  if (Array.isArray(value)) {
-    for (const item of value) collectPlanNodes(item, nodes);
-    return nodes;
-  }
-  if (value === null || typeof value !== 'object') return nodes;
-  const record = value as Record<string, unknown>;
-  if (typeof record['Node Type'] === 'string') nodes.push(record as PlanNode);
-  for (const [key, child] of Object.entries(record)) {
-    if (key !== 'Node Type') collectPlanNodes(child, nodes);
-  }
-  return nodes;
 }
 
 function countRelationScans(nodes: PlanNode[], relation: string): number {

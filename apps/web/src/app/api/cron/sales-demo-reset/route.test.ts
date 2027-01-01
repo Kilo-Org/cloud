@@ -37,50 +37,16 @@ import {
   restoreSalesDemoOrganization,
   salesDemoMemberId,
 } from '@/lib/organizations/sales-demo';
+import {
+  collectPlanNodes,
+  readCapturedQuery,
+  type CapturedQuery,
+} from '@/tests/helpers/pg-explain.helper';
 import { deleteAllSalesDemoOrgs } from '@/tests/helpers/sales-demo.helper';
 import type { User } from '@kilocode/db/schema';
 import { GET } from './route';
 
 const SALES_DEMO_INDEX = 'UQ_organizations_live_sales_demo_per_owner_v2';
-
-type CapturedQuery = { text: string; params: unknown[] };
-type PlanNode = {
-  'Node Type'?: string;
-  'Relation Name'?: string;
-  'Index Name'?: string;
-  Plans?: PlanNode[];
-};
-
-function readCapturedQuery(call: unknown[]): CapturedQuery {
-  const first = call[0];
-  let text = '';
-  if (typeof first === 'string') {
-    text = first;
-  } else if (first && typeof first === 'object' && 'text' in first) {
-    text = (first as { text?: string }).text ?? '';
-  }
-
-  const second = call[1];
-  if (second !== undefined) return { text, params: second as unknown[] };
-  if (first && typeof first === 'object' && 'values' in first) {
-    return { text, params: (first as { values?: unknown[] }).values ?? [] };
-  }
-  return { text, params: [] };
-}
-
-function collectPlanNodes(value: unknown, nodes: PlanNode[] = []): PlanNode[] {
-  if (Array.isArray(value)) {
-    for (const item of value) collectPlanNodes(item, nodes);
-    return nodes;
-  }
-  if (value === null || typeof value !== 'object') return nodes;
-  const record = value as Record<string, unknown>;
-  if (typeof record['Node Type'] === 'string') nodes.push(record as PlanNode);
-  for (const [key, child] of Object.entries(record)) {
-    if (key !== 'Node Type') collectPlanNodes(child, nodes);
-  }
-  return nodes;
-}
 
 async function captureSalesDemoDiscoveryQueries(): Promise<CapturedQuery[]> {
   const querySpy = jest.spyOn(pool, 'query');

@@ -3,6 +3,7 @@ import {
   decodeWrapperTunnelFrame,
   encodePreviewTunnelFrame,
   PREVIEW_TUNNEL_DATA_MAX_BYTES,
+  PREVIEW_TUNNEL_FRAME_HEADER_BYTES,
   PREVIEW_TUNNEL_WINDOW_BYTES,
 } from './preview-tunnel-protocol.js';
 import {
@@ -104,6 +105,27 @@ describe('InboundBody', () => {
     expect(internals(body).single).toBeNull();
   });
 
+  it('takes ownership of a decoded frame view without copying its backing buffer', async () => {
+    const template = encodePreviewTunnelFrame({
+      type: 'data',
+      stream: 1,
+      bytes: new Uint8Array(PREVIEW_TUNNEL_DATA_MAX_BYTES).fill(9),
+    });
+    const decoded = decodeWrapperTunnelFrame(template);
+    if (!decoded.ok || decoded.frame.type !== 'data') throw new Error('Expected a DATA frame');
+    const input = decoded.frame.bytes;
+    expect(input.buffer.byteLength - input.byteLength).toBe(PREVIEW_TUNNEL_FRAME_HEADER_BYTES);
+    const body = new InboundBody({ onConsumed: () => {}, onCancel: () => {} });
+    expect(body.push(input)).toBe(true);
+    const single = internals(body).single;
+    expect(single).toBe(input);
+    expect(single!.buffer).toBe(input.buffer);
+    const next = await body.stream.getReader().read();
+    expect(next.value).toBe(input);
+    expect(next.value![0]).toBe(9);
+    expect(next.value!.byteLength).toBe(PREVIEW_TUNNEL_DATA_MAX_BYTES);
+  });
+
   it('grows the receive ring geometrically and linearizes wrapped bytes', async () => {
     const body = new InboundBody({ onConsumed: () => {}, onCancel: () => {} });
     const first = new Uint8Array(60_000).fill(1);
@@ -173,13 +195,12 @@ describe('InboundBody', () => {
       { length: PREVIEW_TUNNEL_WINDOW_BYTES },
       (_, index) => index % 251
     );
-    const template = encodePreviewTunnelFrame({
-      type: 'data',
-      stream: 1,
-      bytes: new Uint8Array([0]),
-    });
     for (const byte of expected) {
-      template[template.byteLength - 1] = byte;
+      const template = encodePreviewTunnelFrame({
+        type: 'data',
+        stream: 1,
+        bytes: Uint8Array.of(byte),
+      });
       const decoded = decodeWrapperTunnelFrame(template);
       if (!decoded.ok || decoded.frame.type !== 'data' || !body.push(decoded.frame.bytes)) {
         throw new Error('A DATA frame within the receive window must be accepted');

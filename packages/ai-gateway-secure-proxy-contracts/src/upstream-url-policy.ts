@@ -99,7 +99,9 @@ export function selectPinnedUpstreamAddresses(
   hostname: string,
   addresses: readonly string[],
   family: 4 | 6 | null,
-  { missingDetail = `no verified IPv${family} address` }: { missingDetail?: string } = {}
+  {
+    missingDetail = family === null ? 'no verified address' : `no verified IPv${family} address`,
+  }: { missingDetail?: string } = {}
 ): readonly string[] {
   const usable = family ? addresses.filter(address => familyOfIp(address) === family) : addresses;
   if (usable.length === 0) {

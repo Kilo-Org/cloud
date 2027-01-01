@@ -233,6 +233,9 @@ describe('shared pinned upstream address helpers', () => {
     expect(() => selectPinnedUpstreamAddresses('llm.example.com', ['203.0.113.10'], 6)).toThrow(
       'no verified IPv6 address'
     );
+    expect(() => selectPinnedUpstreamAddresses('llm.example.com', [], null)).toThrow(
+      'no verified address'
+    );
   });
 
   it('builds the shared unverified address error shape', () => {

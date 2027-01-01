@@ -257,7 +257,10 @@ function computeSummaryFileMetrics(
     countsComplete: file.countsComplete,
     pathJsonBytes,
     jsonBytes:
-      97 +
+      84 +
+      (file.tracked ? 4 : 5) +
+      (file.binary ? 4 : 5) +
+      (file.countsComplete ? 4 : 5) +
       scopeBytes +
       pathJsonBytes +
       file.status.length +

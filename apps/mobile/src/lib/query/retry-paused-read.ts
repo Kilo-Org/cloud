@@ -43,8 +43,14 @@ export type PausedReadRetry = {
   isRetrying: boolean;
 };
 
-/** Deliberate-retry state for one read; `retry` is inert while an attempt runs. */
-export function usePausedReadRetry(queryKey: QueryKey): PausedReadRetry {
+/** Multi-read retry state, including whether the last attempt still ended in a failure. */
+export type PausedReadsRetry = PausedReadRetry & {
+  lastAttemptFailed: boolean;
+  clearLastAttemptFailed: () => void;
+};
+
+/** Deliberate-retry state for a set of paused reads; `retry` is inert while an attempt runs. */
+export function usePausedReadsRetry(getQueryKeys: () => QueryKey[]): PausedReadsRetry {
   const queryClient = useQueryClient();
   // React state cannot arbitrate two taps in the same tick: both closures
   // would read the still-false `isRetrying` and both would start an attempt.
@@ -52,21 +58,40 @@ export function usePausedReadRetry(queryKey: QueryKey): PausedReadRetry {
   // state only mirrors it for the spinner.
   const inFlight = useRef(false);
   const [isRetrying, setIsRetrying] = useState(false);
+  // Whether the last deliberate attempt still ended in a failed fetch. The
+  // entry screen turns that into a distinguishable "still failing" state: an
+  // identical error screen after a retry is indistinguishable from a retry
+  // that never ran.
+  const [lastAttemptFailed, setLastAttemptFailed] = useState(false);
+  const clearLastAttemptFailed = useCallback(() => {
+    setLastAttemptFailed(false);
+  }, []);
   const retry = useCallback(async () => {
     if (inFlight.current) {
       return;
     }
     inFlight.current = true;
     setIsRetrying(true);
+    setLastAttemptFailed(false);
     try {
-      await retryPausedRead(queryClient, queryKey);
-    } catch {
-      // Settled here, not rethrown: the query retains the failure and the
-      // screen re-derives its failure branch from it.
+      const attempts = await Promise.allSettled(
+        getQueryKeys().map(queryKey => retryPausedRead(queryClient, queryKey))
+      );
+      // Each query retains its own error; wait for every request to settle
+      // before allowing another attempt. The existing tRPC transport bounds
+      // request time.
+      setLastAttemptFailed(attempts.some(attempt => attempt.status === 'rejected'));
     } finally {
       inFlight.current = false;
       setIsRetrying(false);
     }
-  }, [queryClient, queryKey]);
+  }, [queryClient, getQueryKeys]);
+  return { retry, isRetrying, lastAttemptFailed, clearLastAttemptFailed };
+}
+
+/** Deliberate-retry state for one read; `retry` is inert while an attempt runs. */
+export function usePausedReadRetry(queryKey: QueryKey): PausedReadRetry {
+  const getQueryKeys = useCallback(() => [queryKey], [queryKey]);
+  const { retry, isRetrying } = usePausedReadsRetry(getQueryKeys);
   return { retry, isRetrying };
 }

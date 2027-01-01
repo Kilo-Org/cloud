@@ -287,7 +287,7 @@ async function removeCacheEntry(
     await fs.rm(entryPath, { recursive: true, force: true });
     return;
   }
-  removeTrustedPathAt(rootFd, path.relative(root, entryPath));
+  await removeTrustedPathAt(rootFd, path.relative(root, entryPath));
 }
 
 function maybeReleaseCacheRootState(root: string, state: CacheRootState): void {
@@ -505,13 +505,13 @@ function openInstalledSkillDirectory(
   }
 }
 
-function installPinnedSkillDirectory(
+async function installPinnedSkillDirectory(
   installed: InstalledSkillDirectory,
   sourceName: string,
   skillsFd: number,
   skillName: string
-): void {
-  removeTrustedEntryAt(skillsFd, skillName);
+): Promise<void> {
+  await removeTrustedEntryAt(skillsFd, skillName);
   try {
     renameTrustedEntryAt(installed.parentFd, sourceName, skillsFd, skillName);
     return;
@@ -552,7 +552,7 @@ async function installSkillsShSkill(
   try {
     for (let attempt = 1; attempt <= 2; attempt++) {
       signal.throwIfAborted();
-      removeTrustedPathAt(installerHomeFd, path.join('.agents', 'skills', name));
+      await removeTrustedPathAt(installerHomeFd, path.join('.agents', 'skills', name));
       options.onProgress?.(`Installing skills.sh skill ${source}@${name} (attempt ${attempt}/2)`);
       const result = await (options.run ?? runProcess)(
         'pnpm',
@@ -637,7 +637,7 @@ async function installSkillsShSkill(
         if (target.kind === 'path') {
           await fs.cp(installed, target.skillDir, { recursive: true });
         } else {
-          installPinnedSkillDirectory(directory, name, target.skillsFd, target.skillName);
+          await installPinnedSkillDirectory(directory, name, target.skillsFd, target.skillName);
         }
       } finally {
         closePinnedDescriptor(directory.skillFd);

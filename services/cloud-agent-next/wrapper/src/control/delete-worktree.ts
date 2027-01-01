@@ -1,4 +1,5 @@
-import fs from 'node:fs/promises';
+import { openSync } from 'node:fs';
+import { readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { createKiloClient } from '@kilocode/sdk/v2';
 import { z } from 'zod';
@@ -18,6 +19,13 @@ import { fenceDirectoryOperations } from './worktree-operations';
 import { directoryForSession, forgetAttachedRoot } from './session-directories';
 import { sessionChildSchema, type SessionChild } from './session-child-schema';
 import { invalidateChangesRemoteRefreshCache } from './worktree-git-operations';
+import {
+  closePinnedDescriptor,
+  openPinnedDirectoryAtResult,
+  pinnedDescriptorPath,
+  pinnedDirectoryOpenFlags,
+  unlinkPinnedEntryAt,
+} from '../control-plane/sandbox-files.js';
 
 type CleanupSession = SessionChild;
 export type CleanupListedSession = CleanupSession & { parentID?: string };
@@ -157,18 +165,122 @@ export function validateWorktreeDirectory(input: WorktreeDeletePayload): void {
   }
 }
 
-async function assertNoSymlinks(directory: string): Promise<void> {
-  let current = '/';
-  for (const segment of directory.split('/').filter(Boolean)) {
-    current = path.join(current, segment);
-    try {
-      const stat = await fs.lstat(current);
-      if (stat.isSymbolicLink() || !stat.isDirectory())
-        throw new Error('Invalid worktree directory');
-    } catch (error) {
-      if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return;
-      throw error;
+const MAX_WORKTREE_REMOVAL_DEPTH = 64;
+
+type PinnedWorktreeDirectory = {
+  parentFd: number;
+  dirFd: number;
+  name: string;
+};
+
+function pinnedTraversalUnavailable(): Error {
+  return new Error('Pinned directory traversal is unavailable');
+}
+
+function worktreeOpenError(code: string | null): Error {
+  if (code === 'ELOOP' || code === 'ENOTDIR') return new Error('Invalid worktree directory');
+  if (code === null) return pinnedTraversalUnavailable();
+  return new Error('Unable to access worktree directory');
+}
+
+function openPinnedParentAndTarget(directory: string): PinnedWorktreeDirectory | null {
+  const segments = directory.split('/').filter(Boolean);
+  if (segments.length === 0) throw new Error('Invalid worktree directory');
+  let currentFd = openSync('/', pinnedDirectoryOpenFlags());
+  try {
+    for (let index = 0; index < segments.length; index += 1) {
+      const segment = segments[index];
+      const opened = openPinnedDirectoryAtResult(currentFd, segment);
+      if (!opened.ok) {
+        if (opened.code === 'ENOENT') {
+          closePinnedDescriptor(currentFd);
+          currentFd = -1;
+          return null;
+        }
+        throw worktreeOpenError(opened.code);
+      }
+      if (index === segments.length - 1) {
+        const parentFd = currentFd;
+        currentFd = -1;
+        return { parentFd, dirFd: opened.fd, name: segment };
+      }
+      closePinnedDescriptor(currentFd);
+      currentFd = opened.fd;
     }
+    throw new Error('Invalid worktree directory');
+  } catch (error) {
+    if (currentFd >= 0) closePinnedDescriptor(currentFd);
+    throw error;
+  }
+}
+
+async function removePinnedDirectoryContents(dirFd: number, depth: number): Promise<void> {
+  if (depth > MAX_WORKTREE_REMOVAL_DEPTH) {
+    throw new Error('Worktree directory nesting is too deep');
+  }
+  const names = await readdir(pinnedDescriptorPath(dirFd));
+  for (const name of names) {
+    await removePinnedChildAt(dirFd, name, depth);
+  }
+}
+
+async function removePinnedChildAt(dirFd: number, name: string, depth: number): Promise<void> {
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const opened = openPinnedDirectoryAtResult(dirFd, name);
+    if (opened.ok) {
+      try {
+        await removePinnedDirectoryContents(opened.fd, depth + 1);
+      } finally {
+        closePinnedDescriptor(opened.fd);
+      }
+      const removed = unlinkPinnedEntryAt(dirFd, name, { directory: true });
+      if (removed.ok || removed.code === 'ENOENT') return;
+      if (removed.code === null) throw pinnedTraversalUnavailable();
+      if (removed.code === 'ENOTDIR' || removed.code === 'ELOOP') continue;
+      throw new Error('Unable to remove worktree contents');
+    }
+    if (opened.code === null) throw pinnedTraversalUnavailable();
+    if (opened.code === 'ENOENT') return;
+    if (opened.code === 'ELOOP' || opened.code === 'ENOTDIR') {
+      const removed = unlinkPinnedEntryAt(dirFd, name);
+      if (removed.ok || removed.code === 'ENOENT') return;
+      if (removed.code === null) throw pinnedTraversalUnavailable();
+      if (removed.code === 'EISDIR' || removed.code === 'EPERM') continue;
+      throw new Error('Unable to remove worktree contents');
+    }
+    throw new Error('Unable to remove worktree contents');
+  }
+  throw new Error('Unable to remove worktree contents');
+}
+
+export async function assertNoSymlinks(directory: string): Promise<void> {
+  const pinned = openPinnedParentAndTarget(directory);
+  if (pinned === null) return;
+  try {
+    closePinnedDescriptor(pinned.dirFd);
+  } finally {
+    closePinnedDescriptor(pinned.parentFd);
+  }
+}
+
+export async function removeWorktreeDirectory(directory: string): Promise<void> {
+  const pinned = openPinnedParentAndTarget(directory);
+  if (pinned === null) return;
+  try {
+    try {
+      await removePinnedDirectoryContents(pinned.dirFd, 0);
+    } finally {
+      closePinnedDescriptor(pinned.dirFd);
+    }
+    const removed = unlinkPinnedEntryAt(pinned.parentFd, pinned.name, { directory: true });
+    if (removed.ok || removed.code === 'ENOENT') return;
+    if (removed.code === null) throw pinnedTraversalUnavailable();
+    if (removed.code === 'ENOTDIR' || removed.code === 'ELOOP') {
+      throw new Error('Invalid worktree directory');
+    }
+    throw new Error('Unable to remove worktree directory');
+  } finally {
+    closePinnedDescriptor(pinned.parentFd);
   }
 }
 
@@ -564,9 +676,7 @@ export async function deleteWorktree(
     timing.setStage('directory_validation');
     await (deps.assertDirectory ?? assertNoSymlinks)(input.directory);
     timing.setStage('directory_removal');
-    await (
-      deps.removeDirectory ?? (directory => fs.rm(directory, { recursive: true, force: true }))
-    )(input.directory);
+    await (deps.removeDirectory ?? removeWorktreeDirectory)(input.directory);
     timing.setStage('root_detach');
     for (const sessionId of sessionIds) {
       forgetAttachedRoot(sessionId, input.directory);

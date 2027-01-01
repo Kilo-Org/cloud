@@ -156,6 +156,8 @@ export async function resolveEnvironmentBuildTarget(args: {
   commands: readonly string[];
   sandboxAllocation: string | null;
   egressMode: EnvironmentBuildInput['egressMode'];
+  /** Reuse a settled ready connection for repeated active-build status reads. */
+  cacheConnection?: boolean;
 }): Promise<BuildTargetResolution> {
   const { env, reference } = args;
   const repository = selectionRepository(reference, args.repoFullName);
@@ -170,7 +172,9 @@ export async function resolveEnvironmentBuildTarget(args: {
     : undefined;
   if (environmentAllocation !== undefined) {
     if (getSandboxAllocationProvider(environmentAllocation) === 'aws-ec2') {
-      return resolveAwsEc2EnvironmentBuildTarget(env, reference, args.ctx);
+      return resolveAwsEc2EnvironmentBuildTarget(env, reference, args.ctx, undefined, {
+        cacheConnection: args.cacheConnection,
+      });
     }
     if (selectionExemptFromContainerBilling(env, owner)) {
       return nativeBuildTarget(env, args.commands);
@@ -217,7 +221,9 @@ export async function resolveEnvironmentBuildTarget(args: {
       return nativeBuildTarget(env, args.commands);
     }
   }
-  return resolveAwsEc2EnvironmentBuildTarget(env, reference, args.ctx);
+  return resolveAwsEc2EnvironmentBuildTarget(env, reference, args.ctx, undefined, {
+    cacheConnection: args.cacheConnection,
+  });
 }
 
 function selectionProfileOwner(owner: { userId: string; orgId?: string }): ProfileOwner {

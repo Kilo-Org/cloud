@@ -32,6 +32,7 @@ import {
   sessionGitSummaryResultSchema,
   sessionGitSnapshotPayloadSchema,
   sessionGitSnapshotResultSchema,
+  worktreeChangesFileJsonByteLength,
   worktreeChangesFileSchema,
   worktreeFileOmissionReasonSchema,
   worktreeFileRecordJsonByteLength,
@@ -614,6 +615,38 @@ describe('standalone worktree wire/public schema parity', () => {
       expect(jsonUtf8ByteLength(value)).toBe(
         new TextEncoder().encode(JSON.stringify(value)).byteLength
       );
+    }
+  });
+
+  it('matches exact summary file JSON byte lengths across boolean flag combinations', () => {
+    for (const status of ['added', 'modified', 'deleted'] as const) {
+      for (const scope of [undefined, 'uncommitted', 'against-base-branch'] as const) {
+        for (const tracked of [false, true]) {
+          for (const binary of [false, true]) {
+            for (const countsComplete of [false, true]) {
+              const value: WorktreeChangesFile = {
+                ...file,
+                path: 'src/example"\\漢.ts',
+                status,
+                scope,
+                additions: 123,
+                deletions: 7,
+                tracked,
+                binary,
+                countsComplete,
+              };
+              const parsed = sessionGitSummaryResultSchema.parse({ ...capture, files: [value] });
+              const parsedFile = parsed.files[0]!;
+              expect(worktreeChangesFileJsonByteLength(parsedFile)).toBe(
+                Buffer.byteLength(JSON.stringify(parsedFile))
+              );
+              expect(worktreeChangesFileJsonByteLength(parsedFile, 'other/path.ts')).toBe(
+                Buffer.byteLength(JSON.stringify({ ...parsedFile, path: 'other/path.ts' }))
+              );
+            }
+          }
+        }
+      }
     }
   });
 

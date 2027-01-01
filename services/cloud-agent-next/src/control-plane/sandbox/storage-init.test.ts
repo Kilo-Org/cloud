@@ -502,6 +502,40 @@ describe('deleteRoute', () => {
 });
 
 describe('listRoutes batch grant loading', () => {
+  it('projects legacy stored route runtime profiles when strict parsing rejects the spec', async () => {
+    const f = await fixture({ routes: [{ sessionId: 'workspace_legacy' }] });
+    const legacySpec = {
+      sessionId: 'workspace_legacy',
+      kiloSessionId: KILO_SESSION_ID,
+      directory: '/workspace/test',
+      attemptId: 'attempt-1',
+      runtimeSkills: [
+        {
+          name: 'review',
+          rawMarkdown: '# Review',
+          files: { 'legacy/./notes.md': 'legacy', 'scripts/run.sh': 'echo ok' },
+        },
+      ],
+      runtimeAgents: [
+        { slug: 'explore', name: 'Explore', config: {} },
+        { slug: 'reviewer', name: 'Reviewer', config: {} },
+      ],
+    };
+    f.sqlite
+      .prepare('UPDATE routes SET spec = ? WHERE session_id = ?')
+      .run(JSON.stringify(legacySpec), 'workspace_legacy');
+
+    const routes = await listRoutes(f.db);
+
+    expect(routes).toHaveLength(1);
+    expect(routes[0].spec.runtimeSkills).toEqual([
+      { name: 'review', rawMarkdown: '# Review', files: { 'scripts/run.sh': 'echo ok' } },
+    ]);
+    expect(routes[0].spec.runtimeAgents).toEqual([
+      { slug: 'reviewer', name: 'Reviewer', config: {} },
+    ]);
+  });
+
   it('loads unique scope grants in a single query and parses each once', async () => {
     const f = await fixture({
       grants: [

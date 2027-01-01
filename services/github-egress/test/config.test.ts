@@ -1,4 +1,8 @@
 import { readFileSync } from 'node:fs';
+import {
+  GITHUB_EGRESS_MAX_UPSTREAM_TIMEOUT_MS,
+  GITHUB_EGRESS_TIMEOUT_MS,
+} from '@kilocode/github-egress-client/contract';
 import { describe, expect, it } from 'vitest';
 import {
   ConfigurationError,
@@ -37,7 +41,27 @@ describe('readConfig', () => {
     });
     expect(DEFAULT_ORG_REQUESTS_PER_MINUTE).toBe(600);
     expect(DEFAULT_CALLER_REQUESTS_PER_MINUTE).toBeGreaterThan(DEFAULT_ORG_REQUESTS_PER_MINUTE);
+    expect(DEFAULT_UPSTREAM_TIMEOUT_MS).toBeLessThanOrEqual(GITHUB_EGRESS_MAX_UPSTREAM_TIMEOUT_MS);
+    expect(GITHUB_EGRESS_MAX_UPSTREAM_TIMEOUT_MS).toBeLessThan(GITHUB_EGRESS_TIMEOUT_MS);
   });
+
+  it('accepts the maximum upstream timeout below the client timeout', () => {
+    expect(
+      readConfig({
+        ...BASE,
+        GITHUB_EGRESS_UPSTREAM_TIMEOUT_MS: String(GITHUB_EGRESS_MAX_UPSTREAM_TIMEOUT_MS),
+      }).upstreamTimeoutMs
+    ).toBe(GITHUB_EGRESS_MAX_UPSTREAM_TIMEOUT_MS);
+  });
+
+  it.each(['29001', String(GITHUB_EGRESS_TIMEOUT_MS), '120000'])(
+    'refuses GITHUB_EGRESS_UPSTREAM_TIMEOUT_MS=%s at or above the client timeout',
+    value => {
+      expect(() => readConfig({ ...BASE, GITHUB_EGRESS_UPSTREAM_TIMEOUT_MS: value })).toThrow(
+        ConfigurationError
+      );
+    }
+  );
 
   it('reads every override', () => {
     const config = readConfig({

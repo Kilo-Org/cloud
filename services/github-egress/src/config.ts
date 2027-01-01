@@ -1,3 +1,4 @@
+import { GITHUB_EGRESS_MAX_UPSTREAM_TIMEOUT_MS } from '@kilocode/github-egress-client/contract';
 import type { StsEnvironment } from '@kilocode/sts-contracts';
 import { DEFAULT_MAX_REQUEST_BYTES } from './egress';
 import type { LimitConfig } from './limits';
@@ -131,7 +132,7 @@ export function readConfig(env: NodeJS.ProcessEnv): EgressConfig {
       'GITHUB_EGRESS_UPSTREAM_TIMEOUT_MS',
       DEFAULT_UPSTREAM_TIMEOUT_MS,
       1_000,
-      120_000
+      GITHUB_EGRESS_MAX_UPSTREAM_TIMEOUT_MS
     ),
     maxRequestBytes: integer(
       env,

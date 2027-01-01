@@ -56,6 +56,15 @@ export const GITHUB_EGRESS_CALLER_PATTERN = /^[a-z0-9][a-z0-9-]*$/;
 export const GITHUB_EGRESS_UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+/**
+ * Above the egress service's 25 s upstream deadline, so the service's own typed answer wins over
+ * this client's timeout. It bounds the time to the response headers, not a streamed body.
+ */
+export const GITHUB_EGRESS_TIMEOUT_MS = 30_000;
+
+/** The largest upstream deadline that still lets the egress answer before the client times out. */
+export const GITHUB_EGRESS_MAX_UPSTREAM_TIMEOUT_MS = GITHUB_EGRESS_TIMEOUT_MS - 1_000;
+
 /** Carries the STS service token; `Authorization` carries the GitHub credential. */
 export const GITHUB_EGRESS_AUTHORIZATION_HEADER = 'kilo-egress-authorization';
 /**

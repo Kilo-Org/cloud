@@ -109,10 +109,7 @@ test('publishWarmedCache publishes only jest transform cache entries including m
     join(cacheRoot, 'jest', 'jest-transform-cache-abc', 'ab', 'transformed.js'),
     'transform'
   );
-  writeFile(
-    join(cacheRoot, 'jest', 'jest-transform-cache-abc', 'ab', 'transformed.js.map'),
-    'map'
-  );
+  writeFile(join(cacheRoot, 'jest', 'jest-transform-cache-abc', 'ab', 'transformed.js.map'), 'map');
   writeFile(join(cacheRoot, 'jest', 'jest-transform-cache-extra'), 'single');
   writeFile(join(cacheRoot, 'jest', 'haste-map-abc'), 'haste');
   writeFile(join(cacheRoot, 'jest', 'perf-cache-abc'), 'perf');
@@ -129,17 +126,11 @@ test('publishWarmedCache publishes only jest transform cache entries including m
     Buffer.byteLength('transform') + Buffer.byteLength('map') + Buffer.byteLength('single')
   );
   assert.equal(
-    readFileSync(
-      join(out, 'jest', 'jest-transform-cache-abc', 'ab', 'transformed.js'),
-      'utf8'
-    ),
+    readFileSync(join(out, 'jest', 'jest-transform-cache-abc', 'ab', 'transformed.js'), 'utf8'),
     'transform'
   );
   assert.equal(
-    readFileSync(
-      join(out, 'jest', 'jest-transform-cache-abc', 'ab', 'transformed.js.map'),
-      'utf8'
-    ),
+    readFileSync(join(out, 'jest', 'jest-transform-cache-abc', 'ab', 'transformed.js.map'), 'utf8'),
     'map'
   );
   assert.throws(() => publishWarmedCache('web', cacheRoot, out), /output path already exists/);

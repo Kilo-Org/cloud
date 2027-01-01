@@ -754,6 +754,108 @@ describe('remote session transport state', () => {
       jest.useRealTimers();
     }
   });
+
+  it('reconciles events across the reported root session id and excludes child session ids', async () => {
+    jest.useFakeTimers();
+    try {
+      const storage = createMemoryStorage();
+      const route = kiloId('ses-route');
+      const native = kiloId('ses-native');
+      const child = kiloId('ses-child');
+      const cliListeners: Array<(event: UserWebCliEvent) => void> = [];
+      const userWebConnection = {
+        retain: jest.fn(() => jest.fn()),
+        connect: jest.fn(),
+        disconnect: jest.fn(),
+        destroy: jest.fn(),
+        isConnected: jest.fn(() => false),
+        socketPhase: jest.fn(() => 'absent' as const),
+        onConnectionChange: jest.fn(() => jest.fn()),
+        isReconnectExhausted: jest.fn(() => false),
+        onReconnectExhaustionChange: jest.fn(() => jest.fn()),
+        retryConnection: jest.fn(),
+        subscribeToCliSession: jest.fn(() => jest.fn()),
+        sendCommand: jest.fn(() =>
+          Promise.resolve({
+            all: [],
+            default: {},
+            connected: [],
+            failed: [],
+            protocolVersion: 1,
+            truncated: false,
+          })
+        ),
+        sendCommandToConnection: jest.fn(),
+        onCliEvent: jest.fn((_sessionId: string, listener: (event: UserWebCliEvent) => void) => {
+          cliListeners.push(listener);
+          return jest.fn();
+        }),
+        onSystemEvent: jest.fn((_listener: (event: UserWebSystemEvent) => void) => jest.fn()),
+        onReconnect: jest.fn((_listener: () => void) => jest.fn()),
+        onSessionEvent: jest.fn(() => jest.fn()),
+      };
+      const emitCli = (event: UserWebCliEvent) => {
+        for (const listener of cliListeners) listener(event);
+      };
+      const session = createCloudAgentSession({
+        kiloSessionId: route,
+        resolveSession: () => Promise.resolve({ type: 'remote', kiloSessionId: route }),
+        transport: {
+          userWebConnection,
+          fetchSnapshotPage: jest.fn(async sessionId => ({
+            kind: 'success' as const,
+            info: { id: sessionId },
+            messages: [],
+            nextCursor: null,
+            omittedItemCount: 0,
+          })),
+        },
+        storage,
+      });
+
+      session.connect();
+      await jest.advanceTimersByTimeAsync(0);
+      emitCli({
+        sessionId: route,
+        event: 'session.created',
+        data: { info: sessionInfo(native) },
+      });
+      emitCli({
+        sessionId: child,
+        parentSessionId: route,
+        event: 'session.created',
+        data: { info: sessionInfo(child, { parentID: native }) },
+      });
+
+      emitCli({
+        sessionId: route,
+        event: 'message.updated',
+        data: { info: userMsg('msg-1', route) },
+      });
+      emitCli({
+        sessionId: route,
+        event: 'message.part.updated',
+        data: { part: textPart('part-1', 'msg-1', 'first', route) },
+      });
+      emitCli({
+        sessionId: route,
+        event: 'message.updated',
+        data: { info: userMsg('msg-1', native) },
+      });
+      expect(storage.getMessageInfo('msg-1')?.sessionID).toBe(native);
+
+      emitCli({
+        sessionId: child,
+        parentSessionId: route,
+        event: 'message.updated',
+        data: { info: userMsg('msg-1', child) },
+      });
+      expect(storage.getMessageInfo('msg-1')?.sessionID).toBe(native);
+      session.destroy();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
 });
 
 describe('remote session create and retry commands', () => {

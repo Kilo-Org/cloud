@@ -15,6 +15,7 @@ export type StorageVersions = {
   removalFloors: Map<string, Map<string, number>>;
   rowsByMessageKey: Map<string, Set<string>>;
   sessionsByMessageId: Map<string, Set<string>>;
+  knownSessionIds: Set<string>;
 };
 
 const MAX_REMOVAL_VERSIONS = 512;
@@ -29,6 +30,23 @@ export function rowVersionKey(messageKey: string, partId: string | undefined): s
   return partId === undefined ? messageKey : `${messageKey}\u0000${partId}`;
 }
 
+/**
+ * Resolve a session id to the canonical id already tracked for its logical
+ * session. Aliases then share row versions, tombstones, and eviction floors
+ * instead of maintaining independent histories under different keys.
+ */
+export function canonicalSessionId(
+  versions: StorageVersions,
+  sessionId: string,
+  matchesSessionId: (a: string, b: string) => boolean
+): string {
+  for (const known of versions.knownSessionIds) {
+    if (known === sessionId || matchesSessionId(known, sessionId)) return known;
+  }
+  versions.knownSessionIds.add(sessionId);
+  return sessionId;
+}
+
 export function createStorageVersions(): StorageVersions {
   return {
     rows: new Map(),
@@ -37,6 +55,7 @@ export function createStorageVersions(): StorageVersions {
     removalFloors: new Map(),
     rowsByMessageKey: new Map(),
     sessionsByMessageId: new Map(),
+    knownSessionIds: new Set(),
   };
 }
 

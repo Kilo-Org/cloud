@@ -1493,6 +1493,211 @@ describe('createChatProcessor', () => {
 
       expect(storage.getMessageInfo('msg-queued')).toBeUndefined();
     });
+
+    it('reconciles stored rows across configured session id aliases only', () => {
+      const storage = createMemoryStorage();
+      const aliases = new Set(['route-1', 'native-1']);
+      const processor = createChatProcessor(storage, {
+        isSameSessionId: (a, b) => a === b || (aliases.has(a) && aliases.has(b)),
+      });
+      storage.upsertMessage(makeUserMsg('msg-1', 'route-1'));
+      storage.upsertPart('msg-1', makeTextPart('part-1', 'msg-1', 'cached', 'route-1'));
+
+      expect(
+        processor.process({
+          type: 'message.updated',
+          info: makeUserMsg('msg-1', 'native-1'),
+        })
+      ).toBe(true);
+      expect(
+        processor.process({
+          type: 'message.part.updated',
+          part: makeTextPart('part-1', 'msg-1', 'live', 'native-1'),
+        })
+      ).toBe(true);
+      expect(storage.getMessageInfo('msg-1')?.sessionID).toBe('native-1');
+      expect((storage.getPart('msg-1', 'part-1') as Part & TextPart).text).toBe('live');
+
+      expect(
+        processor.process({
+          type: 'message.updated',
+          info: makeUserMsg('msg-1', 'other-1'),
+        })
+      ).toBe(false);
+      expect(storage.getMessageInfo('msg-1')?.sessionID).toBe('native-1');
+    });
+
+    it('shares version tracking across configured session id aliases', () => {
+      const storage = createMemoryStorage();
+      const aliases = new Set(['route-1', 'native-1']);
+      const processor = createChatProcessor(storage, {
+        isSameSessionId: (a, b) => a === b || (aliases.has(a) && aliases.has(b)),
+      });
+      const sourceId = 'workspace_root';
+
+      expect(
+        processor.process({
+          type: 'message.updated',
+          info: makeUserMsg('msg-1', 'route-1'),
+          version: { sourceId, eventId: 1, cursor: 10 },
+        })
+      ).toBe(true);
+      expect(
+        processor.process({
+          type: 'message.updated',
+          info: makeUserMsg('msg-1', 'native-1'),
+          version: { sourceId, eventId: 2, cursor: 5 },
+        })
+      ).toBe(false);
+      expect(storage.getMessageInfo('msg-1')?.sessionID).toBe('route-1');
+
+      expect(
+        processor.process({
+          type: 'message.part.updated',
+          part: makeTextPart('part-1', 'msg-1', 'live', 'native-1'),
+          version: { sourceId, eventId: 2, cursor: 20 },
+        })
+      ).toBe(true);
+      expect(
+        processor.process({
+          type: 'message.part.updated',
+          part: makeTextPart('part-1', 'msg-1', 'stale', 'route-1'),
+          version: { sourceId, eventId: 3, cursor: 15 },
+        })
+      ).toBe(false);
+      expect((storage.getPart('msg-1', 'part-1') as Part & TextPart).text).toBe('live');
+      expect(storageVersions.get(storage)?.sessionsByMessageId.get('msg-1')).toEqual(
+        new Set(['route-1'])
+      );
+    });
+
+    it('shares removal tombstones across configured session id aliases', () => {
+      const storage = createMemoryStorage();
+      const aliases = new Set(['route-1', 'native-1']);
+      const processor = createChatProcessor(storage, {
+        isSameSessionId: (a, b) => a === b || (aliases.has(a) && aliases.has(b)),
+      });
+      const sourceId = 'workspace_root';
+      processor.process({
+        type: 'message.updated',
+        info: makeUserMsg('msg-1', 'route-1'),
+        version: { sourceId, eventId: 1, cursor: 10 },
+      });
+      processor.process({
+        type: 'message.part.updated',
+        part: makeTextPart('part-1', 'msg-1', 'latest', 'route-1'),
+        version: { sourceId, eventId: 2, cursor: 20 },
+      });
+      expect(
+        processor.process({
+          type: 'message.removed',
+          sessionId: 'native-1',
+          messageId: 'msg-1',
+          version: { sourceId, eventId: 3, cursor: 40 },
+        })
+      ).toBe(true);
+      expect(storage.getMessageIds()).toEqual([]);
+
+      expect(
+        processor.process({
+          type: 'message.updated',
+          info: makeUserMsg('msg-1', 'route-1'),
+          version: { sourceId, eventId: 4, cursor: 35 },
+        })
+      ).toBe(false);
+      expect(
+        processor.process({
+          type: 'message.part.updated',
+          part: makeTextPart('part-1', 'msg-1', 'resurrected', 'native-1'),
+          version: { sourceId, eventId: 4, cursor: 35 },
+        })
+      ).toBe(false);
+      expect(storage.getMessageInfo('msg-1')).toBeUndefined();
+      expect(storage.getParts('msg-1')).toEqual([]);
+
+      expect(
+        processor.process({
+          type: 'message.updated',
+          info: makeUserMsg('msg-1', 'native-1'),
+          version: { sourceId, eventId: 4, cursor: 50 },
+        })
+      ).toBe(true);
+      expect(storage.getMessageInfo('msg-1')?.sessionID).toBe('native-1');
+    });
+
+    it('applies eviction floors to all aliases of a session', () => {
+      const storage = createMemoryStorage();
+      const aliases = new Set(['route-1', 'native-1']);
+      const processor = createChatProcessor(storage, {
+        isSameSessionId: (a, b) => a === b || (aliases.has(a) && aliases.has(b)),
+      });
+      const sourceId = 'workspace_root';
+      for (let i = 0; i < MAX_REMOVAL_VERSIONS * 2; i++) {
+        processor.process({
+          type: 'message.removed',
+          sessionId: i % 2 === 0 ? 'route-1' : 'native-1',
+          messageId: `removed-${i}`,
+          version: { sourceId, eventId: i + 1, cursor: i + 1 },
+        });
+      }
+      const versions = storageVersions.get(storage);
+      expect(versions?.removalFloors.size).toBe(1);
+      expect([...(versions?.removalFloors.values() ?? [])][0]?.get(sourceId)).toBe(
+        MAX_REMOVAL_VERSIONS
+      );
+
+      expect(
+        processor.process({
+          type: 'message.part.updated',
+          part: makeTextPart('part-0', 'msg-1', 'stale', 'native-1'),
+          version: { sourceId, eventId: 1, cursor: 1 },
+        })
+      ).toBe(false);
+      expect(
+        processor.process({
+          type: 'message.part.updated',
+          part: makeTextPart('part-0', 'msg-1', 'fresh', 'route-1'),
+          version: { sourceId, eventId: 1, cursor: MAX_REMOVAL_VERSIONS * 2 + 1 },
+        })
+      ).toBe(true);
+    });
+
+    it('reconciles queued synthesis and optimistic rows across session aliases', () => {
+      const storage = createMemoryStorage();
+      const aliases = new Set(['route-1', 'native-1']);
+      const processor = createChatProcessor(storage, {
+        isSameSessionId: (a, b) => a === b || (aliases.has(a) && aliases.has(b)),
+      });
+      const optimistic = createSyntheticUserMessage({
+        messageId: 'msg-1',
+        sessionId: 'route-1',
+        text: 'original',
+      });
+      storage.upsertMessage(optimistic.message);
+      storage.upsertPart('msg-1', optimistic.part);
+
+      processor.synthesizeQueuedUserMessage({
+        messageId: 'msg-1',
+        sessionId: 'native-1',
+        content: 'ignored',
+        createdAt: 100,
+      });
+      expect(storage.getMessageInfo('msg-1')).toMatchObject({
+        sessionID: 'route-1',
+        queuedAt: 100,
+        synthetic: true,
+      });
+      expect(storage.getParts('msg-1')).toEqual([optimistic.part]);
+
+      expect(
+        processor.process({
+          type: 'message.updated',
+          info: makeUserMsg('msg-1', 'native-1'),
+          version: { sourceId: 'workspace_root', eventId: 1, cursor: 10 },
+        })
+      ).toBe(true);
+      expect(storage.getMessageInfo('msg-1')).toEqual(makeUserMsg('msg-1', 'native-1'));
+    });
   });
 
   describe('sequential processing', () => {

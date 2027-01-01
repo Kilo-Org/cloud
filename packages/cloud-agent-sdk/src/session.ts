@@ -253,10 +253,19 @@ type CloudAgentSession = {
 
 function createCloudAgentSession(config: CloudAgentSessionConfig): CloudAgentSession {
   const storage = config.storage ?? createMemoryStorage();
+  const sessionIds = new Set<string>([config.kiloSessionId]);
+  const isSameSessionId = (a: string, b: string): boolean => {
+    if (a === b) return true;
+    const rootSessionId = serviceState.getSessionInfo()?.id;
+    const left = sessionIds.has(a) || a === rootSessionId;
+    const right = sessionIds.has(b) || b === rootSessionId;
+    return left && right;
+  };
 
   const chatProcessor = createChatProcessor(storage, {
     onToolAttachment: config.onToolAttachment,
     onFilePart: config.onFilePart,
+    isSameSessionId,
   });
 
   const serviceState = createServiceState({
@@ -270,7 +279,10 @@ function createCloudAgentSession(config: CloudAgentSessionConfig): CloudAgentSes
     onSuggestionAsked: config.onSuggestionAsked,
     onSuggestionResolved: config.onSuggestionResolved,
     onBranchChanged: config.onBranchChanged,
-    onSessionCreated: config.onSessionCreated,
+    onSessionCreated: info => {
+      if (info.parentID == null) sessionIds.add(info.id);
+      config.onSessionCreated?.(info);
+    },
     onSessionUpdated: config.onSessionUpdated,
     onMessageQueued: config.onMessageQueued,
     onMessageCanceled: config.onMessageCanceled,

@@ -11605,6 +11605,46 @@ describe('createSessionManager — paginated initial snapshot + loadOlderMessage
     mgr.destroy();
   });
 
+  it('replays rows across the active and reported root session ids without aliasing child sessions', async () => {
+    const route = kiloId('ses-route');
+    const native = kiloId('ses-native');
+    const child = kiloId('ses-child');
+    const rootInitial = makePageMessage('msg-1', route, 'initial');
+    const rootOlder = makePageMessage('msg-1', native, 'updated');
+    const childConflict = makePageMessage('msg-1', child, 'child');
+    const fetchSnapshotPage = createPageFetchMock(async (sessionId, options) => {
+      if (sessionId === child) {
+        return makePage({ kiloSessionId: child, messages: [childConflict] });
+      }
+      return options.cursor
+        ? makePage({ kiloSessionId: route, messages: [rootOlder], nextCursor: null })
+        : makePage({ kiloSessionId: route, messages: [rootInitial], nextCursor: 'cursor-A' });
+    });
+    const config = createMockConfig({ fetchSnapshotPage });
+    const mgr = createSessionManager(config);
+
+    await mgr.switchSession(route);
+    mockSessionCallbacks.onSessionCreated?.({ id: native });
+    await mgr.loadOlderMessages();
+
+    const rows = atomValue<StoredMessage[]>(config.store, mgr.atoms.messagesList);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.info.sessionID).toBe(native);
+    expect(rows[0]?.parts[0]).toMatchObject({ text: 'updated' });
+
+    await mgr.hydrateChildSession(child);
+    const afterChild = atomValue<StoredMessage[]>(config.store, mgr.atoms.messagesList);
+    expect(afterChild).toHaveLength(1);
+    expect(afterChild[0]?.info.sessionID).toBe(native);
+    expect(afterChild[0]?.parts[0]).toMatchObject({ text: 'updated' });
+    const getChildMessages = atomValue<(childSessionId: string) => StoredMessage[]>(
+      config.store,
+      mgr.atoms.childMessages
+    );
+    expect(getChildMessages(child)).toEqual([]);
+    mgr.destroy();
+  });
+
   it('loads the initial bounded page on switchSession and stores the cursor', async () => {
     const fetchSnapshotPage = createPageFetchMock(async () =>
       makePage({ kiloSessionId: 'ses-1', nextCursor: 'cursor-A', omittedItemCount: 2 })

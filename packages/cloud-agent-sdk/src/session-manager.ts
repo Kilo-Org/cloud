@@ -2051,9 +2051,14 @@ function createSessionManager(config: CreateSessionManagerConfig): SessionManage
     messages: SessionSnapshot['messages'],
     updateCursor?: number
   ): string[] {
+    const sessionIds = new Set<string>();
+    if (activeSessionId) sessionIds.add(activeSessionId);
+    const rootSessionId = store.get(rootSessionIdAtom);
+    if (rootSessionId) sessionIds.add(rootSessionId);
     const chatProcessor = createChatProcessor(storage, {
       onToolAttachment: config.onToolAttachment,
       onFilePart: config.onFilePart,
+      isSameSessionId: (a, b) => a === b || (sessionIds.has(a) && sessionIds.has(b)),
     });
     const version: ChatEventVersion | undefined =
       activeCloudSessionId && updateCursor !== undefined

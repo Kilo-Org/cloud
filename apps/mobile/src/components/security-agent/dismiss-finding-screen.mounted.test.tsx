@@ -21,7 +21,11 @@ import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
 import { setSignOutActive } from '@/lib/auth/sign-out-state';
 import { resetLeaveSettle } from '@/lib/navigation/leave-settle';
 import { type SecurityFinding } from '@/lib/security-agent';
-import { mapSecurityDismissOperationError } from '@/lib/security-agent-ledger';
+import {
+  mapSecurityDismissOperationError,
+  SECURITY_LEDGER_PERSISTENCE_FAILED_MESSAGE,
+  SECURITY_OPERATION_REPLAY_FAILED_MESSAGE,
+} from '@/lib/security-agent-ledger';
 import { ORGANIZATION_TRIAL_EXPIRED_MESSAGE } from '@/lib/server-error-copy';
 import { TRIAL_ENDED_BILLING_COPY_KEY, TRIAL_ENDED_COPY_KEY } from '@/lib/trial-refusal-copy';
 import { SettingsRecoveryStatus } from './settings-recovery-status';
@@ -699,6 +703,45 @@ describe('DismissFindingScreen dismissal CTA states', () => {
     }
   });
 
+  it('keeps the CTA live for a ledger replay failure in a non-English locale', async () => {
+    await i18n.changeLanguage('de');
+    try {
+      dismiss.isError = true;
+      dismiss.error = mapSecurityDismissOperationError(
+        new Error(SECURITY_OPERATION_REPLAY_FAILED_MESSAGE)
+      );
+      const root = renderScreen();
+      selectReason();
+
+      expect(doneDisabled()).toBe(false);
+      expect(renderedTexts(root.root)).toContain(i18n.t('securityAgent.mutations.replayFailed'));
+      expect(renderedTexts(root.root)).not.toContain(SECURITY_OPERATION_REPLAY_FAILED_MESSAGE);
+    } finally {
+      await i18n.changeLanguage('en');
+    }
+  });
+
+  it('keeps the CTA live for a keyed non-English replay-failure draft', async () => {
+    await i18n.changeLanguage('de');
+    try {
+      dismissDraft.draft = {
+        reason: 'not_used',
+        comment: '',
+        lastError: i18n.t('securityAgent.mutations.replayFailed'),
+        lastErrorKey: 'securityAgent.mutations.replayFailed',
+        retryable: false,
+      };
+
+      const root = renderScreen();
+      selectReason();
+
+      expect(doneDisabled()).toBe(false);
+      expect(renderedTexts(root.root)).toContain(i18n.t('securityAgent.mutations.replayFailed'));
+    } finally {
+      await i18n.changeLanguage('en');
+    }
+  });
+
   it.each([true, null] as const)(
     'disables the CTA for a terminal keyed draft with stale retryable=%s',
     staleRetryable => {
@@ -708,6 +751,24 @@ describe('DismissFindingScreen dismissal CTA states', () => {
         lastError: 'boom',
         lastErrorKey: 'securityAgent.mutations.actionBlocked',
         retryable: staleRetryable,
+      };
+
+      renderScreen();
+      selectReason();
+
+      expect(doneDisabled()).toBe(true);
+    }
+  );
+
+  it.each([SECURITY_LEDGER_PERSISTENCE_FAILED_MESSAGE, SECURITY_OPERATION_REPLAY_FAILED_MESSAGE])(
+    'keeps the CTA disabled for a terminal keyed draft carrying the stale retry marker %s',
+    staleMarker => {
+      dismissDraft.draft = {
+        reason: 'not_used',
+        comment: '',
+        lastError: staleMarker,
+        lastErrorKey: 'securityAgent.mutations.actionBlocked',
+        retryable: false,
       };
 
       renderScreen();

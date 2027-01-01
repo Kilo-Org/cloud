@@ -271,6 +271,20 @@ describe('model preferences client', () => {
     expect(request.signal?.aborted).toBe(true);
   });
 
+  it('calls the global fetch with the global receiver', async () => {
+    const calls = { count: 0, globalReceiver: false };
+    vi.stubGlobal('fetch', function fetchWithGlobalReceiver(this: unknown) {
+      calls.count += 1;
+      calls.globalReceiver = this === globalThis;
+      return Promise.resolve(favoritesEnvelope());
+    });
+    await expect(fetchModelPreferences(clientOpts())).resolves.toStrictEqual({
+      favorites: [],
+      lastSelected: null,
+    });
+    expect(calls).toStrictEqual({ count: 1, globalReceiver: true });
+  });
+
   it('classifies HTTP and tRPC auth failures as terminal', () => {
     expect(classify(401, null)).toBe('terminal');
     expect(classify(403, null)).toBe('terminal');

@@ -133,7 +133,10 @@ const createModelPreferencesClient = (credential: AccountCredential) => {
     apiBaseUrl: credential.apiBaseUrl,
     credential,
     fetch: async (input, init) => {
-      const response = await fetch(input, { ...init, signal: init?.signal ?? null });
+      const response = await globalThis.fetch(input, {
+        ...init,
+        signal: init?.signal ?? null,
+      });
       if (!response.ok) {
         observed.status = response.status;
       }

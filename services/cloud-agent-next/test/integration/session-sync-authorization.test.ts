@@ -804,10 +804,14 @@ describe('Session Sync descendant authorization', () => {
     expect(await f.service.authorizeUpload({ handle: f.handle, sessionID: childId })).toEqual({
       retryable: 'ownership_unproven',
     });
-    expect(calls).toEqual([
-      [f.kiloSessionId, childId],
-      [memberRoot, childId],
-    ]);
+    // The first probe batch runs concurrently, so its two calls may arrive in either order.
+    expect(calls).toHaveLength(2);
+    expect(calls).toEqual(
+      expect.arrayContaining([
+        [f.kiloSessionId, childId],
+        [memberRoot, childId],
+      ])
+    );
     expect(settleBudgets).toEqual([0, 0]);
     expect(warnings(warn)).toContainEqual({
       event: 'session_sync_upload_authorization_failed',
@@ -829,11 +833,15 @@ describe('Session Sync descendant authorization', () => {
     expect(await f.service.authorizeUpload({ handle: f.handle, sessionID: childId })).toEqual({
       retryable: 'ownership_unproven',
     });
-    expect(calls).toEqual([
-      [f.kiloSessionId, childId],
-      [memberRoot, childId],
-      [f.kiloSessionId, childId],
-    ]);
+    // The first probe batch runs concurrently, so its two calls may arrive in either order.
+    expect(calls).toHaveLength(3);
+    expect(calls.slice(0, 2)).toEqual(
+      expect.arrayContaining([
+        [f.kiloSessionId, childId],
+        [memberRoot, childId],
+      ])
+    );
+    expect(calls[2]).toEqual([f.kiloSessionId, childId]);
     expect(settleBudgets[0]).toBe(0);
     expect(settleBudgets[1]).toBe(0);
     expect(settleBudgets[2]).toBeGreaterThan(0);

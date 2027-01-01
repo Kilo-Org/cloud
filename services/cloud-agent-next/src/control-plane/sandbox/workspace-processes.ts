@@ -26,6 +26,7 @@ import {
   recordSandboxProcessSignal,
   recordSandboxProcessStart,
   type SandboxProcessDatabase,
+  type SandboxProcessListRecord,
   type SandboxProcessRecord,
   type SandboxProcessStatus,
 } from './sandbox-processes.js';
@@ -340,7 +341,7 @@ export class WorkspaceProcesses {
     return readSandboxProcess(this.db, processId);
   }
 
-  list(): SandboxProcessRecord[] {
+  list(): SandboxProcessListRecord[] {
     return listSandboxProcesses(this.db);
   }
 

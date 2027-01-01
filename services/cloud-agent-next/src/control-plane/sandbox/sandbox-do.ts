@@ -315,7 +315,11 @@ import {
   type WorkspaceSpecPayload,
   type WorkspaceSpecRecord,
 } from './workspace-spec.js';
-import { listSandboxProcesses, type SandboxProcessRecord } from './sandbox-processes.js';
+import {
+  listSandboxProcesses,
+  type SandboxProcessListRecord,
+  type SandboxProcessRecord,
+} from './sandbox-processes.js';
 import { V1Terminals } from './v1-terminals.js';
 import { networkSecretEnvironment } from '../../network-secrets/grants.js';
 import { WorkspaceIo } from './workspace-io.js';
@@ -3003,7 +3007,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     return this.processes.get(processId);
   }
 
-  async getWorkspaceProcesses(): Promise<SandboxProcessRecord[]> {
+  async getWorkspaceProcesses(): Promise<SandboxProcessListRecord[]> {
     await this.initialized;
     return this.processes.list();
   }
@@ -3123,7 +3127,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     runtime: WorkspaceRuntimeStatus;
     workspace: WorkspaceSpecRecord | null;
     persistence: 'durable' | 'ephemeral';
-    processes: SandboxProcessRecord[];
+    processes: SandboxProcessListRecord[];
   }> {
     await this.initialized;
     const snapshot = await this.getStatusSnapshot(null);

@@ -43,6 +43,9 @@ export type SandboxProcessRecord = {
   updatedAt: number;
 };
 
+/** A listed process omits `argv`, which the bounded list query does not select. */
+export type SandboxProcessListRecord = Omit<SandboxProcessRecord, 'argv'>;
+
 type SandboxProcessRow = typeof sandboxProcessesTable.$inferSelect;
 
 function toRecord(row: SandboxProcessRow): SandboxProcessRecord {
@@ -193,7 +196,7 @@ function findSandboxProcessByIdempotencyKey(
   return row === undefined ? null : projectSandboxProcessStart(row);
 }
 
-export function listSandboxProcesses(db: SandboxProcessDatabase): SandboxProcessRecord[] {
+export function listSandboxProcesses(db: SandboxProcessDatabase): SandboxProcessListRecord[] {
   return db
     .select({
       pid: sandboxProcessesTable.pid,
@@ -225,7 +228,6 @@ export function listSandboxProcesses(db: SandboxProcessDatabase): SandboxProcess
       pid: row.pid,
       idempotencyKey: row.idempotencyKey,
       requestSha256: row.requestSha256,
-      argv: [],
       cwd: row.cwd,
       status: row.status as SandboxProcessRecordState,
       allocationGeneration: row.allocationGeneration,

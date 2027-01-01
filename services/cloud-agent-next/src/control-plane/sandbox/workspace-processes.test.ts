@@ -885,6 +885,7 @@ describe('sandbox process narrow hot-path reads', () => {
     ).toBe(true);
 
     expect(listed.length).toBeLessThanOrEqual(200);
+    for (const record of listed) expect(record).not.toHaveProperty('argv');
     expect(listed.map(record => record.pid)).toContain('live-starting');
     expect(listed.map(record => record.pid)).toContain('live-running');
     expect(listed.map(record => record.pid)).not.toContain('term-0');

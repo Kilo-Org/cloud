@@ -1024,7 +1024,8 @@ async function updateEnvironmentInternal(
     await replacePlainVars(tx, input.environmentId, plainVars);
   }
 
-  // Name, allocation and network policy are not build inputs; they never advance the revision.
+  // Name, allocation and network-policy columns are not build inputs; the derived
+  // egress_required_hosts set is, so a change to it advances configuration_revision.
   // All column changes go into one UPDATE (none for a no-op edit).
   const updateValues = {
     ...(name !== undefined && name !== environment.name ? { name } : {}),
@@ -1725,8 +1726,8 @@ export async function loadEnvironmentForSession(
 
 /**
  * The current owner, revision and repositories of an environment, or null when
- * it no longer exists or its owning organization is deleted. Build admission
- * and publication recheck this before acting.
+ * it no longer exists, is a draft, or its owning organization is deleted. Build
+ * admission and publication recheck this before acting.
  */
 export async function readEnvironmentReference(
   db: Pick<WorkerDb, 'select'>,

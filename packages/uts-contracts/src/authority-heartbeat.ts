@@ -4,7 +4,10 @@ import { z } from 'zod';
 export const UTS_AUTHORITY_READINESS_HEARTBEAT_PATH = '/internal/authority/readiness/heartbeat';
 /** Internal route that checks whether the Web authority's readiness fence is fresh. */
 export const UTS_AUTHORITY_READINESS_CHECK_PATH = '/internal/authority/readiness/check';
-/** Nominal maximum window between the sender's clock and the `accept_by` cutoff it publishes. */
+/**
+ * Nominal heartbeat window budget before subtracting `UTS_WEB_HEARTBEAT_CLOCK_SKEW_MS` on each
+ * side; the sender publishes its primary DB clock plus the reduced window (14,500 ms).
+ */
 export const UTS_WEB_HEARTBEAT_MAX_WINDOW_MS = 15_000;
 /** Allowed clock skew added to the nominal window when the receiver judges a heartbeat. */
 export const UTS_WEB_HEARTBEAT_CLOCK_SKEW_MS = 250;

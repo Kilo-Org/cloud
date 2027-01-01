@@ -13,9 +13,9 @@ production releases per day.
 - Section 3 hot-path rows: "Verify an access token" and "Verify a PAT".
 - Section 3 limits: "PAT lookups", "Revocation feed" and "Cold start".
 - No budget or limit changes value. The values the code now states that the design did not (the
-  1-second key-set stale wait, the 1-second feed timeout, the retry backoffs, the 5-second future
-  head allowance, the 400 for a PAT without a client address) are logged as design changes p2-8
-  onward.
+  1-second key-set stale wait, the 2.5-second per-stage feed timeout, the retry backoffs, the
+  5-second future head allowance, the 400 for a PAT without a client address) are logged as design
+  changes p2-8 onward.
 
 ## 2. Network calls per request
 
@@ -26,9 +26,9 @@ feed and bootstrap caches, so a Worker with several of them still makes each cal
 | Path | Warm cache | Cache miss | Cold instance |
 |---|---|---|---|
 | STS token | 0 | Set older than 5 min: 1 key-set fetch, merged; the request waits for it, up to the 7.5 s timeout (an STS set never serves past its 5-minute lifetime). Unknown `kid`: at most 1 fetch per 5 min per set, cancelled requests included | 1 STS key-set fetch, in parallel with the UTS bootstrap when the service calls `warm` |
-| UTS token | 0 | UTS set older than 5 min: 1 key-set fetch, merged; the request waits at most 1 s when it holds a last good set with the `kid`, else up to the 7.5 s timeout. Unknown `kid` as for STS. Feed: when the signed head is at least 30 s old, the request waits for one merged refresh (head, plus the list only when its hash changed), at most 1 s | 1 bootstrap call (UTS key set, head and list in one answer), merged, in parallel with the STS key set. Without a bootstrap port: key set, then head, then list, in series |
+| UTS token | 0 | UTS set older than 5 min: 1 key-set fetch, merged; the request waits at most 1 s when it holds a last good set with the `kid`, else up to the 7.5 s timeout. Unknown `kid` as for STS. Feed: when the signed head is at least 30 s old, the request waits for one merged refresh (head, plus the list only when its hash changed), at most 2.5 s for a head-only refresh or 5 s when the list changed | 1 bootstrap call (UTS key set, head and list in one answer), merged, in parallel with the STS key set. Without a bootstrap port: key set, then head, then list, in series |
 | PAT | 0 on an in-instance hit | Instance miss: 1 shared-cache read, started in parallel with the key-set and feed reads; on a shared miss, 1 UTS lookup (merged per hash), then 1 shared-cache write after the response | Bootstrap (as above) in parallel with the hash and the shared-cache read, then the lookup path |
-| Record check (`checkBrowserSession`, `checkUtsTokenRecord`) | 0: validation, then set and map lookups on the held feed copy; no SQL, no signer call | Only the refreshes the PAT path already makes, merged with `verify`'s: the UTS key set as for a known `kid` (the feed head verifies under its keys), and the feed (a background head fetch 10 s after the last fetch; once the head is at least 30 s old, one merged refresh the check waits for, at most 1 s). A malformed record makes none | As for a UTS token: the bootstrap call, or the UTS key set, then head and list |
+| Record check (`checkBrowserSession`, `checkUtsTokenRecord`) | 0: validation, then set and map lookups on the held feed copy; no SQL, no signer call | Only the refreshes the PAT path already makes, merged with `verify`'s: the UTS key set as for a known `kid` (the feed head verifies under its keys), and the feed (a background head fetch 10 s after the last fetch; once the head is at least 30 s old, one merged refresh the check waits for, at most 2.5 s for a head-only refresh or 5 s when the list changed). A malformed record makes none | As for a UTS token: the bootstrap call, or the UTS key set, then head and list |
 
 ## 3. Background fetches per isolate, and totals
 
@@ -85,7 +85,7 @@ so cancelling requests cannot raise any rate below.
 | UTS key set, last good set serving (up to 24 h), every answer past the refresh point, or a held set past its 24-hour limit | 5, 10, 20, 40, 60, 60 … s, each ±20 %; the count restarts only after a success | 1/min, after about 2 min | 83/s | 37/s |
 | STS key set, set expired (it never serves past 5 min, so STS routes get 503) | 5 s ±20 % | 12/min | 1,000/s | 440/s |
 | Either key set, cold isolate (no set) | 5 s ±20 % | 12/min | only cold isolates | only cold instances |
-| Revocation feed, copy serving short tokens (head up to 10 min) | 5, 10, 20, 30, 30 … s | 2/min, after about 1 min | 167/s | 73/s |
+| Revocation feed, copy serving short tokens (head up to 55 s) | 5, 10, 20, 30, 30 … s | 2/min, after about 1 min | 167/s | 73/s |
 | Bootstrap, cold isolate | 5 s default; HTTPS 429/503 can request 1–60 s | 12/min at the default | only cold isolates | only cold instances |
 
 A UTS outage longer than 24 hours keeps the 60 s cadence: once the held set passes its limit,
@@ -123,7 +123,8 @@ in-flight work finishes and Active CPU only while code runs
   6.5 refreshes/min × 50 ms = 0.33 s per minute per instance, so 715 instance-seconds per minute
   (about 12 instance-hours per hour) at 2,200 instances, times the configured memory. At peak an
   instance serves concurrent requests, so most refreshes overlap billed time already and add none.
-  A refresh's wall time is capped at 1 s (feed) or 7.5 s (key set).
+  A refresh's wall time is capped at 2.5 s for a head-only feed refresh or 5 s when a changed list
+  is fetched, or 7.5 s for a key set.
 
 ## 6. PAT load on UTS
 
@@ -148,7 +149,8 @@ in-flight work finishes and Active CPU only while code runs
   while cached and stale entries keep working.
 - **Feed after the lookup.** The PAT decision reads the feed again after the lookup; that read is
   in memory unless the head is at least 30 s old at that point; a PAT request can therefore wait for
-  two feed refreshes (at most 2 s), one on each side of the lookup.
+  two feed refreshes (at most 5 s head-only, or 10 s if both observe changed lists), one on each
+  side of the lookup.
 - **Shared cache.** Each instance miss costs 1 shared-cache read; each UTS answer (found or not
   found) costs 1 shared-cache write. Writes therefore equal the UTS lookup rate above. A read, its
   key provider included, that has not answered within 1 s counts as a miss, so a slow cache adds
@@ -189,7 +191,7 @@ signature.
 
 | Structure | Bound | Size |
 |---|---|---|
-| PAT instance entries | 10,000, oldest first; a "no such PAT" entry can push out a positive one (a flood of random PATs at over 333 per second per instance, from 17 or more addresses, churns it; an evicted positive PAT then costs one shared-cache read, not a UTS lookup) | about 4 MB |
+| PAT instance entries | Found and "no such credential" entries are held in separate maps, each bounded at 10,000 oldest first, so a flood of unknown hashes cannot push out a found entry | about 4 MB each (at most about 8 MB combined) |
 | PAT failures | 10,000, oldest first (an evicted hash may be looked up again before its retry time, within its address's limit and the pending bound); each lives at most 62 s | about 1 MB |
 | Pending PAT lookups | 1,000 per instance; the ones past their 5 s timeout are failed and dropped before a new one starts | 100 B each |
 | Per-address windows | 10,000, oldest first (an evicted address starts a new window) | about 1 MB |
@@ -197,7 +199,7 @@ signature.
 | Key sets | one per issuer: about 34 `CryptoKey`s for UTS (16 signers × current and next, plus feed keys), a few for STS | negligible |
 | Feed list | one parsed copy; at 200,000 clients about 2,800 entries | about 0.3 MB |
 
-Total under 8 MB, against the 128 MB Worker isolate limit.
+Total under 12 MB, against the 128 MB Worker isolate limit.
 
 **CPU per verify [E]:**
 
@@ -213,8 +215,10 @@ Total under 8 MB, against the 128 MB Worker isolate limit.
 ## 9. What this PR does not add
 
 No SQL statement, Durable Object hop, database connection, audit row, queue message or deploy.
-The library has no caller yet: the network calls above start when a service adopts it, through the
-ports phase 3 implements.
+The library has active workspace callers (`apps/web`, `packages/web-shared` and
+`apps/ai-gateway-secure-proxy`) built through the implemented transport ports
+(`httpJwksSource`, `httpsFeedSources`/`feedReaderSources`, bootstrap, PAT lookup and shared-cache
+ports); the network calls above describe their request paths.
 
 The record checks add no I/O of their own: a warm check reads only the held feed copy, and its
 refreshes are the ones the feed and key-set caches already make for `verify`, merged with them.

@@ -22,10 +22,44 @@ interface StatementCache {
   released: boolean;
 }
 
+/** `close` is newer than the oldest Node this package supports, so it is optional. */
+interface ClosableStatement {
+  readonly all: StatementSync['all'];
+  close?: () => void;
+}
+
+const closeStatement = (statement: StatementSync): void => {
+  const closable: ClosableStatement = statement;
+  closable.close?.();
+};
+
+/** Moves a statement to the most recent position, preparing it for eviction last. */
+const touch = (cache: StatementCache, sql: string, statement: StatementSync): StatementSync => {
+  cache.statements.delete(sql);
+  cache.statements.set(sql, statement);
+  return statement;
+};
+
+/** Drops and closes the oldest statement once the cache is over its cap. */
+const evictOldest = (statements: Map<string, StatementSync>): void => {
+  if (statements.size <= MAX_STATEMENTS) {
+    return;
+  }
+  const oldest = statements.keys().next().value;
+  if (oldest === undefined) {
+    return;
+  }
+  const statement = statements.get(oldest);
+  statements.delete(oldest);
+  if (statement !== undefined) {
+    closeStatement(statement);
+  }
+};
+
 /**
  * Prepares each SQL text once and keeps it for the next call. A hit becomes
- * the most recent entry; at the cap the oldest entry is dropped. After release
- * a statement is prepared fresh for the call and never retained.
+ * the most recent entry; at the cap the oldest entry is closed and dropped.
+ * After release a statement is prepared fresh for the call and never retained.
  */
 const statementFor = (
   cache: StatementCache,
@@ -34,19 +68,12 @@ const statementFor = (
 ): StatementSync => {
   const held = cache.statements.get(sql);
   if (held !== undefined) {
-    cache.statements.delete(sql);
-    cache.statements.set(sql, held);
-    return held;
+    return touch(cache, sql, held);
   }
   const prepared = database.prepare(sql);
   if (!cache.released) {
-    if (cache.statements.size >= MAX_STATEMENTS) {
-      const oldest = cache.statements.keys().next().value;
-      if (oldest !== undefined) {
-        cache.statements.delete(oldest);
-      }
-    }
     cache.statements.set(sql, prepared);
+    evictOldest(cache.statements);
   }
   return prepared;
 };
@@ -63,6 +90,26 @@ const statementFor = (
 const rowsOf = (statement: StatementSync, params: readonly SqlValue[]): unknown[][] =>
   statement.all(...params).map(Object.values);
 
+const runStatement = (
+  statement: StatementSync,
+  params: readonly SqlValue[],
+  method: SqlMethod
+): { readonly rows: unknown[] } => {
+  if (method === 'run') {
+    statement.run(...params);
+    return { rows: [] };
+  }
+  const rows = rowsOf(statement, params);
+  return { rows: method === 'get' ? (rows[0] ?? []) : rows };
+};
+
+const closeAll = (statements: Map<string, StatementSync>): void => {
+  for (const statement of statements.values()) {
+    closeStatement(statement);
+  }
+  statements.clear();
+};
+
 /**
  * Adapts a database to the driver seam.
  *
@@ -70,25 +117,26 @@ const rowsOf = (statement: StatementSync, params: readonly SqlValue[]): unknown[
  * row, through `all` and a `limit`, so the shape drizzle wants back from a
  * missing `get` is never asked for.
  *
- * A statement that throws is dropped from the cache: a failed run can leave it
- * in a state the next call cannot trust, so the retry prepares its own. The
- * database belongs to the caller and is never closed here.
+ * A statement that throws is dropped from the cache and closed: a failed run
+ * can leave it in a state the next call cannot trust, so the retry prepares its
+ * own. The database belongs to the caller and is never closed here.
  */
 const nodeDriver = (database: DatabaseSync): SqlDriver => {
   const cache: StatementCache = { statements: new Map(), released: false };
 
   const driver = (sql: string, params: readonly SqlValue[], method: SqlMethod) => {
     const statement = statementFor(cache, database, sql);
+    let failed = false;
     try {
-      if (method === 'run') {
-        statement.run(...params);
-        return Promise.resolve({ rows: [] });
-      }
-      const rows = rowsOf(statement, params);
-      return Promise.resolve({ rows: method === 'get' ? (rows[0] ?? []) : rows });
+      return Promise.resolve(runStatement(statement, params, method));
     } catch (error) {
+      failed = true;
       cache.statements.delete(sql);
       throw error;
+    } finally {
+      if (failed || cache.released) {
+        closeStatement(statement);
+      }
     }
   };
 
@@ -96,7 +144,7 @@ const nodeDriver = (database: DatabaseSync): SqlDriver => {
     handle: database,
     close: () => {
       cache.released = true;
-      cache.statements.clear();
+      closeAll(cache.statements);
       return Promise.resolve();
     },
   });

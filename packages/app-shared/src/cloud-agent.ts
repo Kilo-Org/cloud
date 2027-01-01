@@ -228,16 +228,6 @@ export function isComputeRunActive(run: { stoppedAt: string | null }): boolean {
   return run.stoppedAt === null;
 }
 
-/** The stable failure-responsibility taxonomy shared across services. */
-export const CLOUD_AGENT_FAILURE_RESPONSIBILITIES = [
-  'platform',
-  'provider',
-  'user',
-  'unknown',
-] as const;
-
-export type CloudAgentFailureResponsibility = (typeof CLOUD_AGENT_FAILURE_RESPONSIBILITIES)[number];
-
 /**
  * Canonical bounds for the slash-command catalog shared by the remote CLI
  * parser and the cloud-agent wrapper that bounds its own catalog.
@@ -278,7 +268,9 @@ export type SlashCommandCatalogStatus = {
 
 export * from './active-session';
 export * from './cloud-agent-attachments';
+export * from './cloud-agent-child-callback';
 export * from './cloud-agent-commits';
+export * from './cloud-agent-failure-contracts';
 export * from './pr-observations';
 export * from './sandbox-presentation';
 export * from './session-associated-pr';

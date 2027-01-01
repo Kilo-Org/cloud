@@ -11,6 +11,7 @@ import {
   RUNTIME_SKILLS_CACHE_WALK_MAX_DIR_ENTRIES,
   RUNTIME_SKILLS_CACHE_WALK_MAX_TOTAL_ENTRIES,
   invalidateRuntimeSkillsPnpmCache,
+  waitForRuntimeSkillsPnpmCacheMaintenance,
   writeRuntimeSkills,
 } from './runtime-skills.js';
 import type { ExecResult, ProcessOptions } from './utils.js';
@@ -36,15 +37,8 @@ async function captureRejection(promise: Promise<unknown>): Promise<unknown> {
   );
 }
 
-async function waitForCondition(condition: () => boolean, timeoutMs = 2_000): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  while (!condition() && Date.now() < deadline) {
-    await new Promise(resolve => setTimeout(resolve, 10));
-  }
-}
-
-async function expectKeptAfterMaintenance(target: string): Promise<void> {
-  await waitForCondition(() => !existsSync(target), 200);
+async function expectKeptAfterMaintenance(cacheDir: string, target: string): Promise<void> {
+  await waitForRuntimeSkillsPnpmCacheMaintenance(cacheDir);
   expect(existsSync(target)).toBe(true);
 }
 
@@ -459,7 +453,7 @@ describe('skills.sh container installation', () => {
       );
       expect(error).toMatchObject({ message: 'temp cleanup failed' });
       expect(failedCleanup).toBeDefined();
-      await waitForCondition(() => !existsSync(expired));
+      await waitForRuntimeSkillsPnpmCacheMaintenance(cacheDir);
       expect(existsSync(expired)).toBe(false);
     } finally {
       rmSpy.mockRestore();
@@ -713,7 +707,7 @@ describe('skills.sh container installation', () => {
         pnpmCacheDir: cacheDir,
         pnpmCacheTtlMs: 60 * 60 * 1_000,
       });
-      await waitForCondition(() => !existsSync(expired));
+      await waitForRuntimeSkillsPnpmCacheMaintenance(cacheDir);
       expect(existsSync(expired)).toBe(false);
       expect(existsSync(recent)).toBe(true);
 
@@ -731,7 +725,7 @@ describe('skills.sh container installation', () => {
         pnpmCacheMaxBytes: 10,
         pnpmCacheTtlMs: 24 * 60 * 60 * 1_000,
       });
-      await waitForCondition(() => !existsSync(older));
+      await waitForRuntimeSkillsPnpmCacheMaintenance(cacheDir);
       const remaining = await Promise.all(
         (await fs.readdir(cacheDir)).map(
           async name => (await fs.stat(path.join(cacheDir, name))).size
@@ -772,7 +766,7 @@ describe('skills.sh container installation', () => {
         pnpmCacheDir: cacheDir,
         pnpmCacheTtlMs: 24 * 60 * 60 * 1_000,
       });
-      await waitForCondition(() => !existsSync(staleEntry));
+      await waitForRuntimeSkillsPnpmCacheMaintenance(cacheDir);
       expect(existsSync(staleEntry)).toBe(false);
       expect(existsSync(freshEntry)).toBe(true);
       expect(await fs.readFile(freshManifest, 'utf8')).toBe('fresh');
@@ -906,7 +900,7 @@ describe('skills.sh container installation', () => {
       expect(outcome).toBe('installed');
       expect(existsSync(expired)).toBe(true);
       releaseMaintenance.resolve();
-      await waitForCondition(() => !existsSync(expired));
+      await waitForRuntimeSkillsPnpmCacheMaintenance(cacheDir);
       expect(existsSync(expired)).toBe(false);
     } finally {
       releaseMaintenance.resolve();
@@ -1033,7 +1027,7 @@ describe('skills.sh container installation', () => {
       closePinnedDescriptor(cacheFd);
       cacheFdClosed = true;
       releaseMaintenance.resolve();
-      await waitForCondition(() => !existsSync(expired));
+      await waitForRuntimeSkillsPnpmCacheMaintenance(cacheDir);
       expect(existsSync(expired)).toBe(false);
     } finally {
       releaseMaintenance.resolve();
@@ -1077,12 +1071,7 @@ describe('skills.sh container installation', () => {
           return success;
         },
       });
-      await waitForCondition(
-        () =>
-          !existsSync(path.join(cacheDir, 'nested-old')) &&
-          !existsSync(path.join(cacheDir, 'empty-expired')) &&
-          !existsSync(namedLink)
-      );
+      await waitForRuntimeSkillsPnpmCacheMaintenance(cacheDir);
       expect(existsSync(path.join(cacheDir, 'nested-old'))).toBe(false);
       expect(existsSync(path.join(cacheDir, 'empty-expired'))).toBe(false);
       expect(existsSync(namedLink)).toBe(false);
@@ -1120,7 +1109,7 @@ describe('skills.sh container installation', () => {
           return success;
         },
       });
-      await expectKeptAfterMaintenance(expired);
+      await expectKeptAfterMaintenance(cacheDir, expired);
     } finally {
       closePinnedDescriptor(cacheFd);
       await fs.rm(root, { recursive: true, force: true });
@@ -1148,7 +1137,7 @@ describe('skills.sh container installation', () => {
           return success;
         },
       });
-      await expectKeptAfterMaintenance(expired);
+      await expectKeptAfterMaintenance(cacheDir, expired);
     } finally {
       await fs.rm(root, { recursive: true, force: true });
     }
@@ -1211,7 +1200,7 @@ describe('skills.sh container installation', () => {
           return success;
         },
       });
-      await expectKeptAfterMaintenance(movedItem);
+      await expectKeptAfterMaintenance(cacheDir, movedItem);
       expect(existsSync(outsideItem)).toBe(true);
     } finally {
       lstatSyncSpy.mockRestore();
@@ -1247,7 +1236,7 @@ describe('skills.sh container installation', () => {
           return success;
         },
       });
-      await expectKeptAfterMaintenance(expired);
+      await expectKeptAfterMaintenance(cacheDir, expired);
       expect(fsSync.lstatSync(containerLink).isSymbolicLink()).toBe(true);
       expect(existsSync(outsideKeep)).toBe(true);
     } finally {
@@ -1279,7 +1268,7 @@ describe('skills.sh container installation', () => {
           return success;
         },
       });
-      await expectKeptAfterMaintenance(expired);
+      await expectKeptAfterMaintenance(cacheDir, expired);
       expect(existsSync(deep)).toBe(true);
     } finally {
       await fs.rm(root, { recursive: true, force: true });
@@ -1296,10 +1285,13 @@ describe('skills.sh container installation', () => {
     await fs.writeFile(expired, 'old');
     const old = new Date(Date.now() - 48 * 60 * 60 * 1_000);
     await fs.utimes(expired, old, old);
-    const names = Array.from(
-      { length: RUNTIME_SKILLS_CACHE_WALK_MAX_DIR_ENTRIES + 1 },
-      (_, index) => `entry-${index}`
-    );
+    const names = [
+      'expired.bin',
+      ...Array.from(
+        { length: RUNTIME_SKILLS_CACHE_WALK_MAX_DIR_ENTRIES },
+        (_, index) => `entry-${index}`
+      ),
+    ];
     const originalOpendir = fs.opendir.bind(fs);
     const opendirSpy = spyOn(fs, 'opendir').mockImplementation(((
       ...args: unknown[]
@@ -1318,7 +1310,7 @@ describe('skills.sh container installation', () => {
           return success;
         },
       });
-      await expectKeptAfterMaintenance(expired);
+      await expectKeptAfterMaintenance(cacheDir, expired);
     } finally {
       opendirSpy.mockRestore();
       await fs.rm(root, { recursive: true, force: true });
@@ -1340,6 +1332,7 @@ describe('skills.sh container installation', () => {
         RUNTIME_SKILLS_CACHE_WALK_MAX_TOTAL_ENTRIES / RUNTIME_SKILLS_CACHE_WALK_MAX_DIR_ENTRIES
       ) + 1;
     const directoryNames = Array.from({ length: directoryCount }, (_, index) => `dir-${index}`);
+    const rootNames = ['expired.bin', ...directoryNames];
     const directoryPaths = directoryNames.map(name => path.join(cacheDir, name));
     for (const directoryPath of directoryPaths) await fs.mkdir(directoryPath);
     const entryNames = Array.from(
@@ -1351,7 +1344,7 @@ describe('skills.sh container installation', () => {
       ...args: unknown[]
     ): Promise<unknown> => {
       if (descriptorMatchesPath(args[0], cacheDir)) {
-        return Promise.resolve(syntheticDirectory(directoryNames));
+        return Promise.resolve(syntheticDirectory(rootNames));
       }
       for (const directoryPath of directoryPaths) {
         if (descriptorMatchesPath(args[0], directoryPath)) {
@@ -1369,7 +1362,7 @@ describe('skills.sh container installation', () => {
           return success;
         },
       });
-      await expectKeptAfterMaintenance(expired);
+      await expectKeptAfterMaintenance(cacheDir, expired);
     } finally {
       opendirSpy.mockRestore();
       await fs.rm(root, { recursive: true, force: true });
@@ -1419,7 +1412,7 @@ describe('skills.sh container installation', () => {
           return success;
         },
       });
-      await waitForCondition(() => !existsSync(expired) && !existsSync(unreadable));
+      await waitForRuntimeSkillsPnpmCacheMaintenance(cacheDir);
       expect(existsSync(expired)).toBe(false);
       expect(existsSync(unreadable)).toBe(false);
       expect(existsSync(skipMe)).toBe(true);
@@ -1522,7 +1515,7 @@ describe('skills.sh container installation', () => {
           return success;
         },
       });
-      await waitForCondition(() => !existsSync(expired));
+      await waitForRuntimeSkillsPnpmCacheMaintenance(cacheDir);
       expect(maxInFlight).toBeGreaterThan(1);
       expect(maxInFlight).toBeLessThanOrEqual(RUNTIME_SKILLS_CACHE_WALK_CONCURRENCY);
       expect(opendirCalls.size).toBeGreaterThan(0);
@@ -1535,6 +1528,114 @@ describe('skills.sh container installation', () => {
       restoreLstat();
       opendirSpy.mockRestore();
       await invalidateRuntimeSkillsPnpmCache(cacheDir);
+      await fs.rm(home, { recursive: true, force: true });
+      await fs.rm(cacheDir, { recursive: true, force: true });
+    }
+  });
+
+  it('tolerates cache directory read failures while pruning remaining entries', async () => {
+    const home = await fs.mkdtemp(path.join(os.tmpdir(), 'runtime-skills-cache-read-'));
+    const cacheDir = await fs.mkdtemp(path.join(os.tmpdir(), 'runtime-skills-cache-'));
+    const broken = path.join(cacheDir, 'broken');
+    const expired = path.join(cacheDir, 'expired.bin');
+    await fs.mkdir(broken);
+    await fs.writeFile(expired, 'old');
+    const old = new Date(Date.now() - 48 * 60 * 60 * 1_000);
+    await fs.utimes(expired, old, old);
+    const originalOpendir = fs.opendir.bind(fs);
+    const opendirSpy = spyOn(fs, 'opendir').mockImplementation(((
+      ...args: unknown[]
+    ): Promise<unknown> => {
+      if (descriptorMatchesPath(args[0], broken)) {
+        return Promise.resolve({
+          async read() {
+            throw new Error('read failed');
+          },
+          async close() {
+            return undefined;
+          },
+        });
+      }
+      return Reflect.apply(originalOpendir, fs, args) as Promise<unknown>;
+    }) as unknown as typeof fs.opendir);
+    try {
+      await writeRuntimeSkills(home, [{ name: 'first', source: 'acme/first' }], {
+        pnpmCacheDir: cacheDir,
+        pnpmCacheTtlMs: 60 * 60 * 1_000,
+        run: async (_command, args, options) => {
+          await installNamedFixture(options, args[5]);
+          return success;
+        },
+      });
+      await waitForRuntimeSkillsPnpmCacheMaintenance(cacheDir);
+      expect(existsSync(expired)).toBe(false);
+      expect(existsSync(broken)).toBe(true);
+    } finally {
+      opendirSpy.mockRestore();
+      await fs.rm(home, { recursive: true, force: true });
+      await fs.rm(cacheDir, { recursive: true, force: true });
+    }
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'prunes cache entries whose names contain a backslash',
+    async () => {
+      const home = await fs.mkdtemp(path.join(os.tmpdir(), 'runtime-skills-cache-backslash-'));
+      const cacheDir = await fs.mkdtemp(path.join(os.tmpdir(), 'runtime-skills-cache-'));
+      const entry = path.join(cacheDir, 'legacy\\entry.bin');
+      await fs.writeFile(entry, 'old');
+      const old = new Date(Date.now() - 48 * 60 * 60 * 1_000);
+      await fs.utimes(entry, old, old);
+      try {
+        await writeRuntimeSkills(home, [{ name: 'first', source: 'acme/first' }], {
+          pnpmCacheDir: cacheDir,
+          pnpmCacheTtlMs: 60 * 60 * 1_000,
+          run: async (_command, args, options) => {
+            await installNamedFixture(options, args[5]);
+            return success;
+          },
+        });
+        await waitForRuntimeSkillsPnpmCacheMaintenance(cacheDir);
+        expect(existsSync(entry)).toBe(false);
+      } finally {
+        await fs.rm(home, { recursive: true, force: true });
+        await fs.rm(cacheDir, { recursive: true, force: true });
+      }
+    }
+  );
+
+  it('stops cache pruning when the directory descriptor limit is reached', async () => {
+    const home = await fs.mkdtemp(path.join(os.tmpdir(), 'runtime-skills-cache-emfile-'));
+    const cacheDir = await fs.mkdtemp(path.join(os.tmpdir(), 'runtime-skills-cache-'));
+    const limitDir = path.join(cacheDir, 'limit-dir');
+    const expired = path.join(cacheDir, 'expired.bin');
+    await fs.mkdir(limitDir);
+    await fs.writeFile(expired, 'old');
+    const old = new Date(Date.now() - 48 * 60 * 60 * 1_000);
+    await fs.utimes(expired, old, old);
+    const originalOpendir = fs.opendir.bind(fs);
+    const opendirSpy = spyOn(fs, 'opendir').mockImplementation(((
+      ...args: unknown[]
+    ): Promise<unknown> => {
+      if (descriptorMatchesPath(args[0], limitDir)) {
+        return Promise.reject(Object.assign(new Error('too many open files'), { code: 'EMFILE' }));
+      }
+      return Reflect.apply(originalOpendir, fs, args) as Promise<unknown>;
+    }) as unknown as typeof fs.opendir);
+    try {
+      await writeRuntimeSkills(home, [{ name: 'first', source: 'acme/first' }], {
+        pnpmCacheDir: cacheDir,
+        pnpmCacheTtlMs: 60 * 60 * 1_000,
+        run: async (_command, args, options) => {
+          await installNamedFixture(options, args[5]);
+          return success;
+        },
+      });
+      await waitForRuntimeSkillsPnpmCacheMaintenance(cacheDir);
+      expect(existsSync(expired)).toBe(true);
+      expect(existsSync(limitDir)).toBe(true);
+    } finally {
+      opendirSpy.mockRestore();
       await fs.rm(home, { recursive: true, force: true });
       await fs.rm(cacheDir, { recursive: true, force: true });
     }

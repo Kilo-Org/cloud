@@ -164,8 +164,7 @@ function createCacheWalkRunner(concurrency: number): {
   run: () => Promise<void>;
   isAborted: () => boolean;
 } {
-  const queue: Array<CacheWalkTask | undefined> = [];
-  let nextIndex = 0;
+  const queue: CacheWalkTask[] = [];
   let active = 0;
   let failed = false;
   let failure: unknown;
@@ -175,10 +174,8 @@ function createCacheWalkRunner(concurrency: number): {
     for (const resolve of pending) resolve();
   };
   const cancelPending = (): void => {
-    while (nextIndex < queue.length) {
-      const task = queue[nextIndex];
-      queue[nextIndex] = undefined;
-      nextIndex++;
+    while (queue.length > 0) {
+      const task = queue.pop();
       task?.cancel?.();
     }
   };
@@ -193,10 +190,8 @@ function createCacheWalkRunner(concurrency: number): {
   const run = async (): Promise<void> => {
     const worker = async (): Promise<void> => {
       for (;;) {
-        if (nextIndex < queue.length) {
-          const task = queue[nextIndex];
-          queue[nextIndex] = undefined;
-          nextIndex++;
+        if (!failed && queue.length > 0) {
+          const task = queue.pop();
           active++;
           try {
             if (task !== undefined) await task.run();
@@ -235,10 +230,20 @@ function isValidCacheChildName(name: string): boolean {
     name.length > 0 &&
     name !== '.' &&
     name !== '..' &&
-    !name.includes('/') &&
-    !name.includes('\\') &&
-    !name.includes('\0')
+    !name.includes(path.sep) &&
+    !name.includes('\0') &&
+    (path.sep !== '\\' || !name.includes('/'))
   );
+}
+
+function nodeErrorCode(error: unknown): string | null {
+  return error instanceof Error && 'code' in error && typeof error.code === 'string'
+    ? error.code
+    : null;
+}
+
+function isDescriptorLimitCode(code: string | null): boolean {
+  return code === 'EMFILE' || code === 'ENFILE';
 }
 
 async function collectCacheEntries(rootFd: number): Promise<CacheEntry[]> {
@@ -352,6 +357,9 @@ async function collectCacheEntries(rootFd: number): Promise<CacheEntry[]> {
             if (expected.isSymbolicLink() || opened.code === 'ELOOP') {
               abortWalk('Refusing linked cache container');
             }
+            if (isDescriptorLimitCode(opened.code)) {
+              abortWalk('Cache directory descriptor limit reached');
+            }
             if (opened.code === 'ENOTDIR') {
               if (expected.isDirectory()) abortWalk('Cache container identity changed');
               addNode(relativePath, null, expected);
@@ -392,7 +400,12 @@ async function collectCacheEntries(rootFd: number): Promise<CacheEntry[]> {
         let childRef: CacheDirRef | undefined;
         try {
           const result = lstatPinnedChildAt(parentRef.fd, name);
-          if (!result.ok) return;
+          if (!result.ok) {
+            if (isDescriptorLimitCode(result.code)) {
+              abortWalk('Cache directory descriptor limit reached');
+            }
+            return;
+          }
           const info = result.stat;
           const nodeIndex = addNode(
             parentNode === null ? relativePath : undefined,
@@ -405,6 +418,9 @@ async function collectCacheEntries(rootFd: number): Promise<CacheEntry[]> {
           if (!opened.ok) {
             if (opened.code === 'ELOOP' || opened.code === 'ENOTDIR') {
               abortWalk('Refusing linked cache directory');
+            }
+            if (isDescriptorLimitCode(opened.code)) {
+              abortWalk('Cache directory descriptor limit reached');
             }
             return;
           }
@@ -426,13 +442,18 @@ async function collectCacheEntries(rootFd: number): Promise<CacheEntry[]> {
     relativePath: string,
     depth: number
   ): Promise<void> {
-    const directory = await fs.opendir(pinnedDescriptorPath(ref.fd)).catch(() => undefined);
+    const directory = await fs.opendir(pinnedDescriptorPath(ref.fd)).catch((error: unknown) => {
+      if (isDescriptorLimitCode(nodeErrorCode(error))) {
+        abortWalk('Cache directory descriptor limit reached');
+      }
+      return undefined;
+    });
     if (directory === undefined) return;
     const perDirectory = { count: 0 };
     try {
       for (;;) {
         if (runner.isAborted()) return;
-        const entry = await directory.read();
+        const entry = await directory.read().catch(() => null);
         if (entry === null) return;
         const name = entry.name;
         if (!isValidCacheChildName(name)) abortWalk('Invalid cache entry name');
@@ -449,13 +470,18 @@ async function collectCacheEntries(rootFd: number): Promise<CacheEntry[]> {
     relativePath: string,
     depth: number
   ): Promise<void> {
-    const directory = await fs.opendir(pinnedDescriptorPath(ref.fd)).catch(() => undefined);
+    const directory = await fs.opendir(pinnedDescriptorPath(ref.fd)).catch((error: unknown) => {
+      if (isDescriptorLimitCode(nodeErrorCode(error))) {
+        abortWalk('Cache directory descriptor limit reached');
+      }
+      return undefined;
+    });
     if (directory === undefined) return;
     const perDirectory = { count: 0 };
     try {
       for (;;) {
         if (runner.isAborted()) return;
-        const entry = await directory.read();
+        const entry = await directory.read().catch(() => null);
         if (entry === null) return;
         const name = entry.name;
         if (!isValidCacheChildName(name)) abortWalk('Invalid cache entry name');
@@ -463,7 +489,12 @@ async function collectCacheEntries(rootFd: number): Promise<CacheEntry[]> {
         const childPath = path.join(relativePath, name);
         if (isCacheContainerRelative(childPath)) {
           const result = lstatPinnedChildAt(ref.fd, name);
-          if (!result.ok) continue;
+          if (!result.ok) {
+            if (isDescriptorLimitCode(result.code)) {
+              abortWalk('Cache directory descriptor limit reached');
+            }
+            continue;
+          }
           enqueueContainerChild(ref, name, result.stat, childPath, depth + 1);
           continue;
         }
@@ -609,6 +640,16 @@ function releasePnpmCache(root: string, maxBytes: number, ttlMs: number, rootFd?
       maybeReleaseCacheRootState(root, state);
     });
   state.maintenance = maintenance;
+}
+
+/** Waits for in-flight maintenance on one shared pnpm dlx cache root. */
+export async function waitForRuntimeSkillsPnpmCacheMaintenance(cacheDir: string): Promise<void> {
+  const root = path.resolve(cacheDir);
+  for (;;) {
+    const maintenance = cacheRootStates.get(root)?.maintenance;
+    if (maintenance === undefined) return;
+    await maintenance;
+  }
 }
 
 /** Drop the shared pnpm dlx cache used by remote runtime skill installations. */

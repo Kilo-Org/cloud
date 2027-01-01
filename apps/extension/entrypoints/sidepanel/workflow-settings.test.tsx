@@ -209,6 +209,31 @@ describe('workflow settings', () => {
     expect(reload).toHaveBeenCalledOnce();
   });
 
+  it('shows a load error instead of hanging when hashing workflow approvals fails', async () => {
+    mockUseAgentWorkflows.mockReturnValue({
+      ...emptyResult,
+      workflows: [approvedWorkflow],
+    });
+    mockLoadWorkflowSettings.mockResolvedValue({
+      ...DEFAULT_WORKFLOW_SETTINGS,
+      allowWorkflowsInSafeMode: false,
+    });
+    const digestSpy = vi.spyOn(crypto.subtle, 'digest').mockRejectedValue(new Error('hash failed'));
+
+    try {
+      const { getByText } = render(createElement(WorkflowSettings), {
+        wrapper: createWrapper(store),
+      });
+
+      await waitFor(() => {
+        expect(getByText("Couldn't load workflows. Try again.")).toBeDefined();
+      });
+      expect(getByText('Retry')).toBeDefined();
+    } finally {
+      digestSpy.mockRestore();
+    }
+  });
+
   it('renders workflow list items', async () => {
     mockUseAgentWorkflows.mockReturnValue({
       ...emptyResult,

@@ -115,11 +115,18 @@ export const WorkflowSettings = (): JSX.Element => {
   });
   useEffect(() => {
     let cancelled = false;
-    void deriveWorkflowSettingsView({ isLoaded, loadError, workflows }).then(nextView => {
-      if (!cancelled) {
-        setView(nextView);
+    void (async () => {
+      try {
+        const nextView = await deriveWorkflowSettingsView({ isLoaded, loadError, workflows });
+        if (!cancelled) {
+          setView(nextView);
+        }
+      } catch {
+        if (!cancelled) {
+          setView({ kind: 'loadError' });
+        }
       }
-    });
+    })();
     return () => {
       cancelled = true;
     };

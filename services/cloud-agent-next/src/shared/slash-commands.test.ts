@@ -10,6 +10,7 @@ import {
 } from 'oxc-parser';
 import { describe, expect, it, vi } from 'vitest';
 import {
+  boundSessionSlashCommandCatalog,
   boundSlashCommandCatalog,
   slashCommandCatalogStatus,
   toSlashCommandInfo,
@@ -483,6 +484,117 @@ describe('boundSlashCommandCatalog', () => {
     } finally {
       stringifySpy.mockRestore();
     }
+  });
+});
+
+describe('boundSessionSlashCommandCatalog', () => {
+  it('appends missing session commands after the bounded input in order', () => {
+    const commands: SlashCommandInfo[] = [
+      { name: 'review', description: 'Review', hints: [] },
+      { name: 'kilo-config', source: 'skill', hints: [] },
+    ];
+
+    const result = boundSessionSlashCommandCatalog(commands);
+
+    expect(result.commands).toHaveLength(3);
+    expect(result.commands[0]).toBe(commands[0]);
+    expect(result.commands[1]).toBe(commands[1]);
+    expect(result.commands[2]).toMatchObject({ name: 'compact', hints: [] });
+    expect(result.dropped).toBe(0);
+    expect(result.overLimit).toBe(false);
+  });
+
+  it('returns a catalog that already includes compact untouched', () => {
+    const commands: SlashCommandInfo[] = [
+      { name: 'review', description: 'Review', hints: [] },
+      { name: 'compact', description: 'custom compact', hints: ['$ARGUMENTS'] },
+    ];
+
+    const result = boundSessionSlashCommandCatalog(commands);
+
+    expect(result).toEqual({ commands, dropped: 0, overLimit: false });
+    expect(result.commands).toBe(commands);
+  });
+
+  it('falls back to defaults plus session commands for an empty catalog', () => {
+    const result = boundSessionSlashCommandCatalog([]);
+    const expected = commandsOrDefault([]);
+
+    expect(result.commands).toEqual(expected);
+    expect(result.commands.slice(0, DEFAULT_SLASH_COMMANDS.length)).toEqual(DEFAULT_SLASH_COMMANDS);
+    expect(result.commands.at(-1)).toMatchObject({ name: 'compact' });
+    expect(result.dropped).toBe(0);
+    expect(result.overLimit).toBe(false);
+  });
+
+  it('falls back to defaults plus session commands when every input row is dropped', () => {
+    const oversized: SlashCommandInfo = {
+      name: 'huge',
+      description: 'x'.repeat(SLASH_COMMAND_CATALOG_MAX_SERIALIZED_BYTES),
+      hints: [],
+    };
+
+    const result = boundSessionSlashCommandCatalog([oversized]);
+
+    expect(result.commands).toEqual(commandsOrDefault([]));
+    expect(result.dropped).toBe(1);
+    expect(result.overLimit).toBe(false);
+  });
+
+  it('keeps the appended compact command by dropping a trailing non-skill row at the count bound', () => {
+    const commands: SlashCommandInfo[] = Array.from(
+      { length: SLASH_COMMAND_CATALOG_MAX_COMMANDS },
+      (_, index) => ({ name: `row-${index}`, hints: [] })
+    );
+
+    const result = boundSessionSlashCommandCatalog(commands);
+
+    expect(result.commands).toEqual([
+      ...commands.slice(0, -1),
+      expect.objectContaining({ name: 'compact' }),
+    ]);
+    expect(result.commands).toHaveLength(SLASH_COMMAND_CATALOG_MAX_COMMANDS);
+    expect(result.dropped).toBe(1);
+    expect(result.overLimit).toBe(false);
+  });
+
+  it('restores the appended compact command and reports overLimit when skills fill the count bound', () => {
+    const skills: SlashCommandInfo[] = Array.from(
+      { length: SLASH_COMMAND_CATALOG_MAX_COMMANDS },
+      (_, index) => ({ name: `skill-${index}`, source: 'skill', hints: [] })
+    );
+
+    const result = boundSessionSlashCommandCatalog(skills);
+
+    expect(result.commands).toEqual([...skills, expect.objectContaining({ name: 'compact' })]);
+    expect(result.commands).toHaveLength(SLASH_COMMAND_CATALOG_MAX_COMMANDS + 1);
+    expect(result.dropped).toBe(0);
+    expect(result.overLimit).toBe(true);
+  });
+
+  it('serializes each candidate row at most once without re-serializing the full catalog', () => {
+    const commands: SlashCommandInfo[] = Array.from({ length: 200 }, (_, index) => ({
+      name: `cmd-${index}`,
+      description: 'x'.repeat(3_000),
+      hints: [],
+    }));
+    const stringifySpy = vi.spyOn(JSON, 'stringify');
+    const result = boundSessionSlashCommandCatalog(commands);
+    const calls = stringifySpy.mock.calls.map(call => call[0]);
+    stringifySpy.mockRestore();
+
+    const serializations = new Map<unknown, number>();
+    for (const value of calls) {
+      expect(Array.isArray(value)).toBe(false);
+      if (value !== null && typeof value === 'object') {
+        serializations.set(value, (serializations.get(value) ?? 0) + 1);
+      }
+    }
+    for (const count of serializations.values()) {
+      expect(count).toBe(1);
+    }
+    expect(result.dropped).toBeGreaterThan(0);
+    expect(result.overLimit).toBe(false);
   });
 });
 

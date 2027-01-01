@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest';
+import * as z from 'zod';
 import {
   AttachmentsSchema,
   EncryptedSecretEnvelopeSchema,
@@ -1386,5 +1387,69 @@ describe('prepareSession config caps', () => {
         })
       ).success
     ).toBe(false);
+  });
+
+  it('enumerates each environment and header record once while measuring the budget', () => {
+    const environment = { KEY_A: 'a', KEY_B: 'b' };
+    const headers = { Authorization: 'secret' };
+    let environmentEnumerations = 0;
+    let headerEnumerations = 0;
+    const countingOwnKeys = (onEnumerate: () => void): ProxyHandler<object> => ({
+      ownKeys: target => {
+        onEnumerate();
+        return Reflect.ownKeys(target);
+      },
+    });
+    const schema = mcpServersRecordSchema(z.any());
+
+    expect(
+      schema.safeParse({
+        local: {
+          type: 'local',
+          command: ['node'],
+          environment: new Proxy(
+            environment,
+            countingOwnKeys(() => (environmentEnumerations += 1))
+          ),
+        },
+        remote: {
+          type: 'remote',
+          url: 'https://example.com/mcp',
+          headers: new Proxy(
+            headers,
+            countingOwnKeys(() => (headerEnumerations += 1))
+          ),
+        },
+      }).success
+    ).toBe(true);
+    expect(environmentEnumerations).toBe(1);
+    expect(headerEnumerations).toBe(1);
+  });
+
+  it('budgets secrets under servers named environment or headers like any other server', () => {
+    const metadataWith = (mcpServers: Record<string, MCPServerConfig>) => ({
+      version: 1,
+      sessionId: 'session123',
+      orgId: 'org456',
+      userId: 'user789',
+      timestamp: Date.now(),
+      mcpServers,
+    });
+    const perValue = 'x'.repeat(4096);
+    const entries = (count: number) =>
+      Object.fromEntries(Array.from({ length: count }, (_, index) => [`KEY_${index}`, perValue]));
+    const localUnder = (name: string, count: number) =>
+      metadataWith({
+        [name]: { type: 'local', command: ['node'], environment: entries(count) },
+      });
+    const remoteUnder = (name: string, count: number) =>
+      metadataWith({
+        [name]: { type: 'remote', url: 'https://example.com/mcp', headers: entries(count) },
+      });
+
+    expect(MetadataSchema.safeParse(localUnder('environment', 19)).success).toBe(true);
+    expect(MetadataSchema.safeParse(localUnder('environment', 21)).success).toBe(false);
+    expect(MetadataSchema.safeParse(remoteUnder('headers', 19)).success).toBe(true);
+    expect(MetadataSchema.safeParse(remoteUnder('headers', 21)).success).toBe(false);
   });
 });

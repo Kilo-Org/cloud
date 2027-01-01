@@ -816,16 +816,19 @@ export class NativeSyncClient {
         Math.max(0, deadline - Date.now())
       );
     };
-    const reconnect = (error?: unknown) => {
-      if (stopped) return;
+    const teardown = () => {
       generation++;
       retire?.();
       retire = undefined;
+      clearTimeout(reconnectTimer);
       clearTimeout(renewalTimer);
       socket?.close();
       socket = undefined;
+    };
+    const reconnect = (error?: unknown) => {
+      if (stopped) return;
+      teardown();
       onConnection('disconnected', error ? reason(error) : undefined);
-      clearTimeout(reconnectTimer);
       if (isPermanent(error)) {
         stopped = true;
         return;
@@ -972,25 +975,13 @@ export class NativeSyncClient {
       send,
       restart: () => {
         stopped = false;
-        generation++;
         connectBackoffMs = connectBackoffFloorMs;
-        retire?.();
-        retire = undefined;
-        clearTimeout(reconnectTimer);
-        clearTimeout(renewalTimer);
-        socket?.close();
-        socket = undefined;
+        teardown();
         void connect();
       },
       close: () => {
         stopped = true;
-        generation++;
-        retire?.();
-        retire = undefined;
-        clearTimeout(reconnectTimer);
-        clearTimeout(renewalTimer);
-        socket?.close();
-        socket = undefined;
+        teardown();
       },
     };
   }
@@ -1449,18 +1440,14 @@ export class NativeSyncClient {
           for (const item of current.replay) {
             const ephemeral =
               item.frame.type.endsWith('.delta') || item.frame.type === 'session.tool.progress';
-            if (
-              !ephemeral &&
-              requiredReplay.has(item.frame.seq) &&
-              !current.requirements.has(item.frame.seq)
-            )
-              continue;
-            if (
-              !beyond(item.frame, next.position) &&
-              !current.requirements.has(item.frame.seq) &&
-              !(ephemeral && requiredReplay.has(item.frame.seq))
-            )
-              continue;
+            const required = current.requirements.has(item.frame.seq);
+            const wasRequired = requiredReplay.has(item.frame.seq);
+            const keep =
+              required ||
+              (ephemeral
+                ? wasRequired || beyond(item.frame, next.position)
+                : !wasRequired && beyond(item.frame, next.position));
+            if (!keep) continue;
             const previousMessages = messages;
             const projection = ownedMessages
               ? projectNativeEvent(messages, item.frame, session, { mutable: true })
@@ -1542,6 +1529,24 @@ export class NativeSyncClient {
           settle();
         });
     };
+    const snapshotAndResubscribe = async (
+      epoch: SocketEpoch,
+      send: (value: unknown) => boolean,
+      nextSeq: number
+    ) => {
+      try {
+        await snapshot(epoch);
+      } catch (error) {
+        // A read the retiring socket canceled never described the transcript.
+        if (!epoch.current()) throw error;
+        throw noteMissingSession(error) ?? noteSnapshotFailure(error) ?? error;
+      }
+      if (!epoch.current()) return;
+      if (transcriptSettled()) settleSnapshotStreak();
+      lastSeq = nextSeq;
+      send({ type: 'subscribe', afterSeq: lastSeq });
+      recoverIncomplete(epoch);
+    };
     const connection = this.socket(
       `${path}/live`,
       `${path}/live-ticket`,
@@ -1553,16 +1558,8 @@ export class NativeSyncClient {
           if (frame.type === 'hello') {
             publish({ runnerConnected: body['runnerConnected'] === true });
             if (lastSeq === undefined) {
-              try {
-                await snapshot(epoch);
-              } catch (error) {
-                // A read the retiring socket canceled never described the transcript.
-                if (!epoch.current()) throw error;
-                throw noteMissingSession(error) ?? noteSnapshotFailure(error) ?? error;
-              }
-              if (!epoch.current()) return;
-              if (transcriptSettled()) settleSnapshotStreak();
-              lastSeq = frame.seq;
+              await snapshotAndResubscribe(epoch, send, frame.seq);
+              return;
             }
             send({ type: 'subscribe', afterSeq: lastSeq });
             recoverIncomplete(epoch);
@@ -1570,17 +1567,11 @@ export class NativeSyncClient {
           if (frame.type === 'reset_required') {
             markGap();
             recovery?.cancel();
-            try {
-              await snapshot(epoch);
-            } catch (error) {
-              if (!epoch.current()) throw error;
-              throw noteMissingSession(error) ?? noteSnapshotFailure(error) ?? error;
-            }
-            if (!epoch.current()) return;
-            if (transcriptSettled()) settleSnapshotStreak();
-            lastSeq = typeof body['seq'] === 'number' ? body['seq'] : frame.seq;
-            send({ type: 'subscribe', afterSeq: lastSeq });
-            recoverIncomplete(epoch);
+            await snapshotAndResubscribe(
+              epoch,
+              send,
+              typeof body['seq'] === 'number' ? body['seq'] : frame.seq
+            );
           }
           if (
             frame.type === 'subscribed' &&

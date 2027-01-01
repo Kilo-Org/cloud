@@ -496,9 +496,10 @@ type NativeTranscriptFacts = {
 };
 
 /**
- * Whether the transcript still has unrecovered content. Every recovery decision uses this one
- * rule: recovery starts, recovery completes, pending identities are pruned, and the integrity
- * notice clears only while it reports no gap.
+ * Whether the transcript still has unrecovered content. This is the shared predicate for
+ * unforced recovery starts, recovery completion, snapshot settlement, and clearing the
+ * integrity notice. Forced recovery (including `requestRecovery`), `snapshot()`, and
+ * `owedPendingSnapshotIDs` check narrower conditions directly instead of calling this.
  *
  * A gap is any of: no session yet, a frame the client could not project, a listed pending
  * identity, an incomplete message, or a private asset with no authorized bytes. An unresolved
@@ -1890,8 +1891,9 @@ export class NativeSyncClient {
       },
       refresh: () => {
         if (closed) return;
-        // Retire any in-flight recovery first: its cancel path publishes the replay-loss notice,
-        // which this reset then supersedes instead of leaving it set behind the retry.
+        // Retire any in-flight recovery first: its cancel path may publish the replay-loss
+        // notice. This reset clears only `integrityGap`, so that notice remains published in
+        // `integrityError` until an authoritative read clears it.
         recovery?.cancel();
         snapshotFailures = 0;
         snapshotFailure = undefined;

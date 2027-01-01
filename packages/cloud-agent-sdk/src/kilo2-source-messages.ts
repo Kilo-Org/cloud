@@ -250,9 +250,11 @@ export function isPermanentKilo2Asset(
 
 /**
  * The recovery queue: references a later snapshot can still authorize, so recovery
- * keeps waiting on them. Only `media:` and workspace-relative references qualify —
- * inline bytes already display, and a permanent reference (see
- * `isPermanentKilo2Asset`) never receives a mapping, so recovery must not chase it.
+ * keeps waiting on them. Any non-inline, non-`http(s)` reference with no authorized
+ * mapping qualifies (not only `media:` or workspace-relative URIs) unless the snapshot
+ * reported its key unavailable. Inline bytes already display, and a permanent
+ * reference (see `isPermanentKilo2Asset`) never receives a mapping, so recovery must
+ * not chase it.
  */
 export function hasUnresolvedKilo2Assets(
   message: Kilo2Message,
@@ -267,11 +269,10 @@ export function hasUnresolvedKilo2Assets(
 
 /**
  * The incomplete-reporting gate: this message holds a reference with no authorized entry,
- * no inline bytes, and one the content store was expected to provide — a `media:` or
- * workspace-relative reference — plus any key the snapshot declared unavailable, even
- * when its URI is an absolute `http(s)` one. Contrast `hasUnresolvedKilo2Assets`, the
- * recovery queue: every reference in that queue is also reported, while this set
- * additionally holds references no authorization can ever bind.
+ * no inline bytes, and a non-absolute-`http(s)` URI, plus any key the snapshot declared
+ * unavailable, even when its URI is an absolute `http(s)` one. Contrast
+ * `hasUnresolvedKilo2Assets`, the recovery queue: every reference in that queue is also
+ * reported, while this set additionally holds references no authorization can ever bind.
  *
  * A bare absolute `http(s)` reference is never fetched on purpose, so it is withheld from
  * the display but never reported as missing content unless the snapshot declared that key
@@ -585,7 +586,12 @@ export function projectSingleKilo2Message(
   return { info, parts };
 }
 
-/** Project native v2 messages once, for both Cloud history and live observation. */
+/**
+ * Project native v2 messages in one batch. Unlike `projectKilo2Message`, this has no
+ * unresolved-asset guard and keeps the throwing contract: a recoverable unmapped reference
+ * throws `native_asset_unresolved`, so callers must gate messages first. A permanent
+ * reference is withheld from its message while the rest of the message still renders.
+ */
 export function readKilo2Messages(
   session: Kilo2Session,
   messages: Kilo2Message[],

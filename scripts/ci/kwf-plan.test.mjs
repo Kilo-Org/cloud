@@ -2131,16 +2131,24 @@ test('kwf-plan runs from a sparse policy checkout without apps/ and keeps pure w
       task => task.input.kind === 'web-test-shard' && task.input.mode === 'full'
     );
     assert.equal(fullShardTasks.length, FULL_WEB_SHARDS.length);
-    assert.equal(
-      fullShardTasks.filter(task => task.profile === 'normal').length,
-      21,
-      'proven-pure shards route to normal in the sparse policy checkout'
+    const expectedProfiles = computeWebShardProfiles(repoRoot, {
+      shardCount: FULL_WEB_SHARDS.length,
+    });
+    assert.ok(expectedProfiles !== undefined, 'expected partition profiles for live repo');
+    const actualByShard = new Map(
+      fullShardTasks.map(task => [task.input.shard, task.profile])
     );
-    assert.equal(
-      fullShardTasks.filter(task => task.profile === 'postgres').length,
-      51,
-      'DB and own-Postgres shards stay postgres in the sparse policy checkout'
-    );
+    for (let shard = 1; shard <= FULL_WEB_SHARDS.length; shard += 1) {
+      assert.equal(
+        actualByShard.get(shard),
+        expectedProfiles.get(shard),
+        `sparse policy checkout profile mismatch for shard ${shard}`
+      );
+    }
+    const normalCount = fullShardTasks.filter(task => task.profile === 'normal').length;
+    const postgresCount = fullShardTasks.filter(task => task.profile === 'postgres').length;
+    assert.ok(normalCount > 0, 'expected at least one proven-pure normal shard');
+    assert.ok(postgresCount > 0, 'expected at least one postgres shard');
   } finally {
     rmSync(tempRoot, { recursive: true, force: true });
   }

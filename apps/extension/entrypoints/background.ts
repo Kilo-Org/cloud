@@ -560,6 +560,8 @@ export default defineBackground(() => {
 
               return tabs?.[0]?.id;
             },
+            isSessionStopped: async sessionHandle =>
+              (await localAgentRegistry.lookupSession(sessionHandle)).kind === 'stopped',
             runtime: () => {
               const dependencies = resolveBackgroundBrowserRuntimeDependencies(
                 extensionScope,

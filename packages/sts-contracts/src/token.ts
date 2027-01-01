@@ -117,6 +117,7 @@ import {
   LOCAL_PORT_OFFSET,
   LOCAL_STS_BASE_PORT,
   LOCAL_STS_ISSUER,
+  LOCAL_STS_PORT,
   localServiceOrigin,
   STS_ISSUERS,
 } from './issuers';
@@ -124,6 +125,7 @@ export {
   LOCAL_PORT_OFFSET,
   LOCAL_STS_BASE_PORT,
   LOCAL_STS_ISSUER,
+  LOCAL_STS_PORT,
   localServiceOrigin,
   STS_ISSUERS,
 };

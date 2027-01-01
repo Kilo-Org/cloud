@@ -31,7 +31,9 @@ export function localServiceOrigin(port: number, offset: number = LOCAL_PORT_OFF
   return `http://${LOCAL_SERVICE_HOST}:${port + offset}`;
 }
 
+/** Base port for the local STS instance before `LOCAL_PORT_OFFSET` is applied. */
 export const LOCAL_STS_BASE_PORT = 8825;
+
 export const LOCAL_STS_PORT = LOCAL_STS_BASE_PORT + LOCAL_PORT_OFFSET;
 
 /**

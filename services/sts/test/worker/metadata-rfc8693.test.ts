@@ -7,8 +7,11 @@ import {
 } from 'cloudflare:test';
 import {
   GIT_TOKEN_SERVICE_PRODUCTION_ORIGIN,
+  LOCAL_STS_BASE_PORT,
   LOCAL_STS_ISSUER,
+  LOCAL_STS_PORT,
   O11Y_LOCAL_ORIGIN,
+  O11Y_LOCAL_PORT,
   O11Y_PRODUCTION_ORIGIN,
   SESSION_SYNC_PRODUCTION_ORIGIN,
   STS_AUTHORIZATION_SERVER_METADATA_PATH,
@@ -952,39 +955,65 @@ describe('STS RFC 8693 OAuth 2.0 Token Exchange facade (POST /oauth/token)', () 
     expect(crossAudience.status).toBe(400);
     expect(await crossAudience.json()).toMatchObject({ error: 'invalid_target' });
 
-    const portOffset = 5000;
-    const shiftedIssuer = new URL(LOCAL_STS_ISSUER);
-    shiftedIssuer.port = String(Number(shiftedIssuer.port) + portOffset);
-    const shiftedO11yOrigin = new URL(O11Y_LOCAL_ORIGIN);
-    shiftedO11yOrigin.port = String(Number(shiftedO11yOrigin.port) + portOffset);
-    const wrongO11yOrigin = new URL(O11Y_LOCAL_ORIGIN);
-    wrongO11yOrigin.port = String(Number(wrongO11yOrigin.port) + portOffset + 1);
-    const shiftedConfig: StsConfig = { ...config, issuer: shiftedIssuer.origin };
-    for (const field of ['audience', 'resource'] as const) {
+    expect(new URL(LOCAL_STS_ISSUER).port).toBe(String(LOCAL_STS_PORT));
+    const issuerWithOffset = (offset: number): StsConfig => {
+      const issuer = new URL(LOCAL_STS_ISSUER);
+      issuer.port = String(LOCAL_STS_BASE_PORT + offset);
+      return { ...config, issuer: issuer.origin };
+    };
+    const o11yOriginWithOffset = (offset: number): string => {
+      const origin = new URL(O11Y_LOCAL_ORIGIN);
+      origin.port = String(O11Y_LOCAL_PORT + offset);
+      return origin.origin;
+    };
+    const exchangeO11y = (
+      targetConfig: StsConfig,
+      target: string,
+      field: 'audience' | 'resource'
+    ) => {
       const body = new URLSearchParams({
         grant_type: OAUTH_TOKEN_EXCHANGE_GRANT_TYPE,
         subject_token: '__VALID__',
         subject_token_type: OAUTH_TOKEN_TYPE_ID_TOKEN,
         scope: 'o11y:api-metrics.write',
       });
-      body.set(field, shiftedO11yOrigin.origin);
+      body.set(field, target);
+      return exchange(body, { config: targetConfig, claims: webClaims });
+    };
 
-      const response = await exchange(body, { config: shiftedConfig, claims: webClaims });
-      expect(response.status).toBe(200);
-      expect(await response.json()).toMatchObject({ scope: 'o11y:api-metrics.write' });
+    for (const offset of [25, 5000]) {
+      const shiftedConfig = issuerWithOffset(offset);
+      for (const field of ['audience', 'resource'] as const) {
+        const response = await exchangeO11y(shiftedConfig, o11yOriginWithOffset(offset), field);
+        expect(response.status).toBe(200);
+        expect(await response.json()).toMatchObject({ scope: 'o11y:api-metrics.write' });
+      }
     }
-    const shiftedWrongOffset = await exchange(
-      new URLSearchParams({
-        grant_type: OAUTH_TOKEN_EXCHANGE_GRANT_TYPE,
-        subject_token: '__VALID__',
-        subject_token_type: OAUTH_TOKEN_TYPE_ID_TOKEN,
-        scope: 'o11y:api-metrics.write',
-        resource: wrongO11yOrigin.origin,
-      }),
-      { config: shiftedConfig, claims: webClaims }
-    );
-    expect(shiftedWrongOffset.status).toBe(400);
-    expect(await shiftedWrongOffset.json()).toMatchObject({ error: 'invalid_target' });
+
+    const maxOffsetConfig = issuerWithOffset(5000);
+    const rejectedTargets: Array<[StsConfig, string]> = [
+      [maxOffsetConfig, o11yOriginWithOffset(5001)],
+      [issuerWithOffset(5001), o11yOriginWithOffset(5001)],
+    ];
+    const belowBaseIssuer = new URL(LOCAL_STS_ISSUER);
+    belowBaseIssuer.port = String(LOCAL_STS_BASE_PORT - 25);
+    rejectedTargets.push([
+      { ...config, issuer: belowBaseIssuer.origin },
+      o11yOriginWithOffset(-25),
+    ]);
+    const httpsIssuer = new URL(LOCAL_STS_ISSUER);
+    httpsIssuer.protocol = 'https:';
+    httpsIssuer.port = String(LOCAL_STS_BASE_PORT + 25);
+    rejectedTargets.push([{ ...config, issuer: httpsIssuer.origin }, o11yOriginWithOffset(25)]);
+    const nonLocalIssuer = new URL(LOCAL_STS_ISSUER);
+    nonLocalIssuer.hostname = '127.0.0.1';
+    nonLocalIssuer.port = String(LOCAL_STS_BASE_PORT + 25);
+    rejectedTargets.push([{ ...config, issuer: nonLocalIssuer.origin }, o11yOriginWithOffset(25)]);
+    for (const [targetConfig, target] of rejectedTargets) {
+      const response = await exchangeO11y(targetConfig, target, 'resource');
+      expect(response.status).toBe(400);
+      expect(await response.json()).toMatchObject({ error: 'invalid_target' });
+    }
 
     const productionConfig: StsConfig = { ...config, environment: 'production' };
     const productionLocalOrigin = await exchange(

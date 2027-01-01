@@ -155,11 +155,6 @@ export function persistConversationEvent(input: {
     type = 'conversation.message.updated';
     properties = next;
   } else return null;
-  if (
-    !isWithinIngestEventLimit(payload(type, properties)) ||
-    !isWithinIngestEventLimit(payload(event.type, liveProperties))
-  )
-    return null;
   const written = queries.upsertWithCursor({
     executionId: '',
     sessionId,

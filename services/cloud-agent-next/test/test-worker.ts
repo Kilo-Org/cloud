@@ -35,6 +35,12 @@ import { SandboxSessionV2 } from '../src/control-plane/session/session-do';
 import { getSandboxSessionStub } from '../src/sandbox-session/session-stub';
 import { SESSION_ID_RE } from '../src/shared/protocol.js';
 import { terminalPtyIdSchema } from '../src/shared/sandbox-control-protocol.js';
+import {
+  findPullRequestFile,
+  listPullRequestFiles,
+  resetHostedWorkspacePullRequestCachesForTest,
+  type PullRequestTarget,
+} from '../src/router/handlers/hosted-workspace-pull-request.js';
 import type { Env } from '../src/types';
 
 type RecordedPushCall = SendCloudAgentSessionNotificationParams;
@@ -180,6 +186,22 @@ function isTerminalRouteIdentity(ownerId: string, sessionId: string, ptyId: stri
   );
 }
 
+type HostedPullRequestScanPage = {
+  files: unknown[];
+  link?: string | null;
+};
+
+type HostedPullRequestScanScenario = {
+  pages: Record<string, HostedPullRequestScanPage>;
+  failPages: number[];
+  gate: boolean;
+  released: boolean;
+  calls: number[];
+  active: number;
+};
+
+let hostedPullRequestScanScenario: HostedPullRequestScanScenario | undefined;
+
 export default {
   async fetch(request: Request, env: TestEnv): Promise<Response> {
     const url = new URL(request.url);
@@ -285,6 +307,106 @@ export default {
       const streamUrl = new URL(request.url);
       streamUrl.pathname = '/stream';
       return env.SANDBOX_SESSION.getByName(sessionId).fetch(new Request(streamUrl, request));
+    }
+
+    if (url.pathname === '/test/hosted-pr-scan/reset' && request.method === 'POST') {
+      if (hostedPullRequestScanScenario !== undefined) {
+        hostedPullRequestScanScenario.released = true;
+      }
+      hostedPullRequestScanScenario = undefined;
+      resetHostedWorkspacePullRequestCachesForTest();
+      return Response.json({ ok: true });
+    }
+
+    if (url.pathname === '/test/hosted-pr-scan/config' && request.method === 'POST') {
+      const body = await request.json<{
+        pages?: Record<string, HostedPullRequestScanPage>;
+        failPages?: number[];
+        gate?: boolean;
+      }>();
+      resetHostedWorkspacePullRequestCachesForTest();
+      hostedPullRequestScanScenario = {
+        pages: body.pages ?? {},
+        failPages: body.failPages ?? [],
+        gate: body.gate === true,
+        released: body.gate !== true,
+        calls: [],
+        active: 0,
+      };
+      return Response.json({ ok: true });
+    }
+
+    if (url.pathname === '/test/hosted-pr-scan/release' && request.method === 'POST') {
+      if (hostedPullRequestScanScenario !== undefined) {
+        hostedPullRequestScanScenario.released = true;
+      }
+      return Response.json({ ok: true });
+    }
+
+    if (url.pathname === '/test/hosted-pr-scan/state') {
+      const scenario = hostedPullRequestScanScenario;
+      return Response.json({
+        calls: scenario === undefined ? [] : [...scenario.calls],
+        active: scenario?.active ?? 0,
+        released: scenario?.released ?? true,
+      });
+    }
+
+    if (url.pathname === '/test/hosted-pr-scan') {
+      const scenario: HostedPullRequestScanScenario = hostedPullRequestScanScenario ?? {
+        pages: {},
+        failPages: [],
+        gate: false,
+        released: true,
+        calls: [],
+        active: 0,
+      };
+      const githubFetch: PullRequestTarget['githubFetch'] = async input => {
+        const requestUrl = new URL(
+          typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+        );
+        const page = Number(requestUrl.searchParams.get('page') ?? '1');
+        scenario.calls.push(page);
+        if (scenario.failPages.includes(page)) {
+          return new Response('{}', { status: 500 });
+        }
+        if (scenario.gate) {
+          while (!scenario.released) await new Promise(resolve => setTimeout(resolve, 2));
+        }
+        const pageSpec = scenario.pages[String(page)] ?? { files: [] };
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+        if (typeof pageSpec.link === 'string') headers.Link = pageSpec.link;
+        return new Response(JSON.stringify(pageSpec.files), { status: 200, headers });
+      };
+      const owner = url.searchParams.get('owner') ?? 'Kilo-Org';
+      const repo = url.searchParams.get('repo') ?? 'cloud';
+      const target: PullRequestTarget = {
+        owner,
+        repo,
+        repoFullName: `${owner}/${repo}`,
+        number: Number(url.searchParams.get('number') ?? '145'),
+        token: url.searchParams.get('token') ?? 'installation-token',
+        routeKey: url.searchParams.get('routeKey') ?? 'user:usr_owner:direct',
+        githubFetch,
+      };
+      const headSha = url.searchParams.get('headSha') ?? 'b'.repeat(40);
+      const mode = url.searchParams.get('mode') ?? 'list';
+      scenario.active += 1;
+      try {
+        if (mode === 'file') {
+          const path = url.searchParams.get('path');
+          if (path === null) return new Response('Missing path', { status: 400 });
+          return Response.json({ match: await findPullRequestFile(target, headSha, path) });
+        }
+        return Response.json(await listPullRequestFiles(target, headSha));
+      } catch (error) {
+        return Response.json(
+          { error: error instanceof Error ? error.message : 'scan_failed' },
+          { status: 500 }
+        );
+      } finally {
+        scenario.active -= 1;
+      }
     }
 
     if (url.pathname === '/test/notification-jobs/fail-next' && request.method === 'POST') {

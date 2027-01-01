@@ -123,7 +123,6 @@ const SAFE_LOCAL_GIT_CONFIG_KEYS = new Set([
   'core.sparsecheckout',
   'core.sparsecheckoutcone',
   'core.symlinks',
-  'core.worktree',
 ]);
 const SAFE_LOCAL_GIT_CONFIG_PREFIXES = ['extensions.'] as const;
 
@@ -255,7 +254,6 @@ async function readSanitizedGitConfig(
   context: RestoreGitContext,
   sourceFd: number,
   name: string,
-  sourceDir: string,
   scratchDir: string,
   signal?: AbortSignal
 ): Promise<string | null> {
@@ -280,7 +278,7 @@ async function readSanitizedGitConfig(
     const exitCode = await proc.exited;
     signal?.throwIfAborted();
     if (exitCode !== 0) return '';
-    return sanitizeGitConfigOutput(stdout, sourceDir);
+    return sanitizeGitConfigOutput(stdout);
   } finally {
     try {
       fs.rmSync(inputPath, { force: true });
@@ -290,13 +288,13 @@ async function readSanitizedGitConfig(
   }
 }
 
-function sanitizeGitConfigOutput(stdout: string, sourceDir: string): string {
+function sanitizeGitConfigOutput(stdout: string): string {
   let output = '';
   for (const record of stdout.split('\0')) {
     if (!record) continue;
     const separator = record.indexOf('\n');
     const key = separator === -1 ? record : record.slice(0, separator);
-    let value = separator === -1 ? '' : record.slice(separator + 1);
+    const value = separator === -1 ? '' : record.slice(separator + 1);
     if (!SAFE_LOCAL_GIT_CONFIG_KEYS.has(key)) {
       if (!SAFE_LOCAL_GIT_CONFIG_PREFIXES.some(prefix => key.startsWith(prefix))) continue;
     }
@@ -305,17 +303,6 @@ function sanitizeGitConfigOutput(stdout: string, sourceDir: string): string {
     const section = key.slice(0, dot);
     const variable = key.slice(dot + 1);
     if (!/^[a-z][a-z0-9-]*$/.test(section) || !/^[a-z][a-z0-9-]*$/.test(variable)) continue;
-    // The shadow git directory lives outside the workspace, so a relative
-    // core.worktree must be rewritten against the original git directory to
-    // keep pointing at the same working tree.
-    if (
-      key === 'core.worktree' &&
-      value !== '' &&
-      !path.isAbsolute(value) &&
-      !value.startsWith('~')
-    ) {
-      value = path.resolve(sourceDir, value);
-    }
     output += `[${section}]\n\t${variable} = ${serializeGitConfigValue(value)}\n`;
   }
   return output;
@@ -363,20 +350,12 @@ async function createShadowGitDir(
       if (child.stat.isSymbolicLink()) throw new Error('Invalid repository metadata');
       fs.symlinkSync(path.join(sourceDir, entry), path.join(shadowDir, entry));
     }
-    const config = await readSanitizedGitConfig(
-      context,
-      sourceFd,
-      'config',
-      sourceDir,
-      shadowDir,
-      signal
-    );
+    const config = await readSanitizedGitConfig(context, sourceFd, 'config', shadowDir, signal);
     fs.writeFileSync(path.join(shadowDir, 'config'), config ?? '');
     const worktreeConfig = await readSanitizedGitConfig(
       context,
       sourceFd,
       'config.worktree',
-      sourceDir,
       shadowDir,
       signal
     );
@@ -490,6 +469,7 @@ async function prepareIsolatedGitWorkspace(
       GIT_DIR: shadowDir,
       GIT_COMMON_DIR: shadowDir,
       GIT_INDEX_FILE: indexFile,
+      GIT_WORK_TREE: workspacePath,
     };
   }
   const shadowCommonDir = await createShadowGitDir(
@@ -511,6 +491,7 @@ async function prepareIsolatedGitWorkspace(
     GIT_DIR: shadowGitDir,
     GIT_COMMON_DIR: shadowCommonDir,
     GIT_INDEX_FILE: indexFile,
+    GIT_WORK_TREE: workspacePath,
   };
 }
 
@@ -799,6 +780,7 @@ type SnapshotInfoValidation = 'valid' | 'empty' | 'missing' | 'invalid';
 type SnapshotInfoValidationResult = {
   validation: SnapshotInfoValidation;
   infoId?: string;
+  depthExceeded?: boolean;
 };
 
 async function resolveDownloadedSnapshotMetadata(
@@ -858,6 +840,10 @@ function validateDownloadedSnapshotMetadata(
 }
 
 const NEED_CHUNK = Symbol('need-chunk');
+const STRING_TOO_LONG = Symbol('string-too-long');
+const MAX_JSON_DEPTH = 1_000;
+const MAX_JSON_KEY_RAW_LENGTH = 128;
+const MAX_JSON_INFO_ID_RAW_LENGTH = 4_096;
 
 type JsonReader = {
   tryNext: () => string | null | typeof NEED_CHUNK;
@@ -942,32 +928,48 @@ function isJsonWhitespace(char: string): boolean {
   return char === ' ' || char === '\n' || char === '\r' || char === '\t';
 }
 
+function* nextChar(reader: JsonReader): Generator<void, string | null, void> {
+  let char = reader.tryNext();
+  while (char === NEED_CHUNK) {
+    yield;
+    char = reader.tryNext();
+  }
+  return char;
+}
+
 function* nextNonWhitespace(reader: JsonReader): Generator<void, string | null, void> {
   while (true) {
-    let char = reader.tryNext();
-    while (char === NEED_CHUNK) {
-      yield;
-      char = reader.tryNext();
-    }
+    const char = yield* nextChar(reader);
     if (char === null || !isJsonWhitespace(char)) return char;
   }
 }
 
+type JsonStringResult = string | null | typeof STRING_TOO_LONG;
+
 function* readJsonString(
   reader: JsonReader,
-  options: { collect: boolean }
-): Generator<void, string | null, void> {
+  options: { collect: boolean; maxRawLength?: number }
+): Generator<void, JsonStringResult, void> {
   let raw = '';
+  let overflowed = false;
+  const maxRawLength = options.maxRawLength ?? Number.POSITIVE_INFINITY;
+
+  const append = (piece: string): void => {
+    if (!options.collect || overflowed) return;
+    if (raw.length + piece.length > maxRawLength) {
+      raw = '';
+      overflowed = true;
+      return;
+    }
+    raw += piece;
+  };
 
   while (true) {
-    let char = reader.tryNext();
-    while (char === NEED_CHUNK) {
-      yield;
-      char = reader.tryNext();
-    }
+    const char = yield* nextChar(reader);
     if (char === null || char.charCodeAt(0) < 0x20) return null;
     if (char === '"') {
       if (!options.collect) return '';
+      if (overflowed) return STRING_TOO_LONG;
       try {
         const value: unknown = JSON.parse(`"${raw}"`);
         return typeof value === 'string' ? value : null;
@@ -976,95 +978,165 @@ function* readJsonString(
       }
     }
     if (char === '\\') {
-      let escaped = reader.tryNext();
-      while (escaped === NEED_CHUNK) {
-        yield;
-        escaped = reader.tryNext();
-      }
+      const escaped = yield* nextChar(reader);
       if (escaped === null) return null;
       if ('"\\/bfnrt'.includes(escaped)) {
-        if (options.collect) raw += `${char}${escaped}`;
+        append(`${char}${escaped}`);
         continue;
       }
       if (escaped !== 'u') return null;
 
       let unicodeEscape = `${char}${escaped}`;
       for (let digitIndex = 0; digitIndex < 4; digitIndex++) {
-        let digit = reader.tryNext();
-        while (digit === NEED_CHUNK) {
-          yield;
-          digit = reader.tryNext();
-        }
+        const digit = yield* nextChar(reader);
         if (digit === null || !/^[0-9A-Fa-f]$/.test(digit)) return null;
         unicodeEscape += digit;
       }
-      if (options.collect) raw += unicodeEscape;
+      append(unicodeEscape);
       continue;
     }
-    if (options.collect) raw += char;
+    append(char);
+  }
+}
+
+function* skipJsonLiteral(reader: JsonReader, remaining: string): Generator<void, boolean, void> {
+  for (const expected of remaining) {
+    if ((yield* nextChar(reader)) !== expected) return false;
+  }
+  const terminator = yield* nextChar(reader);
+  if (terminator === null || isJsonWhitespace(terminator)) return true;
+  if (terminator === ',' || terminator === '}' || terminator === ']') {
+    reader.unread(terminator);
+    return true;
+  }
+  return false;
+}
+
+type JsonNumberState =
+  | 'minus'
+  | 'zero'
+  | 'int'
+  | 'fracStart'
+  | 'frac'
+  | 'expStart'
+  | 'expSign'
+  | 'expDigits';
+
+function isJsonNumberTerminalState(state: JsonNumberState): boolean {
+  return state === 'zero' || state === 'int' || state === 'frac' || state === 'expDigits';
+}
+
+function* skipJsonNumber(reader: JsonReader, firstChar: string): Generator<void, boolean, void> {
+  let state: JsonNumberState;
+  if (firstChar === '-') state = 'minus';
+  else if (firstChar === '0') state = 'zero';
+  else if (firstChar >= '1' && firstChar <= '9') state = 'int';
+  else return false;
+
+  while (true) {
+    const char = yield* nextChar(reader);
+    if (state === 'minus') {
+      if (char === null) return false;
+      if (char === '0') state = 'zero';
+      else if (char >= '1' && char <= '9') state = 'int';
+      else return false;
+      continue;
+    }
+    if (char === null || isJsonWhitespace(char)) return isJsonNumberTerminalState(state);
+    if (char === ',' || char === '}' || char === ']') {
+      const valid = isJsonNumberTerminalState(state);
+      if (valid) reader.unread(char);
+      return valid;
+    }
+    if (state === 'zero') {
+      if (char === '.') {
+        state = 'fracStart';
+        continue;
+      }
+      if (char === 'e' || char === 'E') {
+        state = 'expStart';
+        continue;
+      }
+      return false;
+    }
+    if (state === 'int') {
+      if (char >= '0' && char <= '9') continue;
+      if (char === '.') {
+        state = 'fracStart';
+        continue;
+      }
+      if (char === 'e' || char === 'E') {
+        state = 'expStart';
+        continue;
+      }
+      return false;
+    }
+    if (state === 'fracStart') {
+      if (char >= '0' && char <= '9') {
+        state = 'frac';
+        continue;
+      }
+      return false;
+    }
+    if (state === 'frac') {
+      if (char >= '0' && char <= '9') continue;
+      if (char === 'e' || char === 'E') {
+        state = 'expStart';
+        continue;
+      }
+      return false;
+    }
+    if (state === 'expStart') {
+      if (char === '+' || char === '-') {
+        state = 'expSign';
+        continue;
+      }
+      if (char >= '0' && char <= '9') {
+        state = 'expDigits';
+        continue;
+      }
+      return false;
+    }
+    if (state === 'expSign') {
+      if (char >= '0' && char <= '9') {
+        state = 'expDigits';
+        continue;
+      }
+      return false;
+    }
+    // expDigits
+    if (char >= '0' && char <= '9') continue;
+    return false;
   }
 }
 
 function* skipJsonScalar(reader: JsonReader, firstChar: string): Generator<void, boolean, void> {
-  let scalar = firstChar;
-  while (true) {
-    let char = reader.tryNext();
-    while (char === NEED_CHUNK) {
-      yield;
-      char = reader.tryNext();
-    }
-    if (char === null || isJsonWhitespace(char)) break;
-    if (char === ',' || char === '}' || char === ']') {
-      reader.unread(char);
-      break;
-    }
-    scalar += char;
-  }
-
-  return (
-    scalar === 'true' ||
-    scalar === 'false' ||
-    scalar === 'null' ||
-    /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/.test(scalar)
-  );
+  if (firstChar === 't') return yield* skipJsonLiteral(reader, 'rue');
+  if (firstChar === 'f') return yield* skipJsonLiteral(reader, 'alse');
+  if (firstChar === 'n') return yield* skipJsonLiteral(reader, 'ull');
+  return yield* skipJsonNumber(reader, firstChar);
 }
 
-function* skipJsonObject(reader: JsonReader): Generator<void, boolean, void> {
-  const firstChar = yield* nextNonWhitespace(reader);
-  if (firstChar === null) return false;
-  if (firstChar === '}') return true;
-  reader.unread(firstChar);
+type JsonSkipResult = 'ok' | 'invalid' | 'depth_exceeded';
 
-  while (true) {
-    if ((yield* nextNonWhitespace(reader)) !== '"') return false;
-    if ((yield* readJsonString(reader, { collect: false })) === null) return false;
-    if ((yield* nextNonWhitespace(reader)) !== ':') return false;
-    if (!(yield* skipJsonValue(reader))) return false;
+type JsonArrayValidation = { ok: true; empty: boolean } | { ok: false; depthExceeded?: boolean };
 
-    const separator = yield* nextNonWhitespace(reader);
-    if (separator === '}') return true;
-    if (separator !== ',') return false;
-
-    const nextMember = yield* nextNonWhitespace(reader);
-    if (nextMember === null || nextMember === '}') return false;
-    reader.unread(nextMember);
-  }
-}
-
-function* skipJsonArray(reader: JsonReader): Generator<void, boolean, void> {
-  return (yield* validateJsonArray(reader)).ok;
-}
-
-type JsonArrayValidation = { ok: true; empty: boolean } | { ok: false };
-
-function* validateJsonArray(reader: JsonReader): Generator<void, JsonArrayValidation, void> {
+function* validateJsonArray(
+  reader: JsonReader,
+  parentDepth: number
+): Generator<void, JsonArrayValidation, void> {
+  const depth = parentDepth + 1;
+  if (depth > MAX_JSON_DEPTH) return { ok: false, depthExceeded: true };
   const firstChar = yield* nextNonWhitespace(reader);
   if (firstChar === null) return { ok: false };
   if (firstChar === ']') return { ok: true, empty: true };
   reader.unread(firstChar);
 
   while (true) {
-    if (!(yield* skipJsonValue(reader))) return { ok: false };
+    const element = yield* skipJsonValue(reader, depth);
+    if (element !== 'ok') {
+      return element === 'depth_exceeded' ? { ok: false, depthExceeded: true } : { ok: false };
+    }
 
     const separator = yield* nextNonWhitespace(reader);
     if (separator === ']') return { ok: true, empty: false };
@@ -1076,21 +1148,116 @@ function* validateJsonArray(reader: JsonReader): Generator<void, JsonArrayValida
   }
 }
 
-function* skipJsonValue(reader: JsonReader): Generator<void, boolean, void> {
-  const firstChar = yield* nextNonWhitespace(reader);
-  if (firstChar === null) return false;
-  if (firstChar === '"') {
-    return (yield* readJsonString(reader, { collect: false })) !== null;
+function* skipJsonValue(
+  reader: JsonReader,
+  parentDepth: number
+): Generator<void, JsonSkipResult, void> {
+  // Explicit container stack keeps parsing iterative so deeply nested JSON
+  // cannot exhaust the JS call stack.
+  type Frame = { kind: 'object' | 'array'; depth: number; phase: number };
+  const stack: Frame[] = [];
+  let expectingValue = true;
+
+  while (true) {
+    if (expectingValue) {
+      const depth = stack.length === 0 ? parentDepth : stack[stack.length - 1].depth;
+      const firstChar = yield* nextNonWhitespace(reader);
+      if (firstChar === null) return 'invalid';
+      if (firstChar === '"') {
+        if ((yield* readJsonString(reader, { collect: false })) === null) return 'invalid';
+      } else if (firstChar === '{' || firstChar === '[') {
+        const nextDepth = depth + 1;
+        if (nextDepth > MAX_JSON_DEPTH) return 'depth_exceeded';
+        stack.push({
+          kind: firstChar === '{' ? 'object' : 'array',
+          depth: nextDepth,
+          phase: 0,
+        });
+      } else if (!(yield* skipJsonScalar(reader, firstChar))) {
+        return 'invalid';
+      }
+      expectingValue = false;
+    }
+
+    const frame = stack[stack.length - 1];
+    if (!frame) return 'ok';
+
+    if (frame.kind === 'object') {
+      if (frame.phase === 0 || frame.phase === 4) {
+        const char = yield* nextNonWhitespace(reader);
+        if (char === null) return 'invalid';
+        if (char === '}') {
+          if (frame.phase === 4) return 'invalid';
+          stack.pop();
+          continue;
+        }
+        if (char !== '"') return 'invalid';
+        if ((yield* readJsonString(reader, { collect: false })) === null) return 'invalid';
+        frame.phase = 1;
+        continue;
+      }
+      if (frame.phase === 1) {
+        if ((yield* nextNonWhitespace(reader)) !== ':') return 'invalid';
+        frame.phase = 2;
+        continue;
+      }
+      if (frame.phase === 2) {
+        frame.phase = 3;
+        expectingValue = true;
+        continue;
+      }
+      const char = yield* nextNonWhitespace(reader);
+      if (char === '}') {
+        stack.pop();
+        continue;
+      }
+      if (char !== ',') return 'invalid';
+      frame.phase = 4;
+      continue;
+    }
+
+    if (frame.phase === 0) {
+      const char = yield* nextNonWhitespace(reader);
+      if (char === null) return 'invalid';
+      if (char === ']') {
+        stack.pop();
+        continue;
+      }
+      reader.unread(char);
+      frame.phase = 1;
+      expectingValue = true;
+      continue;
+    }
+    if (frame.phase === 1) {
+      const char = yield* nextNonWhitespace(reader);
+      if (char === ']') {
+        stack.pop();
+        continue;
+      }
+      if (char !== ',') return 'invalid';
+      frame.phase = 2;
+      continue;
+    }
+    const char = yield* nextNonWhitespace(reader);
+    if (char === null) return 'invalid';
+    reader.unread(char);
+    frame.phase = 1;
+    expectingValue = true;
   }
-  if (firstChar === '{') return yield* skipJsonObject(reader);
-  if (firstChar === '[') return yield* skipJsonArray(reader);
-  return yield* skipJsonScalar(reader, firstChar);
 }
 
-type InfoObjectValidation = { ok: true; infoId?: string; empty: boolean } | { ok: false };
+type InfoObjectValidation =
+  | { ok: true; infoId?: string; oversizedInfoId?: boolean; empty: boolean }
+  | { ok: false; depthExceeded?: boolean };
 
-function* validateInfoObject(reader: JsonReader): Generator<void, InfoObjectValidation, void> {
+function* validateInfoObject(
+  reader: JsonReader,
+  parentDepth: number
+): Generator<void, InfoObjectValidation, void> {
+  const depth = parentDepth + 1;
+  if (depth > MAX_JSON_DEPTH) return { ok: false, depthExceeded: true };
   let infoId: string | undefined;
+  let oversizedInfoId = false;
   const firstChar = yield* nextNonWhitespace(reader);
   if (firstChar === null) return { ok: false };
   if (firstChar === '}') return { ok: true, empty: true };
@@ -1098,27 +1265,46 @@ function* validateInfoObject(reader: JsonReader): Generator<void, InfoObjectVali
 
   while (true) {
     if ((yield* nextNonWhitespace(reader)) !== '"') return { ok: false };
-    const key = yield* readJsonString(reader, { collect: true });
-    if (key === null || (yield* nextNonWhitespace(reader)) !== ':') return { ok: false };
+    const keyResult = yield* readJsonString(reader, {
+      collect: true,
+      maxRawLength: MAX_JSON_KEY_RAW_LENGTH,
+    });
+    if (keyResult === null || (yield* nextNonWhitespace(reader)) !== ':') return { ok: false };
 
-    if (key === 'id') {
+    if (keyResult === 'id') {
       const idValueStart = yield* nextNonWhitespace(reader);
       if (idValueStart === null) return { ok: false };
       if (idValueStart === '"') {
-        const nextInfoId = yield* readJsonString(reader, { collect: true });
+        const nextInfoId = yield* readJsonString(reader, {
+          collect: true,
+          maxRawLength: MAX_JSON_INFO_ID_RAW_LENGTH,
+        });
         if (nextInfoId === null) return { ok: false };
-        infoId = nextInfoId;
+        if (nextInfoId === STRING_TOO_LONG) {
+          infoId = undefined;
+          oversizedInfoId = true;
+        } else {
+          infoId = nextInfoId;
+          oversizedInfoId = false;
+        }
       } else {
         reader.unread(idValueStart);
-        if (!(yield* skipJsonValue(reader))) return { ok: false };
+        const skip = yield* skipJsonValue(reader, depth);
+        if (skip !== 'ok') {
+          return skip === 'depth_exceeded' ? { ok: false, depthExceeded: true } : { ok: false };
+        }
         infoId = undefined;
+        oversizedInfoId = false;
       }
-    } else if (!(yield* skipJsonValue(reader))) {
-      return { ok: false };
+    } else {
+      const skip = yield* skipJsonValue(reader, depth);
+      if (skip !== 'ok') {
+        return skip === 'depth_exceeded' ? { ok: false, depthExceeded: true } : { ok: false };
+      }
     }
 
     const separator = yield* nextNonWhitespace(reader);
-    if (separator === '}') return { ok: true, infoId, empty: false };
+    if (separator === '}') return { ok: true, infoId, oversizedInfoId, empty: false };
     if (separator !== ',') return { ok: false };
 
     const nextMember = yield* nextNonWhitespace(reader);
@@ -1142,7 +1328,9 @@ function* validateSnapshotInfoIdBody(
 ): Generator<void, SnapshotInfoValidationResult, void> {
   if ((yield* nextNonWhitespace(reader)) !== '{') return { validation: 'invalid' };
 
+  const rootDepth = 1;
   let infoId: string | undefined;
+  let infoOversized = false;
   let infoIsEmpty = false;
   let messagesIsEmpty = false;
   let sessionDiffIsEmpty = false;
@@ -1150,8 +1338,8 @@ function* validateSnapshotInfoIdBody(
   let sawInfo = false;
   let sawMessages = false;
   let sawSessionDiff = false;
+  let sawSubagents = false;
   let hasUnexpectedTopLevelField = false;
-  const seenTopLevelFields = new Set<string>();
   const firstChar = yield* nextNonWhitespace(reader);
   if (firstChar === null) return { validation: 'invalid' };
   if (firstChar !== '}') {
@@ -1159,27 +1347,40 @@ function* validateSnapshotInfoIdBody(
 
     while (true) {
       if ((yield* nextNonWhitespace(reader)) !== '"') return { validation: 'invalid' };
-      const key = yield* readJsonString(reader, { collect: true });
-      if (key === null || (yield* nextNonWhitespace(reader)) !== ':') {
+      const keyResult = yield* readJsonString(reader, {
+        collect: true,
+        maxRawLength: MAX_JSON_KEY_RAW_LENGTH,
+      });
+      if (keyResult === null || (yield* nextNonWhitespace(reader)) !== ':') {
         return { validation: 'invalid' };
       }
-
-      if (seenTopLevelFields.has(key)) hasUnexpectedTopLevelField = true;
-      seenTopLevelFields.add(key);
+      const key = keyResult === STRING_TOO_LONG ? null : keyResult;
 
       if (key === 'info') {
+        if (sawInfo) hasUnexpectedTopLevelField = true;
         sawInfo = true;
         const infoStart = yield* nextNonWhitespace(reader);
         if (infoStart === null) return { validation: 'invalid' };
         if (infoStart === '{') {
-          const infoValidation = yield* validateInfoObject(reader);
-          if (!infoValidation.ok) return { validation: 'invalid' };
+          const infoValidation = yield* validateInfoObject(reader, rootDepth);
+          if (!infoValidation.ok) {
+            return infoValidation.depthExceeded
+              ? { validation: 'invalid', depthExceeded: true }
+              : { validation: 'invalid' };
+          }
           infoId = infoValidation.infoId;
+          infoOversized = infoValidation.oversizedInfoId === true;
           infoIsEmpty = infoValidation.empty;
         } else {
           reader.unread(infoStart);
-          if (!(yield* skipJsonValue(reader))) return { validation: 'invalid' };
+          const skip = yield* skipJsonValue(reader, rootDepth);
+          if (skip !== 'ok') {
+            return skip === 'depth_exceeded'
+              ? { validation: 'invalid', depthExceeded: true }
+              : { validation: 'invalid' };
+          }
           infoId = undefined;
+          infoOversized = false;
           infoIsEmpty = false;
         }
       } else if (key === 'messages' || key === 'sessionDiff' || key === 'subagents') {
@@ -1187,26 +1388,43 @@ function* validateSnapshotInfoIdBody(
         if (valueStart === null) return { validation: 'invalid' };
         let valueIsEmpty = false;
         if (valueStart === '[') {
-          const arrayValidation = yield* validateJsonArray(reader);
-          if (!arrayValidation.ok) return { validation: 'invalid' };
+          const arrayValidation = yield* validateJsonArray(reader, rootDepth);
+          if (!arrayValidation.ok) {
+            return arrayValidation.depthExceeded
+              ? { validation: 'invalid', depthExceeded: true }
+              : { validation: 'invalid' };
+          }
           valueIsEmpty = arrayValidation.empty;
         } else {
           reader.unread(valueStart);
-          if (!(yield* skipJsonValue(reader))) return { validation: 'invalid' };
+          const skip = yield* skipJsonValue(reader, rootDepth);
+          if (skip !== 'ok') {
+            return skip === 'depth_exceeded'
+              ? { validation: 'invalid', depthExceeded: true }
+              : { validation: 'invalid' };
+          }
         }
 
         if (key === 'messages') {
+          if (sawMessages) hasUnexpectedTopLevelField = true;
           sawMessages = true;
           messagesIsEmpty = valueIsEmpty;
         } else if (key === 'sessionDiff') {
+          if (sawSessionDiff) hasUnexpectedTopLevelField = true;
           sawSessionDiff = true;
           sessionDiffIsEmpty = valueIsEmpty;
         } else {
+          if (sawSubagents) hasUnexpectedTopLevelField = true;
+          sawSubagents = true;
           subagentsAreEmpty = valueIsEmpty;
         }
-      } else if (!(yield* skipJsonValue(reader))) {
-        return { validation: 'invalid' };
       } else {
+        const skip = yield* skipJsonValue(reader, rootDepth);
+        if (skip !== 'ok') {
+          return skip === 'depth_exceeded'
+            ? { validation: 'invalid', depthExceeded: true }
+            : { validation: 'invalid' };
+        }
         hasUnexpectedTopLevelField = true;
       }
 
@@ -1235,7 +1453,9 @@ function* validateSnapshotInfoIdBody(
   ) {
     return { validation: 'empty' };
   }
-  return infoId === undefined ? { validation: 'missing' } : { validation: 'valid', infoId };
+  if (infoId !== undefined) return { validation: 'valid', infoId };
+  if (infoOversized) return { validation: 'valid' };
+  return { validation: 'missing' };
 }
 
 function tokenSanitizationTempPath(snapshotPath: string): string {
@@ -2873,6 +3093,12 @@ export async function restoreSession(
         log(
           `provided snapshot metadata inspected status=${providedInfoValidation.validation} expectedKiloSessionId=${kiloSessionId} snapshotInfoId=${providedInfoValidation.infoId ?? '(missing)'} idMatchesExpected=${providedInfoValidation.infoId === kiloSessionId}`
         );
+        if (providedInfoValidation.depthExceeded) {
+          log(
+            `provided snapshot JSON nesting exceeds maximum depth; refusing to import expectedKiloSessionId=${kiloSessionId}`
+          );
+          return fail('snapshot JSON nesting exceeds maximum depth', null, 'download');
+        }
         if (
           providedInfoValidation.validation === 'valid' &&
           providedInfoValidation.infoId !== kiloSessionId

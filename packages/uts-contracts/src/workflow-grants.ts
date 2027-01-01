@@ -340,8 +340,10 @@ const BOT_WORKFLOW_PURPOSES = Object.fromEntries(
 
 /**
  * Every automation the web app can create a grant for, and the STS workload that requests its
- * tokens. The purpose names the consent the user gives; UTS derives the workload from it, so a
- * browser can never create a grant another workload would hold.
+ * tokens. The purpose names the consent the user gives; grants without a work-source target use
+ * the workload from this map, so a browser can never choose an arbitrary workload. Target-bound
+ * work-source grants instead derive `requestingWorkload` from the actor binding in
+ * `UTS_EXCHANGE_POLICY` matched by `workSourceEnrollment`, which may differ from the map entry.
  */
 export const UTS_WORKFLOW_PURPOSES = {
   'code-review': 'web',

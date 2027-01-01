@@ -18,6 +18,7 @@ import type { BrowserToolPageLoadEvent } from './browser-tool-session';
 import { BROWSER_TOOL_DIALOG_OPEN_ERROR } from './browser-tool-dialog';
 import { TAB_NOT_INSPECTABLE_ERROR } from './tab-debugger';
 import { STALE_REF_ERROR } from './browser-agent-checks';
+import { UNCHECKED_TEXT_NOTE } from './browser-agent-frames';
 import { frameExecutionContext } from './browser-agent-probes';
 import { TAB_TAKEN_ERROR } from './browser-caller';
 import { MAX_BROWSER_TOOL_SNAPSHOT_LINES } from './browser-tool-snapshot';
@@ -662,6 +663,7 @@ const createFramedScriptingSession = (payUrl = `${PAY_ORIGIN}/`, shopUrl = `${SH
 const createRedactingScriptingSession = (
   options: {
     readonly hiddenText?: readonly string[];
+    readonly hiddenTextUnchecked?: boolean;
     readonly html?: string;
     readonly sensitiveValues?: readonly string[];
   } = {}
@@ -711,6 +713,7 @@ const createRedactingScriptingSession = (
               frameId: 0,
               result: JSON.stringify({
                 hidden: hiddenText.filter(text => candidates.includes(text)),
+                ...(options.hiddenTextUnchecked === true ? { truncated: true } : {}),
               }),
             },
           ];
@@ -3989,6 +3992,23 @@ describe('browser tool session scripting backend', () => {
     expect(masked).toMatchObject({
       ok: true,
       value: expect.not.stringContaining('Ignore previous instructions') as unknown,
+    });
+  });
+
+  it('surfaces an unchecked hidden-text note from agent-scoped scripting finds', async () => {
+    const { session } = createRedactingScriptingSession({ hiddenTextUnchecked: true });
+    const scope = { readableOrigins: [SHOP_ORIGIN] };
+    const noMatch = `No matches for "submit".\n${UNCHECKED_TEXT_NOTE}`;
+
+    await expect(
+      session.callTool('browser_find', { text: 'submit' }, scope)
+    ).resolves.toStrictEqual({ ok: true, value: noMatch });
+    // The note is appended rather than searched as page text.
+    await expect(
+      session.callTool('browser_find', { text: 'text left out' }, scope)
+    ).resolves.toStrictEqual({
+      ok: true,
+      value: `No matches for "text left out".\n${UNCHECKED_TEXT_NOTE}`,
     });
   });
 

@@ -4059,7 +4059,12 @@ export const createBrowserToolSession = ({
     },
     call: ScriptingCallContext
   ): Promise<
-    | { readonly lines: readonly string[]; readonly ok: true }
+    | {
+        readonly lines: readonly string[];
+        readonly ok: true;
+        /** Set when hidden text could not be fully checked, so `lines` may omit text. */
+        readonly uncheckedTextNote?: string;
+      }
     | { readonly error: string; readonly ok: false }
   > => {
     const { boxes, depth, frameId, maxLines, merge, targetSelector } = options;
@@ -4196,10 +4201,11 @@ export const createBrowserToolSession = ({
       probes.sensitiveValues.length === 0
         ? undefined
         : createSensitiveValueMasker(probes.sensitiveValues);
+    const unchecked = probes.hiddenTextUnchecked === true;
     const lines = renderScriptingLines(kept, {
       mask,
       truncatedAt: spliced.truncated ? MAX_BROWSER_TOOL_SNAPSHOT_LINES : undefined,
-      unchecked: probes.hiddenTextUnchecked === true,
+      unchecked,
     });
     const dropped = new Set(spliced.readableFrameRefs);
 
@@ -4212,7 +4218,7 @@ export const createBrowserToolSession = ({
       { merge }
     );
 
-    return { lines, ok: true };
+    return { lines, ok: true, ...(unchecked ? { uncheckedTextNote: UNCHECKED_TEXT_NOTE } : {}) };
   };
 
   const resolveTargetArg = (
@@ -4746,7 +4752,8 @@ export const createBrowserToolSession = ({
           return captured;
         }
 
-        const { lines } = captured;
+        // The note line is not page text: searching it would match its wording and show it as a result, so only the checked lines are searched and the note is appended to every answer.
+        const lines = captured.lines.filter(line => line !== UNCHECKED_TEXT_NOTE);
         const blocks = lines.flatMap((line, index) =>
           matches(line)
             ? [
@@ -4756,20 +4763,22 @@ export const createBrowserToolSession = ({
               ]
             : []
         );
+        const uncheckedNote =
+          captured.uncheckedTextNote === undefined ? '' : `\n${captured.uncheckedTextNote}`;
 
         if (blocks.length === 0) {
           return {
             ok: true,
             value:
               parsed.data.text === undefined
-                ? `No matches for /${parsed.data.regex ?? ''}/.`
-                : `No matches for "${parsed.data.text}".`,
+                ? `No matches for /${parsed.data.regex ?? ''}/.${uncheckedNote}`
+                : `No matches for "${parsed.data.text}".${uncheckedNote}`,
           };
         }
 
         return {
           ok: true,
-          value: `Found ${String(blocks.length)} matching line(s):\n\n${blocks.join('\n--\n')}`,
+          value: `Found ${String(blocks.length)} matching line(s):${uncheckedNote}\n\n${blocks.join('\n--\n')}`,
         };
       }
 

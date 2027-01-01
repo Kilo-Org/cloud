@@ -233,10 +233,11 @@ const probePage = (
     run: expression => {
       let getComputedStyleCalls = 0;
       let whitespaceReplacements = 0;
+      const originalGetComputedStyle = window.getComputedStyle;
       const countingGetComputedStyle = (element: Element): CSSStyleDeclaration => {
         getComputedStyleCalls += 1;
 
-        return window.getComputedStyle(element);
+        return originalGetComputedStyle.call(window, element);
       };
       const evaluate = new Function(
         'document',
@@ -267,9 +268,14 @@ const probePage = (
 
       let answer = '';
 
+      // The serialized probe reads styles through `window.getComputedStyle`, so instrument that as well as the bare global the unscoped probe uses.
+      const previousGetComputedStyle = window.getComputedStyle;
+      window.getComputedStyle = countingGetComputedStyle;
+
       try {
         answer = String(evaluate(document, window, countingGetComputedStyle, window.NodeFilter));
       } finally {
+        window.getComputedStyle = previousGetComputedStyle;
         replaceSpy.mockRestore();
       }
 

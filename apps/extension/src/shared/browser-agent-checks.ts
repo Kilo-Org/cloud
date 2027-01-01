@@ -320,6 +320,42 @@ export const toBrowserOrigin = (url: string | undefined): string | undefined => 
   return `${parsed.protocol}//${parsed.hostname}${port}`;
 };
 
+/** The origin of a document with no usable web origin: sandboxed, `about:` or `data:`. */
+export const OPAQUE_ORIGIN = 'opaque:null';
+
+/** How the protocol spells the origin of a sandboxed, `about:` or `data:` document. */
+export const isOpaqueSecurityOrigin = (origin: string | undefined): boolean =>
+  origin === '' || origin === '://' || origin === 'null';
+
+/**
+ * The origin a frame's document is judged by: a sandboxed child frame has an
+ * opaque origin whatever its url says; otherwise a web url wins, then the
+ * declared origin, with opaque spellings collapsing to `OPAQUE_ORIGIN`.
+ */
+export const documentOriginOf = (input: {
+  readonly childFrame: boolean;
+  readonly securityOrigin: string | undefined;
+  readonly url: string;
+  readonly urlFragment?: string | undefined;
+}): string => {
+  if (input.childFrame && isOpaqueSecurityOrigin(input.securityOrigin)) {
+    return OPAQUE_ORIGIN;
+  }
+
+  const fromUrl = toBrowserOrigin(input.url === '' ? (input.urlFragment ?? '') : input.url);
+
+  if (fromUrl !== undefined) {
+    return fromUrl;
+  }
+
+  const declared = input.securityOrigin ?? '';
+  return isOpaqueSecurityOrigin(declared) ? OPAQUE_ORIGIN : declared;
+};
+
+/** Normalizes a CDP-reported document origin, keeping non-web origins as reported. */
+export const normalizeDocumentOrigin = (origin: string | undefined): string | undefined =>
+  origin === undefined ? undefined : (toBrowserOrigin(origin) ?? origin);
+
 /**
  * One glob segment (`*`) match, used for both origin wildcards and path
  * prefixes. The CLI writes concrete origins; wildcards exist for the

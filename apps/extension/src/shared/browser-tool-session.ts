@@ -10,9 +10,12 @@ import { TAB_TAKEN_ERROR } from './browser-caller';
 import {
   applyAgentSnapshotLine,
   createSensitiveValueMasker,
+  documentOriginOf,
   dropPathsSchema,
   dropTargetSchema,
+  isOpaqueSecurityOrigin,
   maskSnapshotLineName,
+  normalizeDocumentOrigin,
   originPatternMatches,
   STALE_REF_ERROR,
   toBrowserOrigin,
@@ -847,9 +850,10 @@ const frameNavigatedParamsSchema = z.object({
  * messages survive only same-origin top-level navigations.
  */
 const sameDocumentOrigin = (previous: string | undefined, next: string | undefined): boolean =>
-  previous !== undefined && next !== undefined && previous !== 'null' && previous === next;
-const normalizeDocumentOrigin = (origin: string | undefined): string | undefined =>
-  origin === undefined ? undefined : (toBrowserOrigin(origin) ?? origin);
+  previous !== undefined &&
+  next !== undefined &&
+  !isOpaqueSecurityOrigin(previous) &&
+  previous === next;
 /** CDP reports an empty loader id for a worker-fetched request, so treat it as absent. */
 const normalizeLoaderId = (loaderId: string | undefined): string | undefined =>
   loaderId === undefined || loaderId === '' ? undefined : loaderId;
@@ -4141,9 +4145,13 @@ export const createBrowserToolSession = ({
         // Normalize the executed document's origin as readIsolatedFrames does, so a child frame that navigated after the frame tree was probed cannot advance refs for content the caller cannot read.
         // A sandboxed document keeps its url but runs under an opaque origin, so the declared one decides first.
         const executedOrigin =
-          part.origin === '' || part.origin === 'null'
-            ? 'opaque:null'
-            : (toBrowserOrigin(part.url) ?? part.origin);
+          part.origin === undefined
+            ? toBrowserOrigin(part.url)
+            : documentOriginOf({
+                childFrame: true,
+                securityOrigin: part.origin,
+                url: part.url ?? '',
+              });
 
         if (
           executedOrigin === undefined ||

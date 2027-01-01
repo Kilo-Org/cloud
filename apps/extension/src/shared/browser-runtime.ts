@@ -15,6 +15,7 @@ import {
   hashStepTokenArguments,
   isOriginGranted,
   NEEDS_PERMISSION_ERROR,
+  OPAQUE_ORIGIN,
   ORIGIN_CHANGED_ERROR,
   parseToolArguments,
   SENSITIVE_REASON,
@@ -669,7 +670,7 @@ const argumentText = (value: unknown): string | undefined => {
  * or whose origin was never reported names none, and no grant can cover it.
  */
 const dialogOriginOf = (dialog: BrowserToolDialog): string =>
-  dialog.origin === undefined ? 'opaque:null' : (toBrowserOrigin(dialog.origin) ?? 'opaque:null');
+  toBrowserOrigin(dialog.origin) ?? OPAQUE_ORIGIN;
 
 /**
  * Whether a caller may read a dialog's message. A panel reads every page; an
@@ -4681,7 +4682,7 @@ export const createBrowserRuntime = ({
    * `about:blank` child of a cross-origin frame inherits that frame's origin,
    * not the tab's. That origin is what the answer acts in. When the event named
    * no frame or its origin was never reported, the dialog is attributed to no
-   * frame at all (`opaque:null`), which fails closed.
+   * frame at all (an opaque origin), which fails closed.
    */
   const dialogFrameInventory = async (
     tabId: number,

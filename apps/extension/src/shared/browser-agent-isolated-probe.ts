@@ -1,6 +1,6 @@
 /* eslint-disable max-lines -- every probe answer the Firefox gate reads is parsed here against one payload set: frames, targets, focus, presence and mask boxes */
 import { z } from 'zod';
-import { originPatternMatches, toBrowserOrigin } from './browser-agent-checks';
+import { documentOriginOf, originPatternMatches } from './browser-agent-checks';
 import {
   MASK_FAILED_ERROR,
   maskScreenshotDataUrl,
@@ -159,15 +159,13 @@ export const readIsolatedFrames = async (probe: IsolatedAgentProbe): Promise<Iso
     const payload = parsePayload(result, framePayloadSchema);
 
     if (payload !== undefined) {
-      const opaque = payload.origin === '' || payload.origin === 'null';
-      const fromUrl = toBrowserOrigin(payload.url);
       const frame = {
         id: String(frameId),
-        // A sandboxed child frame has an opaque origin whatever its url says; the tab's own document is granted by url.
-        origin:
-          opaque && (fromUrl === undefined || frameId !== MAIN_FRAME_ID)
-            ? 'opaque:null'
-            : (fromUrl ?? payload.origin),
+        origin: documentOriginOf({
+          childFrame: frameId !== MAIN_FRAME_ID,
+          securityOrigin: payload.origin,
+          url: payload.url,
+        }),
         url: payload.url,
       };
 

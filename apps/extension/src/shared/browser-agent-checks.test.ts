@@ -7,14 +7,18 @@ import {
   classifyFormField,
   createSensitiveValueMasker,
   createStepTokenStore,
+  documentOriginOf,
   downloadTierOf,
   hashBrowserToolArguments,
   hashStepTokenArguments,
   isOAuthConsentUrl,
+  isOpaqueSecurityOrigin,
   isOriginGranted,
   isUploadCall,
   maskSensitiveValues,
   MASKED_VALUE,
+  normalizeDocumentOrigin,
+  OPAQUE_ORIGIN,
   originPatternMatches,
   runsPageCode,
   SENSITIVE_REASON,
@@ -47,6 +51,36 @@ describe('origin normalisation', () => {
     expect(toBrowserOrigin('chrome-extension://abc/sidepanel.html')).toBeUndefined();
     expect(toBrowserOrigin('about:blank')).toBeUndefined();
     expect(toBrowserOrigin(absentUrl)).toBeUndefined();
+  });
+
+  it('derives a frame document origin from shared opaque spellings and url precedence', () => {
+    for (const securityOrigin of ['', '://', 'null']) {
+      expect(isOpaqueSecurityOrigin(securityOrigin)).toBe(true);
+      expect(
+        documentOriginOf({ childFrame: true, securityOrigin, url: 'https://shop.example.com/ad' })
+      ).toBe(OPAQUE_ORIGIN);
+    }
+
+    expect(isOpaqueSecurityOrigin(undefined)).toBe(false);
+    expect(
+      documentOriginOf({
+        childFrame: true,
+        securityOrigin: undefined,
+        url: 'https://shop.example.com/ad',
+      })
+    ).toBe('https://shop.example.com');
+    expect(
+      documentOriginOf({
+        childFrame: false,
+        securityOrigin: 'null',
+        url: 'https://shop.example.com/page',
+      })
+    ).toBe('https://shop.example.com');
+    expect(documentOriginOf({ childFrame: true, securityOrigin: 'null', url: 'about:blank' })).toBe(
+      OPAQUE_ORIGIN
+    );
+    expect(normalizeDocumentOrigin('null')).toBe('null');
+    expect(normalizeDocumentOrigin('https://Example.com/')).toBe('https://example.com');
   });
 });
 

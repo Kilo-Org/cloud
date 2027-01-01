@@ -27,6 +27,7 @@ export type OrgGuardrailsInputDetectors = OrgGuardrails['detectors'];
 export type OrgGuardrailsConfig = Omit<
   OrgGuardrails,
   | 'groups'
+  | 'version'
   | 'output'
   | 'output_available'
   | 'invalid_saved_detectors'

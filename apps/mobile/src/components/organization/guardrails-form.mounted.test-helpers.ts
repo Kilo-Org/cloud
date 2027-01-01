@@ -63,6 +63,7 @@ export function payload(): OrgGuardrails {
     invalid_saved_detectors: false,
     invalid_saved_output_detectors: false,
     groups: [],
+    version: '0'.repeat(64),
   };
 }
 

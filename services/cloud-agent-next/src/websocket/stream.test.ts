@@ -1,5 +1,10 @@
 import { describe, it, expect, vi, beforeAll, afterAll } from 'vitest';
-import { createStreamHandler, formatStreamEvent, type StreamHandler } from './stream.js';
+import {
+  createStreamHandler as createRealStreamHandler,
+  formatStreamEvent,
+  type StreamHandler,
+  type StreamHandlerOptions,
+} from './stream.js';
 import { parseStreamFilters } from './filters.js';
 import { WORKTREE_CHANGES_READY_EVENT } from '../shared/worktree-changes-wire.js';
 import type { StoredEvent, StreamFilters } from './types.js';
@@ -96,6 +101,16 @@ function makeFakeWebSocket(): WebSocket & { sentMessages: string[] } {
   } as unknown as WebSocket & { sentMessages: string[] };
 }
 
+function makeAttachableWebSocket(): WebSocket & { sentMessages: string[] } {
+  let attachment: unknown = null;
+  return Object.assign(makeFakeWebSocket(), {
+    serializeAttachment: vi.fn((value: unknown) => {
+      attachment = value;
+    }),
+    deserializeAttachment: () => attachment,
+  });
+}
+
 function processSdkFrame(
   state: ReturnType<typeof createServiceState>,
   frame: ReturnType<typeof formatStreamEvent>
@@ -107,6 +122,7 @@ function processSdkFrame(
 
 type SentStreamMessage = {
   eventId: number;
+  cursor?: number;
   sessionId: SessionId;
   streamEventType: string;
   timestamp: string;
@@ -115,6 +131,45 @@ type SentStreamMessage = {
 
 function parseSentMessages(webSocket: { sentMessages: string[] }): SentStreamMessage[] {
   return webSocket.sentMessages.map(message => JSON.parse(message) as SentStreamMessage);
+}
+
+function expectUpgradeResponse(response: Response): void {
+  expect((response as Response & { webSocket?: unknown }).webSocket).toBeDefined();
+}
+
+/**
+ * Existing request tests await the complete handshake. Production passes
+ * waitUntil to release the 101 before deferred work; without an explicit
+ * waitUntil this wrapper drains the deferred task before returning the response.
+ * New deferred-upgrade tests call createRealStreamHandler with their own
+ * waitUntil so they can observe the response while work is blocked.
+ */
+function createStreamHandler(
+  state: DurableObjectState,
+  eventQueries: SessionEventQueries,
+  sessionId: SessionId,
+  options: StreamHandlerOptions = {}
+): StreamHandler {
+  let pending = Promise.resolve();
+  const explicitWaitUntil = options.waitUntil !== undefined;
+  const waitUntil =
+    options.waitUntil ??
+    ((promise: Promise<void>) => {
+      pending = pending.then(() => promise);
+    });
+  const handler = createRealStreamHandler(state, eventQueries, sessionId, {
+    ...options,
+    waitUntil,
+  });
+  if (explicitWaitUntil) return handler;
+  return {
+    ...handler,
+    async handleStreamRequest(request: Request) {
+      const response = await handler.handleStreamRequest(request);
+      await pending;
+      return response;
+    },
+  };
 }
 
 describe('stream handler replayEvents', () => {
@@ -276,7 +331,7 @@ describe('stream handler replayEvents', () => {
       );
       await handler.replayEvents(ws, filters);
       expect(ws.close).toHaveBeenCalledWith(1013, 'Live events outpaced replay');
-      expect(parseSentMessages(ws).map(message => message.eventId)).toEqual([1, 2]);
+      expect(parseSentMessages(ws).map(message => message.eventId)).toEqual([1]);
     });
   });
 
@@ -1011,7 +1066,7 @@ describe('stream handler handleStreamRequest', () => {
     expect(serverWs.sentMessages).toEqual([]);
   });
 
-  it('rethrows a transient handshake failure after closing the server socket', async () => {
+  it('closes the accepted socket for retry when a transient failure happens during deferred setup', async () => {
     const serverWs = makeFakeWebSocket();
     mockWebSocketPair(serverWs);
     const transient = Object.assign(new Error('Durable Object reset'), { retryable: true });
@@ -1021,15 +1076,15 @@ describe('stream handler handleStreamRequest', () => {
       },
     });
 
-    await expect(
-      handler.handleStreamRequest(
-        new Request('https://example.com/stream', { headers: { Upgrade: 'websocket' } })
-      )
-    ).rejects.toBe(transient);
-    expect(serverWs.close).toHaveBeenCalledWith(1011, 'Stream handshake failed');
+    const response = await handler.handleStreamRequest(
+      new Request('https://example.com/stream', { headers: { Upgrade: 'websocket' } })
+    );
+
+    expectUpgradeResponse(response);
+    expect(serverWs.close).toHaveBeenCalledExactlyOnceWith(1013, 'Stream setup failed');
   });
 
-  it('closes the server socket and answers 500 when a snapshot fails mid-handshake', async () => {
+  it('closes the accepted socket for retry without bootstrap.complete when a snapshot fails', async () => {
     const serverWs = makeFakeWebSocket();
     mockWebSocketPair(serverWs);
     const handler = createStreamHandler(makeFakeState(), makeFakeEventQueries([]), SESSION_ID, {
@@ -1039,12 +1094,16 @@ describe('stream handler handleStreamRequest', () => {
     });
 
     const response = await handler.handleStreamRequest(
-      new Request('https://example.com/stream', { headers: { Upgrade: 'websocket' } })
+      new Request('https://example.com/stream?bootstrap=true', {
+        headers: { Upgrade: 'websocket' },
+      })
     );
 
-    expect(response.status).toBe(500);
-    await expect(response.text()).resolves.toBe('Stream handshake failed');
-    expect(serverWs.close).toHaveBeenCalledWith(1011, 'Stream handshake failed');
+    expectUpgradeResponse(response);
+    expect(serverWs.close).toHaveBeenCalledExactlyOnceWith(1013, 'Stream setup failed');
+    expect(
+      parseSentMessages(serverWs).some(frame => frame.streamEventType === 'bootstrap.complete')
+    ).toBe(false);
   });
 
   it('sends bare preparing cloud status in the synthetic connected event', async () => {
@@ -2295,6 +2354,365 @@ describe('stream handler handleStreamRequest', () => {
         streamEventType: 'cloud.message.queued',
         messageId: 'msg_sibling',
       },
+    ]);
+  });
+
+  it('returns 101 before hydration and holds live events until historical replay', async () => {
+    const serverWs = makeAttachableWebSocket();
+    mockWebSocketPair(serverWs);
+    const state = makeFakeState();
+    let accepted = false;
+    vi.spyOn(state, 'acceptWebSocket').mockImplementation(() => {
+      accepted = true;
+    });
+    vi.spyOn(state, 'getWebSockets').mockImplementation(() => (accepted ? [serverWs] : []));
+    const history: StoredEvent[] = [{ ...makeEvent(1), mutation_cursor: 1 }];
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let task: Promise<void> | undefined;
+    const handler = createRealStreamHandler(state, makeFakeEventQueries(history), SESSION_ID, {
+      prepareForReplay: async () => {
+        started.resolve();
+        await release.promise;
+      },
+      getUpdateCursor: () => 1,
+      waitUntil: promise => {
+        task = promise;
+      },
+    });
+
+    const response = await handler.handleStreamRequest(
+      new Request('https://example.com/stream?bootstrap=true', {
+        headers: { Upgrade: 'websocket' },
+      })
+    );
+    expectUpgradeResponse(response);
+    await started.promise;
+    expect(serverWs.sentMessages).toEqual([]);
+
+    const broadcaster = createRealStreamHandler(state, makeFakeEventQueries([]), SESSION_ID);
+    await broadcaster.broadcastEvent({ ...makeEvent(2), mutation_cursor: 2 });
+    expect(serverWs.sentMessages).toEqual([]);
+
+    release.resolve();
+    await task;
+    expect(
+      parseSentMessages(serverWs).map(frame => [frame.eventId, frame.streamEventType])
+    ).toEqual([
+      [1, 'output'],
+      [2, 'output'],
+      [0, 'connected'],
+      [0, 'bootstrap.complete'],
+    ]);
+  });
+
+  it('takes the replay cursor after deferred hydration', async () => {
+    const serverWs = makeAttachableWebSocket();
+    mockWebSocketPair(serverWs);
+    const state = makeFakeState();
+    let accepted = false;
+    vi.spyOn(state, 'acceptWebSocket').mockImplementation(() => {
+      accepted = true;
+    });
+    vi.spyOn(state, 'getWebSockets').mockImplementation(() => (accepted ? [serverWs] : []));
+    const history: StoredEvent[] = [{ ...makeEvent(1), mutation_cursor: 1 }];
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let cursor = 1;
+    let task: Promise<void> | undefined;
+    const handler = createRealStreamHandler(state, makeFakeEventQueries(history), SESSION_ID, {
+      prepareForReplay: async () => {
+        started.resolve();
+        await release.promise;
+        history.push({ ...makeEvent(2), mutation_cursor: 2 });
+        cursor = 2;
+      },
+      getUpdateCursor: () => cursor,
+      waitUntil: promise => {
+        task = promise;
+      },
+    });
+
+    const response = await handler.handleStreamRequest(
+      new Request('https://example.com/stream?bootstrap=true', {
+        headers: { Upgrade: 'websocket' },
+      })
+    );
+    expectUpgradeResponse(response);
+    await started.promise;
+    release.resolve();
+    await task;
+
+    const frames = parseSentMessages(serverWs);
+    expect(
+      frames.filter(frame => frame.streamEventType === 'output').map(frame => frame.eventId)
+    ).toEqual([1, 2]);
+    expect(frames.find(frame => frame.streamEventType === 'connected')?.cursor).toBe(2);
+    expect(frames.find(frame => frame.streamEventType === 'bootstrap.complete')?.cursor).toBe(2);
+  });
+
+  it('does not duplicate a held live event that historical replay already includes', async () => {
+    const serverWs = makeAttachableWebSocket();
+    mockWebSocketPair(serverWs);
+    const state = makeFakeState();
+    let accepted = false;
+    vi.spyOn(state, 'acceptWebSocket').mockImplementation(() => {
+      accepted = true;
+    });
+    vi.spyOn(state, 'getWebSockets').mockImplementation(() => (accepted ? [serverWs] : []));
+    const history: StoredEvent[] = [{ ...makeEvent(1), mutation_cursor: 1 }];
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let task: Promise<void> | undefined;
+    const handler = createRealStreamHandler(state, makeFakeEventQueries(history), SESSION_ID, {
+      prepareForReplay: async () => {
+        started.resolve();
+        await release.promise;
+      },
+      getUpdateCursor: () => 2,
+      waitUntil: promise => {
+        task = promise;
+      },
+    });
+
+    const response = await handler.handleStreamRequest(
+      new Request('https://example.com/stream', { headers: { Upgrade: 'websocket' } })
+    );
+    expectUpgradeResponse(response);
+    await started.promise;
+    const broadcaster = createRealStreamHandler(state, makeFakeEventQueries([]), SESSION_ID);
+    const live = { ...makeEvent(2), mutation_cursor: 2 };
+    history.push(live);
+    await broadcaster.broadcastEvent(live);
+    expect(serverWs.sentMessages).toEqual([]);
+
+    release.resolve();
+    await task;
+    expect(
+      parseSentMessages(serverWs)
+        .filter(frame => frame.streamEventType === 'output')
+        .map(frame => frame.eventId)
+    ).toEqual([1, 2]);
+  });
+
+  it('closes an accepted socket when its grant expires during deferred hydration', async () => {
+    const expiresAt = Math.floor(Date.now() / 1000) + 60;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue((expiresAt - 1) * 1000);
+    try {
+      const serverWs = makeAttachableWebSocket();
+      mockWebSocketPair(serverWs);
+      const headers = new Headers({ Upgrade: 'websocket' });
+      setUtsSocketHeaders(headers, {
+        sid: 'abcdefab-0000-4000-8000-000000000001',
+        sub: 'user-1',
+        issuedAt: expiresAt - 60,
+        expiresAt,
+      });
+      const started = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      let task: Promise<void> | undefined;
+      const handler = createRealStreamHandler(
+        makeFakeState(),
+        makeFakeEventQueries([makeEvent(1)]),
+        SESSION_ID,
+        {
+          prepareForReplay: async () => {
+            started.resolve();
+            await release.promise;
+          },
+          waitUntil: promise => {
+            task = promise;
+          },
+        }
+      );
+
+      const response = await handler.handleStreamRequest(
+        new Request('https://example.com/stream', { headers })
+      );
+      expectUpgradeResponse(response);
+      await started.promise;
+      clock.mockReturnValue(expiresAt * 1000);
+      release.resolve();
+      await task;
+
+      expect(serverWs.sentMessages).toEqual([]);
+      expect(serverWs.close).toHaveBeenCalledExactlyOnceWith(1008, 'Session expired');
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('closes an accepted socket when it is revoked during deferred hydration', async () => {
+    const start = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
+    try {
+      const serverWs = makeAttachableWebSocket();
+      mockWebSocketPair(serverWs);
+      const headers = new Headers({ Upgrade: 'websocket' });
+      setUtsSocketHeaders(headers, {
+        sid: 'abcdefab-0000-4000-8000-000000000001',
+        sub: 'user-1',
+        issuedAt: Math.floor(start / 1000),
+        expiresAt: Math.floor(start / 1000) + 300,
+      });
+      const started = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const checkUtsRevoked = vi.fn(async () => 'revoked' as const);
+      let task: Promise<void> | undefined;
+      const handler = createRealStreamHandler(
+        makeFakeState(),
+        makeFakeEventQueries([makeEvent(1)]),
+        SESSION_ID,
+        {
+          prepareForReplay: async () => {
+            started.resolve();
+            await release.promise;
+          },
+          checkUtsRevoked,
+          waitUntil: promise => {
+            task = promise;
+          },
+        }
+      );
+
+      const response = await handler.handleStreamRequest(
+        new Request('https://example.com/stream', { headers })
+      );
+      expectUpgradeResponse(response);
+      await started.promise;
+      clock.mockReturnValue(start + 31_000);
+      release.resolve();
+      await task;
+
+      expect(checkUtsRevoked).toHaveBeenCalledOnce();
+      expect(serverWs.sentMessages).toEqual([]);
+      expect(serverWs.close).toHaveBeenCalledExactlyOnceWith(1008, 'Session revoked');
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('closes a socket for retry when held live events overflow during deferred hydration', async () => {
+    const serverWs = makeAttachableWebSocket();
+    mockWebSocketPair(serverWs);
+    const state = makeFakeState();
+    let accepted = false;
+    vi.spyOn(state, 'acceptWebSocket').mockImplementation(() => {
+      accepted = true;
+    });
+    vi.spyOn(state, 'getWebSockets').mockImplementation(() => (accepted ? [serverWs] : []));
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let task: Promise<void> | undefined;
+    const handler = createRealStreamHandler(
+      state,
+      makeFakeEventQueries([{ ...makeEvent(1), mutation_cursor: 1 }]),
+      SESSION_ID,
+      {
+        prepareForReplay: async () => {
+          started.resolve();
+          await release.promise;
+        },
+        getUpdateCursor: () => 1,
+        waitUntil: promise => {
+          task = promise;
+        },
+      }
+    );
+
+    const response = await handler.handleStreamRequest(
+      new Request('https://example.com/stream', { headers: { Upgrade: 'websocket' } })
+    );
+    expectUpgradeResponse(response);
+    await started.promise;
+    const broadcaster = createRealStreamHandler(state, makeFakeEventQueries([]), SESSION_ID);
+    await broadcaster.broadcastEvent({
+      ...makeEvent(3, makePayload(5 * 1024 * 1024)),
+      mutation_cursor: 3,
+    });
+    expect(serverWs.close).toHaveBeenCalledExactlyOnceWith(1013, 'Live events outpaced replay');
+
+    release.resolve();
+    await task;
+    expect(serverWs.sentMessages).toEqual([]);
+  });
+
+  it('closes for retry after a deferred replay failure without bootstrap.complete', async () => {
+    const serverWs = makeAttachableWebSocket();
+    mockWebSocketPair(serverWs);
+    const queries = makeFakeEventQueries([]);
+    // eslint-disable-next-line require-yield
+    vi.spyOn(queries, 'iterateByFilters').mockImplementation(function* () {
+      throw new Error('SQLite error');
+    });
+    let task: Promise<void> | undefined;
+    const handler = createRealStreamHandler(makeFakeState(), queries, SESSION_ID, {
+      getUpdateCursor: () => 3,
+      waitUntil: promise => {
+        task = promise;
+      },
+    });
+
+    const response = await handler.handleStreamRequest(
+      new Request('https://example.com/stream?bootstrap=true', {
+        headers: { Upgrade: 'websocket' },
+      })
+    );
+    expectUpgradeResponse(response);
+    await task;
+
+    const frames = parseSentMessages(serverWs);
+    expect(frames.some(frame => frame.streamEventType === 'bootstrap.complete')).toBe(false);
+    expect(serverWs.close).toHaveBeenCalledExactlyOnceWith(1013, 'Historical replay failed');
+  });
+
+  it('defers replay=false bootstrap until after 101 and sends held live events last', async () => {
+    const serverWs = makeAttachableWebSocket();
+    mockWebSocketPair(serverWs);
+    const state = makeFakeState();
+    let accepted = false;
+    vi.spyOn(state, 'acceptWebSocket').mockImplementation(() => {
+      accepted = true;
+    });
+    vi.spyOn(state, 'getWebSockets').mockImplementation(() => (accepted ? [serverWs] : []));
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let task: Promise<void> | undefined;
+    const handler = createRealStreamHandler(
+      state,
+      makeFakeEventQueries([makeEvent(1)]),
+      SESSION_ID,
+      {
+        prepareForReplay: async () => {
+          started.resolve();
+          await release.promise;
+        },
+        getUpdateCursor: () => 2,
+        waitUntil: promise => {
+          task = promise;
+        },
+      }
+    );
+
+    const response = await handler.handleStreamRequest(
+      new Request('https://example.com/stream?replay=false&bootstrap=true', {
+        headers: { Upgrade: 'websocket' },
+      })
+    );
+    expectUpgradeResponse(response);
+    await started.promise;
+    const broadcaster = createRealStreamHandler(state, makeFakeEventQueries([]), SESSION_ID);
+    await broadcaster.broadcastEvent({ ...makeEvent(2), mutation_cursor: 2 });
+    expect(serverWs.sentMessages).toEqual([]);
+
+    release.resolve();
+    await task;
+    expect(
+      parseSentMessages(serverWs).map(frame => [frame.eventId, frame.streamEventType])
+    ).toEqual([
+      [0, 'connected'],
+      [0, 'bootstrap.complete'],
+      [2, 'output'],
     ]);
   });
 });

@@ -7779,18 +7779,6 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         return new Response('Sandbox unavailable', { status: 503 });
       }
     }
-    try {
-      // Replay ends with bootstrap.complete, so history must land before the replay starts.
-      await this.ensureClientHistory();
-    } catch (error) {
-      // The live stream does not need old history; hydration resumes on the next read.
-      logger
-        .withFields({ sessionId: this.sessionId, error: errorMessage(error) })
-        .warn('Session history hydration failed before stream connect');
-    }
-    if (this.registration === null) return new Response('Session not found', { status: 404 });
-    // Replay sends the stored part row; later deltas must extend all text sent before it.
-    this.partText.flush();
     const response = this.streamHandler().handleStreamRequest(request);
     if (request.headers.get('Upgrade')?.toLowerCase() === 'websocket')
       this.ctx.waitUntil(this.openSandboxStatusSubscription());
@@ -8091,6 +8079,21 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       getAncillaryBootstrap: async () => this.eventQueries.readAncillaryBootstrap(),
       checkUtsRevoked: this.utsSocketRevocationChecker(),
       armUtsSocketAlarm: () => this.armUtsSocketAlarm(),
+      prepareForReplay: async () => {
+        try {
+          // Replay ends with bootstrap.complete, so history must land before the replay starts.
+          await this.ensureClientHistory();
+        } catch (error) {
+          // The live stream does not need old history; hydration resumes on the next read.
+          logger
+            .withFields({ sessionId: this.sessionId, error: errorMessage(error) })
+            .warn('Session history hydration failed before stream connect');
+        }
+        if (this.registration === null) throw new Error('Session not found');
+        // Replay sends the stored part row; later deltas must extend all text sent before it.
+        this.partText.flush();
+      },
+      waitUntil: promise => this.ctx.waitUntil(promise),
     });
   }
 
@@ -9467,6 +9470,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     // A buffered text delta names the stored row but has not written it, so it is a live
     // update: the waiters coalesce it instead of flushing the buffer on every token.
     this.chatEventWaiters.wake(buffered ? 'delta' : event.id > 0 ? 'changed' : 'delta');
+    if (this.ctx.getWebSockets('stream').length === 0) return;
     const stored =
       event.id > 0 && event.mutation_cursor === undefined
         ? this.eventQueries.findById(event.id)

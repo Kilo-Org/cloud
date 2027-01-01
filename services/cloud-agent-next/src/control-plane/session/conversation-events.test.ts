@@ -11,7 +11,7 @@ import {
 } from '../../session/preparation-history.js';
 import type { PreparingEventDataV2 } from '../../shared/protocol.js';
 import migrations from './drizzle/migrations.js';
-import { createSessionEventQueries } from './event-queries.js';
+import { createSessionEventQueries, type SessionEventQueries } from './event-queries.js';
 import { persistSessionEvent } from './native-events.js';
 import { createPartTextBuffer } from './part-text-buffer.js';
 
@@ -1650,4 +1650,97 @@ it('stops accumulated v1 part deltas at the byte limit without advancing the cur
       },
     })
   ).not.toBeNull();
+});
+
+function seedAncillaryCommit(
+  queries: SessionEventQueries,
+  index: number,
+  timestamp: number,
+  padLength = 0
+) {
+  const hash = index.toString(16).padStart(40, '0');
+  const payload = JSON.stringify({
+    type: 'autocommit_completed',
+    event: 'autocommit_completed',
+    properties: {
+      commitHash: hash,
+      commitMessage: `commit ${index}`,
+      userMessageId: 'msg_prompt',
+      messageId: `msg_${index}`,
+      committedAt: new Date(timestamp).toISOString(),
+      pushStatus: 'pushed',
+    },
+    ...(padLength === 0 ? {} : { pad: 'x'.repeat(padLength) }),
+  });
+  const id = queries.upsert({
+    executionId: '',
+    sessionId,
+    streamEventType: 'kilocode',
+    payload,
+    timestamp,
+    entityId: `commit/${hash}`,
+  });
+  return { id, payload, bytes: new TextEncoder().encode(payload).byteLength };
+}
+
+function selectStatementCount(statements: { sql: string }[]): number {
+  return statements.filter(statement => /^\s*SELECT/i.test(statement.sql)).length;
+}
+
+it('reads ancillary bootstrap in a constant statement count with ordering, ties and custom limits', async () => {
+  const { queries, statements } = await fixture();
+  for (const [index, timestamp] of [
+    [1, 100],
+    [2, 200],
+    [3, 200],
+    [4, 300],
+    [5, 400],
+  ] as const)
+    seedAncillaryCommit(queries, index, timestamp);
+  statements.length = 0;
+
+  const result = queries.readAncillaryBootstrap(1_048_576, 3);
+
+  expect(selectStatementCount(statements)).toBeLessThanOrEqual(3);
+  expect(result.events.map(row => JSON.parse(row.payload).properties.messageId as string)).toEqual([
+    'msg_3',
+    'msg_4',
+    'msg_5',
+  ]);
+  expect(result.events.map(row => row.timestamp)).toEqual([200, 300, 400]);
+  expect(result.omittedItemCount).toBe(2);
+});
+
+it('returns empty ancillary bootstrap with no rows and a bounded statement count', async () => {
+  const { queries, statements } = await fixture();
+  statements.length = 0;
+
+  const result = queries.readAncillaryBootstrap();
+
+  expect(result).toEqual({ events: [], omittedItemCount: 0 });
+  expect(selectStatementCount(statements)).toBeLessThanOrEqual(3);
+});
+
+it('skips oversized ancillary rows within the byte budget and keeps the exact omission count', async () => {
+  const { queries, statements } = await fixture();
+  const small1 = seedAncillaryCommit(queries, 1, 100);
+  const oversized = seedAncillaryCommit(queries, 2, 200, 4_096);
+  const small3 = seedAncillaryCommit(queries, 3, 300);
+  const maximumBytes = small1.bytes + 512 + small3.bytes + 512;
+  expect(oversized.bytes).toBeGreaterThan(maximumBytes);
+  statements.length = 0;
+
+  const result = queries.readAncillaryBootstrap(maximumBytes, 100);
+
+  expect(selectStatementCount(statements)).toBeLessThanOrEqual(3);
+  expect(result.events.map(row => JSON.parse(row.payload).properties.messageId as string)).toEqual([
+    'msg_1',
+    'msg_3',
+  ]);
+  expect(result.omittedItemCount).toBe(1);
+
+  statements.length = 0;
+  const nothingFits = queries.readAncillaryBootstrap(0, 100);
+  expect(selectStatementCount(statements)).toBeLessThanOrEqual(3);
+  expect(nothingFits).toEqual({ events: [], omittedItemCount: 3 });
 });

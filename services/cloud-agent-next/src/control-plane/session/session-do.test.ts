@@ -43,6 +43,7 @@ import { HOSTED_LEASE_BIND_MS } from '../../session-sync-hosted-lease.js';
 import type { ControlPlaneAnswerReply } from '../../shared/control-plane-protocol.js';
 import { admittedPayload, answerMessageIntent } from './answers.js';
 import type { SessionMessage } from './messages.js';
+import type { StoredEvent } from '../../websocket/types.js';
 import { SandboxSessionV2 } from './session-do.js';
 
 const { UTS_SOCKET_RECHECK_INTERVAL_MS } = utsSocketRevocation;
@@ -792,4 +793,81 @@ it('persists the trace carrier through admitAnswerContinuation for the admitted 
   });
   expect(stored.has('callback_message_trace:prior_message')).toBe(false);
   expect(admittedPayload(intent).messageId).toBe('answer_message');
+});
+
+it.each([
+  { buffered: false, wake: 'changed' },
+  { buffered: true, wake: 'delta' },
+])(
+  'wakes chat waiters for $wake without stream clients and skips broadcast setup',
+  ({ buffered, wake }) => {
+    const storedEvent: StoredEvent = {
+      id: 7,
+      execution_id: '',
+      session_id: 'sess-1',
+      stream_event_type: 'kilocode',
+      payload: '{}',
+      timestamp: 1,
+    };
+    const chatWake = vi.fn();
+    const findById = vi.fn();
+    const streamHandler = vi.fn();
+    const waitUntil = vi.fn();
+    const instance = Object.assign(Object.create(SandboxSessionV2.prototype), {
+      chatEventWaiters: { wake: chatWake },
+      ctx: { getWebSockets: vi.fn(() => []), waitUntil },
+      eventQueries: { findById },
+      sessionId: 'sess-1',
+      streamHandler,
+    }) as unknown as { broadcast(event: StoredEvent, buffered?: boolean): void };
+
+    instance.broadcast(storedEvent, buffered);
+
+    expect(chatWake).toHaveBeenCalledExactlyOnceWith(wake);
+    expect(findById).not.toHaveBeenCalled();
+    expect(streamHandler).not.toHaveBeenCalled();
+    expect(waitUntil).not.toHaveBeenCalled();
+  }
+);
+
+it('broadcasts with a resolved mutation cursor when stream clients are connected', async () => {
+  const storedEvent: StoredEvent = {
+    id: 7,
+    execution_id: '',
+    session_id: 'sess-1',
+    stream_event_type: 'kilocode',
+    payload: '{}',
+    timestamp: 1,
+  };
+  const socket = { readyState: WebSocket.OPEN } as WebSocket;
+  const chatWake = vi.fn();
+  const findById = vi.fn(() => ({ ...storedEvent, mutation_cursor: 42 }));
+  const broadcastEvent = vi.fn(async () => {});
+  const streamHandler = vi.fn(() => ({ broadcastEvent }));
+  let task: Promise<void> | undefined;
+  const waitUntil = vi.fn((promise: Promise<void>) => {
+    task = promise;
+  });
+  const instance = Object.assign(Object.create(SandboxSessionV2.prototype), {
+    chatEventWaiters: { wake: chatWake },
+    ctx: {
+      getWebSockets: vi.fn((tag: string) => (tag === 'stream' ? [socket] : [])),
+      waitUntil,
+    },
+    eventQueries: { findById },
+    sessionId: 'sess-1',
+    streamHandler,
+  }) as unknown as { broadcast(event: StoredEvent, buffered?: boolean): void };
+
+  instance.broadcast(storedEvent);
+
+  expect(chatWake).toHaveBeenCalledExactlyOnceWith('changed');
+  expect(findById).toHaveBeenCalledExactlyOnceWith(7);
+  expect(streamHandler).toHaveBeenCalledOnce();
+  expect(broadcastEvent).toHaveBeenCalledExactlyOnceWith({
+    ...storedEvent,
+    mutation_cursor: 42,
+  });
+  expect(waitUntil).toHaveBeenCalledOnce();
+  await task;
 });

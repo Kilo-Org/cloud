@@ -581,14 +581,25 @@ export function createSessionEventQueries(
         .orderBy(desc(events.timestamp), desc(events.id))
         .limit(limit)
         .all();
-      const result: StoredEvent[] = [];
+      const selected: { id: number; bytes: number }[] = [];
       let bytes = 0;
       for (const candidate of candidates) {
         if (bytes + candidate.bytes + 512 > maximumBytes) continue;
-        const row = db.select(columns).from(events).where(eq(events.id, candidate.id)).get();
-        if (row === undefined) continue;
         bytes += candidate.bytes + 512;
-        result.push(row);
+        selected.push(candidate);
+      }
+      if (selected.length === 0) return { events: [], omittedItemCount: total };
+      const ids = JSON.stringify(selected.map(candidate => candidate.id));
+      const rows = db
+        .select(columns)
+        .from(events)
+        .where(sql`${events.id} IN (SELECT value FROM json_each(${ids}))`)
+        .all();
+      const rowsById = new Map(rows.map(row => [row.id, row]));
+      const result: StoredEvent[] = [];
+      for (const candidate of selected) {
+        const row = rowsById.get(candidate.id);
+        if (row !== undefined) result.push(row);
       }
       return { events: result.reverse(), omittedItemCount: total - result.length };
     },

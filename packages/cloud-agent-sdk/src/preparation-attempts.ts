@@ -4,9 +4,10 @@ import { PREPARATION_STEP_KEYS } from './preparation-steps';
 import type { PreparationAttempt, PreparationStepSnapshot } from './types';
 
 /**
- * Steps `ensureWrapper` emits unconditionally on every message delivery, even
- * when reusing a warm sandbox/wrapper. Their presence alone does not prove a
- * cold start happened.
+ * Sandbox allocation acquisition/boot progress markers recorded by the control
+ * plane while the session's sandbox allocation is created or started, before
+ * the wrapper reports its own preparation progress. Their presence alone does
+ * not prove substantive workspace preparation happened.
  */
 const SYNTHETIC_PREPARATION_STEPS = new Set<PreparationStepSnapshot['key']>([
   PREPARATION_STEP_KEYS.sandboxProvision,
@@ -14,11 +15,12 @@ const SYNTHETIC_PREPARATION_STEPS = new Set<PreparationStepSnapshot['key']>([
 ]);
 
 /**
- * A completed attempt that only ever ran the always-on sandbox acquisition/boot
- * markers performed no real environment provisioning (warm reuse). Hide its
- * "Environment prepared" indicator so it surfaces only true cold starts.
+ * A completed attempt whose steps are empty or consist solely of sandbox
+ * acquisition/boot markers performed no substantive environment provisioning.
+ * Hide its "Environment prepared" indicator so it surfaces only attempts with
+ * real preparation progress.
  * Running attempts are never treated as no-ops: their substantive steps may
- * still arrive, and hiding them would risk suppressing live cold-start progress.
+ * still arrive, and hiding them would risk suppressing live progress.
  */
 export function isNoOpCompletedPreparationAttempt(attempt: PreparationAttempt): boolean {
   if (attempt.status !== 'completed') return false;

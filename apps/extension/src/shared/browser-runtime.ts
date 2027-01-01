@@ -111,7 +111,7 @@ import type {
   ChromeDebuggerApi,
   EvalTabResult,
 } from './tab-debugger';
-import { webMcpDispatchHooks } from './web-mcp-tools';
+import { createWebMcpDiscoveryCache, webMcpDispatchHooks } from './web-mcp-tools';
 
 /** The grant pairs and step tokens one CLI agent call carries (SPEC "Protocol v1" `tools.call`). */
 export interface BrowserAgentCallContext {
@@ -2263,7 +2263,8 @@ export const createBrowserRuntime = ({
   /** The bounded windows this runtime pays: a test may shorten them while it runs on real timers. */
   const currentTimings = (): ResolvedRuntimeTimings => resolveRuntimeTimings(timingOverrides?.());
   // One WebMCP discovery/execution pair for every caller of this runtime: a CLI agent's call carries no options of its own, and reaches the page the way the panel's does.
-  const runtimeWebMcpHooks = webMcpDispatchHooks(scriptingApi);
+  const runtimeWebMcpCache = createWebMcpDiscoveryCache({ scriptingApi });
+  const runtimeWebMcpHooks = webMcpDispatchHooks(scriptingApi, { cache: runtimeWebMcpCache });
   const groups =
     tabGroups ??
     createBrowserTabGroupController({
@@ -3668,6 +3669,7 @@ export const createBrowserRuntime = ({
       scriptingApi,
       tabId,
       tabsApi,
+      webMcpDiscoveryCache: runtimeWebMcpCache,
     });
 
     sessions.set(tabId, created);
@@ -4361,6 +4363,7 @@ export const createBrowserRuntime = ({
     }
     inFlight.delete(tabId);
     activeCallSessions.delete(tabId);
+    runtimeWebMcpCache.invalidateTab(tabId);
     // A closed tab has no next call, so its linger is over and nothing will report what it left: both go with it.
     takeOverDownloads(tabId);
     // A tab being disposed releases any response interception still armed on it before its debugger detaches.

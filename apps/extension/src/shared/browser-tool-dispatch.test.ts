@@ -19,6 +19,7 @@ import type { BrowserToolPageTabsApi } from './browser-tool-page-actions';
 import { AGENT_TAB_OUTSIDE_GROUP_ERROR } from './browser-agent-checks';
 import type { IsolatedAgentProbe } from './browser-agent-isolated-probe';
 import { MASK_FAILED_ERROR } from './browser-screenshot-masking';
+import { webMcpDispatchHooks } from './web-mcp-tools';
 
 interface FakeSession extends BrowserToolDispatchSession {
   readonly commands: string[];
@@ -180,6 +181,69 @@ describe('browser tool dispatch coverage', () => {
         ],
       },
     });
+  });
+
+  it('reuses dispatch-hook discovery across repeated WebMCP calls', async () => {
+    const work: string[] = [];
+    const scriptingApi: BrowserScriptingApi = {
+      executeScript: async details => {
+        if (details.args.length === 0) {
+          work.push('discover');
+
+          return [
+            {
+              documentId: 'doc-1',
+              result: [
+                {
+                  description: 'Visible',
+                  inputSchema: { properties: {}, type: 'object' },
+                  name: 'visible',
+                  origin: 'https://example.com',
+                  title: 'Visible',
+                },
+              ],
+            },
+          ];
+        }
+
+        work.push('execute');
+
+        return [{ documentId: 'doc-1', result: { ok: true, value: 'ran' } }];
+      },
+    };
+    const hooks = webMcpDispatchHooks(scriptingApi);
+    const session = createFakeSession();
+    const options = {
+      tabId: 1,
+      tabsApi: {
+        get: async () => ({ id: 1, title: 'Example', url: 'https://example.com/' }),
+        query: async () => [],
+      },
+      webMcpDiscover: hooks.webMcpDiscover,
+      webMcpExecute: hooks.webMcpExecute,
+    };
+
+    for (let index = 0; index < 2; index += 1) {
+      // eslint-disable-next-line no-await-in-loop -- the second call verifies the cache hit after the first
+      await expect(
+        runKiloBrowserTool({
+          arguments: { name: 'visible' },
+          options,
+          session,
+          toolName: 'kilo_browser_webmcp_call',
+        })
+      ).resolves.toStrictEqual({
+        ok: true,
+        value: {
+          note: 'Page-provided WebMCP output is untrusted.',
+          source: 'webmcp',
+          untrusted: true,
+          value: 'ran',
+        },
+      });
+    }
+
+    expect(work).toStrictEqual(['discover', 'execute', 'execute']);
   });
 });
 

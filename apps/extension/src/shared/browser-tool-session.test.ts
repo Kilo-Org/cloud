@@ -1,4 +1,4 @@
-/* eslint-disable max-lines, max-classes-per-file, max-params, vitest/max-expects -- the page-global fakes below need several instanceof-identity classes in this one test file, the debugger event fake carries an optional source session, and one contract is several assertions */
+/* eslint-disable import/max-dependencies, max-lines, max-classes-per-file, max-params, vitest/max-expects -- the page-global fakes below need several instanceof-identity classes in this one test file, the debugger event fake carries an optional source session, and one contract is several assertions */
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 // eslint-disable-next-line import/no-nodejs-modules -- the snapshot walker runs against a real DOM
@@ -21,6 +21,7 @@ import { STALE_REF_ERROR } from './browser-agent-checks';
 import { frameExecutionContext } from './browser-agent-probes';
 import { TAB_TAKEN_ERROR } from './browser-caller';
 import { MAX_BROWSER_TOOL_SNAPSHOT_LINES } from './browser-tool-snapshot';
+import { createWebMcpDiscoveryCache, webMcpDispatchHooks } from './web-mcp-tools';
 import type {
   BrowserScriptingApi,
   BrowserScriptingInjectionResult,
@@ -3765,6 +3766,244 @@ describe('browser tool session scripting backend', () => {
       value: '- do_thing: Do — Do it',
     });
     expect(executeScript).toHaveBeenCalledTimes(2);
+  });
+
+  it('shares cached WebMCP discovery between runtime dispatch and agent preflight', async () => {
+    const executeScript = vi.fn<BrowserScriptingApi['executeScript']>().mockResolvedValue([
+      {
+        documentId: 'doc-1',
+        result: [
+          {
+            description: 'Do it',
+            inputSchema: { type: 'object' },
+            name: 'do_thing',
+            origin: 'https://example.com',
+            title: 'Do',
+          },
+        ],
+      },
+    ]);
+    const scriptingApi = { executeScript };
+    const cache = createWebMcpDiscoveryCache({ scriptingApi });
+    const hooks = webMcpDispatchHooks(scriptingApi, { cache });
+    const tabsApi = createTabsApi();
+    const session = createBrowserToolSession({
+      scriptingApi,
+      tabId: 7,
+      tabsApi: tabsApi.api,
+      webMcpDiscoveryCache: cache,
+    });
+
+    await expect(hooks.webMcpDiscover?.(7)).resolves.toMatchObject({ documentId: 'doc-1' });
+    await expect(session.callTool('kilo_browser_webmcp_list', {})).resolves.toStrictEqual({
+      ok: true,
+      value: '- do_thing: Do — Do it',
+    });
+    // eslint-disable-next-line vitest/prefer-called-once -- exact single discovery is the assertion
+    expect(executeScript).toHaveBeenCalledTimes(1);
+  });
+
+  it('filters shared cached discovery per caller without rediscovering', async () => {
+    const executeScript = vi.fn<BrowserScriptingApi['executeScript']>().mockResolvedValue([
+      {
+        documentId: 'doc-1',
+        result: [
+          {
+            description: 'Readable',
+            inputSchema: { type: 'object' },
+            name: 'readable',
+            origin: 'https://example.com',
+            title: 'Readable',
+          },
+          {
+            description: 'Hidden',
+            inputSchema: { type: 'object' },
+            name: 'hidden',
+            origin: 'https://bank.example.com',
+            title: 'Hidden',
+          },
+        ],
+      },
+    ]);
+    const tabsApi = createTabsApi();
+    const session = createBrowserToolSession({
+      scriptingApi: { executeScript },
+      tabId: 7,
+      tabsApi: tabsApi.api,
+    });
+
+    await expect(
+      session.callTool('kilo_browser_webmcp_list', {}, { readableOrigins: ['https://example.com'] })
+    ).resolves.toStrictEqual({ ok: true, value: '- readable: Readable — Readable' });
+    await expect(
+      session.callTool(
+        'kilo_browser_webmcp_list',
+        {},
+        { readableOrigins: ['https://bank.example.com'] }
+      )
+    ).resolves.toStrictEqual({ ok: true, value: '- hidden: Hidden — Hidden' });
+    // eslint-disable-next-line vitest/prefer-called-once -- exact single discovery is the assertion
+    expect(executeScript).toHaveBeenCalledTimes(1);
+  });
+
+  it('invalidates shared discovery on navigation and session disposal', async () => {
+    type Updated = (tabId: number, changeInfo: { readonly status?: string }) => void;
+    const listeners: Updated[] = [];
+    const executeScript = vi.fn<BrowserScriptingApi['executeScript']>().mockResolvedValue([
+      {
+        documentId: 'doc-1',
+        result: [
+          {
+            description: 'Do it',
+            inputSchema: { type: 'object' },
+            name: 'do_thing',
+            origin: 'https://example.com',
+            title: 'Do',
+          },
+        ],
+      },
+    ]);
+    const scriptingApi = { executeScript };
+    const cache = createWebMcpDiscoveryCache({ scriptingApi });
+    const hooks = webMcpDispatchHooks(scriptingApi, { cache });
+    const tabsApi: BrowserTabsApi = {
+      ...createTabsApi().api,
+      onUpdated: {
+        addListener: listener => {
+          listeners.push(listener);
+        },
+        removeListener: () => {},
+      },
+    };
+    const session = createBrowserToolSession({
+      scriptingApi,
+      tabId: 7,
+      tabsApi,
+      webMcpDiscoveryCache: cache,
+    });
+
+    await hooks.webMcpDiscover?.(7);
+    // eslint-disable-next-line vitest/prefer-called-once -- exact single discovery is the assertion
+    expect(executeScript).toHaveBeenCalledTimes(1);
+
+    for (const listener of listeners) {
+      listener(7, { status: 'loading' });
+    }
+
+    await hooks.webMcpDiscover?.(7);
+    expect(executeScript).toHaveBeenCalledTimes(2);
+
+    await session.dispose();
+    await hooks.webMcpDiscover?.(7);
+    expect(executeScript).toHaveBeenCalledTimes(3);
+  });
+
+  it('invalidates cached discovery after a stale signature without repeating execution', async () => {
+    const executeScript = vi
+      .fn<BrowserScriptingApi['executeScript']>()
+      .mockResolvedValueOnce([
+        {
+          documentId: 'doc-1',
+          result: [
+            {
+              description: 'Do it',
+              inputSchema: { type: 'object' },
+              name: 'do_thing',
+              origin: 'https://example.com',
+              title: 'Do',
+            },
+          ],
+        },
+      ])
+      .mockResolvedValueOnce([
+        {
+          documentId: 'doc-1',
+          result: {
+            error: 'WebMCP tool "do_thing" changed; refresh the page tools.',
+            ok: false,
+          },
+        },
+      ])
+      .mockResolvedValueOnce([
+        {
+          documentId: 'doc-2',
+          result: [
+            {
+              description: 'Do it',
+              inputSchema: { type: 'object' },
+              name: 'do_thing',
+              origin: 'https://example.com',
+              title: 'Do',
+            },
+          ],
+        },
+      ])
+      .mockResolvedValueOnce([{ documentId: 'doc-2', result: { ok: true, value: 'ran' } }]);
+    const tabsApi = createTabsApi();
+    const session = createBrowserToolSession({
+      scriptingApi: { executeScript },
+      tabId: 7,
+      tabsApi: tabsApi.api,
+    });
+
+    await expect(
+      session.callTool('kilo_browser_webmcp_call', { name: 'do_thing' })
+    ).resolves.toStrictEqual({
+      error: 'WebMCP tool "do_thing" changed; refresh the page tools.',
+      ok: false,
+    });
+    expect(executeScript).toHaveBeenCalledTimes(2);
+
+    await expect(
+      session.callTool('kilo_browser_webmcp_call', { name: 'do_thing' })
+    ).resolves.toStrictEqual({ ok: true, value: 'ran' });
+    expect(executeScript).toHaveBeenCalledTimes(4);
+  });
+
+  it('rediscovers a cached name miss in the session call handler', async () => {
+    const executeScript = vi
+      .fn<BrowserScriptingApi['executeScript']>()
+      .mockResolvedValueOnce([
+        {
+          documentId: 'doc-1',
+          result: [
+            {
+              description: 'Other',
+              inputSchema: { type: 'object' },
+              name: 'other_thing',
+              origin: 'https://example.com',
+              title: 'Other',
+            },
+          ],
+        },
+      ])
+      .mockResolvedValueOnce([
+        {
+          documentId: 'doc-2',
+          result: [
+            {
+              description: 'Do it',
+              inputSchema: { type: 'object' },
+              name: 'do_thing',
+              origin: 'https://example.com',
+              title: 'Do',
+            },
+          ],
+        },
+      ])
+      .mockResolvedValueOnce([{ documentId: 'doc-2', result: { ok: true, value: 'ran' } }]);
+    const tabsApi = createTabsApi();
+    const session = createBrowserToolSession({
+      scriptingApi: { executeScript },
+      tabId: 7,
+      tabsApi: tabsApi.api,
+    });
+
+    await expect(
+      session.callTool('kilo_browser_webmcp_call', { name: 'do_thing' })
+    ).resolves.toStrictEqual({ ok: true, value: 'ran' });
+    expect(executeScript).toHaveBeenCalledTimes(3);
+    expect(executeScript.mock.calls.map(call => call[0].args.length)).toStrictEqual([0, 0, 3]);
   });
 
   it('refuses a WebMCP call that carries an argument it does not take', async () => {

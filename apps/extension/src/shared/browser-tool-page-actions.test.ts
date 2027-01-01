@@ -2141,6 +2141,186 @@ describe('browser-tool-page-actions', () => {
       });
       expect(execute).not.toHaveBeenCalled();
     });
+
+    it('starts discovery and tab lookup concurrently', async () => {
+      const discoveryGate = Promise.withResolvers<WebMcpDiscoveryResult | undefined>();
+      const tabGate = Promise.withResolvers<BrowserTabInfo>();
+      const discover = vi.fn(() => discoveryGate.promise);
+      const get = vi.fn(() => tabGate.promise);
+      const execute = vi.fn(async () => ({ ok: true, value: 'ran' }) as EvalTabResult);
+      const pending = runPageBrowserTool(
+        'kilo_browser_webmcp_call',
+        { name: 'do_thing' },
+        undefined,
+        {
+          tabId: 1,
+          tabsApi: { get, query: async () => [] },
+          webMcpDiscover: discover,
+          webMcpExecute: execute,
+        }
+      );
+
+      expect(discover).toHaveBeenCalledWith(1);
+      expect(get).toHaveBeenCalledWith(1);
+
+      discoveryGate.resolve(discovery);
+      tabGate.resolve(inspectableTab(1, 'Example', 'https://example.com/'));
+      await expect(pending).resolves.toStrictEqual({
+        ok: true,
+        value: {
+          note: 'Page-provided WebMCP output is untrusted.',
+          source: 'webmcp',
+          untrusted: true,
+          value: 'ran',
+        },
+      });
+    });
+
+    it('validates only the requested descriptor without reading unrelated schemas', async () => {
+      let unrelatedSchemaReads = 0;
+      const unrelated: WebMcpToolDescriptor[] = Array.from({ length: 127 }, (_unused, index) => ({
+        description: 'Other',
+        get inputSchema(): unknown {
+          unrelatedSchemaReads += 1;
+
+          throw new Error('unrelated schema inspected');
+        },
+        name: `other_${index}`,
+        origin: 'https://example.com',
+        title: 'Other',
+      }));
+      const discover = vi.fn(async () => ({
+        documentId: 'document-1',
+        tools: [...unrelated, discovery.tools[0]!],
+      }));
+      const execute = vi.fn(async () => ({ ok: true, value: 'ran' }) as EvalTabResult);
+
+      const result = await runPageBrowserTool(
+        'kilo_browser_webmcp_call',
+        { name: 'do_thing' },
+        undefined,
+        {
+          tabId: 1,
+          tabsApi: tabsWithOnePage().tabsApi,
+          webMcpDiscover: discover,
+          webMcpExecute: execute,
+        }
+      );
+
+      expect(result.ok).toBe(true);
+      expect(unrelatedSchemaReads).toBe(0);
+    });
+
+    it('uses the first valid duplicate descriptor and enforces the tool-count limit', async () => {
+      const execute = vi.fn(async () => ({ ok: true, value: 'ran' }) as EvalTabResult);
+      const duplicated = await runPageBrowserTool(
+        'kilo_browser_webmcp_call',
+        { name: 'do_thing' },
+        undefined,
+        {
+          tabId: 1,
+          tabsApi: tabsWithOnePage().tabsApi,
+          webMcpDiscover: async () => ({
+            documentId: 'document-1',
+            tools: [
+              { ...discovery.tools[0]!, inputSchema: 'not valid json', title: 'Invalid' },
+              { ...discovery.tools[0]!, inputSchema: { type: 'object' }, title: 'Winner' },
+            ],
+          }),
+          webMcpExecute: execute,
+        }
+      );
+
+      expect(duplicated.ok).toBe(true);
+      expect(execute).toHaveBeenCalledWith(
+        expect.objectContaining({
+          definitionSignature:
+            '["do_thing","Winner","Does a thing","https://example.com",{"type":"object"}]',
+        })
+      );
+
+      const overLimitTools = Array.from({ length: 129 }, (_unused, index) => ({
+        ...discovery.tools[0]!,
+        name: index === 0 ? 'do_thing' : `tool_${index}`,
+      }));
+      const overLimitExecute = vi.fn(async () => ({ ok: true, value: 'never' }) as EvalTabResult);
+      const overLimit = await runPageBrowserTool(
+        'kilo_browser_webmcp_call',
+        { name: 'do_thing' },
+        undefined,
+        {
+          tabId: 1,
+          tabsApi: tabsWithOnePage().tabsApi,
+          webMcpDiscover: async () => ({
+            documentId: 'document-1',
+            tools: overLimitTools,
+          }),
+          webMcpExecute: overLimitExecute,
+        }
+      );
+
+      expect(overLimit).toStrictEqual({
+        error: 'WebMCP tool "do_thing" is not available. List the page\'s WebMCP tools first.',
+        ok: false,
+      });
+      expect(overLimitExecute).not.toHaveBeenCalled();
+    });
+
+    it('rediscovers once on a cached name miss so newly registered tools can run', async () => {
+      const otherTool = { ...discovery.tools[0]!, name: 'other_thing', title: 'Other thing' };
+      const discover = vi
+        .fn()
+        .mockResolvedValueOnce({ documentId: 'document-1', tools: [otherTool] })
+        .mockResolvedValueOnce(discovery);
+      const execute = vi.fn(async () => ({ ok: true, value: 'fresh' }) as EvalTabResult);
+
+      const result = await runPageBrowserTool(
+        'kilo_browser_webmcp_call',
+        { name: 'do_thing' },
+        undefined,
+        {
+          tabId: 1,
+          tabsApi: tabsWithOnePage().tabsApi,
+          webMcpDiscover: discover,
+          webMcpExecute: execute,
+        }
+      );
+
+      expect(discover).toHaveBeenNthCalledWith(1, 1);
+      expect(discover).toHaveBeenNthCalledWith(2, 1, { refresh: true });
+      expect(execute).toHaveBeenCalledWith(
+        expect.objectContaining({ documentId: 'document-1', name: 'do_thing' })
+      );
+      expect(result.ok).toBe(true);
+    });
+
+    it('does not repeat an execution that already returned an error', async () => {
+      const execute = vi.fn(
+        async () =>
+          ({
+            error: 'WebMCP tool "do_thing" changed; refresh the page tools.',
+            ok: false,
+          }) as EvalTabResult
+      );
+
+      const result = await runPageBrowserTool(
+        'kilo_browser_webmcp_call',
+        { name: 'do_thing' },
+        undefined,
+        {
+          tabId: 1,
+          tabsApi: tabsWithOnePage().tabsApi,
+          webMcpDiscover: async () => discovery,
+          webMcpExecute: execute,
+        }
+      );
+
+      expect(execute).toHaveBeenCalledTimes(1);
+      expect(result).toStrictEqual({
+        error: 'WebMCP tool "do_thing" changed; refresh the page tools.',
+        ok: false,
+      });
+    });
   });
 
   it('reports no selected tab for an action that needs a session', async () => {

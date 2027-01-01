@@ -21,15 +21,10 @@ import type {
   BrowserToolViewportState,
 } from './browser-tool-session';
 import { listInspectableTabsWithTabsApi } from './tab-debugger';
-import type {
-  BrowserTabInfo,
-  BrowserTabsApi,
-  EvalTabResult,
-  InspectableTab,
-  WebMcpDiscoveryResult,
-} from './tab-debugger';
+import type { BrowserTabInfo, BrowserTabsApi, EvalTabResult, InspectableTab } from './tab-debugger';
 import type { WebMcpToolCallEvent } from './agent-conversation';
-import { buildWebMcpToolDefinitions, readableWebMcpTools } from './web-mcp-tools';
+import { readableWebMcpTools, resolveWebMcpToolRoute } from './web-mcp-tools';
+import type { WebMcpDiscover } from './web-mcp-tools';
 
 /**
  * The eleven upstream Playwright MCP page and lifecycle tools the debugger
@@ -143,7 +138,7 @@ export interface BrowserToolPageActionOptions {
   /** Records a tab the call opened, with the tab that opened it, so the session may use it later. */
   readonly noteTabCreated?: ((tabId: number, openerTabId: number | undefined) => void) | undefined;
   /** WebMCP discovery in the tab's top-level document; wired to the existing WebMCP runtime. */
-  readonly webMcpDiscover?: (tabId: number) => Promise<WebMcpDiscoveryResult | undefined>;
+  readonly webMcpDiscover?: WebMcpDiscover;
   /** WebMCP execution by tool name; wired to the existing WebMCP runtime. */
   readonly webMcpExecute?: (event: WebMcpToolCallEvent) => Promise<EvalTabResult>;
   /** The agent's target tab, for the tabs list marker and the close action. */
@@ -1252,6 +1247,23 @@ const runWebMcpList = async (options: BrowserToolPageActionOptions): Promise<Eva
   });
 };
 
+const readWebMcpTab = async (
+  tabsApi: BrowserToolPageTabsApi | undefined,
+  tabId: number
+): Promise<BrowserTabInfo | undefined> => {
+  const getTab = tabsApi?.get?.bind(tabsApi);
+
+  if (getTab === undefined) {
+    return undefined;
+  }
+
+  try {
+    return await getTab(tabId);
+  } catch {
+    return undefined;
+  }
+};
+
 const runWebMcpCall = async (
   args: Record<string, unknown>,
   options: BrowserToolPageActionOptions
@@ -1272,35 +1284,52 @@ const runWebMcpCall = async (
     return fail(BROWSER_TOOL_NO_SELECTED_TAB_ERROR);
   }
 
-  const discovery = await options.webMcpDiscover(options.tabId);
+  const { tabId } = options;
+  const discoveryPromise = options.webMcpDiscover(tabId);
+  const tabPromise = readWebMcpTab(options.tabsApi, tabId);
+  const [initialDiscovery, tab] = await Promise.all([discoveryPromise, tabPromise]);
 
-  if (discovery === undefined || discovery.documentId === '') {
+  if (initialDiscovery === undefined || initialDiscovery.documentId === '') {
     return fail('WebMCP discovery returned an invalid result.');
   }
 
-  // The route came from a listing this call made, so a descriptor registered since is judged here too: the page controls the descriptor, and execution happens in the tab's own document.
-  const getTab = options.tabsApi?.get?.bind(options.tabsApi);
-  let tab: BrowserTabInfo | undefined = undefined;
-
-  if (getTab !== undefined) {
-    try {
-      tab = await getTab(options.tabId);
-    } catch {
-      tab = undefined;
-    }
-  }
-
-  const tabOrigin = toBrowserOrigin(tab?.url);
-  const { routes } = buildWebMcpToolDefinitions({
+  let discovery = initialDiscovery;
+  let tabOrigin = toBrowserOrigin(tab?.url);
+  let route = resolveWebMcpToolRoute({
     documentId: discovery.documentId,
-    tabId: options.tabId,
+    name,
+    tabId,
     tabOrigin,
     tools: discovery.tools,
   });
-  const route = routes.get(name);
+  let claimedTool =
+    route === undefined
+      ? discovery.tools.find(tool => normalizeString(tool.name) === name)
+      : undefined;
+
+  // A cached listing can miss a tool registered since; rediscover once by name.
+  if (route === undefined && claimedTool === undefined) {
+    const refreshed = await options.webMcpDiscover(tabId, { refresh: true });
+
+    if (refreshed !== undefined && refreshed.documentId !== '') {
+      discovery = refreshed;
+      const refreshedTab = await readWebMcpTab(options.tabsApi, tabId);
+      tabOrigin = toBrowserOrigin(refreshedTab?.url);
+      route = resolveWebMcpToolRoute({
+        documentId: discovery.documentId,
+        name,
+        tabId,
+        tabOrigin,
+        tools: discovery.tools,
+      });
+      claimedTool =
+        route === undefined
+          ? discovery.tools.find(tool => normalizeString(tool.name) === name)
+          : undefined;
+    }
+  }
 
   if (route === undefined) {
-    const claimedTool = discovery.tools.find(tool => normalizeString(tool.name) === name);
     const claimedOrigin = normalizeString(claimedTool?.origin);
 
     // Discovery and execution run in the tab's top-level document, so a tool that names no origin is not one this call can safely bind to a page.

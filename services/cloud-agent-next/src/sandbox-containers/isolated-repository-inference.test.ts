@@ -93,4 +93,27 @@ describe('isolatedInferenceBody image source validation', () => {
     expect(testedLengths.length).toBeGreaterThan(0);
     expect(Math.max(...testedLengths)).toBeLessThanOrEqual(data.length);
   });
+
+  it('checks an image_url payload without matching the full data URL', async () => {
+    const data = 'A'.repeat(1024 * 1024);
+    const testedLengths: number[] = [];
+    vi.spyOn(RegExp.prototype, 'test').mockImplementation(function (
+      this: RegExp,
+      input: string
+    ): boolean {
+      if (typeof input === 'string') testedLengths.push(input.length);
+      return originalRegExpTest.call(this, input);
+    });
+
+    const body = await isolatedInferenceBody(
+      inferenceRequest({
+        type: 'image_url',
+        image_url: { url: `data:image/webp;base64,${data}` },
+      })
+    );
+
+    expect(body).not.toBeNull();
+    expect(testedLengths.length).toBeGreaterThan(0);
+    expect(Math.max(...testedLengths)).toBeLessThanOrEqual(data.length);
+  });
 });

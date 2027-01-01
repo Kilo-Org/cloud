@@ -202,8 +202,8 @@ setInterval(() => {}, 1000);`,
       });
       parent.on('error', reject);
     });
+    const state = createRunState();
     try {
-      const state = createRunState();
       state.register(parent);
       state.abort({ kind: 'signal', signal: 'SIGTERM' });
       const exit = await closed;
@@ -220,6 +220,7 @@ setInterval(() => {}, 1000);`,
       }
       assert.equal(alive, false, 'grandchild in the process group should be dead');
     } finally {
+      state.unregister(parent);
       try {
         process.kill(grandchild, 'SIGKILL');
       } catch {
@@ -234,12 +235,17 @@ setInterval(() => {}, 1000);`,
   }
 );
 
-test('win32 falls back to child.kill without signalling a process group', () => {
+test('win32 kills the full process tree with taskkill', () => {
   const kills = [];
   const groupKills = [];
+  const taskkillCalls = [];
   const state = createRunState({
     platform: 'win32',
     kill: (pid, signal) => groupKills.push([pid, signal]),
+    spawnTaskkill: (command, args, options) => {
+      taskkillCalls.push([command, args, options]);
+      return new EventEmitter();
+    },
   });
   const child = {
     pid: 6000,
@@ -250,8 +256,35 @@ test('win32 falls back to child.kill without signalling a process group', () => 
   };
   state.register(child);
   state.abort({ kind: 'signal', signal: 'SIGTERM' });
-  assert.deepEqual(kills, ['SIGTERM']);
+  assert.deepEqual(taskkillCalls, [
+    ['taskkill', ['/pid', '6000', '/T', '/F'], { stdio: 'ignore' }],
+  ]);
+  assert.deepEqual(kills, []);
   assert.deepEqual(groupKills, []);
+  state.unregister(child);
+});
+
+test('win32 falls back to child.kill when taskkill cannot spawn', () => {
+  const kills = [];
+  let taskkill;
+  const state = createRunState({
+    platform: 'win32',
+    spawnTaskkill: () => {
+      taskkill = new EventEmitter();
+      return taskkill;
+    },
+  });
+  const child = {
+    pid: 6001,
+    kill: signal => {
+      kills.push(signal);
+      return true;
+    },
+  };
+  state.register(child);
+  state.abort({ kind: 'signal', signal: 'SIGTERM' });
+  taskkill.emit('error', new Error('taskkill failed to spawn'));
+  assert.deepEqual(kills, ['SIGTERM']);
   state.unregister(child);
 });
 
@@ -339,6 +372,7 @@ test('SIGTERM terminates detached child groups, stops queued work, and removes l
     spawnProcess,
     signalSource: source,
     write: () => {},
+    platform: 'linux',
     kill: (pid, signal) => {
       killCalls.push([pid, signal]);
       if (signal === 'SIGTERM') {
@@ -389,6 +423,7 @@ test('signal escalation sends SIGKILL after the grace period and awaits exit', a
     spawnProcess,
     signalSource: source,
     write: () => {},
+    platform: 'linux',
     graceMs: 20,
     kill: (pid, signal) => {
       killCalls.push([pid, signal]);

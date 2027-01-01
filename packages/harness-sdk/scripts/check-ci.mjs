@@ -31,14 +31,34 @@ export const createRunState = ({
   graceMs = 2000,
   kill = (pid, signal) => process.kill(pid, signal),
   platform = process.platform,
+  spawnTaskkill = spawn,
 } = {}) => {
   const active = new Set();
   const killTimers = new Map();
   let reason = null;
 
   const killChild = (child, signal) => {
+    if (platform === 'win32') {
+      if (typeof child.pid !== 'number') {
+        child.kill?.(signal);
+        return;
+      }
+      let taskkill;
+      try {
+        taskkill = spawnTaskkill('taskkill', ['/pid', String(child.pid), '/T', '/F'], {
+          stdio: 'ignore',
+        });
+      } catch {
+        child.kill?.(signal);
+        return;
+      }
+      taskkill.on?.('error', () => {
+        child.kill?.(signal);
+      });
+      return;
+    }
     try {
-      if (platform !== 'win32' && typeof child.pid === 'number') {
+      if (typeof child.pid === 'number') {
         kill(-child.pid, signal);
         return;
       }
@@ -102,6 +122,7 @@ export async function runPhase(scripts, options) {
     concurrency = defaultParallelism(),
     onResult = () => {},
     state = createRunState(),
+    platform = process.platform,
   } = options;
   const running = new Map();
   let next = 0;
@@ -113,7 +134,7 @@ export async function runPhase(scripts, options) {
       const child = spawnProcess('pnpm', [script], {
         cwd: root,
         stdio: ['ignore', 'pipe', 'pipe'],
-        detached: process.platform !== 'win32',
+        detached: platform !== 'win32',
       });
       running.set(script, child);
       state.register(child);
@@ -180,8 +201,10 @@ export async function runCheckCi(options = {}) {
     signalSource = process,
     graceMs = 2000,
     kill = (pid, signal) => process.kill(pid, signal),
+    platform = process.platform,
+    spawnTaskkill = spawn,
   } = options;
-  const state = createRunState({ graceMs, kill });
+  const state = createRunState({ graceMs, kill, platform, spawnTaskkill });
   const listeners = HANDLED_SIGNALS.map(signal => {
     const listener = () => state.abort({ kind: 'signal', signal });
     signalSource.on(signal, listener);
@@ -207,6 +230,7 @@ export async function runCheckCi(options = {}) {
         spawnProcess,
         concurrency: parallelism,
         state,
+        platform,
         onResult: task => {
           const status = task.ok
             ? 'passed'

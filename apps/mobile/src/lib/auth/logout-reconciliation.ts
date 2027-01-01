@@ -16,7 +16,7 @@ import {
   registrationsByToken,
   unregisterRegistrationChunks,
 } from '@/lib/glanceable/unregister-session';
-import { getDevicePushTokenOutcome } from '@/lib/notifications';
+import { getDevicePushTokenForCleanup } from '@/lib/notifications';
 import { LOGOUT_CLEANUP_TOMBSTONE_KEY } from '@/lib/storage-keys';
 import { trpcClient } from '@/lib/trpc';
 
@@ -499,7 +499,7 @@ async function reconcilePushUnregister(
   let discoveredToken: string | null = null;
   if (record.pushLookupPending) {
     try {
-      const outcome = await getDevicePushTokenOutcome();
+      const outcome = await getDevicePushTokenForCleanup();
       if (outcome.kind === 'token') {
         discoveredToken = outcome.token;
         lookupResolved = true;

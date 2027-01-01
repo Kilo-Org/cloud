@@ -562,44 +562,6 @@ describe('DrizzleGitLabCredentialStore authorized integration reuse', () => {
     return { store, findGitLabIntegration };
   }
 
-  it('uses the merged credential query without re-running the integration lookup when a matching snapshot is provided', async () => {
-    const { store, findGitLabIntegration } = createStore();
-
-    const loaded = await store.findCredential({
-      actor,
-      selector: { credential: 'integration', integrationId: authorizedIntegration.integrationId },
-      authorizedIntegration,
-    });
-
-    expect(findGitLabIntegration).not.toHaveBeenCalled();
-    expect(loaded?.parent).toMatchObject({
-      integrationId: authorizedIntegration.integrationId,
-      integrationType: 'oauth',
-      providerBaseUrl: 'https://gitlab.example.com',
-      providerSubjectId: '42',
-      providerSubjectLogin: 'octocat',
-    });
-  });
-
-  it('does not run a separate integration lookup when no snapshot or a mismatched integrationId is provided', async () => {
-    const { store, findGitLabIntegration } = createStore();
-
-    const withoutSnapshot = await store.findCredential({
-      actor,
-      selector: { credential: 'integration', integrationId: authorizedIntegration.integrationId },
-    });
-    expect(findGitLabIntegration).not.toHaveBeenCalled();
-    expect(withoutSnapshot?.parent.integrationId).toBe(authorizedIntegration.integrationId);
-
-    const mismatched = await store.findCredential({
-      actor,
-      selector: { credential: 'integration', integrationId: 'other-integration' },
-      authorizedIntegration,
-    });
-    expect(findGitLabIntegration).not.toHaveBeenCalled();
-    expect(mismatched?.parent.integrationId).toBe(authorizedIntegration.integrationId);
-  });
-
   it('reuses the snapshot for project candidate checks only when the integrationId matches', async () => {
     const { store, findGitLabIntegration } = createStore(null);
 

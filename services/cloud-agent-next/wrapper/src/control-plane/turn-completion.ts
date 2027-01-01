@@ -605,30 +605,16 @@ export function createTurnCompletion(input: CompletionInput) {
         if (request.abort.signal.aborted) onRequestAbort();
         if (autoCommit) {
           const beforeCommit = (signal: AbortSignal): Promise<boolean> =>
-            new Promise<boolean>((resolve, reject) => {
-              const abort = () => {
-                signal.removeEventListener('abort', abort);
-                reject(signal.reason ?? new Error('Completion cancelled'));
-              };
-              if (signal.aborted) {
-                abort();
-                return;
-              }
-              signal.addEventListener('abort', abort, { once: true });
-              void branchGate.promise.then(accepted => {
-                signal.removeEventListener('abort', abort);
-                if (signal.aborted) {
-                  reject(signal.reason ?? new Error('Completion cancelled'));
-                  return;
-                }
-                const proceed =
+            cancellable(
+              branchGate.promise.then(
+                accepted =>
                   accepted &&
                   !timedOut &&
                   isCurrent(turn, request) &&
-                  ownsNativeClient(turn, request);
-                resolve(proceed);
-              });
-            });
+                  ownsNativeClient(turn, request)
+              ),
+              signal
+            );
           track(
             signal => input.autoCommit(request.client, signal, beforeCommit, branchGate.promise),
             branchGate.promise

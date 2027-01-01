@@ -24,6 +24,7 @@ import {
   type SessionCredentialGrant,
 } from '../../sandbox-control/session-credentials.js';
 import { PROVIDER_DESCRIPTORS } from '../../shared/sandbox-provider.js';
+import { hasAnyCredentialContainment } from '../../sandbox-control/credential-containment.js';
 import { getManagedOutboundContainerId } from '../../sandbox-id.js';
 import { logger } from '../../logger.js';
 import {
@@ -1501,8 +1502,7 @@ function outboundContainerIdFor(platform: Platform, owners: CredentialOwners): s
 
 /** Saved requirements remain authoritative until the old allocation stops. */
 function credentialContainmentEnabled(owners: CredentialOwners): boolean {
-  const containment = owners.provider.containment();
-  return containment.kilocode || containment.github;
+  return hasAnyCredentialContainment(owners.provider.containment());
 }
 
 /** Whether the bound wrapper builds the personal commit-signing Git environment. */

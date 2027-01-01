@@ -5690,6 +5690,19 @@
       "sandboxRetry": "Erġa' pprova l-għażliet tas-sandbox",
       "sandboxDedicatedLegacy": "Standard Ddedikat (legacy)",
       "sandboxUnavailableSuffix": "(mhux disponibbli)"
+    },
+    "environments": {
+      "title": "Ambjenti tal-Cloud Agent",
+      "subtitle": "Immaniġġja ambjenti tar-repożitorju għal sessjonijiet tal-Cloud Agent.",
+      "new": "Ambjent ġdid",
+      "create": "Oħloq ambjent",
+      "editA11y": "Editja {{name}}",
+      "deleteA11y": "Ħassar {{name}}",
+      "emptyTitle": "Għadhom ma hemmx ambjenti",
+      "emptyDescription": "Oħloq ambjent biex terġa' tuża s-setup, il-varjabbli u s-sigrieti fis-sessjonijiet tal-Cloud Agent.",
+      "deleteMessage": "Is-sessjonijiet tal-Cloud Agent mhux se jibqgħu jużaw {{name}}. Dan ma jistax jiġi annullat.",
+      "webTitle": "Editur tal-ambjent",
+      "webDescription": "Oħloq u editja ambjenti fis-settings tal-Cloud Agent fuq il-web."
     }
   },
   "sessionShare": {
@@ -6253,5 +6266,20 @@
     "jetbrainsSubtitle": "Installa l-plugin Kilo Code għall-IDEs ta' JetBrains.",
     "cliSubtitle": "Installa l-Kilo CLI.",
     "allOptions": "Ara l-għażliet kollha tal-installazzjoni"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "Ir-reġistri tat-talbiet ma setgħux jiġu mgħobbija.",
+    "entrySubtitle": "It-talbiet personali tiegħek tal-gateway",
+    "loadErrorTitle": "Ma nistax nitgħabba r-reġistri tat-talbiet",
+    "permissionDenied": "M'għandekx permess taqra r-reġistri tat-talbiet tiegħek.",
+    "detailTitle": "Dettalji tat-talba",
+    "detail": {
+      "cacheHitTokens": "Tokens ta' qari tal-cache",
+      "latency": "Latenza",
+      "generationTime": "Ħin tal-ġenerazzjoni",
+      "userAgent": "Aġent tal-utent",
+      "timestamp": "Marka tal-ħin",
+      "requestId": "ID tat-talba"
+    }
   }
 }

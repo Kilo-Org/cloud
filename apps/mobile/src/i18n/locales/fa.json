@@ -5393,6 +5393,19 @@
       "sandboxRetry": "تلاش دوباره برای گزینه‌های سندباکس",
       "sandboxDedicatedLegacy": "استاندارد اختصاصی (قدیمی)",
       "sandboxUnavailableSuffix": "(در دسترس نیست)"
+    },
+    "environments": {
+      "title": "محیط‌های Cloud Agent",
+      "subtitle": "مدیریت محیط‌های مخزن برای نشست‌های Cloud Agent.",
+      "new": "محیط جدید",
+      "create": "ساخت محیط",
+      "editA11y": "ویرایش {{name}}",
+      "deleteA11y": "حذف {{name}}",
+      "emptyTitle": "هنوز محیطی وجود ندارد",
+      "emptyDescription": "برای استفاده مجدد از راه‌اندازی، متغیرها و اسرار در نشست‌های Cloud Agent، یک محیط بسازید.",
+      "deleteMessage": "نشست‌های Cloud Agent دیگر از {{name}} استفاده نخواهند کرد. این کار قابل بازگشت نیست.",
+      "webTitle": "ویرایشگر محیط",
+      "webDescription": "محیط‌ها را در تنظیمات Cloud Agent در وب بسازید و ویرایش کنید."
     }
   },
   "sessionShare": {
@@ -5956,5 +5969,20 @@
     "jetbrainsSubtitle": "افزونه Kilo Code را برای IDEهای JetBrains نصب کنید.",
     "cliSubtitle": "Kilo CLI را نصب کنید.",
     "allOptions": "مشاهده همه گزینه‌های نصب"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "گزارش‌های درخواست بارگیری نشدند.",
+    "entrySubtitle": "درخواست‌های شخصی شما به گیت‌وی",
+    "loadErrorTitle": "بارگذاری گزارش‌های درخواست ممکن نشد",
+    "permissionDenied": "شما مجوز خواندن گزارش‌های درخواست خود را ندارید.",
+    "detailTitle": "جزئیات درخواست",
+    "detail": {
+      "cacheHitTokens": "توکن‌های خوانده‌شده از کش",
+      "latency": "تأخیر",
+      "generationTime": "زمان تولید",
+      "userAgent": "عامل کاربر",
+      "timestamp": "برچسب زمان",
+      "requestId": "شناسه درخواست"
+    }
   }
 }

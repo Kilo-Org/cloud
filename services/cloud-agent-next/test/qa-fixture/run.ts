@@ -296,6 +296,7 @@ function createFakeRuntime(
       isUnavailable: () => false,
       isRetiredClient: () => false,
       sessionState: () => undefined,
+      hasLiveTreeExecutions: () => undefined,
       liveTreeExecutions: () => undefined,
       refreshActivity: async () => {},
     },

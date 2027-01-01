@@ -5393,6 +5393,19 @@
       "sandboxRetry": "Sandboxopties opnieuw proberen",
       "sandboxDedicatedLegacy": "Dedicated Standard (verouderd)",
       "sandboxUnavailableSuffix": "(niet beschikbaar)"
+    },
+    "environments": {
+      "title": "Cloud Agent-omgevingen",
+      "subtitle": "Beheer repository-omgevingen voor Cloud Agent-sessies.",
+      "new": "Nieuwe omgeving",
+      "create": "Omgeving aanmaken",
+      "editA11y": "{{name}} bewerken",
+      "deleteA11y": "{{name}} verwijderen",
+      "emptyTitle": "Nog geen omgevingen",
+      "emptyDescription": "Maak een omgeving om configuratie, variabelen en secrets te hergebruiken in Cloud Agent-sessies.",
+      "deleteMessage": "Cloud Agent-sessies gebruiken {{name}} niet meer. Dit kan niet ongedaan worden gemaakt.",
+      "webTitle": "Omgevingseditor",
+      "webDescription": "Maak en bewerk omgevingen in de Cloud Agent-instellingen op het web."
     }
   },
   "sessionShare": {
@@ -5956,5 +5969,20 @@
     "jetbrainsSubtitle": "Installeer de Kilo Code-plug-in voor JetBrains IDE's.",
     "cliSubtitle": "Installeer de Kilo CLI.",
     "allOptions": "Alle installatieopties bekijken"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "De aanvraaglogboeken konden niet worden geladen.",
+    "entrySubtitle": "Je persoonlijke gateway-verzoeken",
+    "loadErrorTitle": "Kan aanvraaglogboeken niet laden",
+    "permissionDenied": "Je hebt geen toestemming om je verzoeklogs te lezen.",
+    "detailTitle": "Verzoekdetails",
+    "detail": {
+      "cacheHitTokens": "Cache-leestokens",
+      "latency": "Latentie",
+      "generationTime": "Generatietijd",
+      "userAgent": "Useragent",
+      "timestamp": "Tijdstempel",
+      "requestId": "Verzoek-ID"
+    }
   }
 }

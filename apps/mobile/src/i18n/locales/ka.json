@@ -5393,6 +5393,19 @@
       "sandboxRetry": "სენდბოქსის ვარიანტების ხელახლა სცადვა",
       "sandboxDedicatedLegacy": "გამოყოფილი სტანდარტული (ძველი)",
       "sandboxUnavailableSuffix": "(მიუწვდომელია)"
+    },
+    "environments": {
+      "title": "Cloud Agent-ის გარემოები",
+      "subtitle": "მართეთ რეპოზიტორიის გარემოები Cloud Agent-ის სესიებისთვის.",
+      "new": "ახალი გარემო",
+      "create": "შექმენით გარემო",
+      "editA11y": "რედაქტირება: {{name}}",
+      "deleteA11y": "წაშლა: {{name}}",
+      "emptyTitle": "გარემოები ჯერ არ არის",
+      "emptyDescription": "შექმენით გარემო, რომ ხელახლა გამოიყენოთ კონფიგურაცია, ცვლადები და სეკრეტები Cloud Agent-ის სესიებში.",
+      "deleteMessage": "Cloud Agent-ის სესიები აღარ გამოიყენებენ {{name}}-ს. ამის გაუქმება შეუძლებელია.",
+      "webTitle": "გარემოს რედაქტორი",
+      "webDescription": "შექმენით და დაარედაქტირეთ გარემოები Cloud Agent-ის პარამეტრებში ვებზე."
     }
   },
   "sessionShare": {
@@ -5956,5 +5969,20 @@
     "jetbrainsSubtitle": "დააინსტალირეთ Kilo Code-ის დანამატი JetBrains IDE-ებისთვის.",
     "cliSubtitle": "დააინსტალირეთ Kilo CLI.",
     "allOptions": "ნახეთ ინსტალაციის ყველა ვარიანტი"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "მოთხოვნის ლოგების ჩატვირთვა ვერ მოხერხდა.",
+    "entrySubtitle": "თქვენი პირადი გეითვეის მოთხოვნები",
+    "loadErrorTitle": "მოთხოვნების ლოგების ჩატვირთვა ვერ მოხერხდა",
+    "permissionDenied": "თქვენ არ გაქვთ ნებართვა წაიკითხოთ თქვენი მოთხოვნების ჟურნალები.",
+    "detailTitle": "მოთხოვნის დეტალები",
+    "detail": {
+      "cacheHitTokens": "ქეშის წაკითხვის ტოკენები",
+      "latency": "ლატენტურობა",
+      "generationTime": "გენერაციის დრო",
+      "userAgent": "მომხმარებლის აგენტი",
+      "timestamp": "დროის ნიშანი",
+      "requestId": "მოთხოვნის ID"
+    }
   }
 }

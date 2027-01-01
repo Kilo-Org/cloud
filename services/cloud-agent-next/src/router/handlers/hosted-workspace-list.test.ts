@@ -19,9 +19,11 @@ const personalKey = (workspaceId: string) =>
 const mocks = vi.hoisted(() => ({
   readWorkspacePullRequestSummaries: vi.fn(async () => new Map()),
   admitsInteractiveOrganizationCredential: vi.fn(),
+  getWorkerDb: vi.fn(),
   getPgDb: vi.fn(),
   hasOrganizationAccess: vi.fn(),
 }));
+vi.mock('@kilocode/db/client', () => ({ getWorkerDb: mocks.getWorkerDb }));
 vi.mock('../../session/workspace-pull-request.js', async importOriginal => {
   const actual = await importOriginal<typeof workspacePullRequestModule>();
   return {
@@ -38,6 +40,37 @@ vi.mock('@kilocode/worker-utils/organization-sso', async importOriginal => ({
   ...(await importOriginal<typeof OrganizationSsoModule>()),
   admitsInteractiveOrganizationCredential: mocks.admitsInteractiveOrganizationCredential,
 }));
+
+function organizationRow(id: string, overrides: Record<string, unknown> = {}) {
+  return {
+    id,
+    deletedAt: null,
+    domains: [] as string[],
+    parentOrganizationId: null,
+    parentId: null,
+    parentDeletedAt: null,
+    parentDomains: [] as string[],
+    parentParentOrganizationId: null,
+    workosOrganizationId: null,
+    parentWorkosOrganizationId: null,
+    domainAuthorities: [],
+    ...overrides,
+  };
+}
+
+/** A read client that answers every select with the provided organization rows. */
+function ssoDb(rows: unknown[]) {
+  const select = vi.fn(() => {
+    const chain: Record<string, unknown> = {};
+    chain.from = () => chain;
+    chain.leftJoin = () => chain;
+    chain.where = () => chain;
+    chain.then = (resolve: (value: unknown[]) => unknown, reject?: (error: unknown) => unknown) =>
+      Promise.resolve(rows).then(resolve, reject);
+    return chain;
+  });
+  return { db: { select }, select };
+}
 
 const userId = 'oauth/google:workspace-owner';
 const workspaceId = 'worktree_11111111-1111-4111-8111-111111111111' as const;
@@ -133,6 +166,7 @@ function fixture(
   });
   const ctx = {
     env: {
+      HYPERDRIVE: { connectionString: 'postgres://test' } as Hyperdrive,
       SESSION_INGEST: {
         listCloudAgentWorkspaces,
         listTenantCloudAgentWorkspaces,
@@ -163,6 +197,7 @@ beforeEach(() => {
   mocks.readWorkspacePullRequestSummaries.mockResolvedValue(new Map());
   mocks.admitsInteractiveOrganizationCredential.mockReset();
   mocks.admitsInteractiveOrganizationCredential.mockResolvedValue(true);
+  mocks.getWorkerDb.mockReset().mockReturnValue({ select: vi.fn() });
   mocks.getPgDb.mockReset().mockReturnValue('pg-db');
   mocks.hasOrganizationAccess.mockReset().mockResolvedValue(true);
 });
@@ -337,10 +372,22 @@ describe('hosted workspace discovery', () => {
   it('omits workspaces whose organization policy refuses the interactive credential', async () => {
     const refusedOrganization = '33333333-3333-4333-8333-333333333333';
     const openOrganization = '44444444-4444-4444-8444-444444444444';
-    mocks.admitsInteractiveOrganizationCredential.mockImplementation(
-      async (_db: unknown, params: { organizationId: string }) =>
-        params.organizationId !== refusedOrganization
-    );
+    const sso = ssoDb([
+      organizationRow(refusedOrganization, {
+        domains: ['refused.test'],
+        domainAuthorities: [
+          {
+            id: refusedOrganization,
+            domain: 'refused.test',
+            matchedDomain: 'refused.test',
+            parentOrganizationId: null,
+            workosOrganizationId: null,
+          },
+        ],
+      }),
+      organizationRow(openOrganization),
+    ]);
+    mocks.getWorkerDb.mockReturnValue(sso.db);
     const test = fixture([
       workspace(workspaceId, refusedOrganization),
       workspace(secondWorkspaceId, openOrganization),
@@ -355,10 +402,9 @@ describe('hosted workspace discovery', () => {
       userId,
       workspaces: [expect.objectContaining({ workspaceId: secondWorkspaceId })],
     });
-    expect(mocks.admitsInteractiveOrganizationCredential).toHaveBeenCalledWith(expect.anything(), {
-      organizationId: refusedOrganization,
-      amr: undefined,
-    });
+    expect(mocks.getWorkerDb).toHaveBeenCalledTimes(1);
+    expect(sso.select).toHaveBeenCalledTimes(1);
+    expect(mocks.admitsInteractiveOrganizationCredential).not.toHaveBeenCalled();
   });
 
   it('keeps two workspaces for the same repository distinct when they share a PR', async () => {

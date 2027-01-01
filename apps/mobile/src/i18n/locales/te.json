@@ -5395,6 +5395,19 @@
       "sandboxRetry": "సాండ్‌బాక్స్ ఎంపికలను మళ్లీ ప్రయత్నించండి",
       "sandboxDedicatedLegacy": "డెడికేటెడ్ స్టాండర్డ్ (లెగసీ)",
       "sandboxUnavailableSuffix": "(అందుబాటులో లేదు)"
+    },
+    "environments": {
+      "title": "Cloud Agent ఎన్విరాన్‌మెంట్‌లు",
+      "subtitle": "Cloud Agent సెషన్ల కోసం రిపాజిటరీ ఎన్విరాన్‌మెంట్‌లను నిర్వహించండి.",
+      "new": "కొత్త ఎన్విరాన్‌మెంట్",
+      "create": "ఎన్విరాన్‌మెంట్‌ను సృష్టించండి",
+      "editA11y": "{{name}}ని సవరించండి",
+      "deleteA11y": "{{name}}ని తొలగించండి",
+      "emptyTitle": "ఇంకా ఎన్విరాన్‌మెంట్‌లు లేవు",
+      "emptyDescription": "Cloud Agent సెషన్లలో సెటప్, వేరియబుల్స్ మరియు సీక్రెట్స్‌ను మళ్లీ ఉపయోగించడానికి ఒక ఎన్విరాన్‌మెంట్‌ను సృష్టించండి.",
+      "deleteMessage": "Cloud Agent సెషన్లు ఇకపై {{name}}ని ఉపయోగించవు. దీన్ని తిరిగి మార్చలేము.",
+      "webTitle": "ఎన్విరాన్‌మెంట్ ఎడిటర్",
+      "webDescription": "వెబ్‌లోని Cloud Agent సెట్టింగ్స్‌లో ఎన్విరాన్‌మెంట్‌లను సృష్టించండి మరియు సవరించండి."
     }
   },
   "sessionShare": {
@@ -5958,5 +5971,20 @@
     "jetbrainsSubtitle": "JetBrains IDEల కోసం Kilo Code ప్లగిన్‌ను ఇన్‌స్టాల్ చేయండి.",
     "cliSubtitle": "Kilo CLIని ఇన్‌స్టాల్ చేయండి.",
     "allOptions": "అన్ని ఇన్‌స్టాల్ ఎంపికలను చూడండి"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "అభ్యర్థన లాగ్‌లను లోడ్ చేయలేకపోయాము.",
+    "entrySubtitle": "మీ వ్యక్తిగత గేట్‌వే అభ్యర్థనలు",
+    "loadErrorTitle": "అభ్యర్థన లాగ్‌లను లోడ్ చేయలేకపోయాము",
+    "permissionDenied": "మీ అభ్యర్థన లాగ్‌లను చదవడానికి మీకు అనుమతి లేదు.",
+    "detailTitle": "అభ్యర్థన వివరాలు",
+    "detail": {
+      "cacheHitTokens": "క్యాష్ రీడ్ టోకెన్‌లు",
+      "latency": "లేటెన్సీ",
+      "generationTime": "జనరేషన్ సమయం",
+      "userAgent": "యూజర్ ఏజెంట్",
+      "timestamp": "టైమ్‌స్టాంప్",
+      "requestId": "అభ్యర్థన ID"
+    }
   }
 }

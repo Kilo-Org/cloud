@@ -16,6 +16,7 @@ import { MessageCircle, MessageCirclePlus } from '@/components/ui/icons';
 import { RowSkeleton } from '@/components/ui/row-skeleton';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Text } from '@/components/ui/text';
+import { announcingToast } from '@/lib/a11y/announcing-toast';
 import { useAuth } from '@/lib/auth/auth-context';
 import { autoModelLabel } from '@/lib/auto-model-name';
 import { defaultChatModel } from '@/lib/chat/backend-model-options';
@@ -143,12 +144,15 @@ function ScopedChatListScreen() {
            read as a button that does not work, and a toast that dismissed itself
            four seconds later was missed by whoever looked away. The reason stays
            until it is dismissed, at the top so it never covers the tab bar. */
-        toast.error(error instanceof Error ? error.message : t('common.somethingWentWrong'), {
-          id: 'chat-start-failed',
-          position: 'top-center',
-          duration: Infinity,
-          closeButton: true,
-        });
+        announcingToast.error(
+          error instanceof Error ? error.message : t('common.somethingWentWrong'),
+          {
+            id: 'chat-start-failed',
+            position: 'top-center',
+            duration: Infinity,
+            closeButton: true,
+          }
+        );
       } finally {
         startingRef.current = false;
         setStarting(false);

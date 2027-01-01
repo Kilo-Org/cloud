@@ -5393,6 +5393,19 @@
       "sandboxRetry": "Обидете се повторно да ги вчитате опциите за sandbox",
       "sandboxDedicatedLegacy": "Посветен стандард (наследен)",
       "sandboxUnavailableSuffix": "(недостапен)"
+    },
+    "environments": {
+      "title": "Опкружувања на Cloud Agent",
+      "subtitle": "Управувајте со опкружувањата на репозиториумот за сесиите на Cloud Agent.",
+      "new": "Ново опкружување",
+      "create": "Создај опкружување",
+      "editA11y": "Уреди {{name}}",
+      "deleteA11y": "Избриши {{name}}",
+      "emptyTitle": "Сè уште нема опкружувања",
+      "emptyDescription": "Создадете опкружување за да го користите повторно поставувањето, променливите и тајните низ сесиите на Cloud Agent.",
+      "deleteMessage": "Сесиите на Cloud Agent повеќе нема да го користат {{name}}. Ова не може да се поништи.",
+      "webTitle": "Уредувач на опкружување",
+      "webDescription": "Создавајте и уредувајте опкружувања во поставките на Cloud Agent на веб."
     }
   },
   "sessionShare": {
@@ -5956,5 +5969,20 @@
     "jetbrainsSubtitle": "Инсталирајте го приклучокот Kilo Code за JetBrains IDE-а.",
     "cliSubtitle": "Инсталирајте го Kilo CLI.",
     "allOptions": "Прикажи ги сите опции за инсталација"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "Барањата за логирање не можеа да се вчитаат.",
+    "entrySubtitle": "Вашите лични барања до порталот",
+    "loadErrorTitle": "Не може да се вчитаат дневниците на барањата",
+    "permissionDenied": "Немате дозвола да ги читате вашите записи за барања.",
+    "detailTitle": "Детали за барањето",
+    "detail": {
+      "cacheHitTokens": "Токени за читање од кеш",
+      "latency": "Латентност",
+      "generationTime": "Време на генерирање",
+      "userAgent": "Кориснички агент",
+      "timestamp": "Временска ознака",
+      "requestId": "ID на барање"
+    }
   }
 }

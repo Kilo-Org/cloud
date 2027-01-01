@@ -5393,6 +5393,19 @@
       "sandboxRetry": "Prøv at indlæse sandbox-muligheder igen",
       "sandboxDedicatedLegacy": "Dedikeret Standard (legacy)",
       "sandboxUnavailableSuffix": "(ikke tilgængelig)"
+    },
+    "environments": {
+      "title": "Cloud Agent-miljøer",
+      "subtitle": "Administrer repository-miljøer for Cloud Agent-sessioner.",
+      "new": "Nyt miljø",
+      "create": "Opret miljø",
+      "editA11y": "Rediger {{name}}",
+      "deleteA11y": "Slet {{name}}",
+      "emptyTitle": "Ingen miljøer endnu",
+      "emptyDescription": "Opret et miljø for at genbruge opsætning, variabler og hemmeligheder på tværs af Cloud Agent-sessioner.",
+      "deleteMessage": "Cloud Agent-sessioner vil ikke længere bruge {{name}}. Dette kan ikke fortrydes.",
+      "webTitle": "Miljøeditor",
+      "webDescription": "Opret og rediger miljøer i Cloud Agent-indstillinger på nettet."
     }
   },
   "sessionShare": {
@@ -5956,5 +5969,20 @@
     "jetbrainsSubtitle": "Installer Kilo Code-plugin'et til JetBrains IDE'er.",
     "cliSubtitle": "Installer Kilo CLI.",
     "allOptions": "Se alle installationsmuligheder"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "Forespørgselsloggene kunne ikke indlæses.",
+    "entrySubtitle": "Dine personlige gateway-forespørgsler",
+    "loadErrorTitle": "Kunne ikke indlæse anmodningslogge",
+    "permissionDenied": "Du har ikke tilladelse til at læse dine forespørgselslogge.",
+    "detailTitle": "Forespørgselsdetaljer",
+    "detail": {
+      "cacheHitTokens": "Cache-læste tokens",
+      "latency": "Latens",
+      "generationTime": "Genereringstid",
+      "userAgent": "Brugeragent",
+      "timestamp": "Tidsstempel",
+      "requestId": "Forespørgsels-ID"
+    }
   }
 }

@@ -5393,6 +5393,19 @@
       "sandboxRetry": "स्यान्डबक्स विकल्पहरू फेरि प्रयास गर्नुहोस्",
       "sandboxDedicatedLegacy": "समर्पित स्ट्यान्डर्ड (पुरानो)",
       "sandboxUnavailableSuffix": "(उपलब्ध छैन)"
+    },
+    "environments": {
+      "title": "Cloud Agent वातावरणहरू",
+      "subtitle": "Cloud Agent सत्रहरूका लागि रिपोजिटोरी वातावरणहरू व्यवस्थापन गर्नुहोस्।",
+      "new": "नयाँ वातावरण",
+      "create": "वातावरण सिर्जना गर्नुहोस्",
+      "editA11y": "{{name}} सम्पादन गर्नुहोस्",
+      "deleteA11y": "{{name}} मेटाउनुहोस्",
+      "emptyTitle": "अहिलेसम्म कुनै वातावरण छैन",
+      "emptyDescription": "Cloud Agent सत्रहरूमा सेटअप, भेरिएबलहरू र गोप्यहरू पुन: प्रयोग गर्न वातावरण सिर्जना गर्नुहोस्।",
+      "deleteMessage": "Cloud Agent सत्रहरूले अब {{name}} प्रयोग गर्ने छैनन्। यसलाई पूर्ववत गर्न सकिँदैन।",
+      "webTitle": "वातावरण सम्पादक",
+      "webDescription": "वेबमा Cloud Agent सेटिङहरूमा वातावरणहरू सिर्जना र सम्पादन गर्नुहोस्।"
     }
   },
   "sessionShare": {
@@ -5956,5 +5969,20 @@
     "jetbrainsSubtitle": "JetBrains IDEहरूका लागि Kilo Code प्लगइन स्थापना गर्नुहोस्।",
     "cliSubtitle": "Kilo CLI स्थापना गर्नुहोस्।",
     "allOptions": "सबै स्थापना विकल्पहरू हेर्नुहोस्"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "अनुरोध लगहरू लोड गर्न सकिएन।",
+    "entrySubtitle": "तपाईंका व्यक्तिगत गेटवे अनुरोधहरू",
+    "loadErrorTitle": "अनुरोध लगहरू लोड गर्न सकिएन",
+    "permissionDenied": "तपाईंलाई आफ्ना अनुरोध लगहरू पढ्न अनुमति छैन।",
+    "detailTitle": "अनुरोध विवरण",
+    "detail": {
+      "cacheHitTokens": "क्यास पढिएका टोकनहरू",
+      "latency": "विलम्बता",
+      "generationTime": "जेनेरेसन समय",
+      "userAgent": "प्रयोगकर्ता एजेन्ट",
+      "timestamp": "टाइमस्ट्याम्प",
+      "requestId": "अनुरोध ID"
+    }
   }
 }

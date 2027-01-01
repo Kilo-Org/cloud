@@ -17,9 +17,11 @@ const originalOpen = originalFsPromises.open as (...input: unknown[]) => Promise
 const originalReadlink = originalFsPromises.readlink as (...input: unknown[]) => Promise<unknown>;
 let beforeChildOperation: (() => void) | undefined;
 let afterRealpath: ((path: string) => void) | undefined;
+let realpathCalls = 0;
 const fsPromisesModule = () => ({
   ...originalFsPromises,
   realpath: async (path: string) => {
+    realpathCalls += 1;
     const resolved = await originalRealpath(path);
     afterRealpath?.(path);
     return resolved;
@@ -128,6 +130,23 @@ describe('scoped worktree capture', () => {
       patch: expect.stringContaining('-committed\n+working\n'),
     });
     expect(await collectWorktreeChanges(directory, { revision: 1 })).toEqual(snapshot.summary);
+  });
+
+  it('resolves canonicality once per captured untracked file state', async () => {
+    await writeFile(join(directory, 'untracked.txt'), 'untracked\n');
+    realpathCalls = 0;
+    const snapshot = await collectWorktreeSnapshot(directory, { revision: 1 });
+    const record = snapshot.files.find(file => file.path === 'untracked.txt');
+    expect(record?.content).toEqual({
+      status: 'available',
+      source: 'current',
+      text: 'untracked\n',
+    });
+    expect(record?.diff).toEqual({
+      status: 'available',
+      patch: expect.stringContaining('+untracked\n'),
+    });
+    expect(realpathCalls).toBe(3);
   });
 
   it('keeps committed and uncommitted edits that cancel in a combined comparison', async () => {

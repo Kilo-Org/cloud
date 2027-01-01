@@ -5393,6 +5393,19 @@
       "sandboxRetry": "സാൻഡ്ബോക്സ് ഓപ്ഷനുകൾക്കായി വീണ്ടും ശ്രമിക്കുക",
       "sandboxDedicatedLegacy": "ഡെഡിക്കേറ്റഡ് സ്റ്റാൻഡേർഡ് (ലെഗസി)",
       "sandboxUnavailableSuffix": "(ലഭ്യമല്ല)"
+    },
+    "environments": {
+      "title": "Cloud Agent പരിതസ്ഥിതികൾ",
+      "subtitle": "Cloud Agent സെഷനുകൾക്കായി റിപ്പോസിറ്ററി പരിതസ്ഥിതികൾ നിയന്ത്രിക്കുക.",
+      "new": "പുതിയ പരിതസ്ഥിതി",
+      "create": "പരിതസ്ഥിതി സൃഷ്ടിക്കുക",
+      "editA11y": "{{name}} എഡിറ്റ് ചെയ്യുക",
+      "deleteA11y": "{{name}} ഇല്ലാതാക്കുക",
+      "emptyTitle": "ഇതുവരെ പരിതസ്ഥിതികളൊന്നുമില്ല",
+      "emptyDescription": "Cloud Agent സെഷനുകളിലുടനീളം സെറ്റപ്പ്, വേരിയബിളുകൾ, രഹസ്യങ്ങൾ എന്നിവ പുനരുപയോഗിക്കാൻ ഒരു പരിതസ്ഥിതി സൃഷ്ടിക്കുക.",
+      "deleteMessage": "Cloud Agent സെഷനുകൾ ഇനി {{name}} ഉപയോഗിക്കില്ല. ഇത് പഴയപടിയാക്കാനാകില്ല.",
+      "webTitle": "പരിതസ്ഥിതി എഡിറ്റർ",
+      "webDescription": "വെബിലെ Cloud Agent ക്രമീകരണങ്ങളിൽ പരിതസ്ഥിതികൾ സൃഷ്ടിക്കുകയും എഡിറ്റ് ചെയ്യുകയും ചെയ്യുക."
     }
   },
   "sessionShare": {
@@ -5956,5 +5969,20 @@
     "jetbrainsSubtitle": "JetBrains IDE-കൾക്കായി Kilo Code പ്ലഗിൻ ഇൻസ്റ്റാൾ ചെയ്യുക.",
     "cliSubtitle": "Kilo CLI ഇൻസ്റ്റാൾ ചെയ്യുക.",
     "allOptions": "എല്ലാ ഇൻസ്റ്റാൾ ഓപ്ഷനുകളും കാണുക"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "അഭ്യർത്ഥനാ ലോഗുകൾ ലോഡ് ചെയ്യാനായില്ല.",
+    "entrySubtitle": "നിങ്ങളുടെ വ്യക്തിഗത ഗേറ്റ്വേ അഭ്യർത്ഥനകൾ",
+    "loadErrorTitle": "അഭ്യർത്ഥന ലോഗുകൾ ലോഡ് ചെയ്യാനായില്ല",
+    "permissionDenied": "നിങ്ങളുടെ അഭ്യർത്ഥന ലോഗുകൾ വായിക്കാൻ നിങ്ങൾക്ക് അനുമതിയില്ല.",
+    "detailTitle": "അഭ്യർത്ഥന വിശദാംശങ്ങൾ",
+    "detail": {
+      "cacheHitTokens": "കാഷെ വായന ടോക്കണുകൾ",
+      "latency": "ലേറ്റൻസി",
+      "generationTime": "ജനറേഷൻ സമയം",
+      "userAgent": "യൂസർ ഏജന്റ്",
+      "timestamp": "ടൈംസ്റ്റാമ്പ്",
+      "requestId": "അഭ്യർത്ഥന ഐഡി"
+    }
   }
 }

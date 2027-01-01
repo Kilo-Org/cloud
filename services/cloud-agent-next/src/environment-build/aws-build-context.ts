@@ -8,8 +8,18 @@ import { builderSandboxIdForBuild } from './builder-identity.js';
 import { readAwsBuildState } from './aws-build-state.js';
 import { assertBuildActive } from './build-scm.js';
 import { createBuildAuthority, type BuildAuthoritySubject } from './build-authority.js';
-import { parseBuildInput, type BuildStore } from './store.js';
+import { parseBuildInput, parseProviderState, type BuildStore } from './store.js';
 import { BuildInactiveError, BuilderStateInvalidError } from './builder-errors.js';
+
+const INPUT_CACHE_MAX = 64;
+const INPUT_CACHE_TTL_MS = 60_000;
+
+type ValidatedBuildInput = {
+  raw: string;
+  input: ReturnType<typeof parseBuildInput>;
+  target: AwsEc2BuilderAllocation['target'];
+  at: number;
+};
 
 export type AwsBuildAuthority = { ok: true } | { ok: false; reason: BuilderRefusal };
 
@@ -29,14 +39,52 @@ export type AwsBuildContextDeps = {
 /** The environment DO owns lifecycle and synchronous state writes; PostgreSQL owns current actor access. */
 export function createAwsBuildContexts(deps: AwsBuildContextDeps) {
   const now = deps.now ?? Date.now;
+  const inputCache = new Map<string, ValidatedBuildInput>();
+
+  function putInputCache(buildId: string, entry: ValidatedBuildInput): void {
+    if (inputCache.has(buildId)) inputCache.delete(buildId);
+    else if (inputCache.size >= INPUT_CACHE_MAX) {
+      const oldest = inputCache.keys().next().value;
+      if (oldest !== undefined) inputCache.delete(oldest);
+    }
+    inputCache.set(buildId, entry);
+  }
+
+  function cachedInput(
+    build: NonNullable<ReturnType<BuildStore['build']>>
+  ): Pick<ValidatedBuildInput, 'input' | 'target'> {
+    const at = now();
+    const cached = inputCache.get(build.id);
+    if (
+      cached &&
+      cached.raw === build.input &&
+      at >= cached.at &&
+      at - cached.at < INPUT_CACHE_TTL_MS
+    ) {
+      inputCache.delete(build.id);
+      inputCache.set(build.id, cached);
+      return cached;
+    }
+    if (cached) inputCache.delete(build.id);
+    const input = parseBuildInput(build);
+    const parsedTarget = awsEc2BuildTargetSchema.safeParse(input.target);
+    if (!parsedTarget.success) throw new BuilderStateInvalidError();
+    const entry: ValidatedBuildInput = { raw: build.input, input, target: parsedTarget.data, at };
+    putInputCache(build.id, entry);
+    return entry;
+  }
+
+  function invalidate(buildId?: string): void {
+    if (buildId === undefined) inputCache.clear();
+    else inputCache.delete(buildId);
+  }
+
   function pin(buildId: string) {
     const build = deps.store.build(buildId);
     if (!build || !build.allocation_id) throw new BuildInactiveError();
-    const input = parseBuildInput(build);
-    const target = awsEc2BuildTargetSchema.safeParse(input.target);
+    const { input, target } = cachedInput(build);
     const environment = deps.store.environment();
     if (
-      !target.success ||
       !environment ||
       environment.environmentId !== input.reference.environmentId ||
       build.revision !== input.reference.configurationRevision
@@ -51,7 +99,7 @@ export function createAwsBuildContexts(deps: AwsBuildContextDeps) {
     };
     const allocation: AwsEc2BuilderAllocation = {
       ...scope,
-      target: target.data,
+      target,
       provider: 'aws-ec2',
       sandboxId: builderSandboxIdForBuild(build.id),
     };
@@ -69,7 +117,10 @@ export function createAwsBuildContexts(deps: AwsBuildContextDeps) {
       build,
       input: initial.input,
       allocation: initial.allocation,
-      state: readAwsBuildState(deps.store.providerState(build.id), initial.allocation),
+      state: readAwsBuildState(
+        parseProviderState(build.provider_state ?? null),
+        initial.allocation
+      ),
     };
   }
   function pinned(buildId: string): Context {
@@ -84,6 +135,7 @@ export function createAwsBuildContexts(deps: AwsBuildContextDeps) {
     );
   }
   async function refuse(context: Pick<Pinned, 'build'>, reason: BuilderRefusal): Promise<never> {
+    invalidate(context.build.id);
     await deps.refuse(context.build.id, reason);
     throw new BuildInactiveError();
   }
@@ -126,12 +178,16 @@ export function createAwsBuildContexts(deps: AwsBuildContextDeps) {
     available: boolean;
     refusal?: BuilderRefusal;
   } {
-    const initial = pinned(buildId);
-    if (initial.build.state !== 'preparing') return { context: initial, available: false };
+    const initial = pin(buildId);
+    const context = contextFor(initial, initial.build);
+    if (initial.build.state !== 'preparing') {
+      invalidate(buildId);
+      return { context, available: false };
+    }
     if (initial.build.deadline_at <= now())
-      return { context: initial, available: false, refusal: 'deadline' };
-    if (deps.store.environment()?.deletedAt != null)
-      return { context: initial, available: false, refusal: 'environment_deleted' };
+      return { context, available: false, refusal: 'deadline' };
+    if (initial.environment.deletedAt != null)
+      return { context, available: false, refusal: 'environment_deleted' };
     const owner = initial.allocation.owner;
     if (
       !enrolledByocOwner(
@@ -139,18 +195,15 @@ export function createAwsBuildContexts(deps: AwsBuildContextDeps) {
         owner.type === 'organization' ? { orgId: owner.id } : { userId: owner.id }
       )
     )
-      return { context: initial, available: false, refusal: 'unsupported' };
-    try {
-      assertActive(initial);
-    } catch (error) {
-      if (error instanceof BuildInactiveError) return { context: initial, available: false };
-      throw error;
-    }
-    return { context: initial, available: true };
+      return { context, available: false, refusal: 'unsupported' };
+    return { context, available: true };
   }
   async function active(buildId: string): Promise<Context> {
     const initial = pin(buildId);
-    if (initial.build.state !== 'preparing') throw new BuildInactiveError();
+    if (initial.build.state !== 'preparing') {
+      invalidate(buildId);
+      throw new BuildInactiveError();
+    }
     if (initial.build.deadline_at <= now()) return refuse(initial, 'deadline');
     if (initial.environment.deletedAt != null) return refuse(initial, 'environment_deleted');
     const owner = initial.allocation.owner;
@@ -186,7 +239,7 @@ export function createAwsBuildContexts(deps: AwsBuildContextDeps) {
       throw new BuilderStateInvalidError();
   }
 
-  return { pinned, active, local, authority, assertActive, assertAllocation, now };
+  return { pinned, active, local, authority, assertActive, assertAllocation, invalidate, now };
 }
 export type AwsBuildContexts = ReturnType<typeof createAwsBuildContexts>;
 export type AwsPinnedBuild = ReturnType<AwsBuildContexts['pinned']>;

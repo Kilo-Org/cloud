@@ -5393,6 +5393,19 @@
       "sandboxRetry": "Sandbox сонголтуудыг дахин оролдох",
       "sandboxDedicatedLegacy": "Dedicated Standard (хуучин)",
       "sandboxUnavailableSuffix": "(боломжгүй)"
+    },
+    "environments": {
+      "title": "Cloud Agent-ийн орчнууд",
+      "subtitle": "Cloud Agent сессийн репозиторийн орчныг удирдана.",
+      "new": "Шинэ орчин",
+      "create": "Орчин үүсгэх",
+      "editA11y": "{{name}}-г засах",
+      "deleteA11y": "{{name}}-г устгах",
+      "emptyTitle": "Одоогоор орчин байхгүй",
+      "emptyDescription": "Cloud Agent сессүүд даяар тохиргоо, хувьсагч болон нууцыг дахин ашиглахын тулд орчин үүсгэнэ үү.",
+      "deleteMessage": "Cloud Agent сессүүд {{name}}-г цаашид ашиглахгүй. Үүнийг буцаах боломжгүй.",
+      "webTitle": "Орчны засварлагч",
+      "webDescription": "Веб дээрх Cloud Agent тохиргоонд орчнуудыг үүсгэж, засварлаарай."
     }
   },
   "sessionShare": {
@@ -5956,5 +5969,20 @@
     "jetbrainsSubtitle": "JetBrains IDE-д зориулсан Kilo Code плагиныг суулгана уу.",
     "cliSubtitle": "Kilo CLI суулгана уу.",
     "allOptions": "Бүх суулгах сонголтыг харах"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "Хүсэлтийн бүртгэлийг ачаалж чадсангүй.",
+    "entrySubtitle": "Таны хувийн гарцын хүсэлтүүд",
+    "loadErrorTitle": "Хүсэлтийн бүртгэлийг ачаалж чадсангүй",
+    "permissionDenied": "Та өөрийн хүсэлтийн бүртгэлийг унших зөвшөөрөлгүй байна.",
+    "detailTitle": "Хүсэлтийн дэлгэрэнгүй",
+    "detail": {
+      "cacheHitTokens": "Кэш уншсан токен",
+      "latency": "Хоцрол",
+      "generationTime": "Үүсгэх хугацаа",
+      "userAgent": "Хэрэглэгчийн агент",
+      "timestamp": "Цагийн тэмдэг",
+      "requestId": "Хүсэлтийн ID"
+    }
   }
 }

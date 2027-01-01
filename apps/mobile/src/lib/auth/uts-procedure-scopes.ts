@@ -125,6 +125,7 @@ export const MOBILE_UTS_PROCEDURE_SCOPES = {
   'kiloPass.getReferralRewardSummary': KILO_API_UTS_SCOPES.billingRead,
   'kiloPass.getScheduledChange': KILO_API_UTS_SCOPES.billingRead,
   'kiloPass.getState': KILO_API_UTS_SCOPES.billingRead,
+  'requestLogs.list': KILO_API_UTS_SCOPES.billingRead,
   'usageAnalytics.getBreakdown': KILO_API_UTS_SCOPES.billingRead,
   'usageAnalytics.getCoverage': KILO_API_UTS_SCOPES.billingRead,
   'usageAnalytics.getDashboard': KILO_API_UTS_SCOPES.billingRead,
@@ -202,6 +203,7 @@ export const MOBILE_UTS_PROCEDURE_SCOPES = {
   'cloudEnvironments.buildStatus': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
   'cloudEnvironments.buildStatuses': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
   'cloudEnvironments.list': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+  'cloudEnvironments.listAll': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
   'organizations.cloudAgentNext.getSandboxSelectionOptions':
     KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
   'organizations.cloudAgentNext.getSandboxStatus': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
@@ -236,6 +238,7 @@ export const MOBILE_UTS_PROCEDURE_SCOPES = {
   'cloudAgentNext.sendMessage': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
   'cloudEnvironments.build': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
   'cloudEnvironments.cancelBuild': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
+  'cloudEnvironments.delete': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
   'organizations.cloudAgentNext.answerPermission': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
   'organizations.cloudAgentNext.answerQuestion': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
   'organizations.cloudAgentNext.cancelQueuedMessage': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,

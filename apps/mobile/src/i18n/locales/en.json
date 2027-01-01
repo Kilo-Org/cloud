@@ -5168,6 +5168,21 @@
   "systemSearch": {
     "couldNotOpenResult": "Could not open this search result"
   },
+  "personalRequestLogs": {
+    "entrySubtitle": "Your personal gateway requests",
+    "loadErrorTitle": "Could not load request logs",
+    "loadErrorMessage": "The request logs could not be loaded.",
+    "permissionDenied": "You don't have permission to read your request logs.",
+    "detailTitle": "Request details",
+    "detail": {
+      "cacheHitTokens": "Cache read tokens",
+      "latency": "Latency",
+      "generationTime": "Generation time",
+      "userAgent": "User agent",
+      "timestamp": "Timestamp",
+      "requestId": "Request ID"
+    }
+  },
   "usage": {
     "title": "Usage",
     "personalTitle": "Personal usage",
@@ -5325,6 +5340,19 @@
       "failed": "Could not discover services.",
       "openService": "Open {{name}} on port {{port}}",
       "portLabel": "localhost:{{port}}"
+    },
+    "environments": {
+      "title": "Cloud Agent environments",
+      "subtitle": "Manage repository environments for Cloud Agent sessions.",
+      "new": "New environment",
+      "create": "Create environment",
+      "editA11y": "Edit {{name}}",
+      "deleteA11y": "Delete {{name}}",
+      "emptyTitle": "No environments yet",
+      "emptyDescription": "Create an environment to reuse setup, variables and secrets across Cloud Agent sessions.",
+      "deleteMessage": "Cloud Agent sessions will no longer use {{name}}. This cannot be undone.",
+      "webTitle": "Environment editor",
+      "webDescription": "Create and edit environments in Cloud Agent settings on the web."
     },
     "triggers": {
       "title": "Triggers & webhooks",

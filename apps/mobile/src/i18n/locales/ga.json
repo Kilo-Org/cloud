@@ -5690,6 +5690,19 @@
       "sandboxRetry": "Bain triail eile as roghanna bosca gainimh",
       "sandboxDedicatedLegacy": "Caighdeánach Tiomnaithe (oidhreachta)",
       "sandboxUnavailableSuffix": "(níl ar fáil)"
+    },
+    "environments": {
+      "title": "Timpeallachtaí Cloud Agent",
+      "subtitle": "Bainistigh timpeallachtaí stóir do sheisiúin Cloud Agent.",
+      "new": "Timpeallacht nua",
+      "create": "Cruthaigh timpeallacht",
+      "editA11y": "Cuir {{name}} in eagar",
+      "deleteA11y": "Scrios {{name}}",
+      "emptyTitle": "Níl timpeallachtaí ar bith ann fós",
+      "emptyDescription": "Cruthaigh timpeallacht chun socrú, athróga agus rúin a athúsáid ar fud seisiúin Cloud Agent.",
+      "deleteMessage": "Ní úsáidfidh seisiúin Cloud Agent {{name}} a thuilleadh. Ní féidir é seo a chealú.",
+      "webTitle": "Eagarthóir timpeallachta",
+      "webDescription": "Cruthaigh agus cuir timpeallachtaí in eagar i socruithe Cloud Agent ar an ngréasán."
     }
   },
   "sessionShare": {
@@ -6253,5 +6266,20 @@
     "jetbrainsSubtitle": "Suiteáil breiseán Kilo Code le haghaidh IDEanna JetBrains.",
     "cliSubtitle": "Suiteáil Kilo CLI.",
     "allOptions": "Féach ar gach rogha suiteála"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "Níorbh fhéidir na logaí iarratais a lódáil.",
+    "entrySubtitle": "Do chuid iarratas ar do gheata pearsanta",
+    "loadErrorTitle": "Níorbh fhéidir logaí iarratais a lódáil",
+    "permissionDenied": "Níl cead agat do logaí iarratais a léamh.",
+    "detailTitle": "Sonraí iarratais",
+    "detail": {
+      "cacheHitTokens": "Comharthaí léithe taisce",
+      "latency": "Moill",
+      "generationTime": "Am giniúna",
+      "userAgent": "Gníomhaire úsáideora",
+      "timestamp": "Stampa ama",
+      "requestId": "Aitheantas iarratais"
+    }
   }
 }

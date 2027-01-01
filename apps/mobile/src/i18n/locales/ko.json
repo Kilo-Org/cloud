@@ -5299,6 +5299,19 @@
       "sandboxRetry": "샌드박스 옵션 다시 시도",
       "sandboxDedicatedLegacy": "전용 표준(레거시)",
       "sandboxUnavailableSuffix": "(사용 불가)"
+    },
+    "environments": {
+      "title": "Cloud Agent 환경",
+      "subtitle": "Cloud Agent 세션용 리포지토리 환경을 관리합니다.",
+      "new": "새 환경",
+      "create": "환경 만들기",
+      "editA11y": "{{name}} 편집",
+      "deleteA11y": "{{name}} 삭제",
+      "emptyTitle": "아직 환경이 없습니다",
+      "emptyDescription": "환경을 만들어 Cloud Agent 세션 전반에서 설정, 변수 및 시크릿을 재사용하세요.",
+      "deleteMessage": "{{name}} 환경이 더 이상 Cloud Agent 세션에 사용되지 않습니다. 이 작업은 되돌릴 수 없습니다.",
+      "webTitle": "환경 편집기",
+      "webDescription": "웹의 Cloud Agent 설정에서 환경을 만들고 편집하세요."
     }
   },
   "sessionShare": {
@@ -5862,5 +5875,20 @@
     "jetbrainsSubtitle": "JetBrains IDE용 Kilo Code 플러그인을 설치하세요.",
     "cliSubtitle": "Kilo CLI를 설치하세요.",
     "allOptions": "모든 설치 옵션 보기"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "요청 로그를 불러올 수 없습니다.",
+    "entrySubtitle": "개인 게이트웨이 요청",
+    "loadErrorTitle": "요청 로그를 불러올 수 없습니다",
+    "permissionDenied": "요청 로그를 읽을 권한이 없습니다.",
+    "detailTitle": "요청 세부 정보",
+    "detail": {
+      "cacheHitTokens": "캐시 읽기 토큰",
+      "latency": "지연 시간",
+      "generationTime": "생성 시간",
+      "userAgent": "사용자 에이전트",
+      "timestamp": "타임스탬프",
+      "requestId": "요청 ID"
+    }
   }
 }

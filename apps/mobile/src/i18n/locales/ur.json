@@ -5393,6 +5393,19 @@
       "sandboxRetry": "سینڈ باکس آپشنز کی دوبارہ کوشش کریں",
       "sandboxDedicatedLegacy": "ڈیڈیکیٹڈ اسٹینڈرڈ (لیگیسی)",
       "sandboxUnavailableSuffix": "(دستیاب نہیں)"
+    },
+    "environments": {
+      "title": "Cloud Agent ماحول",
+      "subtitle": "Cloud Agent سیشنز کے لیے ریپوزٹری ماحول کا انتظام کریں۔",
+      "new": "نیا ماحول",
+      "create": "ماحول بنائیں",
+      "editA11y": "{{name}} میں ترمیم کریں",
+      "deleteA11y": "{{name}} حذف کریں",
+      "emptyTitle": "ابھی کوئی ماحول نہیں",
+      "emptyDescription": "سیٹ اپ، متغیرات اور سیکرٹس کو Cloud Agent سیشنز میں دوبارہ استعمال کرنے کے لیے ایک ماحول بنائیں۔",
+      "deleteMessage": "Cloud Agent سیشنز اب {{name}} استعمال نہیں کریں گے۔ اسے واپس نہیں کیا جا سکتا۔",
+      "webTitle": "ماحول کا ایڈیٹر",
+      "webDescription": "ویب پر Cloud Agent کی ترتیبات میں ماحول بنائیں اور ان میں ترمیم کریں۔"
     }
   },
   "sessionShare": {
@@ -5956,5 +5969,20 @@
     "jetbrainsSubtitle": "JetBrains IDEs کے لیے Kilo Code پلگ ان انسٹال کریں۔",
     "cliSubtitle": "Kilo CLI انسٹال کریں۔",
     "allOptions": "تمام انسٹال آپشنز دیکھیں"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "درخواست کے لاگز لوڈ نہیں ہو سکے۔",
+    "entrySubtitle": "آپ کی ذاتی گیٹ وے کی درخواستیں",
+    "loadErrorTitle": "درخواست کے لاگز لوڈ نہیں ہو سکے",
+    "permissionDenied": "آپ کو اپنی درخواست لاگز پڑھنے کی اجازت نہیں ہے۔",
+    "detailTitle": "درخواست کی تفصیلات",
+    "detail": {
+      "cacheHitTokens": "کیش پڑھنے کے ٹوکنز",
+      "latency": "تاخیر",
+      "generationTime": "تولید کا وقت",
+      "userAgent": "یوزر ایجنٹ",
+      "timestamp": "ٹائم اسٹیمپ",
+      "requestId": "درخواست ID"
+    }
   }
 }

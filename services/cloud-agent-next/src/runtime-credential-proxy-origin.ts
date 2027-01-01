@@ -11,7 +11,10 @@ import {
 } from './secrets.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { logger } from './logger.js';
-import { runtimeCredentialProxyFacadeBaseUrl } from './runtime-credential-proxy.js';
+import {
+  isLocalFacadeUrl,
+  runtimeCredentialProxyFacadeBaseUrl,
+} from './runtime-credential-proxy.js';
 
 /**
  * Proof that a runtime credential proxy request left through the egress of the
@@ -28,12 +31,14 @@ const PROOF_PATTERN = /^[A-Za-z0-9_-]{43}$/;
 
 const FACADE_DESCRIPTOR_CACHE_MAX_ENTRIES = 16;
 const FACADE_DESCRIPTOR_CACHE_TTL_MS = 5 * 60 * 1000;
+const SECRET_FINGERPRINT_CACHE_MAX_ENTRIES = 16;
+const SECRET_FINGERPRINT_CACHE_TTL_MS = 5 * 60 * 1000;
 const ORIGIN_HMAC_KEY_CACHE_MAX_ENTRIES = 16;
 const ORIGIN_HMAC_KEY_CACHE_TTL_MS = 5 * 60 * 1000;
 const ORIGIN_PROOF_CACHE_MAX_ENTRIES = 1024;
 const ORIGIN_PROOF_CACHE_TTL_MS = 5 * 60 * 1000;
 
-interface CacheEntry<T> {
+export interface CacheEntry<T> {
   value: T;
   expiresAt: number;
 }
@@ -41,13 +46,15 @@ interface CacheEntry<T> {
 interface FacadeDescriptor {
   origin: string;
   apiPathnamePrefix: string;
+  isLocalHttp: boolean;
 }
 
 const facadeDescriptorCache = new Map<string, CacheEntry<FacadeDescriptor | null>>();
+const secretFingerprintCache = new Map<string, CacheEntry<string>>();
 const hmacKeyCache = new Map<string, CacheEntry<CryptoKey>>();
 const originProofCache = new Map<string, CacheEntry<string>>();
 
-function cacheGet<T>(
+export function cacheGet<T>(
   cache: Map<string, CacheEntry<T>>,
   key: string,
   now: number
@@ -64,7 +71,7 @@ function cacheGet<T>(
   return { hit: true, value: entry.value };
 }
 
-function cacheSet<T>(
+export function cacheSet<T>(
   cache: Map<string, CacheEntry<T>>,
   key: string,
   value: T,
@@ -72,6 +79,9 @@ function cacheSet<T>(
   ttlMs: number,
   now: number
 ): void {
+  for (const [existingKey, existing] of cache) {
+    if (existing.expiresAt <= now) cache.delete(existingKey);
+  }
   cache.delete(key);
   cache.set(key, { value, expiresAt: now + ttlMs });
   while (cache.size > maxEntries) {
@@ -81,9 +91,10 @@ function cacheSet<T>(
   }
 }
 
-/** Drops all cached facade descriptors, HMAC keys, and origin proofs. */
+/** Drops all cached facade descriptors, secret fingerprints, HMAC keys, and origin proofs. */
 export function clearRuntimeProxyOriginCaches(): void {
   facadeDescriptorCache.clear();
+  secretFingerprintCache.clear();
   hmacKeyCache.clear();
   originProofCache.clear();
 }
@@ -99,6 +110,7 @@ function facadeDescriptor(workerUrl: string): FacadeDescriptor | null {
     descriptor = {
       origin: base.origin,
       apiPathnamePrefix: `${base.pathname.replace(/\/+$/, '')}/api/`,
+      isLocalHttp: base.protocol === 'http:' && isLocalFacadeUrl(base),
     };
   }
   cacheSet(
@@ -112,9 +124,27 @@ function facadeDescriptor(workerUrl: string): FacadeDescriptor | null {
   return descriptor;
 }
 
+/** Whether the Worker facade is a local HTTP origin that container egress does not intercept. */
+export function isLocalRuntimeProxyFacade(workerUrl: string | undefined): boolean {
+  if (!workerUrl) return false;
+  return facadeDescriptor(workerUrl)?.isLocalHttp ?? false;
+}
+
 async function secretFingerprint(secret: string): Promise<string> {
+  const now = Date.now();
+  const cached = cacheGet(secretFingerprintCache, secret, now);
+  if (cached.hit) return cached.value;
   const digest = await crypto.subtle.digest('SHA-256', encoder.encode(secret));
-  return Buffer.from(digest).toString('hex');
+  const fingerprint = Buffer.from(digest).toString('hex');
+  cacheSet(
+    secretFingerprintCache,
+    secret,
+    fingerprint,
+    SECRET_FINGERPRINT_CACHE_MAX_ENTRIES,
+    SECRET_FINGERPRINT_CACHE_TTL_MS,
+    now
+  );
+  return fingerprint;
 }
 
 async function hmacKeyForSecret(secret: string, fingerprint: string): Promise<CryptoKey> {

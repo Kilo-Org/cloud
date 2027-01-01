@@ -5393,6 +5393,19 @@
       "sandboxRetry": "Probeer sandbox-opsies weer",
       "sandboxDedicatedLegacy": "Toegewyde Standaard (erfenis)",
       "sandboxUnavailableSuffix": "(onbeskikbaar)"
+    },
+    "environments": {
+      "title": "Cloud Agent-omgewings",
+      "subtitle": "Bestuur repository-omgewings vir Cloud Agent-sessies.",
+      "new": "Nuwe omgewing",
+      "create": "Skep omgewing",
+      "editA11y": "Wysig {{name}}",
+      "deleteA11y": "Verwyder {{name}}",
+      "emptyTitle": "Nog geen omgewings nie",
+      "emptyDescription": "Skep ’n omgewing om opstelling, veranderlikes en geheime oor Cloud Agent-sessies heen te hergebruik.",
+      "deleteMessage": "Cloud Agent-sessies sal nie meer {{name}} gebruik nie. Dit kan nie ongedaan gemaak word nie.",
+      "webTitle": "Omgewingsredigeerder",
+      "webDescription": "Skep en wysig omgewings in Cloud Agent-instellings op die web."
     }
   },
   "sessionShare": {
@@ -5956,5 +5969,20 @@
     "jetbrainsSubtitle": "Installeer die Kilo Code-inprop vir JetBrains IDE's.",
     "cliSubtitle": "Installeer die Kilo CLI.",
     "allOptions": "Bekyk alle installasie-opsies"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "Die versoeklogs kon nie gelaai word nie.",
+    "entrySubtitle": "Jou persoonlike poortwagversoeke",
+    "loadErrorTitle": "Kon nie versoeklogboeke laai nie",
+    "permissionDenied": "Jy het nie toestemming om jou versoeklogboeke te lees nie.",
+    "detailTitle": "Versoekbesonderhede",
+    "detail": {
+      "cacheHitTokens": "Kasgeleesde tokens",
+      "latency": "Vertraging",
+      "generationTime": "Genereringstyd",
+      "userAgent": "Gebruikersagent",
+      "timestamp": "Tydstempel",
+      "requestId": "Versoek-ID"
+    }
   }
 }

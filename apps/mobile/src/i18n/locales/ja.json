@@ -5301,6 +5301,19 @@
       "sandboxRetry": "サンドボックスのオプションを再試行",
       "sandboxDedicatedLegacy": "Dedicated Standard（レガシー）",
       "sandboxUnavailableSuffix": "（利用不可）"
+    },
+    "environments": {
+      "title": "Cloud Agentの環境",
+      "subtitle": "Cloud Agentセッション用のリポジトリ環境を管理します。",
+      "new": "新規環境",
+      "create": "環境を作成",
+      "editA11y": "{{name}}を編集",
+      "deleteA11y": "{{name}}を削除",
+      "emptyTitle": "環境はまだありません",
+      "emptyDescription": "Cloud Agentセッション全体でセットアップ、変数、シークレットを再利用する環境を作成します。",
+      "deleteMessage": "Cloud Agentセッションは{{name}}を使用しなくなります。この操作は元に戻せません。",
+      "webTitle": "環境エディター",
+      "webDescription": "ウェブのCloud Agent設定で環境を作成および編集します。"
     }
   },
   "sessionShare": {
@@ -5864,5 +5877,20 @@
     "jetbrainsSubtitle": "JetBrains IDE 用の Kilo Code プラグインをインストールします。",
     "cliSubtitle": "Kilo CLI をインストールします。",
     "allOptions": "すべてのインストールオプションを表示"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "リクエストログを読み込めませんでした。",
+    "entrySubtitle": "個人ゲートウェイリクエスト",
+    "loadErrorTitle": "リクエストログを読み込めませんでした",
+    "permissionDenied": "リクエストログを閲覧する権限がありません。",
+    "detailTitle": "リクエストの詳細",
+    "detail": {
+      "cacheHitTokens": "キャッシュ読み取りトークン",
+      "latency": "レイテンシ",
+      "generationTime": "生成時間",
+      "userAgent": "ユーザーエージェント",
+      "timestamp": "タイムスタンプ",
+      "requestId": "リクエストID"
+    }
   }
 }

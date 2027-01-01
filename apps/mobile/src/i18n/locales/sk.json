@@ -5591,6 +5591,19 @@
       "sandboxRetry": "Znovu načítať možnosti sandboxu",
       "sandboxDedicatedLegacy": "Vyhradený štandard (staršia verzia)",
       "sandboxUnavailableSuffix": "(nedostupný)"
+    },
+    "environments": {
+      "title": "Prostredia Cloud Agent",
+      "subtitle": "Spravujte prostredia úložiska pre relácie Cloud Agent.",
+      "new": "Nové prostredie",
+      "create": "Vytvorte prostredie",
+      "editA11y": "Upraviť {{name}}",
+      "deleteA11y": "Odstrániť {{name}}",
+      "emptyTitle": "Zatiaľ žiadne prostredia",
+      "emptyDescription": "Vytvorte prostredie, aby ste mohli znova používať nastavenie, premenné a tajné údaje naprieč reláciami Cloud Agent.",
+      "deleteMessage": "Relácie Cloud Agent už nebudú používať {{name}}. Toto sa nedá vrátiť späť.",
+      "webTitle": "Editor prostredia",
+      "webDescription": "Vytvárajte a upravujte prostredia v nastaveniach Cloud Agent na webe."
     }
   },
   "sessionShare": {
@@ -6154,5 +6167,20 @@
     "jetbrainsSubtitle": "Nainštalujte plugin Kilo Code pre JetBrains IDE.",
     "cliSubtitle": "Nainštalujte Kilo CLI.",
     "allOptions": "Zobraziť všetky možnosti inštalácie"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "Záznamy požiadaviek sa nepodarilo načítať.",
+    "entrySubtitle": "Vaše osobné požiadavky brány",
+    "loadErrorTitle": "Nepodarilo sa načítať záznamy požiadaviek",
+    "permissionDenied": "Nemáte oprávnenie čítať svoje záznamy požiadaviek.",
+    "detailTitle": "Podrobnosti požiadavky",
+    "detail": {
+      "cacheHitTokens": "Tokeny čítania z vyrovnávacej pamäte",
+      "latency": "Latencia",
+      "generationTime": "Čas generovania",
+      "userAgent": "Používateľský agent",
+      "timestamp": "Časová pečiatka",
+      "requestId": "ID požiadavky"
+    }
   }
 }

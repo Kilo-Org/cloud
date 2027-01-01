@@ -5393,6 +5393,19 @@
       "sandboxRetry": "ਸੈਂਡਬਾਕਸ ਵਿਕਲਪਾਂ ਦੀ ਦੁਬਾਰਾ ਕੋਸ਼ਿਸ਼ ਕਰੋ",
       "sandboxDedicatedLegacy": "ਡੈਡੀਕੇਟਿਡ ਸਟੈਂਡਰਡ (ਲੈਗੇਸੀ)",
       "sandboxUnavailableSuffix": "(ਉਪਲਬਧ ਨਹੀਂ)"
+    },
+    "environments": {
+      "title": "Cloud Agent ਵਾਤਾਵਰਣ",
+      "subtitle": "Cloud Agent ਸੈਸ਼ਨਾਂ ਲਈ ਰਿਪੋਜ਼ਟਰੀ ਵਾਤਾਵਰਣ ਪ੍ਰਬੰਧਿਤ ਕਰੋ।",
+      "new": "ਨਵਾਂ ਵਾਤਾਵਰਣ",
+      "create": "ਵਾਤਾਵਰਣ ਬਣਾਓ",
+      "editA11y": "{{name}} ਸੋਧੋ",
+      "deleteA11y": "{{name}} ਮਿਟਾਓ",
+      "emptyTitle": "ਹਾਲੇ ਕੋਈ ਵਾਤਾਵਰਣ ਨਹੀਂ",
+      "emptyDescription": "Cloud Agent ਸੈਸ਼ਨਾਂ ਵਿੱਚ ਸੈੱਟਅੱਪ, ਵੈਰੀਏਬਲ ਅਤੇ ਸੀਕਰੇਟ ਦੁਬਾਰਾ ਵਰਤਣ ਲਈ ਇੱਕ ਵਾਤਾਵਰਣ ਬਣਾਓ।",
+      "deleteMessage": "Cloud Agent ਸੈਸ਼ਨ ਹੁਣ {{name}} ਦੀ ਵਰਤੋਂ ਨਹੀਂ ਕਰਨਗੇ। ਇਸਨੂੰ ਵਾਪਸ ਨਹੀਂ ਕੀਤਾ ਜਾ ਸਕਦਾ।",
+      "webTitle": "ਵਾਤਾਵਰਣ ਸੰਪਾਦਕ",
+      "webDescription": "ਵੈੱਬ 'ਤੇ Cloud Agent ਸੈਟਿੰਗਾਂ ਵਿੱਚ ਵਾਤਾਵਰਣ ਬਣਾਓ ਅਤੇ ਸੋਧੋ।"
     }
   },
   "sessionShare": {
@@ -5956,5 +5969,20 @@
     "jetbrainsSubtitle": "JetBrains IDEs ਲਈ Kilo Code ਪਲੱਗਇਨ ਇੰਸਟਾਲ ਕਰੋ।",
     "cliSubtitle": "Kilo CLI ਇੰਸਟਾਲ ਕਰੋ।",
     "allOptions": "ਸਾਰੇ ਇੰਸਟਾਲ ਵਿਕਲਪ ਵੇਖੋ"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "ਬੇਨਤੀ ਲੌਗ ਲੋਡ ਨਹੀਂ ਕੀਤੇ ਜਾ ਸਕੇ।",
+    "entrySubtitle": "ਤੁਹਾਡੀਆਂ ਨਿੱਜੀ ਗੇਟਵੇ ਬੇਨਤੀਆਂ",
+    "loadErrorTitle": "ਬੇਨਤੀ ਲੌਗ ਲੋਡ ਨਹੀਂ ਹੋ ਸਕੇ",
+    "permissionDenied": "ਤੁਹਾਨੂੰ ਆਪਣੇ ਬੇਨਤੀ ਲੌਗ ਪੜ੍ਹਨ ਦੀ ਇਜਾਜ਼ਤ ਨਹੀਂ ਹੈ।",
+    "detailTitle": "ਬੇਨਤੀ ਦੇ ਵੇਰਵੇ",
+    "detail": {
+      "cacheHitTokens": "ਕੈਸ਼ ਰੀਡ ਟੋਕਨ",
+      "latency": "ਲੇਟੈਂਸੀ",
+      "generationTime": "ਜਨਰੇਸ਼ਨ ਸਮਾਂ",
+      "userAgent": "ਯੂਜ਼ਰ ਏਜੰਟ",
+      "timestamp": "ਟਾਈਮਸਟੈਂਪ",
+      "requestId": "ਬੇਨਤੀ ID"
+    }
   }
 }

@@ -5393,6 +5393,19 @@
       "sandboxRetry": "Saiatu berriro sandbox aukerak kargatzen",
       "sandboxDedicatedLegacy": "Dedicated Standard (zaharkitua)",
       "sandboxUnavailableSuffix": "(ez dago eskuragarri)"
+    },
+    "environments": {
+      "title": "Cloud Agent inguruneak",
+      "subtitle": "Kudeatu biltegi-inguruneak Cloud Agent saioetarako.",
+      "new": "Ingurune berria",
+      "create": "Sortu ingurunea",
+      "editA11y": "Editatu {{name}}",
+      "deleteA11y": "Ezabatu {{name}}",
+      "emptyTitle": "Oraindik ez dago ingurunerik",
+      "emptyDescription": "Sortu ingurune bat ezarpenak, aldagaiak eta sekretuak Cloud Agent saioetan berrerabiltzeko.",
+      "deleteMessage": "Cloud Agent saioek aurrerantzean ez dute {{name}} erabiliko. Hau ezin da desegin.",
+      "webTitle": "Ingurune-editorea",
+      "webDescription": "Sortu eta editatu inguruneak Cloud Agent ezarpenetan webean."
     }
   },
   "sessionShare": {
@@ -5956,5 +5969,20 @@
     "jetbrainsSubtitle": "Instalatu Kilo Code plugina JetBrains IDEetarako.",
     "cliSubtitle": "Instalatu Kilo CLI.",
     "allOptions": "Ikusi instalatzeko aukera guztiak"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "Eskaeren erregistroak ezin izan dira kargatu.",
+    "entrySubtitle": "Zure pasabide pertsonaleko eskaerak",
+    "loadErrorTitle": "Ezin izan dira eskaera-erregistroak kargatu",
+    "permissionDenied": "Ez duzu zure eskaera-erregistroak irakurtzeko baimenik.",
+    "detailTitle": "Eskaeraren xehetasunak",
+    "detail": {
+      "cacheHitTokens": "Cache irakurketa-tokenak",
+      "latency": "Latentzia",
+      "generationTime": "Sortze-denbora",
+      "userAgent": "Erabiltzaile-agentea",
+      "timestamp": "Denbora-marka",
+      "requestId": "Eskaeraren IDa"
+    }
   }
 }

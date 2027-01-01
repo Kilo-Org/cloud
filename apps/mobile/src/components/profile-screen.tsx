@@ -9,6 +9,7 @@ import { useTranslation } from 'react-i18next';
 import {
   BookOpenCheck,
   Building2,
+  FolderGit2,
   GitMerge,
   GitPullRequest,
   HelpCircle,
@@ -53,7 +54,7 @@ import {
 import { AccessibleStatus } from '@/components/ui/accessible-status';
 import { Button } from '@/components/ui/button';
 import { ConfigureRow } from '@/components/ui/configure-row';
-import { DirectionalLogOut } from '@/components/ui/directional-icons';
+import { DirectionalLogOut, DirectionalLogs } from '@/components/ui/directional-icons';
 import { RowGroup } from '@/components/ui/row-group';
 import { RowSkeleton } from '@/components/ui/row-skeleton';
 import { Section } from '@/components/ui/section';
@@ -62,8 +63,9 @@ import { useDeleteAccount } from '@/components/use-delete-account';
 import { useFeedbackPrompt } from '@/components/use-feedback-prompt';
 import { useAuth } from '@/lib/auth/auth-context';
 import { providerLabel } from '@/lib/auth/provider-label';
-import { SESSION_SYNC_URL } from '@/lib/config';
+import { environmentsListHref } from '@/lib/cloud-environments/environment-list';
 import { triggersListHref } from '@/lib/cloud-triggers/trigger-routes';
+import { SESSION_SYNC_URL } from '@/lib/config';
 import { CONSENT_ROUTE_HREF, TOUR_ROUTE_HREF } from '@/lib/gate-routes';
 import { useAfterIdle } from '@/lib/hooks/use-after-idle';
 import { useCurrentUserId } from '@/lib/hooks/use-current-user-id';
@@ -138,6 +140,7 @@ const PROFILE_SETTING_SECTIONS = {
   usage: {
     settings: {
       usage: defineSetting('profile.usage', 'usage.title'),
+      requestLogs: defineSetting('profile.requestLogs', 'organization.settingsOnWeb.requestLogs'),
     },
   },
   agents: {
@@ -146,6 +149,7 @@ const PROFILE_SETTING_SECTIONS = {
       codeReviewer: defineSetting('profile.codeReviewer', 'common.codeReviewer'),
       securityAgent: defineSetting('profile.securityAgent', 'common.securityAgent'),
       profiles: defineSetting('profile.profiles', 'profiles.title'),
+      environments: defineSetting('profile.environments', 'cloudAgent.environments.title'),
       triggers: defineSetting('profile.triggers', 'cloudAgent.triggers.title'),
     },
   },
@@ -551,6 +555,17 @@ export function ProfileScreen({ settingsTarget: routeTarget }: SettingsTargetPro
                     }}
                   />
                 </SettingsTarget>
+                <SettingsTarget item={PROFILE_SETTINGS.requestLogs}>
+                  <ConfigureRow
+                    icon={DirectionalLogs}
+                    title={t(PROFILE_SETTINGS.requestLogs.label)}
+                    subtitle={t('personalRequestLogs.entrySubtitle')}
+                    hue="sage"
+                    onPress={() => {
+                      router.push('/(app)/(tabs)/(3_profile)/request-logs' as Href);
+                    }}
+                  />
+                </SettingsTarget>
               </RowGroup>
             </Section>
 
@@ -595,6 +610,20 @@ export function ProfileScreen({ settingsTarget: routeTarget }: SettingsTargetPro
                     hue="honey"
                     onPress={() => {
                       router.push(getProfilesPath());
+                    }}
+                  />
+                </SettingsTarget>
+                {/* Cloud Agent environments are a native screen, for the scope in
+                view: the personal environments, or the selected organization's. */}
+                <SettingsTarget item={PROFILE_SETTINGS.environments}>
+                  <ConfigureRow
+                    icon={FolderGit2}
+                    title={t(PROFILE_SETTINGS.environments.label)}
+                    subtitle={t('cloudAgent.environments.subtitle')}
+                    subtitleNumberOfLines={2}
+                    hue="honey"
+                    onPress={() => {
+                      router.push(environmentsListHref(organizationId ?? undefined));
                     }}
                   />
                 </SettingsTarget>

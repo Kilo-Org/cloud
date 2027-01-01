@@ -5393,6 +5393,19 @@
       "sandboxRetry": "Proovi liivakasti valikuid uuesti",
       "sandboxDedicatedLegacy": "Spetsiaalne standard (pärand)",
       "sandboxUnavailableSuffix": "(pole saadaval)"
+    },
+    "environments": {
+      "title": "Cloud Agent keskkonnad",
+      "subtitle": "Halda hoidla keskkondi Cloud Agent seansside jaoks.",
+      "new": "Uus keskkond",
+      "create": "Loo keskkond",
+      "editA11y": "Muuda {{name}}",
+      "deleteA11y": "Kustuta {{name}}",
+      "emptyTitle": "Keskkondi veel pole",
+      "emptyDescription": "Loo keskkond, et taaskasutada seadistust, muutujaid ja saladusi Cloud Agent seansside lõikes.",
+      "deleteMessage": "Cloud Agent seansid ei kasuta enam {{name}}. Seda ei saa tagasi võtta.",
+      "webTitle": "Keskkonna redaktor",
+      "webDescription": "Loo ja muuda keskkondi Cloud Agent seadetes veebis."
     }
   },
   "sessionShare": {
@@ -5956,5 +5969,20 @@
     "jetbrainsSubtitle": "Paigalda Kilo Code'i plugin JetBrainsi IDE-dele.",
     "cliSubtitle": "Paigalda Kilo CLI.",
     "allOptions": "Vaata kõiki paigaldusvalikuid"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "Päringulogisid ei õnnestunud laadida.",
+    "entrySubtitle": "Sinu isiklikud värava päringud",
+    "loadErrorTitle": "Päringulogisid ei õnnestunud laadida",
+    "permissionDenied": "Sul pole õigust oma päringulogisid lugeda.",
+    "detailTitle": "Päringu üksikasjad",
+    "detail": {
+      "cacheHitTokens": "Vahemälu lugemise tokenid",
+      "latency": "Latentsus",
+      "generationTime": "Genereerimisaeg",
+      "userAgent": "Kasutajaagent",
+      "timestamp": "Ajatempel",
+      "requestId": "Päringu ID"
+    }
   }
 }

@@ -5393,6 +5393,19 @@
       "sandboxRetry": "සැන්ඩ්බොක්ස් විකල්ප නැවත උත්සාහ කරන්න",
       "sandboxDedicatedLegacy": "කැපවූ සම්මත (පැරණි)",
       "sandboxUnavailableSuffix": "(නොමැත)"
+    },
+    "environments": {
+      "title": "Cloud Agent පරිසර",
+      "subtitle": "Cloud Agent සැසි සඳහා රෙපොසිටරි පරිසර කළමනාකරණය කරන්න.",
+      "new": "නව පරිසරයක්",
+      "create": "පරිසරයක් සාදන්න",
+      "editA11y": "{{name}} සංස්කරණය කරන්න",
+      "deleteA11y": "{{name}} මකන්න",
+      "emptyTitle": "තවම පරිසර නැත",
+      "emptyDescription": "Cloud Agent සැසි හරහා සැකසුම, විචල්‍ය සහ රහස් නැවත භාවිත කිරීමට පරිසරයක් සාදන්න.",
+      "deleteMessage": "Cloud Agent සැසි තවදුරටත් {{name}} භාවිත නොකරනු ඇත. මෙය අහෝසි කළ නොහැක.",
+      "webTitle": "පරිසර සංස්කාරකය",
+      "webDescription": "වෙබයේ Cloud Agent සැකසුම් තුළ පරිසර සාදා සංස්කරණය කරන්න."
     }
   },
   "sessionShare": {
@@ -5956,5 +5969,20 @@
     "jetbrainsSubtitle": "JetBrains IDE සඳහා Kilo Code ප්ලගිනය ස්ථාපනය කරන්න.",
     "cliSubtitle": "Kilo CLI ස්ථාපනය කරන්න.",
     "allOptions": "සියලුම ස්ථාපන විකල්ප බලන්න"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "ඉල්ලීම් ලොග් ලබා ගැනීමට නොහැකි විය.",
+    "entrySubtitle": "ඔබගේ පුද්ගලික ගේට්වේ ඉල්ලීම්",
+    "loadErrorTitle": "ඉල්ලීම් ලොග් පූරණය කළ නොහැකි විය",
+    "permissionDenied": "ඔබගේ ඉල්ලීම් ලොග් කියවීමට ඔබට අවසර නැත.",
+    "detailTitle": "ඉල්ලීමේ විස්තර",
+    "detail": {
+      "cacheHitTokens": "කෑෂ් කියවීමේ ටෝකන",
+      "latency": "ලැටන්සි",
+      "generationTime": "ජනනය කිරීමේ කාලය",
+      "userAgent": "පරිශීලක නියෝජිතයා",
+      "timestamp": "කාල මුද්‍රාව",
+      "requestId": "ඉල්ලීම් හැඳුනුම්පත"
+    }
   }
 }

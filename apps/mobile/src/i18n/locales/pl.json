@@ -5591,6 +5591,19 @@
       "sandboxRetry": "Ponów wczytywanie opcji piaskownicy",
       "sandboxDedicatedLegacy": "Dedykowana standardowa (starsza wersja)",
       "sandboxUnavailableSuffix": "(niedostępna)"
+    },
+    "environments": {
+      "title": "Środowiska Cloud Agent",
+      "subtitle": "Zarządzaj środowiskami repozytoriów dla sesji Cloud Agent.",
+      "new": "Nowe środowisko",
+      "create": "Utwórz środowisko",
+      "editA11y": "Edytuj {{name}}",
+      "deleteA11y": "Usuń {{name}}",
+      "emptyTitle": "Brak środowisk",
+      "emptyDescription": "Utwórz środowisko, aby ponownie wykorzystywać konfigurację, zmienne i sekrety w sesjach Cloud Agent.",
+      "deleteMessage": "Sesje Cloud Agent nie będą już używać środowiska {{name}}. Tej operacji nie można cofnąć.",
+      "webTitle": "Edytor środowisk",
+      "webDescription": "Twórz i edytuj środowiska w ustawieniach Cloud Agent w wersji internetowej."
     }
   },
   "sessionShare": {
@@ -6154,5 +6167,20 @@
     "jetbrainsSubtitle": "Zainstaluj wtyczkę Kilo Code dla środowisk IDE JetBrains.",
     "cliSubtitle": "Zainstaluj Kilo CLI.",
     "allOptions": "Zobacz wszystkie opcje instalacji"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "Nie udało się wczytać dzienników żądań.",
+    "entrySubtitle": "Twoje osobiste żądania bramy",
+    "loadErrorTitle": "Nie udało się wczytać logów żądań",
+    "permissionDenied": "Nie masz uprawnień do odczytu swoich dzienników żądań.",
+    "detailTitle": "Szczegóły żądania",
+    "detail": {
+      "cacheHitTokens": "Tokeny odczytu pamięci podręcznej",
+      "latency": "Opóźnienie",
+      "generationTime": "Czas generowania",
+      "userAgent": "Agent użytkownika",
+      "timestamp": "Znacznik czasu",
+      "requestId": "Identyfikator żądania"
+    }
   }
 }

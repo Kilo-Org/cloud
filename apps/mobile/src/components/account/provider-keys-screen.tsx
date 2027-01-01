@@ -11,7 +11,6 @@ import { useRouter } from 'expo-router';
 import { type ReactNode, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Alert, View } from 'react-native';
-import { toast } from 'sonner-native';
 
 import { ByokKiloCreditsFallbackCard } from '@/components/account/byok-kilo-credits-fallback-card';
 import { type ProviderKey, ProviderKeyRow } from '@/components/account/provider-key-row';
@@ -522,7 +521,7 @@ export function ProviderKeysScreen({ organizationId }: Readonly<{ organizationId
         }
       }
       if (isCurrentMutationEpoch(context?.authEpoch ?? getMutationEpoch(input))) {
-        toast.error(error.message);
+        announcingToast.error(error.message);
       }
     },
   });
@@ -591,7 +590,7 @@ export function ProviderKeysScreen({ organizationId }: Readonly<{ organizationId
         if (context?.stale || isListReconciling(queryClient, listHash)) {
           reconcileList(queryClient, listHash, listKey);
         }
-        toast.error(error.message);
+        announcingToast.error(error.message);
       }
     },
   });
@@ -693,7 +692,7 @@ export function ProviderKeysScreen({ organizationId }: Readonly<{ organizationId
         }
       }
       if (isCurrentMutationEpoch(context?.authEpoch ?? getMutationEpoch(input))) {
-        toast.error(error.message);
+        announcingToast.error(error.message);
       }
     },
   });
@@ -765,7 +764,7 @@ export function ProviderKeysScreen({ organizationId }: Readonly<{ organizationId
         if (context?.stale || isListReconciling(queryClient, listHash)) {
           reconcileList(queryClient, listHash, listKey);
         }
-        toast.error(error.message);
+        announcingToast.error(error.message);
       }
     },
     onSettled: (_result, _error, input) => {

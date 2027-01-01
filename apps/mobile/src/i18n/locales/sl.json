@@ -5591,6 +5591,19 @@
       "sandboxRetry": "Ponovno naloži možnosti peskovnika",
       "sandboxDedicatedLegacy": "Namenski Standard (zastarelo)",
       "sandboxUnavailableSuffix": "(ni na voljo)"
+    },
+    "environments": {
+      "title": "Okolja Cloud Agent",
+      "subtitle": "Upravljajte okolja repozitorijev za seje Cloud Agent.",
+      "new": "Novo okolje",
+      "create": "Ustvari okolje",
+      "editA11y": "Uredi {{name}}",
+      "deleteA11y": "Izbriši {{name}}",
+      "emptyTitle": "Ni še nobenega okolja",
+      "emptyDescription": "Ustvarite okolje, da lahko nastavitve, spremenljivke in skrivnosti znova uporabite v sejah Cloud Agent.",
+      "deleteMessage": "Seje Cloud Agent ne bodo več uporabljale {{name}}. Tega ni mogoče razveljaviti.",
+      "webTitle": "Urejevalnik okolja",
+      "webDescription": "Ustvarjajte in urejajte okolja v nastavitvah Cloud Agent v spletu."
     }
   },
   "sessionShare": {
@@ -6154,5 +6167,20 @@
     "jetbrainsSubtitle": "Namestite vtičnik Kilo Code za razvojna okolja JetBrains.",
     "cliSubtitle": "Namestite Kilo CLI.",
     "allOptions": "Prikaži vse možnosti namestitve"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "Dnevnika zahtev ni bilo mogoče naložiti.",
+    "entrySubtitle": "Vaše osebne zahteve prehoda",
+    "loadErrorTitle": "Dnevnikov zahtev ni bilo mogoče naložiti",
+    "permissionDenied": "Nimate dovoljenja za branje svojih dnevnikov zahtev.",
+    "detailTitle": "Podrobnosti zahteve",
+    "detail": {
+      "cacheHitTokens": "Žetoni branja predpomnilnika",
+      "latency": "Zakasnitev",
+      "generationTime": "Čas generiranja",
+      "userAgent": "Uporabniški agent",
+      "timestamp": "Časovni žig",
+      "requestId": "ID zahteve"
+    }
   }
 }

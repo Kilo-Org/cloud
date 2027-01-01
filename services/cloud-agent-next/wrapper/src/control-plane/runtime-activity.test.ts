@@ -281,16 +281,21 @@ describe('execution tree observation readiness', () => {
   it('keeps initial, disconnected, and disposed observations unknown', async () => {
     const h = harness();
     expect(h.activity.liveTreeExecutions('root')).toBeUndefined();
+    expect(h.activity.hasLiveTreeExecutions('root')).toBeUndefined();
     h.activity.connected();
     await settle();
     expect(h.activity.liveTreeExecutions('root')).toEqual([]);
+    expect(h.activity.hasLiveTreeExecutions('root')).toBe(false);
     h.activity.lost();
     expect(h.activity.liveTreeExecutions('root')).toBeUndefined();
+    expect(h.activity.hasLiveTreeExecutions('root')).toBeUndefined();
     h.activity.connected();
     await settle();
     expect(h.activity.liveTreeExecutions('root')).toEqual([]);
+    expect(h.activity.hasLiveTreeExecutions('root')).toBe(false);
     h.activity.dispose();
     expect(h.activity.liveTreeExecutions('root')).toBeUndefined();
+    expect(h.activity.hasLiveTreeExecutions('root')).toBeUndefined();
   });
 
   it('keeps the tree but suspends native deadlines while a periodic snapshot fails on an open feed', async () => {
@@ -300,6 +305,7 @@ describe('execution tree observation readiness', () => {
     await h.activity.refresh();
     const tree = h.activity.liveTreeExecutions('ses_native');
     expect(tree).toHaveLength(1);
+    expect(h.activity.hasLiveTreeExecutions('ses_native')).toBe(true);
     h.read(async () => {
       throw new Error('Kilo activity request timed out');
     });

@@ -471,6 +471,94 @@ describe('backfillUsageBatch', () => {
     expect((await sequence()).rows).toEqual(initial.rows);
   });
 
+  test('resolves a dictionary key inserted concurrently between lookup and insert', async () => {
+    const raceKey = `race-${randomUUID()}`;
+    const legacy = { ...usage(), model: raceKey };
+    await db.insert(microdollar_usage).values(legacy);
+    let raced = false;
+    let winner: { usage_model_id: number; xmin: string; ctid: string } | undefined;
+
+    const raceWriter = async () => {
+      const {
+        rows: [row],
+      } = await db.execute<{ usage_model_id: number; xmin: string; ctid: string }>(sql`
+        INSERT INTO usage_model (usage_model) VALUES (${raceKey})
+        RETURNING usage_model_id, xmin::text AS xmin, ctid::text AS ctid
+      `);
+      winner = row;
+    };
+
+    // Drizzle insert builders are lazy thenables: run the concurrent writer right before
+    // the usage_model insert executes, after the initial lookup has observed the key missing.
+    const interceptThenable = <T extends object>(target: T): T =>
+      new Proxy(target, {
+        get(builder, prop) {
+          if (prop === 'then') {
+            return (
+              onFulfilled?: (value: unknown) => unknown,
+              onRejected?: (reason: unknown) => unknown
+            ) => {
+              const pending = (async () => {
+                if (!raced) {
+                  raced = true;
+                  await raceWriter();
+                }
+                return await (builder as PromiseLike<unknown>);
+              })();
+              return pending.then(onFulfilled, onRejected);
+            };
+          }
+          const member = Reflect.get(builder, prop, builder);
+          if (typeof member !== 'function') return member;
+          return (...args: unknown[]) => {
+            const result = member.apply(builder, args);
+            return result && typeof result === 'object' ? interceptThenable(result) : result;
+          };
+        },
+      });
+
+    const racingDb = new Proxy(db, {
+      get(target, prop) {
+        if (prop === 'transaction') {
+          return (callback: (tx: unknown) => Promise<unknown>) =>
+            target.transaction(tx => {
+              const wrappedTx = new Proxy(tx, {
+                get(txTarget, txProp) {
+                  if (txProp === 'insert') {
+                    return (table: Parameters<typeof tx.insert>[0]) => {
+                      const builder = tx.insert(table);
+                      return table === usage_model ? interceptThenable(builder) : builder;
+                    };
+                  }
+                  const member = Reflect.get(txTarget, txProp, txTarget);
+                  return typeof member === 'function' ? member.bind(txTarget) : member;
+                },
+              });
+              return callback(wrappedTx);
+            });
+        }
+        const member = Reflect.get(target, prop, target);
+        return typeof member === 'function' ? member.bind(target) : member;
+      },
+    }) as typeof db;
+
+    expect(await backfillUsageBatch(racingDb)).toMatchObject({
+      status: 'complete',
+      scanned: 1,
+      inserted: 1,
+    });
+    expect(raced).toBe(true);
+    expect(winner).toBeDefined();
+    const [copied] = await db.select().from(microdollar_usage_v2);
+    expect(copied?.id).toBe(legacy.id);
+    expect(copied?.model_id).toBe(winner!.usage_model_id);
+    const rows = await db.execute<{ usage_model_id: number; xmin: string; ctid: string }>(sql`
+      SELECT usage_model_id, xmin::text AS xmin, ctid::text AS ctid
+      FROM usage_model WHERE usage_model = ${raceKey}
+    `);
+    expect(rows.rows).toEqual([winner!]);
+  });
+
   test('rolls back the ledger and dictionary if checkpointing fails, then retries the same batch', async () => {
     await db.insert(microdollar_usage).values({ ...usage(), model: 'new' });
     await db.execute(

@@ -5393,6 +5393,19 @@
       "sandboxRetry": "Andramo indray ny safidy sandbox",
       "sandboxDedicatedLegacy": "Standard natokana (legacy)",
       "sandboxUnavailableSuffix": "(tsy misy)"
+    },
+    "environments": {
+      "title": "Tontolo iainana Cloud Agent",
+      "subtitle": "Tantano ny tontolo iainana repositera ho an'ny sesion'ny Cloud Agent.",
+      "new": "Tontolo iainana vaovao",
+      "create": "Mamorona tontolo iainana",
+      "editA11y": "Ovay {{name}}",
+      "deleteA11y": "Fafao {{name}}",
+      "emptyTitle": "Mbola tsy misy tontolo iainana",
+      "emptyDescription": "Mamorona tontolo iainana mba hampiasaina indray ny fandrindrana, ny fari-panova ary ny tsiambaratelo manerana ny sesion'ny Cloud Agent.",
+      "deleteMessage": "Tsy hampiasa {{name}} intsony ny sesion'ny Cloud Agent. Tsy azo nofoanana izao.",
+      "webTitle": "Mpanova tontolo iainana",
+      "webDescription": "Mamorona sy manova tontolo iainana ao amin'ny fandrindran'ny Cloud Agent amin'ny tranonkala."
     }
   },
   "sessionShare": {
@@ -5956,5 +5969,20 @@
     "jetbrainsSubtitle": "Apetraho ny plugin Kilo Code ho an'ny IDE JetBrains.",
     "cliSubtitle": "Apetraho ny Kilo CLI.",
     "allOptions": "Jereo ny safidy fametrahana rehetra"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "Tsy afaka nampidirina ny log-na ny fangatahana.",
+    "entrySubtitle": "Ireo fangatahanao manokana amin'ny vavahady",
+    "loadErrorTitle": "Tsy afaka nampiditra ny log-n'ny fangatahana",
+    "permissionDenied": "Tsy manana alalana hamaky ny diarin'ny fangatahanao ianao.",
+    "detailTitle": "Ny antsipirian'ny fangatahana",
+    "detail": {
+      "cacheHitTokens": "Ireo mari-pamantarana novakina tao amin'ny cache",
+      "latency": "Fahatarana",
+      "generationTime": "Fotoana famokarana",
+      "userAgent": "Solontenan'ny mpampiasa",
+      "timestamp": "Mari-potoana",
+      "requestId": "Laharam-pamantarana ny fangatahana"
+    }
   }
 }

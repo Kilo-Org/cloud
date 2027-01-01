@@ -105,6 +105,7 @@ vi.mock('@/lib/feedback', () => ({
 }));
 vi.mock('@/components/ui/icons', () => ({
   Building2: 'Building2',
+  FolderGit2: 'FolderGit2',
   GitMerge: 'GitMerge',
   GitPullRequest: 'GitPullRequest',
   Globe: 'Globe',
@@ -128,7 +129,10 @@ vi.mock('@/components/screen-header', () => ({ ScreenHeader: () => null }));
 vi.mock('@/components/tab-screen', () => ({ TabScreenScrollView: 'ScrollView' }));
 vi.mock('@/components/ui/button', () => ({ Button: 'Button' }));
 vi.mock('@/components/ui/configure-row', () => ({ ConfigureRow: 'ConfigureRow' }));
-vi.mock('@/components/ui/directional-icons', () => ({ DirectionalLogOut: 'DirectionalLogOut' }));
+vi.mock('@/components/ui/directional-icons', () => ({
+  DirectionalLogOut: 'DirectionalLogOut',
+  DirectionalLogs: 'DirectionalLogs',
+}));
 vi.mock('@/components/ui/form-field', () => ({ FormField: 'FormField' }));
 vi.mock('@/components/ui/skeleton', () => ({ Skeleton: 'Skeleton' }));
 vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));

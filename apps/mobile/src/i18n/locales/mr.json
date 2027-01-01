@@ -5393,6 +5393,19 @@
       "sandboxRetry": "सॅंडबॉक्स पर्यायांसाठी पुन्हा प्रयत्न करा",
       "sandboxDedicatedLegacy": "डेडिकेटेड स्टँडर्ड (लेगसी)",
       "sandboxUnavailableSuffix": "(उपलब्ध नाही)"
+    },
+    "environments": {
+      "title": "Cloud Agent वातावरणे",
+      "subtitle": "Cloud Agent सत्रांसाठी रेपॉझिटरी वातावरणे व्यवस्थापित करा.",
+      "new": "नवीन वातावरण",
+      "create": "वातावरण तयार करा",
+      "editA11y": "{{name}} संपादित करा",
+      "deleteA11y": "{{name}} हटवा",
+      "emptyTitle": "अजून वातावरणे नाहीत",
+      "emptyDescription": "सेटअप, व्हेरिएबल्स आणि सीक्रेट्स Cloud Agent सत्रांमध्ये पुन्हा वापरण्यासाठी वातावरण तयार करा.",
+      "deleteMessage": "Cloud Agent सत्रे आता {{name}} वापरणार नाहीत. हे पूर्ववत करता येणार नाही.",
+      "webTitle": "वातावरण संपादक",
+      "webDescription": "वेबवरील Cloud Agent सेटिंग्जमध्ये वातावरणे तयार करा आणि संपादित करा."
     }
   },
   "sessionShare": {
@@ -5956,5 +5969,20 @@
     "jetbrainsSubtitle": "JetBrains IDE साठी Kilo Code प्लगइन इंस्टॉल करा.",
     "cliSubtitle": "Kilo CLI इंस्टॉल करा.",
     "allOptions": "सर्व इंस्टॉल पर्याय पहा"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "विनंती लॉग लोड करता आले नाहीत.",
+    "entrySubtitle": "तुमच्या वैयक्तिक गेटवे विनंत्या",
+    "loadErrorTitle": "विनंती लॉग लोड करू शकलो नाही",
+    "permissionDenied": "तुम्हाला तुमचे विनंती लॉग वाचण्याची परवानगी नाही.",
+    "detailTitle": "विनंती तपशील",
+    "detail": {
+      "cacheHitTokens": "कॅश वाचन टोकन्स",
+      "latency": "लेटन्सी",
+      "generationTime": "निर्मिती वेळ",
+      "userAgent": "वापरकर्ता एजंट",
+      "timestamp": "टाइमस्टॅम्प",
+      "requestId": "विनंती ID"
+    }
   }
 }

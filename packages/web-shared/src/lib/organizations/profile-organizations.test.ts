@@ -502,6 +502,51 @@ describe('readClientProfileOrganizationRows enrollment', () => {
       await db.delete(kilocode_users).where(eq(kilocode_users.id, user.id));
     }
   });
+
+  test('fails closed on malformed byok configuration for unlisted Enterprise organizations', async () => {
+    const user = await insertTestUser();
+    let organizationId: string | undefined;
+    try {
+      const [organization] = await db
+        .insert(organizations)
+        .values({ name: 'Unlisted enrollment profile organization', plan: 'enterprise' })
+        .returning();
+      organizationId = organization.id;
+      await db.insert(organization_memberships).values({
+        organization_id: organizationId,
+        kilo_user_id: user.id,
+        role: 'member',
+      });
+      const invalidByok = {
+        organization_features: {
+          org_permission_policy: [],
+          byok_private_providers: null,
+        },
+      };
+      await db
+        .insert(ai_gateway_config)
+        .values({ config: invalidByok })
+        .onConflictDoUpdate({
+          target: ai_gateway_config.id,
+          set: { config: invalidByok },
+        });
+
+      const rows = await readClientProfileOrganizationRows(user.id, {
+        excludeAccessBlocked: true,
+      });
+      const row = rows.find(candidate => candidate.organization.id === organizationId);
+      expect(row).toMatchObject({ permissionPolicyGate: 'invalid' });
+      expect(() => resolveNamedPolicyClientContext(row ? [row] : [])).toThrow(
+        'Gateway organization features configuration is invalid.'
+      );
+    } finally {
+      await db.delete(ai_gateway_config).where(eq(ai_gateway_config.id, 1));
+      if (organizationId) {
+        await db.delete(organizations).where(eq(organizations.id, organizationId));
+      }
+      await db.delete(kilocode_users).where(eq(kilocode_users.id, user.id));
+    }
+  });
 });
 
 describe('parsedOrganizationLock', () => {

@@ -5591,6 +5591,19 @@
       "sandboxRetry": "Паўтарыць загрузку варыянтаў пясочніцы",
       "sandboxDedicatedLegacy": "Выдзелены Standard (састарэлы)",
       "sandboxUnavailableSuffix": "(недаступна)"
+    },
+    "environments": {
+      "title": "Асяроддзі Cloud Agent",
+      "subtitle": "Кіруйце асяроддзямі рэпазіторыяў для сеансаў Cloud Agent.",
+      "new": "Новае асяроддзе",
+      "create": "Стварыць асяроддзе",
+      "editA11y": "Рэдагаваць {{name}}",
+      "deleteA11y": "Выдаліць {{name}}",
+      "emptyTitle": "Асяроддзяў пакуль няма",
+      "emptyDescription": "Стварыце асяроддзе, каб паўторна выкарыстоўваць налады, зменныя і сакрэты ва ўсіх сеансах Cloud Agent.",
+      "deleteMessage": "Сеансы Cloud Agent больш не будуць выкарыстоўваць {{name}}. Гэта нельга адмяніць.",
+      "webTitle": "Рэдактар асяроддзя",
+      "webDescription": "Стварайце і рэдагуйце асяроддзі ў наладах Cloud Agent у вэб-версіі."
     }
   },
   "sessionShare": {
@@ -6154,5 +6167,20 @@
     "jetbrainsSubtitle": "Усталюйце плагін Kilo Code для IDE JetBrains.",
     "cliSubtitle": "Усталюйце Kilo CLI.",
     "allOptions": "Паглядзець усе варыянты ўсталявання"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "Не ўдалося загрузіць журналы запытаў.",
+    "entrySubtitle": "Вашы асабістыя запыты да шлюза",
+    "loadErrorTitle": "Не ўдалося загрузіць журналы запытаў",
+    "permissionDenied": "Вы не маеце права чытаць журнал запытаў.",
+    "detailTitle": "Дэталі запыту",
+    "detail": {
+      "cacheHitTokens": "Токены чытання кэша",
+      "latency": "Затрымка",
+      "generationTime": "Час генерацыі",
+      "userAgent": "Агент карыстальніка",
+      "timestamp": "Метка часу",
+      "requestId": "ID запыту"
+    }
   }
 }

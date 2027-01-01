@@ -5393,6 +5393,19 @@
       "sandboxRetry": "Provo përsëri opsionet e sandbox-it",
       "sandboxDedicatedLegacy": "Standard i dedikuar (trashëgimi)",
       "sandboxUnavailableSuffix": "(i padisponueshëm)"
+    },
+    "environments": {
+      "title": "Mjediset e Cloud Agent",
+      "subtitle": "Menaxho mjediset e depove për sesionet e Cloud Agent.",
+      "new": "Mjedis i ri",
+      "create": "Krijo mjedis",
+      "editA11y": "Redakto {{name}}",
+      "deleteA11y": "Fshi {{name}}",
+      "emptyTitle": "Nuk ka mjedise ende",
+      "emptyDescription": "Krijo një mjedis për të ripërdorur konfigurimin, variablat dhe sekretet nëpër sesionet e Cloud Agent.",
+      "deleteMessage": "Sesionet e Cloud Agent nuk do ta përdorin më {{name}}. Kjo nuk mund të zhbëhet.",
+      "webTitle": "Redaktori i mjedisit",
+      "webDescription": "Krijo dhe redakto mjediset te cilësimet e Cloud Agent në web."
     }
   },
   "sessionShare": {
@@ -5956,5 +5969,20 @@
     "jetbrainsSubtitle": "Instalo shtojcën Kilo Code për IDE-të e JetBrains.",
     "cliSubtitle": "Instalo Kilo CLI.",
     "allOptions": "Shiko të gjitha opsionet e instalimit"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "Regjistrat e kërkesave nuk mund të ngarkoheshin.",
+    "entrySubtitle": "Kërkesat tuaja personale të portës",
+    "loadErrorTitle": "Nuk mund të ngarkoheshin regjistrat e kërkesave",
+    "permissionDenied": "Nuk keni leje të lexoni regjistrat e kërkesave tuaja.",
+    "detailTitle": "Detajet e kërkesës",
+    "detail": {
+      "cacheHitTokens": "Tokenët e leximit nga cache",
+      "latency": "Latenca",
+      "generationTime": "Koha e gjenerimit",
+      "userAgent": "Agjenti i përdoruesit",
+      "timestamp": "Vula kohore",
+      "requestId": "ID-ja e kërkesës"
+    }
   }
 }

@@ -5393,6 +5393,19 @@
       "sandboxRetry": "Homokozóbeállítások újrapróbálása",
       "sandboxDedicatedLegacy": "Dedikált Standard (örökölt)",
       "sandboxUnavailableSuffix": "(nem elérhető)"
+    },
+    "environments": {
+      "title": "Cloud Agent környezetek",
+      "subtitle": "Kezelje a tárolók környezeteit a Cloud Agent-munkamenetekhez.",
+      "new": "Új környezet",
+      "create": "Környezet létrehozása",
+      "editA11y": "{{name}} szerkesztése",
+      "deleteA11y": "{{name}} törlése",
+      "emptyTitle": "Még nincsenek környezetek",
+      "emptyDescription": "Hozzon létre egy környezetet, hogy a beállítást, a változókat és a titkokat újra felhasználhassa a Cloud Agent-munkamenetekben.",
+      "deleteMessage": "A Cloud Agent-munkamenetek többé nem használják a következőt: {{name}}. Ez nem vonható vissza.",
+      "webTitle": "Környezetszerkesztő",
+      "webDescription": "Hozzon létre és szerkesszen környezeteket a weben elérhető Cloud Agent-beállításokban."
     }
   },
   "sessionShare": {
@@ -5956,5 +5969,20 @@
     "jetbrainsSubtitle": "Telepítse a Kilo Code plugint a JetBrains IDE-khez.",
     "cliSubtitle": "Telepítse a Kilo CLI-t.",
     "allOptions": "Összes telepítési lehetőség megtekintése"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "A kérésnaplók nem tölthetők be.",
+    "entrySubtitle": "Személyes átjáró kérései",
+    "loadErrorTitle": "Nem sikerült betölteni a kérésnaplókat",
+    "permissionDenied": "Nincs jogosultsága a kérésnaplói olvasásához.",
+    "detailTitle": "Kérés részletei",
+    "detail": {
+      "cacheHitTokens": "Gyorsítótár-olvasási tokenek",
+      "latency": "Késleltetés",
+      "generationTime": "Generálási idő",
+      "userAgent": "Felhasználói ügynök",
+      "timestamp": "Időbélyeg",
+      "requestId": "Kérésazonosító"
+    }
   }
 }

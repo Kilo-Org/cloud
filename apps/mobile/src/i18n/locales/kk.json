@@ -5393,6 +5393,19 @@
       "sandboxRetry": "Құмсәт опцияларын қайталау",
       "sandboxDedicatedLegacy": "Арнайы стандарт (ескірген)",
       "sandboxUnavailableSuffix": "(қолжетімсіз)"
+    },
+    "environments": {
+      "title": "Cloud Agent орталары",
+      "subtitle": "Cloud Agent сеанстары үшін репозиторий орталарын басқарыңыз.",
+      "new": "Жаңа орта",
+      "create": "Орта жасаңыз",
+      "editA11y": "{{name}} өңдеу",
+      "deleteA11y": "{{name}} жою",
+      "emptyTitle": "Әзірге орталар жоқ",
+      "emptyDescription": "Cloud Agent сеанстарында баптауларды, айнымалыларды және құпияларды қайта пайдалану үшін орта жасаңыз.",
+      "deleteMessage": "Cloud Agent сеанстары енді {{name}} пайдаланбайды. Мұны кері қайтаруға болмайды.",
+      "webTitle": "Орта редакторы",
+      "webDescription": "Орталарды вебтегі Cloud Agent баптауларында жасаңыз және өңдеңіз."
     }
   },
   "sessionShare": {
@@ -5956,5 +5969,20 @@
     "jetbrainsSubtitle": "JetBrains IDE-лері үшін Kilo Code плагинін орнатыңыз.",
     "cliSubtitle": "Kilo CLI орнатыңыз.",
     "allOptions": "Барлық орнату нұсқаларын көру"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "Сұрау журналдарын жүктеу мүмкін болмады.",
+    "entrySubtitle": "Жеке шлюз сұрауларыңыз",
+    "loadErrorTitle": "Сұрау журналдарын жүктеу мүмкін болмады",
+    "permissionDenied": "Сізде өз сұрау журналдарыңызды оқуға рұқсат жоқ.",
+    "detailTitle": "Сұрау мәліметтері",
+    "detail": {
+      "cacheHitTokens": "Кэштен оқылған токендер",
+      "latency": "Кідіріс",
+      "generationTime": "Генерациялау уақыты",
+      "userAgent": "Пайдаланушы агенті",
+      "timestamp": "Уақыт белгісі",
+      "requestId": "Сұрау ID"
+    }
   }
 }

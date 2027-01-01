@@ -5591,6 +5591,19 @@
       "sandboxRetry": "Tentar carregar as opções de sandbox novamente",
       "sandboxDedicatedLegacy": "Standard dedicado (legado)",
       "sandboxUnavailableSuffix": "(indisponível)"
+    },
+    "environments": {
+      "title": "Ambientes do Cloud Agent",
+      "subtitle": "Gerencie ambientes de repositório para sessões do Cloud Agent.",
+      "new": "Novo ambiente",
+      "create": "Criar ambiente",
+      "editA11y": "Editar {{name}}",
+      "deleteA11y": "Excluir {{name}}",
+      "emptyTitle": "Ainda não há ambientes",
+      "emptyDescription": "Crie um ambiente para reutilizar configuração, variáveis e segredos em sessões do Cloud Agent.",
+      "deleteMessage": "As sessões do Cloud Agent deixarão de usar {{name}}. Isso não pode ser desfeito.",
+      "webTitle": "Editor de ambiente",
+      "webDescription": "Crie e edite ambientes nas configurações do Cloud Agent na web."
     }
   },
   "sessionShare": {
@@ -6154,5 +6167,20 @@
     "jetbrainsSubtitle": "Instale o plugin Kilo Code para IDEs JetBrains.",
     "cliSubtitle": "Instale a CLI do Kilo.",
     "allOptions": "Ver todas as opções de instalação"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "Não foi possível carregar os registros de solicitações.",
+    "entrySubtitle": "Suas requisições pessoais ao gateway",
+    "loadErrorTitle": "Não foi possível carregar os registros de solicitações",
+    "permissionDenied": "Você não tem permissão para ler seus logs de requisições.",
+    "detailTitle": "Detalhes da requisição",
+    "detail": {
+      "cacheHitTokens": "Tokens de leitura de cache",
+      "latency": "Latência",
+      "generationTime": "Tempo de geração",
+      "userAgent": "Agente do usuário",
+      "timestamp": "Data e hora",
+      "requestId": "ID da requisição"
+    }
   }
 }

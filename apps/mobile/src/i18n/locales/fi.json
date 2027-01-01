@@ -5393,6 +5393,19 @@
       "sandboxRetry": "Yritä ladata hiekkalaatikkovaihtoehdot uudelleen",
       "sandboxDedicatedLegacy": "Dedicated Standard (vanha)",
       "sandboxUnavailableSuffix": "(ei käytettävissä)"
+    },
+    "environments": {
+      "title": "Cloud Agent -ympäristöt",
+      "subtitle": "Hallinnoi tietovarastojen ympäristöjä Cloud Agent -istunnoille.",
+      "new": "Uusi ympäristö",
+      "create": "Luo ympäristö",
+      "editA11y": "Muokkaa kohdetta {{name}}",
+      "deleteA11y": "Poista kohde {{name}}",
+      "emptyTitle": "Ei ympäristöjä vielä",
+      "emptyDescription": "Luo ympäristö, jonka asetuksia, muuttujia ja salaisuuksia voit käyttää uudelleen Cloud Agent -istunnoissa.",
+      "deleteMessage": "Cloud Agent -istunnot eivät enää käytä ympäristöä {{name}}. Tätä ei voi perua.",
+      "webTitle": "Ympäristöeditori",
+      "webDescription": "Luo ja muokkaa ympäristöjä Cloud Agent -asetuksissa verkossa."
     }
   },
   "sessionShare": {
@@ -5956,5 +5969,20 @@
     "jetbrainsSubtitle": "Asenna Kilo Code -lisäosa JetBrains IDE:ihin.",
     "cliSubtitle": "Asenna Kilo CLI.",
     "allOptions": "Näytä kaikki asennusvaihtoehdot"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "Pyyntölokeja ei voitu ladata.",
+    "entrySubtitle": "Henkilökohtaiset yhdyskäytäväpyyntösi",
+    "loadErrorTitle": "Pyyntölokeja ei voitu ladata",
+    "permissionDenied": "Sinulla ei ole oikeutta lukea pyyntölokejasi.",
+    "detailTitle": "Pyynnön tiedot",
+    "detail": {
+      "cacheHitTokens": "Välimuistin lukutokenit",
+      "latency": "Viive",
+      "generationTime": "Tuotantoaika",
+      "userAgent": "Käyttäjäagentti",
+      "timestamp": "Aikaleima",
+      "requestId": "Pyyntötunnus"
+    }
   }
 }

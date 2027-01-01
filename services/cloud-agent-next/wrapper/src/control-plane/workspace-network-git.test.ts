@@ -1,4 +1,4 @@
-import { expect, it } from 'bun:test';
+import { expect, it, spyOn } from 'bun:test';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -126,6 +126,280 @@ function isolatedFetchInput(
   };
   return input;
 }
+
+type SnapshotFixture = {
+  root: string;
+  workspace: string;
+  objects: string;
+  remoteCalls: string[][];
+  localCalls: string[][];
+  input: Parameters<typeof fetchIsolatedWorkspace>[0];
+};
+
+async function createSnapshotFixture(
+  root: string,
+  onRemote?: (args: string[]) => Promise<void> | void
+): Promise<SnapshotFixture> {
+  const workspace = path.join(await fs.realpath(root), 'workspace');
+  const objects = path.join(workspace, '.git', 'objects');
+  await fs.mkdir(path.join(objects, 'info'), { recursive: true });
+  await fs.mkdir(path.join(objects, 'pack'), { recursive: true });
+  const remoteCalls: string[][] = [];
+  const localCalls: string[][] = [];
+  const commit = 'a'.repeat(40);
+  const ok = (stdout = ''): ExecResult => ({ stdout, stderr: '', exitCode: 0 });
+  const input: SnapshotFixture['input'] = {
+    remoteUrl: 'https://example.test/repository.git',
+    remoteConfig: [],
+    remoteEnv: {},
+    options: { cwd: workspace, inheritEnv: false },
+    workloadGid: process.getgid?.() ?? 0,
+    runRemote: async (args: string[]) => {
+      remoteCalls.push(args);
+      if (args.includes('bundle') && args.includes('create')) {
+        await fs.writeFile(args.find(arg => arg.endsWith('.bundle')) ?? args[args.length - 1], '');
+      }
+      await onRemote?.(args);
+      return ok();
+    },
+    runLocal: async (args: string[]) => {
+      localCalls.push(args);
+      if (args[0] === 'rev-parse') return ok(`false\n${objects}`);
+      if (args[0] === 'for-each-ref') return ok(`commit ${commit}`);
+      return ok();
+    },
+  };
+  return { root, workspace, objects, remoteCalls, localCalls, input };
+}
+
+const SNAPSHOT_OBJECT_NAMES = Array.from(
+  { length: 4 },
+  (_, index) => `${index.toString(16).padStart(2, '0')}${'a'.repeat(36)}`
+);
+
+async function populateSnapshotDirectory(directory: string, names = SNAPSHOT_OBJECT_NAMES) {
+  await fs.mkdir(directory, { recursive: true });
+  await Promise.all(
+    names.map((name, index) => fs.writeFile(path.join(directory, name), `snapshot-${index}\n`))
+  );
+}
+
+it('copies snapshot files concurrently across pack and loose directories with bounded overlap', async () => {
+  const root = await fs.mkdtemp(
+    path.join(os.tmpdir(), 'workspace-network-git-snapshot-concurrent-')
+  );
+  try {
+    const fixture = await createSnapshotFixture(root);
+    for (const name of ['aa', 'bb', 'cc', 'dd', 'ee']) {
+      await populateSnapshotDirectory(path.join(fixture.objects, name));
+    }
+    await populateSnapshotDirectory(path.join(fixture.objects, 'pack'), [
+      'pack-1.pack',
+      'pack-1.idx',
+      'pack-2.pack',
+      'pack-2.idx',
+    ]);
+    const realCopyFile = fs.copyFile.bind(fs);
+    let active = 0;
+    let maxActive = 0;
+    let copyCount = 0;
+    let releaseGate!: () => void;
+    let gateTimeout!: ReturnType<typeof setTimeout>;
+    const gate = new Promise<void>((resolve, reject) => {
+      gateTimeout = setTimeout(
+        () => reject(new Error('snapshot copies did not overlap across directories')),
+        1500
+      );
+      releaseGate = () => {
+        clearTimeout(gateTimeout);
+        resolve();
+      };
+    });
+    const copy = spyOn(fs, 'copyFile').mockImplementation(async (source, destination, mode) => {
+      copyCount += 1;
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      if (active >= 8) releaseGate();
+      try {
+        await gate;
+        await new Promise<void>(resolve => setImmediate(resolve));
+        await realCopyFile(source, destination, mode);
+      } finally {
+        active -= 1;
+      }
+    });
+    try {
+      expect(await fetchIsolatedWorkspace(fixture.input, undefined)).toMatchObject({ exitCode: 0 });
+      expect(copyCount).toBe(24);
+      expect(maxActive).toBeGreaterThanOrEqual(8);
+      expect(maxActive).toBeLessThanOrEqual(16);
+      expect(fixture.remoteCalls.some(args => args.includes('bundle'))).toBe(false);
+      expect(fixture.localCalls.some(args => args.includes('fetch'))).toBe(true);
+    } finally {
+      clearTimeout(gateTimeout);
+      copy.mockRestore();
+    }
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+it('skips ignored loose names in a snapshot but still rejects symlinked ones', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'workspace-network-git-snapshot-ignored-'));
+  try {
+    const fixture = await createSnapshotFixture(root);
+    const fanout = path.join(fixture.objects, 'ab');
+    await populateSnapshotDirectory(fanout, ['a'.repeat(38)]);
+    await fs.writeFile(path.join(fanout, 'README'), 'ignored\n');
+    const realCopyFile = fs.copyFile.bind(fs);
+    let copyCount = 0;
+    const copy = spyOn(fs, 'copyFile').mockImplementation(async (source, destination, mode) => {
+      copyCount += 1;
+      await realCopyFile(source, destination, mode);
+    });
+    try {
+      expect(await fetchIsolatedWorkspace(fixture.input, undefined)).toMatchObject({ exitCode: 0 });
+      expect(copyCount).toBe(1);
+      expect(fixture.remoteCalls.some(args => args.includes('bundle'))).toBe(false);
+    } finally {
+      copy.mockRestore();
+    }
+    await fs.symlink(path.join(root, 'untrusted'), path.join(fanout, 'ignored-link'));
+    expect(await fetchIsolatedWorkspace(fixture.input, undefined)).toMatchObject({ exitCode: 0 });
+    expect(fixture.remoteCalls.some(args => args.includes('bundle'))).toBe(true);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+it('drains in-flight snapshot copies before starting the full-fetch fallback', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'workspace-network-git-snapshot-drain-'));
+  try {
+    let goodReleased = false;
+    let fallbackBeforeRelease = false;
+    const fixture = await createSnapshotFixture(root, args => {
+      if (
+        !goodReleased &&
+        (args.includes('fetch') || (args.includes('bundle') && args.includes('create')))
+      ) {
+        fallbackBeforeRelease = true;
+      }
+    });
+    await populateSnapshotDirectory(path.join(fixture.objects, 'aa'), ['a'.repeat(38)]);
+    await populateSnapshotDirectory(path.join(fixture.objects, 'bb'), ['b'.repeat(38)]);
+    let resolveGoodStarted!: () => void;
+    const goodStarted = new Promise<void>(resolve => {
+      resolveGoodStarted = resolve;
+    });
+    let resolveBadThrew!: () => void;
+    const badThrew = new Promise<void>(resolve => {
+      resolveBadThrew = resolve;
+    });
+    let releaseGood!: () => void;
+    const goodGate = new Promise<void>(resolve => {
+      releaseGood = resolve;
+    });
+    const realCopyFile = fs.copyFile.bind(fs);
+    const copy = spyOn(fs, 'copyFile').mockImplementation(async (source, destination, mode) => {
+      if (String(destination).includes(`${path.sep}bb${path.sep}`)) {
+        await goodStarted;
+        resolveBadThrew();
+        throw new Error('copy failed');
+      }
+      if (String(destination).includes(`${path.sep}aa${path.sep}`)) {
+        resolveGoodStarted();
+        await goodGate;
+        goodReleased = true;
+      }
+      await realCopyFile(source, destination, mode);
+    });
+    try {
+      let settled = false;
+      const fetch = fetchIsolatedWorkspace(fixture.input, undefined).then(result => {
+        settled = true;
+        return result;
+      });
+      await badThrew;
+      await Promise.race([
+        fetch.then(() => undefined),
+        new Promise(resolve => setTimeout(resolve, 75)),
+      ]);
+      expect(fallbackBeforeRelease).toBe(false);
+      expect(settled).toBe(false);
+      releaseGood();
+      expect(await fetch).toMatchObject({ exitCode: 0 });
+      expect(fallbackBeforeRelease).toBe(false);
+      expect(fixture.remoteCalls.some(args => args.includes('bundle'))).toBe(true);
+    } finally {
+      releaseGood();
+      copy.mockRestore();
+    }
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+it('stops scheduling snapshot copies in sibling directories once one directory fails', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'workspace-network-git-snapshot-stop-'));
+  try {
+    const fixture = await createSnapshotFixture(root);
+    const names = Array.from(
+      { length: 24 },
+      (_, index) => `${index.toString(16).padStart(2, '0')}${'a'.repeat(36)}`
+    );
+    await populateSnapshotDirectory(path.join(fixture.objects, 'aa'), names);
+    const badDirectory = path.join(fixture.objects, 'bb');
+    await fs.mkdir(badDirectory);
+    await fs.symlink(path.join(root, 'untrusted'), path.join(badDirectory, 'b'.repeat(38)));
+    const realCopyFile = fs.copyFile.bind(fs);
+    let active = 0;
+    let copyCount = 0;
+    let releaseGate!: () => void;
+    let signalGate!: () => void;
+    const gate = new Promise<void>(resolve => {
+      releaseGate = resolve;
+    });
+    const gateReached = new Promise<void>(resolve => {
+      signalGate = resolve;
+    });
+    const copy = spyOn(fs, 'copyFile').mockImplementation(async (source, destination, mode) => {
+      copyCount += 1;
+      active += 1;
+      if (active >= 4) signalGate();
+      try {
+        await gate;
+        await realCopyFile(source, destination, mode);
+      } finally {
+        active -= 1;
+      }
+    });
+    try {
+      let settled = false;
+      const fetch = fetchIsolatedWorkspace(fixture.input, undefined).then(result => {
+        settled = true;
+        return result;
+      });
+      const outcome = await Promise.race([
+        gateReached.then(() => 'gate' as const),
+        fetch.then(() => 'settled' as const),
+      ]);
+      if (outcome === 'gate') {
+        // Give the sibling directory time to reject its symlink and set the stop token.
+        await new Promise(resolve => setTimeout(resolve, 75));
+        expect(settled).toBe(false);
+      }
+      releaseGate();
+      expect(await fetch).toMatchObject({ exitCode: 0 });
+      expect(copyCount).toBeLessThanOrEqual(4);
+      expect(fixture.remoteCalls.some(args => args.includes('bundle'))).toBe(true);
+    } finally {
+      releaseGate();
+      copy.mockRestore();
+    }
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
 
 function objectCount(stdout: string): number {
   const values = Object.fromEntries(

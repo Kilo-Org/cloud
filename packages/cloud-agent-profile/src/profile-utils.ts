@@ -1,5 +1,6 @@
 import { agent_environment_profiles } from '@kilocode/db/schema';
 import { count, eq, and, sql } from 'drizzle-orm';
+import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 import { TRPCError } from '@trpc/server';
 import { MAX_OWNER_PROFILES } from './contracts/profiles';
 import type { ProfileDatabase, ProfileOwner, ProfileTransaction } from './types';
@@ -11,6 +12,27 @@ export function buildOwnershipCondition(owner: ProfileOwner) {
   return owner.type === 'user'
     ? eq(agent_environment_profiles.owned_by_user_id, owner.id)
     : eq(agent_environment_profiles.owned_by_organization_id, owner.id);
+}
+
+/**
+ * Build the filter for a profile child-table read.
+ *
+ * Without an owner this only matches the profile id, preserving callers that
+ * authorize separately. With an owner it also requires an ownership-matching
+ * profile row in the same statement, so a concurrently issued collection read
+ * never returns another owner's rows.
+ */
+export function buildProfileCollectionCondition(
+  profileIdColumn: AnyPgColumn,
+  profileId: string,
+  owner?: ProfileOwner
+) {
+  const matchesProfile = eq(profileIdColumn, profileId);
+  if (!owner) return matchesProfile;
+  return and(
+    matchesProfile,
+    sql`EXISTS (SELECT 1 FROM ${agent_environment_profiles} WHERE ${agent_environment_profiles.id} = ${profileId} AND ${buildOwnershipCondition(owner)})`
+  );
 }
 
 /**

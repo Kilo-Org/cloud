@@ -411,6 +411,15 @@ export function redirectSystemPath({
       /(?:^|\/)dev\/usage-breakdown-fixture\/(happy|org|empty|loading|error)\/?$/.exec(path);
     // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
     if (usageBreakdown) return `/(auth)/usage-breakdown-fixture?state=${usageBreakdown[1]}`;
+    // Dev-only personal request log states
+    // (`kiloapp:///dev/request-logs-fixture/<state>`): each link opens one fixed
+    // state of the personal Request logs screen without a backend.
+    const requestLogsFixture =
+      /(?:^|\/)dev\/request-logs-fixture\/(happy|detail|empty|loading|error|terminal-error|permission)\/?$/.exec(
+        path
+      );
+    // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
+    if (requestLogsFixture) return `/(auth)/request-logs-fixture?state=${requestLogsFixture[1]}`;
     // Dev-only usage breakdown section states (`kiloapp:///dev/usage-breakdowns-fixture/<state>`):
     // each link opens one fixed ranked-breakdown state without a backend.
     const usageBreakdowns =
@@ -588,6 +597,20 @@ export function redirectSystemPath({
     // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
     if (memberChildOrgsFixture) {
       return `/(auth)/member-child-orgs-fixture?state=${memberChildOrgsFixture[1]}`;
+    }
+    // Dev-only environments list states (`kiloapp:///dev/environments-fixture?state=happy`
+    // or `.../environments-fixture/<state>`): each link opens one fixed state without a backend.
+    const environmentsFixture =
+      /(?:^|\/)dev\/environments-fixture(?:\/(happy|empty|loading|error))?\/?(?:\?([^#]*))?(?:#.*)?$/.exec(
+        path
+      );
+    if (environmentsFixture) {
+      const state = environmentsFixture[1];
+      const query = environmentsFixture[2];
+      if (state !== undefined) {
+        return `/(auth)/environments-fixture?state=${state}`;
+      }
+      return `/(auth)/environments-fixture${query ? `?${query}` : ''}`;
     }
     // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
     if (/(?:^|\/)dev\/support-fixture\/?(?:[?#].*)?$/.test(path)) return '/(auth)/support-fixture';

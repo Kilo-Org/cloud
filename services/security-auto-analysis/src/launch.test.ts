@@ -393,9 +393,12 @@ describe('startSecurityAnalysis retrySandboxOnly', () => {
     ).resolves.toMatchObject({ started: true, triageOnly: false });
 
     expect(preparedBodies[0]).toMatchObject({ model: 'kilo-auto/efficient' });
-    expect(vi.mocked(setFindingPending).mock.calls[1]?.[2]).toMatchObject({
+    const persistedAnalysis = vi.mocked(setFindingPending).mock.calls[1]?.[2];
+    expect(persistedAnalysis).toMatchObject({
+      modelUsed: 'kilo-auto/efficient',
       analysisModel: 'kilo-auto/efficient',
     });
+    expect(persistedAnalysis?.modelUsed).toBe('kilo-auto/efficient');
     expect(warn).toHaveBeenCalledWith(
       'Configured model is not in the catalog, using the default model',
       {
@@ -1688,19 +1691,31 @@ describe('startSecurityAnalysis scheduled triage reuse', () => {
       return Response.json({ result: { data: { executionId: 'exec-123', status: 'running' } } });
     });
 
-    await expect(
-      startSecurityAnalysis(
-        scheduledParams(cloudAgentFetch as never, {
-          finding: fallbackFinding as never,
-          triageModel: 'opencode-go/retired-model',
-          analysisModel: 'opencode-go/retired-model',
-        })
-      )
-    ).resolves.toMatchObject({ started: true, triageOnly: false });
+    const params = scheduledParams(cloudAgentFetch as never, {
+      finding: fallbackFinding as never,
+      triageModel: 'opencode-go/retired-model',
+      analysisModel: 'opencode-go/retired-model',
+    });
+
+    await expect(startSecurityAnalysis(params)).resolves.toMatchObject({
+      started: true,
+      triageOnly: false,
+    });
 
     expect(triageSecurityFinding).not.toHaveBeenCalled();
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(vi.mocked(setFindingPending).mock.calls[0]?.[2]).toEqual(fallbackFinding.analysis);
+
+    const prepareAnalysis = vi.mocked(setFindingPending).mock.calls[1];
+    expect(prepareAnalysis?.[1]).toEqual(params.lifecycleClaim);
+    expect(prepareAnalysis?.[2]).toMatchObject({
+      triage: existingTriage,
+      triageModel: 'kilo-auto/efficient',
+      analysisModel: 'kilo-auto/efficient',
+      modelUsed: 'kilo-auto/efficient',
+      findingDataSnapshot: fallbackFinding.analysis.findingDataSnapshot,
+    });
+    expect(prepareAnalysis?.[3]).toMatchObject({ phase: 'prepare' });
   });
 });
 

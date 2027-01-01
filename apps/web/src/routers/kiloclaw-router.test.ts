@@ -795,7 +795,7 @@ describe('kiloclawRouter start', () => {
       instance_id: instanceId,
       plan: 'trial',
       status: 'trialing',
-      trial_ends_at: '2026-12-31T23:59:59.000Z',
+      trial_ends_at: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
     });
 
     const caller = createCaller({ user });
@@ -845,7 +845,7 @@ describe('kiloclawRouter start', () => {
       instance_id: instanceId,
       plan: 'trial',
       status: 'trialing',
-      trial_ends_at: '2026-12-31T23:59:59.000Z',
+      trial_ends_at: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
     });
 
     const caller = createCaller({ user });
@@ -1148,7 +1148,7 @@ describe('kiloclawRouter installFromSource', () => {
       instance_id: instanceId,
       plan: 'trial',
       status: 'trialing',
-      trial_ends_at: '2026-12-31T23:59:59.000Z',
+      trial_ends_at: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
     });
   }
 

@@ -30,6 +30,12 @@ import {
   browserSessionCheckOutcome,
   logBrowserSessionCheck,
 } from '@/lib/auth/browser-session-check-log';
+import {
+  browserSessionSignedInSchema,
+  browserSessionViewerAnswerSchema,
+  type BrowserSessionSignedOut,
+  type BrowserSessionUnavailable,
+} from '@/lib/auth/browser-session-check';
 
 async function signedInResponse(
   request: Request | undefined,
@@ -39,18 +45,18 @@ async function signedInResponse(
   user: User | undefined,
   includeViewer: boolean
 ): Promise<Response> {
-  const response = browserSessionResponse({
-    status: 200,
-    json: {
-      status: 'signed_in',
-      family: state.family,
-      expires: state.expires,
-      isNewUser: state.isNewUser,
-      ...(includeViewer && user !== undefined ? { user: toClientUser(user) } : {}),
-    },
+  const signedIn = browserSessionSignedInSchema.parse({
+    status: 'signed_in',
+    family: state.family,
+    expires: state.expires,
+    isNewUser: state.isNewUser,
   });
+  const json =
+    includeViewer && user !== undefined
+      ? browserSessionViewerAnswerSchema.parse({ ...signedIn, user: toClientUser(user) })
+      : signedIn;
+  const response = browserSessionResponse({ status: 200, json });
   if (
-    state.family !== 'uts' ||
     authorityRead?.kind !== 'current' ||
     request?.headers.get('sec-fetch-site') !== 'same-origin' ||
     cookieHeader === null ||
@@ -93,13 +99,21 @@ async function respondToBrowserSession(
     case 'unavailable':
       return browserSessionResponse({
         status: 503,
-        json: { status: 'unavailable' },
+        json: { status: 'unavailable' } satisfies BrowserSessionUnavailable,
         retryAfterSeconds: state.retryAfterSeconds,
       });
     case 'refused':
-      return browserSessionResponse({ status: state.httpStatus, json: { status: 'refused' } });
+      return browserSessionResponse({
+        status: state.httpStatus,
+        json: { status: 'refused' } satisfies BrowserSessionSignedOut,
+      });
     case 'signed_out':
-      return browserSessionResponse({ status: 401, json: { status: outcome } });
+      return browserSessionResponse({
+        status: 401,
+        json: {
+          status: outcome === 'ended' ? 'ended' : 'signed_out',
+        } satisfies BrowserSessionSignedOut,
+      });
   }
 }
 

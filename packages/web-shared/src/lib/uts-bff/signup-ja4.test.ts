@@ -6,7 +6,7 @@ import {
   firstPartyClient,
   type UtsSignupJa4Request,
 } from '@kilocode/uts-contracts';
-import { registerSignupJa4, type SignupJa4Setup } from './signup-ja4';
+import { registerSignupJa4, type SignupJa4Mint, type SignupJa4Setup } from './signup-ja4';
 
 const STATE = 'a'.repeat(43);
 const CHALLENGE = 'b'.repeat(43);
@@ -318,6 +318,88 @@ describe('registerSignupJa4', () => {
       )
     ).resolves.toBeUndefined();
     expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  test('returns without minting or fetching when the caller signal is pre-aborted', async () => {
+    const setup = setupFor('production');
+    const { mint, fetchImpl } = standIns();
+    const controller = new AbortController();
+    controller.abort();
+
+    await registerSignupJa4(
+      browserRequest({ 'x-vercel-ja4-digest': JA4 }),
+      authorizeUrl(setup),
+      setup,
+      { runtime: PRODUCTION_RUNTIME, mint, fetchImpl, signal: controller.signal }
+    );
+
+    expect(mint).not.toHaveBeenCalled();
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  test('aborts the in-flight mint and skips fetch when the caller aborts during mint', async () => {
+    const setup = setupFor('production');
+    const caller = new AbortController();
+    let mintSignal: AbortSignal | undefined;
+    let resolveMint: ((token: string) => void) | undefined;
+    const mint = jest.fn<Promise<string>, Parameters<SignupJa4Mint>>((_request, options) => {
+      mintSignal = options.signal;
+      return new Promise<string>(resolve => {
+        resolveMint = resolve;
+      });
+    });
+    const fetchImpl = standIns().fetchImpl;
+    const startedAt = Date.now();
+
+    const registration = registerSignupJa4(
+      browserRequest({ 'x-vercel-ja4-digest': JA4 }),
+      authorizeUrl(setup),
+      setup,
+      { runtime: PRODUCTION_RUNTIME, mint, fetchImpl, signal: caller.signal, deadlineMs: 5_000 }
+    );
+
+    expect(mintSignal?.aborted).toBe(false);
+    caller.abort();
+    await expect(registration).resolves.toBeUndefined();
+    expect(Date.now() - startedAt).toBeLessThan(1_000);
+    expect(mintSignal?.aborted).toBe(true);
+
+    resolveMint?.('late-token');
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  test('aborts the in-flight UTS fetch when the caller signal aborts during fetch', async () => {
+    const setup = setupFor('production');
+    const caller = new AbortController();
+    const { mint } = standIns();
+    let fetchSignal: AbortSignal | undefined;
+    let markFetchStarted: (() => void) | undefined;
+    const fetchStarted = new Promise<void>(resolve => {
+      markFetchStarted = resolve;
+    });
+    const fetchImpl = jest.fn<Promise<Response>, Parameters<typeof fetch>>((_input, init) => {
+      fetchSignal = init?.signal ?? undefined;
+      markFetchStarted?.();
+      return new Promise<Response>(() => undefined);
+    });
+    const startedAt = Date.now();
+
+    const registration = registerSignupJa4(
+      browserRequest({ 'x-vercel-ja4-digest': JA4 }),
+      authorizeUrl(setup),
+      setup,
+      { runtime: PRODUCTION_RUNTIME, mint, fetchImpl, signal: caller.signal, deadlineMs: 5_000 }
+    );
+
+    await fetchStarted;
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(fetchSignal?.aborted).toBe(false);
+    caller.abort();
+    await expect(registration).resolves.toBeUndefined();
+    expect(Date.now() - startedAt).toBeLessThan(1_000);
+    expect(fetchSignal?.aborted).toBe(true);
   });
 
   test('skips nondefault development loopback callbacks that UTS registration does not bind', async () => {

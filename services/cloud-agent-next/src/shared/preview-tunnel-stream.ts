@@ -68,6 +68,7 @@ export class InboundBody {
   private pendingCredit = 0;
   private waiter: (() => void) | null = null;
   private ended = false;
+  private cancelled = false;
   private failure: Error | null = null;
 
   constructor(
@@ -76,6 +77,13 @@ export class InboundBody {
       onCancel: () => void;
       /** The reader took the last chunk after the end. */
       onClosed?: () => void;
+      /**
+       * Runs before a read delivers bytes or closes. Returning null allows the
+       * read immediately; a reason rejects it synchronously; a promise delays
+       * delivery until a pending or due check has finished.
+       */
+      beforeRead?: () => string | null | Promise<string | null>;
+      onAuthorizationFailure?: (reason: string) => void;
     }
   ) {
     this.stream = new ReadableStream<Uint8Array>(
@@ -86,13 +94,43 @@ export class InboundBody {
               this.waiter = resolve;
             });
           }
+          if (this.cancelled) return;
           if (this.failure !== null) {
-            controller.error(this.failure);
+            this.errorController(controller, this.failure);
+            return;
+          }
+          const beforeRead = this.callbacks.beforeRead;
+          if (beforeRead !== undefined) {
+            const pending = beforeRead();
+            if (typeof pending === 'string') {
+              this.rejectDelivery(controller, pending);
+              return;
+            }
+            if (pending !== null) {
+              const reason = await pending;
+              if (this.cancelled) return;
+              if (this.failure !== null) {
+                this.errorController(controller, this.failure);
+                return;
+              }
+              if (reason !== null) {
+                this.rejectDelivery(controller, reason);
+                return;
+              }
+            }
+          }
+          if (this.cancelled) return;
+          if (this.failure !== null) {
+            this.errorController(controller, this.failure);
             return;
           }
           if (this.queuedBytes === 0) {
             this.release();
-            controller.close();
+            try {
+              controller.close();
+            } catch {
+              return;
+            }
             this.callbacks.onClosed?.();
             return;
           }
@@ -101,8 +139,10 @@ export class InboundBody {
           this.recordConsumed(chunk.byteLength);
         },
         cancel: () => {
+          this.cancelled = true;
           this.ended = true;
           this.release();
+          this.wake();
           this.callbacks.onCancel();
         },
       },
@@ -169,10 +209,13 @@ export class InboundBody {
     this.wake();
   }
 
-  /** Errors the body for its reader, so a dropped stream never looks like a clean end. */
-  fail(error: Error): void {
-    // A body that already ended is complete; its reader keeps the queued data.
-    if (this.ended) return;
+  /**
+   * Errors the body for its reader, so a dropped stream never looks like a clean end.
+   * A body that already ended keeps its queued data unless `discardEnded` is set, as an
+   * authorization failure or expiry must discard unread bytes even after the end frame.
+   */
+  fail(error: Error, discardEnded = false): void {
+    if (this.ended && !discardEnded) return;
     this.failure ??= error;
     this.pendingCredit = 0;
     this.release();
@@ -234,6 +277,26 @@ export class InboundBody {
       next.set(buffer.subarray(0, this.queuedBytes - firstBytes), firstBytes);
     }
     return next;
+  }
+
+  private rejectDelivery(
+    controller: ReadableStreamDefaultController<Uint8Array>,
+    reason: string
+  ): void {
+    this.callbacks.onAuthorizationFailure?.(reason);
+    if (this.failure === null) this.fail(new Error(reason), true);
+    this.errorController(controller, this.failure ?? new Error(reason));
+  }
+
+  private errorController(
+    controller: ReadableStreamDefaultController<Uint8Array>,
+    error: unknown
+  ): void {
+    try {
+      controller.error(error);
+    } catch {
+      // The downstream may already be closed or cancelled.
+    }
   }
 
   private release(): void {

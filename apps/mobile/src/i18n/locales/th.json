@@ -5302,6 +5302,19 @@
       "sandboxRetry": "ลองโหลดตัวเลือกแซนด์บ็อกซ์อีกครั้ง",
       "sandboxDedicatedLegacy": "Dedicated Standard (แบบเก่า)",
       "sandboxUnavailableSuffix": "(ไม่พร้อมใช้งาน)"
+    },
+    "environments": {
+      "title": "สภาพแวดล้อมของ Cloud Agent",
+      "subtitle": "จัดการสภาพแวดล้อมของรีโพซิทอรีสำหรับเซสชัน Cloud Agent",
+      "new": "สภาพแวดล้อมใหม่",
+      "create": "สร้างสภาพแวดล้อม",
+      "editA11y": "แก้ไข {{name}}",
+      "deleteA11y": "ลบ {{name}}",
+      "emptyTitle": "ยังไม่มีสภาพแวดล้อม",
+      "emptyDescription": "สร้างสภาพแวดล้อมเพื่อใช้การตั้งค่า ตัวแปร และซีเคร็ตซ้ำในเซสชัน Cloud Agent",
+      "deleteMessage": "เซสชัน Cloud Agent จะไม่ใช้ {{name}} อีกต่อไป การดำเนินการนี้ไม่สามารถยกเลิกได้.",
+      "webTitle": "ตัวแก้ไขสภาพแวดล้อม",
+      "webDescription": "สร้างและแก้ไขสภาพแวดล้อมในการตั้งค่า Cloud Agent บนเว็บ"
     }
   },
   "sessionShare": {
@@ -5865,5 +5878,20 @@
     "jetbrainsSubtitle": "ติดตั้งปลั๊กอิน Kilo Code สำหรับ IDE ของ JetBrains",
     "cliSubtitle": "ติดตั้ง Kilo CLI",
     "allOptions": "ดูตัวเลือกการติดตั้งทั้งหมด"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "ไม่สามารถโหลดบันทึกคำขอได้",
+    "entrySubtitle": "คำขอเกตเวย์ส่วนตัวของคุณ",
+    "loadErrorTitle": "ไม่สามารถโหลดบันทึกคำขอได้",
+    "permissionDenied": "คุณไม่มีสิทธิ์อ่านบันทึกคำขอของคุณ",
+    "detailTitle": "รายละเอียดคำขอ",
+    "detail": {
+      "cacheHitTokens": "โทเค็นการอ่านแคช",
+      "latency": "ความหน่วง",
+      "generationTime": "เวลาในการสร้าง",
+      "userAgent": "ยูสเซอร์เอเจนต์",
+      "timestamp": "ประทับเวลา",
+      "requestId": "รหัสคำขอ"
+    }
   }
 }

@@ -5492,6 +5492,19 @@
       "sandboxRetry": "נסו שוב לטעון אפשרויות ארגז חול",
       "sandboxDedicatedLegacy": "סטנדרטי ייעודי (מדור קודם)",
       "sandboxUnavailableSuffix": "(לא זמין)"
+    },
+    "environments": {
+      "title": "סביבות Cloud Agent",
+      "subtitle": "ניהול סביבות מאגר עבור סשנים של Cloud Agent.",
+      "new": "סביבה חדשה",
+      "create": "צור סביבה",
+      "editA11y": "עריכת {{name}}",
+      "deleteA11y": "מחיקת {{name}}",
+      "emptyTitle": "אין סביבות עדיין",
+      "emptyDescription": "צור סביבה כדי לעשות שימוש חוזר בהגדרה, במשתנים ובסודות בכל סשני Cloud Agent.",
+      "deleteMessage": "סשנים של Cloud Agent לא ישתמשו עוד ב-{{name}}. לא ניתן לבטל את הפעולה.",
+      "webTitle": "עורך הסביבה",
+      "webDescription": "צור וערוך סביבות בהגדרות Cloud Agent באינטרנט."
     }
   },
   "sessionShare": {
@@ -6055,5 +6068,20 @@
     "jetbrainsSubtitle": "התקינו את התוסף Kilo Code עבור סביבות פיתוח JetBrains.",
     "cliSubtitle": "התקינו את Kilo CLI.",
     "allOptions": "הצגת כל אפשרויות ההתקנה"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "לא ניתן היה לטעון את יומני הבקשות.",
+    "entrySubtitle": "בקשות השער האישיות שלך",
+    "loadErrorTitle": "לא ניתן לטעון יומני בקשות",
+    "permissionDenied": "אין לך הרשאה לקרוא את יומני הבקשות שלך.",
+    "detailTitle": "פרטי הבקשה",
+    "detail": {
+      "cacheHitTokens": "אסימוני קריאה מהמטמון",
+      "latency": "השהיה",
+      "generationTime": "זמן יצירה",
+      "userAgent": "סוכן משתמש",
+      "timestamp": "חותמת זמן",
+      "requestId": "מזהה בקשה"
+    }
   }
 }

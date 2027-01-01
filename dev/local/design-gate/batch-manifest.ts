@@ -487,6 +487,8 @@ const DEV_ROUTES: readonly (readonly [RegExp, string, 'self'?])[] = [
   [/^dev\/code-review-attempt-picker-fixture\//, '(auth)/code-review-attempt-picker-fixture'],
   [/^dev\/github-identity-hint-fixture/, '(auth)/github-identity-hint-fixture'],
   [/^dev\/org-modes-fixture\//, '(auth)/org-modes-fixture'],
+  [/^dev\/environments-fixture/, '(auth)/environments-fixture'],
+  [/^dev\/request-logs-fixture\//, '(auth)/request-logs-fixture'],
 ];
 
 export function linkSegments(link: string): string[] {

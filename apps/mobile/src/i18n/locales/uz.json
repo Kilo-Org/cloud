@@ -5393,6 +5393,19 @@
       "sandboxRetry": "Sandbox variantlarini qayta yuklash",
       "sandboxDedicatedLegacy": "Ajratilgan Standart (eski)",
       "sandboxUnavailableSuffix": "(mavjud emas)"
+    },
+    "environments": {
+      "title": "Cloud Agent muhitlari",
+      "subtitle": "Cloud Agent sessiyalari uchun repozitoriy muhitlarini boshqaring.",
+      "new": "Yangi muhit",
+      "create": "Muhit yaratish",
+      "editA11y": "{{name}} muhitini tahrirlash",
+      "deleteA11y": "{{name}} muhitini o‘chirish",
+      "emptyTitle": "Hozircha muhitlar yo‘q",
+      "emptyDescription": "Sozlamalar, o‘zgaruvchilar va sirlarni Cloud Agent sessiyalarida qayta ishlatish uchun muhit yarating.",
+      "deleteMessage": "Cloud Agent sessiyalari endi {{name}} muhitidan foydalanmaydi. Buni ortga qaytarib bo‘lmaydi.",
+      "webTitle": "Muhit muharriri",
+      "webDescription": "Muhitlarni vebdagi Cloud Agent sozlamalarida yarating va tahrirlang."
     }
   },
   "sessionShare": {
@@ -5956,5 +5969,20 @@
     "jetbrainsSubtitle": "JetBrains IDE'lari uchun Kilo Code plaginini o'rnating.",
     "cliSubtitle": "Kilo CLI'ni o'rnating.",
     "allOptions": "Barcha o'rnatish variantlarini ko'rish"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "So‘rovlar jurnallarini yuklab bo‘lmadi.",
+    "entrySubtitle": "Shaxsiy gateway so'rovlaringiz",
+    "loadErrorTitle": "So‘rovlar jurnalini yuklab bo‘lmadi",
+    "permissionDenied": "Sizda so'rovlar jurnalingizni o'qish uchun ruxsat yo'q.",
+    "detailTitle": "So'rov tafsilotlari",
+    "detail": {
+      "cacheHitTokens": "Kesh o'qish tokenlari",
+      "latency": "Kechikish",
+      "generationTime": "Yaratish vaqti",
+      "userAgent": "Foydalanuvchi agenti",
+      "timestamp": "Vaqt belgisi",
+      "requestId": "So'rov IDsi"
+    }
   }
 }

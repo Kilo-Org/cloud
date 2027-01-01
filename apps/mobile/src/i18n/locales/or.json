@@ -5393,6 +5393,19 @@
       "sandboxRetry": "ସାଣ୍ଡବକ୍ସ ବିକଳ୍ପ ପୁଣି ଚେଷ୍ଟା କରନ୍ତୁ",
       "sandboxDedicatedLegacy": "ଡେଡିକେଟେଡ୍ ଷ୍ଟାଣ୍ଡାର୍ଡ (ଲେଗାସି)",
       "sandboxUnavailableSuffix": "(ଉପଲବ୍ଧ ନାହିଁ)"
+    },
+    "environments": {
+      "title": "Cloud Agent ପରିବେଶ",
+      "subtitle": "Cloud Agent ସେସନ୍ ପାଇଁ ରିପୋଜିଟୋରୀ ପରିବେଶ ପରିଚାଳନା କରନ୍ତୁ।",
+      "new": "ନୂଆ ପରିବେଶ",
+      "create": "ପରିବେଶ ସୃଷ୍ଟି କରନ୍ତୁ",
+      "editA11y": "{{name}} ସମ୍ପାଦନ କରନ୍ତୁ",
+      "deleteA11y": "{{name}} ବିଲୋପ କରନ୍ତୁ",
+      "emptyTitle": "ଏପର୍ଯ୍ୟନ୍ତ କୌଣସି ପରିବେଶ ନାହିଁ",
+      "emptyDescription": "Cloud Agent ସେସନ୍‌ଗୁଡ଼ିକରେ ସେଟଅପ୍, ଭେରିଏବଲ୍ ଏବଂ ସିକ୍ରେଟ୍ ପୁନଃବ୍ୟବହାର କରିବାକୁ ଏକ ପରିବେଶ ସୃଷ୍ଟି କରନ୍ତୁ।",
+      "deleteMessage": "Cloud Agent ସେସନ୍‌ଗୁଡ଼ିକ ଆଉ {{name}} ବ୍ୟବହାର କରିବେ ନାହିଁ। ଏହାକୁ ପୂର୍ବାବସ୍ଥାକୁ ଫେରାଯାଇପାରିବ ନାହିଁ।",
+      "webTitle": "ପରିବେଶ ସମ୍ପାଦକ",
+      "webDescription": "ୱେବ୍‌ରେ Cloud Agent ସେଟିଂସ୍‌ରେ ପରିବେଶ ସୃଷ୍ଟି ଏବଂ ସମ୍ପାଦନ କରନ୍ତୁ।"
     }
   },
   "sessionShare": {
@@ -5956,5 +5969,20 @@
     "jetbrainsSubtitle": "JetBrains IDE ପାଇଁ Kilo Code ପ୍ଲଗଇନ୍ ଇନଷ୍ଟଲ୍ କରନ୍ତୁ।",
     "cliSubtitle": "Kilo CLI ଇନଷ୍ଟଲ୍ କରନ୍ତୁ।",
     "allOptions": "ସମସ୍ତ ଇନଷ୍ଟଲ୍ ବିକଳ୍ପ ଦେଖନ୍ତୁ"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "ଅନୁରୋଧ ଲଗଗୁଡ଼ିକୁ ଲୋଡ୍ କରାଯାଇପାରିଲା ନାହିଁ।",
+    "entrySubtitle": "ଆପଣଙ୍କର ବ୍ୟକ୍ତିଗତ ଗେଟୱେ ଅନୁରୋଧଗୁଡ଼ିକ",
+    "loadErrorTitle": "ଅନୁରୋଧ ଲଗ୍ ଲୋଡ୍ କରାଯାଇପାରିଲା ନାହିଁ",
+    "permissionDenied": "ଆପଣଙ୍କ ଅନୁରୋଧ ଲଗ୍ ପଢ଼ିବାର ଅନୁମତି ଆପଣଙ୍କ ପାଖରେ ନାହିଁ।",
+    "detailTitle": "ଅନୁରୋଧ ବିବରଣୀ",
+    "detail": {
+      "cacheHitTokens": "କ୍ୟାସ୍ ପଠନ ଟୋକନ୍",
+      "latency": "ବିଳମ୍ବ",
+      "generationTime": "ଉତ୍ପାଦନ ସମୟ",
+      "userAgent": "ଉଜର ଏଜେଣ୍ଟ",
+      "timestamp": "ସମୟଚିହ୍ନ",
+      "requestId": "ଅନୁରୋଧ ID"
+    }
   }
 }

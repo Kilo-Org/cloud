@@ -5393,6 +5393,19 @@
       "sandboxRetry": "Reyndu aftur að hlaða sandkassavalkostum",
       "sandboxDedicatedLegacy": "Sérstakur staðall (eldri)",
       "sandboxUnavailableSuffix": "(ekki tiltækur)"
+    },
+    "environments": {
+      "title": "Umhverfi Cloud Agent",
+      "subtitle": "Stýrðu geymsluumhverfum fyrir lotur Cloud Agent.",
+      "new": "Nýtt umhverfi",
+      "create": "Búðu til umhverfi",
+      "editA11y": "Breyta {{name}}",
+      "deleteA11y": "Eyða {{name}}",
+      "emptyTitle": "Engin umhverfi ennþá",
+      "emptyDescription": "Búðu til umhverfi til að endurnýta uppsetningu, breytur og leyndarmál milli lota Cloud Agent.",
+      "deleteMessage": "Lotur Cloud Agent munu ekki lengur nota {{name}}. Þetta er ekki hægt að afturkalla.",
+      "webTitle": "Ritill umhverfis",
+      "webDescription": "Búðu til og breyttu umhverfum í stillingum Cloud Agent á vefnum."
     }
   },
   "sessionShare": {
@@ -5956,5 +5969,20 @@
     "jetbrainsSubtitle": "Settu upp Kilo Code viðbótina fyrir JetBrains IDE.",
     "cliSubtitle": "Settu upp Kilo CLI.",
     "allOptions": "Skoða alla uppsetningarmöguleika"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "Ekki tókst að hlaða beiðnaskráningunum.",
+    "entrySubtitle": "Beiðnir þínar í persónulegu gáttinni",
+    "loadErrorTitle": "Gat ekki hlaðið beiðnaskrár",
+    "permissionDenied": "Þú hefur ekki heimild til að lesa beiðnaskrár þínar.",
+    "detailTitle": "Beiðniupplýsingar",
+    "detail": {
+      "cacheHitTokens": "Tóken fyrir lestur úr skyndiminni",
+      "latency": "Biðtími",
+      "generationTime": "Myndunartími",
+      "userAgent": "Notandafulltrúi",
+      "timestamp": "Tímastimpill",
+      "requestId": "Beiðni-ID"
+    }
   }
 }

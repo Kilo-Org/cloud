@@ -5300,6 +5300,19 @@
       "sandboxRetry": "重试沙盒选项",
       "sandboxDedicatedLegacy": "专用标准（旧版）",
       "sandboxUnavailableSuffix": "（不可用）"
+    },
+    "environments": {
+      "title": "Cloud Agent 环境",
+      "subtitle": "管理用于 Cloud Agent 会话的仓库环境。",
+      "new": "新建环境",
+      "create": "创建环境",
+      "editA11y": "编辑 {{name}}",
+      "deleteA11y": "删除 {{name}}",
+      "emptyTitle": "还没有环境",
+      "emptyDescription": "创建环境，以便在多个 Cloud Agent 会话之间复用设置、变量和密钥。",
+      "deleteMessage": "Cloud Agent 会话将不再使用 {{name}}。此操作无法撤销。",
+      "webTitle": "环境编辑器",
+      "webDescription": "在网页端的 Cloud Agent 设置中创建和编辑环境。"
     }
   },
   "sessionShare": {
@@ -5863,5 +5876,20 @@
     "jetbrainsSubtitle": "为 JetBrains IDE 安装 Kilo Code 插件。",
     "cliSubtitle": "安装 Kilo CLI。",
     "allOptions": "查看所有安装选项"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "无法加载请求日志。",
+    "entrySubtitle": "你的个人网关请求",
+    "loadErrorTitle": "无法加载请求日志",
+    "permissionDenied": "你没有权限读取你的请求日志。",
+    "detailTitle": "请求详情",
+    "detail": {
+      "cacheHitTokens": "缓存读取令牌",
+      "latency": "延迟",
+      "generationTime": "生成时间",
+      "userAgent": "用户代理",
+      "timestamp": "时间戳",
+      "requestId": "请求 ID"
+    }
   }
 }

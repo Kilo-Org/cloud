@@ -5393,6 +5393,19 @@
       "sandboxRetry": "Sake gwada zaɓuɓɓukan sandbox",
       "sandboxDedicatedLegacy": "Standard Na Musamman (na dā)",
       "sandboxUnavailableSuffix": "(ba ya samuwa)"
+    },
+    "environments": {
+      "title": "Yanayin Cloud Agent",
+      "subtitle": "Sarrafa yanayin ma'ajiya don hirarrakin Cloud Agent.",
+      "new": "Sabon yanayi",
+      "create": "Ƙirƙiri yanayi",
+      "editA11y": "Gyara {{name}}",
+      "deleteA11y": "Goge {{name}}",
+      "emptyTitle": "Babu yanayi tukuna",
+      "emptyDescription": "Ƙirƙiri yanayi don sake amfani da saituna, masu canji da asirai a cikin hirarrakin Cloud Agent.",
+      "deleteMessage": "Hirarrakin Cloud Agent ba za su ƙara amfani da {{name}} ba. Ba za a iya dawo da wannan ba.",
+      "webTitle": "Editan yanayi",
+      "webDescription": "Ƙirƙiri kuma gyara yanayi a cikin saitunan Cloud Agent a yanar gizo."
     }
   },
   "sessionShare": {
@@ -5956,5 +5969,20 @@
     "jetbrainsSubtitle": "Shigar da plugin ɗin Kilo Code don JetBrains IDEs.",
     "cliSubtitle": "Shigar da Kilo CLI.",
     "allOptions": "Duba duk zaɓuɓɓukan shigarwa"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "Ba a iya loda rajistan buƙatun ba.",
+    "entrySubtitle": "Buƙatun gateway ɗinka na kanka",
+    "loadErrorTitle": "Ba a iya loda bayanan buƙatun ba",
+    "permissionDenied": "Ba ka da izinin karanta rajistan buƙatunka.",
+    "detailTitle": "Bayanan buƙata",
+    "detail": {
+      "cacheHitTokens": "tokens ɗin karanta cache",
+      "latency": "Jinkiri",
+      "generationTime": "Lokacin samarwa",
+      "userAgent": "Wakilin mai amfani",
+      "timestamp": "Alamar lokaci",
+      "requestId": "ID ɗin buƙata"
+    }
   }
 }

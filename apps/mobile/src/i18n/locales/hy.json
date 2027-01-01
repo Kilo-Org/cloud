@@ -5393,6 +5393,19 @@
       "sandboxRetry": "Կրկին փորձել ավազարկղի ընտրանքները",
       "sandboxDedicatedLegacy": "Առանձնացված ստանդարտ (հին)",
       "sandboxUnavailableSuffix": "(անհասանելի)"
+    },
+    "environments": {
+      "title": "Cloud Agent-ի միջավայրեր",
+      "subtitle": "Կառավարեք ռեպոզիտորիայի միջավայրերը Cloud Agent-ի նստաշրջանների համար։",
+      "new": "Նոր միջավայր",
+      "create": "Ստեղծեք միջավայր",
+      "editA11y": "Խմբագրել {{name}}",
+      "deleteA11y": "Ջնջել {{name}}",
+      "emptyTitle": "Դեռ միջավայրեր չկան",
+      "emptyDescription": "Ստեղծեք միջավայր՝ կարգավորումները, փոփոխականները և գաղտնիքները Cloud Agent-ի նստաշրջաններում վերօգտագործելու համար։",
+      "deleteMessage": "Cloud Agent-ի նստաշրջաններն այլևս չեն օգտագործի {{name}}։ Սա հնարավոր չէ հետարկել։",
+      "webTitle": "Միջավայրի խմբագրիչ",
+      "webDescription": "Ստեղծեք և խմբագրեք միջավայրերը վեբում՝ Cloud Agent-ի կարգավորումներում։"
     }
   },
   "sessionShare": {
@@ -5956,5 +5969,20 @@
     "jetbrainsSubtitle": "Տեղադրեք Kilo Code փլագինը JetBrains IDE-ների համար։",
     "cliSubtitle": "Տեղադրեք Kilo CLI-ն։",
     "allOptions": "Դիտել տեղադրման բոլոր տարբերակները"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "Հարցումների մատյանները չհաջողվեց բեռնել։",
+    "entrySubtitle": "Ձեր անձնական դարպասի հարցումները",
+    "loadErrorTitle": "Չհաջողվեց բեռնել հարցումների մատյանները",
+    "permissionDenied": "Դուք չունեք ձեր հարցումների մատյանները կարդալու թույլտվություն։",
+    "detailTitle": "Հարցման մանրամասները",
+    "detail": {
+      "cacheHitTokens": "Քեշի ընթերցման թոքեններ",
+      "latency": "Ուշացում",
+      "generationTime": "Գեներացման ժամանակ",
+      "userAgent": "Օգտատիրոջ գործակալ",
+      "timestamp": "Ժամանակի դրոշմ",
+      "requestId": "Հարցման ID"
+    }
   }
 }

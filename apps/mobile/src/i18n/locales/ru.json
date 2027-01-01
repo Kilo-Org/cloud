@@ -5591,6 +5591,19 @@
       "sandboxRetry": "Повторить загрузку параметров песочницы",
       "sandboxDedicatedLegacy": "Выделенный стандартный (устаревший)",
       "sandboxUnavailableSuffix": "(недоступно)"
+    },
+    "environments": {
+      "title": "Среды Cloud Agent",
+      "subtitle": "Управляйте средами репозиториев для сессий Cloud Agent.",
+      "new": "Новая среда",
+      "create": "Создать среду",
+      "editA11y": "Изменить {{name}}",
+      "deleteA11y": "Удалить {{name}}",
+      "emptyTitle": "Сред пока нет",
+      "emptyDescription": "Создайте среду, чтобы повторно использовать настройки, переменные и секреты в сессиях Cloud Agent.",
+      "deleteMessage": "Сессии Cloud Agent больше не будут использовать {{name}}. Это действие нельзя отменить.",
+      "webTitle": "Редактор сред",
+      "webDescription": "Создавайте и редактируйте среды в настройках Cloud Agent в веб-интерфейсе."
     }
   },
   "sessionShare": {
@@ -6154,5 +6167,20 @@
     "jetbrainsSubtitle": "Установите плагин Kilo Code для IDE JetBrains.",
     "cliSubtitle": "Установите Kilo CLI.",
     "allOptions": "Посмотреть все варианты установки"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "Не удалось загрузить журналы запросов.",
+    "entrySubtitle": "Ваши личные запросы к шлюзу",
+    "loadErrorTitle": "Не удалось загрузить журналы запросов",
+    "permissionDenied": "У вас нет разрешения на чтение журналов ваших запросов.",
+    "detailTitle": "Детали запроса",
+    "detail": {
+      "cacheHitTokens": "Токены чтения кэша",
+      "latency": "Задержка",
+      "generationTime": "Время генерации",
+      "userAgent": "User-Agent",
+      "timestamp": "Метка времени",
+      "requestId": "ID запроса"
+    }
   }
 }

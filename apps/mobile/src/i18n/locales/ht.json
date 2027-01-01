@@ -5393,6 +5393,19 @@
       "sandboxRetry": "Eseye ankò opsyon sandbox yo",
       "sandboxDedicatedLegacy": "Estanda dedye (ansyen)",
       "sandboxUnavailableSuffix": "(pa disponib)"
+    },
+    "environments": {
+      "title": "Anviwònman Cloud Agent",
+      "subtitle": "Jere anviwònman depo yo pou sesyon Cloud Agent yo.",
+      "new": "Nouvo anviwònman",
+      "create": "Kreye anviwònman",
+      "editA11y": "Modifye {{name}}",
+      "deleteA11y": "Efase {{name}}",
+      "emptyTitle": "Pa gen anviwònman ankò",
+      "emptyDescription": "Kreye yon anviwònman pou reutilize konfigirasyon, varyab ak sekrè yo nan tout sesyon Cloud Agent yo.",
+      "deleteMessage": "Sesyon Cloud Agent yo p ap itilize {{name}} ankò. Sa pa ka defèt.",
+      "webTitle": "Editè anviwònman",
+      "webDescription": "Kreye ak modifye anviwònman nan paramèt Cloud Agent sou wèb la."
     }
   },
   "sessionShare": {
@@ -5956,5 +5969,20 @@
     "jetbrainsSubtitle": "Enstale plugin Kilo Code a pou IDE JetBrains yo.",
     "cliSubtitle": "Enstale Kilo CLI a.",
     "allOptions": "Wè tout opsyon enstalasyon yo"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "N pa t ka chaje jounal demann yo.",
+    "entrySubtitle": "Demann pòtay pèsonèl ou yo",
+    "loadErrorTitle": "Pa t kapab chaje jounal demann yo",
+    "permissionDenied": "Ou pa gen pèmisyon pou li jounal demann ou yo.",
+    "detailTitle": "Detay demann lan",
+    "detail": {
+      "cacheHitTokens": "Tòken lekti kachè",
+      "latency": "Latans",
+      "generationTime": "Tan jenerasyon",
+      "userAgent": "Ajan itilizatè",
+      "timestamp": "Tenmpon",
+      "requestId": "ID demann"
+    }
   }
 }

@@ -5308,6 +5308,19 @@
       "sandboxRetry": "Tún gbìyànjú àwọn àṣàyàn sandbox",
       "sandboxDedicatedLegacy": "Standard Ìyàsọ́tọ̀ (àtijó)",
       "sandboxUnavailableSuffix": "(kò wà)"
+    },
+    "environments": {
+      "title": "Àwọn àyíká Cloud Agent",
+      "subtitle": "Ṣàkóso àwọn àyíká repository fún àwọn ìjíròrò Cloud Agent.",
+      "new": "Àyíká tuntun",
+      "create": "Ṣẹ̀dá àyíká",
+      "editA11y": "Ṣe àtúnṣe {{name}}",
+      "deleteA11y": "Pa {{name}} rẹ́",
+      "emptyTitle": "Kò sí àyíká kankan síbẹ̀",
+      "emptyDescription": "Ṣẹ̀dá àyíká kan láti tún ìṣètò, àwọn oníyípadà àti àwọn àṣírí lò káàkiri àwọn ìjíròrò Cloud Agent.",
+      "deleteMessage": "Àwọn ìjíròrò Cloud Agent kò ní lò {{name}} mọ́. A kò lè yí èyí padà.",
+      "webTitle": "Olùṣàtúnṣe àyíká",
+      "webDescription": "Ṣẹ̀dá àti ṣàtúnṣe àwọn àyíká nínú àwọn ètò Cloud Agent lórí wẹ́ẹ̀bù."
     }
   },
   "sessionShare": {
@@ -5871,5 +5884,20 @@
     "jetbrainsSubtitle": "Fi àfikún Kilo Code sórí ẹ̀rọ fún àwọn IDE JetBrains.",
     "cliSubtitle": "Fi Kilo CLI sórí ẹ̀rọ.",
     "allOptions": "Wo gbogbo àwọn àṣàyàn fifi sórí ẹ̀rọ"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "Àwọn ìwé àkọsílẹ̀ ìbéèrè kò lè gbé wọlé.",
+    "entrySubtitle": "Àwọn ìbéèrè ẹnu-ọ̀nà ti ara rẹ",
+    "loadErrorTitle": "A kò lè gbé àwọn àkọsílẹ̀ ìbéèrè wọlé",
+    "permissionDenied": "O kò ní àṣẹ láti ka àwọn àkọsílẹ̀ ìbéèrè rẹ.",
+    "detailTitle": "Àlàyé ìbéèrè",
+    "detail": {
+      "cacheHitTokens": "Àwọn tọ́kẹ̀nì kíkà láti cache",
+      "latency": "Ìdádúró",
+      "generationTime": "Àkókò ìmújáde",
+      "userAgent": "Aṣojú olùmúlò",
+      "timestamp": "Àmì àkókò",
+      "requestId": "ID ìbéèrè"
+    }
   }
 }

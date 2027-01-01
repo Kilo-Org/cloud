@@ -496,6 +496,199 @@ describe('submitReview', () => {
     expect(bitbucketCalls().some(call => call.init.method === 'POST')).toBe(false);
   });
 
+  it('refuses to approve a non-open pull request without a caller head fence', async () => {
+    fetchMock.mockImplementation(async (url: string | URL) => {
+      const full = url.toString();
+      if (full.includes('token-service.example.com')) {
+        return jsonResponse({
+          status: 'available',
+          token: 'at-mock-token',
+          workspace: WORKSPACE,
+        });
+      }
+      const parsed = new URL(full);
+      if (parsed.pathname.endsWith('/pullrequests/12')) {
+        return jsonResponse({ ...openPr, state: 'DECLINED' });
+      }
+      return jsonResponse({});
+    });
+
+    const error = await captureRejection(
+      submitReview({
+        owner: ORG_OWNER,
+        workspace: 'acme',
+        repoSlug: 'repo',
+        prId: 12,
+        event: 'approve',
+      })
+    );
+
+    expect(error.kind).toBe('bad_request');
+    expect(bitbucketCalls().some(call => call.init.method === 'PUT')).toBe(false);
+    expect(bitbucketCalls().some(call => call.init.method === 'POST')).toBe(false);
+  });
+
+  it('refuses an approval when the source commit hash is missing', async () => {
+    fetchMock.mockImplementation(async (url: string | URL) => {
+      const full = url.toString();
+      if (full.includes('token-service.example.com')) {
+        return jsonResponse({
+          status: 'available',
+          token: 'at-mock-token',
+          workspace: WORKSPACE,
+        });
+      }
+      const parsed = new URL(full);
+      if (parsed.pathname.endsWith('/pullrequests/12')) {
+        return jsonResponse({ id: 12, state: 'OPEN' });
+      }
+      return jsonResponse({});
+    });
+
+    const error = await captureRejection(
+      submitReview({
+        owner: ORG_OWNER,
+        workspace: 'acme',
+        repoSlug: 'repo',
+        prId: 12,
+        event: 'approve',
+      })
+    );
+
+    expect(error.kind).toBe('stale_head');
+    expect(error.retryable).toBe(false);
+    expect(bitbucketCalls().some(call => call.init.method === 'PUT')).toBe(false);
+    expect(bitbucketCalls().some(call => call.init.method === 'POST')).toBe(false);
+  });
+
+  it('skips the approval and summary when the head moves while inline comments post without a caller fence', async () => {
+    let prReads = 0;
+    fetchMock.mockImplementation(async (url: string | URL) => {
+      const full = url.toString();
+      if (full.includes('token-service.example.com')) {
+        return jsonResponse({
+          status: 'available',
+          token: 'at-mock-token',
+          workspace: WORKSPACE,
+        });
+      }
+      const parsed = new URL(full);
+      if (parsed.pathname.endsWith('/pullrequests/12')) {
+        prReads += 1;
+        return jsonResponse(
+          prReads === 1 ? openPr : { ...openPr, source: { commit: { hash: 'b'.repeat(40) } } }
+        );
+      }
+      if (parsed.pathname.endsWith('/comments')) {
+        return jsonResponse({ id: 101 });
+      }
+      return jsonResponse({});
+    });
+
+    const error = await captureRejection(
+      submitReview({
+        owner: ORG_OWNER,
+        workspace: 'acme',
+        repoSlug: 'repo',
+        prId: 12,
+        event: 'approve',
+        body: 'LGTM',
+        comments: [{ path: 'a.ts', side: 'RIGHT', line: 3, body: 'first' }],
+      })
+    );
+
+    expect(error.kind).toBe('retryable');
+    expect(error.retryable).toBe(true);
+    const calls = bitbucketCalls();
+    expect(calls.some(call => call.init.method === 'PUT')).toBe(false);
+    expect(calls.filter(call => call.init.method === 'POST')).toHaveLength(1);
+  });
+
+  it('skips the approval when the pull request closes while inline comments post', async () => {
+    let prReads = 0;
+    fetchMock.mockImplementation(async (url: string | URL) => {
+      const full = url.toString();
+      if (full.includes('token-service.example.com')) {
+        return jsonResponse({
+          status: 'available',
+          token: 'at-mock-token',
+          workspace: WORKSPACE,
+        });
+      }
+      const parsed = new URL(full);
+      if (parsed.pathname.endsWith('/pullrequests/12')) {
+        prReads += 1;
+        return jsonResponse(prReads === 1 ? openPr : { ...openPr, state: 'MERGED' });
+      }
+      if (parsed.pathname.endsWith('/comments')) {
+        return jsonResponse({ id: 101 });
+      }
+      return jsonResponse({});
+    });
+
+    const error = await captureRejection(
+      submitReview({
+        owner: ORG_OWNER,
+        workspace: 'acme',
+        repoSlug: 'repo',
+        prId: 12,
+        event: 'approve',
+        body: 'LGTM',
+        comments: [{ path: 'a.ts', side: 'RIGHT', line: 3, body: 'first' }],
+      })
+    );
+
+    expect(error.kind).toBe('retryable');
+    expect(error.retryable).toBe(true);
+    const calls = bitbucketCalls();
+    expect(calls.some(call => call.init.method === 'PUT')).toBe(false);
+    expect(calls.filter(call => call.init.method === 'POST')).toHaveLength(1);
+  });
+
+  it('skips the participant write and summary when the head moves while inline comments post on request_changes', async () => {
+    let prReads = 0;
+    fetchMock.mockImplementation(async (url: string | URL) => {
+      const full = url.toString();
+      if (full.includes('token-service.example.com')) {
+        return jsonResponse({
+          status: 'available',
+          token: 'at-mock-token',
+          workspace: WORKSPACE,
+        });
+      }
+      const parsed = new URL(full);
+      if (parsed.pathname.endsWith('/pullrequests/12')) {
+        prReads += 1;
+        return jsonResponse(
+          prReads === 1 ? openPr : { ...openPr, source: { commit: { hash: 'b'.repeat(40) } } }
+        );
+      }
+      if (parsed.pathname.endsWith('/comments')) {
+        return jsonResponse({ id: 101 });
+      }
+      return jsonResponse({});
+    });
+
+    const error = await captureRejection(
+      submitReview({
+        owner: ORG_OWNER,
+        workspace: 'acme',
+        repoSlug: 'repo',
+        prId: 12,
+        event: 'request_changes',
+        body: 'Please fix',
+        expectedHeadSha: HEAD_SHA,
+        comments: [{ path: 'a.ts', side: 'RIGHT', line: 3, body: 'first' }],
+      })
+    );
+
+    expect(error.kind).toBe('retryable');
+    expect(error.retryable).toBe(true);
+    const calls = bitbucketCalls();
+    expect(calls.some(call => call.init.method === 'PUT')).toBe(false);
+    expect(calls.filter(call => call.init.method === 'POST')).toHaveLength(1);
+  });
+
   it('skips the approval and summary when the head moves while inline comments post', async () => {
     let prReads = 0;
     fetchMock.mockImplementation(async (url: string | URL) => {

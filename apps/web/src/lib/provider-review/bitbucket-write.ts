@@ -213,9 +213,10 @@ export async function submitReview(
     const comments = target.comments ?? [];
     // Bitbucket Cloud's participants/approve endpoint accepts no revision
     // field, so the head fence is a preflight read before any write (matching
-    // mergePullRequest). An approval always verifies the PR is OPEN and binds
-    // itself to the caller's expected head or the head read at submit start;
-    // it fails closed if no head SHA is available.
+    // mergePullRequest). When the caller supplies an expected head, every
+    // event binds itself to it; an approval always verifies the PR is OPEN
+    // and falls back to the head read at submit start, failing closed if no
+    // head SHA is available.
     let fencedHeadSha: string | undefined;
     if (target.event === 'approve' || target.expectedHeadSha) {
       const pr = BitbucketPullRequestBaseSchema.parse(
@@ -223,14 +224,17 @@ export async function submitReview(
       );
       if (target.expectedHeadSha) {
         requireHeadShaFence(pr, target.expectedHeadSha);
+        fencedHeadSha = target.expectedHeadSha;
       }
       if (target.event === 'approve') {
         if (pr.state !== 'OPEN') {
           throw new BitbucketReviewError('bad_request', 'The pull request is closed.');
         }
-        fencedHeadSha = target.expectedHeadSha ?? (pr.source?.commit?.hash || undefined);
         if (!fencedHeadSha) {
-          throw new BitbucketReviewError('stale_head', BITBUCKET_STALE_HEAD_REASON);
+          fencedHeadSha = pr.source?.commit?.hash || undefined;
+          if (!fencedHeadSha) {
+            throw new BitbucketReviewError('stale_head', BITBUCKET_STALE_HEAD_REASON);
+          }
         }
       }
     }
@@ -282,13 +286,18 @@ export async function submitReview(
     }
 
     // Re-check the fenced head immediately before the participant write: if
-    // the head moved while inline comments were posting, skip the approval
-    // and summary. The catch below classifies this as a partial apply, so a
-    // retry never re-posts the committed inline comments.
-    if (target.event === 'approve' && comments.length > 0 && fencedHeadSha) {
+    // the head moved while inline comments were posting, skip the review
+    // state and summary. An approval also re-verifies the PR is still OPEN,
+    // since merging does not change the source head. The catch below
+    // classifies this as a partial apply, so a retry never re-posts the
+    // committed inline comments.
+    if (comments.length > 0 && fencedHeadSha) {
       const currentPr = BitbucketPullRequestBaseSchema.parse(
         await requestBitbucketJson(access, prPath(access, target.prId))
       );
+      if (target.event === 'approve' && currentPr.state !== 'OPEN') {
+        throw new BitbucketReviewError('bad_request', 'The pull request is closed.');
+      }
       requireHeadShaFence(currentPr, fencedHeadSha);
     }
 

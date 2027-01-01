@@ -219,7 +219,11 @@ export const NamedPolicyDraftSchema = z.discriminatedUnion('type', [
     type: z.literal('create'),
     kind: NamedPolicyKindSchema,
   }),
-  z.strictObject({ ...namedPolicyDraftFields, type: z.literal('update') }),
+  z.strictObject({
+    ...namedPolicyDraftFields,
+    type: z.literal('update'),
+    expectedPolicyRevision: z.number().int().min(0).optional(),
+  }),
 ]);
 
 export type NamedPolicyDraft = z.infer<typeof NamedPolicyDraftSchema>;

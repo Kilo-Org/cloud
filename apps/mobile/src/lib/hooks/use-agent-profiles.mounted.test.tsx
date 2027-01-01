@@ -1822,6 +1822,7 @@ describe('useAgentProfileInstructionMutations', () => {
       mutation.mockReset().mockResolvedValue({ success: true });
     }
     mocks.toastError.mockReset();
+    mocks.announceForAccessibility.mockReset();
   });
 
   it('setInstructionEnabled updates metadata, full rows, and the single-instruction cache without invalidating', async () => {
@@ -1967,7 +1968,7 @@ describe('useAgentProfileInstructionMutations', () => {
     expect(queryClient.getQueryData(metadataKey)).toEqual(metadataRows);
     expect(queryClient.getQueryData(instructionsKey)).toEqual(fullRows);
     expect(queryClient.getQueryData(detailKey)).toEqual(detailRow);
-    expect(mocks.toastError).toHaveBeenCalledWith('Could not update instruction');
+    expect(mocks.toastError).toHaveBeenCalledWith('Could not update instruction', undefined);
     unmount();
   });
 
@@ -2037,7 +2038,7 @@ describe('useAgentProfileInstructionMutations', () => {
       ['inst-2', false],
     ]);
     expect(invalidateSpy).not.toHaveBeenCalled();
-    expect(mocks.toastError).toHaveBeenCalledWith('Could not update instruction');
+    expect(mocks.toastError).toHaveBeenCalledWith('Could not update instruction', undefined);
     unmount();
   });
 
@@ -2126,7 +2127,7 @@ describe('useAgentProfileInstructionMutations', () => {
         { profileId: 'profile-1', instructionId: 'inst-1', organizationId: 'org-1' },
       ],
     ]);
-    expect(mocks.toastError).toHaveBeenCalledWith('Could not update instruction');
+    expect(mocks.toastError).toHaveBeenCalledWith('Could not update instruction', undefined);
     unmount();
   });
 
@@ -2365,6 +2366,73 @@ describe('useAgentProfileInstructionMutations', () => {
         'instruction',
         { profileId: 'profile-1', instructionId: 'inst-1', organizationId: 'org-1' },
       ],
+    ]);
+    unmount();
+  });
+
+  it('announces failed instruction mutations to assistive technologies', async () => {
+    const createMessage = 'Could not create instruction';
+    const updateMessage = 'Could not update instruction';
+    const deleteMessage = 'Could not delete instruction';
+    const toggleMessage = 'Could not toggle instruction';
+    mocks.mutations.createInstruction.mockRejectedValue(new Error(createMessage));
+    mocks.mutations.updateInstruction.mockRejectedValue(new Error(updateMessage));
+    mocks.mutations.deleteInstruction.mockRejectedValue(new Error(deleteMessage));
+    mocks.mutations.setInstructionEnabled.mockRejectedValue(new Error(toggleMessage));
+
+    const holder: { current: InstructionMutationsResult | null } = { current: null };
+    const { unmount } = await renderWithProviders(
+      createElement(InstructionMutationsProbe, { holder, organizationId: 'org-1' })
+    );
+    const expectAnnouncedFailure = async (run: () => Promise<unknown>, message: string) => {
+      await act(async () => {
+        await expect(run()).rejects.toThrow(message);
+      });
+    };
+
+    await expectAnnouncedFailure(
+      () =>
+        current(holder).createInstruction.mutateAsync({
+          profileId: 'profile-1',
+          name: 'rules',
+          content: '# Rules',
+        }),
+      createMessage
+    );
+    await expectAnnouncedFailure(
+      () =>
+        current(holder).updateInstruction.mutateAsync({
+          profileId: 'profile-1',
+          instructionId: 'inst-1',
+          name: 'renamed',
+          content: '# Updated',
+        }),
+      updateMessage
+    );
+    await expectAnnouncedFailure(
+      () =>
+        current(holder).deleteInstruction.mutateAsync({
+          profileId: 'profile-1',
+          instructionId: 'inst-1',
+        }),
+      deleteMessage
+    );
+    await expectAnnouncedFailure(
+      () =>
+        current(holder).setInstructionEnabled.mutateAsync({
+          profileId: 'profile-1',
+          instructionId: 'inst-1',
+          enabled: false,
+        }),
+      toggleMessage
+    );
+
+    expect(mocks.toastError).toHaveBeenCalledTimes(4);
+    expect(mocks.announceForAccessibility.mock.calls).toEqual([
+      [createMessage],
+      [updateMessage],
+      [deleteMessage],
+      [toggleMessage],
     ]);
     unmount();
   });

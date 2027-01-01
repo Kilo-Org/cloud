@@ -1,9 +1,9 @@
+import { jsonStringUtf8ByteLength } from '@kilocode/app-shared/cloud-agent';
 import { describe, expect, it } from 'vitest';
 import {
   boundIngestEvent,
   isWithinIngestEventLimit,
   jsonStringAppendByteLength,
-  jsonStringByteLength,
   MAX_INGEST_EVENT_BYTES,
   slimPersistedKilocodeEvent,
 } from './ingest-frame.js';
@@ -314,12 +314,12 @@ describe('jsonStringAppendByteLength', () => {
     ];
     for (const { initial, chunks } of cases) {
       let text = initial;
-      let bytes = jsonStringByteLength(text);
+      let bytes = jsonStringUtf8ByteLength(text);
       for (const chunk of chunks) {
         bytes += jsonStringAppendByteLength(text, chunk);
         text += chunk;
         const expected = new TextEncoder().encode(JSON.stringify(text)).byteLength;
-        expect(jsonStringByteLength(text)).toBe(expected);
+        expect(jsonStringUtf8ByteLength(text)).toBe(expected);
         expect(bytes).toBe(expected);
       }
     }

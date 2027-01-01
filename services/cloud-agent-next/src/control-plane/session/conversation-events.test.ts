@@ -1,14 +1,11 @@
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
+import { jsonStringUtf8ByteLength } from '@kilocode/app-shared/cloud-agent';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { KILO2_IDENTIFIER_MAX_LENGTH } from '@kilocode/session-ingest-contracts';
 import type { SandboxControlSessionEventInput } from '../../sandbox-session/sandbox-control-event.js';
-import {
-  jsonStringByteLength,
-  MAX_INGEST_EVENT_BYTES,
-  slimPersistedKilocodeEvent,
-} from '../../shared/ingest-frame.js';
+import { MAX_INGEST_EVENT_BYTES, slimPersistedKilocodeEvent } from '../../shared/ingest-frame.js';
 import {
   materializePreparationEvent,
   readLatestPreparationAttemptForMessage,
@@ -1889,7 +1886,7 @@ it('enforces the exact v1 part cap with escapes and a surrogate pair split acros
   const filler = 'a'.repeat(
     MAX_INGEST_EVENT_BYTES -
       (payloadBytes('') - 2) -
-      jsonStringByteLength(`${high}${low}${special}`)
+      jsonStringUtf8ByteLength(`${high}${low}${special}`)
   );
   const baseText = `${filler}${high}`;
   const nextText = `${filler}${high}${low}${special}`;

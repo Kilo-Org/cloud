@@ -118,13 +118,19 @@ describe('model preferences client', () => {
       'modelPreferences.get'
     );
     const request = firstRequest(seen);
-    expect(request.input).toBe('https://app.kilo.ai/api/trpc/modelPreferences.get');
-    expect(request.input).not.toContain('batch');
-    expect(Object.fromEntries(request.headers.entries())).toMatchObject({
-      accept: 'application/json',
+    expect({
+      acceptsJson: request.headers.get('accept') === 'application/json',
+      authorization: request.headers.get('authorization'),
+      hasBatch: request.input.includes('batch'),
+      hasOrgHeader: request.headers.has('x-kilocode-organizationid'),
+      input: request.input,
+    }).toStrictEqual({
+      acceptsJson: true,
       authorization: 'Bearer token-1',
+      hasBatch: false,
+      hasOrgHeader: false,
+      input: 'https://app.kilo.ai/api/trpc/modelPreferences.get',
     });
-    expect(request.headers.has('x-kilocode-organizationid')).toBe(false);
   });
 
   it('scopes org get via tRPC input and never sends the org header', async () => {

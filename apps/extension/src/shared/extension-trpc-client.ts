@@ -9,15 +9,25 @@ export type ExtensionTrpcClient = ReturnType<typeof createTRPCClient<MobileRoute
 
 const trimTrailingSlash = (value: string): string => value.replace(/\/+$/, '');
 
-/* tRPC's FetchEsque passes `signal: undefined` where DOM RequestInit allows only null. */
-type TrpcFetchInit =
-  | RequestInit
-  | {
-      readonly body?: BodyInit | null;
-      readonly headers?: HeadersInit;
-      readonly method?: string;
-      readonly signal?: AbortSignal | undefined;
-    };
+/* The tRPC FetchEsque passes `signal: undefined` where DOM RequestInit allows only null. */
+type TrpcFetchInit = Omit<RequestInit, 'signal'> & {
+  readonly signal?: AbortSignal | null | undefined;
+};
+
+const toFetchUrl = (input: RequestInfo | URL): string => {
+  if (input instanceof URL) {
+    return input.href;
+  }
+  return input instanceof Request ? input.url : input;
+};
+
+const toFetchInit = (init: TrpcFetchInit | undefined): RequestInit | undefined => {
+  if (init === undefined) {
+    return undefined;
+  }
+  const { signal, ...rest } = init;
+  return signal === undefined ? rest : { ...rest, signal };
+};
 
 /**
  * Creates a tRPC client scoped to the MobileRouter type, with one request per procedure so each
@@ -45,7 +55,7 @@ export const createExtensionTrpcClient = ({
           ? {}
           : {
               fetch: (input: RequestInfo | URL, init?: TrpcFetchInit) =>
-                Promise.resolve(fetch(String(input), init as RequestInit | undefined)),
+                Promise.resolve(fetch(toFetchUrl(input), toFetchInit(init))),
             }),
         headers: async ({ op }) => ({
           Accept: 'application/json',

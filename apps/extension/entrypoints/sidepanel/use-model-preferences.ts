@@ -76,7 +76,7 @@ export const useModelPreferences = ({
 
   const query = useQuery({
     enabled: enabled && auth.identity !== '',
-    queryFn: async ({ signal }) =>
+    queryFn: ({ signal }) =>
       fetchModelPreferences({
         credential,
         fetch: fetchFromWindow,

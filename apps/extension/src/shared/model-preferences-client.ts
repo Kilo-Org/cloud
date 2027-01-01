@@ -118,12 +118,7 @@ const runModelPreferencesRequest = async <Data>({
   }
 };
 
-const parseFavoritesData = (
-  data: unknown
-): {
-  favorites: string[];
-  lastSelected: ModelPreferencesLastSelected | null;
-} => {
+const parseFavoritesData = (data: unknown) => {
   const parsed = favoritesDataSchema.safeParse(data);
   if (!parsed.success) {
     throw new ModelPreferencesError('Model preferences response envelope was malformed', {

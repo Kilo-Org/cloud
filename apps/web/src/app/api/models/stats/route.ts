@@ -1,6 +1,7 @@
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import { captureException } from '@sentry/nextjs';
+import { EnkryptVerificationSchema } from '@kilocode/db/schema-types';
 import { publishEnkryptModelStats } from '@kilocode/web-shared/lib/model-stats/enkrypt-publication';
 import {
   getModelStatsSnapshot,
@@ -44,19 +45,14 @@ function buildResponse(snapshot: ModelStatsSnapshot, now: number): CachedRespons
   expireAt(snapshot.observedAt);
   expireAt(snapshot.observedAt + MODEL_STATS_CACHE_TTL_MS);
   for (const { stat, verification } of activeEntries) {
-    const benchmark = (stat.benchmarks as { enkrypt?: unknown } | null | undefined)?.enkrypt;
-    if (benchmark && typeof benchmark === 'object') {
-      expireAt(parseTimestamp((benchmark as { ingestedAt?: unknown }).ingestedAt));
-    }
-    if (verification && typeof verification === 'object') {
-      expireAt(parseTimestamp((verification as { checkedAt?: unknown }).checkedAt));
-    }
+    const benchmark = stat.benchmarks?.enkrypt;
+    if (benchmark) expireAt(parseTimestamp(benchmark.ingestedAt));
+    const verified = EnkryptVerificationSchema.safeParse(verification);
+    if (verified.success) expireAt(parseTimestamp(verified.data.checkedAt));
   }
   for (const model of published) {
-    const benchmark = (model.benchmarks as { enkrypt?: unknown } | null | undefined)?.enkrypt;
-    if (benchmark && typeof benchmark === 'object') {
-      expireAt(parseTimestamp((benchmark as { staleAfter?: unknown }).staleAfter));
-    }
+    const benchmark = model.benchmarks?.enkrypt;
+    if (benchmark) expireAt(parseTimestamp(benchmark.staleAfter));
   }
 
   return { validFrom: now, validUntil, body };

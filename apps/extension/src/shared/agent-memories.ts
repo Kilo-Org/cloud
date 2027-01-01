@@ -69,39 +69,32 @@ export interface PendingAgentMemoryDraft {
   truncated?: boolean | undefined;
 }
 
+const memoryFields = {
+  createdAt: z.number(),
+  note: z.string().max(MAX_MEMORY_NOTE_LENGTH).optional(),
+  pageTitle: z.string().transform(sanitizeMemoryPageTitle),
+  pageUrl: z.string(),
+  text: z.string(),
+  truncated: z.boolean().optional(),
+};
+
 export const agentMemorySchema = z
   .object({
-    createdAt: z.number(),
     id: z.string().min(1),
-    note: z.string().max(MAX_MEMORY_NOTE_LENGTH).optional(),
-    pageTitle: z.string().transform(sanitizeMemoryPageTitle),
-    pageUrl: z.string(),
-    text: z.string(),
-    truncated: z.boolean().optional(),
+    ...memoryFields,
   })
   .strip();
 
-export const agentMemoryInputSchema = z
-  .object({
-    createdAt: z.number(),
-    note: z.string().max(MAX_MEMORY_NOTE_LENGTH).optional(),
-    pageTitle: z.string().transform(sanitizeMemoryPageTitle),
-    pageUrl: z.string(),
-    text: z.string(),
-    truncated: z.boolean().optional(),
-  })
-  .strip();
+export const agentMemoryInputSchema = z.object(memoryFields).strip();
 
 export const storedAgentMemoriesSchema = z.array(z.unknown());
 
-export const pendingAgentMemoryDraftSchema = z
+export const pendingAgentMemoryDraftSchema = z.object(memoryFields).strip();
+
+export const agentMemoryToolArgsSchema = z
   .object({
-    createdAt: z.number(),
-    note: z.string().max(MAX_MEMORY_NOTE_LENGTH).optional(),
-    pageTitle: z.string().transform(sanitizeMemoryPageTitle),
-    pageUrl: z.string(),
-    text: z.string(),
-    truncated: z.boolean().optional(),
+    note: memoryFields.note,
+    text: z.string().max(MAX_MEMORY_TEXT_LENGTH),
   })
   .strip();
 

@@ -21,7 +21,7 @@ import type {
   WaitForNavigationOptions,
   WorkflowRunResult,
 } from '@/src/shared/agent-workflow-runner';
-import { sanitizeMemoryPageTitle } from '@/src/shared/agent-memories';
+import { agentMemoryToolArgsSchema, sanitizeMemoryPageTitle } from '@/src/shared/agent-memories';
 import { sanitizeTabContextUrl } from '@/src/shared/tab-context-sanitize';
 import type { ApprovalDraft, ApprovalKind, ApprovalOutcome } from './pending-approval';
 
@@ -87,11 +87,6 @@ const runWorkflowArgsSchema = z.object({
 
 const deleteWorkflowArgsSchema = z.object({
   workflowId: z.string(),
-});
-
-const saveMemoryArgsSchema = z.object({
-  note: z.string().max(200).optional(),
-  text: z.string().max(8000),
 });
 
 // The runs toggle is a permission the model reads through the save result's nextStep.
@@ -567,7 +562,7 @@ const executeSaveMemory = async (
   toolCall: WorkflowToolCallEvent,
   ctx: WorkflowToolContext
 ): Promise<EvalTabResult> => {
-  const parsed = saveMemoryArgsSchema.safeParse(toolCall.arguments);
+  const parsed = agentMemoryToolArgsSchema.safeParse(toolCall.arguments);
   if (!parsed.success) {
     return { error: formatArgsError('save_memory', parsed.error), ok: false };
   }

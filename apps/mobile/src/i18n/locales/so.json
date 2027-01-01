@@ -1385,7 +1385,10 @@
       "cancelReasonBitbucketReviewerDisabled": "Code Reviewer waa la damiyay Bitbucket, sidaa darteed dib-u-eegistan waa la joojiyay. Mar kale dami, kadibna dib-u-eegista mar kale samee.",
       "cancelReasonBitbucketPullRequestChanged": "Codsiga jiidista (pull request) ee Bitbucket ayaa isbedelay, sidaa darteed dib-u-eegistan waxaa lagu beddelay mid cusub.",
       "cancelReasonCancelled": "Dib-u-eegistan waa la joojiyay.",
-      "cancelReasonInterrupted": "Dib-u-eegistan ayaa la gooyay."
+      "cancelReasonInterrupted": "Dib-u-eegistan ayaa la gooyay.",
+      "gitlabCredentialRejected": "GitLab waxay diiday aqoonsiga xiriirka intii dib-u-eegistan la diyaarinayay.",
+      "selectAttempt": "Dooro isku day",
+      "attemptNumber": "Isku day {{number}}"
     },
     "reviewMemory": {
       "title": "Xusuusta dib-u-eegista",
@@ -1687,6 +1690,47 @@
       "disconnectTitle": "Ma ka gooyaa Bitbucket?",
       "disconnectMessage": "Kilo waxay joojin doontaa dib-u-eegista codsiyada pull ee Bitbucket ee ururkan. Waad mar kale ku xiriiri kartaa wakhti kasta.",
       "disconnectFailed": "Lama ka gooyn karin Bitbucket. Mar kale isku day."
+    },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "Webhook-ka la maamulo si otomaatig ah lama saari karin; ka tirtir GitLab ama webhooks-ka dib u cusboonaysii.",
+      "followUp": "Hagaaji gelitaanka ama dejinta mashruuca ee GitLab, kadibna mar kale dooro oo kaydi.",
+      "toast_other": "Dib-u-eegaha koodhka waa la shiday; {{count}} kayd ayaa la damiyay. Dib u eeg faahfaahinta hoose.",
+      "title_other": "{{count}} kayd ayaa la damiyay intii la shidayay Dib-u-eegaha Koodhka",
+      "description_one": "Dib-u-eegaha Koodhka waa loo shiday kaydadkaaga kale ee la doortay. Kaydka hoose lama habayn karin waana laga saaray doorashadaada:",
+      "description_other": "Dib-u-eegaha Koodhka waa loo shiday kaydadkaaga kale ee la doortay. Kaydadka hoose lama habayn karin waana laga saaray doorashadaada:",
+      "toast_one": "Dib-u-eegaha Koodhka waa la shiday; {{count}} kayd ayaa la damiyay. Dib u eeg faahfaahinta hoose.",
+      "title_one": "{{count}} kayd ayaa la damiyay markii la shidayay Dib-u-eegaha Koodhka"
+    },
+    "compute": {
+      "description": "Dooro mashiinka ay dib-u-eegis koodh kastaa ku shaqeeyo. $t(organization.auditLog.detail.dataCollection.followSetting) waxay isticmaashaa xisaabinta gaarka ah ee dib-u-eegista.",
+      "kiloDefaultDescription": "Kombiyuutarka gaarka ah ee dib-u-eegista",
+      "rowTitle": "Qoondaynta",
+      "rowLabel": "Kombiyuutar: {{value}}",
+      "savedUnavailable": "Qoondaynta xisaabeed ee la kaydiyay lama heli karo. Dooro caadiga Kilo ama ikhtiyaar kale.",
+      "loadFailed": "Lama soo dejin karin ikhtiyaarada kombiyuutarka.",
+      "reason": {
+        "kiloHosted": "Cabbirada konteynarka ee ay Kilo martigeliso lama heli karo dib-u-eegista koodhka. Dooro Kilo caadiga ah ama qoondayn BYOC ah.",
+        "unsupportedProvider": "Bixiyahan kombiyuutarka lama heli karo dib-u-eegista koodhka. Dooro Kilo caadiga ah ama qoondayn BYOC ah oo la taageero.",
+        "disabled": "Doorashada kombiyuutarka kuma shidna ururkan.",
+        "notOffered": "Qoondayntan kombiyuutarka lama bixinayo mar dambe."
+      }
+    },
+    "computeNotice": {
+      "fallbackTitle": "Xisaabinta la doortay lama heli karo",
+      "fallbackDefaultReason": "Qoondaynta xisaabinta ee la doortay lama heli karo.",
+      "fallbackRunsOnDefault": "Dib-u-eegisyada koodhka waxay ku shaqeeyaan xisaabinta caadiga ah ee Kilo.",
+      "byocTitle": "Dib-u-eegisyada koodhka waxay isticmaalaan xisaabinta daruurtaada",
+      "byocDescription": "Dib-u-eegis koodh kastaa wuxuu ku shaqeeyaa {{compute}}. Bixiyahaaga daruurta wuxuu xisaabintaas ku dalacaa akoonkaaga; dhibcaha Kilo waxay daboolaan isticmaalka moodelka oo keliya.",
+      "errorTitle": "Qiimaha Cloud Agent lama heli karo",
+      "errorDescription": "Dib-u-eegisyada koodhka waxay isticmaalaan Cloud Agents. Ma xaqiijin karin biilka xisaabinta akoonkan.",
+      "policyTitle": "Xisaabinta dib-u-eegista koodhka",
+      "policyIncluded": "Ku jira",
+      "policyRollout": "Lacag la'aan (soo-saarid)",
+      "policyUnavailable": "Looma heli karo dib-u-eegista koodhka",
+      "paidTitle": "Dib-u-eegisyada koodhka waxay isticmaalaan Cloud Agents lacag ah",
+      "paidDescription": "Dib-u-eegis koodh kastaa wuxuu isticmaalaa xisaabinta Cloud Agent, oo ah kheyraad lacag ah.",
+      "paidUsage": "Isticmaalka xisaabinta: {{rate}}. Kharashaadka xisaabinta waxaa lagu dalacaa dhibcahaaga Kilo, oo ka duwan isticmaalka moodelka.",
+      "priceUnavailable": "Qiimaha lama heli karo"
     }
   },
   "securityAgent": {
@@ -2452,7 +2496,10 @@
       "eligibilityLimitedTitle": "Moodeelada bilaashka ah way diyaar yihiin",
       "eligibilityLimitedDescription": "Hadhaagaaga waa {{balance}}. Cloud Agent wuxuu u baahan yahay ugu yaraan {{minimum}} si uu u isticmaalo dhammaan moodeelada; moodeelada bilaashka ah iyo kuwa key-gaaga adigu keenayo weli way diyaar yihiin.",
       "limitedAccessModelBlocked": "Moodeelka la doortay wuxuu u baahan yahay lacagta isticmaalka. Dooro moodeel bilaash ah ama BYOK si aad u bilowdo.",
-      "limitedAccessPinnedModelBlocked": "Wakiilkani wuxuu isticmaalaa moodeel lacag ah. Dooro moodeel bilaash ah ama BYOK ama wakiil kale si aad u bilowdo."
+      "limitedAccessPinnedModelBlocked": "Wakiilkani wuxuu isticmaalaa moodeel lacag ah. Dooro moodeel bilaash ah ama BYOK ama wakiil kale si aad u bilowdo.",
+      "githubIdentityHintBody": "U diiwaangeliso sida adiga laftaada halkii Kilo bot.",
+      "githubIdentityHintConnect": "Deji aqoonsiga",
+      "githubIdentityHintDismiss": "Iska dhaaf tilmaanta aqoonsiga"
     },
     "environment": {
       "loadingEnvironments": "Deegaannada waa la soo rarayaa",
@@ -3933,7 +3980,15 @@
         "mcp": "Isticmaal MCP",
         "read": "Akhri faylasha"
       },
-      "whenToUseLabel": "Goorta la isticmaalo qaabkan"
+      "whenToUseLabel": "Goorta la isticmaalo qaabkan",
+      "builtInLockedHint": "Qaababka lagu dhex dhisay waxay haystaan magacooda iyo aqoonsigooda.",
+      "builtInSection": "Qaababka lagu dhex dhisay",
+      "customSection": "Qaababka ururka ee gaarka ah",
+      "revertAction": "Ku celi caadiga",
+      "revertMessage": "Dejinta lagu dhex dhisay waxay u soo noqonaysaa qof kasta oo ururkan ku jira. Jidka gaarka ah waa la ilaaliyay.",
+      "revertTitle": "Ma celinayaa qaabkan?",
+      "statusDefault": "Caadi lagu dhex dhisay",
+      "statusOverridden": "La beddelay"
     },
     "groups": {
       "create": "Koox cusub",
@@ -5081,7 +5136,8 @@
     "metadataFailureProvider": "khaladka bixiyaha",
     "metadataFailureTool": "khaladka qalabka",
     "metadataStopped": "Wareeggii ugu dambeeyay waa la joojiyay",
-    "metadataFailureOther": "khalad aan la cayimin"
+    "metadataFailureOther": "khalad aan la cayimin",
+    "capped": "Waxaa la muujinayaa warbixinnada ugu dambeeyay."
   },
   "systemSearch": {
     "couldNotOpenResult": "Natiijadan raadinta lama furi karin"
@@ -5247,6 +5303,7 @@
     "triggers": {
       "title": "Kiciyeyaal iyo wicitaanno web",
       "subtitle": "Otomaatig u samee socodka Cloud Agent ee ka imanaya wicitaan web ama jadwal.",
+      "capped": "Waxaa la muujinayaa kiciyeyaal ugu dambeeyay.",
       "new": "Kiciye cusub",
       "create": "Samee kiciye",
       "emptyTitle": "Weli kiciyeyaal ma jiraan",
@@ -5327,7 +5384,28 @@
       },
       "skipIfRunning": "Ka bood haddii socod hore uu weli socdo",
       "skipIfRunningDescriptionWebhook": "Codsiyada wicitaanka web waa la xaqiijiyaa oo la boodaa inta socodku socdo.",
-      "skipIfRunningDescriptionScheduled": "Socodyada jadwalaysan waa la boodaa ilaa socodka hadda uu dhammaado."
+      "skipIfRunningDescriptionScheduled": "Socodyada jadwalaysan waa la boodaa ilaa socodka hadda uu dhammaado.",
+      "sandboxHelp": "Otomaatig wuxuu isticmaalaa kaydkaaga Cloud Agent iyo dhaqanka ururka. Doorashada Sandbox waxay saameyn kartaa kharashyada Compute-ka.",
+      "sandboxLoading": "Ikhtiyaarada Sandbox-ka ayaa soo shubaya...",
+      "sandboxLoadFailed": "Ikhtiyaarada Sandbox-ka lama soo shubi karin. Ku celi si aad u beddesho Sandbox-ka, ama dooro Otomaatig.",
+      "sandboxUnavailableSaved": "Sandbox-ka la kaydiyay hadda lama soo bandhigo. Waa la hayaa ilaa aad doorato Sandbox kale ama Otomaatig.",
+      "sandboxUnavailableSelected": "Sandbox-ka la doortay lama heli karo. Dooro Sandbox kale ama Otomaatig.",
+      "sandboxRetry": "Ku celi ikhtiyaarada Sandbox-ka",
+      "sandboxDedicatedLegacy": "Standard gaar ah (dugsi hore)",
+      "sandboxUnavailableSuffix": "(lama heli karo)"
+    },
+    "environments": {
+      "title": "Deegaannada Cloud Agent",
+      "subtitle": "Maamul deegaannada kaydka ee fadhiyada Cloud Agent.",
+      "new": "Deegaan cusub",
+      "create": "Samee deegaan",
+      "editA11y": "Beddeli {{name}}",
+      "deleteA11y": "Tirtir {{name}}",
+      "emptyTitle": "Weli deegaanno ma jiraan",
+      "emptyDescription": "Samee deegaan si aad ugu dib u isticmaasho habaynta, doorsoomayaasha iyo sirta fadhiyada Cloud Agent oo dhan.",
+      "deleteMessage": "Fadhiyada Cloud Agent ma isticmaali doonaan {{name}} mar dambe. Tan dib looma noqon karo.",
+      "webTitle": "Tifaftireha deegaanka",
+      "webDescription": "Samee oo beddel deegaannada dejinta Cloud Agent ee web-ka."
     }
   },
   "sessionShare": {
@@ -5456,7 +5534,28 @@
     "autoRoutingModeDescription": "Dooro Saxnaanta ugu wanaagsan dollarka, Saxnaanta ugu wanaagsan, ama Ugu jaban, ama qaado habka xubin kasta.",
     "customRoutersTitle": "Jiheeyayaal gaar ah",
     "customRoutersDescription": "U jihee codsiyada koox moodeello ah oo aad dooratay, oo leh xaaladda gelitaanka iyo horumarka benchmark-ga.",
-    "openAutoRouting": "Fur jiheynta otomaatigga ah"
+    "openAutoRouting": "Fur jiheynta otomaatigga ah",
+    "enableNewModels": "Shid moodeellada cusub si caadi ah",
+    "enableNewModelsNote": "Xubnuhu waxay isticmaali karaan moodeellada cusub isla marka uu bixiye la oggolaaday bixiyo.",
+    "disableNewModelsNote": "Moodeellada cusub waxay ahaanayaan kuwa la damiyay ilaa maamule uu ka shido bogga Moodeellada. Moodeel kasta oo cusub waxaa lagu taxay diiwaanka hubinta.",
+    "newModelsAutoTierRefusal": "Beddel heer kasta oo Organization Auto ah oo loo isticmaalo jid ama dib-u-noqosho ka hor intaadan damin moodeellada cusub si caadi ah.",
+    "providersFilteredEmpty": "Ma jiraan bixiyeyaal u dhigma filtarradan.",
+    "providerFiltersTitle": "Filtarrada bixiyeyaasha",
+    "providerFiltersOpen": "Filtarrada",
+    "providerFilterNoTraining": "Tababar la'aan",
+    "providerFilterZdr": "Kaydinta xogta eber (ZDR)",
+    "providerFilterReported": "La soo sheegay",
+    "providerFilterNotGuaranteed": "Lama dammaanad qaadayo",
+    "providerFilterLocation": "Xarunta",
+    "providerFilterLocationEmpty": "Macluumaad xarunta lama heli karo.",
+    "providerFilterChipNoTraining": "Tababar la'aan: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "Goobta: {{value}}",
+    "providerFilterRemove": "Ka saar {{filter}}",
+    "providerMetadataError": "Faahfaahinta bixiyaha lama soo dejisan karin.",
+    "providerMetadataErrorDescription": "Isku day mar kale si aad u aragto calaamadaha siyaasadda iyo filtarrada xarunta.",
+    "providerBadgeSafetyOnly": "Badbaado oo keliya",
+    "providerBadgeByokRequired": "BYOK waa loo baahan yahay"
   },
   "settingsSearch": {
     "placeholder": "Raadinta dookhyada",
@@ -5489,7 +5588,14 @@
     "billingDateRenewsAt": "Wuu cusboonaysiin doonaa",
     "attentionPastDue": "Lacag-bixinta waa in dib loo soo celiyaa ka hor {{date}}.",
     "attentionPendingCancellation": "Helitaanku wuu sii firfircoon yahay ilaa {{date}}.",
-    "staleRefresh": "Lama cusboonaysiin karin Qorshayaashaada Koodhaynta."
+    "staleRefresh": "Lama cusboonaysiin karin Qorshayaashaada Koodhaynta.",
+    "cancelDialogTitle": "Jooji {{plan}}?",
+    "cancelDialogMessage": "Is-diiwaangelintaada {{plan}} waxay sii firfircoon tahay ilaa {{date}}. Waqtigaas, lacag-bixintu way istaagtaa, Kilo waxay tirtirtaa furaha {{provider}} ee rakiban haddii aadan beddelin, waxayna baajisaa aqoonsiga loo bixiyay is-diiwaangelintan.",
+    "cancelAtPeriodEnd": "Jooji dhammaadka muddada",
+    "keepSubscription": "Hayso is-diiwaangelinta",
+    "cancelled": "Is-diiwaangelinta Qorshaha Koodhaynta waxay joojin doontaa dhammaadka muddada",
+    "detailEmptyTitle": "Is-diiwaangelinta lama helin",
+    "detailEmptyDescription": "Is-diiwaangelintan Qorshaha Koodhaynta mar dambe lama heli karo."
   },
   "ssh": {
     "title": "SSH",
@@ -5865,7 +5971,9 @@
     "allOptions": "Arag dhammaan ikhtiyaarada rakibidda"
   },
   "personalRequestLogs": {
+    "loadErrorMessage": "Diiwaannada codsiga lama soo rari karin.",
     "entrySubtitle": "Codsiyadaada gateway-ka gaarka ah",
+    "loadErrorTitle": "Diiwaannada codsiyada lama soo rari karin",
     "permissionDenied": "Ma haysatid ogolaansho aad ku akhrido diiwaannada codsiyadaada.",
     "detailTitle": "Faahfaahinta codsiga",
     "detail": {
@@ -5875,7 +5983,6 @@
       "userAgent": "Wakiilka isticmaalaha",
       "timestamp": "Timestamp-ka",
       "requestId": "Aqoonsiga codsiga"
-    },
-    "loadErrorTitle": "Diiwaannada codsiyada lama soo rari karin"
+    }
   }
 }

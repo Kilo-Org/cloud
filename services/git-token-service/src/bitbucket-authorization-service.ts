@@ -98,7 +98,7 @@ export type ActiveAuthorization = {
 const BITBUCKET_OAUTH_TOKEN_TIMEOUT_MS = 10_000;
 
 type BitbucketRefreshOutcome =
-  | { status: 'available'; authorization: ActiveAuthorization }
+  | { status: 'available'; authorization: ActiveAuthorization; accessToken?: string }
   | Exclude<BitbucketAuthorizationResult, { status: 'available' }>;
 
 type CredentialKind = 'access' | 'refresh';
@@ -124,6 +124,13 @@ type BitbucketRefreshInputs = {
   clientSecret: string;
   refreshToken: string;
 };
+
+type BitbucketClientCredentials = { clientId: string; clientSecret: string };
+
+type ResolvedBitbucketClientCredentials =
+  | { status: 'resolved'; credentials: BitbucketClientCredentials | null }
+  | { status: 'failed'; error: unknown }
+  | { status: 'deferred' };
 
 type BitbucketProviderRefreshResult =
   | {
@@ -406,6 +413,15 @@ export class BitbucketAuthorizationService {
       const refreshed = await this.refreshWithLock(db, authorization, minimumValidityMs);
       if (refreshed.status !== 'available') return refreshed;
       authorization = refreshed.authorization;
+      if (refreshed.accessToken !== undefined) {
+        return {
+          status: 'available',
+          token: refreshed.accessToken,
+          integrationId: authorization.integrationId,
+          credentialId: authorization.credential.id,
+          workspace: authorization.workspace,
+        };
+      }
     }
 
     const decrypted = await this.decryptCredential(authorization, 'access');
@@ -499,9 +515,32 @@ export class BitbucketAuthorizationService {
     ]);
     if (!writer) return { status: 'temporarily_unavailable' };
     try {
+      const credentials: ResolvedBitbucketClientCredentials =
+        refreshToken.status === 'available' && refreshToken.token
+          ? await readGitTokenServiceSecret(this.env, 'BITBUCKET_CLIENT_SECRET', this.ctx).then(
+              (clientSecret): ResolvedBitbucketClientCredentials => {
+                const clientId = this.env.BITBUCKET_CLIENT_ID;
+                return {
+                  status: 'resolved',
+                  credentials: clientId && clientSecret ? { clientId, clientSecret } : null,
+                };
+              },
+              (error: unknown): ResolvedBitbucketClientCredentials => ({
+                status: 'failed',
+                error,
+              })
+            )
+          : { status: 'deferred' };
       const attemptId = newRefreshLeaseAttemptId();
       const decision = await db.transaction(tx =>
-        this.readRefreshDecision(tx, candidate, attemptId, minimumValidityMs, refreshToken)
+        this.readRefreshDecision(
+          tx,
+          candidate,
+          attemptId,
+          minimumValidityMs,
+          refreshToken,
+          credentials
+        )
       );
       if (decision.status !== 'refresh') return decision;
       const refreshed = await this.requestRefreshToken(decision.inputs);
@@ -539,7 +578,8 @@ export class BitbucketAuthorizationService {
     candidate: ActiveAuthorization,
     attemptId: string,
     minimumValidityMs: number,
-    decryptedRefresh: DecryptedCredential
+    decryptedRefresh: DecryptedCredential,
+    resolvedCredentials: ResolvedBitbucketClientCredentials
   ): Promise<{ status: 'refresh'; inputs: BitbucketRefreshInputs } | BitbucketRefreshOutcome> {
     const lease = {
       kind: 'platform-oauth-credential' as const,
@@ -551,6 +591,9 @@ export class BitbucketAuthorizationService {
       return { status: 'reconnect_required' };
     }
     if (!this.needsRefresh(loaded.authorization, candidate, minimumValidityMs)) return loaded;
+    if (resolvedCredentials.status === 'resolved' && !resolvedCredentials.credentials) {
+      return { status: 'temporarily_unavailable' };
+    }
 
     // Only the attempt that holds the exchange lease may use the refresh token:
     // a second concurrent exchange would make one of the two attempts look like
@@ -595,19 +638,21 @@ export class BitbucketAuthorizationService {
         ? decryptedRefresh
         : { status: 'reconnect_required' };
     }
-    const clientId = this.env.BITBUCKET_CLIENT_ID;
-    const clientSecret = await readGitTokenServiceSecret(
-      this.env,
-      'BITBUCKET_CLIENT_SECRET',
-      this.ctx
-    );
-    if (!clientId || !clientSecret) {
+    if (resolvedCredentials.status === 'failed') {
+      await releaseRefreshLease(tx, { ...lease, attemptId });
+      throw resolvedCredentials.error;
+    }
+    if (resolvedCredentials.status !== 'resolved' || !resolvedCredentials.credentials) {
       await releaseRefreshLease(tx, { ...lease, attemptId });
       return { status: 'temporarily_unavailable' };
     }
     return {
       status: 'refresh',
-      inputs: { clientId, clientSecret, refreshToken: decryptedRefresh.token },
+      inputs: {
+        clientId: resolvedCredentials.credentials.clientId,
+        clientSecret: resolvedCredentials.credentials.clientSecret,
+        refreshToken: decryptedRefresh.token,
+      },
     };
   }
 
@@ -788,6 +833,7 @@ export class BitbucketAuthorizationService {
     return {
       status: 'available',
       authorization: { ...authorization, credential: credential.data, scopes: refreshed.scopes },
+      accessToken: refreshed.accessToken,
     };
   }
 

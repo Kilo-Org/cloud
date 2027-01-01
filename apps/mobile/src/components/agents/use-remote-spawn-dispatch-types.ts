@@ -58,6 +58,13 @@ export type UseRemoteSpawnDispatchArgs = {
    */
   instanceList: InstancePickerInstance[];
   /**
+   * When the cached `instanceList` was last fetched (`dataUpdatedAt` from the
+   * route's `listInstances` query). Within the query's stale window a cached
+   * list that resolves the selection skips the pre-spawn refetch. Omitted or
+   * `0` counts as unknown freshness and always refetches.
+   */
+  instancesDataUpdatedAt?: number;
+  /**
    * Relative launch folder for the new remote session (`""` means the CLI's
    * own launch directory). Omitted from the wire when empty (undefined).
    */

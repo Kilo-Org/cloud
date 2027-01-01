@@ -7,10 +7,12 @@ import {
   useQuery,
   useQueryClient,
 } from '@tanstack/react-query';
-import { useCallback } from 'react';
+import { useCallback, useMemo } from 'react';
 import { toast } from 'sonner-native';
 
 import { i18n } from '@/i18n';
+import { announceForA11y } from '@/lib/a11y/announce';
+import { announcingToast } from '@/lib/a11y/announcing-toast';
 import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { isSignOutActive } from '@/lib/auth/sign-out-state';
 import {
@@ -54,6 +56,9 @@ export type TodoInvalidationTarget =
       archivedChanged: boolean;
       emojiChanged: boolean;
       gitUrlChanged: boolean;
+      modeChanged: boolean;
+      modelChanged: boolean;
+      variantChanged: boolean;
     }
   | { kind: 'lists.move'; organizationId: string | null }
   | { kind: 'lists.delete'; organizationId: string | null; listId: string }
@@ -85,7 +90,7 @@ const heldDeletes = new Set<string>();
 export type MutationFailureReporter = (error: { message: string }) => void;
 
 function showMutationError(error: unknown) {
-  toast.error(knownServerErrorMessage(error) ?? i18n.t('common.somethingWentWrong'));
+  announcingToast.error(knownServerErrorMessage(error) ?? i18n.t('common.somethingWentWrong'));
 }
 
 /**
@@ -127,7 +132,15 @@ export async function invalidateTodoQueries(
       if (target.nameChanged) {
         add(trpc.todos.items.forSession.pathFilter());
       }
-      if (target.nameChanged || target.archivedChanged || target.emojiChanged) {
+      if (
+        target.nameChanged ||
+        target.archivedChanged ||
+        target.emojiChanged ||
+        target.gitUrlChanged ||
+        target.modeChanged ||
+        target.modelChanged ||
+        target.variantChanged
+      ) {
         addUpNext();
       }
       if (target.nameChanged || target.archivedChanged || target.gitUrlChanged) {
@@ -449,6 +462,15 @@ export function useTodoListMutations(
             gitUrlChanged:
               input.gitUrl !== undefined &&
               (existing === undefined || input.gitUrl !== existing.gitUrl),
+            modeChanged:
+              input.mode !== undefined &&
+              (existing === undefined || input.mode !== (existing.mode ?? null)),
+            modelChanged:
+              input.model !== undefined &&
+              (existing === undefined || input.model !== (existing.model ?? null)),
+            variantChanged:
+              input.variant !== undefined &&
+              (existing === undefined || input.variant !== (existing.variant ?? null)),
           };
         }
       )
@@ -514,7 +536,7 @@ export function useTodoCandidates(sessionId: string, enabled: boolean) {
 export function useTodoItemMutations(listId: string) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
-  const itemsKey = trpc.todos.items.list.queryKey({ listId });
+  const itemsKey = useMemo(() => trpc.todos.items.list.queryKey({ listId }), [trpc, listId]);
   const optimistic = useOptimisticArray<TodoItem>(itemsKey);
   const reconcile = (
     invalidationTarget: (input: { id: string; sessionId: string }) => TodoInvalidationTarget
@@ -709,10 +731,13 @@ export function useTodoItemMutations(listId: string) {
         settled = true;
         void commit();
       }, TODO_UNDO_WINDOW_MS);
-      toast(i18n.t('todos.item.deleted'), {
+      const deletedMessage = i18n.t('todos.item.deleted');
+      const undoLabel = i18n.t('todos.item.undo');
+      announceForA11y([deletedMessage, undoLabel].join('. '));
+      toast(deletedMessage, {
         duration: TODO_UNDO_WINDOW_MS,
         action: {
-          label: i18n.t('todos.item.undo'),
+          label: undoLabel,
           onClick: () => {
             if (settled) {
               return;
@@ -730,3 +755,5 @@ export function useTodoItemMutations(listId: string) {
 
   return { create, update, move, linkSession, unlinkSession, removeWithUndo };
 }
+
+export type TodoItemMutations = ReturnType<typeof useTodoItemMutations>;

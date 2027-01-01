@@ -1,4 +1,4 @@
-import { type RefObject } from 'react';
+import { type ReactNode, type RefObject } from 'react';
 
 import {
   type NewSessionRepository,
@@ -114,6 +114,11 @@ export type NewSessionConfigureFormProps = {
   selectedRepo: string;
   /** The route's organization scope; `undefined` is a personal session. */
   organizationId: string | undefined;
+  /**
+   * The GitHub identity hint rendered under the repository field, built by the
+   * screen body so its state and queries stay out of the repository section.
+   */
+  githubIdentityHint?: ReactNode;
   // Environment profile (Cloud Agent only).
   profile: EffectiveAgentProfile | null;
   isProfileLoading: boolean;

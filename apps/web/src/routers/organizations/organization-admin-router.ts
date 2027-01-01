@@ -15,7 +15,10 @@ import {
 import { reconcileCreditExpirationsInTransaction } from '@kilocode/db/credit-expiration';
 import { resolvePaidCreditPolicy } from '@kilocode/web-shared/lib/paidCreditPolicy';
 import { getPaidCreditTerms } from '@kilocode/web-shared/lib/paidCreditPolicy.server';
-import { retireCreditBalance } from '@kilocode/web-shared/lib/creditAdjustments';
+import {
+  retireCreditBalance,
+  updatePromotionalCreditExpiry,
+} from '@kilocode/web-shared/lib/creditAdjustments';
 import { recordRefundDebtRepayment } from '@kilocode/db/credit-refund-repayments';
 import {
   organizations,
@@ -51,8 +54,11 @@ import { alias } from 'drizzle-orm/pg-core';
 import type { PgColumn } from 'drizzle-orm/pg-core';
 import * as z from 'zod';
 import {
+  KILO_PASS_CADENCES,
   KILO_PASS_ORG_AGREEMENT_STATES,
   KILO_PASS_ORG_PROCESSING_CONDITIONS,
+  KILO_PASS_TIERS,
+  getKiloPassTierDisplayName,
 } from '@kilocode/app-shared/commerce';
 import {
   AdminCreditTransactionSchema,
@@ -72,12 +78,10 @@ import {
   clearOrganizationMembershipRemoval,
   lockOrganizationMembershipMutation,
   markOrganizationAsDeleted,
-  mutateOrganizationSettings,
 } from '@kilocode/web-shared/lib/organizations/organizations';
 import {
   OrganizationPlanSchema,
   OrganizationRoleSchema,
-  type OrganizationPlan,
 } from '@kilocode/web-shared/lib/organizations/organization-types';
 import { OrganizationIdInputSchema } from '@kilocode/web-shared/routers/organizations/utils';
 import {
@@ -89,10 +93,10 @@ import {
 } from '@kilocode/app-shared/organizations';
 import { isSeatConsumingRoleSql } from '@kilocode/web-shared/lib/organizations/seat-roles';
 import { invalidateOrganizationEntitlementCache } from '@kilocode/web-shared/lib/organizations/organization-entitlement-cache';
+import { invalidateProfileRedirectPathCache } from '@kilocode/web-shared/lib/organizations/profile-redirect-path-cache';
 import { invalidateOrganizationSsoPolicyCache } from '@kilocode/web-shared/lib/organizations/organization-sso-policy-cache';
 import { invalidateCreditCategoryStatsCache } from '@/lib/admin/credit-category-stats';
 import { hasVisibleText } from '@kilocode/app-shared/text';
-import { KILO_PASS_TIERS, getKiloPassTierDisplayName } from '@kilocode/app-shared/commerce';
 import {
   getOrCreateStripeCustomerIdForOrganization,
   syncOrganizationStripeRootMetadata,
@@ -120,6 +124,7 @@ import {
   recordAdminAction,
   setAdminAuditTarget,
 } from '@kilocode/web-shared/lib/admin/admin-action-audit';
+import { redactEmailAddressesInAuditText } from '@kilocode/web-shared/lib/redact-email-addresses-in-text';
 import { getAdminCreditTransactionsForOrganization } from '@kilocode/web-shared/lib/creditTransactions';
 import {
   assertOrganizationHierarchyChangeAllowed,
@@ -240,6 +245,15 @@ const UpdateGitHubEgressEnabledInputSchema = OrganizationIdInputSchema.extend({
   github_egress_enabled: z.boolean(),
 });
 
+// Shared preference order for an organization's Kilo Pass agreements: prefer
+// non-ended agreements, then newest created_at. The CASE key is not satisfied
+// by IDX_kilo_pass_org_agreements_parent_created, so the summary lookup sorts
+// only the owning organization's (typically small) agreement history.
+const kiloPassAgreementOrder: SQL[] = [
+  sql`CASE WHEN ${kilo_pass_org_agreements.state} = 'ended' THEN 1 ELSE 0 END`,
+  desc(kilo_pass_org_agreements.created_at),
+];
+
 const AdminOrganizationDetailsSchema = z.object({
   id: z.string(),
   name: z.string(),
@@ -264,7 +278,7 @@ const ClearKiloPassPaymentReviewInputSchema = OrganizationIdInputSchema.extend({
   reason: z.string().trim().min(3).max(500),
 });
 
-const AdminOrganizationKiloPassSummarySchema = z.object({
+export const AdminOrganizationKiloPassSummarySchema = z.object({
   managedByOrganization: z.object({ id: z.uuid(), name: z.string() }),
   agreement: z
     .object({
@@ -272,7 +286,7 @@ const AdminOrganizationKiloPassSummarySchema = z.object({
       processingCondition: z.enum(KILO_PASS_ORG_PROCESSING_CONDITIONS),
       tier: z.enum(KILO_PASS_TIERS),
       tierName: z.string().min(1),
-      cadence: z.enum(['monthly', 'yearly']),
+      cadence: z.enum(KILO_PASS_CADENCES),
       purchasedPassCapacity: z.number().int().nonnegative(),
       paidUntil: z.iso.datetime().nullable(),
       providerSubscriptionId: z.string().nullable(),
@@ -358,6 +372,28 @@ const GrantCreditOutputSchema = z.object({
   amount_usd: z.number(),
 });
 
+export const UpdateCreditExpiryInputSchema = OrganizationIdInputSchema.extend({
+  transactionId: z.uuid().transform(id => id.toLowerCase()),
+  expiry_date: z.string().datetime().nullable(),
+  reason: z.string().trim().max(500).optional(),
+}).superRefine((data, ctx) => {
+  if (data.expiry_date !== null && new Date(data.expiry_date).getTime() <= Date.now()) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: 'Expiry date must be in the future',
+      path: ['expiry_date'],
+    });
+  }
+});
+
+const UpdateCreditExpiryOutputSchema = z.object({
+  transactionId: z.string(),
+  previous_expiry_date: z.string().datetime().nullable(),
+  expiry_date: z.string().datetime().nullable(),
+  remaining_microdollars: z.number(),
+  message: z.string(),
+});
+
 const NullifyCreditsInputSchema = OrganizationIdInputSchema.extend({
   description: z.string().optional(),
 });
@@ -373,6 +409,97 @@ const OrganizationMetricsSchema = z.object({
   enterpriseCount: z.number(),
   totalSeats: z.number(),
 });
+
+const ORGANIZATION_BOOLEAN_SETTING_COLUMNS = {
+  suppress_trial_messaging: sql<
+    boolean | null
+  >`${organizations.settings}->'suppress_trial_messaging'`,
+  github_egress_enabled: sql<boolean | null>`${organizations.settings}->'github_egress_enabled'`,
+  kilo_encrypt: sql<boolean | null>`${organizations.settings}->'kilo_encrypt'`,
+  allow_non_sso_sign_in_methods: sql<
+    boolean | null
+  >`${organizations.settings}->'allow_non_sso_sign_in_methods'`,
+} as const;
+
+type OrganizationBooleanSettingKey = keyof typeof ORGANIZATION_BOOLEAN_SETTING_COLUMNS;
+
+async function setOrganizationBooleanSetting(
+  organizationId: string,
+  key: OrganizationBooleanSettingKey,
+  value: boolean
+): Promise<boolean | null> {
+  const previous = await db.transaction(async tx => {
+    const [organization] = await tx
+      .select({ previous: ORGANIZATION_BOOLEAN_SETTING_COLUMNS[key] })
+      .from(organizations)
+      .where(eq(organizations.id, organizationId))
+      .for('update');
+    if (!organization) {
+      throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
+    }
+
+    await tx
+      .update(organizations)
+      .set({
+        settings: sql`${organizations.settings} || ${JSON.stringify({ [key]: value })}::jsonb`,
+      })
+      .where(eq(organizations.id, organizationId));
+
+    return organization.previous;
+  });
+  invalidateOrganizationEntitlementCache(organizationId);
+
+  return previous;
+}
+
+async function loadDirectoryChildAndParent(organizationId: string, action: 'bound' | 'unbound') {
+  const parentOrganization = alias(organizations, 'parent_organizations');
+  const [row] = await db
+    .select({
+      organizationId: organizations.id,
+      parentOrganizationId: organizations.parent_organization_id,
+      directoryGroupId: organizations.directory_group_id,
+      organizationDeletedAt: organizations.deleted_at,
+      parentId: parentOrganization.id,
+      parentDirectoryId: parentOrganization.directory_id,
+      parentDeletedAt: parentOrganization.deleted_at,
+    })
+    .from(organizations)
+    .leftJoin(parentOrganization, eq(parentOrganization.id, organizations.parent_organization_id))
+    .where(eq(organizations.id, organizationId))
+    .limit(1);
+
+  if (!row || row.organizationDeletedAt) {
+    throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
+  }
+  if (!row.parentOrganizationId) {
+    throw new TRPCError({
+      code: 'BAD_REQUEST',
+      message: `Only a direct child of a directory-managed organization can be ${action}`,
+    });
+  }
+  if (!row.parentId || row.parentDeletedAt) {
+    throw new TRPCError({ code: 'NOT_FOUND', message: 'Parent organization not found' });
+  }
+  if (!row.parentDirectoryId) {
+    throw new TRPCError({
+      code: 'PRECONDITION_FAILED',
+      message: 'Parent organization is not managed by a directory',
+    });
+  }
+
+  return {
+    organization: {
+      id: row.organizationId,
+      parentOrganizationId: row.parentOrganizationId,
+      directoryGroupId: row.directoryGroupId,
+    },
+    parent: {
+      id: row.parentId,
+      directoryId: row.parentDirectoryId,
+    },
+  };
+}
 
 const AddMemberInputSchema = OrganizationIdInputSchema.extend({
   userId: z.string(),
@@ -753,47 +880,13 @@ export const organizationAdminRouter = createTRPCRouter({
     })
     .input(BindDirectoryGroupInputSchema)
     .mutation(async ({ input, ctx }) => {
-      const [organization] = await db
-        .select({
-          id: organizations.id,
-          parent_organization_id: organizations.parent_organization_id,
-          directory_group_id: organizations.directory_group_id,
-          deleted_at: organizations.deleted_at,
-        })
-        .from(organizations)
-        .where(eq(organizations.id, input.organizationId))
-        .limit(1);
-      if (!organization || organization.deleted_at) {
-        throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
-      }
-      if (!organization.parent_organization_id) {
-        throw new TRPCError({
-          code: 'BAD_REQUEST',
-          message: 'Only a direct child of a directory-managed organization can be bound',
-        });
-      }
-
-      const [parent] = await db
-        .select({
-          id: organizations.id,
-          directory_id: organizations.directory_id,
-          deleted_at: organizations.deleted_at,
-        })
-        .from(organizations)
-        .where(eq(organizations.id, organization.parent_organization_id))
-        .limit(1);
-      if (!parent || parent.deleted_at) {
-        throw new TRPCError({ code: 'NOT_FOUND', message: 'Parent organization not found' });
-      }
-      if (!parent.directory_id) {
-        throw new TRPCError({
-          code: 'PRECONDITION_FAILED',
-          message: 'Parent organization is not managed by a directory',
-        });
-      }
+      const { organization, parent } = await loadDirectoryChildAndParent(
+        input.organizationId,
+        'bound'
+      );
       if (
-        organization.directory_group_id &&
-        organization.directory_group_id !== input.directoryGroupId
+        organization.directoryGroupId &&
+        organization.directoryGroupId !== input.directoryGroupId
       ) {
         throw new TRPCError({
           code: 'PRECONDITION_FAILED',
@@ -813,7 +906,7 @@ export const organizationAdminRouter = createTRPCRouter({
           }
           throw error;
         });
-      if (group.directoryId !== parent.directory_id) {
+      if (group.directoryId !== parent.directoryId) {
         throw new TRPCError({
           code: 'BAD_REQUEST',
           message: "Directory group belongs to a different organization's directory",
@@ -823,10 +916,10 @@ export const organizationAdminRouter = createTRPCRouter({
       try {
         const { updated: bound } = await bindDirectorySubOrganization({
           organizationId: organization.id,
-          directoryId: parent.directory_id,
+          directoryId: parent.directoryId,
           directoryGroupId: input.directoryGroupId,
           directoryIdpId: group.idpId,
-          expectedParentOrganizationId: organization.parent_organization_id,
+          expectedParentOrganizationId: organization.parentOrganizationId,
           requiredParentOrganizationId: parent.id,
           markAdopted: true,
         });
@@ -871,45 +964,7 @@ export const organizationAdminRouter = createTRPCRouter({
     })
     .input(OrganizationIdInputSchema)
     .mutation(async ({ input, ctx }) => {
-      const [organization] = await db
-        .select({
-          id: organizations.id,
-          parent_organization_id: organizations.parent_organization_id,
-          directory_group_id: organizations.directory_group_id,
-          directory_idp_id: organizations.directory_idp_id,
-          deleted_at: organizations.deleted_at,
-        })
-        .from(organizations)
-        .where(eq(organizations.id, input.organizationId))
-        .limit(1);
-      if (!organization || organization.deleted_at) {
-        throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
-      }
-      if (!organization.parent_organization_id) {
-        throw new TRPCError({
-          code: 'BAD_REQUEST',
-          message: 'Only a direct child of a directory-managed organization can be unbound',
-        });
-      }
-
-      const [parent] = await db
-        .select({
-          id: organizations.id,
-          directory_id: organizations.directory_id,
-          deleted_at: organizations.deleted_at,
-        })
-        .from(organizations)
-        .where(eq(organizations.id, organization.parent_organization_id))
-        .limit(1);
-      if (!parent || parent.deleted_at) {
-        throw new TRPCError({ code: 'NOT_FOUND', message: 'Parent organization not found' });
-      }
-      if (!parent.directory_id) {
-        throw new TRPCError({
-          code: 'PRECONDITION_FAILED',
-          message: 'Parent organization is not managed by a directory',
-        });
-      }
+      const { organization } = await loadDirectoryChildAndParent(input.organizationId, 'unbound');
 
       const unbound = await unbindDirectorySubOrganization(organization.id);
       if (!unbound) {
@@ -1020,28 +1075,11 @@ export const organizationAdminRouter = createTRPCRouter({
       setAdminAuditTarget(organizationActionTarget(input.organizationId));
       const { organizationId, suppress_trial_messaging } = input;
 
-      const previousSuppressTrialMessaging = await db.transaction(async tx => {
-        const [organization] = await tx
-          .select({
-            previous: sql<boolean | null>`${organizations.settings}->'suppress_trial_messaging'`,
-          })
-          .from(organizations)
-          .where(eq(organizations.id, organizationId))
-          .for('update');
-        if (!organization) {
-          throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
-        }
-
-        await tx
-          .update(organizations)
-          .set({
-            settings: sql`${organizations.settings} || ${JSON.stringify({ suppress_trial_messaging })}::jsonb`,
-          })
-          .where(eq(organizations.id, organizationId));
-
-        return organization.previous;
-      });
-      invalidateOrganizationEntitlementCache(organizationId);
+      const previousSuppressTrialMessaging = await setOrganizationBooleanSetting(
+        organizationId,
+        'suppress_trial_messaging',
+        suppress_trial_messaging
+      );
 
       await recordAdminAction(ctx, {
         action: 'organization.trial_messaging.set',
@@ -1064,28 +1102,11 @@ export const organizationAdminRouter = createTRPCRouter({
     .mutation(async ({ input, ctx }) => {
       setAdminAuditTarget(organizationActionTarget(input.organizationId));
       const { organizationId, github_egress_enabled } = input;
-      const previousGitHubEgressEnabled = await db.transaction(async tx => {
-        const [organization] = await tx
-          .select({
-            previous: sql<boolean | null>`${organizations.settings}->'github_egress_enabled'`,
-          })
-          .from(organizations)
-          .where(eq(organizations.id, organizationId))
-          .for('update');
-        if (!organization) {
-          throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
-        }
-
-        await tx
-          .update(organizations)
-          .set({
-            settings: sql`${organizations.settings} || ${JSON.stringify({ github_egress_enabled })}::jsonb`,
-          })
-          .where(eq(organizations.id, organizationId));
-
-        return organization.previous;
-      });
-      invalidateOrganizationEntitlementCache(organizationId);
+      const previousGitHubEgressEnabled = await setOrganizationBooleanSetting(
+        organizationId,
+        'github_egress_enabled',
+        github_egress_enabled
+      );
 
       await recordAdminAction(ctx, {
         action: 'organization.github_egress.set',
@@ -1106,24 +1127,18 @@ export const organizationAdminRouter = createTRPCRouter({
     .mutation(async ({ input, ctx }) => {
       setAdminAuditTarget(organizationActionTarget(input.organizationId));
       const { organizationId, kilo_encrypt } = input;
-      const organization = await db.query.organizations.findFirst({
-        where: eq(organizations.id, organizationId),
-      });
-      if (!organization) {
-        throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
-      }
-
-      await mutateOrganizationSettings(organizationId, current => ({
-        ...current.settings,
-        kilo_encrypt,
-      }));
+      const previousKiloEncrypt = await setOrganizationBooleanSetting(
+        organizationId,
+        'kilo_encrypt',
+        kilo_encrypt
+      );
 
       await recordAdminAction(ctx, {
         action: 'organization.kilo_encrypt.set',
         target: organizationActionTarget(organizationId),
         message: kilo_encrypt ? 'Enabled AI Guardrails' : 'Disabled AI Guardrails',
         metadata: {
-          previousKiloEncrypt: organization.settings.kilo_encrypt ?? null,
+          previousKiloEncrypt,
           kiloEncrypt: kilo_encrypt,
         },
       });
@@ -1144,17 +1159,11 @@ export const organizationAdminRouter = createTRPCRouter({
     .mutation(async ({ input, ctx }) => {
       setAdminAuditTarget(organizationActionTarget(input.organizationId));
       const { organizationId, allow_non_sso_sign_in_methods } = input;
-      const organization = await db.query.organizations.findFirst({
-        where: eq(organizations.id, organizationId),
-      });
-      if (!organization) {
-        throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
-      }
-
-      await mutateOrganizationSettings(organizationId, current => ({
-        ...current.settings,
-        allow_non_sso_sign_in_methods,
-      }));
+      const previousAllowNonSsoSignInMethods = await setOrganizationBooleanSetting(
+        organizationId,
+        'allow_non_sso_sign_in_methods',
+        allow_non_sso_sign_in_methods
+      );
 
       await recordAdminAction(ctx, {
         action: 'organization.sso.sign_in_methods_policy.set',
@@ -1163,8 +1172,7 @@ export const organizationAdminRouter = createTRPCRouter({
           ? 'Allowed SSO members to link other sign-in methods'
           : 'Stopped SSO members from linking other sign-in methods',
         metadata: {
-          previousAllowNonSsoSignInMethods:
-            organization.settings.allow_non_sso_sign_in_methods ?? null,
+          previousAllowNonSsoSignInMethods,
           allowNonSsoSignInMethods: allow_non_sso_sign_in_methods,
         },
       });
@@ -1274,10 +1282,7 @@ export const organizationAdminRouter = createTRPCRouter({
             eq(kilo_pass_org_agreements.term_version_id, kilo_pass_org_term_versions.id)
           )
           .where(eq(kilo_pass_org_agreements.parent_organization_id, ownerOrganizationId))
-          .orderBy(
-            sql`CASE WHEN ${kilo_pass_org_agreements.state} = 'ended' THEN 1 ELSE 0 END`,
-            desc(kilo_pass_org_agreements.created_at)
-          )
+          .orderBy(...kiloPassAgreementOrder)
           .limit(1)
           .then(rows => rows[0]),
       ]);
@@ -1654,6 +1659,88 @@ export const organizationAdminRouter = createTRPCRouter({
       };
     }),
 
+  updateCreditExpiry: creditManagerProcedure
+    .meta({
+      adminAudit: {
+        kind: 'declarative',
+        action: 'organization.credit.expiry.update',
+        target: inputFieldTarget('organization', 'organizationId'),
+      },
+    })
+    .input(UpdateCreditExpiryInputSchema)
+    .output(UpdateCreditExpiryOutputSchema)
+    .mutation(async ({ input }) => {
+      const { organizationId, transactionId, expiry_date } = input;
+      const reason = input.reason && input.reason.length > 0 ? input.reason : undefined;
+
+      const existingOrg = await getOrganizationById(organizationId);
+      if (!existingOrg) {
+        throw new TRPCError({
+          code: 'NOT_FOUND',
+          message: 'Organization not found',
+        });
+      }
+
+      const updated = await db.transaction(async tx => {
+        const result = await updatePromotionalCreditExpiry(tx, {
+          owner: { type: 'organization', id: organizationId },
+          transactionId,
+          expiryDate: expiry_date,
+        });
+
+        if (!result.ok) {
+          switch (result.reason) {
+            case 'not_found':
+              throw new TRPCError({
+                code: 'NOT_FOUND',
+                message: 'Credit transaction not found for this organization',
+              });
+            case 'not_promotional_grant':
+              throw new TRPCError({
+                code: 'BAD_REQUEST',
+                message:
+                  'Only positive promotional credit grants can have their expiration updated',
+              });
+            case 'already_closed':
+              throw new TRPCError({
+                code: 'BAD_REQUEST',
+                message: 'This credit grant has already expired or been closed',
+              });
+            case 'fully_consumed':
+              throw new TRPCError({
+                code: 'BAD_REQUEST',
+                message: 'This credit grant has no remaining balance to update',
+              });
+            case 'expiry_in_past':
+              throw new TRPCError({
+                code: 'BAD_REQUEST',
+                message: 'Expiry date must be in the future',
+              });
+          }
+        }
+
+        return result;
+      });
+
+      addAdminAuditMetadata({
+        transactionId,
+        previousExpiryDate: updated.previousExpiryDate,
+        expiryDate: updated.expiryDate,
+        remainingMicrodollars: updated.remainingMicrodollars,
+        ...(reason ? { reason: redactEmailAddressesInAuditText(reason) } : {}),
+      });
+
+      return {
+        transactionId,
+        previous_expiry_date: updated.previousExpiryDate,
+        expiry_date: updated.expiryDate,
+        remaining_microdollars: updated.remainingMicrodollars,
+        message: updated.expiryDate
+          ? `Updated credit expiration to ${updated.expiryDate.slice(0, 10)}`
+          : 'Removed expiration date from credit grant',
+      };
+    }),
+
   nullifyCredits: creditManagerProcedure
     .meta({
       adminAudit: {
@@ -1724,34 +1811,27 @@ export const organizationAdminRouter = createTRPCRouter({
       )`
     );
 
-    const [activeResult] = await db
-      .select({ orgCount: count() })
-      .from(organizations)
-      .where(payingCondition);
+    const planOptions = new Set<string>(OrganizationPlanSchema.options);
 
-    const planCountRows = await db
-      .select({ plan: organizations.plan, orgCount: count() })
-      .from(organizations)
-      .where(and(payingCondition, inArray(organizations.plan, OrganizationPlanSchema.options)))
-      .groupBy(organizations.plan);
-
-    const planCounts: Record<OrganizationPlan, number> = Object.fromEntries(
-      OrganizationPlanSchema.options.map(plan => [plan, 0])
-    ) as Record<OrganizationPlan, number>;
-    for (const row of planCountRows) {
-      planCounts[row.plan] = row.orgCount;
-    }
-
-    const [seatsResult] = await db
-      .select({ totalSeats: sql<number>`COALESCE(SUM(${organizations.seat_count}), 0)::int` })
+    const [metrics] = await db
+      .select({
+        activeOrgCount: count(),
+        totalSeats: sql<number>`COALESCE(SUM(${organizations.seat_count}), 0)::int`,
+        teamsCount: planOptions.has('teams')
+          ? sql<number>`COUNT(*) FILTER (WHERE ${organizations.plan} = 'teams')::int`
+          : sql<number>`0`,
+        enterpriseCount: planOptions.has('enterprise')
+          ? sql<number>`COUNT(*) FILTER (WHERE ${organizations.plan} = 'enterprise')::int`
+          : sql<number>`0`,
+      })
       .from(organizations)
       .where(payingCondition);
 
     return {
-      activeOrgCount: activeResult?.orgCount ?? 0,
-      teamsCount: planCounts.teams ?? 0,
-      enterpriseCount: planCounts.enterprise ?? 0,
-      totalSeats: seatsResult?.totalSeats ?? 0,
+      activeOrgCount: metrics?.activeOrgCount ?? 0,
+      teamsCount: metrics?.teamsCount ?? 0,
+      enterpriseCount: metrics?.enterpriseCount ?? 0,
+      totalSeats: metrics?.totalSeats ?? 0,
     };
   }),
 
@@ -1914,6 +1994,7 @@ export const organizationAdminRouter = createTRPCRouter({
       addAdminAuditMetadata({ userId, role, added });
 
       if (added) {
+        invalidateProfileRedirectPathCache(userId);
         await createAuditLog({
           organization_id: organizationId,
           action: 'organization.member.admin_add',
@@ -2084,7 +2165,10 @@ export const organizationAdminRouter = createTRPCRouter({
 
       const whereCondition = conditions.length > 0 ? and(...conditions) : undefined;
 
-      // Subquery to get the latest subscription per organization (any status).
+      // Lateral subquery to get the latest subscription per organization (any
+      // status). Correlated per organization so the existing composite index
+      // (organization_id, created_at DESC NULLS FIRST) answers one top-one
+      // lookup instead of scanning and sorting the whole table in a window.
       // Declared before orderCondition so derived sort keys (Stripe status,
       // Subscription) can reference it.
       const latestSubscriptions = db
@@ -2092,12 +2176,11 @@ export const organizationAdminRouter = createTRPCRouter({
           organization_id: organization_seats_purchases.organization_id,
           amount_usd: organization_seats_purchases.amount_usd,
           subscription_status: organization_seats_purchases.subscription_status,
-          row_num:
-            sql<number>`ROW_NUMBER() OVER (PARTITION BY ${organization_seats_purchases.organization_id} ORDER BY ${organization_seats_purchases.created_at} DESC)`.as(
-              'latest_subscription_row_num'
-            ),
         })
         .from(organization_seats_purchases)
+        .where(eq(organization_seats_purchases.organization_id, organizations.id))
+        .orderBy(desc(organization_seats_purchases.created_at))
+        .limit(1)
         .as('latest_subscriptions');
 
       // Built per request from the canonical paid status set and interpolated as
@@ -2107,21 +2190,63 @@ export const organizationAdminRouter = createTRPCRouter({
         sql`, `
       );
 
-      const organizationKiloPassAgreements = db
+      // Lateral top-one lookup for the organization's Kilo Pass agreement,
+      // split into two index-ordered branches so it never sorts the org's
+      // agreement history:
+      // - UQ_kilo_pass_org_agreements_one_non_ended_parent guarantees at most
+      //   one non-ended agreement per parent, so that branch is a single
+      //   partial-index probe without an ordering step;
+      // - the ended branch takes the newest ended row through
+      //   IDX_kilo_pass_org_agreements_parent_created, scanning past at most
+      //   the single non-ended row allowed by the unique index.
+      // The outer ordering compares only those at most two candidates.
+      const kiloPassAgreementColumns = {
+        organization_id: kilo_pass_org_agreements.parent_organization_id,
+        kilo_pass_tier: kilo_pass_org_term_versions.tier,
+        kilo_pass_state: kilo_pass_org_agreements.state,
+        created_at: kilo_pass_org_agreements.created_at,
+      };
+      const nonEndedKiloPassAgreement = db
         .select({
-          organization_id: kilo_pass_org_agreements.parent_organization_id,
-          kilo_pass_tier: kilo_pass_org_term_versions.tier,
-          kilo_pass_state: kilo_pass_org_agreements.state,
-          row_num:
-            sql<number>`ROW_NUMBER() OVER (PARTITION BY ${kilo_pass_org_agreements.parent_organization_id} ORDER BY CASE WHEN ${kilo_pass_org_agreements.state} = 'ended' THEN 1 ELSE 0 END, ${kilo_pass_org_agreements.created_at} DESC)`.as(
-              'kilo_pass_agreement_row_num'
-            ),
+          ...kiloPassAgreementColumns,
+          kilo_pass_ended_rank: sql<number>`0`.as('kilo_pass_ended_rank'),
         })
         .from(kilo_pass_org_agreements)
         .innerJoin(
           kilo_pass_org_term_versions,
           eq(kilo_pass_org_agreements.term_version_id, kilo_pass_org_term_versions.id)
         )
+        .where(
+          and(
+            eq(kilo_pass_org_agreements.parent_organization_id, organizations.id),
+            // Keep the partial-index predicate literal so PostgreSQL can prove
+            // implication for UQ_kilo_pass_org_agreements_one_non_ended_parent.
+            sql`${kilo_pass_org_agreements.state} <> 'ended'`
+          )
+        )
+        .limit(1);
+      const endedKiloPassAgreement = db
+        .select({
+          ...kiloPassAgreementColumns,
+          kilo_pass_ended_rank: sql<number>`1`.as('kilo_pass_ended_rank'),
+        })
+        .from(kilo_pass_org_agreements)
+        .innerJoin(
+          kilo_pass_org_term_versions,
+          eq(kilo_pass_org_agreements.term_version_id, kilo_pass_org_term_versions.id)
+        )
+        .where(
+          and(
+            eq(kilo_pass_org_agreements.parent_organization_id, organizations.id),
+            eq(kilo_pass_org_agreements.state, 'ended')
+          )
+        )
+        .orderBy(desc(kilo_pass_org_agreements.created_at))
+        .limit(1);
+      const organizationKiloPassAgreements = nonEndedKiloPassAgreement
+        .unionAll(endedKiloPassAgreement)
+        .orderBy(sql`"kilo_pass_ended_rank" ASC`, sql`"created_at" DESC`)
+        .limit(1)
         .as('organization_kilo_pass_agreements');
 
       let orderCondition: SQL;
@@ -2222,9 +2347,20 @@ export const organizationAdminRouter = createTRPCRouter({
       // is_bot. With LEFT JOINs and a `count(kilocode_users.id)` aggregate,
       // rows that don't match those filters drop out of the count without
       // dropping the org from the result set.
-      const baseQueryWithCommonJoins = db
+      // Attach the lateral lookups directly to organizations before the
+      // membership joins so each probe runs once per organization rather than
+      // once per membership row.
+      const baseQuery = db
         .select(organizationFields)
         .from(organizations)
+        .leftJoinLateral(latestSubscriptions, sql`true`)
+        .$dynamic();
+
+      const baseQueryWithKiloPassLateral = sortsByKiloPassTier
+        ? baseQuery.leftJoinLateral(organizationKiloPassAgreements, sql`true`)
+        : baseQuery;
+
+      const baseQueryWithCommonJoins = baseQueryWithKiloPassLateral
         .leftJoin(
           organization_memberships,
           and(
@@ -2238,24 +2374,7 @@ export const organizationAdminRouter = createTRPCRouter({
             eq(kilocode_users.id, organization_memberships.kilo_user_id),
             eq(kilocode_users.is_bot, false)
           )
-        )
-        .leftJoin(
-          latestSubscriptions,
-          and(
-            eq(organizations.id, latestSubscriptions.organization_id),
-            eq(latestSubscriptions.row_num, 1)
-          )
         );
-
-      const baseQuery = sortsByKiloPassTier
-        ? baseQueryWithCommonJoins.leftJoin(
-            organizationKiloPassAgreements,
-            and(
-              eq(organizations.id, organizationKiloPassAgreements.organization_id),
-              eq(organizationKiloPassAgreements.row_num, 1)
-            )
-          )
-        : baseQueryWithCommonJoins;
 
       // Add mode-based and stripe_status conditions
       const statusConditions: (SQL | undefined)[] = whereCondition ? [whereCondition] : [];
@@ -2312,7 +2431,7 @@ export const organizationAdminRouter = createTRPCRouter({
       const havingCondition = has_multiple_users ? gt(count(kilocode_users.id), 1) : undefined;
 
       // Execute main query with pagination
-      const filteredOrganizations = await baseQuery
+      const filteredOrganizations = await baseQueryWithCommonJoins
         .where(finalWhereCondition)
         .groupBy(
           organizations.id,
@@ -2345,13 +2464,9 @@ export const organizationAdminRouter = createTRPCRouter({
                 kilo_pass_tier: organizationKiloPassAgreements.kilo_pass_tier,
                 kilo_pass_state: organizationKiloPassAgreements.kilo_pass_state,
               })
-              .from(organizationKiloPassAgreements)
-              .where(
-                and(
-                  eq(organizationKiloPassAgreements.row_num, 1),
-                  inArray(organizationKiloPassAgreements.organization_id, organizationIds)
-                )
-              );
+              .from(organizations)
+              .innerJoinLateral(organizationKiloPassAgreements, sql`true`)
+              .where(inArray(organizations.id, organizationIds));
 
             const kiloPassByOrganizationId = new Map(
               agreementRows.map(row => [row.organization_id, row])
@@ -2372,9 +2487,14 @@ export const organizationAdminRouter = createTRPCRouter({
       if (has_multiple_users) {
         // Mirror the membership + user joins from baseQuery only when the
         // has_multiple_users HAVING clause needs the excluded member count.
-        const countBase = db
-          .select({ count: count() })
-          .from(organizations)
+        // Join the subscription lateral before the membership joins when the
+        // status filter needs it, and skip it entirely otherwise.
+        const countBase = db.select({ id: organizations.id }).from(organizations).$dynamic();
+        const countBaseWithSubscription = stripe_status
+          ? countBase.leftJoinLateral(latestSubscriptions, sql`true`)
+          : countBase;
+
+        const matchingOrganizations = countBaseWithSubscription
           .leftJoin(
             organization_memberships,
             and(
@@ -2388,36 +2508,19 @@ export const organizationAdminRouter = createTRPCRouter({
               eq(kilocode_users.id, organization_memberships.kilo_user_id),
               eq(kilocode_users.is_bot, false)
             )
-          );
+          )
+          .where(finalWhereCondition)
+          .groupBy(organizations.id)
+          .having(havingCondition)
+          .as('matching_organizations');
 
-        const countQuery = stripe_status
-          ? countBase
-              .leftJoin(
-                latestSubscriptions,
-                and(
-                  eq(organizations.id, latestSubscriptions.organization_id),
-                  eq(latestSubscriptions.row_num, 1)
-                )
-              )
-              .where(finalWhereCondition)
-              .groupBy(organizations.id)
-              .having(havingCondition)
-          : countBase.where(finalWhereCondition).groupBy(organizations.id).having(havingCondition);
-
-        totalOrganizationCount = (await countQuery).length;
+        const [countResult] = await db.select({ count: count() }).from(matchingOrganizations);
+        totalOrganizationCount = countResult?.count ?? 0;
       } else {
-        const countBase = db.select({ count: count() }).from(organizations);
+        const countBase = db.select({ count: count() }).from(organizations).$dynamic();
 
         const countQuery = stripe_status
-          ? countBase
-              .leftJoin(
-                latestSubscriptions,
-                and(
-                  eq(organizations.id, latestSubscriptions.organization_id),
-                  eq(latestSubscriptions.row_num, 1)
-                )
-              )
-              .where(finalWhereCondition)
+          ? countBase.leftJoinLateral(latestSubscriptions, sql`true`).where(finalWhereCondition)
           : countBase.where(finalWhereCondition);
 
         const [countResult] = await countQuery;

@@ -1385,7 +1385,10 @@
       "cancelReasonBitbucketReviewerDisabled": "Bitbucket साठी Code Reviewer बंद करण्यात आले, त्यामुळे हे पुनरावलोकन रद्द करण्यात आले. ते पुन्हा सुरू करा आणि नंतर पुनरावलोकन पुन्हा चालवा.",
       "cancelReasonBitbucketPullRequestChanged": "Bitbucket पुल विनंती बदलल्यामुळे हे पुनरावलोकन त्याच्या जागी बदलण्यात आले.",
       "cancelReasonCancelled": "हे पुनरावलोकन रद्द करण्यात आले.",
-      "cancelReasonInterrupted": "हे पुनरावलोकन मध्येच थांबवण्यात आले."
+      "cancelReasonInterrupted": "हे पुनरावलोकन मध्येच थांबवण्यात आले.",
+      "gitlabCredentialRejected": "हे पुनरावलोकन तयार करताना GitLab ने जोडलेले क्रेडेन्शियल नाकारले.",
+      "selectAttempt": "प्रयत्न निवडा",
+      "attemptNumber": "प्रयत्न {{number}}"
     },
     "reviewMemory": {
       "title": "पुनरावलोकन मेमरी",
@@ -1687,6 +1690,47 @@
       "disconnectTitle": "Bitbucket डिस्कनेक्ट करायचे?",
       "disconnectMessage": "Kilo या संस्थेसाठी Bitbucket पुल रिक्वेस्टचे पुनरावलोकन करणे थांबवेल. तुम्ही कधीही पुन्हा कनेक्ट करू शकता.",
       "disconnectFailed": "Bitbucket डिस्कनेक्ट करता आले नाही. पुन्हा प्रयत्न करा."
+    },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "व्यवस्थापित वेबहूक आपोआप काढता आला नाही; तो GitLab मध्ये हटवा किंवा वेबहूक पुन्हा सिंक करा.",
+      "followUp": "GitLab मधील प्रवेश किंवा प्रकल्प सेटिंग्ज दुरुस्त करा, नंतर त्या पुन्हा निवडा आणि जतन करा.",
+      "toast_other": "कोड पुनरावलोकक सक्षम केला; {{count}} रिपॉझिटरीज बंद केल्या. खालील तपशील पुनरावलोकन करा.",
+      "title_other": "कोड पुनरावलोकक सक्षम करताना {{count}} रिपॉझिटरी बंद करण्यात आल्या",
+      "description_one": "कोड पुनरावलोकक तुमच्या इतर निवडलेल्या रिपॉझिटरींसाठी सक्षम केले आहे. खालील रिपॉझिटरी सेट अप करता आली नाही आणि ती तुमच्या निवडीतून काढून टाकली गेली:",
+      "description_other": "कोड पुनरावलोकक तुमच्या इतर निवडलेल्या रिपॉझिटरींसाठी सक्षम केले आहे. खालील रिपॉझिटरी सेट अप करता आल्या नाहीत आणि त्या तुमच्या निवडीतून काढून टाकल्या गेल्या:",
+      "toast_one": "कोड पुनरावलोकक सुरू केला; {{count}} रिपॉझिटरी बंद करण्यात आली. खालील तपशील पहा.",
+      "title_one": "कोड पुनरावलोकक सुरू करताना {{count}} रिपॉझिटरी बंद करण्यात आली"
+    },
+    "compute": {
+      "description": "प्रत्येक कोड पुनरावलोकन ज्या मशीनवर चालते, ती निवडा. $t(organization.auditLog.detail.dataCollection.followSetting) समर्पित पुनरावलोकन संगणन वापरते.",
+      "kiloDefaultDescription": "समर्पित पुनरावलोकन कॉम्प्युट",
+      "rowTitle": "वाटप",
+      "rowLabel": "कॉम्प्युट: {{value}}",
+      "savedUnavailable": "साठवलेले संगणन वाटप उपलब्ध नाही. Kilo डीफॉल्ट किंवा दुसरा पर्याय निवडा.",
+      "loadFailed": "कॉम्प्युट पर्याय लोड करता आले नाहीत.",
+      "reason": {
+        "kiloHosted": "कोड पुनरावलोकनांसाठी Kilo-होस्टेड कंटेनर आकार उपलब्ध नाहीत. Kilo डिफॉल्ट किंवा BYOC वाटप निवडा.",
+        "unsupportedProvider": "हा कॉम्प्युट प्रदाता कोड पुनरावलोकनांसाठी उपलब्ध नाही. Kilo डिफॉल्ट किंवा समर्थित BYOC वाटप निवडा.",
+        "disabled": "या संस्थेसाठी कॉम्प्युट निवड सक्षम केलेली नाही.",
+        "notOffered": "हे कॉम्प्युट वाटप आता ऑफर केले जात नाही."
+      }
+    },
+    "computeNotice": {
+      "fallbackTitle": "निवडलेले कॉम्प्युट उपलब्ध नाही",
+      "fallbackDefaultReason": "निवडलेले कॉम्प्युट वाटप उपलब्ध नाही.",
+      "fallbackRunsOnDefault": "कोड पुनरावलोकने Kilo डिफॉल्ट कॉम्प्युटवर चालतात.",
+      "byocTitle": "कोड पुनरावलोकने तुमचे क्लाउड कॉम्प्युट वापरतात",
+      "byocDescription": "प्रत्येक कोड पुनरावलोकन {{compute}} वर चालते. तुमचा क्लाउड प्रदाता त्या कॉम्प्युटचे बिल तुमच्या खात्यावर करतो; Kilo क्रेडिट्स केवळ मॉडेल वापरासाठी असतात.",
+      "errorTitle": "Cloud Agent किंमत उपलब्ध नाही",
+      "errorDescription": "कोड पुनरावलोकने Cloud Agents वापरतात. या खात्यासाठी कॉम्प्युट बिलिंगची पडताळणी करू शकलो नाही.",
+      "policyTitle": "कोड पुनरावलोकन कॉम्प्युट",
+      "policyIncluded": "समाविष्ट",
+      "policyRollout": "शुल्क नाही (रोलआउट)",
+      "policyUnavailable": "कोड पुनरावलोकनांसाठी उपलब्ध नाही",
+      "paidTitle": "कोड पुनरावलोकने सशुल्क Cloud Agents वापरतात",
+      "paidDescription": "प्रत्येक कोड पुनरावलोकन Cloud Agent कॉम्प्युट वापरते, जे सशुल्क संसाधन आहे.",
+      "paidUsage": "कॉम्प्युट वापर: {{rate}}. कॉम्प्युट खर्च तुमच्या Kilo क्रेडिट्समधून आकारले जातात, मॉडेल वापरापासून वेगळे.",
+      "priceUnavailable": "किंमत उपलब्ध नाही"
     }
   },
   "securityAgent": {
@@ -2452,7 +2496,10 @@
       "eligibilityLimitedTitle": "मोफत मॉडेल उपलब्ध आहेत",
       "eligibilityLimitedDescription": "तुमची शिल्लक {{balance}} आहे. सर्व मॉडेल वापरण्यासाठी Cloud Agent ला किमान {{minimum}} आवश्यक आहे; मोफत आणि BYOK मॉडेल उपलब्ध राहतील.",
       "limitedAccessModelBlocked": "निवडलेल्या मॉडेलला क्रेडिट आवश्यक आहेत. सुरू करण्यासाठी मोफत किंवा BYOK मॉडेल निवडा.",
-      "limitedAccessPinnedModelBlocked": "हा एजंट सशुल्क मॉडेल वापरतो. सुरू करण्यासाठी मोफत किंवा BYOK मॉडेल किंवा दुसरा एजंट निवडा."
+      "limitedAccessPinnedModelBlocked": "हा एजंट सशुल्क मॉडेल वापरतो. सुरू करण्यासाठी मोफत किंवा BYOK मॉडेल किंवा दुसरा एजंट निवडा.",
+      "githubIdentityHintBody": "Kilo बॉटऐवजी स्वतःच्या नावाने कमिट करा.",
+      "githubIdentityHintConnect": "ओळख सेट करा",
+      "githubIdentityHintDismiss": "ओळख सूचना बंद करा"
     },
     "environment": {
       "loadingEnvironments": "कार्यपरिसर लोड होत आहेत",
@@ -3933,7 +3980,15 @@
         "mcp": "MCP वापरा",
         "read": "फाइल्स वाचा"
       },
-      "whenToUseLabel": "हा मोड कधी वापरायचा"
+      "whenToUseLabel": "हा मोड कधी वापरायचा",
+      "builtInLockedHint": "अंगभूत मोड त्यांचे नाव आणि ओळखकारक ठेवतात.",
+      "builtInSection": "अंगभूत मोड",
+      "customSection": "सानुकूल संस्था मोड",
+      "revertAction": "डीफॉल्टवर परत करा",
+      "revertMessage": "या संस्थेतील प्रत्येकासाठी अंगभूत सेटिंग्ज परत येतात. सानुकूल मार्ग राखला जातो.",
+      "revertTitle": "हा मोड परत करायचा?",
+      "statusDefault": "अंगभूत डीफॉल्ट",
+      "statusOverridden": "ओव्हरराइड केलेला"
     },
     "groups": {
       "create": "नवीन गट",
@@ -5081,7 +5136,8 @@
     "metadataFailureProvider": "प्रदाता त्रुटी",
     "metadataFailureTool": "साधन त्रुटी",
     "metadataStopped": "शेवटची फेरी थांबली",
-    "metadataFailureOther": "अनिर्दिष्ट त्रुटी"
+    "metadataFailureOther": "अनिर्दिष्ट त्रुटी",
+    "capped": "सर्वात अलीकडचे आढावे दाखवले जात आहेत."
   },
   "systemSearch": {
     "couldNotOpenResult": "हा शोध परिणाम उघडता आले नाही"
@@ -5247,6 +5303,7 @@
     "triggers": {
       "title": "ट्रिगर आणि वेबहूक",
       "subtitle": "वेबहूक कॉल किंवा वेळापत्रकावरून Cloud Agent रन स्वयंचलित करा.",
+      "capped": "सर्वात अलीकडचे ट्रिगर दाखवले जात आहेत.",
       "new": "नवीन ट्रिगर",
       "create": "ट्रिगर तयार करा",
       "emptyTitle": "अजून ट्रिगर नाहीत",
@@ -5327,7 +5384,28 @@
       },
       "skipIfRunning": "पूर्वीचा रन अजून सुरू असल्यास वगळा",
       "skipIfRunningDescriptionWebhook": "रन सुरू असताना वेबहूक विनंत्या स्वीकारून वगळल्या जातात.",
-      "skipIfRunningDescriptionScheduled": "सध्याचा रन पूर्ण होईपर्यंत शेड्यूल केलेले रन वगळले जातात."
+      "skipIfRunningDescriptionScheduled": "सध्याचा रन पूर्ण होईपर्यंत शेड्यूल केलेले रन वगळले जातात.",
+      "sandboxHelp": "स्वयंचलित तुमच्या Cloud Agent रेपॉजिटरी आणि संस्थेचे डीफॉल्ट्स वापरते. सॅंडबॉक्स निवड कम्प्युट शुल्कावर परिणाम करू शकते.",
+      "sandboxLoading": "सॅंडबॉक्स पर्याय लोड होत आहेत...",
+      "sandboxLoadFailed": "सॅंडबॉक्स पर्याय लोड होऊ शकले नाहीत. सॅंडबॉक्स बदलण्यासाठी पुन्हा प्रयत्न करा, किंवा स्वयंचलित निवडा.",
+      "sandboxUnavailableSaved": "साठवलेला सॅंडबॉक्स आता ऑफर केला जात नाही. तुम्ही दुसरा सॅंडबॉक्स किंवा स्वयंचलित निवडल्याशिवाय तो ठेवला जातो.",
+      "sandboxUnavailableSelected": "निवडलेला सॅंडबॉक्स उपलब्ध नाही. दुसरा सॅंडबॉक्स किंवा स्वयंचलित निवडा.",
+      "sandboxRetry": "सॅंडबॉक्स पर्यायांसाठी पुन्हा प्रयत्न करा",
+      "sandboxDedicatedLegacy": "डेडिकेटेड स्टँडर्ड (लेगसी)",
+      "sandboxUnavailableSuffix": "(उपलब्ध नाही)"
+    },
+    "environments": {
+      "title": "Cloud Agent वातावरणे",
+      "subtitle": "Cloud Agent सत्रांसाठी रेपॉझिटरी वातावरणे व्यवस्थापित करा.",
+      "new": "नवीन वातावरण",
+      "create": "वातावरण तयार करा",
+      "editA11y": "{{name}} संपादित करा",
+      "deleteA11y": "{{name}} हटवा",
+      "emptyTitle": "अजून वातावरणे नाहीत",
+      "emptyDescription": "सेटअप, व्हेरिएबल्स आणि सीक्रेट्स Cloud Agent सत्रांमध्ये पुन्हा वापरण्यासाठी वातावरण तयार करा.",
+      "deleteMessage": "Cloud Agent सत्रे आता {{name}} वापरणार नाहीत. हे पूर्ववत करता येणार नाही.",
+      "webTitle": "वातावरण संपादक",
+      "webDescription": "वेबवरील Cloud Agent सेटिंग्जमध्ये वातावरणे तयार करा आणि संपादित करा."
     }
   },
   "sessionShare": {
@@ -5456,7 +5534,28 @@
     "autoRoutingModeDescription": "सर्वोत्तम अचूकता प्रति डॉलर, सर्वोत्तम अचूकता किंवा सर्वात स्वस्त निवडा, किंवा प्रत्येक सदस्याचा मोड इनहेरिट करा.",
     "customRoutersTitle": "सानुकूल राउटर",
     "customRoutersDescription": "तुम्ही निवडलेल्या मॉडेलच्या पूलमध्ये विनंत्या राउट करा, एंट्री स्थिती आणि बेंचमार्क प्रगतीसह.",
-    "openAutoRouting": "ऑटो राउटिंग उघडा"
+    "openAutoRouting": "ऑटो राउटिंग उघडा",
+    "enableNewModels": "नवीन मॉडेल डीफॉल्टनुसार चालू करा",
+    "enableNewModelsNote": "चालू प्रदाता नवीन मॉडेल उपलब्ध करून देताच सदस्य ते वापरू शकतात.",
+    "disableNewModelsNote": "प्रशासक 'मॉडेल' टॅबवर ते चालू करेपर्यंत नवीन मॉडेल बंद राहतात. प्रत्येक नवीन मॉडेल ऑडिट लॉगमध्ये सूचीबद्ध केले जाते.",
+    "newModelsAutoTierRefusal": "नवीन मॉडेल डीफॉल्टनुसार बंद करण्यापूर्वी राउट किंवा फॉलबॅक म्हणून वापरलेला कोणताही संस्थेचा ऑटो टियर बदला.",
+    "providersFilteredEmpty": "या फिल्टरशी कोणताही प्रदाता जुळत नाही.",
+    "providerFiltersTitle": "प्रदाता फिल्टर",
+    "providerFiltersOpen": "फिल्टर",
+    "providerFilterNoTraining": "प्रशिक्षण नाही",
+    "providerFilterZdr": "शून्य डेटा रिटेन्शन (ZDR)",
+    "providerFilterReported": "नोंदवलेले",
+    "providerFilterNotGuaranteed": "हमी नाही",
+    "providerFilterLocation": "मुख्यालय",
+    "providerFilterLocationEmpty": "मुख्यालयाची माहिती उपलब्ध नाही.",
+    "providerFilterChipNoTraining": "प्रशिक्षण नाही: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "स्थान: {{value}}",
+    "providerFilterRemove": "{{filter}} काढा",
+    "providerMetadataError": "प्रदात्याचे तपशील लोड होऊ शकले नाहीत.",
+    "providerMetadataErrorDescription": "धोरण बॅज आणि मुख्यालय फिल्टर पाहण्यासाठी पुन्हा प्रयत्न करा.",
+    "providerBadgeSafetyOnly": "केवळ सुरक्षितता",
+    "providerBadgeByokRequired": "BYOK आवश्यक"
   },
   "settingsSearch": {
     "placeholder": "प्राधान्यांचा शोध",
@@ -5489,7 +5588,14 @@
     "billingDateRenewsAt": "नूतनीकरण दिनांक",
     "attentionPastDue": "{{date}} च्या आधी पेमेंट वसुली आवश्यक आहे.",
     "attentionPendingCancellation": "{{date}} पर्यंत प्रवेश सक्रिय राहील.",
-    "staleRefresh": "तुमचे कोडिंग प्लॅन्स रिफ्रेश करता आले नाहीत."
+    "staleRefresh": "तुमचे कोडिंग प्लॅन्स रिफ्रेश करता आले नाहीत.",
+    "cancelDialogTitle": "{{plan}} रद्द करायचे?",
+    "cancelDialogMessage": "तुमची {{plan}} सदस्यता {{date}} पर्यंत सक्रिय राहील. त्या वेळी बिलिंग थांबेल, तुम्ही ती बदलली नसल्यास Kilo इन्स्टॉल केलेली {{provider}} की हटवेल, आणि या सदस्यतेसाठी जारी केलेला क्रेडेन्शियल मागे घेईल.",
+    "cancelAtPeriodEnd": "कालावधीच्या शेवटी रद्द करा",
+    "keepSubscription": "सदस्यता ठेवा",
+    "cancelled": "कोडिंग प्लॅन सदस्यता कालावधीच्या शेवटी रद्द होईल",
+    "detailEmptyTitle": "सदस्यता आढळली नाही",
+    "detailEmptyDescription": "ही कोडिंग प्लॅन सदस्यता आता उपलब्ध नाही."
   },
   "ssh": {
     "title": "SSH",
@@ -5865,7 +5971,9 @@
     "allOptions": "सर्व इंस्टॉल पर्याय पहा"
   },
   "personalRequestLogs": {
+    "loadErrorMessage": "विनंती लॉग लोड करता आले नाहीत.",
     "entrySubtitle": "तुमच्या वैयक्तिक गेटवे विनंत्या",
+    "loadErrorTitle": "विनंती लॉग लोड करू शकलो नाही",
     "permissionDenied": "तुम्हाला तुमचे विनंती लॉग वाचण्याची परवानगी नाही.",
     "detailTitle": "विनंती तपशील",
     "detail": {
@@ -5875,7 +5983,6 @@
       "userAgent": "वापरकर्ता एजंट",
       "timestamp": "टाइमस्टॅम्प",
       "requestId": "विनंती ID"
-    },
-    "loadErrorTitle": "विनंती लॉग लोड करू शकलो नाही"
+    }
   }
 }

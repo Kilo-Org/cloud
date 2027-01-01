@@ -33,7 +33,7 @@ function RowSkeleton({ showUser }: Readonly<{ showUser: boolean }>) {
       <View className="h-4 flex-row items-center gap-2">
         <Skeleton className="h-3 w-1/4 rounded bg-muted-soft" />
         <Skeleton className="h-3 w-32 rounded bg-muted-soft" />
-        <Skeleton className="ml-auto h-3 w-10 shrink-0 rounded bg-muted-soft" />
+        <Skeleton className="ms-auto h-3 w-10 shrink-0 rounded bg-muted-soft" />
       </View>
     </Card>
   );

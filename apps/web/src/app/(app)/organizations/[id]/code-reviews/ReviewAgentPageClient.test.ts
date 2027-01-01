@@ -8,6 +8,7 @@ import type { ReviewAgentPageClient as ReviewAgentPageClientComponent } from './
 
 const mockPush = jest.fn<(href: string) => void>();
 const mockQueryData: Record<string, unknown> = {};
+const mockQueryOptions: Array<{ key: string; enabled: unknown }> = [];
 
 type TestControls = {
   window: {
@@ -33,14 +34,22 @@ jest.mock('sonner', () => ({ toast: { error: jest.fn(), success: jest.fn() } }))
 jest.mock('posthog-js/react', () => ({ useFeatureFlagEnabled: () => false }));
 jest.mock('lucide-react', () => new Proxy({}, { get: () => () => null }));
 jest.mock('@tanstack/react-query', () => ({
-  useQuery: (options?: { queryKey?: unknown[] }) => ({
-    data: mockQueryData[String(options?.queryKey?.[0])],
-    isLoading: false,
-    error: null,
-  }),
+  useQuery: (options?: { queryKey?: unknown[]; enabled?: boolean }) => {
+    mockQueryOptions.push({ key: String(options?.queryKey?.[0]), enabled: options?.enabled });
+    return {
+      data: options?.enabled === false ? undefined : mockQueryData[String(options?.queryKey?.[0])],
+      isLoading: false,
+      error: null,
+    };
+  },
 }));
 jest.mock('@/lib/trpc/utils', () => {
-  const queryOptions = (key: string) => ({ queryOptions: () => ({ queryKey: [key] }) });
+  const queryOptions = (key: string) => ({
+    queryOptions: (_input: unknown, options?: { enabled?: boolean }) => ({
+      queryKey: [key],
+      ...options,
+    }),
+  });
   return {
     useTRPC: () => ({
       organizations: {
@@ -98,7 +107,11 @@ jest.mock('@/components/code-reviews/CodeReviewActionRequiredAlert', () => ({
   CodeReviewActionRequiredAlert: () => null,
 }));
 jest.mock('@/components/code-reviews/CodeReviewJobsCard', () => ({
-  CodeReviewJobsCard: () => createElement('div', { 'data-testid': 'jobs-panel' }),
+  CodeReviewJobsCard: ({ councilUiEnabled }: { councilUiEnabled?: boolean }) =>
+    createElement('div', {
+      'data-testid': 'jobs-panel',
+      'data-council-ui-enabled': String(Boolean(councilUiEnabled)),
+    }),
 }));
 jest.mock('@/components/code-reviews/ReviewMemoryPanel', () => ({
   ReviewMemoryPanel: () => createElement('div', { 'data-testid': 'memory-panel' }),
@@ -240,6 +253,7 @@ describe('ReviewAgentPageClient URL tab state', () => {
     cleanup?.();
     cleanup = undefined;
     mockPush.mockReset();
+    mockQueryOptions.length = 0;
     for (const key of Object.keys(mockQueryData)) {
       delete mockQueryData[key];
     }
@@ -581,6 +595,68 @@ describe('ReviewAgentPageClient URL tab state', () => {
 
     expect(container.querySelector('[data-testid="jobs-panel"]')).not.toBeNull();
     expect(tab('Jobs').getAttribute('aria-selected')).toBe('true');
+  });
+
+  it('passes the local-development council UI gate to the jobs panel', () => {
+    renderClient({
+      initialPlatform: 'github',
+      initialTab: 'jobs',
+      localCodeReviewDevelopmentEnabled: true,
+    });
+
+    const jobsPanel = container.querySelector('[data-testid="jobs-panel"]');
+    expect(jobsPanel).not.toBeNull();
+    expect(jobsPanel?.getAttribute('data-council-ui-enabled')).toBe('true');
+  });
+
+  it('loads every platform status so the inactive tab badges render on first paint', () => {
+    mockQueryData.getGitHubStatus = { connected: true };
+    mockQueryData.getGitLabStatus = { connected: true };
+    mockQueryData.getBitbucketReadiness = {
+      connected: true,
+      ready: false,
+      missingRequiredScopes: ['repository:write'],
+    };
+
+    renderClient({ initialPlatform: 'github', initialTab: 'config' });
+
+    for (const key of ['getGitHubStatus', 'getGitLabStatus', 'getBitbucketReadiness']) {
+      const queries = mockQueryOptions.filter(query => query.key === key);
+      expect(queries.length).toBeGreaterThan(0);
+      expect(queries.some(query => query.enabled === false)).toBe(false);
+    }
+    const text = container.textContent ?? '';
+    expect(text).toContain('GitHubConnected');
+    expect(text).toContain('GitLabConnected');
+    expect(text).toContain('BitbucketPermissions');
+  });
+
+  it('preserves unrelated query params and returnTo from the current URL when switching tabs', async () => {
+    renderClient({ initialPlatform: 'gitlab', initialTab: 'config' });
+    if (!testControls) throw new Error('Test window not installed');
+    testControls.setLocation(
+      '/organizations/org-1/code-reviews?utm=1&platform=gitlab&returnTo=%2Fsettings%3Fx%3D1'
+    );
+
+    await selectTab('Analytics');
+    const search = new URLSearchParams(testControls.location.search);
+    expect(search.get('utm')).toBe('1');
+    expect(search.get('platform')).toBe('gitlab');
+    expect(search.get('tab')).toBe('analytics');
+    expect(search.get('returnTo')).toBe('/settings?x=1');
+  });
+
+  it('restores returnTo on popstate and drops stale returnTo when the destination omits it', async () => {
+    renderClient({ initialPlatform: 'github', initialTab: 'config', returnTo: '/stale' });
+    if (!testControls) throw new Error('Test window not installed');
+
+    await dispatchPopState('?platform=gitlab&returnTo=%2Fsettings%3Fx%3D1');
+    await selectTab('Analytics');
+    expect(new URLSearchParams(testControls.location.search).get('returnTo')).toBe('/settings?x=1');
+
+    await dispatchPopState('?platform=gitlab');
+    await selectTab('Config');
+    expect(new URLSearchParams(testControls.location.search).has('returnTo')).toBe(false);
   });
 
   it('keeps state changes working when history.pushState throws or is unavailable', async () => {

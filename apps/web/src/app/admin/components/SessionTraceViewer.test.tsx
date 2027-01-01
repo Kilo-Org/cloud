@@ -71,6 +71,7 @@ let mockContainerTelemetryData:
     }
   | undefined;
 let mockTelemetryModuleInvoked = false;
+let mockTelemetryRenderProps: Array<{ metricsQuery: unknown }> = [];
 type MockDynamicOptions = { ssr?: boolean; loading?: () => React.ReactNode };
 type MockTelemetryLoader = () => Promise<unknown>;
 const mockDynamicCalls: Array<{
@@ -299,8 +300,16 @@ jest.mock('@/lib/cloud-agent/session-type', () => ({
 jest.mock('./SessionContainerTelemetry', () => {
   mockTelemetryModuleInvoked = true;
   return {
-    SessionContainerTelemetryContent: ({ info }: { info: { intervals: unknown[] } }) =>
-      createElement('div', { 'data-dynamic-telemetry': String(info.intervals.length) }),
+    SessionContainerTelemetryContent: ({
+      info,
+      metricsQuery,
+    }: {
+      info: { intervals: unknown[] };
+      metricsQuery: unknown;
+    }) => {
+      mockTelemetryRenderProps.push({ metricsQuery });
+      return createElement('div', { 'data-dynamic-telemetry': String(info.intervals.length) });
+    },
   };
 });
 
@@ -361,6 +370,7 @@ describe('SessionTraceViewer', () => {
     mockResolveDataByAgent = {};
     mockContainerTelemetryData = undefined;
     mockTelemetryModuleInvoked = false;
+    mockTelemetryRenderProps = [];
     mockMessagesBySession = {};
     mockIsV2Sessions = new Set();
     mockDynamicModuleKeys = [];
@@ -435,6 +445,55 @@ describe('SessionTraceViewer', () => {
     await renderAt(`?sessionId=${UUID_TWO}`);
     expect(dom.container.textContent).toContain('Other Trace');
     expect(dom.container.textContent).not.toContain('Resolved from cloud agent session');
+
+    await renderAt(`?sessionId=${UUID_ONE}`);
+    expect(dom.container.textContent).toContain('Resolved Trace');
+    expect(dom.container.textContent).not.toContain('Resolved from cloud agent session');
+  });
+
+  it('does not show a stale resolution banner or query when revisiting an agent without resolve data', async () => {
+    mockResolveDataByAgent['agent_resolve'] = { session_id: UUID_ONE };
+    mockTracesById[UUID_ONE] = traceData('Resolved Trace');
+
+    await renderAt('?sessionId=agent_resolve');
+    await renderAt(`?sessionId=${UUID_ONE}`);
+    expect(dom.container.textContent).toContain('Resolved from cloud agent session');
+
+    mockResolveDataByAgent = {};
+    await renderAt('?sessionId=agent_resolve');
+    expect(dom.container.textContent).not.toContain('Resolved Trace');
+    expect(dom.container.textContent).not.toContain('Resolved from cloud agent session');
+    expect(mockSessionCalls.at(-1)).toEqual({ sessionId: null, enabled: true });
+  });
+
+  it('clears the resolution banner when searching the resolved session directly', async () => {
+    mockResolveDataByAgent['agent_resolve'] = { session_id: UUID_ONE };
+    mockTracesById[UUID_ONE] = traceData('Resolved Trace');
+
+    await renderAt('?sessionId=agent_resolve');
+    await renderAt(`?sessionId=${UUID_ONE}`);
+    expect(dom.container.textContent).toContain('Resolved from cloud agent session');
+
+    await setInputAndSearch(UUID_ONE);
+    expect(mockReplace).toHaveBeenCalledWith(
+      `/admin/session-traces?sessionId=${encodeURIComponent(UUID_ONE)}`
+    );
+    await renderAt(`?sessionId=${UUID_ONE}`);
+    expect(dom.container.textContent).not.toContain('Resolved from cloud agent session');
+  });
+
+  it('keeps the resolved session when searching the same pending agent ID', async () => {
+    mockResolveDataByAgent['agent_resolve'] = { session_id: UUID_ONE };
+    mockTracesById[UUID_ONE] = traceData('Resolved Trace');
+
+    await renderAt('?sessionId=agent_resolve');
+    expect(dom.container.textContent).toContain('Resolved Trace');
+    expect(dom.container.textContent).toContain('Resolved from cloud agent session');
+
+    await setInputAndSearch('agent_resolve');
+    expect(dom.container.textContent).toContain('Resolved Trace');
+    expect(dom.container.textContent).toContain('Resolved from cloud agent session');
+    expect(dom.container.textContent).not.toContain('Invalid session ID');
   });
 
   it('ignores an in-flight cloud agent resolution when the user searches another session', async () => {
@@ -489,13 +548,21 @@ describe('SessionTraceViewer', () => {
     expect(dom.container.textContent).toContain('Immediate Trace');
     expect(dom.container.textContent).toContain('Resolved from cloud agent session');
     expect(mockSessionCalls.at(-1)).toEqual({ sessionId: UUID_ONE, enabled: true });
-    expect(mockContainerTelemetryCalls.at(-1)?.sessionId).toBe(UUID_ONE);
+    expect(mockContainerTelemetryCalls.at(-1)).toEqual({ sessionId: UUID_ONE, enabled: true });
     expect(mockMessagesCalls.at(-1)?.sessionId).toBe(UUID_ONE);
     expect(mockHistoryCalls.at(-1)).toEqual({ sessionId: UUID_ONE, enabled: false });
 
     await flushDynamicImports();
     expect(mockDynamicModuleKeys).toEqual(['SessionTraceV2Messages']);
     expect(dom.container.querySelector('[data-testid="v2-message"]')).not.toBeNull();
+  });
+
+  it('starts container telemetry while session metadata is still loading', async () => {
+    await renderAt(`?sessionId=${UUID_ONE}`);
+
+    expect(mockSessionCalls.at(-1)).toEqual({ sessionId: UUID_ONE, enabled: true });
+    expect(mockContainerTelemetryCalls.at(-1)).toEqual({ sessionId: UUID_ONE, enabled: true });
+    expect(mockMessagesCalls.at(-1)?.sessionId).toBe(UUID_ONE);
   });
 
   it('does not leak a resolved session from a different cloud agent search', async () => {
@@ -535,6 +602,52 @@ describe('SessionTraceViewer', () => {
 
     await renderAt(`?sessionId=${UUID_ONE}`);
     expect(dom.container.textContent).toContain('Searched Trace');
+  });
+
+  it('gives the session ID input a programmatic accessible name and submits on Enter', async () => {
+    mockTracesById[UUID_ONE] = traceData('Keyboard Trace');
+
+    await renderAt('');
+    const input = dom.container.querySelector<HTMLInputElement>('input');
+    if (!input) throw new Error('Session ID input missing');
+
+    const ariaLabel = input.getAttribute('aria-label')?.trim();
+    const labelledBy = input.getAttribute('aria-labelledby');
+    const labelledByText = labelledBy
+      ? labelledBy
+          .split(/\s+/)
+          .map(id => dom.window.document.getElementById(id)?.textContent?.trim())
+          .filter(Boolean)
+          .join(' ')
+      : '';
+    const labelForText = input.id
+      ? [...dom.window.document.querySelectorAll('label')]
+          .filter(label => label.getAttribute('for') === input.id)
+          .map(label => label.textContent?.trim())
+          .filter(Boolean)
+          .join(' ')
+      : '';
+    const wrappingLabelText = input.closest('label')?.textContent?.trim() ?? '';
+    expect(
+      [ariaLabel, labelledByText, labelForText, wrappingLabelText].some(
+        value => value && value.length > 0
+      )
+    ).toBe(true);
+
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), 'value')?.set;
+      if (!setter) throw new Error('Input value setter missing');
+      setter.call(input, UUID_ONE);
+      input.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+    });
+    await act(async () => {
+      const event = new dom.window.Event('keydown', { bubbles: true });
+      Object.defineProperty(event, 'key', { value: 'Enter' });
+      input.dispatchEvent(event);
+      await Promise.resolve();
+    });
+
+    expect(mockReplace).toHaveBeenCalledWith(`/admin/session-traces?sessionId=${UUID_ONE}`);
   });
 
   it('writes encoded cloud agent session searches to the URL instead of local state', async () => {
@@ -594,6 +707,49 @@ describe('SessionTraceViewer', () => {
     const loader = telemetryCall.loader;
     const Content = await loader();
     expect(typeof Content).toBe('function');
+  });
+
+  it('stabilizes the telemetry metricsQuery across unrelated rerenders and updates with new metrics', async () => {
+    mockTracesById[UUID_ONE] = traceData('Telemetry Trace');
+    const metrics = { available: false as const, reason: 'no_container_intervals' as const };
+    mockContainerTelemetryData = {
+      info: {
+        cloudAgentSessionId: 'agent_1',
+        sandboxId: 'ses-1',
+        scope: 'isolated',
+        windowStartAt: '2026-01-01T00:00:00.000Z',
+        windowEndAt: '2026-01-01T00:10:00.000Z',
+        runs: [],
+        intervals: [
+          {
+            id: 'interval-1',
+            cloudflareInstanceId: 'durable-object-id',
+            sku: { id: 'sku-1', name: 'Small' },
+          },
+        ],
+      },
+      metrics,
+    };
+
+    await renderAt(`?sessionId=${UUID_ONE}`);
+    await flushDynamicImports();
+    const initialProps = mockTelemetryRenderProps.at(-1);
+    if (!initialProps) throw new Error('Telemetry render props missing');
+
+    await rerender();
+    expect(mockTelemetryRenderProps.length).toBeGreaterThan(1);
+    expect(
+      mockTelemetryRenderProps
+        .slice(1)
+        .every(props => props.metricsQuery === initialProps.metricsQuery)
+    ).toBe(true);
+
+    const nextMetrics = { ...metrics };
+    mockContainerTelemetryData = { ...mockContainerTelemetryData, metrics: nextMetrics };
+    await rerender();
+    const updatedProps = mockTelemetryRenderProps.at(-1);
+    expect(updatedProps?.metricsQuery).not.toBe(initialProps.metricsQuery);
+    expect((updatedProps?.metricsQuery as { data?: unknown } | undefined)?.data).toBe(nextMetrics);
   });
 
   it('does not load transcript stacks until a session with messages is rendered', async () => {

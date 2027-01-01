@@ -26,18 +26,20 @@ import {
   flushOutput,
 } from './execution-record.mjs';
 import {
+  EXTRA_CLOSURES,
   PACKED_CONCURRENCY,
   VENDOR_CONCURRENCY,
   commandFor,
+  installFiltersFor,
   logicalId,
   weightFor,
 } from './pack-selected-tests.mjs';
 
-export { PACKED_CONCURRENCY, VENDOR_CONCURRENCY };
+export { EXTRA_CLOSURES, PACKED_CONCURRENCY, VENDOR_CONCURRENCY, installFiltersFor };
 export const MEMBER_TIMEOUT_MS = 8 * 60 * 1000;
 // The bin must finish (records, save flags, summary) before the 30-minute
-// job timeout, so the executor stops at 24 minutes whatever is left.
-export const BIN_DEADLINE_MS = 24 * 60 * 1000;
+// job timeout, so the executor stops at 25 minutes whatever is left.
+export const BIN_DEADLINE_MS = 25 * 60 * 1000;
 
 // Per-member timeout from the member's measured weight: four times the
 // expected seconds, at least 3 minutes, at most 8. The heaviest packed
@@ -98,48 +100,6 @@ export function prepareMisses(row, keys, hits) {
   };
 }
 
-const EXTRA_CLOSURES = {
-  'auto-routing': ['auto-routing-benchmark...'],
-  'kilo-code-review-worker': ['cloudflare-sts...'],
-  'cloudflare-git-token-service': ['cloudflare-sts...'],
-  'github-app-relay': ['cloudflare-sts...'],
-  'cloudflare-scim-sync': ['cloudflare-sts...'],
-  'cloudflare-session-sync': ['cloudflare-sts...'],
-  kiloclaw: ['kiloclaw-controller...'],
-  'kilo-mcp': ['@kilocode/worker-utils...'],
-  'cloudflare-o11y': ['cloudflare-internal-read-proxy...'],
-  'cloudflare-session-ingest': ['notifications...', 'cloudflare-security-auto-analysis...'],
-  'cloudflare-sts': [
-    'cloudflare-git-token-service...',
-    'kilo-chat...',
-    'cloudflare-session-ingest...',
-    'cloud-agent-next...',
-    'cloudflare-ai-attribution...',
-    'auto-routing-benchmark...',
-    'auto-routing...',
-    'kilo-code-review-worker...',
-    'cloudflare-scim-sync...',
-    'cloudflare-session-sync...',
-    'user-data-export...',
-  ],
-  '@kilocode/uts-contracts': ['@kilocode/app-shared...'],
-  '@kilocode/worker-uts-auth': ['@kilocode/app-shared...'],
-  'cloudflare-uts': ['web...', 'cloudflare-sts...'],
-  'cloudflare-uts-feed': ['cloudflare-uts...'],
-};
-export function installFiltersFor(names) {
-  const filters = [];
-  const add = f => {
-    if (!filters.includes(f)) filters.push(f);
-  };
-  // Same order as the legacy step for one workspace: its closure, the root
-  // project, then the extra closures.
-  for (const name of names) add(`${name}...`);
-  add('kilocode-monorepo');
-  for (const name of names) for (const extra of EXTRA_CLOSURES[name] ?? []) add(extra);
-  return filters;
-}
-
 // Measured on a 16-vCPU merge-pool-shaped host: cap 4 halves the heavy rows
 // versus cap 2 (kiloclaw 44s -> 24s, session-ingest 46s -> 24s) while two
 // lanes stay at 8 test workers total, far inside the process budget. Cap 8
@@ -158,10 +118,16 @@ const RUNNER_FILE_ENV = [
 ];
 // A workspace whose own vitest config caps workers below the packed cap
 // keeps its lower limit: VITEST_MAX_WORKERS would otherwise replace it.
-// cloudflare-uts caps at 2 so parallel workerd runtimes do not starve cold
-// Durable Object calls on busy runners. The config-scan test fails when a
-// packable workspace gains a lower limit that is not listed here.
+// cloudflare-uts caps its Workerd config at 2 so parallel workerd runtimes
+// do not starve cold Durable Object calls on busy runners. That limit covers
+// only the Workerd shards: `repo-script` runs the Node vitest projects
+// (vitest.node.config.ts), which have no workerd runtime and keep the packed
+// Node cap. The config-scan test fails when a packable workspace gains a
+// lower limit that is not listed here.
 export const CONFIG_WORKER_LIMITS = { 'cloudflare-uts': 2 };
+// Suites of a config-limited workspace whose test command loads a Node
+// config instead of the capped Workerd one.
+export const NODE_RUNTIME_SUITES = new Set(['cloudflare-uts#repo-script']);
 
 export function packedWorkerCap(member) {
   if (
@@ -169,6 +135,7 @@ export function packedWorkerCap(member) {
     (member.name === 'cloudflare-sts' && member.suite?.startsWith('node-'))
   )
     return 1;
+  if (NODE_RUNTIME_SUITES.has(logicalId(member))) return PACKED_WORKER_CAP;
   const limit = CONFIG_WORKER_LIMITS[member.name];
   return limit === undefined ? PACKED_WORKER_CAP : Math.min(PACKED_WORKER_CAP, limit);
 }

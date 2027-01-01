@@ -5,9 +5,13 @@ import { SUBTASK_TYPE_LABELS, TASK_TYPE_LABELS } from '@kilocode/usage-contracts
 import { SAVINGS_BASELINE_ERROR_CODES } from '@/lib/usage-analytics/savings-baseline-policy';
 import {
   BreakdownOutputSchema,
+  DEFAULT_TABLE_LIMIT,
   DimensionSchema,
+  MAX_BREAKDOWN_LIMIT,
   MAX_FILTER_VALUES,
   MAX_SCOPE_ORGANIZATION_IDS,
+  MAX_TABLE_GROUP_BY,
+  MAX_TABLE_LIMIT,
   MetricSchema,
   PROVIDER_DIMENSION_DESCRIPTION,
   refineTimeseriesSpan,
@@ -24,7 +28,7 @@ import {
  * API and MCP callers see it.
  */
 export const TASK_LABELS_DESCRIPTION =
-  'Task and subtask labels come from the Auto routing rollup. They are read hourly, never from daily rollups, so long ranges are slower than general usage reads. Hours whose routing rollup has not been checked against the current general usage build, and hours read live, report their usage under `unknown`. Labels for a past hour can therefore change from `unknown` to a task label, or back, when the check runs again or goes stale. Totals are unchanged unless a task filter is applied.';
+  'Task and subtask labels come from the Auto routing rollup. They are read hourly, never from daily rollups, so long ranges are slower than general usage reads. Hours whose routing rollup has not been checked against the current general usage build, and hours read live, report their usage under `unknown`. Labels for a past hour can therefore change from `unknown` to a task label, or back, when the check runs again or goes stale. Totals are unchanged unless a task filter is applied, except that usage of deleted users read from older routing hours is left out of organization-wide reads and user filters until those hours are rebuilt. For Breakdown with a limit, totalValue sums only the returned groups and may change when a group splits. Usage with a saved Auto alias that is empty or contains only spaces always has the `unknown` task and subtask labels, including classifier charges with such an alias. Include filters keep this usage only when they list `unknown`; exclude filters remove it when they list `unknown`.';
 
 /**
  * What `taskLabelsAvailableSince` means. Output schemas are not published to
@@ -38,7 +42,9 @@ const TASK_LABELS_AVAILABLE_SINCE_FIELDS = {
     .datetime()
     .nullable()
     .optional()
-    .describe(TASK_LABELS_AVAILABLE_SINCE_DESCRIPTION),
+    .describe(
+      `${TASK_LABELS_AVAILABLE_SINCE_DESCRIPTION} For task-label reads to include deleted users, routing hours built before the rollup kept their user IDs must be rebuilt.`
+    ),
 };
 
 /**
@@ -105,7 +111,7 @@ export const AutoRoutingBreakdownDimensionSchema = z.enum([
 export type AutoRoutingBreakdownDimension = z.infer<typeof AutoRoutingBreakdownDimensionSchema>;
 
 /** Enough rows for every subtask label and `unknown`. */
-export const DEFAULT_AUTO_ROUTING_BREAKDOWN_LIMIT = 100;
+export const DEFAULT_AUTO_ROUTING_BREAKDOWN_LIMIT = MAX_BREAKDOWN_LIMIT;
 
 export const AutoRoutingTimeseriesInputSchema = refineTimeseriesSpan(
   AutoRoutingFiltersSchema.extend({
@@ -128,10 +134,10 @@ export const AutoRoutingBreakdownInputSchema = AutoRoutingFiltersSchema.extend({
     .max(MAX_SCOPE_ORGANIZATION_IDS)
     .default(DEFAULT_AUTO_ROUTING_BREAKDOWN_LIMIT)
     .describe(
-      'Rows to return, largest first. The default includes every subtask label and `unknown`. At most 100, except for the organization dimension.'
+      `Rows to return, largest first. The default includes every subtask label and \`unknown\`. At most ${MAX_BREAKDOWN_LIMIT}, except for the organization dimension.`
     ),
-}).refine(input => input.dimension === 'organization' || input.limit <= 100, {
-  message: 'Limit cannot exceed 100 for this breakdown dimension',
+}).refine(input => input.dimension === 'organization' || input.limit <= MAX_BREAKDOWN_LIMIT, {
+  message: `Limit cannot exceed ${MAX_BREAKDOWN_LIMIT} for this breakdown dimension`,
   path: ['limit'],
 });
 
@@ -146,7 +152,7 @@ export const AUTO_SELECTION_MODELS = [
  * callers see it.
  */
 export const USAGE_SELECTION_DESCRIPTION =
-  'Usage is split by the Auto alias recorded with it. `auto` is usage whose saved Auto alias is the Efficient or Frontier strategy (`kilo-auto/efficient`, `kilo-auto/frontier`). `manual` is usage with no Auto alias recorded (no alias or the empty alias); it is not proof that the caller chose the model. Proven manual selection is tracked in AISAGE-1560 and AISAGE-1561. FIM and Edit requests are included, and count as `manual` unless an Auto alias was saved. `unknown` is usage with any other saved alias, such as a custom pool, the organization alias or another `kilo-auto/` value. Custom-pool usage stays in `unknown` until custom pools are reported separately. The Balanced alias (`kilo-auto/balanced`) stays in `unknown` too, including its distinct users; Auto routing savings counts Balanced as Efficient, so Auto figures here can differ from the savings ones. `classifier` is the charges of the Auto routing classifier itself, which belong to no selection. Each bucket carries cost, requests and errors, and figures derived from them (`costPerRequest`, `requestsWithoutErrors`). The cost, requests and errors of the four buckets add up to the totals. The `auto`, `manual` and `unknown` buckets also carry `distinctUsers`, the users with usage in the bucket during the period. A user with usage in more than one bucket counts in each, so these counts do not add up to the total `distinctUsers`. Tokens and latency are reported for the totals only. The totals equal `usageAnalytics.getSummary` for the same filters; for the usage of deleted users this requires routing hours rebuilt since AISAGE-1556. The summary reads hourly rollups, never daily ones, so long ranges are slower than general usage reads.';
+  "Usage is split into four buckets that add up to the totals. `classifier` is the charges of the Auto routing classifier itself. `auto` is usage whose saved Auto alias is the Efficient or Frontier strategy. `manual` is an estimate of direct requests to the gateway: usage with no Auto alias (or an empty or spaces-only one) that the gateway's recorded request fields and the current model catalog identify as a direct request, including fill-in-the-middle requests. Rollups omit API kind, so historical Edit can look like FIM. Some non-chat requests can be counted and some direct requests can be missed, and past estimates can change when the catalog changes. The estimate cannot establish a model picker action or identify the endpoint of each request. Before coverage begins or when no usable catalog is available, otherwise eligible Manual usage counts as `unknown`. Auto and classifier usage stay in their own buckets. Manual describes gateway usage and does not show how a person chose a model. `unknown` is all other usage, including any other saved alias, such as a custom pool, the organization alias or another `kilo-auto/` value. The Balanced alias stays in `unknown`; Auto routing savings counts Balanced as Efficient, so Auto figures here can differ from the savings ones. Sales demo scopes always show `manual` as 0. Each bucket carries cost, requests and errors. The `auto`, `manual` and `unknown` buckets also carry `distinctUsers`; a user with usage in more than one bucket counts in each. Tokens and latency are reported for the totals only. Custom-pool usage stays in `unknown` until custom pools are reported separately. The cost, requests and errors of the four buckets add up to the totals; the `distinctUsers` of the buckets do not, because a user with usage in more than one bucket counts in each. The totals equal `usageAnalytics.getSummary` for the same filters. Hours not yet built are read live, and a few requests can move between `auto`, `manual` and `unknown` once their hour is built.";
 
 export const UsageSelectionBucketSchema = z.object({
   requestCount: z.number(),
@@ -183,9 +189,8 @@ export const UsageSelectionBreakdownSchema = z
 export type UsageSelectionBreakdown = z.infer<typeof UsageSelectionBreakdownSchema>;
 
 /**
- * The Usage summary's totals, without the free and BYOK request counts, which
- * the routing rollup does not hold, and the selection split. Every bucket is
- * present, zero-filled when it has no usage.
+ * General Usage totals and the selection split, excluding the separate bot,
+ * free request and BYOK request counts. Empty buckets are zero-filled.
  */
 export const AutoRoutingSummaryOutputSchema = SummaryOutputSchema.omit({
   distinctBots: true,
@@ -199,11 +204,11 @@ export type AutoRoutingSummaryOutput = z.infer<typeof AutoRoutingSummaryOutputSc
 export const AutoRoutingTableInputSchema = AutoRoutingFiltersSchema.extend({
   groupBy: z
     .array(AutoRoutingDimensionSchema)
-    .max(3)
+    .max(MAX_TABLE_GROUP_BY)
     .describe(
       `Up to three task, subtask or usage dimensions. ${PROVIDER_DIMENSION_DESCRIPTION} ${TASK_LABELS_DESCRIPTION}`
     ),
-  limit: z.number().int().min(1).max(10_000).default(1000),
+  limit: z.number().int().min(1).max(MAX_TABLE_LIMIT).default(DEFAULT_TABLE_LIMIT),
 });
 
 /** How daily savings are estimated, published with the output and in the MCP summary. */
@@ -366,3 +371,105 @@ export const SavingsBreakdownOutputSchema = z
   })
   .describe(SAVINGS_BREAKDOWN_DESCRIPTION);
 export type SavingsBreakdownOutput = z.infer<typeof SavingsBreakdownOutputSchema>;
+
+/** How period savings are read and estimated, published with the output and in the MCP summary. */
+export const SAVINGS_DESCRIPTION =
+  'Period savings of one organization for one Auto tier, over a half-open window of whole UTC hours of at most 30 days. Answer spend is the billed cost of confirmed Auto answers whose saved alias belongs to the tier; `kilo-auto/balanced` counts as Efficient, while the Auto/manual summary reports Balanced as unknown, so these Auto figures can differ from the summary. Classifier charges are the billed cost of the Auto routing classifier on rows with the tier alias, with the part missing a task or subtask label; total Auto spend is answer spend plus classifier charges, each counted once. Answers and classifier charges without a savings alias belong to no tier and are reported once as unattributed, never split; those amounts are the same on each tier response for an organization and window, so count them once, never sum them across tiers. Only answer spend goes into the estimate, and the baseline estimates matched answers only. For a net figure, subtract `classifierChargesMicrodollars` from `estimatedSavings`; that subtracts all of the tier classifier charges, while the savings cover matched answers only. The baseline is Kilo-wide, read at request time from the previous 30 complete UTC days, so past windows can change daily; it estimates one benchmark case per answer. The daily series is cumulative: it starts at the window start, carries forward through built days without usage, and through days with no built hour, which are gaps with `builtHourCount` 0 and `partial` true. Days before data is available, or before the first built day, have null figures. Null means no estimate, never zero. When the tier has paid answers, labelled or not, and none of them could be estimated, because the baseline lookup failed or no answer matched a benchmark pair, actual and estimated cost and savings are null everywhere and that spend is counted once in `notEstimatedCostMicrodollars`; a tier with some matched answers keeps their totals, and a tier without paid answers has zero totals when the window has an estimated built day and null totals otherwise. The nullable usageWindow is the half-open part of the requested window clipped to data availability and the built range; null means no verified hour is readable. It can contain gaps without verified hours. Only hours built with the savings measures are read; other hours, including live ones, are not. Usage filters are not accepted, so classifier charges are never dropped by a served-model filter. Sales demo organizations read as empty. The baseline model name is present only for Kilo admins admitted as staff in a browser session.';
+
+const HOUR_MS = 60 * 60 * 1000;
+const MAX_SAVINGS_WINDOW_MS = 30 * 24 * HOUR_MS;
+
+const MAX_UTC_HOUR_LENGTH = 40;
+
+/**
+ * A whole UTC hour of at most 40 characters, read as `YYYY-MM-DDTHH:00:00.000Z`, so the response
+ * and the usage logs carry that form rather than the caller's text. The format is restated in
+ * the JSON Schema because the hour pattern replaces it there.
+ */
+const utcHourSchema = (description: string) =>
+  z.iso
+    .datetime()
+    .max(MAX_UTC_HOUR_LENGTH)
+    .regex(/T\d{2}:00:00(?:\.0+)?Z$/, 'Use a whole UTC hour')
+    .meta({ format: 'date-time' })
+    .describe(`${description}, a whole UTC hour of at most ${MAX_UTC_HOUR_LENGTH} characters.`)
+    .transform(value => new Date(value).toISOString());
+
+export const SavingsInputSchema = z
+  .object({
+    organizationId: UsageAnalyticsFiltersObjectSchema.shape.organizationId.unwrap(),
+    router: z.enum(AUTO_ROUTERS).describe('The Auto tier: Efficient (with Balanced) or Frontier.'),
+    startDate: utcHourSchema('Inclusive window start'),
+    endDate: utcHourSchema('Exclusive window end'),
+  })
+  .refine(
+    ({ startDate, endDate }) => {
+      const length = Date.parse(endDate) - Date.parse(startDate);
+      return length > 0 && length <= MAX_SAVINGS_WINDOW_MS;
+    },
+    { message: 'The window must be longer than 0 and at most 30 days', path: ['endDate'] }
+  );
+
+const SavingsPointSchema = z.object({
+  day: z.string().nullable().describe('UTC day, YYYY-MM-DD; null for the starting point.'),
+  at: z.iso.datetime().describe("The window start, or the end of the day's part of the window."),
+  actualAnswerCost: microdollars('Cumulative billed cost of the matched answers.'),
+  estimatedAnswerCost: microdollars('Cumulative baseline cost of the same answers.'),
+  matchedAnswerCount: z.number().nullable().describe('Cumulative matched answers.'),
+  builtHourCount: z.number().describe('Built hours of the day; 0 for a gap.'),
+  partial: z.boolean(),
+});
+
+const SavingsBaselineSchema = z.object({
+  kind: z
+    .enum(['kilo-wide', 'pool-default'])
+    .describe('`kilo-wide` is the only baseline returned; `pool-default` is reserved.'),
+  model: z.string().optional().describe('The baseline model, present only for Kilo admins.'),
+  benchmarkVersion: z.string().nullable(),
+  minimumBenchmarkAccuracy: z.number().nullable().describe('The benchmark accuracy bar.'),
+  totals: z.object({
+    actualAnswerCost: microdollars('Billed cost of the matched answers.'),
+    estimatedAnswerCost: microdollars('Baseline cost of the same answers.'),
+    estimatedSavings: microdollars('Estimated minus actual answer cost; negative is a loss.'),
+  }),
+  coverage: z.object({
+    totalAnswerCount: z.number(),
+    matchedAnswerCount: z.number(),
+    builtHourCount: z.number(),
+    expectedHourCount: z.number(),
+  }),
+  daily: z.array(SavingsPointSchema),
+});
+
+export const SavingsOutputSchema = z
+  .object({
+    router: z.enum(AUTO_ROUTERS),
+    dataAvailableSince: DailySavingsOutputSchema.shape.dataAvailableSince,
+    usageWindow: z
+      .object({ startDate: z.iso.datetime(), endDate: z.iso.datetime() })
+      .nullable()
+      .describe(
+        'The half-open requested window clipped to data availability and the built range; null when no verified hour is readable. It can contain gaps.'
+      ),
+    answerSpendMicrodollars: z.number(),
+    classifierChargesMicrodollars: z.number(),
+    unlabelledClassifierChargesMicrodollars: z.number(),
+    totalAutoSpendMicrodollars: z.number().describe('Answer spend plus classifier charges.'),
+    notEstimatedCostMicrodollars: z
+      .number()
+      .describe('Answer spend of the tier without an estimate.'),
+    unattributedAnswerCostMicrodollars: z
+      .number()
+      .describe(
+        'Answer spend without a savings alias, in no tier. It is the same organization and window amount on each tier response: count it once, never sum it across tiers.'
+      ),
+    unattributedClassifierChargesMicrodollars: z
+      .number()
+      .describe(
+        'Classifier charges without a savings alias, in no tier. It is the same organization and window amount on each tier response: count it once, never sum it across tiers.'
+      ),
+    baselines: z.array(SavingsBaselineSchema),
+    baselineUnavailableReason: DailySavingsOutputSchema.shape.baselineUnavailableReason,
+  })
+  .describe(SAVINGS_DESCRIPTION);
+export type SavingsOutput = z.infer<typeof SavingsOutputSchema>;

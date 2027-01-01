@@ -1,6 +1,6 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Boxes, Check, ChevronDown, Plus } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
@@ -10,13 +10,16 @@ import {
   type EnvironmentSummary,
 } from '@/hooks/useCloudAgentEnvironments';
 import { useCloudAgentSettingsCanManage } from '@/hooks/useCloudAgentSettings';
-import { EnvironmentDialog } from './EnvironmentDialog';
 import { environmentPickerOptions } from './environment-display';
 import {
   contextSegmentClassName,
   interactiveContextSegmentClassName,
   SegmentText,
 } from './session-context-segments';
+
+const EnvironmentDialog = lazy(() =>
+  import('./EnvironmentDialog').then(module => ({ default: module.EnvironmentDialog }))
+);
 
 type RepositoryEnvironmentChipProps = {
   organizationId?: string;
@@ -41,6 +44,22 @@ export function RepositoryEnvironmentChip({
 }: RepositoryEnvironmentChipProps) {
   const [dialogOpen, setDialogOpen] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
+  const chipTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const suppressPopoverFocusRestoreRef = useRef(false);
+  const dialogWasOpenRef = useRef(false);
+  const restoreChipTriggerFocus = useCallback(() => {
+    const trigger = chipTriggerRef.current;
+    if (trigger?.isConnected) trigger.focus();
+  }, []);
+  // The dialog is conditionally unmounted on close, so Radix's
+  // onCloseAutoFocus may not run; restore focus when it closes too.
+  useEffect(() => {
+    if (dialogWasOpenRef.current && !dialogOpen) {
+      suppressPopoverFocusRestoreRef.current = false;
+      restoreChipTriggerFocus();
+    }
+    dialogWasOpenRef.current = dialogOpen;
+  }, [dialogOpen, restoreChipTriggerFocus]);
   const { data: canManageData } = useCloudAgentSettingsCanManage({
     organizationId,
     enabled: Boolean(repository) && environments !== undefined,
@@ -82,6 +101,7 @@ export function RepositoryEnvironmentChip({
         <Popover open={pickerOpen} onOpenChange={setPickerOpen}>
           <PopoverTrigger asChild>
             <button
+              ref={chipTriggerRef}
               type="button"
               className={cn(
                 contextSegmentClassName,
@@ -94,7 +114,16 @@ export function RepositoryEnvironmentChip({
               {label}
             </button>
           </PopoverTrigger>
-          <PopoverContent className="w-80 max-w-[calc(100vw-2rem)] p-1" align="start">
+          <PopoverContent
+            className="w-80 max-w-[calc(100vw-2rem)] p-1"
+            align="start"
+            onCloseAutoFocus={event => {
+              if (suppressPopoverFocusRestoreRef.current) {
+                suppressPopoverFocusRestoreRef.current = false;
+                event.preventDefault();
+              }
+            }}
+          >
             <EnvironmentPickerContent
               environments={environments}
               repository={repository}
@@ -106,6 +135,7 @@ export function RepositoryEnvironmentChip({
                 setPickerOpen(false);
               }}
               onEdit={() => {
+                suppressPopoverFocusRestoreRef.current = true;
                 setPickerOpen(false);
                 setDialogOpen(true);
               }}
@@ -114,6 +144,7 @@ export function RepositoryEnvironmentChip({
         </Popover>
       ) : (
         <button
+          ref={chipTriggerRef}
           type="button"
           className={cn(contextSegmentClassName, interactiveContextSegmentClassName)}
           aria-label="Set up environment"
@@ -123,18 +154,22 @@ export function RepositoryEnvironmentChip({
           {label}
         </button>
       )}
-      <EnvironmentDialog
-        open={dialogOpen}
-        onOpenChange={setDialogOpen}
-        organizationId={organizationId}
-        repository={repository}
-        repositoryLabel={repositoryLabel}
-        environmentId={environment?.id ?? null}
-        selectedProfileId={selectedProfileId}
-        canManage={canManage}
-        onSaved={() => setDialogOpen(false)}
-        onDeleted={() => setDialogOpen(false)}
-      />
+      {dialogOpen && (
+        <Suspense fallback={null}>
+          <EnvironmentDialog
+            open={dialogOpen}
+            onOpenChange={setDialogOpen}
+            organizationId={organizationId}
+            repository={repository}
+            repositoryLabel={repositoryLabel}
+            environmentId={environment?.id ?? null}
+            selectedProfileId={selectedProfileId}
+            canManage={canManage}
+            onSaved={() => setDialogOpen(false)}
+            onDeleted={() => setDialogOpen(false)}
+          />
+        </Suspense>
+      )}
     </>
   );
 }

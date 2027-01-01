@@ -14,14 +14,14 @@ import { act, type ReactTestInstance } from '@/test/renderer';
 import { renderWithProviders } from '@/test/render-with-providers';
 
 import { WINDOW_MS } from './organization/request-log-window';
-import { PersonalRequestLogsScreen } from './personal-request-logs-screen';
+import { PersonalRequestLogsScreen, PersonalRequestLogsView } from './personal-request-logs-screen';
 
 const STEPS_TO_HISTORY_BOUND = Math.ceil(
   (REQUEST_LOGS_START_TIME_MAX_AGE_DAYS * 24 - 1) / REQUEST_LOGS_WINDOW_HOURS
 );
 
 const logsQuery = vi.hoisted(() => ({
-  startTimes: [] as string[],
+  startTimes: [] as (string | undefined)[],
   data: undefined as unknown,
   error: null as unknown,
   isFetching: false,
@@ -29,7 +29,7 @@ const logsQuery = vi.hoisted(() => ({
 }));
 
 vi.mock('@/lib/hooks/use-personal-request-logs', () => ({
-  usePersonalRequestLogs: (startTime: string) => {
+  usePersonalRequestLogs: (startTime: string | undefined) => {
     logsQuery.startTimes.push(startTime);
     return {
       data: logsQuery.data,
@@ -321,7 +321,7 @@ describe('PersonalRequestLogsScreen', () => {
     const [retryError] = retryable.renderer.root.findAllByType('QueryError');
     expect(retryError?.props.variant).toBe('server');
     expect(retryError?.props.title).toBe(i18n.t('personalRequestLogs.loadErrorTitle'));
-    expect(retryError?.props.message).toBeUndefined();
+    expect(retryError?.props.message).toBe(i18n.t('personalRequestLogs.loadErrorMessage'));
     const retry = retryError ? handlerOf(retryError, 'onRetry') : undefined;
     expect(retry).toBeDefined();
     await act(() => {
@@ -344,6 +344,7 @@ describe('PersonalRequestLogsScreen', () => {
     const terminal = await mount();
     const [terminalError] = terminal.renderer.root.findAllByType('QueryError');
     expect(terminalError?.props.variant).toBe('server');
+    expect(terminalError?.props.message).toBe(i18n.t('personalRequestLogs.loadErrorMessage'));
     expect(terminalError?.props.onRetry).toBeUndefined();
     terminal.unmount();
   });
@@ -422,8 +423,9 @@ describe('PersonalRequestLogsScreen', () => {
     const older = buttonByLabel(renderer.root, i18n.t('organization.requestLogs.older'));
     const newer = buttonByLabel(renderer.root, i18n.t('organization.requestLogs.newer'));
     expect(newer?.props.disabled).toBe(true);
+    expect(logsQuery.startTimes.at(-1)).toBeUndefined();
 
-    const anchor = Date.parse(logsQuery.startTimes.at(-1) ?? '');
+    const anchor = renderer.root.findByType(PersonalRequestLogsView).props.anchorMs as number;
     await act(() => {
       if (older) {
         handlerOf(older, 'onPress')?.();
@@ -439,7 +441,10 @@ describe('PersonalRequestLogsScreen', () => {
         handlerOf(stepBack, 'onPress')?.();
       }
     });
-    expect(Date.parse(logsQuery.startTimes.at(-1) ?? '')).toBe(anchor);
+    expect(logsQuery.startTimes.at(-1)).toBeUndefined();
+    expect(
+      buttonByLabel(renderer.root, i18n.t('organization.requestLogs.newer'))?.props.disabled
+    ).toBe(true);
     unmount();
   });
 
@@ -449,6 +454,67 @@ describe('PersonalRequestLogsScreen', () => {
 
     expect(texts(renderer)).toContain(i18n.t('organization.requestLogs.truncated'));
     unmount();
+  });
+
+  it('advances the newest window on pull to refresh', async () => {
+    logsQuery.data = entries(1);
+    const mountedAt = Date.UTC(2026, 11, 29, 12, 0, 0);
+    const refreshedAt = mountedAt + WINDOW_MS;
+    const now = vi.spyOn(Date, 'now').mockReturnValue(mountedAt);
+    try {
+      const { renderer, unmount } = await mount();
+      expect(renderer.root.findByType(PersonalRequestLogsView).props.windowEndMs).toBe(mountedAt);
+
+      const [list] = renderer.root.findAllByType('FlashList');
+      const control = pullControl(list as ReactTestInstance);
+      now.mockReturnValue(refreshedAt);
+      await act(async () => {
+        control.props.onRefresh();
+        await Promise.resolve();
+      });
+
+      const view = renderer.root.findByType(PersonalRequestLogsView);
+      expect(view.props.windowEndMs).toBe(refreshedAt);
+      expect(view.props.anchorMs).toBe(refreshedAt);
+      expect(logsQuery.refetch).toHaveBeenCalledTimes(1);
+      unmount();
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it('keeps an older window in place when pulling to refresh it', async () => {
+    logsQuery.data = entries(1);
+    const mountedAt = Date.UTC(2026, 11, 29, 12, 0, 0);
+    const now = vi.spyOn(Date, 'now').mockReturnValue(mountedAt);
+    try {
+      const { renderer, unmount } = await mount();
+      const older = buttonByLabel(renderer.root, i18n.t('organization.requestLogs.older'));
+      await act(() => {
+        if (older) {
+          handlerOf(older, 'onPress')?.();
+        }
+      });
+      const before = renderer.root.findByType(PersonalRequestLogsView).props;
+      const [list] = renderer.root.findAllByType('FlashList');
+      const control = pullControl(list as ReactTestInstance);
+      now.mockReturnValue(mountedAt + WINDOW_MS);
+      await act(async () => {
+        control.props.onRefresh();
+        await Promise.resolve();
+      });
+
+      const after = renderer.root.findByType(PersonalRequestLogsView).props;
+      expect(after.windowEndMs).toBe(before.windowEndMs);
+      expect(after.anchorMs).toBe(before.anchorMs);
+      expect(logsQuery.startTimes.at(-1)).toBe(
+        new Date(before.windowEndMs as number).toISOString()
+      );
+      expect(logsQuery.refetch).toHaveBeenCalledTimes(1);
+      unmount();
+    } finally {
+      now.mockRestore();
+    }
   });
 
   it('refetches on pull to refresh and announces a failed pull', async () => {

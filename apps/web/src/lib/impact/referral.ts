@@ -14,15 +14,25 @@ import {
 import { getUniqueViolationConstraint } from '@/lib/db-errors';
 import { logImpactReferralDebug } from '@/lib/impact/debug';
 import {
+  IMPACT_REFERRAL_TOUCH_VALIDITY_MS,
   redactLandingPathForLogs,
   type ParsedImpactAffiliateTouch,
   type ParsedImpactReferralTouch,
 } from '@/lib/impact/referral-utils';
 import {
+  RETENTION_TIME_BUDGET_MS,
+  batchTimeoutStatement,
+  resolveBatchTimeouts,
+  runRetentionBatches,
+  type RetentionBatchOutcome,
+} from '@/lib/retention-batch';
+import {
   deleted_user_email_tombstones,
   impact_advocate_participants,
   impact_advocate_registration_attempts,
+  impact_attribution_touch_markers,
   impact_attribution_touches,
+  referral_codes,
   type User,
 } from '@kilocode/db/schema';
 import {
@@ -35,7 +45,7 @@ import {
   resolveImpactAdvocateProgramKey,
   resolveImpactReferralProduct,
 } from '@kilocode/db/schema-types';
-import { and, eq, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, lte, ne, or, sql } from 'drizzle-orm';
 
 type DatabaseClient = typeof db | DrizzleTransaction;
 
@@ -229,6 +239,232 @@ export async function recordImpactReferralTouch(params: {
       isTrackingValueAccepted: params.touch.isTrackingValueAccepted,
     }
   );
+}
+
+export const IMPACT_ATTRIBUTION_TOUCH_CLEANUP_BATCH_SIZE = 2_500;
+
+/**
+ * Extra retention before purging expired touches so webhook deliveries or
+ * retries that arrive after a touch expires can still evaluate attribution at
+ * the conversion timestamp. Covers Stripe's multi-day webhook retry window.
+ */
+export const IMPACT_ATTRIBUTION_TOUCH_CLEANUP_GRACE_MS = 7 * 24 * 60 * 60 * 1000;
+
+/**
+ * Deletes expired attribution touches in bounded, timeout-protected batches.
+ * Both the denormalized `expires_at` and the exact 30-day validity boundary
+ * used at conversion time must have passed, plus a webhook-retry grace window,
+ * so a touch that conversion-time attribution still treats as valid is never
+ * purged early. Before deleting, a compact user/product marker preserves the
+ * fact that an accepted product-scoped touch existed so purged touches still
+ * suppress the legacy affiliate fallback. Unaccepted touches never enter
+ * attribution and leave no marker. Linked referral and conversion history
+ * survives because those references clear to NULL on delete.
+ */
+export async function cleanupExpiredImpactAttributionTouches(
+  params: {
+    now?: Date;
+    maxBatches?: number;
+    deadline?: number;
+  } = {}
+): Promise<RetentionBatchOutcome> {
+  const nowMs = params.now?.getTime() ?? Date.now();
+  const expiresAtCutoff = new Date(nowMs - IMPACT_ATTRIBUTION_TOUCH_CLEANUP_GRACE_MS).toISOString();
+  const touchedAtCutoff = new Date(
+    nowMs - IMPACT_REFERRAL_TOUCH_VALIDITY_MS - IMPACT_ATTRIBUTION_TOUCH_CLEANUP_GRACE_MS
+  ).toISOString();
+  const deadline = params.deadline ?? nowMs + RETENTION_TIME_BUDGET_MS;
+
+  return runRetentionBatches({
+    deadline,
+    maxBatches: params.maxBatches,
+    runBatch: async remainingMs => {
+      const timeouts = resolveBatchTimeouts(remainingMs);
+      return db.transaction(async tx => {
+        await tx.execute(batchTimeoutStatement(timeouts));
+
+        const expiredRows = await tx
+          .select({ id: impact_attribution_touches.id })
+          .from(impact_attribution_touches)
+          .where(
+            and(
+              lte(impact_attribution_touches.expires_at, expiresAtCutoff),
+              lte(impact_attribution_touches.touched_at, touchedAtCutoff)
+            )
+          )
+          .orderBy(asc(impact_attribution_touches.expires_at))
+          .limit(IMPACT_ATTRIBUTION_TOUCH_CLEANUP_BATCH_SIZE + 1);
+
+        const batchIds = expiredRows
+          .slice(0, IMPACT_ATTRIBUTION_TOUCH_CLEANUP_BATCH_SIZE)
+          .map(row => row.id);
+        let deletedCount = 0;
+        if (batchIds.length > 0) {
+          // Derive markers from the rows actually deleted so concurrent updates
+          // cannot attach a user or accept a tracking value after marker capture.
+          const deletedRows = await tx
+            .delete(impact_attribution_touches)
+            .where(inArray(impact_attribution_touches.id, batchIds))
+            .returning({
+              userId: impact_attribution_touches.user_id,
+              product: impact_attribution_touches.product,
+              isTrackingValueAccepted: impact_attribution_touches.is_tracking_value_accepted,
+              touchedAt: impact_attribution_touches.touched_at,
+            });
+          deletedCount = deletedRows.length;
+
+          const markersByKey = new Map<
+            string,
+            { user_id: string; product: ImpactReferralProduct; first_touched_at: string }
+          >();
+          for (const row of deletedRows) {
+            if (!row.userId || !row.isTrackingValueAccepted) continue;
+            const key = `${row.userId}\u0000${row.product}`;
+            const existing = markersByKey.get(key);
+            if (!existing || row.touchedAt < existing.first_touched_at) {
+              markersByKey.set(key, {
+                user_id: row.userId,
+                product: row.product,
+                first_touched_at: row.touchedAt,
+              });
+            }
+          }
+          if (markersByKey.size > 0) {
+            await tx
+              .insert(impact_attribution_touch_markers)
+              .values([...markersByKey.values()])
+              .onConflictDoUpdate({
+                target: [
+                  impact_attribution_touch_markers.user_id,
+                  impact_attribution_touch_markers.product,
+                ],
+                set: {
+                  first_touched_at: sql`LEAST(impact_attribution_touch_markers.first_touched_at, EXCLUDED.first_touched_at)`,
+                },
+              });
+          }
+        }
+
+        return {
+          deletedCount,
+          hasMore: expiredRows.length > IMPACT_ATTRIBUTION_TOUCH_CLEANUP_BATCH_SIZE,
+        };
+      });
+    },
+  });
+}
+
+export const IMPACT_ADVOCATE_REGISTRATION_ATTEMPT_RETENTION_MS = 90 * 24 * 60 * 60 * 1000;
+export const IMPACT_ADVOCATE_REGISTRATION_ATTEMPT_CLEANUP_BATCH_SIZE = 2_500;
+
+/**
+ * Deletes completed or terminally failed registration attempts that have passed
+ * the retention window, in bounded timeout-protected batches. Active attempts
+ * (queued, sending, or failed while the parent participant is retrying) are
+ * never deleted. The predicate is re-checked inside the DELETE so a concurrent
+ * dispatcher claiming or retrying an attempt cannot lose its row.
+ */
+export async function cleanupExpiredImpactAdvocateRegistrationAttempts(
+  params: {
+    now?: Date;
+    maxBatches?: number;
+    deadline?: number;
+  } = {}
+): Promise<RetentionBatchOutcome> {
+  const nowMs = params.now?.getTime() ?? Date.now();
+  const updatedAtCutoff = new Date(
+    nowMs - IMPACT_ADVOCATE_REGISTRATION_ATTEMPT_RETENTION_MS
+  ).toISOString();
+  const deadline = params.deadline ?? nowMs + RETENTION_TIME_BUDGET_MS;
+
+  const eligiblePredicate = () =>
+    and(
+      lte(impact_advocate_registration_attempts.updated_at, updatedAtCutoff),
+      or(
+        eq(
+          impact_advocate_registration_attempts.delivery_state,
+          ImpactAdvocateAttemptDeliveryState.Succeeded
+        ),
+        and(
+          eq(
+            impact_advocate_registration_attempts.delivery_state,
+            ImpactAdvocateAttemptDeliveryState.Failed
+          ),
+          ne(
+            impact_advocate_participants.registration_state,
+            ImpactAdvocateRegistrationState.Retrying
+          )
+        )
+      )
+    );
+
+  return runRetentionBatches({
+    deadline,
+    maxBatches: params.maxBatches,
+    runBatch: async remainingMs => {
+      const timeouts = resolveBatchTimeouts(remainingMs);
+      return db.transaction(async tx => {
+        await tx.execute(batchTimeoutStatement(timeouts));
+
+        const candidates = await tx
+          .select({ id: impact_advocate_registration_attempts.id })
+          .from(impact_advocate_registration_attempts)
+          .innerJoin(
+            impact_advocate_participants,
+            eq(
+              impact_advocate_participants.id,
+              impact_advocate_registration_attempts.participant_id
+            )
+          )
+          .where(eligiblePredicate())
+          .orderBy(
+            asc(impact_advocate_registration_attempts.updated_at),
+            asc(impact_advocate_registration_attempts.id)
+          )
+          .limit(IMPACT_ADVOCATE_REGISTRATION_ATTEMPT_CLEANUP_BATCH_SIZE + 1);
+
+        const batchIds = candidates
+          .slice(0, IMPACT_ADVOCATE_REGISTRATION_ATTEMPT_CLEANUP_BATCH_SIZE)
+          .map(row => row.id);
+
+        let deletedCount = 0;
+        if (batchIds.length > 0) {
+          const deletedRows = await tx
+            .delete(impact_advocate_registration_attempts)
+            .where(
+              and(
+                inArray(impact_advocate_registration_attempts.id, batchIds),
+                lte(impact_advocate_registration_attempts.updated_at, updatedAtCutoff),
+                or(
+                  eq(
+                    impact_advocate_registration_attempts.delivery_state,
+                    ImpactAdvocateAttemptDeliveryState.Succeeded
+                  ),
+                  and(
+                    eq(
+                      impact_advocate_registration_attempts.delivery_state,
+                      ImpactAdvocateAttemptDeliveryState.Failed
+                    ),
+                    sql`${impact_advocate_registration_attempts.participant_id} IN (
+                      SELECT ${impact_advocate_participants.id}
+                      FROM ${impact_advocate_participants}
+                      WHERE ${impact_advocate_participants.registration_state} <> ${ImpactAdvocateRegistrationState.Retrying}
+                    )`
+                  )
+                )
+              )
+            )
+            .returning({ id: impact_advocate_registration_attempts.id });
+          deletedCount = deletedRows.length;
+        }
+
+        return {
+          deletedCount,
+          hasMore: candidates.length > IMPACT_ADVOCATE_REGISTRATION_ATTEMPT_CLEANUP_BATCH_SIZE,
+        };
+      });
+    },
+  });
 }
 
 export async function ensureImpactAdvocateParticipantProfile(params: {
@@ -608,6 +844,34 @@ export function localeFromHeaders(headers?: Headers): string | null {
 export function countryCodeFromHeaders(headers?: Headers): string | null {
   const countryCode = headers?.get('x-vercel-ip-country')?.trim();
   return countryCode ? countryCode : null;
+}
+
+/**
+ * Prepare referral sharing for an advocate. Inserts the legacy internal
+ * `referral_codes` row (kept for internal attribution flows, intentionally
+ * separate from the SaaSquatch-issued `opaque_referral_identifier`) and queues
+ * idempotent self-registration with the request's locale and country.
+ */
+export async function prepareImpactAdvocateReferralSharing(params: {
+  database?: DatabaseClient;
+  programKey: ImpactAdvocateProgramKey;
+  user: Pick<User, 'id' | 'google_user_email'>;
+  headers?: Headers;
+}): Promise<void> {
+  const database = getDatabaseClient(params.database);
+  await Promise.all([
+    database
+      .insert(referral_codes)
+      .values({ kilo_user_id: params.user.id, code: crypto.randomUUID() })
+      .onConflictDoNothing({ target: [referral_codes.kilo_user_id] }),
+    queueImpactAdvocateSelfRegistration({
+      database,
+      programKey: params.programKey,
+      user: params.user,
+      locale: localeFromHeaders(params.headers),
+      countryCode: countryCodeFromHeaders(params.headers),
+    }),
+  ]);
 }
 
 function registrationBackoffDelayMs(attemptCount: number): number {

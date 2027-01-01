@@ -112,7 +112,7 @@ function postNotification(
   terminalText?: string
 ): void {
   const kind = agentNotificationKindForGlanceableSnapshot(snapshot);
-  const card = cardFor(snapshot, terminalText);
+  const card = { ...cardFor(snapshot, terminalText), needsInput: kind === 'needs-input' };
   const channelId = androidChannelIdForAgentKind(kind);
   if (method === 'start') {
     startLiveUpdate(card, channelId, shouldAlert(kind));

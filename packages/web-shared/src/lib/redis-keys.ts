@@ -39,11 +39,19 @@ export const byokDataKeyRedisKey = (digest: string) => redisKey(`byok-data-key:v
 export const partnerUpstreamErrorRedisKey = (digest: string) =>
   redisKey(`partner-upstream-error:v1:${digest}`);
 
+/** `digest` is a hex SHA-256 over the model and gateway; see `free-model-upstream-error-cache.ts`. */
+export const freeModelUpstreamErrorRedisKey = (digest: string) =>
+  redisKey(`free-model-upstream-error:v1:${digest}`);
+
+/** `digest` is a hex SHA-256 over the model and gateway; see `free-model-upstream-error-cache.ts`. */
+export const freeModelUpstreamStrikeRedisKey = (digest: string) =>
+  redisKey(`free-model-upstream-strike:v1:${digest}`);
+
 /** Enkrypt guardrail calls started in one minute; `minute` counts minutes since the Unix epoch. */
 export const enkryptCallsMinuteRedisKey = (minute: number) =>
   redisKey(`enkrypt:calls:v1:${minute}`);
 
-/** `digest` is a hex SHA-256 over the caller and session; see `auto-free-stickiness.ts`. */
+/** `digest` is a hex SHA-256 over the session ID; see `auto-free-stickiness.ts`. */
 export const autoFreeStickyModelRedisKey = (digest: string) =>
   redisKey(`auto-free:sticky-model:v1:${digest}`);
 
@@ -98,6 +106,16 @@ export const watchPrCiInboxRedisKey = (input: {
 /** Held while a run of the cron `name` is in progress; see `withCronRunLock`. */
 export const cronRunLockRedisKey = (name: string) => redisKey(`cron-run-lock:v1:${name}`);
 
+/**
+ * UTC day (`YYYY-MM-DD`) on which the anonymous safety identifier backfill completed a full
+ * historical scan. Expiring; see the backfill cron route.
+ */
+export const anonymousSafetyIdentifierFullScanDayRedisKey = (day: string) =>
+  redisKey(`anonymous-safety-identifier:full-scan-day:v1:${day}`);
+
+/** Bounded snapshot of upstream HTTP validators for stored metadata; see refresh-metadata-cache. */
+export const METADATA_CACHE_VALIDATORS_REDIS_KEY = redisKey('metadata-cache:validators:v1');
+
 /** Cooldown claim per monitored replication slot and risk state; see replication-health cron. */
 export const replicationHealthSlotAlertRedisKey = (slotName: string, riskState: string) =>
   redisKey(`db-replication-health:slot-alert:v1:${slotName}:${riskState}`);
@@ -140,6 +158,23 @@ export const adminSlackBotStatsViewAuditRedisKey = (input: {
   limit: number;
 }) =>
   redisKey(`admin:slack-bot-stats-view-audit:v1:${input.adminUserId}:${input.days}:${input.limit}`);
+
+/**
+ * One admin's repeated code review export of the same filter window, including
+ * subsequent cursor pages; see the export audit coalescing.
+ */
+export const adminCodeReviewExportAuditRedisKey = (input: {
+  adminUserId: string;
+  startDate: string;
+  endDate: string;
+  userId: string | undefined;
+  organizationId: string | undefined;
+  ownershipType: string;
+  retryAccountingMode: string;
+}) =>
+  redisKey(
+    `admin:code-review-export-audit:v1:${input.adminUserId}:${input.ownershipType}:${input.retryAccountingMode}:${input.startDate}:${input.endDate}:${input.userId ?? ''}:${input.organizationId ?? ''}`
+  );
 
 /** Per-user fixed-window counter for self-serve profile avatar uploads. */
 export const avatarUploadRateLimitRedisKey = (userId: string, bucket: number) =>

@@ -1385,7 +1385,10 @@
       "cancelReasonBitbucketReviewerDisabled": "Code Reviewer foi desactivado para Bitbucket, polo que esta revisión foi cancelada. Actívao de novo e executa de novo a revisión.",
       "cancelReasonBitbucketPullRequestChanged": "O pull request de Bitbucket cambiou, polo que esta revisión foi substituída.",
       "cancelReasonCancelled": "Esta revisión foi cancelada.",
-      "cancelReasonInterrupted": "Esta revisión foi interrompida."
+      "cancelReasonInterrupted": "Esta revisión foi interrompida.",
+      "gitlabCredentialRejected": "GitLab rexeitou a credencial conectada ao preparar esta revisión.",
+      "selectAttempt": "Seleccionar intento",
+      "attemptNumber": "Intento {{number}}"
     },
     "reviewMemory": {
       "title": "Memoria das revisións",
@@ -1687,6 +1690,47 @@
       "disconnectTitle": "Desconectar Bitbucket?",
       "disconnectMessage": "Kilo deixará de revisar as solicitudes de extracción de Bitbucket para esta organización. Podes volver conectar en calquera momento.",
       "disconnectFailed": "Non se puido desconectar Bitbucket. Téntao de novo."
+    },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "Non se puido eliminar automaticamente o webhook xestionado; elimínao en GitLab ou volve sincronizar os webhooks.",
+      "followUp": "Corrixe o acceso ou a configuración do proxecto en GitLab, despois selecciónaos de novo e garda.",
+      "toast_other": "Revisor de código activado; {{count}} repositorios foron desactivados. Revisa os detalles a continuación.",
+      "title_other": "{{count}} repositorios desactiváronse ao activar o Revisor de código",
+      "description_one": "O Revisor de código está activado para os teus outros repositorios seleccionados. O repositorio de abaixo non se puido configurar e eliminouse da túa selección:",
+      "description_other": "O Revisor de código está activado para os teus outros repositorios seleccionados. Os repositorios de abaixo non se puideron configurar e elimináronse da túa selección:",
+      "toast_one": "Revisor de código activado; {{count}} repositorio quedou desactivado. Revisa os detalles a continuación.",
+      "title_one": "{{count}} repositorio quedou desactivado ao activar o Revisor de código"
+    },
+    "compute": {
+      "description": "Escolle a máquina na que se executa cada revisión de código. $t(organization.auditLog.detail.dataCollection.followSetting) usa o recurso de computación dedicado ás revisións.",
+      "kiloDefaultDescription": "Computación dedicada para revisións",
+      "rowTitle": "Asignación",
+      "rowLabel": "Computación: {{value}}",
+      "savedUnavailable": "A asignación de cómputo gardada non está dispoñible. Escolle a predeterminada de Kilo ou outra opción.",
+      "loadFailed": "Non se puideron cargar as opcións de computación.",
+      "reason": {
+        "kiloHosted": "Os tamaños de contedor aloxados por Kilo non están dispoñibles para as revisións de código. Escolle o valor predeterminado de Kilo ou unha asignación BYOC.",
+        "unsupportedProvider": "Este provedor de computación non está dispoñible para as revisións de código. Escolle o valor predeterminado de Kilo ou unha asignación BYOC compatible.",
+        "disabled": "A selección de computación non está activada para esta organización.",
+        "notOffered": "Esta asignación de computación xa non se ofrece."
+      }
+    },
+    "computeNotice": {
+      "fallbackTitle": "A computación seleccionada non está dispoñible",
+      "fallbackDefaultReason": "A asignación de computación seleccionada non está dispoñible.",
+      "fallbackRunsOnDefault": "As revisións de código execútanse na computación predeterminada de Kilo.",
+      "byocTitle": "As revisións de código usan a túa computación na nube",
+      "byocDescription": "Cada revisión de código execútase en {{compute}}. O teu provedor de nube factura esa computación na túa conta; os créditos de Kilo cobren só o uso do modelo.",
+      "errorTitle": "Os prezos de Cloud Agent non están dispoñibles",
+      "errorDescription": "As revisións de código usan Cloud Agents. Non puidemos verificar a facturación da computación para esta conta.",
+      "policyTitle": "Computación das revisións de código",
+      "policyIncluded": "Incluída",
+      "policyRollout": "Sen cargo (lanzamento)",
+      "policyUnavailable": "Non dispoñible para revisións de código",
+      "paidTitle": "As revisións de código usan Cloud Agents de pago",
+      "paidDescription": "Cada revisión de código usa computación de Cloud Agent, un recurso de pago.",
+      "paidUsage": "Uso de computación: {{rate}}. Os custos de computación cárganse nos teus créditos de Kilo, por separado do uso do modelo.",
+      "priceUnavailable": "Prezo non dispoñible"
     }
   },
   "securityAgent": {
@@ -2452,7 +2496,10 @@
       "eligibilityLimitedTitle": "Modelos gratuítos dispoñibles",
       "eligibilityLimitedDescription": "O teu saldo é {{balance}}. Cloud Agent necesita un mínimo de {{minimum}} para usar todos os modelos; os modelos gratuítos e os modelos BYOK seguen dispoñibles.",
       "limitedAccessModelBlocked": "O modelo seleccionado necesita créditos. Escolle un modelo gratuíto ou BYOK para comezar.",
-      "limitedAccessPinnedModelBlocked": "Este axente usa un modelo de pago. Escolle un modelo gratuíto ou BYOK, ou outro axente, para comezar."
+      "limitedAccessPinnedModelBlocked": "Este axente usa un modelo de pago. Escolle un modelo gratuíto ou BYOK, ou outro axente, para comezar.",
+      "githubIdentityHintBody": "Confirma como ti mesmo en vez de como o bot de Kilo.",
+      "githubIdentityHintConnect": "Configurar identidade",
+      "githubIdentityHintDismiss": "Descartar o aviso de identidade"
     },
     "environment": {
       "loadingEnvironments": "Cargando contornos",
@@ -3933,7 +3980,15 @@
         "mcp": "Usar MCP",
         "read": "Ler ficheiros"
       },
-      "whenToUseLabel": "Cando usar este modo"
+      "whenToUseLabel": "Cando usar este modo",
+      "builtInLockedHint": "Os modos integrados conservan o seu nome e identificador.",
+      "builtInSection": "Modos integrados",
+      "customSection": "Modos personalizados da organización",
+      "revertAction": "Reverter ao predeterminado",
+      "revertMessage": "A configuración integrada volve para todos nesta organización. A ruta personalizada consérvase.",
+      "revertTitle": "Reverter este modo?",
+      "statusDefault": "Predeterminado integrado",
+      "statusOverridden": "Substituído"
     },
     "groups": {
       "create": "Novo grupo",
@@ -5081,7 +5136,8 @@
     "metadataFailureProvider": "erro do provedor",
     "metadataFailureTool": "erro da ferramenta",
     "metadataStopped": "O último turno detívose",
-    "metadataFailureOther": "erro non especificado"
+    "metadataFailureOther": "erro non especificado",
+    "capped": "Mostrando os informes máis recentes."
   },
   "systemSearch": {
     "couldNotOpenResult": "Non se puido abrir este resultado da busca"
@@ -5247,6 +5303,7 @@
     "triggers": {
       "title": "Disparadores e webhooks",
       "subtitle": "Automatiza execucións de Cloud Agent a partir dunha chamada de webhook ou dunha programación.",
+      "capped": "Mostrando os disparadores máis recentes.",
       "new": "Novo disparador",
       "create": "Crear disparador",
       "emptyTitle": "Aínda non hai disparadores",
@@ -5327,7 +5384,28 @@
       },
       "skipIfRunning": "Omitir se unha execución anterior aínda está en curso",
       "skipIfRunningDescriptionWebhook": "As solicitudes de webhook confírmase e omítense mentres hai unha execución en curso.",
-      "skipIfRunningDescriptionScheduled": "As execucións programadas omítense ata que remate a execución actual."
+      "skipIfRunningDescriptionScheduled": "As execucións programadas omítense ata que remate a execución actual.",
+      "sandboxHelp": "Automático usa os valores predeterminados do teu repositorio de Cloud Agent e da túa organización. A selección de sandbox pode afectar os cargos de Compute.",
+      "sandboxLoading": "Cargando opcións de sandbox...",
+      "sandboxLoadFailed": "Non se puideron cargar as opcións de sandbox. Volve tentalo para cambiar a sandbox ou escolle Automático.",
+      "sandboxUnavailableSaved": "A sandbox gardada xa non se ofrece. Mantense a menos que escollas outra sandbox ou Automático.",
+      "sandboxUnavailableSelected": "A sandbox seleccionada non está dispoñible. Escolle outra sandbox ou Automático.",
+      "sandboxRetry": "Tentar de novo as opcións de sandbox",
+      "sandboxDedicatedLegacy": "Estándar dedicado (legado)",
+      "sandboxUnavailableSuffix": "(non dispoñible)"
+    },
+    "environments": {
+      "title": "Contornos de Cloud Agent",
+      "subtitle": "Xestiona os contornos dos repositorios para as sesións de Cloud Agent.",
+      "new": "Novo contorno",
+      "create": "Crear contorno",
+      "editA11y": "Editar {{name}}",
+      "deleteA11y": "Eliminar {{name}}",
+      "emptyTitle": "Aínda non hai contornos",
+      "emptyDescription": "Crea un contorno para reutilizar a configuración, as variables e os segredos nas sesións de Cloud Agent.",
+      "deleteMessage": "As sesións de Cloud Agent xa non usarán {{name}}. Isto non se pode desfacer.",
+      "webTitle": "Editor de contorno",
+      "webDescription": "Crea e edita contornos na configuración de Cloud Agent na web."
     }
   },
   "sessionShare": {
@@ -5456,7 +5534,28 @@
     "autoRoutingModeDescription": "Escolle Mellor precisión por dólar, Mellor precisión ou Máis barato, ou herda o modo de cada membro.",
     "customRoutersTitle": "Encamiñadores personalizados",
     "customRoutersDescription": "Encamiña solicitudes entre un conxunto de modelos que escollas, con estado da entrada e progreso do benchmark.",
-    "openAutoRouting": "Abrir encamiñamento automático"
+    "openAutoRouting": "Abrir encamiñamento automático",
+    "enableNewModels": "Activar os modelos novos por defecto",
+    "enableNewModelsNote": "Os membros poden usar os modelos novos en canto un provedor activado os ofreza.",
+    "disableNewModelsNote": "Os modelos novos permanecen desactivados ata que un administrador os active na pestana Modelos. Cada modelo novo aparece no rexistro de auditoría.",
+    "newModelsAutoTierRefusal": "Substitúe calquera nivel Auto da organización usado como ruta ou alternativa antes de desactivar os modelos novos por defecto.",
+    "providersFilteredEmpty": "Ningún provedor coincide con estes filtros.",
+    "providerFiltersTitle": "Filtros de provedores",
+    "providerFiltersOpen": "Filtros",
+    "providerFilterNoTraining": "Sen adestramento",
+    "providerFilterZdr": "Retención cero de datos (ZDR)",
+    "providerFilterReported": "Comunicado",
+    "providerFilterNotGuaranteed": "Non garantido",
+    "providerFilterLocation": "Sede central",
+    "providerFilterLocationEmpty": "Non hai información dispoñible sobre a sede central.",
+    "providerFilterChipNoTraining": "Sen adestramento: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "Localización: {{value}}",
+    "providerFilterRemove": "Quitar {{filter}}",
+    "providerMetadataError": "Non se puideron cargar os detalles do provedor.",
+    "providerMetadataErrorDescription": "Téntao de novo para ver os distintivos de política e os filtros de sede central.",
+    "providerBadgeSafetyOnly": "Só seguridade",
+    "providerBadgeByokRequired": "BYOK obrigatorio"
   },
   "settingsSearch": {
     "placeholder": "Buscar preferencias",
@@ -5489,7 +5588,14 @@
     "billingDateRenewsAt": "Renóvase o",
     "attentionPastDue": "Cómpre recuperar o pagamento antes de {{date}}.",
     "attentionPendingCancellation": "O acceso permanece activo ata {{date}}.",
-    "staleRefresh": "Non se puideron actualizar os teus plans de programación."
+    "staleRefresh": "Non se puideron actualizar os teus plans de programación.",
+    "cancelDialogTitle": "Cancelar {{plan}}?",
+    "cancelDialogMessage": "A túa subscrición a {{plan}} segue activa ata {{date}}. Nese momento, détese a facturación, Kilo elimina a chave de {{provider}} instalada se non a substituíches e revoga a credencial emitida para esta subscrición.",
+    "cancelAtPeriodEnd": "Cancelar ao final do período",
+    "keepSubscription": "Manter subscrición",
+    "cancelled": "A subscrición ao plan de programación cancelarase ao final do período",
+    "detailEmptyTitle": "Subscrición non atopada",
+    "detailEmptyDescription": "Esta subscrición ao plan de programación xa non está dispoñible."
   },
   "ssh": {
     "title": "SSH",
@@ -5865,7 +5971,9 @@
     "allOptions": "Ver todas as opcións de instalación"
   },
   "personalRequestLogs": {
+    "loadErrorMessage": "Non foi posible cargar os rexistros de solicitudes.",
     "entrySubtitle": "As túas solicitudes persoais á pasarela",
+    "loadErrorTitle": "Non se puideron cargar os rexistros de solicitudes",
     "permissionDenied": "Non tes permiso para ler os rexistros das túas solicitudes.",
     "detailTitle": "Detalles da solicitude",
     "detail": {
@@ -5875,7 +5983,6 @@
       "userAgent": "Axente de usuario",
       "timestamp": "Marca de tempo",
       "requestId": "ID da solicitude"
-    },
-    "loadErrorTitle": "Non se puideron cargar os rexistros de solicitudes"
+    }
   }
 }

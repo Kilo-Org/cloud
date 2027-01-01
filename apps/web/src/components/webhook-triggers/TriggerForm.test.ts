@@ -12,12 +12,15 @@ import {
 import type * as EnvironmentHooks from '@/hooks/useCloudAgentEnvironments';
 import type { TriggerForm as TriggerFormComponent, TriggerFormProps } from './TriggerForm';
 
+(globalThis as typeof globalThis & { React: typeof React }).React = React;
+
 const environmentsRefetch = jest.fn();
 const mockUseCloudAgentEnvironments = jest.fn<typeof EnvironmentHooks.useCloudAgentEnvironments>();
 let capturedRepositoryProps: { onValueChange?: (value: string) => void } = {};
 let capturedModelProps: { onValueChange?: (value: string) => void } = {};
 let capturedVariantProps: { variants?: string[]; onClear?: () => void } = {};
 let capturedProfileProps: { onRepoDefaultsClick?: () => void } = {};
+let mockDialogCloseAutoFocus: ((event: { preventDefault: () => void }) => void) | undefined;
 
 jest.mock('@/hooks/useCloudAgentEnvironments', () => {
   const actual = jest.requireActual<typeof EnvironmentHooks>('@/hooks/useCloudAgentEnvironments');
@@ -37,7 +40,11 @@ jest.mock('@/components/auth/UtsSessionProvider', () => ({
     email: 'creator@example.com',
   }),
 }));
-jest.mock('lucide-react', () => new Proxy({}, { get: () => () => null }));
+jest.mock(
+  'lucide-react',
+  () =>
+    new Proxy({}, { get: () => (props: Record<string, unknown>) => createElement('svg', props) })
+);
 jest.mock('@/components/ui/card', () => ({
   Card: ({ children }: { children: React.ReactNode }) => createElement('div', {}, children),
   CardContent: ({ children }: { children: React.ReactNode }) => createElement('div', {}, children),
@@ -149,12 +156,21 @@ jest.mock('@/components/ui/select', () => ({
     ),
 }));
 jest.mock('@/components/ui/inline-delete-confirmation', () => ({
-  InlineDeleteConfirmation: () => null,
+  InlineDeleteConfirmation: ({ buttonText = 'Delete' }: { buttonText?: string }) =>
+    createElement('button', { type: 'button' }, buttonText),
 }));
 jest.mock('@/components/ui/dialog', () => ({
   Dialog: ({ children }: { children: React.ReactNode }) => createElement('div', {}, children),
-  DialogContent: ({ children }: { children: React.ReactNode }) =>
-    createElement('div', {}, children),
+  DialogContent: ({
+    children,
+    onCloseAutoFocus,
+  }: {
+    children: React.ReactNode;
+    onCloseAutoFocus?: (event: { preventDefault: () => void }) => void;
+  }) => {
+    mockDialogCloseAutoFocus = onCloseAutoFocus;
+    return createElement('div', {}, children);
+  },
   DialogDescription: ({ children }: { children: React.ReactNode }) =>
     createElement('p', {}, children),
   DialogFooter: ({ children }: { children: React.ReactNode }) => createElement('div', {}, children),
@@ -313,6 +329,7 @@ jest.mock('./ScheduleBuilder', () => ({ ScheduleBuilder: () => null }));
 jest.mock('./TimezoneSelector', () => ({ TimezoneSelector: () => null }));
 
 beforeEach(() => {
+  mockDialogCloseAutoFocus = undefined;
   environmentsRefetch.mockReset();
   mockUseCloudAgentEnvironments.mockReset();
   mockUseCloudAgentEnvironments.mockReturnValue({
@@ -491,6 +508,22 @@ function changeValue(element: HTMLInputElement | HTMLTextAreaElement, value: str
   });
 }
 
+function setCheckbox(element: HTMLInputElement, checked: boolean) {
+  act(() => {
+    const reactPropsKey = Object.keys(element).find(key => key.startsWith('__reactProps'));
+    const reactProps = reactPropsKey
+      ? (
+          element as unknown as Record<
+            string,
+            { onChange?: (event: { target: { checked: boolean } }) => void }
+          >
+        )[reactPropsKey]
+      : undefined;
+    if (!reactProps?.onChange) throw new Error('checkbox change handler missing');
+    reactProps.onChange({ target: { checked } });
+  });
+}
+
 function expectSubmittedVariantToBeOmitted(onSubmit: jest.Mock<TriggerFormProps['onSubmit']>) {
   const [submission] = onSubmit.mock.calls.at(-1) ?? [];
   if (!submission) throw new Error('form submission missing');
@@ -589,6 +622,24 @@ describe('TriggerForm variants', () => {
     expect(capturedVariantProps.onClear).toBe(variantOnClear);
     expect(capturedProfileProps.onRepoDefaultsClick).toBe(profileDefaultsClick);
     expect(capturedVariantProps.variants).toBe(variants);
+  });
+
+  it('restores focus to the Delete Trigger button when the delete dialog closes', () => {
+    const { container } = render({ onDelete: async () => {} });
+    const deleteButton = Array.from(container.querySelectorAll('button')).find(
+      candidate => candidate.textContent === 'Delete Trigger'
+    );
+    expect(deleteButton).toBeDefined();
+    const focusSpy = jest.spyOn(deleteButton!, 'focus');
+    const preventDefault = jest.fn();
+
+    expect(mockDialogCloseAutoFocus).toBeDefined();
+    act(() => {
+      mockDialogCloseAutoFocus?.({ preventDefault });
+    });
+
+    expect(preventDefault).toHaveBeenCalled();
+    expect(focusSpy).toHaveBeenCalled();
   });
 
   it.each(['architect', 'code', 'ask', 'debug', 'orchestrator', 'plan', 'build'])(
@@ -726,6 +777,103 @@ describe('TriggerForm variants', () => {
     expect(container.querySelector<HTMLInputElement>('#customAgentSlug')?.value).toBe('reviewer-2');
     submit(container);
     expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ mode: 'reviewer-2' }));
+  });
+
+  it('preserves in-progress edits, secret, and body schema when initialData is recreated with identical values', () => {
+    const schemaA = { type: 'object', properties: { a: { type: 'string' } } };
+    const schemaB = { type: 'object', properties: { b: { type: 'number' } } };
+    const { container, allProps, onSubmit } = render({
+      initialData: {
+        ...initialData(),
+        webhookAuthConfigured: true,
+        webhookAuthHeader: 'x-webhook-secret',
+        bodySchema: schemaA,
+      },
+    });
+
+    const prompt = container.querySelector<HTMLTextAreaElement>('#promptTemplate');
+    if (!prompt) throw new Error('prompt template missing');
+    changeValue(prompt, 'Edited prompt');
+
+    const secret = container.querySelector<HTMLInputElement>('#webhookAuthSecret');
+    if (!secret) throw new Error('webhook secret missing');
+    changeValue(secret, 'super-secret-value-123');
+
+    const textarea = container.querySelector<HTMLTextAreaElement>('#bodySchema');
+    if (!textarea) throw new Error('body schema textarea missing');
+    changeValue(textarea, JSON.stringify(schemaB));
+
+    act(() =>
+      root?.render(
+        createElement(TriggerForm, {
+          ...allProps,
+          initialData: {
+            ...initialData(),
+            webhookAuthConfigured: true,
+            webhookAuthHeader: 'x-webhook-secret',
+            bodySchema: { type: 'object', properties: { a: { type: 'string' } } },
+          },
+        })
+      )
+    );
+
+    expect(container.querySelector<HTMLTextAreaElement>('#promptTemplate')?.value).toBe(
+      'Edited prompt'
+    );
+    expect(container.querySelector<HTMLInputElement>('#webhookAuthSecret')?.value).toBe(
+      'super-secret-value-123'
+    );
+    expect(container.querySelector<HTMLTextAreaElement>('#bodySchema')?.value).toBe(
+      JSON.stringify(schemaB)
+    );
+
+    submit(container);
+    expect(onSubmit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        promptTemplate: 'Edited prompt',
+        webhookAuth: {
+          enabled: true,
+          header: 'x-webhook-secret',
+          secret: 'super-secret-value-123',
+        },
+        bodySchema: schemaB,
+      })
+    );
+  });
+
+  it('resets body schema edits on a real initialData change even when bodySchema stays null', () => {
+    const { container, allProps, onSubmit } = render({
+      initialData: { ...initialData(), bodySchema: null },
+    });
+    const checkbox = container.querySelector<HTMLInputElement>('#bodyValidationEnabled');
+    if (!checkbox) throw new Error('body validation checkbox missing');
+    setCheckbox(checkbox, true);
+
+    const textarea = container.querySelector<HTMLTextAreaElement>('#bodySchema');
+    if (!textarea) throw new Error('body schema textarea missing');
+    changeValue(
+      textarea,
+      JSON.stringify({ type: 'object', properties: { b: { type: 'number' } } })
+    );
+
+    act(() =>
+      root?.render(
+        createElement(TriggerForm, {
+          ...allProps,
+          initialData: {
+            ...initialData(),
+            promptTemplate: 'Changed from server',
+            bodySchema: null,
+          },
+        })
+      )
+    );
+
+    expect(container.querySelector('#bodySchema')).toBeNull();
+    submit(container);
+    expect(onSubmit).toHaveBeenCalledWith(
+      expect.objectContaining({ bodySchema: null, promptTemplate: 'Changed from server' })
+    );
   });
 
   it('does not offer creator mode for personal triggers', () => {
@@ -1736,5 +1884,240 @@ describe('TriggerForm save and invoke', () => {
 
     expect(mounted.onSubmit).not.toHaveBeenCalled();
     expect(toast.error).toHaveBeenCalledWith('Please fix form errors before submitting');
+  });
+});
+
+describe('TriggerForm webhook URL copy accessibility', () => {
+  const inboundUrl = 'https://example.com/api/webhooks/daily-report';
+  let root: Root | undefined;
+  let cleanup: (() => void) | undefined;
+  let originalNavigator: PropertyDescriptor | undefined;
+
+  beforeEach(() => {
+    jest.useFakeTimers({ doNotFake: ['queueMicrotask'] });
+    originalNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  });
+
+  afterEach(() => {
+    if (root) act(() => root?.unmount());
+    root = undefined;
+    cleanup?.();
+    cleanup = undefined;
+    jest.useRealTimers();
+    if (originalNavigator) {
+      Object.defineProperty(globalThis, 'navigator', originalNavigator);
+    }
+  });
+
+  function installClipboard(writeText: jest.Mock<(url: string) => Promise<void>>) {
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: { clipboard: { writeText } },
+    });
+  }
+
+  function render() {
+    const dom = installDom();
+    cleanup = dom.cleanup;
+    root = createRoot(dom.container);
+    const onSubmit = jest.fn<TriggerFormProps['onSubmit']>();
+    onSubmit.mockResolvedValue(undefined);
+    const props: TriggerFormProps = {
+      mode: 'edit',
+      initialData: initialData('high', 'webhook'),
+      repositories: [],
+      models,
+      inboundUrl,
+      onSubmit,
+    };
+    act(() => root?.render(createElement(TriggerForm, props)));
+    return { container: dom.container };
+  }
+
+  function getCopyButton(container: HTMLElement) {
+    const button = container.querySelector<HTMLButtonElement>('button[title="Copy webhook URL"]');
+    if (!button) throw new Error('webhook URL copy button missing');
+    return button;
+  }
+
+  function getStatus(container: HTMLElement) {
+    const status = container.querySelector<HTMLElement>('[role="status"]');
+    if (!status) throw new Error('copy status live region missing');
+    return status;
+  }
+
+  it('exposes an accessible name, decorative hidden icons, and a persistent polite status region', () => {
+    const { container } = render();
+    const button = getCopyButton(container);
+
+    expect(button.getAttribute('type')).toBe('button');
+    expect(button.getAttribute('aria-label')).toBe('Copy webhook URL');
+    expect(button.disabled).toBe(false);
+    expect(button.getAttribute('tabindex')).toBeNull();
+    expect(button.querySelector('svg')?.getAttribute('aria-hidden')).toBe('true');
+
+    const status = getStatus(container);
+    expect(status.getAttribute('aria-live')).toBe('polite');
+    expect(status.getAttribute('aria-atomic')).toBe('true');
+    expect(status.textContent).toBe('');
+  });
+
+  it('announces a successful copy and resets after 2000ms', async () => {
+    const writeText = jest.fn<(url: string) => Promise<void>>().mockResolvedValue(undefined);
+    installClipboard(writeText);
+    const { container } = render();
+    const button = getCopyButton(container);
+
+    await act(async () => {
+      button.click();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(writeText).toHaveBeenCalledWith(inboundUrl);
+    expect(button.getAttribute('aria-label')).toBe('Webhook URL copied');
+    expect(button.getAttribute('title')).toBe('Webhook URL copied');
+    expect(button.querySelector('svg')?.getAttribute('aria-hidden')).toBe('true');
+    expect(getStatus(container).textContent).toBe('Webhook URL copied to clipboard');
+
+    act(() => {
+      jest.advanceTimersByTime(2000);
+    });
+
+    expect(button.getAttribute('aria-label')).toBe('Copy webhook URL');
+    expect(getStatus(container).textContent).toBe('');
+  });
+
+  it('does not show or announce copied state when the clipboard write fails', async () => {
+    const writeText = jest
+      .fn<(url: string) => Promise<void>>()
+      .mockRejectedValue(new Error('clipboard unavailable'));
+    installClipboard(writeText);
+    jest.mocked(toast.error).mockClear();
+    const { container } = render();
+    const button = getCopyButton(container);
+
+    await act(async () => {
+      button.click();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(button.getAttribute('aria-label')).toBe('Copy webhook URL');
+    expect(getStatus(container).textContent).toBe('');
+    expect(toast.error).toHaveBeenCalledWith('Failed to copy URL');
+    expect(jest.getTimerCount()).toBe(0);
+  });
+
+  it('clears a pending reset timer when a later copy fails and on unmount', async () => {
+    const writeText = jest
+      .fn<(url: string) => Promise<void>>()
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error('clipboard unavailable'));
+    installClipboard(writeText);
+    const { container } = render();
+    const button = getCopyButton(container);
+
+    await act(async () => {
+      button.click();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(getStatus(container).textContent).toBe('Webhook URL copied to clipboard');
+
+    await act(async () => {
+      button.click();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(button.getAttribute('aria-label')).toBe('Copy webhook URL');
+    expect(getStatus(container).textContent).toBe('');
+    expect(jest.getTimerCount()).toBe(0);
+
+    writeText.mockResolvedValueOnce(undefined);
+    await act(async () => {
+      button.click();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(jest.getTimerCount()).toBe(1);
+    act(() => root?.unmount());
+    root = undefined;
+    expect(jest.getTimerCount()).toBe(0);
+  });
+
+  it('ignores stale overlapping copy outcomes and lets the latest copy own the timer', async () => {
+    let rejectFirst!: (error: Error) => void;
+    const first = new Promise<void>((_resolve, reject) => {
+      rejectFirst = reject;
+    });
+    const second = Promise.resolve();
+    let resolveThird!: () => void;
+    const third = new Promise<void>(resolve => {
+      resolveThird = resolve;
+    });
+    const fourth = Promise.reject(new Error('clipboard unavailable'));
+    fourth.catch(() => {});
+    const writeText = jest
+      .fn<(url: string) => Promise<void>>()
+      .mockReturnValueOnce(first)
+      .mockReturnValueOnce(second)
+      .mockReturnValueOnce(third)
+      .mockReturnValueOnce(fourth);
+    installClipboard(writeText);
+    const { container } = render();
+    const button = getCopyButton(container);
+
+    await act(async () => {
+      button.click();
+      button.click();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(writeText).toHaveBeenCalledTimes(2);
+    expect(getStatus(container).textContent).toBe('Webhook URL copied to clipboard');
+    expect(jest.getTimerCount()).toBe(1);
+
+    await act(async () => {
+      rejectFirst(new Error('stale clipboard failure'));
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(getStatus(container).textContent).toBe('Webhook URL copied to clipboard');
+    expect(jest.getTimerCount()).toBe(1);
+
+    act(() => {
+      jest.advanceTimersByTime(2000);
+    });
+    expect(getStatus(container).textContent).toBe('');
+
+    await act(async () => {
+      button.click();
+      button.click();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(writeText).toHaveBeenCalledTimes(4);
+    expect(button.getAttribute('aria-label')).toBe('Copy webhook URL');
+    expect(jest.getTimerCount()).toBe(0);
+
+    await act(async () => {
+      resolveThird();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(button.getAttribute('aria-label')).toBe('Copy webhook URL');
+    expect(getStatus(container).textContent).toBe('');
+    expect(jest.getTimerCount()).toBe(0);
   });
 });

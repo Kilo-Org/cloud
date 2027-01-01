@@ -21,7 +21,7 @@ import {
 import { eq } from 'drizzle-orm';
 import { z } from 'zod';
 
-import { authDir, stsOrigin, utsOrigin } from '../../local/auth/paths';
+import { authDir, localAuthOrigins } from '../../local/auth/paths';
 import { assertLocalSeedDatabase, getSeedDb } from './db';
 
 /**
@@ -30,7 +30,7 @@ import { assertLocalSeedDatabase, getSeedDb } from './db';
  * A seed topic never signs a token: it asks this helper for one access token per operation
  * scope. The helper enrolls the synthetic account through the local UTS identity-store import,
  * then runs the real OAuth authorization-code exchange as the `kilo-cli` client (PKCE S256,
- * DPoP, a loopback redirect) against `wrangler dev` on `http://localhost:8800`. It keeps the
+ * DPoP, a loopback redirect) against this worktree's local UTS. It keeps the
  * grant (refresh token and DPoP key) in an owner-only file so reruns refresh instead of
  * authorizing again.
  *
@@ -39,12 +39,6 @@ import { assertLocalSeedDatabase, getSeedDb } from './db';
  * database with a synthetic email. A production origin or a real account fails before any
  * network call.
  */
-
-/** The fixed development issuer (`dev/local/auth/paths.ts`), never a deployment. */
-export const LOCAL_UTS_ISSUER = utsOrigin;
-
-/** The local STS that mints the Web workload's `uts:accounts.import` service token. */
-export const LOCAL_STS_ORIGIN = stsOrigin;
 
 /** The first-party client every seed operation authorizes as. */
 export const LOCAL_UTS_CLIENT_ID = 'kilo-cli';
@@ -165,8 +159,14 @@ export async function localUtsAccessToken(
   options: LocalUtsTokenOptions = {}
 ): Promise<LocalUtsAccessToken> {
   const scope = checkScope(input.scope);
-  const issuer = checkLoopbackOrigin(options.issuer ?? LOCAL_UTS_ISSUER, 'local UTS issuer');
-  const localSts = checkLoopbackOrigin(options.stsOrigin ?? LOCAL_STS_ORIGIN, 'local STS origin');
+  let { issuer: utsOrigin, stsOrigin } = options;
+  if (utsOrigin === undefined || stsOrigin === undefined) {
+    const defaults = localAuthOrigins();
+    utsOrigin ??= defaults.utsOrigin;
+    stsOrigin ??= defaults.stsOrigin;
+  }
+  const issuer = checkLoopbackOrigin(utsOrigin, 'local UTS issuer');
+  const localSts = checkLoopbackOrigin(stsOrigin, 'local STS origin');
   const account = await (options.verifyAccount ?? verifySyntheticLocalAccount)(input.account);
   if (!isSyntheticLocalEmail(account.email)) {
     throw new Error(

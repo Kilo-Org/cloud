@@ -46,7 +46,7 @@ import { deleteUsageRows } from '@kilocode/db/microdollar-usage-v2';
 import type { User } from '@kilocode/db/schema';
 import { GET } from './route';
 
-const SALES_DEMO_INDEX = 'UQ_organizations_live_sales_demo_per_owner';
+const SALES_DEMO_INDEX = 'UQ_organizations_live_sales_demo_per_owner_v2';
 
 type CapturedQuery = { text: string; params: unknown[] };
 type PlanNode = {
@@ -87,20 +87,8 @@ function collectPlanNodes(value: unknown, nodes: PlanNode[] = []): PlanNode[] {
   return nodes;
 }
 
-async function captureSalesDemoDiscoveryQueries(
-  options: {
-    failBooleanCastOnce?: boolean;
-  } = {}
-): Promise<CapturedQuery[]> {
+async function captureSalesDemoDiscoveryQueries(): Promise<CapturedQuery[]> {
   const querySpy = jest.spyOn(pool, 'query');
-  if (options.failBooleanCastOnce) {
-    querySpy.mockImplementationOnce((() =>
-      Promise.reject(
-        Object.assign(new Error('invalid input syntax for type boolean: "invalid"'), {
-          code: '22P02',
-        })
-      )) as never);
-  }
   try {
     const response = await GET(
       new NextRequest('https://example.test/api/cron/sales-demo-reset', {
@@ -112,7 +100,7 @@ async function captureSalesDemoDiscoveryQueries(
 
     return (querySpy.mock.calls as unknown as unknown[][])
       .map(readCapturedQuery)
-      .filter(query => query.text.includes("->>'is_sales_demo'"));
+      .filter(query => query.text.includes('is_sales_demo'));
   } finally {
     querySpy.mockRestore();
   }
@@ -120,9 +108,7 @@ async function captureSalesDemoDiscoveryQueries(
 
 async function captureSalesDemoDiscoveryQuery(): Promise<CapturedQuery> {
   const queries = await captureSalesDemoDiscoveryQueries();
-  const captured = queries.find(query =>
-    query.text.includes("->>'is_sales_demo')::boolean = true")
-  );
+  const captured = queries.find(query => query.text.includes("->'is_sales_demo'"));
   if (!captured) throw new Error('route did not issue the index-compatible discovery query');
   return captured;
 }
@@ -131,7 +117,7 @@ async function deleteAllSalesDemoOrgs() {
   const rows = await db
     .select({ id: organizations.id })
     .from(organizations)
-    .where(sql`${organizations.settings}->>'is_sales_demo' = 'true'`);
+    .where(sql`${organizations.settings}->'is_sales_demo' = 'true'::jsonb`);
   const ids = rows.map(row => row.id);
   if (ids.length === 0) return;
   await db.delete(credit_transactions).where(inArray(credit_transactions.organization_id, ids));
@@ -258,9 +244,9 @@ describe('GET /api/cron/sales-demo-reset', () => {
       );
 
       expect(response.status).toBe(200);
-      await expect(response.json()).resolves.toEqual({ reset: 2, failed: 0 });
+      await expect(response.json()).resolves.toEqual({ reset: 1, failed: 0 });
       const expectedIds = rows
-        .filter(row => ['Selected JSON true demo', 'Selected string true demo'].includes(row.name))
+        .filter(row => row.name === 'Selected JSON true demo')
         .map(row => row.id);
       expect(mockedRestore.mock.calls.map(([arg]) => arg.organizationId).sort()).toEqual(
         expectedIds.sort()
@@ -277,13 +263,21 @@ describe('GET /api/cron/sales-demo-reset', () => {
     const query = await captureSalesDemoDiscoveryQuery();
 
     expect(query.text).toContain('"organizations"."deleted_at" is null');
-    expect(query.text).toContain("->>'is_sales_demo' = 'true'");
-    expect(query.text).toContain("->>'is_sales_demo')::boolean = true");
+    expect(query.text).toContain("->'is_sales_demo' = 'true'::jsonb");
+    expect(query.text).not.toContain('::boolean');
 
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
       await client.query('SET LOCAL enable_seqscan = off');
+      // Give the planner live non-demo rows so the broader live index cannot win
+      // an empty-table cost tie against the sales-demo partial index.
+      await client.query(`
+        INSERT INTO organizations (id, name, created_by_kilo_user_id)
+        SELECT gen_random_uuid(), 'Index Probe ' || value, 'index-probe-' || value
+        FROM generate_series(1, 1000) AS value
+      `);
+      await client.query('ANALYZE organizations');
       const { rows } = await client.query<{ 'QUERY PLAN': unknown }>(
         `EXPLAIN (FORMAT JSON) ${query.text}`,
         query.params
@@ -296,14 +290,13 @@ describe('GET /api/cron/sales-demo-reset', () => {
     }
   });
 
-  it('ignores malformed deleted settings during sequential scans via the fallback predicate', async () => {
-    const queries = await captureSalesDemoDiscoveryQueries({ failBooleanCastOnce: true });
-    expect(queries).toHaveLength(2);
-    const [indexedQuery, fallbackQuery] = queries;
-    expect(indexedQuery.text).toContain("->>'is_sales_demo')::boolean = true");
-    expect(fallbackQuery.text).not.toContain('::boolean');
-    expect(fallbackQuery.text).toContain("->>'is_sales_demo' = 'true'");
-    expect(fallbackQuery.text).toContain('"organizations"."deleted_at" is null');
+  it('ignores malformed and non-boolean settings during sequential scans', async () => {
+    const queries = await captureSalesDemoDiscoveryQueries();
+    expect(queries).toHaveLength(1);
+    const [query] = queries;
+    expect(query.text).toContain("->'is_sales_demo' = 'true'::jsonb");
+    expect(query.text).not.toContain('::boolean');
+    expect(query.text).toContain('"organizations"."deleted_at" is null');
 
     const client = await pool.connect();
     try {
@@ -312,7 +305,7 @@ describe('GET /api/cron/sales-demo-reset', () => {
         CREATE TEMP TABLE organizations (
           id uuid PRIMARY KEY,
           created_by_kilo_user_id text,
-          settings jsonb NOT NULL DEFAULT '{}'::jsonb,
+          settings jsonb DEFAULT '{}'::jsonb,
           deleted_at timestamptz
         )
       `);
@@ -328,7 +321,8 @@ describe('GET /api/cron/sales-demo-reset', () => {
           ('00000000-0000-4000-8000-000000000108', '{"is_sales_demo": "1"}'),
           ('00000000-0000-4000-8000-000000000109', '{"is_sales_demo": false}'),
           ('00000000-0000-4000-8000-000000000110', '{}'),
-          ('00000000-0000-4000-8000-000000000111', '{"is_sales_demo": true}')
+          ('00000000-0000-4000-8000-000000000111', '{"is_sales_demo": true}'),
+          ('00000000-0000-4000-8000-000000000112', NULL)
       `);
       await client.query(`
         UPDATE organizations
@@ -339,13 +333,9 @@ describe('GET /api/cron/sales-demo-reset', () => {
       await client.query('SET LOCAL enable_indexscan = off');
       await client.query('SET LOCAL enable_bitmapscan = off');
 
-      const { rows: discovered } = await client.query<{ id: string }>(
-        fallbackQuery.text,
-        fallbackQuery.params
-      );
+      const { rows: discovered } = await client.query<{ id: string }>(query.text, query.params);
       expect(discovered.map(row => row.id).sort()).toEqual([
         '00000000-0000-4000-8000-000000000101',
-        '00000000-0000-4000-8000-000000000102',
       ]);
     } finally {
       await client.query('ROLLBACK');
@@ -389,7 +379,7 @@ describe('GET /api/cron/sales-demo-reset', () => {
         await client.query('SET LOCAL enable_bitmapscan = off');
         const { rows: discovered } = await client.query<{ id: string }>(query.text, query.params);
         const expectedIds = rows
-          .filter(row => ['Seqscan JSON true demo', 'Seqscan string true demo'].includes(row.name))
+          .filter(row => row.name === 'Seqscan JSON true demo')
           .map(row => row.id)
           .sort();
         expect(discovered.map(row => row.id).sort()).toEqual(expectedIds);

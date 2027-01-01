@@ -1,8 +1,13 @@
 import { runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import {
+  GITHUB_APP_PERMISSION_NAMES,
+  GITHUB_APP_TOKEN_MAX_PERMISSIONS,
+  GITHUB_APP_TOKEN_MAX_REPOSITORIES,
   GITHUB_RELAY_ERROR_HEADER,
   GITHUB_RELAY_UPSTREAM_HEADER,
   GITHUB_RELAY_UPSTREAM_VALUE,
+  GITHUB_REPOSITORY_NAME_MAX_LENGTH,
+  GITHUB_REPOSITORY_OWNER_MAX_LENGTH,
   GithubAppTokenResultSchema,
   STS_GITHUB_APP_RELAY_STS_MINT,
   STS_INTERNAL_WORKLOAD,
@@ -16,6 +21,7 @@ import { appTokenAuditCaller } from '../../src/ci-serve';
 import {
   GITHUB_APP_PRIVATE_KEY_SECRET,
   GITHUB_APP_TOKEN_MINT_BUDGET_MS,
+  GITHUB_APP_TOKEN_REQUEST_MAX_BODY_BYTES,
   GITHUB_APP_TOKEN_RETRY_AFTER_SECONDS,
   GITHUB_APP_TOKEN_ROW_RETENTION_MS,
   KILO_INFRA_GITHUB_APP_PRIVATE_KEY_SECRET,
@@ -40,10 +46,15 @@ import {
   prepareGithubAppTokenGrants,
   selectGithubAppTokenGrant,
 } from '../../src/github-app-tokens/grants';
+import { serveGithubAppToken } from '../../src/github-app-tokens/serve';
 import { handleRequest } from '../../src/http';
 import { policyIndex } from '../../src/policy';
 import { loadPolicies, type PolicyIndex } from '../../src/policy/load';
-import { githubAppTokenGrant, type GithubAppTokenGrant } from '../../src/policy/schema';
+import {
+  githubAppTokenGrant,
+  githubAppTokenGrants,
+  type GithubAppTokenGrant,
+} from '../../src/policy/schema';
 import type { MintAuthority } from '../../src/tokens/mint';
 import { stubOfflineNetwork } from './manager';
 import { resetDenialObject, resetGithubAppTokenObject } from './reset';
@@ -670,6 +681,24 @@ function issued(result: GithubAppTokenResult): Extract<GithubAppTokenResult, { s
   return result;
 }
 
+function maxContractRequestBody(): {
+  repositories: string[];
+  permissions: Record<string, 'write'>;
+} {
+  const owner = 'a'.repeat(GITHUB_REPOSITORY_OWNER_MAX_LENGTH);
+  const repositories = Array.from(
+    { length: GITHUB_APP_TOKEN_MAX_REPOSITORIES },
+    (_, index) => `${owner}/${`${index}`.padStart(GITHUB_REPOSITORY_NAME_MAX_LENGTH, 'a')}`
+  );
+  const permissions = Object.fromEntries(
+    [...GITHUB_APP_PERMISSION_NAMES]
+      .sort((left, right) => right.length - left.length)
+      .slice(0, GITHUB_APP_TOKEN_MAX_PERMISSIONS)
+      .map(name => [name, 'write'] as const)
+  );
+  return { repositories, permissions };
+}
+
 type Event = {
   type: string;
   data: { outcome: string; attributes: Record<string, unknown> };
@@ -801,55 +830,55 @@ async function flushedDenials(): Promise<Event[]> {
 }
 
 describe('mint', () => {
-  it.each([
-    ['ci-infra-bouncer-drift', 'bouncer'],
-    ['ci-infra-private-drift', 'infra'],
-  ])('%s mints only the pinned read-only inventory grant', async (workload, repository) => {
-    const policy = policyIndex.get('production', workload);
-    const grant = policy && githubAppTokenGrant(policy);
-    if (!grant) throw new Error('missing inventory grant');
-    GithubAppTokenDO.policyIndexOverride = {
-      ...policyIndex,
-      get: (_environment, name) => policyIndex.get('production', name),
-    };
-    const installed = fake();
-    const stub = getGithubAppTokenStub(env, config);
-    const input: GithubAppTokenMintRequest = {
-      environment: config.environment,
-      policyIdentityDigest: await fixtureIdentityDigest(policyIndex, 'production', workload),
-      caller: {
-        workload,
-        identity: 'github',
-        channel: 'http',
-        run: {
-          jobWorkflowRef: `Kilo-Org/${repository}/.github/workflows/infra-drift.yml@refs/heads/main`,
-          runId: '1',
+  it.each([['ci-infra-private-drift', 'infra']])(
+    '%s mints only the pinned read-only inventory grant',
+    async (workload, repository) => {
+      const policy = policyIndex.get('production', workload);
+      const grant = policy && githubAppTokenGrant(policy);
+      if (!grant) throw new Error('missing inventory grant');
+      GithubAppTokenDO.policyIndexOverride = {
+        ...policyIndex,
+        get: (_environment, name) => policyIndex.get('production', name),
+      };
+      const installed = fake();
+      const stub = getGithubAppTokenStub(env, config);
+      const input: GithubAppTokenMintRequest = {
+        environment: config.environment,
+        policyIdentityDigest: await fixtureIdentityDigest(policyIndex, 'production', workload),
+        caller: {
+          workload,
+          identity: 'github',
+          channel: 'http',
+          run: {
+            jobWorkflowRef: `Kilo-Org/${repository}/.github/workflows/infra-drift.yml@refs/heads/main`,
+            runId: '1',
+          },
         },
-      },
-      grant,
-      repositories: grant.repositories,
-      permissions: grant.permissions,
-      requestedAt: Date.now(),
-    };
-    for (const change of [
-      { repositories: ['Kilo-Org/other'] },
-      { permissions: { actions: 'write' as const } },
-    ]) {
-      expect(await stub.mint({ ...input, ...change })).toEqual({
-        status: 'denied',
-        reason: 'request_exceeds_grant',
+        grant,
+        repositories: grant.repositories,
+        permissions: grant.permissions,
+        requestedAt: Date.now(),
+      };
+      for (const change of [
+        { repositories: ['Kilo-Org/other'] },
+        { permissions: { actions: 'write' as const } },
+      ]) {
+        expect(await stub.mint({ ...input, ...change })).toEqual({
+          status: 'denied',
+          reason: 'request_exceeds_grant',
+        });
+      }
+      expect(installed.manager.reads).toEqual([]);
+      expect(installed.calls).toEqual([]);
+      expect((await stub.mint(input)).status).toBe('minted');
+      const create = installed.calls.find(call => call.method === 'POST');
+      expect(create?.path).toBe(`/app/installations/${INFRA_INSTALLATION_ID}/access_tokens`);
+      expect(create?.body).toEqual({
+        repositories: ['cloud', 'bouncer', 'byok_lambda', 'kilo-workflow'],
+        permissions: { actions: 'read', administration: 'read', members: 'read' },
       });
     }
-    expect(installed.manager.reads).toEqual([]);
-    expect(installed.calls).toEqual([]);
-    expect((await stub.mint(input)).status).toBe('minted');
-    const create = installed.calls.find(call => call.method === 'POST');
-    expect(create?.path).toBe(`/app/installations/${INFRA_INSTALLATION_ID}/access_tokens`);
-    expect(create?.body).toEqual({
-      repositories: ['cloud', 'bouncer', 'byok_lambda', 'kilo-workflow'],
-      permissions: { actions: 'read', administration: 'read', members: 'read' },
-    });
-  });
+  );
 
   it('signs the App JWT itself and returns only GitHub’s installation token', async () => {
     const installed = fake();
@@ -3097,6 +3126,16 @@ dynamic:
     expect(remaining).toEqual({ cursor: undefined, sealed: 0, backoff: undefined });
   });
 
+  it('admits the largest valid contract request body up to the grant check', async () => {
+    const installed = fake();
+    const body = JSON.stringify(maxContractRequestBody());
+    expect(new TextEncoder().encode(body).byteLength).toBe(GITHUB_APP_TOKEN_REQUEST_MAX_BODY_BYTES);
+    const { status, result } = await mint(JOB_CLAIMS, body);
+    expect(status).toBe(403);
+    expect(result).toEqual({ status: 'denied', reason: 'request_exceeds_grant' });
+    expect(installed.calls.filter(call => call.method === 'POST')).toEqual([]);
+  });
+
   it('narrows repositories and permissions to a subset', async () => {
     const installed = fake();
     const { status, result } = await mint(
@@ -3710,6 +3749,69 @@ dynamic:
     const logs = JSON.stringify(error.mock.calls);
     expect(logs).toContain('"revoked":false');
     expect(logs).not.toContain('is revoked');
+  });
+
+  it('admits a direct mint request at the contract repository limit', async () => {
+    fake();
+    const policy = authority.policies.get('development', 'ci-app-token');
+    const grant = policy === null ? undefined : githubAppTokenGrant(policy);
+    if (grant === undefined) throw new Error('no grant');
+    const atLimit = await getGithubAppTokenStub(env, config).mint({
+      environment: config.environment,
+      policyIdentityDigest: await fixtureIdentityDigest(
+        authority.policies,
+        config.environment,
+        'ci-app-token'
+      ),
+      caller: {
+        workload: 'ci-app-token',
+        identity: 'github',
+        channel: 'http',
+        run: { jobWorkflowRef: WORKFLOW, runId: '1' },
+      },
+      grant,
+      permissions: grant.permissions,
+      repositories: Array.from(
+        { length: GITHUB_APP_TOKEN_MAX_REPOSITORIES },
+        (_, index) => `Kilo-Org/repo-${index}`
+      ),
+      requestedAt: Date.now(),
+    });
+    expect(atLimit).toEqual({ status: 'denied', reason: 'request_exceeds_grant' });
+  });
+
+  it('refuses a direct mint request above the contract repository limit', async () => {
+    const installed = fake();
+    const policy = authority.policies.get('development', 'ci-app-token');
+    const grant = policy === null ? undefined : githubAppTokenGrant(policy);
+    if (grant === undefined) throw new Error('no grant');
+    const policyIdentityDigest = await fixtureIdentityDigest(
+      authority.policies,
+      config.environment,
+      'ci-app-token'
+    );
+    await runInDurableObject(getGithubAppTokenStub(env, config), async (_instance, state) => {
+      await expect(
+        new GithubAppTokenDO(state, env).mint({
+          environment: config.environment,
+          policyIdentityDigest,
+          caller: {
+            workload: 'ci-app-token',
+            identity: 'github',
+            channel: 'http',
+            run: { jobWorkflowRef: WORKFLOW, runId: '1' },
+          },
+          grant,
+          permissions: grant.permissions,
+          repositories: Array.from(
+            { length: GITHUB_APP_TOKEN_MAX_REPOSITORIES + 1 },
+            (_, index) => `Kilo-Org/repo-${index}`
+          ),
+          requestedAt: Date.now(),
+        })
+      ).rejects.toThrow();
+    });
+    expect(installed.calls).toEqual([]);
   });
 
   it('refuses a grant repository outside the installation owner, even by direct call', async () => {
@@ -4562,6 +4664,83 @@ dynamic:
         requestedAt: Date.now(),
       })
     ).toEqual({ status: 'denied', reason: 'request_exceeds_grant' });
+  });
+
+  it('mints isolated cloud checks writes without changing the default publisher token', async () => {
+    const workload = 'kwf-publisher';
+    const publisher = policyIndex.get('production', workload);
+    if (!publisher) throw new Error('missing publisher');
+    const grants = githubAppTokenGrants(publisher);
+    const grant = grants.find(entry => entry.permissions.checks === 'write');
+    if (!grant) throw new Error('missing checks grant');
+    const repositories = ['Kilo-Org/cloud'];
+    const permissions = { checks: 'write' } as const;
+    expect(selectGithubAppTokenGrant(grants, { repositories })?.permissions).toMatchObject({
+      checks: 'read',
+      contents: 'write',
+      workflows: 'write',
+    });
+    GithubAppTokenDO.policyIndexOverride = {
+      ...policyIndex,
+      get: (_environment, name) => policyIndex.get('production', name),
+    };
+    const installed = fake();
+    const stub = getGithubAppTokenStub(env, config);
+    const request = {
+      environment: config.environment,
+      policyIdentityDigest: await fixtureIdentityDigest(policyIndex, 'production', workload),
+      caller: { workload, identity: 'gcp', channel: 'http', run: null } as const,
+      grant,
+      repositories,
+      permissions,
+      requestedAt: Date.now(),
+    };
+    const denied = { status: 'denied', reason: 'request_exceeds_grant' };
+    for (const repository of ['kilocode', 'kilo-workflow', 'bouncer']) {
+      expect(await stub.mint({ ...request, repositories: [`Kilo-Org/${repository}`] })).toEqual(
+        denied
+      );
+    }
+    for (const name of ['contents', 'workflows', 'pull_requests']) {
+      expect(
+        await stub.mint({ ...request, permissions: { ...permissions, [name]: 'write' } })
+      ).toEqual(denied);
+    }
+    expect(installed.calls).toEqual([]);
+    expect((await stub.mint(request)).status).toBe('minted');
+    const create = installed.calls.find(call => call.method === 'POST');
+    expect(create?.path).toBe(`/app/installations/${PUB_INSTALLATION_ID}/access_tokens`);
+    expect(create?.body).toEqual({ repositories: ['cloud'], permissions });
+
+    // Bypass the loader: the DO must validate the entire compiled grant before cache reuse.
+    for (const candidate of [
+      { ...publisher, workload: 'kwf-fixer', dynamic: [grant] },
+      {
+        ...publisher,
+        dynamic: [{ ...grant, repositories: ['Kilo-Org/cloud', 'Kilo-Org/kilocode'] }],
+      },
+      ...['contents', 'workflows', 'pull_requests'].map(name => ({
+        ...publisher,
+        dynamic: [{ ...grant, permissions: { ...permissions, [name]: 'write' as const } }],
+      })),
+    ]) {
+      const index: PolicyIndex = {
+        ...policyIndex,
+        get: (_environment, name) => (name === candidate.workload ? candidate : null),
+      };
+      GithubAppTokenDO.policyIndexOverride = index;
+      expect(
+        await stub.mint({
+          ...request,
+          caller: { ...request.caller, workload: candidate.workload },
+          policyIdentityDigest: await fixtureIdentityDigest(
+            index,
+            'production',
+            candidate.workload
+          ),
+        })
+      ).toEqual(denied);
+    }
   });
 
   it('mints for kwf-publisher with its own key, client id and installation, including workflows write on bouncer and refusing actions write', async () => {
@@ -5436,6 +5615,136 @@ dynamic:
     ).toEqual({ status: 'denied', reason: 'request_exceeds_grant' });
   });
 
+  it('mints both shipped kwf-webhook grants through serveGithubAppToken and keeps them across a revocation sweep', async () => {
+    const installed = fake();
+    const shippedIndex: PolicyIndex = {
+      ...policyIndex,
+      get: (_environment, name) => policyIndex.get('production', name),
+    };
+    GithubAppTokenDO.policyIndexOverride = shippedIndex;
+    const waitUntil = (promise: Promise<unknown>) => {
+      pending.push(promise);
+    };
+    const caller = {
+      workload: 'kwf-webhook',
+      identity: 'gcp',
+      run: null,
+      claims: {},
+    };
+    const serve = (request: unknown) =>
+      serveGithubAppToken(env, config, {
+        caller,
+        request,
+        policies: shippedIndex,
+        waitUntil,
+      });
+    const verifyJwt = (token: string, publicKey: CryptoKey, issuer: string) =>
+      jwtVerify(token, publicKey, { issuer, algorithms: ['RS256'] });
+
+    const runner = issued(
+      await serve({
+        repositories: ['Kilo-Org/cloud'],
+        permissions: { actions: 'write', organization_self_hosted_runners: 'write' },
+      })
+    );
+    const runnerCalls = installed.calls.slice();
+    expect(runnerCalls).toHaveLength(2);
+    expect(runnerCalls[0]).toMatchObject({ method: 'GET', path: '/orgs/Kilo-Org/installation' });
+    const runnerLookupJwt = (runnerCalls[0]?.authorization ?? '').slice('Bearer '.length);
+    expect(decodeJwt(runnerLookupJwt)).toMatchObject({ iss: RUNNER_CLIENT_ID });
+    await verifyJwt(runnerLookupJwt, runnerKey.publicKey, RUNNER_CLIENT_ID);
+    expect(runnerCalls[1]).toMatchObject({
+      method: 'POST',
+      path: `/app/installations/${RUNNER_INSTALLATION_ID}/access_tokens`,
+      body: {
+        repositories: ['cloud'],
+        permissions: { actions: 'write', organization_self_hosted_runners: 'write' },
+      },
+    });
+
+    const beforeReadonly = installed.calls.length;
+    const readonly = issued(
+      await serve({
+        repositories: ['Kilo-Org/cloud'],
+        permissions: { contents: 'read', pull_requests: 'read' },
+      })
+    );
+    const readonlyCalls = installed.calls.slice(beforeReadonly);
+    expect(readonlyCalls).toHaveLength(2);
+    expect(readonlyCalls[0]).toMatchObject({ method: 'GET', path: '/orgs/Kilo-Org/installation' });
+    const readonlyLookupJwt = (readonlyCalls[0]?.authorization ?? '').slice('Bearer '.length);
+    expect(decodeJwt(readonlyLookupJwt)).toMatchObject({ iss: KWF_CLIENT_ID });
+    await verifyJwt(readonlyLookupJwt, kwfKey.publicKey, KWF_CLIENT_ID);
+    expect(readonlyCalls[1]).toMatchObject({
+      method: 'POST',
+      path: `/app/installations/${KWF_INSTALLATION_ID}/access_tokens`,
+      body: {
+        repositories: ['cloud'],
+        permissions: { contents: 'read', pull_requests: 'read' },
+      },
+    });
+
+    const beforeRunnerAgain = installed.calls.length;
+    const runnerAgain = issued(
+      await serve({
+        repositories: ['Kilo-Org/cloud'],
+        permissions: { actions: 'read' },
+      })
+    );
+    const runnerAgainCreate = installed.calls
+      .slice(beforeRunnerAgain)
+      .find(call => call.method === 'POST');
+    expect(runnerAgainCreate).toMatchObject({
+      path: `/app/installations/${RUNNER_INSTALLATION_ID}/access_tokens`,
+      body: { repositories: ['cloud'], permissions: { actions: 'read' } },
+    });
+    const runnerAgainJwt = (runnerAgainCreate?.authorization ?? '').slice('Bearer '.length);
+    expect(decodeJwt(runnerAgainJwt)).toMatchObject({ iss: RUNNER_CLIENT_ID });
+    await verifyJwt(runnerAgainJwt, runnerKey.publicKey, RUNNER_CLIENT_ID);
+    expect(runnerAgain.token).not.toBe(readonly.token);
+    expect(runnerAgain.token).not.toBe(runner.token);
+
+    const callsBeforeDenials = installed.calls.length;
+    const readsBeforeDenials = installed.manager.reads.length;
+    for (const request of [
+      { permissions: { actions: 'write' } },
+      { repositories: ['Kilo-Org/cloud'], permissions: { actions: 'read', contents: 'read' } },
+      { repositories: ['Kilo-Org/cloud'], permissions: { contents: 'write' } },
+      { repositories: ['Kilo-Org/cloud'], permissions: { pull_requests: 'write' } },
+      {
+        repositories: ['Kilo-Org/cloud'],
+        permissions: { contents: 'write', pull_requests: 'write' },
+      },
+      { repositories: ['Kilo-Org/bouncer'], permissions: { actions: 'write' } },
+      { repositories: ['Kilo-Org/bouncer'], permissions: { contents: 'read' } },
+    ]) {
+      expect(await serve(request)).toEqual({
+        status: 'denied',
+        reason: 'request_exceeds_grant',
+      });
+    }
+    expect(installed.calls).toHaveLength(callsBeforeDenials);
+    expect(installed.manager.reads).toHaveLength(readsBeforeDenials);
+
+    await runDurableObjectAlarm(getGithubAppTokenStub(env, config));
+    expect(installed.calls.filter(call => call.method === 'DELETE')).toEqual([]);
+    const rows = await runInDurableObject(getGithubAppTokenStub(env, config), (_instance, state) =>
+      state.storage.sql
+        .exec<{ installation: string; state: string; sealed_token: string | null }>(
+          'SELECT installation, state, sealed_token FROM github_app_token ORDER BY slot'
+        )
+        .toArray()
+    );
+    expect(rows.map(row => row.installation)).toEqual([
+      'kilo-kwf-gh-runner',
+      'kwf-readonly',
+      'kilo-kwf-gh-runner',
+    ]);
+    expect(rows.every(row => row.state === 'minted' && row.sealed_token !== null)).toBe(true);
+
+    await flushedDenials();
+  });
+
   it('counts a runless caller against maxPerHour alone', async () => {
     fake();
     const limited = { ...grant(), maxPerHour: 1 };
@@ -5810,6 +6119,35 @@ describe('route', () => {
     );
     expect(response.status).toBe(400);
     expect(await response.json()).toEqual({ status: 'invalid_request' });
+    expect(installed.calls).toEqual([]);
+  });
+
+  it('refuses more repositories than the contract allows before any object call', async () => {
+    const installed = fake();
+    const response = await post(
+      JSON.stringify({
+        repositories: Array.from(
+          { length: GITHUB_APP_TOKEN_MAX_REPOSITORIES + 1 },
+          (_, index) => `Kilo-Org/repo-${index}`
+        ),
+        permissions: { contents: 'read' },
+      }),
+      await signToken(github, JOB_CLAIMS)
+    );
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ status: 'invalid_request' });
+    expect(installed.calls).toEqual([]);
+  });
+
+  it('admits a body at the derived request limit and refuses one byte over with 413', async () => {
+    const installed = fake();
+    const token = await signToken(github, JOB_CLAIMS);
+    const atLimit = await post('x'.repeat(GITHUB_APP_TOKEN_REQUEST_MAX_BODY_BYTES), token);
+    expect(atLimit.status).toBe(400);
+    expect(await atLimit.json()).toEqual({ status: 'invalid_request' });
+    const overLimit = await post('x'.repeat(GITHUB_APP_TOKEN_REQUEST_MAX_BODY_BYTES + 1), token);
+    expect(overLimit.status).toBe(413);
+    expect(await overLimit.json()).toEqual({ status: 'invalid_request' });
     expect(installed.calls).toEqual([]);
   });
 });

@@ -137,6 +137,10 @@ type RefreshResult =
 
 export type GitHubAppCredentials = { clientId: string; clientSecret: string };
 
+type ResolvedGitHubAppCredentials =
+  | { status: 'resolved'; credentials: GitHubAppCredentials | null }
+  | { status: 'failed'; error: unknown };
+
 const GITHUB_USER_AUTHORIZATION_REQUEST_TIMEOUT_MS = 10_000;
 /**
  * Lease headroom beyond the provider request budget for a GitHub commit
@@ -566,9 +570,13 @@ export class GitHubAppCredentialLifecycle {
     }
     const writer = prepared.writer;
     try {
+      const credentials = await this.readGitHubAppCredentials().then(
+        (value): ResolvedGitHubAppCredentials => ({ status: 'resolved', credentials: value }),
+        (error: unknown): ResolvedGitHubAppCredentials => ({ status: 'failed', error })
+      );
       const attemptId = newRefreshLeaseAttemptId();
       const decision = await db.transaction(tx =>
-        this.readRefreshDecision(tx, candidate, attemptId, options, refreshToken)
+        this.readRefreshDecision(tx, candidate, attemptId, options, refreshToken, credentials)
       );
       if (typeof decision !== 'object') return decision;
       if (decision.status !== 'refresh') return decision;
@@ -590,19 +598,16 @@ export class GitHubAppCredentialLifecycle {
     candidate: AuthorizationRow,
     attemptId: string,
     options: { force?: boolean },
-    refreshToken: PreopenedGitHubCredential
+    refreshToken: PreopenedGitHubCredential,
+    resolvedCredentials: ResolvedGitHubAppCredentials
   ): Promise<{ status: 'refresh'; inputs: AuthorizationRefreshInputs } | RefreshResult> {
     const lease = { kind: 'user-github-app-token' as const, credentialId: candidate.id };
     const initial = await this.selectAuthorizationForRefresh(tx, candidate, options);
     if (typeof initial !== 'object') return initial;
 
-    const clientId = this.env.GITHUB_APP_CLIENT_ID;
-    const clientSecret = await readGitTokenServiceSecret(
-      this.env,
-      'GITHUB_APP_CLIENT_SECRET',
-      this.ctx
-    );
-    if (!clientId || !clientSecret) return 'transient_failure';
+    if (resolvedCredentials.status === 'failed') throw resolvedCredentials.error;
+    if (!resolvedCredentials.credentials) return 'transient_failure';
+    const { clientId, clientSecret } = resolvedCredentials.credentials;
     // Only the attempt that holds the exchange lease may use the refresh token:
     // a second concurrent exchange would make one of the two attempts look like
     // a rejected credential.
@@ -755,25 +760,9 @@ export class GitHubAppCredentialLifecycle {
       attemptId,
     });
     if (!holdsLease) return 'transient_failure';
-    const [authorization] = await tx
-      .select()
-      .from(user_github_app_tokens)
-      .where(eq(user_github_app_tokens.id, candidate.id))
-      .limit(1);
-    if (!authorization) {
-      this.invalidateCredentialCaches(candidate.id);
-      return 'transient_failure';
-    }
-    if (authorization.revoked_at) {
-      this.invalidateCredentialCaches(candidate.id);
-      return 'terminal_rejection';
-    }
-    if (authorization.credential_source !== 'github_app') return 'refreshed';
-    if (authorization.credential_version !== candidate.credential_version) {
-      // A concurrent refresh committed the new secrets while this request
-      // waited on the token endpoint: its credential is current and healthy.
-      return 'refreshed';
-    }
+    const selected = await this.selectAuthorizationForRefresh(tx, candidate, { force: true });
+    if (typeof selected !== 'object') return selected;
+    const { authorization } = selected;
     if (refreshed.status !== 'available') return refreshed.status;
     if (!this.writerMatches(writer, authorization)) return 'transient_failure';
 

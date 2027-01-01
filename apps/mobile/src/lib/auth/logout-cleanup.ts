@@ -7,13 +7,18 @@ import {
 import * as Sentry from '@sentry/react-native';
 import * as z from 'zod';
 
-import { type ActivityTokenLifetime, getGlanceableDelivery } from '@/lib/glanceable/sink-registry';
+import {
+  type ActivityTokenCleanupInput,
+  type ActivityTokenLifetime,
+  getGlanceableDelivery,
+} from '@/lib/glanceable/sink-registry';
 import { chainSave } from '@/lib/hooks/save-chain';
 import {
   type ObservedRegistrationVersion,
   observedRegistrationVersions,
 } from '@/lib/glanceable/unregister-session';
 import { readCachedUserId } from '@/lib/persist/read-cache';
+import { subscribeToProtectedDataChange } from '@/lib/protected-data';
 import { queryClient } from '@/lib/query-client';
 import { LOGOUT_CLEANUP_TOMBSTONE_KEY } from '@/lib/storage-keys';
 import { isKeychainInteractionRefused } from '@/lib/telemetry/secure-store-events';
@@ -236,9 +241,111 @@ export async function readLogoutCleanupStore(): Promise<LogoutCleanupStoreRead> 
   return read;
 }
 
+const READ_ONLY_CACHE_TTL_MS = 30_000;
+// Bound a single-flight read so a stalled keychain call cannot block later
+// read-only checks indefinitely.
+const READ_ONLY_IN_FLIGHT_TTL_MS = 10_000;
+
+type ReadOnlyStoreRead = Exclude<LogoutCleanupStoreRead, { status: 'unreadable' }>;
+
+type ReadOnlyFlight = {
+  promise: Promise<LogoutCleanupStoreRead>;
+  readonly generation: number;
+  readonly startedAt: number;
+};
+
+let readOnlyCache: { readonly read: ReadOnlyStoreRead; readonly expiresAt: number } | null = null;
+let readOnlyCacheGeneration = 0;
+let readOnlyReadInFlight: ReadOnlyFlight | null = null;
+
+function isReadOnlyFlightExpired(flight: ReadOnlyFlight, now: number): boolean {
+  return now < flight.startedAt || now - flight.startedAt >= READ_ONLY_IN_FLIGHT_TTL_MS;
+}
+
+function cloneStoreRead(read: LogoutCleanupStoreRead): LogoutCleanupStoreRead {
+  return read.status === 'records' ? { status: 'records', records: [...read.records] } : read;
+}
+
+function invalidateReadOnlyCache(): void {
+  readOnlyCacheGeneration += 1;
+  readOnlyCache = null;
+  readOnlyReadInFlight = null;
+}
+
+function clearReadOnlyInFlight(flight: ReadOnlyFlight): void {
+  if (readOnlyReadInFlight === flight) {
+    readOnlyReadInFlight = null;
+  }
+}
+
+subscribeToProtectedDataChange(() => {
+  invalidateReadOnlyCache();
+});
+
+/** Test-only: drop the read-only cache so a case starts from a cold process. */
+export function _resetLogoutCleanupCacheForTests(): void {
+  invalidateReadOnlyCache();
+}
+
+/**
+ * Read-only store view backed by a single-entry TTL cache and a single-flight
+ * read. Read-modify-write callers use {@link readLogoutCleanupStore} instead,
+ * so they never consume a cached value. A failed read is never cached, and a
+ * read that started before an invalidation cannot repopulate the cache.
+ */
+export async function readLogoutCleanupStoreReadOnly(): Promise<LogoutCleanupStoreRead> {
+  if (readOnlyCache !== null) {
+    if (readOnlyCache.expiresAt > Date.now()) {
+      return cloneStoreRead(readOnlyCache.read);
+    }
+    readOnlyCache = null;
+  }
+  const now = Date.now();
+  const pending = readOnlyReadInFlight;
+  if (pending !== null) {
+    if (!isReadOnlyFlightExpired(pending, now)) {
+      const read = await pending.promise;
+      if (pending.generation === readOnlyCacheGeneration) {
+        return cloneStoreRead(read);
+      }
+      return readLogoutCleanupStoreReadOnly();
+    }
+    // Fence the expired flight so its late result cannot repopulate the cache,
+    // and let callers still awaiting it retry against the fresh read.
+    invalidateReadOnlyCache();
+  }
+  const generation = readOnlyCacheGeneration;
+  const flight: ReadOnlyFlight = {
+    promise: Promise.resolve({ status: 'unreadable' }),
+    generation,
+    startedAt: now,
+  };
+  const inFlight: Promise<LogoutCleanupStoreRead> = (async () => {
+    try {
+      const read = await readLogoutCleanupStore();
+      if (read.status !== 'unreadable' && generation === readOnlyCacheGeneration) {
+        readOnlyCache = {
+          read,
+          expiresAt: Date.now() + READ_ONLY_CACHE_TTL_MS,
+        };
+      }
+      return read;
+    } finally {
+      clearReadOnlyInFlight(flight);
+    }
+  })();
+  flight.promise = inFlight;
+  readOnlyReadInFlight = flight;
+  const read = await inFlight;
+  if (generation === readOnlyCacheGeneration) {
+    return cloneStoreRead(read);
+  }
+  return readLogoutCleanupStoreReadOnly();
+}
+
 /** Read-only view of the pending records; an unreadable or unsupported store reads as none. */
 export async function readLogoutCleanupRecords(): Promise<LogoutCleanupRecord[]> {
-  const read = await readLogoutCleanupStore();
+  const read = await readLogoutCleanupStoreReadOnly();
   return read.status === 'records' ? read.records : [];
 }
 
@@ -260,12 +367,19 @@ export async function writeLogoutCleanupRecords(
   records: readonly LogoutCleanupRecord[]
 ): Promise<void> {
   const live = dedupeByOwner(records.filter(record => hasLogoutCleanupObligation(record)));
-  await (live.length === 0
-    ? SecureStore.deleteItemAsync(LOGOUT_CLEANUP_TOMBSTONE_KEY)
-    : SecureStore.setItemAsync(
-        LOGOUT_CLEANUP_TOMBSTONE_KEY,
-        JSON.stringify({ version: LOGOUT_CLEANUP_STORE_VERSION, records: live })
-      ));
+  // Invalidate before the write so a read that started earlier cannot leave a
+  // stale entry behind, and after it so the new value is read fresh.
+  invalidateReadOnlyCache();
+  try {
+    await (live.length === 0
+      ? SecureStore.deleteItemAsync(LOGOUT_CLEANUP_TOMBSTONE_KEY)
+      : SecureStore.setItemAsync(
+          LOGOUT_CLEANUP_TOMBSTONE_KEY,
+          JSON.stringify({ version: LOGOUT_CLEANUP_STORE_VERSION, records: live })
+        ));
+  } finally {
+    invalidateReadOnlyCache();
+  }
   // This write repaired or replaced whatever this process could not read, so a
   // later unreadable state is new information and earns its own report. A
   // failed write throws before here and keeps the claim.
@@ -346,7 +460,7 @@ export async function awaitActivityCleanupSettled(): Promise<void> {
  */
 export async function unregisterActivityTokensAndTombstone(
   lifetime: ActivityTokenLifetime = 'scope',
-  activityToken?: Promise<string | null>
+  activityToken?: ActivityTokenCleanupInput
 ): Promise<void> {
   const previous = activityCleanupInFlight;
   const cleanup = (async () => {
@@ -365,7 +479,7 @@ export async function unregisterActivityTokensAndTombstone(
 async function runActivityCleanup(
   previous: Promise<void> | null,
   lifetime: ActivityTokenLifetime,
-  activityToken?: Promise<string | null>
+  activityToken?: ActivityTokenCleanupInput
 ): Promise<void> {
   try {
     const userId = readCachedUserId(queryClient);

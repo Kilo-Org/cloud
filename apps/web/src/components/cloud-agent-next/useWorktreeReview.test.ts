@@ -137,11 +137,19 @@ const mockSessionsRefetch = jest.fn(async () => ({
   data: { cliSessions: mockSessionRows },
   isSuccess: true,
 }));
-const mockUseQuery = jest.fn((_options?: unknown) => ({
-  data: { cliSessions: mockSessionRows },
-  isError: false,
-  refetch: mockSessionsRefetch,
-}));
+let mockQueryResultOverride: {
+  data?: { cliSessions: typeof mockSessionRows };
+  isError: boolean;
+} | null = null;
+const mockUseQuery = jest.fn((options?: { enabled?: boolean }) =>
+  mockQueryResultOverride
+    ? { ...mockQueryResultOverride, refetch: mockSessionsRefetch }
+    : {
+        data: options?.enabled === false ? undefined : { cliSessions: mockSessionRows },
+        isError: false,
+        refetch: mockSessionsRefetch,
+      }
+);
 jest.mock('@/lib/trpc/utils', () => ({
   useTRPC: () => mockTrpc,
   useRawTRPCClient: () => mockRawTrpcClient,
@@ -151,7 +159,7 @@ jest.mock('@tanstack/react-query', () => ({
   useQueryClient: () => ({
     query: (options: unknown) => mockFetchQuery(options),
   }),
-  useQuery: (options: unknown) => mockUseQuery(options),
+  useQuery: (options?: { enabled?: boolean }) => mockUseQuery(options),
   useQueries: (input: { queries: MockSavedQuery[] }) => mockUseQueries(input),
 }));
 
@@ -220,6 +228,11 @@ let latest: ReturnType<typeof useWorktreeReview> | undefined;
 function lastSavedQueries(): MockSavedQuery[] {
   const call = mockUseQueries.mock.calls[mockUseQueries.mock.calls.length - 1];
   return call?.[0]?.queries ?? [];
+}
+
+function lastQueryOptions(): { enabled?: boolean } | undefined {
+  const call = mockUseQuery.mock.calls[mockUseQuery.mock.calls.length - 1];
+  return call?.[0] as { enabled?: boolean } | undefined;
 }
 
 function Probe({ props }: { props: Parameters<typeof useWorktreeReview>[0] }) {
@@ -302,6 +315,7 @@ describe('useWorktreeReview hydration', () => {
     mockUseQuery.mockClear();
     mockSessionsRefetch.mockClear();
     mockSavedRefetch.mockClear();
+    mockQueryResultOverride = null;
     mockSavedDataUpdatedAt = Date.now();
     mockSessionRows = [targetSession];
     mockSnapshot = snapshot;
@@ -324,6 +338,80 @@ describe('useWorktreeReview hydration', () => {
     await flushAsyncWork();
 
     expect(lastSavedQueries()).toHaveLength(0);
+  });
+
+  it('gates the session list on active review state and keeps authoring available on mount', async () => {
+    mockLoad.mockResolvedValue(null);
+    const mounted = mount();
+    ({ cleanup } = mounted.dom);
+    root = mounted.root;
+    await flushAsyncWork();
+
+    expect(lastQueryOptions()?.enabled).toBe(false);
+    expect(latest?.destinations).toEqual([]);
+    expect(latest?.disabledReason).toBeUndefined();
+
+    act(() => latest?.setEditor({ anchor, text: 'First comment' }));
+    expect(lastQueryOptions()?.enabled).toBe(true);
+    expect(latest?.draft?.editor?.text).toBe('First comment');
+  });
+
+  it('reports no eligible destination only after the session list has loaded', async () => {
+    mockSessionRows = [];
+    mockLoad.mockResolvedValue({
+      version: 1,
+      comments: [{ id: 'saved', anchor, text: 'Saved feedback' }],
+      editor: null,
+      overall: '',
+      destinationKiloSessionId: targetSession.session_id,
+      allowOlderCapture: false,
+    });
+    const mounted = mount();
+    ({ cleanup } = mounted.dom);
+    root = mounted.root;
+    await flushAsyncWork();
+
+    expect(lastQueryOptions()?.enabled).toBe(true);
+    expect(latest?.destinations).toEqual([]);
+    expect(latest?.disabledReason).toBe(
+      'No eligible destination chat is available in this worktree.'
+    );
+  });
+
+  it.each([
+    ['cached empty result', { data: { cliSessions: [] }, isError: false }],
+    ['cached error', { data: undefined, isError: true }],
+  ])('does not block authoring from %s while gated off', async (_label, cached) => {
+    mockLoad.mockResolvedValue(null);
+    mockQueryResultOverride = cached as typeof mockQueryResultOverride;
+    const mounted = mount();
+    ({ cleanup } = mounted.dom);
+    root = mounted.root;
+    await flushAsyncWork();
+
+    expect(lastQueryOptions()?.enabled).toBe(false);
+    expect(latest?.disabledReason).toBeUndefined();
+
+    act(() => latest?.setEditor({ anchor, text: 'First comment' }));
+    expect(lastQueryOptions()?.enabled).toBe(true);
+    expect(latest?.draft?.editor?.text).toBe('First comment');
+  });
+
+  it('enables the session list when a comment is saved from an idle mount', async () => {
+    mockLoad.mockResolvedValue(null);
+    const mounted = mount();
+    ({ cleanup } = mounted.dom);
+    root = mounted.root;
+    await flushAsyncWork();
+
+    act(() => latest?.setEditor({ anchor, text: 'Saved feedback' }));
+    act(() => latest?.saveEditor());
+    await flushAsyncWork();
+
+    expect(lastQueryOptions()?.enabled).toBe(true);
+    expect(latest?.destinations.map(destination => destination.sessionId)).toEqual([
+      targetSession.session_id,
+    ]);
   });
 
   it.each([

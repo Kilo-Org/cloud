@@ -470,7 +470,7 @@ export default function AdminReadProxyPage() {
           </DialogHeader>
           <div className="space-y-4 py-2">
             <div className="space-y-1.5">
-              <Label>Service</Label>
+              <Label htmlFor="token-service">Service</Label>
               <Select
                 value={service}
                 onValueChange={value => {
@@ -481,7 +481,7 @@ export default function AdminReadProxyPage() {
                   }
                 }}
               >
-                <SelectTrigger>
+                <SelectTrigger id="token-service">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -555,7 +555,7 @@ export default function AdminReadProxyPage() {
               />
             </div>
             <div className="space-y-1.5">
-              <Label>Expiry</Label>
+              <Label htmlFor="token-expiry">Expiry</Label>
               <Select
                 value={String(ttlDays)}
                 onValueChange={v => {
@@ -563,7 +563,7 @@ export default function AdminReadProxyPage() {
                   if (next !== undefined) setTtlDays(next);
                 }}
               >
-                <SelectTrigger>
+                <SelectTrigger id="token-expiry">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -627,15 +627,24 @@ export default function AdminReadProxyPage() {
           {visibleRevealed && (
             <div className="space-y-4">
               {clipboardError && (
-                <p className="text-xs text-destructive font-medium">{clipboardError}</p>
+                <p role="alert" className="text-xs text-destructive font-medium">
+                  {clipboardError}
+                </p>
               )}
               <div className="space-y-1.5">
-                <Label>Step 1: Run quickstart / login command</Label>
+                <Label htmlFor="token-quickstart-command">
+                  Step 1: Run quickstart / login command
+                </Label>
                 <p className="text-xs text-muted-foreground">
                   Prompts for the token with hidden input, so nothing lands in shell history.
                 </p>
                 <div className="flex gap-2">
-                  <Input readOnly value={cliSnippet} className="font-mono text-xs" />
+                  <Input
+                    id="token-quickstart-command"
+                    readOnly
+                    value={cliSnippet}
+                    className="font-mono text-xs"
+                  />
                   <Button
                     variant="outline"
                     size="sm"
@@ -646,12 +655,17 @@ export default function AdminReadProxyPage() {
                 </div>
               </div>
               <div className="space-y-1.5">
-                <Label>Step 2: Copy Bearer Token</Label>
+                <Label htmlFor="token-bearer-value">{'Step 2: Copy Bearer'} Token</Label>
                 <p className="text-xs text-muted-foreground">
                   Paste into the hidden prompt from Step 1.
                 </p>
                 <div className="flex gap-2">
-                  <Input readOnly value={visibleRevealed.token} className="font-mono text-xs" />
+                  <Input
+                    id="token-bearer-value"
+                    readOnly
+                    value={visibleRevealed.token}
+                    className="font-mono text-xs"
+                  />
                   <Button
                     variant="outline"
                     size="sm"

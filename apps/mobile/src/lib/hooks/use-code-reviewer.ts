@@ -10,6 +10,7 @@ import {
 } from '@tanstack/react-query';
 
 import { isPersonalReviewPlatform } from '@kilocode/app-shared/code-review';
+import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
 
 import { i18n } from '@/i18n';
 import { announcingToast } from '@/lib/a11y/announcing-toast';
@@ -29,6 +30,11 @@ import {
   nextMutationGeneration,
 } from '@/lib/hooks/mutation-generations';
 import {
+  organizationGitLabStatusQueryOptions,
+  personalGitLabStatusQueryOptions,
+  providerStatusOrganizationId,
+} from '@/lib/hooks/provider-status-query';
+import {
   type ReviewerBillingRefusal,
   useReviewerBillingRefusal,
 } from '@/lib/hooks/reviewer-refusal';
@@ -44,6 +50,13 @@ export { isPersonal, PERSONAL_SCOPE, toPersonalPlatform };
 // The scope-to-organization mapping stays published here, so the code-reviewer
 // screens and their suites keep importing it from the module they already read.
 export { reviewerOrganizationId } from '@/lib/hooks/reviewer-refusal';
+
+type ToggleReviewerResult =
+  inferRouterOutputs<MobileRouter>['personalReviewAgent']['toggleReviewAgent'];
+
+export type SkippedGitLabRepository = NonNullable<
+  ToggleReviewerResult['skippedRepositories']
+>[number];
 
 /**
  * Reports a rejected reviewer-config write with the explanation its reader
@@ -125,15 +138,16 @@ export function useGitHubRepositories(scope: string, enabled: boolean) {
 
 export function useGitLabStatus(scope: string, { enabled = true }: { enabled?: boolean } = {}) {
   const trpc = useTRPC();
+  const organizationId = providerStatusOrganizationId(scope);
   const personal = useQuery({
-    ...trpc.personalReviewAgent.getGitLabStatus.queryOptions(),
-    enabled: enabled && isPersonal(scope),
+    ...personalGitLabStatusQueryOptions(trpc),
+    enabled: enabled && organizationId === null,
   });
   const org = useQuery({
-    ...trpc.organizations.reviewAgent.getGitLabStatus.queryOptions({ organizationId: scope }),
-    enabled: enabled && !isPersonal(scope),
+    ...organizationGitLabStatusQueryOptions(trpc, organizationId ?? scope),
+    enabled: enabled && organizationId !== null,
   });
-  return isPersonal(scope) ? personal : org;
+  return organizationId === null ? personal : org;
 }
 
 export function useGitLabRepositories(scope: string, enabled: boolean) {
@@ -343,19 +357,23 @@ export function useToggleReviewer(scope: string, platform: ReviewerPlatform) {
       scope: string;
       platform: ReviewerPlatform;
       epoch: number;
+      queryClient: QueryClient;
     },
     isEnabled: boolean
   ) => {
     assertCurrentReviewerEpoch(target.epoch);
+    const allowPartialEnable = target.platform === 'gitlab' && isEnabled;
     const result = isPersonal(target.scope)
       ? await trpcClient.personalReviewAgent.toggleReviewAgent.mutate({
           platform: toPersonalPlatform(target.platform),
           isEnabled,
+          ...(allowPartialEnable ? { allowPartialEnable: true } : {}),
         })
       : await trpcClient.organizations.reviewAgent.toggleReviewAgent.mutate({
           organizationId: target.scope,
           platform: target.platform,
           isEnabled,
+          ...(allowPartialEnable ? { allowPartialEnable: true } : {}),
         });
     assertCurrentReviewerEpoch(target.epoch);
     // The output type widens `success` to `boolean` (not a `true` literal), so
@@ -364,6 +382,20 @@ export function useToggleReviewer(scope: string, platform: ReviewerPlatform) {
     // onSuccess fire haptics/navigation as if it worked.
     if (!result.success) {
       throw new Error(i18n.t('codeReviewer.updateFailed'));
+    }
+    if (target.platform === 'gitlab') {
+      const skippedRepositories = isEnabled ? (result.skippedRepositories ?? []) : [];
+      target.queryClient.setQueryData<SkippedGitLabRepository[]>(
+        gitLabSkippedRepositoriesQueryKey(target.scope, target.platform),
+        skippedRepositories
+      );
+      if (skippedRepositories.length > 0) {
+        announcingToast.warning(
+          i18n.t('codeReviewer.gitlabPartialEnable.toast', {
+            count: skippedRepositories.length,
+          })
+        );
+      }
     }
     return result;
   };
@@ -466,6 +498,7 @@ export function useToggleReviewer(scope: string, platform: ReviewerPlatform) {
               scope: reservation.scope,
               platform: reservation.platform,
               epoch: reservation.epoch,
+              queryClient: reservation.queryClient,
             },
             vars.isEnabled
           )
@@ -479,7 +512,7 @@ export function useToggleReviewer(scope: string, platform: ReviewerPlatform) {
         if (pendingSave !== null) {
           await pendingSave;
         }
-        return sendToggleReviewer({ scope, platform, epoch }, vars.isEnabled);
+        return sendToggleReviewer({ scope, platform, epoch, queryClient }, vars.isEnabled);
       });
     },
     onMutate: async (vars): Promise<ToggleMutationContext> => {
@@ -618,6 +651,10 @@ export function gitLabWebhookWarningQueryKey(scope: string, platform: ReviewerPl
   return ['codeReviewerGitLabWebhookWarning', scope, platform] as const;
 }
 
+export function gitLabSkippedRepositoriesQueryKey(scope: string, platform: ReviewerPlatform) {
+  return ['codeReviewerGitLabSkippedRepositories', scope, platform] as const;
+}
+
 /**
  * Durable warning surfaced when a GitLab config save partially fails to
  * sync repository webhooks (`saveReviewConfig` still resolves `success:
@@ -640,6 +677,73 @@ export function useGitLabWebhookWarning(scope: string, platform: ReviewerPlatfor
   });
 
   return { hasWebhookSyncWarning: data };
+}
+
+/**
+ * Repositories the server turned off during a partial GitLab enable so the
+ * rest of the selection could run. Stored in the query cache rather than
+ * component state so the notice survives navigation, and cleared to an empty
+ * list when a later toggle disables the reviewer or skips nothing.
+ */
+export function useGitLabSkippedRepositories(scope: string, platform: ReviewerPlatform) {
+  const queryKey = gitLabSkippedRepositoriesQueryKey(scope, platform);
+  const { data } = useQuery({
+    queryKey,
+    queryFn: () => [] as SkippedGitLabRepository[],
+    initialData: [] as SkippedGitLabRepository[],
+    staleTime: Infinity,
+  });
+
+  return { skippedRepositories: data };
+}
+
+/**
+ * Drops skipped repositories that a successful GitLab selection save put back
+ * in the selection (or clears the list when the selection switches to `all`),
+ * mirroring the web config form's post-save reconciliation. The PATCH response
+ * does not carry the merged selection, so the caller reconciles against the
+ * selection it just saved.
+ */
+export function reconcileGitLabSkippedRepositories(
+  queryClient: QueryClient,
+  {
+    scope,
+    platform,
+    selection,
+  }: {
+    scope: string;
+    platform: ReviewerPlatform;
+    selection: {
+      selectedRepositoryIds?: readonly (number | string)[];
+      repositorySelectionMode?: 'all' | 'selected';
+    };
+  }
+) {
+  if (platform !== 'gitlab') {
+    return;
+  }
+  const queryKey = gitLabSkippedRepositoriesQueryKey(scope, platform);
+  const current = queryClient.getQueryData<SkippedGitLabRepository[]>(queryKey);
+  if (current === undefined || current.length === 0) {
+    return;
+  }
+  if (selection.repositorySelectionMode === 'all') {
+    queryClient.setQueryData<SkippedGitLabRepository[]>(queryKey, []);
+    return;
+  }
+  if (selection.selectedRepositoryIds === undefined) {
+    return;
+  }
+  const selectedIds = new Set(
+    selection.selectedRepositoryIds.filter(
+      // oxlint-disable-next-line anti-slop/no-runtime-typeof -- distinguishing a number id from a string id in a mixed primitive union has no non-typeof narrowing
+      (id): id is number => typeof id === 'number'
+    )
+  );
+  const next = current.filter(repo => !selectedIds.has(repo.projectId));
+  if (next.length !== current.length) {
+    queryClient.setQueryData<SkippedGitLabRepository[]>(queryKey, next);
+  }
 }
 
 type SaveMutationContext = {
@@ -689,10 +793,12 @@ export function useSaveReviewConfig(scope: string, platform: ReviewerPlatform) {
     const {
       selectedRepositoryIds: rawSelectedRepositoryIds,
       repositoryModelOverrides: rawRepositoryModelOverrides,
-      // Council is org-only (the personal PATCH schema does not accept it), so
-      // these two keys are pulled out here and forwarded on the org branch only.
+      // Council and compute allocation are org-only (the personal PATCH schema
+      // does not accept them), so these keys are pulled out here and forwarded
+      // on the org branch only. `null` clears the saved compute choice.
       council: rawCouncil,
       councilEnabledRepositoryIds: rawCouncilEnabledRepositoryIds,
+      sandboxAllocation: rawSandboxAllocation,
       ...restPatch
     } = patch;
     // The personal schema only accepts numeric repository IDs (bitbucket, the
@@ -748,6 +854,9 @@ export function useSaveReviewConfig(scope: string, platform: ReviewerPlatform) {
           ...(rawCouncilEnabledRepositoryIds !== undefined
             ? { councilEnabledRepositoryIds: rawCouncilEnabledRepositoryIds }
             : {}),
+          ...(rawSandboxAllocation !== undefined
+            ? { sandboxAllocation: rawSandboxAllocation }
+            : {}),
           ...gitlabAutoConfigure,
         });
     // A transient sign-out can begin while the PATCH is in flight without
@@ -780,6 +889,24 @@ export function useSaveReviewConfig(scope: string, platform: ReviewerPlatform) {
         ctx.webhookWarningQueryKey,
         webhookSync.errors.length > 0
       );
+    }
+    if (
+      ctx.platform === 'gitlab' &&
+      isCurrentAuthEpoch(ctx.epoch) &&
+      (rawSelectedRepositoryIds !== undefined || patch.repositorySelectionMode !== undefined)
+    ) {
+      reconcileGitLabSkippedRepositories(ctx.queryClient, {
+        scope: ctx.scope,
+        platform: ctx.platform,
+        selection: {
+          ...(rawSelectedRepositoryIds !== undefined
+            ? { selectedRepositoryIds: rawSelectedRepositoryIds }
+            : {}),
+          ...(patch.repositorySelectionMode !== undefined
+            ? { repositorySelectionMode: patch.repositorySelectionMode }
+            : {}),
+        },
+      });
     }
     return result;
   };
@@ -949,9 +1076,13 @@ export function useSaveReviewConfig(scope: string, platform: ReviewerPlatform) {
       }
       const generation = nextMutationGeneration(hashKey(ctx.queryKey));
       const previous = ctx.queryClient.getQueryData<ReviewConfigData>(ctx.queryKey);
-      ctx.queryClient.setQueryData<ReviewConfigData>(ctx.queryKey, old =>
-        old ? { ...old, ...patch } : old
-      );
+      ctx.queryClient.setQueryData<ReviewConfigData>(ctx.queryKey, old => {
+        if (!old) {
+          return old;
+        }
+        const next: ReviewConfigData = { ...old };
+        return Object.assign(next, patch);
+      });
       return { previous, patch, generation, authEpoch: ctx.epoch, coalesced: false };
     },
     onError: (error, patch, mutationContext) => {

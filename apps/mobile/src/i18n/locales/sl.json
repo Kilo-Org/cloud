@@ -1441,7 +1441,10 @@
       "cancelReasonBitbucketReviewerDisabled": "Code Reviewer je bil izklopljen za Bitbucket, zato je bil ta pregled preklican. Znova ga omogoči in nato znova zaženi pregled.",
       "cancelReasonBitbucketPullRequestChanged": "Pull request v Bitbucku se je spremenil, zato je bil ta pregled zamenjan.",
       "cancelReasonCancelled": "Ta pregled je bil preklican.",
-      "cancelReasonInterrupted": "Ta pregled je bil prekinjen."
+      "cancelReasonInterrupted": "Ta pregled je bil prekinjen.",
+      "gitlabCredentialRejected": "GitLab je med pripravo tega pregleda zavrnil povezane poverilnice.",
+      "selectAttempt": "Izberi poskus",
+      "attemptNumber": "Poskus {{number}}"
     },
     "reviewMemory": {
       "title": "Spomin pregledovalca",
@@ -1749,6 +1752,53 @@
       "disconnectTitle": "Odklopim Bitbucket?",
       "disconnectMessage": "Kilo bo prenehal pregledovati pull zahtevke Bitbucketa za to organizacijo. Znova ga lahko povežeš kadar koli.",
       "disconnectFailed": "Bitbucketa ni bilo mogoče odklopiti. Poskusi znova."
+    },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "Upravljanega webhooka ni bilo mogoče samodejno odstraniti; izbriši ga v GitLabu ali znova sinhroniziraj webhooke.",
+      "followUp": "Popravi dostop ali nastavitve projekta v GitLabu, nato jih znova izberi in shrani.",
+      "toast_two": "Pregledovalec kode je omogočen; {{count}} skladišči sta bili izklopljeni. Spodaj si oglejte podrobnosti.",
+      "toast_few": "Pregledovalec kode je omogočen; {{count}} skladišča so bila izklopljena. Spodaj si oglejte podrobnosti.",
+      "toast_other": "Pregledovalec kode je omogočen; {{count}} skladišč je bilo izklopljenih. Spodaj si oglejte podrobnosti.",
+      "title_two": "{{count}} skladišči sta bili izklopljeni med omogočanjem Pregledovalca kode",
+      "title_few": "{{count}} skladišča so bila izklopljena med omogočanjem Pregledovalca kode",
+      "title_other": "{{count}} skladišč je bilo izklopljenih med omogočanjem Pregledovalca kode",
+      "description_one": "Pregledovalec kode je omogočen za tvoja druga izbrana skladišča. Spodnjega skladišča ni bilo mogoče nastaviti in je bilo odstranjeno iz tvoje izbire:",
+      "description_two": "Pregledovalec kode je omogočen za tvoja druga izbrana skladišča. Spodnjih skladišč ni bilo mogoče nastaviti in so bila odstranjena iz tvoje izbire:",
+      "description_few": "Pregledovalec kode je omogočen za tvoja druga izbrana skladišča. Spodnjih skladišč ni bilo mogoče nastaviti in so bila odstranjena iz tvoje izbire:",
+      "description_other": "Pregledovalec kode je omogočen za tvoja druga izbrana skladišča. Spodnjih skladišč ni bilo mogoče nastaviti in so bila odstranjena iz tvoje izbire:",
+      "toast_one": "Pregledovalec kode je omogočen; {{count}} skladišče je bilo izklopljeno. Preglej podrobnosti spodaj.",
+      "title_one": "{{count}} skladišče je bilo izklopljeno med omogočanjem pregledovalca kode"
+    },
+    "compute": {
+      "description": "Izberi stroj, na katerem se izvaja vsak pregled kode. Pri $t(organization.auditLog.detail.dataCollection.followSetting) se uporablja namenski računalniški vir za preglede.",
+      "kiloDefaultDescription": "Namenska računska zmogljivost za preglede",
+      "rowTitle": "Dodelitev",
+      "rowLabel": "Računska zmogljivost: {{value}}",
+      "savedUnavailable": "Shranjena dodelitev računalniških virov ni na voljo. Izberi privzeto možnost Kilo ali drugo možnost.",
+      "loadFailed": "Možnosti računske zmogljivosti ni bilo mogoče naložiti.",
+      "reason": {
+        "kiloHosted": "Velikosti vsebnikov, gostovanih pri Kilu, za preglede kode niso na voljo. Izberi privzeto možnost Kilo ali dodelitev BYOC.",
+        "unsupportedProvider": "Ta ponudnik računske zmogljivosti ni na voljo za preglede kode. Izberi privzeto možnost Kilo ali podprto dodelitev BYOC.",
+        "disabled": "Izbira računske zmogljivosti za to organizacijo ni omogočena.",
+        "notOffered": "Ta dodelitev računske zmogljivosti ni več v ponudbi."
+      }
+    },
+    "computeNotice": {
+      "fallbackTitle": "Izbrana računska zmogljivost ni na voljo",
+      "fallbackDefaultReason": "Izbrana dodelitev računske zmogljivosti ni na voljo.",
+      "fallbackRunsOnDefault": "Pregledi kode se izvajajo na privzeti računski zmogljivosti Kilo.",
+      "byocTitle": "Pregledi kode uporabljajo tvojo računsko zmogljivost v oblaku",
+      "byocDescription": "Vsak pregled kode se izvaja na {{compute}}. Tvoj ponudnik oblaka to računsko zmogljivost zaračuna na tvoj račun; krediti Kilo krijejo samo uporabo modela.",
+      "errorTitle": "Cenik storitve Cloud Agent ni na voljo",
+      "errorDescription": "Pregledi kode uporabljajo Cloud Agents. Za ta račun nismo mogli preveriti obračuna računske zmogljivosti.",
+      "policyTitle": "Računska zmogljivost za pregled kode",
+      "policyIncluded": "Vključeno",
+      "policyRollout": "Brez stroškov (postopna uvedba)",
+      "policyUnavailable": "Ni na voljo za preglede kode",
+      "paidTitle": "Pregledi kode uporabljajo plačljive Cloud Agents",
+      "paidDescription": "Vsak pregled kode uporablja računsko zmogljivost Cloud Agent, ki je plačljiv vir.",
+      "paidUsage": "Uporaba računske zmogljivosti: {{rate}}. Stroški računske zmogljivosti se zaračunajo v breme tvojih kreditov Kilo, ločeno od uporabe modela.",
+      "priceUnavailable": "Cena ni na voljo"
     }
   },
   "securityAgent": {
@@ -2552,7 +2602,10 @@
       "eligibilityLimitedTitle": "Brezplačni modeli so na voljo",
       "eligibilityLimitedDescription": "Tvoje stanje je {{balance}}. Cloud Agent potrebuje najmanj {{minimum}} za uporabo vseh modelov; brezplačni modeli in modeli z lastnim ključem ostanejo na voljo.",
       "limitedAccessModelBlocked": "Izbrani model potrebuje kredite. Za začetek izberi brezplačen model ali model z lastnim ključem.",
-      "limitedAccessPinnedModelBlocked": "Ta agent uporablja plačljiv model. Za začetek izberi brezplačen model, model z lastnim ključem ali drugega agenta."
+      "limitedAccessPinnedModelBlocked": "Ta agent uporablja plačljiv model. Za začetek izberi brezplačen model, model z lastnim ključem ali drugega agenta.",
+      "githubIdentityHintBody": "Uveljavi pod svojim imenom namesto kot bot Kilo.",
+      "githubIdentityHintConnect": "Nastavi identiteto",
+      "githubIdentityHintDismiss": "Opusti namig o identiteti"
     },
     "environment": {
       "loadingEnvironments": "Nalaganje okolij",
@@ -4071,7 +4124,15 @@
         "mcp": "Uporabi MCP",
         "read": "Beri datoteke"
       },
-      "whenToUseLabel": "Kdaj uporabiti ta način"
+      "whenToUseLabel": "Kdaj uporabiti ta način",
+      "builtInLockedHint": "Vgrajeni načini ohranijo svoje ime in identifikator.",
+      "builtInSection": "Vgrajeni načini",
+      "customSection": "Načini po meri organizacije",
+      "revertAction": "Povrni na privzeto",
+      "revertMessage": "Vgrajene nastavitve se povrnejo za vse v tej organizaciji. Pot po meri se ohrani.",
+      "revertTitle": "Povrniti ta način?",
+      "statusDefault": "Vgrajeno privzeto",
+      "statusOverridden": "Povozjeno"
     },
     "groups": {
       "create": "Nova skupina",
@@ -5271,7 +5332,8 @@
     "metadataFailureProvider": "napaka ponudnika",
     "metadataFailureTool": "napaka orodja",
     "metadataStopped": "Zadnji krog je bil ustavljen",
-    "metadataFailureOther": "nedoločena napaka"
+    "metadataFailureOther": "nedoločena napaka",
+    "capped": "Prikazana so najnovejša poročila."
   },
   "systemSearch": {
     "couldNotOpenResult": "Ni bilo mogoče odpreti tega rezultata iskanja"
@@ -5439,6 +5501,7 @@
     "triggers": {
       "title": "Sprožilci in spletni kavlji",
       "subtitle": "Avtomatizirajte izvajanja Cloud Agent s klicem spletnega kavlja ali po urniku.",
+      "capped": "Prikazani so najnovejši sprožilci.",
       "new": "Nov sprožilec",
       "create": "Ustvari sprožilec",
       "emptyTitle": "Ni še nobenega sprožilca",
@@ -5519,7 +5582,28 @@
       },
       "skipIfRunning": "Preskoči, če prejšnje izvajanje še poteka",
       "skipIfRunningDescriptionWebhook": "Med potekom izvajanja se zahteve spletnega kavlja potrdijo in preskočijo.",
-      "skipIfRunningDescriptionScheduled": "Načrtovana izvajanja se preskočijo, dokler trenutno izvajanje ni končano."
+      "skipIfRunningDescriptionScheduled": "Načrtovana izvajanja se preskočijo, dokler trenutno izvajanje ni končano.",
+      "sandboxHelp": "Samodejno uporabi privzete nastavitve repozitorija Cloud Agent in organizacije. Izbira peskovnika lahko vpliva na stroške računskih virov.",
+      "sandboxLoading": "Nalaganje možnosti peskovnika...",
+      "sandboxLoadFailed": "Možnosti peskovnika ni bilo mogoče naložiti. Za spremembo peskovnika poskusite znova ali izberite Samodejno.",
+      "sandboxUnavailableSaved": "Shranjeni peskovnik ni več na voljo. Ohranjen bo, razen če izberete drug peskovnik ali Samodejno.",
+      "sandboxUnavailableSelected": "Izbrani peskovnik ni na voljo. Izberite drug peskovnik ali Samodejno.",
+      "sandboxRetry": "Ponovno naloži možnosti peskovnika",
+      "sandboxDedicatedLegacy": "Namenski Standard (zastarelo)",
+      "sandboxUnavailableSuffix": "(ni na voljo)"
+    },
+    "environments": {
+      "title": "Okolja Cloud Agent",
+      "subtitle": "Upravljajte okolja repozitorijev za seje Cloud Agent.",
+      "new": "Novo okolje",
+      "create": "Ustvari okolje",
+      "editA11y": "Uredi {{name}}",
+      "deleteA11y": "Izbriši {{name}}",
+      "emptyTitle": "Ni še nobenega okolja",
+      "emptyDescription": "Ustvarite okolje, da lahko nastavitve, spremenljivke in skrivnosti znova uporabite v sejah Cloud Agent.",
+      "deleteMessage": "Seje Cloud Agent ne bodo več uporabljale {{name}}. Tega ni mogoče razveljaviti.",
+      "webTitle": "Urejevalnik okolja",
+      "webDescription": "Ustvarjajte in urejajte okolja v nastavitvah Cloud Agent v spletu."
     }
   },
   "sessionShare": {
@@ -5648,7 +5732,28 @@
     "autoRoutingModeDescription": "Izberite med možnostmi Najboljša natančnost na dolar, Najboljša natančnost in Najcenejše ali podedujte način posameznega člana.",
     "customRoutersTitle": "Usmerjevalniki po meri",
     "customRoutersDescription": "Usmerjajte zahteve prek nabora modelov, ki ga izberete, s statusom vnosa in napredkom primerjalnega testiranja.",
-    "openAutoRouting": "Odpri samodejno usmerjanje"
+    "openAutoRouting": "Odpri samodejno usmerjanje",
+    "enableNewModels": "Privzeto omogoči nove modele",
+    "enableNewModelsNote": "Člani lahko nove modele uporabljajo takoj, ko jih ponudi omogočen ponudnik.",
+    "disableNewModelsNote": "Novi modeli ostanejo onemogočeni, dokler jih skrbnik ne omogoči v zavihku Modeli. Vsak nov model je naveden v revizijskem dnevniku.",
+    "newModelsAutoTierRefusal": "Zamenjajte vsak razred Organization Auto, ki se uporablja kot pot ali nadomestna pot, preden privzeto onemogočite nove modele.",
+    "providersFilteredEmpty": "Noben ponudnik ne ustreza tem filtrom.",
+    "providerFiltersTitle": "Filtri ponudnikov",
+    "providerFiltersOpen": "Filtri",
+    "providerFilterNoTraining": "Brez usposabljanja",
+    "providerFilterZdr": "Brez hrambe podatkov (ZDR)",
+    "providerFilterReported": "Prijavljeno",
+    "providerFilterNotGuaranteed": "Ni zagotovljeno",
+    "providerFilterLocation": "Sedež",
+    "providerFilterLocationEmpty": "Informacije o sedežu niso na voljo.",
+    "providerFilterChipNoTraining": "Brez usposabljanja: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "Lokacija: {{value}}",
+    "providerFilterRemove": "Odstrani {{filter}}",
+    "providerMetadataError": "Podrobnosti ponudnika ni bilo mogoče naložiti.",
+    "providerMetadataErrorDescription": "Poskusite znova, da vidite oznake pravilnikov in filtre sedežev.",
+    "providerBadgeSafetyOnly": "Samo varnost",
+    "providerBadgeByokRequired": "Potreben je BYOK"
   },
   "settingsSearch": {
     "placeholder": "Iskanje nastavitev",
@@ -5681,7 +5786,14 @@
     "billingDateRenewsAt": "Obnovi se dne",
     "attentionPastDue": "Plačilo je treba poravnati pred {{date}}.",
     "attentionPendingCancellation": "Dostop ostane aktiven do {{date}}.",
-    "staleRefresh": "Načrtov za kodiranje ni bilo mogoče osvežiti."
+    "staleRefresh": "Načrtov za kodiranje ni bilo mogoče osvežiti.",
+    "cancelDialogTitle": "Odpovedati {{plan}}?",
+    "cancelDialogMessage": "Vaša naročnina {{plan}} ostane aktivna do {{date}}. Takrat se zaračunavanje ustavi, Kilo izbriše nameščen ključ {{provider}}, če ga niste zamenjali, in prekliče poverilnico, izdano za to naročnino.",
+    "cancelAtPeriodEnd": "Odpovej ob koncu obdobja",
+    "keepSubscription": "Obdrži naročnino",
+    "cancelled": "Naročnina na načrt za kodiranje bo odpovedana ob koncu obdobja",
+    "detailEmptyTitle": "Naročnina ni najdena",
+    "detailEmptyDescription": "Ta naročnina na načrt za kodiranje ni več na voljo."
   },
   "ssh": {
     "title": "SSH",
@@ -6057,7 +6169,9 @@
     "allOptions": "Prikaži vse možnosti namestitve"
   },
   "personalRequestLogs": {
+    "loadErrorMessage": "Dnevnika zahtev ni bilo mogoče naložiti.",
     "entrySubtitle": "Vaše osebne zahteve prehoda",
+    "loadErrorTitle": "Dnevnikov zahtev ni bilo mogoče naložiti",
     "permissionDenied": "Nimate dovoljenja za branje svojih dnevnikov zahtev.",
     "detailTitle": "Podrobnosti zahteve",
     "detail": {
@@ -6067,7 +6181,6 @@
       "userAgent": "Uporabniški agent",
       "timestamp": "Časovni žig",
       "requestId": "ID zahteve"
-    },
-    "loadErrorTitle": "Dnevnikov zahtev ni bilo mogoče naložiti"
+    }
   }
 }

@@ -59,6 +59,7 @@ vi.mock('react-native', () => ({
 
 vi.mock('@/lib/storage-keys', () => ({
   ACTIVE_USER_ID_KEY: 'active-user-id',
+  APP_UNLOCK_ENABLED_KEY: 'app-unlock-enabled',
   AUTH_TOKEN_KEY: 'auth-token',
   LIVE_ACTIVITY_KEY: 'live-activity-enabled',
   ORGANIZATION_STORAGE_KEY: 'organization',

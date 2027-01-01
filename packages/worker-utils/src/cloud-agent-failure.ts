@@ -285,6 +285,29 @@ export const CLOUD_AGENT_FAILURE_REASONS = [
 export const CloudAgentFailureReasonSchema = z.enum(CLOUD_AGENT_FAILURE_REASONS);
 export type CloudAgentFailureReason = z.infer<typeof CloudAgentFailureReasonSchema>;
 
+export const CLOUD_AGENT_FAILURE_NULL_DEFAULTS = {
+  setup: {
+    stage: 'unknown',
+    code: 'unclassified',
+    responsibility: 'unknown',
+    reason: 'unclassified',
+  },
+  run: {
+    stage: 'unknown',
+    code: 'unclassified',
+    responsibility: 'unknown',
+    reason: 'unclassified',
+  },
+} as const satisfies Record<
+  'setup' | 'run',
+  {
+    stage: string;
+    code: string;
+    responsibility: CloudAgentFailureResponsibility;
+    reason: CloudAgentFailureReason;
+  }
+>;
+
 export const CLOUD_AGENT_PROVIDER_OWNERSHIPS = ['managed', 'byok', 'unknown'] as const;
 export const CloudAgentProviderOwnershipSchema = z.enum(CLOUD_AGENT_PROVIDER_OWNERSHIPS);
 export type CloudAgentProviderOwnership = z.infer<typeof CloudAgentProviderOwnershipSchema>;

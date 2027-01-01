@@ -109,7 +109,7 @@ import {
   type DrizzleConnection,
   type DrizzleTransaction,
 } from '@kilocode/web-shared/lib/drizzle';
-import { and, asc, eq, inArray, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import {
   SaveSecurityConfigInputSchema,
   ListFindingsInputSchema,
@@ -127,6 +127,7 @@ import {
   GetCommandStatusesInputSchema,
   DeleteFindingsByRepoInputSchema,
   GetDashboardStatsInputSchema,
+  GetRepositoriesInputSchema,
   TrackSecurityAgentUiInteractionInputSchema,
   type SaveSecurityConfigInput,
   type ListFindingsInput,
@@ -144,6 +145,7 @@ import {
   type GetCommandStatusesInput,
   type DeleteFindingsByRepoInput,
   type GetDashboardStatsInput,
+  type GetRepositoriesInput,
   type TrackSecurityAgentUiInteractionInput,
 } from '@/lib/security-agent/core/schemas';
 import {
@@ -151,6 +153,7 @@ import {
   DEFAULT_SECURITY_AGENT_ANALYSIS_MODEL,
   DEFAULT_SECURITY_AGENT_REMEDIATION_MODEL,
   DEFAULT_SECURITY_AGENT_CONFIG,
+  parseSecurityAgentConfig,
   resolveSecurityAgentModels,
 } from '@/lib/security-agent/core/constants';
 import {
@@ -936,8 +939,12 @@ type RemediationTimelineEvent = {
   occurredAt: string;
 };
 
+const REMEDIATION_TIMELINE_LIMIT = 100;
+
 async function getRemediationTimeline(findingId: string): Promise<RemediationTimelineEvent[]> {
   const effectiveAt = sql<string>`COALESCE(${security_audit_log.occurred_at}, ${security_audit_log.created_at})`;
+  // Read the bounded newest window, then restore chronological order for the
+  // timeline consumer.
   const rows = await db
     .select({
       action: security_audit_log.action,
@@ -950,9 +957,10 @@ async function getRemediationTimeline(findingId: string): Promise<RemediationTim
         inArray(security_audit_log.action, [...REMEDIATION_TIMELINE_ACTIONS])
       )
     )
-    .orderBy(asc(effectiveAt));
+    .orderBy(desc(effectiveAt), desc(security_audit_log.created_at), desc(security_audit_log.id))
+    .limit(REMEDIATION_TIMELINE_LIMIT);
 
-  return rows.map(row => ({
+  return rows.reverse().map(row => ({
     action: row.action,
     occurredAt: new Date(row.occurredAt).toISOString(),
   }));
@@ -1108,83 +1116,49 @@ export function createSecurityAgentHandlers<TExtra = {}>(deps: SecurityAgentDeps
       const extra = toExtra(input);
       const owner = deps.resolveOwner(ctx, extra);
       const result = await getSecurityAgentConfigWithStatus(owner);
-
-      if (!result) {
-        return {
-          hasConfig: false,
-          configRevision: null,
-          isEnabled: false,
-          slaCriticalDays: 15,
-          slaHighDays: 30,
-          slaMediumDays: 45,
-          slaLowDays: 90,
-          slaEnabled: DEFAULT_SECURITY_AGENT_CONFIG.sla_enabled,
-          autoSyncEnabled: true,
-          repositorySelectionMode: 'selected' as const,
-          selectedRepositoryIds: [] as number[],
-          modelSlug: DEFAULT_SECURITY_AGENT_ANALYSIS_MODEL,
-          triageModelSlug: DEFAULT_SECURITY_AGENT_TRIAGE_MODEL,
-          analysisModelSlug: DEFAULT_SECURITY_AGENT_ANALYSIS_MODEL,
-          analysisMode: 'auto' as const,
-          autoDismissEnabled: false,
-          autoDismissConfidenceThreshold: 'high' as const,
-          autoAnalysisEnabled: false,
-          autoAnalysisMinSeverity: 'high' as const,
-          autoAnalysisIncludeExisting: false,
-          autoRemediationEnabled: false,
-          autoRemediationMinSeverity: 'high' as const,
-          autoRemediationIncludeExisting: false,
-          autoRemediationRequireApproval: true,
-          autoRemediationEnabledAt: null,
-          remediationModelSlug: DEFAULT_SECURITY_AGENT_REMEDIATION_MODEL,
-          slaNotificationsEnabled: DEFAULT_SECURITY_AGENT_CONFIG.sla_notifications_enabled,
-          slaNotificationMinSeverity: DEFAULT_SECURITY_AGENT_CONFIG.sla_notification_min_severity,
-          slaNotificationWarningDays: DEFAULT_SECURITY_AGENT_CONFIG.sla_notification_warning_days,
-          newFindingNotificationsEnabled:
-            DEFAULT_SECURITY_AGENT_CONFIG.new_finding_notifications_enabled,
-          newFindingNotificationMinSeverity:
-            DEFAULT_SECURITY_AGENT_CONFIG.new_finding_notification_min_severity,
-        };
-      }
-
-      const resolvedModels = resolveSecurityAgentModels(result.storedConfig);
+      const config = result
+        ? parseSecurityAgentConfig(result.config)
+        : DEFAULT_SECURITY_AGENT_CONFIG;
+      const resolvedModels = resolveSecurityAgentModels(result?.storedConfig ?? {});
       const triageModelSlug = resolvedModels.triageModel;
       const analysisModelSlug = resolvedModels.analysisModel;
       const remediationModelSlug = resolvedModels.remediationModel;
 
-      return {
-        hasConfig: true,
-        configRevision: result.configRevision,
-        isEnabled: result.isEnabled,
-        slaCriticalDays: result.config.sla_critical_days,
-        slaHighDays: result.config.sla_high_days,
-        slaMediumDays: result.config.sla_medium_days,
-        slaLowDays: result.config.sla_low_days,
-        slaEnabled: result.config.sla_enabled,
-        autoSyncEnabled: result.config.auto_sync_enabled,
-        repositorySelectionMode: result.config.repository_selection_mode || 'selected',
-        selectedRepositoryIds: result.config.selected_repository_ids || [],
-        modelSlug: result.config.model_slug || analysisModelSlug,
+      const base = {
+        isEnabled: result?.isEnabled ?? false,
+        slaCriticalDays: config.sla_critical_days,
+        slaHighDays: config.sla_high_days,
+        slaMediumDays: config.sla_medium_days,
+        slaLowDays: config.sla_low_days,
+        slaEnabled: config.sla_enabled,
+        autoSyncEnabled: config.auto_sync_enabled,
+        repositorySelectionMode: config.repository_selection_mode,
+        selectedRepositoryIds: config.selected_repository_ids ?? [],
+        modelSlug: config.model_slug || analysisModelSlug,
         triageModelSlug,
         analysisModelSlug,
-        analysisMode: result.config.analysis_mode ?? 'auto',
-        autoDismissEnabled: result.config.auto_dismiss_enabled ?? false,
-        autoDismissConfidenceThreshold: result.config.auto_dismiss_confidence_threshold ?? 'high',
-        autoAnalysisEnabled: result.config.auto_analysis_enabled ?? false,
-        autoAnalysisMinSeverity: result.config.auto_analysis_min_severity ?? 'high',
-        autoAnalysisIncludeExisting: result.config.auto_analysis_include_existing ?? false,
-        autoRemediationEnabled: result.config.auto_remediation_enabled ?? false,
-        autoRemediationMinSeverity: result.config.auto_remediation_min_severity ?? 'high',
-        autoRemediationIncludeExisting: result.config.auto_remediation_include_existing ?? false,
-        autoRemediationRequireApproval: result.config.auto_remediation_require_approval ?? true,
-        autoRemediationEnabledAt: result.config.auto_remediation_enabled_at ?? null,
+        analysisMode: config.analysis_mode,
+        autoDismissEnabled: config.auto_dismiss_enabled,
+        autoDismissConfidenceThreshold: config.auto_dismiss_confidence_threshold,
+        autoAnalysisEnabled: config.auto_analysis_enabled,
+        autoAnalysisMinSeverity: config.auto_analysis_min_severity,
+        autoAnalysisIncludeExisting: config.auto_analysis_include_existing,
+        autoRemediationEnabled: config.auto_remediation_enabled,
+        autoRemediationMinSeverity: config.auto_remediation_min_severity,
+        autoRemediationIncludeExisting: config.auto_remediation_include_existing,
+        autoRemediationRequireApproval: config.auto_remediation_require_approval,
+        autoRemediationEnabledAt: config.auto_remediation_enabled_at,
         remediationModelSlug,
-        slaNotificationsEnabled: result.config.sla_notifications_enabled,
-        slaNotificationMinSeverity: result.config.sla_notification_min_severity,
-        slaNotificationWarningDays: result.config.sla_notification_warning_days,
-        newFindingNotificationsEnabled: result.config.new_finding_notifications_enabled,
-        newFindingNotificationMinSeverity: result.config.new_finding_notification_min_severity,
+        slaNotificationsEnabled: config.sla_notifications_enabled,
+        slaNotificationMinSeverity: config.sla_notification_min_severity,
+        slaNotificationWarningDays: config.sla_notification_warning_days,
+        newFindingNotificationsEnabled: config.new_finding_notifications_enabled,
+        newFindingNotificationMinSeverity: config.new_finding_notification_min_severity,
       };
+
+      return result
+        ? { hasConfig: true, configRevision: result.configRevision, ...base }
+        : { hasConfig: false, configRevision: null, ...base };
     },
 
     saveConfig: {
@@ -1295,7 +1269,8 @@ export function createSecurityAgentHandlers<TExtra = {}>(deps: SecurityAgentDeps
           !!input.autoRemediationMinSeverity &&
           input.autoRemediationMinSeverity !== existingConfig?.config.auto_remediation_min_severity;
         const wasApprovalRequired =
-          existingConfig?.config.auto_remediation_require_approval ?? false;
+          existingConfig?.config.auto_remediation_require_approval ??
+          DEFAULT_SECURITY_AGENT_CONFIG.auto_remediation_require_approval;
         const isNowApprovalRequired = input.autoRemediationRequireApproval ?? wasApprovalRequired;
         const approvalJustTurnedOff = !isNowApprovalRequired && wasApprovalRequired;
 
@@ -1351,7 +1326,7 @@ export function createSecurityAgentHandlers<TExtra = {}>(deps: SecurityAgentDeps
                 minSeverity:
                   input.autoAnalysisMinSeverity ??
                   existingConfig?.config.auto_analysis_min_severity ??
-                  'high',
+                  DEFAULT_SECURITY_AGENT_CONFIG.auto_analysis_min_severity,
               }
             : undefined,
           enqueueRemediation: shouldEnqueueRemediation ? { owner: securityOwner } : undefined,
@@ -1496,7 +1471,7 @@ export function createSecurityAgentHandlers<TExtra = {}>(deps: SecurityAgentDeps
         const selectionMode =
           input.repositorySelectionMode ??
           existingConfig?.config.repository_selection_mode ??
-          'selected';
+          DEFAULT_SECURITY_AGENT_CONFIG.repository_selection_mode;
         const selectedIds =
           input.selectedRepositoryIds ?? existingConfig?.config.selected_repository_ids ?? [];
 
@@ -1632,55 +1607,68 @@ export function createSecurityAgentHandlers<TExtra = {}>(deps: SecurityAgentDeps
       },
     },
 
-    getRepositories: async ({ ctx, input }: { ctx: TRPCContext; input: unknown }) => {
-      const extra = toExtra(input);
-      const owner = deps.resolveOwner(ctx, extra);
-      const integration = await deps.getIntegration(ctx, extra);
+    getRepositories: {
+      inputSchema: GetRepositoriesInputSchema,
+      handler: async ({
+        ctx,
+        input: rawInput,
+      }: {
+        ctx: TRPCContext;
+        input?: GetRepositoriesInput & TExtra;
+      }) => {
+        const input = rawInput ?? ({} as GetRepositoriesInput & TExtra);
+        const owner = deps.resolveOwner(ctx, input);
+        const integration = await deps.getIntegration(ctx, input);
 
-      if (!integration || integration.integration_status !== 'active') {
-        return [];
-      }
+        if (!integration || integration.integration_status !== 'active') {
+          return [];
+        }
 
-      const repos = await loadRepositoriesForIntegration(owner, integration);
+        const repos = await loadRepositoriesForIntegration(owner, integration);
 
-      const repositoryDetails = repos.map(repo => ({
-        id: repo.id,
-        fullName: repo.full_name,
-        name: repo.name,
-        private: repo.private,
-      }));
-      const installationId = integration.platform_installation_id;
-      if (!installationId || !hasSecurityReviewPermissions(integration)) {
+        const repositoryDetails = repos.map(repo => ({
+          id: repo.id,
+          fullName: repo.full_name,
+          name: repo.name,
+          private: repo.private,
+        }));
+        const installationId = integration.platform_installation_id;
+        if (
+          input.includeDependabotAlerts === false ||
+          !installationId ||
+          !hasSecurityReviewPermissions(integration)
+        ) {
+          return repositoryDetails.map(repository => ({
+            ...repository,
+            dependabotAlerts: 'unknown' as const,
+          }));
+        }
+
+        const appType = integration.github_app_type || 'standard';
+        let availability: Awaited<ReturnType<typeof checkDependabotAlertsAvailability>>;
+        try {
+          availability = await checkDependabotAlertsAvailability(
+            installationId,
+            appType,
+            repositoryDetails,
+            integration.id
+          );
+        } catch (error) {
+          console.error('Failed to check Dependabot alerts availability', {
+            error: error instanceof Error ? error.message : String(error),
+          });
+          return repositoryDetails.map(repository => ({
+            ...repository,
+            dependabotAlerts: 'unknown' as const,
+          }));
+        }
+        const availabilityById = new Map(availability.map(result => [result.id, result.status]));
+
         return repositoryDetails.map(repository => ({
           ...repository,
-          dependabotAlerts: 'unknown' as const,
+          dependabotAlerts: availabilityById.get(repository.id) ?? ('unknown' as const),
         }));
-      }
-
-      const appType = integration.github_app_type || 'standard';
-      let availability: Awaited<ReturnType<typeof checkDependabotAlertsAvailability>>;
-      try {
-        availability = await checkDependabotAlertsAvailability(
-          installationId,
-          appType,
-          repositoryDetails,
-          integration.id
-        );
-      } catch (error) {
-        console.error('Failed to check Dependabot alerts availability', {
-          error: error instanceof Error ? error.message : String(error),
-        });
-        return repositoryDetails.map(repository => ({
-          ...repository,
-          dependabotAlerts: 'unknown' as const,
-        }));
-      }
-      const availabilityById = new Map(availability.map(result => [result.id, result.status]));
-
-      return repositoryDetails.map(repository => ({
-        ...repository,
-        dependabotAlerts: availabilityById.get(repository.id) ?? ('unknown' as const),
-      }));
+      },
     },
 
     getRepositoryCount: async ({ ctx, input }: { ctx: TRPCContext; input: unknown }) => {
@@ -1762,6 +1750,18 @@ export function createSecurityAgentHandlers<TExtra = {}>(deps: SecurityAgentDeps
           activeAnalysisFindingIds: concurrencyCheck.activeAnalysisFindingIds ?? [],
         };
       },
+    },
+
+    getAnalysisCapacity: async ({ ctx, input }: { ctx: TRPCContext; input: unknown }) => {
+      const extra = toExtra(input);
+      const securityOwner = deps.resolveSecurityOwner(ctx, extra);
+      const concurrencyCheck = await canStartAnalysis(securityOwner);
+      return {
+        runningCount: concurrencyCheck.currentCount,
+        concurrencyLimit: concurrencyCheck.limit,
+        canStartAnalysis: concurrencyCheck.allowed,
+        activeAnalysisFindingIds: concurrencyCheck.activeAnalysisFindingIds ?? [],
+      };
     },
 
     getFinding: {
@@ -1909,7 +1909,9 @@ export function createSecurityAgentHandlers<TExtra = {}>(deps: SecurityAgentDeps
           };
         } else {
           const config = await getSecurityAgentConfigWithStatus(owner);
-          const selectionMode = config?.config.repository_selection_mode ?? 'selected';
+          const selectionMode =
+            config?.config.repository_selection_mode ??
+            DEFAULT_SECURITY_AGENT_CONFIG.repository_selection_mode;
           const selectedIds = config?.config.selected_repository_ids ?? [];
 
           const repositoriesToSync: string[] =
@@ -2362,7 +2364,7 @@ export function createSecurityAgentHandlers<TExtra = {}>(deps: SecurityAgentDeps
         }
 
         const owner = deps.resolveOwner(ctx, input);
-        const [configWithStatus, integration, remediationAttempts, remediationTimeline] =
+        const [configWithStatus, integration, remediationAttemptHistory, remediationTimeline] =
           await Promise.all([
             getSecurityAgentConfigWithStatus(owner),
             deps.getIntegration(ctx, input),
@@ -2394,7 +2396,8 @@ export function createSecurityAgentHandlers<TExtra = {}>(deps: SecurityAgentDeps
           cliSessionId: finding.cli_session_id,
           remediationSummary: decoratedFinding.remediationSummary ?? null,
           remediationCapability: decoratedFinding.remediationCapability,
-          remediationAttempts,
+          remediationAttempts: remediationAttemptHistory.attempts,
+          remediationAttemptsHasMore: remediationAttemptHistory.hasMore,
           remediationTimeline,
         };
       },
@@ -2561,16 +2564,18 @@ export function createSecurityAgentHandlers<TExtra = {}>(deps: SecurityAgentDeps
 
         const config = await getSecurityAgentConfigWithStatus(owner);
         const slaConfig = {
-          slaCriticalDays: config?.config.sla_critical_days ?? 15,
-          slaHighDays: config?.config.sla_high_days ?? 30,
-          slaMediumDays: config?.config.sla_medium_days ?? 45,
-          slaLowDays: config?.config.sla_low_days ?? 90,
+          slaCriticalDays:
+            config?.config.sla_critical_days ?? DEFAULT_SECURITY_AGENT_CONFIG.sla_critical_days,
+          slaHighDays: config?.config.sla_high_days ?? DEFAULT_SECURITY_AGENT_CONFIG.sla_high_days,
+          slaMediumDays:
+            config?.config.sla_medium_days ?? DEFAULT_SECURITY_AGENT_CONFIG.sla_medium_days,
+          slaLowDays: config?.config.sla_low_days ?? DEFAULT_SECURITY_AGENT_CONFIG.sla_low_days,
         };
 
         return getDashboardStats({
           owner: securityOwner,
           repoFullName: input.repoFullName,
-          slaEnabled: config?.config.sla_enabled ?? true,
+          slaEnabled: config?.config.sla_enabled ?? DEFAULT_SECURITY_AGENT_CONFIG.sla_enabled,
           slaConfig,
         });
       },

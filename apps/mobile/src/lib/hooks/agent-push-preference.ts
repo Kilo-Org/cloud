@@ -37,16 +37,12 @@ export const NOTIFICATION_CATEGORY_KEYS: readonly NotificationCategoryKey[] =
   );
 
 /** Full shape of a single row in the tRPC cache for `getNotificationPreferences`. */
-export type NotificationPreferences = Readonly<{
-  agentAttention: boolean;
-  agentUpdates: boolean;
-  sessionStatus: boolean;
-  balanceAlerts: boolean;
-  spendAlerts: boolean;
-  securityFindings: boolean;
-  agentPushEnabled: boolean;
-  notificationPreviews?: NotificationPreviews;
-}>;
+export type NotificationPreferences = Readonly<
+  Record<NotificationCategoryKey, boolean> & {
+    agentPushEnabled: boolean;
+    notificationPreviews?: NotificationPreviews;
+  }
+>;
 
 type NotificationPreferencesSnapshot =
   | NotificationPreferences
@@ -113,16 +109,24 @@ export function deriveGateSettled({
 function defaultPreferences(
   overrides: Partial<NotificationPreferences> = {}
 ): NotificationPreferences {
+  const defaults = Object.fromEntries(
+    NOTIFICATION_CATEGORY_KEYS.map(key => [key, NOTIFICATION_PREFERENCE_DEFAULTS[key]])
+  ) as Record<NotificationCategoryKey, boolean>;
   return {
-    agentAttention: NOTIFICATION_PREFERENCE_DEFAULTS.agentAttention,
-    agentUpdates: NOTIFICATION_PREFERENCE_DEFAULTS.agentUpdates,
-    sessionStatus: NOTIFICATION_PREFERENCE_DEFAULTS.sessionStatus,
-    balanceAlerts: NOTIFICATION_PREFERENCE_DEFAULTS.balanceAlerts,
-    spendAlerts: NOTIFICATION_PREFERENCE_DEFAULTS.spendAlerts,
-    securityFindings: NOTIFICATION_PREFERENCE_DEFAULTS.securityFindings,
+    ...defaults,
     agentPushEnabled: NOTIFICATION_PREFERENCE_DEFAULTS.agentUpdates,
     ...overrides,
   };
+}
+
+/** Set one category's value, keeping the legacy `agentPushEnabled` alias in sync. */
+function withCategoryValue(
+  snapshot: NotificationPreferences,
+  category: NotificationCategoryKey,
+  next: boolean
+): NotificationPreferences {
+  const updated: NotificationPreferences = { ...snapshot, [category]: next };
+  return category === 'agentUpdates' ? { ...updated, agentPushEnabled: next } : updated;
 }
 
 function readFromSnapshot(snapshot: NotificationPreferencesSnapshot): NotificationPreferences {
@@ -230,50 +234,15 @@ export async function applyAgentPushOptimistic(args: OptimisticArgs): Promise<Op
   const rawPrevious = args.queryClient.getQueryData(
     args.queryKey
   ) as NotificationPreferencesSnapshot;
-  if (rawPrevious === undefined) {
-    // Empty cache: seed the full row with the flipped value so the optimistic
-    // read is consistent across categories. The next refetch will replace it.
-    const optimistic: NotificationPreferences = {
-      ...defaultPreferences(),
-      [args.category]: args.next,
-    };
-    args.queryClient.setQueryData(args.queryKey, optimistic);
-    return {
-      previous: undefined,
-      previousWasLegacy: false,
-      generation,
-      epoch,
-      category: args.category,
-      optimistic,
-    };
-  }
-  if (isLegacySnapshot(rawPrevious)) {
-    // Promote the legacy snapshot into the new per-category shape (sharing the
-    // `agentPushEnabled` value) before flipping the requested category.
-    const promoted = readFromSnapshot(rawPrevious);
-    const optimistic: NotificationPreferences = {
-      ...promoted,
-      [args.category]: args.next,
-    };
-    args.queryClient.setQueryData(args.queryKey, optimistic);
-    return {
-      previous: rawPrevious,
-      previousWasLegacy: true,
-      generation,
-      epoch,
-      category: args.category,
-      optimistic,
-    };
-  }
-  const previous = rawPrevious as NotificationPreferences;
-  const optimistic: NotificationPreferences = {
-    ...previous,
-    [args.category]: args.next,
-  };
+  const previousWasLegacy = isLegacySnapshot(rawPrevious);
+  // Seed an empty cache or promote a legacy snapshot into the full per-category
+  // shape before flipping the requested category.
+  const base = readFromSnapshot(rawPrevious);
+  const optimistic = withCategoryValue(base, args.category, args.next);
   args.queryClient.setQueryData(args.queryKey, optimistic);
   return {
     previous: rawPrevious,
-    previousWasLegacy: false,
+    previousWasLegacy,
     generation,
     epoch,
     category: args.category,
@@ -345,10 +314,14 @@ export function rollbackAgentPushOptimistic(args: RollbackArgs): void {
     return;
   }
   const previous = readFromSnapshot(context.previous);
-  const reverted: NotificationPreferences = {
+  const revertedBase: NotificationPreferences = {
     ...current,
     [context.category]: previous[context.category],
   };
+  const reverted =
+    context.category === 'agentUpdates'
+      ? { ...revertedBase, agentPushEnabled: previous.agentPushEnabled }
+      : revertedBase;
   // Reverting the only pending flip restores the pre-mutation semantic state:
   // restore the exact previous snapshot so absent and legacy shapes round-trip
   // identically instead of leaving a materialized row.

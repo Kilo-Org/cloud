@@ -88,7 +88,7 @@ export function PrReviewFileList({
   // diff rows receive the live scale and resize to fit.
   const diffFontMetrics = useBoundedDiffFontMetrics();
 
-  const { query, files, firstPageErrorState } = usePrReviewFileListQuery({
+  const { query, queryKey, files, firstPageErrorState } = usePrReviewFileListQuery({
     owner,
     repo,
     number,
@@ -99,7 +99,10 @@ export function PrReviewFileList({
   // one project on two GitLab instances — never share a set. On the GitHub
   // route the fallback ref is the triple itself, keeping the legacy bytes.
   const scope = useProviderPrScope({ owner, repo, number });
-  const fetchToCompletion = useFetchToCompletion(query, changedFiles);
+  const fetchToCompletion = useFetchToCompletion(query, queryKey, {
+    files,
+    totalFiles: changedFiles,
+  });
 
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const { expandedContext, handleLoadContext } = usePrDiffContextLoader({
@@ -131,35 +134,6 @@ export function PrReviewFileList({
   const copy = usePrDiffStateCopy({ owner, repo, number });
 
   const effectiveViewMode = isTablet ? viewMode : 'unified';
-
-  const fileItems = useMemo(
-    () =>
-      buildFileItems({
-        files,
-        expanded,
-        changedFiles,
-        viewMode: effectiveViewMode,
-        source: {
-          kind: 'pr',
-          owner,
-          repo,
-          number,
-          headSha,
-          expandedContext,
-        },
-      }),
-    [
-      files,
-      expanded,
-      expandedContext,
-      headSha,
-      owner,
-      repo,
-      number,
-      changedFiles,
-      effectiveViewMode,
-    ]
-  );
 
   const paginationItem = useMemo(
     () =>
@@ -197,7 +171,38 @@ export function PrReviewFileList({
     ]
   );
 
-  const items = useMemo(() => [...fileItems, paginationItem], [fileItems, paginationItem]);
+  const items = useMemo(
+    () =>
+      buildFileItems(
+        {
+          files,
+          expanded,
+          changedFiles,
+          viewMode: effectiveViewMode,
+          source: {
+            kind: 'pr',
+            owner,
+            repo,
+            number,
+            headSha,
+            expandedContext,
+          },
+        },
+        [paginationItem]
+      ),
+    [
+      files,
+      expanded,
+      expandedContext,
+      headSha,
+      owner,
+      repo,
+      number,
+      changedFiles,
+      effectiveViewMode,
+      paginationItem,
+    ]
+  );
 
   // FlashList reports the end as reached as soon as its content fits the
   // viewport, so a first page shorter than the screen used to be replaced by
@@ -212,7 +217,10 @@ export function PrReviewFileList({
   // The drag arrives on `onScrollBeginDrag` only when the list can scroll; a
   // page that fits the viewport still delivers the finger's own movement, so
   // `onTouchMove` opens the same gate (see `usePrDiffPageGate`).
-  const { onDragStart, onEndReached } = usePrDiffPageGate(query, providerPrRefKey(scope.ref));
+  const { onDragStart, onEndReached, touchMoveEnabled } = usePrDiffPageGate(
+    query,
+    providerPrRefKey(scope.ref)
+  );
 
   const stickyHeaderIndices = useMemo(() => stickyFileHeaderIndices(items), [items]);
 
@@ -327,8 +335,10 @@ export function PrReviewFileList({
             onScrollBeginDrag={onDragStart}
             // The reader's finger still moves when the first page fits the
             // viewport and the list cannot scroll, so this is the drag report
-            // that opens the gate in the case the row exists for.
-            onTouchMove={onDragStart}
+            // that opens the gate in the case the row exists for. Once the
+            // gate opens, detach it so idle touch moves stay off the JS
+            // bridge until the rendered PR identity changes.
+            onTouchMove={touchMoveEnabled ? onDragStart : undefined}
             onEndReached={onEndReached}
             onEndReachedThreshold={0.5}
             contentContainerStyle={listContentStyle}

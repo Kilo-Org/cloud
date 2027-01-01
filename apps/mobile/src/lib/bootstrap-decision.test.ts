@@ -215,6 +215,92 @@ describe('isBootstrapShellReady', () => {
   });
 });
 
+describe('resolveBootstrapDecision errorSurface', () => {
+  it('is null unless a startup error flag is set', () => {
+    expect(resolveBootstrapDecision(ready).errorSurface).toBe(null);
+    expect(
+      resolveBootstrapDecision({ ...ready, userIdError: true, hasToken: false }).errorSurface
+    ).toBe(null);
+    expect(
+      resolveBootstrapDecision({ ...ready, consentCheckError: true, hasToken: false }).errorSurface
+    ).toBe(null);
+  });
+
+  it('selects each single error surface', () => {
+    expect(resolveBootstrapDecision({ ...ready, languageReloadFailed: true }).errorSurface).toBe(
+      'language'
+    );
+    expect(resolveBootstrapDecision({ ...ready, restoreFailed: true }).errorSurface).toBe(
+      'restore'
+    );
+    expect(resolveBootstrapDecision({ ...ready, userIdError: true }).errorSurface).toBe('user');
+    expect(resolveBootstrapDecision({ ...ready, consentCheckError: true }).errorSurface).toBe(
+      'consent'
+    );
+  });
+
+  it('follows language > restore > user > consent precedence when flags co-occur', () => {
+    expect(
+      resolveBootstrapDecision({
+        ...ready,
+        languageReloadFailed: true,
+        restoreFailed: true,
+        userIdError: true,
+        consentCheckError: true,
+      }).errorSurface
+    ).toBe('language');
+    expect(
+      resolveBootstrapDecision({
+        ...ready,
+        restoreFailed: true,
+        userIdError: true,
+        consentCheckError: true,
+      }).errorSurface
+    ).toBe('restore');
+    expect(
+      resolveBootstrapDecision({ ...ready, userIdError: true, consentCheckError: true })
+        .errorSurface
+    ).toBe('user');
+  });
+
+  it('keeps the error surface independent of loading and force-update state', () => {
+    expect(
+      resolveBootstrapDecision({
+        ...ready,
+        restoreFailed: true,
+        isLoading: true,
+        updateRequired: true,
+      }).errorSurface
+    ).toBe('restore');
+    expect(
+      resolveBootstrapDecision({
+        ...ready,
+        languageReloadFailed: true,
+        isLoading: true,
+        updateRequired: true,
+        inForceUpdate: true,
+      }).errorSurface
+    ).toBe('language');
+  });
+
+  it('keeps hasBootstrapError and hidden consistent with errorSurface', () => {
+    const inputs = [
+      ready,
+      { ...ready, languageReloadFailed: true },
+      { ...ready, restoreFailed: true, isLoading: true },
+      { ...ready, userIdError: true },
+      { ...ready, consentCheckError: true },
+    ];
+    for (const input of inputs) {
+      const decision = resolveBootstrapDecision(input);
+      expect(decision.hasBootstrapError).toBe(decision.errorSurface !== null);
+      if (decision.errorSurface !== null) {
+        expect(decision.hidden).toBe(false);
+      }
+    }
+  });
+});
+
 describe('resolveBootstrapDecision derivations', () => {
   it('derives hasUserBootstrapError from token and user error', () => {
     expect(resolveBootstrapDecision(ready).hasUserBootstrapError).toBe(false);

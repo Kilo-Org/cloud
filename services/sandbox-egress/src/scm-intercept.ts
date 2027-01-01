@@ -3,6 +3,12 @@ import type { Socket } from 'node:net';
 import type { Duplex } from 'node:stream';
 import { createServer as createTlsServer } from 'node:tls';
 import {
+  EGRESS_TLS_13_COMPAT_CIPHERS,
+  EGRESS_TLS_COMPAT_CURVES,
+  EGRESS_TLS_STRICT_CIPHERS,
+  EGRESS_TLS_STRICT_CURVES,
+} from '../../../packages/worker-utils/src/egress-tls.js';
+import {
   closeAfterResponseWithUnreadBody,
   incomingRequest,
   sendHttpResponse,
@@ -79,7 +85,7 @@ export function acceptAuthorizedTls(
     busy = true;
     let policy: EgressPolicy;
     try {
-      policy = await lease.refresh();
+      policy = lease.policy();
     } catch (error) {
       if (diagnostics) recordLeaseFailure(error, signal, diagnostics, hostname, 'https');
       throw error;
@@ -88,12 +94,6 @@ export function acceptAuthorizedTls(
       return null;
     const target = new URL(request.url, `https://${hostname}`);
     if (target.hostname !== hostname) return null;
-    try {
-      lease.policy();
-    } catch (error) {
-      if (diagnostics) recordLeaseFailure(error, signal, diagnostics, hostname, 'https');
-      throw error;
-    }
     return { target, policy };
   }
   const inner = createHttpServer(
@@ -161,12 +161,8 @@ export function acceptAuthorizedTls(
       key: input.tls.privateKey,
       cert: input.tls.certificate,
       minVersion: 'TLSv1.3',
-      ecdhCurve: strictTls
-        ? 'SecP384r1MLKEM1024:secp384r1'
-        : 'SecP384r1MLKEM1024:secp384r1:X25519MLKEM768:X25519:prime256v1',
-      ciphers: strictTls
-        ? 'TLS_AES_256_GCM_SHA384'
-        : 'TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256:TLS_AES_128_GCM_SHA256',
+      ecdhCurve: strictTls ? EGRESS_TLS_STRICT_CURVES : EGRESS_TLS_COMPAT_CURVES,
+      ciphers: strictTls ? EGRESS_TLS_STRICT_CIPHERS : EGRESS_TLS_13_COMPAT_CIPHERS,
       ALPNProtocols: ['http/1.1'],
       handshakeTimeout: 10_000,
     },

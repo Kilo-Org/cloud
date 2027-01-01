@@ -3,6 +3,7 @@ import { organization_memberships, organizations } from '@kilocode/db/schema';
 import type { SsoAuthorityRow } from '@kilocode/app-shared/organizations/sso-policy';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
+import type { OrganizationSsoPreloadedRow } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { and, eq, isNull, sql, type SQL } from 'drizzle-orm';
 import { alias, type AnyPgColumn, type SelectedFields } from 'drizzle-orm/pg-core';
 import {
@@ -16,6 +17,11 @@ import {
   organizationSsoAuthorityRowsSql,
   organizationSsoDomainsSql,
 } from '@kilocode/worker-utils/organization-sso';
+import {
+  organizationFamily,
+  organizationPayerFamily,
+  type OrganizationPayerFamily,
+} from '@kilocode/worker-utils/account-access';
 
 /** Matches the caller's organizations by id, used by {@link selectCallerRoleRows}. */
 type OrganizationIdFilter = (column: AnyPgColumn) => SQL;
@@ -41,6 +47,9 @@ export type CallerRoleRow = {
 export type CallerRoleRowWithOrganization = CallerRoleRow & {
   organization: Organization;
   membershipOrganizationId: Organization['id'];
+};
+export type CallerRoleRowWithOrganizationAndPayerFamily = CallerRoleRowWithOrganization & {
+  payerFamily: OrganizationPayerFamily;
 };
 
 type CallerRoleRowWithName = CallerRoleRow & { name: Organization['name'] };
@@ -194,6 +203,79 @@ export async function loadEffectiveMembershipRowsWithOrganization(
   );
 }
 
+/**
+ * The caller's effective membership with the organization and its folded payer family, read in
+ * one `UNION ALL` query. The canonical family lateral is correlated on each branch's live
+ * `organizations` row, so it evaluates only for rows the membership predicate already matched.
+ */
+export async function loadEffectiveMembershipRowsWithOrganizationAndPayerFamily(
+  userId: string,
+  organizationId: Organization['id'],
+  fromDb: MembershipReader = db
+): Promise<CallerRoleRowWithOrganizationAndPayerFamily[]> {
+  // Spread inside the function so tests that automock the account-access module do not read the
+  // canonical projection at import time.
+  const payerFamilyFields = organizationPayerFamily;
+  const direct = fromDb
+    .select({
+      ...callerRoleWithOrganizationFields,
+      ...payerFamilyFields,
+      sourceOrder: sql<number>`0`.as('sourceOrder'),
+    })
+    .from(organization_memberships)
+    .innerJoin(
+      organizations,
+      activeOrganizationJoinCondition(organization_memberships.organization_id)
+    )
+    .innerJoinLateral(organizationFamily, sql`true`)
+    .where(
+      and(
+        eq(organization_memberships.kilo_user_id, userId),
+        eq(organization_memberships.organization_id, organizationId),
+        activeMembershipAccountCondition(organization_memberships)
+      )
+    );
+  const inherited = fromDb
+    .select({
+      ...callerRoleWithOrganizationFields,
+      ...payerFamilyFields,
+      sourceOrder: sql<number>`1`.as('sourceOrder'),
+    })
+    .from(organizations)
+    .innerJoin(parentOrganizationsTable, parentOrganizationJoinCondition())
+    .innerJoin(
+      organization_memberships,
+      inheritedParentMembershipJoinCondition(organization_memberships, organizations, userId)
+    )
+    .innerJoinLateral(organizationFamily, sql`true`)
+    .where(and(eq(organizations.id, organizationId), isNull(organizations.deleted_at)));
+  const rows = await direct.unionAll(inherited).orderBy(sql`"sourceOrder"`);
+  return rows.map(
+    ({
+      sourceOrder: _sourceOrder,
+      payerRootOrganizationId,
+      payerRootCreatedAt,
+      payerRootFreeTrialEndAt,
+      payerRootSsoDomain,
+      payerMicrodollarsUsed,
+      payerTotalMicrodollarsAcquired,
+      payerTrustedOrganization,
+      ...rest
+    }) => ({
+      ...rest,
+      payerFamily: {
+        payerRootOrganizationId,
+        payerRootCreatedAt,
+        payerRootFreeTrialEndAt,
+        payerRootSsoDomain,
+        payerMicrodollarsUsed,
+        payerTotalMicrodollarsAcquired,
+        payerTrustedOrganization,
+      },
+    })
+  );
+}
+
 export async function loadEffectiveMembershipNames(
   userId: string,
   organizationId?: string,
@@ -257,6 +339,49 @@ export async function loadEffectiveMembershipSsoRows(
     .where(and(organizationFilter(organizations.id), isNull(organizations.deleted_at)));
   const rows = await direct.unionAll(inherited).orderBy(sql`"sourceOrder"`);
   return rows.map(({ sourceOrder: _sourceOrder, ...rest }) => rest);
+}
+
+/**
+ * Deduplicate membership rows by canonical organization id, keeping the first row: direct rows
+ * precede inherited rows, so a soft-deleted parent stays classified by its direct row. The
+ * resulting lowercased ids and rows line up for the combined SSO policy decision. When an
+ * include set is provided, only memberships whose lowercased organization id is in it are kept.
+ */
+export function projectMembershipSsoPolicyRows(
+  rows: readonly EffectiveMembershipSsoRow[],
+  options?: { includeOrganizationIds?: ReadonlySet<string> }
+): {
+  organizationIds: string[];
+  policyRows: OrganizationSsoPreloadedRow[];
+} {
+  const normalizedInclude =
+    options?.includeOrganizationIds === undefined
+      ? undefined
+      : new Set([...options.includeOrganizationIds].map(id => id.toLowerCase()));
+  const seen = new Set<string>();
+  const organizationIds: string[] = [];
+  const policyRows: OrganizationSsoPreloadedRow[] = [];
+  for (const row of rows) {
+    const organizationId = row.organizationId.toLowerCase();
+    if (normalizedInclude !== undefined && !normalizedInclude.has(organizationId)) continue;
+    if (seen.has(organizationId)) continue;
+    seen.add(organizationId);
+    organizationIds.push(organizationId);
+    policyRows.push({
+      id: organizationId,
+      deletedAt: row.deletedAt,
+      domains: row.domains,
+      parentOrganizationId: row.parentOrganizationId,
+      parentId: row.parentId,
+      parentDeletedAt: row.parentDeletedAt,
+      parentDomains: row.parentDomains,
+      parentParentOrganizationId: row.parentParentOrganizationId,
+      workosOrganizationId: row.workosOrganizationId,
+      parentWorkosOrganizationId: row.parentWorkosOrganizationId,
+      authorityRows: row.authorityRows,
+    });
+  }
+  return { organizationIds, policyRows };
 }
 
 /**

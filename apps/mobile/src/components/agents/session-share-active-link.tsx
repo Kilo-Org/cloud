@@ -5,6 +5,7 @@ import { Pressable, View } from 'react-native';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { Text } from '@/components/ui/text';
+import { useStatusAnnouncement } from '@/lib/a11y/status-announcement';
 import { ROW_TARGET_CLASS } from '@/lib/a11y/tap-target';
 
 /** The inline outcome of the copy action on a live share link. */
@@ -54,6 +55,13 @@ export function ShareActiveLink({
   onRevoke: () => void;
 }>) {
   const { t } = useTranslation();
+  let statusMessage: string | null = null;
+  if (copyState === 'failed') {
+    statusMessage = t('agentChat.chatLink.couldNotCopyLink');
+  } else if (copyState === 'copied') {
+    statusMessage = t('agentChat.chatLink.linkCopied');
+  }
+  useStatusAnnouncement(statusMessage);
   const lifetimeLabel =
     lifetime === 'forever'
       ? t('sessionShare.neverExpires')
@@ -83,15 +91,14 @@ export function ShareActiveLink({
           </Text>
         </Card>
       </Pressable>
-      {copyState !== 'idle' ? (
+      {statusMessage !== null ? (
         <Text
           variant="caption"
           className={copyState === 'failed' ? 'text-destructive' : 'text-foreground'}
+          accessibilityLiveRegion="polite"
           testID="session-share-copy-status"
         >
-          {copyState === 'failed'
-            ? t('agentChat.chatLink.couldNotCopyLink')
-            : t('agentChat.chatLink.linkCopied')}
+          {statusMessage}
         </Text>
       ) : null}
       <Button

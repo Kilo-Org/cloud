@@ -26,14 +26,13 @@ import {
   createSetupRunWithDraft,
   getEnvironment,
   getSetupRun,
-  getSetupRunBySession,
   listOpenSetupRunsForOwner,
-  listSetupRunsForEnvironment,
   attachSetupSession,
   cancelUnstartedSetupRun,
   resolveSecretRequests,
   resolveNetworkRequests,
   publishSetupRun,
+  publishSetupRunRequirement,
   revertSetupRun,
   cancelSetupRun,
   resumeSetupRun,
@@ -51,10 +50,11 @@ import { safeErrorMessage } from '@/lib/cloud-agent/environment-setup/common';
 import { agentSecretEncryption } from '@/lib/cloud-agent/secret-encryption';
 import {
   setupRunBySessionCompact,
+  setupRunBySessionWithToken,
   setupRunCompact,
-  setupRunListResponses,
   setupRunResponse,
   setupRunsForEnvironmentCompact,
+  setupRunsForEnvironmentWithTokens,
 } from '@/lib/cloud-agent/environment-setup/read';
 import { buildSetupPrompt } from '@/lib/cloud-agent/environment-setup/prompt';
 import { ENVIRONMENT_SETUP_SKILL } from '@/lib/cloud-agent/environment-setup/skill';
@@ -298,8 +298,12 @@ export const cloudEnvironmentSetupRouter = createTRPCRouter({
     .input(ownerInput.extend({ cloudAgentSessionId: z.string().min(1) }))
     .query(async ({ ctx, input }) => {
       const owner = await requireReadOwner(ctx, input.organizationId);
-      const run = await getSetupRunBySession(db, input.cloudAgentSessionId, owner);
-      return run ? setupRunResponse(run, owner, ctx, input.organizationId) : null;
+      return setupRunBySessionWithToken(
+        input.cloudAgentSessionId,
+        owner,
+        ctx,
+        input.organizationId
+      );
     }),
   getCompact: baseProcedure.input(runInput).query(async ({ ctx, input }) => {
     const owner = await requireReadOwner(ctx, input.organizationId);
@@ -315,8 +319,7 @@ export const cloudEnvironmentSetupRouter = createTRPCRouter({
     .input(ownerInput.extend({ environmentId: z.uuid() }))
     .query(async ({ ctx, input }) => {
       const owner = await requireReadOwner(ctx, input.organizationId);
-      const runs = await listSetupRunsForEnvironment(db, input.environmentId, owner);
-      return setupRunListResponses(runs, owner);
+      return setupRunsForEnvironmentWithTokens(input.environmentId, owner);
     }),
   listForEnvironmentCompact: baseProcedure
     .input(ownerInput.extend({ environmentId: z.uuid() }))
@@ -382,8 +385,8 @@ export const cloudEnvironmentSetupRouter = createTRPCRouter({
     .mutation(async ({ ctx, input }) => {
       const owner = await requireManageOwner(ctx, input.organizationId);
       const run = await getSetupRun(db, input.runId, owner);
-      const needsConfirmation = run.status === 'publish_conflict' || run.status === 'failed';
-      if (needsConfirmation && !input.force)
+      const requirement = publishSetupRunRequirement(run.status);
+      if (requirement === 'force' && !input.force)
         throw new TRPCError({
           code: 'BAD_REQUEST',
           message: 'Confirm to overwrite the changed environment.',
@@ -391,7 +394,7 @@ export const cloudEnvironmentSetupRouter = createTRPCRouter({
       if (!run.draft_environment_id)
         throw new TRPCError({ code: 'NOT_FOUND', message: 'Draft environment not found' });
       assertDraftPublishable(await getEnvironment(db, run.draft_environment_id, owner));
-      const mode = input.force || needsConfirmation ? 'force' : 'owner';
+      const mode = input.force || requirement === 'force' ? 'force' : 'owner';
       const result = await db.transaction(tx =>
         publishSetupRun(tx, { runId: run.id, owner, mode })
       );

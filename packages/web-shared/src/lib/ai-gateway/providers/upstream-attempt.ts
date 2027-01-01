@@ -60,6 +60,12 @@ import { GatewayRoutingConfigUnavailableError } from '@kilocode/web-shared/lib/a
 import type { ProviderRoute } from '@kilocode/web-shared/lib/ai-gateway/providers/get-provider';
 import type { Provider } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 import { isLikelySubscription } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-type-predicates';
+import {
+  isFreeModelUpstreamCoolingDown,
+  isFreeGatewayRoute,
+  recordFreeModelUpstream503,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/free-model-upstream-error-cache';
+import { isRecord } from '@kilocode/web-shared/lib/ai-gateway/providers/json-schema-traversal';
 import { isValidOpenRouterModelId } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
 import { isValidVercelModelId } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel';
 import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
@@ -133,6 +139,40 @@ async function gatewayServesModel(provider: Provider, requestedModel: string) {
   }
 }
 
+function hasCallerProviderRestrictions(request: GatewayRequest): boolean {
+  const provider = request.body.provider;
+  if (!isRecord(provider)) return false;
+  for (const [key, value] of Object.entries(provider)) {
+    if (value === undefined || value === null) continue;
+    switch (key) {
+      case 'data_collection':
+        if (value !== 'allow') return true;
+        break;
+      case 'zdr':
+      case 'require_parameters':
+        if (value === true) return true;
+        break;
+      case 'allow_fallbacks':
+        if (value === false) return true;
+        break;
+      case 'only':
+      case 'ignore':
+      case 'quantizations':
+        if (Array.isArray(value) && value.length > 0) return true;
+        break;
+      case 'order':
+      case 'sort':
+        break;
+      default:
+        if (value === false) break;
+        if (Array.isArray(value) && value.length === 0) break;
+        if (isRecord(value) && Object.keys(value).length === 0) break;
+        return true;
+    }
+  }
+  return false;
+}
+
 /** Sends one route's attempt and mutates the request with provider-specific transforms. */
 export async function sendUpstreamAttempt({
   providerContext,
@@ -162,6 +202,22 @@ export async function sendUpstreamAttempt({
   ) {
     return { type: 'unknown-gateway-model' };
   }
+
+  const usesFreeGatewayRoute =
+    providerContext.isFree &&
+    providerContext.userByok === null &&
+    isFreeGatewayRoute(requestedModel, providerContext.provider.type);
+  const freeModelCoolingDown =
+    usesFreeGatewayRoute && providerContext.freeModelCoolingDown === undefined
+      ? await isFreeModelUpstreamCoolingDown(requestedModel, providerContext.provider.type)
+      : providerContext.freeModelCoolingDown;
+  if (usesFreeGatewayRoute && freeModelCoolingDown === true) {
+    return { type: 'error', response: temporarilyUnavailableResponse(), notInvoked: true };
+  }
+  // A global cooldown is only safe from unrestricted caller traffic: a caller-specific provider
+  // filter or region pin that makes the upstream answer 503 must not cool the model down globally.
+  const recordsFreeModelFailure =
+    usesFreeGatewayRoute && !hasCallerProviderRestrictions(request) && dataRegion === null;
 
   const extraHeaders: Record<string, string> = {};
   try {
@@ -278,7 +334,9 @@ export async function sendUpstreamAttempt({
       void result.response.body?.cancel().catch(() => {});
       result = await upstreamRequest({ ...upstream, durationBudgetMs });
       // The first attempt was dialled even if the retry never opened a connection.
-      if (result.type === 'error') return { type: 'error', response: result.response };
+      if (result.type === 'error') {
+        return { type: 'error', response: result.response };
+      }
       probe =
         hasFailoverRoute || tracksNotices
           ? readAdmissionError(request, result.response, {
@@ -332,6 +390,9 @@ export async function sendUpstreamAttempt({
     }
   }
 
+  if (result.response.status === 503 && recordsFreeModelFailure) {
+    recordFreeModelUpstream503(requestedModel, providerContext.provider.type);
+  }
   return {
     type: 'success',
     response: result.response,

@@ -1,7 +1,9 @@
+import { useState } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Text, View } from 'react-native';
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from 'vitest';
 
+import { isRepositoryRegionSettled } from '@/components/agents/new-session-repository-settle';
 import { useNewSessionPrefillTargets } from '@/components/agents/use-new-session-prefill';
 import { act, TestRenderer } from '@/test/renderer';
 
@@ -11,6 +13,7 @@ type Harness = {
   reposSettled: boolean;
   providerQueriesResolved: boolean;
   storedRepo: string | null;
+  hintReady: boolean;
   toastInfo: Mock;
 };
 
@@ -20,11 +23,16 @@ const harness = vi.hoisted((): Harness => ({
   reposSettled: false,
   providerQueriesResolved: false,
   storedRepo: null,
+  hintReady: false,
   toastInfo: vi.fn(),
 }));
 
 let selectRepo: ((next: string) => void) | undefined = undefined;
-let renderTrace: { selectedRepo: string; storedRepoSeedPending: boolean }[] = [];
+let renderTrace: {
+  selectedRepo: string;
+  storedRepoSeedPending: boolean;
+  routeRepoSeedApplied: boolean;
+}[] = [];
 
 vi.mock('expo-router', () => ({
   useLocalSearchParams: () => harness.params,
@@ -51,6 +59,7 @@ function Consumer() {
     repoSeedPending,
     isSeededRepoSelection,
     storedRepoSeedPending,
+    routeRepoSeedApplied,
   } = useNewSessionPrefillTargets({
     repositories: harness.repositories,
     reposSettled: harness.reposSettled,
@@ -59,7 +68,7 @@ function Consumer() {
     modelsSettled: true,
     storedRepo: harness.storedRepo,
   });
-  renderTrace.push({ selectedRepo, storedRepoSeedPending });
+  renderTrace.push({ selectedRepo, storedRepoSeedPending, routeRepoSeedApplied });
   selectRepo = setSelectedRepo;
   return (
     <View>
@@ -70,6 +79,36 @@ function Consumer() {
   );
 }
 
+function SettleConsumer() {
+  const { selectedRepo, repoSeedPending, storedRepoSeedPending, routeRepoSeedApplied } =
+    useNewSessionPrefillTargets({
+      repositories: harness.repositories,
+      reposSettled: harness.reposSettled,
+      providerQueriesResolved: harness.providerQueriesResolved,
+      models: [],
+      modelsSettled: true,
+      storedRepo: harness.storedRepo,
+    });
+  const repositoryRegionInputsSettled = isRepositoryRegionSettled({
+    providerQueriesResolved: harness.providerQueriesResolved,
+    connectCtasLoaded: true,
+    draftSettled: true,
+    seedPending: repoSeedPending,
+    seedApplying: storedRepoSeedPending || routeRepoSeedApplied,
+    storedSelectionGone: false,
+    githubIdentityHintReady: selectedRepo === '' || harness.hintReady,
+  });
+  const [repositoryRegionSettled, setRepositoryRegionSettled] = useState(false);
+  if (!repositoryRegionSettled && repositoryRegionInputsSettled) {
+    setRepositoryRegionSettled(true);
+  }
+  return (
+    <Text accessibilityLabel="Region settled">
+      {repositoryRegionSettled ? 'settled' : 'pending'}
+    </Text>
+  );
+}
+
 let renderer: TestRenderer.ReactTestRenderer | undefined = undefined;
 let queryClient = new QueryClient();
 
@@ -77,6 +116,19 @@ function render() {
   const element = (
     <QueryClientProvider client={queryClient}>
       <Consumer />
+    </QueryClientProvider>
+  );
+  if (renderer) {
+    renderer.update(element);
+    return;
+  }
+  renderer = TestRenderer.create(element);
+}
+
+function renderSettle() {
+  const element = (
+    <QueryClientProvider client={queryClient}>
+      <SettleConsumer />
     </QueryClientProvider>
   );
   if (renderer) {
@@ -105,6 +157,7 @@ beforeEach(() => {
   harness.reposSettled = false;
   harness.providerQueriesResolved = false;
   harness.storedRepo = null;
+  harness.hintReady = false;
   harness.toastInfo.mockClear();
   selectRepo = undefined;
   renderTrace = [];
@@ -134,6 +187,11 @@ describe('new-session prefill repository targets', () => {
       render();
     });
 
+    expect(renderTrace).toContainEqual({
+      selectedRepo: '',
+      storedRepoSeedPending: false,
+      routeRepoSeedApplied: true,
+    });
     expect(labelText('Selected repository')).toBe('github:Saved/Repository');
     expect(labelText('Seed pending')).toBe('settled');
   });
@@ -193,6 +251,42 @@ describe('new-session prefill repository targets', () => {
     expect(labelText('Seeded selection')).toBe('user');
   });
 
+  it.each<{ label: string; params: Record<string, string>; storedRepo: string | null }>([
+    {
+      label: 'prefilled',
+      params: { prefillRepo: 'Saved/Repository' },
+      storedRepo: null,
+    },
+    {
+      label: 'stored draft',
+      params: {},
+      storedRepo: 'github:Saved/Repository',
+    },
+  ])(
+    'keeps the region unsettled while a $label GitHub selection hint read is loading',
+    ({ params, storedRepo }) => {
+      harness.params = params;
+      harness.storedRepo = storedRepo;
+      harness.repositories = repositories;
+      harness.reposSettled = true;
+      harness.providerQueriesResolved = true;
+      harness.hintReady = false;
+
+      act(() => {
+        renderSettle();
+      });
+
+      expect(labelText('Region settled')).toBe('pending');
+
+      harness.hintReady = true;
+      act(() => {
+        renderSettle();
+      });
+
+      expect(labelText('Region settled')).toBe('settled');
+    }
+  );
+
   it('marks a stored draft repository as seeded and a later picker choice as user-driven', () => {
     harness.storedRepo = 'github:Saved/Repository';
     harness.repositories = repositories;
@@ -202,7 +296,11 @@ describe('new-session prefill repository targets', () => {
       render();
     });
 
-    expect(renderTrace).toContainEqual({ selectedRepo: '', storedRepoSeedPending: true });
+    expect(renderTrace).toContainEqual({
+      selectedRepo: '',
+      storedRepoSeedPending: true,
+      routeRepoSeedApplied: false,
+    });
     expect(labelText('Selected repository')).toBe('github:Saved/Repository');
     expect(labelText('Seeded selection')).toBe('seeded');
 

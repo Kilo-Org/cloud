@@ -1,6 +1,10 @@
 import { memo, useDeferredValue, useMemo, useState, type ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { FileText, Layers, Monitor, Search, ShieldCheck, type LucideIcon } from 'lucide-react';
+import {
+  PermissionPolicyExecutionOsSchema,
+  type PermissionPolicyExecutionOs,
+} from '@kilocode/web-shared/lib/organizations/group-policies/permission-policy/permission-policy.schema';
 import { useOrganizationWithMembers } from '@/app/api/organizations/hooks';
 import { Badge } from '@/components/ui/badge';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -12,18 +16,23 @@ import {
   organizationLockField,
   type NamedPolicyKind,
 } from './named-policy-ui';
+import { permissionScopeLabels } from './permission-policy-json';
 import { buildModelSearchIndex, filterModelSearchIndex } from './permission-policy-search';
 import { PermissionPolicySupportNotice } from './PermissionPolicySupportNotice';
 
-const executionOsOptions = [
-  { value: 'all', label: 'All OS' },
-  { value: 'linux', label: 'Linux' },
-  { value: 'macos', label: 'macOS' },
-  { value: 'windows', label: 'Windows' },
-  { value: 'other', label: 'Other' },
-] as const;
+type ExecutionOsChoice = 'all' | PermissionPolicyExecutionOs;
 
-type ExecutionOsChoice = (typeof executionOsOptions)[number]['value'];
+const executionOsLabels = {
+  all: permissionScopeLabels.all,
+  linux: permissionScopeLabels.linux,
+  macos: permissionScopeLabels.macos,
+  windows: permissionScopeLabels.windows,
+  other: 'Other',
+} satisfies Record<ExecutionOsChoice, string>;
+
+const executionOsOptions = (
+  ['all', ...PermissionPolicyExecutionOsSchema.options] as ExecutionOsChoice[]
+).map(value => ({ value, label: executionOsLabels[value] }));
 
 function PolicySection({
   title,
@@ -187,8 +196,7 @@ export function PermissionPolicyDiagnostics({ organizationId }: { organizationId
     enabled: Boolean(selectedMember),
   });
   const inspection = diagnostics.data;
-  const selectedExecutionOsLabel =
-    executionOsOptions.find(option => option.value === os)?.label ?? 'All OS';
+  const selectedExecutionOsLabel = executionOsLabels[os];
   const defaultPolicies = inspection?.sources.defaultPolicies ?? [];
   const groupSources = inspection?.sources.groups ?? [];
   const clientConfiguration = inspection?.response.managed
@@ -271,7 +279,7 @@ export function PermissionPolicyDiagnostics({ organizationId }: { organizationId
           </p>
         ) : !inspection.response.managed ? (
           <p className="type-body text-muted-foreground">
-            Permission policies are not enabled for this organization.
+            No permission policies apply to this member.
           </p>
         ) : (
           <>

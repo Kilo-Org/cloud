@@ -1,6 +1,19 @@
 import Foundation
 
 /**
+ * The launcher surfaces payload keys shared with the JS side
+ * (`plugins/launcher-surfaces-contract.json`).
+ */
+enum KiloLauncherSurfacesPayloadKey {
+  static let newAgentUrl = "newAgentUrl"
+  static let newAgentLabel = "newAgentLabel"
+  static let needsInputUrl = "needsInputUrl"
+  static let needsInputLabel = "needsInputLabel"
+  static let openLastSessionUrl = "openLastSessionUrl"
+  static let openLastSessionLabel = "openLastSessionLabel"
+}
+
+/**
  * One launcher action: the deep-link url a tap opens, with the label that names
  * it. They travel together because a shortcut needs both — JS translates the
  * label — so a url with no label has no title to show.
@@ -36,25 +49,29 @@ struct KiloLauncherSurfacesPayload: Equatable {
     }
     guard let newAgent = Self.action(
       object,
-      urlKey: "newAgentUrl",
-      labelKey: "newAgentLabel"
+      urlKey: KiloLauncherSurfacesPayloadKey.newAgentUrl,
+      labelKey: KiloLauncherSurfacesPayloadKey.newAgentLabel
     ) else {
       return nil
     }
     self.newAgent = newAgent
-    needsInput = Self.action(object, urlKey: "needsInputUrl", labelKey: "needsInputLabel")
+    needsInput = Self.action(
+      object,
+      urlKey: KiloLauncherSurfacesPayloadKey.needsInputUrl,
+      labelKey: KiloLauncherSurfacesPayloadKey.needsInputLabel
+    )
     openLastSession = Self.action(
       object,
-      urlKey: "openLastSessionUrl",
-      labelKey: "openLastSessionLabel"
+      urlKey: KiloLauncherSurfacesPayloadKey.openLastSessionUrl,
+      labelKey: KiloLauncherSurfacesPayloadKey.openLastSessionLabel
     )
   }
 
   /** Serializes only the neutral New agent action, omitting account-scoped dynamic links. */
   var neutralOnlyJson: String? {
     let object: [String: String] = [
-      "newAgentUrl": newAgent.url,
-      "newAgentLabel": newAgent.label,
+      KiloLauncherSurfacesPayloadKey.newAgentUrl: newAgent.url,
+      KiloLauncherSurfacesPayloadKey.newAgentLabel: newAgent.label,
     ]
     guard let data = try? JSONSerialization.data(withJSONObject: object),
           let json = String(data: data, encoding: .utf8) else {

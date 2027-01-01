@@ -1385,7 +1385,10 @@
       "cancelReasonBitbucketReviewerDisabled": "Code Reviewer imezimwa kwa Bitbucket, kwa hivyo ukaguzi huu umeghairiwa. Washa tena, kisha endesha ukaguzi tena.",
       "cancelReasonBitbucketPullRequestChanged": "Ombi la kuvuta la Bitbucket limebadilika, kwa hivyo ukaguzi huu umebadilishwa.",
       "cancelReasonCancelled": "Ukaguzi huu umeghairiwa.",
-      "cancelReasonInterrupted": "Ukaguzi huu umekatizwa."
+      "cancelReasonInterrupted": "Ukaguzi huu umekatizwa.",
+      "gitlabCredentialRejected": "GitLab ilikataa kitambulisho kilichounganishwa wakati wa kuandaa ukaguzi huu.",
+      "selectAttempt": "Chagua jaribio",
+      "attemptNumber": "Jaribio {{number}}"
     },
     "reviewMemory": {
       "title": "Kumbukumbu ya ukaguzi",
@@ -1687,6 +1690,47 @@
       "disconnectTitle": "Tenganisha Bitbucket?",
       "disconnectMessage": "Kilo itaacha kukagua maombi ya kuvuta ya Bitbucket kwa shirika hili. Unaweza kuunganisha tena wakati wowote.",
       "disconnectFailed": "Imeshindikana kutenganisha Bitbucket. Jaribu tena."
+    },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "Webhook iliyosimamiwa haikuweza kuondolewa kiotomatiki; iondoe kwenye GitLab au usawazishe webhook tena.",
+      "followUp": "Rekebisha ufikiaji au mipangilio ya mradi kwenye GitLab, kisha zichague tena na uhifadhi.",
+      "toast_other": "Mkaguzi wa msimbo amewashwa; hazina {{count}} zilizimwa. Pitia maelezo hapa chini.",
+      "title_other": "Hazina {{count}} zilizimwa wakati wa kuwezesha Mkaguzi wa Msimbo",
+      "description_one": "Mkaguzi wa Msimbo umewezeshwa kwa hazina zako nyingine zilizochaguliwa. Hazina iliyo hapa chini haikuweza kusanidiwa na iliondolewa kwenye uteuzi wako:",
+      "description_other": "Mkaguzi wa Msimbo umewezeshwa kwa hazina zako nyingine zilizochaguliwa. Hazina zilizo hapa chini hazikuweza kusanidiwa na ziliondolewa kwenye uteuzi wako:",
+      "toast_one": "Mkaguzi wa msimbo amewashwa; hazina {{count}} imezimwa. Kagua maelezo hapa chini.",
+      "title_one": "Hazina {{count}} imezimwa wakati wa kuwasha Mkaguzi wa msimbo"
+    },
+    "compute": {
+      "description": "Chagua mashine ambayo kila ukaguzi wa msimbo unaendeshwa nayo. $t(organization.auditLog.detail.dataCollection.followSetting) hutumia kompyuta maalum ya ukaguzi.",
+      "kiloDefaultDescription": "Kompyuta maalum ya ukaguzi",
+      "rowTitle": "Ugawaji",
+      "rowLabel": "Kompyuta: {{value}}",
+      "savedUnavailable": "Ugawaji wa kompyuta uliohifadhiwa haupatikani. Chagua chaguo la msingi la Kilo au chaguo lingine.",
+      "loadFailed": "Imeshindikana kupakia chaguo za kompyuta.",
+      "reason": {
+        "kiloHosted": "Ukubwa wa kontena unaohifadhiwa na Kilo haupatikani kwa ukaguzi wa msimbo. Chagua chaguo-msingi la Kilo au ugawaji wa BYOC.",
+        "unsupportedProvider": "Mtoa huduma huyu wa kompyuta hapatikani kwa ukaguzi wa msimbo. Chagua chaguo-msingi la Kilo au ugawaji wa BYOC unaotumika.",
+        "disabled": "Uteuzi wa kompyuta haujawashwa kwa shirika hili.",
+        "notOffered": "Ugawaji huu wa kompyuta hautolewi tena."
+      }
+    },
+    "computeNotice": {
+      "fallbackTitle": "Kompyuta iliyochaguliwa haipatikani",
+      "fallbackDefaultReason": "Ugawaji wa kompyuta uliochaguliwa haupatikani.",
+      "fallbackRunsOnDefault": "Ukaguzi wa msimbo huendeshwa kwenye kompyuta chaguo-msingi ya Kilo.",
+      "byocTitle": "Ukaguzi wa msimbo hutumia kompyuta yako ya wingu",
+      "byocDescription": "Kila ukaguzi wa msimbo huendeshwa kwenye {{compute}}. Mtoa huduma wako wa wingu hutoza kompyuta hiyo kwenye akaunti yako; krediti za Kilo hugharamia matumizi ya modeli tu.",
+      "errorTitle": "Bei ya Wakala wa Wingu haipatikani",
+      "errorDescription": "Ukaguzi wa msimbo hutumia Mawakala wa Wingu. Hatukuweza kuthibitisha malipo ya kompyuta kwa akaunti hii.",
+      "policyTitle": "Kompyuta ya ukaguzi wa msimbo",
+      "policyIncluded": "Imejumuishwa",
+      "policyRollout": "Hakuna malipo (wakati wa uzinduzi)",
+      "policyUnavailable": "Haipatikani kwa ukaguzi wa msimbo",
+      "paidTitle": "Ukaguzi wa msimbo hutumia Mawakala wa Wingu wanaolipwa",
+      "paidDescription": "Kila ukaguzi wa msimbo hutumia kompyuta ya Wakala wa Wingu, rasilimali inayolipwa.",
+      "paidUsage": "Matumizi ya kompyuta: {{rate}}. Gharama za kompyuta hutozwa kwenye krediti zako za Kilo, tofauti na matumizi ya modeli.",
+      "priceUnavailable": "Bei haipatikani"
     }
   },
   "securityAgent": {
@@ -2452,7 +2496,10 @@
       "eligibilityLimitedTitle": "Modeli za bure zinapatikana",
       "eligibilityLimitedDescription": "Salio lako ni {{balance}}. Cloud Agent inahitaji angalau {{minimum}} ili kutumia modeli zote; modeli za bure na za kutumia ufunguo wako mwenyewe zinaendelea kupatikana.",
       "limitedAccessModelBlocked": "Modeli iliyochaguliwa inahitaji salio. Chagua modeli ya bure au ya BYOK ili uanze.",
-      "limitedAccessPinnedModelBlocked": "Wakala huyu anatumia modeli ya kulipia. Chagua modeli ya bure au ya BYOK au wakala mwingine ili uanze."
+      "limitedAccessPinnedModelBlocked": "Wakala huyu anatumia modeli ya kulipia. Chagua modeli ya bure au ya BYOK au wakala mwingine ili uanze.",
+      "githubIdentityHintBody": "Hifadhi kama wewe mwenyewe badala ya bot ya Kilo.",
+      "githubIdentityHintConnect": "Sanidi utambulisho",
+      "githubIdentityHintDismiss": "Ondoa kidokezo cha utambulisho"
     },
     "environment": {
       "loadingEnvironments": "Inapakia mazingira",
@@ -3933,7 +3980,15 @@
         "mcp": "Tumia MCP",
         "read": "Soma faili"
       },
-      "whenToUseLabel": "Wakati wa kutumia hali hii"
+      "whenToUseLabel": "Wakati wa kutumia hali hii",
+      "builtInLockedHint": "Hali zilizojengwa ndani hubaki na jina na kitambulisho chao.",
+      "builtInSection": "Hali zilizojengwa ndani",
+      "customSection": "Hali maalum za shirika",
+      "revertAction": "Rejesha kwenye chaguo-msingi",
+      "revertMessage": "Mipangilio iliyojengwa ndani hurudi kwa kila mtu katika shirika hili. Njia maalum huhifadhiwa.",
+      "revertTitle": "Rejesha hali hii?",
+      "statusDefault": "Chaguo-msingi kilichojengwa ndani",
+      "statusOverridden": "Imebadilishwa"
     },
     "groups": {
       "create": "Kikundi kipya",
@@ -5081,7 +5136,8 @@
     "metadataFailureProvider": "hitilafu ya mtoa huduma",
     "metadataFailureTool": "hitilafu ya zana",
     "metadataStopped": "Zamu ya mwisho ilisimamishwa",
-    "metadataFailureOther": "hitilafu isiyojulikana"
+    "metadataFailureOther": "hitilafu isiyojulikana",
+    "capped": "Inaonyesha ripoti za hivi karibuni."
   },
   "systemSearch": {
     "couldNotOpenResult": "Imeshindikana kufungua matokeo haya ya utafutaji"
@@ -5247,6 +5303,7 @@
     "triggers": {
       "title": "Vichocheo na ndoano za wavuti",
       "subtitle": "Endesha utekelezaji wa Cloud Agent kiotomatiki kutoka kwa mwito wa ndoano ya wavuti au kwa ratiba.",
+      "capped": "Inaonyesha vichocheo vya hivi karibuni.",
       "new": "Kichocheo kipya",
       "create": "Unda kichocheo",
       "emptyTitle": "Hakuna vichocheo bado",
@@ -5327,7 +5384,28 @@
       },
       "skipIfRunning": "Ruka ikiwa utekelezaji wa awali bado unaendelea",
       "skipIfRunningDescriptionWebhook": "Maombi ya ndoano ya wavuti hupokelewa na kurukwa wakati utekelezaji unaendelea.",
-      "skipIfRunningDescriptionScheduled": "Utekelezaji ulioratibiwa hurukwa hadi utekelezaji wa sasa uishe."
+      "skipIfRunningDescriptionScheduled": "Utekelezaji ulioratibiwa hurukwa hadi utekelezaji wa sasa uishe.",
+      "sandboxHelp": "Kiotomatiki hutumia chaguo-msingi za hazina na shirika za Cloud Agent yako. Uteuzi wa sandbox unaweza kuathiri gharama za Compute.",
+      "sandboxLoading": "Inapakia chaguo za sandbox...",
+      "sandboxLoadFailed": "Chaguo za sandbox hazikuweza kupakiwa. Jaribu tena ili kubadilisha sandbox, au chagua Kiotomatiki.",
+      "sandboxUnavailableSaved": "Sandbox iliyohifadhiwa haitolewi tena. Inaendelea kuhifadhiwa isipokuwa uchague sandbox nyingine au Kiotomatiki.",
+      "sandboxUnavailableSelected": "Sandbox iliyochaguliwa haipatikani. Chagua sandbox nyingine au Kiotomatiki.",
+      "sandboxRetry": "Jaribu tena chaguo za sandbox",
+      "sandboxDedicatedLegacy": "Kiwango Maalum (cha zamani)",
+      "sandboxUnavailableSuffix": "(haipatikani)"
+    },
+    "environments": {
+      "title": "Mazingira ya Cloud Agent",
+      "subtitle": "Simamia mazingira ya hazina kwa vikao vya Cloud Agent.",
+      "new": "Mazingira mapya",
+      "create": "Unda mazingira",
+      "editA11y": "Hariri {{name}}",
+      "deleteA11y": "Futa {{name}}",
+      "emptyTitle": "Bado hakuna mazingira",
+      "emptyDescription": "Unda mazingira ili kutumia tena usanidi, vigeu na siri kwenye vikao vya Cloud Agent.",
+      "deleteMessage": "Vikao vya Cloud Agent havitatumia tena {{name}}. Hili haliwezi kutenduliwa.",
+      "webTitle": "Kihariri cha mazingira",
+      "webDescription": "Unda na uhariri mazingira katika mipangilio ya Cloud Agent kwenye wavuti."
     }
   },
   "sessionShare": {
@@ -5456,7 +5534,28 @@
     "autoRoutingModeDescription": "Chagua Usahihi bora kwa dola, Usahihi bora, au Nafuu zaidi, au urithi hali ya kila mwanachama.",
     "customRoutersTitle": "Vipanga njia maalum",
     "customRoutersDescription": "Elekeza maombi kwenye kundi la modeli unazochagua, pamoja na hali ya kuingia na maendeleo ya kipimo.",
-    "openAutoRouting": "Fungua Uelekezaji otomatiki"
+    "openAutoRouting": "Fungua Uelekezaji otomatiki",
+    "enableNewModels": "Washa modeli mpya kwa chaguo-msingi",
+    "enableNewModelsNote": "Wanachama wanaweza kutumia modeli mpya mara tu mtoa huduma aliyewashwa anapozitoa.",
+    "disableNewModelsNote": "Modeli mpya hubaki zimezimwa hadi msimamizi azishe kwenye kichupo cha Modeli. Kila modeli mpya huorodheshwa katika kumbukumbu za ukaguzi.",
+    "newModelsAutoTierRefusal": "Badilisha kiwango chochote cha Organization Auto kinachotumika kama njia au mbadala kabla ya kuzima modeli mpya kwa chaguo-msingi.",
+    "providersFilteredEmpty": "Hakuna watoa huduma wanaolingana na vichujio hivi.",
+    "providerFiltersTitle": "Vichujio vya watoa huduma",
+    "providerFiltersOpen": "Vichujio",
+    "providerFilterNoTraining": "Hakuna mafunzo",
+    "providerFilterZdr": "Uhifadhi wa data wa sifuri (ZDR)",
+    "providerFilterReported": "Imeripotiwa",
+    "providerFilterNotGuaranteed": "Haijahakikishwa",
+    "providerFilterLocation": "Makao makuu",
+    "providerFilterLocationEmpty": "Hakuna taarifa za makao makuu zinazopatikana.",
+    "providerFilterChipNoTraining": "Hakuna mafunzo: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "Eneo: {{value}}",
+    "providerFilterRemove": "Ondoa {{filter}}",
+    "providerMetadataError": "Maelezo ya mtoa huduma hayakuweza kupakiwa.",
+    "providerMetadataErrorDescription": "Jaribu tena ili kuona beji za sera na vichujio vya makao makuu.",
+    "providerBadgeSafetyOnly": "Usalama pekee",
+    "providerBadgeByokRequired": "BYOK inahitajika"
   },
   "settingsSearch": {
     "placeholder": "Utafutaji wa mapendeleo",
@@ -5489,7 +5588,14 @@
     "billingDateRenewsAt": "Inasasishwa tarehe",
     "attentionPastDue": "Urejeshaji wa malipo unahitajika kabla ya {{date}}.",
     "attentionPendingCancellation": "Ufikiaji unabaki hai hadi {{date}}.",
-    "staleRefresh": "Imeshindwa kusasisha Mipango yako ya Uandishi wa Programu."
+    "staleRefresh": "Imeshindwa kusasisha Mipango yako ya Uandishi wa Programu.",
+    "cancelDialogTitle": "Ghairi {{plan}}?",
+    "cancelDialogMessage": "Usajili wako wa {{plan}} unabaki hai hadi {{date}}. Wakati huo, malipo yanasimama, Kilo hufuta ufunguo wa {{provider}} uliosakinishwa ikiwa hujauibadilisha, na kubatilisha kitambulisho kilichotolewa kwa usajili huu.",
+    "cancelAtPeriodEnd": "Ghairi mwishoni mwa kipindi",
+    "keepSubscription": "Endeleza usajili",
+    "cancelled": "Usajili wa Mpango wa Uandishi wa Programu utaghairiwa mwishoni mwa kipindi",
+    "detailEmptyTitle": "Usajili haukupatikana",
+    "detailEmptyDescription": "Usajili huu wa Mpango wa Uandishi wa Programu haupatikani tena."
   },
   "ssh": {
     "title": "SSH",
@@ -5865,7 +5971,9 @@
     "allOptions": "Tazama chaguo zote za usakinishaji"
   },
   "personalRequestLogs": {
+    "loadErrorMessage": "Kumbukumbu za maombi hazikuweza kupakiwa.",
     "entrySubtitle": "Maombi ya lango lako la kibinafsi",
+    "loadErrorTitle": "Imeshindwa kupakia kumbukumbu za maombi",
     "permissionDenied": "Huna ruhusa ya kusoma kumbukumbu zako za maombi.",
     "detailTitle": "Maelezo ya ombi",
     "detail": {
@@ -5875,7 +5983,6 @@
       "userAgent": "Wakala wa mtumiaji",
       "timestamp": "Muhuri wa muda",
       "requestId": "Kitambulisho cha ombi"
-    },
-    "loadErrorTitle": "Imeshindwa kupakia kumbukumbu za maombi"
+    }
   }
 }

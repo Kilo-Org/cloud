@@ -24,10 +24,11 @@ import {
   shouldCenterPartDetail,
 } from './part-detail-model';
 import { isPartStreaming, isReasoningPart, isToolPart } from './part-types';
+import { usePartDetailSheetModels } from './part-detail-sheet-models';
+import { ownsResultRowsViewport } from './tool-presentation';
 import { useToolCardImageUri } from './tool-card-image-cache';
 import { ToolDetailNotice, ToolPartDetailBoundary } from './tool-part-detail-boundary';
 import { ToolPartDetailBody } from './tool-part-detail-body';
-import { buildResultRowsModel, type ResultRowsKind } from './tool-list-model';
 import { useIsUntrustedTranscript } from './untrusted-transcript-context';
 import { usePartDetailAutoScroll } from './use-part-detail-auto-scroll';
 import { VanishedPartState } from './vanished-part-state';
@@ -240,36 +241,49 @@ function PartDetailSheetBody({
   onImageError: (partId: string, uri: string) => void;
   autoFollow: ReturnType<typeof usePartDetailAutoScroll>;
 }>) {
-  const resultKind: ResultRowsKind | null =
-    isToolPart(part) && (part.tool === 'glob' || part.tool === 'grep' || part.tool === 'list')
-      ? part.tool
-      : null;
-  const resultOutput =
-    isToolPart(part) && part.state.status === 'completed' ? part.state.output : undefined;
-  const resultModel = useMemo(
-    () => (resultKind && resultOutput ? buildResultRowsModel(resultOutput, resultKind) : undefined),
-    [resultKind, resultOutput]
-  );
-  const attachmentUri = useToolCardImageUri(part.id, !untrusted);
+  const { toolPart, resultModel, readDisplay, todoModel, patchModel } =
+    usePartDetailSheetModels(part);
+  const imageUri = useToolCardImageUri(part.id, !untrusted);
+  const fileUri = useToolCardImageUri(part.id, !untrusted, 'file');
   const imageFailed =
-    failedImage !== null && failedImage.partId === part.id && failedImage.uri === attachmentUri;
+    failedImage !== null && failedImage.partId === part.id && failedImage.uri === imageUri;
   const centered =
     !previewed &&
-    shouldCenterPartDetail(part, attachmentUri !== undefined, { imageFailed, resultModel });
+    shouldCenterPartDetail(part, imageUri !== undefined || fileUri !== undefined, {
+      imageFailed,
+      resultModel,
+      readDisplay,
+      todoModel,
+    });
+  const resultRowsOwnViewport =
+    !centered &&
+    toolPart !== null &&
+    ownsResultRowsViewport(toolPart.tool, resultModel?.rows.length ?? 0, patchModel !== null);
   const sheetContext = useMemo(
     () => ({ mode: textMode, track: trackMonoBlock }),
     [textMode, trackMonoBlock]
   );
+  const toolPartId = toolPart?.id;
+  const handleImageError = useCallback(
+    (uri: string) => {
+      if (toolPartId !== undefined) {
+        onImageError(toolPartId, uri);
+      }
+    },
+    [onImageError, toolPartId]
+  );
+  const previewNotice = useMemo(() => (previewed ? <ToolDetailNotice /> : null), [previewed]);
   const content = (
     <MonoScrollSheetProvider value={sheetContext}>
-      {isToolPart(part) ? (
+      {toolPart ? (
         <ToolPartDetailBody
-          part={part}
+          part={toolPart}
           resultModel={resultModel}
+          readDisplay={readDisplay}
+          todoModel={todoModel}
           imageFailed={imageFailed}
-          onImageError={uri => {
-            onImageError(part.id, uri);
-          }}
+          onImageError={handleImageError}
+          patchModel={patchModel}
         />
       ) : (
         renderPartContent(part)
@@ -281,6 +295,22 @@ function PartDetailSheetBody({
       <CenteredState contentContainerClassName="px-4">
         <View className="items-center py-6">{content}</View>
       </CenteredState>
+    );
+  }
+  if (toolPart && (patchModel || resultRowsOwnViewport)) {
+    return (
+      <MonoScrollSheetProvider value={sheetContext}>
+        <ToolPartDetailBody
+          part={toolPart}
+          resultModel={resultModel}
+          readDisplay={readDisplay}
+          todoModel={todoModel}
+          imageFailed={imageFailed}
+          onImageError={handleImageError}
+          patchModel={patchModel}
+          previewNotice={previewNotice}
+        />
+      </MonoScrollSheetProvider>
     );
   }
   return (

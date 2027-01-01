@@ -90,6 +90,22 @@ function promptSession(overrides: {
   };
 }
 
+function secretSession(
+  phase: Extract<SshSession['phase'], { kind: 'awaiting-password' | 'awaiting-passphrase' }>
+): SshSession {
+  return {
+    id: 'session',
+    hostId: 'host',
+    label: 'production',
+    target: 'alice@target.example:2222',
+    startedAt: 1,
+    phase,
+    shellId: null,
+    nativeSessionId: null,
+    pendingCommand: null,
+  };
+}
+
 function mount(): ReactTestRenderer {
   act(() => {
     mounted = TestRenderer.create(createElement(SshPromptSheet, { sessionId: 'session' }));
@@ -178,5 +194,33 @@ describe('SshPromptSheet keyboard-interactive rounds', () => {
 
     const header = screen.root.findByType('SheetHeader' as never);
     expect(header.props.topInset).toBe('android-window-top');
+  });
+});
+
+describe('SshPromptSheet secret authentication failures', () => {
+  it('associates a failed password with the field instead of rendering a loose message', () => {
+    state.session = secretSession({ kind: 'awaiting-password', failed: true, label: null });
+    const screen = mount();
+
+    const field = screen.root.findByType('FormField' as never);
+    expect(field.props.error).toBe('ssh.session.reason.authFailed');
+    expect(textOf(screen.root)).not.toContain('ssh.session.reason.authFailed');
+  });
+
+  it('associates a failed passphrase with the field instead of rendering a loose message', () => {
+    state.session = secretSession({ kind: 'awaiting-passphrase', failed: true });
+    const screen = mount();
+
+    const field = screen.root.findByType('FormField' as never);
+    expect(field.props.error).toBe('ssh.session.reason.wrongPassphrase');
+    expect(textOf(screen.root)).not.toContain('ssh.session.reason.wrongPassphrase');
+  });
+
+  it('leaves the field without an error before a failure', () => {
+    state.session = secretSession({ kind: 'awaiting-password', failed: false, label: null });
+    const screen = mount();
+
+    const field = screen.root.findByType('FormField' as never);
+    expect(field.props.error).toBeUndefined();
   });
 });

@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import {
+  GITLAB_FORGE_GRANT_METADATA_KEY,
   GITLAB_OAUTH_CREDENTIAL_ENVELOPE_SCHEME,
   GITLAB_PERSONAL_ACCESS_TOKEN_ENVELOPE_SCHEME,
   GITLAB_PROJECT_ACCESS_TOKEN_ENVELOPE_SCHEME,
@@ -9,6 +10,8 @@ import {
   buildGitLabOAuthCredentialAad,
   buildGitLabPersonalAccessTokenAad,
   buildGitLabProjectAccessTokenAad,
+  hasGitLabForgeGrantKey,
+  readGitLabForgeGrantBinding,
   type GitLabCredentialBrokerRequest,
   type GitLabCredentialOwner,
   type GitLabOAuthCredentialRow,
@@ -17,11 +20,33 @@ import {
 import { normalizeGitLabInstanceUrl } from '@kilocode/worker-utils/gitlab-url';
 import type { GitLabCredentialCrypto } from './gitlab-credential-crypto.js';
 import type { AuthorizedGitLabIntegration } from './gitlab-lookup-service.js';
+import { needsGitLabOAuthRefresh } from './lib/gitlab-oauth-expiry.js';
 import { isLastUsedAtFresh, lastUsedAtStaleBefore } from './lib/last-used-at.js';
 
 export type GitLabCredentialActor = { userId: string; orgId?: string };
 
 export type GitLabCredentialSelector = GitLabCredentialBrokerRequest;
+
+export type GitLabForgeGrantState =
+  | { status: 'absent' }
+  | { status: 'tombstone' }
+  | { status: 'live'; binding: GitLabForgeGrantBinding }
+  | { status: 'invalid' };
+
+export function classifyGitLabForgeGrantState(metadata: unknown): GitLabForgeGrantState {
+  if (!hasGitLabForgeGrantKey(metadata)) return { status: 'absent' };
+  const binding = readGitLabForgeGrantBinding(metadata);
+  if (binding !== null) return { status: 'live', binding };
+  if (
+    typeof metadata === 'object' &&
+    metadata !== null &&
+    !Array.isArray(metadata) &&
+    (metadata as Record<string, unknown>)[GITLAB_FORGE_GRANT_METADATA_KEY] === null
+  ) {
+    return { status: 'tombstone' };
+  }
+  return { status: 'invalid' };
+}
 
 export type GitLabCredentialParent = {
   integrationId: string;
@@ -33,11 +58,7 @@ export type GitLabCredentialParent = {
   providerBaseUrl: string | null;
   providerSubjectId?: string | null;
   providerSubjectLogin?: string | null;
-  forgeGrant?: GitLabForgeGrantBinding | null;
-  /** Whether the integration metadata carries the grant key in any form: live, null or malformed. */
-  hasForgeGrantKey?: boolean;
-  /** The shape of the grant key value when the integration carries it. */
-  forgeGrantState?: 'absent' | 'tombstone' | 'live' | 'invalid';
+  forgeGrantState?: GitLabForgeGrantState;
   /** Whether the enabled config allows the requested project; set for project-exact reads. */
   projectSelected?: boolean;
 };
@@ -85,6 +106,10 @@ export type GitLabCredentialFence = {
   };
 };
 
+export type GitLabAuthorizedIntegrationCredentialLookup =
+  | { status: 'found'; parent: GitLabCredentialParent; credential: unknown }
+  | { status: 'database_not_configured' | 'no_integration_found' | 'invalid_org_id' };
+
 export type GitLabCredentialStore = {
   findCredential(input: {
     actor: GitLabCredentialActor;
@@ -92,11 +117,19 @@ export type GitLabCredentialStore = {
     workflowGrantId?: string;
     authorizedIntegration?: AuthorizedGitLabIntegration;
   }): Promise<{ parent: GitLabCredentialParent; credential: unknown } | null>;
+  findAuthorizedIntegrationCredential?(input: {
+    actor: GitLabCredentialActor;
+  }): Promise<GitLabAuthorizedIntegrationCredentialLookup>;
   hasProjectCredentialCandidates(input: {
     actor: GitLabCredentialActor;
     integrationId: string;
     authorizedIntegration?: AuthorizedGitLabIntegration;
   }): Promise<boolean>;
+  findProjectCredentialCandidateIntegrationIds?(input: {
+    actor: GitLabCredentialActor;
+    integrationIds: string[];
+    authorizedIntegrations?: AuthorizedGitLabIntegration[];
+  }): Promise<string[]>;
   verifyFence(fence: GitLabCredentialFence): Promise<boolean>;
   markUsed(fence: GitLabCredentialFence, at: string, staleBefore?: string): Promise<boolean>;
 };
@@ -116,6 +149,10 @@ export type GitLabCredentialResult =
   | { status: 'reconnect_required' }
   | { status: 'temporarily_unavailable' };
 
+export type GitLabAuthorizedIntegrationCredentialResult =
+  | GitLabCredentialResult
+  | { status: 'database_not_configured' | 'no_integration_found' | 'invalid_org_id' };
+
 export type GitLabOAuthCredentialRefreshResult =
   | { status: 'available'; token: string; credentialVersion: number }
   | { status: 'reconnect_required' }
@@ -130,18 +167,12 @@ export type GitLabOAuthCredentialRefresher = {
   }): Promise<GitLabOAuthCredentialRefreshResult>;
 };
 
-const OAUTH_REFRESH_BUFFER_MS = 5 * 60 * 1000;
-
 /**
  * The last instant an older Web release may call the canonical non-UTS project-exact route for an
  * enrollment read while a Worker rollout completes. Newer Web releases reuse a provider-checked
  * live binding or rotate with the connection credential, so this lane closes on its own.
  */
 export const GITLAB_ENROLLMENT_READ_COMPAT_UNTIL_MS = Date.parse('2026-12-31T23:59:59.999Z');
-
-function needsOAuthRefresh(expiresAt: string | null): boolean {
-  return !expiresAt || new Date(expiresAt).getTime() - Date.now() <= OAUTH_REFRESH_BUFFER_MS;
-}
 
 function parentOwner(
   parent: GitLabCredentialParent,
@@ -183,6 +214,56 @@ export class GitLabCredentialService {
       integrationId,
       ...(authorizedIntegration ? { authorizedIntegration } : {}),
     });
+  }
+
+  async findProjectCredentialCandidateIntegrationIds(
+    actor: GitLabCredentialActor,
+    integrationIds: string[],
+    authorizedIntegrations: AuthorizedGitLabIntegration[] = []
+  ): Promise<string[]> {
+    const uniqueIds = [...new Set(integrationIds)];
+    if (uniqueIds.length === 0) return [];
+    if (this.store.findProjectCredentialCandidateIntegrationIds) {
+      return this.store.findProjectCredentialCandidateIntegrationIds({
+        actor,
+        integrationIds: uniqueIds,
+        ...(authorizedIntegrations.length > 0 ? { authorizedIntegrations } : {}),
+      });
+    }
+    const authorizedById = new Map(
+      authorizedIntegrations.map(integration => [integration.integrationId, integration])
+    );
+    const candidates: string[] = [];
+    for (const integrationId of uniqueIds) {
+      const authorizedIntegration = authorizedById.get(integrationId);
+      if (
+        await this.store.hasProjectCredentialCandidates({
+          actor,
+          integrationId,
+          ...(authorizedIntegration ? { authorizedIntegration } : {}),
+        })
+      ) {
+        candidates.push(integrationId);
+      }
+    }
+    return candidates;
+  }
+
+  async getAuthorizedIntegrationCredential(
+    actor: GitLabCredentialActor
+  ): Promise<GitLabAuthorizedIntegrationCredentialResult> {
+    if (!this.store.findAuthorizedIntegrationCredential) {
+      return { status: 'temporarily_unavailable' };
+    }
+    const loaded = await this.store.findAuthorizedIntegrationCredential({ actor });
+    if (loaded.status !== 'found') return { status: loaded.status };
+    return this.resolveLoadedCredential(
+      actor,
+      { credential: 'integration', integrationId: loaded.parent.integrationId },
+      undefined,
+      {},
+      loaded
+    );
   }
 
   private async verifyFenceAndMaybeMarkUsed(
@@ -238,7 +319,20 @@ export class GitLabCredentialService {
       return { status: 'temporarily_unavailable' };
     }
     if (!loaded) return { status: 'not_connected' };
+    return this.resolveLoadedCredential(actor, selector, workflowGrantId, options, loaded);
+  }
 
+  private async resolveLoadedCredential(
+    actor: GitLabCredentialActor,
+    selector: GitLabCredentialSelector,
+    workflowGrantId: string | undefined,
+    options: {
+      unenrolledFallback?: boolean;
+      enrollmentRead?: boolean;
+      authorizedIntegration?: AuthorizedGitLabIntegration;
+    },
+    loaded: { parent: GitLabCredentialParent; credential: unknown }
+  ): Promise<GitLabCredentialResult> {
     const { parent } = loaded;
     const owner = parentOwner(parent, actor);
     const instanceUrl = canonicalProviderBaseUrl(parent.providerBaseUrl);
@@ -251,24 +345,14 @@ export class GitLabCredentialService {
     ) {
       return { status: 'reconnect_required' };
     }
-    const grant = workflowGrantId === undefined ? null : parent.forgeGrant;
-    const forgeGrantState =
-      parent.forgeGrantState ??
-      (parent.hasForgeGrantKey === true
-        ? parent.forgeGrant
-          ? 'live'
-          : 'tombstone'
-        : parent.hasForgeGrantKey === false
-          ? 'absent'
-          : parent.forgeGrant
-            ? 'live'
-            : 'absent');
+    const forgeGrantState = parent.forgeGrantState;
+    const liveBinding = forgeGrantState?.status === 'live' ? forgeGrantState.binding : null;
+    const grant = workflowGrantId === undefined ? null : liveBinding;
     const enrollmentRead =
       workflowGrantId === undefined &&
       selector.credential === 'project-exact' &&
       options.enrollmentRead === true &&
-      parent.hasForgeGrantKey === true &&
-      (forgeGrantState === 'live' || forgeGrantState === 'tombstone') &&
+      (forgeGrantState?.status === 'live' || forgeGrantState?.status === 'tombstone') &&
       this.now() <= GITLAB_ENROLLMENT_READ_COMPAT_UNTIL_MS;
     const unenrolledFallback =
       (options.unenrolledFallback === true || options.enrollmentRead === true) && !enrollmentRead;
@@ -285,22 +369,20 @@ export class GitLabCredentialService {
         // The claimed unenrolled fallback is only valid while the integration carries no grant key.
         // An enrollment, tombstone or malformed binding that landed between the Web read and this
         // dispatch refuses here instead of releasing a credential the binding no longer covers.
-        if (parent.hasForgeGrantKey !== false) return { status: 'reconnect_required' };
+        if (forgeGrantState?.status !== 'absent') return { status: 'reconnect_required' };
       } else {
         // Internal non-fallback callers preserve the legacy deselection check.
         if (parent.projectSelected === false) return { status: 'reconnect_required' };
         if (
-          forgeGrantState === 'tombstone' ||
-          forgeGrantState === 'invalid' ||
-          (forgeGrantState === 'absent' && parent.hasForgeGrantKey === true)
+          !forgeGrantState ||
+          (forgeGrantState.status !== 'absent' && forgeGrantState.status !== 'live')
         ) {
           return { status: 'reconnect_required' };
         }
         if (
-          forgeGrantState === 'live' &&
-          (!parent.forgeGrant ||
-            parent.forgeGrant.organization_id !== (actor.orgId ?? null) ||
-            parent.forgeGrant.provider_account_id !== parent.providerSubjectId)
+          forgeGrantState.status === 'live' &&
+          (forgeGrantState.binding.organization_id !== (actor.orgId ?? null) ||
+            forgeGrantState.binding.provider_account_id !== parent.providerSubjectId)
         ) {
           return { status: 'reconnect_required' };
         }
@@ -355,11 +437,10 @@ export class GitLabCredentialService {
         return { status: 'reconnect_required' };
       }
       if (enrollmentRead) {
-        const binding = parent.forgeGrant ?? null;
         if (
-          binding !== null &&
-          (binding.organization_id !== (actor.orgId ?? null) ||
-            binding.provider_account_id !== parent.providerSubjectId)
+          liveBinding !== null &&
+          (liveBinding.organization_id !== (actor.orgId ?? null) ||
+            liveBinding.provider_account_id !== parent.providerSubjectId)
         ) {
           return { status: 'reconnect_required' };
         }
@@ -420,7 +501,7 @@ export class GitLabCredentialService {
                 ownerUserId: parent.ownedByUserId,
                 ownerOrgId: parent.ownedByOrganizationId,
                 providerAccountId: parent.providerSubjectId ?? null,
-                binding: parent.forgeGrant ?? null,
+                binding: liveBinding,
               },
             }
           : {}),
@@ -428,7 +509,7 @@ export class GitLabCredentialService {
           ? {
               projectExactForgeGrant: {
                 providerAccountId: parent.providerSubjectId ?? null,
-                binding: forgeGrantState === 'live' ? (parent.forgeGrant ?? null) : null,
+                binding: liveBinding,
               },
             }
           : {}),
@@ -464,7 +545,7 @@ export class GitLabCredentialService {
         return { status: 'reconnect_required' };
       }
 
-      if (needsOAuthRefresh(credential.access_token_expires_at)) {
+      if (needsGitLabOAuthRefresh(credential.access_token_expires_at, this.now())) {
         if (!this.oauthRefresher) return { status: 'temporarily_unavailable' };
         let refreshed: GitLabOAuthCredentialRefreshResult;
         try {

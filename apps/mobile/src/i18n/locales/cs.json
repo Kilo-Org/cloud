@@ -1441,7 +1441,10 @@
       "cancelReasonBitbucketReviewerDisabled": "Kontrola kódu byla pro Bitbucket vypnuta, takže tato kontrola byla zrušena. Znovu ji zapněte a kontrolu zopakujte.",
       "cancelReasonBitbucketPullRequestChanged": "Pull request v Bitbucketu se změnil, takže tato kontrola byla nahrazena.",
       "cancelReasonCancelled": "Tato kontrola byla zrušena.",
-      "cancelReasonInterrupted": "Tato kontrola byla přerušena."
+      "cancelReasonInterrupted": "Tato kontrola byla přerušena.",
+      "gitlabCredentialRejected": "GitLab odmítl připojené přihlašovací údaje při přípravě této kontroly.",
+      "selectAttempt": "Vybrat pokus",
+      "attemptNumber": "Pokus {{number}}"
     },
     "reviewMemory": {
       "title": "Paměť kontrol",
@@ -1749,6 +1752,53 @@
       "disconnectTitle": "Odpojit Bitbucket?",
       "disconnectMessage": "Kilo přestane pro tuto organizaci kontrolovat pull requesty v Bitbucketu. Kdykoli se můžete znovu připojit.",
       "disconnectFailed": "Bitbucket se nepodařilo odpojit. Zkuste to znovu."
+    },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "Spravovaný webhook se nepodařilo automaticky odebrat; odstraňte ho v GitLabu nebo znovu synchronizujte webhooky.",
+      "followUp": "Opravte přístup nebo nastavení projektu v GitLabu, poté je znovu vyberte a uložte.",
+      "toast_few": "Recenzent kódu je zapnutý; {{count}} repozitáře byly vypnuty. Zkontrolujte podrobnosti níže.",
+      "toast_many": "Recenzent kódu je zapnutý; {{count}} repozitářů bylo vypnuto. Zkontrolujte podrobnosti níže.",
+      "toast_other": "Recenzent kódu je zapnutý; {{count}} repozitáře bylo vypnuto. Zkontrolujte podrobnosti níže.",
+      "title_few": "Při zapínání Code Reviewer byly vypnuty {{count}} repozitáře",
+      "title_many": "Při zapínání Code Reviewer bylo vypnuto {{count}} repozitáře",
+      "title_other": "Při zapínání Code Reviewer bylo vypnuto {{count}} repozitářů",
+      "description_one": "Code Reviewer je povolen pro vaše ostatní vybrané repozitáře. Níže uvedený repozitář se nepodařilo nastavit a byl odebrán z vašeho výběru:",
+      "description_few": "Code Reviewer je povolen pro vaše ostatní vybrané repozitáře. Níže uvedené repozitáře se nepodařilo nastavit a byly odebrány z vašeho výběru:",
+      "description_many": "Code Reviewer je povolen pro vaše ostatní vybrané repozitáře. Níže uvedené repozitáře se nepodařilo nastavit a byly odebrány z vašeho výběru:",
+      "description_other": "Code Reviewer je povolen pro vaše ostatní vybrané repozitáře. Níže uvedené repozitáře se nepodařilo nastavit a byly odebrány z vašeho výběru:",
+      "toast_one": "Kontrola kódu je zapnutá; {{count}} repozitář byl vypnut. Zkontrolujte podrobnosti níže.",
+      "title_one": "Při zapnutí kontroly kódu byl vypnut {{count}} repozitář"
+    },
+    "compute": {
+      "description": "Vyberte stroj, na kterém každá kontrola kódu běží. $t(organization.auditLog.detail.dataCollection.followSetting) používá vyhrazený výpočetní výkon pro kontroly.",
+      "kiloDefaultDescription": "Vyhrazené výpočetní prostředky pro kontroly",
+      "rowTitle": "Alokace",
+      "rowLabel": "Výpočetní prostředky: {{value}}",
+      "savedUnavailable": "Uložená výpočetní alokace není k dispozici. Vyberte výchozí alokaci Kilo nebo jinou možnost.",
+      "loadFailed": "Nepodařilo se načíst možnosti výpočetních prostředků.",
+      "reason": {
+        "kiloHosted": "Velikosti kontejnerů hostovaných ve službě Kilo nejsou pro kontroly kódu k dispozici. Vyberte výchozí nastavení Kilo nebo přidělení BYOC.",
+        "unsupportedProvider": "Tento poskytovatel výpočetních prostředků není pro kontroly kódu dostupný. Vyberte výchozí nastavení Kilo nebo podporované přidělení BYOC.",
+        "disabled": "Výběr výpočetních prostředků není pro tuto organizaci povolen.",
+        "notOffered": "Toto přidělení výpočetních prostředků se již nenabízí."
+      }
+    },
+    "computeNotice": {
+      "fallbackTitle": "Vybraný výpočetní prostředek není k dispozici",
+      "fallbackDefaultReason": "Vybraná alokace výpočetního prostředku není k dispozici.",
+      "fallbackRunsOnDefault": "Kontroly kódu běží na výchozím výpočetním prostředku Kilo.",
+      "byocTitle": "Kontroly kódu využívají vaše cloudové výpočetní prostředky",
+      "byocDescription": "Každá kontrola kódu běží na {{compute}}. Váš poskytovatel cloudu účtuje tento výpočetní výkon vašemu účtu; kredity Kilo pokrývají pouze využití modelů.",
+      "errorTitle": "Ceny Cloud Agentů nejsou k dispozici",
+      "errorDescription": "Kontroly kódu využívají Cloud Agenty. Pro tento účet se nám nepodařilo ověřit fakturaci výpočetních prostředků.",
+      "policyTitle": "Výpočetní prostředky pro kontrolu kódu",
+      "policyIncluded": "Zahrnuto",
+      "policyRollout": "Bez poplatku (zavádění)",
+      "policyUnavailable": "Není k dispozici pro kontroly kódu",
+      "paidTitle": "Kontroly kódu využívají placené Cloud Agenty",
+      "paidDescription": "Každá kontrola kódu využívá výpočetní prostředky Cloud Agenta, což je placený zdroj.",
+      "paidUsage": "Využití výpočetních prostředků: {{rate}}. Náklady na výpočetní prostředky se účtují z vašich kreditů Kilo odděleně od využití modelů.",
+      "priceUnavailable": "Cena není k dispozici"
     }
   },
   "securityAgent": {
@@ -2552,7 +2602,10 @@
       "eligibilityLimitedTitle": "K dispozici jsou bezplatné modely",
       "eligibilityLimitedDescription": "Váš zůstatek je {{balance}}. Cloud Agent vyžaduje minimálně {{minimum}} k používání všech modelů; modely zdarma a modely BYOK zůstávají dostupné.",
       "limitedAccessModelBlocked": "Vybraný model vyžaduje kredity. Pro spuštění vyberte model zdarma nebo BYOK.",
-      "limitedAccessPinnedModelBlocked": "Tento agent používá placený model. Pro spuštění vyberte model zdarma nebo BYOK, případně jiného agenta."
+      "limitedAccessPinnedModelBlocked": "Tento agent používá placený model. Pro spuštění vyberte model zdarma nebo BYOK, případně jiného agenta.",
+      "githubIdentityHintBody": "Vytvářejte commity pod svou identitou, nikoli jako bot Kilo.",
+      "githubIdentityHintConnect": "Nastavit identitu",
+      "githubIdentityHintDismiss": "Skrýt nápovědu k identitě"
     },
     "environment": {
       "loadingEnvironments": "Načítání prostředí",
@@ -4071,7 +4124,15 @@
         "mcp": "Používat MCP",
         "read": "Číst soubory"
       },
-      "whenToUseLabel": "Kdy tento režim použít"
+      "whenToUseLabel": "Kdy tento režim použít",
+      "builtInLockedHint": "Vestavěné režimy si zachovají svůj název a identifikátor.",
+      "builtInSection": "Vestavěné režimy",
+      "customSection": "Vlastní režimy organizace",
+      "revertAction": "Obnovit výchozí",
+      "revertMessage": "Vestavěná nastavení se vrátí pro všechny v této organizaci. Vlastní trasa zůstane zachována.",
+      "revertTitle": "Obnovit tento režim?",
+      "statusDefault": "Vestavěné výchozí",
+      "statusOverridden": "Přepsáno"
     },
     "groups": {
       "create": "Nová skupina",
@@ -5271,7 +5332,8 @@
     "metadataFailureProvider": "chyba poskytovatele",
     "metadataFailureTool": "chyba nástroje",
     "metadataStopped": "Poslední tah byl zastaven",
-    "metadataFailureOther": "nespecifikovaná chyba"
+    "metadataFailureOther": "nespecifikovaná chyba",
+    "capped": "Zobrazují se nejnovější přehledy."
   },
   "systemSearch": {
     "couldNotOpenResult": "Nepodařilo se otevřít tento výsledek hledání"
@@ -5439,6 +5501,7 @@
     "triggers": {
       "title": "Spouštěče a webhooky",
       "subtitle": "Automatizujte spouštění Cloud Agent voláním webhooku nebo podle plánu.",
+      "capped": "Zobrazují se nejnovější spouštěče.",
       "new": "Nový spouštěč",
       "create": "Vytvořit spouštěč",
       "emptyTitle": "Zatím žádné spouštěče",
@@ -5519,7 +5582,28 @@
       },
       "skipIfRunning": "Přeskočit, pokud předchozí spuštění stále probíhá",
       "skipIfRunningDescriptionWebhook": "Požadavky webhooku jsou během probíhajícího spuštění potvrzeny a přeskočeny.",
-      "skipIfRunningDescriptionScheduled": "Plánovaná spuštění jsou přeskočena, dokud aktuální spuštění neskončí."
+      "skipIfRunningDescriptionScheduled": "Plánovaná spuštění jsou přeskočena, dokud aktuální spuštění neskončí.",
+      "sandboxHelp": "Automaticky použije výchozí nastavení repozitáře Cloud Agent a organizace. Výběr sandboxu může ovlivnit poplatky za Compute.",
+      "sandboxLoading": "Načítání možností sandboxu...",
+      "sandboxLoadFailed": "Možnosti sandboxu se nepodařilo načíst. Zkuste to znovu, chcete-li změnit sandbox, nebo zvolte Automaticky.",
+      "sandboxUnavailableSaved": "Uložený sandbox se již nenabízí. Zůstane zachován, dokud nezvolíte jiný sandbox nebo Automaticky.",
+      "sandboxUnavailableSelected": "Vybraný sandbox není dostupný. Zvolte jiný sandbox nebo Automaticky.",
+      "sandboxRetry": "Znovu načíst možnosti sandboxu",
+      "sandboxDedicatedLegacy": "Vyhrazený Standard (starší)",
+      "sandboxUnavailableSuffix": "(nedostupné)"
+    },
+    "environments": {
+      "title": "Prostředí Cloud Agenta",
+      "subtitle": "Spravujte prostředí repozitářů pro relace Cloud Agenta.",
+      "new": "Nové prostředí",
+      "create": "Vytvořit prostředí",
+      "editA11y": "Upravit {{name}}",
+      "deleteA11y": "Smazat {{name}}",
+      "emptyTitle": "Zatím žádná prostředí",
+      "emptyDescription": "Vytvořte prostředí pro opakované použití nastavení, proměnných a tajných údajů napříč relacemi Cloud Agenta.",
+      "deleteMessage": "Relace Cloud Agenta již nebudou používat {{name}}. Tuto akci nelze vrátit zpět.",
+      "webTitle": "Editor prostředí",
+      "webDescription": "Vytvářejte a upravujte prostředí v nastavení Cloud Agenta na webu."
     }
   },
   "sessionShare": {
@@ -5648,7 +5732,28 @@
     "autoRoutingModeDescription": "Zvolte Nejlepší přesnost za cenu, Nejvyšší přesnost nebo Nejlevnější, anebo převezměte režim každého člena.",
     "customRoutersTitle": "Vlastní směrovače",
     "customRoutersDescription": "Směrujte požadavky přes fond modelů, který si zvolíte, se stavem jednotlivých položek a průběhem benchmarků.",
-    "openAutoRouting": "Otevřít automatické směrování"
+    "openAutoRouting": "Otevřít automatické směrování",
+    "enableNewModels": "Zapnout nové modely ve výchozím nastavení",
+    "enableNewModelsNote": "Členové mohou nové modely používat, jakmile je nabídne povolený poskytovatel.",
+    "disableNewModelsNote": "Nové modely zůstanou vypnuté, dokud je správce nezapne na kartě Modely. Každý nový model se zapíše do auditního logu.",
+    "newModelsAutoTierRefusal": "Než nové modely ve výchozím nastavení vypnete, nahraďte všechny úrovně Organization Auto použité jako trasu nebo záložní trasu.",
+    "providersFilteredEmpty": "Těmto filtrům neodpovídají žádní poskytovatelé.",
+    "providerFiltersTitle": "Filtry poskytovatelů",
+    "providerFiltersOpen": "Filtry",
+    "providerFilterNoTraining": "Bez trénování",
+    "providerFilterZdr": "Nulové uchovávání dat (ZDR)",
+    "providerFilterReported": "Uvedeno",
+    "providerFilterNotGuaranteed": "Není zaručeno",
+    "providerFilterLocation": "Sídlo",
+    "providerFilterLocationEmpty": "Informace o sídle nejsou k dispozici.",
+    "providerFilterChipNoTraining": "Bez trénování: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "Sídlo: {{value}}",
+    "providerFilterRemove": "Odebrat {{filter}}",
+    "providerMetadataError": "Podrobnosti poskytovatele se nepodařilo načíst.",
+    "providerMetadataErrorDescription": "Zkuste to znovu a zobrazte odznaky zásad a filtry sídla.",
+    "providerBadgeSafetyOnly": "Pouze bezpečnost",
+    "providerBadgeByokRequired": "Vyžaduje BYOK"
   },
   "settingsSearch": {
     "placeholder": "Hledat předvolby",
@@ -5681,7 +5786,14 @@
     "billingDateRenewsAt": "Obnoví se dne",
     "attentionPastDue": "Před {{date}} je nutné obnovit platbu.",
     "attentionPendingCancellation": "Přístup zůstává aktivní do {{date}}.",
-    "staleRefresh": "Nepodařilo se obnovit vaše kódovací plány."
+    "staleRefresh": "Nepodařilo se obnovit vaše kódovací plány.",
+    "cancelDialogTitle": "Zrušit {{plan}}?",
+    "cancelDialogMessage": "Vaše předplatné {{plan}} zůstává aktivní do {{date}}. Poté se zastaví fakturace, Kilo odstraní nainstalovaný klíč {{provider}}, pokud jste ho nenahradili, a zruší přihlašovací údaj vydaný pro toto předplatné.",
+    "cancelAtPeriodEnd": "Zrušit na konci období",
+    "keepSubscription": "Ponechat předplatné",
+    "cancelled": "Předplatné kódovacího plánu se zruší na konci období",
+    "detailEmptyTitle": "Předplatné nenalezeno",
+    "detailEmptyDescription": "Toto předplatné kódovacího plánu již není k dispozici."
   },
   "ssh": {
     "title": "SSH",
@@ -6057,7 +6169,9 @@
     "allOptions": "Zobrazit všechny možnosti instalace"
   },
   "personalRequestLogs": {
+    "loadErrorMessage": "Protokoly požadavků se nepodařilo načíst.",
     "entrySubtitle": "Vaše osobní požadavky na bránu",
+    "loadErrorTitle": "Nepodařilo se načíst protokoly požadavků",
     "permissionDenied": "Nemáte oprávnění číst své protokoly požadavků.",
     "detailTitle": "Podrobnosti požadavku",
     "detail": {
@@ -6067,7 +6181,6 @@
       "userAgent": "Uživatelský agent",
       "timestamp": "Časové razítko",
       "requestId": "ID požadavku"
-    },
-    "loadErrorTitle": "Nepodařilo se načíst protokoly požadavků"
+    }
   }
 }

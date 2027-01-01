@@ -1385,7 +1385,10 @@
       "cancelReasonBitbucketReviewerDisabled": "Naka-off ang Code Reviewer para sa Bitbucket, kaya kinansela ang pagsusuring ito. I-enable ito muli, pagkatapos ay patakbuhin muli ang pagsusuri.",
       "cancelReasonBitbucketPullRequestChanged": "Nagbago ang pull request sa Bitbucket, kaya napalitan ang pagsusuring ito.",
       "cancelReasonCancelled": "Kinansela ang pagsusuring ito.",
-      "cancelReasonInterrupted": "Naputol ang pagsusuring ito."
+      "cancelReasonInterrupted": "Naputol ang pagsusuring ito.",
+      "gitlabCredentialRejected": "Tinanggihan ng GitLab ang konektadong kredensyal habang inihahanda ang pagsusuring ito.",
+      "selectAttempt": "Pumili ng pagtatangka",
+      "attemptNumber": "Pagtatangka {{number}}"
     },
     "reviewMemory": {
       "title": "Memorya ng pagsusuri",
@@ -1687,6 +1690,47 @@
       "disconnectTitle": "Idiskonekta ang Bitbucket?",
       "disconnectMessage": "Ititigil ng Kilo ang pagsusuri ng mga pull request sa Bitbucket para sa organisasyong ito. Maaari kang kumonekta muli anumang oras.",
       "disconnectFailed": "Hindi ma-idiskonekta ang Bitbucket. Subukan muli."
+    },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "Hindi maalis nang awtomatiko ang pinamamahalaang webhook; tanggalin ito sa GitLab o i-sync muli ang mga webhook.",
+      "followUp": "Ayusin ang access o mga setting ng proyekto sa GitLab, pagkatapos ay piliin muli ang mga ito at i-save.",
+      "toast_other": "Naka-enable ang Tagasuri ng code; {{count}} repository ang na-off. Tingnan ang mga detalye sa ibaba.",
+      "title_other": "Na-off ang {{count}} repository habang ine-enable ang Tagasuri ng code",
+      "description_one": "Naka-enable ang Tagasuri ng code para sa iyong iba pang mga napiling repository. Hindi ma-set up ang repository sa ibaba at inalis ito mula sa iyong seleksyon:",
+      "description_other": "Naka-enable ang Tagasuri ng code para sa iyong iba pang mga napiling repository. Hindi ma-set up ang mga repository sa ibaba at inalis ang mga ito mula sa iyong seleksyon:",
+      "toast_one": "Naka-enable ang Tagasuri ng code; na-off ang {{count}} repository. Suriin ang mga detalye sa ibaba.",
+      "title_one": "Na-off ang {{count}} repository habang ine-enable ang Tagasuri ng code"
+    },
+    "compute": {
+      "description": "Piliin ang makina kung saan tumatakbo ang bawat pagsusuri ng code. Ginagamit ng $t(organization.auditLog.detail.dataCollection.followSetting) ang dedikadong compute para sa pagsusuri.",
+      "kiloDefaultDescription": "Dedikadong compute para sa pagsusuri",
+      "rowTitle": "Alokasyon",
+      "rowLabel": "Compute: {{value}}",
+      "savedUnavailable": "Hindi magagamit ang naka-save na alokasyon ng compute. Pumili ng Kilo default o iba pang opsyon.",
+      "loadFailed": "Hindi ma-load ang mga opsyon sa compute.",
+      "reason": {
+        "kiloHosted": "Hindi available ang mga laki ng container na naka-host sa Kilo para sa mga pagsusuri ng code. Pumili ng Kilo default o isang BYOC allocation.",
+        "unsupportedProvider": "Hindi available ang compute provider na ito para sa mga pagsusuri ng code. Pumili ng Kilo default o isang sinusuportahang BYOC allocation.",
+        "disabled": "Hindi naka-enable ang pagpili ng compute para sa organisasyong ito.",
+        "notOffered": "Hindi na inaalok ang compute allocation na ito."
+      }
+    },
+    "computeNotice": {
+      "fallbackTitle": "Hindi available ang napiling compute",
+      "fallbackDefaultReason": "Hindi available ang napiling alokasyon ng compute.",
+      "fallbackRunsOnDefault": "Tumatakbo ang mga pagsusuri ng code sa default na compute ng Kilo.",
+      "byocTitle": "Ginagamit ng mga pagsusuri ng code ang iyong cloud compute",
+      "byocDescription": "Bawat pagsusuri ng code ay tumatakbo sa {{compute}}. Sinisingil ng iyong cloud provider ang compute na iyon sa iyong account; ang mga credit ng Kilo ay sumasaklaw sa paggamit ng model lamang.",
+      "errorTitle": "Hindi available ang pagpepresyo ng Cloud Agent",
+      "errorDescription": "Gumagamit ang mga pagsusuri ng code ng Cloud Agents. Hindi namin ma-verify ang pagsingil ng compute para sa account na ito.",
+      "policyTitle": "Compute para sa pagsusuri ng code",
+      "policyIncluded": "Kasama",
+      "policyRollout": "Walang singil (rollout)",
+      "policyUnavailable": "Hindi available para sa mga pagsusuri ng code",
+      "paidTitle": "Gumagamit ang mga pagsusuri ng code ng bayad na Cloud Agents",
+      "paidDescription": "Bawat pagsusuri ng code ay gumagamit ng compute ng Cloud Agent, isang bayad na resource.",
+      "paidUsage": "Paggamit ng compute: {{rate}}. Ang mga gastos sa compute ay sinisingil sa iyong mga credit ng Kilo, hiwalay sa paggamit ng model.",
+      "priceUnavailable": "Hindi available ang presyo"
     }
   },
   "securityAgent": {
@@ -2452,7 +2496,10 @@
       "eligibilityLimitedTitle": "Available ang mga libreng modelo",
       "eligibilityLimitedDescription": "Ang balanse mo ay {{balance}}. Kailangan ng Cloud Agent ng hindi bababa sa {{minimum}} para magamit ang lahat ng modelo; mananatiling available ang mga libre at BYOK na modelo.",
       "limitedAccessModelBlocked": "Kailangan ng kredito ang napiling modelo. Pumili ng libre o BYOK na modelo para magsimula.",
-      "limitedAccessPinnedModelBlocked": "Gumagamit ang agent na ito ng modelong may bayad. Pumili ng libre o BYOK na modelo o ibang agent para magsimula."
+      "limitedAccessPinnedModelBlocked": "Gumagamit ang agent na ito ng modelong may bayad. Pumili ng libre o BYOK na modelo o ibang agent para magsimula.",
+      "githubIdentityHintBody": "Mag-commit bilang iyong sarili sa halip na ang Kilo bot.",
+      "githubIdentityHintConnect": "I-set up ang pagkakakilanlan",
+      "githubIdentityHintDismiss": "Isara ang hint sa pagkakakilanlan"
     },
     "environment": {
       "loadingEnvironments": "Nilo-load ang mga kapaligiran",
@@ -3933,7 +3980,15 @@
         "mcp": "Gamitin ang MCP",
         "read": "Basahin ang mga file"
       },
-      "whenToUseLabel": "Kailan gagamitin ang modong ito"
+      "whenToUseLabel": "Kailan gagamitin ang modong ito",
+      "builtInLockedHint": "Pinapanatili ng mga built-in na mode ang kanilang pangalan at identifier.",
+      "builtInSection": "Mga built-in na mode",
+      "customSection": "Mga custom na mode ng organisasyon",
+      "revertAction": "Ibalik sa default",
+      "revertMessage": "Ibabalik ang mga built-in na setting para sa lahat sa organisasyong ito. Mapapanatili ang custom na ruta.",
+      "revertTitle": "Ibalik ang mode na ito?",
+      "statusDefault": "Built-in na default",
+      "statusOverridden": "Na-override"
     },
     "groups": {
       "create": "Bagong grupo",
@@ -5081,7 +5136,8 @@
     "metadataFailureProvider": "error ng provider",
     "metadataFailureTool": "error ng tool",
     "metadataStopped": "Inihinto ang huling turn",
-    "metadataFailureOther": "hindi tinukoy na error"
+    "metadataFailureOther": "hindi tinukoy na error",
+    "capped": "Ipinapakita ang mga pinakabagong briefing."
   },
   "systemSearch": {
     "couldNotOpenResult": "Hindi mabuksan ang resulta ng paghahanap na ito"
@@ -5247,6 +5303,7 @@
     "triggers": {
       "title": "Mga pampapagana at webhook",
       "subtitle": "Gawing awtomatiko ang mga pagtakbo ng Cloud Agent mula sa tawag na webhook o iskedyul.",
+      "capped": "Ipinapakita ang mga pinakabagong pampapagana.",
       "new": "Bagong pampapagana",
       "create": "Gumawa ng pampapagana",
       "emptyTitle": "Wala pang pampapagana",
@@ -5327,7 +5384,28 @@
       },
       "skipIfRunning": "Laktawan kung may naunang pagtakbo pang isinasagawa",
       "skipIfRunningDescriptionWebhook": "Kinikilala at nilalaktawan ang mga kahilingan ng webhook habang isinasagawa ang isang pagtakbo.",
-      "skipIfRunningDescriptionScheduled": "Nilalaktawan ang mga naka-iskedyul na pagtakbo hanggang matapos ang kasalukuyang pagtakbo."
+      "skipIfRunningDescriptionScheduled": "Nilalaktawan ang mga naka-iskedyul na pagtakbo hanggang matapos ang kasalukuyang pagtakbo.",
+      "sandboxHelp": "Gumagamit ang Automatic ng mga default ng repository at organisasyon ng iyong Cloud Agent. Maaaring makaapekto ang pagpili ng sandbox sa mga singil sa Compute.",
+      "sandboxLoading": "Naglo-load ng mga opsyon sa sandbox...",
+      "sandboxLoadFailed": "Hindi ma-load ang mga opsyon sa sandbox. Subukan ulit para baguhin ang sandbox, o piliin ang Automatic.",
+      "sandboxUnavailableSaved": "Hindi na inaalok ang na-save na sandbox. Mananatili ito maliban kung pipili ka ng ibang sandbox o Automatic.",
+      "sandboxUnavailableSelected": "Hindi available ang napiling sandbox. Pumili ng ibang sandbox o Automatic.",
+      "sandboxRetry": "Subukan ulit ang mga opsyon sa sandbox",
+      "sandboxDedicatedLegacy": "Dedikadong Standard (legacy)",
+      "sandboxUnavailableSuffix": "(hindi available)"
+    },
+    "environments": {
+      "title": "Mga kapaligiran ng Cloud Agent",
+      "subtitle": "Pamahalaan ang mga kapaligiran ng repository para sa mga session ng Cloud Agent.",
+      "new": "Bagong kapaligiran",
+      "create": "Gumawa ng kapaligiran",
+      "editA11y": "I-edit ang {{name}}",
+      "deleteA11y": "Tanggalin ang {{name}}",
+      "emptyTitle": "Wala pang kapaligiran",
+      "emptyDescription": "Gumawa ng kapaligiran para muling gamitin ang setup, mga variable, at mga secret sa mga session ng Cloud Agent.",
+      "deleteMessage": "Hindi na gagamitin ng mga session ng Cloud Agent ang {{name}}. Hindi na ito maibabalik.",
+      "webTitle": "Editor ng kapaligiran",
+      "webDescription": "Gumawa at mag-edit ng mga kapaligiran sa mga setting ng Cloud Agent sa web."
     }
   },
   "sessionShare": {
@@ -5456,7 +5534,28 @@
     "autoRoutingModeDescription": "Piliin ang pinakamahusay na katumpakan bawat dolyar, pinakamahusay na katumpakan, o pinakamura, o manahin ang mode ng bawat miyembro.",
     "customRoutersTitle": "Mga custom na router",
     "customRoutersDescription": "I-route ang mga request sa isang pool ng mga modelong pipiliin mo, kasama ang status ng entry at progreso ng benchmark.",
-    "openAutoRouting": "Buksan ang Awtomatikong pag-route"
+    "openAutoRouting": "Buksan ang Awtomatikong pag-route",
+    "enableNewModels": "I-on ang mga bagong modelo bilang default",
+    "enableNewModelsNote": "Magagamit ng mga miyembro ang mga bagong modelo sa sandaling mag-alok ang isang naka-on na provider ng mga ito.",
+    "disableNewModelsNote": "Mananatiling naka-disable ang mga bagong modelo hangga't hindi ini-enable ng isang admin ang mga ito sa tab ng Mga modelo. Nakalista ang bawat bagong modelo sa audit log.",
+    "newModelsAutoTierRefusal": "Palitan ang anumang tier ng Organization Auto na ginagamit bilang route o fallback bago i-disable ang mga bagong modelo bilang default.",
+    "providersFilteredEmpty": "Walang provider na tumutugma sa mga filter na ito.",
+    "providerFiltersTitle": "Mga filter ng provider",
+    "providerFiltersOpen": "Mga filter",
+    "providerFilterNoTraining": "Walang training",
+    "providerFilterZdr": "Walang retention ng data (ZDR)",
+    "providerFilterReported": "Iniulat",
+    "providerFilterNotGuaranteed": "Hindi garantisado",
+    "providerFilterLocation": "Punong tanggapan",
+    "providerFilterLocationEmpty": "Walang available na impormasyon tungkol sa punong tanggapan.",
+    "providerFilterChipNoTraining": "Walang training: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "Lokasyon: {{value}}",
+    "providerFilterRemove": "Alisin ang {{filter}}",
+    "providerMetadataError": "Hindi ma-load ang mga detalye ng provider.",
+    "providerMetadataErrorDescription": "Subukang muli para makita ang mga badge ng policy at mga filter ng punong tanggapan.",
+    "providerBadgeSafetyOnly": "Kaligtasan lang",
+    "providerBadgeByokRequired": "Kailangan ng BYOK"
   },
   "settingsSearch": {
     "placeholder": "Maghanap sa mga kagustuhan",
@@ -5489,7 +5588,14 @@
     "billingDateRenewsAt": "Mag-renew sa",
     "attentionPastDue": "Kailangan ang pag-recover ng bayad bago ang {{date}}.",
     "attentionPendingCancellation": "Mananatiling aktibo ang access hanggang {{date}}.",
-    "staleRefresh": "Hindi ma-refresh ang iyong mga Coding Plan."
+    "staleRefresh": "Hindi ma-refresh ang iyong mga Coding Plan.",
+    "cancelDialogTitle": "Kanselahin ang {{plan}}?",
+    "cancelDialogMessage": "Mananatiling aktibo ang iyong subscription sa {{plan}} hanggang {{date}}. Sa puntong iyon, hihinto ang pagsingil, tatanggalin ng Kilo ang naka-install na {{provider}} key kung hindi mo pa ito napapalitan, at babawiin ang credential na inisyu para sa subscription na ito.",
+    "cancelAtPeriodEnd": "Kanselahin sa katapusan ng periodo",
+    "keepSubscription": "Panatilihin ang subscription",
+    "cancelled": "Makakansela ang subscription sa Coding Plan sa katapusan ng periodo",
+    "detailEmptyTitle": "Hindi natagpuan ang subscription",
+    "detailEmptyDescription": "Hindi na available ang subscription sa Coding Plan na ito."
   },
   "ssh": {
     "title": "SSH",
@@ -5865,7 +5971,9 @@
     "allOptions": "Tingnan ang lahat ng opsyon sa pag-install"
   },
   "personalRequestLogs": {
+    "loadErrorMessage": "Hindi ma-load ang mga request log.",
     "entrySubtitle": "Ang iyong mga personal na kahilingan sa gateway",
+    "loadErrorTitle": "Hindi ma-load ang mga request log",
     "permissionDenied": "Wala kang pahintulot na basahin ang iyong mga log ng kahilingan.",
     "detailTitle": "Mga detalye ng kahilingan",
     "detail": {
@@ -5875,7 +5983,6 @@
       "userAgent": "Ahente ng gumagamit",
       "timestamp": "Petsa at oras",
       "requestId": "ID ng kahilingan"
-    },
-    "loadErrorTitle": "Hindi ma-load ang mga request log"
+    }
   }
 }

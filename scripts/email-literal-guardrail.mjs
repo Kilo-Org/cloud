@@ -1,8 +1,8 @@
 // Shared scanner for the email literal guardrail. Zero dependencies so it runs
 // both in the no-install `repo-guards` CI job (scripts/email-literal-guardrail.test.mjs)
 // and in the web Jest suite (apps/web/src/lib/email-literal-guardrail.test.ts).
-import { readdirSync, readFileSync, statSync } from 'node:fs';
-import { extname, join, relative } from 'node:path';
+import { readdirSync, readFileSync } from 'node:fs';
+import { extname, join, relative, sep } from 'node:path';
 
 const EMAIL_REGEX = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
 const SOURCE_EXTENSIONS = new Set(['.ts', '.tsx', '.mdx']);
@@ -26,6 +26,7 @@ const PLACEHOLDER_DOMAINS = [
 // so infrastructure code may name them directly.
 const NON_DELIVERABLE_DOMAINS = ['.iam.gserviceaccount.com'];
 const EXCLUDED_PATH_PARTS = new Set(['tests', 'scripts']);
+const SKIPPED_DIRECTORIES = new Set(['node_modules', '.git', 'dist', '.next']);
 const MAILGUN_ACCESS_PATTERNS = [
   /from ['"]mailgun\.js['"]/,
   /api\.mailgun\.net/,
@@ -33,46 +34,39 @@ const MAILGUN_ACCESS_PATTERNS = [
 ];
 const SHARED_EMAIL_DEFINITION = 'packages/app-shared/src/support.ts';
 
-function listProductionSourceFiles(dir, extensions = SOURCE_EXTENSIONS) {
-  const entries = readdirSync(dir);
+function sourceFiles(dir) {
   const files = [];
-
-  for (const entry of entries) {
-    const path = join(dir, entry);
-    const stats = statSync(path);
-    if (stats.isDirectory()) {
-      if (!EXCLUDED_PATH_PARTS.has(entry)) {
-        files.push(...listProductionSourceFiles(path, extensions));
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    if (entry.isDirectory()) {
+      if (!SKIPPED_DIRECTORIES.has(entry.name)) {
+        files.push(...sourceFiles(join(dir, entry.name)));
       }
       continue;
     }
-
-    if (!extensions.has(extname(path))) continue;
-    if (/\.(test|spec)\.[cm]?[jt]sx?$/.test(path)) continue;
-    files.push(path);
+    if (entry.isFile()) files.push(join(dir, entry.name));
   }
-
   return files;
 }
 
+function readSource(file) {
+  return readFileSync(file, 'utf8');
+}
+
+function listProductionSourceFiles(dir, extensions = SOURCE_EXTENSIONS) {
+  return sourceFiles(dir).filter(file => {
+    if (!extensions.has(extname(file))) return false;
+    if (/\.(test|spec)\.[cm]?[jt]sx?$/.test(file)) return false;
+    return !relative(dir, file)
+      .split(sep)
+      .some(part => EXCLUDED_PATH_PARTS.has(part));
+  });
+}
+
 function listNonTestSourceFiles(dir) {
-  const entries = readdirSync(dir);
-  const files = [];
-
-  for (const entry of entries) {
-    const path = join(dir, entry);
-    const stats = statSync(path);
-    if (stats.isDirectory()) {
-      files.push(...listNonTestSourceFiles(path));
-      continue;
-    }
-
-    if (!SOURCE_EXTENSIONS.has(extname(path))) continue;
-    if (path.endsWith('.test.ts') || path.endsWith('.test.tsx')) continue;
-    files.push(path);
-  }
-
-  return files;
+  return sourceFiles(dir).filter(file => {
+    if (!SOURCE_EXTENSIONS.has(extname(file))) return false;
+    return !file.endsWith('.test.ts') && !file.endsWith('.test.tsx');
+  });
 }
 
 function isAllowedEmail(email) {
@@ -92,7 +86,7 @@ export function productionSourceEmailFindings(repositoryRoot) {
   return sourceRoots(repositoryRoot)
     .flatMap(root => listProductionSourceFiles(root))
     .flatMap(file => {
-      const content = readFileSync(file, 'utf8');
+      const content = readSource(file);
       return Array.from(content.matchAll(EMAIL_REGEX))
         .map(match => match[0])
         .filter(email => !isAllowedEmail(email))
@@ -104,7 +98,7 @@ export function productionSourceEmailFindings(repositoryRoot) {
 // node test has no workspace install, so it reads the two literal definitions
 // directly and fails if either is no longer a literal.
 export function readSharedSupportEmails(repositoryRoot) {
-  const source = readFileSync(join(repositoryRoot, SHARED_EMAIL_DEFINITION), 'utf8');
+  const source = readSource(join(repositoryRoot, SHARED_EMAIL_DEFINITION));
   const values = {};
   for (const match of source.matchAll(
     /export const (SUPPORT_EMAIL|SECURITY_EMAIL)\s*=\s*['"]([^'"]+)['"]/g
@@ -130,7 +124,7 @@ export function sharedEmailDefinitionFindings(repositoryRoot, sharedEmails) {
     .flatMap(root => listProductionSourceFiles(root, extensions))
     .filter(file => file !== definition)
     .flatMap(file => {
-      const emails = Array.from(readFileSync(file, 'utf8').matchAll(EMAIL_REGEX));
+      const emails = Array.from(readSource(file).matchAll(EMAIL_REGEX));
       return emails
         .filter(match => targets.has(match[0].toLowerCase()))
         .map(match => `${relative(repositoryRoot, file)}: ${match[0]}`);
@@ -141,7 +135,7 @@ export function mailgunProviderFiles(repositoryRoot) {
   return sourceRoots(repositoryRoot)
     .flatMap(listNonTestSourceFiles)
     .filter(file => {
-      const content = readFileSync(file, 'utf8');
+      const content = readSource(file);
       return MAILGUN_ACCESS_PATTERNS.some(pattern => pattern.test(content));
     })
     .map(file => relative(repositoryRoot, file));

@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- the spectator keeps the attempt selector and keyed transcript body together so switching attempts tears down the stream and resets live state. */
 import { type ListRenderItem } from '@shopify/flash-list';
 import { useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -8,13 +9,18 @@ import { getCodeReviewTranscriptPollInterval } from '@kilocode/app-shared/code-r
 
 import { SessionMessageList } from '@/components/agents/session-message-list';
 import { SessionSkeletonMessages } from '@/components/agents/session-detail-skeleton';
+import { ReviewAttemptPicker } from '@/components/code-reviewer/review-attempt-picker';
 import {
+  formatReviewAttemptStatusLabel,
   mergeSessionMessages,
   mergeSpectatorRows,
+  orderReviewAttempts,
   readSessionMessagesCursor,
   readSessionMessagesStreamInfo,
+  resolveEffectiveReviewAttemptId,
   resolveReviewSpectatorMode,
   retainPolledSpectatorRows,
+  type ReviewAttemptSummary,
   reviewSpectatorStreamInfoInterval,
 } from '@/components/code-reviewer/review-spectator-behavior';
 import { useReviewSpectatorLiveStream } from '@/components/code-reviewer/review-spectator-live';
@@ -59,21 +65,75 @@ function SpectatorCopy({ message }: Readonly<{ message: string }>) {
 // oxlint-disable-next-line no-empty-function -- SessionMessageList requires an older-messages handler; the spectator never paginates
 function onLoadOlderMessagesNoop(): void {}
 
-type ReviewSpectatorProps = Record<'reviewId' | 'status' | 'prTitle' | 'statusLabel', string>;
+type ReviewSpectatorProps = Readonly<{
+  reviewId: string;
+  status: string;
+  prTitle: string;
+  statusLabel: string;
+  attempts?: readonly ReviewAttemptSummary[];
+}>;
 
 export function ReviewSpectator({
   reviewId,
   status,
   prTitle,
   statusLabel,
-}: Readonly<ReviewSpectatorProps>) {
+  attempts = [],
+}: ReviewSpectatorProps) {
+  const { t } = useTranslation();
+  const orderedAttempts = useMemo(() => orderReviewAttempts(attempts), [attempts]);
+  const [selectedAttemptId, setSelectedAttemptId] = useState<string | undefined>(undefined);
+  const effectiveAttemptId = resolveEffectiveReviewAttemptId(orderedAttempts, selectedAttemptId);
+  const selectedAttempt = orderedAttempts.find(attempt => attempt.id === effectiveAttemptId);
+  const effectiveStatus = selectedAttempt?.status ?? status;
+  const effectiveStatusLabel = selectedAttempt
+    ? formatReviewAttemptStatusLabel(effectiveStatus, t)
+    : statusLabel;
+
+  return (
+    <View className="flex-1 gap-2">
+      <View className="flex-row items-center gap-2 px-4 pt-2">
+        <Text className="flex-1 text-base font-medium" numberOfLines={1}>
+          {prTitle}
+        </Text>
+        <Text variant="muted" className="text-xs">
+          {effectiveStatusLabel}
+        </Text>
+      </View>
+      {orderedAttempts.length > 1 ? (
+        <View className="px-4">
+          <ReviewAttemptPicker
+            attempts={orderedAttempts}
+            selectedAttemptId={effectiveAttemptId}
+            onSelect={setSelectedAttemptId}
+          />
+        </View>
+      ) : null}
+      <ReviewSpectatorBody
+        key={`${reviewId}:${effectiveAttemptId ?? ''}`}
+        reviewId={reviewId}
+        status={effectiveStatus}
+        attemptId={effectiveAttemptId}
+      />
+    </View>
+  );
+}
+
+function ReviewSpectatorBody({
+  reviewId,
+  status,
+  attemptId,
+}: Readonly<{ reviewId: string; status: string; attemptId: string | undefined }>) {
   const { t } = useTranslation();
   const trpc = useTRPC();
   const queryClient = useQueryClient();
   const insets = useSafeAreaInsets();
 
   const streamInfo = useQuery({
-    ...trpc.codeReviews.getReviewStreamInfo.queryOptions({ reviewId }),
+    ...trpc.codeReviews.getReviewStreamInfo.queryOptions({
+      reviewId,
+      ...(attemptId === undefined ? {} : { attemptId }),
+    }),
     refetchInterval: query => reviewSpectatorStreamInfoInterval(query.state.data),
   });
 
@@ -87,6 +147,7 @@ export function ReviewSpectator({
 
   const sessionMessagesQueryOptions = trpc.codeReviews.getSessionMessages.queryOptions({
     reviewId,
+    ...(attemptId === undefined ? {} : { attemptId }),
     ...(includeStreamInfo ? { includeStreamInfo: true } : {}),
   });
   const sessionMessages = useQuery({
@@ -113,6 +174,7 @@ export function ReviewSpectator({
           ? sessionMessagesQueryOptions
           : trpc.codeReviews.getSessionMessages.queryOptions({
               reviewId,
+              ...(attemptId === undefined ? {} : { attemptId }),
               cursor,
               ...(includeStreamInfo ? { includeStreamInfo: true } : {}),
             });
@@ -303,17 +365,5 @@ export function ReviewSpectator({
     return <SpectatorCopy message={t('codeReviewer.reviewDetail.transcriptWaiting')} />;
   }
 
-  return (
-    <View className="flex-1 gap-2">
-      <View className="flex-row items-center gap-2 px-4 pt-2">
-        <Text className="flex-1 text-base font-medium" numberOfLines={1}>
-          {prTitle}
-        </Text>
-        <Text variant="muted" className="text-xs">
-          {statusLabel}
-        </Text>
-      </View>
-      {renderTranscriptSlot()}
-    </View>
-  );
+  return <View className="flex-1">{renderTranscriptSlot()}</View>;
 }

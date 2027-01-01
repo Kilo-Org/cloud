@@ -12,15 +12,15 @@ export type PersonalRequestLogEntry = RouterOutputs['requestLogs']['list'][numbe
  * One hour of the signed-in user's personal gateway requests, newest first.
  *
  * The procedure answers at most one shared window before `startTime`, so the
- * window end is the screen's paging control: every end time is its own query
- * key, and stepping to another hour asks the server for that hour instead of
- * filtering rows the app already holds.
+ * window end is the screen's paging control. An older hour names its own end
+ * time and query key; the newest hour omits `startTime`, so pull-to-refresh and
+ * reconnect refetches ask the server for its own `NOW()`.
  */
-export function usePersonalRequestLogs(startTime: string) {
+export function usePersonalRequestLogs(startTime: string | undefined) {
   const trpc = useTRPC();
   return useQuery(
     trpc.requestLogs.list.queryOptions(
-      { startTime },
+      startTime === undefined ? {} : { startTime },
       // A paused first read leaves the window skeleton with no retry: the read
       // neither answers nor fails while the online manager holds the device
       // offline. It settles instead, and the reconnect refetch comes with it.

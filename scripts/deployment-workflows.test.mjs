@@ -15,11 +15,12 @@ import {
 import { availableParallelism, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { after, describe, test as nodeTest } from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { isMainThread, parentPort, Worker } from 'node:worker_threads';
 
 import { load } from 'js-yaml';
+
+import { afterSuite, concurrentSuite, registerTest } from './ci/worker-test-harness.mjs';
 
 import externalWorkloads from '../services/sts/test/repo/external-workloads.json' with { type: 'json' };
 import { jsoncToJson } from './jsonc.mjs';
@@ -50,16 +51,93 @@ const ci = workflow('ci');
 const extensionCi = workflow('extension-ci');
 const blacksmithCheckout = 'useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b';
 const mirrorCheckout = 'useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8';
+const findGreenMainShaScript = new URL('./ci/find-green-main-sha.mjs', import.meta.url);
+
+function installFindGreenMainSha(directory) {
+  mkdirSync(join(directory, 'scripts', 'ci'), { recursive: true });
+  copyFileSync(findGreenMainShaScript, join(directory, 'scripts', 'ci', 'find-green-main-sha.mjs'));
+  const info = join(directory, '.git', 'info');
+  if (existsSync(join(directory, '.git'))) {
+    mkdirSync(info, { recursive: true });
+    const excludePath = join(info, 'exclude');
+    const prior = existsSync(excludePath) ? readFileSync(excludePath, 'utf8') : '';
+    writeFileSync(excludePath, `${prior}\nscripts/ci/find-green-main-sha.mjs\n`);
+  }
+}
+
+function installGhStub(directory, body) {
+  const bin = join(directory, '.git', 'bin');
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(join(bin, 'gh'), `#!/usr/bin/env bash\nset -euo pipefail\n${body}\n`, {
+    mode: 0o700,
+  });
+  return bin;
+}
 // The UTS database rows keep migration-gate and untrusted events on the current runner
 // and route the five private-PostgreSQL rows to the configured warm pool.
 const utsWarmRunner =
-  "${{ (matrix.suite != 'migration-gate' && ((github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-')))) && ((github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && vars.KWF_WARM_RUNNER_LABEL || vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404') }}";
-// The session-sync Postgres job uses the cold runner whenever label tests are
-// selected and otherwise keeps the warm runner with the standard cold fallback.
-const sessionSyncPostgresRunner =
-  "${{ needs.changes.outputs.auto_routing_postgres == 'true' && (vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404') || ((github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404')) }}";
-const blacksmithRunner =
-  /^(?:blacksmith-[a-z0-9-]+|\$\{\{ (?:matrix\.workspace\.runner \|\| )?vars\.RUNNER_(?:DEFAULT|MEDIUM|LARGE)_LABEL \|\| 'blacksmith-[a-z0-9-]+' \}\}|\$\{\{ (?:github\.event_name == 'schedule' && 'blacksmith-[a-z0-9-]+'(?: \|\| \(\(github\.event_name == 'merge_group' \|\| \(github\.event_name == 'push' && github\.ref == 'refs\/heads\/main'\)\) && github\.repository == 'Kilo-Org\/cloud' && (?:startsWith\(vars\.KWF_WARM_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_WARM_RUNNER_LABEL|\(\(startsWith\(vars\.KWF_FAST_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_FAST_RUNNER_LABEL\) \|\| \(startsWith\(vars\.KWF_WARM_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_WARM_RUNNER_LABEL\)\))\)(?: \|\| \(github\.event_name == 'pull_request' && github\.repository == 'Kilo-Org\/cloud' && github\.event\.pull_request\.head\.repo\.full_name == 'Kilo-Org\/cloud' && \(\(startsWith\(vars\.KWF_PR_FAST_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_PR_FAST_RUNNER_LABEL\) \|\| \(startsWith\(vars\.KWF_PR_WARM_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_PR_WARM_RUNNER_LABEL\)\)\))?)?|(?:inputs|matrix)\.worker == 'services\/auto-routing-benchmark' && 'blacksmith-[a-z0-9-]+'|\(github\.event_name == 'pull_request' && github\.repository == 'Kilo-Org\/cloud' && github\.event\.pull_request\.head\.repo\.full_name == 'Kilo-Org\/cloud' && \(\(startsWith\(vars\.KWF_PR_FAST_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_PR_FAST_RUNNER_LABEL\) \|\| \(startsWith\(vars\.KWF_PR_WARM_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_PR_WARM_RUNNER_LABEL\)\)\)) \|\| \(vars\.RUNNER_DEFAULT_LABEL \|\| 'blacksmith-[a-z0-9-]+'\) \}\}|\$\{\{ \(github\.event_name == 'merge_group' \|\| \(github\.event_name == 'push' && github\.ref == 'refs\/heads\/main'\)\) && github\.repository == 'Kilo-Org\/cloud' && (?:(?:matrix\.workspace\.suite != 'python'|needs\.changes\.outputs\.browser_acl != 'true') && )?(?:\(\(matrix\.workspace\.fast == true && startsWith\(vars\.KWF_FAST_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_FAST_RUNNER_LABEL\) \|\| \(startsWith\(vars\.KWF_WARM_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_WARM_RUNNER_LABEL\)\)|startsWith\(vars\.KWF_WARM_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_WARM_RUNNER_LABEL|\(\(startsWith\(vars\.KWF_FAST_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_FAST_RUNNER_LABEL\) \|\| \(startsWith\(vars\.KWF_WARM_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_WARM_RUNNER_LABEL\)\))(?: \|\| \(github\.event_name == 'pull_request' && github\.repository == 'Kilo-Org\/cloud' && github\.event\.pull_request\.head\.repo\.full_name == 'Kilo-Org\/cloud' && (?:(?:matrix\.workspace\.suite != 'python'|needs\.changes\.outputs\.browser_acl != 'true') && )?(?:\(\(matrix\.workspace\.fast == true && startsWith\(vars\.KWF_PR_FAST_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_PR_FAST_RUNNER_LABEL\) \|\| \(startsWith\(vars\.KWF_PR_WARM_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_PR_WARM_RUNNER_LABEL\)\)|startsWith\(vars\.KWF_PR_WARM_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_PR_WARM_RUNNER_LABEL|\(\(startsWith\(vars\.KWF_PR_FAST_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_PR_FAST_RUNNER_LABEL\) \|\| \(startsWith\(vars\.KWF_PR_WARM_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_PR_WARM_RUNNER_LABEL\)\))\))? \|\| \((?:matrix\.workspace\.runner \|\| )?vars\.RUNNER_(?:DEFAULT|MEDIUM|LARGE)_LABEL \|\| 'blacksmith-[a-z0-9-]+'\) \}\})$/;
+  "${{ (matrix.suite != 'migration-gate' && ((github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-')))) && ((github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && vars.KWF_WARM_RUNNER_LABEL || vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_LARGE_LABEL || 'ubuntu-latest') }}";
+const hostedOrKwfRunner =
+  /^(?:ubuntu-latest|blacksmith-[a-z0-9-]+|\$\{\{ (?:matrix\.workspace\.runner \|\| )?vars\.RUNNER_(?:DEFAULT|MEDIUM|LARGE)_LABEL \|\| '(?:blacksmith-[a-z0-9-]+|ubuntu-latest)' \}\}|\$\{\{ (?:github\.event_name == 'schedule' && '(?:blacksmith-[a-z0-9-]+|ubuntu-latest)'(?: \|\| \(\(github\.event_name == 'merge_group' \|\| \(github\.event_name == 'push' && github\.ref == 'refs\/heads\/main'\)\) && github\.repository == 'Kilo-Org\/cloud' && (?:startsWith\(vars\.KWF_WARM_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_WARM_RUNNER_LABEL|\(\(startsWith\(vars\.KWF_FAST_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_FAST_RUNNER_LABEL\) \|\| \(startsWith\(vars\.KWF_WARM_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_WARM_RUNNER_LABEL\)\))\)(?: \|\| \(github\.event_name == 'pull_request' && github\.repository == 'Kilo-Org\/cloud' && github\.event\.pull_request\.head\.repo\.full_name == 'Kilo-Org\/cloud' && \(\(startsWith\(vars\.KWF_PR_FAST_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_PR_FAST_RUNNER_LABEL\) \|\| \(startsWith\(vars\.KWF_PR_WARM_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_PR_WARM_RUNNER_LABEL\)\)\))?)?|(?:inputs|matrix)\.worker == 'services\/auto-routing-benchmark' && '(?:blacksmith-[a-z0-9-]+|ubuntu-latest)'|\(github\.event_name == 'pull_request' && github\.repository == 'Kilo-Org\/cloud' && github\.event\.pull_request\.head\.repo\.full_name == 'Kilo-Org\/cloud' && \(\(startsWith\(vars\.KWF_PR_FAST_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_PR_FAST_RUNNER_LABEL\) \|\| \(startsWith\(vars\.KWF_PR_WARM_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_PR_WARM_RUNNER_LABEL\)\)\)) \|\| \(vars\.RUNNER_DEFAULT_LABEL \|\| '(?:blacksmith-[a-z0-9-]+|ubuntu-latest)'\) \}\}|\$\{\{ \(github\.event_name == 'merge_group' \|\| \(github\.event_name == 'push' && github\.ref == 'refs\/heads\/main'\)\) && github\.repository == 'Kilo-Org\/cloud' && (?:(?:matrix\.workspace\.suite != 'python'|needs\.changes\.outputs\.browser_acl != 'true') && )?(?:\(\(matrix\.workspace\.fast == true && startsWith\(vars\.KWF_FAST_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_FAST_RUNNER_LABEL\) \|\| \(startsWith\(vars\.KWF_WARM_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_WARM_RUNNER_LABEL\)\)|startsWith\(vars\.KWF_WARM_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_WARM_RUNNER_LABEL|\(\(startsWith\(vars\.KWF_FAST_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_FAST_RUNNER_LABEL\) \|\| \(startsWith\(vars\.KWF_WARM_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_WARM_RUNNER_LABEL\)\))(?: \|\| \(github\.event_name == 'pull_request' && github\.repository == 'Kilo-Org\/cloud' && github\.event\.pull_request\.head\.repo\.full_name == 'Kilo-Org\/cloud' && (?:(?:matrix\.workspace\.suite != 'python'|needs\.changes\.outputs\.browser_acl != 'true') && )?(?:\(\(matrix\.workspace\.fast == true && startsWith\(vars\.KWF_PR_FAST_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_PR_FAST_RUNNER_LABEL\) \|\| \(startsWith\(vars\.KWF_PR_WARM_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_PR_WARM_RUNNER_LABEL\)\)|startsWith\(vars\.KWF_PR_WARM_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_PR_WARM_RUNNER_LABEL|\(\(startsWith\(vars\.KWF_PR_FAST_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_PR_FAST_RUNNER_LABEL\) \|\| \(startsWith\(vars\.KWF_PR_WARM_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_PR_WARM_RUNNER_LABEL\)\))\))? \|\| \((?:matrix\.workspace\.runner \|\| )?vars\.RUNNER_(?:DEFAULT|MEDIUM|LARGE)_LABEL \|\| '(?:blacksmith-[a-z0-9-]+|ubuntu-latest)'\) \}\})$/;
+
+const kwfFallbacks = [
+  "vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest'",
+  "vars.RUNNER_MEDIUM_LABEL || 'ubuntu-latest'",
+  "vars.RUNNER_LARGE_LABEL || 'ubuntu-latest'",
+  "vars.RUNNER_X64_LABEL || 'ubuntu-latest'",
+];
+const kwfCanonicalGuard =
+  "(github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud'";
+const kwfCanonicalMainEventsGuard =
+  "(github.event_name == 'merge_group' || ((github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_run') && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud'";
+const kwfMergeGroupGuard =
+  "github.event_name == 'merge_group' && github.repository == 'Kilo-Org/cloud'";
+const kwfPrGuard =
+  "github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud'";
+const kwfTrustedFastCore =
+  "((startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL))";
+const kwfTrustedWarm =
+  "startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL";
+const kwfPrFastCore =
+  "((startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL))";
+const kwfPrWarm =
+  "startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL";
+const kwfMixedRunner = (tier, fallback) =>
+  tier === 'fast'
+    ? `\${{ ${kwfCanonicalGuard} && ${kwfTrustedFastCore} || (${kwfPrGuard} && ${kwfPrFastCore}) || (${fallback}) }}`
+    : `\${{ ${kwfCanonicalGuard} && ${kwfTrustedWarm} || (${kwfPrGuard} && ${kwfPrWarm}) || (${fallback}) }}`;
+const kwfMainEventsFastRunner = fallback =>
+  `\${{ ${kwfCanonicalMainEventsGuard} && ${kwfTrustedFastCore} || (${fallback}) }}`;
+const kwfMergeGroupFastRunner = fallback =>
+  `\${{ ${kwfMergeGroupGuard} && ${kwfTrustedFastCore} || (${fallback}) }}`;
+const kwfMainEventsColdSpotGuard =
+  "(github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_run') && github.ref == 'refs/heads/main' && github.repository == 'Kilo-Org/cloud'";
+const kwfColdSpotRunners = new Set([
+  `\${{ ${kwfMainEventsColdSpotGuard} && 'kwf-gcp-spot-4vcpu' || (${kwfFallbacks[0]}) }}`,
+  `\${{ ${kwfMainEventsColdSpotGuard} && 'kwf-gcp-spot-8vcpu' || (${kwfFallbacks[2]}) }}`,
+]);
+const kwfMainEventsStandardRunner = fallback =>
+  `\${{ ${kwfMainEventsColdSpotGuard} && 'kwf-gcp-standard-4vcpu' || (${fallback}) }}`;
+const kwfIssueCommentFastRunner = fallback =>
+  `\${{ github.event_name == 'issue_comment' && github.ref == 'refs/heads/main' && github.repository == 'Kilo-Org/cloud' && ${kwfTrustedFastCore} || (${fallback}) }}`;
+const defaultFallback = kwfFallbacks[0];
+const mediumFallback = kwfFallbacks[1];
+const largeFallback = kwfFallbacks[2];
+const x64Fallback = kwfFallbacks[3];
+const canonicalKwfRunner = runner =>
+  typeof runner === 'string' &&
+  (kwfColdSpotRunners.has(runner) ||
+    kwfFallbacks.some(fallback => {
+      const allowed = [
+        kwfMixedRunner('fast', fallback),
+        kwfMixedRunner('warm', fallback),
+        kwfMainEventsFastRunner(fallback),
+        kwfMergeGroupFastRunner(fallback),
+        kwfMainEventsStandardRunner(fallback),
+        kwfIssueCommentFastRunner(fallback),
+      ];
+      return allowed.includes(runner);
+    }));
 
 // The tests run synchronously (spawnSync, git, files), so concurrent node:test callbacks
 // cannot overlap them in one thread. Collect each registration and run the tests on a
@@ -184,7 +262,7 @@ jq -r "$2" <<< "$response"
   }
 });
 
-test('workflows use Blacksmith and only reference valid local actions', () => {
+test('workflows use hosted or KWF runners and only reference valid local actions', () => {
   const workflowDirectory = new URL('../.github/workflows/', import.meta.url);
   const actionDirectory = new URL('../.github/actions/', import.meta.url);
   const manifests = readdirSync(actionDirectory, { recursive: true })
@@ -255,12 +333,13 @@ test('workflows use Blacksmith and only reference valid local actions', () => {
     'ci.yml:test',
     'kilo-app-ci.yml:mobile-test-result',
     'extension-ci.yml:e2e-chrome',
-    'kilo-mcp-catalog.yml:catalog-pr-result',
     'ci.yml:deploy-gate',
   ]);
   const fastAggregatorRunner =
     "${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL)) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL))) || 'ubuntu-latest' }}";
-  const x64Runner = "${{ vars.RUNNER_X64_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}";
+  const x64Runner = "${{ vars.RUNNER_X64_LABEL || 'ubuntu-latest' }}";
+  const trufflehogRunner =
+    "${{ github.event_name == 'schedule' && 'ubuntu-latest' || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL))) || (vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest') }}";
   for (const file of workflows) {
     const document = load(readFileSync(new URL(file, workflowDirectory), 'utf8'));
     for (const [name, job] of Object.entries(document.jobs)) {
@@ -268,16 +347,16 @@ test('workflows use Blacksmith and only reference valid local actions', () => {
       const runner = job['runs-on'];
       const reuse = job.uses && runner === undefined;
       const allowedUbuntuAggregator =
-        ubuntuAggregatorJobs.has(location) &&
-        (runner === 'ubuntu-latest' || runner === fastAggregatorRunner);
-      const allowedSessionSyncPostgresRunner =
-        location === 'ci.yml:session-sync-postgres' && runner === sessionSyncPostgresRunner;
+        ubuntuAggregatorJobs.has(location) && runner === fastAggregatorRunner;
       if (
         !reuse &&
         !allowedUbuntuAggregator &&
-        !allowedSessionSyncPostgresRunner &&
         (typeof runner !== 'string' ||
-          (runner !== utsWarmRunner && runner !== x64Runner && !blacksmithRunner.test(runner)))
+          (runner !== utsWarmRunner &&
+            runner !== x64Runner &&
+            runner !== trufflehogRunner &&
+            !runner.match(hostedOrKwfRunner) &&
+            !canonicalKwfRunner(runner)))
       ) {
         violations.push(`${location} runs-on: ${JSON.stringify(runner)}`);
       }
@@ -293,6 +372,200 @@ test('workflows use Blacksmith and only reference valid local actions', () => {
     if (runs.using === 'composite') inspectSteps(runs.steps, location);
   }
   assert.deepEqual(violations, []);
+});
+
+const migratedKwfJobs = [
+  ['ci', 'full-tests', 'fast', mediumFallback],
+  ['mobile-native-build', 'gate', 'fast', defaultFallback],
+  ['mobile-native-build', 'prepare-harness-sdk', 'warm', defaultFallback],
+  ['mobile-native-build', 'prepare-trpc', 'warm', defaultFallback],
+  ['kilo-mcp-catalog', 'catalog-prepare', 'warm', largeFallback],
+  ['kilo-mcp-catalog', 'catalog-verify', 'warm', largeFallback],
+  ['kilo-mcp-catalog', 'catalog-merge', 'fast', defaultFallback],
+  ['kilo-mcp-catalog', 'catalog-index-sts', 'warm', largeFallback],
+  ['check-vercel-firewall-rules', 'verify', 'fast', mediumFallback],
+  ['validate-env-vars', 'validate', 'fast', defaultFallback],
+  ['sync-env-vars', 'detect-manifest', 'fast', defaultFallback],
+  ['publish-ci-pnpm-seed', 'publish', 'fast', defaultFallback],
+  ['codeql', 'analyze', 'warm', x64Fallback],
+];
+const kwfTestLabels = {
+  KWF_FAST_RUNNER_LABEL: 'kwf-ss-fast-16vcpu',
+  KWF_WARM_RUNNER_LABEL: 'kwf-ss-warm-16vcpu',
+  KWF_PR_FAST_RUNNER_LABEL: 'kwf-ss-pr-fast-16vcpu',
+  KWF_PR_WARM_RUNNER_LABEL: 'kwf-ss-pr-warm-16vcpu',
+};
+const disabledKwfLabels = Object.fromEntries(
+  Object.keys(kwfTestLabels).map(key => [key, 'disabled'])
+);
+const routeKwfRunner = (
+  runner,
+  {
+    event = 'push',
+    repository = 'Kilo-Org/cloud',
+    ref = 'refs/heads/main',
+    head = 'Kilo-Org/cloud',
+    vars = kwfTestLabels,
+  } = {}
+) => {
+  const template = String(runner).trim();
+  if (!template.startsWith('${{')) return template;
+  return evaluateExpression(template.replace(/^\$\{\{\s*|\s*\}\}$/g, ''), {
+    github: {
+      event_name: event,
+      repository,
+      ref,
+      event: { pull_request: { head: { repo: { full_name: head } } } },
+    },
+    vars,
+  });
+};
+
+test('migrated jobs route only allowed events to KWF pools and fail closed otherwise', () => {
+  for (const [file, name, tier, fallback] of migratedKwfJobs) {
+    const location = `${file}.yml:${name}`;
+    const job = workflow(file).jobs[name];
+    assert.ok(job, `${location} exists`);
+    const runner = job['runs-on'];
+    const trusted = tier === 'fast' ? 'kwf-ss-fast-16vcpu' : 'kwf-ss-warm-16vcpu';
+    const pr = tier === 'fast' ? 'kwf-ss-pr-fast-16vcpu' : 'kwf-ss-pr-warm-16vcpu';
+    const fallbackLabel = fallback.match(/'([^']+)'/)[1];
+    for (const event of ['push', 'merge_group']) {
+      assert.equal(
+        routeKwfRunner(runner, { event }),
+        trusted,
+        `${location} routes canonical ${event} runs to the KWF ${tier} pool`
+      );
+    }
+    assert.equal(
+      routeKwfRunner(runner, { event: 'push', ref: 'refs/heads/feature' }),
+      fallbackLabel,
+      `${location} keeps non-main pushes on Blacksmith`
+    );
+    for (const event of [
+      'schedule',
+      'workflow_dispatch',
+      'workflow_call',
+      'workflow_run',
+      'issue_comment',
+    ]) {
+      assert.equal(
+        routeKwfRunner(runner, { event }),
+        fallbackLabel,
+        `${location} keeps ${event} runs on Blacksmith`
+      );
+    }
+    assert.equal(
+      routeKwfRunner(runner, { event: 'pull_request', head: 'Kilo-Org/cloud' }),
+      pr,
+      `${location} routes same-repo PRs to the KWF PR ${tier} pool`
+    );
+    assert.equal(
+      routeKwfRunner(runner, { event: 'pull_request', head: 'contributor/cloud' }),
+      fallbackLabel,
+      `${location} keeps fork PRs on Blacksmith`
+    );
+    assert.equal(
+      routeKwfRunner(runner, { event: 'push', repository: 'Kilo-Org/kilocode' }),
+      fallbackLabel,
+      `${location} keeps another repository's push on Blacksmith`
+    );
+    assert.equal(
+      routeKwfRunner(runner, { event: 'merge_group', repository: 'Kilo-Org/kilocode' }),
+      fallbackLabel,
+      `${location} keeps another repository's merge_group on Blacksmith`
+    );
+    assert.equal(
+      routeKwfRunner(runner, { event: 'pull_request', repository: 'Kilo-Org/kilocode' }),
+      fallbackLabel,
+      `${location} keeps another repository's pull_request on Blacksmith`
+    );
+    assert.equal(
+      routeKwfRunner(runner, { vars: disabledKwfLabels }),
+      fallbackLabel,
+      `${location} falls back when the KWF labels are unset`
+    );
+    assert.equal(
+      routeKwfRunner(runner, {
+        event: 'pull_request',
+        head: 'Kilo-Org/cloud',
+        vars: disabledKwfLabels,
+      }),
+      fallbackLabel,
+      `${location} falls back for PRs when the KWF labels are unset`
+    );
+    if (file === 'codeql') {
+      assert.equal(
+        fallback,
+        "vars.RUNNER_X64_LABEL || 'ubuntu-latest'",
+        `${location} uses the x64 Blacksmith fallback`
+      );
+      assert.equal(
+        routeKwfRunner(runner, { event: 'schedule' }),
+        'ubuntu-latest',
+        `${location} falls back to x64 Blacksmith for schedule runs`
+      );
+    }
+    const expected = kwfMixedRunner(tier, fallback);
+    assert.equal(runner, expected, `${location} uses the canonical KWF runner expression`);
+  }
+});
+
+test('temporary Blacksmith jobs route trusted events to KWF runners and fail closed otherwise', () => {
+  const standard = kwfMainEventsStandardRunner(defaultFallback);
+  const fast = kwfMainEventsFastRunner(defaultFallback);
+  const issueComment = kwfIssueCommentFastRunner(defaultFallback);
+  const x64Standard = kwfMainEventsStandardRunner(x64Fallback);
+  const jobs = [
+    ['kilo-app-release', 'build-and-submit', standard, 'kwf-gcp-standard-4vcpu'],
+    ['kilo-app-release', 'changelog', fast, 'kwf-ss-fast-16vcpu'],
+    ['kilo-mcp-catalog', 'catalog-index-admission', standard, 'kwf-gcp-standard-4vcpu'],
+    ['kilo-mcp-release', 'tag', fast, 'kwf-ss-fast-16vcpu'],
+    ['decide-vercel-apps', 'verify', fast, 'kwf-ss-fast-16vcpu'],
+    ['deploy-cloud-agent-next', 'deploy', x64Standard, 'kwf-gcp-standard-4vcpu'],
+  ];
+  for (const [file, name, expression, trustedLabel] of jobs) {
+    const location = `${file}.yml:${name}`;
+    assert.equal(workflow(file).jobs[name]['runs-on'], expression, location);
+    for (const event of ['push', 'schedule', 'workflow_dispatch', 'workflow_run']) {
+      assert.equal(routeKwfRunner(expression, { event }), trustedLabel, `${location} ${event}`);
+    }
+    assert.equal(
+      routeKwfRunner(expression, { event: 'push', ref: 'refs/heads/feature' }),
+      'ubuntu-latest',
+      `${location} keeps non-main pushes off KWF`
+    );
+    assert.equal(
+      routeKwfRunner(expression, { event: 'workflow_dispatch', repository: 'Kilo-Org/kilocode' }),
+      'ubuntu-latest',
+      `${location} keeps other repositories off KWF`
+    );
+  }
+  assert.equal(
+    routeKwfRunner(issueComment, { event: 'issue_comment' }),
+    'kwf-ss-fast-16vcpu',
+    'issue_comment on Kilo-Org/cloud main routes to the KWF fast pool'
+  );
+  assert.equal(
+    routeKwfRunner(issueComment, { event: 'issue_comment', ref: 'refs/heads/feature' }),
+    'ubuntu-latest',
+    'issue_comment off main keeps the Blacksmith fallback'
+  );
+  assert.equal(
+    routeKwfRunner(issueComment, { event: 'issue_comment', repository: 'Kilo-Org/kilocode' }),
+    'ubuntu-latest',
+    'issue_comment in another repository keeps the Blacksmith fallback'
+  );
+  assert.equal(
+    routeKwfRunner(issueComment, { event: 'issue_comment', vars: disabledKwfLabels }),
+    'ubuntu-latest',
+    'issue_comment falls back when the KWF labels are unset'
+  );
+  assert.equal(
+    workflow('meta-janitor-approve').jobs.approve['runs-on'],
+    issueComment,
+    'meta-janitor-approve.yml:approve uses the issue_comment KWF fast runner'
+  );
 });
 
 // The upload's predeploy, skipped when the bundle gate already built the entry
@@ -897,6 +1170,11 @@ test('the deploy uses the coalesced 10-minute schedule and manual dispatch on ca
     assert.deepEqual(deployment.on.schedule, [{ cron: '3-59/10 * * * *' }]);
     assert.ok(Object.hasOwn(deployment.on, 'workflow_dispatch'));
     assert.equal(deployment.concurrency['cancel-in-progress'], false);
+    assert.equal(
+      deployment.concurrency.queue,
+      'max',
+      `${name} queues ticks instead of cancelling the pending scheduled run`
+    );
     assert.equal(deployment.jobs['check-changes'].with.workflow_file, `deploy-${name}.yml`);
     // One runner reservation per run: the admission guard lives on the job that
     // does the candidate lookup, so no guard-only job reserves a runner first.
@@ -1013,6 +1291,12 @@ test('deploy jobs use the pinned Blacksmith checkout and keep its required optio
     'fetch-depth': 0,
     filter: 'blob:none',
     'persist-credentials': false,
+    'sparse-checkout-cone-mode': false,
+    'sparse-checkout':
+      '/.github/actions/require-deploy-gate/\n' +
+      '/scripts/ci/deploy-candidate.mjs\n' +
+      '/scripts/ci/deploy-identical-inputs.mjs\n' +
+      '/scripts/ci/deploy-hold.jq\n',
   });
 });
 
@@ -1025,7 +1309,15 @@ test('firewall verifier retries bounded setup once before requesting credentials
   const setup = steps.filter(step => step.uses?.includes('/setup-node@'));
   for (const step of checkout) {
     assert.equal(step.uses, blacksmithCheckout);
-    assert.deepEqual(step.with, { ref: 'main', 'fetch-depth': 1, 'persist-credentials': false });
+    assert.deepEqual(step.with, {
+      ref: 'main',
+      'fetch-depth': 1,
+      filter: 'blob:none',
+      'sparse-checkout-cone-mode': false,
+      'sparse-checkout':
+        '/.nvmrc\n/scripts/vercel-firewall-rules.mjs\n/.github/actions/vercel-oidc-token/\n',
+      'persist-credentials': false,
+    });
     assert.equal(step.env.BLACKSMITH_VM_ID, '');
   }
   for (const pair of [checkout, setup]) {
@@ -1089,14 +1381,15 @@ test('firewall manifest fetch retries network errors but reads candidate data on
   assert.equal(step['timeout-minutes'], 1);
   const sha = 'a'.repeat(40);
   const dir = mkdtempSync(join(tmpdir(), 'firewall-fetch-'));
-  const fetch = `--kill-after=5s 20s git fetch --depth=1 origin ${sha}`;
-  const show = `show ${sha}:packages/web-shared/src/lib/vercel-firewall-rules.json`;
+  const fetch = `--kill-after=5s 20s git fetch --no-tags --filter=blob:none --depth=1 origin ${sha}`;
+  const show = `--kill-after=5s 20s git show ${sha}:packages/web-shared/src/lib/vercel-firewall-rules.json`;
   try {
     for (const [mode, status, expected] of [
       ['ok', 0, [fetch, show]],
       ['timeout', 0, [fetch, fetch, show]],
+      ['show-timeout', 0, [fetch, show, fetch, show]],
       ['unavailable', 1, [fetch, fetch]],
-      ['missing', 1, [fetch, show]],
+      ['missing', 1, [fetch, show, fetch, show]],
       ['invalid', 1, []],
     ]) {
       const result = spawnSync(
@@ -1107,12 +1400,13 @@ test('firewall manifest fetch retries network errors but reads candidate data on
           '-c',
           `
         timeout() {
-          echo "$*"
-          if [[ "$MODE" == timeout && "$attempt" == 1 ]]; then return 124; fi
-          [[ "$MODE" != unavailable ]]
-        }
-        git() {
           echo "$*" >&3
+          if [[ "$*" == *" git fetch "* ]]; then
+            if [[ "$MODE" == timeout && "$attempt" == 1 ]]; then return 124; fi
+            [[ "$MODE" != unavailable ]]
+            return
+          fi
+          if [[ "$MODE" == show-timeout && "$attempt" == 1 ]]; then return 124; fi
           [[ "$MODE" != missing ]] || return 1
           echo '{"rules":[]}'
         }
@@ -1153,10 +1447,12 @@ test('change-detection gates keep blobs lazy with shallow CI checkouts', () => {
   // deployment. The CI change detectors are read-only and use the mirror.
   // CI `changes` uses an unfiltered depth-2 checkout (avoiding a 24s+10s
   // promisor blob fetch across 23k files); the other gates leave blobs lazy.
+  // Worker detection diffs tree-only between two depth-1 commits, fetching the
+  // base commit on demand, so it needs neither full history nor merge-base.
   const kiloAppCi = workflow('kilo-app-ci');
   for (const [workflow, job, expectedDepth, expectedCheckout, mirrorFree, expectedFilter] of [
     [gate, 'check', 0, blacksmithCheckout, true, 'blob:none'],
-    [workers, 'detect-changes', 0, blacksmithCheckout, true, 'blob:none'],
+    [workers, 'detect-changes', 1, blacksmithCheckout, true, 'blob:none'],
     [ci, 'changes', 2, mirrorCheckout, false, undefined],
     [extensionCi, 'changes', 2, mirrorCheckout, false, 'blob:none'],
     [kiloAppCi, 'mobile-changes', 2, mirrorCheckout, false, 'blob:none'],
@@ -1182,22 +1478,218 @@ test('change-detection gates keep blobs lazy with shallow CI checkouts', () => {
   }
 });
 
+test('Worker detection fetches the base shallowly and installs only for dependency inputs', t => {
+  const steps = workers.jobs['detect-changes'].steps;
+  const checkout = steps.find(step => step.name === 'Checkout code');
+  const resolve = steps.find(step => step.name === 'Resolve base commit and dependency inputs');
+  assert.ok(resolve, 'the base commit resolution step must exist');
+  assert.equal(resolve.id, 'base');
+  assert.deepEqual(resolve.env, { BASE_SHA: '${{ inputs.base_sha }}' });
+  assert.match(resolve.run, /git fetch --no-tags --filter=blob:none --depth=1 origin "\$BASE_SHA"/);
+  assert.match(resolve.run, /isDependencyInput/);
+  assert.ok(
+    steps.indexOf(resolve) > steps.indexOf(checkout),
+    'base resolution follows the shallow checkout'
+  );
+  for (const name of ['Setup pnpm', 'Mount pnpm store', 'Install root dependencies']) {
+    const step = steps.find(candidate => candidate.name === name);
+    assert.ok(step, `${name} must exist`);
+    assert.equal(
+      step.if,
+      "steps.base.outputs.needs_install == 'true'",
+      `${name} runs only when a dependency input changed`
+    );
+    assert.ok(steps.indexOf(step) > steps.indexOf(resolve), `${name} runs after base resolution`);
+  }
+  const detect = steps.find(step => step.id === 'set-matrix');
+  assert.match(detect.run, /workspaceDirs\(\)/);
+  assert.doesNotMatch(detect.run, /pnpm ls -r/);
+
+  const root = mkdtempSync(join(tmpdir(), 'worker-detect-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const upstream = join(root, 'upstream');
+  const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+  const write = (file, contents) => {
+    mkdirSync(join(upstream, file, '..'), { recursive: true });
+    writeFileSync(join(upstream, file), contents);
+  };
+  mkdirSync(upstream);
+  git(upstream, 'init', '-q', '-b', 'main');
+  git(upstream, 'config', 'user.name', 'Test');
+  git(upstream, 'config', 'user.email', 'test@example.com');
+  git(upstream, 'config', 'uploadpack.allowFilter', 'true');
+  git(upstream, 'config', 'uploadpack.allowAnySHA1InWant', 'true');
+  const manifest = name => JSON.stringify({ name, scripts: { test: 'node -e 0' } });
+  write('pnpm-workspace.yaml', "packages:\n  - 'services/*'\n");
+  git(upstream, 'add', '.');
+  git(upstream, 'commit', '-qm', 'pre-base');
+  const preBaseSha = git(upstream, 'rev-parse', 'HEAD');
+  for (const name of ['alpha', 'beta']) {
+    write(`services/${name}/package.json`, manifest(name));
+    write(`services/${name}/wrangler.jsonc`, `{"name":"${name}"}\n`);
+    write(`services/${name}/src/index.ts`, 'export const value = 0;\n');
+  }
+  write(
+    'scripts/affected-workspaces.mjs',
+    readFileSync(fileURLToPath(new URL('./affected-workspaces.mjs', import.meta.url)))
+  );
+  git(upstream, 'add', '.');
+  git(upstream, 'commit', '-qm', 'base');
+  const baseSha = git(upstream, 'rev-parse', 'HEAD');
+  git(upstream, 'branch', 'base-ref', baseSha);
+  write('services/alpha/src/one.ts', 'export const one = 1;\n');
+  git(upstream, 'add', '.');
+  git(upstream, 'commit', '-qm', 'one');
+  write('services/alpha/src/two.ts', 'export const two = 2;\n');
+  git(upstream, 'add', '.');
+  git(upstream, 'commit', '-qm', 'two');
+  git(upstream, 'checkout', '-q', '-b', 'lockfile-change', baseSha);
+  write('pnpm-lock.yaml', "lockfileVersion: '9.0'\n");
+  git(upstream, 'add', '.');
+  git(upstream, 'commit', '-qm', 'lockfile');
+  git(upstream, 'checkout', '-q', 'main');
+
+  const clone = (name, branch) => {
+    const directory = join(root, name);
+    execFileSync(
+      'git',
+      [
+        'clone',
+        '-q',
+        '--filter=blob:none',
+        '--depth=1',
+        '--branch',
+        branch,
+        `file://${upstream}`,
+        directory,
+      ],
+      { encoding: 'utf8' }
+    );
+    return directory;
+  };
+  const outputs = join(root, 'outputs');
+  mkdirSync(outputs);
+  let outputIndex = 0;
+  const runStep = (name, cwd, sha) => {
+    const step = workers.jobs['detect-changes'].steps.find(candidate => candidate.name === name);
+    const output = join(outputs, `${name.replace(/\W+/g, '-')}-${outputIndex++}`);
+    writeFileSync(output, '');
+    const result = spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', step.run], {
+      cwd,
+      encoding: 'utf8',
+      env: { ...process.env, BASE_SHA: sha, GITHUB_OUTPUT: output, PWD: cwd },
+    });
+    const written = Object.fromEntries(
+      readFileSync(output, 'utf8')
+        .split('\n')
+        .filter(Boolean)
+        .map(line => {
+          const separator = line.indexOf('=');
+          return [line.slice(0, separator), line.slice(separator + 1)];
+        })
+    );
+    return { ...result, outputs: written };
+  };
+
+  // A multi-commit non-lockfile change on a shallow checkout: the base commit is
+  // fetched on demand and no install runs. affected-workspaces.mjs must run
+  // without node_modules (js-yaml) because no dependency input changed.
+  const shallow = clone('shallow', 'main');
+  assert.notEqual(
+    spawnSync('git', ['cat-file', '-e', `${baseSha}^{commit}`], {
+      cwd: shallow,
+      env: { ...process.env, GIT_NO_LAZY_FETCH: '1' },
+    }).status,
+    0,
+    'the shallow partial clone starts without the base commit'
+  );
+  const resolveStep = runStep('Resolve base commit and dependency inputs', shallow, baseSha);
+  assert.equal(resolveStep.status, 0, resolveStep.stderr);
+  assert.equal(resolveStep.outputs.base_valid, 'true', resolveStep.stderr);
+  assert.equal(resolveStep.outputs.needs_install, 'false');
+  assert.notEqual(
+    spawnSync('git', ['cat-file', '-e', `${preBaseSha}^{commit}`], {
+      cwd: shallow,
+      env: { ...process.env, GIT_NO_LAZY_FETCH: '1' },
+    }).status,
+    0,
+    'base resolution must stay shallow (--depth=1) and never lazily download ancestor commits'
+  );
+  assert.ok(!existsSync(join(shallow, 'node_modules')), 'the fixture has no node_modules');
+  const affected = spawnSync('node', ['scripts/affected-workspaces.mjs', baseSha], {
+    cwd: shallow,
+    encoding: 'utf8',
+  });
+  assert.equal(affected.status, 0, affected.stderr);
+  const selection = JSON.parse(affected.stdout);
+  assert.equal(selection.full, false, affected.stdout);
+  assert.ok(selection.deploy_dirs.includes('services/alpha'), affected.stdout);
+  assert.ok(!selection.deploy_dirs.includes('services/beta'), affected.stdout);
+  const matrix = runStep('Find changed workers', shallow, baseSha);
+  assert.equal(matrix.status, 0, matrix.stderr);
+  assert.deepEqual(JSON.parse(matrix.outputs.matrix), ['services/alpha']);
+
+  // A lockfile change requires the root install that provides js-yaml.
+  const lockfile = clone('lockfile', 'lockfile-change');
+  const lockfileStep = runStep('Resolve base commit and dependency inputs', lockfile, baseSha);
+  assert.equal(lockfileStep.status, 0, lockfileStep.stderr);
+  assert.equal(lockfileStep.outputs.base_valid, 'true', lockfileStep.stderr);
+  assert.equal(lockfileStep.outputs.needs_install, 'true');
+
+  // Missing or invalid base fails closed: install stays on and every deployable
+  // Worker is selected.
+  for (const invalid of ['', 'not-a-sha']) {
+    const missing = runStep('Resolve base commit and dependency inputs', shallow, invalid);
+    assert.equal(missing.status, 0, missing.stderr);
+    assert.equal(missing.outputs.base_valid, 'false');
+    assert.equal(missing.outputs.needs_install, 'true');
+  }
+  const fallback = runStep('Find changed workers', shallow, '');
+  assert.equal(fallback.status, 0, fallback.stderr);
+  assert.deepEqual(JSON.parse(fallback.outputs.matrix), ['services/alpha', 'services/beta']);
+});
+
 test('successful main CI selects the tested deployment SHA', () => {
   const check = gate.jobs.check.steps.find(step => step.id === 'changes');
   assert.match(check.run, /find_latest_successful_main_push\(\)/);
-  assert.match(check.run, /actions\/workflows\/\$workflow_file\/runs\?per_page=100&page=\$page/);
   assert.match(
     check.run,
-    /sort_by\(\.created_at\) \| reverse \| \.\[\] \| select\(\.head_branch == "main" and \.event == "push" and \.status == "completed" and \.conclusion == "success"\)/
+    /local args=\(--repo "\$GITHUB_REPOSITORY" --workflow "\$workflow_file"\)/
   );
-  assert.match(check.run, /find_latest_successful_main_push ci\.yml HEAD/);
+  const nativeCheckRequireRe =
+    /if \[ "\$workflow_file" = "ci\.yml" \]; then\s+args\+=\(--check-name kwf\/ci\)\s+if \[ "\$\{CI_LEGACY_GHA_SHARDS:-\}" != "true" \]; then args\+=\(--require-check-name\); fi\s+fi/;
+  assert.match(check.run, nativeCheckRequireRe);
+  assert.equal(
+    check.env.CI_LEGACY_GHA_SHARDS,
+    '${{ vars.CI_LEGACY_GHA_SHARDS }}',
+    'the deploy gate passes the legacy-shard rollback switch to the selector'
+  );
+  assert.match(check.run, /node scripts\/ci\/find-green-main-sha\.mjs "\$\{args\[@\]\}"/);
+  const workersSelect = workers.jobs['admit-manual'].steps.find(step => step.id === 'select');
+  assert.ok(workersSelect, 'deploy-workers.yml admit-manual has a select step');
+  assert.match(workersSelect.run, nativeCheckRequireRe);
+  assert.equal(
+    workersSelect.env.CI_LEGACY_GHA_SHARDS,
+    '${{ vars.CI_LEGACY_GHA_SHARDS }}',
+    'deploy-workers.yml admit-manual passes the legacy-shard rollback switch to the selector'
+  );
+  assert.match(workersSelect.run, /node scripts\/ci\/find-green-main-sha\.mjs "\$\{args\[@\]\}"/);
+  const selector = readFileSync(findGreenMainShaScript, 'utf8');
+  assert.match(selector, /per_page=100&page=\$\{page\}/);
+  assert.match(selector, /head_branch === 'main'/);
+  assert.match(selector, /KWF_PUBLISHER_APP_ID = 6230287/);
+  assert.match(selector, /maxBuffer: MAX_GH_BUFFER/);
+  assert.match(selector, /head_sha=\$\{sha\}&event=push&per_page=100/);
+  assert.match(
+    check.run,
+    /if \[ "\$\{GITHUB_EVENT_NAME:-\}" = schedule \]; then\s+candidate_ref=refs\/remotes\/origin\/main/
+  );
+  assert.match(check.run, /find_latest_successful_main_push ci\.yml "\$candidate_ref"/);
   assert.match(check.run, /find_latest_successful_main_push "\$WORKFLOW_FILE"/);
-  assert.match(check.run, /\[ "\$run_count" -lt 100 \]/);
   assert.doesNotMatch(check.run, /gh run list/);
   assert.doesNotMatch(check.run, /--branch main/);
   assert.doesNotMatch(check.run, /--event push/);
   assert.doesNotMatch(check.run, /--status success/);
-  assert.match(check.run, /git merge-base --is-ancestor "\$sha" "\$ancestor_ref"/);
   assert.match(check.run, /git hash-object -t tree \/dev\/null/);
   assert.match(check.run, /git merge-base --is-ancestor "\$base_sha" "\$target_sha"/);
   const predicate = check.run.replace(/\\\n\s*/g, ' ');
@@ -1260,8 +1752,31 @@ test('deploy gate replaces the success-only lookup outside legacy modes and rech
   assert.equal(check.env.DEPLOY_GATE_PATH, '${{ steps.deploy_gate_mode.outputs.gate }}');
   assert.match(
     check.run,
-    /if \[ "\$DEPLOY_GATE_PATH" = legacy \]; then\s+if ! target_sha=\$\(find_latest_successful_main_push ci\.yml HEAD\)/
+    /if \[ "\$DEPLOY_GATE_PATH" = legacy \]; then\s+candidate_ref=HEAD\s+if \[ "\$\{GITHUB_EVENT_NAME:-\}" = schedule \]; then\s+candidate_ref=refs\/remotes\/origin\/main\s+fi\s+if ! target_sha=\$\(find_latest_successful_main_push ci\.yml "\$candidate_ref"\)/
   );
+  const refresh = gate.jobs.check.steps.find(
+    step => step.name === 'Refresh main for a queued scheduled tick'
+  );
+  assert.ok(refresh, 'scheduled legacy ticks refresh origin/main before selection');
+  assert.equal(
+    evaluateExpression(refresh.if, {
+      github: { event_name: 'schedule' },
+      steps: { deploy_gate_mode: { outputs: { gate: 'legacy' } } },
+    }),
+    true
+  );
+  assert.equal(
+    evaluateExpression(refresh.if, {
+      github: { event_name: 'workflow_dispatch' },
+      steps: { deploy_gate_mode: { outputs: { gate: 'legacy' } } },
+    }),
+    false
+  );
+  assert.match(
+    refresh.run,
+    /git fetch --no-tags --filter=blob:none origin main:refs\/remotes\/origin\/main/
+  );
+  assert.ok(gate.jobs.check.steps.indexOf(refresh) < gate.jobs.check.steps.indexOf(check));
   assert.equal(
     gate.on.workflow_call.outputs.admission.value,
     '${{ jobs.check.outputs.admission }}'
@@ -1375,7 +1890,7 @@ test('deploy gate reads only Actions and contents before any candidate checkout 
     assert.deepEqual(
       job.permissions,
       manual
-        ? { actions: 'read', contents: 'read' }
+        ? { actions: 'read', checks: 'read', contents: 'read' }
         : { actions: 'read', contents: 'read', 'id-token': 'write' }
     );
     const steps = job.steps.filter(
@@ -1442,6 +1957,7 @@ test('quiet scheduled entries leave all production and mobile consumers skipped'
       const run = evaluateJobCondition(job.if.replace(/^\$\{\{|\}\}$/g, ''), {
         needs: dependencies,
         cancelled: false,
+        failure: false,
         vars: { BYOC_PROXY_RELEASE_ENABLED: 'true', ENV_SYNC_VERCEL_OIDC_POLICY_ID: 'configured' },
         github: { repository: 'Kilo-Org/cloud', ref: 'refs/heads/main', event_name: 'schedule' },
       });
@@ -1496,7 +2012,7 @@ test('scheduled entry skips explicit holds; manual entry skips only no-new-admit
             '-c',
             `
         sleep(){ :; }
-        git(){ case "$1" in hash-object) echo empty;;diff) return 1;;esac;return 0; }
+        git(){ case "$1" in hash-object) echo empty;; diff) [[ " $* " == *" .github "* ]] && return 0; return 1;; esac; return 0; }
         gh(){ if [[ "$2" = */statuses* ]];then echo success;else printf '1\\t%s\\n' "$BASE";fi; }
         node(){
           if [[ "$1" == -e ]]; then echo false;return;fi
@@ -1718,7 +2234,7 @@ function withReleaseReplay(replay) {
       const selector = gate.jobs.check.steps.find(step => step.id === 'changes');
       const result = run(
         `sleep(){ :; }
-        git(){ case "$1" in hash-object) echo empty;;diff) return 1;;esac;return 0; }
+        git(){ case "$1" in hash-object) echo empty;; diff) [[ " $* " == *" .github "* ]] && return 0; return 1;; esac; return 0; }
         gh(){ if [[ "$2" = */statuses* ]];then echo success;else printf '1\\t%s\\n' '${other}';fi; }
         node(){ if [[ "$1" == -e ]];then echo true;else command node "$@";fi; }
         ${selector.run}`,
@@ -2754,8 +3270,6 @@ const releaseOrigins = {
   'deploy-github-egress': 'build',
   'kilo-app-release': 'check-changes',
   'extension-store-release': 'build-artifacts',
-  'infra-apply': 'apply',
-  'infra-self-serve-apply': 'create',
 };
 
 test('release origin issuers exist and every selecting or issuing job can read Actions', () => {
@@ -3071,126 +3585,6 @@ test('identical inputs gate admission on the trusted comparison before emitting 
   });
 });
 
-const infraInputs = [
-  'infra/',
-  'scripts/ci/',
-  '.nvmrc',
-  '.github/actions/require-deploy-gate/',
-  '.github/actions/vercel-oidc-token/',
-  '.github/workflows/infra-apply.yml',
-  'services/sts/policy/ci-infra-cloud-apply.yaml',
-];
-const selfServeInputs = readFileSync(
-  new URL('../infra/scripts/plan-self-serve.sh', import.meta.url),
-  'utf8'
-)
-  .match(/git diff --quiet "\$GITHUB_SHA" FETCH_HEAD -- ([^;]+);/)[1]
-  .split(/\s+(?:\\\s+)?/);
-
-function configurationCases(file, roots, prerequisite, inputs) {
-  const job = workflow(file).jobs[releaseOrigins[file]];
-  const [entry, continuation] = gatePairs(job);
-  const files = roots.map(root => (root.endsWith('/') ? `${root}fixture` : root));
-  const context = {
-    inputs,
-    github: { event_name: 'workflow_dispatch', run_attempt: '2' },
-    vars: { CI_DEPLOY_GATE: 'enforce' },
-    steps: { deploy_gate_mode: { outputs: { gate: 'on' } } },
-    needs: { [prerequisite]: { outputs: { attempt: '2' } } },
-  };
-  const enabled = step => evaluateExpression(step.if.slice(3, -2), context);
-  const run = async options => {
-    await withGateCheckout(fixture => {
-      const replay = releaseReplay(fixture);
-      const dispatch = options.plan ? { ...context, inputs: { mode: 'plan' } } : context;
-      for (const step of [entry.checkout, entry.require])
-        assert.equal(evaluateExpression(step.if.slice(3, -2), dispatch), true);
-      const { select, paths, 'no-baseline': policy } = entry.require.with;
-      const result = replay({
-        workflow: file,
-        inputs: { select, paths, 'no-baseline': policy },
-        tree: { files, changed: options.changed },
-        verdicts: options.verdicts,
-        env: { READER_REASON: options.reason },
-      });
-      assert.deepEqual(result.calls, Array(options.verdicts?.length ?? 1).fill(['latest']));
-      if (options.reason) {
-        assert.notEqual(result.status, 0);
-        assert.ok(result.stderr.includes(options.reason));
-      } else if (options.changed) {
-        assert.equal(result.status, 1, result.stderr);
-        for (const text of [result.head, result.parent, ...options.changed])
-          assert.ok(result.stderr.includes(text), text);
-      } else {
-        assert.equal(result.status, 0, result.stderr);
-        assert.ok(result.summary.includes(result.head) && result.summary.includes(result.parent));
-        assert.deepEqual(paths.trim().split('\n'), roots);
-        if (options.plan) {
-          for (const step of [continuation.checkout, continuation.require])
-            assert.equal(evaluateExpression(step.if.slice(3, -2), dispatch), false);
-          assert.equal(job.steps[stepIndex(job, 'Plan and report')].if, undefined);
-          const apply = job.steps[stepIndex(job, 'Apply plan')];
-          assert.equal(evaluateExpression(apply.if, dispatch), false);
-          return;
-        }
-        if (!continuation) return;
-        const values = { steps: { [entry.require.id]: { outputs: result.outputs } } };
-        const args = { select: continuation.require.with.select };
-        for (const name of ['sha', 'bound-sha', 'admission'])
-          args[name] = evaluateExpression(continuation.require.with[name].slice(3, -2), values);
-        const next = replay({ workflow: file, inputs: args, tree: { files }, verdicts: '1' });
-        assert.equal(next.status, 0, next.stderr);
-        assert.deepEqual(next.calls, []);
-        const stale = replay({
-          workflow: file,
-          inputs: args,
-          tree: { files },
-          env: { GITHUB_RUN_ATTEMPT: '3' },
-        });
-        assert.notEqual(stale.status, 0);
-        assert.deepEqual(stale.calls, []);
-      }
-    });
-  };
-  if (file === 'infra-apply') {
-    test('infra-apply plan proceeds on identical inputs without applying', () =>
-      run({ plan: true }));
-    test('infra-apply plan refuses changed plan code before credentials', async () => {
-      const firstCredential = job.steps.findIndex(
-        step => step.uses?.includes('/auth@') || step.id === 'sts' || step.id === 'vercel_oidc'
-      );
-      assert.ok(entry.requireIndex < firstCredential);
-      await run({ plan: true, changed: ['infra/scripts/plan-report.mjs'] });
-    });
-  }
-  test(`${file} identical inputs allow outside changes and report both commits`, () => run({}));
-  test(`${file} refuses changed inputs before credentials`, async () => {
-    const credential = job.steps.findIndex(
-      step => step.uses?.includes('/auth@') || step.uses?.endsWith('/sts-db-lease')
-    );
-    assert.ok(entry.requireIndex < credential);
-    for (const path of files) await run({ changed: [path] });
-  });
-  test(`${file} refuses an exhausted admission window`, () =>
-    run({ verdicts: '222', reason: 'deploy-window-exhausted' }));
-  test(`${file} refuses reader timeout`, () => run({ verdicts: '222', reason: 'reader-timeout' }));
-  if (!prerequisite) return;
-  test(`${file} refuses inherited attempts before reading`, () => {
-    const index = stepIndex(job, 'Require this apply attempt');
-    assert.ok(index >= 0 && index < entry.checkoutIndex);
-    const guard = job.steps[index];
-    assert.equal(enabled(guard), false);
-    for (const attempt of ['1', '']) {
-      const stale = { ...context, needs: { [prerequisite]: { outputs: { attempt } } } };
-      assert.equal(evaluateExpression(guard.if.slice(3, -2), stale), true);
-    }
-    assert.equal(spawnSync('bash', ['-c', guard.run]).status, 1);
-  });
-}
-
-configurationCases('infra-apply', infraInputs, null, { mode: 'apply' });
-configurationCases('infra-self-serve-apply', selfServeInputs, 'plan', { action: 'create' });
-
 // Remaining production consumers of the deploy gate. Each row pins one gate
 // pair (trusted side checkout + require) ahead of the first credential mint or
 // mutation in its job, admitting the same SHA expression the deploy then uses.
@@ -3244,6 +3638,13 @@ function assertGatePair(pair, { file, sha, extraIf = '' }) {
   assert.equal(pair.checkout['continue-on-error'], undefined);
   assert.equal(pair.require['continue-on-error'], undefined);
   assert.equal(pair.checkout.with['persist-credentials'], false);
+  assert.equal(pair.checkout.with['sparse-checkout-cone-mode'], false);
+  assert.deepEqual(pair.checkout.with['sparse-checkout'].trim().split('\n'), [
+    '/.github/actions/require-deploy-gate/',
+    '/scripts/ci/deploy-candidate.mjs',
+    '/scripts/ci/deploy-identical-inputs.mjs',
+    '/scripts/ci/deploy-hold.jq',
+  ]);
   assert.equal(pair.require.uses, './.deploy-gate-trusted/.github/actions/require-deploy-gate');
   assert.equal(pair.require.with.sha, sha);
   if (sha === '${{ steps.entry.outputs.source-sha }}') {
@@ -3305,7 +3706,7 @@ function stepIndex(job, name) {
 const exemptions = {
   'cancel-destroyed-merge-group/cancel': 'Cancels obsolete merge queue runs',
   'codeql/analyze': 'Uploads security analysis results',
-  'infra-apply/notify': 'Reports drift without applying changes',
+
   'kilo-mcp-catalog-publish/comment-on-fork': 'Comments on a fork pull request',
   'notify-main-failure/notify': 'Sends main failure notifications',
   'notify-production-deploy-failure/notify': 'Sends deployment failure notifications',
@@ -3361,8 +3762,7 @@ const exemptions = {
   'extension-store-release/bump-version': 'Post-release branch, PR or annotation only',
   'extension-store-release/open-pr': 'Post-release branch, PR or annotation only',
   'extension-store-release/annotate-release': 'Post-release branch, PR or annotation only',
-  'infra-apply/drift': 'Read-only drift detection',
-  'infra-self-serve-apply/plan': 'Produces a plan only',
+
   'kilo-app-changelog-history/rewrite': 'Changelog PR only',
   'kilo-app-changelog-history/open-pr': 'Changelog PR only',
   'kilo-app-release/changelog': 'Post-release changelog, PR or annotation only',
@@ -3538,7 +3938,7 @@ function needsAdmission(job, doc) {
         line
           .replace(/(^|\s)#.*/, '')
           .split(/&&|\|\||;/)
-          .some(command => mutation.test(command) && !/--dry-run(?:\s|$)/.test(command))
+          .some(command => command.match(mutation) && !/--dry-run(?:\s|$)/.test(command))
       )
   );
 }
@@ -3637,7 +4037,16 @@ test('every privileged workflow job admits its source or has a current exemption
         assert.equal(pair.checkout.with.ref, '${{ github.sha }}');
         assert.equal(pair.checkout.with.path, '.deploy-gate-trusted');
         assert.equal(pair.checkout.with['persist-credentials'], false);
-        assert.equal(pair.checkout.with['sparse-checkout'], '.github/actions/require-deploy-gate');
+        assert.equal(pair.checkout.with['fetch-depth'], 0);
+        assert.equal(pair.checkout.with.filter, 'blob:none');
+        assert.equal(pair.checkout.with['sparse-checkout-cone-mode'], false);
+        assert.equal(
+          pair.checkout.with['sparse-checkout'],
+          '/.github/actions/require-deploy-gate/\n' +
+            '/scripts/ci/deploy-candidate.mjs\n' +
+            '/scripts/ci/deploy-identical-inputs.mjs\n' +
+            '/scripts/ci/deploy-hold.jq\n'
+        );
         assert.equal(pair.checkout.if, DEPLOY_GATE_NONLEGACY_IF);
         assert.equal(pair.require.if, pair.checkout.if);
         assert.equal(pair.require['continue-on-error'], undefined);
@@ -3662,15 +4071,9 @@ test('every privileged workflow job admits its source or has a current exemption
             assert.equal(pair.require.with['scheduled-entry'], undefined, key);
           assertGatePair(
             pair,
-            ['infra-apply/apply', 'infra-self-serve-apply/create'].includes(key) && index === 1
-              ? {
-                  ...row,
-                  sha: '${{ steps.entry.outputs.source-sha }}',
-                  extraIf: key === 'infra-apply/apply' ? " && inputs.mode == 'apply'" : '',
-                }
-              : key === 'kilo-mcp-catalog/catalog-index-sts' && index === 1
-                ? { ...row, extraIf: " && steps.index_gate.outputs.needs_upsert == 'true'" }
-                : row
+            key === 'kilo-mcp-catalog/catalog-index-sts' && index === 1
+              ? { ...row, extraIf: " && steps.index_gate.outputs.needs_upsert == 'true'" }
+              : row
           );
         }
         const exception = {
@@ -3689,7 +4092,6 @@ test('every privileged workflow job admits its source or has a current exemption
             assert.ok(
               [
                 'Classify deploy gate mode',
-                ...(key === 'infra-self-serve-apply/create' ? ['Require this apply attempt'] : []),
                 ...([
                   'deploy-production/db-gate',
                   'deploy-production/deploy-github-app-relay',
@@ -3833,13 +4235,7 @@ function admissionRows() {
       " && github.ref == 'refs/heads/main'",
     ],
     ['extension-store-release', 'release', '${{ github.sha }}', 'Mint the release tag token', ''],
-    [
-      'infra-self-serve-apply',
-      'create',
-      '${{ github.sha }}',
-      'Mint 15-minute Cloudflare token from STS',
-      '',
-    ],
+
     [
       'byoc-proxy-release',
       'release',
@@ -3886,13 +4282,6 @@ function admissionRows() {
     '${{ inputs.source_sha || github.sha }}',
     'Get a runtime token from STS',
     " && inputs.pinned_version_id == ''",
-  ]);
-  rows.push([
-    'infra-apply',
-    'apply',
-    '${{ github.sha }}',
-    'Authenticate to Google Cloud (GCS state)',
-    '',
   ]);
 
   rows.push(
@@ -4267,7 +4656,7 @@ test('pinned Worker recovery is independent of main health', () => {
   assert.equal(evaluateExpression(expr, { ...on, inputs: { pinned_version_id: '' } }), true);
 });
 
-test('app release re-admits before submission; privileged plans require entry admission', () => {
+test('app release re-admits before submission', () => {
   const submit = workflow('kilo-app-release').jobs['build-and-submit'];
   const pairs = gatePairs(submit);
   assert.equal(pairs.length, 2);
@@ -4277,32 +4666,6 @@ test('app release re-admits before submission; privileged plans require entry ad
   assert.ok(pairs[1].requireIndex < stepIndex(submit, 'Submit iOS'));
   assert.ok(pairs[1].requireIndex < stepIndex(submit, 'Submit Android'));
   assert.ok(pairs[1].requireIndex < stepIndex(submit, 'Tag release'));
-  const infra = workflow('infra-apply');
-  assert.equal(gatePairs(infra.jobs.drift).length, 0);
-  assert.equal(classifySteps(infra.jobs.drift).length, 0);
-  for (const job of [infra.jobs.apply, workflow('infra-self-serve-apply').jobs.create]) {
-    const [initial, fresh] = gatePairs(job);
-    assertGatePair(fresh, {
-      sha: '${{ steps.entry.outputs.source-sha }}',
-      extraIf: job === infra.jobs.apply ? " && inputs.mode == 'apply'" : '',
-    });
-    assert.ok(fresh.checkoutIndex > initial.requireIndex);
-    const [exchange, apply] =
-      job === infra.jobs.apply
-        ? ['Exchange the GitHub OIDC token for a Vercel apply token', 'Apply plan']
-        : ['Mint 15-minute Cloudflare token from STS', 'Apply the checked plan'];
-    assert.equal(stepIndex(job, exchange), fresh.requireIndex + 1);
-    assert.equal(stepIndex(job, apply), fresh.requireIndex + 2);
-  }
-  const applyExpr = gatePairs(infra.jobs.apply)[0].require.if.replace(/^\$\{\{|\}\}$/g, '');
-  const ctx = gate => ({
-    steps: { deploy_gate_mode: { outputs: { gate } } },
-    inputs: { mode: 'apply' },
-  });
-  assert.equal(evaluateExpression(applyExpr, { ...ctx('on'), inputs: { mode: 'plan' } }), true);
-  assert.equal(evaluateExpression(applyExpr, ctx('on')), true);
-  assert.equal(evaluateExpression(applyExpr, ctx('legacy')), false);
-  assert.equal(gatePairs(workflow('infra-self-serve-apply').jobs.plan).length, 0);
 });
 
 // A skipped transitive dependency suppresses a job without a status function,
@@ -4590,7 +4953,7 @@ test('legacy differential: execute each consumer classifier and evaluate both st
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
-  assert.equal(evaluated, 460);
+  assert.equal(evaluated, 420);
 });
 
 test('web promotion waits for a completed or deliberately skipped gateway rollout', () => {
@@ -4886,8 +5249,8 @@ test('a Vercel app stages only when its own build inputs changed', () => {
   // The Vercel OIDC exchange is the only token source: the workflow declares no secret.
   assert.equal(appGate.on.workflow_call.secrets, undefined);
   for (const [job, expectedRunner] of [
-    ['verify', 'blacksmith-2vcpu-ubuntu-2404'],
-    ['decide', "${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}"],
+    ['verify', kwfMainEventsFastRunner(defaultFallback)],
+    ['decide', "${{ vars.RUNNER_LARGE_LABEL || 'ubuntu-latest' }}"],
   ]) {
     assert.equal(appGate.jobs[job]['timeout-minutes'], 8);
     assert.equal(appGate.jobs[job]['runs-on'], expectedRunner);
@@ -5353,6 +5716,10 @@ test('sync-env-vars manages GitHub repo variables from manifest with no protecte
     const setupPnpmStep = steps.find(step => step.name === 'Setup pnpm');
     assert.ok(setupPnpmStep?.run, `${name} must bootstrap pnpm via shell step`);
     assert.match(setupPnpmStep.run, /"\$pkg_mgr" != pnpm@\*/);
+    if (name === 'validate-env-vars') {
+      assert.match(setupPnpmStep.run, /export COREPACK_HOME="\$\{RUNNER_TEMP\}\/corepack"/);
+      assert.match(setupPnpmStep.run, /mkdir -p "\$COREPACK_HOME"/);
+    }
   }
   const declaredValidateInputs = new Set(Object.keys(validateWf.on.workflow_call.inputs));
   for (const key of Object.keys(syncWf.jobs.validate.with)) {
@@ -5496,6 +5863,93 @@ test('sync-env-vars manages GitHub repo variables from manifest with no protecte
   );
 });
 
+test('env validation workflows sparse-checkout only the manifests and engine files they read', () => {
+  const syncWf = workflow('sync-env-vars');
+  const detectJob = syncWf.jobs['detect-manifest'];
+  const detectCheckouts = detectJob.steps.filter(step =>
+    String(step.uses ?? '').includes('/checkout@')
+  );
+  assert.equal(detectCheckouts.length, 1);
+  const detectCheckout = detectCheckouts[0];
+  assert.equal(detectCheckout.uses, blacksmithCheckout);
+  assert.deepEqual(detectCheckout.with, {
+    'persist-credentials': false,
+    filter: 'blob:none',
+    'sparse-checkout-cone-mode': false,
+    'sparse-checkout': '/config/env\n/config/env/\n',
+  });
+  const detectScript = detectJob.steps.find(
+    step => step.name === 'Detect config/env manifest files'
+  ).run;
+  assert.match(detectScript, /\[ -d config\/env \]/);
+  assert.match(detectScript, /-name '\*\.yaml' -o -name '\*\.yml'/);
+  assert.match(detectScript, /has_manifest=true/);
+  assert.match(detectScript, /has_manifest=false/);
+
+  const validateWf = workflow('validate-env-vars');
+  const validateSteps = validateWf.jobs.validate.steps;
+  const engineCheckout = validateSteps.find(
+    step => step.name === 'Checkout trusted env-config engine'
+  );
+  const targetCheckout = validateSteps.find(
+    step => step.name === 'Checkout target repository as data'
+  );
+  assert.ok(engineCheckout, 'validate-env-vars must check out the trusted engine');
+  assert.ok(targetCheckout, 'validate-env-vars must check out the target repository as data');
+  assert.equal(engineCheckout.uses, blacksmithCheckout);
+  assert.deepEqual(engineCheckout.with, {
+    repository: 'Kilo-Org/cloud',
+    ref: '${{ inputs.engine_ref }}',
+    path: 'engine',
+    'fetch-depth': 1,
+    'persist-credentials': false,
+    filter: 'blob:none',
+    'sparse-checkout-cone-mode': false,
+    'sparse-checkout':
+      [
+        '/.nvmrc',
+        '/package.json',
+        '/pnpm-lock.yaml',
+        '/pnpm-workspace.yaml',
+        '/patches/',
+        '/packages/env-config/',
+        '/services/sts/policy/',
+        '/**/package.json',
+      ].join('\n') + '\n',
+  });
+  assert.match(
+    engineCheckout.with['sparse-checkout'],
+    /^\/services\/sts\/policy\/$/m,
+    'trusted engine must include every STS policy file for the secret-leak guard'
+  );
+  assert.match(
+    engineCheckout.with['sparse-checkout'],
+    /^\/\*\*\/package\.json$/m,
+    'pnpm frozen-lockfile install must see every workspace package manifest'
+  );
+  assert.equal(targetCheckout.uses, blacksmithCheckout);
+  assert.deepEqual(targetCheckout.with, {
+    ref: '${{ inputs.source_sha || github.sha }}',
+    path: 'target-repo',
+    'fetch-depth': 1,
+    'persist-credentials': false,
+    filter: 'blob:none',
+    'sparse-checkout-cone-mode': false,
+    'sparse-checkout':
+      [
+        '/${{ inputs.manifest_path }}',
+        '/${{ inputs.manifest_path }}/',
+        "${{ inputs.docs_path != '' && format('/{0}', inputs.docs_path) || '' }}",
+        '/**/wrangler*.jsonc',
+        '/wrangler*.jsonc',
+        '/**/wrangler*.json',
+        '/wrangler*.json',
+        '/**/wrangler*.toml',
+        '/wrangler*.toml',
+      ].join('\n') + '\n',
+  });
+});
+
 test('reconcile-env-vars source_sha provenance step refuses non-main commits and accepts main ancestors', t => {
   const reconcileWf = workflow('reconcile-env-vars');
   const provenanceStep = reconcileWf.jobs.reconcile.steps.find(
@@ -5559,6 +6013,160 @@ test('reconcile-env-vars source_sha provenance step refuses non-main commits and
   git('checkout', '-q', mainOld);
   const okResult = runProvenance(mainOld);
   assert.equal(okResult.status, 0, okResult.stderr);
+});
+
+test('reconcile-env-vars skips a superseded automatic push apply and still fails closed on errors', t => {
+  const reconcileWf = workflow('reconcile-env-vars');
+  const steps = reconcileWf.jobs.reconcile.steps;
+  const freshnessIndex = steps.findIndex(s => s.id === 'freshness');
+  assert.ok(freshnessIndex >= 0, 'freshness step must exist');
+  const freshness = steps[freshnessIndex];
+  assert.equal(freshness.if, "inputs.mode == 'apply' && github.event_name == 'push'");
+  // Every step after freshness that could mint OIDC or apply must skip on supersession.
+  for (const step of steps.slice(freshnessIndex + 1)) {
+    assert.match(
+      String(step.if),
+      /steps\.freshness\.outputs\.superseded != 'true'/,
+      `${step.name ?? step.uses}: must skip a superseded automatic apply`
+    );
+  }
+
+  const dir = mkdtempSync(join(tmpdir(), 'reconcile-freshness-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const remote = join(dir, 'remote.git');
+  const repo = join(dir, 'target-repo');
+  execFileSync('git', ['init', '-q', '--bare', remote]);
+  execFileSync('git', ['-C', remote, 'config', 'uploadpack.allowfilter', 'true']);
+  execFileSync('git', ['clone', '-q', remote, repo]);
+  const git = (...args) =>
+    execFileSync('git', ['-C', repo, ...args], {
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        GIT_AUTHOR_NAME: 'Test',
+        GIT_AUTHOR_EMAIL: 'test@example.invalid',
+        GIT_COMMITTER_NAME: 'Test',
+        GIT_COMMITTER_EMAIL: 'test@example.invalid',
+      },
+    }).trim();
+  git('checkout', '-qb', 'main');
+  mkdirSync(join(repo, 'config/env'), { recursive: true });
+  writeFileSync(join(repo, 'config/env/manifest.yaml'), 'v1\n');
+  writeFileSync(join(repo, 'README.md'), 'one\n');
+  git('add', '-A');
+  git('commit', '-qm', 'main 1');
+  const target = git('rev-parse', 'HEAD');
+  writeFileSync(join(repo, 'README.md'), 'two\n');
+  git('add', '-A');
+  git('commit', '-qm', 'docs only');
+  const docsOnly = git('rev-parse', 'HEAD');
+  writeFileSync(join(repo, 'config/env/manifest.yaml'), 'v2\n');
+  git('add', '-A');
+  git('commit', '-qm', 'manifest change');
+  const manifestMoved = git('rev-parse', 'HEAD');
+
+  const fetchMain = sha => {
+    git('update-ref', 'refs/remotes/origin/main', sha);
+  };
+  const runFreshness = (targetSha, output) =>
+    spawnSync('bash', ['-eo', 'pipefail', '-c', freshness.run], {
+      cwd: dir,
+      encoding: 'utf8',
+      env: {
+        INPUTS_MODE: 'apply',
+        PATH: process.env.PATH,
+        GITHUB_OUTPUT: output,
+        TARGET_SHA: targetSha,
+        MANIFEST_PATH: 'config/env',
+        SYNC_EAS_BUILD_SECRETS: 'false',
+      },
+    });
+
+  // A newer main commit modifying the manifest supersedes the stale push apply:
+  // the step exits 0 with a notice and a superseded output, never an error.
+  fetchMain(manifestMoved);
+  const supersededOut = join(dir, 'out-superseded');
+  writeFileSync(supersededOut, '');
+  const supersededResult = runFreshness(target, supersededOut);
+  assert.equal(supersededResult.status, 0, supersededResult.stderr);
+  assert.match(supersededResult.stdout, /::notice::Skipping superseded automatic push apply/);
+  assert.equal(readFileSync(supersededOut, 'utf8').trim(), 'superseded=true');
+
+  // A newer main commit outside the manifest keeps the apply runnable.
+  fetchMain(docsOnly);
+  const freshOut = join(dir, 'out-fresh');
+  writeFileSync(freshOut, '');
+  const freshResult = runFreshness(target, freshOut);
+  assert.equal(freshResult.status, 0, freshResult.stderr);
+  assert.equal(readFileSync(freshOut, 'utf8').trim(), '');
+
+  // A push apply at live main needs no freshness check result.
+  fetchMain(target);
+  const liveOut = join(dir, 'out-live');
+  writeFileSync(liveOut, '');
+  const liveResult = runFreshness(target, liveOut);
+  assert.equal(liveResult.status, 0, liveResult.stderr);
+  assert.equal(readFileSync(liveOut, 'utf8').trim(), '');
+
+  // A git error (for example an invalid SHA) still fails closed.
+  fetchMain(manifestMoved);
+  const brokenOut = join(dir, 'out-broken');
+  writeFileSync(brokenOut, '');
+  const brokenResult = runFreshness('f'.repeat(40), brokenOut);
+  assert.notEqual(brokenResult.status, 0);
+  assert.match(brokenResult.stderr, /Could not verify manifest freshness/);
+  assert.equal(readFileSync(brokenOut, 'utf8').trim(), '');
+});
+
+test('reconcile-env-vars checkouts are minimal blobless sparse checkouts of their required inputs', () => {
+  const reconcileWf = workflow('reconcile-env-vars');
+  const prepareSteps = reconcileWf.jobs['prepare-engine'].steps;
+  const engineCheckout = prepareSteps.find(step => step.name === 'Checkout engine at pinned SHA');
+  assert.ok(engineCheckout, 'prepare-engine must check out the pinned engine');
+  assert.equal(engineCheckout.uses, blacksmithCheckout);
+  assert.equal(engineCheckout.with.repository, 'Kilo-Org/cloud');
+  assert.equal(engineCheckout.with.ref, '${{ inputs.engine_ref }}');
+  assert.equal(engineCheckout.with.path, 'engine');
+  assert.equal(engineCheckout.with.filter, 'blob:none');
+  assert.equal(engineCheckout.with['persist-credentials'], false);
+  assert.equal(engineCheckout.with['sparse-checkout-cone-mode'], false);
+  const enginePaths = engineCheckout.with['sparse-checkout'].trim().split('\n');
+  assert.deepEqual(enginePaths, [
+    '/.nvmrc',
+    '/package.json',
+    '/pnpm-lock.yaml',
+    '/pnpm-workspace.yaml',
+    '/patches/',
+    '/**/package.json',
+    '/packages/env-config/',
+    '/services/sts/policy/',
+    '/scripts/sync-eas-secrets.mjs',
+  ]);
+  const packRun = prepareSteps.find(step => step.id === 'pack')?.run ?? '';
+  assert.match(packRun, /packages\/env-config/);
+  assert.match(packRun, /services\/sts\/policy/);
+  assert.match(packRun, /scripts\/sync-eas-secrets\.mjs/);
+  assert.ok(
+    enginePaths.includes('/package.json'),
+    'engine checkout must include the packed root manifest'
+  );
+
+  const targetCheckout = reconcileWf.jobs.reconcile.steps.find(
+    step => step.name === 'Checkout target repo manifest (read-only)'
+  );
+  assert.ok(targetCheckout, 'reconcile must check out the target repo manifest');
+  assert.equal(targetCheckout.uses, blacksmithCheckout);
+  assert.equal(targetCheckout.with.ref, '${{ inputs.source_sha || github.sha }}');
+  assert.equal(targetCheckout.with.path, 'target-repo');
+  // Full history and blobless trees are required for the provenance and manifest freshness diffs.
+  assert.equal(targetCheckout.with['fetch-depth'], 0);
+  assert.equal(targetCheckout.with.filter, 'blob:none');
+  assert.equal(targetCheckout.with['persist-credentials'], false);
+  assert.equal(targetCheckout.with['sparse-checkout-cone-mode'], false);
+  assert.deepEqual(targetCheckout.with['sparse-checkout'].trim().split('\n'), [
+    '/${{ inputs.manifest_path }}',
+    '/${{ inputs.manifest_path }}/',
+  ]);
 });
 
 test('a failed sync-vercel-env blocks both Vercel stage jobs and record-deployment', () => {
@@ -6152,6 +6760,7 @@ test('deployment gate only deploys changes since the last complete run', () => {
     created_at: '2026-09-29T20:14:27Z',
   });
   let lastSummary = '';
+  let ghBin = '';
   const runGate = (
     lastSuccessSha,
     ciRuns = pages(['1', runs(successfulMainPush(git('rev-parse', 'HEAD')))]),
@@ -6193,6 +6802,7 @@ test('deployment gate only deploys changes since the last complete run', () => {
         encoding: 'utf8',
         env: {
           ...process.env,
+          PATH: `${ghBin}:${process.env.PATH}`,
           GITHUB_OUTPUT: outputPath,
           GITHUB_STEP_SUMMARY: summaryPath,
           GITHUB_REPOSITORY: 'example/repo',
@@ -6202,6 +6812,7 @@ test('deployment gate only deploys changes since the last complete run', () => {
           FAIL_LOOKUP: failLookup,
           WORKFLOW_FILE: 'deploy-production.yml',
           DEPLOY_GATE_PATH: 'legacy',
+          CI_LEGACY_GHA_SHARDS: 'true',
         },
       }
     );
@@ -6221,6 +6832,27 @@ test('deployment gate only deploys changes since the last complete run', () => {
 
   try {
     git('init', '-q');
+    installFindGreenMainSha(directory);
+    ghBin = installGhStub(
+      directory,
+      `if [ "$1" != api ]; then exit 1; fi
+url="$2"
+page="\${url##*page=}"
+case "$url" in
+  *'actions/workflows/ci.yml/runs?per_page=100&page='*)
+    if [ "\${FAIL_LOOKUP:-}" = "ci:$page" ]; then exit 1; fi
+    jq -c --arg page "$page" '.[$page]' <<< "$CI_RUNS"
+    ;;
+  *'actions/workflows/'*'/runs?per_page=100&page='*)
+    if [ "\${FAIL_LOOKUP:-}" = "legacy:$page" ]; then exit 1; fi
+    jq -c --arg page "$page" '.[$page]' <<< "$LEGACY_RUNS"
+    ;;
+  *'/check-runs?'*)
+    printf '{"check_runs":[]}\\n'
+    ;;
+  *) exit 1 ;;
+esac`
+    );
     for (const path of ['apps/mobile', 'apps/web', 'services/kiloclaw']) {
       mkdirSync(join(directory, path), { recursive: true });
       writeFileSync(join(directory, path, 'file'), 'initial');
@@ -6433,6 +7065,631 @@ test('deployment gate only deploys changes since the last complete run', () => {
       greenSha
     );
     assert.equal(runGate('').should_deploy, 'true');
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('scheduled failure breaker skips an unchanged target through exact-SHA cache markers and never runs on dispatch', () => {
+  const cacheRestore = 'actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7';
+  const cacheSave = 'actions/cache/save@668228422ae6a00e4ad889ee87cd7109ec5666a7';
+  const sha = 'a'.repeat(40);
+
+  assert.equal(
+    gate.jobs.check.outputs.should_deploy,
+    "${{ steps.changes.outputs.should_deploy == 'true' && steps.fail_breaker.outputs.cache-hit != 'true' && 'true' || 'false' }}"
+  );
+  const outputExpression = gate.jobs.check.outputs.should_deploy.replace(
+    /^\$\{\{\s*|\s*\}\}$/g,
+    ''
+  );
+  const evaluated = (shouldDeploy, cacheHit) =>
+    evaluateExpression(outputExpression, {
+      steps: {
+        changes: { outputs: { should_deploy: shouldDeploy } },
+        fail_breaker: { outputs: { 'cache-hit': cacheHit } },
+      },
+    });
+  assert.equal(evaluated('true', 'true'), 'false', 'a -2 marker skips the scheduled deploy');
+  assert.equal(evaluated('true', 'false'), 'true', 'a miss (first failure retry) deploys');
+  assert.equal(evaluated('true', ''), 'true', 'a breaker lookup error does not block deploys');
+  assert.equal(evaluated('false', 'true'), 'false', 'a non-deployable check stays skipped');
+
+  const breaker = gate.jobs.check.steps.find(step => step.id === 'fail_breaker');
+  assert.ok(breaker, 'check-deployment-changes checks the repeated-failure marker');
+  assert.equal(breaker.uses, cacheRestore);
+  assert.equal(
+    breaker.with.key,
+    'deploy-prod-fail-v1-${{ steps.changes.outputs.target_sha }}-2',
+    'the breaker checks the second-failure marker for the exact target SHA'
+  );
+  assert.equal(breaker.with['lookup-only'], true);
+  assert.equal(breaker['continue-on-error'], true, 'a cache outage cannot fail the deploy check');
+  const breakerContext = (eventName, shouldDeploy, targetSha) => ({
+    github: { event_name: eventName },
+    steps: { changes: { outputs: { should_deploy: shouldDeploy, target_sha: targetSha } } },
+  });
+  assert.equal(evaluateExpression(breaker.if, breakerContext('schedule', 'true', sha)), true);
+  assert.equal(
+    evaluateExpression(breaker.if, breakerContext('workflow_dispatch', 'true', sha)),
+    false,
+    'manual dispatch never consults the scheduled breaker'
+  );
+  assert.equal(evaluateExpression(breaker.if, breakerContext('schedule', 'false', sha)), false);
+  assert.equal(evaluateExpression(breaker.if, breakerContext('schedule', 'true', '')), false);
+
+  const warn = gate.jobs.check.steps.find(
+    step => step.name === 'Warn on repeated scheduled failure'
+  );
+  assert.ok(warn);
+  assert.equal(warn.env.TARGET_SHA, '${{ steps.changes.outputs.target_sha }}');
+  assert.match(
+    warn.run,
+    /::warning::Skipping scheduled retry of unchanged failing target SHA \$TARGET_SHA; fix main or dispatch manually/
+  );
+  assert.equal(
+    evaluateExpression(warn.if, {
+      github: { event_name: 'schedule' },
+      steps: { fail_breaker: { outputs: { 'cache-hit': 'true' } } },
+    }),
+    true
+  );
+  assert.equal(
+    evaluateExpression(warn.if, {
+      github: { event_name: 'schedule' },
+      steps: { fail_breaker: { outputs: { 'cache-hit': 'false' } } },
+    }),
+    false
+  );
+
+  const recordFailed = production.jobs['record-failed-target'];
+  assert.ok(recordFailed, 'deploy-production records scheduled target failures');
+  assert.deepEqual(recordFailed.needs, [
+    'check-changes',
+    'db-gate',
+    'stage-app',
+    'promote-app',
+    'stage-ai-gateway',
+    'promote-ai-gateway',
+    'deploy-workers',
+    'deploy-github-app-relay',
+    'kilo-mcp-release',
+    'record-deployment',
+    'byoc-proxy-release',
+  ]);
+  for (const releaseJob of ['kilo-mcp-release', 'byoc-proxy-release']) {
+    assert.ok(
+      production.jobs[releaseJob],
+      `record-failed-target waits for ${releaseJob} so its failure is recorded`
+    );
+  }
+  assert.deepEqual(recordFailed.permissions, {});
+  assert.equal(recordFailed['timeout-minutes'], 5);
+  assert.equal(recordFailed['runs-on'], "${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}");
+  const recordCondition = recordFailed.if.replace(/^\$\{\{\s*|\s*\}\}$/g, '');
+  const runRecord = ({
+    event = 'schedule',
+    cancelled = false,
+    failure = true,
+    repository = 'Kilo-Org/cloud',
+    ref = 'refs/heads/main',
+    shouldDeploy = 'true',
+    targetSha = sha,
+  } = {}) =>
+    runInNewContext(recordCondition.replace(/needs\.([\w-]+)/g, 'needs["$1"]'), {
+      github: { repository, ref, event_name: event },
+      cancelled: () => cancelled,
+      failure: () => failure,
+      needs: {
+        'check-changes': { outputs: { should_deploy: shouldDeploy, target_sha: targetSha } },
+      },
+    });
+  assert.equal(runRecord(), true);
+  assert.equal(runRecord({ failure: false }), false, 'a successful deploy records nothing');
+  assert.equal(runRecord({ event: 'workflow_dispatch' }), false, 'manual failures record nothing');
+  assert.equal(runRecord({ cancelled: true }), false);
+  assert.equal(runRecord({ shouldDeploy: 'false' }), false);
+  assert.equal(runRecord({ targetSha: '' }), false);
+  assert.equal(runRecord({ repository: 'fork/cloud' }), false);
+  assert.equal(runRecord({ ref: 'refs/heads/feature' }), false);
+
+  const first = recordFailed.steps.find(step => step.id === 'first_failure');
+  assert.equal(first.uses, cacheRestore);
+  assert.equal(first.with['lookup-only'], true);
+  assert.equal(
+    first.with.key,
+    'deploy-prod-fail-v1-${{ needs.check-changes.outputs.target_sha }}-1'
+  );
+  const second = recordFailed.steps.find(step => step.id === 'second_failure');
+  assert.equal(second.uses, cacheRestore);
+  assert.equal(second.with['lookup-only'], true);
+  assert.equal(
+    second.with.key,
+    'deploy-prod-fail-v1-${{ needs.check-changes.outputs.target_sha }}-2'
+  );
+  assert.match(second.if, /steps\.first_failure\.outputs\.cache-hit == 'true'/);
+  const write = recordFailed.steps.find(step => step.name === 'Write scheduled failure marker');
+  assert.equal(write.env.TARGET_SHA, '${{ needs.check-changes.outputs.target_sha }}');
+  assert.match(write.run, /deploy-prod-fail-marker/);
+  const save = recordFailed.steps.find(step => step.uses === cacheSave);
+  assert.ok(save, 'records the next failure marker with the cache save action');
+  assert.equal(save.with['lookup-only'], undefined);
+  assert.equal(save['continue-on-error'], true);
+  assert.ok(
+    save.with.key.startsWith('deploy-prod-fail-v1-${{ needs.check-changes.outputs.target_sha }}-'),
+    'failure markers are keyed by the exact target SHA'
+  );
+  assert.match(save.with.key, /steps\.first_failure\.outputs\.cache-hit == 'true' && '2' \|\| '1'/);
+  assert.equal(
+    workflow('notify-production-deploy-failure').jobs.notify.if.includes(
+      "github.event.workflow_run.conclusion == 'failure'"
+    ),
+    true,
+    'recording the failed target does not replace the failure alert trigger'
+  );
+});
+
+test('queued scheduled tick resolves the current origin/main tip and skips already deployed targets', () => {
+  const script = gate.jobs.check.steps.find(step => step.id === 'changes').run;
+  const refresh = gate.jobs.check.steps.find(
+    step => step.name === 'Refresh main for a queued scheduled tick'
+  );
+  const root = mkdtempSync(join(tmpdir(), 'queued-main-gate-'));
+  const origin = join(root, 'origin.git');
+  const repo = join(root, 'repo');
+  const gitEnv = {
+    ...process.env,
+    GIT_AUTHOR_NAME: 'test',
+    GIT_AUTHOR_EMAIL: 'test@example.com',
+    GIT_COMMITTER_NAME: 'test',
+    GIT_COMMITTER_EMAIL: 'test@example.com',
+    GIT_CONFIG_GLOBAL: '/dev/null',
+    GIT_CONFIG_SYSTEM: '/dev/null',
+  };
+  const git = (cwd, ...args) =>
+    execFileSync('git', args, { cwd, encoding: 'utf8', env: gitEnv }).trim();
+  try {
+    git(root, 'init', '-q', '--bare', origin);
+    git(origin, 'config', 'uploadpack.allowFilter', 'true');
+    mkdirSync(join(repo, 'apps/web'), { recursive: true });
+    git(repo, 'init', '-q');
+    installFindGreenMainSha(repo);
+    const ghBin = installGhStub(
+      repo,
+      `if [ "$1" != api ]; then exit 1; fi
+url="$2"
+case "$url" in
+  *'actions/workflows/ci.yml/runs?per_page=100&page='*) printf '%s\\n' "$CI_RUNS" ;;
+  *'/check-runs?'*) printf '{"check_runs":[]}\\n' ;;
+  *) exit 1 ;;
+esac`
+    );
+    writeFileSync(join(repo, 'apps/web/file'), 'one\n');
+    git(repo, 'add', '.');
+    git(repo, 'commit', '-qm', 'one');
+    const first = git(repo, 'rev-parse', 'HEAD');
+    git(repo, 'remote', 'add', 'origin', origin);
+    git(repo, 'push', '-q', 'origin', 'HEAD:refs/heads/main');
+
+    writeFileSync(join(repo, 'apps/web/file'), 'two\n');
+    git(repo, 'add', '.');
+    git(repo, 'commit', '-qm', 'two');
+    const second = git(repo, 'rev-parse', 'HEAD');
+    git(repo, 'push', '-q', 'origin', 'HEAD:refs/heads/main');
+
+    // The tick triggered at the first commit and then waited behind a deploy:
+    // its checked-out HEAD and remote-tracking ref are both stale at first.
+    git(repo, 'checkout', '-q', '--detach', first);
+    git(repo, 'update-ref', 'refs/remotes/origin/main', first);
+
+    const runs = (...shas) => ({
+      workflow_runs: shas.map((sha, index) => ({
+        head_sha: sha,
+        head_branch: 'main',
+        event: 'push',
+        status: 'completed',
+        conclusion: 'success',
+        created_at: `2026-12-25T00:0${2 - index}:00Z`,
+      })),
+    });
+    const runGate = (eventName, baseSha, ciRuns) => {
+      const outputPath = join(root, 'output');
+      const summaryPath = join(root, 'summary');
+      writeFileSync(outputPath, '');
+      writeFileSync(summaryPath, '');
+      if (eventName === 'schedule') {
+        const refreshed = spawnSync('bash', ['-euo', 'pipefail', '-c', refresh.run], {
+          cwd: repo,
+          encoding: 'utf8',
+          env: gitEnv,
+        });
+        assert.equal(refreshed.status, 0, refreshed.stderr);
+      }
+      const result = spawnSync(
+        'bash',
+        [
+          '-euo',
+          'pipefail',
+          '-c',
+          `gh() {
+            if [[ "$2" == *'actions/workflows/ci.yml/runs'* ]]; then
+              printf '%s\\n' "$CI_RUNS"
+            elif [[ "$2" == *'/deployments?environment='* ]]; then
+              printf '123\\t%s\\n' "$BASE_SHA"
+            elif [[ "$2" == *'/statuses?'* ]]; then
+              printf 'success\\n'
+            else
+              printf '{"workflow_runs":[]}\\n'
+            fi
+          }\n${script}`,
+        ],
+        {
+          cwd: repo,
+          encoding: 'utf8',
+          env: {
+            ...gitEnv,
+            PATH: `${ghBin}:${process.env.PATH}`,
+            GITHUB_OUTPUT: outputPath,
+            GITHUB_STEP_SUMMARY: summaryPath,
+            GITHUB_REPOSITORY: 'example/repo',
+            GITHUB_EVENT_NAME: eventName,
+            WORKFLOW_FILE: 'deploy-production.yml',
+            DEPLOY_GATE_PATH: 'legacy',
+            CI_LEGACY_GHA_SHARDS: 'true',
+            BASE_SHA: baseSha,
+            CI_RUNS: JSON.stringify({ workflow_runs: ciRuns.workflow_runs }),
+          },
+        }
+      );
+      assert.equal(result.status, 0, result.stderr);
+      return {
+        outputs: Object.fromEntries(
+          readFileSync(outputPath, 'utf8')
+            .trim()
+            .split('\n')
+            .filter(Boolean)
+            .map(line => line.split('='))
+        ),
+        summary: readFileSync(summaryPath, 'utf8'),
+        stdout: result.stdout,
+      };
+    };
+
+    // Schedule tick: resolves the fresh origin/main tip (second), not stale HEAD (first).
+    const queued = runGate('schedule', first, runs(second, first));
+    assert.equal(queued.outputs.target_sha, second);
+    assert.equal(queued.outputs.should_deploy, 'true');
+
+    // Schedule tick whose base already equals the fresh candidate skips cleanly.
+    const current = runGate('schedule', second, runs(second, first));
+    assert.equal(current.outputs.target_sha, second);
+    assert.equal(current.outputs.should_deploy, 'false');
+    assert.match(current.summary, new RegExp(`already deployed as \`${second}\``));
+
+    // Schedule tick whose fresh tip is a CI-green ancestor of the base skips cleanly.
+    const older = runGate('schedule', second, runs(first));
+    assert.equal(older.outputs.target_sha, first);
+    assert.equal(older.outputs.should_deploy, 'false');
+    assert.match(
+      older.summary,
+      new RegExp(
+        `candidate \`${first}\` is already included in last completed release \`${second}\``
+      )
+    );
+
+    // Manual dispatch never refreshes: it still resolves the frozen trigger HEAD.
+    const dispatched = runGate('workflow_dispatch', first, runs(second, first));
+    assert.equal(dispatched.outputs.target_sha, first);
+
+    // A newer origin/main commit that changes deploy pipeline files cannot be
+    // deployed by this stale frozen workflow revision: the tick caps at HEAD.
+    git(repo, 'checkout', '-q', '--detach', second);
+    mkdirSync(join(repo, '.github/workflows'), { recursive: true });
+    writeFileSync(join(repo, '.github/workflows/deploy-workers.yml'), 'name: Deploy Workers\n');
+    git(repo, 'add', '.');
+    git(repo, 'commit', '-qm', 'pipeline change');
+    const pipeline = git(repo, 'rev-parse', 'HEAD');
+    git(repo, 'push', '-q', 'origin', 'HEAD:refs/heads/main');
+    git(repo, 'checkout', '-q', '--detach', second);
+    git(repo, 'update-ref', 'refs/remotes/origin/main', second);
+    const capped = runGate('schedule', first, runs(pipeline, second, first));
+    assert.equal(
+      capped.outputs.target_sha,
+      second,
+      'capped at HEAD instead of the pipeline commit'
+    );
+    assert.equal(capped.outputs.should_deploy, 'true');
+    assert.match(
+      capped.stdout,
+      new RegExp(
+        `::notice::Candidate ${pipeline} changes deploy pipeline files beyond this workflow revision; capping this tick at HEAD so a newer tick deploys it\\.`
+      )
+    );
+
+    // The frozen workflow also executes cloud-agent-next's deploy scripts, so a
+    // newer candidate touching those scripts (or their shared workspace deps)
+    // must be capped at HEAD the same way.
+    git(repo, 'checkout', '-q', '--detach', second);
+    git(repo, 'push', '-q', '--force', 'origin', `${second}:refs/heads/main`);
+    mkdirSync(join(repo, 'services/cloud-agent-next/scripts'), { recursive: true });
+    writeFileSync(
+      join(repo, 'services/cloud-agent-next/scripts/runtime-base.ts'),
+      'export const base = 1;\n'
+    );
+    git(repo, 'add', '.');
+    git(repo, 'commit', '-qm', 'cloud-agent-next runtime script change');
+    const runtimeScript = git(repo, 'rev-parse', 'HEAD');
+    git(repo, 'push', '-q', 'origin', 'HEAD:refs/heads/main');
+    git(repo, 'checkout', '-q', '--detach', second);
+    git(repo, 'update-ref', 'refs/remotes/origin/main', second);
+    const cappedRuntime = runGate('schedule', first, runs(runtimeScript, second, first));
+    assert.equal(
+      cappedRuntime.outputs.target_sha,
+      second,
+      'capped at HEAD for a cloud-agent-next deploy script change'
+    );
+    assert.equal(cappedRuntime.outputs.should_deploy, 'true');
+    assert.match(
+      cappedRuntime.stdout,
+      new RegExp(
+        `::notice::Candidate ${runtimeScript} changes deploy pipeline files beyond this workflow revision; capping this tick at HEAD so a newer tick deploys it\\.`
+      )
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('scheduled enforce tick keeps an older admitted ancestor when HEAD changes pipeline files', () => {
+  const script = gate.jobs.check.steps.find(step => step.id === 'changes').run;
+  const directory = mkdtempSync(join(tmpdir(), 'enforce-older-ancestor-'));
+  const gitEnv = {
+    ...process.env,
+    GIT_AUTHOR_NAME: 'test',
+    GIT_AUTHOR_EMAIL: 'test@example.com',
+    GIT_COMMITTER_NAME: 'test',
+    GIT_COMMITTER_EMAIL: 'test@example.com',
+    GIT_CONFIG_GLOBAL: '/dev/null',
+    GIT_CONFIG_SYSTEM: '/dev/null',
+  };
+  const git = (...args) =>
+    execFileSync('git', args, { cwd: directory, encoding: 'utf8', env: gitEnv }).trim();
+  try {
+    git('init', '-q');
+    mkdirSync(join(directory, 'apps/web'), { recursive: true });
+    writeFileSync(join(directory, 'apps/web/file'), 'base\n');
+    git('add', '.');
+    git('commit', '-qm', 'base');
+    const base = git('rev-parse', 'HEAD');
+
+    writeFileSync(join(directory, 'apps/web/file'), 'older\n');
+    git('add', '.');
+    git('commit', '-qm', 'older green app commit');
+    const older = git('rev-parse', 'HEAD');
+
+    mkdirSync(join(directory, 'scripts'), { recursive: true });
+    writeFileSync(join(directory, 'scripts/deploy-bundle.mjs'), 'export const pending = 1;\n');
+    git('add', '.');
+    git('commit', '-qm', 'pending head changing scripts');
+    const head = git('rev-parse', 'HEAD');
+
+    const outputPath = join(directory, 'output');
+    const summaryPath = join(directory, 'summary');
+    const callsPath = join(directory, 'calls');
+    writeFileSync(outputPath, '');
+    writeFileSync(summaryPath, '');
+    writeFileSync(callsPath, '');
+    const result = spawnSync(
+      'bash',
+      [
+        '-euo',
+        'pipefail',
+        '-c',
+        `
+        sleep(){ :; }
+        gh() {
+          if [[ "$2" == */deployments\\?environment=* ]]; then
+            printf '123\\t%s\\n' "$BASE_SHA"
+          elif [[ "$2" == */statuses* ]]; then
+            printf 'success\\n'
+          else
+            return 1
+          fi
+        }
+        node() {
+          if [[ "$1" == -e ]]; then command node "$@"; return; fi
+          printf '%s\\n' "$*" >> "$CALLS"
+          if [[ "$*" == *"--entry latest"* ]]; then
+            printf '%s\\n' "$OLDER_SHA"
+            return 0
+          fi
+          if [[ "$*" == *"--entry require --sha $HEAD_SHA"* ]]; then
+            printf '%s\\n' "$HEAD_SHA"
+            return 0
+          fi
+          return 99
+        }
+        ${script}`,
+      ],
+      {
+        cwd: directory,
+        encoding: 'utf8',
+        env: {
+          ...gitEnv,
+          ...deploymentContext,
+          GITHUB_REPOSITORY: 'Kilo-Org/cloud',
+          GITHUB_REF: 'refs/heads/main',
+          GITHUB_WORKFLOW_REF: productionRef,
+          GITHUB_WORKFLOW_SHA: head,
+          GITHUB_SHA: head,
+          GITHUB_RUN_ID: '123456789012',
+          GITHUB_RUN_ATTEMPT: '2',
+          GITHUB_EVENT_NAME: 'schedule',
+          CI_DEPLOY_GATE: 'enforce',
+          DEPLOY_GATE_PATH: 'on',
+          WORKFLOW_FILE: 'deploy-production.yml',
+          GITHUB_OUTPUT: outputPath,
+          GITHUB_STEP_SUMMARY: summaryPath,
+          BASE_SHA: base,
+          HEAD_SHA: head,
+          OLDER_SHA: older,
+          CALLS: callsPath,
+          GH_TOKEN: 'fixture',
+          PATH: process.env.PATH,
+        },
+      }
+    );
+    assert.equal(result.status, 0, result.stderr);
+    const outputs = Object.fromEntries(
+      readFileSync(outputPath, 'utf8')
+        .trim()
+        .split('\n')
+        .filter(Boolean)
+        .map(line => line.split('='))
+    );
+    assert.deepEqual(
+      readFileSync(callsPath, 'utf8').trim().split('\n'),
+      [`scripts/ci/deploy-candidate.mjs --entry latest --baseline ${base}`],
+      'an older admitted ancestor must not be capped at pending HEAD'
+    );
+    assert.equal(outputs.target_sha, older);
+    assert.equal(outputs.should_deploy, 'true');
+    assert.equal(outputs.admission, `v1:${head}:123456789012:2:${older}`);
+    assert.doesNotMatch(result.stdout, /capping this tick at HEAD/);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('scheduled enforce tick caps a newer pipeline-changing candidate at HEAD', () => {
+  const script = gate.jobs.check.steps.find(step => step.id === 'changes').run;
+  const directory = mkdtempSync(join(tmpdir(), 'enforce-pipeline-cap-'));
+  const gitEnv = {
+    ...process.env,
+    GIT_AUTHOR_NAME: 'test',
+    GIT_AUTHOR_EMAIL: 'test@example.com',
+    GIT_COMMITTER_NAME: 'test',
+    GIT_COMMITTER_EMAIL: 'test@example.com',
+    GIT_CONFIG_GLOBAL: '/dev/null',
+    GIT_CONFIG_SYSTEM: '/dev/null',
+  };
+  const git = (...args) =>
+    execFileSync('git', args, { cwd: directory, encoding: 'utf8', env: gitEnv }).trim();
+  try {
+    git('init', '-q');
+    mkdirSync(join(directory, 'apps/web'), { recursive: true });
+    writeFileSync(join(directory, 'apps/web/file'), 'base\n');
+    git('add', '.');
+    git('commit', '-qm', 'base');
+    const base = git('rev-parse', 'HEAD');
+
+    writeFileSync(join(directory, 'apps/web/file'), 'head\n');
+    git('add', '.');
+    git('commit', '-qm', 'head');
+    const head = git('rev-parse', 'HEAD');
+
+    mkdirSync(join(directory, '.github/workflows'), { recursive: true });
+    writeFileSync(
+      join(directory, '.github/workflows/deploy-workers.yml'),
+      'name: Deploy Workers\n'
+    );
+    writeFileSync(join(directory, 'apps/web/file'), 'pipeline\n');
+    git('add', '.');
+    git('commit', '-qm', 'pipeline');
+    const pipeline = git('rev-parse', 'HEAD');
+    git('checkout', '-q', '--detach', head);
+
+    const outputPath = join(directory, 'output');
+    const summaryPath = join(directory, 'summary');
+    const callsPath = join(directory, 'calls');
+    writeFileSync(outputPath, '');
+    writeFileSync(summaryPath, '');
+    writeFileSync(callsPath, '');
+    const result = spawnSync(
+      'bash',
+      [
+        '-euo',
+        'pipefail',
+        '-c',
+        `
+        sleep(){ :; }
+        gh() {
+          if [[ "$2" == */deployments\\?environment=* ]]; then
+            printf '123\\t%s\\n' "$BASE_SHA"
+          elif [[ "$2" == */statuses* ]]; then
+            printf 'success\\n'
+          else
+            return 1
+          fi
+        }
+        node() {
+          if [[ "$1" == -e ]]; then command node "$@"; return; fi
+          printf '%s\\n' "$*" >> "$CALLS"
+          if [[ "$*" == *"--entry latest"* ]]; then
+            printf '%s\\n' "$PIPELINE_SHA"
+            return 0
+          fi
+          if [[ "$*" == *"--entry require --sha $HEAD_SHA"* ]]; then
+            printf '%s\\n' "$HEAD_SHA"
+            return 0
+          fi
+          return 99
+        }
+        ${script}`,
+      ],
+      {
+        cwd: directory,
+        encoding: 'utf8',
+        env: {
+          ...gitEnv,
+          ...deploymentContext,
+          GITHUB_REPOSITORY: 'Kilo-Org/cloud',
+          GITHUB_REF: 'refs/heads/main',
+          GITHUB_WORKFLOW_REF: productionRef,
+          GITHUB_WORKFLOW_SHA: head,
+          GITHUB_SHA: head,
+          GITHUB_RUN_ID: '123456789012',
+          GITHUB_RUN_ATTEMPT: '2',
+          GITHUB_EVENT_NAME: 'schedule',
+          CI_DEPLOY_GATE: 'enforce',
+          DEPLOY_GATE_PATH: 'on',
+          WORKFLOW_FILE: 'deploy-production.yml',
+          GITHUB_OUTPUT: outputPath,
+          GITHUB_STEP_SUMMARY: summaryPath,
+          BASE_SHA: base,
+          HEAD_SHA: head,
+          PIPELINE_SHA: pipeline,
+          CALLS: callsPath,
+          GH_TOKEN: 'fixture',
+          PATH: process.env.PATH,
+        },
+      }
+    );
+    assert.equal(result.status, 0, result.stderr);
+    const outputs = Object.fromEntries(
+      readFileSync(outputPath, 'utf8')
+        .trim()
+        .split('\n')
+        .filter(Boolean)
+        .map(line => line.split('='))
+    );
+    assert.deepEqual(
+      readFileSync(callsPath, 'utf8').trim().split('\n'),
+      [
+        `scripts/ci/deploy-candidate.mjs --entry latest --baseline ${base}`,
+        `scripts/ci/deploy-candidate.mjs --entry require --sha ${head} --baseline ${base}`,
+      ],
+      'enforce caps the pipeline candidate by requiring HEAD instead of deploying the newer pipeline revision'
+    );
+    assert.equal(outputs.target_sha, head);
+    assert.equal(outputs.should_deploy, 'true');
+    assert.equal(outputs.admission, `v1:${head}:123456789012:2:${head}`);
+    assert.match(
+      result.stdout,
+      new RegExp(
+        `::notice::Candidate ${pipeline} changes deploy pipeline files beyond this workflow revision; capping this tick at HEAD so a newer tick deploys it\\.`
+      )
+    );
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
@@ -7909,10 +9166,16 @@ test('Vercel deployment steps pass the deployment URL as one argument', () => {
     for (const action of ['sts-bundle', 'vercel-oidc-token']) {
       assert.match(promotionCheckout.with['sparse-checkout'], new RegExp(action));
     }
-    assert.equal(
-      workflow('install-vercel-cli').jobs.install['runs-on'],
-      "${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}"
-    );
+    for (const [documentName, jobName] of [
+      ['install-vercel-cli', 'install'],
+      ['promote-vercel-deployment', 'promote'],
+    ]) {
+      assert.equal(
+        workflow(documentName).jobs[jobName]['runs-on'],
+        "${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}",
+        `${documentName}.${jobName} runs on the default runner`
+      );
+    }
     for (const document of [stage, promote]) {
       const unpack = findStep(document, 'Unpack Vercel CLI');
       assert.match(unpack.run, /sha256sum --check/);
@@ -8170,13 +9433,14 @@ test('the pinned Vercel CLI resolves Vercel CLI OIDC app tokens', () => {
   assert.match(installStep.run, /aarch64\|arm64\)/);
   assert.match(
     installStep.run,
-    /tar -xzf "\$tarball" -C "\$stage" --no-same-owner --no-same-permissions package\/package\.json package\/bin\/vercel/
+    /tar -xzf "\$tarball" -C "\$arch_stage" --no-same-owner --no-same-permissions package\/package\.json package\/bin\/vercel/
   );
+  assert.match(installStep.run, /for arch in x64 arm64; do/);
   assert.match(installStep.run, /7f454c46/);
   assert.match(installStep.run, /sha256sum --check --strict --quiet/);
   assert.match(installStep.run, /"\$native" --version/);
   assert.match(installStep.run, /rm -rf "\$VERCEL_CLI_PREFIX"/);
-  assert.match(installStep.run, /cp "\$native" "\$VERCEL_CLI_PREFIX\/bin\/vercel"/);
+  assert.match(installStep.run, /cp "\$native" "\$VERCEL_CLI_PREFIX\/bin\/vercel-\$\{arch\}"/);
   assert.doesNotMatch(installStep.run, /dist\/vc\.js/);
   // Integrity verification must happen before extraction, and binary SHA-256
   // verification must happen before executing --version.
@@ -8224,7 +9488,7 @@ test('the pinned Vercel CLI resolves Vercel CLI OIDC app tokens', () => {
     );
     writeFileSync(
       join(fakeBin, 'curl'),
-      '#!/usr/bin/env bash\nout=""\nwhile [ "$#" -gt 0 ]; do\n  if [ "$1" = "-o" ]; then out="$2"; shift 2; continue; fi\n  shift\ndone\ncp "$FAKE_TARBALL" "$out"\n',
+      '#!/usr/bin/env bash\nout=""\nurl=""\nwhile [ "$#" -gt 0 ]; do\n  if [ "$1" = "-o" ]; then out="$2"; shift 2; continue; fi\n  url="$1"\n  shift\ndone\ncase "$url" in\n  *-linux-arm64-*) cp "${FAKE_TARBALL_ARM64:-$FAKE_TARBALL}" "$out" ;;\n  *) cp "${FAKE_TARBALL_X64:-$FAKE_TARBALL}" "$out" ;;\nesac\n',
       { mode: 0o755 }
     );
     writeFileSync(
@@ -8296,19 +9560,35 @@ test('the pinned Vercel CLI resolves Vercel CLI OIDC app tokens', () => {
       )[0];
       const fixtureVersion = envVersionLine.match(/\d+\.\d+(?:\.\d+)?/)?.[0];
       assert.ok(fixtureVersion, `unexpected env --version output: ${envVersionLine}`);
-      const valid = buildFixtureTarball('valid', fixtureVersion, readFileSync(envBin));
+      const validX64 = buildFixtureTarball('valid-x64', fixtureVersion, readFileSync(envBin));
+      const validArm64 = buildFixtureTarball('valid-arm64', fixtureVersion, elfStub);
       const ok = runInstall({
-        FAKE_TARBALL: valid.tgzPath,
+        FAKE_TARBALL_X64: validX64.tgzPath,
+        FAKE_TARBALL_ARM64: validArm64.tgzPath,
         VERCEL_VERSION: fixtureVersion,
-        VERCEL_TARBALL_INTEGRITY_X64: valid.sri,
-        VERCEL_BINARY_SHA256_X64: valid.binSha256,
+        VERCEL_TARBALL_INTEGRITY_X64: validX64.sri,
+        VERCEL_BINARY_SHA256_X64: validX64.binSha256,
+        VERCEL_TARBALL_INTEGRITY_ARM64: validArm64.sri,
+        VERCEL_BINARY_SHA256_ARM64: validArm64.binSha256,
       });
       assert.equal(ok.status, 0, ok.stdout + ok.stderr);
-      const installedBin = join(runnerTemp, 'vercel-cli', 'bin', 'vercel');
+      const installedX64 = join(runnerTemp, 'vercel-cli', 'bin', 'vercel-x64');
+      const installedArm64 = join(runnerTemp, 'vercel-cli', 'bin', 'vercel-arm64');
+      const installedLauncher = join(runnerTemp, 'vercel-cli', 'bin', 'vercel');
       assert.equal(
-        createHash('sha256').update(readFileSync(installedBin)).digest('hex'),
-        valid.binSha256
+        createHash('sha256').update(readFileSync(installedX64)).digest('hex'),
+        validX64.binSha256
       );
+      assert.equal(
+        createHash('sha256').update(readFileSync(installedArm64)).digest('hex'),
+        validArm64.binSha256
+      );
+      const dispatched = spawnSync(installedLauncher, ['--version'], {
+        encoding: 'utf8',
+        env: { ...process.env, PATH: `${fakeBin}:${process.env.PATH ?? ''}` },
+      });
+      assert.equal(dispatched.status, 0, dispatched.stdout + dispatched.stderr);
+      assert.match(dispatched.stdout, new RegExp(fixtureVersion));
 
       const githubOutput = join(root, 'github-output');
       writeFileSync(githubOutput, '');
@@ -8323,10 +9603,12 @@ test('the pinned Vercel CLI resolves Vercel CLI OIDC app tokens', () => {
       const entries = execFileSync(realTar, ['-tzf', tgzPath], { encoding: 'utf8' })
         .split('\n')
         .filter(Boolean);
-      assert.ok(
-        entries.includes('./bin/vercel'),
-        `unexpected packed entries: ${entries.join(', ')}`
-      );
+      for (const expectedEntry of ['./bin/vercel', './bin/vercel-x64', './bin/vercel-arm64']) {
+        assert.ok(
+          entries.includes(expectedEntry),
+          `unexpected packed entries: ${entries.join(', ')}`
+        );
+      }
     }
   } finally {
     rmSync(root, { recursive: true, force: true });
@@ -8397,6 +9679,7 @@ test('only Vercel stage, promotion, decision, db-gate, Worker deploy, proxy and 
       assert.deepEqual(deployment.jobs[id].permissions, {
         contents: 'read',
         actions: 'read',
+        checks: 'read',
         'id-token': 'write',
       });
     }
@@ -8561,12 +9844,23 @@ function evaluateExpression(expression, context) {
           take(')');
           return property('cancelled');
         }
+        if (token === 'failure') {
+          take(')');
+          return property('failure');
+        }
         if (token === 'contains') {
           const haystack = text(disjunction()).toLowerCase();
           take(',');
           const needle = text(disjunction()).toLowerCase();
           take(')');
           return haystack.includes(needle);
+        }
+        if (token === 'startsWith') {
+          const haystack = text(disjunction()).toLowerCase();
+          take(',');
+          const needle = text(disjunction()).toLowerCase();
+          take(')');
+          return haystack.startsWith(needle);
         }
         throw new Error(`unsupported function ${token}`);
       }
@@ -8659,30 +9953,46 @@ function jobRuns(job, { vars, target_environment, inputs = {}, needs = {} }) {
 const PUBLISHER_TOOLING_PATH = '.wrangler/runtime-publisher-workflow';
 const PUBLISHER_STS_HELPER = `bash "$GITHUB_WORKSPACE/${PUBLISHER_TOOLING_PATH}/scripts/ci/sts-deploy-token.sh"`;
 
-test('runtime publication shares one queue and waits for the STS slot without changing cleanup', () => {
-  assert.deepEqual(runtimePublish.concurrency, {
+test('runtime publication serializes publish-sts without queueing read-only admit runs', () => {
+  assert.equal(runtimePublish.concurrency, undefined);
+  assert.deepEqual(runtimePublish.jobs['publish-sts'].concurrency, {
     group: 'cloud-agent-runtime-publisher',
     queue: 'max',
     'cancel-in-progress': false,
   });
-  assert.equal(runtimePublish.jobs['publish-sts'].concurrency, undefined);
   const { steps } = runtimePublish.jobs['publish-sts'];
   const source = steps.find(step => step.with?.ref === '${{ needs.admit.outputs.source_sha }}');
   const tooling = steps.find(step => step.with?.path === PUBLISHER_TOOLING_PATH);
   assert.ok(source && tooling && steps.indexOf(source) < steps.indexOf(tooling));
+  assert.deepEqual(source.with, {
+    ref: '${{ needs.admit.outputs.source_sha }}',
+    'fetch-depth': 0,
+    filter: 'blob:none',
+    'persist-credentials': false,
+  });
   assert.deepEqual(tooling.with, {
     ref: '${{ github.workflow_sha }}',
     path: PUBLISHER_TOOLING_PATH,
-    'sparse-checkout': 'scripts/ci',
+    'sparse-checkout': 'scripts/ci\nservices/cloud-agent-next/scripts\n',
     'persist-credentials': false,
   });
-  assert.equal(
-    steps.find(step => step.name === 'Publish verified runtime and exact-SHA handoff')?.env
-      .SOURCE_SHA,
-    '${{ needs.admit.outputs.source_sha }}'
+  const resolve = steps.find(step => step.id === 'runtime_source');
+  assert.ok(resolve);
+  assert.equal(resolve.env.SOURCE_SHA, '${{ needs.admit.outputs.source_sha }}');
+  assert.match(
+    resolve.run,
+    /node "\$GITHUB_WORKSPACE\/\.wrangler\/runtime-publisher-workflow\/services\/cloud-agent-next\/scripts\/resolve-runtime-source-sha\.mjs" --repo "\$GITHUB_WORKSPACE" "\$SOURCE_SHA"/
   );
+  assert.ok(steps.indexOf(tooling) < steps.indexOf(resolve));
+  const publishStep = steps.find(
+    step => step.name === 'Publish verified runtime and exact-SHA handoff'
+  );
+  assert.equal(publishStep?.env.SOURCE_SHA, '${{ needs.admit.outputs.source_sha }}');
+  assert.equal(publishStep?.env.RUNTIME_SOURCE_SHA, '${{ steps.runtime_source.outputs.sha }}');
+  assert.ok(steps.indexOf(resolve) < steps.indexOf(publishStep));
   const mint = steps.find(step => step.id === 'sts');
   assert.equal(mint.env.STS_DEPLOY_TOKEN_WAIT_FOR_ACTIVE_SLOT, '1');
+  assert.equal(mint.env.STS_DEPLOY_TOKEN_RATE_LIMIT_RETRY_SECONDS, '420');
   assert.ok(steps.indexOf(tooling) < steps.indexOf(mint));
   assert.equal(mint.run, `${PUBLISHER_STS_HELPER} mint`);
   const revoke = steps.at(-1);
@@ -8690,14 +10000,150 @@ test('runtime publication shares one queue and waits for the STS slot without ch
   assert.equal(revoke.run, `${PUBLISHER_STS_HELPER} revoke "$TOKEN_ID"`);
 });
 
+test('runtime publication skips all STS work when no runtime input changed', () => {
+  const admit = runtimePublish.jobs.admit;
+  // Both admit (KWF x86_64 fast pool) and publish-sts (Blacksmith x86_64) share the x86_64 cache partition.
+  assert.equal(admit['runs-on'], kwfMainEventsFastRunner(defaultFallback));
+  assert.equal(runtimePublish.jobs['publish-sts']['runs-on'], 'blacksmith-4vcpu-ubuntu-2404');
+  assert.deepEqual(admit.outputs, {
+    source_sha: '${{ steps.admit.outputs.source_sha || steps.manual.outputs.source_sha }}',
+    needed: '${{ steps.catalog.outputs.needed }}',
+  });
+  const trustedAdmit = admit.steps[0];
+  assert.ok(trustedAdmit.uses?.includes('/checkout@'), 'admit first checks out trusted main');
+  assert.deepEqual(trustedAdmit.with, {
+    ref: 'refs/heads/main',
+    'fetch-depth': 1,
+    filter: 'blob:none',
+    'sparse-checkout': 'services/cloud-agent-next/scripts\n',
+    'persist-credentials': false,
+  });
+  assert.equal(trustedAdmit.env.BLACKSMITH_VM_ID, '');
+  const sourceHistory = admit.steps.find(step => step.with?.path === 'source');
+  assert.ok(sourceHistory, 'admit checks out runtime source history');
+  assert.deepEqual(sourceHistory.with, {
+    ref: '${{ steps.admit.outputs.source_sha || steps.manual.outputs.source_sha }}',
+    path: 'source',
+    'fetch-depth': 0,
+    filter: 'blob:none',
+    'sparse-checkout': 'services/cloud-agent-next/scripts\n',
+    'persist-credentials': false,
+  });
+  assert.equal(sourceHistory.env.BLACKSMITH_VM_ID, '');
+  const admitResolve = admit.steps.find(step => step.id === 'runtime_source');
+  assert.ok(admitResolve, 'admit resolves the runtime source SHA');
+  assert.equal(
+    admitResolve.env.SOURCE_SHA,
+    '${{ steps.admit.outputs.source_sha || steps.manual.outputs.source_sha }}'
+  );
+  assert.match(
+    admitResolve.run,
+    /node services\/cloud-agent-next\/scripts\/resolve-runtime-source-sha\.mjs --repo source "\$SOURCE_SHA"/
+  );
+  const markerRestore = admit.steps.find(step => step.id === 'published_marker');
+  assert.ok(markerRestore, 'admit restores the published runtime marker');
+  assert.equal(
+    markerRestore.uses,
+    'actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7'
+  );
+  assert.equal(markerRestore['continue-on-error'], true);
+  assert.deepEqual(markerRestore.with, {
+    path: '/tmp/cloud-agent-runtime-published/${{ steps.runtime_source.outputs.sha }}',
+    key: 'cloud-agent-runtime-published-v1-${{ steps.runtime_source.outputs.sha }}',
+    'lookup-only': true,
+  });
+  const catalog = admit.steps.find(step => step.id === 'catalog');
+  assert.equal(catalog.run, 'node services/cloud-agent-next/scripts/runtime-publication-need.mjs');
+  assert.equal(catalog.env.RESOLVED_SHA, '${{ steps.runtime_source.outputs.sha }}');
+  assert.equal(catalog.env.PUBLISHED_CACHE_HIT, '${{ steps.published_marker.outputs.cache-hit }}');
+  const publishSteps = runtimePublish.jobs['publish-sts'].steps;
+  const resolveIndex = publishSteps.findIndex(step => step.id === 'runtime_source');
+  const postQueueRecheck = publishSteps.find(step => step.id === 'published_marker');
+  const stsStep = publishSteps.find(step => step.id === 'sts');
+  const r2Step = publishSteps.find(step => step.id === 'r2');
+  const publishIndex = publishSteps.findIndex(
+    step => step.name === 'Publish verified runtime and exact-SHA handoff'
+  );
+  const markerWrite = publishSteps.find(step => step.name === 'Write runtime publication marker');
+  const markerSave = publishSteps.find(step => step.name === 'Save runtime publication marker');
+  assert.ok(resolveIndex >= 0 && postQueueRecheck && stsStep && r2Step);
+  assert.ok(publishIndex >= 0 && markerWrite && markerSave);
+  assert.equal(postQueueRecheck.if, "github.event_name == 'workflow_run'");
+  assert.equal(postQueueRecheck['continue-on-error'], true);
+  assert.deepEqual(postQueueRecheck.with, {
+    path: '/tmp/cloud-agent-runtime-published/${{ steps.runtime_source.outputs.sha }}',
+    key: 'cloud-agent-runtime-published-v1-${{ steps.runtime_source.outputs.sha }}',
+    'lookup-only': true,
+  });
+  const recheckIndex = publishSteps.indexOf(postQueueRecheck);
+  assert.ok(recheckIndex > resolveIndex && recheckIndex < publishSteps.indexOf(stsStep));
+  const skipGuard =
+    "github.event_name == 'workflow_dispatch' || steps.published_marker.outputs.cache-hit != 'true'";
+  for (const guarded of [stsStep, r2Step, publishSteps[publishIndex], markerWrite, markerSave]) {
+    assert.equal(guarded.if, skipGuard);
+  }
+  assert.equal(markerWrite.env.RUNTIME_SOURCE_SHA, '${{ steps.runtime_source.outputs.sha }}');
+  assert.match(markerWrite.run, /marker_dir="\/tmp\/cloud-agent-runtime-published"/);
+  assert.match(markerWrite.run, /printf '1'/);
+  assert.equal(markerSave.uses, 'actions/cache/save@668228422ae6a00e4ad889ee87cd7109ec5666a7');
+  assert.equal(markerSave['continue-on-error'], true);
+  assert.deepEqual(markerSave.with, {
+    path: '/tmp/cloud-agent-runtime-published/${{ steps.runtime_source.outputs.sha }}',
+    key: 'cloud-agent-runtime-published-v1-${{ steps.runtime_source.outputs.sha }}',
+  });
+  assert.ok(publishSteps.indexOf(markerWrite) > publishIndex);
+  assert.ok(publishSteps.indexOf(markerSave) > publishSteps.indexOf(markerWrite));
+  assert.ok(publishSteps.indexOf(markerSave) < publishSteps.length - 1);
+  assert.equal(runtimePublish.jobs['publish-handoff'], undefined);
+  assert.deepEqual(Object.keys(runtimePublish.jobs).toSorted(), ['admit', 'publish-sts']);
+  assert.equal(runtimePublish.jobs['publish-sts'].needs, 'admit');
+  assert.equal(
+    runtimePublish.jobs['publish-sts'].if,
+    "github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || needs.admit.outputs.needed == 'true')"
+  );
+});
+
+test('deploy resolves the runtime source SHA for publication and handoff only', () => {
+  const deploy = workflow('deploy-cloud-agent-next').jobs.deploy;
+  const steps = deploy.steps;
+  const checkout = steps.find(step => step.name === 'Checkout code');
+  assert.deepEqual(checkout.with, {
+    ref: '${{ inputs.source_sha || github.sha }}',
+    'fetch-depth': 0,
+    filter: 'blob:none',
+    'persist-credentials': false,
+  });
+  const resolve = steps.find(step => step.id === 'runtime_source');
+  assert.ok(resolve, 'deploy must resolve the runtime source SHA');
+  assert.equal(resolve.if, "inputs.pinned_version_id == ''");
+  assert.equal(resolve.env.SOURCE_SHA, '${{ inputs.source_sha || github.sha }}');
+  assert.match(resolve.run, /scripts\/resolve-runtime-source-sha\.mjs/);
+  assert.match(resolve.run, /--repo "\$GITHUB_WORKSPACE" "\$SOURCE_SHA"/);
+  const wait = steps.find(
+    step => step.name === 'Wait for the pinned runtime publisher before minting credentials'
+  );
+  assert.equal(wait.env.SOURCE_SHA, '${{ inputs.source_sha || github.sha }}');
+  assert.equal(wait.env.RUNTIME_SOURCE_SHA, '${{ steps.runtime_source.outputs.sha }}');
+  assert.match(wait.run, /wait-for-runtime-publication\.ts "\$SOURCE_SHA" "\$RUNTIME_SOURCE_SHA"/);
+  const prepare = steps.find(step => step.id === 'runtime');
+  assert.equal(prepare.env.SOURCE_SHA, '${{ inputs.source_sha || github.sha }}');
+  assert.equal(prepare.env.RUNTIME_SOURCE_SHA, '${{ steps.runtime_source.outputs.sha }}');
+  assert.match(
+    prepare.run,
+    /prepare-runtime-deploy\.ts "\$TARGET_ENVIRONMENT" "\$SOURCE_SHA" "\$PWD"/
+  );
+  assert.ok(steps.indexOf(resolve) < steps.indexOf(wait));
+  assert.ok(steps.indexOf(wait) < steps.indexOf(prepare));
+});
+
 test('runtime publication keeps the environment, admission and exact-SHA contract STS verifies', () => {
   const publish = runtimePublish.jobs['publish-sts'];
   // publish-runtime.ts and prepare-runtime-deploy.ts both run linux/amd64 containers without
   // QEMU, so pin both jobs to native x86_64 runners.
-  assert.equal(publish['runs-on'], 'blacksmith-8vcpu-ubuntu-2404');
+  assert.equal(publish['runs-on'], 'blacksmith-4vcpu-ubuntu-2404');
   assert.equal(
     workflow('deploy-cloud-agent-next').jobs.deploy['runs-on'],
-    'blacksmith-2vcpu-ubuntu-2404'
+    kwfMainEventsStandardRunner(x64Fallback)
   );
   // STS verifies the GitHub environment at mint time; a mismatch is refused.
   assert.equal(publish.environment, 'cloud-agent-runtime-publication');
@@ -8837,6 +10283,7 @@ test('cloud-agent-next mints its deploy token after the runtime handoff wait', (
       step => step.name === 'Wait for the pinned runtime publisher before minting credentials'
     );
     const tooling = at(step => step.with?.path === '.wrangler/runtime-deploy-workflow');
+    const runtimeSource = at(step => step.id === 'runtime_source');
     const runtimeMint = at(step => step.id === 'sts_runtime');
     const r2 = at(step => step.id === 'r2');
     const handoff = at(step => step.id === 'runtime');
@@ -8844,7 +10291,8 @@ test('cloud-agent-next mints its deploy token after the runtime handoff wait', (
     const deployMint = at(step => step.id === 'sts');
     assert.ok(
       tooling >= 0 &&
-        tooling < publisherWait &&
+        tooling < runtimeSource &&
+        runtimeSource < publisherWait &&
         publisherWait < runtimeMint &&
         runtimeMint < r2 &&
         r2 < handoff &&
@@ -8852,7 +10300,16 @@ test('cloud-agent-next mints its deploy token after the runtime handoff wait', (
       `${id}: publisher queue wait precedes the runtime credential lifetime`
     );
     assert.equal(steps[publisherWait].env.SOURCE_SHA, '${{ inputs.source_sha || github.sha }}');
+    assert.equal(
+      steps[publisherWait].env.RUNTIME_SOURCE_SHA,
+      '${{ steps.runtime_source.outputs.sha }}'
+    );
     assert.equal(steps[publisherWait].env.GITHUB_TOKEN, '${{ github.token }}');
+    assert.equal(steps[runtimeSource].env.SOURCE_SHA, '${{ inputs.source_sha || github.sha }}');
+    assert.match(
+      steps[runtimeSource].run,
+      /node "\$GITHUB_WORKSPACE\/\.wrangler\/runtime-deploy-workflow\/services\/cloud-agent-next\/scripts\/resolve-runtime-source-sha\.mjs" --repo "\$GITHUB_WORKSPACE" "\$SOURCE_SHA"/
+    );
     assert.deepEqual(steps[tooling].with, {
       ref: '${{ github.workflow_sha }}',
       path: '.wrangler/runtime-deploy-workflow',
@@ -8866,8 +10323,9 @@ test('cloud-agent-next mints its deploy token after the runtime handoff wait', (
     assert.doesNotMatch(steps[publisherWait].run, /-f scripts\/wait-for-runtime-publication\.ts/);
     assert.match(
       steps[publisherWait].run,
-      /pnpm --dir "\$tooling\/services\/cloud-agent-next" exec tsx scripts\/wait-for-runtime-publication\.ts "\$SOURCE_SHA"/
+      /pnpm --dir "\$tooling\/services\/cloud-agent-next" exec tsx scripts\/wait-for-runtime-publication\.ts "\$SOURCE_SHA" "\$RUNTIME_SOURCE_SHA"/
     );
+    assert.equal(steps[handoff].env.RUNTIME_SOURCE_SHA, '${{ steps.runtime_source.outputs.sha }}');
     assert.match(
       steps[handoff].run,
       /timeout --kill-after=10s 55m pnpm --dir "\$GITHUB_WORKSPACE\/\.wrangler\/runtime-deploy-workflow\/services\/cloud-agent-next"/
@@ -9572,7 +11030,12 @@ test('pinned Worker dispatch uses the existing protected production STS job', ()
     pinned_version_id: '${{ inputs.version_id }}',
     pinned_reason: '${{ inputs.reason }}',
   });
-  assert.deepEqual(caller.permissions, { contents: 'read', actions: 'read', 'id-token': 'write' });
+  assert.deepEqual(caller.permissions, {
+    contents: 'read',
+    actions: 'read',
+    checks: 'read',
+    'id-token': 'write',
+  });
   assert.deepEqual(job.permissions, { contents: 'read', 'id-token': 'write' });
   assert.equal(job.environment, workers.on.workflow_call.inputs.target_environment.default);
   assert.equal(job.environment, 'production');
@@ -9741,6 +11204,15 @@ test('manual deploy-workers dispatch requires an allowlisted operator and select
   const admit = workers.jobs['admit-manual'];
   assert.ok(admit, 'admit-manual job must exist');
   assert.equal(admit.permissions['id-token'], undefined, 'admit-manual holds no OIDC permission');
+  assert.deepEqual(admit.permissions, {
+    contents: 'read',
+    actions: 'read',
+    checks: 'read',
+  });
+  assert.equal(workers.permissions.checks, undefined, 'checks: read stays job-scoped');
+  const trustedCheckout = admit.steps.find(step => step.name === 'Checkout code');
+  assert.equal(trustedCheckout.with.ref, '${{ github.sha }}');
+  assert.equal(trustedCheckout.with['fetch-depth'], 0);
   const legacy = {
     steps: {
       deploy_gate_mode: { outputs: { gate: 'legacy' } },
@@ -9836,6 +11308,32 @@ test('manual deploy-workers dispatch requires an allowlisted operator and select
       },
     }).trim();
   git('init', '-q', '-b', 'main');
+  installFindGreenMainSha(dir);
+  installGhStub(
+    dir,
+    `if [ "$1" != api ]; then echo "unexpected gh invocation: $*" >&2; exit 99; fi
+url="$2"
+if [[ "$url" == "repos/Kilo-Org/cloud/actions/workflows/ci.yml/runs?per_page=100&page=1" ||
+      "$url" == "repos/Kilo-Org/cloud/actions/workflows/ci.yml/runs?"head_sha=*"&event=push&per_page=100" ]]; then
+  printf '%s\\n' "$FAKE_RUNS"
+  exit 0
+fi
+case "$url" in
+  repos/Kilo-Org/cloud/commits/*)
+    suffix="\${url#repos/Kilo-Org/cloud/commits/}"
+    suffix="\${suffix#*/}"
+    if [ "$suffix" != "check-runs?check_name=kwf%2Fci&per_page=100" ]; then
+      echo "unexpected gh invocation: $*" >&2
+      exit 1
+    fi
+    printf '{"check_runs":[]}\\n'
+    ;;
+  *)
+    echo "unexpected gh invocation: $*" >&2
+    exit 1
+    ;;
+esac`
+  );
   writeFileSync(join(dir, 'a.txt'), 'v1\n');
   git('add', 'a.txt');
   git('commit', '-qm', 'green commit');
@@ -9858,36 +11356,21 @@ test('manual deploy-workers dispatch requires an allowlisted operator and select
     const summaryPath = join(dir, 'summary');
     writeFileSync(outputPath, '');
     writeFileSync(summaryPath, '');
-    const result = spawnSync(
-      'bash',
-      [
-        '-eo',
-        'pipefail',
-        '-c',
-        `gh() {
-          if [ "$1" != "api" ] || [ "$2" != "repos/Kilo-Org/cloud/actions/workflows/ci.yml/runs?per_page=100&page=1" ]; then
-            echo "unexpected gh invocation: $*" >&2
-            return 1
-          fi
-          printf '%s\\n' "$FAKE_RUNS"
-        }
-${selectStep.run}`,
-      ],
-      {
-        cwd: dir,
-        encoding: 'utf8',
-        env: {
-          PATH: process.env.PATH,
-          GITHUB_REPOSITORY: 'Kilo-Org/cloud',
-          GITHUB_OUTPUT: outputPath,
-          GITHUB_STEP_SUMMARY: summaryPath,
-          GH_TOKEN: 'dummy',
-          REQUESTED_SHA: requestedSha,
-          DEPLOY_GATE_PATH: 'legacy',
-          FAKE_RUNS: JSON.stringify({ workflow_runs: runsJson }),
-        },
-      }
-    );
+    const result = spawnSync('bash', ['-eo', 'pipefail', '-c', selectStep.run], {
+      cwd: dir,
+      encoding: 'utf8',
+      env: {
+        PATH: `${join(dir, '.git', 'bin')}:${process.env.PATH}`,
+        GITHUB_REPOSITORY: 'Kilo-Org/cloud',
+        GITHUB_OUTPUT: outputPath,
+        GITHUB_STEP_SUMMARY: summaryPath,
+        GH_TOKEN: 'dummy',
+        REQUESTED_SHA: requestedSha,
+        DEPLOY_GATE_PATH: 'legacy',
+        CI_LEGACY_GHA_SHARDS: 'true',
+        FAKE_RUNS: JSON.stringify({ workflow_runs: runsJson }),
+      },
+    });
     return { result, output: readFileSync(outputPath, 'utf8') };
   };
 
@@ -10997,11 +12480,13 @@ test('check-deployment-changes sets github_app_relay_changed only for relay sour
         encoding: 'utf8',
         env: {
           ...gitEnv,
+          PATH: `${join(directory, '.git', 'bin')}:${process.env.PATH}`,
           GITHUB_OUTPUT: outputPath,
           GITHUB_STEP_SUMMARY: summaryPath,
           GITHUB_REPOSITORY: 'example/repo',
           WORKFLOW_FILE: 'deploy-production.yml',
           DEPLOY_GATE_PATH: 'legacy',
+          CI_LEGACY_GHA_SHARDS: 'true',
           BASE_SHA: baseSha,
           CI_RUNS: ciRuns,
         },
@@ -11018,6 +12503,16 @@ test('check-deployment-changes sets github_app_relay_changed only for relay sour
 
   try {
     git('init', '-q');
+    installFindGreenMainSha(directory);
+    installGhStub(
+      directory,
+      `if [ "$1" != api ]; then exit 1; fi
+case "$2" in
+  *'actions/workflows/ci.yml/runs?per_page=100&page='*) printf '%s\\n' "$CI_RUNS" ;;
+  *'/check-runs?'*) printf '{"check_runs":[]}\\n' ;;
+  *) exit 1 ;;
+esac`
+    );
     for (const dir of [
       'apps/web',
       'services/github-app-relay/src',
@@ -11150,7 +12645,15 @@ test('deploy-github-egress uses split build/deploy, keyless AWS OIDC, no pnpm in
   const installIndex = build.steps.findIndex(step => step.name === 'Install dependencies');
   const bundleIndex = build.steps.findIndex(step => step.id === 'bundle');
   assert.ok(validateShaIndex >= 0 && validateShaIndex < buildCheckoutIndex);
-  assert.equal(build.steps[buildCheckoutIndex].with['fetch-depth'], 0);
+  // Shallow tree checkout (was ~88s at fetch-depth 0); ancestry proof moved
+  // to the sparse helper checkout's full blobless history.
+  assert.equal(build.steps[buildCheckoutIndex].with['fetch-depth'], 1);
+  assert.equal(build.steps[helperCheckoutIndex].with['fetch-depth'], 0);
+  assert.equal(build.steps[helperCheckoutIndex].with.filter, 'blob:none');
+  assert.equal(build.steps[resolveIndex].env.ANCESTRY_ONLY, '1');
+  assert.match(build.steps[resolveIndex].env.REPO_DIR, /\.ci-helpers$/);
+  assert.match(build.steps[resolveIndex].env.SOURCE_SHA, /github\.sha/);
+  assert.equal(build.steps[resolveIndex].env.WORKSPACE_DIR, '${{ github.workspace }}');
   assert.ok(helperCheckoutIndex > buildCheckoutIndex);
   assert.equal(
     build.steps[helperCheckoutIndex].with.ref,
@@ -11284,11 +12787,13 @@ test('check-deployment-changes sets github_egress_changed only for egress source
         encoding: 'utf8',
         env: {
           ...gitEnv,
+          PATH: `${join(directory, '.git', 'bin')}:${process.env.PATH}`,
           GITHUB_OUTPUT: outputPath,
           GITHUB_STEP_SUMMARY: summaryPath,
           GITHUB_REPOSITORY: 'example/repo',
           WORKFLOW_FILE: 'deploy-production.yml',
           DEPLOY_GATE_PATH: 'legacy',
+          CI_LEGACY_GHA_SHARDS: 'true',
           BASE_SHA: baseSha,
           CI_RUNS: ciRuns,
         },
@@ -11305,6 +12810,16 @@ test('check-deployment-changes sets github_egress_changed only for egress source
 
   try {
     git('init', '-q', '-b', 'main');
+    installFindGreenMainSha(directory);
+    installGhStub(
+      directory,
+      `if [ "$1" != api ]; then exit 1; fi
+case "$2" in
+  *'actions/workflows/ci.yml/runs?per_page=100&page='*) printf '%s\\n' "$CI_RUNS" ;;
+  *'/check-runs?'*) printf '{"check_runs":[]}\\n' ;;
+  *) exit 1 ;;
+esac`
+    );
     for (const rel of [
       'apps/web',
       '.github/workflows',
@@ -11401,8 +12916,28 @@ test('services/github-app-relay/deploy/deploy.sh verifies artifacts, retires leg
   const fixture = mkdtempSync(join(tmpdir(), 'relay-deploy-script-'));
   try {
     const relayDir = join(fixture, 'services', 'github-app-relay');
+    const nodePinLines = readFileSync(
+      new URL('../services/github-app-relay/deploy/startup.sh', import.meta.url),
+      'utf8'
+    )
+      .split('\n')
+      .filter(line => /^NODE_(?:VERSION|SHA256|TARBALL)=/.test(line))
+      .join('\n');
+    const nodeCacheDir = join(fixture, '.github', 'actions', 'pnpm-store', 'node-cache');
     mkdirSync(join(relayDir, 'dist'), { recursive: true });
     mkdirSync(join(relayDir, 'deploy'), { recursive: true });
+    mkdirSync(nodeCacheDir, { recursive: true });
+    writeFileSync(join(fixture, '.nvmrc'), readFileSync(new URL('../.nvmrc', import.meta.url)));
+    writeFileSync(
+      join(nodeCacheDir, 'checksums.json'),
+      readFileSync(
+        new URL('../.github/actions/pnpm-store/node-cache/checksums.json', import.meta.url)
+      )
+    );
+    writeFileSync(
+      join(relayDir, 'package.json'),
+      readFileSync(new URL('../services/github-app-relay/package.json', import.meta.url))
+    );
     writeFileSync(join(relayDir, 'dist', 'server.mjs'), 'console.log("relay");\n');
     writeFileSync(
       join(relayDir, 'deploy', 'config.json'),
@@ -11413,7 +12948,10 @@ test('services/github-app-relay/deploy/deploy.sh verifies artifacts, retires leg
       })
     );
     writeFileSync(join(relayDir, 'deploy', 'Caddyfile'), 'github-app-relay.kiloapps.io {}\n');
-    writeFileSync(join(relayDir, 'deploy', 'startup.sh'), '[[ $1 == --prepare-caddy ]]\n');
+    writeFileSync(
+      join(relayDir, 'deploy', 'startup.sh'),
+      `${nodePinLines}\n[[ $1 == --prepare-caddy ]]\n`
+    );
     writeFileSync(
       join(relayDir, 'deploy', 'github-app-relay.service'),
       '[Unit]\nDescription=relay\n'
@@ -11507,8 +13045,28 @@ test('services/github-app-relay/deploy/deploy.sh preserves legacy github-relay.s
   const fixture = mkdtempSync(join(tmpdir(), 'relay-cutover-harness-'));
   try {
     const relayDir = join(fixture, 'services', 'github-app-relay');
+    const nodePinLines = readFileSync(
+      new URL('../services/github-app-relay/deploy/startup.sh', import.meta.url),
+      'utf8'
+    )
+      .split('\n')
+      .filter(line => /^NODE_(?:VERSION|SHA256|TARBALL)=/.test(line))
+      .join('\n');
+    const nodeCacheDir = join(fixture, '.github', 'actions', 'pnpm-store', 'node-cache');
     mkdirSync(join(relayDir, 'dist'), { recursive: true });
     mkdirSync(join(relayDir, 'deploy'), { recursive: true });
+    mkdirSync(nodeCacheDir, { recursive: true });
+    writeFileSync(join(fixture, '.nvmrc'), readFileSync(new URL('../.nvmrc', import.meta.url)));
+    writeFileSync(
+      join(nodeCacheDir, 'checksums.json'),
+      readFileSync(
+        new URL('../.github/actions/pnpm-store/node-cache/checksums.json', import.meta.url)
+      )
+    );
+    writeFileSync(
+      join(relayDir, 'package.json'),
+      readFileSync(new URL('../services/github-app-relay/package.json', import.meta.url))
+    );
     writeFileSync(join(relayDir, 'dist', 'server.mjs'), 'console.log("app-relay-v1");\n');
     writeFileSync(
       join(relayDir, 'deploy', 'config.json'),
@@ -11521,7 +13079,8 @@ test('services/github-app-relay/deploy/deploy.sh preserves legacy github-relay.s
     writeFileSync(join(relayDir, 'deploy', 'Caddyfile'), 'github-app-relay.kiloapps.io {}\n');
     writeFileSync(
       join(relayDir, 'deploy', 'startup.sh'),
-      `[[ $1 == --prepare-caddy ]] || exit 1
+      `${nodePinLines}
+[[ $1 == --prepare-caddy ]] || exit 1
 if [[ -f "$VM_STATE_DIR/new-unit" ]]; then
   cp "$VM_STATE_DIR/new-unit" "$RELAY_SYSTEMD_DIR/caddy.service"
 fi
@@ -12005,6 +13564,34 @@ test('the BYOC image release keeps baking and publication in separate roles', ()
   assert.deepEqual([...variables].toSorted(), [...named].toSorted());
 });
 
+test('every trusted deploy gate reader uses the minimal blobless sparse checkout', () => {
+  const requiredPaths = [
+    '/.github/actions/require-deploy-gate/',
+    '/scripts/ci/deploy-candidate.mjs',
+    '/scripts/ci/deploy-identical-inputs.mjs',
+    '/scripts/ci/deploy-hold.jq',
+  ];
+  let count = 0;
+  for (const [file, doc] of allWorkflows()) {
+    for (const [jobName, job] of Object.entries(doc.jobs)) {
+      for (const step of job.steps ?? []) {
+        if (step.name !== 'Checkout trusted deploy gate reader') continue;
+        count++;
+        const label = `${file}/${jobName}`;
+        assert.equal(step.uses, blacksmithCheckout, label);
+        assert.equal(step.with.ref, '${{ github.sha }}', label);
+        assert.equal(step.with.path, '.deploy-gate-trusted', label);
+        assert.equal(step.with['fetch-depth'], 0, label);
+        assert.equal(step.with.filter, 'blob:none', label);
+        assert.equal(step.with['persist-credentials'], false, label);
+        assert.equal(step.with['sparse-checkout-cone-mode'], false, label);
+        assert.deepEqual(step.with['sparse-checkout'].trim().split('\n'), requiredPaths, label);
+      }
+    }
+  }
+  assert.ok(count >= 41, `expected at least 41 trusted checkouts, found ${count}`);
+});
+
 if (!isMainThread) {
   parentPort.on('message', async index => {
     const cleanups = [];
@@ -12110,10 +13697,10 @@ if (!isMainThread) {
     }
   }
 
-  describe('deployment workflows', { concurrency: true }, () => {
+  concurrentSuite('deployment workflows', () => {
     tests.forEach(({ name }, index) => {
-      nodeTest(name, () => runTest(index));
+      registerTest(name, () => runTest(index));
     });
-    after(closeWorkers);
+    afterSuite(closeWorkers);
   });
 }

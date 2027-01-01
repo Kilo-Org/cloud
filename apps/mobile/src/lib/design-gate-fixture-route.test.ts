@@ -30,6 +30,33 @@ describe('designGateFixtureRoute', () => {
     }
   );
 
+  it.each(['list', 'list-empty-custom', 'edit-builtin-default', 'edit-builtin-overridden'])(
+    'routes the organization modes fixture state %s',
+    state => {
+      expect(designGateFixtureRoute(`/dev/org-modes-fixture/${state}`)).toBe(
+        `/(auth)/org-modes-fixture?state=${state}`
+      );
+    }
+  );
+
+  it.each(['multi-running', 'multi-completed-fallback', 'open', 'single'])(
+    'routes the Code Reviewer attempt picker fixture state %s',
+    state => {
+      expect(designGateFixtureRoute(`/dev/code-review-attempt-picker-fixture/${state}`)).toBe(
+        `/(auth)/code-review-attempt-picker-fixture?state=${state}`
+      );
+    }
+  );
+
+  it.each(['enabled', 'disabled', 'saving', 'read-only', 'loading', 'error', 'unavailable'])(
+    'routes the providers gateways fixture state %s',
+    state => {
+      expect(designGateFixtureRoute(`/dev/providers-gateways-fixture/${state}`)).toBe(
+        `/(auth)/providers-gateways-fixture?state=${state}`
+      );
+    }
+  );
+
   it.each(['loading', 'empty', 'happy', 'error', 'read-only'])(
     'routes the Code Reviewer excluded branches fixture state %s',
     state => {

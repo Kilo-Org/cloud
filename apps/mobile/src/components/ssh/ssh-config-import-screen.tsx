@@ -1,12 +1,11 @@
 import * as DocumentPicker from 'expo-document-picker';
 import { File } from 'expo-file-system';
 import { useRouter } from 'expo-router';
-import { useRef, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { type TextInput, View } from 'react-native';
 import { toast } from 'sonner-native';
 
-import { DetailScreenScrollView } from '@/components/detail-screen';
 import { ScreenHeader } from '@/components/screen-header';
 import { SshConfigImportPreview } from '@/components/ssh/import-preview';
 import { SshStorageError } from '@/components/ssh/ssh-storage-error';
@@ -91,7 +90,7 @@ export function SshConfigImportScreen() {
     }
   }
 
-  function toggle(alias: string) {
+  const toggle = useCallback((alias: string) => {
     setUnchecked(current => {
       const next = new Set(current);
       if (next.has(alias)) {
@@ -101,7 +100,7 @@ export function SshConfigImportScreen() {
       }
       return next;
     });
-  }
+  }, []);
 
   function preview() {
     const currentHosts = hosts.data;
@@ -150,67 +149,63 @@ export function SshConfigImportScreen() {
           isRetrying={hosts.isFetching}
         />
       ) : (
-        <DetailScreenScrollView
-          className="flex-1"
-          contentContainerClassName="gap-5 px-4 pt-4"
-          automaticallyAdjustKeyboardInsets
-          keyboardShouldPersistTaps="handled"
-          showsVerticalScrollIndicator={false}
-        >
-          <Text className="text-sm text-muted-foreground">{t('ssh.import.description')}</Text>
+        <SshConfigImportPreview
+          plan={shownPlan}
+          header={
+            <View className="gap-5 pb-5">
+              <Text className="text-sm text-muted-foreground">{t('ssh.import.description')}</Text>
 
-          <View className="gap-1.5">
-            <FormFieldLabel label={t('ssh.import.sourceLabel')} />
-            <Input
-              ref={inputRef}
-              defaultValue={textRef.current}
-              multiline
-              numberOfLines={SOURCE_LINES}
-              textAlignVertical="top"
-              autoCapitalize="none"
-              autoCorrect={false}
-              className="min-h-48 rounded-md border border-input bg-background text-sm text-foreground dark:bg-[#FFFFFF0A]"
-              onChangeText={value => {
-                textRef.current = value;
-                setHasText(value.trim().length > 0);
-                setPreviewed(null);
-              }}
-            />
-            <AccessibleStatus
-              message={fileFailed ? t('ssh.import.unreadableFile') : null}
-              className="text-sm"
-            />
-          </View>
+              <View className="gap-1.5">
+                <FormFieldLabel label={t('ssh.import.sourceLabel')} />
+                <Input
+                  ref={inputRef}
+                  accessibilityLabel={t('ssh.import.sourceLabel')}
+                  defaultValue={textRef.current}
+                  multiline
+                  numberOfLines={SOURCE_LINES}
+                  textAlignVertical="top"
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  className="min-h-48 rounded-md border border-input bg-background text-sm text-foreground dark:bg-[#FFFFFF0A]"
+                  onChangeText={value => {
+                    textRef.current = value;
+                    setHasText(value.trim().length > 0);
+                    setPreviewed(null);
+                  }}
+                />
+                <AccessibleStatus
+                  message={fileFailed ? t('ssh.import.unreadableFile') : null}
+                  className="text-sm"
+                />
+              </View>
 
-          <View className="flex-row gap-2">
-            <Button
-              variant="outline"
-              className={cn(STATE_ACTION_CLASS, 'flex-1')}
-              onPress={() => void pickFile()}
-            >
-              <FileText size={16} />
-              <Text>{t('ssh.import.chooseFile')}</Text>
-            </Button>
-            <Button
-              className={cn(STATE_ACTION_CLASS, 'flex-1')}
-              disabled={!hasText || hosts.data === undefined}
-              onPress={preview}
-            >
-              <Text>{t('ssh.import.preview')}</Text>
-            </Button>
-          </View>
-
-          {shownPlan === null ? null : (
-            <SshConfigImportPreview
-              plan={shownPlan}
-              unchecked={unchecked}
-              onToggle={toggle}
-              importing={importHosts.isPending}
-              canImport={shownPlan.hosts.some(draft => !unchecked.has(draft.alias))}
-              onImport={runImport}
-            />
-          )}
-        </DetailScreenScrollView>
+              <View className="flex-row gap-2">
+                <Button
+                  variant="outline"
+                  className={cn(STATE_ACTION_CLASS, 'flex-1')}
+                  onPress={() => void pickFile()}
+                >
+                  <FileText size={16} />
+                  <Text>{t('ssh.import.chooseFile')}</Text>
+                </Button>
+                <Button
+                  className={cn(STATE_ACTION_CLASS, 'flex-1')}
+                  disabled={!hasText || hosts.data === undefined}
+                  onPress={preview}
+                >
+                  <Text>{t('ssh.import.preview')}</Text>
+                </Button>
+              </View>
+            </View>
+          }
+          unchecked={unchecked}
+          onToggle={toggle}
+          importing={importHosts.isPending}
+          canImport={
+            shownPlan !== null && shownPlan.hosts.some(draft => !unchecked.has(draft.alias))
+          }
+          onImport={runImport}
+        />
       )}
     </View>
   );

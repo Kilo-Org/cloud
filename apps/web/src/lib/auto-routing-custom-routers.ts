@@ -40,6 +40,7 @@ import {
   type UpdateCustomRouterRequest,
 } from '@kilocode/auto-routing-contracts';
 import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
+import { admitsSsoPolicy, NO_SSO_PROOF } from '@kilocode/app-shared/organizations/sso-policy';
 import { ORGANIZATION_ID_HEADER } from '@kilocode/web-shared/lib/constants';
 import {
   auto_routing_custom_routers,
@@ -71,6 +72,7 @@ import {
   type CustomRouterOwner,
 } from '@kilocode/web-shared/lib/ai-gateway/custom-routers';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import { resolveCachedOrganizationSsoPolicy } from '@kilocode/web-shared/lib/organizations/organization-sso-policy-cache';
 import { requireActiveSubscriptionOrTrial } from '@kilocode/web-shared/lib/organizations/trial-middleware';
 import { getRedisClient } from '@kilocode/web-shared/lib/redis';
 import { autoRoutingCustomRouterBenchmarkLockRedisKey } from '@kilocode/web-shared/lib/redis-keys';
@@ -282,21 +284,11 @@ async function resolveRequestContext(
     headers: request.headers,
     method: request.method,
   });
+  let role: Awaited<ReturnType<typeof ensureOrganizationAccess>>;
   try {
     // Staff without a membership pass only the shared staff guard, with this
     // request's real credential, method and headers.
-    const role = await ensureOrganizationAccess(access, organizationId);
-    return {
-      user: auth.user,
-      organization: {
-        id: organizationId,
-        canEdit: ORGANIZATION_BILLING_ROLES.some(editorRole => editorRole === role),
-        access,
-      },
-      headers: request.headers,
-      bearerFamily,
-      verifiedOrganizationId,
-    };
+    role = await ensureOrganizationAccess(access, organizationId);
   } catch (error) {
     const refusal = staffRefusalResponse(error);
     if (refusal) return refusal;
@@ -305,6 +297,50 @@ async function resolveRequestContext(
     }
     throw error;
   }
+
+  // Legacy human Kilo API bearer tokens carry neither browser SSO provenance nor a UTS
+  // interactive grant, so ensureOrganizationAccess returns before evaluating the
+  // organization's live SSO policy. Enforce it here, after membership and credential-tenant
+  // checks have passed.
+  const isLegacyHumanBearer =
+    access.browserSso === undefined &&
+    auth.userBearerFamily !== 'uts' &&
+    (auth.credential === undefined || auth.credential === 'human_bearer') &&
+    !auth.user.is_bot &&
+    auth.botId === undefined &&
+    auth.cloudAgentAuthority === undefined &&
+    !auth.internalApiUse;
+  if (isLegacyHumanBearer) {
+    let policy: Awaited<ReturnType<typeof resolveCachedOrganizationSsoPolicy>>;
+    try {
+      policy = await resolveCachedOrganizationSsoPolicy(organizationId);
+    } catch {
+      return NextResponse.json(
+        {
+          error: {
+            code: 'internal_error',
+            message: 'Organization SSO policy is unavailable',
+          },
+        },
+        { status: 503 }
+      );
+    }
+    if (!admitsSsoPolicy(policy, NO_SSO_PROOF)) {
+      throw new CustomRouterApiError('forbidden', 'This organization requires SSO sign-in');
+    }
+  }
+
+  return {
+    user: auth.user,
+    organization: {
+      id: organizationId,
+      canEdit: ORGANIZATION_BILLING_ROLES.some(editorRole => editorRole === role),
+      access,
+    },
+    headers: request.headers,
+    bearerFamily,
+    verifiedOrganizationId,
+  };
 }
 
 export async function handleCustomRouterRequest(
@@ -516,15 +552,26 @@ function customRouterStatusContext(router: CustomRouterDefinition): CustomRouter
 
 type CustomRouterStatusSnapshot = {
   variants: Map<string, CustomRouterVariantStatus[]>;
+  // Only keys whose status entry carried `aliasTarget` (including explicit null) are stored.
+  aliasTargets: Map<string, string | null>;
   pausedBenchmark: CustomRouterStatusResponse['pausedBenchmark'];
+  activeBenchmark: CustomRouterStatusResponse['activeBenchmark'];
 };
 
 function statusSnapshotFromResponse(
   response: CustomRouterStatusResponse
 ): CustomRouterStatusSnapshot {
+  const variants = new Map<string, CustomRouterVariantStatus[]>();
+  const aliasTargets = new Map<string, string | null>();
+  for (const entry of response.entries) {
+    variants.set(entry.key, entry.variants);
+    if (entry.aliasTarget !== undefined) aliasTargets.set(entry.key, entry.aliasTarget);
+  }
   return {
-    variants: new Map(response.entries.map(entry => [entry.key, entry.variants])),
+    variants,
+    aliasTargets,
     pausedBenchmark: response.pausedBenchmark,
+    activeBenchmark: response.activeBenchmark,
   };
 }
 
@@ -628,11 +675,13 @@ function toSummaryFromStatuses(
   const entries = router.entries.map((entry): CustomRouterListEntry => {
     const key = customRouterEntryKey(entry);
     const variants = statuses?.variants.get(key) ?? [];
+    const hasAliasTarget = statuses?.aliasTargets.has(key) ?? false;
     return {
       key,
       entry,
       needsClientEval: needsClientEval(clientEval.has(key), variants),
       variants,
+      ...(hasAliasTarget ? { aliasTarget: statuses?.aliasTargets.get(key) ?? null } : {}),
     };
   });
   return {
@@ -649,6 +698,9 @@ function toSummaryFromStatuses(
     ...(statuses?.pausedBenchmark === undefined
       ? {}
       : { pausedBenchmark: statuses.pausedBenchmark }),
+    ...(statuses?.activeBenchmark === undefined
+      ? {}
+      : { activeBenchmark: statuses.activeBenchmark }),
   };
 }
 
@@ -1275,6 +1327,39 @@ export async function loadCustomRouterBenchmarkSubject(params: {
   slug: string;
 }): Promise<CustomRouterBenchmarkSubject> {
   return benchmarkSubjectFromRow(await findRouterRow(db, params.owner, params.slug));
+}
+
+export type CustomRouterBenchmarkWorkerRef = {
+  routerId: string;
+  ownerType: OwnerType;
+  ownerId: string;
+};
+
+/**
+ * Resolves only the saved router's identity for operations that address the worker without
+ * needing the pool's context or version. Projecting just the id avoids detoasting the wide
+ * `entries` column and hashing the pool on every poll.
+ */
+export async function loadCustomRouterBenchmarkWorkerRef(params: {
+  owner: CustomRouterOwner;
+  slug: string;
+}): Promise<CustomRouterBenchmarkWorkerRef> {
+  const [row] = await db
+    .select({ id: auto_routing_custom_routers.id })
+    .from(auto_routing_custom_routers)
+    .where(
+      and(
+        customRouterOwnerCondition(params.owner),
+        eq(auto_routing_custom_routers.slug, params.slug)
+      )
+    )
+    .limit(1);
+  if (!row) throw routerNotFound();
+  return {
+    routerId: row.id,
+    ownerType: params.owner.type,
+    ownerId: params.owner.id,
+  };
 }
 
 /**

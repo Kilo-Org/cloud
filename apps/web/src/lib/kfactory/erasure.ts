@@ -1,4 +1,5 @@
 import { and, asc, eq, gt, inArray, or, sql } from 'drizzle-orm';
+import { invalidateKFactoryContentCacheForOwner } from './content';
 import type { KFactoryDatabase } from './database';
 import { contentVersions, instructionVersions } from './schema';
 
@@ -221,5 +222,6 @@ export async function eraseKFactoryOwnerData(
   const result = await db.execute<{ deleted_count?: number | string }>(
     sql`select factory.erase_owner_data(${ownerId}) as deleted_count`
   );
+  invalidateKFactoryContentCacheForOwner(ownerId);
   return Number(result.rows[0]?.deleted_count ?? 0);
 }

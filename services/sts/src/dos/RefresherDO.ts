@@ -307,11 +307,25 @@ export class RefresherDO extends DurableObject<Env> {
     });
   }
 
+  /** Counts in-flight refresher calls and alarms so test teardown can observe them. */
+  activeWork = 0;
+
+  #track<T>(work: () => Promise<T>): Promise<T> {
+    this.activeWork += 1;
+    return work().finally(() => {
+      this.activeWork -= 1;
+    });
+  }
+
   /**
    * Makes sure the alarm loop runs and records a policy change the last deploy introduced. Bundle
    * objects call it in the background at most once a minute; it never sits on a read.
    */
-  async ensureStarted(capability?: string): Promise<void> {
+  ensureStarted(capability?: string): Promise<void> {
+    return this.#track(() => this.#ensureStarted(capability));
+  }
+
+  async #ensureStarted(capability?: string): Promise<void> {
     if (
       await doCapabilityRefused(
         this.env,
@@ -359,7 +373,11 @@ export class RefresherDO extends DurableObject<Env> {
   }
 
   /** Called by the Worker after it verified a `secrets.modified` webhook for this environment. */
-  async requestWebhookRefresh(capability?: string): Promise<void> {
+  requestWebhookRefresh(capability?: string): Promise<void> {
+    return this.#track(() => this.#requestWebhookRefresh(capability));
+  }
+
+  async #requestWebhookRefresh(capability?: string): Promise<void> {
     if (
       await doCapabilityRefused(
         this.env,
@@ -376,7 +394,11 @@ export class RefresherDO extends DurableObject<Env> {
     await this.#scheduleAlarm(now, false);
   }
 
-  async buildBundleV2(raw: BuildBundleRequest, capability?: string): Promise<VersionedFillResult> {
+  buildBundleV2(raw: BuildBundleRequest, capability?: string): Promise<VersionedFillResult> {
+    return this.#track(() => this.#buildBundleV2(raw, capability));
+  }
+
+  async #buildBundleV2(raw: BuildBundleRequest, capability?: string): Promise<VersionedFillResult> {
     if (
       await doCapabilityRefused(
         this.env,
@@ -522,7 +544,11 @@ export class RefresherDO extends DurableObject<Env> {
   }
 
   /** One refresh now, regardless of the schedule. The alarm calls `#refreshAll` when due. */
-  async refreshAll(capability?: string): Promise<void> {
+  refreshAll(capability?: string): Promise<void> {
+    return this.#track(() => this.#refreshAllCalls(capability));
+  }
+
+  async #refreshAllCalls(capability?: string): Promise<void> {
     if (
       await doCapabilityRefused(
         this.env,
@@ -564,7 +590,7 @@ export class RefresherDO extends DurableObject<Env> {
   readonly #alarmRuns = new AlarmRuns();
 
   alarm(): Promise<void> {
-    return this.#alarmRuns.run(() => this.#runAlarm());
+    return this.#track(() => this.#alarmRuns.run(() => this.#runAlarm()));
   }
 
   async #runAlarm(): Promise<void> {

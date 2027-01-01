@@ -1,4 +1,3 @@
-import { startOfDay, subDays } from 'date-fns';
 import { expandPlatformFilter } from '@kilocode/app-shared/platforms';
 import type { TRPCQueryKey } from '@trpc/tanstack-react-query';
 import { WORKSPACE_LIST_SEARCH_MAX_LENGTH } from '@/lib/cloud-agent/workspace-folders';
@@ -8,7 +7,12 @@ export const SIDEBAR_WORKSPACE_PAGE_LIMIT = 200;
 export const DEFAULT_SIDEBAR_PLATFORM_FILTER = ['cloud-agent'];
 
 export function sidebarUpdatedSince(now: Date): string {
-  return startOfDay(subDays(now, 5)).toISOString();
+  // Use a UTC cutoff so the server prefetch and the browser query compute the
+  // same key regardless of their local timezones.
+  const cutoff = new Date(now);
+  cutoff.setUTCHours(0, 0, 0, 0);
+  cutoff.setUTCDate(cutoff.getUTCDate() - 5);
+  return cutoff.toISOString();
 }
 
 export function createdOnPlatformForFilter(

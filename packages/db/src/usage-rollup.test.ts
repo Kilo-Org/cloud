@@ -28,8 +28,8 @@ import {
   USAGE_ROLLUP_SHARED_RAW_DIMENSIONS,
   HOUR_MS,
   DAY_MS,
+  buildLeaderboardUsageRebuildQuery,
   buildUsageDailyDaysToBuildQuery,
-  buildUsageDailyDeleteQuery,
   buildUsageDailyLockQuery,
   buildUsageDailyPartitionDefinition,
   buildUsageDailyRebuildQuery,
@@ -152,19 +152,36 @@ describe('usage rollup contract', () => {
     expect(DAY_MS).toBe(24 * HOUR_MS);
   });
 
-  it('renders the monthly usage partition DDL', () => {
+  it('renders the monthly usage partition DDL with atomic privilege revocation', () => {
     const month = new Date('2025-04-01T00:00:00.000Z');
 
-    expect(buildUsageHourlyPartitionDefinition(month)).toEqual({
-      name: 'usage_hourly_2025_04',
-      statement:
-        'CREATE TABLE IF NOT EXISTS "public"."usage_hourly_2025_04" PARTITION OF "public"."usage_hourly" FOR VALUES FROM (\'2025-04-01T00:00:00.000Z\') TO (\'2025-05-01T00:00:00.000Z\')',
-    });
-    expect(buildUsageDailyPartitionDefinition(month)).toEqual({
-      name: 'usage_daily_2025_04',
-      statement:
-        'CREATE TABLE IF NOT EXISTS "public"."usage_daily_2025_04" PARTITION OF "public"."usage_daily" FOR VALUES FROM (\'2025-04-01\') TO (\'2025-05-01\')',
-    });
+    const hourly = buildUsageHourlyPartitionDefinition(month);
+    expect(hourly.name).toBe('usage_hourly_2025_04');
+    expect(hourly.statement).toMatch(/^DO \$\$[\s\S]*END \$\$;$/);
+    expect(hourly.statement).toContain(
+      'CREATE TABLE IF NOT EXISTS "public"."usage_hourly_2025_04" PARTITION OF "public"."usage_hourly" FOR VALUES FROM (\'2025-04-01T00:00:00.000Z\') TO (\'2025-05-01T00:00:00.000Z\');'
+    );
+    expect(hourly.statement).toContain(
+      'REVOKE ALL ON TABLE "public"."usage_hourly_2025_04" FROM PUBLIC RESTRICT;'
+    );
+    expect(hourly.statement).toContain(
+      "FOREACH api_role IN ARRAY ARRAY['anon', 'authenticated', 'service_role']::text[] LOOP"
+    );
+    expect(hourly.statement).toContain('pg_catalog.to_regrole(api_role) IS NOT NULL');
+
+    const daily = buildUsageDailyPartitionDefinition(month);
+    expect(daily.name).toBe('usage_daily_2025_04');
+    expect(daily.statement).toMatch(/^DO \$\$[\s\S]*END \$\$;$/);
+    expect(daily.statement).toContain(
+      'CREATE TABLE IF NOT EXISTS "public"."usage_daily_2025_04" PARTITION OF "public"."usage_daily" FOR VALUES FROM (\'2025-04-01\') TO (\'2025-05-01\');'
+    );
+    expect(daily.statement).toContain(
+      'REVOKE ALL ON TABLE "public"."usage_daily_2025_04" FROM PUBLIC RESTRICT;'
+    );
+    expect(daily.statement).toContain(
+      "FOREACH api_role IN ARRAY ARRAY['anon', 'authenticated', 'service_role']::text[] LOOP"
+    );
+    expect(daily.statement).toContain('pg_catalog.to_regrole(api_role) IS NOT NULL');
   });
 
   it('renders the daily days-to-build query with optional bounds and order', () => {
@@ -186,25 +203,25 @@ describe('usage rollup contract', () => {
     expect(ranged.params).toEqual(['2025-04-01T00:00:00.000Z', '2025-05-01T00:00:00.000Z', 24]);
   });
 
-  it('renders the daily lock, delete, and rebuild SQL', () => {
+  it('renders the daily lock and folded rebuild SQL', () => {
     const day = '2025-04-01';
 
     const lock = dialect.sqlToQuery(buildUsageDailyLockQuery(day));
     expect(lock.sql).toContain("pg_advisory_xact_lock(hashtext('usage_daily')");
     expect(lock.params).toEqual([day]);
 
-    const del = dialect.sqlToQuery(buildUsageDailyDeleteQuery(day));
-    expect(del.sql).toBe('DELETE FROM usage_daily WHERE day = $1::date');
-    expect(del.params).toEqual([day]);
-
     const rebuild = dialect.sqlToQuery(buildUsageDailyRebuildQuery(day));
+    expect(rebuild.sql).toContain('WITH deleted AS (');
+    expect(rebuild.sql).toContain('DELETE FROM usage_daily WHERE day = $1::date');
     expect(rebuild.sql).toContain(
       `INSERT INTO usage_daily (day, ${USAGE_DAILY_DIMENSIONS.join(', ')}, ${USAGE_DAILY_MEASURES.join(', ')})`
     );
-    expect(rebuild.sql).toContain('WHERE hours.hours = $7');
+    expect(rebuild.sql).toContain('ORDER BY organization_numeric_id NULLS FIRST, user_numeric_id');
+    expect(rebuild.sql).toContain('WHERE hours.hours = $8');
     expect(rebuild.sql).toContain('ON CONFLICT (day) DO UPDATE');
     expect(rebuild.sql).toContain('RETURNING rows');
     expect(rebuild.params).toEqual([
+      day,
       day,
       '2025-04-01T00:00:00.000Z',
       '2025-04-02T00:00:00.000Z',
@@ -213,5 +230,16 @@ describe('usage rollup contract', () => {
       day,
       24,
     ]);
+  });
+
+  it('renders the leaderboard rebuild with its folded delete', () => {
+    const day = '2025-04-01';
+
+    const rebuild = dialect.sqlToQuery(buildLeaderboardUsageRebuildQuery(day));
+    expect(rebuild.sql).toContain('WITH deleted AS (');
+    expect(rebuild.sql).toContain('DELETE FROM leaderboard_usage_daily WHERE day = $1::date');
+    expect(rebuild.sql).toContain('INSERT INTO leaderboard_usage_daily');
+    expect(rebuild.sql).toContain('INSERT INTO leaderboard_usage_daily_days');
+    expect(rebuild.params).toEqual([day, day, day]);
   });
 });

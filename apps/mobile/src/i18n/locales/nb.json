@@ -1385,7 +1385,10 @@
       "cancelReasonBitbucketReviewerDisabled": "Code Reviewer ble slått av for Bitbucket, så denne gjennomgangen ble kansellert. Slå den på igjen, og kjør gjennomgangen på nytt.",
       "cancelReasonBitbucketPullRequestChanged": "Bitbucket-pull-forespørselen ble endret, så denne gjennomgangen ble erstattet.",
       "cancelReasonCancelled": "Denne gjennomgangen ble kansellert.",
-      "cancelReasonInterrupted": "Denne gjennomgangen ble avbrutt."
+      "cancelReasonInterrupted": "Denne gjennomgangen ble avbrutt.",
+      "gitlabCredentialRejected": "GitLab avviste den tilkoblede legitimasjonen under klargjøring av denne gjennomgangen.",
+      "selectAttempt": "Velg forsøk",
+      "attemptNumber": "Forsøk {{number}}"
     },
     "reviewMemory": {
       "title": "Gjennomgangsminne",
@@ -1687,6 +1690,47 @@
       "disconnectTitle": "Koble fra Bitbucket?",
       "disconnectMessage": "Kilo slutter å gjennomgå Bitbucket-pullforespørsler for denne organisasjonen. Du kan koble til igjen når som helst.",
       "disconnectFailed": "Kunne ikke koble fra Bitbucket. Prøv igjen."
+    },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "Administrert webhook kunne ikke fjernes automatisk; slett den i GitLab, eller synkroniser webhooker på nytt.",
+      "followUp": "Rett tilgangen eller prosjektinnstillingene i GitLab, velg dem på nytt og lagre.",
+      "toast_other": "Kodegjennomgang aktivert; {{count}} kodelagre ble slått av. Se detaljene nedenfor.",
+      "title_other": "{{count}} kodelagre ble slått av mens Kodeanmelder ble aktivert",
+      "description_one": "Kodeanmelder er aktivert for de andre valgte kodelagrene dine. Kodelageret nedenfor kunne ikke settes opp og ble fjernet fra utvalget ditt:",
+      "description_other": "Kodeanmelder er aktivert for de andre valgte kodelagrene dine. Kodelagrene nedenfor kunne ikke settes opp og ble fjernet fra utvalget ditt:",
+      "toast_one": "Kodeanmelder er aktivert; {{count}} kodelager ble slått av. Se detaljene nedenfor.",
+      "title_one": "{{count}} kodelager ble slått av mens Kodeanmelder ble aktivert"
+    },
+    "compute": {
+      "description": "Velg maskinen hver kodegjennomgang kjører på. $t(organization.auditLog.detail.dataCollection.followSetting) bruker den dedikerte gjennomgangsmaskinen.",
+      "kiloDefaultDescription": "Dedikert datakraft for gjennomgang",
+      "rowTitle": "Tildeling",
+      "rowLabel": "Datakraft: {{value}}",
+      "savedUnavailable": "Den lagrede beregningstildelingen er utilgjengelig. Velg Kilo-standard eller et annet alternativ.",
+      "loadFailed": "Kunne ikke laste inn datakraftalternativer.",
+      "reason": {
+        "kiloHosted": "Kilo-driftede containerstørrelser er ikke tilgjengelige for kodegjennomganger. Velg Kilo-standard eller en BYOC-tildeling.",
+        "unsupportedProvider": "Denne datakraftleverandøren er ikke tilgjengelig for kodegjennomganger. Velg Kilo-standard eller en støttet BYOC-tildeling.",
+        "disabled": "Valg av datakraft er ikke aktivert for denne organisasjonen.",
+        "notOffered": "Denne datakrafttildelingen tilbys ikke lenger."
+      }
+    },
+    "computeNotice": {
+      "fallbackTitle": "Valgt beregning er utilgjengelig",
+      "fallbackDefaultReason": "Den valgte beregningstildelingen er utilgjengelig.",
+      "fallbackRunsOnDefault": "Kodegjennomganger kjører på Kilo-standardberegningen.",
+      "byocTitle": "Kodegjennomganger bruker beregning i din egen sky",
+      "byocDescription": "Hver kodegjennomgang kjører på {{compute}}. Skyleverandøren din fakturerer denne beregningen til kontoen din; Kilo-kreditter dekker bare modellbruk.",
+      "errorTitle": "Priser for Cloud Agent er utilgjengelige",
+      "errorDescription": "Kodegjennomganger bruker Cloud Agents. Vi kunne ikke verifisere fakturering av beregning for denne kontoen.",
+      "policyTitle": "Beregning for kodegjennomgang",
+      "policyIncluded": "Inkludert",
+      "policyRollout": "Ingen kostnad (utrulling)",
+      "policyUnavailable": "Ikke tilgjengelig for kodegjennomganger",
+      "paidTitle": "Kodegjennomganger bruker betalte Cloud Agents",
+      "paidDescription": "Hver kodegjennomgang bruker beregning fra Cloud Agent, en betalt ressurs.",
+      "paidUsage": "Beregningsbruk: {{rate}}. Beregningskostnader belastes Kilo-kredittene dine, separat fra modellbruk.",
+      "priceUnavailable": "Pris ikke tilgjengelig"
     }
   },
   "securityAgent": {
@@ -2452,7 +2496,10 @@
       "eligibilityLimitedTitle": "Gratis modeller tilgjengelig",
       "eligibilityLimitedDescription": "Saldoen din er {{balance}}. Cloud Agent trenger minst {{minimum}} for å bruke alle modeller; gratis- og BYOK-modeller forblir tilgjengelige.",
       "limitedAccessModelBlocked": "Den valgte modellen krever kreditter. Velg en gratis- eller BYOK-modell for å starte.",
-      "limitedAccessPinnedModelBlocked": "Denne agenten bruker en betalt modell. Velg en gratis- eller BYOK-modell eller en annen agent for å starte."
+      "limitedAccessPinnedModelBlocked": "Denne agenten bruker en betalt modell. Velg en gratis- eller BYOK-modell eller en annen agent for å starte.",
+      "githubIdentityHintBody": "Lagre endringer som deg selv i stedet for Kilo-boten.",
+      "githubIdentityHintConnect": "Sett opp identitet",
+      "githubIdentityHintDismiss": "Avvis identitetstipset"
     },
     "environment": {
       "loadingEnvironments": "Laster inn miljøer",
@@ -3933,7 +3980,15 @@
         "mcp": "Bruk MCP",
         "read": "Les filer"
       },
-      "whenToUseLabel": "Når du skal bruke denne modusen"
+      "whenToUseLabel": "Når du skal bruke denne modusen",
+      "builtInLockedHint": "Innebygde moduser beholder navnet og identifikatoren.",
+      "builtInSection": "Innebygde moduser",
+      "customSection": "Egendefinerte organisasjonsmoduser",
+      "revertAction": "Tilbakestill til standard",
+      "revertMessage": "De innebygde innstillingene gjenopprettes for alle i denne organisasjonen. Den egendefinerte ruten bevares.",
+      "revertTitle": "Tilbakestille denne modusen?",
+      "statusDefault": "Innebygd standard",
+      "statusOverridden": "Overstyrt"
     },
     "groups": {
       "create": "Ny gruppe",
@@ -5081,7 +5136,8 @@
     "metadataFailureProvider": "leverandørfeil",
     "metadataFailureTool": "verktøyfeil",
     "metadataStopped": "Forrige kjøring ble stoppet",
-    "metadataFailureOther": "uspesifisert feil"
+    "metadataFailureOther": "uspesifisert feil",
+    "capped": "Viser de nyeste briefene."
   },
   "systemSearch": {
     "couldNotOpenResult": "Kunne ikke åpne dette søkeresultatet"
@@ -5247,6 +5303,7 @@
     "triggers": {
       "title": "Triggere og webhooker",
       "subtitle": "Automatiser Cloud Agent-kjøringer fra et webhook-kall eller en tidsplan.",
+      "capped": "Viser de nyeste triggerne.",
       "new": "Ny trigger",
       "create": "Opprett trigger",
       "emptyTitle": "Ingen triggere ennå",
@@ -5327,7 +5384,28 @@
       },
       "skipIfRunning": "Hopp over hvis en tidligere kjøring fortsatt pågår",
       "skipIfRunningDescriptionWebhook": "Webhook-forespørsler bekreftes og hoppes over mens en kjøring pågår.",
-      "skipIfRunningDescriptionScheduled": "Planlagte kjøringer hoppes over til den gjeldende kjøringen er fullført."
+      "skipIfRunningDescriptionScheduled": "Planlagte kjøringer hoppes over til den gjeldende kjøringen er fullført.",
+      "sandboxHelp": "Automatisk bruker standardverdiene for Cloud Agent-repositoriet og organisasjonen din. Valg av sandkasse kan påvirke Compute-kostnadene.",
+      "sandboxLoading": "Laster inn sandkassevalg...",
+      "sandboxLoadFailed": "Kunne ikke laste inn sandkassevalg. Prøv igjen for å endre sandkassen, eller velg Automatisk.",
+      "sandboxUnavailableSaved": "Den lagrede sandkassen tilbys ikke lenger. Den beholdes med mindre du velger en annen sandkasse eller Automatisk.",
+      "sandboxUnavailableSelected": "Valgt sandkasse er ikke tilgjengelig. Velg en annen sandkasse eller Automatisk.",
+      "sandboxRetry": "Prøv å laste inn sandkassevalg på nytt",
+      "sandboxDedicatedLegacy": "Dedicated Standard (eldre)",
+      "sandboxUnavailableSuffix": "(utilgjengelig)"
+    },
+    "environments": {
+      "title": "Cloud Agent-miljøer",
+      "subtitle": "Administrer repositoriemiljøer for Cloud Agent-økter.",
+      "new": "Nytt miljø",
+      "create": "Opprett miljø",
+      "editA11y": "Rediger {{name}}",
+      "deleteA11y": "Slett {{name}}",
+      "emptyTitle": "Ingen miljøer ennå",
+      "emptyDescription": "Opprett et miljø for å gjenbruke oppsett, variabler og hemmeligheter på tvers av Cloud Agent-økter.",
+      "deleteMessage": "Cloud Agent-økter vil ikke lenger bruke {{name}}. Dette kan ikke angres.",
+      "webTitle": "Miljøredigering",
+      "webDescription": "Opprett og rediger miljøer i Cloud Agent-innstillingene på nettet."
     }
   },
   "sessionShare": {
@@ -5456,7 +5534,28 @@
     "autoRoutingModeDescription": "Velg Beste nøyaktighet per dollar, Beste nøyaktighet eller Billigst, eller arv hvert medlems modus.",
     "customRoutersTitle": "Egendefinerte rutere",
     "customRoutersDescription": "Rut forespørsler på tvers av en pool med modeller du velger, med status for oppføringer og fremdrift for benchmark.",
-    "openAutoRouting": "Åpne Automatisk ruting"
+    "openAutoRouting": "Åpne Automatisk ruting",
+    "enableNewModels": "Slå på nye modeller som standard",
+    "enableNewModelsNote": "Medlemmer kan bruke nye modeller så snart en påslått leverandør tilbyr dem.",
+    "disableNewModelsNote": "Nye modeller forblir deaktivert til en administrator slår dem på i Modeller-fanen. Hver nye modell føres i revisjonsloggen.",
+    "newModelsAutoTierRefusal": "Erstatt alle Organisasjon Auto-nivåer som brukes som rute eller reserve, før du deaktiverer nye modeller som standard.",
+    "providersFilteredEmpty": "Ingen leverandører samsvarer med disse filtrene.",
+    "providerFiltersTitle": "Leverandørfiltre",
+    "providerFiltersOpen": "Filtre",
+    "providerFilterNoTraining": "Ingen trening",
+    "providerFilterZdr": "Ingen datalagring (ZDR)",
+    "providerFilterReported": "Rapportert",
+    "providerFilterNotGuaranteed": "Ikke garantert",
+    "providerFilterLocation": "Hovedkontor",
+    "providerFilterLocationEmpty": "Ingen informasjon om hovedkontor er tilgjengelig.",
+    "providerFilterChipNoTraining": "Ingen trening: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "Plassering: {{value}}",
+    "providerFilterRemove": "Fjern {{filter}}",
+    "providerMetadataError": "Leverandørdetaljene kunne ikke lastes inn.",
+    "providerMetadataErrorDescription": "Prøv på nytt for å se retningslinjemerker og hovedkontorfiltre.",
+    "providerBadgeSafetyOnly": "Kun sikkerhet",
+    "providerBadgeByokRequired": "BYOK kreves"
   },
   "settingsSearch": {
     "placeholder": "Søk etter innstillinger…",
@@ -5489,7 +5588,14 @@
     "billingDateRenewsAt": "Fornyes",
     "attentionPastDue": "Betalingen må ordnes før {{date}}.",
     "attentionPendingCancellation": "Tilgangen er aktiv til og med {{date}}.",
-    "staleRefresh": "Kunne ikke oppdatere kodeplanene dine."
+    "staleRefresh": "Kunne ikke oppdatere kodeplanene dine.",
+    "cancelDialogTitle": "Kansellere {{plan}}?",
+    "cancelDialogMessage": "{{plan}}-abonnementet ditt er aktivt til og med {{date}}. På det tidspunktet stopper faktureringen, Kilo sletter den installerte {{provider}}-nøkkelen hvis du ikke har erstattet den, og tilbakekaller legitimasjonen som ble utstedt for dette abonnementet.",
+    "cancelAtPeriodEnd": "Kanseller ved periodens slutt",
+    "keepSubscription": "Behold abonnementet",
+    "cancelled": "Kodeplanabonnementet kanselleres ved periodens slutt",
+    "detailEmptyTitle": "Fant ikke abonnementet",
+    "detailEmptyDescription": "Dette Kodeplan-abonnementet er ikke lenger tilgjengelig."
   },
   "ssh": {
     "title": "SSH",
@@ -5865,7 +5971,9 @@
     "allOptions": "Se alle installasjonsalternativer"
   },
   "personalRequestLogs": {
+    "loadErrorMessage": "Forespørselsloggene kunne ikke lastes inn.",
     "entrySubtitle": "Dine personlige gatewayforespørsler",
+    "loadErrorTitle": "Kunne ikke laste inn forespørselslogger",
     "permissionDenied": "Du har ikke tillatelse til å lese forespørselsloggene dine.",
     "detailTitle": "Forespørselsdetaljer",
     "detail": {
@@ -5875,7 +5983,6 @@
       "userAgent": "Brukeragent",
       "timestamp": "Tidsstempel",
       "requestId": "Forespørsels-ID"
-    },
-    "loadErrorTitle": "Kunne ikke laste inn forespørselslogger"
+    }
   }
 }

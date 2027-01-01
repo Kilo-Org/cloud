@@ -22,6 +22,8 @@ type AccessibleStatusProps = {
   /** Default text color for the tone; call sites override with `className`. */
   tone?: keyof typeof TONE_CLASS;
   className?: string;
+  /** Inline style forwarded to the rendered `Text`. */
+  style?: TextProps['style'];
   /**
    * Truncate to this many lines, forwarded to the rendered `Text`. A status
    * that shares a row with other content (the composer's reason line) caps a
@@ -48,17 +50,21 @@ type AccessibleStatusProps = {
    * this instead.
    */
   importantForAccessibility?: TextProps['importantForAccessibility'];
+  /** Test identifier forwarded to the rendered `Text`. */
+  testID?: string;
 };
 
 export function AccessibleStatus({
   message,
   tone = 'error',
   className,
+  style,
   numberOfLines,
   ellipsizeMode,
   maxFontSizeMultiplier,
   accessibilityElementsHidden,
   importantForAccessibility,
+  testID,
 }: Readonly<AccessibleStatusProps>) {
   useStatusAnnouncement(message);
   if (message == null) {
@@ -72,7 +78,9 @@ export function AccessibleStatus({
       maxFontSizeMultiplier={maxFontSizeMultiplier}
       accessibilityElementsHidden={accessibilityElementsHidden}
       importantForAccessibility={importantForAccessibility}
+      testID={testID}
       className={cn(TONE_CLASS[tone], className)}
+      style={style}
     >
       {message}
     </Text>

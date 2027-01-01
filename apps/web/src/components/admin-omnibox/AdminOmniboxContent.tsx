@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useMemo, useCallback, useEffect } from 'react';
+import { useState, useMemo, useCallback, useEffect, useRef } from 'react';
 import { usePathname } from 'next/navigation';
 import Link from 'next/link';
 import {
@@ -14,6 +14,7 @@ import {
 } from '@/components/ui/command';
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog';
 import { useUser } from '@/hooks/useUser';
+import { extractOrganizationIdFromPathname } from '@/lib/organizations/organization-pathname';
 import { useRoleTesting } from '@/contexts/RoleTestingContext';
 import { useKilospeedShortcut } from './useKilospeedShortcut';
 import { createActionRegistry, filterRegistry } from './action-registry';
@@ -23,14 +24,6 @@ import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/or
 
 // Build version - using a constant for now, could be injected at build time
 const BUILD_VERSION = 'dev';
-
-/**
- * Extract organization ID from pathname
- */
-function extractOrganizationId(pathname: string): string | null {
-  const match = pathname.match(/\/organizations\/([^/]+)/);
-  return match ? match[1] : null;
-}
 
 /**
  * AdminOmniboxContent Component
@@ -46,11 +39,12 @@ function extractOrganizationId(pathname: string): string | null {
  */
 export function AdminOmniboxContent() {
   const [open, setOpen] = useState(false);
+  const openerRef = useRef<HTMLElement | null>(null);
   const pathname = usePathname();
   const { data: user } = useUser();
   const { setAssumedRole, assumedRole, originalRole } = useRoleTesting();
 
-  const organizationId = extractOrganizationId(pathname);
+  const organizationId = extractOrganizationIdFromPathname(pathname);
 
   // Handle role change
   const handleRoleChange = useCallback(
@@ -89,8 +83,17 @@ export function AdminOmniboxContent() {
 
   const filteredRegistry = useMemo(() => filterRegistry(registry, context), [registry, context]);
 
-  // Setup keyboard shortcut
-  useKilospeedShortcut(() => setOpen(true));
+  // Setup keyboard shortcut. Capture the focused element before opening so it
+  // can be restored when the dialog closes.
+  useKilospeedShortcut(() => {
+    // Re-triggering the shortcut while the dialog is open must not replace the
+    // saved opener with an element inside the dialog.
+    if (open) return;
+    const active = typeof document !== 'undefined' ? document.activeElement : null;
+    openerRef.current =
+      active && typeof HTMLElement !== 'undefined' && active instanceof HTMLElement ? active : null;
+    setOpen(true);
+  });
 
   // Close on escape
   useEffect(() => {
@@ -108,6 +111,12 @@ export function AdminOmniboxContent() {
       <DialogContent
         className="overflow-hidden border-2 border-primary/50 bg-zinc-900 p-0 shadow-2xl shadow-primary/20"
         showCloseButton={false}
+        onCloseAutoFocus={event => {
+          event.preventDefault();
+          const opener = openerRef.current;
+          openerRef.current = null;
+          if (opener?.isConnected) opener.focus();
+        }}
       >
         <DialogTitle className="sr-only">Admin Omnibox</DialogTitle>
 

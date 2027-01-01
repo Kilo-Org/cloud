@@ -1,15 +1,19 @@
+/* eslint-disable max-lines -- the form model's validation, merge and draft cases share one fixture */
 import { MODE_SLUG_MAX_LENGTH } from '@kilocode/app-shared/organizations';
 import { describe, expect, it } from 'vitest';
 
 import {
+  BUILT_IN_MODE_SLUGS,
   isOrgModeFormDirty,
   isOrgModeFormDraft,
+  mergeOrganizationModes,
   type OrgMode,
   orgModeConfigInput,
   orgModeFormSaveValues,
   type OrgModeFormTarget,
   orgModeFormValues,
   type OrgModeFormValues,
+  resolveOrgModeEntry,
   validateOrgModeForm,
 } from '@/components/organization/org-mode-form-model';
 
@@ -47,6 +51,67 @@ function storedMode(overrides: Partial<OrgMode['config']> = {}): OrgMode {
     },
   };
 }
+
+describe('mergeOrganizationModes', () => {
+  it('lists all built-in modes with synthetic ids when nothing is stored', () => {
+    const { builtInModes, customModes } = mergeOrganizationModes('org-1', []);
+
+    expect(builtInModes.map(entry => entry.mode.slug).sort()).toEqual(
+      [...BUILT_IN_MODE_SLUGS].sort()
+    );
+    expect(builtInModes).toHaveLength(5);
+    for (const entry of builtInModes) {
+      expect(entry.isBuiltIn).toBe(true);
+      expect(entry.isOverridden).toBe(false);
+      expect(entry.mode.id).toBe(`default-${entry.mode.slug}`);
+      expect(entry.mode.organization_id).toBe('org-1');
+    }
+    expect(customModes).toEqual([]);
+  });
+
+  it('marks a stored built-in slug as an override and keeps other rows custom', () => {
+    const override = storedMode({ description: 'Organization plan' });
+    const custom: OrgMode = {
+      ...storedMode(),
+      id: 'mode-2',
+      name: 'Reviewer',
+      slug: 'reviewer',
+    };
+
+    const { builtInModes, customModes } = mergeOrganizationModes('org-1', [override, custom]);
+    const architect = builtInModes.find(entry => entry.mode.slug === 'architect');
+
+    expect(architect).toMatchObject({ isBuiltIn: true, isOverridden: true });
+    expect(architect?.mode.id).toBe(override.id);
+    expect(customModes).toHaveLength(1);
+    expect(customModes[0]).toMatchObject({
+      mode: custom,
+      isBuiltIn: false,
+      isOverridden: false,
+    });
+  });
+
+  it('resolves synthetic built-ins, overrides and custom modes by id', () => {
+    const override = storedMode();
+    const custom: OrgMode = {
+      ...storedMode(),
+      id: 'mode-2',
+      name: 'Reviewer',
+      slug: 'reviewer',
+    };
+
+    expect(resolveOrgModeEntry('default-code', [], 'org-1')?.mode.name).toBe('Code');
+    expect(resolveOrgModeEntry(override.id, [override, custom], 'org-1')).toMatchObject({
+      isBuiltIn: true,
+      isOverridden: true,
+    });
+    expect(resolveOrgModeEntry('mode-2', [override, custom], 'org-1')).toMatchObject({
+      isBuiltIn: false,
+      isOverridden: false,
+    });
+    expect(resolveOrgModeEntry('missing', [override, custom], 'org-1')).toBeUndefined();
+  });
+});
 
 describe('validateOrgModeForm', () => {
   const existing = [
@@ -107,6 +172,24 @@ describe('validateOrgModeForm', () => {
       slug: 'identifierTaken',
     });
     expect(validateOrgModeForm(values({ slug: 'docs' }), existing, updateMode2)).toEqual({});
+  });
+
+  it('reserves built-in slugs for custom modes but allows a built-in override', () => {
+    expect(validateOrgModeForm(values({ slug: 'code' }), existing, create)).toEqual({
+      slug: 'identifierTaken',
+    });
+    expect(validateOrgModeForm(values({ slug: 'code' }), existing, updateMode1)).toEqual({
+      slug: 'identifierTaken',
+    });
+    expect(
+      validateOrgModeForm(values({ slug: 'code' }), [], { kind: 'create', builtInSlug: 'code' })
+    ).toEqual({});
+    expect(
+      validateOrgModeForm(values({ slug: 'code' }), [{ id: 'mode-1', slug: 'code' }], {
+        kind: 'update',
+        modeId: 'mode-1',
+      })
+    ).toEqual({});
   });
 
   it('refuses a file restriction that is not a regular expression', () => {

@@ -1830,8 +1830,11 @@ describe('SessionDetailScreen foreground refresh scope', () => {
 describe('SessionDetailScreen metadata retry', () => {
   type Retry = (failureCount: number, error: unknown) => boolean;
 
-  function setSessionParam(): void {
-    useLocalSearchParamsMock.mockReturnValue({ 'session-id': 'ses_12345678901234567890123456' });
+  function setSessionParam(params: { spawned?: string; cloned?: string } = {}): void {
+    useLocalSearchParamsMock.mockReturnValue({
+      'session-id': 'ses_12345678901234567890123456',
+      ...params,
+    });
   }
 
   function retryOption(): Retry {
@@ -1846,21 +1849,34 @@ describe('SessionDetailScreen metadata retry', () => {
     return (failureCount, error) => Boolean(Reflect.apply(retry, undefined, [failureCount, error]));
   }
 
-  it('repeats an unsettled NOT_FOUND', async () => {
+  it.each([{ spawned: '1' }, { cloned: '1' }])(
+    'repeats an unsettled NOT_FOUND for a pending-ingest open',
+    async params => {
+      setSessionParam(params);
+      await mountRoute();
+
+      expect(retryOption()(0, { data: { code: 'NOT_FOUND' } })).toBe(true);
+    }
+  );
+
+  it('does not repeat NOT_FOUND for an open without a pending ingest', async () => {
     setSessionParam();
     await mountRoute();
 
-    expect(retryOption()(0, { data: { code: 'NOT_FOUND' } })).toBe(true);
+    expect(retryOption()(0, { data: { code: 'NOT_FOUND' } })).toBe(false);
   });
 
-  it('does not repeat an access denial, so the account boundary stays immediate', async () => {
-    setSessionParam();
-    await mountRoute();
-    const retry = retryOption();
+  it.each([{}, { spawned: '1' }, { cloned: '1' }])(
+    'does not repeat an access denial, so the account boundary stays immediate',
+    async params => {
+      setSessionParam(params);
+      await mountRoute();
+      const retry = retryOption();
 
-    expect(retry(0, { data: { code: 'UNAUTHORIZED' } })).toBe(false);
-    expect(retry(0, { data: { code: 'FORBIDDEN' } })).toBe(false);
-  });
+      expect(retry(0, { data: { code: 'UNAUTHORIZED' } })).toBe(false);
+      expect(retry(0, { data: { code: 'FORBIDDEN' } })).toBe(false);
+    }
+  );
 });
 
 function transcriptPage(sessionId: KiloSessionId, messageId: string, text: string) {

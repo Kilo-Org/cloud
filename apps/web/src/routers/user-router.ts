@@ -5,6 +5,7 @@ import {
   NotificationPreferenceUpdateSchema,
 } from '@kilocode/notifications';
 import { PASSKEY_MANAGEMENT_ERROR_CODES } from '@kilocode/app-shared/auth';
+import { STORED_SESSION_ID_MAX_LENGTH } from '@kilocode/session-ingest-contracts';
 import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
 import { TimePeriodSchema } from '@kilocode/web-shared/lib/organizations/organization-types';
 import {
@@ -16,10 +17,7 @@ import {
   utsAppReturnPath,
 } from '@kilocode/uts-contracts';
 import type { NotificationCategoryKey } from '@kilocode/notifications/schemas';
-import {
-  browserSessionSetup,
-  startUtsBrowserMethodAdd,
-} from '@kilocode/web-shared/lib/uts-bff/browser-session';
+import { startUtsBrowserMethodAdd } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import {
   baseProcedure,
   createTRPCRouter,
@@ -195,13 +193,15 @@ import {
   endUtsBrowserSessionsOf,
   requiresUtsSignOutConfirmation,
 } from '@/lib/auth/uts-sign-out-everywhere';
-import { utsBrowserSessionServingEnvironment } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import {
+  isSecureBrowserAuthority,
+  utsBrowserSessionServingEnvironment,
+} from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import {
   browserReservationIsLive,
   readBrowserAuthority,
   storeBrowserContinuation,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
-import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
 import { createAutoTopUpSetupCheckoutSession, getStripeInvoicesPage } from '@/lib/stripe';
 import {
   reportChargeAttempted,
@@ -228,6 +228,7 @@ import {
   CreditDeductionReasonSchema,
 } from '@/lib/getCreditBlocks';
 import { loadOpenExpiringCreditTransactions } from '@/lib/open-expiring-credits';
+import { creditExpirationClosureKind } from '@kilocode/db/credit-expiration';
 import type { CreditTransactionForBlocks } from '@kilocode/web-shared/lib/creditExpiration';
 import { createPromoCreditCategoryDisplayLookup } from '@kilocode/web-shared/lib/promoCreditCategories';
 import { getCodingPlanPrice } from '@/lib/coding-plans/pricing';
@@ -712,11 +713,7 @@ function getDeductionKind(
   creditCategory: string | null
 ): z.infer<typeof CreditDeductionKindSchema> {
   if (creditCategory?.startsWith('kiloclaw-settlement:')) return 'balance_neutral';
-  if (
-    creditCategory === 'credits_expired' ||
-    creditCategory === 'orb_credit_expired' ||
-    creditCategory === 'orb_credit_voided'
-  ) {
+  if (creditExpirationClosureKind(creditCategory) !== null) {
     return 'adjustment';
   }
   return 'deduction';
@@ -1191,7 +1188,6 @@ const personalProcedure = baseProcedure.use(({ ctx, next }) => {
 });
 
 const DELIVERY_TOKEN_MAX_LENGTH = 1024;
-const DELIVERY_SESSION_ID_MAX_LENGTH = 200;
 /** Newest registrations kept per account; the oldest rows past the cap are removed. */
 const MAX_PUSH_TOKENS_PER_USER = 50;
 const MAX_ACTIVITY_TOKENS_PER_USER = 200;
@@ -1659,10 +1655,7 @@ export const userRouter = createTRPCRouter({
             });
           }
 
-          const authoritySecure = (browserSessionSetup()?.appOrigin ?? NEXTAUTH_URL).startsWith(
-            'https://'
-          );
-          const secure = NEXTAUTH_URL.startsWith('https://');
+          const secure = isSecureBrowserAuthority();
           const requestCookieHeader = (await headers()).get('cookie');
           const bindingCookie = created.bindingCookie;
           const cookieHeader =
@@ -1671,7 +1664,7 @@ export const userRouter = createTRPCRouter({
               : [requestCookieHeader, `${bindingCookie.name}=${bindingCookie.value}`]
                   .filter((part): part is string => Boolean(part))
                   .join('; ');
-          const selected = await readBrowserAuthority(cookieHeader, authoritySecure);
+          const selected = await readBrowserAuthority(cookieHeader, secure);
           if (
             selected.kind !== 'initial' &&
             !(selected.kind === 'current' && selected.authority.user_id === ctx.user.id)
@@ -2224,12 +2217,7 @@ export const userRouter = createTRPCRouter({
           const source = tx.original_transaction_id
             ? sourceById.get(tx.original_transaction_id)
             : undefined;
-          const expiry: RawDeduction['expiry'] =
-            tx.credit_category === 'credits_expired' || tx.credit_category === 'orb_credit_expired'
-              ? 'expired'
-              : tx.credit_category === 'orb_credit_voided'
-                ? 'voided'
-                : null;
+          const expiry: RawDeduction['expiry'] = creditExpirationClosureKind(tx.credit_category);
           const { reason, planName } = deductionOf(
             tx.credit_category,
             codingPlanNamesBySubscription
@@ -2304,10 +2292,21 @@ export const userRouter = createTRPCRouter({
     .output(GetCreditSummaryOutputSchema)
     .query(async ({ ctx }) => {
       const now = new Date();
+      // Reading the summary is a balance read, so it lazily expires due
+      // personal credits just like getBalanceForUser; otherwise the balance
+      // would include expired credits until the cron processes the user.
+      const { microdollars_used, total_microdollars_acquired, next_credit_expiration_at } =
+        await getBalanceForUser(ctx.user, { now });
+      const user = {
+        ...ctx.user,
+        microdollars_used,
+        total_microdollars_acquired,
+        next_credit_expiration_at,
+      };
       const [transactions, paidPurchases] = await Promise.all([
         loadOpenExpiringCreditTransactions({
           type: 'user',
-          id: ctx.user.id,
+          id: user.id,
         }),
         db
           .select({ id: credit_transactions.id })
@@ -2333,8 +2332,8 @@ export const userRouter = createTRPCRouter({
           .limit(1),
       ]);
       return {
-        totalBalance_mUsd: ctx.user.total_microdollars_acquired - ctx.user.microdollars_used,
-        expiringCreditGroups: computeExpiringCreditGroups(transactions, ctx.user, now),
+        totalBalance_mUsd: user.total_microdollars_acquired - user.microdollars_used,
+        expiringCreditGroups: computeExpiringCreditGroups(transactions, user, now),
         isFirstPurchase: paidPurchases.length === 0,
       };
     }),
@@ -2788,12 +2787,37 @@ export const userRouter = createTRPCRouter({
       if (input.github_url !== undefined) updates.github_url = input.github_url;
 
       if (Object.keys(updates).length === 0) {
-        return successResult();
+        const [current] = await db
+          .select({
+            display_name: kilocode_users.google_user_name,
+            linkedin_url: kilocode_users.linkedin_url,
+            github_url: kilocode_users.github_url,
+          })
+          .from(kilocode_users)
+          .where(eq(kilocode_users.id, ctx.user.id));
+
+        return successResult({
+          display_name: current?.display_name ?? '',
+          linkedin_url: current?.linkedin_url ?? null,
+          github_url: current?.github_url ?? null,
+        });
       }
 
-      await db.update(kilocode_users).set(updates).where(eq(kilocode_users.id, ctx.user.id));
+      const [updated] = await db
+        .update(kilocode_users)
+        .set(updates)
+        .where(eq(kilocode_users.id, ctx.user.id))
+        .returning({
+          display_name: kilocode_users.google_user_name,
+          linkedin_url: kilocode_users.linkedin_url,
+          github_url: kilocode_users.github_url,
+        });
 
-      return successResult();
+      return successResult({
+        display_name: updated?.display_name ?? '',
+        linkedin_url: updated?.linkedin_url ?? null,
+        github_url: updated?.github_url ?? null,
+      });
     }),
 
   uploadAvatar: personalProcedure
@@ -2897,7 +2921,7 @@ export const userRouter = createTRPCRouter({
           .where(eq(kilocode_users.id, ctx.user.id));
       });
 
-      return successResult();
+      return successResult({ image_url: null });
     }),
 
   getDiscordGuildStatus: personalProcedure.query(async ({ ctx }) => {
@@ -3314,7 +3338,7 @@ export const userRouter = createTRPCRouter({
           platform: z.enum(['ios', 'android']),
           organizationId: z.string().min(1).max(64).nullable(),
           /** The followed session; required for a session kind, rejected for every other kind. */
-          sessionId: z.string().min(1).max(DELIVERY_SESSION_ID_MAX_LENGTH).optional(),
+          sessionId: z.string().min(1).max(STORED_SESSION_ID_MAX_LENGTH).optional(),
         })
         .refine(input => isSessionTokenKind(input.kind) === (input.sessionId !== undefined), {
           message: 'sessionId is required for a session card and rejected for every other kind',
@@ -3541,7 +3565,7 @@ export const userRouter = createTRPCRouter({
            * across its followed sessions, so an unfollow names the session.
            * Without it, every row of the token goes: the device left the scope.
            */
-          sessionId: z.string().min(1).max(DELIVERY_SESSION_ID_MAX_LENGTH).optional(),
+          sessionId: z.string().min(1).max(STORED_SESSION_ID_MAX_LENGTH).optional(),
         }),
         z.object({
           registrations: z.array(registrationVersion).min(1).max(MAX_ACTIVITY_TOKENS_PER_USER),
@@ -3657,6 +3681,8 @@ export const userRouter = createTRPCRouter({
               .select({
                 id: user_push_tokens.id,
                 updatedAt: pushRegistrationVersionSql,
+                locale: user_push_tokens.locale,
+                appVersion: user_push_tokens.app_version,
               })
               .from(user_push_tokens)
               .where(

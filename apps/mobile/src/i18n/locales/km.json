@@ -1359,7 +1359,10 @@
       "cancelReasonBitbucketReviewerDisabled": "Code Reviewer ត្រូវបានបិទសម្រាប់ Bitbucket ដូច្នេះការត្រួតពិនិត្យនេះត្រូវបានបោះបង់។ សូមបើកវាឡើងវិញ បន្ទាប់មកត្រួតពិនិត្យម្តងទៀត។",
       "cancelReasonBitbucketPullRequestChanged": "pull request របស់ Bitbucket បានផ្លាស់ប្តូរ ដូច្នេះការត្រួតពិនិត្យនេះត្រូវបានជំនួស។",
       "cancelReasonCancelled": "ការត្រួតពិនិត្យនេះត្រូវបានបោះបង់។",
-      "cancelReasonInterrupted": "ការត្រួតពិនិត្យនេះត្រូវបានរំខាន។"
+      "cancelReasonInterrupted": "ការត្រួតពិនិត្យនេះត្រូវបានរំខាន។",
+      "gitlabCredentialRejected": "GitLab បានបដិសេធព័ត៌មានសម្ងាត់ដែលបានតភ្ជាប់ ខណៈពេលកំពុងរៀបចំការត្រួតពិនិត្យនេះ។",
+      "selectAttempt": "ជ្រើសរើសការព្យាយាម",
+      "attemptNumber": "ការព្យាយាម {{number}}"
     },
     "reviewMemory": {
       "title": "អង្គចងចាំសម្រាប់ការត្រួតពិនិត្យ",
@@ -1658,6 +1661,44 @@
       "disconnectTitle": "ផ្តាច់ Bitbucket?",
       "disconnectMessage": "Kilo នឹងឈប់ត្រួតពិនិត្យសំណើទាញយក Bitbucket សម្រាប់អង្គការនេះ។ អ្នកអាចភ្ជាប់ឡើងវិញបានគ្រប់ពេល។",
       "disconnectFailed": "មិនអាចផ្តាច់ Bitbucket បានទេ។ សូមព្យាយាមម្តងទៀត។"
+    },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "វេបហុកដែលបានគ្រប់គ្រងមិនអាចដកចេញដោយស្វ័យប្រវត្តិបានទេ។ សូមលុបវានៅក្នុង GitLab ឬធ្វើសមកាលកម្មវេបហុកឡើងវិញ។",
+      "followUp": "ជួសជុលសិទ្ធិចូលប្រើ ឬការកំណត់គម្រោងនៅក្នុង GitLab បន្ទាប់មកជ្រើសរើសពួកវាឡើងវិញ ហើយរក្សាទុក។",
+      "toast_other": "អ្នកពិនិត្យកូដត្រូវបានបើក។ ឃ្លាំងកូដចំនួន {{count}} ត្រូវបានបិទ។ សូមពិនិត្យមើលព័ត៌មានលម្អិតខាងក្រោម។",
+      "title_other": "ឃ្លាំងកូដចំនួន {{count}} ត្រូវបានបិទដំណើរការ ខណៈពេលបើកដំណើរការឧបករណ៍ត្រួតពិនិត្យកូដ",
+      "description_other": "ឧបករណ៍ត្រួតពិនិត្យកូដត្រូវបានបើកដំណើរការសម្រាប់ឃ្លាំងកូដផ្សេងទៀតដែលអ្នកបានជ្រើសរើស។ ឃ្លាំងកូដខាងក្រោមមិនអាចរៀបចំបានទេ ហើយត្រូវបានដកចេញពីការជ្រើសរើសរបស់អ្នក៖"
+    },
+    "compute": {
+      "description": "ជ្រើសរើសម៉ាស៊ីនដែលការត្រួតពិនិត្យកូដនីមួយៗដំណើរការលើ។ $t(organization.auditLog.detail.dataCollection.followSetting) ប្រើធនធានគណនាត្រួតពិនិត្យពិសេស។",
+      "kiloDefaultDescription": "ធនធានគណនាត្រួតពិនិត្យពិសេស",
+      "rowTitle": "ការបែងចែក",
+      "rowLabel": "ធនធានគណនា៖ {{value}}",
+      "savedUnavailable": "ការបែងចែកធនធានគណនាដែលបានរក្សាទុកមិនអាចប្រើបានទេ។ សូមជ្រើសរើសលំនាំដើម Kilo ឬជម្រើសផ្សេងទៀត។",
+      "loadFailed": "មិនអាចផ្ទុកជម្រើសធនធានគណនាបានទេ។",
+      "reason": {
+        "kiloHosted": "ទំហំកុងតឺន័រដែលបង្ហោះដោយ Kilo មិនអាចប្រើបានសម្រាប់ការត្រួតពិនិត្យកូដទេ។ សូមជ្រើសរើសលំនាំដើម Kilo ឬការបែងចែក BYOC។",
+        "unsupportedProvider": "អ្នកផ្តល់ធនធានគណនានេះមិនអាចប្រើបានសម្រាប់ការត្រួតពិនិត្យកូដទេ។ សូមជ្រើសរើសលំនាំដើម Kilo ឬការបែងចែក BYOC ដែលគាំទ្រ។",
+        "disabled": "ការជ្រើសរើសធនធានគណនាមិនត្រូវបានបើកសម្រាប់អង្គការនេះទេ។",
+        "notOffered": "ការបែងចែកធនធានគណនានេះលែងផ្តល់ជូនទៀតហើយ។"
+      }
+    },
+    "computeNotice": {
+      "fallbackTitle": "ធនធានគណនាដែលបានជ្រើសរើសមិនអាចប្រើបានទេ",
+      "fallbackDefaultReason": "ការបែងចែកធនធានគណនាដែលបានជ្រើសរើសមិនអាចប្រើបានទេ។",
+      "fallbackRunsOnDefault": "ការត្រួតពិនិត្យកូដដំណើរការលើធនធានគណនាលំនាំដើមរបស់ Kilo។",
+      "byocTitle": "ការត្រួតពិនិត្យកូដប្រើធនធានគណនាលើពពករបស់អ្នក",
+      "byocDescription": "រាល់ការត្រួតពិនិត្យកូដដំណើរការលើ {{compute}}។ អ្នកផ្តល់សេវាពពករបស់អ្នកគិតថ្លៃធនធានគណនានោះទៅគណនីរបស់អ្នក ហើយក្រេឌីត Kilo គ្របដណ្តប់តែការប្រើប្រាស់ម៉ូដែលប៉ុណ្ណោះ។",
+      "errorTitle": "មិនមានតម្លៃសេវា Cloud Agent ទេ",
+      "errorDescription": "ការត្រួតពិនិត្យកូដប្រើ Cloud Agents។ យើងមិនអាចផ្ទៀងផ្ទាត់ការគិតថ្លៃធនធានគណនាសម្រាប់គណនីនេះបានទេ។",
+      "policyTitle": "ធនធានគណនាសម្រាប់ការត្រួតពិនិត្យកូដ",
+      "policyIncluded": "រួមបញ្ចូល",
+      "policyRollout": "គ្មានថ្លៃ (ដាក់ឱ្យប្រើ)",
+      "policyUnavailable": "មិនអាចប្រើបានសម្រាប់ការត្រួតពិនិត្យកូដ",
+      "paidTitle": "ការត្រួតពិនិត្យកូដប្រើ Cloud Agents ដែលមានថ្លៃ",
+      "paidDescription": "រាល់ការត្រួតពិនិត្យកូដប្រើធនធានគណនា Cloud Agent ដែលជាធនធានមានថ្លៃ។",
+      "paidUsage": "ការប្រើប្រាស់ធនធានគណនា៖ {{rate}}។ ថ្លៃធនធានគណនាត្រូវបានគិតទៅក្នុងក្រេឌីត Kilo របស់អ្នក ដោយឡែកពីការប្រើប្រាស់ម៉ូដែល។",
+      "priceUnavailable": "មិនមានតម្លៃទេ"
     }
   },
   "securityAgent": {
@@ -2406,7 +2447,10 @@
       "eligibilityLimitedTitle": "មានម៉ូដែលឥតគិតថ្លៃ",
       "eligibilityLimitedDescription": "សមតុល្យរបស់អ្នកគឺ {{balance}}។ Cloud Agent ត្រូវការយ៉ាងតិច {{minimum}} ដើម្បីប្រើម៉ូដែលទាំងអស់។ ម៉ូដែលឥតគិតថ្លៃ និងម៉ូដែល BYOK នៅតែអាចប្រើបាន។",
       "limitedAccessModelBlocked": "ម៉ូដែលដែលបានជ្រើសរើសត្រូវការឥណទាន។ សូមជ្រើសរើសម៉ូដែលឥតគិតថ្លៃ ឬម៉ូដែល BYOK ដើម្បីចាប់ផ្តើម។",
-      "limitedAccessPinnedModelBlocked": "agent នេះប្រើម៉ូដែលបង់ប្រាក់។ សូមជ្រើសរើសម៉ូដែលឥតគិតថ្លៃ ឬម៉ូដែល BYOK ឬ agent ផ្សេងទៀតដើម្បីចាប់ផ្តើម។"
+      "limitedAccessPinnedModelBlocked": "agent នេះប្រើម៉ូដែលបង់ប្រាក់។ សូមជ្រើសរើសម៉ូដែលឥតគិតថ្លៃ ឬម៉ូដែល BYOK ឬ agent ផ្សេងទៀតដើម្បីចាប់ផ្តើម។",
+      "githubIdentityHintBody": "កត់ត្រាជាខ្លួនអ្នក ជំនួសឱ្យ Kilo bot។",
+      "githubIdentityHintConnect": "រៀបចំអត្តសញ្ញាណ",
+      "githubIdentityHintDismiss": "បិទការណែនាំអត្តសញ្ញាណ"
     },
     "environment": {
       "loadingEnvironments": "កំពុងផ្ទុកបរិស្ថានដំណើរការ",
@@ -3871,7 +3915,15 @@
         "mcp": "ប្រើ MCP",
         "read": "អានឯកសារ"
       },
-      "whenToUseLabel": "ពេលណាត្រូវប្រើរបៀបនេះ"
+      "whenToUseLabel": "ពេលណាត្រូវប្រើរបៀបនេះ",
+      "builtInLockedHint": "របៀបដែលមានស្រាប់រក្សាឈ្មោះ និងអត្តសញ្ញាណរបស់ពួកវា។",
+      "builtInSection": "របៀបដែលមានស្រាប់",
+      "customSection": "របៀបអង្គការតាមបំណង",
+      "revertAction": "ត្រឡប់ទៅលំនាំដើម",
+      "revertMessage": "ការកំណត់ដែលមានស្រាប់នឹងត្រឡប់មកវិញសម្រាប់អ្នកគ្រប់គ្នាក្នុងអង្គការនេះ។ ផ្លូវផ្ទាល់ខ្លួនត្រូវបានរក្សាទុក។",
+      "revertTitle": "ត្រឡប់របៀបនេះទៅលំនាំដើម?",
+      "statusDefault": "លំនាំដើមដែលមានស្រាប់",
+      "statusOverridden": "បានសរសេរជាន់លើ"
     },
     "groups": {
       "create": "ក្រុមថ្មី",
@@ -4993,7 +5045,8 @@
     "metadataFailureProvider": "កំហុសអ្នកផ្តល់សេវា",
     "metadataFailureTool": "កំហុសឧបករណ៍",
     "metadataStopped": "វេនចុងក្រោយត្រូវបានបញ្ឈប់",
-    "metadataFailureOther": "កំហុសមិនបានបញ្ជាក់"
+    "metadataFailureOther": "កំហុសមិនបានបញ្ជាក់",
+    "capped": "បង្ហាញរបាយការណ៍ថ្មីៗបំផុត។"
   },
   "systemSearch": {
     "couldNotOpenResult": "មិនអាចបើកលទ្ធផលស្វែងរកនេះបានទេ"
@@ -5158,6 +5211,7 @@
     "triggers": {
       "title": "ការកេះ និងវេបហុក",
       "subtitle": "ធ្វើស្វ័យប្រវត្តិដំណើរការ Cloud Agent ពីការហៅវេបហុក ឬកាលវិភាគ។",
+      "capped": "បង្ហាញការកេះថ្មីៗបំផុត។",
       "new": "ការកេះថ្មី",
       "create": "បង្កើតការកេះ",
       "emptyTitle": "មិនទាន់មានការកេះនៅឡើយទេ",
@@ -5238,7 +5292,28 @@
       },
       "skipIfRunning": "រំលងប្រសិនបើការដំណើរការមុននៅតែកំពុងដំណើរការ",
       "skipIfRunningDescriptionWebhook": "សំណើវេបហុកត្រូវបានទទួលស្គាល់ ហើយរំលង ខណៈពេលដែលការដំណើរការមួយកំពុងដំណើរការ។",
-      "skipIfRunningDescriptionScheduled": "ការដំណើរការតាមកាលវិភាគត្រូវបានរំលង រហូតដល់ការដំណើរការបច្ចុប្បន្នបញ្ចប់។"
+      "skipIfRunningDescriptionScheduled": "ការដំណើរការតាមកាលវិភាគត្រូវបានរំលង រហូតដល់ការដំណើរការបច្ចុប្បន្នបញ្ចប់។",
+      "sandboxHelp": "ស្វ័យប្រវត្តិប្រើប្រាស់ឃ្លាំង Cloud Agent និងលំនាំដើមអង្គការរបស់អ្នក។ ការជ្រើសរើស Sandbox អាចប៉ះពាល់ដល់ថ្លៃ Compute។",
+      "sandboxLoading": "កំពុងផ្ទុកជម្រើស Sandbox...",
+      "sandboxLoadFailed": "មិនអាចផ្ទុកជម្រើស Sandbox បានទេ។ ព្យាយាមម្ដងទៀតដើម្បីផ្លាស់ប្ដូរ Sandbox ឬជ្រើសរើសស្វ័យប្រវត្តិ។",
+      "sandboxUnavailableSaved": "Sandbox ដែលបានរក្សាទុកលែងត្រូវបានផ្តល់ជូនទៀតទេ។ វានឹងត្រូវបានរក្សាទុក លុះត្រាតែអ្នកជ្រើសរើស Sandbox ផ្សេងទៀត ឬស្វ័យប្រវត្តិ។",
+      "sandboxUnavailableSelected": "Sandbox ដែលបានជ្រើសរើសមិនអាចប្រើបានទេ។ សូមជ្រើសរើស Sandbox ផ្សេងទៀត ឬស្វ័យប្រវត្តិ។",
+      "sandboxRetry": "ព្យាយាមផ្ទុកជម្រើស Sandbox ម្ដងទៀត",
+      "sandboxDedicatedLegacy": "Dedicated Standard (ចាស់)",
+      "sandboxUnavailableSuffix": "(មិនអាចប្រើបាន)"
+    },
+    "environments": {
+      "title": "បរិស្ថាន Cloud Agent",
+      "subtitle": "គ្រប់គ្រងបរិស្ថានឃ្លាំងកូដសម្រាប់វគ្គ Cloud Agent។",
+      "new": "បរិស្ថានថ្មី",
+      "create": "បង្កើតបរិស្ថាន",
+      "editA11y": "កែសម្រួល {{name}}",
+      "deleteA11y": "លុប {{name}}",
+      "emptyTitle": "មិនទាន់មានបរិស្ថាននៅឡើយទេ",
+      "emptyDescription": "បង្កើតបរិស្ថាន ដើម្បីប្រើឡើងវិញនូវការរៀបចំ អថេរ និងអាថ៌កំបាំង នៅទូទាំងវគ្គ Cloud Agent។",
+      "deleteMessage": "វគ្គ Cloud Agent នឹងលែងប្រើ {{name}} ទៀតទេ។ មិនអាចត្រឡប់ក្រោយវិញបានទេ។",
+      "webTitle": "កម្មវិធីកែសម្រួលបរិស្ថាន",
+      "webDescription": "បង្កើត និងកែសម្រួលបរិស្ថាននៅក្នុងការកំណត់ Cloud Agent នៅលើវេប។"
     }
   },
   "sessionShare": {
@@ -5367,7 +5442,28 @@
     "autoRoutingModeDescription": "ជ្រើសរើសរវាង ភាពត្រឹមត្រូវល្អបំផុតក្នុងមួយដុល្លារ ភាពត្រឹមត្រូវល្អបំផុត ឬតម្លៃថោកបំផុត ឬបន្តរបៀបរបស់សមាជិកម្នាក់ៗ។",
     "customRoutersTitle": "រ៉ោតទ័រផ្ទាល់ខ្លួន",
     "customRoutersDescription": "បញ្ជូនសំណើតាមរយៈក្រុមម៉ូដែលដែលអ្នកជ្រើសរើស ជាមួយស្ថានភាពធាតុ និងវឌ្ឍនភាពបេនឆ៍ម៉ាក។",
-    "openAutoRouting": "បើកការបង្វែរស្វ័យប្រវត្តិ"
+    "openAutoRouting": "បើកការបង្វែរស្វ័យប្រវត្តិ",
+    "enableNewModels": "បើកម៉ូដែលថ្មីជាលំនាំដើម",
+    "enableNewModelsNote": "សមាជិកអាចប្រើម៉ូដែលថ្មីៗបានភ្លាមៗ នៅពេលអ្នកផ្តល់សេវាដែលបានបើកផ្តល់ជូនពួកវា។",
+    "disableNewModelsNote": "ម៉ូដែលថ្មីនៅតែបិទ រហូតដល់អ្នកគ្រប់គ្រងបើកវានៅក្នុងផ្ទាំង ម៉ូដែល។ ម៉ូដែលថ្មីនីមួយៗត្រូវបានរាយក្នុងកំណត់ហេតុសវនកម្ម។",
+    "newModelsAutoTierRefusal": "ជំនួសកម្រិត Organization Auto ណាមួយដែលប្រើជាផ្លូវ ឬជាជម្រើសបម្រុង មុនពេលបិទម៉ូដែលថ្មីជាលំនាំដើម។",
+    "providersFilteredEmpty": "គ្មានអ្នកផ្តល់សេវាត្រូវនឹងតម្រងទាំងនេះទេ។",
+    "providerFiltersTitle": "តម្រងអ្នកផ្តល់សេវា",
+    "providerFiltersOpen": "តម្រង",
+    "providerFilterNoTraining": "គ្មានការបណ្តុះបណ្តាល",
+    "providerFilterZdr": "ការរក្សាទុកទិន្នន័យសូន្យ (ZDR)",
+    "providerFilterReported": "បានរាយការណ៍",
+    "providerFilterNotGuaranteed": "មិនត្រូវបានធានា",
+    "providerFilterLocation": "ទីស្នាក់ការកណ្តាល",
+    "providerFilterLocationEmpty": "មិនមានព័ត៌មានទីស្នាក់ការកណ្តាលទេ។",
+    "providerFilterChipNoTraining": "គ្មានការបណ្តុះបណ្តាល៖ {{value}}",
+    "providerFilterChipZdr": "ZDR៖ {{value}}",
+    "providerFilterChipLocation": "ទីតាំង៖ {{value}}",
+    "providerFilterRemove": "ដកចេញ {{filter}}",
+    "providerMetadataError": "មិនអាចផ្ទុកព័ត៌មានលម្អិតរបស់អ្នកផ្តល់សេវាបានទេ។",
+    "providerMetadataErrorDescription": "ព្យាយាមម្តងទៀត ដើម្បីមើលស្លាកគោលនយោបាយ និងតម្រងទីស្នាក់ការកណ្តាល។",
+    "providerBadgeSafetyOnly": "សុវត្ថិភាពតែប៉ុណ្ណោះ",
+    "providerBadgeByokRequired": "ទាមទារ BYOK"
   },
   "settingsSearch": {
     "placeholder": "ស្វែងរកចំណូលចិត្ត",
@@ -5400,7 +5496,14 @@
     "billingDateRenewsAt": "បន្តជាវនៅ",
     "attentionPastDue": "ត្រូវការទូទាត់ប្រាក់ឡើងវិញមុន {{date}}។",
     "attentionPendingCancellation": "ការចូលប្រើនៅតែសកម្មរហូតដល់ {{date}}។",
-    "staleRefresh": "មិនអាចផ្ទុកឡើងវិញគម្រោងសរសេរកូដរបស់អ្នកបានទេ។"
+    "staleRefresh": "មិនអាចផ្ទុកឡើងវិញគម្រោងសរសេរកូដរបស់អ្នកបានទេ។",
+    "cancelDialogTitle": "បោះបង់ {{plan}}?",
+    "cancelDialogMessage": "ការជាវ {{plan}} របស់អ្នកនៅតែសកម្មរហូតដល់ {{date}}។ នៅពេលនោះ ការគិតថ្លៃនឹងឈប់ Kilo លុបកូនសោ {{provider}} ដែលបានដំឡើង ប្រសិនបើអ្នកមិនបានជំនួសវា ហើយដកហូតព័ត៌មានសម្គាល់ដែលបានចេញសម្រាប់ការជាវនេះ។",
+    "cancelAtPeriodEnd": "បោះបង់នៅចុងបញ្ចប់នៃរយៈពេល",
+    "keepSubscription": "រក្សាការជាវ",
+    "cancelled": "ការជាវគម្រោងសរសេរកូដនឹងត្រូវបោះបង់នៅចុងបញ្ចប់នៃរយៈពេល",
+    "detailEmptyTitle": "រកមិនឃើញការជាវ",
+    "detailEmptyDescription": "ការជាវគម្រោងសរសេរកូដនេះលែងមានទៀតហើយ។"
   },
   "ssh": {
     "title": "SSH",
@@ -5776,7 +5879,9 @@
     "allOptions": "មើលជម្រើសដំឡើងទាំងអស់"
   },
   "personalRequestLogs": {
+    "loadErrorMessage": "មិនអាចផ្ទុកកំណត់ហេតុសំណើបានទេ។",
     "entrySubtitle": "សំណើច្រកផ្លូវផ្ទាល់ខ្លួនរបស់អ្នក",
+    "loadErrorTitle": "មិនអាចផ្ទុកកំណត់ហេតុសំណើបានទេ",
     "permissionDenied": "អ្នកមិនមានសិទ្ធិអានកំណត់ហេតុសំណើរបស់អ្នកទេ។",
     "detailTitle": "ព័ត៌មានលម្អិតសំណើ",
     "detail": {
@@ -5786,7 +5891,6 @@
       "userAgent": "ភ្នាក់ងារអ្នកប្រើ",
       "timestamp": "ត្រាពេលវេលា",
       "requestId": "លេខសម្គាល់សំណើ"
-    },
-    "loadErrorTitle": "មិនអាចផ្ទុកកំណត់ហេតុសំណើបានទេ"
+    }
   }
 }

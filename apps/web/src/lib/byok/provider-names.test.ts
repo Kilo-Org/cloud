@@ -1,9 +1,10 @@
-import { describe, expect, test } from '@jest/globals';
+import { describe, expect, jest, test } from '@jest/globals';
 import {
   BYOK_PROVIDERS,
   DIRECT_BYOK_PROVIDERS_LIST,
   getByokProviderDisplayName,
 } from './provider-names';
+import type * as ProviderNamesModule from './provider-names';
 
 describe('BYOK provider lists', () => {
   test('names every row and lists each id once', () => {
@@ -18,6 +19,25 @@ describe('BYOK provider lists', () => {
   test('sorts every provider by name', () => {
     const sorted = [...BYOK_PROVIDERS].sort((a, b) => a.name.localeCompare(b.name));
     expect(BYOK_PROVIDERS).toEqual(sorted);
+  });
+
+  test('loads and stays sorted without Array.prototype.toSorted', () => {
+    const original = Object.getOwnPropertyDescriptor(Array.prototype, 'toSorted');
+    try {
+      delete (Array.prototype as { toSorted?: unknown }).toSorted;
+      jest.resetModules();
+      const loaded = jest.requireActual<typeof ProviderNamesModule>('./provider-names');
+      const sorted = [...loaded.BYOK_PROVIDERS].sort((a, b) => a.name.localeCompare(b.name));
+      expect(loaded.BYOK_PROVIDERS).toEqual(sorted);
+      expect(loaded.BYOK_PROVIDERS.map(provider => provider.id)).toEqual(
+        BYOK_PROVIDERS.map(provider => provider.id)
+      );
+    } finally {
+      if (original) {
+        Object.defineProperty(Array.prototype, 'toSorted', original);
+      }
+      jest.resetModules();
+    }
   });
 
   test('resolves a display name and falls back to the id itself', () => {

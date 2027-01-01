@@ -1385,7 +1385,10 @@
       "cancelReasonBitbucketReviewerDisabled": "Bitbucket uchun Code Reviewer o'chirilgan edi, shuning uchun bu ko'rib chiqish bekor qilindi. Uni yana yoqing, so'ng ko'rib chiqishni qayta ishga tushiring.",
       "cancelReasonBitbucketPullRequestChanged": "Bitbucket pull request so'rovi o'zgardi, shuning uchun bu ko'rib chiqish almashtirildi.",
       "cancelReasonCancelled": "Bu ko'rib chiqish bekor qilindi.",
-      "cancelReasonInterrupted": "Bu ko'rib chiqish uzilib qoldi."
+      "cancelReasonInterrupted": "Bu ko'rib chiqish uzilib qoldi.",
+      "gitlabCredentialRejected": "Ushbu ko‘rib chiqishni tayyorlash chog‘ida GitLab ulangan hisob ma’lumotlarini rad etdi.",
+      "selectAttempt": "Urinishni tanlang",
+      "attemptNumber": "{{number}}-urinish"
     },
     "reviewMemory": {
       "title": "Ko‘rib chiqish xotirasi",
@@ -1687,6 +1690,47 @@
       "disconnectTitle": "Bitbucket uzilsinmi?",
       "disconnectMessage": "Kilo ushbu tashkilot uchun Bitbucket pull so‘rovlarini ko‘rib chiqishni to‘xtatadi. Istalgan vaqtda qayta ulashingiz mumkin.",
       "disconnectFailed": "Bitbucketni uzib bo‘lmadi. Qayta urinib ko‘ring."
+    },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "Boshqariladigan webhookni avtomatik ravishda olib tashlab bo‘lmadi; uni GitLabda o‘chiring yoki webhooklarni qayta sinxronlang.",
+      "followUp": "GitLabdagi kirish huquqlari yoki loyiha sozlamalarini tuzating, so‘ng ularni qayta tanlab saqlang.",
+      "toast_other": "Kod tekshiruvchisi yoqildi; {{count}} ta repozitoriya o‘chirib qo‘yildi. Tafsilotlarni quyida ko‘rib chiqing.",
+      "title_other": "Kod tekshiruvchisini yoqishda {{count}} ta repozitoriya o‘chirib qo‘yildi",
+      "description_one": "Kod tekshiruvchisi boshqa tanlangan repozitoriyalaringiz uchun yoqildi. Quyidagi repozitoriyani sozlab bo‘lmadi va u tanlovingizdan olib tashlandi:",
+      "description_other": "Kod tekshiruvchisi boshqa tanlangan repozitoriyalaringiz uchun yoqildi. Quyidagi repozitoriyalarni sozlab bo‘lmadi va ular tanlovingizdan olib tashlandi:",
+      "toast_one": "Kod tekshiruvchisi yoqildi; {{count}} repozitoriya o'chirib qo'yildi. Tafsilotlarni quyida ko'rib chiqing.",
+      "title_one": "Kod tekshiruvchisini yoqishda {{count}} repozitoriya o'chirib qo'yildi"
+    },
+    "compute": {
+      "description": "Har bir kodni ko‘rib chiqish jarayoni ishlaydigan mashinani tanlang. $t(organization.auditLog.detail.dataCollection.followSetting) ajratilgan ko‘rib chiqish hisoblash resursidan foydalanadi.",
+      "kiloDefaultDescription": "Ko‘rib chiqish uchun maxsus hisoblash resursi",
+      "rowTitle": "Ajratma",
+      "rowLabel": "Hisoblash: {{value}}",
+      "savedUnavailable": "Saqlangan hisoblash resurslari ajratmasi mavjud emas. Kilo standartini yoki boshqa variantni tanlang.",
+      "loadFailed": "Hisoblash variantlarini yuklab bo‘lmadi.",
+      "reason": {
+        "kiloHosted": "Kilo tomonidan joylashtirilgan konteyner o‘lchamlari kod ko‘rib chiqish uchun mavjud emas. Kilo standarti yoki BYOC ajratmasini tanlang.",
+        "unsupportedProvider": "Bu hisoblash provayderi kod ko‘rib chiqish uchun mavjud emas. Kilo standarti yoki qo‘llab-quvvatlanadigan BYOC ajratmasini tanlang.",
+        "disabled": "Bu tashkilot uchun hisoblash tanlash yoqilmagan.",
+        "notOffered": "Bu hisoblash resursi ajratmasi endi taklif etilmaydi."
+      }
+    },
+    "computeNotice": {
+      "fallbackTitle": "Tanlangan hisoblash resursi mavjud emas",
+      "fallbackDefaultReason": "Tanlangan hisoblash resursi ajratmasi mavjud emas.",
+      "fallbackRunsOnDefault": "Kodni ko‘rib chiqish Kilo standart hisoblash resursida ishlaydi.",
+      "byocTitle": "Kodni ko‘rib chiqish sizning bulut hisoblash resursingizdan foydalanadi",
+      "byocDescription": "Har bir kodni ko‘rib chiqish {{compute}} da ishlaydi. Bulut provayderingiz ushbu hisoblash resursi uchun hisobingizga hisob-kitob qiladi; Kilo kreditlari faqat modeldan foydalanishni qoplaydi.",
+      "errorTitle": "Cloud Agent narxi mavjud emas",
+      "errorDescription": "Kodni ko‘rib chiqish Cloud Agentlardan foydalanadi. Ushbu hisob uchun hisoblash resursi hisob-kitobini tekshira olmadik.",
+      "policyTitle": "Kodni ko‘rib chiqish hisoblash resursi",
+      "policyIncluded": "Kiritilgan",
+      "policyRollout": "To‘lovsiz (joriy etish)",
+      "policyUnavailable": "Kodni ko‘rib chiqish uchun mavjud emas",
+      "paidTitle": "Kodni ko‘rib chiqish pulli Cloud Agentlardan foydalanadi",
+      "paidDescription": "Har bir kodni ko‘rib chiqish pulli resurs bo‘lgan Cloud Agent hisoblash resursidan foydalanadi.",
+      "paidUsage": "Hisoblash resursidan foydalanish: {{rate}}. Hisoblash xarajatlari modeldan foydalanishdan alohida ravishda Kilo kreditlaringizdan yechiladi.",
+      "priceUnavailable": "Narx mavjud emas"
     }
   },
   "securityAgent": {
@@ -2452,7 +2496,10 @@
       "eligibilityLimitedTitle": "Bepul modellar mavjud",
       "eligibilityLimitedDescription": "Balansingiz {{balance}}. Barcha modellardan foydalanish uchun Cloud Agent kamida {{minimum}} talab qiladi; bepul va o'z kalitingiz bilan ishlatiladigan modellar mavjud bo'lib qoladi.",
       "limitedAccessModelBlocked": "Tanlangan modelga kreditlar kerak. Boshlash uchun bepul yoki BYOK modelini tanlang.",
-      "limitedAccessPinnedModelBlocked": "Bu agent pullik modeldan foydalanadi. Boshlash uchun bepul yoki BYOK modelini yoxud boshqa agentni tanlang."
+      "limitedAccessPinnedModelBlocked": "Bu agent pullik modeldan foydalanadi. Boshlash uchun bepul yoki BYOK modelini yoxud boshqa agentni tanlang.",
+      "githubIdentityHintBody": "Kilo boti o'rniga o'zingiz nomingizdan kommit qiling.",
+      "githubIdentityHintConnect": "Identifikatsiyani sozlash",
+      "githubIdentityHintDismiss": "Identifikatsiya maslahatini yopish"
     },
     "environment": {
       "loadingEnvironments": "Muhitlar yuklanmoqda",
@@ -3933,7 +3980,15 @@
         "mcp": "MCPdan foydalanish",
         "read": "Fayllarni o‘qish"
       },
-      "whenToUseLabel": "Bu rejimdan qachon foydalanish kerak"
+      "whenToUseLabel": "Bu rejimdan qachon foydalanish kerak",
+      "builtInLockedHint": "O'rnatilgan rejimlar o'z nomi va identifikatorini saqlaydi.",
+      "builtInSection": "O'rnatilgan rejimlar",
+      "customSection": "Maxsus tashkilot rejimlari",
+      "revertAction": "Standart holatga qaytarish",
+      "revertMessage": "O'rnatilgan sozlamalar ushbu tashkilotdagi barcha uchun qaytadi. Maxsus marshrut saqlanib qoladi.",
+      "revertTitle": "Bu rejimni qaytarasizmi?",
+      "statusDefault": "O'rnatilgan standart",
+      "statusOverridden": "Qayta belgilangan"
     },
     "groups": {
       "create": "Yangi guruh",
@@ -5081,7 +5136,8 @@
     "metadataFailureProvider": "provayder xatosi",
     "metadataFailureTool": "vosita xatosi",
     "metadataStopped": "Oxirgi navbat to‘xtatildi",
-    "metadataFailureOther": "aniqlanmagan xato"
+    "metadataFailureOther": "aniqlanmagan xato",
+    "capped": "Eng so'nggi brifinglar ko'rsatilmoqda."
   },
   "systemSearch": {
     "couldNotOpenResult": "Bu qidiruv natijasini ochib bo'lmadi"
@@ -5247,6 +5303,7 @@
     "triggers": {
       "title": "Ishga tushirgichlar va vebhooklar",
       "subtitle": "Cloud Agent ishga tushirishlarini vebhook chaqiruvi yoki jadval boʻyicha avtomatlashtiring.",
+      "capped": "Eng so'nggi ishga tushirgichlar ko'rsatilmoqda.",
       "new": "Yangi ishga tushirgich",
       "create": "Ishga tushirgich yarating",
       "emptyTitle": "Hozircha ishga tushirgichlar yoʻq",
@@ -5327,7 +5384,28 @@
       },
       "skipIfRunning": "Oldingi ishga tushirish hali davom etayotgan boʻlsa, oʻtkazib yuborish",
       "skipIfRunningDescriptionWebhook": "Ishga tushirish davom etayotganda vebhook soʻrovlari qabul qilinadi va oʻtkazib yuboriladi.",
-      "skipIfRunningDescriptionScheduled": "Joriy ishga tushirish tugaguniga qadar jadval boʻyicha ishga tushirishlar oʻtkazib yuboriladi."
+      "skipIfRunningDescriptionScheduled": "Joriy ishga tushirish tugaguniga qadar jadval boʻyicha ishga tushirishlar oʻtkazib yuboriladi.",
+      "sandboxHelp": "Avtomatik rejim sizning Cloud Agent repozitoriyangiz va tashkilotingizning standart sozlamalaridan foydalanadi. Sandbox tanlovi compute toʻlovlariga taʼsir qilishi mumkin.",
+      "sandboxLoading": "Sandbox variantlari yuklanmoqda...",
+      "sandboxLoadFailed": "Sandbox variantlarini yuklab boʻlmadi. Sandboxni oʻzgartirish uchun qayta urinib koʻring yoki Avtomatikni tanlang.",
+      "sandboxUnavailableSaved": "Saqlangan sandbox endi taqdim etilmaydi. Boshqa sandbox yoki Avtomatikni tanlamaguningizcha u saqlanib qoladi.",
+      "sandboxUnavailableSelected": "Tanlangan sandbox mavjud emas. Boshqa sandbox yoki Avtomatikni tanlang.",
+      "sandboxRetry": "Sandbox variantlarini qayta yuklash",
+      "sandboxDedicatedLegacy": "Ajratilgan Standart (eski)",
+      "sandboxUnavailableSuffix": "(mavjud emas)"
+    },
+    "environments": {
+      "title": "Cloud Agent muhitlari",
+      "subtitle": "Cloud Agent sessiyalari uchun repozitoriy muhitlarini boshqaring.",
+      "new": "Yangi muhit",
+      "create": "Muhit yaratish",
+      "editA11y": "{{name}} muhitini tahrirlash",
+      "deleteA11y": "{{name}} muhitini o‘chirish",
+      "emptyTitle": "Hozircha muhitlar yo‘q",
+      "emptyDescription": "Sozlamalar, o‘zgaruvchilar va sirlarni Cloud Agent sessiyalarida qayta ishlatish uchun muhit yarating.",
+      "deleteMessage": "Cloud Agent sessiyalari endi {{name}} muhitidan foydalanmaydi. Buni ortga qaytarib bo‘lmaydi.",
+      "webTitle": "Muhit muharriri",
+      "webDescription": "Muhitlarni vebdagi Cloud Agent sozlamalarida yarating va tahrirlang."
     }
   },
   "sessionShare": {
@@ -5456,7 +5534,28 @@
     "autoRoutingModeDescription": "Har bir dollar uchun eng yuqori aniqlik, Eng yuqori aniqlik yoki Eng arzonni tanlang yoki har bir a'zoning rejimini meros qilib oling.",
     "customRoutersTitle": "Maxsus yo'naltiruvchilar",
     "customRoutersDescription": "Siz tanlagan modellar to'plami bo'ylab so'rovlarni yo'naltiring, kirish holati va benchmark jarayoni bilan.",
-    "openAutoRouting": "Avtomatik yo'naltirishni ochish"
+    "openAutoRouting": "Avtomatik yo'naltirishni ochish",
+    "enableNewModels": "Yangi modellarni sukut bo'yicha yoqish",
+    "enableNewModelsNote": "A'zolar yangi modellarni yoqilgan provayder ularni taqdim etishi bilanoq ishlatishi mumkin.",
+    "disableNewModelsNote": "Yangi modellar administrator ularni Modellar yorlig'ida yoqmaguncha o'chirilgan holda qoladi. Har bir yangi model audit jurnalida ko'rsatiladi.",
+    "newModelsAutoTierRefusal": "Yangi modellarni sukut bo'yicha o'chirishdan oldin marshrut yoki zaxira sifatida ishlatiladigan har qanday Tashkilot Auto darajasini almashtiring.",
+    "providersFilteredEmpty": "Bu filtrlarga mos provayder topilmadi.",
+    "providerFiltersTitle": "Provayder filtrlari",
+    "providerFiltersOpen": "Filtrlar",
+    "providerFilterNoTraining": "O'qitish yo'q",
+    "providerFilterZdr": "Nol ma'lumot saqlash (ZDR)",
+    "providerFilterReported": "Xabar qilingan",
+    "providerFilterNotGuaranteed": "Kafolatlanmagan",
+    "providerFilterLocation": "Bosh ofis",
+    "providerFilterLocationEmpty": "Bosh ofis haqida ma'lumot mavjud emas.",
+    "providerFilterChipNoTraining": "O'qitish yo'q: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "Joylashuv: {{value}}",
+    "providerFilterRemove": "{{filter}}ni olib tashlash",
+    "providerMetadataError": "Provayder tafsilotlarini yuklab bo'lmadi.",
+    "providerMetadataErrorDescription": "Siyosat belgilari va bosh ofis filtrlarini ko'rish uchun qayta urinib ko'ring.",
+    "providerBadgeSafetyOnly": "Faqat xavfsizlik",
+    "providerBadgeByokRequired": "BYOK talab qilinadi"
   },
   "settingsSearch": {
     "placeholder": "Sozlamalarni qidirish",
@@ -5489,7 +5588,14 @@
     "billingDateRenewsAt": "Yangilanadi",
     "attentionPastDue": "{{date}} gacha to'lovni tiklash kerak.",
     "attentionPendingCancellation": "Kirish {{date}} gacha faol bo'lib qoladi.",
-    "staleRefresh": "Kodlash rejalaringizni yangilab bo'lmadi."
+    "staleRefresh": "Kodlash rejalaringizni yangilab bo'lmadi.",
+    "cancelDialogTitle": "{{plan}} bekor qilinsinmi?",
+    "cancelDialogMessage": "{{plan}} obunangiz {{date}} gacha faol bo'lib qoladi. Shundan so'ng to'lov to'xtaydi, agar siz uni almashtirmagan bo'lsangiz, Kilo o'rnatilgan {{provider}} kalitini o'chiradi va ushbu obuna uchun berilgan kirish ma'lumotlarini bekor qiladi.",
+    "cancelAtPeriodEnd": "Davr oxirida bekor qilish",
+    "keepSubscription": "Obunani saqlab qolish",
+    "cancelled": "Kodlash rejasi obunasi davr oxirida bekor qilinadi",
+    "detailEmptyTitle": "Obuna topilmadi",
+    "detailEmptyDescription": "Ushbu Kodlash rejasi obunasi endi mavjud emas."
   },
   "ssh": {
     "title": "SSH",
@@ -5865,7 +5971,9 @@
     "allOptions": "Barcha o'rnatish variantlarini ko'rish"
   },
   "personalRequestLogs": {
+    "loadErrorMessage": "So‘rovlar jurnallarini yuklab bo‘lmadi.",
     "entrySubtitle": "Shaxsiy gateway so'rovlaringiz",
+    "loadErrorTitle": "So‘rovlar jurnalini yuklab bo‘lmadi",
     "permissionDenied": "Sizda so'rovlar jurnalingizni o'qish uchun ruxsat yo'q.",
     "detailTitle": "So'rov tafsilotlari",
     "detail": {
@@ -5875,7 +5983,6 @@
       "userAgent": "Foydalanuvchi agenti",
       "timestamp": "Vaqt belgisi",
       "requestId": "So'rov IDsi"
-    },
-    "loadErrorTitle": "So‘rovlar jurnalini yuklab bo‘lmadi"
+    }
   }
 }

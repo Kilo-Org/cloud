@@ -1,5 +1,10 @@
 /* eslint-disable drizzle/enforce-delete-with-where */
-import { createSessionCallerForUser } from '@/routers/test-utils';
+import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import {
+  createSessionCallerForRouter,
+  type SessionCallerForRouterOptions,
+} from '@/routers/router-test-caller';
+import { adminKiloclawVersionsRouter } from './admin-kiloclaw-versions-router';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import type { User } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
@@ -9,6 +14,12 @@ import {
   kiloclaw_version_pins,
 } from '@kilocode/db/schema';
 import { eq } from 'drizzle-orm';
+
+const testRouter = createTRPCRouter({
+  admin: createTRPCRouter({ kiloclawVersions: adminKiloclawVersionsRouter }),
+});
+const createSessionCallerForUser = (userId: string, opts?: SessionCallerForRouterOptions) =>
+  createSessionCallerForRouter(testRouter, userId, opts);
 
 // Mock KiloClawInternalClient so tests don't require KILOCLAW_API_URL.
 // The mock factory is hoisted above the imports below, but each

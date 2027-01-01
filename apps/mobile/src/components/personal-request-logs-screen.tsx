@@ -321,6 +321,11 @@ export function PersonalRequestLogsView({
                 ? t('personalRequestLogs.loadErrorTitle')
                 : undefined
             }
+            message={
+              failure === 'retryable' || failure === 'terminal'
+                ? t('personalRequestLogs.loadErrorMessage')
+                : undefined
+            }
             onRetry={readFailureKindIsRetryable(failure) ? onRetry : undefined}
             isRetrying={isFetching}
           />
@@ -458,11 +463,21 @@ export function PersonalRequestLogsView({
 
 export function PersonalRequestLogsScreen() {
   const { t } = useTranslation();
-  const [anchorMs] = useState(() => Date.now());
+  const [anchorMs, setAnchorMs] = useState(() => Date.now());
   const [windowEndMs, setWindowEndMs] = useState(anchorMs);
   const [selectedEntry, setSelectedEntry] = useState<PersonalRequestLogEntry | null>(null);
-  const logs = usePersonalRequestLogs(new Date(windowEndMs).toISOString());
-  const [refreshing, onRefresh] = useManualRefresh(logs.refetch, t('common.couldNotRefresh'));
+  const atNewest = windowEndMs === anchorMs;
+  const logs = usePersonalRequestLogs(atNewest ? undefined : new Date(windowEndMs).toISOString());
+  const { refetch } = logs;
+  const refreshLogs = useCallback(() => {
+    if (atNewest) {
+      const now = Date.now();
+      setAnchorMs(now);
+      setWindowEndMs(now);
+    }
+    return refetch();
+  }, [atNewest, refetch]);
+  const [refreshing, onRefresh] = useManualRefresh(refreshLogs, t('common.couldNotRefresh'));
 
   return (
     <PersonalRequestLogsView

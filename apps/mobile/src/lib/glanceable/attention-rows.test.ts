@@ -75,9 +75,8 @@ describe('resolveAnsweredRaises', () => {
 
   it('resolves a raise the tray reconciler pinned to the raw status while the row carries a timestamp', () => {
     ackSessionAttention('s1', 'permission');
-    // The tray rows reconcile with no timestamp (`(tabs)/_layout.tsx`,
-    // `remote-session-row.tsx`), so the ack pins to the raw status while the
-    // same tray row carries the server `statusUpdatedAt`.
+    // A caller that reconciles with no timestamp pins the ack to the raw
+    // status while the same row carries the server `statusUpdatedAt`.
     reconcileSessionAttention('s1', 'permission', null);
 
     expect(
@@ -85,6 +84,20 @@ describe('resolveAnsweredRaises', () => {
         { id: 's1', status: 'permission', statusUpdatedAt: '2026-09-18T21:00:00.000Z' },
       ])
     ).toEqual([{ id: 's1', status: 'idle', statusUpdatedAt: '2026-09-18T21:00:00.000Z' }]);
+  });
+
+  it('counts a same-status re-raise after a status-only ack once reconciled with its time', () => {
+    ackSessionAttention('s1', 'permission');
+    const later = new Date(Date.now() + 60_000).toISOString();
+    reconcileSessionAttention('s1', 'permission', later);
+
+    // Even a timestamp-less reader must not keep hiding the newer raise.
+    expect(resolveAnsweredRaises([{ id: 's1', status: 'permission' }])).toEqual([
+      { id: 's1', status: 'permission' },
+    ]);
+    expect(
+      resolveAnsweredRaises([{ id: 's1', status: 'permission', statusUpdatedAt: later }])
+    ).toEqual([{ id: 's1', status: 'permission', statusUpdatedAt: later }]);
   });
 
   it('drops an answered raise from the derived counts while a waiting sibling stays', () => {

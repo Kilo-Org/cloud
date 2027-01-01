@@ -18,7 +18,8 @@ import {
  * The automated production safety gates (Step 14, S5), run in STS against the live compiled
  * policies. Pure functions over the effective production policies so tests need no Worker:
  * every `policies` argument is already `PolicyIndex.forEnvironment('production')`.
- * A policy that reads another workload's folder cannot authorize writes there.
+ * A policy that reads another workload's folder can authorize rotation of its declared keys
+ * in the mapped folder, while the canonical owner policy remains required for own-folder writes.
  * Every reader still counts when checking references before deletion.
  */
 
@@ -52,10 +53,11 @@ function folderOwner(policies: readonly Policy[], folder: string): Policy | unde
 }
 
 /**
- * Effective-production-policy gate for Create/Update: the key must already be declared in the
- * compiled production policy of the folder's canonical owner, or by a production policy that
- * permits the key in `/shared`. Undeclared keys are refused — declaring a new secret stays a reviewed policy
- * change. `/ci/minting` is hard-blocked before anything else.
+ * Effective-production-policy gate for Create/Update: the key must already be declared in a
+ * compiled production policy that reads this folder — the folder's canonical owner, or an overlap
+ * reader the owner folder maps to (see `bundleFolder`) — or by a production policy that permits
+ * the key in `/shared`. Undeclared keys are refused — declaring a new secret stays a reviewed
+ * policy change. `/ci/minting` is hard-blocked before anything else.
  */
 export function checkProductionWriteTarget(
   policies: readonly Policy[],
@@ -73,9 +75,16 @@ export function checkProductionWriteTarget(
   }
   const owner = folderOwner(policies, folder);
   if (owner === undefined) return { ok: false, reason: 'folder_not_canonical_owner' };
-  // Own-folder keys are the owner's grants and alias NAMES only: an alias target names a
-  // `/shared` canonical key, never a secret granted in this folder (as in checkZeroPolicyRefs).
-  const ownKey = owner.secrets.includes(key) || Object.hasOwn(owner.aliases ?? {}, key);
+  // Own-folder keys are the grants and alias NAMES of every policy whose bundle folder is this
+  // folder: the canonical owner, plus an overlap reader mapped onto it (the infra private drift
+  // reader keeps the bouncer provider keys rotatable after the owner stopped declaring them).
+  // An alias target names a `/shared` canonical key, never a secret granted in this folder
+  // (as in checkZeroPolicyRefs).
+  const ownKey = policies.some(
+    policy =>
+      bundleFolder(policy).path === folder &&
+      (policy.secrets.includes(key) || Object.hasOwn(policy.aliases ?? {}, key))
+  );
   return ownKey ? OK : { ok: false, reason: 'undeclared_in_production_policy' };
 }
 
@@ -207,12 +216,17 @@ export function checkLiteralWriteTarget(
   folder: string,
   key: string
 ): GateResult {
-  const owner = folder === SHARED_SECRET_FOLDER_PATH ? undefined : folderOwner(policies, folder);
-  const approvedAlias = owner === undefined ? undefined : (owner.aliases ?? {})[key];
-  const localOnly = owner?.localOnlySecrets?.includes(key) === true;
-  return localOnly && approvedAlias !== undefined
-    ? { ok: false, reason: 'invalid_reference_value' }
-    : OK;
+  // Every policy whose bundle folder resolves to this folder counts, not only the canonical
+  // owner: an overlap reader mapped onto the folder (see `bundleFolder`) may declare a
+  // local-only alias the owner no longer declares, and a literal write to that name must
+  // refuse exactly as it would for the owner.
+  const refused = policies.some(
+    policy =>
+      bundleFolder(policy).path === folder &&
+      policy.localOnlySecrets?.includes(key) === true &&
+      (policy.aliases ?? {})[key] !== undefined
+  );
+  return refused ? { ok: false, reason: 'invalid_reference_value' } : OK;
 }
 
 export function checkProductionValue(

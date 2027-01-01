@@ -1,4 +1,5 @@
 import { type Href, useRouter } from 'expo-router';
+import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 
@@ -9,23 +10,27 @@ import { RowChevron } from '@/components/ui/row-chevron';
 import { Text } from '@/components/ui/text';
 import {
   BRIEFING_PATH,
-  type BriefingReport,
+  type BriefingListItem,
   useBriefingDismissals,
   useBriefings,
 } from '@/lib/agent-briefing';
-import { useNowTicker } from '@/lib/hooks/use-now-ticker';
 import { useOfflineBannerState } from '@/lib/hooks/use-offline-banner-state';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { useOrganization } from '@/lib/organization-context';
 import { ICON_TARGET_BOX_CLASS, ROW_TARGET_CLASS } from '@/lib/a11y/tap-target';
 import { briefingPreviewExcerpt } from '@/lib/agent-briefing-format';
-import { briefingSummaryStatusKey, visibleHomeBriefing } from '@/lib/agent-briefing-state';
+import {
+  briefingSummaryStatusKey,
+  MAX_BRIEFING_TIMER_DELAY_MS,
+  nextHomeBriefingBoundaryAt,
+  visibleHomeBriefing,
+} from '@/lib/agent-briefing-state';
 import { cn } from '@/lib/utils';
 import { formatCalendarDate, formatNumber } from '@/lib/format';
 import { useBriefingLocale } from './briefing-locale';
 
 /** One source of truth for the scorecard counts, in announced order. */
-const briefingScorecardRows = (report: BriefingReport) =>
+const briefingScorecardRows = (report: BriefingListItem) =>
   [
     {
       labelKey: 'agentBriefing.selectedSessions',
@@ -41,7 +46,7 @@ const briefingScorecardRows = (report: BriefingReport) =>
     },
   ] as const;
 
-export function BriefingScorecard({ report }: { readonly report: BriefingReport }) {
+export function BriefingScorecard({ report }: { readonly report: BriefingListItem }) {
   const { t } = useTranslation();
   const locale = useBriefingLocale();
   const rows = briefingScorecardRows(report);
@@ -63,7 +68,27 @@ export function useHomeBriefing() {
   const { organizationId, isLoaded } = useOrganization();
   const query = useBriefings(organizationId);
   const dismissals = useBriefingDismissals();
-  const now = useNowTicker(10_000);
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!isLoaded || !dismissals.isSuccess) {
+      return undefined;
+    }
+    const dismissedReportIds = dismissals.data.map(item => item.reportId);
+    const boundary = nextHomeBriefingBoundaryAt(query.reports, organizationId, {
+      dismissedReportIds,
+      now,
+    });
+    if (boundary === null) {
+      return undefined;
+    }
+    const delay = Math.min(MAX_BRIEFING_TIMER_DELAY_MS, Math.max(0, boundary - Date.now()));
+    const timeout = setTimeout(() => {
+      setNow(Date.now());
+    }, delay);
+    return () => {
+      clearTimeout(timeout);
+    };
+  }, [isLoaded, query.reports, organizationId, dismissals.isSuccess, dismissals.data, now]);
   return {
     briefing:
       isLoaded && dismissals.isSuccess
@@ -80,7 +105,7 @@ export function BriefingCard({
   report,
   embedded = false,
 }: {
-  readonly report: BriefingReport;
+  readonly report: BriefingListItem;
   readonly embedded?: boolean;
 }) {
   const { t } = useTranslation();

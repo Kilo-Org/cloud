@@ -1385,7 +1385,10 @@
       "cancelReasonBitbucketReviewerDisabled": "I whakawetoa a Code Reviewer mō Bitbucket, nō reira kua whakakorehia tēnei arotake. Whakahohea anō, ka whakahaerehia anō te arotake.",
       "cancelReasonBitbucketPullRequestChanged": "Kua huri te tono huki Bitbucket, nō reira kua whakakapihia tēnei arotake.",
       "cancelReasonCancelled": "Kua whakakorehia tēnei arotake.",
-      "cancelReasonInterrupted": "I whakamutua tēnei arotake."
+      "cancelReasonInterrupted": "I whakamutua tēnei arotake.",
+      "gitlabCredentialRejected": "I whakahē a GitLab i te waitohu hono i te wā e whakarite ana i tēnei arotake.",
+      "selectAttempt": "Kōwhiria te whakamātau",
+      "attemptNumber": "Whakamātau {{number}}"
     },
     "reviewMemory": {
       "title": "Te mahara arotake",
@@ -1687,6 +1690,47 @@
       "disconnectTitle": "Momotu a Bitbucket?",
       "disconnectMessage": "Ka whakamutu a Kilo i te arotake i ngā tono kume Bitbucket mō tēnei rōpū. Ka taea e koe te hono anō i ngā wā katoa.",
       "disconnectFailed": "Kāore i taea te momotu i a Bitbucket. Whakamātau anō."
+    },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "Kāore i taea te tango aunoa i te webhook kua whakahaeretia; mukua i GitLab, ka whakatukutahi anō rānei i ngā webhook.",
+      "followUp": "Whakatikahia te uru, ngā tautuhinga kaupapa rānei i GitLab, kātahi ka kōwhiri anō i aua mea, ka penapena.",
+      "toast_other": "Kua whakahohea te Kaiarotake waehere; kua whakawetohia {{count}} pūranga. Arotakehia ngā taipitopito i raro nei.",
+      "title_other": "I whakawetohia ngā pūranga {{count}} i te wā e whakahohetia ana te Kaiarotake waehere",
+      "description_one": "Kua whakahohetia te Kaiarotake waehere mō ētahi atu o ō pūranga kua kōwhiria. Kāore i taea te whakarite te pūranga i raro nei, ā, kua tangohia i tō kōwhiringa:",
+      "description_other": "Kua whakahohetia te Kaiarotake waehere mō ētahi atu o ō pūranga kua kōwhiria. Kāore i taea te whakarite ngā pūranga i raro nei, ā, kua tangohia i tō kōwhiringa:",
+      "toast_one": "Kua whakahohea te Kaiarotake waehere; kua whakawetohia {{count}} pūranga. Arotakehia ngā taipitopito i raro nei.",
+      "title_one": "I whakawetohia {{count}} pūranga i te wā e whakahohea ana te Kaiarotake waehere"
+    },
+    "compute": {
+      "description": "Kōwhiria te mīhini e whakahaerehia ai ia arotake waehere. Ka whakamahia e $t(organization.auditLog.detail.dataCollection.followSetting) te rorohiko arotake motuhake.",
+      "kiloDefaultDescription": "Rorohiko arotake motuhake",
+      "rowTitle": "Tohanga",
+      "rowLabel": "Rorohiko: {{value}}",
+      "savedUnavailable": "Kāore i te wātea te tohanga rorohiko kua penapenatia. Kōwhiria te taunoa a Kilo, tētahi atu kōwhiringa rānei.",
+      "loadFailed": "Kāore i taea te uta i ngā kōwhiringa rorohiko.",
+      "reason": {
+        "kiloHosted": "Kāore ngā rahi ipu e hōtia ana e Kilo e wātea mō ngā arotake waehere. Kōwhiria te taunoa o Kilo, tētahi tohatoha BYOC rānei.",
+        "unsupportedProvider": "Kāore tēnei kaiwhakarato rorohiko e wātea mō ngā arotake waehere. Kōwhiria te taunoa o Kilo, tētahi tohatoha BYOC e tautokohia ana rānei.",
+        "disabled": "Kāore te kōwhiringa rorohiko i te whakahohea mō tēnei whakahaere.",
+        "notOffered": "Kua kore tēnei tohatoha rorohiko e tukuna."
+      }
+    },
+    "computeNotice": {
+      "fallbackTitle": "Kāore e wātea ana te rorohiko kua kōwhiria",
+      "fallbackDefaultReason": "Kāore e wātea ana te tohatoha rorohiko kua kōwhiria.",
+      "fallbackRunsOnDefault": "Ka rere ngā arotake waehere i runga i te rorohiko taunoa a Kilo.",
+      "byocTitle": "Ka whakamahi ngā arotake waehere i tō rorohiko kapua",
+      "byocDescription": "Ka rere ia arotake waehere i runga i {{compute}}. Ka utua e tō kaiwhakarato kapua tēnā rorohiko ki tō pūkete; ka utu noa ngā whiwhinga Kilo i te whakamahitanga tauira.",
+      "errorTitle": "Kāore e wātea ana te utu mō te Kaiāwhina Kapua",
+      "errorDescription": "Ka whakamahi ngā arotake waehere i ngā Kaiāwhina Kapua. Kāore i taea e mātou te manatoko i te nama rorohiko mō tēnei pūkete.",
+      "policyTitle": "Te rorohiko arotake waehere",
+      "policyIncluded": "Kua whakaurua",
+      "policyRollout": "Kāore he utu (whakarewatanga)",
+      "policyUnavailable": "Kāore e wātea ana mō ngā arotake waehere",
+      "paidTitle": "Ka whakamahi ngā arotake waehere i ngā Kaiāwhina Kapua whai utu",
+      "paidDescription": "Ka whakamahi ia arotake waehere i te rorohiko Kaiāwhina Kapua, he rauemi whai utu.",
+      "paidUsage": "Whakamahitanga rorohiko: {{rate}}. Ka utua ngā utu rorohiko ki ō whiwhinga Kilo, wehe ai i te whakamahitanga tauira.",
+      "priceUnavailable": "Kāore te utu e wātea ana"
     }
   },
   "securityAgent": {
@@ -2452,7 +2496,10 @@
       "eligibilityLimitedTitle": "Ngā tauira kore utu e wātea ana",
       "eligibilityLimitedDescription": "Ko tō toenga {{balance}}. Me whai a Cloud Agent i te mōkito {{minimum}} hei whakamahi i ngā tauira katoa; ka wātea tonu ngā tauira kore utu me ngā tauira kawea mai tō ake kī.",
       "limitedAccessModelBlocked": "Me whai moni tōmua te tauira kua tīpakohia. Kōwhiria tētahi tauira kore utu, tauira BYOK rānei hei tīmata.",
-      "limitedAccessPinnedModelBlocked": "Ka whakamahi tēnei māngai i tētahi tauira utu. Kōwhiria tētahi tauira kore utu, tauira BYOK rānei, tētahi atu māngai rānei hei tīmata."
+      "limitedAccessPinnedModelBlocked": "Ka whakamahi tēnei māngai i tētahi tauira utu. Kōwhiria tētahi tauira kore utu, tauira BYOK rānei, tētahi atu māngai rānei hei tīmata.",
+      "githubIdentityHintBody": "Whakapūmautia hei koe ake, kaua hei te pūti Kilo.",
+      "githubIdentityHintConnect": "Whakarite tuakiri",
+      "githubIdentityHintDismiss": "Whakakore i te tohu tuakiri"
     },
     "environment": {
       "loadingEnvironments": "Kei te uta i ngā taiao",
@@ -3933,7 +3980,15 @@
         "mcp": "Whakamahi MCP",
         "read": "Pānui kōnae"
       },
-      "whenToUseLabel": "Te wā e whakamahia ai tēnei aratau"
+      "whenToUseLabel": "Te wā e whakamahia ai tēnei aratau",
+      "builtInLockedHint": "Ka pupuri ngā aratau whakauru i ō rātou ingoa me ō rātou tohu tautuhi.",
+      "builtInSection": "Ngā aratau whakauru",
+      "customSection": "Ngā aratau rōpū kua whakaritea",
+      "revertAction": "Whakahokia ki te taunoa",
+      "revertMessage": "Ka hoki ngā tautuhinga whakauru mō te katoa o tēnei rōpū. Ka pupuritia te ara ritenga.",
+      "revertTitle": "Whakahokia tēnei aratau?",
+      "statusDefault": "Taunoa ā-roto",
+      "statusOverridden": "Kua turakina"
     },
     "groups": {
       "create": "Kāhui hou",
@@ -5081,7 +5136,8 @@
     "metadataFailureProvider": "Hapa kaiwhakarato",
     "metadataFailureTool": "Hapa taputapu",
     "metadataStopped": "I whakamutua te huringa whakamutunga",
-    "metadataFailureOther": "Hapa kāore i tautuhia"
+    "metadataFailureOther": "Hapa kāore i tautuhia",
+    "capped": "E whakaatu ana i ngā pūrongo tino hou."
   },
   "systemSearch": {
     "couldNotOpenResult": "Kāore i taea te whakatuwhera i tēnei hua kimi"
@@ -5247,6 +5303,7 @@
     "triggers": {
       "title": "Ngā kaiwhakaara me ngā hononga tukutuku",
       "subtitle": "Whakahaere aunoa i ngā rerenga Cloud Agent mai i tētahi karanga hononga tukutuku, i tētahi hōtaka wā rānei.",
+      "capped": "E whakaatu ana i ngā kaiwhakaara tino hou.",
       "new": "Kaiwhakaara hou",
       "create": "Waihanga kaiwhakaara",
       "emptyTitle": "Kāore anō he kaiwhakaara",
@@ -5327,7 +5384,28 @@
       },
       "skipIfRunning": "Tīpoka mena kei te haere tonu tētahi rerenga o mua",
       "skipIfRunningDescriptionWebhook": "Ka whakaaetia, ka tīpokahia ngā tono hononga tukutuku i te wā e haere tonu ana tētahi rerenga.",
-      "skipIfRunningDescriptionScheduled": "Ka tīpokahia ngā rerenga kua hōtaka kia mutu rā anō te rerenga o nāianei."
+      "skipIfRunningDescriptionScheduled": "Ka tīpokahia ngā rerenga kua hōtaka kia mutu rā anō te rerenga o nāianei.",
+      "sandboxHelp": "Ka whakamahia e Aunoa tō pātaka Cloud Agent me ngā taunoa o te whakahaere. Ka pāngia pea ngā utu tātaitanga e te kōwhiringa sandbox.",
+      "sandboxLoading": "E uta ana i ngā kōwhiringa sandbox...",
+      "sandboxLoadFailed": "Kāore i taea te uta i ngā kōwhiringa sandbox. Whakamātauria anō kia huri i te sandbox, kōwhiria rānei a Aunoa.",
+      "sandboxUnavailableSaved": "Kua kore e tukuna te sandbox kua tiakina. Ka pupuritia mena kāore koe e kōwhiri i tētahi atu sandbox, i a Aunoa rānei.",
+      "sandboxUnavailableSelected": "Kāore te sandbox kua kōwhiria i te wātea. Kōwhiria tētahi atu sandbox, a Aunoa rānei.",
+      "sandboxRetry": "Whakamātauria anō ngā kōwhiringa sandbox",
+      "sandboxDedicatedLegacy": "Paerewa Motuhake (tawhito)",
+      "sandboxUnavailableSuffix": "(kāore i te wātea)"
+    },
+    "environments": {
+      "title": "Ngā taiao Cloud Agent",
+      "subtitle": "Whakahaere i ngā taiao pūranga mō ngā wāhanga Cloud Agent.",
+      "new": "Taiao hou",
+      "create": "Waihanga taiao",
+      "editA11y": "Whakarerekē {{name}}",
+      "deleteA11y": "Muku {{name}}",
+      "emptyTitle": "Kāore anō he taiao",
+      "emptyDescription": "Waihangatia he taiao hei whakamahi anō i ngā whakaritenga, i ngā taurangi me ngā muna puta noa i ngā wāhanga Cloud Agent.",
+      "deleteMessage": "Kāore ngā wāhanga Cloud Agent e whakamahi anō i a {{name}}. Kāore e taea tēnei te whakakore.",
+      "webTitle": "Etita taiao",
+      "webDescription": "Waihangatia, whakarerekētia hoki ngā taiao i roto i ngā tautuhinga Cloud Agent i runga i te tukutuku."
     }
   },
   "sessionShare": {
@@ -5456,7 +5534,28 @@
     "autoRoutingModeDescription": "Kōwhiria te Tika Pai mō ia Tāra, te Tika Pai, te Utu Iti Rawa rānei, ka whakamahi rānei i te aratau a ia mema.",
     "customRoutersTitle": "Ngā arataki ritenga",
     "customRoutersDescription": "Aratakina ngā tono puta noa i tētahi kohinga tauira e kōwhiria ana e koe, me te tūnga o te urunga me te ahunga whakamua o te inenga tohu.",
-    "openAutoRouting": "Whakatuwhera i te Arataki aunoa"
+    "openAutoRouting": "Whakatuwhera i te Arataki aunoa",
+    "enableNewModels": "Whakahohe i ngā tauira hou hei taunakitanga",
+    "enableNewModelsNote": "Ka taea e ngā mema te whakamahi i ngā tauira hou i te wā tonu ka tukuna mai e tētahi kaiwhakarato kua whakahohea.",
+    "disableNewModelsNote": "Ka noho whakaweto ngā tauira hou kia whakahohea rā e tētahi kaiwhakahaere i te ripa Ngā tauira. Ka whakarārangihia ia tauira hou ki te pukapuka arotake.",
+    "newModelsAutoTierRefusal": "Whakakapihia tētahi taumata Whakahaere Aunoa e whakamahia ana hei huarahi, hei tūnga whakamuri rānei, i mua i te whakaweto i ngā tauira hou hei taunakitanga.",
+    "providersFilteredEmpty": "Kāore he kaiwhakarato e hāngai ana ki ēnei tātari.",
+    "providerFiltersTitle": "Ngā tātari kaiwhakarato",
+    "providerFiltersOpen": "Ngā tātari",
+    "providerFilterNoTraining": "Kāore he whakangungu",
+    "providerFilterZdr": "Kore pupuri raraunga (ZDR)",
+    "providerFilterReported": "Kua pūrongohia",
+    "providerFilterNotGuaranteed": "Kāore e whakapūmautia",
+    "providerFilterLocation": "Tari matua",
+    "providerFilterLocationEmpty": "Kāore he mōhiohio tari matua e wātea ana.",
+    "providerFilterChipNoTraining": "Kāore he whakangungu: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "Tauwāhi: {{value}}",
+    "providerFilterRemove": "Tangohia {{filter}}",
+    "providerMetadataError": "Kāore i taea te uta i ngā taipitopito kaiwhakarato.",
+    "providerMetadataErrorDescription": "Whakamātau anō kia kite i ngā tohu kaupapa here me ngā tātari tari matua.",
+    "providerBadgeSafetyOnly": "Haumaru anake",
+    "providerBadgeByokRequired": "Ka hiahiatia te BYOK"
   },
   "settingsSearch": {
     "placeholder": "Rapua ngā manakohanga",
@@ -5489,7 +5588,14 @@
     "billingDateRenewsAt": "Ka whakahou i",
     "attentionPastDue": "Me whakaora te utu i mua i te {{date}}.",
     "attentionPendingCancellation": "Ka hohe tonu te uru tae atu ki te {{date}}.",
-    "staleRefresh": "Kāore i taea te whakahou i ō Mahere Waehere."
+    "staleRefresh": "Kāore i taea te whakahou i ō Mahere Waehere.",
+    "cancelDialogTitle": "Whakakore {{plan}}?",
+    "cancelDialogMessage": "Ka hohe tonu tō ohaurunga {{plan}} tae atu ki te {{date}}. I taua wā, ka mutu te utu, ka mukua e Kilo te kī {{provider}} kua whakauruhia mēnā kāore koe i whakakapi i a ia, ā, ka whakakorea e Kilo te tohu whakamana i tukuna mō tēnei ohaurunga.",
+    "cancelAtPeriodEnd": "Whakakore i te mutunga o te wā",
+    "keepSubscription": "Pupuri i te ohaurunga",
+    "cancelled": "Ka whakakorea te ohaurunga Mahere Waehere i te mutunga o te wā",
+    "detailEmptyTitle": "Kāore i kitea te ohaurunga",
+    "detailEmptyDescription": "Kua kore tēnei ohaurunga Mahere Waehere e wātea ana."
   },
   "ssh": {
     "title": "SSH",
@@ -5865,7 +5971,9 @@
     "allOptions": "Tirohia ngā kōwhiringa tāuta katoa"
   },
   "personalRequestLogs": {
+    "loadErrorMessage": "Kāore i taea ngā rangitaki tono te uta.",
     "entrySubtitle": "Ō tono kūaha whaiaro",
+    "loadErrorTitle": "Kāore i taea te uta i ngā rangitaki tono",
     "permissionDenied": "Kāore ō whakaaetanga ki te pānui i ō rangitaki tono.",
     "detailTitle": "Ngā taipitopito tono",
     "detail": {
@@ -5875,7 +5983,6 @@
       "userAgent": "Māngai kaiwhakamahi",
       "timestamp": "Waitohu wā",
       "requestId": "Tohu tono"
-    },
-    "loadErrorTitle": "Kāore i taea te uta i ngā rangitaki tono"
+    }
   }
 }

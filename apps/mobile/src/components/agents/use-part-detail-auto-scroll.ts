@@ -30,34 +30,25 @@ type UsePartDetailAutoScrollParams = {
  * programmatic-scroll timer share `useSessionListScrollTimeouts` with the
  * transcript list, so a dropped momentum-end still settles at the bounded
  * timeout. Unlike the FlashList hook there is no 80ms retry: a plain ScrollView
- * `scrollToEnd({ animated: false })` lands in one frame. The
- * `isAutoScrollingRef` guard is kept: a scroll event emitted by the
- * programmatic follow (or landing between two rapid content growths) can
- * report a not-at-bottom offset, and without the guard it would silently
- * turn follow off mid-stream.
+ * `scrollToEnd({ animated: false })` lands in one frame. The shared
+ * `isAutoScrollingRef` guard covers a scroll event emitted by the programmatic
+ * follow (or landing between two rapid content growths) that can report a
+ * not-at-bottom offset; without it, follow would silently turn off mid-stream.
  */
 export function usePartDetailAutoScroll({ enabled, resetKey }: UsePartDetailAutoScrollParams) {
   const scrollRef = useRef<ScrollViewInstance>(null);
   const shouldAutoScrollRef = useRef(true);
-  const isAutoScrollingRef = useRef(false);
   const lastContentHeightRef = useRef(0);
   const timeouts = useSessionListScrollTimeouts();
 
   const scrollToLatest = useCallback(() => {
-    isAutoScrollingRef.current = true;
-    timeouts.clearReset();
+    timeouts.suppressAutoFollow(150);
     scrollRef.current?.scrollToEnd({ animated: false });
-    timeouts.resetRef.current = setTimeout(() => {
-      isAutoScrollingRef.current = false;
-      timeouts.resetRef.current = null;
-    }, 150);
   }, [timeouts]);
 
   useEffect(() => {
-    timeouts.endMotion();
-    timeouts.clearReset();
+    timeouts.reset();
     shouldAutoScrollRef.current = true;
-    isAutoScrollingRef.current = false;
     lastContentHeightRef.current = 0;
   }, [resetKey, timeouts]);
 
@@ -72,18 +63,17 @@ export function usePartDetailAutoScroll({ enabled, resetKey }: UsePartDetailAuto
 
   const handleScroll = useCallback(
     (event: NativeSyntheticEvent<NativeScrollEvent>) => {
-      if (isAutoScrollingRef.current) {
+      if (timeouts.isAutoScrollingRef.current) {
         return;
       }
       updateFromEvent(event);
     },
-    [updateFromEvent]
+    [timeouts, updateFromEvent]
   );
 
   const handleScrollBeginDrag = useCallback(() => {
     timeouts.beginDrag();
-    isAutoScrollingRef.current = false;
-    timeouts.clearReset();
+    timeouts.endProgrammaticScroll();
   }, [timeouts]);
 
   const handleScrollEndDrag = useCallback(
@@ -139,7 +129,7 @@ export function usePartDetailAutoScroll({ enabled, resetKey }: UsePartDetailAuto
     }
     if (
       shouldScheduleSessionAutoScroll({
-        isAutoScrolling: isAutoScrollingRef.current,
+        isAutoScrolling: timeouts.isAutoScrollingRef.current,
         isUserScrolling: motionIsMoving(timeouts.motionRef.current),
         shouldAutoScroll: shouldAutoScrollRef.current,
       })

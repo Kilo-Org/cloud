@@ -888,7 +888,10 @@
       "cancelReasonBitbucketReviewerDisabled": "Code Reviewer כובה עבור Bitbucket, ולכן הסקירה הזו בוטלה. יש להפעיל אותו מחדש ואז להריץ את הסקירה שוב.",
       "cancelReasonBitbucketPullRequestChanged": "בקשת המשיכה של Bitbucket השתנתה, ולכן הסקירה הזו הוחלפה.",
       "cancelReasonCancelled": "הסקירה הזו בוטלה.",
-      "cancelReasonInterrupted": "הסקירה הזו הופסקה."
+      "cancelReasonInterrupted": "הסקירה הזו הופסקה.",
+      "gitlabCredentialRejected": "GitLab דחה את פרטי ההזדהות המחוברים בזמן הכנת הסקירה.",
+      "selectAttempt": "בחירת ניסיון",
+      "attemptNumber": "ניסיון {{number}}"
     },
     "reviewList": {
       "configureProvider": "הגדרת ספק",
@@ -1130,6 +1133,50 @@
       "disconnectTitle": "לנתק את Bitbucket?",
       "disconnectMessage": "Kilo תפסיק לסקור בקשות משיכה של Bitbucket עבור הארגון הזה. אפשר להתחבר מחדש בכל עת.",
       "disconnectFailed": "לא ניתן היה לנתק את Bitbucket. נסה שוב."
+    },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "לא ניתן היה להסיר את הוובהוק המנוהל אוטומטית; מחק אותו ב-GitLab או סנכרן מחדש את הוובהוקים.",
+      "followUp": "תקן את הגישה או את הגדרות הפרויקט ב-GitLab, ולאחר מכן בחר אותן שוב ושמור.",
+      "toast_two": "סוקר הקוד הופעל; {{count}} מאגרים הושבתו. בדוק את הפרטים שלמטה.",
+      "toast_other": "סוקר הקוד הופעל; {{count}} מאגרים הושבתו. בדוק את הפרטים שלמטה.",
+      "title_two": "{{count}} מאגרים הושבתו במהלך הפעלת סוקר הקוד",
+      "title_other": "{{count}} מאגרים הושבתו במהלך הפעלת סוקר הקוד",
+      "description_one": "סוקר הקוד מופעל עבור שאר המאגרים שבחרת. לא ניתן היה להגדיר את המאגר שלהלן והוא הוסר מהבחירה שלך:",
+      "description_two": "סוקר הקוד מופעל עבור שאר המאגרים שבחרת. לא ניתן היה להגדיר את המאגרים שלהלן והם הוסרו מהבחירה שלך:",
+      "description_other": "סוקר הקוד מופעל עבור שאר המאגרים שבחרת. לא ניתן היה להגדיר את המאגרים שלהלן והם הוסרו מהבחירה שלך:",
+      "toast_one": "סוקר הקוד הופעל; {{count}} מאגר כובה. בדוק את הפרטים שלמטה.",
+      "title_one": "{{count}} מאגר כובה בעת הפעלת סוקר הקוד"
+    },
+    "compute": {
+      "description": "בחר את המכונה שעליה פועלת כל סקירת קוד. $t(organization.auditLog.detail.dataCollection.followSetting) משתמש במשאבי המחשוב הייעודיים לסקירה.",
+      "kiloDefaultDescription": "מחשוב ייעודי לסקירה",
+      "rowTitle": "הקצאה",
+      "rowLabel": "מחשוב: {{value}}",
+      "savedUnavailable": "הקצאת המחשוב השמורה אינה זמינה. יש לבחור את ברירת המחדל של Kilo או אפשרות אחרת.",
+      "loadFailed": "לא ניתן היה לטעון את אפשרויות המחשוב.",
+      "reason": {
+        "kiloHosted": "גדלי הקונטיינרים המתארחים ב-Kilo אינם זמינים לסקירות קוד. בחר את ברירת המחדל של Kilo או הקצאת BYOC.",
+        "unsupportedProvider": "ספק המחשוב הזה אינו זמין לסקירות קוד. בחר את ברירת המחדל של Kilo או הקצאת BYOC נתמכת.",
+        "disabled": "בחירת המחשוב אינה מופעלת עבור הארגון הזה.",
+        "notOffered": "הקצאת המחשוב הזו כבר לא מוצעת."
+      }
+    },
+    "computeNotice": {
+      "fallbackTitle": "המחשוב שנבחר אינו זמין",
+      "fallbackDefaultReason": "הקצאת המחשוב שנבחרה אינה זמינה.",
+      "fallbackRunsOnDefault": "סקירות קוד פועלות על מחשוב ברירת המחדל של Kilo.",
+      "byocTitle": "סקירות קוד משתמשות במחשוב הענן שלך",
+      "byocDescription": "כל סקירת קוד פועלת על {{compute}}. ספק הענן שלך מחייב את החשבון שלך עבור המחשוב הזה; קרדיטים של Kilo מכסים רק שימוש במודלים.",
+      "errorTitle": "תמחור סוכן הענן אינו זמין",
+      "errorDescription": "סקירות קוד משתמשות בסוכני ענן. לא הצלחנו לאמת את חיוב המחשוב עבור החשבון הזה.",
+      "policyTitle": "מחשוב סקירת קוד",
+      "policyIncluded": "כלול",
+      "policyRollout": "ללא חיוב (הפצה)",
+      "policyUnavailable": "לא זמין לסקירות קוד",
+      "paidTitle": "סקירות קוד משתמשות בסוכני ענן בתשלום",
+      "paidDescription": "כל סקירת קוד משתמשת במחשוב של סוכן ענן, משאב בתשלום.",
+      "paidUsage": "שימוש במחשוב: {{rate}}. עלויות המחשוב מחויבות בקרדיטים שלך ב-Kilo, בנפרד משימוש במודלים.",
+      "priceUnavailable": "המחיר לא זמין"
     }
   },
   "securityAgent": {
@@ -1914,7 +1961,10 @@
       "eligibilityLimitedTitle": "מודלים חינמיים זמינים",
       "eligibilityLimitedDescription": "היתרה שלך היא {{balance}}. Cloud Agent דורש מינימום של {{minimum}} כדי להשתמש בכל המודלים; מודלים חינמיים ומודלים עם מפתח משלך נשארים זמינים.",
       "limitedAccessModelBlocked": "המודל שנבחר דורש קרדיטים. בחר מודל חינמי או מודל BYOK כדי להתחיל.",
-      "limitedAccessPinnedModelBlocked": "הסוכן הזה משתמש במודל בתשלום. בחר מודל חינמי או מודל BYOK או סוכן אחר כדי להתחיל."
+      "limitedAccessPinnedModelBlocked": "הסוכן הזה משתמש במודל בתשלום. בחר מודל חינמי או מודל BYOK או סוכן אחר כדי להתחיל.",
+      "githubIdentityHintBody": "בצע קומיט בתור עצמך במקום כבוט Kilo.",
+      "githubIdentityHintConnect": "הגדרת זהות",
+      "githubIdentityHintDismiss": "סגירת רמז הזהות"
     },
     "environment": {
       "loadingEnvironments": "טעינת סביבות",
@@ -4006,7 +4056,15 @@
         "mcp": "שימוש ב-MCP",
         "read": "קריאת קבצים"
       },
-      "whenToUseLabel": "מתי להשתמש במצב הזה"
+      "whenToUseLabel": "מתי להשתמש במצב הזה",
+      "builtInLockedHint": "מצבים מובנים שומרים על השם ועל המזהה שלהם.",
+      "builtInSection": "מצבים מובנים",
+      "customSection": "מצבי ארגון מותאמים אישית",
+      "revertAction": "חזרה לברירת מחדל",
+      "revertMessage": "ההגדרות המובנות חוזרות עבור כולם בארגון הזה. המסלול המותאם נשמר.",
+      "revertTitle": "להחזיר את המצב הזה?",
+      "statusDefault": "ברירת מחדל מובנית",
+      "statusOverridden": "נעקף"
     },
     "groups": {
       "create": "קבוצה חדשה",
@@ -5176,7 +5234,8 @@
     "metadataFailureProvider": "שגיאת ספק",
     "metadataFailureTool": "שגיאת כלי",
     "metadataStopped": "הסבב האחרון הופסק",
-    "metadataFailureOther": "שגיאה לא צוינה"
+    "metadataFailureOther": "שגיאה לא צוינה",
+    "capped": "מוצגות הדוחות העדכניות ביותר."
   },
   "systemSearch": {
     "couldNotOpenResult": "לא ניתן היה לפתוח את תוצאת החיפוש הזו"
@@ -5343,6 +5402,7 @@
     "triggers": {
       "title": "טריגרים ווובהוקים",
       "subtitle": "אוטומציה של הרצות Cloud Agent מקריאת וובהוק או מלוח זמנים.",
+      "capped": "מוצגים הטריגרים העדכניים ביותר.",
       "new": "טריגר חדש",
       "create": "צור טריגר",
       "emptyTitle": "אין טריגרים עדיין",
@@ -5423,7 +5483,28 @@
       },
       "skipIfRunning": "דלג אם הרצה קודמת עדיין מתבצעת",
       "skipIfRunningDescriptionWebhook": "בקשות וובהוק מאושרות ומדולגות בזמן שהרצה מתבצעת.",
-      "skipIfRunningDescriptionScheduled": "הרצות מתוזמנות מדולגות עד שההרצה הנוכחית מסתיימת."
+      "skipIfRunningDescriptionScheduled": "הרצות מתוזמנות מדולגות עד שההרצה הנוכחית מסתיימת.",
+      "sandboxHelp": "האפשרות אוטומטי משתמשת בברירות המחדל של המאגר והארגון של Cloud Agent. בחירת ארגז חול עשויה להשפיע על חיובי המחשוב.",
+      "sandboxLoading": "טוען אפשרויות ארגז חול...",
+      "sandboxLoadFailed": "לא ניתן היה לטעון את אפשרויות ארגז החול. נסו שוב כדי לשנות את ארגז החול, או בחרו באוטומטי.",
+      "sandboxUnavailableSaved": "ארגז החול השמור אינו מוצע עוד. הוא נשמר אלא אם כן תבחרו בארגז חול אחר או באוטומטי.",
+      "sandboxUnavailableSelected": "ארגז החול שנבחר אינו זמין. בחרו בארגז חול אחר או באוטומטי.",
+      "sandboxRetry": "נסו שוב לטעון אפשרויות ארגז חול",
+      "sandboxDedicatedLegacy": "סטנדרטי ייעודי (מדור קודם)",
+      "sandboxUnavailableSuffix": "(לא זמין)"
+    },
+    "environments": {
+      "title": "סביבות Cloud Agent",
+      "subtitle": "ניהול סביבות מאגר עבור סשנים של Cloud Agent.",
+      "new": "סביבה חדשה",
+      "create": "צור סביבה",
+      "editA11y": "עריכת {{name}}",
+      "deleteA11y": "מחיקת {{name}}",
+      "emptyTitle": "אין סביבות עדיין",
+      "emptyDescription": "צור סביבה כדי לעשות שימוש חוזר בהגדרה, במשתנים ובסודות בכל סשני Cloud Agent.",
+      "deleteMessage": "סשנים של Cloud Agent לא ישתמשו עוד ב-{{name}}. לא ניתן לבטל את הפעולה.",
+      "webTitle": "עורך הסביבה",
+      "webDescription": "צור וערוך סביבות בהגדרות Cloud Agent באינטרנט."
     }
   },
   "sessionShare": {
@@ -5552,7 +5633,28 @@
     "autoRoutingModeDescription": "בחר את הדיוק הטוב ביותר לכל דולר, הדיוק הטוב ביותר או הזול ביותר, או ירש את המצב של כל חבר.",
     "customRoutersTitle": "נתבים מותאמים אישית",
     "customRoutersDescription": "נתב בקשות דרך מאגר מודלים שבחרת, עם סטטוס כניסה והתקדמות בנצ'מרק.",
-    "openAutoRouting": "פתח ניתוב אוטומטי"
+    "openAutoRouting": "פתח ניתוב אוטומטי",
+    "enableNewModels": "הפעל מודלים חדשים כברירת מחדל",
+    "enableNewModelsNote": "חברים יכולים להשתמש במודלים חדשים ברגע שספק מופעל מציע אותם.",
+    "disableNewModelsNote": "מודלים חדשים יישארו מושבתים עד שמנהל יפעיל אותם בלשונית מודלים. כל מודל חדש נרשם ביומן הביקורת.",
+    "newModelsAutoTierRefusal": "החלף כל שכבת Organization Auto שמשמשת כנתיב או כגיבוי לפני השבתת מודלים חדשים כברירת מחדל.",
+    "providersFilteredEmpty": "אין ספקים שמתאימים למסננים האלה.",
+    "providerFiltersTitle": "מסנני ספקים",
+    "providerFiltersOpen": "מסננים",
+    "providerFilterNoTraining": "ללא אימון",
+    "providerFilterZdr": "שמירת נתונים אפסית (ZDR)",
+    "providerFilterReported": "דווח",
+    "providerFilterNotGuaranteed": "לא מובטח",
+    "providerFilterLocation": "מטה",
+    "providerFilterLocationEmpty": "אין מידע זמין על המטה.",
+    "providerFilterChipNoTraining": "ללא אימון: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "מיקום: {{value}}",
+    "providerFilterRemove": "הסר {{filter}}",
+    "providerMetadataError": "לא ניתן היה לטעון את פרטי הספק.",
+    "providerMetadataErrorDescription": "נסה שוב כדי לראות תגי מדיניות ומסנני מטה.",
+    "providerBadgeSafetyOnly": "בטיחות בלבד",
+    "providerBadgeByokRequired": "נדרש BYOK"
   },
   "settingsSearch": {
     "placeholder": "חיפוש העדפות",
@@ -5585,7 +5687,14 @@
     "billingDateRenewsAt": "מתחדש ב־",
     "attentionPastDue": "נדרשת הסדרת תשלום לפני {{date}}.",
     "attentionPendingCancellation": "הגישה תישאר פעילה עד {{date}}.",
-    "staleRefresh": "לא ניתן היה לרענן את תוכניות הקידוד שלך."
+    "staleRefresh": "לא ניתן היה לרענן את תוכניות הקידוד שלך.",
+    "cancelDialogTitle": "לבטל את {{plan}}?",
+    "cancelDialogMessage": "המנוי שלך ל־{{plan}} יישאר פעיל עד {{date}}. במועד זה החיוב ייפסק, Kilo ימחק את מפתח {{provider}} המותקן אם לא החלפת אותו, ויבטל את ההרשאה שהונפקה עבור המנוי הזה.",
+    "cancelAtPeriodEnd": "ביטול בסוף התקופה",
+    "keepSubscription": "השאר את המנוי",
+    "cancelled": "מנוי תוכנית הקידוד יבוטל בסוף התקופה",
+    "detailEmptyTitle": "המנוי לא נמצא",
+    "detailEmptyDescription": "מנוי תוכנית הקידוד הזה אינו זמין עוד."
   },
   "ssh": {
     "title": "SSH",
@@ -5961,7 +6070,9 @@
     "allOptions": "הצגת כל אפשרויות ההתקנה"
   },
   "personalRequestLogs": {
+    "loadErrorMessage": "לא ניתן היה לטעון את יומני הבקשות.",
     "entrySubtitle": "בקשות השער האישיות שלך",
+    "loadErrorTitle": "לא ניתן לטעון יומני בקשות",
     "permissionDenied": "אין לך הרשאה לקרוא את יומני הבקשות שלך.",
     "detailTitle": "פרטי הבקשה",
     "detail": {
@@ -5971,7 +6082,6 @@
       "userAgent": "סוכן משתמש",
       "timestamp": "חותמת זמן",
       "requestId": "מזהה בקשה"
-    },
-    "loadErrorTitle": "לא ניתן לטעון יומני בקשות"
+    }
   }
 }

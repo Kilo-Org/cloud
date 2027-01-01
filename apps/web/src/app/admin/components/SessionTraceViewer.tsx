@@ -176,6 +176,11 @@ export function SessionTraceViewer() {
     latestRequestedSessionIdRef.current = sessionIdFromUrl ?? null;
     setInputValue(sessionIdFromUrl ?? '');
     setSubmitError(null);
+    setResolvedFromAgent(prev =>
+      prev && (sessionIdFromUrl === prev.agentId || sessionIdFromUrl === prev.sessionId)
+        ? prev
+        : null
+    );
   }, [sessionIdFromUrl]);
 
   const resolveQuery = useAdminResolveCloudAgentSession(pendingAgentId, canViewSessions);
@@ -193,7 +198,9 @@ export function SessionTraceViewer() {
     submitError ?? (parsedSessionId.kind === 'invalid' ? INVALID_SESSION_ID_MESSAGE : null);
 
   const resolvedSessionId =
-    resolvedFromAgent && resolvedFromAgent.agentId === pendingAgentId
+    resolvedFromAgent &&
+    resolvedFromAgent.agentId === pendingAgentId &&
+    resolvedFromAgent.sessionId === resolveQuery.data?.session_id
       ? resolvedFromAgent.sessionId
       : null;
   const effectiveSessionId = searchedSessionId ?? resolvedSessionId;
@@ -207,7 +214,7 @@ export function SessionTraceViewer() {
     : null;
   const containerTelemetryQuery = useAdminSessionContainerTelemetry(
     effectiveSessionId,
-    canViewSessions && !!cloudAgentSessionIdentity
+    canViewSessions
   );
   const messagesQuery = useAdminSessionMessages(effectiveSessionId, canViewSessions);
   // The raw history is only downloaded on demand; fetching it on every trace view
@@ -228,6 +235,9 @@ export function SessionTraceViewer() {
     }
 
     setSubmitError(null);
+    if (trimmed !== pendingAgentId) {
+      setResolvedFromAgent(null);
+    }
     latestRequestedSessionIdRef.current = trimmed;
     router.replace(`/admin/session-traces?sessionId=${encodeURIComponent(trimmed)}`);
   };
@@ -310,6 +320,15 @@ export function SessionTraceViewer() {
     return null;
   }, [v2Messages]);
   const latestContainerInterval = containerTelemetryQuery.data?.info?.intervals.at(-1);
+  const containerTelemetryMetrics = containerTelemetryQuery.data?.metrics;
+  const containerTelemetryMetricsQuery = useMemo(
+    () => ({
+      isLoading: false,
+      isError: false,
+      data: containerTelemetryMetrics,
+    }),
+    [containerTelemetryMetrics]
+  );
 
   const breadcrumbs = (
     <BreadcrumbItem>
@@ -358,6 +377,7 @@ export function SessionTraceViewer() {
           <CardContent>
             <div className="flex gap-2">
               <Input
+                aria-label="Session ID"
                 placeholder="e.g., 550e8400-e29b-41d4-a716-446655440000, ses_abc123..., agent_..., or workspace_..."
                 value={inputValue}
                 onChange={e => setInputValue(e.target.value)}
@@ -520,11 +540,7 @@ export function SessionTraceViewer() {
           containerTelemetryQuery.data.info.intervals.length > 0 && (
             <SessionContainerTelemetryContent
               info={containerTelemetryQuery.data.info}
-              metricsQuery={{
-                isLoading: false,
-                isError: false,
-                data: containerTelemetryQuery.data.metrics,
-              }}
+              metricsQuery={containerTelemetryMetricsQuery}
             />
           )}
 

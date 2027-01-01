@@ -6,9 +6,10 @@ jest.mock('@sentry/nextjs', () => ({
   captureMessage: (...args: unknown[]) => mockCaptureMessage(...args),
 }));
 
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import { Client, db } from '@kilocode/web-shared/lib/drizzle';
 import {
   agent_configs,
+  analytics_event_outbox,
   cloud_agent_code_review_attempts,
   cloud_agent_code_reviews,
   kilocode_users,
@@ -43,6 +44,7 @@ import {
   findExistingReview,
   findReviewCoveringHeads,
   getCodeReviewAttemptForReview,
+  getCodeReviewCallbackContext,
   getCodeReviewCouncilResult,
   getSessionUsageFromBilling,
   listCodeReviewAttempts,
@@ -64,10 +66,24 @@ import {
   claimCodeReviewAttemptPublicationOutcome,
   getCodeReviewAttemptPublicationStatus,
   failCodeReviewAttemptAndParentForMissingPublication,
+  settleCancelledReviews,
 } from './code-reviews';
 
 const REPO = `test-org/session-continuation-${Date.now()}`;
 const sha = (seed: string) => createHash('sha1').update(seed).digest('hex');
+
+async function measureQueryCount<T>(
+  action: () => Promise<T>
+): Promise<{ result: T; queryCount: number }> {
+  const querySpy = jest.spyOn(Client.prototype, 'query');
+  try {
+    querySpy.mockClear();
+    const result = await action();
+    return { result, queryCount: querySpy.mock.calls.length };
+  } finally {
+    querySpy.mockRestore();
+  }
+}
 
 describe('review identity', () => {
   let firstUser: User;
@@ -2759,6 +2775,53 @@ describe('findPreviousCompletedReview', () => {
     if (result.outcome !== 'created') throw new Error('Expected infrastructure retry attempt');
     expect(result.attempt.analytics_enabled_at_dispatch).toBe(true);
   });
+
+  it('reads review attempts once and preserves existing-for-review retry deduplication', async () => {
+    const reviewId = await createReview(sha('sha-infra-retry-dedupe'));
+    await updateCodeReviewStatus(reviewId, 'running');
+    const firstSource = await createCodeReviewAttempt({
+      codeReviewId: reviewId,
+      status: 'failed',
+      terminalReason: 'sandbox_error',
+    });
+    const firstRetry = await createInfraRetryAttemptIfMissing({
+      codeReviewId: reviewId,
+      retryOfAttemptId: firstSource.id,
+    });
+    expect(firstRetry.outcome).toBe('created');
+    if (firstRetry.outcome !== 'created') {
+      throw new Error('Expected infrastructure retry attempt');
+    }
+
+    const secondSource = await createCodeReviewAttempt({
+      codeReviewId: reviewId,
+      status: 'failed',
+      terminalReason: 'sandbox_error',
+    });
+    const measured = await measureQueryCount(() =>
+      createInfraRetryAttemptIfMissing({
+        codeReviewId: reviewId,
+        retryOfAttemptId: secondSource.id,
+      })
+    );
+
+    expect(measured.result.outcome).toBe('existing-for-review');
+    if (measured.result.outcome !== 'existing-for-review') {
+      throw new Error('Expected existing-for-review retry outcome');
+    }
+    expect(measured.result.attempt.id).toBe(firstRetry.attempt.id);
+    expect(measured.queryCount).toBeLessThanOrEqual(5);
+
+    const attempts = await listCodeReviewAttempts(reviewId);
+    expect(attempts.filter(attempt => attempt.retry_reason === 'infra_failure')).toHaveLength(1);
+
+    await expect(
+      createInfraRetryAttemptIfMissing({
+        codeReviewId: reviewId,
+        retryOfAttemptId: crypto.randomUUID(),
+      })
+    ).rejects.toThrow('not found for review');
+  });
 });
 
 describe('getSessionUsageFromBilling', () => {
@@ -3603,18 +3666,21 @@ describe('listCodeReviews narrows the list DTO', () => {
     await db.delete(kilocode_users).where(eq(kilocode_users.id, testUser.id));
   });
 
-  async function createReviewWithHeavyFields() {
+  async function createReviewWithHeavyFields(
+    identity: { prNumber?: number; headSha?: string } = {}
+  ) {
+    const prNumber = identity.prNumber ?? 61;
     const reviewId = await createCodeReview({
       owner: { type: 'user', id: testUser.id, userId: testUser.id },
       platformIntegrationId: integrationId,
       repoFullName: `${REPO}-narrow-list`,
-      prNumber: 61,
-      prUrl: `https://github.com/${REPO}-narrow-list/pull/61`,
+      prNumber,
+      prUrl: `https://github.com/${REPO}-narrow-list/pull/${prNumber}`,
       prTitle: 'narrow list DTO',
       prAuthor: 'octocat',
       baseRef: 'main',
       headRef: 'feature/narrow-list',
-      headSha: sha('narrow-list-head-sha'),
+      headSha: identity.headSha ?? sha('narrow-list-head-sha'),
       platform: 'github',
     });
     createdReviewIds.push(reviewId);
@@ -3697,6 +3763,26 @@ describe('listCodeReviews narrows the list DTO', () => {
       aggregationStrategy: 'unanimous',
       specialists: [],
     });
+  });
+
+  it('omits heavy fields from existing-review lookups and returns them as null', async () => {
+    const headSha = sha('narrow-list-existing-lookup-head-sha');
+    const reviewId = await createReviewWithHeavyFields({ prNumber: 62, headSha });
+
+    const review = await findExistingReview(
+      {
+        owner: { type: 'user', id: testUser.id, userId: testUser.id },
+        platform: 'github',
+        repoFullName: `${REPO}-narrow-list`,
+        prNumber: 62,
+      },
+      headSha
+    );
+
+    expect(review?.id).toBe(reviewId);
+    expect(review?.council_result).toBeNull();
+    expect(review?.previous_summary_body).toBeNull();
+    expect(review?.repository_review_instructions_imports).toBeNull();
   });
 });
 
@@ -4048,6 +4134,170 @@ describe('failCodeReviewAttemptAndParentForMissingPublication', () => {
     });
     expect(attempt?.status).toBe('running');
     expect(attempt?.publication_status).toBe('published');
+  });
+});
+
+describe('settleCancelledReviews batched ledger settlement', () => {
+  let testUser: User;
+  let integrationId: string;
+  let prCounter = 0;
+  const reviewIds: string[] = [];
+
+  beforeAll(async () => {
+    testUser = await insertTestUser();
+    const [integration] = await db
+      .insert(platform_integrations)
+      .values({
+        owned_by_user_id: testUser.id,
+        platform: 'github',
+        integration_type: 'app',
+        platform_installation_id: `settle-batch-${Date.now()}`,
+        platform_account_id: 'settle-batch',
+        platform_account_login: 'settle-batch',
+        repository_access: 'all',
+        integration_status: 'active',
+      })
+      .returning({ id: platform_integrations.id });
+    if (!integration) throw new Error('Expected settle-batch integration');
+    integrationId = integration.id;
+  });
+
+  afterEach(async () => {
+    if (reviewIds.length === 0) return;
+    await db.delete(operation_ledgers).where(
+      inArray(
+        operation_ledgers.operation_key,
+        reviewIds.map(id => `review:${id}`)
+      )
+    );
+    const distinctIds = [testUser.google_user_email, testUser.id].filter((value): value is string =>
+      Boolean(value)
+    );
+    await db
+      .delete(analytics_event_outbox)
+      .where(inArray(analytics_event_outbox.distinct_id, distinctIds));
+    await db
+      .delete(cloud_agent_code_reviews)
+      .where(inArray(cloud_agent_code_reviews.id, reviewIds));
+    reviewIds.length = 0;
+  });
+
+  afterAll(async () => {
+    await db.delete(platform_integrations).where(eq(platform_integrations.id, integrationId));
+    await db.delete(kilocode_users).where(eq(kilocode_users.id, testUser.id));
+  });
+
+  async function createReview(triggerSource?: 'manual' | 'webhook') {
+    const prNumber = ++prCounter;
+    const id = await createCodeReview({
+      owner: { type: 'user', id: testUser.id, userId: testUser.id },
+      platformIntegrationId: integrationId,
+      repoFullName: `${REPO}-settle-batch`,
+      prNumber,
+      prUrl: `https://github.com/${REPO}-settle-batch/pull/${prNumber}`,
+      prTitle: 'settle batch',
+      prAuthor: 'octocat',
+      baseRef: 'main',
+      headRef: 'feature/settle-batch',
+      headSha: crypto.randomUUID().replaceAll('-', '').padEnd(40, '0').slice(0, 40),
+      platform: 'github',
+      triggerSource,
+    });
+    reviewIds.push(id);
+    return id;
+  }
+
+  async function readOutboxProperties() {
+    const distinctIds = [testUser.google_user_email, testUser.id].filter((value): value is string =>
+      Boolean(value)
+    );
+    const rows = await db
+      .select({ properties: analytics_event_outbox.properties })
+      .from(analytics_event_outbox)
+      .where(inArray(analytics_event_outbox.distinct_id, distinctIds));
+    return rows.map(row => row.properties as { intent: string; outcome: string });
+  }
+
+  it('settles multiple cancelled reviews with one batched lookup and one settle statement', async () => {
+    const manualId = await createReview('manual');
+    const webhookId = await createReview('webhook');
+    const legacyId = await createReview();
+    const rows = [
+      { id: manualId, triggerSource: 'manual' },
+      { id: webhookId, triggerSource: 'webhook' },
+      { id: legacyId, triggerSource: null },
+    ] as unknown as Parameters<typeof settleCancelledReviews>[0];
+
+    const { result, queryCount } = await measureQueryCount(() =>
+      settleCancelledReviews(rows, 'superseded')
+    );
+
+    expect(result).toBeUndefined();
+    expect(queryCount).toBe(2);
+
+    const ledgers = await db
+      .select({ operationKey: operation_ledgers.operation_key, status: operation_ledgers.status })
+      .from(operation_ledgers)
+      .where(
+        inArray(
+          operation_ledgers.operation_key,
+          rows.map(row => `review:${row.id}`)
+        )
+      );
+    expect(ledgers).toHaveLength(3);
+    expect(ledgers.every(row => row.status === 'superseded')).toBe(true);
+
+    const properties = await readOutboxProperties();
+    expect(properties).toHaveLength(3);
+    expect(properties.map(item => item.outcome)).toEqual([
+      'superseded',
+      'superseded',
+      'superseded',
+    ]);
+    expect(properties.map(item => item.intent).sort()).toEqual(['manual', 'manual', 'webhook']);
+  });
+
+  it('performs zero queries for an empty list and keeps single-review settling on the single-row path', async () => {
+    const empty = await measureQueryCount(() => settleCancelledReviews([], 'superseded'));
+    expect(empty.queryCount).toBe(0);
+
+    const reviewId = await createReview('webhook');
+    const rows = [{ id: reviewId, triggerSource: 'webhook' }] as unknown as Parameters<
+      typeof settleCancelledReviews
+    >[0];
+    const { queryCount } = await measureQueryCount(() =>
+      settleCancelledReviews(rows, 'user_cancelled')
+    );
+
+    expect(queryCount).toBe(2);
+    const [ledger] = await db
+      .select({ status: operation_ledgers.status })
+      .from(operation_ledgers)
+      .where(eq(operation_ledgers.operation_key, `review:${reviewId}`));
+    expect(ledger?.status).toBe('no_op');
+    await expect(readOutboxProperties()).resolves.toEqual([
+      expect.objectContaining({ intent: 'webhook', outcome: 'no_op' }),
+    ]);
+  });
+
+  it('skips missing admit rows while settling the present reviews', async () => {
+    const presentId = await createReview('manual');
+    const missingId = crypto.randomUUID();
+    const rows = [
+      { id: presentId, triggerSource: 'manual' },
+      { id: missingId, triggerSource: 'manual' },
+    ] as unknown as Parameters<typeof settleCancelledReviews>[0];
+
+    await expect(settleCancelledReviews(rows, 'superseded')).resolves.toBeUndefined();
+
+    const [missingLedger] = await db
+      .select({ id: operation_ledgers.id })
+      .from(operation_ledgers)
+      .where(eq(operation_ledgers.operation_key, `review:${missingId}`));
+    expect(missingLedger).toBeUndefined();
+    await expect(readOutboxProperties()).resolves.toEqual([
+      expect.objectContaining({ intent: 'manual', outcome: 'superseded' }),
+    ]);
   });
 });
 
@@ -4553,6 +4803,58 @@ describe('code review status writes', () => {
     expect(storedAttempt?.terminal_reason).toBeNull();
   });
 
+  it('claims a normal attempt when infra retry deferral is requested', async () => {
+    const reviewId = await insertReview({ status: 'running' });
+    const attempt = await createCodeReviewAttempt({
+      codeReviewId: reviewId,
+      status: 'running',
+      sessionId: 'agent-normal',
+    });
+
+    const claimed = await transitionCodeReviewCallback({
+      codeReviewId: reviewId,
+      attemptId: attempt.id,
+      status: 'failed',
+      errorMessage: 'normal callback',
+      terminalReason: 'sandbox_error',
+      deferInfraRetryAttempt: true,
+    });
+
+    expect(claimed.outcome).toBe('attempt-updated');
+    expect(claimed.attempt.status).toBe('failed');
+    const stored = await getCodeReviewAttemptForReview(reviewId, attempt.id);
+    expect(stored?.status).toBe('failed');
+    expect(stored?.error_message).toBe('normal callback');
+    expect(stored?.terminal_reason).toBe('sandbox_error');
+  });
+
+  it('does not overwrite a terminal attempt when infra retry deferral is requested', async () => {
+    const reviewId = await insertReview({ status: 'running' });
+    const attempt = await createCodeReviewAttempt({
+      codeReviewId: reviewId,
+      status: 'failed',
+      sessionId: 'agent-terminal',
+      errorMessage: 'already failed',
+      terminalReason: 'sandbox_error',
+    });
+
+    const result = await transitionCodeReviewCallback({
+      codeReviewId: reviewId,
+      attemptId: attempt.id,
+      status: 'cancelled',
+      errorMessage: 'late callback',
+      terminalReason: 'superseded',
+      deferInfraRetryAttempt: true,
+      dryRun: true,
+    });
+
+    expect(result.outcome).toBe('attempt-not-claimed');
+    const stored = await getCodeReviewAttemptForReview(reviewId, attempt.id);
+    expect(stored?.status).toBe('failed');
+    expect(stored?.error_message).toBe('already failed');
+    expect(stored?.terminal_reason).toBe('sandbox_error');
+  });
+
   it('rejects deferred retry attempts that are superseded, terminal, or from a stale session', async () => {
     const supersededReviewId = await insertReview({ status: 'running' });
     const supersededSource = await createCodeReviewAttempt({
@@ -4715,6 +5017,59 @@ describe('code review status writes', () => {
     const storedAttempt = await getCodeReviewAttemptForReview(reviewId, attempt.id);
     expect(storedAttempt?.status).toBe('running');
     expect(storedAttempt?.session_id).toBe('agent-new');
+  });
+
+  it('claims an explicit callback attempt in one guarded statement', async () => {
+    const reviewId = await insertReview({ status: 'running' });
+    const attempt = await createCodeReviewAttempt({
+      codeReviewId: reviewId,
+      status: 'running',
+      sessionId: 'agent-explicit-claim',
+    });
+
+    const measured = await measureQueryCount(() =>
+      updateCodeReviewAttemptForCallback({
+        codeReviewId: reviewId,
+        attemptId: attempt.id,
+        status: 'completed',
+        sessionId: 'agent-explicit-claim',
+      })
+    );
+
+    expect(measured.result.status).toBe('completed');
+    expect(typeof measured.result.completed_at).toBe('string');
+    expect(measured.queryCount).toBeLessThanOrEqual(3);
+    const storedAttempt = await getCodeReviewAttemptForReview(reviewId, attempt.id);
+    expect(storedAttempt?.status).toBe('completed');
+  });
+
+  it('transitions an implicit matching attempt without a latest-attempt re-fetch', async () => {
+    const reviewId = await insertReview({ status: 'running' });
+    await createCodeReviewAttempt({
+      codeReviewId: reviewId,
+      status: 'running',
+      sessionId: 'agent-older-attempt',
+    });
+    const latestAttempt = await createCodeReviewAttempt({
+      codeReviewId: reviewId,
+      status: 'running',
+      sessionId: 'agent-latest-attempt',
+    });
+
+    const measured = await measureQueryCount(() =>
+      transitionCodeReviewCallback({
+        codeReviewId: reviewId,
+        status: 'completed',
+        sessionId: 'agent-latest-attempt',
+        parent: { updates: { sessionId: 'agent-latest-attempt' } },
+      })
+    );
+
+    expect(measured.result.outcome).toBe('updated');
+    expect(measured.result.attempt.id).toBe(latestAttempt.id);
+    expect(measured.result.latestAttempt?.id).toBe(latestAttempt.id);
+    expect(measured.result.latestAttempt?.completed_at).toEqual(expect.any(String));
+    expect(measured.queryCount).toBeLessThanOrEqual(6);
   });
 });
 
@@ -5300,6 +5655,118 @@ describe('updateCodeReviewAttemptForCallback verified attempt', () => {
     expect(stored?.error_message).toBe('startup failed');
     expect(stored?.terminal_reason).toBe('sandbox_error');
     expect(stored?.completed_at).toBe(terminalAttempt.completed_at);
+  });
+});
+
+describe('getCodeReviewCallbackContext', () => {
+  let testUser: User;
+  const reviewIds: string[] = [];
+
+  beforeAll(async () => {
+    testUser = await insertTestUser();
+  });
+
+  afterEach(async () => {
+    if (reviewIds.length === 0) return;
+    await db
+      .delete(cloud_agent_code_reviews)
+      .where(inArray(cloud_agent_code_reviews.id, reviewIds));
+    reviewIds.length = 0;
+  });
+
+  afterAll(async () => {
+    await db.delete(kilocode_users).where(eq(kilocode_users.id, testUser.id));
+  });
+
+  async function insertReview(heavyFields = false) {
+    const [review] = await db
+      .insert(cloud_agent_code_reviews)
+      .values({
+        owned_by_user_id: testUser.id,
+        repo_full_name: REPO,
+        pr_number: 1,
+        pr_url: `https://github.com/${REPO}/pull/1`,
+        pr_title: 'Test PR',
+        pr_author: 'octocat',
+        base_ref: 'main',
+        head_ref: 'feature/test',
+        head_sha: `sha-${crypto.randomUUID()}`,
+        status: 'running',
+      })
+      .returning({ id: cloud_agent_code_reviews.id });
+    reviewIds.push(review.id);
+    if (heavyFields) {
+      await db
+        .update(cloud_agent_code_reviews)
+        .set({
+          council_result: {
+            decision: 'pass',
+            aggregationStrategy: 'unanimous',
+            specialists: [],
+          } as CodeReviewCouncilResult,
+          repository_review_instructions_imports: [
+            { source: 'REVIEW.md', sha: null, status: 'imported' },
+          ],
+        })
+        .where(eq(cloud_agent_code_reviews.id, review.id));
+    }
+    return review.id;
+  }
+
+  it('reads the context in one query and omits heavy review JSONB columns', async () => {
+    const reviewId = await insertReview(true);
+    const attempt = await createCodeReviewAttempt({
+      codeReviewId: reviewId,
+      status: 'running',
+    });
+
+    const selectSpy = jest.spyOn(db, 'select');
+    try {
+      const context = await getCodeReviewCallbackContext(reviewId, attempt.id);
+
+      expect(context).not.toBeNull();
+      expect(selectSpy).toHaveBeenCalledTimes(1);
+      expect(context?.review.id).toBe(reviewId);
+      expect(context?.review.council_result).toBeNull();
+      expect(context?.review.repository_review_instructions_imports).toBeNull();
+      expect(context?.proofAttempt.id).toBe(attempt.id);
+      expect(context?.latestAttempt).toBe(context?.proofAttempt);
+    } finally {
+      selectSpy.mockRestore();
+    }
+  });
+
+  it('returns null for a missing or foreign proof attempt', async () => {
+    const reviewId = await insertReview();
+    const otherReviewId = await insertReview();
+    const foreignAttempt = await createCodeReviewAttempt({
+      codeReviewId: otherReviewId,
+      status: 'running',
+    });
+
+    await expect(
+      getCodeReviewCallbackContext(reviewId, '00000000-0000-4000-8000-000000000999')
+    ).resolves.toBeNull();
+    await expect(getCodeReviewCallbackContext(reviewId, foreignAttempt.id)).resolves.toBeNull();
+  });
+
+  it('selects the highest newer attempt while keeping the proof attempt', async () => {
+    const reviewId = await insertReview();
+    const firstAttempt = await createCodeReviewAttempt({
+      codeReviewId: reviewId,
+      status: 'running',
+    });
+    await createCodeReviewAttempt({ codeReviewId: reviewId, status: 'running' });
+    const latestAttempt = await createCodeReviewAttempt({
+      codeReviewId: reviewId,
+      status: 'running',
+    });
+
+    const context = await getCodeReviewCallbackContext(reviewId, firstAttempt.id);
+
+    expect(context?.proofAttempt.id).toBe(firstAttempt.id);
+    expect(context?.latestAttempt.id).toBe(latestAttempt.id);
+    expect(context?.latestAttempt.attempt_number).toBe(3);
   });
 });
 

@@ -5,12 +5,21 @@ import { type PersonalRequestLogEntry } from '@/lib/hooks/use-personal-request-l
 
 import { PersonalRequestLogsView } from './personal-request-logs-screen';
 
-const STATES = ['happy', 'detail', 'empty', 'loading', 'error', 'permission'] as const;
+const STATES = [
+  'happy',
+  'detail',
+  'empty',
+  'loading',
+  'error',
+  'terminal-error',
+  'permission',
+] as const;
 type FixtureState = (typeof STATES)[number];
 
 const ANCHOR_MS = Date.UTC(2026, 11, 29, 12, 0, 0);
 
 const FIXTURE_ERROR = { data: { code: 'INTERNAL_SERVER_ERROR', message: 'Fixture failure' } };
+const FIXTURE_TERMINAL_ERROR = { data: { code: 'BAD_REQUEST', message: 'Fixture refusal' } };
 const FIXTURE_PERMISSION_ERROR = { data: { code: 'FORBIDDEN', message: 'Fixture refusal' } };
 
 const ROWS: readonly PersonalRequestLogEntry[] = [
@@ -78,6 +87,9 @@ function fixtureError(active: FixtureState) {
   if (active === 'error') {
     return FIXTURE_ERROR;
   }
+  if (active === 'terminal-error') {
+    return FIXTURE_TERMINAL_ERROR;
+  }
   if (active === 'permission') {
     return FIXTURE_PERMISSION_ERROR;
   }
@@ -87,7 +99,7 @@ function fixtureError(active: FixtureState) {
 /**
  * Development-only renderer for the personal Request logs screen. Each design
  * gate link selects one still state (`happy`, `detail`, `empty`, `loading`,
- * `error`, `permission`) without touching a backend.
+ * `error`, `terminal-error`, `permission`) without touching a backend.
  */
 export function PersonalRequestLogsFixture({ state }: Readonly<{ state?: string }>) {
   const active = normalizeState(state);

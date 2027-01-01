@@ -192,18 +192,32 @@ async function lockClaim(tx: ManualRequestLabelTx, claim: string) {
   );
 }
 
+function validateClaim(claim: ManualRequestClaim) {
+  const bytes = claimToBytes(claim.requestClaim);
+  const times = attemptTimes(claim);
+  if (!times || !validId(claim.kiloUserId) || !validClaimIds(claim)) return null;
+  const session = claim.sessionId.slice(0, USAGE_SESSION_MAX_LENGTH);
+  if (!validId(session)) return null;
+  const model = modelName(claim.requestedModel);
+  if (model === null) return null;
+  return { bytes, times, session, model };
+}
+
 /** Only enter with a proven origin. A retry shares the original first_usage_id even if delivered first. */
 export async function claimManualRequestLabel(
   db: ManualRequestLabelDb,
   claim: ManualRequestClaim
 ): Promise<boolean> {
-  const bytes = claimToBytes(claim.requestClaim);
-  const times = attemptTimes(claim);
-  if (!times || !validClaimIds(claim)) return false;
-  const session = claim.sessionId.slice(0, USAGE_SESSION_MAX_LENGTH);
-  if (!validId(session)) return false;
-  const model = modelName(claim.requestedModel);
-  if (model === null) return false;
+  const validated = validateClaim(claim);
+  if (!validated) return false;
+  return claimValidatedRequestLabel(db, claim, validated);
+}
+
+function claimValidatedRequestLabel(
+  db: ManualRequestLabelDb,
+  claim: ManualRequestClaim,
+  { bytes, times, session, model }: NonNullable<ReturnType<typeof validateClaim>>
+): Promise<boolean> {
   return writeForUser(db, claim.kiloUserId, async (tx, userNumericId) => {
     await lockClaim(tx, claim.requestClaim);
     const [existing] = await tx
@@ -341,4 +355,27 @@ export async function markManualRequestLabelFailed(
       .returning({ requestClaim: manual_request_labels.request_claim });
     return rows.length > 0;
   });
+}
+
+// A retry still records its attempt. A conflicting attempt must never leave a new
+// orphan claim that prevents a later legitimate delivery from classifying.
+export async function beginManualRequest(
+  db: ManualRequestLabelDb,
+  claim: ManualRequestClaim
+): Promise<boolean> {
+  const validated = validateClaim(claim);
+  if (!validated) return false;
+  try {
+    return await db.transaction(async tx => {
+      const userNumericId = await writableUserNumericId(tx, claim.kiloUserId);
+      if (userNumericId === null) return false;
+      const won = await claimValidatedRequestLabel(tx, claim, validated);
+      const linked = await recordManualRequestLabelAttempt(tx, claim);
+      if (won && !linked) return tx.rollback();
+      return won;
+    });
+  } catch (error) {
+    if (error instanceof TransactionRollbackError) return false;
+    throw error;
+  }
 }

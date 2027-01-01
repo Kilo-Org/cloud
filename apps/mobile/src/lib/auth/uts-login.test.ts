@@ -1,9 +1,16 @@
-import { KILO_API_HOME_WIDGET_SCOPE } from '@kilocode/uts-contracts';
+import {
+  KILO_API_HOME_WIDGET_SCOPE,
+  UTS_MOBILE_BROWSER_ADMISSION_PARAM,
+  UTS_MOBILE_BROWSER_ADMISSION_VALUE,
+} from '@kilocode/uts-contracts';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { authorizeMobile, discardMobileSession } from './uts-login';
 
 const mocks = vi.hoisted(() => ({
+  platform: { OS: 'ios' as 'ios' | 'android' },
+  hasAttestation: true,
+  unattestedLoopback: true,
   scopes: ['kilo-api:profile.read'],
   supported: vi.fn(),
   createKey: vi.fn(),
@@ -11,6 +18,7 @@ const mocks = vi.hoisted(() => ({
     vi.fn<
       (url: string, state: string, issuer: string) => Promise<{ kind: 'code'; code: string }>
     >(),
+  addUtsAttestation: vi.fn(),
   requestTokens: vi.fn(),
   createDpopKey: vi.fn(),
   dpopThumbprint: vi.fn(),
@@ -20,19 +28,19 @@ const mocks = vi.hoisted(() => ({
   revoke: vi.fn(),
 }));
 
-vi.mock('react-native', () => ({ Platform: { OS: 'ios' } }));
-vi.mock('./admission', () => ({ hasAttestationCapability: () => true }));
+vi.mock('react-native', () => ({ Platform: mocks.platform }));
+vi.mock('./admission', () => ({ hasAttestationCapability: () => mocks.hasAttestation }));
 vi.mock('./uts-config', () => ({
   PROFILE_SCOPE: 'kilo-api:profile.read',
   mobileUtsConfig: () => ({
     environment: 'development',
     issuer: 'https://issuer.test',
     scopes: mocks.scopes,
-    unattestedLoopback: true,
+    unattestedLoopback: mocks.unattestedLoopback,
   }),
   MOBILE_UTS_REDIRECT: 'kilo://callback',
 }));
-vi.mock('./uts-attestation', () => ({ addUtsAttestation: vi.fn().mockResolvedValue('none') }));
+vi.mock('./uts-attestation', () => ({ addUtsAttestation: mocks.addUtsAttestation }));
 vi.mock('./uts-browser', () => ({ openMobileUtsBrowser: mocks.authorize }));
 vi.mock('./uts-dpop', () => ({
   createDpopKey: mocks.createDpopKey,
@@ -68,9 +76,13 @@ function requestedScopes(): string[] {
 }
 
 beforeEach(() => {
+  mocks.platform.OS = 'ios';
+  mocks.hasAttestation = true;
+  mocks.unattestedLoopback = true;
   mocks.supported.mockReset();
   mocks.createKey.mockReset();
   mocks.authorize.mockReset().mockResolvedValue({ kind: 'code', code: 'auth-code' });
+  mocks.addUtsAttestation.mockReset().mockResolvedValue('other');
   mocks.requestTokens.mockReset().mockResolvedValue({ refresh_token: 'refresh' });
   mocks.createDpopKey.mockReset().mockResolvedValue('software-key');
   mocks.dpopThumbprint.mockReset().mockResolvedValue('software-jkt');
@@ -212,5 +224,58 @@ describe('authorizeMobile and the optional widget signer', () => {
       'native:development:00000000-0000-4000-8000-000000000000'
     );
     expect(mocks.revoke).toHaveBeenCalledExactlyOnceWith('refresh');
+  });
+
+  it('uses browser_verified admission on Android without requiring device attestation', async () => {
+    mocks.platform.OS = 'android';
+    mocks.hasAttestation = false;
+    mocks.unattestedLoopback = false;
+    mocks.supported.mockResolvedValue(false);
+
+    const session = await authorizeMobile(signal());
+
+    expect(session?.key).toBe('software-key');
+    const url = new URL(mocks.authorize.mock.calls.at(-1)?.[0] ?? 'about:blank');
+    expect(url.searchParams.get(UTS_MOBILE_BROWSER_ADMISSION_PARAM)).toBe(
+      UTS_MOBILE_BROWSER_ADMISSION_VALUE
+    );
+    expect(mocks.addUtsAttestation).not.toHaveBeenCalled();
+  });
+
+  it('uses browser_verified admission on unsupported iOS without requiring device attestation', async () => {
+    mocks.platform.OS = 'ios';
+    mocks.hasAttestation = false;
+    mocks.unattestedLoopback = false;
+    mocks.supported.mockResolvedValue(false);
+
+    const session = await authorizeMobile(signal());
+
+    expect(session?.key).toBe('software-key');
+    const url = new URL(mocks.authorize.mock.calls.at(-1)?.[0] ?? 'about:blank');
+    expect(url.searchParams.get(UTS_MOBILE_BROWSER_ADMISSION_PARAM)).toBe(
+      UTS_MOBILE_BROWSER_ADMISSION_VALUE
+    );
+    expect(mocks.addUtsAttestation).not.toHaveBeenCalled();
+  });
+
+  it('keeps attested browser exchange on supported iOS and unattested loopback dev', async () => {
+    mocks.platform.OS = 'ios';
+    mocks.hasAttestation = true;
+    mocks.unattestedLoopback = false;
+    mocks.supported.mockResolvedValue(false);
+
+    await authorizeMobile(signal());
+    const supportedIosUrl = new URL(mocks.authorize.mock.calls.at(-1)?.[0] ?? 'about:blank');
+    expect(supportedIosUrl.searchParams.has(UTS_MOBILE_BROWSER_ADMISSION_PARAM)).toBe(false);
+    expect(mocks.addUtsAttestation).toHaveBeenCalledTimes(1);
+
+    mocks.addUtsAttestation.mockClear();
+    mocks.platform.OS = 'android';
+    mocks.unattestedLoopback = true;
+
+    await authorizeMobile(signal());
+    const loopbackUrl = new URL(mocks.authorize.mock.calls.at(-1)?.[0] ?? 'about:blank');
+    expect(loopbackUrl.searchParams.has(UTS_MOBILE_BROWSER_ADMISSION_PARAM)).toBe(false);
+    expect(mocks.addUtsAttestation).toHaveBeenCalledTimes(1);
   });
 });

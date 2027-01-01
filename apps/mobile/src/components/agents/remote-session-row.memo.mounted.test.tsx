@@ -16,6 +16,7 @@ import { makeCached } from '@/lib/active-sessions-live-sync.test-helpers';
 import { type ActiveSession } from '@/lib/hooks/use-agent-sessions';
 import { resetNowTickersForTests } from '@/lib/hooks/now-ticker-store';
 import { createKiloAppQueryClient } from '@/lib/query-client';
+import type * as SessionAttention from '@/lib/session-attention';
 
 const nodeRequire = createRequire(import.meta.url);
 const deviceLocalizationPath = nodeRequire.resolve('expo-localization');
@@ -112,7 +113,8 @@ vi.mock('@/components/agents/remote-session-exit-alert', () => ({
 vi.mock('./exit-remote-session-from-list', () => ({
   exitRemoteSessionFromList: vi.fn(),
 }));
-vi.mock('@/lib/session-attention', () => ({
+vi.mock('@/lib/session-attention', async importOriginal => ({
+  ...(await importOriginal<typeof SessionAttention>()),
   isAttentionAcked: () => false,
   reconcileSessionAttention: vi.fn(),
   shouldShowNeedsInput: () => false,

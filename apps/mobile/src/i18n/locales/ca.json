@@ -1413,7 +1413,10 @@
       "cancelReasonBitbucketReviewerDisabled": "Code Reviewer s'ha desactivat per a Bitbucket, per la qual cosa aquesta revisió s'ha cancel·lat. Activa'l de nou i, a continuació, torna a executar la revisió.",
       "cancelReasonBitbucketPullRequestChanged": "La sol·licitud d'extracció de Bitbucket ha canviat, per la qual cosa aquesta revisió ha estat substituïda.",
       "cancelReasonCancelled": "Aquesta revisió s'ha cancel·lat.",
-      "cancelReasonInterrupted": "Aquesta revisió s'ha interromput."
+      "cancelReasonInterrupted": "Aquesta revisió s'ha interromput.",
+      "gitlabCredentialRejected": "GitLab ha rebutjat la credencial connectada en preparar aquesta revisió.",
+      "selectAttempt": "Selecciona un intent",
+      "attemptNumber": "Intent {{number}}"
     },
     "reviewMemory": {
       "title": "Memòria de revisió",
@@ -1718,6 +1721,50 @@
       "disconnectTitle": "Vols desconnectar Bitbucket?",
       "disconnectMessage": "Kilo deixarà de revisar les PR de Bitbucket per a aquesta organització. Pots tornar a connectar en qualsevol moment.",
       "disconnectFailed": "No s'ha pogut desconnectar Bitbucket. Torna-ho a provar."
+    },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "No s'ha pogut eliminar automàticament el webhook gestionat; elimina'l a GitLab o torna a sincronitzar els webhooks.",
+      "followUp": "Corregeix l'accés o la configuració del projecte a GitLab, i després torna'ls a seleccionar i desa.",
+      "toast_many": "Revisor de codi activat; {{count}} repositoris s'han desactivat. Revisa els detalls a continuació.",
+      "toast_other": "Revisor de codi activat; {{count}} repositoris s'han desactivat. Revisa els detalls a continuació.",
+      "title_many": "{{count}} repositoris s'han desactivat en activar el Revisor de codi",
+      "title_other": "{{count}} repositoris s'han desactivat en activar el Revisor de codi",
+      "description_one": "El Revisor de codi està activat per als altres repositoris seleccionats. El repositori següent no s'ha pogut configurar i s'ha eliminat de la teva selecció:",
+      "description_many": "El Revisor de codi està activat per als altres repositoris seleccionats. Els repositoris següents no s'han pogut configurar i s'han eliminat de la teva selecció:",
+      "description_other": "El Revisor de codi està activat per als altres repositoris seleccionats. Els repositoris següents no s'han pogut configurar i s'han eliminat de la teva selecció:",
+      "toast_one": "Revisor de codi activat; {{count}} repositori s'ha desactivat. Revisa els detalls a continuació.",
+      "title_one": "{{count}} repositori s'ha desactivat en activar el Revisor de codi"
+    },
+    "compute": {
+      "description": "Tria la màquina en què s'executa cada revisió de codi. $t(organization.auditLog.detail.dataCollection.followSetting) utilitza el còmput dedicat a la revisió.",
+      "kiloDefaultDescription": "Computació dedicada a les revisions",
+      "rowTitle": "Assignació",
+      "rowLabel": "Computació: {{value}}",
+      "savedUnavailable": "L'assignació de còmput desada no està disponible. Tria la predeterminada de Kilo o una altra opció.",
+      "loadFailed": "No s'han pogut carregar les opcions de computació.",
+      "reason": {
+        "kiloHosted": "Les mides de contenidor allotjats per Kilo no estan disponibles per a les revisions de codi. Tria l'opció predeterminada de Kilo o una assignació BYOC.",
+        "unsupportedProvider": "Aquest proveïdor de computació no està disponible per a les revisions de codi. Tria l'opció predeterminada de Kilo o una assignació BYOC compatible.",
+        "disabled": "La selecció de computació no està habilitada per a aquesta organització.",
+        "notOffered": "Aquesta assignació de computació ja no s'ofereix."
+      }
+    },
+    "computeNotice": {
+      "fallbackTitle": "El còmput seleccionat no està disponible",
+      "fallbackDefaultReason": "L'assignació de còmput seleccionada no està disponible.",
+      "fallbackRunsOnDefault": "Les revisions de codi s'executen amb el còmput predeterminat de Kilo.",
+      "byocTitle": "Les revisions de codi utilitzen el teu còmput al núvol",
+      "byocDescription": "Cada revisió de codi s'executa a {{compute}}. El teu proveïdor al núvol factura aquest còmput al teu compte; els crèdits de Kilo només cobreixen l'ús dels models.",
+      "errorTitle": "Els preus de Cloud Agent no estan disponibles",
+      "errorDescription": "Les revisions de codi utilitzen Cloud Agents. No hem pogut verificar la facturació del còmput per a aquest compte.",
+      "policyTitle": "Còmput de les revisions de codi",
+      "policyIncluded": "Inclòs",
+      "policyRollout": "Sense càrrec (desplegament)",
+      "policyUnavailable": "No disponible per a les revisions de codi",
+      "paidTitle": "Les revisions de codi utilitzen Cloud Agents de pagament",
+      "paidDescription": "Cada revisió de codi utilitza còmput de Cloud Agent, un recurs de pagament.",
+      "paidUsage": "Ús de còmput: {{rate}}. Els costos de còmput es carreguen als teus crèdits de Kilo, per separat de l'ús dels models.",
+      "priceUnavailable": "Preu no disponible"
     }
   },
   "securityAgent": {
@@ -2502,7 +2549,10 @@
       "eligibilityLimitedTitle": "Models gratuïts disponibles",
       "eligibilityLimitedDescription": "El teu saldo és {{balance}}. Cloud Agent necessita com a mínim {{minimum}} per utilitzar tots els models; els models gratuïts i BYOK continuen disponibles.",
       "limitedAccessModelBlocked": "El model seleccionat necessita crèdits. Tria un model gratuït o BYOK per començar.",
-      "limitedAccessPinnedModelBlocked": "Aquest agent utilitza un model de pagament. Tria un model gratuït o BYOK o un altre agent per començar."
+      "limitedAccessPinnedModelBlocked": "Aquest agent utilitza un model de pagament. Tria un model gratuït o BYOK o un altre agent per començar.",
+      "githubIdentityHintBody": "Consigna com a tu mateix en lloc del bot de Kilo.",
+      "githubIdentityHintConnect": "Configura la identitat",
+      "githubIdentityHintDismiss": "Descarta l'indicació d'identitat"
     },
     "environment": {
       "loadingEnvironments": "S'estan carregant els entorns",
@@ -4002,7 +4052,15 @@
         "mcp": "Utilitza MCP",
         "read": "Llegeix fitxers"
       },
-      "whenToUseLabel": "Quan utilitzar aquest mode"
+      "whenToUseLabel": "Quan utilitzar aquest mode",
+      "builtInLockedHint": "Els modes integrats mantenen el nom i l'identificador.",
+      "builtInSection": "Modes integrats",
+      "customSection": "Modes d'organització personalitzats",
+      "revertAction": "Tornar al predeterminat",
+      "revertMessage": "La configuració integrada torna per a tothom en aquesta organització. La ruta personalitzada es conserva.",
+      "revertTitle": "Revertir aquest mode?",
+      "statusDefault": "Predeterminat integrat",
+      "statusOverridden": "Sobreescrit"
     },
     "groups": {
       "create": "Grup nou",
@@ -5176,7 +5234,8 @@
     "metadataFailureProvider": "error del proveïdor",
     "metadataFailureTool": "error d'eina",
     "metadataStopped": "L'últim torn s'ha aturat",
-    "metadataFailureOther": "error no especificat"
+    "metadataFailureOther": "error no especificat",
+    "capped": "Es mostren els informes més recents."
   },
   "systemSearch": {
     "couldNotOpenResult": "No s'ha pogut obrir aquest resultat de la cerca"
@@ -5343,6 +5402,7 @@
     "triggers": {
       "title": "Disparadors i ganxos web",
       "subtitle": "Automatitza execucions del Cloud Agent a partir d'una crida de ganxo web o d'una programació.",
+      "capped": "Es mostren els disparadors més recents.",
       "new": "Disparador nou",
       "create": "Crea disparador",
       "emptyTitle": "Encara no hi ha disparadors",
@@ -5423,7 +5483,28 @@
       },
       "skipIfRunning": "Omet si una execució anterior encara està en curs",
       "skipIfRunningDescriptionWebhook": "Les sol·licituds de ganxo web es confirmen i s'ometen mentre una execució està en curs.",
-      "skipIfRunningDescriptionScheduled": "Les execucions programades s'ometen fins que finalitzi l'execució actual."
+      "skipIfRunningDescriptionScheduled": "Les execucions programades s'ometen fins que finalitzi l'execució actual.",
+      "sandboxHelp": "Automàtic utilitza els valors predeterminats del repositori i de l'organització del teu Cloud Agent. La selecció de l'entorn aïllat pot afectar els càrrecs de computació.",
+      "sandboxLoading": "S'estan carregant les opcions de l'entorn aïllat...",
+      "sandboxLoadFailed": "No s'han pogut carregar les opcions de l'entorn aïllat. Torna-ho a provar per canviar l'entorn aïllat o tria Automàtic.",
+      "sandboxUnavailableSaved": "L'entorn aïllat desat ja no s'ofereix. Es manté tret que triïs un altre entorn aïllat o Automàtic.",
+      "sandboxUnavailableSelected": "L'entorn aïllat seleccionat no està disponible. Tria un altre entorn aïllat o Automàtic.",
+      "sandboxRetry": "Torna a provar les opcions de l'entorn aïllat",
+      "sandboxDedicatedLegacy": "Estàndard dedicat (llegat)",
+      "sandboxUnavailableSuffix": "(no disponible)"
+    },
+    "environments": {
+      "title": "Entorns del Cloud Agent",
+      "subtitle": "Gestiona els entorns de repositori per a les sessions del Cloud Agent.",
+      "new": "Entorn nou",
+      "create": "Crea un entorn",
+      "editA11y": "Edita {{name}}",
+      "deleteA11y": "Elimina {{name}}",
+      "emptyTitle": "Encara no hi ha entorns",
+      "emptyDescription": "Crea un entorn per reutilitzar la configuració, les variables i els secrets en les sessions del Cloud Agent.",
+      "deleteMessage": "Les sessions del Cloud Agent ja no utilitzaran {{name}}. Això no es pot desfer.",
+      "webTitle": "Editor d'entorns",
+      "webDescription": "Crea i edita entorns a la configuració del Cloud Agent al web."
     }
   },
   "sessionShare": {
@@ -5552,7 +5633,28 @@
     "autoRoutingModeDescription": "Tria Millor precisió per dòlar, Millor precisió o El més barat, o hereta el mode de cada membre.",
     "customRoutersTitle": "Encaminadors personalitzats",
     "customRoutersDescription": "Encamina les sol·licituds a través d'un conjunt de models que triïs, amb l'estat de l'entrada i el progrés del benchmark.",
-    "openAutoRouting": "Obre l'encaminament automàtic"
+    "openAutoRouting": "Obre l'encaminament automàtic",
+    "enableNewModels": "Activa els models nous per defecte",
+    "enableNewModelsNote": "Els membres poden utilitzar els models nous tan bon punt un proveïdor activat els ofereixi.",
+    "disableNewModelsNote": "Els models nous romanen desactivats fins que un administrador els activi a la pestanya Models. Cada model nou apareix al registre d'auditoria.",
+    "newModelsAutoTierRefusal": "Substitueix qualsevol nivell Auto de l'organització utilitzat com a ruta o alternativa abans de desactivar els models nous per defecte.",
+    "providersFilteredEmpty": "Cap proveïdor coincideix amb aquests filtres.",
+    "providerFiltersTitle": "Filtres de proveïdors",
+    "providerFiltersOpen": "Filtres",
+    "providerFilterNoTraining": "Sense entrenament",
+    "providerFilterZdr": "Retenció zero de dades (ZDR)",
+    "providerFilterReported": "Reportat",
+    "providerFilterNotGuaranteed": "No garantit",
+    "providerFilterLocation": "Seu central",
+    "providerFilterLocationEmpty": "No hi ha informació disponible sobre la seu central.",
+    "providerFilterChipNoTraining": "Sense entrenament: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "Ubicació: {{value}}",
+    "providerFilterRemove": "Elimina {{filter}}",
+    "providerMetadataError": "No s'han pogut carregar els detalls del proveïdor.",
+    "providerMetadataErrorDescription": "Torna-ho a provar per veure les insígnies de política i els filtres de seu central.",
+    "providerBadgeSafetyOnly": "Només seguretat",
+    "providerBadgeByokRequired": "BYOK obligatori"
   },
   "settingsSearch": {
     "placeholder": "Cerca a les preferències",
@@ -5585,7 +5687,14 @@
     "billingDateRenewsAt": "Es renova el",
     "attentionPastDue": "Cal regularitzar el pagament abans del {{date}}.",
     "attentionPendingCancellation": "L'accés continua actiu fins al {{date}}.",
-    "staleRefresh": "No s'han pogut actualitzar els teus plans de programació."
+    "staleRefresh": "No s'han pogut actualitzar els teus plans de programació.",
+    "cancelDialogTitle": "Cancel·lar {{plan}}?",
+    "cancelDialogMessage": "La teva subscripció a {{plan}} continua activa fins al {{date}}. En aquell moment, s'atura la facturació, Kilo elimina la clau de {{provider}} instal·lada si no l'has substituïda, i revoca la credencial emesa per a aquesta subscripció.",
+    "cancelAtPeriodEnd": "Cancel·lar al final del període",
+    "keepSubscription": "Mantenir la subscripció",
+    "cancelled": "La subscripció al pla de programació es cancel·larà al final del període",
+    "detailEmptyTitle": "No s'ha trobat la subscripció",
+    "detailEmptyDescription": "Aquesta subscripció al pla de programació ja no està disponible."
   },
   "ssh": {
     "title": "SSH",
@@ -5961,7 +6070,9 @@
     "allOptions": "Mostra totes les opcions d'instal·lació"
   },
   "personalRequestLogs": {
+    "loadErrorMessage": "No s'han pogut carregar els registres de sol·licituds.",
     "entrySubtitle": "Les teves sol·licituds a la passarel·la personal",
+    "loadErrorTitle": "No s'han pogut carregar els registres de sol·licituds",
     "permissionDenied": "No tens permís per llegir els teus registres de sol·licituds.",
     "detailTitle": "Detalls de la sol·licitud",
     "detail": {
@@ -5971,7 +6082,6 @@
       "userAgent": "Agent d'usuari",
       "timestamp": "Marca de temps",
       "requestId": "ID de la sol·licitud"
-    },
-    "loadErrorTitle": "No s'han pogut carregar els registres de sol·licituds"
+    }
   }
 }

@@ -13,10 +13,16 @@ permissions:
   contents: read
   actions: read
   deployments: read
+  checks: read
 
 concurrency:
   group: deploy-production
   cancel-in-progress: false
+  # Queue every tick instead of cancelling the pending one: a tick that waits
+  # behind a long deploy re-runs check-changes afterwards and exits as a
+  # ~15s no-op when nothing new is deployable, so ticks drain instead of
+  # being cancelled by the next cron fire.
+  queue: max
 
 env:
   VERCEL_ORG_ID: ${{ vars.VERCEL_ORG_ID }}
@@ -61,7 +67,7 @@ jobs:
     needs: check-changes
     # Guard: privileged workflow — only the canonical repo may run it.
     if: github.repository == 'Kilo-Org/cloud' && needs.check-changes.outputs.should_deploy == 'true'
-    runs-on: ${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}
+    runs-on: ${{ vars.RUNNER_MEDIUM_LABEL || 'ubuntu-latest' }}
     timeout-minutes: 45
     environment: production
     permissions:
@@ -121,6 +127,12 @@ jobs:
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/actions/require-deploy-gate/
+            /scripts/ci/deploy-candidate.mjs
+            /scripts/ci/deploy-identical-inputs.mjs
+            /scripts/ci/deploy-hold.jq
 
       - name: Require deploy gate admission
         if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' }}
@@ -188,6 +200,12 @@ jobs:
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/actions/require-deploy-gate/
+            /scripts/ci/deploy-candidate.mjs
+            /scripts/ci/deploy-identical-inputs.mjs
+            /scripts/ci/deploy-hold.jq
 
       - name: Require deploy gate admission
         if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' }}
@@ -425,6 +443,7 @@ jobs:
     permissions:
       contents: read
       actions: read
+      checks: read
       id-token: write
     uses: ./.github/workflows/deploy-workers.yml
     with:
@@ -443,7 +462,7 @@ jobs:
       github.ref == 'refs/heads/main' &&
       needs.check-changes.outputs.should_deploy == 'true' &&
       needs.check-changes.outputs.github_app_relay_changed == 'true'
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
     timeout-minutes: 15
     environment: production-github-app-relay
     permissions:
@@ -465,6 +484,12 @@ jobs:
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/actions/require-deploy-gate/
+            /scripts/ci/deploy-candidate.mjs
+            /scripts/ci/deploy-identical-inputs.mjs
+            /scripts/ci/deploy-hold.jq
 
       - name: Require deploy gate admission
         if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' }}
@@ -514,6 +539,12 @@ jobs:
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/actions/require-deploy-gate/
+            /scripts/ci/deploy-candidate.mjs
+            /scripts/ci/deploy-identical-inputs.mjs
+            /scripts/ci/deploy-hold.jq
 
       - name: Require deploy gate admission
         if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' }}
@@ -581,6 +612,7 @@ jobs:
     permissions:
       contents: read
       actions: read
+      checks: read
       id-token: write
     uses: ./.github/workflows/deploy-workers.yml
     with:
@@ -653,7 +685,7 @@ jobs:
         (needs.deploy-github-egress.result == 'success' || needs.deploy-github-egress.result == 'skipped') &&
         needs.deploy-workers.result == 'success'
       }}
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    runs-on: ${{ (github.event_name == 'merge_group' || ((github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_run') && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL)) || (vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest') }}
     timeout-minutes: 5
     permissions:
       contents: read
@@ -672,6 +704,12 @@ jobs:
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/actions/require-deploy-gate/
+            /scripts/ci/deploy-candidate.mjs
+            /scripts/ci/deploy-identical-inputs.mjs
+            /scripts/ci/deploy-hold.jq
 
       - name: Require deploy gate admission
         if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' }}
@@ -695,6 +733,80 @@ jobs:
           gh api --method POST "repos/$GITHUB_REPOSITORY/deployments/$deployment_id/statuses" \
             -f state=success > /dev/null
           echo "Production release completed: \`$SOURCE_SHA\`." >> "$GITHUB_STEP_SUMMARY"
+
+  # Records scheduled failures per target SHA in the Actions cache so the next
+  # scheduled tick's check-deployment-changes breaker can skip a target that
+  # already failed twice unchanged. One `-1` marker allows a retry for a
+  # transient fault; the `-2` marker trips the breaker. Manual dispatches never
+  # run this job and never write markers. The workflow conclusion stays
+  # failure, so notify-production-deploy-failure.yml still alerts on-call.
+  record-failed-target:
+    needs:
+      [
+        check-changes,
+        db-gate,
+        stage-app,
+        promote-app,
+        stage-ai-gateway,
+        promote-ai-gateway,
+        deploy-workers,
+        deploy-github-app-relay,
+        kilo-mcp-release,
+        record-deployment,
+        byoc-proxy-release,
+      ]
+    if: >-
+      ${{
+        failure() &&
+        !cancelled() &&
+        github.repository == 'Kilo-Org/cloud' &&
+        github.ref == 'refs/heads/main' &&
+        github.event_name == 'schedule' &&
+        needs.check-changes.outputs.should_deploy == 'true' &&
+        needs.check-changes.outputs.target_sha != ''
+      }}
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Check first scheduled failure marker
+        id: first_failure
+        uses: actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/deploy-prod-fail-marker
+          key: deploy-prod-fail-v1-${{ needs.check-changes.outputs.target_sha }}-1
+          lookup-only: true
+
+      - name: Check second scheduled failure marker
+        id: second_failure
+        if: steps.first_failure.outputs.cache-hit == 'true'
+        uses: actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/deploy-prod-fail-marker
+          key: deploy-prod-fail-v1-${{ needs.check-changes.outputs.target_sha }}-2
+          lookup-only: true
+
+      - name: Write scheduled failure marker
+        if: >-
+          steps.first_failure.outputs.cache-hit != 'true' ||
+          steps.second_failure.outputs.cache-hit != 'true'
+        env:
+          TARGET_SHA: ${{ needs.check-changes.outputs.target_sha }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/deploy-prod-fail-marker"
+          printf '%s\n' "$TARGET_SHA" > "$RUNNER_TEMP/deploy-prod-fail-marker/marker"
+
+      - name: Save scheduled failure marker
+        if: >-
+          steps.first_failure.outputs.cache-hit != 'true' ||
+          steps.second_failure.outputs.cache-hit != 'true'
+        uses: actions/cache/save@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/deploy-prod-fail-marker
+          key: deploy-prod-fail-v1-${{ needs.check-changes.outputs.target_sha }}-${{ steps.first_failure.outputs.cache-hit == 'true' && '2' || '1' }}
 
   byoc-proxy-release:
     needs: [check-changes, record-deployment]

@@ -632,10 +632,12 @@ export async function readPairsStoredDraws(
             ORDER BY run.started_at DESC, run.id DESC
           ) AS reuse_rank
         FROM json_each(?) AS wanted
-        CROSS JOIN case_results AS source
-          ON source.model = wanted.value ->> 0 AND source.variant = wanted.value ->> 1
-        CROSS JOIN benchmark_runs AS run
-        WHERE run.id = source.run_id${paidSlotEligibilityWithPairSql(
+        CROSS JOIN benchmark_runs AS run INDEXED BY IX_benchmark_runs_decider_settled_engine_started
+        CROSS JOIN case_results AS source INDEXED BY sqlite_autoindex_case_results_1
+          ON source.run_id = run.id
+          AND source.model = wanted.value ->> 0
+          AND source.variant = wanted.value ->> 1
+        WHERE 1${paidSlotEligibilityWithPairSql(
           BATCHED_PAIR_ELIGIBILITY,
           paidPairsSlotFilters(input)
         )}
@@ -673,10 +675,12 @@ export async function readPairsPendingOutputs(
     .prepare(
       `SELECT DISTINCT source.model, source.variant, source.case_id, source.rep
       FROM json_each(?) AS wanted
-      CROSS JOIN pending_decider_outputs AS source
-        ON source.model = wanted.value ->> 0 AND source.variant = wanted.value ->> 1
-      CROSS JOIN benchmark_runs AS run
-      WHERE run.id = source.run_id${paidSlotEligibilityWithPairSql(
+      CROSS JOIN benchmark_runs AS run INDEXED BY IX_benchmark_runs_decider_settled_engine_started
+      CROSS JOIN pending_decider_outputs AS source INDEXED BY sqlite_autoindex_pending_decider_outputs_1
+        ON source.run_id = run.id
+        AND source.model = wanted.value ->> 0
+        AND source.variant = wanted.value ->> 1
+      WHERE 1${paidSlotEligibilityWithPairSql(
         BATCHED_PAIR_ELIGIBILITY,
         paidPairsSlotFilters(input)
       )}

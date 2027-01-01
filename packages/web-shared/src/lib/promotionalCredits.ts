@@ -37,6 +37,7 @@ export type DbOrTx = typeof db | DrizzleTransaction;
 export type GrantCreditOptions = Pick<PromoCreditCategoryConfig, 'credit_category'> & {
   counts_as_selfservice: boolean;
   creditKind?: 'paid' | 'promotional';
+  never_expire?: boolean;
   /**
    * Optional transaction handle.
    *
@@ -58,6 +59,7 @@ type GrantCreditResult = CustomResult<
     message: string;
     amount_usd: number;
     credit_transaction_id: string;
+    expiry_date?: string | null;
   },
   { message: string; errorCode?: string }
 >;
@@ -470,8 +472,6 @@ export async function grantBulkPersonalCreditsForCategoryConfig(
   const now = new Date();
   const amountMicrodollars = toMicrodollars(amount_usd);
   const description = options.description ?? promotion.description;
-  const explicitExpiryDate = options.credit_expiry_date ?? promotion.credit_expiry_date;
-  const expiryHours = options.expiry_hours ?? promotion.expiry_hours;
   const policy =
     options.creditKind === 'paid'
       ? resolvePaidCreditPolicy({
@@ -480,11 +480,7 @@ export async function grantBulkPersonalCreditsForCategoryConfig(
           terms: getPaidCreditTerms('admin'),
         })
       : null;
-  const creditExpiryDate = policy
-    ? policy.expiry_date
-      ? new Date(policy.expiry_date)
-      : null
-    : getEarlierDate(explicitExpiryDate, computeExpiryDateFromHours(expiryHours));
+  const creditExpiryDate = resolveGrantExpiryDate(options, promotion, policy);
   const expiryIso = creditExpiryDate?.toISOString() ?? null;
 
   for (let chunkStart = 0; chunkStart < entries.length; chunkStart += BULK_PROMO_GRANT_BATCH_SIZE) {
@@ -828,9 +824,6 @@ async function executeGrant({
 
   const entityName = entity.organization?.name ?? user.google_user_email;
   const description = options.description ?? promotion.description;
-  const explicit_expiry_date = options.credit_expiry_date ?? promotion.credit_expiry_date;
-  const expiry_hours = options.expiry_hours ?? promotion.expiry_hours;
-  const expiryFromHours = computeExpiryDateFromHours(expiry_hours);
   const policy =
     options.creditKind === 'paid'
       ? resolvePaidCreditPolicy({
@@ -839,11 +832,7 @@ async function executeGrant({
           terms: getPaidCreditTerms('admin'),
         })
       : null;
-  const credit_expiry_date = policy
-    ? policy.expiry_date
-      ? new Date(policy.expiry_date)
-      : null
-    : getEarlierDate(explicit_expiry_date, expiryFromHours);
+  const credit_expiry_date = resolveGrantExpiryDate(options, promotion, policy);
   const owner = organization_id
     ? { type: 'organization' as const, id: organization_id }
     : { type: 'user' as const, id: user.id };
@@ -866,11 +855,12 @@ async function executeGrant({
     original_baseline_microdollars_used: current.microdollars_used,
     check_category_uniqueness: promotion.is_idempotent,
   });
+  const returning = { expiry_date: credit_transactions.expiry_date };
   const insertResult = await (promotion.is_idempotent
-    ? insertStatementBase.onConflictDoNothing()
-    : insertStatementBase);
+    ? insertStatementBase.onConflictDoNothing().returning(returning)
+    : insertStatementBase.returning(returning));
 
-  if (insertResult.rowCount === 0) {
+  if (insertResult.length === 0) {
     return {
       success: false,
       message: promotion.is_idempotent
@@ -965,6 +955,7 @@ async function executeGrant({
       : `Successfully added $${amount_usd} credits to organization ${entity.organization.id} (${entity.organization.name})`,
     amount_usd,
     credit_transaction_id: new_credit_transaction_id,
+    expiry_date: insertResult[0]?.expiry_date ?? null,
   });
 }
 
@@ -975,3 +966,15 @@ const getEarlierDate = (
   date1: Date | null | undefined,
   date2: Date | null | undefined
 ): Date | null => (!(date1 && date2) ? (date1 ?? date2 ?? null) : date1 < date2 ? date1 : date2);
+
+const resolveGrantExpiryDate = (
+  options: Pick<GrantCreditOptions, 'credit_expiry_date' | 'expiry_hours' | 'never_expire'>,
+  promotion: Pick<PromoCreditCategoryConfig, 'credit_expiry_date' | 'expiry_hours'>,
+  policy: { expiry_date: string | null } | null
+): Date | null => {
+  if (policy) return policy.expiry_date ? new Date(policy.expiry_date) : null;
+  if (options.never_expire === true) return null;
+  const explicitExpiryDate = options.credit_expiry_date ?? promotion.credit_expiry_date;
+  const expiryHours = options.expiry_hours ?? promotion.expiry_hours;
+  return getEarlierDate(explicitExpiryDate, computeExpiryDateFromHours(expiryHours));
+};

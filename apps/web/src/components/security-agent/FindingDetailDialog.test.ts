@@ -269,6 +269,63 @@ describe('AttemptRecord', () => {
     expect(html).toContain('rel="noopener noreferrer"');
   });
 
+  it('maps draft and non-draft pr_opened attempts to matching label and tone classes', () => {
+    const draftHtml = renderToStaticMarkup(
+      React.createElement(AttemptRecord, {
+        attempt: attempt({ status: 'pr_opened', prDraft: true }),
+      })
+    );
+    expect(draftHtml).toContain('Draft PR opened');
+    expect(draftHtml).toContain(
+      'border-status-warning-border bg-status-warning-surface text-status-warning'
+    );
+
+    const nonDraftHtml = renderToStaticMarkup(
+      React.createElement(AttemptRecord, {
+        attempt: attempt({ status: 'pr_opened', prDraft: false }),
+      })
+    );
+    expect(nonDraftHtml).toContain('PR opened');
+    expect(nonDraftHtml).toContain(
+      'border-status-success-border bg-status-success-surface text-status-success'
+    );
+  });
+
+  it('preserves mapped tones for other attempt statuses and active cancellations', () => {
+    const warningStatuses = [
+      { status: 'queued' },
+      { status: 'launching' },
+      { status: 'running' },
+      { status: 'running', cancellationRequestedAt: '2026-06-01T00:00:00.000Z' },
+    ] as const;
+    for (const overrides of warningStatuses) {
+      const html = renderToStaticMarkup(
+        React.createElement(AttemptRecord, {
+          attempt: attempt(overrides),
+        })
+      );
+      expect(html).toContain(
+        'border-status-warning-border bg-status-warning-surface text-status-warning'
+      );
+    }
+
+    const failedHtml = renderToStaticMarkup(
+      React.createElement(AttemptRecord, { attempt: attempt({ status: 'failed' }) })
+    );
+    expect(failedHtml).toContain(
+      'border-status-destructive-border bg-status-destructive-surface text-status-destructive'
+    );
+
+    for (const status of ['no_changes_needed', 'cancelled', 'unknown_status'] as const) {
+      const html = renderToStaticMarkup(
+        React.createElement(AttemptRecord, { attempt: attempt({ status }) })
+      );
+      expect(html).toContain(
+        'border-status-neutral-border bg-status-neutral-surface text-status-neutral'
+      );
+    }
+  });
+
   it('renders shared status, origin, and validation evidence labels', () => {
     const html = renderToStaticMarkup(
       React.createElement(AttemptRecord, {
@@ -369,6 +426,7 @@ function analysisData(
     findingStatus?: string;
     remediationSummary?: unknown;
     remediationAttempts?: unknown[];
+    remediationAttemptsHasMore?: boolean;
   } = {}
 ): Record<string, unknown> {
   return {
@@ -396,6 +454,7 @@ function analysisData(
       cancelAttemptId: null,
     },
     remediationAttempts: overrides.remediationAttempts ?? [],
+    remediationAttemptsHasMore: overrides.remediationAttemptsHasMore ?? false,
     remediationTimeline: [],
   };
 }
@@ -697,4 +756,22 @@ describe('FindingDetailDialog status polling', () => {
       findingIds: [DIALOG_FINDING_ID],
     });
   });
+
+  it.each([
+    { hasMore: true, expectedCount: '50+' },
+    { hasMore: false, expectedCount: '50' },
+  ])(
+    'labels remediation attempt history with truncation metadata (hasMore: $hasMore)',
+    ({ hasMore, expectedCount }) => {
+      mockAnalysisData = analysisData({
+        remediationAttempts: Array.from({ length: 50 }, (_, index) =>
+          attempt({ id: `attempt-${index + 1}`, attemptNumber: index + 1, status: 'completed' })
+        ),
+        remediationAttemptsHasMore: hasMore,
+      });
+      renderDialog();
+
+      expect(dom.container.textContent).toContain(`Remediation attempt history (${expectedCount})`);
+    }
+  );
 });

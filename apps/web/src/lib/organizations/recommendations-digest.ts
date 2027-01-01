@@ -9,7 +9,9 @@ import {
 } from '@kilocode/db/schema';
 import { getOrganizationRecommendations } from './recommendations';
 import { sendRecommendationsDigestEmail } from '@kilocode/web-shared/lib/email';
+import { redactEmailAddressesInAuditText } from '@kilocode/web-shared/lib/redact-email-addresses-in-text';
 import { errorExceptInTest, logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
+import { sanitizeErrorForTelemetry } from '@/lib/sanitize-error-for-telemetry';
 
 // Cap the number of recommendations listed in the email; the rest live on the
 // dashboard the email links to.
@@ -121,6 +123,11 @@ export type RecommendationsDigestDispatchSummary = {
 
 type RecipientSendOutcome = 'sent' | 'duplicate' | 'failed';
 
+function scrubRecipientDeliveryError(error: unknown, recipientEmail: string): string {
+  const sanitized = sanitizeErrorForTelemetry(error, [recipientEmail]);
+  return redactEmailAddressesInAuditText(sanitized.message);
+}
+
 // Claim (org, recipient, week) before sending so the same owner can't get two
 // digests for one week. The unique (email_type, idempotency_key) index makes the
 // insert the atomic claim; a lost insert (rowCount 0) means another invocation
@@ -160,7 +167,7 @@ async function sendDigestToRecipientOnce(
     errorExceptInTest('[recommendationsDigest] recipient send failed', {
       organizationId,
       recipientUserId: recipient.userId,
-      error,
+      error: scrubRecipientDeliveryError(error, recipient.email),
     });
   }
 

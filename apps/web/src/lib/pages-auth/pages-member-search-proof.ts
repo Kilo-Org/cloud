@@ -1,5 +1,6 @@
 import 'server-only';
 import { createSignedToken, verifySignedToken } from '@/lib/signed-token';
+import type { OrganizationSsoProofContext } from '@/lib/organizations/organization-sso-admission';
 
 /**
  * How long a proof is good for: the length of a Pages session, which starts at
@@ -25,6 +26,25 @@ export type PagesMemberSearchBrowserSso = {
    */
   amr?: readonly string[];
 };
+
+/**
+ * The SSO context carried by a Pages member-search proof, in the space
+ * `ssoProofFromContext` and `assertOrganizationSso` read.
+ */
+export function pagesMemberSearchSsoContext(
+  browserSso: PagesMemberSearchBrowserSso
+): OrganizationSsoProofContext {
+  if (browserSso.amr === undefined) return { browserSso };
+  return {
+    userBearerFamily: 'uts',
+    utsInteractiveSso: {
+      amr: browserSso.amr,
+      ...(browserSso.workosOrganizationId === undefined
+        ? {}
+        : { ssoOrganizationId: browserSso.workosOrganizationId }),
+    },
+  };
+}
 
 export type PagesMemberSearchProof = {
   userId: string;

@@ -4,6 +4,11 @@ import {
   routingLookupId,
 } from '@kilocode/web-shared/lib/ai-gateway/routing-usage-lookups';
 import {
+  resolveUsageDimensions,
+  usageV2DimensionValues,
+  type UsageDimensionValues,
+} from '@kilocode/db/usage-dimension-resolver';
+import {
   ROUTING_CANDIDATE_MODEL_MAX_LENGTH,
   ROUTING_CANDIDATE_VARIANT_MAX_LENGTH,
   RoutingUsageMetadataSchema,
@@ -153,7 +158,10 @@ import {
   type UsageEvent,
 } from '@kilocode/web-shared/lib/bouncer/client';
 import { deliverBouncerUsageEventNow } from '@kilocode/web-shared/lib/bouncer/dispatch-usage-event-outbox';
-import { enqueueBouncerUsageEvent } from '@kilocode/db/bouncer-usage-event-outbox';
+import {
+  enqueueBouncerUsageEvent,
+  enqueueBouncerUsageEvents,
+} from '@kilocode/db/bouncer-usage-event-outbox';
 import type { BouncerUsageEventEnqueue, LlmUsageQueueMessage } from '@kilocode/usage-contracts';
 import type { AiProviderMetadataCapture } from '@kilocode/web-shared/lib/r2/kilo-routing-decision';
 import { classifySystemPrompt } from '@kilocode/web-shared/lib/ai-gateway/system-prompt-kind';
@@ -808,17 +816,17 @@ async function sendFirstMicrodollarUsageEventIfNeeded(
 }
 
 /**
- * Creates CTE fragments for upserting a metadata value into a lookup table.
+ * Creates CTE fragments for reading a metadata value's lookup row.
  *
  * For `value === null`, emits only a typed empty `{name}_cte` relation with no
  * DML target. For non-null values (including empty and whitespace strings),
  * emits `{name}_value`, `{name}_existing`, `{name}_ins`, and `{name}_cte`,
  * where `{name}_cte` contains the ID of the (possibly newly inserted) row.
  *
- * Uses `WHERE NOT EXISTS` to skip the INSERT when the value already exists,
- * avoiding WAL writes in the common case. The `ON CONFLICT DO UPDATE` handles
- * rare concurrent insert races where two transactions both see no existing row
- * (due to CTE snapshot semantics) and both attempt to insert.
+ * The usage writer resolves and commits dictionary rows before this statement,
+ * so existing values are found without writes. `WHERE NOT EXISTS` skips the
+ * INSERT in that common case, and `ON CONFLICT DO NOTHING` keeps a rare
+ * concurrent insert from updating or locking an existing row.
  */
 const createUpsertCTE = (metaDataKindName: SQL, value: string | null): SQL =>
   // Strictly null only: empty and whitespace strings retain their dictionary row. A null
@@ -844,7 +852,7 @@ ${metaDataKindName}_ins AS (
   INSERT INTO ${metaDataKindName} (${metaDataKindName})
   SELECT ${metaDataKindName}_value.value FROM ${metaDataKindName}_value
   WHERE NOT EXISTS (SELECT 1 FROM ${metaDataKindName}_existing)
-  ON CONFLICT (${metaDataKindName}) DO UPDATE SET ${metaDataKindName} = EXCLUDED.${metaDataKindName}
+  ON CONFLICT (${metaDataKindName}) DO NOTHING
   RETURNING ${metaDataKindName}_id
 ),
 ${metaDataKindName}_cte AS (
@@ -855,10 +863,12 @@ ${metaDataKindName}_cte AS (
 
 /**
  * Multi-row variant of `createUpsertCTE`: every distinct non-null value for one dictionary is
- * inserted in C-collation order so concurrent transactions take the same dictionary locks. The
+ * read first and any missing value is inserted in C-collation order with `ON CONFLICT DO
+ * NOTHING`, so a concurrent insert never updates an existing dictionary row. The usage writer
+ * resolves dictionary rows before this statement, so warm and batch keys skip the INSERT. The
  * resulting `{name}_cte` exposes `id` and `value` for the metadata insert to join against.
  */
-const createBatchUpsertCTE = (metaDataKindName: SQL, rawValues: (string | null)[]): SQL => {
+export const createBatchUpsertCTE = (metaDataKindName: SQL, rawValues: (string | null)[]): SQL => {
   const values = [...new Set(rawValues.filter((value): value is string => value !== null))].sort();
   if (values.length === 0) {
     return sql`
@@ -887,7 +897,7 @@ ${metaDataKindName}_ins AS (
     SELECT 1 FROM ${metaDataKindName}_existing WHERE ${metaDataKindName}_existing.value = ${metaDataKindName}_value.value
   )
   ORDER BY value COLLATE "C"
-  ON CONFLICT (${metaDataKindName}) DO UPDATE SET ${metaDataKindName} = EXCLUDED.${metaDataKindName}
+  ON CONFLICT (${metaDataKindName}) DO NOTHING
   RETURNING ${idColumn} AS id, ${metaDataKindName} AS value
 ),
 ${metaDataKindName}_cte AS (
@@ -1267,6 +1277,11 @@ export async function insertUsageRecord(
         let attempt = 0;
         while (true) {
           try {
+            await resolveUsageDimensions(
+              db,
+              usageDimensionValuesForRecords([{ core: coreUsageFields, metadata: metadataFields }]),
+              { usageId: coreUsageFields.id }
+            );
             // This can fail if new deduplicated values are inserted simultaneously.
             // Every retry opens a fresh transaction for the usage and balance write.
             return await insertUsageTransaction(
@@ -1346,6 +1361,43 @@ export type UsageRecordBatchInput = {
   posthog_distinct_id: string | null;
   bouncer_usage_event?: BouncerUsageEventEnqueue | null;
 };
+
+function usageDimensionValuesForRecords(
+  records: readonly { core: CoreUsage; metadata: UsageMetaData }[]
+): UsageDimensionValues {
+  const routingKeys = records.map(record => routingLookupFields(record.metadata));
+  return {
+    http_user_agent: records.map(record => record.metadata.http_user_agent),
+    http_ip: records.map(record => record.metadata.http_x_forwarded_for),
+    vercel_ip_country: records.map(record => record.metadata.http_x_vercel_ip_country),
+    vercel_ip_city: records.map(record => record.metadata.http_x_vercel_ip_city),
+    ja4_digest: records.map(record => record.metadata.http_x_vercel_ja4_digest),
+    finish_reason: records.map(record => record.metadata.finish_reason),
+    editor_name: records.map(record => record.metadata.editor_name),
+    api_kind: records.map(record => record.metadata.api_kind),
+    feature: records.map(record => record.metadata.feature),
+    mode: records.map(record => record.metadata.mode),
+    auto_model: records.map(record => record.metadata.auto_model),
+    reasoning_setting: records.map(record => record.metadata.reasoning_setting),
+    inference_region: records.map(record => record.metadata.inference_region),
+    system_prompt_kind: records.map(record => record.metadata.system_prompt_kind),
+    routing_model: routingKeys.flatMap(keys => [keys.picked_model, keys.fresh_pick_model]),
+    routing_variant: routingKeys.flatMap(keys => [keys.picked_variant, keys.fresh_pick_variant]),
+    routing_table_version: routingKeys.map(keys => keys.routing_table_version),
+    ...usageV2DimensionValues(
+      records.map(record => ({
+        model: record.core.model,
+        requested_model: record.core.requested_model,
+        provider: record.core.provider,
+        inference_provider: record.core.inference_provider,
+        project_id: record.core.project_id,
+        session_id: record.metadata.session_id,
+        parent_session_id: record.metadata.parent_session_id,
+        machine_id: record.metadata.machine_id,
+      }))
+    ),
+  };
+}
 
 function batchArray(values: readonly unknown[], cast: string): SQL {
   return sql`${sql.param(values)}::${sql.raw(cast)}[]`;
@@ -1848,16 +1900,19 @@ async function insertUsageBatchTransaction(items: UsageRecordBatchInput[]): Prom
       }
     }
 
-    for (const item of items) {
-      if (!inserted.has(batchItemId(item))) continue;
-      if (item.bouncer_usage_event) {
-        await enqueueBouncerUsageEvent(tx, {
-          requestId: item.bouncer_usage_event.request_id,
-          userId: item.core.kilo_user_id,
-          payload: item.bouncer_usage_event.payload,
-        });
-      }
-    }
+    await enqueueBouncerUsageEvents(
+      tx,
+      items.flatMap(item => {
+        if (!inserted.has(batchItemId(item)) || !item.bouncer_usage_event) return [];
+        return [
+          {
+            requestId: item.bouncer_usage_event.request_id,
+            userId: item.core.kilo_user_id,
+            payload: item.bouncer_usage_event.payload,
+          },
+        ];
+      })
+    );
 
     const organizationItems = items
       .filter(
@@ -1979,6 +2034,7 @@ export async function insertUsageRecordBatch(
         let attempt = 0;
         while (true) {
           try {
+            await resolveUsageDimensions(db, usageDimensionValuesForRecords(batched));
             return await insertUsageBatchTransaction(batched);
           } catch (error) {
             if (attempt >= 2 || isDependencyUnavailableError(error) || isUsageRowConflict(error)) {

@@ -4,14 +4,14 @@
 // cannot register one for its importer.
 import { createElement } from 'react';
 
-import { type TodoList } from '@/lib/todos/todo-types';
+import { type TodoListDefaults } from '@/lib/todos/todo-types';
 import { act, TestRenderer } from '@/test/renderer';
 
 import { type StartTodoControls, useStartTodo } from './use-start-todo';
 
 export const TODO = { id: 'todo-1', title: 'Ship the fix', notes: null };
 
-export const LIST: Pick<TodoList, 'organizationId' | 'gitUrl' | 'mode' | 'model' | 'variant'> = {
+export const LIST: TodoListDefaults = {
   organizationId: 'organization-1',
   gitUrl: 'test/project',
   mode: null,

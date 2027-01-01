@@ -43,6 +43,22 @@ const state = vi.hoisted(() => ({
   motion: { reducedMotion: false },
   orgBoundaryCalls: [] as (string | undefined)[],
   orgBoundary: { resolved: true, resolving: false },
+  computeNoticeCalls: [] as {
+    organizationId?: string;
+    repositoryType?: string;
+    allocation?: string | null;
+    enabled?: boolean;
+  }[],
+  computeNotice: { isLoading: false, state: null as unknown, onRetry: vi.fn() },
+  save: { isPending: false, mutate: vi.fn() },
+  computeSectionCalls: [] as {
+    scope?: string;
+    repositoryType?: string;
+    savedAllocation?: string | null;
+    canEdit?: boolean;
+    isSaving?: boolean;
+    onSelect?: (allocation: string | null) => void;
+  }[],
 }));
 
 export const config = state.config;
@@ -53,6 +69,10 @@ export const skeletonRenders = state.skeletonRenders;
 export const motion = state.motion;
 export const orgBoundaryCalls = state.orgBoundaryCalls;
 export const orgBoundary = state.orgBoundary;
+export const computeNoticeCalls = state.computeNoticeCalls;
+export const computeNotice = state.computeNotice;
+export const save = state.save;
+export const computeSectionCalls = state.computeSectionCalls;
 
 vi.mock('react-native', () => ({
   Platform: { OS: 'android' },
@@ -93,6 +113,18 @@ vi.mock('@/components/agents/model-selector', () => ({ openModelPicker: vi.fn() 
 vi.mock('@/components/code-reviewer/bitbucket-setup-recovery', () => ({
   BitbucketSetupRecovery: () => null,
 }));
+vi.mock('@/components/code-reviewer/code-review-compute-notice', () => ({
+  useCodeReviewComputeNotice: (props: {
+    organizationId?: string;
+    repositoryType?: string;
+    allocation?: string | null;
+    enabled?: boolean;
+  }) => {
+    state.computeNoticeCalls.push(props);
+    return state.computeNotice;
+  },
+  CodeReviewComputeNoticeCard: 'CodeReviewComputeNoticeCard',
+}));
 vi.mock('@/components/code-reviewer/platform-overview-rows', () => ({
   buildOverviewRows: () => [],
   resolveRowOnPress: () => undefined,
@@ -118,12 +150,15 @@ vi.mock('@/components/code-reviewer/bitbucket-oauth-management', async () => {
   const { createElement: h } = await import('react');
   return {
     BitbucketOAuthSheet: (props: Record<string, unknown>) => h('BitbucketOAuthSheet', props),
-    isBitbucketOAuthAttentionStatus: (
-      integrationStatus: { method?: string; status?: string } | undefined
-    ): boolean =>
-      integrationStatus?.method === 'oauth' &&
-      (integrationStatus.status === 'workspace_selection_required' ||
-        integrationStatus.status === 'reconnect_required'),
+  };
+});
+vi.mock('@/components/code-reviewer/compute-allocation-section', async () => {
+  const { createElement: h } = await import('react');
+  return {
+    ComputeAllocationSection: (props: Record<string, unknown>) => {
+      state.computeSectionCalls.push(props as (typeof state.computeSectionCalls)[number]);
+      return h('ComputeAllocationSection', props);
+    },
   };
 });
 vi.mock('@/components/ui/configure-row', () => ({ ConfigureRow: () => null }));
@@ -163,7 +198,7 @@ vi.mock('@/lib/hooks/use-code-reviewer', () => ({
     },
     refetch: vi.fn(),
   }),
-  useSaveReviewConfig: () => ({ isPending: false, mutate: vi.fn() }),
+  useSaveReviewConfig: () => state.save,
 }));
 vi.mock('@/lib/hooks/use-bitbucket', () => ({
   useBitbucketIntegrationStatus: () => ({
@@ -214,7 +249,7 @@ export function makeConfig(over: Record<string, unknown> = {}) {
 
 const mountedRenderers: TestRenderer.ReactTestRenderer[] = [];
 
-export async function renderScreen() {
+export async function renderScreen(overrides: { canEdit?: boolean } = {}) {
   const ref: { current: TestRenderer.ReactTestRenderer | undefined } = { current: undefined };
   // The screen takes live query results; the harness supplies only the fields
   // its body reads, cast once at this boundary.
@@ -222,7 +257,7 @@ export async function renderScreen() {
     scope: 'org_1',
     config,
     toggle: { isPending: false, mutate: vi.fn() },
-    canEdit: true,
+    canEdit: overrides.canEdit ?? true,
     permissionLoading: false,
   } as unknown as Parameters<typeof BitbucketOverview>[0];
   await act(async () => {
@@ -266,9 +301,16 @@ export function resetHarness() {
   orgBoundaryCalls.length = 0;
   orgBoundary.resolved = true;
   orgBoundary.resolving = false;
+  state.computeNoticeCalls.length = 0;
+  state.computeNotice.isLoading = false;
+  state.computeNotice.state = null;
+  state.computeNotice.onRetry.mockReset();
   state.connectivity.known = true;
   queryError.variants = [];
   queryError.retries = [];
   skeletonRenders.count = 0;
   motion.reducedMotion = false;
+  state.save.isPending = false;
+  state.save.mutate.mockReset();
+  state.computeSectionCalls.length = 0;
 }

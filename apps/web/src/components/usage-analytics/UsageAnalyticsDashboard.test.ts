@@ -43,6 +43,7 @@ let mockTimeseriesData:
   | {
       timeseries: { datetime: string; value: number; label?: string }[];
       effectiveGranularity: 'day';
+      users?: { id: string; name: string | null; email: string | null }[];
     }
   | undefined;
 let mockDashboardQueryFailed = false;
@@ -77,6 +78,7 @@ let mockTableData:
         cacheHitTokens: number;
         errorCount: number;
       }[];
+      users?: { id: string; name: string | null; email: string | null }[];
     }
   | undefined;
 let mockLastTableProps:
@@ -92,6 +94,12 @@ let mockLastSeriesLabelFor: ((value: string) => string) | undefined;
 let mockLastUsersLabelFor: ((value: string) => string) | undefined;
 let mockLastToolbarLabelForDimensionValue:
   | ((dimension: Dimension, value: string) => string)
+  | undefined;
+let mockSheetContentProps:
+  | {
+      children?: React.ReactNode;
+      onCloseAutoFocus?: (event: { preventDefault: () => void }) => void;
+    }
   | undefined;
 
 const mockPanelRenders = {
@@ -161,8 +169,8 @@ jest.mock('@/contexts/RoleTestingContext', () => ({
 jest.mock('@/lib/trpc/utils', () => ({
   useTRPC: () => ({
     organizations: {
-      list: {
-        queryOptions: () => ({ queryKey: ['organizations.list'] }),
+      listSidebar: {
+        queryOptions: () => ({ queryKey: ['organizations.listSidebar'] }),
       },
     },
     usageAnalytics: {
@@ -206,11 +214,13 @@ jest.mock('./hooks', () => {
       );
       const widgetErrorKeys: [keyof typeof mockErrors, string][] = [
         ['summary', 'summary'],
+        ['timeseries', 'timeseries'],
         ['feature', 'featureBreakdown'],
         ['model', 'modelBreakdown'],
         ['project', 'projectBreakdown'],
         ['user', 'userBreakdown'],
         ['benchmark', 'benchmarkCharges'],
+        ['table', 'table'],
       ];
       const widgetErrors: Record<string, { code: string; message: string }> = {};
       for (const [mockKey, widgetKey] of widgetErrorKeys) {
@@ -227,11 +237,13 @@ jest.mock('./hooks', () => {
           ? undefined
           : {
               summary: state.data,
+              timeseries: mockTimeseriesData,
               featureBreakdown: undefined,
               modelBreakdown: undefined,
               projectBreakdown: undefined,
               userBreakdown: mockUserBreakdown,
               benchmarkCharges: mockBenchmarkCharges,
+              table: mockTableData,
               users: mockDashboardUsers,
               ...(Object.keys(widgetErrors).length > 0 ? { errors: widgetErrors } : {}),
             },
@@ -434,11 +446,25 @@ jest.mock('./UsageAnalyticsToolbar', () => {
       mockPanelRenders.toolbar += 1;
       return react.createElement('div', { 'data-usage-toolbar': 'true' });
     },
-    UsageAnalyticsMobileFilterBar: ({ activeFilters }: { activeFilters?: unknown[] }) =>
-      react.createElement('div', {
-        'data-usage-mobile-filters': 'true',
-        'data-active-filter-count': String(activeFilters?.length ?? 0),
-      }),
+    UsageAnalyticsMobileFilterBar: ({
+      activeFilters,
+      onOpenFilters,
+      filtersButtonRef,
+    }: {
+      activeFilters?: unknown[];
+      onOpenFilters?: () => void;
+      filtersButtonRef?: React.RefObject<HTMLButtonElement | null>;
+    }) =>
+      react.createElement(
+        'button',
+        {
+          ref: filtersButtonRef,
+          onClick: onOpenFilters,
+          'data-usage-mobile-filters': 'true',
+          'data-active-filter-count': String(activeFilters?.length ?? 0),
+        },
+        'Filters'
+      ),
   };
 });
 jest.mock('./UsageDataPendingState', () => ({ UsageDataPendingState: () => null }));
@@ -451,7 +477,13 @@ jest.mock('@/components/ui/sheet', () => {
     react.createElement('div', null, children);
   return {
     Sheet: PassThrough,
-    SheetContent: PassThrough,
+    SheetContent: (props: {
+      children?: React.ReactNode;
+      onCloseAutoFocus?: (event: { preventDefault: () => void }) => void;
+    }) => {
+      mockSheetContentProps = props;
+      return react.createElement('div', null, props.children);
+    },
     SheetHeader: PassThrough,
     SheetTitle: PassThrough,
   };
@@ -545,6 +577,7 @@ beforeEach(() => {
   mockLastSeriesLabelFor = undefined;
   mockLastUsersLabelFor = undefined;
   mockLastToolbarLabelForDimensionValue = undefined;
+  mockSheetContentProps = undefined;
   mockSummaryState = {};
   for (const key of Object.keys(mockPanelRenders) as (keyof typeof mockPanelRenders)[]) {
     mockPanelRenders[key] = 0;
@@ -645,6 +678,37 @@ describe('UsageAnalyticsDashboard error state', () => {
     expect(html).not.toContain('h-[calc(100dvh-3.5rem)]');
   });
 
+  it('restores focus to the connected mobile Filters button when the filters sheet closes', async () => {
+    const mounted = await mountDashboard(ORG_PROPS);
+    try {
+      const button = mounted.container.querySelector<HTMLButtonElement>(
+        'button[data-usage-mobile-filters="true"]'
+      );
+      expect(button).not.toBeNull();
+      expect(typeof mockSheetContentProps?.onCloseAutoFocus).toBe('function');
+
+      const focusSpy = jest.fn();
+      Object.defineProperty(button!, 'focus', { value: focusSpy, configurable: true });
+      const preventDefault = jest.fn();
+      act(() => {
+        mockSheetContentProps!.onCloseAutoFocus!({ preventDefault });
+      });
+      expect(preventDefault).toHaveBeenCalled();
+      expect(focusSpy).toHaveBeenCalled();
+
+      focusSpy.mockClear();
+      preventDefault.mockClear();
+      button!.remove();
+      act(() => {
+        mockSheetContentProps!.onCloseAutoFocus!({ preventDefault });
+      });
+      expect(preventDefault).not.toHaveBeenCalled();
+      expect(focusSpy).not.toHaveBeenCalled();
+    } finally {
+      mounted.unmount();
+    }
+  });
+
   it('omits Try again when the blocking failure is non-retryable', () => {
     failEveryQuery({ data: { code: 'UNAUTHORIZED' } });
 
@@ -654,7 +718,7 @@ describe('UsageAnalyticsDashboard error state', () => {
     expect(html).not.toContain('Try again');
   });
 
-  it('loads shared widgets through one dashboard query and timeseries separately', () => {
+  it('loads summary, breakdowns, timeseries, and table through one dashboard query', () => {
     renderToStaticMarkup(renderDashboard(ORG_PROPS));
 
     expect(mockUseUsageDashboard).toHaveBeenCalledTimes(1);
@@ -664,29 +728,33 @@ describe('UsageAnalyticsDashboard error state', () => {
         organizationId: 'org-1',
         viewAs: 'org-wide',
         includeUserBreakdown: true,
-        enabled: true,
-      })
-    );
-    expect(dashboardArgs).not.toHaveProperty('metric');
-    expect(dashboardArgs).not.toHaveProperty('splitBy');
-    expect(dashboardArgs).not.toHaveProperty('tableGroupBy');
-    expect(mockUseUsageTimeseries).toHaveBeenCalledWith(
-      expect.objectContaining({
-        organizationId: 'org-1',
-        viewAs: 'org-wide',
         metric: 'cost',
         splitBy: undefined,
+        tableGroupBy: [],
+        tableLimit: 101,
         enabled: true,
       })
     );
-    expect(mockUseUsageTable).toHaveBeenCalledWith(
+    expect(mockUseUsageTimeseries).not.toHaveBeenCalled();
+    expect(mockUseUsageTable).not.toHaveBeenCalled();
+  });
+
+  it('passes the selected metric and grouping into the dashboard query', () => {
+    mockDashboardGroupBy = 'model';
+
+    renderToStaticMarkup(renderDashboard(ORG_PROPS));
+
+    expect(mockUseUsageDashboard).toHaveBeenCalledTimes(1);
+    expect(mockUseUsageDashboard.mock.calls[0]?.[0]).toEqual(
       expect.objectContaining({
-        organizationId: 'org-1',
-        viewAs: 'org-wide',
-        groupBy: [],
-        enabled: true,
+        metric: 'cost',
+        splitBy: 'model',
+        tableGroupBy: ['model'],
+        tableLimit: 101,
       })
     );
+    expect(mockUseUsageTimeseries).not.toHaveBeenCalled();
+    expect(mockUseUsageTable).not.toHaveBeenCalled();
   });
 
   it('keeps the panels that loaded when one widget fails', () => {
@@ -850,21 +918,50 @@ describe('UsageAnalyticsDashboard error state', () => {
     }
   );
 
-  it('preloads org user labels in parallel when grouped by user', () => {
+  it('resolves user-grouped table labels with a targeted lookup without preloading all members', () => {
     mockDashboardGroupBy = 'user';
+    mockTableData = {
+      rows: [
+        {
+          datetime: '2026-12-01T00:00:00.000Z',
+          dimensions: { user: 'user-row' },
+          costMicrodollars: 1,
+          requestCount: 1,
+          inputTokens: 1,
+          outputTokens: 1,
+          cacheWriteTokens: 0,
+          cacheHitTokens: 0,
+          errorCount: 0,
+        },
+      ],
+    };
+    mockResolveOrgUsers.mockImplementation(
+      (_organizationIds: string[], userIds: string[] | undefined) =>
+        userIds?.includes('user-row')
+          ? {
+              data: { users: [{ id: 'user-row', name: 'Row User', email: 'row@example.test' }] },
+              isPending: false,
+              isSuccess: true,
+            }
+          : { data: undefined, isPending: true }
+    );
 
     renderToStaticMarkup(renderDashboard(ORG_PROPS));
 
-    const preloadCall = mockResolveOrgUsers.mock.calls.find(([, userIds]) => userIds === undefined);
-    expect(preloadCall).toBeDefined();
-    expect(preloadCall?.[0]).toEqual(['org-1']);
-    expect(preloadCall?.[2]).toEqual({ enabled: true });
-    // While the preload is in flight no targeted fallback lookup is enabled.
-    expect(
-      mockResolveOrgUsers.mock.calls.every(
-        ([, userIds, options]) => userIds === undefined || options?.enabled === false
-      )
-    ).toBe(true);
+    const unfilteredEnabled = mockResolveOrgUsers.mock.calls.filter(
+      ([, userIds, options]) => userIds === undefined && options?.enabled === true
+    );
+    expect(unfilteredEnabled).toEqual([]);
+    const targetedEnabled = mockResolveOrgUsers.mock.calls.filter(
+      ([, userIds, options]) =>
+        userIds !== undefined && userIds.includes('user-row') && options?.enabled === true
+    );
+    expect(targetedEnabled).toHaveLength(1);
+
+    const userColumn = mockLastTableProps?.columns.find(column => column.key === 'dim_user');
+    const row = mockLastTableProps?.data[0];
+    if (!userColumn || !row) throw new Error('User table column missing');
+    expect(userColumn.render?.('user-row', row)).toBe('row@example.test');
   });
 
   it('resolves active user filter labels with a targeted lookup', () => {
@@ -966,47 +1063,27 @@ describe('UsageAnalyticsDashboard error state', () => {
     }
   );
 
-  it('waits for a pending preload before requesting user labels', () => {
-    mockDashboardGroupBy = 'user';
-    mockDashboardFilters = { ...mockEmptyFilters, userIds: ['user-1'] };
-    mockTableData = {
-      rows: [
-        {
-          datetime: '2026-12-01T00:00:00.000Z',
-          dimensions: { user: 'user-2' },
-          costMicrodollars: 1,
-          requestCount: 1,
-          inputTokens: 1,
-          outputTokens: 1,
-          cacheWriteTokens: 0,
-          cacheHitTokens: 0,
-          errorCount: 0,
-        },
-      ],
-    };
-    mockResolveOrgUsers.mockImplementation(
-      (_organizationIds: string[], userIds: string[] | undefined) =>
-        userIds === undefined
-          ? { data: undefined, isPending: true, isLoading: false }
-          : { data: undefined, isPending: true }
+  it('caps the active filter user-label lookup at the lookup limit', () => {
+    const filterUserIds = Array.from(
+      { length: MAX_USER_LABEL_LOOKUP_IDS + 2 },
+      (_, index) => `user-filter-${index}`
     );
+    mockDashboardFilters = { ...mockEmptyFilters, userIds: filterUserIds };
+    mockResolveOrgUsers.mockImplementation(() => ({ data: undefined, isPending: true }));
 
     renderToStaticMarkup(renderDashboard(ORG_PROPS));
 
-    const preloadCall = mockResolveOrgUsers.mock.calls.find(([, userIds]) => userIds === undefined);
-    expect(preloadCall?.[2]).toEqual({ enabled: true });
-    const targetedCalls = mockResolveOrgUsers.mock.calls.filter(
-      ([, userIds]) => userIds !== undefined
+    const enabledTargetedCalls = mockResolveOrgUsers.mock.calls.filter(
+      ([, userIds, options]) => userIds !== undefined && options?.enabled === true
     );
-    expect(targetedCalls.length).toBeGreaterThan(0);
-    for (const [, userIds, options] of targetedCalls) {
-      expect(options?.enabled).toBe(false);
-      expect(userIds).toEqual([]);
-    }
+    expect(enabledTargetedCalls).toHaveLength(1);
+    expect(enabledTargetedCalls[0]?.[0]).toEqual(['org-1']);
+    expect(enabledTargetedCalls[0]?.[1]).toEqual(filterUserIds.slice(0, MAX_USER_LABEL_LOOKUP_IDS));
   });
 
-  it('renders preloaded user labels without enabling a fallback lookup', () => {
+  it('renders inline dashboard user labels without enabling a fallback lookup', () => {
     mockDashboardGroupBy = 'user';
+    mockDashboardUsers = [{ id: 'user-1', name: 'Alice', email: 'alice@example.test' }];
     mockTableData = {
       rows: [
         {
@@ -1023,27 +1100,18 @@ describe('UsageAnalyticsDashboard error state', () => {
       ],
     };
     mockUserBreakdown = { breakdown: [{ key: 'user-1', value: 1 }] };
-    mockResolveOrgUsers.mockImplementation(
-      (_organizationIds: string[], userIds: string[] | undefined) =>
-        userIds === undefined
-          ? {
-              data: { users: [{ id: 'user-1', name: 'Alice', email: 'alice@example.test' }] },
-              isPending: false,
-              isSuccess: true,
-            }
-          : { data: undefined, isPending: false }
-    );
+    mockResolveOrgUsers.mockImplementation(() => ({ data: undefined, isPending: false }));
 
     renderToStaticMarkup(renderDashboard(ORG_PROPS));
 
-    const targetedCalls = mockResolveOrgUsers.mock.calls.filter(
-      ([, userIds]) => userIds !== undefined
+    const enabledTargetedCalls = mockResolveOrgUsers.mock.calls.filter(
+      ([, userIds, options]) => userIds !== undefined && options?.enabled === true
     );
-    expect(targetedCalls.length).toBeGreaterThan(0);
-    for (const [, userIds, options] of targetedCalls) {
-      expect(userIds).toEqual([]);
-      expect(options?.enabled).toBe(false);
-    }
+    expect(enabledTargetedCalls).toEqual([]);
+    const unfilteredEnabled = mockResolveOrgUsers.mock.calls.filter(
+      ([, userIds, options]) => userIds === undefined && options?.enabled === true
+    );
+    expect(unfilteredEnabled).toEqual([]);
 
     const userColumn = mockLastTableProps?.columns.find(column => column.key === 'dim_user');
     const row = mockLastTableProps?.data[0];
@@ -1091,8 +1159,55 @@ describe('UsageAnalyticsDashboard error state', () => {
     expect(mockLastSeriesLabelFor?.('user-inline')).toBe('inline@example.test');
   });
 
-  it('merges base, inline dashboard, and fallback user labels with precedence', () => {
+  it('uses inline dashboard user labels for timeseries and table without a targeted fallback lookup', () => {
     mockDashboardGroupBy = 'user';
+    mockDashboardUsers = [
+      { id: 'user-ts-inline', name: 'Ts Inline', email: 'ts-inline@example.test' },
+      { id: 'user-table-inline', name: 'Table Inline', email: 'table-inline@example.test' },
+    ];
+    mockTimeseriesData = {
+      effectiveGranularity: 'day',
+      timeseries: [{ datetime: '2026-12-01T00:00:00.000Z', value: 1, label: 'user-ts-inline' }],
+    };
+    mockTableData = {
+      rows: [
+        {
+          datetime: '2026-12-01T00:00:00.000Z',
+          dimensions: { user: 'user-table-inline' },
+          costMicrodollars: 1,
+          requestCount: 1,
+          inputTokens: 1,
+          outputTokens: 1,
+          cacheWriteTokens: 0,
+          cacheHitTokens: 0,
+          errorCount: 0,
+        },
+      ],
+    };
+    mockResolveOrgUsers.mockImplementation(
+      (_organizationIds: string[], userIds: string[] | undefined) =>
+        userIds === undefined
+          ? { data: { users: [] }, isPending: false, isSuccess: true }
+          : { data: { users: [] }, isPending: false, isSuccess: true }
+    );
+
+    renderToStaticMarkup(renderDashboard(ORG_PROPS));
+
+    const enabledTargetedCalls = mockResolveOrgUsers.mock.calls.filter(
+      ([, userIds, options]) => userIds !== undefined && options?.enabled === true
+    );
+    expect(enabledTargetedCalls).toEqual([]);
+
+    const userColumn = mockLastTableProps?.columns.find(column => column.key === 'dim_user');
+    const row = mockLastTableProps?.data[0];
+    if (!userColumn || !row) throw new Error('User table column missing');
+    expect(userColumn.render?.('user-table-inline', row)).toBe('table-inline@example.test');
+    expect(mockLastSeriesLabelFor?.('user-ts-inline')).toBe('ts-inline@example.test');
+  });
+
+  it('merges filter, inline dashboard, and fallback user labels with precedence', () => {
+    mockDashboardGroupBy = 'user';
+    mockDashboardFilters = { ...mockEmptyFilters, userIds: ['user-base-only'] };
     mockDashboardUsers = [
       { id: 'user-shared', name: 'Dashboard Shared', email: 'dashboard-shared@example.test' },
       {
@@ -1118,43 +1233,41 @@ describe('UsageAnalyticsDashboard error state', () => {
     };
     mockResolveOrgUsers.mockImplementation(
       (_organizationIds: string[], userIds: string[] | undefined) => {
-        if (userIds === undefined) {
+        if (userIds?.includes('user-base-only')) {
           return {
             data: {
-              users: [
-                { id: 'user-shared', name: 'Base Shared', email: 'base-shared@example.test' },
-                {
-                  id: 'user-fallback-overridden',
-                  name: 'Base Old',
-                  email: 'base-old@example.test',
-                },
-                { id: 'user-base-only', name: 'Base Only', email: 'base-only@example.test' },
-              ],
+              users: [{ id: 'user-base-only', name: 'Base Only', email: 'base-only@example.test' }],
             },
             isPending: false,
             isSuccess: true,
           };
         }
-        if (userIds.length === 0) {
-          return { data: { users: [] }, isPending: false, isSuccess: true };
+        if (userIds?.includes('user-missing')) {
+          return {
+            data: {
+              users: [{ id: 'user-missing', name: 'Missing Name', email: 'missing@example.test' }],
+            },
+            isPending: false,
+            isSuccess: true,
+          };
         }
-        return {
-          data: {
-            users: [{ id: 'user-missing', name: 'Missing Name', email: 'missing@example.test' }],
-          },
-          isPending: false,
-          isSuccess: true,
-        };
+        return { data: { users: [] }, isPending: false, isSuccess: true };
       }
     );
 
     renderToStaticMarkup(renderDashboard(ORG_PROPS));
 
+    const unfilteredEnabled = mockResolveOrgUsers.mock.calls.filter(
+      ([, userIds, options]) => userIds === undefined && options?.enabled === true
+    );
+    expect(unfilteredEnabled).toEqual([]);
     const enabledTargetedCalls = mockResolveOrgUsers.mock.calls.filter(
       ([, userIds, options]) => userIds !== undefined && options?.enabled === true
     );
-    expect(enabledTargetedCalls).toHaveLength(1);
-    expect(enabledTargetedCalls[0]?.[1]).toEqual(['user-missing']);
+    expect(enabledTargetedCalls.map(call => call[1])).toEqual([
+      ['user-base-only'],
+      ['user-missing'],
+    ]);
 
     const userColumn = mockLastTableProps?.columns.find(column => column.key === 'dim_user');
     const [sharedRow, overrideRow, baseOnlyRow, missingRow] = mockLastTableProps?.data ?? [];
@@ -1171,7 +1284,7 @@ describe('UsageAnalyticsDashboard error state', () => {
     expect(mockLastSeriesLabelFor?.('user-fallback-overridden')).toBe('dashboard-old@example.test');
   });
 
-  it('resolves user-split timeseries labels through the settled fallback lookup', () => {
+  it('resolves user-split timeseries labels through the targeted fallback lookup', () => {
     mockDashboardGroupBy = 'user';
     mockTimeseriesData = {
       effectiveGranularity: 'day',
@@ -1228,35 +1341,25 @@ describe('UsageAnalyticsDashboard error state', () => {
     expect(mockLastSeriesLabelFor?.('feature-ts')).toBe('Feature Ts');
   });
 
-  it('caps the settled fallback user-label lookup after excluding preloaded users', () => {
-    const preloadedUserId = 'user-preloaded';
+  it('caps the fallback user-label lookup after excluding inline dashboard users', () => {
+    const preloadedUserId = 'user-inline';
     const missingUserIds = Array.from(
       { length: MAX_USER_LABEL_LOOKUP_IDS + 2 },
       (_, index) => `user-missing-${index}`
     );
     const expectedLookupIds = missingUserIds.slice(0, MAX_USER_LABEL_LOOKUP_IDS);
     mockDashboardGroupBy = 'user';
+    mockDashboardUsers = [
+      {
+        id: preloadedUserId,
+        name: 'Inline User',
+        email: 'inline@example.test',
+      },
+    ];
     mockUserBreakdown = {
       breakdown: [preloadedUserId, ...missingUserIds].map(key => ({ key, value: 1 })),
     };
-    mockResolveOrgUsers.mockImplementation(
-      (_organizationIds: string[], userIds: string[] | undefined) =>
-        userIds === undefined
-          ? {
-              data: {
-                users: [
-                  {
-                    id: preloadedUserId,
-                    name: 'Preloaded User',
-                    email: 'preloaded@example.test',
-                  },
-                ],
-              },
-              isPending: false,
-              isSuccess: true,
-            }
-          : { data: undefined, isPending: false }
-    );
+    mockResolveOrgUsers.mockImplementation(() => ({ data: undefined, isPending: false }));
 
     renderToStaticMarkup(renderDashboard(ORG_PROPS));
 
@@ -1528,9 +1631,10 @@ describe('UsageAnalyticsDashboard table row limits and CSV export', () => {
     mockTableData = { rows: usageRows(501) };
     const mounted = await mountDashboard(ORG_PROPS);
     try {
-      expect(mockUseUsageTable.mock.calls.at(-1)?.[0]).toEqual(
-        expect.objectContaining({ limit: 101 })
+      expect(mockUseUsageDashboard.mock.calls.at(-1)?.[0]).toEqual(
+        expect.objectContaining({ tableLimit: 101 })
       );
+      expect(mockUseUsageTable).not.toHaveBeenCalled();
       expect(mockLastTableProps?.data).toHaveLength(100);
       expect(mockLastTableProps?.description).toContain('Showing the latest 100 rows');
       const expandButton = Array.from(mounted.container.querySelectorAll('button')).find(button =>
@@ -1544,9 +1648,10 @@ describe('UsageAnalyticsDashboard table row limits and CSV export', () => {
         );
       });
 
-      expect(mockUseUsageTable.mock.calls.at(-1)?.[0]).toEqual(
-        expect.objectContaining({ limit: 501 })
+      expect(mockUseUsageDashboard.mock.calls.at(-1)?.[0]).toEqual(
+        expect.objectContaining({ tableLimit: 501 })
       );
+      expect(mockUseUsageTable).not.toHaveBeenCalled();
       expect(mockLastTableProps?.data).toHaveLength(500);
       expect(mockLastTableProps?.description).toContain('Showing the latest 500 rows');
       expect(
@@ -1558,9 +1663,10 @@ describe('UsageAnalyticsDashboard table row limits and CSV export', () => {
       mockDashboardFilters = { ...mockEmptyFilters, models: ['other/model'] };
       await mounted.rerender(ORG_PROPS);
 
-      expect(mockUseUsageTable.mock.calls.at(-1)?.[0]).toEqual(
-        expect.objectContaining({ limit: 101 })
+      expect(mockUseUsageDashboard.mock.calls.at(-1)?.[0]).toEqual(
+        expect.objectContaining({ tableLimit: 101 })
       );
+      expect(mockUseUsageTable).not.toHaveBeenCalled();
       expect(mockLastTableProps?.data).toHaveLength(100);
       expect(
         Array.from(mounted.container.querySelectorAll('button')).some(button =>

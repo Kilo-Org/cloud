@@ -164,6 +164,8 @@ export async function upsertDoltHubInstallation({
   const updateSet = {
     scopes: DOLTHUB_SCOPES,
     integration_status: INTEGRATION_STATUS.ACTIVE,
+    suspended_at: null,
+    suspended_by: null,
     metadata,
     updated_at: new Date().toISOString(),
   };

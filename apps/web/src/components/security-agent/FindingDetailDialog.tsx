@@ -76,10 +76,7 @@ import {
   isCodebaseAnalysisRequiredReason,
 } from './remediation-unavailable-copy';
 import { getFindingAnalysisState, toWebTone } from './security-finding-list-presentation';
-import {
-  isActiveFindingAnalysisStatus,
-  useScopedFindingStatusPolling,
-} from './security-findings-polling';
+import { useScopedFindingStatusPolling } from './security-findings-polling';
 import type { SecurityFindingWithRemediation } from '@/lib/security-agent/db/security-remediation';
 import {
   canRestartSecurityAnalysis,
@@ -93,6 +90,7 @@ import {
   getRemediationStatusPresentation,
   getSupersedingFindingId as getSharedSupersedingFindingId,
   hasRegisteredRemediationAttempt as hasRegisteredRemediationAttemptShared,
+  isActiveAnalysisStatus,
   isActiveRemediationStatus,
   isSupersededFinding,
   remediationNeedsAnalysisRefresh as remediationNeedsAnalysisRefreshShared,
@@ -981,7 +979,7 @@ function getAnalysisPresentation({
   const sandbox = analysis?.sandboxAnalysis;
   const triage = analysis?.triage;
 
-  if (isAwaitingAnalysisAdmission || analysisStatus === 'pending' || analysisStatus === 'running') {
+  if (isAwaitingAnalysisAdmission || isActiveAnalysisStatus(analysisStatus)) {
     const queued = isAwaitingAnalysisAdmission || analysisStatus === 'pending';
     return {
       hero: {
@@ -1449,7 +1447,7 @@ function getAnalysisSteps(
       state: 'error',
     });
     return steps;
-  } else if (analysisStatus === 'pending' || analysisStatus === 'running') {
+  } else if (isActiveAnalysisStatus(analysisStatus)) {
     steps.push({
       title: 'Initial review in progress',
       detail: 'Security Agent is gathering evidence for the project-specific result.',
@@ -2724,6 +2722,7 @@ type FindingRemediationProps = {
   unavailableReason: string | null | undefined;
   unavailableCopy: string | null;
   attempts: RemediationAttempt[];
+  attemptsHasMore: boolean;
   canStart: boolean;
   isAwaitingStart: boolean;
   actionStatusMessage?: string;
@@ -2738,6 +2737,7 @@ function FindingRemediation({
   unavailableReason,
   unavailableCopy,
   attempts,
+  attemptsHasMore,
   canStart,
   isAwaitingStart,
   actionStatusMessage,
@@ -2793,7 +2793,8 @@ function FindingRemediation({
           {attempts.length > 0 && (
             <AccordionItem value="attempts" className="border-border">
               <AccordionTrigger className="min-h-control-touch py-3 no-underline hover:no-underline">
-                Remediation attempt history ({attempts.length})
+                Remediation attempt history ({attempts.length}
+                {attemptsHasMore ? '+' : ''})
               </AccordionTrigger>
               <AccordionContent className="pb-5">
                 <div className="space-y-3">
@@ -2810,21 +2811,12 @@ function FindingRemediation({
   );
 }
 
-function getAttemptTone(attempt: RemediationAttempt): Tone {
-  if (attempt.status === 'pr_opened') return 'success';
-  if (attempt.status === 'failed') return 'destructive';
-  if (
-    attempt.status === 'queued' ||
-    attempt.status === 'launching' ||
-    attempt.status === 'running' ||
-    attempt.status === 'blocked'
-  )
-    return 'warning';
-  return 'neutral';
-}
-
 export function AttemptRecord({ attempt }: { attempt: RemediationAttempt }) {
-  const tone = getAttemptTone(attempt);
+  const presentation = getRemediationStatusPresentation(attempt.status, {
+    cancellationRequestedAt: attempt.cancellationRequestedAt,
+    prDraft: attempt.prDraft,
+  });
+  const tone = toWebTone(presentation.tone);
   const requestedBy = attempt.origin === 'manual' ? 'Kilo user' : 'Security Agent';
   const outcome = attempt.blockedReason || attempt.lastErrorRedacted;
   const validation =
@@ -2843,12 +2835,7 @@ export function AttemptRecord({ attempt }: { attempt: RemediationAttempt }) {
           <span
             className={cn('type-label px-status rounded-full border py-1', toneStyles[tone].status)}
           >
-            {
-              getRemediationStatusPresentation(attempt.status, {
-                cancellationRequestedAt: attempt.cancellationRequestedAt,
-                prDraft: attempt.prDraft,
-              }).label
-            }
+            {presentation.label}
           </span>
           <span className="text-muted-foreground type-label">
             {formatRemediationOrigin(attempt.origin)}
@@ -3043,7 +3030,7 @@ export function FindingDetailDialog({
   const currentEffectiveRemediationStatus =
     currentRemediationAttempts?.[0]?.status ??
     (currentRemediationSummary ? getEffectiveRemediationStatus(currentRemediationSummary) : null);
-  const isFindingAnalysisActive = isActiveFindingAnalysisStatus(currentAnalysisStatus);
+  const isFindingAnalysisActive = isActiveAnalysisStatus(currentAnalysisStatus);
   const isFindingRemediationActive =
     isActiveRemediationStatus(currentEffectiveRemediationStatus) || hasActiveRemediationAttempt;
   const shouldPollFindingStatus =
@@ -3187,8 +3174,7 @@ export function FindingDetailDialog({
     Boolean(remediationCapability?.canRetry) &&
     !isEffectiveRemediationActive &&
     effectiveRemediationStatus !== 'pr_opened';
-  const isAnalyzing =
-    isAwaitingAnalysisAdmission || analysisStatus === 'pending' || analysisStatus === 'running';
+  const isAnalyzing = isAwaitingAnalysisAdmission || isActiveAnalysisStatus(analysisStatus);
   const analysisActionDisabled = isAnalyzing || analysisAtCapacity;
   const canDismissFinding = canDismiss && finding.status === 'open';
   const analysisActionTitle =
@@ -3443,6 +3429,7 @@ export function FindingDetailDialog({
               unavailableReason={remediationCapability?.startReason}
               unavailableCopy={effectiveRemediationUnavailableCopy}
               attempts={remediationAttempts}
+              attemptsHasMore={analysisData?.remediationAttemptsHasMore ?? false}
               canStart={canStartRemediation}
               isAwaitingStart={isAwaitingRemediationStart}
               actionStatusMessage={

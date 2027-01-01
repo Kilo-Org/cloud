@@ -174,7 +174,7 @@ export type RemoveKidResult =
  * key, `ML-DSA-87` or the last `EdDSA` one; `ML-DSA-87` refuses (`alg_mismatch`) while that key is
  * `EdDSA`, and `ES384` signs under the separate OIDC key.
  */
-export type RelyingPartySignOptions = { alg?: ClientIdTokenAlg };
+export type RelyingPartySignOptions = { alg?: ClientIdTokenAlg; deadlineAt?: number };
 
 type Loaded = { state: SignerState; signingKey: CryptoKey };
 
@@ -327,9 +327,17 @@ export class UtsSignerDO extends DurableObject<Env> {
     auth?: string,
     deadlineAt?: number
   ): Promise<GateFailure | null> {
+    const boundedDeadlineAt =
+      deadlineAt !== undefined && Number.isFinite(deadlineAt) ? deadlineAt : undefined;
+    if (boundedDeadlineAt !== undefined && Date.now() >= boundedDeadlineAt) {
+      return { status: 'unavailable' };
+    }
     const phase = this.#phase.status === 'unloaded' ? await this.#ensureLoaded() : this.#phase;
     if (phase.status === 'unloaded') return { status: 'unavailable' };
     if (phase.status === 'refused') return { status: 'misconfigured', reason: phase.reason };
+    if (boundedDeadlineAt !== undefined && Date.now() >= boundedDeadlineAt) {
+      return { status: 'unavailable' };
+    }
     const gate = await verifyDoRpcAuth(
       this.env,
       this.#config,
@@ -341,7 +349,7 @@ export class UtsSignerDO extends DurableObject<Env> {
       },
       auth,
       Date.now(),
-      deadlineAt
+      boundedDeadlineAt
     );
     if (gate.mode === 'verified') return null;
     if (gate.mode === 'refused') return { status: 'refused', reason: 'unauthorized' };
@@ -400,8 +408,8 @@ export class UtsSignerDO extends DurableObject<Env> {
    * key. Each set passes the check `sign` applies, and one refused set refuses the whole batch, so a
    * mint gets every token or none.
    */
-  async signMany(claims: unknown, auth?: string): Promise<SignManyResult> {
-    const denied = await this.#authorize('signMany', auth);
+  async signMany(claims: unknown, auth?: string, deadlineAt?: number): Promise<SignManyResult> {
+    const denied = await this.#authorize('signMany', auth, deadlineAt);
     if (denied !== null) return denied;
     const admitted = this.#admitBatch(claims);
     if (!Array.isArray(admitted)) return admitted;
@@ -441,7 +449,7 @@ export class UtsSignerDO extends DurableObject<Env> {
     auth?: string,
     options?: RelyingPartySignOptions
   ): Promise<SignManyWithIdTokenResult> {
-    const denied = await this.#authorize('signManyWithIdToken', auth);
+    const denied = await this.#authorize('signManyWithIdToken', auth, options?.deadlineAt);
     if (denied !== null) return denied;
     const admitted = this.#admitBatch(claims);
     if (!Array.isArray(admitted)) return admitted;
@@ -492,7 +500,7 @@ export class UtsSignerDO extends DurableObject<Env> {
     auth: string | undefined,
     options: RelyingPartySignOptions | undefined
   ): Promise<SignResult> {
-    const denied = await this.#authorize(kind.method, auth);
+    const denied = await this.#authorize(kind.method, auth, options?.deadlineAt);
     if (denied !== null) return denied;
     const admission = this.#admitToken(claims, Math.floor(Date.now() / 1000), kind);
     if (admission.status === 'refused') return admission;

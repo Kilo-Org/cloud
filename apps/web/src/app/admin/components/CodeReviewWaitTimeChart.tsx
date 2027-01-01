@@ -12,16 +12,11 @@ import {
   Legend,
 } from 'recharts';
 import { format, parseISO } from 'date-fns';
+import {
+  type CodeReviewOwnership,
+  type CodeReviewWaitTimeRow,
+} from '@/app/admin/api/code-reviews/contracts';
 import { formatCodeReviewSeconds } from './code-review-format';
-
-type WaitTimeRow = {
-  day: string;
-  ownershipType: string;
-  avgSeconds: number;
-  p50Seconds: number;
-  p95Seconds: number;
-  count: number;
-};
 
 type PivotedWaitTimePoint = {
   day: string;
@@ -56,13 +51,16 @@ type CustomTooltipProps = {
   singleTextClass: string;
 };
 
-function getOwnershipLabel(ownershipType: string | undefined): string {
+function getOwnershipLabel(ownershipType: CodeReviewOwnership | undefined): string {
   if (ownershipType === 'organization') return 'Organizations';
   if (ownershipType === 'personal') return 'Personal';
   return 'Filtered Reviews';
 }
 
-function pivotByDay(rows: WaitTimeRow[], splitByOwnership: boolean): PivotedWaitTimePoint[] {
+function pivotByDay(
+  rows: CodeReviewWaitTimeRow[],
+  splitByOwnership: boolean
+): PivotedWaitTimePoint[] {
   const map = new Map<string, PivotedWaitTimePoint>();
 
   for (const row of rows) {
@@ -78,11 +76,13 @@ function pivotByDay(rows: WaitTimeRow[], splitByOwnership: boolean): PivotedWait
       existing.organizationP50 = row.p50Seconds;
       existing.organizationP95 = row.p95Seconds;
       existing.organizationCount = row.count;
-    } else {
+    } else if (row.ownershipType === 'personal') {
       existing.personalAvg = row.avgSeconds;
       existing.personalP50 = row.p50Seconds;
       existing.personalP95 = row.p95Seconds;
       existing.personalCount = row.count;
+    } else {
+      continue;
     }
 
     map.set(row.day, existing);
@@ -186,7 +186,7 @@ export function CodeReviewWaitTimeChart({
   splitByOwnership,
   filteredSeriesLabel,
 }: {
-  data: WaitTimeRow[];
+  data: CodeReviewWaitTimeRow[];
   splitByOwnership: boolean;
   filteredSeriesLabel?: string;
 }) {

@@ -1,5 +1,4 @@
-/* eslint-disable max-lines -- The changes screen composes the capture, file, review, and comment surfaces.
- * The route scope props add a small wrapper around the content component. */
+/* eslint-disable max-lines -- The changes screen composes the capture, file, review, and comment surfaces. */
 // A session's changes, read from the session's saved worktree capture: the
 // changed-file list, one file's patch, and a review the reader builds by
 // commenting on diff lines and sends to the agent as one message. The capture
@@ -19,6 +18,7 @@ import { SessionChangesReviewSheet } from '@/components/session-changes/session-
 import { useSessionChangesData } from '@/components/session-changes/use-session-changes-data';
 import { useSessionChangesFile } from '@/components/session-changes/use-session-changes-file';
 import { useSessionChangesReview } from '@/components/session-changes/use-session-changes-review';
+import { AccessibleStatus } from '@/components/ui/accessible-status';
 import { Button } from '@/components/ui/button';
 import { eyebrowHeaderProps } from '@/components/ui/eyebrow-placeholder';
 import { IconButton } from '@/components/ui/icon-button';
@@ -41,41 +41,15 @@ import {
   sessionChangesReviewWorkspaceScope,
 } from '@/lib/session-changes-review';
 
-export function SessionChangesScreen({
-  sessionId,
-  cloudAgentSessionId,
-  organizationId,
-}: Readonly<{
-  sessionId: string;
-  cloudAgentSessionId?: string | null;
-  organizationId?: string;
-}>) {
-  return (
-    <SessionChangesScreenContent
-      key={sessionId}
-      sessionId={sessionId}
-      initialCloudAgentSessionId={cloudAgentSessionId}
-      initialOrganizationId={organizationId}
-    />
-  );
+export function SessionChangesScreen({ sessionId }: Readonly<{ sessionId: string }>) {
+  return <SessionChangesScreenContent key={sessionId} sessionId={sessionId} />;
 }
 
-function SessionChangesScreenContent({
-  sessionId,
-  initialCloudAgentSessionId,
-  initialOrganizationId,
-}: Readonly<{
-  sessionId: string;
-  initialCloudAgentSessionId?: string | null;
-  initialOrganizationId?: string;
-}>) {
+function SessionChangesScreenContent({ sessionId }: Readonly<{ sessionId: string }>) {
   const { t } = useTranslation();
   const colors = useThemeColors();
 
-  const data = useSessionChangesData(sessionId, {
-    initialCloudAgentSessionId,
-    initialOrganizationId,
-  });
+  const data = useSessionChangesData(sessionId);
   const [openFile, setOpenFile] = useState<SessionChangesFile | null>(null);
 
   // The review draft lives in the encrypted account draft store once the
@@ -273,7 +247,8 @@ function SessionChangesScreenContent({
     commentsDisabledReason = t('agentChat.sessionChanges.noCaptureReason');
   }
 
-  const diffHasCapture = legacyDiffQuery.isSuccess && legacyDiffQuery.data.kind !== 'unavailable';
+  const diffHasCapture =
+    readOnly && legacyDiffQuery.isSuccess && legacyDiffQuery.data.kind !== 'unavailable';
   const asOf = useMemo(() => {
     if (snapshot !== null) {
       return t('agentChat.sessionChanges.asOf', {
@@ -352,14 +327,22 @@ function SessionChangesScreenContent({
       )}
       {sent ? (
         <View className="border-b border-hair-soft bg-secondary px-4 py-2">
-          <Text variant="muted" className="text-xs" testID="session-changes-review-sent">
-            {t('agentChat.sessionChanges.reviewSent')}
-          </Text>
+          <AccessibleStatus
+            message={t('agentChat.sessionChanges.reviewSent')}
+            tone="status"
+            className="text-xs"
+            testID="session-changes-review-sent"
+          />
         </View>
       ) : null}
       {commentError === undefined ? null : (
         <View className="border-b border-hair-soft bg-danger-tile-bg px-4 py-2">
-          <Text className="text-xs text-destructive">{commentError}</Text>
+          <AccessibleStatus
+            message={commentError}
+            tone="error"
+            className="text-xs"
+            testID="session-changes-comment-error"
+          />
         </View>
       )}
       <View className="flex-1">

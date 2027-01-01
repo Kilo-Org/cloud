@@ -1,3 +1,4 @@
+import { useMemo } from 'react';
 import { View } from 'react-native';
 import { useTranslation } from 'react-i18next';
 
@@ -18,21 +19,35 @@ export function ReadMarkdownBody({ body }: Readonly<{ body: MarkdownBody }>) {
   const textSelectable = useTranscriptTextSelectable();
   const { t } = useTranslation();
 
-  if (body.text === '') {
+  const rendered = useMemo(() => {
+    if (body.text === '') {
+      return undefined;
+    }
+    const { displayText, isTruncated } = prepareMonoScrollContent(
+      body.text,
+      READ_CODE_CHARACTER_CAP
+    );
+    const shouldBalance = body.balanceFences === true || isTruncated;
+    return {
+      // Balance only the capped visible text: a cut inside a fence would draw
+      // everything after it as code, and balancing the unbounded document first
+      // both rescans it and can count fences past the display budget.
+      value: shouldBalance ? balanceCodeFences(displayText) : displayText,
+      isTruncated,
+    };
+  }, [body.text, body.balanceFences]);
+
+  if (body.text === '' || !rendered) {
     return (
       <Text className="text-xs text-muted-foreground">{t('agentChat.filePart.fileEmpty')}</Text>
     );
   }
 
-  const { displayText, isTruncated } = prepareMonoScrollContent(body.text, READ_CODE_CHARACTER_CAP);
+  const { value, isTruncated } = rendered;
 
   return (
     <View className="gap-1">
-      <ChatMarkdownText
-        // A cut inside a fence would draw everything after it as code.
-        value={isTruncated ? balanceCodeFences(displayText) : displayText}
-        selectable={textSelectable}
-      />
+      <ChatMarkdownText value={value} selectable={textSelectable} />
       {isTruncated ? (
         <Text
           accessibilityLabel={t('common.contentTruncated')}

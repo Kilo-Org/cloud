@@ -4,7 +4,10 @@ import {
   AutoRouterSchema,
   AutoRoutingModeSchema,
   CUSTOM_ROUTER_SLUG_PATTERN,
+  DEFAULT_AUTO_ROUTER,
+  DEFAULT_AUTO_ROUTING_MODE,
   MAX_CUSTOM_ROUTER_ENTRIES,
+  MAX_CUSTOM_ROUTER_NAME_LENGTH,
   RESERVED_USER_CUSTOM_ROUTER_SLUG,
   customRouterEntryKey,
   customRouterModelId,
@@ -19,7 +22,7 @@ import {
 import { isDirectByokModelId } from '@kilocode/worker-utils/direct-byok-model';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Trash2 } from 'lucide-react';
-import React, { useId, useMemo, useState } from 'react';
+import React, { useId, useMemo, useRef, useState } from 'react';
 import { ModelCombobox, type ModelOption } from '@/components/shared/ModelCombobox';
 import { modelNameWithRetirement } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/retirement';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
@@ -70,8 +73,8 @@ function initialDraft(router: CustomRouterSummary | undefined): Draft {
     return {
       name: '',
       slug: '',
-      baseRouter: 'efficient',
-      mode: 'cost_per_accuracy',
+      baseRouter: DEFAULT_AUTO_ROUTER,
+      mode: DEFAULT_AUTO_ROUTING_MODE,
       entries: [],
       defaultEntryKey: null,
     };
@@ -113,6 +116,7 @@ export function CustomRouterDialog({ scope, organizationId, router, onClose, onS
   const [addFailure, setAddFailure] = useState<string | null>(null);
   const [checkingAdd, setCheckingAdd] = useState(false);
   const [submitted, setSubmitted] = useState(false);
+  const openerRef = useRef<HTMLElement | null>(null);
   const modelsQuery = useModelSelectorList(organizationId);
   const measurementsQuery = useQuery({
     queryKey: [
@@ -289,7 +293,35 @@ export function CustomRouterDialog({ scope, organizationId, router, onClose, onS
 
   return (
     <Dialog open onOpenChange={open => (!open && !pending ? onClose() : undefined)}>
-      <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-2xl">
+      <DialogContent
+        className="max-h-[90vh] overflow-y-auto sm:max-w-2xl"
+        onOpenAutoFocus={() => {
+          const active = document.activeElement;
+          if (
+            active &&
+            active !== document.body &&
+            active !== document.documentElement &&
+            typeof (active as HTMLElement).focus === 'function'
+          ) {
+            openerRef.current = active as HTMLElement;
+          }
+        }}
+        onCloseAutoFocus={event => {
+          const opener = openerRef.current;
+          openerRef.current = null;
+          if (
+            !opener ||
+            !opener.isConnected ||
+            opener === document.body ||
+            opener === document.documentElement ||
+            Boolean((opener as { disabled?: unknown }).disabled)
+          ) {
+            return;
+          }
+          event.preventDefault();
+          opener.focus();
+        }}
+      >
         <form onSubmit={handleSubmit} className="space-y-6" noValidate>
           <DialogHeader>
             <DialogTitle>{router ? `Edit ${router.name}` : 'Create custom router'}</DialogTitle>
@@ -305,13 +337,16 @@ export function CustomRouterDialog({ scope, organizationId, router, onClose, onS
               <Input
                 id={fieldId('name')}
                 value={draft.name}
-                maxLength={100}
+                maxLength={MAX_CUSTOM_ROUTER_NAME_LENGTH}
                 disabled={pending}
+                aria-describedby={submitted && nameError ? fieldId('name-error') : undefined}
                 aria-invalid={submitted && nameError ? true : undefined}
                 onChange={event => setDraft(current => ({ ...current, name: event.target.value }))}
               />
               {submitted && nameError ? (
-                <p className="text-destructive text-sm">{nameError}</p>
+                <p id={fieldId('name-error')} role="alert" className="text-destructive text-sm">
+                  {nameError}
+                </p>
               ) : null}
             </div>
             <div className="space-y-2">
@@ -321,7 +356,11 @@ export function CustomRouterDialog({ scope, organizationId, router, onClose, onS
                 value={draft.slug}
                 disabled={pending || router !== undefined}
                 className="font-mono"
-                aria-describedby={fieldId('slug-help')}
+                aria-describedby={
+                  submitted && currentSlugError
+                    ? `${fieldId('slug-help')} ${fieldId('slug-error')}`
+                    : fieldId('slug-help')
+                }
                 aria-invalid={submitted && currentSlugError ? true : undefined}
                 onChange={event =>
                   setDraft(current => ({ ...current, slug: event.target.value.toLowerCase() }))
@@ -335,7 +374,9 @@ export function CustomRouterDialog({ scope, organizationId, router, onClose, onS
                     : 'The slug becomes part of the model ID.'}
               </p>
               {submitted && currentSlugError ? (
-                <p className="text-destructive text-sm">{currentSlugError}</p>
+                <p id={fieldId('slug-error')} role="alert" className="text-destructive text-sm">
+                  {currentSlugError}
+                </p>
               ) : null}
             </div>
             <div className="space-y-2">
@@ -520,7 +561,9 @@ export function CustomRouterDialog({ scope, organizationId, router, onClose, onS
               </p>
             )}
             {submitted && entriesError ? (
-              <p className="text-destructive text-sm">{entriesError}</p>
+              <p id={fieldId('entries-error')} role="alert" className="text-destructive text-sm">
+                {entriesError}
+              </p>
             ) : null}
             <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
               <div className="min-w-0 flex-1">

@@ -4,12 +4,14 @@ import { join } from 'node:path';
 
 import { describe, expect, it, vi } from 'vitest';
 
-import { withWidgetLogo } from './widget-logo';
+import { GLANCEABLE_WIDGET_LAYOUTS } from './swift-ui-test-utils';
+import {
+  GLYPH_PLACEHOLDER as GLYPH,
+  LOGO_PLACEHOLDER as MARK,
+  withWidgetLogo,
+} from './widget-logo';
 
 vi.mock('expo-widgets', () => ({ widgetsDirectory: 'file:///group/ExpoWidgets/' }));
-
-const MARK = '__KILO_WIDGET_LOGO_URI__';
-const GLYPH = '__KILO_WIDGET_GLYPH_URI__';
 
 const read = (file: string) => readFileSync(join(__dirname, file), 'utf8');
 
@@ -27,11 +29,16 @@ describe('widget logo placeholders', () => {
     expect(source).toContain(`'${GLYPH}'`);
   });
 
-  it('are literals in each layout that draws them', () => {
-    expect(read('active-agents-widget.tsx')).toContain(`= '${MARK}'`);
-    expect(read('active-agents-widget.tsx')).toContain(`= '${GLYPH}'`);
-    expect(read('active-agents-live-activity.tsx')).toContain(`= '${MARK}'`);
-  });
+  for (const { file, usesGlyph } of GLANCEABLE_WIDGET_LAYOUTS) {
+    it(`are literals in ${file}`, () => {
+      expect(read(file)).toContain(`= '${MARK}'`);
+      if (usesGlyph) {
+        expect(read(file)).toContain(`= '${GLYPH}'`);
+      } else {
+        expect(read(file)).not.toContain(`= '${GLYPH}'`);
+      }
+    });
+  }
 
   it('resolve to the app-group copies in a stringified layout', () => {
     expect(withWidgetLogo(`const a = '${MARK}'; const b = '${GLYPH}';`)).toBe(

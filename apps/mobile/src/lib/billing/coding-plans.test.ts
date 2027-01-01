@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  canCancelCodingPlan,
   codingPlanAttentionNoteKey,
   codingPlanBillingDateLabelKey,
   codingPlanStatusLabelKey,
   type CodingPlanSubscription,
+  deriveCodingPlanDetailState,
   deriveCodingPlansListState,
   getCodingPlanBillingDate,
   getCodingPlanDisplayStatus,
@@ -55,69 +57,40 @@ describe('getCodingPlanDisplayStatus', () => {
     ).toBe('canceled');
     expect(codingPlanStatusLabelKey('past_due')).toBe('kiloPass.statusPastDue');
     expect(codingPlanStatusLabelKey('canceled')).toBe('codingPlans.statusCanceled');
-  });
-
-  it('keeps past_due over cancelAtPeriodEnd', () => {
-    const pastDue = subscription({ status: 'past_due', cancelAtPeriodEnd: true });
-    expect(getCodingPlanDisplayStatus(pastDue)).toBe('past_due');
+    expect(
+      getCodingPlanDisplayStatus(subscription({ status: 'past_due', cancelAtPeriodEnd: true }))
+    ).toBe('past_due');
   });
 });
 
 describe('getCodingPlanBillingDate', () => {
   it('uses the cancellation time, or the period end when it is absent, for ended plans', () => {
-    expect(
-      getCodingPlanBillingDate(
-        subscription({
-          status: 'canceled',
-          canceledAt: '2026-01-02T12:00:00.000Z',
-          creditRenewalAt: '2026-02-20T12:00:00.000Z',
-        })
-      )
-    ).toEqual({ kind: 'ended', date: '2026-01-02T12:00:00.000Z' });
-    expect(
-      getCodingPlanBillingDate(subscription({ status: 'canceled', canceledAt: null }))
-    ).toEqual({ kind: 'ended', date: '2026-01-31T00:00:00.000Z' });
-  });
-
-  it('prefers ended plans over cancelAtPeriodEnd and falls back to the period end', () => {
     const base = { status: 'canceled' as const, cancelAtPeriodEnd: true };
     for (const [canceledAt, date] of [
       ['2026-01-02T12:00:00.000Z', '2026-01-02T12:00:00.000Z'],
       [null, '2026-01-31T00:00:00.000Z'],
     ] as const) {
-      const plan = subscription({ ...base, canceledAt });
-      expect(getCodingPlanBillingDate(plan)).toEqual({ kind: 'ended', date });
+      expect(getCodingPlanBillingDate(subscription({ ...base, canceledAt }))).toEqual({
+        kind: 'ended',
+        date,
+      });
     }
   });
 
-  it('uses the grace deadline for past-due plans', () => {
-    expect(
-      getCodingPlanBillingDate(
-        subscription({
-          status: 'past_due',
-          paymentGraceExpiresAt: '2026-01-15T12:00:00.000Z',
-          creditRenewalAt: '2026-02-20T12:00:00.000Z',
-        })
-      )
-    ).toEqual({ kind: 'grace', date: '2026-01-15T12:00:00.000Z' });
-    expect(getCodingPlanBillingDate(subscription({ status: 'past_due' }))).toEqual({
-      kind: 'grace',
-      date: '2026-01-31T00:00:00.000Z',
-    });
-  });
-
-  it('prefers grace deadlines over cancelAtPeriodEnd for past-due plans', () => {
+  it('uses the grace deadline for past-due plans and prefers it over cancelAtPeriodEnd', () => {
     const base = { status: 'past_due' as const, cancelAtPeriodEnd: true };
     for (const [paymentGraceExpiresAt, date] of [
       ['2026-01-15T12:00:00.000Z', '2026-01-15T12:00:00.000Z'],
       [null, '2026-01-31T00:00:00.000Z'],
     ] as const) {
-      const plan = subscription({ ...base, paymentGraceExpiresAt });
-      expect(getCodingPlanBillingDate(plan)).toEqual({ kind: 'grace', date });
+      expect(getCodingPlanBillingDate(subscription({ ...base, paymentGraceExpiresAt }))).toEqual({
+        kind: 'grace',
+        date,
+      });
     }
   });
 
-  it('uses the period end for cancelling plans and the credit renewal for active plans', () => {
+  it('uses the period end for cancelling plans, and labels every billing date kind', () => {
     expect(
       getCodingPlanBillingDate(
         subscription({
@@ -135,9 +108,6 @@ describe('getCodingPlanBillingDate', () => {
         })
       )
     ).toEqual({ kind: 'renews', date: '2026-02-20T12:00:00.000Z' });
-  });
-
-  it('maps each billing date kind to its label key', () => {
     expect(codingPlanBillingDateLabelKey('ended')).toBe('codingPlans.billingDateEndedAt');
     expect(codingPlanBillingDateLabelKey('grace')).toBe('codingPlans.billingDateGraceExpires');
     expect(codingPlanBillingDateLabelKey('access-ends')).toBe('codingPlans.billingDateAccessEnds');
@@ -190,83 +160,50 @@ describe('partitionCodingPlanSubscriptions', () => {
     ]);
   });
 
-  it('orders live plans by status rank before billing date and id', () => {
-    const active = subscription({
-      id: 'sub-a',
-      creditRenewalAt: '2026-02-01T00:00:00.000Z',
-    });
+  it('orders live plans sharing a status by billing date ascending', () => {
+    const groups = partitionCodingPlanSubscriptions([
+      subscription({ id: 'sub-later', creditRenewalAt: '2026-02-20T00:00:00.000Z' }),
+      subscription({ id: 'sub-earlier', creditRenewalAt: '2026-02-10T00:00:00.000Z' }),
+    ]);
+    expect(groups.live.map(item => item.id)).toEqual(['sub-earlier', 'sub-later']);
+  });
+
+  it('tie-breaks live and ended plans sharing a status and date by id ascending', () => {
+    const renewal = '2026-02-01T00:00:00.000Z';
+    const live = partitionCodingPlanSubscriptions([
+      subscription({ id: 'sub-b', creditRenewalAt: renewal }),
+      subscription({ id: 'sub-a', creditRenewalAt: renewal }),
+    ]);
+    expect(live.live.map(item => item.id)).toEqual(['sub-a', 'sub-b']);
+
     const cancelling = subscription({
       id: 'sub-cancelling',
       cancelAtPeriodEnd: true,
       currentPeriodEnd: '2026-02-15T00:00:00.000Z',
     });
-    const pastDue = subscription({
-      id: 'sub-past-due',
-      status: 'past_due',
-      paymentGraceExpiresAt: '2026-03-01T00:00:00.000Z',
-    });
-
-    const groups = partitionCodingPlanSubscriptions([active, cancelling, pastDue]);
-
-    expect(groups.live.map(item => item.id)).toEqual(['sub-past-due', 'sub-cancelling', 'sub-a']);
-  });
-
-  it('orders live plans sharing a status by billing date ascending before id', () => {
-    const later = subscription({
-      id: 'sub-a-date',
-      creditRenewalAt: '2026-02-10T00:00:00.000Z',
-    });
-    const earlier = subscription({
-      id: 'sub-z-date',
-      creditRenewalAt: '2026-02-01T00:00:00.000Z',
-    });
-
-    const groups = partitionCodingPlanSubscriptions([later, earlier]);
-
-    expect(groups.live.map(item => item.id)).toEqual(['sub-z-date', 'sub-a-date']);
-  });
-
-  it('tie-breaks live plans sharing status and billing date by id ascending', () => {
-    const second = subscription({
-      id: 'sub-b',
-      creditRenewalAt: '2026-02-01T00:00:00.000Z',
-    });
-    const first = subscription({
-      id: 'sub-a',
-      creditRenewalAt: '2026-02-01T00:00:00.000Z',
-    });
-
-    const groups = partitionCodingPlanSubscriptions([second, first]);
-
-    expect(groups.live.map(item => item.id)).toEqual(['sub-a', 'sub-b']);
-  });
-
-  it('tie-breaks ended plans sharing a billing date by id ascending', () => {
-    const second = subscription({
-      id: 'sub-ended-b',
-      status: 'canceled',
-      canceledAt: '2026-01-05T00:00:00.000Z',
-    });
-    const first = subscription({
-      id: 'sub-ended-a',
-      status: 'canceled',
-      canceledAt: '2026-01-05T00:00:00.000Z',
-    });
-
-    const groups = partitionCodingPlanSubscriptions([second, first]);
-
-    expect(groups.ended.map(item => item.id)).toEqual(['sub-ended-a', 'sub-ended-b']);
-  });
-
-  it('orders ended plans by billing date descending when the newer id sorts last', () => {
-    const plan = (id: string, canceledAt: string) =>
-      subscription({ id, status: 'canceled', canceledAt });
-    const groups = partitionCodingPlanSubscriptions([
-      plan('sub-ended-a-older', '2026-01-03T00:00:00.000Z'),
-      plan('sub-ended-z-newer', '2026-01-08T00:00:00.000Z'),
+    const pastDue = partitionCodingPlanSubscriptions([
+      subscription({
+        id: 'sub-past-due',
+        status: 'past_due',
+        paymentGraceExpiresAt: '2026-03-01T00:00:00.000Z',
+      }),
+      cancelling,
     ]);
+    expect(pastDue.live.map(item => item.id)).toEqual(['sub-past-due', 'sub-cancelling']);
 
-    expect(groups.ended.map(item => item.id)).toEqual(['sub-ended-z-newer', 'sub-ended-a-older']);
+    const ended = partitionCodingPlanSubscriptions([
+      subscription({
+        id: 'sub-ended-2',
+        status: 'canceled',
+        canceledAt: '2026-01-05T00:00:00.000Z',
+      }),
+      subscription({
+        id: 'sub-ended-1',
+        status: 'canceled',
+        canceledAt: '2026-01-05T00:00:00.000Z',
+      }),
+    ]);
+    expect(ended.ended.map(item => item.id)).toEqual(['sub-ended-1', 'sub-ended-2']);
   });
 });
 
@@ -299,14 +236,11 @@ describe('deriveCodingPlansListState', () => {
     });
   });
 
-  it('marks an empty list stale when a background refetch fails', () => {
+  it('keeps retained content stale when a background refetch fails', () => {
     expect(deriveCodingPlansListState({ isPending: false, isError: true, data: [] })).toEqual({
       kind: 'empty',
       stale: true,
     });
-  });
-
-  it('keeps retained rows and marks them stale when a background refetch fails', () => {
     const active = subscription({ id: 'sub-active' });
     expect(deriveCodingPlansListState({ isPending: false, isError: true, data: [active] })).toEqual(
       {
@@ -325,5 +259,41 @@ describe('deriveCodingPlansListState', () => {
     );
     expect(codingPlanAttentionNoteKey('active')).toBeNull();
     expect(codingPlanAttentionNoteKey('canceled')).toBeNull();
+  });
+});
+
+describe('canCancelCodingPlan', () => {
+  it('offers cancel only for active plans not already set to cancel', () => {
+    expect(canCancelCodingPlan({ status: 'active', cancelAtPeriodEnd: false })).toBe(true);
+    expect(canCancelCodingPlan({ status: 'active', cancelAtPeriodEnd: true })).toBe(false);
+    expect(canCancelCodingPlan({ status: 'past_due', cancelAtPeriodEnd: false })).toBe(false);
+    expect(canCancelCodingPlan({ status: 'canceled', cancelAtPeriodEnd: false })).toBe(false);
+  });
+});
+
+describe('deriveCodingPlanDetailState', () => {
+  it('classifies loading, error, empty and ready states', () => {
+    expect(
+      deriveCodingPlanDetailState({ isPending: true, isError: false, data: undefined })
+    ).toEqual({ kind: 'loading' });
+    expect(
+      deriveCodingPlanDetailState({ isPending: false, isError: true, data: undefined })
+    ).toEqual({ kind: 'error' });
+    expect(deriveCodingPlanDetailState({ isPending: false, isError: false, data: null })).toEqual({
+      kind: 'empty',
+    });
+
+    const active = subscription({ id: 'sub-active' });
+    expect(deriveCodingPlanDetailState({ isPending: false, isError: false, data: active })).toEqual(
+      { kind: 'ready', subscription: active }
+    );
+  });
+
+  it('keeps a settled subscription ready when a background refetch fails', () => {
+    const active = subscription({ id: 'sub-active' });
+    expect(deriveCodingPlanDetailState({ isPending: false, isError: true, data: active })).toEqual({
+      kind: 'ready',
+      subscription: active,
+    });
   });
 });

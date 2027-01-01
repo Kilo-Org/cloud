@@ -35,19 +35,35 @@ export function useDeleteOrganization() {
             organizationId: variables.organizationId,
           }),
         });
+        void queryClient.invalidateQueries({
+          queryKey: trpc.organizations.getSummary.queryKey({
+            organizationId: variables.organizationId,
+          }),
+        });
+        void queryClient.invalidateQueries({
+          queryKey: trpc.organizations.getPaymentSummary.queryKey({
+            organizationId: variables.organizationId,
+          }),
+        });
         void queryClient.invalidateQueries({ queryKey: trpc.organizations.admin.list.pathKey() });
       },
     })
   );
 }
 
-function useInvalidateOrganizationCredits() {
+export function useInvalidateOrganizationCredits() {
   const queryClient = useQueryClient();
   const trpc = useTRPC();
 
   return ({ organizationId }: { organizationId: string }) => {
     void queryClient.invalidateQueries({
       queryKey: trpc.organizations.withMembers.queryKey({ organizationId }),
+    });
+    void queryClient.invalidateQueries({
+      queryKey: trpc.organizations.getSummary.queryKey({ organizationId }),
+    });
+    void queryClient.invalidateQueries({
+      queryKey: trpc.organizations.getPaymentSummary.queryKey({ organizationId }),
     });
     void queryClient.invalidateQueries({
       queryKey: trpc.organizations.admin.getDetails.queryKey({ organizationId }),
@@ -77,6 +93,19 @@ export function useGrantOrganizationCredit() {
 
   return useMutation(
     trpc.organizations.admin.grantCredit.mutationOptions({
+      onSuccess: (_data, variables) => {
+        invalidateCredits(variables);
+      },
+    })
+  );
+}
+
+export function useUpdateOrganizationCreditExpiry() {
+  const invalidateCredits = useInvalidateOrganizationCredits();
+  const trpc = useTRPC();
+
+  return useMutation(
+    trpc.organizations.admin.updateCreditExpiry.mutationOptions({
       onSuccess: (_data, variables) => {
         invalidateCredits(variables);
       },

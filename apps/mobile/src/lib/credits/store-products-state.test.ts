@@ -109,4 +109,35 @@ describe('getStoreCreditProductsState', () => {
       storeUnavailable: false,
     });
   });
+
+  it('returns one stable empty products reference for errors and missing data', () => {
+    const storeError = getStoreCreditProductsState({
+      data: pricedProducts,
+      isError: false,
+      storeErrorMessage: 'kiloPass.couldNotConnectToAppStore',
+      queryErrorMessage: null,
+    });
+    const queryError = getStoreCreditProductsState({
+      data: undefined,
+      isError: true,
+      storeErrorMessage: null,
+      queryErrorMessage: 'credits.noMatchingProducts',
+    });
+    const loading = getStoreCreditProductsState({
+      data: undefined,
+      isError: false,
+      storeErrorMessage: null,
+      queryErrorMessage: null,
+    });
+    const repeatedStoreError = getStoreCreditProductsState({
+      data: pricedProducts,
+      isError: false,
+      storeErrorMessage: 'kiloPass.couldNotConnectToAppStore',
+      queryErrorMessage: null,
+    });
+
+    expect(storeError.products).toBe(queryError.products);
+    expect(storeError.products).toBe(loading.products);
+    expect(storeError.products).toBe(repeatedStoreError.products);
+  });
 });

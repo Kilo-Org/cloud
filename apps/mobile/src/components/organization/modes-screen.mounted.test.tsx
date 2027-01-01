@@ -1,38 +1,36 @@
-// The modes list renders one row per stored mode, and mode names can repeat:
-// the slug is the row's unique fact. This suite mounts the screen and reads
-// the rows' accessible names, which must be `${name}, ${slug}` so two rows
-// with the same name stay distinct for a screen reader.
+// The modes list always shows the five built-in modes merged with the stored
+// rows, marks stored overrides, and keeps custom rows in their own section.
+// This suite mounts the screen and reads the rows' accessible names.
 import { createElement } from 'react';
 import { act, type ReactTestRenderer } from '@/test/renderer';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { i18n } from '@/i18n';
 import { renderWithProviders, type RenderWithProvidersResult } from '@/test/render-with-providers';
 import { OrganizationModesScreen } from './modes-screen';
 
-const harness = vi.hoisted(() => ({
-  push: vi.fn(),
-  // Two stored modes with the same name and different slugs: the pair the
-  // accessible name must keep distinct.
-  modesQuery: {
-    data: {
-      modes: [
-        { id: 'mode-1', name: 'مراجعة الكود', slug: 'review', config: { description: '' } },
-        { id: 'mode-2', name: 'مراجعة الكود', slug: 'code-review', config: { description: '' } },
-      ],
+const harness = vi.hoisted(() => {
+  const modes: Record<string, unknown>[] = [
+    { id: 'mode-1', name: 'مراجعة الكود', slug: 'review', config: { description: '' } },
+    { id: 'mode-2', name: 'مراجعة الكود', slug: 'code-review', config: { description: '' } },
+  ];
+  return {
+    push: vi.fn(),
+    modesQuery: {
+      data: { modes },
+      isPending: false,
+      isError: false,
+      error: null as unknown,
+      isFetching: false,
+      refetch: vi.fn(),
     },
-    isPending: false,
-    isError: false,
-    error: null as unknown,
-    isFetching: false,
-    refetch: vi.fn(),
-  },
-  boundary: {
-    organizationId: 'org-1',
-    org: { organizationId: 'org-1', organizationName: 'Acme' },
-    isResolving: false,
-  },
-}));
+    boundary: {
+      organizationId: 'org-1',
+      org: { organizationId: 'org-1', organizationName: 'Acme' },
+      isResolving: false,
+    },
+  };
+});
 
 vi.mock('react-native', () => ({
   I18nManager: { isRTL: false },
@@ -47,6 +45,7 @@ vi.mock('@/components/organization/organization-boundary', () => ({
 vi.mock('@/components/query-error', () => ({ QueryError: 'QueryError' }));
 vi.mock('@/components/screen-header', () => ({ ScreenHeader: 'ScreenHeader' }));
 vi.mock('@/components/tab-screen', () => ({ TabScreenScrollView: 'TabScreenScrollView' }));
+vi.mock('@/components/ui/section-header', () => ({ SectionHeader: 'SectionHeader' }));
 vi.mock('@/components/empty-state', () => ({
   EmptyState: 'EmptyState',
   StateAction: 'StateAction',
@@ -68,6 +67,21 @@ vi.mock('@/lib/hooks/use-theme-colors', () => ({
 vi.mock('@/lib/hooks/use-org-modes-queries', () => ({ useOrgModes: () => harness.modesQuery }));
 vi.mock('@/lib/hooks/use-organization-queries', () => ({ useOrgBoundary: () => harness.boundary }));
 
+const CUSTOM_MODES: Record<string, unknown>[] = [
+  { id: 'mode-1', name: 'مراجعة الكود', slug: 'review', config: { description: '' } },
+  { id: 'mode-2', name: 'مراجعة الكود', slug: 'code-review', config: { description: '' } },
+];
+
+const BUILT_IN_LABELS = (
+  [
+    ['Architect', 'architect'],
+    ['Ask', 'ask'],
+    ['Code', 'code'],
+    ['Debug', 'debug'],
+    ['Orchestrator', 'orchestrator'],
+  ] as const
+).map(([name, slug]) => `${name}, ${slug}, ${i18n.t('organization.modes.statusDefault')}`);
+
 const mounted: RenderWithProvidersResult[] = [];
 
 async function renderScreen() {
@@ -85,6 +99,14 @@ function rowLabels(renderer: ReactTestRenderer): string[] {
     .map(node => node.props.accessibilityLabel as string);
 }
 
+beforeEach(() => {
+  harness.push.mockClear();
+  harness.modesQuery.data = { modes: CUSTOM_MODES };
+  harness.modesQuery.isPending = false;
+  harness.modesQuery.isError = false;
+  harness.modesQuery.error = null;
+});
+
 afterEach(() => {
   for (const view of mounted.splice(0)) {
     act(() => {
@@ -94,21 +116,72 @@ afterEach(() => {
 });
 
 describe('OrganizationModesScreen accessible names', () => {
-  it('names every row by its name and slug', async () => {
+  it('lists all built-in modes before the custom rows and names rows by name and slug', async () => {
     const renderer = await renderScreen();
 
     // The list body rendered, not the org boundary or an error view.
     expect(renderer.root.findByType('ScreenHeader').props.title).toBe(
       i18n.t('agentChat.modePicker.customModes')
     );
-    expect(rowLabels(renderer)).toEqual(['مراجعة الكود, review', 'مراجعة الكود, code-review']);
+    expect(rowLabels(renderer)).toEqual([
+      ...BUILT_IN_LABELS,
+      'مراجعة الكود, review',
+      'مراجعة الكود, code-review',
+    ]);
   });
 
-  it('keeps two rows with the same name distinct', async () => {
+  it('keeps two custom rows with the same name distinct', async () => {
+    const renderer = await renderScreen();
+
+    const customLabels = rowLabels(renderer).slice(BUILT_IN_LABELS.length);
+    expect(customLabels).toHaveLength(2);
+    expect(new Set(customLabels).size).toBe(2);
+  });
+
+  it('marks a stored built-in slug as overridden', async () => {
+    harness.modesQuery.data = {
+      modes: [
+        {
+          id: 'override-1',
+          name: 'Architect',
+          slug: 'architect',
+          config: { description: 'Custom plan' },
+        },
+      ],
+    };
     const renderer = await renderScreen();
 
     const labels = rowLabels(renderer);
-    expect(labels).toHaveLength(2);
-    expect(new Set(labels).size).toBe(2);
+    expect(labels[0]).toBe(
+      `Architect, architect, ${i18n.t('organization.modes.statusOverridden')}`
+    );
+    expect(labels.filter(label => label.startsWith('Architect,'))).toHaveLength(1);
+  });
+
+  it('keeps all built-ins and shows the custom empty state when nothing is stored', async () => {
+    harness.modesQuery.data = { modes: [] };
+    const renderer = await renderScreen();
+
+    expect(rowLabels(renderer)).toEqual(BUILT_IN_LABELS);
+    expect(renderer.root.findAllByType('EmptyState').length).toBeGreaterThan(0);
+  });
+
+  it('opens the form for a synthetic built-in mode id', async () => {
+    const renderer = await renderScreen();
+    const row = renderer.root
+      .findAllByType('Pressable')
+      .find(node => node.props.accessibilityLabel === BUILT_IN_LABELS[0]);
+    if (!row) {
+      throw new Error('the Architect row was not rendered');
+    }
+
+    act(() => {
+      (row.props.onPress as () => void)();
+    });
+
+    expect(harness.push).toHaveBeenCalledExactlyOnceWith({
+      pathname: '/(app)/(tabs)/(3_profile)/organization/mode-form',
+      params: { modeId: 'default-architect' },
+    });
   });
 });

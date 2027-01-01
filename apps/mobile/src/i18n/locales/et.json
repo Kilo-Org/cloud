@@ -1385,7 +1385,10 @@
       "cancelReasonBitbucketReviewerDisabled": "Koodiülevaataja oli Bitbucketi jaoks välja lülitatud, seega see ülevaatus tühistati. Lülita see uuesti sisse ja seejärel käivita ülevaatus uuesti.",
       "cancelReasonBitbucketPullRequestChanged": "Bitbucketi tõmbetaotlus muutus, seega see ülevaatus asendati.",
       "cancelReasonCancelled": "See ülevaatus tühistati.",
-      "cancelReasonInterrupted": "See ülevaatus katkestati."
+      "cancelReasonInterrupted": "See ülevaatus katkestati.",
+      "gitlabCredentialRejected": "GitLab lükkas ülevaatuse ettevalmistamisel ühendatud mandaadi tagasi.",
+      "selectAttempt": "Vali katse",
+      "attemptNumber": "Katse {{number}}"
     },
     "reviewMemory": {
       "title": "Ülevaatuste mälu",
@@ -1687,6 +1690,47 @@
       "disconnectTitle": "Kas katkestada Bitbucketi ühendus?",
       "disconnectMessage": "Kilo lõpetab selle organisatsiooni Bitbucketi tõmbetaotluste ülevaatamise. Saad igal ajal uuesti ühendada.",
       "disconnectFailed": "Bitbucketi ühendust ei õnnestunud katkestada. Proovi uuesti."
+    },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "Hallatavat veebikonksu ei õnnestunud automaatselt eemaldada; kustuta see GitLabis või sünkrooni veebikonksud uuesti.",
+      "followUp": "Paranda GitLabis juurdepääs või projektiseaded, vali need seejärel uuesti ja salvesta.",
+      "toast_other": "Koodiülevaataja on sisse lülitatud; {{count}} hoidlat lülitati välja. Vaata üksikasju allpool.",
+      "title_other": "Koodiülevaataja lubamisel lülitati välja {{count}} hoidlat",
+      "description_one": "Koodiülevaataja on lubatud sinu muude valitud hoidlate jaoks. Allolevat hoidlat ei õnnestunud seadistada ja see eemaldati sinu valikust:",
+      "description_other": "Koodiülevaataja on lubatud sinu muude valitud hoidlate jaoks. Allolevaid hoidlaid ei õnnestunud seadistada ja need eemaldati sinu valikust:",
+      "toast_one": "Koodiülevaataja on sisse lülitatud; {{count}} hoidla lülitati välja. Vaata üksikasju allpool.",
+      "title_one": "{{count}} hoidla lülitati välja Koodiülevaataja sisselülitamisel"
+    },
+    "compute": {
+      "description": "Vali masin, millel iga koodiülevaatus töötab. $t(organization.auditLog.detail.dataCollection.followSetting) kasutab ülevaatuse jaoks ettenähtud arvutusressurssi.",
+      "kiloDefaultDescription": "Ülevaatuste jaoks mõeldud arvutusressurss",
+      "rowTitle": "Arvutuseraldus",
+      "rowLabel": "Arvutusressurss: {{value}}",
+      "savedUnavailable": "Salvestatud arvutuseraldus pole saadaval. Vali Kilo vaikevalik või mõni muu valik.",
+      "loadFailed": "Arvutusressursside valikuid ei õnnestunud laadida.",
+      "reason": {
+        "kiloHosted": "Kilol majutatud konteineri suurused pole koodi ülevaatuste jaoks saadaval. Vali Kilo vaikevalik või BYOC-i arvutusressurss.",
+        "unsupportedProvider": "See arvutusressurssi pakkuja pole koodi ülevaatuste jaoks saadaval. Vali Kilo vaikevalik või toetatud BYOC-i arvutusressurss.",
+        "disabled": "Arvutusressursside valik pole selle organisatsiooni jaoks lubatud.",
+        "notOffered": "Seda arvutusressurssi enam ei pakuta."
+      }
+    },
+    "computeNotice": {
+      "fallbackTitle": "Valitud arvutusvõimsus pole saadaval",
+      "fallbackDefaultReason": "Valitud arvutusvõimsuse eraldus pole saadaval.",
+      "fallbackRunsOnDefault": "Koodiülevaatused töötavad Kilo vaikimisi arvutusvõimsusel.",
+      "byocTitle": "Koodiülevaatused kasutavad sinu pilvearvutusvõimsust",
+      "byocDescription": "Iga koodiülevaatus töötab arvutusvõimsusel {{compute}}. Sinu pilvepakkuja arveldab selle arvutusvõimsuse sinu kontole; Kilo krediidid katavad ainult mudelikasutuse.",
+      "errorTitle": "Pilveagendi hinnastus pole saadaval",
+      "errorDescription": "Koodiülevaatused kasutavad pilveagente. Selle konto arvutusvõimsuse arveldust ei õnnestunud kinnitada.",
+      "policyTitle": "Koodiülevaatuse arvutusvõimsus",
+      "policyIncluded": "Sisaldub",
+      "policyRollout": "Tasu pole (kasutuselevõtt)",
+      "policyUnavailable": "Koodi ülevaatamiseks pole saadaval",
+      "paidTitle": "Koodiülevaatused kasutavad tasulisi pilveagente",
+      "paidDescription": "Iga koodiülevaatus kasutab pilveagendi arvutusvõimsust, mis on tasuline ressurss.",
+      "paidUsage": "Arvutusvõimsuse kasutus: {{rate}}. Arvutusvõimsuse kulud võetakse sinu Kilo krediitidest, mudelikasutusest eraldi.",
+      "priceUnavailable": "Hind pole saadaval"
     }
   },
   "securityAgent": {
@@ -2452,7 +2496,10 @@
       "eligibilityLimitedTitle": "Tasuta mudelid saadaval",
       "eligibilityLimitedDescription": "Sinu saldo on {{balance}}. Cloud Agent vajab kõigi mudelite kasutamiseks vähemalt {{minimum}}; tasuta ja oma võtmega mudelid jäävad saadaval.",
       "limitedAccessModelBlocked": "Valitud mudel vajab krediiti. Alustamiseks vali tasuta või BYOK-mudel.",
-      "limitedAccessPinnedModelBlocked": "See agent kasutab tasulist mudelit. Alustamiseks vali tasuta või BYOK-mudel või mõni teine agent."
+      "limitedAccessPinnedModelBlocked": "See agent kasutab tasulist mudelit. Alustamiseks vali tasuta või BYOK-mudel või mõni teine agent.",
+      "githubIdentityHintBody": "Kinnita enda nimel, mitte Kilo botina.",
+      "githubIdentityHintConnect": "Seadista identiteet",
+      "githubIdentityHintDismiss": "Sulge identiteedivihje"
     },
     "environment": {
       "loadingEnvironments": "Keskkondade laadimine",
@@ -3933,7 +3980,15 @@
         "mcp": "Kasuta MCP-d",
         "read": "Loe faile"
       },
-      "whenToUseLabel": "Millal seda režiimi kasutada"
+      "whenToUseLabel": "Millal seda režiimi kasutada",
+      "builtInLockedHint": "Sisseehitatud režiimid säilitavad oma nime ja identifikaatori.",
+      "builtInSection": "Sisseehitatud režiimid",
+      "customSection": "Kohandatud organisatsiooni režiimid",
+      "revertAction": "Taasta vaikeväärtus",
+      "revertMessage": "Sisseehitatud seaded taastuvad kõigile selles organisatsioonis. Kohandatud marsruut säilitatakse.",
+      "revertTitle": "Kas taastada see režiim?",
+      "statusDefault": "Sisseehitatud vaikimisi",
+      "statusOverridden": "Üle kirjutatud"
     },
     "groups": {
       "create": "Uus grupp",
@@ -5081,7 +5136,8 @@
     "metadataFailureProvider": "pakkuja viga",
     "metadataFailureTool": "tööriista viga",
     "metadataStopped": "Viimane voor peatati",
-    "metadataFailureOther": "täpsustamata viga"
+    "metadataFailureOther": "täpsustamata viga",
+    "capped": "Kuvatakse kõige hiljutisemad ülevaated."
   },
   "systemSearch": {
     "couldNotOpenResult": "Otsingutulemust ei õnnestunud avada"
@@ -5247,6 +5303,7 @@
     "triggers": {
       "title": "Päästikud ja veebihaagid",
       "subtitle": "Automatiseeri Cloud Agent käivitused veebihaagi kutse või ajakava kaudu.",
+      "capped": "Kuvatakse kõige hiljutisemad päästikud.",
       "new": "Uus päästik",
       "create": "Loo päästik",
       "emptyTitle": "Päästikuid veel pole",
@@ -5327,7 +5384,28 @@
       },
       "skipIfRunning": "Jäta vahele, kui eelmine käivitus on veel pooleli",
       "skipIfRunningDescriptionWebhook": "Veebihaagi taotlused kinnitatakse ja jäetakse vahele, kui käivitus on pooleli.",
-      "skipIfRunningDescriptionScheduled": "Ajakavalised käivitused jäetakse vahele, kuni praegune käivitus lõpeb."
+      "skipIfRunningDescriptionScheduled": "Ajakavalised käivitused jäetakse vahele, kuni praegune käivitus lõpeb.",
+      "sandboxHelp": "Automaatne kasutab sinu Cloud Agenti hoidla ja organisatsiooni vaikeväärtusi. Liivakasti valik võib mõjutada arvutusressursside tasusid.",
+      "sandboxLoading": "Liivakasti valikute laadimine...",
+      "sandboxLoadFailed": "Liivakasti valikuid ei õnnestunud laadida. Proovi liivakasti muutmiseks uuesti või vali Automaatne.",
+      "sandboxUnavailableSaved": "Salvestatud liivakasti enam ei pakuta. See jääb alles, kui sa ei vali teist liivakasti või valikut Automaatne.",
+      "sandboxUnavailableSelected": "Valitud liivakast pole saadaval. Vali teine liivakast või Automaatne.",
+      "sandboxRetry": "Proovi liivakasti valikuid uuesti",
+      "sandboxDedicatedLegacy": "Spetsiaalne standard (pärand)",
+      "sandboxUnavailableSuffix": "(pole saadaval)"
+    },
+    "environments": {
+      "title": "Cloud Agent keskkonnad",
+      "subtitle": "Halda hoidla keskkondi Cloud Agent seansside jaoks.",
+      "new": "Uus keskkond",
+      "create": "Loo keskkond",
+      "editA11y": "Muuda {{name}}",
+      "deleteA11y": "Kustuta {{name}}",
+      "emptyTitle": "Keskkondi veel pole",
+      "emptyDescription": "Loo keskkond, et taaskasutada seadistust, muutujaid ja saladusi Cloud Agent seansside lõikes.",
+      "deleteMessage": "Cloud Agent seansid ei kasuta enam {{name}}. Seda ei saa tagasi võtta.",
+      "webTitle": "Keskkonna redaktor",
+      "webDescription": "Loo ja muuda keskkondi Cloud Agent seadetes veebis."
     }
   },
   "sessionShare": {
@@ -5456,7 +5534,28 @@
     "autoRoutingModeDescription": "Vali parim täpsus dollari kohta, parim täpsus või soodsaim, või päranda iga liikme režiim.",
     "customRoutersTitle": "Kohandatud marsruutijad",
     "customRoutersDescription": "Suuna päringud sinu valitud mudelite kogumile, koos kirje oleku ja võrdlustesti edenemisega.",
-    "openAutoRouting": "Ava automaatne marsruutimine"
+    "openAutoRouting": "Ava automaatne marsruutimine",
+    "enableNewModels": "Luba uued mudelid vaikimisi",
+    "enableNewModelsNote": "Liikmed saavad uusi mudeleid kasutada kohe, kui lubatud teenusepakkuja need pakub.",
+    "disableNewModelsNote": "Uued mudelid jäävad välja lülitatuks, kuni administraator need vahekaardil Mudelid sisse lülitab. Iga uus mudel lisatakse auditi logisse.",
+    "newModelsAutoTierRefusal": "Enne uute mudelite vaikimisi väljalülitamist asenda iga marsruudina või varuvariandina kasutatav organisatsiooni automaatne tase.",
+    "providersFilteredEmpty": "Nende filtritega ei vasta ükski teenusepakkuja.",
+    "providerFiltersTitle": "Teenusepakkujate filtrid",
+    "providerFiltersOpen": "Filtrid",
+    "providerFilterNoTraining": "Treeninguta",
+    "providerFilterZdr": "Andmete säilitamine puudub (ZDR)",
+    "providerFilterReported": "Teatatud",
+    "providerFilterNotGuaranteed": "Pole tagatud",
+    "providerFilterLocation": "Peakorter",
+    "providerFilterLocationEmpty": "Peakorteri teave pole saadaval.",
+    "providerFilterChipNoTraining": "Treeninguta: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "Asukoht: {{value}}",
+    "providerFilterRemove": "Eemalda {{filter}}",
+    "providerMetadataError": "Teenusepakkuja üksikasju ei õnnestunud laadida.",
+    "providerMetadataErrorDescription": "Poliitikamärkide ja peakorteri filtrite nägemiseks proovi uuesti.",
+    "providerBadgeSafetyOnly": "Ainult ohutus",
+    "providerBadgeByokRequired": "Nõuab BYOK-i"
   },
   "settingsSearch": {
     "placeholder": "Eelistuste otsing",
@@ -5489,7 +5588,14 @@
     "billingDateRenewsAt": "Uueneb",
     "attentionPastDue": "Makse tuleb taastada enne {{date}}.",
     "attentionPendingCancellation": "Juurdepääs jääb aktiivseks kuni {{date}}.",
-    "staleRefresh": "Koodimisplaane ei õnnestunud värskendada."
+    "staleRefresh": "Koodimisplaane ei õnnestunud värskendada.",
+    "cancelDialogTitle": "Kas tühistada {{plan}}?",
+    "cancelDialogMessage": "Teie {{plan}} tellimus jääb aktiivseks kuni {{date}}. Sellest hetkest lõpeb arveldamine, Kilo kustutab paigaldatud {{provider}} võtme, kui te pole seda asendanud, ja tühistab selle tellimuse jaoks väljastatud mandaadi.",
+    "cancelAtPeriodEnd": "Tühista perioodi lõpus",
+    "keepSubscription": "Jäta tellimus",
+    "cancelled": "Koodimisplaani tellimus tühistatakse perioodi lõpus",
+    "detailEmptyTitle": "Tellimust ei leitud",
+    "detailEmptyDescription": "See koodimisplaani tellimus ei ole enam saadaval."
   },
   "ssh": {
     "title": "SSH",
@@ -5865,7 +5971,9 @@
     "allOptions": "Vaata kõiki paigaldusvalikuid"
   },
   "personalRequestLogs": {
+    "loadErrorMessage": "Päringulogisid ei õnnestunud laadida.",
     "entrySubtitle": "Sinu isiklikud värava päringud",
+    "loadErrorTitle": "Päringulogisid ei õnnestunud laadida",
     "permissionDenied": "Sul pole õigust oma päringulogisid lugeda.",
     "detailTitle": "Päringu üksikasjad",
     "detail": {
@@ -5875,7 +5983,6 @@
       "userAgent": "Kasutajaagent",
       "timestamp": "Ajatempel",
       "requestId": "Päringu ID"
-    },
-    "loadErrorTitle": "Päringulogisid ei õnnestunud laadida"
+    }
   }
 }

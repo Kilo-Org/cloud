@@ -11,6 +11,7 @@ import { enqueueUserDeletionTargets } from '@/lib/user/deletion-queue/deletion-e
 import type { DeletionHandlerContext } from '@/lib/user/deletion-queue/deletion-types';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { sendAccountDeletionCompletedEmail } from '@kilocode/web-shared/lib/email';
+import { USER_DELETION_STOP_STARTING_RESERVE_MS } from '@kilocode/web-shared/lib/user/deletion-queue/deletion-constants';
 import { handleCompletionEmail } from '@/lib/user/deletion-queue/handlers/completion-email';
 
 jest.mock('@kilocode/web-shared/lib/email', () => ({
@@ -137,6 +138,29 @@ describe('handleCompletionEmail', () => {
     });
     expect(sendCompletionEmail).not.toHaveBeenCalled();
     await expect(loadProgress(request.id)).resolves.toEqual({});
+  });
+
+  it('keeps the full provider timeout when remaining time is at the stop-starting reserve boundary', async () => {
+    const { request, step, context } = await setupCompletionRequest();
+    let remainingCalls = 0;
+    context.remainingMs = () =>
+      remainingCalls++ === 0
+        ? USER_DELETION_STOP_STARTING_RESERVE_MS
+        : USER_DELETION_STOP_STARTING_RESERVE_MS - 50;
+    sendCompletionEmail.mockImplementationOnce(() => {
+      // Exercises the real Promise.race timer after Postgres-backed saveProgress completes.
+      const { promise, resolve } = Promise.withResolvers<{ sent: true }>();
+      setTimeout(() => resolve({ sent: true }), 100);
+      return promise;
+    });
+
+    await expect(handleCompletionEmail({ request, step, context })).resolves.toEqual({
+      kind: 'succeeded',
+      progress: {
+        completion_email_state: UserDeletionCompletionEmailState.Sent,
+      },
+    });
+    expect(sendCompletionEmail).toHaveBeenCalledTimes(1);
   });
 });
 

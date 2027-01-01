@@ -1,13 +1,23 @@
 import { hashKey, type QueryKey, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useCallback } from 'react';
 
-import { rememberUserSessionTitle } from '@/components/agents/session-detail-rename-state';
+import {
+  forgetPendingUserSessionTitle,
+  rememberPendingUserSessionTitle,
+  rememberUserSessionTitle,
+} from '@/components/agents/session-detail-rename-state';
 import { i18n } from '@/i18n';
 import { invalidateAgentSessionQueries } from '@/lib/agent-session-cache';
 import { applyActiveSessionTitle, type CachedActiveSessionsData } from '@/lib/active-sessions-live';
 import { announcingToast } from '@/lib/a11y/announcing-toast';
-import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
-import { isSignOutActive } from '@/lib/auth/sign-out-state';
+import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
+import {
+  assertCurrentMutationEpoch,
+  getMutationEpoch,
+  isCurrentMutationEpoch,
+  recordMutationEpoch,
+  withMutationAuthFence,
+} from '@/lib/hooks/mutation-auth-fence';
 import {
   isLatestMutationGeneration,
   nextMutationGeneration,
@@ -24,32 +34,6 @@ import { useTRPC } from '@/lib/trpc';
 import { readTrpcErrorField } from '@/lib/trpc-error';
 
 type SessionsListSnapshot = [QueryKey, SessionsListData | undefined][];
-
-// Keep the epoch beside the original variables, never in the mutation input.
-// Weak keys survive a hook render without retaining completed operations.
-const operationEpochs = new WeakMap<object, number>();
-
-function isCurrentOperation(epoch: number | undefined): epoch is number {
-  return epoch !== undefined && isCurrentAuthEpoch(epoch) && !isSignOutActive();
-}
-
-function assertCurrentOperation(epoch: number | undefined): asserts epoch is number {
-  if (!isCurrentOperation(epoch)) {
-    throw new Error('Session operation belongs to an inactive account');
-  }
-}
-
-// Fence both outcomes before MutationCache can run global auth callbacks.
-async function settleCurrentOperation<T>(epoch: number, operation: Promise<T>): Promise<T> {
-  try {
-    const result = await operation;
-    assertCurrentOperation(epoch);
-    return result;
-  } catch (error) {
-    assertCurrentOperation(epoch);
-    throw error;
-  }
-}
 
 // NOT_FOUND means the session is already gone (deleted on another device, or
 // a stale row the user deleted twice). The delete reached its goal, so it
@@ -75,13 +59,15 @@ export function useSessionMutations() {
   const listKey = trpc.cliSessionsV2.list.infiniteQueryKey();
   const activeListFilter = trpc.activeSessions.list.pathFilter();
 
-  const invalidateSessions = (epoch: number | undefined) => {
-    if (!isCurrentOperation(epoch)) {
+  const invalidateSessions = (epoch: number | undefined, scope: 'full' | 'search' = 'full') => {
+    if (!isCurrentMutationEpoch(epoch)) {
       return;
     }
     scheduleCacheMaintenance(() => {
-      if (isCurrentOperation(epoch)) {
-        void invalidateAgentSessionQueries(queryClient, trpc);
+      if (isCurrentMutationEpoch(epoch)) {
+        void (scope === 'search'
+          ? invalidateAgentSessionQueries(queryClient, trpc, { scope })
+          : invalidateAgentSessionQueries(queryClient, trpc));
       }
     });
   };
@@ -90,25 +76,25 @@ export function useSessionMutations() {
     update: (data: SessionsListData) => SessionsListData,
     epoch: number | undefined
   ): Promise<{ previous: SessionsListSnapshot; generation: number; epoch: number }> => {
-    assertCurrentOperation(epoch);
+    assertCurrentMutationEpoch(epoch);
     await queryClient.cancelQueries({ queryKey: listKey });
-    assertCurrentOperation(epoch);
+    assertCurrentMutationEpoch(epoch);
     const generation = nextMutationGeneration(hashKey(listKey));
     const previous = queryClient.getQueriesData<SessionsListData>({ queryKey: listKey });
     queryClient.setQueriesData<SessionsListData>({ queryKey: listKey }, old =>
-      old && isCurrentOperation(epoch) ? update(old) : old
+      old && isCurrentMutationEpoch(epoch) ? update(old) : old
     );
     return { previous, generation, epoch };
   };
 
   /** Retitle every cached tray without changing its context or cache envelope. */
   const snapshotAndUpdateActive = async (sessionId: string, title: string, epoch: number) => {
-    assertCurrentOperation(epoch);
+    assertCurrentMutationEpoch(epoch);
     await queryClient.cancelQueries(activeListFilter);
-    assertCurrentOperation(epoch);
+    assertCurrentMutationEpoch(epoch);
     const previousActive = queryClient.getQueriesData<CachedActiveSessionsData>(activeListFilter);
     queryClient.setQueriesData<CachedActiveSessionsData>(activeListFilter, old =>
-      old && isCurrentOperation(epoch)
+      old && isCurrentMutationEpoch(epoch)
         ? { sessions: applyActiveSessionTitle(old.sessions, sessionId, title) }
         : old
     );
@@ -117,7 +103,7 @@ export function useSessionMutations() {
 
   const rollback = (previous: [QueryKey, unknown][] | undefined, epoch: number) => {
     for (const [key, data] of previous ?? []) {
-      if (!isCurrentOperation(epoch)) {
+      if (!isCurrentMutationEpoch(epoch)) {
         return;
       }
       queryClient.setQueryData(key, data);
@@ -128,12 +114,12 @@ export function useSessionMutations() {
     onMutate: async input => {
       const snapshot = await snapshotAndUpdate(
         data => removeStoredSession(data, input.session_id),
-        operationEpochs.get(input)
+        getMutationEpoch(input)
       );
       return snapshot;
     },
     onError: (error, input, context) => {
-      if (!isCurrentOperation(operationEpochs.get(input))) {
+      if (!isCurrentMutationEpoch(getMutationEpoch(input))) {
         return;
       }
       if (context && isLatestMutationGeneration(hashKey(listKey), context.generation)) {
@@ -142,27 +128,21 @@ export function useSessionMutations() {
       onError(error);
     },
     onSettled: (_data, _error, input) => {
-      invalidateSessions(operationEpochs.get(input));
+      invalidateSessions(getMutationEpoch(input));
     },
   });
   const deleteSessionMutation = useMutation({
     ...deleteOptions,
-    mutationFn: async (input, context) => {
-      const epoch = operationEpochs.get(input);
-      assertCurrentOperation(epoch);
-      if (!deleteOptions.mutationFn) {
-        throw new Error('No mutationFn found');
-      }
-      const result = await settleCurrentOperation(
-        epoch,
-        treatMissingAsDeleted(deleteOptions.mutationFn(input, context), {
-          success: true,
-          session_id: input.session_id,
-          cleanup: 'pending' as const,
-        })
-      );
-      return result;
-    },
+    mutationFn: (input, context) =>
+      withMutationAuthFence(input, context, {
+        mutationFn: deleteOptions.mutationFn,
+        transform: operation =>
+          treatMissingAsDeleted(operation, {
+            success: true,
+            session_id: input.session_id,
+            cleanup: 'pending' as const,
+          }),
+      }),
   });
 
   const renameOptions = trpc.cliSessionsV2.rename.mutationOptions({
@@ -173,7 +153,7 @@ export function useSessionMutations() {
             ...session,
             title: input.title,
           })),
-        operationEpochs.get(input)
+        getMutationEpoch(input)
       );
       const previousActive = await snapshotAndUpdateActive(
         input.session_id,
@@ -183,7 +163,7 @@ export function useSessionMutations() {
       return { ...snapshot, previousActive };
     },
     onError: (error, input, context) => {
-      if (!isCurrentOperation(operationEpochs.get(input))) {
+      if (!isCurrentMutationEpoch(getMutationEpoch(input))) {
         return;
       }
       if (context && isLatestMutationGeneration(hashKey(listKey), context.generation)) {
@@ -193,20 +173,13 @@ export function useSessionMutations() {
       onError(error);
     },
     onSettled: (_data, _error, input) => {
-      invalidateSessions(operationEpochs.get(input));
+      invalidateSessions(getMutationEpoch(input), 'search');
     },
   });
   const renameSessionMutation = useMutation({
     ...renameOptions,
-    mutationFn: async (input, context) => {
-      const epoch = operationEpochs.get(input);
-      assertCurrentOperation(epoch);
-      if (!renameOptions.mutationFn) {
-        throw new Error('No mutationFn found');
-      }
-      const result = await settleCurrentOperation(epoch, renameOptions.mutationFn(input, context));
-      return result;
-    },
+    mutationFn: (input, context) =>
+      withMutationAuthFence(input, context, { mutationFn: renameOptions.mutationFn }),
   });
 
   // The mutation result object is rebuilt every render, so depend on the
@@ -221,15 +194,26 @@ export function useSessionMutations() {
     async (sessionId: string, title: string) => {
       const epoch = currentAuthEpoch();
       const input = { session_id: sessionId, title };
-      // Record the user's own title before the write so the render paths never
-      // hide it as the backend's unnamed placeholder (the rename API accepts any
-      // nonblank title, including one that looks like the placeholder).
-      rememberUserSessionTitle(sessionId, title);
-      operationEpochs.set(input, epoch);
+      recordMutationEpoch(input, epoch);
       await chainSave(sessionId, async () => {
-        assertCurrentOperation(epoch);
-        await renameSessionMutationAsync(input);
-        assertCurrentOperation(epoch);
+        assertCurrentMutationEpoch(epoch);
+        // Keep a placeholder-shaped title visible over the optimistic cache
+        // update while the request is in flight, without persisting it.
+        rememberPendingUserSessionTitle(sessionId, title);
+        try {
+          await renameSessionMutationAsync(input);
+          assertCurrentMutationEpoch(epoch);
+          // Record the user's own title once the write is confirmed so the
+          // render paths never hide it as the backend's unnamed placeholder
+          // (the rename API accepts any nonblank title, including one that
+          // looks like the placeholder). Recording only after success keeps
+          // rejected attempts out of the durable store, while the epoch check
+          // prevents a stale success from repopulating titles after an account
+          // boundary.
+          rememberUserSessionTitle(sessionId, title);
+        } finally {
+          forgetPendingUserSessionTitle(sessionId, title);
+        }
       });
     },
     [renameSessionMutationAsync]
@@ -239,14 +223,14 @@ export function useSessionMutations() {
     (sessionId: string, onDeleted?: () => void) => {
       const epoch = currentAuthEpoch();
       const input = { session_id: sessionId };
-      operationEpochs.set(input, epoch);
+      recordMutationEpoch(input, epoch);
       void (async () => {
         try {
           await chainSave(sessionId, async () => {
-            assertCurrentOperation(epoch);
+            assertCurrentMutationEpoch(epoch);
             await deleteSessionAsync(input);
           });
-          assertCurrentOperation(epoch);
+          assertCurrentMutationEpoch(epoch);
           announcingToast.success(i18n.t('agents.sessionRow.sessionDeleted'));
           onDeleted?.();
         } catch {

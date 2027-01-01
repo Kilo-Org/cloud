@@ -233,6 +233,47 @@ describe('organization groups named-permission administration', () => {
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });
   });
 
+  it('rejects stale expectedPolicyRevision on named policy updates without mutating state', async () => {
+    const { organizationId, admin } = await fixture();
+    const created = await admin.create({
+      organizationId,
+      kind: 'agent_permissions',
+      name: 'Revisioned agent',
+      document: agentDoc,
+    });
+    const updated = await admin.update({
+      organizationId,
+      policyId: created.result.id,
+      name: 'Revisioned agent renamed',
+      expectedPolicyRevision: created.policyRevision,
+    });
+    expect(updated.result.name).toBe('Revisioned agent renamed');
+    const beforeRevision = await revision(organizationId);
+    const beforeAudit = await auditCount(organizationId);
+
+    await expect(
+      admin.update({
+        organizationId,
+        policyId: created.result.id,
+        name: 'Stale rename',
+        expectedPolicyRevision: created.policyRevision,
+      })
+    ).rejects.toMatchObject({ code: 'CONFLICT' });
+    await expect(
+      admin.update({
+        organizationId,
+        policyId: created.result.id,
+        name: 'Invalid revision',
+        expectedPolicyRevision: -1,
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+
+    const detail = await admin.get({ organizationId, policyId: created.result.id });
+    expect(detail.policy).toMatchObject({ name: 'Revisioned agent renamed' });
+    expect(await revision(organizationId)).toBe(beforeRevision);
+    expect(await auditCount(organizationId)).toBe(beforeAudit);
+  });
+
   it('commits v2 Group drafts and rolls back shared edits on failure', async () => {
     const { caller, organizationId, admin } = await fixture();
     const groups = caller.organizations.groups;

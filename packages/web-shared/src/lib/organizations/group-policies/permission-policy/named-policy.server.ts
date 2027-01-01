@@ -82,6 +82,7 @@ const editSchema = z.strictObject({
   name: nameSchema.optional(),
   document: z.unknown().optional(),
   restrictToOrganization: z.boolean().optional(),
+  expectedPolicyRevision: z.number().int().min(0).optional(),
 });
 const clientConfigurationKeys = EffectiveNamedClientConfigurationSchema.keyof().options;
 
@@ -897,16 +898,26 @@ async function writeNamedPolicy(
     name?: string;
     document?: unknown;
     restrictToOrganization?: boolean;
+    expectedPolicyRevision?: number;
   }
 ) {
   const existing = await getPolicy(tx, organizationId, policyId);
-  const { name, document, restrictToOrganization } = parse(
+  const { name, document, restrictToOrganization, expectedPolicyRevision } = parse(
     editSchema,
     input,
     'Invalid named policy edit.'
   );
   if (name === undefined && document === undefined && restrictToOrganization === undefined) {
     throw new TRPCError({ code: 'BAD_REQUEST', message: 'No named policy changes supplied.' });
+  }
+  if (
+    expectedPolicyRevision !== undefined &&
+    (await getRevision(tx, organizationId)) !== expectedPolicyRevision
+  ) {
+    throw new TRPCError({
+      code: 'CONFLICT',
+      message: 'This policy was updated since you opened it. Reload and try again.',
+    });
   }
   if (name !== undefined) await assertNameAvailable(tx, organizationId, name, policyId);
   if (

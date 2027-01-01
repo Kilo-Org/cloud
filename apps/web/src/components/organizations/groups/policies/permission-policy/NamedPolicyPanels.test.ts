@@ -369,6 +369,7 @@ describe('NamedPolicyEditorPanel save invalidation', () => {
               activeSchemaVersion: 2,
               organizationLocksEnabled: false,
               writesEnabled: true,
+              policyRevision: 3,
               policy: policies.find(policy => (policy as { id?: string }).id === policyId),
             },
           }
@@ -421,6 +422,7 @@ describe('NamedPolicyEditorPanel save invalidation', () => {
       policyId: 'policy-id',
       name: 'Client configuration',
       document: {},
+      expectedPolicyRevision: 3,
     });
     expect(invalidateQueries).toHaveBeenCalledWith({ queryKey: ['list'] });
     expect(mockToastSuccess).toHaveBeenCalledWith('Policy saved.');
@@ -445,6 +447,75 @@ describe('NamedPolicyEditorPanel save invalidation', () => {
     expect(invalidateQueries).toHaveBeenCalledWith({ queryKey: ['list'] });
     expect(mockToastSuccess).toHaveBeenCalledWith('Policy saved.');
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('submits the revision captured when the editor opened after a background refresh', async () => {
+    let policyRevision = 3;
+    mockUseQuery.mockImplementation(() => ({
+      data: {
+        activeSchemaVersion: 2,
+        organizationLocksEnabled: false,
+        writesEnabled: true,
+        policyRevision,
+        policy: existingPolicy,
+      },
+    }));
+    const dom = installDom();
+    const entry: { root?: Root; cleanup: () => void } = {
+      cleanup: () => {
+        if (entry.root) act(() => entry.root?.unmount());
+        dom.cleanup();
+      },
+    };
+    mounted = entry;
+    const onClose = jest.fn();
+    const element = createElement(NamedPolicyEditorPanel, {
+      organizationId: 'organization-id',
+      policyId: 'policy-id',
+      defaultKind: 'client_configuration',
+      onClose,
+    });
+    act(() => {
+      entry.root = createRoot(dom.container);
+      entry.root.render(element);
+    });
+    policyRevision = 4;
+    act(() => {
+      entry.root?.render(element);
+    });
+
+    await clickAndFlush(button(dom.container, 'Save changes'));
+
+    expect(mutates[mutates.length - 1]).toHaveBeenCalledWith({
+      organizationId: 'organization-id',
+      policyId: 'policy-id',
+      name: 'Client configuration',
+      document: {},
+      expectedPolicyRevision: 3,
+    });
+  });
+
+  it('surfaces a conflict error without toasting, closing, or invalidating', async () => {
+    const conflict = Object.assign(
+      new Error('This policy was updated since you opened it. Reload and try again.'),
+      { code: 'CONFLICT' }
+    );
+    mutationError = conflict;
+    const invalidateQueries = jest.fn();
+    mockUseQueryClient.mockReturnValue({ invalidateQueries });
+    const onClose = jest.fn();
+    const container = mountPanel({
+      policyId: 'policy-id',
+      policies: [existingPolicy],
+      onClose,
+    });
+
+    await clickAndFlush(button(container, 'Save changes'));
+
+    expect(container.querySelector('[role="alert"]')?.textContent).toBe(conflict.message);
+    expect(invalidateQueries).not.toHaveBeenCalled();
+    expect(mockToastSuccess).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
   });
 
   it('shows the mutation error without toasting, closing, or invalidating', async () => {

@@ -306,6 +306,11 @@ interface CachedStaticPrefix {
 }
 
 const staticPrefixCache = new Map<readonly StoredMessage[], CachedStaticPrefix>();
+const EMPTY_STATIC_PREFIX: CachedStaticPrefix = {
+  expiresAt: 0,
+  imageState: undefined,
+  items: [],
+};
 
 const sweepExpiredCacheEntries = <Key, Value extends { expiresAt: number }>(
   cache: Map<Key, Value>,
@@ -350,6 +355,9 @@ const getStaticPrefix = (
   }
   if (cached !== undefined) {
     staticPrefixCache.delete(messages);
+  }
+  if (messages.length === 0) {
+    return EMPTY_STATIC_PREFIX;
   }
 
   const items: GroupedConversationItem[] = [];

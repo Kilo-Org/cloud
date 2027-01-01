@@ -1416,6 +1416,33 @@ describe('conversation item memoization', () => {
     expect(firstStatic.reads()).toBeGreaterThan(readsAfterFirst);
   });
 
+  it('does not evict cached prefixes when mapping empty histories', () => {
+    const message: StoredMessage = {
+      info: assistantInfo('msg-empty-bound', { time: { completed: 2100, created: 2000 } }),
+      parts: [
+        {
+          id: 'p-empty-bound',
+          messageID: 'msg-empty-bound',
+          sessionID: 'ses-1',
+          text: 'kept',
+          type: 'text',
+        },
+      ],
+    };
+    const countedStatic = countArrayReads([message]);
+    const initial = toAgentConversationItemList(countedStatic.messages);
+    const readsAfterFirst = countedStatic.reads();
+    expect(readsAfterFirst).toBeGreaterThan(0);
+
+    for (let index = 0; index < AGENT_CONVERSATION_CACHE_MAX_ENTRIES + 1; index += 1) {
+      expect(toAgentConversationItemList([])).toHaveLength(0);
+    }
+
+    const after = toAgentConversationItemList(countedStatic.messages);
+    expect(countedStatic.reads()).toBe(readsAfterFirst);
+    expect(after.at(0)).toBe(initial.at(0));
+  });
+
   it('does not traverse cached static history when an unrelated image changes', () => {
     const message = completedToolMessage('msg-static-unrelated', ['p-static-tool']);
     const countedStatic = countArrayReads([message]);

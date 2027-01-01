@@ -40,7 +40,7 @@ import {
   type RouteRecord,
 } from './routes.js';
 import type { WorkspaceProcesses } from './workspace-processes.js';
-import type { Platform } from './platform.js';
+import type { Platform, WorkspaceArtifactOrphanSnapshot } from './platform.js';
 import { type WorkspaceLeaseState } from './workspace-lease.js';
 import {
   factoryWorkspaceStopAt,
@@ -673,7 +673,8 @@ async function alarmCandidates(
   db: AlarmDatabase,
   owners: SandboxAlarmOwners,
   state: AllocationState,
-  prefetchedDeadline?: PrefetchedProviderDeadline
+  prefetchedDeadline?: PrefetchedProviderDeadline,
+  prefetchedOrphanSnapshot?: WorkspaceArtifactOrphanSnapshot
 ): Promise<AlarmCandidate<SandboxAlarmObligation>[]> {
   // The one alarm is the earliest of the allocation timers and the route
   // preparation deadlines, so a hung wrapper's route cannot outlive its
@@ -833,7 +834,7 @@ async function alarmCandidates(
     },
     {
       obligations: [SANDBOX_ALARM_OBLIGATIONS.workspaceArtifactSweep],
-      at: nextWorkspaceArtifactOrphanSweepAt(platform, owners),
+      at: nextWorkspaceArtifactOrphanSweepAt(platform, owners, prefetchedOrphanSnapshot),
     },
     {
       // A dispatch in flight enforces its own deadline; backing off avoids a tight alarm loop
@@ -864,10 +865,19 @@ async function maintenanceAlarmAt(
   state: AllocationState,
   backoff: SandboxAlarmBackoff,
   now = Date.now(),
-  prefetchedDeadline?: PrefetchedProviderDeadline
+  prefetchedDeadline?: PrefetchedProviderDeadline,
+  prefetchedOrphanSnapshot?: WorkspaceArtifactOrphanSnapshot
 ): Promise<number | null> {
   return nextAlarmAfterFailure(
-    await alarmCandidates(platform, storage, db, owners, state, prefetchedDeadline),
+    await alarmCandidates(
+      platform,
+      storage,
+      db,
+      owners,
+      state,
+      prefetchedDeadline,
+      prefetchedOrphanSnapshot
+    ),
     backoff,
     now
   );
@@ -881,7 +891,8 @@ export async function armSandboxAlarm(
   owners: SandboxAlarmOwners,
   backoff: SandboxAlarmBackoff,
   state: AllocationState,
-  prefetchedDeadline?: PrefetchedProviderDeadline
+  prefetchedDeadline?: PrefetchedProviderDeadline,
+  prefetchedOrphanSnapshot?: WorkspaceArtifactOrphanSnapshot
 ): Promise<void> {
   const now = Date.now();
   pruneExpiredBackoff(backoff, now);
@@ -893,7 +904,8 @@ export async function armSandboxAlarm(
     state,
     backoff,
     now,
-    prefetchedDeadline
+    prefetchedDeadline,
+    prefetchedOrphanSnapshot
   );
   const target = firstAlarmAt(maintenanceAt, owners.status.alarmAt());
   // The runtime clamps a scheduled past instant to now. Clamp the computed

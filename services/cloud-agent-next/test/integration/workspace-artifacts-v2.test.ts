@@ -1071,6 +1071,64 @@ describe('workspace artifact index', () => {
     ).toBe('ok');
   });
 
+  it('keeps durable quota totals across index recreation and clearing', async () => {
+    const sandboxId = `artifacts_${crypto.randomUUID()}`;
+    const stub = newSandbox(sandboxId);
+    const who = identity(sandboxId);
+    await setAllocation(stub, {
+      state: 'connected',
+      allocationId: 'allocation-1',
+      wrapperId: 'wrapper-1',
+    });
+
+    const first = await stub.reserveWorkspaceArtifactUpload(who, {
+      relativePath: 'first.txt',
+      sizeBytes: 4,
+    });
+    if (first.status !== 'ok') throw new Error('reserve failed');
+    expect(
+      await stub.commitWorkspaceArtifact(who, {
+        relativePath: 'first.txt',
+        objectKey: first.objectKey,
+        contentHash: HASH_A,
+        sizeBytes: 4,
+        contentType: 'text/plain',
+      })
+    ).toEqual({ status: 'committed', revision: 1 });
+    expect(
+      await runInDurableObject(stub, (_instance, state) =>
+        state.storage.kv.get('workspace_artifacts_totals')
+      )
+    ).toEqual({ count: 1, bytes: 4 });
+
+    const recreated = await runInDurableObject(stub, (_instance, state) => {
+      const db = drizzle(state.storage, { logger: false });
+      const index = createWorkspaceArtifactIndex({ db, storage: state.storage, sandboxId });
+      const reserved = index.reserve({ relativePath: 'second.txt', sizeBytes: 6 });
+      if (reserved.status !== 'ok') throw new Error('reserve failed');
+      const committed = index.commit({
+        relativePath: 'second.txt',
+        objectKey: reserved.objectKey,
+        contentHash: HASH_B,
+        sizeBytes: 6,
+        contentType: 'text/plain',
+      });
+      return { committed, totals: state.storage.kv.get('workspace_artifacts_totals') };
+    });
+    expect(recreated).toEqual({
+      committed: { status: 'committed', revision: 2 },
+      totals: { count: 2, bytes: 10 },
+    });
+
+    await stub.release({ sessionId: 'test-session', reason: 'standalone_session_deleted' });
+    expect(await stub.listWorkspaceArtifacts()).toEqual({ revision: 3, entries: [] });
+    expect(
+      await runInDurableObject(stub, (_instance, state) =>
+        state.storage.kv.get('workspace_artifacts_totals')
+      )
+    ).toEqual({ count: 0, bytes: 0 });
+  });
+
   it('ignores a release from a stale wrapper', async () => {
     const sandboxId = `artifacts_${crypto.randomUUID()}`;
     const stub = newSandbox(sandboxId);

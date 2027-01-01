@@ -9,6 +9,7 @@ import { armSandboxAlarm, runSandboxAlarm, type SandboxAlarmBackoff } from './sa
 import { routes as routesTable, workspaceDiskAllocation } from './sqlite-schema.js';
 import { CONTROL_PLANE_TIMERS } from '../../shared/control-plane-timers.js';
 import { SANDBOX_ALARM_OBLIGATIONS } from '../alarm-failure-backoff.js';
+import type { WorkspaceArtifactOrphanSnapshot } from './platform.js';
 
 function deferred<T>() {
   let resolve!: (value: T | PromiseLike<T>) => void;
@@ -965,5 +966,85 @@ describe('sandbox alarm route snapshot', () => {
       expect.arrayContaining([expect.objectContaining({ sessionId: 'workspace_route' })])
     );
     expect(h.storage.setAlarm).toHaveBeenCalledWith(routeDeadline);
+  });
+});
+
+describe('sandbox alarm orphan sweep snapshot', () => {
+  it('reuses a prefetched orphan reading once and re-reads after consumption or mutation', async () => {
+    const h = alarmHarness();
+    const now = 1_000_000;
+    const dateNow = vi.spyOn(Date, 'now').mockReturnValue(now);
+    try {
+      (h.platform as unknown as { env: () => unknown }).env = () => ({
+        WORKSPACE_ARTIFACTS_BUCKET: {},
+      });
+      let version = 1;
+      const earliestOrphanAt = vi.fn(() => now + 120_000);
+      const consumeOrphanSnapshot = vi.fn((snapshot?: WorkspaceArtifactOrphanSnapshot) => {
+        if (snapshot !== undefined && !snapshot.consumed && snapshot.version === version) {
+          snapshot.consumed = true;
+          return snapshot.earliestAt;
+        }
+        return earliestOrphanAt();
+      });
+      h.owners.artifacts = {
+        earliestOrphanAt,
+        captureOrphanSnapshot: () => ({ earliestAt: now, version, consumed: false }),
+        orphanSnapshotCurrent: (snapshot: WorkspaceArtifactOrphanSnapshot) =>
+          !snapshot.consumed && snapshot.version === version,
+        consumeOrphanSnapshot,
+      } as never;
+      const snapshot = { earliestAt: now, version, consumed: false };
+
+      await armSandboxAlarm(
+        h.platform as never,
+        h.storage as never,
+        h.db,
+        h.owners as never,
+        new Map(),
+        h.state,
+        undefined,
+        snapshot
+      );
+      expect(earliestOrphanAt).not.toHaveBeenCalled();
+      expect(consumeOrphanSnapshot).toHaveBeenCalledTimes(1);
+      expect(snapshot.consumed).toBe(true);
+      expect(h.storage.setAlarm).toHaveBeenLastCalledWith(now + 10 * 60 * 1_000);
+
+      await h.storage.deleteAlarm();
+      h.storage.setAlarm.mockClear();
+      await armSandboxAlarm(
+        h.platform as never,
+        h.storage as never,
+        h.db,
+        h.owners as never,
+        new Map(),
+        h.state,
+        undefined,
+        snapshot
+      );
+      expect(earliestOrphanAt).toHaveBeenCalledTimes(1);
+      expect(consumeOrphanSnapshot).toHaveBeenCalledTimes(2);
+      expect(h.storage.setAlarm).toHaveBeenLastCalledWith(now + 120_000 + 10 * 60 * 1_000);
+
+      version += 1;
+      await h.storage.deleteAlarm();
+      h.storage.setAlarm.mockClear();
+      earliestOrphanAt.mockReturnValue(now + 180_000);
+      await armSandboxAlarm(
+        h.platform as never,
+        h.storage as never,
+        h.db,
+        h.owners as never,
+        new Map(),
+        h.state,
+        undefined,
+        { earliestAt: now, version: 1, consumed: false }
+      );
+      expect(earliestOrphanAt).toHaveBeenCalledTimes(2);
+      expect(h.storage.setAlarm).toHaveBeenLastCalledWith(now + 180_000 + 10 * 60 * 1_000);
+    } finally {
+      dateNow.mockRestore();
+    }
   });
 });

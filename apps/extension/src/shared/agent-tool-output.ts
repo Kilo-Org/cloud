@@ -1,5 +1,18 @@
 import { z } from 'zod';
+import { isKiloBrowserToolCallName } from './agent-conversation';
 import type { AgentToolName } from './agent-conversation';
+import { KILO_BROWSER_TOOL_NAMES, toKiloBrowserToolName } from './browser-tool-contract';
+import type { KiloBrowserToolName } from './browser-tool-contract';
+
+const screenshotToolName = toKiloBrowserToolName('browser_take_screenshot');
+if (
+  !isKiloBrowserToolCallName(screenshotToolName) ||
+  !KILO_BROWSER_TOOL_NAMES.includes(screenshotToolName)
+) {
+  throw new Error(`Browser tool contract is missing ${screenshotToolName}.`);
+}
+
+export const KILO_BROWSER_TAKE_SCREENSHOT_TOOL_NAME: KiloBrowserToolName = screenshotToolName;
 
 export const viewportScreenshotMediaTypeSchema = z.enum(['image/jpeg', 'image/png', 'image/webp']);
 
@@ -30,6 +43,6 @@ export const getViewportScreenshotDataUrl = (
   toolName: AgentToolName,
   value: unknown
 ): string | undefined =>
-  toolName === 'kilo_browser_take_screenshot' && isViewportScreenshotValue(value)
+  toolName === KILO_BROWSER_TAKE_SCREENSHOT_TOOL_NAME && isViewportScreenshotValue(value)
     ? value.dataUrl
     : undefined;

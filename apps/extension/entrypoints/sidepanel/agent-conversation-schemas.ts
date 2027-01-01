@@ -7,6 +7,7 @@ import {
   SAFE_TOOL_NAMES,
   WORKFLOW_TOOL_NAMES,
 } from '../../src/shared/agent-conversation';
+import { KILO_BROWSER_TAKE_SCREENSHOT_TOOL_NAME } from '../../src/shared/agent-tool-output';
 import type { WebMcpGatewayToolName } from '../../src/shared/kilo-gateway-chat-client';
 
 const remoteMcpAgentToolNameSchema = z.templateLiteral([REMOTE_MCP_TOOL_PREFIX, z.string()]);
@@ -26,7 +27,7 @@ export const LEGACY_PAGE_TOOL_NAMES = {
   find_in_page: 'kilo_browser_find',
   get_element_details: 'kilo_browser_snapshot',
   get_page_snapshot: 'kilo_browser_snapshot',
-  get_viewport_screenshot: 'kilo_browser_take_screenshot',
+  get_viewport_screenshot: KILO_BROWSER_TAKE_SCREENSHOT_TOOL_NAME,
 } as const;
 export type LegacyPageToolName = keyof typeof LEGACY_PAGE_TOOL_NAMES;
 const retiredPageToolNameSchema = z.enum(

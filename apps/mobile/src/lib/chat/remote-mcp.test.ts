@@ -1,8 +1,17 @@
 import { Effect } from 'effect';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { RemoteMcpError } from '@kilocode/harness-sdk/plugins/remote-mcp';
 
+import {
+  setBreadcrumbSink,
+  setTelemetrySink,
+  type TelemetryBreadcrumb,
+  type TelemetryEvent,
+} from '@/lib/telemetry/error-sink';
+import { resetNetworkErrorReports } from '@/lib/telemetry/network-errors';
+
+import { remoteMcpFetch } from './remote-mcp-fetch';
 import { place, server, stateOf, tool } from './remote-mcp.test-helpers';
 import {
   discovery,
@@ -20,8 +29,33 @@ import {
   world,
 } from './remote-mcp.world.test-helpers';
 
+const { expoFetchMock } = vi.hoisted(() => ({
+  expoFetchMock: vi.fn<(url: string, init?: RequestInit) => Promise<Response>>(),
+}));
+vi.mock('expo/fetch', () => ({ fetch: expoFetchMock }));
+
+let events: TelemetryEvent[] = [];
+let breadcrumbs: TelemetryBreadcrumb[] = [];
+
 beforeEach(() => {
   resetWorld();
+  expoFetchMock.mockReset();
+  events = [];
+  breadcrumbs = [];
+  resetNetworkErrorReports();
+  setTelemetrySink(event => {
+    events.push(event);
+  });
+  setBreadcrumbSink(breadcrumb => {
+    breadcrumbs.push(breadcrumb);
+  });
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  setTelemetrySink(null);
+  setBreadcrumbSink(null);
+  resetNetworkErrorReports();
 });
 
 /** The stored remote MCP servers, discovered for the tools they offer. */
@@ -398,6 +432,132 @@ describe('the discovered state', () => {
     ]);
     expect(remoteServerTools()).toEqual([]);
     expect(remoteServerToolNames()).toEqual([]);
+  });
+});
+
+describe('the outbound remote MCP fetch', () => {
+  it('routes through the Expo fetch with manual redirects and no cookies, returning 3xx responses untouched', async () => {
+    const alpha = server({ id: 'alpha', url: 'https://alpha.example.test/mcp' });
+    world.servers = [alpha];
+    await ensureRemoteMcp(place);
+    const call = world.calls[0];
+    if (call === undefined) {
+      throw new Error('expected a discovery call');
+    }
+
+    const globalFetchMock = vi.fn().mockResolvedValue(
+      new Response(null, {
+        status: 302,
+        headers: { location: 'https://example.test/next' },
+      })
+    );
+    vi.stubGlobal('fetch', globalFetchMock);
+    expoFetchMock.mockResolvedValue(
+      new Response(null, {
+        status: 302,
+        headers: { location: 'https://example.test/next' },
+      })
+    );
+
+    const response = await call.deps.fetch('https://alpha.example.test/mcp', {
+      method: 'POST',
+      headers: { accept: 'application/json' },
+      body: '{}',
+      redirect: 'follow',
+      credentials: 'include',
+    });
+
+    expect(response.status).toBe(302);
+    expect(response.headers.get('location')).toBe('https://example.test/next');
+    expect(globalFetchMock).not.toHaveBeenCalled();
+    expect(expoFetchMock).toHaveBeenCalledTimes(1);
+    expect(expoFetchMock).toHaveBeenCalledWith(
+      'https://alpha.example.test/mcp',
+      expect.objectContaining({
+        method: 'POST',
+        headers: { accept: 'application/json' },
+        body: '{}',
+        redirect: 'manual',
+        credentials: 'omit',
+      })
+    );
+  });
+
+  it('preserves legitimate requests through the Expo fetch', async () => {
+    const alpha = server({ id: 'alpha', url: 'https://alpha.example.test/mcp' });
+    world.servers = [alpha];
+    await ensureRemoteMcp(place);
+    const call = world.calls[0];
+    if (call === undefined) {
+      throw new Error('expected a discovery call');
+    }
+
+    const globalFetchMock = vi.fn();
+    vi.stubGlobal('fetch', globalFetchMock);
+    expoFetchMock.mockResolvedValue(Response.json({ ok: true }));
+
+    const response = await call.deps.fetch('https://alpha.example.test/mcp', {
+      method: 'POST',
+    });
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ ok: true });
+    expect(globalFetchMock).not.toHaveBeenCalled();
+    expect(expoFetchMock).toHaveBeenCalledWith(
+      'https://alpha.example.test/mcp',
+      expect.objectContaining({ method: 'POST', redirect: 'manual', credentials: 'omit' })
+    );
+  });
+
+  it('extracts a Request input rather than stringifying it', async () => {
+    const alpha = server({ id: 'alpha', url: 'https://alpha.example.test/mcp' });
+    world.servers = [alpha];
+    await ensureRemoteMcp(place);
+
+    const globalFetchMock = vi.fn();
+    vi.stubGlobal('fetch', globalFetchMock);
+    expoFetchMock.mockResolvedValue(new Response(null, { status: 204 }));
+    const controller = new AbortController();
+    const request = new Request('https://alpha.example.test/mcp', {
+      method: 'POST',
+      headers: { accept: 'application/json' },
+      signal: controller.signal,
+    });
+
+    const response = await remoteMcpFetch(request, { redirect: 'follow' });
+
+    expect(response.status).toBe(204);
+    expect(globalFetchMock).not.toHaveBeenCalled();
+    expect(expoFetchMock).toHaveBeenCalledWith(
+      'https://alpha.example.test/mcp',
+      expect.objectContaining({
+        method: 'POST',
+        headers: request.headers,
+        signal: request.signal,
+        redirect: 'manual',
+        credentials: 'omit',
+      })
+    );
+  });
+
+  it('keeps marked third-party 4xx answers as breadcrumbs and reports 5xx answers', async () => {
+    const alpha = server({ id: 'alpha', url: 'https://alpha.example.test/mcp' });
+    world.servers = [alpha];
+    await ensureRemoteMcp(place);
+    const call = world.calls[0];
+    if (call === undefined) {
+      throw new Error('expected a discovery call');
+    }
+
+    expoFetchMock.mockResolvedValue(new Response('', { status: 404 }));
+    await call.deps.fetch('https://alpha.example.test/mcp', { method: 'POST' });
+    expect(events).toEqual([]);
+    expect(breadcrumbs).toHaveLength(1);
+
+    expoFetchMock.mockResolvedValue(new Response('', { status: 500 }));
+    await call.deps.fetch('https://alpha.example.test/mcp', { method: 'POST' });
+    expect(events).toHaveLength(1);
+    expect(breadcrumbs).toHaveLength(1);
   });
 });
 

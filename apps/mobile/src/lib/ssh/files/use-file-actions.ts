@@ -208,7 +208,7 @@ export function useFileActions({
       }
       const text = await new File(allocated.uri).text();
       if (request === previewRequest.current) {
-        setPreview({ ...base, loading: false, text });
+        setPreview({ ...base, loading: false, uri: allocated.uri, text });
       } else {
         allocated.release();
       }
@@ -227,6 +227,9 @@ export function useFileActions({
         }
       }
       cache?.release();
+      if (previewCache.current === cache) {
+        previewCache.current = null;
+      }
       if (request === previewRequest.current) {
         setPreview({ ...base, loading: false, code });
       }
@@ -245,9 +248,37 @@ export function useFileActions({
       previewRequest.current += 1;
       abortPreviewDownload();
       dropPreviewCache();
+      setPendingRetry(null);
       return;
     }
     void openPreview(entry);
+  }
+
+  async function sharePreview() {
+    if (preview === null || preview.loading) {
+      return;
+    }
+    if (preview.code === PREVIEW_TOO_LARGE) {
+      if (sftpId !== null && pendingRetry !== null) {
+        setPendingShare(
+          startDownload({ sessionId, sftpId, remotePath: pendingRetry, name: preview.name })
+        );
+      }
+      return;
+    }
+    if (preview.code !== null) {
+      return;
+    }
+    const uri = preview.uri;
+    if (uri === null || previewCache.current?.uri !== uri) {
+      return;
+    }
+    try {
+      registerTempFile(uri);
+      await shareLocalFile(uri);
+    } catch {
+      toast.error(t('ssh.files.shareFailed'));
+    }
   }
 
   function shareFile(name: string) {
@@ -351,6 +382,7 @@ export function useFileActions({
       previewRequest.current += 1;
       abortPreviewDownload();
       dropPreviewCache();
+      setPendingRetry(null);
       setPreview(null);
     },
     retryPreview,
@@ -359,10 +391,12 @@ export function useFileActions({
       previewRequest.current += 1;
       abortPreviewDownload();
       dropPreviewCache();
+      setPendingRetry(null);
       setPreview(next);
     },
     openEntry,
     openPreview,
+    sharePreview,
     shareFile,
     pick,
     renameEntry,

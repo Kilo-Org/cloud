@@ -177,7 +177,9 @@ const toReasoningRequest = (
   variant: string | undefined
 ): { reasoning: { effort: string; enabled: boolean }; verbosity?: 'max' } | undefined => {
   const effort = reasoningEffortOfVariant(variant);
-  if (effort === undefined) return;
+  if (effort === undefined) {
+    return;
+  }
   // The gateway exposes xhigh rather than max; `max` additionally requests maximum verbosity.
   const gatewayEffort = effort === 'max' ? 'xhigh' : effort;
 

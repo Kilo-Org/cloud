@@ -380,11 +380,8 @@ export function createSandboxRuntime(options: SandboxRuntimeOptions): SandboxRun
           return true;
         }
         case 'sandbox.process.output.read': {
-          try {
-            if (exec === null) throw new Error('The workspace is not prepared');
-            const chunks = exec.readOutput(frame.processId, frame.fromSeq, frame.maxBytes);
-            options.send(result(frame.requestId, true, { chunks }));
-          } catch (error) {
+          if (exec === null) {
+            const error = new Error('The workspace is not prepared');
             logFailure('sandbox_process_output_read_failed', error);
             options.send(
               result(frame.requestId, false, {
@@ -393,7 +390,21 @@ export function createSandboxRuntime(options: SandboxRuntimeOptions): SandboxRun
                 retryable: true,
               })
             );
+            return true;
           }
+          void exec.readOutput(frame.processId, frame.fromSeq, frame.maxBytes).then(
+            chunks => options.send(result(frame.requestId, true, { chunks })),
+            error => {
+              logFailure('sandbox_process_output_read_failed', error);
+              options.send(
+                result(frame.requestId, false, {
+                  code: 'unavailable',
+                  message: 'The process output is unavailable',
+                  retryable: true,
+                })
+              );
+            }
+          );
           return true;
         }
         case 'sandbox.file.op': {

@@ -245,6 +245,25 @@ describe('sandbox runtime process inventory', () => {
       runtime.disconnected();
       expect(runtime.inventory()).toEqual([]);
 
+      runtime.handle({
+        type: 'sandbox.process.output.read',
+        requestId: 'replay-1',
+        processId: 'p-runtime',
+        fromSeq: 0,
+        maxBytes: 1024,
+      } as ControlPlaneWrapperFrame);
+      await waitFor(() =>
+        frames.some(frame => frame.type === 'sandbox.result' && frame.requestId === 'replay-1')
+      );
+      const replayFrame = frames.find(
+        frame => frame.type === 'sandbox.result' && frame.requestId === 'replay-1'
+      );
+      if (replayFrame?.type !== 'sandbox.result' || !replayFrame.ok)
+        throw new Error('expected replay result');
+      const chunks = (replayFrame.result as { chunks: Array<{ data: string }> }).chunks;
+      const decoded = Buffer.concat(chunks.map(chunk => Buffer.from(chunk.data, 'base64')));
+      expect(decoded.toString()).toBe('resumed');
+
       const exits = frames.filter(frame => frame.type === 'sandbox.process.exit').length;
       runtime.resume();
       expect(frames.filter(frame => frame.type === 'sandbox.process.exit')).toHaveLength(exits + 1);

@@ -1956,6 +1956,15 @@ export const createBrowserToolSession = ({
   let mainDocumentOrigin: string | undefined = undefined;
   // Console messages pushed since the last top-level navigation, for `all: false`.
   let consoleMessagesSinceNavigation = 0;
+  // Bounded view of the shared cache's current discovery; cleared with the cache entry so an invalidated discovery and its unfiltered descriptors are not retained.
+  let boundedDiscovery: WebMcpDiscoveryResult | undefined = undefined;
+  let boundedWebMcpTools: readonly WebMcpToolDescriptor[] | undefined = undefined;
+
+  const clearWebMcpDiscovery = (): void => {
+    webMcpCache.invalidateTab(tabId);
+    boundedDiscovery = undefined;
+    boundedWebMcpTools = undefined;
+  };
 
   // The frame each caller's last successful `browser_type` focused, so its next `browser_press_key` types there. It lives beside the caller's refs because a view is rebuilt per call.
   const focusedFrames = new Map<string, FocusedFrame>();
@@ -2016,7 +2025,7 @@ export const createBrowserToolSession = ({
     clearRefs();
     documentNodeId = undefined;
     dialog = undefined;
-    webMcpCache.invalidateTab(tabId);
+    clearWebMcpDiscovery();
   };
 
   // A navigation replaces the document, so the cached root node id, the snapshot refs and the WebMCP discovery of the previous document are stale for every caller; drop them instead of querying, or binding a call to, the old document.
@@ -2028,7 +2037,7 @@ export const createBrowserToolSession = ({
       consoleBuffer.length = 0;
     }
 
-    webMcpCache.invalidateTab(tabId);
+    clearWebMcpDiscovery();
     isolatedWorld.executionContextId = undefined;
     probeWorlds.invalidate();
     clearRefs();
@@ -3134,8 +3143,8 @@ export const createBrowserToolSession = ({
     }
   };
 
-  // The scripting backend gets no document events: the tab starting a new load is the navigation that makes every ref stale.
-  const handleScriptingTabUpdated = (
+  // The scripting backend gets no document events: the tab starting a new load is the navigation that makes every ref stale. The debugger backend relies on CDP once attached, but a session that only used the scripting API for WebMCP never attaches; its shared WebMCP cache follows tab URL/load changes as well.
+  const handleTabUpdated = (
     updatedTabId: number,
     changeInfo: {
       readonly pendingUrl?: string;
@@ -3143,14 +3152,30 @@ export const createBrowserToolSession = ({
       readonly url?: string;
     }
   ): void => {
-    if (updatedTabId === tabId && changeInfo.status === 'loading') {
-      const { clearConsole, nextOrigin } = resolveScriptingTabNavigation(
-        mainDocumentOrigin,
-        changeInfo
-      );
+    if (updatedTabId !== tabId) {
+      return;
+    }
 
-      mainDocumentOrigin = nextOrigin;
-      invalidateDocument({ clearConsole });
+    if (backend === 'scripting') {
+      if (changeInfo.status === 'loading') {
+        const { clearConsole, nextOrigin } = resolveScriptingTabNavigation(
+          mainDocumentOrigin,
+          changeInfo
+        );
+
+        mainDocumentOrigin = nextOrigin;
+        invalidateDocument({ clearConsole });
+      }
+
+      return;
+    }
+
+    if (
+      changeInfo.status === 'loading' ||
+      changeInfo.url !== undefined ||
+      changeInfo.pendingUrl !== undefined
+    ) {
+      clearWebMcpDiscovery();
     }
   };
 
@@ -3180,7 +3205,7 @@ export const createBrowserToolSession = ({
     debuggerApi?.onDetach.removeListener(handleDetach);
     debuggerApi?.onEvent.removeListener(handleEvent);
     tabsApi.onRemoved?.removeListener(handleTabRemoved);
-    tabsApi.onUpdated?.removeListener(handleScriptingTabUpdated);
+    tabsApi.onUpdated?.removeListener(handleTabUpdated);
   };
 
   const detachQuietly = async (): Promise<void> => {
@@ -4393,9 +4418,6 @@ export const createBrowserToolSession = ({
    * answers with its own "not available" error. Never throws: the agent gate
    * reads this before a call runs.
    */
-  let boundedDiscovery: WebMcpDiscoveryResult | undefined = undefined;
-  let boundedWebMcpTools: readonly WebMcpToolDescriptor[] | undefined = undefined;
-
   const discoverWebMcpResult = async (): Promise<
     | { readonly discovery: WebMcpDiscoveryResult; readonly tools: readonly WebMcpToolDescriptor[] }
     | undefined
@@ -4404,6 +4426,8 @@ export const createBrowserToolSession = ({
       const discovery = await webMcpCache.discover(tabId);
 
       if (discovery === undefined) {
+        boundedDiscovery = undefined;
+        boundedWebMcpTools = undefined;
         return undefined;
       }
 
@@ -5045,9 +5069,15 @@ export const createBrowserToolSession = ({
 
         let { discovery, tools } = discovered;
         let tool = tools.find(candidate => candidate.name === parsed.data.name);
+        // A descriptor rejected by the bounds is still a known tool: rediscovering cannot make it callable and would wipe the shared cache on every attempt.
+        const knownRejectedTool =
+          tool === undefined &&
+          discovery.tools.some(candidate => candidate.name === parsed.data.name);
 
         // A cached listing can miss a tool registered since; rediscover once by name.
-        if (tool === undefined) {
+        if (tool === undefined && !knownRejectedTool) {
+          boundedDiscovery = undefined;
+          boundedWebMcpTools = undefined;
           const refreshed = await webMcpCache.discover(tabId, { refresh: true });
 
           if (refreshed !== undefined && refreshed.documentId !== '') {
@@ -5104,6 +5134,8 @@ export const createBrowserToolSession = ({
 
         if (!result.ok) {
           webMcpCache.invalidateOnExecutionFailure(tabId, discovery.documentId, result.error);
+          boundedDiscovery = undefined;
+          boundedWebMcpTools = undefined;
         }
 
         return result.ok ? { ok: true, value: result.value } : { error: result.error, ok: false };
@@ -5308,9 +5340,7 @@ export const createBrowserToolSession = ({
   debuggerApi?.onEvent.addListener(handleEvent);
   tabsApi.onRemoved?.addListener(handleTabRemoved);
 
-  if (backend === 'scripting') {
-    tabsApi.onUpdated?.addListener(handleScriptingTabUpdated);
-  }
+  tabsApi.onUpdated?.addListener(handleTabUpdated);
 
   return {
     attach: trackedAttach,

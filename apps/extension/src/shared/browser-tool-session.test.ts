@@ -3898,6 +3898,91 @@ describe('browser tool session scripting backend', () => {
     expect(executeScript).toHaveBeenCalledTimes(3);
   });
 
+  it('does not refresh shared discovery for a known descriptor rejected by bounds', async () => {
+    const executeScript = vi.fn<BrowserScriptingApi['executeScript']>().mockResolvedValue([
+      {
+        documentId: 'doc-1',
+        result: [
+          {
+            description: 'Do it',
+            inputSchema: 'not valid json',
+            name: 'do_thing',
+            origin: 'https://example.com',
+            title: 'Do',
+          },
+        ],
+      },
+    ]);
+    const tabsApi = createTabsApi();
+    const session = createBrowserToolSession({
+      scriptingApi: { executeScript },
+      tabId: 7,
+      tabsApi: tabsApi.api,
+    });
+
+    await expect(
+      session.callTool('kilo_browser_webmcp_call', { name: 'do_thing' })
+    ).resolves.toStrictEqual({
+      error: 'WebMCP tool "do_thing" is not available. List the page\'s WebMCP tools first.',
+      ok: false,
+    });
+    // The raw descriptor names the tool, so it was rejected by bounds: refreshing cannot make it callable.
+    // eslint-disable-next-line vitest/prefer-called-once -- exact single discovery is the assertion
+    expect(executeScript).toHaveBeenCalledTimes(1);
+  });
+
+  it('invalidates shared discovery on tab URL changes for a debugger session that never attaches', async () => {
+    type Updated = (tabId: number, changeInfo: { readonly url?: string }) => void;
+    const listeners: Updated[] = [];
+    const executeScript = vi.fn<BrowserScriptingApi['executeScript']>().mockResolvedValue([
+      {
+        documentId: 'doc-1',
+        result: [
+          {
+            description: 'Do it',
+            inputSchema: { type: 'object' },
+            name: 'do_thing',
+            origin: 'https://example.com',
+            title: 'Do',
+          },
+        ],
+      },
+    ]);
+    const scriptingApi = { executeScript };
+    const cache = createWebMcpDiscoveryCache({ scriptingApi });
+    const hooks = webMcpDispatchHooks(scriptingApi, { cache });
+    const debuggerApi = createDebuggerApi();
+    const tabsApi: BrowserTabsApi = {
+      ...createTabsApi().api,
+      onUpdated: {
+        addListener: listener => {
+          listeners.push(listener);
+        },
+        removeListener: () => {},
+      },
+    };
+    const session = createBrowserToolSession({
+      debuggerApi: debuggerApi.api,
+      scriptingApi,
+      tabId: 7,
+      tabsApi,
+      webMcpDiscoveryCache: cache,
+    });
+
+    await hooks.webMcpDiscover?.(7);
+    // eslint-disable-next-line vitest/prefer-called-once -- exact single discovery is the assertion
+    expect(executeScript).toHaveBeenCalledTimes(1);
+    expect(debuggerApi.attachCalls).toHaveLength(0);
+
+    for (const listener of listeners) {
+      listener(7, { url: 'https://example.com/next' });
+    }
+
+    await hooks.webMcpDiscover?.(7);
+    expect(executeScript).toHaveBeenCalledTimes(2);
+    await session.dispose();
+  });
+
   it('invalidates cached discovery after a stale signature without repeating execution', async () => {
     const executeScript = vi
       .fn<BrowserScriptingApi['executeScript']>()

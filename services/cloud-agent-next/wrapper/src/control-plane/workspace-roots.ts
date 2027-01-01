@@ -245,8 +245,20 @@ export function nameRepository(root: PrepareRoot, error: unknown): unknown {
   if (!isEnvironmentRoot(root) || !(error instanceof Error)) return error;
   const message = `${root.repoFullName}: ${error.message}`;
   if (!(error instanceof WrapperBootstrapError)) return new Error(message, { cause: error });
-  error.message = message;
-  return error;
+  return new WrapperBootstrapError({
+    code: error.code,
+    ...(error.subtype === undefined ? {} : { subtype: error.subtype }),
+    message,
+    ...(error.detail === undefined ? {} : { detail: error.detail }),
+    ...(error.gitFailure === undefined ? {} : { gitFailure: error.gitFailure }),
+    ...(error.gitFailureEvidence === undefined
+      ? {}
+      : { gitFailureEvidence: error.gitFailureEvidence }),
+    ...(error.remoteBranchRefCount === undefined
+      ? {}
+      : { remoteBranchRefCount: error.remoteBranchRefCount }),
+    retryable: error.retryable,
+  });
 }
 
 export type RootOperations = {

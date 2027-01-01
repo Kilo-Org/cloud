@@ -470,6 +470,7 @@ test('every emitted plan task input resolves through the fixed dispatcher allowl
   assert.deepEqual(extensionShard.steps[1], {
     command: 'pnpm',
     args: ['--filter', 'kilo-extension', 'exec', 'vitest', 'run', '--shard=1/2'],
+    env: { VITEST_MAX_WORKERS: '4' },
   });
 });
 
@@ -483,11 +484,12 @@ test('workspace-packed-bin preserves the extra workflow steps for standalone wor
       input: { kind: 'workspace-packed-bin', bin: null, members },
     });
   const stepsAfterInstall = command => command.steps.slice(1);
+  const workerEnv = { VITEST_MAX_WORKERS: '4' };
   assert.deepEqual(
     stepsAfterInstall(resolveMembers([{ name: 'kilo-mcp', dir: 'services/kilo-mcp' }])),
     [
-      { command: 'pnpm', args: ['--filter', 'kilo-mcp', 'test'] },
-      { command: 'pnpm', args: ['--filter', 'kilo-mcp', 'conformance'] },
+      { command: 'pnpm', args: ['--filter', 'kilo-mcp', 'test'], env: workerEnv },
+      { command: 'pnpm', args: ['--filter', 'kilo-mcp', 'conformance'], env: workerEnv },
     ]
   );
   assert.deepEqual(
@@ -495,10 +497,11 @@ test('workspace-packed-bin preserves the extra workflow steps for standalone wor
       resolveMembers([{ name: '@kilocode/github-egress', dir: 'services/github-egress' }])
     ),
     [
-      { command: 'pnpm', args: ['--filter', '@kilocode/github-egress', 'test'] },
+      { command: 'pnpm', args: ['--filter', '@kilocode/github-egress', 'test'], env: workerEnv },
       {
         command: 'pnpm',
         args: ['--filter', '@kilocode/github-egress', 'test:aws-templates'],
+        env: workerEnv,
       },
     ]
   );
@@ -513,7 +516,11 @@ test('workspace-packed-bin preserves the extra workflow steps for standalone wor
       ])
     ),
     [
-      { command: 'pnpm', args: ['--filter', 'cloudflare-session-ingest', 'test'] },
+      {
+        command: 'pnpm',
+        args: ['--filter', 'cloudflare-session-ingest', 'test'],
+        env: workerEnv,
+      },
       {
         command: 'pnpm',
         args: [
@@ -523,6 +530,7 @@ test('workspace-packed-bin preserves the extra workflow steps for standalone wor
           'test:integration',
           'test/integration/user-connection-attachment.test.ts',
         ],
+        env: workerEnv,
       },
     ]
   );
@@ -535,7 +543,11 @@ test('workspace-packed-bin preserves the extra workflow steps for standalone wor
     { name: 'cloudflare-session-ingest', dir: 'services/session-ingest' },
   ]) {
     assert.deepEqual(stepsAfterInstall(resolveMembers([member])), [
-      { command: 'pnpm', args: ['--filter', 'cloudflare-session-ingest', 'test'] },
+      {
+        command: 'pnpm',
+        args: ['--filter', 'cloudflare-session-ingest', 'test'],
+        env: workerEnv,
+      },
     ]);
   }
   assert.throws(
@@ -648,6 +660,36 @@ test('resolveTaskCommand rejects unknown kinds, shell strings and invalid shard 
     /not a Cloud Agent test file/
   );
   rejects({ kind: 'uts-postgres', suite: 'evil' }, /unknown uts-postgres suite/);
+  rejects(
+    {
+      kind: 'workspace-packed-bin',
+      bin: 1,
+      members: [{ name: 'pkg', dir: 'packages/pkg', lane: 2 }],
+    },
+    /lane must be 0 or 1/
+  );
+  rejects(
+    {
+      kind: 'workspace-packed-bin',
+      bin: 1,
+      members: [
+        { name: 'pkg', dir: 'packages/pkg', lane: 0 },
+        { name: 'pkg', dir: 'packages/pkg', lane: 1 },
+      ],
+    },
+    /appears in multiple lanes/
+  );
+  rejects(
+    {
+      kind: 'workspace-packed-bin',
+      bin: 1,
+      members: [
+        { name: 'pkg', dir: 'packages/pkg', lane: 0 },
+        { name: 'other', dir: 'packages/pkg', lane: 1 },
+      ],
+    },
+    /appears in multiple lanes/
+  );
   rejects({ kind: 'test-scripts-db', suite: 'evil' }, /unknown test-scripts-db suite/);
   rejects({ kind: 'catalog-pr', catalog: false, tooling: false }, /requires catalog or tooling/);
   rejects({ kind: 'catalog-pr', catalog: 'true', tooling: false }, /must be a boolean/);
@@ -1133,6 +1175,76 @@ test('parseFailureAnnotations resolves frame paths against repoRoot', () => {
       'packages/db/src/schema.test.ts',
       'services/webhook-agent-ingest/src/relative.ts',
     ]
+  );
+});
+
+test('parseFailureAnnotations normalizes parent-relative Jest paths against the workspace root', () => {
+  const annotations = parseFailureAnnotations(
+    [
+      'FAIL ../../packages/web-shared/src/foo.test.ts',
+      '../../packages/web-shared/src/foo.test.ts:12:4: error: exploded',
+      'FAIL ..\\\\..\\\\packages\\\\web-shared\\\\src\\\\bar.test.ts',
+    ].join('\n'),
+    '/workspace/repo/apps/web',
+    '/workspace/repo'
+  );
+  assert.ok(
+    annotations.some(annotation => annotation.path === 'packages/web-shared/src/foo.test.ts'),
+    'Jest path from apps/web resolves to repo-relative path'
+  );
+  assert.ok(
+    annotations.some(annotation => annotation.path === 'packages/web-shared/src/bar.test.ts'),
+    'backslash paths normalize to posix separators'
+  );
+  assert.ok(
+    annotations.every(annotation => !annotation.path.includes('..')),
+    'no annotation path contains parent segments'
+  );
+});
+
+test('executeTask emits repo-relative annotations for web-test-shard failures from apps/web', async () => {
+  const workDir = join(rootDir, 'web-annotation-root');
+  mkdirSync(join(workDir, 'scripts/ci'), { recursive: true });
+  writeFileSync(
+    join(workDir, 'package.json'),
+    `${JSON.stringify({ name: 'web-annotation-fixture', private: true, scripts: {} }, null, 2)}\n`
+  );
+  writeFileSync(
+    join(workDir, 'scripts/ci/run-with-flake-telemetry.mjs'),
+    [
+      "console.log('FAIL ../../packages/web-shared/src/foo.test.ts');",
+      "console.warn('../../packages/web-shared/src/foo.test.ts:8:3: error: exploded');",
+      'process.exit(1);',
+      '',
+    ].join('\n')
+  );
+  writeExecutable(
+    join(workDir, 'node_modules/.bin/pnpm'),
+    `#!${process.execPath}
+if (process.argv[2] === 'install') process.exit(0);
+process.exit(0);
+`
+  );
+  const result = await executeTask(
+    {
+      version: 1,
+      taskKey: 'ci/web-test-shard',
+      suite: 'ci',
+      profile: 'postgres',
+      input: { kind: 'web-test-shard', mode: 'full', shard: 1, shardTotal: 72 },
+    },
+    { cwd: workDir, stream: false }
+  );
+  assert.equal(result.status, 'failure');
+  assert.ok(
+    result.annotations.some(
+      annotation => annotation.path === 'packages/web-shared/src/foo.test.ts'
+    ),
+    'annotation path is repo-relative'
+  );
+  assert.ok(
+    result.annotations.every(annotation => !annotation.path.includes('..')),
+    'no annotation contains parent segments'
   );
 });
 
@@ -2384,9 +2496,15 @@ test('seed manifest and store layout are validated before selecting the seed', (
         '--ignore-scripts',
         '--filter',
         'kilocode-monorepo',
+        `--config.store-dir=${storeDir}`,
         '--prefer-offline',
       ],
     });
+    assert.equal(
+      step.fallback.args.filter(arg => arg === '--prefer-offline').length,
+      1,
+      'online fallback has exactly one --prefer-offline'
+    );
   });
 
   writeFileSync(manifestPath, JSON.stringify({ version: 1, storeVersion: 'v11' }));
@@ -2564,10 +2682,15 @@ process.exit(0);
   assert.ok(fallback.invocations[0].includes('--offline'));
   assert.ok(!fallback.invocations[1].includes('--offline'));
   assert.ok(
-    !fallback.invocations[1].some(arg => arg.startsWith('--config.store-dir=')),
-    'online fallback never reuses the seed store view'
+    fallback.invocations[1].includes(`--config.store-dir=${storeDir}`),
+    'online fallback keeps the baked seed store directory'
   );
   assert.ok(fallback.invocations[1].includes('--prefer-offline'));
+  assert.equal(
+    fallback.invocations[1].filter(arg => arg === '--prefer-offline').length,
+    1,
+    'online fallback runs with exactly one --prefer-offline'
+  );
 
   const killed = await runInstallScenario({
     name: 'seed-offline-signal',
@@ -2802,4 +2925,568 @@ test('executeTask never writes ttsc plugins from a failing task', async () => {
   assert.equal(result.status, 'failure');
   assert.equal(existsSync(join(workDir, 'node_modules/.cache/ttsc/plugins/partial.bin')), true);
   assert.deepEqual(readdirSync(cacheDir), [], 'no cache entry or staging directory is written');
+});
+
+test('workspace-packed-bin runs lanes concurrently and propagates lane failure', async () => {
+  const workDir = join(rootDir, 'packed-lanes');
+  mkdirSync(workDir, { recursive: true });
+  writeFileSync(
+    join(workDir, 'package.json'),
+    `${JSON.stringify({ name: 'packed-lanes-fixture', private: true, scripts: {} }, null, 2)}\n`
+  );
+  writeExecutable(
+    join(workDir, 'node_modules/.bin/pnpm'),
+    `#!${process.execPath}
+const { existsSync, writeFileSync } = require('node:fs');
+const args = process.argv.slice(2);
+if (args[0] === 'install') process.exit(0);
+const filterIndex = args.indexOf('--filter');
+const member = filterIndex === -1 ? 'unknown' : args[filterIndex + 1];
+const fail = member === 'cloud-agent-next' && process.env.PACKED_LANE_FAIL === '1';
+console.log('lane-step:' + member);
+const sleeper = new Int32Array(new SharedArrayBuffer(4));
+writeFileSync('lane-' + member + '.start', String(Date.now()));
+writeFileSync('lane-' + member + '.active', '');
+const deadline = Date.now() + 5000;
+while (!existsSync('lane-web.active') || !existsSync('lane-cloud-agent-next.active')) {
+  if (Date.now() > deadline) process.exit(99);
+  Atomics.wait(sleeper, 0, 0, 5);
+}
+Atomics.wait(sleeper, 0, 0, 25);
+writeFileSync('lane-' + member + '.end', String(Date.now()));
+process.exit(fail ? 7 : 0);
+`
+  );
+  const laneTask = {
+    version: 1,
+    taskKey: 'ci/workspace-tests/packed-lanes',
+    suite: 'ci',
+    profile: 'normal',
+    input: {
+      kind: 'workspace-packed-bin',
+      bin: 1,
+      members: [
+        { name: 'web', dir: 'apps/web', lane: 0 },
+        { name: 'cloud-agent-next', dir: 'services/cloud-agent-next', lane: 1 },
+      ],
+    },
+  };
+  const resolved = resolveTaskCommand(laneTask);
+  assert.equal(resolved.steps[0].lane, undefined, 'install step stays sequential');
+  assert.deepEqual(
+    resolved.steps.slice(1).map(entry => entry.lane),
+    [0, 1],
+    'lane tags are preserved in dispatcher steps'
+  );
+  const savedPackedLaneFail = process.env.PACKED_LANE_FAIL;
+  delete process.env.PACKED_LANE_FAIL;
+  try {
+    const result = await executeTask(laneTask, { cwd: workDir, stream: false });
+    assert.equal(result.status, 'success');
+    const stamp = (member, kind) =>
+      Number(readFileSync(join(workDir, `lane-${member}.${kind}`), 'utf8'));
+    const starts = [stamp('web', 'start'), stamp('cloud-agent-next', 'start')];
+    const ends = [stamp('web', 'end'), stamp('cloud-agent-next', 'end')];
+    assert.ok(
+      Math.max(...starts) < Math.min(...ends),
+      `lane executions overlap: starts=${starts.join(',')} ends=${ends.join(',')}`
+    );
+    assert.ok(result.outputTail.includes('lane-step:web'));
+    assert.ok(result.outputTail.includes('lane-step:cloud-agent-next'));
+
+    rmSync(join(workDir, 'lane-web.active'), { force: true });
+    rmSync(join(workDir, 'lane-cloud-agent-next.active'), { force: true });
+    process.env.PACKED_LANE_FAIL = '1';
+    const failed = await executeTask(laneTask, { cwd: workDir, stream: false });
+    assert.equal(failed.status, 'failure');
+    assert.equal(failed.exitCode, 7);
+    assert.ok(failed.outputTail.includes('lane-step:web'), 'passing lane output retained');
+    assert.ok(
+      failed.outputTail.includes('lane-step:cloud-agent-next'),
+      'failing lane output retained'
+    );
+  } finally {
+    if (savedPackedLaneFail === undefined) delete process.env.PACKED_LANE_FAIL;
+    else process.env.PACKED_LANE_FAIL = savedPackedLaneFail;
+  }
+});
+
+test('workspace-packed-bin caps packed Jest members with --maxWorkers=2', () => {
+  const cwd = join(rootDir, 'packed-jest-workers');
+  const writeManifest = (dir, name, testScript) => {
+    mkdirSync(join(cwd, dir), { recursive: true });
+    writeFileSync(
+      join(cwd, dir, 'package.json'),
+      `${JSON.stringify({ name, scripts: { test: testScript } }, null, 2)}\n`
+    );
+  };
+  writeManifest('packages/db', '@kilocode/db', 'jest');
+  writeManifest('packages/cloud-agent-sdk', '@kilocode/cloud-agent-sdk', 'jest');
+  writeManifest('services/ai-attribution', 'cloudflare-ai-attribution', 'jest');
+  writeManifest('packages/vitest-pkg', 'vitest-pkg', 'vitest run');
+  const resolved = resolveTaskCommand(
+    {
+      version: 1,
+      taskKey: 'ci/workspace-tests/packed-jest',
+      suite: 'ci',
+      profile: 'normal',
+      input: {
+        kind: 'workspace-packed-bin',
+        bin: 1,
+        members: [
+          { name: '@kilocode/db', dir: 'packages/db', lane: 0 },
+          { name: 'cloudflare-ai-attribution', dir: 'services/ai-attribution', lane: 1 },
+          { name: '@kilocode/cloud-agent-sdk', dir: 'packages/cloud-agent-sdk', lane: 0 },
+          { name: 'vitest-pkg', dir: 'packages/vitest-pkg', lane: 1 },
+        ],
+      },
+    },
+    { cwd, runnerTemp: '/tmp' }
+  );
+  const steps = resolved.steps.slice(1);
+  for (const name of ['@kilocode/db', 'cloudflare-ai-attribution', '@kilocode/cloud-agent-sdk']) {
+    const memberStep = steps.find(entry => entry.args.includes(name));
+    assert.ok(memberStep, `${name} step exists`);
+    assert.ok(memberStep.args.includes('--maxWorkers=2'), `${name} Jest lane is capped at 2`);
+  }
+  const vitest = steps.find(entry => entry.args.includes('vitest-pkg'));
+  assert.ok(vitest, 'vitest member step exists');
+  assert.ok(
+    !vitest.args.some(arg => arg.startsWith('--maxWorkers=')),
+    'non-Jest member gets no --maxWorkers flag'
+  );
+});
+
+test('packed-bin lane failure aborts sibling lanes promptly', async () => {
+  const workDir = join(rootDir, 'packed-lanes-fail-fast');
+  mkdirSync(workDir, { recursive: true });
+  writeFileSync(
+    join(workDir, 'package.json'),
+    `${JSON.stringify({ name: 'packed-lanes-fail-fast-fixture', private: true, scripts: {} }, null, 2)}\n`
+  );
+  writeExecutable(
+    join(workDir, 'node_modules/.bin/pnpm'),
+    `#!${process.execPath}
+const { spawn } = require('node:child_process');
+const { existsSync, writeFileSync } = require('node:fs');
+const args = process.argv.slice(2);
+if (args[0] === 'install') process.exit(0);
+const filterIndex = args.indexOf('--filter');
+const member = filterIndex === -1 ? 'unknown' : args[filterIndex + 1];
+if (member === 'web') {
+  console.log('lane-fail');
+  const sleeper = new Int32Array(new SharedArrayBuffer(4));
+  const deadline = Date.now() + 2000;
+  while (!existsSync('slow.pid')) {
+    if (Date.now() > deadline) process.exit(9);
+    Atomics.wait(sleeper, 0, 0, 5);
+  }
+  setTimeout(() => process.exit(7), 25);
+} else {
+  spawn(
+    process.execPath,
+    [
+      '-e',
+      "const { writeFileSync } = require('node:fs');writeFileSync('grandchild.pid', String(process.pid));process.on('SIGTERM', () => {});setInterval(() => {}, 1000);",
+    ],
+    { stdio: 'ignore' }
+  );
+  const sleeper = new Int32Array(new SharedArrayBuffer(4));
+  const deadline = Date.now() + 2000;
+  while (!existsSync('grandchild.pid')) {
+    if (Date.now() > deadline) process.exit(9);
+    Atomics.wait(sleeper, 0, 0, 5);
+  }
+  writeFileSync('slow.pid', String(process.pid));
+  console.log('lane-slow');
+  setTimeout(() => process.exit(0), 10000);
+}
+`
+  );
+  const laneTask = {
+    version: 1,
+    taskKey: 'ci/workspace-tests/packed-lanes-fail-fast',
+    suite: 'ci',
+    profile: 'normal',
+    input: {
+      kind: 'workspace-packed-bin',
+      bin: 1,
+      members: [
+        { name: 'web', dir: 'apps/web', lane: 0 },
+        { name: 'cloud-agent-next', dir: 'services/cloud-agent-next', lane: 1 },
+      ],
+    },
+  };
+  let slowPid = null;
+  let grandchildPid = null;
+  const waitForPidGone = async (pid, label) => {
+    const deadline = Date.now() + 2000;
+    while (Date.now() < deadline) {
+      try {
+        process.kill(pid, 0);
+        await new Promise(resolveWait => setTimeout(resolveWait, 20));
+      } catch {
+        return;
+      }
+    }
+    assert.fail(`${label} ${pid} stayed alive after abort`);
+  };
+  const started = Date.now();
+  try {
+    const result = await executeTask(laneTask, { cwd: workDir, stream: false });
+    const elapsed = Date.now() - started;
+    assert.equal(result.status, 'failure');
+    assert.equal(result.exitCode, 7);
+    assert.ok(elapsed < 2000, `sibling lane aborted in ${elapsed}ms < 2000ms`);
+    assert.ok(result.outputTail.includes('lane-fail'), 'origin failure output retained');
+    slowPid = Number(readFileSync(join(workDir, 'slow.pid'), 'utf8'));
+    grandchildPid = Number(readFileSync(join(workDir, 'grandchild.pid'), 'utf8'));
+    await waitForPidGone(slowPid, 'slow sibling lane process');
+    await waitForPidGone(grandchildPid, 'SIGTERM-ignoring grandchild');
+  } finally {
+    for (const pid of [slowPid, grandchildPid]) {
+      if (pid === null) continue;
+      try {
+        process.kill(pid, 'SIGKILL');
+      } catch {
+        // The process may already be gone.
+      }
+    }
+  }
+});
+
+test('workspace-packed-bin caps packed Vitest members with per-member VITEST_MAX_WORKERS', () => {
+  const resolved = resolveTaskCommand(
+    {
+      version: 1,
+      taskKey: 'ci/workspace-tests/packed-vitest',
+      suite: 'ci',
+      profile: 'normal',
+      input: {
+        kind: 'workspace-packed-bin',
+        bin: 1,
+        members: [
+          { name: 'cloudflare-uts', dir: 'services/uts', suite: 'shard-1', lane: 0 },
+          { name: 'event-service', dir: 'services/event-service', lane: 1 },
+          { name: 'kilo-chat', dir: 'services/kilo-chat', lane: 0 },
+        ],
+      },
+    },
+    { cwd: '/workspace/repo', runnerTemp: '/tmp' }
+  );
+  const steps = resolved.steps.slice(1);
+  const stepFor = name => steps.find(entry => entry.args.includes(name));
+  const workerdStep = steps.find(
+    entry => entry.args.includes('cloudflare-uts') && entry.args.includes('test:workers')
+  );
+  assert.ok(workerdStep, 'cloudflare-uts Workerd shard step is emitted');
+  assert.equal(
+    workerdStep.env.VITEST_MAX_WORKERS,
+    '2',
+    'cloudflare-uts Workerd shards keep their config cap of 2'
+  );
+  assert.equal(
+    stepFor('event-service').env.VITEST_MAX_WORKERS,
+    '1',
+    'event-service keeps its serial cap of 1'
+  );
+  assert.equal(
+    stepFor('kilo-chat').env.VITEST_MAX_WORKERS,
+    '4',
+    'normal parallel member uses packedWorkerCap'
+  );
+  const repoScript = resolveTaskCommand(
+    {
+      version: 1,
+      taskKey: 'ci/workspace-tests/cloudflare-uts-repo-script',
+      suite: 'ci',
+      profile: 'normal',
+      input: {
+        kind: 'workspace-packed-bin',
+        bin: null,
+        members: [{ name: 'cloudflare-uts', dir: 'services/uts', suite: 'repo-script' }],
+      },
+    },
+    { cwd: '/workspace/repo', runnerTemp: '/tmp' }
+  );
+  const repoScriptStep = repoScript.steps
+    .slice(1)
+    .find(entry => entry.args.includes('vitest.node.config.ts'));
+  assert.ok(repoScriptStep, 'cloudflare-uts repo-script step is emitted');
+  assert.equal(
+    repoScriptStep.env.VITEST_MAX_WORKERS,
+    '4',
+    'cloudflare-uts repo-script runs Node without the Workerd cap'
+  );
+  assert.notEqual(
+    repoScriptStep.env.VITEST_MAX_WORKERS,
+    '2',
+    'cloudflare-uts repo-script is not capped to 2'
+  );
+});
+
+test('workspace-packed-bin honors stricter caller worker overrides', () => {
+  const savedVitest = process.env.VITEST_MAX_WORKERS;
+  const savedJest = process.env.JEST_MAX_WORKERS;
+  const task = members => ({
+    version: 1,
+    taskKey: 'ci/workspace-tests/packed-worker-overrides',
+    suite: 'ci',
+    profile: 'normal',
+    input: { kind: 'workspace-packed-bin', bin: 1, members },
+  });
+  const vitestCaps = () => {
+    const resolved = resolveTaskCommand(
+      task([
+        { name: 'cloudflare-uts', dir: 'services/uts', suite: 'shard-1', lane: 0 },
+        { name: 'kilo-chat', dir: 'services/kilo-chat', lane: 0 },
+      ]),
+      { cwd: repoRoot, runnerTemp: '/tmp' }
+    );
+    const steps = resolved.steps.slice(1);
+    return {
+      uts: steps.find(entry => entry.args.includes('test:workers')).env.VITEST_MAX_WORKERS,
+      kiloChat: steps.find(entry => entry.args.includes('kilo-chat')).env.VITEST_MAX_WORKERS,
+    };
+  };
+  const jestMaxWorkers = () => {
+    const resolved = resolveTaskCommand(task([{ name: '@kilocode/db', dir: 'packages/db' }]), {
+      cwd: repoRoot,
+      runnerTemp: '/tmp',
+    });
+    const step = resolved.steps.slice(1).find(entry => entry.args.includes('@kilocode/db'));
+    return step.args.find(arg => arg.startsWith('--maxWorkers='));
+  };
+  try {
+    delete process.env.VITEST_MAX_WORKERS;
+    delete process.env.JEST_MAX_WORKERS;
+    assert.deepEqual(vitestCaps(), { uts: '2', kiloChat: '4' });
+    assert.equal(jestMaxWorkers(), '--maxWorkers=2');
+
+    process.env.VITEST_MAX_WORKERS = '1';
+    assert.deepEqual(
+      vitestCaps(),
+      { uts: '1', kiloChat: '1' },
+      'stricter Vitest override is honored'
+    );
+    process.env.VITEST_MAX_WORKERS = '16';
+    assert.deepEqual(
+      vitestCaps(),
+      { uts: '2', kiloChat: '4' },
+      'looser Vitest override stays capped to packedWorkerCap'
+    );
+    process.env.VITEST_MAX_WORKERS = 'nope';
+    assert.deepEqual(
+      vitestCaps(),
+      { uts: '2', kiloChat: '4' },
+      'invalid Vitest override is ignored'
+    );
+
+    process.env.JEST_MAX_WORKERS = '1';
+    assert.equal(jestMaxWorkers(), '--maxWorkers=1', 'stricter Jest override is honored');
+    process.env.JEST_MAX_WORKERS = '8';
+    assert.equal(jestMaxWorkers(), '--maxWorkers=2', 'looser Jest override stays capped at 2');
+    process.env.JEST_MAX_WORKERS = 'nope';
+    assert.equal(jestMaxWorkers(), '--maxWorkers=2', 'invalid Jest override is ignored');
+  } finally {
+    if (savedVitest === undefined) delete process.env.VITEST_MAX_WORKERS;
+    else process.env.VITEST_MAX_WORKERS = savedVitest;
+    if (savedJest === undefined) delete process.env.JEST_MAX_WORKERS;
+    else process.env.JEST_MAX_WORKERS = savedJest;
+  }
+});
+
+test('packed-bin lanes share one signal handler and kill every lane group', async () => {
+  const workDir = join(rootDir, 'packed-lanes-signal');
+  mkdirSync(workDir, { recursive: true });
+  writeFileSync(
+    join(workDir, 'package.json'),
+    `${JSON.stringify({ name: 'packed-lanes-signal-fixture', private: true, scripts: {} }, null, 2)}\n`
+  );
+  writeExecutable(
+    join(workDir, 'node_modules/.bin/pnpm'),
+    `#!${process.execPath}
+const { appendFileSync, writeFileSync } = require('node:fs');
+const args = process.argv.slice(2);
+if (args[0] === 'install') process.exit(0);
+const filterIndex = args.indexOf('--filter');
+const member = filterIndex === -1 ? 'unknown' : args[filterIndex + 1];
+writeFileSync('lane-' + member + '.pid', String(process.pid));
+process.on('SIGTERM', () => {
+  appendFileSync('signal.log', member + '\\n');
+});
+writeFileSync('lane-' + member + '.ready', '');
+setInterval(() => {}, 1000);
+`
+  );
+  const resultPath = join(workDir, 'result.json');
+  const child = spawn(process.execPath, [taskScript, '--result-out', resultPath], {
+    cwd: workDir,
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  child.stdin.end(
+    JSON.stringify({
+      version: 1,
+      taskKey: 'ci/workspace-tests/packed-lanes-signal',
+      suite: 'ci',
+      profile: 'normal',
+      input: {
+        kind: 'workspace-packed-bin',
+        bin: 1,
+        members: [
+          { name: 'web', dir: 'apps/web', lane: 0 },
+          { name: 'cloud-agent-next', dir: 'services/cloud-agent-next', lane: 1 },
+        ],
+      },
+    })
+  );
+  const exit = new Promise(resolveExit =>
+    child.on('exit', (code, signal) => resolveExit({ code, signal }))
+  );
+  const waitFor = async (predicate, timeoutMs, label) => {
+    const started = Date.now();
+    while (Date.now() - started <= timeoutMs) {
+      if (predicate()) return;
+      await new Promise(resolveWait => setTimeout(resolveWait, 20));
+    }
+    throw new Error(`timed out waiting for ${label}`);
+  };
+  const withTimeout = (promise, timeoutMs, label) =>
+    Promise.race([
+      promise,
+      new Promise((_, reject) =>
+        setTimeout(() => reject(new Error(`timed out waiting for ${label}`)), timeoutMs)
+      ),
+    ]);
+  const killPid = pid => {
+    try {
+      process.kill(pid, 'SIGKILL');
+    } catch {
+      // The process may already be gone.
+    }
+  };
+  let pids = [];
+  try {
+    await waitFor(
+      () =>
+        existsSync(join(workDir, 'lane-web.ready')) &&
+        existsSync(join(workDir, 'lane-cloud-agent-next.ready')),
+      4000,
+      'packed lanes ready'
+    );
+    pids = ['web', 'cloud-agent-next'].map(member =>
+      Number(readFileSync(join(workDir, `lane-${member}.pid`), 'utf8'))
+    );
+    const started = Date.now();
+    child.kill('SIGTERM');
+    await waitFor(
+      () => {
+        const logPath = join(workDir, 'signal.log');
+        if (!existsSync(logPath)) return false;
+        const log = readFileSync(logPath, 'utf8');
+        return log.includes('web\n') && log.includes('cloud-agent-next\n');
+      },
+      2000,
+      'both lanes received SIGTERM'
+    );
+    const exitInfo = await withTimeout(exit, 4000, 'packed lanes exit');
+    assert.equal(exitInfo.code, 143);
+    assert.ok(Date.now() - started < 2500, 'shared handler escalates bounded');
+    await waitFor(
+      () =>
+        pids.every(pid => {
+          try {
+            process.kill(pid, 0);
+            return false;
+          } catch {
+            return true;
+          }
+        }),
+      3000,
+      'both lane groups killed'
+    );
+  } finally {
+    if (child.exitCode === null) child.kill('SIGKILL');
+    for (const pid of pids) killPid(pid);
+  }
+});
+
+test('executeTask defaults JEST workers to 4 while mobile Vitest shards get VITEST_MAX_WORKERS', async () => {
+  const workDir = join(rootDir, 'worker-defaults');
+  mkdirSync(workDir, { recursive: true });
+  writeFileSync(
+    join(workDir, 'package.json'),
+    `${JSON.stringify(
+      {
+        name: 'worker-defaults-fixture',
+        private: true,
+        scripts: { 'format:check': 'node env.js' },
+      },
+      null,
+      2
+    )}\n`
+  );
+  writeFileSync(
+    join(workDir, 'env.js'),
+    [
+      'console.log(',
+      '  JSON.stringify({',
+      '    jest: process.env.JEST_MAX_WORKERS ?? null,',
+      '    vitest: process.env.VITEST_MAX_WORKERS ?? null,',
+      '  })',
+      ');',
+      '',
+    ].join('\n')
+  );
+  writeExecutable(
+    join(workDir, 'node_modules/.bin/pnpm'),
+    `#!${process.execPath}
+const { spawnSync } = require('node:child_process');
+const { readFileSync } = require('node:fs');
+const args = process.argv.slice(2);
+if (args[0] === 'install') process.exit(0);
+const runIndex = args.indexOf('run');
+if (runIndex === -1) process.exit(0);
+const manifest = JSON.parse(readFileSync('package.json', 'utf8'));
+const result = spawnSync(manifest.scripts[args[runIndex + 1]], { shell: true, stdio: 'inherit' });
+process.exit(result.status ?? 1);
+`
+  );
+  const savedJest = process.env.JEST_MAX_WORKERS;
+  const savedVitest = process.env.VITEST_MAX_WORKERS;
+  delete process.env.JEST_MAX_WORKERS;
+  delete process.env.VITEST_MAX_WORKERS;
+  const readWorkers = async () => {
+    const result = await executeTask(installTask({ kind: 'format-check' }), {
+      cwd: workDir,
+      stream: false,
+    });
+    assert.equal(result.status, 'success');
+    return JSON.parse(result.outputTail.trim().split('\n').at(-1));
+  };
+  try {
+    assert.deepEqual(await readWorkers(), { jest: '4', vitest: null });
+    process.env.JEST_MAX_WORKERS = '7';
+    assert.deepEqual(await readWorkers(), { jest: '7', vitest: null });
+    const mobileTask = installTask({ kind: 'mobile-test-shard', shard: 1, total: 24 });
+    const mobileDefault = resolveTaskCommand(mobileTask);
+    for (const step of mobileDefault.steps.slice(1)) {
+      assert.equal(step.env.VITEST_MAX_WORKERS, '4', `${step.command} gets VITEST_MAX_WORKERS=4`);
+    }
+    process.env.VITEST_MAX_WORKERS = '3';
+    const mobileOverride = resolveTaskCommand(mobileTask);
+    for (const step of mobileOverride.steps.slice(1)) {
+      assert.equal(step.env.VITEST_MAX_WORKERS, '3', `${step.command} honors caller override`);
+    }
+    delete process.env.VITEST_MAX_WORKERS;
+  } finally {
+    if (savedJest === undefined) delete process.env.JEST_MAX_WORKERS;
+    else process.env.JEST_MAX_WORKERS = savedJest;
+    if (savedVitest === undefined) delete process.env.VITEST_MAX_WORKERS;
+    else process.env.VITEST_MAX_WORKERS = savedVitest;
+  }
+  const dbTask = resolveTaskCommand(
+    installTask({ kind: 'test-scripts-db', suite: 'worker-utils' })
+  );
+  assert.equal(dbTask.steps.at(-1).env.JEST_MAX_WORKERS, '2', 'stricter per-task pin survives');
 });

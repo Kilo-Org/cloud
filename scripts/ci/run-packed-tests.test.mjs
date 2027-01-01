@@ -472,7 +472,7 @@ test('worker caps honor lower workspace config limits', () => {
   assert.equal(capOf(member('event-service', 0)), '1');
   assert.equal(capOf(member('cloudflare-sts', 0, 'node-1')), '1');
   assert.equal(capOf(member('cloudflare-uts', 0, 'shard-1')), '2');
-  assert.equal(capOf(member('cloudflare-uts', 0, 'repo-script')), '2');
+  assert.equal(capOf(member('cloudflare-uts', 0, 'repo-script')), String(PACKED_WORKER_CAP));
   assert.equal(capOf(member('@kilocode/db', 0)), String(PACKED_WORKER_CAP));
   assert.equal(packedWorkerCap(member('kiloclaw', 0)), 4);
 });
@@ -519,11 +519,17 @@ test('no packed command loads a config whose worker limit the packed cap raises'
           ? 'test'
           : null;
       const scriptText = scriptName ? (manifest.scripts?.[scriptName] ?? '') : '';
-      const files = new Set([...configArgs(argv.join(' ')), ...configArgs(scriptText)]);
+      const explicitConfigs = [...configArgs(argv.join(' ')), ...configArgs(scriptText)];
+      const files = new Set(explicitConfigs);
       const invoked = `${argv.join(' ')} ${scriptText}`;
       const onDisk = readdirSync(join(root, dir));
-      if (invoked.includes('vitest'))
-        for (const f of onDisk) if (/^vitest\.config\./.test(f)) files.add(f);
+      // A bare vitest invocation auto-loads the default config even when
+      // another invocation in the same script passes an explicit --config
+      // (event-service runs both `vitest run` and `vitest run --config ...`).
+      const hasBareVitest = invoked
+        .split(/\s*(?:&&|\|\||[;&|\n])\s*/)
+        .some(segment => /(^|\s)vitest(\s|$)/.test(segment) && configArgs(segment).length === 0);
+      if (hasBareVitest) for (const f of onDisk) if (/^vitest\.config\./.test(f)) files.add(f);
       if (/(^|\s)jest(\s|$)/.test(scriptText))
         for (const f of onDisk) if (/^jest\.config\./.test(f)) files.add(f);
       for (const file of files) {

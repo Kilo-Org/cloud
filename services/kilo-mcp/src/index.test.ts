@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi, type Mock } from 'vitest';
 import { clearKiloSessionTokenCache } from './auth';
 import worker, {
   MAX_MCP_REQUEST_BODY_BYTES,
@@ -183,21 +183,20 @@ function fakeRequestsStore(options?: {
   };
 }
 
-/** A fetch fake whose calls a test can inspect. */
-type FetchMock = typeof fetch & {
-  mock: { calls: Array<[string, RequestInit | undefined]> };
-};
-
 /** A fetch fake that answers the `user.getMe` admin re-check. */
-function adminCheckFetch(isAdmin: boolean): FetchMock {
-  return vi.fn(async () =>
-    Response.json({ result: { data: { isAdmin } } })
-  ) as unknown as FetchMock;
+function adminCheckFetch(isAdmin: boolean): Mock<typeof fetch> {
+  return vi.fn<typeof fetch>(async () => Response.json({ result: { data: { isAdmin } } }));
+}
+
+/** Normalizes a fetch input to its URL string. */
+function requestUrl(input: Parameters<typeof fetch>[0]): string {
+  if (typeof input === 'string') return input;
+  return input instanceof URL ? input.href : input.url;
 }
 
 /** The URLs a fetch mock was called with. */
-function calledUrls(fetchImpl: FetchMock): string[] {
-  return fetchImpl.mock.calls.map(call => call[0]);
+function calledUrls(fetchImpl: Mock<typeof fetch>): string[] {
+  return fetchImpl.mock.calls.map(call => requestUrl(call[0]));
 }
 
 function makeHandler(fetchImpl?: typeof fetch) {
@@ -2166,9 +2165,9 @@ describe('tools/call submit_otp', () => {
     const requests = fakeRequestsStore({
       outcome: { status: 'ok', path: 'admin.getMetrics', inputJson: null },
     });
-    const fetchImpl = vi.fn(async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async () => {
       throw new Error('user.getMe upstream unreachable');
-    }) as unknown as FetchMock;
+    });
     const { json } = await submit(protectedHandler({ requests, fetchImpl }), {
       request_id: 'req-1',
       otp: '123456',
@@ -2209,12 +2208,12 @@ describe('tools/call submit_otp', () => {
     const requests = fakeRequestsStore({
       outcome: { status: 'ok', path: 'debug.getState', inputJson: null },
     });
-    const fetchImpl = vi.fn(async (input: string | URL) => {
-      if (String(input).includes('/api/trpc/user.getMe')) {
+    const fetchImpl = vi.fn<typeof fetch>(async input => {
+      if (requestUrl(input).includes('/api/trpc/user.getMe')) {
         return Response.json({ result: { data: { isAdmin: true } } });
       }
       return Response.json({ result: { data: { ok: true } } });
-    }) as unknown as FetchMock;
+    });
     const { json } = await submit(protectedHandler({ requests, fetchImpl }), {
       request_id: 'req-1',
       otp: '123456',
@@ -2226,7 +2225,7 @@ describe('tools/call submit_otp', () => {
     expect(urls.filter(url => url.includes('/api/trpc/debug.getState'))).toHaveLength(1);
     expect(urls.filter(url => url.includes('/api/trpc/user.getMe'))).toHaveLength(1);
     // The admin re-check forwards the grant's Kilo bearer exactly once.
-    const meCall = fetchImpl.mock.calls.find(call => call[0].includes('user.getMe'));
+    const meCall = fetchImpl.mock.calls.find(call => requestUrl(call[0]).includes('user.getMe'));
     const meHeaders = (meCall?.[1]?.headers ?? {}) as Record<string, string>;
     expect(meHeaders['Authorization']).toBe('Bearer kilo-token');
   });
@@ -2238,12 +2237,12 @@ describe('tools/call submit_otp', () => {
     const requests = fakeRequestsStore({
       outcome: { status: 'ok', path: 'debug.getState', inputJson: null },
     });
-    const fetchImpl = vi.fn(async (input: string | URL) => {
-      if (String(input).includes('/api/trpc/user.getMe')) {
+    const fetchImpl = vi.fn<typeof fetch>(async input => {
+      if (requestUrl(input).includes('/api/trpc/user.getMe')) {
         return Response.json({ result: { data: { isAdmin: true } } });
       }
       return Response.json({ result: { data: { ok: true } } });
-    }) as unknown as FetchMock;
+    });
     const response = await rpc(
       protectedHandler({ requests, fetchImpl }),
       {
@@ -2260,14 +2259,16 @@ describe('tools/call submit_otp', () => {
     );
     expect(response.status).toBe(200);
 
-    const meCall = fetchImpl.mock.calls.find(call => call[0].includes('user.getMe'));
+    const meCall = fetchImpl.mock.calls.find(call => requestUrl(call[0]).includes('user.getMe'));
     expect(meCall).toBeDefined();
     const meHeaders = (meCall![1]?.headers ?? {}) as Record<string, string>;
     expect(meHeaders['traceparent']).toBe(traceparent);
     expect(meHeaders['tracestate']).toBe(tracestate);
     expect(meHeaders['baggage']).toBe(baggage);
 
-    const debugCall = fetchImpl.mock.calls.find(call => call[0].includes('/api/trpc/debug'));
+    const debugCall = fetchImpl.mock.calls.find(call =>
+      requestUrl(call[0]).includes('/api/trpc/debug')
+    );
     expect(debugCall).toBeDefined();
     const debugHeaders = (debugCall![1]?.headers ?? {}) as Record<string, string>;
     expect(debugHeaders['traceparent']).toBe(traceparent);

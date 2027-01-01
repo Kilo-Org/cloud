@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -629,5 +630,117 @@ vars:
     expect(() => loadManifest(path.join(repoOverLimitDir, 'env.yaml'))).toThrow(
       /500-variable quota/
     );
+  });
+
+  it('resolves productionFile relative to repoRoot and strips one trailing newline', () => {
+    const dir = createTempDir({
+      'certs/ca.pem': 'line1\nline2\n',
+      'config/env/env.yaml': `
+targets:
+  vercel:app:
+    kind: vercel
+    projectName: kilocode-app
+    projectId: prj_AAnAlIuYPrpU0aDbT1kdm0ymL7hR
+vars:
+  CA:
+    description: Certificate file.
+    productionFile: certs/ca.pem
+    targets: [vercel:app]
+`,
+    });
+    const manifestPath = path.join(dir, 'config/env/env.yaml');
+    expect(() => loadManifest(manifestPath)).toThrow(/does not exist or could not be read/);
+
+    const manifest = loadManifest(manifestPath, { repoRoot: dir });
+    expect(manifest.targets.get('vercel:app')?.production.get('CA')?.value).toBe('line1\nline2');
+    expect(manifest.catalog.find(entry => entry.canonicalKey === 'CA')?.production).toBe(
+      'line1\nline2'
+    );
+  });
+
+  it('rejects productionFile conflicts, missing files, and path escapes', () => {
+    const dir = createTempDir({
+      'ca.pem': 'certificate\n',
+      'env.yaml': `
+targets:
+  vercel:app:
+    kind: vercel
+    projectName: kilocode-app
+    projectId: prj_AAnAlIuYPrpU0aDbT1kdm0ymL7hR
+vars:
+  CA:
+    description: Certificate file.
+    productionFile: ca.pem
+    targets: [vercel:app]
+`,
+    });
+    const manifestPath = path.join(dir, 'env.yaml');
+
+    const outsideDir = createTempDir({ 'outside.pem': 'outside\n' });
+    const linkPath = path.join(dir, 'escape.pem');
+    fs.symlinkSync(path.join(outsideDir, 'outside.pem'), linkPath);
+
+    const cases: Array<{ fragment: string; error: RegExp }> = [
+      {
+        fragment: 'value: inline\n    productionFile: ca.pem',
+        error: /Specify either `value` or `dev`\/`production`\/`productionFile`/,
+      },
+      {
+        fragment: 'production: inline\n    productionFile: ca.pem',
+        error: /Specify either `production` or `productionFile`/,
+      },
+      {
+        fragment: 'productionFile: missing.pem',
+        error: /does not exist or could not be read/,
+      },
+      {
+        fragment: 'productionFile: ../outside.pem',
+        error: /without absolute prefix or \.\. traversal/,
+      },
+      {
+        fragment: 'productionFile: /etc/passwd',
+        error: /without absolute prefix or \.\. traversal/,
+      },
+      {
+        fragment: 'productionFile: escape.pem',
+        error: /resolves outside the repository root/,
+      },
+    ];
+    for (const { fragment, error } of cases) {
+      const invalidDir = createTempDir({
+        'env.yaml': `
+targets:
+  vercel:app:
+    kind: vercel
+    projectName: kilocode-app
+    projectId: prj_AAnAlIuYPrpU0aDbT1kdm0ymL7hR
+vars:
+  CA:
+    description: Certificate file.
+    ${fragment}
+    targets: [vercel:app]
+`,
+      });
+      fs.symlinkSync(path.join(outsideDir, 'outside.pem'), path.join(invalidDir, 'escape.pem'));
+      expect(() => loadManifest(path.join(invalidDir, 'env.yaml'))).toThrow(error);
+    }
+
+    fs.unlinkSync(linkPath);
+    expect(loadManifest(manifestPath).targets.get('vercel:app')?.production.has('CA')).toBe(true);
+  });
+
+  it('keeps DATABASE_CA in checked-in manifests byte-identical to ca-bundle.pem', () => {
+    const repoRoot = path.resolve(import.meta.dirname, '../../..');
+    const caBundlePath = path.join(repoRoot, 'services/uts/scripts/ca-bundle.pem');
+    const caBundle = fs.readFileSync(caBundlePath);
+    const expectedCa = caBundle.toString('utf8').replace(/\r?\n$/, '');
+    const manifest = loadManifest(path.join(repoRoot, 'config/env'));
+    for (const targetId of ['github:repo', 'vercel:kilocode-ai-gateway', 'vercel:kilocode-app']) {
+      expect(manifest.targets.get(targetId)?.production.get('DATABASE_CA')?.value).toBe(expectedCa);
+    }
+    const pinned = JSON.parse(
+      fs.readFileSync(path.join(repoRoot, 'services/uts/production-migration-target.json'), 'utf8')
+    ) as { caSha256: string };
+    expect(createHash('sha256').update(caBundle).digest('hex')).toBe(pinned.caSha256);
   });
 });

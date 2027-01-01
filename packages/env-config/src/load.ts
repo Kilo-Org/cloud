@@ -102,6 +102,43 @@ function normalizePosixPath(relPath: string): string {
   return path.posix.normalize(relPath.replaceAll('\\', '/'));
 }
 
+function findRepoRoot(startDir: string): string {
+  let current = path.resolve(startDir);
+  for (;;) {
+    if (
+      fs.existsSync(path.join(current, '.git')) ||
+      fs.existsSync(path.join(current, 'pnpm-workspace.yaml'))
+    ) {
+      return current;
+    }
+    const parent = path.dirname(current);
+    if (parent === current) return path.resolve(startDir);
+    current = parent;
+  }
+}
+
+function readProductionFile(
+  productionFile: string,
+  repoRoot: string
+): { ok: true; value: string } | { ok: false; message: string } {
+  try {
+    const realRoot = fs.realpathSync(repoRoot);
+    const candidate = path.resolve(realRoot, productionFile);
+    const realCandidate = fs.realpathSync(candidate);
+    const rel = path.relative(realRoot, realCandidate);
+    if (rel === '' || rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
+      return { ok: false, message: 'resolves outside the repository root' };
+    }
+    if (!fs.statSync(realCandidate).isFile()) {
+      return { ok: false, message: 'is not a regular file' };
+    }
+    const text = fs.readFileSync(realCandidate, 'utf8').replace(/\r?\n$/, '');
+    return { ok: true, value: text };
+  } catch {
+    return { ok: false, message: 'does not exist or could not be read' };
+  }
+}
+
 function easOwnerKey(def: Extract<TargetDefinition, { kind: 'eas' }>): string {
   const owner = def.scope === 'shared' ? def.accountName : def.projectId;
   return `eas:${def.scope}:${owner?.toLowerCase()}`;
@@ -147,7 +184,10 @@ type ParsedFile = {
  * validates every schema, physical destination uniqueness, and cross-file collision invariant, and
  * returns per-target resolved maps.
  */
-export function loadManifest(manifestPath: string): LoadedManifest {
+export function loadManifest(
+  manifestPath: string,
+  options: { repoRoot?: string } = {}
+): LoadedManifest {
   if (!fs.existsSync(manifestPath)) {
     throw new ManifestLoadError([`Manifest path does not exist: ${manifestPath}`]);
   }
@@ -160,6 +200,8 @@ export function loadManifest(manifestPath: string): LoadedManifest {
   const baseDir = fs.statSync(manifestPath).isDirectory()
     ? manifestPath
     : path.dirname(manifestPath);
+  const repoRoot =
+    options.repoRoot !== undefined ? path.resolve(options.repoRoot) : findRepoRoot(baseDir);
 
   const issues: string[] = [];
   const parsedFiles: ParsedFile[] = [];
@@ -269,7 +311,17 @@ export function loadManifest(manifestPath: string): LoadedManifest {
       const catalogBindings: CatalogEntry['bindings'] = [];
 
       const devVal = entry.value !== undefined ? entry.value : entry.dev;
-      const prodVal = entry.value !== undefined ? entry.value : entry.production;
+      let prodVal = entry.value !== undefined ? entry.value : entry.production;
+      if (entry.productionFile !== undefined) {
+        const resolved = readProductionFile(entry.productionFile, repoRoot);
+        if (!resolved.ok) {
+          issues.push(
+            `${relPath}: variable '${canonicalKey}' productionFile '${entry.productionFile}' ${resolved.message}`
+          );
+          continue;
+        }
+        prodVal = resolved.value;
+      }
 
       for (const binding of normalizedBindings) {
         const target = targets.get(binding.target);

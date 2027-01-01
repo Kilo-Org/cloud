@@ -5603,7 +5603,7 @@ test('sync-env-vars manages GitHub repo variables from manifest with no protecte
   const declaredGithubVars = githubManifest.vars ?? {};
   const githubRepoProductionBindings = new Map();
   for (const [canonicalKey, entry] of Object.entries(declaredGithubVars)) {
-    const productionValue = entry.production ?? entry.value;
+    const productionValue = entry.production ?? entry.value ?? entry.productionFile;
     if (productionValue === undefined) continue;
     const bindings =
       entry.targets ?? (githubManifest.defaultTarget ? [githubManifest.defaultTarget] : []);

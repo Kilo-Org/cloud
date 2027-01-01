@@ -23,8 +23,11 @@ export const readApiKey = (): string | undefined => {
 export type PostHogClientConstructor = new () => PostHog;
 
 /**
- * Dynamically loads the PostHog SDK so it is only parsed and evaluated once all
- * analytics consent, environment, key, and identity gates have passed.
+ * Dynamically loads the PostHog SDK so it is only parsed and evaluated when
+ * needed: during gated analytics initialization (consent, environment, key, and
+ * identity), or in the resetAnalyticsUser scrub path when there is no active
+ * client identity and the API key is configured, so stale persisted state can
+ * still be cleared.
  */
 export const loadPostHogClientFactory = async (): Promise<PostHogClientConstructor> => {
   const { PostHog: PostHogClient } = await import('posthog-js/dist/module.no-external');

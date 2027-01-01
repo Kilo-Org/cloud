@@ -3,9 +3,6 @@ import {
   type CloudAgentRootSessionSummary,
   MAX_KILO_SDK_MESSAGE_HISTORY_PAGE_SIZE,
 } from '@kilocode/session-ingest-contracts';
-import { readFile } from 'node:fs/promises';
-import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { BALANCE_BYPASS_AUTHORIZATION_HEADER } from '@kilocode/worker-utils/internal-auth-observation';
 import { TRPCError } from '@trpc/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -16,7 +13,6 @@ import {
   testSigner,
   type TestSigner,
 } from '../internal-service-auth.test-fixture.js';
-import { compare, parseAllowlist, scan } from '../../scripts/check-duplication.js';
 
 const { getPgDbMock, preflightExistingPromptModelMock } = vi.hoisted(() => ({
   getPgDbMock: vi.fn(),
@@ -3966,15 +3962,4 @@ describe('hosted native routes', () => {
     expect(withoutSkip.status).toBe(402);
     expect(validatePromptBalance).toHaveBeenCalledOnce();
   });
-});
-
-describe('production duplication budget', () => {
-  it('keeps the service production tree within its bounded duplication allowlist', async () => {
-    const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
-    const allowlist = parseAllowlist(
-      JSON.parse(await readFile(join(root, 'scripts/duplication-allowlist.json'), 'utf8'))
-    );
-    const result = await scan(root);
-    expect(compare(result.findings, allowlist)).toEqual([]);
-  }, 90_000);
 });

@@ -43,10 +43,32 @@ async function responseDestination(
 }
 
 /**
- * A completed NextAuth sign-in that redirects to `/users/after-sign-in` carries a
- * short-lived proof bound to the signed-in user and that exact destination. The
- * attribution route only acts on a request with that proof, so a cross-site GET
- * navigation carrying an existing session cannot alter attribution.
+ * Attaches a short-lived after-sign-in attribution proof cookie to `response`
+ * when all of the following preconditions hold:
+ * - A non-null user ID was claimed via `claimAfterSignInAttributionProofUser`
+ *   (and returned by `claimedAfterSignInAttributionProofUser()`) inside the
+ *   current `runWithAfterSignInAttributionProofScope` scope.
+ * - `issuesNextAuthSession(response)` is true: the response status is `< 400`
+ *   and its `Set-Cookie` headers write a NextAuth session cookie chunk.
+ * - The destination can be resolved from the `Location` header, or from a
+ *   JSON body `url` field on a `< 400` JSON response, and
+ *   `canonicalAfterSignInAttributionTarget` accepts it as
+ *   `/users/after-sign-in`.
+ *
+ * If any precondition fails, or signing the proof cookie fails, the original
+ * response is returned unchanged; otherwise a copy of the response is returned
+ * with the proof cookie appended to `Set-Cookie`.
+ *
+ * Current callers: `apps/web/src/app/api/auth/uts/callback/route.ts` calls
+ * `createAfterSignInAttributionProofCookie` directly, and no production code
+ * calls `claimAfterSignInAttributionProofUser`. The only remaining caller of
+ * `withAfterSignInAttributionProof` is
+ * `apps/web/src/app/auth/openai/callback/route.ts`, which wraps
+ * `handleStandaloneOpenAiConnectCallback`; responses pass through unchanged
+ * there. On `/users/after-sign-in`, the proof verified by
+ * `verifyAfterSignInAttributionProofForRequest` gates Impact
+ * affiliate/referral attribution side effects and the
+ * `IMPACT_APP_TRACKED_CLICK_ID_COOKIE` marker cookie.
  */
 export async function attachAfterSignInAttributionProof(
   request: NextRequest,

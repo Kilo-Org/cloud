@@ -5,9 +5,9 @@ import { ClientErrorSchema } from './client-error';
 export type { CloudAgentSessionFailureStage } from '@kilocode/db/schema';
 
 import {
+  type CLOUD_AGENT_SESSION_FAILURE_STAGES,
   CloudAgentCallbackFailureSchema,
   CloudAgentFailureStageSchema,
-  type CLOUD_AGENT_SESSION_FAILURE_STAGES,
   type CloudAgentAdmissionFailureCode,
   type CloudAgentAssistantFailureReason,
   type CloudAgentFailureCode,

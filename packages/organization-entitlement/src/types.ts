@@ -26,6 +26,20 @@ export type OrganizationEntitlementClassification = {
 };
 
 /**
+ * Canonical OSS sponsorship tiers. Values are stored on organization settings
+ * and validated by database schemas, admin routers, email templates, and UI.
+ */
+export const OSS_TIERS = [1, 2, 3] as const;
+
+export type OssTier = (typeof OSS_TIERS)[number];
+
+const ossTiers: ReadonlySet<number> = new Set(OSS_TIERS);
+
+export function isOssTier(value: unknown): value is OssTier {
+  return typeof value === 'number' && ossTiers.has(value);
+}
+
+/**
  * Canonical Stripe subscription status tuple. Provider statuses are an open set
  * in the SDK, but this catalog names every status the platform surfaces or
  * stores; all derived status lists and UI metadata build on it.

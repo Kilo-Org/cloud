@@ -2,6 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import { EMAIL_DARK_MODE_STYLES, escapeHtml } from '@kilocode/app-shared/email-theme';
 import { SUPPORT_EMAIL } from '@kilocode/app-shared/support';
+import type { OssTier } from '@kilocode/organization-entitlement';
 import { replaceQuoteMarks } from '@kilocode/notifications/schemas';
 import type { Organization } from '@kilocode/db/schema';
 import { captureException } from '@sentry/nextjs';
@@ -1103,8 +1104,6 @@ const ossTierConfig = {
   2: { name: 'Growth', seats: 15, seatValue: 27000 },
   3: { name: 'Seed', seats: 5, seatValue: 9000 },
 } as const;
-
-type OssTier = 1 | 2 | 3;
 
 type OssInviteEmailData = {
   to: string;

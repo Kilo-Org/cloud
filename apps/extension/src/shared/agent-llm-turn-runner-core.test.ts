@@ -1459,6 +1459,19 @@ describe('stream retry', () => {
   );
 });
 
+const DETERMINISTIC_REJECTION_FINISH_REASONS: readonly string[] = [
+  'content_filter',
+  'content-filter',
+  'refusal',
+  'safety',
+  'recitation',
+  'language',
+  'blocklist',
+  'prohibited_content',
+  'spii',
+  'image_safety',
+];
+
 describe('truncated completion retry', () => {
   it('retries a completion cut short by finish_reason length with no tool calls', async () => {
     let calls = 0;
@@ -1509,51 +1522,54 @@ describe('truncated completion retry', () => {
     expect(appended.some(event => event.type === 'error')).toBe(false);
   });
 
-  it.each(ERROR_FINISH_REASONS.filter(reason => reason !== 'model_context_window_exceeded'))(
-    'retries a completion cut short by canonical error finish_reason %s',
-    async finishReason => {
-      let calls = 0;
-      const fetch: FetchLike = () => {
-        calls += 1;
-        if (calls === 1) {
-          return Promise.resolve(
-            streamResponse([
-              `data: {"choices":[{"delta":{"content":"Creating"},"finish_reason":"${finishReason}"}]}\n\n`,
-              'data: [DONE]\n\n',
-            ])
-          );
-        }
+  it.each(
+    ERROR_FINISH_REASONS.filter(
+      reason =>
+        reason !== 'model_context_window_exceeded' &&
+        !DETERMINISTIC_REJECTION_FINISH_REASONS.includes(reason)
+    )
+  )('retries a completion cut short by canonical error finish_reason %s', async finishReason => {
+    let calls = 0;
+    const fetch: FetchLike = () => {
+      calls += 1;
+      if (calls === 1) {
         return Promise.resolve(
           streamResponse([
-            'data: {"choices":[{"delta":{"content":"Saved."},"finish_reason":"stop"}]}\n\n',
+            `data: {"choices":[{"delta":{"content":"Creating"},"finish_reason":"${finishReason}"}]}\n\n`,
             'data: [DONE]\n\n',
           ])
         );
-      };
-      const appended: AgentConversationEvent[] = [];
+      }
+      return Promise.resolve(
+        streamResponse([
+          'data: {"choices":[{"delta":{"content":"Saved."},"finish_reason":"stop"}]}\n\n',
+          'data: [DONE]\n\n',
+        ])
+      );
+    };
+    const appended: AgentConversationEvent[] = [];
 
-      await runLlmTurn({
-        apiBaseUrl: 'https://app.kilo.ai',
-        appendEvents: (events: AgentConversationEvent[]) => appended.push(...events),
-        conversationEvents: [createUserMessage('Create a workflow')],
-        executeToolCall: () => Promise.resolve({ ok: true as const, value: {} }),
-        fetch,
-        maxToolRounds: 4,
-        model: 'kilo-auto/efficient',
-        noResponseMessage: 'no response',
-        retryDelaysMs: FAST_RETRY_DELAYS_MS,
-        getToken: () => Promise.resolve('token'),
-        tools: [],
-        tooManyToolRoundsMessage: 'too many rounds',
-        toToolCallEvents: () => [],
-        updateAssistantMessage: () => {},
-        updateThinkingBlock: () => {},
-      });
+    await runLlmTurn({
+      apiBaseUrl: 'https://app.kilo.ai',
+      appendEvents: (events: AgentConversationEvent[]) => appended.push(...events),
+      conversationEvents: [createUserMessage('Create a workflow')],
+      executeToolCall: () => Promise.resolve({ ok: true as const, value: {} }),
+      fetch,
+      maxToolRounds: 4,
+      model: 'kilo-auto/efficient',
+      noResponseMessage: 'no response',
+      retryDelaysMs: FAST_RETRY_DELAYS_MS,
+      getToken: () => Promise.resolve('token'),
+      tools: [],
+      tooManyToolRoundsMessage: 'too many rounds',
+      toToolCallEvents: () => [],
+      updateAssistantMessage: () => {},
+      updateThinkingBlock: () => {},
+    });
 
-      expect(calls).toBe(2);
-      expect(appended.some(event => event.type === 'error')).toBe(false);
-    }
-  );
+    expect(calls).toBe(2);
+    expect(appended.some(event => event.type === 'error')).toBe(false);
+  });
 
   it('does not retry a completion that stopped normally', async () => {
     let calls = 0;
@@ -1587,6 +1603,48 @@ describe('truncated completion retry', () => {
 
     expect(calls).toBe(1);
   });
+
+  it.each(DETERMINISTIC_REJECTION_FINISH_REASONS)(
+    'does not retry deterministic rejection finish_reason %s and keeps the partial text',
+    async finishReason => {
+      let calls = 0;
+      const fetch: FetchLike = () => {
+        calls += 1;
+        return Promise.resolve(
+          streamResponse([
+            'data: {"choices":[{"delta":{"content":"Partial answer before the block"},"finish_reason":null}]}\n\n',
+            `data: {"choices":[{"delta":{},"finish_reason":"${finishReason}"}]}\n\n`,
+            'data: [DONE]\n\n',
+          ])
+        );
+      };
+      const appended: AgentConversationEvent[] = [];
+
+      await runLlmTurn({
+        apiBaseUrl: 'https://app.kilo.ai',
+        appendEvents: (events: AgentConversationEvent[]) => appended.push(...events),
+        conversationEvents: [createUserMessage('Hello')],
+        executeToolCall: () => Promise.resolve({ ok: true as const, value: {} }),
+        fetch,
+        maxToolRounds: 4,
+        model: 'kilo-auto/efficient',
+        noResponseMessage: 'no response',
+        retryDelaysMs: FAST_RETRY_DELAYS_MS,
+        getToken: () => Promise.resolve('token'),
+        tools: [],
+        tooManyToolRoundsMessage: 'too many rounds',
+        toToolCallEvents: () => [],
+        updateAssistantMessage: () => {},
+        updateThinkingBlock: () => {},
+      });
+
+      // Replaying the same messages reproduces a deterministic block; one billed attempt, keep the partial text.
+      expect(calls).toBe(1);
+      const texts = appended.flatMap(event => (event.type === 'message' ? [event.text] : []));
+      expect(texts).toContain('Partial answer before the block');
+      expect(appended.some(event => event.type === 'error')).toBe(false);
+    }
+  );
 
   it('does not retry a context-window overflow and keeps the partial text', async () => {
     let calls = 0;

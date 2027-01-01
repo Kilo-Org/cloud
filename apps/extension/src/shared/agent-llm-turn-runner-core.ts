@@ -109,9 +109,22 @@ const isRetriableStreamError = (error: unknown): boolean => {
 };
 
 // A completion cut short mid-thought (no tool calls to act on) is a provider fault the user cannot fix, so the turn retries it transparently using the gateway's canonical error finish reasons.
-// 'model_context_window_exceeded' is deliberately excluded: a prompt that overflowed the context cannot fit on a retry of the same messages, so the turn keeps the partial completion instead of burning identical billed attempts.
+// Deterministic rejections are excluded because replaying the identical messages reproduces them: 'model_context_window_exceeded' cannot fit on a retry, and moderation/refusal blocks will block again, so the turn keeps the partial completion instead of burning identical billed attempts.
+const NON_RETRIABLE_FINISH_REASONS: ReadonlySet<string> = new Set([
+  'model_context_window_exceeded',
+  'content_filter',
+  'content-filter',
+  'refusal',
+  'safety',
+  'recitation',
+  'language',
+  'blocklist',
+  'prohibited_content',
+  'spii',
+  'image_safety',
+]);
 const isTruncatedFinishReason = (finishReason: string): boolean =>
-  finishReason !== 'model_context_window_exceeded' && isErrorFinishReason(finishReason);
+  isErrorFinishReason(finishReason) && !NON_RETRIABLE_FINISH_REASONS.has(finishReason);
 
 class TruncatedCompletionError extends Error {
   constructor(finishReason: string) {

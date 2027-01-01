@@ -616,6 +616,7 @@ function buildTasksFromObligations({
   filters,
   mobile,
   repoDir,
+  changedFiles,
 }) {
   const rows = doc.obligations.filter(row => !GHA_DELEGATED_CI_OBLIGATION_SET.has(row.id));
   const tasks = [];
@@ -732,9 +733,11 @@ function buildTasksFromObligations({
   const fullWebShardProfile = shard => {
     if (fullWebShardProfiles === undefined) {
       try {
-        fullWebShardProfiles = computeWebShardProfiles(repoDir, {
+        const computed = computeWebShardProfiles(repoDir, {
           shardCount: FULL_WEB_SHARDS.length,
-        }).profiles;
+          changedFiles,
+        });
+        fullWebShardProfiles = computed?.profiles ?? null;
       } catch {
         fullWebShardProfiles = null;
       }
@@ -1204,6 +1207,7 @@ export function buildNativePlan(rawInput, options = {}) {
     filters,
     mobile,
     repoDir,
+    changedFiles,
   });
   makeCatalogTasks({ catalogSelection, event: input.event }, task => {
     if (!task.suite || !SUITE_NAMES.includes(task.suite)) {

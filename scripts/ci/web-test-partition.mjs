@@ -8,15 +8,79 @@ import { createRequire } from 'node:module';
 import { join, posix, resolve } from 'node:path';
 
 const require = createRequire(import.meta.url);
-const {
-  shardProfiles,
-  requiresPostgres,
-} = require('../../apps/web/src/tests/setup/timing-sequencer-shards.cjs');
+const { shardProfiles, requiresPostgres } = require('./web-test-timing-shards.cjs');
 
 const WEB_ROOT = 'apps/web';
 const DB_SUITES_MANIFEST = 'packages/db/database-backed-suites.json';
 const SKIPPED_DIRS = new Set(['node_modules', '.git', '.worktrees', '.turbo', 'coverage']);
 const CANDIDATE_EXTENSIONS = /\.(?:[cm]?[jt]sx?)$/;
+const WEB_TIMING_SHARDS = 'scripts/ci/web-test-timing-shards.cjs';
+const WEB_DB_DETECTION = 'scripts/ci/web-test-db-detection.cjs';
+const WEB_TIMING_SEQUENCER_WRAPPER = 'apps/web/src/tests/setup/timing-sequencer.cjs';
+const WEB_DB_DETECTION_WRAPPER = 'apps/web/src/tests/setup/db-test-detection.cjs';
+const WEB_JEST_CONFIG = 'apps/web/jest.config.ts';
+const DELEGATING_TIMING_SHARDS = '../../../../../scripts/ci/web-test-timing-shards.cjs';
+const DELEGATING_DB_DETECTION = '../../../../../scripts/ci/web-test-db-detection.cjs';
+const DEFAULT_POLICY_DIR = resolve(import.meta.dirname, '../..');
+const PROTECTED_PARTITION_INPUTS = new Set([
+  WEB_TIMING_SHARDS,
+  WEB_DB_DETECTION,
+  WEB_TIMING_SEQUENCER_WRAPPER,
+  WEB_DB_DETECTION_WRAPPER,
+  WEB_JEST_CONFIG,
+]);
+
+function readOptionalBytes(path) {
+  try {
+    return readFileSync(path);
+  } catch {
+    return undefined;
+  }
+}
+
+function stripComments(source) {
+  return source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
+}
+
+function escapeRegExpLiteral(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function hasDelegationRequire(source, target) {
+  return new RegExp(`require\\(\\s*(['"])${escapeRegExpLiteral(target)}\\1\\s*\\)`).test(
+    source
+  );
+}
+
+function sharedModulesMatchPolicy(repoDir, policyDir) {
+  for (const relative of [WEB_TIMING_SHARDS, WEB_DB_DETECTION]) {
+    const policyBytes = readOptionalBytes(join(policyDir, relative));
+    const repoBytes = readOptionalBytes(join(repoDir, relative));
+    if (policyBytes === undefined || repoBytes === undefined) return false;
+    if (!policyBytes.equals(repoBytes)) return false;
+  }
+  return true;
+}
+
+function delegatesToPolicyModules(repoDir) {
+  const dbBytes = readOptionalBytes(join(repoDir, WEB_DB_DETECTION_WRAPPER));
+  const timingBytes = readOptionalBytes(join(repoDir, WEB_TIMING_SEQUENCER_WRAPPER));
+  if (dbBytes === undefined || timingBytes === undefined) return false;
+  const dbCleaned = stripComments(dbBytes.toString('utf8'));
+  const timingCleaned = stripComments(timingBytes.toString('utf8'));
+  if (!hasDelegationRequire(dbCleaned, DELEGATING_DB_DETECTION)) return false;
+  if (!hasDelegationRequire(timingCleaned, DELEGATING_TIMING_SHARDS)) return false;
+  const forbiddenDefinitions =
+    /function\s+(?:classifyTestFile|isDbTestFile|usesOwnPostgres|partitionTests|shardTests|testWeight|packLpt|statSizeBytes|categoryWeight)\b|(?:const|let|var)\s+(?:partitionTests|shardTests|testWeight|packLpt|statSizeBytes|categoryWeight|DB_SHARD_COST_MULTIPLIER|classifyTestFile|isDbTestFile|usesOwnPostgres|DB_PATH_RE|EXPLICIT_DB_PRAGMA_RE|OWN_POSTGRES_PRAGMA_RE)\b/;
+  if (forbiddenDefinitions.test(dbCleaned) || forbiddenDefinitions.test(timingCleaned)) return false;
+  const expectedDbWrapper = new RegExp(
+    `^(?:'use strict';\\s*)?module\\.exports\\s*=\\s*require\\((['\"])${escapeRegExpLiteral(
+      DELEGATING_DB_DETECTION
+    )}\\1\\);?\\s*$`
+  );
+  if (!expectedDbWrapper.test(dbCleaned.trim())) return false;
+  return true;
+}
 
 function arrayBody(text, marker) {
   const markerIndex = text.indexOf(marker);
@@ -257,12 +321,28 @@ export function discoverWebTestFiles(repoDir) {
 
 /**
  * Compute every full-mode web shard's execution profile from the real test tree.
- * Fails closed (throws) whenever discovery or partition integrity cannot be proven.
+ * Returns undefined (all shards stay on postgres) whenever the tested checkout's
+ * partition inputs differ from the pinned policy checkout; discovery/partition
+ * integrity failures throw and the planner catches them as fail closed too.
  */
-export function computeWebShardProfiles(repoDir, { shardCount }) {
+export function computeWebShardProfiles(
+  repoDir,
+  { shardCount, changedFiles = [], policyDir = DEFAULT_POLICY_DIR } = {}
+) {
   if (!Number.isInteger(shardCount) || shardCount < 1) {
     throw new Error(`invalid web shard count ${shardCount}`);
   }
+  if (!Array.isArray(changedFiles)) return undefined;
+  const normalizedChanged = new Set(
+    changedFiles.map(file =>
+      typeof file === 'string' ? file.replaceAll('\\', '/').replace(/^\.\//, '') : ''
+    )
+  );
+  for (const protectedPath of PROTECTED_PARTITION_INPUTS) {
+    if (normalizedChanged.has(protectedPath)) return undefined;
+  }
+  if (!sharedModulesMatchPolicy(repoDir, policyDir)) return undefined;
+  if (!delegatesToPolicyModules(repoDir)) return undefined;
   const files = discoverWebTestFiles(repoDir);
   if (files.length === 0) throw new Error('no web test files discovered');
   const tests = files.map(path => ({ path }));

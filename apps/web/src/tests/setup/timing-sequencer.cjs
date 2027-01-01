@@ -2,7 +2,11 @@
 
 const { createRequire } = require('node:module');
 const path = require('node:path');
-const { partitionTests, shardTests, testWeight } = require('./timing-sequencer-shards.cjs');
+const {
+  partitionTests,
+  shardTests,
+  testWeight,
+} = require('../../../../../scripts/ci/web-test-timing-shards.cjs');
 
 function resolveJestTestSequencer() {
   const chains = [

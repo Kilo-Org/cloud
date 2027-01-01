@@ -1,7 +1,7 @@
 'use strict';
 
 const fs = require('node:fs');
-const { isDbTestFile, usesOwnPostgres } = require('./db-test-detection.cjs');
+const { isDbTestFile, usesOwnPostgres } = require('./web-test-db-detection.cjs');
 
 // Deterministic duration-weighted sharding for `jest --shard`. Heavy suites are mirrored by
 // path (.integration.test., routers/, app/api/); LPT bin-packing spreads them across shards

@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import {
   chmodSync,
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -26,10 +27,36 @@ import { buildSelectedObligations, rowsByFamily } from './selected-obligations.m
 import { GHA_DELEGATED_CI_OBLIGATIONS, buildNativePlan, validateNativePlan } from './kwf-plan.mjs';
 import { resolveTaskCommand } from './kwf-task.mjs';
 import { computeWebShardProfiles, discoverWebTestFiles } from './web-test-partition.mjs';
-import webTestShards from '../../apps/web/src/tests/setup/timing-sequencer-shards.cjs';
+import webTestShards from '../../scripts/ci/web-test-timing-shards.cjs';
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const readRepo = rel => readFileSync(join(repoRoot, rel), 'utf8');
+
+function addWebShardPartitionFixture(write) {
+  write('apps/web/jest.config.ts', readRepo('apps/web/jest.config.ts'));
+  write(
+    'packages/db/database-backed-suites.json',
+    readRepo('packages/db/database-backed-suites.json')
+  );
+  write(
+    'scripts/ci/web-test-timing-shards.cjs',
+    readRepo('scripts/ci/web-test-timing-shards.cjs')
+  );
+  write('scripts/ci/web-test-db-detection.cjs', readRepo('scripts/ci/web-test-db-detection.cjs'));
+  write(
+    'apps/web/src/tests/setup/timing-sequencer.cjs',
+    readRepo('apps/web/src/tests/setup/timing-sequencer.cjs')
+  );
+  write(
+    'apps/web/src/tests/setup/db-test-detection.cjs',
+    readRepo('apps/web/src/tests/setup/db-test-detection.cjs')
+  );
+  write('apps/ai-gateway/src/index.test.ts', 'export const test = true;\n');
+  write('apps/web/src/integration/db-1.integration.test.ts', 'export const dbTest = true;\n');
+  for (let index = 0; index < 12; index++) {
+    write(`apps/web/src/lib/pure-${index}.test.ts`, `export const pure = ${index};\n`);
+  }
+}
 const MOB_TEXT = readRepo('.github/workflows/kilo-app-ci.yml');
 const EXT_TEXT = readRepo('.github/workflows/extension-ci.yml');
 
@@ -1975,20 +2002,14 @@ test('kwf-plan routes full web shards by the shared partition and fails closed o
       mkdirSync(dirname(target), { recursive: true });
       writeFileSync(target, body);
     };
-    write('apps/web/jest.config.ts', readRepo('apps/web/jest.config.ts'));
-    write(
-      'packages/db/database-backed-suites.json',
-      readRepo('packages/db/database-backed-suites.json')
-    );
-    write('apps/ai-gateway/src/index.test.ts', 'export const test = true;\n');
-    write('apps/web/src/integration/db-1.integration.test.ts', 'export const dbTest = true;\n');
-    for (let index = 0; index < 12; index++) {
-      write(`apps/web/src/lib/pure-${index}.test.ts`, `export const pure = ${index};\n`);
-    }
+    addWebShardPartitionFixture(write);
     git(['add', '-A']);
     git(['commit', '--quiet', '-m', 'web shard partition fixture']);
     const headSha = git(['rev-parse', 'HEAD']).trim();
-    const computed = computeWebShardProfiles(dir, { shardCount: FULL_WEB_SHARDS.length });
+    const computed = computeWebShardProfiles(dir, {
+      shardCount: FULL_WEB_SHARDS.length,
+      changedFiles: [],
+    });
     assert.equal(computed.split, true);
     assert.ok(computed.dbShardCount > 0 && computed.pureShardCount > 0);
     const plan = buildNativePlan(
@@ -2001,6 +2022,7 @@ test('kwf-plan routes full web shards by the shared partition and fails closed o
         policySha: base,
         prNumber: 37,
         forceFull: true,
+        changedFiles: ['docs/note.md'],
       },
       { cwd: dir, policyRoot: repoRoot }
     );
@@ -2030,6 +2052,7 @@ test('kwf-plan routes full web shards by the shared partition and fails closed o
         policySha: base,
         prNumber: 37,
         forceFull: true,
+        changedFiles: ['docs/note.md'],
       },
       { cwd: dir, policyRoot: repoRoot }
     );
@@ -2038,6 +2061,147 @@ test('kwf-plan routes full web shards by the shared partition and fails closed o
     )) {
       assert.equal(task.profile, 'postgres', `${task.key} fails closed without discovery`);
     }
+  } finally {
+    git(['reset', '--quiet', '--hard', base]);
+    git(['clean', '--quiet', '-f']);
+  }
+});
+
+test('kwf-plan runs from a sparse policy checkout without apps/ and keeps pure web shard profiles', () => {
+  const tempRoot = mkdtempSync(join(tmpdir(), 'kwf-sparse-policy-'));
+  try {
+    const policyDir = join(tempRoot, 'policy');
+    mkdirSync(policyDir, { recursive: true });
+    cpSync(join(repoRoot, 'scripts'), join(policyDir, 'scripts'), { recursive: true });
+    cpSync(join(repoRoot, '.github'), join(policyDir, '.github'), { recursive: true });
+    cpSync(join(repoRoot, 'package.json'), join(policyDir, 'package.json'));
+    assert.equal(existsSync(join(policyDir, 'apps')), false, 'sparse policy omits apps/');
+    const headSha = execFileSync('git', ['rev-parse', '--verify', 'HEAD^{commit}'], {
+      cwd: repoRoot,
+      encoding: 'utf8',
+    }).trim();
+    const run = spawnSync(process.execPath, [join(policyDir, 'scripts/ci/kwf-plan.mjs')], {
+      cwd: repoRoot,
+      input: JSON.stringify({
+        version: 1,
+        event: 'push',
+        repo: 'Kilo-Org/cloud',
+        testedSha: headSha,
+        baseSha: headSha,
+        policySha: headSha,
+        forceFull: true,
+      }),
+      encoding: 'utf8',
+      maxBuffer: 64 * 1024 * 1024,
+    });
+    assert.equal(run.status, 0, `kwf-plan failed: ${run.stderr}`);
+    assert.doesNotMatch(run.stderr, /MODULE_NOT_FOUND/);
+    const plan = JSON.parse(run.stdout);
+    const fullShardTasks = plan.tasks.filter(
+      task => task.input.kind === 'web-test-shard' && task.input.mode === 'full'
+    );
+    assert.equal(fullShardTasks.length, FULL_WEB_SHARDS.length);
+    assert.equal(
+      fullShardTasks.filter(task => task.profile === 'normal').length,
+      21,
+      'proven-pure shards route to normal in the sparse policy checkout'
+    );
+    assert.equal(
+      fullShardTasks.filter(task => task.profile === 'postgres').length,
+      51,
+      'DB and own-Postgres shards stay postgres in the sparse policy checkout'
+    );
+  } finally {
+    rmSync(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test('partition drift and protected changed files fail closed to postgres for all 72 shards', () => {
+  const { dir, base, git } = fixture;
+  try {
+    git(['reset', '--quiet', '--hard', base]);
+    git(['clean', '--quiet', '-f']);
+    const write = (rel, body) => {
+      const target = join(dir, rel);
+      mkdirSync(dirname(target), { recursive: true });
+      writeFileSync(target, body);
+    };
+    addWebShardPartitionFixture(write);
+    git(['add', '-A']);
+    git(['commit', '--quiet', '-m', 'partition drift fixture']);
+    const headSha = git(['rev-parse', 'HEAD']).trim();
+    const planWith = changedFiles =>
+      buildNativePlan(
+        {
+          version: 1,
+          event: 'pull_request',
+          repo: 'Kilo-Org/cloud',
+          testedSha: headSha,
+          baseSha: base,
+          policySha: base,
+          prNumber: 38,
+          forceFull: true,
+          changedFiles,
+        },
+        { cwd: dir, policyRoot: repoRoot }
+      );
+    const assertAllPostgres = plan => {
+      const fullShardTasks = plan.tasks.filter(
+        task => task.input.kind === 'web-test-shard' && task.input.mode === 'full'
+      );
+      assert.equal(fullShardTasks.length, FULL_WEB_SHARDS.length);
+      for (const task of fullShardTasks) {
+        assert.equal(task.profile, 'postgres', `${task.key} fails closed to postgres`);
+      }
+    };
+    const timingShardsPath = join(dir, 'scripts/ci/web-test-timing-shards.cjs');
+    const timingShardsSource = readFileSync(timingShardsPath, 'utf8');
+    assert.match(timingShardsSource, /const DB_SHARD_COST_MULTIPLIER = 2;/);
+    writeFileSync(
+      timingShardsPath,
+      timingShardsSource.replace(
+        'const DB_SHARD_COST_MULTIPLIER = 2;',
+        'const DB_SHARD_COST_MULTIPLIER = 3;'
+      )
+    );
+    assert.equal(
+      computeWebShardProfiles(dir, {
+        shardCount: FULL_WEB_SHARDS.length,
+        changedFiles: [],
+        policyDir: repoRoot,
+      }),
+      undefined,
+      'mutated shared partition code fails closed'
+    );
+    assertAllPostgres(planWith(['docs/note.md']));
+
+    writeFileSync(timingShardsPath, timingShardsSource);
+    assert.equal(
+      computeWebShardProfiles(dir, {
+        shardCount: FULL_WEB_SHARDS.length,
+        changedFiles: ['apps/web/src/tests/setup/timing-sequencer.cjs'],
+        policyDir: repoRoot,
+      }),
+      undefined,
+      'protected changed file fails closed'
+    );
+    assertAllPostgres(planWith(['apps/web/src/tests/setup/timing-sequencer.cjs']));
+
+    const wrapperPath = join(dir, 'apps/web/src/tests/setup/timing-sequencer.cjs');
+    writeFileSync(
+      wrapperPath,
+      `${readFileSync(wrapperPath, 'utf8')}\nfunction shardTests() { return []; }\n`
+    );
+    assert.equal(
+      computeWebShardProfiles(dir, {
+        shardCount: FULL_WEB_SHARDS.length,
+        changedFiles: [],
+        policyDir: repoRoot,
+      }),
+      undefined,
+      'modified delegation wrapper fails closed'
+    );
+    assertAllPostgres(planWith(['docs/note.md']));
   } finally {
     git(['reset', '--quiet', '--hard', base]);
     git(['clean', '--quiet', '-f']);

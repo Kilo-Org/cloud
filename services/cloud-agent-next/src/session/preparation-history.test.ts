@@ -229,6 +229,87 @@ describe('materializePreparationEvent', () => {
     expect(step.safeError).toBe('Setup command failed');
   });
 
+  it('keeps persisted step output when a terminal attempt settles a running step', () => {
+    const eventQueries = createMemoryEventQueries();
+    const { attemptId, lastEventAt } = seedRunningAttempt(eventQueries, { startedAt: 1000 });
+    materializePreparationEvent(eventQueries, storedEvent(7000), {
+      version: 2,
+      attemptId,
+      triggerMessageId: 'msg-1',
+      revision: 3,
+      timestamp: 7000,
+      step: 'kilo_server',
+      message: 'Starting Kilo output',
+      action: 'step_output',
+      stepId: 'phase:kilo_server',
+      output: 'listening',
+    });
+    materializePreparationEvent(eventQueries, storedEvent(lastEventAt + 1000), {
+      version: 2,
+      attemptId,
+      triggerMessageId: 'msg-1',
+      revision: 4,
+      timestamp: lastEventAt + 1000,
+      step: 'ready',
+      message: 'Preparation complete',
+      action: 'attempt_completed',
+    });
+
+    const rawStep = eventQueries.findByEntityId(
+      `preparation/attempt/${attemptId}/step/phase:kilo_server`
+    );
+    expect(JSON.parse(rawStep?.payload ?? '{}')).toMatchObject({
+      action: 'step_snapshot',
+      stepSnapshot: {
+        status: 'completed',
+        outputTail: 'listening',
+        outputTruncated: false,
+      },
+    });
+  });
+
+  it('keeps persisted step output when a step fails', () => {
+    const eventQueries = createMemoryEventQueries();
+    const { attemptId } = seedRunningAttempt(eventQueries, { startedAt: 1000 });
+    materializePreparationEvent(eventQueries, storedEvent(7000), {
+      version: 2,
+      attemptId,
+      triggerMessageId: 'msg-1',
+      revision: 3,
+      timestamp: 7000,
+      step: 'kilo_server',
+      message: 'Starting Kilo output',
+      action: 'step_output',
+      stepId: 'phase:kilo_server',
+      output: 'listening',
+    });
+    materializePreparationEvent(eventQueries, storedEvent(8000), {
+      version: 2,
+      attemptId,
+      triggerMessageId: 'msg-1',
+      revision: 4,
+      timestamp: 8000,
+      step: 'kilo_server',
+      message: 'Starting Kilo failed',
+      action: 'step_failed',
+      stepId: 'phase:kilo_server',
+      safeError: 'boom',
+    });
+
+    const rawStep = eventQueries.findByEntityId(
+      `preparation/attempt/${attemptId}/step/phase:kilo_server`
+    );
+    expect(JSON.parse(rawStep?.payload ?? '{}')).toMatchObject({
+      action: 'step_snapshot',
+      stepSnapshot: {
+        status: 'failed',
+        safeError: 'boom',
+        outputTail: 'listening',
+        outputTruncated: false,
+      },
+    });
+  });
+
   it.each([
     { outcome: { status: 'completed' as const }, expected: { status: 'completed' } },
     {
@@ -1080,6 +1161,66 @@ describe('preparation snapshot SQL queries', () => {
     expect(queries.getUpdateCursor()).toBe(4);
   });
 
+  it('records message cost identically for single and batched event writes', async () => {
+    const { queries } = await sqliteFixture();
+    const sessionId = 'workspace-cost';
+    const kiloSessionId = 'ses_cost';
+    const payload = (id: string, cost: number) =>
+      JSON.stringify({
+        type: 'message.updated',
+        event: 'message.updated',
+        properties: {
+          info: {
+            id,
+            sessionID: kiloSessionId,
+            role: 'assistant',
+            time: { created: 1 },
+            cost,
+          },
+        },
+      });
+    const base = { executionId: '', sessionId, streamEventType: 'kilocode' };
+
+    queries.upsert({
+      ...base,
+      entityId: 'message/single',
+      payload: payload('single', 0.25),
+      timestamp: 1,
+    });
+    queries.upsertMany([
+      {
+        ...base,
+        entityId: 'message/batch-1',
+        payload: payload('batch-1', 0.5),
+        timestamp: 2,
+      },
+      {
+        ...base,
+        entityId: 'message/batch-2',
+        payload: payload('batch-2', 0.125),
+        timestamp: 3,
+      },
+    ]);
+
+    expect(queries.getTotalCostMicrodollars(sessionId, kiloSessionId)).toBe(875_000);
+
+    queries.upsertMany([
+      {
+        ...base,
+        entityId: 'message/batch-1',
+        payload: payload('batch-1', 0.75),
+        timestamp: 4,
+      },
+      {
+        ...base,
+        entityId: 'message/batch-2',
+        payload: payload('batch-2', 0),
+        timestamp: 5,
+      },
+    ]);
+    expect(queries.getTotalCostMicrodollars(sessionId, kiloSessionId)).toBe(1_000_000);
+  });
+
   it('bounds and projects preparation summaries from the recency index with inline output stripped', async () => {
     const { queries, sqlite, statements } = await sqliteFixture();
     const base = { executionId: '', sessionId: 'sess-1', streamEventType: 'preparing' };
@@ -1191,6 +1332,11 @@ describe('preparation snapshot SQL queries', () => {
       Math.max(stepRow.mutation_cursor ?? 0, outputRow.mutation_cursor ?? 0)
     );
     expect(merged?.mutation_cursor ?? 0).toBeGreaterThan(stepRow.mutation_cursor ?? 0);
+    expect(merged?.timestamp).toBe(7000);
+    expect(JSON.parse(merged?.payload ?? '{}')).toMatchObject({
+      revision: 3,
+      timestamp: 7000,
+    });
   });
 
   it('excludes internal step output rows from generic event queries', async () => {

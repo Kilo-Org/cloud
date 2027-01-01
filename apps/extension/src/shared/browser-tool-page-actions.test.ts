@@ -2141,6 +2141,96 @@ describe('browser-tool-page-actions', () => {
       });
       expect(execute).not.toHaveBeenCalled();
     });
+
+    it('does not read unrelated descriptors while calling one tool', async () => {
+      let unrelatedReads = 0;
+      const unrelated: WebMcpToolDescriptor = {
+        get description() {
+          unrelatedReads += 1;
+          return 'Unrelated';
+        },
+        get inputSchema() {
+          unrelatedReads += 1;
+          return JSON.stringify({ type: 'object' });
+        },
+        name: 'unrelated',
+        get origin() {
+          unrelatedReads += 1;
+          return 'https://example.com';
+        },
+        get title() {
+          unrelatedReads += 1;
+          return 'Unrelated';
+        },
+      };
+      const target = {
+        description: 'Does a thing',
+        inputSchema: { properties: {}, type: 'object' },
+        name: 'do_thing',
+        origin: 'https://example.com',
+        title: 'Do thing',
+      } satisfies WebMcpToolDescriptor;
+      const discover = vi.fn(async () => ({
+        documentId: 'document-1',
+        tools: [unrelated, target],
+      }));
+      const execute = vi.fn(async () => ({ ok: true, value: 'page says hi' }) as EvalTabResult);
+
+      const result = await runPageBrowserTool(
+        'kilo_browser_webmcp_call',
+        { name: 'do_thing' },
+        undefined,
+        {
+          tabId: 1,
+          tabsApi: tabsWithOnePage().tabsApi,
+          webMcpDiscover: discover,
+          webMcpExecute: execute,
+        }
+      );
+
+      expect(result.ok).toBe(true);
+      expect(unrelatedReads).toBe(0);
+      expect(execute).toHaveBeenCalledWith(
+        expect.objectContaining({
+          documentId: 'document-1',
+          name: 'do_thing',
+          tabId: 1,
+        })
+      );
+    });
+
+    it('still refuses a single-tool call when the page exceeds the tool limit', async () => {
+      const tools: WebMcpToolDescriptor[] = Array.from({ length: 129 }, (_unused, index) => ({
+        description: 'Does a thing',
+        inputSchema: { properties: {}, type: 'object' },
+        name: `tool_${index}`,
+        origin: 'https://example.com',
+        title: 'Do thing',
+      }));
+      const discover = vi.fn(async () => ({
+        documentId: 'document-1',
+        tools,
+      }));
+      const execute = vi.fn(async () => ({ ok: true, value: 'never' }) as EvalTabResult);
+
+      const result = await runPageBrowserTool(
+        'kilo_browser_webmcp_call',
+        { name: 'tool_0' },
+        undefined,
+        {
+          tabId: 1,
+          tabsApi: tabsWithOnePage().tabsApi,
+          webMcpDiscover: discover,
+          webMcpExecute: execute,
+        }
+      );
+
+      expect(result).toStrictEqual({
+        error: 'WebMCP tool "tool_0" is not available. List the page\'s WebMCP tools first.',
+        ok: false,
+      });
+      expect(execute).not.toHaveBeenCalled();
+    });
   });
 
   it('reports no selected tab for an action that needs a session', async () => {

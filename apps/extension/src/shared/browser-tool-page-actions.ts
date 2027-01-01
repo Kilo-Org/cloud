@@ -1293,6 +1293,7 @@ const runWebMcpCall = async (
   const tabOrigin = toBrowserOrigin(tab?.url);
   const { routes } = buildWebMcpToolDefinitions({
     documentId: discovery.documentId,
+    onlyToolName: name,
     tabId: options.tabId,
     tabOrigin,
     tools: discovery.tools,

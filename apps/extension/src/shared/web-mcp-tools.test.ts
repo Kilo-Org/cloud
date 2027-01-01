@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { BUILTIN_GATEWAY_TOOL_NAMES } from './agent-conversation';
 import type { WebMcpToolDescriptor } from './tab-debugger';
 import { buildWebMcpDefinitionSignature, buildWebMcpToolDefinitions } from './web-mcp-tools';
@@ -86,6 +86,68 @@ describe('webMCP tools', () => {
     expect(result.tools).toHaveLength(1);
     expect(result.routes.size).toBe(1);
     expect(result.warning).toContain('Omitted 1');
+  });
+
+  it('does not let an invalid earlier duplicate block a later valid tool', () => {
+    const result = build([
+      createTool({ inputSchema: 'not valid json', name: 'duplicate' }),
+      createTool({ name: 'duplicate', title: 'Second' }),
+    ]);
+
+    expect(result.tools.map(tool => tool.function.name)).toStrictEqual(['duplicate']);
+    expect(result.tools[0]?.function.description).toBe('Second\nSearch the page for a term.');
+    expect(result.routes.size).toBe(1);
+    expect(result.warning).toContain('Omitted 1');
+  });
+
+  it('reads and normalizes each descriptor field once and parses a string schema once', () => {
+    const schemaText = JSON.stringify(objectSchema);
+    const reads = {
+      description: 0,
+      inputSchema: 0,
+      name: 0,
+      origin: 0,
+      title: 0,
+    };
+    const tool: WebMcpToolDescriptor = {
+      get description() {
+        reads.description += 1;
+        return 'Search the page for a term.';
+      },
+      get inputSchema() {
+        reads.inputSchema += 1;
+        return schemaText;
+      },
+      get name() {
+        reads.name += 1;
+        return 'search_page';
+      },
+      get origin() {
+        reads.origin += 1;
+        return 'https://example.com';
+      },
+      get title() {
+        reads.title += 1;
+        return 'Search Page';
+      },
+    };
+    const parse = vi.spyOn(JSON, 'parse');
+
+    try {
+      const result = build([tool]);
+
+      expect(result.tools).toHaveLength(1);
+      expect(reads).toStrictEqual({
+        description: 1,
+        inputSchema: 1,
+        name: 1,
+        origin: 1,
+        title: 1,
+      });
+      expect(parse.mock.calls.filter(([text]) => text === schemaText)).toHaveLength(1);
+    } finally {
+      parse.mockRestore();
+    }
   });
 
   it('omits mcp_-prefixed names', () => {
@@ -288,5 +350,69 @@ describe('web mcp definition signature', () => {
     });
 
     expect(signature).toBe('["do_thing","","","",{"type":"object"}]');
+  });
+
+  it('emits canonical JSON for nested objects, arrays, and primitives', () => {
+    const schema = {
+      required: ['items'],
+      type: 'object',
+      properties: {
+        items: {
+          type: 'array',
+          items: {
+            properties: {
+              z: { type: 'string' },
+              a: { enum: ['b', 'a', 1, null] },
+            },
+            required: ['a'],
+            type: 'object',
+          },
+        },
+        count: { default: 0 },
+      },
+    };
+    const canonicalSchema = {
+      properties: {
+        count: { default: 0 },
+        items: {
+          items: {
+            properties: {
+              a: { enum: ['b', 'a', 1, null] },
+              z: { type: 'string' },
+            },
+            required: ['a'],
+            type: 'object',
+          },
+          type: 'array',
+        },
+      },
+      required: ['items'],
+      type: 'object',
+    };
+    const expected = JSON.stringify([
+      'do_thing',
+      'Do thing',
+      'Does a thing',
+      'https://example.com',
+      canonicalSchema,
+    ]);
+
+    const recordSignature = buildWebMcpDefinitionSignature({
+      description: 'Does a thing',
+      inputSchema: schema,
+      name: 'do_thing',
+      origin: 'https://example.com',
+      title: 'Do thing',
+    });
+    const stringSignature = buildWebMcpDefinitionSignature({
+      description: 'Does a thing',
+      inputSchema: JSON.stringify(schema),
+      name: 'do_thing',
+      origin: 'https://example.com',
+      title: 'Do thing',
+    });
+
+    expect(recordSignature).toBe(expected);
+    expect(stringSignature).toBe(expected);
   });
 });

@@ -16,6 +16,7 @@ import type {
 import {
   isBoundedWebMcpTool,
   MAX_WEB_MCP_NAME_LENGTH,
+  normalizeBoundedWebMcpTool,
   normalizeInputSchema,
   normalizeString,
 } from './web-mcp-tool-bounds';
@@ -117,24 +118,55 @@ const isWebMcpGatewayToolName = (name: string): name is WebMcpGatewayToolName =>
 /*
  * The signature is compared against one rebuilt inside the page, and extension
  * messaging reorders object keys, so both sides sort keys before comparing:
- * JSON key order is not part of a tool definition.
+ * JSON key order is not part of a tool definition. Writing the canonical JSON
+ * directly avoids materializing a sorted copy of the schema tree.
  */
-// oxlint-disable-next-line anti-slop/no-unknown-returns -- recursive canonicalizer over arbitrary third-party tool data: it mirrors an unknown input, so no narrower named type can describe the output.
-const canonicalize = (value: unknown): unknown => {
+const compareCanonicalKeys = (left: string, right: string): number =>
+  left < right ? -1 : Number(left > right);
+
+const canonicalJson = (value: unknown): string | undefined => {
   if (Array.isArray(value)) {
-    return value.map(entry => canonicalize(entry));
+    const entries: string[] = [];
+    for (const entry of value) {
+      entries.push(canonicalJson(entry) ?? 'null');
+    }
+    return `[${entries.join(',')}]`;
   }
 
-  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- the descriptor's schema travels as untyped tool data, so this is the boundary that decides whether to canonicalize it.
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- the descriptor's schema travels as untyped tool data, so this is the boundary that decides whether to serialize it as JSON.
   if (value === null || typeof value !== 'object') {
-    return value;
+    return JSON.stringify(value);
   }
 
-  return Object.fromEntries(
-    Object.entries(value)
-      .toSorted(([left], [right]) => (left < right ? -1 : Number(left > right)))
-      .map(([key, entry]) => [key, canonicalize(entry)])
+  const entries: string[] = [];
+  const sortedEntries = Object.entries(value).toSorted(([left], [right]) =>
+    compareCanonicalKeys(left, right)
   );
+  for (const [key, entry] of sortedEntries) {
+    const serialized = canonicalJson(entry);
+    if (serialized !== undefined) {
+      entries.push(`${JSON.stringify(key)}:${serialized}`);
+    }
+  }
+  return `{${entries.join(',')}}`;
+};
+
+const serializeDefinitionSignature = ({
+  description,
+  inputSchema,
+  name,
+  origin,
+  title,
+}: {
+  readonly description: string;
+  readonly inputSchema: Record<string, unknown> | undefined;
+  readonly name: string;
+  readonly origin: string;
+  readonly title: string;
+}): string => {
+  const schema = canonicalJson(inputSchema) ?? 'null';
+
+  return `[${JSON.stringify(name)},${JSON.stringify(title)},${JSON.stringify(description)},${JSON.stringify(origin)},${schema}]`;
 };
 
 export const buildWebMcpDefinitionSignature = ({
@@ -150,26 +182,27 @@ export const buildWebMcpDefinitionSignature = ({
   readonly origin: string;
   readonly title: string;
 }): string =>
-  JSON.stringify(
-    canonicalize([
-      normalizeString(name),
-      normalizeString(title),
-      normalizeString(description),
-      normalizeString(origin),
-      normalizeInputSchema(inputSchema),
-    ])
-  );
+  serializeDefinitionSignature({
+    description: normalizeString(description),
+    inputSchema: normalizeInputSchema(inputSchema),
+    name: normalizeString(name),
+    origin: normalizeString(origin),
+    title: normalizeString(title),
+  });
 
 export const buildWebMcpToolDefinitions = ({
   tabId,
   documentId,
   tabOrigin,
   tools,
+  onlyToolName,
 }: {
   readonly tabId: number;
   readonly documentId: string;
   readonly tabOrigin: string | undefined;
   readonly tools: readonly WebMcpToolDescriptor[];
+  /** When set, only descriptors with this name are read and built; the page gates still run first. */
+  readonly onlyToolName?: string | undefined;
 }): WebMcpToolBuildResult => {
   const verifiedTabOrigin = toBrowserOrigin(tabOrigin);
 
@@ -194,23 +227,32 @@ export const buildWebMcpToolDefinitions = ({
   const seenNames = new Set<string>();
 
   for (const tool of tools) {
-    const name = normalizeString(tool.name);
-    const normalizedSchema = isBoundedWebMcpTool(tool)
-      ? normalizeInputSchema(tool.inputSchema)
-      : undefined;
+    const rawName = tool.name;
+
+    if (onlyToolName !== undefined && rawName !== onlyToolName) {
+      continue;
+    }
+
+    const name = normalizeString(rawName);
+    const normalized = normalizeBoundedWebMcpTool(tool, name);
     const origin = normalizeString(tool.origin);
 
     const hasInvalidName = !isWebMcpGatewayToolName(name) || seenNames.has(name);
     const hasUnverifiedOrigin = origin === '' || origin !== verifiedTabOrigin;
 
-    if (hasInvalidName || normalizedSchema === undefined || hasUnverifiedOrigin) {
+    if (!normalized.bounded || hasInvalidName || hasUnverifiedOrigin) {
       omittedNames.push(name);
     } else {
       seenNames.add(name);
 
-      const title = normalizeString(tool.title);
-      const description = normalizeString(tool.description);
-      const definitionSignature = buildWebMcpDefinitionSignature(tool);
+      const { description, schema, title } = normalized;
+      const definitionSignature = serializeDefinitionSignature({
+        description,
+        inputSchema: schema,
+        name,
+        origin,
+        title,
+      });
 
       routes.set(name, {
         definitionSignature,
@@ -222,7 +264,7 @@ export const buildWebMcpToolDefinitions = ({
         function: {
           description: buildDescription(title, description),
           name,
-          parameters: normalizedSchema,
+          parameters: schema,
         },
         type: 'function',
       });

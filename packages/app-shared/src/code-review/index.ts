@@ -1,6 +1,7 @@
 export * from './enums';
 export * from './analytics';
 export * from './platform-capabilities';
+export * from './compute-notice';
 export * from './status';
 export * from './links';
 export * from './config';

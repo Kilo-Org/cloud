@@ -81,6 +81,31 @@ describe('reviewComputeNoticeKind', () => {
     ).toEqual({ kind: 'fallback', reason: { kind: 'kilo-hosted' } });
   });
 
+  it('reports ineligible offers by their canonical reason before any server reason', () => {
+    const capabilities: Capabilities = {
+      enabled: true,
+      options: [
+        { allocation: KILO_HOSTED, unavailableReason: KILO_HOSTED_REASON },
+        {
+          allocation: {
+            provider: { id: 'vercel', account: 'byoc' },
+            instanceType: 'large',
+          } as unknown as AllocationRequest,
+          unavailableReason: UNAVAILABLE_REASON,
+        },
+      ],
+    };
+
+    expect(reviewComputeNoticeKind('cloudflare-containers-standard-3', capabilities)).toEqual({
+      kind: 'fallback',
+      reason: { kind: 'kilo-hosted' },
+    });
+    expect(reviewComputeNoticeKind('vercel-large', capabilities)).toEqual({
+      kind: 'fallback',
+      reason: { kind: 'unsupported-provider' },
+    });
+  });
+
   it('prefers the offer unavailability reason over the repository reason', () => {
     const capabilities: Capabilities = {
       enabled: true,

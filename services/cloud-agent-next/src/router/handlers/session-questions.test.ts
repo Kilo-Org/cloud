@@ -42,7 +42,7 @@ const router = t.router({
 const SESSION_ID = 'workspace_12345678-1234-1234-1234-123456789abc';
 const LEGACY_SESSION_ID = 'agent_12345678-1234-1234-1234-123456789abc';
 
-function setup(scoped = false) {
+function setup(scoped = false, validatedSessionAccess?: TRPCContext['validatedSessionAccess']) {
   const stub = {
     getPendingInteractions: vi.fn().mockResolvedValue({ questions: [], permissions: [] }),
     answer: vi.fn().mockResolvedValue('sent'),
@@ -56,6 +56,7 @@ function setup(scoped = false) {
     ...(scoped
       ? { utsSessionReaderUserId: 'user_owner' }
       : { userId: 'user_owner', authToken: 'test-auth-token' }),
+    ...(validatedSessionAccess === undefined ? {} : { validatedSessionAccess }),
     request: new Request('https://worker.test/trpc'),
     env: {
       HYPERDRIVE: { connectionString: 'postgresql://handler-test' },
@@ -75,6 +76,31 @@ describe('getPendingInteractions', () => {
     });
   });
 
+  it('forwards validated session access on the non-organization read path', async () => {
+    const validatedSessionAccess = {
+      kiloUserId: 'user_owner',
+      cloudAgentSessionId: SESSION_ID,
+      kiloSessionId: 'kilo_root',
+      organizationId: null,
+    };
+    const harness = setup(false, validatedSessionAccess);
+
+    await expect(
+      harness.caller.getPendingInteractions({ cloudAgentSessionId: SESSION_ID })
+    ).resolves.toEqual({ questions: [], permissions: [] });
+
+    expect(requireCurrentSessionAccessMock).toHaveBeenCalledTimes(1);
+    expect(requireCurrentSessionAccessMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kiloUserId: 'user_owner',
+        cloudAgentSessionId: SESSION_ID,
+        validatedSessionAccess,
+      })
+    );
+    expect(harness.sandboxSessions.idFromName).toHaveBeenCalledWith(`user_owner:${SESSION_ID}`);
+    expect(harness.stub.getPendingInteractions).toHaveBeenCalledTimes(1);
+  });
+
   it('returns the pending permission of an owned control-plane session', async () => {
     const permission = { id: 'perm_1', sessionID: 'ses_root', title: 'Run command' };
     const harness = setup();
@@ -91,6 +117,7 @@ describe('getPendingInteractions', () => {
       env: expect.objectContaining({ SANDBOX_SESSION: harness.sandboxSessions }),
       kiloUserId: 'user_owner',
       cloudAgentSessionId: SESSION_ID,
+      validatedSessionAccess: undefined,
     });
     expect(harness.sandboxSessions.idFromName).toHaveBeenCalledWith(`user_owner:${SESSION_ID}`);
     expect(harness.stub.getPendingInteractions).toHaveBeenCalledTimes(1);

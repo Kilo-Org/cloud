@@ -106,4 +106,17 @@ describe('gateway model catalog resolution', () => {
     expect(analysisModel).toBe(DEFAULT_SECURITY_MODEL);
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
+
+  it('keeps the configured slug without fetching when the prefetched catalog is null', async () => {
+    const fetchMock = stubCatalog([
+      { id: DEFAULT_SECURITY_MODEL, opencode: { ai_sdk_provider: 'anthropic' } },
+    ]);
+
+    const model = await createGatewayModel('opencode-go/retired-model', connection, null);
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(model.model).toBe('opencode-go/retired-model');
+    expect(model.api).toBe('chat_completions');
+    expect(model.catalog).toBeNull();
+  });
 });

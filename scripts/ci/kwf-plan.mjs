@@ -606,6 +606,17 @@ function relatedWebShardTotal(filters) {
   return Math.min(MAX_RELATED_WEB_SHARDS, parsed);
 }
 
+function planRelatedWebShards(relatedRows, filters) {
+  const hasSourceFile = relatedRows.some(entry => !entry.isTestFile);
+  const requestedShards = hasSourceFile ? relatedWebShardTotal(filters) : 1;
+  const shardTotal = Math.max(1, Math.min(MAX_RELATED_WEB_SHARDS, requestedShards));
+  return {
+    shardTotal,
+    files: [...new Set(relatedRows.map(entry => entry.file))].sort(),
+    obligations: relatedRows.map(entry => entry.row.id).sort(),
+  };
+}
+
 function buildTasksFromObligations({
   doc,
   rawWorkspaceRows,
@@ -763,23 +774,16 @@ function buildTasksFromObligations({
     // Pure test-only changes keep a single task. Source changes fan out to
     // the dynamic shard count from match-path-filters, unioning every related
     // file obligation into one parallel batch.
-    const hasSourceFile = relatedRows.some(entry => !entry.isTestFile);
-    const requestedShards = hasSourceFile ? relatedWebShardTotal(filters) : 1;
-    const shardTotal = Math.max(1, Math.min(requestedShards, relatedRows.length));
-    const files = [...new Set(relatedRows.map(entry => entry.file))].sort();
+    const { shardTotal, files, obligations } = planRelatedWebShards(relatedRows, filters);
     const profile = relatedRows.some(entry => entry.row.profile.lane === 'postgres')
       ? 'postgres'
       : relatedRows[0].row.profile.lane;
-    const obligationsByShard = Array.from({ length: shardTotal }, () => []);
-    for (const [index, entry] of relatedRows.entries()) {
-      obligationsByShard[index % shardTotal].push(entry.row.id);
-    }
     for (let shard = 1; shard <= shardTotal; shard++) {
       addTask({
         key: `ci/web-test/related-shard-${shard}/${shardTotal}`,
         suite: 'ci',
         profile,
-        obligations: obligationsByShard[shard - 1],
+        obligations,
         timeoutSeconds: TIMEOUT_SECONDS.webTest,
         input: {
           kind: 'web-test-shard',
@@ -1392,7 +1396,8 @@ export function validateNativePlan(plan) {
           !Number.isInteger(shardTotal) ||
           shardTotal < 1 ||
           shard < 1 ||
-          shard > shardTotal
+          shard > shardTotal ||
+          (task.input.mode === 'related' && shardTotal > MAX_RELATED_WEB_SHARDS)
         ) {
           problems.push(`task ${task.key} has invalid web-test-shard shard ${shard}/${shardTotal}`);
         }
@@ -1400,17 +1405,54 @@ export function validateNativePlan(plan) {
     }
   }
   if (edges > MAX_EDGES) problems.push(`dependency edges exceed ${MAX_EDGES}`);
-  // Coverage and dependency validation.
+  // Coverage and dependency validation. Related web-test shards form a
+  // complete 1..N batch carrying the same unioned obligations; every other
+  // obligation must be covered by exactly one task.
   const coveredByTask = new Map();
   for (const task of plan.tasks) {
     if (typeof task !== 'object' || task === null || Array.isArray(task)) continue;
     if (!Array.isArray(task.obligations)) continue;
+    const seenInTask = new Set();
     for (const obligation of task.obligations) {
-      if (coveredByTask.has(obligation)) {
-        problems.push(`obligation ${obligation} is covered by multiple tasks`);
-      }
-      coveredByTask.set(obligation, task.key);
+      if (seenInTask.has(obligation)) continue;
+      seenInTask.add(obligation);
+      if (!coveredByTask.has(obligation)) coveredByTask.set(obligation, []);
+      coveredByTask.get(obligation).push(task);
     }
+  }
+  const relatedBatchSignature = task => {
+    const input = task.input;
+    if (typeof input !== 'object' || input === null || input.kind !== 'web-test-shard') return null;
+    if (input.mode !== 'related') return null;
+    return JSON.stringify({
+      suite: task.suite,
+      profile: task.profile,
+      shardTotal: input.shardTotal,
+      files: input.files,
+      obligations: [...task.obligations].sort(),
+    });
+  };
+  for (const [obligation, coveringTasks] of coveredByTask) {
+    if (coveringTasks.length <= 1) continue;
+    const first = coveringTasks[0];
+    const signature = relatedBatchSignature(first);
+    let valid = signature !== null;
+    if (valid) {
+      const shardTotal = first.input.shardTotal;
+      valid =
+        Number.isInteger(shardTotal) &&
+        shardTotal >= 1 &&
+        shardTotal <= MAX_RELATED_WEB_SHARDS &&
+        coveringTasks.length === shardTotal;
+    }
+    if (valid) {
+      valid = coveringTasks.every(task => relatedBatchSignature(task) === signature);
+    }
+    if (valid) {
+      const shards = coveringTasks.map(task => task.input.shard).sort((a, b) => a - b);
+      valid = shards.every((shard, index) => shard === index + 1);
+    }
+    if (!valid) problems.push(`obligation ${obligation} is covered by multiple tasks`);
   }
   for (const [suiteName, obligations] of suiteObligations) {
     for (const obligation of obligations) {

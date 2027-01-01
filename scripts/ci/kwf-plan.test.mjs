@@ -16,7 +16,12 @@ import test, { after, before } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { EXTENSION_IDENTITIES, MOBILE_IDENTITIES } from './full-inventory.mjs';
-import { FULL_WEB_SHARDS, evaluateFilters, matchesFilterPattern } from './match-path-filters.mjs';
+import {
+  FULL_WEB_SHARDS,
+  WEB_SOURCE_GUARD_TESTS,
+  evaluateFilters,
+  matchesFilterPattern,
+} from './match-path-filters.mjs';
 import { buildSelectedObligations, rowsByFamily } from './selected-obligations.mjs';
 import { GHA_DELEGATED_CI_OBLIGATIONS, buildNativePlan, validateNativePlan } from './kwf-plan.mjs';
 import { resolveTaskCommand } from './kwf-task.mjs';
@@ -303,10 +308,11 @@ function normalizeSuites(plan) {
 }
 
 function suiteTaskObligations(plan, suiteName) {
-  return plan.tasks
-    .filter(task => task.suite === suiteName)
-    .flatMap(task => task.obligations)
-    .sort();
+  return [
+    ...new Set(
+      plan.tasks.filter(task => task.suite === suiteName).flatMap(task => task.obligations)
+    ),
+  ].sort();
 }
 
 function expectedCiObligations(doc) {
@@ -667,12 +673,20 @@ for (const caseDef of CASES) {
         `${caseDef.name}: delegated obligation ${obligation} has no native task`
       );
     }
-    const allTaskObligations = plan.tasks.flatMap(task => task.obligations);
-    assert.equal(
-      new Set(allTaskObligations).size,
-      allTaskObligations.length,
-      `${caseDef.name}: no obligation is covered twice`
-    );
+    const obligationsByTask = new Map();
+    for (const task of plan.tasks) {
+      for (const obligation of task.obligations) {
+        if (!obligationsByTask.has(obligation)) obligationsByTask.set(obligation, []);
+        obligationsByTask.get(obligation).push(task);
+      }
+    }
+    for (const [obligation, tasks] of obligationsByTask) {
+      if (tasks.length <= 1) continue;
+      assert.ok(
+        tasks.every(task => task.input.kind === 'web-test-shard' && task.input.mode === 'related'),
+        `${caseDef.name}: only related web shards share obligation ${obligation}`
+      );
+    }
     assert.equal(
       plan.tasks.length,
       new Set(plan.tasks.map(task => task.key)).size,
@@ -737,11 +751,8 @@ test('related web source files fan out into parallel shard tasks', () => {
       assert.equal(task.input.mode, 'related');
       assert.equal(task.input.shardTotal, shardTotal);
       assert.deepEqual(task.input.files, expectedFiles);
-      assert.ok(task.obligations.length > 0);
+      assert.deepEqual([...task.obligations].sort(), fileObligations);
     }
-    assert.deepEqual(tasks.flatMap(task => task.obligations).sort(), fileObligations);
-    const allTaskObligations = plan.tasks.flatMap(task => task.obligations);
-    assert.equal(new Set(allTaskObligations).size, allTaskObligations.length);
     for (const file of expectedFiles) {
       assert.ok(ciSuite.obligations.includes(`web-test/file:${file}`));
     }
@@ -799,6 +810,10 @@ test('redis-keys.ts plans dynamic unioned related shards', () => {
       task.key.startsWith('ci/web-test/related-shard-')
     );
     assert.equal(relatedTasks.length, shardTotal, 'one task per dynamic shard, not 4 per file');
+    const ciSuite = plan.suites.find(suite => suite.name === 'ci');
+    const fileObligations = ciSuite.obligations
+      .filter(id => id.startsWith('web-test/file:'))
+      .sort();
     for (const task of relatedTasks) {
       assert.equal(task.key, `ci/web-test/related-shard-${task.input.shard}/${shardTotal}`);
       assert.equal(task.input.kind, 'web-test-shard');
@@ -806,11 +821,66 @@ test('redis-keys.ts plans dynamic unioned related shards', () => {
       assert.equal(task.input.shardTotal, shardTotal);
       assert.ok(task.input.files.includes(rel), 'unioned files include redis-keys.ts');
       assert.ok(task.profile === 'postgres');
-      assert.ok(task.obligations.length > 0);
+      assert.deepEqual([...task.obligations].sort(), fileObligations);
     }
-    const allTaskObligations = plan.tasks.flatMap(task => task.obligations);
-    assert.equal(new Set(allTaskObligations).size, allTaskObligations.length);
   } finally {
+    git(['reset', '--quiet', '--hard', base]);
+    git(['clean', '--quiet', '-f']);
+  }
+});
+
+test('related web shards keep every requested shard when requested exceeds related rows', () => {
+  const { dir, base, git } = fixture;
+  const rel = 'apps/web/src/lib/auto-routing-custom-routers.ts';
+  const savedGuards = [...WEB_SOURCE_GUARD_TESTS];
+  try {
+    WEB_SOURCE_GUARD_TESTS.splice(0, WEB_SOURCE_GUARD_TESTS.length);
+    git(['reset', '--quiet', '--hard', base]);
+    git(['clean', '--quiet', '-f']);
+    const target = join(dir, rel);
+    mkdirSync(dirname(target), { recursive: true });
+    writeFileSync(target, 'export const router = {};\n');
+    git(['add', '-A']);
+    git(['commit', '--quiet', '-m', 'single high fanout source']);
+    const headSha = git(['rev-parse', 'HEAD']).trim();
+    const plan = buildNativePlan(
+      {
+        version: 1,
+        event: 'pull_request',
+        repo: 'Kilo-Org/cloud',
+        testedSha: headSha,
+        baseSha: base,
+        policySha: base,
+        prNumber: 36,
+      },
+      { cwd: dir, policyRoot: repoRoot }
+    );
+    assert.deepEqual(validateNativePlan(plan), { ok: true, problems: [] });
+    const filters = evaluateFilters({
+      changedFiles: [rel],
+      baseValid: true,
+      mainReused: false,
+      full: false,
+      eventName: 'pull_request',
+    });
+    const requestedShards = Number(filters.web_test_shard_count);
+    assert.ok(requestedShards > 1, 'single source row requests multiple shards');
+    const relatedTasks = plan.tasks.filter(task =>
+      task.key.startsWith('ci/web-test/related-shard-')
+    );
+    assert.equal(
+      relatedTasks.length,
+      requestedShards,
+      'all requested shards are kept despite fewer related rows'
+    );
+    for (const task of relatedTasks) {
+      assert.equal(task.key, `ci/web-test/related-shard-${task.input.shard}/${requestedShards}`);
+      assert.equal(task.input.shardTotal, requestedShards);
+      assert.deepEqual(task.input.files, [rel]);
+      assert.deepEqual(task.obligations, [`web-test/file:${rel}`]);
+    }
+  } finally {
+    WEB_SOURCE_GUARD_TESTS.splice(0, WEB_SOURCE_GUARD_TESTS.length, ...savedGuards);
     git(['reset', '--quiet', '--hard', base]);
     git(['clean', '--quiet', '-f']);
   }

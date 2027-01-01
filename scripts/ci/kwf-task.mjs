@@ -478,10 +478,17 @@ function installStepFor(kind, input, options = {}) {
   const args = ['install', '--frozen-lockfile'];
   if (plan.ignoreScripts) args.push('--ignore-scripts');
   for (const filter of plan.filters) args.push('--filter', filter);
-  if (!seed.available) return step('pnpm', [...args, '--prefer-offline']);
+  const withArgs = extra => {
+    const list = [...args, ...extra];
+    const preferIndex = list.indexOf('--prefer-offline');
+    return preferIndex === -1
+      ? list
+      : list.filter((arg, index) => arg !== '--prefer-offline' || index === preferIndex);
+  };
+  if (!seed.available) return step('pnpm', withArgs(['--prefer-offline']));
   const storeArg = `--config.store-dir=${seed.storeDir}`;
-  const offlineArgs = [...args, storeArg, '--offline', '--prefer-offline'];
-  const onlineArgs = [...args, storeArg, '--prefer-offline'];
+  const offlineArgs = withArgs([storeArg, '--offline', '--prefer-offline']);
+  const onlineArgs = withArgs([storeArg, '--prefer-offline']);
   return step('pnpm', offlineArgs, {
     fallback: { command: 'pnpm', args: onlineArgs },
   });
@@ -1674,6 +1681,8 @@ function createSharedSignalController() {
   const handlers = [];
   let signaled = false;
   let escalationTimer = null;
+  let aborted = false;
+  let abortGraceTimer = null;
   const killAll = signal => {
     for (const entry of [...active]) {
       try {
@@ -1684,11 +1693,24 @@ function createSharedSignalController() {
     }
   };
   return {
+    get aborted() {
+      return aborted;
+    },
     add(entry) {
       active.add(entry);
     },
     remove(entry) {
       active.delete(entry);
+    },
+    abortSiblings() {
+      if (aborted) return;
+      aborted = true;
+      killAll('SIGTERM');
+      abortGraceTimer = setTimeout(() => {
+        abortGraceTimer = null;
+        killAll('SIGKILL');
+      }, SIGNAL_GRACE_MS);
+      abortGraceTimer.unref?.();
     },
     install() {
       for (const [signal, exitCode] of [
@@ -1724,6 +1746,10 @@ function createSharedSignalController() {
         process.removeListener(signal, handler);
       }
       handlers.length = 0;
+      if (abortGraceTimer !== null) {
+        clearTimeout(abortGraceTimer);
+        abortGraceTimer = null;
+      }
     },
   };
 }
@@ -2129,6 +2155,13 @@ export async function executeTask(
       failureOutput = '';
       return;
     }
+    if (failure.kind === 'aborted') {
+      status = 'failure';
+      exitCode = 1;
+      errorMessage = 'sibling lane aborted the task';
+      failureOutput = '';
+      return;
+    }
     const { outcome, stepCwd } = failure;
     failureOutput = outcome.output;
     failureCwd = stepCwd;
@@ -2150,6 +2183,9 @@ export async function executeTask(
       if (externalTerminationSignal !== null) {
         return { parts, failure: { kind: 'terminated' } };
       }
+      if (sharedSignals.aborted) {
+        return { parts, failure: { kind: 'aborted' } };
+      }
       const stepCwd = current.cwd ? resolve(cwd, current.cwd) : cwd;
       const annotationCwd = current.annotationCwd ? resolve(cwd, current.annotationCwd) : stepCwd;
       const remaining = deadline === null ? undefined : deadline - Date.now();
@@ -2158,12 +2194,15 @@ export async function executeTask(
       }
       const run = await runStepWithFallback(current, stepCwd, remaining, sharedSignals);
       parts.push(run.output);
-      if (run.timedOutBeforeRun) {
-        return { parts, failure: { kind: 'remaining', stepCwd: annotationCwd } };
-      }
       const { outcome } = run;
       if (externalTerminationSignal !== null) {
         return { parts, failure: { kind: 'terminated', outcome, stepCwd: annotationCwd } };
+      }
+      if (sharedSignals.aborted) {
+        return { parts, failure: { kind: 'aborted' } };
+      }
+      if (run.timedOutBeforeRun) {
+        return { parts, failure: { kind: 'remaining', stepCwd: annotationCwd } };
       }
       if (outcome.timedOut || outcome.error || outcome.code !== 0) {
         return { parts, failure: { kind: 'step', outcome, stepCwd: annotationCwd } };
@@ -2191,7 +2230,17 @@ export async function executeTask(
       let results;
       try {
         results = await Promise.all(
-          lanes.map(([, laneSteps]) => runLane(laneSteps, sharedSignals))
+          lanes.map(async ([, laneSteps]) => {
+            const result = await runLane(laneSteps, sharedSignals);
+            if (
+              result.failure &&
+              result.failure.kind !== 'aborted' &&
+              result.failure.kind !== 'terminated'
+            ) {
+              sharedSignals.abortSiblings();
+            }
+            return result;
+          })
         );
       } finally {
         sharedSignals.cleanup();
@@ -2199,7 +2248,10 @@ export async function executeTask(
       for (const result of results) {
         for (const part of result.parts) appendOutput(part);
       }
-      let failure = results.find(result => result.failure)?.failure ?? null;
+      let failure =
+        results.find(result => result.failure && result.failure.kind !== 'aborted')?.failure ??
+        results.find(result => result.failure)?.failure ??
+        null;
       if (externalTerminationSignal !== null) {
         failure = {
           kind: 'terminated',

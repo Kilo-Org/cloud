@@ -2500,6 +2500,11 @@ test('seed manifest and store layout are validated before selecting the seed', (
         '--prefer-offline',
       ],
     });
+    assert.equal(
+      step.fallback.args.filter(arg => arg === '--prefer-offline').length,
+      1,
+      'online fallback has exactly one --prefer-offline'
+    );
   });
 
   writeFileSync(manifestPath, JSON.stringify({ version: 1, storeVersion: 'v11' }));
@@ -2681,6 +2686,11 @@ process.exit(0);
     'online fallback keeps the baked seed store directory'
   );
   assert.ok(fallback.invocations[1].includes('--prefer-offline'));
+  assert.equal(
+    fallback.invocations[1].filter(arg => arg === '--prefer-offline').length,
+    1,
+    'online fallback runs with exactly one --prefer-offline'
+  );
 
   const killed = await runInstallScenario({
     name: 'seed-offline-signal',
@@ -3045,6 +3055,77 @@ test('workspace-packed-bin caps packed Jest members with --maxWorkers=2', () => 
     !vitest.args.some(arg => arg.startsWith('--maxWorkers=')),
     'non-Jest member gets no --maxWorkers flag'
   );
+});
+
+test('packed-bin lane failure aborts sibling lanes promptly', async () => {
+  const workDir = join(rootDir, 'packed-lanes-fail-fast');
+  mkdirSync(workDir, { recursive: true });
+  writeFileSync(
+    join(workDir, 'package.json'),
+    `${JSON.stringify({ name: 'packed-lanes-fail-fast-fixture', private: true, scripts: {} }, null, 2)}\n`
+  );
+  writeExecutable(
+    join(workDir, 'node_modules/.bin/pnpm'),
+    `#!${process.execPath}
+const { existsSync, writeFileSync } = require('node:fs');
+const args = process.argv.slice(2);
+if (args[0] === 'install') process.exit(0);
+const filterIndex = args.indexOf('--filter');
+const member = filterIndex === -1 ? 'unknown' : args[filterIndex + 1];
+if (member === 'web') {
+  console.log('lane-fail');
+  const sleeper = new Int32Array(new SharedArrayBuffer(4));
+  const deadline = Date.now() + 2000;
+  while (!existsSync('slow.pid')) {
+    if (Date.now() > deadline) process.exit(9);
+    Atomics.wait(sleeper, 0, 0, 5);
+  }
+  setTimeout(() => process.exit(7), 25);
+} else {
+  writeFileSync('slow.pid', String(process.pid));
+  console.log('lane-slow');
+  setTimeout(() => process.exit(0), 10000);
+}
+`
+  );
+  const laneTask = {
+    version: 1,
+    taskKey: 'ci/workspace-tests/packed-lanes-fail-fast',
+    suite: 'ci',
+    profile: 'normal',
+    input: {
+      kind: 'workspace-packed-bin',
+      bin: 1,
+      members: [
+        { name: 'web', dir: 'apps/web', lane: 0 },
+        { name: 'cloud-agent-next', dir: 'services/cloud-agent-next', lane: 1 },
+      ],
+    },
+  };
+  let slowPid = null;
+  const started = Date.now();
+  try {
+    const result = await executeTask(laneTask, { cwd: workDir, stream: false });
+    const elapsed = Date.now() - started;
+    assert.equal(result.status, 'failure');
+    assert.equal(result.exitCode, 7);
+    assert.ok(elapsed < 2000, `sibling lane aborted in ${elapsed}ms < 2000ms`);
+    assert.ok(result.outputTail.includes('lane-fail'), 'origin failure output retained');
+    slowPid = Number(readFileSync(join(workDir, 'slow.pid'), 'utf8'));
+    assert.throws(
+      () => process.kill(slowPid, 0),
+      /ESRCH/,
+      'slow sibling lane process is gone after abort'
+    );
+  } finally {
+    if (slowPid !== null) {
+      try {
+        process.kill(slowPid, 'SIGKILL');
+      } catch {
+        // The process may already be gone.
+      }
+    }
+  }
 });
 
 test('workspace-packed-bin caps packed Vitest members with per-member VITEST_MAX_WORKERS', () => {

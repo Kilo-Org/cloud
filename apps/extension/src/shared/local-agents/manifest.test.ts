@@ -63,7 +63,7 @@ describe('extension manifest', () => {
       const manifest = readManifest(browser);
 
       expect(manifest.permissions).toContain('alarms');
-      expect(manifest.optional_permissions).toEqual([...LOCAL_AGENT_OPTIONAL_PERMISSIONS]);
+      expect(manifest.optional_permissions).toStrictEqual([...LOCAL_AGENT_OPTIONAL_PERMISSIONS]);
       expect(manifest.permissions).not.toContain(LOCAL_AGENT_WEB_NAVIGATION_PERMISSION);
     }
   });

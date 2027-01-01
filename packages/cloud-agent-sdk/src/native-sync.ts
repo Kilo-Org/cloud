@@ -497,10 +497,12 @@ type NativeTranscriptFacts = {
 
 /**
  * Whether the transcript still has unrecovered content at this instant. Unforced recovery
- * start, recovery-completion checks, and clearing the integrity notice on subscription use
- * this rule. Forced recovery, `requestRecovery`, the standalone snapshot read, and
- * `owedPendingSnapshotIDs` pending pruning decide independently; the subscribed notice clear
- * also requires `integrityGap` to be false.
+ * start, recovery-completion checks, snapshot-cycle settlement checks (the `hello` and
+ * `reset_required` handlers, and recovery completion deciding `settleSnapshotStreak`), and
+ * clearing the integrity notice on subscription use this rule. Forced recovery,
+ * `requestRecovery`, the standalone snapshot read, and `owedPendingSnapshotIDs` pending
+ * pruning decide independently; the subscribed notice clear also requires `integrityGap` to
+ * be false.
  *
  * A gap is any of: no session yet, a frame the client could not project, a listed pending
  * identity, an incomplete message, or an unresolved asset with no authorized bytes. An

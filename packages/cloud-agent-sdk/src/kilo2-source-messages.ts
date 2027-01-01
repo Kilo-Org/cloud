@@ -591,7 +591,9 @@ export function projectSingleKilo2Message(
  * per-message projection (`projectKilo2Message`), this batch reader has no unresolved-asset
  * guard and does not catch projection errors: a recoverable reference with no authorized
  * mapping throws `native_asset_unresolved`, while a permanent reference is withheld from
- * its message.
+ * its message. The exception is an empty-bytes user/synthetic file (`data === ''`): it is
+ * still reported as an unresolved reference by `hasUnresolvedKilo2Assets`, but its file
+ * part is omitted rather than throwing when it has no authorized mapping.
  */
 export function readKilo2Messages(
   session: Kilo2Session,

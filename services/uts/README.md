@@ -1668,12 +1668,6 @@ stand-ins. Each registration lists the callback of its environment's issuer:
 `https://uts.kiloapps.io/signin/oauth/<provider>/callback` and
 `https://uts.kiloapps.io/signin/sso/callback` for production.
 
-`scripts/provider-signin-e2e.ts` runs the whole surface locally against
-`wrangler dev -c wrangler.dev.jsonc` and three stand-in providers it serves itself (OpenID Connect,
-GitHub-style, WorkOS-style): sign-in
--> code -> token for each, Apple's `form_post`, the email lock, the linking refusals, and a check
-that no audit row names a token, a code or an address.
-
 `scripts/provider-signin-proof.ts` checks a deployed issuer without credentials: its
 `/signin/passkeys` page offers exactly the expected providers; each expected provider's
 `/signin/oauth/<provider>/start` answers 303 to the provider's authorization endpoint of

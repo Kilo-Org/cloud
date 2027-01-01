@@ -88,6 +88,7 @@ function fakeStorage(seed: Record<string, unknown> = {}) {
   const transactions = { count: 0 };
   let transactionDepth = 0;
   let deletesOutsideTransaction = 0;
+  const deleted: string[] = [];
   let failNextTransactionCommit = false;
   const restore = (before: Map<string, unknown>) => {
     values.clear();
@@ -104,6 +105,7 @@ function fakeStorage(seed: Record<string, unknown> = {}) {
       },
       delete: (key: string) => {
         if (transactionDepth === 0) deletesOutsideTransaction++;
+        deleted.push(key);
         return values.delete(key);
       },
       list: ({ prefix }: { prefix?: string } = {}) => {
@@ -138,6 +140,7 @@ function fakeStorage(seed: Record<string, unknown> = {}) {
     transactions,
     readCount: (key: string) => reads.filter(read => read === key).length,
     deletesOutsideTransaction: () => deletesOutsideTransaction,
+    deleted: () => deleted,
     failNextTransactionCommit: () => {
       failNextTransactionCommit = true;
     },
@@ -378,6 +381,27 @@ describe('shared worktree changes', () => {
     ]);
     expect(f.values.get(SOURCE_KEY)).toBe('migration');
     expect(f.values.has(`${PREFIX}${WORKTREE_RECOVERY_KEY}`)).toBe(false);
+  });
+
+  it('deletes only obsolete file keys when promoting a migration', async () => {
+    const retained = listedFile('src/example.ts', 7);
+    const obsolete = listedFile('src/obsolete.ts', 7);
+    const retainedKey = `${PREFIX}${WORKTREE_FILE_PREFIX}${worktreeFileIdentity(retained)}`;
+    const obsoleteKey = `${PREFIX}${WORKTREE_FILE_PREFIX}${worktreeFileIdentity(obsolete)}`;
+    const f = fixture({
+      seed: {
+        [retainedKey]: record('src/example.ts', 6),
+        [obsoleteKey]: record('src/obsolete.ts', 6),
+      },
+    });
+
+    await f.changes.get(savedInput(snapshot(7), [record('src/example.ts', 7)]));
+
+    expect(f.deleted().filter(key => key.startsWith(`${PREFIX}${WORKTREE_FILE_PREFIX}`))).toEqual([
+      obsoleteKey,
+    ]);
+    expect(f.values.get(retainedKey)).toEqual(record('src/example.ts', 7));
+    expect(f.values.has(obsoleteKey)).toBe(false);
   });
 
   it('skips migration without reading stored changes when deletion has started', async () => {

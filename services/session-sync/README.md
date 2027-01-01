@@ -107,12 +107,12 @@ the pepper and device-session reads and is re-read for every request, so a revok
 or account stops sync access at once. The IP and account limits, the account, block and
 membership checks stay the same.
 
-The exchange verifies the account and tenant and returns the
-issuer-signed UTS token unchanged with the issuer's expiry. Data routes check both the live
-revocation feed and current account and organization access on each UTS request. Otherwise the
-exchange continues issuing Worker-signed grants to admitted legacy credentials. Existing signed
-grants and legacy socket tickets remain valid until expiry. The two bearer families never fall
-back into each other.
+The exchange verifies the account and tenant and returns a Worker-signed grant for both legacy
+and UTS credentials. The grant carries the dedicated `session-sync` audience, lasts at most five
+minutes, and never outlives the verified credential; a direct UTS token is never echoed. Data
+routes check both the live revocation feed and current account and organization access on each
+UTS request. Existing signed grants and legacy socket tickets remain valid until expiry. The two
+bearer families never fall back into each other.
 
 The local Worker binds `FeedReader` on `uts-feed-local` as `session-sync-local`; production binds
 `uts-feed` as `session-sync`.
@@ -282,7 +282,8 @@ history authority or enable downloading, restoration, migration, or remote contr
 CLI v2 in Cloud Agent uses its existing native upload journal. Its opaque runtime
 handle exchanges through the binding-only `SessionSyncAuthorization` entrypoint in
 Cloud Agent. Each upload checks the current runtime grant and owned native session.
-Only registration, batch/blob uploads, and receipt inspection are permitted.
+Only registration, session and receipt inspection, batch uploads, status writes, and blob uploads
+are permitted.
 Transcript/blob downloads, discovery, deletion, relay tickets, and command initiation remain denied.
 A separate binding method permits only presence runner tickets. It requires a live grant and
 verified egress proof for the current sandbox allocation. The ticket expires no later than the
@@ -531,8 +532,8 @@ Hosted write authority is the authenticated runtime allocation, never a null
 `source_id`. The Cloud Agent upload credential carries an optional `allocationID`
 and `producerEpoch`; the Worker keeps them beside the principal. Every hosted
 mutation (`PUT /v1/sessions/:id`, batches, status, blob begin/abort/commit) requires
-`hosted_allocation_id` to equal that allocation and, when supplied, `producer_epoch`
-to equal the committed epoch. A human or local CLI credential never authors one, and
+both a matching `hosted_allocation_id` and a matching `producer_epoch`; omitting
+either fails closed with `producer_fenced`. A human or local CLI credential never authors one, and
 a hosted allocation never creates its own session. The first runner registration
 binds `source_id` only after that check; an identical retry is a no-op.
 
@@ -810,6 +811,11 @@ in Logpush-visible URLs. Never log authorization or subprotocol headers.
 | GET | `/v1/presence` | WebSocket upgrade, session-presence ticket |
 | POST | `/v1/presence/instances/:instanceID/commands` | Opaque live-only instance command, awaiting reply up to ten seconds |
 | GET | `/v1/sessions?limit=50&cursor=…` | Creator-index page `{version:1,items,cursor}` |
+
+`POST /v1/presence/ticket` also accepts a Cloud Agent runtime handle for the runner role only.
+It requires a live runtime grant and verified egress proof for the current sandbox allocation,
+then mints a presence ticket bound to the server-assigned `hosted-<allocation UUID>` instance.
+Viewer and controller requests using a Cloud Agent handle are refused.
 
 Only legacy sync grants can obtain reusable Worker-signed tickets from the mint endpoints above.
 When direct UTS admission is enabled, UTS clients mint a fresh one-use ticket from their UTS grant

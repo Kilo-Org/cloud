@@ -31,10 +31,12 @@ contains the same child result and the new chat's own session ID. The new chat
 inherits the workspace's repository, sandbox and agent, and can itself launch
 children when the workspace allows it. Queue retries do not duplicate the chat.
 
-Completion, failure, or interruption sends the child's IDs, status, branch, and
-up to 12,000 characters of output. The destination chat uses its current
-authorization. Delivery uses the existing five-attempt callback retry policy and
-one persisted message ID per callback.
+Completion, failure, or interruption sends metadata only: the child's IDs,
+status, gate/failure metadata, and an optional `resultTruncated` flag when
+output exceeded the 12,000-character limit. Branch and free-text output are
+stripped and never sent. The destination chat uses its current authorization.
+Delivery uses the existing five-attempt callback retry policy and one persisted
+message ID per callback.
 
 Omit `callbackTarget` for no callback. A target outside the spawning parent's
 workspace is rejected, as is any target that is a child session. Callback
@@ -132,8 +134,7 @@ The response includes only safe fields: `cloudAgentSessionId`, `messageId`, life
 | `accepted` | `running` |
 | `completed` | `completed` |
 | `failed` | `failed` |
-| `interrupted` | `interrupted` |
-| Pending-only compatibility row | `queued` |
+| `cancelled` | `interrupted` |
 
 Missing or cross-user sessions return `FORBIDDEN`. `NOT_FOUND` applies to unknown message IDs, and to a session that passes the access check but has no Session DO state.
 
@@ -220,7 +221,7 @@ const prepared = await client.prepareSession.mutate({
   mode: 'code',
   model: 'anthropic/claude-sonnet-4.5',
 
-  // Optional: Checkout a specific upstream branch instead of creating session/<sessionId>
+  // Optional: Checkout a specific upstream branch instead of the generated kilo/<slug> branch
   upstreamBranch: 'develop',
 
   // Environment variables - available to all commands and CLI executions
@@ -253,9 +254,9 @@ await client.initiateFromKilocodeSessionV2.mutate({
 **Configuration Details:**
 
 - **upstreamBranch**: Specify an existing branch to work on (optional)
-  - Default: Creates and uses `session/<sessionId>` branch
-  - Upstream branch behavior: Must exist remotely, fetch + checkout only (no automatic pull between invocations)
-  - Session branch behavior: Tries remote first, creates fresh if not found, lenient pull
+  - Default: Creates and uses a generated `kilo/<slug>` branch (derived from the worktree or session ID)
+  - Upstream branch behavior: Must exist remotely, fetch + checkout only (no automatic `git pull` between invocations)
+  - Generated branch behavior: Reuses a local branch, tracks an existing remote branch, or creates it fresh if neither exists; no automatic `git pull`
   - Validation: Git-compatible names (alphanumeric, dots, dashes, underscores, slashes)
   - Use cases: Working on `main`, `develop`, or existing feature branches
   - Note: Cold starts trigger the initial fetch + checkout from a clean state
@@ -265,7 +266,7 @@ await client.initiateFromKilocodeSessionV2.mutate({
   - Format: GCP KMS envelopes in production; RSA+AES envelopes in local development
   - Behavior: Stored encrypted and decrypted just-in-time when injecting into CLI environment
 - **setupCommands**: Run in workspace directory with access to env vars
-  - Behavior: Fail-fast on `initiate` (returns 422 with `sessionId`), lenient on `resume`
+  - Behavior: Non-fatal during initial preparation and cold-start resume; failures are recorded as failed preparation steps, remaining commands still run, and `initiate` does not return HTTP 422
   - Execution: Only re-run on cold starts (when repo is recloned)
   - Limits: Max 20 commands (16,000 chars each), 5-minute inactivity timeout and 8-minute hard timeout per command
 - **mcpServers**: Materialized into `KILO_CONFIG_CONTENT.mcp` for the sandbox session
@@ -601,7 +602,7 @@ Final event with execution results (no task history included in streaming):
   timestamp: '2025-11-03T22:00:45.230Z',
   data: {
     exitCode: 0,
-    currentBranch: 'session/workspace_123e4567-e89b-12d3-a456-426614174000', // Optional: omitted on detached HEAD
+    currentBranch: 'kilo/<slug>', // Optional: omitted on detached HEAD
     gateResult: 'pass',
     messageIds: ['msg_abc123']
   }
@@ -726,7 +727,7 @@ interface InterruptResult {
 - Returns `{ success: true, message: 'Session interruption accepted', processesFound: false }` when the DO accepts the interrupt
 - Non-destructive: Session remains active and can continue to be used
 - Use case: Cancel stuck operations, stop unintended long-running tasks, or reset session state
-- Streaming behavior: Interrupts emit `streamEventType: 'interrupted'` and short-circuit post-exec steps (auto-commit, task discovery). A `complete` event is not sent when an execution is interrupted.
+- Streaming behavior: Interrupting settles open messages as `cancelled` and emits `streamEventType: 'cloud.message.failed'` with `status: 'interrupted'` and `reason: 'interrupted'`. Auto-commit can still run after cancellation is confirmed when configured and the agent is idle and available. A `complete` event is not sent when an execution is interrupted.
 
 ## Development
 
@@ -920,17 +921,17 @@ Cloud-agent sessions are linked to Kilocode CLI sessions:
 - **Message ID**: durable `msg_*` identity, also passed to Kilo as the user message ID
 - **Sandbox ID**: neutral `sbx-*` placement key with its kind stored in session metadata; older prefixed keys remain readable for compatibility
 - **Workspace Path**: `/workspace/app` for isolated single-session sandboxes; a V2 multi-repository environment checks out under `/workspace/<leaf>` (or `/workspace` for multiple repositories). Worktree sessions use `/workspace/<org>/<user>/worktrees/<worktreeId>`, or `/workspace/<user>/worktrees/<worktreeId>` for personal accounts
-- **Branch**: `session/${sessionId}` (default) or the specified upstream branch
+- **Branch**: `kilo/<slug>` (generated default, derived from the worktree or session ID) or the specified upstream branch
 
 ### GitHub Integration
 
 - Repository preparation/cloning occurs during wrapper preparation using `wrapper/src/control-plane/repository-preparation.ts` (called from `wrapper/src/control-plane/prepare.ts`); `src/workspace.ts` only computes workspace paths. Devcontainer support and its sandbox namespace are retired. Stored devcontainer sessions cannot access that runtime.
 - Branch handling:
-  - **Default**: Creates isolated `session/<sessionId>` branches for each session
+  - **Default**: Creates isolated generated `kilo/<slug>` branches for each session (derived from the worktree or session ID)
   - **Upstream branches**: Use `upstreamBranch` to work on existing branches (e.g., `main`, `develop`)
-  - Upstream branches must exist remotely; checkout only (no automatic pull)
+  - Upstream branches must exist remotely; fetch + checkout only (no automatic `git pull`)
   - Rationale: Fetch-only approach for upstream branches provides consistent, predictable state
-  - Session branches support lenient pulls and can be created fresh if not found
+  - Generated branches reuse a local branch, track an existing remote branch, or are created fresh if not found; no automatic `git pull` runs for either generated or upstream branches
 - Works with both public and private repositories
 - After cloning, git user/email defaults to `Kilo Code Cloud <agent@kilocode.ai>` per `configureWorkspaceGitAuthor` in `wrapper/src/session-bootstrap.ts`
 

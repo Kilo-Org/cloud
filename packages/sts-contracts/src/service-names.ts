@@ -31,7 +31,11 @@ export const PAGES_AUDIENCE = 'pages';
 export const PAGES_DEV_AUDIENCE = 'pages-dev';
 export const UTS_SCOPE_PATTERN = /^[a-z][a-z0-9-]{0,62}:[a-z][a-z0-9_.-]{0,62}$/;
 
-/** Keep signing EdDSA until all readers accept both algorithms. */
+/**
+ * Legacy Ed25519 algorithm constant retained for existing keys and compatibility; new signing
+ * keys are generated as ML-DSA-87 in `services/sts/src/dos/TokenSignerDO.ts`, and verifiers accept
+ * both algorithms in `ACCESS_TOKEN_ALGORITHMS`.
+ */
 export const ACCESS_TOKEN_ALGORITHM = 'EdDSA';
 export const ACCESS_TOKEN_ALGORITHMS = [ACCESS_TOKEN_ALGORITHM, 'ML-DSA-87'] as const;
 /** RFC 9449 DPoP proof algorithms accepted by UTS and verifiers: asymmetric only. */

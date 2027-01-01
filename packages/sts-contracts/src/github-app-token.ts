@@ -44,9 +44,11 @@ export const GITHUB_RELAY_UPSTREAM_VALUE = 'github';
  * the write-capable Kilo Maintainer App, the strictly read-only KWF App, and the KWF publisher
  * App (write only under the pinned cap in `services/sts/src/policy/schema.ts`), plus the
  * `kilo-release-committer` App (`contents` only, pinned to its release workflow), the
- * `kilo-env-sync` App (`actions_variables` only, pinned to its reusable workflow), and the
+ * `kilo-env-sync` App (`actions_variables` only, pinned to its reusable workflow), the
  * `kilo-kwf-gh-runner` App (`actions` and `organization_self_hosted_runners` only, pinned to
- * `kwf-webhook` on `Kilo-Org/cloud`). `clientId` is
+ * `kwf-webhook` on `Kilo-Org/cloud`), and the `kilo-infra-github` App (read-only `administration`,
+ * `actions`, and `members`, pinned to bouncer infra plan policies in
+ * `services/sts/src/policy/schema.ts`). `clientId` is
  * the App JWT's `iss`; `appId`, `installationId`, `owner` and `appSlug` pin the relay's allow-list and the
  * installation reply it validates, so a key for one App can never mint for another.
  */
@@ -568,9 +570,10 @@ export function hasSecurityReviewPermission(
 }
 
 /**
- * One permission map: explicit names only, each `read` or `write`. GitHub grants `metadata: read`
- * on every installation token and rejects `metadata: write`, so the read level is the only one
- * that name may carry.
+ * One permission map: explicit names only, each `read` or `write`. GitHub grants implicit
+ * `metadata: read` only on installation tokens that include repository permissions (not
+ * organization-only tokens) and still rejects `metadata: write`, so the read level is the only
+ * one that name may carry.
  */
 const GithubAppTokenPermissionMetadataBaseSchema = z
   .partialRecord(z.enum(GITHUB_APP_PERMISSION_NAMES), z.enum(GITHUB_APP_PERMISSION_LEVELS))

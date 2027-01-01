@@ -12,12 +12,13 @@ import {
   recordFactoryAllocationDispatch,
   trackFactoryProviderCall,
 } from './factory-allocation-evidence.js';
-import { deleteRoute, listRoutes } from './routes.js';
+import { deleteRoutes, hasAnyRoute, hasPreparingRoute, listRoutes } from './routes.js';
 import { abandonSandboxProcesses } from './sandbox-processes.js';
 import {
   createWorkspaceTeardownState,
   deleteWorktree,
   reconcileRetainedWorkspaceRelease,
+  retainedWorkspaceReleaseBlockerFor,
   resumeWorkspaceTeardown,
   retryRetainedWorkspaceReleaseSchedule,
   sameRetainedAllocation,
@@ -31,9 +32,13 @@ import { clearWorkspaceArtifactsForDeletion } from './workspace-artifacts.js';
 import { dropWorkspacePrepareGrants } from './workspace-prepare.js';
 import { dropWorkspaceScmGrant } from './workspace-scm.js';
 import {
+  isFactoryWorkspace,
   isSandboxV1Workspace,
   markWorkspaceDeleted,
+  readDeletedWorkspaceGate,
+  readWorkspaceReleaseState,
   readWorkspaceSpec,
+  readWorkspaceSpecState,
   type WorkspaceSpecRecord,
 } from './workspace-spec.js';
 import {
@@ -46,6 +51,10 @@ vi.mock('../../sandbox-control/diagnostics.js', () => ({ logControlDiagnostic: v
 vi.mock('../../workspace.js', () => ({ getWorktreeWorkspacePath: () => '/workspace' }));
 vi.mock('./workspace-spec.js', () => ({
   readWorkspaceSpec: vi.fn(() => null),
+  readWorkspaceSpecState: vi.fn(() => null),
+  readDeletedWorkspaceGate: vi.fn(() => null),
+  readWorkspaceReleaseState: vi.fn(() => null),
+  isFactoryWorkspace: vi.fn(() => false),
   isSandboxV1Workspace: vi.fn(() => false),
   requiresExactWorkspaceStop: vi.fn(() => false),
   workspaceIdleTimeoutMs: vi.fn(() => null),
@@ -53,7 +62,9 @@ vi.mock('./workspace-spec.js', () => ({
 }));
 vi.mock('./routes.js', () => ({
   listRoutes: vi.fn(async () => []),
-  deleteRoute: vi.fn(),
+  hasAnyRoute: vi.fn(() => false),
+  hasPreparingRoute: vi.fn(() => false),
+  deleteRoutes: vi.fn(async () => {}),
 }));
 vi.mock('./workspace-snapshot.js', () => ({
   deleteWorkspaceSnapshot: vi.fn(() => false),
@@ -161,8 +172,14 @@ function createKv() {
 
 beforeEach(() => {
   vi.mocked(readWorkspaceSpec).mockReturnValue(null);
+  vi.mocked(readWorkspaceSpecState).mockReturnValue(null);
+  vi.mocked(readDeletedWorkspaceGate).mockReturnValue(null);
+  vi.mocked(readWorkspaceReleaseState).mockReturnValue(null);
+  vi.mocked(isFactoryWorkspace).mockReturnValue(false);
   vi.mocked(listRoutes).mockResolvedValue([]);
-  vi.mocked(deleteRoute).mockResolvedValue(undefined);
+  vi.mocked(hasAnyRoute).mockReturnValue(false);
+  vi.mocked(hasPreparingRoute).mockReturnValue(false);
+  vi.mocked(deleteRoutes).mockResolvedValue(undefined);
 });
 
 describe('workspace teardown queue progress', () => {
@@ -643,8 +660,8 @@ describe('workspace teardown queue progress', () => {
       },
     ];
     vi.mocked(listRoutes).mockImplementation(async () => routes as never);
-    vi.mocked(deleteRoute).mockImplementation(async (_db, _kv, sessionId) => {
-      routes = routes.filter(route => route.sessionId !== sessionId);
+    vi.mocked(deleteRoutes).mockImplementation(async (_db, _kv, sessionIds) => {
+      routes = routes.filter(route => !sessionIds.includes(route.sessionId));
     });
     const target = deferred<
       { generation: string; allocationId: string; retained: boolean } | undefined
@@ -696,7 +713,9 @@ describe('workspace teardown queue progress', () => {
     });
     await targetCalled.promise;
     expect(retire).toHaveBeenCalledWith(routeSessionId);
-    expect(deleteRoute).toHaveBeenCalledWith(expect.anything(), expect.anything(), routeSessionId);
+    expect(deleteRoutes).toHaveBeenCalledExactlyOnceWith(expect.anything(), expect.anything(), [
+      routeSessionId,
+    ]);
 
     target.resolve({ generation: GENERATION, allocationId: ALLOCATION_ID, retained: true });
     await expect(deletion).resolves.toEqual({
@@ -1266,6 +1285,26 @@ describe('retained workspace lifecycle state', () => {
     expect(values.has(LIFECYCLE_KEY)).toBe(false);
   });
 
+  it('observes a direct lifecycle KV mutation immediately despite the parse cache', () => {
+    const { kv } = createKv();
+    const teardown = createWorkspaceTeardownState(kv);
+
+    kv.put(LEGACY_RELEASE_KEY, releaseRecord);
+    expect(teardown.release()).toEqual(releaseRecord);
+    expect(teardown.lifecycle()?.phase).toBe('release');
+
+    // A direct write that changes the stored phase is not hidden by the
+    // single-slot parsed cache.
+    kv.put(LEGACY_DELETION_KEY, deletionRecord);
+    expect(teardown.release()).toBeUndefined();
+    expect(teardown.retained()).toEqual(deletionRecord);
+    expect(teardown.lifecycle()?.phase).toBe('deletion');
+
+    kv.put(LIFECYCLE_KEY, { ...releaseRecord, phase: 'release' });
+    expect(teardown.release()).toEqual(releaseRecord);
+    expect(teardown.retained()).toBeUndefined();
+  });
+
   it('matches a retained allocation across transient kinds and stopped state explicitly', () => {
     const live = {
       ...initialAllocationState(),
@@ -1517,6 +1556,12 @@ describe('Factory worktree teardown', () => {
       ...workspace,
       spec: { ...workspace.spec, factoryGrantId: 'factory-grant-1' },
     });
+    vi.mocked(readWorkspaceSpecState).mockReturnValue({
+      contract: workspace.contract,
+      desiredState: workspace.desiredState,
+      allocationGeneration: null,
+    });
+    vi.mocked(isFactoryWorkspace).mockReturnValue(true);
     vi.mocked(isSandboxV1Workspace).mockReturnValue(true);
     const sessionId = 'ses_aaaaaaaaaaaaaaaaaaaaaaaaaa';
     vi.mocked(listRoutes).mockResolvedValue([
@@ -1695,9 +1740,15 @@ describe('workspace teardown adopted workspace tombstone', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.mocked(readWorkspaceSpec).mockReturnValue(null);
+    vi.mocked(readWorkspaceSpecState).mockReturnValue(null);
+    vi.mocked(readDeletedWorkspaceGate).mockReturnValue(null);
+    vi.mocked(readWorkspaceReleaseState).mockReturnValue(null);
+    vi.mocked(isFactoryWorkspace).mockReturnValue(false);
     vi.mocked(isSandboxV1Workspace).mockReturnValue(false);
     vi.mocked(listRoutes).mockResolvedValue([]);
-    vi.mocked(deleteRoute).mockResolvedValue(undefined);
+    vi.mocked(hasAnyRoute).mockReturnValue(false);
+    vi.mocked(hasPreparingRoute).mockReturnValue(false);
+    vi.mocked(deleteRoutes).mockResolvedValue(undefined);
   });
 
   it('tombstones an adopted sandbox_v1 workspace and revokes credentials when provider teardown fails transiently', async () => {
@@ -1908,6 +1959,11 @@ describe('workspace teardown adopted workspace tombstone', () => {
   it('replays an already-deleted workspace without re-arming retry or duplicating diagnostics', async () => {
     vi.mocked(isSandboxV1Workspace).mockReturnValue(true);
     vi.mocked(readWorkspaceSpec).mockReturnValue(adoptedWorkspace('deleted'));
+    vi.mocked(readWorkspaceSpecState).mockReturnValue({
+      contract: 'sandbox_v1',
+      desiredState: 'deleted',
+      allocationGeneration: null,
+    });
     const { values, kv, storage } = createKv();
     values.set(`worktree_deletion/${WORKTREE_ID}`, {
       sessionIds: [],
@@ -2039,6 +2095,16 @@ describe('workspace teardown adopted workspace tombstone', () => {
     vi.mocked(isSandboxV1Workspace).mockReturnValue(true);
     let workspace = adoptedWorkspace();
     vi.mocked(readWorkspaceSpec).mockImplementation(() => workspace);
+    vi.mocked(readDeletedWorkspaceGate).mockImplementation(() =>
+      workspace.desiredState === 'deleted'
+        ? {
+            workspaceId: workspace.workspaceId,
+            contract: workspace.contract,
+            desiredState: 'deleted',
+            requiresExactStop: false,
+          }
+        : null
+    );
     vi.mocked(markWorkspaceDeleted).mockImplementation(() => {
       workspace = { ...workspace, desiredState: 'deleted' };
       return workspace;
@@ -2184,15 +2250,104 @@ describe('workspace teardown adopted workspace tombstone', () => {
   });
 });
 
+describe('retained workspace release gates', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(readWorkspaceReleaseState).mockReturnValue(null);
+    vi.mocked(hasPreparingRoute).mockReturnValue(false);
+    vi.mocked(hasAnyRoute).mockReturnValue(false);
+  });
+
+  it('short-circuits allocation blockers before reading workspace or route state', async () => {
+    const running = { ...initialAllocationState(), kind: 'connected' as const };
+    await expect(retainedWorkspaceReleaseBlockerFor({} as never, running)).resolves.toBe(
+      'allocation_not_stopped'
+    );
+    const unconfirmed = {
+      ...initialAllocationState(),
+      kind: 'stopped' as const,
+      unconfirmedProviderRef: 'provider-ref-1',
+    };
+    await expect(retainedWorkspaceReleaseBlockerFor({} as never, unconfirmed)).resolves.toBe(
+      'unconfirmed_stop'
+    );
+    expect(readWorkspaceReleaseState).not.toHaveBeenCalled();
+    expect(hasPreparingRoute).not.toHaveBeenCalled();
+  });
+
+  it('evaluates workspace and route blockers without full spec parsing or route materialization', async () => {
+    const stopped = initialAllocationState();
+    vi.mocked(readWorkspaceReleaseState).mockReturnValue({
+      contract: 'sandbox_v1',
+      desiredState: 'stopped',
+      idleTimeoutMs: null,
+    });
+    await expect(retainedWorkspaceReleaseBlockerFor({} as never, stopped)).resolves.toBe(
+      'sandbox_v1_workspace'
+    );
+    expect(hasPreparingRoute).not.toHaveBeenCalled();
+
+    vi.mocked(readWorkspaceReleaseState).mockReturnValue({
+      contract: 'legacy_chat_workspace',
+      desiredState: 'stopped',
+      idleTimeoutMs: 600_000,
+    });
+    await expect(retainedWorkspaceReleaseBlockerFor({} as never, stopped)).resolves.toBe(
+      'explicit_lifetime'
+    );
+    expect(hasPreparingRoute).not.toHaveBeenCalled();
+
+    vi.mocked(readWorkspaceReleaseState).mockReturnValue(null);
+    vi.mocked(hasPreparingRoute).mockReturnValue(true);
+    await expect(retainedWorkspaceReleaseBlockerFor({} as never, stopped)).resolves.toBe(
+      'preparing_route'
+    );
+    expect(listRoutes).not.toHaveBeenCalled();
+    expect(readWorkspaceSpec).not.toHaveBeenCalled();
+  });
+
+  it('checks route existence without materializing routes in cleanup scheduling', async () => {
+    const allocation = { ...initialAllocationState(), kind: 'stopped' as const };
+    const { kv, storage } = createKv();
+    const teardown = createWorkspaceTeardownState(kv);
+    const owners = {
+      teardown,
+      allocation: { read: vi.fn(async () => allocation) },
+    } as never;
+    const platform = createPlatform(allocation);
+    vi.mocked(hasAnyRoute).mockReturnValue(true);
+
+    await scheduleRetainedWorkspaceDeletionCleanup(platform, storage, {} as never, owners, {
+      allocation: { kind: 'stopped', allocationId: null },
+      diskAllocationId: null,
+      readTarget: false,
+    });
+
+    expect(hasAnyRoute).toHaveBeenCalledTimes(1);
+    expect(listRoutes).not.toHaveBeenCalled();
+    expect(platform.dispatch).not.toHaveBeenCalled();
+  });
+});
+
 describe('workspace teardown alarm resume', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.mocked(readWorkspaceSpec).mockReturnValue(null);
+    vi.mocked(readDeletedWorkspaceGate).mockReturnValue(null);
+    vi.mocked(readWorkspaceReleaseState).mockReturnValue(null);
+    vi.mocked(isFactoryWorkspace).mockReturnValue(false);
     vi.mocked(listRoutes).mockResolvedValue([]);
+    vi.mocked(hasAnyRoute).mockReturnValue(false);
+    vi.mocked(hasPreparingRoute).mockReturnValue(false);
   });
 
   it('treats finished worktree deletion journals as completed when deciding alarm retries', async () => {
-    vi.mocked(readWorkspaceSpec).mockReturnValue(adoptedWorkspace('deleted'));
+    vi.mocked(readDeletedWorkspaceGate).mockReturnValue({
+      workspaceId: WORKTREE_ID,
+      contract: 'sandbox_v1',
+      desiredState: 'deleted',
+      requiresExactStop: false,
+    });
     const { values, kv, storage } = createKv();
     const teardown = createWorkspaceTeardownState(kv);
     teardown.scheduleRetry(Date.now() + 60_000);
@@ -2226,6 +2381,17 @@ describe('workspace teardown alarm resume', () => {
     await expect(workspaceDeletionRetryAt(storage, {} as never, owners)).resolves.toBe(
       teardown.retryAt()
     );
+  });
+
+  it('skips the full workspace spec read for non-deleted alarm retry checks', async () => {
+    const { storage } = createKv();
+    const teardown = createWorkspaceTeardownState(storage.kv);
+    const owners = { teardown } as never;
+
+    await expect(workspaceDeletionRetryAt(storage, {} as never, owners)).resolves.toBeNull();
+    expect(readDeletedWorkspaceGate).toHaveBeenCalledTimes(1);
+    expect(readWorkspaceSpec).not.toHaveBeenCalled();
+    expect(readWorkspaceSpecState).not.toHaveBeenCalled();
   });
 
   it('skips retained deletion reconciliation for a future retry deadline', async () => {

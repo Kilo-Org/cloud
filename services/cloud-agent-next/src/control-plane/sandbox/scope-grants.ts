@@ -124,6 +124,38 @@ export function writeScopeGrant(db: GrantDatabase, grant: SessionCredentialGrant
 }
 
 /**
+ * Removes sessions from every scope grant and retires the accepted-handle set
+ * of any grant that lost its last member. Both writes run in the caller's
+ * `transactionSync`, so the SQL delete and the KV retirement commit together.
+ * The grants are scanned once per batch, untouched grants allocate nothing,
+ * and each affected grant is written at most once.
+ */
+export function removeScopeMembers(
+  db: GrantDatabase,
+  store: SyncAcceptedHandleStorage,
+  sessionIds: readonly string[]
+): void {
+  if (sessionIds.length === 0) return;
+  const removing = new Set(sessionIds);
+  const rows = db.select({ grant: scopeGrants.grant }).from(scopeGrants).all();
+  for (const row of rows) {
+    const grant = parsePersistedGrant(row.grant);
+    if (grant === null) continue;
+    if (!grant.members.some(member => removing.has(member.sessionId))) continue;
+    let remaining: SessionCredentialGrant | undefined = grant;
+    for (const sessionId of removing) {
+      if (remaining === undefined) break;
+      remaining = removeSessionCredentialMembership([remaining], sessionId)[0];
+    }
+    if (remaining === undefined) {
+      const id = scopeGrantId(grant);
+      db.delete(scopeGrants).where(eq(scopeGrants.id, id)).run();
+      retireAcceptedHandlesSync(store, id);
+    } else if (remaining !== grant) writeScopeGrant(db, remaining);
+  }
+}
+
+/**
  * Removes a session from every scope grant and retires the accepted-handle set
  * of any grant that lost its last member. Both writes run in the caller's
  * `transactionSync`, so the SQL delete and the KV retirement commit together.
@@ -133,14 +165,7 @@ export function removeScopeMember(
   store: SyncAcceptedHandleStorage,
   sessionId: string
 ): void {
-  for (const grant of listScopeGrants(db)) {
-    const remaining = removeSessionCredentialMembership([grant], sessionId)[0];
-    if (remaining === undefined) {
-      const id = scopeGrantId(grant);
-      db.delete(scopeGrants).where(eq(scopeGrants.id, id)).run();
-      retireAcceptedHandlesSync(store, id);
-    } else if (remaining !== grant) writeScopeGrant(db, remaining);
-  }
+  removeScopeMembers(db, store, [sessionId]);
 }
 
 /** Deletes every scope grant and the whole accepted-handle side store together. */

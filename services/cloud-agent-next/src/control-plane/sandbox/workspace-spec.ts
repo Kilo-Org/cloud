@@ -1,7 +1,7 @@
 import { billingSubjectSchema } from '@kilocode/container-usage';
 import { ENVIRONMENT_LIMITS } from '@kilocode/cloud-agent-profile';
 import { egressModeSchema, MAX_GIT_BRANCH_LENGTH } from '@kilocode/session-ingest-contracts';
-import { and, eq, ne } from 'drizzle-orm';
+import { and, eq, ne, sql } from 'drizzle-orm';
 import type { drizzle } from 'drizzle-orm/durable-sqlite';
 import { z } from 'zod';
 import { environmentReferenceSchema } from '../../environment-build/reference.js';
@@ -250,6 +250,87 @@ export function readWorkspaceSpecState(db: WorkspaceSpecDatabase): WorkspaceSpec
     desiredState: row.desiredState as WorkspaceDesiredState,
     allocationGeneration: row.allocationGeneration,
   };
+}
+
+export type WorkspaceReleaseState = Pick<
+  WorkspaceSpecRecord,
+  'contract' | 'desiredState' | 'idleTimeoutMs'
+>;
+
+/**
+ * The scalar workspace state a release-scheduling gate needs. It resolves the
+ * canonical idle timeout with its legacy spec fallback in SQL, without parsing
+ * or validating `spec_json`.
+ */
+export function readWorkspaceReleaseState(db: WorkspaceSpecDatabase): WorkspaceReleaseState | null {
+  const row = db
+    .select({
+      contract: workspaceSpecTable.contract,
+      desiredState: workspaceSpecTable.desired_state,
+      idleTimeoutMs: sql<
+        number | null
+      >`coalesce(${workspaceSpecTable.idle_timeout_ms}, json_extract(${workspaceSpecTable.spec_json}, '$.idleTimeoutMs'))`,
+    })
+    .from(workspaceSpecTable)
+    .where(eq(workspaceSpecTable.id, WORKSPACE_SPEC_ROW_ID))
+    .get();
+  if (row === undefined) return null;
+  return {
+    contract: row.contract as WorkspaceContract,
+    desiredState: row.desiredState as WorkspaceDesiredState,
+    idleTimeoutMs: row.idleTimeoutMs,
+  };
+}
+
+export type DeletedWorkspaceGate = {
+  workspaceId: string;
+  contract: WorkspaceContract;
+  desiredState: 'deleted';
+  requiresExactStop: boolean;
+};
+
+/**
+ * The deleted-workspace tombstone columns alarm ticks gate on. The WHERE clause
+ * filters to deleted rows before any `spec_json` predicate runs, so a live or
+ * stopped workspace tick never inspects its spec payload.
+ */
+export function readDeletedWorkspaceGate(db: WorkspaceSpecDatabase): DeletedWorkspaceGate | null {
+  const row = db
+    .select({
+      workspaceId: workspaceSpecTable.workspace_id,
+      contract: workspaceSpecTable.contract,
+      factoryGrant: sql<number>`case when json_valid(${workspaceSpecTable.spec_json}) and json_type(${workspaceSpecTable.spec_json}, '$.factoryGrantId') is not null then 1 else 0 end`,
+      isolatedReadOnly: sql<number>`case when json_valid(${workspaceSpecTable.spec_json}) and json_extract(${workspaceSpecTable.spec_json}, '$.repositoryPolicy') = 'isolated-read-only' then 1 else 0 end`,
+    })
+    .from(workspaceSpecTable)
+    .where(
+      and(
+        eq(workspaceSpecTable.id, WORKSPACE_SPEC_ROW_ID),
+        eq(workspaceSpecTable.desired_state, 'deleted')
+      )
+    )
+    .get();
+  if (row === undefined) return null;
+  const contract = row.contract as WorkspaceContract;
+  return {
+    workspaceId: row.workspaceId,
+    contract,
+    desiredState: 'deleted',
+    requiresExactStop:
+      contract === 'sandbox_v1' && (row.factoryGrant === 1 || row.isolatedReadOnly === 1),
+  };
+}
+
+/** True when the stored workspace spec carries a Factory grant id, without parsing the spec. */
+export function isFactoryWorkspace(db: WorkspaceSpecDatabase): boolean {
+  const row = db
+    .select({
+      factory: sql<number>`case when json_valid(${workspaceSpecTable.spec_json}) and json_type(${workspaceSpecTable.spec_json}, '$.factoryGrantId') is not null then 1 else 0 end`,
+    })
+    .from(workspaceSpecTable)
+    .where(eq(workspaceSpecTable.id, WORKSPACE_SPEC_ROW_ID))
+    .get();
+  return row?.factory === 1;
 }
 
 export type AdoptWorkspaceInput = {

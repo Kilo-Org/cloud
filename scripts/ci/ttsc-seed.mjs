@@ -369,7 +369,11 @@ export function validateTtscArchive(archive, manifest) {
   if (bytes.length !== validated.compressedBytes || sha256(bytes) !== validated.archiveSha256) {
     throw ttscError('archive_mismatch', 'archive mismatch');
   }
-  const inventory = inspectTtscArchive(bytes);
+  const maxTarBytes = Math.min(
+    MAX_TAR_BYTES,
+    validated.unpackedBytes + (validated.fileCount + 2) * 1024 + 1024 * 1024
+  );
+  const inventory = inspectTtscArchive(bytes, { maxOutputLength: maxTarBytes });
   if (
     inventory.fileCount !== validated.fileCount ||
     inventory.unpackedBytes !== validated.unpackedBytes

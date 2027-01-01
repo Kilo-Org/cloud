@@ -984,6 +984,62 @@ test('publisher CLI concurrent publications keep the higher order', async t => {
   assert.deepEqual(pointer, { version: 1, key: high.manifest.key, generation: '30' });
 });
 
+test('publisher CLI validates the ttsc archive exactly once', async t => {
+  const { apiBase, bucket } = await startStandIn(t);
+  const directory = mkdtempSync(join(tmpdir(), 'seed-cli-once-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const seed = validSeed('cli-once', '84');
+  const companion = ttscSeedFor(seed.manifest, '84');
+  const paths = writeCliSeed(directory, seed, companion);
+  const counterFile = join(directory, 'decompress-count');
+  const preload = join(directory, 'count-decompress.mjs');
+  writeFileSync(
+    preload,
+    [
+      "import zlib from 'node:zlib';",
+      "import { appendFileSync } from 'node:fs';",
+      "import { syncBuiltinESMExports } from 'node:module';",
+      'const original = zlib.zstdDecompressSync;',
+      'zlib.zstdDecompressSync = function (...args) {',
+      "  appendFileSync(process.env.TTSC_DECOMPRESS_COUNTER, 'x');",
+      '  return original.apply(this, args);',
+      '};',
+      'syncBuiltinESMExports();',
+      '',
+    ].join('\n')
+  );
+  const result = await promisify(execFile)(
+    process.execPath,
+    ['--import', preload, ...cliPublishArgs(paths, { order: '84', buckets: [bucket], apiBase })],
+    {
+      encoding: 'utf8',
+      env: { ...CLI_ENV, TTSC_DECOMPRESS_COUNTER: counterFile },
+    }
+  );
+  assert.equal(JSON.parse(result.stdout.trim()).published, true);
+  assert.equal(readFileSync(counterFile, 'utf8').length, 1);
+});
+
+test('publishPnpmSeedBuckets validates directly when called without CLI prechecks', async () => {
+  const storage = P.createInMemorySeedStorage();
+  const seed = validSeed('direct-buckets', '92');
+  const companion = ttscSeedFor(seed.manifest, '92');
+  const corrupted = Buffer.from(companion.archive);
+  corrupted[0] ^= 0xff;
+  await assert.rejects(
+    () =>
+      P.publishPnpmSeedBuckets({
+        storages: [storage],
+        manifest: seed.manifest,
+        archive: seed.archive,
+        order: '92',
+        ttsc: { ...companion, archive: corrupted },
+      }),
+    error => error.code === 'ttsc_archive_mismatch'
+  );
+  assert.equal(storage.operations.length, 0);
+});
+
 function makeTtscRepo(t) {
   const repo = createFixture(t);
   const closureKey = 'd'.repeat(64);

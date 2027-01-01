@@ -831,7 +831,6 @@ async function runPublishCli(values) {
     ['manifest', 'archive', 'ttsc-manifest', 'ttsc-archive', 'order', 'bucket'],
     ['manifest', 'archive', 'ttsc-manifest', 'ttsc-archive', 'order', 'bucket', 'api-base']
   );
-  const T = await loadTtscSeed();
   const manifest = validatePnpmSeedManifest(
     JSON.parse(readFileSync(resolve(values.manifest), 'utf8'))
   );
@@ -839,17 +838,8 @@ async function runPublishCli(values) {
   if (archive.length !== manifest.compressedBytes || sha256(archive) !== manifest.archiveSha256) {
     throw seedError('archive_mismatch', 'archive mismatch');
   }
-  const ttscManifest = T.validateTtscSeedManifest(
-    JSON.parse(readFileSync(resolve(values['ttsc-manifest']), 'utf8'))
-  );
+  const ttscManifest = JSON.parse(readFileSync(resolve(values['ttsc-manifest']), 'utf8'));
   const ttscArchive = readFileSync(resolve(values['ttsc-archive']));
-  if (
-    ttscArchive.length !== ttscManifest.compressedBytes ||
-    sha256(ttscArchive) !== ttscManifest.archiveSha256
-  ) {
-    throw seedError('ttsc_archive_mismatch', 'ttsc archive mismatch');
-  }
-  T.validateTtscArchive(ttscArchive, ttscManifest);
   const accessToken = process.env.SEED_ACCESS_TOKEN;
   if (!accessToken) throw seedError('invalid_options', 'SEED_ACCESS_TOKEN required');
   const buckets = [...new Set(values.bucket ?? [])];

@@ -55,9 +55,17 @@ function isKilo2Message(message: SessionUsageMessage): boolean {
 /**
  * Single source of truth for per-model session cost, step counts, and token
  * totals. Each assistant step-finish part is attributed to its routed model
- * (falling back to the message info); messages without step-finish parts use a
- * single info-level step, except stepless `task` wrappers whose folded subagent
- * cost is excluded to avoid double-counting.
+ * (falling back to the message info). When a message has step-finish parts but
+ * none carries a valid non-negative finite `cost`, a positive `info.cost` is
+ * added to the first step-finish model entry, unless the message is a
+ * non-Kilo2 message with a `task` tool part.
+ *
+ * Messages without step-finish parts use a single info-level step. Only
+ * non-Kilo2 stepless `task` wrappers (where `isKilo2Message` returns false via
+ * `kilo2PartPosition`) have their positive `info.cost` zeroed out to avoid
+ * double-counting folded subagent cost, while their step and token counts are
+ * still recorded. Kilo2 messages retain `info.cost` in both the step-finish
+ * fallback and stepless paths.
  */
 export function getSessionUsageSummary(
   messages: ReadonlyArray<SessionUsageMessage>

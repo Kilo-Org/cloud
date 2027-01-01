@@ -12,10 +12,13 @@ function isTextPart(part: Part): part is TextPart {
 }
 
 /**
- * Exact synthetic prompts the kilo2 runtime publishes to continue a turn
- * (pinned CLI 0.0.0-v2-104). The runtime gives them no distinguishing
- * metadata, so the text is the only signal; match it exactly and only on a
- * synthetic part so typed or pasted user text keeps the user bubble.
+ * Exact synthetic prompts the kilo2 runtime publishes to continue a turn.
+ * The prompt strings were originally verified against CLI 0.0.0-v2-104; the
+ * current kilo2 pin is `PINNED_CLIS.kilo2` (0.0.0-v2-273) in
+ * `services/cloud-agent-next/scripts/runtime-cli-artifact.ts`. The runtime
+ * gives them no distinguishing metadata, so the text is the only signal;
+ * match it exactly and only on a synthetic part so typed or pasted user text
+ * keeps the user bubble.
  */
 export const RUNTIME_CONTINUATION_PROMPTS = {
   interrupted:

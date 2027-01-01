@@ -9,9 +9,21 @@ import type { WorkflowScriptEnvelope } from './agent-workflow-runner';
 import { TAB_TAKEN_ERROR } from './browser-caller';
 import {
   applyAgentSnapshotLine,
+  browserClickArgumentsSchema,
+  browserConsoleMessagesArgumentsSchema,
+  browserDropArgumentsSchema,
+  browserFillFormArgumentsSchema,
+  browserFindArgumentsSchema,
+  browserHoverArgumentsSchema,
+  browserNetworkRequestArgumentsSchema,
+  browserPressKeyArgumentsSchema,
+  browserSelectOptionArgumentsSchema,
+  browserSnapshotArgumentsSchema,
+  browserTakeScreenshotArgumentsSchema,
+  browserTypeArgumentsSchema,
+  browserWaitForArgumentsSchema,
   createSensitiveValueMasker,
-  dropPathsSchema,
-  dropTargetSchema,
+  FIREFOX_UNSUPPORTED_BROWSER_TOOL_BASE_NAMES,
   maskSnapshotLineName,
   originPatternMatches,
   STALE_REF_ERROR,
@@ -111,16 +123,6 @@ export const MAX_BROWSER_TOOL_MESSAGE_TEXT_LENGTH = 4000;
  * no effect.
  */
 export const FIREFOX_PLATFORM_LIMIT = 'this browser exposes no debugger protocol';
-
-const FIREFOX_UNSUPPORTED_BROWSER_TOOL_BASE_NAMES = [
-  'browser_console_messages',
-  'browser_drag',
-  'browser_network_requests',
-  'browser_network_request',
-  'browser_handle_dialog',
-  'browser_file_upload',
-  'browser_run_code_unsafe',
-] as const;
 
 /** The model-facing names of the tools Firefox cannot express through the scripting API. */
 export const FIREFOX_UNSUPPORTED_BROWSER_TOOLS: readonly string[] =
@@ -1571,84 +1573,17 @@ const resolveScriptingTarget = (
   };
 };
 
-const browserToolTargetArgsSchema = z.object({ target: z.string().min(1) });
-const browserToolSnapshotArgsSchema = z.object({
-  boxes: z.boolean().optional(),
-  depth: z.number().int().nonnegative().optional(),
-  filename: z.string().optional(),
-  target: z.string().optional(),
-});
-const browserToolFindArgsSchema = z.object({
-  depth: z.number().int().nonnegative().optional(),
-  regex: z.string().optional(),
-  target: z.string().optional(),
-  text: z.string().optional(),
-});
-const browserToolWaitForArgsSchema = z.object({
-  text: z.string().optional(),
-  textGone: z.string().optional(),
-  time: z.number().nonnegative().optional(),
-});
 const browserToolEvaluateArgsSchema = z.object({
   element: z.string().optional(),
   filename: z.string().optional(),
   function: z.string().min(1),
   target: z.string().optional(),
 });
-const browserToolClickArgsSchema = z.object({
-  button: z.enum(['left', 'middle', 'right']).optional(),
-  doubleClick: z.boolean().optional(),
-  element: z.string().optional(),
-  modifiers: z.array(z.string()).optional(),
-  target: z.string().min(1),
-});
-const browserToolTypeArgsSchema = z.object({
-  element: z.string().optional(),
-  slowly: z.boolean().optional(),
-  submit: z.boolean().optional(),
-  target: z.string().min(1),
-  text: z.string(),
-});
-const browserToolDropArgsSchema = z.object({
-  data: z.record(z.string(), z.string()).optional(),
-  paths: dropPathsSchema.optional(),
-  target: dropTargetSchema,
-});
-const browserToolFillFormArgsSchema = z.object({
-  fields: z.array(
-    z.object({
-      name: z.string(),
-      target: z.string().min(1),
-      type: z.string(),
-      value: z.union([z.string(), z.number(), z.boolean()]).optional(),
-    })
-  ),
-});
-const browserToolSelectOptionArgsSchema = z.object({
-  target: z.string().min(1),
-  values: z.array(z.string()).min(1),
-});
-const browserToolPressKeyArgsSchema = z.object({ key: z.string().min(1) });
 const browserToolNavigateArgsSchema = z.object({ url: z.string().min(1) });
 const browserToolResizeArgsSchema = z.object({ height: z.number(), width: z.number() });
-const browserToolConsoleMessagesArgsSchema = z.object({
-  all: z.boolean().optional(),
-  level: z.enum(['debug', 'error', 'info', 'warning']).optional(),
-});
 const browserToolHandleDialogArgsSchema = z.object({
   accept: z.boolean(),
   promptText: z.string().optional(),
-});
-const browserToolNetworkRequestArgsSchema = z.object({
-  number: z.number().int().positive().optional(),
-  part: z.enum(['body', 'request', 'response']).optional(),
-  requestId: z.string().optional(),
-});
-const browserToolScreenshotArgsSchema = z.object({
-  filename: z.string().optional(),
-  fullPage: z.boolean().optional(),
-  target: z.string().optional(),
-  type: z.enum(['jpeg', 'png', 'webp']).optional(),
 });
 const MAX_SCRIPTING_SNAPSHOT_DEPTH = 10_000;
 const scriptingSnapshotLineSchema = z.object({
@@ -4418,7 +4353,7 @@ export const createBrowserToolSession = ({
     args: Record<string, unknown>
   ): Promise<BrowserToolCallResult> => {
     if (baseName === 'browser_console_messages') {
-      const parsed = browserToolConsoleMessagesArgsSchema.safeParse(args);
+      const parsed = browserConsoleMessagesArgumentsSchema.safeParse(args);
 
       if (!parsed.success) {
         return { error: 'browser_console_messages arguments were invalid.', ok: false };
@@ -4438,15 +4373,15 @@ export const createBrowserToolSession = ({
     }
 
     if (baseName === 'browser_network_request') {
-      const parsed = browserToolNetworkRequestArgsSchema.safeParse(args);
+      const parsed = browserNetworkRequestArgumentsSchema.safeParse(args);
 
       if (!parsed.success) {
         return { error: 'browser_network_request arguments were invalid.', ok: false };
       }
 
       const requests = [...networkById.values()];
-      const byNumber =
-        parsed.data.number === undefined ? undefined : requests[parsed.data.number - 1];
+      const index = parsed.data.index ?? parsed.data.number;
+      const byNumber = index === undefined ? undefined : requests[index - 1];
       const byId =
         parsed.data.requestId === undefined ? undefined : networkById.get(parsed.data.requestId);
       const request = byId ?? byNumber;
@@ -4460,7 +4395,7 @@ export const createBrowserToolSession = ({
 
       let detail = formatNetworkRequestDetail(request);
 
-      if (parsed.data.part === 'body') {
+      if (parsed.data.part === 'response-body') {
         try {
           const body = await send('Network.getResponseBody', { requestId: request.requestId });
           const parsedBody = networkBodySchema.safeParse(body);
@@ -4544,7 +4479,7 @@ export const createBrowserToolSession = ({
 
     switch (baseName) {
       case 'browser_click': {
-        const parsed = browserToolClickArgsSchema.safeParse(args);
+        const parsed = browserClickArgumentsSchema.safeParse(args);
 
         if (!parsed.success) {
           return { error: 'browser_click needs a target and valid options.', ok: false };
@@ -4570,7 +4505,7 @@ export const createBrowserToolSession = ({
       }
 
       case 'browser_drop': {
-        const parsed = browserToolDropArgsSchema.safeParse(args);
+        const parsed = browserDropArgumentsSchema.safeParse(args);
 
         if (!parsed.success) {
           return { error: 'browser_drop needs a target and data or paths.', ok: false };
@@ -4625,7 +4560,7 @@ export const createBrowserToolSession = ({
       }
 
       case 'browser_fill_form': {
-        const parsed = browserToolFillFormArgsSchema.safeParse(args);
+        const parsed = browserFillFormArgumentsSchema.safeParse(args);
 
         if (!parsed.success) {
           return { error: 'browser_fill_form needs a fields array.', ok: false };
@@ -4649,7 +4584,7 @@ export const createBrowserToolSession = ({
 
           fieldFrameIds.add(resolved.frameId);
 
-          const value = field.value ?? '';
+          const value = field.value;
           const parsedBoolean = booleanValueSchema.safeParse(value);
 
           fields.push({
@@ -4675,7 +4610,7 @@ export const createBrowserToolSession = ({
       }
 
       case 'browser_find': {
-        const parsed = browserToolFindArgsSchema.safeParse(args);
+        const parsed = browserFindArgumentsSchema.safeParse(args);
 
         if (!parsed.success) {
           return { error: 'browser_find arguments were invalid.', ok: false };
@@ -4683,19 +4618,6 @@ export const createBrowserToolSession = ({
 
         if ((parsed.data.text === undefined) === (parsed.data.regex === undefined)) {
           return { error: 'browser_find needs exactly one of "text" or "regex".', ok: false };
-        }
-
-        let targetSelector: string | undefined = undefined;
-        let targetFrameId: number | undefined = undefined;
-
-        if (parsed.data.target !== undefined) {
-          const resolved = resolveTargetArg(refs, parsed.data.target);
-
-          if ('error' in resolved) {
-            return { error: resolved.error, ok: false };
-          }
-
-          ({ frameId: targetFrameId, selector: targetSelector } = resolved);
         }
 
         const needle = (parsed.data.text ?? '').toLowerCase();
@@ -4720,11 +4642,11 @@ export const createBrowserToolSession = ({
         const captured = await captureScriptingSnapshot(
           {
             boxes: false,
-            depth: parsed.data.depth,
-            frameId: targetFrameId,
+            depth: undefined,
+            frameId: undefined,
             maxLines: MAX_BROWSER_TOOL_FIND_LINES,
             merge: true,
-            targetSelector,
+            targetSelector: undefined,
           },
           call
         );
@@ -4761,7 +4683,7 @@ export const createBrowserToolSession = ({
       }
 
       case 'browser_hover': {
-        const parsed = browserToolTargetArgsSchema.safeParse(args);
+        const parsed = browserHoverArgumentsSchema.safeParse(args);
 
         if (!parsed.success) {
           return { error: 'browser_hover needs a target.', ok: false };
@@ -4802,7 +4724,7 @@ export const createBrowserToolSession = ({
       }
 
       case 'browser_press_key': {
-        const parsed = browserToolPressKeyArgsSchema.safeParse(args);
+        const parsed = browserPressKeyArgumentsSchema.safeParse(args);
 
         if (!parsed.success) {
           return { error: 'browser_press_key needs a key.', ok: false };
@@ -4841,7 +4763,7 @@ export const createBrowserToolSession = ({
       }
 
       case 'browser_select_option': {
-        const parsed = browserToolSelectOptionArgsSchema.safeParse(args);
+        const parsed = browserSelectOptionArgumentsSchema.safeParse(args);
 
         if (!parsed.success) {
           return { error: 'browser_select_option needs a target and values.', ok: false };
@@ -4864,7 +4786,7 @@ export const createBrowserToolSession = ({
       }
 
       case 'browser_snapshot': {
-        const parsed = browserToolSnapshotArgsSchema.safeParse(args);
+        const parsed = browserSnapshotArgumentsSchema.safeParse(args);
 
         if (!parsed.success) {
           return { error: 'browser_snapshot arguments were invalid.', ok: false };
@@ -4908,7 +4830,7 @@ export const createBrowserToolSession = ({
       }
 
       case 'browser_take_screenshot': {
-        const parsed = browserToolScreenshotArgsSchema.safeParse(args);
+        const parsed = browserTakeScreenshotArgumentsSchema.safeParse(args);
 
         if (!parsed.success) {
           return { error: 'browser_take_screenshot arguments were invalid.', ok: false };
@@ -4947,7 +4869,7 @@ export const createBrowserToolSession = ({
       }
 
       case 'browser_type': {
-        const parsed = browserToolTypeArgsSchema.safeParse(args);
+        const parsed = browserTypeArgumentsSchema.safeParse(args);
 
         if (!parsed.success) {
           return { error: 'browser_type needs a target and text.', ok: false };
@@ -4979,7 +4901,7 @@ export const createBrowserToolSession = ({
       }
 
       case 'browser_wait_for': {
-        const parsed = browserToolWaitForArgsSchema.safeParse(args);
+        const parsed = browserWaitForArgumentsSchema.safeParse(args);
 
         if (!parsed.success) {
           return { error: 'browser_wait_for arguments were invalid.', ok: false };
@@ -4999,7 +4921,7 @@ export const createBrowserToolSession = ({
         const waitMs =
           parsed.data.time === undefined
             ? MAX_BROWSER_TOOL_WAIT_MS
-            : Math.min(Math.round(parsed.data.time * 1000), MAX_BROWSER_TOOL_WAIT_MS);
+            : Math.min(Math.round(Math.max(parsed.data.time, 0) * 1000), MAX_BROWSER_TOOL_WAIT_MS);
 
         return runPageTool(
           buildWaitForPageScript({

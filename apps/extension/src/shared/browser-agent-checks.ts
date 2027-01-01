@@ -1,6 +1,10 @@
 /* eslint-disable max-lines -- One policy module owns grant classes, origin matching, sensitive classification, tokens and masking helpers. */
 import { z } from 'zod';
-import { KILO_BROWSER_TOOL_PREFIX, SAFE_BROWSER_TOOL_NAMES } from './browser-tool-contract';
+import {
+  BROWSER_TOOL_CONTRACT,
+  KILO_BROWSER_TOOL_PREFIX,
+  SAFE_BROWSER_TOOL_NAMES,
+} from './browser-tool-contract';
 
 /**
  * What an agent caller may do with an origin. The CLI holds the matching
@@ -15,6 +19,101 @@ export const dropPathsSchema = z.array(z.string().min(1));
 
 /** A `browser_drop`'s `target`: the ref or selector the files are dropped onto, never an empty string. */
 export const dropTargetSchema = z.string().min(1);
+
+/** Console severities `browser_console_messages` accepts. */
+export const CONSOLE_LEVELS = ['debug', 'info', 'warning', 'error'] as const;
+export type ConsoleLevel = (typeof CONSOLE_LEVELS)[number];
+
+/** Parts of a request `browser_network_request` can return. */
+export const ALL_NETWORK_REQUEST_PARTS = [
+  'request-headers',
+  'request-body',
+  'response-headers',
+  'response-body',
+] as const;
+export type NetworkRequestPart = (typeof ALL_NETWORK_REQUEST_PARTS)[number];
+
+/** Modifier names the browser tools accept, shared by every backend. */
+export const browserModifierSchema = z.enum(['Alt', 'Control', 'ControlOrMeta', 'Meta', 'Shift']);
+export type BrowserModifier = z.infer<typeof browserModifierSchema>;
+
+/** One `browser_fill_form` field as the generated contract carries it. */
+export const browserFormFieldSchema = z.object({
+  element: z.string().optional(),
+  name: z.string(),
+  target: z.string().min(1),
+  type: z.enum(['textbox', 'checkbox', 'radio', 'combobox', 'slider']),
+  value: z.string(),
+});
+
+export const browserSnapshotArgumentsSchema = z.object({
+  boxes: z.boolean().optional(),
+  depth: z.number().optional(),
+  filename: z.string().optional(),
+  target: z.string().optional(),
+});
+export const browserFindArgumentsSchema = z.object({
+  regex: z.string().optional(),
+  text: z.string().optional(),
+});
+export const browserTakeScreenshotArgumentsSchema = z.object({
+  element: z.string().optional(),
+  filename: z.string().optional(),
+  fullPage: z.boolean().optional(),
+  scale: z.enum(['css', 'device']).optional(),
+  target: z.string().optional(),
+  type: z.enum(['png', 'jpeg', 'webp']).optional(),
+});
+export const browserWaitForArgumentsSchema = z.object({
+  text: z.string().optional(),
+  textGone: z.string().optional(),
+  time: z.number().optional(),
+});
+export const browserConsoleMessagesArgumentsSchema = z.object({
+  all: z.boolean().optional(),
+  filename: z.string().optional(),
+  level: z.enum(CONSOLE_LEVELS).optional(),
+});
+export const browserNetworkRequestArgumentsSchema = z.object({
+  filename: z.string().optional(),
+  index: z.number().int().optional(),
+  number: z.number().int().optional(),
+  part: z.enum(ALL_NETWORK_REQUEST_PARTS).optional(),
+  requestId: z.string().optional(),
+});
+export const browserClickArgumentsSchema = z.object({
+  button: z.enum(['left', 'right', 'middle']).optional(),
+  doubleClick: z.boolean().optional(),
+  element: z.string().optional(),
+  modifiers: z.array(browserModifierSchema).optional(),
+  target: z.string().min(1),
+});
+export const browserTypeArgumentsSchema = z.object({
+  element: z.string().optional(),
+  slowly: z.boolean().optional(),
+  submit: z.boolean().optional(),
+  target: z.string().min(1),
+  text: z.string(),
+});
+export const browserHoverArgumentsSchema = z.object({
+  element: z.string().optional(),
+  target: z.string().min(1),
+});
+export const browserDropArgumentsSchema = z.object({
+  data: z.record(z.string(), z.string()).optional(),
+  element: z.string().optional(),
+  paths: dropPathsSchema.optional(),
+  target: dropTargetSchema,
+});
+export const browserFillFormArgumentsSchema = z.object({
+  fields: z.array(browserFormFieldSchema).min(1),
+});
+export const browserSelectOptionArgumentsSchema = z.object({
+  element: z.string().optional(),
+  target: z.string().min(1),
+  values: z.array(z.string()).min(1),
+});
+export const browserPressKeyArgumentsSchema = z.object({ key: z.string().min(1) });
 
 /**
  * The arguments `browser_webmcp_call` takes: a tool name and its params. Strict,
@@ -80,7 +179,40 @@ export const authorizedGrantsSchema = z.array(
   z.object({ class: grantClassSchema, origin: z.string().min(1) })
 );
 
-const NAVIGATE_TOOL_NAMES: readonly string[] = ['browser_navigate', 'browser_navigate_back'];
+/** Every upstream tool name in the generated contract, the anchor for the capability sets below. */
+export const CONTRACT_BROWSER_TOOL_NAMES: ReadonlySet<string> = new Set(
+  BROWSER_TOOL_CONTRACT.map(entry => entry.name)
+);
+
+/** Tools that move the page to another URL, classified as navigate grants. */
+export const NAVIGATE_TOOL_NAMES: readonly string[] = ['browser_navigate', 'browser_navigate_back'];
+
+/** Tools that only drive the tabs API and never speak the debugger or scripting protocols. */
+export const TAB_ONLY_BROWSER_TOOL_NAMES: ReadonlySet<string> = new Set([
+  'browser_close',
+  'browser_tabs',
+]);
+
+/** Tools Firefox cannot express through the scripting API. */
+export const FIREFOX_UNSUPPORTED_BROWSER_TOOL_BASE_NAMES = [
+  'browser_console_messages',
+  'browser_drag',
+  'browser_network_requests',
+  'browser_network_request',
+  'browser_handle_dialog',
+  'browser_file_upload',
+  'browser_run_code_unsafe',
+] as const;
+
+/** Tools whose target element decides whether a step is sensitive. */
+export const TARGETED_BROWSER_TOOL_NAMES: ReadonlySet<string> = new Set([
+  'browser_click',
+  'browser_drag',
+  'browser_fill_form',
+  'browser_press_key',
+  'browser_select_option',
+  'browser_type',
+]);
 
 /**
  * Read-grant classification derives from the generated contract's read-only
@@ -106,7 +238,7 @@ export const toolGrantClass = (toolName: string): BrowserGrantClass =>
  * attachment URL, a back/forward to one, or a tab opened at a URL that answers
  * with a file.
  */
-const DOWNLOAD_CAPABLE_TOOLS: ReadonlySet<string> = new Set([
+export const DOWNLOAD_CAPABLE_TOOLS: ReadonlySet<string> = new Set([
   'browser_click',
   'browser_drag',
   'browser_drop',
@@ -121,9 +253,7 @@ const DOWNLOAD_CAPABLE_TOOLS: ReadonlySet<string> = new Set([
   'browser_hover',
   'browser_navigate',
   'browser_navigate_back',
-  'browser_navigate_forward',
   'browser_press_key',
-  'browser_reload',
   // Resizing fires the page's `resize` handler, which can start a download.
   'browser_resize',
   'browser_run_code_unsafe',

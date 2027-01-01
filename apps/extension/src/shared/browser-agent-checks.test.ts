@@ -5,9 +5,12 @@ import {
   canStartDownload,
   canonicalizeBrowserToolArguments,
   classifyFormField,
+  CONTRACT_BROWSER_TOOL_NAMES,
   createSensitiveValueMasker,
   createStepTokenStore,
+  DOWNLOAD_CAPABLE_TOOLS,
   downloadTierOf,
+  FIREFOX_UNSUPPORTED_BROWSER_TOOL_BASE_NAMES,
   hashBrowserToolArguments,
   hashStepTokenArguments,
   isOAuthConsentUrl,
@@ -15,12 +18,16 @@ import {
   isUploadCall,
   maskSensitiveValues,
   MASKED_VALUE,
+  NAVIGATE_TOOL_NAMES,
   originPatternMatches,
   runsPageCode,
   SENSITIVE_REASON,
   sensitiveReasonForField,
+  TAB_ONLY_BROWSER_TOOL_NAMES,
+  TARGETED_BROWSER_TOOL_NAMES,
   toBrowserOrigin,
   toolGrantClass,
+  UNSERVED_BROWSER_TOOL_NAMES,
 } from './browser-agent-checks';
 import { sensitiveTargetsOf } from './browser-agent-probes';
 import { BROWSER_TOOL_CONTRACT, SAFE_BROWSER_TOOL_NAMES } from './browser-tool-contract';
@@ -110,9 +117,7 @@ describe('download-capable tools', () => {
       'browser_hover',
       'browser_navigate',
       'browser_navigate_back',
-      'browser_navigate_forward',
       'browser_press_key',
-      'browser_reload',
       // Resizing fires the page's `resize` handler, which can start a download.
       'browser_resize',
       'browser_run_code_unsafe',
@@ -135,6 +140,33 @@ describe('download-capable tools', () => {
   it('leaves a tool that only reads the page alone', () => {
     expect(canStartDownload('browser_snapshot')).toBe(false);
     expect(canStartDownload('browser_take_screenshot')).toBe(false);
+  });
+
+  it('draws every capability set from the generated contract', () => {
+    const contract = BROWSER_TOOL_CONTRACT.map(entry => entry.name);
+    expect(CONTRACT_BROWSER_TOOL_NAMES.size).toBe(contract.length);
+    for (const name of contract) {
+      expect(CONTRACT_BROWSER_TOOL_NAMES.has(name)).toBe(true);
+    }
+
+    const capabilitySets: readonly (readonly string[])[] = [
+      [...DOWNLOAD_CAPABLE_TOOLS],
+      NAVIGATE_TOOL_NAMES,
+      [...TAB_ONLY_BROWSER_TOOL_NAMES],
+      FIREFOX_UNSUPPORTED_BROWSER_TOOL_BASE_NAMES,
+      [...TARGETED_BROWSER_TOOL_NAMES],
+      [...UNSERVED_BROWSER_TOOL_NAMES],
+    ];
+    for (const names of capabilitySets) {
+      for (const name of names) {
+        expect(contract).toContain(name);
+      }
+    }
+
+    const firefoxUnsupported = new Set<string>(FIREFOX_UNSUPPORTED_BROWSER_TOOL_BASE_NAMES);
+    for (const name of TAB_ONLY_BROWSER_TOOL_NAMES) {
+      expect(firefoxUnsupported.has(name)).toBe(false);
+    }
   });
 });
 

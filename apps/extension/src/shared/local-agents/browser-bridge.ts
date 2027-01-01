@@ -2,6 +2,7 @@
 import { z } from 'zod';
 import {
   AGENT_TAB_OUTSIDE_GROUP_ERROR,
+  CONTRACT_BROWSER_TOOL_NAMES,
   DOWNLOAD_PERMISSION_REQUIRED_ERROR,
   DOWNLOAD_STEP_TAB_GONE_ERROR,
   authorizedGrantsSchema,
@@ -115,11 +116,6 @@ const screenshotSchema = z.object({
 });
 
 const IMAGE_DATA_URL = /^data:(?<mediaType>image\/(?:jpeg|png|webp));base64,/u;
-
-/** The only names an agent may call: the ones `tools.list` offers. The panel's `kilo_` spelling is not one of them. */
-const CONTRACT_TOOL_NAMES: ReadonlySet<string> = new Set(
-  BROWSER_TOOL_CONTRACT.map(tool => tool.name)
-);
 
 const argumentStringSchema = z.string().min(1);
 
@@ -545,7 +541,7 @@ export const createRuntimeBrowserBridge = ({
       await runtime().restoreSessions();
       const session = assertLive(input.sessionHandle);
 
-      if (!CONTRACT_TOOL_NAMES.has(parsed.data.name)) {
+      if (!CONTRACT_BROWSER_TOOL_NAMES.has(parsed.data.name)) {
         return { ...textContent(`Unknown browser tool: ${parsed.data.name}.`), isError: true };
       }
 

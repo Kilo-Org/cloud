@@ -17,7 +17,17 @@ import type {
   BrowserSnapshotCaptureOptions,
   BrowserToolPageSession,
 } from './browser-tool-snapshot';
-import { ambiguousSelectorError, originPatternMatches } from './browser-agent-checks';
+import {
+  ambiguousSelectorError,
+  browserConsoleMessagesArgumentsSchema,
+  browserFindArgumentsSchema,
+  browserNetworkRequestArgumentsSchema,
+  browserSnapshotArgumentsSchema,
+  browserTakeScreenshotArgumentsSchema,
+  browserWaitForArgumentsSchema,
+  originPatternMatches,
+} from './browser-agent-checks';
+import type { ConsoleLevel, NetworkRequestPart } from './browser-agent-checks';
 import { KILO_BROWSER_TOOL_PREFIX } from './browser-tool-contract';
 import type {
   BrowserConsoleMessage,
@@ -132,8 +142,6 @@ export const MAX_BROWSER_TOOL_FIND_MATCHES = 20;
 /** Characters of `browser_network_request` `response-body` output. */
 export const MAX_BROWSER_TOOL_RESPONSE_BODY_LENGTH = 20_000;
 
-const CONSOLE_LEVELS = ['debug', 'info', 'warning', 'error'] as const;
-type ConsoleLevel = (typeof CONSOLE_LEVELS)[number];
 // Each level includes the more severe ones, so a message is kept when its rank is at least the requested rank.
 const CONSOLE_LEVEL_RANK = {
   debug: 0,
@@ -153,52 +161,10 @@ const STATIC_RESOURCE_TYPES = new Set([
   'TextTrack',
 ]);
 
-const ALL_NETWORK_REQUEST_PARTS = [
-  'request-headers',
-  'request-body',
-  'response-headers',
-  'response-body',
-] as const;
-
-const browserSnapshotArgumentsSchema = z.object({
-  boxes: z.boolean().optional(),
-  depth: z.number().optional(),
-  filename: z.string().optional(),
-  target: z.string().optional(),
-});
-const browserFindArgumentsSchema = z.object({
-  regex: z.string().optional(),
-  text: z.string().optional(),
-});
-const browserTakeScreenshotArgumentsSchema = z.object({
-  element: z.string().optional(),
-  filename: z.string().optional(),
-  fullPage: z.boolean().optional(),
-  scale: z.enum(['css', 'device']).optional(),
-  target: z.string().optional(),
-  type: z.enum(['png', 'jpeg', 'webp']).optional(),
-});
-const browserWaitForArgumentsSchema = z.object({
-  text: z.string().optional(),
-  textGone: z.string().optional(),
-  time: z.number().optional(),
-});
-const browserConsoleMessagesArgumentsSchema = z.object({
-  all: z.boolean().optional(),
-  filename: z.string().optional(),
-  level: z.enum(CONSOLE_LEVELS).optional(),
-});
 const browserNetworkRequestsArgumentsSchema = z.object({
   filename: z.string().optional(),
   filter: z.string().optional(),
   static: z.boolean().optional(),
-});
-const browserNetworkRequestArgumentsSchema = z.object({
-  filename: z.string().optional(),
-  index: z.number().int().optional(),
-  number: z.number().int().optional(),
-  part: z.enum(ALL_NETWORK_REQUEST_PARTS).optional(),
-  requestId: z.string().optional(),
 });
 const screenshotDataSchema = z.object({ data: z.string() });
 const boxModelSchema = z.object({
@@ -424,7 +390,7 @@ const positionOf = (
 const requestPartText = async (
   session: BrowserToolPageSession,
   request: BrowserNetworkRequest,
-  part: (typeof ALL_NETWORK_REQUEST_PARTS)[number],
+  part: NetworkRequestPart,
   position: number
 ): Promise<string> => {
   if (part === 'request-headers') {

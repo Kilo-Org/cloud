@@ -2,12 +2,20 @@
 import { z } from 'zod';
 import {
   ambiguousSelectorError,
+  browserClickArgumentsSchema,
+  browserDropArgumentsSchema,
+  browserFillFormArgumentsSchema,
+  browserHoverArgumentsSchema,
+  browserModifierSchema,
+  browserPressKeyArgumentsSchema,
+  browserSelectOptionArgumentsSchema,
+  browserTypeArgumentsSchema,
   dropPathsSchema,
-  dropTargetSchema,
   FRESH_SNAPSHOT_HINT,
   looksLikeBrowserRef,
   STALE_REF_ERROR,
 } from './browser-agent-checks';
+import type { browserFormFieldSchema } from './browser-agent-checks';
 import {
   classifyFocusedElement,
   classifyTargetElement,
@@ -272,8 +280,6 @@ const MODIFIER_BITS = { Alt: 1, Control: 2, ControlOrMeta: 2, Meta: 4, Shift: 8 
 
 type ModifierName = keyof typeof MODIFIER_BITS;
 
-const modifierSchema = z.enum(['Alt', 'Control', 'ControlOrMeta', 'Meta', 'Shift']);
-
 const isMacPlatform = (): boolean => /Mac|iPhone|iPad/u.test(globalThis.navigator?.userAgent ?? '');
 
 const modifierBits = (modifier: ModifierName): number =>
@@ -419,7 +425,7 @@ const modifierKeyStroke = (modifier: ModifierName): KeyStroke => {
 };
 
 const isModifierName = (value: string): value is ModifierName =>
-  modifierSchema.safeParse(value).success;
+  browserModifierSchema.safeParse(value).success;
 
 const keyStrokeFor = (name: string): KeyStroke | undefined => {
   const named = NAMED_KEYS.get(name);
@@ -662,20 +668,12 @@ const selectOptionResultSchema = z.discriminatedUnion('status', [
   z.object({ status: z.literal('selected') }),
 ]);
 
-const clickArgsSchema = z.object({
-  button: z.enum(['left', 'right', 'middle']).optional(),
-  doubleClick: z.boolean().optional(),
-  element: z.string().optional(),
-  modifiers: z.array(modifierSchema).optional(),
-  target: z.string().min(1),
-});
-
 const handleClick = async (
   args: Record<string, unknown>,
   session: BrowserToolInteractSession,
   options: BrowserInteractToolOptions = {}
 ): Promise<EvalTabResult> => {
-  const parsed = clickArgsSchema.safeParse(args);
+  const parsed = browserClickArgumentsSchema.safeParse(args);
 
   if (!parsed.success) {
     return invalidArguments('browser_click', parsed.error.message);
@@ -728,14 +726,6 @@ const handleClick = async (
 
   return ok(`Clicked "${label}" with the ${button} button${qualifier}.`);
 };
-
-const typeArgsSchema = z.object({
-  element: z.string().optional(),
-  slowly: z.boolean().optional(),
-  submit: z.boolean().optional(),
-  target: z.string().min(1),
-  text: z.string(),
-});
 
 /** Why text cannot land in an element, or null when it can; shared by both typing paths. */
 const TYPING_REFUSAL_FUNCTION = `function (element) {
@@ -950,7 +940,7 @@ const handleType = async (
   session: BrowserToolInteractSession,
   options: BrowserInteractToolOptions = {}
 ): Promise<EvalTabResult> => {
-  const parsed = typeArgsSchema.safeParse(args);
+  const parsed = browserTypeArgumentsSchema.safeParse(args);
 
   if (!parsed.success) {
     return invalidArguments('browser_type', parsed.error.message);
@@ -1092,11 +1082,6 @@ const handleType = async (
   );
 };
 
-const hoverArgsSchema = z.object({
-  element: z.string().optional(),
-  target: z.string().min(1),
-});
-
 /** Lets a hover-triggered menu open before the next tool call reads the page. */
 const HOVER_SETTLE_MS = 100;
 
@@ -1105,7 +1090,7 @@ const handleHover = async (
   session: BrowserToolInteractSession,
   options: BrowserInteractToolOptions = {}
 ): Promise<EvalTabResult> => {
-  const parsed = hoverArgsSchema.safeParse(args);
+  const parsed = browserHoverArgumentsSchema.safeParse(args);
 
   if (!parsed.success) {
     return invalidArguments('browser_hover', parsed.error.message);
@@ -1266,14 +1251,6 @@ const handleDrag = async (
   return ok(`Dragged from "${startLabel}" to "${endLabel}".`);
 };
 
-const dropArgsSchema = z.object({
-  data: z.record(z.string(), z.string()).optional(),
-  element: z.string().optional(),
-  /** An empty entry is refused here because it names no file. */
-  paths: dropPathsSchema.optional(),
-  target: dropTargetSchema,
-});
-
 /** Upstream rule, verbatim: neither a file list nor a MIME payload makes a drop. */
 const DROP_REQUIRES_PAYLOAD_ERROR = 'At least one of "paths" or "data" must be provided.';
 
@@ -1302,7 +1279,7 @@ const handleDrop = async (
   session: BrowserToolInteractSession,
   options: BrowserInteractToolOptions = {}
 ): Promise<EvalTabResult> => {
-  const parsed = dropArgsSchema.safeParse(args);
+  const parsed = browserDropArgumentsSchema.safeParse(args);
 
   if (!parsed.success) {
     return invalidArguments('browser_drop', parsed.error.message);
@@ -1360,16 +1337,6 @@ const handleDrop = async (
   return ok(`Dropped ${payload} onto "${label}".`);
 };
 
-const formFieldSchema = z.object({
-  element: z.string().optional(),
-  name: z.string(),
-  target: z.string().min(1),
-  type: z.enum(['textbox', 'checkbox', 'radio', 'combobox', 'slider']),
-  value: z.string(),
-});
-
-const fillFormArgsSchema = z.object({ fields: z.array(formFieldSchema).min(1) });
-
 const READ_CHECKED_FUNCTION = `function () {
   if (this.isConnected !== true) { return { status: 'detached' }; }
   return { checked: Boolean(this.checked), status: 'read' };
@@ -1397,7 +1364,7 @@ interface FieldOutcome {
 }
 
 const fillField = async (
-  field: z.infer<typeof formFieldSchema>,
+  field: z.infer<typeof browserFormFieldSchema>,
   session: BrowserToolInteractSession,
   options: BrowserInteractToolOptions = {}
 ): Promise<FieldOutcome> => {
@@ -1512,7 +1479,7 @@ const handleFillForm = async (
   session: BrowserToolInteractSession,
   options: BrowserInteractToolOptions = {}
 ): Promise<EvalTabResult> => {
-  const parsed = fillFormArgsSchema.safeParse(args);
+  const parsed = browserFillFormArgumentsSchema.safeParse(args);
 
   if (!parsed.success) {
     return invalidArguments('browser_fill_form', parsed.error.message);
@@ -1537,18 +1504,12 @@ const handleFillForm = async (
       );
 };
 
-const selectOptionArgsSchema = z.object({
-  element: z.string().optional(),
-  target: z.string().min(1),
-  values: z.array(z.string()).min(1),
-});
-
 const handleSelectOption = async (
   args: Record<string, unknown>,
   session: BrowserToolInteractSession,
   options: BrowserInteractToolOptions = {}
 ): Promise<EvalTabResult> => {
-  const parsed = selectOptionArgsSchema.safeParse(args);
+  const parsed = browserSelectOptionArgumentsSchema.safeParse(args);
 
   if (!parsed.success) {
     return invalidArguments('browser_select_option', parsed.error.message);
@@ -1605,14 +1566,12 @@ const handleSelectOption = async (
   return ok(`Selected ${parsed.data.values.map(value => `"${value}"`).join(', ')} in "${label}".`);
 };
 
-const pressKeyArgsSchema = z.object({ key: z.string().min(1) });
-
 const handlePressKey = async (
   args: Record<string, unknown>,
   session: BrowserToolInteractSession,
   options: BrowserInteractToolOptions = {}
 ): Promise<EvalTabResult> => {
-  const parsed = pressKeyArgsSchema.safeParse(args);
+  const parsed = browserPressKeyArgumentsSchema.safeParse(args);
 
   if (!parsed.success) {
     return invalidArguments('browser_press_key', parsed.error.message);

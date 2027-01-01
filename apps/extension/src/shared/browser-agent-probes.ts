@@ -1,5 +1,9 @@
 /* eslint-disable max-lines -- The probe expressions are page-side source strings; splitting them from the parsers that read them hurts review. */
-import { SENSITIVE_REASON, sensitiveReasonForField } from './browser-agent-checks';
+import {
+  SENSITIVE_REASON,
+  sensitiveReasonForField,
+  TARGETED_BROWSER_TOOL_NAMES,
+} from './browser-agent-checks';
 import type { BrowserSensitiveField } from './browser-agent-checks';
 import type { BrowserToolPageSession } from './browser-tool-snapshot';
 import {
@@ -2162,16 +2166,6 @@ export const targetArgumentsOf = (
   return [...new Set(texts)];
 };
 
-/** The tools whose target element decides whether the step is sensitive. */
-const TARGETED_TOOLS: ReadonlySet<string> = new Set([
-  'browser_click',
-  'browser_drag',
-  'browser_fill_form',
-  'browser_press_key',
-  'browser_select_option',
-  'browser_type',
-]);
-
 /**
  * The targets a call will type into or click. For targeted tools this collects
  * the non-empty `target`, legacy `ref`/`selector`, and `startTarget`/`endTarget`
@@ -2184,7 +2178,7 @@ export const sensitiveTargetsOf = (
   toolName: string,
   args: Record<string, unknown>
 ): readonly string[] =>
-  TARGETED_TOOLS.has(toolName)
+  TARGETED_BROWSER_TOOL_NAMES.has(toolName)
     ? targetArgumentsOf(args, ['target', 'ref', 'selector', 'startTarget', 'endTarget'])
     : [];
 

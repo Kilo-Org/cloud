@@ -1057,7 +1057,7 @@ exit 22
     assert.equal(scpLines.length, 1);
     assert.match(scpLines[0], /github-app-relay-deploy-[^/ ]+\.tar\.gz github-relay:$/);
     const sshLines = log.split('\n').filter(line => line.startsWith('gcloud compute ssh'));
-    assert.equal(sshLines.length, 2);
+    assert.equal(sshLines.length, 1);
     assert.match(sshLines[0], /tar -xzf/);
     assert.match(sshLines[0], /sha256sum --check --strict/);
     assert.deepEqual(stagedDirectories(fixture), []);

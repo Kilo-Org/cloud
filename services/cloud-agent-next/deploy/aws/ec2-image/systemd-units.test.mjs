@@ -29,7 +29,6 @@ const values = (text, key) =>
 // proxy.env after the timers start on a first boot, so the condition belongs to the service.
 for (const [timerName, serviceName] of [
   ['kilo-proxy-reclaim.timer', 'kilo-proxy-reclaim.service'],
-  ['kilo-proxy-updater.timer', 'kilo-proxy-updater.service'],
 ]) {
   test(`${timerName} starts on a clean boot and leaves the proxy.env gate to its service`, () => {
     const timer = read(timerName);
@@ -49,6 +48,25 @@ test('the readiness signal runs once per creation and never again on a completed
   assert.deepEqual(values(section(service, 'Unit'), 'ConditionPathExists'), [
     '/etc/kilo/proxy.env',
     '!/var/lib/kilo-proxy/signal-complete',
+  ]);
+  assert.deepEqual(values(section(service, 'Install'), 'WantedBy'), ['multi-user.target']);
+});
+
+test('the updater is a persistent gated service ordered after the role and proxy', () => {
+  const service = read('kilo-proxy-updater.service');
+  const unit = section(service, 'Unit');
+  const body = section(service, 'Service');
+  assert.deepEqual(values(unit, 'ConditionPathExists'), ['/etc/kilo/proxy.env']);
+  assert.deepEqual(values(unit, 'Wants'), ['kilo-role.service']);
+  assert.deepEqual(values(unit, 'After'), [
+    'kilo-role.service kilo-proxy.service kilo-proxy-resolver.service',
+  ]);
+  assert.deepEqual(values(unit, 'Requires'), []);
+  assert.deepEqual(values(body, 'Type'), ['simple']);
+  assert.deepEqual(values(body, 'Restart'), ['on-failure']);
+  assert.deepEqual(values(body, 'RestartSec'), ['15']);
+  assert.deepEqual(values(body, 'ExecStart'), [
+    '/bin/sh -c \'test -z "$${KILO_PROXY_RELEASE_PARAM:-}" || exec /usr/local/bin/node /opt/kilo/proxy/proxy-updater.mjs watch\'',
   ]);
   assert.deepEqual(values(section(service, 'Install'), 'WantedBy'), ['multi-user.target']);
 });
@@ -82,7 +100,7 @@ test('the manifest lists every unit on disk with [Install] matching its enableme
   const onDisk = readdirSync(new URL('./', import.meta.url))
     .filter(name => /\.(service|timer)$/.test(name))
     .sort();
-  assert.equal(manifest.length, 11);
+  assert.equal(manifest.length, 10);
   assert.deepEqual(manifest.map(({ unit }) => unit).sort(), onDisk);
   assert.deepEqual(
     manifest.filter(({ mode }) => mode === 'enable').map(({ unit }) => unit),
@@ -94,7 +112,7 @@ test('the manifest lists every unit on disk with [Install] matching its enableme
       'kilo-proxy-claim.service',
       'kilo-proxy-signal.service',
       'kilo-proxy-reclaim.timer',
-      'kilo-proxy-updater.timer',
+      'kilo-proxy-updater.service',
       'kilo-sandbox.service',
     ]
   );

@@ -5,9 +5,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { decodeCanonicalBase64 } from './proxy-release.js';
+import type { InstanceRole, ProxyControlAws } from './proxy-aws.js';
 import {
+  KEY_CACHE_TTL_MS,
   canonicalProxyReleasePayload,
+  createCachedKeyLoader,
+  createProxyUpdateRunner,
   runProxyUpdate,
+  runProxyUpdaterLoop,
   verifyProxyReleaseSignature,
   type ProxyReleaseManifest,
   type ProxyUpdaterDeps,
@@ -1033,6 +1038,479 @@ describe('proxy activation crash recovery (deterministic seeded fault injection)
     });
     expect(skipRestart).not.toHaveBeenCalled();
     expect(skipDeps.downloadBytes).not.toHaveBeenCalled();
+  });
+});
+
+describe('cached trust keys and change-gated proxy updates', () => {
+  it('caches the trusted key file by identity, TTL, and explicit invalidation', async () => {
+    const dir = await makeTempDir();
+    const path = join(dir, 'keys.json');
+    await writeFile(path, JSON.stringify(keys));
+    let clock = 0;
+    const loader = createCachedKeyLoader({ now: () => clock });
+
+    const first = await loader.load(path);
+    expect(await loader.load(path)).toBe(first);
+
+    await writeFile(path, JSON.stringify({ ...keys, rotated: trustedKeys.pq }));
+    const second = await loader.load(path);
+    expect(second).not.toBe(first);
+    expect(second.rotated).toBe(trustedKeys.pq);
+
+    clock += KEY_CACHE_TTL_MS;
+    const third = await loader.load(path);
+    expect(third).not.toBe(second);
+
+    loader.invalidate();
+    expect(await loader.load(path)).not.toBe(third);
+  });
+
+  it('bounds the key cache to one file and never caches missing, non-file, or invalid keys', async () => {
+    const dir = await makeTempDir();
+    const pathA = join(dir, 'a.json');
+    const pathB = join(dir, 'b.json');
+    await writeFile(pathA, JSON.stringify(keys));
+    await writeFile(pathB, JSON.stringify(trustedKeys));
+    const loader = createCachedKeyLoader();
+
+    const firstA = await loader.load(pathA);
+    await loader.load(pathB);
+    expect(await loader.load(pathA)).not.toBe(firstA);
+
+    const missing = join(dir, 'missing.json');
+    await expect(loader.load(missing)).rejects.toThrow();
+    await writeFile(missing, JSON.stringify(keys));
+    expect(await loader.load(missing)).toEqual(keys);
+
+    const directory = join(dir, 'directory');
+    await mkdir(directory);
+    await expect(loader.load(directory)).rejects.toThrow('Release keys file missing');
+
+    const invalid = join(dir, 'invalid.json');
+    await writeFile(invalid, 'not json');
+    await expect(loader.load(invalid)).rejects.toThrow();
+    await writeFile(invalid, JSON.stringify(keys));
+    expect(await loader.load(invalid)).toEqual(keys);
+  });
+
+  async function setupRunner() {
+    const stateDir = await makeTempDir();
+    const readyFile = join(stateDir, 'ready');
+    const bytes = Buffer.from('console.log("proxy");\n');
+    const manifest = makeModernManifest(bytes);
+    let raw: string | undefined = JSON.stringify(manifest);
+    let keyAccesses = 0;
+    const makeKeysProxy = () =>
+      new Proxy(trustedKeys, {
+        get(target, property, receiver) {
+          if (typeof property === 'string') keyAccesses += 1;
+          return Reflect.get(target, property, receiver);
+        },
+        getOwnPropertyDescriptor(target, property) {
+          if (typeof property === 'string') keyAccesses += 1;
+          return Reflect.getOwnPropertyDescriptor(target, property);
+        },
+      }) as typeof trustedKeys;
+    const readReleaseParameter = vi.fn(async () => raw);
+    const downloadBytes = vi.fn(async () => bytes);
+    const restartProxy = vi.fn(async () => {
+      await writeFile(readyFile, 'ready');
+    });
+    const deps: ProxyUpdaterDeps = {
+      stateDir,
+      readyFile,
+      keys: makeKeysProxy(),
+      readReleaseParameter,
+      downloadBytes,
+      checkSyntax: vi.fn(async () => {}),
+      restartProxy,
+      sleep: async () => {},
+    };
+    return {
+      stateDir,
+      readyFile,
+      bytes,
+      manifest,
+      deps,
+      readReleaseParameter,
+      downloadBytes,
+      restartProxy,
+      keyAccesses: () => keyAccesses,
+      resetKeyAccesses: () => {
+        keyAccesses = 0;
+      },
+      setRaw: (value: string | undefined) => {
+        raw = value;
+      },
+      makeKeysProxy,
+    };
+  }
+
+  async function primeUpToDate(
+    fixture: Awaited<ReturnType<typeof setupRunner>>,
+    runner: ReturnType<typeof createProxyUpdateRunner>
+  ) {
+    await expect(runner.run()).resolves.toMatchObject({ status: 'updated' });
+    await expect(runner.run()).resolves.toMatchObject({ status: 'up_to_date' });
+    fixture.resetKeyAccesses();
+    fixture.readReleaseParameter.mockClear();
+  }
+
+  it('skips verification work on unchanged steady-state ticks with one parameter read per tick', async () => {
+    const fixture = await setupRunner();
+    const runner = createProxyUpdateRunner(fixture.deps);
+    await primeUpToDate(fixture, runner);
+
+    await expect(runner.run()).resolves.toEqual({
+      status: 'up_to_date',
+      version: fixture.manifest.version,
+      sha256: fixture.manifest.sha256,
+    });
+    expect(fixture.readReleaseParameter).toHaveBeenCalledTimes(1);
+    expect(fixture.keyAccesses()).toBe(0);
+    expect(fixture.downloadBytes).toHaveBeenCalledTimes(1);
+    expect(fixture.restartProxy).toHaveBeenCalledTimes(1);
+  });
+
+  it('invalidates on raw parameter, keys reference, stateDir, and readyFile changes', async () => {
+    const rawFixture = await setupRunner();
+    const rawRunner = createProxyUpdateRunner(rawFixture.deps);
+    await primeUpToDate(rawFixture, rawRunner);
+    rawFixture.setRaw('baked');
+    await expect(rawRunner.run()).resolves.toEqual({ status: 'reverted_to_baked' });
+    expect(rawFixture.restartProxy).toHaveBeenCalledTimes(2);
+
+    const keysFixture = await setupRunner();
+    const keysRunner = createProxyUpdateRunner(keysFixture.deps);
+    await primeUpToDate(keysFixture, keysRunner);
+    keysFixture.resetKeyAccesses();
+    keysFixture.deps.keys = keysFixture.makeKeysProxy();
+    await expect(keysRunner.run()).resolves.toMatchObject({ status: 'up_to_date' });
+    expect(keysFixture.keyAccesses()).toBeGreaterThan(0);
+
+    const readyFixture = await setupRunner();
+    const readyRunner = createProxyUpdateRunner(readyFixture.deps);
+    await primeUpToDate(readyFixture, readyRunner);
+    readyFixture.deps.readyFile = join(readyFixture.stateDir, 'other-ready');
+    await expect(readyRunner.run()).resolves.toMatchObject({ status: 'up_to_date' });
+    expect(readyFixture.keyAccesses()).toBeGreaterThan(0);
+
+    const stateFixture = await setupRunner();
+    const stateRunner = createProxyUpdateRunner(stateFixture.deps);
+    await primeUpToDate(stateFixture, stateRunner);
+    stateFixture.deps.stateDir = join(stateFixture.stateDir, 'next');
+    await expect(stateRunner.run()).resolves.toMatchObject({ status: 'updated' });
+    expect(stateFixture.downloadBytes).toHaveBeenCalledTimes(2);
+  });
+
+  it('invalidates on current target, script fingerprint, and failed marker changes', async () => {
+    const targetFixture = await setupRunner();
+    const targetRunner = createProxyUpdateRunner(targetFixture.deps);
+    await primeUpToDate(targetFixture, targetRunner);
+    const current = join(targetFixture.stateDir, 'current');
+    await rm(current);
+    await symlink('releases/other', current);
+    await expect(targetRunner.run()).resolves.toMatchObject({ status: 'updated' });
+    expect(targetFixture.downloadBytes).toHaveBeenCalledTimes(2);
+
+    const scriptFixture = await setupRunner();
+    const scriptRunner = createProxyUpdateRunner(scriptFixture.deps);
+    await primeUpToDate(scriptFixture, scriptRunner);
+    await writeFile(join(scriptFixture.stateDir, 'current', 'stack-proxy.mjs'), 'corrupted');
+    await expect(scriptRunner.run()).resolves.toMatchObject({ status: 'updated' });
+    expect(scriptFixture.downloadBytes).toHaveBeenCalledTimes(2);
+
+    const failedFixture = await setupRunner();
+    const failedRunner = createProxyUpdateRunner(failedFixture.deps);
+    await primeUpToDate(failedFixture, failedRunner);
+    await writeFile(
+      join(failedFixture.stateDir, 'failed-sha256'),
+      `${failedFixture.manifest.sha256}\n`
+    );
+    await expect(failedRunner.run()).resolves.toMatchObject({ status: 'up_to_date' });
+    expect(failedFixture.keyAccesses()).toBeGreaterThan(0);
+    failedFixture.resetKeyAccesses();
+    await writeFile(join(failedFixture.stateDir, 'failed-sha256'), `${'b'.repeat(64)}\n`);
+    await expect(failedRunner.run()).resolves.toMatchObject({ status: 'up_to_date' });
+    expect(failedFixture.keyAccesses()).toBeGreaterThan(0);
+  });
+
+  it('invalidates on pending activation, TTL expiry, thrown errors, and explicit invalidate', async () => {
+    const pendingFixture = await setupRunner();
+    const pendingRunner = createProxyUpdateRunner(pendingFixture.deps);
+    await primeUpToDate(pendingFixture, pendingRunner);
+    await writeFile(
+      join(pendingFixture.stateDir, 'pending-activation.json'),
+      JSON.stringify({
+        kind: 'release',
+        version: 'stuck',
+        sha256: 'a'.repeat(64),
+        target: 'releases/stuck',
+        rollbackTarget: null,
+      })
+    );
+    await expect(pendingRunner.run()).resolves.toEqual({
+      status: 'rolled_back',
+      version: 'stuck',
+      sha256: 'a'.repeat(64),
+    });
+
+    const ttlFixture = await setupRunner();
+    let clock = 0;
+    const ttlRunner = createProxyUpdateRunner(ttlFixture.deps, { now: () => clock });
+    await primeUpToDate(ttlFixture, ttlRunner);
+    clock += KEY_CACHE_TTL_MS;
+    await expect(ttlRunner.run()).resolves.toMatchObject({ status: 'up_to_date' });
+    expect(ttlFixture.keyAccesses()).toBeGreaterThan(0);
+
+    const errorFixture = await setupRunner();
+    const errorRunner = createProxyUpdateRunner(errorFixture.deps);
+    await primeUpToDate(errorFixture, errorRunner);
+    errorFixture.readReleaseParameter.mockRejectedValueOnce(new Error('ssm unavailable'));
+    await expect(errorRunner.run()).rejects.toThrow('ssm unavailable');
+    await expect(errorRunner.run()).resolves.toMatchObject({ status: 'up_to_date' });
+    expect(errorFixture.keyAccesses()).toBeGreaterThan(0);
+
+    const invalidateFixture = await setupRunner();
+    const invalidateRunner = createProxyUpdateRunner(invalidateFixture.deps);
+    await primeUpToDate(invalidateFixture, invalidateRunner);
+    invalidateRunner.invalidate();
+    await expect(invalidateRunner.run()).resolves.toMatchObject({ status: 'up_to_date' });
+    expect(invalidateFixture.keyAccesses()).toBeGreaterThan(0);
+  });
+});
+
+describe('persistent proxy updater loop', () => {
+  function setupLoop(options: { raw?: string; bytes?: Buffer; identityFails?: boolean }) {
+    const bytes = options.bytes ?? Buffer.from('console.log("proxy");\n');
+    const manifest = makeModernManifest(bytes);
+    const raw = options.raw ?? JSON.stringify(manifest);
+    const identity = {
+      accountId: '000000000000',
+      region: 'us-east-1',
+      instanceId: 'i-0123456789abcdef0',
+    };
+    let identityCalls = 0;
+    const role = {
+      identity: vi.fn(async () => {
+        identityCalls += 1;
+        if (options.identityFails && identityCalls === 1) {
+          throw new Error('IMDS transient failure');
+        }
+        return identity;
+      }),
+      credentials: vi.fn(),
+      networkState: vi.fn(),
+    } as unknown as InstanceRole;
+    const readParameter = vi.fn(async () => raw);
+    const createAws = vi.fn(() => ({ readParameter }) as unknown as ProxyControlAws);
+    const downloadBytes = vi.fn(async () => bytes);
+    const checkSyntax = vi.fn(async () => {});
+    const restartProxy = vi.fn(async () => {});
+    return {
+      manifest,
+      raw,
+      role,
+      readParameter,
+      createAws,
+      downloadBytes,
+      checkSyntax,
+      restartProxy,
+    };
+  }
+
+  it('reuses one role identity, AWS client, and cached verification across ticks', async () => {
+    const stateDir = await makeTempDir();
+    const readyFile = join(stateDir, 'ready');
+    const fixture = setupLoop({});
+    fixture.restartProxy.mockImplementation(async () => {
+      await writeFile(readyFile, 'ready');
+    });
+    const controller = new AbortController();
+    const delays: number[] = [];
+    const sleep = vi.fn(async (ms: number) => {
+      delays.push(ms);
+      if (delays.length === 4) controller.abort();
+    });
+    const logs: string[] = [];
+    const errors: string[] = [];
+    await runProxyUpdaterLoop({
+      stateDir,
+      readyFile,
+      releaseParam: '/kilo/installation/proxy-release',
+      signal: controller.signal,
+      role: fixture.role,
+      createAws: fixture.createAws,
+      loadKeys: async () => trustedKeys,
+      downloadBytes: fixture.downloadBytes,
+      checkSyntax: fixture.checkSyntax,
+      restartProxy: fixture.restartProxy,
+      sleep,
+      log: line => logs.push(line),
+      logError: line => errors.push(line),
+    });
+
+    expect(delays).toEqual([60_000, 60_000, 60_000, 60_000]);
+    expect(fixture.role.identity).toHaveBeenCalledTimes(1);
+    expect(fixture.createAws).toHaveBeenCalledTimes(1);
+    expect(fixture.readParameter).toHaveBeenCalledTimes(3);
+    expect(fixture.readParameter).toHaveBeenCalledWith(
+      '/kilo/installation/proxy-release',
+      controller.signal
+    );
+    expect(fixture.downloadBytes).toHaveBeenCalledTimes(1);
+    expect(fixture.restartProxy).toHaveBeenCalledTimes(1);
+    expect(errors).toEqual([]);
+    expect(logs).toEqual([
+      JSON.stringify({
+        status: 'updated',
+        version: fixture.manifest.version,
+        sha256: fixture.manifest.sha256,
+      }),
+      JSON.stringify({
+        status: 'up_to_date',
+        version: fixture.manifest.version,
+        sha256: fixture.manifest.sha256,
+      }),
+    ]);
+  });
+
+  it('logs and retries transient IMDS and SSM failures on the next interval', async () => {
+    const imdsStateDir = await makeTempDir();
+    const imdsReadyFile = join(imdsStateDir, 'ready');
+    const imds = setupLoop({ identityFails: true });
+    imds.restartProxy.mockImplementation(async () => {
+      await writeFile(imdsReadyFile, 'ready');
+    });
+    const imdsController = new AbortController();
+    const imdsDelays: number[] = [];
+    const imdsErrors: string[] = [];
+    const imdsLogs: string[] = [];
+    await runProxyUpdaterLoop({
+      stateDir: imdsStateDir,
+      readyFile: imdsReadyFile,
+      releaseParam: '/kilo/installation/proxy-release',
+      signal: imdsController.signal,
+      role: imds.role,
+      createAws: imds.createAws,
+      loadKeys: async () => trustedKeys,
+      downloadBytes: imds.downloadBytes,
+      checkSyntax: imds.checkSyntax,
+      restartProxy: imds.restartProxy,
+      sleep: async (ms: number) => {
+        imdsDelays.push(ms);
+        if (imdsDelays.length === 3) imdsController.abort();
+      },
+      log: line => imdsLogs.push(line),
+      logError: line => imdsErrors.push(line),
+    });
+    expect(imds.role.identity).toHaveBeenCalledTimes(2);
+    expect(imds.createAws).toHaveBeenCalledTimes(1);
+    expect(imdsErrors).toHaveLength(1);
+    expect(imdsErrors[0]).toContain('IMDS transient failure');
+    expect(imdsErrors[0].length).toBeLessThanOrEqual('proxy-updater failed: '.length + 300);
+    expect(imdsLogs.length).toBeGreaterThan(0);
+
+    const ssmStateDir = await makeTempDir();
+    const ssmReady = join(ssmStateDir, 'ready');
+    const ssm = setupLoop({});
+    ssm.readParameter.mockRejectedValueOnce(new Error('SSM transient failure'));
+    ssm.restartProxy.mockImplementation(async () => {
+      await writeFile(ssmReady, 'ready');
+    });
+    const ssmController = new AbortController();
+    const ssmDelays: number[] = [];
+    const ssmErrors: string[] = [];
+    await runProxyUpdaterLoop({
+      stateDir: ssmStateDir,
+      readyFile: ssmReady,
+      releaseParam: '/kilo/installation/proxy-release',
+      signal: ssmController.signal,
+      role: ssm.role,
+      createAws: ssm.createAws,
+      loadKeys: async () => trustedKeys,
+      downloadBytes: ssm.downloadBytes,
+      checkSyntax: ssm.checkSyntax,
+      restartProxy: ssm.restartProxy,
+      sleep: async (ms: number) => {
+        ssmDelays.push(ms);
+        if (ssmDelays.length === 4) ssmController.abort();
+      },
+      log: () => {},
+      logError: line => ssmErrors.push(line),
+    });
+    expect(ssm.role.identity).toHaveBeenCalledTimes(1);
+    expect(ssm.createAws).toHaveBeenCalledTimes(1);
+    expect(ssm.readParameter).toHaveBeenCalledTimes(3);
+    expect(ssm.downloadBytes).toHaveBeenCalledTimes(1);
+    expect(ssm.restartProxy).toHaveBeenCalledTimes(1);
+    expect(ssmErrors).toHaveLength(1);
+    expect(ssmErrors[0]).toContain('SSM transient failure');
+    expect(ssmErrors[0]).not.toContain(ssm.raw);
+
+    const sourceStateDir = await makeTempDir();
+    const source = setupLoop({});
+    const sourceErrors: string[] = [];
+    const sourceController = new AbortController();
+    let sourceSleeps = 0;
+    await runProxyUpdaterLoop({
+      stateDir: sourceStateDir,
+      readyFile: join(sourceStateDir, 'ready'),
+      releaseParam: '/kilo/installation/proxy-release',
+      signal: sourceController.signal,
+      role: source.role,
+      createAws: source.createAws,
+      loadKeys: async () => {
+        throw new Error('x'.repeat(1000));
+      },
+      downloadBytes: source.downloadBytes,
+      checkSyntax: source.checkSyntax,
+      restartProxy: source.restartProxy,
+      sleep: async () => {
+        sourceSleeps += 1;
+        if (sourceSleeps === 2) sourceController.abort();
+      },
+      logError: line => sourceErrors.push(line),
+    });
+    expect(sourceErrors).toHaveLength(1);
+    expect(sourceErrors[0].length).toBeLessThanOrEqual('proxy-updater failed: '.length + 300);
+  });
+
+  it('stops promptly when the abort signal fires during the poll delay', async () => {
+    const fixture = setupLoop({});
+    const stateDir = await makeTempDir();
+    const readyFile = join(stateDir, 'ready');
+    fixture.restartProxy.mockImplementation(async () => {
+      await writeFile(readyFile, 'ready');
+    });
+    const controller = new AbortController();
+    let sleeps = 0;
+    await runProxyUpdaterLoop({
+      stateDir,
+      readyFile,
+      releaseParam: '/kilo/installation/proxy-release',
+      signal: controller.signal,
+      role: fixture.role,
+      createAws: fixture.createAws,
+      loadKeys: async () => trustedKeys,
+      downloadBytes: fixture.downloadBytes,
+      checkSyntax: fixture.checkSyntax,
+      restartProxy: fixture.restartProxy,
+      sleep: async (_ms: number, signal: AbortSignal) => {
+        sleeps += 1;
+        if (sleeps === 2) {
+          controller.abort();
+          throw new DOMException('Aborted', 'AbortError');
+        }
+        if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
+      },
+      log: () => {},
+      logError: () => {},
+    });
+    expect(sleeps).toBe(2);
+    expect(fixture.role.identity).toHaveBeenCalledTimes(1);
+    expect(fixture.readParameter).toHaveBeenCalledTimes(1);
+    expect(fixture.restartProxy).toHaveBeenCalledTimes(1);
   });
 });
 

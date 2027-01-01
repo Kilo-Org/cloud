@@ -287,14 +287,16 @@ deletion during updates.
 
 ## Stack and proxy updates
 
-- **Signed proxy code updates.** `kilo-proxy-updater.timer` can apply a JSON manifest from
-  SSM parameter `/kilo/<installation>/proxy-release` (or the stack `ProxyRelease` parameter),
-  signed with `deploy/aws/ec2-image/sign-proxy-release.mjs`. It accepts a manifest only when its
-  Ed25519 key is in `/opt/kilo/proxy/release-keys.json`, then verifies the SHA-256 and
-  `node --check`, swaps `/var/lib/kilo-proxy/current`, restarts only `kilo-proxy.service`, and
-  rolls back on readiness failure. The image includes the public verification keys in
-  `ec2-image/release-keys.json`. Keep the private signing keys outside CI. To rotate a key, ship
-  its public key in an image before offering releases signed with the new key.
+- **Signed proxy code updates.** `kilo-proxy-updater.service` polls every 60 seconds and can
+  apply a JSON manifest from SSM parameter `/kilo/<installation>/proxy-release` (or the stack
+  `ProxyRelease` parameter), signed with `deploy/aws/ec2-image/sign-proxy-release.mjs`. It
+  accepts a manifest only when its Ed25519 key is in `/opt/kilo/proxy/release-keys.json`, then
+  verifies the SHA-256 and `node --check`, swaps `/var/lib/kilo-proxy/current`, restarts only
+  `kilo-proxy.service`, and rolls back on readiness failure. It reuses its trust-key cache,
+  instance credentials, and unchanged-release verification while idle. The image includes the
+  public verification keys in `ec2-image/release-keys.json`. Keep the private signing keys
+  outside CI. To rotate a key, ship its public key in an image before offering releases signed
+  with the new key.
 - **OS / AMI / instance-type / IAM stack updates on v2 stacks (single Change Set with automatic rollback):**
   Template v2 uses Option B (`ProxyAddressReservation` for `10.84.0.10/32`, `CreationPolicy` on
   `ProxyInstance`, decoupled `ProxyAmiId`, and active 2s IMDS ownership fencing + 15s reclaim timer).

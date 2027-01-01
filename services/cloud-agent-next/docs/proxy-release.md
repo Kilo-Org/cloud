@@ -48,7 +48,7 @@ Use local fixtures for rehearsals.
    on writes. Exclude test accounts in the release role policy. Keep the
    controller and image roles unchanged. The deploy job needs no CloudFormation,
    EC2, shell, database or Worker write access.
-6. Enroll only supported v2 stacks with the updater timer running. Verify the
+6. Enroll only supported v2 stacks with the updater service running. Verify the
    signed baseline, public download, live version and protocol first. Bootstrap
    baked stacks separately with an approved signed release. Never reuse a
    version for different bytes or rename unchanged bytes. CloudFormation owns

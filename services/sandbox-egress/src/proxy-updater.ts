@@ -21,7 +21,13 @@ import {
   awsStackProxyEnvKeySchemas,
 } from '@kilocode/worker-utils/aws-stack-proxy';
 import { isEntrypoint } from './entrypoint.js';
-import { createInstanceRole, createProxyControlAws } from './proxy-aws.js';
+import {
+  createInstanceRole,
+  createProxyControlAws,
+  type InstanceIdentity,
+  type InstanceRole,
+  type ProxyControlAws,
+} from './proxy-aws.js';
 import {
   MAX_RELEASE_BYTES,
   parseProxyReleaseManifest,
@@ -38,6 +44,10 @@ export { DEFAULT_READY_FILE, DEFAULT_STATE_DIR };
 const execFileAsync = promisify(execFile);
 
 export const DEFAULT_KEYS_FILE = '/opt/kilo/proxy/release-keys.json';
+export const KEY_CACHE_TTL_MS = 15 * 60_000;
+export const UPDATE_CACHE_TTL_MS = 15 * 60_000;
+const DEFAULT_WATCH_INITIAL_DELAY_MS = 60_000;
+const DEFAULT_WATCH_INTERVAL_MS = 60_000;
 const keyIdSchema = z.string().regex(/^[A-Za-z0-9._-]{1,64}$/);
 
 export const proxyReleaseManifestSchema = z.unknown().transform((value, ctx) => {
@@ -53,6 +63,63 @@ export const proxyReleaseManifestSchema = z.unknown().transform((value, ctx) => 
 });
 
 export const releaseKeySetSchema = z.record(keyIdSchema, z.string().min(1));
+
+export interface CachedKeyLoader {
+  load(path: string): Promise<ReleaseKeySet>;
+  invalidate(): void;
+}
+
+/**
+ * Loads the trusted release keys, reusing the parsed key set while the file identity is
+ * unchanged. The cache holds at most one file and expires after a fixed TTL so a replaced key
+ * file is picked up even when its filesystem timestamp is preserved.
+ */
+export function createCachedKeyLoader(
+  options: { ttlMs?: number; now?: () => number } = {}
+): CachedKeyLoader {
+  const ttlMs = options.ttlMs ?? KEY_CACHE_TTL_MS;
+  const now = options.now ?? Date.now;
+  let cached:
+    | { path: string; fingerprint: string; expiresAt: number; keys: ReleaseKeySet }
+    | undefined;
+
+  return {
+    invalidate() {
+      cached = undefined;
+    },
+    async load(path: string): Promise<ReleaseKeySet> {
+      let stat;
+      try {
+        stat = await lstat(path, { bigint: true });
+      } catch (error) {
+        cached = undefined;
+        throw error;
+      }
+      if (!stat.isFile()) {
+        cached = undefined;
+        throw new Error('Release keys file missing');
+      }
+      const fingerprint = fileFingerprint(stat);
+      if (
+        cached &&
+        cached.path === path &&
+        cached.fingerprint === fingerprint &&
+        cached.expiresAt > now()
+      ) {
+        return cached.keys;
+      }
+      cached = undefined;
+      try {
+        const keys = releaseKeySetSchema.parse(JSON.parse(await readFile(path, 'utf8')));
+        cached = { path, fingerprint, expiresAt: now() + ttlMs, keys };
+        return keys;
+      } catch (error) {
+        cached = undefined;
+        throw error;
+      }
+    },
+  };
+}
 
 const pendingActivationSchema = z.discriminatedUnion('kind', [
   z.object({
@@ -89,6 +156,35 @@ export interface ProxyUpdaterDeps {
   sleep?: (ms: number) => Promise<void>;
   now?: () => number;
   readyTimeoutMs?: number;
+}
+
+type FileStat = {
+  dev: bigint;
+  ino: bigint;
+  size: bigint;
+  mtimeNs: bigint;
+  ctimeNs: bigint;
+};
+
+function fileFingerprint(stat: FileStat) {
+  return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
+}
+
+async function pathFingerprint(path: string): Promise<string | undefined> {
+  try {
+    return fileFingerprint(await lstat(path, { bigint: true }));
+  } catch {
+    return undefined;
+  }
+}
+
+async function pathExists(path: string): Promise<boolean> {
+  try {
+    await lstat(path);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 async function readOptionalFile(path: string): Promise<string | undefined> {
@@ -383,6 +479,118 @@ export async function runProxyUpdate(deps: ProxyUpdaterDeps): Promise<ProxyUpdat
   return await rollbackActivation(pendingForRelease);
 }
 
+export interface ProxyUpdateRunner {
+  run(): Promise<ProxyUpdateResult>;
+  invalidate(): void;
+}
+
+interface UpdateSnapshot {
+  raw: string | undefined;
+  keys: ReleaseKeySet;
+  stateDir: string;
+  readyFile: string;
+  currentTarget: string | undefined;
+  scriptFingerprint: string | undefined;
+  failedFingerprint: string | undefined;
+  failedMarker: string | undefined;
+  pendingActivation: boolean;
+}
+
+async function captureUpdateSnapshot(
+  deps: ProxyUpdaterDeps,
+  raw: string | undefined
+): Promise<UpdateSnapshot> {
+  const currentLink = join(deps.stateDir, 'current');
+  return {
+    raw,
+    keys: deps.keys,
+    stateDir: deps.stateDir,
+    readyFile: deps.readyFile,
+    currentTarget: await readSymlinkTarget(currentLink),
+    scriptFingerprint: await pathFingerprint(join(currentLink, 'stack-proxy.mjs')),
+    failedFingerprint: await pathFingerprint(join(deps.stateDir, 'failed-sha256')),
+    failedMarker: await readOptionalFile(join(deps.stateDir, 'failed-sha256')),
+    pendingActivation: await pathExists(join(deps.stateDir, 'pending-activation.json')),
+  };
+}
+
+function sameUpdateSnapshot(left: UpdateSnapshot, right: UpdateSnapshot) {
+  return (
+    left.raw === right.raw &&
+    left.keys === right.keys &&
+    left.stateDir === right.stateDir &&
+    left.readyFile === right.readyFile &&
+    left.currentTarget === right.currentTarget &&
+    left.scriptFingerprint === right.scriptFingerprint &&
+    left.failedFingerprint === right.failedFingerprint &&
+    left.failedMarker === right.failedMarker &&
+    left.pendingActivation === right.pendingActivation
+  );
+}
+
+function isCacheableResult(result: ProxyUpdateResult) {
+  return (
+    result.status === 'up_to_date' ||
+    result.status === 'baked' ||
+    result.status === 'skipped_failed'
+  );
+}
+
+/**
+ * Runs the proxy update check at most once per call and short-circuits unchanged steady-state
+ * ticks before parsing, verifying signatures, hashing, or reading release files.
+ */
+export function createProxyUpdateRunner(
+  deps: ProxyUpdaterDeps,
+  options: { ttlMs?: number; now?: () => number } = {}
+): ProxyUpdateRunner {
+  const ttlMs = options.ttlMs ?? UPDATE_CACHE_TTL_MS;
+  const now = options.now ?? deps.now ?? Date.now;
+  let cached:
+    | { snapshot: UpdateSnapshot; result: ProxyUpdateResult; expiresAt: number }
+    | undefined;
+
+  return {
+    invalidate() {
+      cached = undefined;
+    },
+    async run(): Promise<ProxyUpdateResult> {
+      let rawValue: string | undefined;
+      try {
+        rawValue = await deps.readReleaseParameter();
+      } catch (error) {
+        cached = undefined;
+        throw error;
+      }
+      const raw = rawValue?.trim();
+      if (cached && cached.expiresAt > now()) {
+        const snapshot = await captureUpdateSnapshot(deps, raw);
+        if (sameUpdateSnapshot(cached.snapshot, snapshot)) {
+          return cached.result;
+        }
+      }
+      cached = undefined;
+      let result: ProxyUpdateResult;
+      try {
+        result = await runProxyUpdate({
+          ...deps,
+          readReleaseParameter: async () => rawValue,
+        });
+      } catch (error) {
+        cached = undefined;
+        throw error;
+      }
+      if (isCacheableResult(result)) {
+        const snapshot = await captureUpdateSnapshot(deps, raw);
+        if (!snapshot.pendingActivation) {
+          cached = { snapshot, result, expiresAt: now() + ttlMs };
+        }
+      }
+      return result;
+    },
+  };
+}
+
 async function boundedDownload(url: string): Promise<Uint8Array> {
   const response = await fetch(url, {
     redirect: 'error',
@@ -415,6 +623,118 @@ async function boundedDownload(url: string): Promise<Uint8Array> {
   return combined;
 }
 
+async function checkProxySyntax(filePath: string) {
+  await execFileAsync('/usr/local/bin/node', ['--check', filePath]);
+}
+
+async function restartProxyService() {
+  await execFileAsync('systemctl', ['restart', 'kilo-proxy.service']);
+}
+
+export interface ProxyUpdaterLoopOptions {
+  stateDir: string;
+  readyFile: string;
+  releaseParam: string;
+  signal: AbortSignal;
+  keysPath?: string;
+  initialDelayMs?: number;
+  intervalMs?: number;
+  now?: () => number;
+  role?: InstanceRole;
+  createAws?: (input: { role: InstanceRole; identity: InstanceIdentity }) => ProxyControlAws;
+  loadKeys?: () => Promise<ReleaseKeySet>;
+  downloadBytes?: (url: string) => Promise<Uint8Array>;
+  checkSyntax?: (filePath: string) => Promise<void>;
+  restartProxy?: () => Promise<void>;
+  sleep?: (ms: number, signal: AbortSignal) => Promise<void>;
+  log?: (line: string) => void;
+  logError?: (line: string) => void;
+}
+
+function errorDetail(error: unknown) {
+  return error instanceof Error ? `${error.name}: ${error.message}`.slice(0, 300) : 'unknown error';
+}
+
+/**
+ * Persistent updater loop. It creates one instance role and one control AWS client for the
+ * process lifetime, reuses cached trust keys and verification results between ticks, and treats
+ * transient IAM/SSM/update failures as retryable on the next interval.
+ */
+export async function runProxyUpdaterLoop(options: ProxyUpdaterLoopOptions): Promise<void> {
+  const { signal } = options;
+  const intervalMs = options.intervalMs ?? DEFAULT_WATCH_INTERVAL_MS;
+  const initialDelayMs = options.initialDelayMs ?? DEFAULT_WATCH_INITIAL_DELAY_MS;
+  const sleep =
+    options.sleep ??
+    ((ms: number, abortSignal: AbortSignal) => delay(ms, undefined, { signal: abortSignal }));
+  const log = options.log ?? (line => console.log(line));
+  const logError = options.logError ?? (line => console.error(line));
+  const role = options.role ?? createInstanceRole();
+  const createAws = options.createAws ?? createProxyControlAws;
+  const keyLoader = createCachedKeyLoader({ now: options.now });
+  const loadKeys =
+    options.loadKeys ?? (() => keyLoader.load(options.keysPath ?? DEFAULT_KEYS_FILE));
+  const downloadBytes = options.downloadBytes ?? boundedDownload;
+  const checkSyntax = options.checkSyntax ?? checkProxySyntax;
+  const restartProxy = options.restartProxy ?? restartProxyService;
+
+  let identity: InstanceIdentity | undefined;
+  let aws: ProxyControlAws | undefined;
+  let currentKeys: ReleaseKeySet | undefined;
+  const readReleaseParameter = async () => {
+    if (!aws) {
+      const resolved = identity ?? (await role.identity());
+      identity = resolved;
+      aws = createAws({ role, identity: resolved });
+    }
+    return aws.readParameter(options.releaseParam, signal);
+  };
+  const deps: ProxyUpdaterDeps = {
+    stateDir: options.stateDir,
+    readyFile: options.readyFile,
+    get keys() {
+      return currentKeys as ReleaseKeySet;
+    },
+    readReleaseParameter,
+    downloadBytes,
+    checkSyntax,
+    restartProxy,
+    now: options.now,
+  };
+  const runner = createProxyUpdateRunner(deps, { now: options.now });
+  let lastLogged = '';
+
+  async function wait(ms: number) {
+    try {
+      await sleep(ms, signal);
+      return !signal.aborted;
+    } catch (error) {
+      if (signal.aborted) return false;
+      throw error;
+    }
+  }
+
+  if (!(await wait(initialDelayMs))) return;
+  while (!signal.aborted) {
+    try {
+      currentKeys = await loadKeys();
+      if (signal.aborted) return;
+      const result = await runner.run();
+      if (signal.aborted) return;
+      const line = JSON.stringify(result);
+      if (line !== lastLogged) {
+        log(line);
+        lastLogged = line;
+      }
+    } catch (error) {
+      if (signal.aborted) return;
+      lastLogged = '';
+      logError(`proxy-updater failed: ${errorDetail(error)}`);
+    }
+    if (!(await wait(intervalMs))) return;
+  }
+}
+
 const envSchema = z.object({
   KILO_PROXY_RELEASE_PARAM: awsStackProxyEnvKeySchemas.KILO_PROXY_RELEASE_PARAM,
   KILO_PROXY_STATE_DIR: awsStackProxyEnvFilePathSchema.optional(),
@@ -423,27 +743,44 @@ const envSchema = z.object({
 });
 
 async function runCli(modeArg: string | undefined) {
-  if (modeArg && modeArg !== 'live') throw new Error('Usage: proxy-updater [live]');
+  if (modeArg && modeArg !== 'live' && modeArg !== 'watch') {
+    throw new Error('Usage: proxy-updater [live|watch]');
+  }
   const env = envSchema.parse(process.env);
   const keysPath = env.KILO_PROXY_KEYS_FILE ?? DEFAULT_KEYS_FILE;
-  const keysStat = await lstat(keysPath);
-  if (!keysStat.isFile()) throw new Error('Release keys file missing');
-  const keys = releaseKeySetSchema.parse(JSON.parse(await readFile(keysPath, 'utf8')));
+  const stateDir = env.KILO_PROXY_STATE_DIR ?? DEFAULT_STATE_DIR;
+  const readyFile = env.KILO_READY_FILE ?? DEFAULT_READY_FILE;
+  if (modeArg === 'watch') {
+    const controller = new AbortController();
+    const stop = () => controller.abort();
+    process.once('SIGTERM', stop);
+    process.once('SIGINT', stop);
+    try {
+      await runProxyUpdaterLoop({
+        stateDir,
+        readyFile,
+        releaseParam: env.KILO_PROXY_RELEASE_PARAM,
+        keysPath,
+        signal: controller.signal,
+      });
+    } finally {
+      process.off('SIGTERM', stop);
+      process.off('SIGINT', stop);
+    }
+    return;
+  }
+  const keys = await createCachedKeyLoader().load(keysPath);
   const role = createInstanceRole();
   const identity = await role.identity();
   const aws = createProxyControlAws({ role, identity });
   const result = await runProxyUpdate({
-    stateDir: env.KILO_PROXY_STATE_DIR ?? DEFAULT_STATE_DIR,
-    readyFile: env.KILO_READY_FILE ?? DEFAULT_READY_FILE,
+    stateDir,
+    readyFile,
     keys,
     readReleaseParameter: () => aws.readParameter(env.KILO_PROXY_RELEASE_PARAM),
     downloadBytes: boundedDownload,
-    checkSyntax: async filePath => {
-      await execFileAsync('/usr/local/bin/node', ['--check', filePath]);
-    },
-    restartProxy: async () => {
-      await execFileAsync('systemctl', ['restart', 'kilo-proxy.service']);
-    },
+    checkSyntax: checkProxySyntax,
+    restartProxy: restartProxyService,
   });
   console.log(JSON.stringify(result));
 }

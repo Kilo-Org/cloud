@@ -53,6 +53,7 @@ import {
   recordWorkspacePrepareSpec,
   requireLiveWorkspace,
   workspacePrepareDeadlineAt,
+  type WorkspaceSpecReader,
   type WorkspaceSpecRecord,
 } from './workspace-spec.js';
 import {
@@ -484,17 +485,18 @@ export async function startWorkspacePrepare(
   }
   const allocation = await owners.allocation.read();
   if (owners.stop.factoryGrantDenied()) return { error: FACTORY_GRANT_DENIED };
+  const currentWorkspace = readWorkspaceSpec(db);
   const refused = prepareRefusal({
     spec,
     workspace,
     allocation,
-    v1: isSandboxV1Workspace(readWorkspaceSpec(db)),
+    v1: isSandboxV1Workspace(currentWorkspace),
   });
   if (refused !== null) return answerRefusal(platform, workspace, refused);
   // A started release owns the retained disk. Report the retryable pending state before the disk
   // question, whose provider read must not advance the teardown outside the alarm's retry backoff.
   if (owners.teardown.releaseStarted()) return { error: DISK_RECOVERY_PENDING };
-  const ensure = workspacePlacementInput(readWorkspaceSpec(db), platform.sandboxId);
+  const ensure = workspacePlacementInput(currentWorkspace, platform.sandboxId);
   const credentialRefused = prepareCredentialRefusal({
     provider: ensure.provider ?? owners.provider.kind(),
     credentials: supplied,
@@ -532,7 +534,7 @@ export async function startWorkspacePrepare(
       if (
         owners.stop.inFlight() ||
         state.kind === 'stopping' ||
-        (isSandboxV1Workspace(readWorkspaceSpec(db)) && state.unconfirmedProviderRef !== null)
+        (isSandboxV1Workspace(current) && state.unconfirmedProviderRef !== null)
       )
         return { error: WORKSPACE_STOPPING };
       if (
@@ -926,9 +928,10 @@ function failPrepareAttempt(
 export function reconcileWorkspacePrepareDeadline(
   platform: Platform,
   db: PrepareDatabase,
-  owners: Pick<PrepareOwners, 'prepare'>
+  owners: Pick<PrepareOwners, 'prepare'>,
+  specReader?: WorkspaceSpecReader
 ): void {
-  const workspace = readWorkspaceSpec(db);
+  const workspace = specReader ? specReader.read() : readWorkspaceSpec(db);
   const deadline = workspacePrepareDeadlineAt(workspace);
   if (deadline === null || workspace === null || Date.now() < deadline) return;
   if (owners.prepare.dispatching(workspace.prepareAttempt)) return;
@@ -937,6 +940,7 @@ export function reconcileWorkspacePrepareDeadline(
     allocationGeneration: workspace.allocationGeneration ?? '',
     error: 'prepare_timeout',
   });
+  specReader?.invalidate();
   logControlDiagnostic(
     'sandbox_v1_prepare_failed',
     {
@@ -1048,7 +1052,7 @@ export async function workspaceDiskCanRestore(
   // outside the alarm's retry backoff. The retryable pending state is not "no disk": callers
   // translate `stopping`.
   if (owners.teardown.releaseStarted()) throw new ProviderCreationError('stopping');
-  const stop = isSandboxV1Workspace(readWorkspaceSpec(db)) ? await owners.stop.read() : undefined;
+  const stop = isSandboxV1Workspace(workspace) ? await owners.stop.read() : undefined;
   const snapshot = readWorkspaceSnapshot(db, workspace.workspaceId);
   if (
     stop?.retainedDisk === undefined &&

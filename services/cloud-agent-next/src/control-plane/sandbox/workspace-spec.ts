@@ -230,6 +230,84 @@ export type WorkspaceSpecState = Pick<
   'contract' | 'harness' | 'desiredState' | 'allocationGeneration'
 >;
 
+/** How long a pass-local workspace spec snapshot may be reused before rereading. */
+const WORKSPACE_SPEC_SNAPSHOT_TTL_MS = 60_000;
+
+/**
+ * A pass-local, lazily loaded view of the singleton workspace row. It keeps at most one record
+ * and its scalar state, refreshes after the TTL, and never caches a read that threw (such as an
+ * unreadable specification), so each caller still observes and handles its own failure.
+ */
+export type WorkspaceSpecReader = {
+  read(): WorkspaceSpecRecord | null;
+  state(): WorkspaceSpecState | null;
+  invalidate(): void;
+};
+
+export function createWorkspaceSpecReader(db: WorkspaceSpecDatabase): WorkspaceSpecReader {
+  let record: WorkspaceSpecRecord | null = null;
+  let recordLoadedAt = 0;
+  let state: WorkspaceSpecState | null = null;
+  let stateLoadedAt = 0;
+  const recordFresh = () =>
+    recordLoadedAt > 0 && Date.now() - recordLoadedAt < WORKSPACE_SPEC_SNAPSHOT_TTL_MS;
+  const stateFresh = () =>
+    stateLoadedAt > 0 && Date.now() - stateLoadedAt < WORKSPACE_SPEC_SNAPSHOT_TTL_MS;
+  const invalidate = (): void => {
+    record = null;
+    recordLoadedAt = 0;
+    state = null;
+    stateLoadedAt = 0;
+  };
+  const read = (): WorkspaceSpecRecord | null => {
+    if (recordFresh()) return record;
+    invalidate();
+    try {
+      const next = readWorkspaceSpec(db);
+      record = next;
+      recordLoadedAt = Date.now();
+      if (next !== null) {
+        state = {
+          contract: next.contract,
+          harness: next.harness,
+          desiredState: next.desiredState,
+          allocationGeneration: next.allocationGeneration,
+        };
+        stateLoadedAt = recordLoadedAt;
+      }
+      return next;
+    } catch (error) {
+      invalidate();
+      throw error;
+    }
+  };
+  const readState = (): WorkspaceSpecState | null => {
+    if (stateFresh()) return state;
+    if (recordFresh()) {
+      if (record !== null) {
+        state = {
+          contract: record.contract,
+          harness: record.harness,
+          desiredState: record.desiredState,
+          allocationGeneration: record.allocationGeneration,
+        };
+        stateLoadedAt = Date.now();
+      }
+      return state;
+    }
+    invalidate();
+    try {
+      state = readWorkspaceSpecState(db);
+      stateLoadedAt = Date.now();
+      return state;
+    } catch (error) {
+      invalidate();
+      throw error;
+    }
+  };
+  return { read, state: readState, invalidate };
+}
+
 /**
  * The scalar workspace columns hot paths gate on. It deliberately does not select, parse or
  * validate `spec_json`.
@@ -467,13 +545,18 @@ export function requiresExactWorkspaceStop(
  * True when the stored workspace is a sandbox v1 workspace: this sandbox must refuse a wrapper
  * without the sandbox-v1 runtime.
  */
-export function requiresSandboxV1(db: WorkspaceSpecDatabase): boolean {
-  return readWorkspaceSpecState(db)?.contract === 'sandbox_v1';
+export function requiresSandboxV1(
+  db: WorkspaceSpecDatabase,
+  reader?: WorkspaceSpecReader
+): boolean {
+  const state = reader ? reader.state() : readWorkspaceSpecState(db);
+  return state?.contract === 'sandbox_v1';
 }
 
 /** False once the workspace is being deleted; a sandbox with no workspace spec is mutable. */
-export function workspaceMutable(db: WorkspaceSpecDatabase): boolean {
-  return readWorkspaceSpecState(db)?.desiredState !== 'deleted';
+export function workspaceMutable(db: WorkspaceSpecDatabase, reader?: WorkspaceSpecReader): boolean {
+  const state = reader ? reader.state() : readWorkspaceSpecState(db);
+  return state?.desiredState !== 'deleted';
 }
 
 /** The workspace record, or a fault when there is none or it is being deleted. */

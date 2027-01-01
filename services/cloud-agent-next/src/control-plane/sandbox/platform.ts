@@ -1,5 +1,16 @@
 import type { Env } from '../../types.js';
 import type { AllocationEvent, AllocationState, SandboxTimers } from './allocation.js';
+import type { WorkspaceSpecReader } from './workspace-spec.js';
+
+/**
+ * An explicit dispatch context. Alarm-originated work defers the event's own re-arm so the pass
+ * computes the next deadline once, and shares its pass-local workspace spec read.
+ */
+export type DispatchOptions = {
+  deferReschedule?: boolean;
+  workspaceSpec?: WorkspaceSpecReader;
+  onDeferredReschedule?: (state: AllocationState) => void;
+};
 
 /**
  * A hook that runs inside the transaction that writes the allocation row. It must be synchronous:
@@ -27,7 +38,11 @@ export type Platform = {
    * must be synchronous. It is skipped when the event leaves the allocation
    * unchanged, such as a refused `ensure` or a holding `tick`.
    */
-  dispatch(event: AllocationEvent, commit?: AllocationCommit): Promise<AllocationState>;
+  dispatch(
+    event: AllocationEvent,
+    commit?: AllocationCommit,
+    options?: DispatchOptions
+  ): Promise<AllocationState>;
 
   /**
    * "One of my deadlines changed." Rearms the alarm from the stored allocation, so write the

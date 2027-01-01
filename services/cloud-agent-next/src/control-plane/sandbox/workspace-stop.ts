@@ -42,6 +42,7 @@ import {
 import {
   markWorkspaceStopped,
   isSandboxV1Workspace,
+  type WorkspaceSpecReader,
   type WorkspaceSpecRecord,
   readWorkspaceSpec,
   workspaceMutable,
@@ -365,13 +366,14 @@ export async function forceWorkspaceLeaseStop(
   platform: Platform,
   db: StopDatabase,
   owners: StopOwners,
-  state: AllocationState
+  state: AllocationState,
+  specReader?: WorkspaceSpecReader
 ): Promise<AllocationState> {
   const stop = owners.stop.lease();
   if (!stop) return state;
   const at = workspaceLeaseStopAt(owners, state);
   if (at === null || at > Date.now()) return state;
-  const workspace = readWorkspaceSpec(db);
+  const workspace = specReader ? specReader.read() : readWorkspaceSpec(db);
   if (!isSandboxV1Workspace(workspace) || workspace?.spec.factoryGrantId !== undefined) {
     owners.stop.setLease(null);
     return state;
@@ -381,10 +383,9 @@ export async function forceWorkspaceLeaseStop(
     return state;
   }
   owners.snapshots.abortCapture();
-  if (workspaceMutable(db)) await commitWorkspaceStop(platform, db, owners);
-  else
-    await platform.dispatch({ type: 'stop-requested', at: Date.now(), reason: 'sandbox_stopped' });
-  return owners.allocation.read();
+  if (workspaceMutable(db, specReader))
+    return commitWorkspaceStop(platform, db, owners, undefined, specReader);
+  return platform.dispatch({ type: 'stop-requested', at: Date.now(), reason: 'sandbox_stopped' });
 }
 
 /** Called on the serial queue after the bounded quiesce/capture chance. */
@@ -392,10 +393,11 @@ export async function forceFactoryWorkspaceStop(
   platform: Platform,
   db: StopDatabase,
   owners: StopOwners,
-  state: AllocationState
+  state: AllocationState,
+  specReader?: WorkspaceSpecReader
 ): Promise<AllocationState> {
   const at = factoryWorkspaceStopAt(owners, state);
-  const workspace = readWorkspaceSpec(db);
+  const workspace = specReader ? specReader.read() : readWorkspaceSpec(db);
   const stop = owners.stop.factory();
   if (
     at === null ||
@@ -411,10 +413,9 @@ export async function forceFactoryWorkspaceStop(
     return state;
   }
   owners.snapshots.abortCapture();
-  if (workspaceMutable(db)) await commitWorkspaceStop(platform, db, owners);
-  else
-    await platform.dispatch({ type: 'stop-requested', at: Date.now(), reason: 'sandbox_stopped' });
-  return owners.allocation.read();
+  if (workspaceMutable(db, specReader))
+    return commitWorkspaceStop(platform, db, owners, undefined, specReader);
+  return platform.dispatch({ type: 'stop-requested', at: Date.now(), reason: 'sandbox_stopped' });
 }
 
 /**
@@ -603,18 +604,22 @@ async function commitWorkspaceStop(
   platform: Platform,
   db: StopDatabase,
   owners: StopOwners,
-  retainedDisk?: WorkspaceStop['retainedDisk']
-): Promise<void> {
+  retainedDisk?: WorkspaceStop['retainedDisk'],
+  specReader?: WorkspaceSpecReader
+): Promise<AllocationState> {
   const at = Date.now();
   let abandoned: string[] = [];
-  await platform.dispatch({ type: 'stop-requested', at, reason: 'sandbox_stopped' }, () => {
-    abandoned = abandonSandboxProcesses(db);
-    markWorkspaceStopped(db);
-    owners.stop.setReconnectRetry(null);
-    owners.stop.bumpEpochSync(at, retainedDisk);
-  });
+  const state = await platform
+    .dispatch({ type: 'stop-requested', at, reason: 'sandbox_stopped' }, () => {
+      abandoned = abandonSandboxProcesses(db);
+      markWorkspaceStopped(db);
+      owners.stop.setReconnectRetry(null);
+      owners.stop.bumpEpochSync(at, retainedDisk);
+    })
+    .finally(() => specReader?.invalidate());
   // Only after the allocation row commit succeeded may in-flight `exec` waiters settle.
   owners.processes.settleProcesses(abandoned);
+  return state;
 }
 
 async function quiesceWorkspaceLeaseStop(
@@ -965,8 +970,12 @@ async function captureAndStopWorkspace(
             return captureSignal;
           },
           enqueue: operation => platform.enqueue(operation),
-          eligible: route => workspaceSnapshotRouteEligible(platform, db, owners, route),
-          stored: () => commitWorkspaceStop(platform, db, owners),
+          eligible: (route, spec) =>
+            workspaceSnapshotRouteEligible(platform, db, owners, route, spec),
+          workspaceSpec: () => readWorkspaceSpec(db),
+          stored: async () => {
+            await commitWorkspaceStop(platform, db, owners);
+          },
           read: current,
         })) === 'stored'
       );

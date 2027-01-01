@@ -6,7 +6,12 @@ import {
   type RouteContext,
 } from './routes.js';
 import { armSandboxAlarm, runSandboxAlarm, type SandboxAlarmBackoff } from './sandbox-alarm.js';
-import { routes as routesTable, workspaceDiskAllocation } from './sqlite-schema.js';
+import { applyAllocationEvent } from './allocation-events.js';
+import {
+  routes as routesTable,
+  workspaceDiskAllocation,
+  workspaceSpec as workspaceSpecTable,
+} from './sqlite-schema.js';
 import { CONTROL_PLANE_TIMERS } from '../../shared/control-plane-timers.js';
 import { SANDBOX_ALARM_OBLIGATIONS } from '../alarm-failure-backoff.js';
 
@@ -40,17 +45,34 @@ function conditionValue(condition: unknown): string | undefined {
 
 type RouteRow = Record<string, unknown>;
 
-function fakeDb(initialRows: RouteRow[] = [], diskAllocation?: RouteRow) {
+function fakeDb(
+  initialRows: RouteRow[] = [],
+  diskAllocation?: RouteRow,
+  workspaceSpecRow?: RouteRow
+) {
   const rows = [...initialRows];
+  const specRow = workspaceSpecRow;
   let routeSelects = 0;
-  const selectQuery = (table: unknown, condition?: unknown) => {
+  let routeFullSelects = 0;
+  let routeProjectedSelects = 0;
+  let workspaceSpecSelects = 0;
+  const selectQuery = (table: unknown, condition?: unknown, fields?: unknown) => {
     const selected = () => {
       if (table === workspaceDiskAllocation) {
         return diskAllocation === undefined ? [] : [{ id: 'current', data: diskAllocation }];
       }
+      if (table === workspaceSpecTable) {
+        workspaceSpecSelects += 1;
+        if (specRow === undefined) return [];
+        if (condition === undefined) return [specRow];
+        const id = conditionValue(condition);
+        return id === undefined || id === specRow.id ? [specRow] : [];
+      }
       if (table !== routesTable) return [];
       if (condition === undefined) {
         routeSelects += 1;
+        if (fields === undefined) routeFullSelects += 1;
+        else routeProjectedSelects += 1;
         return rows;
       }
       const id = conditionValue(condition);
@@ -58,7 +80,7 @@ function fakeDb(initialRows: RouteRow[] = [], diskAllocation?: RouteRow) {
     };
     const query = {
       where(next: unknown) {
-        return selectQuery(table, next);
+        return selectQuery(table, next, fields);
       },
       get: () => selected()[0],
       all: () => selected(),
@@ -68,8 +90,8 @@ function fakeDb(initialRows: RouteRow[] = [], diskAllocation?: RouteRow) {
   };
   const db = {
     $client: {},
-    select: () => ({
-      from: (table: unknown) => selectQuery(table),
+    select: (fields?: unknown) => ({
+      from: (table: unknown) => selectQuery(table, undefined, fields),
     }),
     insert: (table: unknown) => ({
       values: (row: RouteRow) => ({
@@ -83,6 +105,39 @@ function fakeDb(initialRows: RouteRow[] = [], diskAllocation?: RouteRow) {
         }),
       }),
     }),
+    update: (table: unknown) => ({
+      set: (values: RouteRow) => {
+        const apply = () => {
+          if (table === workspaceSpecTable && specRow !== undefined) Object.assign(specRow, values);
+        };
+        return {
+          where: () => ({
+            run: () => {
+              apply();
+            },
+            returning: () => ({
+              all: () => {
+                apply();
+                return [];
+              },
+              get: () => {
+                apply();
+                return undefined;
+              },
+            }),
+          }),
+        };
+      },
+    }),
+    delete: () => ({
+      where: () => ({
+        run: () => {},
+        returning: () => ({
+          all: () => [],
+          get: () => undefined,
+        }),
+      }),
+    }),
     transaction: (fn: (tx: unknown) => void) => fn(db),
     transactionSync: (fn: () => void) => fn(),
   };
@@ -92,13 +147,23 @@ function fakeDb(initialRows: RouteRow[] = [], diskAllocation?: RouteRow) {
     get routeSelects() {
       return routeSelects;
     },
+    get routeFullSelects() {
+      return routeFullSelects;
+    },
+    get routeProjectedSelects() {
+      return routeProjectedSelects;
+    },
+    get workspaceSpecSelects() {
+      return workspaceSpecSelects;
+    },
   };
 }
 
 function alarmHarness(
   stateOverrides: Partial<AllocationState> = {},
   routeRows: RouteRow[] = [],
-  diskAllocation?: RouteRow
+  diskAllocation?: RouteRow,
+  workspaceSpecRow?: RouteRow
 ) {
   const state: AllocationState = {
     ...initialAllocationState(),
@@ -157,20 +222,26 @@ function alarmHarness(
       );
       return run as Promise<T>;
     }),
-    dispatch: vi.fn(async () => state),
-    reschedule: vi.fn(async () => {}),
-    armBy: vi.fn(async () => {}),
+    dispatch: vi.fn(async (..._args: unknown[]) => state),
+    reschedule: vi.fn(async (..._args: unknown[]) => {}),
+    armBy: vi.fn(async (..._args: unknown[]) => {}),
   };
-  const fake = fakeDb(routeRows, diskAllocation);
+  const fake = fakeDb(routeRows, diskAllocation, workspaceSpecRow);
   const db = fake.db;
   const adapter: Record<string, unknown> = {};
   const owners = {
-    allocation: { read: vi.fn(async () => state) },
+    allocation: {
+      read: vi.fn(async () => state),
+      commit: vi.fn(
+        async (_state: AllocationState, _previous: AllocationState, _commit?: () => void) => {}
+      ),
+    },
     provider: {
       adapter: () => adapter,
       durable: () => true,
       kind: () => 'cloudflare-containers',
       pin: () => null,
+      allocationName: () => 'sbx-alarm-test',
       stopConfirmed: async () => true,
     },
     status: { alarmAt: () => null, recheck: vi.fn(async () => {}), broadcast: vi.fn() },
@@ -195,10 +266,16 @@ function alarmHarness(
     },
     stop: {
       inFlight: () => false,
-      factory: () => undefined,
-      lease: () => undefined,
+      factory: vi.fn(
+        (): { grantId: string; allocationId: string | null; forceAt: number | null } | undefined =>
+          undefined
+      ),
+      lease: vi.fn((): { allocationId: string; forceAt: number | null } | undefined => undefined),
       setFactory: vi.fn(),
       setLease: vi.fn(),
+      setReconnectRetry: vi.fn(),
+      bumpEpochSync: vi.fn(),
+      read: vi.fn(async () => ({ epoch: 0, at: 0 })),
     },
     snapshots: {
       capturing: () => false,
@@ -230,6 +307,7 @@ function alarmHarness(
     processes: {
       nextWorkspaceProcessSignalAt: () => null,
       reconcileWorkspaceProcessSignals: vi.fn(),
+      settleProcesses: vi.fn(),
     },
     prepare: { dispatching: () => false, authorizes: () => false },
     routes: {
@@ -250,6 +328,8 @@ function alarmHarness(
           announceRestart: () => {},
         }) as RouteContext,
       failCreationNow: vi.fn(async () => {}),
+      failPreparing: vi.fn(async () => {}),
+      applyEffects: vi.fn(async () => {}),
     },
     wakeup: { earlyCapture: () => false, snapshotIdleMs: () => 60_000 },
   };
@@ -268,6 +348,15 @@ function alarmHarness(
     get routeSelects() {
       return fake.routeSelects;
     },
+    get routeFullSelects() {
+      return fake.routeFullSelects;
+    },
+    get routeProjectedSelects() {
+      return fake.routeProjectedSelects;
+    },
+    get workspaceSpecSelects() {
+      return fake.workspaceSpecSelects;
+    },
     get queueDepth() {
       return queueDepth;
     },
@@ -285,6 +374,45 @@ function runAlarm(h: ReturnType<typeof alarmHarness>) {
     h.owners as never,
     new Map()
   );
+}
+
+function workspaceSpecRow(overrides: RouteRow = {}): RouteRow {
+  return {
+    id: 'current',
+    workspace_id: 'worktree_00000000-0000-4000-8000-000000000001',
+    contract: 'sandbox_v1',
+    harness: 'kilo2',
+    origin: null,
+    idle_timeout_ms: null,
+    spec_json: JSON.stringify({
+      mode: 'blank',
+      directory: '/workspace',
+      owner: { userId: 'user-1', orgId: null },
+      provider: 'kilo-managed',
+      providerBinding: null,
+      allocation: 'cloudflare-containers-standard-3',
+      payer: { type: 'user', id: 'user-1' },
+      placement: {},
+      repositories: [],
+      environment: null,
+      environmentSetupCommandCount: 0,
+      environmentId: null,
+      profileId: null,
+      label: null,
+      idleTimeoutMs: null,
+    }),
+    prepare_spec_json: null,
+    spec_revision: 1,
+    desired_state: 'ready',
+    allocation_generation: null,
+    prepare_attempt: 0,
+    prepare_deadline_at: null,
+    ready_generation: null,
+    setup_executed_generation: null,
+    last_error: null,
+    updated_at: 1,
+    ...overrides,
+  };
 }
 
 function routeRow(sessionId: string, attemptDeadlineAt: number): RouteRow {
@@ -926,6 +1054,300 @@ describe('expired route notifications', () => {
     expect(h.owners.credentials.nextRenewalAt).toHaveBeenCalledWith([]);
     expect(h.owners.credentials.renewDue).not.toHaveBeenCalled();
     expect(h.routeSelects).toBe(2);
+  });
+});
+
+describe('sandbox alarm work bounds', () => {
+  it('bounds route hydrations, spec reads and candidate computations for a stable pass', async () => {
+    const now = Date.now();
+    const routes = Array.from({ length: 6 }, (_, index) =>
+      routeRow(`workspace_${index}`, now + 30_000 + index)
+    );
+    const h = alarmHarness(
+      { kind: 'creating', createDeadlineAt: now + 60_000 },
+      routes,
+      undefined,
+      workspaceSpecRow()
+    );
+    h.owners.credentials.nextRenewalAt.mockReturnValue(now + 120_000);
+    const backoff: SandboxAlarmBackoff = new Map();
+
+    await runSandboxAlarm(
+      h.platform as never,
+      h.storage as never,
+      h.db,
+      h.owners as never,
+      backoff
+    );
+    await Promise.all(h.pending);
+
+    expect(h.routeFullSelects).toBe(2);
+    expect(h.routeProjectedSelects).toBe(1);
+    expect(h.workspaceSpecSelects).toBeLessThanOrEqual(6);
+    expect(h.owners.credentials.nextRenewalAt).toHaveBeenCalledTimes(2);
+    expect(h.storage.setAlarm).toHaveBeenCalledWith(now + 30_000);
+  });
+
+  it('reads the workspace spec once for every eligible route in one arm', async () => {
+    const now = Date.now();
+    const routes = ['a', 'b', 'c'].map(sessionId => ({
+      ...routeRow(`workspace_${sessionId}`, now + 60_000),
+      state: 'ready',
+    }));
+    const diskAllocation = {
+      allocationId: 'alloc-1',
+      runtimeIdentity: 'runtime-1',
+      owner: {
+        sandboxId: 'sbx-alarm-test',
+        workspaceId: 'worktree_00000000-0000-4000-8000-000000000001',
+        directory: '/workspace',
+        userId: 'user-1',
+      },
+      idleConnectionId: 'conn-1',
+      lastMutationAt: now,
+    };
+    const h = alarmHarness(
+      {
+        kind: 'connected',
+        allocationId: 'alloc-1',
+        connectionId: 'conn-1',
+        providerRef: 'provider-ref-1',
+        lastFrameAt: now,
+        lastActivityAt: now,
+      },
+      routes,
+      diskAllocation,
+      workspaceSpecRow()
+    );
+    h.adapter.workspaceSnapshots = {
+      provider: 'cloudflare-containers',
+      capture: vi.fn(),
+    };
+
+    await armSandboxAlarm(
+      h.platform as never,
+      h.storage as never,
+      h.db,
+      h.owners as never,
+      new Map(),
+      h.state
+    );
+
+    expect(h.routeFullSelects).toBe(1);
+    expect(h.workspaceSpecSelects).toBeLessThanOrEqual(2);
+  });
+
+  it('defers candidate computation for alarm-originated dispatches on the real allocation-event path', async () => {
+    const now = Date.now();
+    const createDeadline = now + 60_000;
+    const h = alarmHarness({
+      kind: 'creating',
+      allocationId: 'alloc-1',
+      providerRef: 'provider-ref-1',
+      createDeadlineAt: createDeadline,
+    });
+    let stored = { ...h.state };
+    h.owners.allocation.read.mockImplementation(async () => stored);
+    h.owners.allocation.commit = vi.fn(
+      async (next: AllocationState, _previous: AllocationState, commit?: () => void) => {
+        commit?.();
+        stored = next;
+      }
+    );
+    const backoff: SandboxAlarmBackoff = new Map();
+    h.platform.reschedule.mockImplementation(async (...args: unknown[]) => {
+      const state = args[0] as AllocationState | undefined;
+      await armSandboxAlarm(
+        h.platform as never,
+        h.storage as never,
+        h.db,
+        h.owners as never,
+        backoff,
+        state ?? (await h.owners.allocation.read())
+      );
+    });
+    h.platform.dispatch.mockImplementation((...args: unknown[]) =>
+      applyAllocationEvent(
+        h.platform as never,
+        h.storage as never,
+        h.db,
+        h.owners as never,
+        args[0] as Parameters<typeof applyAllocationEvent>[4],
+        args[1] as Parameters<typeof applyAllocationEvent>[5],
+        args[2] as Parameters<typeof applyAllocationEvent>[6]
+      )
+    );
+    h.owners.credentials.nextRenewalAt.mockReturnValue(createDeadline + 60_000);
+
+    await runSandboxAlarm(
+      h.platform as never,
+      h.storage as never,
+      h.db,
+      h.owners as never,
+      backoff
+    );
+    await Promise.all(h.pending);
+
+    expect(h.owners.credentials.nextRenewalAt).toHaveBeenCalledTimes(2);
+    expect(h.storage.setAlarm).toHaveBeenCalledTimes(1);
+    expect(h.storage.setAlarm).toHaveBeenCalledWith(createDeadline);
+  });
+
+  it('rereads the allocation and refreshes reads after a post-commit dispatch failure', async () => {
+    const now = Date.now();
+    const h = alarmHarness({
+      kind: 'connected',
+      allocationId: 'alloc-1',
+      connectionId: 'conn-1',
+      providerRef: 'provider-ref-1',
+      lastFrameAt: null,
+      lastActivityAt: now - CONTROL_PLANE_TIMERS.sandbox.idleMs - 1_000,
+    });
+    let stored = { ...h.state };
+    h.owners.allocation.read.mockImplementation(async () => stored);
+    h.owners.allocation.commit = vi.fn(
+      async (next: AllocationState, _previous: AllocationState, commit?: () => void) => {
+        commit?.();
+        stored = next;
+      }
+    );
+    const failure = new Error('route effect failed after commit');
+    h.owners.routes.applyEffects.mockRejectedValueOnce(failure);
+    h.platform.dispatch.mockImplementation((...args: unknown[]) =>
+      applyAllocationEvent(
+        h.platform as never,
+        h.storage as never,
+        h.db,
+        h.owners as never,
+        args[0] as Parameters<typeof applyAllocationEvent>[4],
+        args[1] as Parameters<typeof applyAllocationEvent>[5],
+        args[2] as Parameters<typeof applyAllocationEvent>[6]
+      )
+    );
+    const backoff: SandboxAlarmBackoff = new Map();
+
+    await runSandboxAlarm(
+      h.platform as never,
+      h.storage as never,
+      h.db,
+      h.owners as never,
+      backoff
+    );
+    await Promise.all(h.pending);
+
+    expect(stored.kind).toBe('stopping');
+    expect(backoff.get(SANDBOX_ALARM_OBLIGATIONS.allocationTick)).toBeGreaterThan(now);
+    expect(h.storage.setAlarm).toHaveBeenCalledWith(stored.stopAt);
+  });
+
+  it('refreshes the shared workspace spec after a stop mutation in the pass', async () => {
+    const now = Date.now();
+    const spec = workspaceSpecRow();
+    const h = alarmHarness(
+      {
+        kind: 'connected',
+        allocationId: 'alloc-1',
+        connectionId: 'conn-1',
+        providerRef: 'provider-ref-1',
+        lastFrameAt: now,
+        lastActivityAt: now + 60_000,
+      },
+      [],
+      undefined,
+      spec
+    );
+    let stored = { ...h.state };
+    h.owners.allocation.read.mockImplementation(async () => stored);
+    h.owners.allocation.commit = vi.fn(
+      async (next: AllocationState, _previous: AllocationState, commit?: () => void) => {
+        commit?.();
+        stored = next;
+      }
+    );
+    h.owners.stop.lease.mockReturnValue({ allocationId: 'alloc-1', forceAt: now - 1_000 });
+    h.platform.dispatch.mockImplementation((...args: unknown[]) =>
+      applyAllocationEvent(
+        h.platform as never,
+        h.storage as never,
+        h.db,
+        h.owners as never,
+        args[0] as Parameters<typeof applyAllocationEvent>[4],
+        args[1] as Parameters<typeof applyAllocationEvent>[5],
+        args[2] as Parameters<typeof applyAllocationEvent>[6]
+      )
+    );
+
+    await runSandboxAlarm(
+      h.platform as never,
+      h.storage as never,
+      h.db,
+      h.owners as never,
+      new Map()
+    );
+    await Promise.all(h.pending);
+
+    expect(spec.desired_state).toBe('stopped');
+    expect(stored.kind).toBe('stopping');
+    expect(h.storage.setAlarm).toHaveBeenCalledWith(stored.stopAt);
+  });
+
+  it('refreshes the shared workspace spec after a preparation mutation in the pass', async () => {
+    const now = Date.now();
+    const spec = workspaceSpecRow({
+      desired_state: 'preparing',
+      allocation_generation: 'gen-1',
+      prepare_attempt: 2,
+      prepare_deadline_at: now - 1_000,
+    });
+    const h = alarmHarness(
+      { kind: 'disconnected', allocationId: null, providerRef: null },
+      [],
+      undefined,
+      spec
+    );
+
+    await runSandboxAlarm(
+      h.platform as never,
+      h.storage as never,
+      h.db,
+      h.owners as never,
+      new Map()
+    );
+    await Promise.all(h.pending);
+
+    expect(spec.desired_state).toBe('stopped');
+    expect(spec.prepare_deadline_at).toBeNull();
+    expect(h.storage.setAlarm).not.toHaveBeenCalled();
+  });
+
+  it('expires preparing routes at the deadline boundary and with a null stored deadline', async () => {
+    const now = Date.now();
+    const h = alarmHarness({}, [
+      routeRow('workspace_equal', now),
+      { ...routeRow('workspace_null', now + 60_000), attempt_deadline_at: null },
+    ]);
+    h.owners.credentials.nextRenewalAt.mockReturnValue(now + 120_000);
+    const notify = vi.fn(async () => {});
+    const context = h.owners.routes.context;
+    h.owners.routes.context = () => ({ ...context(), notify });
+
+    await runSandboxAlarm(
+      h.platform as never,
+      h.storage as never,
+      h.db,
+      h.owners as never,
+      new Map()
+    );
+    await Promise.all(h.pending);
+
+    expect(notify).toHaveBeenCalledWith(
+      'workspace_equal',
+      expect.objectContaining({ state: 'failed' })
+    );
+    expect(notify).toHaveBeenCalledWith(
+      'workspace_null',
+      expect.objectContaining({ state: 'failed' })
+    );
   });
 });
 

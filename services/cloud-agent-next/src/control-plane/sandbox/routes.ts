@@ -335,6 +335,89 @@ export async function deleteRoute(
   });
 }
 
+export type RouteDeadlineCandidate = Pick<
+  RouteRecord,
+  'sessionId' | 'state' | 'attemptId' | 'attemptDeadlineAt'
+>;
+
+/**
+ * Route identifiers, state and deadlines without the JSON spec, credential or grant blob.
+ * Deadline consumers recheck the full route before mutating it.
+ */
+export async function listRouteDeadlineCandidates(
+  db: RouteDatabase
+): Promise<RouteDeadlineCandidate[]> {
+  const rows = await db
+    .select({
+      session_id: routesTable.session_id,
+      state: routesTable.state,
+      attempt_id: routesTable.attempt_id,
+      attempt_deadline_at: routesTable.attempt_deadline_at,
+    })
+    .from(routesTable);
+  return rows.map(row => ({
+    sessionId: row.session_id,
+    state: parseRouteState(row.state),
+    attemptId: row.attempt_id,
+    attemptDeadlineAt: row.attempt_deadline_at ?? 0,
+  }));
+}
+
+/** A bounded, pass-local snapshot of the full route list and projected deadline candidates. */
+export type RouteSnapshotCache = {
+  list(): Promise<RouteRecord[]>;
+  deadlineCandidates(): Promise<RouteDeadlineCandidate[]>;
+  invalidate(): void;
+};
+
+const ROUTE_SNAPSHOT_TTL_MS = 60_000;
+
+export function createRouteSnapshotCache(db: RouteDatabase): RouteSnapshotCache {
+  let current: Promise<RouteRecord[]> | undefined;
+  let loadedAt: number | undefined;
+  let deadlineCurrent: Promise<RouteDeadlineCandidate[]> | undefined;
+  let deadlineLoadedAt: number | undefined;
+  const invalidate = (): void => {
+    current = undefined;
+    loadedAt = undefined;
+    deadlineCurrent = undefined;
+    deadlineLoadedAt = undefined;
+  };
+  return {
+    list(): Promise<RouteRecord[]> {
+      const now = Date.now();
+      if (current !== undefined && loadedAt !== undefined && now - loadedAt < ROUTE_SNAPSHOT_TTL_MS)
+        return current;
+      invalidate();
+      loadedAt = now;
+      const pending = listRoutes(db);
+      current = pending;
+      void pending.catch(() => {
+        if (current === pending) invalidate();
+      });
+      return pending;
+    },
+    deadlineCandidates(): Promise<RouteDeadlineCandidate[]> {
+      const now = Date.now();
+      if (
+        deadlineCurrent !== undefined &&
+        deadlineLoadedAt !== undefined &&
+        now - deadlineLoadedAt < ROUTE_SNAPSHOT_TTL_MS
+      )
+        return deadlineCurrent;
+      invalidate();
+      deadlineLoadedAt = now;
+      const pending = listRouteDeadlineCandidates(db);
+      deadlineCurrent = pending;
+      void pending.catch(() => {
+        if (deadlineCurrent === pending) invalidate();
+      });
+      return pending;
+    },
+    invalidate,
+  };
+}
+
 /** Latest attempt deadline among preparing routes, or null when there is none. */
 export async function pendingRouteDeadlineAt(db: RouteDatabase): Promise<number | null> {
   const rows = await db
@@ -885,10 +968,13 @@ export async function failReadyRoutesForScope(
 export type RouteNotificationOutcome = PromiseSettledResult<unknown>;
 
 /** Serialized state changes for routes whose preparation attempt deadline has passed. */
-export async function expireOverdueRoutes(ctx: RouteContext): Promise<RouteRecord[]> {
+export async function expireOverdueRoutes(
+  ctx: RouteContext,
+  candidates?: readonly Pick<RouteRecord, 'sessionId' | 'state' | 'attemptDeadlineAt'>[]
+): Promise<RouteRecord[]> {
   const now = ctx.now();
   const expired: RouteRecord[] = [];
-  for (const candidate of await listRoutes(ctx.db)) {
+  for (const candidate of candidates ?? (await listRouteDeadlineCandidates(ctx.db))) {
     if (candidate.state !== 'preparing' || candidate.attemptDeadlineAt > now) continue;
     const route = await readRoute(ctx.db, candidate.sessionId);
     if (route?.state !== 'preparing' || route.attemptDeadlineAt > now) continue;

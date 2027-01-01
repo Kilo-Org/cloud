@@ -28,6 +28,7 @@ import type { StoredProviderPin } from './provider-adapters.js';
 import { listRoutes, type RouteDatabase, type RouteRecord } from './routes.js';
 import { workspaceDiskAllocation, workspaceDiskSnapshots } from './sqlite-schema.js';
 import {
+  isSandboxV1Workspace,
   readWorkspaceSpec,
   requiresSandboxV1,
   type WorkspaceSpecDatabase,
@@ -648,12 +649,11 @@ export function workspaceSnapshotOwner(
 export function snapshotOwner(
   db: WorkspaceSpecDatabase,
   sandboxId: string,
-  routes: RouteRecord[]
+  routes: RouteRecord[],
+  workspaceSpec?: WorkspaceSpecRecord | null
 ): WorkspaceSnapshotIdentity | null {
-  return (
-    workspaceSpecSnapshotOwner(sandboxId, readWorkspaceSpec(db)) ??
-    workspaceSnapshotOwner(sandboxId, routes)
-  );
+  const spec = workspaceSpec === undefined ? readWorkspaceSpec(db) : workspaceSpec;
+  return workspaceSpecSnapshotOwner(sandboxId, spec) ?? workspaceSnapshotOwner(sandboxId, routes);
 }
 
 /**
@@ -729,7 +729,9 @@ export async function captureIdleWorkspaceSnapshot(input: {
   idleMs: number | (() => number);
   read(): Promise<CaptureContext>;
   enqueue<T>(operation: () => Promise<T>): Promise<T>;
-  eligible(route: RouteRecord): boolean;
+  eligible(route: RouteRecord, workspaceSpec?: WorkspaceSpecRecord | null): boolean;
+  /** Reads the workspace spec once per route batch. */
+  workspaceSpec?: () => WorkspaceSpecRecord | null;
   /**
    * A workspace-first sandbox has no chat route yet, and its persisted spec
    * owns the disk identity, so it is a capture candidate on its own.
@@ -814,7 +816,14 @@ export async function captureIdleWorkspaceSnapshot(input: {
     });
     if (live.length === 0 && input.allowNoRoutes !== true) return reject('no_routes');
     if (live.some(route => route.state !== 'ready')) return reject('route_not_ready');
-    if (!workspaceSnapshotRoutesEligible(routes, route => input.eligible(route)))
+    const workspaceSpec = input.workspaceSpec?.();
+    if (
+      !workspaceSnapshotRoutesEligible(routes, route =>
+        input.workspaceSpec === undefined
+          ? input.eligible(route)
+          : input.eligible(route, workspaceSpec ?? null)
+      )
+    )
       return reject('route_ineligible');
     return { ...current, routes, live };
   };
@@ -1068,7 +1077,8 @@ export function workspaceSnapshotRouteEligible(
   platform: Platform,
   db: WorkspaceSpecDatabase,
   owners: Pick<CaptureOwners, 'provider'>,
-  route: RouteRecord
+  route: RouteRecord,
+  workspaceSpec?: WorkspaceSpecRecord | null
 ): boolean {
   const result = (reason: string) => {
     logControlDiagnostic(
@@ -1086,13 +1096,13 @@ export function workspaceSnapshotRouteEligible(
     );
     return reason === 'eligible';
   };
-  if (readWorkspaceSpec(db)?.spec.repositoryPolicy === 'isolated-read-only')
-    return result('fresh_allocation_only');
+  const spec = workspaceSpec === undefined ? readWorkspaceSpec(db) : workspaceSpec;
+  if (spec?.spec.repositoryPolicy === 'isolated-read-only') return result('fresh_allocation_only');
   if (owners.provider.adapter().workspaceSnapshots === undefined)
     return result('unsupported_provider');
   // A sandbox_v1 workspace owns its snapshot identity through its persisted
   // spec, so eligibility does not depend on a chat route's credentials.
-  if (requiresSandboxV1(db)) return result('eligible');
+  if (isSandboxV1Workspace(spec)) return result('eligible');
   if (route.credentialSource === null) return result('missing_credentials');
   if (sandboxIdlePolicyForOrigins([route.credentialSource.createdOnPlatform]) !== 'interactive')
     return result('non_interactive');
@@ -1125,7 +1135,8 @@ export async function runIdleSnapshotCapture(
   db: RouteDatabase,
   owners: CaptureOwners
 ): Promise<void> {
-  if (readWorkspaceSpec(db)?.spec.repositoryPolicy === 'isolated-read-only') return;
+  const workspaceSpec = readWorkspaceSpec(db);
+  if (workspaceSpec?.spec.repositoryPolicy === 'isolated-read-only') return;
   const provider = owners.provider.adapter().workspaceSnapshots;
   if (!provider?.capture || owners.snapshots.capturing() || owners.stop.inFlight()) return;
   let captureSignal: AbortSignal | undefined;
@@ -1145,8 +1156,9 @@ export async function runIdleSnapshotCapture(
       },
       idleMs: () => owners.wakeup.snapshotIdleMs(),
       enqueue: operation => platform.enqueue(operation),
-      eligible: route => workspaceSnapshotRouteEligible(platform, db, owners, route),
-      allowNoRoutes: requiresSandboxV1(db),
+      eligible: (route, spec) => workspaceSnapshotRouteEligible(platform, db, owners, route, spec),
+      workspaceSpec: () => readWorkspaceSpec(db),
+      allowNoRoutes: isSandboxV1Workspace(workspaceSpec),
       stored: async () => {
         if (owners.wakeup.earlyCapture() && !requiresSandboxV1(db)) {
           await platform.dispatch({

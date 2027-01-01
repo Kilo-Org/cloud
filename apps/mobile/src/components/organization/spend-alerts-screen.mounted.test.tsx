@@ -1303,7 +1303,7 @@ describe('SpendAlertsScreen restored draft', () => {
     // request only holds the earlier values, and dropping the draft on its
     // success would throw the newer text away. The saved confirmation proves
     // the request settled, so the assertion below is not a race with it.
-    const pendingSave = Promise.withResolvers<unknown>();
+    const pendingSave = Promise.withResolvers<Record<string, unknown>>();
     saveMutationFn.mockReturnValueOnce(pendingSave.promise);
     const { renderer } = await mountLoaded();
 
@@ -1311,7 +1311,7 @@ describe('SpendAlertsScreen restored draft', () => {
     press(buttonByVariant(renderer));
     type(renderer, LIMIT, '55');
 
-    pendingSave.resolve(undefined);
+    pendingSave.resolve(settingsFixture());
     // Let the mutation settle and flush its own success path before asserting:
     // the request itself is the proof, not a paint.
     await act(async () => {

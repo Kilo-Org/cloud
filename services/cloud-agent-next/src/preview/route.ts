@@ -94,24 +94,48 @@ const PREVIEW_SECRET_READ_FAILED_LOG_TAG = 'cloud_agent_preview_secret_read_fail
 
 type PreviewSecretRoute = 'entry' | 'proxy';
 
+function logPreviewSecretReadFailure(route: PreviewSecretRoute, error: unknown): void {
+  const failure = secretReadFailure(error);
+  logger
+    .withFields({
+      logTag: PREVIEW_SECRET_READ_FAILED_LOG_TAG,
+      route,
+      stage: 'secret_read',
+      secretReason: failure?.reason ?? 'unclassified',
+      retryable: failure?.retryable ?? false,
+    })
+    .error('Preview signing secret read failed');
+}
+
 function readRequiredPreviewSessionSecret(
   route: PreviewSecretRoute,
   env: Env,
   ctx?: SecretsExecutionContext
 ): Promise<string | null> {
   return readCloudAgentNextSecret(env, 'NEXTAUTH_SECRET', ctx).catch((error: unknown) => {
-    const failure = secretReadFailure(error);
-    logger
-      .withFields({
-        logTag: PREVIEW_SECRET_READ_FAILED_LOG_TAG,
-        route,
-        stage: 'secret_read',
-        secretReason: failure?.reason ?? 'unclassified',
-        retryable: failure?.retryable ?? false,
-      })
-      .error('Preview signing secret read failed');
+    logPreviewSecretReadFailure(route, error);
     return null;
   });
+}
+
+async function readDedicatedPreviewSessionSecret(
+  route: PreviewSecretRoute,
+  env: Env,
+  ctx?: SecretsExecutionContext
+): Promise<{ ok: true; secret: string | undefined } | { ok: false }> {
+  try {
+    return {
+      ok: true,
+      secret: await readOptionalCloudAgentNextSecret(
+        env,
+        'CLOUD_AGENT_PREVIEW_SESSION_SECRET',
+        ctx
+      ),
+    };
+  } catch (error) {
+    logPreviewSecretReadFailure(route, error);
+    return { ok: false };
+  }
 }
 
 // Bound the per-request header work before the access query and the DO calls.
@@ -733,8 +757,16 @@ async function handleEntry(
     if (!ticket.success || !claimsMatchHost(ticket.claims, match)) {
       return entryResponse(401, 'Preview ticket is missing or invalid');
     }
+    const dedicatedPreviewSessionSecret = await readDedicatedPreviewSessionSecret(
+      'entry',
+      env,
+      ctx
+    );
+    if (!dedicatedPreviewSessionSecret.ok) {
+      return entryResponse(401, 'Preview ticket is missing or invalid');
+    }
     const previewSessionSecret =
-      (await readOptionalCloudAgentNextSecret(env, 'CLOUD_AGENT_PREVIEW_SESSION_SECRET', ctx)) ??
+      dedicatedPreviewSessionSecret.secret ??
       (await readRequiredPreviewSessionSecret('entry', env, ctx));
     if (!previewSessionSecret) {
       return entryResponse(401, 'Preview ticket is missing or invalid');
@@ -1014,11 +1046,17 @@ async function handleProxy(
       return 'live';
     };
   } else {
-    const [secret, previewSessionSecret] = await Promise.all([
+    const [secret, dedicatedPreviewSessionSecret] = await Promise.all([
       readRequiredPreviewSessionSecret('proxy', env, ctx),
-      readOptionalCloudAgentNextSecret(env, 'CLOUD_AGENT_PREVIEW_SESSION_SECRET', ctx),
+      readDedicatedPreviewSessionSecret('proxy', env, ctx),
     ]);
-    const session = validatePreviewSessionToken(credential, [previewSessionSecret, secret]);
+    if (!dedicatedPreviewSessionSecret.ok) {
+      return fixed(401, PREVIEW_SESSION_MISSING_TEXT);
+    }
+    const session = validatePreviewSessionToken(credential, [
+      dedicatedPreviewSessionSecret.secret,
+      secret,
+    ]);
     if (!session.success || !claimsMatchHost(session.claims, match)) {
       return fixed(401, PREVIEW_SESSION_MISSING_TEXT);
     }

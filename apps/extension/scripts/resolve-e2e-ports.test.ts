@@ -7,8 +7,23 @@ import { resolveE2ePorts } from './resolve-e2e-ports.mjs';
 
 const SCRIPT_PATH = join(dirname(fileURLToPath(import.meta.url)), 'resolve-e2e-ports.mjs');
 
-const devStatus = (services: { name: string; port: unknown }[], portOffset = 0): unknown => ({
+const BASE_DEFAULT_PORTS = {
+  'ai-gateway': 3010,
+  'cloud-agent-next': 8794,
+  'cloudflare-session-ingest': 8821,
+  nextjs: 3000,
+  uts: 8800,
+};
+
+const devStatus = (
+  services: { name: string; port: unknown }[],
+  portOffset = 0,
+  defaultPorts: Record<string, unknown> = Object.fromEntries(
+    Object.entries(BASE_DEFAULT_PORTS).map(([name, port]) => [name, port + portOffset] as const)
+  )
+): unknown => ({
   portOffset,
+  defaultPorts,
   services: services.map(service => ({ group: 'app', status: 'up', ...service })),
   session: 'kilo-dev-test',
 });
@@ -69,9 +84,7 @@ describe('e2e port resolution', () => {
   });
 
   it('falls back to defaults when the stack reports no services', () => {
-    expect(
-      resolveE2ePorts({ portOffset: 0, services: [], session: 'kilo-dev-test' }, {})
-    ).toStrictEqual({
+    expect(resolveE2ePorts(devStatus([], 0), {})).toStrictEqual({
       LOCAL_BACKEND_ORIGIN: 'http://localhost:3000',
       UTS_ISSUER: 'http://localhost:8800',
       VITE_CLOUD_AGENT_WS_URL: 'ws://localhost:8794',
@@ -80,6 +93,17 @@ describe('e2e port resolution', () => {
       VITE_SESSION_INGEST_WS_URL: 'ws://localhost:8821',
       VITE_UTS_ISSUER: 'http://localhost:8800',
     });
+  });
+
+  it('uses non-default fallback ports from payload.defaultPorts', () => {
+    const vars = resolveE2ePorts(devStatus([], 0, { ...BASE_DEFAULT_PORTS, uts: 8999 }), {});
+    expect(new URL(vars['UTS_ISSUER']!).port).toBe('8999');
+    expect(new URL(vars['VITE_UTS_ISSUER']!).port).toBe('8999');
+    expect(new URL(vars['LOCAL_BACKEND_ORIGIN']!).port).toBe('3000');
+  });
+
+  it('throws naming the service when neither a reported port nor a default is usable', () => {
+    expect(() => resolveE2ePorts(devStatus([], 0, {}), {})).toThrow(/nextjs/);
   });
 
   it('leaves variables that are already set alone', () => {
@@ -124,5 +148,13 @@ describe('resolve-e2e-ports command line', () => {
     expect(result.status).toBe(1);
     expect(result.stdout).toBe('');
     expect(result.stderr).toContain('did not print JSON');
+  });
+
+  it('fails without printing exports when no port or default is available', () => {
+    const result = runScript(JSON.stringify(devStatus([], 0, {})));
+
+    expect(result.status).toBe(1);
+    expect(result.stdout).toBe('');
+    expect(result.stderr).toContain('nextjs');
   });
 });

@@ -12,6 +12,7 @@ import {
   resolveTargets,
   getService,
   getGroups,
+  getPortMap,
   getAlwaysOnGroupIds,
   getGroupServiceNames,
   resolveGroups,
@@ -1176,11 +1177,22 @@ async function cmdStatus(repoRoot: string, isJson = false): Promise<void> {
   const manifest = readManifest(repoRoot);
   const activeManifest = manifest?.session === sessionName ? manifest : undefined;
   const statusPortOffset = activeManifest?.portOffset ?? portOffset;
+  if (isJson && statusPortOffset !== portOffset) applyPortOffset(statusPortOffset);
+  const jsonPayload = (entries: StatusEntry[], warnings: string[] = []) => {
+    const defaultPorts = Object.fromEntries(
+      [...getPortMap()].filter(([, port]) => Number.isInteger(port) && port >= 1 && port <= 65535)
+    );
+    return JSON.stringify({
+      session: sessionName,
+      portOffset: statusPortOffset,
+      defaultPorts,
+      services: entries,
+      ...(warnings.length > 0 ? { warnings } : {}),
+    });
+  };
   if (!sessionExists(sessionName)) {
     if (isJson) {
-      console.log(
-        JSON.stringify({ session: sessionName, portOffset: statusPortOffset, services: [] })
-      );
+      console.log(jsonPayload([]));
     } else {
       console.log('No dev session running');
     }
@@ -1193,9 +1205,7 @@ async function cmdStatus(repoRoot: string, isJson = false): Promise<void> {
   });
   if (runningServices.length === 0) {
     if (isJson) {
-      console.log(
-        JSON.stringify({ session: sessionName, portOffset: statusPortOffset, services: [] })
-      );
+      console.log(jsonPayload([]));
     } else {
       console.log('No services running');
     }
@@ -1232,13 +1242,7 @@ async function cmdStatus(repoRoot: string, isJson = false): Promise<void> {
   );
 
   if (isJson) {
-    const result = {
-      session: sessionName,
-      portOffset: statusPortOffset,
-      services: entries,
-      ...(warnings.length > 0 ? { warnings } : {}),
-    };
-    console.log(JSON.stringify(result));
+    console.log(jsonPayload(entries, warnings));
     return;
   }
 

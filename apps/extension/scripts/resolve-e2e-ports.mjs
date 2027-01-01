@@ -1,23 +1,13 @@
 /* eslint-disable import/no-nodejs-modules, typescript-eslint/no-unsafe-argument, typescript-eslint/no-unsafe-assignment, typescript-eslint/no-unsafe-call, typescript-eslint/no-unsafe-member-access, typescript-eslint/no-unsafe-return, typescript-eslint/strict-boolean-expressions -- Untyped Node script that parses the dev:status JSON of another process. */
 // Resolves live service ports from `pnpm dev:status --json` for E2E tests.
 // Every port is validated before it reaches a URL.
-// An unusable value falls back to the service default plus the stack's port offset.
+// An unusable value falls back to the canonical `defaultPorts` from `dev:status`.
 // Manual run: pnpm -s -w dev:status --json | node apps/extension/scripts/resolve-e2e-ports.mjs
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
-import { LOCAL_AI_GATEWAY_BASE_PORT } from '../../web/ai-gateway-rewrites.mjs';
 
 const MAX_PORT = 65_535;
 const ESCAPED_SINGLE_QUOTE = String.raw`'\''`;
-
-/** @type {Record<string, number>} */
-const DEFAULT_PORTS = {
-  'ai-gateway': LOCAL_AI_GATEWAY_BASE_PORT,
-  'cloud-agent-next': 8794,
-  'cloudflare-session-ingest': 8821,
-  nextjs: 3000,
-  uts: 8800,
-};
 
 const isRecord = value => typeof value === 'object' && value !== null;
 const isPort = value => Number.isInteger(value) && value >= 1 && value <= MAX_PORT;
@@ -42,21 +32,26 @@ export const parseDevStatus = input => {
  */
 export const resolveE2ePorts = (payload, env = process.env) => {
   const data = isRecord(payload) ? payload : {};
-  const offset = Number.isInteger(data.portOffset) && data.portOffset >= 0 ? data.portOffset : 0;
+  const defaultPorts = isRecord(data.defaultPorts) ? data.defaultPorts : {};
   const services = Array.isArray(data.services) ? data.services : [];
 
   /** @param {string} name */
   const portFor = name => {
-    const fallback = DEFAULT_PORTS[name] + offset;
     const entry = services.find(service => isRecord(service) && service.name === name);
-    if (entry === undefined) {
-      return fallback;
-    }
-    if (isPort(entry.port)) {
+    if (entry !== undefined && isPort(entry.port)) {
       return entry.port;
     }
-    process.stderr.write(`⚠ ${name} reported no usable port; using ${fallback}\n`);
-    return fallback;
+    const fallback = defaultPorts[name];
+    if (isPort(fallback)) {
+      if (entry !== undefined) {
+        process.stderr.write(`⚠ ${name} reported no usable port; using ${fallback}\n`);
+      }
+      return fallback;
+    }
+    if (entry !== undefined) {
+      process.stderr.write(`⚠ ${name} reported no usable port\n`);
+    }
+    throw new Error(`resolve-e2e-ports: no usable port or default for ${name}`);
   };
 
   const vars = {};
@@ -105,5 +100,10 @@ if (isEntryPoint(process.argv[1])) {
     process.stderr.write('resolve-e2e-ports: `pnpm dev:status --json` did not print JSON\n');
     process.exit(1);
   }
-  process.stdout.write(formatE2ePortExports(resolveE2ePorts(payload, process.env)));
+  try {
+    process.stdout.write(formatE2ePortExports(resolveE2ePorts(payload, process.env)));
+  } catch (error) {
+    process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
+    process.exit(1);
+  }
 }

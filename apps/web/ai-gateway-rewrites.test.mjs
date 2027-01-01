@@ -117,12 +117,27 @@ test('rewrites to the local gateway outside Vercel', () => {
     new URL(resolveAiGatewayOrigin({ KILO_PORT_OFFSET: '2100' })).port,
     String(LOCAL_AI_GATEWAY_BASE_PORT + 2100)
   );
+  const otherE2ePorts = {
+    UTS_ISSUER: 'https://example.test',
+    VITE_CLOUD_AGENT_WS_URL: 'wss://example.test',
+    VITE_KILO_API_BASE_URL: 'https://example.test',
+    VITE_SESSION_INGEST_WS_URL: 'wss://example.test',
+    VITE_UTS_ISSUER: 'https://example.test',
+  };
   assert.equal(
-    new URL(resolveE2ePorts({}, {}).VITE_KILO_GATEWAY_URL).port,
+    new URL(
+      resolveE2ePorts({ defaultPorts: { 'ai-gateway': LOCAL_AI_GATEWAY_BASE_PORT } }, otherE2ePorts)
+        .VITE_KILO_GATEWAY_URL
+    ).port,
     String(LOCAL_AI_GATEWAY_BASE_PORT)
   );
   assert.equal(
-    new URL(resolveE2ePorts({ portOffset: 2100 }, {}).VITE_KILO_GATEWAY_URL).port,
+    new URL(
+      resolveE2ePorts(
+        { defaultPorts: { 'ai-gateway': LOCAL_AI_GATEWAY_BASE_PORT + 2100 }, portOffset: 2100 },
+        otherE2ePorts
+      ).VITE_KILO_GATEWAY_URL
+    ).port,
     String(LOCAL_AI_GATEWAY_BASE_PORT + 2100)
   );
 });

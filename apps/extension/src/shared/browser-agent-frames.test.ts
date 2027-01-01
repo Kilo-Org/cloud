@@ -2007,21 +2007,33 @@ describe('out-of-process iframes', () => {
     expect(boxes).toStrictEqual({ boxes: [{ height: 200, left: 40, top: 120, width: 400 }] });
   });
 
-  it('renders the tab’s own tree when the frame tree call fails', async () => {
-    const capture = await captureAgentAriaSnapshot(
-      createFakeSession({
-        'Accessibility.getFullAXTree': () => OOPIF_MAIN_TREE,
-        'Page.createIsolatedWorld': () => ({ executionContextId: 7 }),
-        'Page.getFrameTree': () => {
-          throw new Error('Target closed.');
-        },
-        'Runtime.evaluate': () => ({ result: { value: '{"hidden":[],"values":[]}' } }),
+  it('fails closed when the frame tree call yields no frame root', async () => {
+    const session = createFakeSession({
+      'Accessibility.getFullAXTree': () => OOPIF_MAIN_TREE,
+      'Page.createIsolatedWorld': () => ({ executionContextId: 7 }),
+      'Page.getFrameTree': () => {
+        throw new Error('Target closed.');
+      },
+      'Runtime.evaluate': () => ({
+        result: { value: JSON.stringify({ hidden: ['Submit'], values: ['candidate-secret'] }) },
       }),
-      { readableOrigins: [MAIN_ORIGIN] }
-    );
+    });
+    const scope = { readableOrigins: ['*'] };
 
-    expect(capture.text).toContain('- button "Submit" [ref=e2]');
-    expect(capture.text).not.toContain('origin withheld');
+    for (const rootFrameId of [undefined, 'main']) {
+      const capture = await captureAgentAriaSnapshot(session, scope, { rootFrameId });
+
+      expect(capture.text).toBe('(no accessibility nodes)');
+      expect(capture.lines).toStrictEqual([]);
+      expect(capture.refs).toStrictEqual([]);
+      expect(capture.readableFrameIds).toStrictEqual([]);
+    }
+
+    const view = await captureAgentSnapshotView(session, scope);
+
+    expect(view.text).toBe('(no accessibility nodes)');
+    expect(view.text).not.toContain('Submit');
+    expect(view.text).not.toContain('candidate-secret');
   });
 
   it('withholds a frame whose child session is unknown and still keeps the owner box measurable', async () => {

@@ -273,6 +273,17 @@ describe('grant matching', () => {
     expect(originPatternMatches('*.example.com', 'api.example.com')).toBe(true);
     expect(originPatternMatches('*.example.com', 'example.com')).toBe(false);
   });
+
+  it('refuses an opaque origin even for wildcard grants', () => {
+    for (const pattern of ['opaque:null', '*', 'opaque:*', '*:null']) {
+      expect(originPatternMatches(pattern, 'opaque:null')).toBe(false);
+    }
+
+    expect(isOriginGranted([{ class: 'read', origin: '*' }], 'read', 'opaque:null')).toBe(false);
+    expect(isOriginGranted([{ class: 'read', origin: '*' }], 'read', 'https://example.com')).toBe(
+      true
+    );
+  });
 });
 
 describe('argument hashing', () => {

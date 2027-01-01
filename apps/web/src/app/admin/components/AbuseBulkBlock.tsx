@@ -2,7 +2,8 @@
 
 import { adminFetch } from '@/lib/admin/admin-fetch';
 
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { isPeerSignOutNotice } from '@/lib/auth/browser-sign-out';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useTRPC } from '@/lib/trpc/utils';
@@ -131,6 +132,8 @@ function BulkBlockTab() {
   const [reason, setReason] = useState('');
   const [result, setResult] = useState<BulkBlockResponse | null>(null);
   const [submittedReason, setSubmittedReason] = useState('');
+  const [signedOut, setSignedOut] = useState(false);
+  const signedOutRef = useRef(false);
 
   const ids = useMemo(() => [...new Set(rawIds.split(/\s+/).filter(Boolean))], [rawIds]);
   const exceedsLimit = ids.length > BULK_BLOCK_MAX_IDENTIFIERS;
@@ -145,12 +148,37 @@ function BulkBlockTab() {
       return parseBulkBlockResponse(res);
     },
     onSuccess: (response, { reason }) => {
+      if (signedOutRef.current) return;
       setResult(response);
       setSubmittedReason(reason.trim());
       if (!response.success && response.batchFailure) setRawIds(response.foundIds.join('\n'));
     },
-    onError: err => setResult({ success: false, error: err.message, foundIds: [] }),
+    onError: err => {
+      if (signedOutRef.current) return;
+      setResult({ success: false, error: err.message, foundIds: [] });
+    },
   });
+  const resetMutation = mutation.reset;
+
+  useEffect(() => {
+    const onStorage = (event: StorageEvent) => {
+      if (event.storageArea && event.storageArea !== window.localStorage) return;
+      if (!isPeerSignOutNotice(event.key, event.newValue)) return;
+      signedOutRef.current = true;
+      setSignedOut(true);
+      setRawIds('');
+      setReason('');
+      setResult(null);
+      setSubmittedReason('');
+      resetMutation();
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, [resetMutation]);
+
+  if (signedOut) {
+    return null;
+  }
 
   return (
     <div className="bg-background rounded-lg border p-6">
@@ -192,6 +220,7 @@ function BulkBlockTab() {
           <div className="flex items-center gap-2 pt-2">
             <Button
               onClick={() => {
+                if (signedOutRef.current) return;
                 setResult(null);
                 mutation.mutate({ ids, reason });
               }}
@@ -256,14 +285,17 @@ function RecentBlocksTab() {
   const queryClient = useQueryClient();
   const [unblockTarget, setUnblockTarget] = useState<RecentBlockRow | null>(null);
   const [showSingleUserGroups, setShowSingleUserGroups] = useState(false);
+  const [signedOut, setSignedOut] = useState(false);
+  const signedOutRef = useRef(false);
 
   const { data, isLoading, isError, error } = useQuery(
-    trpc.admin.bulkBlock.recentBlocks.queryOptions()
+    trpc.admin.bulkBlock.recentBlocks.queryOptions(undefined, { enabled: !signedOut })
   );
 
   const unblockMutation = useMutation(
     trpc.admin.bulkBlock.unblockRecentBlock.mutationOptions({
       onSuccess: result => {
+        if (signedOutRef.current) return;
         setUnblockTarget(null);
         void queryClient.invalidateQueries({
           queryKey: trpc.admin.bulkBlock.recentBlocks.queryKey(),
@@ -271,10 +303,33 @@ function RecentBlocksTab() {
         toast.success(`Unblocked ${result.updatedCount.toLocaleString()} users`);
       },
       onError: error => {
+        if (signedOutRef.current) return;
         toast.error(error.message || 'Failed to unblock users');
       },
     })
   );
+  const resetUnblockMutation = unblockMutation.reset;
+
+  useEffect(() => {
+    const onStorage = (event: StorageEvent) => {
+      if (event.storageArea && event.storageArea !== window.localStorage) return;
+      if (!isPeerSignOutNotice(event.key, event.newValue)) return;
+      signedOutRef.current = true;
+      setSignedOut(true);
+      const queryKey = trpc.admin.bulkBlock.recentBlocks.queryKey();
+      void queryClient.cancelQueries({ queryKey });
+      queryClient.removeQueries({ queryKey });
+      setUnblockTarget(null);
+      setShowSingleUserGroups(false);
+      resetUnblockMutation();
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, [queryClient, resetUnblockMutation, trpc]);
+
+  if (signedOut) {
+    return null;
+  }
 
   const allRows = data ?? [];
   const rows = showSingleUserGroups ? allRows : allRows.filter(row => row.blocked_count > 1);
@@ -407,7 +462,7 @@ function RecentBlocksTab() {
               variant="destructive"
               disabled={!unblockTarget || unblockMutation.isPending}
               onClick={() => {
-                if (!unblockTarget) return;
+                if (!unblockTarget || signedOutRef.current) return;
                 unblockMutation.mutate({
                   blocked_reason: unblockTarget.blocked_reason,
                   date: unblockTarget.date,
@@ -432,7 +487,27 @@ const DEFAULT_TAB = 'bulk-block';
 export function AbuseBulkBlock() {
   const router = useRouter();
   const searchParams = useSearchParams();
+  const trpc = useTRPC();
+  const queryClient = useQueryClient();
+  const [signedOut, setSignedOut] = useState(false);
   const activeTab = searchParams.get('tab') || DEFAULT_TAB;
+
+  useEffect(() => {
+    const onStorage = (event: StorageEvent) => {
+      if (event.storageArea && event.storageArea !== window.localStorage) return;
+      if (!isPeerSignOutNotice(event.key, event.newValue)) return;
+      setSignedOut(true);
+      const queryKey = trpc.admin.bulkBlock.recentBlocks.queryKey();
+      void queryClient.cancelQueries({ queryKey });
+      queryClient.removeQueries({ queryKey });
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, [queryClient, trpc]);
+
+  if (signedOut) {
+    return null;
+  }
 
   function setActiveTab(tab: string) {
     const params = new URLSearchParams(searchParams);

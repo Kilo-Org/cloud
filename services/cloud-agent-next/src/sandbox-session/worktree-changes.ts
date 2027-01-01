@@ -467,7 +467,10 @@ export function createWorktreeChanges(deps: WorktreeChangesDependencies) {
       if (!trigger.request?.includeChangeStates) return result;
       return {
         ...result,
-        states: result.snapshot === null ? [] : readStates(result.snapshot),
+        states:
+          result.snapshot === null
+            ? []
+            : (readProjection(result.snapshot) ?? readStates(result.snapshot)),
       };
     }
     try {
@@ -619,18 +622,16 @@ export function createWorktreeChanges(deps: WorktreeChangesDependencies) {
               }
               deps.storage.kv.put(`${WORKTREE_FILE_PREFIX}${identity}`, file);
             }
+            const states = worktreeChangeStatesFromRecords(saved, records);
             deps.storage.kv.put(WORKTREE_CHANGES_KEY, saved);
-            deps.storage.kv.put(WORKTREE_STATES_KEY, {
-              revision: saved.revision,
-              states: worktreeChangeStatesFromRecords(saved, records),
-            });
+            deps.storage.kv.put(WORKTREE_STATES_KEY, { revision: saved.revision, states });
             if (captured.recovery === undefined) deps.storage.kv.delete(WORKTREE_RECOVERY_KEY);
             else
               deps.storage.kv.put(WORKTREE_RECOVERY_KEY, {
                 revision: saved.revision,
                 recovery: captured.recovery,
               });
-            return { saved, broadcast: deps.saveSnapshotEvent?.(saved) };
+            return { saved, states, broadcast: deps.saveSnapshotEvent?.(saved) };
           });
         } finally {
           snapshotCache.invalidate(snapshotCacheKey);
@@ -638,7 +639,11 @@ export function createWorktreeChanges(deps: WorktreeChangesDependencies) {
       })();
       if (!persisted) return local({ status: 'failed', snapshot });
       persisted.broadcast?.();
-      return local({ status: 'refreshed', snapshot: persisted.saved });
+      return {
+        status: 'refreshed',
+        snapshot: persisted.saved,
+        ...(trigger.request?.includeChangeStates ? { states: persisted.states } : {}),
+      };
     } catch {
       return local({ status: 'failed', snapshot });
     }

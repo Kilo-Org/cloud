@@ -615,6 +615,35 @@ describe('saved workspace change states', () => {
     expect(kvLists() - before).toBe(1);
   });
 
+  it('returns persisted states from one prefix scan when a refresh requests change states', async () => {
+    const { manager, kvLists, kvReads, values } = fixture();
+    const beforeLists = kvLists();
+    const beforeReads = kvReads();
+
+    const result = await manager.refresh({ includeChangeStates: true });
+
+    expect(kvLists() - beforeLists).toBe(1);
+    expect(kvReads() - beforeReads).toBe(1);
+    expect(result.states).toHaveLength(2);
+    expect(values.get(WORKTREE_STATES_KEY)).toEqual({
+      revision: result.snapshot?.revision,
+      states: result.states,
+    });
+  });
+
+  it('reuses the compact state projection when a failed capture requests change states', async () => {
+    const { manager, kvLists, update } = fixture();
+    const initial = await manager.refresh({ includeChangeStates: true });
+    update([file('uncommitted')], ['bad'], true);
+    const before = kvLists();
+
+    const result = await manager.refresh({ includeChangeStates: true });
+
+    expect(result.status).toBe('failed');
+    expect(kvLists() - before).toBe(0);
+    expect(result.states).toEqual(initial.states);
+  });
+
   it('bundles an empty states array for an empty capture', async () => {
     const { manager, update } = fixture();
     update([], []);

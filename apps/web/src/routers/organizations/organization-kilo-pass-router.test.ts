@@ -429,6 +429,24 @@ describe('organization Kilo Pass router', () => {
     }
   );
 
+  it('maps a missing active seat subscription to tRPC PRECONDITION_FAILED', async () => {
+    const { OrganizationKiloPassActiveSeatSubscriptionRequiredError } =
+      await import('@/lib/kilo-pass-org/seat-subscription');
+    createCheckout.mockRejectedValue(new OrganizationKiloPassActiveSeatSubscriptionRequiredError());
+    const caller = await createCallerForUser(owner.id);
+
+    await expect(
+      caller.organizations.kiloPass.createCheckout({
+        organizationId: parent.id,
+        tier: 'tier_19',
+        allocations: [],
+      })
+    ).rejects.toMatchObject({
+      code: 'PRECONDITION_FAILED',
+      message: 'An active organization seat subscription is required',
+    });
+  });
+
   it('maps a stale plan service conflict to tRPC CONFLICT', async () => {
     updateAllocation.mockRejectedValue(new Error('STALE_PLAN_VERSION'));
     const caller = await createCallerForUser(owner.id);

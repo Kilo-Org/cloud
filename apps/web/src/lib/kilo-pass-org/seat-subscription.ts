@@ -32,6 +32,13 @@ export type KiloPassSeatPurchaseSnapshot = {
   period: { start: Date; end: Date };
 };
 
+export class OrganizationKiloPassActiveSeatSubscriptionRequiredError extends Error {
+  constructor() {
+    super('An active organization seat subscription is required');
+    this.name = 'OrganizationKiloPassActiveSeatSubscriptionRequiredError';
+  }
+}
+
 function intervalToCadence(interval: Stripe.Price.Recurring.Interval | undefined): BillingCycle {
   if (interval === 'year') return 'yearly';
   return 'monthly';

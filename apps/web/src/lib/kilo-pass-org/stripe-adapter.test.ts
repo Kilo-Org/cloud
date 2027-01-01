@@ -656,6 +656,16 @@ describe('organization Kilo Pass Stripe adapter', () => {
         allocations: [],
       })
     ).rejects.toThrow('An active organization seat subscription is required');
+    const { OrganizationKiloPassActiveSeatSubscriptionRequiredError } =
+      await import('./seat-subscription');
+    await expect(
+      createOrganizationKiloPassCheckout({
+        organizationId: 'org_1',
+        actorUserId: 'user_1',
+        tier: 'tier_19',
+        allocations: [],
+      })
+    ).rejects.toBeInstanceOf(OrganizationKiloPassActiveSeatSubscriptionRequiredError);
     expect(createPendingAgreement).not.toHaveBeenCalled();
     expect(update).not.toHaveBeenCalled();
   });

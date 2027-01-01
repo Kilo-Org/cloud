@@ -89,6 +89,7 @@ import {
 import {
   findPaidSeatItem,
   getActiveKiloPassSeatSubscription,
+  OrganizationKiloPassActiveSeatSubscriptionRequiredError,
   paidSeatItem,
   periodForItem,
   seatPurchaseSnapshot,
@@ -1013,7 +1014,7 @@ export async function createOrganizationKiloPassCheckout(input: {
   const activeSeats = await getActiveKiloPassSeatSubscription(input.organizationId, {
     bypassCache: true,
   });
-  if (!activeSeats) throw new Error('An active organization seat subscription is required');
+  if (!activeSeats) throw new OrganizationKiloPassActiveSeatSubscriptionRequiredError();
   const { stripe, subscription } = activeSeats;
   const existingPassItem = resolveOrganizationKiloPassSubscriptionItem({ subscription });
   if (existingPassItem) throw new Error('KILO_PASS_ORG_ALREADY_EXISTS');

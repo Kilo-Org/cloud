@@ -19,7 +19,7 @@ import {
   isInteractiveUserUtsGrant,
   orgPendingInteractionsGrant,
 } from '@kilocode/uts-contracts';
-import { MAX_AUTHORIZATION_LENGTH } from '@kilocode/verify';
+import { FEED_REFRESH_AFTER_MS, MAX_AUTHORIZATION_LENGTH } from '@kilocode/verify';
 import {
   createUtsUserGate,
   userBearerFamily,
@@ -65,6 +65,32 @@ import {
   withInteractiveSessionSso,
   type InteractiveSessionSso,
 } from '../interactive-session-sso.js';
+import {
+  authCacheKey,
+  createSingleFlightTtlCache,
+  sortedUniqueAmrOrNull,
+} from './auth-lookup-cache.js';
+
+const AUTH_LOOKUP_CACHE_MAX_ENTRIES = 1024;
+type KiloUserAccount = Awaited<ReturnType<typeof findKiloUserPepper>>;
+
+const scopedAdmissionAccountCache = createSingleFlightTtlCache<KiloUserAccount>({
+  maxEntries: AUTH_LOOKUP_CACHE_MAX_ENTRIES,
+  ttlMs: FEED_REFRESH_AFTER_MS,
+  shouldCache: account => account !== null && account !== undefined && !account.blocked,
+});
+
+const scopedAdmissionSsoCache = createSingleFlightTtlCache<boolean>({
+  maxEntries: AUTH_LOOKUP_CACHE_MAX_ENTRIES,
+  ttlMs: FEED_REFRESH_AFTER_MS,
+  shouldCache: admitted => admitted === true,
+});
+
+/** Drops every positive scoped-admission decision cached in this isolate. */
+export function clearScopedAdmissionCaches() {
+  scopedAdmissionAccountCache.clear();
+  scopedAdmissionSsoCache.clear();
+}
 
 function operationRoute(scope: string, org: 'forbidden' | 'required'): UtsUserRoute {
   return { scope, requiresSession: true, org };
@@ -373,14 +399,22 @@ async function organizationSsoRefusal(
   procedure: string | undefined
 ): Promise<Response | null> {
   if (organizationId === null || !isInteractiveUserUtsGrant(claims)) return null;
+  const connectionString = c.env.HYPERDRIVE.connectionString;
+  const proof = interactiveOrganizationSsoProof(claims);
+  const key = authCacheKey([
+    connectionString,
+    organizationId.toLowerCase(),
+    sortedUniqueAmrOrNull(proof.amr),
+    proof.tokenOrganizationId ?? null,
+    proof.ssoOrganizationId ?? null,
+  ]);
   let admitted: boolean;
   try {
-    admitted = await admitsInteractiveOrganizationCredential(
-      interactiveOrganizationSsoDb(c.env.HYPERDRIVE.connectionString),
-      {
+    admitted = await scopedAdmissionSsoCache.getOrLoad(key, () =>
+      admitsInteractiveOrganizationCredential(interactiveOrganizationSsoDb(connectionString), {
         organizationId,
-        ...interactiveOrganizationSsoProof(claims),
-      }
+        ...proof,
+      })
     );
   } catch {
     return ssoRefusal(503, 'Authentication is temporarily unavailable', procedure);
@@ -872,8 +906,11 @@ async function admitScopedRoute(
   const deferListPreviewServicesSso = plan.deferListPreviewServicesSso === true && org === null;
   // Both lookups start together, but the account answer is awaited first so a refused account
   // returns without waiting for a slow SSO policy read.
+  const connectionString = c.env.HYPERDRIVE.connectionString;
   const accountLookup = beginLookup(() =>
-    findKiloUserPepper(c.env.HYPERDRIVE.connectionString, userId)
+    scopedAdmissionAccountCache.getOrLoad(authCacheKey([connectionString, userId]), () =>
+      findKiloUserPepper(connectionString, userId)
+    )
   );
   const ssoLookup =
     ssoOrganizationId !== null &&

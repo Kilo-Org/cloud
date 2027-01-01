@@ -5,6 +5,6 @@ export default defineConfig({
     name: 'checkers',
     globals: true,
     environment: 'node',
-    include: ['scripts/check-duplication.test.ts'],
+    include: ['scripts/check-duplication.test.ts', 'scripts/duplication-budget.test.ts'],
   },
 });

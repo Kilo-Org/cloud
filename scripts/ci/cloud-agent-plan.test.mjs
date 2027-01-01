@@ -1672,6 +1672,86 @@ test('the workers vitest config honors the per-lane cache suffix', () => {
   assert.match(config, /cacheDir: lanedCacheDir/);
 });
 
+test('production duplication budget runs in the checkers suite, not the unit suite', () => {
+  const probe = [
+    `const [unit, checkers] = await Promise.all([`,
+    `  import(${JSON.stringify(new URL('../../services/cloud-agent-next/vitest.config.ts', import.meta.url).href)}),`,
+    `  import(${JSON.stringify(new URL('../../services/cloud-agent-next/vitest.checkers.config.ts', import.meta.url).href)}),`,
+    `]);`,
+    `console.log(JSON.stringify({`,
+    `  unit: { include: unit.default.test.include, exclude: unit.default.test.exclude },`,
+    `  checkers: { include: checkers.default.test.include },`,
+    `}));`,
+  ].join('\n');
+  const result = spawnSync(
+    process.execPath,
+    ['--import', 'tsx', '--input-type=module', '-e', probe],
+    {
+      cwd: fileURLToPath(new URL('../..', import.meta.url)),
+      encoding: 'utf8',
+      timeout: 60000,
+    }
+  );
+  assert.equal(result.status, 0, result.stderr);
+  const configs = JSON.parse(result.stdout);
+  const budgetTest = 'scripts/duplication-budget.test.ts';
+  assert.ok(configs.unit.exclude.includes(budgetTest), 'unit suite excludes the budget scan');
+  assert.ok(
+    configs.checkers.include.includes(budgetTest),
+    'checkers suite includes the budget scan'
+  );
+});
+
+test('targeted unit runner routes the duplication budget scan to checkers', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'cloud-agent-duplication-routing-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const bin = join(dir, 'bin');
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(
+    join(bin, 'pnpm'),
+    ['#!/bin/sh', 'printf \'%s\\n\' "$*" >> "$STUB_DIR/pnpm.log"', 'exit 0', ''].join('\n')
+  );
+  chmodSync(join(bin, 'pnpm'), 0o755);
+  const script = fileURLToPath(new URL('./run-cloud-agent-parts.sh', import.meta.url));
+  const repoRoot = fileURLToPath(new URL('../..', import.meta.url));
+  const result = spawnSync('bash', [script], {
+    cwd: repoRoot,
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      PATH: `${bin}:${process.env.PATH}`,
+      ROW: 'unit-targeted',
+      TARGETED_FILES: JSON.stringify([
+        'services/cloud-agent-next/scripts/check-duplication.test.ts',
+        'services/cloud-agent-next/scripts/duplication-budget.test.ts',
+        'services/cloud-agent-next/test/unit/fake-llm-server.test.ts',
+      ]),
+      TARGETED_FROM_TEST_ONLY: 'false',
+      CLOUD_AGENT_LANES_ACTIVE: 'false',
+      GITHUB_STEP_SUMMARY: join(dir, 'summary.md'),
+      STUB_DIR: dir,
+    },
+    timeout: 60000,
+  });
+  assert.equal(result.status, 0, result.stderr);
+  const calls = readFileSync(join(dir, 'pnpm.log'), 'utf8').trim().split('\n');
+  assert.ok(
+    calls.includes('--filter cloud-agent-next test:checkers'),
+    'targeted checkers run once'
+  );
+  assert.ok(
+    calls.includes('--filter cloud-agent-next test test/unit/fake-llm-server.test.ts'),
+    'ordinary unit tests still run directly'
+  );
+  assert.ok(
+    !calls.some(
+      call =>
+        call.includes('check-duplication.test.ts') || call.includes('duplication-budget.test.ts')
+    ),
+    'checker tests are not passed to the unit runner'
+  );
+});
+
 test('laned runner runs both lanes at once with separate caches and scratch dirs', async t => {
   const f = lanedRunnerFixture(t);
   const result = spawnSync('bash', [f.script], {

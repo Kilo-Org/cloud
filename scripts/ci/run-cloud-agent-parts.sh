@@ -131,7 +131,8 @@ run_unit_part() {
     for f in "${files[@]}"; do
       if [ ! -f "services/cloud-agent-next/$f" ]; then
         missing+=("$f")
-      elif [ "$f" = "scripts/check-duplication.test.ts" ]; then
+      elif [ "$f" = "scripts/check-duplication.test.ts" ] ||
+        [ "$f" = "scripts/duplication-budget.test.ts" ]; then
         checkers=true
       else
         existing+=("$f")

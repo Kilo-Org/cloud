@@ -634,13 +634,14 @@ const waitForNavigationOrFallback = async (
  * Echo a short preview of an invalid script return value so the caller can
  * see what the script actually produced, plus the two valid shapes.
  */
-const invalidValueError = (value: unknown, dryRun: boolean): string => {
+const invalidValueError = (value: unknown, dryRun: boolean, url: string): string => {
   let preview = '';
   try {
     preview = JSON.stringify(value) ?? String(value);
   } catch {
     preview = String(value);
   }
+  preview = shortenUrlInMessage(preview, url);
   if (preview.length > 200) {
     preview = `${preview.slice(0, 200)}…`;
   }
@@ -932,7 +933,7 @@ export const runWorkflow = async (
       const envelope = scriptEnvelopeSchema.safeParse(evalResult.value);
       if (!envelope.success) {
         return {
-          error: shortenUrlInMessage(invalidValueError(evalResult.value, dryRun), url),
+          error: invalidValueError(evalResult.value, dryRun, url),
           ok: false,
           pageUrl: sanitizeTabContextUrl(url),
         };
@@ -981,7 +982,7 @@ export const runWorkflow = async (
         }
 
         return {
-          error: shortenUrlInMessage(invalidValueError(envelope.data.value, dryRun), url),
+          error: invalidValueError(envelope.data.value, dryRun, url),
           ok: false,
           pageUrl: sanitizeTabContextUrl(url),
         };
@@ -1025,7 +1026,7 @@ export const runWorkflow = async (
 
       // Anything else is invalid.
       return {
-        error: shortenUrlInMessage(invalidValueError(innerValue, dryRun), url),
+        error: invalidValueError(innerValue, dryRun, url),
         ok: false,
         pageUrl: sanitizeTabContextUrl(url),
       };

@@ -670,6 +670,71 @@ describe('runWorkflow function', () => {
     });
   });
 
+  it('shortens a long page URL inside an invalid script envelope preview before truncating', async () => {
+    const workflow = await buildApprovedWorkflow();
+    const pageUrl = `https://shop.example.com/page?token=${'abcdefghij'.repeat(25)}`;
+    const deps = createDeps({
+      evalResponses: [{ ok: true, value: { ok: 'yes', url: pageUrl } }],
+      tabUrls: [pageUrl],
+    });
+
+    const result = await runWorkflow(deps, { tabId: 1, workflow });
+    expect(result).toStrictEqual({
+      error:
+        'Workflow script returned an invalid value: {"ok":"yes","url":"https://shop.example.com/page"}. Return { done: true, result } to finish, or { navigate: "<url>", state: { … } } to continue on another page.',
+      ok: false,
+      pageUrl: 'https://shop.example.com/page',
+    });
+  });
+
+  it('shortens a long page URL inside an invalid envelope value preview before truncating', async () => {
+    const workflow = await buildApprovedWorkflow();
+    const pageUrl = `https://shop.example.com/page?token=${'abcdefghij'.repeat(25)}`;
+    const deps = createDeps({
+      evalResponses: [
+        {
+          ok: true,
+          value: { dryRunActions: [], ok: true, value: pageUrl },
+        },
+      ],
+      tabUrls: [pageUrl],
+    });
+
+    const result = await runWorkflow(deps, { tabId: 1, workflow });
+    expect(result).toStrictEqual({
+      error:
+        'Workflow script returned an invalid value: "https://shop.example.com/page". Return { done: true, result } to finish, or { navigate: "<url>", state: { … } } to continue on another page.',
+      ok: false,
+      pageUrl: 'https://shop.example.com/page',
+    });
+  });
+
+  it('shortens a long page URL inside a non-navigation inner value preview before truncating', async () => {
+    const workflow = await buildApprovedWorkflow();
+    const pageUrl = `https://shop.example.com/page?token=${'abcdefghij'.repeat(25)}`;
+    const deps = createDeps({
+      evalResponses: [
+        {
+          ok: true,
+          value: {
+            dryRunActions: [],
+            ok: true,
+            value: { navigate: '', url: pageUrl },
+          },
+        },
+      ],
+      tabUrls: [pageUrl],
+    });
+
+    const result = await runWorkflow(deps, { tabId: 1, workflow });
+    expect(result).toStrictEqual({
+      error:
+        'Workflow script returned an invalid value: {"navigate":"","url":"https://shop.example.com/page"}. Return { done: true, result } to finish, or { navigate: "<url>", state: { … } } to continue on another page.',
+      ok: false,
+      pageUrl: 'https://shop.example.com/page',
+    });
+  });
+
   it('leaves an error message unchanged when the URL has no query or fragment', async () => {
     const workflow = await buildApprovedWorkflow();
     const base = createDeps({

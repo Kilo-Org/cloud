@@ -397,6 +397,34 @@ describe('managed-compute billing policy cache', () => {
     }
   });
 
+  it('keeps a fresher concurrent success when another lookup for the same key fails', async () => {
+    let rejectFirst!: (error: Error) => void;
+    let resolveSecond!: (admission: { policy: 'charged'; admitted: true }) => void;
+    billingPolicyForOwner
+      .mockImplementationOnce(
+        () =>
+          new Promise((_, reject) => {
+            rejectFirst = reject;
+          })
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise(resolve => {
+            resolveSecond = resolve;
+          })
+      );
+    const first = environmentBuildTargetPolicy(env, principal('user-cache-race'), standard3);
+    const second = environmentBuildTargetPolicy(env, principal('user-cache-race'), standard3);
+    resolveSecond({ policy: 'charged', admitted: true });
+    await expect(second).resolves.toEqual({ policy: 'charged', admitted: true });
+    rejectFirst(new Error('meter unavailable'));
+    await expect(first).resolves.toBeNull();
+    await expect(
+      environmentBuildTargetPolicy(env, principal('user-cache-race'), standard3)
+    ).resolves.toEqual({ policy: 'charged', admitted: true });
+    expect(billingPolicyForOwner).toHaveBeenCalledTimes(2);
+  });
+
   it('retries immediately after a failed lookup', async () => {
     billingPolicyForOwner
       .mockRejectedValueOnce(new Error('meter unavailable'))

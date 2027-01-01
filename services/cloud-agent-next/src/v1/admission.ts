@@ -82,7 +82,8 @@ export function clearBillingPolicyCache(): void {
 
 /**
  * Resolves one payer's managed-compute billing policy, caching resolved admissions briefly.
- * A failed lookup is never cached and evicts any stale entry so an outage stays retryable.
+ * A stale entry is dropped before a lookup so an outage stays retryable without a failed lookup
+ * evicting a fresher concurrent success.
  * Returns a cached admission synchronously so hot checks avoid an extra async hop; a miss
  * falls through to the async lookup.
  */
@@ -105,26 +106,24 @@ async function loadBillingPolicyForOwner(
   service: string,
   key: string
 ): Promise<BillingPolicyAdmission> {
-  try {
-    const admission = await billingPolicyForOwner(
-      env,
-      {
-        userId: principal.userId,
-        ...(principal.orgId === null ? {} : { orgId: principal.orgId }),
-      },
-      service
-    );
-    billingPolicyCache.delete(key);
-    if (billingPolicyCache.size >= BILLING_POLICY_CACHE_LIMIT) {
-      const oldest = billingPolicyCache.keys().next();
-      if (!oldest.done) billingPolicyCache.delete(oldest.value);
-    }
-    billingPolicyCache.set(key, { admission, at: Date.now() });
-    return admission;
-  } catch (error) {
-    billingPolicyCache.delete(key);
-    throw error;
+  // Drop any expired entry before awaiting so a failed load cannot evict a fresher
+  // concurrent success that stores the same key while this lookup is in flight.
+  billingPolicyCache.delete(key);
+  const admission = await billingPolicyForOwner(
+    env,
+    {
+      userId: principal.userId,
+      ...(principal.orgId === null ? {} : { orgId: principal.orgId }),
+    },
+    service
+  );
+  billingPolicyCache.delete(key);
+  if (billingPolicyCache.size >= BILLING_POLICY_CACHE_LIMIT) {
+    const oldest = billingPolicyCache.keys().next();
+    if (!oldest.done) billingPolicyCache.delete(oldest.value);
   }
+  billingPolicyCache.set(key, { admission, at: Date.now() });
+  return admission;
 }
 
 function logRefusal(

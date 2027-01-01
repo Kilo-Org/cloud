@@ -6,18 +6,6 @@ import { z } from 'zod';
  * rejected by comparing attempts instead of mutating shared booleans.
  */
 
-export type LocalAgentHostMissingReason = 'not_installed' | 'permission_denied';
-
-export type LocalAgentConnectionState =
-  | { kind: 'off' }
-  | { kind: 'connecting'; attempt: number }
-  | { kind: 'handshaking'; attempt: number }
-  | { kind: 'connected'; attempt: number }
-  | { kind: 'backoff'; attempt: number; until: number }
-  | { kind: 'host_missing'; reason: LocalAgentHostMissingReason };
-
-export const INITIAL_LOCAL_AGENT_CONNECTION_STATE: LocalAgentConnectionState = { kind: 'off' };
-
 export const connectionStateSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('off') }),
   z.object({ attempt: z.number().int().nonnegative(), kind: z.literal('connecting') }),
@@ -33,6 +21,15 @@ export const connectionStateSchema = z.discriminatedUnion('kind', [
     reason: z.enum(['not_installed', 'permission_denied']),
   }),
 ]);
+
+export type LocalAgentConnectionState = z.infer<typeof connectionStateSchema>;
+
+export type LocalAgentHostMissingReason = Extract<
+  LocalAgentConnectionState,
+  { kind: 'host_missing' }
+>['reason'];
+
+export const INITIAL_LOCAL_AGENT_CONNECTION_STATE: LocalAgentConnectionState = { kind: 'off' };
 
 export const isLiveConnectionState = (state: LocalAgentConnectionState): boolean =>
   state.kind === 'connecting' || state.kind === 'handshaking' || state.kind === 'connected';

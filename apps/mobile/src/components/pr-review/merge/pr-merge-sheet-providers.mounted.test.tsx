@@ -1,7 +1,15 @@
 import './pr-merge-sheet.test-mocks';
-import { describe, expect, it, vi } from 'vitest';
+import { createRef } from 'react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { type ProviderPrMergeState } from '@kilocode/app-shared/provider-review';
-import { type ProviderPrRef, providerPrRefKey } from '@/lib/pr-review/provider-pr-ref';
+import { act, type ReactTestRenderer, TestRenderer } from '@/test/renderer';
+import {
+  type ProviderPrRef,
+  providerPrRefKey,
+  type ProviderPrScope,
+  ProviderPrScopeProvider,
+} from '@/lib/pr-review/provider-pr-ref';
+import { PrMergeSheet } from './pr-merge-sheet';
 import {
   baseProps,
   button,
@@ -10,16 +18,16 @@ import {
   edit,
   hosts,
   input,
-  mount,
   press,
   seedDraft,
+  type SheetProps,
   state,
   storedDraft,
   submit,
   visibleText,
 } from './pr-merge-sheet.test-support';
 
-const gitlab: ProviderPrRef = { platform: 'gitlab', projectPath: 'octocat/hello', mrIid: 1 };
+const gitlab = { platform: 'gitlab' as const, projectPath: 'octocat/hello', mrIid: 1 };
 const bitbucket: ProviderPrRef = {
   platform: 'bitbucket',
   workspace: 'acme',
@@ -33,13 +41,74 @@ const allowed: ProviderPrMergeState = {
   conflicts: false,
   blockedReasons: [],
 };
+const gitlabWebUrl = 'https://gitlab.example.com/octocat/hello/-/merge_requests/1';
+const mountedScoped = new Set<ReactTestRenderer>();
+
+afterEach(async () => {
+  await act(() => {
+    for (const renderer of mountedScoped) {
+      renderer.unmount();
+    }
+  });
+  mountedScoped.clear();
+});
+
+async function mountScoped(props: Partial<SheetProps> = {}, scope?: ProviderPrScope | null) {
+  const effectiveScope =
+    scope === undefined ? { ref: props.prRef ?? gitlab, organizationId: null } : scope;
+  const instance = createRef<ReactTestRenderer>();
+  act(() => {
+    const sheet = <PrMergeSheet {...baseProps} {...props} />;
+    instance.current = TestRenderer.create(
+      effectiveScope ? (
+        <ProviderPrScopeProvider value={effectiveScope}>{sheet}</ProviderPrScopeProvider>
+      ) : (
+        sheet
+      )
+    );
+  });
+  const renderer = instance.current;
+  if (!renderer) {
+    throw new Error('Scoped merge sheet did not mount');
+  }
+  mountedScoped.add(renderer);
+  await act(async () => {
+    await Promise.resolve();
+  });
+  return renderer;
+}
+
+async function unmountScoped(renderer: ReactTestRenderer) {
+  await act(() => {
+    renderer.unmount();
+  });
+  mountedScoped.delete(renderer);
+}
+
+function gitlabDraftKey(origin: string, organizationId: string | null) {
+  return `${draftKey}@${providerPrRefKey({ ...gitlab, instanceHint: origin })}@${JSON.stringify(['org', organizationId])}`;
+}
+
+function bitbucketDraftKey(organizationId: string | null) {
+  return `${draftKey}@${providerPrRefKey(bitbucket)}@${JSON.stringify(['org', organizationId])}`;
+}
+
+function flushBackground() {
+  for (const listener of state.backgroundListeners) {
+    listener('background');
+  }
+}
 
 describe('PrMergeSheet provider behavior', () => {
   it('submits the edited GitLab title and message with the head fence and squash choice', async () => {
-    const key = `${draftKey}@${providerPrRefKey(gitlab)}`;
+    const key = gitlabDraftKey('gitlab.example.com', null);
     seedDraft('u1', key, { title: 'GitLab saved title', message: 'GitLab saved message' });
     seedDraft('u1', draftKey, { title: 'GitHub saved title', message: 'GitHub saved message' });
-    const renderer = await mount({ prRef: gitlab, mergeState: allowed });
+    const renderer = await mountScoped({
+      prRef: gitlab,
+      serverWebUrl: gitlabWebUrl,
+      mergeState: allowed,
+    });
     expect(input(renderer, 'Commit title').props.defaultValue).toBe('GitLab saved title');
     await edit(renderer, 'Commit title', '  GitLab edit  ');
     await edit(renderer, 'Commit message', '  GitLab message  ');
@@ -60,7 +129,7 @@ describe('PrMergeSheet provider behavior', () => {
   });
 
   it('offers only Bitbucket merge and sends a message without an invisible title', async () => {
-    const renderer = await mount({ prRef: bitbucket, mergeState: allowed });
+    const renderer = await mountScoped({ prRef: bitbucket, mergeState: allowed });
     expect(hosts(renderer, 'TextInput').map(node => node.props.accessibilityLabel)).toEqual([
       'Commit message',
     ]);
@@ -81,7 +150,7 @@ describe('PrMergeSheet provider behavior', () => {
   });
 
   it('offers GitLab merge and squash without rebase and falls back to the first allowed method', async () => {
-    const renderer = await mount({
+    const renderer = await mountScoped({
       prRef: gitlab,
       mergeState: allowed,
       initialMethod: 'rebase',
@@ -106,7 +175,7 @@ describe('PrMergeSheet provider behavior', () => {
   });
 
   it('replaces a blocked form with restrictions and keeps Discard available', async () => {
-    const renderer = await mount({
+    const renderer = await mountScoped({
       prRef: gitlab,
       mergeState: {
         ...allowed,
@@ -139,7 +208,7 @@ describe('PrMergeSheet provider behavior', () => {
   });
 
   it('shows restrictions without disconnecting an allowed form CTA', async () => {
-    const renderer = await mount({
+    const renderer = await mountScoped({
       prRef: gitlab,
       mergeState: { ...allowed, approvalsRequired: 2 },
     });
@@ -150,10 +219,11 @@ describe('PrMergeSheet provider behavior', () => {
   });
 
   it('arms GitLab auto-merge from the mounted CTA without sending form values', async () => {
-    const key = `${draftKey}@${providerPrRefKey(gitlab)}`;
+    const key = gitlabDraftKey('gitlab.example.com', null);
     seedDraft('u1', key, { title: 'Saved title', message: 'Saved message' });
-    const renderer = await mount({
+    const renderer = await mountScoped({
       prRef: gitlab,
+      serverWebUrl: gitlabWebUrl,
       mode: 'enable-auto-merge',
       mergeState: { ...allowed, approvalsRequired: 2 },
       autoMergeCapability: { supported: true, reason: '' },
@@ -175,7 +245,7 @@ describe('PrMergeSheet provider behavior', () => {
 
   it('withholds the merge form when a provider arm carries no merge state', async () => {
     const retry = vi.fn<() => void>();
-    const renderer = await mount({
+    const renderer = await mountScoped({
       prRef: gitlab,
       mergeState: null,
       mergeStateRetry: { retry, isRetrying: false },
@@ -193,7 +263,7 @@ describe('PrMergeSheet provider behavior', () => {
   });
 
   it('reports the merge-state read as busy on the retry control', async () => {
-    const renderer = await mount({
+    const renderer = await mountScoped({
       prRef: gitlab,
       mergeState: null,
       mergeStateRetry: { retry: vi.fn<() => void>(), isRetrying: true },
@@ -207,7 +277,7 @@ describe('PrMergeSheet provider behavior', () => {
   });
 
   it('renders no retry control for an allowed provider merge state', async () => {
-    const renderer = await mount({ prRef: gitlab, mergeState: allowed });
+    const renderer = await mountScoped({ prRef: gitlab, mergeState: allowed });
     expect(input(renderer, 'Commit title')).toBeDefined();
     expect(visibleText(renderer)).not.toContain("Couldn't determine mergeability.");
     expect(
@@ -218,7 +288,7 @@ describe('PrMergeSheet provider behavior', () => {
   });
 
   it('withholds the auto-merge action when a provider arm carries no merge state', async () => {
-    const renderer = await mount({
+    const renderer = await mountScoped({
       prRef: gitlab,
       mode: 'enable-auto-merge',
       autoMergeCapability: { supported: true, reason: '' },
@@ -230,7 +300,7 @@ describe('PrMergeSheet provider behavior', () => {
 
   it('explains unsupported Bitbucket auto-merge without a submission action', async () => {
     const reason = 'Bitbucket Cloud does not expose auto-merge in its API';
-    const renderer = await mount({
+    const renderer = await mountScoped({
       prRef: bitbucket,
       mode: 'enable-auto-merge',
       mergeState: allowed,
@@ -242,5 +312,149 @@ describe('PrMergeSheet provider behavior', () => {
       'Discard',
     ]);
     expect(state.autoMerge.mutateAsync).not.toHaveBeenCalled();
+  });
+
+  it('isolates GitLab merge drafts across organizations', async () => {
+    const orgOneKey = gitlabDraftKey('gitlab.example.com', 'org-1');
+    const orgTwoKey = gitlabDraftKey('gitlab.example.com', 'org-2');
+    const first = await mountScoped(
+      { prRef: gitlab, serverWebUrl: gitlabWebUrl, mergeState: allowed },
+      { ref: gitlab, organizationId: 'org-1' }
+    );
+    await edit(first, 'Commit title', 'Org one title');
+    await act(() => {
+      flushBackground();
+    });
+    await unmountScoped(first);
+    expect(storedDraft('u1', orgOneKey)).toEqual({ title: 'Org one title' });
+    expect(storedDraft('u1', orgTwoKey)).toBeNull();
+
+    const second = await mountScoped(
+      { prRef: gitlab, serverWebUrl: gitlabWebUrl, mergeState: allowed },
+      { ref: gitlab, organizationId: 'org-2' }
+    );
+    expect(input(second, 'Commit title').props.defaultValue).not.toBe('Org one title');
+  });
+
+  it('isolates unhinted GitLab drafts by the server-resolved instance origin', async () => {
+    const instanceA = 'https://gitlab.example.com/octocat/hello/-/merge_requests/1';
+    const instanceB = 'https://gitlab.other.example/octocat/hello/-/merge_requests/1';
+    const aKey = gitlabDraftKey('gitlab.example.com', null);
+    const bKey = gitlabDraftKey('gitlab.other.example', null);
+    const first = await mountScoped({
+      prRef: gitlab,
+      serverWebUrl: instanceA,
+      mergeState: allowed,
+    });
+    await edit(first, 'Commit title', 'Instance A title');
+    await act(() => {
+      flushBackground();
+    });
+    await unmountScoped(first);
+    expect(storedDraft('u1', aKey)).toEqual({ title: 'Instance A title' });
+
+    const second = await mountScoped({
+      prRef: gitlab,
+      serverWebUrl: instanceB,
+      mergeState: allowed,
+    });
+    expect(input(second, 'Commit title').props.defaultValue).not.toBe('Instance A title');
+    await edit(second, 'Commit title', 'Instance B title');
+    await act(() => {
+      flushBackground();
+    });
+    await unmountScoped(second);
+    expect(storedDraft('u1', bKey)).toEqual({ title: 'Instance B title' });
+    expect(storedDraft('u1', aKey)).toEqual({ title: 'Instance A title' });
+  });
+
+  it('prefers the server-resolved origin over an instance hint', async () => {
+    const hinted: ProviderPrRef = {
+      platform: 'gitlab',
+      projectPath: 'octocat/hello',
+      mrIid: 1,
+      instanceHint: 'https://old.example.com',
+    };
+    seedDraft('u1', gitlabDraftKey('gitlab.example.com', null), { title: 'Server origin title' });
+    const renderer = await mountScoped({
+      prRef: hinted,
+      serverWebUrl: gitlabWebUrl,
+      mergeState: allowed,
+    });
+    expect(input(renderer, 'Commit title').props.defaultValue).toBe('Server origin title');
+  });
+
+  it('does not restore pre-scope provider merge drafts', async () => {
+    const hinted: ProviderPrRef = {
+      platform: 'gitlab',
+      projectPath: 'octocat/hello',
+      mrIid: 1,
+      instanceHint: 'https://gitlab.example.com',
+    };
+    seedDraft('u1', `${draftKey}@${providerPrRefKey(hinted)}`, {
+      title: 'Pre-scope title',
+      message: 'Pre-scope message',
+    });
+    const renderer = await mountScoped({
+      prRef: hinted,
+      serverWebUrl: gitlabWebUrl,
+      mergeState: allowed,
+    });
+    expect(input(renderer, 'Commit title').props.defaultValue).not.toBe('Pre-scope title');
+  });
+
+  it('fails closed when a provider merge sheet has no live scope', async () => {
+    const hinted: ProviderPrRef = {
+      platform: 'gitlab',
+      projectPath: 'octocat/hello',
+      mrIid: 1,
+      instanceHint: 'gitlab.example.com',
+    };
+    const legacyKey = `${draftKey}@${providerPrRefKey(hinted)}`;
+    seedDraft('u1', legacyKey, { title: 'Legacy draft' });
+    const renderer = await mountScoped(
+      { prRef: hinted, serverWebUrl: gitlabWebUrl, mergeState: allowed },
+      null
+    );
+    expect(input(renderer, 'Commit title').props.defaultValue).not.toBe('Legacy draft');
+    await edit(renderer, 'Commit title', 'In-memory title');
+    await act(() => {
+      flushBackground();
+    });
+    await unmountScoped(renderer);
+    expect(storedDraft('u1', legacyKey)).toEqual({ title: 'Legacy draft' });
+  });
+
+  it('fails closed when a GitLab merge sheet has no resolvable instance origin', async () => {
+    const legacyKey = `${draftKey}@${providerPrRefKey(gitlab)}`;
+    seedDraft('u1', legacyKey, { title: 'Unattributed draft' });
+    const renderer = await mountScoped({ prRef: gitlab, serverWebUrl: null, mergeState: allowed });
+    expect(input(renderer, 'Commit title').props.defaultValue).not.toBe('Unattributed draft');
+    await edit(renderer, 'Commit title', 'Typed title');
+    await act(() => {
+      flushBackground();
+    });
+    await unmountScoped(renderer);
+    expect(storedDraft('u1', legacyKey)).toEqual({ title: 'Unattributed draft' });
+  });
+
+  it('isolates Bitbucket merge drafts across organizations', async () => {
+    const orgOneKey = bitbucketDraftKey('org-1');
+    const first = await mountScoped(
+      { prRef: bitbucket, mergeState: allowed },
+      { ref: bitbucket, organizationId: 'org-1' }
+    );
+    await edit(first, 'Commit message', 'Org one message');
+    await act(() => {
+      flushBackground();
+    });
+    await unmountScoped(first);
+    expect(storedDraft('u1', orgOneKey)).toEqual({ message: 'Org one message' });
+
+    const second = await mountScoped(
+      { prRef: bitbucket, mergeState: allowed },
+      { ref: bitbucket, organizationId: 'org-2' }
+    );
+    expect(input(second, 'Commit message').props.defaultValue).not.toBe('Org one message');
   });
 });

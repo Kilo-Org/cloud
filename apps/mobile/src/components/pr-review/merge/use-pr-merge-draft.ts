@@ -1,6 +1,6 @@
 import { useCallback, useMemo, useRef, useState } from 'react';
 
-import { providerPrScopedKey } from '@kilocode/app-shared/provider-review';
+import { gitlabInstanceOrigin, providerPrScopedKey } from '@kilocode/app-shared/provider-review';
 
 import { useCurrentUserId } from '@/lib/hooks/use-current-user-id';
 import { clearDraft, prMergeDraftKey, saveDraft } from '@/lib/persist/drafts';
@@ -15,7 +15,12 @@ import {
   type AllowedMergeMethod,
   isAllowedMergeMethod,
 } from '@/lib/pr-review/merge/merge-blocked-reasons';
-import { type ProviderPrRef } from '@/lib/pr-review/provider-pr-ref';
+import {
+  type ProviderPrRef,
+  type ProviderPrScope,
+  providerPrWebUrl,
+  useProviderPrScopeOrNull,
+} from '@/lib/pr-review/provider-pr-ref';
 
 // The native inputs stay uncontrolled; writing their refs also schedules persistence.
 function savingRef<T>(target: { current: T }, onWrite: () => void) {
@@ -31,6 +36,48 @@ function savingRef<T>(target: { current: T }, onWrite: () => void) {
   });
 }
 
+type MergeDraftTarget = Readonly<{
+  /** `undefined` disables durable load/save/flush/clear for an unattributable draft. */
+  draftUserId: string | undefined;
+  mergeDraftKey: string;
+}>;
+
+function resolveMergeDraftTarget({
+  userId,
+  prRef,
+  scope,
+  serverWebUrl,
+  positionDraftKey,
+}: Readonly<{
+  userId: string | undefined;
+  prRef: ProviderPrRef | undefined;
+  scope: ProviderPrScope | null;
+  serverWebUrl: string | null | undefined;
+  positionDraftKey: string;
+}>): MergeDraftTarget {
+  if (!prRef || prRef.platform === 'github') {
+    return { draftUserId: userId, mergeDraftKey: positionDraftKey };
+  }
+  const unscopedProviderKey = providerPrScopedKey(prRef, positionDraftKey);
+  if (!scope) {
+    return { draftUserId: undefined, mergeDraftKey: unscopedProviderKey };
+  }
+  let scopedRef: ProviderPrRef = prRef;
+  if (prRef.platform === 'gitlab') {
+    const validatedWebUrl = providerPrWebUrl({ ref: prRef, serverWebUrl: serverWebUrl ?? null });
+    const origin = gitlabInstanceOrigin(validatedWebUrl ?? prRef.instanceHint);
+    if (!origin) {
+      return { draftUserId: undefined, mergeDraftKey: unscopedProviderKey };
+    }
+    scopedRef = { ...prRef, instanceHint: origin };
+  }
+  const organizationSuffix = JSON.stringify(['org', scope.organizationId]);
+  return {
+    draftUserId: userId,
+    mergeDraftKey: `${providerPrScopedKey(scopedRef, positionDraftKey)}@${organizationSuffix}`,
+  };
+}
+
 export function usePrMergeDraft({
   owner,
   repoName,
@@ -38,6 +85,7 @@ export function usePrMergeDraft({
   title,
   bodyMarkdown,
   prRef,
+  serverWebUrl,
   allowedMethods,
   fallbackMethod,
 }: Readonly<{
@@ -47,6 +95,7 @@ export function usePrMergeDraft({
   title: string;
   bodyMarkdown: string | null;
   prRef?: ProviderPrRef;
+  serverWebUrl?: string | null;
   allowedMethods: AllowedMergeMethod[];
   fallbackMethod: AllowedMergeMethod;
 }>) {
@@ -56,10 +105,17 @@ export function usePrMergeDraft({
   // The save reads the ref, so a write never waits for the next render.
   const methodRef = useRef<AllowedMergeMethod>(fallbackMethod);
   const { userId, isLoading: isIdentityLoading } = useCurrentUserId();
+  const scope = useProviderPrScopeOrNull();
   const positionDraftKey = prMergeDraftKey(owner, repoName, number);
-  const mergeDraftKey = providerPrScopedKey(prRef, positionDraftKey);
-  const draft = useFencedDraftLoad<MergeDraft>({
+  const { draftUserId, mergeDraftKey } = resolveMergeDraftTarget({
     userId,
+    prRef,
+    scope,
+    serverWebUrl,
+    positionDraftKey,
+  });
+  const draft = useFencedDraftLoad<MergeDraft>({
+    userId: draftUserId,
     isIdentityLoading,
     entityKey: mergeDraftKey,
     validate: isMergeDraft,
@@ -94,15 +150,15 @@ export function usePrMergeDraft({
   }
 
   const saveMergeDraft = useCallback(() => {
-    if (userId) {
+    if (draftUserId) {
       const authored = authoredRef.current;
-      saveDraft(userId, mergeDraftKey, {
+      saveDraft(draftUserId, mergeDraftKey, {
         ...(authored.title ? { title: titleRef.current } : {}),
         ...(authored.message ? { message: messageRef.current } : {}),
         ...(authored.method ? { method: methodRef.current } : {}),
       });
     }
-  }, [userId, mergeDraftKey]);
+  }, [draftUserId, mergeDraftKey]);
   const titleSaveRef = useMemo(
     () =>
       savingRef(titleRef, () => {
@@ -119,7 +175,7 @@ export function usePrMergeDraft({
       }),
     [saveMergeDraft]
   );
-  useDraftFlushOnBackground(userId, mergeDraftKey, true);
+  useDraftFlushOnBackground(draftUserId, mergeDraftKey, true);
 
   const selectMethod = useCallback(
     (next: AllowedMergeMethod) => {
@@ -132,10 +188,10 @@ export function usePrMergeDraft({
   );
 
   const clearMergeDraft = useCallback(() => {
-    if (userId) {
-      void clearDraft(userId, mergeDraftKey);
+    if (draftUserId) {
+      void clearDraft(draftUserId, mergeDraftKey);
     }
-  }, [userId, mergeDraftKey]);
+  }, [draftUserId, mergeDraftKey]);
 
   return {
     settled: draft.settled,

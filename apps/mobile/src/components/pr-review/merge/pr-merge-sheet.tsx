@@ -83,6 +83,8 @@ type PrMergeSheetProps = Readonly<{
   /** The reference under the title; absent when the route names no request. */
   eyebrow?: string;
   prRef?: ProviderPrRef;
+  /** The loaded PR/MR's server-resolved URL, used to scope provider merge drafts. */
+  serverWebUrl?: string | null;
   /**
    * A provider arm normally carries the merge-state read; a missing value
    * renders the body's unknown terminal, never a confirm control.
@@ -115,6 +117,7 @@ export function PrMergeSheet(props: PrMergeSheetProps) {
     sheetTitle,
     eyebrow,
     prRef,
+    serverWebUrl,
     mergeState,
     autoMergeCapability,
     mergeStateRetry,
@@ -152,6 +155,7 @@ export function PrMergeSheet(props: PrMergeSheetProps) {
     title,
     bodyMarkdown,
     prRef,
+    serverWebUrl,
     allowedMethods: methodOptions.map(o => o.value),
     fallbackMethod,
   });

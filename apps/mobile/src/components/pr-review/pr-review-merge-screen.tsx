@@ -19,6 +19,7 @@ import { parseParam } from '@/lib/route-params';
 import {
   buildPrMergeStateQueryOptions,
   providerCapabilitiesIdentity,
+  selectOverviewWebUrl,
   selectProviderCapabilitiesData,
 } from '@/lib/pr-review/provider-pr-queries';
 import { isProviderScopeReady } from '@/lib/pr-review/provider-pr-ref';
@@ -152,6 +153,7 @@ export function PrReviewMergeScreen() {
         sheetTitle={sheetTitle}
         eyebrow={eyebrow}
         prRef={providerRef && providerRef.platform !== 'github' ? providerRef : undefined}
+        serverWebUrl={selectOverviewWebUrl(pr.data)}
         mergeState={providerMergeState}
         autoMergeCapability={
           needsAutoMergeCapability && capabilitiesData ? capabilitiesData.autoMerge : undefined

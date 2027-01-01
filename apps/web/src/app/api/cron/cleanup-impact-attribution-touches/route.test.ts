@@ -286,6 +286,30 @@ describe('GET /api/cron/cleanup-impact-attribution-touches', () => {
     );
   });
 
+  it('reports registration-attempt cleanup failure and rethrows the original error', async () => {
+    mockCleanupTouches.mockResolvedValueOnce({
+      deletedCount: 0,
+      batchesRun: 1,
+      hasMore: false,
+      timedOut: false,
+    });
+    const cleanupError = new Error('registration cleanup unavailable');
+    mockCleanupRegistrationAttempts.mockRejectedValueOnce(cleanupError);
+
+    await expect(GET(makeRequest())).rejects.toBe(cleanupError);
+
+    expect(mockEmitScheduledJobEvent).toHaveBeenCalledTimes(1);
+    expect(mockEmitScheduledJobEvent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        outcome: 'failed',
+        exception_name: 'Error',
+      })
+    );
+    expect(mockEmitScheduledJobEvent).not.toHaveBeenCalledWith(
+      expect.objectContaining({ outcome: 'succeeded' })
+    );
+  });
+
   it('deletes expired completed registration attempts while preserving active attempts', async () => {
     const owner = await insertTestUser({
       google_user_email: 'canary-route-owner@example.test',

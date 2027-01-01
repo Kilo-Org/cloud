@@ -49,6 +49,54 @@ describe('sandbox transfer HTTP helpers', () => {
     expect(await readBoundedBytes(tooLarge, 3)).toBeUndefined();
   });
 
+  it('pre-sizes the bounded buffer from Content-Length and returns a view', async () => {
+    const request = {
+      headers: new Headers({ 'Content-Length': '20000' }),
+      body: new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new Uint8Array([1, 2, 3]));
+          controller.close();
+        },
+      }),
+    } as unknown as Request;
+    const read = await readBoundedBytes(request, 100_000);
+    expect(read).toEqual(new Uint8Array([1, 2, 3]));
+    expect(read!.byteOffset).toBe(0);
+    expect(read!.buffer.byteLength).toBe(20_000);
+  });
+
+  it('falls back to the bounded initial size for unusable Content-Length headers', async () => {
+    const makeRequest = (headers?: Headers) => ({
+      ...(headers === undefined ? {} : { headers }),
+      body: new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new Uint8Array([1, 2, 3]));
+          controller.close();
+        },
+      }),
+    });
+
+    const missingHeaders = await readBoundedBytes(makeRequest() as unknown as Request, 20_000);
+    expect(missingHeaders).toEqual(new Uint8Array([1, 2, 3]));
+    expect(missingHeaders!.buffer.byteLength).toBe(16 * 1024);
+
+    for (const value of ['abc', '-1', '1.5', '20001']) {
+      const read = await readBoundedBytes(
+        makeRequest(new Headers({ 'Content-Length': value })) as unknown as Request,
+        20_000
+      );
+      expect(read).toEqual(new Uint8Array([1, 2, 3]));
+      expect(read!.buffer.byteLength).toBe(16 * 1024);
+    }
+
+    const capped = await readBoundedBytes(
+      makeRequest(new Headers({ 'Content-Length': String(101) })) as unknown as Request,
+      100
+    );
+    expect(capped).toEqual(new Uint8Array([1, 2, 3]));
+    expect(capped!.buffer.byteLength).toBe(100);
+  });
+
   it('copies one-byte chunks into the result without retaining them', async () => {
     const total = 40_000;
     // The sender reuses one backing buffer, so a retained chunk would read back its last value.

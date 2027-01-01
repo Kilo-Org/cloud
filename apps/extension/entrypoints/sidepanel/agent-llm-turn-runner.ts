@@ -2,6 +2,7 @@
 /* eslint-disable max-lines -- the turn runner carries the WebMCP discovery cache alongside the tool-family wiring. */
 /* eslint-disable import/max-dependencies -- The turn runner wires every mode's tool families: browser tools, workflows, remote MCP, and web search. */
 import { browser } from '#imports';
+import { isSafeToolName, READ_ONLY_WORKFLOW_TOOL_NAMES } from '@/src/shared/agent-conversation';
 import type {
   AgentConversationEvent,
   AgentMode,
@@ -69,10 +70,6 @@ const EMPTY_REMOTE_MCP_ROUTES: ReadonlyMap<string, RemoteMcpToolRoute> = new Map
 
 type RunToolCallEvent = Exclude<ReturnType<typeof toToolCallEvents>[number], ToolResultEvent>;
 
-const READ_ONLY_BROWSER_TOOL_NAMES = new Set(KILO_SAFE_BROWSER_TOOL_NAMES);
-const READ_ONLY_WORKFLOW_TOOL_NAMES = new Set(['search_workflows', 'get_workflow']);
-const READ_ONLY_SAFE_TOOL_NAMES = new Set(['web_search', 'search_memories', 'get_memory']);
-
 const WEB_MCP_DISCOVERY_CACHE_TTL_MS = 30_000;
 
 interface SelectedTabLocation {
@@ -131,10 +128,10 @@ const isReadOnlyToolCall = (toolCall: RunToolCallEvent): boolean => {
   }
 
   if (isWorkflowToolCallEvent(toolCall)) {
-    return READ_ONLY_WORKFLOW_TOOL_NAMES.has(toolCall.name);
+    return READ_ONLY_WORKFLOW_TOOL_NAMES.some(name => name === toolCall.name);
   }
 
-  return READ_ONLY_SAFE_TOOL_NAMES.has(toolCall.name);
+  return isSafeToolName(toolCall.name);
 };
 
 export const runAgentLlmTurn = ({
@@ -273,7 +270,7 @@ export const runAgentLlmTurn = ({
     executeToolCall: async (toolCall): Promise<EvalTabResult> => {
       if (isKiloBrowserToolCallEvent(toolCall)) {
         // Navigation and page-mutating browser actions can change the page's WebMCP registrations.
-        if (!READ_ONLY_BROWSER_TOOL_NAMES.has(toolCall.name)) {
+        if (!KILO_SAFE_BROWSER_TOOL_NAMES.includes(toolCall.name)) {
           invalidateWebMcpDiscovery();
         }
         // Safe mode exposes only the read-only tools, so a dialog answer it cannot call is not offered.

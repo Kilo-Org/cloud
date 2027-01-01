@@ -12,6 +12,7 @@ export const WORKFLOW_TOOL_NAMES = [
   'save_workflow',
   'search_workflows',
 ] as const;
+export const READ_ONLY_WORKFLOW_TOOL_NAMES = ['get_workflow', 'search_workflows'] as const;
 export const BUILTIN_GATEWAY_TOOL_NAMES = [...SAFE_TOOL_NAMES, ...WORKFLOW_TOOL_NAMES] as const;
 export const AGENT_MODES = ['dangerous', 'safe'] as const;
 /** What a retried error re-runs: the failed turn, or the failed compaction. */

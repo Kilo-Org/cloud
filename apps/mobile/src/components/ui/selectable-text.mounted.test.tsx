@@ -141,7 +141,7 @@ describe('SelectableText on Android', () => {
     expect(text?.props.children).toBe('قيمة للنسخ');
     expect(text?.props.onLayout).toBe(sentinelOnLayout);
     expect(text?.props.style).toEqual(style);
-    expect(text?.props.accessibilityLabel).toBe('Selected command');
+    expect(text?.props.accessibilityLabel).toBe('Selected command, قيمة للنسخ');
     expect(text?.props.accessibilityHint).toBe('Copies the value');
     // The Android copy must match the iOS copy of the same value, so the value
     // names its own base direction and no RTL base mark joins the selection.
@@ -158,5 +158,23 @@ describe('SelectableText on Android', () => {
     const className = findHost(renderer, 'Text')?.props.className as string;
     expect(className).toContain('font-medium');
     expect(className).toContain('p-0');
+  });
+
+  it('composes the caller label with the rendered value in the accessible name', async () => {
+    const renderer = await renderSelectableText('deploy.sh', {
+      accessibilityLabel: 'File name',
+    });
+
+    const text = findHost(renderer, 'Text');
+    expect(text?.props.children).toBe('deploy.sh');
+    expect(text?.props.accessibilityLabel).toBe('File name, deploy.sh');
+  });
+
+  it('omits the accessible name when no label is supplied', async () => {
+    const renderer = await renderSelectableText('plain value');
+
+    const text = findHost(renderer, 'Text');
+    expect(text?.props.children).toBe('plain value');
+    expect(text?.props.accessibilityLabel).toBeUndefined();
   });
 });

@@ -73,7 +73,6 @@ type BudgetActiveRecord = {
   groupIndex: number;
   fileIndex: number;
   delta: number;
-  cumulative: number;
   placeholder: WorktreeFileRecord;
 };
 
@@ -92,8 +91,7 @@ export async function captureRootSnapshots(input: {
   }> = [];
   const active: BudgetActiveRecord[] = [];
   const limit = MAX_WORKTREE_SNAPSHOT_BYTES;
-  let omittedTotal = GROUPED_ENVELOPE_BYTES;
-  let currentTotal = omittedTotal;
+  let currentTotal = GROUPED_ENVELOPE_BYTES;
   for (const root of input.roots) {
     if (!isEnvironmentRoot(root)) {
       throw new Error('A multi-repository route names every repository');
@@ -116,7 +114,7 @@ export async function captureRootSnapshots(input: {
       placeholderTotal += bytes;
     }
     const shellBytes = groupShellBytes(root.directory, root.repoFullName, capture);
-    const omittedDelta = (groups.length > 0 ? 1 : 0) + shellBytes + placeholderTotal;
+    const groupBytes = (groups.length > 0 ? 1 : 0) + shellBytes + placeholderTotal;
     const groupIndex = groups.length;
     groups.push({
       directory: root.directory,
@@ -125,25 +123,12 @@ export async function captureRootSnapshots(input: {
       recovery: capture.recovery,
       files: placeholders.slice(),
     });
-    omittedTotal += omittedDelta;
-    currentTotal += omittedDelta;
-    if (currentTotal > limit) {
-      const activeTotal = active.length > 0 ? active[active.length - 1].cumulative : 0;
-      const maxActiveBytes = limit - (currentTotal - activeTotal);
-      let low = 0;
-      let high = active.length;
-      while (low < high) {
-        const middle = (low + high) >>> 1;
-        if (active[middle].cumulative <= maxActiveBytes) low = middle + 1;
-        else high = middle;
-      }
-      const keepCount = low;
-      for (let index = active.length - 1; index >= keepCount; index -= 1) {
-        const entry = active[index];
-        groups[entry.groupIndex].files[entry.fileIndex] = entry.placeholder;
-        currentTotal -= entry.delta;
-      }
-      active.length = keepCount;
+    currentTotal += groupBytes;
+    while (currentTotal > limit) {
+      const entry = active.pop();
+      if (entry === undefined) break;
+      groups[entry.groupIndex].files[entry.fileIndex] = entry.placeholder;
+      currentTotal -= entry.delta;
     }
     for (let index = 0; index < files.length; index += 1) {
       const record = files[index];
@@ -157,12 +142,10 @@ export async function captureRootSnapshots(input: {
       currentTotal = nextTotal;
       const delta = recordBytes - placeholderSize;
       if (delta > 0) {
-        const previousCumulative = active.length > 0 ? active[active.length - 1].cumulative : 0;
         active.push({
           groupIndex,
           fileIndex: index,
           delta,
-          cumulative: previousCumulative + delta,
           placeholder: placeholders[index],
         });
       }
@@ -177,95 +160,6 @@ export async function captureRootSnapshots(input: {
         files: group.files,
         ...(group.recovery === undefined ? {} : { recovery: group.recovery }),
       },
-    })),
-  };
-}
-
-/**
- * Keeps the grouped result inside the snapshot budget. Each repository's own
- * capture is bounded, but the total of several is not. A result that is too big
- * keeps its records in order while they fit, and the rest are omitted as
- * `budget_exhausted`, as one repository's capture does. The file lists stay.
- */
-export function fitSnapshotBudget(
-  grouped: GroupedWorktreeSnapshot,
-  limit: number = MAX_WORKTREE_SNAPSHOT_BYTES
-): GroupedWorktreeSnapshot {
-  const repositories = grouped.repositories;
-  const shells = repositories.map(group =>
-    groupShellBytes(group.directory, group.repoFullName, group.capture)
-  );
-  let shellsTotal = GROUPED_ENVELOPE_BYTES + Math.max(0, repositories.length - 1);
-  for (const shell of shells) shellsTotal += shell;
-  const recordBytes: Array<Array<number | undefined>> = repositories.map(group =>
-    new Array<number | undefined>(group.capture.files.length).fill(undefined)
-  );
-  let total = shellsTotal;
-  let fits = total <= limit;
-  if (fits) {
-    outer: for (let repository = 0; repository < repositories.length; repository += 1) {
-      const files = repositories[repository].capture.files;
-      const sizes = recordBytes[repository];
-      for (let index = 0; index < files.length; index += 1) {
-        const record = files[index];
-        if (rawRecordPayloadLowerBound(record) > limit - total) {
-          fits = false;
-          break outer;
-        }
-        const size = jsonUtf8ByteLength(record);
-        sizes[index] = size;
-        total += size;
-        if (total > limit) {
-          fits = false;
-          break outer;
-        }
-      }
-    }
-  }
-  if (fits) return grouped;
-  let totalOmitted = shellsTotal;
-  const placeholderSizes: number[][] = [];
-  const omittedFiles: WorktreeFileRecord[][] = [];
-  for (const group of repositories) {
-    const placeholders = new Array<WorktreeFileRecord>(group.capture.files.length);
-    const sizes = new Array<number>(group.capture.files.length);
-    for (let index = 0; index < group.capture.files.length; index += 1) {
-      const record = group.capture.files[index];
-      const placeholder = omittedRecord(record.revision, record, 'budget_exhausted');
-      placeholders[index] = placeholder;
-      const size = jsonUtf8ByteLength(placeholder);
-      sizes[index] = size;
-      totalOmitted += size;
-    }
-    placeholderSizes.push(sizes);
-    omittedFiles.push(placeholders);
-  }
-  for (let repository = 0; repository < repositories.length; repository += 1) {
-    const records = repositories[repository].capture.files;
-    const kept = omittedFiles[repository];
-    const sizes = placeholderSizes[repository];
-    const cached = recordBytes[repository];
-    for (let index = 0; index < records.length; index += 1) {
-      const record = records[index];
-      const placeholderSize = sizes[index];
-      let recordSize = cached[index];
-      if (recordSize === undefined) {
-        if (rawRecordPayloadLowerBound(record) > limit - totalOmitted + placeholderSize) {
-          continue;
-        }
-        recordSize = jsonUtf8ByteLength(record);
-        cached[index] = recordSize;
-      }
-      const next = totalOmitted - placeholderSize + recordSize;
-      if (next > limit) continue;
-      totalOmitted = next;
-      kept[index] = record;
-    }
-  }
-  return {
-    repositories: repositories.map((group, index) => ({
-      ...group,
-      capture: { ...group.capture, files: omittedFiles[index] },
     })),
   };
 }

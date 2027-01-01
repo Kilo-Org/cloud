@@ -203,6 +203,67 @@ describe('consumeOwnerBatch repository identity', () => {
     }
   );
 
+  it.each([
+    {
+      attemptCount: AUTO_ANALYSIS_MAX_ATTEMPTS - 2,
+      expectedStatus: 'queued',
+    },
+    {
+      attemptCount: AUTO_ANALYSIS_MAX_ATTEMPTS - 1,
+      expectedStatus: 'failed',
+    },
+  ])(
+    'bounds temporary repository lookup failures after attempt $attemptCount',
+    async ({ attemptCount, expectedStatus }) => {
+      vi.mocked(claimRowsForOwner).mockResolvedValue({
+        rows: [
+          {
+            id: queueRowId,
+            finding_id: findingId,
+            claim_token: 'scheduled-claim-token',
+            attempt_count: attemptCount,
+            owned_by_organization_id: null,
+            owned_by_user_id: userId,
+          },
+        ],
+        config: {
+          analysis_mode: 'auto',
+          auto_analysis_enabled: true,
+          auto_analysis_min_severity: 'high',
+          auto_analysis_include_existing: true,
+        },
+        isAgentEnabled: true,
+        autoAnalysisEnabledAt: '2026-05-19T08:00:00.000Z',
+        blocked: false,
+      } as never);
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => new Response('Service Unavailable', { status: 503 }))
+      );
+      const message = scheduledMessage();
+
+      await consumeOwnerBatch(
+        { queue: 'security-auto-analysis-owner', messages: [message] } as never,
+        scheduledEnv()
+      );
+
+      expect(startSecurityAnalysis).not.toHaveBeenCalled();
+      expect(updateQueueFromPending).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({
+          rowId: queueRowId,
+          status: expectedStatus,
+          failureCode: 'TEMP_TOKEN_FAILURE',
+          errorMessage: 'GitHub repository lookup failed: 503',
+          incrementAttempt: true,
+          nextRetryAt: expectedStatus === 'failed' ? null : expect.any(String),
+        })
+      );
+      expect(message.ack).toHaveBeenCalledTimes(1);
+      expect(message.retry).not.toHaveBeenCalled();
+    }
+  );
+
   it('analyzes the repository named by the finding ID, not a stale queued name', async () => {
     vi.mocked(getSecurityFindingsByIds).mockResolvedValue(
       new Map([

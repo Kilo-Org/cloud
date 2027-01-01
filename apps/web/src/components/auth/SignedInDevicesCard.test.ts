@@ -216,6 +216,59 @@ describe('SignedInDevicesCard', () => {
     });
   });
 
+  it('redirects focus to the card when a confirmed disconnect fails and leaves the opener enabled, then restores focus on cancel', async () => {
+    mockQueryResult.data = { status: 'ready', devices: [DEVICE] };
+    mockFetch.mockResolvedValueOnce(Response.json({ error: 'not_found' }, { status: 404 }));
+    await withDom(async (container, root) => {
+      await act(async () => {
+        root.render(createElement(SignedInDevicesCard, BASE));
+      });
+      const disconnectBtn = [...container.querySelectorAll('button')].find(
+        btn => btn.textContent?.trim() === 'Disconnect'
+      ) as HTMLButtonElement | undefined;
+      expect(disconnectBtn).toBeDefined();
+      await act(async () => {
+        disconnectBtn?.click();
+      });
+      const focusSpy = jest.spyOn(disconnectBtn as HTMLButtonElement, 'focus');
+      const card = container.querySelector('[tabindex="-1"]') as HTMLElement | null;
+      expect(card).not.toBeNull();
+      const cardFocusSpy = jest.spyOn(card as HTMLElement, 'focus');
+
+      const confirmBtn = [
+        ...(container.querySelector('[role="dialog"]')?.querySelectorAll('button') ?? []),
+      ].find(btn => btn.textContent === 'Disconnect');
+      await act(async () => {
+        confirmBtn?.click();
+      });
+      expect(container.textContent).toContain('Reload the page and check the list.');
+      expect((disconnectBtn as HTMLButtonElement).disabled).toBe(false);
+
+      const preventDefault = jest.fn();
+      act(() => {
+        mockAlertDialogCloseAutoFocus?.({ preventDefault });
+      });
+
+      expect(preventDefault).toHaveBeenCalled();
+      expect(focusSpy).not.toHaveBeenCalled();
+      expect(cardFocusSpy).toHaveBeenCalledTimes(1);
+
+      focusSpy.mockClear();
+      cardFocusSpy.mockClear();
+      await act(async () => {
+        disconnectBtn?.click();
+      });
+      const cancelPreventDefault = jest.fn();
+      act(() => {
+        mockAlertDialogCloseAutoFocus?.({ preventDefault: cancelPreventDefault });
+      });
+
+      expect(cancelPreventDefault).toHaveBeenCalled();
+      expect(focusSpy).toHaveBeenCalled();
+      expect(cardFocusSpy).not.toHaveBeenCalled();
+    });
+  });
+
   it('renders sign_in, loading, empty, retryable, failed, stale, and ready states', () => {
     const signInHtml = renderToStaticMarkup(
       createElement(SignedInDevicesCard, { ...BASE, sessionRef: null })

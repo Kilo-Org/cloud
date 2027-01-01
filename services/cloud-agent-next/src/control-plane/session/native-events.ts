@@ -90,7 +90,13 @@ export function persistSessionEvent(input: {
   let timestamp =
     input.event.timestamp === undefined ? Date.now() : Date.parse(input.event.timestamp);
   if (!Number.isFinite(timestamp)) timestamp = Date.now();
-  const testPayload = (eventType: string, eventProperties: Record<string, unknown>) =>
+  const serializeLive = () =>
+    JSON.stringify({
+      type: input.event.type,
+      event: input.event.type,
+      properties: liveProperties,
+    });
+  const serializeSlim = (eventType: string, eventProperties: Record<string, unknown>) =>
     JSON.stringify(
       slimPersistedKilocodeEvent({
         type: eventType,
@@ -98,27 +104,31 @@ export function persistSessionEvent(input: {
         properties: eventProperties,
       })
     );
-  const initialLive = JSON.stringify({
-    type: input.event.type,
-    event: input.event.type,
-    properties: liveProperties,
-  });
-  if (
-    !isWithinIngestEventLimit(initialLive) &&
-    !isWithinIngestEventLimit(testPayload(type, properties))
-  )
-    return null;
+  let liveSource = liveProperties;
+  let liveSerialized = serializeLive();
+  let liveFits = isWithinIngestEventLimit(liveSerialized);
+  let slimCache:
+    | { type: string; source: Record<string, unknown>; payload: string; fits: boolean }
+    | undefined;
+  const slimPayload = () => {
+    if (slimCache?.type !== type || slimCache.source !== properties) {
+      const payload = serializeSlim(type, properties);
+      slimCache = { type, source: properties, payload, fits: isWithinIngestEventLimit(payload) };
+    }
+    return slimCache;
+  };
+  if (!liveFits && !slimPayload().fits) return null;
   // Every other event sees, and is ordered after, the text streamed before it.
   if (input.event.type !== 'message.part.delta') input.partText.flush();
   const livePayload = (): string | null => {
-    const raw = JSON.stringify({
-      type: input.event.type,
-      event: input.event.type,
-      properties: liveProperties,
-    });
-    if (isWithinIngestEventLimit(raw)) return raw;
-    const slimmed = testPayload(type, properties);
-    return isWithinIngestEventLimit(slimmed) ? slimmed : null;
+    if (liveSource !== liveProperties) {
+      liveSerialized = serializeLive();
+      liveFits = isWithinIngestEventLimit(liveSerialized);
+      liveSource = liveProperties;
+    }
+    if (liveFits) return liveSerialized;
+    const slimmed = slimPayload();
+    return slimmed.fits ? slimmed.payload : null;
   };
   const stored = (
     id: number,
@@ -209,7 +219,7 @@ export function persistSessionEvent(input: {
       const nextBytes =
         (buffered.serializedBytes ?? slimPartUpdatedPayloadBytes(buffered.part, buffered.text)) +
         jsonStringAppendByteLength(buffered.text, parsed.data.delta);
-      if (nextBytes > MAX_INGEST_EVENT_BYTES) return null;
+      if (nextBytes > MAX_INGEST_EVENT_BYTES || livePayload() === null) return null;
       // Take the cursor before the in-memory append: a failed write must not keep the text.
       const cursor = queries.advanceCursor();
       input.partText.set(entityId, {
@@ -220,7 +230,7 @@ export function persistSessionEvent(input: {
       });
       input.onBuffered?.();
       // The delta live payload was already validated above and is unchanged by buffering.
-      return stored(buffered.rowId, cursor, initialLive);
+      return stored(buffered.rowId, cursor);
     }
     // No stored part to extend: store this text now so the delta has a row.
     type = 'message.part.updated';
@@ -283,17 +293,17 @@ export function persistSessionEvent(input: {
     }
   }
 
-  const payload = testPayload(type, properties);
-  if (!isWithinIngestEventLimit(payload)) return null;
+  if (entityId === undefined && !persistedNames.has(type)) return stored(0, 0);
+  const persisted = slimPayload();
+  if (!persisted.fits) return null;
   if (livePayload() === null) return null;
   const params = {
     executionId: '',
     sessionId: input.sessionId,
     streamEventType: 'kilocode',
-    payload,
+    payload: persisted.payload,
     timestamp,
   };
-  if (entityId === undefined && !persistedNames.has(type)) return stored(0, 0);
   const written =
     entityId === undefined
       ? queries.insertWithCursor(params)

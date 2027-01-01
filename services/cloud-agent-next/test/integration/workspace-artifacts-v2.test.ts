@@ -664,7 +664,10 @@ describe('workspace artifact index', () => {
       });
       return index.claimOrphans(10, Date.now() + WORKSPACE_ARTIFACT_RESERVATION_TTL_MS + 1);
     });
-    expect(claimed).toEqual([reserved.objectKey]);
+    expect(claimed).toEqual({
+      objectKeys: [reserved.objectKey],
+      cleanupReservationKeys: [],
+    });
 
     expect(
       await stub.commitWorkspaceArtifact(who, {

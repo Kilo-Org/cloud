@@ -68,6 +68,11 @@ type WorkspaceArtifactTransaction = Parameters<
 
 export type WorkspaceArtifactIndex = ReturnType<typeof createWorkspaceArtifactIndex>;
 
+export type WorkspaceArtifactOrphanClaim = {
+  objectKeys: string[];
+  cleanupReservationKeys: string[];
+};
+
 export function createWorkspaceArtifactIndex(input: {
   db: WorkspaceArtifactDatabase;
   storage: Pick<DurableObjectStorage, 'kv'>;
@@ -537,7 +542,7 @@ export function createWorkspaceArtifactIndex(input: {
       return row?.queuedAt ?? null;
     },
 
-    claimOrphans(limit: number, at: number): string[] {
+    claimOrphans(limit: number, at: number): WorkspaceArtifactOrphanClaim {
       const rows = input.db
         .select({ objectKey: workspaceArtifactOrphans.object_key })
         .from(workspaceArtifactOrphans)
@@ -545,24 +550,42 @@ export function createWorkspaceArtifactIndex(input: {
         .orderBy(asc(workspaceArtifactOrphans.queued_at))
         .limit(limit)
         .all();
-      const claimed: string[] = [];
-      for (const row of rows) {
-        const reservation = readReservation(row.objectKey);
-        if (reservation !== null) {
-          if (reservation.expiresAt > at) continue;
-          deleteReservation(row.objectKey);
-        }
-        claimed.push(row.objectKey);
+      if (rows.length === 0) return { objectKeys: [], cleanupReservationKeys: [] };
+      const selectedKeys = new Set(rows.map(row => workspaceArtifactReservationKey(row.objectKey)));
+      const reservations = new Map<string, unknown>();
+      for (const [key, value] of input.storage.kv.list<unknown>({
+        prefix: WORKSPACE_ARTIFACT_RESERVATION_PREFIX,
+      })) {
+        if (selectedKeys.has(key)) reservations.set(key, value);
       }
-      return claimed;
+      const objectKeys: string[] = [];
+      const cleanupReservationKeys: string[] = [];
+      for (const row of rows) {
+        const reservationKey = workspaceArtifactReservationKey(row.objectKey);
+        if (reservations.has(reservationKey)) {
+          const parsed = workspaceArtifactReservationSchema.safeParse(
+            reservations.get(reservationKey)
+          );
+          if (parsed.success) {
+            if (parsed.data.expiresAt > at) continue;
+            input.storage.kv.delete(reservationKey);
+          } else {
+            cleanupReservationKeys.push(reservationKey);
+          }
+        }
+        objectKeys.push(row.objectKey);
+      }
+      return { objectKeys, cleanupReservationKeys };
     },
 
-    removeOrphans(objectKeys: readonly string[]): void {
-      if (objectKeys.length === 0) return;
-      for (const objectKey of objectKeys) deleteReservation(objectKey);
+    removeOrphans(claim: WorkspaceArtifactOrphanClaim): void {
+      if (claim.objectKeys.length === 0) return;
+      for (const reservationKey of claim.cleanupReservationKeys) {
+        input.storage.kv.delete(reservationKey);
+      }
       input.db
         .delete(workspaceArtifactOrphans)
-        .where(inArray(workspaceArtifactOrphans.object_key, [...objectKeys]))
+        .where(inArray(workspaceArtifactOrphans.object_key, claim.objectKeys))
         .run();
     },
   };
@@ -767,16 +790,16 @@ export async function sweepWorkspaceArtifactOrphans(
 ): Promise<void> {
   const bucket = platform.env().WORKSPACE_ARTIFACTS_BUCKET;
   if (bucket === undefined) return;
-  const keys = await platform.enqueue(async () =>
+  const claim = await platform.enqueue(async () =>
     owners.artifacts.claimOrphans(WORKSPACE_ARTIFACT_ORPHAN_SWEEP_BATCH, Date.now())
   );
-  if (keys.length === 0) return;
+  if (claim.objectKeys.length === 0) return;
   try {
-    await bucket.delete(keys);
+    await bucket.delete(claim.objectKeys);
   } catch {
     await scheduleWorkspaceArtifactOrphanSweep(platform, storage, owners);
     return;
   }
-  await platform.enqueue(async () => owners.artifacts.removeOrphans(keys));
+  await platform.enqueue(async () => owners.artifacts.removeOrphans(claim));
   await scheduleWorkspaceArtifactOrphanSweep(platform, storage, owners);
 }

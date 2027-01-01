@@ -283,12 +283,16 @@ describe('stream handler replayEvents', () => {
   it('limits direct replayEvents calls to the per-DO replay concurrency cap', async () => {
     const state = makeFakeState();
     const row = makeEvent(1, makePayload(1024 * 1024));
-    const handler = createStreamHandler(state, makeFakeEventQueries([row]), SESSION_ID);
     const sockets = Array.from({ length: 9 }, () => makeFakeWebSocket());
     const filters: StreamFilters = { sessionId: SESSION_ID };
+    const handlers = sockets.map(() =>
+      createStreamHandler(state, makeFakeEventQueries([row]), SESSION_ID)
+    );
 
-    const running = sockets.slice(0, 8).map(ws => handler.replayEvents(ws, filters));
-    await expect(handler.replayEvents(sockets[8], filters)).resolves.toBe(false);
+    const running = handlers
+      .slice(0, 8)
+      .map((handler, i) => handler.replayEvents(sockets[i], filters));
+    await expect(handlers[8].replayEvents(sockets[8], filters)).resolves.toBe(false);
     expect(sockets[8].sentMessages).toEqual([]);
     await Promise.all(running);
   });
@@ -311,7 +315,6 @@ describe('stream handler replayEvents', () => {
       broadcast: (live: StreamHandler) => Promise<void>
     ) => {
       currentSockets = sockets;
-      const handler = createStreamHandler(state, makeFakeEventQueries([row]), SESSION_ID);
       const live = createStreamHandler(state, makeFakeEventQueries([]), SESSION_ID);
       const broadcastDone = Promise.withResolvers<void>();
       let sentCount = 0;
@@ -327,7 +330,12 @@ describe('stream handler replayEvents', () => {
           }
         });
       }
-      const running = sockets.map(ws => handler.replayEvents(ws, filters));
+      const running = sockets.map(ws =>
+        createStreamHandler(state, makeFakeEventQueries([row]), SESSION_ID).replayEvents(
+          ws,
+          filters
+        )
+      );
       await broadcastDone.promise;
       await Promise.all(running);
     };
@@ -1021,21 +1029,22 @@ describe('stream handler handleStreamRequest', () => {
     mockWebSocketPairSequence(servers);
     const state = makeFakeState();
     const arm = Promise.withResolvers<void>();
-    const handler = createStreamHandler(state, makeFakeEventQueries([]), SESSION_ID, {
-      armUtsSocketAlarm: () => arm.promise,
-    });
+    const makeHandler = () =>
+      createStreamHandler(state, makeFakeEventQueries([]), SESSION_ID, {
+        armUtsSocketAlarm: () => arm.promise,
+      });
 
     const connecting = Array.from({ length: 8 }, () =>
-      handler.handleStreamRequest(utsStreamRequest())
+      makeHandler().handleStreamRequest(utsStreamRequest())
     );
     expect(state.acceptWebSocket).toHaveBeenCalledTimes(8);
 
-    const rejected = await handler.handleStreamRequest(utsStreamRequest());
+    const rejected = await makeHandler().handleStreamRequest(utsStreamRequest());
     expect(rejected.status).toBe(429);
     expect(rejected.headers.get('Retry-After')).toBe('1');
     expect(state.acceptWebSocket).toHaveBeenCalledTimes(8);
 
-    const skippedReplay = await handler.handleStreamRequest(
+    const skippedReplay = await makeHandler().handleStreamRequest(
       new Request('https://example.com/stream?replay=false', {
         headers: { Upgrade: 'websocket' },
       })
@@ -1046,7 +1055,7 @@ describe('stream handler handleStreamRequest', () => {
     arm.resolve();
     await Promise.all(connecting);
 
-    const reconnected = await handler.handleStreamRequest(utsStreamRequest());
+    const reconnected = await makeHandler().handleStreamRequest(utsStreamRequest());
     expect(reconnected.status).toBe(200);
   });
 
@@ -1065,22 +1074,23 @@ describe('stream handler handleStreamRequest', () => {
     expect(state.acceptWebSocket).toHaveBeenCalledTimes(1);
 
     const arm = Promise.withResolvers<void>();
-    const handler = createStreamHandler(state, makeFakeEventQueries([]), SESSION_ID, {
-      armUtsSocketAlarm: () => arm.promise,
-    });
+    const makeHandler = () =>
+      createStreamHandler(state, makeFakeEventQueries([]), SESSION_ID, {
+        armUtsSocketAlarm: () => arm.promise,
+      });
     const connecting = Array.from({ length: 8 }, () =>
-      handler.handleStreamRequest(utsStreamRequest())
+      makeHandler().handleStreamRequest(utsStreamRequest())
     );
     expect(state.acceptWebSocket).toHaveBeenCalledTimes(9);
 
-    const rejected = await handler.handleStreamRequest(utsStreamRequest());
+    const rejected = await makeHandler().handleStreamRequest(utsStreamRequest());
     expect(rejected.status).toBe(429);
     expect(state.acceptWebSocket).toHaveBeenCalledTimes(9);
 
     arm.resolve();
     await Promise.all(connecting);
 
-    const reconnected = await handler.handleStreamRequest(utsStreamRequest());
+    const reconnected = await makeHandler().handleStreamRequest(utsStreamRequest());
     expect(reconnected.status).toBe(200);
   });
 

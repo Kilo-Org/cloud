@@ -327,4 +327,84 @@ describe('CancelSubscriptionModal focus return', () => {
     expect(dom.focused.at(-1)).toBe(fallback);
     expect(dom.document.activeElement).toBe(fallback);
   });
+
+  it('returns focus to the opener over a connected fallback when fallback preference is false', () => {
+    const dom = installDomWithFocus();
+    cleanup = dom.cleanup;
+    const trigger = dom.document.createElement('button');
+    const fallback = dom.document.createElement('div');
+    fallback.tabIndex = -1;
+    dom.document.body.append(trigger, fallback);
+    trigger.focus();
+    root = createRoot(dom.container);
+    renderModal(root, true, {
+      fallbackFocusRef: { current: fallback },
+      preferFallbackFocus: false,
+    });
+    const focusCount = dom.focused.length;
+
+    renderModal(root, false, {
+      fallbackFocusRef: { current: fallback },
+      preferFallbackFocus: false,
+    });
+
+    expect(mockClosePrevented).toBe(true);
+    expect(dom.focused).toHaveLength(focusCount + 1);
+    expect(dom.focused.at(-1)).toBe(trigger);
+    expect(dom.document.activeElement).toBe(trigger);
+  });
+
+  it('focuses the stable fallback when the opener is detached and preference is false', () => {
+    const dom = installDomWithFocus();
+    cleanup = dom.cleanup;
+    const trigger = dom.document.createElement('button');
+    const fallback = dom.document.createElement('div');
+    fallback.tabIndex = -1;
+    dom.document.body.append(trigger, fallback);
+    trigger.focus();
+    root = createRoot(dom.container);
+    renderModal(root, true, {
+      fallbackFocusRef: { current: fallback },
+      preferFallbackFocus: false,
+    });
+    trigger.remove();
+    const focusCount = dom.focused.length;
+
+    renderModal(root, false, {
+      fallbackFocusRef: { current: fallback },
+      preferFallbackFocus: false,
+    });
+
+    expect(mockClosePrevented).toBe(true);
+    expect(dom.focused).toHaveLength(focusCount + 1);
+    expect(dom.focused.at(-1)).toBe(fallback);
+    expect(dom.document.activeElement).toBe(fallback);
+  });
+
+  it('focuses the stable fallback when the opener is disabled and preference is false', () => {
+    const dom = installDomWithFocus();
+    cleanup = dom.cleanup;
+    const trigger = dom.document.createElement('button');
+    const fallback = dom.document.createElement('div');
+    fallback.tabIndex = -1;
+    dom.document.body.append(trigger, fallback);
+    trigger.focus();
+    root = createRoot(dom.container);
+    renderModal(root, true, {
+      fallbackFocusRef: { current: fallback },
+      preferFallbackFocus: false,
+    });
+    (trigger as HTMLButtonElement).disabled = true;
+    const focusCount = dom.focused.length;
+
+    renderModal(root, false, {
+      fallbackFocusRef: { current: fallback },
+      preferFallbackFocus: false,
+    });
+
+    expect(mockClosePrevented).toBe(true);
+    expect(dom.focused).toHaveLength(focusCount + 1);
+    expect(dom.focused.at(-1)).toBe(fallback);
+    expect(dom.document.activeElement).toBe(fallback);
+  });
 });

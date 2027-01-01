@@ -2,7 +2,7 @@ import { createExecutionContext, env, runInDurableObject } from 'cloudflare:test
 import { STS_ISSUERS, STS_WEB_GLANCEABLE_SNAPSHOT_READ } from '@kilocode/sts-contracts';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { NotificationChannelDO, NotificationsService } from '../index';
+import { NotificationChannelSqlDO, NotificationsService } from '../index';
 import type { TraceContext } from '../trace';
 import {
   serviceClaims,
@@ -231,9 +231,10 @@ describe('glanceable refresh trace propagation through the Durable Object', () =
         get: (id: DurableObjectId) => ({
           refreshGlanceableSnapshot: (params: RefreshCall) =>
             runInDurableObject(env.NOTIFICATION_CHANNEL_DO.get(id), async (_instance, state) => {
-              await new NotificationChannelDO(state, serviceEnv as never).refreshGlanceableSnapshot(
-                params
-              );
+              await new NotificationChannelSqlDO(
+                state,
+                serviceEnv as never
+              ).refreshGlanceableSnapshot(params);
             }),
         }),
       },
@@ -258,7 +259,7 @@ describe('glanceable refresh trace propagation through the Durable Object', () =
           env.NOTIFICATION_CHANNEL_DO.idFromName(`${prefix}:${params.userId}`)
         ),
         async (_instance, state) => {
-          await new NotificationChannelDO(state, serviceEnv as never).refreshGlanceableSnapshot(
+          await new NotificationChannelSqlDO(state, serviceEnv as never).refreshGlanceableSnapshot(
             params
           );
         }

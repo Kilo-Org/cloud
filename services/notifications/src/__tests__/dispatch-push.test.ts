@@ -7,7 +7,7 @@ import { diagnosticMessageAcrossRpc } from '../lib/diagnostic-error';
 import { sendPushNotifications } from '../lib/expo-push';
 import { setPushSinkModeForTesting } from '../lib/push-sink';
 import * as dbClient from '@kilocode/db/client';
-import { NotificationChannelDO } from '../dos/NotificationChannelDO';
+import { NotificationChannelSqlDO } from '../dos/NotificationChannelDO';
 
 vi.mock('../lib/expo-push', () => ({
   sendPushNotifications: vi.fn(async () => ({
@@ -135,21 +135,13 @@ function getDO(name = 'user-1') {
   return env.NOTIFICATION_CHANNEL_DO.get(id);
 }
 
-// Mark legacy migration complete so cleanup alarm assertions verify the push
-// path itself rather than the empty-source migration marker's alarm.
-async function markMigrated(stub: DurableObjectStub<NotificationChannelDO>) {
-  await runInDurableObject(stub, async (_inst, state) => {
-    await state.storage.put('meta:migrated_v1', { state: 'done' });
-  });
-}
-
 afterEach(() => {
   for (const [messages] of vi.mocked(sendPushNotifications).mock.calls) {
     for (const message of messages) expect(message).not.toHaveProperty('badge');
   }
 });
 
-describe('NotificationChannelDO.dispatchPush', () => {
+describe('NotificationChannelSqlDO.dispatchPush', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.spyOn(env.EXPO_ACCESS_TOKEN, 'get').mockResolvedValue('test-token');
@@ -170,7 +162,6 @@ describe('NotificationChannelDO.dispatchPush', () => {
       .mockResolvedValueOnce(true)
       .mockResolvedValueOnce(false);
     const stub = getDO('user-suppressed-idem');
-    await markMigrated(stub);
     const input = baseInput({
       userId: 'user-suppressed-idem',
       idempotencyKey: 'k-suppressed-idem',
@@ -804,9 +795,6 @@ describe('NotificationChannelDO.dispatchPush', () => {
     const stub = getDO('user-alarm-setup-fail');
 
     const result = await runInDurableObject(stub, async (instance, state) => {
-      // Mark legacy migration complete so the injected setAlarm failure lands on
-      // the push bookkeeping path rather than the empty-source migration marker.
-      await state.storage.put('meta:migrated_v1', { state: 'done' });
       const originalSetAlarm = state.storage.setAlarm.bind(state.storage);
       vi.spyOn(state.storage, 'setAlarm')
         .mockRejectedValueOnce(new Error('alarm unavailable'))
@@ -906,7 +894,6 @@ describe('NotificationChannelDO.dispatchPush', () => {
     vi.spyOn(env.EVENT_SERVICE, 'isUserInContext').mockResolvedValue(false);
     vi.mocked(sendPushNotifications).mockRejectedValueOnce(new Error('boom'));
     const stub = getDO('user-pending-alarm');
-    await markMigrated(stub);
 
     const result = await stub.dispatchPush(baseInput({ idempotencyKey: 'k-pending-alarm' }));
     expect(result.kind).toBe('failed');
@@ -947,7 +934,6 @@ describe('NotificationChannelDO.dispatchPush', () => {
     installDbMock({ tokens: [{ user_id: 'u', token: 'tok1' }] });
     vi.spyOn(env.EVENT_SERVICE, 'isUserInContext').mockResolvedValue(false);
     const stub = getDO('user-alarm');
-    await markMigrated(stub);
 
     await stub.dispatchPush(baseInput({ idempotencyKey: 'k-alarm-1' }));
     const firstAlarm = await runInDurableObject(stub, (_inst, state) => state.storage.getAlarm());
@@ -966,7 +952,7 @@ describe('NotificationChannelDO.dispatchPush', () => {
   });
 });
 
-describe('NotificationChannelDO.dispatchPush — agent rate limit', () => {
+describe('NotificationChannelSqlDO.dispatchPush — agent rate limit', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.spyOn(env.EXPO_ACCESS_TOKEN, 'get').mockResolvedValue('test-token');
@@ -1138,7 +1124,6 @@ describe('NotificationChannelDO.dispatchPush — agent rate limit', () => {
     installDbMock({ tokens: [{ user_id: 'user-rl-alarm', token: 'tok1' }] });
     vi.spyOn(env.EVENT_SERVICE, 'isUserInContext').mockResolvedValue(false);
     const stub = getDO('user-rl-alarm');
-    await markMigrated(stub);
 
     const firstAlarmBefore = await runInDurableObject(stub, (_inst, state) =>
       state.storage.getAlarm()
@@ -1211,7 +1196,7 @@ describe('NotificationChannelDO.dispatchPush — agent rate limit', () => {
   });
 });
 
-describe('NotificationChannelDO.dispatchPush — local push sink', () => {
+describe('NotificationChannelSqlDO.dispatchPush — local push sink', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.spyOn(env.EXPO_ACCESS_TOKEN, 'get').mockResolvedValue('test-token');
@@ -1242,7 +1227,6 @@ describe('NotificationChannelDO.dispatchPush — local push sink', () => {
     installDbMock({ tokens: [{ user_id: 'user-sink-on', token: 'tok-real' }] });
     vi.spyOn(env.EVENT_SERVICE, 'isUserInContext').mockResolvedValue(false);
     const stub = getDO('user-sink-on');
-    await markMigrated(stub);
     const logSpy = vi.spyOn(console, 'log').mockImplementation(() => undefined);
     const idemKey = 'agent-notification:ses_sink:n-sink-1';
 
@@ -1456,7 +1440,7 @@ describe('NotificationChannelDO.dispatchPush — local push sink', () => {
   });
 });
 
-describe('NotificationChannelDO preview mode and channel', () => {
+describe('NotificationChannelSqlDO preview mode and channel', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.spyOn(env.EXPO_ACCESS_TOKEN, 'get').mockResolvedValue('test-token');
@@ -1754,7 +1738,7 @@ describe('NotificationChannelDO preview mode and channel', () => {
   });
 });
 
-describe('NotificationChannelDO per-token locale translation', () => {
+describe('NotificationChannelSqlDO per-token locale translation', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.spyOn(env.EXPO_ACCESS_TOKEN, 'get').mockResolvedValue('test-token');
@@ -1911,7 +1895,7 @@ describe('NotificationChannelDO per-token locale translation', () => {
   });
 });
 
-describe('NotificationChannelDO morning briefing', () => {
+describe('NotificationChannelSqlDO morning briefing', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.spyOn(env.EXPO_ACCESS_TOKEN, 'get').mockResolvedValue('test-token');
@@ -2116,7 +2100,7 @@ describe('NotificationChannelDO morning briefing', () => {
         stage: 'delivered',
         ts: Date.now() - 2 * 60 * 60 * 1000,
       });
-      const channel = instance as NotificationChannelDO;
+      const channel = instance as NotificationChannelSqlDO;
       await channel.alarm();
     });
     expect((await stub.dispatchPush(input)).kind).toBe('duplicate');
@@ -2129,7 +2113,7 @@ describe('NotificationChannelDO morning briefing', () => {
     const key = 'idem:agent-briefing:2026-10-12';
     await runInDurableObject(stub, async (instance, state) => {
       await state.storage.put(key, { stage: 'delivered', ts: Date.now() - 49 * 60 * 60 * 1000 });
-      const channel = instance as NotificationChannelDO;
+      const channel = instance as NotificationChannelSqlDO;
       await channel.alarm();
     });
     expect(
@@ -2138,7 +2122,7 @@ describe('NotificationChannelDO morning briefing', () => {
   });
 });
 
-describe('NotificationChannelDO.dispatchPush — notification history', () => {
+describe('NotificationChannelSqlDO.dispatchPush — notification history', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     setPushSinkModeForTesting(undefined);
@@ -2305,7 +2289,7 @@ describe('NotificationChannelDO.dispatchPush — notification history', () => {
   });
 });
 
-describe('NotificationChannelDO.dispatchPush — secrets source', () => {
+describe('NotificationChannelSqlDO.dispatchPush — secrets source', () => {
   // Synthetic values; each source holds a different one, so a read of the
   // wrong source, or a fallback to it, cannot pass.
   const STORE_TOKEN = 'store-expo-fixture';
@@ -2344,7 +2328,7 @@ describe('NotificationChannelDO.dispatchPush — secrets source', () => {
       STS_BROKER_CALLER_HMAC_KEY: 'synthetic-notifications-test-broker-key',
     };
     return runInDurableObject(getDO(userId), (_instance, state) =>
-      new NotificationChannelDO(state, objectEnv as never).dispatchPush(
+      new NotificationChannelSqlDO(state, objectEnv as never).dispatchPush(
         baseInput({ userId, idempotencyKey: `k-${userId}`, presenceContext: null })
       )
     );
@@ -2385,7 +2369,7 @@ describe('NotificationChannelDO.dispatchPush — secrets source', () => {
   });
 });
 
-describe('NotificationChannelDO.dispatchPush with UTS delivery grants', () => {
+describe('NotificationChannelSqlDO.dispatchPush with UTS delivery grants', () => {
   const LIVE_SID = '0b0e7c1e-4a5c-4f43-9a51-5b3c8f6f0a11';
   const DEAD_SID = '6a8f8e43-1d2f-4c84-9f62-0d6c4c1b2e33';
   const asked: unknown[] = [];

@@ -3,16 +3,15 @@ import { describe, expect, it } from 'vitest';
 
 import type * as do_module from '../dos/NotificationChannelDO';
 
-type DOStub = DurableObjectStub<do_module.NotificationChannelDO> & {
+type DOStub = DurableObjectStub<do_module.NotificationChannelSqlDO> & {
   markBucketRead: (bucket: string) => Promise<number>;
   listNonZeroBuckets: () => Promise<{ badgeBucket: string; badgeCount: number }[]>;
 };
 
 function getDO(name: string): DOStub {
-  // The SQLite channel is the migration target and the eventual routed
-  // backend, so its badge helpers are what these tests exercise.
-  const id = env.NOTIFICATION_CHANNEL_SQL_DO.idFromName(name);
-  return env.NOTIFICATION_CHANNEL_SQL_DO.get(id) as unknown as DOStub;
+  // The one routed channel, so its badge helpers are what these tests exercise.
+  const id = env.NOTIFICATION_CHANNEL_DO.idFromName(name);
+  return env.NOTIFICATION_CHANNEL_DO.get(id) as unknown as DOStub;
 }
 
 // Seed buckets directly into DO storage so these tests stay focused on the
@@ -28,7 +27,7 @@ async function seedBuckets(stub: DOStub, buckets: Record<string, number>) {
   });
 }
 
-describe('NotificationChannelDO badge storage helpers', () => {
+describe('NotificationChannelSqlDO badge storage helpers', () => {
   it('listNonZeroBuckets returns nothing on a fresh DO', async () => {
     const stub = getDO('user-empty');
     const out = await stub.listNonZeroBuckets();
@@ -76,9 +75,8 @@ describe('NotificationChannelDO badge storage helpers', () => {
       const entries = await state.storage.list();
       return Array.from(entries.entries());
     });
-    // The first badge call records the one-time legacy drain and nothing else:
-    // no `total` key and no bucket appear for a bucket that never existed.
-    expect(stored).toEqual([['meta:migrated_v1', { state: 'done' }]]);
+    // No `total` key and no bucket appear for a bucket that never existed.
+    expect(stored).toEqual([]);
   });
 
   it('markBucketRead does not create aggregate storage for an empty bucket', async () => {
@@ -91,10 +89,7 @@ describe('NotificationChannelDO badge storage helpers', () => {
       const entries = await state.storage.list();
       return Array.from(entries.entries());
     });
-    expect(stored).toEqual([
-      ['bucket:empty', 0],
-      ['meta:migrated_v1', { state: 'done' }],
-    ]);
+    expect(stored).toEqual([['bucket:empty', 0]]);
   });
 
   it('markBucketRead is idempotent and returns the running total', async () => {

@@ -8,7 +8,7 @@
 //
 // `CloudflareBindings` types a service binding as a plain `Service`; notifications
 // reads the STS and UTS-feed RPC methods, so those two keep the source-owned types.
-import type { NotificationChannelDO } from '../../notifications/src/index';
+import type { NotificationChannelSqlDO } from '../../notifications/src/index';
 import type { BundleBinding } from '@kilocode/secrets-client';
 import type { MintRequest, MintResult } from '@kilocode/sts-contracts';
 import type { UtsFeedBinding } from '@kilocode/worker-uts-auth';
@@ -22,7 +22,7 @@ declare global {
     INTERNAL_API_SECRET: SecretsStoreSecret;
     EXPO_ACCESS_TOKEN: SecretsStoreSecret;
     RECEIPTS_QUEUE: Queue;
-    NOTIFICATION_CHANNEL_DO: DurableObjectNamespace<NotificationChannelDO>;
+    NOTIFICATION_CHANNEL_DO: DurableObjectNamespace<NotificationChannelSqlDO>;
     EVENT_SERVICE: Fetcher & {
       isUserInContext(userId: string, context: string): Promise<boolean>;
     };

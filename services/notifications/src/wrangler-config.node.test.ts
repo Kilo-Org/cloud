@@ -12,19 +12,15 @@ const config = fileURLToPath(new URL('../wrangler.jsonc', import.meta.url).href)
 
 const PRODUCTION_HYPERDRIVE = '624ec80650dd414199349f4e217ddb10';
 
-// Stage 3a routes the channel name at the SQLite class and keeps the SQL name as
-// a zero-cost alias for a Stage 2 isolate waking in the deferred cutover window.
+// One channel class under one binding; v3 deletes the KV class it replaced.
 const CHANNEL_DO = {
-  bindings: [
-    { name: 'NOTIFICATION_CHANNEL_DO', class_name: 'NotificationChannelSqlDO' },
-    { name: 'NOTIFICATION_CHANNEL_SQL_DO', class_name: 'NotificationChannelSqlDO' },
-    { name: 'LEGACY_NOTIFICATION_CHANNEL_DO', class_name: 'NotificationChannelDO' },
-  ],
+  bindings: [{ name: 'NOTIFICATION_CHANNEL_DO', class_name: 'NotificationChannelSqlDO' }],
 };
-// v1 must stay: the KV class still holds the storage every deployed badge lives in.
+// Full history in order: Cloudflare applies each tag once, so v1 and v2 stay.
 const MIGRATIONS = [
   { tag: 'v1', new_classes: ['NotificationChannelDO'] },
   { tag: 'v2', new_sqlite_classes: ['NotificationChannelSqlDO'] },
+  { tag: 'v3', deleted_classes: ['NotificationChannelDO'] },
 ];
 const COMPATIBILITY = {
   date: '2026-06-03',

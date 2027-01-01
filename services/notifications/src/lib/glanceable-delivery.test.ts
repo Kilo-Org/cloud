@@ -13,7 +13,7 @@ import {
 } from '@kilocode/notifications';
 import { STS_WEB_GLANCEABLE_SNAPSHOT_READ } from '@kilocode/sts-contracts';
 import { drizzle } from 'drizzle-orm/pg-proxy';
-import { NotificationChannelDO, NotificationsService } from '../index';
+import { NotificationChannelSqlDO, NotificationsService } from '../index';
 import { sendPushNotifications, type ExpoPushMessage } from './expo-push';
 import type * as ExpoPushModule from './expo-push';
 
@@ -492,9 +492,10 @@ describe('NotificationsService.refreshGlanceableSessions', () => {
           refreshGlanceableSnapshot: (scope: Scope) =>
             runInDurableObject(env.NOTIFICATION_CHANNEL_DO.get(id), async (_instance, state) => {
               // Reconstruct the real class on real durable storage on every call.
-              await new NotificationChannelDO(state, serviceEnv as never).refreshGlanceableSnapshot(
-                scope
-              );
+              await new NotificationChannelSqlDO(
+                state,
+                serviceEnv as never
+              ).refreshGlanceableSnapshot(scope);
             }),
         }),
       },

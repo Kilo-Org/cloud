@@ -86,25 +86,19 @@ import {
   type GuardRoute,
 } from './secrets';
 
-import type { NotificationChannelDO } from './dos/NotificationChannelDO';
+import type { NotificationChannelSqlDO } from './dos/NotificationChannelDO';
 
-export { NotificationChannelDO, NotificationChannelSqlDO } from './dos/NotificationChannelDO';
+export { NotificationChannelSqlDO } from './dos/NotificationChannelDO';
 
 /**
- * The channel namespace a request routes to. Stage 3a binds
- * `NOTIFICATION_CHANNEL_DO` to the SQLite class, so every call lands on it with
- * no rollout variable. `NOTIFICATION_CHANNEL_SQL_DO` stays bound as a zero-cost
- * alias until Stage 3b, so a Stage 2 isolate waking during the deferred cutover
- * window still resolves its SQLite forwarding destination.
+ * The one notification channel namespace every call routes to. The class kept
+ * its storage and its name through the v3 migration that retired the KV
+ * channel, so there is one binding and no backend switch.
  */
-type ChannelRouteEnv = {
-  NOTIFICATION_CHANNEL_DO: DurableObjectNamespace<NotificationChannelDO>;
-};
-
 function getNotificationChannelStub(
-  env: ChannelRouteEnv,
+  env: Env,
   userId: string
-): DurableObjectStub<NotificationChannelDO> {
+): DurableObjectStub<NotificationChannelSqlDO> {
   return env.NOTIFICATION_CHANNEL_DO.get(env.NOTIFICATION_CHANNEL_DO.idFromName(userId));
 }
 

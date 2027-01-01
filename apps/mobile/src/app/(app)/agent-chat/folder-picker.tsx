@@ -65,12 +65,28 @@ export default function FolderPickerScreen() {
   stackRef.current = stack;
   const currentPath = stack.at(-1)?.path;
 
-  // The drill stack is the single source of truth for the listed path.
+  // The drill stack's top frame is the single source of truth for the listed
+  // path. Mount lists the initial frame once; navigation lists the new top
+  // frame in the same batch as the stack so a cached parent renders ready on
+  // the first commit instead of flashing a skeleton frame.
   useEffect(() => {
-    if (currentPath !== undefined) {
-      list(currentPath);
+    const path = stackRef.current.at(-1)?.path;
+    if (path !== undefined) {
+      list(path);
     }
-  }, [currentPath, list]);
+  }, [list]);
+
+  const showPath = useCallback(
+    (next: NavFrame[]) => {
+      stackRef.current = next;
+      setStack(next);
+      const path = next.at(-1)?.path;
+      if (path !== undefined) {
+        list(path);
+      }
+    },
+    [list]
+  );
 
   const closePicker = useCallback(() => {
     router.back();
@@ -88,11 +104,12 @@ export default function FolderPickerScreen() {
     closePicker();
   }, [closePicker, stack, state]);
 
-  const openChild = useCallback((child: DirectoryEntry) => {
-    const next = [...stackRef.current, { path: child.path, title: child.name }];
-    stackRef.current = next;
-    setStack(next);
-  }, []);
+  const openChild = useCallback(
+    (child: DirectoryEntry) => {
+      showPath([...stackRef.current, { path: child.path, title: child.name }]);
+    },
+    [showPath]
+  );
 
   // One drill step shared by the in-sheet Back control and the hardware Back
   // listener: pops the deepest frame and restores the cached parent listing.
@@ -101,11 +118,9 @@ export default function FolderPickerScreen() {
     if (stackRef.current.length <= 1) {
       return false;
     }
-    const next = stackRef.current.slice(0, -1);
-    stackRef.current = next;
-    setStack(next);
+    showPath(stackRef.current.slice(0, -1));
     return true;
-  }, []);
+  }, [showPath]);
 
   if (!bridge) {
     return (

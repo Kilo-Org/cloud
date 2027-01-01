@@ -3,6 +3,7 @@ import {
   bridge,
   bridgeGone,
   findByType,
+  flashListRowCounts,
   folderPickerSlotClear,
   listFn,
   mount,
@@ -299,6 +300,42 @@ describe('FolderPickerScreen hardware Back', () => {
     expect(restored).toHaveLength(1);
     expect(propOf(restored[0], 'accessibilityLabel')).toBe('src');
     expect(listFn.mock.calls.map(call => call[2])).toEqual([undefined, 'src', 'src/lib']);
+    act(() => {
+      renderer.unmount();
+    });
+  });
+
+  it('restores a cached parent in one ready commit without a skeleton frame', async () => {
+    listFn.mockResolvedValueOnce({
+      ok: true,
+      path: '',
+      directories: [{ name: 'src', path: 'src' }],
+    });
+    listFn.mockResolvedValueOnce({
+      ok: true,
+      path: 'src',
+      directories: [{ name: 'lib', path: 'src/lib' }],
+    });
+    const renderer = await mount();
+    const folder = findByType(renderer.root, 'Pressable')[0];
+    if (!folder) {
+      throw new Error('folder row did not mount');
+    }
+    await act(() => {
+      (folder.props.onPress as () => void)();
+    });
+    await settle();
+
+    flashListRowCounts.length = 0;
+    act(() => {
+      backHandlers.press();
+    });
+    await settle();
+
+    // A cached parent renders its rows on the first commit; no intermediate
+    // skeleton commit (row count 0) may precede them.
+    expect(flashListRowCounts).toEqual([1]);
+    expect(findByType(renderer.root, 'Skeleton')).toHaveLength(0);
     act(() => {
       renderer.unmount();
     });

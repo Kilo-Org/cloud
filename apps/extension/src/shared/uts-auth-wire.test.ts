@@ -135,6 +135,18 @@ function orgTokenBody(target: UtsTarget, organizationId: string) {
   };
 }
 
+function tokenSidOf(token: string): string {
+  const payload = token.split('.')[1];
+  if (payload === undefined) {
+    throw new Error('expected a JWT payload');
+  }
+  const claims = JSON.parse(new TextDecoder().decode(decodeBase64Url(payload))) as { sid?: string };
+  if (claims.sid === undefined) {
+    throw new Error('expected a grant id in the token');
+  }
+  return claims.sid;
+}
+
 function tokenBodyWithForeignIdentity(
   body: ReturnType<typeof tokenBody>,
   override: { sid?: string; sub?: string }
@@ -143,7 +155,8 @@ function tokenBodyWithForeignIdentity(
   if (first === undefined || second === undefined) {
     throw new Error('expected at least two issued tokens');
   }
-  const foreign = accessToken(production, production.environment, override, second.scope);
+  const identity = { sid: tokenSidOf(first.access_token), ...override };
+  const foreign = accessToken(production, production.environment, identity, second.scope);
   return { ...body, issued_tokens: [first, { ...second, access_token: foreign }, ...rest] };
 }
 

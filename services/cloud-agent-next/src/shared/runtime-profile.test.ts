@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { RESERVED_AGENT_SLUGS } from '@kilocode/app-shared/agent-profile';
 import {
   AGENT_PERMISSION_ACTIONS as CANONICAL_AGENT_PERMISSION_ACTIONS,
@@ -17,11 +17,30 @@ import {
   PERMISSION_RESPONSES,
   permissionResponseSchema,
   PersistedRuntimeAgentsSchema,
+  PersistedRuntimeSkillsSchema,
   projectStoredRouteSpec,
   projectStoredRuntimeAgents,
   RESERVED_RUNTIME_AGENT_SLUGS,
   RuntimeAgentSchema,
+  RuntimeSkillsSchema,
+  StoredRuntimeAgentsSchema,
 } from './runtime-profile.js';
+
+type CallSpy = {
+  mockClear: () => unknown;
+  mock: { calls: unknown[] };
+  mockRestore: () => void;
+};
+
+function countCalls(run: () => unknown, spy: CallSpy): number {
+  spy.mockClear();
+  try {
+    run();
+    return spy.mock.calls.length;
+  } finally {
+    spy.mockRestore();
+  }
+}
 
 function agent(slug: string) {
   return { slug, name: slug, config: { prompt: `You are ${slug}` } };
@@ -220,6 +239,76 @@ describe('RuntimeAgentSchema permission and options bounds', () => {
     });
 
     expect(PersistedRuntimeAgentsSchema.parse([legacy, agent('explore')])).toEqual([legacy]);
+  });
+});
+
+describe('stored runtime profile reads', () => {
+  it('parses current stored skills once without cloning or revalidating', () => {
+    const skills = [
+      {
+        name: 'review',
+        rawMarkdown: '# Review',
+        files: { 'scripts/run.sh': 'echo ok', 'notes/check.md': 'check' },
+      },
+    ];
+
+    const strictCalls = countCalls(
+      () => RuntimeSkillsSchema.parse(skills),
+      vi.spyOn(Object, 'entries')
+    );
+    let parsed: unknown;
+    const persistedCalls = countCalls(
+      () => {
+        parsed = PersistedRuntimeSkillsSchema.parse(skills);
+      },
+      vi.spyOn(Object, 'entries')
+    );
+
+    expect(parsed).toEqual(skills);
+    expect(persistedCalls).toBe(strictCalls);
+  });
+
+  it('parses current stored agents once without projecting the list', () => {
+    const agents = [agent('reviewer'), agent('helper')];
+
+    const strictCalls = countCalls(
+      () => StoredRuntimeAgentsSchema.parse(agents),
+      vi.spyOn(Array.prototype, 'filter')
+    );
+    let parsed: unknown;
+    const persistedCalls = countCalls(
+      () => {
+        parsed = PersistedRuntimeAgentsSchema.parse(agents);
+      },
+      vi.spyOn(Array.prototype, 'filter')
+    );
+
+    expect(parsed).toEqual(agents);
+    expect(persistedCalls).toBe(strictCalls);
+  });
+
+  it('projects legacy stored skill companion paths when strict parsing rejects', () => {
+    const skills = [
+      {
+        name: 'review',
+        rawMarkdown: '# Review',
+        files: { 'legacy/./notes.md': 'legacy', 'scripts/run.sh': 'echo ok' },
+      },
+    ];
+
+    expect(PersistedRuntimeSkillsSchema.parse(skills)).toEqual([
+      { name: 'review', rawMarkdown: '# Review', files: { 'scripts/run.sh': 'echo ok' } },
+    ]);
+  });
+
+  it('keeps undefined and rejects malformed stored skills', () => {
+    expect(PersistedRuntimeSkillsSchema.parse(undefined)).toBeUndefined();
+    expect(PersistedRuntimeSkillsSchema.safeParse({ name: 'review' }).success).toBe(false);
+    expect(
+      PersistedRuntimeSkillsSchema.safeParse([
+        { name: 'review', rawMarkdown: '# Review', files: 'nope' },
+      ]).success
+    ).toBe(false);
   });
 });
 

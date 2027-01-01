@@ -1,12 +1,14 @@
 import { environmentSetupCommandCountSchema, setupCommandsSchema } from './setup-script.js';
 import {
   agentPermissionActionSchema,
+  projectStoredRouteSpec,
   RuntimeSkillsSchema,
   StoredRuntimeAgentsSchema,
   RuntimeBuiltinAgentsSchema,
   RuntimeModelContextLimitsSchema,
   RuntimeKiloCommandsSchema,
   RuntimeInstructionsSchema,
+  storedReadSchema,
 } from './runtime-profile.js';
 import type {
   CloudAgentAssistantFailureReason,
@@ -779,6 +781,16 @@ function checkRootsInsideDirectory(
 
 export const controlPlaneRouteSpecSchema =
   routeSpecObjectSchema.superRefine(checkRootsInsideDirectory);
+
+/**
+ * Route spec read back from storage. Current specs parse strictly without a
+ * projection clone; a spec written under an earlier skill-path or agent-slug
+ * rule is projected and retried only after strict parsing rejects it.
+ */
+export const storedControlPlaneRouteSpecSchema = storedReadSchema(
+  controlPlaneRouteSpecSchema,
+  projectStoredRouteSpec
+);
 
 /** Fields that one shared runtime applies once, from its first live attachment. */
 export const workspaceConfigSchema = routeSpecObjectSchema.pick(workspaceConfigFieldMask).strict();

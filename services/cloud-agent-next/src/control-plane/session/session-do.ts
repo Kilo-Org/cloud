@@ -350,7 +350,7 @@ import {
   type ControlPlaneWorktreeCaptureInput,
   type ControlPlaneWorkspaceStoppedPayload,
 } from '../../shared/control-plane-protocol.js';
-import { projectStoredRouteSpec } from '../../shared/runtime-profile.js';
+import { projectStoredRouteSpec, storedReadSchema } from '../../shared/runtime-profile.js';
 import {
   worktreeBranchOperationResultSchema,
   type ControlPlaneWorktreeGitInput,
@@ -816,10 +816,14 @@ export type ControlPlaneSessionRegistration = z.infer<typeof controlPlaneSession
  * identity and spec. The registration that arrives from the Worker is parsed
  * with the strict schema above.
  */
-const storedControlPlaneSessionRegistrationSchema = z.preprocess(raw => {
+const projectStoredSessionRegistration = (raw: unknown): unknown => {
   if (typeof raw !== 'object' || raw === null || !('spec' in raw)) return raw;
   return { ...raw, spec: projectStoredRouteSpec(raw.spec) };
-}, controlPlaneSessionRegistrationSchema);
+};
+const storedControlPlaneSessionRegistrationSchema = storedReadSchema(
+  controlPlaneSessionRegistrationSchema,
+  projectStoredSessionRegistration
+);
 
 function statusWorkspaceIdentity(registration: ControlPlaneSessionRegistration | null) {
   return registration === null

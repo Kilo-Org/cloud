@@ -11,8 +11,8 @@ import type { drizzle } from 'drizzle-orm/durable-sqlite';
 import {
   controlPlaneCredentialSourceSchema,
   controlPlaneFailureReasonSchema,
-  controlPlaneRouteSpecSchema,
   controlPlaneWorkspaceFailureSubtypeSchema,
+  storedControlPlaneRouteSpecSchema,
   type ControlPlaneCredentialSource,
   type ControlPlaneFailureReason,
   type ControlPlaneGitFailure,
@@ -23,7 +23,6 @@ import {
   type ControlPlaneRouteView,
   type ControlPlaneWorkspaceFailureSubtype,
 } from '../../shared/control-plane-protocol.js';
-import { projectStoredRouteSpec } from '../../shared/runtime-profile.js';
 import { sandboxIdlePolicyForOrigins } from '../../shared/control-plane-timers.js';
 import { isInteractiveSessionOrigin } from '../../shared/control-plane-permission.js';
 import {
@@ -185,7 +184,7 @@ export function routeFromRow(
   const failureSubtype = parseFailureSubtype(row.failure_subtype);
   return {
     sessionId: row.session_id,
-    spec: controlPlaneRouteSpecSchema.parse(projectStoredRouteSpec(JSON.parse(row.spec))),
+    spec: storedControlPlaneRouteSpecSchema.parse(JSON.parse(row.spec)),
     grant:
       row.grant === null
         ? null

@@ -276,15 +276,37 @@ export function projectStoredRouteSpec(spec: unknown): unknown {
 }
 
 /**
+ * Parse a stored value strictly first, preserving the common path without a
+ * projection clone or duplicate validation. Only a payload rejected by the
+ * strict schema is projected and parsed again, so values written under an
+ * earlier rule still load while current values pay once.
+ */
+export function storedReadSchema<T extends z.ZodType>(
+  schema: T,
+  project: (value: unknown) => unknown
+): z.ZodType<z.output<T>, unknown> {
+  return z.unknown().transform((value, ctx) => {
+    const strict = schema.safeParse(value);
+    if (strict.success) return strict.data;
+    const retried = schema.safeParse(project(value));
+    if (retried.success) return retried.data;
+    for (const issue of retried.error.issues) {
+      ctx.addIssue({ code: 'custom', path: issue.path, message: issue.message });
+    }
+    return z.NEVER;
+  });
+}
+
+/**
  * Runtime skills read back from storage. A bundle written under an earlier path
  * rule keeps the companion files the current rule accepts, so a stored session
  * or registration parses with the rest of its configuration. Anything a caller
  * supplies is validated with `RuntimeSkillsSchema` instead.
  */
-export const PersistedRuntimeSkillsSchema = z.preprocess(
-  projectStoredRuntimeSkills,
-  RuntimeSkillsSchema.optional()
-);
+export const PersistedRuntimeSkillsSchema = storedReadSchema(
+  RuntimeSkillsSchema.optional(),
+  projectStoredRuntimeSkills
+).optional();
 
 export type RuntimeSkillInput = z.infer<typeof RuntimeSkillSchema>;
 
@@ -586,10 +608,10 @@ export const StoredRuntimeAgentsSchema = z
  * slug rule keeps loading: entries whose slug the CLI owns are dropped, so a
  * stored session or registration parses with the rest of its configuration.
  */
-export const PersistedRuntimeAgentsSchema = z.preprocess(
-  projectStoredRuntimeAgents,
-  StoredRuntimeAgentsSchema
-);
+export const PersistedRuntimeAgentsSchema = storedReadSchema(
+  StoredRuntimeAgentsSchema,
+  projectStoredRuntimeAgents
+).optional();
 
 export type RuntimeAgentInput = z.infer<typeof RuntimeAgentSchema>;
 

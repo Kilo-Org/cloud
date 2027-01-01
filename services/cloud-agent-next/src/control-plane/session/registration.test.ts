@@ -1,7 +1,7 @@
 import { generateKeyPairSync } from 'node:crypto';
 import { relative } from 'node:path';
 import jwt from 'jsonwebtoken';
-import { beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { CurrentSessionMetadataSchema } from '../../persistence/session-metadata.js';
 import { SESSION_CREDENTIAL_UPGRADE_REQUIRED_MESSAGE } from '../../sandbox-control/session-credentials.js';
 import {
@@ -9,6 +9,7 @@ import {
   controlPlanePrepareInputSchema,
   controlPlaneRegistrationRouteSpecSchema,
   controlPlaneRouteSpecSchema,
+  storedControlPlaneRouteSpecSchema,
 } from '../../shared/control-plane-protocol.js';
 import { matchesKiloPermissionPattern } from '../../shared/profile-permission-policy.js';
 import { buildGitHubReviewBashRules } from '../../shared/github-review-bash-rules.js';
@@ -1523,6 +1524,73 @@ describe('stored runtime skill projection', () => {
     expect(parsed.runtimeSkills).toEqual([
       { name: 'review', rawMarkdown: 'Review', files: { 'scripts/run.sh': 'echo ok' } },
     ]);
+    expect(
+      storedControlPlaneRouteSpecSchema.parse({ ...spec, runtimeSkills: storedSkills })
+        .runtimeSkills
+    ).toEqual([{ name: 'review', rawMarkdown: 'Review', files: { 'scripts/run.sh': 'echo ok' } }]);
+  });
+
+  it('projects legacy stored runtime agents only after strict parsing rejects', () => {
+    const { spec } = buildControlPlaneSessionRegistration(metadata(), selection);
+    const reviewer = { slug: 'reviewer', name: 'Reviewer', config: { prompt: 'Review' } };
+    const explore = { slug: 'explore', name: 'Explore', config: { prompt: 'Explore' } };
+
+    expect(
+      storedControlPlaneRouteSpecSchema.parse({
+        ...spec,
+        runtimeAgents: [explore, reviewer],
+      }).runtimeAgents
+    ).toEqual([reviewer]);
+    expect(
+      controlPlaneRouteSpecSchema.safeParse({ ...spec, runtimeAgents: [explore] }).success
+    ).toBe(false);
+  });
+
+  it('parses a current stored route spec once without projection extra work', () => {
+    const { spec } = buildControlPlaneSessionRegistration(metadata(), selection);
+    const currentSpec = {
+      ...spec,
+      runtimeSkills: [
+        { name: 'review', rawMarkdown: 'Review', files: { 'scripts/run.sh': 'echo ok' } },
+      ],
+      runtimeAgents: [{ slug: 'reviewer', name: 'Reviewer', config: { prompt: 'Review' } }],
+    };
+
+    const entriesSpy = vi.spyOn(Object, 'entries');
+    let strictCalls = 0;
+    try {
+      controlPlaneRouteSpecSchema.parse(currentSpec);
+      strictCalls = entriesSpy.mock.calls.length;
+    } finally {
+      entriesSpy.mockRestore();
+    }
+    const storedEntriesSpy = vi.spyOn(Object, 'entries');
+    let storedCalls = 0;
+    try {
+      storedControlPlaneRouteSpecSchema.parse(currentSpec);
+      storedCalls = storedEntriesSpy.mock.calls.length;
+    } finally {
+      storedEntriesSpy.mockRestore();
+    }
+    expect(storedCalls).toBe(strictCalls);
+
+    const filterSpy = vi.spyOn(Array.prototype, 'filter');
+    let strictFilterCalls = 0;
+    try {
+      controlPlaneRouteSpecSchema.parse(currentSpec);
+      strictFilterCalls = filterSpy.mock.calls.length;
+    } finally {
+      filterSpy.mockRestore();
+    }
+    const storedFilterSpy = vi.spyOn(Array.prototype, 'filter');
+    let storedFilterCalls = 0;
+    try {
+      storedControlPlaneRouteSpecSchema.parse(currentSpec);
+      storedFilterCalls = storedFilterSpy.mock.calls.length;
+    } finally {
+      storedFilterSpy.mockRestore();
+    }
+    expect(storedFilterCalls).toBe(strictFilterCalls);
   });
 
   it('keeps the wire schemas strict for the same skills', () => {

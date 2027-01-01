@@ -176,6 +176,36 @@ function withFileProviderTarget(config) {
       if (!targetUuid) {
         throw new Error(`withArtifactFileProvider: no ${TARGET_NAME} target in the Xcode project`);
       }
+      // Keep the Xcode target's signing identity in step with the app's bundle
+      // identifier on non-clean prebuilds, just like the EAS entry below.
+      const target = xcodeProject.pbxNativeTargetSection()[targetUuid];
+      const configurationListUuid = target?.buildConfigurationList;
+      const configurationList =
+        xcodeProject.pbxXCConfigurationList?.()[configurationListUuid] ??
+        xcodeProject.hash?.project?.objects?.XCConfigurationList?.[configurationListUuid];
+      if (!configurationList) {
+        throw new Error(
+          `withArtifactFileProvider: no build configuration list for ${TARGET_NAME} in the Xcode project`
+        );
+      }
+      const buildConfigurations =
+        xcodeProject.pbxXCBuildConfigurationSection?.() ??
+        xcodeProject.hash?.project?.objects?.XCBuildConfiguration ??
+        {};
+      const desiredBundleIdentifier = bundleIdentifierFor(projectConfig);
+      for (const { value: configurationUuid } of configurationList.buildConfigurations) {
+        const buildConfiguration = buildConfigurations[configurationUuid];
+        if (!buildConfiguration?.buildSettings) {
+          continue;
+        }
+        const current = buildConfiguration.buildSettings.PRODUCT_BUNDLE_IDENTIFIER;
+        if (unquote(current) !== desiredBundleIdentifier) {
+          const quoted = typeof current === 'string' && current.includes('"');
+          buildConfiguration.buildSettings.PRODUCT_BUNDLE_IDENTIFIER = quoted
+            ? `"${desiredBundleIdentifier}"`
+            : desiredBundleIdentifier;
+        }
+      }
       const groups = xcodeProject.hash.project.objects.PBXGroup;
       const groupKey = Object.keys(groups).find(
         key =>

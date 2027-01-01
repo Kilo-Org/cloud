@@ -539,6 +539,7 @@ describe('artifacts File Provider extension contract', () => {
       appConfigSource,
       pluginSource,
       homeWidgetRefreshPluginSource,
+      widgetLocalizationsPluginSource,
       notificationFocusFilterPluginSource,
       assertExpoConfigSource,
     ]) {
@@ -838,13 +839,28 @@ describe('artifacts File Provider target plugin contract', () => {
       (_project: object, options: { targetUuid: string; targetName: string }) => {
         // Like the real pbxproj section, the target body carries no uuid;
         // `pbxTargetByName` returns that body, not the wrapper below.
-        const nativeTarget = { name: options.targetName };
+        const nativeTarget = {
+          name: options.targetName,
+          buildConfigurationList: 'configuration-list-uuid',
+        };
         targets.set(options.targetName, nativeTarget);
         nativeTargets[options.targetUuid] = nativeTarget;
         return { uuid: options.targetUuid };
       }
     );
     const fileRefs: Record<string, object> = {};
+    const buildConfigurations: Record<string, { buildSettings: Record<string, string> }> = {
+      'debug-configuration-uuid': {
+        buildSettings: {
+          PRODUCT_BUNDLE_IDENTIFIER: `"com.example.configured.${TARGET_NAME}"`,
+        },
+      },
+      'release-configuration-uuid': {
+        buildSettings: {
+          PRODUCT_BUNDLE_IDENTIFIER: `"com.example.configured.${TARGET_NAME}"`,
+        },
+      },
+    };
     const addSourceFile = vi.fn((filePath: string) => {
       const fileName = filePath.split('/').at(-1) ?? filePath;
       fileRefs[fileName] = { isa: 'PBXFileReference', path: fileName };
@@ -854,6 +870,15 @@ describe('artifacts File Provider target plugin contract', () => {
       modResults: {
         pbxTargetByName: (name: string) => targets.get(name),
         pbxNativeTargetSection: () => nativeTargets,
+        pbxXCConfigurationList: () => ({
+          'configuration-list-uuid': {
+            buildConfigurations: [
+              { value: 'debug-configuration-uuid' },
+              { value: 'release-configuration-uuid' },
+            ],
+          },
+        }),
+        pbxXCBuildConfigurationSection: () => buildConfigurations,
         generateUuid: vi.fn(() => 'target-uuid'),
         hash: {
           project: {
@@ -926,11 +951,18 @@ describe('artifacts File Provider target plugin contract', () => {
       isa: 'PBXFileReference',
       path: 'ArtifactsFileProviderExtension.swift',
     };
+    config.ios.bundleIdentifier = 'com.example.renamed';
     pluginModule.exports(first);
     for (const helper of Object.values(helpers)) {
       expect(helper).toHaveBeenCalledOnce();
     }
     expect(addSourceFile).toHaveBeenCalledOnce();
+    expect(buildConfigurations['debug-configuration-uuid']?.buildSettings).toMatchObject({
+      PRODUCT_BUNDLE_IDENTIFIER: `"com.example.renamed.${TARGET_NAME}"`,
+    });
+    expect(buildConfigurations['release-configuration-uuid']?.buildSettings).toMatchObject({
+      PRODUCT_BUNDLE_IDENTIFIER: `"com.example.renamed.${TARGET_NAME}"`,
+    });
     expect(addSourceFile).toHaveBeenCalledWith(
       'ArtifactLockTerms.swift',
       { target: 'target-uuid' },
@@ -941,6 +973,9 @@ describe('artifacts File Provider target plugin contract', () => {
     // Once registered, another non-clean prebuild leaves the source list alone.
     pluginModule.exports(first);
     expect(addSourceFile).toHaveBeenCalledOnce();
+    expect(buildConfigurations['debug-configuration-uuid']?.buildSettings).toMatchObject({
+      PRODUCT_BUNDLE_IDENTIFIER: `"com.example.renamed.${TARGET_NAME}"`,
+    });
   });
 
   it('targets the extension the plist and the entitlements describe', () => {

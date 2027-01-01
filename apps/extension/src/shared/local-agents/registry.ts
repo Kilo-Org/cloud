@@ -171,26 +171,54 @@ const emptyRegistryState = (): LocalAgentRegistryState => ({
   stopped: [],
 });
 
-const loadTabGroupState = async (
-  storage: LocalAgentStorageArea
-): Promise<Map<string, LiveTabGroupEntry>> => {
-  const parsed = localAgentTabGroupsSchema.safeParse(
-    await storage.getItem(LOCAL_AGENT_TAB_GROUPS_STORAGE_KEY)
-  );
+const tabGroupsRecordSchema = z
+  .object({
+    sessions: z.array(z.unknown()),
+  })
+  .strip();
 
-  if (!parsed.success) {
-    return new Map();
+type TabGroupState = {
+  readonly entries: Map<string, LiveTabGroupEntry>;
+  /** Whether the stored record can be served: parsed, with at least one salvageable row. */
+  readonly readable: boolean;
+  /** Whether absent rows may fall back to legacy inline controller fields. */
+  readonly allowLegacyFallback: boolean;
+};
+
+const loadTabGroupState = async (storage: LocalAgentStorageArea): Promise<TabGroupState> => {
+  const stored = await storage.getItem(LOCAL_AGENT_TAB_GROUPS_STORAGE_KEY);
+
+  if (stored === null || stored === undefined) {
+    return { allowLegacyFallback: true, entries: new Map(), readable: true };
+  }
+
+  const record = tabGroupsRecordSchema.safeParse(stored);
+
+  if (!record.success) {
+    return { allowLegacyFallback: false, entries: new Map(), readable: false };
   }
 
   const entries = new Map<string, LiveTabGroupEntry>();
+  let malformed = false;
 
-  for (const session of parsed.data.sessions) {
-    if (!entries.has(session.sessionHandle)) {
-      entries.set(session.sessionHandle, session);
+  for (const item of record.data.sessions) {
+    const parsed = liveTabGroupSchema.safeParse(item);
+
+    if (!parsed.success) {
+      malformed = true;
+    } else if (!entries.has(parsed.data.sessionHandle)) {
+      entries.set(parsed.data.sessionHandle, parsed.data);
     }
   }
 
-  return entries;
+  // Peeling valid entries keeps one corrupt row from dropping the rest.
+  // Records with nothing salvageable are still surfaced as unreadable, and
+  // Corruption disables legacy fallback so a dropped row cannot resurrect it.
+  return {
+    allowLegacyFallback: !malformed,
+    entries,
+    readable: !malformed || entries.size > 0,
+  };
 };
 
 const loadRegistryState = async (
@@ -262,7 +290,8 @@ const sameTabs = (first: readonly number[] | undefined, second: readonly number[
   return left.length === right.length && left.every((tabId, index) => tabId === right[index]);
 };
 
-const sameTabGroupFields = (first: TabGroupFields, second: TabGroupFields): boolean =>
+const sameTabGroupFields = (first: TabGroupFields | undefined, second: TabGroupFields): boolean =>
+  first !== undefined &&
   first.groupId === second.groupId &&
   first.title === second.title &&
   sameTabs(first.tabs, second.tabs);
@@ -270,21 +299,42 @@ const sameTabGroupFields = (first: TabGroupFields, second: TabGroupFields): bool
 /** The tab-group view of a live session: a dedicated entry wins over legacy inline fields. */
 const liveTabGroupFields = (
   session: LocalAgentSession,
-  entry: LiveTabGroupEntry | undefined
-): TabGroupFields =>
-  entry ?? {
-    ...(session.groupId === undefined ? {} : { groupId: session.groupId }),
-    tabs: session.tabs ?? [],
-    title: session.title,
-  };
+  entry: LiveTabGroupEntry | undefined,
+  allowLegacyFallback: boolean
+): TabGroupFields | undefined =>
+  entry ??
+  (allowLegacyFallback
+    ? {
+        ...(session.groupId === undefined ? {} : { groupId: session.groupId }),
+        tabs: session.tabs ?? [],
+        title: session.title,
+      }
+    : undefined);
 
 const withLiveTabGroupState = (
   session: LocalAgentSession,
-  tabGroups: ReadonlyMap<string, LiveTabGroupEntry>
+  tabGroups: ReadonlyMap<string, LiveTabGroupEntry>,
+  allowLegacyFallback = true
 ): LocalAgentSession => {
   const entry = tabGroups.get(session.sessionHandle);
 
-  return entry === undefined ? session : withTabGroupState(session, entry);
+  if (entry !== undefined) {
+    return withTabGroupState(session, entry);
+  }
+
+  if (allowLegacyFallback) {
+    return session;
+  }
+
+  // An unreadable tab-group record must not resurrect legacy inline fields.
+  return {
+    cliVersion: session.cliVersion,
+    cwd: session.cwd,
+    openedAt: session.openedAt,
+    sessionHandle: session.sessionHandle,
+    sessionId: session.sessionId,
+    title: session.title,
+  };
 };
 
 const pruneTabGroups = (
@@ -328,6 +378,8 @@ type RegistrySnapshot = {
   readonly state: LocalAgentRegistryState;
   readonly stopped: Set<string>;
   readonly tabGroups: ReadonlyMap<string, LiveTabGroupEntry>;
+  readonly tabGroupsAllowLegacyFallback: boolean;
+  readonly tabGroupsReadable: boolean;
 };
 
 const withinCacheBounds = (
@@ -354,8 +406,17 @@ const withinCacheBounds = (
 const snapshotOf = (
   state: LocalAgentRegistryState,
   expiresAt: number,
-  readable = true,
-  tabGroups: ReadonlyMap<string, LiveTabGroupEntry> = new Map()
+  {
+    readable = true,
+    tabGroups = new Map(),
+    tabGroupsAllowLegacyFallback = true,
+    tabGroupsReadable = true,
+  }: {
+    readable?: boolean;
+    tabGroups?: ReadonlyMap<string, LiveTabGroupEntry>;
+    tabGroupsAllowLegacyFallback?: boolean;
+    tabGroupsReadable?: boolean;
+  } = {}
 ): RegistrySnapshot => {
   const controllersById = new Map<string, LocalAgentController>();
   const sessionOwners = new Map<string, string>();
@@ -379,6 +440,8 @@ const snapshotOf = (
     state,
     stopped: new Set(state.stopped),
     tabGroups,
+    tabGroupsAllowLegacyFallback,
+    tabGroupsReadable,
   };
 };
 
@@ -399,6 +462,7 @@ export const createLocalAgentControllerRegistry = ({
   let writeTail: Promise<void> = Promise.resolve();
 
   const writeState = async (
+    previousState: LocalAgentRegistryState,
     nextState: LocalAgentRegistryState | undefined,
     nextTabGroups: ReadonlyMap<string, LiveTabGroupEntry> | undefined
   ): Promise<void> => {
@@ -407,9 +471,22 @@ export const createLocalAgentControllerRegistry = ({
     }
 
     if (nextTabGroups !== undefined) {
-      await storage.setItem(LOCAL_AGENT_TAB_GROUPS_STORAGE_KEY, {
-        sessions: [...nextTabGroups.values()],
-      });
+      try {
+        await storage.setItem(LOCAL_AGENT_TAB_GROUPS_STORAGE_KEY, {
+          sessions: [...nextTabGroups.values()],
+        });
+      } catch (error) {
+        // Restore the first key so a failed pair write leaves the previous snapshot intact.
+        if (nextState !== undefined) {
+          try {
+            await storage.setItem(LOCAL_AGENT_CONTROLLERS_STORAGE_KEY, previousState);
+          } catch {
+            // Preserve the original write failure; invalidation forces the next read to reload.
+          }
+        }
+
+        throw error;
+      }
     }
   };
 
@@ -425,11 +502,20 @@ export const createLocalAgentControllerRegistry = ({
   const loadSnapshot = async (): Promise<RegistrySnapshot> => {
     const loadGeneration = generation;
     const promise = (async (): Promise<RegistrySnapshot> => {
-      const [{ readable, state }, tabGroups] = await Promise.all([
-        loadRegistryState(storage),
-        loadTabGroupState(storage),
-      ]);
-      const snapshot = snapshotOf(state, now() + DEFAULT_CACHE_TTL_MS, readable, tabGroups);
+      const [
+        { readable, state },
+        {
+          allowLegacyFallback: tabGroupsAllowLegacyFallback,
+          entries: tabGroups,
+          readable: tabGroupsReadable,
+        },
+      ] = await Promise.all([loadRegistryState(storage), loadTabGroupState(storage)]);
+      const snapshot = snapshotOf(state, now() + DEFAULT_CACHE_TTL_MS, {
+        readable,
+        tabGroups,
+        tabGroupsAllowLegacyFallback,
+        tabGroupsReadable,
+      });
 
       if (loadGeneration === generation && withinCacheBounds(state, tabGroups)) {
         cache = snapshot;
@@ -493,7 +579,7 @@ export const createLocalAgentControllerRegistry = ({
 
       if (next !== undefined || nextTabGroups !== undefined) {
         try {
-          await writeState(next, nextTabGroups);
+          await writeState(snapshot.state, next, nextTabGroups);
         } catch (error) {
           invalidate();
           throw error;
@@ -502,11 +588,20 @@ export const createLocalAgentControllerRegistry = ({
         if (startGeneration === generation) {
           const nextState = next ?? snapshot.state;
           const nextGroups = nextTabGroups ?? snapshot.tabGroups;
+          const nextGroupsReadable =
+            nextTabGroups === undefined ? snapshot.tabGroupsReadable : true;
+          const nextGroupsAllowLegacyFallback =
+            nextTabGroups === undefined ? snapshot.tabGroupsAllowLegacyFallback : true;
 
           generation += 1;
           pendingLoad = null;
           cache = withinCacheBounds(nextState, nextGroups)
-            ? snapshotOf(nextState, now() + DEFAULT_CACHE_TTL_MS, true, nextGroups)
+            ? snapshotOf(nextState, now() + DEFAULT_CACHE_TTL_MS, {
+                readable: true,
+                tabGroups: nextGroups,
+                tabGroupsAllowLegacyFallback: nextGroupsAllowLegacyFallback,
+                tabGroupsReadable: nextGroupsReadable,
+              })
             : null;
         }
       }
@@ -572,16 +667,24 @@ export const createLocalAgentControllerRegistry = ({
   /** The canonical record as the tab-group controller sees it. */
   const tabGroupSessionsOf = (
     state: LocalAgentRegistryState,
-    tabGroups: ReadonlyMap<string, LiveTabGroupEntry>
+    tabGroups: ReadonlyMap<string, LiveTabGroupEntry>,
+    allowLegacyFallback = true
   ): PersistedTabGroupSession[] => {
     const sessions: PersistedTabGroupSession[] = [];
 
     for (const controller of state.controllers) {
       for (const session of controller.sessions) {
+        const { title: sessionTitle } = session;
         const entry = tabGroups.get(session.sessionHandle);
-        const groupId = entry === undefined ? session.groupId : entry.groupId;
-        const title = entry === undefined ? session.title : entry.title;
-        const tabs = entry === undefined ? session.tabs : entry.tabs;
+        let groupId: number | undefined = undefined;
+        let tabs: readonly number[] | undefined = undefined;
+        let title = sessionTitle;
+
+        if (entry !== undefined) {
+          ({ groupId, tabs, title } = entry);
+        } else if (allowLegacyFallback) {
+          ({ groupId, tabs } = session);
+        }
 
         sessions.push({
           ended: false,
@@ -651,7 +754,7 @@ export const createLocalAgentControllerRegistry = ({
 
       const droppedSessions = removed?.sessions ?? [];
       const resolvedSessions = droppedSessions.map(session =>
-        withLiveTabGroupState(session, snapshot.tabGroups)
+        withLiveTabGroupState(session, snapshot.tabGroups, snapshot.tabGroupsAllowLegacyFallback)
       );
       const next = {
         ...snapshot.state,
@@ -671,7 +774,7 @@ export const createLocalAgentControllerRegistry = ({
       return {
         next,
         ...(nextTabGroups === undefined ? {} : { nextTabGroups }),
-        result: removed,
+        result: removed === null ? null : replaceSessions(removed, resolvedSessions),
       };
     });
 
@@ -729,7 +832,13 @@ export const createLocalAgentControllerRegistry = ({
               )
             : appendEnded(
                 snapshot.state,
-                [withLiveTabGroupState(closing, snapshot.tabGroups)],
+                [
+                  withLiveTabGroupState(
+                    closing,
+                    snapshot.tabGroups,
+                    snapshot.tabGroupsAllowLegacyFallback
+                  ),
+                ],
                 now()
               ),
           stopped: discard
@@ -750,12 +859,20 @@ export const createLocalAgentControllerRegistry = ({
     listControllers: async () => {
       const snapshot = await readSnapshot();
 
-      return snapshot.state.controllers.map(controller => ({
-        ...controller,
-        sessions: controller.sessions.map(session =>
-          copySession(withLiveTabGroupState(session, snapshot.tabGroups))
-        ),
-      }));
+      return snapshot.state.controllers.map(controller =>
+        replaceSessions(
+          controller,
+          controller.sessions.map(session =>
+            copySession(
+              withLiveTabGroupState(
+                session,
+                snapshot.tabGroups,
+                snapshot.tabGroupsAllowLegacyFallback
+              )
+            )
+          )
+        )
+      );
     },
 
     lookupSession: async sessionHandle => {
@@ -818,7 +935,13 @@ export const createLocalAgentControllerRegistry = ({
     readTabGroupSessions: async () => {
       const snapshot = await readSnapshot();
 
-      return snapshot.readable ? tabGroupSessionsOf(snapshot.state, snapshot.tabGroups) : undefined;
+      return snapshot.readable && snapshot.tabGroupsReadable
+        ? tabGroupSessionsOf(
+            snapshot.state,
+            snapshot.tabGroups,
+            snapshot.tabGroupsAllowLegacyFallback
+          )
+        : undefined;
     },
 
     registerController: input => {
@@ -885,7 +1008,13 @@ export const createLocalAgentControllerRegistry = ({
           controllers: [],
           endedSessions: appendEnded(
             snapshot.state,
-            liveSessions.map(session => withLiveTabGroupState(session, snapshot.tabGroups)),
+            liveSessions.map(session =>
+              withLiveTabGroupState(
+                session,
+                snapshot.tabGroups,
+                snapshot.tabGroupsAllowLegacyFallback
+              )
+            ),
             now()
           ),
           stopped: withStopped(snapshot.state.stopped, revoked),
@@ -922,39 +1051,42 @@ export const createLocalAgentControllerRegistry = ({
             // The adopted handle's tabs now belong to a live session; its row must not survive.
             if (adopted.has(session.sessionHandle)) {
               changed = true;
-              continue;
-            }
+            } else {
+              liveHandles.add(session.sessionHandle);
+              const entry = entries.get(session.sessionHandle);
 
-            liveHandles.add(session.sessionHandle);
-            const entry = entries.get(session.sessionHandle);
+              if (entry !== undefined) {
+                const incoming: LiveTabGroupEntry = {
+                  ...(entry.groupId === undefined ? {} : { groupId: entry.groupId }),
+                  sessionHandle: session.sessionHandle,
+                  tabs: [...entry.tabs],
+                  title: entry.title,
+                };
 
-            if (entry !== undefined) {
-              const incoming: LiveTabGroupEntry = {
-                ...(entry.groupId === undefined ? {} : { groupId: entry.groupId }),
-                sessionHandle: session.sessionHandle,
-                tabs: [...entry.tabs],
-                title: entry.title,
-              };
-
-              if (
-                !sameTabGroupFields(
-                  liveTabGroupFields(session, snapshot.tabGroups.get(session.sessionHandle)),
-                  incoming
-                )
-              ) {
-                nextTabGroups.set(session.sessionHandle, incoming);
-                tabGroupsChanged = true;
+                if (
+                  !sameTabGroupFields(
+                    liveTabGroupFields(
+                      session,
+                      snapshot.tabGroups.get(session.sessionHandle),
+                      snapshot.tabGroupsAllowLegacyFallback
+                    ),
+                    incoming
+                  )
+                ) {
+                  nextTabGroups.set(session.sessionHandle, incoming);
+                  tabGroupsChanged = true;
+                }
               }
-            }
 
-            nextSessions.push(session);
+              nextSessions.push(session);
+            }
           }
 
           return changed ? replaceSessions(controller, nextSessions) : controller;
         });
 
         // Live membership only belongs to handles a controller still owns.
-        for (const sessionHandle of [...nextTabGroups.keys()]) {
+        for (const sessionHandle of nextTabGroups.keys()) {
           if (!liveHandles.has(sessionHandle)) {
             nextTabGroups.delete(sessionHandle);
             tabGroupsChanged = true;
@@ -965,39 +1097,36 @@ export const createLocalAgentControllerRegistry = ({
         const endedSessions: LocalAgentEndedSession[] = [];
 
         for (const session of state.endedSessions) {
-          if (liveHandles.has(session.sessionHandle) || adopted.has(session.sessionHandle)) {
-            endedChanged = true;
-            continue;
-          }
-
           const entry = entries.get(session.sessionHandle);
+          const retired =
+            liveHandles.has(session.sessionHandle) || adopted.has(session.sessionHandle);
 
-          // A stale snapshot may still report a removed handle live; only browser ended state refreshes tabs.
-          // Only the registry creates or retires ended rows.
-          if (entry === undefined || !entry.ended) {
+          if (retired) {
+            endedChanged = true;
+          } else if (
+            entry === undefined ||
+            !entry.ended ||
+            // A stale snapshot may still report a removed handle live; only browser ended state refreshes tabs.
+            // Only the registry creates or retires ended rows.
+            (session.groupId === entry.groupId && sameTabs(session.tabs, entry.tabs))
+          ) {
             endedSessions.push(session);
-            continue;
+          } else {
+            endedChanged = true;
+            const ended: LocalAgentEndedSession = {
+              endedAt: session.endedAt,
+              sessionHandle: session.sessionHandle,
+              tabs: [...entry.tabs],
+              title: session.title,
+            };
+
+            // The controller's view is authoritative: a dissolved group clears the stored id instead of reviving it.
+            if (entry.groupId !== undefined) {
+              ended.groupId = entry.groupId;
+            }
+
+            endedSessions.push(ended);
           }
-
-          if (session.groupId === entry.groupId && sameTabs(session.tabs, entry.tabs)) {
-            endedSessions.push(session);
-            continue;
-          }
-
-          endedChanged = true;
-          const ended: LocalAgentEndedSession = {
-            endedAt: session.endedAt,
-            sessionHandle: session.sessionHandle,
-            tabs: [...entry.tabs],
-            title: session.title,
-          };
-
-          // The controller's view is authoritative: a dissolved group clears the stored id instead of reviving it.
-          if (entry.groupId !== undefined) {
-            ended.groupId = entry.groupId;
-          }
-
-          endedSessions.push(ended);
         }
 
         const nextState =
@@ -1011,7 +1140,8 @@ export const createLocalAgentControllerRegistry = ({
           ...(tabGroupsChanged ? { nextTabGroups } : {}),
           result: tabGroupSessionsOf(
             nextState ?? state,
-            tabGroupsChanged ? nextTabGroups : snapshot.tabGroups
+            tabGroupsChanged ? nextTabGroups : snapshot.tabGroups,
+            tabGroupsChanged ? true : snapshot.tabGroupsAllowLegacyFallback
           ),
         };
       }),

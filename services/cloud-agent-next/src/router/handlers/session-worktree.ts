@@ -493,69 +493,53 @@ export async function loadWorkspaceSource(
     delegation !== undefined &&
     delegation.ownerId === ctx.userId &&
     sameOrganizationId(delegation.organizationId ?? undefined, normalizedOrganizationId);
-  const membershipRead = settle(
-    normalizedOrganizationId === undefined
-      ? Promise.resolve()
-      : delegatedMembership
-        ? requireInteractiveSessionSso(db, normalizedOrganizationId)
-        : assertOrganizationMembership(db, ctx.userId, normalizedOrganizationId)
-  );
-  // Start each read inside an async boundary so a synchronous query-build
-  // failure becomes a rejection and cannot preempt the membership refusal.
-  const workspaceRead = settle(
-    (async () =>
-      db
-        .select({
-          organizationId: cloud_agent_worktrees.organization_id,
-          deletionStartedAt: cloud_agent_worktrees.deletion_started_at,
-        })
-        .from(cloud_agent_worktrees)
-        .where(
-          and(
-            eq(cloud_agent_worktrees.worktree_id, workspaceId),
-            eq(cloud_agent_worktrees.kilo_user_id, ctx.userId)
-          )
-        )
-        .limit(1))()
-  );
-  const rootsRead = settle(
-    (async () =>
-      db
-        .select({
-          kiloSessionId: cli_sessions_v2.session_id,
-          cloudAgentSessionId: cli_sessions_v2.cloud_agent_session_id,
-          userId: cli_sessions_v2.kilo_user_id,
-          organizationId: cli_sessions_v2.organization_id,
-          worktreeId: cli_sessions_v2.cloud_agent_worktree_id,
-          createdOnPlatform: cli_sessions_v2.created_on_platform,
-          parentSessionId: cli_sessions_v2.parent_session_id,
-          cloudAgentSessionScopeId: cli_sessions_v2.cloud_agent_session_scope_id,
-          gitUrl: cli_sessions_v2.git_url,
-          gitBranch: cli_sessions_v2.git_branch,
-          profileId: cli_sessions_v2.profile_id,
-        })
-        .from(cli_sessions_v2)
-        .where(
-          and(
-            eq(cli_sessions_v2.kilo_user_id, ctx.userId),
-            eq(cli_sessions_v2.cloud_agent_worktree_id, workspaceId),
-            isNull(cli_sessions_v2.parent_session_id)
-          )
-        )
-        .orderBy(asc(cli_sessions_v2.created_at), asc(cli_sessions_v2.session_id)))()
-  );
+  if (normalizedOrganizationId !== undefined) {
+    if (delegatedMembership) {
+      await requireInteractiveSessionSso(db, normalizedOrganizationId);
+    } else {
+      await assertOrganizationMembership(db, ctx.userId, normalizedOrganizationId);
+    }
+  }
 
-  const membershipResult = await membershipRead;
-  if (!membershipResult.ok) throw membershipResult.error;
-  const workspaceResult = await workspaceRead;
-  if (!workspaceResult.ok) throw workspaceResult.error;
-  const [workspace] = workspaceResult.value;
+  const [workspace] = await db
+    .select({
+      organizationId: cloud_agent_worktrees.organization_id,
+      deletionStartedAt: cloud_agent_worktrees.deletion_started_at,
+    })
+    .from(cloud_agent_worktrees)
+    .where(
+      and(
+        eq(cloud_agent_worktrees.worktree_id, workspaceId),
+        eq(cloud_agent_worktrees.kilo_user_id, ctx.userId)
+      )
+    )
+    .limit(1);
   if (!workspace) throw workspaceUnavailable();
   if (workspace.deletionStartedAt !== null) throw workspaceDeleting();
 
-  const rootsResult = await rootsRead;
-  if (!rootsResult.ok) throw rootsResult.error;
-  const roots = rootsResult.value;
+  const roots = await db
+    .select({
+      kiloSessionId: cli_sessions_v2.session_id,
+      cloudAgentSessionId: cli_sessions_v2.cloud_agent_session_id,
+      userId: cli_sessions_v2.kilo_user_id,
+      organizationId: cli_sessions_v2.organization_id,
+      worktreeId: cli_sessions_v2.cloud_agent_worktree_id,
+      createdOnPlatform: cli_sessions_v2.created_on_platform,
+      parentSessionId: cli_sessions_v2.parent_session_id,
+      cloudAgentSessionScopeId: cli_sessions_v2.cloud_agent_session_scope_id,
+      gitUrl: cli_sessions_v2.git_url,
+      gitBranch: cli_sessions_v2.git_branch,
+      profileId: cli_sessions_v2.profile_id,
+    })
+    .from(cli_sessions_v2)
+    .where(
+      and(
+        eq(cli_sessions_v2.kilo_user_id, ctx.userId),
+        eq(cli_sessions_v2.cloud_agent_worktree_id, workspaceId),
+        isNull(cli_sessions_v2.parent_session_id)
+      )
+    )
+    .orderBy(asc(cli_sessions_v2.created_at), asc(cli_sessions_v2.session_id));
   if (roots.length === 0) throw workspaceUnavailable();
 
   const workspaceOrganizationId = roots[0]?.organizationId ?? null;
@@ -599,7 +583,6 @@ export async function loadWorkspaceSource(
     if (ownership === undefined || pending === undefined) break;
     const rawMetadata = await pending;
     prefetched.delete(index);
-    fillPrefetch();
     if (!rawMetadata.ok) throw rawMetadata.error;
     const candidate = buildSourceFromMetadata(
       ctx,
@@ -612,6 +595,7 @@ export async function loadWorkspaceSource(
       source = candidate;
       break;
     }
+    fillPrefetch();
   }
   if (!source) throw workspaceUnavailable();
 

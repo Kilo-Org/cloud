@@ -2331,7 +2331,7 @@ describe('loadWorkspaceSource read planning', () => {
     return { db, next };
   }
 
-  it('starts the workspace and root reads before awaiting either result', async () => {
+  it('rejects an unavailable workspace before starting the roots read', async () => {
     const { context } = fixture();
     const workspaceRead = deferred<unknown>();
     const rootsRead = deferred<unknown>();
@@ -2343,30 +2343,39 @@ describe('loadWorkspaceSource read planning', () => {
       WORKTREE_ID as WorktreeSource['worktreeId'],
       undefined
     );
-    expect(next).toHaveBeenCalledTimes(2);
-    workspaceRead.resolve([{ organizationId: null, deletionStartedAt: null }]);
+    expect(next).toHaveBeenCalledTimes(1);
+    workspaceRead.resolve([]);
+    await expect(result).rejects.toMatchObject({
+      code: 'CONFLICT',
+      message: 'workspace_unavailable',
+    });
+    expect(next).toHaveBeenCalledTimes(1);
     rootsRead.resolve([ownershipRow({ profileId: null })]);
-    await expect(result).resolves.toMatchObject({ worktreeId: WORKTREE_ID });
   });
 
-  it('keeps workspace refusal ahead of a simultaneous root read failure', async () => {
-    const { context } = fixture();
-    const workspaceRead = deferred<unknown>();
-    const rootsRead = deferred<unknown>();
-    const { db } = controlledDb(workspaceRead.promise, rootsRead.promise);
+  it('does not prefetch another root after the current candidate succeeds', async () => {
+    const rootIds = [SOURCE_WORKSPACE_ID, DESTINATION_WORKSPACE_ID, ALTERNATE_SOURCE_WORKSPACE_ID];
+    const roots = rootIds.map(cloudAgentSessionId =>
+      ownershipRow({
+        cloudAgentSessionId,
+        cloudAgentSessionScopeId: cloudAgentSessionId,
+        organizationId: null,
+        gitBranch: null,
+        profileId: null,
+      })
+    );
+    const { context, sourceStub, destinationStub } = fixture();
+    const db = makeDb([[{ organizationId: null, deletionStartedAt: null }], roots]);
 
-    const result = loadWorkspaceSource(
+    const result = await loadWorkspaceSource(
       db,
       context,
       WORKTREE_ID as WorktreeSource['worktreeId'],
       undefined
     );
-    workspaceRead.resolve([]);
-    rootsRead.reject(new Error('synthetic roots failure'));
-    await expect(result).rejects.toMatchObject({
-      code: 'CONFLICT',
-      message: 'workspace_unavailable',
-    });
+    expect(result.ownership.cloudAgentSessionId).toBe(rootIds[0]);
+    expect(sourceStub.getMetadata).toHaveBeenCalledTimes(1);
+    expect(destinationStub.getMetadata).toHaveBeenCalledTimes(1);
   });
 
   it('prefetches eligible root metadata with bounded fan-out and ordered fallback', async () => {

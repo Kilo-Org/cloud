@@ -167,9 +167,15 @@ describe('stored workflow predicates', () => {
       scopeOrigin: 'https://example.com',
       script: 'unrelated',
     });
-    const newest = await approved(flightsWorkflow({ script: 'business' }));
+    const newest = await approved(flightsWorkflow({ id: 'wf-newest', script: 'business' }));
     const result = await scoreWorkflowCorrectness({
-      events: runEvents(flightsFollowUp, parisResultValue, true),
+      events: [
+        toolCall('call-dry-fallback', 'run_workflow', {
+          dryRun: true,
+          input: flightsFollowUp,
+        }),
+        toolResult('call-dry-fallback', true, parisResultValue),
+      ],
       followUpValues: flightsFollowUp,
       scenario: flights,
       workflows: [decoy, newest],
@@ -396,7 +402,7 @@ describe('run evidence scoring', () => {
     const result = await scoreWorkflowCorrectness({
       events: runEvents(flightsFollowUp, parisResultValue),
       followUpValues: flightsFollowUp,
-      scenario: flights,
+      scenario: { ...flights, resultMustContainValues: ['date'] },
       workflows: await workflowsReady,
     });
 

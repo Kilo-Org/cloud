@@ -9,6 +9,7 @@ import { Card } from '@/components/ui/card';
 import { RowFrame } from '@/components/ui/row-frame';
 import { RowGroup } from '@/components/ui/row-group';
 import { Section } from '@/components/ui/section';
+import { SectionHeaderSkeleton } from '@/components/ui/section-header-skeleton';
 import { SEGMENTED_FRAME_HEIGHT_CLASS, SegmentedControl } from '@/components/ui/segmented-control';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Text } from '@/components/ui/text';
@@ -25,6 +26,7 @@ import {
   Users,
   Zap,
 } from '@/components/ui/icons';
+import { joinAccessibleName } from '@/lib/a11y/accessible-name';
 import { UNMEASURED_VALUE } from '@/lib/format';
 import { useAIAdoption } from '@/lib/hooks/use-ai-adoption';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
@@ -84,6 +86,7 @@ function formatTrendChange(change: number): string {
 
 function TrendTile({ icon: Icon, label, description, trend, onPress, openLabel }: TrendTileProps) {
   const colors = useThemeColors();
+  const trendSummary = formatTrendChange(trend.change);
   let TrendIcon: LucideIcon = Minus;
   let trendColor = colors.mutedForeground;
   let trendClass = 'text-muted-foreground';
@@ -113,13 +116,22 @@ function TrendTile({ icon: Icon, label, description, trend, onPress, openLabel }
     </Card>
   );
   if (onPress === undefined) {
-    return <View className="flex-1">{card}</View>;
+    return (
+      <View
+        className="flex-1"
+        accessible
+        accessibilityLabel={joinAccessibleName([label, trendSummary])}
+        accessibilityHint={description}
+      >
+        {card}
+      </View>
+    );
   }
   return (
     <Pressable
       className="flex-1 active:opacity-70"
       accessibilityRole="button"
-      accessibilityLabel={openLabel}
+      accessibilityLabel={joinAccessibleName([openLabel ?? label, trendSummary])}
       accessibilityHint={description}
       onPress={onPress}
     >
@@ -157,7 +169,7 @@ function LoadingSkeleton() {
         </View>
       </View>
       <View className="gap-3">
-        <View className="flex-row items-center py-2">{skel('h-3.5 w-24')}</View>
+        <SectionHeaderSkeleton />
         <View className="gap-3">
           <View className="flex-row gap-3">
             <Card className="flex-1">{skel('h-14 w-full')}</Card>
@@ -365,13 +377,17 @@ export function AIAdoptionView({
                   numberOfLines: 2,
                 }}
                 trailing={{ kind: 'value', text: `${user.total}%`, face: 'numeric' }}
-                accessibilityLabel={t('usage.aiAdoption.userScoreA11y', {
-                  index: index + 1,
-                  total: user.total,
-                  frequency: user.frequency,
-                  depth: user.depth,
-                  coverage: user.coverage,
-                })}
+                accessibilityLabel={joinAccessibleName([
+                  t('usage.aiAdoption.userScoreA11y', {
+                    index: index + 1,
+                    total: user.total,
+                  }),
+                  t('usage.aiAdoption.userDetail', {
+                    frequency: user.frequency,
+                    depth: user.depth,
+                    coverage: user.coverage,
+                  }),
+                ])}
               />
             ))}
           </RowGroup>

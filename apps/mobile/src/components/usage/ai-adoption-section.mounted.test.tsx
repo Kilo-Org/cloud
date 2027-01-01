@@ -70,6 +70,8 @@ vi.mock('@/components/ui/icons', () => ({
 vi.mock('@/lib/format', () => ({
   UNMEASURED_VALUE: '—',
   formatCalendarDate: (value: string) => `date:${value}`,
+  formatNumber: (value: number, _locale: string, options?: Intl.NumberFormatOptions) =>
+    new Intl.NumberFormat('en', options).format(value),
 }));
 vi.mock('@/lib/hooks/use-theme-colors', () => ({
   useThemeColors: () => ({
@@ -152,6 +154,7 @@ describe('AIAdoptionSection states', () => {
 
     expect(hook.calls).toEqual([['org-1', '30d']]);
     expect(ui.renderer.root.findAllByType('Skeleton').length).toBeGreaterThan(0);
+    expect(ui.renderer.root.findAllByType('SectionHeaderSkeleton')).toHaveLength(1);
     expect(ui.renderer.root.findAllByType('EmptyState')).toHaveLength(0);
     expect(ui.renderer.root.findAllByType('QueryError')).toHaveLength(0);
     ui.unmount();
@@ -255,16 +258,33 @@ describe('AIAdoptionSection timeline and detail sheet', () => {
     expect(trendSection?.props.label).toBe(i18n.t('usage.aiAdoption.weeklyTrends'));
     const pressables = ui.renderer.root.findAllByType('Pressable');
     expect(pressables).toHaveLength(3);
+    const frequencyOpenLabel = i18n.t('usage.aiAdoption.openMetric', {
+      metric: i18n.t('usage.aiAdoption.frequency'),
+    });
     const frequencyTile = pressables.find(
       node =>
-        node.props.accessibilityLabel ===
-        i18n.t('usage.aiAdoption.openMetric', {
-          metric: i18n.t('usage.aiAdoption.frequency'),
-        })
+        typeof node.props.accessibilityLabel === 'string' &&
+        node.props.accessibilityLabel.startsWith(frequencyOpenLabel)
     );
     if (frequencyTile === undefined) {
       throw new Error('frequency tile not found');
     }
+    expect(frequencyTile.props.accessibilityLabel).toContain('+8.2%');
+    expect(frequencyTile.props.accessibilityLabel).not.toContain('↑');
+    expect(frequencyTile.props.accessibilityLabel).not.toContain('score over time');
+    expect(frequencyTile.props.accessibilityHint).toBe(
+      i18n.t('usage.aiAdoption.frequencyDescription')
+    );
+    const totalTile = ui.renderer.root
+      .findAllByType('View')
+      .find(
+        node =>
+          typeof node.props.accessibilityLabel === 'string' &&
+          node.props.accessibilityLabel.startsWith(i18n.t('usage.aiAdoption.total'))
+      );
+    expect(totalTile?.props.accessibilityLabel).toContain('-1.5%');
+    expect(totalTile?.props.accessibilityLabel).not.toContain('↓');
+    expect(totalTile?.props.accessibilityHint).toBe(i18n.t('usage.aiAdoption.totalDescription'));
     act(() => {
       (frequencyTile.props.onPress as () => void)();
     });
@@ -278,6 +298,13 @@ describe('AIAdoptionSection timeline and detail sheet', () => {
     expect(header?.props.topInset).toBe('never');
     expect(header?.props.underHandle).toBe(true);
     expect(ui.renderer.root.findAllByType('ScrollView').length).toBeGreaterThan(0);
+    const expectedTrendLabel = i18n.t('usage.aiAdoption.metricTrendA11y', {
+      metric: i18n.t('usage.aiAdoption.frequency'),
+    });
+    const trendChart = ui.renderer.root
+      .findAllByType('Card')
+      .find(node => node.props.accessibilityLabel === expectedTrendLabel);
+    expect(trendChart).toBeDefined();
     ui.unmount();
   });
 });
@@ -314,6 +341,32 @@ describe('AIAdoptionSection distribution', () => {
     expect(texts(ui.renderer)).toContain(i18n.t('usage.aiAdoption.axisUsers'));
     expect(texts(ui.renderer)).toContain(i18n.t('usage.aiAdoption.axisScore'));
     expect(texts(ui.renderer)).toContain(i18n.t('usage.aiAdoption.scoreBandHigh'));
+    expect(rows[0]?.props.accessibilityLabel).toContain('Frequency 28');
+    expect(rows[0]?.props.accessibilityLabel).toContain('Depth 30');
+    expect(rows[0]?.props.accessibilityLabel).toContain('Coverage 12');
+    ui.unmount();
+  });
+
+  it('uses the exact half tick for an odd histogram peak', async () => {
+    const data = makeTimeseries({
+      userScores: [
+        { frequency: 1, depth: 1, coverage: 1, total: 10 },
+        { frequency: 1, depth: 1, coverage: 2, total: 12 },
+        { frequency: 1, depth: 1, coverage: 3, total: 14 },
+        { frequency: 2, depth: 2, coverage: 2, total: 20 },
+      ],
+    });
+    const ui = await renderWithProviders(
+      createElement(AIAdoptionView, {
+        data,
+        error: null,
+        isFetching: false,
+        onRetry: vi.fn<() => void>(),
+        initialTab: 'distribution',
+      })
+    );
+
+    expect(texts(ui.renderer)).toEqual(expect.arrayContaining(['3', '1.5', '0']));
     ui.unmount();
   });
 });

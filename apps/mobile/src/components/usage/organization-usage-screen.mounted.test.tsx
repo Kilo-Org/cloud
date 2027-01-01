@@ -321,25 +321,27 @@ describe('OrganizationUsageScreen scope behavior', () => {
     ui.unmount();
   });
 
-  it('gates the AI adoption tab on an enterprise plan and organization scope', async () => {
-    setParentOrganization('owner', 'enterprise');
-    const ui = await renderWithProviders(createElement(OrganizationUsageScreen));
-
-    expect(host(ui.renderer, 'UsageContent').props.showAIAdoption).toBe(true);
-    act(() => {
-      (host(ui.renderer, 'UsageScopePicker').props.onChange as (value: string) => void)('self');
-    });
-    expect(host(ui.renderer, 'UsageContent').props.showAIAdoption).toBe(true);
-    act(() => {
-      (host(ui.renderer, 'UsageScopePicker').props.onChange as (value: string) => void)('all-orgs');
-    });
-    expect(host(ui.renderer, 'UsageContent').props.showAIAdoption).toBe(false);
-    ui.unmount();
-
+  it('gates the AI adoption tab on organization scope for every plan', async () => {
     setParentOrganization('owner', 'teams');
-    const nonEnterprise = await renderWithProviders(createElement(OrganizationUsageScreen));
-    expect(host(nonEnterprise.renderer, 'UsageContent').props.showAIAdoption).toBe(false);
-    nonEnterprise.unmount();
+    const teams = await renderWithProviders(createElement(OrganizationUsageScreen));
+
+    expect(host(teams.renderer, 'UsageContent').props.showAIAdoption).toBe(true);
+    act(() => {
+      (host(teams.renderer, 'UsageScopePicker').props.onChange as (value: string) => void)('self');
+    });
+    expect(host(teams.renderer, 'UsageContent').props.showAIAdoption).toBe(true);
+    act(() => {
+      (host(teams.renderer, 'UsageScopePicker').props.onChange as (value: string) => void)(
+        'all-orgs'
+      );
+    });
+    expect(host(teams.renderer, 'UsageContent').props.showAIAdoption).toBe(false);
+    teams.unmount();
+
+    setParentOrganization('owner', 'enterprise');
+    const enterprise = await renderWithProviders(createElement(OrganizationUsageScreen));
+    expect(host(enterprise.renderer, 'UsageContent').props.showAIAdoption).toBe(true);
+    enterprise.unmount();
   });
 
   it('keeps non-admin members on read-only My Usage without a picker', async () => {

@@ -144,7 +144,7 @@ export function OrganizationUsageScreen({
         )}
         <UsageContent
           scope={scope}
-          showAIAdoption={scope.kind === 'organization' && org.plan === 'enterprise'}
+          showAIAdoption={scope.kind === 'organization'}
           onOpenBreakdown={({ range, filters }) => {
             router.push(
               buildUsageBreakdownHref(

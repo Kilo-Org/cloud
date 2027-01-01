@@ -51,6 +51,8 @@ const TIMELINE_DATA: AIAdoptionTimeseries = {
   },
   userScores: [
     { frequency: 12.4, depth: 18.2, coverage: 6.1, total: 36.7 },
+    { frequency: 13.1, depth: 17.8, coverage: 6.4, total: 37.3 },
+    { frequency: 12.8, depth: 18.1, coverage: 6, total: 36.9 },
     { frequency: 24.6, depth: 27.8, coverage: 12.4, total: 64.8 },
     { frequency: 28.2, depth: 30.1, coverage: 14.2, total: 72.5 },
     { frequency: 31.8, depth: 34.4, coverage: 15.6, total: 81.8 },
@@ -111,8 +113,8 @@ function fixtureTab(active: FixtureState): 'timeline' | 'distribution' {
 const TIMELINE_DAYS = buildAIAdoptionChartData(TIMELINE_DATA.timeseries);
 
 /**
- * Development-only renderer for the enterprise AI adoption report. Each
- * design-gate link selects one still state without touching a backend.
+ * Development-only renderer for the AI adoption report. Each design-gate link
+ * selects one still state without touching a backend.
  */
 export function AIAdoptionFixture({ state }: Readonly<{ state?: string }>) {
   const { t } = useTranslation();

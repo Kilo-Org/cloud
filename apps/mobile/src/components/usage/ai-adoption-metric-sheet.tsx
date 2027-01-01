@@ -18,6 +18,7 @@ import { AIAdoptionMetricChart } from './ai-adoption-charts';
 import { type AIAdoptionDay, type AIAdoptionMetric } from './ai-adoption-data';
 
 type MetricCopy = Readonly<{
+  labelKey: string;
   titleKey: string;
   improvementTitleKey: string;
   goalKey: string;
@@ -26,6 +27,7 @@ type MetricCopy = Readonly<{
 
 const METRIC_COPY = {
   frequency: {
+    labelKey: 'usage.aiAdoption.frequency',
     titleKey: 'usage.aiAdoption.metric.frequency.title',
     improvementTitleKey: 'usage.aiAdoption.metric.frequency.improvementTitle',
     goalKey: 'usage.aiAdoption.metric.frequency.goal',
@@ -41,6 +43,7 @@ const METRIC_COPY = {
     ],
   },
   depth: {
+    labelKey: 'usage.aiAdoption.depth',
     titleKey: 'usage.aiAdoption.metric.depth.title',
     improvementTitleKey: 'usage.aiAdoption.metric.depth.improvementTitle',
     goalKey: 'usage.aiAdoption.metric.depth.goal',
@@ -56,6 +59,7 @@ const METRIC_COPY = {
     ],
   },
   coverage: {
+    labelKey: 'usage.aiAdoption.coverage',
     titleKey: 'usage.aiAdoption.metric.coverage.title',
     improvementTitleKey: 'usage.aiAdoption.metric.coverage.improvementTitle',
     goalKey: 'usage.aiAdoption.metric.coverage.goal',
@@ -139,7 +143,7 @@ export function AIAdoptionMetricSheet({ metric, days, onClose }: AIAdoptionMetri
                   days={days}
                   metric={shownMetric}
                   accessibilityLabel={t('usage.aiAdoption.metricTrendA11y', {
-                    metric: t(copy.titleKey),
+                    metric: t(copy.labelKey),
                   })}
                 />
               </Section>

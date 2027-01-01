@@ -387,7 +387,7 @@ describe('UsageContent dimension filters', () => {
 });
 
 describe('UsageContent AI adoption tab', () => {
-  it('offers the tab only for enterprise organization scopes and pauses usage reads while active', async () => {
+  it('offers the tab only for organization scopes and pauses usage reads while active', async () => {
     usage.calls = [];
     const scope = {
       kind: 'organization' as const,

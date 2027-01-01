@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- one mounted harness covers the row frame's geometry, presses and accessibility. */
 /* eslint-disable typescript-eslint/no-deprecated -- DOM-free mounted React Native layout regression tests. */
 import { type ComponentProps, createElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -102,6 +103,22 @@ describe('RowFrame geometry', () => {
     expect(root.findAllByType('Pressable' as never)).toHaveLength(0);
     expect(root.findAll(node => node.props.accessibilityState !== undefined)).toHaveLength(0);
     expect(frameOf(root).props.testID).toBe('static-row');
+  });
+
+  it('forwards the caller accessible name on a static row', () => {
+    const root = renderFrame({
+      title: 'User #1',
+      accessibilityLabel: 'User 1: 70 percent',
+      accessibilityHint: 'More detail',
+      accessibilityValue: { text: '70 percent' },
+    });
+    const frame = frameOf(root);
+
+    expect(frame.props.accessible).toBe(true);
+    expect(frame.props.accessibilityLabel).toBe('User 1: 70 percent');
+    expect(frame.props.accessibilityHint).toBe('More detail');
+    expect(frame.props.accessibilityValue).toEqual({ text: '70 percent' });
+    expect(root.findAllByType('Pressable' as never)).toHaveLength(0);
   });
 
   it('stacks the leading cell above the text block when asked', () => {

@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- the row frame owns every row presentation and its shared accessibility forwarding. */
 import { type ComponentType, type ReactNode } from 'react';
 import {
   type AccessibilityRole,
@@ -385,8 +386,24 @@ export function RowFrame({
   }
 
   if (onPress === undefined) {
+    const accessible =
+      accessibilityLabel !== undefined ||
+      accessibilityHint !== undefined ||
+      accessibilityRole !== undefined ||
+      accessibilityState !== undefined ||
+      accessibilityValue !== undefined;
     return (
-      <View testID={testID} className={frameClass} onLayout={onLayout}>
+      <View
+        testID={testID}
+        className={frameClass}
+        onLayout={onLayout}
+        accessible={accessible ? true : undefined}
+        accessibilityRole={accessibilityRole}
+        accessibilityLabel={accessibilityLabel}
+        accessibilityHint={accessibilityHint}
+        accessibilityState={accessibilityState}
+        accessibilityValue={accessibilityValue}
+      >
         {renderBody()}
       </View>
     );

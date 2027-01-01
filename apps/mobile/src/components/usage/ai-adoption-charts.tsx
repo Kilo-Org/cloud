@@ -5,7 +5,7 @@ import Svg, { Rect } from 'react-native-svg';
 
 import { Card } from '@/components/ui/card';
 import { Text } from '@/components/ui/text';
-import { formatCalendarDate } from '@/lib/format';
+import { formatCalendarDate, formatNumber } from '@/lib/format';
 import { type ThemeColors, useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { cn } from '@/lib/utils';
 
@@ -74,7 +74,7 @@ function distributionAxisValues(peak: number): readonly number[] {
   if (peak === 1) {
     return [1, 0];
   }
-  return [peak, Math.round(peak / 2), 0];
+  return [peak, peak / 2, 0];
 }
 
 function axisDays(days: readonly AIAdoptionDay[]): string[] {
@@ -215,7 +215,7 @@ export function AIAdoptionDistributionChart({
   buckets,
   accessibilityLabel,
 }: Readonly<AIAdoptionDistributionChartProps>) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const colors = useThemeColors();
   const isDark = useColorScheme() === 'dark';
   const mirrored = I18nManager.isRTL;
@@ -238,7 +238,7 @@ export function AIAdoptionDistributionChart({
             <View className="h-48 justify-between">
               {distributionAxisValues(peak).map(value => (
                 <Text key={value} variant="caption">
-                  {value}
+                  {formatNumber(value, i18n.language, { maximumFractionDigits: 1 })}
                 </Text>
               ))}
             </View>

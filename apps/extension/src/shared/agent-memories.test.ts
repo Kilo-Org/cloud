@@ -378,17 +378,23 @@ describe('agent memory search', () => {
       pageUrl: '',
       text: 'alpha beta gamma delta',
     });
-    const storedTokens = extractMemorySearchTokens(entry);
-    const queryTokens = parseMemorySearchTokens('alpha gamm');
-
+    const now = vi.spyOn(Date, 'now');
     const startsWith = vi.spyOn(String.prototype, 'startsWith');
     const setAdd = vi.spyOn(Set.prototype, 'add');
+    let storedTokens: string[] = [];
+    let queryTokens: string[] = [];
     let matched = false;
     let unmatched = false;
     let resultIds: string[] = [];
     let startsWithCalls = 0;
     let setAddCalls = 0;
     try {
+      now.mockReturnValue(1_000_000);
+      storedTokens = extractMemorySearchTokens(entry);
+      queryTokens = parseMemorySearchTokens('alpha gamm');
+      startsWith.mockClear();
+      setAdd.mockClear();
+
       matched = memoryTokensMatchSearchTokens(queryTokens, storedTokens);
       unmatched = memoryTokensMatchSearchTokens(parseMemorySearchTokens('zzzz'), storedTokens);
       resultIds = searchAgentMemories([entry], 'gamm').map(item => item.id);
@@ -397,6 +403,8 @@ describe('agent memory search', () => {
       setAddCalls = setAdd.mock.calls.length;
       startsWith.mockRestore();
       setAdd.mockRestore();
+      now.mockRestore();
+      invalidateMemorySearchTokenCache();
     }
 
     expect(matched).toBe(true);

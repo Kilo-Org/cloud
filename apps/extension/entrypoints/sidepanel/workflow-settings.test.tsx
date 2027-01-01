@@ -159,7 +159,7 @@ describe('workflow settings', () => {
       wrapper: createWrapper(store),
     });
 
-    expect(await findByText('Loading…')).toBeDefined();
+    await expect(findByText('Loading…')).resolves.toBeDefined();
   });
 
   it('shows load error with retry button', async () => {
@@ -176,8 +176,8 @@ describe('workflow settings', () => {
       wrapper: createWrapper(store),
     });
 
-    expect(await findByText("Couldn't load workflows. Try again.")).toBeDefined();
-    expect(await findByText('Retry')).toBeDefined();
+    await expect(findByText("Couldn't load workflows. Try again.")).resolves.toBeDefined();
+    await expect(findByText('Retry')).resolves.toBeDefined();
   });
 
   it('calls reload when retry button is clicked', async () => {
@@ -202,6 +202,31 @@ describe('workflow settings', () => {
     }
 
     expect(reload).toHaveBeenCalledOnce();
+  });
+
+  it('shows load error instead of loading forever when approval hashing rejects', async () => {
+    const digestSpy = vi
+      .spyOn(crypto.subtle, 'digest')
+      .mockRejectedValueOnce(new Error('hash failed'));
+    mockUseAgentWorkflows.mockReturnValue({
+      ...emptyResult,
+      workflows: [approvedWorkflow],
+    });
+    mockLoadWorkflowSettings.mockResolvedValue({
+      ...DEFAULT_WORKFLOW_SETTINGS,
+      allowWorkflowsInSafeMode: false,
+    });
+
+    try {
+      const { findByText } = render(createElement(WorkflowSettings), {
+        wrapper: createWrapper(store),
+      });
+
+      await expect(findByText("Couldn't load workflows. Try again.")).resolves.toBeDefined();
+      await expect(findByText('Retry')).resolves.toBeDefined();
+    } finally {
+      digestSpy.mockRestore();
+    }
   });
 
   it('renders workflow list items', async () => {

@@ -56,43 +56,43 @@ describe('workflow settings list item mapping', () => {
 
 describe('workflow settings view selection', () => {
   it('shows loading while not loaded', async () => {
-    expect(
-      await deriveWorkflowSettingsView({
+    await expect(
+      deriveWorkflowSettingsView({
         isLoaded: false,
         loadError: false,
         workflows: [workflow()],
       })
-    ).toStrictEqual({ kind: 'loading' });
+    ).resolves.toStrictEqual({ kind: 'loading' });
   });
 
   it('shows load error after load fails', async () => {
-    expect(
-      await deriveWorkflowSettingsView({
+    await expect(
+      deriveWorkflowSettingsView({
         isLoaded: true,
         loadError: true,
         workflows: [],
       })
-    ).toStrictEqual({ kind: 'loadError' });
+    ).resolves.toStrictEqual({ kind: 'loadError' });
   });
 
   it('shows empty when loaded with zero workflows', async () => {
-    expect(
-      await deriveWorkflowSettingsView({
+    await expect(
+      deriveWorkflowSettingsView({
         isLoaded: true,
         loadError: false,
         workflows: [],
       })
-    ).toStrictEqual({ kind: 'empty' });
+    ).resolves.toStrictEqual({ kind: 'empty' });
   });
 
   it('does not flash empty during loadError when prior workflows exist', async () => {
-    expect(
-      await deriveWorkflowSettingsView({
+    await expect(
+      deriveWorkflowSettingsView({
         isLoaded: true,
         loadError: true,
         workflows: [workflow()],
       })
-    ).toStrictEqual({ kind: 'loadError' });
+    ).resolves.toStrictEqual({ kind: 'loadError' });
   });
 
   it('lists workflows newest-first', async () => {

@@ -46,7 +46,10 @@ import {
   createStorageSessionResponseInterceptPersistence,
   RESPONSE_INTERCEPT_STATE_KEY,
 } from './browser-download-intercept-state';
-import type { ResponseInterceptPersistence } from './browser-download-intercept-state';
+import type {
+  PersistedResponseInterceptState,
+  ResponseInterceptPersistence,
+} from './browser-download-intercept-state';
 import { createDownloadHold } from './browser-download-hold';
 import type {
   ApprovalNeed,
@@ -63,6 +66,7 @@ import type {
   BrowserTabInfo,
   BrowserTabsApi,
   ChromeDebuggerApi,
+  ChromeDebuggerDetachListener,
   ChromeDebuggerEventListener,
   EvalTabResult,
 } from './tab-debugger';
@@ -12921,5 +12925,438 @@ describe('a download the dialog answer starts', () => {
     // Target was resolved once during preflight and never re-queried for dispatch.
     expect(queryCalls).toBe(1);
     expect(cdp.commands()).not.toContain('Input.insertText');
+  });
+});
+
+describe('download-performance', () => {
+  const dashboard = `${MAIN_ORIGIN}/dashboard`;
+  const tabInfo = (id: number, url = dashboard): BrowserTabInfo => ({
+    id,
+    title: 'Example',
+    url,
+  });
+  const flushMicrotasks = async (): Promise<void> => {
+    for (let turn = 0; turn < 20; turn += 1) {
+      // eslint-disable-next-line no-await-in-loop -- let queued persistence writes settle
+      await Promise.resolve();
+    }
+  };
+  const holdOverDownloads = (downloads: FakeDownloads) => {
+    const registrations: {
+      readonly page: string;
+      readonly session: string;
+      readonly step: DownloadHoldReport['step'];
+      readonly tabId: number;
+    }[] = [];
+    const reports: DownloadHoldReport[] = [];
+    const base = createDownloadHold({
+      cancel: async itemId => downloads.api.cancel?.(itemId),
+      onReport: report => reports.push(report),
+      search: async itemId => (await downloads.api.search?.({ id: itemId })) ?? [],
+      timings: whenRealTimers(SHORT_HOLD_TIMINGS),
+    });
+    const hold: DownloadHold = {
+      ...base,
+      tab: input => {
+        if ('tabId' in input) {
+          registrations.push({
+            page: input.page,
+            session: input.session,
+            step: input.step,
+            tabId: input.tabId,
+          });
+        }
+
+        base.tab(input);
+      },
+    };
+
+    return { hold, registrations, reports };
+  };
+  const navigateTo = (
+    runtime: BrowserRuntime,
+    caller: BrowserCaller,
+    url: string
+  ): Promise<BrowserToolRunOutcome> =>
+    runtime.runTool({
+      agent: { authorized: [readGrant, actGrant, { class: 'navigate', origin: MAIN_ORIGIN }] },
+      arguments: { url },
+      caller,
+      tabId: TAB_ID,
+      toolName: 'browser_navigate',
+    });
+  const clickOn = (
+    runtime: BrowserRuntime,
+    caller: BrowserCaller,
+    tabId = TAB_ID
+  ): Promise<BrowserToolRunOutcome> =>
+    runtime.runTool({
+      agent: { authorized: [readGrant, actGrant] },
+      arguments: { target: '#pay' },
+      caller,
+      tabId,
+      toolName: 'browser_click',
+    });
+
+  it('reuses an armed interceptor across repeated calls and re-enables it after detach or owner change', async () => {
+    const store = new Map<typeof RESPONSE_INTERCEPT_STATE_KEY, PersistedResponseInterceptState>();
+    let writes = 0;
+    const persistence: ResponseInterceptPersistence = {
+      read: async () => {
+        const stored = store.get(RESPONSE_INTERCEPT_STATE_KEY);
+
+        return stored === undefined ? undefined : structuredClone(stored);
+      },
+      write: async state => {
+        writes += 1;
+        store.set(RESPONSE_INTERCEPT_STATE_KEY, structuredClone(state));
+      },
+    };
+    const detachListeners: ChromeDebuggerDetachListener[] = [];
+    const { cdp, runtime } = await createHarness({
+      downloadsGranted: false,
+      responseInterceptPersistence: persistence,
+      wrapDebuggerApi: api => ({
+        ...api,
+        onDetach: {
+          addListener: listener => {
+            detachListeners.push(listener);
+            api.onDetach.addListener(listener);
+          },
+          removeListener: listener => {
+            const index = detachListeners.indexOf(listener);
+
+            if (index !== -1) {
+              detachListeners.splice(index, 1);
+            }
+
+            api.onDetach.removeListener(listener);
+          },
+        },
+      }),
+    });
+    const enables = (): number => cdp.commands().filter(method => method === 'Fetch.enable').length;
+
+    await navigateTo(runtime, agent(), dashboard);
+    await flushMicrotasks();
+    expect(enables()).toBe(1);
+    const writesAfterFirstCall = writes;
+
+    await navigateTo(runtime, agent(), dashboard);
+    await navigateTo(runtime, agent(), dashboard);
+    await flushMicrotasks();
+
+    // Reusing the interceptor for the same owner neither re-enables Fetch nor rewrites the stored record.
+    expect(enables()).toBe(1);
+    expect(writes).toBe(writesAfterFirstCall);
+
+    for (const listener of detachListeners) {
+      listener({ tabId: TAB_ID }, 'canceled_by_user');
+    }
+
+    await navigateTo(runtime, agent(), dashboard);
+    expect(enables()).toBe(2);
+
+    await navigateTo(runtime, agent(), dashboard);
+    expect(enables()).toBe(2);
+
+    // Hand the tab to the next session while the earlier interceptor stays armed for its old owner.
+    runtime.releaseTab({ caller: agent(), tabId: TAB_ID });
+    await runtime.openSession({
+      controllerId: 'controller-2',
+      sessionHandle: 'session-2',
+      title: 'Second',
+    });
+    await runtime.shareActiveTab({ sessionHandle: 'session-2', tabId: TAB_ID });
+    const writesBeforeOwnerChange = writes;
+
+    await navigateTo(runtime, agent('session-2'), dashboard);
+    await flushMicrotasks();
+
+    // The Fetch domain is still live, but the stored owner changed and a late stop belongs to the new session.
+    expect(enables()).toBe(2);
+    expect(writes).toBeGreaterThan(writesBeforeOwnerChange);
+
+    cdp.emit('Fetch.requestPaused', {
+      documentURL: `${MAIN_ORIGIN}/late.pdf`,
+      networkId: 'net-late',
+      requestId: 'late-1',
+      responseHeaders: [
+        { name: 'Content-Disposition', value: 'attachment; filename="late.pdf"' },
+        { name: 'Content-Type', value: 'application/pdf' },
+      ],
+      responseStatusCode: 200,
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const reported = await runtime.runTool({
+      agent: { authorized: [readGrant] },
+      arguments: {},
+      caller: agent('session-2'),
+      tabId: TAB_ID,
+      toolName: 'browser_snapshot',
+    });
+
+    expect(reported).toMatchObject({ afterAction: true, kind: 'needs_permission' });
+    expect(
+      reported.kind === 'needs_permission' && !reported.result.ok ? reported.result.error : ''
+    ).toContain('late.pdf');
+    await runtime.suspend();
+  });
+
+  it('restores distinct persisted tabs concurrently while ordering duplicate records per tab', async () => {
+    const firstGate = Promise.withResolvers<BrowserTabInfo>();
+    const secondGate = Promise.withResolvers<BrowserTabInfo>();
+    const reads: number[] = [];
+    let firstReads = 0;
+    const tabsApi: BrowserTabsApi = {
+      get: async tabId => {
+        if (tabId === TAB_ID) {
+          firstReads += 1;
+
+          if (firstReads === 1) {
+            reads.push(tabId);
+
+            return firstGate.promise;
+          }
+
+          return tabInfo(TAB_ID);
+        }
+
+        if (tabId === TAB_ID + 1 && reads.filter(id => id === TAB_ID + 1).length === 0) {
+          reads.push(tabId);
+
+          return secondGate.promise;
+        }
+
+        return tabInfo(TAB_ID + 1);
+      },
+      query: async () => [tabInfo(TAB_ID)],
+    };
+    const store = createInterceptPersistence();
+    store.store.set(RESPONSE_INTERCEPT_STATE_KEY, {
+      armed: [
+        { ownerSession: 'session-1', tabId: TAB_ID },
+        { ownerSession: 'session-1', tabId: TAB_ID + 1 },
+        { ownerSession: 'session-1', tabId: TAB_ID },
+      ],
+      late: {},
+    });
+    const second = await createHarness({
+      downloadsGranted: false,
+      responseInterceptPersistence: store.persistence,
+      share: false,
+      tabsApi,
+    });
+
+    await fastWaitFor(() => {
+      expect(reads).toContain(TAB_ID);
+      expect(reads).toContain(TAB_ID + 1);
+    });
+
+    // Both distinct tab reads started before either answered; the duplicate record waits behind its first tab.
+    expect(reads).toStrictEqual([TAB_ID, TAB_ID + 1]);
+    expect(second.cdp.commands()).not.toContain('Fetch.enable');
+
+    secondGate.resolve(tabInfo(TAB_ID + 1));
+    await fastWaitFor(() => {
+      expect(
+        second.cdp
+          .sent()
+          .some(command => command.method === 'Fetch.enable' && command.tabId === TAB_ID + 1)
+      ).toBe(true);
+    });
+    // While the first tab is still pending, its duplicate record has not started another lookup or armed it.
+    expect(reads.filter(id => id === TAB_ID)).toHaveLength(1);
+    expect(
+      second.cdp
+        .sent()
+        .some(command => command.method === 'Fetch.enable' && command.tabId === TAB_ID)
+    ).toBe(false);
+
+    firstGate.resolve(tabInfo(TAB_ID));
+    await fastWaitFor(() => {
+      expect(
+        second.cdp
+          .sent()
+          .some(command => command.method === 'Fetch.enable' && command.tabId === TAB_ID)
+      ).toBe(true);
+    });
+    await second.runtime.suspend();
+  });
+
+  it('waits for pending restore siblings and keeps the stored record when hydration fails', async () => {
+    const firstTab = TAB_ID + 20;
+    const secondTab = TAB_ID + 21;
+    const firstGate = Promise.withResolvers<BrowserTabInfo>();
+    let writes = 0;
+    const stored = {
+      armed: [
+        { ownerSession: 'session-1', tabId: firstTab },
+        { ownerSession: 'session-1', tabId: secondTab },
+      ],
+      late: {},
+    };
+    const persistence: ResponseInterceptPersistence = {
+      read: async () => structuredClone(stored),
+      write: async () => {
+        writes += 1;
+      },
+    };
+    let getterAccesses = 0;
+    const tabsApi = {
+      get get() {
+        getterAccesses += 1;
+
+        if (getterAccesses === 2) {
+          throw new Error('tab lookup failed');
+        }
+
+        return (tabId: number) =>
+          tabId === firstTab ? firstGate.promise : Promise.resolve(tabInfo(tabId));
+      },
+      query: async () => [tabInfo(firstTab)],
+    } as BrowserTabsApi;
+    const { runtime } = await createHarness({
+      downloadsGranted: false,
+      responseInterceptPersistence: persistence,
+      share: false,
+      tabsApi,
+    });
+
+    let suspended = false;
+    const suspending = (async (): Promise<void> => {
+      await runtime.suspend();
+      suspended = true;
+    })();
+
+    await fastWaitFor(() => {
+      expect(getterAccesses).toBeGreaterThanOrEqual(2);
+    });
+    await flushMicrotasks();
+    // The failed restore does not let hydration resolve while its sibling lookup is still pending.
+    expect(suspended).toBe(false);
+
+    firstGate.resolve(tabInfo(firstTab));
+    await suspending;
+
+    expect(suspended).toBe(true);
+    expect(writes).toBe(0);
+  });
+
+  it('reuses page watchers and guards fresh snapshots across repeated held calls and URL events', async () => {
+    const mainTab = TAB_ID;
+    const popupTab = TAB_ID + 30;
+    const downloads = createFakeDownloads();
+    const { hold, registrations } = holdOverDownloads(downloads);
+    const tabs = new Map<number, BrowserTabInfo>([
+      [mainTab, tabInfo(mainTab)],
+      [popupTab, tabInfo(popupTab, 'about:blank')],
+    ]);
+    const readCounts = new Map<number, number>();
+    type UpdatedListener = Parameters<NonNullable<BrowserTabsApi['onUpdated']>['addListener']>[0];
+    const updatedListeners = new Map<unknown, UpdatedListener>();
+    const added = { count: 0 };
+    const removed = { count: 0 };
+    const staleGate = Promise.withResolvers<BrowserTabInfo>();
+    const staleStarted = Promise.withResolvers<void>();
+    let stalePending = false;
+    const tabsApi: BrowserTabsApi = {
+      get: async tabId => {
+        readCounts.set(tabId, (readCounts.get(tabId) ?? 0) + 1);
+
+        if (tabId === mainTab && stalePending) {
+          stalePending = false;
+          staleStarted.resolve();
+
+          return staleGate.promise;
+        }
+
+        return tabs.get(tabId) ?? tabInfo(tabId);
+      },
+      onUpdated: {
+        addListener: listener => {
+          added.count += 1;
+          updatedListeners.set(listener, listener);
+        },
+        removeListener: listener => {
+          removed.count += 1;
+          updatedListeners.delete(listener);
+        },
+      },
+      query: async () => [...tabs.values()],
+    };
+    const emitUpdated = (
+      tabId: number,
+      changeInfo: Parameters<UpdatedListener>[1],
+      tab?: BrowserTabInfo
+    ): void => {
+      for (const listener of updatedListeners.values()) {
+        listener(tabId, changeInfo, tab);
+      }
+    };
+    const activeListeners = (): number => updatedListeners.size;
+    const { runtime } = await createHarness({
+      downloadHold: hold,
+      downloadsApi: downloads.api,
+      tabsApi,
+    });
+
+    await clickOn(runtime, agent());
+    expect(added.count).toBe(1);
+    expect(activeListeners()).toBe(1);
+
+    const readsBefore = readCounts.get(mainTab) ?? 0;
+    await clickOn(runtime, agent());
+    // Two reads per call: the reachability precheck plus one guard snapshot; no listener churn or follow-up lookup.
+    expect((readCounts.get(mainTab) ?? 0) - readsBefore).toBe(2);
+    expect(added.count).toBe(1);
+    expect(removed.count).toBe(0);
+
+    stalePending = true;
+    const staleUrl = `${MAIN_ORIGIN}/older`;
+    tabs.set(mainTab, tabInfo(mainTab, staleUrl));
+
+    const pendingCall = clickOn(runtime, agent());
+    await staleStarted.promise;
+
+    const freshUrl = `${MAIN_ORIGIN}/fresh`;
+    tabs.set(mainTab, tabInfo(mainTab, freshUrl));
+    emitUpdated(mainTab, { url: freshUrl }, tabInfo(mainTab, freshUrl));
+
+    staleGate.resolve(tabInfo(mainTab, staleUrl));
+    await pendingCall;
+    await flushMicrotasks();
+
+    // The earlier snapshot cannot overwrite the newer URL event, and the follow-up read confirms the fresh page.
+    expect(registrations.at(-1)?.page).toBe(freshUrl);
+    expect(registrations.at(-1)?.tabId).toBe(mainTab);
+    expect(added.count).toBe(1);
+
+    await runtime.noteTabCreated(popupTab, mainTab);
+    expect(readCounts.get(popupTab)).toBe(1);
+    expect(added.count).toBe(2);
+
+    emitUpdated(popupTab, { status: 'complete' }, tabInfo(popupTab, 'about:blank'));
+    await flushMicrotasks();
+    expect(readCounts.get(popupTab)).toBe(2);
+
+    emitUpdated(
+      popupTab,
+      { url: `${MAIN_ORIGIN}/popup` },
+      tabInfo(popupTab, `${MAIN_ORIGIN}/popup`)
+    );
+    expect(registrations.at(-1)).toMatchObject({
+      page: `${MAIN_ORIGIN}/popup`,
+      tabId: popupTab,
+    });
+    expect(activeListeners()).toBe(2);
+
+    await runtime.disposeTab(popupTab);
+    expect(activeListeners()).toBe(1);
+    await runtime.disposeTab(mainTab);
+    expect(activeListeners()).toBe(0);
   });
 });

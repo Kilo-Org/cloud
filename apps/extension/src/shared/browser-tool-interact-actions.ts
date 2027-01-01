@@ -44,8 +44,11 @@ export interface BrowserInteractToolOptions {
 
 /**
  * The slice of `BrowserToolSession` the interaction tools need: the snapshot ref
- * registry and the CDP command channel. A full `BrowserToolSession` satisfies it
- * structurally; naming only these two keeps the tools testable with a fake and
+ * registry, the CDP command channel, and the optional scripting-backend probe
+ * hooks. `isolatedProbe` is absent when `send` reaches the page through the
+ * debugger protocol; `probeWorlds` is the optional shared per-frame
+ * isolated-world cache. A full `BrowserToolSession` satisfies it structurally;
+ * naming only these members keeps the tools testable with a fake and
  * independent of the session's platform wiring.
  */
 export interface BrowserToolInteractSession {

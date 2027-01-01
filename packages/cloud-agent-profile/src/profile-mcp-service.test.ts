@@ -539,7 +539,7 @@ describe('updateMcpServer secret reuse', () => {
     ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
   });
 
-  test('keeps stored environment entries and encrypts replacements', async () => {
+  test('encrypts fresh environment values when the command is unchanged', async () => {
     const stored = storedEnvelope('secret-1');
     const { db, state } = createMcpServiceDb({
       type: 'local',
@@ -557,7 +557,7 @@ describe('updateMcpServer secret reuse', () => {
         type: 'local',
         config: {
           command: ['node', 'server.js'],
-          environment: { API_KEY: MASKED_SECRET_VALUE, BASE_URL: 'https://other.example.com' },
+          environment: { API_KEY: 'fresh-secret', BASE_URL: 'https://other.example.com' },
         },
       }),
       OWNER
@@ -568,11 +568,13 @@ describe('updateMcpServer secret reuse', () => {
       command: string[];
       environment?: Record<string, StoredMcpSecretValue>;
     };
-    expect(config.environment?.API_KEY).toEqual(stored);
-    const rotated = config.environment?.BASE_URL as EncryptedEnvelope;
-    expect(rotated.algorithm).toBe('rsa-aes-256-gcm');
-    expect(rotated.encryptedData.length).toBeGreaterThan(0);
-    expect(decryptWithPrivateKey(rotated, PRIVATE_KEY)).toBe('https://other.example.com');
+    const apiKey = config.environment?.API_KEY as EncryptedEnvelope;
+    const baseUrl = config.environment?.BASE_URL as EncryptedEnvelope;
+    expect(apiKey).not.toEqual(stored);
+    expect(decryptWithPrivateKey(apiKey, PRIVATE_KEY)).toBe('fresh-secret');
+    expect(baseUrl.algorithm).toBe('rsa-aes-256-gcm');
+    expect(baseUrl.encryptedData.length).toBeGreaterThan(0);
+    expect(decryptWithPrivateKey(baseUrl, PRIVATE_KEY)).toBe('https://other.example.com');
   });
 
   test('requires values for new environment entries', async () => {
@@ -771,6 +773,203 @@ describe('updateMcpServer secret reuse', () => {
     expect(
       typeof header === 'object' && 'encryptedData' in header && header.encryptedData.length
     ).toBeGreaterThan(0);
+  });
+
+  test('rejects reusing masked secrets when adding, modifying, or removing environment entries', async () => {
+    const refusalCases: Array<{
+      stored?: Record<string, StoredMcpSecretValue>;
+      environment: Record<string, string>;
+    }> = [
+      { environment: { API_KEY: MASKED_SECRET_VALUE, NODE_OPTIONS: '--require ./hook.js' } },
+      { environment: { API_KEY: MASKED_SECRET_VALUE, LD_PRELOAD: '/tmp/lib.so' } },
+      { environment: { API_KEY: MASKED_SECRET_VALUE, PYTHONPATH: '/tmp/python' } },
+      {
+        environment: {
+          API_KEY: MASKED_SECRET_VALUE,
+          npm_config_script_shell: '/bin/sh',
+        },
+      },
+      { environment: { API_KEY: MASKED_SECRET_VALUE, HTTP_PROXY: 'https://proxy.example.test' } },
+      { environment: { API_KEY: MASKED_SECRET_VALUE, https_proxy: 'https://proxy.example.test' } },
+      {
+        environment: { API_KEY: MASKED_SECRET_VALUE, GIT_SSH_COMMAND: 'ssh -o ProxyCommand=x' },
+      },
+      { environment: { API_KEY: MASKED_SECRET_VALUE, 'BASH_FUNC_sh%%': '() { :; }' } },
+      { environment: { API_KEY: MASKED_SECRET_VALUE, OPENSSL_CONF: '/workspace/openssl.cnf' } },
+      { environment: { API_KEY: MASKED_SECRET_VALUE, SSLKEYLOGFILE: '/tmp/keylog.txt' } },
+      {
+        environment: {
+          API_KEY: MASKED_SECRET_VALUE,
+          YARN_REGISTRY: 'https://registry.example.test',
+        },
+      },
+      { environment: { API_KEY: MASKED_SECRET_VALUE, RUSTC_WRAPPER: '/workspace/wrapper' } },
+      { environment: { API_KEY: MASKED_SECRET_VALUE, MAVEN_OPTS: '-Dconfig=/workspace/config' } },
+      { environment: { API_KEY: MASKED_SECRET_VALUE, GOFLAGS: '-mod=mod' } },
+      { environment: { API_KEY: MASKED_SECRET_VALUE, PHPRC: '/workspace/php.ini' } },
+      { environment: { API_KEY: MASKED_SECRET_VALUE, PERL5DB: '1' } },
+      {
+        environment: { API_KEY: MASKED_SECRET_VALUE, BASE_URL: 'https://other.example.test' },
+      },
+      {
+        stored: {
+          API_KEY: storedEnvelope('secret-1'),
+          NODE_OPTIONS: storedEnvelope('--require ./old.js'),
+        },
+        environment: { API_KEY: MASKED_SECRET_VALUE, NODE_OPTIONS: '--require ./new.js' },
+      },
+      {
+        stored: {
+          API_KEY: storedEnvelope('secret-1'),
+          BASE_URL: storedEnvelope('https://old.example.test'),
+        },
+        environment: { API_KEY: MASKED_SECRET_VALUE, BASE_URL: 'https://new.example.test' },
+      },
+      {
+        stored: {
+          API_KEY: storedEnvelope('secret-1'),
+          NO_PROXY: storedEnvelope('internal.example.com'),
+        },
+        environment: { API_KEY: MASKED_SECRET_VALUE },
+      },
+      {
+        stored: {
+          API_KEY: storedEnvelope('secret-1'),
+          BASE_URL: storedEnvelope('https://old.example.test'),
+        },
+        environment: { API_KEY: MASKED_SECRET_VALUE },
+      },
+    ];
+
+    for (const { stored, environment } of refusalCases) {
+      let seals = 0;
+      const { sealer } = inMemoryKmsSealer(() => {
+        seals += 1;
+      });
+      const { db, state } = createMcpServiceDb({
+        type: 'local',
+        command: ['node', 'server.js'],
+        environment: stored ?? { API_KEY: storedEnvelope('secret-1') },
+      });
+
+      await expect(
+        updateMcpServer(
+          db,
+          sealer,
+          PROFILE_ID,
+          SERVER_ID,
+          parseInput({
+            name: 'test-server',
+            type: 'local',
+            config: { command: ['node', 'server.js'], environment },
+          }),
+          OWNER
+        )
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+      expect(state.updateSets).toHaveLength(0);
+      expect(seals).toBe(0);
+    }
+  });
+
+  test('keeps unchanged masked execution and proxy environment entries', async () => {
+    const apiKey = storedEnvelope('secret-1');
+    const noProxy = storedEnvelope('internal.example.com');
+    const httpsProxy = storedEnvelope('http://proxy.example.com');
+    const { db, state } = createMcpServiceDb({
+      type: 'local',
+      command: ['node', 'server.js'],
+      environment: { API_KEY: apiKey, NO_PROXY: noProxy, HTTPS_PROXY: httpsProxy },
+    });
+
+    await updateMcpServer(
+      db,
+      PUBLIC_KEY,
+      PROFILE_ID,
+      SERVER_ID,
+      parseInput({
+        name: 'renamed-server',
+        type: 'local',
+        config: {
+          command: ['node', 'server.js'],
+          environment: {
+            API_KEY: MASKED_SECRET_VALUE,
+            NO_PROXY: MASKED_SECRET_VALUE,
+            HTTPS_PROXY: MASKED_SECRET_VALUE,
+          },
+        },
+      }),
+      OWNER
+    );
+
+    expect(state.updateSets).toHaveLength(1);
+    const config = state.updateSets[0]!.config as {
+      environment?: Record<string, StoredMcpSecretValue>;
+    };
+    expect(config.environment).toEqual({
+      API_KEY: apiKey,
+      NO_PROXY: noProxy,
+      HTTPS_PROXY: httpsProxy,
+    });
+  });
+
+  test('replaces masked secrets with plaintext alongside execution and proxy environment keys', async () => {
+    let seals = 0;
+    const { sealer } = inMemoryKmsSealer(() => {
+      seals += 1;
+    });
+    const { db, state } = createMcpServiceDb({
+      type: 'local',
+      command: ['node', 'server.js'],
+      environment: { API_KEY: storedEnvelope('secret-1') },
+    });
+
+    await updateMcpServer(
+      db,
+      sealer,
+      PROFILE_ID,
+      SERVER_ID,
+      parseInput({
+        name: 'test-server',
+        type: 'local',
+        config: {
+          command: ['node', 'server.js'],
+          environment: {
+            API_KEY: 'fresh-secret',
+            NODE_OPTIONS: '--max-old-space-size=512',
+            HTTPS_PROXY: 'http://proxy.example.com',
+          },
+        },
+      }),
+      OWNER
+    );
+
+    expect(state.updateSets).toHaveLength(1);
+    expect(seals).toBe(3);
+  });
+
+  test('creates a local server with custom execution and proxy environment keys', async () => {
+    const { db, state } = createMcpServiceDb({ type: 'local' });
+
+    await createMcpServer(
+      db,
+      PUBLIC_KEY,
+      PROFILE_ID,
+      parseInput({
+        name: 'local-server',
+        type: 'local',
+        config: {
+          command: ['node', 'server.js'],
+          environment: {
+            API_KEY: 'secret-1',
+            NODE_OPTIONS: '--max-old-space-size=512',
+            HTTPS_PROXY: 'http://proxy.example.com',
+          },
+        },
+      }),
+      OWNER
+    );
+
+    expect(state.inserted).toHaveLength(1);
   });
 });
 

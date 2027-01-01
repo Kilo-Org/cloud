@@ -436,10 +436,10 @@ enum ArtifactLockState {
     }
     // A background window is bounded by the lock interval, which is the
     // configured grace period after the app leaves the foreground.
-    if defaults.object(forKey: ArtifactLockTerms.backgroundedAtMsKey) != nil {
+    if ArtifactLockTerms.hasBackgroundWindow(in: defaults) {
       return ArtifactLockTerms.isGracePeriodExpired(
+        in: defaults,
         now: now,
-        backgroundedAtMs: defaults.double(forKey: ArtifactLockTerms.backgroundedAtMsKey),
         intervalMs: defaults.double(forKey: ArtifactLockTerms.lockIntervalMsKey)
       )
     }

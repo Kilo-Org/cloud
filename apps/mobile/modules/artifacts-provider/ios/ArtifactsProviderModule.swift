@@ -161,13 +161,13 @@ public final class ArtifactsProviderModule: Module {
       defaults.set(enabled, forKey: ArtifactLockTerms.lockEnabledKey)
       defaults.set(normalized, forKey: ArtifactLockTerms.lockIntervalMsKey)
       if !enabled {
-        defaults.removeObject(forKey: ArtifactLockTerms.backgroundedAtMsKey)
+        ArtifactLockTerms.clearBackgroundWindow(in: defaults)
       } else if !foreground
-        && defaults.object(forKey: ArtifactLockTerms.backgroundedAtMsKey) == nil
+        && !ArtifactLockTerms.hasBackgroundWindow(in: defaults)
       {
         // The app left the foreground while the lock was off or unsettled.
         // Enabling it now still closes the window once the interval passes.
-        defaults.set(ArtifactLockTerms.nowMs(), forKey: ArtifactLockTerms.backgroundedAtMsKey)
+        ArtifactLockTerms.recordBackgroundWindow(in: defaults)
       }
     }
     stateLock.unlock()
@@ -189,9 +189,9 @@ public final class ArtifactsProviderModule: Module {
     if let defaults = Self.sharedDefaults {
       defaults.set(visible, forKey: ArtifactLockTerms.visibleKey)
       if visible && foreground
-        && defaults.object(forKey: ArtifactLockTerms.backgroundedAtMsKey) != nil
+        && ArtifactLockTerms.hasBackgroundWindow(in: defaults)
       {
-        defaults.removeObject(forKey: ArtifactLockTerms.backgroundedAtMsKey)
+        ArtifactLockTerms.clearBackgroundWindow(in: defaults)
       }
     }
     if !visible {
@@ -217,9 +217,9 @@ public final class ArtifactsProviderModule: Module {
     stateLock.lock()
     foreground = false
     if let defaults = Self.sharedDefaults,
-      defaults.object(forKey: ArtifactLockTerms.backgroundedAtMsKey) == nil
+      !ArtifactLockTerms.hasBackgroundWindow(in: defaults)
     {
-      defaults.set(ArtifactLockTerms.nowMs(), forKey: ArtifactLockTerms.backgroundedAtMsKey)
+      ArtifactLockTerms.recordBackgroundWindow(in: defaults)
     }
     // The background window now governs the mirror; release the foreground
     // lock before the system suspends the process.
@@ -236,7 +236,7 @@ public final class ArtifactsProviderModule: Module {
     stateLock.lock()
     foreground = true
     if let defaults = Self.sharedDefaults,
-      let number = defaults.object(forKey: ArtifactLockTerms.backgroundedAtMsKey) as? NSNumber
+      ArtifactLockTerms.hasBackgroundWindow(in: defaults)
     {
       let enabled =
         defaults.object(forKey: ArtifactLockTerms.lockEnabledKey) != nil
@@ -244,8 +244,8 @@ public final class ArtifactsProviderModule: Module {
       let intervalMs = defaults.double(forKey: ArtifactLockTerms.lockIntervalMsKey)
       if !enabled
         || !ArtifactLockTerms.isGracePeriodExpired(
+          in: defaults,
           now: Date(),
-          backgroundedAtMs: number.doubleValue,
           intervalMs: intervalMs
         )
       {
@@ -255,7 +255,7 @@ public final class ArtifactsProviderModule: Module {
         if defaults.bool(forKey: ArtifactLockTerms.visibleKey) {
           holdVisibleLockLocked()
         }
-        defaults.removeObject(forKey: ArtifactLockTerms.backgroundedAtMsKey)
+        ArtifactLockTerms.clearBackgroundWindow(in: defaults)
       } else {
         // Keep the expired window and close visibility so returning to the
         // foreground cannot reopen the mirror without an unlock.

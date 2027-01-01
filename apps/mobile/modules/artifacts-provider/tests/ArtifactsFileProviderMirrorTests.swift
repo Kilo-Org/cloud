@@ -173,6 +173,8 @@ func makeSession(_ id: String, title: String, files: [(id: String, name: String)
     testBulkMetadataAndFallback()
     testStagingSkipsActiveCopiesAndLifetime()
     testStagingThrottleCoalesceAndTeardown()
+    testArtifactLockTermsMonotonicGracePeriod()
+    testArtifactLockTermsPersistedWindow()
     print("ArtifactsFileProviderMirror: all checks passed")
   }
 
@@ -914,6 +916,277 @@ func makeSession(_ id: String, title: String, files: [(id: String, name: String)
     precondition(activeStaged != nil, "in-flight copy completes")
     stager.removeAll()
     activeStager.removeAll()
+  }
+
+  private static func testArtifactLockTermsMonotonicGracePeriod() {
+    if let reading = ArtifactLockTerms.monotonicNowMs() {
+      precondition(
+        reading.isFinite && reading >= 0,
+        "monotonic clock reading is finite and non-negative"
+      )
+    }
+
+    let wall = Date(timeIntervalSince1970: 1_700_000_000)
+    let wallMs = ArtifactLockTerms.nowMs(wall)
+    let monotonic = 50_000.0
+    let bootTime = wallMs - monotonic
+    let interval = 30_000.0
+
+    precondition(
+      !ArtifactLockTerms.isGracePeriodExpired(
+        now: wall,
+        backgroundedAtMs: wallMs,
+        backgroundedAtMonotonicMs: monotonic,
+        backgroundedAtBootTimeMs: bootTime,
+        intervalMs: interval,
+        currentMonotonicMs: monotonic + 1_000
+      ),
+      "elapsed time within the interval is not expired"
+    )
+    precondition(
+      ArtifactLockTerms.isGracePeriodExpired(
+        now: wall,
+        backgroundedAtMs: wallMs,
+        backgroundedAtMonotonicMs: monotonic,
+        backgroundedAtBootTimeMs: bootTime,
+        intervalMs: interval,
+        currentMonotonicMs: monotonic + interval
+      ),
+      "elapsed time at the interval boundary is expired"
+    )
+    precondition(
+      ArtifactLockTerms.isGracePeriodExpired(
+        now: wall,
+        backgroundedAtMs: wallMs,
+        backgroundedAtMonotonicMs: monotonic,
+        backgroundedAtBootTimeMs: bootTime,
+        intervalMs: 0,
+        currentMonotonicMs: monotonic
+      ),
+      "zero interval expires immediately"
+    )
+    precondition(
+      ArtifactLockTerms.isGracePeriodExpired(
+        now: wall,
+        backgroundedAtMs: wallMs,
+        backgroundedAtMonotonicMs: monotonic,
+        backgroundedAtBootTimeMs: bootTime,
+        intervalMs: -5_000,
+        currentMonotonicMs: monotonic
+      ),
+      "negative interval expires immediately"
+    )
+
+    // A small backward wall-clock adjustment is tolerated but cannot extend
+    // the grace period: elapsed time still comes from the monotonic clock.
+    let smallBackward = wall.addingTimeInterval(-1)
+    precondition(
+      !ArtifactLockTerms.isGracePeriodExpired(
+        now: smallBackward,
+        backgroundedAtMs: wallMs,
+        backgroundedAtMonotonicMs: monotonic,
+        backgroundedAtBootTimeMs: bootTime,
+        intervalMs: interval,
+        currentMonotonicMs: monotonic + 29_000
+      ),
+      "small wall-clock drift within tolerance does not falsely expire"
+    )
+    precondition(
+      ArtifactLockTerms.isGracePeriodExpired(
+        now: smallBackward,
+        backgroundedAtMs: wallMs,
+        backgroundedAtMonotonicMs: monotonic,
+        backgroundedAtBootTimeMs: bootTime,
+        intervalMs: interval,
+        currentMonotonicMs: monotonic + interval
+      ),
+      "small wall-clock drift does not extend the grace period"
+    )
+
+    // Wall-clock changes beyond the boot-time tolerance fail closed.
+    for drift in [-5.0, 5.0] {
+      precondition(
+        ArtifactLockTerms.isGracePeriodExpired(
+          now: wall.addingTimeInterval(drift),
+          backgroundedAtMs: wallMs,
+          backgroundedAtMonotonicMs: monotonic,
+          backgroundedAtBootTimeMs: bootTime,
+          intervalMs: interval,
+          currentMonotonicMs: monotonic + 1_000
+        ),
+        "large wall-clock drift fails closed"
+      )
+    }
+
+    // Monotonic rollback (a reboot) fails closed.
+    precondition(
+      ArtifactLockTerms.isGracePeriodExpired(
+        now: wall,
+        backgroundedAtMs: wallMs,
+        backgroundedAtMonotonicMs: monotonic,
+        backgroundedAtBootTimeMs: bootTime,
+        intervalMs: interval,
+        currentMonotonicMs: monotonic - 1_000
+      ),
+      "monotonic clock moving backward fails closed"
+    )
+
+    // Missing, legacy wall-clock-only, or non-finite inputs fail closed.
+    precondition(
+      ArtifactLockTerms.isGracePeriodExpired(
+        now: wall,
+        backgroundedAtMs: wallMs,
+        backgroundedAtMonotonicMs: nil,
+        backgroundedAtBootTimeMs: bootTime,
+        intervalMs: interval,
+        currentMonotonicMs: monotonic + 1_000
+      ),
+      "missing monotonic anchor fails closed"
+    )
+    precondition(
+      ArtifactLockTerms.isGracePeriodExpired(
+        now: wall,
+        backgroundedAtMs: wallMs,
+        backgroundedAtMonotonicMs: monotonic,
+        backgroundedAtBootTimeMs: nil,
+        intervalMs: interval,
+        currentMonotonicMs: monotonic + 1_000
+      ),
+      "missing boot-time anchor fails closed"
+    )
+    precondition(
+      ArtifactLockTerms.isGracePeriodExpired(
+        now: wall,
+        backgroundedAtMs: wallMs,
+        backgroundedAtMonotonicMs: monotonic,
+        backgroundedAtBootTimeMs: bootTime,
+        intervalMs: interval,
+        currentMonotonicMs: nil
+      ),
+      "unreadable monotonic clock fails closed"
+    )
+    for invalidWall in [Double.nan, Double.infinity] {
+      precondition(
+        ArtifactLockTerms.isGracePeriodExpired(
+          now: wall,
+          backgroundedAtMs: invalidWall,
+          backgroundedAtMonotonicMs: monotonic,
+          backgroundedAtBootTimeMs: bootTime,
+          intervalMs: interval,
+          currentMonotonicMs: monotonic + 1_000
+        ),
+        "non-finite wall anchor fails closed"
+      )
+    }
+  }
+
+  private static func testArtifactLockTermsPersistedWindow() {
+    let suiteName = "ArtifactLockTermsTests-\(UUID().uuidString)"
+    guard let defaults = UserDefaults(suiteName: suiteName) else {
+      preconditionFailure("test defaults suite unavailable")
+    }
+    defaults.removePersistentDomain(forName: suiteName)
+    defer { defaults.removePersistentDomain(forName: suiteName) }
+
+    precondition(
+      !ArtifactLockTerms.hasBackgroundWindow(in: defaults),
+      "fresh defaults carry no background window"
+    )
+    do {
+      let wall = Date(timeIntervalSince1970: 1_700_000_000)
+      ArtifactLockTerms.recordBackgroundWindow(in: defaults, now: wall)
+      precondition(
+        ArtifactLockTerms.hasBackgroundWindow(in: defaults),
+        "recording writes a background window"
+      )
+      let wallMs = (defaults.object(forKey: ArtifactLockTerms.backgroundedAtMsKey) as? NSNumber)?
+        .doubleValue
+      let monotonicMs =
+        (defaults.object(forKey: ArtifactLockTerms.backgroundedAtMonotonicMsKey) as? NSNumber)?
+        .doubleValue
+      let bootTimeMs =
+        (defaults.object(forKey: ArtifactLockTerms.backgroundedAtBootTimeMsKey) as? NSNumber)?
+        .doubleValue
+      precondition(wallMs == ArtifactLockTerms.nowMs(wall), "wall anchor records the wall time")
+      if let monotonicMs, let bootTimeMs, let wallMs {
+        precondition(monotonicMs.isFinite && monotonicMs >= 0, "monotonic anchor is valid")
+        precondition(
+          abs((wallMs - monotonicMs) - bootTimeMs) < 1.0,
+          "boot-time anchor is derived from the wall and monotonic anchors"
+        )
+        let recordedMonotonic = monotonicMs
+        // Re-recording must never reset an existing (even expired) window.
+        ArtifactLockTerms.recordBackgroundWindow(in: defaults, now: wall.addingTimeInterval(60))
+        let after =
+          (defaults.object(forKey: ArtifactLockTerms.backgroundedAtMonotonicMsKey) as? NSNumber)?
+          .doubleValue
+        precondition(after == recordedMonotonic, "existing background window is not overwritten")
+        precondition(
+          !ArtifactLockTerms.isGracePeriodExpired(
+            in: defaults,
+            now: wall,
+            intervalMs: 30_000,
+            currentMonotonicMs: recordedMonotonic + 1_000
+          ),
+          "persisted window within interval stays unexpired"
+        )
+        precondition(
+          ArtifactLockTerms.isGracePeriodExpired(
+            in: defaults,
+            now: wall,
+            intervalMs: 30_000,
+            currentMonotonicMs: recordedMonotonic + 30_000
+          ),
+          "persisted window reaches expiry at the interval"
+        )
+      } else {
+        // A host without a readable monotonic clock still persists the wall
+        // marker and fails closed instead of writing a partial anchor pair.
+        precondition(
+          ArtifactLockTerms.isGracePeriodExpired(
+            in: defaults,
+            now: wall,
+            intervalMs: 30_000,
+            currentMonotonicMs: wallMs.map { $0 + 1_000 }
+          ),
+          "incomplete persisted anchors fail closed"
+        )
+      }
+      ArtifactLockTerms.clearBackgroundWindow(in: defaults)
+      precondition(
+        !ArtifactLockTerms.hasBackgroundWindow(in: defaults),
+        "clearing removes every background window key"
+      )
+      precondition(
+        defaults.object(forKey: ArtifactLockTerms.backgroundedAtMsKey) == nil,
+        "clearing removes the wall anchor"
+      )
+      precondition(
+        defaults.object(forKey: ArtifactLockTerms.backgroundedAtMonotonicMsKey) == nil,
+        "clearing removes the monotonic anchor"
+      )
+      precondition(
+        defaults.object(forKey: ArtifactLockTerms.backgroundedAtBootTimeMsKey) == nil,
+        "clearing removes the boot-time anchor"
+      )
+
+      // Legacy wall-clock-only windows fail closed instead of trusting the
+      // wall clock, and are recognized as an existing window.
+      defaults.set(ArtifactLockTerms.nowMs(wall), forKey: ArtifactLockTerms.backgroundedAtMsKey)
+      precondition(
+        ArtifactLockTerms.hasBackgroundWindow(in: defaults),
+        "legacy wall-clock-only window is recognized"
+      )
+      precondition(
+        ArtifactLockTerms.isGracePeriodExpired(
+          in: defaults,
+          now: wall.addingTimeInterval(1),
+          intervalMs: 30_000,
+          currentMonotonicMs: 1_000
+        ),
+        "legacy wall-clock-only window fails closed"
+      )
+    }
   }
 
   private static func testStagingThrottleCoalesceAndTeardown() {

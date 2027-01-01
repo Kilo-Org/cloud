@@ -21,6 +21,10 @@ const extensionPath = new URL(
   '../../../targets/ArtifactsFileProvider/ArtifactsFileProviderExtension.swift',
   import.meta.url
 );
+const lockTermsPath = new URL(
+  '../../../modules/artifacts-provider/ios/ArtifactLockTerms.swift',
+  import.meta.url
+);
 const testsPath = new URL(
   '../../../modules/artifacts-provider/tests/ArtifactsFileProviderMirrorTests.swift',
   import.meta.url
@@ -39,6 +43,7 @@ function runSwiftChecks([command, ...compilerArgs]: SwiftToolchain): void {
       '-parse-as-library',
       fileURLToPath(contractPath),
       fileURLToPath(corePath),
+      fileURLToPath(lockTermsPath),
       fileURLToPath(testsPath),
       '-o',
       binary,

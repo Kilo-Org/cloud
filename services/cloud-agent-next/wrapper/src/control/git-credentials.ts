@@ -79,11 +79,15 @@ export function gitCredentialRecordPath(home: string): string {
 }
 
 /**
- * The helper record for one repository host. A credential only travels over HTTPS,
- * so any other remote is rejected here rather than written somewhere git could
- * send it as userinfo.
+ * Build the helper record for one repository host. A credential only travels over
+ * HTTPS, so any other remote is rejected here rather than written somewhere git
+ * could send it as userinfo. A path-qualified record also requires a non-empty
+ * repository path.
  */
-function repositoryCredentialRecord(credential: RepositoryCredential & { token: string }): string {
+function formatCredentialRecord(
+  credential: RepositoryCredential & { token: string },
+  includePath: boolean
+): string {
   let repositoryUrl: URL;
   try {
     repositoryUrl = new URL(credential.url);
@@ -94,11 +98,17 @@ function repositoryCredentialRecord(credential: RepositoryCredential & { token: 
     throw new Error('Repository Git credentials require an HTTPS URL');
   }
   const username = gitCredentialUsername(credential.platform);
+  const recordPath = includePath
+    ? repositoryUrl.pathname.replace(/^\/+/, '').replace(/\.git$/, '')
+    : undefined;
+  if (recordPath === '') throw new Error('Repository Git credentials require a repository path');
   const values = [credential.token, username, repositoryUrl.host];
+  if (recordPath !== undefined) values.push(recordPath);
   if (values.some(value => value.includes('\r') || value.includes('\n') || value.includes('\0'))) {
     throw new Error('Repository Git credentials contain invalid characters');
   }
-  return `protocol=https\nhost=${repositoryUrl.host}\nusername=${username}\npassword=${credential.token}\n`;
+  const pathLine = recordPath === undefined ? '' : `path=${recordPath}\n`;
+  return `protocol=https\nhost=${repositoryUrl.host}\n${pathLine}username=${username}\npassword=${credential.token}\n`;
 }
 
 /**
@@ -115,26 +125,6 @@ export type GitCredentialSetEntry = {
   token: string;
   platform: GitCredentialPlatform | undefined;
 };
-
-function credentialSetRecord(entry: GitCredentialSetEntry): string {
-  let repositoryUrl: URL;
-  try {
-    repositoryUrl = new URL(entry.url);
-  } catch {
-    throw new Error('Repository Git credentials require a valid URL');
-  }
-  if (repositoryUrl.protocol !== 'https:' || !repositoryUrl.host) {
-    throw new Error('Repository Git credentials require an HTTPS URL');
-  }
-  const username = gitCredentialUsername(entry.platform);
-  const recordPath = repositoryUrl.pathname.replace(/^\/+/, '').replace(/\.git$/, '');
-  if (recordPath === '') throw new Error('Repository Git credentials require a repository path');
-  const values = [entry.token, username, repositoryUrl.host, recordPath];
-  if (values.some(value => value.includes('\r') || value.includes('\n') || value.includes('\0'))) {
-    throw new Error('Repository Git credentials contain invalid characters');
-  }
-  return `protocol=https\nhost=${repositoryUrl.host}\npath=${recordPath}\nusername=${username}\npassword=${entry.token}\n`;
-}
 
 const CREDENTIAL_RECORD_SEGMENTS = path
   .dirname(CONTROL_GIT_CREDENTIAL_RECORD_PATH)
@@ -334,7 +324,7 @@ export async function writeGitCredentialRecords(input: {
   for (const credential of input.credentials) {
     if (!credential.token) continue;
     try {
-      records.push(repositoryCredentialRecord({ ...credential, token: credential.token }));
+      records.push(formatCredentialRecord({ ...credential, token: credential.token }, false));
     } catch {
       // A non-HTTPS remote has no record.
     }
@@ -384,7 +374,7 @@ export async function requireGitCredentialRecord(
   }
   await replaceCredentialRecord(
     input.home,
-    repositoryCredentialRecord({ ...input, token: input.token })
+    formatCredentialRecord({ ...input, token: input.token }, false)
   );
 }
 
@@ -402,7 +392,7 @@ export async function writeGitCredentialRecordSet(input: {
     await clearGitCredentialRecord(input.home);
     return;
   }
-  const records = input.entries.map(credentialSetRecord);
+  const records = input.entries.map(entry => formatCredentialRecord(entry, true));
   await replaceCredentialRecord(input.home, records.join('\n'));
 }
 

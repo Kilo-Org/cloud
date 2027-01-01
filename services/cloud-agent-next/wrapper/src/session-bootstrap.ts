@@ -17,6 +17,7 @@ import {
 import {
   git,
   logToFile,
+  mapWithConcurrency,
   type ExecResult,
   type ProcessOptions,
   type ProcessOutputStream,
@@ -583,30 +584,13 @@ export async function materializeMessageAttachments(
   const attachmentRoot = deps.attachmentRoot ?? ATTACHMENT_ROOT;
 
   const attachments = message.attachments;
-  // Explicit type argument keeps the preallocated array strongly typed instead
-  // of inferring `any[]` from the length-only `Array` constructor overload.
-  const parts = new Array<WrapperPromptPart>(attachments.length);
-  let nextIndex = 0;
-  const worker = async (): Promise<void> => {
-    for (;;) {
-      deps.signal?.throwIfAborted();
-      const index = nextIndex++;
-      if (index >= attachments.length) return;
-      parts[index] = await materializeAttachment(
-        attachments[index],
-        fetchImpl,
-        deps.signal,
-        attachmentRoot,
-        deps.workloadGid
-      );
-    }
-  };
-  const workerCount = Math.min(ATTACHMENT_DOWNLOAD_CONCURRENCY, attachments.length);
-  const results = await Promise.allSettled(Array.from({ length: workerCount }, () => worker()));
-  deps.signal?.throwIfAborted();
-  for (const result of results) {
-    if (result.status === 'rejected') throw result.reason;
-  }
+  const parts = await mapWithConcurrency(
+    attachments,
+    ATTACHMENT_DOWNLOAD_CONCURRENCY,
+    (attachment, _index, signal) =>
+      materializeAttachment(attachment, fetchImpl, signal, attachmentRoot, deps.workloadGid),
+    deps.signal
+  );
 
   return {
     ...message,

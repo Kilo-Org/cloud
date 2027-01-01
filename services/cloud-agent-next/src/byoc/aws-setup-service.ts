@@ -79,25 +79,30 @@ export function createAwsSetupService(
         fetch: fetcher,
         signal,
       });
-    let granted: AwsCredentials;
-    try {
-      granted = await safeRead(() => role(externalId), signal);
-    } catch (error) {
-      // A timeout or AWS outage is not a trust-policy problem the customer can fix.
-      if (signal.aborted || isTransientAwsRequestError(error))
-        throw setupFailure('customer_role', AWS_SETUP_UNAVAILABLE_CODE, error);
-      throw setupFailure('customer_role', 'byoc_aws_role_unavailable', error);
-    }
     const bytes = crypto.getRandomValues(new Uint8Array(64));
     let wrongId = Array.from(bytes, value => (value % 16).toString(16))
       .join('')
       .repeat(2)
       .slice(0, externalId.length);
     if (wrongId === externalId) wrongId = (externalId[0] === 'a' ? 'b' : 'a') + externalId.slice(1);
-    const probes = await Promise.allSettled([
+    // The probes share no input with the primary assumption, so run all three together.
+    // allSettled attaches rejection handlers immediately, so a primary failure never leaves
+    // a slow probe as an unhandled rejection.
+    const primary = safeRead(() => role(externalId), signal);
+    const probeResults = Promise.allSettled([
       safeRead(() => role(), signal),
       safeRead(() => role(wrongId), signal),
     ]);
+    let granted: AwsCredentials;
+    try {
+      granted = await primary;
+    } catch (error) {
+      // A timeout or AWS outage is not a trust-policy problem the customer can fix.
+      if (signal.aborted || isTransientAwsRequestError(error))
+        throw setupFailure('customer_role', AWS_SETUP_UNAVAILABLE_CODE, error);
+      throw setupFailure('customer_role', 'byoc_aws_role_unavailable', error);
+    }
+    const probes = await probeResults;
     const rejected = probes.find(probe => probe.status === 'rejected');
     const reasonOf = (probe: PromiseSettledResult<AwsCredentials>): unknown =>
       probe.status === 'rejected' ? (probe.reason as unknown) : undefined;

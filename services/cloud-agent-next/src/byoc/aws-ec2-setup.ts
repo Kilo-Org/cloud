@@ -529,14 +529,22 @@ export function createAwsEc2SetupService(env: Env, ctx?: SecretsExecutionContext
       config.egressAllocationId !== liveAllocation.data
     )
       throw new AwsSetupError('byoc_aws_egress_changed');
+    // The address lookup depends only on the live allocation, not on resolution, so start it
+    // alongside resolution. Resolution still reports first; attaching a rejection handler keeps
+    // a speculative address failure from surfacing as unhandled when resolution fails.
+    const addressPromise = liveAllocation.success
+      ? client.describeAddressDetails(liveAllocation.data, signal)
+      : undefined;
+    void addressPromise?.catch(() => {});
     let resolved: AwsEc2ByocConfiguration;
     let allocationId: string;
     let address: AwsEc2Address | undefined;
     try {
       resolved = await input.resolve(client);
-      if (!liveAllocation.success) throw new AwsSetupError('byoc_aws_stack_mismatch');
+      if (!liveAllocation.success || addressPromise === undefined)
+        throw new AwsSetupError('byoc_aws_stack_mismatch');
       allocationId = liveAllocation.data;
-      address = await client.describeAddressDetails(allocationId, signal);
+      address = await addressPromise;
     } catch (error) {
       throw awsEc2StackVerificationFailure(error);
     }
@@ -683,22 +691,28 @@ export function createAwsEc2SetupService(env: Env, ctx?: SecretsExecutionContext
         controller(binding, envelope, roleArn, signal),
         readAwsEc2Release(env, ctx),
       ]);
+      const stackPromise = transport.stack(credentials, config.stackId, signal);
+      const templateUrlPromise = transport.publishedTemplate(latest.template, signal);
+      const proxyPromise = readProxyStatus(config.installation);
+      // Egress verification depends only on the resolved stack, so it starts while the template
+      // and proxy reads are still pending. Earlier-stage failures keep precedence over speculative
+      // egress errors, and the handler consumes a rejection that is never awaited.
+      const verificationPromise = stackPromise.then(stack =>
+        verifyStackAndEgress({
+          config,
+          stack,
+          credentials,
+          signal,
+          resolve: async () => assertAwsEc2Stack(stack, config),
+        })
+      );
+      void verificationPromise.catch(() => {});
       const [stack, templateUrl, proxy] = await Promise.all([
-        transport.stack(credentials, config.stackId, signal),
-        transport.publishedTemplate(latest.template, signal),
-        readProxyStatus(config.installation),
+        stackPromise,
+        templateUrlPromise,
+        proxyPromise,
       ]);
-      const {
-        resolved,
-        allocationId: liveAllocationId,
-        address,
-      } = await verifyStackAndEgress({
-        config,
-        stack,
-        credentials,
-        signal,
-        resolve: async () => assertAwsEc2Stack(stack, config),
-      });
+      const { resolved, allocationId: liveAllocationId, address } = await verificationPromise;
       const tierSupport = awsEc2TierSupport(stack);
       const currentProxyAmiId = awsEc2ImageIdSchema.safeParse(
         stack.outputs[AWS_EC2_STACK_OUTPUTS.ProxyAmiId]
@@ -769,15 +783,24 @@ export function createAwsEc2SetupService(env: Env, ctx?: SecretsExecutionContext
       previous: AwsNetworkSecretRef | undefined,
       sealed: AnyEncryptedEnvelope
     ): Promise<AwsNetworkSecretRef> {
+      const opening = openAwsEc2PutSecretValue({
+        keys,
+        owner: binding.owner,
+        previous,
+        sealed,
+      });
+      // Configuration and controller preparation do not depend on the plaintext. Bound the
+      // speculative work and abort it if opening fails, while still giving the write its own full
+      // timeout budget after the value opens.
+      const prepController = new AbortController();
+      const prepSignal = AbortSignal.any([prepController.signal, AbortSignal.timeout(30_000)]);
+      const writerPromise = secretWriter(binding, envelope, roleArn, prepSignal);
+      void writerPromise.catch(() => {});
       let value: string;
       try {
-        value = await openAwsEc2PutSecretValue({
-          keys,
-          owner: binding.owner,
-          previous,
-          sealed,
-        });
+        value = await opening;
       } catch (error) {
+        prepController.abort();
         if (error instanceof AwsSetupError) throw error;
         // Cloud KMS outages, auth refusals, and missing bindings are ours, not the customer's AWS stack.
         if (
@@ -790,8 +813,8 @@ export function createAwsEc2SetupService(env: Env, ctx?: SecretsExecutionContext
         }
         throw new AwsSetupError('byoc_aws_secret_unavailable');
       }
+      const writer = await writerPromise;
       const signal = AbortSignal.timeout(30_000);
-      const writer = await secretWriter(binding, envelope, roleArn, signal);
       try {
         return await writer.put(value, previous, signal);
       } catch {

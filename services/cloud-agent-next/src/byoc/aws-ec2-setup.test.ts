@@ -65,6 +65,26 @@ function poll(input: { assume?: () => Promise<string>; status?: string; read?: (
 const fail = (code: AwsSetupError['code']) => () => {
   throw new AwsSetupError(code);
 };
+function deferred<T>() {
+  let resolve!: (value?: T | PromiseLike<T>) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = value => res(value as T | PromiseLike<T>);
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+async function drainTasks(turns = 20): Promise<void> {
+  for (let i = 0; i < turns; i++) {
+    await Promise.resolve();
+    await new Promise<void>(resolve => setImmediate(resolve));
+  }
+}
+async function fetchBody(input: RequestInfo | URL, init?: RequestInit): Promise<string> {
+  if (typeof init?.body === 'string') return init.body;
+  if (input instanceof Request) return input.clone().text();
+  return '';
+}
 
 describe('openAwsEc2PutSecretValue', () => {
   const owner = { organizationId: '11111111-1111-4111-8111-111111111111' };
@@ -669,6 +689,7 @@ describe('updateInstructions staged v1->v2 migration gate', () => {
       releaseTemplateVersion?: 1 | 2;
       releaseCustomers?: string[];
       liveEgressAllocationId?: string;
+      omitEgressAllocationPin?: boolean;
       permissionsBoundaryArn?: string;
       addressAssociationId?: string;
     } = {}
@@ -723,7 +744,9 @@ describe('updateInstructions staged v1->v2 migration gate', () => {
       launchTemplateId: 'lt-0123456789abcdef0',
       launchTemplateVersion: 1,
       installation: generation,
-      egressAllocationId: 'eipalloc-0123456789abcdef0',
+      ...(options.omitEgressAllocationPin
+        ? {}
+        : { egressAllocationId: 'eipalloc-0123456789abcdef0' }),
       egressIp: '203.0.113.10',
     };
     const purpose = awsEc2ConfigurationEnvelope(owner, credentialId);
@@ -833,10 +856,410 @@ describe('updateInstructions staged v1->v2 migration gate', () => {
       stackName,
       currentAmi,
       latestAmi,
+      config,
       configure,
       disconnect,
     };
   }
+
+  describe('overlapping independent AWS setup work', () => {
+    it('starts the egress address lookup alongside launch-template validation', async () => {
+      const f = sealedConnectedFixture(2);
+      const baseFetch = globalThis.fetch;
+      const templateStarted = deferred<void>();
+      const releaseTemplate = deferred<void>();
+      const addressStarted = deferred<void>();
+      const addressBodies: string[] = [];
+      vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = input instanceof Request ? input.url : String(input);
+        if (url.includes('ec2.us-east-1.amazonaws.com')) {
+          const body = await fetchBody(input, init);
+          if (body.includes('Action=DescribeLaunchTemplateVersions')) {
+            templateStarted.resolve();
+            await releaseTemplate.promise;
+          } else if (body.includes('Action=DescribeAddresses')) {
+            addressBodies.push(body);
+            addressStarted.resolve();
+          }
+        }
+        return baseFetch(input, init);
+      });
+      const result = createAwsEc2SetupService(f.env).revalidate(f.binding, f.envelope, f.roleArn);
+      await templateStarted.promise;
+      await addressStarted.promise;
+      const addressStartedWhileTemplateBlocked = addressBodies.length;
+      releaseTemplate.resolve();
+      await expect(result).resolves.toEqual({ verified: true, egressIp: '203.0.113.10' });
+      expect(addressStartedWhileTemplateBlocked).toBe(1);
+    });
+
+    it('reads the egress address only when the live allocation is valid', async () => {
+      const f = sealedConnectedFixture(2, {
+        liveEgressAllocationId: '',
+        omitEgressAllocationPin: true,
+      });
+      const baseFetch = globalThis.fetch;
+      const templateStarted = deferred<void>();
+      const releaseTemplate = deferred<void>();
+      const addressBodies: string[] = [];
+      vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = input instanceof Request ? input.url : String(input);
+        if (url.includes('ec2.us-east-1.amazonaws.com')) {
+          const body = await fetchBody(input, init);
+          if (body.includes('Action=DescribeLaunchTemplateVersions')) {
+            templateStarted.resolve();
+            await releaseTemplate.promise;
+          } else if (body.includes('Action=DescribeAddresses')) {
+            addressBodies.push(body);
+          }
+        }
+        return baseFetch(input, init);
+      });
+      const result = createAwsEc2SetupService(f.env).revalidate(f.binding, f.envelope, f.roleArn);
+      await templateStarted.promise;
+      await drainTasks(3);
+      const addressStartedWhileTemplateBlocked = addressBodies.length;
+      releaseTemplate.resolve();
+      await expect(result).rejects.toMatchObject({ code: 'byoc_aws_stack_mismatch' });
+      expect(addressStartedWhileTemplateBlocked).toBe(0);
+      expect(addressBodies).toHaveLength(0);
+    });
+
+    it('keeps a resolution failure ahead of an earlier speculative address failure', async () => {
+      const f = sealedConnectedFixture(2);
+      const baseFetch = globalThis.fetch;
+      const templateStarted = deferred<void>();
+      const releaseTemplate = deferred<void>();
+      const addressBodies: string[] = [];
+      vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = input instanceof Request ? input.url : String(input);
+        if (url.includes('ec2.us-east-1.amazonaws.com')) {
+          const body = await fetchBody(input, init);
+          if (body.includes('Action=DescribeLaunchTemplateVersions')) {
+            templateStarted.resolve();
+            await releaseTemplate.promise;
+            return new Response(
+              '<ErrorResponse><Error><Code>ValidationError</Code></Error></ErrorResponse>',
+              { status: 422 }
+            );
+          }
+          if (body.includes('Action=DescribeAddresses')) {
+            addressBodies.push(body);
+            return new Response(
+              '<ErrorResponse><Error><Code>InternalError</Code></Error></ErrorResponse>',
+              { status: 500 }
+            );
+          }
+        }
+        return baseFetch(input, init);
+      });
+      const result = createAwsEc2SetupService(f.env).revalidate(f.binding, f.envelope, f.roleArn);
+      await templateStarted.promise;
+      await drainTasks(3);
+      releaseTemplate.resolve();
+      await expect(result).rejects.toMatchObject({ code: 'byoc_aws_stack_mismatch' });
+      expect(addressBodies).toHaveLength(1);
+    });
+
+    it('starts update egress verification while template and proxy reads are pending', async () => {
+      const f = sealedConnectedFixture(2);
+      const baseFetch = globalThis.fetch;
+      const templateStarted = deferred<void>();
+      const releaseTemplate = deferred<void>();
+      const addressStarted = deferred<void>();
+      const proxyStatus = deferred<{
+        connected: boolean;
+        proxyVersion: string;
+        protocolVersion: number;
+      }>();
+      let addressRequests = 0;
+      vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = input instanceof Request ? input.url : String(input);
+        if (url.includes('kilo-releases.s3.us-east-1.amazonaws.com')) {
+          templateStarted.resolve();
+          await releaseTemplate.promise;
+        } else if (url.includes('ec2.us-east-1.amazonaws.com')) {
+          if ((await fetchBody(input, init)).includes('Action=DescribeAddresses')) {
+            addressRequests += 1;
+            addressStarted.resolve();
+          }
+        }
+        return baseFetch(input, init);
+      });
+      const env = {
+        ...f.env,
+        AWS_STACK_PROXY: {
+          getByName: vi.fn(() => ({
+            configure: vi.fn(async () => true),
+            disconnect: vi.fn(async () => {}),
+            status: vi.fn(() => proxyStatus.promise),
+          })),
+        },
+      } as unknown as Env;
+      const result = createAwsEc2SetupService(env).updateInstructions(
+        f.binding,
+        f.envelope,
+        f.roleArn
+      );
+      await templateStarted.promise;
+      await addressStarted.promise;
+      const addressStartedWhileReadsBlocked = addressRequests;
+      releaseTemplate.resolve();
+      proxyStatus.resolve({ connected: true, proxyVersion: 'baked', protocolVersion: 2 });
+      const instructions = await result;
+      expect(instructions.proxy).toEqual({
+        connected: true,
+        proxyVersion: 'baked',
+        protocolVersion: 2,
+      });
+      expect(addressStartedWhileReadsBlocked).toBe(1);
+    });
+
+    it('lets a template failure win over a speculative egress failure', async () => {
+      const f = sealedConnectedFixture(2);
+      const baseFetch = globalThis.fetch;
+      const stackResponseRead = deferred<void>();
+      const addressStarted = deferred<void>();
+      let addressRequests = 0;
+      let addressStartedBeforeTemplateFailure = false;
+      vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = input instanceof Request ? input.url : String(input);
+        if (url.includes('cloudformation.us-east-1.amazonaws.com')) {
+          const response = await baseFetch(input, init);
+          const text = await response.clone().text();
+          stackResponseRead.resolve();
+          return new Response(text, {
+            status: response.status,
+            headers: response.headers,
+          });
+        }
+        if (url.includes('kilo-releases.s3.us-east-1.amazonaws.com')) {
+          await stackResponseRead.promise;
+          await addressStarted.promise;
+          addressStartedBeforeTemplateFailure = addressRequests > 0;
+          return new Response('denied', { status: 403 });
+        }
+        if (url.includes('ec2.us-east-1.amazonaws.com')) {
+          if ((await fetchBody(input, init)).includes('Action=DescribeAddresses')) {
+            addressRequests += 1;
+            addressStarted.resolve();
+            return new Response(
+              '<ErrorResponse><Error><Code>InternalError</Code></Error></ErrorResponse>',
+              { status: 500 }
+            );
+          }
+        }
+        return baseFetch(input, init);
+      });
+      await expect(
+        createAwsEc2SetupService(f.env).updateInstructions(f.binding, f.envelope, f.roleArn)
+      ).rejects.toMatchObject({ code: 'byoc_aws_setup_unavailable' });
+      expect(addressStartedBeforeTemplateFailure).toBe(true);
+      expect(addressRequests).toBeGreaterThanOrEqual(1);
+    });
+
+    async function kmsPutSecretFixture() {
+      const f = sealedConnectedFixture(2);
+      const kms = fakeKmsBinding();
+      const purpose = awsEc2ConfigurationEnvelope(f.binding.owner, f.binding.credentialId);
+      const configEnvelope = await kms.seal(
+        'byoc-credentials',
+        JSON.stringify(f.config),
+        purpose.aad
+      );
+      const previous = {
+        installation: f.config.installation,
+        parameter: `/kilo/${f.config.installation}/secrets/00000000-0000-4000-8000-000000000001`,
+        version: 1,
+      };
+      const valueEnvelope = await kms.seal(
+        'byoc-credentials',
+        'network-value',
+        awsEc2PutSecretAad(f.binding.owner, previous)
+      );
+      return { f, kms, configEnvelope, previous, valueEnvelope };
+    }
+
+    it('opens a secret while preparing its writer and writes only after both succeed', async () => {
+      const { f, kms, configEnvelope, previous, valueEnvelope } = await kmsPutSecretFixture();
+      const baseFetch = globalThis.fetch;
+      const secretAad = awsEc2PutSecretAad(f.binding.owner, previous);
+      const secretDecryptStarted = deferred<void>();
+      const releaseSecretDecrypt = deferred<void>();
+      const wrappedBinding = {
+        fetch(input: RequestInfo | URL, init?: RequestInit) {
+          const url = input instanceof Request ? input.url : String(input);
+          if (url.endsWith(':decrypt') && typeof init?.body === 'string') {
+            const body = JSON.parse(init.body) as { additionalAuthenticatedData?: string };
+            const aad =
+              typeof body.additionalAuthenticatedData === 'string'
+                ? Buffer.from(body.additionalAuthenticatedData, 'base64').toString()
+                : '';
+            if (aad === secretAad) {
+              secretDecryptStarted.resolve();
+              return releaseSecretDecrypt.promise.then(() => kms.binding.fetch(input, init));
+            }
+          }
+          return kms.binding.fetch(input, init);
+        },
+      };
+      const stsStarted = deferred<void>();
+      const ssmCalls: string[] = [];
+      vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = input instanceof Request ? input.url : String(input);
+        if (url.includes('sts.us-east-1.amazonaws.com')) stsStarted.resolve();
+        if (url.includes('ssm.us-east-1.amazonaws.com')) {
+          ssmCalls.push(await fetchBody(input, init));
+          return Response.json({ Version: 1 });
+        }
+        return baseFetch(input, init);
+      });
+      const service = createAwsEc2SetupService({
+        ...f.env,
+        KMS_GCP: wrappedBinding,
+      } as unknown as Env);
+      const result = service.putSecret(
+        f.binding,
+        configEnvelope,
+        f.roleArn,
+        previous,
+        valueEnvelope
+      );
+      await secretDecryptStarted.promise;
+      const startedBeforeDecrypt = await Promise.race([
+        stsStarted.promise.then(() => true),
+        drainTasks(30).then(() => false),
+      ]);
+      expect(startedBeforeDecrypt).toBe(true);
+      expect(ssmCalls).toHaveLength(0);
+      releaseSecretDecrypt.resolve();
+      await expect(result).resolves.toEqual({
+        installation: f.config.installation,
+        parameter: previous.parameter,
+        version: 1,
+      });
+      expect(ssmCalls).toHaveLength(1);
+      expect(ssmCalls[0]).toContain('network-value');
+    });
+
+    it('reports a secret opening failure first, aborts speculative preparation, and does not write', async () => {
+      const { f, kms, configEnvelope, previous, valueEnvelope } = await kmsPutSecretFixture();
+      const baseFetch = globalThis.fetch;
+      const secretAad = awsEc2PutSecretAad(f.binding.owner, previous);
+      const stsStarted = deferred<void>();
+      const abortObserved = deferred<void>();
+      let aborted = false;
+      const wrappedBinding = {
+        fetch(input: RequestInfo | URL, init?: RequestInit) {
+          const url = input instanceof Request ? input.url : String(input);
+          if (url.endsWith(':decrypt') && typeof init?.body === 'string') {
+            const body = JSON.parse(init.body) as { additionalAuthenticatedData?: string };
+            const aad =
+              typeof body.additionalAuthenticatedData === 'string'
+                ? Buffer.from(body.additionalAuthenticatedData, 'base64').toString()
+                : '';
+            if (aad === secretAad) {
+              return (async () => {
+                await Promise.race([stsStarted.promise, drainTasks(30)]);
+                return Response.json(
+                  { error: { code: 400, message: 'Decryption failed' } },
+                  { status: 400 }
+                );
+              })();
+            }
+          }
+          return kms.binding.fetch(input, init);
+        },
+      };
+      const ssmCalls: string[] = [];
+      vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = input instanceof Request ? input.url : String(input);
+        if (url.includes('sts.us-east-1.amazonaws.com')) {
+          stsStarted.resolve();
+          const signal = input instanceof Request ? input.signal : init?.signal;
+          return new Promise<Response>((_, reject) => {
+            const abort = () => {
+              aborted = true;
+              abortObserved.resolve();
+              reject(signal?.reason ?? new Error('aborted'));
+            };
+            if (signal?.aborted) return abort();
+            signal?.addEventListener('abort', abort, { once: true });
+          });
+        }
+        if (url.includes('ssm.us-east-1.amazonaws.com')) {
+          ssmCalls.push(await fetchBody(input, init));
+          return Response.json({ Version: 1 });
+        }
+        return baseFetch(input, init);
+      });
+      const service = createAwsEc2SetupService({
+        ...f.env,
+        KMS_GCP: wrappedBinding,
+      } as unknown as Env);
+      await expect(
+        service.putSecret(f.binding, configEnvelope, f.roleArn, previous, valueEnvelope)
+      ).rejects.toMatchObject({ code: 'byoc_aws_secret_unavailable' });
+      const wasAborted = await Promise.race([
+        abortObserved.promise.then(() => true),
+        drainTasks(30).then(() => false),
+      ]);
+      expect(wasAborted).toBe(true);
+      expect(aborted).toBe(true);
+      expect(ssmCalls).toHaveLength(0);
+    });
+
+    it('propagates a configuration failure without writing the opened secret', async () => {
+      const { f, kms, configEnvelope, previous, valueEnvelope } = await kmsPutSecretFixture();
+      const baseFetch = globalThis.fetch;
+      const ssmCalls: string[] = [];
+      vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = input instanceof Request ? input.url : String(input);
+        if (url.includes('ssm.us-east-1.amazonaws.com')) {
+          ssmCalls.push(await fetchBody(input, init));
+          return Response.json({ Version: 1 });
+        }
+        return baseFetch(input, init);
+      });
+      const service = createAwsEc2SetupService({
+        ...f.env,
+        KMS_GCP: kms.binding,
+      } as unknown as Env);
+      const otherRoleArn = f.roleArn.replace('123456789012', '999999999999');
+      await expect(
+        service.putSecret(f.binding, configEnvelope, otherRoleArn, previous, valueEnvelope)
+      ).rejects.toMatchObject({ code: 'byoc_aws_stack_mismatch' });
+      expect(ssmCalls).toHaveLength(0);
+    });
+
+    it('does not write a secret that fails its owner or previous-secret binding', async () => {
+      const { f, kms, configEnvelope, previous } = await kmsPutSecretFixture();
+      const baseFetch = globalThis.fetch;
+      const otherPrevious = { ...previous, parameter: `${previous.parameter}-other` };
+      const wrongEnvelope = await kms.seal(
+        'byoc-credentials',
+        'network-value',
+        awsEc2PutSecretAad(f.binding.owner, otherPrevious)
+      );
+      const ssmCalls: string[] = [];
+      vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = input instanceof Request ? input.url : String(input);
+        if (url.includes('ssm.us-east-1.amazonaws.com')) {
+          ssmCalls.push(await fetchBody(input, init));
+          return Response.json({ Version: 1 });
+        }
+        return baseFetch(input, init);
+      });
+      const service = createAwsEc2SetupService({
+        ...f.env,
+        KMS_GCP: kms.binding,
+      } as unknown as Env);
+      await expect(
+        service.putSecret(f.binding, configEnvelope, f.roleArn, previous, wrongEnvelope)
+      ).rejects.toMatchObject({ code: 'byoc_aws_secret_unavailable' });
+      expect(ssmCalls).toHaveLength(0);
+    });
+  });
 
   it('gates v1 -> v2 updates behind staged migration and omits single-step Change Set command', async () => {
     const f = sealedConnectedFixture(1);

@@ -38,11 +38,13 @@ import {
   chatFlagBehind,
   chatFlagMoving,
   type ChatFlagName,
+  chatFlagValueOf,
   flagApplication,
   flagPersisted,
   flagPicked,
   flagRefused,
 } from './chat-flag';
+import { type ChatToolGate, chatToolGate } from './chat-tool-gate';
 import { chatLayers, type ChatOrg, organizationIdOf } from './layers';
 import { answerParts } from './answer-parts';
 import { countSessionUsage } from './chat-usage';
@@ -181,6 +183,14 @@ type AnswerBuffer = {
   timer: ReturnType<typeof setTimeout> | undefined;
 };
 
+type ChatRevocations = Record<ChatFlagName, Set<() => void>>;
+
+const freshRevocations = () =>
+  ({
+    webSearch: new Set<() => void>(),
+    kiloTools: new Set<() => void>(),
+  }) satisfies ChatRevocations;
+
 /** A chat that is open: the session behind it, and what it is doing. */
 type Chat = {
   readonly handle: SessionHandle;
@@ -190,6 +200,8 @@ type Chat = {
   answer: AnswerBuffer | undefined;
   /** What was typed while `answering` was running. Drained when it ends well. */
   readonly waiting: Waiting[];
+  /** Tool calls waiting for this chat to turn web search or the Kilo tools off. */
+  revocations: ChatRevocations;
   /**
    * A tool-set change made while an answer was arriving — the Kilo MCP switch,
    * the web search switch, a Retry, or the settings group switch — applied
@@ -214,6 +226,49 @@ type Chat = {
 };
 
 const chats = new Map<string, Chat>();
+
+/**
+ * What a tool call sees of the chat that is running it: the flags as the
+ * registry currently holds them, and a place to listen for a flag turning off.
+ */
+function gateFor(sessionId: string, chat: Chat): ChatToolGate {
+  const flagEnabled = (flag: ChatFlagName): boolean => {
+    const held = snapshotOf(sessionId);
+    return flag === 'webSearch'
+      ? chatFlagValueOf(held.webSearch, webSearchDefault(held.model))
+      : chatFlagValueOf(held.kiloTools, true);
+  };
+  return {
+    webSearchEnabled: () => flagEnabled('webSearch'),
+    kiloToolsEnabled: () => flagEnabled('kiloTools'),
+    onRevoked: (flag, listener) => {
+      const listeners = chat.revocations[flag];
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+  };
+}
+
+/**
+ * Tells the active answer's tool calls that a switch went off. The listeners
+ * are copied first, because a resumed call unsubscribes while this runs.
+ */
+function notifyToolRevoked(sessionId: string, flag: ChatFlagName): void {
+  const chat = chats.get(resolveSessionId(sessionId));
+  if (chat === undefined) {
+    return;
+  }
+  for (const listener of new Set(chat.revocations[flag])) {
+    listener();
+  }
+}
+
+function clearRevocations(chat: Chat): void {
+  chat.revocations.webSearch.clear();
+  chat.revocations.kiloTools.clear();
+}
 
 /**
  * A comparison of a live session's stored tool names with the names its
@@ -630,6 +685,7 @@ export async function startChat(
       answering: undefined,
       answer: undefined,
       waiting: [],
+      revocations: freshRevocations(),
       tools: { kind: 'none' },
       counted: new Map(),
       closing: false,
@@ -992,6 +1048,7 @@ async function reopen(place: ChatPlace, sessionId: string): Promise<void> {
       answering: undefined,
       answer: undefined,
       waiting: [],
+      revocations: freshRevocations(),
       tools: { kind: 'none' },
       counted: new Map(),
       closing: false,
@@ -1526,6 +1583,7 @@ function reading(sessionId: string, question: Question, runtime: ChatRuntime): E
     return Effect.void;
   }).pipe(
     Effect.provideService(questionSearches, { used: 0, attempts: 0, answered: 0 }),
+    Effect.provideService(chatToolGate, gateFor(sessionId, chat)),
     Effect.matchCauseEffect({
       onFailure: (cause: Cause.Cause<unknown>) =>
         Effect.promise(async () => {
@@ -2007,6 +2065,7 @@ async function onto(place: ChatPlace, sessionId: string, move: Onto): Promise<st
             answering: undefined,
             answer: undefined,
             waiting: [],
+            revocations: freshRevocations(),
             tools: { kind: 'none' },
             counted: new Map(),
             closing: false,
@@ -2018,6 +2077,7 @@ async function onto(place: ChatPlace, sessionId: string, move: Onto): Promise<st
             scope,
             answering: undefined,
             answer: undefined,
+            revocations: freshRevocations(),
             counted: new Map(),
             closing: false,
           }
@@ -2422,6 +2482,9 @@ export async function setChatFlag(options: {
     }
     invalidateToolComparisonsForSession(id);
     writeFlagOf(flag, id, flagPicked(readFlagOf(flag, id), next));
+    if (!next) {
+      notifyToolRevoked(id, flag);
+    }
     try {
       await Effect.runPromise(
         Effect.promise(() =>
@@ -2709,6 +2772,7 @@ async function endChat(sessionId: string, chat: Chat): Promise<void> {
      a turn only it can release. */
   skipWaitingTurns(sessionId);
   await halt(sessionId, chat);
+  clearRevocations(chat);
   /* Whatever was still waiting goes with the chat. Asking it now would open a
      round on a session whose scope is closing under it. */
   chat.waiting.length = 0;

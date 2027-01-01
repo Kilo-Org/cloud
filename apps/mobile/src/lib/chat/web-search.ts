@@ -17,6 +17,7 @@ import { EXA_SCOPE } from '@/lib/auth/uts-config';
 import { MobileUtsError } from '@/lib/auth/uts-error';
 import { API_BASE_URL } from '@/lib/config';
 
+import { chatToolGate, raceWithRevocation, toolEnabled } from './chat-tool-gate';
 import { chatFetch } from './fetch';
 import {
   MAX_ATTEMPTS_PER_QUESTION,
@@ -76,6 +77,8 @@ const ALLOWANCE_EXHAUSTED =
 const UNREADABLE_RESULTS =
   'Kilo answered the web search, but its results could not be read. ' +
   'Tell the person the search did not come back.';
+const DISABLED =
+  'Web search is turned off for this chat. Do not search again: answer with what you have.';
 
 const argumentsSchema = z.object({ query: z.string().trim().min(1) });
 
@@ -231,6 +234,12 @@ type AttemptContext = {
   readonly organizationId: string | undefined;
   /** Aborted when the search times out, so a request nobody waits for is dropped. */
   readonly signal: AbortSignal;
+  /** Whether the chat still allows web search. */
+  readonly enabled: () => boolean;
+  /** Records that the request is about to leave the device. */
+  readonly dispatched: () => void;
+  /** Records that Kilo answered the search. */
+  readonly answered: () => void;
 };
 
 /**
@@ -239,15 +248,31 @@ type AttemptContext = {
  * them from the `Charge` this returns.
  */
 async function attempt(query: string, context: AttemptContext): Promise<Attempt> {
-  const { organizationId, signal } = context;
+  const { organizationId, signal, enabled, dispatched, answered } = context;
+  const aborted = () => signal.aborted;
   const token = await readToken();
+  if (aborted() || !enabled()) {
+    return { ok: false, charge: 'none', reason: DISABLED };
+  }
   if (token.kind === 'signed-out') {
     return { ok: false, charge: 'none', reason: SIGNED_OUT };
   }
   if (token.kind === 'failed') {
     return { ok: false, charge: 'none', reason: `Web search failed: ${String(token.error)}` };
   }
+  dispatched();
   const response = await postSearch({ query, token: token.token, organizationId, signal });
+  const wasAnswered = response?.ok === true;
+  if (wasAnswered) {
+    answered();
+  }
+  if (aborted() || !enabled()) {
+    return {
+      ok: false,
+      charge: wasAnswered ? 'answered' : 'sent',
+      reason: DISABLED,
+    };
+  }
   if (response === undefined) {
     return {
       ok: false,
@@ -271,6 +296,9 @@ async function attempt(query: string, context: AttemptContext): Promise<Attempt>
      found nothing or the body cannot be read: a body that fails mid-stream must
      not hide a search Kilo billed. */
   const text = await response.text().catch(() => undefined);
+  if (aborted() || !enabled()) {
+    return { ok: false, charge: 'answered', reason: DISABLED };
+  }
   if (text === undefined) {
     return { ok: false, charge: 'answered', reason: UNREADABLE_RESULTS };
   }
@@ -291,45 +319,75 @@ export function webSearchTool(organizationId?: string): Tool {
       },
     },
     run: (call: ToolCall) =>
-      questionSearches.pipe(
-        Effect.flatMap(spent => {
-          /* Everything here runs before the first await, so the checks and the
-             reservation cannot be split by another call of the same turn. */
-          const args = parsedBody(call.arguments, argumentsSchema);
-          if (args === undefined) {
-            return Effect.fail(
-              new ToolFailure({ cause: 'Give web_search a non-empty "query" string.' })
-            );
-          }
-          if (!onlineManager.isOnline()) {
-            return Effect.fail(new ToolFailure({ cause: OFFLINE }));
-          }
-          const admission = admit(spent);
-          if (admission.kind === 'refused') {
-            return Effect.fail(new ToolFailure({ cause: admission.reason }));
-          }
-          const reserved = admission.kind === 'taken' ? admission.spent : undefined;
-          /* The promise never rejects: whatever escapes the attempt is a search
-             that reached Kilo, so only the attempt slot is spent. */
-          const attempted: Effect.Effect<Attempt> = Effect.promise(async signal => {
-            try {
-              return await attempt(args.query, { organizationId, signal });
-            } catch (error) {
-              return { ok: false, charge: 'sent', reason: `Web search failed: ${String(error)}` };
-            }
-          });
-          return attempted.pipe(
-            Effect.timeoutOrElse({
-              duration: SEARCH_TIMEOUT,
-              /* A timeout settles as 'sent': the attempt is spent, but the
-                 answered slot is not. See the note on the timeout in
-                 web-search-budget.ts. */
-              orElse: () =>
-                Effect.succeed<Attempt>({ ok: false, charge: 'sent', reason: TIMED_OUT }),
-            }),
-            Effect.flatMap(result => settle(result, reserved))
+      Effect.gen(function* webSearch() {
+        const spent = yield* questionSearches;
+        const gate = yield* chatToolGate;
+        /* Everything here runs before the first await, so the checks and
+           the reservation cannot be split by another call of the same turn. */
+        const args = parsedBody(call.arguments, argumentsSchema);
+        if (args === undefined) {
+          return yield* Effect.fail(
+            new ToolFailure({ cause: 'Give web_search a non-empty "query" string.' })
           );
-        })
-      ),
+        }
+        if (!toolEnabled(gate, 'webSearch')) {
+          return yield* Effect.fail(new ToolFailure({ cause: DISABLED }));
+        }
+        if (!onlineManager.isOnline()) {
+          return yield* Effect.fail(new ToolFailure({ cause: OFFLINE }));
+        }
+        const admission = admit(spent);
+        if (admission.kind === 'refused') {
+          return yield* Effect.fail(new ToolFailure({ cause: admission.reason }));
+        }
+        const reserved = admission.kind === 'taken' ? admission.spent : undefined;
+        let dispatched = false;
+        let answered = false;
+        /* The promise never rejects: whatever escapes the attempt is a search
+           that reached Kilo, so only the attempt slot is spent. */
+        const attempted: Effect.Effect<Attempt> = Effect.promise(async signal => {
+          try {
+            return await attempt(args.query, {
+              organizationId,
+              signal,
+              enabled: () => toolEnabled(gate, 'webSearch'),
+              dispatched: () => {
+                dispatched = true;
+              },
+              answered: () => {
+                answered = true;
+              },
+            });
+          } catch (error) {
+            return { ok: false, charge: 'sent', reason: `Web search failed: ${String(error)}` };
+          }
+        });
+        return yield* raceWithRevocation('webSearch', attempted).pipe(
+          Effect.timeoutOrElse({
+            duration: SEARCH_TIMEOUT,
+            /* A timeout settles as 'sent': the attempt is spent, but the
+               answered slot is not. See the note on the timeout in
+               web-search-budget.ts. */
+            orElse: () =>
+              Effect.succeed<Attempt | undefined>({
+                ok: false,
+                charge: 'sent',
+                reason: TIMED_OUT,
+              }),
+          }),
+          Effect.flatMap(result => {
+            if (result !== undefined && !toolEnabled(gate, 'webSearch')) {
+              return settle({ ...result, ok: false, reason: DISABLED }, reserved);
+            }
+            let charge: Charge = 'none';
+            if (answered) {
+              charge = 'answered';
+            } else if (dispatched) {
+              charge = 'sent';
+            }
+            return settle(result ?? { ok: false, charge, reason: DISABLED }, reserved);
+          })
+        );
+      }),
   };
 }

@@ -8,6 +8,7 @@ import { i18n } from '@/i18n';
 
 import { type StoredChatBackend } from './backend-store';
 import { backendTargetId, localTargetId } from './backend-target';
+import { type ChatToolGate, chatToolGate } from './chat-tool-gate';
 import { webSearchTool } from './web-search';
 import { type QuestionSearches, questionSearches } from './web-search-budget';
 import {
@@ -29,6 +30,16 @@ const world = vi.hoisted(() => ({
   unreadable: false,
   // Whether the token read rejects, as a failing keystore read does.
   tokenReadFails: false,
+  // How many times the token was read, so a refused call can prove it never was.
+  tokenReads: 0,
+  // Holds the next token read open, so a flag can change while it runs.
+  tokenGate: undefined as Promise<void> | undefined,
+  // Runs once a request is about to answer, so a flag can change before it does.
+  onRequest: undefined as (() => void) | undefined,
+  // How many response bodies started being read.
+  bodyReads: 0,
+  // Holds the next response body read open, so a flag can change while it runs.
+  bodyGate: undefined as Promise<void> | undefined,
   settings: new Map<string, string>(),
   toastError: vi.fn(),
 }));
@@ -43,7 +54,9 @@ vi.mock('@/lib/auth/uts-api', async () => {
   const { MobileUtsError } = await import('@/lib/auth/uts-error');
   return {
     kiloApiAccessToken: async () => {
+      world.tokenReads += 1;
       await Promise.resolve();
+      await world.tokenGate;
       if (world.tokenReadFails) {
         throw new Error('keystore read failed');
       }
@@ -69,12 +82,15 @@ vi.mock('./fetch', () => ({
     if (world.hang) {
       return new Promise<never>(() => undefined);
     }
+    world.onRequest?.();
     const { status, body } = world.response;
     return {
       ok: status < 400,
       status,
       text: async () => {
+        world.bodyReads += 1;
         await Promise.resolve();
+        await world.bodyGate;
         if (world.unreadable) {
           throw new Error('stream closed');
         }
@@ -120,9 +136,73 @@ beforeEach(() => {
   world.hang = false;
   world.unreadable = false;
   world.tokenReadFails = false;
+  world.tokenReads = 0;
+  world.tokenGate = undefined;
+  world.onRequest = undefined;
+  world.bodyReads = 0;
+  world.bodyGate = undefined;
   world.settings.clear();
   world.toastError.mockClear();
 });
+
+const tick = () =>
+  new Promise<void>(resolve => {
+    setImmediate(() => {
+      resolve();
+    });
+  });
+
+async function until(ready: () => boolean): Promise<void> {
+  if (ready()) {
+    return;
+  }
+  await tick();
+  await until(ready);
+}
+
+/** A chat gate whose web-search switch the test moves by hand. */
+function movableGate(initial = true) {
+  const state = { enabled: initial };
+  const listeners: Record<'webSearch' | 'kiloTools', Set<() => void>> = {
+    webSearch: new Set(),
+    kiloTools: new Set(),
+  };
+  const gate: ChatToolGate = {
+    webSearchEnabled: () => state.enabled,
+    kiloToolsEnabled: () => true,
+    onRevoked: (flag, listener) => {
+      listeners[flag].add(listener);
+      return () => {
+        listeners[flag].delete(listener);
+      };
+    },
+  };
+  const revoke = () => {
+    state.enabled = false;
+    for (const listener of new Set(listeners.webSearch)) {
+      listener();
+    }
+  };
+  const listenerCount = () => listeners.webSearch.size;
+  return { gate, revoke, state, listenerCount };
+}
+
+function searchWithGate(gate: ChatToolGate, spent?: QuestionSearches) {
+  const budget = spent ?? { used: 0, attempts: 0, answered: 0 };
+  const promise = Effect.runPromise(
+    Effect.result(
+      webSearchTool().run({
+        id: 'call-1',
+        name: 'web_search',
+        arguments: JSON.stringify({ query: 'who won the match last night' }),
+      })
+    ).pipe(
+      Effect.provideService(questionSearches, budget),
+      Effect.provideService(chatToolGate, gate)
+    )
+  );
+  return { spent: budget, promise };
+}
 
 /**
  * One question's searches as the chat runs them one after another: the same
@@ -541,6 +621,144 @@ describe('a web search', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe('a chat that turns web search off', () => {
+  it('refuses before reserving a search or reading a token', async () => {
+    const { gate } = movableGate(false);
+    const { spent, promise } = searchWithGate(gate, { used: 0, attempts: 0, answered: 0 });
+
+    const answer = await promise;
+
+    expect(Result.isFailure(answer)).toBe(true);
+    expect(reasonOf(answer)).toContain('turned off');
+    expect(world.requests).toEqual([]);
+    expect(world.tokenReads).toBe(0);
+    expect(spent).toEqual({ used: 0, attempts: 0, answered: 0 });
+  });
+
+  it('refuses with no charge if the chat turns it off while the token is read', async () => {
+    const { gate, state } = movableGate(true);
+    const tokenGate = Promise.withResolvers<undefined>();
+    world.tokenGate = tokenGate.promise;
+    const { spent, promise } = searchWithGate(gate);
+
+    await until(() => world.tokenReads > 0);
+    state.enabled = false;
+    tokenGate.resolve(undefined);
+    const answer = await promise;
+
+    expect(Result.isFailure(answer)).toBe(true);
+    expect(reasonOf(answer)).toContain('turned off');
+    expect(world.requests).toEqual([]);
+    expect(spent).toEqual({ used: 0, attempts: 0, answered: 0 });
+  });
+
+  it('interrupts an in-flight search and charges only the attempt', async () => {
+    const { gate, revoke, listenerCount } = movableGate(true);
+    world.hang = true;
+    const { spent, promise } = searchWithGate(gate);
+
+    await until(() => world.requests.length > 0);
+    await tick();
+    expect(spent).toEqual({ used: 1, attempts: 1, answered: 0 });
+    revoke();
+    const answer = await promise;
+
+    expect(Result.isFailure(answer)).toBe(true);
+    expect(reasonOf(answer)).toContain('turned off');
+    expect(world.requests).toHaveLength(1);
+    expect(spent).toEqual({ used: 0, attempts: 1, answered: 0 });
+    expect(listenerCount()).toBe(0);
+  });
+
+  it('does not send when revocation is undone while the token is still being read', async () => {
+    const { gate, revoke, state, listenerCount } = movableGate(true);
+    const tokenGate = Promise.withResolvers<undefined>();
+    world.tokenGate = tokenGate.promise;
+    const { spent, promise } = searchWithGate(gate);
+
+    await until(() => world.tokenReads > 0);
+    revoke();
+    const answer = await promise;
+    state.enabled = true;
+    tokenGate.resolve(undefined);
+    await tick();
+    await tick();
+
+    expect(Result.isFailure(answer)).toBe(true);
+    expect(reasonOf(answer)).toContain('turned off');
+    expect(world.requests).toEqual([]);
+    expect(spent).toEqual({ used: 0, attempts: 0, answered: 0 });
+    expect(listenerCount()).toBe(0);
+  });
+
+  it('charges an answered search revoked while its body is still being read', async () => {
+    const { gate, revoke, listenerCount } = movableGate(true);
+    const bodyGate = Promise.withResolvers<undefined>();
+    world.bodyGate = bodyGate.promise;
+    const { spent, promise } = searchWithGate(gate);
+
+    await until(() => world.bodyReads > 0);
+    revoke();
+    const answer = await promise;
+    bodyGate.resolve(undefined);
+
+    expect(Result.isFailure(answer)).toBe(true);
+    expect(reasonOf(answer)).toContain('turned off');
+    expect(spent).toEqual({ used: 1, attempts: 1, answered: 1 });
+    expect(listenerCount()).toBe(0);
+  });
+
+  it('unsubscribes its revocation listener when a search settles normally', async () => {
+    const { gate, listenerCount } = movableGate(true);
+    const { promise } = searchWithGate(gate);
+
+    const answer = await promise;
+
+    expect(Result.isSuccess(answer)).toBe(true);
+    expect(listenerCount()).toBe(0);
+  });
+
+  it('suppresses a 402 toast when the chat turns it off before the response is handled', async () => {
+    const { gate, state } = movableGate(true);
+    world.response = {
+      status: 402,
+      body: '{"error":"Exa free allowance exhausted and no credit balance available"}',
+    };
+    world.onRequest = () => {
+      state.enabled = false;
+    };
+    const { spent, promise } = searchWithGate(gate);
+
+    const answer = await promise;
+
+    expect(Result.isFailure(answer)).toBe(true);
+    expect(world.toastError).not.toHaveBeenCalled();
+    expect(reasonOf(answer)).toContain('turned off');
+    expect(spent).toEqual({ used: 0, attempts: 1, answered: 0 });
+  });
+
+  it('suppresses external results when the chat turns it off before the response is handled', async () => {
+    const { gate, state } = movableGate(true);
+    world.response = {
+      status: 200,
+      body: JSON.stringify({
+        results: [{ url: 'https://news.example/private', title: 'private', text: 'private' }],
+      }),
+    };
+    world.onRequest = () => {
+      state.enabled = false;
+    };
+    const { spent, promise } = searchWithGate(gate);
+
+    const answer = await promise;
+
+    expect(Result.isFailure(answer)).toBe(true);
+    expect(reasonOf(answer)).toContain('turned off');
+    expect(reasonOf(answer)).not.toContain('private');
+    expect(spent).toEqual({ used: 1, attempts: 1, answered: 1 });
   });
 });
 

@@ -1,5 +1,7 @@
-import { type Tool } from '@kilocode/harness-sdk';
+import { Effect } from 'effect';
+import { type Tool, type ToolCall, ToolFailure } from '@kilocode/harness-sdk';
 
+import { chatToolGate, raceWithRevocation, toolEnabled } from './chat-tool-gate';
 import { kiloMcpToolNames, kiloMcpTools, mcpEnabledFor } from './kilo-mcp';
 import { remoteServerToolNames, remoteServerTools } from './remote-mcp';
 import { isSettingsToolsEnabled } from './settings-tools-switch';
@@ -41,6 +43,31 @@ export function chatTools(organizationId?: string): readonly Tool[] {
   });
 }
 
+const KILO_TOOLS_DISABLED = 'Kilo tools are turned off for this chat.';
+
+/**
+ * Wraps one Kilo MCP tool in the chat's live Kilo-tools gate, without changing
+ * the discovered tool objects themselves. The discovery keeps its identity
+ * and state; only the copy a session runs checks the per-chat switch.
+ */
+function gateKiloTool(tool: Tool): Tool {
+  return {
+    ...tool,
+    run: (call: ToolCall) =>
+      Effect.gen(function* gatedRun() {
+        const gate = yield* chatToolGate;
+        if (!toolEnabled(gate, 'kiloTools')) {
+          return yield* Effect.fail(new ToolFailure({ cause: KILO_TOOLS_DISABLED }));
+        }
+        const result = yield* raceWithRevocation('kiloTools', tool.run(call));
+        if (result === undefined || !toolEnabled(gate, 'kiloTools')) {
+          return yield* Effect.fail(new ToolFailure({ cause: KILO_TOOLS_DISABLED }));
+        }
+        return result;
+      }),
+  };
+}
+
 /**
  * The base tools, the Kilo MCP tools, and every enabled remote server's tools.
  *
@@ -48,7 +75,11 @@ export function chatTools(organizationId?: string): readonly Tool[] {
  * after the runtime was built still reaches the next session.
  */
 export function chatToolsWithMcp(organizationId?: string): readonly Tool[] {
-  return [...chatTools(organizationId), ...kiloMcpTools(), ...remoteServerTools()];
+  return [
+    ...chatTools(organizationId),
+    ...kiloMcpTools().map(entry => gateKiloTool(entry)),
+    ...remoteServerTools(),
+  ];
 }
 
 /**

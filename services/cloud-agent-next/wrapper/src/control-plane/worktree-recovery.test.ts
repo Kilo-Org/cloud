@@ -383,6 +383,182 @@ describe('local worktree recovery', () => {
     }
   });
 
+  it('overlaps independent preflights within a bounded concurrency limit', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'local-recovery-test-'));
+    const shim = await fs.mkdtemp(path.join(os.tmpdir(), 'local-recovery-shim-'));
+    const active = path.join(shim, 'active');
+    const log = path.join(shim, 'git.log');
+    const realGit = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
+    const files = Array.from({ length: 8 }, (_, index) => ({
+      path: `file-${index}.txt`,
+      status: 'added' as const,
+      patch: added(`file-${index}.txt`, `value-${index}`),
+    }));
+    try {
+      await exec('git', ['init', root]);
+      await fs.mkdir(active);
+      await fs.writeFile(
+        path.join(shim, 'git'),
+        `#!/bin/sh
+printf '%s\\n' "$*" >> "$GIT_SHIM_LOG"
+if [ "$1" = "apply" ] && [ "$2" = "--numstat" ]; then
+  touch "$GIT_SHIM_ACTIVE/$$"
+  i=0
+  count=$(ls "$GIT_SHIM_ACTIVE" | wc -l | tr -d ' ')
+  while [ "$count" -lt 8 ] && [ "$i" -lt 20 ]; do
+    sleep 0.01
+    count=$(ls "$GIT_SHIM_ACTIVE" | wc -l | tr -d ' ')
+    i=$((i+1))
+  done
+  printf 'active %s\\n' "$count" >> "$GIT_SHIM_LOG"
+  rm -f "$GIT_SHIM_ACTIVE/$$"
+fi
+exec "$GIT_SHIM_REAL" "$@"
+`,
+        { mode: 0o755 }
+      );
+      const diff = await restoreWorktreeRecovery(
+        root,
+        { files },
+        {
+          ...process.env,
+          PATH: `${shim}:${process.env.PATH ?? ''}`,
+          GIT_SHIM_LOG: log,
+          GIT_SHIM_REAL: realGit,
+          GIT_SHIM_ACTIVE: active,
+        },
+        AbortSignal.timeout(15_000)
+      );
+      expect(diff).toMatchObject({ applied: 8, skipped: 0, total: 8 });
+      for (const file of files) {
+        expect(await fs.readFile(path.join(root, file.path), 'utf8')).toBe(
+          `value-${files.indexOf(file)}\n`
+        );
+      }
+      const activeCounts = (await fs.readFile(log, 'utf8'))
+        .split('\n')
+        .filter(line => line.startsWith('active '))
+        .map(line => Number(line.slice('active '.length)));
+      expect(activeCounts).toHaveLength(8);
+      expect(Math.max(...activeCounts)).toBeGreaterThanOrEqual(2);
+      expect(Math.max(...activeCounts)).toBeLessThanOrEqual(4);
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+      await fs.rm(shim, { recursive: true, force: true });
+    }
+  });
+
+  it('writes each prepared patch once when falling back to individual application', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'local-recovery-test-'));
+    const originalWriteFile = fs.writeFile;
+    const patchWrites: string[] = [];
+    fs.writeFile = (async (...args: unknown[]) => {
+      const [file] = args;
+      if (typeof file === 'string' && file.endsWith('.patch')) patchWrites.push(file);
+      return (originalWriteFile as (...input: unknown[]) => Promise<void>)(...args);
+    }) as unknown as typeof fs.writeFile;
+    try {
+      await exec('git', ['init', root]);
+      await fs.writeFile(path.join(root, 'conflict.txt'), 'local\n');
+      const files = [
+        {
+          path: 'conflict.txt',
+          status: 'modified' as const,
+          patch:
+            'diff --git a/conflict.txt b/conflict.txt\n--- a/conflict.txt\n+++ b/conflict.txt\n@@ -1 +1 @@\n-base\n+newer\n',
+        },
+        { path: 'fresh-a.txt', status: 'added' as const, patch: added('fresh-a.txt', 'a') },
+        { path: 'fresh-b.txt', status: 'added' as const, patch: added('fresh-b.txt', 'b') },
+      ];
+      const diff = await restoreWorktreeRecovery(
+        root,
+        { files },
+        process.env,
+        AbortSignal.timeout(10_000)
+      );
+      expect(diff).toMatchObject({ applied: 2, skipped: 1, total: 3 });
+      expect(diff.skippedDiffs).toEqual([{ file: 'conflict.txt', reason: 'patch_apply_failed' }]);
+      expect(await fs.readFile(path.join(root, 'fresh-a.txt'), 'utf8')).toBe('a\n');
+      expect(await fs.readFile(path.join(root, 'fresh-b.txt'), 'utf8')).toBe('b\n');
+      expect(await fs.readFile(path.join(root, 'conflict.txt'), 'utf8')).toBe('local\n');
+      expect(patchWrites).toHaveLength(files.length + 1);
+    } finally {
+      fs.writeFile = originalWriteFile;
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('waits for pending preflights and cleans up its temporary directory on abort', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'local-recovery-test-'));
+    const shim = await fs.mkdtemp(path.join(os.tmpdir(), 'local-recovery-shim-'));
+    const ready = path.join(shim, 'ready');
+    const realGit = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
+    const before = (await fs.readdir(os.tmpdir())).filter(name =>
+      name.startsWith('kilo-worktree-recovery-')
+    );
+    try {
+      await exec('git', ['init', root]);
+      await fs.mkdir(ready);
+      await fs.writeFile(
+        path.join(shim, 'git'),
+        `#!/bin/sh
+if [ "$1" = "apply" ] && [ "$2" = "--numstat" ]; then
+  touch "$GIT_SHIM_READY/$$"
+  i=0
+  while [ "$i" -lt 500 ]; do
+    sleep 0.01
+    i=$((i+1))
+  done
+fi
+exec "$GIT_SHIM_REAL" "$@"
+`,
+        { mode: 0o755 }
+      );
+      const controller = new AbortController();
+      const reason = new Error('recovery cancelled mid-flight');
+      const recovery = restoreWorktreeRecovery(
+        root,
+        {
+          files: [
+            { path: 'a.txt', status: 'added', patch: added('a.txt', 'a') },
+            { path: 'b.txt', status: 'added', patch: added('b.txt', 'b') },
+          ],
+        },
+        {
+          ...process.env,
+          PATH: `${shim}:${process.env.PATH ?? ''}`,
+          GIT_SHIM_REAL: realGit,
+          GIT_SHIM_READY: ready,
+        },
+        controller.signal
+      );
+      let started = 0;
+      while (started < 2) {
+        started = (await fs.readdir(ready)).length;
+        if (started < 2) await new Promise(resolve => setTimeout(resolve, 5));
+      }
+      controller.abort(reason);
+      const rejection = await recovery.then(
+        () => undefined,
+        error => error
+      );
+      expect(rejection).toBe(reason);
+      expect(
+        await fs.access(path.join(root, 'a.txt')).then(
+          () => true,
+          () => false
+        )
+      ).toBe(false);
+      const after = (await fs.readdir(os.tmpdir())).filter(
+        name => name.startsWith('kilo-worktree-recovery-') && !before.includes(name)
+      );
+      expect(after).toEqual([]);
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+      await fs.rm(shim, { recursive: true, force: true });
+    }
+  });
+
   it('rejects when the recovery signal is already aborted', async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'local-recovery-test-'));
     try {

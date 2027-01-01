@@ -5,7 +5,11 @@ import {
   type NativeSessionState,
   type NativePresenceState,
 } from './native-sync';
-import { fetchNativeSnapshot, type NativeSnapshot } from './native-sync-snapshot';
+import {
+  fetchNativeSnapshot,
+  type NativeSnapshot,
+  type NativeSnapshotMessage,
+} from './native-sync-snapshot';
 import type * as NativeSnapshotModule from './native-sync-snapshot';
 import { kilo2AssetKey, kilo2MessageFileId } from './kilo2-source-messages';
 import { NATIVE_SYNC_REQUEST_DEADLINE_MS, NATIVE_SYNC_TICKET_MINT_DEADLINE_MS } from './limits';
@@ -4515,6 +4519,181 @@ test('a replaced file still drops its asset key after deltas kept the per-id map
   await flush();
   expect(state?.pendingSnapshotMessageIDs).toEqual(pendingIDs ?? []);
   expect(state?.assetURLs?.[key]).toBeUndefined();
+  connection.close();
+});
+
+test('ordinary append and lifecycle frames avoid transcript-wide indexing and gap scans', async () => {
+  const count = 48;
+  const reads = Array.from({ length: count }, () => 0);
+  const messages = Array.from({ length: count }, (_, index) => {
+    const message =
+      index === count - 1
+        ? {
+            id: `msg_guard_${index}`,
+            type: 'shell' as const,
+            shellID: 'sh_1',
+            command: 'cat',
+            status: 'running' as const,
+            time: { created: index },
+          }
+        : {
+            id: `msg_guard_${index}`,
+            type: 'user' as const,
+            text: 'unrelated',
+            time: { created: index },
+          };
+    return {
+      seq: index + 1,
+      get message() {
+        reads[index] = (reads[index] ?? 0) + 1;
+        return message;
+      },
+    } as unknown as NativeSnapshotMessage;
+  });
+  snapshot.mockResolvedValue({
+    position: 1,
+    revision: 1,
+    session: sessionMetadata,
+    entities: [],
+    messages,
+  });
+  const { client } = fixture();
+  let state: NativeSessionState | undefined;
+  const connection = client.connectSession('ses_a', value => {
+    state = value;
+  });
+  await flush();
+  const socket = connectedSocket();
+  socket.frame('hello', hello(), 3);
+  await flush();
+  reads.fill(0);
+  socket.frame(
+    'session.synthetic',
+    { syncPosition: 2, data: { data: { text: 'note', description: 'note' } } },
+    4,
+    'events'
+  );
+  await flush();
+  expect(state?.messages).toHaveLength(count + 1);
+  expect(reads.every(value => value === 1)).toBe(true);
+  reads.fill(0);
+  socket.frame(
+    'session.shell.ended',
+    {
+      syncPosition: 3,
+      data: {
+        data: {
+          shell: { id: 'sh_1', command: 'cat', status: 'exited', exit: 0, metadata: {} },
+          output: { text: 'done' },
+        },
+      },
+    },
+    5,
+    'events'
+  );
+  await flush();
+  expect(state?.messages[count - 1]?.message['status']).toBe('exited');
+  expect(reads.slice(0, -1).every(value => value === 1)).toBe(true);
+  expect(reads.at(-1)).toBeLessThanOrEqual(8);
+  connection.close();
+});
+
+test('a reported duplicate append preserves first-match transcript values', async () => {
+  snapshot.mockResolvedValue({
+    position: 1,
+    revision: 1,
+    session: sessionMetadata,
+    entities: [],
+    messages: [
+      {
+        seq: 1,
+        message: {
+          id: 'msg_4',
+          type: 'assistant',
+          time: { created: 1 },
+          content: [{ type: 'text', text: 'first' }],
+        },
+      },
+    ],
+  });
+  const { client } = fixture();
+  let state: NativeSessionState | undefined;
+  const connection = client.connectSession('ses_a', value => {
+    state = value;
+  });
+  await flush();
+  const socket = connectedSocket();
+  socket.frame('hello', hello(), 3);
+  await flush();
+  socket.frame('session.execution.succeeded', { syncPosition: 2, data: { data: {} } }, 4, 'events');
+  await flush();
+  expect(state?.messages.map(item => item.message.id)).toEqual(['msg_4', 'msg_4']);
+  expect(state?.messages.map(item => item.message.type)).toEqual(['assistant', 'idle']);
+  socket.frame(
+    'session.text.delta',
+    { syncPosition: 3, data: { data: { assistantMessageID: 'msg_4', ordinal: 0, delta: '!' } } },
+    5,
+    'events'
+  );
+  await flush();
+  expect(state?.messages[0]?.message.content).toEqual([{ type: 'text', text: 'first!' }]);
+  expect(state?.messages[1]?.message.type).toBe('idle');
+  connection.close();
+});
+
+test('recovery replay applies reported appends and keeps duplicate snapshot entries', async () => {
+  snapshot.mockResolvedValueOnce(incomplete(5));
+  const { client } = fixture();
+  let state: NativeSessionState | undefined;
+  const connection = client.connectSession('ses_a', value => {
+    state = value;
+  });
+  await flush();
+  const socket = connectedSocket();
+  socket.frame('hello', hello(), 3);
+  await flush();
+  socket.frame(
+    'session.synthetic',
+    { syncPosition: 6, data: { data: { text: 'replayed', description: 'replay' } } },
+    4,
+    'events'
+  );
+  await flush();
+  snapshot.mockResolvedValueOnce({
+    position: 5,
+    revision: 2,
+    session: sessionMetadata,
+    entities: [],
+    messages: [
+      {
+        seq: 1,
+        message: {
+          id: 'msg_dup',
+          type: 'assistant',
+          time: { created: 1 },
+          content: [{ type: 'text', text: 'first' }],
+        },
+      },
+      {
+        seq: 2,
+        message: {
+          id: 'msg_dup',
+          type: 'assistant',
+          time: { created: 2 },
+          content: [{ type: 'text', text: 'second' }],
+        },
+      },
+    ],
+  });
+  await jest.advanceTimersByTimeAsync(250);
+  await flush();
+  expect(state?.messages.map(item => item.message.id)).toEqual(['msg_dup', 'msg_dup', 'msg_4']);
+  expect(state?.messages.map(item => item.message.type)).toEqual([
+    'assistant',
+    'assistant',
+    'synthetic',
+  ]);
+  expect(state?.messages[2]?.message['text']).toBe('replayed');
   connection.close();
 });
 

@@ -642,13 +642,17 @@ function boundContentParts(content: StoredContentPart[]): StoredContentPart[] {
   return !changed && parts.length === content.length ? content : parts;
 }
 
-/** The entries one frame replaced, or `undefined` when it may have touched untracked ones. */
+/**
+ * The entries one frame appended or replaced, or `undefined` when it trimmed or touched
+ * untracked ones.
+ */
 export type NativeEventProjection = {
   messages: NativeSnapshotMessage[];
   /**
-   * Entries the frame replaced, in messages order; `[]` when the frame provably returns its
-   * input unchanged. `undefined` means the frame may have touched entries it does not report,
-   * so a caller that tracks per-entry work must re-examine the whole transcript.
+   * Entries the frame appended or replaced, in messages order; `[]` when the frame provably
+   * returns its input unchanged. `undefined` means the frame may have touched entries it does
+   * not report or trimmed the transcript, so a caller that tracks per-entry work must
+   * re-examine the whole transcript.
    */
   changed: NativeSnapshotMessage[] | undefined;
 };
@@ -660,6 +664,29 @@ export type NativeEventProjectionOptions = {
    */
   mutable?: boolean;
 };
+
+/** Reports one appended entry when appending it kept every older entry. */
+function appendProjection(
+  messages: NativeSnapshotMessage[],
+  entry: NativeSnapshotMessage,
+  changed: NativeSnapshotMessage[] = []
+): NativeEventProjection {
+  const next = appendEntry(messages, entry);
+  if (next.length !== messages.length + 1) return { messages: next, changed: undefined };
+  return { messages: next, changed: [...changed, entry] };
+}
+
+/** Reports replaced entries when trimming retained every older entry. */
+function updateProjection(
+  previous: readonly NativeSnapshotMessage[],
+  next: NativeSnapshotMessage[],
+  growth: number,
+  changed: NativeSnapshotMessage[]
+): NativeEventProjection {
+  const messages = fitTranscriptUpdate(previous, next, growth);
+  if (messages.length !== previous.length) return { messages, changed: undefined };
+  return { messages, changed };
+}
 
 /**
  * Project one native frame, reporting the entries a common frame touched so a caller pays for
@@ -679,9 +706,8 @@ export function projectNativeEvent(
       : requireCreated(event.created);
   const append = (value: unknown): NativeEventProjection => {
     const message = messageSchema.parse(value);
-    if (messages.some(item => item.message.id === message.id))
-      return { messages, changed: undefined };
-    return { messages: appendEntry(messages, { message, seq: frame.seq }), changed: undefined };
+    if (messages.some(item => item.message.id === message.id)) return { messages, changed: [] };
+    return appendProjection(messages, { message, seq: frame.seq });
   };
   if (event.type === 'session.inbox.enqueued') {
     const { data } = event;
@@ -695,17 +721,19 @@ export function projectNativeEvent(
     });
     if (messages.some(entry => entry.message.id === message.id)) {
       let growth = 0;
+      const changed: NativeSnapshotMessage[] = [];
       const next = messages.map(entry => {
         if (entry.message.id !== message.id) return entry;
         const updated = withLiveMessage(entry, carryLiveLength(entry.message, message));
         growth +=
           (entryLengths.get(updated) ?? 0) -
           (entryLengths.get(entry) ?? liveLengths.get(entry.message) ?? 0);
+        changed.push(updated);
         return updated;
       });
-      return { messages: fitTranscriptUpdate(messages, next, growth), changed: undefined };
+      return updateProjection(messages, next, growth, changed);
     }
-    return { messages: appendEntry(messages, { message, seq: frame.seq }), changed: undefined };
+    return appendProjection(messages, { message, seq: frame.seq });
   }
   if (event.type === 'session.inbox.cancelled') {
     const { data } = event;
@@ -801,6 +829,7 @@ export function projectNativeEvent(
     const { data } = event;
     const { shell } = data;
     let growth = 0;
+    const changed: NativeSnapshotMessage[] = [];
     const next = messages.map(item => {
       if (item.message.type !== 'shell' || item.message['shellID'] !== shell.id) return item;
       const updated = withLiveMessage(
@@ -819,9 +848,10 @@ export function projectNativeEvent(
       growth +=
         (entryLengths.get(updated) ?? 0) -
         (entryLengths.get(item) ?? liveLengths.get(item.message) ?? 0);
+      changed.push(updated);
       return updated;
     });
-    return { messages: fitTranscriptUpdate(messages, next, growth), changed: undefined };
+    return updateProjection(messages, next, growth, changed);
   }
   if (
     event.type === 'session.execution.succeeded' ||
@@ -835,16 +865,18 @@ export function projectNativeEvent(
         break;
       }
     }
-    const settled = messages.map((item, index) =>
-      index === currentAssistant && item.message.retry
-        ? withLiveMessage(
-            item,
-            carryLiveLength(item.message, { ...item.message, retry: undefined })
-          )
-        : item
-    );
+    const changed: NativeSnapshotMessage[] = [];
+    const settled = messages.map((item, index) => {
+      if (index !== currentAssistant || !item.message.retry) return item;
+      const updated = withLiveMessage(
+        item,
+        carryLiveLength(item.message, { ...item.message, retry: undefined })
+      );
+      changed.push(updated);
+      return updated;
+    });
     if (event.type === 'session.execution.interrupted' && event.data.reason === 'shutdown')
-      return { messages: settled, changed: undefined };
+      return { messages: settled, changed };
     const message = messageSchema.parse({
       id: messageIDFromEventID(event.id),
       type: 'idle',
@@ -858,7 +890,7 @@ export function projectNativeEvent(
       metadata: event.metadata,
       time: { created },
     });
-    return { messages: appendEntry(settled, { message, seq: frame.seq }), changed: undefined };
+    return appendProjection(settled, { message, seq: frame.seq }, changed);
   }
   if (event.type === 'session.synthetic') {
     const { data } = event;
@@ -923,6 +955,7 @@ export function projectNativeEvent(
     };
     if (current?.message.status !== 'running') return append(value);
     let growth = 0;
+    const changed: NativeSnapshotMessage[] = [];
     const next = messages.map(item => {
       if (item !== current) return item;
       const updated = withLiveMessage(
@@ -932,9 +965,10 @@ export function projectNativeEvent(
       growth +=
         (entryLengths.get(updated) ?? 0) -
         (entryLengths.get(item) ?? liveLengths.get(item.message) ?? 0);
+      changed.push(updated);
       return updated;
     });
-    return { messages: fitTranscriptUpdate(messages, next, growth), changed: undefined };
+    return updateProjection(messages, next, growth, changed);
   }
   const messageID =
     readEventField(event.data, 'assistantMessageID') ?? readEventField(event.data, 'messageID');
@@ -950,27 +984,30 @@ export function projectNativeEvent(
         break;
       }
     }
-    const prior = messages.map((item, index) =>
-      index === priorAssistant
-        ? withLiveMessage(
-            item,
-            carryLiveLength(
-              item.message,
-              validateMessageWithoutContent(
-                {
-                  ...item.message,
-                  retry: undefined,
-                  time: { ...item.message.time, completed: created },
-                },
-                item.message.content
-              )
-            )
+    const changed: NativeSnapshotMessage[] = [];
+    const prior = messages.map((item, index) => {
+      if (index !== priorAssistant) return item;
+      const updated = withLiveMessage(
+        item,
+        carryLiveLength(
+          item.message,
+          validateMessageWithoutContent(
+            {
+              ...item.message,
+              retry: undefined,
+              time: { ...item.message.time, completed: created },
+            },
+            item.message.content
           )
-        : item
-    );
+        )
+      );
+      changed.push(updated);
+      return updated;
+    });
     const { data } = event;
-    return {
-      messages: appendEntry(prior, {
+    return appendProjection(
+      prior,
+      {
         seq: frame.seq,
         message: messageSchema.parse({
           id: messageID,
@@ -982,9 +1019,9 @@ export function projectNativeEvent(
           content: [],
           ...(data.snapshot ? { snapshot: { start: data.snapshot } } : {}),
         }),
-      }),
-      changed: undefined,
-    };
+      },
+      changed
+    );
   }
   const mutable = options?.mutable === true;
   const update = (item: NativeSnapshotMessage): NativeSnapshotMessage => {

@@ -380,6 +380,26 @@ function indexNativeMessages(
   return byID;
 }
 
+/**
+ * Reported entries are new ids when every entry after the old transcript is absent from the
+ * previous first-entry map and distinct, preserving first-match indexing for duplicates.
+ */
+function appendedIDsAreNew(
+  previousByID: ReadonlyMap<string, NativeSnapshotMessage>,
+  messages: readonly NativeSnapshotMessage[],
+  previousLength: number
+): boolean {
+  if (messages.length < previousLength) return false;
+  if (messages.length === previousLength) return true;
+  const appended = new Set<string>();
+  for (let index = previousLength; index < messages.length; index++) {
+    const id = messages[index]?.message.id;
+    if (typeof id !== 'string' || previousByID.has(id) || appended.has(id)) return false;
+    appended.add(id);
+  }
+  return true;
+}
+
 /** Non-content-addressed native files need fresh authorization after their content is replaced. */
 function nativeAssetURLsAfterMessages(
   previousByID: ReadonlyMap<string, NativeSnapshotMessage>,
@@ -1441,6 +1461,7 @@ export class NativeSyncClient {
           let assetURLs = next.assetURLs;
           let ownedMessages = false;
           let messagesByID = indexNativeMessages(messages);
+          let messagesUnique = messagesByID.size === messages.length;
           const requiredReplay = new Set(current.requirements.keys());
           if (!stale) {
             for (const [seq, requirement] of current.requirements)
@@ -1461,18 +1482,25 @@ export class NativeSyncClient {
               !(ephemeral && requiredReplay.has(item.frame.seq))
             )
               continue;
+            const previousLength = messages.length;
             const previousMessages = messages;
             const projection = ownedMessages
               ? projectNativeEvent(messages, item.frame, session, { mutable: true })
               : projectNativeEvent(messages, item.frame, session);
             messages = projection.messages;
             if (messages !== previousMessages) ownedMessages = true;
-            if (projection.changed !== undefined) {
+            if (
+              projection.changed !== undefined &&
+              messagesUnique &&
+              appendedIDsAreNew(messagesByID, messages, previousLength)
+            ) {
               assetURLs = nativeAssetURLsAfterMessages(messagesByID, projection.changed, assetURLs);
               for (const entry of projection.changed) messagesByID.set(entry.message.id, entry);
+              messagesUnique = messagesByID.size === messages.length;
             } else {
               assetURLs = nativeAssetURLsAfterMessages(messagesByID, messages, assetURLs);
               messagesByID = indexNativeMessages(messages);
+              messagesUnique = messagesByID.size === messages.length;
             }
             session = applyNativeSessionEvent(session, item.frame);
           }
@@ -1629,6 +1657,7 @@ export class NativeSyncClient {
           const tracked =
             changed !== undefined &&
             known.size === state.messages.length &&
+            appendedIDsAreNew(known, messages, state.messages.length) &&
             !changed.some(item => clearedIDs.has(item.message.id));
           const changedAssets = tracked
             ? nativeAssetURLsAfterMessages(known, changed, state.assetURLs)

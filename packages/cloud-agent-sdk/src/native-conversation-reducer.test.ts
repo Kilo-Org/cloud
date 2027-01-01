@@ -105,7 +105,8 @@ function startAnswer(messages: NativeSnapshotMessage[], seq: number) {
       seq
     )
   );
-  expect(projection.changed).toBeUndefined();
+  expect(projection.changed).toHaveLength(1);
+  expect(projection.changed?.[0]?.message.id).toBe('msg_answer');
   return projection.messages;
 }
 
@@ -1038,7 +1039,7 @@ test('the reported entries are the replaced ones for the single-message frame fa
   ).toBe('completed');
 });
 
-test('a step start for an unseen id reports no entry list because it also clears a prior retry', () => {
+test('a step start for an unseen id reports the cleared retry and appended entry in order', () => {
   const withRetry = applyNativeEvent(
     startAnswer([other], 1),
     frame(
@@ -1061,7 +1062,9 @@ test('a step start for an unseen id reports no entry list because it also clears
       3
     )
   );
-  expect(projection.changed).toBeUndefined();
+  expect(projection.changed?.map(item => item.message.id)).toEqual(['msg_answer', 'msg_fresh']);
+  expect(projection.changed?.[0]).toBe(projection.messages[1]);
+  expect(projection.changed?.[1]).toBe(projection.messages[2]);
   expect(projection.messages).toHaveLength(3);
   expect(projection.messages[1]?.message.retry).toBeUndefined();
   expect(projection.messages[2]?.message.id).toBe('msg_fresh');
@@ -1080,7 +1083,8 @@ test('frames that touch the transcript outside one entry report no entry list', 
       2
     )
   );
-  expect(enqueued.changed).toBeUndefined();
+  expect(enqueued.changed).toHaveLength(1);
+  expect(enqueued.changed?.[0]).toBe(enqueued.messages[1]);
   expect(enqueued.messages).toHaveLength(2);
 
   const cancelled = projectNativeEvent(
@@ -1091,7 +1095,8 @@ test('frames that touch the transcript outside one entry report no entry list', 
   expect(cancelled.messages.map(item => item.message.id)).toEqual(['msg_other']);
 
   const settled = projectNativeEvent(messages, frame('session.execution.succeeded', {}, 4));
-  expect(settled.changed).toBeUndefined();
+  expect(settled.changed).toHaveLength(1);
+  expect(settled.changed?.[0]).toBe(settled.messages.at(-1));
   expect(settled.messages.at(-1)?.message.type).toBe('idle');
 
   const renamed = projectNativeEvent(messages, frame('session.renamed', { title: 'Renamed' }, 5));
@@ -1111,6 +1116,76 @@ test('a delta for an id the transcript does not hold returns the input array unc
   );
   expect(projection.messages).toBe(messages);
   expect(projection.changed).toEqual([]);
+});
+
+test('append and lifecycle frames report every appended or replaced entry in transcript order', () => {
+  const base: NativeSnapshotMessage[] = [
+    other,
+    { seq: 2, message: { id: 'msg_answer', type: 'assistant', time: { created: 1 }, content: [] } },
+  ];
+  const retry = applyNativeEvent(
+    base,
+    frame(
+      'session.retry.scheduled',
+      { assistantMessageID: 'msg_answer', attempt: 1, at: 5, error: { type: 'a', message: 'b' } },
+      2
+    )
+  );
+  const settled = projectNativeEvent(retry, frame('session.execution.succeeded', {}, 3));
+  expect(settled.changed?.map(item => item.message.id)).toEqual(['msg_answer', 'msg_3']);
+  expect(settled.changed?.[0]?.message.retry).toBeUndefined();
+  expect(settled.messages[1]).toBe(settled.changed?.[0]);
+  expect(settled.messages[2]).toBe(settled.changed?.[1]);
+
+  const appended = projectNativeEvent(
+    settled.messages,
+    frame('session.synthetic', { text: 'note' }, 4)
+  );
+  expect(appended.changed?.map(item => item.message.id)).toEqual(['msg_4']);
+  expect(appended.messages.at(-1)).toBe(appended.changed?.[0]);
+
+  const duplicate = projectNativeEvent(
+    appended.messages,
+    frame('session.synthetic', { text: 'note' }, 4)
+  );
+  expect(duplicate.messages).toBe(appended.messages);
+  expect(duplicate.changed).toEqual([]);
+});
+
+test('a lifecycle replacement reports its entry while a transcript trim keeps the fallback', () => {
+  const shell: NativeSnapshotMessage = {
+    seq: 1,
+    message: {
+      id: 'msg_shell',
+      type: 'shell',
+      shellID: 'sh_1',
+      command: 'cat',
+      status: 'running',
+      time: { created: 1 },
+    },
+  };
+  const updated = projectNativeEvent(
+    [other, shell],
+    frame(
+      'session.shell.ended',
+      {
+        shell: { id: 'sh_1', command: 'cat', status: 'exited', exit: 0, metadata: {} },
+        output: { text: 'done' },
+      },
+      2
+    )
+  );
+  expect(updated.changed?.map(item => item.message.id)).toEqual(['msg_shell']);
+  expect(updated.messages[1]).toBe(updated.changed?.[0]);
+
+  const large = 'x'.repeat(20 * 1024 * 1024);
+  let held: NativeSnapshotMessage[] = [];
+  for (let seq = 1; seq <= 3; seq += 1)
+    held = applyNativeEvent(held, frame('session.synthetic', { text: large }, seq));
+  const trimmed = projectNativeEvent(held, frame('session.synthetic', { text: large }, 4));
+  expect(trimmed.messages).toHaveLength(3);
+  expect(trimmed.messages[0]?.seq).toBe(2);
+  expect(trimmed.changed).toBeUndefined();
 });
 
 type ContentPart = NonNullable<NativeSnapshotMessage['message']['content']>[number];

@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { createWebMcpToolCall } from './agent-conversation';
 import {
   AGENT_TAB_OUTSIDE_GROUP_ERROR,
-  RUN_CODE_UNSUPPORTED_ERROR,
+  UNSERVED_BROWSER_TOOL_REFUSALS,
   ambiguousSelectorError,
   originPatternMatches,
   toBrowserOrigin,
@@ -1392,6 +1392,12 @@ export const runPageBrowserTool = async (
       return fail(BROWSER_TOOL_NO_SELECTED_TAB_ERROR);
     }
 
+    const refusal = UNSERVED_BROWSER_TOOL_REFUSALS.get(upstreamName);
+
+    if (refusal !== undefined) {
+      return fail(refusal);
+    }
+
     switch (upstreamName) {
       case 'browser_navigate': {
         return await runNavigate(session, args, options);
@@ -1410,9 +1416,6 @@ export const runPageBrowserTool = async (
       }
       case 'browser_evaluate': {
         return await runEvaluate(session, args);
-      }
-      case 'browser_run_code_unsafe': {
-        return fail(RUN_CODE_UNSUPPORTED_ERROR);
       }
       default: {
         return fail(`${name} is not a page browser tool.`);

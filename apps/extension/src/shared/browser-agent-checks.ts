@@ -399,12 +399,13 @@ export const RUN_CODE_UNSUPPORTED_ERROR =
   'browser_run_code_unsafe is not available: the Kilo extension cannot run Playwright code in Chrome or Firefox. Run a JavaScript function in the page with browser_evaluate instead.';
 
 /**
- * The pinned tools no backend can run here. The vendored contract keeps them —
- * its SHA-256 is of the upstream `tools/list` and the handshake compares that —
- * but a listing must not offer a tool whose every call is refused above.
+ * The pinned tools no backend can run here, mapped to the refusal each call
+ * carries. The vendored contract keeps them — its SHA-256 is of the upstream
+ * `tools/list` and the handshake compares that — but a listing must not offer
+ * a tool whose every call is refused here.
  */
-export const UNSERVED_BROWSER_TOOL_NAMES: ReadonlySet<string> = new Set([
-  'browser_run_code_unsafe',
+export const UNSERVED_BROWSER_TOOL_REFUSALS: ReadonlyMap<string, string> = new Map([
+  ['browser_run_code_unsafe', RUN_CODE_UNSUPPORTED_ERROR],
 ]);
 
 /**
@@ -416,7 +417,7 @@ export const UNSERVED_BROWSER_TOOL_NAMES: ReadonlySet<string> = new Set([
  */
 export const runsPageCode = (toolName: string): boolean =>
   toolName === 'browser_evaluate' ||
-  toolName === 'browser_run_code_unsafe' ||
+  UNSERVED_BROWSER_TOOL_REFUSALS.has(toolName) ||
   toolName === 'browser_webmcp_call';
 /** A CSS selector that names more than one element: a call that cannot run must not ask for permission. */
 export const ambiguousSelectorError = (matches: number): string =>

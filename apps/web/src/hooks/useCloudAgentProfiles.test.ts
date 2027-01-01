@@ -216,7 +216,9 @@ describe.each(contexts)('$name', context => {
     }
   );
 
-  it('patches the toggled skill in cached skills and profile data without invalidating', async () => {
+  it('patches the toggled skill and its updatedAt in cached skills and profile data without invalidating', async () => {
+    const updatedAt = '2026-01-01T00:00:01.000Z';
+    jest.spyOn(Date.prototype, 'toISOString').mockReturnValue(updatedAt);
     const trpc = createTRPCOptionsProxy<RootRouter>({ client: trpcClient, queryClient });
     const keys = captureInvalidations();
     const mutations = renderMutations(context.useHook);
@@ -244,20 +246,20 @@ describe.each(contexts)('$name', context => {
 
     expect(keys).toEqual([]);
     const cachedSkills = queryClient.getQueryData<ReturnType<typeof makeSkill>[]>(skillsKey);
-    expect(cachedSkills).toEqual([{ ...firstSkill, enabled: false }, secondSkill]);
+    expect(cachedSkills).toEqual([{ ...firstSkill, enabled: false, updatedAt }, secondSkill]);
     expect(cachedSkills?.[0]).toMatchObject({
       rawMarkdown: firstSkill.rawMarkdown,
       files: firstSkill.files,
       name: firstSkill.name,
       description: firstSkill.description,
-      updatedAt: firstSkill.updatedAt,
+      updatedAt,
     });
     expect(cachedSkills?.[1]).toBe(secondSkill);
 
     const cachedProfile = queryClient.getQueryData<ReturnType<typeof makeProfile>>(profileKey);
     expect(cachedProfile).toEqual({
       ...profile,
-      skills: [{ ...firstSkill, enabled: false }, secondSkill],
+      skills: [{ ...firstSkill, enabled: false, updatedAt }, secondSkill],
     });
     expect(cachedProfile?.skills[1]).toBe(secondSkill);
   });

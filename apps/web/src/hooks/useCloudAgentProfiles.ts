@@ -423,16 +423,18 @@ function patchCachedQueryData<T>(
   if (next !== data) queryClient.setQueryData(queryKey, next);
 }
 
-function patchSkillEnabled<T extends { id: string; enabled: boolean }>(
+function patchSkillEnabled<T extends { id: string; enabled: boolean; updatedAt: string }>(
   skills: T[],
   skillId: string,
-  enabled: boolean
+  enabled: boolean,
+  updatedAt: string
 ): T[] {
   let changed = false;
   const patched = skills.map(skill => {
-    if (skill.id !== skillId || skill.enabled === enabled) return skill;
+    if (skill.id !== skillId) return skill;
+    if (skill.enabled === enabled && skill.updatedAt === updatedAt) return skill;
     changed = true;
-    return { ...skill, enabled };
+    return { ...skill, enabled, updatedAt };
   });
   return changed ? patched : skills;
 }
@@ -859,12 +861,13 @@ function createProfileMutationBuilders(getOptions: () => ProfileMutationCoreOpti
       const { queryClient, trpc } = getOptions();
       return trpc.agentProfiles.setSkillEnabled.mutationOptions({
         onSuccess: (_data, variables) => {
+          const updatedAt = new Date().toISOString();
           const skillsKey = trpc.agentProfiles.skills.queryKey({
             profileId: variables.profileId,
             organizationId: variables.organizationId,
           });
           patchCachedQueryData<ProfileSkill[]>(queryClient, skillsKey, skills =>
-            patchSkillEnabled(skills, variables.skillId, variables.enabled)
+            patchSkillEnabled(skills, variables.skillId, variables.enabled, updatedAt)
           );
           patchCachedQueryData<ProfileDetails>(
             queryClient,
@@ -876,7 +879,8 @@ function createProfileMutationBuilders(getOptions: () => ProfileMutationCoreOpti
               const skills = patchSkillEnabled(
                 profile.skills,
                 variables.skillId,
-                variables.enabled
+                variables.enabled,
+                updatedAt
               );
               return skills === profile.skills ? profile : { ...profile, skills };
             }

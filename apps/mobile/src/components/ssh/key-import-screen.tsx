@@ -26,22 +26,10 @@ import { SSH_HOSTS_ROUTE } from '@/lib/ssh/routes';
 import { useSshKeyMutations } from '@/lib/ssh/use-ssh';
 import { registerTempFile } from '@/lib/temp-file-registry';
 
-const PEM_LINES = 8;
-type ImportMessageKey =
-  | 'ssh.keys.unsupported'
-  | 'ssh.keys.unreadable'
-  | 'ssh.import.unreadableFile';
-type ImportFailure =
-  | { readonly kind: 'wrongPassphrase' }
-  | { readonly kind: 'unreadable'; readonly messageKey: ImportMessageKey };
+import { failureMessageKey, type ImportFailure } from './key-import-failure';
 
+const PEM_LINES = 8;
 type ReadyKey = { readonly publicKey: string; readonly fingerprint: string };
-function failureMessageKey(failure: ImportFailure | null): string | null {
-  if (failure === null || failure.kind === 'wrongPassphrase') {
-    return null;
-  }
-  return failure.messageKey;
-}
 
 /**
  * Reads an OpenSSH or PEM private key with the native core and stores it.

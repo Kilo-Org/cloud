@@ -1401,13 +1401,13 @@ const SHADOW_HOSTABLE_NODE_NAMES: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * Reads focus through readable frame documents and shadow roots, classifying
- * the deepest focused element in the same isolated-world evaluation. A frame
- * the page cannot read (or a focusable built-in element that may host a closed
- * shadow root) stays a node handle for `DOM.describeNode`, while an unreadable
- * custom element or non-focusable closed shadow host fails closed directly.
+ * Shared page-side focus traversal, embedded into both the focused-element
+ * probe and the combined target-and-focus probe so their security-critical
+ * iframe, shadow-root and closed-root traversal cannot drift. It reads the
+ * enclosing `classify(element)` callback and answers either the classified
+ * probe value, the element handle the caller must inspect, or `unknown`.
  */
-const FOCUSED_ELEMENT_PROBE_EXPRESSION = `(() => {
+const FOCUS_CLASSIFICATION_FUNCTION_SOURCE = `function () {
   var htmlName = function (element) {
     return element.namespaceURI === 'http://www.w3.org/1999/xhtml' ? element.localName : '';
   };
@@ -1454,6 +1454,12 @@ const FOCUSED_ELEMENT_PROBE_EXPRESSION = `(() => {
     var attr = element.getAttribute ? element.getAttribute('contenteditable') : null;
     return attr === '' || attr === 'true' || attr === 'plaintext-only';
   };
+  var classifyElement = function (element) {
+    return { kind: 'probe', value: classify(element) };
+  };
+  var handleElement = function (element) {
+    return { element: element, kind: 'handle' };
+  };
   var doc = document;
   var element = doc.activeElement;
   while (element) {
@@ -1461,7 +1467,7 @@ const FOCUSED_ELEMENT_PROBE_EXPRESSION = `(() => {
     if (name === 'iframe' || name === 'frame') {
       var child = null;
       try { child = element.contentDocument; } catch (error) { child = null; }
-      if (!child) { return element; }
+      if (!child) { return handleElement(element); }
       doc = child;
       element = doc.activeElement;
       continue;
@@ -1473,23 +1479,45 @@ const FOCUSED_ELEMENT_PROBE_EXPRESSION = `(() => {
         element = inner;
         continue;
       }
-      return (${SENSITIVE_TARGET_PROBE_FUNCTION}).call(element);
+      return classifyElement(element);
     }
     if (!closedRootsReadable()) {
       if (name.indexOf('-') !== -1) {
-        return null;
+        return { kind: 'unknown' };
       }
       if (shadowHostable[name] === true) {
         if (name === 'body') {
-          return element;
+          return handleElement(element);
         }
         if (!isEditable(element) && !element.hasAttribute('tabindex')) {
-          return null;
+          return { kind: 'unknown' };
         }
-        return element;
+        return handleElement(element);
       }
     }
+    return classifyElement(element);
+  }
+  return { kind: 'unknown' };
+}`;
+
+/**
+ * Reads focus through readable frame documents and shadow roots, classifying
+ * the deepest focused element in the same isolated-world evaluation. A frame
+ * the page cannot read (or a focusable built-in element that may host a closed
+ * shadow root) stays a node handle for `DOM.describeNode`, while an unreadable
+ * custom element or non-focusable closed shadow host fails closed directly.
+ */
+const FOCUSED_ELEMENT_PROBE_EXPRESSION = `(() => {
+  var traverseFocus = ${FOCUS_CLASSIFICATION_FUNCTION_SOURCE};
+  var classify = function (element) {
     return (${SENSITIVE_TARGET_PROBE_FUNCTION}).call(element);
+  };
+  var focus = traverseFocus();
+  if (focus.kind === 'probe') {
+    return focus.value;
+  }
+  if (focus.kind === 'handle') {
+    return focus.element;
   }
   return null;
 })()`;
@@ -1503,95 +1531,18 @@ const FOCUSED_ELEMENT_PROBE_EXPRESSION = `(() => {
  */
 export const SENSITIVE_TARGET_AND_FOCUS_PROBE_FUNCTION = `function () {
   var probe = ${runIsolatedAgentProbe.toString()};
-  var htmlName = function (element) {
-    return element.namespaceURI === 'http://www.w3.org/1999/xhtml' ? element.localName : '';
+  var classify = function (element) {
+    return probe('classify', '', element);
   };
-  var shadowHostable = {
-    article: true, aside: true, blockquote: true, body: true, div: true, footer: true,
-    h1: true, h2: true, h3: true, h4: true, h5: true, h6: true,
-    header: true, main: true, nav: true, p: true, section: true, span: true
-  };
-  var closedReadFailed = false;
-  var readOpenOrClosed = function (element) {
-    try {
-      return element.openOrClosedShadowRoot || null;
-    } catch (error) {
-      closedReadFailed = true;
-      return null;
-    }
-  };
-  var shadowRootOf = function (element) {
-    var openOrClosed = readOpenOrClosed(element);
-    if (openOrClosed) { return openOrClosed; }
-    var chromeDom = globalThis.chrome && globalThis.chrome.dom;
-    if (chromeDom && typeof chromeDom.openOrClosedShadowRoot === 'function') {
-      try {
-        var root = chromeDom.openOrClosedShadowRoot(element);
-        if (root) { return root; }
-      } catch (error) {
-        closedReadFailed = true;
-      }
-    }
-    return element.shadowRoot || null;
-  };
-  var closedRootsReadable = function () {
-    if (closedReadFailed) { return false; }
-    var root = document.documentElement;
-    if (root && 'openOrClosedShadowRoot' in root) {
-      readOpenOrClosed(root);
-      return !closedReadFailed;
-    }
-    var chromeDom = globalThis.chrome && globalThis.chrome.dom;
-    return Boolean(chromeDom && typeof chromeDom.openOrClosedShadowRoot === 'function');
-  };
-  var isEditable = function (element) {
-    if (element.isContentEditable === true) { return true; }
-    var attr = element.getAttribute ? element.getAttribute('contenteditable') : null;
-    return attr === '' || attr === 'true' || attr === 'plaintext-only';
-  };
-  var focus = (function () {
-    var doc = document;
-    var element = doc.activeElement;
-    while (element) {
-      var name = htmlName(element);
-      if (name === 'iframe' || name === 'frame') {
-        var child = null;
-        try { child = element.contentDocument; } catch (error) { child = null; }
-        if (!child) { return { kind: 'handle' }; }
-        doc = child;
-        element = doc.activeElement;
-        continue;
-      }
-      var shadow = shadowRootOf(element);
-      if (shadow) {
-        var inner = shadow.activeElement;
-        if (inner && inner !== element) {
-          element = inner;
-          continue;
-        }
-        return { kind: 'probe', value: probe('classify', '', element) };
-      }
-      if (!closedRootsReadable()) {
-        if (name.indexOf('-') !== -1) {
-          return { kind: 'unknown' };
-        }
-        if (shadowHostable[name] === true) {
-          if (name === 'body') {
-            return { kind: 'handle' };
-          }
-          if (!isEditable(element) && !element.hasAttribute('tabindex')) {
-            return { kind: 'unknown' };
-          }
-          return { kind: 'handle' };
-        }
-      }
-      return { kind: 'probe', value: probe('classify', '', element) };
-    }
-    return { kind: 'unknown' };
-  })();
+  var focus = (${FOCUS_CLASSIFICATION_FUNCTION_SOURCE})();
+  var focusPayload = focus.kind === 'probe'
+    ? { kind: 'probe', value: focus.value }
+    : focus.kind === 'handle'
+      ? { kind: 'handle' }
+      : { kind: 'unknown' };
   return JSON.stringify({
     target: probe('classify', '', this),
-    focus: focus
+    focus: focusPayload
   });
 }`;
 
@@ -2318,48 +2269,52 @@ export const classifyTargetAndFocus = async (
       };
     }
 
-    let response: unknown = undefined;
-
     try {
-      response = await session.send('Runtime.callFunctionOn', {
-        functionDeclaration: SENSITIVE_TARGET_AND_FOCUS_PROBE_FUNCTION,
-        objectId: resolution.objectId,
-        returnByValue: true,
-      });
-    } catch {
-      return {
-        focus: { cause: 'the focused element could not be inspected', kind: 'unknown' },
-        target: { cause: 'the probe call failed', kind: 'unknown' },
-      };
-    }
+      let response: unknown = undefined;
 
-    const payload = parseCombinedProbeWireValue(evaluateValueOf(response)?.value);
+      try {
+        response = await session.send('Runtime.callFunctionOn', {
+          functionDeclaration: SENSITIVE_TARGET_AND_FOCUS_PROBE_FUNCTION,
+          objectId: resolution.objectId,
+          returnByValue: true,
+        });
+      } catch {
+        return {
+          focus: { cause: 'the focused element could not be inspected', kind: 'unknown' },
+          target: { cause: 'the probe call failed', kind: 'unknown' },
+        };
+      }
 
-    if (payload === undefined) {
-      return {
-        focus: { cause: 'the probe payload did not match its schema', kind: 'unknown' },
-        target: { cause: 'the probe payload did not match its schema', kind: 'unknown' },
-      };
-    }
+      const payload = parseCombinedProbeWireValue(evaluateValueOf(response)?.value);
 
-    const targetVerdict = classifyProbeValue(payload.target);
-    let focusVerdict: SensitiveVerdict = {
-      cause: 'the focused element could not be read',
-      kind: 'unknown',
-    };
+      if (payload === undefined) {
+        return {
+          focus: { cause: 'the probe payload did not match its schema', kind: 'unknown' },
+          target: { cause: 'the probe payload did not match its schema', kind: 'unknown' },
+        };
+      }
 
-    if (payload.focus === undefined) {
-      focusVerdict = {
-        cause: 'the focused-element payload did not match its schema',
+      const targetVerdict = classifyProbeValue(payload.target);
+      let focusVerdict: SensitiveVerdict = {
+        cause: 'the focused element could not be read',
         kind: 'unknown',
       };
-    } else if (payload.focus.kind === 'probe') {
-      focusVerdict = classifyProbeValue(payload.focus.value);
-    } else if (payload.focus.kind === 'handle') {
-      focusVerdict = await classifyFocusedElement(session, resolution.frameId);
-    }
 
-    return { focus: focusVerdict, target: targetVerdict };
+      if (payload.focus === undefined) {
+        focusVerdict = {
+          cause: 'the focused-element payload did not match its schema',
+          kind: 'unknown',
+        };
+      } else if (payload.focus.kind === 'probe') {
+        focusVerdict = classifyProbeValue(payload.focus.value);
+      } else if (payload.focus.kind === 'handle') {
+        focusVerdict = await classifyFocusedElement(session, resolution.frameId);
+      }
+
+      return { focus: focusVerdict, target: targetVerdict };
+    } finally {
+      await releaseObject(session, resolution.objectId);
+    }
   } catch {
     return {
       focus: { cause: 'the focused element could not be inspected', kind: 'unknown' },

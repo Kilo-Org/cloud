@@ -329,6 +329,7 @@ describe('combined target and focus classification', () => {
         result: { value: JSON.stringify({ focus: { kind: 'handle' }, target: CLEAN }) },
       }),
       'Runtime.evaluate': () => ({ result: { value: PASSWORD } }),
+      'Runtime.releaseObject': () => ({}),
     });
 
     const verdicts = await classifyTargetAndFocus(
@@ -340,6 +341,33 @@ describe('combined target and focus classification', () => {
     expect(verdicts.target).toStrictEqual({ kind: 'plain' });
     expect(verdicts.focus).toStrictEqual({ kind: 'sensitive', reason: 'typing a password' });
     expect(sends.filter(entry => entry.method === 'Runtime.evaluate')).toHaveLength(1);
+  });
+
+  it('releases the resolved target handle on every classification path', async () => {
+    const payloads = [JSON.stringify({ focus: { kind: 'handle' }, target: CLEAN }), '{x'];
+
+    for (const payload of payloads) {
+      const releases: unknown[] = [];
+      const { session } = createSession({
+        'DOM.resolveNode': () => ({ object: { objectId: 'obj-9' } }),
+        'Page.createIsolatedWorld': () => ({ executionContextId: 9 }),
+        'Runtime.callFunctionOn': () => ({ result: { value: payload } }),
+        'Runtime.evaluate': () => ({ result: { value: PASSWORD } }),
+        'Runtime.releaseObject': params => {
+          releases.push(params?.['objectId']);
+          return {};
+        },
+      });
+
+      // eslint-disable-next-line no-await-in-loop -- each payload exercises an independent return path
+      await classifyTargetAndFocus(
+        session,
+        { kind: 'selector', nodeId: 10, selector: '#plain' },
+        'main'
+      );
+
+      expect(releases).toStrictEqual(['obj-9']);
+    }
   });
 });
 

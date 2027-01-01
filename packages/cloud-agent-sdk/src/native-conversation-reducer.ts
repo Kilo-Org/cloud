@@ -248,6 +248,11 @@ type NativeEventPayload = {
 function isNativeEventType(type: string): type is NativeEventType {
   return Object.hasOwn(nativeDataSchemas, type);
 }
+function isNativeTextReasoningEvent(
+  event: NativeEventPayload
+): event is Extract<NativeEventPayload, { type: NativeTextReasoningEventType }> {
+  return isNativeTextReasoningEventType(event.type);
+}
 function readNativeEvent<T extends NativeEventType>(
   frame: NativeEvent,
   expected: T
@@ -483,18 +488,8 @@ function boundRecord(
   value: Record<string, unknown>,
   budget: number
 ): { value: Record<string, unknown>; length: number } {
-  if (budget <= 0) return { value: {}, length: 0 };
-  const held = valueLength(value);
-  if (held <= budget) return { value, length: held };
-  const entries: [string, unknown][] = [];
-  let used = 0;
-  for (const [key, item] of Object.entries(value)) {
-    if (used + key.length > budget) break;
-    const bounded = boundJson(item, budget - used - key.length);
-    entries.push([key, bounded.value]);
-    used += key.length + bounded.length;
-  }
-  return { value: Object.fromEntries(entries), length: used };
+  const bounded = boundJson(value, budget);
+  return { value: bounded.value as Record<string, unknown>, length: bounded.length };
 }
 
 type ToolContent = z.infer<typeof toolContentSchema>[number];
@@ -1064,14 +1059,7 @@ export function projectNativeEvent(
     } else {
       const content = [...(message.content ?? [])];
       const kind = event.type.startsWith('session.reasoning.') ? 'reasoning' : 'text';
-      if (
-        event.type === 'session.text.started' ||
-        event.type === 'session.text.delta' ||
-        event.type === 'session.text.ended' ||
-        event.type === 'session.reasoning.started' ||
-        event.type === 'session.reasoning.delta' ||
-        event.type === 'session.reasoning.ended'
-      ) {
+      if (isNativeTextReasoningEvent(event)) {
         const ordinal = event.data.ordinal;
         let index: number | undefined;
         let seen = 0;

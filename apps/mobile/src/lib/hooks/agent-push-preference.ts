@@ -9,8 +9,11 @@ import {
   type NotificationCategoryKey as CanonicalNotificationCategoryKey,
 } from '@kilocode/notifications/schemas';
 
-import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
-import { isSignOutActive } from '@/lib/auth/sign-out-state';
+import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
+import {
+  assertCurrentMutationEpoch,
+  isCurrentMutationEpoch,
+} from '@/lib/hooks/mutation-auth-fence';
 import { nextMutationGeneration } from '@/lib/hooks/mutation-generations';
 
 /**
@@ -201,6 +204,7 @@ type OptimisticArgs = Readonly<{
   queryKey: readonly unknown[];
   next: boolean;
   category: NotificationCategoryKey;
+  epoch?: number;
 }>;
 
 type OptimisticContext = Readonly<{
@@ -225,12 +229,17 @@ type OptimisticContext = Readonly<{
 
 /** Apply the optimistic flip for a single category. */
 export async function applyAgentPushOptimistic(args: OptimisticArgs): Promise<OptimisticContext> {
+  // Capture the originating epoch synchronously and fence both sides of the
+  // await so an account switch or sign-out while cancellation is pending
+  // cannot re-stamp the write under the next account's epoch.
+  const epoch = args.epoch ?? currentAuthEpoch();
+  assertCurrentMutationEpoch(epoch);
   await args.queryClient.cancelQueries({ queryKey: args.queryKey });
+  assertCurrentMutationEpoch(epoch);
   // Stamp after the last await, in the same synchronous block as the cache
   // write below. Stamping before the await lets a second mutation take the
   // newer generation while this one still owns the newer cache write.
   const generation = nextMutationGeneration(hashKey(args.queryKey));
-  const epoch = currentAuthEpoch();
   const rawPrevious = args.queryClient.getQueryData(
     args.queryKey
   ) as NotificationPreferencesSnapshot;
@@ -299,7 +308,7 @@ type RollbackArgs = Readonly<{
  */
 export function rollbackAgentPushOptimistic(args: RollbackArgs): void {
   const context = args.context;
-  if (!context || !isCurrentAuthEpoch(context.epoch) || isSignOutActive()) {
+  if (!context || !isCurrentMutationEpoch(context.epoch)) {
     return;
   }
   const current = args.queryClient.getQueryData(args.queryKey) as

@@ -362,9 +362,11 @@ export type IssuedToken = z.infer<typeof IssuedTokenSchema>;
 /**
  * A token response (RFC 6749, section 5.1). One call mints one token per scope, up to 8:
  * `issued_tokens` lists every token, and the RFC 6749 members describe the first one, so a client
- * that asked for one scope reads the standard members only. Access tokens are bearer tokens; the
- * first-party refresh grant is the DPoP-bound credential. `refresh_token` is present when the call
- * created a grant or rotated a third-party token; a first-party refresh keeps its grant.
+ * that asked for one scope reads the standard members only. Access tokens are bearer tokens unless
+ * DPoP access-token binding is enabled (`UTS_BIND_DPOP_ACCESS_TOKENS`) and a verified DPoP proof
+ * is present, in which case they are DPoP-bound (`token_type` `'DPoP'` with `cnf.jkt`); the
+ * first-party refresh grant is always the DPoP-bound credential. `refresh_token` is present when
+ * the call created a grant or rotated a third-party token; a first-party refresh keeps its grant.
  */
 export const TokenResponseSchema = z
   .strictObject({

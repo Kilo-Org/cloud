@@ -289,22 +289,16 @@ export const readLocalAgentsHostApis = (): LocalAgentsHostApis => {
   };
 };
 
-const statusOf = (
-  connections: Map<string, LocalAgentConnection>,
-  lastConnectedAt: Map<string, number>
-): LocalAgentEndpointStatus[] => {
+const statusOf = (connections: Map<string, LocalAgentConnection>): LocalAgentEndpointStatus[] => {
   const statuses: LocalAgentEndpointStatus[] = [];
 
   for (const connection of connections.values()) {
     if (connection.endpoint.transport === 'loopback') {
-      const seen = lastConnectedAt.get(connection.endpoint.hubId);
-
       statuses.push({
         // Stored socket URLs passed `parseLoopbackSocketUrl`, so they always parse.
         address: new URL(connection.endpoint.ws).host,
         endpointId: connection.endpoint.endpointId,
         hubId: connection.endpoint.hubId,
-        ...(seen === undefined ? {} : { lastConnectedAt: seen }),
         state: connection.state(),
         transport: 'loopback',
       });
@@ -359,8 +353,6 @@ export const startLocalAgentsHost = (
     LocalAgentConnection,
     Map<string, PendingControllerRegistration>
   >();
-  /* Per loopback hub, the last time it was reachable, for the settings section's reconnecting/unreachable split. */
-  const lastConnectedAt = new Map<string, number>();
   const cleanup: (() => void)[] = [];
   const publish = createSerialAsyncChain();
   /* Pairing navigations can arrive before the first settings read answers. */
@@ -388,7 +380,7 @@ export const startLocalAgentsHost = (
 
   const publishStatus = (): Promise<void> =>
     publish.enqueue(async () => {
-      const endpoints = statusOf(connections, lastConnectedAt);
+      const endpoints = statusOf(connections);
       const serialized = JSON.stringify(endpoints);
 
       if (serialized === publishedStatus) {
@@ -697,7 +689,6 @@ export const startLocalAgentsHost = (
         if (endpoint.transport === 'loopback' && wasConnected !== (next.kind === 'connected')) {
           const at = now();
 
-          lastConnectedAt.set(endpoint.hubId, at);
           runTask(() => touchLocalAgentEndpoint(storage, endpoint.hubId, at));
         }
 
@@ -720,10 +711,6 @@ export const startLocalAgentsHost = (
   const closeConnection = (connection: LocalAgentConnection): void => {
     connection.close();
     connections.delete(connection.endpoint.endpointId);
-
-    if (connection.endpoint.transport === 'loopback') {
-      lastConnectedAt.delete(connection.endpoint.hubId);
-    }
   };
 
   const revokeAll = async (reason: 'switch_off' | 'user_stop'): Promise<void> => {
@@ -801,12 +788,6 @@ export const startLocalAgentsHost = (
       ) {
         closeConnection(existing);
       }
-
-      // A stamp taken while the list loaded is newer than the stored one.
-      lastConnectedAt.set(
-        endpoint.hubId,
-        Math.max(endpoint.lastConnectedAt, lastConnectedAt.get(endpoint.hubId) ?? 0)
-      );
 
       if (!connections.has(endpoint.hubId)) {
         addConnection(

@@ -52,11 +52,13 @@ const reachabilityOf = (
 export const deriveLocalAgentsSettingsView = ({
   controllers,
   enabled,
+  endpoints,
   now,
   status,
 }: {
   controllers: LocalAgentController[];
   enabled: boolean | undefined;
+  endpoints: readonly { hubId: string; lastConnectedAt?: number | undefined }[];
   now: number;
   status: LocalAgentEndpointStatus[];
 }): LocalAgentsSettingsView => {
@@ -66,13 +68,16 @@ export const deriveLocalAgentsSettingsView = ({
     return { controllers: activeControllers, emptyState: 'none', enabled, loopbackEndpoints: [] };
   }
 
+  const lastConnectedAt = new Map(
+    endpoints.map(endpoint => [endpoint.hubId, endpoint.lastConnectedAt] as const)
+  );
   const loopbackEndpoints = status.flatMap(endpoint =>
     endpoint.transport === 'loopback'
       ? [
           {
             address: endpoint.address,
             endpointId: endpoint.endpointId,
-            reachability: reachabilityOf(endpoint.state, endpoint.lastConnectedAt, now),
+            reachability: reachabilityOf(endpoint.state, lastConnectedAt.get(endpoint.hubId), now),
           },
         ]
       : []

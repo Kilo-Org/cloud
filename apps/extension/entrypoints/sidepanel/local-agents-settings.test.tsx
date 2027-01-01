@@ -69,12 +69,27 @@ vi.mock('#imports', () => ({
   },
 }));
 
+import { LOCAL_AGENT_ENDPOINTS_STORAGE_KEY } from '@/src/shared/local-agents/endpoints';
+import { HUB_WS_PATH } from '@/src/shared/local-agents/pairing';
+import { LOCAL_AGENT_PAIRING_NOTICE_STORAGE_KEY } from '@/src/shared/local-agents/pairing-notice';
+import { LOCAL_AGENT_CONTROLLERS_STORAGE_KEY } from '@/src/shared/local-agents/registry';
+import { LOCAL_AGENT_SETTINGS_STORAGE_KEY } from '@/src/shared/local-agents/settings';
+import { LOCAL_AGENT_STATUS_STORAGE_KEY } from '@/src/shared/local-agents/status';
 import { LocalAgentsSettings } from './local-agents-settings';
 
 const CONTROLLER_ID = '11111111-2222-4333-8444-555555555555';
 const HUB_ID = '6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f';
+const KEY = 'AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8';
+const WS = `ws://${[127, 0, 0, 1].join('.')}:47917${HUB_WS_PATH}`;
 const STOP_ALL_FAILED = "Couldn't stop the agents. Try again.";
 const DISCONNECT_FAILED = "Couldn't disconnect the agent. Try again.";
+
+const storedEndpoint = (lastConnectedAt: number) => ({
+  hubId: HUB_ID,
+  key: KEY,
+  lastConnectedAt,
+  ws: WS,
+});
 
 const notifyWatchers = (key: string) => {
   const listeners = fixture.watchers.get(key);
@@ -93,8 +108,8 @@ const notifyPermissionChanged = (kind: 'added' | 'removed', permissions: string[
 };
 
 const seedRunningAgent = () => {
-  fixture.items.set('local:kiloLocalAgentSettings', { enabled: true });
-  fixture.items.set('session:kiloLocalAgentControllers', {
+  fixture.items.set(LOCAL_AGENT_SETTINGS_STORAGE_KEY, { enabled: true });
+  fixture.items.set(LOCAL_AGENT_CONTROLLERS_STORAGE_KEY, {
     controllers: [
       {
         connectedAt: 1,
@@ -181,8 +196,8 @@ describe('local agents settings', () => {
     seedRunningAgent();
     // The background's order: the rows go first, then the step that fails answers `{ ok: false }`.
     fixture.sendMessage.mockImplementation(async () => {
-      fixture.items.set('session:kiloLocalAgentControllers', { controllers: [] });
-      notifyWatchers('session:kiloLocalAgentControllers');
+      fixture.items.set(LOCAL_AGENT_CONTROLLERS_STORAGE_KEY, { controllers: [] });
+      notifyWatchers(LOCAL_AGENT_CONTROLLERS_STORAGE_KEY);
       await vi.waitFor(() => {
         expect(view.queryByRole('button', { name: 'Stop all' })).toBeNull();
       });
@@ -217,8 +232,8 @@ describe('local agents settings', () => {
     fireEvent.click(await view.findByRole('button', { name: 'Stop all' }));
     await expect(view.findByText(STOP_ALL_FAILED)).resolves.toBeDefined();
     // Another surface turns the switch off: the stored setting changes under the page.
-    fixture.items.set('local:kiloLocalAgentSettings', { enabled: false });
-    notifyWatchers('local:kiloLocalAgentSettings');
+    fixture.items.set(LOCAL_AGENT_SETTINGS_STORAGE_KEY, { enabled: false });
+    notifyWatchers(LOCAL_AGENT_SETTINGS_STORAGE_KEY);
     await vi.waitFor(() => {
       expect(view.queryByText(STOP_ALL_FAILED)).toBeNull();
     });
@@ -226,51 +241,66 @@ describe('local agents settings', () => {
 
   it.each([
     {
-      key: 'local:kiloLocalAgentSettings',
+      key: LOCAL_AGENT_SETTINGS_STORAGE_KEY,
       update: () => {
-        fixture.items.set('local:kiloLocalAgentSettings', { enabled: false });
+        fixture.items.set(LOCAL_AGENT_SETTINGS_STORAGE_KEY, { enabled: false });
       },
       verify: async (view: ReturnType<typeof render>) => {
         const toggle = () => view.getByRole('switch', { name: 'Allow local agents' });
         await vi.waitFor(() => {
           expect(toggle().getAttribute('aria-checked')).toBe('false');
         });
-        expect(fixture.getItemCalls).toStrictEqual(['local:kiloLocalAgentSettings']);
+        expect(fixture.getItemCalls).toStrictEqual([LOCAL_AGENT_SETTINGS_STORAGE_KEY]);
 
         // Re-enabling renders the status again: a reset statusReadAt would turn it Not reachable.
         fixture.getItemCalls.length = 0;
-        fixture.items.set('local:kiloLocalAgentSettings', { enabled: true });
-        notifyWatchers('local:kiloLocalAgentSettings');
+        fixture.items.set(LOCAL_AGENT_SETTINGS_STORAGE_KEY, { enabled: true });
+        notifyWatchers(LOCAL_AGENT_SETTINGS_STORAGE_KEY);
         await vi.waitFor(() => {
           expect(toggle().getAttribute('aria-checked')).toBe('true');
           expect(view.getByText('Reconnecting…')).toBeDefined();
         });
-        expect(fixture.getItemCalls).toStrictEqual(['local:kiloLocalAgentSettings']);
+        expect(fixture.getItemCalls).toStrictEqual([LOCAL_AGENT_SETTINGS_STORAGE_KEY]);
         expect(view.queryByText('Not reachable')).toBeNull();
       },
     },
     {
-      key: 'session:kiloLocalAgentControllers',
+      key: LOCAL_AGENT_CONTROLLERS_STORAGE_KEY,
       update: seedRunningAgent,
       verify: async (view: ReturnType<typeof render>) => {
         await vi.waitFor(() => {
-          expect(fixture.getItemCalls).toStrictEqual(['session:kiloLocalAgentControllers']);
+          expect(fixture.getItemCalls).toStrictEqual([LOCAL_AGENT_CONTROLLERS_STORAGE_KEY]);
           expect(view.getByText('Connected agents')).toBeDefined();
           expect(view.getByText('Reconnecting…')).toBeDefined();
         });
       },
     },
     {
-      key: 'session:kiloLocalAgentPairingNotice',
+      key: LOCAL_AGENT_PAIRING_NOTICE_STORAGE_KEY,
       update: () => {
-        fixture.items.set('session:kiloLocalAgentPairingNotice', { notice: 'expired' });
+        fixture.items.set(LOCAL_AGENT_PAIRING_NOTICE_STORAGE_KEY, { notice: 'expired' });
       },
       verify: async (view: ReturnType<typeof render>) => {
         await vi.waitFor(() => {
-          expect(fixture.getItemCalls).toStrictEqual(['session:kiloLocalAgentPairingNotice']);
+          expect(fixture.getItemCalls).toStrictEqual([LOCAL_AGENT_PAIRING_NOTICE_STORAGE_KEY]);
           expect(view.getByText('Pairing link expired. Run pairing again.')).toBeDefined();
           expect(view.getByText('Reconnecting…')).toBeDefined();
         });
+      },
+    },
+    {
+      key: LOCAL_AGENT_ENDPOINTS_STORAGE_KEY,
+      update: () => {
+        fixture.items.set(LOCAL_AGENT_ENDPOINTS_STORAGE_KEY, {
+          endpoints: [storedEndpoint(1_000_000 - 30_000)],
+        });
+      },
+      verify: async (view: ReturnType<typeof render>) => {
+        await vi.waitFor(() => {
+          expect(fixture.getItemCalls).toStrictEqual([LOCAL_AGENT_ENDPOINTS_STORAGE_KEY]);
+          expect(view.getByText('Reconnecting…')).toBeDefined();
+        });
+        expect(view.queryByText('Not reachable')).toBeNull();
       },
     },
   ])(
@@ -278,15 +308,17 @@ describe('local agents settings', () => {
     async ({ key, update, verify }) => {
       const now = 1_000_000;
       const dateNow = vi.spyOn(Date, 'now').mockReturnValue(now);
-      fixture.items.set('local:kiloLocalAgentSettings', { enabled: true });
-      fixture.items.set('session:kiloLocalAgentControllers', { controllers: [] });
-      fixture.items.set('session:kiloLocalAgentStatus', {
+      fixture.items.set(LOCAL_AGENT_SETTINGS_STORAGE_KEY, { enabled: true });
+      fixture.items.set(LOCAL_AGENT_CONTROLLERS_STORAGE_KEY, { controllers: [] });
+      fixture.items.set(LOCAL_AGENT_ENDPOINTS_STORAGE_KEY, {
+        endpoints: [storedEndpoint(now - 30_000)],
+      });
+      fixture.items.set(LOCAL_AGENT_STATUS_STORAGE_KEY, {
         endpoints: [
           {
             address: '127.0.0.1:47917',
             endpointId: HUB_ID,
             hubId: HUB_ID,
-            lastConnectedAt: now - 30_000,
             state: { attempt: 1, kind: 'backoff', until: 0 },
             transport: 'loopback',
           },
@@ -309,7 +341,7 @@ describe('local agents settings', () => {
   );
 
   it('keeps a load error until the failed slice itself reloads', async () => {
-    fixture.failKeys.add('local:kiloLocalAgentSettings');
+    fixture.failKeys.add(LOCAL_AGENT_SETTINGS_STORAGE_KEY);
     const view = render(<LocalAgentsSettings />);
 
     await expect(view.findByText("Couldn't load local agents. Try again.")).resolves.toBeDefined();
@@ -318,16 +350,16 @@ describe('local agents settings', () => {
     );
 
     seedRunningAgent();
-    notifyWatchers('session:kiloLocalAgentControllers');
+    notifyWatchers(LOCAL_AGENT_CONTROLLERS_STORAGE_KEY);
     await expect(view.findByText('Connected agents')).resolves.toBeDefined();
     expect(view.getByText("Couldn't load local agents. Try again.")).toBeDefined();
     expect(view.getByRole('switch', { name: 'Allow local agents' }).hasAttribute('disabled')).toBe(
       true
     );
 
-    fixture.failKeys.delete('local:kiloLocalAgentSettings');
-    fixture.items.set('local:kiloLocalAgentSettings', { enabled: true });
-    notifyWatchers('local:kiloLocalAgentSettings');
+    fixture.failKeys.delete(LOCAL_AGENT_SETTINGS_STORAGE_KEY);
+    fixture.items.set(LOCAL_AGENT_SETTINGS_STORAGE_KEY, { enabled: true });
+    notifyWatchers(LOCAL_AGENT_SETTINGS_STORAGE_KEY);
     await vi.waitFor(() => {
       expect(view.queryByText("Couldn't load local agents. Try again.")).toBeNull();
       expect(
@@ -339,15 +371,17 @@ describe('local agents settings', () => {
   it('refreshes statusReadAt when the status watcher fires', async () => {
     const now = 1_000_000;
     const dateNow = vi.spyOn(Date, 'now').mockReturnValue(now);
-    fixture.items.set('local:kiloLocalAgentSettings', { enabled: true });
-    fixture.items.set('session:kiloLocalAgentControllers', { controllers: [] });
-    fixture.items.set('session:kiloLocalAgentStatus', {
+    fixture.items.set(LOCAL_AGENT_SETTINGS_STORAGE_KEY, { enabled: true });
+    fixture.items.set(LOCAL_AGENT_CONTROLLERS_STORAGE_KEY, { controllers: [] });
+    fixture.items.set(LOCAL_AGENT_ENDPOINTS_STORAGE_KEY, {
+      endpoints: [storedEndpoint(now - 30_000)],
+    });
+    fixture.items.set(LOCAL_AGENT_STATUS_STORAGE_KEY, {
       endpoints: [
         {
           address: '127.0.0.1:47917',
           endpointId: HUB_ID,
           hubId: HUB_ID,
-          lastConnectedAt: now - 30_000,
           state: { attempt: 1, kind: 'backoff', until: 0 },
           transport: 'loopback',
         },
@@ -359,10 +393,48 @@ describe('local agents settings', () => {
       await expect(view.findByText('Reconnecting…')).resolves.toBeDefined();
       fixture.getItemCalls.length = 0;
       dateNow.mockReturnValue(now + 120_000);
-      notifyWatchers('session:kiloLocalAgentStatus');
+      notifyWatchers(LOCAL_AGENT_STATUS_STORAGE_KEY);
 
       await vi.waitFor(() => {
-        expect(fixture.getItemCalls).toStrictEqual(['session:kiloLocalAgentStatus']);
+        expect(fixture.getItemCalls).toStrictEqual([LOCAL_AGENT_STATUS_STORAGE_KEY]);
+        expect(view.getByText('Not reachable')).toBeDefined();
+      });
+    } finally {
+      dateNow.mockRestore();
+    }
+  });
+
+  it('refreshes reachability when the endpoint store watcher fires', async () => {
+    const now = 1_000_000;
+    const dateNow = vi.spyOn(Date, 'now').mockReturnValue(now);
+    fixture.items.set(LOCAL_AGENT_SETTINGS_STORAGE_KEY, { enabled: true });
+    fixture.items.set(LOCAL_AGENT_CONTROLLERS_STORAGE_KEY, { controllers: [] });
+    fixture.items.set(LOCAL_AGENT_ENDPOINTS_STORAGE_KEY, {
+      endpoints: [storedEndpoint(now - 30_000)],
+    });
+    fixture.items.set(LOCAL_AGENT_STATUS_STORAGE_KEY, {
+      endpoints: [
+        {
+          address: 'hub.example.test:47917',
+          endpointId: HUB_ID,
+          hubId: HUB_ID,
+          state: { attempt: 1, kind: 'backoff', until: 0 },
+          transport: 'loopback',
+        },
+      ],
+    });
+    const view = render(<LocalAgentsSettings />);
+
+    try {
+      await expect(view.findByText('Reconnecting…')).resolves.toBeDefined();
+      fixture.getItemCalls.length = 0;
+      fixture.items.set(LOCAL_AGENT_ENDPOINTS_STORAGE_KEY, {
+        endpoints: [storedEndpoint(now - 120_000)],
+      });
+      notifyWatchers(LOCAL_AGENT_ENDPOINTS_STORAGE_KEY);
+
+      await vi.waitFor(() => {
+        expect(fixture.getItemCalls).toStrictEqual([LOCAL_AGENT_ENDPOINTS_STORAGE_KEY]);
         expect(view.getByText('Not reachable')).toBeDefined();
       });
     } finally {
@@ -371,9 +443,9 @@ describe('local agents settings', () => {
   });
 
   it('requests local agent permissions directly without changing the setting', async () => {
-    fixture.items.set('local:kiloLocalAgentSettings', { enabled: true });
-    fixture.items.set('session:kiloLocalAgentControllers', { controllers: [] });
-    fixture.items.set('session:kiloLocalAgentStatus', {
+    fixture.items.set(LOCAL_AGENT_SETTINGS_STORAGE_KEY, { enabled: true });
+    fixture.items.set(LOCAL_AGENT_CONTROLLERS_STORAGE_KEY, { controllers: [] });
+    fixture.items.set(LOCAL_AGENT_STATUS_STORAGE_KEY, {
       endpoints: [
         {
           endpointId: 'native',
@@ -392,14 +464,14 @@ describe('local agents settings', () => {
         permissions: ['downloads', 'nativeMessaging', 'webNavigation'],
       });
     });
-    expect(fixture.items.get('local:kiloLocalAgentSettings')).toStrictEqual({ enabled: true });
+    expect(fixture.items.get(LOCAL_AGENT_SETTINGS_STORAGE_KEY)).toStrictEqual({ enabled: true });
     expect(
       view.getByRole('switch', { name: 'Allow local agents' }).getAttribute('aria-checked')
     ).toBe('true');
   });
 
   it('offers to allow pairing links when the setting is on without the permission', async () => {
-    fixture.items.set('local:kiloLocalAgentSettings', { enabled: true });
+    fixture.items.set(LOCAL_AGENT_SETTINGS_STORAGE_KEY, { enabled: true });
     fixture.permissionsContains.mockResolvedValue(false);
     fixture.permissionsRequest.mockImplementation(() => {
       fixture.permissionsContains.mockResolvedValue(true);
@@ -420,11 +492,11 @@ describe('local agents settings', () => {
       });
       expect(view.queryByRole('button', { name: 'Allow pairing links' })).toBeNull();
     });
-    expect(fixture.items.get('local:kiloLocalAgentSettings')).toStrictEqual({ enabled: true });
+    expect(fixture.items.get(LOCAL_AGENT_SETTINGS_STORAGE_KEY)).toStrictEqual({ enabled: true });
   });
 
   it('updates the pairing permission prompt when the permission is granted after the request returns', async () => {
-    fixture.items.set('local:kiloLocalAgentSettings', { enabled: true });
+    fixture.items.set(LOCAL_AGENT_SETTINGS_STORAGE_KEY, { enabled: true });
     fixture.permissionsContains.mockResolvedValue(false);
     fixture.permissionsRequest.mockResolvedValue(false);
     const view = render(<LocalAgentsSettings />);
@@ -447,8 +519,8 @@ describe('local agents settings', () => {
   });
 
   it('shows the pairing permission prompt when the permission is revoked at runtime', async () => {
-    fixture.items.set('local:kiloLocalAgentSettings', { enabled: true });
-    fixture.items.set('session:kiloLocalAgentPairingNotice', { notice: 'permission_required' });
+    fixture.items.set(LOCAL_AGENT_SETTINGS_STORAGE_KEY, { enabled: true });
+    fixture.items.set(LOCAL_AGENT_PAIRING_NOTICE_STORAGE_KEY, { notice: 'permission_required' });
     const view = render(<LocalAgentsSettings />);
 
     await vi.waitFor(() => {
@@ -465,8 +537,8 @@ describe('local agents settings', () => {
   });
 
   it('does not show the pairing permission prompt while local agents are disabled', async () => {
-    fixture.items.set('local:kiloLocalAgentSettings', { enabled: false });
-    fixture.items.set('session:kiloLocalAgentPairingNotice', { notice: 'permission_required' });
+    fixture.items.set(LOCAL_AGENT_SETTINGS_STORAGE_KEY, { enabled: false });
+    fixture.items.set(LOCAL_AGENT_PAIRING_NOTICE_STORAGE_KEY, { notice: 'permission_required' });
     fixture.permissionsContains.mockResolvedValue(false);
     const view = render(<LocalAgentsSettings />);
 
@@ -479,9 +551,9 @@ describe('local agents settings', () => {
   });
 
   it('updates the pairing permission prompt from the allow-permission button', async () => {
-    fixture.items.set('local:kiloLocalAgentSettings', { enabled: true });
-    fixture.items.set('session:kiloLocalAgentControllers', { controllers: [] });
-    fixture.items.set('session:kiloLocalAgentStatus', {
+    fixture.items.set(LOCAL_AGENT_SETTINGS_STORAGE_KEY, { enabled: true });
+    fixture.items.set(LOCAL_AGENT_CONTROLLERS_STORAGE_KEY, { controllers: [] });
+    fixture.items.set(LOCAL_AGENT_STATUS_STORAGE_KEY, {
       endpoints: [
         {
           endpointId: 'native',
@@ -513,8 +585,11 @@ describe('local agents settings', () => {
   });
 
   it('shows a paired CLI that cannot be reached instead of the native-host hint', async () => {
-    fixture.items.set('local:kiloLocalAgentSettings', { enabled: true });
-    fixture.items.set('session:kiloLocalAgentStatus', {
+    fixture.items.set(LOCAL_AGENT_SETTINGS_STORAGE_KEY, { enabled: true });
+    fixture.items.set(LOCAL_AGENT_ENDPOINTS_STORAGE_KEY, {
+      endpoints: [storedEndpoint(0)],
+    });
+    fixture.items.set(LOCAL_AGENT_STATUS_STORAGE_KEY, {
       endpoints: [
         {
           endpointId: 'native',
@@ -525,7 +600,6 @@ describe('local agents settings', () => {
           address: '127.0.0.1:47917',
           endpointId: HUB_ID,
           hubId: HUB_ID,
-          lastConnectedAt: 0,
           state: { attempt: 7, kind: 'backoff', until: 0 },
           transport: 'loopback',
         },

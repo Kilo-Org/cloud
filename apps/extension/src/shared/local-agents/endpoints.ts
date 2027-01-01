@@ -38,7 +38,7 @@ export type { LocalAgentStoredEndpoint } from './pairing';
 export type LocalAgentSavedEndpoint = LocalAgentStoredEndpoint & { lastConnectedAt: number };
 
 /* Endpoints written before the stamp existed have none until the next prune. */
-type LocalAgentReadEndpoint = z.infer<typeof storedEndpointSchema>;
+export type LocalAgentReadEndpoint = z.infer<typeof storedEndpointSchema>;
 
 /* Two pairing navigations can land in the same tick; one queue keeps every
    read-modify-write on the endpoints key ordered. */

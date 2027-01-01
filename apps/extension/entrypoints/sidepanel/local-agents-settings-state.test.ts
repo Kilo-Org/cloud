@@ -31,33 +31,38 @@ const endpoint = (state: LocalAgentEndpointStatus['state']): LocalAgentEndpointS
   transport: 'native',
 });
 
-const loopback = (
-  state: LocalAgentEndpointStatus['state'],
-  lastConnectedAt?: number
-): LocalAgentEndpointStatus => ({
+const loopback = (state: LocalAgentEndpointStatus['state']): LocalAgentEndpointStatus => ({
   address: '127.0.0.1:47917',
   endpointId: HUB_ID,
   hubId: HUB_ID,
-  ...(lastConnectedAt === undefined ? {} : { lastConnectedAt }),
   state,
   transport: 'loopback',
 });
 
-const viewOf = (status: LocalAgentEndpointStatus[], enabled: boolean | undefined) =>
-  deriveLocalAgentsSettingsView({ controllers: [], enabled, now: NOW, status });
+const storedEndpoint = (lastConnectedAt?: number) => ({
+  hubId: HUB_ID,
+  ...(lastConnectedAt === undefined ? {} : { lastConnectedAt }),
+});
+
+const viewOf = (
+  status: LocalAgentEndpointStatus[],
+  enabled: boolean | undefined,
+  endpoints: ReturnType<typeof storedEndpoint>[] = []
+) => deriveLocalAgentsSettingsView({ controllers: [], enabled, endpoints, now: NOW, status });
 
 describe('local agents settings view', () => {
   it('shows nothing while the switch value is unknown or off', () => {
     const unknown = deriveLocalAgentsSettingsView({
       controllers: [],
       enabled: undefined,
+      endpoints: [],
       now: NOW,
-      status: [loopback({ attempt: 1, kind: 'connected' }, NOW)],
+      status: [loopback({ attempt: 1, kind: 'connected' })],
     });
 
     expect(unknown.emptyState).toBe('none');
     expect(viewOf([], false).emptyState).toBe('none');
-    expect(viewOf([loopback({ attempt: 1, kind: 'connected' }, NOW)], false)).toStrictEqual({
+    expect(viewOf([loopback({ attempt: 1, kind: 'connected' })], false)).toStrictEqual({
       controllers: [],
       emptyState: 'none',
       enabled: false,
@@ -72,6 +77,7 @@ describe('local agents settings view', () => {
         controller('b', [session('s3')]),
       ],
       enabled: true,
+      endpoints: [],
       now: NOW,
       status: [endpoint({ kind: 'host_missing', reason: 'not_installed' })],
     });
@@ -85,8 +91,9 @@ describe('local agents settings view', () => {
     const view = deriveLocalAgentsSettingsView({
       controllers: [controller('empty', [])],
       enabled: true,
+      endpoints: [],
       now: NOW,
-      status: [loopback({ attempt: 1, kind: 'connected' }, NOW)],
+      status: [loopback({ attempt: 1, kind: 'connected' })],
     });
 
     expect(view.controllers).toStrictEqual([]);
@@ -122,9 +129,10 @@ describe('local agents settings view', () => {
     const view = viewOf(
       [
         endpoint({ kind: 'host_missing', reason: 'not_installed' }),
-        loopback({ attempt: 3, kind: 'backoff', until: NOW + 4000 }, NOW - 10_000),
+        loopback({ attempt: 3, kind: 'backoff', until: NOW + 4000 }),
       ],
-      true
+      true,
+      [storedEndpoint(NOW - 10_000)]
     );
 
     expect(view.emptyState).toBe('none');
@@ -141,12 +149,12 @@ describe('local agents settings view', () => {
     };
 
     expect(
-      viewOf([loopback(backoff, NOW - LOOPBACK_RECONNECT_GRACE_MS - 1)], true).loopbackEndpoints[0]
-        ?.reachability
+      viewOf([loopback(backoff)], true, [storedEndpoint(NOW - LOOPBACK_RECONNECT_GRACE_MS - 1)])
+        .loopbackEndpoints[0]?.reachability
     ).toBe('unreachable');
     expect(
-      viewOf([loopback(backoff, NOW - LOOPBACK_RECONNECT_GRACE_MS + 1)], true).loopbackEndpoints[0]
-        ?.reachability
+      viewOf([loopback(backoff)], true, [storedEndpoint(NOW - LOOPBACK_RECONNECT_GRACE_MS + 1)])
+        .loopbackEndpoints[0]?.reachability
     ).toBe('reconnecting');
     // No record of it ever being reachable in this browser session.
     expect(viewOf([loopback(backoff)], true).loopbackEndpoints[0]?.reachability).toBe(
@@ -155,7 +163,9 @@ describe('local agents settings view', () => {
   });
 
   it('shows a connected CLI as connected, with the idle hint', () => {
-    const view = viewOf([loopback({ attempt: 1, kind: 'connected' }, NOW - 3_600_000)], true);
+    const view = viewOf([loopback({ attempt: 1, kind: 'connected' })], true, [
+      storedEndpoint(NOW - 3_600_000),
+    ]);
 
     expect(view.emptyState).toBe('connected');
     expect(view.loopbackEndpoints[0]?.reachability).toBe('connected');

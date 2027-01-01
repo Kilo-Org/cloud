@@ -3,6 +3,11 @@ import { browser, storage } from '#imports';
 import type { JSX } from 'react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  LOCAL_AGENT_ENDPOINTS_STORAGE_KEY,
+  loadLocalAgentEndpoints,
+} from '@/src/shared/local-agents/endpoints';
+import type { LocalAgentReadEndpoint } from '@/src/shared/local-agents/endpoints';
+import {
   LOCAL_AGENT_CONTROLLERS_STORAGE_KEY,
   loadLocalAgentControllers,
 } from '@/src/shared/local-agents/registry';
@@ -105,6 +110,7 @@ const readPairingPermission = async (): Promise<boolean | undefined> => {
 export const LocalAgentsSettings = (): JSX.Element => {
   const [enabled, setEnabled] = useState<boolean | undefined>();
   const [controllers, setControllers] = useState<LocalAgentController[]>([]);
+  const [endpoints, setEndpoints] = useState<LocalAgentReadEndpoint[]>([]);
   const [status, setStatus] = useState<LocalAgentEndpointStatus[]>([]);
   /* `webNavigation` is optional; when it is missing the section offers to allow pairing links. */
   const [pairingPermissionGranted, setPairingPermissionGranted] = useState<boolean | undefined>();
@@ -115,13 +121,18 @@ export const LocalAgentsSettings = (): JSX.Element => {
   const [settingsLoadError, setSettingsLoadError] = useState(false);
   const [controllersLoadError, setControllersLoadError] = useState(false);
   const [statusLoadError, setStatusLoadError] = useState(false);
+  const [endpointsLoadError, setEndpointsLoadError] = useState(false);
   const [pairingNoticeLoadError, setPairingNoticeLoadError] = useState(false);
   const [saveError, setSaveError] = useState(false);
   /* Not tied to the rows: the background clears them before the step that can fail, so the error outlives them. */
   const [commandError, setCommandError] = useState<LocalAgentsCommand['kind'] | null>(null);
   const saveChainRef = useRef(createSerialAsyncChain());
   const loadError =
-    settingsLoadError || controllersLoadError || statusLoadError || pairingNoticeLoadError;
+    settingsLoadError ||
+    controllersLoadError ||
+    statusLoadError ||
+    endpointsLoadError ||
+    pairingNoticeLoadError;
 
   useEffect(() => {
     const refreshSettings = async () => {
@@ -152,6 +163,15 @@ export const LocalAgentsSettings = (): JSX.Element => {
         setStatusLoadError(true);
       }
     };
+    const refreshEndpoints = async () => {
+      try {
+        const nextEndpoints = await loadLocalAgentEndpoints(storage);
+        setEndpoints(nextEndpoints);
+        setEndpointsLoadError(false);
+      } catch {
+        setEndpointsLoadError(true);
+      }
+    };
     const refreshNotice = async () => {
       try {
         const nextNotice = await loadPairingNotice(storage);
@@ -165,6 +185,7 @@ export const LocalAgentsSettings = (): JSX.Element => {
     void refreshSettings();
     void refreshControllers();
     void refreshStatus();
+    void refreshEndpoints();
     void refreshNotice();
 
     const unwatchSettings = storage.watch(LOCAL_AGENT_SETTINGS_STORAGE_KEY, () => {
@@ -176,6 +197,9 @@ export const LocalAgentsSettings = (): JSX.Element => {
     const unwatchStatus = storage.watch(LOCAL_AGENT_STATUS_STORAGE_KEY, () => {
       void refreshStatus();
     });
+    const unwatchEndpoints = storage.watch(LOCAL_AGENT_ENDPOINTS_STORAGE_KEY, () => {
+      void refreshEndpoints();
+    });
     const unwatchNotice = storage.watch(LOCAL_AGENT_PAIRING_NOTICE_STORAGE_KEY, () => {
       void refreshNotice();
     });
@@ -184,6 +208,7 @@ export const LocalAgentsSettings = (): JSX.Element => {
       unwatchSettings();
       unwatchControllers();
       unwatchStatus();
+      unwatchEndpoints();
       unwatchNotice();
     };
   }, []);
@@ -271,7 +296,13 @@ export const LocalAgentsSettings = (): JSX.Element => {
     })();
   }, []);
 
-  const view = deriveLocalAgentsSettingsView({ controllers, enabled, now: statusReadAt, status });
+  const view = deriveLocalAgentsSettingsView({
+    controllers,
+    enabled,
+    endpoints,
+    now: statusReadAt,
+    status,
+  });
   const pairingPermissionMissing =
     enabled === true &&
     (pairingPermissionGranted === false ||

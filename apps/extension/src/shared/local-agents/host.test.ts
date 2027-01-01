@@ -2070,7 +2070,7 @@ describe('paired CLI state', () => {
     return status.find(endpoint => endpoint.transport === 'loopback');
   };
 
-  it('reports where each paired CLI listens and when it was last reachable', async () => {
+  it('reports where each paired CLI listens while the endpoint store keeps its stamp', async () => {
     const harness = createHarness();
     harness.storage.items.set(LOCAL_AGENT_SETTINGS_STORAGE_KEY, { enabled: true });
     harness.storage.items.set(LOCAL_AGENT_ENDPOINTS_STORAGE_KEY, {
@@ -2088,7 +2088,6 @@ describe('paired CLI state', () => {
         address: '127.0.0.1:47917',
         endpointId: HUB_ID,
         hubId: HUB_ID,
-        lastConnectedAt: 5000,
         state: { attempt: 1, kind: 'connected' },
         transport: 'loopback',
       });
@@ -2100,14 +2099,14 @@ describe('paired CLI state', () => {
 
     await vi.waitFor(async () => {
       await expect(loopbackStatus(harness)).resolves.toMatchObject({
-        lastConnectedAt: 9000,
         state: { kind: 'backoff' },
       });
     });
-    await vi.waitFor(() => {
+    await vi.waitFor(async () => {
       expect(harness.storage.items.get(LOCAL_AGENT_ENDPOINTS_STORAGE_KEY)).toStrictEqual({
         endpoints: [{ hubId: HUB_ID, key: KEY, lastConnectedAt: 9000, ws: WS }],
       });
+      await expect(loopbackStatus(harness)).resolves.not.toHaveProperty('lastConnectedAt');
     });
     host.stop();
   });

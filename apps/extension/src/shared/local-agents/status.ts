@@ -22,8 +22,6 @@ const endpointStatusSchema = z.discriminatedUnion('transport', [
     address: z.string().min(1),
     endpointId: z.string().min(1),
     hubId: z.uuid(),
-    /** The last time the hub was reachable; absent when this worker has no record of it. */
-    lastConnectedAt: z.number().optional(),
     state: connectionStateSchema,
     transport: z.literal('loopback'),
   }),

@@ -369,6 +369,31 @@ describe('combined target and focus classification', () => {
       expect(releases).toStrictEqual(['obj-9']);
     }
   });
+
+  it('releases the resolved target handle when the probe call fails', async () => {
+    const releases: unknown[] = [];
+    const { session } = createSession({
+      'DOM.resolveNode': () => ({ object: { objectId: 'obj-9' } }),
+      'Page.createIsolatedWorld': () => ({ executionContextId: 9 }),
+      'Runtime.callFunctionOn': () => {
+        throw new Error('probe failed');
+      },
+      'Runtime.releaseObject': params => {
+        releases.push(params?.['objectId']);
+        return {};
+      },
+    });
+
+    const verdicts = await classifyTargetAndFocus(
+      session,
+      { kind: 'selector', nodeId: 10, selector: '#plain' },
+      'main'
+    );
+
+    expect(verdicts.target).toStrictEqual({ cause: 'the probe call failed', kind: 'unknown' });
+    expect(verdicts.focus.kind).toBe('unknown');
+    expect(releases).toStrictEqual(['obj-9']);
+  });
 });
 
 describe('sensitive classification', () => {

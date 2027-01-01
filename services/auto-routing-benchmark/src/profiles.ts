@@ -293,43 +293,12 @@ function profileReadJoinSql(router: AutoRouter, current: CurrentProfileContext) 
 }
 
 /**
- * The admission pre-read returns only current-engine rows that can affect the
- * admission verdict for a requested pair: the current repetition row (whatever
- * its status) plus permanent (`unavailable`) siblings at any repetition count.
- * A short-circuited EXISTS probe records whether any retained history exists for
- * the exact pair when no such row joined, so stale history stays free without
- * hydrating historical rows.
- */
-function admissionReadStatement(
-  orm: DrizzleD1Database,
-  router: AutoRouter,
-  current: CurrentProfileContext,
-  pairs: readonly BenchmarkPair[]
-) {
-  const wanted = requestedPairsJson(pairs);
-  return orm
-    .select({
-      ...getTableColumns(benchmarkProfiles),
-      requested_model: sql<string>`wanted.value ->> 0`.as('requested_model'),
-      requested_variant: sql<string>`wanted.value ->> 1`.as('requested_variant'),
-      has_history: sql<number>`CASE WHEN ${benchmarkProfiles.model} IS NOT NULL THEN 1 ELSE EXISTS (
-        SELECT 1 FROM benchmark_profiles AS history
-        WHERE history.router = ${router}
-          AND history.model = wanted.value ->> 0
-          AND history.variant = wanted.value ->> 1
-      ) END`.as('has_history'),
-    })
-    .from(sql`json_each(${wanted}) AS wanted`)
-    .leftJoin(benchmarkProfiles, profileReadJoinSql(router, current));
-}
-
-/**
- * Status pre-read: one LEFT JOIN row per requested pair carrying the current row
+ * Pre-read: one LEFT JOIN row per requested pair carrying the current row
  * (when present), permanent (`unavailable`) siblings at any repetition count, and
  * the existence of any retained history for stale detection. The history probe is
  * short-circuited when any row joined.
  */
-function statusReadStatement(
+function profileReadStatement(
   orm: DrizzleD1Database,
   router: AutoRouter,
   current: CurrentProfileContext,
@@ -767,7 +736,7 @@ export async function registerProfiles(
     windowStartIso,
   };
   const [preReadProfileRows, recentEvents] = await orm.batch([
-    admissionReadStatement(orm, router, current, input.pairs),
+    profileReadStatement(orm, router, current, input.pairs),
     recentAdmissionEvents(orm, quotaScope),
   ]);
   const { byEntry, historyKeys } = groupProfileReadRows(preReadProfileRows as ProfileReadRow[]);
@@ -919,7 +888,7 @@ export async function lookupProfileStatuses(
   const nowIso = (input.now ?? new Date()).toISOString();
 
   const orm = drizzle(db);
-  const preReadRows = await statusReadStatement(orm, router, current, input.pairs);
+  const preReadRows = await profileReadStatement(orm, router, current, input.pairs);
   const { byEntry, historyKeys } = groupProfileReadRows(preReadRows as ProfileReadRow[]);
 
   const staleToAdmit: BenchmarkPair[] = [];

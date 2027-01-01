@@ -4710,6 +4710,35 @@ export function paidCoveragePairsCteSql(requestFilterSql: string): string {
 }
 
 /**
+ * Shared join from a request's materialized `covered_pairs` to the staged case rows and
+ * their Kilo-covered receipts. Every covered receipt is matched by case key and by the
+ * generation THIS request's row joined, never the run's current one.
+ */
+export function paidCoveredUsageJoinSql(usageAlias: string): string {
+  return `FROM covered_pairs AS p
+CROSS JOIN paid_benchmark_request_cases AS rc
+  ON rc.request_id = p.request_id
+  AND rc.engine_identity = p.engine_identity
+  AND rc.model = p.model
+  AND rc.variant = p.variant
+  AND rc.status <> 'reused'
+  AND rc.generation IS NOT NULL
+CROSS JOIN paid_attempt_usage AS ${usageAlias}
+  ON ${usageAlias}.platform_covered = 1
+  AND ${usageAlias}.engine_identity = rc.engine_identity
+  AND ${usageAlias}.model = rc.model
+  AND ${usageAlias}.variant = rc.variant
+  AND ${usageAlias}.rep = rc.rep
+  AND ${usageAlias}.case_id = rc.case_id
+  -- The generation THIS request's row joined, never the run's current one. A cancelled
+  -- generation that was later reclaimed bumps the run's counter, so the old request's
+  -- paused row must not pick up cover billed to the newer generation, and the newer
+  -- generation's request must not inherit the old one's receipts. A row that joined no
+  -- generation (staged before the column existed) matches nothing.
+  AND ${usageAlias}.generation = rc.generation`;
+}
+
+/**
  * Per-case usage for one request, merging this request's own user receipts and Kilo's
  * cover of the cases it shares. Covered receipts carry no paying pool request, so shared
  * coverage is found by case key through a materialized pair skip-scan gated to this
@@ -4731,25 +4760,7 @@ export function perCaseUsageCoverageSql(requestFilterSql: string): string {
   -- index keeps this a seek.
   SELECT usage.engine_identity, usage.model, usage.variant, usage.rep,
     usage.case_id, 0, 0, COUNT(*), SUM(usage.microdollars)
-  FROM covered_pairs AS p
-  CROSS JOIN paid_benchmark_request_cases AS rc
-    ON rc.request_id = p.request_id
-    AND rc.engine_identity = p.engine_identity
-    AND rc.model = p.model
-    AND rc.variant = p.variant
-    AND rc.status <> 'reused'
-    AND rc.generation IS NOT NULL
-  CROSS JOIN paid_attempt_usage AS usage
-    ON usage.engine_identity = rc.engine_identity
-    AND usage.model = rc.model
-    AND usage.variant = rc.variant
-    AND usage.rep = rc.rep
-    AND usage.case_id = rc.case_id
-    AND usage.platform_covered = 1
-    -- The generation THIS request's row joined, never the run's current one: a
-    -- reclaimed generation's Kilo receipts are not cover for the newer exclusive user
-    -- generation on the same slot, and an old paused row keeps its own generation.
-    AND usage.generation = rc.generation
+  ${paidCoveredUsageJoinSql('usage')}
   GROUP BY usage.engine_identity, usage.model, usage.variant, usage.rep, usage.case_id`;
 }
 

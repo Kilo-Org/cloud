@@ -14,6 +14,7 @@ import { drainPaidBillingOutbox, type PaidBillingEnv } from './paid-billing';
 import { deliverPaidCaseCancellations } from './run';
 import {
   paidCoveragePairsCteSql,
+  paidCoveredUsageJoinSql,
   paidProgressCaseProjection,
   pausePaidBenchmarkRequestStatements,
   readPaidBenchmarkRequest,
@@ -240,27 +241,7 @@ function platformCoverageSql(requestFilterSql: string): string {
 SELECT rc.request_id AS request_id,
   COUNT(u.model_request_id) AS kilo_covered_requests,
   COALESCE(SUM(u.microdollars), 0) AS kilo_covered_spend
-FROM covered_pairs p
-CROSS JOIN paid_benchmark_request_cases rc
-  ON rc.request_id = p.request_id
-  AND rc.engine_identity = p.engine_identity
-  AND rc.model = p.model
-  AND rc.variant = p.variant
-  AND rc.status <> 'reused'
-  AND rc.generation IS NOT NULL
-CROSS JOIN paid_attempt_usage u
-  ON u.platform_covered = 1
-  AND u.engine_identity = rc.engine_identity
-  AND u.model = rc.model
-  AND u.variant = rc.variant
-  AND u.rep = rc.rep
-  AND u.case_id = rc.case_id
-  -- The generation THIS request's row joined, never the run's current one. A cancelled
-  -- generation that was later reclaimed bumps the run's counter, so the old request's
-  -- paused row must not pick up cover billed to the newer generation, and the newer
-  -- generation's request must not inherit the old one's receipts. A row that joined no
-  -- generation (staged before the column existed) matches nothing.
-  AND u.generation = rc.generation
+${paidCoveredUsageJoinSql('u')}
 GROUP BY rc.request_id`;
 }
 

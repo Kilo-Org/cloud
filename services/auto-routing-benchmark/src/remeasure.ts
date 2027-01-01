@@ -111,17 +111,7 @@ export async function planPromptTransportRemeasure(
   // probe measurement of a chosen set instead of the whole pool — and a `cancel` with one
   // removes only those pairs' queued rows.
   const scopedPairs = params.pairs && params.pairs.length > 0 ? params.pairs : null;
-  const pairFilter = scopedPairs
-    ? `AND (SELECT 1 FROM json_each(?) AS wanted
-         WHERE wanted.value = json_array(p.model, p.variant))`
-    : '';
-  const pairFilterBindings = scopedPairs
-    ? [
-        JSON.stringify(
-          scopedPairs.map(pair => JSON.stringify([pair.model, variantToStorage(pair.variant)]))
-        ),
-      ]
-    : [];
+  const pairScope = pairScopeFilter(scopedPairs, 'p');
   const [{ results }, { results: measured }] = await Promise.all([
     db
       .prepare(`
@@ -131,12 +121,12 @@ export async function planPromptTransportRemeasure(
           AND source.model = p.model AND source.variant = p.variant
         ${REMEASURE_JOIN}
         WHERE ${READY_PAIR_FILTER}
-          ${pairFilter}
+          ${pairScope.filter}
           AND EXISTS (SELECT 1 FROM json_each(?) AS minimum
             WHERE minimum.key = source.case_id AND source.prompt_revision < minimum.value)
         ORDER BY p.model, p.variant
       `)
-      .bind(...pairBindings, ...pairFilterBindings, JSON.stringify(minimums))
+      .bind(...pairBindings, ...pairScope.bindings, JSON.stringify(minimums))
       .all<AffectedRow>(),
     db
       .prepare(`
@@ -148,13 +138,13 @@ export async function planPromptTransportRemeasure(
         FROM benchmark_profiles AS p
         ${REMEASURE_JOIN}
         WHERE ${READY_PAIR_FILTER}
-          ${pairFilter}
+          ${pairScope.filter}
         ORDER BY p.model, p.variant
       `)
       .bind(
         JSON.stringify(cases.map(benchCase => benchCase.id)),
         ...pairBindings,
-        ...pairFilterBindings
+        ...pairScope.bindings
       )
       .all<MeasuredRow>(),
   ]);
@@ -258,29 +248,41 @@ async function queueRemeasures(
   return results.reduce((total, result) => total + (result.meta.changes ?? 0), 0);
 }
 
+/**
+ * Pair-scope filter shared by the plan read and the cancel delete: an explicit pair list
+ * narrows to exactly those pairs, while absent means every ready pair. The optional table
+ * alias qualifies the `model` and `variant` columns of the statement being filtered.
+ */
+function pairScopeFilter(
+  scopedPairs: readonly { model: string; variant: string | null }[] | null,
+  alias?: string
+): { filter: string; bindings: string[] } {
+  if (!scopedPairs) return { filter: '', bindings: [] };
+  const prefix = alias ? `${alias}.` : '';
+  return {
+    filter: `AND (SELECT 1 FROM json_each(?) AS wanted
+         WHERE wanted.value = json_array(${prefix}model, ${prefix}variant))`,
+    bindings: [
+      JSON.stringify(
+        scopedPairs.map(pair => JSON.stringify([pair.model, variantToStorage(pair.variant)]))
+      ),
+    ],
+  };
+}
+
 async function cancelQueuedRemeasures(
   db: D1Database,
   current: { router: AutoRouter; engineIdentity: string; repetitions: number },
   scopedPairs: readonly { model: string; variant: string | null }[] | null
 ): Promise<number> {
-  const pairFilter = scopedPairs
-    ? `AND (SELECT 1 FROM json_each(?) AS wanted
-         WHERE wanted.value = json_array(model, variant))`
-    : '';
-  const pairFilterBindings = scopedPairs
-    ? [
-        JSON.stringify(
-          scopedPairs.map(pair => JSON.stringify([pair.model, variantToStorage(pair.variant)]))
-        ),
-      ]
-    : [];
+  const pairScope = pairScopeFilter(scopedPairs);
   const result = await db
     .prepare(`
       DELETE FROM profile_remeasures
       WHERE router = ? AND engine_identity = ? AND repetitions = ? AND run_id IS NULL
-        ${pairFilter}
+        ${pairScope.filter}
     `)
-    .bind(current.router, current.engineIdentity, current.repetitions, ...pairFilterBindings)
+    .bind(current.router, current.engineIdentity, current.repetitions, ...pairScope.bindings)
     .run();
   return result.meta.changes ?? 0;
 }

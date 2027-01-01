@@ -244,6 +244,15 @@ export function PrReviewScreen({ owner, repo, number }: PrReviewScreenProps) {
   const failure = pr.isError ? resolvePrReviewQueryFailure(pr.error, pr.data !== undefined) : null;
   const loadFailed = failure?.loadFailed ?? false;
   const requestLoaded = !loadFailed && pr.data !== undefined;
+  // A terminal overview read revokes what Files and Discussion read from, so
+  // show Overview immediately even before the reset effect below commits the
+  // stored tab state.
+  const activeTab: PrReviewTabId = loadFailed ? 'overview' : tab;
+  useEffect(() => {
+    if (loadFailed && tab !== 'overview') {
+      setTab('overview');
+    }
+  }, [loadFailed, tab]);
   // Files and Discussion read from the request, so a failed load leaves them
   // with nothing to show. Overview owns that failure: it renders the
   // unavailable state and its recovery, and it stays selectable, so a reader
@@ -279,10 +288,12 @@ export function PrReviewScreen({ owner, repo, number }: PrReviewScreenProps) {
     // recovery states: it opens the context picker when memberships exist
     // and sends accounts with no organization to the web organizations page.
     body = <OrganizationBoundary icon={GitPullRequest} />;
-  } else if (tab === 'overview') {
+  } else if (activeTab === 'overview') {
     body = (
       <>
-        {partialMergeReason ? <PrMergePartialSuccessBanner reason={partialMergeReason} /> : null}
+        {partialMergeReason && !loadFailed ? (
+          <PrMergePartialSuccessBanner reason={partialMergeReason} />
+        ) : null}
         <PrReviewOverview
           owner={owner}
           repo={repo}
@@ -292,7 +303,7 @@ export function PrReviewScreen({ owner, repo, number }: PrReviewScreenProps) {
         />
       </>
     );
-  } else if (tab === 'files') {
+  } else if (activeTab === 'files') {
     body = (
       <PrReviewFilesTab
         owner={owner}
@@ -372,9 +383,9 @@ export function PrReviewScreen({ owner, repo, number }: PrReviewScreenProps) {
         <View style={sideInsetStyle}>
           <View className="px-4 pb-2 pt-3">
             <PrReviewTabSelector
-              activeTab={tab}
+              activeTab={activeTab}
               onChange={setTab}
-              discussionCount={pr.data?.commentCount}
+              discussionCount={requestLoaded ? pr.data.commentCount : undefined}
               disabledTabs={tabSelectorDisabledTabs}
             />
           </View>

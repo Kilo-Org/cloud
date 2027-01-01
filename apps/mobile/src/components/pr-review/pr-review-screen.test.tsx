@@ -915,51 +915,84 @@ describe('PrReviewScreen fixed header and disabled actions', () => {
     }
   });
 
-  it('keeps the Overview tab reachable when a terminal read fails from another tab', () => {
+  it('switches to Overview when a terminal read fails from another tab', () => {
     // The reader had Files or Discussion open when a refetch turned terminal:
-    // the body still holds the cached request, so the tabs that read from it
-    // stay shut, and the Overview entry — the surface with the failure and its
-    // recovery — is the way back.
-    for (const tab of ['files', 'discussion'] as const) {
-      prQueryResult = {
-        data: {
-          title: 'Bump the dep',
-          state: 'open',
-          mergeable: true,
-          headSha: 'head-1',
-          counts: { changedFiles: 2 },
-        },
-        isLoading: false,
-        isError: true,
-        error: { data: { code: 'NOT_FOUND' } },
-        isFetching: false,
-      };
-      vi.mocked(React.useState).mockReturnValueOnce([tab, vi.fn<() => void>()]);
-      // eslint-disable-next-line new-cap
-      const element = PrReviewScreen({ owner: 'octocat', repo: 'hello', number: 7 });
-      const selector = findElement({
-        node: element,
-        type: 'PrReviewTabSelector',
-        prop: 'activeTab',
-        value: tab,
-      });
-      expect(selector?.props).toEqual(
-        expect.objectContaining({ disabledTabs: ['files', 'discussion'] })
-      );
-      // The cached request still reaches the tab body under the reader.
-      const filesBody = findElement({
-        node: element,
-        type: 'PrReviewFilesTab',
-        prop: 'headSha',
-        value: 'head-1',
-      });
-      const discussionBody = findElement({
-        node: element,
-        type: 'PrReviewDiscussionTab',
-        prop: 'owner',
-        value: 'octocat',
-      });
-      expect(tab === 'files' ? filesBody : discussionBody).not.toBeNull();
+    // the cached tab bodies must unmount immediately and the stored tab must
+    // reset so recovery does not return to the revoked tab.
+    for (const code of ['FORBIDDEN', 'NOT_FOUND', 'UNAUTHORIZED', 'PRECONDITION_FAILED'] as const) {
+      for (const tab of ['files', 'discussion'] as const) {
+        prQueryResult = {
+          data: {
+            title: 'Bump the dep',
+            state: 'open',
+            mergeable: true,
+            headSha: 'head-1',
+            counts: { changedFiles: 2 },
+            commentCount: 3,
+          },
+          isLoading: false,
+          isError: true,
+          error: { data: { code } },
+          isFetching: false,
+        };
+        const setTab = vi.fn<() => void>();
+        vi.mocked(React.useState)
+          .mockReturnValueOnce([tab, setTab])
+          .mockReturnValueOnce([false, vi.fn<() => void>()])
+          .mockReturnValueOnce(['branch-delete-failed', vi.fn<() => void>()]);
+        vi.mocked(React.useEffect).mockClear();
+        // eslint-disable-next-line new-cap
+        const element = PrReviewScreen({ owner: 'octocat', repo: 'hello', number: 7 });
+        expect(
+          findElement({
+            node: element,
+            type: 'PrReviewFilesTab',
+            prop: 'owner',
+            value: 'octocat',
+          })
+        ).toBeNull();
+        expect(
+          findElement({
+            node: element,
+            type: 'PrReviewDiscussionTab',
+            prop: 'owner',
+            value: 'octocat',
+          })
+        ).toBeNull();
+        expect(
+          findElement({
+            node: element,
+            type: 'PrMergePartialSuccessBanner',
+            prop: 'reason',
+            value: 'branch-delete-failed',
+          })
+        ).toBeNull();
+        expect(
+          findElement({
+            node: element,
+            type: 'PrReviewOverview',
+            prop: 'owner',
+            value: 'octocat',
+          })
+        ).not.toBeNull();
+        const selector = findElement({
+          node: element,
+          type: 'PrReviewTabSelector',
+          prop: 'activeTab',
+          value: 'overview',
+        });
+        expect(selector?.props).toEqual(
+          expect.objectContaining({
+            activeTab: 'overview',
+            disabledTabs: ['files', 'discussion'],
+            discussionCount: undefined,
+          })
+        );
+        for (const effect of vi.mocked(React.useEffect).mock.calls) {
+          effect[0]();
+        }
+        expect(setTab).toHaveBeenCalledWith('overview');
+      }
     }
   });
 
@@ -985,22 +1018,43 @@ describe('PrReviewScreen fixed header and disabled actions', () => {
   });
 
   it('keeps every tab reachable while a retryable read keeps the loaded request', () => {
-    prQueryResult = {
-      data: { title: 'Bump the dep', state: 'open', mergeable: true, headSha: 'head-1' },
-      isLoading: false,
-      isError: true,
-      error: { data: { code: 'BAD_GATEWAY' } },
-      isFetching: false,
-    };
-    // eslint-disable-next-line new-cap
-    const element = PrReviewScreen({ owner: 'octocat', repo: 'hello', number: 7 });
-    const selector = findElement({
-      node: element,
-      type: 'PrReviewTabSelector',
-      prop: 'activeTab',
-      value: 'overview',
-    });
-    expect(selector?.props).toEqual(expect.objectContaining({ disabledTabs: [] }));
+    for (const tab of ['files', 'discussion'] as const) {
+      prQueryResult = {
+        data: {
+          title: 'Bump the dep',
+          state: 'open',
+          mergeable: true,
+          headSha: 'head-1',
+          counts: { changedFiles: 2 },
+          commentCount: 3,
+        },
+        isLoading: false,
+        isError: true,
+        error: { data: { code: 'BAD_GATEWAY' } },
+        isFetching: false,
+      };
+      vi.mocked(React.useState).mockReturnValueOnce([tab, vi.fn<() => void>()]);
+      // eslint-disable-next-line new-cap
+      const element = PrReviewScreen({ owner: 'octocat', repo: 'hello', number: 7 });
+      const selector = findElement({
+        node: element,
+        type: 'PrReviewTabSelector',
+        prop: 'activeTab',
+        value: tab,
+      });
+      expect(selector?.props).toEqual(
+        expect.objectContaining({ activeTab: tab, disabledTabs: [], discussionCount: 3 })
+      );
+      const bodyType = tab === 'files' ? 'PrReviewFilesTab' : 'PrReviewDiscussionTab';
+      expect(
+        findElement({
+          node: element,
+          type: bodyType,
+          prop: 'owner',
+          value: 'octocat',
+        })
+      ).not.toBeNull();
+    }
   });
 
   it('disables Review and Merge at the Bitbucket organization boundary', () => {

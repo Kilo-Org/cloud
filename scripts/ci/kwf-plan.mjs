@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url';
 import { isMainModule } from '../validate.mjs';
 import { packCloudAgentParts } from './cloud-agent-plan.mjs';
 import { FULL_WEB_SHARDS, evaluateFilters, matchesFilterPattern } from './match-path-filters.mjs';
-import { DB_SUITES, EXTENSION_IDENTITIES } from './full-inventory.mjs';
+import { DB_SUITES } from './full-inventory.mjs';
 import { logicalId, packMatrix } from './pack-selected-tests.mjs';
 import { isValidCommit } from './resolve-base-sha.mjs';
 import { buildSelectedObligations, validateSelectedObligations } from './selected-obligations.mjs';
@@ -51,7 +51,7 @@ const INPUT_KEYS = new Set([
 
 const WORKSPACE_MEMBER_RE = /^[A-Za-z0-9._@/-]+$/;
 const SAFE_PATH_RE = /^[A-Za-z0-9._@()[\]/-]+$/;
-export const RELATED_WEB_SOURCE_SHARD_TOTAL = 4;
+const MAX_RELATED_WEB_SHARDS = 32;
 const WEB_TEST_FILE_RE = /\.(test|spec)\.[cm]?[jt]sx?$/i;
 const ROOT_PROJECT = 'kilocode-monorepo';
 const PNPM_STORE_ENV = 'PNPM_STORE_DIR';
@@ -73,17 +73,6 @@ export const GHA_DELEGATED_CI_OBLIGATIONS = Object.freeze([
 ]);
 
 const GHA_DELEGATED_CI_OBLIGATION_SET = new Set(GHA_DELEGATED_CI_OBLIGATIONS);
-
-// The Chrome e2e shards need a hosted Chromium/xvfb runner the native sandbox
-// does not provide. extension-ci.yml still enforces them on GHA; the native
-// plan executes only the Firefox build and extension verify obligations.
-export const GHA_DELEGATED_EXTENSION_OBLIGATIONS = Object.freeze(
-  EXTENSION_IDENTITIES.filter(identity => identity.startsWith('e2e-chrome-')).map(
-    identity => `extension/${identity}`
-  )
-);
-
-const GHA_DELEGATED_EXTENSION_OBLIGATION_SET = new Set(GHA_DELEGATED_EXTENSION_OBLIGATIONS);
 
 const TIMEOUT_SECONDS = Object.freeze({
   repoChecks: 900,
@@ -246,19 +235,26 @@ function ensureRootManifestDependencies(repoDir, filters) {
     });
   const storeDir = pnpmStoreDir();
   if (storeDir !== null) {
+    const storeArgs = ['--store-dir', storeDir];
     try {
-      run([...args, '--offline', '--store-dir', storeDir]);
+      run([...args, '--offline', ...storeArgs]);
       return;
     } catch (error) {
       if (error?.signal) throw error;
     }
+    // Offline misses delta packages; stay on the mounted store and prefer it
+    // so only missing packages hit the registry and writes stay in the upper.
+    run([...args, '--prefer-offline', ...storeArgs]);
+    return;
   }
   run(args);
 }
 
 function runAffected(repoDir, policyRoot, baseSha, full) {
   const script = resolve(policyRoot, 'scripts/affected-workspaces.mjs');
-  const args = full ? ['--full', baseSha ?? ''] : [baseSha ?? ''];
+  const args = full
+    ? ['--full', baseSha ?? '']
+    : [baseSha ?? '', '--also-omit-reader-edge', 'apps/mobile:packages/trpc'];
   const out = execFileSync(process.execPath, [script, ...args], {
     cwd: repoDir,
     encoding: 'utf8',
@@ -438,31 +434,7 @@ function selectExtension({ policyRoot, changedFiles, event, baseValid, effective
   };
 }
 
-function runProjectedAffected(repoDir, policyRoot, baseSha) {
-  const script = resolve(policyRoot, 'scripts/affected-workspaces.mjs');
-  const out = execFileSync(
-    process.execPath,
-    [script, baseSha, '--also-omit-reader-edge', 'apps/mobile:packages/trpc'],
-    {
-      cwd: repoDir,
-      encoding: 'utf8',
-      maxBuffer: 64 * 1024 * 1024,
-      stdio: ['ignore', 'pipe', 'pipe'],
-    }
-  );
-  const parsed = requireObject(JSON.parse(out), 'projected affected');
-  return requireObject(parsed.without_reader_edge, 'projected affected without_reader_edge');
-}
-
-function selectMobile({
-  policyRoot,
-  repoDir,
-  changedFiles,
-  affected,
-  baseSha,
-  event,
-  effectiveFull,
-}) {
+function selectMobile({ policyRoot, changedFiles, affected, baseSha, event, effectiveFull }) {
   if (effectiveFull) {
     return { mobile: true, lintOnly: false, trpcOnly: false, catalogs: true, forceFull: true };
   }
@@ -484,17 +456,21 @@ function selectMobile({
     (affected.packages ?? []).includes('kilo-app') ||
     (affected.test_only_packages ?? []).includes('kilo-app');
   if (!selected) return { mobile: false, lintOnly, trpcOnly: false, catalogs, forceFull: false };
-  let trpcOnly = false;
-  try {
-    const projected = runProjectedAffected(repoDir, policyRoot, baseSha);
-    const projectedSelected =
-      projected.full === true ||
-      (projected.packages ?? []).includes('kilo-app') ||
-      (projected.test_only_packages ?? []).includes('kilo-app');
-    trpcOnly = !projectedSelected;
-  } catch {
-    trpcOnly = false;
+  const projected = affected.without_reader_edge;
+  const projectedValid =
+    typeof projected === 'object' &&
+    projected !== null &&
+    !Array.isArray(projected) &&
+    typeof projected.full === 'boolean' &&
+    Array.isArray(projected.packages) &&
+    Array.isArray(projected.test_only_packages);
+  if (!projectedValid) {
+    return { mobile: true, lintOnly, trpcOnly: false, catalogs, forceFull: false };
   }
+  const trpcOnly =
+    projected.full !== true &&
+    !projected.packages.includes('kilo-app') &&
+    !projected.test_only_packages.includes('kilo-app');
   return { mobile: true, lintOnly, trpcOnly, catalogs, forceFull: false };
 }
 
@@ -602,7 +578,33 @@ function workspaceMember(input) {
     }
     if (input.heartbeatResponsible) member.heartbeatResponsible = true;
   }
+  if (input.lane !== undefined) {
+    if (input.lane !== 0 && input.lane !== 1) {
+      fail(`workspace member ${input.name} has invalid lane`);
+    }
+    member.lane = input.lane;
+  }
   return member;
+}
+
+function relatedWebShardTotal(filters) {
+  const parsed = Number.parseInt(filters?.web_test_shard_count ?? '', 10);
+  if (!Number.isInteger(parsed) || parsed < 1) return 1;
+  return Math.min(MAX_RELATED_WEB_SHARDS, parsed);
+}
+
+function relatedWebShardObligation(shard, shardTotal) {
+  return `web-test/related-shard-${shard}/${shardTotal}`;
+}
+
+function planRelatedWebShards(relatedRows, filters) {
+  const hasSourceFile = relatedRows.some(entry => !entry.isTestFile);
+  const requestedShards = hasSourceFile ? relatedWebShardTotal(filters) : 1;
+  const shardTotal = Math.max(1, Math.min(MAX_RELATED_WEB_SHARDS, requestedShards));
+  return {
+    shardTotal,
+    files: [...new Set(relatedRows.map(entry => entry.file))].sort(),
+  };
 }
 
 function buildTasksFromObligations({
@@ -613,11 +615,7 @@ function buildTasksFromObligations({
   filters,
   mobile,
 }) {
-  const rows = doc.obligations.filter(
-    row =>
-      !GHA_DELEGATED_CI_OBLIGATION_SET.has(row.id) &&
-      !GHA_DELEGATED_EXTENSION_OBLIGATION_SET.has(row.id)
-  );
+  const rows = doc.obligations.filter(row => !GHA_DELEGATED_CI_OBLIGATION_SET.has(row.id));
   const tasks = [];
   const usedKeys = new Set();
   const seenRawKeys = new Set();
@@ -685,6 +683,7 @@ function buildTasksFromObligations({
             name: member.name,
             dir: member.dir,
             ...(member.suite ? { suite: member.suite } : {}),
+            ...(member.lane !== undefined ? { lane: member.lane } : {}),
           })
         );
         addTask({
@@ -724,7 +723,8 @@ function buildTasksFromObligations({
     }
   }
 
-  // Web test obligations: full shards or related files.
+  // Web test obligations: full shards or one unioned related batch.
+  const relatedRows = [];
   for (const row of rows.filter(entry => entry.family === 'web-test')) {
     if (row.id.startsWith('web-test/shard-')) {
       const shard = Number(row.id.slice('web-test/shard-'.length));
@@ -751,28 +751,39 @@ function buildTasksFromObligations({
       if (!SAFE_PATH_RE.test(file) || file.startsWith('/') || file.split('/').includes('..')) {
         fail(`invalid web test file ${file}`);
       }
-      const isTestFile = WEB_TEST_FILE_RE.test(file) || file.includes('/__tests__/');
-      const shardTotal = isTestFile ? 1 : RELATED_WEB_SOURCE_SHARD_TOTAL;
-      for (let shard = 1; shard <= shardTotal; shard++) {
-        const obligation = shardTotal === 1 ? row.id : `${row.id}/shard-${shard}`;
-        addTask({
-          key: `ci/${obligation}`,
-          suite: 'ci',
-          profile: row.profile.lane,
-          obligations: [obligation],
-          timeoutSeconds: TIMEOUT_SECONDS.webTest,
-          input: {
-            kind: 'web-test-shard',
-            mode: 'related',
-            files: [file],
-            shard,
-            shardTotal,
-          },
-        });
-      }
+      relatedRows.push({
+        row,
+        file,
+        isTestFile: WEB_TEST_FILE_RE.test(file) || file.includes('/__tests__/'),
+      });
       continue;
     }
     fail(`unknown web-test obligation ${row.id}`);
+  }
+  if (relatedRows.length > 0) {
+    // Pure test-only changes keep a single task. Source changes fan out to
+    // the dynamic shard count from match-path-filters, unioning every related
+    // file obligation into one parallel batch.
+    const { shardTotal, files } = planRelatedWebShards(relatedRows, filters);
+    const profile = relatedRows.some(entry => entry.row.profile.lane === 'postgres')
+      ? 'postgres'
+      : relatedRows[0].row.profile.lane;
+    for (let shard = 1; shard <= shardTotal; shard++) {
+      addTask({
+        key: `ci/web-test/related-shard-${shard}/${shardTotal}`,
+        suite: 'ci',
+        profile,
+        obligations: [relatedWebShardObligation(shard, shardTotal)],
+        timeoutSeconds: TIMEOUT_SECONDS.webTest,
+        input: {
+          kind: 'web-test-shard',
+          mode: 'related',
+          files,
+          shard,
+          shardTotal,
+        },
+      });
+    }
   }
 
   // Cloud Agent parts are packed by cloud-agent-plan's own packer.
@@ -865,7 +876,9 @@ function buildTasksFromObligations({
   }
   for (const row of rows.filter(entry => entry.family === 'uts-postgres')) {
     const suite = row.id.slice('uts-postgres/'.length);
-    const profile = suite === 'migration-gate' ? 'isolated' : 'postgres';
+    // uts-postgres starts its own private PostgreSQL via ci-postgres.ts and
+    // never touches the shared sidecar POSTGRES_URL or Redis.
+    const profile = suite === 'migration-gate' ? 'isolated' : 'normal';
     addTask({
       key: `ci/${row.id}`,
       suite: 'ci',
@@ -1015,22 +1028,19 @@ function makeMobileTask(row, addTask, mobile) {
 }
 
 function makeExtensionTasks(rows, addTask) {
-  const verifyRows = rows.filter(row =>
-    ['build-firefox', 'verify'].includes(row.id.slice('extension/'.length))
-  );
-  if (verifyRows.length > 0) {
-    addTask({
-      key: 'extension-ci/extension/verify',
-      suite: 'extension-ci',
-      profile: verifyRows[0].profile.lane,
-      obligations: verifyRows.map(row => row.id),
-      timeoutSeconds: TIMEOUT_SECONDS.extension,
-      input: { kind: 'extension-verify' },
-    });
-  }
   for (const row of rows) {
     const suffix = row.id.slice('extension/'.length);
-    if (suffix === 'build-firefox' || suffix === 'verify') continue;
+    if (suffix === 'build-firefox' || suffix === 'verify') {
+      addTask({
+        key: `extension-ci/${row.id}`,
+        suite: 'extension-ci',
+        profile: row.profile.lane,
+        obligations: [row.id],
+        timeoutSeconds: TIMEOUT_SECONDS.extension,
+        input: { kind: suffix === 'verify' ? 'extension-verify' : 'extension-build-firefox' },
+      });
+      continue;
+    }
     const match = /^e2e-chrome-(\d+)\/(\d+)$/.exec(suffix);
     if (!match) fail(`unknown extension obligation ${row.id}`);
     const shard = Number(match[1]);
@@ -1123,7 +1133,6 @@ export function buildNativePlan(rawInput, options = {}) {
   });
   const mobile = selectMobile({
     policyRoot,
-    repoDir,
     changedFiles,
     affected,
     baseSha: baseSha ?? '',
@@ -1373,7 +1382,8 @@ export function validateNativePlan(plan) {
           !Number.isInteger(shardTotal) ||
           shardTotal < 1 ||
           shard < 1 ||
-          shard > shardTotal
+          shard > shardTotal ||
+          (task.input.mode === 'related' && shardTotal > MAX_RELATED_WEB_SHARDS)
         ) {
           problems.push(`task ${task.key} has invalid web-test-shard shard ${shard}/${shardTotal}`);
         }
@@ -1381,7 +1391,8 @@ export function validateNativePlan(plan) {
     }
   }
   if (edges > MAX_EDGES) problems.push(`dependency edges exceed ${MAX_EDGES}`);
-  // Coverage and dependency validation.
+  // Coverage and dependency validation: every obligation is covered by
+  // exactly one task.
   const coveredByTask = new Map();
   for (const task of plan.tasks) {
     if (typeof task !== 'object' || task === null || Array.isArray(task)) continue;

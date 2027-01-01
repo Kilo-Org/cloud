@@ -31,7 +31,7 @@ function parseTimestamp(value: unknown): number {
 
 function buildResponse(snapshot: ModelStatsSnapshot, now: number): CachedResponse {
   const activeEntries = snapshot.entries.filter(({ stat }) => stat.isActive === true);
-  const published = publishedActiveModelStats(snapshot);
+  const published = publishedActiveModelStats(snapshot, activeEntries);
   const body = encoder.encode(JSON.stringify(published));
 
   let validUntil = now + MODEL_STATS_CACHE_TTL_MS;

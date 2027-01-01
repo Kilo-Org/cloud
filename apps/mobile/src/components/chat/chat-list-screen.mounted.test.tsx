@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ChatListScreen } from '@/components/chat/chat-list-screen';
 import { RowSkeleton } from '@/components/ui/row-skeleton';
 import { i18n } from '@/i18n';
+import { announceForA11y } from '@/lib/a11y/announce';
 import type * as ChatModelOptionsModule from '@/lib/chat/use-chat-model-options';
 import { renderWithProviders } from '@/test/render-with-providers';
 import { type StoredChatBackend } from '@/lib/chat/backend-store';
@@ -466,6 +467,7 @@ describe('starting a chat from the list', () => {
     expect(state.newChat).toHaveBeenCalledWith(expect.anything(), { model: 'm1', effort: null });
     expect(state.push).toHaveBeenCalledWith('/(app)/(tabs)/(4_chat)/session-1');
     expect(state.toastError).not.toHaveBeenCalled();
+    expect(announceForA11y).not.toHaveBeenCalled();
     // A failure left on screen from an earlier attempt is moot now.
     expect(state.toastDismiss).toHaveBeenCalledWith('chat-start-failed');
   });
@@ -484,6 +486,7 @@ describe('starting a chat from the list', () => {
       duration: Infinity,
       closeButton: true,
     });
+    expect(announceForA11y).toHaveBeenCalledWith('the store is not open');
     expect(state.push).not.toHaveBeenCalled();
   });
 

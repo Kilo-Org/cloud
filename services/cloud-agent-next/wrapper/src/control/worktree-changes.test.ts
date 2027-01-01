@@ -16,15 +16,12 @@ const originalLstat = originalFsPromises.lstat as (...input: unknown[]) => Promi
 const originalOpen = originalFsPromises.open as (...input: unknown[]) => Promise<unknown>;
 const originalReadlink = originalFsPromises.readlink as (...input: unknown[]) => Promise<unknown>;
 let beforeChildOperation: (() => void) | undefined;
-let afterRealpath: ((path: string) => void) | undefined;
 let realpathCalls = 0;
 const fsPromisesModule = () => ({
   ...originalFsPromises,
   realpath: async (path: string) => {
     realpathCalls += 1;
-    const resolved = await originalRealpath(path);
-    afterRealpath?.(path);
-    return resolved;
+    return originalRealpath(path);
   },
   lstat: (...args: unknown[]) => {
     beforeChildOperation?.();
@@ -177,21 +174,46 @@ describe('scoped worktree capture', () => {
     }
   });
 
-  it('resolves canonicality once per captured untracked file state', async () => {
-    await writeFile(join(directory, 'untracked.txt'), 'untracked\n');
+  it('reuses pinned untracked parent walks and resolves canonicality once per snapshot', async () => {
+    await mkdir(join(directory, 'nested'), { recursive: true });
+    await writeFile(join(directory, 'nested', 'one.txt'), 'one\n');
+    await writeFile(join(directory, 'nested', 'two.txt'), 'two\n');
+    const originalOpenSync = fs.openSync.bind(fs);
+    let rootOpens = 0;
+    const openSpy = spyOn(fs, 'openSync').mockImplementation(((
+      path: Parameters<typeof fs.openSync>[0],
+      flags: Parameters<typeof fs.openSync>[1],
+      mode?: Parameters<typeof fs.openSync>[2]
+    ) => {
+      if (path === '/') rootOpens += 1;
+      return (originalOpenSync as (...args: unknown[]) => number)(path, flags, mode);
+    }) as typeof fs.openSync);
     realpathCalls = 0;
-    const snapshot = await collectWorktreeSnapshot(directory, { revision: 1 });
-    const record = snapshot.files.find(file => file.path === 'untracked.txt');
-    expect(record?.content).toEqual({
-      status: 'available',
-      source: 'current',
-      text: 'untracked\n',
-    });
-    expect(record?.diff).toEqual({
-      status: 'available',
-      patch: expect.stringContaining('+untracked\n'),
-    });
-    expect(realpathCalls).toBe(3);
+    try {
+      const snapshot = await collectWorktreeSnapshot(directory, { revision: 1 });
+      const summaryFiles = snapshot.summary.files.filter(file => !file.tracked);
+      const records = snapshot.files;
+      expect(summaryFiles.map(file => file.path).sort()).toEqual([
+        'nested/one.txt',
+        'nested/two.txt',
+      ]);
+      expect(records.map(file => file.path).sort()).toEqual(['nested/one.txt', 'nested/two.txt']);
+      for (const record of records) {
+        expect(record.content).toEqual({
+          status: 'available',
+          source: 'current',
+          text: record.path.endsWith('one.txt') ? 'one\n' : 'two\n',
+        });
+        expect(record.diff).toEqual({
+          status: 'available',
+          patch: expect.stringContaining(record.path.endsWith('one.txt') ? '+one\n' : '+two\n'),
+        });
+      }
+      expect(realpathCalls).toBe(1);
+      expect(rootOpens).toBe(8);
+    } finally {
+      openSpy.mockRestore();
+    }
   });
 
   it('keeps committed and uncommitted edits that cancel in a combined comparison', async () => {
@@ -313,12 +335,19 @@ describe('scoped worktree capture', () => {
       if (args.includes('ls-files')) armed = true;
       return result;
     };
-    afterRealpath = target => {
-      if (!armed || swapped || target !== repoDir) return;
-      swapped = true;
-      fs.renameSync(parentDir, movedParent);
-      fs.symlinkSync(outsideParent, parentDir);
-    };
+    const originalOpenSync = fs.openSync.bind(fs);
+    const openSpy = spyOn(fs, 'openSync').mockImplementation(((
+      path: Parameters<typeof fs.openSync>[0],
+      flags: Parameters<typeof fs.openSync>[1],
+      mode?: Parameters<typeof fs.openSync>[2]
+    ) => {
+      if (armed && !swapped && path === '/') {
+        swapped = true;
+        fs.renameSync(parentDir, movedParent);
+        fs.symlinkSync(outsideParent, parentDir);
+      }
+      return (originalOpenSync as (...args: unknown[]) => number)(path, flags, mode);
+    }) as typeof fs.openSync);
     const observed: Buffer[] = [];
     const originalRead = fs.read.bind(fs);
     const readSpy = spyOn(fs, 'read').mockImplementation(((
@@ -345,7 +374,7 @@ describe('scoped worktree capture', () => {
       const content = Buffer.concat(observed).toString('utf8');
       expect(content).not.toContain('outside secret');
     } finally {
-      afterRealpath = undefined;
+      openSpy.mockRestore();
       readSpy.mockRestore();
       await rm(outer, { recursive: true, force: true });
     }

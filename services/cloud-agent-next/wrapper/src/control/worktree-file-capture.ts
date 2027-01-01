@@ -87,6 +87,17 @@ export type PinnedDirectoryWalk = {
   parents: Array<{ path: string; stat: Stats }>;
 };
 
+export function canonicalWorktreeFileState(
+  path: string,
+  parents: PinnedDirectoryWalk['parents'],
+  stat: Stats,
+  deleted = false
+): WorktreeFileState {
+  const state: WorktreeFileState = { path, parents, stat, deleted };
+  canonicalStates.add(state);
+  return state;
+}
+
 export function openPinnedDirectoryPath(
   root: string,
   relativePath: string,

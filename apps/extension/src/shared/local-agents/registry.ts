@@ -337,6 +337,43 @@ const withLiveTabGroupState = (
   };
 };
 
+/**
+ * Clears legacy inline tab fields for live handles without a tab-group entry,
+ * so compacting a corrupt record cannot resurrect stale fields for a dropped row.
+ */
+const clearLegacyTabFields = (
+  state: LocalAgentRegistryState,
+  tabGroups: ReadonlyMap<string, LiveTabGroupEntry>
+): LocalAgentRegistryState => {
+  let changedControllers = false;
+  const controllers = state.controllers.map(controller => {
+    let changed = false;
+    const sessions = controller.sessions.map(session => {
+      if (
+        tabGroups.has(session.sessionHandle) ||
+        (session.groupId === undefined && session.tabs === undefined)
+      ) {
+        return session;
+      }
+
+      changed = true;
+      const { groupId: _groupId, tabs: _tabs, ...rest } = session;
+
+      return rest;
+    });
+
+    if (!changed) {
+      return controller;
+    }
+
+    changedControllers = true;
+
+    return replaceSessions(controller, sessions);
+  });
+
+  return changedControllers ? { ...state, controllers } : state;
+};
+
 const pruneTabGroups = (
   tabGroups: ReadonlyMap<string, LiveTabGroupEntry>,
   state: LocalAgentRegistryState
@@ -575,18 +612,27 @@ export const createLocalAgentControllerRegistry = ({
     const result = runExclusive.enqueue(async (): Promise<Value> => {
       const startGeneration = generation;
       const snapshot = await getSnapshot();
-      const { next, nextTabGroups, result: value } = await task(snapshot);
+      const { next, nextTabGroups: proposedTabGroups, result: value } = await task(snapshot);
+      const rawNextState = next ?? snapshot.state;
+      const nextTabGroups = proposedTabGroups;
+      const nextState =
+        proposedTabGroups !== undefined && !snapshot.tabGroupsAllowLegacyFallback
+          ? clearLegacyTabFields(rawNextState, proposedTabGroups)
+          : rawNextState;
 
-      if (next !== undefined || nextTabGroups !== undefined) {
+      if (nextState !== snapshot.state || nextTabGroups !== undefined) {
         try {
-          await writeState(snapshot.state, next, nextTabGroups);
+          await writeState(
+            snapshot.state,
+            nextState === snapshot.state ? undefined : nextState,
+            nextTabGroups
+          );
         } catch (error) {
           invalidate();
           throw error;
         }
 
         if (startGeneration === generation) {
-          const nextState = next ?? snapshot.state;
           const nextGroups = nextTabGroups ?? snapshot.tabGroups;
           const nextGroupsReadable =
             nextTabGroups === undefined ? snapshot.tabGroupsReadable : true;
@@ -1129,17 +1175,21 @@ export const createLocalAgentControllerRegistry = ({
           }
         }
 
-        const nextState =
+        const changedState =
           controllers.some((controller, index) => controller !== state.controllers[index]) ||
           endedChanged
             ? { ...state, controllers, endedSessions }
-            : undefined;
+            : state;
+        const nextState =
+          tabGroupsChanged && !snapshot.tabGroupsAllowLegacyFallback
+            ? clearLegacyTabFields(changedState, nextTabGroups)
+            : changedState;
 
         return {
-          ...(nextState === undefined ? {} : { next: nextState }),
+          ...(nextState === state ? {} : { next: nextState }),
           ...(tabGroupsChanged ? { nextTabGroups } : {}),
           result: tabGroupSessionsOf(
-            nextState ?? state,
+            nextState,
             tabGroupsChanged ? nextTabGroups : snapshot.tabGroups,
             tabGroupsChanged ? true : snapshot.tabGroupsAllowLegacyFallback
           ),

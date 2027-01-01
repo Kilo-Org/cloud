@@ -1716,6 +1716,92 @@ describe('canonical tab-group session storage', () => {
     );
   });
 
+  it('does not resurrect a dropped malformed entry when another entry is rewritten', async () => {
+    const storage = createMemoryStorage();
+    storage.items.set(LOCAL_AGENT_CONTROLLERS_STORAGE_KEY, {
+      controllers: [
+        {
+          connectedAt: 1000,
+          controllerId: CONTROLLER_ID,
+          sessions: [
+            {
+              ...SESSION,
+              groupId: 7,
+              openedAt: 1000,
+              sessionHandle: CONTROLLER_ID,
+              tabs: [1, 2],
+              title: 'Work',
+            },
+            {
+              ...SESSION,
+              groupId: 9,
+              openedAt: 1000,
+              sessionHandle: SECOND_CONTROLLER_ID,
+              tabs: [5],
+              title: 'Second',
+            },
+          ],
+          transport: 'native',
+        },
+      ],
+      revoked: [],
+      stopped: [],
+    });
+    storage.items.set(LOCAL_AGENT_TAB_GROUPS_STORAGE_KEY, {
+      sessions: [
+        {
+          groupId: 7,
+          sessionHandle: CONTROLLER_ID,
+          tabs: [1, 2],
+          title: 'Work',
+        },
+        { sessionHandle: SECOND_CONTROLLER_ID, tabs: 'malformed' },
+      ],
+    });
+    const { registry } = createRegistry(storage);
+    const persistence = createRegistryTabGroupPersistence(registry);
+    const expected = [
+      {
+        ended: false,
+        groupId: 8,
+        sessionHandle: CONTROLLER_ID,
+        tabs: [3],
+        title: 'Moved',
+      },
+      {
+        ended: false,
+        sessionHandle: SECOND_CONTROLLER_ID,
+        tabs: [],
+        title: 'Second',
+      },
+    ];
+
+    await expect(
+      persistence.write([
+        {
+          ended: false,
+          groupId: 8,
+          sessionHandle: CONTROLLER_ID,
+          tabs: [3],
+          title: 'Moved',
+        },
+      ])
+    ).resolves.toStrictEqual(expected);
+
+    const [controller] = await registry.listControllers();
+    expect(controller?.sessions[1]).toStrictEqual({
+      cliVersion: SESSION.cliVersion,
+      cwd: SESSION.cwd,
+      openedAt: 1000,
+      sessionHandle: SECOND_CONTROLLER_ID,
+      sessionId: SESSION.sessionId,
+      title: 'Second',
+    });
+
+    registry.invalidate();
+    await expect(persistence.read()).resolves.toStrictEqual(expected);
+  });
+
   it('treats a tab-group record without a sessions array as unreadable', async () => {
     const storage = createMemoryStorage();
     storage.items.set(LOCAL_AGENT_CONTROLLERS_STORAGE_KEY, {

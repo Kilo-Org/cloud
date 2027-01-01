@@ -66,12 +66,15 @@ const headersFrom = (config: RemoteModelConfig) =>
   );
 
 const maxDrainChars = 8192;
+const maxDrainChunks = 64;
 
 const drainStream = async (stream: () => AsyncIterable<string>): Promise<void> => {
   let drained = 0;
+  let chunks = 0;
   for await (const chunk of stream()) {
     drained += chunk.length;
-    if (drained >= maxDrainChars) {
+    chunks += 1;
+    if (drained >= maxDrainChars || chunks >= maxDrainChunks) {
       return;
     }
   }

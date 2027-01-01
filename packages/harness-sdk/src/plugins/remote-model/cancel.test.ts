@@ -152,6 +152,32 @@ it('drains stream-only non-2xx responses only up to the bounded limit and closes
   expect(closed).toBe(true);
 });
 
+it('stops draining a non-2xx stream that yields no characters', async () => {
+  let consumed = 0;
+  let closed = false;
+  const fetch: FetchLike = () =>
+    Promise.resolve(
+      statusResponse({
+        text: () => Promise.reject(new Error('text should not be read')),
+        stream: () =>
+          (async function* chunks(): AsyncIterable<string> {
+            try {
+              for (let index = 0; index < 256; index += 1) {
+                consumed += 1;
+                yield '';
+              }
+            } finally {
+              closed = true;
+            }
+          })(),
+      })
+    );
+  const result = await resultFor(configFor(fetch));
+  expect(result).toMatchObject({ failure: { reason: 'status', status: 503 } });
+  expect(consumed).toBe(64);
+  expect(closed).toBe(true);
+});
+
 it('falls back to reading text when a non-2xx response has neither cancel nor stream', async () => {
   let reads = 0;
   const fetch: FetchLike = () =>

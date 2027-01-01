@@ -11,6 +11,75 @@ import { decodeJwt } from 'jose';
 
 export type RuntimeAdmissionSource = 'user' | 'automation';
 
+export const ORGANIZATION_MEMBERSHIP_CACHE_MAX_ENTRIES = 512;
+export const ORGANIZATION_MEMBERSHIP_CACHE_TTL_MS = 15_000;
+export const ORGANIZATION_MEMBERSHIP_NEGATIVE_CACHE_TTL_MS = 5_000;
+
+type OrganizationMembershipCacheEntry = {
+  member: boolean;
+  expiresAt: number;
+};
+
+type OrganizationMembershipCacheKey = {
+  connectionString: string;
+  userId: string;
+  organizationId: string;
+};
+
+const organizationMembershipCache = new Map<string, OrganizationMembershipCacheEntry>();
+let organizationMembershipCacheGeneration = 0;
+
+function organizationMembershipCacheKey(params: OrganizationMembershipCacheKey): string {
+  const organizationId = params.organizationId.toLowerCase();
+  return `${organizationId}\0${params.userId.length}:${params.userId}\0${params.connectionString}`;
+}
+
+/**
+ * Clears resolved organization-membership decisions. A targeted invalidation removes the single
+ * matching entry; additional entries only remain until their short TTL expires. The generation
+ * guard prevents an in-flight lookup started before this call from repopulating the cache.
+ */
+export function invalidateOrganizationMembershipCache(
+  target?: OrganizationMembershipCacheKey
+): void {
+  organizationMembershipCacheGeneration += 1;
+  if (!target) {
+    organizationMembershipCache.clear();
+    return;
+  }
+  organizationMembershipCache.delete(organizationMembershipCacheKey(target));
+}
+
+function readOrganizationMembershipCache(key: string, now: number): boolean | undefined {
+  const entry = organizationMembershipCache.get(key);
+  if (!entry) return undefined;
+  if (entry.expiresAt <= now) {
+    organizationMembershipCache.delete(key);
+    return undefined;
+  }
+  organizationMembershipCache.delete(key);
+  organizationMembershipCache.set(key, entry);
+  return entry.member;
+}
+
+function writeOrganizationMembershipCache(key: string, member: boolean): void {
+  const now = Date.now();
+  if (organizationMembershipCache.size >= ORGANIZATION_MEMBERSHIP_CACHE_MAX_ENTRIES) {
+    for (const [entryKey, entry] of organizationMembershipCache) {
+      if (entry.expiresAt <= now) organizationMembershipCache.delete(entryKey);
+    }
+    while (organizationMembershipCache.size >= ORGANIZATION_MEMBERSHIP_CACHE_MAX_ENTRIES) {
+      const oldestKey = organizationMembershipCache.keys().next().value;
+      if (oldestKey === undefined) break;
+      organizationMembershipCache.delete(oldestKey);
+    }
+  }
+  const ttl = member
+    ? ORGANIZATION_MEMBERSHIP_CACHE_TTL_MS
+    : ORGANIZATION_MEMBERSHIP_NEGATIVE_CACHE_TTL_MS;
+  organizationMembershipCache.set(key, { member, expiresAt: now + ttl });
+}
+
 type LegacyCredentialClaims = {
   tokenPurpose?: string;
   internalApiUse?: boolean;
@@ -142,29 +211,40 @@ export async function validateKiloToken(
   let organizationId: string | undefined;
   if (auth.organizationId !== undefined) {
     organizationId = auth.organizationId.toLowerCase();
-    let member: boolean;
-    try {
-      const db = getWorkerDb(connectionString, {
-        connectionTimeoutMillis: 2_000,
-        query_timeout: 2_000,
-      });
-      member = await hasEffectiveOrganizationAccess(db, {
-        kiloUserId: auth.userId,
-        organizationId,
-      });
-    } catch {
-      console.error(
-        JSON.stringify({
-          event: 'organization_membership_check_failed',
-          receiver: 'cloud-agent-next',
-          stage: 'legacy_auth',
-        })
-      );
-      return {
-        success: false,
-        unavailable: true,
-        error: 'Authentication is temporarily unavailable',
-      };
+    const cacheKey = organizationMembershipCacheKey({
+      connectionString,
+      userId: auth.userId,
+      organizationId,
+    });
+    let member = readOrganizationMembershipCache(cacheKey, Date.now());
+    if (member === undefined) {
+      const generation = organizationMembershipCacheGeneration;
+      try {
+        const db = getWorkerDb(connectionString, {
+          connectionTimeoutMillis: 2_000,
+          query_timeout: 2_000,
+        });
+        member = await hasEffectiveOrganizationAccess(db, {
+          kiloUserId: auth.userId,
+          organizationId,
+        });
+      } catch {
+        console.error(
+          JSON.stringify({
+            event: 'organization_membership_check_failed',
+            receiver: 'cloud-agent-next',
+            stage: 'legacy_auth',
+          })
+        );
+        return {
+          success: false,
+          unavailable: true,
+          error: 'Authentication is temporarily unavailable',
+        };
+      }
+      if (generation === organizationMembershipCacheGeneration) {
+        writeOrganizationMembershipCache(cacheKey, member);
+      }
     }
     if (!member) {
       return { success: false, error: 'Invalid or expired token' };

@@ -52,6 +52,16 @@ const SAMPLE_TREE: BrowserAriaNode[] = [
   axNode({ backendDOMNodeId: 12, name: 'Submit', nodeId: '3', role: 'button' }),
 ];
 
+const DEFAULT_FRAME_TREE = {
+  frameTree: {
+    frame: {
+      id: 'main',
+      securityOrigin: 'https://app.example.com',
+      url: 'https://app.example.com/dashboard',
+    },
+  },
+};
+
 const createSession = ({
   attachError,
   axNodes = SAMPLE_TREE,
@@ -60,7 +70,7 @@ const createSession = ({
   consoleMessages = [],
   consoleMessagesSinceNavigation = consoleMessages,
   frameOwnerBackendNodeId = 99,
-  frameTree,
+  frameTree = DEFAULT_FRAME_TREE,
   freshFrame,
   layoutMetrics,
   layoutMetricsError = false,
@@ -146,7 +156,7 @@ const createSession = ({
       }
 
       if (method === 'Page.getFrameTree') {
-        return frameTree ?? {};
+        return frameTree;
       }
 
       if (method === 'Page.getLayoutMetrics') {

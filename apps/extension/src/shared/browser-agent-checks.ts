@@ -282,12 +282,26 @@ export const DOWNLOAD_BLOCKED_BY_BROWSER_ERROR =
 
 const DEFAULT_PORTS = { 'http:': '80', 'https:': '443' } as const;
 
+const GRANTABLE_ORIGIN_PROTOCOLS: ReadonlySet<string> = new Set(['file:', 'http:', 'https:']);
+
 const parseUrl = (url: string): URL | undefined => {
   try {
     return new URL(url);
   } catch {
     return undefined;
   }
+};
+
+// Legacy grants/tests may use a bare host literal rather than a full URL; only accept well-formed host literals, never opaque placeholders.
+const BARE_HOST_LITERAL =
+  /^(?:localhost|[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+)(?::\d{1,5})?$/iu;
+
+const parseGrantOrigin = (value: string): URL | undefined => {
+  const parsed = BARE_HOST_LITERAL.test(value) ? parseUrl(`http://${value}`) : parseUrl(value);
+
+  return parsed !== undefined && GRANTABLE_ORIGIN_PROTOCOLS.has(parsed.protocol)
+    ? parsed
+    : undefined;
 };
 
 /**
@@ -326,7 +340,7 @@ export const toBrowserOrigin = (url: string | undefined): string | undefined => 
  * localhost family and for a future `*` grant.
  */
 export const originPatternMatches = (pattern: string, value: string): boolean => {
-  if (value === 'opaque:null') {
+  if (parseGrantOrigin(value) === undefined) {
     return false;
   }
 

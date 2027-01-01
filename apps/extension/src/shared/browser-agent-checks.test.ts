@@ -274,15 +274,50 @@ describe('grant matching', () => {
     expect(originPatternMatches('*.example.com', 'example.com')).toBe(false);
   });
 
+  it('accepts well-formed bare host literals with or without a port', () => {
+    for (const value of [
+      'example.test',
+      'example.test:3000',
+      'example.com',
+      'example.com:8080',
+      '127.0.0.1:8080',
+    ]) {
+      expect(originPatternMatches('*', value)).toBe(true);
+      expect(originPatternMatches(value, value)).toBe(true);
+    }
+  });
+
   it('refuses an opaque origin even for wildcard grants', () => {
     for (const pattern of ['opaque:null', '*', 'opaque:*', '*:null']) {
       expect(originPatternMatches(pattern, 'opaque:null')).toBe(false);
     }
 
     expect(isOriginGranted([{ class: 'read', origin: '*' }], 'read', 'opaque:null')).toBe(false);
+    expect(originPatternMatches('*', 'chrome://settings')).toBe(false);
+    expect(originPatternMatches('*', 'file://')).toBe(true);
     expect(isOriginGranted([{ class: 'read', origin: '*' }], 'read', 'https://example.com')).toBe(
       true
     );
+  });
+
+  it('rejects values that do not parse as grantable origins', () => {
+    const cases = [
+      ['chrome://settings', 'chrome://settings'],
+      ['about:blank', 'about:blank'],
+      ['*', ''],
+      ['*', 'null'],
+      ['*', 'https://'],
+      ['*', 'not a valid url'],
+      ['*', 'example.com:99999'],
+      ['*', 'example.test:65536'],
+      ['*', 'server'],
+      ['*', '-example.com'],
+      ['*', 'example..com'],
+    ] as const;
+
+    for (const [pattern, value] of cases) {
+      expect(originPatternMatches(pattern, value)).toBe(false);
+    }
   });
 });
 

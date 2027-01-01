@@ -2020,9 +2020,13 @@ describe('out-of-process iframes', () => {
     });
     const scope = { readableOrigins: ['*'] };
 
-    for (const rootFrameId of [undefined, 'main']) {
-      const capture = await captureAgentAriaSnapshot(session, scope, { rootFrameId });
+    const captures = await Promise.all(
+      [undefined, 'main'].map(rootFrameId =>
+        captureAgentAriaSnapshot(session, scope, { rootFrameId })
+      )
+    );
 
+    for (const capture of captures) {
       expect(capture.text).toBe('(no accessibility nodes)');
       expect(capture.lines).toStrictEqual([]);
       expect(capture.refs).toStrictEqual([]);

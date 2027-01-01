@@ -78,7 +78,6 @@ export async function postWeb(
     return { status: 'token_failed', reason: 'threw' };
   }
   if (call.signal?.aborted) return { status: 'request_failed', reason: 'timeout' };
-  if (remainingMs() <= 0) return { status: 'request_failed', reason: 'timeout' };
   if (read.kind !== 'token') {
     return {
       status: 'token_failed',
@@ -86,6 +85,7 @@ export async function postWeb(
       ...(read.deniedReason === undefined ? {} : { deniedReason: read.deniedReason }),
     };
   }
+  if (remainingMs() <= 0) return { status: 'request_failed', reason: 'timeout' };
   const headers = new Headers(call.headers);
   if (headers.has('traceparent') || headers.has('tracestate')) {
     const explicit = parseTraceContext(headers);

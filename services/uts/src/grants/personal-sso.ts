@@ -279,7 +279,6 @@ export async function observePersonalDomainSso(
       : OBSERVE_PERSONAL_DOMAIN_SSO_TIMEOUT_MS);
   const domain = mailboxDomain(input.primaryEmail).toLowerCase();
   const now = Date.now();
-  const deadlineAt = now + timeoutMs;
 
   const cached = observeDomainCache.get(domain);
   if (cached !== undefined) {
@@ -349,14 +348,14 @@ export async function observePersonalDomainSso(
       controller.abort(error);
       timedOut.resolve(OBSERVE_TIMEOUT);
     };
-    const timer = setTimeout(triggerTimeout, Math.max(0, deadlineAt - Date.now()));
+    const timer = setTimeout(triggerTimeout, timeoutMs);
     try {
       const lookup = Promise.resolve()
         .then(() =>
           ssoAuthorityForDomain(ports.sso, domain, {
             allowCachedDomainMiss: true,
             signal: controller.signal,
-            timeoutMs: deadlineAt - Date.now(),
+            timeoutMs,
           })
         )
         .catch((error: unknown): OrgAuthority | typeof OBSERVE_TIMEOUT => {

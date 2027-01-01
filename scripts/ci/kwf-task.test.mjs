@@ -1116,13 +1116,13 @@ test('SIGTERM cancels a one-step task and repeated signals still clean the group
     }
     throw new Error(`timed out waiting for ${label}`);
   };
-  const withTimeout = (promise, timeoutMs, label) =>
-    Promise.race([
-      promise,
-      new Promise((_, reject) =>
-        setTimeout(() => reject(new Error(`timed out waiting for ${label}`)), timeoutMs)
-      ),
-    ]);
+  const withTimeout = (promise, timeoutMs, label) => {
+    let timer;
+    const timeout = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`timed out waiting for ${label}`)), timeoutMs);
+    });
+    return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+  };
   const makeFixture = (name, ignoreTerm) => {
     const workDir = join(rootDir, name);
     mkdirSync(workDir, { recursive: true });

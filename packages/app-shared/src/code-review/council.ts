@@ -1,10 +1,11 @@
 // Council (enterprise multi-specialist review) values that a client renders.
 //
 // `packages/db` keeps the zod schemas and `@kilocode/worker-utils` keeps the
-// dispatch logic, but the role list, the preset roster and the governance
-// choices are plain data that the web form and the mobile config screen both
-// paint. They live here so those two surfaces cannot drift, and the server
-// packages re-export these names instead of declaring their own copies.
+// dispatch logic, but the role list, the preset roster, the finding severity
+// scale and the governance choices are plain data that the web form and the
+// mobile config screen both paint. They live here so those surfaces cannot
+// drift, and the server packages re-export these names instead of declaring
+// their own copies.
 //
 // Values must stay in sync with the persisted `CodeReviewCouncilConfigSchema`
 // in packages/db/src/schema-types.ts.
@@ -65,6 +66,10 @@ export const COUNCIL_SPECIALIST_PRESETS: CouncilSpecialistPreset[] = [
 export const COUNCIL_MIN_SPECIALISTS = 2;
 /** The persisted specialist array's upper bound (`CodeReviewCouncilConfigSchema`). */
 export const COUNCIL_MAX_SPECIALISTS = 8;
+
+/** Finding severity scale for council findings; `critical` is the only blocking severity. */
+export const COUNCIL_FINDING_SEVERITIES = ['critical', 'warning', 'suggestion', 'nitpick'] as const;
+export type CouncilFindingSeverity = (typeof COUNCIL_FINDING_SEVERITIES)[number];
 
 // 'advisory'  — report votes/findings only; compute NO aggregate decision and NO merge gate.
 // 'unanimous' — block unless EVERY specialist votes pass (i.e. any block → block). Strict.

@@ -1,5 +1,6 @@
 import {
   CODE_REVIEW_ACTION_REQUIRED_REASONS,
+  COUNCIL_FINDING_SEVERITIES as APP_SHARED_COUNCIL_FINDING_SEVERITIES,
   COUNCIL_MAX_SPECIALISTS,
 } from '@kilocode/app-shared/code-review';
 import {
@@ -60,6 +61,8 @@ import {
   ByokPrivateProviderIdSchema,
   CodeReviewCouncilConfigSchema,
   CodeReviewCouncilResultSchema,
+  COUNCIL_FINDING_SEVERITIES,
+  CouncilFindingSeveritySchema,
   CustomLlmApiConfigSchema,
   CustomLlmDefinitionSchema,
   CustomLlmPublicIdSchema,
@@ -311,6 +314,13 @@ describe('code review terminal reasons', () => {
     for (const reason of CODE_REVIEW_ACTION_REQUIRED_REASONS) {
       expect(CODE_REVIEW_TERMINAL_REASONS.filter(value => value === reason)).toHaveLength(1);
     }
+  });
+});
+
+describe('council finding severity contract', () => {
+  it('re-exports the canonical severities by reference and keys the schema off them', () => {
+    expect(COUNCIL_FINDING_SEVERITIES).toBe(APP_SHARED_COUNCIL_FINDING_SEVERITIES);
+    expect(CouncilFindingSeveritySchema.options).toEqual([...COUNCIL_FINDING_SEVERITIES]);
   });
 });
 

@@ -45,6 +45,7 @@ import {
   isSandboxV1Workspace,
   markWorkspaceDeleted,
   type WorkspaceSpecRecord,
+  type WorkspaceSpecSnapshot,
   readWorkspaceSpec,
   requiresExactWorkspaceStop,
   workspaceIdleTimeoutMs,
@@ -505,9 +506,11 @@ async function workspaceDeletionPending(
 
 export function pruneDeletedWorkspaceStopRecords(
   storage: DurableObjectStorage,
-  db: TeardownDatabase
+  db: TeardownDatabase,
+  snapshot?: WorkspaceSpecSnapshot
 ): void {
-  const workspace = readWorkspaceSpec(db);
+  const workspace =
+    snapshot?.workspaceSpec !== undefined ? snapshot.workspaceSpec.value : readWorkspaceSpec(db);
   if (!requiresExactWorkspaceStop(workspace) || workspace.desiredState !== 'deleted') return;
   storage.transactionSync(() => {
     let remaining = WORKSPACE_STOP_PRUNE_BATCH_SIZE;
@@ -524,9 +527,11 @@ export function pruneDeletedWorkspaceStopRecords(
 export async function workspaceDeletionRetryAt(
   storage: DurableObjectStorage,
   db: TeardownDatabase,
-  owners: TeardownOwners
+  owners: TeardownOwners,
+  snapshot?: WorkspaceSpecSnapshot
 ): Promise<number | null> {
-  const workspace = readWorkspaceSpec(db);
+  const workspace =
+    snapshot?.workspaceSpec !== undefined ? snapshot.workspaceSpec.value : readWorkspaceSpec(db);
   if (workspace?.desiredState !== 'deleted') return null;
   const hasStopRecords =
     requiresExactWorkspaceStop(workspace) &&

@@ -1,6 +1,6 @@
-import type { RouteRecord } from './routes.js';
+import type { RouteRenewalInput } from './routes.js';
 
-type RenewalRoute = Pick<RouteRecord, 'sessionId' | 'state' | 'grant'>;
+type RenewalRoute = RouteRenewalInput;
 
 /**
  * Retry times are keyed by the grant's scope, so the members of a shared worktree

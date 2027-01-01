@@ -20,14 +20,14 @@ import {
 import { readAllocationState, upsertAllocationState } from './allocation-store.js';
 import { runCreate, type LaunchOwners } from './launch.js';
 import { revokeStaleWorkspaceScmGrant, type WorkspaceScm } from './workspace-scm.js';
-import type { AllocationCommit, Platform } from './platform.js';
+import type { AllocationCommit, DispatchOptions, Platform } from './platform.js';
 import {
   renewProviderLease,
   runProviderStop,
   type ProviderLeaseOwners,
   type ProviderRuntimeOwners,
 } from './provider-runtime.js';
-import { listRoutes, pendingRouteDeadlineAt } from './routes.js';
+import { invalidateSnapshotRoutes, pendingRouteDeadlineAt, snapshotRoutes } from './routes.js';
 import { resetRuntimeContract } from './runtime-contract.js';
 import { resetRuntimeIdentity } from './runtime-identity.js';
 import { markRuntimeProxyOriginAllocation } from './runtime-proxy-origin-gate.js';
@@ -44,13 +44,14 @@ import {
   workspaceSnapshotRouteEligible,
 } from './workspace-snapshot.js';
 import {
+  invalidateSnapshotWorkspaceSpec,
   isSandboxV1Workspace,
   markWorkspacePrepareFailed,
   markWorkspaceStopped,
   readWorkspaceSpec,
   requiresExactWorkspaceStop,
   requiresSandboxV1,
-  workspaceMutable,
+  snapshotWorkspaceSpec,
   workspacePrepareDeadlineAt,
 } from './workspace-spec.js';
 import { startWorkspaceStop, workspaceIdleDue, workspaceReconnectAt } from './workspace-stop.js';
@@ -179,10 +180,14 @@ export async function applyAllocationEvent(
   db: AllocationDatabase,
   owners: AllocationEventOwners,
   event: AllocationEvent,
-  commit?: AllocationCommit
+  commit?: AllocationCommit,
+  options?: DispatchOptions
 ): Promise<AllocationState> {
+  const snapshot = options?.snapshot;
   const previous = await owners.allocation.read();
-  const workspaceSpec = readWorkspaceSpec(db);
+  const workspaceSpec = snapshotWorkspaceSpec(db, snapshot, readWorkspaceSpec);
+  const sandboxV1 = isSandboxV1Workspace(workspaceSpec);
+  const mutable = workspaceSpec?.desiredState !== 'deleted';
   const requireStopConfirmation = requiresExactWorkspaceStop(workspaceSpec);
   const timers = { ...platform.timers(), requireStopConfirmation };
   const factoryStop =
@@ -245,7 +250,7 @@ export async function applyAllocationEvent(
   ) {
     event = { ...event, confirmed: false };
   }
-  if (isSandboxV1Workspace(workspaceSpec)) {
+  if (sandboxV1) {
     if (factoryStop?.grantDenied && event.type === 'ensure') return previous;
     if (
       factoryStop?.forceAt != null &&
@@ -256,14 +261,14 @@ export async function applyAllocationEvent(
     )
       return previous;
     if (
-      !workspaceMutable(db) &&
+      !mutable &&
       (event.type === 'ensure' ||
         (previous.kind === 'creating' && (event.type === 'tick' || event.type === 'create-failed')))
     )
       return previous;
     if (event.type === 'ensure' && previous.unconfirmedProviderRef !== null) return previous;
     timers.idleMs = owners.workspace.idleTimeoutMs(previous);
-    if (event.type === 'tick' && workspaceMutable(db)) {
+    if (event.type === 'tick' && mutable) {
       const tick = workspaceTick({
         state: previous,
         at: event.at,
@@ -362,13 +367,13 @@ export async function applyAllocationEvent(
       (explicitFreshStop ||
         (factoryStop?.allocationId === event.allocationId &&
           factoryStop.forceAt !== null &&
-          workspaceMutable(db)));
+          mutable));
     if (
       retry?.allocationId === event.allocationId &&
       factoryStop?.forceAt == null &&
       !factoryStop?.grantDenied &&
       !explicitFreshStop &&
-      workspaceMutable(db)
+      mutable
     ) {
       const demandUntil = Math.max(
         factoryPrepareDeadline ?? 0,
@@ -383,18 +388,17 @@ export async function applyAllocationEvent(
   }
   if (
     (owners.provider.adapter().environmentSnapshots !== undefined ||
-      (requiresSandboxV1(db) && owners.provider.adapter().workspaceSnapshots !== undefined)) &&
+      (sandboxV1 && owners.provider.adapter().workspaceSnapshots !== undefined)) &&
     (event.type === 'ensure' || event.type === 'tick')
   ) {
-    const routes = await listRoutes(db);
-    const owner = snapshotOwner(db, platform.sandboxId, routes);
-    const workspace = readWorkspaceSpec(db);
-    const specOwned = isSandboxV1Workspace(workspace);
+    const routes = await snapshotRoutes(db, snapshot);
+    const owner = snapshotOwner(db, platform.sandboxId, routes, workspaceSpec);
+    const specOwned = sandboxV1;
     const skip =
       owner === null || specOwned
         ? 'missing_descriptor'
         : workspaceSnapshotRestoreSkip(db, owner, routes, route =>
-            workspaceSnapshotRouteEligible(platform, db, owners, route)
+            workspaceSnapshotRouteEligible(platform, db, owners, route, workspaceSpec)
           );
     const workspaceTail =
       owner !== null &&
@@ -402,7 +406,7 @@ export async function applyAllocationEvent(
         (skip === 'missing_descriptor' &&
           readWorkspaceSnapshotRaw(db, owner.workspaceId) !== undefined));
     const environmentRequired = specOwned
-      ? (workspace?.spec.environmentSetupCommandCount ?? 0) > 0
+      ? (workspaceSpec?.spec.environmentSetupCommandCount ?? 0) > 0
       : routes.some(
           route => route.state === 'preparing' && (route.spec.environmentSetupCommandCount ?? 0) > 0
         );
@@ -411,7 +415,7 @@ export async function applyAllocationEvent(
     }
   }
   const { state, effects, stopReason, routeFailure } = reduceAllocation(previous, event, timers);
-  if (requiresSandboxV1(db) && previous.kind === 'stopped' && state.kind === 'creating')
+  if (sandboxV1 && previous.kind === 'stopped' && state.kind === 'creating')
     owners.lease.scheduleFirstCheck(event.at);
   if (state.kind !== 'connected' || state.connectionId !== previous.connectionId)
     owners.snapshots.abortCapture();
@@ -435,9 +439,15 @@ export async function applyAllocationEvent(
     event.type === 'stop-result' &&
     previous.allocationId !== null &&
     recordFactoryAllocationStop(storage.kv, previous.allocationId, event.providerFenced);
-  if (commit === undefined) await owners.allocation.commit(state, previous);
-  else await owners.allocation.commit(state, previous, commit);
+  if (commit !== undefined) {
+    // The commit hook may write anything; re-read before reusing the snapshot.
+    invalidateSnapshotWorkspaceSpec(snapshot);
+    invalidateSnapshotRoutes(snapshot);
+    await owners.allocation.commit(state, previous, commit);
+  } else await owners.allocation.commit(state, previous);
   if (cancelFactoryRetry) {
+    invalidateSnapshotWorkspaceSpec(snapshot);
+    invalidateSnapshotRoutes(snapshot);
     markWorkspaceStopped(db);
     dropWorkspaceScmGrant(platform, db, 'prepare_failed');
     await owners.routes.failPreparing('sandbox_stopped', 'explicit_stop');
@@ -520,10 +530,12 @@ export async function applyAllocationEvent(
       unconfirmedProviderRef: state.unconfirmedProviderRef !== null,
     });
   }
-  await platform.reschedule(state);
+  if (options?.suppressReschedule !== true) await platform.reschedule(state);
   // Fail the routes before the stopped sweep: a failed route has no attempt
   // time left, so nothing else retries a create that just spent its budget.
   if (routeFailure !== undefined) {
+    invalidateSnapshotWorkspaceSpec(snapshot);
+    invalidateSnapshotRoutes(snapshot);
     if (
       requireStopConfirmation &&
       routeFailure === 'sandbox_create_failed' &&
@@ -565,6 +577,20 @@ export async function applyAllocationEvent(
           ? 'runtime_startup_failed'
           : 'create_exhausted'
     );
+  }
+  const effectsMayWrite =
+    routeFailure !== undefined ||
+    previous.kind !== state.kind ||
+    previous.allocationId !== state.allocationId ||
+    previous.connectionId !== state.connectionId ||
+    previous.wrapperId !== state.wrapperId ||
+    event.type === 'hello-accepted' ||
+    event.type === 'startup-failed' ||
+    event.type === 'stop-requested' ||
+    event.type === 'stop-result';
+  if (effectsMayWrite) {
+    invalidateSnapshotWorkspaceSpec(snapshot);
+    invalidateSnapshotRoutes(snapshot);
   }
   await owners.routes.applyEffects(previous, state, event, stopReason);
   for (const effect of effects) {

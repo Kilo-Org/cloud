@@ -30,17 +30,21 @@ import { nextAllocationAlarmAt, type AllocationState } from './allocation.js';
 import {
   earliestPreparingRouteDeadlineAt,
   expireOverdueRoutes,
-  listRoutes,
+  invalidateSnapshotRoutes,
+  listRouteAdmissionStates,
+  listRouteRenewalInputs,
   notifyExpiredRoutes,
   notifyWorkspacePreparationSettledRoutes,
   routeRetryAllowed,
   settledWorkspaceRoutes,
+  snapshotRoutes,
   throwNotificationFailures,
   type RouteContext,
   type RouteRecord,
+  type RouteRenewalInput,
 } from './routes.js';
 import type { WorkspaceProcesses } from './workspace-processes.js';
-import type { Platform } from './platform.js';
+import type { AlarmReadSnapshot, Platform } from './platform.js';
 import { type WorkspaceLeaseState } from './workspace-lease.js';
 import {
   factoryWorkspaceStopAt,
@@ -59,11 +63,14 @@ import {
   type ArtifactOwners,
 } from './workspace-artifacts.js';
 import {
+  invalidateSnapshotWorkspaceSpec,
   isSandboxV1Workspace,
   readWorkspaceSpec,
+  snapshotWorkspaceSpec,
   workspacePrepareDeadlineAt,
   requiresSandboxV1,
   workspaceMutable,
+  type WorkspaceSpecRecord,
 } from './workspace-spec.js';
 import {
   expireWorkspacePrepareGrant,
@@ -145,7 +152,7 @@ export type SandboxAlarmOwners = TeardownOwners &
       /** Renews the route grants that are due; call it off the serial queue. */
       renewDue(state: AllocationState): Promise<void>;
       /** When the next route grant renewal or renewal retry is due, or null. */
-      nextRenewalAt(routes: readonly RouteRecord[]): number | null;
+      nextRenewalAt(routes: readonly RouteRenewalInput[]): number | null;
       /** When the ready runtime's credential refresh is due to run again, or null. */
       readyRetryAt(state: AllocationState): number | null;
       /** Starts the ready runtime's credential refresh when one is due. */
@@ -182,7 +189,7 @@ export async function runSandboxAlarm(
   try {
     let renewalDue = false;
     if (!obligationBackedOff(backoff, SANDBOX_ALARM_OBLIGATIONS.renewRouteGrants)) {
-      const renewalAt = owners.credentials.nextRenewalAt(await listRoutes(db));
+      const renewalAt = owners.credentials.nextRenewalAt(await listRouteRenewalInputs(db));
       renewalDue = renewalAt !== null && renewalAt <= Date.now();
     }
     const initial = await owners.allocation.read();
@@ -229,6 +236,8 @@ export async function runSandboxAlarm(
     let expiredRoutes: RouteRecord[] | null = null;
     let expiredContext: RouteContext | null = null;
     const maintenance = platform.enqueue(async () => {
+      const reads: AlarmReadSnapshot = {};
+      let armState: AllocationState | undefined;
       try {
         await runAlarmObligation(
           platform,
@@ -242,13 +251,42 @@ export async function runSandboxAlarm(
           SANDBOX_ALARM_OBLIGATIONS.redispatchWorkspaceStops,
           async () => owners.sessions.redispatchStops()
         );
-        let state = await owners.allocation.read();
+        let state: AllocationState = await owners.allocation.read();
+        armState = state;
+        const updateState = (next: AllocationState): AllocationState => {
+          state = next;
+          armState = next;
+          return next;
+        };
+        const dispatchInPass = async (
+          event: Parameters<Platform['dispatch']>[0]
+        ): Promise<AllocationState> => {
+          try {
+            const next = await platform.dispatch(event, undefined, {
+              suppressReschedule: true,
+              snapshot: reads,
+            });
+            return updateState(next);
+          } catch (error) {
+            invalidateSnapshotWorkspaceSpec(reads);
+            invalidateSnapshotRoutes(reads);
+            updateState(await owners.allocation.read().catch(() => state));
+            throw error;
+          }
+        };
         await runAlarmObligation(
           platform,
           backoff,
           SANDBOX_ALARM_OBLIGATIONS.factoryStop,
           async () => {
-            state = await forceFactoryWorkspaceStop(platform, db, owners, state);
+            try {
+              updateState(await forceFactoryWorkspaceStop(platform, db, owners, state, reads));
+            } catch (error) {
+              invalidateSnapshotWorkspaceSpec(reads);
+              invalidateSnapshotRoutes(reads);
+              updateState(await owners.allocation.read().catch(() => state));
+              throw error;
+            }
           }
         );
         await runAlarmObligation(
@@ -256,14 +294,21 @@ export async function runSandboxAlarm(
           backoff,
           SANDBOX_ALARM_OBLIGATIONS.workspaceLeaseStop,
           async () => {
-            state = await forceWorkspaceLeaseStop(platform, db, owners, state);
+            try {
+              updateState(await forceWorkspaceLeaseStop(platform, db, owners, state, reads));
+            } catch (error) {
+              invalidateSnapshotWorkspaceSpec(reads);
+              invalidateSnapshotRoutes(reads);
+              updateState(await owners.allocation.read().catch(() => state));
+              throw error;
+            }
           }
         );
         await runAlarmObligation(
           platform,
           backoff,
           SANDBOX_ALARM_OBLIGATIONS.workspaceDeletion,
-          () => pruneDeletedWorkspaceStopRecords(storage, db)
+          () => pruneDeletedWorkspaceStopRecords(storage, db, reads)
         );
         await runAlarmObligation(
           platform,
@@ -281,12 +326,11 @@ export async function runSandboxAlarm(
               deadline = await providerDeadline(owners.provider.adapter(), state);
             }
             if (deadline !== undefined && Date.now() >= deadline.at) {
-              await platform.dispatch({
+              await dispatchInPass({
                 type: 'provider-failed',
                 at: Date.now(),
                 reason: deadline.reason,
               });
-              state = await owners.allocation.read();
             }
           }
         );
@@ -300,7 +344,7 @@ export async function runSandboxAlarm(
               providerSupports(owners.provider.kind(), 'meteredBilling')
                 ? await storedNativeBillingAdmissionDeadlineAt(
                     storage,
-                    await listRoutes(db),
+                    await listRouteAdmissionStates(db),
                     state.allocationId
                   )
                 : undefined;
@@ -309,8 +353,17 @@ export async function runSandboxAlarm(
               Date.now() >= admissionDeadline &&
               state.allocationId !== null
             ) {
-              await owners.routes.failCreationNow(state.allocationId, false, 'billing_unavailable');
-              state = await owners.allocation.read();
+              try {
+                await owners.routes.failCreationNow(
+                  state.allocationId,
+                  false,
+                  'billing_unavailable'
+                );
+              } finally {
+                invalidateSnapshotWorkspaceSpec(reads);
+                invalidateSnapshotRoutes(reads);
+                updateState(await owners.allocation.read().catch(() => state));
+              }
             }
           }
         );
@@ -320,7 +373,7 @@ export async function runSandboxAlarm(
           SANDBOX_ALARM_OBLIGATIONS.expiredRoutes,
           async () => {
             const ctx = owners.routes.context(state);
-            const expired = await expireOverdueRoutes(ctx);
+            const expired = await expireOverdueRoutes(ctx, reads);
             if (expired.length > 0) {
               expiredRoutes = expired;
               expiredContext = ctx;
@@ -337,12 +390,11 @@ export async function runSandboxAlarm(
               !owners.launch.busy() &&
               (await routeRetryAllowed(owners.routes.context(state)))
             ) {
-              await platform.dispatch({
+              await dispatchInPass({
                 type: 'ensure',
                 at: Date.now(),
                 allocationId: crypto.randomUUID(),
               });
-              state = await owners.allocation.read();
             }
           }
         );
@@ -363,13 +415,19 @@ export async function runSandboxAlarm(
                 state.firstConnectDeadlineAt !== null &&
                 Date.now() >= state.firstConnectDeadlineAt
               )
-                restoreFailed = await failPendingWorkspaceRestore(
-                  platform,
-                  db,
-                  owners,
-                  state,
-                  'transient'
-                );
+                try {
+                  restoreFailed = await failPendingWorkspaceRestore(
+                    platform,
+                    db,
+                    owners,
+                    state,
+                    'transient'
+                  );
+                } finally {
+                  invalidateSnapshotWorkspaceSpec(reads);
+                  invalidateSnapshotRoutes(reads);
+                  updateState(await owners.allocation.read().catch(() => state));
+                }
               backoff.delete(SANDBOX_ALARM_OBLIGATIONS.workspaceRestoreDeadline);
             } catch (error) {
               restoreCheckFailed = true;
@@ -393,13 +451,12 @@ export async function runSandboxAlarm(
             backoff,
             SANDBOX_ALARM_OBLIGATIONS.allocationTick,
             async () => {
-              await platform.dispatch({
+              const retryAllowed = await routeRetryAllowed(owners.routes.context(state));
+              await dispatchInPass({
                 type: 'tick',
                 at: Date.now(),
                 nextAllocationId: crypto.randomUUID(),
-                retryAllowed: await routeRetryAllowed(
-                  owners.routes.context(await owners.allocation.read())
-                ),
+                retryAllowed,
               });
             }
           );
@@ -409,21 +466,20 @@ export async function runSandboxAlarm(
           backoff,
           SANDBOX_ALARM_OBLIGATIONS.readyRuntimeRefresh,
           async () => {
-            owners.credentials.refreshReadyRuntime(await owners.allocation.read());
+            owners.credentials.refreshReadyRuntime(state);
           }
         );
         await runAlarmObligation(
           platform,
           backoff,
           SANDBOX_ALARM_OBLIGATIONS.workspacePrepareDeadline,
-          async () => reconcileWorkspacePrepareDeadline(platform, db, owners)
+          async () => reconcileWorkspacePrepareDeadline(platform, db, owners, reads)
         );
         await runAlarmObligation(
           platform,
           backoff,
           SANDBOX_ALARM_OBLIGATIONS.workspaceProcessSignals,
-          async () =>
-            owners.processes.reconcileWorkspaceProcessSignals(await owners.allocation.read())
+          async () => owners.processes.reconcileWorkspaceProcessSignals(state)
         );
         await runAlarmObligation(
           platform,
@@ -442,8 +498,9 @@ export async function runSandboxAlarm(
               db,
               owners,
               backoff,
-              await owners.allocation.read(),
-              prefetchedDeadline
+              armState ?? (await owners.allocation.read()),
+              prefetchedDeadline,
+              reads
             );
           }
         }
@@ -587,7 +644,17 @@ export async function armSandboxAlarmOnColdStart(
   state: AllocationState
 ): Promise<void> {
   // Nothing has failed yet: a cold start runs once, in the constructor of a new instance.
-  const maintenanceAt = await maintenanceAlarmAt(platform, storage, db, owners, state, new Map());
+  const maintenanceAt = await maintenanceAlarmAt(
+    platform,
+    storage,
+    db,
+    owners,
+    state,
+    new Map(),
+    Date.now(),
+    undefined,
+    {}
+  );
   const existing = await storage.getAlarm();
   const at = firstAlarmAt(maintenanceAt, owners.status.alarmAt());
   const previous = storage.kv.get<number | null>(MAINTENANCE_ALARM_AT_KEY);
@@ -624,13 +691,17 @@ function allocationAlarmAt(
   platform: Platform,
   db: AlarmDatabase,
   owners: SandboxAlarmOwners,
-  state: AllocationState
+  state: AllocationState,
+  workspaceSpec?: WorkspaceSpecRecord | null
 ): number | null {
   const factoryStopAt = factoryWorkspaceStopAt(owners, state);
   if (factoryStopAt !== null) return null;
   const leaseStopAt = workspaceLeaseStopAt(owners, state);
   if (leaseStopAt !== null) return null;
-  const workspaceOwned = requiresSandboxV1(db) && workspaceMutable(db);
+  const workspaceOwned =
+    workspaceSpec !== undefined
+      ? isSandboxV1Workspace(workspaceSpec) && workspaceSpec?.desiredState !== 'deleted'
+      : requiresSandboxV1(db) && workspaceMutable(db);
   if (workspaceOwned && owners.provider.durable() && state.kind === 'disconnected') {
     const reconnectAt = workspaceReconnectAt(platform, owners, state);
     const reconnectAlarmAt =
@@ -673,13 +744,15 @@ async function alarmCandidates(
   db: AlarmDatabase,
   owners: SandboxAlarmOwners,
   state: AllocationState,
-  prefetchedDeadline?: PrefetchedProviderDeadline
+  prefetchedDeadline?: PrefetchedProviderDeadline,
+  snapshot?: AlarmReadSnapshot
 ): Promise<AlarmCandidate<SandboxAlarmObligation>[]> {
   // The one alarm is the earliest of the allocation timers and the route
   // preparation deadlines, so a hung wrapper's route cannot outlive its
   // preparation attempt.
-  const allocationAt = allocationAlarmAt(platform, db, owners, state);
-  const routes = await listRoutes(db);
+  const workspaceSpec = snapshotWorkspaceSpec(db, snapshot, readWorkspaceSpec);
+  const allocationAt = allocationAlarmAt(platform, db, owners, state, workspaceSpec);
+  const routes = await snapshotRoutes(db, snapshot);
   const deadline =
     prefetchedDeadline !== undefined && providerDeadlineStillCurrent(prefetchedDeadline, state)
       ? prefetchedDeadline.outcome.ok
@@ -701,8 +774,7 @@ async function alarmCandidates(
       ? Date.now() + platform.timers().providerCreateRetryMs
       : null;
   const disk = readWorkspaceSnapshotAllocation(db);
-  const snapshotRoutes = disk === undefined ? [] : liveWorkspaceRoutes(routes);
-  const workspaceSpec = readWorkspaceSpec(db);
+  const snapshotRouteList = disk === undefined ? [] : liveWorkspaceRoutes(routes);
   const workspaceOwned = isSandboxV1Workspace(workspaceSpec);
   const snapshotSocket = owners.wrapper.bound(state);
   let snapshotAt: number | null = null;
@@ -719,12 +791,12 @@ async function alarmCandidates(
   else if (disk.allocationId !== state.allocationId) snapshotReason = 'allocation_mismatch';
   else if (disk.idleConnectionId !== state.connectionId)
     snapshotReason = 'idle_connection_mismatch';
-  else if (snapshotRoutes.length === 0 && !workspaceOwned) snapshotReason = 'no_routes';
-  else if (snapshotRoutes.some(route => route.state !== 'ready'))
+  else if (snapshotRouteList.length === 0 && !workspaceOwned) snapshotReason = 'no_routes';
+  else if (snapshotRouteList.some(route => route.state !== 'ready'))
     snapshotReason = 'route_not_ready';
   else if (
-    !workspaceSnapshotRoutesEligible(snapshotRoutes, route =>
-      workspaceSnapshotRouteEligible(platform, db, owners, route)
+    !workspaceSnapshotRoutesEligible(snapshotRouteList, route =>
+      workspaceSnapshotRouteEligible(platform, db, owners, route, workspaceSpec)
     )
   )
     snapshotReason = 'route_ineligible';
@@ -807,7 +879,7 @@ async function alarmCandidates(
     },
     {
       obligations: [SANDBOX_ALARM_OBLIGATIONS.workspaceDeletion],
-      at: await workspaceDeletionRetryAt(storage, db, owners),
+      at: await workspaceDeletionRetryAt(storage, db, owners, snapshot),
     },
     {
       obligations: [SANDBOX_ALARM_OBLIGATIONS.retainedWorkspaceDeletion],
@@ -864,10 +936,11 @@ async function maintenanceAlarmAt(
   state: AllocationState,
   backoff: SandboxAlarmBackoff,
   now = Date.now(),
-  prefetchedDeadline?: PrefetchedProviderDeadline
+  prefetchedDeadline?: PrefetchedProviderDeadline,
+  snapshot?: AlarmReadSnapshot
 ): Promise<number | null> {
   return nextAlarmAfterFailure(
-    await alarmCandidates(platform, storage, db, owners, state, prefetchedDeadline),
+    await alarmCandidates(platform, storage, db, owners, state, prefetchedDeadline, snapshot),
     backoff,
     now
   );
@@ -881,7 +954,8 @@ export async function armSandboxAlarm(
   owners: SandboxAlarmOwners,
   backoff: SandboxAlarmBackoff,
   state: AllocationState,
-  prefetchedDeadline?: PrefetchedProviderDeadline
+  prefetchedDeadline?: PrefetchedProviderDeadline,
+  snapshot?: AlarmReadSnapshot
 ): Promise<void> {
   const now = Date.now();
   pruneExpiredBackoff(backoff, now);
@@ -893,7 +967,8 @@ export async function armSandboxAlarm(
     state,
     backoff,
     now,
-    prefetchedDeadline
+    prefetchedDeadline,
+    snapshot ?? {}
   );
   const target = firstAlarmAt(maintenanceAt, owners.status.alarmAt());
   // The runtime clamps a scheduled past instant to now. Clamp the computed

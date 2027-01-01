@@ -643,8 +643,8 @@ export class SandboxControlV2 extends DurableObject<Env> {
       timers: () => this.sandboxTimers(),
       waitUntil: work => this.ctx.waitUntil(work),
       enqueue: task => this.enqueue(task),
-      dispatch: (event, commit) =>
-        commit === undefined
+      dispatch: (event, commit, options) =>
+        commit === undefined && options === undefined
           ? applyAllocationEvent(this.platform, this.ctx.storage, this.db, this.allOwners, event)
           : applyAllocationEvent(
               this.platform,
@@ -652,7 +652,8 @@ export class SandboxControlV2 extends DurableObject<Env> {
               this.db,
               this.allOwners,
               event,
-              commit
+              commit,
+              options
             ),
       reschedule: async state =>
         armSandboxAlarm(

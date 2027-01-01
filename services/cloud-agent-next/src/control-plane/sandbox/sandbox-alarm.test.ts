@@ -1,12 +1,19 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { initialAllocationState, type AllocationState } from './allocation.js';
 import {
+  expireOverdueRoutes,
   failExpiredRoutes,
+  listRoutes,
   notifyWorkspacePreparationSettled,
   type RouteContext,
 } from './routes.js';
+import { applyAllocationEvent } from './allocation-events.js';
 import { armSandboxAlarm, runSandboxAlarm, type SandboxAlarmBackoff } from './sandbox-alarm.js';
-import { routes as routesTable, workspaceDiskAllocation } from './sqlite-schema.js';
+import {
+  routes as routesTable,
+  workspaceDiskAllocation,
+  workspaceSpec as workspaceSpecTable,
+} from './sqlite-schema.js';
 import { CONTROL_PLANE_TIMERS } from '../../shared/control-plane-timers.js';
 import { SANDBOX_ALARM_OBLIGATIONS } from '../alarm-failure-backoff.js';
 
@@ -40,17 +47,32 @@ function conditionValue(condition: unknown): string | undefined {
 
 type RouteRow = Record<string, unknown>;
 
-function fakeDb(initialRows: RouteRow[] = [], diskAllocation?: RouteRow) {
+function fakeDb(
+  initialRows: RouteRow[] = [],
+  diskAllocation?: RouteRow,
+  workspaceSpecRow?: RouteRow
+) {
   const rows = [...initialRows];
   let routeSelects = 0;
-  const selectQuery = (table: unknown, condition?: unknown) => {
+  let fullRouteHydrations = 0;
+  let workspaceSpecSelects = 0;
+  let fullWorkspaceSpecHydrations = 0;
+  const selectQuery = (table: unknown, selection?: unknown, condition?: unknown) => {
     const selected = () => {
+      if (table === workspaceSpecTable) {
+        workspaceSpecSelects += 1;
+        if (selection === undefined) fullWorkspaceSpecHydrations += 1;
+        if (workspaceSpecRow === undefined) return [];
+        const id = condition === undefined ? undefined : conditionValue(condition);
+        return id === undefined || id === workspaceSpecRow.id ? [workspaceSpecRow] : [];
+      }
       if (table === workspaceDiskAllocation) {
         return diskAllocation === undefined ? [] : [{ id: 'current', data: diskAllocation }];
       }
       if (table !== routesTable) return [];
       if (condition === undefined) {
         routeSelects += 1;
+        if (selection === undefined) fullRouteHydrations += rows.length;
         return rows;
       }
       const id = conditionValue(condition);
@@ -58,7 +80,7 @@ function fakeDb(initialRows: RouteRow[] = [], diskAllocation?: RouteRow) {
     };
     const query = {
       where(next: unknown) {
-        return selectQuery(table, next);
+        return selectQuery(table, selection, next);
       },
       get: () => selected()[0],
       all: () => selected(),
@@ -68,8 +90,8 @@ function fakeDb(initialRows: RouteRow[] = [], diskAllocation?: RouteRow) {
   };
   const db = {
     $client: {},
-    select: () => ({
-      from: (table: unknown) => selectQuery(table),
+    select: (selection?: unknown) => ({
+      from: (table: unknown) => selectQuery(table, selection),
     }),
     insert: (table: unknown) => ({
       values: (row: RouteRow) => ({
@@ -83,14 +105,39 @@ function fakeDb(initialRows: RouteRow[] = [], diskAllocation?: RouteRow) {
         }),
       }),
     }),
+    update: (table: unknown) => ({
+      set: (values: RouteRow) => ({
+        where: () => ({
+          run: () => {
+            if (table === workspaceSpecTable && workspaceSpecRow !== undefined)
+              Object.assign(workspaceSpecRow, values);
+          },
+        }),
+      }),
+    }),
+    delete: () => ({
+      where: () => ({
+        run: () => {},
+      }),
+    }),
     transaction: (fn: (tx: unknown) => void) => fn(db),
     transactionSync: (fn: () => void) => fn(),
   };
   return {
     db: db as never,
     rows,
+    workspaceSpecRow,
     get routeSelects() {
       return routeSelects;
+    },
+    get fullRouteHydrations() {
+      return fullRouteHydrations;
+    },
+    get workspaceSpecSelects() {
+      return workspaceSpecSelects;
+    },
+    get fullWorkspaceSpecHydrations() {
+      return fullWorkspaceSpecHydrations;
     },
   };
 }
@@ -98,7 +145,8 @@ function fakeDb(initialRows: RouteRow[] = [], diskAllocation?: RouteRow) {
 function alarmHarness(
   stateOverrides: Partial<AllocationState> = {},
   routeRows: RouteRow[] = [],
-  diskAllocation?: RouteRow
+  diskAllocation?: RouteRow,
+  workspaceSpecRow?: RouteRow
 ) {
   const state: AllocationState = {
     ...initialAllocationState(),
@@ -161,11 +209,11 @@ function alarmHarness(
     reschedule: vi.fn(async () => {}),
     armBy: vi.fn(async () => {}),
   };
-  const fake = fakeDb(routeRows, diskAllocation);
+  const fake = fakeDb(routeRows, diskAllocation, workspaceSpecRow);
   const db = fake.db;
   const adapter: Record<string, unknown> = {};
   const owners = {
-    allocation: { read: vi.fn(async () => state) },
+    allocation: { read: vi.fn(async () => state), commit: vi.fn(async () => {}) },
     provider: {
       adapter: () => adapter,
       durable: () => true,
@@ -187,16 +235,17 @@ function alarmHarness(
       claimOwner: async () => {},
     },
     lease: {
-      nextCheckAt: () => null,
-      scheduleFirstCheck: () => null,
+      nextCheckAt: (): number | null => null,
+      scheduleFirstCheck: (): number | null => null,
       admit: vi.fn(async () => ({ ok: true as const })),
       readBillingAdmission: () => undefined,
       recordBillingAdmission: vi.fn(),
     },
     stop: {
-      inFlight: () => false,
+      inFlight: (): boolean => false,
       factory: () => undefined,
       lease: () => undefined,
+      reconnectRetry: () => undefined,
       setFactory: vi.fn(),
       setLease: vi.fn(),
     },
@@ -250,6 +299,8 @@ function alarmHarness(
           announceRestart: () => {},
         }) as RouteContext,
       failCreationNow: vi.fn(async () => {}),
+      failPreparing: vi.fn(async () => {}),
+      applyEffects: vi.fn(async () => {}),
     },
     wakeup: { earlyCapture: () => false, snapshotIdleMs: () => 60_000 },
   };
@@ -267,6 +318,18 @@ function alarmHarness(
     },
     get routeSelects() {
       return fake.routeSelects;
+    },
+    get fullRouteHydrations() {
+      return fake.fullRouteHydrations;
+    },
+    get workspaceSpecSelects() {
+      return fake.workspaceSpecSelects;
+    },
+    get fullWorkspaceSpecHydrations() {
+      return fake.fullWorkspaceSpecHydrations;
+    },
+    get workspaceSpecRow() {
+      return fake.workspaceSpecRow;
     },
     get queueDepth() {
       return queueDepth;
@@ -307,6 +370,46 @@ function routeRow(sessionId: string, attemptDeadlineAt: number): RouteRow {
     failure_subtype: null,
     billing_failure: null,
     updated_at: 1,
+  };
+}
+
+function workspaceSpecRow(overrides: RouteRow = {}): RouteRow {
+  const spec = {
+    mode: 'blank',
+    directory: '/workspace',
+    owner: { userId: 'user-1', orgId: null },
+    provider: 'kilo-managed',
+    providerBinding: null,
+    allocation: 'cloudflare-containers-standard-3',
+    payer: { type: 'user', id: 'user-1' },
+    placement: {},
+    repositories: [],
+    environment: null,
+    environmentSetupCommandCount: 0,
+    environmentId: null,
+    profileId: null,
+    label: null,
+    idleTimeoutMs: null,
+  };
+  return {
+    id: 'current',
+    workspace_id: 'worktree_00000000-0000-4000-8000-000000000001',
+    contract: 'sandbox_v1',
+    harness: 'kilo2',
+    origin: null,
+    idle_timeout_ms: null,
+    spec_json: JSON.stringify(spec),
+    prepare_spec_json: null,
+    spec_revision: 1,
+    desired_state: 'ready',
+    allocation_generation: 'gen-1',
+    prepare_attempt: 0,
+    prepare_deadline_at: null,
+    ready_generation: 'gen-1',
+    setup_executed_generation: null,
+    last_error: null,
+    updated_at: 1,
+    ...overrides,
   };
 }
 
@@ -965,5 +1068,194 @@ describe('sandbox alarm route snapshot', () => {
       expect.arrayContaining([expect.objectContaining({ sessionId: 'workspace_route' })])
     );
     expect(h.storage.setAlarm).toHaveBeenCalledWith(routeDeadline);
+  });
+});
+
+describe('sandbox alarm maintenance pass work and invalidation', () => {
+  it('suppresses alarm-originated dispatch re-arming and threads dispatch state', async () => {
+    const now = Date.now();
+    const h = alarmHarness({
+      kind: 'connected',
+      allocationId: 'alloc-1',
+      connectionId: 'conn-1',
+      providerRef: 'provider-ref-1',
+      lastActivityAt: now,
+      lastFrameAt: now,
+    });
+    h.owners.lease.nextCheckAt = () => now + 60_000;
+    const reschedule = vi.fn(async () => {});
+    h.platform.reschedule = reschedule as never;
+    const dispatches: Array<{ event: unknown; options?: { suppressReschedule?: boolean } }> = [];
+    h.platform.dispatch = vi.fn(
+      async (event: unknown, _commit?: unknown, options?: { suppressReschedule?: boolean }) => {
+        dispatches.push({ event, options });
+        if (options?.suppressReschedule !== true) await reschedule();
+        return h.state;
+      }
+    ) as never;
+    h.owners.allocation.read.mockClear();
+
+    await runAlarm(h);
+    await Promise.all(h.pending);
+
+    expect(reschedule).not.toHaveBeenCalled();
+    expect(dispatches.length).toBeGreaterThan(0);
+    expect(dispatches.every(entry => entry.options?.suppressReschedule === true)).toBe(true);
+    expect(h.owners.allocation.read).toHaveBeenCalledTimes(3);
+    expect(h.storage.setAlarm).toHaveBeenCalledTimes(1);
+  });
+
+  it('re-arms ordinary dispatches while suppressing an explicit alarm dispatch', async () => {
+    const h = alarmHarness();
+    const event = {
+      type: 'socket-closed',
+      at: Date.now(),
+      allocationId: 'other',
+      connectionId: 'other',
+      origin: 'peer',
+    } as const;
+
+    await applyAllocationEvent(
+      h.platform as never,
+      h.storage as never,
+      h.db,
+      h.owners as never,
+      event
+    );
+    expect(h.platform.reschedule).toHaveBeenCalledTimes(1);
+
+    h.platform.reschedule.mockClear();
+    await applyAllocationEvent(
+      h.platform as never,
+      h.storage as never,
+      h.db,
+      h.owners as never,
+      event,
+      undefined,
+      { suppressReschedule: true }
+    );
+    expect(h.platform.reschedule).not.toHaveBeenCalled();
+  });
+
+  it('re-reads a workspace spec changed during the pass instead of reusing a stale snapshot', async () => {
+    const now = Date.now();
+    const spec = workspaceSpecRow({
+      desired_state: 'preparing',
+      allocation_generation: 'gen-1',
+      prepare_attempt: 1,
+      prepare_deadline_at: now - 1_000,
+    });
+    const h = alarmHarness(
+      {
+        kind: 'connected',
+        allocationId: 'alloc-1',
+        connectionId: 'conn-1',
+        providerRef: 'provider-ref-1',
+        lastActivityAt: now,
+        lastFrameAt: now,
+      },
+      [],
+      undefined,
+      spec
+    );
+    h.owners.lease.nextCheckAt = () => now + 60_000;
+
+    await runAlarm(h);
+    await Promise.all(h.pending);
+
+    expect(h.workspaceSpecRow?.desired_state).toBe('stopped');
+    expect(h.workspaceSpecRow?.prepare_deadline_at).toBeNull();
+    expect(h.storage.setAlarm).toHaveBeenCalledTimes(1);
+    expect(h.storage.setAlarm.mock.calls[0]?.[0]).toBeGreaterThan(now);
+  });
+
+  it('hydrates routes and validates the workspace spec once across an unchanged full pass', async () => {
+    const now = Date.now();
+    const diskAllocation = {
+      allocationId: 'alloc-1',
+      runtimeIdentity: 'runtime-1',
+      idleConnectionId: 'conn-1',
+      owner: {
+        sandboxId: 'sbx-alarm-test',
+        workspaceId: 'worktree_00000000-0000-4000-8000-000000000001',
+        directory: '/workspace',
+        userId: 'user-1',
+      },
+      lastMutationAt: now,
+    };
+    const h = alarmHarness(
+      {
+        kind: 'connected',
+        allocationId: 'alloc-1',
+        connectionId: 'conn-1',
+        providerRef: 'provider-ref-1',
+        lastActivityAt: now,
+        lastFrameAt: now,
+      },
+      [
+        { ...routeRow('workspace_route_1', now + 30_000), state: 'ready' },
+        { ...routeRow('workspace_route_2', now + 30_000), state: 'ready' },
+        { ...routeRow('workspace_route_3', now + 30_000), state: 'ready' },
+      ],
+      diskAllocation,
+      workspaceSpecRow()
+    );
+    h.adapter.workspaceSnapshots = { capture: vi.fn(async () => ({ status: 'failed' })) };
+    h.owners.stop.inFlight = () => true;
+    h.owners.lease.nextCheckAt = () => now + 60_000;
+    h.owners.allocation.commit = vi.fn(async () => {});
+    h.owners.routes.applyEffects = vi.fn(async () => {});
+    h.owners.routes.failPreparing = vi.fn(async () => {});
+    h.platform.dispatch = vi.fn(
+      async (
+        event: Parameters<typeof applyAllocationEvent>[4],
+        commit?: Parameters<typeof applyAllocationEvent>[5],
+        options?: Parameters<typeof applyAllocationEvent>[6]
+      ) =>
+        applyAllocationEvent(
+          h.platform as never,
+          h.storage as never,
+          h.db,
+          h.owners as never,
+          event,
+          commit,
+          options
+        )
+    ) as never;
+
+    await runAlarm(h);
+    await Promise.all(h.pending);
+
+    expect(h.fullRouteHydrations).toBeLessThanOrEqual(3);
+    expect(h.fullWorkspaceSpecHydrations).toBeLessThanOrEqual(3);
+    expect(h.storage.setAlarm).toHaveBeenCalledTimes(1);
+  });
+
+  it('invalidates a route snapshot before persisting an expired route', async () => {
+    const now = Date.now();
+    const h = alarmHarness({}, [routeRow('workspace_expired', now - 1_000)]);
+    const snapshot = { routes: await listRoutes(h.db) };
+
+    const expired = await expireOverdueRoutes(h.owners.routes.context(), snapshot);
+
+    expect(expired.map(route => route.sessionId)).toEqual(['workspace_expired']);
+    expect(snapshot.routes).toBeUndefined();
+    expect(h.rows[0]?.state).toBe('failed');
+  });
+
+  it('uses the updated route set after expiring overdue routes in a full pass', async () => {
+    const now = Date.now();
+    const freshDeadline = now + 30_000;
+    const h = alarmHarness({}, [
+      routeRow('workspace_expired', now - 1_000),
+      routeRow('workspace_fresh', freshDeadline),
+    ]);
+    h.owners.credentials.nextRenewalAt.mockReturnValue(now + 60_000);
+
+    await runAlarm(h);
+    await Promise.all(h.pending);
+
+    expect(h.rows.find(row => row.session_id === 'workspace_expired')?.state).toBe('failed');
+    expect(h.storage.setAlarm).toHaveBeenCalledWith(freshDeadline);
   });
 });

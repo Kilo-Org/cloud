@@ -1,5 +1,20 @@
 import type { Env } from '../../types.js';
 import type { AllocationEvent, AllocationState, SandboxTimers } from './allocation.js';
+import type { RouteSnapshot } from './routes.js';
+import type { WorkspaceSpecSnapshot } from './workspace-spec.js';
+
+/** Cached workspace spec and hydrated routes for one serialized maintenance pass. */
+export type AlarmReadSnapshot = RouteSnapshot & WorkspaceSpecSnapshot;
+
+export type DispatchOptions = {
+  /**
+   * Skip the alarm re-arm an allocation dispatch normally performs. Used when the caller re-arms
+   * once after its serialized pass completes.
+   */
+  suppressReschedule?: boolean;
+  /** Serialized read cache shared with the dispatch, invalidated on possible writes. */
+  snapshot?: AlarmReadSnapshot;
+};
 
 /**
  * A hook that runs inside the transaction that writes the allocation row. It must be synchronous:
@@ -27,7 +42,11 @@ export type Platform = {
    * must be synchronous. It is skipped when the event leaves the allocation
    * unchanged, such as a refused `ensure` or a holding `tick`.
    */
-  dispatch(event: AllocationEvent, commit?: AllocationCommit): Promise<AllocationState>;
+  dispatch(
+    event: AllocationEvent,
+    commit?: AllocationCommit,
+    options?: DispatchOptions
+  ): Promise<AllocationState>;
 
   /**
    * "One of my deadlines changed." Rearms the alarm from the stored allocation, so write the

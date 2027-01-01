@@ -89,6 +89,7 @@ import {
   type RouteDatabase,
   type RouteGrantIssue,
   type RouteRecord,
+  type RouteRenewalInput,
 } from './routes.js';
 import type { Platform } from './platform.js';
 import { type Allocation } from './allocation-events.js';
@@ -2613,7 +2614,7 @@ export function createCredentials(
     scheduleRetry: (connectionId: string) => cred.readyRetry.schedule(connectionId),
     renewDue: (state: AllocationState) =>
       renewDueRouteGrants(wire.platform(), storage, db, cred, wire.owners(), state),
-    nextRenewalAt: (routes: readonly RouteRecord[]) =>
+    nextRenewalAt: (routes: readonly RouteRenewalInput[]) =>
       nextCredentialRenewalAt(
         routes,
         wire.platform().timers().credentialGrantReissueBelowMs,

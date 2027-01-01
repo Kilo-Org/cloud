@@ -28,6 +28,7 @@ import type { StoredProviderPin } from './provider-adapters.js';
 import { listRoutes, type RouteDatabase, type RouteRecord } from './routes.js';
 import { workspaceDiskAllocation, workspaceDiskSnapshots } from './sqlite-schema.js';
 import {
+  isSandboxV1Workspace,
   readWorkspaceSpec,
   requiresSandboxV1,
   type WorkspaceSpecDatabase,
@@ -648,12 +649,11 @@ export function workspaceSnapshotOwner(
 export function snapshotOwner(
   db: WorkspaceSpecDatabase,
   sandboxId: string,
-  routes: RouteRecord[]
+  routes: RouteRecord[],
+  workspaceSpec?: WorkspaceSpecRecord | null
 ): WorkspaceSnapshotIdentity | null {
-  return (
-    workspaceSpecSnapshotOwner(sandboxId, readWorkspaceSpec(db)) ??
-    workspaceSnapshotOwner(sandboxId, routes)
-  );
+  const record = workspaceSpec !== undefined ? workspaceSpec : readWorkspaceSpec(db);
+  return workspaceSpecSnapshotOwner(sandboxId, record) ?? workspaceSnapshotOwner(sandboxId, routes);
 }
 
 /**
@@ -1068,7 +1068,8 @@ export function workspaceSnapshotRouteEligible(
   platform: Platform,
   db: WorkspaceSpecDatabase,
   owners: Pick<CaptureOwners, 'provider'>,
-  route: RouteRecord
+  route: RouteRecord,
+  workspaceSpec?: WorkspaceSpecRecord | null
 ): boolean {
   const result = (reason: string) => {
     logControlDiagnostic(
@@ -1086,13 +1087,15 @@ export function workspaceSnapshotRouteEligible(
     );
     return reason === 'eligible';
   };
-  if (readWorkspaceSpec(db)?.spec.repositoryPolicy === 'isolated-read-only')
+  const record = workspaceSpec !== undefined ? workspaceSpec : readWorkspaceSpec(db);
+  if (record?.spec.repositoryPolicy === 'isolated-read-only')
     return result('fresh_allocation_only');
   if (owners.provider.adapter().workspaceSnapshots === undefined)
     return result('unsupported_provider');
   // A sandbox_v1 workspace owns its snapshot identity through its persisted
   // spec, so eligibility does not depend on a chat route's credentials.
-  if (requiresSandboxV1(db)) return result('eligible');
+  if (workspaceSpec !== undefined ? isSandboxV1Workspace(record) : requiresSandboxV1(db))
+    return result('eligible');
   if (route.credentialSource === null) return result('missing_credentials');
   if (sandboxIdlePolicyForOrigins([route.credentialSource.createdOnPlatform]) !== 'interactive')
     return result('non_interactive');

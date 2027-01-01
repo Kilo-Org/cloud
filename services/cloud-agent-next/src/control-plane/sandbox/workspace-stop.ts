@@ -18,9 +18,9 @@ import {
   factoryAllocationNeverDispatched,
   hasFactoryAllocationStopped,
 } from './factory-allocation-evidence.js';
-import type { Platform } from './platform.js';
+import type { AlarmReadSnapshot, Platform } from './platform.js';
 import type { StoredProviderPin } from './provider-adapters.js';
-import { listRoutes } from './routes.js';
+import { invalidateSnapshotRoutes, listRoutes } from './routes.js';
 import type { WorkspaceProcesses } from './workspace-processes.js';
 import {
   abandonSandboxProcesses,
@@ -40,10 +40,12 @@ import {
   type WorkspaceSnapshotIdentity,
 } from './workspace-snapshot.js';
 import {
+  invalidateSnapshotWorkspaceSpec,
   markWorkspaceStopped,
   isSandboxV1Workspace,
   type WorkspaceSpecRecord,
   readWorkspaceSpec,
+  snapshotWorkspaceSpec,
   workspaceMutable,
 } from './workspace-spec.js';
 
@@ -361,13 +363,14 @@ export async function forceWorkspaceLeaseStop(
   platform: Platform,
   db: StopDatabase,
   owners: StopOwners,
-  state: AllocationState
+  state: AllocationState,
+  snapshot?: AlarmReadSnapshot
 ): Promise<AllocationState> {
   const stop = owners.stop.lease();
   if (!stop) return state;
   const at = workspaceLeaseStopAt(owners, state);
   if (at === null || at > Date.now()) return state;
-  const workspace = readWorkspaceSpec(db);
+  const workspace = snapshotWorkspaceSpec(db, snapshot, readWorkspaceSpec);
   if (!isSandboxV1Workspace(workspace) || workspace?.spec.factoryGrantId !== undefined) {
     owners.stop.setLease(null);
     return state;
@@ -377,9 +380,15 @@ export async function forceWorkspaceLeaseStop(
     return state;
   }
   owners.snapshots.abortCapture();
-  if (workspaceMutable(db)) await commitWorkspaceStop(platform, db, owners);
-  else
-    await platform.dispatch({ type: 'stop-requested', at: Date.now(), reason: 'sandbox_stopped' });
+  if (snapshot !== undefined ? workspace?.desiredState !== 'deleted' : workspaceMutable(db)) {
+    const committed = await commitWorkspaceStop(platform, db, owners, undefined, snapshot);
+    if (committed !== undefined) return committed;
+  } else
+    await platform.dispatch(
+      { type: 'stop-requested', at: Date.now(), reason: 'sandbox_stopped' },
+      undefined,
+      snapshot === undefined ? undefined : { snapshot, suppressReschedule: true }
+    );
   return owners.allocation.read();
 }
 
@@ -388,10 +397,11 @@ export async function forceFactoryWorkspaceStop(
   platform: Platform,
   db: StopDatabase,
   owners: StopOwners,
-  state: AllocationState
+  state: AllocationState,
+  snapshot?: AlarmReadSnapshot
 ): Promise<AllocationState> {
   const at = factoryWorkspaceStopAt(owners, state);
-  const workspace = readWorkspaceSpec(db);
+  const workspace = snapshotWorkspaceSpec(db, snapshot, readWorkspaceSpec);
   const stop = owners.stop.factory();
   if (
     at === null ||
@@ -407,9 +417,15 @@ export async function forceFactoryWorkspaceStop(
     return state;
   }
   owners.snapshots.abortCapture();
-  if (workspaceMutable(db)) await commitWorkspaceStop(platform, db, owners);
-  else
-    await platform.dispatch({ type: 'stop-requested', at: Date.now(), reason: 'sandbox_stopped' });
+  if (snapshot !== undefined ? workspace?.desiredState !== 'deleted' : workspaceMutable(db)) {
+    const committed = await commitWorkspaceStop(platform, db, owners, undefined, snapshot);
+    if (committed !== undefined) return committed;
+  } else
+    await platform.dispatch(
+      { type: 'stop-requested', at: Date.now(), reason: 'sandbox_stopped' },
+      undefined,
+      snapshot === undefined ? undefined : { snapshot, suppressReschedule: true }
+    );
   return owners.allocation.read();
 }
 
@@ -599,18 +615,32 @@ async function commitWorkspaceStop(
   platform: Platform,
   db: StopDatabase,
   owners: StopOwners,
-  retainedDisk?: WorkspaceStop['retainedDisk']
-): Promise<void> {
+  retainedDisk?: WorkspaceStop['retainedDisk'],
+  snapshot?: AlarmReadSnapshot
+): Promise<AllocationState | undefined> {
   const at = Date.now();
   let abandoned: string[] = [];
-  await platform.dispatch({ type: 'stop-requested', at, reason: 'sandbox_stopped' }, () => {
+  const commit = (): void => {
     abandoned = abandonSandboxProcesses(db);
     markWorkspaceStopped(db);
     owners.stop.setReconnectRetry(null);
     owners.stop.bumpEpochSync(at, retainedDisk);
-  });
+  };
+  let next: AllocationState | undefined;
+  try {
+    next = await (snapshot === undefined
+      ? platform.dispatch({ type: 'stop-requested', at, reason: 'sandbox_stopped' }, commit)
+      : platform.dispatch({ type: 'stop-requested', at, reason: 'sandbox_stopped' }, commit, {
+          snapshot,
+          suppressReschedule: true,
+        }));
+  } finally {
+    invalidateSnapshotWorkspaceSpec(snapshot);
+    invalidateSnapshotRoutes(snapshot);
+  }
   // Only after the allocation row commit succeeded may in-flight `exec` waiters settle.
   owners.processes.settleProcesses(abandoned);
+  return next;
 }
 
 async function quiesceWorkspaceLeaseStop(
@@ -962,7 +992,9 @@ async function captureAndStopWorkspace(
           },
           enqueue: operation => platform.enqueue(operation),
           eligible: route => workspaceSnapshotRouteEligible(platform, db, owners, route),
-          stored: () => commitWorkspaceStop(platform, db, owners),
+          stored: async () => {
+            await commitWorkspaceStop(platform, db, owners);
+          },
           read: current,
         })) === 'stored'
       );

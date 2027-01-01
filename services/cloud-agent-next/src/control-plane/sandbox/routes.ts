@@ -305,6 +305,67 @@ export async function listRoutes(db: RouteDatabase): Promise<RouteRecord[]> {
   return rows.map(row => routeFromRow(db, row, grants));
 }
 
+/** A cached hydrated route list for one serialized unit of work; undefined means not read yet. */
+export type RouteSnapshot = {
+  routes?: RouteRecord[];
+};
+
+export async function snapshotRoutes(
+  db: RouteDatabase,
+  snapshot?: RouteSnapshot
+): Promise<RouteRecord[]> {
+  if (snapshot === undefined) return listRoutes(db);
+  if (snapshot.routes === undefined) snapshot.routes = await listRoutes(db);
+  return snapshot.routes;
+}
+
+export function invalidateSnapshotRoutes(snapshot?: RouteSnapshot): void {
+  if (snapshot !== undefined) snapshot.routes = undefined;
+}
+
+export type RouteRenewalInput = Pick<RouteRecord, 'sessionId' | 'state' | 'grant'>;
+
+/**
+ * Route state and grants for a renewal deadline check, without parsing each route's spec,
+ * credentials or environment.
+ */
+export async function listRouteRenewalInputs(db: RouteDatabase): Promise<RouteRenewalInput[]> {
+  const rows = await db
+    .select({
+      sessionId: routesTable.session_id,
+      state: routesTable.state,
+      grant: routesTable.grant,
+    })
+    .from(routesTable);
+  const grants = readScopeGrantsByIds(
+    db,
+    rows.flatMap(row => (row.grant === null ? [] : [row.grant]))
+  );
+  return rows.map(row => {
+    const raw = row as typeof row & { session_id?: string };
+    const sessionId = row.sessionId ?? raw.session_id ?? '';
+    const grant = row.grant ?? null;
+    return {
+      sessionId,
+      state: parseRouteState(row.state),
+      grant: grant === null ? null : (grants.get(grant) ?? null),
+    };
+  });
+}
+
+export type RouteAdmissionState = Pick<RouteRecord, 'state' | 'attemptId'>;
+
+/** Preparing-attempt identity for the native billing admission deadline, unparsed. */
+export async function listRouteAdmissionStates(db: RouteDatabase): Promise<RouteAdmissionState[]> {
+  const rows = await db
+    .select({ state: routesTable.state, attemptId: routesTable.attempt_id })
+    .from(routesTable);
+  return rows.map(row => {
+    const raw = row as typeof row & { attempt_id?: string };
+    return { state: parseRouteState(row.state), attemptId: row.attemptId ?? raw.attempt_id ?? '' };
+  });
+}
+
 export async function listRouteSessionIds(db: RouteDatabase): Promise<string[]> {
   const rows = await db.select({ sessionId: routesTable.session_id }).from(routesTable);
   return rows.map(row => row.sessionId);
@@ -884,14 +945,43 @@ export async function failReadyRoutesForScope(
 
 export type RouteNotificationOutcome = PromiseSettledResult<unknown>;
 
+type RouteDeadlineCandidate = Pick<RouteRecord, 'sessionId' | 'state' | 'attemptDeadlineAt'>;
+
+async function listRouteDeadlineCandidates(db: RouteDatabase): Promise<RouteDeadlineCandidate[]> {
+  const rows = await db
+    .select({
+      sessionId: routesTable.session_id,
+      state: routesTable.state,
+      attemptDeadlineAt: routesTable.attempt_deadline_at,
+    })
+    .from(routesTable);
+  return rows.map(row => {
+    const raw = row as typeof row & {
+      session_id?: string;
+      attempt_deadline_at?: number | null;
+    };
+    return {
+      sessionId: row.sessionId ?? raw.session_id ?? '',
+      state: parseRouteState(row.state),
+      attemptDeadlineAt: row.attemptDeadlineAt ?? raw.attempt_deadline_at ?? 0,
+    };
+  });
+}
+
 /** Serialized state changes for routes whose preparation attempt deadline has passed. */
-export async function expireOverdueRoutes(ctx: RouteContext): Promise<RouteRecord[]> {
+export async function expireOverdueRoutes(
+  ctx: RouteContext,
+  snapshot?: RouteSnapshot
+): Promise<RouteRecord[]> {
   const now = ctx.now();
   const expired: RouteRecord[] = [];
-  for (const candidate of await listRoutes(ctx.db)) {
+  const candidates =
+    snapshot?.routes !== undefined ? snapshot.routes : await listRouteDeadlineCandidates(ctx.db);
+  for (const candidate of candidates) {
     if (candidate.state !== 'preparing' || candidate.attemptDeadlineAt > now) continue;
     const route = await readRoute(ctx.db, candidate.sessionId);
     if (route?.state !== 'preparing' || route.attemptDeadlineAt > now) continue;
+    invalidateSnapshotRoutes(snapshot);
     writeRoute(ctx.db, { ...route, state: 'failed', reason: 'preparation_timeout' });
     ctx.releasePreparation(route.sessionId);
     logControlDiagnostic('route_failed', {

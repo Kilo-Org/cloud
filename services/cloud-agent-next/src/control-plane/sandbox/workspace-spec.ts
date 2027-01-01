@@ -225,6 +225,25 @@ export function readWorkspaceSpec(db: WorkspaceSpecDatabase): WorkspaceSpecRecor
   return row === undefined ? null : toRecord(row);
 }
 
+/** A cached workspace spec for one serialized unit of work; undefined means not read yet. */
+export type WorkspaceSpecSnapshot = {
+  workspaceSpec?: { value: WorkspaceSpecRecord | null };
+};
+
+export function snapshotWorkspaceSpec(
+  db: WorkspaceSpecDatabase,
+  snapshot?: WorkspaceSpecSnapshot,
+  read: (db: WorkspaceSpecDatabase) => WorkspaceSpecRecord | null = readWorkspaceSpec
+): WorkspaceSpecRecord | null {
+  if (snapshot === undefined) return read(db);
+  if (snapshot.workspaceSpec === undefined) snapshot.workspaceSpec = { value: read(db) };
+  return snapshot.workspaceSpec.value;
+}
+
+export function invalidateSnapshotWorkspaceSpec(snapshot?: WorkspaceSpecSnapshot): void {
+  if (snapshot !== undefined) snapshot.workspaceSpec = undefined;
+}
+
 export type WorkspaceSpecState = Pick<
   WorkspaceSpecRecord,
   'contract' | 'desiredState' | 'allocationGeneration'

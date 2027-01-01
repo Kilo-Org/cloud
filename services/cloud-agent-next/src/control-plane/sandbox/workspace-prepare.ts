@@ -40,18 +40,20 @@ import {
   validateWorkspaceGitUrls,
   workspaceGitUrls,
 } from './prepare-spec.js';
-import type { Platform } from './platform.js';
+import type { AlarmReadSnapshot, Platform } from './platform.js';
 import type { createWorkspaceStopState } from './workspace-stop.js';
 import {
   beginWorkspacePrepare,
   completeWorkspacePrepare,
   failWorkspacePrepare,
   hasWorkspaceLayers,
+  invalidateSnapshotWorkspaceSpec,
   isSandboxV1Workspace,
   readWorkspaceSpec,
   readWorkspaceSpecState,
   recordWorkspacePrepareSpec,
   requireLiveWorkspace,
+  snapshotWorkspaceSpec,
   workspacePrepareDeadlineAt,
   type WorkspaceSpecRecord,
 } from './workspace-spec.js';
@@ -926,12 +928,14 @@ function failPrepareAttempt(
 export function reconcileWorkspacePrepareDeadline(
   platform: Platform,
   db: PrepareDatabase,
-  owners: Pick<PrepareOwners, 'prepare'>
+  owners: Pick<PrepareOwners, 'prepare'>,
+  snapshot?: AlarmReadSnapshot
 ): void {
-  const workspace = readWorkspaceSpec(db);
+  const workspace = snapshotWorkspaceSpec(db, snapshot, readWorkspaceSpec);
   const deadline = workspacePrepareDeadlineAt(workspace);
   if (deadline === null || workspace === null || Date.now() < deadline) return;
   if (owners.prepare.dispatching(workspace.prepareAttempt)) return;
+  invalidateSnapshotWorkspaceSpec(snapshot);
   failPrepareAttempt(platform, db, {
     attempt: workspace.prepareAttempt,
     allocationGeneration: workspace.allocationGeneration ?? '',

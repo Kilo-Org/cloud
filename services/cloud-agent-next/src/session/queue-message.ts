@@ -454,7 +454,17 @@ async function runPromptPreflightWave(
   procedure: string
 ): Promise<ContinuationPreflightReads> {
   const prefetched = ctx.prefetchedMetadata;
-  assertPrefetchedMetadataIdentity(prefetched, ctx.userId, input.cloudAgentSessionId);
+  const botOutcome = (ctx.botAuthorization ?? Promise.resolve()).then(
+    () => ({ ok: true as const }),
+    (error: unknown) => ({ ok: false as const, error })
+  );
+  try {
+    assertPrefetchedMetadataIdentity(prefetched, ctx.userId, input.cloudAgentSessionId);
+  } catch (error) {
+    const bot = await botOutcome;
+    if (!bot.ok) throw bot.error;
+    throw error;
+  }
   const [metadataResult, statusResult, botResult] = await Promise.allSettled([
     preflightSessionRuntime({
       env: ctx.env,
@@ -466,7 +476,9 @@ async function runPromptPreflightWave(
       ...(prefetched === undefined ? {} : { metadata: prefetched }),
     }),
     inspectRuntimeAuthorizationStatus(input.cloudAgentSessionId, ctx),
-    ctx.botAuthorization ?? Promise.resolve(),
+    botOutcome.then(bot => {
+      if (!bot.ok) throw bot.error;
+    }),
   ]);
   // Preserve serial refusal precedence: bot authorization ran before the other
   // preflight reads, then metadata validation, then runtime authorization.

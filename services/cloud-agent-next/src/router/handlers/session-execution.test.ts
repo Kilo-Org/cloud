@@ -559,6 +559,28 @@ describe('initiateFromKilocodeSessionV2 metadata reuse', () => {
     expect(admitPreparedInitialMessageMock).not.toHaveBeenCalled();
   });
 
+  it('returns a replay hit without waiting for a pending runtime-authorization inspection', async () => {
+    const inspectionGate = deferred<{ workspaceSessionId: undefined; decodedClaims: null }>();
+    replayPreparedInitialMessageIfAlreadyAdmittedMock.mockResolvedValue({
+      cloudAgentSessionId,
+      status: 'started',
+      streamUrl: `/stream?cloudAgentSessionId=${cloudAgentSessionId}`,
+      messageId,
+      delivery: 'queued',
+    });
+    inspectRuntimeAuthorizationStatusMock.mockReturnValue(inspectionGate.promise);
+    const caller = appRouter.createCaller(context);
+
+    await expect(
+      caller.initiateFromKilocodeSessionV2({ cloudAgentSessionId })
+    ).resolves.toMatchObject({ messageId, executionId: messageId });
+
+    expect(inspectRuntimeAuthorizationStatusMock).toHaveBeenCalledTimes(1);
+    expect(completeRuntimeAuthorizationRecoveryMock).not.toHaveBeenCalled();
+    inspectionGate.reject(new Error('late runtime inspection failure'));
+    await new Promise(resolve => setTimeout(resolve, 0));
+  });
+
   it('runs replay and runtime inspection concurrently, recovering before overlapping renewal and model preflight', async () => {
     const replayGate = deferred<undefined>();
     const inspectionGate = deferred<{ workspaceSessionId: undefined; decodedClaims: null }>();

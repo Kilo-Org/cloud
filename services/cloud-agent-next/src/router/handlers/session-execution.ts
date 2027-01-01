@@ -214,13 +214,19 @@ export function createSessionExecutionV2Handlers() {
               grant.binding
             );
           };
-          const [botAuthorizationResult, replayResult, inspectionResult] = await Promise.allSettled(
-            [
-              pendingBotAuthorization ?? Promise.resolve(),
-              replayPreparedInitialMessageIfAlreadyAdmitted(admissionInput, admissionContext),
-              inspectRuntimeAuthorizationStatus(input.cloudAgentSessionId, admissionContext),
-            ]
+          // Start runtime inspection alongside replay, but a replay hit does not
+          // wait for it or read its result.
+          const inspectionOutcome = inspectRuntimeAuthorizationStatus(
+            input.cloudAgentSessionId,
+            admissionContext
+          ).then(
+            inspection => ({ ok: true as const, inspection }),
+            (error: unknown) => ({ ok: false as const, error })
           );
+          const [botAuthorizationResult, replayResult] = await Promise.allSettled([
+            pendingBotAuthorization ?? Promise.resolve(),
+            replayPreparedInitialMessageIfAlreadyAdmitted(admissionInput, admissionContext),
+          ]);
           if (botAuthorizationResult.status === 'rejected') throw botAuthorizationResult.reason;
           if (replayResult.status === 'rejected') throw replayResult.reason;
           const replay = replayResult.value;
@@ -234,8 +240,9 @@ export function createSessionExecutionV2Handlers() {
           if (input.discordRunStream && grant && !prefetchedMetadata?.initialMessage?.id) {
             throw botGrantDenied();
           }
-          if (inspectionResult.status === 'rejected') throw inspectionResult.reason;
-          const inspection = inspectionResult.value;
+          const inspectionResult = await inspectionOutcome;
+          if (!inspectionResult.ok) throw inspectionResult.error;
+          const inspection = inspectionResult.inspection;
 
           await completeRuntimeAuthorizationRecovery(
             input.cloudAgentSessionId,

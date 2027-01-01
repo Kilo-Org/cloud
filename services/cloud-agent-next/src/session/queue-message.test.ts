@@ -171,6 +171,27 @@ describe('preflightAndQueuePromptMessage', () => {
     expect(send).not.toHaveBeenCalled();
   });
 
+  it('lets a rejecting bot authorization win over a mismatched prefetched metadata identity', async () => {
+    const send = makeSend({ type: 'ok' });
+    const env = makeEnv({ send }) as Env;
+
+    await expect(
+      preflightAndQueuePromptMessage(
+        { cloudAgentSessionId: 'workspace_existing', turn: { type: 'prompt', prompt: 'hi' } },
+        {
+          env,
+          userId: 'user_abc',
+          prefetchedMetadata: metadata,
+          botAuthorization: Promise.reject(new Error('bot authorization denied')),
+        },
+        'send'
+      )
+    ).rejects.toThrow('bot authorization denied');
+    expect(fetchSessionMetadata).not.toHaveBeenCalled();
+    expect(preflightSessionRuntime).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+  });
+
   it.each(['prompt', 'command'] as const)(
     'sends a %s once when a lost response is reported as retryable',
     async type => {

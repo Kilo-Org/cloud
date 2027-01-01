@@ -98,15 +98,22 @@ async function resolveWorkspaceArtifactSandbox(
     return getSandboxSessionStub(env, userId, cloudAgentSessionId).getMetadata();
   };
 
-  const canReuseValidatedMetadata =
+  const hasValidatedSessionAccess =
     validatedSessionAccess?.kiloUserId === userId &&
     validatedSessionAccess.cloudAgentSessionId === cloudAgentSessionId &&
     (expectedOrganizationId === undefined ||
-      sameOrganizationId(validatedSessionAccess.organizationId, expectedOrganizationId)) &&
-    validatedSessionAccess.sessionMetadata !== undefined &&
+      sameOrganizationId(validatedSessionAccess.organizationId, expectedOrganizationId));
+  const canReuseValidatedMetadata =
+    hasValidatedSessionAccess &&
+    validatedSessionAccess?.sessionMetadata !== undefined &&
     validatedSessionAccess.sessionMetadata !== null;
+  // Overlap the metadata read only once validated session access already proves
+  // the caller may read this session. Without it, a denied request would still
+  // activate the Session DO.
   const speculativeMetadata =
-    overlapMetadataRead && !canReuseValidatedMetadata ? readMetadata() : undefined;
+    overlapMetadataRead && hasValidatedSessionAccess && !canReuseValidatedMetadata
+      ? readMetadata()
+      : undefined;
   if (speculativeMetadata !== undefined) void speculativeMetadata.catch(() => undefined);
 
   const access = await requireCurrentSessionAccess({

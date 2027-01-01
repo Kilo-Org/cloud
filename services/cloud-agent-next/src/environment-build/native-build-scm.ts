@@ -46,6 +46,29 @@ const stateSchema = z
 
 const CACHE_MAX = 64;
 const CACHE_TTL_MS = 60_000;
+const RESOLVE_TIMEOUT_MS = 15_000;
+
+class ProviderStateChangedError extends Error {
+  constructor(readonly row: BuildRow) {
+    super('Build provider state changed');
+  }
+}
+
+async function bounded<T>(run: (isExpired: () => boolean) => Promise<T>): Promise<T> {
+  let expired = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const expiry = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      expired = true;
+      reject(new Error('Build admission timed out'));
+    }, RESOLVE_TIMEOUT_MS);
+  });
+  try {
+    return await Promise.race([run(() => expired), expiry]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
 
 type CacheEntry<T> = { raw: string; value: T; at: number };
 type CellCacheEntry = CacheEntry<BuildScmCell> & { issue: BuildScmTarget['issue'] };
@@ -251,11 +274,17 @@ export function createNativeBuildScm(deps: {
         current.actor_user_id !== fence.actorUserId ||
         current.input !== fence.input ||
         current.deadline_at !== fence.deadlineAt ||
-        current.revision !== fence.revision ||
-        current.provider_state !== fence.providerState
+        current.revision !== fence.revision
       )
         throw new BuildInactiveError();
-      loaded = assertBuildRowActive({ store: deps.store, now }, current, deps.environmentId);
+      const activeRow = assertBuildRowActive(
+        { store: deps.store, now },
+        current,
+        deps.environmentId
+      );
+      if (current.provider_state !== fence.providerState)
+        throw new ProviderStateChangedError(activeRow);
+      loaded = activeRow;
       return loaded;
     };
     return {
@@ -274,11 +303,12 @@ export function createNativeBuildScm(deps: {
 
   async function authorityAllowed(
     subject: BuildAuthoritySubject,
-    options?: { fresh?: boolean }
+    options?: { fresh?: boolean },
+    isExpired: () => boolean = () => scm.admissionExpired()
   ): Promise<boolean> {
     const verdict = await deps.authority(subject, options);
     if (verdict.ok) return true;
-    if (!scm.admissionExpired()) await deps.refuse(subject.buildId, verdict.reason);
+    if (!isExpired()) await deps.refuse(subject.buildId, verdict.reason);
     return false;
   }
 
@@ -288,21 +318,6 @@ export function createNativeBuildScm(deps: {
     if (!(await authorityAllowed(target.authoritySubject))) throw new BuildInactiveError();
     target.assertActive();
     return target;
-  }
-
-  /** Live PostgreSQL authority of the active build; run outside the serialized admission. */
-  async function confirmAdmissionAuthority(options?: { fresh?: boolean }): Promise<boolean> {
-    const build = deps.store.activeBuild();
-    if (!build?.allocation_id) return false;
-    let target: NativeBuildScmTarget;
-    try {
-      target = targetFor(
-        assertBuildRowActive({ store: deps.store, now }, build, deps.environmentId)
-      );
-    } catch {
-      return false;
-    }
-    return authorityAllowed(target.authoritySubject, options);
   }
 
   /** The active build's admission context, reading the build row and its cell once. */
@@ -342,6 +357,54 @@ export function createNativeBuildScm(deps: {
     } catch {
       return null;
     }
+  }
+
+  type AdmissionContext = NonNullable<ReturnType<typeof admission>>;
+
+  function eligibleGrant(context: AdmissionContext, grant: BuildScmGrant, at: number): boolean {
+    return (
+      grant.userId === context.ownerId &&
+      grant.sandboxId === scope &&
+      grant.provider === 'cloudflare-containers' &&
+      grant.outboundContainerId === outboundContainerId &&
+      grant.preparedAt <= at &&
+      grant.expiresAt > at &&
+      grant.buildId === context.row.id &&
+      (context.organizationId === undefined || grant.orgId === context.organizationId)
+    );
+  }
+
+  function eligibleGrants(context: AdmissionContext, at: number): BuildScmGrant[] {
+    return context.grants.filter(grant => eligibleGrant(context, grant, at));
+  }
+
+  function credentialFromGrant(
+    grant: BuildScmGrant,
+    context: AdmissionContext,
+    url: URL,
+    credential: string,
+    purpose: BuildScmGrant['scm']['purpose'],
+    at: number
+  ): string | null {
+    if (
+      !eligibleGrant(context, grant, at) ||
+      !grant.scm?.alias ||
+      !grant.outboundContainerId ||
+      !hasManagedScmCapability(grant) ||
+      !admittedTarget(url, [grant])
+    )
+      return null;
+    const selected = selectScmEntry(grant, credential, url);
+    if (
+      !selected ||
+      selected.scm.purpose !== purpose ||
+      selected.scm.alias !== credential ||
+      !selected.scm.capability ||
+      selected.scm.capability.issuedAt > at ||
+      selected.scm.capability.expiresAt <= at
+    )
+      return null;
+    return selected.scm.capability.credential;
   }
 
   async function grantForPresentedAlias(
@@ -405,32 +468,29 @@ export function createNativeBuildScm(deps: {
         return null;
       const purpose = alias.purpose;
       if (purpose === 'kilo' || purpose === 'secret') return null;
-      if (!(await confirmAdmissionAuthority())) return null;
-      return scm.serial(async () => {
+      let url: URL;
+      try {
+        url = new URL(request.url);
+      } catch {
+        return null;
+      }
+      if (url.protocol !== 'https:' || url.username || url.password || url.hash) return null;
+      return bounded(async isExpired => {
         const context = admission();
         if (!context) return null;
-        const nowValue = now();
-        const grants = context.grants.filter(
-          grant =>
-            grant.userId === context.ownerId &&
-            grant.sandboxId === scope &&
-            grant.provider === 'cloudflare-containers' &&
-            grant.outboundContainerId === outboundContainerId &&
-            grant.preparedAt <= nowValue &&
-            grant.expiresAt > nowValue &&
-            grant.buildId === context.row.id &&
-            (context.organizationId === undefined || grant.orgId === context.organizationId)
-        );
-        let url: URL;
-        try {
-          url = new URL(request.url);
-        } catch {
+        const subject = context.target.authoritySubject;
+        const denied = async (): Promise<null> => {
+          if (!isExpired()) await authorityAllowed(subject, { fresh: true }, isExpired);
           return null;
-        }
-        if (!admittedTarget(url, grants)) return null;
-        const grant = await grantForPresentedAlias(grants, request.credential, purpose);
-        if (!grant?.scm?.alias || !grant.outboundContainerId) return null;
-        if (!admittedTarget(url, [grant])) return null;
+        };
+        const nowValue = now();
+        const grants = eligibleGrants(context, nowValue);
+        const grant = admittedTarget(url, grants)
+          ? await grantForPresentedAlias(grants, request.credential, purpose)
+          : undefined;
+        if (!grant?.scm?.alias || !grant.outboundContainerId || !admittedTarget(url, [grant]))
+          return await denied();
+        if (isExpired()) return null;
         const resolved = await resolveBuildScmCredential({
           env: deps.env,
           grant,
@@ -440,7 +500,9 @@ export function createNativeBuildScm(deps: {
           now: nowValue,
           grantValidated: true,
         });
+        if (isExpired()) return null;
         const selected = resolved ? selectScmEntry(resolved.grant, request.credential, url) : null;
+        const checkedAt = now();
         if (
           !resolved ||
           !selected ||
@@ -449,12 +511,44 @@ export function createNativeBuildScm(deps: {
           selected.scm.alias !== request.credential ||
           !selected.scm.capability ||
           resolved.credential !== selected.scm.capability.credential ||
-          resolved.grant.expiresAt <= now()
+          resolved.grant.expiresAt <= checkedAt ||
+          selected.scm.capability.issuedAt > checkedAt ||
+          selected.scm.capability.expiresAt <= checkedAt
         )
-          return null;
-        if (!(await confirmAdmissionAuthority({ fresh: true }))) return null;
-        scm.persist(persistTarget(context.fence, context.target.issue), resolved.grant);
-        return { credential: resolved.credential };
+          return await denied();
+        if (!(await authorityAllowed(subject, { fresh: true }, isExpired))) return null;
+        if (isExpired()) return null;
+        const committed = await scm.serial(
+          async (): Promise<{ status: 'resolved'; credential: string } | { status: 'denied' }> => {
+            if (isExpired()) return { status: 'denied' };
+            try {
+              scm.persist(persistTarget(context.fence, context.target.issue), resolved.grant);
+              return { status: 'resolved', credential: resolved.credential };
+            } catch (error) {
+              if (!(error instanceof ProviderStateChangedError)) throw error;
+              const fresh = cachedCell(
+                context.target.issue,
+                context.fence.id,
+                error.row.provider_state ?? null
+              );
+              if (fresh === 'retired') throw new BuildInactiveError();
+              if (fresh === undefined || fresh === 'pending') return { status: 'denied' };
+              const credential = credentialFromGrant(
+                fresh,
+                context,
+                url,
+                request.credential,
+                purpose,
+                now()
+              );
+              return credential === null
+                ? { status: 'denied' }
+                : { status: 'resolved', credential };
+            }
+          }
+        );
+        if (committed.status !== 'resolved') return null;
+        return { credential: committed.credential };
       });
     },
   };

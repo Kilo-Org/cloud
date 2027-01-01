@@ -168,7 +168,7 @@ describe('createNativeBuildScm live authority', () => {
     expect(h.store.activeBuild).not.toHaveBeenCalled();
   });
 
-  it('checks live authority once outside the admission queue and revalidates once inside', async () => {
+  it('performs one fresh authority check outside the admission queue', async () => {
     const authority = vi.fn<CheckBuildAuthority>(async () => ({ ok: true as const }));
     const h = harness(authority);
     const alias = await issuedAlias(h);
@@ -182,9 +182,8 @@ describe('createNativeBuildScm live authority', () => {
         method: 'GET',
       })
     ).resolves.toEqual({ credential: 'kgh2.synthetic-build' });
-    expect(authority).toHaveBeenCalledTimes(2);
-    expect(authority.mock.calls[0]?.[1]).toBeUndefined();
-    expect(authority.mock.calls[1]?.[1]).toEqual({ fresh: true });
+    expect(authority).toHaveBeenCalledTimes(1);
+    expect(authority.mock.calls[0]?.[1]).toEqual({ fresh: true });
   });
 
   it('reads each active build row once per admission without extra row or state queries', async () => {
@@ -195,6 +194,7 @@ describe('createNativeBuildScm live authority', () => {
     );
     const h = harness(authority);
     const alias = await issuedAlias(h);
+    h.store.activeBuild.mockClear();
     h.store.build.mockClear();
     h.store.providerState.mockClear();
 
@@ -206,6 +206,7 @@ describe('createNativeBuildScm live authority', () => {
         method: 'GET',
       })
     ).resolves.toBeNull();
+    expect(h.store.activeBuild).toHaveBeenCalledTimes(1);
     expect(h.store.build).not.toHaveBeenCalled();
     expect(h.store.providerState).not.toHaveBeenCalled();
   });
@@ -237,7 +238,7 @@ describe('createNativeBuildScm live authority', () => {
           method: 'GET',
         })
       ).resolves.toEqual({ credential: 'kgh2.synthetic-build' });
-      expect(h.store.activeBuild).toHaveBeenCalledTimes(3);
+      expect(h.store.activeBuild).toHaveBeenCalledTimes(1);
       expect(h.store.build).toHaveBeenCalledTimes(1);
       expect(h.store.providerState).not.toHaveBeenCalled();
       expect(h.store.setProviderState).not.toHaveBeenCalled();
@@ -450,6 +451,209 @@ describe('createNativeBuildScm live authority', () => {
       expect(await expired).toBeInstanceOf(Error);
       answerLate({ ok: false, reason: 'actor_unauthorized' });
       await vi.advanceTimersByTimeAsync(0);
+      expect(h.refuse).not.toHaveBeenCalled();
+      expect(h.store.setProviderState).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('resolves concurrently while a broker refresh is pending and keeps the newer grant', async () => {
+    let current = NOW;
+    const authority = vi.fn<CheckBuildAuthority>(async () => ({ ok: true as const }));
+    const h = harness(authority, {
+      now: () => current,
+      deadlineAt: NOW + 5 * 3_600_000,
+    });
+    const alias = await issuedAlias(h);
+    authority.mockClear();
+    h.store.setProviderState.mockClear();
+    const firstStarted = Promise.withResolvers<void>();
+    const firstBroker = Promise.withResolvers<Awaited<ReturnType<typeof h.issue>>>();
+    let issueCalls = 0;
+    h.issue.mockImplementation(async () => {
+      issueCalls += 1;
+      if (issueCalls === 1) {
+        firstStarted.resolve();
+        return await firstBroker.promise;
+      }
+      return {
+        success: true as const,
+        capability: 'kgh2.second-build',
+        source: 'installation' as const,
+        installationId: '123',
+        appType: 'standard' as const,
+      };
+    });
+    current += 3 * 60 * 60 * 1_000 + 1_000;
+    const request = {
+      credential: alias,
+      outboundContainerId: CONTAINER_ID,
+      url: 'https://github.com/acme/widgets.git/info/refs?service=git-upload-pack',
+      method: 'GET',
+    };
+
+    const first = h.scm.resolveCredential(request);
+    await firstStarted.promise;
+    await expect(h.scm.resolveCredential(request)).resolves.toEqual({
+      credential: 'kgh2.second-build',
+    });
+    firstBroker.resolve({
+      success: true as const,
+      capability: 'kgh2.first-build',
+      source: 'installation' as const,
+      installationId: '123',
+      appType: 'standard' as const,
+    });
+    await expect(first).resolves.toEqual({ credential: 'kgh2.second-build' });
+    expect(authority).toHaveBeenCalledTimes(2);
+    for (const call of authority.mock.calls) expect(call[1]).toEqual({ fresh: true });
+    expect(h.store.setProviderState).toHaveBeenCalledOnce();
+    expect(h.build.provider_state).toContain('kgh2.second-build');
+  });
+
+  it('resolves concurrently while fresh authority is pending and reconciles a newer grant', async () => {
+    let current = NOW;
+    const firstAuthorityStarted = Promise.withResolvers<void>();
+    const firstAuthority = Promise.withResolvers<{ ok: true }>();
+    let authorityCalls = 0;
+    const authority = vi.fn<CheckBuildAuthority>(async (_subject, options) => {
+      if (!options?.fresh) return { ok: true as const };
+      authorityCalls += 1;
+      if (authorityCalls === 1) {
+        firstAuthorityStarted.resolve();
+        return await firstAuthority.promise;
+      }
+      return { ok: true as const };
+    });
+    const h = harness(authority, {
+      now: () => current,
+      deadlineAt: NOW + 5 * 3_600_000,
+    });
+    const alias = await issuedAlias(h);
+    authority.mockClear();
+    authorityCalls = 0;
+    h.store.setProviderState.mockClear();
+    h.issue.mockImplementation(async () => ({
+      success: true as const,
+      capability: 'kgh2.second-build',
+      source: 'installation' as const,
+      installationId: '123',
+      appType: 'standard' as const,
+    }));
+    const request = {
+      credential: alias,
+      outboundContainerId: CONTAINER_ID,
+      url: 'https://github.com/acme/widgets.git/info/refs?service=git-upload-pack',
+      method: 'GET',
+    };
+
+    const first = h.scm.resolveCredential(request);
+    await firstAuthorityStarted.promise;
+    current += 3 * 60 * 60 * 1_000 + 1_000;
+    await expect(h.scm.resolveCredential(request)).resolves.toEqual({
+      credential: 'kgh2.second-build',
+    });
+    firstAuthority.resolve({ ok: true });
+    await expect(first).resolves.toEqual({ credential: 'kgh2.second-build' });
+    expect(authority).toHaveBeenCalledTimes(2);
+    for (const call of authority.mock.calls) expect(call[1]).toEqual({ fresh: true });
+    expect(h.store.setProviderState).toHaveBeenCalledOnce();
+    expect(h.build.provider_state).toContain('kgh2.second-build');
+  });
+
+  it.each([
+    [
+      'canceled',
+      (build: BuildRow): void => {
+        build.state = 'canceled';
+      },
+    ],
+    [
+      'retired',
+      (build: BuildRow): void => {
+        build.provider_state = JSON.stringify({ format: 1, scm: 'retired' });
+      },
+    ],
+  ] as const)(
+    'rejects a resolution when the build becomes %s during a broker refresh',
+    async (_kind, change) => {
+      let current = NOW;
+      const authority = vi.fn<CheckBuildAuthority>(async () => ({ ok: true as const }));
+      const h = harness(authority, {
+        now: () => current,
+        deadlineAt: NOW + 5 * 3_600_000,
+      });
+      const alias = await issuedAlias(h);
+      h.store.setProviderState.mockClear();
+      const brokerStarted = Promise.withResolvers<void>();
+      const broker = Promise.withResolvers<Awaited<ReturnType<typeof h.issue>>>();
+      h.issue.mockImplementation(async () => {
+        brokerStarted.resolve();
+        return await broker.promise;
+      });
+      current += 3 * 60 * 60 * 1_000 + 1_000;
+      const pending = h.scm.resolveCredential({
+        credential: alias,
+        outboundContainerId: CONTAINER_ID,
+        url: 'https://github.com/acme/widgets.git/info/refs?service=git-upload-pack',
+        method: 'GET',
+      });
+      await brokerStarted.promise;
+      change(h.build);
+      broker.resolve({
+        success: true as const,
+        capability: 'kgh2.renewed',
+        source: 'installation' as const,
+        installationId: '123',
+        appType: 'standard' as const,
+      });
+      await expect(pending).rejects.toBeInstanceOf(BuildInactiveError);
+      expect(h.store.setProviderState).not.toHaveBeenCalled();
+    }
+  );
+
+  it('ignores a late broker response after the operation expires', async () => {
+    let current = NOW;
+    const authority = vi.fn<CheckBuildAuthority>(async () => ({ ok: true as const }));
+    const h = harness(authority, {
+      now: () => current,
+      deadlineAt: NOW + 5 * 3_600_000,
+    });
+    const alias = await issuedAlias(h);
+    authority.mockClear();
+    h.store.setProviderState.mockClear();
+    h.refuse.mockClear();
+    const brokerStarted = Promise.withResolvers<void>();
+    const broker = Promise.withResolvers<Awaited<ReturnType<typeof h.issue>>>();
+    h.issue.mockImplementation(async () => {
+      brokerStarted.resolve();
+      return await broker.promise;
+    });
+    current += 3 * 60 * 60 * 1_000 + 1_000;
+
+    vi.useFakeTimers();
+    try {
+      const pending = h.scm
+        .resolveCredential({
+          credential: alias,
+          outboundContainerId: CONTAINER_ID,
+          url: 'https://github.com/acme/widgets.git/info/refs?service=git-upload-pack',
+          method: 'GET',
+        })
+        .catch((error: unknown) => error);
+      await brokerStarted.promise;
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(await pending).toBeInstanceOf(Error);
+      broker.resolve({
+        success: true as const,
+        capability: 'kgh2.renewed',
+        source: 'installation' as const,
+        installationId: '123',
+        appType: 'standard' as const,
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(authority).not.toHaveBeenCalled();
       expect(h.refuse).not.toHaveBeenCalled();
       expect(h.store.setProviderState).not.toHaveBeenCalled();
     } finally {

@@ -3,6 +3,7 @@ import {
   assertEncryptedEnvelope,
   classifyEnvelope,
   createGcpKmsDecrypter,
+  createGcpKmsDekSingleFlight,
   createGcpKmsEncrypter,
   decryptDualEnvelope,
   decryptWithPrivateKey,
@@ -14,6 +15,9 @@ import {
   parseGcpKmsEnvelope,
   type EncryptedEnvelope,
   type GcpKmsDecrypter,
+  type GcpKmsDekCache,
+  type GcpKmsDekFlight,
+  type GcpKmsDekSingleFlight,
 } from '@kilocode/encryption';
 import type { CloudAgentSecretSealer } from '@kilocode/cloud-agent-profile';
 import { readLegacyBinding, SecretUnavailableError } from '@kilocode/secrets-client';
@@ -29,16 +33,164 @@ const KEY_NAMES: Record<CloudAgentKmsKey, string> = {
   'cloud-agent-env': CLOUD_AGENT_KMS_ENV_KEY_NAME,
 };
 
+const DEFAULT_CLOUD_AGENT_KMS_DEK_CACHE_MAX_ENTRIES = 1000;
+const DEFAULT_CLOUD_AGENT_KMS_DEK_CACHE_TTL_MS = 5 * 60 * 1000;
+
+export type CloudAgentKmsDekCacheOptions = {
+  maxEntries?: number;
+  ttlMs?: number;
+  /** Test seam; production uses the monotonic `performance.now()`. */
+  now?: () => number;
+};
+
+export type CloudAgentKmsDekCache = {
+  get(key: string): Uint8Array<ArrayBuffer> | undefined;
+  set(key: string, dek: Uint8Array<ArrayBuffer>, scope?: string): void;
+  runInFlight?(key: string, load: () => Promise<Uint8Array<ArrayBuffer>>): GcpKmsDekFlight;
+  invalidateScope(scope: string): void;
+  clear(): void;
+};
+
+const cloudAgentKmsDekCacheFlights = new WeakMap<CloudAgentKmsDekCache, GcpKmsDekSingleFlight>();
+
+/**
+ * Bounded per-isolate DEK cache. Expiry is lazy against a monotonic clock, so it
+ * needs no timers and runs unchanged in Cloudflare Workers. Keys are cryptographic
+ * identities supplied by the KMS decrypter; entries carry the key scope that
+ * populated them so explicit invalidation clears them.
+ *
+ * Revocation window: a warm hit skips Cloud KMS entirely, so disabling or
+ * destroying a CryptoKeyVersion, or revoking the Worker's decrypt permission,
+ * takes effect in a given isolate only once the cached entry expires (at most
+ * `ttlMs`, 5 minutes by default) or is evicted. Scoped invalidation clears
+ * matching entries immediately; recycling the isolate or deploying new code
+ * clears the whole cache.
+ */
+export function createCloudAgentKmsDekCache(
+  options: CloudAgentKmsDekCacheOptions = {}
+): CloudAgentKmsDekCache {
+  const requestedMaxEntries = options.maxEntries ?? DEFAULT_CLOUD_AGENT_KMS_DEK_CACHE_MAX_ENTRIES;
+  const maxEntries = Number.isFinite(requestedMaxEntries)
+    ? Math.max(1, Math.floor(requestedMaxEntries))
+    : 1;
+  const requestedTtlMs = options.ttlMs ?? DEFAULT_CLOUD_AGENT_KMS_DEK_CACHE_TTL_MS;
+  const ttlMs = Number.isFinite(requestedTtlMs) ? Math.max(0, requestedTtlMs) : 0;
+  const now = options.now ?? (() => performance.now());
+  const entries = new Map<
+    string,
+    { dek: Uint8Array<ArrayBuffer>; expiresAt: number; scope?: string }
+  >();
+
+  function drop(key: string): void {
+    const entry = entries.get(key);
+    if (!entry) return;
+    entry.dek.fill(0);
+    entries.delete(key);
+  }
+
+  function sweepExpired(current: number): void {
+    for (const [key, entry] of entries) {
+      if (entry.expiresAt <= current) drop(key);
+    }
+  }
+
+  function setEntry(key: string, dek: Uint8Array<ArrayBuffer>, scope?: string): void {
+    drop(key);
+    const current = now();
+    sweepExpired(current);
+    while (entries.size >= maxEntries) {
+      const oldest = entries.keys().next();
+      if (oldest.done) break;
+      drop(oldest.value);
+    }
+    entries.set(key, {
+      dek: dek.slice(),
+      expiresAt: current + ttlMs,
+      ...(scope === undefined ? {} : { scope }),
+    });
+  }
+
+  const singleFlight = createGcpKmsDekSingleFlight({ maxEntries, set: setEntry });
+
+  const cache: CloudAgentKmsDekCache = {
+    get(key) {
+      const entry = entries.get(key);
+      if (!entry) return undefined;
+      if (entry.expiresAt <= now()) {
+        drop(key);
+        return undefined;
+      }
+      // Refresh recency without extending the insertion-based expiry.
+      entries.delete(key);
+      entries.set(key, entry);
+      return entry.dek.slice();
+    },
+    set: setEntry,
+    runInFlight(key, load) {
+      return singleFlight.runInFlight(key, undefined, load);
+    },
+    invalidateScope(scope) {
+      for (const [key, entry] of entries) {
+        if (entry.scope === scope || entry.scope === undefined) drop(key);
+      }
+      singleFlight.invalidateScope(scope);
+      singleFlight.invalidateScope(undefined);
+    },
+    clear() {
+      for (const key of entries.keys()) drop(key);
+      entries.clear();
+      singleFlight.clear();
+    },
+  };
+  cloudAgentKmsDekCacheFlights.set(cache, singleFlight);
+  return cache;
+}
+
+const defaultCloudAgentKmsDekCache = createCloudAgentKmsDekCache();
+
+/** Adapts the shared cache for one decrypter call, tagging populated entries with `scope`. */
+export function cloudAgentKmsDekCacheStoreFor(scope: string): GcpKmsDekCache {
+  const flights = cloudAgentKmsDekCacheFlights.get(defaultCloudAgentKmsDekCache);
+  return {
+    get: key => defaultCloudAgentKmsDekCache.get(key),
+    set: (key, dek) => defaultCloudAgentKmsDekCache.set(key, dek, scope),
+    ...(flights === undefined
+      ? {}
+      : {
+          runInFlight: (key, load) => flights.runInFlight(key, scope, load),
+        }),
+  };
+}
+
+export function invalidateCloudAgentKmsDekCacheScope(scope: string): void {
+  defaultCloudAgentKmsDekCache.invalidateScope(scope);
+}
+
+/** Operational kill switch for the per-isolate cache; tests also call it between cases. */
+export function clearCloudAgentKmsDekCache(): void {
+  defaultCloudAgentKmsDekCache.clear();
+}
+
+export type CloudAgentKmsDecryptOptions = {
+  /** Shared per-isolate DEK cache; omitted uses the scoped per-isolate cache. */
+  dekCacheStore?: GcpKmsDekCache;
+};
+
 /**
  * Decrypt-only. `kilo-kms-cloud-agent-next` decrypts under both keys.
  * Returns null where the production-only `KMS_GCP` binding is absent (dev, local).
  */
 export function createCloudAgentKmsDecrypter(
   env: Pick<Env, 'KMS_GCP'>,
-  key: CloudAgentKmsKey
+  key: CloudAgentKmsKey,
+  options: CloudAgentKmsDecryptOptions = {}
 ): GcpKmsDecrypter | null {
   if (!env.KMS_GCP) return null;
-  return createGcpKmsDecrypter({ keyName: KEY_NAMES[key], federatedBinding: env.KMS_GCP });
+  return createGcpKmsDecrypter({
+    keyName: KEY_NAMES[key],
+    federatedBinding: env.KMS_GCP,
+    dekCacheStore: options.dekCacheStore ?? cloudAgentKmsDekCacheStoreFor(key),
+  });
 }
 
 /**

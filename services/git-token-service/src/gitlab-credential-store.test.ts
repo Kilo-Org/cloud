@@ -348,7 +348,12 @@ describe('GitLab credential fence SQL guards', () => {
             credentialId,
             credentialVersion: 1,
             actor: { userId: 'member-1', orgId },
-            unenrolledFallback: { projectId: '42', ownerUserId: null, ownerOrgId: orgId },
+            unenrolledFallback: {
+              projectId: '42',
+              ownerUserId: null,
+              ownerOrgId: orgId,
+              providerAccountId: '77',
+            },
           })
         )
       )
@@ -359,6 +364,34 @@ describe('GitLab credential fence SQL guards', () => {
     expect(unenrolledOrgQuery.sql).toContain('"organization_memberships"');
     expect(unenrolledOrgQuery.sql).toContain('"kilocode_users"."blocked_at" is null');
     expect(unenrolledOrgQuery.sql).toContain('"kilocode_users"."blocked_reason" is null');
+    expect(unenrolledOrgQuery.sql).toContain('"platform_integrations"."platform_account_id" =');
+    expect(unenrolledOrgQuery.params).toContain('77');
+
+    const unenrolledNoAccountQuery = db
+      .select({ id: platform_access_token_credentials.id })
+      .from(platform_access_token_credentials)
+      .where(
+        and(
+          ...buildGitLabAccessTokenFenceConditions(db, {
+            credentialTable: 'access-token',
+            integrationId,
+            credentialId,
+            credentialVersion: 1,
+            actor: { userId: 'user-1' },
+            unenrolledFallback: {
+              projectId: '42',
+              ownerUserId: 'user-1',
+              ownerOrgId: null,
+              providerAccountId: null,
+            },
+          })
+        )
+      )
+      .toSQL();
+
+    expect(unenrolledNoAccountQuery.sql).toContain(
+      '"platform_integrations"."platform_account_id" is null'
+    );
 
     const workflowPersonalQuery = db
       .select({ id: platform_access_token_credentials.id })
@@ -766,7 +799,12 @@ describe.skipIf(!databaseUrl)('GitLab credential last-use fence', () => {
       credentialId,
       credentialVersion: 1,
       actor: { userId: ownerId },
-      unenrolledFallback: { projectId, ownerUserId: ownerId, ownerOrgId: null },
+      unenrolledFallback: {
+        projectId,
+        ownerUserId: ownerId,
+        ownerOrgId: null,
+        providerAccountId: '101',
+      },
     };
   }
 
@@ -825,7 +863,10 @@ describe.skipIf(!databaseUrl)('GitLab credential last-use fence', () => {
   beforeEach(async () => {
     await database.db
       .update(platform_integrations)
-      .set({ metadata: { gitlab_instance_url: 'https://gitlab.com' } })
+      .set({
+        metadata: { gitlab_instance_url: 'https://gitlab.com' },
+        platform_account_id: '101',
+      })
       .where(eq(platform_integrations.id, integrationId));
     await setSelection([42]);
     await database.db
@@ -891,6 +932,16 @@ describe.skipIf(!databaseUrl)('GitLab credential last-use fence', () => {
 
   it('updates zero rows once the project is deselected', async () => {
     await setSelection([43]);
+
+    await expect(store.verifyFence(fence())).resolves.toBe(false);
+    await expect(store.markUsed(fence(), now, staleBefore)).resolves.toBe(false);
+  });
+
+  it('updates zero rows once the integration switches provider account id', async () => {
+    await database.db
+      .update(platform_integrations)
+      .set({ platform_account_id: '102' })
+      .where(eq(platform_integrations.id, integrationId));
 
     await expect(store.verifyFence(fence())).resolves.toBe(false);
     await expect(store.markUsed(fence(), now, staleBefore)).resolves.toBe(false);

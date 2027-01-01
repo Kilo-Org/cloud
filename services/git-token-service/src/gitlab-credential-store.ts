@@ -170,6 +170,9 @@ export function buildGitLabAccessTokenFenceConditions(db: WorkerDb, fence: GitLa
         : { userId: unenrolled.ownerUserId ?? '', orgId: unenrolled.ownerOrgId };
     conditions.push(
       liveGitLabIntegrationCondition(db, fence.integrationId, owner, [
+        unenrolled.providerAccountId === null
+          ? isNull(platform_integrations.platform_account_id)
+          : eq(platform_integrations.platform_account_id, unenrolled.providerAccountId),
         sql`NOT (COALESCE(${platform_integrations.metadata}, '{}'::jsonb) ? ${GITLAB_FORGE_GRANT_METADATA_KEY})`,
       ]),
       exists(

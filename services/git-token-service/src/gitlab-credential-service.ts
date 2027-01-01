@@ -79,6 +79,7 @@ export type GitLabCredentialFence = {
     projectId: string;
     ownerUserId: string | null;
     ownerOrgId: string | null;
+    providerAccountId: string | null;
   };
   /**
    * Set on an enrollment read from an older Web release: the final last-use update must still
@@ -491,6 +492,7 @@ export class GitLabCredentialService {
                 projectId: selector.projectId,
                 ownerUserId: parent.ownedByUserId,
                 ownerOrgId: parent.ownedByOrganizationId,
+                providerAccountId: parent.providerSubjectId ?? null,
               },
             }
           : {}),

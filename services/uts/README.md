@@ -2259,9 +2259,11 @@ test account, and this endpoint's production URL. The route needs no config of i
   fetches for 30 seconds, and a key that is not cached then answers `503`.
 - **Revocation**: each match passes the offline `parsePat` / `parseBotKey` check (prefix, length,
   alphabet, CRC-32) or answers `false_positive` with no database work. A valid value is hashed with
-  SHA-256 in memory and never logged or stored. Matches are revoked 50 per transaction, each in its
-  own savepoint that also runs the credential lifecycle check, so one refused match never undoes
-  the others. A revoked credential writes its `uts.revocations` feed entry and an
+  SHA-256 in memory and never logged or stored. Matches are revoked 20 per transaction as one batch
+  of bulk statements, with the credential lifecycle check deferred to commit. When a match is
+  permanently refused, that chunk falls back to revoking each match in its own savepoint that runs
+  the lifecycle check immediately, so one refused match never undoes the others. A revoked
+  credential writes its `uts.revocations` feed entry and an
   `ai.kilo.uts.{pat,bot_key}.revoked` audit event (`reason: github_secret_scanning`, the
   credential reference and GitHub's `source`), and the entries are published to the feed.
 - **Answer**: `200` with `[{ token_hash, token_type, label }]` in request order; `label` is

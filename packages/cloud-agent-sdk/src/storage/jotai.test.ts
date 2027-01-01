@@ -497,11 +497,11 @@ describe('createJotaiStorage', () => {
       expect(partsCb).toHaveBeenCalledTimes(1);
     });
 
-    test('applyPartDelta then upsertPart publishes the delta before the structural publish', () => {
+    test('applyPartDelta then upsertPart coalesces into one publication', () => {
       const coalesced = createJotaiStorage(store, {
         schedule: () => {
           // Defer the flush so the pending delta is still unflushed when
-          // `upsertPart` runs and must flush it first.
+          // `upsertPart` runs.
         },
       });
 
@@ -516,13 +516,16 @@ describe('createJotaiStorage', () => {
             .join(',')
         );
       });
+      const revCb = jest.fn();
+      store.sub(coalesced.atoms.partsRevision, revCb);
 
       coalesced.applyPartDelta('msg-1', 'p-1', 'text', 'a');
       coalesced.upsertPart('msg-1', makePart('p-2', 'msg-1', 'second'));
 
-      // The pending delta publication runs first (p-1 = 'a'), then the
-      // structural publish (p-1 = 'a', p-2 = 'second').
-      expect(snapshots).toEqual(['a', 'a,second']);
+      // One publication carries both the drained delta and the structural
+      // change: p-1 = 'a', p-2 = 'second'.
+      expect(snapshots).toEqual(['a,second']);
+      expect(revCb).toHaveBeenCalledTimes(1);
     });
 
     test('getParts returns new parts after a delta write even with a pending flush', () => {
@@ -1124,6 +1127,170 @@ describe('createJotaiStorage', () => {
       } finally {
         errorSpy.mockRestore();
       }
+    });
+
+    function deferredJotaiStorage() {
+      let scheduled: (() => void) | null = null;
+      const coalesced = createJotaiStorage(store, {
+        schedule: cb => {
+          scheduled = cb;
+        },
+      });
+      return {
+        coalesced,
+        runScheduled() {
+          scheduled?.();
+        },
+      };
+    }
+
+    function readText(
+      coalesced: ReturnType<typeof createJotaiStorage>,
+      messageId: string,
+      partId: string
+    ): string | undefined {
+      return (
+        coalesced.getParts(messageId).find(p => p.id === partId) as
+          | (Part & { text?: string })
+          | undefined
+      )?.text;
+    }
+
+    test('applyPartDelta then no-op upsertMessage still publishes the drained delta once', () => {
+      const { coalesced } = deferredJotaiStorage();
+      coalesced.upsertMessage(makeMsg('msg-1'));
+      coalesced.upsertPart('msg-1', makePart('p-1', 'msg-1', ''));
+      const revision = store.get(coalesced.atoms.partsRevision);
+      const partsCb = jest.fn();
+      const messageCb = jest.fn();
+      coalesced.subscribe('parts:msg-1', partsCb);
+      coalesced.subscribe('message:msg-1', messageCb);
+
+      coalesced.applyPartDelta('msg-1', 'p-1', 'text', 'a');
+      coalesced.upsertMessage(makeMsg('msg-1'));
+
+      expect(readText(coalesced, 'msg-1', 'p-1')).toBe('a');
+      expect(partsCb).toHaveBeenCalledTimes(1);
+      expect(messageCb).not.toHaveBeenCalled();
+      expect(store.get(coalesced.atoms.partsRevision)).toBe(revision + 1);
+    });
+
+    test('applyPartDelta then no-op upsertPart still publishes the drained delta once', () => {
+      const { coalesced } = deferredJotaiStorage();
+      coalesced.upsertPart('msg-1', makePart('p-1', 'msg-1', 'a'));
+      const revision = store.get(coalesced.atoms.partsRevision);
+      const partsCb = jest.fn();
+      coalesced.subscribe('parts:msg-1', partsCb);
+
+      coalesced.applyPartDelta('msg-1', 'p-1', 'text', 'b');
+      // Draining turns the stored part into 'ab', so this update is a no-op.
+      coalesced.upsertPart('msg-1', makePart('p-1', 'msg-1', 'ab'));
+
+      expect(readText(coalesced, 'msg-1', 'p-1')).toBe('ab');
+      expect(partsCb).toHaveBeenCalledTimes(1);
+      expect(store.get(coalesced.atoms.partsRevision)).toBe(revision + 1);
+    });
+
+    test('applyPartDelta then deletePart publishes one final notification', () => {
+      const { coalesced } = deferredJotaiStorage();
+      coalesced.upsertPart('msg-1', makePart('p-1', 'msg-1', ''));
+      coalesced.upsertPart('msg-1', makePart('p-2', 'msg-1', 'keep'));
+      const revision = store.get(coalesced.atoms.partsRevision);
+      const snapshots: string[][] = [];
+      coalesced.subscribe('parts:msg-1', () => {
+        snapshots.push(coalesced.getParts('msg-1').map(p => p.id));
+      });
+
+      coalesced.applyPartDelta('msg-1', 'p-1', 'text', 'a');
+      coalesced.deletePart('msg-1', 'p-1');
+
+      expect(snapshots).toEqual([['p-2']]);
+      expect(store.get(coalesced.atoms.partsRevision)).toBe(revision + 1);
+    });
+
+    test('applyPartDelta then deleteMessage publishes one final notification', () => {
+      const { coalesced } = deferredJotaiStorage();
+      coalesced.upsertMessage(makeMsg('msg-1'));
+      coalesced.upsertPart('msg-1', makePart('p-1', 'msg-1', ''));
+      const revision = store.get(coalesced.atoms.partsRevision);
+      const partsCb = jest.fn();
+      const messageCb = jest.fn();
+      coalesced.subscribe('parts:msg-1', partsCb);
+      coalesced.subscribe('message:msg-1', messageCb);
+
+      coalesced.applyPartDelta('msg-1', 'p-1', 'text', 'a');
+      coalesced.deleteMessage('msg-1');
+
+      expect(coalesced.getParts('msg-1')).toEqual([]);
+      expect(partsCb).toHaveBeenCalledTimes(1);
+      expect(messageCb).toHaveBeenCalledTimes(1);
+      expect(store.get(coalesced.atoms.partsRevision)).toBe(revision + 1);
+    });
+
+    test('applyPartDelta then clear publishes one final notification', () => {
+      const { coalesced, runScheduled } = deferredJotaiStorage();
+      coalesced.upsertMessage(makeMsg('msg-1'));
+      coalesced.upsertPart('msg-1', makePart('p-1', 'msg-1', ''));
+      const revision = store.get(coalesced.atoms.partsRevision);
+      const partsCb = jest.fn();
+      const idsCb = jest.fn();
+      coalesced.subscribe('parts:msg-1', partsCb);
+      coalesced.subscribe('messageIds', idsCb);
+
+      coalesced.applyPartDelta('msg-1', 'p-1', 'text', 'a');
+      coalesced.clear();
+
+      expect(partsCb).toHaveBeenCalledTimes(1);
+      expect(idsCb).toHaveBeenCalledTimes(1);
+      expect(store.get(coalesced.atoms.partsRevision)).toBe(revision + 1);
+
+      // The already-queued frame callback is now a no-op.
+      runScheduled();
+      expect(partsCb).toHaveBeenCalledTimes(1);
+      expect(idsCb).toHaveBeenCalledTimes(1);
+      expect(store.get(coalesced.atoms.partsRevision)).toBe(revision + 1);
+    });
+
+    test('a structural op publishes drained deltas for every message in one commit', () => {
+      const { coalesced } = deferredJotaiStorage();
+      coalesced.upsertPart('msg-1', makePart('p-1', 'msg-1', ''));
+      coalesced.upsertPart('msg-2', makePart('p-2', 'msg-2', 'two'));
+      const revision = store.get(coalesced.atoms.partsRevision);
+      const firstCb = jest.fn();
+      const secondCb = jest.fn();
+      coalesced.subscribe('parts:msg-1', firstCb);
+      coalesced.subscribe('parts:msg-2', secondCb);
+
+      coalesced.applyPartDelta('msg-1', 'p-1', 'text', 'one');
+      coalesced.applyPartDelta('msg-2', 'p-2', 'text', '!');
+      coalesced.upsertPart('msg-1', makePart('p-3', 'msg-1', 'extra'));
+
+      expect(readText(coalesced, 'msg-1', 'p-1')).toBe('one');
+      expect(readText(coalesced, 'msg-2', 'p-2')).toBe('two!');
+      expect(firstCb).toHaveBeenCalledTimes(1);
+      expect(secondCb).toHaveBeenCalledTimes(1);
+      expect(store.get(coalesced.atoms.partsRevision)).toBe(revision + 1);
+    });
+
+    test('a delta and structural op inside a batch still commit once and stay readable', () => {
+      const { coalesced } = deferredJotaiStorage();
+      coalesced.upsertPart('msg-1', makePart('p-1', 'msg-1', ''));
+      const revision = store.get(coalesced.atoms.partsRevision);
+      const partsCb = jest.fn();
+      coalesced.subscribe('parts:msg-1', partsCb);
+
+      coalesced.batch(() => {
+        coalesced.applyPartDelta('msg-1', 'p-1', 'text', 'a');
+        coalesced.upsertPart('msg-1', makePart('p-2', 'msg-1', 'second'));
+        expect(readText(coalesced, 'msg-1', 'p-1')).toBe('a');
+        expect(partsCb).not.toHaveBeenCalled();
+        expect(store.get(coalesced.atoms.partsRevision)).toBe(revision);
+      });
+
+      expect(readText(coalesced, 'msg-1', 'p-1')).toBe('a');
+      expect(readText(coalesced, 'msg-1', 'p-2')).toBe('second');
+      expect(partsCb).toHaveBeenCalledTimes(1);
+      expect(store.get(coalesced.atoms.partsRevision)).toBe(revision + 1);
     });
   });
 });

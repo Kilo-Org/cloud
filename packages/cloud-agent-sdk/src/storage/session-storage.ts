@@ -212,13 +212,13 @@ function createSessionStorage(options: SessionStorageOptions = {}): SessionStora
     return changed;
   }
 
-  function flushPendingDeltas(): void {
+  function drainPendingDeltas(): boolean {
     // Clear the scheduled flag unconditionally: a structural operation may
-    // force this flush while a frame is still queued, and the queued frame
-    // must be a harmless no-op rather than a second application of the same
-    // buffered chunks.
+    // drain while a frame is still queued, and the queued frame must be a
+    // harmless no-op rather than a second application of the same buffered
+    // chunks.
     flushScheduled = false;
-    if (dirtyPartIds.size === 0 && pendingTextDeltas.size === 0) return;
+    if (dirtyPartIds.size === 0 && pendingTextDeltas.size === 0) return false;
     for (const messageId of [...pendingTextDeltas.keys()]) {
       applyPendingTextDeltas(messageId);
     }
@@ -226,12 +226,16 @@ function createSessionStorage(options: SessionStorageOptions = {}): SessionStora
     dirtyPartIds.clear();
     // Every buffered delta was a no-op (e.g. targeting a non-text part), so
     // there is nothing to publish and no revision bump to commit.
-    if (dirty.size === 0) return;
+    if (dirty.size === 0) return false;
     markPartsRevision();
     for (const messageId of dirty) {
       publishPartsChanged(partsSnapshot, subscribers, messageId);
     }
-    flushPending();
+    return true;
+  }
+
+  function flushPendingDeltas(): void {
+    if (drainPendingDeltas()) flushPending();
   }
 
   function scheduleFlush(): void {
@@ -254,16 +258,21 @@ function createSessionStorage(options: SessionStorageOptions = {}): SessionStora
     setMessageIds: ids => {
       replaceMessageIds([...ids]);
     },
-    beforeStructuralChange: flushPendingDeltas,
+    beforeStructuralChange: () => {
+      drainPendingDeltas();
+    },
     publishPartsRevision: markPartsRevision,
     publishMessagesRevision: markMessagesRevision,
   };
 
   const storage: SessionStorageCore = {
     upsertMessage(info) {
-      flushPendingDeltas();
+      drainPendingDeltas();
       const existing = messages.get(info.id);
-      if (existing && structurallyEqual(existing, info)) return;
+      if (existing && structurallyEqual(existing, info)) {
+        flushPending();
+        return;
+      }
       messages.set(info.id, info);
       markMessagesRevision();
       if (existing) {
@@ -285,7 +294,7 @@ function createSessionStorage(options: SessionStorageOptions = {}): SessionStora
     },
 
     upsertPart(messageId, part, eventTime, authoritative) {
-      flushPendingDeltas();
+      drainPendingDeltas();
       const arr = parts.get(messageId) ?? [];
       const nextArr = upsertPartDroppingStaleSyntheticParts(
         messageId,
@@ -297,7 +306,10 @@ function createSessionStorage(options: SessionStorageOptions = {}): SessionStora
       );
       // A rejected update (a stale lifecycle or a preview of a stored tool)
       // hands back the caller's own array: nothing changed, so publish nothing.
-      if (nextArr === arr) return;
+      if (nextArr === arr) {
+        flushPending();
+        return;
+      }
       parts.set(messageId, nextArr);
       markPartsRevision();
       publishPartsChanged(partsSnapshot, subscribers, messageId);

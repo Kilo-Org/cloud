@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react';
 import { AppState } from 'react-native';
 import {
   applySystemSearchUpdate,
+  clearSystemSearchIndex,
   indexedSystemSearchFingerprints,
 } from '@/lib/native-system-search';
 import { replaceNativeSessionCatalog } from '@/lib/app-actions/native-bridge';
@@ -11,7 +12,7 @@ import {
 } from '@/lib/app-actions/session-catalog';
 import { isAppUnlocked } from '@/lib/app-lock-state';
 import { BACKGROUND_LOCK_MS, useAppUnlock } from '@/lib/app-unlock-context';
-import { whenDeviceClearsSettled } from '@/lib/auth/device-clear-gate';
+import { trackDeviceClear, whenDeviceClearsSettled } from '@/lib/auth/device-clear-gate';
 import { queryClient } from '@/lib/query-client';
 import {
   collectSystemSearchDocuments,
@@ -42,8 +43,15 @@ async function readIndexedFingerprints(): Promise<Record<string, string>> {
   return fingerprints;
 }
 
-/** The mount's apply dep: the plan's `remove` is the bridge's `removeIds`. */
+/**
+ * The mount's apply dep: the plan's `remove` is the bridge's `removeIds`.
+ * The OS search index has no query-time lock gate, so a locked or not-yet-known
+ * app refuses the write just like the App Intents catalog does.
+ */
 async function applyIndexUpdate(update: SystemSearchIndexUpdate): Promise<void> {
+  if (!isAppUnlocked()) {
+    return;
+  }
   await applySystemSearchUpdate({ add: update.add, removeIds: update.remove });
 }
 
@@ -82,13 +90,23 @@ function applySessionCatalog(sessions: readonly SessionCatalogEntry[]): Promise<
 export function SystemSearchIndexMount(): null {
   const { status, enabled } = useAppUnlock();
   const syncRef = useRef<SystemSearchIndexSync | null>(null);
+  // The OS search index is queried without calling back into the app, so App
+  // Lock blocks the writes and wipes what was indexed before it was enabled.
+  const lockEnabledRef = useRef(enabled);
+  lockEnabledRef.current = enabled;
+  const previousEnabledRef = useRef(enabled);
 
   useEffect(() => {
     const sync = new SystemSearchIndexSync({
       queryClient,
       collect: collectIndexUpdates,
       fingerprints: readIndexedFingerprints,
-      apply: applyIndexUpdate,
+      apply: update => {
+        if (lockEnabledRef.current) {
+          return Promise.resolve();
+        }
+        return applyIndexUpdate(update);
+      },
       applySessions: applySessionCatalog,
       report: error => {
         reportSystemSearchFailure('sync', error);
@@ -108,6 +126,36 @@ export function SystemSearchIndexMount(): null {
       syncRef.current = null;
     };
   }, []);
+
+  // The OS index carries no query-time lock check. Once the preference is
+  // known and the lock is on, every lock/unlock transition clears it so titles
+  // persisted before the switch was enabled do not survive. While the
+  // preference is still loading there is nothing safe to do: clearing would
+  // make users without the lock lose and rebuild their index on each launch.
+  //
+  // Turning the lock off while unlocked runs a sync so the cleared index
+  // repopulates; its fingerprint read waits for any tracked clear to settle.
+  useEffect(() => {
+    const wasEnabled = previousEnabledRef.current;
+    previousEnabledRef.current = enabled;
+    if (status === 'preference-loading') {
+      return;
+    }
+    if (enabled) {
+      const clearing = (async () => {
+        try {
+          await clearSystemSearchIndex();
+        } catch (error) {
+          reportSystemSearchFailure('clear', error);
+        }
+      })();
+      void trackDeviceClear(clearing);
+      return;
+    }
+    if (status === 'unlocked' && wasEnabled) {
+      void syncRef.current?.syncNow();
+    }
+  }, [enabled, status]);
 
   // The catalog follows the one gate that hides content. Every status other
   // than `unlocked` hides the titles — including a launch that is still reading

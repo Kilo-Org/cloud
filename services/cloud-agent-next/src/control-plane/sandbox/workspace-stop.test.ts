@@ -4,9 +4,11 @@ import type * as SandboxProcessesModule from './sandbox-processes.js';
 import type * as WorkspaceSnapshotModule from './workspace-snapshot.js';
 import type * as WorkspaceSpecModule from './workspace-spec.js';
 import { initialAllocationState, type AllocationState } from './allocation.js';
+import type { AlarmReadSnapshot } from './platform.js';
 import {
   beginWorkspaceLeaseStop,
   createWorkspaceStopState,
+  forceFactoryWorkspaceStop,
   forceWorkspaceLeaseStop,
   startWorkspaceStop,
   stopGate,
@@ -14,12 +16,19 @@ import {
   workspaceReconnectAt,
 } from './workspace-stop.js';
 
-const workspaceRecord = vi.hoisted(() => ({ current: null as unknown, mutable: true }));
+const workspaceRecord = vi.hoisted(() => ({
+  current: null as unknown,
+  mutable: true,
+  reads: 0,
+}));
 const snapshotRecord = vi.hoisted(() => ({ current: null as unknown }));
 
 vi.mock('./workspace-spec.js', async importOriginal => ({
   ...(await importOriginal<typeof WorkspaceSpecModule>()),
-  readWorkspaceSpec: () => workspaceRecord.current,
+  readWorkspaceSpec: () => {
+    workspaceRecord.reads += 1;
+    return workspaceRecord.current;
+  },
   isSandboxV1Workspace: (record: unknown) =>
     (record as { contract?: string } | null)?.contract === 'sandbox_v1',
   workspaceMutable: () => workspaceRecord.mutable,
@@ -315,6 +324,7 @@ describe('workspace lease stop state', () => {
 
 describe('forceWorkspaceLeaseStop', () => {
   type LeaseStop = { allocationId: string; forceAt: number | null };
+  type FactoryStop = { grantId: string; allocationId: string | null; forceAt: number | null };
 
   function harness(
     options: {
@@ -322,6 +332,7 @@ describe('forceWorkspaceLeaseStop', () => {
       mutable?: boolean;
       state?: AllocationState;
       leaseStop?: LeaseStop;
+      factoryStop?: FactoryStop;
     } = {}
   ) {
     workspaceRecord.current = options.workspace ?? {
@@ -334,7 +345,7 @@ describe('forceWorkspaceLeaseStop', () => {
     const setLease = vi.fn((stop: LeaseStop | null) => {
       leaseStop = stop ?? undefined;
     });
-    const dispatch = vi.fn(async (_event: unknown, commit?: () => void) => {
+    const dispatch = vi.fn(async (_event: unknown, commit?: () => void, _options?: unknown) => {
       commit?.();
       return options.state ?? disconnected;
     });
@@ -342,6 +353,8 @@ describe('forceWorkspaceLeaseStop', () => {
       stop: {
         lease: vi.fn(() => leaseStop),
         setLease,
+        factory: vi.fn(() => options.factoryStop),
+        setFactory: vi.fn(),
         setReconnectRetry: vi.fn(),
         bumpEpochSync: vi.fn((at: number) => ({ epoch: 1, at })),
         join: vi.fn(() => Promise.resolve(false)),
@@ -374,6 +387,245 @@ describe('forceWorkspaceLeaseStop', () => {
       },
       expect.any(Function)
     );
+    expect(h.owners.processes.settleProcesses).toHaveBeenCalledWith([]);
+  });
+
+  it('uses a cached workspace spec and commit snapshot options on a forced lease stop', async () => {
+    const h = harness({ leaseStop: { allocationId: 'alloc-1', forceAt: Date.now() - 1 } });
+    const committed: AllocationState = { ...disconnected, kind: 'stopping' };
+    const snapshot: AlarmReadSnapshot = {
+      workspaceSpec: {
+        value: { contract: 'sandbox_v1', desiredState: 'ready', spec: {} } as never,
+      },
+      routes: [],
+    };
+    workspaceRecord.current = null;
+    h.dispatch.mockImplementationOnce(async (_event, commit, options) => {
+      commit?.();
+      expect(options).toEqual({ snapshot, suppressReschedule: true });
+      return committed;
+    });
+    h.owners.allocation.read.mockResolvedValue({ ...disconnected, kind: 'stopped' });
+
+    await expect(
+      forceWorkspaceLeaseStop(
+        h.platform as never,
+        {} as never,
+        h.owners as never,
+        disconnected,
+        snapshot
+      )
+    ).resolves.toBe(committed);
+    expect(h.owners.allocation.read).not.toHaveBeenCalled();
+    expect(snapshot.workspaceSpec).toBeUndefined();
+    expect(snapshot.routes).toBeUndefined();
+  });
+
+  it('uses the cached workspace desired state to dispatch a deleted forced lease stop', async () => {
+    const h = harness({ leaseStop: { allocationId: 'alloc-1', forceAt: Date.now() - 1 } });
+    const readState: AllocationState = { ...disconnected, kind: 'stopped' };
+    const snapshot: AlarmReadSnapshot = {
+      workspaceSpec: {
+        value: { contract: 'sandbox_v1', desiredState: 'deleted', spec: {} } as never,
+      },
+    };
+    h.owners.allocation.read.mockResolvedValue(readState);
+
+    await expect(
+      forceWorkspaceLeaseStop(
+        h.platform as never,
+        {} as never,
+        h.owners as never,
+        disconnected,
+        snapshot
+      )
+    ).resolves.toBe(readState);
+    expect(h.dispatch).toHaveBeenCalledWith(
+      {
+        type: 'stop-requested',
+        at: expect.any(Number),
+        reason: 'sandbox_stopped',
+      },
+      undefined,
+      { snapshot, suppressReschedule: true }
+    );
+    expect(h.owners.stop.bumpEpochSync).not.toHaveBeenCalled();
+  });
+
+  it('falls back to the mutable check on a forced lease stop without a read snapshot', async () => {
+    const h = harness({
+      mutable: false,
+      leaseStop: { allocationId: 'alloc-1', forceAt: Date.now() - 1 },
+    });
+
+    await expect(
+      forceWorkspaceLeaseStop(h.platform as never, {} as never, h.owners as never, disconnected)
+    ).resolves.toEqual(disconnected);
+
+    expect(h.dispatch).toHaveBeenCalledWith(
+      { type: 'stop-requested', at: expect.any(Number), reason: 'sandbox_stopped' },
+      undefined,
+      undefined
+    );
+    expect(h.owners.stop.bumpEpochSync).not.toHaveBeenCalled();
+  });
+
+  it('falls back to the mutable check on a forced factory stop without a read snapshot', async () => {
+    const h = harness({
+      workspace: {
+        contract: 'sandbox_v1',
+        desiredState: 'ready',
+        spec: { factoryGrantId: 'g-1' },
+      },
+      mutable: false,
+      factoryStop: { grantId: 'g-1', allocationId: 'alloc-1', forceAt: Date.now() - 1 },
+    });
+
+    await expect(
+      forceFactoryWorkspaceStop(h.platform as never, {} as never, h.owners as never, disconnected)
+    ).resolves.toEqual(disconnected);
+
+    expect(h.dispatch).toHaveBeenCalledWith(
+      { type: 'stop-requested', at: expect.any(Number), reason: 'sandbox_stopped' },
+      undefined,
+      undefined
+    );
+    expect(h.owners.stop.bumpEpochSync).not.toHaveBeenCalled();
+  });
+
+  it('lazily caches the workspace spec in the read snapshot before invalidating it', async () => {
+    const h = harness({ leaseStop: { allocationId: 'alloc-1', forceAt: Date.now() - 1 } });
+    const workspace = {
+      contract: 'sandbox_v1',
+      desiredState: 'ready',
+      spec: {},
+    };
+    const committed: AllocationState = { ...disconnected, kind: 'stopping' };
+    const snapshot: AlarmReadSnapshot = {};
+    workspaceRecord.current = workspace;
+    workspaceRecord.reads = 0;
+    h.dispatch.mockImplementationOnce(async (_event, commit, options) => {
+      commit?.();
+      expect(options).toEqual({ snapshot, suppressReschedule: true });
+      expect(snapshot.workspaceSpec).toEqual({ value: workspace });
+      return committed;
+    });
+
+    await expect(
+      forceWorkspaceLeaseStop(
+        h.platform as never,
+        {} as never,
+        h.owners as never,
+        disconnected,
+        snapshot
+      )
+    ).resolves.toBe(committed);
+    expect(workspaceRecord.reads).toBe(1);
+    expect(h.owners.processes.settleProcesses).toHaveBeenCalledWith([]);
+    expect(snapshot.workspaceSpec).toBeUndefined();
+  });
+
+  it('invalidates the read snapshot when committing a forced stop fails', async () => {
+    const h = harness({ leaseStop: { allocationId: 'alloc-1', forceAt: Date.now() - 1 } });
+    const snapshot: AlarmReadSnapshot = {
+      workspaceSpec: {
+        value: { contract: 'sandbox_v1', desiredState: 'ready', spec: {} } as never,
+      },
+      routes: [],
+    };
+    h.dispatch.mockRejectedValueOnce(new Error('storage unavailable'));
+
+    await expect(
+      forceWorkspaceLeaseStop(
+        h.platform as never,
+        {} as never,
+        h.owners as never,
+        disconnected,
+        snapshot
+      )
+    ).rejects.toThrow('storage unavailable');
+    expect(h.owners.processes.settleProcesses).not.toHaveBeenCalled();
+    expect(snapshot.workspaceSpec).toBeUndefined();
+    expect(snapshot.routes).toBeUndefined();
+  });
+
+  it('uses the cached workspace desired state to dispatch a deleted forced factory stop', async () => {
+    const h = harness({
+      factoryStop: { grantId: 'g-1', allocationId: 'alloc-1', forceAt: Date.now() - 1 },
+    });
+    const readState: AllocationState = { ...disconnected, kind: 'stopped' };
+    const snapshot: AlarmReadSnapshot = {
+      workspaceSpec: {
+        value: {
+          contract: 'sandbox_v1',
+          desiredState: 'deleted',
+          spec: { factoryGrantId: 'g-1' },
+        } as never,
+      },
+    };
+    h.owners.allocation.read.mockResolvedValue(readState);
+    workspaceRecord.current = {
+      contract: 'sandbox_v1',
+      desiredState: 'ready',
+      spec: { factoryGrantId: 'g-1' },
+    };
+
+    await expect(
+      forceFactoryWorkspaceStop(
+        h.platform as never,
+        {} as never,
+        h.owners as never,
+        disconnected,
+        snapshot
+      )
+    ).resolves.toBe(readState);
+    expect(h.dispatch).toHaveBeenCalledWith(
+      {
+        type: 'stop-requested',
+        at: expect.any(Number),
+        reason: 'sandbox_stopped',
+      },
+      undefined,
+      { snapshot, suppressReschedule: true }
+    );
+    expect(h.owners.stop.bumpEpochSync).not.toHaveBeenCalled();
+  });
+
+  it('uses a cached workspace spec and commit snapshot options on a forced factory stop', async () => {
+    const h = harness({
+      factoryStop: { grantId: 'g-1', allocationId: 'alloc-1', forceAt: Date.now() - 1 },
+    });
+    const committed: AllocationState = { ...disconnected, kind: 'stopping' };
+    const snapshot: AlarmReadSnapshot = {
+      workspaceSpec: {
+        value: {
+          contract: 'sandbox_v1',
+          desiredState: 'ready',
+          spec: { factoryGrantId: 'g-1' },
+        } as never,
+      },
+      routes: [],
+    };
+    workspaceRecord.current = null;
+    h.dispatch.mockImplementationOnce(async (_event, commit, options) => {
+      commit?.();
+      expect(options).toEqual({ snapshot, suppressReschedule: true });
+      return committed;
+    });
+    h.owners.allocation.read.mockResolvedValue({ ...disconnected, kind: 'stopped' });
+
+    await expect(
+      forceFactoryWorkspaceStop(
+        h.platform as never,
+        {} as never,
+        h.owners as never,
+        disconnected,
+        snapshot
+      )
+    ).resolves.toBe(committed);
+    expect(h.owners.allocation.read).not.toHaveBeenCalled();
+    expect(snapshot.workspaceSpec).toBeUndefined();
+    expect(snapshot.routes).toBeUndefined();
   });
 
   it('waits until the forced-stop deadline passes', async () => {

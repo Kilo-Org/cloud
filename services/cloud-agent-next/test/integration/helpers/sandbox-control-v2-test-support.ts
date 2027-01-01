@@ -347,7 +347,11 @@ async function setDeadline(
 }
 
 async function runAlarm(stub: DurableObjectStub<SandboxControlV2>): Promise<void> {
-  await runInDurableObject(stub, instance => instance.alarm());
+  await runInDurableObject(stub, async (instance, state) => {
+    // The runtime clears the delivered alarm before invoking the handler.
+    await state.storage.deleteAlarm();
+    await instance.alarm();
+  });
 }
 
 /** Resolve a provider gate inside a DO action so the continuation keeps its I/O context. */

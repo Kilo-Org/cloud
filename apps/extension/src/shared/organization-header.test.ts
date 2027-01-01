@@ -1,14 +1,20 @@
 import { describe, expect, it, vi } from 'vitest';
-import type * as UtsContracts from '@kilocode/uts-contracts';
-import { executeWebSearchToolCall } from '../../entrypoints/sidepanel/agent-web-search-tool-runtime';
+import type { ORGANIZATION_ID_HEADER } from '@kilocode/uts-contracts';
+import { executeWebSearchToolCall } from '@/entrypoints/sidepanel/agent-web-search-tool-runtime';
 import { fetchKiloGatewayModels } from './kilo-api-client';
 import { fetchKiloGatewayChatCompletionStream } from './kilo-gateway-chat-stream-client';
 import type { FetchLike } from './kilo-api-url';
 
-const probeHeader = vi.hoisted(() => 'x-organization-header-probe');
+type OrganizationIdHeader = typeof ORGANIZATION_ID_HEADER;
 
-vi.mock('@kilocode/uts-contracts', async importOriginal => {
-  const actual = await importOriginal<typeof UtsContracts>();
+const probeHeader = vi.hoisted(
+  () =>
+    // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- the probe replaces the shared constant at runtime to prove consumers read it rather than hardcoding the header name
+    'x-organization-header-probe' as OrganizationIdHeader
+);
+
+vi.mock(import('@kilocode/uts-contracts'), async importOriginal => {
+  const actual = await importOriginal();
   return { ...actual, ORGANIZATION_ID_HEADER: probeHeader };
 });
 
@@ -22,9 +28,9 @@ const streamResponse = (): Response =>
 
 describe('organization scoping header contract', () => {
   it('derives the gateway models header from the shared contract', async () => {
-    let headers: Headers | undefined;
+    const capture: { headers: Headers | undefined } = { headers: undefined };
     const fetch: FetchLike = (_input, init) => {
-      headers = new Headers(init?.headers);
+      capture.headers = new Headers(init?.headers);
       return jsonResponse({ data: [] });
     };
 
@@ -35,14 +41,14 @@ describe('organization scoping header contract', () => {
       token: 'token-1',
     });
 
-    expect(headers?.get(probeHeader)).toBe('org-1');
-    expect(headers?.has('x-kilocode-organizationid')).toBe(false);
+    expect(capture.headers?.get(probeHeader)).toBe('org-1');
+    expect(capture.headers?.has('x-kilocode-organizationid')).toBe(false);
   });
 
   it('derives the gateway chat stream header from the shared contract', async () => {
-    let headers: Headers | undefined;
+    const capture: { headers: Headers | undefined } = { headers: undefined };
     const fetch: FetchLike = (_input, init) => {
-      headers = new Headers(init?.headers);
+      capture.headers = new Headers(init?.headers);
       return streamResponse();
     };
 
@@ -57,8 +63,8 @@ describe('organization scoping header contract', () => {
       tools: [],
     });
 
-    expect(headers?.get(probeHeader)).toBe('org-1');
-    expect(headers?.has('x-kilocode-organizationid')).toBe(false);
+    expect(capture.headers?.get(probeHeader)).toBe('org-1');
+    expect(capture.headers?.has('x-kilocode-organizationid')).toBe(false);
   });
 
   it('derives the web search proxy header from the shared contract', async () => {
@@ -81,9 +87,9 @@ describe('organization scoping header contract', () => {
   });
 
   it('omits the header when the organization id is undefined or empty', async () => {
-    let headers: Headers | undefined;
+    const capture: { headers: Headers | undefined } = { headers: undefined };
     const fetch: FetchLike = (_input, init) => {
-      headers = new Headers(init?.headers);
+      capture.headers = new Headers(init?.headers);
       return jsonResponse({ data: [] });
     };
 
@@ -93,13 +99,13 @@ describe('organization scoping header contract', () => {
       organizationId: '',
       token: 'token-1',
     });
-    expect(headers?.has(probeHeader)).toBe(false);
+    expect(capture.headers?.has(probeHeader)).toBe(false);
 
     await fetchKiloGatewayModels({
       apiBaseUrl: 'https://app.kilo.ai',
       fetch,
       token: 'token-1',
     });
-    expect(headers?.has(probeHeader)).toBe(false);
+    expect(capture.headers?.has(probeHeader)).toBe(false);
   });
 });

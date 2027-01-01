@@ -637,4 +637,78 @@ describe('preview service discovery scanner', () => {
     expect(peakReadlink).toBeGreaterThan(1);
     expect(peakReadlink).toBeLessThanOrEqual(32);
   });
+
+  it('reads process metadata only for discovered listener owners', async () => {
+    const root = makeProcRoot([
+      { pid: 100, argv: ['node', 'unlisted-a'] },
+      { pid: 101, argv: ['node', 'unlisted-b'] },
+      { pid: 150, argv: ['node', 'next'], cwd: 'web', socketInodes: [40] },
+      { pid: 151, argv: ['node', 'unlisted-c'], socketInodes: [41] },
+      { pid: 200, argv: ['node', 'vite'], cwd: 'frontend', socketInodes: [42] },
+    ]);
+    writeTcp(root, [tcpLine(5000, 40), tcpLine(5001, 42)]);
+
+    const readFilePaths: string[] = [];
+    const readlinkPaths: string[] = [];
+    const services = await scanPreviewServices({
+      procRoot: root,
+      readFile: path => {
+        readFilePaths.push(path);
+        return fsReadFile(path, 'utf8');
+      },
+      readlink: path => {
+        readlinkPaths.push(path);
+        return fsReadlink(path);
+      },
+    });
+
+    expect(services).toEqual([
+      { port: 5000, name: 'Next.js', description: 'in web' },
+      { port: 5001, name: 'Vite', description: 'in frontend' },
+    ]);
+    const metadataReads = [...readFilePaths, ...readlinkPaths].filter(path =>
+      /\/(stat|cmdline|exe)$/.test(path)
+    );
+    const metadataPids = new Set<number>();
+    for (const path of metadataReads) {
+      metadataPids.add(Number(path.split('/').at(-2)));
+    }
+    expect([...metadataPids].sort((left, right) => left - right)).toEqual([150, 200]);
+    expect(metadataReads).toHaveLength(6);
+  });
+
+  it('does not read metadata for owners beyond the process bound', async () => {
+    const root = makeProcRoot([
+      { pid: 100, argv: ['node', 'unlisted'] },
+      { pid: 200, argv: ['node', 'next'], socketInodes: [40] },
+    ]);
+    writeTcp(root, [tcpLine(5000, 40)]);
+
+    let metadataReads = 0;
+    const services = await scanPreviewServices({
+      procRoot: root,
+      maxProcesses: 1,
+      readFile: path => {
+        if (/\/(stat|cmdline)$/.test(path)) metadataReads += 1;
+        return fsReadFile(path, 'utf8');
+      },
+      readlink: path => {
+        if (/\/exe$/.test(path)) metadataReads += 1;
+        return fsReadlink(path);
+      },
+    });
+
+    expect(services).toEqual([]);
+    expect(metadataReads).toBe(0);
+  });
+
+  it('yields no services when the process directory is unreadable', async () => {
+    const services = await scanPreviewServices({
+      procRoot: '/virtual-proc',
+      readFile: path => Promise.resolve(path.endsWith('/tcp') ? tcpLine(5000, 40) : ''),
+      readdir: () => Promise.reject(new Error('proc directory is not readable')),
+      readlink: () => Promise.reject(new Error('proc links are not readable')),
+    });
+    expect(services).toEqual([]);
+  });
 });

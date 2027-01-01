@@ -5,7 +5,7 @@ import {
   PREVIEW_SERVICES_MAX_COUNT,
   type PreviewService,
 } from '../../../src/shared/preview-services.js';
-import { isKiloServerProcess, readProcessTable, type ProcessEntry } from '../tool-cgroup.js';
+import { isKiloServerProcess, readProcessEntries, type ProcessEntry } from '../tool-cgroup.js';
 
 /**
  * Live preview discovery inside one sandbox. It reads listening TCP sockets
@@ -208,31 +208,49 @@ async function readListenerSockets(
   return listeners;
 }
 
+async function readProcessIds(
+  procRoot: string,
+  guard: ScanGuard,
+  readdirHook: (path: string) => Promise<string[]>
+): Promise<number[]> {
+  assertNotAborted(guard);
+  let names: string[];
+  try {
+    names = await readdirHook(procRoot);
+  } catch {
+    if (isPastDeadline(guard)) throw new PreviewServiceScanTimeoutError();
+    return [];
+  }
+  assertNotAborted(guard);
+  return names
+    .filter(name => /^\d+$/.test(name))
+    .map(name => parseInt(name, 10))
+    .sort((left, right) => left - right);
+}
+
 async function readOwners(
   procRoot: string,
-  table: Map<number, ProcessEntry>,
+  pids: readonly number[],
   inodes: ReadonlySet<number>,
   maxProcesses: number,
   guard: ScanGuard,
   readdirHook: (path: string) => Promise<string[]>,
   readlinkHook: (path: string) => Promise<string>
-): Promise<Map<number, ProcessEntry>> {
-  const owners = new Map<number, ProcessEntry>();
+): Promise<Map<number, number>> {
+  const owners = new Map<number, number>();
   if (inodes.size === 0) return owners;
-  const candidates = [...table.values()]
-    .sort((left, right) => left.pid - right.pid)
-    .slice(0, maxProcesses);
+  const candidates = pids.slice(0, maxProcesses);
 
   let failure: unknown;
   let maxOwnerPid = -1;
   const canImprove = (pid: number): boolean => owners.size < inodes.size || pid < maxOwnerPid;
-  const recordOwner = (inode: number, entry: ProcessEntry): void => {
+  const recordOwner = (inode: number, pid: number): void => {
     const existing = owners.get(inode);
-    if (existing !== undefined && existing.pid <= entry.pid) return;
-    owners.set(inode, entry);
+    if (existing !== undefined && existing <= pid) return;
+    owners.set(inode, pid);
     maxOwnerPid = -1;
     for (const owner of owners.values()) {
-      if (owner.pid > maxOwnerPid) maxOwnerPid = owner.pid;
+      if (owner > maxOwnerPid) maxOwnerPid = owner;
     }
   };
 
@@ -256,13 +274,13 @@ async function readOwners(
       const index = next;
       next += 1;
       if (index >= candidates.length) return;
-      const entry = candidates[index];
-      if (!canImprove(entry.pid)) return;
+      const pid = candidates[index];
+      if (!canImprove(pid)) return;
       try {
         assertNotAborted(guard);
         let names: string[];
         try {
-          names = await readdirHook(join(procRoot, String(entry.pid), 'fd'));
+          names = await readdirHook(join(procRoot, String(pid), 'fd'));
         } catch {
           if (isPastDeadline(guard)) {
             throw new PreviewServiceScanTimeoutError();
@@ -271,20 +289,20 @@ async function readOwners(
         }
         for (let start = 0; start < names.length; start += PREVIEW_SCAN_FD_CONCURRENCY) {
           if (failure !== undefined) return;
-          if (!canImprove(entry.pid)) return;
+          if (!canImprove(pid)) return;
           assertNotAborted(guard);
           const batch = names.slice(start, start + PREVIEW_SCAN_FD_CONCURRENCY);
           await Promise.all(
             batch.map(async name => {
-              if (failure !== undefined || !canImprove(entry.pid)) return;
+              if (failure !== undefined || !canImprove(pid)) return;
               assertNotAborted(guard);
               await acquireLink();
               try {
-                if (failure !== undefined || !canImprove(entry.pid)) return;
+                if (failure !== undefined || !canImprove(pid)) return;
                 assertNotAborted(guard);
                 let target: string;
                 try {
-                  target = await readlinkHook(join(procRoot, String(entry.pid), 'fd', name));
+                  target = await readlinkHook(join(procRoot, String(pid), 'fd', name));
                 } catch {
                   if (isPastDeadline(guard)) {
                     throw new PreviewServiceScanTimeoutError();
@@ -296,7 +314,7 @@ async function readOwners(
                 if (match === null) return;
                 const inode = Number.parseInt(match[1], 10);
                 if (!inodes.has(inode)) return;
-                recordOwner(inode, entry);
+                recordOwner(inode, pid);
               } finally {
                 releaseLink();
               }
@@ -399,31 +417,33 @@ export async function scanPreviewServices(
     if (listeners.length === 0) return [];
     assertNotAborted(guard);
 
-    const table = await readProcessTable(procRoot, {
-      readFile: readFileHook,
-      readLink: readlinkHook,
-      readDirectory: readdirHook,
-      check: () => assertNotAborted(guard),
-    });
+    const pids = await readProcessIds(procRoot, guard, readdirHook);
     assertNotAborted(guard);
     const inodes = new Set(listeners.map(listener => listener.inode));
-    const owners = await readOwners(
+    const ownerPids = await readOwners(
       procRoot,
-      table,
+      pids,
       inodes,
       maxProcesses,
       guard,
       readdirHook,
       readlinkHook
     );
-    const kiloPids = new Set(
-      [...table.values()]
-        .filter(entry => isKiloServerProcess(entry.argv, entry.exe))
-        .map(entry => entry.pid)
-    );
+    const entries = await readProcessEntries(procRoot, ownerPids.values(), {
+      readFile: readFileHook,
+      readLink: readlinkHook,
+      readDirectory: readdirHook,
+      check: () => assertNotAborted(guard),
+    });
+    assertNotAborted(guard);
+    const owners = new Map<number, ProcessEntry>();
+    for (const [inode, pid] of ownerPids) {
+      const entry = entries.get(pid);
+      if (entry !== undefined) owners.set(inode, entry);
+    }
     const discoverable = listeners.filter(listener => {
       const owner = owners.get(listener.inode);
-      return owner !== undefined && !kiloPids.has(owner.pid);
+      return owner !== undefined && !isKiloServerProcess(owner.argv, owner.exe);
     });
 
     const inodesByPort = new Map<number, number[]>();

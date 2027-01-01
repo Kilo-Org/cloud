@@ -157,6 +157,10 @@ describe('materializePromptAttachments', () => {
     };
 
     let writeCalls = 0;
+    let signalFirstWrite!: () => void;
+    const firstWriteStarted = new Promise<void>(resolve => {
+      signalFirstWrite = resolve;
+    });
     let releaseFirstWrite!: () => void;
     const firstWriteGate = new Promise<void>(resolve => {
       releaseFirstWrite = resolve;
@@ -182,6 +186,7 @@ describe('materializePromptAttachments', () => {
     ) => {
       writeCalls += 1;
       if (writeCalls === 1) {
+        signalFirstWrite();
         void firstWriteGate.then(() => {
           const partialLength = Math.max(1, Math.floor(length / 2));
           callWrite.call(fs, fd, buffer, offset, partialLength, position, callback);
@@ -201,10 +206,14 @@ describe('materializePromptAttachments', () => {
         return result;
       });
 
-      for (let attempt = 0; attempt < 100 && writeCalls === 0; attempt++) {
-        await Bun.sleep(1);
-      }
-      expect(writeCalls).toBeGreaterThan(0);
+      const firstOutcome = await Promise.race([
+        firstWriteStarted.then(() => 'write-started' as const),
+        resultPromise.then(
+          () => 'settled' as const,
+          () => 'settled' as const
+        ),
+      ]);
+      expect(firstOutcome).toBe('write-started');
       expect(writeSyncSpy).not.toHaveBeenCalled();
 
       let eventLoopTaskRan = false;

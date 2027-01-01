@@ -1,5 +1,6 @@
 import * as z from 'zod';
 import {
+  CLOUD_AGENT_FAILURE_NULL_DEFAULTS,
   CLOUD_AGENT_FAILURE_RESPONSIBILITIES,
   CloudAgentFailureReasonSchema,
   CloudAgentFailureResponsibilitySchema,
@@ -9,28 +10,7 @@ import {
 
 export const MAX_HEALTH_INTERVAL_MS = 90 * 24 * 60 * 60 * 1000;
 
-export const HEALTH_ERROR_NULL_DEFAULTS = {
-  setup: {
-    stage: 'unclassified',
-    code: 'unclassified',
-    responsibility: 'unknown',
-    reason: 'unclassified',
-  },
-  run: {
-    stage: 'unknown',
-    code: 'unclassified',
-    responsibility: 'unknown',
-    reason: 'unclassified',
-  },
-} as const satisfies Record<
-  'setup' | 'run',
-  {
-    stage: string;
-    code: string;
-    responsibility: CloudAgentFailureResponsibility;
-    reason: CloudAgentFailureReason;
-  }
->;
+export { CLOUD_AGENT_FAILURE_NULL_DEFAULTS as HEALTH_ERROR_NULL_DEFAULTS };
 
 const intervalShape = { startDate: z.string().datetime(), endDate: z.string().datetime() };
 
@@ -115,7 +95,7 @@ export function healthErrorSessionsInput(
   error: CloudAgentHealthError | null
 ) {
   const source = error?.source ?? 'run';
-  const defaults = HEALTH_ERROR_NULL_DEFAULTS[source];
+  const defaults = CLOUD_AGENT_FAILURE_NULL_DEFAULTS[source];
   return {
     startDate: interval.startDate,
     endDate: interval.endDate,

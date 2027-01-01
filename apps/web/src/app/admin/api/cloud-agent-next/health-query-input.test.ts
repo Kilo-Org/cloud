@@ -31,6 +31,15 @@ describe('healthErrorSessionsInput', () => {
     });
   });
 
+  it('uses the canonical setup null-column defaults with an unknown stage', () => {
+    expect(HEALTH_ERROR_NULL_DEFAULTS.setup).toEqual({
+      stage: 'unknown',
+      code: 'unclassified',
+      responsibility: 'unknown',
+      reason: 'unclassified',
+    });
+  });
+
   it('uses the canonical run null-column defaults when no error is selected', () => {
     const interval = {
       startDate: '2026-07-20T00:00:00.000Z',

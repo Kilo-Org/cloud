@@ -49,8 +49,8 @@ export type ReadonlyPart = Readonly<Part>;
 
 /**
  * The single declaration of the payload sent to a cloud agent session
- * transport — either a chat prompt or a slash command. Pairs with the SDK
- * transport send types, which alias this declaration.
+ * transport — either a chat prompt or a slash command. The SDK transport send
+ * types derive from this declaration.
  */
 export type SendMessagePayload =
   | {

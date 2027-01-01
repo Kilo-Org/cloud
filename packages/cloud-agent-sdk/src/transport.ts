@@ -105,21 +105,12 @@ type TransportSink = {
  * by the worker's `sendMessageV2` tRPC mutation. Remote CLI sessions route
  * prompts through WebSocket `send_message` and commands through `send_command`.
  */
-type SendPromptPayload = {
-  type: 'prompt';
-  prompt: string;
+type SendPromptPayload = Omit<CloudAgentPromptPayload, 'mode' | 'model'> & {
   mode?: string;
   model?: ModelRef;
-  variant?: string;
 };
-type SendCommandPayload = {
-  type: 'command';
-  command: string;
-  /** Verbatim args after the command name; kilo expands $1/$2/$ARGUMENTS. */
-  arguments: string;
-  mode?: string;
+type SendCommandPayload = Omit<CloudAgentCommandPayload, 'model'> & {
   model?: ModelRef;
-  variant?: string;
 };
 type TransportSendPayload = SendPromptPayload | SendCommandPayload;
 

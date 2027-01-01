@@ -495,7 +495,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
           // deletes to settle before the new grant is written, so a process
           // killed around the account switch cannot restore the new session over
           // the previous account's stored state.
-          const preferencesTeardown = clearAccountPreferences();
+          const preferencesTeardown = boundAccountBoundary(clearAccountPreferences);
           await Promise.allSettled([
             preferencesTeardown,
             clearToolSummaryTranslations(),

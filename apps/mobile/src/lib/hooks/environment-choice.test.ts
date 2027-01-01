@@ -135,7 +135,44 @@ async function importFresh() {
     ...environmentChoice,
     protectedData,
     settle: () => saveChain.awaitSaveChain(SCOPE),
+    hasPending: () => saveChain.hasInFlightSave(SCOPE),
   };
+}
+
+async function importFreshLocked() {
+  vi.resetModules();
+  const protectedData = await import('@/lib/protected-data');
+  protectedData.setProtectedDataAvailable(false);
+  const [environmentChoice, saveChain] = await Promise.all([
+    import('./environment-choice'),
+    import('@/lib/hooks/save-chain'),
+  ]);
+  return {
+    ...environmentChoice,
+    protectedData,
+    settle: () => saveChain.awaitSaveChain(SCOPE),
+    hasPending: () => saveChain.hasInFlightSave(SCOPE),
+  };
+}
+
+/**
+ * Advances fake timers until the save chain reaches an idle gap between
+ * background retries, then waits for that slot to settle.
+ */
+async function settleThroughRetries(
+  mod: { hasPending: () => boolean; settle: () => Promise<void> },
+  maxSteps = 2_000
+): Promise<void> {
+  for (let step = 0; step < maxSteps; step += 1) {
+    if (!mod.hasPending()) {
+      // eslint-disable-next-line no-await-in-loop -- waiting out the slot is the loop exit
+      await mod.settle();
+      return;
+    }
+    // eslint-disable-next-line no-await-in-loop -- advance in small increments to stop at the retry gap
+    await vi.advanceTimersByTimeAsync(50);
+  }
+  throw new Error('save chain did not reach an idle gap');
 }
 
 async function readChoiceKeys(): Promise<string[]> {
@@ -441,7 +478,7 @@ describe('environment choices storage', () => {
       await Promise.resolve();
       store.delete(key);
     });
-    vi.useFakeTimers({ toFake: ['setTimeout'] });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const mod = await importFresh();
     await vi.advanceTimersByTimeAsync(2_000);
     await mod.settle();
@@ -492,7 +529,7 @@ describe('environment choices storage', () => {
       await Promise.resolve();
       store.delete(key);
     });
-    vi.useFakeTimers({ toFake: ['setTimeout'] });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const clear = mod.clearEnvironmentChoices();
     await vi.advanceTimersByTimeAsync(2_000);
     await clear;
@@ -505,6 +542,254 @@ describe('environment choices storage', () => {
     expect(restarted.usePersistedEnvironmentChoice().stored).toEqual({});
     expect(await readChoiceKeys()).toEqual([]);
     expect(store.has(LEGACY_KEY)).toBe(false);
+  });
+
+  it('recovers a pending clear when initialization retries after unlock', async () => {
+    const markerKey = `${SCOPE}-clear-pending`;
+    store.set(markerKey, '1');
+    store.set(LEGACY_KEY, JSON.stringify({ 'personal|github|legacy': 'env-legacy' }));
+    vi.mocked(SecureStore.deleteItemAsync).mockImplementation(async key => {
+      if (key === LEGACY_KEY) {
+        throw new Error('delete refused');
+      }
+      await Promise.resolve();
+      store.delete(key);
+    });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const mod = await importFreshLocked();
+      await vi.advanceTimersByTimeAsync(4_000);
+      await mod.settle();
+      expect(store.has(LEGACY_KEY)).toBe(true);
+      expect(mod.usePersistedEnvironmentChoice().stored).toEqual({});
+
+      installStorage();
+      mod.protectedData.setProtectedDataAvailable(true);
+      await vi.advanceTimersByTimeAsync(4_000);
+      await mod.settle();
+
+      expect(store.has(LEGACY_KEY)).toBe(false);
+      expect(store.has(markerKey)).toBe(false);
+      mod.usePersistedEnvironmentChoice().saveEnvironmentChoice('personal|github|a', 'env-a');
+      await mod.settle();
+      expect(mod.usePersistedEnvironmentChoice().stored).toEqual({
+        'personal|github|a': 'env-a',
+      });
+    } finally {
+      vi.useRealTimers();
+      installStorage();
+    }
+  });
+
+  it('retries failed initialization while unlocked without an unlock transition', async () => {
+    kv.set(kvKey(SCOPE, 'personal|github|a'), JSON.stringify({ environmentId: 'env-a', order: 1 }));
+    kvMock.listEntries.mockRejectedValueOnce(new Error('transient read failure'));
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const mod = await importFresh();
+      await mod.settle();
+      expect(mod.usePersistedEnvironmentChoice().stored).toEqual({});
+
+      await vi.advanceTimersByTimeAsync(1_000);
+      await mod.settle();
+      expect(mod.usePersistedEnvironmentChoice().stored).toEqual({
+        'personal|github|a': 'env-a',
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('retries a pending durable clear while unlocked without an unlock transition', async () => {
+    const mod = await importFresh();
+    await mod.settle();
+    const { saveEnvironmentChoice } = mod.usePersistedEnvironmentChoice();
+    saveEnvironmentChoice('personal|github|old', 'env-old');
+    await mod.settle();
+    store.set(LEGACY_KEY, JSON.stringify({ 'personal|github|legacy': 'env-legacy' }));
+    const markerKey = `${SCOPE}-clear-pending`;
+    const legacyMarkerKey = `${SCOPE}-legacy-migration-done`;
+    const clearFenceScope = `${SCOPE}:clear-fence`;
+    const legacyMigrationScope = `${SCOPE}:legacy-migration`;
+    vi.mocked(SecureStore.setItemAsync).mockImplementation(async key => {
+      if (key === markerKey || key === legacyMarkerKey) {
+        throw new Error('keychain locked');
+      }
+      await Promise.resolve();
+      store.set(key, '1');
+    });
+    vi.mocked(SecureStore.deleteItemAsync).mockImplementation(async key => {
+      if (key === LEGACY_KEY) {
+        throw new Error('delete refused');
+      }
+      await Promise.resolve();
+      store.delete(key);
+    });
+    vi.mocked(kvMock.setItem).mockImplementation(async (scope, key, value) => {
+      if (scope === clearFenceScope || scope === legacyMigrationScope) {
+        throw new Error('kv refused');
+      }
+      await Promise.resolve();
+      kv.set(kvKey(scope, key), value);
+    });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const clear = mod.clearEnvironmentChoices();
+      await vi.advanceTimersByTimeAsync(16_000);
+      await clear;
+      expect(store.has(LEGACY_KEY)).toBe(true);
+      expect(await readChoiceKeys()).toEqual([]);
+
+      installStorage();
+      await vi.advanceTimersByTimeAsync(16_000);
+      await mod.settle();
+
+      expect(store.has(LEGACY_KEY)).toBe(false);
+      expect(store.has(markerKey)).toBe(false);
+      expect(await readChoiceKeys()).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+      installStorage();
+    }
+  });
+
+  it('discards a save started while a clear is in flight', async () => {
+    const mod = await importFresh();
+    await mod.settle();
+    const gate = Promise.withResolvers<undefined>();
+    const started = Promise.withResolvers<undefined>();
+    const baseClearScope = kvMock.clearScope.getMockImplementation();
+    let gated = false;
+    kvMock.clearScope.mockImplementation(async scope => {
+      if (!gated) {
+        gated = true;
+        started.resolve(undefined);
+        await gate.promise;
+      }
+      await baseClearScope?.(scope);
+    });
+    try {
+      const clear = mod.clearEnvironmentChoices();
+      await started.promise;
+      mod.usePersistedEnvironmentChoice().saveEnvironmentChoice('personal|github|new', 'env-new');
+      gate.resolve(undefined);
+      await clear;
+      await mod.settle();
+
+      expect(mod.usePersistedEnvironmentChoice().stored).toEqual({});
+      expect(await readChoiceKeys()).toEqual([]);
+    } finally {
+      installStorage();
+    }
+  });
+
+  it('discards a forget started while a clear is in flight', async () => {
+    const mod = await importFresh();
+    await mod.settle();
+    mod.usePersistedEnvironmentChoice().saveEnvironmentChoice('personal|github|old', 'env-old');
+    await mod.settle();
+    const markerKey = `${SCOPE}-clear-pending`;
+    let markerDeletes = 0;
+    vi.mocked(SecureStore.deleteItemAsync).mockImplementation(async key => {
+      if (key === markerKey) {
+        markerDeletes += 1;
+        throw new Error('delete refused');
+      }
+      await Promise.resolve();
+      store.delete(key);
+    });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const clear = mod.clearEnvironmentChoices();
+      await vi.advanceTimersByTimeAsync(100);
+      mod.forgetEnvironmentChoice('personal|github|old');
+      await vi.advanceTimersByTimeAsync(1_800);
+      await clear;
+      await vi.advanceTimersByTimeAsync(0);
+
+      await mod.settle();
+      expect(markerDeletes).toBe(4);
+    } finally {
+      vi.useRealTimers();
+      installStorage();
+    }
+  });
+
+  it('does not keep a stale durable-clear retry from an overlapped clear', async () => {
+    const mod = await importFresh();
+    await mod.settle();
+    const { saveEnvironmentChoice } = mod.usePersistedEnvironmentChoice();
+    saveEnvironmentChoice('personal|github|old', 'env-old');
+    await mod.settle();
+
+    const started = Promise.withResolvers<undefined>();
+    const gate = Promise.withResolvers<undefined>();
+    const baseClearScope = kvMock.clearScope.getMockImplementation();
+    let gated = false;
+    kvMock.clearScope.mockImplementation(async scope => {
+      if (!gated) {
+        gated = true;
+        started.resolve(undefined);
+        await gate.promise;
+      }
+      await baseClearScope?.(scope);
+    });
+    const legacyMarkerKey = `${SCOPE}-legacy-migration-done`;
+    const legacyMigrationScope = `${SCOPE}:legacy-migration`;
+    let legacyDeletes = 0;
+    vi.mocked(SecureStore.deleteItemAsync).mockImplementation(async key => {
+      if (key === LEGACY_KEY) {
+        legacyDeletes += 1;
+        if (legacyDeletes <= 4) {
+          throw new Error('delete refused');
+        }
+      }
+      await Promise.resolve();
+      store.delete(key);
+    });
+    vi.mocked(SecureStore.setItemAsync).mockImplementation(async (key, value) => {
+      if (key === legacyMarkerKey) {
+        throw new Error('keychain locked');
+      }
+      await Promise.resolve();
+      store.set(key, value);
+    });
+    vi.mocked(kvMock.setItem).mockImplementation(async (scope, key, value) => {
+      if (scope === legacyMigrationScope) {
+        throw new Error('kv refused');
+      }
+      await Promise.resolve();
+      kvWrites.setItem.push({ scope, k: key, v: value });
+      kv.set(kvKey(scope, key), value);
+    });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const clearA = mod.clearEnvironmentChoices();
+      await started.promise;
+      const clearB = mod.clearEnvironmentChoices();
+      gate.resolve(undefined);
+      await vi.advanceTimersByTimeAsync(4_000);
+      await Promise.all([clearA, clearB]);
+
+      installStorage();
+      saveEnvironmentChoice('personal|github|new', 'env-new');
+      await mod.settle();
+      expect(mod.usePersistedEnvironmentChoice().stored).toEqual({
+        'personal|github|new': 'env-new',
+      });
+
+      mod.protectedData.setProtectedDataAvailable(false);
+      mod.protectedData.setProtectedDataAvailable(true);
+      await vi.advanceTimersByTimeAsync(4_000);
+      await mod.settle();
+      expect(mod.usePersistedEnvironmentChoice().stored).toEqual({
+        'personal|github|new': 'env-new',
+      });
+      expect(await readChoiceKeys()).toEqual(['personal|github|new']);
+    } finally {
+      vi.useRealTimers();
+      installStorage();
+    }
   });
 
   it('reports a recoverable toast when a save write fails', async () => {
@@ -549,7 +834,7 @@ describe('environment choices storage', () => {
       store.delete(key);
     };
     vi.mocked(SecureStore.deleteItemAsync).mockImplementation(refuseMarkerDelete);
-    vi.useFakeTimers({ toFake: ['setTimeout'] });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     try {
       const clear = mod.clearEnvironmentChoices();
       await vi.advanceTimersByTimeAsync(4_000);
@@ -559,7 +844,7 @@ describe('environment choices storage', () => {
 
       saveEnvironmentChoice('personal|github|b', 'env-b');
       await vi.advanceTimersByTimeAsync(4_000);
-      await mod.settle();
+      await settleThroughRetries(mod);
 
       expect(await readChoiceKeys()).toEqual([]);
       expect(mod.usePersistedEnvironmentChoice().stored).toEqual({});
@@ -571,6 +856,114 @@ describe('environment choices storage', () => {
         'personal|github|b': 'env-b',
       });
       expect(store.has(markerKey)).toBe(false);
+    } finally {
+      vi.useRealTimers();
+      installStorage();
+    }
+  });
+
+  it('retries a surviving clear fence while unlocked and recovers without another write', async () => {
+    const mod = await importFresh();
+    const { saveEnvironmentChoice } = mod.usePersistedEnvironmentChoice();
+    saveEnvironmentChoice('personal|github|old', 'env-old');
+    await mod.settle();
+    const markerKey = `${SCOPE}-clear-pending`;
+    const refuseMarkerDelete = async (key: string) => {
+      if (key === markerKey) {
+        throw new Error('delete refused');
+      }
+      await Promise.resolve();
+      store.delete(key);
+    };
+    vi.mocked(SecureStore.deleteItemAsync).mockImplementation(refuseMarkerDelete);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const clear = mod.clearEnvironmentChoices();
+      await vi.advanceTimersByTimeAsync(1_800);
+      await clear;
+      expect(store.has(markerKey)).toBe(true);
+      expect(await readChoiceKeys()).toEqual([]);
+
+      installStorage();
+      await vi.advanceTimersByTimeAsync(10_000);
+      await mod.settle();
+      expect(store.has(markerKey)).toBe(false);
+
+      saveEnvironmentChoice('personal|github|new', 'env-new');
+      await mod.settle();
+      expect(mod.usePersistedEnvironmentChoice().stored).toEqual({
+        'personal|github|new': 'env-new',
+      });
+      expect(await readChoiceKeys()).toEqual(['personal|github|new']);
+    } finally {
+      vi.useRealTimers();
+      installStorage();
+    }
+  });
+
+  it('retries a failed clear whose fence persisted while unlocked without another write', async () => {
+    const mod = await importFresh();
+    const { saveEnvironmentChoice } = mod.usePersistedEnvironmentChoice();
+    saveEnvironmentChoice('personal|github|old', 'env-old');
+    await mod.settle();
+    store.set(LEGACY_KEY, JSON.stringify({ 'personal|github|legacy': 'env-legacy' }));
+    const markerKey = `${SCOPE}-clear-pending`;
+    vi.mocked(SecureStore.deleteItemAsync).mockImplementation(async key => {
+      if (key === LEGACY_KEY) {
+        throw new Error('delete refused');
+      }
+      await Promise.resolve();
+      store.delete(key);
+    });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const clear = mod.clearEnvironmentChoices();
+      await vi.advanceTimersByTimeAsync(1_800);
+      await clear;
+      expect(store.has(LEGACY_KEY)).toBe(true);
+      expect(store.has(markerKey)).toBe(true);
+      expect(await readChoiceKeys()).toEqual([]);
+
+      // The fence persisted, so recovery must still be armed and release the
+      // clear latch without waiting for a later save or restart.
+      installStorage();
+      await vi.advanceTimersByTimeAsync(1_000);
+      await mod.settle();
+      expect(store.has(LEGACY_KEY)).toBe(false);
+      expect(store.has(markerKey)).toBe(false);
+
+      saveEnvironmentChoice('personal|github|new', 'env-new');
+      await mod.settle();
+      expect(mod.usePersistedEnvironmentChoice().stored).toEqual({
+        'personal|github|new': 'env-new',
+      });
+    } finally {
+      vi.useRealTimers();
+      installStorage();
+    }
+  });
+
+  it('stops unlocked initialization polling after its retry budget and recovers on demand', async () => {
+    kvMock.listEntries.mockRejectedValue(new Error('storage unavailable'));
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const mod = await importFresh();
+      await mod.settle();
+      await vi.advanceTimersByTimeAsync(10 * 60_000);
+      await mod.settle();
+      const retriedCalls = kvMock.listEntries.mock.calls.length;
+      expect(retriedCalls).toBeGreaterThan(1);
+
+      await vi.advanceTimersByTimeAsync(10 * 60_000);
+      await mod.settle();
+      expect(kvMock.listEntries.mock.calls.length).toBe(retriedCalls);
+
+      installStorage();
+      mod.usePersistedEnvironmentChoice().saveEnvironmentChoice('personal|github|new', 'env-new');
+      await mod.settle();
+      expect(mod.usePersistedEnvironmentChoice().stored).toEqual({
+        'personal|github|new': 'env-new',
+      });
     } finally {
       vi.useRealTimers();
       installStorage();
@@ -592,16 +985,16 @@ describe('environment choices storage', () => {
       store.delete(key);
     };
     vi.mocked(SecureStore.deleteItemAsync).mockImplementation(refuseMarkerDelete);
-    vi.useFakeTimers({ toFake: ['setTimeout'] });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     try {
       const mod = await importFresh();
       await vi.advanceTimersByTimeAsync(4_000);
-      await mod.settle();
+      await settleThroughRetries(mod);
       expect(await readChoiceKeys()).toEqual([]);
 
       mod.usePersistedEnvironmentChoice().saveEnvironmentChoice('personal|github|new', 'env-new');
       await vi.advanceTimersByTimeAsync(4_000);
-      await mod.settle();
+      await settleThroughRetries(mod);
       expect(await readChoiceKeys()).toEqual([]);
       expect(toastError).toHaveBeenCalledWith('common.couldNotSaveSetting');
 
@@ -650,7 +1043,7 @@ describe('environment choices storage', () => {
       await Promise.resolve();
       kv.set(kvKey(scope, key), value);
     });
-    vi.useFakeTimers({ toFake: ['setTimeout'] });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     try {
       const clear = mod.clearEnvironmentChoices();
       await vi.advanceTimersByTimeAsync(16_000);

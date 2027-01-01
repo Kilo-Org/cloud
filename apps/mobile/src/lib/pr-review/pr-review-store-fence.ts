@@ -26,6 +26,7 @@ type PrReviewStoreFence = {
   isInvalidated: (startEpoch: number) => boolean;
   isFenced: (startEpoch: number) => boolean;
   isBlockedNow: () => boolean;
+  isClearInFlight: () => boolean;
   isClearLatched: () => boolean;
   isClearBlocked: (startEpoch: number, kv: StoreFenceKv | null) => Promise<boolean>;
   beginClear: () => void;
@@ -261,6 +262,7 @@ export function createPrReviewStoreFence(
     isInvalidated: startEpoch => startEpoch !== clearEpoch || clearsInFlight > 0,
     isFenced: startEpoch => startEpoch !== clearEpoch || clearBlocked || clearsInFlight > 0,
     isBlockedNow: () => clearBlocked || clearsInFlight > 0,
+    isClearInFlight: () => clearsInFlight > 0,
     isClearLatched: () => clearBlocked,
     isClearBlocked,
     beginClear,

@@ -9,7 +9,7 @@ import {
 } from '@/lib/auth/secure-store-value';
 import { chainSave } from '@/lib/hooks/save-chain';
 import { createPrReviewStoreFence, type StoreFenceKv } from '@/lib/pr-review/pr-review-store-fence';
-import { subscribeToProtectedDataAvailable } from '@/lib/protected-data';
+import { isProtectedDataAvailable, subscribeToProtectedDataAvailable } from '@/lib/protected-data';
 import { LAST_CLOUD_ENVIRONMENT_KEY } from '@/lib/storage-keys';
 import { i18n } from '@/i18n';
 
@@ -87,6 +87,16 @@ const ENVIRONMENT_CHOICES_LEGACY_KEY = LAST_CLOUD_ENVIRONMENT_KEY;
 /** How long a failed scope clear waits before retrying. */
 const KV_CLEAR_RETRY_DELAYS_MS = [250, 500, 1000] as const;
 
+/** Backoff for retries armed while protected data is already available. */
+const AVAILABLE_RETRY_DELAYS_MS = [250, 1000, 2000, 5000] as const;
+
+/**
+ * Cap on timer-driven retries while protected data stays available. After the
+ * budget is spent the retry falls back to listening for the next unlock, plus
+ * explicit save/forget/clear calls, instead of polling native storage forever.
+ */
+const MAX_AVAILABLE_RETRY_ATTEMPTS = 12;
+
 type StoredChoiceRow = {
   readonly environmentId: string;
   readonly order: number;
@@ -132,8 +142,12 @@ let loadFailed = false;
 let initialized = false;
 let initializationPromise: Promise<void> | null = null;
 let unsubscribeInitializationRetry: (() => void) | null = null;
+let initializationRetryTimer: ReturnType<typeof setTimeout> | null = null;
+let initializationRetryAttempt = 0;
 let pendingDurableClear = false;
 let unsubscribeDurableClearRetry: (() => void) | null = null;
+let durableClearRetryTimer: ReturnType<typeof setTimeout> | null = null;
+let durableClearRetryAttempt = 0;
 let durableClearRetryInFlight = false;
 let snapshot: StoredEnvironmentChoice = {};
 const listeners = new Set<() => void>();
@@ -428,48 +442,95 @@ async function migrateLegacy(
   return 'ok';
 }
 
-async function recoverPendingClear(kv: EnvironmentChoicesKv, startEpoch: number): Promise<boolean> {
+type ClearRecovery = 'ok' | 'retry' | 'fence-pending';
+
+async function recoverPendingClear(
+  kv: EnvironmentChoicesKv,
+  startEpoch: number
+): Promise<ClearRecovery> {
   const status = await fence.readClearFence(kv);
   if (fence.isStale(startEpoch)) {
-    return false;
+    return 'fence-pending';
   }
   if (status === 'unreadable') {
-    return false;
+    return 'retry';
   }
   if (status === 'absent') {
-    return !(await fence.isClearBlocked(startEpoch, kv));
+    const blocked = await fence.isClearBlocked(startEpoch, kv);
+    if (fence.isStale(startEpoch)) {
+      return 'fence-pending';
+    }
+    if (!blocked) {
+      return 'ok';
+    }
   }
   const cleared = await clearStoredChoices(kv);
   if (fence.isStale(startEpoch)) {
-    return false;
+    return 'fence-pending';
   }
   if (!cleared.kvFailed && !cleared.legacyFailed) {
-    return fence.recordClearSuccess(kv);
+    return (await fence.recordClearSuccess(kv)) ? 'ok' : 'fence-pending';
   }
   await fence.recordClearFailure(kv, cleared.legacyFailed);
-  return false;
+  return 'retry';
 }
 
 function disarmInitializationRetry(): void {
   unsubscribeInitializationRetry?.();
   unsubscribeInitializationRetry = null;
+  if (initializationRetryTimer !== null) {
+    clearTimeout(initializationRetryTimer);
+    initializationRetryTimer = null;
+  }
+  initializationRetryAttempt = 0;
 }
 
 function armInitializationRetry(): void {
-  if (unsubscribeInitializationRetry !== null) {
+  if (unsubscribeInitializationRetry !== null || initializationRetryTimer !== null) {
     return;
   }
+  if (isProtectedDataAvailable() && initializationRetryAttempt < MAX_AVAILABLE_RETRY_ATTEMPTS) {
+    // Protected data is already available, so no lock->unlock transition will
+    // arrive to trigger the retry. Retry with bounded backoff instead of
+    // stranding the store until a future lock cycle or restart.
+    const delay =
+      AVAILABLE_RETRY_DELAYS_MS[
+        Math.min(initializationRetryAttempt, AVAILABLE_RETRY_DELAYS_MS.length - 1)
+      ];
+    initializationRetryAttempt += 1;
+    initializationRetryTimer = setTimeout(() => {
+      initializationRetryTimer = null;
+      if (needsInitialization()) {
+        void initialize();
+      }
+    }, delay);
+    return;
+  }
+  // Locked, or the unlocked retry budget is spent: wait for the next unlock
+  // instead of polling native storage forever. Save/forget/clear calls still
+  // trigger an immediate initialization attempt on demand.
   unsubscribeInitializationRetry = subscribeToProtectedDataAvailable(() => {
     disarmInitializationRetry();
-    if (!initialized) {
+    if (needsInitialization()) {
       void initialize();
     }
   });
 }
 
-function disarmDurableClearRetry(): void {
+function needsInitialization(): boolean {
+  return !initialized || fence.isClearLatched();
+}
+
+function disarmDurableClearRetry(resetBackoff = true): void {
   unsubscribeDurableClearRetry?.();
   unsubscribeDurableClearRetry = null;
+  if (durableClearRetryTimer !== null) {
+    clearTimeout(durableClearRetryTimer);
+    durableClearRetryTimer = null;
+  }
+  if (resetBackoff) {
+    durableClearRetryAttempt = 0;
+  }
 }
 
 function retryDurableClear(): Promise<void> {
@@ -479,7 +540,7 @@ function retryDurableClear(): Promise<void> {
   durableClearRetryInFlight = true;
   return (async () => {
     try {
-      await clearEnvironmentChoices();
+      await clearEnvironmentChoicesInternal(true);
     } finally {
       durableClearRetryInFlight = false;
       if (isDurableClearPending()) {
@@ -494,9 +555,28 @@ function isDurableClearPending(): boolean {
 }
 
 function armDurableClearRetry(): void {
-  if (unsubscribeDurableClearRetry !== null) {
+  if (unsubscribeDurableClearRetry !== null || durableClearRetryTimer !== null) {
     return;
   }
+  if (isProtectedDataAvailable() && durableClearRetryAttempt < MAX_AVAILABLE_RETRY_ATTEMPTS) {
+    // No unlock transition will fire while protected data is available; retry
+    // with bounded backoff so a pending durable clear eventually lands without
+    // polling native storage forever.
+    const delay =
+      AVAILABLE_RETRY_DELAYS_MS[
+        Math.min(durableClearRetryAttempt, AVAILABLE_RETRY_DELAYS_MS.length - 1)
+      ];
+    durableClearRetryAttempt += 1;
+    durableClearRetryTimer = setTimeout(() => {
+      durableClearRetryTimer = null;
+      if (pendingDurableClear) {
+        void retryDurableClear();
+      }
+    }, delay);
+    return;
+  }
+  // Locked, or the unlocked retry budget is spent: wait for the next unlock.
+  // Save/forget/clear calls still trigger an immediate durable-clear retry.
   unsubscribeDurableClearRetry = subscribeToProtectedDataAvailable(() => {
     disarmDurableClearRetry();
     if (pendingDurableClear) {
@@ -517,14 +597,21 @@ async function attemptInitialization(): Promise<boolean> {
     publish();
     return false;
   }
-  if (fence.isFenced(startEpoch)) {
+  // A failed clear latches `clearBlocked`, which `isFenced` includes; recovery
+  // must still run to clear the surviving data and release the latch. Only a
+  // stale epoch or an in-flight clear actually invalidates this attempt.
+  if (fence.isInvalidated(startEpoch)) {
     publish();
     return false;
   }
-  if (!(await recoverPendingClear(kv, startEpoch))) {
+  const clearRecovery = await recoverPendingClear(kv, startEpoch);
+  if (clearRecovery !== 'ok') {
     if (!fence.isStale(startEpoch)) {
       loadFailed = true;
       publish();
+      // Both a transient failure and a surviving fence whose marker removal
+      // failed stay retryable: schedule a bounded retry instead of stranding
+      // the store until a restart or an unrelated save.
       return true;
     }
     publish();
@@ -573,7 +660,7 @@ async function attemptInitialization(): Promise<boolean> {
 }
 
 async function initializeBody(): Promise<void> {
-  if (initialized) {
+  if (initialized && !fence.isClearLatched()) {
     return;
   }
   let retryableFailure = false;
@@ -600,7 +687,7 @@ async function runInitialization(): Promise<void> {
 }
 
 function initialize(): Promise<void> {
-  if (initialized) {
+  if (initialized && !fence.isClearLatched()) {
     return Promise.resolve();
   }
   if (initializationPromise !== null) {
@@ -635,8 +722,18 @@ function retryDurableClearIfPending(): void {
 
 function saveEnvironmentChoice(key: string, environmentId: string): void {
   const startEpoch = fence.currentEpoch();
+  // A save initiated while a clear is in flight belongs to the account being
+  // replaced; the epoch it captures is already the post-clear epoch, so the
+  // call-time in-flight flag must be remembered to discard it after the clear
+  // settles. A latched clear failure is different: the queued write should
+  // still run initialization so it can reconcile the fence.
+  const clearInFlightAtCall = fence.isClearInFlight();
   void runInSaveChain(async () => {
-    if (!initialized) {
+    if (clearInFlightAtCall) {
+      retryDurableClearIfPending();
+      return;
+    }
+    if (needsInitialization()) {
       await initializeBody();
     }
     if (fence.isFenced(startEpoch)) {
@@ -700,8 +797,13 @@ function saveEnvironmentChoice(key: string, environmentId: string): void {
 /** Drops one repository's entry, e.g. when its environment is no longer listed. */
 export function forgetEnvironmentChoice(key: string): void {
   const startEpoch = fence.currentEpoch();
+  const clearInFlightAtCall = fence.isClearInFlight();
   void runInSaveChain(async () => {
-    if (!initialized) {
+    if (clearInFlightAtCall) {
+      retryDurableClearIfPending();
+      return;
+    }
+    if (needsInitialization()) {
       await initializeBody();
     }
     if (fence.isFenced(startEpoch) || !initialized || loadFailed || !rows.has(key)) {
@@ -732,15 +834,15 @@ export function forgetEnvironmentChoice(key: string): void {
   });
 }
 
-/**
- * Clears both the legacy SecureStore map and the per-repository encrypted-KV
- * rows. The in-memory snapshot clears synchronously and fences in-flight loads
- * and writes before the durable deletion settles.
- */
-export async function clearEnvironmentChoices(): Promise<void> {
+async function clearEnvironmentChoicesInternal(isRetry: boolean): Promise<void> {
   fence.beginClear();
+  const startEpoch = fence.currentEpoch();
+  // Clear pending state synchronously so no retry fires against the account
+  // being replaced, but re-apply it inside the serialized body so an older
+  // superseded clear cannot leave stale state behind after this one settles.
+  // A retry keeps its escalated backoff; a fresh explicit clear starts over.
   pendingDurableClear = false;
-  disarmDurableClearRetry();
+  disarmDurableClearRetry(!isRetry);
   rows = new Map();
   nextOrder = 1;
   loadFailed = false;
@@ -748,49 +850,93 @@ export async function clearEnvironmentChoices(): Promise<void> {
   try {
     await chainSave(ENVIRONMENT_CHOICES_SCOPE, async () => {
       try {
-        const kv = kvInstance ?? (await loadKv());
-        // Persist the fence before deleting so even a process killed mid-clear
-        // leaves a durable marker that hides stale choices on the next launch.
-        const fencePersistedBeforeClear = await fence.writeClearFence(kv);
-        const cleared = await clearStoredChoices(kv);
-        if (!cleared.kvFailed && !cleared.legacyFailed) {
-          const fenceCleared = await fence.recordClearSuccess(kv);
-          if (fenceCleared) {
-            loadFailed = false;
-            initialized = true;
-            disarmInitializationRetry();
-          } else {
-            // The data is gone but the fence survived. Keep writes fenced and let
-            // initialization reconcile/remove the fence before accepting new rows.
-            loadFailed = true;
-            initialized = false;
-            armInitializationRetry();
+        if (fence.isStale(startEpoch)) {
+          return;
+        }
+        pendingDurableClear = false;
+        disarmDurableClearRetry(!isRetry);
+        try {
+          const kv = kvInstance ?? (await loadKv());
+          if (fence.isStale(startEpoch)) {
+            return;
           }
-        } else {
-          const persisted = await fence.recordClearFailure(kv, cleared.legacyFailed);
-          pendingDurableClear =
-            (!fencePersistedBeforeClear && !persisted.clearFencePersisted) ||
-            (cleared.legacyFailed && !persisted.legacyMarkerPersisted);
-          if (pendingDurableClear) {
-            armDurableClearRetry();
+          // Persist the fence before deleting so even a process killed mid-clear
+          // leaves a durable marker that hides stale choices on the next launch.
+          const fencePersistedBeforeClear = await fence.writeClearFence(kv);
+          if (fence.isStale(startEpoch)) {
+            return;
+          }
+          const cleared = await clearStoredChoices(kv);
+          if (fence.isStale(startEpoch)) {
+            return;
+          }
+          if (!cleared.kvFailed && !cleared.legacyFailed) {
+            const fenceCleared = await fence.recordClearSuccess(kv);
+            if (fence.isStale(startEpoch)) {
+              return;
+            }
+            pendingDurableClear = false;
+            disarmDurableClearRetry();
+            disarmInitializationRetry();
+            if (fenceCleared) {
+              loadFailed = false;
+              initialized = true;
+            } else {
+              // The data is gone but the fence survived. Keep writes fenced and
+              // retry initialization so it reconciles/removes the fence before
+              // accepting new rows.
+              loadFailed = true;
+              initialized = false;
+              armInitializationRetry();
+            }
+          } else {
+            const persisted = await fence.recordClearFailure(kv, cleared.legacyFailed);
+            if (fence.isStale(startEpoch)) {
+              return;
+            }
+            pendingDurableClear =
+              (!fencePersistedBeforeClear && !persisted.clearFencePersisted) ||
+              (cleared.legacyFailed && !persisted.legacyMarkerPersisted);
+            initialized = true;
+            if (pendingDurableClear) {
+              armDurableClearRetry();
+            } else {
+              // The fence persisted but a durable delete failed, so the store
+              // stays latched cancelled until recovery reruns the clear.
+              armInitializationRetry();
+            }
+          }
+        } catch {
+          if (fence.isStale(startEpoch)) {
+            return;
+          }
+          try {
+            const persisted = await fence.recordClearFailure(null, true);
+            if (fence.isStale(startEpoch)) {
+              return;
+            }
+            pendingDurableClear =
+              !persisted.clearFencePersisted || !persisted.legacyMarkerPersisted;
+          } catch {
+            if (fence.isStale(startEpoch)) {
+              return;
+            }
+            pendingDurableClear = true;
           }
           initialized = true;
+          if (pendingDurableClear) {
+            armDurableClearRetry();
+          } else {
+            // The fence persisted but the clear recovered only partially; retry
+            // through initialization so the latch is released.
+            armInitializationRetry();
+          }
+        } finally {
+          rows = new Map();
+          nextOrder = 1;
+          publish();
         }
-      } catch {
-        try {
-          const persisted = await fence.recordClearFailure(null, true);
-          pendingDurableClear = !persisted.clearFencePersisted || !persisted.legacyMarkerPersisted;
-        } catch {
-          pendingDurableClear = true;
-        }
-        if (pendingDurableClear) {
-          armDurableClearRetry();
-        }
-        initialized = true;
       } finally {
-        rows = new Map();
-        nextOrder = 1;
-        publish();
         fence.endClear();
       }
     });
@@ -798,6 +944,15 @@ export async function clearEnvironmentChoices(): Promise<void> {
     // clearStoredChoices and recordClearFailure are total; keep the store usable
     // even if an unexpected failure escapes.
   }
+}
+
+/**
+ * Clears both the legacy SecureStore map and the per-repository encrypted-KV
+ * rows. The in-memory snapshot clears synchronously and fences in-flight loads
+ * and writes before the durable deletion settles.
+ */
+export function clearEnvironmentChoices(): Promise<void> {
+  return clearEnvironmentChoicesInternal(false);
 }
 
 export function usePersistedEnvironmentChoice() {
@@ -810,6 +965,7 @@ export function resetEnvironmentChoicesForTests(): void {
   fence.resetStateForTests();
   disarmInitializationRetry();
   disarmDurableClearRetry();
+  durableClearRetryAttempt = 0;
   kvInstance = undefined;
   kvModulePromise = null;
   initializationPromise = null;

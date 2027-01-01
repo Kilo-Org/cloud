@@ -577,6 +577,37 @@ describe('AuthProvider durable session-scoped clear awaiting', () => {
     expect(events).toEqual(['persisted']);
   });
 
+  it('bounds the environment choices clear so an unanswered clear cannot block a direct switch', async () => {
+    const auth = await mount();
+    const started = Promise.withResolvers<undefined>();
+    const unanswered = Promise.withResolvers<undefined>();
+    vi.mocked(clearEnvironmentChoices).mockImplementationOnce(() => {
+      started.resolve(undefined);
+      return unanswered.promise;
+    });
+    const switching: { promise?: Promise<void> } = {};
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      await act(async () => {
+        switching.promise = auth.signInWithUtsSession(session, new AbortController().signal);
+        await started.promise;
+        await vi.advanceTimersByTimeAsync(5000);
+      });
+      // Assert before awaiting the switch so removing the bound fails the test
+      // immediately instead of hanging until the test timeout.
+      expect(hoisted.publishMobileGrant).toHaveBeenCalledTimes(1);
+      await switching.promise;
+    } finally {
+      // Release the clear even when the assertion above fails, so the test
+      // fails cleanly instead of poisoning the auth-transition queue.
+      unanswered.resolve(undefined);
+      vi.useRealTimers();
+      if (switching.promise) {
+        await switching.promise.catch(() => undefined);
+      }
+    }
+  });
+
   it('waits for environment choices clear during sign-out', async () => {
     const auth = await mount();
     const gate = Promise.withResolvers<undefined>();

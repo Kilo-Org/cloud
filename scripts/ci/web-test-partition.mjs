@@ -146,20 +146,16 @@ function configLines(text, marker) {
   return entries;
 }
 
-function normalizeRootDirTags(value) {
-  const replaced = value.replaceAll('<rootDir>', WEB_ROOT);
-  if (!replaced.startsWith('/') && !replaced.includes('*') && !replaced.includes('?')) {
-    return posix.normalize(replaced);
-  }
-  return replaced;
+export function normalizeRootDirTags(value) {
+  return posix.normalize(value.replaceAll('<rootDir>', WEB_ROOT));
 }
 
 function escapeRegExp(value) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-function globToRegExp(pattern) {
-  let out = '^';
+export function globToPattern(pattern) {
+  let out = '';
   for (let index = 0; index < pattern.length; index++) {
     const char = pattern[index];
     if (char === '*') {
@@ -181,20 +177,43 @@ function globToRegExp(pattern) {
       continue;
     }
     if (char === '{') {
-      const end = pattern.indexOf('}', index);
-      if (end > index) {
-        const options = pattern
-          .slice(index + 1, end)
-          .split(',')
-          .map(option => globToRegExp(option).slice(1, -1));
-        out += `(?:${options.join('|')})`;
+      let depth = 1;
+      let end = index + 1;
+      for (; end < pattern.length; end++) {
+        if (pattern[end] === '{') depth += 1;
+        else if (pattern[end] === '}') {
+          depth -= 1;
+          if (depth === 0) break;
+        }
+      }
+      if (end < pattern.length) {
+        const inner = pattern.slice(index + 1, end);
+        const options = [];
+        let current = '';
+        let optionDepth = 0;
+        for (const innerChar of inner) {
+          if (innerChar === '{') optionDepth += 1;
+          else if (innerChar === '}') optionDepth -= 1;
+          if (innerChar === ',' && optionDepth === 0) {
+            options.push(current);
+            current = '';
+          } else {
+            current += innerChar;
+          }
+        }
+        options.push(current);
+        out += `(?:${options.map(option => globToPattern(option)).join('|')})`;
         index = end;
         continue;
       }
     }
     out += escapeRegExp(char);
   }
-  return new RegExp(`${out}$`);
+  return out;
+}
+
+export function globToRegExp(pattern) {
+  return new RegExp(`^${globToPattern(pattern)}$`);
 }
 
 function parseJestDiscoveryConfig(repoDir) {

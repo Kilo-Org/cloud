@@ -27,7 +27,12 @@ import { buildSelectedObligations, rowsByFamily } from './selected-obligations.m
 import { GHA_DELEGATED_CI_OBLIGATIONS, buildNativePlan, validateNativePlan } from './kwf-plan.mjs';
 import { resolveTaskCommand } from './kwf-task.mjs';
 import { computeTaskCacheKey } from './kwf-task-cache.mjs';
-import { computeWebShardProfiles, discoverWebTestFiles } from './web-test-partition.mjs';
+import {
+  computeWebShardProfiles,
+  discoverWebTestFiles,
+  globToRegExp,
+  normalizeRootDirTags,
+} from './web-test-partition.mjs';
 import webTestShards from '../../scripts/ci/web-test-timing-shards.cjs';
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -1942,6 +1947,24 @@ test('buildNativePlan fails closed when the tested checkout or git diff is broke
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('web-test partition glob expansion supports brace alternatives', () => {
+  const pattern = '**/src/**/*.test.{ts,tsx}';
+  const regex = globToRegExp(pattern);
+  assert.ok(regex.test('apps/web/src/lib/foo.test.ts'));
+  assert.ok(regex.test('apps/web/src/lib/foo.test.tsx'));
+  assert.equal(regex.test('apps/web/src/lib/foo.test.mts'), false);
+  assert.equal(regex.test('apps/web/src/lib/foo.spec.ts'), false);
+});
+
+test('web-test partition normalizes <rootDir> plus .. glob patterns', () => {
+  const normalized = normalizeRootDirTags('<rootDir>/../pkg/**/*.test.ts');
+  assert.equal(normalized, 'apps/pkg/**/*.test.ts');
+  const regex = globToRegExp(normalized);
+  assert.ok(regex.test('apps/pkg/foo.test.ts'));
+  assert.ok(regex.test('apps/pkg/deep/nested/bar.test.ts'));
+  assert.equal(regex.test('apps/web/pkg/foo.test.ts'), false);
 });
 
 test('web-test full shards partition every Jest file once and keep Postgres tests off normal profiles', () => {

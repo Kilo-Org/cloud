@@ -364,8 +364,9 @@ function writeResolved(value: unknown, writer: BoundedJsonWriter, stack: Set<obj
  *
  * The returned `text` is always a prefix of `JSON.stringify(value)` and is not
  * necessarily valid JSON when truncated. `maxChars` is clamped to a
- * non-negative integer (`Math.max(0, Math.floor(maxChars))`). The UTF-16 code
- * unit boundary is honored exactly, so a surrogate pair may be split.
+ * non-negative integer (`Math.max(0, Math.floor(maxChars))`); `NaN` stays `NaN`
+ * and therefore disables the budget, serializing the full value. The UTF-16
+ * code unit boundary is honored exactly, so a surrogate pair may be split.
  *
  * Top-level values omitted by `JSON.stringify` (`undefined`, functions, and
  * symbols) return `{ text: undefined, truncated: false }`. When the budget is

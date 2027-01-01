@@ -1697,6 +1697,29 @@ await Bun.write(process.env.RESTORE_CAPTURE_PATH, JSON.stringify({
     expect(snapshotDirectories()).toEqual([]);
   });
 
+  it('refuses a large downloaded snapshot that names a different session', async () => {
+    const snapshot = JSON.stringify({
+      info: snapshotInfo('ses_other_session'),
+      messages: [{ info: { text: 'x'.repeat(4_096) } }],
+    });
+    const byteLength = new TextEncoder().encode(snapshot).byteLength;
+    expect(byteLength).toBeGreaterThan(1_024);
+    mockFetchOk(snapshot);
+    const capturePath = path.join(tmpDir, 'import-input.json');
+    writeCapturingMockKilo(binDir, capturePath);
+
+    const result = await restoreSession(SESSION_ID, workspace);
+
+    expect(result).toEqual({
+      ok: false,
+      error: `snapshot belongs to a different session (${byteLength} bytes)`,
+      code: null,
+      step: 'download',
+    });
+    expect(fs.existsSync(capturePath)).toBe(false);
+    expect(snapshotDirectories()).toEqual([]);
+  });
+
   it('refuses a provided snapshot file that names a different session', async () => {
     const provided = makeSnapshot(
       [{ file: 'from-other-session.txt', after: 'other session content', status: 'modified' }],
@@ -1722,6 +1745,56 @@ await Bun.write(process.env.RESTORE_CAPTURE_PATH, JSON.stringify({
     expect(fs.readdirSync(tmpDir).filter(entry => entry.startsWith('.kilo-sanitized-'))).toEqual(
       []
     );
+  });
+
+  it('refuses a large provided snapshot that names a different session without wrapper reads', async () => {
+    const provided = JSON.stringify({
+      info: snapshotInfo('ses_other_session'),
+      messages: [{ info: { text: 'x'.repeat(4_096) } }],
+    });
+    const providedPath = path.join(tmpDir, 'provided-large-other.json');
+    fs.writeFileSync(providedPath, provided);
+    const capturePath = path.join(tmpDir, 'import-input.json');
+    writeCapturingMockKilo(binDir, capturePath);
+    const realOpen = fs.promises.open.bind(fs.promises);
+    let snapshotReadCalls = 0;
+    const open = spyOn(fs.promises, 'open').mockImplementation(async (filePath, flags, mode) => {
+      const handle = await realOpen(filePath, flags, mode);
+      if (String(filePath) !== providedPath) return handle;
+      return {
+        read: (
+          buffer: Buffer,
+          offset?: number | null,
+          length?: number | null,
+          position?: number | null
+        ) => {
+          snapshotReadCalls++;
+          return handle.read(buffer, offset ?? null, length ?? null, position ?? null);
+        },
+        close: () => handle.close(),
+      } as unknown as fs.promises.FileHandle;
+    });
+
+    try {
+      const result = await restoreSession(SESSION_ID, workspace, providedPath);
+
+      expect(result).toEqual({
+        ok: false,
+        error: 'snapshot belongs to a different session',
+        code: null,
+        step: 'download',
+      });
+      expect(snapshotReadCalls).toBe(0);
+    } finally {
+      open.mockRestore();
+    }
+    expect(fs.existsSync(capturePath)).toBe(false);
+    expect(fs.existsSync(providedPath)).toBe(false);
+    expect(
+      fs
+        .readdirSync(tmpDir)
+        .filter(entry => entry.startsWith('.kilo-sanitized-') || entry.startsWith('.kilo-diffs-'))
+    ).toEqual([]);
   });
 
   it('deletes a provided snapshot file after a successful import', async () => {
@@ -1891,6 +1964,25 @@ await Bun.write(process.env.RESTORE_CAPTURE_PATH, JSON.stringify({
       expect(result.code).toBeNull();
       expect(result.step).toBe('download');
     }
+  });
+
+  it('returns download error when a large snapshot concatenates JSON documents', async () => {
+    const snapshot =
+      JSON.stringify({
+        info: snapshotInfo(),
+        messages: [{ info: { text: 'x'.repeat(4_096) } }],
+      }) + JSON.stringify({ info: snapshotInfo() });
+    mockFetchOk(snapshot);
+
+    const result = await restoreSession(SESSION_ID, workspace);
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error).toContain('snapshot is not valid JSON');
+      expect(result.code).toBeNull();
+      expect(result.step).toBe('download');
+    }
+    expect(snapshotDirectories()).toEqual([]);
   });
 
   it('returns download error when info.id starts with malformed JSON', async () => {
@@ -5024,7 +5116,7 @@ exec ${JSON.stringify(realGit ?? 'git')} "$@"
     }
   });
 
-  it('validates multi-chunk snapshots with asynchronous chunk reads', async () => {
+  it('validates large snapshots with zero wrapper reads when jq is available', async () => {
     const snapshot = JSON.stringify({
       info: snapshotInfo(),
       messages: [{ info: { text: '界'.repeat(50_000) } }],
@@ -5033,18 +5125,26 @@ exec ${JSON.stringify(realGit ?? 'git')} "$@"
     fs.writeFileSync(snapshotPath, snapshot);
     const realOpen = fs.promises.open.bind(fs.promises);
     let snapshotReadCalls = 0;
+    let snapshotBytesRead = 0;
     const open = spyOn(fs.promises, 'open').mockImplementation(async (filePath, flags, mode) => {
       const handle = await realOpen(filePath, flags, mode);
       if (String(filePath) !== snapshotPath) return handle;
       return {
-        read: (
+        read: async (
           buffer: Buffer,
           offset?: number | null,
           length?: number | null,
           position?: number | null
         ) => {
+          const result = await handle.read(
+            buffer,
+            offset ?? null,
+            length ?? null,
+            position ?? null
+          );
           snapshotReadCalls++;
-          return handle.read(buffer, offset ?? null, length ?? null, position ?? null);
+          snapshotBytesRead += result.bytesRead;
+          return result;
         },
         close: () => handle.close(),
       } as unknown as fs.promises.FileHandle;
@@ -5053,8 +5153,61 @@ exec ${JSON.stringify(realGit ?? 'git')} "$@"
     try {
       const result = await restoreSession(SESSION_ID, workspace, snapshotPath);
 
+      expect(result).toEqual({
+        ok: true,
+        downloaded: false,
+        imported: true,
+        diffs: { applied: 0, skipped: 0, total: 0 },
+      });
+      expect(snapshotReadCalls).toBe(0);
+      expect(snapshotBytesRead).toBe(0);
+    } finally {
+      open.mockRestore();
+    }
+  });
+
+  it('validates multi-chunk snapshots with asynchronous chunk reads when jq is unavailable', async () => {
+    const snapshot = JSON.stringify({
+      info: snapshotInfo(),
+      messages: [{ info: { text: '界'.repeat(50_000) } }],
+    });
+    const snapshotPath = path.join(tmpDir, 'large-no-jq.json');
+    fs.writeFileSync(snapshotPath, snapshot);
+    const realOpen = fs.promises.open.bind(fs.promises);
+    let snapshotReadCalls = 0;
+    let snapshotBytesRead = 0;
+    const open = spyOn(fs.promises, 'open').mockImplementation(async (filePath, flags, mode) => {
+      const handle = await realOpen(filePath, flags, mode);
+      if (String(filePath) !== snapshotPath) return handle;
+      return {
+        read: async (
+          buffer: Buffer,
+          offset?: number | null,
+          length?: number | null,
+          position?: number | null
+        ) => {
+          const result = await handle.read(
+            buffer,
+            offset ?? null,
+            length ?? null,
+            position ?? null
+          );
+          snapshotReadCalls++;
+          snapshotBytesRead += result.bytesRead;
+          return result;
+        },
+        close: () => handle.close(),
+      } as unknown as fs.promises.FileHandle;
+    });
+
+    try {
+      const result = await restoreSession(SESSION_ID, workspace, snapshotPath, {
+        env: { PATH: binDir },
+      });
+
       expect(result.ok).toBe(true);
       expect(snapshotReadCalls).toBeGreaterThan(1);
+      expect(snapshotBytesRead).toBeGreaterThan(64 * 1_024);
     } finally {
       open.mockRestore();
     }

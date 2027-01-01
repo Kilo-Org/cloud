@@ -597,6 +597,15 @@ const JQ_SANITIZE_SNAPSHOT_FILTER = [
   'sanitize_session',
 ].join(' ');
 
+// Emits the bounded top-level metadata needed to validate a snapshot without
+// reopening it in the wrapper. The preview is capped inside jq so an
+// attacker-controlled id can never grow the metadata line. The expected id is
+// passed with --arg rather than interpolated into the filter.
+const JQ_SNAPSHOT_METADATA_FILTER =
+  'if type == "object" then .info as $info | (if ($info | type) == "object" then ($info.id | type) == "string" else false end) as $hasInfoId | {topLevelObject: true, hasInfoId: $hasInfoId, infoIdMatches: (if $hasInfoId then $info.id == $expectedSessionId else false end), infoIdPreview: (if $hasInfoId then $info.id[0:64] else "" end)} else {topLevelObject: false, hasInfoId: false, infoIdMatches: false, infoIdPreview: ""} end';
+
+const JQ_SANITIZE_AND_METADATA_FILTER = `${JQ_SANITIZE_SNAPSHOT_FILTER} as $s | $s, ($s | ${JQ_SNAPSHOT_METADATA_FILTER})`;
+
 function log(msg: string): void {
   const message = `restore-session: ${msg}`;
   console.error(message);
@@ -780,7 +789,23 @@ type SnapshotInfoValidation = 'valid' | 'empty' | 'missing' | 'invalid';
 type SnapshotInfoValidationResult = {
   validation: SnapshotInfoValidation;
   infoId?: string;
+  infoIdPreview?: string;
+  infoIdMatches?: boolean;
 };
+
+function snapshotInfoIdMatchesExpected(
+  result: SnapshotInfoValidationResult,
+  expectedSessionId: string
+): boolean {
+  if (result.validation !== 'valid') return false;
+  return result.infoIdMatches ?? result.infoId === expectedSessionId;
+}
+
+function snapshotInfoIdForLog(result: SnapshotInfoValidationResult): string {
+  if (result.infoId !== undefined) return result.infoId;
+  if (result.infoIdPreview !== undefined) return result.infoIdPreview;
+  return '(missing)';
+}
 
 const NEED_CHUNK = Symbol('need-chunk');
 
@@ -1170,13 +1195,133 @@ function tokenSanitizationTempPath(snapshotPath: string): string {
   );
 }
 
+const MAX_JQ_METADATA_LINE_BYTES = 4096;
+const MAX_JQ_METADATA_ID_PREVIEW_CHARS = 128;
+
+type JqSnapshotMetadata = {
+  topLevelObject: boolean;
+  hasInfoId: boolean;
+  infoIdMatches: boolean;
+  infoIdPreview: string;
+};
+
+type SnapshotJqContext = {
+  expectedSessionId: string;
+  rejectMetadata?: (result: SnapshotInfoValidationResult) => boolean;
+};
+
+type JqSnapshotValidationOutcome = {
+  ok: boolean;
+  validation?: SnapshotInfoValidationResult;
+};
+
+function parseJqSnapshotMetadata(bytes: Uint8Array): JqSnapshotMetadata | null {
+  if (bytes.byteLength === 0 || bytes.byteLength > MAX_JQ_METADATA_LINE_BYTES) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(Buffer.from(bytes).toString('utf8'));
+  } catch {
+    return null;
+  }
+  if (!isRecord(parsed)) return null;
+  if (
+    typeof parsed.topLevelObject !== 'boolean' ||
+    typeof parsed.hasInfoId !== 'boolean' ||
+    typeof parsed.infoIdMatches !== 'boolean' ||
+    typeof parsed.infoIdPreview !== 'string' ||
+    parsed.infoIdPreview.length > MAX_JQ_METADATA_ID_PREVIEW_CHARS
+  ) {
+    return null;
+  }
+  return {
+    topLevelObject: parsed.topLevelObject,
+    hasInfoId: parsed.hasInfoId,
+    infoIdMatches: parsed.infoIdMatches,
+    infoIdPreview: parsed.infoIdPreview,
+  };
+}
+
+function snapshotValidationFromJqMetadata(
+  metadata: JqSnapshotMetadata
+): SnapshotInfoValidationResult {
+  if (!metadata.topLevelObject) return { validation: 'invalid' };
+  if (!metadata.hasInfoId) return { validation: 'missing' };
+  return {
+    validation: 'valid',
+    infoIdPreview: metadata.infoIdPreview,
+    infoIdMatches: metadata.infoIdMatches,
+  };
+}
+
+// Streams each jq output line to its sink while buffering only the bounded
+// final metadata line. jq accepts concatenated JSON documents, so missing,
+// blank, or extra output lines are rejected to preserve the single-document
+// rule and trigger the streaming validator fallback.
+async function readJqSnapshotOutput(
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+  options: {
+    metadataLineIndex: number;
+    onLineChunk: (lineIndex: number, chunk: Uint8Array) => Promise<void>;
+    onLineEnd?: (lineIndex: number) => Promise<void>;
+  }
+): Promise<JqSnapshotMetadata | null> {
+  let lineIndex = 0;
+  let lineHasBytes = false;
+  let metadataBytes = 0;
+  const metadataChunks: Uint8Array[] = [];
+
+  const finishLine = async (): Promise<boolean> => {
+    if (!lineHasBytes || lineIndex > options.metadataLineIndex) return false;
+    if (lineIndex < options.metadataLineIndex) {
+      await options.onLineEnd?.(lineIndex);
+    }
+    lineIndex += 1;
+    lineHasBytes = false;
+    return true;
+  };
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (!value || value.byteLength === 0) continue;
+    let offset = 0;
+    while (offset < value.byteLength) {
+      const newlineIndex = value.indexOf(0x0a, offset);
+      const end = newlineIndex === -1 ? value.byteLength : newlineIndex;
+      if (end > offset) {
+        if (lineIndex > options.metadataLineIndex) return null;
+        const segment = value.subarray(offset, end);
+        lineHasBytes = true;
+        if (lineIndex === options.metadataLineIndex) {
+          metadataBytes += segment.byteLength;
+          if (metadataBytes > MAX_JQ_METADATA_LINE_BYTES) return null;
+          metadataChunks.push(segment.slice());
+        } else {
+          await options.onLineChunk(lineIndex, segment);
+        }
+      }
+      if (newlineIndex === -1) break;
+      if (!(await finishLine())) return null;
+      offset = newlineIndex + 1;
+    }
+  }
+
+  if (lineHasBytes) {
+    if (lineIndex !== options.metadataLineIndex) return null;
+    lineIndex += 1;
+  }
+  if (lineIndex !== options.metadataLineIndex + 1) return null;
+  return parseJqSnapshotMetadata(Buffer.concat(metadataChunks, metadataBytes));
+}
+
 async function sanitizeSnapshotWithJq(
   snapshotPath: string,
   filter: string,
   logLabel: string,
   signal?: AbortSignal,
-  env?: NodeJS.ProcessEnv
-): Promise<boolean> {
+  env?: NodeJS.ProcessEnv,
+  context?: SnapshotJqContext
+): Promise<JqSnapshotValidationOutcome> {
   const tempPath = tokenSanitizationTempPath(snapshotPath);
   let killProc: (() => void) | undefined;
   let procExited: Promise<number> | undefined;
@@ -1188,15 +1333,27 @@ async function sanitizeSnapshotWithJq(
     signal?.throwIfAborted();
     // Open the destination before spawning jq so a filesystem failure cannot
     // leave an orphaned jq process blocked on unread stdout.
-    handle = await fs.promises.open(tempPath, 'wx', 0o600);
+    const tempHandle = await fs.promises.open(tempPath, 'wx', 0o600);
+    handle = tempHandle;
     tempCreated = true;
     signal?.throwIfAborted();
-    const proc = Bun.spawn(['jq', '-c', filter, snapshotPath], {
-      stdout: 'pipe',
-      stderr: 'ignore',
-      signal,
-      env,
-    });
+    const proc = Bun.spawn(
+      [
+        'jq',
+        '-c',
+        '--arg',
+        'expectedSessionId',
+        context?.expectedSessionId ?? '',
+        filter,
+        snapshotPath,
+      ],
+      {
+        stdout: 'pipe',
+        stderr: 'ignore',
+        signal,
+        env,
+      }
+    );
     killProc = () => proc.kill();
     procExited = proc.exited.then(
       result => {
@@ -1210,27 +1367,38 @@ async function sanitizeSnapshotWithJq(
     );
     void procExited.catch(() => {});
     reader = proc.stdout.getReader();
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (value && value.byteLength > 0) await writeAll(handle, value);
+    const metadata = await readJqSnapshotOutput(reader, {
+      metadataLineIndex: 1,
+      onLineChunk: async (_lineIndex, chunk) => {
+        await writeAll(tempHandle, chunk);
+      },
+    });
+    if (metadata === null) {
+      void reader.cancel().catch(() => {});
+      reader = undefined;
+      killProc?.();
+    } else {
+      reader = undefined;
     }
-    reader = undefined;
     const exitCode = await procExited;
     signal?.throwIfAborted();
-    await handle.close();
+    await tempHandle.close();
     handleClosed = true;
-    if (exitCode !== 0) {
+    if (exitCode !== 0 || metadata === null) {
       log(`snapshot_${logLabel}_jq_unavailable exitCode=${exitCode}`);
-      return false;
+      return { ok: false };
+    }
+    const validation = snapshotValidationFromJqMetadata(metadata);
+    if (context?.rejectMetadata?.(validation)) {
+      return { ok: false, validation };
     }
     fs.renameSync(tempPath, snapshotPath);
     tempCreated = false;
-    return true;
+    return { ok: true, validation };
   } catch {
     signal?.throwIfAborted();
     log(`snapshot_${logLabel}_jq_unavailable`);
-    return false;
+    return { ok: false };
   } finally {
     if (reader) void reader.cancel().catch(() => {});
     if (killProc) {
@@ -1249,21 +1417,23 @@ async function sanitizeSnapshotWithJq(
 async function sanitizeSnapshot(
   snapshotPath: string,
   signal?: AbortSignal,
-  env?: NodeJS.ProcessEnv
-): Promise<void> {
-  if (
-    await sanitizeSnapshotWithJq(
-      snapshotPath,
-      JQ_SANITIZE_SNAPSHOT_FILTER,
-      'sanitization',
-      signal,
-      env
-    )
-  ) {
+  env?: NodeJS.ProcessEnv,
+  context?: SnapshotJqContext
+): Promise<JqSnapshotValidationOutcome> {
+  const outcome = await sanitizeSnapshotWithJq(
+    snapshotPath,
+    JQ_SANITIZE_AND_METADATA_FILTER,
+    'sanitization',
+    signal,
+    env,
+    context
+  );
+  if (outcome.ok) {
     log('snapshot sanitized');
-    return;
+  } else {
+    log('snapshot sanitization skipped');
   }
-  log('snapshot sanitization skipped');
+  return outcome;
 }
 
 // jq filter that extracts diffs from the snapshot JSON using last-write-wins
@@ -1341,15 +1511,18 @@ async function writeAll(handle: fs.promises.FileHandle, bytes: Uint8Array): Prom
 }
 
 // Single jq pass that sanitizes the snapshot and extracts deduplicated diffs:
-// line 1 is the diff array, line 2 is the sanitized snapshot.
-const JQ_SANITIZE_AND_EXTRACT_DIFFS_FILTER = `${JQ_SANITIZE_SNAPSHOT_FILTER} as $s | ($s | ${JQ_EXTRACT_DIFFS_FILTER}), $s`;
+// line 1 is the diff array, line 2 is the sanitized snapshot, line 3 is the
+// bounded snapshot metadata.
+const JQ_SANITIZE_AND_EXTRACT_DIFFS_FILTER = `${JQ_SANITIZE_SNAPSHOT_FILTER} as $s | ($s | ${JQ_EXTRACT_DIFFS_FILTER}), $s, ($s | ${JQ_SNAPSHOT_METADATA_FILTER})`;
 
-type SanitizeAndExtractOutcome = { ok: true; diffs: SnapshotDiff[] } | { ok: false };
+type SanitizeAndExtractOutcome = JqSnapshotValidationOutcome &
+  ({ ok: true; diffs: SnapshotDiff[] } | { ok: false });
 
 async function sanitizeAndExtractDiffsWithJq(
   snapshotPath: string,
   signal?: AbortSignal,
-  env?: NodeJS.ProcessEnv
+  env?: NodeJS.ProcessEnv,
+  context?: SnapshotJqContext
 ): Promise<SanitizeAndExtractOutcome> {
   const sanitizedTempPath = tokenSanitizationTempPath(snapshotPath);
   const diffsTempPath = path.join(
@@ -1371,12 +1544,23 @@ async function sanitizeAndExtractDiffsWithJq(
     const diffsFile = await fs.promises.open(diffsTempPath, 'w', 0o600);
     diffsHandle = diffsFile;
     diffsTempCreated = true;
-    const proc = Bun.spawn(['jq', '-c', JQ_SANITIZE_AND_EXTRACT_DIFFS_FILTER, snapshotPath], {
-      stdout: 'pipe',
-      stderr: 'ignore',
-      signal,
-      env,
-    });
+    const proc = Bun.spawn(
+      [
+        'jq',
+        '-c',
+        '--arg',
+        'expectedSessionId',
+        context?.expectedSessionId ?? '',
+        JQ_SANITIZE_AND_EXTRACT_DIFFS_FILTER,
+        snapshotPath,
+      ],
+      {
+        stdout: 'pipe',
+        stderr: 'ignore',
+        signal,
+        env,
+      }
+    );
     killProc = () => proc.kill();
     procExited = proc.exited.then(
       result => {
@@ -1390,30 +1574,32 @@ async function sanitizeAndExtractDiffsWithJq(
     );
     void procExited.catch(() => {});
     reader = proc.stdout.getReader();
-    let seenNewline = false;
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (!value || value.byteLength === 0) continue;
-      if (seenNewline) {
-        await writeAll(sanitizedFile, value);
-        continue;
-      }
-      const newlineIndex = value.indexOf(0x0a);
-      if (newlineIndex === -1) {
-        await writeAll(diffsFile, value);
-      } else {
-        if (newlineIndex > 0) await writeAll(diffsFile, value.subarray(0, newlineIndex));
-        await diffsFile.close();
-        diffsHandle = undefined;
-        seenNewline = true;
-        const rest = value.subarray(newlineIndex + 1);
-        if (rest.byteLength > 0) await writeAll(sanitizedFile, rest);
-      }
+    const metadata = await readJqSnapshotOutput(reader, {
+      metadataLineIndex: 2,
+      onLineChunk: async (lineIndex, chunk) => {
+        if (lineIndex === 0) {
+          await writeAll(diffsFile, chunk);
+        } else {
+          await writeAll(sanitizedFile, chunk);
+        }
+      },
+      onLineEnd: async lineIndex => {
+        if (lineIndex === 0) {
+          await diffsFile.close();
+          diffsHandle = undefined;
+        }
+      },
+    });
+    if (metadata === null) {
+      void reader.cancel().catch(() => {});
+      reader = undefined;
+      killProc?.();
+    } else {
+      reader = undefined;
     }
     const exitCode = await procExited;
     signal?.throwIfAborted();
-    if (exitCode !== 0 || !seenNewline) {
+    if (exitCode !== 0 || metadata === null) {
       log(`snapshot_sanitization_jq_unavailable exitCode=${exitCode}`);
       return { ok: false };
     }
@@ -1424,9 +1610,13 @@ async function sanitizeAndExtractDiffsWithJq(
       log('jq_output_invalid');
       return { ok: false };
     }
+    const validation = snapshotValidationFromJqMetadata(metadata);
+    if (context?.rejectMetadata?.(validation)) {
+      return { ok: false, validation };
+    }
     fs.renameSync(sanitizedTempPath, snapshotPath);
     sanitizedTempCreated = false;
-    return { ok: true, diffs: parsed as SnapshotDiff[] };
+    return { ok: true, diffs: parsed as SnapshotDiff[], validation };
   } catch {
     signal?.throwIfAborted();
     log('snapshot_sanitization_jq_unavailable');
@@ -2462,6 +2652,67 @@ async function downloadSnapshotToFile(
   }
 }
 
+function downloadedSnapshotValidationFailure(
+  kiloSessionId: string,
+  bytesWritten: number,
+  snapshotInfoValidation: SnapshotInfoValidationResult
+): Extract<RestoreResult, { ok: false }> | null {
+  const snapshotInfoId = snapshotInfoIdForLog(snapshotInfoValidation);
+  log(
+    `snapshot metadata validated status=${snapshotInfoValidation.validation} expectedKiloSessionId=${kiloSessionId} snapshotInfoId=${snapshotInfoId} idMatchesExpected=${snapshotInfoIdMatchesExpected(snapshotInfoValidation, kiloSessionId)} bytes=${bytesWritten}`
+  );
+  if (snapshotInfoValidation.validation === 'invalid') {
+    log('snapshot is not valid JSON before info.id metadata');
+    return fail(`snapshot is not valid JSON (${bytesWritten} bytes)`, null, 'download');
+  }
+  if (snapshotInfoValidation.validation === 'empty') {
+    log('snapshot is an empty session export; treating it as not found');
+    return fail('snapshot not found (404)', 404, 'download');
+  }
+  if (snapshotInfoValidation.validation === 'missing') {
+    log('snapshot missing info.id — likely an error response');
+    return fail(
+      `snapshot missing info.id (${bytesWritten} bytes); session-ingest may have returned an error body`,
+      null,
+      'download'
+    );
+  }
+  // Every outcome above returned already, so this is a well-formed export
+  // of one session. Its identity must be the session that asked for it:
+  // the transcript and its file diffs belong to that identity.
+  if (!snapshotInfoIdMatchesExpected(snapshotInfoValidation, kiloSessionId)) {
+    log(
+      `snapshot belongs to a different session; refusing to import expectedKiloSessionId=${kiloSessionId} snapshotInfoId=${snapshotInfoId} bytes=${bytesWritten}`
+    );
+    return fail(
+      `snapshot belongs to a different session (${bytesWritten} bytes)`,
+      null,
+      'download'
+    );
+  }
+  return null;
+}
+
+function providedSnapshotValidationFailure(
+  kiloSessionId: string,
+  providedInfoValidation: SnapshotInfoValidationResult
+): Extract<RestoreResult, { ok: false }> | null {
+  const snapshotInfoId = snapshotInfoIdForLog(providedInfoValidation);
+  log(
+    `provided snapshot metadata inspected status=${providedInfoValidation.validation} expectedKiloSessionId=${kiloSessionId} snapshotInfoId=${snapshotInfoId} idMatchesExpected=${snapshotInfoIdMatchesExpected(providedInfoValidation, kiloSessionId)}`
+  );
+  if (
+    providedInfoValidation.validation === 'valid' &&
+    !snapshotInfoIdMatchesExpected(providedInfoValidation, kiloSessionId)
+  ) {
+    log(
+      `provided snapshot belongs to a different session; refusing to import expectedKiloSessionId=${kiloSessionId} snapshotInfoId=${snapshotInfoId}`
+    );
+    return fail('snapshot belongs to a different session', null, 'download');
+  }
+  return null;
+}
+
 export async function restoreSession(
   kiloSessionId: string,
   workspacePath: string,
@@ -2475,6 +2726,7 @@ export async function restoreSession(
     tmpPath = path.join(tempDir, 'snapshot.json');
   }
   const downloaded = !filePath;
+  let deferredValidation: { source: 'downloaded' | 'provided'; bytesWritten: number } | undefined;
   const importTimeoutMs = options.importTimeoutMs ?? KILO_IMPORT_TIMEOUT_MS;
   const env = options.env ?? process.env;
   const workload =
@@ -2607,44 +2859,23 @@ export async function restoreSession(
         // Validate before handing off to `kilo import`: an upstream error
         // surface (e.g. a JSON `{"detail":"..."}` body served as 200) crashes
         // kilo with a cryptic `undefined is not an object (evaluating 'info2.id')`
-        // and exit 1. Stream only the top-level metadata guardrail instead of
-        // materializing the full export in the wrapper heap.
-        const snapshotInfoValidation = await validateSnapshotInfoId(
-          tmpPath,
-          bytesWritten,
-          options.signal
-        );
-        log(
-          `snapshot metadata validated status=${snapshotInfoValidation.validation} expectedKiloSessionId=${kiloSessionId} snapshotInfoId=${snapshotInfoValidation.infoId ?? '(missing)'} idMatchesExpected=${snapshotInfoValidation.infoId === kiloSessionId} bytes=${bytesWritten}`
-        );
-        if (snapshotInfoValidation.validation === 'invalid') {
-          log('snapshot is not valid JSON before info.id metadata');
-          return fail(`snapshot is not valid JSON (${bytesWritten} bytes)`, null, 'download');
-        }
-        if (snapshotInfoValidation.validation === 'empty') {
-          log('snapshot is an empty session export; treating it as not found');
-          return fail('snapshot not found (404)', 404, 'download');
-        }
-        if (snapshotInfoValidation.validation === 'missing') {
-          log('snapshot missing info.id — likely an error response');
-          return fail(
-            `snapshot missing info.id (${bytesWritten} bytes); session-ingest may have returned an error body`,
-            null,
-            'download'
+        // and exit 1. Small exports use the streaming validator so duplicate-key
+        // and canonical-empty detection stay identical. Larger exports derive
+        // the same metadata from the jq pass below without reopening the file.
+        if (bytesWritten <= MAX_EMPTY_SNAPSHOT_BYTES) {
+          const snapshotInfoValidation = await validateSnapshotInfoId(
+            tmpPath,
+            bytesWritten,
+            options.signal
           );
-        }
-        // Every outcome above returned already, so this is a well-formed export
-        // of one session. Its identity must be the session that asked for it:
-        // the transcript and its file diffs belong to that identity.
-        if (snapshotInfoValidation.infoId !== kiloSessionId) {
-          log(
-            `snapshot belongs to a different session; refusing to import expectedKiloSessionId=${kiloSessionId} snapshotInfoId=${snapshotInfoValidation.infoId ?? '(missing)'} bytes=${bytesWritten}`
+          const failure = downloadedSnapshotValidationFailure(
+            kiloSessionId,
+            bytesWritten,
+            snapshotInfoValidation
           );
-          return fail(
-            `snapshot belongs to a different session (${bytesWritten} bytes)`,
-            null,
-            'download'
-          );
+          if (failure) return failure;
+        } else {
+          deferredValidation = { source: 'downloaded', bytesWritten };
         }
       } catch {
         return classifyDownloadFailure(
@@ -2660,41 +2891,104 @@ export async function restoreSession(
       }
     } else {
       log(`using provided file=${filePath}`);
+      let providedBytes: number | undefined;
       try {
-        const providedInfoValidation = await validateSnapshotInfoId(
-          tmpPath,
-          fs.statSync(tmpPath).size,
-          options.signal
-        );
-        log(
-          `provided snapshot metadata inspected status=${providedInfoValidation.validation} expectedKiloSessionId=${kiloSessionId} snapshotInfoId=${providedInfoValidation.infoId ?? '(missing)'} idMatchesExpected=${providedInfoValidation.infoId === kiloSessionId}`
-        );
-        if (
-          providedInfoValidation.validation === 'valid' &&
-          providedInfoValidation.infoId !== kiloSessionId
-        ) {
-          log(
-            `provided snapshot belongs to a different session; refusing to import expectedKiloSessionId=${kiloSessionId} snapshotInfoId=${providedInfoValidation.infoId ?? '(missing)'}`
-          );
-          return fail('snapshot belongs to a different session', null, 'download');
-        }
+        providedBytes = fs.statSync(tmpPath).size;
       } catch {
         options.signal?.throwIfAborted();
         log(`provided snapshot metadata inspection failed expectedKiloSessionId=${kiloSessionId}`);
+      }
+      if (providedBytes !== undefined) {
+        if (providedBytes <= MAX_EMPTY_SNAPSHOT_BYTES) {
+          try {
+            const providedInfoValidation = await validateSnapshotInfoId(
+              tmpPath,
+              providedBytes,
+              options.signal
+            );
+            const failure = providedSnapshotValidationFailure(
+              kiloSessionId,
+              providedInfoValidation
+            );
+            if (failure) return failure;
+          } catch {
+            options.signal?.throwIfAborted();
+            log(
+              `provided snapshot metadata inspection failed expectedKiloSessionId=${kiloSessionId}`
+            );
+          }
+        } else {
+          deferredValidation = { source: 'provided', bytesWritten: providedBytes };
+        }
       }
     }
 
     beginPhase('importMs');
     let combinedDiffs: SnapshotDiff[] | undefined;
+    const deferred = deferredValidation;
+    const jqContext: SnapshotJqContext = {
+      expectedSessionId: kiloSessionId,
+      ...(deferred === undefined
+        ? {}
+        : {
+            rejectMetadata: (result: SnapshotInfoValidationResult): boolean =>
+              deferred.source === 'downloaded'
+                ? result.validation !== 'valid' ||
+                  !snapshotInfoIdMatchesExpected(result, kiloSessionId)
+                : result.validation === 'valid' &&
+                  !snapshotInfoIdMatchesExpected(result, kiloSessionId),
+          }),
+    };
+    let jqValidation: SnapshotInfoValidationResult | undefined;
     if (options.restoreFiles === false) {
-      await sanitizeSnapshot(tmpPath, options.signal, env);
+      const outcome = await sanitizeSnapshot(tmpPath, options.signal, env, jqContext);
+      jqValidation = outcome.validation;
     } else {
-      const combined = await sanitizeAndExtractDiffsWithJq(tmpPath, options.signal, env);
+      const combined = await sanitizeAndExtractDiffsWithJq(tmpPath, options.signal, env, jqContext);
+      jqValidation = combined.validation;
       if (combined.ok) {
         combinedDiffs = combined.diffs;
         log('snapshot sanitized');
       } else {
         log('snapshot sanitization skipped');
+      }
+    }
+
+    if (deferred !== undefined) {
+      const { source, bytesWritten } = deferred;
+      if (source === 'downloaded') {
+        let validation = jqValidation;
+        if (validation === undefined) {
+          try {
+            validation = await validateSnapshotInfoId(tmpPath, bytesWritten, options.signal);
+          } catch {
+            if (options.signal?.aborted) log('snapshot download aborted');
+            else log('snapshot download failed');
+            return fail('snapshot download failed', null, 'download');
+          }
+        }
+        const failure = downloadedSnapshotValidationFailure(
+          kiloSessionId,
+          bytesWritten,
+          validation
+        );
+        if (failure) return failure;
+      } else {
+        let validation = jqValidation;
+        if (validation === undefined) {
+          try {
+            validation = await validateSnapshotInfoId(tmpPath, bytesWritten, options.signal);
+          } catch {
+            options.signal?.throwIfAborted();
+            log(
+              `provided snapshot metadata inspection failed expectedKiloSessionId=${kiloSessionId}`
+            );
+          }
+        }
+        if (validation !== undefined) {
+          const failure = providedSnapshotValidationFailure(kiloSessionId, validation);
+          if (failure) return failure;
+        }
       }
     }
 

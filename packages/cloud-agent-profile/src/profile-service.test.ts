@@ -38,34 +38,115 @@ type SelectQuery = {
   table: unknown;
   selection: Record<string, unknown>;
   where?: unknown;
+  joins: Array<{ cte: string; condition?: unknown }>;
+  ctes: string[];
+  orderBy?: unknown[];
+  groupBy?: unknown[];
+  limit?: number;
+};
+
+type RecordedCte = {
+  name: string;
+  table: unknown;
+  selection: Record<string, unknown>;
+  where?: unknown;
+  groupBy: unknown[];
+};
+
+type CteColumns = {
+  __name: string;
+  profile_id: SQL;
+  count: SQL;
 };
 
 function createSelectTestDb(rows: unknown[]) {
   const queries: SelectQuery[] = [];
+  const ctes: RecordedCte[] = [];
+
+  function cteColumns(name: string): CteColumns {
+    return {
+      __name: name,
+      profile_id: sql`${sql.identifier(name)}.${sql.identifier('profile_id')}`,
+      count: sql`${sql.identifier(name)}.${sql.identifier('count')}`,
+    };
+  }
+
+  function createQueryBuilder(selection: Record<string, unknown>, selectedCtes: CteColumns[] = []) {
+    const entry: SelectQuery = {
+      table: null,
+      selection,
+      joins: [],
+      ctes: selectedCtes.map(cte => cte.__name),
+    };
+    const query = {
+      __entry: entry,
+      from(table: unknown) {
+        entry.table = table;
+        return query;
+      },
+      where(condition: unknown) {
+        entry.where = condition;
+        return query;
+      },
+      orderBy(...args: unknown[]) {
+        entry.orderBy = args;
+        return query;
+      },
+      limit(limit: number) {
+        entry.limit = limit;
+        return query;
+      },
+      leftJoin(table: CteColumns, condition?: unknown) {
+        entry.joins.push({ cte: table.__name, condition });
+        return query;
+      },
+      groupBy(...args: unknown[]) {
+        entry.groupBy = args;
+        return query;
+      },
+      then(onFulfilled?: (value: unknown) => unknown, onRejected?: (reason: unknown) => unknown) {
+        queries.push(entry);
+        return Promise.resolve(rows).then(onFulfilled, onRejected);
+      },
+      catch(onRejected?: (reason: unknown) => unknown) {
+        return Promise.resolve(rows).catch(onRejected);
+      },
+      finally(onFinally?: () => void) {
+        return Promise.resolve(rows).finally(onFinally);
+      },
+    };
+    return query;
+  }
+
   const db = {
-    select(selection: Record<string, unknown>) {
-      const entry: SelectQuery = { table: null, selection };
-      const query = {
-        from(table: unknown) {
-          entry.table = table;
-          queries.push(entry);
-          return query;
-        },
-        where(condition: unknown) {
-          entry.where = condition;
-          return query;
-        },
-        orderBy() {
-          return Promise.resolve(rows);
-        },
-        limit() {
-          return Promise.resolve(rows);
+    $with(name: string) {
+      return {
+        as(builder: { __entry?: SelectQuery }) {
+          const entry = builder.__entry;
+          if (!entry) throw new Error('$with().as() received a non-select builder');
+          ctes.push({
+            name,
+            table: entry.table,
+            selection: entry.selection,
+            where: entry.where,
+            groupBy: entry.groupBy ?? [],
+          });
+          return cteColumns(name);
         },
       };
-      return query;
+    },
+    with(...selectedCtes: CteColumns[]) {
+      return {
+        select(selection: Record<string, unknown>) {
+          return createQueryBuilder(selection, selectedCtes);
+        },
+      };
+    },
+    select(selection: Record<string, unknown>) {
+      return createQueryBuilder(selection);
     },
   } as unknown as WorkerDb;
-  return { db, queries };
+  return { db, queries, ctes };
 }
 
 function renderQuerySql(selection: Record<string, unknown>, table: unknown): string {
@@ -95,6 +176,18 @@ const CHILD_TABLES = [
   'agent_environment_profile_instructions',
 ];
 
+const SUMMARY_COUNT_CTES = [
+  { name: 'profile_var_counts', table: agent_environment_profile_vars },
+  { name: 'profile_command_counts', table: agent_environment_profile_commands },
+  { name: 'profile_mcp_server_counts', table: agent_environment_profile_mcp_servers },
+  { name: 'profile_skill_counts', table: agent_environment_profile_skills },
+  { name: 'profile_agent_counts', table: agent_environment_profile_agents },
+  { name: 'profile_kilo_command_counts', table: agent_environment_profile_kilo_commands },
+  { name: 'profile_instruction_counts', table: agent_environment_profile_instructions },
+];
+
+const SELECTOR_COUNT_CTES = SUMMARY_COUNT_CTES.slice(0, 2);
+
 describe('profile listing queries', () => {
   const metadataRow: ProfileMetadata = {
     id: 'profile-1',
@@ -104,6 +197,41 @@ describe('profile listing queries', () => {
     createdAt: '2026-01-01T00:00:00.000Z',
     updatedAt: '2026-01-01T00:00:00.000Z',
   };
+
+  function expectGroupedCounts(
+    query: SelectQuery,
+    ctes: RecordedCte[],
+    expected: ReadonlyArray<{ name: string; table: unknown }>
+  ) {
+    expect(query.ctes).toEqual(expected.map(item => item.name));
+    expect(ctes.map(cte => cte.name)).toEqual(expected.map(item => item.name));
+    expect(query.joins).toHaveLength(expected.length);
+
+    const selectionSql = renderQuerySql(query.selection, query.table);
+    expect(selectionSql).not.toContain('(select count(*)');
+    expect(selectionSql).not.toContain('count(*)::int');
+
+    for (const { name, table } of expected) {
+      const cte = ctes.find(candidate => candidate.name === name);
+      expect(cte).toBeDefined();
+      expect(cte?.table).toBe(table);
+      expect(cte?.where).toBeUndefined();
+      expect(cte?.groupBy).toHaveLength(1);
+      expect(renderOrderBy(cte?.groupBy).toLowerCase()).toContain('"profile_id"');
+
+      const cteSql = renderQuerySql(cte?.selection ?? {}, cte?.table);
+      expect(cteSql).toContain('count(*)::int');
+      expect(cteSql).not.toContain('agent_environment_profiles');
+
+      const join = query.joins.find(candidate => candidate.cte === name);
+      expect(join).toBeDefined();
+      const joinSql = renderCondition(join?.condition).sql;
+      expect(joinSql).toContain(`"${name}"."profile_id"`);
+      expect(joinSql).toContain('"agent_environment_profiles"."id"');
+
+      expect(selectionSql).toContain(`coalesce("${name}"."count", 0)`);
+    }
+  }
 
   test('listProfileMetadata reads metadata in one query without child-table counts', async () => {
     const { db, queries } = createSelectTestDb([metadataRow]);
@@ -121,7 +249,7 @@ describe('profile listing queries', () => {
       varCount: '2',
       commandCount: 0,
     };
-    const { db, queries } = createSelectTestDb([summaryRow]);
+    const { db, queries, ctes } = createSelectTestDb([summaryRow]);
 
     await expect(listProfileSelectorSummaries(db, OWNER)).resolves.toEqual([
       {
@@ -136,14 +264,9 @@ describe('profile listing queries', () => {
     const where = new PgDialect().sqlToQuery(queries[0].where as SQL);
     expect(where.sql.toLowerCase()).toContain('owned_by_user_id');
     expect(where.params).toContain(OWNER.id);
+    expectGroupedCounts(queries[0], ctes, SELECTOR_COUNT_CTES);
+
     const rendered = renderQuerySql(queries[0].selection, queries[0].table);
-    expect(rendered.match(/count\(\*\)::int/g)).toHaveLength(2);
-    expect(rendered).toContain(
-      'where "agent_environment_profile_vars"."profile_id" = "agent_environment_profiles"."id"'
-    );
-    expect(rendered).toContain(
-      'where "agent_environment_profile_commands"."profile_id" = "agent_environment_profiles"."id"'
-    );
     for (const table of CHILD_TABLES.slice(2)) {
       expect(rendered).not.toContain(table);
     }
@@ -160,7 +283,7 @@ describe('profile listing queries', () => {
       kiloCommandCount: 5,
       instructionCount: 6,
     };
-    const { db, queries } = createSelectTestDb([summaryRow]);
+    const { db, queries, ctes } = createSelectTestDb([summaryRow]);
 
     await expect(listProfiles(db, OWNER)).resolves.toEqual([
       {
@@ -177,13 +300,10 @@ describe('profile listing queries', () => {
 
     expect(queries).toHaveLength(1);
     expect(queries[0].table).toBe(agent_environment_profiles);
-    const rendered = renderQuerySql(queries[0].selection, queries[0].table);
-    expect(rendered.match(/count\(\*\)::int/g)).toHaveLength(7);
-    for (const table of CHILD_TABLES) {
-      expect(rendered).toContain(
-        `where "${table}"."profile_id" = "agent_environment_profiles"."id"`
-      );
-    }
+    const where = new PgDialect().sqlToQuery(queries[0].where as SQL);
+    expect(where.sql.toLowerCase()).toContain('owned_by_user_id');
+    expect(where.params).toContain(OWNER.id);
+    expectGroupedCounts(queries[0], ctes, SUMMARY_COUNT_CTES);
   });
 
   test('listProfiles returns an empty list without extra queries', async () => {
@@ -205,7 +325,7 @@ describe('profile listing queries', () => {
       instructionCount: 6,
       lastUsedAt: '2026-04-30 01:16:12.945+00',
     };
-    const { db, queries } = createSelectTestDb([summaryRow]);
+    const { db, queries, ctes } = createSelectTestDb([summaryRow]);
 
     await expect(getProfileOverview(db, metadataRow.id, OWNER)).resolves.toEqual({
       ...metadataRow,
@@ -222,13 +342,9 @@ describe('profile listing queries', () => {
     expect(queries).toHaveLength(1);
     expect(queries[0].table).toBe(agent_environment_profiles);
     assertOwnershipFilter(queries[0].where, metadataRow.id, OWNER);
+    expectGroupedCounts(queries[0], ctes, SUMMARY_COUNT_CTES);
+
     const rendered = renderQuerySql(queries[0].selection, queries[0].table);
-    expect(rendered.match(/count\(\*\)::int/g)).toHaveLength(7);
-    for (const table of CHILD_TABLES) {
-      expect(rendered).toContain(
-        `where "${table}"."profile_id" = "agent_environment_profiles"."id"`
-      );
-    }
     expect(rendered).toContain('cli_sessions_v2');
     expect(rendered).toContain('max(coalesce("cli_sessions_v2"."last_activity_at"');
     expect(rendered).toContain(
@@ -236,7 +352,7 @@ describe('profile listing queries', () => {
     );
   });
 
-  test('getProfileOverview reports null lastUsedAt when no session uses the profile', async () => {
+  test('getProfileOverview reports null lastUsedAt and zero counts when no rows match', async () => {
     const summaryRow = {
       ...metadataRow,
       varCount: 0,
@@ -248,11 +364,20 @@ describe('profile listing queries', () => {
       instructionCount: 0,
       lastUsedAt: null,
     };
-    const { db } = createSelectTestDb([summaryRow]);
+    const { db, queries, ctes } = createSelectTestDb([summaryRow]);
 
-    await expect(getProfileOverview(db, metadataRow.id, OWNER)).resolves.toMatchObject({
+    await expect(getProfileOverview(db, metadataRow.id, OWNER)).resolves.toEqual({
+      ...metadataRow,
+      varCount: 0,
+      commandCount: 0,
+      mcpServerCount: 0,
+      skillCount: 0,
+      agentCount: 0,
+      kiloCommandCount: 0,
+      instructionCount: 0,
       lastUsedAt: null,
     });
+    expectGroupedCounts(queries[0], ctes, SUMMARY_COUNT_CTES);
   });
 
   test('getProfileOverview throws NOT_FOUND when the profile is absent or unowned', async () => {

@@ -223,6 +223,8 @@ const DETACH_REASON_TARGET_CLOSED = 'target_closed';
  * Evidence: https://github.com/BrowserMCP/mcp/blob/main/packages/mcp/spikes/hidden-tabs/RESULTS.md
  */
 const INPUT_COMMAND_TIMEOUT_MS = 5000;
+/** How long releasing an attachment waits for a probe world's observer cleanup before detaching anyway. */
+const PROBE_WORLD_DISPOSAL_TIMEOUT_MS = 1000;
 /** The one command a session sends while a JavaScript dialog blocks the page: the dialog's own answer. */
 const DIALOG_ANSWER_METHOD = 'Page.handleJavaScriptDialog';
 /**
@@ -1947,22 +1949,33 @@ export const createBrowserToolSession = ({
         return;
       }
 
-      const api = debuggerApi;
       const commandTarget =
         entry.sessionId === undefined ? target : { ...target, sessionId: entry.sessionId };
       const disposalId = nextProbeWorldDisposalId;
       nextProbeWorldDisposalId += 1;
       let settled = false;
       const disposal = (async () => {
+        const { promise: timedOut, resolve: finish } = Promise.withResolvers<void>();
+        const timer = setTimeout(finish, PROBE_WORLD_DISPOSAL_TIMEOUT_MS);
+
         try {
-          await api.sendCommand(commandTarget, 'Runtime.evaluate', {
-            contextId: entry.executionContextId,
-            expression: DISPOSE_HIDDEN_TEXT_STATE_EXPRESSION,
-            returnByValue: true,
-          });
+          // The dialog guard refuses while a dialog blocks the renderer and stops waiting if one opens, so cleanup cannot hold the detach.
+          await Promise.race([
+            pageCommand(
+              'Runtime.evaluate',
+              {
+                contextId: entry.executionContextId,
+                expression: DISPOSE_HIDDEN_TEXT_STATE_EXPRESSION,
+                returnByValue: true,
+              },
+              commandTarget
+            ),
+            timedOut,
+          ]);
         } catch {
-          // The world is gone and its page-side observer with it.
+          // The world is gone, its page-side observer with it, or a dialog took the renderer.
         } finally {
+          clearTimeout(timer);
           settled = true;
           pendingProbeWorldDisposals.delete(disposalId);
         }
@@ -3249,6 +3262,13 @@ export const createBrowserToolSession = ({
       }
     }
 
+    // A background release may already be detaching the debugger; wait for it rather than returning with the target still attached.
+    const pendingRelease = releasePromise;
+
+    if (pendingRelease !== undefined) {
+      await pendingRelease;
+    }
+
     if (!attached) {
       return;
     }
@@ -3379,24 +3399,42 @@ export const createBrowserToolSession = ({
   };
 
   const releaseAttachment = async (): Promise<void> => {
+    if (releasePromise !== undefined) {
+      await releasePromise;
+
+      return;
+    }
+
     if (disposed || !attached || activeOperations > 0 || attachPromise !== undefined) {
       return;
     }
 
-    attached = false;
-    focusEmulated = false;
-    clearState();
-    emitPageLoad({ kind: 'detached' });
-    await Promise.allSettled(pendingProbeWorldDisposals.values());
-    const detaching = detachQuietly();
-    releasePromise = detaching;
+    // Assigned before any disposal work starts, so a concurrent `attach()` waits for the whole release instead of racing it and attaching behind the detach.
+    const { promise: releasing, resolve: finishRelease } = Promise.withResolvers<void>();
+    releasePromise = releasing;
 
     try {
-      await detaching;
+      // Start probe-world observer cleanup before the state reset; its commands run before the detach.
+      probeWorlds.invalidate();
+      await Promise.allSettled(pendingProbeWorldDisposals.values());
+
+      // Re-check after the wait: a call started using the attachment, the session was disposed, or the browser detached it.
+      if (disposed || !attached || activeOperations > 0 || attachPromise !== undefined) {
+        return;
+      }
+
+      attached = false;
+      focusEmulated = false;
+      clearState();
+      emitPageLoad({ kind: 'detached' });
+      // Clearing the state may have discarded probe worlds created while the first batch was settling.
+      await Promise.allSettled(pendingProbeWorldDisposals.values());
+      await detachQuietly();
     } finally {
-      if (releasePromise === detaching) {
+      if (releasePromise === releasing) {
         releasePromise = undefined;
       }
+      finishRelease();
     }
   };
 

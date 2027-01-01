@@ -1257,6 +1257,88 @@ describe('browser tool session', () => {
     expect(debuggerApi.detachCalls).toStrictEqual([7]);
   });
 
+  it('holds a concurrent attach behind an in-flight release so it never races the detach', async () => {
+    const disposalGate = createGate();
+    const { debuggerApi, session } = createSession({
+      gate: { command: 'Runtime.evaluate', wait: disposalGate.wait },
+    });
+    const worlds = probeWorldsOf(session);
+
+    await session.attach();
+    await worlds.resolve({ create: () => Promise.resolve(42), frameId: 'main' });
+
+    const releasing = session.releaseAttachment();
+
+    // A new call arriving immediately, before probe cleanup even completes, must wait for the release rather than attaching behind it.
+    const attaching = session.attach();
+
+    await flushPendingWork();
+
+    // While probe cleanup is pending the debugger is still attached: the concurrent call has not attached again.
+
+    expect(debuggerApi.attachCalls).toStrictEqual([7]);
+    expect(debuggerApi.detachCalls).toStrictEqual([]);
+
+    disposalGate.release();
+    await releasing;
+    await attaching;
+
+    // The concurrent call kept the existing attachment instead of racing a duplicate attach and being detached by the release.
+    expect(debuggerApi.attachCalls).toStrictEqual([7]);
+    expect(debuggerApi.detachCalls).toStrictEqual([]);
+    expect(session.isAttached()).toBe(true);
+  });
+
+  it('detaches without waiting for a probe world disposal blocked by an open dialog', async () => {
+    const disposalGate = createGate();
+    const { debuggerApi, session } = createSession({
+      gate: { command: 'Runtime.evaluate', wait: disposalGate.wait },
+    });
+    const worlds = probeWorldsOf(session);
+
+    await session.attach();
+    await worlds.resolve({ create: () => Promise.resolve(42), frameId: 'main' });
+    debuggerApi.emitEvent(7, 'Page.javascriptDialogOpening', { message: 'Hi', type: 'alert' });
+
+    await session.releaseAttachment();
+
+    expect(debuggerApi.commands).not.toContainEqual({
+      method: 'Runtime.evaluate',
+      params: {
+        contextId: 42,
+        expression: DISPOSE_HIDDEN_TEXT_STATE_EXPRESSION,
+        returnByValue: true,
+      },
+    });
+    expect(debuggerApi.detachCalls).toStrictEqual([7]);
+    expect(session.isAttached()).toBe(false);
+  });
+
+  it('bounds a silent probe world disposal so it cannot hold the detach forever', async () => {
+    const silentGate = createGate();
+    const { debuggerApi, session } = createSession({
+      gate: { command: 'Runtime.evaluate', wait: silentGate.wait },
+    });
+    const worlds = probeWorldsOf(session);
+
+    await session.attach();
+    await worlds.resolve({ create: () => Promise.resolve(42), frameId: 'main' });
+
+    vi.useFakeTimers();
+
+    try {
+      const releasing = session.releaseAttachment();
+
+      await vi.advanceTimersByTimeAsync(1000);
+      await releasing;
+    } finally {
+      vi.useRealTimers();
+    }
+
+    expect(debuggerApi.detachCalls).toStrictEqual([7]);
+    expect(session.isAttached()).toBe(false);
+  });
+
   it('keeps refs across turns and drops every registry on navigation', async () => {
     const { debuggerApi, session } = createSession();
     const first = session.bindCaller('panel:panel-1:conversation-1');

@@ -29,7 +29,11 @@ Worker.
   their discovery and JWKS requests, with a 5 s fetch timeout per request and no retry. A body-stream
   `TypeError` after a 200 response still rejects verification. Vercel fetches its fixed JWKS endpoint
   directly (see [Vercel callers](#vercel-callers)). Each isolate caches completed key sets and, for
-  Fly and GitHub, discovery results. Concurrent cold requests never share a pending provider fetch.
+  Fly and GitHub, discovery results. Concurrent cold or stale-key requests coalesce per issuer
+  through plain-data markers without sharing a pending promise: one owner fetches, followers poll
+  the cache with backoff (15, 30, 60, 120, 240 ms, then every 250 ms up to 12 s), pick up the filled
+  entry or recorded failure, and at most one follower takes over if the owner's 100 ms heartbeat
+  goes stale for 500 ms or its 30 s marker expires; otherwise they return retryable `unavailable`.
   A failed bundle object call logs its workload, channel (`http` or `worker_rpc`), elapsed
   milliseconds and one bounded error line. Every OIDC route (the deploy-token, GitHub App token and
   DB migration lease routes) logs a refusal with no bearer token, and a provider lookup it cannot
@@ -262,7 +266,10 @@ replace expires. Concurrent reads share one rebuild. Each isolate keeps the answ
 together with the list it was read under, until 5 minutes after the shard reads that built the
 document, not after its own call, so the object's document and the isolate copy together are
 never older than 5 minutes. Requests of one isolate that find the copy stale at the same moment
-each make the object call, because no promise is shared across requests. So a scheduled removal
+coalesce through `loadSingleFlight` without sharing a pending promise: one owner calls
+`TokenKeySetDO`, followers poll for up to 465 ms (15, 30, 60, 120, 240 ms), return the filled copy,
+or answer retryable 503 if the owner fails or another owner is active; at most one follower per
+cohort takes over if the owner is still running past the poll window. So a scheduled removal
 (a retired key leaving its ring) reaches verifiers up to 10 minutes later: up to 5 minutes from the
 shard read in the object's document and an isolate copy, then up to 5 in the verifier's. An
 emergency removal is filtered from every answer, so it reaches them within 5 minutes (see the
@@ -3005,10 +3012,13 @@ out of the key set the identity trusts (or remove the identity's JWT Auth method
 succeeds, and the last access token expires within 10 minutes (design 4.2).
 
 Infisical fetches the key set (`GET /manager-auth/.well-known/jwks.json`) for each STS login. Each
-isolate serves it from memory for 5 minutes. A cold or expired isolate makes one `SignerDO` call
-per request that arrives before the first call lands, since requests share only the stored key
-set, never a pending call; while `SignerDO` fails, each request makes its own call (up to 3
-attempts) and nothing is cached.
+isolate serves it from memory for 5 minutes. Cold or expired misses coalesce through
+`loadSingleFlight` without sharing a pending promise: one owner calls `SignerDO.getJwks` (marked
+`retryable()`, so the runtime retries transport failures), while concurrent followers poll for up
+to 465 ms (15, 30, 60, 120, 240 ms) and otherwise answer retryable 503; if the owner fails or
+another owner is active, followers answer retryable 503 instead of each calling `SignerDO`, at
+most one follower per cohort takes over when the owner is still running past the poll window, and
+a failed call is not cached.
 
 The identity's project role grants `describeSecret` and `readValue` on `/workloads/**` and
 `/shared/**` of its own environment in the `kilo` project, and no write. Infisical reads a value

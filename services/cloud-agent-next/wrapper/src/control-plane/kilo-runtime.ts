@@ -635,6 +635,7 @@ export type KiloRuntime = {
   /** The port of the live `kilo serve`; preview refuses it. */
   serverPort(): number | undefined;
   needsCompute(): boolean;
+  hasLiveTreeExecutions(root: string): boolean | undefined;
   liveTreeExecutions(root: string): number[] | undefined;
   sessionState(id: string): ReturnType<RuntimeActivity['state']>;
   refreshActivity(): Promise<void>;
@@ -1793,6 +1794,7 @@ export function createKiloRuntime(options: KiloRuntimeOptions): KiloRuntime {
       return nativeRuntimeId;
     },
     needsCompute: () => activity?.needsCompute() ?? false,
+    hasLiveTreeExecutions: root => activity?.hasLiveTreeExecutions(root),
     liveTreeExecutions: root => activity?.liveTreeExecutions(root),
     sessionState: id => activity?.state(id),
     refreshActivity: () => activity?.refresh() ?? Promise.resolve(),

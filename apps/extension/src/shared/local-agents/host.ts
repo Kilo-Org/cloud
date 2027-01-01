@@ -58,8 +58,9 @@ import { connectLoopbackSocket } from './websocket';
  * endpoint connections, the pairing tab watcher, the watchdog alarm, and the
  * controller registry (SPEC "Extension architecture" + "Transport").
  *
- * The browser runtime that executes tools is not part of this slice; the
- * dispatcher is injected with a placeholder that answers `browser_unavailable`.
+ * The browser runtime that executes tools is injected via `options.bridge` when
+ * one is supplied; when it is absent the dispatcher falls back to a placeholder
+ * that answers `browser_unavailable`.
  */
 
 const WATCHDOG_PERIOD_MINUTES = 0.5;

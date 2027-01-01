@@ -85,13 +85,14 @@ vi.mock('./agent-conversation-storage', async importOriginal => {
     ...actual,
     useStoredAgentConversations: ({ enabled = true }: { readonly enabled?: boolean } = {}) => {
       panelFixture.conversationHookEnabled = enabled;
+      const initialStore = panelFixture.conversationStore ?? {
+        activeConversationId: 'conversation-1',
+        conversations: [],
+        openConversationIds: [],
+      };
+      getJotaiStore().set(storeAtom, initialStore);
       const [storeState, setStoreState] = useState<StoredAgentConversationStore>(
-        () =>
-          panelFixture.conversationStore ?? {
-            activeConversationId: 'conversation-1',
-            conversations: [],
-            openConversationIds: [],
-          }
+        () => initialStore
       );
       const [isLoaded, setIsLoaded] = useState(panelFixture.conversationStoreLoaded);
       useEffect(() => {

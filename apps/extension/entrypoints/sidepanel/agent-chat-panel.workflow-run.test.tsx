@@ -75,32 +75,41 @@ vi.mock('./account-credential-context', () => ({
 
 vi.mock('./agent-conversation-storage', async importOriginal => {
   const actual = await importOriginal<typeof AgentConversationStorageModule>();
+  const { conversationStoreAtom: storeAtom } = await import('./agent-chat-atoms');
 
   return {
     ...actual,
-    useStoredAgentConversations: () => [
-      fixture.conversationStore,
-      (
-        update:
-          | StoredAgentConversationStore
-          | ((current: StoredAgentConversationStore) => StoredAgentConversationStore)
-      ) => {
-        fixture.storeWrites += 1;
-        if (typeof update === 'function') {
-          const currentStore = fixture.conversationStore;
-          if (currentStore !== undefined) {
-            fixture.conversationStore = update(currentStore);
+    useStoredAgentConversations: () => {
+      const store = getDefaultStore();
+      if (fixture.conversationStore !== undefined) {
+        store.set(storeAtom, fixture.conversationStore);
+      }
+      return [
+        fixture.conversationStore,
+        (
+          update:
+            | StoredAgentConversationStore
+            | ((current: StoredAgentConversationStore) => StoredAgentConversationStore)
+        ) => {
+          fixture.storeWrites += 1;
+          if (typeof update === 'function') {
+            const currentStore = fixture.conversationStore;
+            if (currentStore !== undefined) {
+              fixture.conversationStore = update(currentStore);
+            }
+          } else {
+            fixture.conversationStore = update;
           }
-          return;
-        }
-
-        fixture.conversationStore = update;
-      },
-      fixture.conversationStoreLoaded,
-      fixture.conversationStoreSettled,
-      () => {},
-      () => {},
-    ],
+          if (fixture.conversationStore !== undefined) {
+            store.set(storeAtom, fixture.conversationStore);
+          }
+        },
+        fixture.conversationStoreLoaded,
+        fixture.conversationStoreSettled,
+        () => {},
+        () => {},
+      ];
+    },
   };
 });
 

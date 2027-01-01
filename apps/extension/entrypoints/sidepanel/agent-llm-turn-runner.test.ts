@@ -91,7 +91,12 @@ import type { KiloGatewayToolDefinition, KiloGatewayToolName } from '@/src/share
 // eslint-disable-next-line import/first
 import { maxAgentToolRounds } from '@/src/shared/agent-tool-round-limit';
 // eslint-disable-next-line import/first
-import { createToolCall } from '@/src/shared/agent-conversation';
+import {
+  READ_ONLY_WORKFLOW_TOOL_NAMES,
+  SAFE_TOOL_NAMES,
+  WORKFLOW_TOOL_NAMES,
+  createToolCall,
+} from '@/src/shared/agent-conversation';
 
 const makeToolDef = (name: string): KiloGatewayToolDefinition =>
   ({
@@ -1250,6 +1255,34 @@ describe('safe turn runner workflow wiring', () => {
     expect(cases.map(([event]) => isReadOnly(event))).toStrictEqual(
       cases.map(([, expected]) => expected)
     );
+  });
+
+  it('classifies every canonical safe and workflow tool name for concurrent execution', async () => {
+    vi.mocked(runLlmTurn).mockClear();
+    const readOnlyWorkflowToolNames = new Set(['get_workflow', 'search_workflows']);
+    expect(new Set(READ_ONLY_WORKFLOW_TOOL_NAMES)).toStrictEqual(readOnlyWorkflowToolNames);
+
+    await runAgentLlmTurn(buildOptions({ mode: 'dangerous' }));
+
+    const firstCall = vi.mocked(runLlmTurn).mock.calls[0]!;
+    const isReadOnlyToolCall = firstCall[0].isReadOnlyToolCall!;
+    const isReadOnly = (event: Parameters<NonNullable<typeof isReadOnlyToolCall>>[0]): boolean =>
+      isReadOnlyToolCall(event);
+
+    const safeCases = SAFE_TOOL_NAMES.map(name => [
+      { arguments: {}, id: `tc-safe-${name}`, name, tabId: 7, type: 'tool-call' },
+      true,
+    ]);
+    const workflowCases = WORKFLOW_TOOL_NAMES.map(name => [
+      { arguments: {}, id: `tc-workflow-${name}`, name, tabId: 7, type: 'tool-call' },
+      readOnlyWorkflowToolNames.has(name),
+    ]);
+
+    expect(
+      [...safeCases, ...workflowCases].map(([event]) =>
+        isReadOnly(event as Parameters<typeof isReadOnly>[0])
+      )
+    ).toStrictEqual([...safeCases, ...workflowCases].map(([, expected]) => expected));
   });
 
   it('routes a WebMCP event to executeWebMcpToolCall before any other branch', async () => {

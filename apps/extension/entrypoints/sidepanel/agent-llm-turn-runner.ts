@@ -7,6 +7,7 @@ import type {
   AgentMode,
   RemoteMcpToolCallEvent,
 } from '@/src/shared/agent-conversation';
+import { isReadOnlyWorkflowToolName, isSafeToolName } from '@/src/shared/agent-conversation';
 import { createSafeToolDefinitions } from '@/src/shared/agent-llm-harness';
 import { runLlmTurn } from '@/src/shared/agent-llm-turn-runner-core';
 import type { OnTurnUsage } from '@/src/shared/agent-llm-turn-runner-core';
@@ -70,8 +71,6 @@ const EMPTY_REMOTE_MCP_ROUTES: ReadonlyMap<string, RemoteMcpToolRoute> = new Map
 type RunToolCallEvent = Exclude<ReturnType<typeof toToolCallEvents>[number], ToolResultEvent>;
 
 const READ_ONLY_BROWSER_TOOL_NAMES = new Set(KILO_SAFE_BROWSER_TOOL_NAMES);
-const READ_ONLY_WORKFLOW_TOOL_NAMES = new Set(['search_workflows', 'get_workflow']);
-const READ_ONLY_SAFE_TOOL_NAMES = new Set(['web_search', 'search_memories', 'get_memory']);
 
 const WEB_MCP_DISCOVERY_CACHE_TTL_MS = 30_000;
 
@@ -131,10 +130,10 @@ const isReadOnlyToolCall = (toolCall: RunToolCallEvent): boolean => {
   }
 
   if (isWorkflowToolCallEvent(toolCall)) {
-    return READ_ONLY_WORKFLOW_TOOL_NAMES.has(toolCall.name);
+    return isReadOnlyWorkflowToolName(toolCall.name);
   }
 
-  return READ_ONLY_SAFE_TOOL_NAMES.has(toolCall.name);
+  return isSafeToolName(toolCall.name);
 };
 
 export const runAgentLlmTurn = ({

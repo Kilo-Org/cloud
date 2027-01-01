@@ -174,9 +174,142 @@ export const hashWorkflowScript = async (script: string): Promise<string> => {
   return hashBytes.map(byte => byte.toString(16).padStart(2, '0')).join('');
 };
 
+const MAX_PATH_DECODE_PASSES = 5;
+
+const normalizePathSeparators = (value: string): string =>
+  value.replaceAll('\\', '/').replaceAll(/\/{2,}/g, '/');
+
+const resolveDotSegments = (value: string): string => {
+  const resolved: string[] = [];
+  let lastWasDotSegment = false;
+
+  for (const segment of value.split('/')) {
+    if (segment !== '') {
+      const [stem] = segment.split(';', 1);
+      if (stem === '.') {
+        lastWasDotSegment = true;
+      } else if (stem === '..') {
+        resolved.pop();
+        lastWasDotSegment = true;
+      } else {
+        resolved.push(segment);
+        lastWasDotSegment = false;
+      }
+    }
+  }
+
+  const normalized = `/${resolved.join('/')}`;
+  if ((value.endsWith('/') || lastWasDotSegment) && !normalized.endsWith('/')) {
+    return `${normalized}/`;
+  }
+  return normalized;
+};
+
+const PERCENT_ESCAPE_RUN = /(?:%[0-9a-fA-F]{2})+/g;
+const MALFORMED_PERCENT_ESCAPE = /%(?![0-9a-fA-F]{2})/;
+
+const decodePercentPass = (value: string, strictMalformed: boolean): string | undefined => {
+  if (strictMalformed && MALFORMED_PERCENT_ESCAPE.test(value)) {
+    return undefined;
+  }
+  let malformed = false;
+  const decoded = value.replaceAll(PERCENT_ESCAPE_RUN, run => {
+    try {
+      return decodeURIComponent(run);
+    } catch {
+      malformed = true;
+      return run;
+    }
+  });
+  return malformed ? undefined : decoded;
+};
+
+const decodePathValue = (value: string, failOnMalformed: boolean): string | undefined => {
+  let current = value;
+  for (let pass = 0; pass < MAX_PATH_DECODE_PASSES; pass++) {
+    if (!current.includes('%')) {
+      return current;
+    }
+    const decoded = decodePercentPass(current, pass === 0 && failOnMalformed);
+    if (decoded === undefined) {
+      return failOnMalformed ? undefined : current;
+    }
+    if (decoded === current) {
+      return current;
+    }
+    current = decoded;
+  }
+  return failOnMalformed ? undefined : current;
+};
+
+const normalizePathPrefix = (prefix: string): string | undefined => {
+  const decoded = decodePathValue(normalizePathSeparators(prefix), true);
+  if (decoded === undefined) {
+    return undefined;
+  }
+  return resolveDotSegments(decoded);
+};
+
+const extractRawPathname = (url: string, fallback: string): string => {
+  const cleaned = url.replaceAll(/[\t\n\r]/g, '');
+  const schemeEnd = cleaned.indexOf('://');
+  if (schemeEnd === -1) {
+    return fallback;
+  }
+  const authorityAndPath = cleaned.slice(schemeEnd + 3);
+  const pathStart = authorityAndPath.search(/[/?#\\]/);
+  if (
+    pathStart === -1 ||
+    (authorityAndPath[pathStart] !== '/' && authorityAndPath[pathStart] !== '\\')
+  ) {
+    return '/';
+  }
+  const pathAndQuery = authorityAndPath.slice(pathStart);
+  const hashStart = pathAndQuery.indexOf('#');
+  const withoutHash = hashStart === -1 ? pathAndQuery : pathAndQuery.slice(0, hashStart);
+  const queryStart = withoutHash.indexOf('?');
+  return queryStart === -1 ? withoutHash : withoutHash.slice(0, queryStart);
+};
+
+const matchesNormalizedPath = (pathname: string, pathPrefix: string): boolean => {
+  const normalizedPrefix = normalizePathPrefix(pathPrefix);
+  if (normalizedPrefix === undefined) {
+    return false;
+  }
+
+  const rawNormalized = normalizePathSeparators(pathname);
+  if (
+    !rawNormalized.startsWith(normalizedPrefix) ||
+    !resolveDotSegments(rawNormalized).startsWith(normalizedPrefix)
+  ) {
+    return false;
+  }
+
+  let current = rawNormalized;
+  for (let pass = 0; pass < MAX_PATH_DECODE_PASSES; pass++) {
+    if (!current.includes('%')) {
+      return true;
+    }
+    const decoded = decodePercentPass(current, pass === 0);
+    if (decoded === undefined) {
+      return false;
+    }
+    const normalized = resolveDotSegments(normalizePathSeparators(decoded));
+    if (!normalized.startsWith(normalizedPrefix)) {
+      return false;
+    }
+    if (decoded === current) {
+      return true;
+    }
+    current = decoded;
+  }
+  return false;
+};
+
 /**
  * Check whether a URL falls within a workflow's scope.
- * Requires origin equality. If pathPrefix is set, requires pathname.startsWith(pathPrefix).
+ * Requires origin equality. If pathPrefix is set, requires the raw and
+ * percent-decoded, separator-normalized, dot-resolved pathname to start with it.
  * Plain startsWith semantics: `/wish` matches `/wishlist`.
  */
 export const matchesWorkflowScope = (
@@ -190,7 +323,12 @@ export const matchesWorkflowScope = (
     }
 
     if (workflow.pathPrefix !== undefined && workflow.pathPrefix !== '') {
-      return parsed.pathname.startsWith(workflow.pathPrefix);
+      const trimmedUrl = url.trim();
+      const rawPathname = extractRawPathname(trimmedUrl, parsed.pathname);
+      return (
+        matchesNormalizedPath(parsed.pathname, workflow.pathPrefix) &&
+        matchesNormalizedPath(rawPathname, workflow.pathPrefix)
+      );
     }
 
     return true;

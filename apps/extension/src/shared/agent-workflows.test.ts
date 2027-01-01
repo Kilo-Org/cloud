@@ -267,6 +267,52 @@ describe('matchesWorkflowScope function', () => {
     );
     expect(matchesWorkflowScope(withPrefix, 'https://shop.example.com/checkout')).toBe(false);
   });
+
+  it('rejects encoded traversal and separator variants', () => {
+    const withPrefix = { ...base, pathPrefix: '/products' };
+    const rejectedUrls = [
+      'https://shop.example.com/products/%2e%2e/admin',
+      'https://shop.example.com/products/%2E%2E/admin',
+      'https://shop.example.com/products/.%2e/admin',
+      'https://shop.example.com/products/%2e./admin',
+      'https://shop.example.com/products/..%2fadmin',
+      'https://shop.example.com/products/%2e%2e%2fadmin',
+      'https://shop.example.com/products/%2e%2e%5cadmin',
+      'https://shop.example.com/products/%252e%252e%252fadmin',
+      'https://shop.example.com/products//%2e%2e/admin',
+      'https://shop.example.com/products/..;/admin',
+      'https://shop.example.com/products/%2e%2e%3b/admin',
+      'https://shop.example.com/admin/%2e%2e/products',
+      'https://shop.example.com\\other/products/foo',
+      'https://shop.example.com/products/..\t/admin',
+      'https://shop.example.com/products/discount-50%25/%252e%252e/%252e%252e/admin',
+    ];
+    for (const url of rejectedUrls) {
+      expect(matchesWorkflowScope(withPrefix, url)).toBe(false);
+    }
+  });
+
+  it('returns false for malformed or non-converging percent-encoding', () => {
+    const withPrefix = { ...base, pathPrefix: '/products' };
+    expect(matchesWorkflowScope(withPrefix, 'https://shop.example.com/products/%ZZ')).toBe(false);
+    expect(matchesWorkflowScope(withPrefix, 'https://shop.example.com/products/%c0%af')).toBe(
+      false
+    );
+    const deeplyEncoded = `${'%2525252525252e'.repeat(2)}%2525252525252fadmin`;
+    expect(
+      matchesWorkflowScope(withPrefix, `https://shop.example.com/products/${deeplyEncoded}`)
+    ).toBe(false);
+  });
+
+  it('accepts valid percent-encoded in-scope paths', () => {
+    const withPrefix = { ...base, pathPrefix: '/products' };
+    expect(matchesWorkflowScope(withPrefix, 'https://shop.example.com/products/caf%C3%A9')).toBe(
+      true
+    );
+    expect(
+      matchesWorkflowScope(withPrefix, 'https://shop.example.com/products/discount-50%25')
+    ).toBe(true);
+  });
 });
 
 describe('searchAgentWorkflows function', () => {

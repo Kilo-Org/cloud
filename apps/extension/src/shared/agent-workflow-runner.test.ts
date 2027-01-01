@@ -412,6 +412,63 @@ describe('runWorkflow function', () => {
     });
   });
 
+  it('blocks navigation to an encoded traversal outside pathPrefix', async () => {
+    const workflow = await buildApprovedWorkflow({ pathPrefix: '/products' });
+    const deps = createDeps({
+      evalResponses: [
+        {
+          ok: true,
+          value: {
+            dryRunActions: [],
+            ok: true,
+            value: {
+              navigate: 'https://shop.example.com/products/%252e%252e%252fadmin',
+              state: {},
+            },
+          },
+        },
+      ],
+      tabUrls: ['https://shop.example.com/products/page'],
+    });
+
+    const result = await runWorkflow(deps, { tabId: 1, workflow });
+    expect(result).toStrictEqual({
+      error:
+        'Navigation target https://shop.example.com/products/%252e%252e%252fadmin is outside the workflow scope https://shop.example.com/products. Navigate only within the scope, or save the workflow with a wider scope.',
+      ok: false,
+      pageUrl: 'https://shop.example.com/products/page',
+    });
+    expect(deps.navigateUrls).toStrictEqual([]);
+  });
+
+  it('allows navigation within a pathPrefix scope', async () => {
+    const workflow = await buildApprovedWorkflow({ pathPrefix: '/products' });
+    const deps = createDeps({
+      evalResponses: [
+        {
+          ok: true,
+          value: {
+            dryRunActions: [],
+            ok: true,
+            value: {
+              navigate: 'https://shop.example.com/products/caf%C3%A9',
+              state: {},
+            },
+          },
+        },
+        { ok: true, value: { dryRunActions: [], ok: true, value: { done: true, result: 'ok' } } },
+      ],
+      tabUrls: [
+        'https://shop.example.com/products/page',
+        'https://shop.example.com/products/caf%C3%A9',
+      ],
+    });
+
+    const result = await runWorkflow(deps, { tabId: 1, workflow });
+    expect(result).toStrictEqual({ ok: true, pagesVisited: 2, result: 'ok' });
+    expect(deps.navigateUrls).toStrictEqual(['https://shop.example.com/products/caf%C3%A9']);
+  });
+
   it('fails when tab URL is outside scope', async () => {
     const workflow = await buildApprovedWorkflow({
       scopeOrigin: 'https://shop.example.com',

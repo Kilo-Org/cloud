@@ -3,7 +3,7 @@ import * as BackgroundTask from 'expo-background-task';
 import expoConstants from 'expo-constants';
 import * as Notifications from 'expo-notifications';
 import * as SecureStore from 'expo-secure-store';
-import * as TaskManager from 'expo-task-manager';
+import type * as TaskManager from 'expo-task-manager';
 import { AppState, Platform } from 'react-native';
 import { z } from 'zod';
 
@@ -80,7 +80,7 @@ import { isAccountBlockedTrpcError, isPermissionDeniedError } from '@/lib/trpc-e
 import { getDndAccessGranted } from '@/glanceable-android/live-update';
 import { i18n } from '@/i18n';
 import { setPendingDeepLink } from './deep-link-launch';
-import { BACKGROUND_NOTIFICATION_TASK } from './notification-background-task';
+import { registerNotificationBackgroundTask } from './notification-background-task';
 import {
   handleNeedsInputNotificationResponse,
   isNeedsInputActionIdentifier,
@@ -791,41 +791,17 @@ export async function runGlanceableBackgroundRefresh(): Promise<BackgroundTask.B
   return BackgroundTask.BackgroundTaskResult.Success;
 }
 
-async function registerBackgroundNotificationTask(): Promise<void> {
-  try {
-    await Notifications.registerTaskAsync(BACKGROUND_NOTIFICATION_TASK);
-  } catch (error) {
-    Sentry.captureException(error, {
-      tags: {
-        'error.subsystem': 'notifications',
-        'error.operation': 'register_background_task',
-      },
-    });
-  }
-}
-
 /**
  * Register the background notification task so a data-only
  * `active_agents_glanceable` push is applied while the app is backgrounded or
  * killed, and a notification response (an Approve / Reply tap with the app
- * closed) is dispatched headless. One name only: the native side delivers a
- * response to every registered consumer, so a second name would run the action
- * twice.
- *
- * The same task name is also defined and registered from the app entry
- * (`notification-background-task.ts`, executor lazy-loading this module): a
- * headless JS start — an action tap with the app closed — evaluates only the
- * entry and never this module, so the entry must define the task too or the
- * app-closed path never runs. Both definitions overwrite the same name, and
- * the native registration is idempotent.
+ * closed) is dispatched headless. Delegates to the entry's single registration
+ * with `runBackgroundNotificationTask` as the executor, so the warm task runs
+ * the same preflight and handler path as a headless start.
  */
 export function setupNotificationBackgroundHandler(): void {
   registerGlanceableBaseSinks();
-  TaskManager.defineTask<Notifications.NotificationTaskPayload>(
-    BACKGROUND_NOTIFICATION_TASK,
-    handleBackgroundNotificationTask
-  );
-  void registerBackgroundNotificationTask();
+  void registerNotificationBackgroundTask(runBackgroundNotificationTask);
 }
 
 export function setupNotificationResponseHandler(deps: NeedsInputActionDeps = {}) {

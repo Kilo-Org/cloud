@@ -31,6 +31,19 @@ type NotificationsModule = {
   ) => Promise<Notifications.BackgroundNotificationTaskResult>;
 };
 
+type BackgroundNotificationTaskExecutor = (
+  body: TaskManager.TaskManagerTaskBody<Notifications.NotificationTaskPayload>
+) => Promise<Notifications.BackgroundNotificationTaskResult>;
+
+/** The entry executor: loads `./notifications` only when a task fires. */
+async function runLazyBackgroundNotificationTask(
+  body: TaskManager.TaskManagerTaskBody<Notifications.NotificationTaskPayload>
+): Promise<Notifications.BackgroundNotificationTaskResult> {
+  const { runBackgroundNotificationTask } =
+    (await import('./notifications')) as NotificationsModule;
+  return runBackgroundNotificationTask(body);
+}
+
 /**
  * Report a failed background task registration. Shared with
  * `glanceable-refresh-task.ts`, the other task the entry registers.
@@ -53,19 +66,17 @@ export async function reportRegistrationFailure(error: unknown, operation: strin
 
 /**
  * Define and register the background notification task where a headless JS
- * start can see it. Called from the app entry (after `expo-router/entry`);
- * `setupNotificationBackgroundHandler` defines the same task name directly for
- * the warm app. Both are safe: `defineTask` overwrites the same name and the
- * native registration is idempotent.
+ * start can see it. Called from the app entry (after `expo-router/entry`), and
+ * from the warm root layout with `runBackgroundNotificationTask` as the
+ * executor so both starts share the same preflight and handler path. The
+ * entry's default executor lazy-loads `./notifications` only when a task fires.
  */
-export async function registerNotificationBackgroundTask(): Promise<void> {
+export async function registerNotificationBackgroundTask(
+  executor: BackgroundNotificationTaskExecutor = runLazyBackgroundNotificationTask
+): Promise<void> {
   TaskManager.defineTask<Notifications.NotificationTaskPayload>(
     BACKGROUND_NOTIFICATION_TASK,
-    async body => {
-      const { runBackgroundNotificationTask } =
-        (await import('./notifications')) as NotificationsModule;
-      return runBackgroundNotificationTask(body);
-    }
+    executor
   );
   try {
     await Notifications.registerTaskAsync(BACKGROUND_NOTIFICATION_TASK);

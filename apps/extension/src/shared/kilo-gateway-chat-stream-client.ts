@@ -185,7 +185,7 @@ const toReasoningRequest = (
 
   return {
     reasoning: { effort: gatewayEffort, enabled: gatewayEffort !== 'none' },
-    ...(variant === 'max' ? { verbosity: 'max' } : {}),
+    ...(effort === 'max' ? { verbosity: 'max' } : {}),
   };
 };
 // oxlint-disable-next-line anti-slop/no-unknown-returns -- generic SSE JSON parse helper; every call site validates the result with its own zod schema immediately after.

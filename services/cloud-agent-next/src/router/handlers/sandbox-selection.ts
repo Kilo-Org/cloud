@@ -7,7 +7,7 @@ import {
   type SandboxSelectionCapabilities,
 } from '@kilocode/worker-utils/sandbox-allocation';
 import { getPgDb } from '../../db/pg.js';
-import { getSandboxSelectionCapabilities } from '../../sandbox-selection.js';
+import { getSandboxSelectionSnapshot } from '../../sandbox-selection.js';
 import { resolveSavedSandboxAllocation } from '../../session/sandbox-allocation-resolution.js';
 import { cloudAgentAllocationOffersReadProcedure } from '../auth.js';
 import { assertOrganizationMembership } from './organization-membership.js';
@@ -63,13 +63,15 @@ export const getSandboxSelectionOptions = cloudAgentAllocationOffersReadProcedur
     }
     const owner = { userId, orgId: organizationId };
     const capability = input.capability;
-    const capabilitiesPromise = getSandboxSelectionCapabilities(ctx.env, owner, {
+    const snapshotPromise = getSandboxSelectionSnapshot(ctx.env, owner, {
       ...(capability ? { capability } : {}),
       ...(ctx.executionCtx === undefined ? {} : { ctx: ctx.executionCtx }),
     });
     // A review choice never reads Cloud Agent saved settings: the picker only
     // needs the offers, and the review config owns the saved value.
-    if (capability !== undefined || !input.repositoryType) return capabilitiesPromise;
+    if (capability !== undefined || !input.repositoryType) {
+      return (await snapshotPromise).capabilities;
+    }
 
     const { repositoryType, repositoryFullName } = input;
     const savedPromise = resolveSavedSandboxAllocation({
@@ -80,14 +82,14 @@ export const getSandboxSelectionOptions = cloudAgentAllocationOffersReadProcedur
       ...(repositoryFullName && (repositoryType === 'github' || repositoryType === 'gitlab')
         ? { target: { platform: repositoryType, fullName: repositoryFullName } }
         : {}),
-      capabilities: capabilitiesPromise,
+      capabilities: snapshotPromise,
     });
     // The speculative lookup runs concurrently with capabilities. Mark any
     // rejection as handled so a failure that this request ignores (capabilities
     // failed or selection is disabled) never becomes an unhandled rejection;
     // awaiting the original promise still propagates it when selection is enabled.
     void savedPromise.catch(() => {});
-    const capabilities = await capabilitiesPromise;
+    const capabilities = (await snapshotPromise).capabilities;
     if (!capabilities.enabled) return capabilities;
     const saved = await savedPromise;
     const effectiveDestination: SandboxSelectionCapabilities['effectiveDestination'] = saved

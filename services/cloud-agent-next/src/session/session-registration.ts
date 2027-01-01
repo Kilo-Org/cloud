@@ -38,15 +38,15 @@ import {
   isSelectableSandboxAllocation,
   sandboxAllocationSchema,
   type SandboxAllocation,
-  type SandboxSelectionCapabilities,
 } from '@kilocode/worker-utils/sandbox-allocation';
 import {
   assertSandboxAllocationAvailable,
-  getSandboxSelectionCapabilities,
+  getSandboxSelectionSnapshot,
   isRetiredSandboxAllocation,
   isSandboxAllocationAvailable,
   RETIRED_SANDBOX_ALLOCATION_MESSAGE,
-  selectionExemptFromContainerBilling,
+  selectionExemptFromContainerBillingFor,
+  type SandboxSelectionSnapshot,
 } from '../sandbox-selection.js';
 import { assertOrganizationMembership } from '../router/handlers/organization-membership.js';
 import {
@@ -1269,7 +1269,7 @@ async function allocateNewSession(
   reportStore: SessionReportStore,
   options?: { billingOrigin?: string },
   ledger?: SessionCreationLedgerHooks,
-  precomputedCapabilities?: SandboxSelectionCapabilities
+  precomputedSnapshot?: SandboxSelectionSnapshot
 ): Promise<NewSessionAllocation> {
   await assertSandboxAllocationMembership(input, ctx);
   const requestedAllocation = requestedSandboxAllocation(input);
@@ -1285,7 +1285,7 @@ async function allocateNewSession(
       requestedAllocation,
       capability,
       ctx.executionCtx,
-      precomputedCapabilities
+      precomputedSnapshot
     );
   }
   const initialTurn = input.initialTurn ? acceptInitialTurn(input.initialTurn) : undefined;
@@ -2077,24 +2077,17 @@ export async function registerNewSession(
   options?: { billingOrigin?: string; signal?: AbortSignal }
 ): Promise<SessionRegistrationResult> {
   assertSupportedSandboxAllocation(rawInput, options, trustedCodeReviewAllocation(ctx));
-  let capabilities: SandboxSelectionCapabilities | undefined;
+  let snapshot: SandboxSelectionSnapshot | undefined;
   const input = await withTrustedCodeReviewAllocationFallback(rawInput, {
     ...trustedCodeReviewFallbackArgs(ctx, options),
     onCapabilities: resolved => {
-      capabilities = resolved;
+      snapshot = resolved;
     },
   });
   const reportStore = createCloudAgentReportStore(getPgDb(ctx.env));
   let allocation: NewSessionAllocation;
   try {
-    allocation = await allocateNewSession(
-      input,
-      ctx,
-      reportStore,
-      options,
-      undefined,
-      capabilities
-    );
+    allocation = await allocateNewSession(input, ctx, reportStore, options, undefined, snapshot);
   } catch (error) {
     // A failed signing-secret read is the one allocate failure this caller may invite a
     // retry for: nothing is staged before that read.
@@ -2316,17 +2309,10 @@ async function allocateSessionForCreate(
   reportStore: SessionReportStore,
   options: { billingOrigin?: string } | undefined,
   ledger: SessionCreationLedgerHooks | undefined,
-  precomputedCapabilities?: SandboxSelectionCapabilities
+  precomputedSnapshot?: SandboxSelectionSnapshot
 ): Promise<NewSessionAllocation> {
   try {
-    return await allocateNewSession(
-      input,
-      ctx,
-      reportStore,
-      options,
-      ledger,
-      precomputedCapabilities
-    );
+    return await allocateNewSession(input, ctx, reportStore, options, ledger, precomputedSnapshot);
   } catch (error) {
     if (ledger && error instanceof SessionAllocationStageError) {
       await ledger.onFailure(error.stage, error.stage);
@@ -2440,22 +2426,22 @@ async function runStartNewSession(
   ctx: SessionRegistrationContext,
   options?: { billingOrigin?: string },
   ledger?: SessionCreationLedgerHooks,
-  precomputedCapabilities?: SandboxSelectionCapabilities
+  precomputedSnapshot?: SandboxSelectionSnapshot
 ): Promise<StartedSessionResult> {
   assertSupportedSandboxAllocation(rawInput, options, trustedCodeReviewAllocation(ctx));
-  let capabilities = precomputedCapabilities;
-  const saveCapabilities = (resolved: SandboxSelectionCapabilities) => {
-    capabilities = resolved;
+  let snapshot = precomputedSnapshot;
+  const saveCapabilities = (resolved: SandboxSelectionSnapshot) => {
+    snapshot = resolved;
   };
   // A ledger create has resolved the saved allocation already; this is a no-op then.
   const resolved = await withSavedSandboxAllocation(rawInput, {
     ...savedAllocationArgs(ctx, options),
-    ...(capabilities === undefined ? {} : { capabilities }),
+    ...(snapshot === undefined ? {} : { capabilities: snapshot }),
     onCapabilities: saveCapabilities,
   });
   const input = await withTrustedCodeReviewAllocationFallback(resolved, {
     ...trustedCodeReviewFallbackArgs(ctx, options),
-    ...(capabilities === undefined ? {} : { capabilities }),
+    ...(snapshot === undefined ? {} : { capabilities: snapshot }),
     onCapabilities: saveCapabilities,
   });
   const reportStore = ledger?.reportStore ?? createCloudAgentReportStore(getPgDb(ctx.env));
@@ -2465,7 +2451,7 @@ async function runStartNewSession(
     reportStore,
     options,
     ledger,
-    capabilities
+    snapshot
   );
   return registerAndAdmitInitialTurn(input, ctx, reportStore, options, allocation, ledger);
 }
@@ -2541,7 +2527,7 @@ async function withLedgerSavedAllocation(
   row: OperationLedgerRow,
   options: SessionLedgerCreateOptions,
   freshAdmission: boolean,
-  onCapabilities?: (capabilities: SandboxSelectionCapabilities) => void
+  onCapabilities?: (capabilities: SandboxSelectionSnapshot) => void
 ): Promise<SessionRegistrationInput> {
   const pinned = row.canonical_result?.[SESSION_CREATE_SAVED_ALLOCATION_KEY];
   if (typeof pinned === 'string' && isSelectableSandboxAllocation(pinned)) {
@@ -3052,22 +3038,28 @@ export async function createSessionWithLedger(
       : { internalServiceWorkload: ctx.internalServiceWorkload }),
     ...(ctx.botWorkGrant === undefined ? {} : { botGrantPlatform: ctx.botWorkGrant.platform }),
   });
-  let precomputedCapabilities: SandboxSelectionCapabilities | undefined;
+  let precomputedSnapshot: SandboxSelectionSnapshot | undefined;
   const allocation = input.runtime?.sandboxAllocation;
   const owner = { userId: ctx.userId, orgId: input.options?.kilocodeOrganizationId };
-  let preAdmissionSelectionExempt: boolean | undefined;
   let droppedAllocationNow: SandboxAllocation | undefined;
+  const capability =
+    allocation === undefined ? undefined : allocationCapabilityFor(input, options.billingOrigin);
+  let preAdmissionSelectionExempt: boolean | undefined;
   if (allocation !== undefined) {
-    const capability = allocationCapabilityFor(input, options.billingOrigin);
-    preAdmissionSelectionExempt = selectionExemptFromContainerBilling(ctx.env, owner);
+    preAdmissionSelectionExempt = selectionExemptFromContainerBillingFor(
+      ctx.env,
+      owner,
+      capability
+    );
     // Admission judges a review allocation exactly as the settings picker does,
     // so the trusted review drops an unavailable one here instead of failing
     // after admission.
-    const capabilities = await getSandboxSelectionCapabilities(ctx.env, owner, {
+    const snapshot = await getSandboxSelectionSnapshot(ctx.env, owner, {
       ...(capability ? { capability } : {}),
       ...(ctx.executionCtx === undefined ? {} : { ctx: ctx.executionCtx }),
     });
-    precomputedCapabilities = capabilities;
+    precomputedSnapshot = snapshot;
+    const capabilities = snapshot.capabilities;
     const available = isSandboxAllocationAvailable(capabilities, allocation);
     const existing =
       trustedReviewAllocation || !available
@@ -3104,7 +3096,7 @@ export async function createSessionWithLedger(
             allocation,
             capability,
             ctx.executionCtx,
-            capabilities
+            snapshot
           );
         }
       } else {
@@ -3201,14 +3193,17 @@ export async function createSessionWithLedger(
     }
     throw environmentRevisionStaleError();
   }
-  // The selection allowlist gates admission before the ledger waits for a lease;
-  // re-check it before reusing those capabilities so a changed allowlist still
-  // rejects the allocation after admission.
+  // A selection snapshot is reused for one request: dynamic billing and BYOC
+  // readiness read before admission are not re-fetched after the ledger wait.
+  // The static allowlist exemption is still re-checked against the same
+  // capability predicate so a changed allowlist invalidates the snapshot and
+  // the allocation check fetches fresh capabilities before any side effect.
   if (
     preAdmissionSelectionExempt !== undefined &&
-    preAdmissionSelectionExempt !== selectionExemptFromContainerBilling(ctx.env, owner)
+    preAdmissionSelectionExempt !==
+      selectionExemptFromContainerBillingFor(ctx.env, owner, capability)
   ) {
-    precomputedCapabilities = undefined;
+    precomputedSnapshot = undefined;
   }
   const resolvedInput = await withLedgerSavedAllocation(
     input,
@@ -3218,7 +3213,7 @@ export async function createSessionWithLedger(
     options,
     admission.admission === 'admitted',
     capabilities => {
-      precomputedCapabilities = capabilities;
+      precomputedSnapshot = capabilities;
     }
   );
   const effectiveInput = effectiveSessionRegistrationInput(
@@ -3242,7 +3237,7 @@ export async function createSessionWithLedger(
         db,
         admission.row,
         'new',
-        precomputedCapabilities
+        precomputedSnapshot
       );
     case 'duplicate_settled':
       return replaySettledCreate(db, admission.row, effectiveInput, ctx, {
@@ -3261,7 +3256,7 @@ export async function createSessionWithLedger(
         options,
         db,
         admission.row,
-        precomputedCapabilities
+        precomputedSnapshot
       );
   }
 }
@@ -3458,7 +3453,7 @@ async function executeLedgerCreate(
   db: WorkerDb,
   row: OperationLedgerRow,
   admissionKind: 'new' | 'takeover',
-  precomputedCapabilities?: SandboxSelectionCapabilities
+  precomputedSnapshot?: SandboxSelectionSnapshot
 ): Promise<LedgerSessionCreateResult> {
   const hooks = await buildLedgerHooks(input, ctx, reportStore, options, db, row, admissionKind);
   const billingOrigin = { billingOrigin: options.billingOrigin };
@@ -3469,17 +3464,11 @@ async function executeLedgerCreate(
       reportStore,
       billingOrigin,
       hooks,
-      precomputedCapabilities
+      precomputedSnapshot
     );
     return registerAllocatedSession(input, ctx, reportStore, billingOrigin, allocation, hooks);
   }
-  const result = await runStartNewSession(
-    input,
-    ctx,
-    billingOrigin,
-    hooks,
-    precomputedCapabilities
-  );
+  const result = await runStartNewSession(input, ctx, billingOrigin, hooks, precomputedSnapshot);
   return {
     cloudAgentSessionId: result.cloudAgentSessionId,
     kiloSessionId: result.kiloSessionId,
@@ -3854,7 +3843,7 @@ async function reconcileLedgerCreate(
   options: SessionLedgerCreateOptions,
   db: WorkerDb,
   row: OperationLedgerRow,
-  precomputedCapabilities?: SandboxSelectionCapabilities
+  precomputedSnapshot?: SandboxSelectionSnapshot
 ): Promise<LedgerSessionCreateResult> {
   // A changed same-key create intent is rejected before ANY reconcile step: no
   // fresh create, no ownership-row lookup, and no DO metadata read.
@@ -3882,7 +3871,7 @@ async function reconcileLedgerCreate(
       db,
       row,
       'takeover',
-      precomputedCapabilities
+      precomputedSnapshot
     );
   }
 
@@ -3914,7 +3903,7 @@ async function reconcileLedgerCreate(
         db,
         row,
         'takeover',
-        precomputedCapabilities
+        precomputedSnapshot
       );
     }
     // A clone create with no ownership row resumes the stored destination IDs
@@ -3945,7 +3934,7 @@ async function reconcileLedgerCreate(
       db,
       row,
       'takeover',
-      precomputedCapabilities
+      precomputedSnapshot
     );
   }
 

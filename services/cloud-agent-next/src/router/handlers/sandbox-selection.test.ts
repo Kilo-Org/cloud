@@ -5,6 +5,7 @@ import {
   type SandboxSelectionCapabilities,
 } from '@kilocode/worker-utils/sandbox-allocation';
 import type { Env, TRPCContext } from '../../types.js';
+import type { SandboxSelectionSnapshot } from '../../sandbox-selection.js';
 import { router } from '../auth.js';
 import { getSandboxSelectionOptions } from './sandbox-selection.js';
 
@@ -12,11 +13,13 @@ const {
   getPgDbMock,
   assertOrganizationMembershipMock,
   getSandboxSelectionCapabilitiesMock,
+  getSandboxSelectionSnapshotMock,
   resolveSavedSandboxAllocationMock,
 } = vi.hoisted(() => ({
   getPgDbMock: vi.fn(),
   assertOrganizationMembershipMock: vi.fn(),
   getSandboxSelectionCapabilitiesMock: vi.fn(),
+  getSandboxSelectionSnapshotMock: vi.fn(),
   resolveSavedSandboxAllocationMock: vi.fn(),
 }));
 
@@ -26,6 +29,7 @@ vi.mock('./organization-membership.js', () => ({
 }));
 vi.mock('../../sandbox-selection.js', () => ({
   getSandboxSelectionCapabilities: getSandboxSelectionCapabilitiesMock,
+  getSandboxSelectionSnapshot: getSandboxSelectionSnapshotMock,
 }));
 vi.mock('../../session/sandbox-allocation-resolution.js', () => ({
   resolveSavedSandboxAllocation: resolveSavedSandboxAllocationMock,
@@ -71,13 +75,25 @@ beforeEach(() => {
   getPgDbMock.mockReturnValue(db);
   assertOrganizationMembershipMock.mockResolvedValue(undefined);
   resolveSavedSandboxAllocationMock.mockResolvedValue(undefined);
+  getSandboxSelectionSnapshotMock.mockImplementation(
+    async (
+      env: Env,
+      owner: { userId: string; orgId?: string },
+      options?: { capability?: 'review' | 'remediation'; ctx?: unknown }
+    ) => ({
+      capabilities: await getSandboxSelectionCapabilitiesMock(env, owner, options),
+      owner,
+      ...(options?.capability === undefined ? {} : { capability: options.capability }),
+      ...(options?.ctx === undefined ? {} : { ctx: options.ctx }),
+    })
+  );
 });
 
 describe('getSandboxSelectionOptions', () => {
   it('starts the saved lookup concurrently and passes the in-flight capabilities once', async () => {
-    const pendingCapabilities = deferred<SandboxSelectionCapabilities>();
+    const pendingSnapshot = deferred<SandboxSelectionSnapshot>();
     const pendingSaved = deferred<string | undefined>();
-    getSandboxSelectionCapabilitiesMock.mockReturnValue(pendingCapabilities.promise);
+    getSandboxSelectionSnapshotMock.mockReturnValue(pendingSnapshot.promise);
     resolveSavedSandboxAllocationMock.mockReturnValue(pendingSaved.promise);
 
     const result = caller().getSandboxSelectionOptions({
@@ -87,20 +103,20 @@ describe('getSandboxSelectionOptions', () => {
 
     // Both operations start before either settles.
     await new Promise(resolve => setTimeout(resolve, 0));
-    expect(getSandboxSelectionCapabilitiesMock).toHaveBeenCalledTimes(1);
+    expect(getSandboxSelectionSnapshotMock).toHaveBeenCalledTimes(1);
     expect(resolveSavedSandboxAllocationMock).toHaveBeenCalledTimes(1);
     expect(resolveSavedSandboxAllocationMock.mock.calls[0]?.[0]).toMatchObject({
-      capabilities: pendingCapabilities.promise,
+      capabilities: pendingSnapshot.promise,
       target: { platform: 'github', fullName: 'acme/repo' },
     });
 
-    pendingCapabilities.resolve(capabilities());
+    pendingSnapshot.resolve({ capabilities: capabilities(), owner: { userId: 'user-1' } });
     pendingSaved.resolve('cloudflare-containers-standard-4');
 
     await expect(result).resolves.toMatchObject({
       effectiveDestination: getSandboxAllocationRequest('cloudflare-containers-standard-4'),
     });
-    expect(getSandboxSelectionCapabilitiesMock).toHaveBeenCalledTimes(1);
+    expect(getSandboxSelectionSnapshotMock).toHaveBeenCalledTimes(1);
   });
 
   it('checks organization membership before starting capabilities or saved lookup', async () => {

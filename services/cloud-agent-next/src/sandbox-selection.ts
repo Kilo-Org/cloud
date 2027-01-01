@@ -39,6 +39,17 @@ type SelectionOwner = { userId: string; orgId?: string };
 type EligibilityOwner = { userId?: string; orgId?: string };
 
 /**
+ * Selection capabilities bundled with the inputs they were computed for, so a
+ * reused snapshot is only honored for the same owner, capability and context.
+ */
+export type SandboxSelectionSnapshot = {
+  readonly capabilities: SandboxSelectionCapabilities;
+  readonly owner: Readonly<{ userId: string; orgId?: string }>;
+  readonly capability?: SandboxAllocationCapability;
+  readonly ctx?: SecretsExecutionContext;
+};
+
+/**
  * The account whose enrollment decides eligibility for an offer. Review compute
  * is an organization entitlement: the signed-in administrator's own allowlist
  * entry (or personal BYOC account) never grants it, because the review runs as
@@ -229,6 +240,65 @@ export async function getSandboxSelectionCapabilities(
 }
 
 /**
+ * Fetches selection capabilities together with the identity they were computed
+ * for, so later checks can verify a reused snapshot before trusting it.
+ */
+export async function getSandboxSelectionSnapshot(
+  env: Env,
+  owner: SelectionOwner,
+  options?: {
+    capability?: SandboxAllocationCapability;
+    ctx?: SecretsExecutionContext;
+  }
+): Promise<SandboxSelectionSnapshot> {
+  const capabilities = await getSandboxSelectionCapabilities(env, owner, options);
+  return {
+    capabilities,
+    owner: {
+      userId: owner.userId,
+      ...(owner.orgId === undefined ? {} : { orgId: owner.orgId }),
+    },
+    ...(options?.capability === undefined ? {} : { capability: options.capability }),
+    ...(options?.ctx === undefined ? {} : { ctx: options.ctx }),
+  };
+}
+
+export function matchesSandboxSelectionSnapshot(
+  snapshot: SandboxSelectionSnapshot,
+  owner: SelectionOwner,
+  options?: {
+    capability?: SandboxAllocationCapability;
+    ctx?: SecretsExecutionContext;
+  }
+): boolean {
+  return (
+    snapshot.owner.userId === owner.userId &&
+    snapshot.owner.orgId === owner.orgId &&
+    snapshot.capability === options?.capability &&
+    snapshot.ctx === options?.ctx
+  );
+}
+
+/**
+ * Reuses a snapshot only when it was computed for exactly this query; a
+ * mismatched snapshot is ignored and the capabilities are fetched fresh.
+ */
+export async function resolveSandboxSelectionSnapshot(
+  env: Env,
+  owner: SelectionOwner,
+  options?: {
+    capability?: SandboxAllocationCapability;
+    ctx?: SecretsExecutionContext;
+  },
+  snapshot?: SandboxSelectionSnapshot
+): Promise<SandboxSelectionSnapshot> {
+  if (snapshot !== undefined && matchesSandboxSelectionSnapshot(snapshot, owner, options)) {
+    return snapshot;
+  }
+  return getSandboxSelectionSnapshot(env, owner, options);
+}
+
+/**
  * Whether one AWS BYOC allocation is available for a code review: the
  * organization is enrolled, the provider supports review tools, and its AWS
  * connection is ready. It never consults the dedicated container policy,
@@ -286,6 +356,19 @@ export function selectionExemptFromContainerBilling(
     isOrgInList(env.SANDBOX_SELECTION_IDS, eligibility.userId) ||
     isOrgInList(env.SANDBOX_SELECTION_IDS, eligibility.orgId)
   );
+}
+
+/**
+ * The container-billing exemption for exactly the eligibility account a
+ * capability consults, matching the predicate that produced a selection
+ * snapshot.
+ */
+export function selectionExemptFromContainerBillingFor(
+  env: Env,
+  owner: SelectionOwner,
+  capability: SandboxAllocationCapability | undefined
+): boolean {
+  return selectionExemptFromContainerBilling(env, eligibilityOwnerFor(owner, capability));
 }
 
 /** Whether one Kilo-hosted container instance may be selected by this owner. */
@@ -357,19 +440,24 @@ export async function assertSandboxAllocationAvailable(
   allocation: SandboxAllocation,
   capability?: SandboxAllocationCapability,
   ctx?: SecretsExecutionContext,
-  precomputedCapabilities?: SandboxSelectionCapabilities
+  precomputedSnapshot?: SandboxSelectionSnapshot
 ): Promise<void> {
   // Retired explicit choices are rejected with a specific reason; a saved value
   // is skipped before this check and falls through to the default.
   if (isRetiredSandboxAllocation(allocation)) {
     throw new TRPCError({ code: 'BAD_REQUEST', message: RETIRED_SANDBOX_ALLOCATION_MESSAGE });
   }
-  const capabilities =
-    precomputedCapabilities ??
-    (await getSandboxSelectionCapabilities(env, owner, {
-      ...(capability ? { capability } : {}),
-      ...(ctx === undefined ? {} : { ctx }),
-    }));
+  const capabilities = (
+    await resolveSandboxSelectionSnapshot(
+      env,
+      owner,
+      {
+        ...(capability ? { capability } : {}),
+        ...(ctx === undefined ? {} : { ctx }),
+      },
+      precomputedSnapshot
+    )
+  ).capabilities;
   if (!capabilities.enabled) {
     throw new TRPCError({
       code: 'FORBIDDEN',

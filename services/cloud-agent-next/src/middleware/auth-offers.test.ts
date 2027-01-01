@@ -66,7 +66,18 @@ vi.mock('../db/pg.js', () => ({ getPgDb: () => ({}) }));
 vi.mock('../router/handlers/organization-membership.js', () => ({
   assertOrganizationMembership: membership,
 }));
-vi.mock('../sandbox-selection.js', () => ({ getSandboxSelectionCapabilities: offers }));
+vi.mock('../sandbox-selection.js', () => ({
+  getSandboxSelectionCapabilities: offers,
+  getSandboxSelectionSnapshot: async (
+    env: unknown,
+    owner: { userId: string; orgId?: string },
+    options?: { capability?: 'review' | 'remediation' }
+  ) => ({
+    capabilities: await offers(env, owner, options),
+    owner,
+    ...(options?.capability === undefined ? {} : { capability: options.capability }),
+  }),
+}));
 const { authMiddleware, sessionReaderResourceMetadata } = await import('./auth.js');
 const { validateKiloToken } = await import('../validate-kilo-token.js');
 

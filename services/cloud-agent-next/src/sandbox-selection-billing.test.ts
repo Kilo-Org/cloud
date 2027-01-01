@@ -8,6 +8,7 @@ import {
 import {
   assertSandboxAllocationAvailable,
   getSandboxSelectionCapabilities,
+  getSandboxSelectionSnapshot,
   RETIRED_SANDBOX_ALLOCATION_MESSAGE,
 } from './sandbox-selection.js';
 import { ALL_ORGANIZATIONS } from './byoc/owner.js';
@@ -215,8 +216,9 @@ describe('billing enrollment sandbox selection', () => {
     );
     const env = { CONTAINER_USAGE_METER: { getBillingPolicy } } as unknown as Env;
     const owner = { userId: 'oauth/billing-user' };
-    const capabilities = await getSandboxSelectionCapabilities(env, owner);
+    const snapshot = await getSandboxSelectionSnapshot(env, owner);
     expect(getBillingPolicy).toHaveBeenCalledTimes(2);
+    const callsAfterSnapshot = getBillingPolicy.mock.calls.length;
 
     await expect(
       assertSandboxAllocationAvailable(
@@ -225,7 +227,7 @@ describe('billing enrollment sandbox selection', () => {
         'cloudflare-containers-standard-3',
         undefined,
         undefined,
-        capabilities
+        snapshot
       )
     ).resolves.toBeUndefined();
     await expect(
@@ -235,26 +237,20 @@ describe('billing enrollment sandbox selection', () => {
         'cloudflare-containers-standard-4',
         undefined,
         undefined,
-        capabilities
+        snapshot
       )
     ).rejects.toMatchObject({
       code: 'BAD_REQUEST',
       message: 'Paid compute billing is not enabled for this sandbox size',
     });
     await expect(
-      assertSandboxAllocationAvailable(
-        env,
-        owner,
-        'vercel-large',
-        undefined,
-        undefined,
-        capabilities
-      )
+      assertSandboxAllocationAvailable(env, owner, 'vercel-large', undefined, undefined, snapshot)
     ).rejects.toMatchObject({
       code: 'BAD_REQUEST',
       message: RETIRED_SANDBOX_ALLOCATION_MESSAGE,
     });
-    const disabled = await getSandboxSelectionCapabilities(
+    expect(getBillingPolicy).toHaveBeenCalledTimes(callsAfterSnapshot);
+    const disabled = await getSandboxSelectionSnapshot(
       {
         CONTAINER_USAGE_METER: {
           getBillingPolicy: vi.fn().mockResolvedValue({ policy: 'shadow', admitted: false }),
@@ -263,6 +259,7 @@ describe('billing enrollment sandbox selection', () => {
       owner
     );
     const callsAfterDisabled = getBillingPolicy.mock.calls.length;
+    expect(callsAfterDisabled).toBe(2);
     await expect(
       assertSandboxAllocationAvailable(
         env,
@@ -277,6 +274,61 @@ describe('billing enrollment sandbox selection', () => {
       message: 'Sandbox selection is not enabled for this owner',
     });
     expect(getBillingPolicy).toHaveBeenCalledTimes(callsAfterDisabled);
+  });
+
+  it('ignores a precomputed snapshot computed for another owner', async () => {
+    const getBillingPolicy = vi.fn().mockResolvedValue({ policy: 'shadow', admitted: false });
+    const env = {
+      CONTAINER_USAGE_METER: { getBillingPolicy },
+      SANDBOX_SELECTION_IDS: 'oauth/exempt-user',
+    } as unknown as Env;
+    const snapshot = await getSandboxSelectionSnapshot(env, {
+      userId: 'oauth/exempt-user',
+    });
+    expect(snapshot.capabilities.enabled).toBe(true);
+    expect(getBillingPolicy).not.toHaveBeenCalled();
+
+    await expect(
+      assertSandboxAllocationAvailable(
+        env,
+        { userId: 'oauth/billing-user' },
+        'cloudflare-containers-standard-3',
+        undefined,
+        undefined,
+        snapshot
+      )
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Sandbox selection is not enabled for this owner',
+    });
+    expect(getBillingPolicy).toHaveBeenCalledTimes(2);
+  });
+
+  it('ignores a precomputed snapshot computed for another capability', async () => {
+    const getBillingPolicy = vi.fn().mockResolvedValue({ policy: 'shadow', admitted: false });
+    const env = {
+      CONTAINER_USAGE_METER: { getBillingPolicy },
+      SANDBOX_SELECTION_IDS: 'oauth/exempt-user',
+    } as unknown as Env;
+    const owner = { userId: 'oauth/exempt-user', orgId: 'org-review' };
+    const snapshot = await getSandboxSelectionSnapshot(env, owner);
+    expect(snapshot.capabilities.enabled).toBe(true);
+    expect(getBillingPolicy).not.toHaveBeenCalled();
+
+    await expect(
+      assertSandboxAllocationAvailable(
+        env,
+        owner,
+        'cloudflare-containers-standard-3',
+        'review',
+        undefined,
+        snapshot
+      )
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Sandbox selection is not enabled for this owner',
+    });
+    expect(getBillingPolicy).toHaveBeenCalledTimes(1);
   });
 });
 

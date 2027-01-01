@@ -3468,9 +3468,7 @@ describe('explicit sandbox session creation', () => {
     const doStub = makeDoStub();
     const ctx = makeContext(doStub);
     ctx.env.CONTAINER_USAGE_METER = { getBillingPolicy } as unknown as Env['CONTAINER_USAGE_METER'];
-    getPgDbMock.mockReturnValue(
-      makeDb([[{ id: 'member' }], [row], [{ email: 'test@example.com' }], [{ id: 'member' }]])
-    );
+    getPgDbMock.mockReturnValue(makeDb([[{ email: 'test@example.com' }]]));
     admitOperationMock.mockResolvedValue({ admission: 'takeover', row });
 
     await expect(createSessionWithLedger(request, ctx, CREATE_OPTIONS)).rejects.toMatchObject({

@@ -1,9 +1,18 @@
 import { describe, expect, it } from 'vitest';
 import {
+  AUTOMATION_RUNTIME_PRINCIPAL_ROLES,
   automationWorkspaceId,
   readAutomationRuntimeSource,
   sameAutomationRun,
 } from './automation-runtime';
+import {
+  UTS_REVIEW_SESSION_RESUME_SCOPE,
+  UTS_REVIEW_SESSION_START_SCOPE,
+  UTS_SECURITY_ANALYSIS_CONTROL_SCOPE,
+  UTS_WEBHOOK_CREATOR_EXECUTE_SCOPE,
+  UTS_WEBHOOK_ORG_BOT_EXECUTE_SCOPE,
+  UTS_WEBHOOK_PERSONAL_EXECUTE_SCOPE,
+} from './work-grants';
 
 const grantId = 'c0d0a6a2-022d-4c62-9c27-ce89fca421d2';
 const resumeGrantId = '659026eb-cbe0-4bef-a995-f940ff6c564b';
@@ -109,6 +118,17 @@ describe('automation execution source', () => {
         firstRequest
       )
     ).toBeNull();
+  });
+
+  it('maps every automation runtime scope to its canonical principal roles', () => {
+    expect(AUTOMATION_RUNTIME_PRINCIPAL_ROLES).toStrictEqual({
+      [UTS_SECURITY_ANALYSIS_CONTROL_SCOPE]: ['owner', 'member'],
+      [UTS_WEBHOOK_ORG_BOT_EXECUTE_SCOPE]: ['owner', 'member'],
+      [UTS_WEBHOOK_CREATOR_EXECUTE_SCOPE]: ['owner', 'admin', 'member'],
+      [UTS_REVIEW_SESSION_START_SCOPE]: undefined,
+      [UTS_REVIEW_SESSION_RESUME_SCOPE]: undefined,
+      [UTS_WEBHOOK_PERSONAL_EXECUTE_SCOPE]: undefined,
+    });
   });
 
   it('does not confuse personal, creator and fixed organization bot credentials', () => {

@@ -1,4 +1,3 @@
-import { ORGANIZATION_SESSION_ACCESS_ROLES } from '@kilocode/app-shared/organizations';
 import { getPostgresErrorCode } from '@/lib/db-errors';
 import { verifyServiceToken, webStsDeployment } from '@/lib/internal-api-auth';
 import { getWorkerTrigger } from '@/lib/webhook-agent/webhook-agent-client';
@@ -8,12 +7,14 @@ import {
   organizations,
 } from '@kilocode/db/schema';
 import {
+  AUTOMATION_RUNTIME_PRINCIPAL_ROLES,
   AutomationRuntimeAdmissionSchema,
   automationWorkspaceId,
-  INTERNAL_BOT_ORGANIZATION_ROLES,
   UTS_AUTOMATION_RUNTIME_ADMISSION_SCOPE,
   UTS_REVIEW_SESSION_RESUME_SCOPE,
   UTS_SECURITY_ANALYSIS_CONTROL_SCOPE,
+  UTS_WEBHOOK_CREATOR_EXECUTE_SCOPE,
+  UTS_WEBHOOK_ORG_BOT_EXECUTE_SCOPE,
   UTS_WORK_GRANT_LINK_SCOPE,
   type AutomationRuntimeAdmission,
   type AutomationRuntimeSource,
@@ -51,13 +52,7 @@ const grants = [
 async function hasActiveOrganizationMembership(source: AutomationRuntimeSource) {
   const organizationId = source.organizationId;
   if (organizationId === null) return true;
-  const roles =
-    source.scope === UTS_SECURITY_ANALYSIS_CONTROL_SCOPE ||
-    source.scope === 'cloud-agent-next:webhook.org-bot.execute'
-      ? INTERNAL_BOT_ORGANIZATION_ROLES
-      : source.scope === 'cloud-agent-next:webhook.creator.execute'
-        ? ORGANIZATION_SESSION_ACCESS_ROLES
-        : undefined;
+  const roles = AUTOMATION_RUNTIME_PRINCIPAL_ROLES[source.scope];
   const [membership] = await db
     .select({ id: organization_memberships.id })
     .from(organizations)
@@ -164,7 +159,7 @@ export async function POST(request: Request): Promise<Response> {
       const triggerId = source.target.slice(prefix.length);
       if (triggerId.length === 0) return admissionOutcome(403);
       const continuesAnotherWorkspace = phase === 'continue' && cloudAgentSessionId !== workspace;
-      if (continuesAnotherWorkspace && source.scope === 'cloud-agent-next:webhook.org-bot.execute')
+      if (continuesAnotherWorkspace && source.scope === UTS_WEBHOOK_ORG_BOT_EXECUTE_SCOPE)
         return admissionOutcome(403);
       linkOrTrigger = (async () => {
         // PostgreSQL owns uniqueness/listings only. Every behavioral attribute comes
@@ -188,7 +183,7 @@ export async function POST(request: Request): Promise<Response> {
         organizationId: source.organizationId ?? undefined,
         triggerId,
         expectedExecutionUserId:
-          source.scope === 'cloud-agent-next:webhook.creator.execute' ? source.subject : null,
+          source.scope === UTS_WEBHOOK_CREATOR_EXECUTE_SCOPE ? source.subject : null,
         chatSessionId: continuesAnotherWorkspace ? cloudAgentSessionId : null,
         repository,
       };
@@ -240,9 +235,9 @@ export async function POST(request: Request): Promise<Response> {
       ] as const);
       const payer = unwrapSettled(payerResult);
       if (!payer || isBlockedAccount(payer)) return admissionOutcome(403);
-      if (source.scope === 'cloud-agent-next:webhook.org-bot.execute') {
+      if (source.scope === UTS_WEBHOOK_ORG_BOT_EXECUTE_SCOPE) {
         if (payer.is_bot !== true) return admissionOutcome(403);
-      } else if (source.scope === 'cloud-agent-next:webhook.creator.execute') {
+      } else if (source.scope === UTS_WEBHOOK_CREATOR_EXECUTE_SCOPE) {
         if (payer.is_bot !== false) return admissionOutcome(403);
       }
       if (!unwrapSettled(membershipResult)) return admissionOutcome(403);

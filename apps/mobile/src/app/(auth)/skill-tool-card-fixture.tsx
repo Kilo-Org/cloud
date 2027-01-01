@@ -62,7 +62,8 @@ const SKILL_FIXTURE_PARTS: readonly ToolPart[] = [
     state: {
       status: 'error',
       input: { name: 'broken-skill' },
-      error: 'Skill failed to load',
+      // Blank so SkillToolCard renders its reactive `common.failed` fallback.
+      error: '',
       metadata: { name: 'broken-skill' },
       time: { start: 0, end: 1 },
     },

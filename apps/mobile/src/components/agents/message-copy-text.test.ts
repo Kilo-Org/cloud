@@ -146,6 +146,26 @@ describe('collectCopyableText', () => {
       )
     ).toBe('Hello\n\nGoodbye');
   });
+
+  it('excludes skill tool parts from copyable text even with input, output, or error', () => {
+    const completed = makeToolPart('skill', {
+      status: 'completed',
+      input: { name: 'private-skill', argument: 'PRIVATE_ARGUMENT' },
+      output: 'PRIVATE_SKILL_OUTPUT',
+      title: 'skill',
+      metadata: {},
+      time: { start: 0, end: 1 },
+    });
+    const failed = makeToolPart('skill', {
+      status: 'error',
+      input: { name: 'private-skill' },
+      error: 'PRIVATE_SKILL_ERROR',
+      time: { start: 0, end: 1 },
+    });
+    expect(collectCopyableText(message([completed, failed]))).toBe('');
+    expect(hasCopyableText(message([completed]))).toBe(false);
+    expect(hasCopyableText(message([failed]))).toBe(false);
+  });
 });
 
 describe('messageTextParts — the Copy message payload', () => {
@@ -230,6 +250,24 @@ describe('hasCopyableText', () => {
         }),
       ],
       [makeToolPart('pending_tool', { status: 'pending', input: {}, raw: '' })],
+      [
+        makeToolPart('skill', {
+          status: 'completed',
+          input: { name: 'private-skill' },
+          output: 'PRIVATE_SKILL_OUTPUT',
+          title: 'skill',
+          metadata: {},
+          time: { start: 0, end: 1 },
+        }),
+      ],
+      [
+        makeToolPart('skill', {
+          status: 'error',
+          input: { name: 'private-skill' },
+          error: 'PRIVATE_SKILL_ERROR',
+          time: { start: 0, end: 1 },
+        }),
+      ],
       [
         makeToolPart('completed_empty', {
           status: 'completed',

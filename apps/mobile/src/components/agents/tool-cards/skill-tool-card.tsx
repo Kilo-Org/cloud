@@ -2,17 +2,24 @@ import { View } from 'react-native';
 import { BookOpen } from '@/components/ui/icons';
 import { type ToolPart } from '@kilocode/cloud-agent-sdk';
 import { useTranslation } from 'react-i18next';
+import { z } from 'zod';
 
 import { FixedPartRow } from '../fixed-part-row';
 import { toolStatusLabel } from '../tool-status-label';
 import { useToolDisplay } from '../use-tool-display';
 import { ToolErrorText } from './tool-error-text';
 
+const skillErrorSchema = z.string();
+
 function skillErrorText(state: ToolPart['state'], fallback: string): string | undefined {
   if (state.status !== 'error') {
     return undefined;
   }
-  return state.error.trim() === '' ? fallback : state.error;
+  const parsed = skillErrorSchema.safeParse(state.error);
+  if (!parsed.success || parsed.data.trim() === '') {
+    return fallback;
+  }
+  return parsed.data;
 }
 
 /**

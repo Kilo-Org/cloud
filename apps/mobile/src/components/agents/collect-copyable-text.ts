@@ -22,6 +22,11 @@ function formatToolInput(input: Readonly<Record<string, unknown>>): string {
 }
 
 function collectToolPartText(part: ToolPart): string {
+  // A skill call is informational: its raw arguments and output are never
+  // copyable transcript content.
+  if (part.tool === 'skill') {
+    return '';
+  }
   const payload: string[] = [];
   const inputText = formatToolInput(toolPartInput(part));
   if (inputText) {
@@ -93,6 +98,9 @@ export function hasCopyableText(message: CopyableMessage): boolean {
       return part.text.length > 0;
     }
     if (isToolPart(part)) {
+      if (part.tool === 'skill') {
+        return false;
+      }
       return (
         Object.keys(toolPartInput(part)).length > 0 ||
         (part.state.status === 'completed' && Boolean(part.state.output)) ||

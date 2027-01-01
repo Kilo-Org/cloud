@@ -8,6 +8,7 @@ import { SkillToolCard, SkillToolCardBody } from './skill-tool-card';
 // `SelectableText` renders its read-only `TextInput` on iOS only; the walker
 // below invokes it directly, so the mock names the platform the assertions read.
 const i18nManager = vi.hoisted(() => ({ isRTL: false }));
+const selection = vi.hoisted(() => ({ inMessageBubble: false }));
 vi.mock('react-native', () => ({
   I18nManager: i18nManager,
   Platform: { OS: 'ios' },
@@ -38,7 +39,7 @@ vi.mock('react', async importOriginal => {
     useMemo: <T>(fn: () => T): T => fn(),
     // `SelectableText` is invoked directly by the pure walker, outside a React
     // render, so the real `useContext` would throw on the null dispatcher.
-    useContext: () => undefined,
+    useContext: () => (selection.inMessageBubble ? true : undefined),
   };
 });
 vi.mock('../fixed-part-row', () => ({ FixedPartRow: 'FixedPartRow' }));
@@ -136,6 +137,7 @@ function renderCard(part: ToolPart): React.ReactElement {
 
 beforeEach(() => {
   i18nManager.isRTL = false;
+  selection.inMessageBubble = false;
   useToolDisplay.mockReset();
   useToolDisplay.mockReturnValue({
     title: 'skill loading',
@@ -204,6 +206,24 @@ describe('SkillToolCard', () => {
   it('falls back to common.failed when the skill error message is blank', () => {
     const root = renderCard(makeSkillPart('error', { error: '   ' }));
     expect(textValues(root)).toEqual(['common.failed']);
+  });
+
+  it('falls back to common.failed when the error field is missing or not a string', () => {
+    for (const error of [undefined, null, 42]) {
+      const part = makeSkillPart('error');
+      (part.state as { error?: unknown }).error = error;
+      const root = renderCard(part);
+      expect(textValues(root)).toEqual(['common.failed']);
+    }
+  });
+
+  it('renders non-selectable text inside a message bubble', () => {
+    selection.inMessageBubble = true;
+    const root = renderCard(makeSkillPart('error', { error: 'boom' }));
+    expect(findByType(root, 'TextInput')).toHaveLength(0);
+    expect(
+      findByType(root, 'Text').some(el => (el.props as { children?: unknown }).children === 'boom')
+    ).toBe(true);
   });
 
   it('renders no error line while the call is pending, running, or completed', () => {

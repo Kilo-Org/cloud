@@ -926,7 +926,10 @@ export const providerReviewRouter = createTRPCRouter({
             event: input.event,
             body: input.body,
             comments: input.comments,
-            ...(input.expectedHeadSha ? { expectedHeadSha: input.expectedHeadSha } : {}),
+            // The shared submit_review field list folds the reviewed head SHA
+            // under `commitSha`; keep the frozen list unchanged while both
+            // sides rotate their key when the head moves.
+            ...(input.expectedHeadSha ? { commitSha: input.expectedHeadSha } : {}),
           }),
           operationKey: input.operationKey,
           write: () =>

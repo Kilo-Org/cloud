@@ -8,7 +8,14 @@ import {
   REVIEW_FIX_SESSION_RATE_WINDOW_SECONDS,
 } from '@/lib/code-reviews/core/constants';
 import type { SessionStartRateLimitInput } from '@/lib/code-reviews/core/session-start-rate-limit';
-import type { FixReviewComment } from '@/lib/code-reviews/fix-review/select-comments';
+import {
+  FIX_REVIEW_APPROVAL_BODY_MAX_BYTES,
+  FIX_REVIEW_APPROVED_COMMENT_FIELD,
+  computeFixReviewCommentDigest,
+  selectFixReviewComments as actualSelectFixReviewComments,
+  type FixReviewComment,
+} from '@/lib/code-reviews/fix-review/select-comments';
+import type * as SelectCommentsModule from '@/lib/code-reviews/fix-review/select-comments';
 
 type TrpcContextFixture = {
   user: {
@@ -82,16 +89,20 @@ const mockOrganizationPrepareSession =
   >();
 const mockIsSessionStartRateLimited =
   jest.fn<(input: SessionStartRateLimitInput) => Promise<boolean>>();
-const mockSelectFixReviewCommentsForReview =
-  jest.fn<
-    (input: {
-      repositoryFullName: string;
-      pullNumber: number;
-      prAuthor: string;
-      initiatorKiloUserId: string;
-      integration: IntegrationFixture | null;
-    }) => Promise<{ comments: FixReviewComment[]; omittedCount: number }>
-  >();
+const mockSelectFixReviewCommentsForReview = jest.fn<
+  (input: {
+    repositoryFullName: string;
+    pullNumber: number;
+    prAuthor: string;
+    initiatorKiloUserId: string;
+    integration: IntegrationFixture | null;
+    approvedCommentDigests?: ReadonlyMap<number, string>;
+  }) => Promise<{
+    comments: FixReviewComment[];
+    omittedCount: number;
+    pendingApprovalComments: FixReviewComment[];
+  }>
+>();
 
 const mockCaller = {
   codeReviews: {
@@ -127,11 +138,17 @@ jest.mock('@/lib/code-reviews/core/session-start-rate-limit', () => ({
     mockIsSessionStartRateLimited(input),
 }));
 
-jest.mock('@/lib/code-reviews/fix-review/select-comments', () => ({
-  selectFixReviewCommentsForReview: (
-    input: Parameters<typeof mockSelectFixReviewCommentsForReview>[0]
-  ) => mockSelectFixReviewCommentsForReview(input),
-}));
+jest.mock('@/lib/code-reviews/fix-review/select-comments', () => {
+  const actual = jest.requireActual<typeof SelectCommentsModule>(
+    '@/lib/code-reviews/fix-review/select-comments'
+  );
+  return {
+    ...actual,
+    selectFixReviewCommentsForReview: (
+      input: Parameters<typeof mockSelectFixReviewCommentsForReview>[0]
+    ) => mockSelectFixReviewCommentsForReview(input),
+  };
+});
 
 jest.mock('@/lib/code-reviews/db/code-reviews', () => ({
   getCodeReviewForFixSession: (reviewId: string) => mockGetCodeReviewForFixSession(reviewId),
@@ -205,16 +222,30 @@ type RequestOptions = {
   origin?: string | null;
   host?: string | null;
   secFetchSite?: string | null;
+  body?: string | null;
+  contentType?: string | null;
 };
 
 function makeRequest(reviewId = REVIEW_ID, options: RequestOptions = {}): NextRequest {
-  const { method = 'POST', origin = APP_ORIGIN, host = 'kilo.test', secFetchSite = null } = options;
+  const {
+    method = 'POST',
+    origin = APP_ORIGIN,
+    host = 'kilo.test',
+    secFetchSite = null,
+    body = null,
+    contentType = 'application/x-www-form-urlencoded',
+  } = options;
   const headers = new Headers();
   if (origin !== null) headers.set('origin', origin);
   if (host !== null) headers.set('host', host);
   if (secFetchSite !== null) headers.set('sec-fetch-site', secFetchSite);
+  if (body !== null && contentType !== null) headers.set('content-type', contentType);
 
-  return new NextRequest(`${APP_ORIGIN}/cloud-agent-fork/review/${reviewId}`, { method, headers });
+  return new NextRequest(`${APP_ORIGIN}/cloud-agent-fork/review/${reviewId}`, {
+    method,
+    headers,
+    ...(body === null ? {} : { body }),
+  });
 }
 
 function makeContext(reviewId = REVIEW_ID): RouteContext {
@@ -226,7 +257,17 @@ async function openReviewLink(reviewId = REVIEW_ID, options: RequestOptions = {}
 }
 
 async function submitFixSession(reviewId = REVIEW_ID, options: RequestOptions = {}) {
-  return postRoute(makeRequest(reviewId, { ...options, method: 'POST' }), makeContext(reviewId));
+  const { body, ...rest } = options;
+  const formBody =
+    body === undefined
+      ? new URLSearchParams({
+          [FIX_REVIEW_APPROVED_COMMENT_FIELD]: `${SELECTED_COMMENT.id}:${SELECTED_COMMENT_DIGEST}`,
+        }).toString()
+      : body;
+  return postRoute(
+    makeRequest(reviewId, { ...rest, method: 'POST', body: formBody }),
+    makeContext(reviewId)
+  );
 }
 
 function getRedirectUrl(response: Response): URL {
@@ -264,6 +305,7 @@ const SELECTED_COMMENT: FixReviewComment = {
   line: 9,
   body: 'Handle the empty response before reading the body.',
 };
+const SELECTED_COMMENT_DIGEST = computeFixReviewCommentDigest(SELECTED_COMMENT);
 
 function sessionPrompt(): string {
   const call =
@@ -289,6 +331,7 @@ describe('/cloud-agent-fork/review/[reviewId]', () => {
     mockSelectFixReviewCommentsForReview.mockResolvedValue({
       comments: [SELECTED_COMMENT],
       omittedCount: 0,
+      pendingApprovalComments: [],
     });
     mockPersonalPrepareSession.mockResolvedValue({
       kiloSessionId: PERSONAL_KILO_SESSION_ID,
@@ -434,6 +477,7 @@ describe('/cloud-agent-fork/review/[reviewId]', () => {
         prAuthor: PR_AUTHOR,
         initiatorKiloUserId: USER_ID,
         integration: makeIntegration(),
+        approvedCommentDigests: new Map([[SELECTED_COMMENT.id, SELECTED_COMMENT_DIGEST]]),
       });
       expect(mockPersonalPrepareSession).toHaveBeenCalledWith({
         githubIntegrationId: REVIEW_INTEGRATION_ID,
@@ -505,7 +549,11 @@ describe('/cloud-agent-fork/review/[reviewId]', () => {
     });
 
     it('starts a no-op session when no review comment is in scope', async () => {
-      mockSelectFixReviewCommentsForReview.mockResolvedValue({ comments: [], omittedCount: 0 });
+      mockSelectFixReviewCommentsForReview.mockResolvedValue({
+        comments: [],
+        omittedCount: 0,
+        pendingApprovalComments: [],
+      });
 
       const response = await submitFixSession();
 
@@ -514,6 +562,149 @@ describe('/cloud-agent-fork/review/[reviewId]', () => {
       expect(prompt).toContain('None. There are no review comments in scope for this run.');
       expect(prompt).toContain('Make no commit, push nothing, and reply to nothing.');
     });
+
+    it('redirects for approval when only unapproved automated comments are in scope', async () => {
+      mockSelectFixReviewCommentsForReview.mockResolvedValue({
+        comments: [],
+        omittedCount: 0,
+        pendingApprovalComments: [SELECTED_COMMENT],
+      });
+
+      const response = await submitFixSession(REVIEW_ID, { body: '' });
+
+      expect(response.status).toBe(303);
+      expectConfirmationRedirect(response, 'approval_required');
+      const input = mockSelectFixReviewCommentsForReview.mock.calls[0]?.[0];
+      expect(input?.approvedCommentDigests?.size).toBe(0);
+      expectNoSessionCreation();
+    });
+
+    it('does not launch an unapproved automated comment that real selection excludes', async () => {
+      mockSelectFixReviewCommentsForReview.mockImplementation(
+        async ({ approvedCommentDigests }) => {
+          const comments = await actualSelectFixReviewComments({
+            comments: [SELECTED_COMMENT],
+            initiator: null,
+            settledCommentIds: new Set(),
+            lookupPermission: async () => 'write',
+            approvedCommentDigests,
+          });
+          return {
+            comments,
+            omittedCount: 0,
+            pendingApprovalComments: comments.length === 0 ? [SELECTED_COMMENT] : [],
+          };
+        }
+      );
+
+      const response = await submitFixSession(REVIEW_ID, { body: '' });
+
+      expect(response.status).toBe(303);
+      expectConfirmationRedirect(response, 'approval_required');
+      expectNoSessionCreation();
+    });
+
+    it('rejects a stale approval digest without creating a session', async () => {
+      const staleDigest = computeFixReviewCommentDigest({
+        ...SELECTED_COMMENT,
+        body: 'Changed after the confirmation page was loaded.',
+      });
+      mockSelectFixReviewCommentsForReview.mockResolvedValue({
+        comments: [SELECTED_COMMENT],
+        omittedCount: 0,
+        pendingApprovalComments: [SELECTED_COMMENT],
+      });
+
+      const response = await submitFixSession(REVIEW_ID, {
+        body: new URLSearchParams({
+          [FIX_REVIEW_APPROVED_COMMENT_FIELD]: `${SELECTED_COMMENT.id}:${staleDigest}`,
+        }).toString(),
+      });
+
+      expect(response.status).toBe(303);
+      expectConfirmationRedirect(response, 'approval_required');
+      expectNoSessionCreation();
+    });
+
+    it('drops unapproved automated comments while forwarding authorized human comments', async () => {
+      const humanComment: FixReviewComment = {
+        id: 5150,
+        inReplyToId: null,
+        authorLogin: 'initiator',
+        authorType: 'User',
+        authorId: 583231,
+        path: 'src/human.ts',
+        line: 3,
+        body: 'Use the shared helper here.',
+      };
+      mockSelectFixReviewCommentsForReview.mockResolvedValue({
+        comments: [humanComment, SELECTED_COMMENT],
+        omittedCount: 0,
+        pendingApprovalComments: [SELECTED_COMMENT],
+      });
+
+      const response = await submitFixSession(REVIEW_ID, { body: '' });
+
+      expect(response.status).toBe(303);
+      const prompt = sessionPrompt();
+      expect(prompt).toContain(humanComment.body);
+      expect(prompt).not.toContain(SELECTED_COMMENT.body);
+    });
+
+    it('forwards only automated comments with a matching approval', async () => {
+      const otherBot: FixReviewComment = {
+        ...SELECTED_COMMENT,
+        id: 4243,
+        body: 'A different unapproved automated comment.',
+      };
+      mockSelectFixReviewCommentsForReview.mockResolvedValue({
+        comments: [SELECTED_COMMENT, otherBot],
+        omittedCount: 0,
+        pendingApprovalComments: [otherBot],
+      });
+
+      const response = await submitFixSession();
+
+      expect(response.status).toBe(303);
+      const prompt = sessionPrompt();
+      expect(prompt).toContain(SELECTED_COMMENT.body);
+      expect(prompt).not.toContain(otherBot.body);
+    });
+
+    it('returns 413 for an oversized approval form body', async () => {
+      const oversizedDigest = 'a'.repeat(FIX_REVIEW_APPROVAL_BODY_MAX_BYTES);
+      const body = new URLSearchParams({
+        [FIX_REVIEW_APPROVED_COMMENT_FIELD]: `4242:${oversizedDigest}`,
+      }).toString();
+
+      const response = await submitFixSession(REVIEW_ID, { body });
+
+      expect(response.status).toBe(413);
+      expect(mockSelectFixReviewCommentsForReview).not.toHaveBeenCalled();
+      expectNoSessionCreation();
+    });
+
+    it.each([
+      { name: 'absent', body: null, contentType: null },
+      { name: 'non-form', body: 'plain text', contentType: 'text/plain' },
+    ])(
+      'treats $name request bodies as empty approvals and requires selection',
+      async ({ body, contentType }) => {
+        mockSelectFixReviewCommentsForReview.mockResolvedValue({
+          comments: [],
+          omittedCount: 0,
+          pendingApprovalComments: [SELECTED_COMMENT],
+        });
+
+        const response = await submitFixSession(REVIEW_ID, { body, contentType });
+
+        expect(response.status).toBe(303);
+        expectConfirmationRedirect(response, 'approval_required');
+        const input = mockSelectFixReviewCommentsForReview.mock.calls[0]?.[0];
+        expect(input?.approvedCommentDigests?.size).toBe(0);
+        expectNoSessionCreation();
+      }
+    );
 
     it('refuses to start a session when comment selection fails', async () => {
       mockSelectFixReviewCommentsForReview.mockRejectedValue(new Error('GitHub unavailable'));
@@ -688,6 +879,7 @@ describe('/cloud-agent-fork/review/[reviewId]', () => {
         prAuthor: PR_AUTHOR,
         initiatorKiloUserId: USER_ID,
         integration: null,
+        approvedCommentDigests: new Map([[SELECTED_COMMENT.id, SELECTED_COMMENT_DIGEST]]),
       });
       expect(mockPersonalPrepareSession).toHaveBeenCalledWith({
         githubRepo: 'owner/repo',

@@ -1,5 +1,6 @@
 import 'server-only';
 
+import { createHash, timingSafeEqual } from 'node:crypto';
 import type { Octokit } from '@octokit/rest';
 import { and, eq } from 'drizzle-orm';
 import { z } from 'zod';
@@ -28,14 +29,16 @@ import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
  * The agent that runs the fix session can commit and push, so the set of review
  * comments it may act on is decided here, before its prompt is built: only
  * comments from the account that started the run, from accounts with write
- * access to the repository, or from Kilo's own review bot survive. Comments in
- * a resolved thread, or already answered by the PR author, are dropped as no
- * longer actionable.
+ * access to the repository, or automated comments the user explicitly approved
+ * survive. Comments in a resolved thread, or already answered by the PR author,
+ * are dropped as no longer actionable.
  */
 
 export const FIX_REVIEW_COMMENT_BODY_MAX_LENGTH = 4_000;
 export const FIX_REVIEW_MAX_COMMENTS = 20;
 export const FIX_REVIEW_TOTAL_BODY_MAX_LENGTH = 40_000;
+export const FIX_REVIEW_APPROVED_COMMENT_FIELD = 'approvedComment';
+export const FIX_REVIEW_APPROVAL_BODY_MAX_BYTES = 64 * 1024;
 const COMMENTS_PAGE_SIZE = 100;
 /** Review-comment pages, 100 comments each, that one submission may read. */
 export const FIX_REVIEW_COMMENTS_MAX_PAGES = 20;
@@ -67,6 +70,90 @@ export type FixReviewComment = {
   line: number | null;
   body: string;
 };
+
+function truncateFixReviewCommentBody(body: string): string {
+  return body.length > FIX_REVIEW_COMMENT_BODY_MAX_LENGTH
+    ? `${body.slice(0, FIX_REVIEW_COMMENT_BODY_MAX_LENGTH)}\n[comment truncated]`
+    : body;
+}
+
+function normalizeFixReviewComment(comment: FixReviewComment): FixReviewComment {
+  return { ...comment, body: truncateFixReviewCommentBody(comment.body) };
+}
+
+/**
+ * Whether a comment was produced by an automated GitHub account. Automated
+ * comments are never authorized by repository permission alone: the user must
+ * explicitly approve the exact comment content for each fix session.
+ */
+export function requiresFixReviewCommentApproval(
+  comment: Pick<FixReviewComment, 'authorType' | 'authorId'>
+): boolean {
+  return (
+    comment.authorType === 'Bot' ||
+    isKiloReviewBotAuthor({ type: comment.authorType, id: comment.authorId })
+  );
+}
+
+/**
+ * A content-bound digest of the exact comment representation shown on the
+ * confirmation page and passed to the prompt. Any change to the comment's
+ * identity, location, author, or truncated body invalidates an approval.
+ */
+export function computeFixReviewCommentDigest(comment: FixReviewComment): string {
+  const canonical = [
+    comment.id,
+    comment.authorId,
+    comment.path,
+    comment.line,
+    truncateFixReviewCommentBody(comment.body),
+  ];
+  return createHash('sha256').update(JSON.stringify(canonical)).digest('hex');
+}
+
+export function hasMatchingFixReviewCommentApproval(
+  comment: FixReviewComment,
+  approvedCommentDigests: ReadonlyMap<number, string> | undefined
+): boolean {
+  const approved = approvedCommentDigests?.get(comment.id);
+  if (approved === undefined) return false;
+  const expected = Buffer.from(computeFixReviewCommentDigest(comment), 'utf8');
+  const provided = Buffer.from(approved.trim().toLowerCase(), 'utf8');
+  return provided.length === expected.length && timingSafeEqual(provided, expected);
+}
+
+export function parseApprovedFixReviewComments(
+  formData: FormData | undefined
+): Map<number, string> {
+  const approved = new Map<number, string>();
+  if (!formData) return approved;
+  for (const value of formData.getAll(FIX_REVIEW_APPROVED_COMMENT_FIELD)) {
+    if (typeof value !== 'string') continue;
+    const separator = value.indexOf(':');
+    if (separator <= 0) continue;
+    const idText = value.slice(0, separator);
+    const digest = value
+      .slice(separator + 1)
+      .trim()
+      .toLowerCase();
+    if (!/^\d+$/.test(idText) || !/^[0-9a-f]{64}$/.test(digest)) continue;
+    const id = Number(idText);
+    if (!Number.isSafeInteger(id) || approved.has(id)) continue;
+    approved.set(id, digest);
+  }
+  return approved;
+}
+
+export function filterApprovedFixReviewComments(
+  comments: readonly FixReviewComment[],
+  approvedCommentDigests: ReadonlyMap<number, string> | undefined
+): FixReviewComment[] {
+  return comments.filter(
+    comment =>
+      !requiresFixReviewCommentApproval(comment) ||
+      hasMatchingFixReviewCommentApproval(comment, approvedCommentDigests)
+  );
+}
 
 const ThreadCommentSchema = z.object({
   databaseId: z.number().nullable(),
@@ -421,21 +508,15 @@ function isInitiatorAuthor(
 }
 
 /**
- * A comment needs no repository permission lookup when Kilo's review bot or the
- * account that started the run wrote it.
+ * A comment needs no repository permission lookup when the account that started
+ * the run wrote it. Automated comments are checked against the user's explicit
+ * approval instead of initiator identity or repository permission.
  */
 function needsPermissionLookup(
   comment: FixReviewComment,
   initiator: FixReviewInitiatorIdentity | null
 ): boolean {
-  if (
-    isKiloReviewBotAuthor({
-      type: comment.authorType,
-      id: comment.authorId,
-    })
-  ) {
-    return false;
-  }
+  if (requiresFixReviewCommentApproval(comment)) return true;
   return !isInitiatorAuthor(comment, initiator);
 }
 
@@ -460,17 +541,18 @@ async function eachWithinConcurrency<T>(
   await Promise.all(workers);
 }
 
-export async function selectFixReviewComments(input: {
+async function selectFixReviewCommentsWithPending(input: {
   comments: readonly FixReviewComment[];
   initiator: FixReviewInitiatorIdentity | null;
   settledCommentIds: ReadonlySet<number>;
   lookupPermission: (login: string) => Promise<CollaboratorPermission | null>;
-}): Promise<FixReviewComment[]> {
+  approvedCommentDigests?: ReadonlyMap<number, string>;
+}): Promise<{ comments: FixReviewComment[]; pendingApprovalComments: FixReviewComment[] }> {
   // Only top-level comments can ask for a change. Replies carry the discussion
   // around one, including the replies the fix session writes itself.
-  const candidates = input.comments.filter(
-    comment => comment.inReplyToId === null && !input.settledCommentIds.has(comment.id)
-  );
+  const candidates = input.comments
+    .filter(comment => comment.inReplyToId === null && !input.settledCommentIds.has(comment.id))
+    .map(normalizeFixReviewComment);
 
   // One lookup per distinct login, in the order the logins first appear, and
   // never more of them in flight than the fixed limit: the lookup runs with the
@@ -478,6 +560,7 @@ export async function selectFixReviewComments(input: {
   const loginByKey = new Map<string, string>();
   for (const comment of candidates) {
     if (!needsPermissionLookup(comment, input.initiator)) continue;
+    if (requiresFixReviewCommentApproval(comment)) continue;
     const key = loginKey(comment.authorLogin);
     if (key.length === 0 || loginByKey.has(key)) continue;
     loginByKey.set(key, comment.authorLogin);
@@ -491,19 +574,31 @@ export async function selectFixReviewComments(input: {
     }
   );
 
-  return candidates
-    .filter(comment => {
-      if (!needsPermissionLookup(comment, input.initiator)) return true;
-      const permission = permissionByKey.get(loginKey(comment.authorLogin));
-      return permission === 'admin' || permission === 'write';
-    })
-    .map(comment => ({
-      ...comment,
-      body:
-        comment.body.length > FIX_REVIEW_COMMENT_BODY_MAX_LENGTH
-          ? `${comment.body.slice(0, FIX_REVIEW_COMMENT_BODY_MAX_LENGTH)}\n[comment truncated]`
-          : comment.body,
-    }));
+  const selected = candidates.filter(comment => {
+    if (!needsPermissionLookup(comment, input.initiator)) return true;
+    if (requiresFixReviewCommentApproval(comment)) {
+      return hasMatchingFixReviewCommentApproval(comment, input.approvedCommentDigests);
+    }
+    const permission = permissionByKey.get(loginKey(comment.authorLogin));
+    return permission === 'admin' || permission === 'write';
+  });
+  const pendingApprovalComments = candidates.filter(
+    comment =>
+      requiresFixReviewCommentApproval(comment) &&
+      !hasMatchingFixReviewCommentApproval(comment, input.approvedCommentDigests)
+  );
+  return { comments: selected, pendingApprovalComments };
+}
+
+export async function selectFixReviewComments(input: {
+  comments: readonly FixReviewComment[];
+  initiator: FixReviewInitiatorIdentity | null;
+  settledCommentIds: ReadonlySet<number>;
+  lookupPermission: (login: string) => Promise<CollaboratorPermission | null>;
+  approvedCommentDigests?: ReadonlyMap<number, string>;
+}): Promise<FixReviewComment[]> {
+  const { comments } = await selectFixReviewCommentsWithPending(input);
+  return comments;
 }
 
 export type FixReviewSelectionDeps = {
@@ -637,6 +732,11 @@ export type FixReviewSelection = {
    * those beyond the prompt budget, reported to the user.
    */
   omittedCount: number;
+  /**
+   * Automated comments awaiting explicit per-comment approval, bounded by the
+   * same prompt budget as the selected comments.
+   */
+  pendingApprovalComments: FixReviewComment[];
 };
 
 /**
@@ -659,6 +759,7 @@ export async function selectFixReviewCommentsForReview(input: {
     'id' | 'platform_installation_id' | 'github_app_type'
   > | null;
   deps?: Partial<FixReviewSelectionDeps>;
+  approvedCommentDigests?: ReadonlyMap<number, string>;
 }): Promise<FixReviewSelection> {
   const deps: FixReviewSelectionDeps = { ...defaultDeps, ...input.deps };
   let credentialSource: FixReviewCredentialSource = 'unresolved';
@@ -678,14 +779,20 @@ export async function selectFixReviewCommentsForReview(input: {
       client.listSettledCommentIds(input.prAuthor),
     ]);
 
-    const selected = await selectFixReviewComments({
+    const selected = await selectFixReviewCommentsWithPending({
       comments: listing.comments,
       initiator,
       settledCommentIds,
       lookupPermission: login => client.lookupPermission(login),
+      approvedCommentDigests: input.approvedCommentDigests,
     });
 
-    return selectWithinPromptBudget(selected, listing.unreadCount);
+    const selection = selectWithinPromptBudget(selected.comments, listing.unreadCount);
+    const pendingApprovalComments = selectWithinPromptBudget(
+      selected.pendingApprovalComments,
+      0
+    ).comments;
+    return { ...selection, pendingApprovalComments };
   } catch (error) {
     // A module-owned rejection keeps its own message and its own type.
     if (error instanceof FixReviewCredentialUnavailableError) throw error;
@@ -721,7 +828,7 @@ export async function selectFixReviewCommentsForReview(input: {
 function selectWithinPromptBudget(
   selected: readonly FixReviewComment[],
   unreadCount: number
-): FixReviewSelection {
+): Pick<FixReviewSelection, 'comments' | 'omittedCount'> {
   const kept: FixReviewComment[] = [];
   let budget = FIX_REVIEW_TOTAL_BODY_MAX_LENGTH;
   for (

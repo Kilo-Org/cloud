@@ -22,6 +22,9 @@ describe('review fix session links', () => {
     expect(getReviewFixConfirmationErrorPath(REVIEW_ID, 'invalid_origin')).toBe(
       `/cloud-agent-fork/review/${REVIEW_ID}/confirm?error=invalid_origin`
     );
+    expect(getReviewFixConfirmationErrorPath(REVIEW_ID, 'approval_required')).toBe(
+      `/cloud-agent-fork/review/${REVIEW_ID}/confirm?error=approval_required`
+    );
   });
 
   it('builds absolute prompt links from the session path', () => {
@@ -38,6 +41,7 @@ describe('review fix session links', () => {
     'access_denied',
     'unsupported_platform',
     'fix_session_failed',
+    'approval_required',
   ])('redirects %s to the code reviews error page', error => {
     expect(getReviewFixErrorRedirectPath(error)).toBe(`/code-reviews?error=${error}`);
   });
@@ -51,6 +55,7 @@ describe('review fix session links', () => {
       accessDenied: 'access_denied',
       unsupportedPlatform: 'unsupported_platform',
       fixSessionFailed: 'fix_session_failed',
+      approvalRequired: 'approval_required',
     });
   });
 });

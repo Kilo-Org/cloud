@@ -27,10 +27,16 @@ import {
 } from '@/lib/code-reviews/core/constants';
 import { isSessionStartRateLimited } from '@/lib/code-reviews/core/session-start-rate-limit';
 import { launchOwnerScopedSession } from '@/lib/code-reviews/core/session-launch';
-import { selectFixReviewCommentsForReview } from '@/lib/code-reviews/fix-review/select-comments';
+import {
+  FIX_REVIEW_APPROVAL_BODY_MAX_BYTES,
+  filterApprovedFixReviewComments,
+  parseApprovedFixReviewComments,
+  selectFixReviewCommentsForReview,
+} from '@/lib/code-reviews/fix-review/select-comments';
 import { resolveBotModelSlug } from '@/lib/bot/model';
 import { getIntegrationForFixSession } from '@/lib/integrations/db/platform-integrations';
 import { isSameOriginSubmission } from '@/lib/auth/same-origin';
+import { BoundedJsonTooLargeError, readBoundedFormData } from '@/lib/auth/bounded-json';
 import { getCodeReviewForFixSession } from '@/lib/code-reviews/db/code-reviews';
 import {
   ensureOrganizationAccess,
@@ -175,6 +181,17 @@ export async function POST(request: NextRequest, context: RouteContext) {
       return redirectToError(FIX_SESSION_ERROR.fixSessionFailed);
     }
 
+    let formData: FormData | undefined;
+    try {
+      formData = await readBoundedFormData(request, FIX_REVIEW_APPROVAL_BODY_MAX_BYTES);
+    } catch (error) {
+      if (error instanceof BoundedJsonTooLargeError) {
+        return new NextResponse(null, { status: 413, headers: { 'Cache-Control': 'no-store' } });
+      }
+      throw error;
+    }
+    const approvedCommentDigests = parseApprovedFixReviewComments(formData);
+
     // Abuse cap — AFTER the review read above proved access, so an arbitrary org
     // id cannot touch that org's counter. Enforced regardless of model/credits
     // since free-model sessions otherwise skip balance backpressure.
@@ -198,7 +215,16 @@ export async function POST(request: NextRequest, context: RouteContext) {
       prAuthor: review.pr_author,
       initiatorKiloUserId: ctx.user.id,
       integration,
+      approvedCommentDigests,
     });
+    const comments = filterApprovedFixReviewComments(selection.comments, approvedCommentDigests);
+
+    if (comments.length === 0 && selection.pendingApprovalComments.length > 0) {
+      return relativeRedirect(
+        getReviewFixConfirmationErrorPath(reviewId, FIX_SESSION_ERROR.approvalRequired),
+        303
+      );
+    }
 
     const sessionInput = {
       ...(integration ? { githubIntegrationId: integration.id } : {}),
@@ -209,7 +235,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
         pullNumber: review.pr_number,
         headRef: review.head_ref,
         headSha: review.head_sha,
-        comments: selection.comments,
+        comments,
         omittedCommentCount: selection.omittedCount,
         nonce: randomUUID(),
       }),

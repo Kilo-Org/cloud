@@ -27,7 +27,6 @@ import {
 } from './extension-context-fixture';
 
 const AGENT_WORKFLOWS_KEY = 'kiloAgentWorkflows';
-const AGENT_MEMORIES_KEY = 'kiloAgentMemories';
 const WORKFLOW_SETTINGS_KEY = 'kiloWorkflowSettings';
 const AGENT_CONVERSATIONS_KEY = 'kiloAgentConversations';
 
@@ -854,8 +853,17 @@ test('memory and workflow can be used together', async () => {
         pageUrl: priceFixture.url,
         text: '$58',
       };
-      const memoriesKey = await readScopedStorageKey(sidePanel, AGENT_MEMORIES_KEY);
-      await setExtensionStorage(sidePanel, { [memoriesKey]: [oldMemory] });
+      const subject = await readAccountSubject(sidePanel);
+      if (subject === undefined) {
+        throw new Error('Signed-in account subject is unavailable.');
+      }
+      const memoriesIndexKey = `kiloAgentMemoriesIndex:${subject}`;
+      const memoryItemKey = (id: string): string =>
+        `kiloAgentMemoryItem:${encodeURIComponent(subject)}::${encodeURIComponent(id)}`;
+      await setExtensionStorage(sidePanel, {
+        [memoriesIndexKey]: [oldMemory.id],
+        [memoryItemKey(oldMemory.id)]: oldMemory,
+      });
 
       await seedApprovedWorkflow(sidePanel, {
         description: 'Get the current price.',
@@ -897,9 +905,14 @@ test('memory and workflow can be used together', async () => {
       await expect(memoriesRegion).toBeVisible();
 
       // Verify the new memory in storage has the $42 price.
-      const memories = normalizeAgentMemories(
-        await readExtensionLocalStorage(sidePanel, memoriesKey)
+      const storedIndex = await readExtensionLocalStorage(sidePanel, memoriesIndexKey);
+      const parsedIndex = z.array(z.string()).safeParse(storedIndex);
+      const storedMemories = await Promise.all(
+        (parsedIndex.success ? parsedIndex.data : []).map(id =>
+          readExtensionLocalStorage(sidePanel, memoryItemKey(id))
+        )
       );
+      const memories = normalizeAgentMemories(storedMemories);
       const newMemory = memories.find(m => m.text === '$42');
       expect(newMemory).toBeDefined();
     } finally {

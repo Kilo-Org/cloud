@@ -10,6 +10,7 @@ import { z } from 'zod';
 import {
   ACCOUNT_STORE_KEYS,
   AGENT_CONVERSATION_ITEM_STORE_KEY,
+  AGENT_MEMORY_ITEM_STORE_KEY,
 } from '../../src/shared/account-scope';
 import {
   applyPosthogE2eBrowserWorkarounds,
@@ -24,8 +25,8 @@ export const extensionPath = resolvePath(import.meta.dirname, '../../.output-e2e
 const ACCOUNT_SCOPED_BARE_STORE_KEYS = Object.values(ACCOUNT_STORE_KEYS).map(key =>
   key.slice('local:'.length)
 );
-const AGENT_CONVERSATION_ITEM_BARE_STORE_KEY = AGENT_CONVERSATION_ITEM_STORE_KEY.slice(
-  'local:'.length
+const ITEM_STORE_KEY_BASES = [AGENT_CONVERSATION_ITEM_STORE_KEY, AGENT_MEMORY_ITEM_STORE_KEY].map(
+  key => key.slice('local:'.length)
 );
 
 /** A running fixture HTTP server: its base URL and a teardown that force-closes connections. */
@@ -477,11 +478,11 @@ export const seedExtensionStorageAndReload = async (
 ): Promise<void> => {
   await page.evaluate(
     async ({
-      conversationItemKey,
+      itemKeyBases,
       scopedKeys,
       storageItems,
     }: {
-      conversationItemKey: string;
+      itemKeyBases: readonly string[];
       scopedKeys: readonly string[];
       storageItems: Record<string, unknown>;
     }) => {
@@ -493,12 +494,15 @@ export const seedExtensionStorageAndReload = async (
       for (const [key, value] of Object.entries(storageItems)) {
         if (scoped.has(key)) {
           mirrored[`${key}:${subject}`] = value;
-        } else if (key.startsWith(`${conversationItemKey}::`)) {
-          mirrored[
-            `${conversationItemKey}:${encodeURIComponent(subject)}${key.slice(conversationItemKey.length)}`
-          ] = value;
         } else {
-          mirrored[key] = value;
+          const itemKeyBase = itemKeyBases.find(base => key.startsWith(`${base}::`));
+          if (itemKeyBase === undefined) {
+            mirrored[key] = value;
+          } else {
+            mirrored[
+              `${itemKeyBase}:${encodeURIComponent(subject)}${key.slice(itemKeyBase.length)}`
+            ] = value;
+          }
         }
       }
       const local = (
@@ -515,7 +519,7 @@ export const seedExtensionStorageAndReload = async (
       globalThis.location.reload();
     },
     {
-      conversationItemKey: AGENT_CONVERSATION_ITEM_BARE_STORE_KEY,
+      itemKeyBases: ITEM_STORE_KEY_BASES,
       scopedKeys: ACCOUNT_SCOPED_BARE_STORE_KEYS,
       storageItems: items,
     }
@@ -528,11 +532,11 @@ export const setExtensionStorage = async (
 ): Promise<void> => {
   await page.evaluate(
     ({
-      conversationItemKey,
+      itemKeyBases,
       scopedKeys,
       storageItems,
     }: {
-      conversationItemKey: string;
+      itemKeyBases: readonly string[];
       scopedKeys: readonly string[];
       storageItems: Record<string, unknown>;
     }) =>
@@ -566,12 +570,15 @@ export const setExtensionStorage = async (
         for (const [key, value] of Object.entries(storageItems)) {
           if (scoped.has(key)) {
             mirrored[`${key}:${subject}`] = value;
-          } else if (key.startsWith(`${conversationItemKey}::`)) {
-            mirrored[
-              `${conversationItemKey}:${encodeURIComponent(subject)}${key.slice(conversationItemKey.length)}`
-            ] = value;
           } else {
-            mirrored[key] = value;
+            const itemKeyBase = itemKeyBases.find(base => key.startsWith(`${base}::`));
+            if (itemKeyBase === undefined) {
+              mirrored[key] = value;
+            } else {
+              mirrored[
+                `${itemKeyBase}:${encodeURIComponent(subject)}${key.slice(itemKeyBase.length)}`
+              ] = value;
+            }
           }
         }
 
@@ -587,7 +594,7 @@ export const setExtensionStorage = async (
         });
       }),
     {
-      conversationItemKey: AGENT_CONVERSATION_ITEM_BARE_STORE_KEY,
+      itemKeyBases: ITEM_STORE_KEY_BASES,
       scopedKeys: ACCOUNT_SCOPED_BARE_STORE_KEYS,
       storageItems: items,
     }

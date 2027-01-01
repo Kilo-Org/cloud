@@ -16,6 +16,8 @@ import {
 
 const PENDING_DRAFT_KEY = 'kiloPendingAgentMemoryDraft';
 const AGENT_MEMORIES_KEY = 'kiloAgentMemories';
+const AGENT_MEMORIES_INDEX_KEY = 'kiloAgentMemoriesIndex';
+const AGENT_MEMORY_ITEM_KEY = 'kiloAgentMemoryItem';
 const MEMORY_SETTINGS_KEY = 'kiloMemorySettings';
 
 const memorySettingsSchema = z.object({ autoApproveMemorySaves: z.boolean() });
@@ -261,6 +263,40 @@ const findStoredMemoryByText = (
     .find(entry => entry.success && entry.data.text === text)?.data;
 };
 
+const memoryItemKey = (subject: string, id: string): string =>
+  `${AGENT_MEMORY_ITEM_KEY}:${encodeURIComponent(subject)}::${encodeURIComponent(id)}`;
+
+const readStoredMemories = async (sidePanel: Page): Promise<unknown[]> => {
+  const subject = await readAccountSubject(sidePanel);
+  const indexKey = await readScopedStorageKey(sidePanel, AGENT_MEMORIES_INDEX_KEY);
+  const storedIndex = await readExtensionStorage(sidePanel, [indexKey]);
+  const ids = z.array(z.string()).safeParse(storedIndex[indexKey]);
+  if (!ids.success) {
+    return [];
+  }
+  const itemKeys = ids.data.map(id => memoryItemKey(subject, id));
+  const storedItems = await readExtensionStorage(sidePanel, itemKeys);
+  return itemKeys.flatMap(key => {
+    const value = storedItems[key];
+    return value === undefined ? [] : [value];
+  });
+};
+
+const seedStoredMemories = async (
+  sidePanel: Page,
+  memories: readonly { id: string }[]
+): Promise<void> => {
+  const subject = await readAccountSubject(sidePanel);
+  const indexKey = await readScopedStorageKey(sidePanel, AGENT_MEMORIES_INDEX_KEY);
+  const entries: Record<string, unknown> = {
+    [indexKey]: memories.map(memory => memory.id),
+  };
+  for (const memory of memories) {
+    entries[memoryItemKey(subject, memory.id)] = memory;
+  }
+  await setExtensionStorage(sidePanel, entries);
+};
+
 const expandToolExchange = async (sidePanel: Page, toolName: string, index = 0): Promise<void> => {
   const summary = sidePanel.getByText(`${toolName} completed`).nth(index);
   await expect(summary).toBeVisible();
@@ -326,7 +362,6 @@ test('memories can be saved from a pending draft and listed in settings', async 
     });
 
     const draftKey = await readScopedStorageKey(sidePanel, PENDING_DRAFT_KEY);
-    const memoriesKey = await readScopedStorageKey(sidePanel, AGENT_MEMORIES_KEY);
     await setExtensionStorage(sidePanel, { [draftKey]: draft });
 
     const card = sidePanel.getByRole('dialog', { name: 'Add to memory' });
@@ -343,10 +378,10 @@ test('memories can be saved from a pending draft and listed in settings', async 
     await card.getByRole('button', { name: 'Save memory' }).click();
     await expect(card).toBeHidden();
 
-    const stored = await readExtensionStorage(sidePanel, [memoriesKey, draftKey]);
+    const stored = await readExtensionStorage(sidePanel, [draftKey]);
     expect(stored[draftKey]).toBeUndefined();
 
-    const saved = findStoredMemoryByText(stored[memoriesKey], draft.text);
+    const saved = findStoredMemoryByText(await readStoredMemories(sidePanel), draft.text);
     expect(saved).toMatchObject({
       note: 'Ops note',
       pageTitle: draft.pageTitle,
@@ -376,6 +411,7 @@ test('memories save card cancel discards the draft', async () => {
     const draft = makeDraft({ text: 'Draft that should be discarded on cancel.' });
     const draftKey = await readScopedStorageKey(sidePanel, PENDING_DRAFT_KEY);
     const memoriesKey = await readScopedStorageKey(sidePanel, AGENT_MEMORIES_KEY);
+    const memoriesIndexKey = await readScopedStorageKey(sidePanel, AGENT_MEMORIES_INDEX_KEY);
 
     await setExtensionStorage(sidePanel, { [draftKey]: draft });
 
@@ -386,13 +422,18 @@ test('memories save card cancel discards the draft', async () => {
 
     await expect
       .poll(async () => {
-        const stored = await readExtensionStorage(sidePanel, [memoriesKey, draftKey]);
+        const stored = await readExtensionStorage(sidePanel, [
+          memoriesKey,
+          memoriesIndexKey,
+          draftKey,
+        ]);
         return {
           draft: stored[draftKey] ?? null,
+          index: stored[memoriesIndexKey] ?? null,
           memories: stored[memoriesKey] ?? null,
         };
       })
-      .toStrictEqual({ draft: null, memories: null });
+      .toStrictEqual({ draft: null, index: null, memories: null });
   } finally {
     await context.close();
     await fixture.close();
@@ -430,8 +471,7 @@ test('memory index is included in the chat request context', async () => {
       }),
     ];
 
-    const memoriesKey = await readScopedStorageKey(sidePanel, AGENT_MEMORIES_KEY);
-    await setExtensionStorage(sidePanel, { [memoriesKey]: memories });
+    await seedStoredMemories(sidePanel, memories);
     await hydrateMemoriesViaSettings(sidePanel, async () => {
       const region = sidePanel.getByRole('region', { name: 'Memories' });
       await expect(
@@ -454,7 +494,7 @@ test('memory index is included in the chat request context', async () => {
     expect(firstUserContent).toContain('Alpha memory unique preview text');
     expect(firstUserContent).toContain('Beta memory unique preview text');
 
-    await setExtensionStorage(sidePanel, { [memoriesKey]: [] });
+    await seedStoredMemories(sidePanel, []);
     await hydrateMemoriesViaSettings(sidePanel, async () => {
       await expect(
         sidePanel.getByRole('region', { name: 'Memories' }).getByText(EMPTY_MEMORIES_MESSAGE)
@@ -522,8 +562,7 @@ test('memory tools search and read saved memories', async () => {
     await page.goto(fixture.url);
 
     const sidePanel = await openAuthenticatedSidePanel(context, extensionId);
-    const memoriesKey = await readScopedStorageKey(sidePanel, AGENT_MEMORIES_KEY);
-    await setExtensionStorage(sidePanel, { [memoriesKey]: memories });
+    await seedStoredMemories(sidePanel, memories);
     await hydrateMemoriesViaSettings(sidePanel, async () => {
       const region = sidePanel.getByRole('region', { name: 'Memories' });
       await expect(
@@ -594,12 +633,9 @@ test('memory full state blocks saving, recovers after delete', async () => {
       text: 'Draft waiting while memory store is full.',
     });
 
-    const memoriesKey = await readScopedStorageKey(sidePanel, AGENT_MEMORIES_KEY);
     const draftKey = await readScopedStorageKey(sidePanel, PENDING_DRAFT_KEY);
-    await setExtensionStorage(sidePanel, {
-      [draftKey]: draft,
-      [memoriesKey]: fullMemories,
-    });
+    await seedStoredMemories(sidePanel, fullMemories);
+    await setExtensionStorage(sidePanel, { [draftKey]: draft });
 
     const card = sidePanel.getByRole('dialog', { name: 'Add to memory' });
     await expect(card.getByText(FULL_MESSAGE)).toBeVisible();
@@ -734,8 +770,7 @@ test('settings memories list supports delete and shows the empty state', async (
       }),
     ];
 
-    const memoriesKey = await readScopedStorageKey(sidePanel, AGENT_MEMORIES_KEY);
-    await setExtensionStorage(sidePanel, { [memoriesKey]: memories });
+    await seedStoredMemories(sidePanel, memories);
     await openSettingsMemories(sidePanel);
 
     const region = sidePanel.getByRole('region', { name: 'Memories' });
@@ -785,8 +820,7 @@ test('memory tools are available in dangerous mode', async () => {
     await page.goto(fixture.url);
 
     const sidePanel = await openAuthenticatedSidePanel(context, extensionId);
-    const memoriesKey = await readScopedStorageKey(sidePanel, AGENT_MEMORIES_KEY);
-    await setExtensionStorage(sidePanel, { [memoriesKey]: memories });
+    await seedStoredMemories(sidePanel, memories);
     await hydrateMemoriesViaSettings(sidePanel, async () => {
       await expect(
         sidePanel

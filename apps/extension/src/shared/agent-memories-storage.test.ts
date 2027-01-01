@@ -375,7 +375,9 @@ describe('agent memories storage', () => {
     });
     const storage: AgentMemoriesStorageArea = {
       getItem: key => getItem(key),
-      removeItem: key => removeItem(key),
+      removeItem: key => {
+        removeItem(key);
+      },
       setItem: (key, value) => {
         setItem(key, value);
       },
@@ -559,7 +561,7 @@ describe('agent memories storage', () => {
     const storage = createStorage();
     const memories: AgentMemory[] = [
       { ...baseInput, id: 'first', text: 'first text' },
-      { ...baseInput, id: 'second', text: 'second text', note: 'note' },
+      { ...baseInput, id: 'second', note: 'note', text: 'second text' },
     ];
 
     await saveAgentMemories(storage, memories);
@@ -698,5 +700,129 @@ describe('agent memories storage', () => {
     callbacks.get(AGENT_MEMORIES_INDEX_STORAGE_KEY)?.();
     await loadAgentMemories(storage);
     expect(getItem).toHaveBeenCalledTimes(4);
+  });
+
+  it('rolls back a legacy migration when the index write fails', async () => {
+    const storage = createStorage();
+    const legacy: AgentMemory[] = [
+      { ...baseInput, id: 'legacy-1', text: 'one' },
+      { ...baseInput, id: 'legacy-2', text: 'two' },
+    ];
+    storage.values.set(AGENT_MEMORIES_STORAGE_KEY, legacy);
+    const setItem = storage.setItem.bind(storage);
+    storage.setItem = (key, value) => {
+      if (key === AGENT_MEMORIES_INDEX_STORAGE_KEY) {
+        throw new Error('index write failed');
+      }
+      return setItem(key, value);
+    };
+
+    await expect(addAgentMemory(storage, { ...baseInput, text: 'three' })).rejects.toThrow(
+      'index write failed'
+    );
+
+    expect(storage.values.get(AGENT_MEMORIES_STORAGE_KEY)).toStrictEqual(legacy);
+    expect(storage.values.has(AGENT_MEMORIES_INDEX_STORAGE_KEY)).toBe(false);
+    expect(
+      [...storage.values.keys()].filter(key => key.includes('kiloAgentMemoryItem'))
+    ).toStrictEqual([]);
+    await expect(loadAgentMemories(storage)).resolves.toStrictEqual(legacy);
+  });
+
+  it('rolls back a legacy migration when legacy cleanup fails so a retry does not duplicate', async () => {
+    const storage = createStorage();
+    const legacy: AgentMemory[] = [{ ...baseInput, id: 'legacy-1', text: 'one' }];
+    storage.values.set(AGENT_MEMORIES_STORAGE_KEY, legacy);
+    const removeItem = storage.removeItem.bind(storage);
+    let failCleanup = true;
+    storage.removeItem = key => {
+      if (key === AGENT_MEMORIES_STORAGE_KEY && failCleanup) {
+        failCleanup = false;
+        throw new Error('cleanup failed');
+      }
+      return removeItem(key);
+    };
+
+    await expect(addAgentMemory(storage, { ...baseInput, text: 'two' })).rejects.toThrow(
+      'cleanup failed'
+    );
+    expect(storage.values.get(AGENT_MEMORIES_STORAGE_KEY)).toStrictEqual(legacy);
+    expect(storage.values.has(AGENT_MEMORIES_INDEX_STORAGE_KEY)).toBe(false);
+    expect(
+      [...storage.values.keys()].filter(key => key.includes('kiloAgentMemoryItem'))
+    ).toStrictEqual([]);
+
+    const added = await addAgentMemory(storage, { ...baseInput, text: 'two' });
+    const loaded = await loadAgentMemories(storage);
+    expect(loaded.map(memory => memory.text)).toStrictEqual(['one', 'two']);
+    expect(loaded.filter(memory => memory.id === added.id)).toHaveLength(1);
+    expect(storage.values.has(AGENT_MEMORIES_STORAGE_KEY)).toBe(false);
+  });
+
+  it('serializes concurrent writes so none are lost', async () => {
+    const storage = createStorage();
+    const getItem = storage.getItem.bind(storage);
+    const setItem = storage.setItem.bind(storage);
+    storage.getItem = async key => {
+      await Promise.resolve();
+      return getItem(key);
+    };
+    storage.setItem = async (key, value) => {
+      await Promise.resolve();
+      return setItem(key, value);
+    };
+
+    const [first, second] = await Promise.all([
+      addAgentMemory(storage, { ...baseInput, text: 'first' }),
+      addAgentMemory(storage, { ...baseInput, text: 'second' }),
+    ]);
+
+    const loaded = await loadAgentMemories(storage);
+    expect(loaded.map(memory => memory.id).toSorted()).toStrictEqual(
+      [first.id, second.id].toSorted()
+    );
+  });
+
+  it('rolls back a delete when record removal fails', async () => {
+    const storage = createStorage();
+    const memories: AgentMemory[] = [
+      { ...baseInput, id: 'first', text: 'one' },
+      { ...baseInput, id: 'second', text: 'two' },
+    ];
+    await saveAgentMemories(storage, memories);
+    const removeItem = storage.removeItem.bind(storage);
+    storage.removeItem = key => {
+      if (key === memoryItemStoreKey(null, 'first')) {
+        throw new Error('record removal failed');
+      }
+      return removeItem(key);
+    };
+
+    await expect(deleteAgentMemory(storage, 'first')).rejects.toThrow('record removal failed');
+
+    expect(storage.values.get(AGENT_MEMORIES_INDEX_STORAGE_KEY)).toStrictEqual(['first', 'second']);
+    expect(storage.values.get(memoryItemStoreKey(null, 'first'))).toStrictEqual(memories[0]);
+    await expect(loadAgentMemories(storage)).resolves.toStrictEqual(memories);
+  });
+
+  it('rolls back a save when stale record cleanup fails', async () => {
+    const storage = createStorage();
+    const initial: AgentMemory[] = [{ ...baseInput, id: 'initial', text: 'initial' }];
+    await saveAgentMemories(storage, initial);
+    const removeItem = storage.removeItem.bind(storage);
+    storage.removeItem = key => {
+      if (key === memoryItemStoreKey(null, 'initial')) {
+        throw new Error('stale cleanup failed');
+      }
+      return removeItem(key);
+    };
+    const replacement: AgentMemory = { ...baseInput, id: 'replacement', text: 'replacement' };
+
+    await expect(saveAgentMemories(storage, [replacement])).rejects.toThrow('stale cleanup failed');
+
+    expect(storage.values.get(AGENT_MEMORIES_INDEX_STORAGE_KEY)).toStrictEqual(['initial']);
+    expect(storage.values.has(memoryItemStoreKey(null, 'replacement'))).toBe(false);
+    expect(storage.values.get(memoryItemStoreKey(null, 'initial'))).toStrictEqual(initial[0]);
+    await expect(loadAgentMemories(storage)).resolves.toStrictEqual(initial);
   });
 });

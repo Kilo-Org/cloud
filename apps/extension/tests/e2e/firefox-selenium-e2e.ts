@@ -72,7 +72,8 @@ const chromeWorkflowNames = [
 ] as const;
 
 const PENDING_DRAFT_KEY = 'kiloPendingAgentMemoryDraft';
-const AGENT_MEMORIES_KEY = 'kiloAgentMemories';
+const AGENT_MEMORIES_INDEX_KEY = 'kiloAgentMemoriesIndex';
+const AGENT_MEMORY_ITEM_KEY = 'kiloAgentMemoryItem';
 const EMPTY_MEMORIES_MESSAGE =
   'No memories yet. Highlight text on any page, right-click, and choose Add to memory.';
 
@@ -817,6 +818,66 @@ const readFirefoxAccountSubject = async (driver: WebDriver): Promise<string> => 
 const readFirefoxScopedKey = async (driver: WebDriver, baseKey: string): Promise<string> =>
   `${baseKey}:${await readFirefoxAccountSubject(driver)}`;
 
+const firefoxMemoryItemKey = (subject: string, id: string): string =>
+  `${AGENT_MEMORY_ITEM_KEY}:${encodeURIComponent(subject)}::${encodeURIComponent(id)}`;
+
+const seedFirefoxMemories = async (
+  driver: WebDriver,
+  memories: readonly { id: string }[]
+): Promise<void> => {
+  const subject = await readFirefoxAccountSubject(driver);
+  const items: Record<string, unknown> = {
+    [`${AGENT_MEMORIES_INDEX_KEY}:${subject}`]: memories.map(memory => memory.id),
+  };
+  for (const memory of memories) {
+    items[firefoxMemoryItemKey(subject, memory.id)] = memory;
+  }
+  const result = await driver.executeAsyncScript(
+    (storageItems: Record<string, unknown>, done: (value: unknown) => void) => {
+      const browserApi = (
+        globalThis as typeof globalThis & {
+          browser?: {
+            storage?: {
+              local?: {
+                set: (items: Record<string, unknown>) => Promise<void>;
+              };
+            };
+          };
+        }
+      ).browser;
+
+      browserApi?.storage?.local
+        ?.set(storageItems)
+        .then(() => {
+          done('ok');
+          return null;
+        })
+        .catch((error: unknown) => {
+          done(error instanceof Error ? error.message : String(error));
+        });
+    },
+    items
+  );
+
+  assert.equal(result, 'ok');
+};
+
+const readFirefoxMemories = async (driver: WebDriver): Promise<unknown[]> => {
+  const subject = await readFirefoxAccountSubject(driver);
+  const indexKey = `${AGENT_MEMORIES_INDEX_KEY}:${subject}`;
+  const storedIndex = await readFirefoxStorage(driver, [indexKey]);
+  const ids = z.array(z.string()).safeParse(storedIndex[indexKey]);
+  if (!ids.success) {
+    return [];
+  }
+  const itemKeys = ids.data.map(id => firefoxMemoryItemKey(subject, id));
+  const storedItems = await readFirefoxStorage(driver, itemKeys);
+  return itemKeys.flatMap(key => {
+    const value = storedItems[key];
+    return value === undefined ? [] : [value];
+  });
+};
+
 const seedFirefoxConversation = async (
   driver: WebDriver,
   events: unknown[],
@@ -1378,7 +1439,7 @@ const makeFirefoxMemory = ({
   pageTitle?: string;
   pageUrl?: string;
   note?: string;
-}): Record<string, unknown> => ({
+}): Record<string, unknown> & { id: string } => ({
   createdAt,
   id,
   pageTitle,
@@ -2707,7 +2768,6 @@ const scenarios: FirefoxScenario[] = [
           text: 'Remember to rotate the staging API key monthly.',
         };
         const draftKey = await readFirefoxScopedKey(session.driver, PENDING_DRAFT_KEY);
-        const memoriesKey = await readFirefoxScopedKey(session.driver, AGENT_MEMORIES_KEY);
         await seedFirefoxStorage(session.driver, draftKey, draft);
         await waitForText(session.driver, draft.text);
         await waitForText(session.driver, 'Save memory');
@@ -2720,9 +2780,9 @@ const scenarios: FirefoxScenario[] = [
         await clickButtonByText(session.driver, 'Save memory');
         await waitForTextGone(session.driver, 'Save memory');
 
-        const stored = await readFirefoxStorage(session.driver, [memoriesKey, draftKey]);
+        const stored = await readFirefoxStorage(session.driver, [draftKey]);
         assert.equal(stored[draftKey], undefined);
-        const saved = findStoredMemoryByText(stored[memoriesKey], draft.text);
+        const saved = findStoredMemoryByText(await readFirefoxMemories(session.driver), draft.text);
         assert.ok(saved !== undefined);
         assert.equal(saved.note, 'Ops note');
         assert.equal(saved.pageUrl, 'https://docs.example.com/guide');
@@ -2746,7 +2806,10 @@ const scenarios: FirefoxScenario[] = [
           text: 'Draft that should be discarded on cancel.',
         };
         const draftKey = await readFirefoxScopedKey(session.driver, PENDING_DRAFT_KEY);
-        const memoriesKey = await readFirefoxScopedKey(session.driver, AGENT_MEMORIES_KEY);
+        const memoriesIndexKey = await readFirefoxScopedKey(
+          session.driver,
+          AGENT_MEMORIES_INDEX_KEY
+        );
         await seedFirefoxStorage(session.driver, draftKey, draft);
         await waitForText(session.driver, draft.text);
         await clickButtonByText(session.driver, 'Cancel');
@@ -2755,8 +2818,8 @@ const scenarios: FirefoxScenario[] = [
         await waitUntil(
           session.driver,
           async () => {
-            const stored = await readFirefoxStorage(session.driver, [memoriesKey, draftKey]);
-            return stored[draftKey] === undefined && stored[memoriesKey] === undefined;
+            const stored = await readFirefoxStorage(session.driver, [memoriesIndexKey, draftKey]);
+            return stored[draftKey] === undefined && stored[memoriesIndexKey] === undefined;
           },
           'Timed out waiting for draft discard'
         );
@@ -2793,8 +2856,7 @@ const scenarios: FirefoxScenario[] = [
               text: 'Beta memory unique preview text',
             }),
           ];
-          const memoriesKey = await readFirefoxScopedKey(session.driver, AGENT_MEMORIES_KEY);
-          await seedFirefoxStorage(session.driver, memoriesKey, memories);
+          await seedFirefoxMemories(session.driver, memories);
           await openFirefoxSettings(session.driver);
           await waitForText(session.driver, memoryListPreview('Alpha memory unique preview text'));
           await waitForText(session.driver, memoryListPreview('Beta memory unique preview text'));
@@ -2814,7 +2876,7 @@ const scenarios: FirefoxScenario[] = [
           assert.match(firstUserContent, /Alpha memory unique preview text/u);
           assert.match(firstUserContent, /Beta memory unique preview text/u);
 
-          await seedFirefoxStorage(session.driver, memoriesKey, []);
+          await seedFirefoxMemories(session.driver, []);
           await openFirefoxSettings(session.driver);
           await waitForText(session.driver, EMPTY_MEMORIES_MESSAGE);
           await closeFirefoxSettings(session.driver);
@@ -2880,8 +2942,7 @@ const scenarios: FirefoxScenario[] = [
               text: 'UniqueCherry memory full body about pies.',
             }),
           ];
-          const memoriesKey = await readFirefoxScopedKey(session.driver, AGENT_MEMORIES_KEY);
-          await seedFirefoxStorage(session.driver, memoriesKey, memories);
+          await seedFirefoxMemories(session.driver, memories);
           await openFirefoxSettings(session.driver);
           await waitForText(
             session.driver,
@@ -2935,8 +2996,7 @@ const scenarios: FirefoxScenario[] = [
             text: 'ListBeta unique settings preview',
           }),
         ];
-        const memoriesKey = await readFirefoxScopedKey(session.driver, AGENT_MEMORIES_KEY);
-        await seedFirefoxStorage(session.driver, memoriesKey, memories);
+        await seedFirefoxMemories(session.driver, memories);
         await openFirefoxSettings(session.driver);
         const alphaPreview = memoryListPreview('ListAlpha unique settings preview');
         const betaPreview = memoryListPreview('ListBeta unique settings preview');

@@ -618,6 +618,28 @@ describe('createWorktreeChat request validation and authorization', () => {
     });
   });
 
+  it('falls back to a hint-only child registry write when verified recording is rejected', async () => {
+    const authority = {
+      version: 1 as const,
+      ownerId: USER_ID,
+      parentSessionId: SOURCE_WORKSPACE_ID,
+      organizationId: null,
+      authorizationId: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+      expiresAt: Math.floor(Date.now() / 1000) + 3600,
+    };
+    const { caller, input, workspaceStub } = fixture({ cloudAgentAuthority: authority });
+    workspaceStub.recordChild
+      .mockRejectedValueOnce(new Error('Cloud Agent parent authority denied'))
+      .mockResolvedValue({ success: true });
+
+    await expect(caller.createWorktreeChat(input)).resolves.toMatchObject({
+      worktreeId: WORKTREE_ID,
+    });
+    expect(workspaceStub.recordChild).toHaveBeenCalledTimes(2);
+    expect(workspaceStub.recordChild.mock.calls[0]?.[0]).toMatchObject({ authority });
+    expect(workspaceStub.recordChild.mock.calls[1]?.[0]).not.toHaveProperty('authority');
+  });
+
   it('creates a worktree chat for an owned source without an internal API key', async () => {
     const { caller, context, input, destinationStub } = fixture();
 

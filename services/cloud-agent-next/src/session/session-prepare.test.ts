@@ -4944,6 +4944,34 @@ describe('createSessionWithLedger admission ladder', () => {
     );
   });
 
+  it('falls back to a hint-only child registry write when verified recording is rejected', async () => {
+    const recordChild = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('Cloud Agent parent authority denied'))
+      .mockResolvedValue({ success: true });
+    const doStub = makeDoStub({ recordChild });
+    const ctx = modernContext(scopedChildContext(makeContext(doStub)));
+    const expectedWorktreeId = `worktree_${SANDBOX_SESSION_ID.slice('workspace_'.length)}`;
+
+    await expect(runCreate(ctx, scopedChildRequest())).resolves.toEqual({
+      cloudAgentSessionId: SANDBOX_SESSION_ID,
+      kiloSessionId: KILO_SESSION_ID,
+      worktreeId: expectedWorktreeId,
+    });
+    expect(recordChild).toHaveBeenCalledTimes(2);
+    expect(recordChild.mock.calls[0]?.[0]).toMatchObject({
+      cloudAgentSessionId: SANDBOX_SESSION_ID,
+      initialMessageId: INITIAL_MESSAGE_ID,
+      worktreeId: expectedWorktreeId,
+      authority: ctx.cloudAgentAuthority,
+    });
+    expect(recordChild.mock.calls[1]?.[0]).toEqual({
+      cloudAgentSessionId: SANDBOX_SESSION_ID,
+      initialMessageId: INITIAL_MESSAGE_ID,
+      worktreeId: expectedWorktreeId,
+    });
+  });
+
   it('replays an authenticated scoped child with its recorded worktree', async () => {
     const input = scopedChildRequest();
     const expectedWorktreeId = `worktree_${SANDBOX_SESSION_ID.slice('workspace_'.length)}`;

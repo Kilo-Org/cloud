@@ -1933,13 +1933,27 @@ const createWorktreeChatHandler = cloudAgentManagedProcedure
         sameOrganizationId(source.ownership.organizationId, authority.organizationId)
           ? authority
           : undefined;
+      const stub = getWorkspaceStub(ctx.env, ctx.userId, authority.parentSessionId);
+      const hint = {
+        cloudAgentSessionId: result.cloudAgentSessionId,
+        worktreeId: result.worktreeId,
+      };
       try {
-        await getWorkspaceStub(ctx.env, ctx.userId, authority.parentSessionId).recordChild({
-          cloudAgentSessionId: result.cloudAgentSessionId,
-          worktreeId: result.worktreeId,
+        await stub.recordChild({
+          ...hint,
           ...(verifiedAuthority === undefined ? {} : { authority: verifiedAuthority }),
         });
       } catch {
+        if (verifiedAuthority !== undefined) {
+          // A rejected verified write must still leave a discovery hint; the
+          // verification retry can repair it later.
+          try {
+            await stub.recordChild(hint);
+            return result;
+          } catch {
+            // fall through to the diagnostic
+          }
+        }
         logControlDiagnostic(
           'worktree_chat_child_registry_write_failed',
           { cloudAgentSessionId: result.cloudAgentSessionId, worktreeId: result.worktreeId },

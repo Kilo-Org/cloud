@@ -983,14 +983,26 @@ async function recordParentChildSession(
     (child.initialMessageId !== undefined || child.worktreeId !== undefined)
       ? verifiedChildAuthority(input, ctx)
       : undefined;
+  const hint = {
+    cloudAgentSessionId: child.cloudAgentSessionId,
+    ...(child.initialMessageId === undefined ? {} : { initialMessageId: child.initialMessageId }),
+    ...(child.worktreeId === undefined ? {} : { worktreeId: child.worktreeId }),
+  };
+  const stub = getWorkspaceStub(ctx.env, ctx.userId, parentSessionId);
   try {
-    await getWorkspaceStub(ctx.env, ctx.userId, parentSessionId).recordChild({
-      cloudAgentSessionId: child.cloudAgentSessionId,
-      ...(child.initialMessageId === undefined ? {} : { initialMessageId: child.initialMessageId }),
-      ...(child.worktreeId === undefined ? {} : { worktreeId: child.worktreeId }),
-      ...(authority === undefined ? {} : { authority }),
-    });
+    await stub.recordChild({ ...hint, ...(authority === undefined ? {} : { authority }) });
   } catch (error) {
+    let failure = error;
+    if (authority !== undefined) {
+      // A rejected verified write must still leave a discovery hint; the
+      // verification retry can repair it later.
+      try {
+        await stub.recordChild(hint);
+        return;
+      } catch (hintError) {
+        failure = hintError;
+      }
+    }
     logger
       .withFields({
         parentCloudAgentSessionId: parentSessionId,
@@ -999,7 +1011,7 @@ async function recordParentChildSession(
           ? {}
           : { initialMessageId: child.initialMessageId }),
         ...(child.worktreeId === undefined ? {} : { worktreeId: child.worktreeId }),
-        error: error instanceof Error ? error.message : String(error),
+        error: failure instanceof Error ? failure.message : String(failure),
       })
       .warn('Failed to record Cloud Agent child session registry hint');
   }

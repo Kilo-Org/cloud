@@ -233,6 +233,51 @@ describe('session creation preflight', () => {
     expect(assertOrganizationAutomationAdmittedMock).not.toHaveBeenCalled();
   });
 
+  it('skips membership for a matching verified organization while keeping other gates', async () => {
+    const creation = request({
+      options: { kilocodeOrganizationId: 'org-1', createdOnPlatform: 'cloud-agent-web' },
+    });
+
+    await preflightSessionCreation(
+      creation,
+      { ...context, internalServiceWorkload: 'kilo-code-review-worker' },
+      'prepareSession',
+      undefined,
+      { verifiedOrganizationId: 'ORG-1' }
+    );
+
+    expect(assertOrganizationMembershipMock).not.toHaveBeenCalled();
+    expect(assertOrganizationAutomationAdmittedMock).toHaveBeenCalledWith(
+      expect.objectContaining({ organizationId: 'org-1', procedure: 'prepareSession' })
+    );
+    expect(assertRepositoryAccessMock).toHaveBeenCalled();
+  });
+
+  it('rechecks membership when verifiedOrganizationId is omitted or differs', async () => {
+    const creation = request({
+      options: { kilocodeOrganizationId: 'org-1', createdOnPlatform: 'cloud-agent-web' },
+    });
+
+    await preflightSessionCreation(creation, context, 'prepareSession');
+    await preflightSessionCreation(creation, context, 'prepareSession', undefined, {
+      verifiedOrganizationId: 'org-2',
+    });
+
+    expect(assertOrganizationMembershipMock).toHaveBeenCalledTimes(2);
+    expect(assertOrganizationMembershipMock).toHaveBeenNthCalledWith(
+      1,
+      db,
+      context.userId,
+      'org-1'
+    );
+    expect(assertOrganizationMembershipMock).toHaveBeenNthCalledWith(
+      2,
+      db,
+      context.userId,
+      'org-1'
+    );
+  });
+
   it('stops an automation create before registration when the organization is access-blocked', async () => {
     const creation = request({ options: { kilocodeOrganizationId: 'org-1' } });
     assertOrganizationAutomationAdmittedMock.mockRejectedValueOnce(

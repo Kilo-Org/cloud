@@ -364,6 +364,7 @@ async function resolveContinuationPlan(args: {
   ctx: TRPCContext;
   input: ContinuationInput;
   organizationId: string | null;
+  verifiedOrganizationId?: string | undefined;
   sources: { sourceKiloSessionId: string; title: string }[];
 }): Promise<ContinuationPlan> {
   const firstSession = args.input.sessions[0];
@@ -387,7 +388,11 @@ async function resolveContinuationPlan(args: {
     args.ctx,
     'continueHostedWorkspace',
     undefined,
-    { includeWebDefaults: true, continuationModeResolution: true }
+    {
+      includeWebDefaults: true,
+      continuationModeResolution: true,
+      verifiedOrganizationId: args.verifiedOrganizationId,
+    }
   );
   const resolvedProfile = request.profile?.resolved ?? {};
   const sources = args.input.sessions.map((session, index) => {
@@ -588,6 +593,7 @@ async function runContinuationEffects(args: {
   input: ContinuationInput;
   plan: ContinuationPlan;
   organizationId: string | null;
+  verifiedOrganizationId?: string | undefined;
   rowId: string;
   startedAt: number;
   replayed: boolean;
@@ -616,6 +622,9 @@ async function runContinuationEffects(args: {
         hostedTenant: ctx.hostedTenant,
         legacyTokenOrganizationId: ctx.legacyTokenOrganizationId,
         utsSessionReaderOrganizationId: ctx.utsSessionReaderOrganizationId,
+        ...(args.verifiedOrganizationId === undefined
+          ? {}
+          : { verifiedOrganizationId: args.verifiedOrganizationId }),
       },
       {
         billingOrigin: 'agent-manager',
@@ -671,7 +680,11 @@ async function runContinuationEffects(args: {
     if (!firstStep) throw continuationError('continuation_incomplete', true);
     let workspaceSource: Awaited<ReturnType<typeof loadWorkspaceSource>>;
     try {
-      workspaceSource = await loadWorkspaceSource(db, ctx, workspaceId, organizationId);
+      workspaceSource = await loadWorkspaceSource(db, ctx, workspaceId, organizationId, {
+        ...(args.verifiedOrganizationId === undefined
+          ? {}
+          : { verifiedOrganizationId: args.verifiedOrganizationId }),
+      });
     } catch (error) {
       throw await classifyChildFailure({
         db,
@@ -766,10 +779,14 @@ async function replayCompletedParent(args: {
   ctx: TRPCContext;
   input: ContinuationInput;
   row: OperationLedgerRow;
+  verifiedOrganizationId?: string | undefined;
 }): Promise<ContinuationOutput> {
   const { db, ctx, input, row } = args;
   assertHostedTenant(effectiveHostedTenant(ctx), row.organization_id);
-  if (row.organization_id) {
+  if (
+    row.organization_id &&
+    !sameOrganizationId(args.verifiedOrganizationId, row.organization_id)
+  ) {
     await assertOrganizationMembership(db, ctx.userId, row.organization_id);
   }
   if (row.status !== 'completed') throw continuationError('session_creation_failed', false);
@@ -820,6 +837,7 @@ const continueHostedWorkspaceHandler = protectedProcedure
     const { organizationId, sources } = await loadContinuationSources(db, ctx.userId, input);
     assertHostedTenant(effectiveHostedTenant(ctx), organizationId);
     if (organizationId) await assertOrganizationMembership(db, ctx.userId, organizationId);
+    const verifiedOrganizationId = organizationId ?? undefined;
     const digest = await continuationRequestDigest(input, organizationId);
 
     if (existing) {
@@ -846,7 +864,13 @@ const continueHostedWorkspaceHandler = protectedProcedure
         : continuationError('balance_unavailable', true);
     }
 
-    const plan = await resolveContinuationPlan({ ctx, input, organizationId, sources });
+    const plan = await resolveContinuationPlan({
+      ctx,
+      input,
+      organizationId,
+      verifiedOrganizationId,
+      sources,
+    });
     const admission = await admitOperation(db, {
       userId: ctx.userId,
       orgId: organizationId,
@@ -862,7 +886,13 @@ const continueHostedWorkspaceHandler = protectedProcedure
       throw continuationError(conflicts.OPERATION_KEY_REUSE_MISMATCH_MESSAGE, false);
     }
     if (admission.admission === 'duplicate_settled') {
-      return replayCompletedParent({ db, ctx, input, row: admission.row });
+      return replayCompletedParent({
+        db,
+        ctx,
+        input,
+        row: admission.row,
+        verifiedOrganizationId,
+      });
     }
     if (
       admission.admission === 'duplicate_in_flight' ||
@@ -889,6 +919,7 @@ const continueHostedWorkspaceHandler = protectedProcedure
       input,
       plan,
       organizationId,
+      verifiedOrganizationId,
       rowId: admission.row.id,
       startedAt,
       replayed: admission.admission !== 'admitted',

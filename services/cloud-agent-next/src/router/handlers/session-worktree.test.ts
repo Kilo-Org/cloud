@@ -27,6 +27,7 @@ import {
   continuedSiblingIntentFingerprint,
   createContinuedWorkspaceSibling,
   createSessionWorktreeHandlers,
+  loadWorkspaceSource,
   runSiblingCreate,
   type SiblingCreateRun,
   type WorktreeSource,
@@ -2471,5 +2472,58 @@ describe('runSiblingCreate clone registration rollback', () => {
       kiloUserId: USER_ID,
       onlyIfEmpty: true,
     });
+  });
+});
+
+describe('loadWorkspaceSource organization membership reuse', () => {
+  function lookupDb() {
+    const limit = vi.fn(async () => []);
+    const select = vi.fn(() => ({
+      from: vi.fn(() => ({
+        where: vi.fn(() => ({ limit })),
+      })),
+    }));
+    return { select } as unknown as WorkerDb;
+  }
+
+  const ctx = {
+    env: {},
+    userId: USER_ID,
+    authToken: 'token',
+  } as unknown as TRPCContext;
+  const workspaceId = WORKTREE_ID as Parameters<typeof loadWorkspaceSource>[2];
+
+  it('skips membership when verifiedOrganizationId matches the workspace organization', async () => {
+    const db = lookupDb();
+    await expect(
+      loadWorkspaceSource(db, ctx, workspaceId, ORGANIZATION_ID, {
+        verifiedOrganizationId: ORGANIZATION_ID.toUpperCase(),
+      })
+    ).rejects.toThrow();
+    expect(assertOrganizationMembershipMock).not.toHaveBeenCalled();
+  });
+
+  it('rechecks membership when verifiedOrganizationId is omitted or differs', async () => {
+    const db = lookupDb();
+    await expect(loadWorkspaceSource(db, ctx, workspaceId, ORGANIZATION_ID)).rejects.toThrow();
+    await expect(
+      loadWorkspaceSource(db, ctx, workspaceId, ORGANIZATION_ID, {
+        verifiedOrganizationId: OTHER_ORGANIZATION_ID,
+      })
+    ).rejects.toThrow();
+
+    expect(assertOrganizationMembershipMock).toHaveBeenCalledTimes(2);
+    expect(assertOrganizationMembershipMock).toHaveBeenNthCalledWith(
+      1,
+      db,
+      USER_ID,
+      ORGANIZATION_ID
+    );
+    expect(assertOrganizationMembershipMock).toHaveBeenNthCalledWith(
+      2,
+      db,
+      USER_ID,
+      ORGANIZATION_ID
+    );
   });
 });

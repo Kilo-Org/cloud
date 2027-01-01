@@ -471,6 +471,21 @@ describe('continueHostedWorkspace fresh success', () => {
       expect.anything(),
       expect.objectContaining({ status: 'completed' })
     );
+    expect(mocks.assertOrganizationMembership).toHaveBeenCalledTimes(1);
+    expect(mocks.assertOrganizationMembership).toHaveBeenCalledWith(
+      expect.anything(),
+      'usr_test',
+      ORG_ID
+    );
+    expect(mocks.preflightSessionCreation.mock.calls[0]?.[4]).toMatchObject({
+      verifiedOrganizationId: ORG_ID,
+    });
+    expect(mocks.createSessionWithLedger.mock.calls[0]?.[1]).toMatchObject({
+      verifiedOrganizationId: ORG_ID,
+    });
+    expect(mocks.loadWorkspaceSource.mock.calls[0]?.[4]).toMatchObject({
+      verifiedOrganizationId: ORG_ID,
+    });
   });
 
   it('reuses the workspace source once and creates multiple siblings concurrently in order', async () => {
@@ -528,7 +543,8 @@ describe('continueHostedWorkspace fresh success', () => {
       expect.anything(),
       expect.anything(),
       WORKTREE_A,
-      ORG_ID
+      ORG_ID,
+      { verifiedOrganizationId: ORG_ID }
     );
     expect(mocks.createContinuedWorkspaceSibling).toHaveBeenCalledTimes(2);
     for (const call of mocks.createContinuedWorkspaceSibling.mock.calls) {
@@ -759,6 +775,12 @@ describe('continueHostedWorkspace retry and replay', () => {
     expect(mocks.createContinuedWorkspaceSibling).not.toHaveBeenCalled();
     expect(mocks.getSandboxSessionStub).not.toHaveBeenCalled();
     expect(mocks.assertRepositoryAccessBeforeSessionCreation).toHaveBeenCalled();
+    expect(mocks.assertOrganizationMembership).toHaveBeenCalledTimes(1);
+    expect(mocks.assertOrganizationMembership).toHaveBeenCalledWith(
+      expect.anything(),
+      'usr_test',
+      ORG_ID
+    );
   });
 
   it('reconstructs a recorded modeFallback without reading destination metadata', async () => {
@@ -813,6 +835,63 @@ describe('continueHostedWorkspace retry and replay', () => {
       modeFallback: true,
     });
     expect(mocks.createSessionWithLedger).not.toHaveBeenCalled();
+  });
+
+  it('verifies organization membership once when a settled duplicate replays', async () => {
+    const digest = await continuationRequestDigest(
+      ContinueHostedWorkspaceInput.parse(INPUT),
+      ORG_ID
+    );
+    mocks.admitOperation.mockResolvedValue({
+      admission: 'duplicate_settled',
+      row: {
+        ...(await completedRow()),
+        canonical_result: {
+          ...(await completedRow()).canonical_result,
+          continuationDigest: digest,
+        },
+      },
+    });
+
+    const result = await caller().continueHostedWorkspace(INPUT);
+
+    expect(result.replayed).toBe(true);
+    expect(mocks.assertOrganizationMembership).toHaveBeenCalledTimes(1);
+    expect(mocks.assertOrganizationMembership).toHaveBeenCalledWith(
+      expect.anything(),
+      'usr_test',
+      ORG_ID
+    );
+  });
+
+  it('rechecks membership when a settled duplicate row belongs to another organization', async () => {
+    const otherOrganizationId = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+    const digest = await continuationRequestDigest(
+      ContinueHostedWorkspaceInput.parse(INPUT),
+      otherOrganizationId
+    );
+    const settled = await completedRow();
+    mocks.admitOperation.mockResolvedValue({
+      admission: 'duplicate_settled',
+      row: {
+        ...settled,
+        organization_id: otherOrganizationId,
+        canonical_result: {
+          ...settled.canonical_result,
+          continuationDigest: digest,
+        },
+      },
+    });
+
+    const result = await caller().continueHostedWorkspace(INPUT);
+
+    expect(result.replayed).toBe(true);
+    expect(mocks.assertOrganizationMembership).toHaveBeenCalledTimes(2);
+    expect(mocks.assertOrganizationMembership).toHaveBeenLastCalledWith(
+      expect.anything(),
+      'usr_test',
+      otherOrganizationId
+    );
   });
 });
 

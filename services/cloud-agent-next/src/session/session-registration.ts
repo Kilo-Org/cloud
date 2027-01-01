@@ -316,6 +316,8 @@ export type SessionRegistrationContext = {
   utsSessionReaderOrganizationId?: string;
   /** The STS workload that admitted the internal call, when one did. */
   internalServiceWorkload?: string;
+  /** Request-scoped membership already verified by the calling operation. */
+  verifiedOrganizationId?: string;
 };
 
 export type SessionRegistrationResult = {
@@ -1240,7 +1242,9 @@ async function assertSandboxAllocationMembership(
   if (input.runtime?.sandboxAllocation === undefined) return;
   const orgId = input.options?.kilocodeOrganizationId;
   if (!orgId) return;
-  await assertOrganizationMembership(getPgDb(ctx.env), ctx.userId, orgId);
+  if (!sameOrganizationId(ctx.verifiedOrganizationId, orgId)) {
+    await assertOrganizationMembership(getPgDb(ctx.env), ctx.userId, orgId);
+  }
 }
 
 function sandboxSmallReplacementForSession(

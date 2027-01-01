@@ -219,13 +219,15 @@ export const FEED_LISTS_MAX_TOTAL_BYTES = WORKERS_RPC_MESSAGE_LIMIT_BYTES - BATC
 
 /**
  * What one feed object answers through `FeedReads`: its current head with the list hash it
- * covers and its signing time (NumericDate seconds); `unavailable` while the object holds no
- * fresh backfill (it never signs a list it cannot vouch for) or its call failed; `misconfigured`
- * when the object refused to load under its name or jurisdiction; `refused` when the binding's
- * `props.caller` is not the feed Worker's own environment. The `ok` answer carries the list text
- * itself only when the caller asked for it (`FeedHeadOptions`): an older feed Worker never
- * asks, so an older mint Worker never sends a field its strict schema would refuse, and a newer
- * caller against an older mint Worker simply gets no `list` and reads the list separately.
+ * covers and the start time of its last good backfill in whole seconds (the head's `iat`, not
+ * the signing time); `unavailable` while the object holds no fresh backfill (it never signs a
+ * list it cannot vouch for) or its call failed; `misconfigured` when the object refused to load
+ * under its name or jurisdiction; `refused` when the binding's `props.caller` is not the feed
+ * Worker's own environment. The `ok` answer carries the list text itself only when the caller
+ * asked for it (`FeedHeadOptions`): older feed Workers never ask for the inline `list`, so a
+ * newer mint Worker sends it only when requested and an older caller's strict schema never sees
+ * the field; a newer caller against an older mint Worker gets no `list` and reads the list
+ * separately.
  */
 export const FeedReadsHeadSchema = z.discriminatedUnion('status', [
   z.strictObject({

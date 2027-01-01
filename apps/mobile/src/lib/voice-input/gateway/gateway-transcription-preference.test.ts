@@ -1,14 +1,8 @@
-import * as SecureStore from 'expo-secure-store';
 import type * as gatewayTranscriptionPreference from './gateway-transcription-preference';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const store = vi.hoisted(() => new Map<string, string>());
-const { captureException, toastError } = vi.hoisted(() => ({
-  captureException: vi.fn(),
-  toastError: vi.fn(),
-}));
-
-vi.mock('expo-secure-store', () => ({
+const secureStoreMock = vi.hoisted(() => ({
   getItemAsync: vi.fn(async (key: string) => {
     await Promise.resolve();
     return store.get(key) ?? null;
@@ -22,6 +16,12 @@ vi.mock('expo-secure-store', () => ({
     store.delete(key);
   }),
 }));
+const { captureException, toastError } = vi.hoisted(() => ({
+  captureException: vi.fn(),
+  toastError: vi.fn(),
+}));
+
+vi.mock('expo-secure-store', () => secureStoreMock);
 vi.mock('@sentry/react-native', () => ({ captureException }));
 vi.mock('@/lib/a11y/announcing-toast', () => ({ announcingToast: { error: toastError } }));
 
@@ -102,7 +102,7 @@ describe('gateway transcription enabled preference', () => {
     await flushPreferences();
     const listener = vi.fn<() => void>();
     const unsubscribe = mod.subscribeToGatewayTranscriptionEnabled(listener);
-    vi.mocked(SecureStore.setItemAsync).mockRejectedValueOnce(new Error('disk full'));
+    secureStoreMock.setItemAsync.mockRejectedValueOnce(new Error('disk full'));
 
     mod.setGatewayTranscriptionEnabled(false);
 

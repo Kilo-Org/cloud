@@ -104,7 +104,7 @@ export function buildWorkspaceSandboxBillingInput(input: {
   };
 }
 export type SandboxBillingAdmissionResult =
-  | { success: true; billingGeneration?: string }
+  | { success: true; billingGeneration?: string; billingAdmissionClaim?: string }
   | {
       success: false;
       code:

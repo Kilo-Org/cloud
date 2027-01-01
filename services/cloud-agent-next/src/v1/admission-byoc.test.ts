@@ -7,6 +7,10 @@ import type * as AwsResolverModule from '../byoc/aws-credential-resolver.js';
 import type { WorkspaceSpecRecord } from '../control-plane/sandbox/workspace-spec.js';
 import type { Env } from '../types.js';
 import { ByocAwsProviderError } from '../byoc/aws-errors.js';
+import {
+  assertContainerAccountAvailable,
+  createAccountAdmissionContext,
+} from '../container-account-admission.js';
 import { fetchAwsByocConnection } from '../byoc/aws-credential-resolver.js';
 import { logger } from '../logger.js';
 import {
@@ -792,6 +796,70 @@ describe('BYOC entitlement lookup diagnostics', () => {
     } finally {
       withFields.mockRestore();
     }
+  });
+
+  it('shares one fresh account read for an exact personal actor and payer', async () => {
+    const read = vi.fn(async () => ({ blocked: false }));
+    const context = createAccountAdmissionContext(env, read);
+    const getBillingPolicy = vi.fn().mockResolvedValue({ policy: 'charged', admitted: true });
+    const billing = {
+      subject: { type: 'user' as const, id: 'user-shared' },
+      actor: { type: 'user' as const, id: 'user-shared' },
+    };
+    const [, admission] = await Promise.all([
+      assertContainerAccountAvailable(env, billing, {
+        accountAdmission: context,
+        coveredPersonalUserId: 'user-shared',
+      }),
+      admitWorkspaceCompute({
+        env: { ...env, CONTAINER_USAGE_METER: { getBillingPolicy } } as unknown as Env,
+        owner: { userId: 'user-shared', orgId: null },
+        providerBinding: { kind: 'cloudflare-containers' },
+        allocation: 'cloudflare-containers-standard-3',
+        accountAdmission: context,
+      }),
+    ]);
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(admission).toMatchObject({ ok: true });
+  });
+
+  it('keeps missing-user denial and concurrency-disabled behavior with a shared context', async () => {
+    const read = vi.fn(async () => undefined);
+    const context = createAccountAdmissionContext(env, read);
+    const billing = {
+      subject: { type: 'user' as const, id: 'user-missing' },
+      actor: { type: 'user' as const, id: 'user-missing' },
+    };
+    await expect(
+      admitWorkspaceCompute({
+        env,
+        owner: { userId: 'user-missing', orgId: null },
+        providerBinding: { kind: 'cloudflare-containers' },
+        allocation: 'cloudflare-containers-standard-3',
+        accountAdmission: context,
+      })
+    ).resolves.toEqual({ ok: false, reason: 'account_blocked' });
+    await expect(
+      assertContainerAccountAvailable(env, billing, {
+        accountAdmission: context,
+        coveredPersonalUserId: 'user-missing',
+      })
+    ).resolves.toBeUndefined();
+    expect(read).toHaveBeenCalledTimes(1);
+
+    const disabledRead = vi.fn();
+    const disabled = createAccountAdmissionContext(env, disabledRead);
+    await expect(
+      assertContainerAccountAvailable(
+        {
+          ...env,
+          CLOUD_AGENT_CONTAINER_CONCURRENCY_DISABLED: 'true',
+        } as unknown as Env,
+        billing,
+        { accountAdmission: disabled, coveredPersonalUserId: 'user-missing' }
+      )
+    ).resolves.toBeUndefined();
+    expect(disabledRead).not.toHaveBeenCalled();
   });
 
   it('does not log an absent BYOC connection as a lookup failure', async () => {

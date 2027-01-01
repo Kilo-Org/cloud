@@ -223,6 +223,26 @@ describe('workspaceComputeAdmission recorded admission', () => {
     expect(h.getBillingProjection).not.toHaveBeenCalled();
   });
 
+  it('forwards the attempt account read to fresh admission', async () => {
+    const h = harness({ currentGeneration: 'gen-1' });
+    h.lease.admit.mockResolvedValue({
+      ok: true,
+      freshAdmission: { policy: 'charged', admitted: true },
+    });
+    const accountAdmission = { read: vi.fn() };
+    await expect(
+      workspaceComputeAdmission(
+        h.platform as never,
+        {} as never,
+        h.owners as never,
+        'alloc-1',
+        undefined,
+        accountAdmission
+      )
+    ).resolves.toMatchObject({ ok: true });
+    expect(h.lease.admit).toHaveBeenCalledWith(expect.objectContaining({ accountAdmission }));
+  });
+
   it('does not reuse an admission recorded for another allocation and records only a confirmed generation', async () => {
     const h = harness({
       recorded: {

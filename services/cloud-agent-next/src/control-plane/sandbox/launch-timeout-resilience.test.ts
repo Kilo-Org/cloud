@@ -14,6 +14,7 @@ import { initialAllocationState, type AllocationState } from './allocation.js';
 import migrations from './drizzle/migrations.js';
 import { createLaunchState, ensureCompute, runCreate } from './launch.js';
 import type { StoredProviderPin } from './provider-adapters.js';
+import { dispatchProviderPin } from './provider-pin.js';
 import { BILLING_PROJECTION_TIMEOUT_MS, createProviderRuntime } from './provider-runtime.js';
 import { runDeliver } from './route-prepare.js';
 import { createSessionPeers } from './session-peers.js';
@@ -22,11 +23,13 @@ import {
   previewWorkspaceComputeAdmission,
   workspaceComputeAdmission,
 } from './workspace-lease.js';
-import { adoptWorkspaceSpec } from './workspace-spec.js';
+import { adoptWorkspaceSpec, beginWorkspacePrepare } from './workspace-spec.js';
 
 const diagnosticsLog = vi.hoisted(() => vi.fn());
 const downloadedStartupMock = vi.hoisted(() =>
-  vi.fn(async () => ({ argv: [] as readonly string[] }))
+  vi.fn(async (_input: Parameters<typeof DownloadedStartupModule.downloadedStartup>[0]) => ({
+    argv: [] as readonly string[],
+  }))
 );
 
 vi.mock('../../sandbox-control/diagnostics.js', async importOriginal => ({
@@ -1102,6 +1105,116 @@ describe('sandbox serial queue and launch window resilience', () => {
     }
   });
 
+  it('maps an account read outage during create admission to billing_unavailable', async () => {
+    const f = await sqliteFixture();
+    seedWorkspace(f.db);
+    const enqueue = serialQueue();
+    const create = vi.fn(async () => ({ providerRef: 'provider-ref-1' }));
+    const adapter = { create } as unknown as ProviderAdapter;
+    const pin: StoredProviderPin = {
+      provider: 'cloudflare-containers',
+      allocationName: SANDBOX_ID,
+      configuration: { provider: 'cloudflare-containers' },
+      billing: {
+        sandboxId: SANDBOX_ID,
+        subject: { type: 'user', id: 'user-1' },
+        actor: { type: 'user', id: 'user-1' },
+        workspaceId: WORKSPACE_ID,
+        metadata: { origin: 'sandbox-v1' },
+      },
+      containment: null,
+    };
+    const creating: AllocationState = {
+      ...initialAllocationState(),
+      kind: 'creating',
+      allocationId: ALLOCATION_ID,
+      createDeadlineAt: Date.now() + 60_000,
+      createAttempt: 1,
+    };
+    const failCreation = vi.fn(async () => {});
+    const dispatch = vi.fn(async () => creating);
+    const owners = {
+      allocation: { read: vi.fn(async () => creating) },
+      launch: createLaunchState(),
+      lease: {
+        readBillingAdmission: vi.fn(() => undefined),
+        recordBillingAdmission: vi.fn(),
+        admit: vi.fn(
+          async (input: { accountAdmission?: { read(userId: string): Promise<unknown> } }) => {
+            try {
+              await input.accountAdmission?.read('user-1');
+            } catch {
+              // The shared account read records the failed user for refusal mapping.
+            }
+            return {
+              ok: false as const,
+              reason: 'account_check_unavailable',
+              retryable: true as const,
+            };
+          }
+        ),
+      },
+      provider: {
+        pin: () => pin,
+        adapter: () => adapter,
+        harness: async () => 'kilo2',
+        containment: () => ({}),
+        setHarness: (harness: string) => ({ runtime_harness: harness }),
+        allocationName: () => SANDBOX_ID,
+        stopRef: vi.fn(),
+        kind: () => 'cloudflare-containers',
+        leaseMs: () => 60_000,
+        durable: () => false,
+        build: vi.fn(),
+        bind: vi.fn(),
+      },
+      wrapper: {
+        expect: (hash: string) => ({ credential_hash: hash }),
+        expected: async () => undefined,
+      },
+      prepare: { authorizes: () => false, dispatching: () => false },
+      teardown: { retained: () => undefined, releaseStarted: () => false },
+      routes: {
+        context: () => ({}),
+        sendPrepare: vi.fn(),
+        failCreation,
+        failCreationNow: vi.fn(async () => {}),
+      },
+      stop: {
+        inFlight: () => false,
+        factoryGrantDenied: () => false,
+        read: async () => ({}),
+      },
+      workspace: { networkSecretGrants: () => [] },
+      pending: {},
+      snapshots: {},
+    } as never;
+    const platform = {
+      sandboxId: SANDBOX_ID,
+      env: () => ({
+        WORKER_URL: 'https://worker.example.test',
+        RUNTIME_RELEASE_DESCRIPTOR_KILO2: 'descriptor',
+        RUNTIME_STARTUP_MODE: 'downloaded',
+        NATIVE_RUNTIME_IMAGE: 'runtime-free',
+        NEXTAUTH_SECRET: 'fixture-value',
+      }),
+      timers: () => CONTROL_PLANE_TIMERS.sandbox,
+      waitUntil: vi.fn(),
+      enqueue,
+      dispatch,
+      reschedule: vi.fn(async () => {}),
+      armBy: vi.fn(async () => {}),
+    } as never;
+
+    await expect(
+      settleWithin(runCreate(platform, f.storage, f.db as never, owners, ALLOCATION_ID), 1_000)
+    ).resolves.toBeUndefined();
+    expect(create).not.toHaveBeenCalled();
+    expect(failCreation).toHaveBeenCalledWith(ALLOCATION_ID, false, 'billing_unavailable');
+    expect(dispatch).not.toHaveBeenCalled();
+    await new Promise(resolve => realSetTimeout(resolve, 300));
+  });
+
   it('releases the launch window after a stalled post-create billing projection', async () => {
     const f = await sqliteFixture();
     seedWorkspace(f.db);
@@ -1236,6 +1349,617 @@ describe('sandbox serial queue and launch window resilience', () => {
       'warn'
     );
     stalledProjection.resolve(undefined);
+  });
+});
+
+describe('ensureCompute queue split and admission handoff', () => {
+  function prepareWorkspace(f: Awaited<ReturnType<typeof sqliteFixture>>) {
+    adoptWorkspaceSpec(f.db, {
+      workspaceId: WORKSPACE_ID,
+      contract: 'sandbox_v1',
+      origin: null,
+      spec: {
+        ...workspaceSpec(),
+        placement: { sandboxKind: 'isolated' as const },
+      },
+    });
+    beginWorkspacePrepare(f.db, {
+      allocationGeneration: 'gen-1',
+      deadlineAt: Date.now() + 60_000,
+    });
+  }
+
+  function ensureOwners(options: {
+    read: () => Promise<AllocationState>;
+    admit: ReturnType<typeof vi.fn>;
+    admitStart?: () => Promise<{
+      billingGeneration?: string;
+      billingAdmissionClaim?: string;
+    } | void>;
+    settleAdmission?: ReturnType<typeof vi.fn>;
+    bind?: ReturnType<typeof vi.fn>;
+    recordBillingAdmission?: ReturnType<typeof vi.fn>;
+    factoryGrantDenied?: () => boolean;
+    inFlight?: () => boolean;
+    stopRequestCount?: () => number;
+  }) {
+    const bind = options.bind ?? vi.fn(async () => {});
+    const recordBillingAdmission = options.recordBillingAdmission ?? vi.fn();
+    return {
+      allocation: { read: vi.fn(options.read) },
+      lease: {
+        readBillingAdmission: vi.fn(() => undefined),
+        recordBillingAdmission,
+        admit: options.admit,
+      },
+      stop: {
+        factoryGrantDenied: options.factoryGrantDenied ?? (() => false),
+        inFlight: options.inFlight ?? (() => false),
+        requestCount: options.stopRequestCount ?? (() => 0),
+        read: async () => ({}),
+      },
+      prepare: {
+        authorizes: (generation: string | null) => generation === 'gen-1',
+        dispatching: () => false,
+      },
+      workspace: { networkSecretGrants: () => [] },
+      provider: {
+        adapter: () => ({}),
+        build: vi.fn(() => ({
+          admitStart: options.admitStart,
+          ...(options.settleAdmission === undefined
+            ? {}
+            : { settleAdmission: options.settleAdmission }),
+          create: vi.fn(),
+        })),
+        bind,
+      },
+      launch: createLaunchState(),
+    } as never;
+  }
+
+  function ensurePlatform(
+    enqueue: ReturnType<typeof serialQueue>,
+    dispatch: ReturnType<typeof vi.fn>,
+    waitUntil: (work: Promise<unknown>) => void = vi.fn()
+  ) {
+    return {
+      sandboxId: SANDBOX_ID,
+      env: () => ({ WORKER_URL: 'https://worker.example.test' }),
+      timers: () => CONTROL_PLANE_TIMERS.sandbox,
+      enqueue,
+      dispatch,
+      reschedule: vi.fn(async () => {}),
+      armBy: vi.fn(async () => {}),
+      waitUntil,
+    } as never;
+  }
+
+  it('releases the serial queue while the meter admission is stalled and records once on commit', async () => {
+    const f = await sqliteFixture();
+    prepareWorkspace(f);
+    const enqueue = serialQueue();
+    const meterStarted = deferred<void>();
+    const meter = deferred<{ billingGeneration: string }>();
+    const dispatch = vi.fn(async (event: { allocationId: string }) => ({
+      ...initialAllocationState(),
+      kind: 'creating' as const,
+      allocationId: event.allocationId,
+    }));
+    const bind = vi.fn(async () => {});
+    const recordBillingAdmission = vi.fn();
+    const settleAdmission = vi.fn(async () => {});
+    const admit = vi.fn(async () => ({
+      ok: true as const,
+      freshAdmission: { policy: 'charged' as const, admitted: true as const },
+    }));
+    const owners = ensureOwners({
+      read: async () => initialAllocationState(),
+      admit,
+      admitStart: () => {
+        meterStarted.resolve(undefined);
+        return meter.promise;
+      },
+      settleAdmission,
+      bind,
+      recordBillingAdmission,
+    });
+    const platform = ensurePlatform(enqueue, dispatch);
+
+    const ensure = ensureCompute(platform, f.db as never, owners, {} as never);
+    await settleWithin(meterStarted.promise, 1_000);
+    const followUp = enqueue(async () => 'alarm-processed');
+    await expect(settleWithin(followUp, 1_000)).resolves.toBe('alarm-processed');
+    expect(dispatch).not.toHaveBeenCalled();
+
+    meter.resolve({ billingGeneration: 'gen-meter-1' });
+    await expect(settleWithin(ensure, 1_000)).resolves.toBeUndefined();
+    expect(admit).toHaveBeenCalledTimes(1);
+    expect(bind).toHaveBeenCalledTimes(1);
+    expect(dispatch).toHaveBeenCalledTimes(1);
+    const allocationId = dispatch.mock.calls[0]![0].allocationId;
+    expect(recordBillingAdmission).toHaveBeenCalledWith({
+      allocationId,
+      admitted: true,
+      policy: 'charged',
+      billingGeneration: 'gen-meter-1',
+    });
+    expect(settleAdmission).not.toHaveBeenCalled();
+  });
+
+  it('settles an opened meter admission when the attempt is discarded after admitStart', async () => {
+    const f = await sqliteFixture();
+    prepareWorkspace(f);
+    const enqueue = serialQueue();
+    let current: AllocationState = initialAllocationState();
+    const dispatch = vi.fn();
+    const bind = vi.fn(async () => {});
+    const recordBillingAdmission = vi.fn();
+    const settleAdmission = vi.fn(async () => {});
+    const admit = vi.fn(async () => ({
+      ok: true as const,
+      freshAdmission: { policy: 'charged' as const, admitted: true as const },
+    }));
+    const owners = ensureOwners({
+      read: async () => current,
+      admit,
+      admitStart: async () => {
+        current = connectedState();
+        return { billingGeneration: 'gen-discarded' };
+      },
+      settleAdmission,
+      bind,
+      recordBillingAdmission,
+    });
+    const platform = ensurePlatform(enqueue, dispatch);
+
+    await expect(
+      settleWithin(ensureCompute(platform, f.db as never, owners, {} as never), 1_000)
+    ).resolves.toBeUndefined();
+    expect(settleAdmission).toHaveBeenCalledTimes(1);
+    expect(settleAdmission).toHaveBeenCalledWith('gen-discarded');
+    expect(bind).not.toHaveBeenCalled();
+    expect(recordBillingAdmission).not.toHaveBeenCalled();
+    expect(dispatch).not.toHaveBeenCalled();
+  });
+
+  it('keeps a timed-out meter settlement alive and surfaces its failure', async () => {
+    const f = await sqliteFixture();
+    prepareWorkspace(f);
+    vi.useFakeTimers();
+    try {
+      const enqueue = serialQueue();
+      const meterStarted = deferred<void>();
+      const meter = deferred<{ billingGeneration: string; billingAdmissionClaim: string }>();
+      const dispatch = vi.fn();
+      const bind = vi.fn(async () => {});
+      const settleAdmission = vi.fn(async () => {
+        throw new Error('settlement unavailable');
+      });
+      const waitUntilTasks: Promise<unknown>[] = [];
+      const owners = ensureOwners({
+        read: async () => initialAllocationState(),
+        admit: vi.fn(async () => ({
+          ok: true as const,
+          freshAdmission: { policy: 'charged' as const, admitted: true as const },
+        })),
+        admitStart: () => {
+          meterStarted.resolve(undefined);
+          return meter.promise;
+        },
+        settleAdmission,
+        bind,
+      });
+      const platform = ensurePlatform(enqueue, dispatch, work => {
+        waitUntilTasks.push(Promise.resolve(work));
+      });
+
+      const ensure = ensureCompute(platform, f.db as never, owners, {} as never);
+      const outcome = ensure.then(
+        () => undefined,
+        error => error
+      );
+      await settleWithin(meterStarted.promise, 1_000);
+      await vi.advanceTimersByTimeAsync(5_000);
+      await expect(settleWithin(outcome, 1_000)).resolves.toMatchObject({
+        refusal: { code: 'compute_admission_unavailable' },
+      });
+      expect(settleAdmission).not.toHaveBeenCalled();
+
+      meter.resolve({
+        billingGeneration: 'gen-late',
+        billingAdmissionClaim: 'claim-late',
+      });
+      await flushMicrotasks();
+      await Promise.all(waitUntilTasks);
+
+      expect(waitUntilTasks).toHaveLength(1);
+      expect(settleAdmission).toHaveBeenCalledWith('gen-late', 'claim-late');
+      expect(diagnosticsLog).toHaveBeenCalledWith(
+        'meter_admission_settlement_failed',
+        expect.objectContaining({
+          sandboxId: SANDBOX_ID,
+          billingGeneration: 'gen-late',
+          errorName: 'Error',
+        }),
+        'warn'
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('discards a late admission when the allocation state changed before commit', async () => {
+    const f = await sqliteFixture();
+    prepareWorkspace(f);
+    const enqueue = serialQueue();
+    const admissionStarted = deferred<void>();
+    const admissionGate = deferred<{
+      ok: true;
+      freshAdmission: { policy: 'charged'; admitted: true };
+    }>();
+    let current = initialAllocationState();
+    const dispatch = vi.fn();
+    const bind = vi.fn(async () => {});
+    const recordBillingAdmission = vi.fn();
+    const owners = ensureOwners({
+      read: async () => current,
+      admit: vi.fn(() => {
+        admissionStarted.resolve(undefined);
+        return admissionGate.promise;
+      }),
+      bind,
+      recordBillingAdmission,
+    });
+    const platform = ensurePlatform(enqueue, dispatch);
+
+    const ensure = ensureCompute(platform, f.db as never, owners, {} as never);
+    await settleWithin(admissionStarted.promise, 1_000);
+    current = { ...connectedState(), allocationId: '00000000-0000-4000-8000-000000000099' };
+    admissionGate.resolve({
+      ok: true,
+      freshAdmission: { policy: 'charged', admitted: true },
+    });
+
+    await expect(settleWithin(ensure, 1_000)).resolves.toBeUndefined();
+    expect(bind).not.toHaveBeenCalled();
+    expect(recordBillingAdmission).not.toHaveBeenCalled();
+    expect(dispatch).not.toHaveBeenCalled();
+  });
+
+  it('shares one admission and dispatches one allocation for concurrent ensures', async () => {
+    const f = await sqliteFixture();
+    prepareWorkspace(f);
+    const enqueue = serialQueue();
+    const admissionStarted = deferred<void>();
+    const admissionGate = deferred<{
+      ok: true;
+      freshAdmission: { policy: 'charged'; admitted: true };
+    }>();
+    const admit = vi.fn(() => {
+      admissionStarted.resolve(undefined);
+      return admissionGate.promise;
+    });
+    const bind = vi.fn(async () => {});
+    const settleAdmission = vi.fn(async () => {});
+    let current = initialAllocationState();
+    const dispatch = vi.fn(async (event: { allocationId: string }) => {
+      current = {
+        ...initialAllocationState(),
+        kind: 'creating' as const,
+        allocationId: event.allocationId,
+        createDeadlineAt: Date.now() + 60_000,
+      };
+      return current;
+    });
+    const owners = ensureOwners({
+      read: async () => current,
+      admit,
+      admitStart: async () => ({ billingGeneration: 'gen-shared' }),
+      settleAdmission,
+      bind,
+    });
+    const platform = ensurePlatform(enqueue, dispatch);
+
+    const first = ensureCompute(platform, f.db as never, owners, {} as never);
+    await settleWithin(admissionStarted.promise, 1_000);
+    const second = ensureCompute(platform, f.db as never, owners, {} as never);
+    await flushMicrotasks();
+    admissionGate.resolve({
+      ok: true,
+      freshAdmission: { policy: 'charged', admitted: true },
+    });
+
+    await expect(settleWithin(Promise.all([first, second]), 1_000)).resolves.toEqual([
+      undefined,
+      undefined,
+    ]);
+    expect(admit).toHaveBeenCalledTimes(1);
+    expect(bind).toHaveBeenCalledTimes(1);
+    expect(dispatch).toHaveBeenCalledTimes(1);
+    expect(settleAdmission).not.toHaveBeenCalled();
+  });
+
+  it('reuses the fresh admission for the matching create across the dispatched pin name', async () => {
+    const f = await sqliteFixture();
+    adoptWorkspaceSpec(f.db, {
+      workspaceId: WORKSPACE_ID,
+      contract: 'sandbox_v1',
+      origin: null,
+      spec: {
+        ...workspaceSpec(),
+        provider: 'aws-ec2',
+        providerBinding: {
+          kind: 'aws-ec2',
+          source: {
+            kind: 'byoc',
+            userId: 'user-1',
+            credentialId: '00000000-0000-4000-8000-000000000123',
+          },
+        },
+        allocation: 'aws-ec2-4g',
+        placement: { sandboxKind: 'isolated' as const },
+      },
+    });
+    beginWorkspacePrepare(f.db, {
+      allocationGeneration: 'gen-1',
+      deadlineAt: Date.now() + 60_000,
+    });
+    const enqueue = serialQueue();
+    const secretGet = vi.fn(async () => 'test-signing-secret');
+    let current: AllocationState = initialAllocationState();
+    let boundPin: StoredProviderPin | null = null;
+    const admit = vi.fn(async () => ({
+      ok: true as const,
+      freshAdmission: { policy: 'charged' as const, admitted: true as const },
+    }));
+    const create = vi.fn(async () => ({ providerRef: 'provider-ref-1' }));
+    const stopRef = vi.fn(async () => ({
+      confirmed: true,
+      errorName: 'none',
+      cause: 'stop_confirmed',
+    }));
+    const failCreation = vi.fn(async () => {});
+    const dispatch = vi.fn(async (event: { type: string; allocationId: string }) => {
+      if (event.type === 'ensure') {
+        current = {
+          ...initialAllocationState(),
+          kind: 'creating',
+          allocationId: event.allocationId,
+          createDeadlineAt: Date.now() + 60_000,
+        };
+        if (boundPin !== null) boundPin = dispatchProviderPin(boundPin, event.allocationId);
+        return current;
+      }
+      if (event.type === 'provider-ref') {
+        current = initialAllocationState();
+      }
+      return current;
+    });
+    const adapter = { create } as unknown as ProviderAdapter;
+    const owners = {
+      allocation: { read: vi.fn(async () => current) },
+      launch: createLaunchState(),
+      lease: {
+        readBillingAdmission: vi.fn(() => undefined),
+        recordBillingAdmission: vi.fn(),
+        admit,
+      },
+      provider: {
+        pin: () => boundPin,
+        adapter: () => adapter,
+        harness: async () => 'kilo2',
+        containment: () => ({}),
+        setHarness: (harness: string) => ({ runtime_harness: harness }),
+        allocationName: () => SANDBOX_ID,
+        stopRef,
+        kind: () => 'aws-ec2',
+        leaseMs: () => 60_000,
+        durable: () => false,
+        build: vi.fn(() => ({ create })),
+        bind: vi.fn(async (next: StoredProviderPin) => {
+          boundPin = next;
+        }),
+      },
+      wrapper: {
+        expect: (hash: string) => ({ credential_hash: hash }),
+        expected: async () => undefined,
+      },
+      prepare: {
+        authorizes: (generation: string | null) => generation === 'gen-1',
+        dispatching: () => false,
+      },
+      teardown: { retained: () => undefined, releaseStarted: () => false },
+      routes: {
+        context: () => ({ db: f.db, now: () => Date.now() }),
+        sendPrepare: vi.fn(),
+        failCreation,
+        failCreationNow: vi.fn(async () => {}),
+      },
+      stop: {
+        inFlight: () => false,
+        factoryGrantDenied: () => false,
+        read: async () => ({}),
+      },
+      workspace: { networkSecretGrants: () => [] },
+      pending: {},
+      snapshots: {},
+    } as never;
+    const platform = {
+      sandboxId: SANDBOX_ID,
+      env: () => ({
+        WORKER_URL: 'https://worker.example.test',
+        RUNTIME_RELEASE_DESCRIPTOR_KILO2: 'descriptor',
+        RUNTIME_STARTUP_MODE: 'downloaded',
+        NATIVE_RUNTIME_IMAGE: 'runtime-free',
+        CLOUD_AGENT_CONTAINER_CONCURRENCY_DISABLED: 'true',
+        NEXTAUTH_SECRET: { get: secretGet },
+      }),
+      timers: () => CONTROL_PLANE_TIMERS.sandbox,
+      waitUntil: vi.fn(),
+      enqueue,
+      dispatch,
+      reschedule: vi.fn(async () => {}),
+      armBy: vi.fn(async () => {}),
+    } as never;
+
+    downloadedStartupMock.mockImplementationOnce(async input => {
+      await input.readSigningSecret?.();
+      return { argv: [] as readonly string[] };
+    });
+    let allocationId = '';
+    try {
+      await ensureCompute(platform, f.db as never, owners, {} as never);
+      expect(admit).toHaveBeenCalledTimes(1);
+      allocationId = dispatch.mock.calls[0]![0].allocationId;
+      await expect(
+        settleWithin(runCreate(platform, f.storage, f.db as never, owners, allocationId), 1_000)
+      ).resolves.toBeUndefined();
+    } finally {
+      downloadedStartupMock.mockImplementation(async () => ({ argv: [] as readonly string[] }));
+    }
+
+    expect(admit).toHaveBeenCalledTimes(1);
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(secretGet).toHaveBeenCalledTimes(1);
+    expect(stopRef).toHaveBeenCalledWith('provider-ref-1', allocationId);
+  });
+
+  it('discards a running-allocation commit when a workspace appears after the snapshot', async () => {
+    const f = await sqliteFixture();
+    const runEnqueue = serialQueue();
+    let enqueueCalls = 0;
+    const enqueue = <T>(task: () => Promise<T>): Promise<T> => {
+      enqueueCalls += 1;
+      if (enqueueCalls !== 2) return runEnqueue(task);
+      return runEnqueue(async () => {
+        adoptWorkspaceSpec(f.db, {
+          workspaceId: WORKSPACE_ID,
+          contract: 'legacy_chat_workspace',
+          origin: null,
+          spec: workspaceSpec(),
+        });
+        return task();
+      });
+    };
+    const dispatch = vi.fn(async () => connectedState());
+    const bind = vi.fn(async () => {});
+    const owners = ensureOwners({
+      read: async () => connectedState(),
+      admit: vi.fn(async () => ({
+        ok: true as const,
+        freshAdmission: { policy: 'charged' as const, admitted: true as const },
+      })),
+      bind,
+    });
+    const platform = ensurePlatform(enqueue, dispatch);
+
+    await expect(
+      settleWithin(ensureCompute(platform, f.db as never, owners, {} as never), 1_000)
+    ).resolves.toBeUndefined();
+    expect(enqueueCalls).toBe(2);
+    expect(bind).not.toHaveBeenCalled();
+    expect(dispatch).not.toHaveBeenCalled();
+  });
+
+  it('discards a running-allocation commit when the workspace disappears after the snapshot', async () => {
+    const f = await sqliteFixture();
+    adoptWorkspaceSpec(f.db, {
+      workspaceId: WORKSPACE_ID,
+      contract: 'legacy_chat_workspace',
+      origin: null,
+      spec: workspaceSpec(),
+    });
+    const runEnqueue = serialQueue();
+    let enqueueCalls = 0;
+    const enqueue = <T>(task: () => Promise<T>): Promise<T> => {
+      enqueueCalls += 1;
+      if (enqueueCalls !== 2) return runEnqueue(task);
+      return runEnqueue(async () => {
+        f.sqlite.exec('DELETE FROM workspace_spec');
+        return task();
+      });
+    };
+    const dispatch = vi.fn(async () => connectedState());
+    const owners = ensureOwners({
+      read: async () => connectedState(),
+      admit: vi.fn(async () => ({
+        ok: true as const,
+        freshAdmission: { policy: 'charged' as const, admitted: true as const },
+      })),
+    });
+    const platform = ensurePlatform(enqueue, dispatch);
+
+    await expect(
+      settleWithin(ensureCompute(platform, f.db as never, owners, {} as never), 1_000)
+    ).resolves.toBeUndefined();
+    expect(enqueueCalls).toBe(2);
+    expect(dispatch).not.toHaveBeenCalled();
+  });
+
+  it('refuses a stop requested during off-queue admission before meter admission', async () => {
+    const f = await sqliteFixture();
+    prepareWorkspace(f);
+    const enqueue = serialQueue();
+    let stopRequests = 0;
+    const admitStart = vi.fn(async () => ({ billingGeneration: 'gen-1' }));
+    const owners = ensureOwners({
+      read: async () => initialAllocationState(),
+      admit: vi.fn(async () => {
+        stopRequests += 1;
+        return {
+          ok: true as const,
+          freshAdmission: { policy: 'charged' as const, admitted: true as const },
+        };
+      }),
+      admitStart,
+      stopRequestCount: () => stopRequests,
+    });
+    const dispatch = vi.fn(async () => initialAllocationState());
+    const platform = ensurePlatform(enqueue, dispatch);
+
+    await expect(
+      settleWithin(ensureCompute(platform, f.db as never, owners, {} as never), 1_000)
+    ).rejects.toThrow('The workspace is stopping');
+    expect(admitStart).not.toHaveBeenCalled();
+    expect(dispatch).not.toHaveBeenCalled();
+  });
+
+  it('refuses a stop joined while the snapshot is queued behind pending work', async () => {
+    const f = await sqliteFixture();
+    prepareWorkspace(f);
+    const runEnqueue = serialQueue();
+    const gate = deferred<void>();
+    let enqueueCalls = 0;
+    const enqueue = <T>(task: () => Promise<T>): Promise<T> => {
+      enqueueCalls += 1;
+      if (enqueueCalls !== 1) return runEnqueue(task);
+      return runEnqueue(async () => {
+        await gate.promise;
+        return task();
+      });
+    };
+    let stopRequests = 0;
+    const admitStart = vi.fn(async () => ({ billingGeneration: 'gen-1' }));
+    const owners = ensureOwners({
+      read: async () => initialAllocationState(),
+      admit: vi.fn(async () => ({
+        ok: true as const,
+        freshAdmission: { policy: 'charged' as const, admitted: true as const },
+      })),
+      admitStart,
+      stopRequestCount: () => stopRequests,
+    });
+    const dispatch = vi.fn(async () => initialAllocationState());
+    const platform = ensurePlatform(enqueue, dispatch);
+
+    const ensure = ensureCompute(platform, f.db as never, owners, {} as never);
+    stopRequests += 1;
+    gate.resolve(undefined);
+
+    await expect(settleWithin(ensure, 1_000)).rejects.toThrow('The workspace is stopping');
+    expect(admitStart).not.toHaveBeenCalled();
+    expect(dispatch).not.toHaveBeenCalled();
   });
 });
 

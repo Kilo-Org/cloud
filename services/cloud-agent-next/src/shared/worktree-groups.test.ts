@@ -3,6 +3,8 @@ import {
   MAX_WORKTREE_CHANGES_FILES,
   MAX_WORKTREE_CHANGES_BYTES,
   MAX_WORKTREE_FILE_BYTES,
+  getWorktreeMeasurementWorkCount,
+  resetWorktreeMeasurementWorkCount,
   worktreeRecoverySchema,
   worktreeSnapshotCaptureSchema,
   type WorktreeSnapshotCapture,
@@ -276,6 +278,42 @@ describe('flattenGroupedSnapshot', () => {
     const oversizedGroup = grouped([{ ...web, capture: oversizedCapture }]);
     expect(groupedWorktreeSnapshotSchema.safeParse(oversizedGroup).success).toBe(false);
     expect(parseReportedSnapshot(oversizedGroup, '/workspace', route)).toBeNull();
+  });
+
+  it('reuses per-file measurements while flattening within a validated grouped operation', () => {
+    const paths = ['a.ts', 'b.ts', 'c.ts', 'd.ts'];
+    const big = capture(7, 'refs/remotes/origin/main', paths);
+    big.files = big.files.map(record => ({
+      ...record,
+      diff: { status: 'available' as const, patch: 'p'.repeat(20_000) },
+      content: {
+        status: 'available' as const,
+        source: 'current' as const,
+        text: 't'.repeat(20_000),
+      },
+    }));
+    const input = grouped([
+      { directory: '/workspace/web', repoFullName: 'acme/web', capture: big },
+    ]);
+    const parsed = groupedWorktreeSnapshotSchema.safeParse(input);
+    expect(parsed.success).toBe(true);
+    if (!parsed.success) return;
+
+    resetWorktreeMeasurementWorkCount();
+    const flat = flattenGroupedSnapshot(parsed.data, '/workspace', [
+      { directory: '/workspace/web', repoFullName: 'acme/web', launch: true },
+    ]);
+    const work = getWorktreeMeasurementWorkCount();
+
+    expect(flat).not.toBeNull();
+    expect(flat?.capture.files.map(record => record.path)).toEqual(
+      paths.map(path => `web/${path}`)
+    );
+    expect(flat?.capture.files.map(record => record.diff)).toEqual(
+      paths.map(() => ({ status: 'available', patch: 'p'.repeat(20_000) }))
+    );
+    expect(work).toBeLessThan(10_000);
+    expect(worktreeSnapshotCaptureSchema.safeParse(flat?.capture).success).toBe(true);
   });
 
   it('validates and flattens grouped snapshots without JSON.stringify or TextEncoder encoding', () => {

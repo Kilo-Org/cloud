@@ -20,8 +20,85 @@ export const MAX_WORKTREE_PATCH_LINES = 10_000;
 export const MAX_WORKTREE_CONTENT_BYTES = 100 * 1024;
 export const MAX_WORKTREE_CONTENT_LINES = 10_000;
 
+let worktreeMeasurementWorkCount = 0;
+
+/** Characters walked by the worktree byte/line measurement helpers. */
+export function getWorktreeMeasurementWorkCount(): number {
+  return worktreeMeasurementWorkCount;
+}
+
+export function resetWorktreeMeasurementWorkCount(): void {
+  worktreeMeasurementWorkCount = 0;
+}
+
+type WorktreeTextMeasurement = {
+  lines: number;
+  utf8Bytes: number;
+  jsonBytes: number;
+};
+
+/** Measures lines, raw UTF-8 bytes, and compact JSON bytes in one pass. */
+function measureWorktreeText(text: string): WorktreeTextMeasurement {
+  worktreeMeasurementWorkCount += text.length;
+  let lines = 0;
+  let utf8Bytes = 0;
+  let jsonBytes = 2;
+  for (let index = 0; index < text.length; index += 1) {
+    const code = text.charCodeAt(index);
+    if (code === 0x0a) lines += 1;
+
+    if (code < 0x80) {
+      utf8Bytes += 1;
+    } else if (code < 0x800) {
+      utf8Bytes += 2;
+    } else if (code >= 0xd800 && code <= 0xdbff) {
+      const next = index + 1 < text.length ? text.charCodeAt(index + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        utf8Bytes += 4;
+      } else {
+        utf8Bytes += 3;
+      }
+    } else {
+      utf8Bytes += 3;
+    }
+
+    if (
+      code === 0x22 ||
+      code === 0x5c ||
+      code === 0x08 ||
+      code === 0x09 ||
+      code === 0x0a ||
+      code === 0x0c ||
+      code === 0x0d
+    ) {
+      jsonBytes += 2;
+    } else if (code < 0x20) {
+      jsonBytes += 6;
+    } else if (code < 0x80) {
+      jsonBytes += 1;
+    } else if (code < 0x800) {
+      jsonBytes += 2;
+    } else if (code >= 0xd800 && code <= 0xdbff) {
+      const next = index + 1 < text.length ? text.charCodeAt(index + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        jsonBytes += 4;
+        index += 1;
+      } else {
+        jsonBytes += 6;
+      }
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      jsonBytes += 6;
+    } else {
+      jsonBytes += 3;
+    }
+  }
+  if (text.length > 0 && text.charCodeAt(text.length - 1) !== 0x0a) lines += 1;
+  return { lines, utf8Bytes, jsonBytes };
+}
+
 /** UTF-8 byte length of a string, matching `new TextEncoder().encode(text).byteLength`. */
 export function utf8ByteLength(text: string): number {
+  worktreeMeasurementWorkCount += text.length;
   let bytes = 0;
   for (let index = 0; index < text.length; index += 1) {
     const code = text.charCodeAt(index);
@@ -48,6 +125,7 @@ export function utf8ByteLength(text: string): number {
 
 /** UTF-8 byte length of `JSON.stringify(text)`, without serializing or encoding. */
 export function jsonStringUtf8ByteLength(text: string): number {
+  worktreeMeasurementWorkCount += text.length;
   let bytes = 2;
   for (let index = 0; index < text.length; index += 1) {
     const code = text.charCodeAt(index);
@@ -84,11 +162,14 @@ export function jsonStringUtf8ByteLength(text: string): number {
   return bytes;
 }
 
-function jsonValueUtf8ByteLength(value: unknown): number {
+function jsonValueUtf8ByteLength(
+  value: unknown,
+  measuredStrings?: ReadonlyMap<string, WorktreeTextMeasurement>
+): number {
   if (value === null) return 4;
   switch (typeof value) {
     case 'string':
-      return jsonStringUtf8ByteLength(value);
+      return measuredStrings?.get(value)?.jsonBytes ?? jsonStringUtf8ByteLength(value);
     case 'number':
       return Number.isFinite(value) ? String(value).length : 4;
     case 'boolean':
@@ -106,7 +187,7 @@ function jsonValueUtf8ByteLength(value: unknown): number {
           bytes +=
             element === undefined || typeof element === 'function' || typeof element === 'symbol'
               ? 4
-              : jsonValueUtf8ByteLength(element);
+              : jsonValueUtf8ByteLength(element, measuredStrings);
         }
         return bytes;
       }
@@ -125,7 +206,8 @@ function jsonValueUtf8ByteLength(value: unknown): number {
         }
         if (!first) bytes += 1;
         first = false;
-        bytes += jsonStringUtf8ByteLength(key) + 1 + jsonValueUtf8ByteLength(property);
+        bytes +=
+          jsonStringUtf8ByteLength(key) + 1 + jsonValueUtf8ByteLength(property, measuredStrings);
       }
       return bytes;
     }
@@ -182,13 +264,59 @@ export const worktreeRecoverySchema = worktreeRecoveryBaseSchema.refine(
 
 export type WorktreeRecovery = z.infer<typeof worktreeRecoverySchema>;
 
-function hasAtMostLines(text: string, limit: number): boolean {
-  let lines = text.length > 0 && !text.endsWith('\n') ? 1 : 0;
-  for (let index = text.indexOf('\n'); index !== -1; index = text.indexOf('\n', index + 1)) {
-    lines += 1;
-    if (lines > limit) return false;
+type WorktreeFileRecordMeasurement = {
+  bytes: number;
+  path: string;
+  pathJsonBytes: number;
+  schemaVersion: number;
+  revision: number;
+  scope: string | undefined;
+  diffStatus: string;
+  patch: string | undefined;
+  diffReason: string | undefined;
+  contentStatus: string;
+  contentSource: string | undefined;
+  text: string | undefined;
+  contentReason: string | undefined;
+};
+
+const worktreeFileRecordMeasurements = new WeakMap<object, WorktreeFileRecordMeasurement>();
+
+/** Reuses the byte measurement of an unchanged, already validated file record. */
+export function validatedWorktreeFileRecordMeasurement(
+  file: PublicWorktreeFileRecord
+): { bytes: number; pathJsonBytes: number } | undefined {
+  if (typeof file !== 'object' || file === null) return undefined;
+  const measured = worktreeFileRecordMeasurements.get(file);
+  if (measured === undefined) return undefined;
+  const diff = (file as { diff?: unknown }).diff;
+  const content = (file as { content?: unknown }).content;
+  if (
+    typeof diff !== 'object' ||
+    diff === null ||
+    typeof content !== 'object' ||
+    content === null
+  ) {
+    return undefined;
   }
-  return lines <= limit;
+  if (
+    measured.schemaVersion !== file.schemaVersion ||
+    measured.revision !== file.revision ||
+    measured.path !== file.path ||
+    measured.scope !== file.scope ||
+    measured.diffStatus !== file.diff.status ||
+    measured.patch !== (file.diff.status === 'available' ? file.diff.patch : undefined) ||
+    measured.diffReason !== (file.diff.status === 'omitted' ? file.diff.reason : undefined) ||
+    measured.contentStatus !== file.content.status ||
+    measured.contentSource !==
+      (file.content.status === 'available' ? file.content.source : undefined) ||
+    measured.text !== (file.content.status === 'available' ? file.content.text : undefined) ||
+    measured.contentReason !==
+      (file.content.status === 'unavailable' ? file.content.reason : undefined)
+  ) {
+    return undefined;
+  }
+  return { bytes: measured.bytes, pathJsonBytes: measured.pathJsonBytes };
 }
 
 const revisionSchema = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
@@ -289,13 +417,7 @@ const worktreeFileRecordBaseSchema = z
       z
         .object({
           status: z.literal('available'),
-          patch: z
-            .string()
-            .min(1)
-            .refine(
-              patch => hasAtMostLines(patch, MAX_WORKTREE_PATCH_LINES),
-              'Worktree patch exceeds the line limit'
-            ),
+          patch: z.string().min(1),
         })
         .strict(),
       z.object({ status: z.literal('omitted'), reason: worktreeFileOmissionReasonSchema }).strict(),
@@ -305,16 +427,7 @@ const worktreeFileRecordBaseSchema = z
         .object({
           status: z.literal('available'),
           source: z.enum(['current', 'deleted-original']),
-          text: z
-            .string()
-            .refine(
-              text => utf8ByteLength(text) < MAX_WORKTREE_CONTENT_BYTES,
-              'Worktree content exceeds the size limit'
-            )
-            .refine(
-              text => hasAtMostLines(text, MAX_WORKTREE_CONTENT_LINES),
-              'Worktree content exceeds the line limit'
-            ),
+          text: z.string(),
         })
         .strict(),
       z
@@ -322,11 +435,78 @@ const worktreeFileRecordBaseSchema = z
         .strict(),
     ]),
   })
-  .strict() satisfies z.ZodType<PublicWorktreeFileRecord>;
+  .strict()
+  .superRefine((file, context) => {
+    let patchMeasurement: WorktreeTextMeasurement | undefined;
+    let contentMeasurement: WorktreeTextMeasurement | undefined;
+    let valid = true;
+    if (file.diff.status === 'available') {
+      patchMeasurement = measureWorktreeText(file.diff.patch);
+      if (patchMeasurement.lines > MAX_WORKTREE_PATCH_LINES) {
+        context.addIssue({
+          code: 'custom',
+          path: ['diff', 'patch'],
+          message: 'Worktree patch exceeds the line limit',
+        });
+        valid = false;
+      }
+    }
+    if (file.content.status === 'available') {
+      contentMeasurement = measureWorktreeText(file.content.text);
+      if (contentMeasurement.utf8Bytes >= MAX_WORKTREE_CONTENT_BYTES) {
+        context.addIssue({
+          code: 'custom',
+          path: ['content', 'text'],
+          message: 'Worktree content exceeds the size limit',
+        });
+        valid = false;
+      }
+      if (contentMeasurement.lines > MAX_WORKTREE_CONTENT_LINES) {
+        context.addIssue({
+          code: 'custom',
+          path: ['content', 'text'],
+          message: 'Worktree content exceeds the line limit',
+        });
+        valid = false;
+      }
+    }
+    if (!valid) return;
+    const measuredStrings = new Map<string, WorktreeTextMeasurement>();
+    if (file.diff.status === 'available' && patchMeasurement !== undefined) {
+      measuredStrings.set(file.diff.patch, patchMeasurement);
+    }
+    if (file.content.status === 'available' && contentMeasurement !== undefined) {
+      measuredStrings.set(file.content.text, contentMeasurement);
+    }
+    const pathJsonBytes = jsonStringUtf8ByteLength(file.path);
+    const bytes = jsonValueUtf8ByteLength(file, measuredStrings);
+    worktreeFileRecordMeasurements.set(file, {
+      bytes,
+      path: file.path,
+      pathJsonBytes,
+      schemaVersion: file.schemaVersion,
+      revision: file.revision,
+      scope: file.scope,
+      diffStatus: file.diff.status,
+      patch: file.diff.status === 'available' ? file.diff.patch : undefined,
+      diffReason: file.diff.status === 'omitted' ? file.diff.reason : undefined,
+      contentStatus: file.content.status,
+      contentSource: file.content.status === 'available' ? file.content.source : undefined,
+      text: file.content.status === 'available' ? file.content.text : undefined,
+      contentReason: file.content.status === 'unavailable' ? file.content.reason : undefined,
+    });
+  }) satisfies z.ZodType<PublicWorktreeFileRecord>;
 
-export const worktreeFileRecordSchema = worktreeFileRecordBaseSchema.refine(
-  file => jsonUtf8ByteLength(file) <= MAX_WORKTREE_FILE_BYTES,
-  'Worktree file record exceeds the size limit'
+export const worktreeFileRecordSchema = worktreeFileRecordBaseSchema.superRefine(
+  (file, context) => {
+    const bytes = validatedWorktreeFileRecordMeasurement(file)?.bytes ?? jsonUtf8ByteLength(file);
+    if (bytes > MAX_WORKTREE_FILE_BYTES) {
+      context.addIssue({
+        code: 'custom',
+        message: 'Worktree file record exceeds the size limit',
+      });
+    }
+  }
 ) satisfies z.ZodType<PublicWorktreeFileRecord>;
 
 export function worktreeSnapshotCaptureByteLength(
@@ -336,7 +516,8 @@ export function worktreeSnapshotCaptureByteLength(
   if (summaryBytes > MAX_WORKTREE_CHANGES_BYTES) return null;
   let filesBytes = 0;
   for (const file of capture.files) {
-    const fileBytes = jsonUtf8ByteLength(file);
+    const measured = validatedWorktreeFileRecordMeasurement(file);
+    const fileBytes = measured?.bytes ?? jsonUtf8ByteLength(file);
     if (fileBytes > MAX_WORKTREE_FILE_BYTES) return null;
     filesBytes += fileBytes;
   }

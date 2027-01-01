@@ -3,7 +3,6 @@ import {
   worktreeFileIdentity,
   worktreeFileQuerySchema,
   selectWorktreeChangesFile,
-  worktreeFileRecordSchema,
   type GetWorktreeFileOutput,
   type WorktreeChangesSnapshot,
   type WorktreeFileRecord,
@@ -12,11 +11,14 @@ import {
 } from '@kilocode/worker-utils/cloud-agent-worktree-changes';
 import {
   createWorktreeChanges,
+  createWorktreeReadCache,
+  readCachedWorktreeSnapshot,
   WORKTREE_CHANGES_KEY,
   WORKTREE_FILE_PREFIX,
   WORKTREE_RECOVERY_KEY,
   type WorktreeChangesContext,
 } from '../../sandbox-session/worktree-changes.js';
+import { worktreeFileRecordSchema } from '../../shared/worktree-changes-wire.js';
 import type {
   ControlPlaneControlResult,
   ControlPlaneWorktreeCaptureInput,
@@ -49,12 +51,15 @@ export function createSharedWorktreeChanges(deps: {
       pending?: SharedWorktreeChangesInput;
     }
   >();
+  const readCache = createWorktreeReadCache();
 
   function manager(input: SharedWorktreeChangesInput) {
     const { context } = input;
     const { worktreeId } = context;
     if (!worktreeId) throw new Error('Shared worktree changes require a worktree');
     const prefix = `worktree_changes/${worktreeId}/`;
+    const snapshotCacheKey = `${prefix}${WORKTREE_CHANGES_KEY}`;
+    const recordCachePrefix = `${prefix}${WORKTREE_FILE_PREFIX}`;
     const deleted = () => worktreeDeletionStarted(deps.storage.kv, worktreeId);
     const storage = {
       kv: {
@@ -74,8 +79,12 @@ export function createSharedWorktreeChanges(deps: {
       const saved = input.saved;
       const snapshot = worktreeChangesSnapshotSchema.parse(saved.snapshot);
       const stored = storage.kv.get(WORKTREE_CHANGES_KEY);
+      const previousSnapshot =
+        stored === undefined
+          ? null
+          : readCachedWorktreeSnapshot(readCache, snapshotCacheKey, stored);
       const previous =
-        stored === undefined ? undefined : worktreeChangesSnapshotSchema.safeParse(stored);
+        previousSnapshot === null ? undefined : { success: true as const, data: previousSnapshot };
       const canPromote =
         stored === undefined ||
         (deps.storage.kv.get(`${prefix}source`) === 'migration' &&
@@ -96,6 +105,11 @@ export function createSharedWorktreeChanges(deps: {
             const revision = listedRevisions.get(worktreeFileIdentity(file));
             return revision !== undefined && revision === file.revision;
           });
+        const nextSnapshot = {
+          ...snapshot,
+          revision,
+          files: snapshot.files.map(file => ({ ...file, revision })),
+        };
         storage.transactionSync(() => {
           for (const [key] of storage.kv.list({ prefix: WORKTREE_FILE_PREFIX })) {
             storage.kv.delete(key);
@@ -106,11 +120,7 @@ export function createSharedWorktreeChanges(deps: {
               revision,
             });
           }
-          storage.kv.put(WORKTREE_CHANGES_KEY, {
-            ...snapshot,
-            revision,
-            files: snapshot.files.map(file => ({ ...file, revision })),
-          });
+          storage.kv.put(WORKTREE_CHANGES_KEY, nextSnapshot);
           if (saved.recovery === undefined) {
             deps.storage.kv.delete(`${prefix}${WORKTREE_RECOVERY_KEY}`);
           } else {
@@ -121,15 +131,22 @@ export function createSharedWorktreeChanges(deps: {
           }
           deps.storage.kv.put(`${prefix}source`, 'migration');
         });
+        readCache.deletePrefix(recordCachePrefix);
+        readCache.setSnapshot(snapshotCacheKey, nextSnapshot, nextSnapshot);
         deps.onSnapshot(context, revision);
       } else if (previous?.success && snapshot.revision > previous.data.revision) {
         const revision = snapshot.revision + 1;
         if (!Number.isSafeInteger(revision)) throw new Error('Worktree revision exhausted');
-        storage.kv.put(WORKTREE_CHANGES_KEY, { ...previous.data, revision });
+        const nextSnapshot = { ...previous.data, revision };
+        storage.kv.put(WORKTREE_CHANGES_KEY, nextSnapshot);
+        readCache.deletePrefix(recordCachePrefix);
+        readCache.setSnapshot(snapshotCacheKey, nextSnapshot, nextSnapshot);
         deps.onSnapshot(context, revision);
       }
     }
     return createWorktreeChanges({
+      readCache,
+      cachePrefix: prefix,
       storage,
       readContext: async () => context,
       saveSnapshotEvent: snapshot => {
@@ -143,10 +160,12 @@ export function createSharedWorktreeChanges(deps: {
         if (deleted())
           return { ok: false, code: 'not_ready', message: 'Worktree deleted', retryable: false };
         if (!result.ok) return { ok: false, ...result.error };
-        const current = worktreeChangesSnapshotSchema.safeParse(
-          storage.kv.get(WORKTREE_CHANGES_KEY)
-        );
-        if (current.success && current.data.revision >= payload.revision) {
+        const rawCurrent = storage.kv.get(WORKTREE_CHANGES_KEY);
+        const current =
+          rawCurrent === undefined
+            ? null
+            : readCachedWorktreeSnapshot(readCache, snapshotCacheKey, rawCurrent);
+        if (current !== null && current.revision >= payload.revision) {
           return {
             ok: false,
             code: 'stale',
@@ -166,10 +185,8 @@ export function createSharedWorktreeChanges(deps: {
   }
 
   function readSavedSnapshot(worktreeId: string): WorktreeChangesSnapshot | null {
-    const stored = deps.storage.kv.get(`${savedPrefix(worktreeId)}${WORKTREE_CHANGES_KEY}`);
-    if (stored === undefined) return null;
-    const parsed = worktreeChangesSnapshotSchema.safeParse(stored);
-    return parsed.success ? parsed.data : null;
+    const key = `${savedPrefix(worktreeId)}${WORKTREE_CHANGES_KEY}`;
+    return readCachedWorktreeSnapshot(readCache, key, deps.storage.kv.get(key));
   }
 
   return {
@@ -182,41 +199,64 @@ export function createSharedWorktreeChanges(deps: {
       const parsed = worktreeFileQuerySchema.safeParse(query);
       if (!parsed.success) throw new Error('Invalid worktree file query');
       const prefix = savedPrefix(worktreeId);
-      return deps.storage.transactionSync((): GetWorktreeFileOutput => {
-        const snapshot = readSavedSnapshot(worktreeId);
-        if (!snapshot) return { status: 'not_captured' };
-        const listed =
-          parsed.data.expectedRevision !== undefined
-            ? snapshot.files.find(
-                file => worktreeFileIdentity(file) === worktreeFileIdentity(parsed.data)
-              )
-            : selectWorktreeChangesFile(snapshot, parsed.data.path, parsed.data.scope);
-        if (!listed) return { status: 'no_longer_listed', currentRevision: snapshot.revision };
-        if (
-          parsed.data.expectedRevision !== undefined &&
-          listed.revision !== parsed.data.expectedRevision
-        )
-          return { status: 'stale', currentRevision: listed.revision };
-        const identity = worktreeFileIdentity(listed);
-        const stored = deps.storage.kv.get(`${prefix}${WORKTREE_FILE_PREFIX}${identity}`);
-        if (stored === undefined) return { status: 'not_captured' };
-        const record = worktreeFileRecordSchema.safeParse(stored);
-        if (!record.success) return { status: 'not_captured' };
-        const matches =
-          record.data.revision === listed.revision &&
-          record.data.path === listed.path &&
-          record.data.scope === listed.scope &&
-          (record.data.content.status !== 'available' ||
-            record.data.content.source ===
-              (listed.status === 'deleted' ? 'deleted-original' : 'current'));
-        if (!matches) return { status: 'not_captured' };
-        return {
-          status: record.data.diff.status,
-          file: record.data,
-          capturedAt: snapshot.capturedAt,
-          comparison: snapshot.comparison,
-        };
-      });
+      const captured = deps.storage.transactionSync(
+        ():
+          | { kind: 'result'; result: GetWorktreeFileOutput }
+          | {
+              kind: 'record';
+              snapshot: WorktreeChangesSnapshot;
+              listed: WorktreeChangesSnapshot['files'][number];
+              stored: unknown;
+            } => {
+          const snapshot = readSavedSnapshot(worktreeId);
+          if (!snapshot) return { kind: 'result', result: { status: 'not_captured' } };
+          const listed =
+            parsed.data.expectedRevision !== undefined
+              ? snapshot.files.find(
+                  file => worktreeFileIdentity(file) === worktreeFileIdentity(parsed.data)
+                )
+              : selectWorktreeChangesFile(snapshot, parsed.data.path, parsed.data.scope);
+          if (!listed) {
+            return {
+              kind: 'result',
+              result: { status: 'no_longer_listed', currentRevision: snapshot.revision },
+            };
+          }
+          if (
+            parsed.data.expectedRevision !== undefined &&
+            listed.revision !== parsed.data.expectedRevision
+          ) {
+            return {
+              kind: 'result',
+              result: { status: 'stale', currentRevision: listed.revision },
+            };
+          }
+          const identity = worktreeFileIdentity(listed);
+          const stored = deps.storage.kv.get(`${prefix}${WORKTREE_FILE_PREFIX}${identity}`);
+          if (stored === undefined) {
+            return { kind: 'result', result: { status: 'not_captured' } };
+          }
+          return { kind: 'record', snapshot, listed, stored };
+        }
+      );
+      if (captured.kind === 'result') return captured.result;
+      const record = worktreeFileRecordSchema.safeParse(captured.stored);
+      if (!record.success) return { status: 'not_captured' };
+      const { listed, snapshot } = captured;
+      const matches =
+        record.data.revision === listed.revision &&
+        record.data.path === listed.path &&
+        record.data.scope === listed.scope &&
+        (record.data.content.status !== 'available' ||
+          record.data.content.source ===
+            (listed.status === 'deleted' ? 'deleted-original' : 'current'));
+      if (!matches) return { status: 'not_captured' };
+      return {
+        status: record.data.diff.status,
+        file: record.data,
+        capturedAt: snapshot.capturedAt,
+        comparison: snapshot.comparison,
+      };
     },
     async refresh(input: SharedWorktreeChangesInput) {
       const key = input.context.worktreeId;
@@ -249,6 +289,7 @@ export function createSharedWorktreeChanges(deps: {
       return entry.promise;
     },
     purge(worktreeId: string) {
+      readCache.deletePrefix(`worktree_changes/${worktreeId}/`);
       for (const [key] of deps.storage.kv.list({ prefix: `worktree_changes/${worktreeId}/` })) {
         deps.storage.kv.delete(key);
       }

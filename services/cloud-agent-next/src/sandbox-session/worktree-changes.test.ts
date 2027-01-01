@@ -1,15 +1,21 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
+  MAX_WORKTREE_CONTENT_BYTES,
   worktreeFileIdentity,
   type WorktreeChangesFile,
   type WorktreeFileRecord,
   type WorktreeRecovery,
 } from '@kilocode/worker-utils/cloud-agent-worktree-changes';
 import {
+  getWorktreeMeasurementWorkCount,
+  resetWorktreeMeasurementWorkCount,
+} from '../shared/worktree-changes-wire.js';
+import {
   classifyWorktreeChangesEvent,
   createWorktreeChanges,
   WORKTREE_CHANGES_KEY,
   WORKTREE_FILE_PREFIX,
+  WORKTREE_READ_CACHE_TTL_MS,
   WORKTREE_RECOVERY_KEY,
   type WorktreeChangesContext,
 } from './worktree-changes.js';
@@ -645,5 +651,119 @@ describe('saved workspace change states', () => {
 
     expect(refreshed.snapshot?.files.map(file => file.revision)).toEqual([2, 1]);
     expect(puts).toContain(key);
+  });
+
+  it('projects repeated saved states from verified records and protects cached values', async () => {
+    const { manager, update, values } = fixture();
+    const payload = 'x'.repeat(40_000);
+    update([file(undefined, 'large.txt')], [payload]);
+    await manager.refresh();
+
+    const first = manager.savedStates();
+    expect(first.states[0]).toMatchObject({
+      path: 'large.txt',
+      diff: { status: 'available' },
+      content: { status: 'available', source: 'current' },
+    });
+
+    resetWorktreeMeasurementWorkCount();
+    const second = manager.savedStates();
+    expect(getWorktreeMeasurementWorkCount()).toBe(0);
+    expect(second.states).toEqual(first.states);
+
+    second.states[0]!.diff = { status: 'omitted', reason: 'binary' };
+    expect(manager.savedStates().states[0]?.diff).toEqual({ status: 'available' });
+
+    const key = `${WORKTREE_FILE_PREFIX}${worktreeFileIdentity(file(undefined, 'large.txt'))}`;
+    values.set(
+      key,
+      record(file(undefined, 'large.txt'), 1, 'y'.repeat(MAX_WORKTREE_CONTENT_BYTES))
+    );
+    resetWorktreeMeasurementWorkCount();
+    expect(manager.savedStates().states[0]).toMatchObject({
+      diff: { status: 'omitted', reason: 'inconsistent' },
+      content: { status: 'unavailable', reason: 'inconsistent' },
+    });
+    expect(getWorktreeMeasurementWorkCount()).toBeGreaterThan(MAX_WORKTREE_CONTENT_BYTES);
+  });
+
+  it('expires cached saved snapshots and record projections after the fixed TTL', async () => {
+    const { manager, update } = fixture();
+    update([file(undefined, 'large.txt')], ['x'.repeat(40_000)]);
+    await manager.refresh();
+    manager.savedStates();
+
+    const now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    try {
+      resetWorktreeMeasurementWorkCount();
+      manager.savedStates();
+      expect(getWorktreeMeasurementWorkCount()).toBe(0);
+
+      clock.mockReturnValue(now + WORKTREE_READ_CACHE_TTL_MS + 1);
+      resetWorktreeMeasurementWorkCount();
+      manager.savedStates();
+      expect(getWorktreeMeasurementWorkCount()).toBeGreaterThan(40_000);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('does not publish cached snapshot or state from a rolled-back capture transaction', async () => {
+    const values = new Map<string, unknown>();
+    let summaries = [file(undefined, 'a.txt')];
+    let texts = ['v1'];
+    let rollback = false;
+    const manager = createWorktreeChanges({
+      storage: {
+        kv: {
+          get: key => values.get(key),
+          put: (key, value) => {
+            values.set(key, value);
+          },
+          delete: key => values.delete(key),
+          list: ({ prefix }) => [...values].filter(([key]) => key.startsWith(prefix)),
+        },
+        transactionSync: callback => {
+          const backup = new Map(values);
+          try {
+            const result = callback();
+            if (rollback) {
+              values.clear();
+              for (const [key, value] of backup) values.set(key, value);
+              throw new Error('rolled back');
+            }
+            return result;
+          } catch (error) {
+            values.clear();
+            for (const [key, value] of backup) values.set(key, value);
+            throw error;
+          }
+        },
+      },
+      readContext: async () => context,
+      requestCapture: async (_context, { revision }) => ({
+        ok: true,
+        result: {
+          summary: { revision, comparison, files: summaries, truncated: false },
+          files: summaries.map(summary => record(summary, revision, texts[0]!)),
+        },
+      }),
+      waitUntil: () => undefined,
+    });
+    await manager.refresh();
+    const before = manager.get();
+    expect((await before).snapshot?.revision).toBe(1);
+    const beforeSnapshot = (await before).snapshot;
+
+    rollback = true;
+    summaries = [file(undefined, 'a.txt')];
+    texts = ['v2'];
+    const failed = await manager.refresh();
+    expect(failed.status).toBe('failed');
+    expect((await manager.get()).snapshot).toEqual(beforeSnapshot);
+    expect(manager.savedStates().states).toMatchObject([
+      { path: 'a.txt', diff: { status: 'available' } },
+    ]);
   });
 });

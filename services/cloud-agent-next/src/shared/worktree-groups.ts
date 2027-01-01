@@ -6,6 +6,7 @@ import {
   MAX_WORKTREE_SNAPSHOT_BYTES,
   jsonStringUtf8ByteLength,
   jsonUtf8ByteLength,
+  validatedWorktreeFileRecordMeasurement,
   worktreeFileIdentity,
   worktreeSnapshotCaptureBaseSchema,
   worktreeSnapshotCaptureByteLength,
@@ -183,7 +184,13 @@ export function flattenGroupedSnapshot(
       const summaryFile = { ...listed, path: pathBelowCwd(prefix, listed.path) };
       const fileRecord = { ...record, path: summaryFile.path };
       const summaryCost = jsonUtf8ByteLength(summaryFile) + 1;
-      const recordCost = jsonUtf8ByteLength(fileRecord);
+      const measuredRecord = validatedWorktreeFileRecordMeasurement(record);
+      const recordCost =
+        measuredRecord === undefined
+          ? jsonUtf8ByteLength(fileRecord)
+          : measuredRecord.bytes -
+            measuredRecord.pathJsonBytes +
+            jsonStringUtf8ByteLength(summaryFile.path);
       if (
         summaryFiles.length >= MAX_WORKTREE_CHANGES_FILES ||
         summaryBytes + summaryCost > MAX_WORKTREE_CHANGES_BYTES ||

@@ -391,6 +391,34 @@ describe('shared worktree changes', () => {
     expect(f.readCount(CHANGES_KEY)).toBe(1);
   });
 
+  it('protects cached saved snapshots from caller mutation and refreshes after promotion or purge', () => {
+    const f = fixture({ seed: { [CHANGES_KEY]: snapshot(3), [SOURCE_KEY]: 'live' } });
+    const first = f.changes.getSavedSnapshot(WORKTREE_ID);
+    expect(first).toEqual(snapshot(3));
+    first!.revision = 99;
+    first!.comparison.head = 'c'.repeat(40);
+    first!.files[0]!.path = 'src/mutated.ts';
+    expect(f.changes.getSavedSnapshot(WORKTREE_ID)).toEqual(snapshot(3));
+
+    f.changes.purge(WORKTREE_ID);
+    expect(f.changes.getSavedSnapshot(WORKTREE_ID)).toBeNull();
+    f.values.set(CHANGES_KEY, snapshot(4));
+    expect(f.changes.getSavedSnapshot(WORKTREE_ID)).toEqual(snapshot(4));
+  });
+
+  it('invalidates cached snapshots after rebasing onto a newer live snapshot', async () => {
+    const previous = snapshot(2, '2026-08-27T12:00:00.000Z');
+    const f = fixture({ seed: { [CHANGES_KEY]: previous, [SOURCE_KEY]: 'migration' } });
+    expect(f.changes.getSavedSnapshot(WORKTREE_ID)).toEqual(previous);
+
+    await f.changes.get(savedInput(snapshot(5), [record('src/example.ts', 5)]));
+
+    expect(f.changes.getSavedSnapshot(WORKTREE_ID)).toMatchObject({
+      revision: 6,
+      capturedAt: previous.capturedAt,
+    });
+  });
+
   it('fences successful captures superseded by a newer stored revision', async () => {
     const f = fixture({ seed: { [CHANGES_KEY]: snapshot(3) } });
     f.capture.mockImplementation(async () => {

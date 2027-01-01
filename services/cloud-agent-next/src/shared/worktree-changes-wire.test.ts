@@ -37,6 +37,8 @@ import {
   worktreeFileRecordSchema,
   worktreeSnapshotCaptureSchema,
   worktreeRecoverySchema,
+  getWorktreeMeasurementWorkCount,
+  resetWorktreeMeasurementWorkCount,
   utf8ByteLength,
   type SessionGitSummaryResult,
   type WorktreeChangesFile,
@@ -614,6 +616,22 @@ describe('standalone worktree wire/public schema parity', () => {
         new TextEncoder().encode(JSON.stringify(value)).byteLength
       );
     }
+  });
+
+  it('measures each patch and content string in one structural pass', () => {
+    const patch = '"\\漢😀\n'.repeat(4_000);
+    const text = '"漢😀\\\n'.repeat(3_000);
+    const input = {
+      ...savedFile,
+      diff: { status: 'available' as const, patch },
+      content: { status: 'available' as const, source: 'current' as const, text },
+    };
+    resetWorktreeMeasurementWorkCount();
+    expect(worktreeFileRecordSchema.safeParse(input).success).toBe(true);
+    const work = getWorktreeMeasurementWorkCount();
+    const payload = patch.length + text.length;
+    expect(work).toBeLessThan(payload * 1.1 + 2_000);
+    expect(work).toBeGreaterThan(payload);
   });
 
   it('validates worktree snapshots without JSON.stringify or TextEncoder encoding', () => {

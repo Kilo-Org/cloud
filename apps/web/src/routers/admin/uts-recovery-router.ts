@@ -8,7 +8,7 @@ import {
   uts_web_authority_outbox,
   uts_web_authority_versions,
 } from '@kilocode/db/schema';
-import { assertPrivilegedPermission } from '@/lib/admin/require-privileged-actor';
+import { superadminProcedure } from '@/lib/trpc/admin-procedures';
 import { mintOperatorBrowserToken, utsRefusalCode } from '@/lib/admin/operator-browser-token';
 import {
   UTS_RECOVERY_CLEAR_REASON_MAX,
@@ -21,7 +21,7 @@ import {
   setAdminAuditTarget,
 } from '@kilocode/web-shared/lib/admin/admin-action-audit';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
-import { adminProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import {
   hasPendingDeletionRequest,
   isBlockedAccount,
@@ -169,13 +169,6 @@ async function readRecoveryPreconditions(tx: DrizzleTransaction, userId: string)
   return webAuthorityEnabled() ? (authority?.sourceVersion ?? 0) : 0;
 }
 
-// The base guard binds the operation step-up proof to the requested account before this role
-// check, so the operator confirms the exact user they are releasing.
-const recoveryProcedure = adminProcedure.use(async ({ ctx, next }) => {
-  assertPrivilegedPermission('superadmin', ctx.user);
-  return next();
-});
-
 /**
  * The staff clear of one account's credential-recovery quarantine. UTS is the authority on the
  * quarantine, so it clears first and the Web mirror is repaired only on its success: the dead
@@ -183,7 +176,7 @@ const recoveryProcedure = adminProcedure.use(async ({ ctx, next }) => {
  * next drain tick imports the account again.
  */
 export const adminUtsRecoveryRouter = createTRPCRouter({
-  clear: recoveryProcedure
+  clear: superadminProcedure
     .meta({
       adminAudit: {
         kind: 'declarative',

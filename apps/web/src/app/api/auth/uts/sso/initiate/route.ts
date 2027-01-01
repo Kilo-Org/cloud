@@ -30,9 +30,9 @@ import { getBrowserSessionStateWithAuthority } from '@kilocode/web-shared/lib/us
 import { registerSignupJa4 } from '@kilocode/web-shared/lib/uts-bff/signup-ja4';
 import { isUtsBrowserStartRateLimited } from '@/lib/auth/uts-browser-start-rate-limit';
 import { getPostgresErrorCode } from '@/lib/db-errors';
+import { ERROR_NAME_PATTERN } from '@/lib/sanitize-error-for-telemetry';
 
 const ROUTE = KILO_WEB_SSO_INITIATE_PATH;
-const ERROR_NAME_PATTERN = /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/;
 
 type InitiateOperation =
   | 'read_authority'

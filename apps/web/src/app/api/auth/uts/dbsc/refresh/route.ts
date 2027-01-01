@@ -23,9 +23,9 @@ import {
 import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import { checkScopedUtsBrowserSession } from '@kilocode/web-shared/lib/user/server';
 import { captureException } from '@sentry/nextjs';
+import { sanitizedErrorName } from '@/lib/sanitize-error-for-telemetry';
 
 const ROUTE = DBSC_REFRESH_PATH;
-const ERROR_NAME_PATTERN = /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/;
 
 type RefreshOperation =
   | 'read_secret'
@@ -35,11 +35,6 @@ type RefreshOperation =
   | 'verify_challenge'
   | 'check_session'
   | 'issue_cookie';
-
-function sanitizedErrorName(error: unknown): string {
-  if (!(error instanceof Error)) return 'NonError';
-  return ERROR_NAME_PATTERN.test(error.name) ? error.name : 'Error';
-}
 
 function extractStackFrames(error: Error): string[] {
   const originalStack = error.stack;

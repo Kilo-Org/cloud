@@ -1,12 +1,14 @@
 'use client';
 
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { isPeerSignOutNotice } from '@/lib/auth/browser-sign-out';
 import { useMutation } from '@tanstack/react-query';
 import type { inferRouterOutputs } from '@trpc/server';
 import Link from 'next/link';
 import { toast } from 'sonner';
 import type { RootRouter } from '@/routers/root-router';
 import { useTRPC } from '@/lib/trpc/utils';
+import { useRetireSecretDrafts } from '@/components/auth/useRetireSecretDrafts';
 import {
   USER_DELETION_HISTORICAL_MAX_BATCH_SIZE,
   USER_DELETION_HISTORICAL_MAX_USER_ID_LENGTH,
@@ -99,7 +101,10 @@ export function HistoricalUserIdsForm({
   const [text, setText] = useState('');
   const [results, setResults] = useState<HistoricalResults | null>(null);
   const [previewRetry, setPreviewRetry] = useState(0);
+  const [signedOut, setSignedOut] = useState(false);
+  const signedOutRef = useRef(false);
   const previewVersion = useRef(0);
+  const submittingRef = useRef(false);
   const userIds = useMemo(() => parseHistoricalDeletionUserIds(text), [text]);
   const userIdsKey = JSON.stringify(userIds);
   const previewCache = useRef<HistoricalPreviewCache | null>(null);
@@ -123,8 +128,33 @@ export function HistoricalUserIdsForm({
   const canRetryPreview =
     preview.isError || submit.isError || results?.some(result => result.status === 'failed');
 
+  useRetireSecretDrafts(() => {
+    previewVersion.current += 1;
+    previewCache.current?.clear();
+    setText('');
+    setResults(null);
+    setPreviewRetry(0);
+    preview.reset();
+    submit.reset();
+    if (submittingRef.current) {
+      submittingRef.current = false;
+      onSubmittingChange(false);
+    }
+  });
+
   useEffect(() => {
-    if (userIds.length === 0 || inputError) return;
+    const onStorage = (event: StorageEvent) => {
+      if (event.storageArea && event.storageArea !== window.localStorage) return;
+      if (!isPeerSignOutNotice(event.key, event.newValue)) return;
+      signedOutRef.current = true;
+      setSignedOut(true);
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, []);
+
+  useEffect(() => {
+    if (signedOut || userIds.length === 0 || inputError) return;
     const initialCache = previewCache.current;
     if (!initialCache) return;
     const cachedImmediately: HistoricalResult[] = [];
@@ -181,7 +211,11 @@ export function HistoricalUserIdsForm({
       cancelled = true;
       window.clearTimeout(handle);
     };
-  }, [inputError, previewMutateAsync, previewRetry, userIdsKey]);
+  }, [inputError, previewMutateAsync, previewRetry, signedOut, userIdsKey]);
+
+  if (signedOut) {
+    return null;
+  }
 
   return (
     <div className="flex flex-col gap-4">
@@ -279,6 +313,7 @@ export function HistoricalUserIdsForm({
             variant="secondary"
             disabled={busy || userIds.length === 0 || Boolean(inputError)}
             onClick={() => {
+              if (signedOutRef.current) return;
               previewCache.current?.clear();
               previewVersion.current += 1;
               setResults(null);
@@ -294,11 +329,15 @@ export function HistoricalUserIdsForm({
           type="button"
           disabled={busy || eligibleIds.length === 0 || Boolean(inputError)}
           onClick={async () => {
+            if (signedOutRef.current) return;
             previewCache.current?.clear();
             previewVersion.current += 1;
+            const version = previewVersion.current;
+            submittingRef.current = true;
             onSubmittingChange(true);
             try {
               const outcomes = await submit.mutateAsync({ userIds: eligibleIds });
+              if (version !== previewVersion.current || signedOutRef.current) return;
               const allResults =
                 results?.map(
                   result => outcomes.find(outcome => outcome.userId === result.userId) ?? result
@@ -314,9 +353,13 @@ export function HistoricalUserIdsForm({
                 toast.success(`${queued} requests queued. No notifications will be sent.`);
               }
             } catch {
+              if (version !== previewVersion.current || signedOutRef.current) return;
               setResults(null);
             } finally {
-              onSubmittingChange(false);
+              if (version === previewVersion.current && !signedOutRef.current) {
+                submittingRef.current = false;
+                onSubmittingChange(false);
+              }
             }
           }}
         >

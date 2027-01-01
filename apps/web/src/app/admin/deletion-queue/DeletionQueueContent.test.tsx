@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals
 import { createRequire } from 'node:module';
 import React, { act, createElement } from 'react';
 import type { Root } from 'react-dom/client';
+import type { toast as sonnerToast } from 'sonner';
 import type { DeletionQueueContent as DeletionQueueContentComponent } from './DeletionQueueContent';
 
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
@@ -22,6 +23,13 @@ function installDom() {
     document,
     HTMLElement: window.HTMLElement,
     HTMLInputElement: window.HTMLInputElement,
+    HTMLTextAreaElement: window.HTMLTextAreaElement,
+    HTMLButtonElement: window.HTMLButtonElement,
+    Element: window.Element,
+    Node: window.Node,
+    Text: window.Text,
+    Comment: window.Comment,
+    DocumentFragment: window.DocumentFragment,
     Event: window.Event,
     IS_REACT_ACT_ENVIRONMENT: true,
   });
@@ -32,12 +40,38 @@ function installDom() {
 
 const dom = installDom();
 
+function createDeferred<T>() {
+  let resolve!: (value: T | PromiseLike<T>) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
 let mockSearchParams = new URLSearchParams();
 const mockReplace = jest.fn<(url: string, options?: { scroll?: boolean }) => void>();
 const mockPush = jest.fn<(url: string, options?: { scroll?: boolean }) => void>();
 const mockListInputs: Array<{ tab: string; searchEmail?: string; limit: number }> = [];
 const mockTabsState: { onValueChange?: (value: string) => void } = {};
-const mockRetireCallbacks: Array<() => void> = [];
+let mockViewerStatus = 'authenticated';
+let mockKiloUserId = 'user-1';
+let mockViewerAttempt = 'attempt-1';
+let mockViewerSession = 'session-1';
+let mockNeedsAttention = 0;
+let mockAttentionGroups: Array<{ stepKey: string; errorCode: string; count: number }> = [];
+let mockParseDeletionEntries: (
+  text: string
+) => Array<{ email: string; pylonTicket?: string }> = () => [];
+let mockPreviewMutateAsync: (input: unknown) => Promise<unknown> = async () => ({
+  accepted: [],
+  rejected: [],
+});
+let mockSubmitMutateAsync: (input: unknown) => Promise<unknown> = async () => undefined;
+let mockSubmitPending = false;
+let mockToastSuccess: jest.MockedFunction<typeof sonnerToast.success>;
+let mockToastError: jest.MockedFunction<typeof sonnerToast.error>;
 const mockQueryClient = {
   invalidateQueries: jest.fn(),
   cancelQueries: jest.fn(),
@@ -75,19 +109,23 @@ jest.mock('@/lib/trpc/utils', () => ({
   useTRPC: () => ({
     admin: {
       userDeletionQueue: {
-        summary: { queryOptions: () => ({ queryKey: ['summary'] }) },
+        summary: {
+          queryOptions: () => ({ queryKey: ['summary'] }),
+          queryFilter: () => ({}),
+        },
         list: {
           queryOptions: (input: (typeof mockListInputs)[number]) => {
             mockListInputs.push(input);
             return { queryKey: ['list', input] };
           },
+          queryFilter: () => ({}),
         },
         attentionGroups: {
           queryOptions: () => ({ queryKey: ['attentionGroups'] }),
           queryFilter: () => ({}),
         },
-        preview: { mutationOptions: () => ({}) },
-        submit: { mutationOptions: () => ({}) },
+        preview: { mutationOptions: () => ({ mutationKey: ['preview'] }) },
+        submit: { mutationOptions: () => ({ mutationKey: ['submit'] }) },
         substackCredential: {
           queryOptions: () => ({ queryKey: ['substackCredential'] }),
           queryFilter: () => ({ queryKey: ['substackCredential'] }),
@@ -125,6 +163,24 @@ jest.mock('@tanstack/react-query', () => ({
   useMutation: (options: { mutationKey?: unknown[]; gcTime?: number } = {}) => {
     const name = String(options?.mutationKey?.[0] ?? 'anonymous');
     mockMutationOptions.set(name, options);
+    if (name === 'preview') {
+      return {
+        mutate: jest.fn(),
+        mutateAsync: (input: unknown) => mockPreviewMutateAsync(input),
+        isPending: false,
+        reset: jest.fn(),
+        error: null,
+      };
+    }
+    if (name === 'submit') {
+      return {
+        mutate: jest.fn(),
+        mutateAsync: (input: unknown) => mockSubmitMutateAsync(input),
+        isPending: mockSubmitPending,
+        reset: jest.fn(),
+        error: null,
+      };
+    }
     let control = mockMutationControls.get(name);
     if (!control) {
       control = {
@@ -143,7 +199,21 @@ jest.mock('@tanstack/react-query', () => ({
     const key = options?.queryKey;
     if (Array.isArray(key) && key[0] === 'summary') {
       return {
-        data: undefined,
+        data: {
+          queued: 0,
+          needsAttention: mockNeedsAttention,
+          completedWindowDays: 7,
+          completedLast7Days: 0,
+        },
+        isLoading: false,
+        isFetching: false,
+        isError: false,
+        refetch: jest.fn(),
+      };
+    }
+    if (Array.isArray(key) && key[0] === 'attentionGroups') {
+      return {
+        data: mockAttentionGroups,
         isLoading: false,
         isFetching: false,
         isError: false,
@@ -204,7 +274,7 @@ jest.mock('./deletion-queue-format', () => ({
   formatAge: () => '',
   formatTimestamp: () => '',
   humanizeToken: (value: string) => value,
-  parseDeletionEntries: () => [],
+  parseDeletionEntries: (text: string) => mockParseDeletionEntries(text),
   parseDeletionQueueTab: (value: string | null) => (value === 'completed' ? 'completed' : 'open'),
   shortId: (value: string) => value,
   statusBadgeClass: () => '',
@@ -214,10 +284,12 @@ jest.mock('@kilocode/web-shared/lib/user/deletion-queue/deletion-constants', () 
   USER_DELETION_BULK_RETRY_MAX: 10,
 }));
 
-jest.mock('@/components/auth/useRetireSecretDrafts', () => ({
-  useRetireSecretDrafts: (retire: () => void) => {
-    mockRetireCallbacks.push(retire);
-  },
+jest.mock('@/components/auth/UtsSessionProvider', () => ({
+  useBrowserViewer: () => ({ status: mockViewerStatus, kiloUserId: mockKiloUserId }),
+  useUtsBrowserStatus: () => ({
+    viewerAttempt: mockViewerAttempt,
+    viewerSession: mockViewerSession,
+  }),
 }));
 
 jest.mock('./[id]/DeletionQueueDetailContent', () => ({
@@ -306,6 +378,11 @@ jest.mock('@/components/ui/input', () => ({
     createElement('input', { ...props, onInput: onChange }),
 }));
 
+jest.mock('@/components/ui/textarea', () => ({
+  Textarea: ({ onChange, ...props }: React.TextareaHTMLAttributes<HTMLTextAreaElement>) =>
+    createElement('textarea', { ...props, onInput: onChange }),
+}));
+
 jest.mock('@/components/ui/label', () => ({
   Label: ({ children, ...props }: React.LabelHTMLAttributes<HTMLLabelElement>) =>
     createElement('label', props, children),
@@ -331,11 +408,6 @@ jest.mock('@/components/ui/table', () => ({
   TableHeader: ({ children }: { children?: React.ReactNode }) =>
     createElement('div', null, children),
   TableRow: ({ children }: { children?: React.ReactNode }) => createElement('div', null, children),
-}));
-
-jest.mock('@/components/ui/textarea', () => ({
-  Textarea: ({ onChange, ...props }: React.TextareaHTMLAttributes<HTMLTextAreaElement>) =>
-    createElement('textarea', { ...props, onInput: onChange }),
 }));
 
 jest.mock('@/components/ui/tabs', () => ({
@@ -448,6 +520,44 @@ describe('DeletionQueueContent email filter', () => {
     return replacedUrls().every(url => !url.searchParams.has('email'));
   }
 
+  async function clickButton(label: string) {
+    const button = [...dom.container.querySelectorAll('button')].find(candidate =>
+      candidate.textContent?.trim().includes(label)
+    );
+    if (!button) throw new Error(`Button ${label} missing`);
+    await act(async () => {
+      button.dispatchEvent(new Event('click', { bubbles: true }));
+      await Promise.resolve();
+    });
+  }
+
+  async function typeInto(element: HTMLTextAreaElement | HTMLInputElement, value: string) {
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(element), 'value')?.set;
+      if (!setter) throw new Error('Value setter missing');
+      setter.call(element, value);
+      element.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+  }
+
+  function getTextarea(id: string) {
+    const textarea = dom.container.querySelector<HTMLTextAreaElement>(`#${id}`);
+    if (!textarea) throw new Error(`Textarea ${id} missing`);
+    return textarea;
+  }
+
+  async function dispatchPeerSignOut() {
+    await act(async () => {
+      const event = new Event('storage');
+      Object.defineProperty(event, 'key', { value: 'nextauth.message' });
+      Object.defineProperty(event, 'newValue', {
+        value: JSON.stringify({ event: 'session', data: { trigger: 'signout' } }),
+      });
+      window.dispatchEvent(event);
+      await Promise.resolve();
+    });
+  }
+
   async function clickTab(label: string) {
     const tabButton = [...dom.container.querySelectorAll('button')].find(
       button => button.textContent === label
@@ -469,7 +579,21 @@ describe('DeletionQueueContent email filter', () => {
     mockPush.mockClear();
     mockListInputs.length = 0;
     mockTabsState.onValueChange = undefined;
-    mockRetireCallbacks.length = 0;
+    mockViewerStatus = 'authenticated';
+    mockKiloUserId = 'user-1';
+    mockViewerAttempt = 'attempt-1';
+    mockViewerSession = 'session-1';
+    mockNeedsAttention = 0;
+    mockAttentionGroups = [];
+    mockParseDeletionEntries = () => [];
+    mockPreviewMutateAsync = async () => ({ accepted: [], rejected: [] });
+    mockSubmitMutateAsync = async () => undefined;
+    mockSubmitPending = false;
+    const { toast } = await import('sonner');
+    mockToastSuccess = jest.mocked(toast.success);
+    mockToastError = jest.mocked(toast.error);
+    mockToastSuccess.mockClear();
+    mockToastError.mockClear();
     mockQueryOptions.length = 0;
     mockMutationControls.clear();
     mockMutationOptions.clear();
@@ -686,6 +810,189 @@ describe('DeletionQueueContent email filter', () => {
     expect(urlsExposeCanary(canary)).toBe(false);
   });
 
+  it('retires add-request drafts and closes the dialog on peer-tab sign-out', async () => {
+    await renderWithSearchParams();
+    await clickButton('Add requests');
+    const draft = getTextarea('deletion-entries');
+    await typeInto(draft, 'draft-customer@example.com 1234');
+    expect(getTextarea('deletion-entries').value).toBe('draft-customer@example.com 1234');
+
+    await dispatchPeerSignOut();
+
+    expect(dom.container.querySelector('#deletion-entries')).toBeNull();
+    expect(dom.container.textContent).not.toContain('draft-customer@example.com');
+
+    await clickButton('Add requests');
+    expect(getTextarea('deletion-entries').value).toBe('');
+  });
+
+  it('retires add-request drafts when the viewer changes', async () => {
+    await renderWithSearchParams();
+    await clickButton('Add requests');
+    await typeInto(getTextarea('deletion-entries'), 'viewer-canary@example.com');
+    expect(dom.container.querySelector('#deletion-entries')).not.toBeNull();
+
+    mockKiloUserId = 'user-2';
+    mockViewerAttempt = 'attempt-2';
+    mockViewerSession = 'session-2';
+    await renderWithSearchParams();
+
+    expect(dom.container.querySelector('#deletion-entries')).toBeNull();
+    expect(dom.container.textContent).not.toContain('viewer-canary@example.com');
+  });
+
+  it('closes the substack credential dialog and clears its draft on peer-tab sign-out', async () => {
+    await renderWithSearchParams();
+    await clickButton('Substack credential');
+    await typeInto(getTextarea('substack-material'), 'connect.sid=structured-canary');
+    expect(getTextarea('substack-material').value).toBe('connect.sid=structured-canary');
+
+    await dispatchPeerSignOut();
+
+    expect(dom.container.querySelector('#substack-material')).toBeNull();
+    expect(dom.container.textContent).not.toContain('structured-canary');
+  });
+
+  it('closes the bulk retry dialog and clears its reason on peer-tab sign-out', async () => {
+    mockNeedsAttention = 1;
+    mockAttentionGroups = [{ stepKey: 'delete_v1', errorCode: 'timeout', count: 1 }];
+    await renderWithSearchParams();
+    await clickButton('Bulk retry');
+    await typeInto(getTextarea('bulk-retry-reason'), 'safe to retry now');
+    expect(getTextarea('bulk-retry-reason').value).toBe('safe to retry now');
+
+    await dispatchPeerSignOut();
+
+    expect(dom.container.querySelector('#bulk-retry-reason')).toBeNull();
+    expect(dom.container.textContent).not.toContain('safe to retry now');
+  });
+
+  async function openPreviewedAddDialog(deferred: { promise: Promise<void> }): Promise<void> {
+    await renderWithSearchParams();
+    await clickButton('Add requests');
+    mockParseDeletionEntries = text =>
+      text.trim() ? [{ email: text.trim(), pylonTicket: '1234' }] : [];
+    await typeInto(getTextarea('deletion-entries'), 'customer@example.com');
+    mockPreviewMutateAsync = async () => ({
+      accepted: [{ email: 'customer@example.com', pylonTicket: '1234', warnings: [] }],
+      rejected: [],
+    });
+    await clickButton('Preview');
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    mockSubmitMutateAsync = () => deferred.promise;
+    await clickButton('Confirm submit');
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await typeInto(getTextarea('deletion-entries'), 'customer@example.com\nother@example.com');
+  }
+
+  it('keeps submit success feedback when the draft changes during an in-flight submission', async () => {
+    const deferred = createDeferred<void>();
+    await openPreviewedAddDialog(deferred);
+
+    await act(async () => {
+      deferred.resolve();
+      await deferred.promise;
+      await Promise.resolve();
+    });
+
+    expect(mockToastSuccess).toHaveBeenCalledWith('Requests submitted');
+    expect(dom.container.querySelector('#deletion-entries')).toBeNull();
+  });
+
+  it('keeps submit error feedback when the draft changes during an in-flight submission', async () => {
+    const deferred = createDeferred<void>();
+    await openPreviewedAddDialog(deferred);
+
+    await act(async () => {
+      deferred.reject(new Error('Submit failed'));
+      await deferred.promise.catch(() => undefined);
+      await Promise.resolve();
+    });
+
+    expect(mockToastError).toHaveBeenCalledWith('Submit failed');
+    expect(dom.container.querySelector('#deletion-entries')).not.toBeNull();
+  });
+
+  it('ignores late submit success after peer-tab sign-out', async () => {
+    const deferred = createDeferred<void>();
+    await openPreviewedAddDialog(deferred);
+
+    await dispatchPeerSignOut();
+    await act(async () => {
+      deferred.resolve();
+      await deferred.promise;
+      await Promise.resolve();
+    });
+
+    expect(mockToastSuccess).not.toHaveBeenCalled();
+    expect(mockToastError).not.toHaveBeenCalled();
+    expect(mockQueryClient.invalidateQueries).not.toHaveBeenCalled();
+    expect(dom.container.querySelector('#deletion-entries')).toBeNull();
+  });
+
+  it('ignores late submit failure after peer-tab sign-out', async () => {
+    const deferred = createDeferred<void>();
+    await openPreviewedAddDialog(deferred);
+
+    await dispatchPeerSignOut();
+    await act(async () => {
+      deferred.reject(new Error('Submit failed'));
+      await deferred.promise.catch(() => undefined);
+      await Promise.resolve();
+    });
+
+    expect(mockToastSuccess).not.toHaveBeenCalled();
+    expect(mockToastError).not.toHaveBeenCalled();
+    expect(mockQueryClient.invalidateQueries).not.toHaveBeenCalled();
+    expect(dom.container.querySelector('#deletion-entries')).toBeNull();
+  });
+
+  it('ignores late submit success after the viewer changes', async () => {
+    const deferred = createDeferred<void>();
+    await openPreviewedAddDialog(deferred);
+
+    mockKiloUserId = 'user-2';
+    mockViewerAttempt = 'attempt-2';
+    mockViewerSession = 'session-2';
+    await renderWithSearchParams();
+    await act(async () => {
+      deferred.resolve();
+      await deferred.promise;
+      await Promise.resolve();
+    });
+
+    expect(mockToastSuccess).not.toHaveBeenCalled();
+    expect(mockToastError).not.toHaveBeenCalled();
+    expect(mockQueryClient.invalidateQueries).not.toHaveBeenCalled();
+    expect(dom.container.querySelector('#deletion-entries')).toBeNull();
+  });
+
+  it('ignores late submit failure after the viewer changes', async () => {
+    const deferred = createDeferred<void>();
+    await openPreviewedAddDialog(deferred);
+
+    mockKiloUserId = 'user-2';
+    mockViewerAttempt = 'attempt-2';
+    mockViewerSession = 'session-2';
+    await renderWithSearchParams();
+    await act(async () => {
+      deferred.reject(new Error('Submit failed'));
+      await deferred.promise.catch(() => undefined);
+      await Promise.resolve();
+    });
+
+    expect(mockToastSuccess).not.toHaveBeenCalled();
+    expect(mockToastError).not.toHaveBeenCalled();
+    expect(mockQueryClient.invalidateQueries).not.toHaveBeenCalled();
+    expect(dom.container.querySelector('#deletion-entries')).toBeNull();
+  });
+
   async function openCredentialDialog() {
     const button = [...dom.container.querySelectorAll('button')].find(candidate =>
       candidate.textContent?.includes('Substack credential')
@@ -730,31 +1037,12 @@ describe('DeletionQueueContent email filter', () => {
     });
   }
 
-  function latestRetireCallback() {
-    const callback = mockRetireCallbacks.at(-1);
-    if (!callback) throw new Error('Retire callback missing');
-    return callback;
-  }
-
   async function retireSession() {
-    await act(async () => {
-      latestRetireCallback()();
-      await Promise.resolve();
-    });
+    await dispatchPeerSignOut();
   }
 
   function lastQueryOptions(name: string) {
     return mockQueryOptions.filter(options => options.queryKey?.[0] === name).at(-1);
-  }
-
-  function createDeferred<T>() {
-    let resolve!: (value: T) => void;
-    let reject!: (reason?: unknown) => void;
-    const promise = new Promise<T>((res, rej) => {
-      resolve = res;
-      reject = rej;
-    });
-    return { promise, resolve, reject };
   }
 
   it('clears metadata, cached mutations, and closes the dialog when the session retires', async () => {
@@ -774,6 +1062,9 @@ describe('DeletionQueueContent email filter', () => {
     for (const control of mockMutationControls.values()) {
       control.reset.mockClear();
     }
+    mockQueryClient.cancelQueries.mockClear();
+    mockQueryClient.removeQueries.mockClear();
+    mockMutationCache.remove.mockClear();
 
     await retireSession();
 

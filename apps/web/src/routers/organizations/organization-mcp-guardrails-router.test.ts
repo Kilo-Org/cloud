@@ -21,6 +21,11 @@ import { and, desc, eq } from 'drizzle-orm';
 import type { McpCatalogItem } from '@/lib/organizations/guardrails/catalog';
 import { MAX_MCP_IDENTITY_KEY_LENGTH } from '@/lib/organizations/guardrails/guardrails-policy';
 import {
+  collectPlanNodes,
+  type CapturedQuery,
+  type PlanNode,
+} from '@/tests/helpers/pg-explain.helper';
+import {
   MAX_ORGANIZATION_GUARDRAILS,
   organizationGuardrailLockKey,
   organizationMcpGuardrailsRouter,
@@ -1696,7 +1701,6 @@ describe('organization guardrails router', () => {
       await db.insert(organization_mcp_connect_events).values(values);
 
       const caller = await createCallerForRouter(testRouter, owner.id);
-      type CapturedQuery = { text: string; params: unknown[] };
       const originalQuery = pool.query.bind(pool);
       const captured: CapturedQuery[] = [];
       const querySpy = jest.spyOn(pool, 'query').mockImplementation(((...args: unknown[]) => {
@@ -1794,25 +1798,6 @@ describe('organization guardrails router', () => {
       );
       expect(legacyQuery.text).toMatch(/\bOFFSET\s+\$\d+/i);
 
-      type PlanNode = {
-        'Node Type'?: string;
-        'Relation Name'?: string;
-        'Index Name'?: string;
-        Plans?: PlanNode[];
-      };
-      const collectPlanNodes = (value: unknown, nodes: PlanNode[] = []): PlanNode[] => {
-        if (Array.isArray(value)) {
-          for (const item of value) collectPlanNodes(item, nodes);
-          return nodes;
-        }
-        if (value === null || typeof value !== 'object') return nodes;
-        const record = value as Record<string, unknown>;
-        if (typeof record['Node Type'] === 'string') nodes.push(record as PlanNode);
-        for (const [key, child] of Object.entries(record)) {
-          if (key !== 'Node Type') collectPlanNodes(child, nodes);
-        }
-        return nodes;
-      };
       const client = await pool.connect();
       let explain: { rows: Record<string, unknown>[] };
       try {
@@ -2058,29 +2043,6 @@ describe('organization guardrails router', () => {
       await db.insert(organization_mcp_connect_events).values(values);
       await pool.query('VACUUM (ANALYZE) organization_mcp_connect_events');
 
-      type CapturedQuery = { text: string; params: unknown[] };
-      type PlanNode = {
-        'Node Type'?: string;
-        'Relation Name'?: string;
-        'Index Name'?: string;
-        'Actual Rows'?: number;
-        'Actual Loops'?: number;
-        Plans?: PlanNode[];
-      };
-      const collectPlanNodes = (value: unknown, nodes: PlanNode[] = []): PlanNode[] => {
-        if (Array.isArray(value)) {
-          for (const item of value) collectPlanNodes(item, nodes);
-          return nodes;
-        }
-        if (value === null || typeof value !== 'object') return nodes;
-        const record = value as Record<string, unknown>;
-        if (typeof record['Node Type'] === 'string') nodes.push(record as PlanNode);
-        for (const [key, child] of Object.entries(record)) {
-          if (key !== 'Node Type') collectPlanNodes(child, nodes);
-        }
-        return nodes;
-      };
-
       const caller = await createCallerForRouter(testRouter, owner.id);
       for (const filters of [{}, { decision: 'denied' as const }, { client: 'cli' }]) {
         const originalQuery = pool.query.bind(pool);
@@ -2267,27 +2229,6 @@ describe('organization guardrails router', () => {
       }
       await db.insert(organization_mcp_connect_events).values(values);
 
-      type CapturedQuery = { text: string; params: unknown[] };
-      type PlanNode = {
-        'Node Type'?: string;
-        'Join Type'?: string;
-        'Relation Name'?: string;
-        'Actual Rows'?: number;
-        Plans?: PlanNode[];
-      };
-      const collectPlanNodes = (value: unknown, nodes: PlanNode[] = []): PlanNode[] => {
-        if (Array.isArray(value)) {
-          for (const item of value) collectPlanNodes(item, nodes);
-          return nodes;
-        }
-        if (value === null || typeof value !== 'object') return nodes;
-        const record = value as Record<string, unknown>;
-        if (typeof record['Node Type'] === 'string') nodes.push(record as PlanNode);
-        for (const [key, child] of Object.entries(record)) {
-          if (key !== 'Node Type') collectPlanNodes(child, nodes);
-        }
-        return nodes;
-      };
       const hasRelation = (node: PlanNode, relation: string): boolean =>
         node['Relation Name'] === relation ||
         (node.Plans ?? []).some(child => hasRelation(child, relation));
@@ -2378,28 +2319,6 @@ describe('organization guardrails router', () => {
       // Two passes ensure the visibility map marks the newly inserted pages as all-visible.
       await pool.query('VACUUM (ANALYZE, FREEZE) organization_mcp_connect_events');
       await pool.query('VACUUM (ANALYZE, FREEZE) organization_mcp_connect_events');
-
-      type CapturedQuery = { text: string; params: unknown[] };
-      type PlanNode = {
-        'Node Type'?: string;
-        'Relation Name'?: string;
-        'Index Name'?: string;
-        'Heap Fetches'?: number;
-        Plans?: PlanNode[];
-      };
-      const collectPlanNodes = (value: unknown, nodes: PlanNode[] = []): PlanNode[] => {
-        if (Array.isArray(value)) {
-          for (const item of value) collectPlanNodes(item, nodes);
-          return nodes;
-        }
-        if (value === null || typeof value !== 'object') return nodes;
-        const record = value as Record<string, unknown>;
-        if (typeof record['Node Type'] === 'string') nodes.push(record as PlanNode);
-        for (const [key, child] of Object.entries(record)) {
-          if (key !== 'Node Type') collectPlanNodes(child, nodes);
-        }
-        return nodes;
-      };
 
       const caller = await createCallerForRouter(testRouter, owner.id);
       const originalQuery = pool.query.bind(pool);

@@ -15,10 +15,12 @@ jest.mock('@/lib/impact/referral', () => ({
 }));
 
 import {
+  type GetAuthResponse,
   getUserFromAuth,
   getUserFromSessionForCredentialIssuance,
 } from '@kilocode/web-shared/lib/user/server';
-import { ImpactReferralProduct } from '@kilocode/db/schema-types';
+import type { FailureResult } from '@kilocode/web-shared/lib/maybe-result';
+import { ImpactAdvocateProgramKey, ImpactReferralProduct } from '@kilocode/db/schema-types';
 import {
   getImpactAdvocateProgramKeyForProduct,
   getImpactAdvocateWidgetId,
@@ -43,14 +45,14 @@ const mockWidgetId = jest.mocked(getImpactAdvocateWidgetId);
 const mockIssueToken = jest.mocked(issueImpactAdvocateVerifiedAccessToken);
 const mockPrepareReferralSharing = jest.mocked(prepareImpactAdvocateReferralSharing);
 
-function authFailure(status: number, headers?: HeadersInit) {
+function authFailure(status: number, headers?: HeadersInit): GetAuthResponse {
   return {
     user: null,
-    authFailedResponse: NextResponse.json(
+    authFailedResponse: NextResponse.json<FailureResult<string>>(
       { success: false, error: status === 403 ? 'Forbidden' : 'Unauthorized' },
       { status, headers }
     ),
-  } as never;
+  };
 }
 
 function authenticated(overrides: Record<string, unknown> = {}) {
@@ -61,10 +63,10 @@ describe('GET /api/impact-advocate/token', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     mockDefaultAuth.mockResolvedValue(authenticated());
-    mockProgramKey.mockReturnValue('KiloPass' as never);
-    mockWidgetId.mockReturnValue('widget-1' as never);
-    mockIssueToken.mockResolvedValue('verified-access-token' as never);
-    mockPrepareReferralSharing.mockResolvedValue(undefined as never);
+    mockProgramKey.mockReturnValue(ImpactAdvocateProgramKey.KiloPass);
+    mockWidgetId.mockReturnValue('widget-1');
+    mockIssueToken.mockResolvedValue('verified-access-token');
+    mockPrepareReferralSharing.mockResolvedValue(undefined);
     mockSession.mockImplementation(async options => {
       const headers = options?.requestHeaders;
       if (headers?.has('authorization')) return authFailure(401);
@@ -94,7 +96,7 @@ describe('GET /api/impact-advocate/token', () => {
       expect(mockDefaultAuth).not.toHaveBeenCalled();
       expect(mockIssueToken).toHaveBeenCalledTimes(1);
       expect(mockPrepareReferralSharing).toHaveBeenCalledWith({
-        programKey: 'KiloPass',
+        programKey: ImpactAdvocateProgramKey.KiloPass,
         user,
         headers: expect.any(Headers),
       });

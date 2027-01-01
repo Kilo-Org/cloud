@@ -114,20 +114,20 @@ the existing Cloud Agent lifecycle, including deletion with the last chat.
    `src/v1/scopes.ts`). The table MUST declare the explicit, non-empty set of
    scopes the route accepts, and the route MUST refuse a credential whose single
    scope is not in that set:
-   - Passive sandbox, chat, event, digest, tool, interaction, and options reads
+   - Passive sandbox, chat, event, digest, interaction, and options reads
      MUST accept `sandboxes.v1.read` or `sandboxes.v1.use`.
    - Passive environment, profile, and current-build reads MUST accept
      `sandboxes.v1.read`, `sandboxes.v1.use`, or `sandboxes.v1.config`.
    - `GET /v1/me` MUST accept any of the three scopes.
    - Files, previews, exec, processes, terminals, sandbox lifecycle and
-     mutations, and chat mutations and interactions MUST accept ONLY
-     `sandboxes.v1.use`.
+     mutations, chat mutations and interactions, and full stored tool outputs
+     (`GET /v1/chats/:id/tools/:ref`) MUST accept ONLY `sandboxes.v1.use`.
    - Environment and profile create, update, and delete, builds, build logs, and
      build cancel MUST accept ONLY `sandboxes.v1.config`.
 3. `sandboxes.v1.read` MUST be the passive-only grant: sandbox, chat, event,
-   digest, tool, interaction, options, environment, profile, and current-build
-   reads. It MUST NOT allow any `/files` operation, any mutation, previews,
-   exec, processes, or terminals.
+   digest, interaction, options, environment, profile, and current-build
+   reads. It MUST NOT allow any `/files` operation, any tool output read, any
+   mutation, previews, exec, processes, or terminals.
 4. `sandboxes.v1.use` MUST be the composite headless workflow grant: create,
    files, exec and spawn, terminals, previews, sandbox lifecycle and mutations, chat
    mutations and interactions, delete, and the passive reads in the route table.

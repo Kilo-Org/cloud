@@ -138,7 +138,11 @@ const ROUTE_KEY_EXCLUDED_RULE =
 
 // One flat Choice over every route key decides taskType and subtaskType; it
 // beat a taskType-then-subtype fan-out on the golden classifier cases. The
-// axis questions feed analytics only.
+// questions are not analytics-only: routeKey drives task/subtask
+// classification, reasoningComplexity drives effortByComplexity variant
+// selection in the decision engine, and the remaining axes feed analytics and
+// labeling (for example, riskLevel is persisted in the manual request label
+// store).
 const CLASSIFIER_QUESTIONS = {
   routeKey: {
     type: 'choice',

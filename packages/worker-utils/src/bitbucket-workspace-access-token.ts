@@ -593,6 +593,14 @@ export function hasBitbucketAccessTokenFamilyPrefix(token: string): boolean {
   return token.startsWith(BITBUCKET_ACCESS_TOKEN_FAMILY_PREFIX);
 }
 
+export function hasNonVisibleAscii(value: string): boolean {
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    if (code < 0x21 || code > 0x7e) return true;
+  }
+  return false;
+}
+
 export function isValidBitbucketRepositoryPaginationUrl(
   value: string,
   workspaceSlug: string
@@ -601,10 +609,7 @@ export function isValidBitbucketRepositoryPaginationUrl(
   const rawUrl = /^https:\/\/api\.bitbucket\.org([^?#]*)(\?[^#]*)?$/.exec(value);
   if (!rawUrl || rawUrl[1] !== expectedPath) return false;
 
-  for (let index = 0; index < value.length; index += 1) {
-    const code = value.charCodeAt(index);
-    if (code < 0x21 || code > 0x7e) return false;
-  }
+  if (hasNonVisibleAscii(value)) return false;
 
   let parsed: URL;
   try {

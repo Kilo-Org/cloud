@@ -115,11 +115,16 @@ type AgentConfigUpsertOptions = {
 /**
  * The `config` a conflict update writes.
  *
- * For a Code Reviewer row, each exclusion list the new config omits is copied from the row stored
- * under this write's lock, but only when the stored value is an array. An explicit key — including
- * `[]` — replaces it. This is what lets a settings save that read the row before a concurrent
- * writer committed avoid overwriting that writer's list. The review-memory and review-analytics
- * booleans are preserved for the same reason when the caller asks for it.
+ * When requested, repository-selection keys are preserved from the stored config, and the
+ * review-memory and review-analytics booleans are preserved when stored as booleans (otherwise
+ * defaulting to `false`).
+ *
+ * For a Code Reviewer row, omitted keys are copied from the stored row while the calling write
+ * holds the agent-config lock: `sandbox_allocation` when the stored config has the key,
+ * `excluded_base_branches` and `repository_excluded_base_branches` when stored as arrays, and
+ * `auto_resolve_fixed_threads` when stored as a boolean. An explicit key — including `[]` or
+ * `false` — replaces the stored value. This lets a settings save that read the row before a
+ * concurrent writer committed avoid overwriting that writer's values.
  */
 function configForAtomicUpdate(
   config: CodeReviewAgentConfig | Record<string, unknown>,

@@ -358,6 +358,15 @@ describe('GET /admin/api/provider-metadata/download', () => {
     expect(exportedIds(entries)).toEqual([row.id]);
   });
 
+  it('does not audit an export when the initial batch fetch fails', async () => {
+    const error = new Error('Database unavailable');
+    jest.spyOn(readDb, 'select').mockImplementationOnce(() => {
+      throw error;
+    });
+    await expect(GET(createRequest({ userId: '' }))).rejects.toThrow(error);
+    expect(mockedRecordAdminAction).not.toHaveBeenCalled();
+  });
+
   it('returns 404 without auditing when no usage matches', async () => {
     await insertUsage([{ created_at: '2026-08-02T12:00:00.000Z' }]);
 

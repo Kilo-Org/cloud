@@ -14,35 +14,62 @@ import { and, eq, exists, isNull, notExists, sql } from 'drizzle-orm';
  * The binding a Bitbucket Code Reviewer UTS token must match: its `sid` (the workflow grant), its
  * `sub` and `org`, and the integration and workspace the request names.
  */
-export type BitbucketCodeReviewGrantBinding = {
-  grantId: string;
+type BitbucketCodeReviewIntegrationInput = {
   organizationId: string;
-  kiloUserId: string;
   integrationId: string;
   workspaceUuid: string;
   workspaceSlug: string;
   repository?: { repositoryUuid: string; repositoryFullName: string };
 };
 
+export type BitbucketCodeReviewGrantBinding = BitbucketCodeReviewIntegrationInput & {
+  grantId: string;
+  kiloUserId: string;
+};
+
+function buildSelectedRepositoryQuery(
+  db: WorkerDb,
+  organizationId: string,
+  repository: BitbucketCodeReviewIntegrationInput['repository']
+) {
+  if (!repository) return undefined;
+  const selected = db
+    .select({ id: agent_configs.id })
+    .from(agent_configs)
+    .where(
+      and(
+        eq(agent_configs.owned_by_organization_id, organizationId),
+        eq(agent_configs.agent_type, 'code_review'),
+        eq(agent_configs.platform, 'bitbucket'),
+        eq(agent_configs.is_enabled, true),
+        sql`${agent_configs.config}->'selected_repository_ids' @> jsonb_build_array(${repository.repositoryUuid}::text)`
+      )
+    );
+  return exists(selected);
+}
+
+function liveIntegrationPredicates(db: WorkerDb, input: BitbucketCodeReviewIntegrationInput) {
+  const { repository } = input;
+  return [
+    eq(platform_integrations.owned_by_organization_id, input.organizationId),
+    isNull(platform_integrations.owned_by_user_id),
+    eq(platform_integrations.platform, 'bitbucket'),
+    eq(platform_integrations.integration_type, 'workspace_access_token'),
+    eq(platform_integrations.integration_status, 'active'),
+    isNull(platform_integrations.suspended_at),
+    isNull(platform_integrations.auth_invalid_at),
+    eq(platform_integrations.platform_account_id, input.workspaceUuid),
+    eq(platform_integrations.platform_account_login, input.workspaceSlug),
+    repository &&
+      sql`${platform_integrations.repositories} @> jsonb_build_array(jsonb_build_object('id', ${repository.repositoryUuid}::text, 'full_name', ${repository.repositoryFullName}::text))`,
+    buildSelectedRepositoryQuery(db, input.organizationId, repository),
+  ];
+}
+
 export function buildBitbucketCodeReviewGrantQuery(
   db: WorkerDb,
   binding: BitbucketCodeReviewGrantBinding
 ) {
-  const { repository } = binding;
-  const selected =
-    repository &&
-    db
-      .select({ id: agent_configs.id })
-      .from(agent_configs)
-      .where(
-        and(
-          eq(agent_configs.owned_by_organization_id, binding.organizationId),
-          eq(agent_configs.agent_type, 'code_review'),
-          eq(agent_configs.platform, 'bitbucket'),
-          eq(agent_configs.is_enabled, true),
-          sql`${agent_configs.config}->'selected_repository_ids' @> jsonb_build_array(${repository.repositoryUuid}::text)`
-        )
-      );
   return db
     .select({ id: bitbucket_code_review_grants.id })
     .from(bitbucket_code_review_grants)
@@ -66,22 +93,11 @@ export function buildBitbucketCodeReviewGrantQuery(
         eq(bitbucket_code_review_grants.platform_integration_id, binding.integrationId),
         eq(bitbucket_code_review_grants.workspace_uuid, binding.workspaceUuid),
         isNull(bitbucket_code_review_grants.revoked_at),
-        eq(platform_integrations.owned_by_organization_id, binding.organizationId),
-        isNull(platform_integrations.owned_by_user_id),
-        eq(platform_integrations.platform, 'bitbucket'),
-        eq(platform_integrations.integration_type, 'workspace_access_token'),
-        eq(platform_integrations.integration_status, 'active'),
-        isNull(platform_integrations.suspended_at),
-        isNull(platform_integrations.auth_invalid_at),
-        eq(platform_integrations.platform_account_id, binding.workspaceUuid),
-        eq(platform_integrations.platform_account_login, binding.workspaceSlug),
+        ...liveIntegrationPredicates(db, binding),
         eq(kilocode_users.is_bot, true),
         isNull(kilocode_users.blocked_at),
         isNull(kilocode_users.blocked_reason),
-        isNull(organizations.deleted_at),
-        repository &&
-          sql`${platform_integrations.repositories} @> jsonb_build_array(jsonb_build_object('id', ${repository.repositoryUuid}::text, 'full_name', ${repository.repositoryFullName}::text))`,
-        selected && exists(selected)
+        isNull(organizations.deleted_at)
       )
     )
     .limit(1);
@@ -96,29 +112,8 @@ export function buildBitbucketCodeReviewGrantQuery(
  */
 export function buildUnenrolledBitbucketCodeReviewQuery(
   db: WorkerDb,
-  input: {
-    organizationId: string;
-    integrationId: string;
-    workspaceUuid: string;
-    workspaceSlug: string;
-    repository?: { repositoryUuid: string; repositoryFullName: string };
-  }
+  input: BitbucketCodeReviewIntegrationInput
 ) {
-  const repository = input.repository;
-  const selected =
-    repository &&
-    db
-      .select({ id: agent_configs.id })
-      .from(agent_configs)
-      .where(
-        and(
-          eq(agent_configs.owned_by_organization_id, input.organizationId),
-          eq(agent_configs.agent_type, 'code_review'),
-          eq(agent_configs.platform, 'bitbucket'),
-          eq(agent_configs.is_enabled, true),
-          sql`${agent_configs.config}->'selected_repository_ids' @> jsonb_build_array(${repository.repositoryUuid}::text)`
-        )
-      );
   const existingGrant = db
     .select({ id: bitbucket_code_review_grants.id })
     .from(bitbucket_code_review_grants)
@@ -131,18 +126,7 @@ export function buildUnenrolledBitbucketCodeReviewQuery(
       and(
         eq(platform_integrations.id, input.integrationId),
         isNull(organizations.deleted_at),
-        eq(platform_integrations.owned_by_organization_id, input.organizationId),
-        isNull(platform_integrations.owned_by_user_id),
-        eq(platform_integrations.platform, 'bitbucket'),
-        eq(platform_integrations.integration_type, 'workspace_access_token'),
-        eq(platform_integrations.integration_status, 'active'),
-        isNull(platform_integrations.suspended_at),
-        isNull(platform_integrations.auth_invalid_at),
-        eq(platform_integrations.platform_account_id, input.workspaceUuid),
-        eq(platform_integrations.platform_account_login, input.workspaceSlug),
-        repository &&
-          sql`${platform_integrations.repositories} @> jsonb_build_array(jsonb_build_object('id', ${repository.repositoryUuid}::text, 'full_name', ${repository.repositoryFullName}::text))`,
-        selected && exists(selected),
+        ...liveIntegrationPredicates(db, input),
         notExists(existingGrant)
       )
     )
@@ -151,13 +135,7 @@ export function buildUnenrolledBitbucketCodeReviewQuery(
 
 export async function isUnenrolledBitbucketCodeReviewAllowed(
   env: { HYPERDRIVE: { connectionString: string } },
-  input: {
-    organizationId: string;
-    integrationId: string;
-    workspaceUuid: string;
-    workspaceSlug: string;
-    repository?: { repositoryUuid: string; repositoryFullName: string };
-  }
+  input: BitbucketCodeReviewIntegrationInput
 ): Promise<boolean> {
   const db = getWorkerDb(env.HYPERDRIVE.connectionString, { statement_timeout: 10_000 });
   const [integration] = await buildUnenrolledBitbucketCodeReviewQuery(db, input);

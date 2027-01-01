@@ -511,6 +511,7 @@ function AddRequestsDialog({
   const [mode, setMode] = useState('standard');
   const [historicalSubmitting, setHistoricalSubmitting] = useState(false);
   const previewVersion = useRef(0);
+  const submitVersion = useRef(0);
   const entries = useMemo(() => parseDeletionEntries(text), [text]);
   const previewMutation = useMutation(trpc.admin.userDeletionQueue.preview.mutationOptions());
   const previewMutateAsync = previewMutation.mutateAsync;
@@ -545,9 +546,19 @@ function AddRequestsDialog({
 
   const reset = () => {
     previewVersion.current += 1;
+    submitVersion.current += 1;
     setText('');
     setPreview(null);
   };
+
+  useRetireSecretDrafts(() => {
+    reset();
+    setMode('standard');
+    setHistoricalSubmitting(false);
+    previewMutation.reset();
+    submitMutation.reset();
+    onOpenChange(false);
+  });
 
   return (
     <Dialog
@@ -677,6 +688,7 @@ function AddRequestsDialog({
                 disabled={!canSubmit}
                 onClick={async () => {
                   if (!preview || preview.accepted.length === 0) return;
+                  const version = submitVersion.current;
                   try {
                     await submitMutation.mutateAsync({
                       entries: preview.accepted.map(entry => ({
@@ -684,11 +696,13 @@ function AddRequestsDialog({
                         pylonTicket: entry.pylonTicket ?? undefined,
                       })),
                     });
+                    if (version !== submitVersion.current) return;
                     toast.success('Requests submitted');
                     onSubmitted();
                     reset();
                     onOpenChange(false);
                   } catch (error) {
+                    if (version !== submitVersion.current) return;
                     toast.error(error instanceof Error ? error.message : 'Submit failed');
                   }
                 }}
@@ -1012,6 +1026,10 @@ function BulkRetryDialog({
     setReason('');
     bulkRetryMutation.reset();
   };
+  useRetireSecretDrafts(() => {
+    resetForm();
+    onOpenChange(false);
+  });
 
   const batchSize = selectedGroup ? Math.min(selectedGroup.count, USER_DELETION_BULK_RETRY_MAX) : 0;
 

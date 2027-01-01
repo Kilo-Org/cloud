@@ -320,8 +320,8 @@ export const saveAgentMemories = async (
     return;
   }
   // Local writes do not fire storage watchers, so invalidate both before and after `setItem`
-  // (also clearing the memory search token cache) to prevent serving stale data or racing an
-  // in-flight read with a newer snapshot.
+  // (also clearing the memory search token cache) to prevent serving stale data.
+  // An in-flight read must not race a newer snapshot.
   invalidateAgentMemoriesCache(storageArea);
   await storageArea.setItem(scope.memoriesKey, normalized);
   invalidateAgentMemoriesCache(storageArea);

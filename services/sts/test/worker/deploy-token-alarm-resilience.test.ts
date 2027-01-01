@@ -329,3 +329,137 @@ it('recovers alarm scheduling on the next mint after a transient pre-arm setAlar
   expect(observed.recovered).toBe(start + DEPLOY_TOKEN_MINT_BUDGET_MS);
   expect(cloudflare.calls).toEqual([]);
 });
+
+it('preserves a live throttled alarm on cold start when unattempted deletions remain', async () => {
+  const start = 1_800_190_000_000;
+  vi.useFakeTimers();
+  vi.setSystemTime(start);
+  const cloudflare = installFakes(github);
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  await seedExpiredActiveTokens(cloudflare, DEPLOY_TOKEN_DELETES_PER_ALARM + 2, start);
+
+  await alarmNow();
+  expect(cloudflare.deletes()).toHaveLength(DEPLOY_TOKEN_DELETES_PER_ALARM);
+  expect(await currentAlarm()).toBe(start + DEPLOY_TOKEN_DELETE_RETRY_MS);
+
+  expect(await coldStartAlarm()).toBe(start + DEPLOY_TOKEN_DELETE_RETRY_MS);
+  expect(await currentAlarm()).toBe(start + DEPLOY_TOKEN_DELETE_RETRY_MS);
+  expect(cloudflare.deletes()).toHaveLength(DEPLOY_TOKEN_DELETES_PER_ALARM);
+});
+
+it('preserves a live 429 retry alarm on cold start when unattempted deletions remain', async () => {
+  const start = 1_800_200_000_000;
+  vi.useFakeTimers();
+  vi.setSystemTime(start);
+  const cloudflare = installFakes(github);
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  cloudflare.setDeleteStatus(429);
+  await seedExpiredActiveTokens(cloudflare, DEPLOY_TOKEN_DELETES_PER_ALARM + 2, start);
+
+  await alarmNow();
+  expect(cloudflare.deletes()).toHaveLength(DEPLOY_TOKEN_DELETES_PER_ALARM);
+  expect(await currentAlarm()).toBe(start + 120_000);
+
+  expect(await coldStartAlarm()).toBe(start + 120_000);
+  expect(await currentAlarm()).toBe(start + 120_000);
+});
+
+it('keeps the owed-deletion retry throttle when mint recovers a missing alarm', async () => {
+  const start = 1_800_210_000_000;
+  vi.useFakeTimers();
+  vi.setSystemTime(start);
+  const cloudflare = installFakes(github);
+  vi.spyOn(console, 'warn').mockImplementation(() => {});
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+
+  await runInDurableObject(stub(), async instance => {
+    await instance.alarm();
+  });
+  await runInDurableObject(stub(), (_instance, state) => {
+    state.storage.sql.exec(
+      `INSERT INTO deploy_token (token_id, workload, caller, run_id, permission_set, state, created_at, expires_at, delete_cause, delete_retry_at, intended_scripts, intended_routes, zones) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      tokenIdFor(1),
+      'ci-deploy-other',
+      callerJson('ci-deploy-other'),
+      '1',
+      'bouncer-deploy',
+      'failed',
+      start - 7_200_000,
+      start - 3_600_000,
+      'expired',
+      null,
+      '[]',
+      '[]',
+      '[]'
+    );
+  });
+
+  const observed = await runInDurableObject(stub(), async (instance, state) => {
+    vi.setSystemTime(start + 5_000);
+    const setAlarm = vi
+      .spyOn(state.storage, 'setAlarm')
+      .mockRejectedValueOnce(new Error('seeded setAlarm failure'));
+    try {
+      await instance.mint(mintRequest()).catch(() => undefined);
+      setAlarm.mockRestore();
+      const next = await instance.mint({
+        ...mintRequest(),
+        caller: { ...CALLER, workload: 'ci-deploy-unknown' },
+      });
+      const recovered = await state.storage.getAlarm();
+      return { next, recovered };
+    } finally {
+      setAlarm.mockRestore();
+    }
+  });
+
+  expect(observed.next).toEqual({ status: 'refused', reason: 'grant_not_allowed' });
+  expect(observed.recovered).toBe(start + DEPLOY_TOKEN_DELETE_RETRY_MS);
+  expect(cloudflare.creates()).toEqual([]);
+});
+
+it('recovers a missing alarm on the next revoke after revoke scheduling fails', async () => {
+  const start = 1_800_220_000_000;
+  vi.useFakeTimers();
+  vi.setSystemTime(start);
+  const cloudflare = installFakes(github);
+  vi.spyOn(console, 'warn').mockImplementation(() => {});
+  const minted = await stub().mint(mintRequest());
+  if (minted.status !== 'minted') throw new Error(`expected a token, got ${minted.status}`);
+  const priorAlarm = await currentAlarm();
+  if (priorAlarm === null) throw new Error('expected the mint to arm an alarm');
+  // Move past the cached mint alarm so the next schedule calls storage.setAlarm even though the
+  // stored alarm was deleted out of band to simulate a missing alarm.
+  vi.setSystemTime(priorAlarm + 1_000);
+
+  const observed = await runInDurableObject(stub(), async (instance, state) => {
+    await state.storage.deleteAlarm();
+    const setAlarm = vi
+      .spyOn(state.storage, 'setAlarm')
+      .mockRejectedValueOnce(new Error('seeded setAlarm failure'));
+    try {
+      const revoked = await instance.revoke({
+        environment: config.environment,
+        caller: CALLER,
+        tokenId: minted.tokenId,
+      });
+      const afterRevoke = await state.storage.getAlarm();
+      setAlarm.mockRestore();
+      const next = await instance.revoke({
+        environment: config.environment,
+        caller: CALLER,
+        tokenId: tokenIdFor(99),
+      });
+      const recovered = await state.storage.getAlarm();
+      return { revoked, afterRevoke, next, recovered };
+    } finally {
+      setAlarm.mockRestore();
+    }
+  });
+
+  expect(observed.revoked).toEqual({ status: 'revoked' });
+  expect(observed.afterRevoke).toBeNull();
+  expect(observed.next).toEqual({ status: 'not_found', reason: 'unknown_token' });
+  expect(observed.recovered).not.toBeNull();
+  expect(cloudflare.deletes()).toHaveLength(1);
+});

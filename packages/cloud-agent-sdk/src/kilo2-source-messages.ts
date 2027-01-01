@@ -615,10 +615,12 @@ export function projectKilo2Message(
   parentID?: string,
   options: Kilo2ProjectionOptions = {}
 ): ProjectedKilo2Message | undefined {
-  if (hasUnresolvedKilo2Assets(message, options.assetURLs, options.unavailable)) return undefined;
+  const references = parseKilo2FileReferences(message);
+  if (classifyKilo2FileReferences(references, options.assetURLs, options.unavailable).unresolved)
+    return undefined;
   let display: ProjectedKilo2Message | undefined;
   try {
-    display = projectSingleKilo2Message(session, message, parentID ?? '', options);
+    display = projectSingleKilo2Message(session, message, parentID ?? '', options, references);
   } catch (error) {
     console.error(`[ConversationSource] Native message ${message.id} projection failed:`, error);
   }

@@ -27,6 +27,7 @@ import { prepareCredentialGrant } from '../sandbox-control/session-credentials.j
 import { createControlPlaneCredential } from '../sandbox-control/managed-credential.js';
 import { buildFrameEnv } from '../control-plane/sandbox/frame-env.js';
 import { cloudAgentEnvelopeKeys, ENVELOPE_OPEN_CONCURRENCY } from '../kms-envelope.js';
+import * as credentialAdmission from '../sandbox-control/credential-admission.js';
 
 vi.mock('node:crypto', async importOriginal => {
   const actual = await importOriginal<typeof NodeCrypto>();
@@ -44,6 +45,9 @@ beforeEach(() => {
 });
 
 describe('network secret admission', () => {
+  it('keeps a single credential admission implementation', () => {
+    expect('withCredentialAdmission' in credentialAdmission).toBe(false);
+  });
   it('checks the host before attempting decryption', async () => {
     const fixture = await networkSecretFixture();
     const noLegacyKey = cloudAgentEnvelopeKeys({}, 'cloud-agent-env');
@@ -151,6 +155,103 @@ describe('network secret admission', () => {
         'https://api.example.com/'
       )
     ).toBeNull();
+  });
+  it('rejects when the allocation changes between match and confirm', async () => {
+    const fixture = await networkSecretFixture();
+    let reads = 0;
+    const deps = {
+      ...fixture.deps,
+      readContext: async () => {
+        reads += 1;
+        return {
+          ...fixture.context,
+          allocation: {
+            ...fixture.context.allocation,
+            allocationId:
+              reads === 2 ? 'replacement-allocation' : fixture.context.allocation.allocationId,
+          },
+        };
+      },
+    };
+
+    await expect(
+      admitNetworkSecretCredential(
+        fixture.alias,
+        deps,
+        fixture.keys,
+        [],
+        'https://api.example.com/'
+      )
+    ).resolves.toBeNull();
+  });
+  it('rejects when the identity stops being current between match and confirm', async () => {
+    const fixture = await networkSecretFixture();
+    let reads = 0;
+    let isCurrent = true;
+    const deps = {
+      ...fixture.deps,
+      readContext: async () => {
+        reads += 1;
+        if (reads === 2) isCurrent = false;
+        return fixture.context;
+      },
+      authenticate: async () => ({ ok: true as const, isCurrent: () => isCurrent }),
+    };
+
+    await expect(
+      admitNetworkSecretCredential(
+        fixture.alias,
+        deps,
+        fixture.keys,
+        [],
+        'https://api.example.com/'
+      )
+    ).resolves.toBeNull();
+  });
+  it('rejects when the grant is removed from the context between match and confirm', async () => {
+    const fixture = await networkSecretFixture();
+    let reads = 0;
+    const deps = {
+      ...fixture.deps,
+      readContext: async () => {
+        reads += 1;
+        return reads === 2
+          ? { ...fixture.context, grants: [{ ...fixture.grant, expiresAt: 0 }] }
+          : fixture.context;
+      },
+    };
+
+    await expect(
+      admitNetworkSecretCredential(
+        fixture.alias,
+        deps,
+        fixture.keys,
+        [],
+        'https://api.example.com/'
+      )
+    ).resolves.toBeNull();
+  });
+  it('rejects when authentication denies admission', async () => {
+    const fixture = await networkSecretFixture();
+    const deps = {
+      ...fixture.deps,
+      authenticate: async () => ({
+        ok: false as const,
+        status: 401 as const,
+        code: 'unauthenticated',
+      }),
+    };
+
+    await expect(
+      admitNetworkSecretCredential(
+        fixture.alias,
+        deps,
+        fixture.keys,
+        [],
+        'https://api.example.com/'
+      )
+    ).resolves.toBeNull();
+    expect(vi.mocked(createPrivateKey)).not.toHaveBeenCalled();
   });
   it('rejects provider fallback rather than projecting a real value', async () => {
     const fixture = await networkSecretFixture();
@@ -702,9 +803,72 @@ describe('network secret admission', () => {
         ...fixture.deps,
         readContext: async () => {
           reads += 1;
-          if (reads === 2) fixture.grant.expiresAt = 0;
+          return reads === 2
+            ? { ...fixture.context, grants: [{ ...fixture.grant, expiresAt: 0 }] }
+            : fixture.context;
+        },
+      };
+
+      const outcomes = await admitNetworkSecretCredentials(
+        [fixture.alias, second.alias],
+        deps,
+        fixture.keys,
+        [],
+        'https://api.example.com/'
+      );
+
+      expect(outcomes).toEqual([
+        { ok: true, result: null },
+        { ok: true, result: null },
+      ]);
+    });
+
+    it('rejects every pending alias when the allocation changes between match and confirm', async () => {
+      const fixture = await networkSecretFixture();
+      const second = addSecondGrant(fixture);
+      let reads = 0;
+      const deps = {
+        ...fixture.deps,
+        readContext: async () => {
+          reads += 1;
+          return {
+            ...fixture.context,
+            allocation: {
+              ...fixture.context.allocation,
+              allocationId:
+                reads === 2 ? 'replacement-allocation' : fixture.context.allocation.allocationId,
+            },
+          };
+        },
+      };
+
+      const outcomes = await admitNetworkSecretCredentials(
+        [fixture.alias, second.alias],
+        deps,
+        fixture.keys,
+        [],
+        'https://api.example.com/'
+      );
+
+      expect(outcomes).toEqual([
+        { ok: true, result: null },
+        { ok: true, result: null },
+      ]);
+    });
+
+    it('rejects every pending alias when the identity stops being current between match and confirm', async () => {
+      const fixture = await networkSecretFixture();
+      const second = addSecondGrant(fixture);
+      let reads = 0;
+      let isCurrent = true;
+      const deps = {
+        ...fixture.deps,
+        readContext: async () => {
+          reads += 1;
+          if (reads === 2) isCurrent = false;
           return fixture.context;
         },
+        authenticate: async () => ({ ok: true as const, isCurrent: () => isCurrent }),
       };
 
       const outcomes = await admitNetworkSecretCredentials(

@@ -97,26 +97,3 @@ export function activeCredentialGrants<G extends CredentialAuthority>(
       (context.organizationId === undefined || grant.orgId === context.organizationId)
   );
 }
-
-export async function withCredentialAdmission<
-  G extends CredentialAuthority,
-  C extends CredentialAdmissionContext<G>,
-  T,
->(
-  deps: CredentialAdmissionDependencies<G, C>,
-  use: (context: C, currentGrants: () => Promise<G[] | null>) => Promise<T>
-): Promise<T | CredentialAdmissionDenial> {
-  const context = await deps.serial(deps.readContext);
-  if (!isCredentialAdmissionLive(context))
-    return { ok: false, status: 403, code: 'allocation_unavailable' };
-  const identity = await deps.authenticate(context);
-  if (!identity.ok) return identity;
-  return deps.serial(() =>
-    use(context, async () => {
-      const current = await deps.readContext();
-      if (!sameCredentialAdmissionAllocation(current, context) || !identity.isCurrent())
-        return null;
-      return activeCredentialGrants(current, (deps.now ?? Date.now)(), deps.grantAdmitted);
-    })
-  );
-}

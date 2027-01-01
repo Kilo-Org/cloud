@@ -44,26 +44,47 @@ vi.mock('@/components/ui/refresh-control', () => ({ RefreshControl: 'RefreshCont
 const useRouterMock = vi.hoisted(() => vi.fn());
 const useQueryMock = vi.hoisted(() => vi.fn());
 const queryOptionsMock = vi.hoisted(() => vi.fn());
+const metadataFetchCache = vi.hoisted(
+  () => new Map<string, { data: unknown; dataUpdatedAt: number; invalidated: boolean }>()
+);
 const queryClientMock = vi.hoisted(() => ({
   invalidateQueries: vi.fn(),
+  refetchQueries: vi.fn(),
   fetchQuery: vi.fn(
     (options: {
       queryKey?: unknown;
       queryHash?: string;
       staleTime?: number;
+      retry?: unknown;
       queryFn?: (context?: unknown) => unknown;
     }) => {
+      const cacheKey = options.queryHash ?? JSON.stringify(options.queryKey);
+      const cached = metadataFetchCache.get(cacheKey);
+      const staleTime = options.staleTime ?? 30_000;
+      const cachedUpdatedAt = cached?.dataUpdatedAt ?? 0;
+      const withinStaleTime =
+        staleTime === Infinity || (staleTime > 0 && Date.now() - cachedUpdatedAt < staleTime);
+      if (cached !== undefined && !cached.invalidated && withinStaleTime) {
+        return Promise.resolve(cached.data);
+      }
+      let result: unknown = undefined;
       try {
-        return Promise.resolve(
-          options.queryFn?.({
-            queryKey: options.queryKey,
-            queryHash: options.queryHash,
-            meta: { source: 'test-query-client' },
-          })
-        );
+        result = options.queryFn?.({
+          queryKey: options.queryKey,
+          queryHash: options.queryHash,
+          meta: { source: 'test-query-client' },
+        });
       } catch (error) {
         return Promise.reject(error instanceof Error ? error : new Error(String(error)));
       }
+      return Promise.resolve(result).then(data => {
+        metadataFetchCache.set(cacheKey, {
+          data,
+          dataUpdatedAt: Date.now(),
+          invalidated: false,
+        });
+        return data;
+      });
     }
   ),
 }));
@@ -621,7 +642,9 @@ beforeEach(() => {
   useLocalSearchParamsMock.mockReset();
   useRouterMock.mockReset();
   useRouteForegroundRefreshMock.mockClear();
+  metadataFetchCache.clear();
   queryClientMock.invalidateQueries.mockReset();
+  queryClientMock.refetchQueries.mockReset();
   queryClientMock.fetchQuery.mockClear();
   cliSessionGetWithRuntimeStateQueryKeyMock.mockClear();
   modelPreferencesGetQueryKeyMock.mockClear();
@@ -1406,34 +1429,100 @@ describe('SessionDetailScreen foreground refresh scope', () => {
     expect(queryClientMock.fetchQuery).toHaveBeenCalledTimes(1);
     const fetchOptions = queryClientMock.fetchQuery.mock.calls[0]?.[0];
     expect(fetchOptions?.queryKey).toEqual(metadataKey);
-    expect(fetchOptions?.staleTime).toBe(0);
+    expect(fetchOptions?.staleTime).toBeUndefined();
+    expect(fetchOptions?.retry).toBe(false);
     expect(fetchOptions?.queryFn).toBeTypeOf('function');
     expect(await queryClientMock.fetchQuery.mock.results[0]?.value).toEqual(firstResult);
-    expect(queryClientMock.invalidateQueries).toHaveBeenCalledWith({
-      queryKey: [['modelPreferences', 'get'], { type: 'query' }],
-      exact: true,
-    });
-    expect(queryClientMock.invalidateQueries).not.toHaveBeenCalledWith({
-      queryKey: [['modelPreferences']],
-      exact: true,
-    });
-    expect(queryClientMock.invalidateQueries).not.toHaveBeenCalledWith({
-      queryKey: metadataKey,
-      exact: true,
-    });
+    expect(queryClientMock.invalidateQueries).not.toHaveBeenCalled();
+    expect(queryClientMock.refetchQueries).toHaveBeenCalledWith(
+      {
+        queryKey: [['modelPreferences', 'get'], { type: 'query' }],
+        exact: true,
+        type: 'active',
+        stale: true,
+      },
+      { cancelRefetch: false }
+    );
+    expect(queryClientMock.refetchQueries).not.toHaveBeenCalledWith(
+      expect.objectContaining({ queryKey: [['modelPreferences']] }),
+      expect.anything()
+    );
+    expect(queryClientMock.refetchQueries).not.toHaveBeenCalledWith(
+      expect.objectContaining({ queryKey: metadataKey }),
+      expect.anything()
+    );
     expect(modelPreferencesGetQueryKeyMock).toHaveBeenCalledWith(undefined);
 
-    // A later non-overlapping return issues exactly one fresh request.
-    const secondResult = { associatedPr: null, session_id: SESSION_ID };
-    sessionRuntimeStateQueryMock.mockResolvedValue(secondResult);
+    // A later return while the cached metadata is still fresh leaves both the
+    // metadata and preference queries untouched.
     await act(async () => {
       await options?.onRefresh?.();
+      await Promise.resolve();
+    });
+    expect(sessionRuntimeStateQueryMock).toHaveBeenCalledTimes(1);
+    expect(rawQueryFn).toHaveBeenCalledTimes(1);
+    expect(listener).toHaveBeenCalledTimes(1);
+
+    // Once the metadata entry is stale, the next return issues exactly one
+    // fresh request.
+    const secondResult = { associatedPr: null, session_id: SESSION_ID };
+    sessionRuntimeStateQueryMock.mockResolvedValue(secondResult);
+    queryOptionsMock.mockImplementation((input: { session_id: string }) => ({
+      queryKey: [['cliSessionsV2', 'getWithRuntimeState'], { input, type: 'query' }],
+      staleTime: 0,
+      queryFn: (context: unknown) => rawQueryFn(input, context),
+    }));
+    await updateRoute(renderer);
+    const staleOptions = useRouteForegroundRefreshMock.mock.calls.at(-1)?.[1];
+    await act(async () => {
+      await staleOptions?.onRefresh?.();
       await Promise.resolve();
     });
     expect(sessionRuntimeStateQueryMock).toHaveBeenCalledTimes(2);
     expect(rawQueryFn).toHaveBeenCalledTimes(2);
     expect(listener).toHaveBeenLastCalledWith(secondResult);
     unsubscribe();
+  });
+
+  it('lets content force a metadata refresh while foreground refresh honors staleTime', async () => {
+    useLocalSearchParamsMock.mockReturnValue({ 'session-id': SESSION_ID });
+    const renderer = await mountRoute();
+    const content = findByType(renderer.root, 'SessionDetailContent')[0];
+    const refreshFromContent = propOf(content, 'refreshSessionMetadata') as (options?: {
+      staleTime?: number;
+    }) => Promise<unknown>;
+    const firstResult = {
+      associatedPr: { url: 'https://github.com/acme/repo/pull/42', state: 'open' },
+      session_id: SESSION_ID,
+    };
+    const secondResult = { associatedPr: null, session_id: SESSION_ID };
+    sessionRuntimeStateQueryMock.mockResolvedValueOnce(firstResult).mockResolvedValue(secondResult);
+
+    await act(async () => {
+      expect(await refreshFromContent({ staleTime: 0 })).toEqual(firstResult);
+    });
+    expect(rawQueryFn).toHaveBeenCalledTimes(1);
+
+    // A foreground refresh while the cached entry is fresh stays cache-only.
+    const options = useRouteForegroundRefreshMock.mock.calls.at(-1)?.[1];
+    await act(async () => {
+      await options?.onRefresh?.();
+      await Promise.resolve();
+    });
+    expect(rawQueryFn).toHaveBeenCalledTimes(1);
+
+    // The content's pending-review follow-up bypasses the freshness gate.
+    await act(async () => {
+      expect(await refreshFromContent({ staleTime: 0 })).toEqual(secondResult);
+    });
+    expect(rawQueryFn).toHaveBeenCalledTimes(2);
+
+    // A later foreground refresh still honors the default freshness window.
+    await act(async () => {
+      await options?.onRefresh?.();
+      await Promise.resolve();
+    });
+    expect(rawQueryFn).toHaveBeenCalledTimes(2);
   });
 
   it('refreshes only the resolved organization preference query', async () => {
@@ -1453,22 +1542,28 @@ describe('SessionDetailScreen foreground refresh scope', () => {
       ['modelPreferences', 'get'],
       { input: { organizationId }, type: 'query' },
     ];
-    expect(queryClientMock.invalidateQueries).toHaveBeenCalledWith({
-      queryKey: expectedPreferencesKey,
-      exact: true,
-    });
-    expect(queryClientMock.invalidateQueries).not.toHaveBeenCalledWith({
-      queryKey: [['modelPreferences']],
-      exact: true,
-    });
-    expect(queryClientMock.invalidateQueries).not.toHaveBeenCalledWith({
-      queryKey: [['modelPreferences', 'get'], { type: 'query' }],
-      exact: true,
-    });
-    expect(queryClientMock.invalidateQueries).not.toHaveBeenCalledWith({
-      queryKey: metadataKey,
-      exact: true,
-    });
+    expect(queryClientMock.invalidateQueries).not.toHaveBeenCalled();
+    expect(queryClientMock.refetchQueries).toHaveBeenCalledWith(
+      {
+        queryKey: expectedPreferencesKey,
+        exact: true,
+        type: 'active',
+        stale: true,
+      },
+      { cancelRefetch: false }
+    );
+    expect(queryClientMock.refetchQueries).not.toHaveBeenCalledWith(
+      expect.objectContaining({ queryKey: [['modelPreferences']] }),
+      expect.anything()
+    );
+    expect(queryClientMock.refetchQueries).not.toHaveBeenCalledWith(
+      expect.objectContaining({ queryKey: [['modelPreferences', 'get'], { type: 'query' }] }),
+      expect.anything()
+    );
+    expect(queryClientMock.refetchQueries).not.toHaveBeenCalledWith(
+      expect.objectContaining({ queryKey: metadataKey }),
+      expect.anything()
+    );
     expect(queryClientMock.fetchQuery).toHaveBeenCalledTimes(1);
     expect(rawQueryFn).toHaveBeenCalledTimes(1);
   });
@@ -1506,10 +1601,16 @@ describe('SessionDetailScreen foreground refresh scope', () => {
     expect(rawQueryFn).not.toHaveBeenCalled();
     expect(listener).toHaveBeenCalledWith(result);
     expect(queryClientMock.fetchQuery).not.toHaveBeenCalled();
-    expect(queryClientMock.invalidateQueries).toHaveBeenCalledWith({
-      queryKey: [['modelPreferences', 'get'], { input: { organizationId }, type: 'query' }],
-      exact: true,
-    });
+    expect(queryClientMock.invalidateQueries).not.toHaveBeenCalled();
+    expect(queryClientMock.refetchQueries).toHaveBeenCalledWith(
+      {
+        queryKey: [['modelPreferences', 'get'], { input: { organizationId }, type: 'query' }],
+        exact: true,
+        type: 'active',
+        stale: true,
+      },
+      { cancelRefetch: false }
+    );
     unsubscribe();
   });
 
@@ -1561,9 +1662,10 @@ describe('SessionDetailScreen foreground refresh scope', () => {
     // The session scope is unresolved, so there is no preference query to
     // refresh yet.
     expect(queryClientMock.invalidateQueries).not.toHaveBeenCalled();
+    expect(queryClientMock.refetchQueries).not.toHaveBeenCalled();
   });
 
-  it('leaves unrelated active preference scopes untouched under real query matching', async () => {
+  it('leaves fresh active preference scopes untouched under real query matching', async () => {
     useLocalSearchParamsMock.mockReturnValue({ 'session-id': SESSION_ID });
     queryState.data = { session_id: SESSION_ID, organization_id: null };
     const organizationId =
@@ -1597,24 +1699,91 @@ describe('SessionDetailScreen foreground refresh scope', () => {
       unsubscribeOrganization();
       realClient.clear();
     });
-    queryClientMock.invalidateQueries.mockImplementation(
+    queryClientMock.refetchQueries.mockImplementation(
       (
-        filters: Parameters<QueryClient['invalidateQueries']>[0],
-        options: Parameters<QueryClient['invalidateQueries']>[1]
-      ) => realClient.invalidateQueries(filters, options)
+        filters: Parameters<QueryClient['refetchQueries']>[0],
+        options: Parameters<QueryClient['refetchQueries']>[1]
+      ) => realClient.refetchQueries(filters, options)
     );
     await mountRoute();
     const options = useRouteForegroundRefreshMock.mock.calls.at(-1)?.[1];
 
     await act(async () => {
       await options?.onRefresh?.();
-      await Promise.all(queryClientMock.invalidateQueries.mock.results.map(result => result.value));
+      await Promise.all(
+        queryClientMock.refetchQueries.mock.results.map(result => result.value as Promise<void>)
+      );
     });
 
-    expect(queryClientMock.invalidateQueries).toHaveBeenCalledWith({
+    expect(queryClientMock.refetchQueries).toHaveBeenCalledWith(
+      {
+        queryKey: personalPreferenceKey,
+        exact: true,
+        type: 'active',
+        stale: true,
+      },
+      { cancelRefetch: false }
+    );
+    expect(personalFetch).not.toHaveBeenCalled();
+    expect(organizationFetch).not.toHaveBeenCalled();
+    expect(realClient.getQueryState(personalPreferenceKey)?.isInvalidated).not.toBe(true);
+  });
+
+  it('refreshes an invalidated active preference scope under real query matching', async () => {
+    useLocalSearchParamsMock.mockReturnValue({ 'session-id': SESSION_ID });
+    queryState.data = { session_id: SESSION_ID, organization_id: null };
+    const organizationId =
+      organizations[0]?.organizationId ?? '00000000-0000-4000-8000-000000000001';
+    const personalPreferenceKey = [['modelPreferences', 'get'], { type: 'query' }];
+    const organizationPreferenceKey = [
+      ['modelPreferences', 'get'],
+      { input: { organizationId }, type: 'query' },
+    ];
+    const personalFetch = vi.fn(() => Promise.resolve('personal preferences'));
+    const organizationFetch = vi.fn(() => Promise.resolve('organization preferences'));
+    const realClient = new QueryClient({
+      defaultOptions: { queries: { staleTime: Infinity, gcTime: Infinity } },
+    });
+    realClient.setQueryData(personalPreferenceKey, 'cached personal preferences');
+    realClient.setQueryData(organizationPreferenceKey, 'cached organization preferences');
+    const personalObserver = new QueryObserver(realClient, {
+      queryKey: personalPreferenceKey,
+      queryFn: personalFetch,
+      staleTime: Infinity,
+    });
+    const organizationObserver = new QueryObserver(realClient, {
+      queryKey: organizationPreferenceKey,
+      queryFn: organizationFetch,
+      staleTime: Infinity,
+    });
+    const unsubscribePersonal = personalObserver.subscribe(() => undefined);
+    const unsubscribeOrganization = organizationObserver.subscribe(() => undefined);
+    onTestFinished(() => {
+      unsubscribePersonal();
+      unsubscribeOrganization();
+      realClient.clear();
+    });
+    await realClient.invalidateQueries({
       queryKey: personalPreferenceKey,
       exact: true,
+      refetchType: 'none',
     });
+    queryClientMock.refetchQueries.mockImplementation(
+      (
+        filters: Parameters<QueryClient['refetchQueries']>[0],
+        options: Parameters<QueryClient['refetchQueries']>[1]
+      ) => realClient.refetchQueries(filters, options)
+    );
+    await mountRoute();
+    const options = useRouteForegroundRefreshMock.mock.calls.at(-1)?.[1];
+
+    await act(async () => {
+      await options?.onRefresh?.();
+      await Promise.all(
+        queryClientMock.refetchQueries.mock.results.map(result => result.value as Promise<void>)
+      );
+    });
+
     expect(personalFetch).toHaveBeenCalledTimes(1);
     expect(organizationFetch).not.toHaveBeenCalled();
   });
@@ -1875,6 +2044,25 @@ describe('SessionDetailScreen metadata retry', () => {
 
       expect(retry(0, { data: { code: 'UNAUTHORIZED' } })).toBe(false);
       expect(retry(0, { data: { code: 'FORBIDDEN' } })).toBe(false);
+    }
+  );
+
+  it.each([{}, { spawned: '1' }, { cloned: '1' }])(
+    'issues at most one lookup on a foreground metadata refresh without sharing the pending-ingest retry budget',
+    async params => {
+      setSessionParam(params);
+      await mountRoute();
+      sessionRuntimeStateQueryMock.mockRejectedValue({ data: { code: 'NOT_FOUND' } });
+      const options = useRouteForegroundRefreshMock.mock.calls.at(-1)?.[1];
+
+      await act(async () => {
+        await options?.onRefresh?.();
+        await Promise.resolve();
+      });
+
+      const fetchOptions = queryClientMock.fetchQuery.mock.calls.at(-1)?.[0];
+      expect(fetchOptions?.retry).toBe(false);
+      expect(sessionRuntimeStateQueryMock).toHaveBeenCalledTimes(1);
     }
   );
 });

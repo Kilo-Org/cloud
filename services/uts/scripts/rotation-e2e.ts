@@ -14,7 +14,8 @@
  *    the session it opened as `uts_app_a` before the first rotation.
  * 3. Each rotated login logs in with the password stored in the manager, its seed no longer works,
  *    and the manager received each value only through a change request.
- * 4. The rotation object ends idle, and no password appears in the Worker's log.
+ * 4. The rotation object's phase is not `lost`, no password or token appears in the Worker's log,
+ *    and the log records an approval wait.
  *
  * Synthetic data only: every password is random for the run and none is printed.
  *

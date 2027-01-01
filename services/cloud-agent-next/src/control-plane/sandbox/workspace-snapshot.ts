@@ -30,7 +30,6 @@ import { workspaceDiskAllocation, workspaceDiskSnapshots } from './sqlite-schema
 import {
   readWorkspaceSpec,
   readWorkspaceSpecPolicy,
-  requiresSandboxV1,
   type WorkspaceSpecDatabase,
   type WorkspaceSpecPolicy,
   type WorkspaceSpecRecord,
@@ -1069,6 +1068,97 @@ export type CaptureOwners = {
   status: { broadcast(state: AllocationState): void };
 };
 
+/** Workspace fields and provider support that stay constant across one eligibility pass. */
+export type WorkspaceSnapshotRouteEligibilityContext = {
+  freshAllocationOnly: boolean;
+  requiresSandboxV1: boolean;
+  providerSupported?: boolean;
+};
+
+/**
+ * Build the per-route workspace-snapshot eligibility checker for one pass. The workspace spec and
+ * provider support are resolved at most once per pass (lazily on the first route), so a pass over
+ * many routes performs a constant number of reads. The context is discarded with the pass.
+ */
+export function createWorkspaceSnapshotRouteEligibility(
+  platform: Platform,
+  db: WorkspaceSpecDatabase,
+  owners: Pick<CaptureOwners, 'provider'>,
+  fixedContext?: WorkspaceSnapshotRouteEligibilityContext
+): (route: RouteRecord) => boolean {
+  let workspace: { freshAllocationOnly: boolean; requiresSandboxV1: boolean } | undefined =
+    fixedContext === undefined
+      ? undefined
+      : {
+          freshAllocationOnly: fixedContext.freshAllocationOnly,
+          requiresSandboxV1: fixedContext.requiresSandboxV1,
+        };
+  let providerSupported: boolean | undefined = fixedContext?.providerSupported;
+  const resolveWorkspace = () => {
+    if (workspace === undefined) {
+      const record = readWorkspaceSpec(db);
+      workspace = {
+        freshAllocationOnly: record?.spec.repositoryPolicy === 'isolated-read-only',
+        requiresSandboxV1: record?.contract === 'sandbox_v1',
+      };
+    }
+    return workspace;
+  };
+  const resolveProviderSupported = () => {
+    if (providerSupported === undefined) {
+      providerSupported = owners.provider.adapter().workspaceSnapshots !== undefined;
+    }
+    return providerSupported;
+  };
+  return route => {
+    const result = (reason: string) => {
+      logControlDiagnostic(
+        'workspace_snapshot_eligibility',
+        {
+          sandboxId: platform.sandboxId,
+          workspaceId: route.credentialSource?.workspaceId,
+          sessionId: route.sessionId,
+          reason,
+        },
+        'info',
+        {
+          coalesceIdentity: `workspace_snapshot_eligibility:${platform.sandboxId}:${route.sessionId}`,
+        }
+      );
+      return reason === 'eligible';
+    };
+    const current = resolveWorkspace();
+    if (current.freshAllocationOnly) return result('fresh_allocation_only');
+    if (!resolveProviderSupported()) return result('unsupported_provider');
+    // A sandbox_v1 workspace owns its snapshot identity through its persisted
+    // spec, so eligibility does not depend on a chat route's credentials.
+    if (current.requiresSandboxV1) return result('eligible');
+    if (route.credentialSource === null) return result('missing_credentials');
+    if (sandboxIdlePolicyForOrigins([route.credentialSource.createdOnPlatform]) !== 'interactive')
+      return result('non_interactive');
+    if (route.credentialSource.workspaceId === undefined) return result('unregistered_workspace');
+    if (
+      workspaceSnapshotIdentity(
+        platform.sandboxId,
+        route.spec.directory,
+        route.credentialSource
+      ) === null
+    )
+      return result('scope_mismatch');
+    try {
+      const kind = resolveSandboxIdClass({
+        sandboxId: platform.sandboxId,
+        sandboxKind: owners.provider.pin()?.sandboxKind,
+      });
+      return result(
+        kind === 'isolated-small' || kind === 'isolated-standard' ? 'eligible' : 'unsupported_class'
+      );
+    } catch {
+      return result('invalid_class');
+    }
+  };
+}
+
 /** Whether this route's sessions may use the workspace disk snapshot; logs why not. */
 export function workspaceSnapshotRouteEligible(
   platform: Platform,
@@ -1076,49 +1166,7 @@ export function workspaceSnapshotRouteEligible(
   owners: Pick<CaptureOwners, 'provider'>,
   route: RouteRecord
 ): boolean {
-  const result = (reason: string) => {
-    logControlDiagnostic(
-      'workspace_snapshot_eligibility',
-      {
-        sandboxId: platform.sandboxId,
-        workspaceId: route.credentialSource?.workspaceId,
-        sessionId: route.sessionId,
-        reason,
-      },
-      'info',
-      {
-        coalesceIdentity: `workspace_snapshot_eligibility:${platform.sandboxId}:${route.sessionId}`,
-      }
-    );
-    return reason === 'eligible';
-  };
-  if (readWorkspaceSpec(db)?.spec.repositoryPolicy === 'isolated-read-only')
-    return result('fresh_allocation_only');
-  if (owners.provider.adapter().workspaceSnapshots === undefined)
-    return result('unsupported_provider');
-  // A sandbox_v1 workspace owns its snapshot identity through its persisted
-  // spec, so eligibility does not depend on a chat route's credentials.
-  if (requiresSandboxV1(db)) return result('eligible');
-  if (route.credentialSource === null) return result('missing_credentials');
-  if (sandboxIdlePolicyForOrigins([route.credentialSource.createdOnPlatform]) !== 'interactive')
-    return result('non_interactive');
-  if (route.credentialSource.workspaceId === undefined) return result('unregistered_workspace');
-  if (
-    workspaceSnapshotIdentity(platform.sandboxId, route.spec.directory, route.credentialSource) ===
-    null
-  )
-    return result('scope_mismatch');
-  try {
-    const kind = resolveSandboxIdClass({
-      sandboxId: platform.sandboxId,
-      sandboxKind: owners.provider.pin()?.sandboxKind,
-    });
-    return result(
-      kind === 'isolated-small' || kind === 'isolated-standard' ? 'eligible' : 'unsupported_class'
-    );
-  } catch {
-    return result('invalid_class');
-  }
+  return createWorkspaceSnapshotRouteEligibility(platform, db, owners)(route);
 }
 
 /**
@@ -1131,9 +1179,18 @@ export async function runIdleSnapshotCapture(
   db: RouteDatabase,
   owners: CaptureOwners
 ): Promise<void> {
-  if (readWorkspaceSpec(db)?.spec.repositoryPolicy === 'isolated-read-only') return;
+  const workspace = readWorkspaceSpec(db);
+  const freshAllocationOnly = workspace?.spec.repositoryPolicy === 'isolated-read-only';
+  if (freshAllocationOnly) return;
   const provider = owners.provider.adapter().workspaceSnapshots;
   if (!provider?.capture || owners.snapshots.capturing() || owners.stop.inFlight()) return;
+  const requiresSandboxV1Workspace = workspace?.contract === 'sandbox_v1';
+  const context: WorkspaceSnapshotRouteEligibilityContext = {
+    freshAllocationOnly,
+    requiresSandboxV1: requiresSandboxV1Workspace,
+    providerSupported: provider !== undefined,
+  };
+  const eligible = createWorkspaceSnapshotRouteEligibility(platform, db, owners, context);
   let captureSignal: AbortSignal | undefined;
   try {
     await captureIdleWorkspaceSnapshot({
@@ -1151,10 +1208,10 @@ export async function runIdleSnapshotCapture(
       },
       idleMs: () => owners.wakeup.snapshotIdleMs(),
       enqueue: operation => platform.enqueue(operation),
-      eligible: route => workspaceSnapshotRouteEligible(platform, db, owners, route),
-      allowNoRoutes: requiresSandboxV1(db),
+      eligible,
+      allowNoRoutes: requiresSandboxV1Workspace,
       stored: async () => {
-        if (owners.wakeup.earlyCapture() && !requiresSandboxV1(db)) {
+        if (owners.wakeup.earlyCapture() && !requiresSandboxV1Workspace) {
           await platform.dispatch({
             type: 'stop-requested',
             at: Date.now(),

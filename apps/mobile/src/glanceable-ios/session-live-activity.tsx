@@ -352,12 +352,17 @@ const layout: LiveActivityComponent<ContentState> = (props, activityEnvironment)
   const finishedInText = (duration: string) =>
     finishedInTemplate.split('{{duration}}').join(duration);
 
-  // Approve answers only the exact request the card carries.
+  // Approve answers only the exact request the card carries. The target binds
+  // that request's approval key so a press cannot answer a replacement.
   const approving = props.approving === true && kind === 'needsInput';
+  const approvalKey = props.approvalKey ?? '';
   const canApprove =
     kind === 'needsInput' &&
     props.awaitingPermission === true &&
-    (props.approvalKey ?? '').length > 0;
+    /^[a-f0-9]{64}$/.test(approvalKey);
+  // Mirrors `sessionApproveTarget` in `approve-target.ts`: the stringified
+  // layout cannot reference module bindings.
+  const approveKeyTarget = `${approveTarget}:${approvalKey}`;
   // A retry in flight hides the failure line it answers.
   const notice = approving || kind !== 'needsInput' ? null : (props.notice ?? null);
   const sessionId = props.sessionId ?? '';
@@ -812,8 +817,9 @@ const layout: LiveActivityComponent<ContentState> = (props, activityEnvironment)
     </ZStack>
   );
   // Approve (or the muted Approving… pill while the press runs) and Open. The
-  // target comes from the baked `approveTarget` copy, which `layout-copy.ts`
-  // sources from `GLANCEABLE_APPROVE_TARGET` in `approve-target.ts`.
+  // target prefixes the baked `approveTarget` copy, which `layout-copy.ts`
+  // sources from `GLANCEABLE_APPROVE_TARGET` in `approve-target.ts`, with the
+  // displayed request's approval key.
   const actions = (scheme: Scheme) => {
     const open =
       openUrl === null ? null : (
@@ -843,7 +849,7 @@ const layout: LiveActivityComponent<ContentState> = (props, activityEnvironment)
         ) : (
           <WidgetButton
             openAppWhenRun
-            target={approveTarget}
+            target={approveKeyTarget}
             modifiers={[buttonStyle('plain'), accessibilityLabel(COPY.approve ?? 'Approve')]}
           >
             {pill(COPY.approve ?? 'Approve', { fill: scheme.primary, color: scheme.primaryFg })}
@@ -1100,7 +1106,7 @@ const layout: LiveActivityComponent<ContentState> = (props, activityEnvironment)
           {canApprove && !approving ? (
             <WidgetButton
               openAppWhenRun
-              target={approveTarget}
+              target={approveKeyTarget}
               modifiers={[buttonStyle('plain'), accessibilityLabel(COPY.approve ?? 'Approve')]}
             >
               <Text

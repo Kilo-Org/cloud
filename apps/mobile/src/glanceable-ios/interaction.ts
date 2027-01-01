@@ -16,7 +16,7 @@ import {
 } from '@/lib/hooks/use-live-activity-preference';
 
 import { getActiveAgentsLiveActivity, LIVE_ACTIVITY_NAME } from './active-agents-live-activity';
-import { GLANCEABLE_APPROVE_TARGET } from './approve-target';
+import { GLANCEABLE_APPROVE_TARGET, parseSessionApproveTarget } from './approve-target';
 import {
   renderStoredSnapshotWithNotice,
   setGlanceableActionApproving,
@@ -278,12 +278,23 @@ async function answerSessionCard(
  * approved. The card shows Approving…, then drops Approve once the request is
  * answered or gone, or shows the failure line and keeps Approve for a retry.
  */
-async function approveFromSessionCard(activity: SessionActivity): Promise<GlanceableApproveResult> {
+async function approveFromSessionCard(
+  activity: SessionActivity,
+  pressedApprovalKey: string
+): Promise<GlanceableApproveResult> {
   await applyStoredLanguage();
   const props = activity.getProps();
   const sessionId = props?.sessionId ?? '';
   const approvalKey = props?.approvalKey ?? '';
-  if (sessionId.length === 0 || approvalKey.length === 0 || props?.awaitingPermission !== true) {
+  if (
+    sessionId.length === 0 ||
+    approvalKey.length === 0 ||
+    // The button was drawn for a specific request. If the card's request
+    // changed before this press read it, refuse rather than answer the
+    // replacement the user never saw.
+    approvalKey !== pressedApprovalKey ||
+    props?.awaitingPermission !== true
+  ) {
     return { kind: 'none' };
   }
   // The request itself is the press key, so a second tap while this one is in
@@ -320,7 +331,13 @@ export async function handleGlanceableInteraction(
     return { kind: 'ignored' };
   }
   try {
-    if (event.target !== GLANCEABLE_APPROVE_TARGET) {
+    const pressedApprovalKey =
+      sessionCard === null ? '' : (parseSessionApproveTarget(event.target) ?? '');
+    if (sessionCard === null) {
+      if (event.target !== GLANCEABLE_APPROVE_TARGET) {
+        return { kind: 'unhandled' };
+      }
+    } else if (pressedApprovalKey.length === 0) {
       return { kind: 'unhandled' };
     }
     const enabled = await liveActivityEnabled();
@@ -330,7 +347,9 @@ export async function handleGlanceableInteraction(
     if (!enabled) {
       return { kind: 'none' };
     }
-    return await (sessionCard === null ? approveFromCard() : approveFromSessionCard(sessionCard));
+    return await (sessionCard === null
+      ? approveFromCard()
+      : approveFromSessionCard(sessionCard, pressedApprovalKey));
   } catch {
     // An escaping throw is a failed press, not a crash: the card keeps its
     // Approve, and the tap that failed is the tap the user can repeat.

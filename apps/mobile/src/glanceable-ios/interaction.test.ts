@@ -7,6 +7,7 @@ import { _setScopeStoreForTests } from '@/lib/glanceable/scope';
 import { type WaitingAsk } from '@/lib/glanceable/waiting-ask';
 import { ACTIVE_USER_ID_KEY, ORGANIZATION_STORAGE_KEY } from '@/lib/storage-keys';
 
+import { sessionApproveTarget } from './approve-target';
 import { GLANCEABLE_APPROVE_TARGET, handleGlanceableInteraction } from './interaction';
 import type * as SessionCardScope from './session-card-scope';
 
@@ -507,6 +508,7 @@ describe('handleGlanceableInteraction on a session card', () => {
     approvalKey: KEY,
   };
   const PRESS_KEY = mocks.pressKey('session-3', KEY);
+  const SESSION_APPROVE_TARGET = sessionApproveTarget(KEY);
   /** The attempt the press flow admits; one per tap. */
   const pressAttempt = { fail: vi.fn(), abandon: vi.fn(), succeed: vi.fn() };
 
@@ -547,7 +549,7 @@ describe('handleGlanceableInteraction on a session card', () => {
 
   it('answers the exact request the card shows, never the recorded ask', async () => {
     await expect(
-      handleGlanceableInteraction(event(SESSION_ACTIVITY_ID, GLANCEABLE_APPROVE_TARGET))
+      handleGlanceableInteraction(event(SESSION_ACTIVITY_ID, SESSION_APPROVE_TARGET))
     ).resolves.toEqual({ kind: 'approved' });
 
     expect(mocks.runGlanceableApprove).toHaveBeenCalledWith(
@@ -580,9 +582,7 @@ describe('handleGlanceableInteraction on a session card', () => {
       return Promise.resolve({ kind: 'approved' });
     });
 
-    const press = handleGlanceableInteraction(
-      event(SESSION_ACTIVITY_ID, GLANCEABLE_APPROVE_TARGET)
-    );
+    const press = handleGlanceableInteraction(event(SESSION_ACTIVITY_ID, SESSION_APPROVE_TARGET));
     await vi.waitFor(
       () => {
         expect(answerStarted).toBe(true);
@@ -615,9 +615,7 @@ describe('handleGlanceableInteraction on a session card', () => {
       return Promise.resolve(null);
     });
 
-    const press = handleGlanceableInteraction(
-      event(SESSION_ACTIVITY_ID, GLANCEABLE_APPROVE_TARGET)
-    );
+    const press = handleGlanceableInteraction(event(SESSION_ACTIVITY_ID, SESSION_APPROVE_TARGET));
     let scopeReadWhileIdentityPending = true;
     try {
       await vi.waitFor(
@@ -639,7 +637,7 @@ describe('handleGlanceableInteraction on a session card', () => {
     mocks.runGlanceableApprove.mockResolvedValue({ kind: 'retryable' });
 
     await expect(
-      handleGlanceableInteraction(event(SESSION_ACTIVITY_ID, GLANCEABLE_APPROVE_TARGET))
+      handleGlanceableInteraction(event(SESSION_ACTIVITY_ID, SESSION_APPROVE_TARGET))
     ).resolves.toEqual({ kind: 'retryable' });
 
     expect(mocks.toastError).toHaveBeenCalledWith('glanceable.approveFailed');
@@ -657,7 +655,7 @@ describe('handleGlanceableInteraction on a session card', () => {
     mocks.getItemAsync.mockRejectedValue(new Error('keychain locked'));
 
     await expect(
-      handleGlanceableInteraction(event(SESSION_ACTIVITY_ID, GLANCEABLE_APPROVE_TARGET))
+      handleGlanceableInteraction(event(SESSION_ACTIVITY_ID, SESSION_APPROVE_TARGET))
     ).resolves.toEqual({ kind: 'retryable' });
 
     expect(mocks.runGlanceableApprove).not.toHaveBeenCalled();
@@ -673,7 +671,7 @@ describe('handleGlanceableInteraction on a session card', () => {
     );
 
     await expect(
-      handleGlanceableInteraction(event(SESSION_ACTIVITY_ID, GLANCEABLE_APPROVE_TARGET))
+      handleGlanceableInteraction(event(SESSION_ACTIVITY_ID, SESSION_APPROVE_TARGET))
     ).resolves.toEqual({ kind: 'retryable' });
 
     expect(mocks.runGlanceableApprove).not.toHaveBeenCalled();
@@ -687,7 +685,7 @@ describe('handleGlanceableInteraction on a session card', () => {
     mocks.readSessionCardScopes.mockResolvedValue(null);
 
     await expect(
-      handleGlanceableInteraction(event(SESSION_ACTIVITY_ID, GLANCEABLE_APPROVE_TARGET))
+      handleGlanceableInteraction(event(SESSION_ACTIVITY_ID, SESSION_APPROVE_TARGET))
     ).resolves.toEqual({ kind: 'retryable' });
 
     expect(mocks.runGlanceableApprove).not.toHaveBeenCalled();
@@ -703,7 +701,7 @@ describe('handleGlanceableInteraction on a session card', () => {
     );
 
     await expect(
-      handleGlanceableInteraction(event(SESSION_ACTIVITY_ID, GLANCEABLE_APPROVE_TARGET))
+      handleGlanceableInteraction(event(SESSION_ACTIVITY_ID, SESSION_APPROVE_TARGET))
     ).resolves.toEqual({ kind: 'none' });
 
     expect(mocks.runGlanceableApprove).not.toHaveBeenCalled();
@@ -719,7 +717,7 @@ describe('handleGlanceableInteraction on a session card', () => {
     });
 
     await expect(
-      handleGlanceableInteraction(event(SESSION_ACTIVITY_ID, GLANCEABLE_APPROVE_TARGET))
+      handleGlanceableInteraction(event(SESSION_ACTIVITY_ID, SESSION_APPROVE_TARGET))
     ).resolves.toEqual({ kind: 'none' });
 
     expect(mocks.runGlanceableApprove).not.toHaveBeenCalled();
@@ -735,7 +733,7 @@ describe('handleGlanceableInteraction on a session card', () => {
     });
 
     await expect(
-      handleGlanceableInteraction(event(SESSION_ACTIVITY_ID, GLANCEABLE_APPROVE_TARGET))
+      handleGlanceableInteraction(event(SESSION_ACTIVITY_ID, SESSION_APPROVE_TARGET))
     ).resolves.toEqual({ kind: 'none' });
 
     expect(mocks.whenLiveActivityPreferenceLoaded).toHaveBeenCalledTimes(1);
@@ -747,7 +745,7 @@ describe('handleGlanceableInteraction on a session card', () => {
     mocks.whenLiveActivityPreferenceLoaded.mockResolvedValue(false);
 
     await expect(
-      handleGlanceableInteraction(event(SESSION_ACTIVITY_ID, GLANCEABLE_APPROVE_TARGET))
+      handleGlanceableInteraction(event(SESSION_ACTIVITY_ID, SESSION_APPROVE_TARGET))
     ).resolves.toEqual({ kind: 'retryable' });
 
     expect(mocks.runGlanceableApprove).not.toHaveBeenCalled();
@@ -759,7 +757,7 @@ describe('handleGlanceableInteraction on a session card', () => {
     mocks.runGlanceableApprove.mockResolvedValue({ kind: 'locked' });
 
     await expect(
-      handleGlanceableInteraction(event(SESSION_ACTIVITY_ID, GLANCEABLE_APPROVE_TARGET))
+      handleGlanceableInteraction(event(SESSION_ACTIVITY_ID, SESSION_APPROVE_TARGET))
     ).resolves.toEqual({ kind: 'locked' });
 
     expect(mocks.toastError).not.toHaveBeenCalled();
@@ -775,7 +773,7 @@ describe('handleGlanceableInteraction on a session card', () => {
     mocks.findSessionCard.mockReturnValue(card({ ...WAITING, approvalKey: null }));
 
     await expect(
-      handleGlanceableInteraction(event(SESSION_ACTIVITY_ID, GLANCEABLE_APPROVE_TARGET))
+      handleGlanceableInteraction(event(SESSION_ACTIVITY_ID, SESSION_APPROVE_TARGET))
     ).resolves.toEqual({ kind: 'none' });
     expect(mocks.runGlanceableApprove).not.toHaveBeenCalled();
     expect(mocks.beginSessionCardPress).not.toHaveBeenCalled();
@@ -785,10 +783,51 @@ describe('handleGlanceableInteraction on a session card', () => {
     mocks.beginSessionCardPress.mockReturnValue(null);
 
     await expect(
-      handleGlanceableInteraction(event(SESSION_ACTIVITY_ID, GLANCEABLE_APPROVE_TARGET))
+      handleGlanceableInteraction(event(SESSION_ACTIVITY_ID, SESSION_APPROVE_TARGET))
     ).resolves.toEqual({ kind: 'none' });
     expect(mocks.runGlanceableApprove).not.toHaveBeenCalled();
     expect(mocks.renderSessionCardPress).not.toHaveBeenCalled();
+  });
+
+  it('refuses a stale press whose key no longer matches the card', async () => {
+    const replacementKey = 'c'.repeat(64);
+    mocks.findSessionCard.mockReturnValue(card({ ...WAITING, approvalKey: replacementKey }));
+
+    await expect(
+      handleGlanceableInteraction(event(SESSION_ACTIVITY_ID, SESSION_APPROVE_TARGET))
+    ).resolves.toEqual({ kind: 'none' });
+
+    expect(mocks.beginSessionCardPress).not.toHaveBeenCalled();
+    expect(mocks.renderSessionCardPress).not.toHaveBeenCalled();
+    expect(mocks.runGlanceableApprove).not.toHaveBeenCalled();
+    expect(mocks.toastError).not.toHaveBeenCalled();
+  });
+
+  it('refuses a bare or malformed target on a session card before reading the switch', async () => {
+    const targets = [
+      GLANCEABLE_APPROVE_TARGET,
+      'approve:',
+      'approve:not-a-key',
+      `approve:${'A'.repeat(64)}`,
+      `approve:${'b'.repeat(63)}`,
+      `other:${KEY}`,
+    ];
+    const results = await Promise.all(
+      targets.map(target => handleGlanceableInteraction(event(SESSION_ACTIVITY_ID, target)))
+    );
+    expect(results).toEqual(targets.map(() => ({ kind: 'unhandled' })));
+    expect(mocks.whenLiveActivityPreferenceLoaded).not.toHaveBeenCalled();
+    expect(mocks.beginSessionCardPress).not.toHaveBeenCalled();
+    expect(mocks.runGlanceableApprove).not.toHaveBeenCalled();
+  });
+
+  it('rejects a key-bound target on the aggregate card', async () => {
+    await expect(
+      handleGlanceableInteraction(event(ACTIVITY_ID, SESSION_APPROVE_TARGET))
+    ).resolves.toEqual({ kind: 'unhandled' });
+
+    expect(mocks.whenLiveActivityPreferenceLoaded).not.toHaveBeenCalled();
+    expect(mocks.runGlanceableApprove).not.toHaveBeenCalled();
   });
 
   it('routes an aggregate press to the aggregate flow only', async () => {

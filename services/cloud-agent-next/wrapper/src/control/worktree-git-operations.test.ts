@@ -2579,6 +2579,149 @@ describe('worktree git work counts', () => {
   });
 });
 
+describe('worktree git branch validation', () => {
+  const invalidBranchNames = [
+    '+main:refs/heads/victim',
+    'main:refs/heads/victim',
+    ':refs/heads/victim',
+    '+main',
+    '^main',
+    'refs/heads/main',
+    'refs/tags/v1',
+    'main..other',
+    'main@{0}',
+    'feature.lock',
+    '.hidden',
+    'HEAD',
+    '@',
+    '--upload-pack=evil',
+    'bad branch',
+    'bad\tbranch',
+    'bad\x7fbranch',
+    'a~b',
+    'a\\b',
+    'a//b',
+    'trailing.',
+    'trailing/',
+    '/leading',
+    'nested/.hidden',
+    'nested/dead.lock',
+  ];
+  const validBranchNames = ['child-$(id)', 'feat/c++', 'feature/sub-branch', 'café'];
+
+  function expectInvalidBranchError(error: unknown): void {
+    expect(error).toBeInstanceOf(WorktreeGitError);
+    if (!(error instanceof WorktreeGitError)) throw new Error('expected WorktreeGitError');
+    expect(error.message).toBe('Invalid branch name');
+    expect(error.code).toBe('git_failed');
+    expect(error.retryable).toBe(false);
+  }
+
+  it('rejects refspec and invalid branch names before running fetch operations', async () => {
+    for (const name of invalidBranchNames) {
+      let refError: unknown;
+      try {
+        lastKnownRemoteRef(name);
+      } catch (error) {
+        refError = error;
+      }
+      expectInvalidBranchError(refError);
+
+      const calls: string[][] = [];
+      const executor = createWorktreeGitExecutor({
+        directory: '/tmp/kilo-worktree-invalid-branch',
+        runGit: async args => {
+          calls.push(args);
+          return { stdout: '', stderr: '', exitCode: 0 };
+        },
+      });
+
+      expectInvalidBranchError(await executor.fetchBranch(name).catch(error => error));
+      expectInvalidBranchError(
+        await executor.fetchBranches(['feature', name]).catch(error => error)
+      );
+      if (name === 'HEAD') {
+        expect(await refreshChangesRemotes(executor, { baseRef: 'origin/HEAD' })).toEqual({
+          request: { baseRef: 'origin/HEAD' },
+        });
+        expect(
+          await refreshChangesRemotes(executor, { baseRef: 'refs/remotes/origin/HEAD' })
+        ).toEqual({ request: { baseRef: 'refs/remotes/origin/HEAD' } });
+      } else {
+        expectInvalidBranchError(
+          await refreshChangesRemotes(executor, { baseRef: `origin/${name}` }).catch(error => error)
+        );
+      }
+      expect(calls).toEqual([]);
+    }
+  });
+
+  it('does not fetch or overwrite local refs for invalid branch inputs', async () => {
+    const fixture = await makeFixture();
+    run(fixture.work, ['branch', 'victim'], fixture.env);
+    const victim = run(fixture.work, ['rev-parse', 'refs/heads/victim'], fixture.env);
+    await commitFile(fixture.seed, 'advance.txt', 'advance\n', 'advance', fixture.env);
+    run(fixture.seed, ['push', 'origin', 'main'], fixture.env);
+
+    const calls: string[][] = [];
+    const executor = createWorktreeGitExecutor({
+      directory: fixture.work,
+      env: fixture.env,
+      runGit: async (args, options) => {
+        calls.push(args);
+        return git(args, options);
+      },
+    });
+
+    for (const name of invalidBranchNames) {
+      expectInvalidBranchError(await executor.fetchBranch(name).catch(error => error));
+      expectInvalidBranchError(await executor.fetchBranches([name]).catch(error => error));
+      if (name !== 'HEAD') {
+        expectInvalidBranchError(
+          await refreshChangesRemotes(executor, { baseRef: `origin/${name}` }).catch(error => error)
+        );
+      }
+      expectInvalidBranchError(
+        await runWorktreeSync(executor, { baseBranch: name }).catch(error => error)
+      );
+      expectInvalidBranchError(
+        await runWorktreeRestack(executor, { baseBranch: name }).catch(error => error)
+      );
+    }
+
+    expect(run(fixture.work, ['rev-parse', 'refs/heads/victim'], fixture.env)).toBe(victim);
+    expect(
+      fetchRefArguments(calls)
+        .flat()
+        .filter(name => invalidBranchNames.includes(name))
+    ).toEqual([]);
+  });
+
+  it('accepts valid branch names in fetch, refresh, and sync operations', async () => {
+    const fixture = await makeFixture();
+    for (const [index, branch] of validBranchNames.entries()) {
+      run(fixture.seed, ['checkout', '-b', branch, 'main'], fixture.env);
+      await commitFile(fixture.seed, `branch-${index}.txt`, `${branch}\n`, branch, fixture.env);
+      run(fixture.seed, ['push', 'origin', branch], fixture.env);
+      run(fixture.seed, ['checkout', 'main'], fixture.env);
+    }
+
+    const executor = createWorktreeGitExecutor({ directory: fixture.work, env: fixture.env });
+    for (const branch of validBranchNames) {
+      expect(await executor.fetchBranch(branch)).toEqual({ kind: 'ok' });
+      expect(await executor.fetchBranches([branch]).then(result => result.get(branch))).toEqual({
+        kind: 'ok',
+      });
+      expect(await refreshChangesRemotes(executor, { baseRef: `origin/${branch}` })).toEqual({
+        request: { baseRef: `origin/${branch}` },
+      });
+      expect(lastKnownRemoteRef(branch)).toContain(branch);
+    }
+    const synced = await runWorktreeSync(executor, { baseBranch: 'feat/c++' });
+    expect(synced.status).toBe('unchanged');
+  });
+});
+
 describe('worktree git state path validation', () => {
   function executorWithRevParseOutput(directory: string, stdout: string) {
     return createWorktreeGitExecutor({

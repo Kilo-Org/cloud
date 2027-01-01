@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- the import flow, passphrase and picker state share this screen. */
 import * as DocumentPicker from 'expo-document-picker';
 import { File } from 'expo-file-system';
 import { useRouter } from 'expo-router';

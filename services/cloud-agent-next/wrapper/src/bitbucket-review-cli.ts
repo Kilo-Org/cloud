@@ -313,12 +313,16 @@ function reviewWriteTarget(
   return { ...repository, ...target.data };
 }
 
+function repositoryUrl(repository: TrustedRepository): string {
+  return `${API_ROOT}/repositories/${encodeURIComponent(repository.workspaceSlug)}/${encodeURIComponent(repository.repositorySlug)}`;
+}
+
 function pullRequestUrl(target: PullRequestTarget): string {
-  return `${API_ROOT}/repositories/${encodeURIComponent(target.workspaceSlug)}/${encodeURIComponent(target.repositorySlug)}/pullrequests/${target.pullRequestId}`;
+  return `${repositoryUrl(target)}/pullrequests/${target.pullRequestId}`;
 }
 
 function pullRequestsUrl(repository: TrustedRepository): string {
-  return `${API_ROOT}/repositories/${encodeURIComponent(repository.workspaceSlug)}/${encodeURIComponent(repository.repositorySlug)}/pullrequests`;
+  return `${repositoryUrl(repository)}/pullrequests`;
 }
 
 function commentsUrl(target: PullRequestTarget): string {
@@ -540,7 +544,8 @@ function requiredBoundedString(
 
 function projectRepositoryIdentity(
   repository: Record<string, unknown>,
-  target: PullRequestTarget
+  target: TrustedRepository,
+  options: { requireWorkspace?: boolean } = {}
 ): { repositoryUuid: string; workspaceUuid: string } {
   const repositoryUuid = normalizeUuid(requiredString(repository, 'uuid'));
   const expectedFullName = `${target.workspaceSlug}/${target.repositorySlug}`;
@@ -553,6 +558,13 @@ function projectRepositoryIdentity(
 
   const workspace = repository.workspace;
   if (workspace === undefined || workspace === null) {
+    if (options.requireWorkspace) {
+      throw new CliError('invalid_provider_response', {
+        field: 'workspace',
+        expected: 'object',
+        actual: debugValueType(workspace),
+      });
+    }
     return { repositoryUuid, workspaceUuid: target.workspaceUuid };
   }
   if (!isRecord(workspace)) {
@@ -573,11 +585,31 @@ function projectRepositoryIdentity(
   return { repositoryUuid, workspaceUuid };
 }
 
+function assertPullRequestRepositoryIdentity(value: unknown, repository: TrustedRepository): void {
+  if (!isRecord(value)) throw new CliError('invalid_provider_response');
+  const destination = requiredRecord(value, 'destination');
+  projectRepositoryIdentity(requiredRecord(destination, 'repository'), repository);
+}
+
+async function assertTrustedRepository(
+  fetchFunction: FetchFunction,
+  repository: TrustedRepository
+): Promise<void> {
+  const value = await requestJson(fetchFunction, repository, repositoryUrl(repository), {
+    method: 'GET',
+    expectedStatus: 200,
+  });
+  if (!isRecord(value)) throw new CliError('invalid_provider_response');
+  projectRepositoryIdentity(value, repository, { requireWorkspace: true });
+}
+
 async function readPullRequest(
   fetchFunction: FetchFunction,
   target: PullRequestTarget
 ): Promise<unknown> {
-  return await requestJson(fetchFunction, target, pullRequestUrl(target));
+  const value = await requestJson(fetchFunction, target, pullRequestUrl(target));
+  assertPullRequestRepositoryIdentity(value, target);
+  return value;
 }
 
 function validateBranchName(value: string): string {
@@ -628,6 +660,10 @@ async function findOpenPullRequestForBranch(
   if (value.next !== undefined && value.next !== null)
     throw new CliError('pagination_limit_exceeded');
 
+  for (const pullRequest of value.values) {
+    assertPullRequestRepositoryIdentity(pullRequest, repository);
+  }
+
   const pullRequests = value.values.filter(pullRequest => {
     if (!isRecord(pullRequest) || pullRequest.state !== 'OPEN') return false;
     const source = pullRequest.source;
@@ -676,15 +712,18 @@ async function createPullRequest(
       : { destination: { branch: { name: destinationBranch } } }),
   });
 
-  return await requestJson(fetchFunction, repository, pullRequestsUrl(repository), {
+  await assertTrustedRepository(fetchFunction, repository);
+  const created = await requestJson(fetchFunction, repository, pullRequestsUrl(repository), {
     method: 'POST',
     body,
     expectedStatus: 201,
   });
+  assertPullRequestRepositoryIdentity(created, repository);
+  return created;
 }
 
 function commitUrl(repository: TrustedRepository, commitHash: string): string {
-  return `${API_ROOT}/repositories/${encodeURIComponent(repository.workspaceSlug)}/${encodeURIComponent(repository.repositorySlug)}/commit/${encodeURIComponent(commitHash)}`;
+  return `${repositoryUrl(repository)}/commit/${encodeURIComponent(commitHash)}`;
 }
 
 const PROVIDER_COMMIT_HASH = /^[0-9a-f]{7,40}$/;
@@ -1254,6 +1293,7 @@ async function createComment(
   stdin: ReadableStream<Uint8Array>
 ): Promise<unknown> {
   const input = await readCommentInput(stdin, parseCreateInput, CREATE_COMMENT_INPUT_HINT);
+  await assertTrustedRepository(fetchFunction, target);
   await listChangedFilePaths(fetchFunction, target);
   if (input.kind === 'summary') {
     await assertNoExistingSummaryComment(fetchFunction, target);
@@ -1276,6 +1316,7 @@ async function createCommentsBatch(
     parseCreateBatchInput,
     CREATE_BATCH_COMMENT_INPUT_HINT
   );
+  await assertTrustedRepository(fetchFunction, target);
   await listChangedFilePaths(fetchFunction, target);
 
   const comments: unknown[] = [];
@@ -1304,6 +1345,7 @@ async function updateComment(
     throw new CliError('summary_body_required', undefined, UPDATE_COMMENT_BODY_HINT);
   }
   const requestBody = serializeRequestBody({ content: { raw: inputBody } });
+  await assertTrustedRepository(fetchFunction, target);
   await listChangedFilePaths(fetchFunction, target);
   await assertUpdatableSummaryComment(fetchFunction, target, commentId);
   await assertWritablePullRequest(fetchFunction, target);
@@ -1477,13 +1519,11 @@ export async function runBitbucketReviewCli(options: CliOptions): Promise<number
     switch (command.kind) {
       case 'pr-current': {
         const currentBranch = options.currentBranch ?? readCurrentBranchFromGit;
+        const branch = validateBranchName(await currentBranch());
+        await assertTrustedRepository(fetchFunction, repository);
         stdout(
           `${JSON.stringify({
-            pullRequest: await findOpenPullRequestForBranch(
-              fetchFunction,
-              repository,
-              validateBranchName(await currentBranch())
-            ),
+            pullRequest: await findOpenPullRequestForBranch(fetchFunction, repository, branch),
           })}\n`
         );
         return 0;
@@ -1494,6 +1534,7 @@ export async function runBitbucketReviewCli(options: CliOptions): Promise<number
         }
         const currentBranch = options.currentBranch ?? readCurrentBranchFromGit;
         const sourceBranch = validateBranchName(await currentBranch());
+        await assertTrustedRepository(fetchFunction, repository);
         const existingPullRequest = await findOpenPullRequestForBranch(
           fetchFunction,
           repository,
@@ -1527,6 +1568,7 @@ export async function runBitbucketReviewCli(options: CliOptions): Promise<number
         );
         return 0;
       case 'pr-diff':
+        await assertTrustedRepository(fetchFunction, repository);
         if (command.nameOnly) {
           const paths = await listChangedFilePaths(
             fetchFunction,
@@ -1540,6 +1582,7 @@ export async function runBitbucketReviewCli(options: CliOptions): Promise<number
         }
         return 0;
       case 'comments-list':
+        await assertTrustedRepository(fetchFunction, repository);
         stdout(
           `${JSON.stringify({
             comments: await listComments(

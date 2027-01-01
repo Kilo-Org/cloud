@@ -2,11 +2,18 @@ import { ProviderCreationError } from '../../sandbox-control/provider.js';
 
 const PREFIX = 'factory-allocation-evidence:';
 const COUNT_KEY = 'factory-allocation-evidence-count';
+const INDEX_VERSION_KEY = 'factory-allocation-evidence-index-version';
+const INDEX_VERSION = 1;
 const STOPPED_PREFIX = 'factory-allocation-evidence-stopped:';
 export const COMPACT_STOP_PREFIX = 'isolated-allocation-stopped:';
 const MAX_ALLOCATIONS = 256;
 const MAX_PENDING_CALLS = 16;
 export const FACTORY_EVIDENCE_ENABLED = 'factory-allocation-evidence-enabled';
+
+// A fresh module instance means new Worker code (deploy or roll-forward). The
+// persisted index can have been left behind by an older Worker release, so
+// reconcile it once per Durable Object storage handle before relying on it.
+const reconciledStorage = new WeakSet<object>();
 
 class FactoryAllocationEvidenceFullError extends ProviderCreationError {
   constructor() {
@@ -23,9 +30,9 @@ type FactoryAllocationEvidence = {
   stoppedAt: number | null;
 };
 
-function bootstrapAllocationIndex(kv: DurableObjectStorage['kv']): number {
+function reconcileAllocationIndex(kv: DurableObjectStorage['kv']): number {
   const entries = Array.from(
-    kv.list<FactoryAllocationEvidence>({ prefix: PREFIX, limit: MAX_ALLOCATIONS })
+    kv.list<FactoryAllocationEvidence>({ prefix: PREFIX, limit: MAX_ALLOCATIONS + 1 })
   );
   for (const [entryKey, entry] of entries) {
     if (entry.stoppedAt != null) {
@@ -34,7 +41,29 @@ function bootstrapAllocationIndex(kv: DurableObjectStorage['kv']): number {
   }
   const count = entries.length;
   kv.put(COUNT_KEY, count);
+  kv.put(INDEX_VERSION_KEY, INDEX_VERSION);
   return count;
+}
+
+function hasCurrentAllocationIndex(kv: DurableObjectStorage['kv']): boolean {
+  return (
+    reconciledStorage.has(kv) &&
+    kv.get<number>(INDEX_VERSION_KEY) === INDEX_VERSION &&
+    kv.get<number>(COUNT_KEY) !== undefined
+  );
+}
+
+function takeStoppedAllocationId(kv: DurableObjectStorage['kv']): string | undefined {
+  while (true) {
+    const stopped = Array.from(kv.list<boolean>({ prefix: STOPPED_PREFIX, limit: 1 }))[0];
+    if (!stopped) return undefined;
+    const [stoppedMarker] = stopped;
+    const stoppedId = stoppedMarker.slice(STOPPED_PREFIX.length);
+    const entry = kv.get<FactoryAllocationEvidence>(PREFIX + stoppedId);
+    // Drop markers whose evidence was already compacted or replaced.
+    if (entry?.stoppedAt != null) return stoppedId;
+    kv.delete(stoppedMarker);
+  }
 }
 
 export function recordFactoryAllocationDispatch(
@@ -48,17 +77,18 @@ export function recordFactoryAllocationDispatch(
   const existing = kv.get<FactoryAllocationEvidence>(key);
   if (existing !== undefined) return existing.stoppedAt === null;
   if (kv.get(COMPACT_STOP_PREFIX + allocationId) === true) return false;
-  const count = kv.get<number>(COUNT_KEY) ?? bootstrapAllocationIndex(kv);
+  const count = hasCurrentAllocationIndex(kv)
+    ? (kv.get<number>(COUNT_KEY) as number)
+    : reconcileAllocationIndex(kv);
+  reconciledStorage.add(kv);
   if (count >= MAX_ALLOCATIONS) {
     if (!options?.compactStopped) throw new FactoryAllocationEvidenceFullError();
-    const stopped = Array.from(kv.list<boolean>({ prefix: STOPPED_PREFIX, limit: 1 }))[0];
-    if (!stopped) throw new FactoryAllocationEvidenceFullError();
-    const [stoppedMarker] = stopped;
-    const stoppedId = stoppedMarker.slice(STOPPED_PREFIX.length);
+    const stoppedId = takeStoppedAllocationId(kv);
+    if (stoppedId === undefined) throw new FactoryAllocationEvidenceFullError();
     // Old stop receipts still need proof after their allocation leaves the bounded tracker.
     kv.put(COMPACT_STOP_PREFIX + stoppedId, true);
     kv.delete(PREFIX + stoppedId);
-    kv.delete(stoppedMarker);
+    kv.delete(STOPPED_PREFIX + stoppedId);
     kv.put(key, {
       provider,
       allocationName,
@@ -114,7 +144,7 @@ export function recordFactoryAllocationStop(
   )
     return false;
   kv.put(key, { ...entry, pending: [], stoppedAt: Date.now() });
-  if (kv.get(COUNT_KEY) !== undefined) kv.put(STOPPED_PREFIX + allocationId, true);
+  if (hasCurrentAllocationIndex(kv)) kv.put(STOPPED_PREFIX + allocationId, true);
   return true;
 }
 

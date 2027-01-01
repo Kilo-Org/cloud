@@ -11,16 +11,15 @@ import {
 } from './factory-allocation-evidence.js';
 
 const COUNT_KEY = 'factory-allocation-evidence-count';
+const INDEX_VERSION_KEY = 'factory-allocation-evidence-index-version';
 const STOPPED_PREFIX = 'factory-allocation-evidence-stopped:';
 const COMPACT_STOP_PREFIX = 'isolated-allocation-stopped:';
 
-function setup() {
-  const values = new Map<string, unknown>([[FACTORY_EVIDENCE_ENABLED, true]]);
-  const listPrefixes: string[] = [];
-  const kv: DurableObjectStorage['kv'] = {
+function createKv(values: Map<string, unknown>, listPrefixes: string[]) {
+  return {
     get: <T>(key: string) => values.get(key) as T | undefined,
-    put: (key, value) => void values.set(key, value),
-    delete: key => values.delete(key),
+    put: (key: string, value: unknown) => void values.set(key, value),
+    delete: (key: string) => values.delete(key),
     list: <T>({ prefix = '', startAfter = '', limit }: SyncKvListOptions = {}) => {
       listPrefixes.push(prefix);
       return [...values.entries()]
@@ -28,11 +27,18 @@ function setup() {
         .sort(([a], [b]) => a.localeCompare(b))
         .slice(0, limit) as [string, T][];
     },
-  };
+  } as DurableObjectStorage['kv'];
+}
+
+function setup() {
+  const values = new Map<string, unknown>([[FACTORY_EVIDENCE_ENABLED, true]]);
+  const listPrefixes: string[] = [];
+  const kv = createKv(values, listPrefixes);
   return {
     kv,
     values,
     listPrefixes,
+    newKv: () => createKv(values, listPrefixes),
     dispatch: (id: string) =>
       recordFactoryAllocationDispatch(kv, id, 'cloudflare-containers', 'sandbox'),
   };
@@ -182,6 +188,71 @@ describe('Factory allocation evidence capacity', () => {
     expect(values.get(COUNT_KEY)).toBe(2);
     expect(values.get(STOPPED_PREFIX + 'legacy')).toBe(true);
     expect(values.has(STOPPED_PREFIX + 'fresh')).toBe(false);
+  });
+
+  it('reconciles evidence written during a rollback after rolling forward again', () => {
+    const { values, newKv } = setup();
+    const evidence = (dispatchedAt: number, stoppedAt: number | null) => ({
+      provider: 'cloudflare-containers',
+      allocationName: 'sandbox',
+      dispatchedAt,
+      pending: [],
+      stoppedAt,
+    });
+    expect(
+      recordFactoryAllocationDispatch(newKv(), 'new-1', 'cloudflare-containers', 'sandbox')
+    ).toBe(true);
+    expect(values.get(COUNT_KEY)).toBe(1);
+    expect(values.get(INDEX_VERSION_KEY)).toBe(1);
+
+    // Simulate the previous Worker version writing evidence without touching
+    // the persisted index, including a stop without a stopped marker.
+    values.set('factory-allocation-evidence:new-1', evidence(1, 1));
+    for (let i = 0; i < 255; i++) {
+      values.set(
+        `factory-allocation-evidence:legacy-${String(i).padStart(3, '0')}`,
+        evidence(i, i === 0 ? i : null)
+      );
+    }
+    expect(values.get(COUNT_KEY)).toBe(1);
+
+    // Roll forward on a fresh Durable Object instance: the index is rebuilt
+    // before enforcing capacity or compacting stopped evidence.
+    const kv = newKv();
+    expect(
+      recordFactoryAllocationDispatch(kv, 'replacement', 'cloudflare-containers', 'sandbox', {
+        compactStopped: true,
+      })
+    ).toBe(true);
+    expect(values.get(COUNT_KEY)).toBe(256);
+    expect(values.get(COMPACT_STOP_PREFIX + 'legacy-000')).toBe(true);
+    expect(values.has(STOPPED_PREFIX + 'legacy-000')).toBe(false);
+    expect(values.get(STOPPED_PREFIX + 'new-1')).toBe(true);
+    expect(() =>
+      recordFactoryAllocationDispatch(kv, 'overflow', 'cloudflare-containers', 'sandbox')
+    ).toThrowError(expect.objectContaining({ code: 'cleanup_required' }));
+  });
+
+  it('rebuilds a stale index version and ignores stale stopped markers when compacting', () => {
+    const { kv, values } = setup();
+    for (let i = 0; i < 256; i++) {
+      expect(
+        recordFactoryAllocationDispatch(kv, `allocation-${i}`, 'cloudflare-containers', 'sandbox')
+      ).toBe(true);
+    }
+    expect(recordFactoryAllocationStop(kv, 'allocation-1')).toBe(true);
+
+    values.set(INDEX_VERSION_KEY, 0);
+    values.set(COUNT_KEY, 1);
+    values.set(STOPPED_PREFIX + '000-ghost', true);
+    expect(
+      recordFactoryAllocationDispatch(kv, 'replacement', 'cloudflare-containers', 'sandbox', {
+        compactStopped: true,
+      })
+    ).toBe(true);
+    expect(values.get(COUNT_KEY)).toBe(256);
+    expect(values.has(STOPPED_PREFIX + '000-ghost')).toBe(false);
+    expect(values.get(COMPACT_STOP_PREFIX + 'allocation-1')).toBe(true);
   });
 
   it('reclaims terminal slots for isolated workspaces without forgetting exact stops', async () => {

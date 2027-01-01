@@ -755,6 +755,13 @@ describe('preparation output buffering', () => {
     expect(step.status).toBe('completed');
     expect(step.outputTail).toBe('pending output more final pending');
     expect(step.revision).toBe(7);
+    const rawStep = eventQueries.findByEntityId(
+      `preparation/attempt/${attemptId}/step/phase:kilo_server`
+    );
+    expect(JSON.parse(rawStep?.payload ?? '{}')).toMatchObject({
+      action: 'step_snapshot',
+      stepSnapshot: { status: 'completed', outputTail: 'pending output more final pending' },
+    });
   });
 
   it('keys warm entry expiry to the wall clock while preserving payload timestamps', () => {
@@ -961,10 +968,10 @@ describe('listPreparationAttempts', () => {
         prefixScans++;
         return base.findByEntityPrefix(prefix);
       },
-      findPreparationSnapshotSummaries: (prefix: string, limit: number) => {
+      findPreparationSnapshotSummaries: (limit: number) => {
         summaryScans++;
         summaryLimit = limit;
-        return base.findPreparationSnapshotSummaries(prefix, limit);
+        return base.findPreparationSnapshotSummaries(limit);
       },
     } as typeof base;
 
@@ -1073,7 +1080,7 @@ describe('preparation snapshot SQL queries', () => {
     expect(queries.getUpdateCursor()).toBe(4);
   });
 
-  it('bounds and projects preparation summaries from the entity_id index with inline output stripped', async () => {
+  it('bounds and projects preparation summaries from the recency index with inline output stripped', async () => {
     const { queries, sqlite, statements } = await sqliteFixture();
     const base = { executionId: '', sessionId: 'sess-1', streamEventType: 'preparing' };
     queries.upsert({
@@ -1122,7 +1129,7 @@ describe('preparation snapshot SQL queries', () => {
     });
     statements.length = 0;
 
-    const rows = queries.findPreparationSnapshotSummaries('preparation/attempt/', 1024);
+    const rows = queries.findPreparationSnapshotSummaries(1024);
 
     expect(rows).toHaveLength(2);
     expect(rows.some(row => row.payload.includes('preparation/output'))).toBe(false);
@@ -1133,7 +1140,7 @@ describe('preparation snapshot SQL queries', () => {
     };
     expect(stepPayload.stepSnapshot).not.toHaveProperty('outputTail');
     expect(stepPayload.stepSnapshot).not.toHaveProperty('outputTruncated');
-    expect(queries.findPreparationSnapshotSummaries('preparation/attempt/', 1)).toHaveLength(1);
+    expect(queries.findPreparationSnapshotSummaries(1)).toHaveLength(1);
     const summaryStatement = statements.find(statement => /json_remove/i.test(statement.sql));
     expect(summaryStatement).toBeDefined();
     expect(summaryStatement?.sql).toMatch(/\blimit\b/i);
@@ -1141,7 +1148,14 @@ describe('preparation snapshot SQL queries', () => {
       .prepare(`EXPLAIN QUERY PLAN ${summaryStatement?.sql ?? ''}`)
       .all(...(summaryStatement?.params ?? []))
       .map(row => String((row as { detail: unknown }).detail));
-    expect(plan.some(detail => detail.includes('events_entity_id_unique'))).toBe(true);
+    expect(
+      plan.some(detail =>
+        detail.includes(
+          'SEARCH events USING INDEX idx_events_preparation_attempt_mutation_cursor (stream_event_type=?)'
+        )
+      )
+    ).toBe(true);
+    expect(plan.some(detail => detail.includes('TEMP B-TREE'))).toBe(false);
     expect(plan.some(detail => detail === 'SCAN events')).toBe(false);
   });
 
@@ -1288,7 +1302,7 @@ describe('preparation snapshot SQL queries', () => {
       timestamp: 2,
     });
 
-    const rows = queries.findPreparationSnapshotSummaries('preparation/attempt/', 1024);
+    const rows = queries.findPreparationSnapshotSummaries(1024);
     expect(rows).toHaveLength(2);
     expect(rows.some(row => row.payload === '{not json')).toBe(true);
     expect(listPreparationAttempts(queries).map(attempt => attempt.id)).toEqual(['valid']);

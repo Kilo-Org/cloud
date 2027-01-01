@@ -631,13 +631,20 @@ function settleRunningSteps(
     if (snapshot?.action !== 'step_snapshot') continue;
     const step = snapshot.stepSnapshot;
     if (step.status !== 'running') continue;
-    const settled: PreparationStepSnapshot = {
-      ...step,
-      status: outcome.status,
-      completedAt: data.timestamp,
-      ...(outcome.status === 'failed' ? { safeError: outcome.safeError } : {}),
-      revision: data.revision,
-    };
+    const outputRow = eventQueries.findByEntityId(outputEntityId(attempt.id, step.id));
+    const outputSnapshot = outputRow ? parseSnapshot(outputRow.payload) : null;
+    const existingOutput =
+      outputSnapshot?.action === 'step_output_snapshot' ? outputSnapshot.outputSnapshot : undefined;
+    const settled: PreparationStepSnapshot = mergeStepOutput(
+      {
+        ...step,
+        status: outcome.status,
+        completedAt: data.timestamp,
+        ...(outcome.status === 'failed' ? { safeError: outcome.safeError } : {}),
+        revision: data.revision,
+      },
+      existingOutput
+    );
     writeSnapshot(eventQueries, event, stepEntityId(attempt.id, step.id), attempt, {
       action: 'step_snapshot',
       stepSnapshot: settled,
@@ -747,17 +754,14 @@ export function materializePreparationEvent(
     existingStepSnapshot?.action === 'step_snapshot'
       ? existingStepSnapshot.stepSnapshot
       : undefined;
-  let existingOutput: PreparationOutputSnapshot | undefined;
-  if (data.action === 'step_output') {
-    const existingOutputRow = eventQueries.findByEntityId(outputEntityId(attemptId, data.stepId));
-    const existingOutputSnapshot = existingOutputRow
-      ? parseSnapshot(existingOutputRow.payload)
-      : null;
-    existingOutput =
-      existingOutputSnapshot?.action === 'step_output_snapshot'
-        ? existingOutputSnapshot.outputSnapshot
-        : undefined;
-  }
+  const existingOutputRow = eventQueries.findByEntityId(outputEntityId(attemptId, data.stepId));
+  const existingOutputSnapshot = existingOutputRow
+    ? parseSnapshot(existingOutputRow.payload)
+    : null;
+  const existingOutput =
+    existingOutputSnapshot?.action === 'step_output_snapshot'
+      ? existingOutputSnapshot.outputSnapshot
+      : undefined;
   const stepRevision = Math.max(
     step?.revision ?? 0,
     existingOutput?.revision ?? existingStepOutputRevisions?.[data.stepId] ?? 0
@@ -825,22 +829,28 @@ export function materializePreparationEvent(
         revision: data.revision,
       };
     } else if (data.action === 'step_completed') {
-      step = {
-        ...step,
-        status: 'completed',
-        completedAt: data.timestamp,
-        ...(data.exitCode === undefined ? {} : { exitCode: data.exitCode }),
-        revision: data.revision,
-      };
+      step = mergeStepOutput(
+        {
+          ...step,
+          status: 'completed',
+          completedAt: data.timestamp,
+          ...(data.exitCode === undefined ? {} : { exitCode: data.exitCode }),
+          revision: data.revision,
+        },
+        existingOutput
+      );
     } else if (data.action === 'step_failed') {
-      step = {
-        ...step,
-        status: 'failed',
-        completedAt: data.timestamp,
-        safeError: data.safeError,
-        ...(data.exitCode === undefined ? {} : { exitCode: data.exitCode }),
-        revision: data.revision,
-      };
+      step = mergeStepOutput(
+        {
+          ...step,
+          status: 'failed',
+          completedAt: data.timestamp,
+          safeError: data.safeError,
+          ...(data.exitCode === undefined ? {} : { exitCode: data.exitCode }),
+          revision: data.revision,
+        },
+        existingOutput
+      );
     } else {
       return false;
     }
@@ -933,10 +943,7 @@ export function listPreparationAttempts(eventQueries: SessionEventQueries): Prep
   const attempts: PreparationAttempt[] = [];
   const stepsByAttempt = new Map<string, PreparationStepSnapshot[]>();
   const outputRevisionsByAttempt = new Map<string, Record<string, number>>();
-  const rows = eventQueries.findPreparationSnapshotSummaries(
-    PREPARATION_ATTEMPT_PREFIX,
-    MAX_PREPARATION_SUMMARY_ROWS
-  );
+  const rows = eventQueries.findPreparationSnapshotSummaries(MAX_PREPARATION_SUMMARY_ROWS);
   for (const row of rows) {
     const entry = parseSnapshotEntry(row.payload);
     if (!entry) continue;

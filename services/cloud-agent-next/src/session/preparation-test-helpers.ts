@@ -59,10 +59,11 @@ export function createMemoryEventQueries(): SessionEventQueries {
         .filter(([entityId]) => entityId.startsWith(prefix))
         .map(([, row]) => row)
         .sort((a, b) => a.timestamp - b.timestamp || a.id - b.id),
-    findPreparationSnapshotSummaries: (prefix: string, limit: number) =>
+    findPreparationSnapshotSummaries: (limit: number) =>
       [...rows.entries()]
         .filter(
-          ([entityId, row]) => entityId.startsWith(prefix) && row.stream_event_type === 'preparing'
+          ([entityId, row]) =>
+            entityId.startsWith('preparation/attempt/') && row.stream_event_type === 'preparing'
         )
         .sort(([, a], [, b]) => (b.mutation_cursor ?? 0) - (a.mutation_cursor ?? 0) || b.id - a.id)
         .slice(0, Math.max(0, limit))

@@ -52,6 +52,7 @@ const snapshots = [
   '0012',
   '0013',
   '0014',
+  '0015',
 ].map(version =>
   snapshotSchema.parse(
     JSON.parse(
@@ -72,7 +73,7 @@ describe('restored history migration bundle', () => {
     const baseline = snapshots[0];
     for (let index = 1; index < snapshots.length; index += 1)
       expect(snapshots[index].prevId).toBe(snapshots[index - 1].id);
-    expect(snapshots.at(-5)?.prevId).toBe('ccca5a73-b369-4993-8b81-c47d308fa91b');
+    expect(snapshots[9]?.prevId).toBe('ccca5a73-b369-4993-8b81-c47d308fa91b');
     // Only the history migrations (0003–0005) must preserve the original message schema.
     for (const snapshot of snapshots.slice(2, 5)) {
       expect(snapshot.tables.control_plane_messages).toEqual(
@@ -137,6 +138,7 @@ describe('restored history migration bundle', () => {
       '0012_events_prunable_mutation_cursor_index',
       '0013_events_messages_session_id_index',
       '0014_events_v1_messages_index',
+      '0015_events_preparation_attempt_mutation_cursor_index',
     ]);
     expect(Object.keys(migrations.migrations)).toEqual([
       'm0000',
@@ -154,6 +156,7 @@ describe('restored history migration bundle', () => {
       'm0012',
       'm0013',
       'm0014',
+      'm0015',
     ]);
     expect(migrations.migrations.m0003).toContain('UPDATE `events` SET `mutation_cursor` = `id`');
     expect(migrations.migrations.m0003).toContain('coalesce(max(`mutation_cursor`), 0)');
@@ -591,6 +594,38 @@ CREATE INDEX \`${malformedName}\` ON \`events\` (\`session_id\`) WHERE ${malform
     } finally {
       sqlite.close();
     }
+  });
+
+  it('indexes preparation attempt summaries by recency through one partial index', () => {
+    const name = 'idx_events_preparation_attempt_mutation_cursor';
+    const expectedColumns = ['stream_event_type', 'mutation_cursor', 'id'];
+    const expectedWhere = `"events"."stream_event_type" = 'preparing' AND "events"."entity_id" >= 'preparation/attempt/' AND "events"."entity_id" < 'preparation/attempt0'`;
+
+    const table = getTableConfig(events);
+    const index = table.indexes.find(candidate => candidate.config.name === name);
+    expect(index).toBeDefined();
+    if (index === undefined) throw new Error(`Missing ${name} index`);
+    expect(index.config.unique).toBe(false);
+    expect(index.config.columns.map(column => unqualifyEvents(renderIndexColumn(column)))).toEqual(
+      expectedColumns
+    );
+    const where = index.config.where;
+    expect(where).toBeDefined();
+    if (where === undefined) throw new Error(`Missing ${name} predicate`);
+    expect(unqualifyEvents(sqliteDialect.sqlToQuery(where).sql)).toBe(
+      unqualifyEvents(expectedWhere)
+    );
+
+    const final = snapshots.at(-1);
+    expect(final?.tables.events.indexes[name]).toEqual({
+      name,
+      columns: expectedColumns,
+      isUnique: false,
+      where: expectedWhere,
+    });
+    expect(migrations.migrations.m0015.trim()).toBe(
+      `CREATE INDEX \`${name}\` ON \`events\` (\`stream_event_type\`,\`mutation_cursor\`,\`id\`) WHERE ${expectedWhere};`
+    );
   });
 
   it('keys the durable cost total by session scope and tracks the backfill watermark', () => {

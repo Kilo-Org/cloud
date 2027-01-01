@@ -540,30 +540,27 @@ export function createSessionEventQueries(
         .all();
     },
     /**
-     * Payload-only preparation snapshot summaries for a prefix: one bounded
-     * entity_id index range scan with legacy inline step output stripped in
-     * SQLite so callers never transfer or parse it.
+     * Payload-only preparation snapshot summaries: the newest bounded attempt
+     * range from `idx_events_preparation_attempt_mutation_cursor`, stopping at
+     * `limit` without sorting the session's preparation history. Legacy inline
+     * step output is stripped in SQLite so callers never transfer or parse it.
      */
-    findPreparationSnapshotSummaries(prefix: string, limit: number): Array<{ payload: string }> {
+    findPreparationSnapshotSummaries(limit: number): Array<{ payload: string }> {
       if (!Number.isSafeInteger(limit) || limit < 0) {
         throw new RangeError('Preparation summary limit must be non-negative');
       }
-      const upper = prefixUpperBound(prefix);
-      return db
-        .select({
-          payload: sql<string>`CASE WHEN json_valid(${events.payload}) THEN json_remove(${events.payload}, '$.stepSnapshot.outputTail', '$.stepSnapshot.outputTruncated') ELSE ${events.payload} END`,
-        })
-        .from(events)
-        .where(
-          and(
-            gte(events.entity_id, prefix),
-            upper === null ? undefined : lt(events.entity_id, upper),
-            sql`+${events.stream_event_type} = 'preparing'`
-          )
-        )
-        .orderBy(sql`+${events.mutation_cursor} DESC`, sql`+${events.id} DESC`)
-        .limit(limit)
-        .all();
+      return [
+        ...storage.sql.exec<{ payload: string } & Record<string, SqlStorageValue>>(
+          `SELECT CASE WHEN json_valid("events"."payload") THEN json_remove("events"."payload", '$.stepSnapshot.outputTail', '$.stepSnapshot.outputTruncated') ELSE "events"."payload" END AS payload
+           FROM "events" INDEXED BY idx_events_preparation_attempt_mutation_cursor
+           WHERE "events"."stream_event_type" = 'preparing'
+             AND "events"."entity_id" >= 'preparation/attempt/'
+             AND "events"."entity_id" < 'preparation/attempt0'
+           ORDER BY "events"."mutation_cursor" DESC, "events"."id" DESC
+           LIMIT ?`,
+          limit
+        ),
+      ];
     },
     findByFilters(filters: EventQueryFilters): StoredEvent[] {
       const query = read(filters);

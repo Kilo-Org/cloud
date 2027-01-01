@@ -29,6 +29,11 @@ export const events = sqliteTable(
     index('idx_events_timestamp').on(table.timestamp),
     index('idx_events_id_execution').on(table.id, table.execution_id),
     index('idx_events_mutation_cursor').on(table.mutation_cursor),
+    index('idx_events_preparation_attempt_mutation_cursor')
+      .on(table.stream_event_type, table.mutation_cursor, table.id)
+      .where(
+        sql`${table.stream_event_type} = 'preparing' AND ${table.entity_id} >= 'preparation/attempt/' AND ${table.entity_id} < 'preparation/attempt0'`
+      ),
     index('idx_events_prunable_mutation_cursor')
       .on(table.mutation_cursor, table.entity_id)
       .where(

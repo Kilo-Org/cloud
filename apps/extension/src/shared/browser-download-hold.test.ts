@@ -2035,6 +2035,94 @@ describe('a sign-gated settle', () => {
    * has not answered, so the call may not answer "nothing happened" while it is outstanding. Only once that Document
    * is answered with no download does the call answer `no_sign`.
    */
+  it('bounds pending-sign rechecks while a Document stays unanswered and still settles when it answers', async () => {
+    const downloads = makeDownloads();
+    const { hold } = makeHold(downloads);
+    let sign: DownloadSign = 'pending';
+    let signCalls = 0;
+
+    hold.tab(agentTab());
+
+    const settled = hold.settle('session-1', {
+      graceMs: 40,
+      sign: () => {
+        signCalls += 1;
+
+        return sign;
+      },
+      since: Date.now(),
+      timeoutMs: 1500,
+    });
+    let outcome: DownloadSettle | 'pending' = 'pending';
+    const consuming = (async (): Promise<void> => {
+      outcome = await settled;
+    })();
+
+    // Half a second of unanswered Document: fixed 10 ms polling would recheck about 50 times.
+    await vi.advanceTimersByTimeAsync(500);
+    const pendingSignCalls = signCalls;
+    expect(outcome).toBe('pending');
+
+    sign = 'none';
+    await vi.advanceTimersByTimeAsync(60);
+    await consuming;
+
+    expect(outcome).toBe('no_sign');
+    expect(pendingSignCalls).toBeGreaterThanOrEqual(10);
+    expect(pendingSignCalls).toBeLessThanOrEqual(18);
+  });
+
+  it('starts pending-sign backoff at holdPollMs and keeps it through unrelated wakeups', async () => {
+    const downloads = makeDownloads();
+    let signCalls = 0;
+    const hold = createDownloadHold({
+      cancel: downloads.api.cancel,
+      search: async itemId => downloads.api.search({ id: itemId }),
+      timings: () => ({ holdPollMs: 5 }),
+    });
+
+    hold.tab(agentTab());
+
+    const settled = hold.settle('session-1', {
+      graceMs: 0,
+      sign: () => {
+        signCalls += 1;
+
+        return 'pending';
+      },
+      since: Date.now(),
+      timeoutMs: 500,
+    });
+    let outcome: DownloadSettle | 'pending' = 'pending';
+    const consuming = (async (): Promise<void> => {
+      outcome = await settled;
+    })();
+
+    // Checks at 0, 5 and 15 ms: the configured 5 ms base doubles to a 20 ms interval due at 35 ms.
+    await vi.advanceTimersByTimeAsync(15);
+    expect(signCalls).toBe(3);
+
+    // An unrelated wakeup rechecks immediately but does not restart the 20 ms interval that was already running.
+    hold.announce({ tabId: 7, url: 'https://app.example/reports/unrelated.bin' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(signCalls).toBe(4);
+    await vi.advanceTimersByTimeAsync(15);
+    expect(signCalls).toBe(4);
+
+    // The next check lands on the original schedule and doubles the delay, capped at 40 ms.
+    await vi.advanceTimersByTimeAsync(5);
+    expect(signCalls).toBe(5);
+    await vi.advanceTimersByTimeAsync(39);
+    expect(signCalls).toBe(5);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(signCalls).toBe(6);
+    await vi.advanceTimersByTimeAsync(425);
+    await consuming;
+
+    expect(outcome).toBe('no_sign');
+    expect(signCalls).toBeLessThanOrEqual(18);
+  });
+
   it('waits out a Document of its own that is still unanswered before answering no_sign', async () => {
     const downloads = makeDownloads();
     const { hold } = makeHold(downloads);

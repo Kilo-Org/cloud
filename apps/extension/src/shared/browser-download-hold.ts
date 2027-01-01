@@ -337,6 +337,9 @@ const ANNOUNCEMENT_TTL_MS = 5000;
 
 const HOLD_POLL_MS = 10;
 
+/** Ceiling for the pending-sign recheck backoff: a pending Document still settles inside the deadline. */
+const PENDING_SIGN_MAX_MS = 40;
+
 /**
  * Short windows for a test that runs on real timers: production leaves them unset and pays the constants above.
  * A function resolves per use so a test may switch to fake timers and keep the production windows it advances.
@@ -1322,6 +1325,9 @@ export const createDownloadHold = ({
       /** When this call's decided set last grew: the gesture's next item restarts the quiet window. */
       let decidedAt: number | undefined = 0;
       let decidedSeen = '';
+      /** The pending-sign recheck cadence and the time of the last pending check: bounded exponential backoff. */
+      let pendingDelay = 0;
+      let pendingCheckedAt: number | null = null;
 
       for (;;) {
         let stateCount = 0;
@@ -1368,6 +1374,10 @@ export const createDownloadHold = ({
           }
         }
 
+        if (sign !== 'pending') {
+          pendingCheckedAt = null;
+        }
+
         if (at >= until) {
           // A decision this call owns is its answer; an item of its own it could not decide, or a file the browser
           // Announced and never created, may exist; nothing at all is a call that started no download.
@@ -1392,8 +1402,19 @@ export const createDownloadHold = ({
           if (graceUntil > at) {
             delay = Math.min(delay, graceUntil - at);
           } else if (sign === 'pending') {
-            // An external Document is still answering: re-check its sign on a bounded cadence until the deadline.
-            delay = Math.min(delay, timingOf('holdPollMs', HOLD_POLL_MS));
+            // An external Document is still answering: re-check its sign on a bounded exponential cadence until the
+            // Deadline. A wakeup rechecks immediately, but only an elapsed pending interval advances the backoff.
+            if (pendingCheckedAt === null) {
+              pendingCheckedAt = at;
+              pendingDelay = Math.min(PENDING_SIGN_MAX_MS, timingOf('holdPollMs', HOLD_POLL_MS));
+            } else if (at - pendingCheckedAt >= pendingDelay) {
+              pendingCheckedAt = at;
+              pendingDelay = Math.min(PENDING_SIGN_MAX_MS, pendingDelay * 2);
+            }
+
+            const remaining = pendingDelay - (at - pendingCheckedAt);
+
+            delay = Math.min(delay, Math.max(0, remaining));
           }
         }
 

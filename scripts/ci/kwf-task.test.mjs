@@ -355,6 +355,7 @@ test('every emitted plan task input resolves through the fixed dispatcher allowl
     'mobile-i18n-catalogs',
     'mobile-check-unused',
     'extension-verify',
+    'extension-build-firefox',
     'extension-e2e-shard',
   ]) {
     assert.ok(kinds.has(kind), `full plan emits ${kind}`);
@@ -2357,6 +2358,7 @@ test('repo-guards stays zero-install while node task kinds install first', () =>
     ['mobile-i18n-catalogs', {}],
     ['mobile-check-unused', {}],
     ['extension-verify', {}],
+    ['extension-build-firefox', {}],
     ['catalog-pr', { catalog: true, tooling: true }],
     [
       'workspace-packed-bin',
@@ -2421,7 +2423,26 @@ test('repo-guards stays zero-install while node task kinds install first', () =>
     ]);
   }
   const extensionVerify = resolveTaskCommand(installTask({ kind: 'extension-verify' }));
-  assert.ok(filterPairs(extensionVerify.steps[0]).includes('kilo-extension...'));
+  assert.deepEqual(filterPairs(extensionVerify.steps[0]), [
+    'kilo-extension...',
+    'web...',
+    'kilocode-monorepo',
+  ]);
+  assert.equal(extensionVerify.steps.length, 2);
+  assert.deepEqual(extensionVerify.steps[1].args, ['--filter', 'kilo-extension', 'verify']);
+  const extensionBuildFirefox = resolveTaskCommand(
+    installTask({ kind: 'extension-build-firefox' })
+  );
+  assert.deepEqual(filterPairs(extensionBuildFirefox.steps[0]), [
+    'kilo-extension...',
+    'kilocode-monorepo',
+  ]);
+  assert.equal(extensionBuildFirefox.steps.length, 2);
+  assert.deepEqual(extensionBuildFirefox.steps[1].args, [
+    '--filter',
+    'kilo-extension',
+    'build:firefox',
+  ]);
   const packed = resolveTaskCommand(
     installTask({
       kind: 'workspace-packed-bin',

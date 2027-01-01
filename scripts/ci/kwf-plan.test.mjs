@@ -372,6 +372,20 @@ const CASES = [
       for (const task of hosted) {
         assert.equal(task.input.kind, 'extension-e2e-shard');
       }
+      const buildFirefox = plan.tasks.find(
+        task => task.key === 'extension-ci/extension/build-firefox'
+      );
+      const verify = plan.tasks.find(task => task.key === 'extension-ci/extension/verify');
+      assert.ok(buildFirefox, 'Firefox build is its own task');
+      assert.ok(verify, 'verify is its own task');
+      assert.deepEqual(buildFirefox.obligations, ['extension/build-firefox']);
+      assert.deepEqual(verify.obligations, ['extension/verify']);
+      assert.equal(buildFirefox.input.kind, 'extension-build-firefox');
+      assert.equal(verify.input.kind, 'extension-verify');
+      assert.equal(buildFirefox.profile, 'normal');
+      assert.equal(verify.profile, 'normal');
+      assert.deepEqual(buildFirefox.requires, []);
+      assert.deepEqual(verify.requires, []);
     },
   },
   {
@@ -706,6 +720,81 @@ for (const caseDef of CASES) {
     caseDef.spot?.(plan);
   });
 }
+
+test('mobile planning reuses the single affected-workspaces pass for the tRPC projection', () => {
+  const { dir, base, git } = fixture;
+  const root = mkdtempSync(join(tmpdir(), 'kwf-plan-mobile-pass-'));
+  const policyRoot = join(root, 'policy');
+  const callLog = join(root, 'affected-calls.log');
+  try {
+    mkdirSync(join(policyRoot, 'scripts'), { recursive: true });
+    symlinkSync(join(repoRoot, '.github'), join(policyRoot, '.github'));
+    writeFileSync(
+      join(policyRoot, 'scripts/affected-workspaces.real.mjs'),
+      readRepo('scripts/affected-workspaces.mjs')
+    );
+    writeFileSync(
+      join(policyRoot, 'scripts/changed-workspaces.sh'),
+      readRepo('scripts/changed-workspaces.sh')
+    );
+    writeFileSync(
+      join(policyRoot, 'scripts/affected-workspaces.mjs'),
+      `import { execFileSync } from 'node:child_process';
+import { appendFileSync } from 'node:fs';
+import { join } from 'node:path';
+appendFileSync(${JSON.stringify(callLog)}, JSON.stringify(process.argv.slice(2)) + '\\n');
+execFileSync(
+  process.execPath,
+  [join(import.meta.dirname, 'affected-workspaces.real.mjs'), ...process.argv.slice(2)],
+  { stdio: 'inherit' }
+);
+`
+    );
+    git(['reset', '--quiet', '--hard', base]);
+    git(['clean', '--quiet', '-f']);
+    const target = join(dir, 'packages/trpc/src/index.ts');
+    mkdirSync(dirname(target), { recursive: true });
+    writeFileSync(target, 'export const trpc = 2;\n');
+    git(['add', '-A']);
+    git(['commit', '--quiet', '-m', 'trpc only change']);
+    const headSha = git(['rev-parse', 'HEAD']).trim();
+    const plan = buildNativePlan(
+      {
+        version: 1,
+        event: 'pull_request',
+        repo: 'Kilo-Org/cloud',
+        testedSha: headSha,
+        baseSha: base,
+        policySha: base,
+        prNumber: 13,
+      },
+      { cwd: dir, policyRoot }
+    );
+    assert.deepEqual(validateNativePlan(plan), { ok: true, problems: [] });
+    const calls = readFileSync(callLog, 'utf8')
+      .trim()
+      .split('\n')
+      .filter(Boolean)
+      .map(line => JSON.parse(line));
+    assert.deepEqual(
+      calls,
+      [[base, '--also-omit-reader-edge', 'apps/mobile:packages/trpc']],
+      'planner runs affected-workspaces exactly once with the projection flag'
+    );
+    const obligations = normalizeSuites(plan)['kilo-app-ci'].obligations;
+    assert.ok(obligations.includes('mobile/mobile-typecheck'));
+    assert.ok(obligations.includes('mobile/mobile-lint'));
+    assert.ok(obligations.includes('mobile/check-unused'));
+    assert.ok(!obligations.some(id => id.startsWith('mobile/mobile-test-')));
+    assert.ok(!obligations.includes('mobile/i18n-leftover'));
+    const typecheck = plan.tasks.find(task => task.input.kind === 'mobile-typecheck');
+    assert.equal(typecheck.input.trpcOnly, true);
+  } finally {
+    git(['reset', '--quiet', '--hard', base]);
+    git(['clean', '--quiet', '-f']);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
 
 test('related web source files fan out into parallel shard tasks', () => {
   const { dir, base, git } = fixture;

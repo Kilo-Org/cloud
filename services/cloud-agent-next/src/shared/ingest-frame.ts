@@ -27,18 +27,9 @@ export const MAX_INGEST_EVENT_BYTES = 1 * 1024 * 1024;
 export function utf8ByteLength(value: string): number {
   let bytes = 0;
   for (let index = 0; index < value.length; index++) {
-    const code = value.charCodeAt(index);
-    if (code < 0x80) bytes += 1;
-    else if (code < 0x800) bytes += 2;
-    else if (
-      code >= 0xd800 &&
-      code <= 0xdbff &&
-      index + 1 < value.length &&
-      (value.charCodeAt(index + 1) & 0xfc00) === 0xdc00
-    ) {
-      bytes += 4;
-      index++;
-    } else bytes += 3;
+    const code = value.codePointAt(index) ?? 0;
+    bytes += code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4;
+    if (code > 0xffff) index++;
   }
   return bytes;
 }
@@ -162,22 +153,23 @@ export function slimPersistedKilocodeEvent(data: unknown): unknown {
   if (!isRecord(data)) return data;
 
   const eventName = kiloEventNameOf(data);
+  const properties = data.properties;
   if (eventName === 'message.updated') {
-    const properties = data.properties;
     if (!isRecord(properties) || !isRecord(properties.info)) return data;
     return persistedKilocodeEnvelope(data, {
       ...properties,
       info: omitExpensiveMessageInfo(properties.info),
     });
   }
-  if (eventName !== 'message.part.updated') return data;
-
-  const properties = data.properties;
-  if (!isRecord(properties) || !isRecord(properties.part)) return data;
-  return persistedKilocodeEnvelope(data, {
-    ...properties,
-    part: omitExpensivePart(properties.part),
-  });
+  if (eventName === 'message.part.updated') {
+    if (!isRecord(properties) || !isRecord(properties.part)) return data;
+    return persistedKilocodeEnvelope(data, {
+      ...properties,
+      part: omitExpensivePart(properties.part),
+    });
+  }
+  if (eventName === undefined || !isRecord(properties)) return data;
+  return persistedKilocodeEnvelope(data, properties);
 }
 
 function withIngestProperties(

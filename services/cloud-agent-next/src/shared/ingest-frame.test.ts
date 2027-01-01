@@ -4,6 +4,7 @@ import {
   isWithinIngestEventLimit,
   MAX_INGEST_EVENT_BYTES,
   slimPersistedKilocodeEvent,
+  utf8ByteLength,
 } from './ingest-frame.js';
 
 describe('slimPersistedKilocodeEvent', () => {
@@ -230,6 +231,32 @@ describe('slimPersistedKilocodeEvent', () => {
     });
   });
 
+  it('drops wrapper top-level aliases for other persisted events too', () => {
+    expect(
+      slimPersistedKilocodeEvent({
+        event: 'session.status',
+        type: 'session.status',
+        sessionID: 'top_level_alias',
+        properties: { sessionID: 'kilo_1', status: { type: 'busy' } },
+      })
+    ).toEqual({
+      event: 'session.status',
+      type: 'session.status',
+      properties: { sessionID: 'kilo_1', status: { type: 'busy' } },
+    });
+    expect(
+      slimPersistedKilocodeEvent({
+        event: 'session.status',
+        properties: null,
+        extra: 'kept because properties is not a record',
+      })
+    ).toEqual({
+      event: 'session.status',
+      properties: null,
+      extra: 'kept because properties is not a record',
+    });
+  });
+
   it('drops wrapper top-level info and part aliases from persist payload', () => {
     const info = {
       id: 'msg_user',
@@ -296,6 +323,54 @@ describe('isWithinIngestEventLimit', () => {
       false
     );
     expect(isWithinIngestEventLimit({ text: 'a'.repeat(MAX_INGEST_EVENT_BYTES) })).toBe(false);
+  });
+
+  it('counts astral characters as four UTF-8 bytes at the cap boundary', () => {
+    const emoji = '😀';
+    const atCap = emoji.repeat(MAX_INGEST_EVENT_BYTES / 4);
+    const overCap = emoji.repeat(MAX_INGEST_EVENT_BYTES / 4 + 1);
+    expect(utf8ByteLength(emoji)).toBe(4);
+    expect(utf8ByteLength('a😀é€\ud800')).toBe(new TextEncoder().encode('a😀é€\ud800').byteLength);
+    expect(isWithinIngestEventLimit(atCap)).toBe(true);
+    expect(isWithinIngestEventLimit(overCap)).toBe(false);
+  });
+
+  it('counts unpaired surrogate code units as three UTF-8 bytes at the cap boundary', () => {
+    const unpaired = '\ud800';
+    const atCap = unpaired.repeat(Math.floor(MAX_INGEST_EVENT_BYTES / 3));
+    const overCap = unpaired.repeat(Math.floor(MAX_INGEST_EVENT_BYTES / 3) + 1);
+    expect(utf8ByteLength(unpaired)).toBe(3);
+    expect(isWithinIngestEventLimit(atCap)).toBe(true);
+    expect(isWithinIngestEventLimit(overCap)).toBe(false);
+  });
+
+  it('handles every UTF-8 length and surrogate boundary like TextEncoder', () => {
+    const samples = [
+      '\u0000',
+      '\u007f',
+      '\u0080',
+      '\u07ff',
+      '\u0800',
+      '\uffff',
+      '\ud7ff',
+      '\ue000',
+      '\ud800',
+      '\udbff',
+      '\udc00',
+      '\udfff',
+      '\ud800a',
+      '\ud800\udc00',
+      '\udbff\udfff',
+      '\udfff\ud800',
+      '\uffffa',
+      '\udbff\udfffa',
+      '\u{10000}',
+      '\u{10ffff}',
+      'a\ud800\udc00b\ud800c\u0800\uffff',
+    ];
+    for (const sample of samples) {
+      expect(utf8ByteLength(sample)).toBe(new TextEncoder().encode(sample).byteLength);
+    }
   });
 });
 

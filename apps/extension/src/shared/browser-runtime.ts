@@ -2504,8 +2504,6 @@ export const createBrowserRuntime = ({
   const forwardedAnnouncements = new WeakSet<BrowserToolDownload>();
   // One tail promise per tab: calls run in the order they were admitted.
   const chains = new Map<number, Promise<void>>();
-  // The abort hook of the call currently running in the tab, keyed by tab.
-  const inFlight = new Map<number, () => void>();
   // The hook that owns each active call's tab and the session it belongs to, so closing a session keeps its tab's
   // Interceptor until that call ends.
   const activeCallSessions = new Map<
@@ -3754,11 +3752,7 @@ export const createBrowserRuntime = ({
       }
 
       // The watch ended while the attach was in flight: release the attachment unless another call still owns it.
-      if (
-        sessions.get(tabId) === tabSession &&
-        !activeCallSessions.has(tabId) &&
-        !inFlight.has(tabId)
-      ) {
+      if (sessions.get(tabId) === tabSession && !activeCallSessions.has(tabId)) {
         await tabSession.releaseAttachment();
       }
     })();
@@ -3959,7 +3953,7 @@ export const createBrowserRuntime = ({
         return;
       }
 
-      if (inFlight.size > 0 || tabInterceptorTransitions.size > 0) {
+      if (activeCallSessions.size > 0 || tabInterceptorTransitions.size > 0) {
         scheduleInterceptIdleDisarm();
         return;
       }
@@ -4359,7 +4353,6 @@ export const createBrowserRuntime = ({
         approvedStepBindings.delete(key);
       }
     }
-    inFlight.delete(tabId);
     activeCallSessions.delete(tabId);
     // A closed tab has no next call, so its linger is over and nothing will report what it left: both go with it.
     takeOverDownloads(tabId);
@@ -5115,7 +5108,7 @@ export const createBrowserRuntime = ({
 
       // Only a confirmed take-over ends the agent's in-flight call; a holder re-entering its own lease ends nothing.
       if (lease.takeover !== undefined) {
-        inFlight.get(tabId)?.();
+        activeCallSessions.get(tabId)?.hook();
       }
     } catch (error) {
       unregisterSessionAbort?.();
@@ -5239,7 +5232,6 @@ export const createBrowserRuntime = ({
       let settleState: DownloadSettle | null = null;
       const drivenChain = Promise.withResolvers<void>();
 
-      inFlight.set(tabId, callerHook);
       activeCallSessions.set(tabId, { hook: callerHook, session: callerSession });
 
       // A taken call stops issuing commands instead of interleaving them with the panel's.
@@ -5723,12 +5715,8 @@ export const createBrowserRuntime = ({
 
         // The caller's hook was for the caller's tab: a take-over of that tab must leave this call running. The
         // Driven tab's hook is installed only once this call really owns it (below).
-        if (runTabId !== tabId) {
-          inFlight.delete(tabId);
-
-          if (activeCallSessions.get(tabId)?.hook === callerHook) {
-            activeCallSessions.delete(tabId);
-          }
+        if (runTabId !== tabId && activeCallSessions.get(tabId)?.hook === callerHook) {
+          activeCallSessions.delete(tabId);
         }
 
         // A reused step tab may be held by a panel: refuse rather than wait, so the call cannot park for half a
@@ -5786,7 +5774,6 @@ export const createBrowserRuntime = ({
             markTaken();
           };
 
-          inFlight.set(runTabId, hook);
           activeCallSessions.set(runTabId, { hook, session: callerSession });
           drivenHook = hook;
         }
@@ -6868,19 +6855,11 @@ export const createBrowserRuntime = ({
       } finally {
         activeResponseInterceptor.current?.endCall();
         // Only this call's own hook goes on the caller tab too: a concurrent call that replaced it must keep its own.
-        if (inFlight.get(tabId) === callerHook) {
-          inFlight.delete(tabId);
-        }
-
         if (activeCallSessions.get(tabId)?.hook === callerHook) {
           activeCallSessions.delete(tabId);
         }
 
         // Only this call's own hook goes: another holder's hook on the driven tab is not this call's to remove.
-        if (drivenHook !== null && inFlight.get(drivenTabId) === drivenHook) {
-          inFlight.delete(drivenTabId);
-        }
-
         if (drivenHook !== null && activeCallSessions.get(drivenTabId)?.hook === drivenHook) {
           activeCallSessions.delete(drivenTabId);
         }

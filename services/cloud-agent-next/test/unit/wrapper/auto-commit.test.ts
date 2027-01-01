@@ -298,6 +298,25 @@ describe('runAutoCommit', () => {
     expect(mockGetCurrentBranch).not.toHaveBeenCalled();
   });
 
+  it('falls back to a branch lookup when truncated status dropped the branch header', async () => {
+    mockGetCurrentBranch.mockResolvedValue('main');
+    mockGit.mockImplementation(async args =>
+      args[0] === 'status'
+        ? {
+            ...ok(`1 .M N... 100644 100644 100644 aaaaaaa bbbbbbb file.ts\n`),
+            stdoutTruncated: true,
+          }
+        : ok()
+    );
+
+    const { opts, events } = createOpts();
+    const result = await runAutoCommit(opts);
+
+    expect(result).toEqual({ success: true, skipped: true });
+    expect(events[0]?.data.message).toBe('Skipped: cannot commit to main');
+    expect(mockGetCurrentBranch).toHaveBeenCalledTimes(1);
+  });
+
   it('does not report aborted status detection as detached HEAD', async () => {
     mockGetCurrentBranch.mockResolvedValue('feature/topic');
     mockGit.mockImplementation(async args =>

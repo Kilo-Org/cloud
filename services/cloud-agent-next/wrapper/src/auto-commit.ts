@@ -75,7 +75,9 @@ type BranchStatus = { branch: string; dirty: boolean; upstream: string | undefin
 /**
  * Reads the checked-out branch, worktree state, and tracking target from a
  * single `git status --porcelain=v2 --branch` invocation. A missing header or
- * `(detached)` represents detached HEAD.
+ * `(detached)` represents detached HEAD; callers must treat a missing header
+ * as ambiguous when the status output was truncated, since the tail-only
+ * bounded output drops leading headers.
  */
 function parseBranchStatus(stdout: string): BranchStatus {
   let branch = '';
@@ -584,7 +586,14 @@ export async function runAutoCommit(opts: AutoCommitOptions): Promise<AutoCommit
     }
     logToFile(`auto-commit: git status exitCode=${status.exitCode}`);
     const branchStatus = parseBranchStatus(status.stdout);
-    const branch = branchStatus.branch;
+    let branch = branchStatus.branch;
+    if (!branch && status.stdoutTruncated === true) {
+      // Large dirty worktrees exceed the output cap and keep only the status
+      // tail, dropping the leading `# branch.head` header. Fall back to a
+      // separate branch lookup instead of misclassifying the worktree as
+      // detached HEAD.
+      branch = await readCurrentBranch();
+    }
     logToFile(`auto-commit: branch=${branch || '(detached HEAD)'}`);
     if (!branch) {
       logToFile('auto-commit: skipping - detached HEAD state');

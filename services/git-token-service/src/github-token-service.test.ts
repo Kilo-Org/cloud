@@ -180,6 +180,7 @@ describe('GitHubTokenService', () => {
 
   afterEach(() => {
     vi.useRealTimers();
+    vi.unstubAllGlobals();
   });
 
   it('requests only selected-repository permissions and never reuses an unrestricted cache entry', async () => {
@@ -2539,7 +2540,6 @@ describe('GitHubTokenService', () => {
     expect(request.headers.get('X-Kilo-Org')).toBe(ORGANIZATION);
     expect(request.headers.get('Kilo-Egress-Authorization')).toBe('Bearer synthetic-sts-token');
     expect(globalFetch).not.toHaveBeenCalled();
-    vi.unstubAllGlobals();
   });
 
   it('sends the repository-permission lookup through the egress with its organization', async () => {
@@ -2577,7 +2577,6 @@ describe('GitHubTokenService', () => {
       requests.some(request => request.method === 'POST' && request.url.endsWith('/access_tokens'))
     ).toBe(true);
     expect(globalFetch).not.toHaveBeenCalled();
-    vi.unstubAllGlobals();
   });
 
   it('keeps the repository-permission lookup direct for an unenrolled organization', async () => {
@@ -2620,7 +2619,6 @@ describe('GitHubTokenService', () => {
     expect(globalFetch.mock.calls.map(([input]) => requestUrlOf(input))).toContain(
       'https://api.github.com/app/installations/4343'
     );
-    vi.unstubAllGlobals();
   });
 
   it('sends the installation login repair lookup through the egress with its organization', async () => {
@@ -2651,7 +2649,6 @@ describe('GitHubTokenService', () => {
     expect(request.url.endsWith('/app/installations/4444')).toBe(true);
     expect(request.headers.get('X-Kilo-Org')).toBe(ENROLLED_ORGANIZATION);
     expect(globalFetch).not.toHaveBeenCalled();
-    vi.unstubAllGlobals();
   });
 
   it('keeps the installation login repair lookup direct for an unenrolled organization', async () => {
@@ -2692,7 +2689,6 @@ describe('GitHubTokenService', () => {
     expect(globalFetch.mock.calls.map(([input]) => requestUrlOf(input))).toContain(
       'https://api.github.com/app/installations/4545'
     );
-    vi.unstubAllGlobals();
   });
 
   it('keeps the authorized recovery mint on the egress with an empty token cache', async () => {
@@ -2731,7 +2727,6 @@ describe('GitHubTokenService', () => {
     expect(request.url.endsWith('/app/installations/4646/access_tokens')).toBe(true);
     expect(request.headers.get('X-Kilo-Org')).toBe(ENROLLED_ORGANIZATION);
     expect(globalFetch).not.toHaveBeenCalled();
-    vi.unstubAllGlobals();
   });
 
   it('forwards the recovery option and keeps the default mint option off', async () => {

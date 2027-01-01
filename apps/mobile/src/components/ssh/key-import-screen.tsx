@@ -8,7 +8,6 @@ import { type TextInput, View } from 'react-native';
 
 import { DetailScreenScrollView } from '@/components/detail-screen';
 import { ScreenHeader } from '@/components/screen-header';
-import { failureMessageKey, type ImportFailure } from '@/components/ssh/key-import-failure';
 import { SshPublicKeyBlock } from '@/components/ssh/public-key-block';
 import { AccessibleStatus } from '@/components/ui/accessible-status';
 import { Button } from '@/components/ui/button';
@@ -30,6 +29,8 @@ import { useSshKeyMutations } from '@/lib/ssh/use-ssh';
 import { registerTempFile } from '@/lib/temp-file-registry';
 
 const PEM_LINES = 8;
+
+export { failureMessageKey };
 
 type ReadyKey = {
   readonly label: string;

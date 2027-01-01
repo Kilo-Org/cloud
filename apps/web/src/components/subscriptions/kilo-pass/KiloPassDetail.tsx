@@ -52,6 +52,7 @@ import {
   isKiloPassTerminal,
 } from '@/components/subscriptions/helpers';
 import { useCursorPagination } from '@/components/subscriptions/useCursorPagination';
+import { useUtsBrowserStatus } from '@/components/auth/uts-browser-status-context';
 import {
   getKiloPassSubscriptionDisplayModel,
   getKiloPassInlineActionModel,
@@ -75,7 +76,12 @@ export function KiloPassDetail({
   const [settingsOpen, setSettingsOpen] = useState(false);
   const focusFallbackRef = useRef<HTMLDivElement>(null);
 
-  const stateQuery = useQuery(trpc.kiloPass.getState.queryOptions());
+  const utsStatus = useUtsBrowserStatus();
+  const unauthenticated = utsStatus?.status === 'unauthenticated';
+  const stateQuery = useQuery({
+    ...trpc.kiloPass.getState.queryOptions(),
+    enabled: !unauthenticated,
+  });
   const subscription = stateQuery.data?.subscription ?? null;
   const effectivePaymentProvider = subscription?.paymentProvider ?? initialPaymentProvider ?? null;
   const providerManagement = effectivePaymentProvider
@@ -83,18 +89,26 @@ export function KiloPassDetail({
     : null;
   const billingQuery = useQuery({
     ...trpc.kiloPass.getBillingHistory.queryOptions({}),
-    enabled: providerManagement?.canViewBillingHistory ?? false,
+    enabled: !unauthenticated && (providerManagement?.canViewBillingHistory ?? false),
   });
-  const creditHistoryQuery = useQuery(trpc.kiloPass.getCreditHistory.queryOptions({}));
+  const creditHistoryQuery = useQuery({
+    ...trpc.kiloPass.getCreditHistory.queryOptions({}),
+    enabled: !unauthenticated,
+  });
 
-  const subscriptionId = subscription?.stripeSubscriptionId ?? null;
+  const paginationResetKey = JSON.stringify([
+    utsStatus?.viewerUser?.id ?? null,
+    utsStatus?.viewerSession ?? null,
+    utsStatus?.identityReset ?? 0,
+    subscription?.subscriptionId ?? null,
+  ]);
 
   const fetchMoreBilling = (cursor: string) =>
     trpcClient.kiloPass.getBillingHistory.query({ cursor });
   const billing = useCursorPagination({
     initialData: billingQuery.data,
     fetchMore: fetchMoreBilling,
-    resetKey: subscriptionId,
+    resetKey: paginationResetKey,
   });
 
   const fetchMoreCredits = (cursor: string) =>
@@ -102,7 +116,7 @@ export function KiloPassDetail({
   const credits = useCursorPagination({
     initialData: creditHistoryQuery.data,
     fetchMore: fetchMoreCredits,
-    resetKey: subscriptionId,
+    resetKey: paginationResetKey,
   });
 
   const scheduledChange = subscription?.scheduledChange ?? null;

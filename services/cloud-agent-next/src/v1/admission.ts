@@ -2,6 +2,7 @@ import { and, eq, isNull, sql } from 'drizzle-orm';
 import type { BillingPolicyAdmission, ComputeBillingPolicy } from '@kilocode/container-usage';
 import {
   CLOUDFLARE_CONTAINERS_DEFAULT_ALLOCATION,
+  CLOUDFLARE_CONTAINERS_INSTANCES,
   getSandboxAllocationInstance,
   type SandboxAllocation,
 } from '@kilocode/worker-utils/sandbox-allocation';
@@ -61,6 +62,70 @@ export type V1ResolvedPlacement = {
 const ENTITLEMENT_TTL_MS = 60_000;
 const ENTITLEMENT_CACHE_LIMIT = 1024;
 const entitlementCache = new Map<string, { credentialId: string | null; at: number }>();
+
+type BillingPolicyCacheEntry = { admission: BillingPolicyAdmission; at: number };
+
+/** How long one payer's resolved managed-compute billing policy stays cached in the isolate. */
+const BILLING_POLICY_TTL_MS = 60_000;
+const BILLING_POLICY_CACHE_LIMIT = 1024;
+const billingPolicyCache = new Map<string, BillingPolicyCacheEntry>();
+
+function billingPolicyKey(env: Env, principal: V1Principal, service: string): string {
+  const subject = principal.orgId === null ? `user:${principal.userId}` : `org:${principal.orgId}`;
+  return `${env.ENVIRONMENT}:${service}:${subject}`;
+}
+
+/** Clears all cached billing-policy lookups in this isolate. */
+export function clearBillingPolicyCache(): void {
+  billingPolicyCache.clear();
+}
+
+/**
+ * Resolves one payer's managed-compute billing policy, caching resolved admissions briefly.
+ * A failed lookup is never cached and evicts any stale entry so an outage stays retryable.
+ * Returns a cached admission synchronously so hot checks avoid an extra async hop; a miss
+ * falls through to the async lookup.
+ */
+function cachedBillingPolicyForOwner(
+  env: Env,
+  principal: V1Principal,
+  service: string
+): BillingPolicyAdmission | Promise<BillingPolicyAdmission> {
+  const key = billingPolicyKey(env, principal, service);
+  const cached = billingPolicyCache.get(key);
+  if (cached !== undefined && Date.now() - cached.at < BILLING_POLICY_TTL_MS) {
+    return cached.admission;
+  }
+  return loadBillingPolicyForOwner(env, principal, service, key);
+}
+
+async function loadBillingPolicyForOwner(
+  env: Env,
+  principal: V1Principal,
+  service: string,
+  key: string
+): Promise<BillingPolicyAdmission> {
+  try {
+    const admission = await billingPolicyForOwner(
+      env,
+      {
+        userId: principal.userId,
+        ...(principal.orgId === null ? {} : { orgId: principal.orgId }),
+      },
+      service
+    );
+    billingPolicyCache.delete(key);
+    if (billingPolicyCache.size >= BILLING_POLICY_CACHE_LIMIT) {
+      const oldest = billingPolicyCache.keys().next();
+      if (!oldest.done) billingPolicyCache.delete(oldest.value);
+    }
+    billingPolicyCache.set(key, { admission, at: Date.now() });
+    return admission;
+  } catch (error) {
+    billingPolicyCache.delete(key);
+    throw error;
+  }
+}
 
 function logRefusal(
   event: string,
@@ -184,14 +249,8 @@ async function managedComputeAdmission(
   const service = managedComputeService(allocation);
   if (service === null) return { admitted: false };
   try {
-    const admission = await billingPolicyForOwner(
-      env,
-      {
-        userId: principal.userId,
-        ...(principal.orgId === null ? {} : { orgId: principal.orgId }),
-      },
-      service
-    );
+    const pending = cachedBillingPolicyForOwner(env, principal, service);
+    const admission = pending instanceof Promise ? await pending : pending;
     return {
       admitted: billingAllowsManagedSelection(admission),
       policy: admission.policy,
@@ -785,6 +844,16 @@ function builderAllocationForTarget(
   return allocation;
 }
 
+/** Each builder instance maps to one fixed billing service for the life of the isolate. */
+const BUILDER_TARGET_SERVICES: Record<string, string | null> = Object.fromEntries(
+  CLOUDFLARE_CONTAINERS_INSTANCES.map(instance => [
+    instance,
+    managedComputeService(
+      builderAllocationForTarget({ provider: 'cloudflare-containers', instance })
+    ),
+  ])
+);
+
 /**
  * Returns the managed compute policy for an environment build target without denying shadow.
  * A lookup failure leaves the balance requirement in place so this preflight does not change
@@ -796,17 +865,11 @@ export async function environmentBuildTargetPolicy(
   target: EnvironmentBuildTarget
 ): Promise<BillingPolicyAdmission | null> {
   if (target.provider !== 'cloudflare-containers') return null;
-  const service = managedComputeService(builderAllocationForTarget(target));
+  const service = BUILDER_TARGET_SERVICES[target.instance] ?? null;
   if (service === null) return null;
   try {
-    return await billingPolicyForOwner(
-      env,
-      {
-        userId: principal.userId,
-        ...(principal.orgId === null ? {} : { orgId: principal.orgId }),
-      },
-      service
-    );
+    const pending = cachedBillingPolicyForOwner(env, principal, service);
+    return pending instanceof Promise ? await pending : pending;
   } catch {
     return null;
   }
@@ -879,14 +942,8 @@ export async function admitEnvironmentBuildTarget(
       try {
         const service = managedComputeService(allocation);
         if (service !== null) {
-          policyAdmission = await billingPolicyForOwner(
-            env,
-            {
-              userId: principal.userId,
-              ...(principal.orgId === null ? {} : { orgId: principal.orgId }),
-            },
-            service
-          );
+          const pending = cachedBillingPolicyForOwner(env, principal, service);
+          policyAdmission = pending instanceof Promise ? await pending : pending;
         }
       } catch {
         policyAdmission = null;

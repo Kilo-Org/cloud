@@ -40,6 +40,7 @@ const {
   admitEnvironmentBuildTarget,
   admitLiveEnvironmentBuildTarget,
   assertAccountHealthy,
+  clearBillingPolicyCache,
   environmentBuildTargetPolicy,
 } = await import('./admission.js');
 
@@ -57,6 +58,7 @@ async function refusal(promise: Promise<unknown>): Promise<V1Failure> {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  clearBillingPolicyCache();
   billingPolicyForOwner.mockResolvedValue({ policy: 'shadow', admitted: false });
   enrolledByocOwner.mockReturnValue({ userId: 'enrolled-user' });
   findKiloUserPepper.mockResolvedValue({ pepper: null, blocked: false });
@@ -325,6 +327,123 @@ describe('environmentBuildTargetPolicy', () => {
       expect(billingPolicyForOwner).toHaveBeenCalledWith(env, { userId: 'user-policy' }, service);
     }
   );
+});
+
+describe('managed-compute billing policy cache', () => {
+  const standard3 = {
+    provider: 'cloudflare-containers',
+    instance: 'standard-3',
+  } as const;
+  const standard4 = {
+    provider: 'cloudflare-containers',
+    instance: 'standard-4',
+  } as const;
+
+  it('reuses a resolved policy for repeated lookups of the same payer and service', async () => {
+    billingPolicyForOwner.mockResolvedValue({ policy: 'shadow', admitted: false });
+    await environmentBuildTargetPolicy(env, principal('user-cache-hit'), standard3);
+    await environmentBuildTargetPolicy(env, principal('user-cache-hit'), standard3);
+    await environmentBuildTargetPolicy(env, principal('user-cache-hit'), standard3);
+    expect(billingPolicyForOwner).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps entries separate per environment, service, and payer subject', async () => {
+    const otherEnv = { ...(env as object), ENVIRONMENT: 'other' } as never;
+    const orgPrincipal = { userId: 'user-shared', orgId: 'org-shared' };
+    await environmentBuildTargetPolicy(env, principal('user-keys'), standard3);
+    await environmentBuildTargetPolicy(env, principal('user-keys'), standard4);
+    await environmentBuildTargetPolicy(otherEnv, principal('user-keys'), standard3);
+    await environmentBuildTargetPolicy(env, principal('user-keys-other'), standard3);
+    await environmentBuildTargetPolicy(env, orgPrincipal, standard3);
+    // Organization payers share one cache entry regardless of which member asked.
+    await environmentBuildTargetPolicy(
+      env,
+      { userId: 'user-other', orgId: 'org-shared' },
+      standard3
+    );
+    expect(billingPolicyForOwner).toHaveBeenCalledTimes(5);
+  });
+
+  it('caches denied and shadow outcomes across admission paths', async () => {
+    billingPolicyForOwner.mockResolvedValue({ policy: 'shadow', admitted: false });
+    await expect(
+      admitEnvironmentBuildTarget(env, principal('user-cache-denied'), standard3)
+    ).rejects.toMatchObject({ code: 'byoc_or_paid_compute_required' });
+    await expect(
+      admitEnvironmentBuildTarget(env, principal('user-cache-denied'), standard3)
+    ).rejects.toMatchObject({ code: 'byoc_or_paid_compute_required' });
+    expect(billingPolicyForOwner).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not cache lookup failures and evicts a stale entry on failure', async () => {
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
+    try {
+      billingPolicyForOwner.mockResolvedValueOnce({ policy: 'charged', admitted: true });
+      await expect(
+        environmentBuildTargetPolicy(env, principal('user-cache-failure'), standard3)
+      ).resolves.toEqual({ policy: 'charged', admitted: true });
+      billingPolicyForOwner.mockRejectedValueOnce(new Error('meter unavailable'));
+      now.mockReturnValue(1_060_000);
+      await expect(
+        environmentBuildTargetPolicy(env, principal('user-cache-failure'), standard3)
+      ).resolves.toBeNull();
+      billingPolicyForOwner.mockResolvedValueOnce({ policy: 'exempt', admitted: true });
+      await expect(
+        environmentBuildTargetPolicy(env, principal('user-cache-failure'), standard3)
+      ).resolves.toEqual({ policy: 'exempt', admitted: true });
+      expect(billingPolicyForOwner).toHaveBeenCalledTimes(3);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it('retries immediately after a failed lookup', async () => {
+    billingPolicyForOwner
+      .mockRejectedValueOnce(new Error('meter unavailable'))
+      .mockResolvedValueOnce({ policy: 'charged', admitted: true });
+    await expect(
+      environmentBuildTargetPolicy(env, principal('user-cache-retry'), standard3)
+    ).resolves.toBeNull();
+    await expect(
+      environmentBuildTargetPolicy(env, principal('user-cache-retry'), standard3)
+    ).resolves.toEqual({ policy: 'charged', admitted: true });
+    expect(billingPolicyForOwner).toHaveBeenCalledTimes(2);
+  });
+
+  it('expires cached entries after 60 seconds', async () => {
+    const now = vi.spyOn(Date, 'now').mockReturnValue(2_000_000);
+    try {
+      billingPolicyForOwner.mockResolvedValue({ policy: 'charged', admitted: true });
+      await environmentBuildTargetPolicy(env, principal('user-cache-ttl'), standard3);
+      now.mockReturnValue(2_059_999);
+      await environmentBuildTargetPolicy(env, principal('user-cache-ttl'), standard3);
+      expect(billingPolicyForOwner).toHaveBeenCalledTimes(1);
+      now.mockReturnValue(2_060_000);
+      await environmentBuildTargetPolicy(env, principal('user-cache-ttl'), standard3);
+      expect(billingPolicyForOwner).toHaveBeenCalledTimes(2);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it('evicts the oldest entry beyond 1024 cached payers', async () => {
+    billingPolicyForOwner.mockResolvedValue({ policy: 'charged', admitted: true });
+    for (let i = 0; i < 1025; i++) {
+      await environmentBuildTargetPolicy(env, principal(`user-cache-bound-${i}`), standard3);
+    }
+    await environmentBuildTargetPolicy(env, principal('user-cache-bound-1'), standard3);
+    expect(billingPolicyForOwner).toHaveBeenCalledTimes(1025);
+    await environmentBuildTargetPolicy(env, principal('user-cache-bound-0'), standard3);
+    expect(billingPolicyForOwner).toHaveBeenCalledTimes(1026);
+  });
+
+  it('clears all entries when invalidated', async () => {
+    billingPolicyForOwner.mockResolvedValue({ policy: 'charged', admitted: true });
+    await environmentBuildTargetPolicy(env, principal('user-cache-clear'), standard3);
+    clearBillingPolicyCache();
+    await environmentBuildTargetPolicy(env, principal('user-cache-clear'), standard3);
+    expect(billingPolicyForOwner).toHaveBeenCalledTimes(2);
+  });
 });
 
 describe('admitLiveEnvironmentBuildTarget', () => {

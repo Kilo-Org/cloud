@@ -155,7 +155,7 @@ beforeEach(() => {
   });
   targetPolicy.mockResolvedValue({ policy: 'charged', admitted: true });
   access.mockResolvedValue('manage');
-  getPgDb.mockReturnValue({} as WorkerDb);
+  getPgDb.mockImplementation(() => ({}) as WorkerDb);
   balance.mockResolvedValue({ success: true });
   admitsInteractiveOrganizationCredential.mockReset().mockResolvedValue(true);
 });
@@ -312,6 +312,16 @@ describe('existing customer environment build calls', () => {
     configurationRevision: 3,
   };
 
+  beforeEach(() => {
+    loadInput.mockResolvedValue({
+      reference: customerEnvironment,
+      repoFullName: 'acme/repo',
+      commands: [],
+      sandboxAllocation: null,
+      egressMode: null,
+    });
+  });
+
   it('keeps the customer identity for its own and for an organization environment', async () => {
     readReference.mockResolvedValue(customerEnvironment);
     const harness = setup();
@@ -434,6 +444,112 @@ describe('existing customer environment build calls', () => {
     ).resolves.toEqual({ status: 'rejected', reason: 'unsupported_provider' });
     expect(balance).not.toHaveBeenCalled();
     expect(harness.stub.requestBuild).not.toHaveBeenCalled();
+  });
+});
+
+describe('single-read authorization', () => {
+  const organizationEnvironment = {
+    owner: { type: 'organization' as const, id: organizationId },
+    configurationRevision: 3,
+  };
+
+  it('authorizes a build from the single build-input read', async () => {
+    loadInput.mockResolvedValue({
+      reference: { owner: { type: 'user', id: 'customer-user' }, configurationRevision: 3 },
+      repoFullName: 'acme/repo',
+      commands: [],
+      sandboxAllocation: null,
+      egressMode: null,
+    });
+    const harness = setup();
+    await expect(
+      harness.caller.buildEnvironment({ environmentId, expectedRevision: 3, requestId: buildId })
+    ).resolves.toEqual({ status: 'accepted', buildId, created: true });
+    expect(readReference).not.toHaveBeenCalled();
+    expect(loadInput).toHaveBeenCalledTimes(1);
+    expect(loadInput).toHaveBeenCalledWith({}, environmentId);
+    expect(access).toHaveBeenCalledTimes(1);
+    expect(harness.stub.requestBuild).toHaveBeenCalledTimes(1);
+  });
+
+  it('overlaps the environment read and actor access on separate clients for organization scopes', async () => {
+    let readStarted = false;
+    let accessStarted = false;
+    readReference.mockImplementation(async () => {
+      readStarted = true;
+      await Promise.resolve();
+      if (!accessStarted) {
+        throw new Error('environment read resolved before actor access started');
+      }
+      return organizationEnvironment;
+    });
+    access.mockImplementation(async () => {
+      accessStarted = true;
+      await Promise.resolve();
+      if (!readStarted) {
+        throw new Error('actor access resolved before environment read started');
+      }
+      return 'manage';
+    });
+    const harness = setup();
+    await expect(
+      harness.caller.getEnvironmentBuildStatus({
+        environmentId,
+        kilocodeOrganizationId: organizationId,
+      })
+    ).resolves.toEqual(status);
+    expect(getPgDb).toHaveBeenCalledTimes(2);
+    const environmentDb = readReference.mock.calls[0]![0];
+    const accessDb = access.mock.calls[0]![0];
+    expect(environmentDb).not.toBe(accessDb);
+    expect(readReference).toHaveBeenCalledTimes(1);
+    expect(access).toHaveBeenCalledTimes(1);
+    expect(harness.stub.status).toHaveBeenCalledTimes(1);
+  });
+
+  it('preserves organization error precedence and gates SSO behind authorization', async () => {
+    const environmentError = new Error('environment read failed');
+    const accessError = new Error('access read failed');
+    readReference.mockRejectedValue(environmentError);
+    access.mockRejectedValue(accessError);
+    const harness = setup();
+    await expect(
+      harness.caller.getEnvironmentBuildStatus({
+        environmentId,
+        kilocodeOrganizationId: organizationId,
+      })
+    ).rejects.toThrow('environment read failed');
+    expect(admitsInteractiveOrganizationCredential).not.toHaveBeenCalled();
+
+    readReference.mockResolvedValue(null);
+    await expect(
+      harness.caller.getEnvironmentBuildStatus({
+        environmentId,
+        kilocodeOrganizationId: organizationId,
+      })
+    ).rejects.toMatchObject({ code: 'NOT_FOUND', message: 'Environment not found' });
+    expect(admitsInteractiveOrganizationCredential).not.toHaveBeenCalled();
+
+    readReference.mockResolvedValue(organizationEnvironment);
+    await expect(
+      harness.caller.getEnvironmentBuildStatus({
+        environmentId,
+        kilocodeOrganizationId: organizationId,
+      })
+    ).rejects.toThrow('access read failed');
+    expect(admitsInteractiveOrganizationCredential).not.toHaveBeenCalled();
+  });
+
+  it('checks personal ownership before actor access', async () => {
+    readReference.mockResolvedValue({
+      owner: { type: 'user', id: 'other-user' },
+      configurationRevision: 3,
+    });
+    const harness = setup();
+    await expect(harness.caller.getEnvironmentBuildStatus({ environmentId })).rejects.toMatchObject(
+      { code: 'NOT_FOUND' }
+    );
+    expect(access).not.toHaveBeenCalled();
   });
 });
 

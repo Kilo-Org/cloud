@@ -16,6 +16,7 @@ import {
   type SignerKeysRead,
   type UtsPublicJwk,
 } from '@kilocode/uts-contracts';
+import { computeDpopAth } from '@kilocode/verify';
 import { SignJWT, calculateJwkThumbprint, exportJWK, generateKeyPair } from 'jose';
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
@@ -97,6 +98,7 @@ function fakeAccount(implementation: Partial<AccountStore>) {
     };
   }
   const store: AccountStore = {
+    consumeDpopProof: recorded('consumeDpopProof', implementation.consumeDpopProof),
     createPat: recorded('createPat', implementation.createPat),
     listPats: recorded('listPats', implementation.listPats),
     revokePat: recorded('revokePat', implementation.revokePat),
@@ -289,6 +291,89 @@ describe('account API authentication', () => {
       expect(response.status).toBe(403);
       expect(await response.json()).toMatchObject({ error: 'access_denied' });
     }
+    expect(unused.calls).toEqual([]);
+  });
+
+  async function dpopFixture(scope = UTS_PATS_MANAGE_SCOPE) {
+    const pair = await generateKeyPair('ES256', { extractable: true });
+    const pub = await exportJWK(pair.publicKey);
+    const jkt = await calculateJwkThumbprint(pub);
+    const token = await accessToken({ scope, cnf: { jkt } });
+    const ath = await computeDpopAth(token);
+    return { pair, pub, jkt, token, ath };
+  }
+
+  function dpopRequest(
+    url: string,
+    token: string,
+    proof: string,
+    init: { method?: string; headers?: Record<string, string> } = {}
+  ) {
+    return new Request(url, {
+      method: init.method ?? 'GET',
+      headers: {
+        Authorization: `DPoP ${token}`,
+        DPoP: proof,
+        ...init.headers,
+      },
+    });
+  }
+
+  async function dpopProofFor(
+    fixture: Awaited<ReturnType<typeof dpopFixture>>,
+    htu: string,
+    jti: string,
+    iat = Math.floor(Date.now() / 1000)
+  ) {
+    return await new SignJWT({ jti, htm: 'GET', htu, iat, ath: fixture.ath })
+      .setProtectedHeader({ alg: 'ES256', typ: 'dpop+jwt', jwk: fixture.pub })
+      .sign(fixture.pair.privateKey);
+  }
+
+  it('rejects replayed DPoP proofs through the shared account store', async () => {
+    const fixture = await dpopFixture();
+    const htu = `${config.endpoints.issuer}/account/pats`;
+    const proof = await dpopProofFor(fixture, htu, `acct-dpop-${crypto.randomUUID()}`);
+    const seen = new Set<string>();
+    const store = fakeAccount({
+      listPats: async () => ({ outcome: 'listed', pats: [] }),
+      consumeDpopProof: async ({ jkt: jktBytes, jti }) => {
+        const key = `${Buffer.from(jktBytes).toString('base64url')}.${jti}`;
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      },
+    });
+    const first = await call(dpopRequest(htu, fixture.token, proof), deps(store.access));
+    expect(first.status).toBe(200);
+    const replay = await call(dpopRequest(htu, fixture.token, proof), deps(store.access));
+    expect(replay.status).toBe(401);
+    expect(replay.headers.get('WWW-Authenticate')).toContain('DPoP');
+    expect(await replay.json()).toMatchObject({ error: 'invalid_token' });
+  });
+
+  it('fails closed when the DPoP replay store is unavailable', async () => {
+    const fixture = await dpopFixture();
+    const htu = `${config.endpoints.issuer}/account/pats`;
+    const proof = await dpopProofFor(fixture, htu, `acct-dpop-${crypto.randomUUID()}`);
+    const store = fakeAccount({
+      listPats: async () => ({ outcome: 'listed', pats: [] }),
+      consumeDpopProof: async () => {
+        throw new Error('database unavailable');
+      },
+    });
+    const response = await call(dpopRequest(htu, fixture.token, proof), deps(store.access));
+    expect(response.status).toBe(503);
+    expect(await response.json()).toMatchObject({ error: 'temporarily_unavailable' });
+  });
+
+  it('does not consume a DPoP proof for an unauthorized scope', async () => {
+    const fixture = await dpopFixture();
+    const htu = `${config.endpoints.issuer}/account/orgs/${ORG}/bot-keys`;
+    const proof = await dpopProofFor(fixture, htu, `acct-dpop-${crypto.randomUUID()}`);
+    const response = await call(dpopRequest(htu, fixture.token, proof), deps(unused.access));
+    expect(response.status).toBe(403);
+    expect(await response.json()).toMatchObject({ error: 'insufficient_scope' });
     expect(unused.calls).toEqual([]);
   });
 

@@ -1,3 +1,4 @@
+import { Buffer } from 'node:buffer';
 import {
   type BotKeyList,
   CreateBotKeyRequestSchema,
@@ -636,7 +637,13 @@ export async function handleAccountRequest(
       proof: request.headers.get('DPoP'),
       method: request.method,
       url: `${deps.config.endpoints.issuer}${new URL(request.url).pathname}`,
-    }
+    },
+    (jti, iat, jkt) =>
+      jkt === undefined
+        ? false
+        : deps.account(store =>
+            store.consumeDpopProof({ jkt: Buffer.from(jkt, 'base64url'), jti, iat })
+          )
   );
   switch (bearer.status) {
     case 'missing':

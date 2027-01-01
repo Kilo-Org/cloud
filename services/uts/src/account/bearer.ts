@@ -17,9 +17,9 @@ import {
 } from '@kilocode/uts-contracts';
 import { decodeProtectedHeader, importJWK, jwtVerify } from 'jose';
 import {
-  createDpopReplayCache,
   verifyResourceDpopProof,
   type DpopFailureReason,
+  type DpopReplayCheck,
   type DpopRequestInput,
 } from '@kilocode/verify';
 import { PAT_PREFIX } from '@kilocode/verify/pat-format';
@@ -46,7 +46,6 @@ import { type MintClient, clientAllowsScope } from '../scopes/policy';
 export const BEARER = /^Bearer +([A-Za-z0-9\-._~+/]+=*)$/i;
 /** RFC 6750 / RFC 9449 §7.1: `Bearer` or `DPoP` (any case), 1*SP, and a b64token. */
 const ACCOUNT_AUTH = /^(Bearer|DPoP) +([A-Za-z0-9\-._~+/]+=*)$/i;
-const accountDpopReplay = createDpopReplayCache();
 
 export type KeyLookup =
   | { status: 'found'; key: UtsPublicJwk }
@@ -426,7 +425,8 @@ export async function checkAccountBearer(
   config: UtsConfig,
   keys: AccessTokenKeys,
   nowSeconds: number,
-  dpop?: DpopRequestInput | null
+  dpop?: DpopRequestInput | null,
+  consumeDpopJti?: DpopReplayCheck
 ): Promise<BearerCheck> {
   const entry = utsScopeEntry(requiredScope);
   if (entry === null || !entry.requiresSession) {
@@ -453,6 +453,7 @@ export async function checkAccountBearer(
   // and a valid `DPoP` proof matching `cnf.jkt`, `htm`, `htu`, `iat`, and `ath`; an unbound token
   // must not be presented with the `DPoP` scheme.
   const expectedJkt = claims.cnf?.jkt;
+  let verifiedDpop: { jkt: string; jti: string; iat: number } | null = null;
   if (expectedJkt !== undefined) {
     if (scheme !== 'dpop') return { status: 'invalid_dpop', reason: 'dpop_required' };
     if (dpop == null || dpop.proof === null) {
@@ -465,9 +466,11 @@ export async function checkAccountBearer(
       accessToken: token,
       expectedJkt,
       nowSeconds,
-      consumeJti: accountDpopReplay,
     });
     if (!checked.ok) return { status: 'invalid_dpop', reason: checked.reason };
+    // Record the proof's `jti` only after the token's session, scope, organization, and client
+    // checks pass, so an unauthorized request cannot consume a legitimate proof.
+    verifiedDpop = checked;
   } else if (scheme === 'dpop') {
     return { status: 'invalid_dpop', reason: 'dpop_unbound_token' };
   }
@@ -485,6 +488,16 @@ export async function checkAccountBearer(
     return entry.requiresOrgClaim
       ? { status: 'insufficient_scope' }
       : { status: 'client_not_allowed' };
+  }
+  if (verifiedDpop !== null) {
+    if (consumeDpopJti === undefined) return { status: 'unavailable' };
+    let fresh: boolean;
+    try {
+      fresh = await consumeDpopJti(verifiedDpop.jti, verifiedDpop.iat, verifiedDpop.jkt);
+    } catch {
+      return { status: 'unavailable' };
+    }
+    if (!fresh) return { status: 'invalid_dpop', reason: 'dpop_replayed' };
   }
   return {
     status: 'ok',

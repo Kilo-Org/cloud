@@ -239,7 +239,8 @@ describe('reading readiness without re-resolving ownership', () => {
     expect(loadWorkspaceDeletionForOwner).toHaveBeenCalledTimes(1);
     await vi.advanceTimersByTimeAsync(600);
     expect(control.getV1WorkspaceSummary).toHaveBeenCalledTimes(2);
-    expect(loadWorkspaceDeletionForOwner).toHaveBeenCalledTimes(2);
+    // The second poll is inside the deletion-check interval, so it skips the origin read.
+    expect(loadWorkspaceDeletionForOwner).toHaveBeenCalledTimes(1);
 
     const result = await outcome;
     expect(result.ok).toBe(false);
@@ -285,7 +286,11 @@ describe('reading readiness without re-resolving ownership', () => {
     expect(result.ok).toBe(false);
     // Backoff (400, 800, 1600, then 2000 capped) yields twelve reads, not fifty fixed ticks.
     expect(control.getV1WorkspaceSummary).toHaveBeenCalledTimes(12);
-    expect(loadWorkspaceDeletionForOwner).toHaveBeenCalledTimes(12);
+    // Deletion intent is checked on the first poll and at most every four seconds.
+    expect(loadWorkspaceDeletionForOwner).toHaveBeenCalledTimes(5);
+    expect(vi.mocked(loadWorkspaceDeletionForOwner).mock.calls.length).toBeLessThan(
+      control.getV1WorkspaceSummary.mock.calls.length
+    );
     expect(loadWorkspaceForOwner).not.toHaveBeenCalled();
     expect(getPgDb).not.toHaveBeenCalled();
   });
@@ -762,6 +767,242 @@ describe('deletion intent recorded outside the workspace DO', () => {
       code: 'workspace_deleting',
     });
     expect(control.wakeWorkspaceSandbox).toHaveBeenCalledOnce();
+  });
+
+  it('detects an out-of-band deletion at the next scheduled check', async () => {
+    vi.useFakeTimers();
+    const control = makeControl(summary('starting'));
+    const handle = makeHandle('starting', control, summary('starting'));
+    vi.mocked(loadWorkspaceDeletionForOwner)
+      .mockResolvedValueOnce({ deletionStartedAt: null, deletionCompletedAt: null })
+      .mockResolvedValue({
+        deletionStartedAt: '2026-12-18T00:00:00.000Z',
+        deletionCompletedAt: null,
+      });
+    const outcome = settle(requireReady(env, auth, handle, request(20)));
+
+    await vi.advanceTimersByTimeAsync(2_800);
+    expect(control.getV1WorkspaceSummary).toHaveBeenCalledTimes(3);
+    expect(loadWorkspaceDeletionForOwner).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(2_000);
+    const result = await outcome;
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error).toMatchObject({ status: 409, code: 'workspace_deleting' });
+    }
+    expect(loadWorkspaceDeletionForOwner).toHaveBeenCalledTimes(2);
+    expect(control.getV1WorkspaceSummary).toHaveBeenCalledTimes(3);
+  });
+
+  it('detects deletion started immediately before a throttled poll reports readiness', async () => {
+    vi.useFakeTimers();
+    const control = makeControl();
+    control.getV1WorkspaceSummary
+      .mockResolvedValueOnce(summary('starting'))
+      .mockResolvedValueOnce(summary('active'));
+    const handle = makeHandle('starting', control, summary('starting'));
+    vi.mocked(loadWorkspaceDeletionForOwner)
+      .mockResolvedValueOnce({ deletionStartedAt: null, deletionCompletedAt: null })
+      .mockResolvedValue({
+        deletionStartedAt: '2026-12-18T00:00:00.000Z',
+        deletionCompletedAt: null,
+      });
+    const outcome = settle(requireReady(env, auth, handle, request(20)));
+
+    await vi.advanceTimersByTimeAsync(1_200);
+    const result = await outcome;
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error).toMatchObject({ status: 409, code: 'workspace_deleting' });
+    }
+    expect(control.getV1WorkspaceSummary).toHaveBeenCalledTimes(2);
+    expect(loadWorkspaceDeletionForOwner).toHaveBeenCalledTimes(2);
+  });
+
+  it('answers not found when the owner-scoped deletion row is missing', async () => {
+    const control = makeControl(summary('active'));
+    const handle = makeHandle('starting', control);
+    vi.mocked(loadWorkspaceDeletionForOwner).mockResolvedValueOnce(null);
+    await expect(refreshSandbox(env, auth, handle)).rejects.toMatchObject({
+      status: 404,
+      code: 'not_found',
+    });
+    expect(control.getV1WorkspaceSummary).not.toHaveBeenCalled();
+  });
+
+  it.each(['missing', 'completed'] as const)(
+    'rechecks a %s deletion row before returning readiness on a throttled poll',
+    async kind => {
+      vi.useFakeTimers();
+      const control = makeControl();
+      control.getV1WorkspaceSummary
+        .mockResolvedValueOnce(summary('starting'))
+        .mockResolvedValueOnce(summary('active'));
+      const handle = makeHandle('starting', control, summary('starting'));
+      const row =
+        kind === 'missing'
+          ? null
+          : {
+              deletionStartedAt: '2026-12-18T00:00:00.000Z',
+              deletionCompletedAt: '2026-12-18T00:01:00.000Z',
+            };
+      vi.mocked(loadWorkspaceDeletionForOwner)
+        .mockResolvedValueOnce({ deletionStartedAt: null, deletionCompletedAt: null })
+        .mockResolvedValueOnce(row);
+      const outcome = settle(requireReady(env, auth, handle, request(20)));
+
+      await vi.advanceTimersByTimeAsync(1_200);
+      const result = await outcome;
+
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.error).toMatchObject({ status: 404, code: 'not_found' });
+      }
+      expect(control.getV1WorkspaceSummary).toHaveBeenCalledTimes(2);
+      expect(loadWorkspaceDeletionForOwner).toHaveBeenCalledTimes(2);
+    }
+  );
+
+  it('checks the factory grant before a throttled pre-dispatch deletion read', async () => {
+    vi.useFakeTimers();
+    const grantSpec = spec({
+      factoryGrantId: factory.grantId,
+      owner: { userId: 'user-1', orgId },
+      payer: { type: 'org', id: orgId },
+    });
+    const control = makeControl();
+    control.getV1WorkspaceSummary
+      .mockResolvedValueOnce(summary('starting', { spec: grantSpec }))
+      .mockResolvedValueOnce(
+        summary('active', {
+          spec: spec({
+            factoryGrantId: 'other-grant',
+            owner: { userId: 'user-1', orgId },
+            payer: { type: 'org', id: orgId },
+          }),
+        })
+      );
+    const handle = makeHandle('starting', control, summary('starting'));
+    handle.row.orgId = orgId;
+    vi.mocked(loadWorkspaceDeletionForOwner)
+      .mockResolvedValueOnce({ deletionStartedAt: null, deletionCompletedAt: null })
+      .mockResolvedValue({
+        deletionStartedAt: '2026-12-18T00:00:00.000Z',
+        deletionCompletedAt: null,
+      });
+    const outcome = settle(
+      requireReady(env, { ...auth, factory } as unknown as V1Auth, handle, request(20))
+    );
+
+    await vi.advanceTimersByTimeAsync(1_200);
+    const result = await outcome;
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error).toMatchObject({ status: 404, code: 'not_found' });
+    }
+    expect(loadWorkspaceDeletionForOwner).toHaveBeenCalledTimes(1);
+  });
+
+  it('rechecks deletion intent before a matching factory grant reports readiness', async () => {
+    vi.useFakeTimers();
+    const grantSpec = spec({
+      factoryGrantId: factory.grantId,
+      owner: { userId: 'user-1', orgId },
+      payer: { type: 'org', id: orgId },
+    });
+    const control = makeControl();
+    control.getV1WorkspaceSummary
+      .mockResolvedValueOnce(summary('starting', { spec: grantSpec }))
+      .mockResolvedValueOnce(summary('active', { spec: grantSpec }));
+    const handle = makeHandle('starting', control, summary('starting'));
+    handle.row.orgId = orgId;
+    vi.mocked(loadWorkspaceDeletionForOwner)
+      .mockResolvedValueOnce({ deletionStartedAt: null, deletionCompletedAt: null })
+      .mockResolvedValueOnce({
+        deletionStartedAt: '2026-12-18T00:00:00.000Z',
+        deletionCompletedAt: null,
+      });
+    const outcome = settle(
+      requireReady(env, { ...auth, factory } as unknown as V1Auth, handle, request(20))
+    );
+
+    await vi.advanceTimersByTimeAsync(1_200);
+    const result = await outcome;
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error).toMatchObject({ status: 409, code: 'workspace_deleting' });
+    }
+    expect(loadWorkspaceDeletionForOwner).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not advance the deletion throttle after a timed-out refresh', async () => {
+    vi.useFakeTimers();
+    let resolveFirstDeletion!: (value: {
+      deletionStartedAt: string | null;
+      deletionCompletedAt: string | null;
+    }) => void;
+    vi.mocked(loadWorkspaceDeletionForOwner)
+      .mockImplementationOnce(
+        () =>
+          new Promise(resolve => {
+            resolveFirstDeletion = resolve;
+          })
+      )
+      .mockResolvedValue({ deletionStartedAt: null, deletionCompletedAt: null });
+    const control = makeControl(summary('starting'));
+    const handle = makeHandle('starting', control, summary('starting'));
+    const controller = new AbortController();
+    const outcome = settle(requireReady(env, auth, handle, request(20, controller.signal)));
+
+    await vi.advanceTimersByTimeAsync(400);
+    expect(loadWorkspaceDeletionForOwner).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(control.getV1WorkspaceSummary).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(800);
+    expect(loadWorkspaceDeletionForOwner).toHaveBeenCalledTimes(2);
+    expect(control.getV1WorkspaceSummary).toHaveBeenCalledTimes(1);
+    controller.abort();
+    const result = await outcome;
+
+    expectRequestAborted(result);
+    resolveFirstDeletion({ deletionStartedAt: null, deletionCompletedAt: null });
+    await flushMicrotasks();
+  });
+
+  it('aborts during a pre-dispatch deletion read without returning readiness', async () => {
+    vi.useFakeTimers();
+    let resolveFresh!: (value: {
+      deletionStartedAt: string | null;
+      deletionCompletedAt: string | null;
+    }) => void;
+    vi.mocked(loadWorkspaceDeletionForOwner)
+      .mockResolvedValueOnce({ deletionStartedAt: null, deletionCompletedAt: null })
+      .mockImplementationOnce(
+        () =>
+          new Promise(resolve => {
+            resolveFresh = resolve;
+          })
+      );
+    const control = makeControl();
+    control.getV1WorkspaceSummary
+      .mockResolvedValueOnce(summary('starting'))
+      .mockResolvedValueOnce(summary('active'));
+    const handle = makeHandle('starting', control, summary('starting'));
+    const controller = new AbortController();
+    const outcome = settle(requireReady(env, auth, handle, request(20, controller.signal)));
+
+    await vi.advanceTimersByTimeAsync(1_200);
+    expect(control.getV1WorkspaceSummary).toHaveBeenCalledTimes(2);
+    expect(loadWorkspaceDeletionForOwner).toHaveBeenCalledTimes(2);
+    controller.abort();
+    resolveFresh({ deletionStartedAt: null, deletionCompletedAt: null });
+    const result = await outcome;
+
+    expectRequestAborted(result);
   });
 
   it('refuses a Prefer: wait poll once the worktree deletion starts', async () => {

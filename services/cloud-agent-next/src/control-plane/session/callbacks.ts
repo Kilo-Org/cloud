@@ -47,6 +47,18 @@ export const QUESTION_CALLBACK_MAX_ID_LENGTH = 128;
 export const QUESTION_CALLBACK_STATE_KEY = 'callback_question_state';
 export const CALLBACK_OUTBOX_CACHE_MAX_ENTRIES = 64;
 export const CALLBACK_OUTBOX_CACHE_TTL_MS = 5_000;
+const CALLBACK_QUEUE_SEND_BATCH_MAX_MESSAGES = 100;
+// Cloudflare Queues limits a batch to 256 KB; keep headroom for queue
+// metadata around the serialized sendBatch request.
+const CALLBACK_QUEUE_SEND_BATCH_MAX_SERIALIZED_BYTES = 200_000;
+const utf8Encoder = new TextEncoder();
+// JSON.stringify of a batch array adds the brackets, one comma between entries,
+// and the `{"body":…,"contentType":"json"}` wrapper around each message.
+const CALLBACK_QUEUE_SEND_BATCH_ARRAY_BRACKETS_BYTES = 2;
+const CALLBACK_QUEUE_SEND_BATCH_ENTRY_SEPARATOR_BYTES = 1;
+const CALLBACK_QUEUE_SEND_BATCH_ENTRY_OVERHEAD_BYTES = utf8Encoder.encode(
+  '{"body":,"contentType":"json"}'
+).byteLength;
 
 const QUESTION_CALLBACK_OUTBOX_PREFIX = `${CALLBACK_OUTBOX_PREFIX}question:`;
 
@@ -83,7 +95,8 @@ function parseQuestionCallbackState(value: unknown): QuestionCallbackState {
   return { total, timestamps, seenIds };
 }
 
-type CallbackQueue = Pick<Queue<CallbackQueueMessage>, 'send'>;
+type CallbackQueue = Pick<Queue<CallbackQueueMessage>, 'send'> &
+  Partial<Pick<Queue<CallbackQueueMessage>, 'sendBatch'>>;
 type CallbackStorage = Pick<DurableObjectStorage, 'kv'>;
 
 export type PendingCallbackJob = {
@@ -562,6 +575,25 @@ export function createMessageCallbacks(
       entries.length > CALLBACK_OUTBOX_CACHE_MAX_ENTRIES
         ? undefined
         : { entries, loadedAt: Date.now(), generation };
+    const queue = getCallbackQueue();
+    type ReadyEntry = {
+      key: string;
+      parsed: PendingCallbackJob;
+      attempts: number;
+      message: CallbackQueueMessage;
+    };
+    const ready: ReadyEntry[] = [];
+
+    function failEnqueue(key: string, parsed: PendingCallbackJob, attempts: number): void {
+      if (attempts >= CALLBACK_ENQUEUE_MAX_ATTEMPTS) {
+        logEnqueueFailure(parsed.job, attempts, true);
+        storage.kv.delete(key);
+        cacheDelete(key, generation);
+      } else {
+        logEnqueueFailure(parsed.job, attempts, false);
+      }
+    }
+
     for (const [key, parsed] of entries) {
       if (!parsed) {
         logger
@@ -588,38 +620,92 @@ export function createMessageCallbacks(
       storage.kv.put(key, reserved);
       cachePut(key, reserved, generation);
 
-      const queue = getCallbackQueue();
       if (!queue) {
-        if (attempts >= CALLBACK_ENQUEUE_MAX_ATTEMPTS) {
-          logEnqueueFailure(parsed.job, attempts, true);
-          storage.kv.delete(key);
-          cacheDelete(key, generation);
-        } else {
-          logEnqueueFailure(parsed.job, attempts, false);
-        }
+        failEnqueue(key, parsed, attempts);
         continue;
       }
 
       try {
         const trace = parseQueueTraceContext(parsed.traceContext);
         const carrier = toQueueTraceCarrier(trace);
-        const job: CallbackQueueMessage =
+        const traced: CallbackQueueMessage =
           carrier.trace_context === undefined
             ? parsed.job
             : { ...parsed.job, trace_context: carrier.trace_context };
-        const provenance = dependencies.signJob?.(job);
-        await queue.send(provenance === undefined ? job : { ...job, provenance });
-        storage.kv.delete(key);
-        cacheDelete(key, generation);
+        const provenance = dependencies.signJob?.(traced);
+        const message = provenance === undefined ? traced : { ...traced, provenance };
+        ready.push({ key, parsed, attempts, message });
       } catch {
-        if (attempts >= CALLBACK_ENQUEUE_MAX_ATTEMPTS) {
-          logEnqueueFailure(parsed.job, attempts, true);
-          storage.kv.delete(key);
-          cacheDelete(key, generation);
-        } else {
-          logEnqueueFailure(parsed.job, attempts, false);
+        failEnqueue(key, parsed, attempts);
+      }
+    }
+
+    if (ready.length === 0 || !queue) return;
+
+    const sendBatch = queue.sendBatch;
+    if (typeof sendBatch !== 'function') {
+      for (const entry of ready) {
+        try {
+          await queue.send(entry.message);
+          storage.kv.delete(entry.key);
+          cacheDelete(entry.key, generation);
+        } catch {
+          failEnqueue(entry.key, entry.parsed, entry.attempts);
         }
       }
+      return;
+    }
+    const batchSender = sendBatch;
+
+    type BatchMessage = { body: CallbackQueueMessage; contentType: 'json' };
+
+    function buildBatchMessages(entries: ReadyEntry[]): BatchMessage[] {
+      return entries.map(entry => ({ body: entry.message, contentType: 'json' }));
+    }
+
+    async function flush(entries: ReadyEntry[]): Promise<void> {
+      try {
+        await batchSender.call(queue, buildBatchMessages(entries));
+        for (const entry of entries) {
+          storage.kv.delete(entry.key);
+          cacheDelete(entry.key, generation);
+        }
+      } catch {
+        for (const entry of entries) {
+          failEnqueue(entry.key, entry.parsed, entry.attempts);
+        }
+      }
+    }
+
+    const prepared = ready.map(entry => ({
+      entry,
+      serializedBytes: utf8Encoder.encode(JSON.stringify(entry.message)).byteLength,
+    }));
+
+    let batch: ReadyEntry[] = [];
+    let batchBytes = CALLBACK_QUEUE_SEND_BATCH_ARRAY_BRACKETS_BYTES;
+    for (const { entry, serializedBytes } of prepared) {
+      if (
+        batch.length > 0 &&
+        (batch.length >= CALLBACK_QUEUE_SEND_BATCH_MAX_MESSAGES ||
+          batchBytes +
+            CALLBACK_QUEUE_SEND_BATCH_ENTRY_SEPARATOR_BYTES +
+            CALLBACK_QUEUE_SEND_BATCH_ENTRY_OVERHEAD_BYTES +
+            serializedBytes >
+            CALLBACK_QUEUE_SEND_BATCH_MAX_SERIALIZED_BYTES)
+      ) {
+        await flush(batch);
+        batch = [];
+        batchBytes = CALLBACK_QUEUE_SEND_BATCH_ARRAY_BRACKETS_BYTES;
+      }
+      if (batch.length > 0) {
+        batchBytes += CALLBACK_QUEUE_SEND_BATCH_ENTRY_SEPARATOR_BYTES;
+      }
+      batch.push(entry);
+      batchBytes += CALLBACK_QUEUE_SEND_BATCH_ENTRY_OVERHEAD_BYTES + serializedBytes;
+    }
+    if (batch.length > 0) {
+      await flush(batch);
     }
   }
 

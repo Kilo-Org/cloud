@@ -9,6 +9,7 @@ import {
 } from '@/lib/auth/secure-store-value';
 import { chainSave } from '@/lib/hooks/save-chain';
 import { createPrReviewStoreFence, type StoreFenceKv } from '@/lib/pr-review/pr-review-store-fence';
+import { subscribeToProtectedDataAvailable } from '@/lib/protected-data';
 import { LAST_CLOUD_ENVIRONMENT_KEY } from '@/lib/storage-keys';
 import { i18n } from '@/i18n';
 
@@ -129,6 +130,11 @@ let rows = new Map<string, StoredChoiceRow>();
 let nextOrder = 1;
 let loadFailed = false;
 let initialized = false;
+let initializationPromise: Promise<void> | null = null;
+let unsubscribeInitializationRetry: (() => void) | null = null;
+let pendingDurableClear = false;
+let unsubscribeDurableClearRetry: (() => void) | null = null;
+let durableClearRetryInFlight = false;
 let snapshot: StoredEnvironmentChoice = {};
 const listeners = new Set<() => void>();
 
@@ -438,69 +444,175 @@ async function recoverPendingClear(kv: EnvironmentChoicesKv, startEpoch: number)
     return false;
   }
   if (!cleared.kvFailed && !cleared.legacyFailed) {
-    await fence.recordClearSuccess(kv);
-    return true;
+    return fence.recordClearSuccess(kv);
   }
   await fence.recordClearFailure(kv, cleared.legacyFailed);
   return false;
 }
 
-// eslint-disable-next-line unicorn/prefer-top-level-await -- Metro bundles mobile modules without top-level await
-const initialization = (async (): Promise<void> => {
-  try {
-    await chainSave(ENVIRONMENT_CHOICES_SCOPE, async () => {
-      const startEpoch = fence.currentEpoch();
-      const kv = await loadKv();
-      if (kv === null) {
-        loadFailed = true;
-        publish();
-        return;
-      }
-      if (fence.isFenced(startEpoch)) {
-        publish();
-        return;
-      }
-      if (!(await recoverPendingClear(kv, startEpoch))) {
-        loadFailed = !fence.isStale(startEpoch);
-        publish();
-        return;
-      }
-      if (fence.isFenced(startEpoch)) {
-        publish();
-        return;
-      }
-      const migration = await migrateLegacy(kv, startEpoch);
-      if (migration !== 'ok') {
-        loadFailed = !fence.isStale(startEpoch);
-        publish();
-        return;
-      }
-      if (fence.isFenced(startEpoch)) {
-        publish();
-        return;
-      }
-      try {
-        const loaded = await removeOverflow(kv, await readStoredRows(kv));
-        if (fence.isFenced(startEpoch)) {
-          publish();
-          return;
-        }
-        rows = new Map(orderedEntries(loaded).map(({ key, row }) => [key, row]));
-        nextOrder = nextOrderFor(rows);
-        loadFailed = false;
-        publish();
-      } catch {
-        loadFailed = !fence.isStale(startEpoch);
-        publish();
-      }
-    });
-  } catch {
-    loadFailed = !fence.isBlockedNow();
-    publish();
-  } finally {
-    initialized = true;
+function disarmInitializationRetry(): void {
+  unsubscribeInitializationRetry?.();
+  unsubscribeInitializationRetry = null;
+}
+
+function armInitializationRetry(): void {
+  if (unsubscribeInitializationRetry !== null) {
+    return;
   }
-})();
+  unsubscribeInitializationRetry = subscribeToProtectedDataAvailable(() => {
+    disarmInitializationRetry();
+    if (!initialized) {
+      void initialize();
+    }
+  });
+}
+
+function disarmDurableClearRetry(): void {
+  unsubscribeDurableClearRetry?.();
+  unsubscribeDurableClearRetry = null;
+}
+
+function retryDurableClear(): Promise<void> {
+  if (!pendingDurableClear || durableClearRetryInFlight) {
+    return Promise.resolve();
+  }
+  durableClearRetryInFlight = true;
+  return (async () => {
+    try {
+      await clearEnvironmentChoices();
+    } finally {
+      durableClearRetryInFlight = false;
+      if (isDurableClearPending()) {
+        armDurableClearRetry();
+      }
+    }
+  })();
+}
+
+function isDurableClearPending(): boolean {
+  return pendingDurableClear;
+}
+
+function armDurableClearRetry(): void {
+  if (unsubscribeDurableClearRetry !== null) {
+    return;
+  }
+  unsubscribeDurableClearRetry = subscribeToProtectedDataAvailable(() => {
+    disarmDurableClearRetry();
+    if (pendingDurableClear) {
+      void retryDurableClear();
+    }
+  });
+}
+
+async function attemptInitialization(): Promise<boolean> {
+  const startEpoch = fence.currentEpoch();
+  const kv = await loadKv();
+  if (kv === null) {
+    if (!fence.isStale(startEpoch)) {
+      loadFailed = true;
+      publish();
+      return true;
+    }
+    publish();
+    return false;
+  }
+  if (fence.isFenced(startEpoch)) {
+    publish();
+    return false;
+  }
+  if (!(await recoverPendingClear(kv, startEpoch))) {
+    if (!fence.isStale(startEpoch)) {
+      loadFailed = true;
+      publish();
+      return true;
+    }
+    publish();
+    return false;
+  }
+  if (fence.isFenced(startEpoch)) {
+    publish();
+    return false;
+  }
+  const migration = await migrateLegacy(kv, startEpoch);
+  if (migration !== 'ok') {
+    if (!fence.isStale(startEpoch)) {
+      loadFailed = true;
+      publish();
+      return true;
+    }
+    publish();
+    return false;
+  }
+  if (fence.isFenced(startEpoch)) {
+    publish();
+    return false;
+  }
+  try {
+    const loaded = await removeOverflow(kv, await readStoredRows(kv));
+    if (fence.isFenced(startEpoch)) {
+      publish();
+      return false;
+    }
+    rows = new Map(orderedEntries(loaded).map(({ key, row }) => [key, row]));
+    nextOrder = nextOrderFor(rows);
+    loadFailed = false;
+    initialized = true;
+    disarmInitializationRetry();
+    publish();
+    return false;
+  } catch {
+    if (!fence.isStale(startEpoch)) {
+      loadFailed = true;
+      publish();
+      return true;
+    }
+    publish();
+    return false;
+  }
+}
+
+async function initializeBody(): Promise<void> {
+  if (initialized) {
+    return;
+  }
+  let retryableFailure = false;
+  try {
+    retryableFailure = await attemptInitialization();
+  } catch {
+    if (!fence.isBlockedNow()) {
+      loadFailed = true;
+      retryableFailure = true;
+    }
+    publish();
+  }
+  if (retryableFailure) {
+    armInitializationRetry();
+  }
+}
+
+async function runInitialization(): Promise<void> {
+  try {
+    await chainSave(ENVIRONMENT_CHOICES_SCOPE, initializeBody);
+  } finally {
+    initializationPromise = null;
+  }
+}
+
+function initialize(): Promise<void> {
+  if (initialized) {
+    return Promise.resolve();
+  }
+  if (initializationPromise !== null) {
+    return initializationPromise;
+  }
+  const attempt = runInitialization();
+  initializationPromise = attempt;
+  return attempt;
+}
+
+// eslint-disable-next-line unicorn/prefer-top-level-await -- Metro bundles mobile modules without top-level await
+void initialize();
 
 function announceSaveFailure(): void {
   announcingToast.error(i18n.t('common.couldNotSaveSetting'));
@@ -515,16 +627,23 @@ async function runInSaveChain(run: () => Promise<void>): Promise<void> {
   }
 }
 
+function retryDurableClearIfPending(): void {
+  if (pendingDurableClear) {
+    void retryDurableClear();
+  }
+}
+
 function saveEnvironmentChoice(key: string, environmentId: string): void {
   const startEpoch = fence.currentEpoch();
   void runInSaveChain(async () => {
     if (!initialized) {
-      await initialization;
+      await initializeBody();
     }
     if (fence.isFenced(startEpoch)) {
+      retryDurableClearIfPending();
       return;
     }
-    if (loadFailed) {
+    if (!initialized || loadFailed) {
       announceSaveFailure();
       return;
     }
@@ -533,7 +652,7 @@ function saveEnvironmentChoice(key: string, environmentId: string): void {
       announceSaveFailure();
       return;
     }
-    if (fence.isFenced(startEpoch)) {
+    if ((await fence.isClearBlocked(startEpoch, kv)) || fence.isFenced(startEpoch)) {
       return;
     }
     const order = nextOrder;
@@ -542,9 +661,6 @@ function saveEnvironmentChoice(key: string, environmentId: string): void {
     const evicted = overflow > 0 ? [...rows.keys()].slice(0, overflow) : [];
     try {
       await kv.setItem(ENVIRONMENT_CHOICES_SCOPE, key, encodeStoredRow({ environmentId, order }));
-      if (evicted.length > 0) {
-        await removeRows(kv, evicted);
-      }
     } catch {
       if (!fence.isStale(startEpoch)) {
         announceSaveFailure();
@@ -554,12 +670,29 @@ function saveEnvironmentChoice(key: string, environmentId: string): void {
     if (fence.isFenced(startEpoch)) {
       return;
     }
-    for (const evictedKey of evicted) {
-      rows.delete(evictedKey);
-    }
+    // The row write landed; commit it to memory and advance the order even if
+    // evicting old rows fails below, so disk and in-memory state converge.
     rows.delete(key);
     rows.set(key, { environmentId, order });
     nextOrder = order + 1;
+    try {
+      if (evicted.length > 0) {
+        await removeRows(kv, evicted);
+      }
+    } catch {
+      if (fence.isStale(startEpoch)) {
+        return;
+      }
+      announceSaveFailure();
+      publish();
+      return;
+    }
+    if (fence.isFenced(startEpoch)) {
+      return;
+    }
+    for (const evictedKey of evicted) {
+      rows.delete(evictedKey);
+    }
     publish();
   });
 }
@@ -569,9 +702,10 @@ export function forgetEnvironmentChoice(key: string): void {
   const startEpoch = fence.currentEpoch();
   void runInSaveChain(async () => {
     if (!initialized) {
-      await initialization;
+      await initializeBody();
     }
-    if (fence.isFenced(startEpoch) || loadFailed || !rows.has(key)) {
+    if (fence.isFenced(startEpoch) || !initialized || loadFailed || !rows.has(key)) {
+      retryDurableClearIfPending();
       return;
     }
     const kv = kvInstance ?? (await loadKv());
@@ -579,7 +713,7 @@ export function forgetEnvironmentChoice(key: string): void {
       announceSaveFailure();
       return;
     }
-    if (fence.isFenced(startEpoch)) {
+    if ((await fence.isClearBlocked(startEpoch, kv)) || fence.isFenced(startEpoch)) {
       return;
     }
     try {
@@ -603,38 +737,67 @@ export function forgetEnvironmentChoice(key: string): void {
  * rows. The in-memory snapshot clears synchronously and fences in-flight loads
  * and writes before the durable deletion settles.
  */
-export function clearEnvironmentChoices(): Promise<void> {
+export async function clearEnvironmentChoices(): Promise<void> {
   fence.beginClear();
+  pendingDurableClear = false;
+  disarmDurableClearRetry();
   rows = new Map();
   nextOrder = 1;
   loadFailed = false;
   publish();
-  return chainSave(ENVIRONMENT_CHOICES_SCOPE, async () => {
-    try {
-      const kv = kvInstance ?? (await loadKv());
-      // Persist the fence before deleting so even a process killed mid-clear
-      // leaves a durable marker that hides stale choices on the next launch.
-      await fence.writeClearFence(kv);
-      const cleared = await clearStoredChoices(kv);
-      if (!cleared.kvFailed && !cleared.legacyFailed) {
-        await fence.recordClearSuccess(kv);
-        loadFailed = false;
-      } else {
-        await fence.recordClearFailure(kv, cleared.legacyFailed);
+  try {
+    await chainSave(ENVIRONMENT_CHOICES_SCOPE, async () => {
+      try {
+        const kv = kvInstance ?? (await loadKv());
+        // Persist the fence before deleting so even a process killed mid-clear
+        // leaves a durable marker that hides stale choices on the next launch.
+        const fencePersistedBeforeClear = await fence.writeClearFence(kv);
+        const cleared = await clearStoredChoices(kv);
+        if (!cleared.kvFailed && !cleared.legacyFailed) {
+          const fenceCleared = await fence.recordClearSuccess(kv);
+          if (fenceCleared) {
+            loadFailed = false;
+            initialized = true;
+            disarmInitializationRetry();
+          } else {
+            // The data is gone but the fence survived. Keep writes fenced and let
+            // initialization reconcile/remove the fence before accepting new rows.
+            loadFailed = true;
+            initialized = false;
+            armInitializationRetry();
+          }
+        } else {
+          const persisted = await fence.recordClearFailure(kv, cleared.legacyFailed);
+          pendingDurableClear =
+            (!fencePersistedBeforeClear && !persisted.clearFencePersisted) ||
+            (cleared.legacyFailed && !persisted.legacyMarkerPersisted);
+          if (pendingDurableClear) {
+            armDurableClearRetry();
+          }
+          initialized = true;
+        }
+      } catch {
+        try {
+          const persisted = await fence.recordClearFailure(null, true);
+          pendingDurableClear = !persisted.clearFencePersisted || !persisted.legacyMarkerPersisted;
+        } catch {
+          pendingDurableClear = true;
+        }
+        if (pendingDurableClear) {
+          armDurableClearRetry();
+        }
+        initialized = true;
+      } finally {
+        rows = new Map();
+        nextOrder = 1;
+        publish();
+        fence.endClear();
       }
-    } catch {
-      await fence.recordClearFailure(null, true);
-    } finally {
-      rows = new Map();
-      nextOrder = 1;
-      publish();
-      fence.endClear();
-    }
-  }).catch(() => {
+    });
+  } catch {
     // clearStoredChoices and recordClearFailure are total; keep the store usable
     // even if an unexpected failure escapes.
-    fence.endClear();
-  });
+  }
 }
 
 export function usePersistedEnvironmentChoice() {
@@ -645,11 +808,16 @@ export function usePersistedEnvironmentChoice() {
 /** Drops the module-level snapshot and pending load/write fences between tests. */
 export function resetEnvironmentChoicesForTests(): void {
   fence.resetStateForTests();
+  disarmInitializationRetry();
+  disarmDurableClearRetry();
   kvInstance = undefined;
   kvModulePromise = null;
+  initializationPromise = null;
   rows = new Map();
   nextOrder = 1;
   loadFailed = false;
   initialized = false;
+  pendingDurableClear = false;
+  durableClearRetryInFlight = false;
   publish();
 }

@@ -20,6 +20,7 @@ import {
 } from '@/lib/deep-link-launch';
 import { chainSave } from '@/lib/hooks/save-chain';
 import { clearGitHubIdentityHintDismissed } from '@/lib/hooks/use-github-identity-hint-dismissed';
+import { clearEnvironmentChoices } from '@/lib/hooks/environment-choice';
 import { clearToolSummaryTranslationsForSignOut } from '@/lib/persist/tool-summary-translation-cache';
 import { discardPostHog } from '@/lib/analytics/posthog';
 import { clearPendingConsentOutcome } from '@/lib/consent';
@@ -174,7 +175,9 @@ vi.mock('@/lib/hooks/use-collapsed-connect-ctas-preference', () => ({
 vi.mock('@/lib/hooks/use-condense-tool-calls-preference', () => ({
   clearCondenseToolCallsPreference: vi.fn(),
 }));
-vi.mock('@/lib/hooks/environment-choice', () => ({ clearEnvironmentChoices: vi.fn() }));
+vi.mock('@/lib/hooks/environment-choice', () => ({
+  clearEnvironmentChoices: vi.fn(() => Promise.resolve()),
+}));
 vi.mock('@/lib/hooks/use-persisted-run-on-destination', () => ({
   clearRunOnDestinationPreference: vi.fn(),
 }));
@@ -541,6 +544,59 @@ describe('AuthProvider durable session-scoped clear awaiting', () => {
     expect(hoisted.takeLaunchUrl.mock.invocationCallOrder[0]).toBeLessThan(
       hoisted.clearSessionScopedState.mock.invocationCallOrder[0] ?? 0
     );
+  });
+
+  it('waits for environment choices clear before persisting an incoming direct-switch grant', async () => {
+    const auth = await mount();
+    const gate = Promise.withResolvers<undefined>();
+    const events: string[] = [];
+    vi.mocked(clearEnvironmentChoices).mockImplementationOnce(() => gate.promise);
+    hoisted.persistMobileGrant.mockImplementationOnce(
+      async (_session: unknown, _signal: unknown, prepare?: () => Promise<void>) => {
+        await prepare?.();
+        events.push('persisted');
+      }
+    );
+    let settled = false;
+
+    const switching = (async () => {
+      await auth.signInWithUtsSession(session, new AbortController().signal);
+      settled = true;
+    })();
+    await vi.waitFor(() => {
+      expect(clearEnvironmentChoices).toHaveBeenCalledTimes(1);
+    });
+    expect(events).toEqual([]);
+    expect(settled).toBe(false);
+
+    await act(async () => {
+      gate.resolve(undefined);
+      await switching;
+    });
+    expect(settled).toBe(true);
+    expect(events).toEqual(['persisted']);
+  });
+
+  it('waits for environment choices clear during sign-out', async () => {
+    const auth = await mount();
+    const gate = Promise.withResolvers<undefined>();
+    vi.mocked(clearEnvironmentChoices).mockImplementationOnce(() => gate.promise);
+    let settled = false;
+
+    const signingOut = (async () => {
+      await auth.signOut();
+      settled = true;
+    })();
+    await vi.waitFor(() => {
+      expect(clearEnvironmentChoices).toHaveBeenCalledTimes(1);
+    });
+    expect(settled).toBe(false);
+
+    await act(async () => {
+      gate.resolve(undefined);
+      await signingOut;
+    });
+    expect(settled).toBe(true);
   });
 
   it('waits for async PostHog purge before persisting an incoming direct-switch grant', async () => {

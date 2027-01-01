@@ -126,12 +126,14 @@ function installStorage(): void {
 
 async function importFresh() {
   vi.resetModules();
-  const [environmentChoice, saveChain] = await Promise.all([
+  const [environmentChoice, saveChain, protectedData] = await Promise.all([
     import('./environment-choice'),
     import('@/lib/hooks/save-chain'),
+    import('@/lib/protected-data'),
   ]);
   return {
     ...environmentChoice,
+    protectedData,
     settle: () => saveChain.awaitSaveChain(SCOPE),
   };
 }
@@ -515,5 +517,194 @@ describe('environment choices storage', () => {
 
     expect(toastError).toHaveBeenCalledWith('common.couldNotSaveSetting');
     expect(mod.usePersistedEnvironmentChoice().stored).toEqual({});
+  });
+
+  it('retries initialization after a transient read failure instead of latching', async () => {
+    kvMock.listEntries.mockRejectedValueOnce(new Error('device locked'));
+    const mod = await importFresh();
+    await mod.settle();
+    expect(mod.usePersistedEnvironmentChoice().stored).toEqual({});
+
+    mod.usePersistedEnvironmentChoice().saveEnvironmentChoice('personal|github|a', 'env-a');
+    await mod.settle();
+
+    expect(toastError).not.toHaveBeenCalled();
+    expect(mod.usePersistedEnvironmentChoice().stored).toEqual({
+      'personal|github|a': 'env-a',
+    });
+    expect(await readChoiceKeys()).toEqual(['personal|github|a']);
+  });
+
+  it('keeps writes blocked while a surviving clear fence cannot be removed', async () => {
+    const mod = await importFresh();
+    const { saveEnvironmentChoice } = mod.usePersistedEnvironmentChoice();
+    saveEnvironmentChoice('personal|github|a', 'env-a');
+    await mod.settle();
+    const markerKey = `${SCOPE}-clear-pending`;
+    const refuseMarkerDelete = async (key: string) => {
+      if (key === markerKey) {
+        throw new Error('delete refused');
+      }
+      await Promise.resolve();
+      store.delete(key);
+    };
+    vi.mocked(SecureStore.deleteItemAsync).mockImplementation(refuseMarkerDelete);
+    vi.useFakeTimers({ toFake: ['setTimeout'] });
+    try {
+      const clear = mod.clearEnvironmentChoices();
+      await vi.advanceTimersByTimeAsync(4_000);
+      await clear;
+      expect(store.has(markerKey)).toBe(true);
+      expect(await readChoiceKeys()).toEqual([]);
+
+      saveEnvironmentChoice('personal|github|b', 'env-b');
+      await vi.advanceTimersByTimeAsync(4_000);
+      await mod.settle();
+
+      expect(await readChoiceKeys()).toEqual([]);
+      expect(mod.usePersistedEnvironmentChoice().stored).toEqual({});
+
+      installStorage();
+      saveEnvironmentChoice('personal|github|b', 'env-b');
+      await mod.settle();
+      expect(mod.usePersistedEnvironmentChoice().stored).toEqual({
+        'personal|github|b': 'env-b',
+      });
+      expect(store.has(markerKey)).toBe(false);
+    } finally {
+      vi.useRealTimers();
+      installStorage();
+    }
+  });
+
+  it('reconciles a surviving clear fence before accepting writes on launch', async () => {
+    const markerKey = `${SCOPE}-clear-pending`;
+    store.set(markerKey, '1');
+    kv.set(
+      kvKey(SCOPE, 'personal|github|old'),
+      JSON.stringify({ environmentId: 'env-old', order: 1 })
+    );
+    const refuseMarkerDelete = async (key: string) => {
+      if (key === markerKey) {
+        throw new Error('delete refused');
+      }
+      await Promise.resolve();
+      store.delete(key);
+    };
+    vi.mocked(SecureStore.deleteItemAsync).mockImplementation(refuseMarkerDelete);
+    vi.useFakeTimers({ toFake: ['setTimeout'] });
+    try {
+      const mod = await importFresh();
+      await vi.advanceTimersByTimeAsync(4_000);
+      await mod.settle();
+      expect(await readChoiceKeys()).toEqual([]);
+
+      mod.usePersistedEnvironmentChoice().saveEnvironmentChoice('personal|github|new', 'env-new');
+      await vi.advanceTimersByTimeAsync(4_000);
+      await mod.settle();
+      expect(await readChoiceKeys()).toEqual([]);
+      expect(toastError).toHaveBeenCalledWith('common.couldNotSaveSetting');
+
+      installStorage();
+      mod.usePersistedEnvironmentChoice().saveEnvironmentChoice('personal|github|new', 'env-new');
+      await vi.advanceTimersByTimeAsync(4_000);
+      await mod.settle();
+      expect(mod.usePersistedEnvironmentChoice().stored).toEqual({
+        'personal|github|new': 'env-new',
+      });
+    } finally {
+      vi.useRealTimers();
+      installStorage();
+    }
+  });
+
+  it('retries a failed clear whose durable fence could not be persisted after unlock', async () => {
+    const mod = await importFresh();
+    const { saveEnvironmentChoice } = mod.usePersistedEnvironmentChoice();
+    saveEnvironmentChoice('personal|github|old', 'env-old');
+    await mod.settle();
+    store.set(LEGACY_KEY, JSON.stringify({ 'personal|github|legacy': 'env-legacy' }));
+    mod.protectedData.setProtectedDataAvailable(false);
+    const markerKey = `${SCOPE}-clear-pending`;
+    const legacyMarkerKey = `${SCOPE}-legacy-migration-done`;
+    const clearFenceScope = `${SCOPE}:clear-fence`;
+    const legacyMigrationScope = `${SCOPE}:legacy-migration`;
+    vi.mocked(SecureStore.setItemAsync).mockImplementation(async key => {
+      if (key === markerKey || key === legacyMarkerKey) {
+        throw new Error('keychain locked');
+      }
+      await Promise.resolve();
+      store.set(key, '1');
+    });
+    vi.mocked(SecureStore.deleteItemAsync).mockImplementation(async key => {
+      if (key === LEGACY_KEY) {
+        throw new Error('delete refused');
+      }
+      await Promise.resolve();
+      store.delete(key);
+    });
+    vi.mocked(kvMock.setItem).mockImplementation(async (scope, key, value) => {
+      if (scope === clearFenceScope || scope === legacyMigrationScope) {
+        throw new Error('kv refused');
+      }
+      await Promise.resolve();
+      kv.set(kvKey(scope, key), value);
+    });
+    vi.useFakeTimers({ toFake: ['setTimeout'] });
+    try {
+      const clear = mod.clearEnvironmentChoices();
+      await vi.advanceTimersByTimeAsync(16_000);
+      await clear;
+      saveEnvironmentChoice('personal|github|new', 'env-new');
+      await vi.advanceTimersByTimeAsync(16_000);
+      await mod.settle();
+
+      expect(await readChoiceKeys()).toEqual([]);
+      expect(store.has(LEGACY_KEY)).toBe(true);
+      expect(mod.usePersistedEnvironmentChoice().stored).toEqual({});
+    } finally {
+      vi.useRealTimers();
+      installStorage();
+    }
+
+    mod.protectedData.setProtectedDataAvailable(true);
+    await vi.waitFor(async () => {
+      await mod.settle();
+      expect(store.has(LEGACY_KEY)).toBe(false);
+      expect(await readChoiceKeys()).toEqual([]);
+    });
+
+    mod.usePersistedEnvironmentChoice().saveEnvironmentChoice('personal|github|new', 'env-new');
+    await mod.settle();
+    expect(mod.usePersistedEnvironmentChoice().stored).toEqual({
+      'personal|github|new': 'env-new',
+    });
+  });
+
+  it('commits a landed save to memory and order when eviction fails', async () => {
+    const mod = await importFresh();
+    const { usePersistedEnvironmentChoice } = mod;
+    const { saveEnvironmentChoice } = usePersistedEnvironmentChoice();
+    for (let index = 0; index < 50; index += 1) {
+      saveEnvironmentChoice(`personal|github|repo-${index}`, `env-${index}`);
+      // eslint-disable-next-line no-await-in-loop -- each settled save is a distinct selection
+      await mod.settle();
+    }
+    kvMock.removeItems.mockRejectedValueOnce(new Error('evict failed'));
+    saveEnvironmentChoice('personal|github|new', 'env-new');
+    await mod.settle();
+
+    expect(usePersistedEnvironmentChoice().stored['personal|github|new']).toBe('env-new');
+    expect(toastError).toHaveBeenCalledWith('common.couldNotSaveSetting');
+
+    saveEnvironmentChoice('personal|github|newer', 'env-newer');
+    await mod.settle();
+    const keys = await readChoiceKeys();
+    expect(keys).toHaveLength(50);
+    expect(keys).not.toContain('personal|github|repo-0');
+    expect(keys).not.toContain('personal|github|repo-1');
+    expect(keys).toContain('personal|github|new');
+    expect(keys).toContain('personal|github|newer');
+    expect(Object.keys(usePersistedEnvironmentChoice().stored)).toHaveLength(50);
   });
 });

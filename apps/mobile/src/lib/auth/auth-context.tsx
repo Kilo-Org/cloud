@@ -137,10 +137,9 @@ async function deleteAccountBoundMetadata(): Promise<void> {
 }
 
 /** Resets every preference one account chose, at a sign-out and at a direct account switch. */
-function clearAccountPreferences(): void {
+function clearAccountPreferences(): Promise<void> {
   clearAgentModelPreference();
   clearRunOnDestinationPreference();
-  void clearEnvironmentChoices();
   clearReasoningPreference();
   clearHideThinkingPreference();
   clearKeepScreenOnPreference();
@@ -153,6 +152,7 @@ function clearAccountPreferences(): void {
   clearToolSummaryTranslationPreference();
   clearGatewayTranscriptionPreference();
   clearVoiceNetworkConsentCache();
+  return clearEnvironmentChoices();
 }
 
 /**
@@ -495,8 +495,9 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
           // deletes to settle before the new grant is written, so a process
           // killed around the account switch cannot restore the new session over
           // the previous account's stored state.
-          clearAccountPreferences();
+          const preferencesTeardown = clearAccountPreferences();
           await Promise.allSettled([
+            preferencesTeardown,
             clearToolSummaryTranslations(),
             clearSessionAttentionForSignOut(),
             clearCacheScopeForSignOut(readCachedUserId(queryClient)),
@@ -650,7 +651,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
           setActiveAccountUserId(null);
           queryClient.clear();
           setSessionEnded(ended);
-          clearAccountPreferences();
+          const preferencesTeardown = clearAccountPreferences();
           forgetMcpState();
 
           const analyticsTeardown = (async () => {
@@ -683,6 +684,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
               () => undefined
             );
             await Promise.allSettled([
+              preferencesTeardown,
               // The next sign-in can belong to a different account.
               cause === 'user' && Platform.OS === 'ios'
                 ? deleteStoredValueWithRetry(ATTEST_KEY_ID_KEY)

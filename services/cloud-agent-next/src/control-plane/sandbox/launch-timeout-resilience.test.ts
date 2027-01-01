@@ -12,7 +12,7 @@ import {
 } from '../../shared/control-plane-timers.js';
 import { initialAllocationState, type AllocationState } from './allocation.js';
 import migrations from './drizzle/migrations.js';
-import { createLaunchState, ensureCompute, runCreate } from './launch.js';
+import { createLaunchState, ensureCompute, runCreate, trackRetainedWorkspace } from './launch.js';
 import type { StoredProviderPin } from './provider-adapters.js';
 import { dispatchProviderPin } from './provider-pin.js';
 import { BILLING_PROJECTION_TIMEOUT_MS, createProviderRuntime } from './provider-runtime.js';
@@ -24,6 +24,7 @@ import {
   workspaceComputeAdmission,
 } from './workspace-lease.js';
 import { adoptWorkspaceSpec, beginWorkspacePrepare } from './workspace-spec.js';
+import { readWorkspaceSnapshotAllocation } from './workspace-snapshot.js';
 
 const diagnosticsLog = vi.hoisted(() => vi.fn());
 const downloadedStartupMock = vi.hoisted(() =>
@@ -92,6 +93,7 @@ async function sqliteFixture() {
   const sqlite = new DatabaseSync(':memory:');
   onTestFinished(() => sqlite.close());
   const kvStore = new Map<string, unknown>();
+  const statements: { sql: string; params: SQLInputValue[] }[] = [];
   const kv = {
     get<T>(key: string): T | undefined {
       return kvStore.get(key) as T | undefined;
@@ -125,6 +127,7 @@ async function sqliteFixture() {
     },
     sql: {
       exec(query: string, ...params: SQLInputValue[]) {
+        statements.push({ sql: query, params });
         const statement = sqlite.prepare(query);
         const columns = statement.columns();
         const rows = statement.all(...params);
@@ -149,7 +152,7 @@ async function sqliteFixture() {
   } as unknown as DurableObjectStorage;
   const db = drizzle(storage);
   await migrate(db, migrations);
-  return { db, sqlite, kvStore, kv, storage };
+  return { db, sqlite, kvStore, kv, storage, statements };
 }
 
 function workspaceSpec(factoryGrantId?: string) {
@@ -985,6 +988,35 @@ describe('sandbox serial queue and launch window resilience', () => {
   it('fails create at an earlier create deadline when admission stalls', async () => {
     const f = await sqliteFixture();
     seedWorkspace(f.db);
+    f.sqlite
+      .prepare('INSERT INTO scope_grants (id, grant) VALUES (?, ?)')
+      .run('scope-preparing', '{"scopeId":"scope-preparing"}');
+    f.sqlite
+      .prepare(
+        `INSERT INTO routes
+          (session_id, spec, grant, credential_source, state, attempt_id, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        SESSION_ID,
+        JSON.stringify({
+          sessionId: SESSION_ID,
+          kiloSessionId: 'ses_1',
+          directory: '/workspace',
+          attemptId: 'attempt-1',
+        }),
+        'scope-preparing',
+        JSON.stringify({
+          userId: 'user-1',
+          kiloSessionId: 'ses_1',
+          kiloToken: 'not-a-real-token',
+          runtimeCredentialKind: 'bot-runtime',
+        }),
+        'preparing',
+        'attempt-1',
+        1
+      );
+    f.statements.length = 0;
     const enqueue = serialQueue();
     const stalled = deferred<never>();
     const admissionStarted = deferred<void>();
@@ -1097,6 +1129,16 @@ describe('sandbox serial queue and launch window resilience', () => {
       );
       const followUp = enqueue(async () => 'create-failure-processed');
       await expect(settleWithin(followUp, 1_000)).resolves.toBe('create-failure-processed');
+      const routeSelects = f.statements.filter(
+        ({ sql }) => /^\s*select\b/i.test(sql.trim()) && /\bfrom\s+"?routes"?/i.test(sql)
+      );
+      expect(routeSelects.length).toBeGreaterThan(0);
+      expect(routeSelects.every(({ sql }) => /\bwhere\b/i.test(sql))).toBe(true);
+      expect(
+        f.statements.filter(
+          ({ sql }) => /^\s*select\b/i.test(sql.trim()) && /\bfrom\s+"?scope_grants"?/i.test(sql)
+        )
+      ).toHaveLength(0);
     } finally {
       if (!settled) vi.clearAllTimers();
       stalled.resolve(undefined as never);
@@ -1349,6 +1391,110 @@ describe('sandbox serial queue and launch window resilience', () => {
       'warn'
     );
     stalledProjection.resolve(undefined);
+  });
+});
+
+describe('retained workspace owner resolution', () => {
+  const platform = {
+    sandboxId: SANDBOX_ID,
+    enqueue: <T>(task: () => Promise<T>): Promise<T> => task(),
+  } as never;
+  const owners = {
+    allocation: {
+      read: async () => ({
+        ...initialAllocationState(),
+        kind: 'creating',
+        allocationId: ALLOCATION_ID,
+      }),
+    },
+    stop: { read: async () => ({}) },
+  } as never;
+  const routeSelects = (f: Awaited<ReturnType<typeof sqliteFixture>>) =>
+    f.statements.filter(
+      ({ sql }) => /^\s*select\b/i.test(sql.trim()) && /\bfrom\s+"?routes"?/i.test(sql)
+    );
+  const scopeGrantSelects = (f: Awaited<ReturnType<typeof sqliteFixture>>) =>
+    f.statements.filter(
+      ({ sql }) => /^\s*select\b/i.test(sql.trim()) && /\bfrom\s+"?scope_grants"?/i.test(sql)
+    );
+
+  it('uses the workspace spec without loading routes or grants', async () => {
+    const f = await sqliteFixture();
+    seedWorkspace(f.db);
+    f.sqlite.prepare('INSERT INTO scope_grants (id, grant) VALUES (?, ?)').run('scope-a', '{}');
+    f.sqlite
+      .prepare(
+        `INSERT INTO routes
+          (session_id, spec, grant, credential_source, state, attempt_id, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        SESSION_ID,
+        JSON.stringify({
+          sessionId: SESSION_ID,
+          kiloSessionId: 'ses_1',
+          directory: '/workspace',
+          attemptId: 'attempt-1',
+        }),
+        'scope-a',
+        null,
+        'ready',
+        'attempt-1',
+        1
+      );
+    f.statements.length = 0;
+
+    await trackRetainedWorkspace(platform, f.db, owners, ALLOCATION_ID, 'runtime-1');
+
+    expect(readWorkspaceSnapshotAllocation(f.db)?.owner).toEqual({
+      sandboxId: SANDBOX_ID,
+      workspaceId: WORKSPACE_ID,
+      directory: '/workspace',
+      userId: 'user-1',
+    });
+    expect(routeSelects(f)).toHaveLength(0);
+    expect(scopeGrantSelects(f)).toHaveLength(0);
+  });
+
+  it('falls back to routes for a legacy workspace without a workspace spec', async () => {
+    const f = await sqliteFixture();
+    f.sqlite
+      .prepare(
+        `INSERT INTO routes
+          (session_id, spec, grant, credential_source, state, attempt_id, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        SESSION_ID,
+        JSON.stringify({
+          sessionId: SESSION_ID,
+          kiloSessionId: 'ses_1',
+          directory: '/workspace',
+          attemptId: 'attempt-1',
+        }),
+        null,
+        JSON.stringify({
+          userId: 'user-1',
+          kiloSessionId: 'ses_1',
+          runtimeCredentialKind: 'uts-inference',
+          workspaceId: WORKSPACE_ID,
+          scopeId: WORKSPACE_ID,
+        }),
+        'ready',
+        'attempt-1',
+        1
+      );
+    f.statements.length = 0;
+
+    await trackRetainedWorkspace(platform, f.db, owners, ALLOCATION_ID, 'runtime-1');
+
+    expect(readWorkspaceSnapshotAllocation(f.db)?.owner).toEqual({
+      sandboxId: SANDBOX_ID,
+      workspaceId: WORKSPACE_ID,
+      directory: '/workspace',
+      userId: 'user-1',
+    });
+    expect(routeSelects(f)).toHaveLength(1);
   });
 });
 

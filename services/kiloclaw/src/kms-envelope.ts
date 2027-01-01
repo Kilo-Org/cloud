@@ -24,7 +24,11 @@ export const KILOCLAW_KMS_KEY_NAME =
 export const LEGACY_RSA_ENVELOPE_RETIRED_MESSAGE =
   'Legacy RSA envelopes are not supported with KMS_GCP';
 
-type KmsEnv = Pick<KiloClawEnv, 'KMS_GCP'>;
+type KmsEnv = Pick<KiloClawEnv, 'KMS_GCP' | 'WORKER_ENV'>;
+
+function requiresKms(env: KmsEnv): boolean {
+  return Boolean(env.KMS_GCP) || env.WORKER_ENV?.trim().toLowerCase() === 'production';
+}
 
 /** Returns null where the production-only `KMS_GCP` binding is absent (dev, local). */
 export function createKiloClawKmsDecrypter(env: KmsEnv): GcpKmsDecrypter | null {
@@ -51,9 +55,9 @@ function isKmsEnvelope(envelope: EncryptedEnvelope): envelope is GcpKmsEnvelope 
   return classifyEnvelope(envelope) === 'gcp-kms';
 }
 
-/** Rejects non-KMS envelopes on write whenever production `KMS_GCP` is bound. */
+/** Production accepts only KMS envelopes, including during a binding outage. */
 export function assertWritableKiloClawEnvelope(env: KmsEnv, envelope: EncryptedEnvelope): void {
-  if (env.KMS_GCP && !isKmsEnvelope(envelope)) {
+  if (requiresKms(env) && !isKmsEnvelope(envelope)) {
     const err = new EncryptionFormatError(LEGACY_RSA_ENVELOPE_RETIRED_MESSAGE);
     (err as Error & { status: number }).status = 400;
     throw err;
@@ -64,7 +68,7 @@ export function assertWritableKiloClawEnvelopes(
   env: KmsEnv,
   envelopes: Record<string, EncryptedEnvelope | null | undefined> | null | undefined
 ): void {
-  if (!env.KMS_GCP || !envelopes) return;
+  if (!envelopes || !requiresKms(env)) return;
   for (const envelope of Object.values(envelopes)) {
     if (envelope) assertWritableKiloClawEnvelope(env, envelope);
   }
@@ -108,12 +112,9 @@ export type KiloClawEnvelopeReader = {
   decrypt(envelope: EncryptedEnvelope, aad: string | (() => string)): Promise<string>;
 };
 
-/**
- * Builds the envelope reader. When `KMS_GCP` is bound (production), legacy RSA
- * envelopes fail closed and `AGENT_ENV_VARS_PRIVATE_KEY` is never read.
- */
+/** Production never reads the local key, even if the KMS binding is missing. */
 export function createKiloClawEnvelopeReader(
-  env: Pick<KiloClawEnv, 'KMS_GCP' | 'AGENT_ENV_VARS_PRIVATE_KEY'>
+  env: KmsEnv & Pick<KiloClawEnv, 'AGENT_ENV_VARS_PRIVATE_KEY'>
 ): KiloClawEnvelopeReader {
   let kms: GcpKmsDecrypter | null | undefined;
   let privateKey: Promise<string | undefined> | undefined;
@@ -122,7 +123,7 @@ export function createKiloClawEnvelopeReader(
       if (kms === undefined) kms = createKiloClawKmsDecrypter(env);
       return kms;
     },
-    ...(env.KMS_GCP
+    ...(requiresKms(env)
       ? {}
       : {
           legacyPrivateKey: () =>

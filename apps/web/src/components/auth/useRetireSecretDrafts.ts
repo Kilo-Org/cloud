@@ -11,7 +11,9 @@ import { isPeerSignOutNotice } from '@/lib/auth/browser-sign-out';
  */
 export function useRetireSecretDrafts(retire: () => void): void {
   const { status, kiloUserId } = useBrowserViewer();
-  const viewerAttempt = useUtsBrowserStatus()?.viewerAttempt;
+  const utsStatus = useUtsBrowserStatus();
+  const viewerAttempt = utsStatus?.viewerAttempt;
+  const viewerSession = utsStatus?.viewerSession;
   const retireRef = useRef(retire);
   useLayoutEffect(() => {
     retireRef.current = retire;
@@ -23,5 +25,5 @@ export function useRetireSecretDrafts(retire: () => void): void {
     };
     window.addEventListener('storage', onStorage);
     return () => window.removeEventListener('storage', onStorage);
-  }, [status, kiloUserId, viewerAttempt]);
+  }, [status, kiloUserId, viewerAttempt, viewerSession]);
 }

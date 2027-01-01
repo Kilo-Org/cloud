@@ -5,8 +5,8 @@ import {
   HOUR_MS,
   USAGE_HOURLY_SETTLE_MS,
   USAGE_HOURLY_START,
+  buildLeaderboardUsageRebuildQuery,
   buildUsageDailyDaysToBuildQuery,
-  buildUsageDailyDeleteQuery,
   buildUsageDailyLockQuery,
   buildUsageDailyPartitionDefinition,
   buildUsageDailyRebuildQuery,
@@ -752,8 +752,9 @@ async function ensureMonthlyPartitions(fromMs: number, toMs: number): Promise<nu
  * hours recorded and are not built from their latest hours yet, as
  * `usageDailyDaysToBuild` and `rebuildUsageDailyDay` in
  * apps/web/src/lib/usage-daily-rollup.ts do: each day's rows are replaced with
- * the sums of its `usage_hourly` rows and the day is recorded in
- * `usage_daily_days`, in one transaction. Returns the number of days built.
+ * the sums of its `usage_hourly` rows, the day is recorded in
+ * `usage_daily_days` and its `leaderboard_usage_daily` rows are replaced, in
+ * one transaction. Returns the number of days built.
  */
 async function buildUsageDailyDays(fromDay: string, toDay: string): Promise<number> {
   const db = getSeedDb();
@@ -767,11 +768,11 @@ async function buildUsageDailyDays(fromDay: string, toDay: string): Promise<numb
   for (const { day } of toBuild.rows) {
     await db.transaction(async tx => {
       await tx.execute(buildUsageDailyLockQuery(day));
-      await tx.execute(buildUsageDailyDeleteQuery(day));
       const result = await tx.execute<{ rows: number }>(buildUsageDailyRebuildQuery(day));
       if (result.rows.length === 0) {
         throw new Error(`usage_hourly_hours does not have all 24 hours of ${day}`);
       }
+      await tx.execute(buildLeaderboardUsageRebuildQuery(day));
     });
   }
   return toBuild.rows.length;

@@ -15,6 +15,13 @@ function request(kind: GatewayRequest['kind'], body: Record<string, unknown>): G
   return { kind, body: { model: 'test/model', ...defaults, ...body } } as GatewayRequest;
 }
 
+function generateContent(body: Record<string, unknown>): GatewayRequest {
+  return {
+    kind: 'generate_content',
+    body: { model: 'test/model', contents: [], ...body },
+  } as GatewayRequest;
+}
+
 function render(gatewayRequest: GatewayRequest) {
   const parts = extractRequestParts(gatewayRequest);
   return {
@@ -378,6 +385,198 @@ describe('extractRequestParts', () => {
           seg('tool result', 'custom output')
         ),
       });
+    });
+
+    it('marks Responses audio and video attachments and renders newer server items', () => {
+      const configSchema = {
+        type: 'object',
+        properties: { note: { description: 'edited config schema' } },
+      };
+      expect(
+        render(
+          request('responses', {
+            input: [
+              {
+                role: 'user',
+                content: [
+                  { type: 'input_audio', input_audio: { data: 'secret', format: 'wav' } },
+                  { type: 'input_video_reference', execution: 'client', video_id: 'vid_1' },
+                ],
+              },
+              {
+                type: 'mcp_call',
+                id: 'mcp_1',
+                name: 'lookup',
+                arguments: '{}',
+                output: 'ok',
+                error: 'boom',
+              },
+              {
+                type: 'mcp_call',
+                id: 'mcp_2',
+                name: 'lookup2',
+                arguments: '{}',
+                output: null,
+                error: { type: 'mcp_protocol_error', code: 500, message: 'protocol boom' },
+              },
+              {
+                type: 'mcp_call',
+                id: 'mcp_3',
+                name: 'lookup3',
+                arguments: '{}',
+                output: 'ok',
+                error: {
+                  type: 'mcp_tool_execution_error',
+                  content: [
+                    { type: 'text', text: 'exec boom' },
+                    { type: 'image', data: 'secret' },
+                  ],
+                },
+              },
+              {
+                type: 'mcp_call',
+                id: 'mcp_4',
+                name: 'lookup4',
+                arguments: '{}',
+                output: 'ok',
+                error: null,
+              },
+              {
+                type: 'mcp_call',
+                id: 'mcp_5',
+                name: 'lookup5',
+                arguments: '{}',
+                output: 'ok',
+                error: {
+                  type: 'mcp_tool_execution_error',
+                  message: 'both message',
+                  content: [{ type: 'text', text: 'both content' }],
+                },
+              },
+              { type: 'clock_call', id: 'clk_1', call_id: 'call_clock' },
+              {
+                type: 'clock_call_output',
+                id: 'clk_1',
+                call_id: 'call_clock',
+                output: '2026-01-01T00:00:00Z',
+              },
+              {
+                type: 'current_time_reminder',
+                id: 'rem_1',
+                current_time: '2026-01-01T00:00:00Z',
+              },
+              {
+                type: 'reasoning_deadline',
+                id: 'dl_1',
+                deadline: '2026-01-01T00:05:00Z',
+                reason: 'activated',
+              },
+              {
+                type: 'configuration_update',
+                id: 'cfg_1',
+                reasoning: { effort: 'high' },
+                text: {
+                  format: {
+                    type: 'json_schema',
+                    name: 'fmt',
+                    description: 'fmt description',
+                    schema: configSchema,
+                  },
+                },
+              },
+              {
+                type: 'video_metadata_call',
+                id: 'vm_0',
+                call_id: 'call_vm0',
+                execution: 'client',
+                video_id: 'vid_meta',
+              },
+              {
+                type: 'video_read_call',
+                id: 'vr_0',
+                call_id: 'call_vr0',
+                execution: 'server',
+                status: 'completed',
+                execution_metadata: 'secret',
+              },
+              {
+                type: 'video_metadata_call_output',
+                id: 'vm_1',
+                call_id: 'call_vm1',
+                execution: 'client',
+                output: 'metadata note',
+              },
+              {
+                type: 'video_metadata_call_output',
+                id: 'vm_2',
+                call_id: 'call_vm2',
+                execution: 'client',
+                output: { duration_seconds: 12, has_audio: true, height: 1080, width: 1920 },
+              },
+              {
+                type: 'video_metadata_call_output',
+                id: 'vm_3',
+                call_id: 'call_vm3',
+                execution: 'client',
+                output: null,
+              },
+              {
+                type: 'video_read_call_output',
+                id: 'vr_1',
+                call_id: 'call_v1',
+                execution: 'client',
+                status: 'completed',
+                output: 'no video',
+              },
+              {
+                type: 'video_read_call_output',
+                id: 'vr_2',
+                call_id: 'call_v2',
+                execution: 'client',
+                status: 'completed',
+                output: { media: 'secret' },
+              },
+              {
+                type: 'video_read_call_output',
+                id: 'vr_3',
+                call_id: 'call_v3',
+                execution: 'client',
+                status: 'completed',
+                output: null,
+              },
+              {
+                type: 'video_read_call_output',
+                id: 'vr_4',
+                call_id: 'call_v4',
+                execution: 'client',
+                status: 'completed',
+              },
+            ],
+          })
+        ).conversation
+      ).toBe(
+        lines(
+          omit('user audio'),
+          omit('user video'),
+          seg('assistant MCP tool call: lookup', '{}'),
+          seg('MCP tool result', 'ok', 'boom'),
+          seg('assistant MCP tool call: lookup2', '{}'),
+          seg('MCP tool result', 'protocol boom'),
+          seg('assistant MCP tool call: lookup3', '{}'),
+          seg('MCP tool result', 'ok', 'exec boom'),
+          seg('assistant MCP tool call: lookup4', '{}'),
+          seg('MCP tool result', 'ok'),
+          seg('assistant MCP tool call: lookup5', '{}'),
+          seg('MCP tool result', 'ok', 'both message', 'both content'),
+          seg('tool result', '2026-01-01T00:00:00Z'),
+          seg('current time reminder', '2026-01-01T00:00:00Z'),
+          seg('assistant reasoning deadline', '2026-01-01T00:05:00Z'),
+          seg('configuration update', 'fmt', 'fmt description', JSON.stringify(configSchema)),
+          seg('tool result', 'metadata note'),
+          seg('tool result', 'no video'),
+          omit('tool result video')
+        )
+      );
     });
 
     it('returns server tool output from every turn', () => {
@@ -782,6 +981,382 @@ describe('attachment omission markers', () => {
       )
     );
     expect(conversation).not.toContain('secret');
+  });
+});
+
+describe('text document and file attachments', () => {
+  const encoded = (text: string) => Buffer.from(text, 'utf8').toString('base64');
+
+  it('decodes Anthropic base64 text documents and marks uninspectable documents', () => {
+    const parts = extractRequestParts(
+      request('messages', {
+        messages: [
+          {
+            role: 'user',
+            content: [
+              {
+                type: 'document',
+                title: 'Note',
+                source: {
+                  type: 'base64',
+                  media_type: 'text/plain',
+                  data: encoded('document instructions'),
+                },
+              },
+              {
+                type: 'document',
+                source: {
+                  type: 'base64',
+                  media_type: 'text/plain; charset=utf-8',
+                  data: encoded('charset instructions'),
+                },
+              },
+              {
+                type: 'document',
+                source: {
+                  type: 'base64',
+                  media_type: 'application/pdf',
+                  data: encoded('binary payload'),
+                },
+              },
+              {
+                type: 'document',
+                source: { type: 'base64', media_type: 'text/plain', data: 'not base64' },
+              },
+              {
+                type: 'document',
+                source: {
+                  type: 'base64',
+                  media_type: 'text/plain',
+                  data: encoded('nul\u0000byte'),
+                },
+              },
+              {
+                type: 'document',
+                source: { type: 'base64', media_type: 'text/plain', data: '//8=' },
+              },
+              {
+                type: 'document',
+                source: {
+                  type: 'base64',
+                  media_type: 'text/plain; charset=iso-8859-1',
+                  data: encoded('latin'),
+                },
+              },
+              { type: 'document', source: { type: 'url', url: 'https://example.com/a.txt' } },
+              { type: 'container_upload', file_id: 'file_1' },
+              {
+                type: 'image',
+                source: { type: 'base64', media_type: 'image/png', data: 'secret' },
+              },
+            ],
+          },
+        ],
+      })
+    );
+
+    expect(parts.conversation).toEqual([
+      { header: 'user document', body: 'Note\n\ndocument instructions' },
+      { header: 'user document', body: 'charset instructions' },
+      { header: 'user document', body: null, unscannable: true },
+      { header: 'user document', body: null, unscannable: true },
+      { header: 'user document', body: null, unscannable: true },
+      { header: 'user document', body: null, unscannable: true },
+      { header: 'user document', body: null, unscannable: true },
+      { header: 'user document', body: null, unscannable: true },
+      { header: 'user file', body: null, unscannable: true },
+      { header: 'user image', body: null },
+    ]);
+  });
+
+  it('decodes OpenAI Chat file data URLs and raw base64 text files', () => {
+    const parts = extractRequestParts(
+      request('chat_completions', {
+        messages: [
+          {
+            role: 'user',
+            content: [
+              {
+                type: 'file',
+                file: {
+                  filename: 'note.txt',
+                  file_data: `data:text/plain;base64,${encoded('data url text')}`,
+                },
+              },
+              {
+                type: 'file',
+                file: { filename: 'page.md', file_data: 'data:text/markdown,hello%20world' },
+              },
+              {
+                type: 'file',
+                file: { filename: 'raw.txt', file_data: encoded('raw text') },
+              },
+              {
+                type: 'file',
+                file: { filename: 'scan.pdf', file_data: encoded('binary payload') },
+              },
+              { type: 'file', file: { file_id: 'file_1' } },
+            ],
+          },
+        ],
+      })
+    );
+
+    expect(parts.conversation).toEqual([
+      { header: 'user file "note.txt"', body: 'data url text' },
+      { header: 'user file "page.md"', body: 'hello world' },
+      { header: 'user file "raw.txt"', body: 'raw text' },
+      { header: 'user file "scan.pdf"', body: null, unscannable: true },
+      { header: 'user file', body: null, unscannable: true },
+    ]);
+  });
+
+  it('decodes Responses input_file data URLs and raw base64 text files', () => {
+    const parts = extractRequestParts(
+      request('responses', {
+        input: [
+          {
+            role: 'user',
+            content: [
+              {
+                type: 'input_file',
+                filename: 'note.txt',
+                file_data: `data:text/plain;charset=utf-8,${encodeURIComponent('remote text')}`,
+              },
+              {
+                type: 'input_file',
+                filename: 'raw.txt',
+                file_data: encoded('raw base64'),
+              },
+              {
+                type: 'input_file',
+                filename: 'scan.pdf',
+                file_data: encoded('binary payload'),
+              },
+              { type: 'input_file', file_id: 'file_1' },
+              {
+                type: 'input_file',
+                filename: 'remote.txt',
+                file_url: 'https://example.com/a.txt',
+              },
+            ],
+          },
+        ],
+      })
+    );
+
+    expect(parts.conversation).toEqual([
+      { header: 'user file "note.txt"', body: 'remote text' },
+      { header: 'user file "raw.txt"', body: 'raw base64' },
+      { header: 'user file "scan.pdf"', body: null, unscannable: true },
+      { header: 'user file', body: null, unscannable: true },
+      { header: 'user file "remote.txt"', body: null, unscannable: true },
+    ]);
+  });
+
+  it('decodes Gemini text inline data and leaves other attachments as omitted markers', () => {
+    const parts = extractRequestParts(
+      generateContent({
+        contents: [
+          {
+            role: 'user',
+            parts: [
+              { inlineData: { mimeType: 'text/plain', data: encoded('inline text') } },
+              { inlineData: { mimeType: 'text/plain', data: 'not base64' } },
+              { inlineData: { mimeType: 'image/png', data: 'secret' } },
+              { inlineData: { mimeType: 'application/pdf', data: encoded('binary') } },
+              { fileData: { mimeType: 'image/jpeg', fileUri: 'gs://bucket/a.jpg' } },
+              { fileData: { mimeType: 'text/plain', fileUri: 'gs://bucket/a.txt' } },
+              { fileData: { fileUri: 'gs://bucket/a.bin' } },
+            ],
+          },
+        ],
+      })
+    );
+
+    expect(parts.conversation).toEqual([
+      { header: 'user file', body: 'inline text' },
+      { header: 'user file', body: null, unscannable: true },
+      { header: 'user image', body: null },
+      { header: 'user file', body: null, unscannable: true },
+      { header: 'user image', body: null },
+      { header: 'user file', body: null, unscannable: true },
+      { header: 'user file', body: null, unscannable: true },
+    ]);
+  });
+
+  it('decodes structured text media types with a supported charset', () => {
+    const parts = extractRequestParts(
+      request('messages', {
+        messages: [
+          {
+            role: 'user',
+            content: [
+              {
+                type: 'document',
+                source: {
+                  type: 'base64',
+                  media_type: 'application/json',
+                  data: encoded('{"a":1}'),
+                },
+              },
+              {
+                type: 'document',
+                source: {
+                  type: 'base64',
+                  media_type: 'application/ld+json; charset=utf-8',
+                  data: encoded('{"b":2}'),
+                },
+              },
+              {
+                type: 'document',
+                source: {
+                  type: 'base64',
+                  media_type: 'application/xml',
+                  data: encoded('<a/>'),
+                },
+              },
+              {
+                type: 'document',
+                source: {
+                  type: 'base64',
+                  media_type: 'application/json; charset=iso-8859-1',
+                  data: encoded('latin'),
+                },
+              },
+            ],
+          },
+        ],
+      })
+    );
+
+    expect(parts.conversation).toEqual([
+      { header: 'user document', body: '{"a":1}' },
+      { header: 'user document', body: '{"b":2}' },
+      { header: 'user document', body: '<a/>' },
+      { header: 'user document', body: null, unscannable: true },
+    ]);
+
+    expect(
+      extractRequestParts(
+        request('chat_completions', {
+          messages: [
+            {
+              role: 'user',
+              content: [
+                {
+                  type: 'file',
+                  file: {
+                    filename: 'data.json',
+                    file_data: `data:application/json;base64,${encoded('{"c":3}')}`,
+                  },
+                },
+                {
+                  type: 'file',
+                  file: {
+                    filename: 'script.js',
+                    file_data: 'data:application/javascript,const%20x%20%3D%201',
+                  },
+                },
+              ],
+            },
+          ],
+        })
+      ).conversation
+    ).toEqual([
+      { header: 'user file "data.json"', body: '{"c":3}' },
+      { header: 'user file "script.js"', body: 'const x = 1' },
+    ]);
+
+    expect(
+      extractRequestParts(
+        generateContent({
+          contents: [
+            {
+              role: 'user',
+              parts: [
+                {
+                  inlineData: {
+                    mimeType: 'application/xml',
+                    data: encoded('<root/>'),
+                  },
+                },
+              ],
+            },
+          ],
+        })
+      ).conversation
+    ).toEqual([{ header: 'user file', body: '<root/>' }]);
+  });
+
+  it('keeps attachment headers when decoded text is empty or whitespace', () => {
+    expect(
+      extractRequestParts(
+        request('chat_completions', {
+          messages: [
+            {
+              role: 'user',
+              content: [
+                { type: 'file', file: { filename: 'empty.txt', file_data: 'data:text/plain,' } },
+                {
+                  type: 'file',
+                  file: { filename: 'space.txt', file_data: 'data:text/plain;base64,IA==' },
+                },
+                {
+                  type: 'file',
+                  file: { filename: 'blank.txt', file_data: encoded(' \n\t ') },
+                },
+              ],
+            },
+          ],
+        })
+      ).conversation
+    ).toEqual([
+      { header: 'user file "empty.txt"', body: null },
+      { header: 'user file "space.txt"', body: null },
+      { header: 'user file "blank.txt"', body: null },
+    ]);
+
+    expect(
+      extractRequestParts(
+        request('responses', {
+          input: [
+            {
+              role: 'user',
+              content: [
+                {
+                  type: 'input_file',
+                  filename: 'empty.json',
+                  file_data: `data:application/json;base64,${encoded('  ')}`,
+                },
+              ],
+            },
+          ],
+        })
+      ).conversation
+    ).toEqual([{ header: 'user file "empty.json"', body: null }]);
+
+    expect(
+      extractRequestParts(
+        request('messages', {
+          messages: [
+            {
+              role: 'user',
+              content: [
+                {
+                  type: 'document',
+                  source: {
+                    type: 'base64',
+                    media_type: 'text/plain',
+                    data: encoded(' \n '),
+                  },
+                },
+              ],
+            },
+          ],
+        })
+      ).conversation
+    ).toEqual([{ header: 'user document', body: null }]);
   });
 });
 
@@ -1226,6 +1801,7 @@ describe('additional input', () => {
         seg('assistant tool call: apply_patch', 'file\nedited diff'),
         seg('assistant program', 'edited program'),
         omit('user image'),
+        omit('user audio'),
         omit('user file')
       ),
     });
@@ -1551,6 +2127,8 @@ describe('tool definitions and output formats', () => {
             server_url: 'https://example.com?token=secret',
             api_key: 'secret',
           },
+          { type: 'clock' },
+          { type: 'video_read', execution: 'server' },
         ],
         input: [
           {
@@ -1570,7 +2148,12 @@ describe('tool definitions and output formats', () => {
     expect(parts).toEqual({
       tools: seg('tool definition: MCP server remote', 'visible server description'),
       system: '',
-      conversation: lines(seg('user', 'visible text'), omit('user image'), omit('user file')),
+      conversation: lines(
+        seg('user', 'visible text'),
+        omit('user image'),
+        omit('user audio'),
+        omit('user file')
+      ),
     });
   });
 });
@@ -2172,13 +2755,6 @@ describe('mid-conversation tool changes and browser state', () => {
 });
 
 describe('generate_content', () => {
-  function generateContent(body: Record<string, unknown>): GatewayRequest {
-    return {
-      kind: 'generate_content',
-      body: { model: 'test/model', contents: [], ...body },
-    } as GatewayRequest;
-  }
-
   it('returns the system instruction and the text of every turn', () => {
     expect(
       render(

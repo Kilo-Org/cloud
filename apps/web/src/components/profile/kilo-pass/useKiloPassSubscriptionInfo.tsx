@@ -75,7 +75,9 @@ export function KiloPassSubscriptionInfoProvider(props: {
           await trpcClient.kiloPass.cancelSubscription.mutate();
           toast('Cancellation scheduled');
           // Cancel can void collectible invoices, so billing history must refresh too.
-          await invalidateKiloPassSubscriptionCache({ queryClient, trpc, history: 'billing' });
+          void invalidateKiloPassSubscriptionCache({ queryClient, trpc, history: 'billing' }).catch(
+            () => undefined
+          );
           params?.onSuccess?.();
         } catch (error) {
           const message = error instanceof Error ? error.message : 'Failed to cancel subscription';
@@ -96,7 +98,7 @@ export function KiloPassSubscriptionInfoProvider(props: {
       try {
         await resume();
         toast.success('Subscription resumed');
-        await invalidateKiloPassSubscriptionCache({ queryClient, trpc });
+        void invalidateKiloPassSubscriptionCache({ queryClient, trpc }).catch(() => undefined);
         return true;
       } catch (error) {
         const message = error instanceof Error ? error.message : 'Failed to resume subscription';

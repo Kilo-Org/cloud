@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { usePathname } from 'next/navigation';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { KeyRound, Loader2, ShieldCheck } from 'lucide-react';
@@ -30,6 +30,7 @@ import { isUtsStepUpAdminPath } from './admin-return-path';
 import {
   buildUtsPasskeyStepUpUrl,
   currentAdminReturnPath,
+  interpretStepUpStatus,
   navigateToUtsStepUp,
 } from './UtsStepUpButton';
 import {
@@ -156,13 +157,12 @@ export function StepUpCeremonyContent({
     staleTime: 0,
   });
   const current = requirement ?? { code: 'MFA_REQUIRED' as const };
-  const statusKnown = statusQuery.isSuccess;
-  const statusFailed = statusQuery.isError;
-  const unavailable = statusQuery.data?.unavailable === true;
+  const status = interpretStepUpStatus(statusQuery);
+  const { statusKnown, statusFailed, unavailable } = status;
   const sessionUnbound =
     current.code === PASSKEY_STEP_UP_ERROR_CODES.sessionUnbound ||
     signInRefusal === PASSKEY_STEP_UP_ERROR_CODES.sessionUnbound ||
-    (statusKnown && statusQuery.data?.sessionBound === false);
+    status.sessionUnbound;
   const needsSignIn =
     sessionUnbound ||
     current.code === 'BEARER_NOT_ALLOWED' ||
@@ -196,7 +196,7 @@ export function StepUpCeremonyContent({
   });
   const enrolling = enrollment.phase.step !== 'idle';
 
-  const utsStepUp = requirement?.binding == null ? (statusQuery.data?.utsStepUp ?? null) : null;
+  const utsStepUp = requirement?.binding == null ? status.utsStepUp : null;
 
   useEffect(() => {
     const onPageShow = (event: PageTransitionEvent) => {
@@ -363,8 +363,6 @@ export function StepUpCeremonyContent({
           ) : (
             <>
               {utsStepUp !== null &&
-              statusKnown &&
-              !unavailable &&
               (!enrolled || (error !== null && !isUtsStepUpAdminPath(currentPathname))) ? (
                 <Button
                   variant="outline"
@@ -420,6 +418,20 @@ export function StepUpDialog({
   dismissible?: boolean;
 }) {
   const [running, setRunning] = useState(false);
+  const openerRef = useRef<HTMLElement | null>(null);
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    const active = document.activeElement;
+    if (
+      active instanceof HTMLElement &&
+      active !== document.body &&
+      active !== document.documentElement
+    ) {
+      openerRef.current = active;
+    }
+  }, [open]);
+
   return (
     <Dialog
       open={open}
@@ -427,7 +439,15 @@ export function StepUpDialog({
         if (!next && dismissible && !running) onCancel();
       }}
     >
-      <DialogContent className="max-h-[calc(100dvh-2rem)] grid-cols-1 overflow-y-auto">
+      <DialogContent
+        className="max-h-[calc(100dvh-2rem)] grid-cols-1 overflow-y-auto"
+        onCloseAutoFocus={event => {
+          event.preventDefault();
+          const opener = openerRef.current;
+          openerRef.current = null;
+          if (opener?.isConnected) opener.focus();
+        }}
+      >
         <StepUpCeremonyContent
           requirement={requirement}
           onVerified={onVerified}

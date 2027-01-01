@@ -26,7 +26,7 @@ import {
 } from '@kilocode/worker-utils/export-dispatch-target';
 import { logExportEvent, safeError } from './logging';
 import { readOptionalUserDataExportSecret, readUserDataExportSecret } from './secrets';
-import type { SecretsExecutionContext } from '@kilocode/secrets-client';
+import { SecretUnavailableError, type SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
   RESOURCE_METADATA_PATH,
   stsFeedAuthFromEnv,
@@ -94,11 +94,40 @@ function downloadExpiration(objectExpiresAt: string, now: number = Date.now()) {
  * token answers the gate's own response: 401/403 with its challenge, 503 with Retry-After while
  * the feed is down, or 500 for an unknown mode.
  */
+type AuthUnavailableReason = 'sts_admission_failed' | 'legacy_secret_read_failed';
+
+type AuthFailure = ReturnType<typeof safeError> & {
+  secretReason?: SecretUnavailableError['reason'];
+  failureCode?: SecretUnavailableError['code'];
+  retryable?: boolean;
+};
+
 type Authentication =
   | { status: 'authenticated'; userId: string; utsDispatchJti?: string }
   | { status: 'unauthorized' }
-  | { status: 'unavailable' }
+  | { status: 'unavailable'; reason: AuthUnavailableReason; failure: AuthFailure }
   | { status: 'refused'; response: Response };
+
+/** Attribute a dependency failure without passing raw errors or secret values out of auth. */
+function authUnavailable(
+  reason: AuthUnavailableReason,
+  error: unknown
+): Extract<Authentication, { status: 'unavailable' }> {
+  return {
+    status: 'unavailable',
+    reason,
+    failure: {
+      ...safeError(error),
+      ...(error instanceof SecretUnavailableError
+        ? {
+            secretReason: error.reason,
+            failureCode: error.code,
+            retryable: error.retryable,
+          }
+        : {}),
+    },
+  };
+}
 
 function userBearerEnv(env: ExportEnv): UserBearerEnv {
   return {
@@ -120,7 +149,7 @@ async function userProofUnauthorizedResponse(
   const params = invalidToken ? ['error="invalid_token"'] : [];
   const metadata = userDataExportGate.metadata(userBearerEnv(env));
   if (metadata.status === 200) {
-    const { resource } = (await metadata.json()) as { resource: string };
+    const { resource } = await metadata.json<{ resource: string }>();
     params.push(`resource_metadata="${resource}${RESOURCE_METADATA_PATH}"`);
   }
   return Response.json(
@@ -170,8 +199,8 @@ async function authenticatedUserId(
       waitUntil: promise => ctx?.waitUntil(promise),
     });
     if (refusal !== null) return { status: 'refused', response: refusal };
-  } catch {
-    return { status: 'unavailable' };
+  } catch (error) {
+    return authUnavailable('sts_admission_failed', error);
   }
   const token = extractBearerToken(request.headers.get('authorization'));
 
@@ -188,8 +217,8 @@ async function authenticatedUserId(
     let nextAuthSecret: string;
     try {
       nextAuthSecret = await readUserDataExportSecret(env, 'NEXTAUTH_SECRET', ctx);
-    } catch {
-      return { status: 'unavailable' };
+    } catch (error) {
+      return authUnavailable('legacy_secret_read_failed', error);
     }
     const legacyUserIdOfToken = await legacyUserId(token, nextAuthSecret);
     if (legacyUserIdOfToken === null) return { status: 'unauthorized' };
@@ -298,6 +327,8 @@ export default {
       logExportEvent('error', 'export_http_auth_unavailable', {
         method: request.method,
         path: url.pathname,
+        reason: authentication.reason,
+        ...authentication.failure,
       });
       return Response.json(
         { error: 'Authentication unavailable' },

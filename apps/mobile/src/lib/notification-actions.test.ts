@@ -24,7 +24,10 @@ import {
   isNeedsInputActionIdentifier,
   registerNeedsInputCategories,
 } from './notification-actions';
+import { applyNeedsInputNotifications } from './needs-input-notification';
 import {
+  clearNeedsInputPresentationState,
+  getPostedNeedsInputEntry,
   notificationIdentifierForSession,
   retireNeedsInputReplyResult,
 } from './needs-input-presentation';
@@ -86,6 +89,7 @@ type RaiseData = {
   cliSessionId: string;
   category: 'attention';
   attentionKind: 'permission' | 'question';
+  raiseId?: string;
   prUrl?: string;
   organizationId?: string;
   answerDraft?: string;
@@ -140,6 +144,7 @@ beforeEach(() => {
   setSignOutActive(false);
   bumpAuthEpoch();
   beginAuthenticatedOwner();
+  clearNeedsInputPresentationState();
   _resetDeepLinkLaunchForTests();
   _setSecureStoreForTests({
     setItemAsync: vi.fn().mockResolvedValue(undefined),
@@ -305,6 +310,27 @@ describe('handleNeedsInputNotificationResponse — approve and reply', () => {
       kiloSessionId: 'ses_1',
       action: 'approve',
     });
+  });
+
+  it('drops a newer raise row when a stale raise is answered', async () => {
+    const newer = {
+      sessionId: 'ses_1',
+      title: 'Newer raise',
+      kind: 'permission',
+      raiseId: 'raise-2',
+      prUrl: null,
+      organizationId: null,
+      previews: 'generic',
+    } as const;
+    await applyNeedsInputNotifications({ publish: [newer], dismiss: [], updates: [] });
+    mocks.runNeedsInputInteraction.mockResolvedValue('ok');
+
+    await handleNeedsInputNotificationResponse(
+      raiseResponse({ identifier: 'fcm-remote-old', data: raiseData({ raiseId: 'raise-1' }) }),
+      { runInteraction: mocks.runNeedsInputInteraction }
+    );
+
+    expect(getPostedNeedsInputEntry('ses_1')).toBeUndefined();
   });
 
   it('runs the approve interaction headless and replaces with the confirmation', async () => {

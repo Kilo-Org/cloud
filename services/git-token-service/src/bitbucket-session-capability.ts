@@ -1,7 +1,12 @@
 import { z } from 'zod';
 import {
+  createSessionCapabilityCache,
   decodeCapabilityEnvelope,
+  deepFreeze,
   encodeCapabilityEnvelope,
+  type SessionCapabilityCache,
+  type SessionCapabilityCacheLookup,
+  type SessionCapabilityCacheOptions,
 } from './lib/session-capability-envelope.js';
 import { BitbucketWorkspaceSlugSchema } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
 import { CURRENT_CAPABILITY_PREFIX } from '@kilocode/worker-utils/scm-capability-contract';
@@ -76,8 +81,35 @@ export function isBitbucketSessionCapability(value: string): boolean {
   return value.startsWith(BITBUCKET_CAPABILITY_PREFIX);
 }
 
+export type BitbucketSessionCapabilityCacheLookup =
+  SessionCapabilityCacheLookup<BitbucketSessionCapabilityClaims>;
+
+export type BitbucketSessionCapabilityCache =
+  SessionCapabilityCache<BitbucketSessionCapabilityClaims>;
+
+export type BitbucketSessionCapabilityCacheOptions = SessionCapabilityCacheOptions;
+
+export function createBitbucketSessionCapabilityCache(
+  options: BitbucketSessionCapabilityCacheOptions = {}
+): BitbucketSessionCapabilityCache {
+  return createSessionCapabilityCache<BitbucketSessionCapabilityClaims>(options);
+}
+
+const defaultBitbucketSessionCapabilityCache = createBitbucketSessionCapabilityCache();
+
+export function invalidateBitbucketSessionCapability(capability: string): void {
+  defaultBitbucketSessionCapabilityCache.invalidate(capability);
+}
+
+export function clearBitbucketSessionCapabilityCache(): void {
+  defaultBitbucketSessionCapabilityCache.clear();
+}
+
 export class BitbucketSessionCapabilityCodec {
-  constructor(private readonly encryptionKey: string) {}
+  constructor(
+    private readonly encryptionKey: string,
+    private readonly capabilityCache: BitbucketSessionCapabilityCache = defaultBitbucketSessionCapabilityCache
+  ) {}
 
   issue(subject: BitbucketSessionCapabilitySubject): string {
     const issuedAt = Date.now();
@@ -103,6 +135,19 @@ export class BitbucketSessionCapabilityCodec {
       claimsSchema: BitbucketSessionCapabilityClaimsSchema,
       createError: reason => new BitbucketSessionCapabilityError(reason),
       encryptionKey: this.encryptionKey,
+      beforeDecrypt: () => {
+        const cached = this.capabilityCache.get(capability, this.encryptionKey);
+        if (cached.state === 'hit') return cached.claims;
+        if (cached.state === 'expired') {
+          throw new BitbucketSessionCapabilityError('expired_capability');
+        }
+        return undefined;
+      },
+      onDecoded: claims => {
+        const frozenClaims = deepFreeze(claims);
+        this.capabilityCache.set(capability, this.encryptionKey, frozenClaims);
+        return frozenClaims;
+      },
     });
   }
 }

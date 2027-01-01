@@ -12,19 +12,19 @@
 // The context exposes only the stable mutate callbacks. React Query returns a
 // fresh mutation result wrapper on every render, so exposing the wrappers
 // would recompute the context value and re-render every mounted thread on any
-// mutation state change. Resolve-pending state is derived per thread from the
-// in-flight mutation's own `variables.threadId` and published through a small
-// external store: each thread subscribes with `useSyncExternalStore` to its own
-// boolean, so settling a resolve on one thread only re-renders that thread.
-// Deriving from each mutation's own variables also means concurrent resolve
-// and unresolve writes on different threads cannot leave the wrong thread
-// disabled.
+// mutation state change. Resolve-pending state is tracked per thread from the
+// mutation lifecycle itself and published through a small external store:
+// each thread subscribes with `useSyncExternalStore` to its own boolean, so
+// settling a resolve on one thread only re-renders that thread. The store
+// reference-counts concurrent resolve and unresolve writes per thread, so
+// every in-flight write keeps its thread disabled until that specific write
+// settles.
 
 import {
   createContext,
   type ReactNode,
+  useCallback,
   useContext,
-  useEffect,
   useMemo,
   useRef,
   useSyncExternalStore,
@@ -32,6 +32,7 @@ import {
 
 import {
   type ReplyMutation,
+  type ResolvePendingTracker,
   useReplyToCommentMutation,
   useResolveThreadMutation,
   useUnresolveThreadMutation,
@@ -45,37 +46,57 @@ type DiscussionMutationsValue = {
   readonly pendingResolve: PendingResolveStore;
 };
 
-type PendingThreadIds = {
-  readonly resolve: string | null;
-  readonly unresolve: string | null;
-};
-
-type PendingResolveStore = {
-  readonly subscribe: (listener: () => void) => () => void;
+type PendingResolveStore = ResolvePendingTracker & {
+  readonly subscribe: (threadId: string, listener: () => void) => () => void;
   readonly isResolving: (threadId: string) => boolean;
-  readonly setPending: (pending: PendingThreadIds) => void;
 };
 
-function createPendingResolveStore(initial: PendingThreadIds): PendingResolveStore {
-  let pending = initial;
-  const listeners = new Set<() => void>();
+function createPendingResolveStore(): PendingResolveStore {
+  const pendingCounts = new Map<string, number>();
+  const listenersByThread = new Map<string, Set<() => void>>();
+
+  const notify = (threadId: string) => {
+    for (const listener of listenersByThread.get(threadId) ?? []) {
+      listener();
+    }
+  };
 
   return {
-    subscribe: listener => {
+    subscribe: (threadId, listener) => {
+      let listeners = listenersByThread.get(threadId);
+      if (!listeners) {
+        listeners = new Set();
+        listenersByThread.set(threadId, listeners);
+      }
       listeners.add(listener);
       return () => {
         listeners.delete(listener);
+        if (listeners.size === 0) {
+          listenersByThread.delete(threadId);
+        }
       };
     },
-    isResolving: threadId => pending.resolve === threadId || pending.unresolve === threadId,
-    setPending: next => {
-      if (next.resolve === pending.resolve && next.unresolve === pending.unresolve) {
-        return;
+    isResolving: threadId => (pendingCounts.get(threadId) ?? 0) > 0,
+    track: threadId => {
+      const next = (pendingCounts.get(threadId) ?? 0) + 1;
+      pendingCounts.set(threadId, next);
+      if (next === 1) {
+        notify(threadId);
       }
-      pending = next;
-      for (const listener of listeners) {
-        listener();
-      }
+      let released = false;
+      return () => {
+        if (released) {
+          return;
+        }
+        released = true;
+        const current = pendingCounts.get(threadId) ?? 0;
+        if (current <= 1) {
+          pendingCounts.delete(threadId);
+          notify(threadId);
+        } else {
+          pendingCounts.set(threadId, current - 1);
+        }
+      };
     },
   };
 }
@@ -90,33 +111,17 @@ export function DiscussionMutationsProvider({
   readonly children: ReactNode;
   readonly prRef?: ProviderPrRef;
 }) {
-  const resolveMutation = useResolveThreadMutation(prRef);
-  const unresolveMutation = useUnresolveThreadMutation(prRef);
+  const pendingResolveRef = useRef<PendingResolveStore | null>(null);
+  pendingResolveRef.current ??= createPendingResolveStore();
+  const pendingResolve = pendingResolveRef.current;
+
+  const resolveMutation = useResolveThreadMutation(prRef, pendingResolve);
+  const unresolveMutation = useUnresolveThreadMutation(prRef, pendingResolve);
   const replyMutation = useReplyToCommentMutation(prRef);
 
   const resolve = resolveMutation.mutate;
   const unresolve = unresolveMutation.mutate;
   const replyMutateAsync = replyMutation.mutateAsync;
-  const resolvePendingThreadId = resolveMutation.isPending
-    ? resolveMutation.variables.threadId
-    : null;
-  const unresolvePendingThreadId = unresolveMutation.isPending
-    ? unresolveMutation.variables.threadId
-    : null;
-
-  const pendingResolveRef = useRef<PendingResolveStore | null>(null);
-  pendingResolveRef.current ??= createPendingResolveStore({
-    resolve: resolvePendingThreadId,
-    unresolve: unresolvePendingThreadId,
-  });
-  const pendingResolve = pendingResolveRef.current;
-
-  useEffect(() => {
-    pendingResolve.setPending({
-      resolve: resolvePendingThreadId,
-      unresolve: unresolvePendingThreadId,
-    });
-  }, [pendingResolve, resolvePendingThreadId, unresolvePendingThreadId]);
 
   const reply = useMemo(() => ({ mutateAsync: replyMutateAsync }), [replyMutateAsync]);
   const value = useMemo(
@@ -151,11 +156,15 @@ function useDiscussionMutationsValue(): DiscussionMutationsValue {
  */
 export function useDiscussionThreadMutations(threadId: string) {
   const { resolve, unresolve, reply, pendingResolve } = useDiscussionMutationsValue();
-  const isResolving = useSyncExternalStore(
-    pendingResolve.subscribe,
-    () => pendingResolve.isResolving(threadId),
-    () => pendingResolve.isResolving(threadId)
+  const subscribe = useCallback(
+    (listener: () => void) => pendingResolve.subscribe(threadId, listener),
+    [pendingResolve, threadId]
   );
+  const getSnapshot = useCallback(
+    () => pendingResolve.isResolving(threadId),
+    [pendingResolve, threadId]
+  );
+  const isResolving = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
   return {
     resolveThread: resolve,
     unresolveThread: unresolve,

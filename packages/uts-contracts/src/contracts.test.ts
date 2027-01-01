@@ -313,6 +313,7 @@ import {
   KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE,
   KILO_GATEWAY_INFERENCE_SCOPE,
   KILO_GATEWAY_PROFILE_READ_SCOPE,
+  PERSONAL_RUNTIME_CONTROL_LIFETIME_SECONDS,
   SESSION_INGEST_INSTANCES_READ_SCOPE,
   THIRD_PARTY_CLIENTS,
   UTS_ACCOUNT_AUDIENCE,
@@ -338,6 +339,7 @@ import {
   BrowserSecretCrudWriteTargetSchema,
   DeviceGrantSchema,
   DeviceListSchema,
+  INTERNAL_READ_PROXY_MINT_ACTION,
   SECRET_CRUD_EXECUTE_WRITE_ACTION,
   STS_SECRET_CRUD_SCOPE,
   UTS_BROWSER_READ_PROXY_MINT_PARAM,
@@ -348,6 +350,7 @@ import {
   UTS_CLIENT_ASSERTION_TYPE,
   UTS_DEVICE_LIST_MAX,
   UTS_DEVICE_LIST_PATH,
+  isPersonalRuntimeControlAdmitted,
 } from './browser-sessions';
 
 const THUMBPRINT = 'A'.repeat(43);
@@ -3522,6 +3525,7 @@ describe('client vs server UTS access-token claim schemas', () => {
   });
 
   it('accepts a read_proxy_mint decision binding only on the internal-read-proxy staff scope', () => {
+    expect(INTERNAL_READ_PROXY_MINT_ACTION).toBe('read_proxy_mint');
     const staffManage = {
       ...baseClaims,
       aud: 'internal-read-proxy',
@@ -3529,7 +3533,7 @@ describe('client vs server UTS access-token claim schemas', () => {
       scope: 'internal-read-proxy:staff.manage',
     };
     const binding = {
-      action: 'read_proxy_mint',
+      action: INTERNAL_READ_PROXY_MINT_ACTION,
       service: 'db',
       ttl_days: 7,
       params_hash: 'a'.repeat(64),
@@ -4141,5 +4145,82 @@ describe('loopback dynamic client registration contract', () => {
       registration_endpoint: 'https://uts.kiloapps.io/register',
     });
     expect(parsed.registration_endpoint).toBe('https://uts.kiloapps.io/register');
+  });
+});
+
+describe('personal runtime control admission contract', () => {
+  const valid = {
+    clientId: KILO_WEB_CLIENT_ID,
+    org: null,
+    actor: null,
+    hasOrganizationHeader: false,
+    expectedCloudSession: 'session-1',
+    claims: {
+      req: undefined,
+      bot_user: undefined,
+      cloud_session: 'session-1',
+      exp: 1_700_000_000 + PERSONAL_RUNTIME_CONTROL_LIFETIME_SECONDS,
+      iat: 1_700_000_000,
+      amr: ['passkey'],
+    },
+  };
+
+  it('admits a valid personal runtime control token', () => {
+    expect(isPersonalRuntimeControlAdmitted(valid)).toBe(true);
+    expect(isPersonalRuntimeControlAdmitted({ ...valid, expectedCloudSession: undefined })).toBe(
+      true
+    );
+  });
+
+  it('refuses tokens violating any admission rule', () => {
+    expect(isPersonalRuntimeControlAdmitted({ ...valid, clientId: 'kilo-cli' })).toBe(false);
+    expect(isPersonalRuntimeControlAdmitted({ ...valid, org: 'org-1' })).toBe(false);
+    expect(isPersonalRuntimeControlAdmitted({ ...valid, actor: { sub: 'workload' } })).toBe(false);
+    expect(isPersonalRuntimeControlAdmitted({ ...valid, hasOrganizationHeader: true })).toBe(false);
+    expect(
+      isPersonalRuntimeControlAdmitted({
+        ...valid,
+        claims: { ...valid.claims, cloud_session: undefined },
+      })
+    ).toBe(false);
+    expect(
+      isPersonalRuntimeControlAdmitted({
+        ...valid,
+        claims: { ...valid.claims, cloud_session: '' },
+      })
+    ).toBe(false);
+    expect(
+      isPersonalRuntimeControlAdmitted({
+        ...valid,
+        claims: { ...valid.claims, cloud_session: 'session-2' },
+      })
+    ).toBe(false);
+    expect(
+      isPersonalRuntimeControlAdmitted({ ...valid, claims: { ...valid.claims, req: 'r' } })
+    ).toBe(false);
+    expect(
+      isPersonalRuntimeControlAdmitted({ ...valid, claims: { ...valid.claims, bot_user: true } })
+    ).toBe(false);
+    expect(
+      isPersonalRuntimeControlAdmitted({
+        ...valid,
+        claims: {
+          ...valid.claims,
+          exp: valid.claims.iat + PERSONAL_RUNTIME_CONTROL_LIFETIME_SECONDS + 1,
+        },
+      })
+    ).toBe(false);
+    expect(
+      isPersonalRuntimeControlAdmitted({
+        ...valid,
+        claims: { ...valid.claims, exp: valid.claims.iat },
+      })
+    ).toBe(false);
+    expect(
+      isPersonalRuntimeControlAdmitted({
+        ...valid,
+        claims: { ...valid.claims, amr: ['legacy_session'] },
+      })
+    ).toBe(false);
   });
 });

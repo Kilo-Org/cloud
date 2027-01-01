@@ -20,10 +20,11 @@ import { useSurfaceFeedback } from '@/lib/hooks/use-surface-feedback';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { clearDraft, clearDraftIfStill, prReplyDraftKey, saveDraft } from '@/lib/persist/drafts';
 import { useDraftFlushOnBackground } from '@/lib/persist/use-draft-flush';
-import { useFencedDraftLoad } from '@/lib/persist/use-draft-load';
+import { useFencedReplyDraftLoad } from '@/lib/persist/use-draft-load';
 import { classifyPrReviewMutationError } from '@/lib/pr-review/classify-pr-review-query-state';
 import { type ReplyMutation } from '@/lib/pr-review/discussion/use-review-discussion-mutations';
 import { classifyPrInlineFailure, type PrInlineFailure } from '@/lib/pr-review/inline-failure';
+import { prMutationRetryableCopyKey } from '@/lib/pr-review/merge/pr-operation-ledger';
 import { type ProviderPrRef } from '@/lib/pr-review/provider-pr-ref';
 import {
   captureUgcTermsAcceptanceFence,
@@ -237,7 +238,7 @@ export function ReplyInput({
   // Provider arms fold the collision-free ref identity into the key (identity
   // rule 17); the GitHub bytes stay exactly as stored before this slice.
   const replyDraftKey = providerPrScopedKey(provider?.ref, positionReplyDraftKey);
-  const draft = useFencedDraftLoad({ userId, isIdentityLoading, entityKey: replyDraftKey });
+  const draft = useFencedReplyDraftLoad({ userId, isIdentityLoading, entityKey: replyDraftKey });
   useDraftFlushOnBackground(userId, replyDraftKey, true);
 
   // Seed the field once per identity/thread, during render, before the input
@@ -276,7 +277,7 @@ export function ReplyInput({
     if (connectionRefusesWrites()) {
       attempt.fail({
         kind: 'retryable',
-        message: t('prReview.operation.couldNotReply'),
+        message: t(prMutationRetryableCopyKey('reply')),
         // A local rejection with no toast owner: the inline box announces it,
         // like the composer's and the edit sheet's own validations.
         announce: 'here',

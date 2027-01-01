@@ -11,6 +11,17 @@ import { swiftToolchain, type SwiftToolchain } from '../../src/test/swift-toolch
 
 const SOURCE = readFileSync(new URL('ios/HomeWidgetUtsPolicy.swift', import.meta.url), 'utf8');
 const UTS_SOURCE = readFileSync(new URL('ios/HomeWidgetUts.swift', import.meta.url), 'utf8');
+const ANDROID_POLICY_SOURCE = readFileSync(
+  new URL(
+    'android/src/main/java/com/kilocode/homewidgetrefresh/HomeWidgetUtsPolicy.kt',
+    import.meta.url
+  ),
+  'utf8'
+);
+const ANDROID_UTS_SOURCE = readFileSync(
+  new URL('android/src/main/java/com/kilocode/homewidgetrefresh/HomeWidgetUts.kt', import.meta.url),
+  'utf8'
+);
 
 // The widget target compiles this file beside the app module, so a decision
 // shared by both must not reach for a UI, security or Expo module.
@@ -43,6 +54,28 @@ it('derives the persisted renewal limit from the shared replacement margin predi
   expect(renewBody).toContain('replacementMargin: replacementMargin');
   // The renewal path cannot drift by recomputing its own seven-day literal.
   expect(renewBody).not.toMatch(/86_400_000|7 \* day/);
+});
+
+it('derives the Android persisted renewal limit from the shared replacement margin predicate', () => {
+  const policyStart = ANDROID_POLICY_SOURCE.indexOf('fun refreshLimited(');
+  expect(policyStart).toBeGreaterThanOrEqual(0);
+  const policyBody = ANDROID_POLICY_SOURCE.slice(
+    policyStart,
+    ANDROID_POLICY_SOURCE.indexOf('\n  }', policyStart)
+  );
+  expect(policyBody).toContain('refreshExpiresAt - now < replacementMargin');
+  expect(policyBody).not.toContain('refreshExpiresAt - now <= replacementMargin');
+
+  const renewStart = ANDROID_UTS_SOURCE.indexOf('fun renew(');
+  expect(renewStart).toBeGreaterThanOrEqual(0);
+  const renewBody = ANDROID_UTS_SOURCE.slice(
+    renewStart,
+    ANDROID_UTS_SOURCE.indexOf('\n  }\n}', renewStart)
+  );
+  expect(renewBody).toContain('HomeWidgetUtsPolicy.refreshLimited(');
+  expect(renewBody).toContain('REPLACEMENT_MARGIN');
+  // The renewal path cannot drift by recomputing its own seven-day literal.
+  expect(renewBody).not.toMatch(/86_400_000|7L? \* 86_400_000/);
 });
 
 function runSwiftPolicyChecks([command, ...compilerArgs]: SwiftToolchain): void {

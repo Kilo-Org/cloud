@@ -10,10 +10,6 @@ import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import type { User } from '@kilocode/db/schema';
 
 const mockGetServerSession = jest.fn<(options: unknown) => Promise<unknown>>();
-jest.mock('next-auth', () => ({
-  __esModule: true,
-  getServerSession: (options: unknown) => mockGetServerSession(options),
-}));
 
 const provenanceRouter = createTRPCRouter({
   provenance: baseProcedure.query(({ ctx }) => ({

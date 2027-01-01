@@ -12,8 +12,8 @@ import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 import pg from 'pg';
 import { chromium, type BrowserContext, type Page } from 'playwright';
 import { z } from 'zod';
-import { LOCAL_STS_ISSUER } from '@kilocode/sts-contracts';
-import { UTS_ENDPOINTS, UTS_SIGN_IN_RESOLVE_PATH } from '@kilocode/uts-contracts';
+import { UTS_SIGN_IN_RESOLVE_PATH } from '@kilocode/uts-contracts';
+import { localAuthOrigins } from '../../../dev/local/auth/paths';
 import { renderLocalWorker } from '../../../dev/local/auth/worker';
 import { localIdentityFiles } from '../../../dev/local/auth/state';
 import { getWranglerRegistryPath } from '../../../dev/local/wrangler-registry';
@@ -33,8 +33,7 @@ const root = resolve(import.meta.dirname, '../../..');
 const service = resolve(root, 'services/uts');
 const app = resolve(root, 'apps/web');
 const web = 'http://localhost:3000';
-const uts = UTS_ENDPOINTS.development.issuer;
-const sts = LOCAL_STS_ISSUER;
+const { utsOrigin: uts, stsOrigin: sts, managerOrigin } = localAuthOrigins(0);
 const gateway = 'http://localhost:3010';
 const protectedPath = '/organizations/new';
 assert(!process.env.VERCEL && !process.env.VERCEL_ENV && !process.env.VERCEL_TARGET_ENV);
@@ -57,7 +56,7 @@ function launch(
 ) {
   const child = spawn(bin, args, {
     cwd: dir,
-    env: { ...process.env, ...env, WRANGLER_SEND_METRICS: 'false' },
+    env: { ...process.env, ...env, KILO_PORT_OFFSET: '0', WRANGLER_SEND_METRICS: 'false' },
     detached: true,
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -79,12 +78,14 @@ function launch(
   child.stderr.on('data', trace);
 }
 
-async function ready(name: string, url: string) {
+async function ready(name: string, url: string, init?: RequestInit) {
   const child = children.find(entry => entry.name === name)?.process;
   for (let attempt = 0; attempt < 120; attempt += 1) {
     if (child?.exitCode !== null)
       throw new Error(`${name} exited before readiness: ${child?.exitCode}`);
-    const response = await fetch(url, { signal: AbortSignal.timeout(2000) }).catch(() => null);
+    const response = await fetch(url, { ...init, signal: AbortSignal.timeout(2000) }).catch(
+      () => null
+    );
     if (response?.ok) return;
     await sleep(500);
   }
@@ -382,7 +383,7 @@ try {
   const tsx = join(root, 'node_modules/.bin/tsx');
   launch('manager', root, tsx, ['dev/local/auth/manager.ts']);
   launch('STS', join(root, 'services/sts'), tsx, [join(root, 'dev/local/auth/worker.ts')]);
-  await ready('manager', 'http://localhost:8826/health');
+  await ready('manager', `${managerOrigin}/health`);
   await ready('STS', `${sts}/.well-known/jwks.json`);
 
   const config = z
@@ -464,7 +465,6 @@ try {
       NEXTAUTH_URL: web,
       POSTGRES_URL: webDatabase.href,
       POSTGRES_SCRIPT_URL: webDatabase.href,
-      UTS_ACCOUNT_IMPORT_DRAIN: 'all',
       KILO_API_BASE: web,
       KILO_API_BASE_URL: web,
       NEXT_PUBLIC_KILO_API_BASE_URL: web,
@@ -475,7 +475,10 @@ try {
       NEXT_TELEMETRY_DISABLED: '1',
     }
   );
-  await ready('Web', `${web}/api/auth/providers`);
+  await ready('Web', `${web}/api/auth/uts/start`, {
+    headers: { 'sec-fetch-site': 'cross-site' },
+    redirect: 'manual',
+  });
   const resolver = await fetch(`${web}${UTS_SIGN_IN_RESOLVE_PATH}`, {
     method: 'POST',
     signal: AbortSignal.timeout(60_000),

@@ -363,7 +363,7 @@ describe('SidebarSettingsSection cache synchronization', () => {
     });
     expect(queryClient.getQueryData(otherUserKey)).toEqual(multiPage);
 
-    expect(invalidateSpy).toHaveBeenCalledTimes(2);
+    expect(invalidateSpy).toHaveBeenCalledTimes(1);
     const invalidatedFor = (path: string) =>
       invalidateSpy.mock.calls
         .map(([filter]) => (filter ?? {}) as InvalidatedFilter)
@@ -377,10 +377,9 @@ describe('SidebarSettingsSection cache synchronization', () => {
     expect(matchesFilter(queryClient, listFilter ?? {}, orgCompleteKey)).toBe(false);
     expect(matchesFilter(queryClient, listFilter ?? {}, otherUserKey)).toBe(false);
     expect(matchesFilter(queryClient, listFilter ?? {}, paginatedKey)).toBe(true);
-    const summaryFilter = invalidatedFor('workspaceSummaries');
-    expect(summaryFilter?.queryKey).toEqual([['cliSessionsV2', 'workspaceSummaries']]);
-    expect(matchesFilter(queryClient, summaryFilter ?? {}, matchingSummaryKey)).toBe(true);
-    expect(matchesFilter(queryClient, summaryFilter ?? {}, otherOrgSummaryKey)).toBe(true);
-    expect(matchesFilter(queryClient, summaryFilter ?? {}, otherUserSummaryKey)).toBe(false);
+    expect(invalidatedFor('workspaceSummaries')).toBeUndefined();
+    expect(queryClient.getQueryData(matchingSummaryKey)).toEqual(summaryData);
+    expect(queryClient.getQueryData(otherOrgSummaryKey)).toEqual(summaryData);
+    expect(queryClient.getQueryData(otherUserSummaryKey)).toEqual(summaryData);
   });
 });

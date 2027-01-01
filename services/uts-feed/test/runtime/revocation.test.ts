@@ -277,6 +277,28 @@ describe('head', () => {
     }
   });
 
+  it('logs one bounded structured event when a single head fill throws unexpectedly', async () => {
+    const reads = feedReads([okHeadWithList('head-fill-fail')]);
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const pending: Promise<unknown>[] = [];
+    const ctx = {
+      waitUntil(promise: Promise<unknown>) {
+        if (pending.length > 0) throw new Error('waitUntil failed');
+        pending.push(promise);
+      },
+      passThroughOnException() {},
+      props: {},
+    } as unknown as ExecutionContext;
+    const result = await serveHead(reads.binding, config, ctx, undefined, { list: true });
+    expect(result).toEqual({ status: 'unavailable' });
+    expect(reads.calls).toEqual(['head 0']);
+    const logged = errorSpy.mock.calls.map(call => String(call[0]));
+    const failures = logged.filter(line => line.includes('uts_feed.head.fill_failed'));
+    expect(failures).toHaveLength(1);
+    const parsed = JSON.parse(failures[0]!) as Record<string, unknown>;
+    expect(parsed).toEqual({ event: 'uts_feed.head.fill_failed', error: 'Error' });
+  });
+
   it('selects the start feed from random bytes once per isolate state for head and list', async () => {
     for (const [byte, feed, changedByte] of [
       [2, 0, 3],

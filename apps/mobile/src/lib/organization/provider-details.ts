@@ -16,9 +16,6 @@ export type ProviderDetailsPayload = RouterOutputs['models']['byProvider'];
 /** One provider's metadata and offerings inside that projection. */
 type ProviderDetails = ProviderDetailsPayload['providers'][number];
 
-/** The data-policy badges a provider's aggregated guarantees earn. */
-export type ProviderPolicyBadge = 'noTraining' | 'zdr' | 'safetyOnly';
-
 /** One model row of a provider's detail sheet, joined with the policy catalog. */
 export type ProviderModelRow = Readonly<{
   id: string;
@@ -35,24 +32,6 @@ type ProviderModelSelectionState = Readonly<{
   allEnabled: boolean;
   noneEnabled: boolean;
 }>;
-
-/**
- * The provider badges web `ProviderPolicyTags` renders: no training when every
- * offering guarantees it, and zero data retention or the narrower safety-only
- * guarantee when every offering declares ZDR.
- */
-export function providerPolicyBadges(
-  provider: Pick<ProviderDetails, 'noTraining' | 'zdr' | 'safetyRetention'>
-): ProviderPolicyBadge[] {
-  const badges: ProviderPolicyBadge[] = [];
-  if (provider.noTraining) {
-    badges.push('noTraining');
-  }
-  if (provider.zdr) {
-    badges.push(provider.safetyRetention ? 'safetyOnly' : 'zdr');
-  }
-  return badges;
-}
 
 /** The provider's distinct inference regions across all of its offerings, in order. */
 export function providerInferenceRegions(provider: ProviderDetails): AuditRegionTag[] {
@@ -94,13 +73,7 @@ export function providerModelRows(params: {
   pendingAutoEnable?: readonly string[];
 }): ProviderModelRow[] {
   const slug = normalizeInferenceProviderId(params.providerSlug);
-  const servedIds = new Set<string>();
-  for (const model of params.catalog) {
-    const providers = normalizeInferenceProviderIds(model.inference_provider_ids ?? []);
-    if (providers.includes(slug)) {
-      servedIds.add(normalizeModelId(model.id));
-    }
-  }
+  const pending = new Set((params.pendingAutoEnable ?? []).map(id => normalizeModelId(id)));
   const detailById = new Map<string, ProviderDetails['models'][number]>();
   for (const model of params.details?.models ?? []) {
     const id = normalizeModelId(model.modelId);
@@ -108,11 +81,21 @@ export function providerModelRows(params: {
       detailById.set(id, model);
     }
   }
-  const pending = new Set((params.pendingAutoEnable ?? []).map(id => normalizeModelId(id)));
+  // The catalog answers which models the provider serves, but when it has not
+  // settled the provider projection's own offerings still describe them.
+  const servedIds = new Set<string>(detailById.keys());
+  for (const model of params.catalog) {
+    const providers = normalizeInferenceProviderIds(model.inference_provider_ids ?? []);
+    if (providers.includes(slug)) {
+      servedIds.add(normalizeModelId(model.id));
+    }
+  }
   const result: ProviderModelRow[] = [];
+  const included = new Set<string>();
   for (const row of params.rows) {
     const id = normalizeModelId(row.id);
     if (servedIds.has(id)) {
+      included.add(id);
       const detail = detailById.get(id);
       result.push({
         id: row.id,
@@ -120,6 +103,17 @@ export function providerModelRows(params: {
         ...(detail?.variantId ? { variantId: detail.variantId } : {}),
         ...(row.retiresOn ? { retiresOn: row.retiresOn } : {}),
         exempt: row.exempt === true,
+        pendingAutoEnable: pending.has(id),
+      });
+    }
+  }
+  for (const [id, detail] of detailById) {
+    if (!included.has(id)) {
+      result.push({
+        id: detail.modelId,
+        name: detail.modelName.trim() !== '' ? detail.modelName : detail.modelId,
+        ...(detail.variantId ? { variantId: detail.variantId } : {}),
+        exempt: false,
         pendingAutoEnable: pending.has(id),
       });
     }

@@ -66,6 +66,7 @@ type SelectBuilder<T> = Promise<T[]> & {
   leftJoin: ReturnType<typeof vi.fn>;
   where: ReturnType<typeof vi.fn>;
   orderBy: ReturnType<typeof vi.fn>;
+  for: ReturnType<typeof vi.fn>;
   limit: ReturnType<typeof vi.fn>;
 };
 
@@ -76,6 +77,7 @@ function createSelectBuilder<T>(rows: T[]): SelectBuilder<T> {
     leftJoin: vi.fn(),
     where: vi.fn(),
     orderBy: vi.fn(),
+    for: vi.fn(),
     limit: vi.fn(),
   }) as SelectBuilder<T>;
   builder.from.mockReturnValue(builder);
@@ -83,6 +85,7 @@ function createSelectBuilder<T>(rows: T[]): SelectBuilder<T> {
   builder.leftJoin.mockReturnValue(builder);
   builder.where.mockReturnValue(builder);
   builder.orderBy.mockReturnValue(builder);
+  builder.for.mockReturnValue(builder);
   builder.limit.mockReturnValue(builder);
   return builder;
 }

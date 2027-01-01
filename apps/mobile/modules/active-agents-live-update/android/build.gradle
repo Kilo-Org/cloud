@@ -3,6 +3,7 @@
 // same feature as an ActivityKit Live Activity through `expo-widgets`
 // (src/glanceable-ios/); both drive the shared pipeline in
 // src/lib/glanceable/, whose one answer body is approve-ask.ts.
+import groovy.json.JsonOutput
 import groovy.json.JsonSlurper
 
 apply plugin: 'com.android.library'
@@ -16,6 +17,47 @@ if (!(androidWidgetName instanceof String) || androidWidgetName.isEmpty()) {
   throw new GradleException('widget-config.json must define widgets[0].name')
 }
 
+def sessionCardContract = new JsonSlurper().parse(new File(projectDir, '../../../src/glanceable-android/session-notification-contract.json'))
+
+def requireString = { value, path ->
+  if (!(value instanceof String) || value.isEmpty()) {
+    throw new GradleException("session-notification-contract.json must define a non-empty string at ${path}")
+  }
+  value
+}
+
+def screamingSnake = { String key ->
+  key.replaceAll(/([a-z0-9])([A-Z])/, '$1_$2').toUpperCase()
+}
+
+def sessionCardKeys = sessionCardContract.keys
+if (!(sessionCardKeys instanceof Map)) {
+  throw new GradleException('session-notification-contract.json must define keys')
+}
+def sessionCardKeyFields = sessionCardKeys.collect { field, value ->
+  [
+    field: "SESSION_CARD_KEY_${screamingSnake(field.toString())}",
+    value: requireString(value, "keys.${field}"),
+  ]
+}
+if (sessionCardKeyFields.isEmpty()) {
+  throw new GradleException('session-notification-contract.json must define keys')
+}
+def optionalStringFields = sessionCardContract.optionalStringFields
+if (!(optionalStringFields instanceof List) || optionalStringFields.isEmpty()) {
+  throw new GradleException('session-notification-contract.json must define optionalStringFields')
+}
+for (field in optionalStringFields) {
+  if (!(field instanceof String) || !sessionCardKeys.containsKey(field)) {
+    throw new GradleException("session-notification-contract.json optionalStringFields names unknown key ${field}")
+  }
+}
+def absentOptionalString = sessionCardContract.absentOptionalString
+if (!(absentOptionalString instanceof String)) {
+  throw new GradleException('session-notification-contract.json must define a string at absentOptionalString')
+}
+def finishedUntilKey = requireString(sessionCardContract.finishedUntilKey, 'finishedUntilKey')
+
 def expoModulesCorePlugin = new File(project(":expo-modules-core").projectDir.absolutePath, "ExpoModulesCorePlugin.gradle")
 apply from: expoModulesCorePlugin
 applyKotlinExpoModulesCorePlugin()
@@ -28,6 +70,11 @@ android {
   buildFeatures { buildConfig true }
   defaultConfig {
     buildConfigField 'String', 'ANDROID_WIDGET_NAME', "\"${androidWidgetName}\""
+    buildConfigField 'String', 'SESSION_CARD_ABSENT_OPTIONAL_STRING', JsonOutput.toJson(absentOptionalString)
+    buildConfigField 'String', 'SESSION_CARD_FINISHED_UNTIL_KEY', JsonOutput.toJson(finishedUntilKey)
+    sessionCardKeyFields.each { entry ->
+      buildConfigField 'String', entry.field, JsonOutput.toJson(entry.value)
+    }
   }
   lintOptions {
     abortOnError false

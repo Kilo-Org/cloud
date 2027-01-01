@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import { captureException } from '@sentry/nextjs';
 import { eq } from 'drizzle-orm';
 import { z } from 'zod';
 import { kilocode_users } from '@kilocode/db/schema';
@@ -58,11 +59,80 @@ import {
 } from '@/lib/auth/uts-sign-out-everywhere';
 import { SIGN_OUT_CLEAR_SITE_DATA } from '@/lib/auth/sign-out-scope';
 import * as utsEndContract from '@/lib/auth/uts-end-contract';
+import { getPostgresErrorCode } from '@/lib/db-errors';
 
 const scopeSchema = z.enum(['end', 'end_all']);
 
+const ROUTE = '/api/auth/uts/end';
+const KNOWN_ERROR_NAMES = new Set([
+  'Error',
+  'TypeError',
+  'RangeError',
+  'SyntaxError',
+  'ReferenceError',
+  'URIError',
+  'EvalError',
+  'AggregateError',
+  'AbortError',
+  'TimeoutError',
+  'DOMException',
+  'DrizzleQueryError',
+  'DatabaseError',
+  'PostgresError',
+  'NeonDbError',
+  'ZodError',
+  'BoundedJsonTooLargeError',
+  'ReplyError',
+  'FetchError',
+]);
 const RECEIPT_LIFETIME_SECONDS = 120;
 const MAX_UTS_END_BODY_BYTES = 16 * 1024;
+
+type EndOperation =
+  | 'read_authority'
+  | 'read_auth'
+  | 'read_browser_session'
+  | 'store_continuation'
+  | 'consume_continuation'
+  | 'read_continuation'
+  | 'release_authority'
+  | 'revoke_web_sessions'
+  | 'revoke_local_session'
+  | 'end_browser_session'
+  | 'end_uts_sessions'
+  | 'retire_authority'
+  | 'record_sign_out';
+
+function sanitizedErrorName(error: unknown): string {
+  if (!(error instanceof Error)) return 'NonError';
+  return KNOWN_ERROR_NAMES.has(error.name) ? error.name : 'Error';
+}
+
+/** One structured line per unexpected end exception: bounded operation and error metadata only. */
+function reportEndError(operation: EndOperation, error: unknown): void {
+  const errorCode = getPostgresErrorCode(error);
+  const errorName = sanitizedErrorName(error);
+  console.error(
+    JSON.stringify({
+      event: 'uts.end.error',
+      route: ROUTE,
+      operation,
+      errorName,
+      ...(errorCode === null ? {} : { errorCode }),
+    })
+  );
+  const reported = new Error(
+    `uts.end.error:${operation}:${errorName}${errorCode === null ? '' : `:${errorCode}`}`
+  );
+  reported.name = errorName;
+  captureException(reported, {
+    tags: {
+      route: ROUTE,
+      operation,
+      ...(errorCode === null ? {} : { errorCode }),
+    },
+  });
+}
 
 function newEndReceipt(): string {
   const bytes = randomBytes(32);
@@ -166,9 +236,11 @@ export async function POST(request: Request): Promise<Response> {
   const pendingEndOnly = body.data.action === 'prepare' && body.data.pendingEndOnly === true;
 
   const expired = body.data.action === 'commit' && !receiptIsLive(body.data.receipt);
+  let operation: EndOperation = 'read_authority';
   let originalBinding: string | undefined;
   const settledAfterLoss = async (fallback: () => Response) => {
     if (originalBinding === undefined) return fallback();
+    operation = 'read_authority';
     const current = await readBrowserAuthority(cookieHeader, secure);
     if (
       current.kind === 'unavailable' ||
@@ -185,6 +257,7 @@ export async function POST(request: Request): Promise<Response> {
   };
 
   try {
+    operation = 'read_authority';
     const selected = await readBrowserAuthority(cookieHeader, secure);
     expiryCookies = staleBrowserAuthorityCookies(selected, cookieHeader, secure);
     const deleted = deletedBrowserCookies(selected, cookieHeader, secure);
@@ -197,6 +270,7 @@ export async function POST(request: Request): Promise<Response> {
       if (cookieValues(cookieHeader, setup.cookies.session).length !== 0) {
         // A browser holding only the bare UTS session cookie predates scoped authority. It ends
         // through its own handle, as a scoped UTS browser does.
+        operation = 'read_auth';
         const auth = await getUserFromAuth({
           adminOnly: false,
           allowRefusedAccountSelfCleanup: true,
@@ -206,6 +280,7 @@ export async function POST(request: Request): Promise<Response> {
           return retry(auth.sessionCheckUnavailable.retryAfterSeconds);
         const { revokeAllBrowsers } = body.data;
         const endThroughHandle = async (refuseOnUnconfirmed = false) => {
+          operation = 'end_browser_session';
           const outcome = await endBrowserSession(
             setup,
             cookieHeader,
@@ -225,6 +300,7 @@ export async function POST(request: Request): Promise<Response> {
           // if UTS does not confirm a replay so a dead handle never loops 503.
           if (!revokeAllBrowsers || auth.credentialsRejected !== true) return refused();
           if (cookieValues(cookieHeader, setup.cookies.session).length !== 1) return refused();
+          operation = 'read_browser_session';
           const handleSession = await readBrowserSession(setup, cookieHeader);
           if (handleSession.status === 'unavailable') return retry(handleSession.retryAfterSeconds);
           if (
@@ -245,6 +321,7 @@ export async function POST(request: Request): Promise<Response> {
           const finished = await endThroughHandle(handleSession.status === 'ended');
           if (finished instanceof Response) return finished;
           if (handleSession.status === 'active') {
+            operation = 'record_sign_out';
             await recordSignOut(authAuditRequestFromHeaders(request.headers, '/api/auth/uts/end'), {
               outcome: 'success',
               method: 'uts',
@@ -262,11 +339,13 @@ export async function POST(request: Request): Promise<Response> {
           // revokes every step-up proof before UTS is asked, and a failure here leaves the UTS
           // handle untouched for a retry.
           const pepper = auth.webSessionPepper;
+          operation = 'revoke_web_sessions';
           const rotated = await revokeCurrentWebSessions(auth.user.id, pepper);
           if (!rotated) return retry();
         }
         const finished = await endThroughHandle();
         if (finished instanceof Response) return finished;
+        operation = 'record_sign_out';
         await recordSignOut(authAuditRequestFromHeaders(request.headers, '/api/auth/uts/end'), {
           outcome: 'success',
           method: 'uts',
@@ -278,6 +357,7 @@ export async function POST(request: Request): Promise<Response> {
       if (setCookies.length === 0) return refused();
 
       // No scoped generation to claim. Verify and retire the same legacy request in one step.
+      operation = 'read_auth';
       const auth = await getUserFromAuth({
         adminOnly: false,
         allowRefusedAccountSelfCleanup: true,
@@ -296,18 +376,20 @@ export async function POST(request: Request): Promise<Response> {
         // No UTS handle here: UTS ends the account's other browser sessions by subject, and
         // only its confirmation lets the sign-out succeed. It repeats safely, so it goes first.
         const endedSession = signOutEndedSession(auth);
+        operation = 'end_uts_sessions';
         if (!(await endUtsBrowserSessionsOf(setup.environment, auth.user.id, endedSession)))
           return retry();
+        operation = 'revoke_web_sessions';
         if (!(await revokeCurrentWebSessions(auth.user.id, auth.webSessionPepper))) return retry();
       }
-      if (
-        !body.data.revokeAllBrowsers &&
-        auth.webSessionId &&
-        !(await revokeLocalWebSession(auth.user.id, auth.webSessionId))
-      ) {
-        expiryCookies = [];
-        return retry();
+      if (!body.data.revokeAllBrowsers && auth.webSessionId) {
+        operation = 'revoke_local_session';
+        if (!(await revokeLocalWebSession(auth.user.id, auth.webSessionId))) {
+          expiryCookies = [];
+          return retry();
+        }
       }
+      operation = 'record_sign_out';
       await recordSignOut(authAuditRequestFromHeaders(request.headers, '/api/auth/uts/end'), {
         outcome: 'success',
         method: 'web',
@@ -359,6 +441,7 @@ export async function POST(request: Request): Promise<Response> {
         return sessionChanged();
       }
       const receipt = newEndReceipt();
+      operation = 'store_continuation';
       const stored = await storeBrowserContinuation(receipt, authority, {
         kind: 'sign_out',
         user_id: authority.user_id,
@@ -386,6 +469,7 @@ export async function POST(request: Request): Promise<Response> {
       // claims nothing when they name neither scope, so no proof read precedes it on the
       // success path (the plain `end` under an abandoned rotated `end_all` likewise cannot
       // claim its reservation, exactly as the pre-check refused it).
+      operation = 'consume_continuation';
       const consumed = await consumeBrowserContinuation(
         receipt,
         authority,
@@ -399,6 +483,7 @@ export async function POST(request: Request): Promise<Response> {
         // Only a matched row whose facts name no scope keeps the plain refusal the
         // read-first sequence gave it; every other lost claim settles as before. The
         // failed claim consumed nothing, so that row is still there to classify.
+        operation = 'read_continuation';
         const proof = await readBrowserContinuation(receipt, 'sign_out');
         if (
           proof?.binding_hash === authority.binding_hash &&
@@ -418,12 +503,14 @@ export async function POST(request: Request): Promise<Response> {
     // so it gives its reservation back: holding it would block every sign-in on this browser.
     // The release never clears a rotated reservation, which still awaits UTS confirmation.
     const refusedEndAll = async () => {
+      operation = 'release_authority';
       await releaseBrowserAuthority(authority, receipt);
       return settledAfterLoss(refused);
     };
     if (action === 'end_all' && selected.kind !== 'current' && !rotatedAll)
       return await refusedEndAll();
     if (action === 'end_all' && !rotatedAll) {
+      operation = 'read_auth';
       const auth = await getUserFromAuth({
         adminOnly: false,
         allowRefusedAccountSelfCleanup: true,
@@ -434,6 +521,7 @@ export async function POST(request: Request): Promise<Response> {
       }
       if (!auth.user || auth.user.id !== authority.user_id || auth.webSessionPepper === undefined)
         return await refusedEndAll();
+      operation = 'revoke_web_sessions';
       if (
         !(await revokeCurrentWebSessions(authority.user_id, auth.webSessionPepper, {
           authority,
@@ -456,6 +544,7 @@ export async function POST(request: Request): Promise<Response> {
       if (selected.kind !== 'current') {
         if (action === 'end_all') return settledAfterLoss(retry);
       } else {
+        operation = 'end_browser_session';
         const outcome = await endBrowserSession(
           setup,
           `${setup.cookies.session}=${selected.credential}`,
@@ -465,6 +554,7 @@ export async function POST(request: Request): Promise<Response> {
         if (outcome.kind === 'retry') {
           const settled = await settledAfterLoss(() => retry(outcome.retryAfterSeconds));
           if (settled.status === 200) return settled;
+          operation = 'record_sign_out';
           await recordSignOut(audit, {
             outcome: 'failure',
             method: authority.family === 'uts' ? 'uts' : 'web',
@@ -476,6 +566,7 @@ export async function POST(request: Request): Promise<Response> {
         if (!outcome.othersEnded) return settledAfterLoss(retry);
       }
     }
+    if (bySubject) operation = 'end_uts_sessions';
     if (
       bySubject &&
       !(await endUtsBrowserSessionsOf(setup.environment, authority.user_id, authority.generation))
@@ -485,6 +576,7 @@ export async function POST(request: Request): Promise<Response> {
       // before it decides. Only a still-unsettled attempt is the failure.
       const settled = await settledAfterLoss(retry);
       if (settled.status === 200) return settled;
+      operation = 'record_sign_out';
       await recordSignOut(audit, {
         outcome: 'failure',
         method: authority.family === 'uts' ? 'uts' : 'web',
@@ -493,6 +585,7 @@ export async function POST(request: Request): Promise<Response> {
       });
       return settled;
     }
+    operation = 'retire_authority';
     const setCookies = await retireBrowserAuthority(
       authority,
       receipt,
@@ -501,13 +594,15 @@ export async function POST(request: Request): Promise<Response> {
       authority.family === 'uts' && selected.kind === 'recoverable' ? 'issuer_expiry' : 'confirmed'
     );
     if (setCookies === null) return settledAfterLoss(retry);
+    operation = 'record_sign_out';
     await recordSignOut(audit, {
       outcome: 'success',
       method: authority.family === 'uts' ? 'uts' : 'web',
       userId: authority.user_id,
     });
     return ended(setCookies);
-  } catch {
+  } catch (error) {
+    reportEndError(operation, error);
     return settledAfterLoss(expired ? refused : retry);
   }
 }

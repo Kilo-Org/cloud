@@ -8,7 +8,9 @@
 import { z } from 'zod';
 import { eq, and, asc, desc, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm';
 import type { GitHubEgressFetch } from '@kilocode/github-egress-client';
+import { isGitHubRateLimitPhrase } from '@kilocode/worker-utils';
 import {
+  canonicalOrLegacyGitHubInstallationSql,
   organizationWorkflowGitHubConnectionSql,
   organizationWorkflowGitHubPreferenceSql,
   recordSecurityAgentRepositorySyncAttempt,
@@ -26,6 +28,9 @@ import {
   security_analysis_queue,
   security_analysis_owner_state,
   security_audit_log,
+  security_remediations,
+  security_remediation_attempts,
+  security_agent_commands,
 } from '@kilocode/db/schema';
 import {
   SecurityAuditLogAction,
@@ -237,6 +242,7 @@ type FetchAlertsResult =
   | { status: 'repo_not_found' }
   | { status: 'alerts_disabled'; httpStatus: number; reason: AlertsDisabledReason }
   | { status: 'access_blocked' }
+  | { status: 'permission_denied'; httpStatus: number }
   | { status: 'auth_invalid' };
 
 /** Classify the GitHub refusal without retaining any of its body text. */
@@ -726,22 +732,6 @@ function connectionRoleFilter(owner: SecurityReviewOwner) {
 }
 
 function eligibleSecuritySyncIntegration(owner: SecurityReviewOwner) {
-  const canonicalInstallationMatchesIntegration = sql`
-    ${github_app_installations.lifecycle_state} = 'active'
-    AND ${github_app_installations.installation_id} = ${platform_integrations.platform_installation_id}
-    AND ${github_app_installations.github_app_type} = COALESCE(${platform_integrations.github_app_type}, 'standard')
-    AND ${github_app_installations.suspended_at} IS NULL
-    AND ${github_app_installations.deleted_at} IS NULL
-  `;
-  const legacyInstallationHasNoCanonicalRecord = sql`
-    ${platform_integrations.github_installation_id} IS NULL
-    AND NOT EXISTS (
-      SELECT 1 FROM ${github_app_installations}
-      WHERE ${github_app_installations.installation_id} = ${platform_integrations.platform_installation_id}
-        AND ${github_app_installations.github_app_type} = COALESCE(${platform_integrations.github_app_type}, 'standard')
-    )
-  `;
-
   return and(
     integrationOwnerFilter(owner),
     eq(platform_integrations.platform, 'github'),
@@ -751,7 +741,7 @@ function eligibleSecuritySyncIntegration(owner: SecurityReviewOwner) {
     isNull(platform_integrations.suspended_at),
     isNull(platform_integrations.github_disconnected_at),
     isNotNull(platform_integrations.platform_installation_id),
-    or(legacyInstallationHasNoCanonicalRecord, canonicalInstallationMatchesIntegration),
+    canonicalOrLegacyGitHubInstallationSql(),
     hasSecurityReviewPermissionSql(
       sql`COALESCE(${github_app_installations.permissions}, ${platform_integrations.permissions})`
     ),
@@ -774,9 +764,23 @@ function analysisOwnerStateFilter(owner: SecurityReviewOwner) {
 
 /** The alert's fixed fields differ from the older ID-less row that holds its name and number. */
 class LegacyFindingMismatchError extends Error {
+  readonly error_code = 'LEGACY_FINDING_MISMATCH';
+  readonly reason = 'legacy_finding_mismatch';
+
   constructor() {
     super('Older finding without a repository ID does not match this alert');
     this.name = 'LegacyFindingMismatchError';
+  }
+}
+
+/** A renamed repository's alert is held by a row that cannot be merged safely. */
+class FindingRenameConflictError extends Error {
+  readonly error_code = 'FINDING_RENAME_CONFLICT';
+  readonly reason = 'legacy_finding_conflict';
+
+  constructor() {
+    super('Renamed repository conflicts with an older finding');
+    this.name = 'FindingRenameConflictError';
   }
 }
 
@@ -1037,6 +1041,14 @@ async function clearIntegrationAuthInvalid(
   }
 }
 
+function isRetryableGitHubRateLimit403(response: Response, body: string): boolean {
+  const remaining = response.headers.get('x-ratelimit-remaining')?.trim();
+  if (remaining && Number(remaining) <= 0) return true;
+  const retryAfter = response.headers.get('retry-after')?.trim();
+  if (retryAfter) return true;
+  return isGitHubRateLimitPhrase(body);
+}
+
 export type FetchDependabotAlertsOptions = {
   deadlineAt?: number;
   maxPages?: number;
@@ -1141,6 +1153,10 @@ export async function fetchAllDependabotAlerts(
           httpStatus: response.status,
           reason: classifyAlertsDisabledBody(body),
         };
+      }
+
+      if (response.status === 403 && !isRetryableGitHubRateLimit403(response, body)) {
+        return { status: 'permission_denied', httpStatus: 403 };
       }
 
       throw new GitHubApiError(response.status, 'fetch_dependabot_alerts', repositoryId);
@@ -1262,8 +1278,9 @@ function eligibleRepositoryInputSql(params: {
  * Propagates a repository rename across all non-conflicting findings that already carry the
  * immutable `provider_repository_id`, including closed/withdrawn rows and rows not yet reached
  * before a chunk budget pause. Any row whose target `(owner, repoFullName, source, source_id)` is
- * already occupied by another finding (for example an unadopted legacy row) is left untouched so
- * the per-alert upsert conflict guard handles it identically to before.
+ * already occupied by another finding (for example an unadopted legacy row) is left untouched;
+ * alerts returned by the current fetch are then reconciled (or reported as conflicts) by
+ * `upsertSecurityFinding`, while omitted closed rows stay untouched without fresh GitHub proof.
  */
 async function renameFindingsForRepository(
   db: Pick<WorkerDb, 'execute'>,
@@ -1564,8 +1581,276 @@ async function reconcileWithdrawnDependabotAlerts(
   return closedCount;
 }
 
+const deletedLegacyFindingSchema = z.object({
+  id: z.string(),
+  owned_by_user_id: z.string().nullable(),
+  owned_by_organization_id: z.string().nullable(),
+  source: z.string(),
+  source_id: z.string(),
+  repo_full_name: z.string(),
+  title: z.string(),
+  severity: z.string(),
+  status: z.string(),
+  first_detected_at: z.union([z.string(), z.date()]),
+  fixed_at: z.union([z.string(), z.date()]).nullable(),
+  sla_due_at: z.union([z.string(), z.date()]).nullable(),
+  package_name: z.string().nullable().optional(),
+  package_ecosystem: z.string().nullable().optional(),
+  manifest_path: z.string().nullable().optional(),
+  patched_version: z.string().nullable().optional(),
+  ghsa_id: z.string().nullable().optional(),
+  cve_id: z.string().nullable().optional(),
+  cwe_ids: z.array(z.string()).nullable().optional(),
+  cvss_score: z.union([z.string(), z.number()]).nullable().optional(),
+  dependabot_html_url: z.string().nullable().optional(),
+  session_id: z.string().nullable().optional(),
+});
+
+/**
+ * Reconciles a proven finding whose repository rename is blocked by an unadopted legacy row
+ * holding the target `(owner, repo_full_name, source, source_id)`. The legacy row is merged into
+ * the proven row only when its fixed alert fields match the observation and no child FK row would
+ * collide; otherwise it is left untouched for the typed rename-conflict path. Runs inside the
+ * caller's transaction and locks both rows, so repeated syncs reconcile idempotently.
+ */
+async function reconcileRenamedLegacyFinding(
+  db: Pick<WorkerDb, 'execute'> & SecurityFindingAuditWriterDb,
+  params: {
+    finding: ParsedSecurityFinding;
+    owner: SecurityReviewOwner;
+    platformIntegrationId: string;
+    repoFullName: string;
+    repositoryId: number;
+  }
+): Promise<void> {
+  const { finding, owner, platformIntegrationId, repoFullName, repositoryId } = params;
+  const providerRepositoryId = String(repositoryId);
+  const observed = sql`${JSON.stringify(finding.raw_data)}::jsonb`;
+  const ownerColumnName = isOrgSecurityOwner(owner)
+    ? security_findings.owned_by_organization_id.name
+    : security_findings.owned_by_user_id.name;
+  const ownerId = isOrgSecurityOwner(owner) ? owner.organizationId : owner.userId;
+
+  const conflict = await db.execute<Record<string, unknown>>(sql`
+    SELECT
+      proven.id AS "provenId",
+      legacy.id AS "legacyId",
+      COALESCE(
+        (legacy.raw_data->>'number') = (${observed}->>'number')
+        AND (legacy.raw_data->>'created_at') = (${observed}->>'created_at')
+        AND (legacy.raw_data->'security_advisory'->>'ghsa_id') IS NOT DISTINCT FROM (${observed}->'security_advisory'->>'ghsa_id')
+        AND (legacy.raw_data->'dependency'->'package'->>'name') IS NOT DISTINCT FROM (${observed}->'dependency'->'package'->>'name')
+        AND (legacy.raw_data->'dependency'->>'manifest_path') IS NOT DISTINCT FROM (${observed}->'dependency'->>'manifest_path'),
+        false
+      ) AS "fieldsMatch",
+      legacy.analysis_status AS "legacyAnalysisStatus",
+      (
+        legacy.analysis IS NOT NULL OR legacy.analysis_status IS NOT NULL
+        OR legacy.analysis_started_at IS NOT NULL OR legacy.analysis_completed_at IS NOT NULL
+        OR legacy.analysis_error IS NOT NULL OR legacy.session_id IS NOT NULL
+        OR legacy.cli_session_id IS NOT NULL
+      ) AS "legacyHasAnalysisState",
+      (
+        proven.analysis IS NOT NULL OR proven.analysis_status IS NOT NULL
+        OR proven.analysis_started_at IS NOT NULL OR proven.analysis_completed_at IS NOT NULL
+        OR proven.analysis_error IS NOT NULL OR proven.session_id IS NOT NULL
+        OR proven.cli_session_id IS NOT NULL
+      ) AS "provenHasAnalysisState"
+    FROM ${security_findings} AS proven
+    JOIN ${security_findings} AS legacy
+      ON legacy.id <> proven.id
+     AND legacy.repo_full_name = ${repoFullName}
+     AND legacy.provider_repository_id IS NULL
+     AND legacy.source = ${finding.source}
+     AND legacy.source_id = ${finding.source_id}
+     AND ${sql.identifier('legacy')}.${sql.identifier(ownerColumnName)} = ${ownerId}
+    WHERE proven.provider_repository_id = ${providerRepositoryId}
+      AND proven.source = ${finding.source}
+      AND proven.source_id = ${finding.source_id}
+      AND proven.repo_full_name <> ${repoFullName}
+      AND ${sql.identifier('proven')}.${sql.identifier(ownerColumnName)} = ${ownerId}
+    FOR UPDATE OF proven, legacy
+  `);
+  const candidate = conflict.rows[0];
+  if (!candidate) return;
+  const {
+    provenId,
+    legacyId,
+    fieldsMatch,
+    legacyAnalysisStatus,
+    legacyHasAnalysisState,
+    provenHasAnalysisState,
+  } = z
+    .object({
+      provenId: z.string(),
+      legacyId: z.string(),
+      fieldsMatch: z.boolean(),
+      legacyAnalysisStatus: z.string().nullable().default(null),
+      legacyHasAnalysisState: z.boolean().default(false),
+      provenHasAnalysisState: z.boolean().default(false),
+    })
+    .parse(candidate);
+  if (!fieldsMatch) return;
+  if (legacyAnalysisStatus === 'pending' || legacyAnalysisStatus === 'running') return;
+  if (legacyHasAnalysisState && provenHasAnalysisState) return;
+
+  const childConflicts = await db.execute<Record<string, unknown>>(sql`
+    SELECT
+      EXISTS (
+        SELECT 1
+        FROM ${security_finding_notifications} AS legacy_notification
+        JOIN ${security_finding_notifications} AS proven_notification
+          ON proven_notification.finding_id = ${provenId}::uuid
+         AND proven_notification.recipient_user_id = legacy_notification.recipient_user_id
+         AND proven_notification.kind = legacy_notification.kind
+        WHERE legacy_notification.finding_id = ${legacyId}::uuid
+      ) AS "notificationConflict",
+      EXISTS (
+        SELECT 1
+        FROM ${security_analysis_queue} AS legacy_queue
+        JOIN ${security_analysis_queue} AS proven_queue
+          ON proven_queue.finding_id = ${provenId}::uuid
+        WHERE legacy_queue.finding_id = ${legacyId}::uuid
+      ) AS "queueConflict",
+      EXISTS (
+        SELECT 1
+        FROM ${security_remediations} AS legacy_remediation
+        JOIN ${security_remediations} AS proven_remediation
+          ON proven_remediation.finding_id = ${provenId}::uuid
+        WHERE legacy_remediation.finding_id = ${legacyId}::uuid
+      ) AS "remediationConflict",
+      EXISTS (
+        SELECT 1
+        FROM ${security_analysis_queue} AS legacy_queue
+        WHERE legacy_queue.finding_id = ${legacyId}::uuid
+          AND legacy_queue.queue_status IN ('pending', 'running')
+      ) AS "legacyQueueInFlight",
+      EXISTS (
+        SELECT 1
+        FROM ${security_remediation_attempts} AS legacy_attempt
+        JOIN ${security_remediation_attempts} AS proven_attempt
+          ON proven_attempt.finding_id = ${provenId}::uuid
+        WHERE legacy_attempt.finding_id = ${legacyId}::uuid
+          AND (
+            (
+              legacy_attempt.status IN ('queued', 'launching', 'running')
+              AND proven_attempt.status IN ('queued', 'launching', 'running')
+            )
+            OR (
+              legacy_attempt.status IN ('queued', 'launching', 'running', 'pr_opened')
+              AND proven_attempt.status IN ('queued', 'launching', 'running', 'pr_opened')
+              AND legacy_attempt.analysis_fingerprint = proven_attempt.analysis_fingerprint
+            )
+          )
+      ) AS "attemptConflict"
+  `);
+  const conflicts = z
+    .object({
+      notificationConflict: z.boolean(),
+      queueConflict: z.boolean(),
+      remediationConflict: z.boolean(),
+      attemptConflict: z.boolean(),
+      legacyQueueInFlight: z.boolean().default(false),
+    })
+    .parse(childConflicts.rows[0]);
+  if (
+    conflicts.notificationConflict ||
+    conflicts.queueConflict ||
+    conflicts.remediationConflict ||
+    conflicts.attemptConflict ||
+    conflicts.legacyQueueInFlight
+  ) {
+    return;
+  }
+
+  await db.execute(sql`
+    UPDATE ${security_finding_notifications}
+    SET finding_id = ${provenId}::uuid
+    WHERE finding_id = ${legacyId}::uuid
+  `);
+  const copyLegacyAnalysis = legacyHasAnalysisState && !provenHasAnalysisState;
+  await db.execute(sql`
+    UPDATE ${security_analysis_queue}
+    SET finding_id = ${provenId}::uuid
+    WHERE finding_id = ${legacyId}::uuid
+      AND (${copyLegacyAnalysis} OR queue_status = 'queued')
+  `);
+  await db.execute(sql`
+    UPDATE ${security_remediations}
+    SET finding_id = ${provenId}::uuid
+    WHERE finding_id = ${legacyId}::uuid
+  `);
+  await db.execute(sql`
+    UPDATE ${security_remediation_attempts}
+    SET finding_id = ${provenId}::uuid
+    WHERE finding_id = ${legacyId}::uuid
+  `);
+  await db.execute(sql`
+    UPDATE ${security_agent_commands}
+    SET finding_id = ${provenId}::uuid
+    WHERE finding_id = ${legacyId}::uuid
+  `);
+  if (legacyHasAnalysisState && !provenHasAnalysisState) {
+    await db.execute(sql`
+      UPDATE ${security_findings} AS proven
+      SET
+        ${sql.identifier(security_findings.analysis.name)} = legacy.${sql.identifier(security_findings.analysis.name)},
+        ${sql.identifier(security_findings.analysis_status.name)} = legacy.${sql.identifier(security_findings.analysis_status.name)},
+        ${sql.identifier(security_findings.analysis_started_at.name)} = legacy.${sql.identifier(security_findings.analysis_started_at.name)},
+        ${sql.identifier(security_findings.analysis_completed_at.name)} = legacy.${sql.identifier(security_findings.analysis_completed_at.name)},
+        ${sql.identifier(security_findings.analysis_error.name)} = legacy.${sql.identifier(security_findings.analysis_error.name)},
+        ${sql.identifier(security_findings.session_id.name)} = legacy.${sql.identifier(security_findings.session_id.name)},
+        ${sql.identifier(security_findings.cli_session_id.name)} = legacy.${sql.identifier(security_findings.cli_session_id.name)}
+      FROM ${security_findings} AS legacy
+      WHERE proven.id = ${provenId}::uuid
+        AND legacy.id = ${legacyId}::uuid
+    `);
+  }
+  const removed = await db.execute<Record<string, unknown>>(sql`
+    DELETE FROM ${security_findings}
+    WHERE id = ${legacyId}::uuid
+      AND provider_repository_id IS NULL
+    RETURNING *
+  `);
+  if (removed.rows.length === 0) return;
+  const deletedLegacy = deletedLegacyFindingSchema.parse(removed.rows[0]);
+  const occurredAt = new Date().toISOString();
+  await insertSecurityFindingAuditEvent(db, {
+    owner: toSecurityFindingAuditOwner(owner),
+    finding: deletedLegacy,
+    actor: SECURITY_FINDING_AUDIT_SYSTEM_ACTOR,
+    action: SecurityAuditLogAction.FindingDeleted,
+    occurredAt,
+    eventKey: deriveSecurityFindingAuditEventKey([
+      securityFindingAuditOwnerKeyPart(owner),
+      deletedLegacy.id,
+      SecurityAuditLogAction.FindingDeleted,
+    ]),
+    sourceContext: SecurityFindingAuditSourceContext.SecuritySync,
+    beforeState: { status: deletedLegacy.status },
+    afterState: { deleted: true, merged_into_finding_id: provenId },
+    metadata: {
+      repo_full_name: repoFullName,
+      merged_into_finding_id: provenId,
+    },
+  });
+  await db.execute(sql`
+    UPDATE ${security_findings}
+    SET
+      ${sql.identifier(security_findings.repo_full_name.name)} = ${repoFullName},
+      ${sql.identifier(security_findings.dependabot_html_url.name)} = CASE
+        WHEN ${security_findings.dependabot_html_url} IS NOT NULL
+        THEN 'https://github.com/' || ${repoFullName} || '/security/dependabot/' || ${security_findings.source_id}
+        ELSE NULL
+      END,
+      ${sql.identifier(security_findings.platform_integration_id.name)} = ${platformIntegrationId},
+      ${sql.identifier(security_findings.updated_at.name)} = now()
+    WHERE id = ${provenId}::uuid
+  `);
+}
+
 async function upsertSecurityFinding(
-  db: Pick<WorkerDb, 'execute'>,
+  db: Pick<WorkerDb, 'execute'> & SecurityFindingAuditWriterDb,
   params: {
     finding: ParsedSecurityFinding;
     owner: SecurityReviewOwner;
@@ -1631,11 +1916,18 @@ async function upsertSecurityFinding(
       EXISTS (SELECT 1 FROM adopted) AS "adopted",
       EXISTS (${eligibleInput}) AS "eligible",
       EXISTS (SELECT 1 FROM ${security_findings} WHERE ${legacy} AND ${sameAlert})
+      AS "legacyHolder",
+      EXISTS (SELECT 1 FROM ${security_findings} WHERE ${legacy} AND ${sameAlert})
       AND NOT EXISTS (SELECT 1 FROM ${security_findings} WHERE ${proven} AND ${sameAlert})
       AS "legacyPresent"
   `);
-  const { adopted, eligible, legacyPresent } = z
-    .object({ adopted: z.boolean(), eligible: z.boolean(), legacyPresent: z.boolean() })
+  const { adopted, eligible, legacyPresent, legacyHolder } = z
+    .object({
+      adopted: z.boolean(),
+      eligible: z.boolean(),
+      legacyPresent: z.boolean(),
+      legacyHolder: z.boolean().default(false),
+    })
     .parse(adoption.rows[0]);
   // A repository lost during the fetch fails like the by-ID path below: no success, no freshness.
   if (!eligible) throw new Error('Repository is no longer eligible for this integration');
@@ -1648,6 +1940,15 @@ async function upsertSecurityFinding(
     if (!z.object({ adopted: z.boolean() }).parse(reread.rows[0]).adopted) {
       throw new LegacyFindingMismatchError();
     }
+  }
+  if (legacyHolder && !legacyPresent) {
+    await reconcileRenamedLegacyFinding(db, {
+      finding,
+      owner,
+      platformIntegrationId,
+      repoFullName,
+      repositoryId,
+    });
   }
   const rowKey = proven;
 
@@ -3220,6 +3521,22 @@ async function syncRepo(params: {
     return result;
   }
 
+  if (fetchResult.status === 'permission_denied') {
+    console.warn(`GitHub denied Dependabot alerts access for ${redactedRepoRef(repoFullName)}`, {
+      runId,
+      repo_ref: redactedRepoRef(repoFullName),
+      httpStatus: fetchResult.httpStatus,
+      error_code: 'GITHUB_PERMISSION_DENIED',
+    });
+    result.errors = 1;
+    await recordSecurityAgentRepositorySyncFailure(database, {
+      owner: commandOwner,
+      repoFullName,
+      failureCode: 'GITHUB_PERMISSION_DENIED',
+    });
+    return result;
+  }
+
   if (fetchResult.status === 'budget_exhausted' && fetchResult.alerts.length === 0) {
     console.info('Security sync repo paused for owner budget during alert pagination', {
       runId,
@@ -3362,7 +3679,7 @@ async function syncRepo(params: {
 
       if (upserted.repoFullName !== repoFullName) {
         // The owner needs attention: never report the blocked rename as a successful sync.
-        throw new Error('Renamed repository conflicts with an older finding');
+        throw new FindingRenameConflictError();
       }
       await syncAutoAnalysisQueueForFinding(database, {
         owner,
@@ -3394,6 +3711,11 @@ async function syncRepo(params: {
           }
         );
         continue;
+      }
+      if (error instanceof FindingRenameConflictError) {
+        // A non-retryable legacy conflict must not stall the whole repository on every chunk.
+        processedSourceIds.add(finding.source_id);
+        newlyProcessedCount++;
       }
       result.errors++;
       console.error('Security finding upsert failed', {

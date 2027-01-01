@@ -52,7 +52,12 @@ function parseReportWithoutInvalidDiagnostic(body: unknown) {
     ),
   });
   if (typedOnly.success) {
-    console.warn('Dropping invalid Cloud Agent report diagnostic');
+    console.warn('Dropping invalid Cloud Agent report diagnostic', {
+      cloudAgentSessionId: typedOnly.data.session.cloudAgentSessionId,
+      messageId: typedOnly.data.run.messageId,
+      issueCount: parsed.error.issues.length,
+      validationReasons: [...new Set(parsed.error.issues.map(issue => issue.code))].sort(),
+    });
   }
   return typedOnly;
 }

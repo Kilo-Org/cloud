@@ -9,6 +9,7 @@ import {
   resetUserAuthObservation,
 } from '@kilocode/worker-utils/user-auth-observation';
 import type { MintBinding } from '@kilocode/service-token-client';
+import * as trace from './trace.js';
 import {
   mintControlLogUploadGrant,
   mintSandboxTransferGrant,
@@ -252,6 +253,36 @@ function createEnv(): MockEnv {
 function fetchWorker(request: Request, env: MockEnv): Promise<Response> | Response {
   return worker.fetch(request, env as unknown as Env, {} as ExecutionContext);
 }
+
+describe('server request trace context', () => {
+  it('extracts valid trace headers into the ambient context before handling the request', async () => {
+    const traceparent = `00-${'4'.repeat(32)}-${'5'.repeat(16)}-01`;
+    const tracestate = 'kilo=test';
+    const expected = { traceparent, tracestate, traceId: '4'.repeat(32) };
+    const seen: Array<{ context: unknown; ambient: unknown }> = [];
+    const original = trace.runWithTraceContext;
+    const spy = vi.spyOn(trace, 'runWithTraceContext').mockImplementation((context, fn) => {
+      let ambient: unknown;
+      const result = original(context, () => {
+        ambient = trace.currentTraceContext();
+        return fn();
+      });
+      seen.push({ context, ambient });
+      return result;
+    });
+    try {
+      const response = await fetchWorker(
+        new Request('http://worker.test/health', { headers: { traceparent, tracestate } }),
+        createEnv()
+      );
+      expect(response.status).toBe(200);
+    } finally {
+      spy.mockRestore();
+    }
+
+    expect(seen).toEqual([{ context: expected, ambient: expected }]);
+  });
+});
 
 function signKiloToken(userId = 'usr_1'): string {
   return jwt.sign(

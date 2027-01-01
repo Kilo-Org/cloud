@@ -9,10 +9,12 @@ import {
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
 import { SignJWT, calculateJwkThumbprint, exportJWK, generateKeyPair } from 'jose';
-import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { IdentityStoreError } from '../../src/db/client';
 import type * as DbClient from '../../src/db/client';
 import type * as RevokeStore from '../../src/keys/revoke-store';
 import type * as Prefetch from '../../src/sso-authority/prefetch';
+import type { SsoAuthority } from '../../src/sso-authority/ports';
 import type { UtsConfig } from '../../src/env';
 
 const withIdentityStore = vi.hoisted(() => vi.fn());
@@ -43,6 +45,11 @@ import {
 
 const ACCOUNT = 'staff-account';
 const NOW = Math.floor(Date.now() / 1000);
+const RECOVERY_BINDING = {
+  action: 'recovery_clear' as const,
+  subject: 'oauth/quarantined-1',
+  operation_id: '6f1d3b1a-6a1f-4c54-9d5e-1f2a3b4c5d6e',
+};
 
 const config: UtsConfig = {
   environment: 'production',
@@ -125,6 +132,35 @@ describe('staff admission step-up purpose wiring', () => {
     );
     browserSessionConnectionById.mockResolvedValue({ connection: null, organization: null });
   });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  async function admission(
+    scope: string = UTS_RECOVERY_CLEAR_SCOPE,
+    ssoImpl: SsoAuthority = sso
+  ): Promise<ReturnType<typeof staffAdmission>> {
+    return staffAdmission({
+      config,
+      context,
+      connectionString: 'postgres://identity-store-secret',
+      keys,
+      scope,
+      sso: ssoImpl,
+    });
+  }
+
+  function captureFailureLog() {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    return {
+      entries: () => {
+        expect(errorSpy).toHaveBeenCalledTimes(1);
+        const raw = String(errorSpy.mock.calls[0]?.[0]);
+        return { raw, parsed: JSON.parse(raw) as Record<string, unknown> };
+      },
+    };
+  }
 
   it('enforces step_up_required for revoke-kid and forwards its scope-bound purpose', async () => {
     const sessionId = crypto.randomUUID();
@@ -225,5 +261,188 @@ describe('staff admission step-up purpose wiring', () => {
       required: true,
       expectedPurpose: null,
     });
+  });
+
+  it('logs bounded identity-store failure fields when the store rejects', async () => {
+    const log = captureFailureLog();
+    withIdentityStore.mockRejectedValue(
+      new IdentityStoreError('retryable', {
+        sqlState: '08006',
+        constraint: undefined,
+        table: undefined,
+        systemCode: 'ECONNREFUSED',
+      })
+    );
+    const admit = await admission();
+
+    await expect(
+      admit(
+        `Bearer ${await accessToken(UTS_RECOVERY_CLEAR_SCOPE, crypto.randomUUID(), RECOVERY_BINDING)}`
+      )
+    ).resolves.toEqual({ status: 'unavailable' });
+
+    const { parsed, raw } = log.entries();
+    expect(parsed).toEqual({
+      event: 'uts.staff.admission_failed',
+      scope: UTS_RECOVERY_CLEAR_SCOPE,
+      stage: 'identity_store',
+      error: 'IdentityStoreError',
+      failure: 'retryable',
+      sqlState: '08006',
+      systemCode: 'ECONNREFUSED',
+    });
+    expect(raw).not.toContain('identity-store-secret');
+  });
+
+  it('logs only the error name for a generic rejection without raw messages', async () => {
+    const log = captureFailureLog();
+    const sessionId = crypto.randomUUID();
+    withIdentityStore.mockRejectedValue(
+      new Error(`raw failure postgres://identity-store-secret ${sessionId} ${ACCOUNT}`)
+    );
+    const admit = await admission();
+
+    await expect(
+      admit(`Bearer ${await accessToken(UTS_RECOVERY_CLEAR_SCOPE, sessionId, RECOVERY_BINDING)}`)
+    ).resolves.toEqual({ status: 'unavailable' });
+
+    const { parsed, raw } = log.entries();
+    expect(parsed).toEqual({
+      event: 'uts.staff.admission_failed',
+      scope: UTS_RECOVERY_CLEAR_SCOPE,
+      stage: 'identity_store',
+      error: 'Error',
+    });
+    expect(raw).not.toContain('raw failure');
+    expect(raw).not.toContain('identity-store-secret');
+    expect(raw).not.toContain(sessionId);
+    expect(raw).not.toContain(ACCOUNT);
+  });
+
+  it('logs unknown for a non-Error rejection without raw values', async () => {
+    const log = captureFailureLog();
+    withIdentityStore.mockRejectedValue('raw rejection postgres://identity-store-secret');
+    const admit = await admission();
+
+    await expect(
+      admit(
+        `Bearer ${await accessToken(UTS_RECOVERY_CLEAR_SCOPE, crypto.randomUUID(), RECOVERY_BINDING)}`
+      )
+    ).resolves.toEqual({ status: 'unavailable' });
+
+    const { parsed, raw } = log.entries();
+    expect(parsed).toEqual({
+      event: 'uts.staff.admission_failed',
+      scope: UTS_RECOVERY_CLEAR_SCOPE,
+      stage: 'identity_store',
+      error: 'unknown',
+    });
+    expect(raw).not.toContain('raw rejection');
+    expect(raw).not.toContain('identity-store-secret');
+  });
+
+  it('attributes SSO authority lookup exceptions without leaking connection identifiers', async () => {
+    const log = captureFailureLog();
+    browserSessionConnectionById.mockResolvedValue({
+      connection: 'workos-connection-secret',
+      organization: 'workos-organization-secret',
+    });
+    const admit = await admission(UTS_RECOVERY_CLEAR_SCOPE, async () => {
+      throw new Error('raw sso failure workos-connection-secret workos-organization-secret');
+    });
+
+    await expect(
+      admit(
+        `Bearer ${await accessToken(UTS_RECOVERY_CLEAR_SCOPE, crypto.randomUUID(), RECOVERY_BINDING)}`
+      )
+    ).resolves.toEqual({ status: 'unavailable' });
+
+    const { parsed, raw } = log.entries();
+    expect(parsed).toEqual({
+      event: 'uts.staff.admission_failed',
+      scope: UTS_RECOVERY_CLEAR_SCOPE,
+      stage: 'sso_authority',
+      error: 'Error',
+    });
+    expect(raw).not.toContain('raw sso failure');
+    expect(raw).not.toContain('workos-connection-secret');
+    expect(raw).not.toContain('workos-organization-secret');
+    expect(raw).not.toContain('identity-store-secret');
+  });
+
+  it('logs unavailable SSO authority with the staff-session stage and still reads the session', async () => {
+    const log = captureFailureLog();
+    const sessionId = crypto.randomUUID();
+    browserSessionConnectionById.mockResolvedValue({
+      connection: 'workos-connection-secret',
+      organization: 'workos-organization-secret',
+    });
+    const admit = await admission(UTS_RECOVERY_CLEAR_SCOPE, async () => ({ outcome: 'retry' }));
+
+    // A revoked/missing staff session still resolves invalid while SSO authority is unavailable.
+    readStaffSession.mockResolvedValueOnce(null);
+    await expect(
+      admit(`Bearer ${await accessToken(UTS_RECOVERY_CLEAR_SCOPE, sessionId, RECOVERY_BINDING)}`)
+    ).resolves.toEqual({ status: 'invalid' });
+    expect(readStaffSession).toHaveBeenCalledTimes(1);
+
+    readStaffSession.mockRejectedValueOnce(
+      new IdentityStoreError('retryable', {
+        sqlState: '40001',
+        constraint: undefined,
+        table: undefined,
+        systemCode: undefined,
+      })
+    );
+    await expect(
+      admit(`Bearer ${await accessToken(UTS_RECOVERY_CLEAR_SCOPE, sessionId, RECOVERY_BINDING)}`)
+    ).resolves.toEqual({ status: 'unavailable' });
+
+    const { parsed, raw } = log.entries();
+    expect(parsed).toEqual({
+      event: 'uts.staff.admission_failed',
+      scope: UTS_RECOVERY_CLEAR_SCOPE,
+      stage: 'staff_session',
+      ssoUnavailable: true,
+      error: 'IdentityStoreError',
+      failure: 'retryable',
+      sqlState: '40001',
+    });
+    expect(raw).not.toContain(sessionId);
+    expect(raw).not.toContain(ACCOUNT);
+    expect(raw).not.toContain('workos-connection-secret');
+    expect(raw).not.toContain('identity-store-secret');
+  });
+
+  it('attributes permanent staff-session read failures with bounded SQL fields', async () => {
+    const log = captureFailureLog();
+    readStaffSession.mockRejectedValue(
+      new IdentityStoreError('permanent', {
+        sqlState: '42P01',
+        constraint: 'browser_sessions_pkey',
+        table: 'browser_sessions',
+        systemCode: undefined,
+      })
+    );
+    const admit = await admission();
+
+    await expect(
+      admit(
+        `Bearer ${await accessToken(UTS_RECOVERY_CLEAR_SCOPE, crypto.randomUUID(), RECOVERY_BINDING)}`
+      )
+    ).resolves.toEqual({ status: 'unavailable' });
+
+    const { parsed, raw } = log.entries();
+    expect(parsed).toEqual({
+      event: 'uts.staff.admission_failed',
+      scope: UTS_RECOVERY_CLEAR_SCOPE,
+      stage: 'staff_session',
+      error: 'IdentityStoreError',
+      failure: 'permanent',
+      sqlState: '42P01',
+      constraint: 'browser_sessions_pkey',
+      table: 'browser_sessions',
+    });
+    expect(raw).not.toContain('identity-store-secret');
   });
 });

@@ -1,3 +1,7 @@
+import {
+  NOTIFICATION_PREFERENCE_COLUMNS,
+  NOTIFICATION_PREFERENCE_DEFAULTS,
+} from '@kilocode/notifications';
 import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
@@ -133,6 +137,8 @@ const SpendAlertOutputSchema = z.object({
   // Absent for a caller who may see the scope but not manage its settings: that
   // is the non-retryable state the surface renders as absence.
   enabled: z.boolean().optional(),
+  /** Optional on the wire so older clients keep parsing the additive field. */
+  hasSettings: z.boolean().optional(),
   rules: z.array(SpendAlertRuleOutputSchema).optional(),
   spend: SpendAlertSpendSchema.optional(),
 });
@@ -184,7 +190,7 @@ async function readViewerPushStatus(userId: string): Promise<{
   }>(sql`
     SELECT
       (
-        SELECT ${user_notification_preferences.spend_alerts_enabled}
+        SELECT ${user_notification_preferences[NOTIFICATION_PREFERENCE_COLUMNS.spendAlerts]}
         FROM ${user_notification_preferences}
         WHERE ${user_notification_preferences.user_id} = ${userId}
         LIMIT 1
@@ -197,7 +203,7 @@ async function readViewerPushStatus(userId: string): Promise<{
   `);
   const row = rows[0];
   return {
-    pushCategoryEnabled: row?.categoryEnabled ?? true,
+    pushCategoryEnabled: row?.categoryEnabled ?? NOTIFICATION_PREFERENCE_DEFAULTS.spendAlerts,
     pushChannelBlocked: !row?.hasPushToken,
   };
 }
@@ -225,9 +231,10 @@ async function resolveSpendAlertOrganizationAccess(
 
 function settingsPayload(
   settings: Awaited<ReturnType<typeof readSpendAlertSettings>>
-): Pick<SpendAlertOutput, 'enabled' | 'rules' | 'spend'> {
+): Pick<SpendAlertOutput, 'enabled' | 'hasSettings' | 'rules' | 'spend'> {
   return {
     enabled: settings.enabled,
+    hasSettings: settings.hasSettings,
     rules: settings.rules.map(toWireRule),
     spend: settings.spend,
   };

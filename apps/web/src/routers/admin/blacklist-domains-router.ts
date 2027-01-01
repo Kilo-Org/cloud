@@ -21,15 +21,16 @@ import {
 } from '@kilocode/db/schema';
 import { isGoneOrDeletingBlockedReason } from '@kilocode/db/user-soft-delete';
 import { TRPCError } from '@trpc/server';
-import { sql, count, isNotNull, desc, min, max, eq } from 'drizzle-orm';
+import { sql, asc, count, isNotNull, desc, min, max, eq, inArray } from 'drizzle-orm';
 import * as z from 'zod';
-import { createHash } from 'node:crypto';
 import { addAdminAuditMetadata } from '@kilocode/web-shared/lib/admin/admin-action-audit';
 import { backfillBlockBlacklistedDomainsBatch } from '@/lib/abuse/block-blacklisted-domains';
+import { isBlockableDomain } from '@/lib/abuse/blacklist-domain-input';
 import {
   BLACKLIST_STATS_ROW_LIMIT,
   computeBlacklistStats,
   countUsersByEmailHost,
+  invalidateEmailHostCountsCache,
 } from '@/lib/abuse/blacklist-domain-stats';
 
 const SuspiciousDomainsInputSchema = z
@@ -38,9 +39,27 @@ const SuspiciousDomainsInputSchema = z
   })
   .optional();
 
-const AdminBlacklistDomainsInputSchema = BlacklistDomainsInputSchema.extend({
-  expected_version: z.string().length(64),
-});
+const BlacklistDomainsPageSchema = z
+  .object({
+    search: z.string().refine(search => !search.includes('\0'), 'Invalid search string'),
+    offset: z.number().int().nonnegative(),
+    limit: z.number().int().min(1).max(100),
+  })
+  .optional();
+
+const ExpectedVersionSchema = z.string().length(64);
+const AdminBlacklistDomainsInputSchema = z.union([
+  BlacklistDomainsInputSchema.extend({ expected_version: ExpectedVersionSchema }).strict(),
+  BlacklistDomainsInputSchema.omit({ domains: true })
+    .extend({
+      add: BlacklistDomainsInputSchema.shape.domains,
+      remove: z.array(z.string()),
+      expected_version: ExpectedVersionSchema,
+    })
+    .strict(),
+]);
+
+const DOMAIN_BATCH_SIZE = 1000;
 
 type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
@@ -51,17 +70,78 @@ async function lockBlacklist(tx: Transaction, mode: 'SHARE' | 'EXCLUSIVE') {
   await tx.execute(sql`LOCK TABLE ${blacklisted_domains} IN ${sql.raw(mode)} MODE`);
 }
 
-async function readConfig(tx: Transaction) {
-  const [domains, storedSettings] = await Promise.all([
-    listBlacklistedDomains(tx),
-    readBlacklistDomainsSettings(tx),
-  ]);
-  const settings = storedSettings ?? DEFAULT_BLACKLIST_DOMAINS_SETTINGS;
-  return {
-    domains,
-    settings,
-    version: createHash('sha256').update(JSON.stringify({ domains, settings })).digest('hex'),
-  };
+async function readConfig(tx: Transaction, domainMatches = sql`true`) {
+  const settings = (await readBlacklistDomainsSettings(tx)) ?? DEFAULT_BLACKLIST_DOMAINS_SETTINGS;
+  const domain = blacklisted_domains.domain;
+  const [summary] = await tx
+    .select({
+      totalCount: count(),
+      matchCount: sql<number>`count(*) FILTER (WHERE ${domainMatches})`.mapWith(Number),
+      // Preserve the existing SHA-256 of compact JSON without moving all domains out of Postgres.
+      version: sql<string>`encode(sha256(convert_to(
+        '{"domains":[' || coalesce(string_agg(to_json(${domain})::text, ',' ORDER BY ${domain}), '')
+        || '],"settings":' || ${JSON.stringify(settings)}::text || '}', 'UTF8'
+      )), 'hex')`,
+    })
+    .from(blacklisted_domains);
+  return { ...summary, settings };
+}
+
+function normalizeDomains(domains: string[]) {
+  return [...new Set(domains.map(domain => domain.toLowerCase().trim()).filter(Boolean))];
+}
+
+function normalizeDomainChanges(input: z.output<typeof AdminBlacklistDomainsInputSchema>) {
+  if ('domains' in input) return { add: normalizeDomains(input.domains), remove: undefined };
+
+  const add = normalizeDomains(input.add);
+  if (!add.every(isBlockableDomain)) {
+    throw new TRPCError({
+      code: 'BAD_REQUEST',
+      message: 'Enter full email domains, such as example.com.',
+    });
+  }
+  const remove = [...new Set(input.remove)];
+  const removals = new Set(remove);
+  if (add.some(domain => removals.has(domain))) {
+    throw new TRPCError({ code: 'BAD_REQUEST', message: 'A domain cannot be added and removed.' });
+  }
+  return { add, remove };
+}
+
+async function updateDomains(tx: Transaction, add: string[], remove: string[] | undefined) {
+  const deadline = Date.now() + 120_000;
+  let removedCount = 0;
+  if (remove === undefined) {
+    const result = await tx.delete(blacklisted_domains).where(sql`NOT EXISTS (
+      SELECT 1 FROM unnest(${sql.param(add)}::text[]) AS replacement(domain)
+      WHERE replacement.domain = ${blacklisted_domains.domain}
+    )`);
+    removedCount = result.rowCount ?? 0;
+  } else {
+    for (let offset = 0; offset < remove.length; offset += DOMAIN_BATCH_SIZE) {
+      if (Date.now() > deadline) throw new Error('Blacklist save timed out');
+      // Remove the exact keys selected from a page, including legacy unnormalized entries.
+      const result = await tx
+        .delete(blacklisted_domains)
+        .where(
+          inArray(blacklisted_domains.domain, remove.slice(offset, offset + DOMAIN_BATCH_SIZE))
+        );
+      removedCount += result.rowCount ?? 0;
+    }
+  }
+
+  const addedDomains: string[] = [];
+  for (let offset = 0; offset < add.length; offset += DOMAIN_BATCH_SIZE) {
+    if (Date.now() > deadline) throw new Error('Blacklist save timed out');
+    const rows = await tx
+      .insert(blacklisted_domains)
+      .values(add.slice(offset, offset + DOMAIN_BATCH_SIZE).map(domain => ({ domain })))
+      .onConflictDoNothing({ target: blacklisted_domains.domain })
+      .returning({ domain: blacklisted_domains.domain });
+    for (const { domain } of rows) addedDomains.push(domain);
+  }
+  return { addedDomains, removedCount };
 }
 
 // Preserve expiring values, including a cache installed concurrently with the save.
@@ -82,14 +162,29 @@ async function cleanupLegacySettings() {
 }
 
 export const adminBlacklistDomainsRouter = createTRPCRouter({
-  get: adminProcedure.query(() =>
+  get: adminProcedure.input(BlacklistDomainsPageSchema).query(({ input }) =>
     db.transaction(async tx => {
       await lockBlacklist(tx, 'SHARE');
-      const { domains, settings, version } = await readConfig(tx);
+      const domain = blacklisted_domains.domain;
+      const domainMatches = input?.search
+        ? sql`strpos(lower(${domain}), lower(${input.search})) > 0`
+        : undefined;
+      const { settings, ...summary } = await readConfig(tx, domainMatches);
+      const domains = input
+        ? (
+            await tx
+              .select({ domain })
+              .from(blacklisted_domains)
+              .where(domainMatches)
+              .orderBy(asc(domain))
+              .limit(input.limit)
+              .offset(input.offset)
+          ).map(row => row.domain)
+        : await listBlacklistedDomains(tx);
       return {
         ...settings,
+        ...summary,
         domains,
-        version,
         // The editor always shows an editable list: the stored one, or the effective fallback
         // (env or built-in) before an admin first saves one. Normalizing it here keeps a legacy
         // entry such as `asia.` showing the bare label that enforcement already compares.
@@ -104,9 +199,7 @@ export const adminBlacklistDomainsRouter = createTRPCRouter({
     .meta({ adminAudit: { kind: 'declarative', action: 'blacklist_domains.set' } })
     .input(AdminBlacklistDomainsInputSchema)
     .mutation(async ({ input, ctx }) => {
-      const normalizedDomains = [
-        ...new Set(input.domains.map(d => d.toLowerCase().trim()).filter(Boolean)),
-      ];
+      const { add, remove } = normalizeDomainChanges(input);
 
       let saved;
       try {
@@ -126,15 +219,18 @@ export const adminBlacklistDomainsRouter = createTRPCRouter({
               message: 'Blacklist editor account is deleted or being deleted.',
             });
           }
+          // Only contend with account deletions that actually scrub this settings row.
+          await tx
+            .select({ id: blacklisted_domains_settings.id })
+            .from(blacklisted_domains_settings)
+            .for('update');
           const previous = await readConfig(tx);
           if (previous.version !== input.expected_version) {
             throw new TRPCError({
               code: 'CONFLICT',
-              message: 'Blacklist changed. Reload the complete list before saving.',
+              message: 'Blacklist changed. Reload the list before saving.',
             });
           }
-          const previousDomains = new Set(previous.domains);
-          const addedDomains = normalizedDomains.filter(domain => !previousDomains.has(domain));
           const settings = {
             blocked_signup_tlds: normalizeSignupTlds(
               input.blocked_tlds ?? previous.settings.blocked_signup_tlds ?? envFallbackSignupTlds
@@ -143,19 +239,17 @@ export const adminBlacklistDomainsRouter = createTRPCRouter({
             updated_by: ctx.user.id,
             updated_by_email: ctx.user.google_user_email,
           } satisfies BlacklistDomainsSettings;
-          const deadline = Date.now() + 120_000;
-          await tx.delete(blacklisted_domains);
-          for (let offset = 0; offset < normalizedDomains.length; offset += 1000) {
-            if (Date.now() > deadline) throw new Error('Blacklist save timed out');
-            await tx
-              .insert(blacklisted_domains)
-              .values(normalizedDomains.slice(offset, offset + 1000).map(domain => ({ domain })));
-          }
+          const { addedDomains, removedCount } = await updateDomains(tx, add, remove);
           await tx
             .insert(blacklisted_domains_settings)
             .values(settings)
             .onConflictDoUpdate({ target: blacklisted_domains_settings.id, set: settings });
-          return { settings, addedDomains };
+          return {
+            settings,
+            addedDomains,
+            removedCount,
+            totalCount: previous.totalCount + addedDomains.length - removedCount,
+          };
         });
       } catch (error) {
         if (
@@ -171,8 +265,9 @@ export const adminBlacklistDomainsRouter = createTRPCRouter({
           cause: error,
         });
       }
-      const { settings, addedDomains } = saved;
+      const { settings, addedDomains, removedCount, totalCount } = saved;
       clearEmailBlacklistCache();
+      invalidateEmailHostCountsCache();
       // Cleanup is best effort and cannot be atomic with the Postgres commit.
       await cleanupLegacySettings();
 
@@ -201,12 +296,19 @@ export const adminBlacklistDomainsRouter = createTRPCRouter({
       }
 
       addAdminAuditMetadata({
-        domainCount: normalizedDomains.length,
+        domainCount: totalCount,
         addedDomainCount: addedDomains.length,
+        removedDomainCount: removedCount,
         backfillBlocked: backfill.blocked,
       });
 
-      return { ...settings, domains: normalizedDomains, backfill };
+      return {
+        ...settings,
+        domains: remove === undefined ? add : [],
+        addedCount: addedDomains.length,
+        removedCount,
+        backfill,
+      };
     }),
 
   stats: adminProcedure.query(async () => {

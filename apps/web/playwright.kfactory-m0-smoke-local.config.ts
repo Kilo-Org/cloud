@@ -10,6 +10,7 @@ import {
   kfactoryViewerTokenPath,
   requiredPostgresUrl,
 } from './tests/kfactory-viewer/env';
+import { fakeUtsAppEnv } from './tests/uts/client-key';
 
 const e2eEnvKeys = new Set<string>();
 
@@ -62,6 +63,7 @@ const reportDir =
 
 export default defineConfig({
   testDir: './tests/kfactory-m0-smoke',
+  globalSetup: './tests/uts/global-setup.ts',
   testMatch: /local\.spec\.ts/,
   outputDir: `${reportDir}/playwright-artifacts`,
   fullyParallel: false,
@@ -89,9 +91,7 @@ export default defineConfig({
       APP_URL_OVERRIDE: baseUrl,
       NEXTAUTH_URL: baseUrl,
       PORT: String(port),
-      VERCEL_ENV: '',
-      VERCEL_TARGET_ENV: '',
-      VERCEL: '',
+      ...fakeUtsAppEnv(),
       LOCAL_EMAIL_OUTBOX_IN_AUTOMATED_TEST: '1',
       LOCAL_EMAIL_OPEN_BROWSER: 'false',
       ...modeFactoryEnv,

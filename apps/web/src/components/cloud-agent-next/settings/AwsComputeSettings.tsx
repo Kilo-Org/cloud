@@ -33,6 +33,10 @@ import { AwsConnectStep } from './AwsConnectStep';
 import { AwsLaunchStep } from './AwsLaunchStep';
 import { AwsSignInStep } from './AwsSignInStep';
 import {
+  getCachedAwsLaunchInstructions,
+  setCachedAwsLaunchInstructions,
+} from './aws-launch-instructions-cache';
+import {
   canContinueToLaunch,
   draftStep,
   isRetryableCheckFailure,
@@ -44,7 +48,13 @@ import {
 
 /** Kilo checks a launched stack this often, for this long, before it asks the user to check again. */
 const POLL_INTERVAL_MS = 15_000;
+const MAX_RETRY_BACKOFF_MS = 120_000;
 const POLL_WINDOW_MS = 20 * 60_000;
+
+function documentIsHidden(): boolean {
+  if (typeof document === 'undefined') return false;
+  return document.hidden === true || document.visibilityState === 'hidden';
+}
 
 /** The check window: a deadline while Kilo polls, `expired` once it ends, `null` before it opens. */
 type CheckWindow = number | 'expired' | null;
@@ -56,23 +66,47 @@ const SETUP_STEPS: { step: AwsSetupStep; label: string }[] = [
   { step: 4, label: '4. Connect' },
 ];
 
-export function AwsComputeSettings({ organizationId }: { organizationId?: string }) {
-  return <AwsComputeForm key={organizationId ?? 'personal'} organizationId={organizationId} />;
+export function AwsComputeSettings({
+  organizationId,
+  currentUserId,
+}: {
+  organizationId?: string;
+  currentUserId?: string;
+}) {
+  return (
+    <AwsComputeForm
+      key={JSON.stringify([currentUserId ?? null, organizationId ?? null])}
+      organizationId={organizationId}
+      currentUserId={currentUserId}
+    />
+  );
 }
 
-function AwsComputeForm({ organizationId }: { organizationId?: string }) {
+function AwsComputeForm({
+  organizationId,
+  currentUserId,
+}: {
+  organizationId?: string;
+  currentUserId?: string;
+}) {
   const id = useId();
   const [accountId, setAccountId] = useState('');
   const [accountTouched, setAccountTouched] = useState(false);
   const [signInMode, setSignInMode] = useState<AwsSignInMode | null>(null);
   const [signInSubmitted, setSignInSubmitted] = useState(false);
-  const [step, setStep] = useState<AwsSetupStep | null>(null);
+  const [stepSelection, setStepSelection] = useState<{
+    step: AwsSetupStep;
+    generation: string;
+  } | null>(null);
   const [discardOpen, setDiscardOpen] = useState(false);
   const [disconnectOpen, setDisconnectOpen] = useState(false);
+  const queryClient = useQueryClient();
   const data = useAwsComputeData(organizationId);
   const status = data.status.data;
   const draft = status?.state === 'pending' ? status : null;
   const pending = draft !== null;
+  const draftGeneration = draft?.generation ?? null;
+  const step = stepSelection?.generation === draftGeneration ? stepSelection.step : null;
   // A background poll of a pending draft must not disable the setup controls every 15 seconds.
   const busy =
     data.prepare.isPending ||
@@ -96,23 +130,33 @@ function AwsComputeForm({ organizationId }: { organizationId?: string }) {
   const validateError = data.validate.error;
   const validAccount = /^\d{12}$/.test(accountId.trim());
   const accountError = accountTouched && !validAccount ? 'Enter a 12-digit AWS account ID.' : null;
-  const candidate = data.instructions.data;
+  const liveInstructions = data.instructions.data;
+  const cachedInstructions =
+    draftGeneration !== null
+      ? getCachedAwsLaunchInstructions(queryClient, organizationId, draftGeneration)
+      : null;
+  const candidate = liveInstructions ?? cachedInstructions;
   const launch =
-    status?.state === 'pending' &&
-    candidate?.stackName === status.stackName &&
-    candidate.accountId === status.accountId
-      ? candidate
+    draft !== null && candidate
+      ? candidate.stackName === draft.stackName && candidate.accountId === draft.accountId
+        ? candidate
+        : undefined
       : undefined;
-  const [portal, setPortal] = useAwsAccessPortal();
+  const [portal, setPortal] = useAwsAccessPortal({ currentUserId, organizationId });
   const portalLaunchUrl = portalLaunchUrlFor({ mode: signInMode, portal, launch });
 
   // Poll a pending draft until its stack completes. The check window opens when the user launches
   // the stack or opens Connect, so time spent on sign-in never spends it. A check that cannot pass
   // stops polling on Connect, where its message and retry live; earlier steps retry quietly.
   const [checkWindow, setCheckWindow] = useState<CheckWindow>(null);
+  const [retryableFailureCount, setRetryableFailureCount] = useState(0);
+  const failureObservedRef = useRef(false);
+  const [documentHidden, setDocumentHidden] = useState(() => documentIsHidden());
   /** Launch and retry both clear the last result and start a fresh 20-minute window. */
   const checkAgain = () => {
     data.validate.reset();
+    failureObservedRef.current = false;
+    setRetryableFailureCount(0);
     setCheckWindow(Date.now() + POLL_WINDOW_MS);
   };
   const validateMutate = data.validate.mutate;
@@ -122,21 +166,46 @@ function AwsComputeForm({ organizationId }: { organizationId?: string }) {
   // Kilo's own setup outage is worth another poll; every other failure needs the customer to act.
   const retryableFailure = validateFailed && isRetryableCheckFailure(data.validate.error);
   const checkFailed = validateFailed && !retryableFailure;
-  // Keep the launch link ready, so Launch stack never needs an extra click.
+  const draftAccountId = draft?.accountId;
+  const draftStackName = draft?.stackName;
+  useEffect(() => {
+    if (
+      draftGeneration === null ||
+      draftAccountId === undefined ||
+      draftStackName === undefined ||
+      !liveInstructions
+    ) {
+      return;
+    }
+    if (
+      liveInstructions.accountId !== draftAccountId ||
+      liveInstructions.stackName !== draftStackName
+    ) {
+      return;
+    }
+    setCachedAwsLaunchInstructions(queryClient, organizationId, draftGeneration, liveInstructions);
+  }, [
+    queryClient,
+    organizationId,
+    draftGeneration,
+    draftAccountId,
+    draftStackName,
+    liveInstructions,
+  ]);
+  // Keep the launch link ready, so Launch stack never needs an extra click. A cached link for the
+  // same draft generation is reused after a panel remount without another instructions request.
   const instructionsMutate = data.instructions.mutate;
   const instructionsBlocked = data.instructions.isPending || data.instructions.isError;
-  const needsLaunchLink = data.instructions.data === undefined;
+  const needsLaunchLink = candidate == null;
   useEffect(() => {
     if (discardPending || !pending || !enrolled || !needsLaunchLink || instructionsBlocked) return;
     instructionsMutate();
   }, [discardPending, pending, enrolled, needsLaunchLink, instructionsBlocked, instructionsMutate]);
   const waitingReason = data.validate.data?.state === 'waiting' ? data.validate.data.reason : null;
-  const draftGeneration = draft?.generation ?? null;
   const validateSubmittedAt = data.validate.submittedAt;
   // The step-selection hint lives in a module-level WeakMap keyed by QueryClient, so query eviction
   // does not remove it and a remount of the Compute panel keeps Connect open while a poll is
   // pending. A submission from an earlier draft is never used.
-  const queryClient = useQueryClient();
   const draftHint = getAwsDraftStepHint(queryClient, organizationId, draftGeneration);
   const otherDraftHint = hasOtherDraftStepHint(queryClient, organizationId, draftGeneration);
   const draftChecksStarted = draftHint?.checksStarted === true;
@@ -164,6 +233,34 @@ function AwsComputeForm({ organizationId }: { organizationId?: string }) {
     queryClient,
     checkWindow,
   ]);
+
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const onVisibilityChange = () => setDocumentHidden(documentIsHidden());
+    setDocumentHidden(documentIsHidden());
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => document.removeEventListener('visibilitychange', onVisibilityChange);
+  }, []);
+  // A fresh check window or draft generation starts a fresh retry-backoff streak.
+  useEffect(() => {
+    failureObservedRef.current = false;
+    setRetryableFailureCount(0);
+  }, [draftGeneration, checkWindow]);
+  const validateSuccess = data.validate.isSuccess;
+  useEffect(() => {
+    if (retryableFailure) {
+      if (!failureObservedRef.current) {
+        failureObservedRef.current = true;
+        setRetryableFailureCount(count => count + 1);
+      }
+      return;
+    }
+    failureObservedRef.current = false;
+    if (validateSuccess) setRetryableFailureCount(0);
+  }, [retryableFailure, validateSuccess]);
+  const retryBackoffMs = retryableFailure
+    ? Math.min(POLL_INTERVAL_MS * 2 ** Math.max(0, retryableFailureCount - 1), MAX_RETRY_BACKOFF_MS)
+    : POLL_INTERVAL_MS;
 
   const pollExpired = checkWindow === 'expired';
 
@@ -195,12 +292,16 @@ function AwsComputeForm({ organizationId }: { organizationId?: string }) {
   }, [pending]);
   useEffect(() => {
     if (discardPending || !pending || !enrolled || typeof checkWindow !== 'number') return;
-    if (validatePending || checkFailed) return;
+    if (documentHidden || validatePending || checkFailed) return;
     const deadline = checkWindow;
     const remaining = Math.max(0, deadline - Date.now());
     const timer = setTimeout(
-      () => (Date.now() >= deadline ? setCheckWindow('expired') : validateMutate()),
-      validateIdle ? 0 : Math.min(POLL_INTERVAL_MS, remaining)
+      () => {
+        if (documentIsHidden()) return;
+        if (Date.now() >= deadline) setCheckWindow('expired');
+        else validateMutate();
+      },
+      validateIdle ? 0 : Math.min(retryBackoffMs, remaining)
     );
     return () => clearTimeout(timer);
   }, [
@@ -213,13 +314,15 @@ function AwsComputeForm({ organizationId }: { organizationId?: string }) {
     validatePending,
     validateSubmittedAt,
     validateMutate,
+    documentHidden,
+    retryBackoffMs,
   ]);
 
   function selectStep(next: AwsSetupStep) {
-    if (!pending) return;
+    if (draftGeneration === null) return;
     const target = stepAfterNavigation(next, { mode: signInMode, portal });
     if (next === 3 && target === 2) setSignInSubmitted(true);
-    setStep(target);
+    setStepSelection({ step: target, generation: draftGeneration });
   }
 
   async function prepare(event: FormEvent) {
@@ -229,7 +332,6 @@ function AwsComputeForm({ organizationId }: { organizationId?: string }) {
     try {
       // The pending draft fetches its launch link by itself.
       await data.prepare.mutateAsync(accountId.trim());
-      setStep(2);
     } catch {
       /* The mutation displays the fixed server error. */
     }
@@ -238,16 +340,11 @@ function AwsComputeForm({ organizationId }: { organizationId?: string }) {
   function continueToLaunch() {
     setSignInSubmitted(true);
     if (!canContinueToLaunch({ mode: signInMode, portal })) return;
-    setStep(3);
+    selectStep(3);
   }
 
-  function launchStack() {
-    setStep(4);
-    checkAgain();
-  }
-
-  function retryCheck() {
-    setStep(4);
+  function enterConnect() {
+    selectStep(4);
     checkAgain();
   }
 
@@ -404,8 +501,8 @@ function AwsComputeForm({ organizationId }: { organizationId?: string }) {
                     instructionsFailed={data.instructions.isError}
                     instructionsPending={data.instructions.isPending}
                     busy={busy}
-                    onLaunch={launchStack}
-                    onCreatedStack={launchStack}
+                    onLaunch={enterConnect}
+                    onCreatedStack={enterConnect}
                     onRetry={() => data.instructions.mutate()}
                   />
                 )}
@@ -418,7 +515,7 @@ function AwsComputeForm({ organizationId }: { organizationId?: string }) {
                     pollExpired={pollExpired}
                     errorMessage={validateError?.message}
                     busy={busy}
-                    onCheckAgain={retryCheck}
+                    onCheckAgain={enterConnect}
                     onReopenLaunch={() => selectStep(3)}
                     onDiscard={() => setDiscardOpen(true)}
                   />

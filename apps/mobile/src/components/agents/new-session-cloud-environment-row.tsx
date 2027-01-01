@@ -12,7 +12,7 @@ import {
   LINE_ACTION_HIT_SLOP,
 } from '@/lib/a11y/tap-target';
 import {
-  buildSummaryLabel,
+  buildStatusLabel,
   type EnvironmentBuildStatusRow,
 } from '@/lib/cloud-environments/environment-build-copy';
 import { type EnvironmentSelection } from '@/lib/cloud-environments/environment-selection';
@@ -54,10 +54,7 @@ function selectedBuildDetail({
   if (isError) {
     return t('agentChat.environment.couldNotLoadEnvironments');
   }
-  if (buildStatusFailed) {
-    return t('agentChat.environment.couldNotLoadBuild');
-  }
-  return buildSummaryLabel(buildStatus, t);
+  return buildStatusLabel(buildStatus, buildStatusFailed, t);
 }
 
 /**

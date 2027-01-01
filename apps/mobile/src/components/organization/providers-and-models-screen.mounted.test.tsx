@@ -58,7 +58,20 @@ const h = vi.hoisted(() => ({
     isFetching: false,
   },
   providerDetails: {
-    data: { providers: [] } as unknown,
+    data: {
+      providers: [
+        {
+          slug: 'anthropic',
+          displayName: 'Anthropic',
+          headquarters: 'US',
+          byokOnly: false,
+          noTraining: true,
+          zdr: true,
+          safetyRetention: false,
+          models: [],
+        },
+      ],
+    } as unknown,
     isPending: false,
     isError: false,
     isFetching: false,
@@ -99,8 +112,8 @@ vi.mock('@/lib/hooks/use-org-settings-queries', () => ({
   useOrgAvailableModels: () => ({ ...h.models, refetch: h.refetch }),
   useOrgGatewaySettings: () => ({ ...h.gateway, refetch: h.refetch }),
   useOrgModelCatalog: () => ({ ...h.catalog, refetch: h.refetch }),
-  useProviderDetails: () => ({ ...h.providerDetails, refetch: providerDetailsRefetch }),
   useProviderDisplayNames: () => ({ ...h.providerNames, refetch: h.refetch }),
+  useModelProviderDetails: () => ({ ...h.providerDetails, refetch: providerDetailsRefetch }),
 }));
 vi.mock('@/lib/hooks/use-organization-queries', () => ({
   useOrgBoundary: () => h.boundary,
@@ -155,7 +168,20 @@ beforeEach(() => {
   h.providerNames.isPending = false;
   h.providerNames.isError = false;
   h.providerNames.isFetching = false;
-  h.providerDetails.data = { providers: [] };
+  h.providerDetails.data = {
+    providers: [
+      {
+        slug: 'anthropic',
+        displayName: 'Anthropic',
+        headquarters: 'US',
+        byokOnly: false,
+        noTraining: true,
+        zdr: true,
+        safetyRetention: false,
+        models: [],
+      },
+    ],
+  };
   h.providerDetails.isPending = false;
   h.providerDetails.isError = false;
   h.providerDetails.isFetching = false;
@@ -220,38 +246,50 @@ describe('OrganizationProvidersAndModelsScreen query guards', () => {
     expect(root.findAllByType('Skeleton' as never).length).toBeGreaterThan(0);
   });
 
-  it('renders the form without waiting for provider details and forwards their state', () => {
-    const details = { providers: [{ slug: 'anthropic', displayName: 'Anthropic' }] };
-    h.providerDetails = {
-      data: undefined,
-      isPending: true,
-      isError: false,
-      isFetching: true,
-    };
-    let root = mount();
-    let form = root.findByType('ModelAccessForm' as never);
-    expect(form.props).toMatchObject({
-      providerDetails: undefined,
-      providerDetailsIsPending: true,
-      providerDetailsIsError: false,
-      providerDetailsIsFetching: true,
+  it('does not block first paint while provider policy details load', () => {
+    h.providerDetails.data = undefined;
+    h.providerDetails.isPending = true;
+    h.providerDetails.isFetching = true;
+    const root = mount();
+
+    const form = root.findByType('ModelAccessForm' as never);
+    expect(form.props.providerDetails).toEqual({ status: 'loading' });
+    expect(form.props.providerDetailsIsFetching).toBe(true);
+  });
+
+  it('propagates provider detail failure and keeps it through a retry after failure', () => {
+    h.providerDetails.data = undefined;
+    h.providerDetails.isPending = false;
+    h.providerDetails.isError = true;
+    h.providerDetails.isFetching = false;
+    const root = mount();
+    expect(root.findByType('ModelAccessForm' as never).props.providerDetails).toEqual({
+      status: 'error',
     });
 
-    h.providerDetails = {
-      data: details,
-      isPending: false,
-      isError: false,
-      isFetching: false,
-    };
+    h.providerDetails.isPending = true;
+    h.providerDetails.isError = false;
+    h.providerDetails.isFetching = true;
     act(() => {
       renderer?.update(createElement(OrganizationProvidersAndModelsScreen));
     });
     if (!renderer) {
       throw new Error('Missing screen renderer');
     }
-    root = renderer.root;
-    form = root.findByType('ModelAccessForm' as never);
-    expect(form.props.providerDetails).toEqual(details);
+    const form = renderer.root.findByType('ModelAccessForm' as never);
+    expect(form.props.providerDetails).toEqual({ status: 'error' });
+    expect(form.props.providerDetailsIsFetching).toBe(true);
+  });
+
+  it('propagates ready provider policy details to the form', () => {
+    const root = mount();
+
+    const form = root.findByType('ModelAccessForm' as never);
+    expect(form.props.providerDetails).toEqual({
+      status: 'ready',
+      providers: (h.providerDetails.data as { providers: unknown }).providers,
+    });
+    expect(form.props.providerDetailsIsFetching).toBe(false);
   });
 
   it('retries provider details with the screen-level retry', () => {

@@ -13,6 +13,7 @@ import {
 import { SANDBOX_V1_SCOPE_VALUES } from '@kilocode/uts-contracts';
 import {
   CloudAgentMessageResultStatusSchema,
+  egressModeSchema,
   MAX_GIT_BRANCH_LENGTH,
 } from '@kilocode/session-ingest-contracts';
 import {
@@ -98,7 +99,7 @@ export const sandboxPreflightSchema = z.strictObject({
 export const patchSandboxSchema = z
   .strictObject({
     label: z.string().min(1).max(200).nullable().optional(),
-    egressMode: z.enum(['allowlist', 'unrestricted']).optional(),
+    egressMode: egressModeSchema.optional(),
     egressAllowlist: z.array(z.string().min(1).max(512)).max(100).optional(),
   })
   .describe('Update the sandbox label');

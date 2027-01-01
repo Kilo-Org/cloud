@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
 
 import { load } from 'js-yaml';
@@ -16,6 +18,7 @@ import {
   JOB_EXCLUSIONS,
   MOBILE_IDENTITIES,
   MOBILE_JOB_EXCLUSIONS,
+  MOBILE_SHARDS,
   SPECIAL_SUITES,
   duplicateOwnershipProblems,
   expandWorkspaceRows,
@@ -48,17 +51,64 @@ test('deploy gate mode rejects an invalid value', () => {
   assert.throws(() => resolveDeployGateMode('enabled'), /CI_DEPLOY_GATE="enabled" is invalid/);
 });
 
-test('deploy gate mode rejects enforce as unimplemented permission', () => {
-  assert.throws(() => resolveDeployGateMode('enforce'), /grants no permission/);
+test('deploy gate mode accepts enforce and hold', () => {
+  assert.equal(resolveDeployGateMode('enforce'), 'enforce');
+  assert.equal(resolveDeployGateMode('hold'), 'hold');
 });
 
-test('deploy gate mode rejects hold as unimplemented permission', () => {
-  assert.throws(() => resolveDeployGateMode('hold'), /grants no permission/);
+test('only the enforcing gate can request the full mode', () => {
+  const run = env => runFullInventory({ env, stdout: { write() {} }, workspaceRows: fakeRows });
+  for (const mode of ['off', 'shadow', 'hold']) {
+    assert.throws(
+      () => run({ CI_DEPLOY_GATE: mode, FORCE_FULL: 'true' }),
+      /requires CI_DEPLOY_GATE=enforce/
+    );
+  }
+  assert.throws(
+    () => run({ CI_DEPLOY_GATE: 'enforce', FORCE_FULL: 'true' }),
+    /differs from the full inventory/,
+    'a selection that was never published is drift'
+  );
+  assert.ok(run({ CI_DEPLOY_GATE: 'enforce', FORCE_FULL: 'false' }), 'other runs only record');
 });
 
 test('deploy gate parser treats OFF as off and rejects SHADOW', () => {
   assert.equal(resolveDeployGateMode('OFF'), 'off');
   assert.throws(() => resolveDeployGateMode('SHADOW'), /is invalid/);
+});
+
+test('deploy gate parser rejects an untrimmed value the workflow would not match', () => {
+  assert.throws(() => resolveDeployGateMode(' enforce '), /is invalid/);
+  assert.throws(() => resolveDeployGateMode('shadow '), /is invalid/);
+});
+
+test('the summary names the firewall check only when it is not configured', () => {
+  const root = mkdtempSync(join(tmpdir(), 'full-inventory-summary-'));
+  try {
+    for (const [configured, expected] of [
+      [
+        'false',
+        /^Firewall check not configured: vercel-firewall-rules must be skipped in this run\.\n$/,
+      ],
+      ['true', /^$/],
+      [undefined, /^$/],
+    ]) {
+      const summary = join(root, `summary-${configured}`);
+      writeFileSync(summary, '');
+      runFullInventory({
+        env: {
+          CI_DEPLOY_GATE: 'enforce',
+          FIREWALL_CONFIGURED: configured,
+          GITHUB_STEP_SUMMARY: summary,
+        },
+        stdout: { write() {} },
+        workspaceRows: fakeRows,
+      });
+      assert.match(readFileSync(summary, 'utf8'), expected, String(configured));
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test('off produces no record', () => {
@@ -77,12 +127,17 @@ test('full inventory covers every family with the real base preserved', () => {
   const inventory = fullInventory({ base, baseValid: true, workspaceRows: fakeRows });
   assert.equal(inventory.base, base);
   assert.equal(inventory.baseValid, true);
-  assert.equal(inventory.families.web.length, 36);
+  assert.equal(inventory.families.web.length, 72);
   assert.deepEqual(inventory.families['cloud-agent'], [...CLOUD_AGENT_FULL_PARTS]);
   assert.equal(inventory.cloudAgentLogical, 69);
   assert.equal(inventory.cloudAgentPhysical, CLOUD_AGENT_FULL_ROWS.length);
   assert.deepEqual(inventory.families.db, DB_SUITES);
-  assert.deepEqual(inventory.families.scripts, ['test-scripts-1/2', 'test-scripts-2/2']);
+  assert.deepEqual(inventory.families.scripts, [
+    'test-scripts-1/4',
+    'test-scripts-2/4',
+    'test-scripts-3/4',
+    'test-scripts-4/4',
+  ]);
   assert.deepEqual(inventory.families.filters.sort(), Object.keys(loadFilters()).sort());
   const groups = selectGroups({ full_checks: ['lint', 'typecheck'], dirs: [], packages: [] });
   assert.deepEqual(inventory.families.typecheck, groups.typecheck_groups);
@@ -91,7 +146,20 @@ test('full inventory covers every family with the real base preserved', () => {
   assert.ok(inventory.families.workspaces.includes('cloudflare-sts#mint'));
   assert.ok(inventory.families.workspaces.includes('cloudflare-uts#repo-script'));
   assert.ok(inventory.families.dedicated.includes('webhook-execution-callbacks'));
-  for (const leg of ['ci-wiring (1/4)', 'ci-wiring (2/4)', 'ci-wiring (3/4)', 'ci-wiring (4/4)']) {
+  for (const leg of [
+    'ci-wiring (1/12)',
+    'ci-wiring (2/12)',
+    'ci-wiring (3/12)',
+    'ci-wiring (4/12)',
+    'ci-wiring (5/12)',
+    'ci-wiring (6/12)',
+    'ci-wiring (7/12)',
+    'ci-wiring (8/12)',
+    'ci-wiring (9/12)',
+    'ci-wiring (10/12)',
+    'ci-wiring (11/12)',
+    'ci-wiring (12/12)',
+  ]) {
     assert.ok(inventory.families.dedicated.includes(leg), leg);
   }
   assert.ok(!inventory.families.dedicated.includes('ci-wiring'));
@@ -104,11 +172,12 @@ test('full inventory covers every family with the real base preserved', () => {
   );
 });
 
-test('full verdict rejects a mobile run that omits shard six', () => {
+test('full verdict rejects a mobile run that omits the last shard', () => {
+  const last = `mobile-test-${MOBILE_SHARDS.length}/${MOBILE_SHARDS.length}`;
   const inventory = fullInventory({ workspaceRows: fakeRows });
-  inventory.families.mobile = inventory.families.mobile.filter(id => id !== 'mobile-test-6/6');
-  assert.ok(inventory.families.mobile.includes('mobile-test-1/6'));
-  assert.ok(missingObligations(inventory).includes('mobile:mobile-test-6/6'));
+  inventory.families.mobile = inventory.families.mobile.filter(id => id !== last);
+  assert.ok(inventory.families.mobile.includes(`mobile-test-1/${MOBILE_SHARDS.length}`));
+  assert.ok(missingObligations(inventory).includes(`mobile:${last}`));
 });
 
 test('extension units have one owner in the full inventory', () => {
@@ -237,9 +306,9 @@ test('the ci-wiring rule names the matrix legs and the step that runs the suites
 test('validator requires every ci-wiring leg', () => {
   const inventory = fullInventory({ workspaceRows: fakeRows });
   inventory.families.dedicated = inventory.families.dedicated.filter(
-    check => check !== 'ci-wiring (4/4)'
+    check => check !== 'ci-wiring (12/12)'
   );
-  assert.ok(missingObligations(inventory).includes('dedicated:ci-wiring (4/4)'));
+  assert.ok(missingObligations(inventory).includes('dedicated:ci-wiring (12/12)'));
 });
 
 test('validator requires the mobile ssh rust integration check', () => {
@@ -350,8 +419,8 @@ test('workflow coverage rejects a special suite split the inventory does not kno
 
 test('workflow coverage rejects a removed wiring shard', () => {
   const inputs = workflowInputs();
-  inputs.wiringShards = inputs.wiringShards.filter(shard => shard !== '4/4');
-  assert.ok(workflowCoverageProblems(inputs).some(problem => problem.includes('4/4')));
+  inputs.wiringShards = inputs.wiringShards.filter(shard => shard !== '12/12');
+  assert.ok(workflowCoverageProblems(inputs).some(problem => problem.includes('12/12')));
 });
 
 test('workflow coverage rejects a removed workspace exclude', () => {
@@ -367,10 +436,10 @@ test('format record carries family counts', () => {
       'full-inventory '.length
     )
   );
-  assert.equal(record.counts.web, 36);
+  assert.equal(record.counts.web, 72);
   assert.equal(record.counts['cloud-agent'], 69);
   assert.equal(record.counts.db, 4);
-  assert.equal(record.counts.mobile, 13);
+  assert.equal(record.counts.mobile, 29);
   assert.equal(record.counts.extension, 6);
 });
 
@@ -406,20 +475,24 @@ test('mobile extension coverage rejects an unmapped job', () => {
 });
 
 test('mobile extension coverage rejects a missing mobile shard', () => {
+  const last = MOBILE_SHARDS.at(-1);
   const inputs = mobileExtensionInputs();
-  inputs.mobileShards = inputs.mobileShards.filter(shard => shard !== 6);
+  inputs.mobileShards = inputs.mobileShards.filter(shard => shard !== last);
   assert.ok(
-    mobileExtensionCoverageProblems(inputs).some(problem => problem.includes('mobile shard 6'))
+    mobileExtensionCoverageProblems(inputs).some(problem =>
+      problem.includes(`mobile shard ${last}`)
+    )
   );
 });
 
 test('mobile extension coverage rejects a shard denominator that differs from the matrix', () => {
   const inputs = mobileExtensionInputs();
+  const denominator = MOBILE_SHARDS.length;
   inputs.mobileTestRuns = inputs.mobileTestRuns.map(run =>
-    run.replace('--shard="$SHARD/6"', '--shard="$SHARD/7"')
+    run.replace(`--shard="$SHARD/${denominator}"`, `--shard="$SHARD/${denominator + 1}"`)
   );
   assert.ok(
-    inputs.mobileTestRuns.some(run => run.includes('--shard="$SHARD/7"')),
+    inputs.mobileTestRuns.some(run => run.includes(`--shard="$SHARD/${denominator + 1}"`)),
     'the fixture must carry the mutated denominator'
   );
   assert.ok(

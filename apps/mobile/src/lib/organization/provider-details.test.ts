@@ -6,7 +6,6 @@ import {
   providerInferenceRegions,
   providerModelRows,
   providerModelSelectionState,
-  providerPolicyBadges,
 } from '@/lib/organization/provider-details';
 
 type ProviderDetails = ProviderDetailsPayload['providers'][number];
@@ -45,37 +44,6 @@ function provider(overrides: Partial<ProviderDetails> = {}): ProviderDetails {
     ...overrides,
   };
 }
-
-describe('providerPolicyBadges', () => {
-  it('shows No training when the provider guarantees it', () => {
-    expect(providerPolicyBadges({ noTraining: true, zdr: false, safetyRetention: false })).toEqual([
-      'noTraining',
-    ]);
-  });
-
-  it('shows Safety only instead of ZDR when safety retention is reported', () => {
-    expect(providerPolicyBadges({ noTraining: true, zdr: true, safetyRetention: true })).toEqual([
-      'noTraining',
-      'safetyOnly',
-    ]);
-  });
-
-  it('shows ZDR when zero data retention has no safety retention', () => {
-    expect(providerPolicyBadges({ noTraining: false, zdr: true, safetyRetention: false })).toEqual([
-      'zdr',
-    ]);
-    expect(providerPolicyBadges({ noTraining: true, zdr: true, safetyRetention: false })).toEqual([
-      'noTraining',
-      'zdr',
-    ]);
-  });
-
-  it('shows no badge when no protection is guaranteed', () => {
-    expect(providerPolicyBadges({ noTraining: false, zdr: false, safetyRetention: false })).toEqual(
-      []
-    );
-  });
-});
 
 describe('providerInferenceRegions', () => {
   it('deduplicates regions across offerings in first-seen order', () => {
@@ -136,6 +104,42 @@ describe('providerModelRows', () => {
         name: 'Claude',
         variantId: 'anthropic/claude:free',
         retiresOn: '2026-11-20',
+        exempt: false,
+        pendingAutoEnable: true,
+      },
+    ]);
+  });
+
+  it('renders provider offerings when the gateway catalog has not settled', () => {
+    const rows = providerModelRows({
+      providerSlug: 'anthropic',
+      catalog: [],
+      rows: [{ id: 'anthropic/claude', name: 'Claude Catalog Name' }],
+      details: provider({
+        models: [
+          offering({ modelId: 'anthropic/claude', variantId: 'anthropic/claude:free' }),
+          offering({
+            modelId: 'anthropic/denied',
+            variantId: 'anthropic/denied',
+            modelName: 'Denied',
+          }),
+        ],
+      }),
+      pendingAutoEnable: ['anthropic/denied'],
+    });
+
+    expect(rows).toEqual([
+      {
+        id: 'anthropic/claude',
+        name: 'Claude Catalog Name',
+        variantId: 'anthropic/claude:free',
+        exempt: false,
+        pendingAutoEnable: false,
+      },
+      {
+        id: 'anthropic/denied',
+        name: 'Denied',
+        variantId: 'anthropic/denied',
         exempt: false,
         pendingAutoEnable: true,
       },

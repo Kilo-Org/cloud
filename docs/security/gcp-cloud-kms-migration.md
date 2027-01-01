@@ -53,18 +53,18 @@ customer BYOK; this keyring is only for Kilo-owned Postgres envelopes.
 | Principal | Token path | Key | Role |
 |:---|:---|:---|:---|
 | `apps/web` | Vercel OIDC -> GCP WIF (`mintVercelWifAccessToken`, Step 05 M2) wrapped by `createVercelWifAccessTokenSource` | `scm-oauth`, `slack-oauth`, `byoc-credentials`, `cloud-agent-env`, `kiloclaw-env` | `roles/cloudkms.cryptoKeyEncrypter` |
-| `apps/web` (scoped Slack exception, `WEB_SLACK_OAUTH_DECRYPT_EXCEPTION=1`) | same | `slack-oauth` only | `roles/cloudkms.cryptoKeyDecrypter` |
+| `apps/web` (scoped Slack exception) | same | `slack-oauth` only | `roles/cloudkms.cryptoKeyDecrypter` |
 | `services/git-token-service` | Cloudflare Workers `federated_credentials` (`KMS_GCP`, `provider: "gcp"`) -> GCP WIF `cloudflare-workers/kilo-federated` -> `kilo-kms-git-token-service@kilocode.iam.gserviceaccount.com` | `scm-oauth` | `roles/cloudkms.cryptoKeyDecrypter` |
-| `services/git-token-service` (refresh writers, `GIT_TOKEN_SERVICE_REFRESH_WRITES=1`) | same | `scm-oauth` | `roles/cloudkms.cryptoKeyEncrypter` |
+| `services/git-token-service` (refresh writers) | same | `scm-oauth` | `roles/cloudkms.cryptoKeyEncrypter` |
 | `services/cloud-agent-next` | Cloudflare Workers `federated_credentials` (`KMS_GCP`, `provider: "gcp"`) -> GCP WIF `cloudflare-workers/kilo-federated` -> `kilo-kms-cloud-agent-next@kilocode.iam.gserviceaccount.com` | `byoc-credentials`, `cloud-agent-env` | `roles/cloudkms.cryptoKeyDecrypter` |
-| `services/cloud-agent-next` (`/v1` writers) | same | `cloud-agent-env` only | `roles/cloudkms.cryptoKeyEncrypter` (`CLOUD_AGENT_NEXT_V1_WRITES=1`, the default); never on `byoc-credentials` or any other key |
+| `services/cloud-agent-next` (`/v1` writers) | same | `cloud-agent-env` only | `roles/cloudkms.cryptoKeyEncrypter`; never on `byoc-credentials` or any other key |
 | `services/kiloclaw` | Cloudflare Workers `federated_credentials` (`KMS_GCP`, `provider: "gcp"`) | `kiloclaw-env` only | `roles/cloudkms.cryptoKeyDecrypter` |
 
 `apps/web` is encrypt-only on `scm-oauth`, `byoc-credentials`, `cloud-agent-env`,
 and `kiloclaw-env`: it holds no decrypter binding there, so a web compromise can
 write new credentials but cannot read existing SCM, BYOC, agent-env, or KiloClaw
 rows. The one approved exception is `roles/cloudkms.cryptoKeyDecrypter` on
-`slack-oauth` alone (`WEB_SLACK_OAUTH_DECRYPT_EXCEPTION=1`, the default), because
+`slack-oauth` alone, because
 the Slack Web API client still runs in `apps/web`. It is scoped twice: the IAM
 binding exists on `slack-oauth` only, and the script's matrix fails if Web can
 decrypt any other key; in code, `apps/web/src/lib/gcp/kms-envelope.ts` exports
@@ -74,8 +74,8 @@ confirmed Vercel production deployment.
 `git-token-service` refreshes rotated GitHub, GitLab, and Bitbucket credentials
 and writes them back (for example `gitlab-oauth-credential-refresher.ts` writes
 the access token, refresh token, and a custom client secret). It holds
-`cryptoKeyEncrypter` on `scm-oauth` (`GIT_TOKEN_SERVICE_REFRESH_WRITES=1`, the
-default), so with `KMS_GCP` bound every refresh writes a `gcp-kms` envelope.
+`cryptoKeyEncrypter` on `scm-oauth`, so with `KMS_GCP` bound every refresh
+writes a `gcp-kms` envelope.
 
 Every refresh wraps its new DEKs (`GcpKmsEncrypter.prepareSeal`) and unwraps the
 stored refresh token (and a GitLab custom client secret) before it claims the
@@ -135,7 +135,7 @@ of three classes:
 
 The Slack Web API client still runs in `apps/web` and reads
 `slack_oauth_credentials`, so the `slack-oauth` writer depends on the scoped
-`cryptoKeyDecrypter` exception above. Revoke it (`WEB_SLACK_OAUTH_DECRYPT_EXCEPTION=0`)
+`cryptoKeyDecrypter` exception above. Revoke it
 only after that client moves to a Worker.
 
 The Workers authenticate with Cloudflare Workers native `federated_credentials`
@@ -175,60 +175,39 @@ failure never falls back to the RSA path.
 the `/v1` profile and environment writers (`createCloudAgentKmsSealer`). Adding
 the binding rewrites no row.
 
-## 3. Provisioning
+## 3. Verification
 
-Run `scripts/security/setup-gcp-kms-envelopes.sh`. It is idempotent: an existing
-keyring or CryptoKey is reused, and an existing binding is re-verified. The three
-required service-account inputs and the defaulted `KILOCLAW_SA_EMAIL` are
-validated before any resource write, and all four principals must be distinct.
-`DRY_RUN=1` prints the full plan and makes zero
-`gcloud` calls.
+OpenTofu owns the ring, the five keys and their individual grants in
+`Kilo-Org/infra`'s `gcp/kms.tf` and `gcp/kms_iam.tf`. Automatic rotation keeps old
+versions enabled because stored envelopes pin their version.
 
-| Variable | Meaning |
-|:---|:---|
-| `KILO_GCP_PROJECT` | Project that owns the keyring |
-| `WEB_SA_EMAIL` | `apps/web` service account |
-| `GIT_TOKEN_SERVICE_SA_EMAIL` | `git-token-service` service account |
-| `CLOUD_AGENT_NEXT_SA_EMAIL` | `cloud-agent-next` service account |
-| `KILOCLAW_SA_EMAIL` | Optional, `kiloclaw` service account; default `kilo-kms-kiloclaw@$KILO_GCP_PROJECT.iam.gserviceaccount.com` (WIF subject `worker:9889c4fa567048e3801f182a4f0f8972`) |
-| `GIT_TOKEN_SERVICE_REFRESH_WRITES` | Optional, default `1` grants `git-token-service` the `scm-oauth` encrypter its refresh writers use; `0` forbids it |
-| `WEB_SLACK_OAUTH_DECRYPT_EXCEPTION` | Optional, default `1` grants `apps/web` the decrypter on `slack-oauth` only; `0` forbids it. Web decrypt stays denied on every other key either way |
-| `CLOUD_AGENT_NEXT_V1_WRITES` | Optional, default `1` grants and verifies the `cloud-agent-env` encrypter for `CLOUD_AGENT_NEXT_SA_EMAIL` (its `/v1` writers); `0` forbids it. The encrypter stays forbidden on `byoc-credentials` and every other key |
-| `MODE` | Optional, `provision` (default) or `verify-only` |
-| `VERIFY_EFFECTIVE_IAM` | Optional, `0` skips the effective permission matrix |
-| `IAM_PROPAGATION_TIMEOUT_SECONDS` | Optional, default `60`; bounds the post-grant wait |
-| `KILO_KMS_LOCATION` | Optional, default `europe-west3` |
-| `KILO_KMS_KEYRING` | Optional, default `kilo-envelopes` |
-| `DRY_RUN=1` | Print the plan offline, with no `gcloud` or `curl` call |
+Run `Kilo-Org/infra`'s `scripts/verify-gcp-kms-envelopes.sh` with `gcloud`, `python3`, `curl`
+and permission to read the keys and their policies and impersonate all four
+service accounts. Set `KILO_GCP_PROJECT`, `WEB_SA_EMAIL`,
+`GIT_TOKEN_SERVICE_SA_EMAIL` and `CLOUD_AGENT_NEXT_SA_EMAIL`. `KILOCLAW_SA_EMAIL`
+defaults to `kilo-kms-kiloclaw@$KILO_GCP_PROJECT.iam.gserviceaccount.com`.
+`KILO_KMS_LOCATION` and `KILO_KMS_KEYRING` default to `europe-west3` and
+`kilo-envelopes`.
 
-Each CryptoKey is created with `--purpose=encryption --rotation-period=90d`
-(software protection, Google symmetric encryption). Automatic rotation keeps old
-versions ENABLED; stored envelopes pin their version, so no row is stranded.
+The check validates the symmetric encryption template, software protection,
+90-day rotation, enabled primary version and direct grants. It also tests
+encrypt and decrypt permissions for every service account on every key with
+`:testIamPermissions`. This catches inherited access without encrypting or
+decrypting data. The check never creates resources or changes permissions.
+If IAM has just changed, let it propagate and run the check again.
+`VERIFY_EFFECTIVE_IAM=0` checks only configuration and direct grants; it cannot
+establish effective access.
 
-Service-account email syntax is validated before the dry-run/live split, so both
-branches reject the same inputs. A reused key is validated before any IAM
-binding: `ENCRYPT_DECRYPT` purpose, `SOFTWARE` protection, a `7776000s` (90-day)
-rotation period, and an `ENABLED` primary version. Every binding is re-read from
-the key policy with an exact role/member match, and forbidden roles are rejected.
-The script then checks the full 4 principals x 5 keys x 2 operations matrix
-through the Cloud KMS REST `:testIamPermissions` endpoint, as each principal,
-which catches project-level inherited roles that a key policy cannot show. Each
-service account's impersonated bearer token is minted once before the
-propagation clock starts and reaches `curl` on stdin (`--disable --config -`),
-so the token never appears in process argv, an xtrace, or a loaded `~/.curlrc`.
-Newly granted allows are retried for `IAM_PROPAGATION_TIMEOUT_SECONDS`; remaining
-time caps both each probe's `--max-time` and each sleep, and a probe that is
-still denied exits 20 as "IAM has not converged", while a token/API/JSON error
-fails immediately. `VERIFY_EFFECTIVE_IAM=0` skips the matrix only after a manual
-verification; the script prints the exact matrix. `MODE=verify-only` runs every
-validation without creating keys or bindings.
+To add a key or a grant, note that `Kilo-Org/infra`'s `infra-apply.yml` only imports and
+never creates:
 
-Verify with:
-
-```sh
-gcloud kms keys list --location=europe-west3 --keyring=kilo-envelopes \
-  --project="$KILO_GCP_PROJECT"
-```
+1. An authorized operator creates it with `gcloud kms`: purpose `encryption`,
+   software protection, 90-day rotation with a next rotation time, 30-day
+   destroy duration, and one grant for each service account.
+2. A pull request adds it to `kms.tf` and `kms_iam.tf`, and to `KEYS` and
+   `expected_access` in the check.
+3. After the merge, run `Kilo-Org/infra`'s `infra-apply.yml` with root `gcp`: first `plan`,
+   then `apply` when the plan shows only the new imports.
 
 ## 4. Online re-wrap: expand, verify, contract
 
@@ -289,27 +268,16 @@ gate. STS no longer grants these RSA secrets to the migrated workloads:
   and production readers and writers fail closed on legacy RSA when `KMS_GCP` is bound.
   `AGENT_ENV_VARS_PRIVATE_KEY` is retired from production `kiloclaw`.
 
-Only one workload retains `AGENT_ENV_VARS_PRIVATE_KEY` temporarily after Phase 5C,
-so the shared key is not destroyed yet:
+- `cloud-agent-next` (`cloud-agent-env`): production uses KMS for resumed
+  snapshots as well as fresh reads. STS no longer grants the RSA key, and the
+  production Vercel manifest no longer distributes its public counterpart.
 
-- `cloud-agent-next` (`cloud-agent-env` pre-cutover DO snapshots only):
-  pre-cutover `SessionDO` (`registration.credentials`), `WorkspaceDO` authority
-  records, and `SandboxDO` (`routes.credential_source`, `network_secret_grants`)
-  copied profile, MCP, and network secrets by value before Phase 3/4. All fresh
-  caller-supplied and Postgres-resolved configurations (tRPC session preflight,
-  `POST /v1/.../chats`, `POST /v1/.../workspaces` grant replacement, and
-  `EnvironmentBuild`, whose `BUILD_DEADLINE_MS` is 30 minutes and drained hours
-  after Phase 4) reject legacy RSA when `KMS_GCP` is bound. Only opted-in
-  persisted-snapshot readers — resumed pre-cutover `SandboxDO` routes/grants and
-  authority-checked child or worktree-sibling registrations inheriting an
-  already-persisted pre-cutover workspace snapshot — retain the fallback and log
-  `[cloud-agent-kms] legacy_rsa_decrypt_used` on hit. Because STS delivers the
-  full workload bundle, `AGENT_ENV_VARS_PRIVATE_KEY` stays in the
-  `cloud-agent-next` STS policy as an explicit temporary exception. Retirement
-  requires an explicit inventory + rewrap or an enforced expiry cutoff covering
-  dormant resumable sessions, worktree siblings, and inherited workspace
-  profiles, with `[cloud-agent-kms] legacy_rsa_decrypt_used` telemetry as
-  supporting evidence only (not a standalone retirement gate).
+**Before deploying this retirement**, inventory and rewrap every pre-cutover
+`SessionDO` registration, `WorkspaceDO` authority record, and `SandboxDO`
+route credential and network grant, or enforce an expiry cutoff covering all
+of them. Include dormant resumable sessions, inherited workspace profiles,
+MCP secrets and worktree siblings. Absence of legacy decrypt logs is not proof
+of completion. Keep rollback key material until older deployments have drained.
 
 ### Audit-log gate
 

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import {
   type MarkdownFencesSnapshot,
@@ -145,6 +145,12 @@ describe('splitMarkdownFencesIncremental', () => {
     '```mermaid\ngraph TD;\nA-->B;\n```',
     'Text\n\n  ```ts\n  indented\n  ```\n',
     '`inline` and\n```\nunclosed',
+    '```a\rb\r\n',
+    '``` `x`\r\n',
+    '~~~a`b\r\n~~~\r\n',
+    '   ```\r\n',
+    '    ```\r\n',
+    '\r\n\r\n',
   ].join('');
 
   it('matches the whole-value split for every prefix of the streaming corpus', () => {
@@ -178,6 +184,89 @@ describe('splitMarkdownFencesIncremental', () => {
     expect(replaced.runs).toEqual(splitMarkdownFences('text\n```b\ny\n```\n'));
   });
 
+  it('restarts when an append candidate changes its head or tail anchor', () => {
+    const original = `\`\`\`ts\n${'x'.repeat(120)}\n\`\`\`\nEND`;
+    const first = splitMarkdownFencesIncremental(original);
+    const headChanged = `X${original.slice(1)}more`;
+    const tailChanged = `${original.slice(0, -3)}ZZZ`;
+
+    expect(splitMarkdownFencesIncremental(headChanged, first.snapshot).runs).toEqual(
+      splitMarkdownFences(headChanged)
+    );
+    expect(splitMarkdownFencesIncremental(tailChanged, first.snapshot).runs).toEqual(
+      splitMarkdownFences(tailChanged)
+    );
+  });
+
+  it('restarts on a same-length replacement that only changes the middle', () => {
+    const original = `${'a'.repeat(64)}${'b'.repeat(80)}${'c'.repeat(64)}`;
+    const first = splitMarkdownFencesIncremental(original);
+    const middleChanged = `${'a'.repeat(64)}${'d'.repeat(80)}${'c'.repeat(64)}`;
+
+    expect(splitMarkdownFencesIncremental(middleChanged, first.snapshot).runs).toEqual(
+      splitMarkdownFences(middleChanged)
+    );
+  });
+
+  it('keeps branch snapshots independent when an earlier snapshot is reused', () => {
+    const base = 'Intro\n```ts\none\n```\n\ntrailing';
+    const baseSnapshot = splitMarkdownFencesIncremental(base).snapshot;
+    const branchAValue = `${base}\n\`\`\`js\ntwo\n\`\`\`\nA`;
+    const branchBValue = `${base}\n~~~\nthree\n~~~\nB`;
+    const branchA = splitMarkdownFencesIncremental(branchAValue, baseSnapshot);
+    const branchB = splitMarkdownFencesIncremental(branchBValue, baseSnapshot);
+    const branchARepeat = splitMarkdownFencesIncremental(branchAValue, baseSnapshot);
+
+    expect(branchA.runs).toEqual(splitMarkdownFences(branchAValue));
+    expect(branchB.runs).toEqual(splitMarkdownFences(branchBValue));
+    expect(branchARepeat.runs).toEqual(branchA.runs);
+    expect(splitMarkdownFencesIncremental(`${branchAValue}anext`, branchA.snapshot).runs).toEqual(
+      splitMarkdownFences(`${branchAValue}anext`)
+    );
+    expect(splitMarkdownFencesIncremental(`${branchBValue}bnext`, branchB.snapshot).runs).toEqual(
+      splitMarkdownFences(`${branchBValue}bnext`)
+    );
+  });
+
+  it('keeps bounded anchors instead of retaining the previous raw value', () => {
+    const value = `${'a'.repeat(500)}\n${'b'.repeat(500)}`;
+    const snapshot = splitMarkdownFencesIncremental(value).snapshot;
+
+    expect(snapshot).not.toHaveProperty('raw');
+    expect(snapshot.headAnchor.length).toBeLessThanOrEqual(64);
+    expect(snapshot.tailAnchor.length).toBeLessThanOrEqual(64);
+    expect(Object.values(snapshot)).not.toContain(value);
+  });
+
+  it('verifies continuation with bounded anchors per publish', () => {
+    const steps = 600;
+    const nativeStartsWith = Reflect.get(String.prototype, 'startsWith') as (
+      this: string,
+      search: string,
+      position?: number
+    ) => boolean;
+    let compared = 0;
+    function measuredStartsWith(this: string, search: string, position?: number): boolean {
+      compared += search.length;
+      return nativeStartsWith.call(this, search, position);
+    }
+    const spy = vi
+      .spyOn(String.prototype, 'startsWith')
+      .mockImplementation(measuredStartsWith as never);
+    try {
+      let value = 'Intro\n```ts\n';
+      let previous: MarkdownFencesSnapshot | undefined = undefined;
+      for (let index = 0; index < steps; index += 1) {
+        value += 'x';
+        previous = splitMarkdownFencesIncremental(value, previous).snapshot;
+      }
+      expect(previous).toBeDefined();
+    } finally {
+      spy.mockRestore();
+    }
+    expect(compared).toBeLessThanOrEqual(steps * 256);
+  });
+
   it('scans only the appended suffix across a streaming fence', () => {
     const stream = (steps: number): { work: number; characters: number } => {
       let value = '```ts\n';
@@ -198,5 +287,27 @@ describe('splitMarkdownFencesIncremental', () => {
     const small = stream(100);
     const large = stream(400);
     expect(large.work).toBeLessThan(small.work * 6 + large.characters * 4);
+  });
+
+  it('keeps trailing-line appends free of whole-line copying', () => {
+    const stream = (characters: number): number => {
+      let value = '```ts\n';
+      let previous: MarkdownFencesSnapshot | undefined = undefined;
+      const measured = countMarkdownWork(() => {
+        for (let index = 0; index < characters; index += 1) {
+          value += 'x';
+          previous = splitMarkdownFencesIncremental(value, previous).snapshot;
+        }
+      });
+      expect(previous).toBeDefined();
+      expect(splitMarkdownFencesIncremental(value, previous).runs).toEqual(
+        splitMarkdownFences(value)
+      );
+      return measured.readUnits + measured.copiedUnits;
+    };
+
+    const small = stream(200);
+    const large = stream(800);
+    expect(large).toBeLessThan(small * 6 + 800 * 16);
   });
 });

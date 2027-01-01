@@ -9,6 +9,7 @@ import { useTranslation } from 'react-i18next';
 import {
   BookOpenCheck,
   Building2,
+  FolderGit2,
   GitMerge,
   GitPullRequest,
   HelpCircle,
@@ -62,8 +63,9 @@ import { useDeleteAccount } from '@/components/use-delete-account';
 import { useFeedbackPrompt } from '@/components/use-feedback-prompt';
 import { useAuth } from '@/lib/auth/auth-context';
 import { providerLabel } from '@/lib/auth/provider-label';
-import { SESSION_SYNC_URL } from '@/lib/config';
+import { environmentsListHref } from '@/lib/cloud-environments/environment-list';
 import { triggersListHref } from '@/lib/cloud-triggers/trigger-routes';
+import { SESSION_SYNC_URL } from '@/lib/config';
 import { CONSENT_ROUTE_HREF, TOUR_ROUTE_HREF } from '@/lib/gate-routes';
 import { useAfterIdle } from '@/lib/hooks/use-after-idle';
 import { useCurrentUserId } from '@/lib/hooks/use-current-user-id';
@@ -78,6 +80,7 @@ import {
   getProfilesPath,
   getPrReviewEntryPath,
 } from '@/lib/profile-agent-navigation';
+import { CONNECTED_SERVICES_HREF } from '@/lib/profile-navigation';
 import { getSecurityAgentPath } from '@/lib/security-agent';
 import { SETTLE_WHILE_OFFLINE } from '@/lib/query/settle-while-offline';
 import {
@@ -145,6 +148,7 @@ const PROFILE_SETTING_SECTIONS = {
       codeReviewer: defineSetting('profile.codeReviewer', 'common.codeReviewer'),
       securityAgent: defineSetting('profile.securityAgent', 'common.securityAgent'),
       profiles: defineSetting('profile.profiles', 'profiles.title'),
+      environments: defineSetting('profile.environments', 'cloudAgent.environments.title'),
       triggers: defineSetting('profile.triggers', 'cloudAgent.triggers.title'),
     },
   },
@@ -597,6 +601,20 @@ export function ProfileScreen({ settingsTarget: routeTarget }: SettingsTargetPro
                     }}
                   />
                 </SettingsTarget>
+                {/* Cloud Agent environments are a native screen, for the scope in
+                view: the personal environments, or the selected organization's. */}
+                <SettingsTarget item={PROFILE_SETTINGS.environments}>
+                  <ConfigureRow
+                    icon={FolderGit2}
+                    title={t(PROFILE_SETTINGS.environments.label)}
+                    subtitle={t('cloudAgent.environments.subtitle')}
+                    subtitleNumberOfLines={2}
+                    hue="honey"
+                    onPress={() => {
+                      router.push(environmentsListHref(organizationId ?? undefined));
+                    }}
+                  />
+                </SettingsTarget>
                 {/* Cloud Agent triggers are a native screen, for the scope in view:
                 the personal triggers, or the selected organization's. */}
                 <SettingsTarget item={PROFILE_SETTINGS.triggers}>
@@ -816,7 +834,7 @@ export function ProfileScreen({ settingsTarget: routeTarget }: SettingsTargetPro
                     subtitle={t('integrations.entrySubtitle')}
                     hue="pine"
                     onPress={() => {
-                      router.push('/(app)/(tabs)/(3_profile)/integrations' as Href);
+                      router.push(CONNECTED_SERVICES_HREF as Href);
                     }}
                   />
                 </SettingsTarget>

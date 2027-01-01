@@ -46,6 +46,7 @@ const mobilePathFragments = [
   /\.pnpmfile\\?\.cjs/,
   /pnpm-workspace\\?\.yaml/,
   /\.npmrc/,
+  /\.github\/actions\/ci-tools\//,
   /\.github\/actions\/trpc-declarations\//,
 ];
 
@@ -102,22 +103,22 @@ function validateMobileDetect(mobile) {
 }
 
 function validate(root, mobile) {
-  for (const workflow of [root, mobile]) {
-    assert.ok('pull_request' in workflow.on, 'pull_request must be enabled');
-    const trigger = workflow.on.pull_request ?? {};
-    assert.equal(trigger.branches, undefined, 'pull_request must admit every base');
-    assert.equal(trigger['branches-ignore'], undefined, 'pull_request must not exclude bases');
-    assert.deepEqual(workflow.on.push.branches, ['main'], 'push must remain main-only');
-    assert.equal(workflow.on.push['branches-ignore'], undefined);
-  }
+  assert.ok('pull_request' in root.on, 'pull_request must be enabled');
+  const trigger = root.on.pull_request ?? {};
+  assert.equal(trigger.branches, undefined, 'pull_request must admit every base');
+  assert.equal(trigger['branches-ignore'], undefined, 'pull_request must not exclude bases');
+  assert.deepEqual(root.on.push.branches, ['main'], 'push must remain main-only');
+  assert.equal(root.on.push['branches-ignore'], undefined);
   assert.equal(root.on.pull_request?.paths, undefined, 'root admission must not filter paths');
   assert.equal(root.on.pull_request?.['paths-ignore'], undefined);
-  assert.equal(
-    mobile.on.pull_request?.paths,
-    undefined,
-    'mobile admission must not filter paths: a required suite check must report on every PR'
+  assert.deepEqual(
+    Object.keys(mobile.on).sort(),
+    ['workflow_call', 'workflow_dispatch'],
+    'native KWF CI owns pull-request, merge-queue and push mobile runs'
   );
-  assert.equal(mobile.on.pull_request?.['paths-ignore'], undefined);
+  assert.equal(mobile.on.pull_request, undefined, 'mobile workflow stays off pull requests');
+  assert.equal(mobile.on.merge_group, undefined, 'mobile workflow stays off the merge queue');
+  assert.equal(mobile.on.push, undefined, 'mobile workflow stays off pushes');
   assert.deepEqual(root.permissions, { contents: 'read' });
   assert.deepEqual(root.jobs.changes.permissions, {
     contents: 'read',
@@ -126,12 +127,6 @@ function validate(root, mobile) {
   });
   assert.deepEqual(mobile.permissions, { contents: 'read' });
   assert.ok('workflow_call' in mobile.on, 'mobile release caller must remain enabled');
-  assert.equal(
-    mobile.on.push.paths,
-    undefined,
-    'push must not filter by path: the required suite checks must report on every main push'
-  );
-  assert.equal(mobile.on.push['paths-ignore'], undefined);
   validateMobileDetect(mobile);
 }
 
@@ -141,29 +136,32 @@ test('both live workflows validate triggers and unconditional check invocations'
 
 for (const base of ['main', 'stack/level-one', 'arbitrary/parent-42']) {
   for (const file of [rootPath, mobilePath, checkPath, 'apps/mobile/src/app/_layout.tsx']) {
-    test(`isolated ${file} admits both workflows on ${base}`, () => {
-      for (const workflow of readWorkflows()) {
-        assert.equal(admits(workflow, 'pull_request', base, [file]), true);
-      }
+    test(`isolated ${file} admits the root workflow on ${base}`, () => {
+      const [root, mobile] = readWorkflows();
+      assert.equal(admits(root, 'pull_request', base, [file]), true);
+      assert.equal(admits(mobile, 'pull_request', base, [file]), false);
     });
   }
 }
 
-test('mobile admits every PR and every main push, stays main-only on push', () => {
+test('root admits every PR and main push, and mobile runs only via workflow_call', () => {
   const [root, mobile] = readWorkflows();
   for (const file of [mobilePath, 'apps/mobile/src/app/_layout.tsx', 'README.md']) {
-    assert.equal(admits(mobile, 'pull_request', 'stack/parent', [file]), true);
-    assert.equal(admits(mobile, 'push', 'main', [file]), true);
-    assert.equal(admits(mobile, 'push', 'stack/parent', [file]), false);
+    assert.equal(admits(root, 'pull_request', 'stack/parent', [file]), true);
+    assert.equal(admits(root, 'push', 'main', [file]), true);
+    assert.equal(admits(root, 'push', 'stack/parent', [file]), false);
+    assert.equal(admits(mobile, 'pull_request', 'stack/parent', [file]), false);
+    assert.equal(admits(mobile, 'push', 'main', [file]), false);
   }
-  assert.equal(admits(root, 'push', 'stack/parent', [rootPath]), false);
+  assert.ok('workflow_call' in mobile.on);
+  assert.notEqual(mobile.on.workflow_dispatch, undefined);
 });
 
-test('mobile catches an isolated root main-only regression on a stacked base', () => {
+test('root catches a main-only regression on a stacked base without a mobile trigger', () => {
   const [root, mobile] = readWorkflows();
   root.on.pull_request = { branches: ['main'] };
   assert.equal(admits(root, 'pull_request', 'stack/parent', [rootPath]), false);
-  assert.equal(admits(mobile, 'pull_request', 'stack/parent', [rootPath]), true);
+  assert.equal(admits(mobile, 'pull_request', 'stack/parent', [rootPath]), false);
   assert.throws(() => validate(root, mobile), /pull_request must admit every base/);
 });
 
@@ -184,7 +182,7 @@ test('mobile change detection pins the root workflow path family', () => {
 const lintOnlyCondition =
   "needs.mobile-changes.outputs.mobile == 'true' && needs.mobile-changes.outputs.lint_only != 'true'";
 const mobileTestCondition = `${lintOnlyCondition} && needs.mobile-changes.outputs.trpc_only != 'true'`;
-const mobileTypecheckCondition = `${lintOnlyCondition} && (needs.mobile-changes.outputs.trpc_only != 'true' || needs.prepare-trpc.outputs.types_changed == 'true')`;
+const mobileTypecheckCondition = lintOnlyCondition;
 
 // Reads the `key=value` lines GitHub collects from a step's `$GITHUB_OUTPUT`.
 function readDetectOutput(output) {
@@ -254,6 +252,10 @@ function runDetect(
       ].join('\n'),
       { mode: 0o755 }
     );
+    const combined = JSON.stringify({
+      ...JSON.parse(selection),
+      without_reader_edge: JSON.parse(projection),
+    });
     const callsPath = join(work, 'calls');
     writeFileSync(callsPath, '');
     writeFileSync(
@@ -266,9 +268,13 @@ function runDetect(
         '  exit "${DETECT_RESOLVER_EXIT:-0}"',
         'fi',
         'case " $* " in',
-        '  *" --omit-reader-edge apps/mobile:packages/trpc "*)',
-        '    [ "$DETECT_PROJECTION_ERROR" = "true" ] && exit 1',
-        '    printf \'%s\\n\' "$DETECT_PROJECTION"',
+        '  *" --also-omit-reader-edge apps/mobile:packages/trpc "*)',
+        '    [ "$DETECT_SELECTION_ERROR" = "true" ] && exit 1',
+        '    if [ "$DETECT_PROJECTION_ERROR" = "true" ]; then',
+        '      printf \'%s\\n\' "$DETECT_SELECTION"',
+        '      exit 0',
+        '    fi',
+        '    printf \'%s\\n\' "$DETECT_COMBINED"',
         '    ;;',
         '  *)',
         '    [ "$DETECT_SELECTION_ERROR" = "true" ] && exit 1',
@@ -310,6 +316,7 @@ function runDetect(
         FORCE_FULL: forceFull,
         DETECT_SELECTION: selection,
         DETECT_PROJECTION: projection,
+        DETECT_COMBINED: combined,
         DETECT_SELECTION_ERROR: selectionError ? 'true' : 'false',
         DETECT_PROJECTION_ERROR: projectionError ? 'true' : 'false',
         DETECT_CALLS: callsPath,
@@ -660,6 +667,7 @@ test('gate implementation paths force the full mobile suite', () => {
     'scripts/build-key-inputs.mjs',
     'scripts/affected-workspaces.mjs',
     'scripts/ci-wiring-suites.mjs',
+    '.github/actions/ci-tools/action.yml',
     '.github/actions/trpc-declarations/action.yml',
     'scripts/check-pnpm.mjs',
     'scripts/prepare.sh',
@@ -857,13 +865,11 @@ test('only the shards and the typecheck skip a lint-only change', () => {
   assert.equal(mobile.jobs['mobile-changes'].outputs.base, '${{ steps.detect.outputs.base }}');
   assert.equal(mobile.jobs['mobile-test'].if, mobileTestCondition);
   assert.equal(mobile.jobs['mobile-typecheck'].if, mobileTypecheckCondition);
-  for (const name of ['prepare-harness-sdk', 'prepare-trpc', 'check-unused']) {
-    assert.equal(
-      mobile.jobs[name].if,
-      "needs.mobile-changes.outputs.mobile == 'true'",
-      `${name} must keep running for a lint-only change`
-    );
-  }
+  assert.equal(
+    mobile.jobs['check-unused'].if,
+    "needs.mobile-changes.outputs.mobile == 'true'",
+    'check-unused must keep running for a lint-only change'
+  );
   assert.equal(
     mobile.jobs['i18n-leftover'].if,
     "needs.mobile-changes.outputs.mobile == 'true' && needs.mobile-changes.outputs.trpc_only != 'true'",
@@ -871,12 +877,12 @@ test('only the shards and the typecheck skip a lint-only change', () => {
   );
   assert.equal(
     mobile.jobs['mobile-lint'].if,
-    "needs.mobile-changes.outputs.mobile == 'true' && (needs.mobile-changes.outputs.trpc_only != 'true' || needs.prepare-trpc.outputs.types_changed == 'true')",
+    "needs.mobile-changes.outputs.mobile == 'true'",
     'mobile-lint must keep running for a lint-only change'
   );
   assert.equal(
     mobile.jobs['mobile-test-result'].if,
-    '${{ !cancelled() }}',
+    "${{ !cancelled() && !(github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'Kilo-Org/cloud' && github.workflow_ref == 'Kilo-Org/cloud/.github/workflows/kilo-app-ci.yml@refs/heads/main' && vars.CI_DEPLOY_GATE == 'enforce') }}",
     'the required context must report whatever the shards did'
   );
 });
@@ -901,7 +907,7 @@ test('mobile change detection routes the tRPC-edge families through the selector
   ]) {
     assert.ok(!family.includes(pattern), `${pattern} belongs to the selector probe`);
   }
-  assert.match(detect.run, /--omit-reader-edge apps\/mobile:packages\/trpc/);
+  assert.match(detect.run, /--also-omit-reader-edge apps\/mobile:packages\/trpc/);
 });
 
 test('mobile change detection marks isolated declaration paths trpc_only', () => {
@@ -926,8 +932,8 @@ test('mobile change detection marks isolated declaration paths trpc_only', () =>
     trpc_only: 'true',
     base: '',
   });
-  assert.equal(calls.length, 2);
-  assert.match(calls[1], /--omit-reader-edge apps\/mobile:packages\/trpc/);
+  assert.equal(calls.length, 1);
+  assert.match(calls[0], /--also-omit-reader-edge apps\/mobile:packages\/trpc/);
 });
 
 test('mobile change detection never marks an explicit family or an independent reader trpc_only', () => {
@@ -966,7 +972,7 @@ test('mobile change detection fails closed to a full mobile run on selector erro
     trpc_only: 'false',
     base: '',
   });
-  assert.equal(calls.length, 1, 'a failed first selection never calls the projection');
+  assert.equal(calls.length, 1, 'a failed selection never reaches the projection');
 
   const secondCalls = [];
   const secondError = runDetect(['apps/web/src/lib/helper.ts'], {
@@ -985,7 +991,7 @@ test('mobile change detection fails closed to a full mobile run on selector erro
     trpc_only: 'false',
     base: '',
   });
-  assert.equal(secondCalls.length, 2, 'the projection runs once for a selected app');
+  assert.equal(secondCalls.length, 1, 'one selector call answers both selection and projection');
 
   const callsForUnselected = [];
   const unselected = runDetect(['apps/web/src/lib/helper.ts'], {
@@ -994,7 +1000,7 @@ test('mobile change detection fails closed to a full mobile run on selector erro
   });
   assert.equal(unselected.mobile, 'false');
   assert.equal(unselected.trpc_only, 'false');
-  assert.equal(callsForUnselected.length, 1, 'an unselected app skips the projection');
+  assert.equal(callsForUnselected.length, 1, 'an unselected app still reads one document');
 });
 
 function evaluateCondition(expression, context) {
@@ -1006,14 +1012,14 @@ function evaluateCondition(expression, context) {
     )
     .replace(/\binputs\.force_full\b/g, JSON.stringify(context.inputs?.force_full ?? false))
     .replace(/\bcancelled\(\)/g, 'false');
-  return Boolean(new Function(`return (${text});`)());
+  return Boolean(
+    new Function('github', 'vars', `return (${text});`)(context.github ?? {}, context.vars ?? {})
+  );
 }
 
 test('mobile job conditions match the design selection table', () => {
   const mobile = readWorkflows()[1];
   const jobs = [
-    'prepare-harness-sdk',
-    'prepare-trpc',
     'mobile-typecheck',
     'mobile-lint',
     'mobile-test',
@@ -1033,8 +1039,6 @@ test('mobile job conditions match the design selection table', () => {
         catalogs: 'false',
       },
       expected: {
-        'prepare-harness-sdk': false,
-        'prepare-trpc': false,
         'mobile-typecheck': false,
         'mobile-lint': false,
         'mobile-test': false,
@@ -1054,8 +1058,6 @@ test('mobile job conditions match the design selection table', () => {
         catalogs: 'false',
       },
       expected: {
-        'prepare-harness-sdk': true,
-        'prepare-trpc': true,
         'mobile-typecheck': true,
         'mobile-lint': true,
         'mobile-test': true,
@@ -1075,8 +1077,6 @@ test('mobile job conditions match the design selection table', () => {
         catalogs: 'false',
       },
       expected: {
-        'prepare-harness-sdk': true,
-        'prepare-trpc': true,
         'mobile-typecheck': false,
         'mobile-lint': true,
         'mobile-test': false,
@@ -1096,8 +1096,6 @@ test('mobile job conditions match the design selection table', () => {
         catalogs: 'false',
       },
       expected: {
-        'prepare-harness-sdk': true,
-        'prepare-trpc': true,
         'mobile-typecheck': true,
         'mobile-lint': true,
         'mobile-test': false,
@@ -1117,10 +1115,8 @@ test('mobile job conditions match the design selection table', () => {
         catalogs: 'false',
       },
       expected: {
-        'prepare-harness-sdk': true,
-        'prepare-trpc': true,
-        'mobile-typecheck': false,
-        'mobile-lint': false,
+        'mobile-typecheck': true,
+        'mobile-lint': true,
         'mobile-test': false,
         'i18n-leftover': false,
         'check-unused': true,
@@ -1173,7 +1169,6 @@ test('mobile job conditions match the design selection table', () => {
             catalogs: item.values.catalogs,
           },
         },
-        'prepare-trpc': { outputs: { types_changed: item.values.types } },
       },
     };
     for (const name of jobs) {

@@ -369,7 +369,9 @@
       "linkAnother": "Pautkan pembekal lain",
       "linkAnotherSubtitle": "Membuka halaman akaun yang disambungkan di kilo.ai",
       "emptyTitle": "Tiada kaedah log masuk",
-      "emptyDescription": "Pautkan pembekal untuk log masuk dengannya."
+      "emptyDescription": "Pautkan pembekal untuk log masuk dengannya.",
+      "manageConnectedApps": "Urus apl yang disambungkan",
+      "manageConnectedAppsSubtitle": "Semak apl pihak ketiga yang disambungkan ke akaun anda"
     },
     "providerKeys": {
       "title": "Kunci pembekal",
@@ -450,7 +452,23 @@
         "loadFailed": "Tetapan ini tidak dapat dimuatkan.",
         "personalDescriptionEnabled": "Permintaan yang tidak dapat dilayani oleh kunci BYOK anda, sambungan ChatGPT atau pautan Claude (dihadkan kadar, kuota habis, atau gagal) akan diteruskan pada penyedia Kilo sendiri dan dicaj ke kredit Kilo anda.",
         "personalDescriptionDisabled": "Permintaan yang tidak dapat dilayani oleh kunci BYOK anda, sambungan ChatGPT atau pautan Claude (dihadkan kadar, kuota habis, atau gagal) akan gagal dengan ralat sebaliknya. Kredit Kilo anda tidak pernah digunakan untuk permintaan tersebut."
-      }
+      },
+      "catalogMode": {
+        "title": "Gunakan ID model katalog Kilo",
+        "enableTitle": "Gunakan ID model katalog Kilo untuk kunci {{provider}}?",
+        "enableMessage": "Kunci ini akan menyediakan model katalog Kilo seperti moonshotai/kimi-k2.6, dan ID model yang bermula dengan {{prefix}} tidak lagi berfungsi dengannya. Model tanpa ID katalog tidak lagi tersedia melalui kunci ini.",
+        "enableConfirm": "Gunakan ID model katalog",
+        "disableTitle": "Gunakan ID model pembekal untuk kunci {{provider}}?",
+        "disableMessage": "Kunci ini akan berhenti menyediakan model katalog Kilo dan sebaliknya menyediakan ID model yang bermula dengan {{prefix}}.",
+        "disableOrgMessage": "Kunci ini akan berhenti menyediakan model katalog Kilo dan sebaliknya menyediakan ID model yang bermula dengan {{prefix}}. Sekatan model dan pembekal organisasi tidak lagi terpakai pada permintaan melalui kunci ini.",
+        "disableConfirm": "Gunakan ID model pembekal",
+        "enabled": "Kunci kini menyediakan ID model katalog Kilo",
+        "disabled": "Kunci kini menyediakan ID model pembekal"
+      },
+      "priority": "Keutamaan {{position}}",
+      "moveUp": "Alih {{provider}} ke atas",
+      "moveDown": "Alih {{provider}} ke bawah",
+      "reordered": "{{provider}} dialihkan ke keutamaan {{position}} daripada {{total}}."
     },
     "dataExport": {
       "title": "Data anda",
@@ -1343,7 +1361,10 @@
       "cancelReasonBitbucketReviewerDisabled": "Code Reviewer telah dimatikan untuk Bitbucket, jadi semakan ini telah dibatalkan. Aktifkannya semula, kemudian jalankan semula semakan.",
       "cancelReasonBitbucketPullRequestChanged": "Permintaan tarik Bitbucket telah berubah, jadi semakan ini telah diganti.",
       "cancelReasonCancelled": "Semakan ini telah dibatalkan.",
-      "cancelReasonInterrupted": "Semakan ini telah terganggu."
+      "cancelReasonInterrupted": "Semakan ini telah terganggu.",
+      "gitlabCredentialRejected": "GitLab menolak kredensial yang disambungkan semasa menyediakan semakan ini.",
+      "selectAttempt": "Pilih percubaan",
+      "attemptNumber": "Percubaan {{number}}"
     },
     "reviewMemory": {
       "title": "Memori semakan",
@@ -1602,6 +1623,84 @@
         "majority": "Majoriti",
         "majorityDescription": "Menyekat penggabungan hanya apabila majoriti pakar melaporkan isu kritikal."
       }
+    },
+    "autoResolveFixedThreads": {
+      "title": "Selesaikan thread semakan yang telah dibaiki",
+      "githubSubtitle": "Apabila semakan kemudian mengesahkan penemuan Kilo terdahulu telah dibaiki, selesaikan thread semakan itu. Ini termasuk semakan manual yang diterbitkan ke PR. Thread yang mempunyai balasan, thread daripada pengarang lain, dan penemuan tanpa bukti yang pasti akan kekal terbuka.",
+      "gitlabSubtitle": "Apabila semakan kemudian mengesahkan penemuan Kilo terdahulu telah dibaiki, selesaikan thread semakan itu. Hanya semakan automatik yang menyelesaikan thread; semakan manual membiarkannya terbuka. Thread yang mempunyai balasan, thread daripada pengarang lain, dan penemuan tanpa bukti yang pasti akan kekal terbuka."
+    },
+    "excludedBranches": {
+      "title": "Cabang asas yang dilangkau",
+      "hint": "Penyemak kod tidak akan menyemak permintaan tarik daripada cabang ini secara automatik dalam mana-mana repositori. Nama adalah tepat dan peka huruf besar-kecil.",
+      "fieldLabel": "Nama cabang",
+      "placeholder": "nama-cabang",
+      "listLabel": "Cabang yang dilangkau",
+      "add": "Tambah",
+      "remove": "Buang {{branch}}",
+      "emptyTitle": "Tiada cabang dilangkau",
+      "invalid": "Gunakan nama cabang 1-255 aksara tanpa ruang kosong atau aksara kawalan.",
+      "limit": "Anda boleh melangkau sehingga {{max}} cabang dalam semua repositori.",
+      "count_other": "{{displayCount}} cabang"
+    },
+    "bitbucketOAuth": {
+      "title": "Sambungan Bitbucket",
+      "attentionTitle": "Akses Bitbucket memerlukan perhatian",
+      "attentionOverviewDescription": "Sambungan Bitbucket ini memerlukan perhatian sebelum repositori tersedia.",
+      "reconnectDescription": "Sambungan OAuth Bitbucket tidak dapat menggunakan kredensial semasanya. Putuskan sambungan Bitbucket daripada Kilo, kemudian sambungkannya semula dengan OAuth.",
+      "readOnlyTitle": "Integrasi organisasi baca sahaja",
+      "readOnlyWorkspaceSelection": "Anda boleh melihat sambungan Bitbucket. Pemilik organisasi atau pengurus bil mesti memilih ruang kerja sebelum akses repositori tersedia.",
+      "readOnlyReconnect": "Anda boleh melihat sambungan Bitbucket. Pemilik organisasi atau pengurus bil mesti memutuskan sambungan Bitbucket dan menyambungkannya semula dengan OAuth.",
+      "waitingOtherUserTitle": "Pemilihan ruang kerja menunggu pengguna lain",
+      "waitingOtherUserDescription": "Hanya pengguna yang menyambungkan Bitbucket boleh memilih ruang kerja. Minta mereka memilihnya sebelum akses repositori tersedia.",
+      "noWorkspacesTitle": "Tiada ruang kerja Bitbucket tersedia",
+      "noWorkspacesDescription": "Putuskan sambungan Bitbucket, kemudian sambungkan OAuth semula dengan akaun yang boleh mengakses ruang kerja.",
+      "chooseWorkspaceTitle": "Pilih ruang kerja",
+      "chooseWorkspaceDescription": "Pilih ruang kerja Bitbucket yang patut digunakan oleh organisasi Kilo ini.",
+      "workspaceGroupLabel": "Ruang kerja Bitbucket",
+      "selectWorkspace": "Pilih ruang kerja",
+      "selectFailed": "Tidak dapat memilih ruang kerja Bitbucket. Cuba lagi.",
+      "manageConnection": "Urus sambungan",
+      "disconnectTitle": "Putuskan sambungan Bitbucket?",
+      "disconnectMessage": "Kilo akan berhenti menyemak PR Bitbucket untuk organisasi ini. Anda boleh menyambung semula pada bila-bila masa.",
+      "disconnectFailed": "Tidak dapat memutuskan sambungan Bitbucket. Cuba lagi."
+    },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "Webhook terurus tidak dapat dibuang secara automatik; padamkannya di GitLab atau selaraskan semula webhook.",
+      "followUp": "Betulkan akses atau tetapan projek di GitLab, kemudian pilihnya semula dan simpan.",
+      "toast_other": "Penyemak kod diaktifkan; {{count}} repositori telah dimatikan. Semak butiran di bawah.",
+      "title_other": "{{count}} repositori telah dimatikan semasa mendayakan Penyemak kod",
+      "description_other": "Penyemak kod didayakan untuk repositori lain yang anda pilih. Repositori di bawah tidak dapat disediakan dan telah dibuang daripada pilihan anda:"
+    },
+    "compute": {
+      "description": "Pilih mesin yang digunakan untuk menjalankan setiap semakan kod. $t(organization.auditLog.detail.dataCollection.followSetting) menggunakan pengiraan semakan khusus.",
+      "kiloDefaultDescription": "Komputasi semakan khusus",
+      "rowTitle": "Peruntukan",
+      "rowLabel": "Komputasi: {{value}}",
+      "savedUnavailable": "Peruntukan pengiraan yang disimpan tidak tersedia. Pilih lalai Kilo atau pilihan lain.",
+      "loadFailed": "Tidak dapat memuatkan pilihan komputasi.",
+      "reason": {
+        "kiloHosted": "Saiz kontena yang dihoskan oleh Kilo tidak tersedia untuk semakan kod. Pilih lalai Kilo atau peruntukan BYOC.",
+        "unsupportedProvider": "Penyedia komputasi ini tidak tersedia untuk semakan kod. Pilih lalai Kilo atau peruntukan BYOC yang disokong.",
+        "disabled": "Pemilihan komputasi tidak didayakan untuk organisasi ini.",
+        "notOffered": "Peruntukan komputasi ini tidak lagi ditawarkan."
+      }
+    },
+    "computeNotice": {
+      "fallbackTitle": "Pengkomputeran yang dipilih tidak tersedia",
+      "fallbackDefaultReason": "Peruntukan pengkomputeran yang dipilih tidak tersedia.",
+      "fallbackRunsOnDefault": "Semakan kod dijalankan pada pengkomputeran lalai Kilo.",
+      "byocTitle": "Semakan kod menggunakan pengkomputeran awan anda",
+      "byocDescription": "Setiap semakan kod dijalankan pada {{compute}}. Pembekal awan anda mengebilkan pengkomputeran itu ke akaun anda; kredit Kilo hanya meliputi penggunaan model.",
+      "errorTitle": "Harga Ejen Awan tidak tersedia",
+      "errorDescription": "Semakan kod menggunakan Ejen Awan. Kami tidak dapat mengesahkan pengebilan pengkomputeran untuk akaun ini.",
+      "policyTitle": "Pengkomputeran semakan kod",
+      "policyIncluded": "Termasuk",
+      "policyRollout": "Tiada caj (pelancaran)",
+      "policyUnavailable": "Tidak tersedia untuk semakan kod",
+      "paidTitle": "Semakan kod menggunakan Ejen Awan berbayar",
+      "paidDescription": "Setiap semakan kod menggunakan pengkomputeran Ejen Awan, sumber berbayar.",
+      "paidUsage": "Penggunaan pengkomputeran: {{rate}}. Kos pengkomputeran dicaj ke kredit Kilo anda, berasingan daripada penggunaan model.",
+      "priceUnavailable": "Harga tidak tersedia"
     }
   },
   "securityAgent": {
@@ -2345,7 +2444,14 @@
       "manualOverrides": "Penggantian manual",
       "openSettingsToReview": "Buka Tetapan untuk menyemak",
       "profileSelection": "Pemilihan profil",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Model percuma tersedia",
+      "eligibilityLimitedDescription": "Baki anda ialah {{balance}}. Cloud Agent memerlukan minimum {{minimum}} untuk menggunakan semua model; model percuma dan BYOK kekal tersedia.",
+      "limitedAccessModelBlocked": "Model yang dipilih memerlukan kredit. Pilih model percuma atau BYOK untuk bermula.",
+      "limitedAccessPinnedModelBlocked": "Ejen ini menggunakan model berbayar. Pilih model percuma atau BYOK atau ejen lain untuk bermula.",
+      "githubIdentityHintBody": "Komit sebagai diri anda sendiri dan bukannya bot Kilo.",
+      "githubIdentityHintConnect": "Sediakan identiti",
+      "githubIdentityHintDismiss": "Tutup petunjuk identiti"
     },
     "environment": {
       "loadingEnvironments": "Memuatkan persekitaran",
@@ -2432,7 +2538,9 @@
     },
     "partRenderer": {
       "updatedFileCount": "{{displayCount}} fail telah dikemas kini.",
-      "updatedFileCount_other": "{{displayCount}} fail telah dikemas kini."
+      "updatedFileCount_other": "{{displayCount}} fail telah dikemas kini.",
+      "subtask": "Subtugas",
+      "subtaskPrompt": "Gesaan: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Alat {{label}}, {{status}}",
@@ -2576,7 +2684,13 @@
         "header": "Pengepala",
         "question": "Soalan",
         "options": "Pilihan"
-      }
+      },
+      "fileDiagnostics": "Diagnostik fail",
+      "diagnosticError": "Ralat",
+      "loadingFullOutput": "Menunjukkan pratonton. Memuatkan output penuh…",
+      "fullOutputUnavailable": "Output penuh tidak lagi tersedia. Menunjukkan pratonton.",
+      "fullOutputTooLarge": "Output penuh terlalu besar untuk dipaparkan di sini. Menunjukkan pratonton.",
+      "fullOutputFailed": "Tidak dapat memuatkan output penuh. Menunjukkan pratonton."
     },
     "messageErrorBoundary": {
       "failedToRender": "Gagal memaparkan kandungan."
@@ -3037,6 +3151,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Keputusan dipotong."
+    },
+    "runtimeContinuation": {
+      "title": "Diteruskan secara automatik",
+      "interrupted": "Respons sebelumnya telah terganggu.",
+      "restarted": "Pelayan dimulakan semula semasa ejen sedang bekerja.",
+      "output-limit": "Respons telah mencapai had token output."
     }
   },
   "bootstrap": {
@@ -3251,7 +3371,51 @@
     "productsUnavailablePlay": "Produk Google Play tidak tersedia",
     "purchaseDifferentAccountPlay": "Pembelian Google Play ini tidak dipautkan ke akaun Kilo anda. Log masuk ke Akaun Google yang digunakan untuk pembelian, kemudian cuba lagi.",
     "purchaseMissingPurchaseToken": "Pembelian Google Play tidak menyertakan token pembelian.",
-    "shareReferral": "Kongsi rujukan"
+    "shareReferral": "Kongsi rujukan",
+    "referrals": {
+      "appliedBonusValue": "Nilai bonus digunakan",
+      "appliedRewards": "Ganjaran digunakan",
+      "eligibilityActiveDescription": "Anda boleh berkongsi sekarang. Ganjaran yang diperoleh kekal tertunda sehingga pengeluaran asas Kilo Pass bulanan peribadi seterusnya yang layak, kemudian ganjaran tertunda yang paling lama digunakan secara automatik.",
+      "eligibilityActiveTitle": "Sedia untuk pengeluaran bulanan seterusnya yang layak.",
+      "eligibilityInactiveDescription": "Anda boleh terus berkongsi. Ganjaran yang diperoleh kekal tertunda sehingga pengeluaran asas Kilo Pass bulanan peribadi yang layak dibuat, kemudian ganjaran tertunda yang paling lama digunakan secara automatik.",
+      "eligibilityInactiveTitle": "Ganjaran kekal tertunda sehingga pas bulanan anda diaktifkan.",
+      "eligibilityLabel": "Kelayakan",
+      "eligibilityNoPassDescription": "Setiap ganjaran digunakan secara automatik pada bonus kredit bulanan seterusnya yang layak apabila anda mempunyai Kilo Pass bulanan yang aktif.",
+      "eligibilityNoPassTitle": "Mana-mana pengguna Kilo boleh membuat rujukan — ganjaran memerlukan Kilo Pass yang aktif.",
+      "eligibilityPausedDescription": "Pelan yang dibatalkan atau dijeda mengekalkan ganjaran yang diperoleh dalam keadaan tertunda sehingga pas bulanan disambung semula atau diperbaharui dengan pengeluaran asas yang layak, kemudian ganjaran tertunda yang paling lama digunakan secara automatik.",
+      "eligibilityPausedTitle": "Ganjaran menunggu pengeluaran bulanan seterusnya yang layak.",
+      "eligibilityYearlyDescription": "Anda boleh terus berkongsi dan memperoleh ganjaran. Ganjaran tertunda hanya digunakan secara automatik pada pengeluaran Kilo Pass bulanan masa hadapan yang layak.",
+      "eligibilityYearlyTitle": "Pelan tahunan belum boleh menggunakan ganjaran rujukan.",
+      "errorTitle": "Tidak dapat memuatkan ganjaran rujukan",
+      "historyLabel": "Sejarah ganjaran",
+      "loadingLabel": "Memuatkan ganjaran rujukan Kilo Pass",
+      "noRewardsDescription": "Kongsi pautan rujukan Kilo Pass anda untuk memperoleh bonus bulanan masa hadapan yang kekal tertunda sehingga digunakan secara automatik.",
+      "noRewardsTitle": "Belum ada ganjaran rujukan",
+      "pendingBonusValue": "Nilai bonus tertunda",
+      "pendingRewards": "Ganjaran tertunda",
+      "referrerCapReachedDescription": "{{granted}} daripada {{limit}} ganjaran perujuk diberikan. Anda boleh terus berkongsi — rujukan yang layak masih boleh memperoleh ganjaran mereka, tetapi anda tidak akan memperoleh ganjaran perujuk lagi.",
+      "referrerCapReachedTitle": "Had ganjaran rujukan dicapai",
+      "referrerRewardsGranted": "Ganjaran perujuk diberikan",
+      "referrerRewardsGrantedValue": "{{granted}} daripada {{limit}}",
+      "rewardApplied": "Digunakan {{date}}",
+      "rewardEarned": "Diperoleh {{date}}",
+      "rewardExpires": "Tamat tempoh {{date}}",
+      "rewardReviewRequired": "Semakan sokongan diperlukan sebelum ganjaran ini berubah.",
+      "roleReferee": "Rujukan yang anda gunakan",
+      "roleReferrer": "Rujukan yang anda kongsi",
+      "rowTitle": "Ganjaran rujukan",
+      "statusApplied": "Digunakan",
+      "statusCanceled": "Ganjaran dibatalkan",
+      "statusExpired": "Ganjaran tamat tempoh",
+      "statusPending": "Menunggu pengeluaran",
+      "statusReviewRequired": "Semakan diperlukan",
+      "statusReversed": "Diterbalikkan",
+      "summaryLabel": "Ringkasan ganjaran",
+      "tierUnknown": "Pelan Kilo Pass",
+      "title": "Rujukan Kilo Pass",
+      "totalBonusValue": "Jumlah nilai bonus",
+      "totalRewards": "Jumlah ganjaran"
+    }
   },
   "consent": {
     "kilo": "Kilo",
@@ -3751,7 +3915,15 @@
         "mcp": "Gunakan MCP",
         "read": "Baca fail"
       },
-      "whenToUseLabel": "Bila hendak menggunakan mod ini"
+      "whenToUseLabel": "Bila hendak menggunakan mod ini",
+      "builtInLockedHint": "Mod terbina dalam mengekalkan nama dan pengecamnya.",
+      "builtInSection": "Mod terbina dalam",
+      "customSection": "Mod organisasi tersuai",
+      "revertAction": "Kembalikan ke lalai",
+      "revertMessage": "Tetapan terbina dalam dikembalikan untuk semua orang dalam organisasi ini. Laluan tersuai dikekalkan.",
+      "revertTitle": "Kembalikan mod ini?",
+      "statusDefault": "Lalai terbina dalam",
+      "statusOverridden": "Ditindih"
     },
     "groups": {
       "create": "Kumpulan baharu",
@@ -4874,7 +5046,8 @@
     "metadataFailureProvider": "ralat pembekal",
     "metadataFailureTool": "ralat alat",
     "metadataStopped": "Pusingan terakhir dihentikan",
-    "metadataFailureOther": "ralat tidak dinyatakan"
+    "metadataFailureOther": "ralat tidak dinyatakan",
+    "capped": "Memaparkan laporan terkini."
   },
   "systemSearch": {
     "couldNotOpenResult": "Tidak dapat membuka hasil carian ini"
@@ -4963,7 +5136,27 @@
     },
     "topProjects": "Projek teratas",
     "topUsers": "Pengguna teratas",
-    "unattributed": "Tidak dikaitkan"
+    "unattributed": "Tidak dikaitkan",
+    "activeUsers": "Pengguna aktif",
+    "activeBots": "Bot aktif",
+    "activeBotsCount_other": "+ {{displayCount}} bot",
+    "featureAdoption": {
+      "title": "Penggunaan ciri",
+      "description": "Lihat ciri organisasi yang telah dikonfigurasikan atau digunakan.",
+      "featuresAdopted": "ciri digunakan",
+      "progressA11y": "{{percent}}% ciri digunakan",
+      "emptyTitle": "Tiada data penggunaan ciri lagi",
+      "emptyDescription": "Butiran penggunaan muncul sebaik sahaja organisasi mengkonfigurasi atau menggunakan ciri Enterprise.",
+      "notEnabled": "Tidak diaktifkan",
+      "notUsed": "Tidak digunakan",
+      "sourceControlTitle": "Kawalan sumber",
+      "sourceControlDescription": "Sambungkan GitHub atau GitLab untuk membawa repositori dan aliran kerja pembangunan ke dalam Kilo.",
+      "codeReviewerDescription": "Jalankan semakan dibantu AI pada permintaan tarik atau permintaan gabung.",
+      "securityAgentDescription": "Pantau repositori untuk Penemuan Keselamatan dan peluang pembaikan.",
+      "teamWorkflowTitle": "Aliran kerja pasukan",
+      "teamWorkflowDescription": "Sambungkan Slack, Discord atau Linear untuk membawa Kilo ke dalam aliran kerja pasukan anda.",
+      "cloudAgentDescription": "Mulakan sesi Cloud Agent untuk kerja pembangunan organisasi."
+    }
   },
   "integrations": {
     "title": "Integrasi",
@@ -5019,6 +5212,7 @@
     "triggers": {
       "title": "Pencetus & webhook",
       "subtitle": "Automatkan larian Cloud Agent daripada panggilan webhook atau jadual.",
+      "capped": "Memaparkan pencetus terkini.",
       "new": "Pencetus baharu",
       "create": "Cipta pencetus",
       "emptyTitle": "Belum ada pencetus",
@@ -5096,7 +5290,31 @@
         "authHeaderRequired": "Masukkan nama pengepala.",
         "authSecretRequired": "Masukkan rahsia dikongsi.",
         "authSecretTooShort": "Gunakan sekurang-kurangnya 16 aksara."
-      }
+      },
+      "skipIfRunning": "Langkau jika larian sebelumnya masih berjalan",
+      "skipIfRunningDescriptionWebhook": "Permintaan webhook diakui dan dilangkau semasa larian sedang berjalan.",
+      "skipIfRunningDescriptionScheduled": "Larian berjadual dilangkau sehingga larian semasa selesai.",
+      "sandboxHelp": "Automatik menggunakan repositori dan pilihan lalai organisasi Cloud Agent anda. Pemilihan kotak pasir mungkin mempengaruhi caj pengkomputeran.",
+      "sandboxLoading": "Memuatkan pilihan kotak pasir...",
+      "sandboxLoadFailed": "Pilihan kotak pasir tidak dapat dimuatkan. Cuba lagi untuk menukar kotak pasir, atau pilih Automatik.",
+      "sandboxUnavailableSaved": "Kotak pasir yang disimpan tidak lagi ditawarkan. Ia dikekalkan melainkan anda memilih kotak pasir lain atau Automatik.",
+      "sandboxUnavailableSelected": "Kotak pasir yang dipilih tidak tersedia. Pilih kotak pasir lain atau Automatik.",
+      "sandboxRetry": "Cuba lagi pilihan kotak pasir",
+      "sandboxDedicatedLegacy": "Standard Berdedikasi (warisan)",
+      "sandboxUnavailableSuffix": "(tidak tersedia)"
+    },
+    "environments": {
+      "title": "Persekitaran Cloud Agent",
+      "subtitle": "Urus persekitaran repositori untuk sesi Cloud Agent.",
+      "new": "Persekitaran baharu",
+      "create": "Cipta persekitaran",
+      "editA11y": "Sunting {{name}}",
+      "deleteA11y": "Padam {{name}}",
+      "emptyTitle": "Belum ada persekitaran",
+      "emptyDescription": "Cipta persekitaran untuk menggunakan semula persediaan, pemboleh ubah dan rahsia merentas sesi Cloud Agent.",
+      "deleteMessage": "Sesi Cloud Agent tidak lagi akan menggunakan {{name}}. Ini tidak boleh dibatalkan.",
+      "webTitle": "Editor persekitaran",
+      "webDescription": "Cipta dan sunting persekitaran dalam tetapan Cloud Agent di web."
     }
   },
   "sessionShare": {
@@ -5226,26 +5444,41 @@
     "customRoutersTitle": "Penghala tersuai",
     "customRoutersDescription": "Halakan permintaan merentas kumpulan model pilihan anda, dengan status entri dan kemajuan penanda aras.",
     "openAutoRouting": "Buka penghalaan automatik",
+    "enableNewModels": "Hidupkan model baharu secara lalai",
+    "enableNewModelsNote": "Ahli boleh menggunakan model baharu sebaik sahaja pembekal yang dihidupkan menawarkannya.",
+    "disableNewModelsNote": "Model baharu kekal dimatikan sehingga pentadbir menghidupkannya pada tab Model. Setiap model baharu disenaraikan dalam log audit.",
+    "newModelsAutoTierRefusal": "Gantikan mana-mana tier Auto Organisasi yang digunakan sebagai laluan atau sandaran sebelum mematikan model baharu secara lalai.",
+    "providersFilteredEmpty": "Tiada pembekal sepadan dengan penapis ini.",
+    "providerFiltersTitle": "Penapis pembekal",
+    "providerFiltersOpen": "Penapis",
+    "providerFilterNoTraining": "Tiada latihan",
+    "providerFilterZdr": "Pengekalan data sifar (ZDR)",
+    "providerFilterReported": "Dilaporkan",
+    "providerFilterNotGuaranteed": "Tidak dijamin",
+    "providerFilterLocation": "Ibu pejabat",
+    "providerFilterLocationEmpty": "Tiada maklumat ibu pejabat tersedia.",
+    "providerFilterChipNoTraining": "Tiada latihan: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "Lokasi: {{value}}",
+    "providerFilterRemove": "Buang {{filter}}",
+    "providerMetadataError": "Butiran pembekal tidak dapat dimuatkan.",
+    "providerMetadataErrorDescription": "Cuba semula untuk melihat lencana dasar dan penapis ibu pejabat.",
+    "providerBadgeSafetyOnly": "Keselamatan sahaja",
+    "providerBadgeByokRequired": "BYOK diperlukan",
+    "providerModelsDescription": "Mendayakan atau menyahdayakan model di sini terpakai kepada setiap pembekal yang menawarkannya. Tutup helaian ini dan pilih Simpan untuk menerapkannya.",
     "providerDetails": "Butiran pembekal",
-    "providerDetailsError": "Butiran pembekal tidak dapat dimuatkan",
     "providerDetailsEmpty": "Tiada model untuk pembekal ini",
     "providerDetailsEmptyDescription": "Pembekal ini tiada model dalam katalog gerbang.",
     "providerEnabled": "Dihidupkan untuk organisasi",
-    "providerRowA11y": "Lihat butiran untuk {{provider}}",
-    "providerSwitchA11y": "Benarkan {{provider}}",
-    "providerModelsDescription": "Menghidupkan atau mematikan model di sini terpakai kepada setiap pembekal yang menawarkannya. Simpan untuk digunakan.",
-    "badgeNoTraining": "Tiada latihan",
-    "badgeSafetyOnly": "Keselamatan sahaja",
+    "providerToggleA11y": "Benarkan {{provider}} dalam organisasi ini",
+    "badgeZdr": "ZDR (pengekalan data sifar)",
     "byokOnly": "BYOK sahaja",
     "byokOnlyDescription": "Memerlukan kunci API organisasi anda sendiri untuk pembekal. Perjanjian anda dengan pembekal menentukan cara mereka mengendalikan data anda.",
-    "headquarters": "Ibu pejabat",
     "inferenceRegions": "Wilayah inferens",
     "selectAll": "Pilih semua",
     "deselectAll": "Nyahpilih semua",
     "modelToggleA11y": "Benarkan {{model}}",
-    "pendingAutoEnable": "Akan dihidupkan secara automatik",
-    "providerToggleA11y": "Benarkan {{provider}} dalam organisasi ini",
-    "badgeZdr": "ZDR (pengekalan data sifar)"
+    "pendingAutoEnable": "Akan dihidupkan secara automatik"
   },
   "settingsSearch": {
     "placeholder": "Cari keutamaan",
@@ -5278,7 +5511,14 @@
     "billingDateRenewsAt": "Diperbaharui pada",
     "attentionPastDue": "Pemulihan pembayaran diperlukan sebelum {{date}}.",
     "attentionPendingCancellation": "Akses kekal aktif sehingga {{date}}.",
-    "staleRefresh": "Tidak dapat menyegarkan Pelan Pengekodan anda."
+    "staleRefresh": "Tidak dapat menyegarkan Pelan Pengekodan anda.",
+    "cancelDialogTitle": "Batalkan {{plan}}?",
+    "cancelDialogMessage": "Langganan {{plan}} anda kekal aktif sehingga {{date}}. Pada ketika itu, pengebilan berhenti, Kilo memadam kunci {{provider}} yang dipasang jika anda belum menggantikannya, dan membatalkan kredensial yang dikeluarkan untuk langganan ini.",
+    "cancelAtPeriodEnd": "Batalkan pada akhir tempoh",
+    "keepSubscription": "Kekalkan langganan",
+    "cancelled": "Langganan Pelan Pengekodan akan dibatalkan pada akhir tempoh",
+    "detailEmptyTitle": "Langganan tidak ditemui",
+    "detailEmptyDescription": "Langganan Pelan Pengekodan ini tidak lagi tersedia."
   },
   "ssh": {
     "title": "SSH",

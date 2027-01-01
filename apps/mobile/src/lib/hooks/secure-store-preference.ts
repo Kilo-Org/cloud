@@ -6,20 +6,18 @@ import {
   setAccountMetadata,
 } from '@/lib/auth/account-metadata-write';
 import { readStoredValueWithRetry } from '@/lib/auth/secure-store-read';
+import { type StoredValueRead } from '@/lib/auth/secure-store-value';
 import {
-  deletePendingClearMarker,
-  PENDING_CLEAR_MARKER_VALUE,
-  readPendingClearMarker,
-  type StoredValueRead,
-  writePendingClearMarker,
-} from '@/lib/auth/secure-store-value';
+  addPendingClearKey,
+  readPendingClearRegistryForKey,
+  removePendingClearKey,
+} from '@/lib/hooks/pending-clear-registry';
 import {
   assertProtectedDataAvailable,
   isProtectedDataAvailable,
   subscribeToProtectedDataAvailable,
   whenProtectedDataAvailableWithin,
 } from '@/lib/protected-data';
-import { pendingClearMarkerKey } from '@/lib/storage-keys';
 
 /**
  * How long a read waits for the keychain before treating the value as unknown:
@@ -70,8 +68,23 @@ export function createSecureStorePreference<T>(options: {
   read?: () => Promise<StoredValueRead>;
 }) {
   const { key, defaultValue, parse, serialize, mergeOnLoad, read } = options;
-  const markerKey = pendingClearMarkerKey(key);
+  /**
+   * Whether the lock-accessible pending-clear marker may exist. Starts unknown
+   * because no read has proven it absent yet; the load clears it once a marker
+   * read observes no marker. A failed clear writes the marker, so that path
+   * marks it possible under a new epoch, fencing any earlier marker read from
+   * clearing the state after the write was attempted.
+   */
+  let pendingClearMarkerPossible = true;
+  /** Bumped whenever a clear marks the pending-clear marker possible, so an
+   *  in-flight marker read or removal cannot clear a newer possibility. */
+  let pendingClearMarkerEpoch = 0;
   let value = defaultValue;
+
+  const markPendingClearMarkerPossible = (): void => {
+    pendingClearMarkerEpoch += 1;
+    pendingClearMarkerPossible = true;
+  };
   /**
    * Whether `value` came from storage rather than the default kept when a read
    * could not complete. A caller gating an action reads this so a default does
@@ -272,10 +285,19 @@ export function createSecureStorePreference<T>(options: {
 
   /** Removes the pending-clear marker with the write it pairs with. A marker
    *  that stays behind would make the next load discard the newly written value,
-   *  so the write is only treated as landed once its removal landed. */
+   *  so the write is only treated as landed once its removal landed. Skipped
+   *  once a load has proven the marker absent and no clear has marked it
+   *  possible since. */
   const removePendingClearMarker = async (): Promise<void> => {
-    if (!(await deletePendingClearMarker(markerKey))) {
+    if (!pendingClearMarkerPossible) {
+      return;
+    }
+    const epoch = pendingClearMarkerEpoch;
+    if (!(await removePendingClearKey(key))) {
       throw new Error('Could not remove pending-clear marker');
+    }
+    if (pendingClearMarkerEpoch === epoch) {
+      pendingClearMarkerPossible = false;
     }
   };
 
@@ -405,7 +427,8 @@ export function createSecureStorePreference<T>(options: {
             // Capture the lock state before awaiting the marker write: an
             // unlock during that write still needs the deletion retried.
             failure.whileUnavailable = !isProtectedDataAvailable();
-            failure.markerRecorded = await writePendingClearMarker(markerKey);
+            markPendingClearMarkerPossible();
+            failure.markerRecorded = await addPendingClearKey(key);
           }
         },
         shouldDelete
@@ -508,6 +531,7 @@ export function createSecureStorePreference<T>(options: {
     // bytes it returns, so the read remembers the epochs it began under.
     const loadEpoch = clearEpoch;
     const loadMutationEpoch = mutationEpoch;
+    const loadMarkerEpoch = pendingClearMarkerEpoch;
     // The read starts at module evaluation, which a background push or a
     // resumed timer can reach while iOS still holds the keychain locked. A
     // locked keychain is not an absent value, so wait for unlock instead of
@@ -549,7 +573,7 @@ export function createSecureStorePreference<T>(options: {
       if (read === undefined) {
         rawRead = readStoredValueWithRetry(key);
       }
-      const markerRead = readPendingClearMarker(markerKey);
+      const markerRead = readPendingClearRegistryForKey(key);
       if (rawRead !== undefined) {
         raw = await rawRead;
       } else if (read !== undefined) {
@@ -567,6 +591,13 @@ export function createSecureStorePreference<T>(options: {
         raw = stored.value;
       }
       const marker = await markerRead;
+      if (marker.status === 'value') {
+        if (marker.keys.has(key)) {
+          pendingClearMarkerPossible = true;
+        } else if (pendingClearMarkerEpoch === loadMarkerEpoch) {
+          pendingClearMarkerPossible = false;
+        }
+      }
       if (clearEpoch !== loadEpoch) {
         // A clear() ran while this read was out. Its snapshot belongs to the
         // state that clear reset, so neither branch below may apply it, even
@@ -589,7 +620,7 @@ export function createSecureStorePreference<T>(options: {
         // of applying or merging it.
         return;
       }
-      if (marker.value === PENDING_CLEAR_MARKER_VALUE) {
+      if (marker.keys.has(key)) {
         // A clear() failed to delete this key. Never expose or merge the stale
         // value; when a newer mutation superseded the clear, that mutation owns
         // the key and removes the marker once its write lands.

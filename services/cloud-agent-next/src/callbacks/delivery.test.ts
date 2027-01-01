@@ -421,9 +421,112 @@ describe('deliverCallbackJob', () => {
 
       const result = await deliverCallbackJob(target, mockPayload, 5, SENDER);
 
-      expect(result.type).toBe('failed');
-      if (result.type === 'failed') {
-        expect(result.error).toContain('Network error');
+      expect(result).toEqual({
+        type: 'failed',
+        error: 'Callback delivery failed after 5 attempts: Error',
+        deadLetter: true,
+      });
+    });
+
+    const PROOF = 'synthetic-diagnostic-marker-7f3a';
+
+    it.each([
+      [
+        'a custom error class',
+        Object.assign(new Error(`transport failed ${PROOF}`), { name: 'TimeoutError' }),
+        'TimeoutError',
+      ],
+      ['a standard error', new Error(`transport failed ${PROOF}`), 'Error'],
+      [
+        'a malformed error name',
+        Object.assign(new Error(`transport failed ${PROOF}`), { name: `bad name ${PROOF}` }),
+        'Error',
+      ],
+      [
+        'an overlong error name',
+        Object.assign(new Error(`transport failed ${PROOF}`), { name: 'A'.repeat(65) }),
+        'Error',
+      ],
+      [
+        'a null error name',
+        Object.assign(new Error(`transport failed ${PROOF}`), { name: null }),
+        'Error',
+      ],
+      [
+        'an object error name with a matching toString',
+        Object.assign(new Error(`transport failed ${PROOF}`), {
+          name: { toString: () => 'TimeoutError' },
+        }),
+        'Error',
+      ],
+      ['a non-error value', `transport failed ${PROOF}`, 'unknown'],
+    ] as const)('logs bounded errorName for %s', async (_label, thrown, expectedErrorName) => {
+      const errorLog = vi.fn();
+      const withFields = vi.spyOn(logger, 'withFields').mockReturnValue({
+        error: errorLog,
+        warn: vi.fn(),
+        info: vi.fn(),
+      } as unknown as ReturnType<typeof logger.withFields>);
+      globalThis.fetch = vi.fn().mockRejectedValue(thrown);
+      const target: CallbackTarget = { url: 'https://example.com/callback' };
+
+      try {
+        const result = await deliverCallbackJob(target, mockPayload, 5, SENDER);
+
+        expect(result).toEqual({
+          type: 'failed',
+          error: `Callback delivery failed after 5 attempts: ${expectedErrorName}`,
+          deadLetter: true,
+        });
+        expect(withFields).toHaveBeenCalledWith(
+          expect.objectContaining({
+            cloudAgentSessionId: mockPayload.cloudAgentSessionId,
+            kiloSessionId: mockPayload.kiloSessionId,
+            messageId: mockPayload.messageId,
+            errorName: expectedErrorName,
+          })
+        );
+        expect(errorLog).toHaveBeenCalledWith('Callback delivery failed');
+        expect(JSON.stringify(withFields.mock.calls)).not.toContain(PROOF);
+        expect(JSON.stringify(result)).not.toContain(PROOF);
+      } finally {
+        withFields.mockRestore();
+      }
+    });
+
+    it('reads error.name once when logging bounded errorName', async () => {
+      const errorLog = vi.fn();
+      const withFields = vi.spyOn(logger, 'withFields').mockReturnValue({
+        error: errorLog,
+        warn: vi.fn(),
+        info: vi.fn(),
+      } as unknown as ReturnType<typeof logger.withFields>);
+      let reads = 0;
+      const thrown = new Error(`transport failed ${PROOF}`);
+      Object.defineProperty(thrown, 'name', {
+        get() {
+          reads += 1;
+          return reads === 1 ? 'TimeoutError' : `bad name ${PROOF}`;
+        },
+      });
+      globalThis.fetch = vi.fn().mockRejectedValue(thrown);
+      const target: CallbackTarget = { url: 'https://example.com/callback' };
+
+      try {
+        const result = await deliverCallbackJob(target, mockPayload, 5, SENDER);
+
+        expect(result).toEqual({
+          type: 'failed',
+          error: 'Callback delivery failed after 5 attempts: TimeoutError',
+          deadLetter: true,
+        });
+        expect(reads).toBe(1);
+        expect(withFields).toHaveBeenCalledWith(
+          expect.objectContaining({ errorName: 'TimeoutError' })
+        );
+        expect(errorLog).toHaveBeenCalledWith('Callback delivery failed');
+      } finally {
+        withFields.mockRestore();
       }
     });
   });

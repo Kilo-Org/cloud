@@ -43,9 +43,7 @@ describe('oauth provider accessor descriptors', () => {
       enumerable: true,
       get(this: MemoryProvider) {
         seen.push(this);
-        return async (url: URL) => {
-          void url;
-        };
+        return async (_url: URL) => {};
       },
     });
     const { wrapped, stop } = wrappedProviderFor(provider);

@@ -36,6 +36,7 @@ import {
 } from './stage-and-enqueue';
 import { validateAndParseIngestPayload } from './validate';
 import { provePersonalDiffUpload } from '../services/session-access';
+import { toQueueTraceCarrier, traceLogFields, type TraceContext } from '../trace';
 
 type DirectIngestContext = { waitUntil(promise: Promise<unknown>): void };
 
@@ -50,6 +51,7 @@ export type DirectIngestRequest = {
   ingestedAt: number;
   ingestRequestId: string;
   executionContext?: DirectIngestContext;
+  traceContext?: TraceContext;
 };
 
 export type DirectIngestResponse = { headers?: Record<string, string> } & (
@@ -96,6 +98,7 @@ type CommonEvent = {
   actualBytes: number | null;
   durationMs: number;
   items: number | null;
+  traceId?: string;
 };
 
 const contentLengthPattern = /^(0|[1-9]\d*)$/;
@@ -109,9 +112,10 @@ export async function handleDirectIngestRequest(
   // Bodies entering staging are measured against a staging ceiling. When the
   // rollout config is unreadable, the same ceiling applies. Declared lengths
   // above the direct cap still stage, measured against this ceiling, and the
-  // queue consumer splits them into chunks. The ceiling matches the queue's
-  // per-item cap; bodies are counted during bounded multipart storage, keeping
-  // memory flat as the request is staged.
+  // queue consumer splits them into chunks and skips any single oversized item.
+  // The whole-body ceiling is independent of the per-item cap; bodies are
+  // counted during bounded multipart storage, keeping memory flat as the request
+  // is staged.
   const stagingCeiling = STAGING_MAX_BYTES;
   const stagingBudget = configResult.ok ? configResult.config.maxBytes : stagingCeiling;
 
@@ -270,6 +274,7 @@ export async function handleDirectIngestRequest(
       skippedItems: validation.skippedItemCount,
       skippedTypes: validation.skippedItemTypes,
       skippedReasons: validation.skippedItemReasons,
+      ...traceLogFields(request.traceContext),
     });
   }
 
@@ -408,6 +413,7 @@ export async function handleDirectIngestRequest(
       ingestRequestId: request.ingestRequestId,
       sessionId: request.sessionId,
       error: errorMessage(error),
+      ...traceLogFields(request.traceContext),
     });
   });
   // Before a fallback the tasks finish first: the queue replay re-emits a signal whose marker
@@ -470,7 +476,12 @@ async function legacy(
     const failureStage = error instanceof StageAndEnqueueError ? error.stage : 'staging_upload';
     const outcome = transientFailureOutcome(error);
     if (outcome !== null) {
-      console.warn({ event: 'direct_ingest_unavailable', stage: failureStage, outcome });
+      console.warn({
+        event: 'direct_ingest_unavailable',
+        stage: failureStage,
+        outcome,
+        ...traceLogFields(request.traceContext),
+      });
       return {
         status: 503,
         body: { success: false, error: 'Service temporarily unavailable' },
@@ -511,7 +522,12 @@ async function fallbackAfterDirectFailure(
     const failureStage = error instanceof StageAndEnqueueError ? error.stage : 'staging_upload';
     const outcome = transientFailureOutcome(error);
     if (outcome !== null) {
-      console.warn({ event: 'direct_ingest_unavailable', stage: failureStage, outcome });
+      console.warn({
+        event: 'direct_ingest_unavailable',
+        stage: failureStage,
+        outcome,
+        ...traceLogFields(request.traceContext),
+      });
       return {
         status: 503,
         body: { success: false, error: 'Service temporarily unavailable' },
@@ -547,6 +563,7 @@ async function runMetadataProjection(
       ingestRequestId: request.ingestRequestId,
       sessionId: request.sessionId,
       ...dbFailureFields('metadata_projection_write', error),
+      ...traceLogFields(request.traceContext),
     });
   });
 }
@@ -577,6 +594,7 @@ async function runDirectPostCommitTasks(
         sessionId: request.sessionId,
         notificationId,
         error: errorMessage(error),
+        ...traceLogFields(request.traceContext),
       });
     }
   };
@@ -636,6 +654,7 @@ async function runDirectPostCommitTasks(
               sessionId: request.sessionId,
               signalId: signal.signalId,
               error: errorMessage(error),
+              ...traceLogFields(request.traceContext),
             });
           }
         }
@@ -646,6 +665,7 @@ async function runDirectPostCommitTasks(
         ingestRequestId: request.ingestRequestId,
         sessionId: request.sessionId,
         error: errorMessage(error),
+        ...traceLogFields(request.traceContext),
       });
     }
   }
@@ -710,6 +730,7 @@ async function dispatchAgentNotificationSignals(
       cliSessionId: request.sessionId,
       notificationId: signal.notificationId,
       outcome: result.dispatched ? 'dispatched' : (result.reason ?? 'failed'),
+      ...traceLogFields(request.traceContext),
     });
     await markAgentNotificationDispatched(signal.notificationId);
   }
@@ -743,6 +764,7 @@ function legacyQueueParams(request: DirectIngestRequest, r2Key: string) {
     ...(request.expectedOrganizationId !== undefined && {
       expectedOrganizationId: request.expectedOrganizationId,
     }),
+    ...toQueueTraceCarrier(request.traceContext),
   };
 }
 
@@ -817,6 +839,7 @@ function eventBase(
     actualBytes: metrics.actualBytes,
     durationMs: elapsed(startedAt),
     items: metrics.items,
+    ...traceLogFields(request.traceContext),
   };
 }
 

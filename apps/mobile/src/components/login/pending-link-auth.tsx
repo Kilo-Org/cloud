@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 
 import { ProviderButtons } from '@/components/login/provider-buttons';
+import { AccessibleStatus } from '@/components/ui/accessible-status';
 import { Button } from '@/components/ui/button';
 import { Mail } from '@/components/ui/icons';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
@@ -75,9 +76,11 @@ export function PendingLinkAuth({
   if (view.kind !== 'options') {
     return (
       <View className="gap-3">
-        <Text className="text-center" accessibilityLiveRegion="polite">
-          {view.message}
-        </Text>
+        <AccessibleStatus
+          tone="status"
+          className="text-center text-foreground"
+          message={view.message}
+        />
         <Button
           size="lg"
           disabled={disabled}
@@ -98,11 +101,7 @@ export function PendingLinkAuth({
           provider: providerLabel(offer.provider),
         })}
       </Text>
-      {view.error ? (
-        <Text className="text-center text-sm text-destructive" accessibilityLiveRegion="polite">
-          {view.error}
-        </Text>
-      ) : null}
+      <AccessibleStatus message={view.error ?? null} className="text-center text-sm" />
       <ProviderButtons
         showApple={options.apple}
         showGoogle={options.google}

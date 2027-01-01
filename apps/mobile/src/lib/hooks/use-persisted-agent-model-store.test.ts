@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { isPendingClearStorageKey, pendingClearStorageValue } from '@/test/pending-clear-storage';
+
 const secureStore = vi.hoisted(() => ({
   getItemAsync: vi.fn(),
   setItemAsync: vi.fn(),
@@ -35,8 +37,14 @@ beforeEach(() => {
  */
 describe('persisted agent model store', () => {
   it('reads the stored map so a non-React read sees every context', async () => {
-    secureStore.getItemAsync.mockResolvedValue(
-      JSON.stringify({ org_other: { model: 'openai/gpt', variant: '' } })
+    secureStore.getItemAsync.mockImplementation(
+      // eslint-disable-next-line typescript-eslint/promise-function-async -- the test double resolves immediately
+      (key: string) =>
+        Promise.resolve(
+          isPendingClearStorageKey(key)
+            ? pendingClearStorageValue(key, ['agent-model-preference'])
+            : JSON.stringify({ org_other: { model: 'openai/gpt', variant: '' } })
+        )
     );
 
     const { getStoredModelPreference } = await import('./use-persisted-agent-model');
@@ -47,10 +55,14 @@ describe('persisted agent model store', () => {
   });
 
   it('keeps the other contexts when a write races the initial disk read', async () => {
-    secureStore.getItemAsync.mockReturnValue(
-      new Promise<string>(resolve => {
-        diskRead.settle = resolve;
-      })
+    secureStore.getItemAsync.mockImplementation(
+      // eslint-disable-next-line typescript-eslint/promise-function-async -- the held read is released by the test
+      (key: string) =>
+        isPendingClearStorageKey(key)
+          ? Promise.resolve(pendingClearStorageValue(key, ['agent-model-preference']))
+          : new Promise<string>(resolve => {
+              diskRead.settle = resolve;
+            })
     );
 
     const { getStoredModelPreference, setDefaultModelForContext } =

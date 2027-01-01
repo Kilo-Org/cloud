@@ -23,6 +23,7 @@ import {
   createUserWebConnection,
   type DeliveredFailedPrompt,
   type FetchedSessionData,
+  getTaskToolSessionId,
   type KiloSessionId,
   type MessageDeliveryState,
   type PreparationAttempt,
@@ -31,6 +32,7 @@ import {
   type SessionManager,
   type SessionSnapshotPageOutcome,
   type SessionStatusIndicator,
+  type SlashCommandInfo,
   type StandalonePermission,
   type StandaloneQuestion,
   type StoredMessage,
@@ -43,7 +45,6 @@ import { cloudAgentId, kiloId, stubTextPart } from '@kilocode/cloud-agent-sdk/te
 import { ChildSessionSection } from '@/components/agents/child-session-section';
 import { ChildSessionModelLabel } from '@/components/agents/child-session-model-label';
 import { ChildSessionSheet } from '@/components/agents/child-session-sheet';
-import { getTaskToolSessionId } from '@/components/agents/child-session-card-state';
 import { SessionManagerContext } from '@/components/agents/session-manager-context';
 import { MessageBubble } from '@/components/agents/message-bubble';
 import { organizationBillingUrl } from '@/lib/credits/add-credits-destination';
@@ -66,7 +67,6 @@ import {
   SessionDetailContent,
 } from '@/components/agents/session-detail-content';
 import { AGENT_SESSION_NAV_GUARD_MS } from '@/components/agents/agent-session-nav-guard';
-import { SessionContextMetrics } from '@/components/agents/session-context-metrics';
 import { SESSION_TITLE_MAX_LENGTH } from '@/components/agents/session-detail-rename-state';
 import { SESSION_TITLE_MAX_LENGTH as SHARED_SESSION_TITLE_MAX_LENGTH } from '@kilocode/session-ingest-contracts';
 import { SessionContextSheet } from '@/components/agents/session-context-sheet';
@@ -418,10 +418,22 @@ vi.mock('@/components/agents/message-error-boundary', () => ({
 vi.mock('@/components/agents/child-session-callback-card', () => ({
   ChildSessionCallbackCard: 'ChildSessionCallbackCard',
 }));
+vi.mock('@/components/agents/runtime-continuation-card', () => ({
+  RuntimeContinuationCard: 'RuntimeContinuationCard',
+}));
 vi.mock('@/components/agents/message-details-sheet', () => ({
   MessageDetailsSheet: 'MessageDetailsSheet',
 }));
-vi.mock('@/components/agents/chat-composer', () => ({ ChatComposer: 'ChatComposer' }));
+const composerRenderCount = vi.hoisted(() => ({ value: 0 }));
+vi.mock('@/components/agents/chat-composer', async () => {
+  const React = await import('react');
+  return {
+    ChatComposer: (props: Record<string, unknown>) => {
+      composerRenderCount.value += 1;
+      return React.createElement('ChatComposer', props as never);
+    },
+  };
+});
 vi.mock('@/components/agents/model-selector', () => ({
   ModelPickerSelectionScopeProvider: 'ModelPickerSelectionScopeProvider',
 }));
@@ -827,13 +839,13 @@ vi.mock('@/lib/trpc', () => ({
     // resolve: these tests assert the header and the sheet's other rows, so the
     // read reports no live link and nothing presses the share mutations.
     cliSessionsV2: {
-      get: {
+      getShareIdentity: {
         queryOptions: () => ({
-          queryKey: ['cliSessionsV2', 'get'],
+          queryKey: ['cliSessionsV2', 'getShareIdentity'],
           queryFn: () => Promise.resolve({ public_id: null }),
           initialData: { public_id: null },
         }),
-        queryKey: () => ['cliSessionsV2', 'get'],
+        queryKey: () => ['cliSessionsV2', 'getShareIdentity'],
       },
       share: { mutationOptions: () => ({}) },
       unshare: { mutationOptions: () => ({}) },
@@ -1901,9 +1913,10 @@ describe('session detail organization scope', () => {
     // press that failed. A fork retried as a plain Continue would open a
     // composer that is not cut at the message the person chose.
     //
-    // Real timers on purpose: the read-back that decides the press failed runs
-    // on the clock, and the held-press release waits for the session row through
-    // this suite's own settled waits.
+    // The read-back that decides the press failed runs on the clock, so the
+    // two waits advance fake timers instead of sleeping in real time. The
+    // session row settles first through waitFor's real setTimeout(0), while the
+    // press read-back uses the fake timers below.
     goalMountOptions = { resolvedType: 'remote' };
     const row = childMessage(ROOT_ID, 'forked row');
     const view = await mountDetails([row], { sessionOrganizationId: 'org-a' });
@@ -1920,32 +1933,33 @@ describe('session detail organization scope', () => {
     const fork = detailsSheetNode(view.renderer).props.onForkFromHere;
     expect(typeof fork).toBe('function');
 
-    routerDropsPush.value = true;
-    await act(async () => {
-      (fork as () => void)();
-      await new Promise(resolve => {
-        setTimeout(resolve, 1500);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      routerDropsPush.value = true;
+      await act(async () => {
+        (fork as () => void)();
+        await vi.advanceTimersByTimeAsync(1500);
       });
-    });
-    expect(renderedTextOutsideSheet(view.renderer.root)).toContain(
-      i18n.t('common.somethingWentWrong')
-    );
+      expect(renderedTextOutsideSheet(view.renderer.root)).toContain(
+        i18n.t('common.somethingWentWrong')
+      );
 
-    routerDropsPush.value = false;
-    const retry = view.renderer.root.find(
-      node =>
-        Object.is(node.type, 'Button') && node.props.accessibilityLabel === i18n.t('common.retry')
-    );
-    await act(async () => {
-      (retry.props.onPress as () => void)();
-      await new Promise(resolve => {
-        setTimeout(resolve, 1500);
+      routerDropsPush.value = false;
+      const retry = view.renderer.root.find(
+        node =>
+          Object.is(node.type, 'Button') && node.props.accessibilityLabel === i18n.t('common.retry')
+      );
+      await act(async () => {
+        (retry.props.onPress as () => void)();
+        await vi.advanceTimersByTimeAsync(1500);
       });
-    });
 
-    const destination = navigationRoutes.at(-1) ?? '';
-    expect(destination).toContain(`cloneUpToMessageId=${row.info.id}`);
-    expect(destination).toContain('organizationId=org-a');
+      const destination = navigationRoutes.at(-1) ?? '';
+      expect(destination).toContain(`cloneUpToMessageId=${row.info.id}`);
+      expect(destination).toContain('organizationId=org-a');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
@@ -2187,11 +2201,14 @@ describe('session detail header right cluster', () => {
     const cluster = slot[0]?.children[0] as ReactTestInstance | undefined;
     expect(cluster?.props.className).toContain('min-w-0');
     expect(cluster?.props.className).toContain('shrink');
-    expect(cluster?.findAllByType(SessionContextMetrics)).toHaveLength(1);
     expect(cluster?.children).toHaveLength(2);
     const [leading] = cluster?.children ?? [];
     expect(typeof leading).toBe('object');
-    expect((leading as ReactTestInstance | undefined)?.type).toBe(SessionContextMetrics);
+    expect(
+      (leading as ReactTestInstance | undefined)?.findByProps({
+        testID: 'session-context-metrics',
+      })
+    ).toBeDefined();
 
     // The pill is the flexible part of the cluster: it shrinks into the cap
     // with it, so the cluster can never paint past the slot edge.
@@ -4036,7 +4053,10 @@ describe('session detail per-session auto-approve', () => {
   // The composer's own wrapper is the only node that carries the
   // `hidden` + `accessibilityElementsHidden` gating in the detail body.
   function composerWrapper(renderer: ReactTestRenderer): ReactTestInstance {
-    const wrapper = composerNode(renderer).parent?.parent;
+    let wrapper = composerNode(renderer).parent;
+    while (wrapper && !Object.hasOwn(wrapper.props, 'accessibilityElementsHidden')) {
+      wrapper = wrapper.parent;
+    }
     if (!wrapper) {
       throw new Error('composer wrapper was not rendered');
     }
@@ -4302,10 +4322,16 @@ describe('session detail unreadable permission notice', () => {
       'waiting on a permission request this app cannot show'
     );
 
-    const composer = view.renderer.root.findAll(node => Object.is(node.type, 'ChatComposer'));
-    expect(composer).toHaveLength(1);
-    expect(composer[0]?.parent?.parent?.props.className ?? '').not.toContain('hidden');
-    expect(composer[0]?.parent?.parent?.props.accessibilityElementsHidden).toBe(false);
+    const composer = view.renderer.root.find(node => Object.is(node.type, 'ChatComposer'));
+    let wrapper: ReactTestInstance | null = composer.parent;
+    while (wrapper && !Object.hasOwn(wrapper.props, 'accessibilityElementsHidden')) {
+      wrapper = wrapper.parent;
+    }
+    if (!wrapper) {
+      throw new Error('composer wrapper was not rendered');
+    }
+    expect(wrapper.props.className ?? '').not.toContain('hidden');
+    expect(wrapper.props.accessibilityElementsHidden).toBe(false);
   });
 
   it('renders nothing once the request is answered', async () => {
@@ -6002,20 +6028,23 @@ describe('SessionDetailContent live position', () => {
     if (!list) {
       throw new Error('transcript list did not render');
     }
-    act(() => {
-      (list.props as ComponentProps<typeof SessionMessageList>).onAnchorChange?.('msg-77');
-    });
-
-    // The handoff advertises the position the transcript is showing.
-    expect(handoffAdvertiserCalls.props.at(-1)?.anchorMessageId).toBe('msg-77');
-
-    // The route's search params carry it after the publish debounce.
-    await act(async () => {
-      await new Promise(resolve => {
-        setTimeout(resolve, 600);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      act(() => {
+        (list.props as ComponentProps<typeof SessionMessageList>).onAnchorChange?.('msg-77');
       });
-    });
-    expect(routerSetParams).toHaveBeenCalledWith({ at: 'msg-77' });
+
+      // The handoff advertises the position the transcript is showing.
+      expect(handoffAdvertiserCalls.props.at(-1)?.anchorMessageId).toBe('msg-77');
+
+      // The route's search params carry it after the publish debounce.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(600);
+      });
+      expect(routerSetParams).toHaveBeenCalledWith({ at: 'msg-77' });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('drops the publish when the container is gone before the debounce fires', async () => {
@@ -6026,23 +6055,26 @@ describe('SessionDetailContent live position', () => {
     if (!list) {
       throw new Error('transcript list did not render');
     }
-    act(() => {
-      (list.props as ComponentProps<typeof SessionMessageList>).onAnchorChange?.('msg-77');
-    });
-
-    // The container leaves before the timer fires — an activity recreate, or
-    // the bootstrap-error surface that renders no `Slot`. `setParams` asserts
-    // the container is mounted and throws out of this callback otherwise; the
-    // resume position is simply dropped.
-    navigationContainer.ready = false;
-
-    await act(async () => {
-      await new Promise(resolve => {
-        setTimeout(resolve, 600);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      act(() => {
+        (list.props as ComponentProps<typeof SessionMessageList>).onAnchorChange?.('msg-77');
       });
-    });
 
-    expect(routerSetParams).not.toHaveBeenCalled();
+      // The container leaves before the timer fires — an activity recreate, or
+      // the bootstrap-error surface that renders no `Slot`. `setParams` asserts
+      // the container is mounted and throws out of this callback otherwise; the
+      // resume position is simply dropped.
+      navigationContainer.ready = false;
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(600);
+      });
+
+      expect(routerSetParams).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
@@ -6080,21 +6112,24 @@ describe('SessionDetailContent resume link', () => {
       throw new Error('transcript list did not render');
     }
     const onAnchorChange = (list.props as ComponentProps<typeof SessionMessageList>).onAnchorChange;
-    // The viewport moves, arming the debounced publish...
-    act(() => {
-      onAnchorChange?.('msg-c');
-    });
-    // ...and a resume link lands before the debounce fires.
-    await view.updateResumeAt('msg-b');
-    await act(async () => {
-      await new Promise(resolve => {
-        setTimeout(resolve, 600);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      // The viewport moves, arming the debounced publish...
+      act(() => {
+        onAnchorChange?.('msg-c');
       });
-    });
+      // ...and a resume link lands before the debounce fires.
+      await view.updateResumeAt('msg-b');
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(600);
+      });
 
-    expect(resumeAnchorOf(view)).toBe('msg-b');
-    // The pre-link position must not overwrite the link's position on the route.
-    expect(routerSetParams).not.toHaveBeenCalledWith({ at: 'msg-c' });
+      expect(resumeAnchorOf(view)).toBe('msg-b');
+      // The pre-link position must not overwrite the link's position on the route.
+      expect(routerSetParams).not.toHaveBeenCalledWith({ at: 'msg-c' });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('keeps the current position when the route echoes the anchor this screen published', async () => {
@@ -6106,20 +6141,23 @@ describe('SessionDetailContent resume link', () => {
     if (!list) {
       throw new Error('transcript list did not render');
     }
-    act(() => {
-      (list.props as ComponentProps<typeof SessionMessageList>).onAnchorChange?.('msg-c');
-    });
-
-    await act(async () => {
-      await new Promise(resolve => {
-        setTimeout(resolve, 600);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      act(() => {
+        (list.props as ComponentProps<typeof SessionMessageList>).onAnchorChange?.('msg-c');
       });
-    });
-    expect(routerSetParams).toHaveBeenCalledWith({ at: 'msg-c' });
 
-    await view.updateResumeAt('msg-c');
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(600);
+      });
+      expect(routerSetParams).toHaveBeenCalledWith({ at: 'msg-c' });
 
-    expect(resumeAnchorOf(view)).toBe('msg-a');
+      await view.updateResumeAt('msg-c');
+
+      expect(resumeAnchorOf(view)).toBe('msg-a');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
@@ -7225,6 +7263,54 @@ function composerPropsWithInset(view: { renderer: ReactTestRenderer }) {
     onInputBottomInsetChange?: (dp: number) => void;
   };
 }
+
+describe('session detail composer render isolation', () => {
+  function composerNode(view: { renderer: ReactTestRenderer }) {
+    const node = view.renderer.root
+      .findAll(candidate => Object.is(candidate.type, 'ChatComposer'))
+      .find(candidate => candidate.parent !== null);
+    if (!node) {
+      throw new Error('the composer was expected');
+    }
+    return node;
+  }
+
+  it('skips transcript-only rerenders while propagating real control changes', async () => {
+    goalMountOptions = { resolvedType: 'remote' };
+    rootPageNextCursor = 'older-cursor';
+    const view = await mountDetails([taskMessage(ROOT_ID, [SELECTED_ID])]);
+    const before = composerNode(view).props;
+    composerRenderCount.value = 0;
+
+    await act(async () => {
+      void view.manager.loadOlderMessages();
+      await Promise.resolve();
+    });
+    await view.respond(ROOT_ID, [childMessage(ROOT_ID, 'older answer')]);
+
+    expect(composerRenderCount.value).toBe(0);
+    const afterTranscript = composerNode(view).props;
+    expect(afterTranscript.modeControl).toBe(before.modeControl);
+    expect(afterTranscript.onAcceptSuggestion).toBe(before.onAcceptSuggestion);
+    expect(afterTranscript.onDismissSuggestion).toBe(before.onDismissSuggestion);
+
+    act(() => {
+      view.store.set<boolean, [boolean], unknown>(view.manager.atoms.isStreaming, true);
+    });
+    expect(composerRenderCount.value).toBeGreaterThan(0);
+    expect(composerNode(view).props.isStreaming).toBe(true);
+
+    composerRenderCount.value = 0;
+    const nextCommands: SlashCommandInfo[] = [
+      { name: 'compact', description: 'Compact', hints: [] },
+    ];
+    act(() => {
+      view.store.set(view.manager.atoms.availableCommands, nextCommands);
+    });
+    expect(composerRenderCount.value).toBeGreaterThan(0);
+    expect(composerNode(view).props.commands).toBe(nextCommands);
+  });
+});
 describe('session detail compute polling', () => {
   it('polls the compute read only while the screen is focused and the app is active', async () => {
     computeReadArgs.calls.length = 0;

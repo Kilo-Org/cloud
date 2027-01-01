@@ -32,7 +32,13 @@ import {
   transitionAnalysisCallbackLifecycle,
 } from './analysis-start-lifecycle.js';
 import { hashToken, verifyAnalysisCallbackAttempt } from './callback-attempt.js';
-import { logger, sanitizedExceptionName } from './logger.js';
+import {
+  errorChain,
+  firstBoundedErrorCode,
+  logger,
+  sanitizedExceptionName,
+  SQLSTATE_PATTERN,
+} from './logger.js';
 import {
   readSecurityAutoAnalysisSecret,
   SECURITY_AUTO_ANALYSIS_SECRET_CONFIG_ERROR_MESSAGES,
@@ -192,8 +198,6 @@ export type AnalysisCallbackErrorClassification = {
   httpStatus?: number;
 };
 
-const SQLSTATE_PATTERN = /^[0-9A-Z]{5}$/;
-const BOUNDED_ERROR_CODE_PATTERN = /^[A-Z][A-Z0-9_]{1,31}$/;
 const DETERMINISTIC_SQLSTATE_PATTERN = /^(?:22|23|42)/;
 const TRANSIENT_SQLSTATE_PATTERN = /^(?:08|40|53|57|58|XX)/;
 const DATABASE_NOT_CONFIGURED_MESSAGE = 'database_not_configured';
@@ -214,33 +218,6 @@ const AUDIT_INVARIANT_MESSAGES = new Set([
   'Security remediation finding has no audit owner',
   'Human remediation request requires an authoritative actor',
 ]);
-
-function boundedErrorCode(value: unknown): string | undefined {
-  if (typeof value !== 'string') return undefined;
-  if (isSecretUnavailableReason(value)) return value;
-  if (SQLSTATE_PATTERN.test(value) || BOUNDED_ERROR_CODE_PATTERN.test(value)) return value;
-  return undefined;
-}
-
-function errorChain(error: unknown): Array<Record<string, unknown>> {
-  const chain: Array<Record<string, unknown>> = [];
-  let current: unknown = error;
-  for (let depth = 0; depth < 5; depth += 1) {
-    if (current === null || typeof current !== 'object') break;
-    const record = current as Record<string, unknown>;
-    chain.push(record);
-    current = record.cause;
-  }
-  return chain;
-}
-
-function firstBoundedErrorCode(chain: Array<Record<string, unknown>>): string | undefined {
-  for (const entry of chain) {
-    const code = boundedErrorCode(entry.code);
-    if (code) return code;
-  }
-  return undefined;
-}
 
 function sqlstateCandidate(chain: Array<Record<string, unknown>>): string | undefined {
   for (const entry of chain) {

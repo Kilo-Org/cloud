@@ -53,6 +53,10 @@ describe('formatShortModelDisplayName', () => {
     expect(formatShortModelDisplayName('Google: Gemini 2.5 Pro')).toBe('Gemini 2.5 Pro');
   });
 
+  it('keeps the OpenRouter prefix', () => {
+    expect(formatShortModelDisplayName('OpenRouter: Auto Router')).toBe('OpenRouter: Auto Router');
+  });
+
   it('returns as-is when no colon-space present', () => {
     expect(formatShortModelDisplayName('GPT-4o')).toBe('GPT-4o');
   });

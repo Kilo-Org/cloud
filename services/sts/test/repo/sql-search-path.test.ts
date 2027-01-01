@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -13,6 +14,7 @@ import { serviceRoot } from './repo';
  */
 const OPERATOR_SCRIPTS = [
   'harden-runtime-db-roles.sql',
+  'restrict-usage-view.sql',
   'setup-internal-read-proxy.sql',
   'setup-lease-issuer-app.sql',
   'setup-lease-issuer-uts.sql',
@@ -186,6 +188,12 @@ describe('operator SQL search_path pins', () => {
       expect(offenders).toEqual([]);
     }
   );
+
+  it('restrict-usage-view.sql pins search_path via transaction-local set_config', () => {
+    const sql = linesOf('restrict-usage-view.sql').join('\n');
+    expect(sql).toContain("PERFORM pg_catalog.set_config('search_path', 'pg_catalog', true);");
+    expect(sql).not.toMatch(/\bSET\s+LOCAL\b/);
+  });
 
   it('finds a non-catalog pin inside a dollar-quoted block while masking its comments and strings', () => {
     const sql = [
@@ -419,6 +427,109 @@ describe('operator SQL search_path pins', () => {
       line => !line.trim().startsWith('--') && /(?<!pg_catalog\.)\bformat\(/.test(line)
     );
     expect(offenders).toEqual([]);
+  });
+});
+
+const SECRET_ENV_VARS = [
+  'KILO_LEASE_ISSUER_PASSWORD',
+  'KILO_INTERNAL_READ_PROXY_PASSWORD',
+] as const;
+
+function secretLoaderProgram(): string {
+  const sql = readFileSync(join(serviceRoot, 'sql', SHARED_SECURITY_PREAMBLE), 'utf8');
+  const match =
+    /^\\copy kilo_setup_secret \(password\) FROM PROGRAM '((?:[^']|'')*)' WITH \(FORMAT binary\)$/m.exec(
+      sql
+    );
+  expect(match).not.toBeNull();
+  return (match?.[1] ?? '').replace(/''/g, "'");
+}
+
+function runSecretLoader(env: Record<string, string>) {
+  const program = secretLoaderProgram();
+  return spawnSync('sh', ['-c', program], {
+    env: { PATH: process.env.PATH ?? '', ...env },
+    encoding: 'buffer',
+  });
+}
+
+function pgcopyFrame(password: string): Buffer {
+  const payload = Buffer.from(password, 'utf8');
+  const length = Buffer.alloc(4);
+  length.writeUInt32BE(payload.length, 0);
+  return Buffer.concat([
+    Buffer.from([0x50, 0x47, 0x43, 0x4f, 0x50, 0x59, 0x0a, 0xff, 0x0d, 0x0a, 0x00]),
+    Buffer.alloc(8),
+    Buffer.from([0x00, 0x01]),
+    length,
+    payload,
+    Buffer.from([0xff, 0xff]),
+  ]);
+}
+
+describe('operator SQL shared security preamble secret loader', () => {
+  const VALID_PASSWORD = 'a'.repeat(32);
+
+  it.each([
+    ['missing selector', { KILO_LEASE_ISSUER_PASSWORD: VALID_PASSWORD }],
+    ['empty selector', { KILO_SETUP_SECRET_ENV: '', KILO_LEASE_ISSUER_PASSWORD: VALID_PASSWORD }],
+    [
+      'unlisted selector',
+      {
+        KILO_SETUP_SECRET_ENV: 'KILO_OTHER_PASSWORD',
+        KILO_OTHER_PASSWORD: VALID_PASSWORD,
+      },
+    ],
+    [
+      'selector/variable mismatch',
+      {
+        KILO_SETUP_SECRET_ENV: 'KILO_LEASE_ISSUER_PASSWORD',
+        KILO_INTERNAL_READ_PROXY_PASSWORD: VALID_PASSWORD,
+      },
+    ],
+  ] as const)('exits 22 with empty stdout for %s', (_label, env) => {
+    const result = runSecretLoader(env);
+    expect(result.status).toBe(22);
+    expect(result.stdout).toHaveLength(0);
+  });
+
+  const DISALLOWED_PASSWORDS = [
+    ['unset', undefined],
+    ['empty', ''],
+    ['31 characters', 'a'.repeat(31)],
+    ['space', `${'a'.repeat(32)} `],
+    ['newline', `${'a'.repeat(32)}\n`],
+    ['dollar sign', `${'a'.repeat(32)}$`],
+    ['semicolon', `${'a'.repeat(32)};`],
+    ['colon', `${'a'.repeat(32)}:`],
+    ['exclamation mark', `${'a'.repeat(32)}!`],
+    ['at sign', `${'a'.repeat(32)}@`],
+    ['percent sign', `${'a'.repeat(32)}%`],
+    ['single quote', `${'a'.repeat(32)}'`],
+    ['double quote', `${'a'.repeat(32)}"`],
+    ['backslash', `${'a'.repeat(32)}\\`],
+    ['non-ASCII character', `${'a'.repeat(32)}é`],
+  ] as const;
+
+  it.each(SECRET_ENV_VARS)('rejects invalid %s values with exit 22 and empty stdout', envVar => {
+    for (const [label, password] of DISALLOWED_PASSWORDS) {
+      const env: Record<string, string> = { KILO_SETUP_SECRET_ENV: envVar };
+      if (password !== undefined) env[envVar] = password;
+      const result = runSecretLoader(env);
+      expect(result.status, label).toBe(22);
+      expect(result.stdout, label).toHaveLength(0);
+    }
+  });
+
+  it.each(SECRET_ENV_VARS)('emits a PGCOPY frame for valid %s values', envVar => {
+    const fullAllowedSet = `-${'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._~+/=-'.repeat(
+      2
+    )}`;
+    for (const password of [VALID_PASSWORD, fullAllowedSet, 'x'.repeat(260)]) {
+      const result = runSecretLoader({ KILO_SETUP_SECRET_ENV: envVar, [envVar]: password });
+      expect(result.status).toBe(0);
+      expect(result.stdout).toEqual(pgcopyFrame(password));
+    }
   });
 });
 

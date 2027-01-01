@@ -14,6 +14,7 @@ import {
   InternalReadProxyR2AllowedGrantsSchema,
   allowedBucketsFromGrants,
   type InternalReadProxyKnownService,
+  type InternalReadProxyRevocationReason,
   type InternalReadProxyManageResult,
   type InternalReadProxyTokenSummary,
   type InternalReadProxyR2Bucket,
@@ -35,6 +36,7 @@ import {
 import { verifyDoRpcAuth, type DoRpcAuthResult } from './do-rpc-auth';
 import { readConfig, type Env, type ProxyConfig } from './env';
 import { DB_MAX_HARD_BUDGET_MS } from './db/query';
+import type { WorkloadDataService } from './routes';
 import * as schema from './token-ledger/sqlite-schema';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -44,6 +46,18 @@ const RATE_WINDOW_RETENTION_MS = 2 * MINUTE_MS;
 const SERVICE_KEY = 'ledger-service';
 const WATERMARK_PRUNE_CUTOFF_KEY = 'watermark-prune-cutoff';
 const WATERMARK_PRUNE_BATCH_SIZE = 500;
+export const RETENTION_DELETE_BATCH_SIZE = 500;
+// Ordered by `expires_at` so `idx_read_proxy_token_expires_at` drives the bounded range scan
+// instead of scanning the table in rowid order or sorting every matching row before LIMIT.
+export const RETENTION_TOKEN_DELETE_SQL = `DELETE FROM read_proxy_token
+  WHERE rowid IN (
+    SELECT rowid FROM read_proxy_token
+    WHERE expires_at <= ?
+    ORDER BY expires_at
+    LIMIT ?
+  )
+  RETURNING token_id`;
+const RETENTION_PRUNE_PENDING_KEY = 'retention-prune-pending';
 const HISTORY_SCAN_BATCH_SIZE = 100;
 // A ledger full of obsolete null-summary rows must not turn one list() into an unbounded
 // history scan: at most this many history rows are scanned per list() call (8 queries).
@@ -163,7 +177,7 @@ export type RevokeSubjectLedgerInput = {
   operationId: string;
   subject: string;
   maxGeneration: number;
-  reason: 'admin_demoted' | 'permission_revoked' | 'account_deleted' | 'account_blocked';
+  reason: InternalReadProxyRevocationReason;
   nowMs?: number;
 };
 
@@ -272,11 +286,6 @@ export function readAllowedGrants(raw: string | null): InternalReadProxyR2Grant[
 function readStoredR2Binding(row: TokenRow): StoredR2Binding | undefined {
   if (row.service !== 'r2') return undefined;
   return parseStoredR2Binding(row.allowedResources);
-}
-
-function readAllowedBuckets(row: TokenRow): InternalReadProxyR2Bucket[] | undefined {
-  const binding = readStoredR2Binding(row);
-  return binding === undefined ? undefined : allowedBucketsFromGrants(binding.grants);
 }
 
 /**
@@ -451,7 +460,7 @@ export class TokenLedgerDO extends DurableObject<Env> {
             )
           )
           .all()
-          .filter(row => row.service !== 'r2' || readAllowedBuckets(row) !== undefined);
+          .filter(row => row.service !== 'r2' || readStoredR2Binding(row) !== undefined);
         if (currentActive.length >= INTERNAL_READ_PROXY_MAX_ACTIVE_PER_SERVICE) {
           return 'limit_reached';
         }
@@ -1190,6 +1199,9 @@ export class TokenLedgerDO extends DurableObject<Env> {
       // refuse the output unless `live` is true.
       tokenId?: string;
       permissionGeneration?: number;
+      // Keep the concurrency slot held (for example while transport teardown drains) while still
+      // recording the outcome atomically. A follow-up release with no outcome frees the slot.
+      retainLease?: boolean;
       nowMs?: number;
     },
     auth?: string
@@ -1200,7 +1212,7 @@ export class TokenLedgerDO extends DurableObject<Env> {
       // here would fail open and deliver output for a token revoked mid-query.
       return { outcomeRecorded: false, live: false };
     }
-    const { service, outcomeEvent, leaseId } = input;
+    const { service, outcomeEvent, leaseId, retainLease } = input;
     const kvKey = `inflight:${input.subject}`;
     const isLive = (): boolean | undefined => {
       if (input.tokenId === undefined || service === undefined) return undefined;
@@ -1217,14 +1229,14 @@ export class TokenLedgerDO extends DurableObject<Env> {
       return row !== undefined;
     };
     if (outcomeEvent === undefined || service === undefined) {
-      this.#deleteLeaseSync(kvKey, leaseId);
+      if (retainLease !== true) this.#deleteLeaseSync(kvKey, leaseId);
       const live = isLive();
       return live === undefined ? { outcomeRecorded: false } : { outcomeRecorded: false, live };
     }
     let live: boolean | undefined;
     try {
       this.#transactionSync(() => {
-        this.#deleteLeaseSync(kvKey, leaseId);
+        if (retainLease !== true) this.#deleteLeaseSync(kvKey, leaseId);
         this.#bindStream(service);
         this.#outbox.appendSync(outcomeEvent);
         live = isLive();
@@ -1248,7 +1260,7 @@ export class TokenLedgerDO extends DurableObject<Env> {
   async admitWorkloadExecution(
     input: {
       workload: string;
-      service: 'axiom' | 'billing' | 'db' | 'perf-profile' | 'posthog' | 'pylon' | 'sentry';
+      service: WorkloadDataService;
       notAfterMs?: number;
       admittedEvent?: AuditEvent;
       nowMs?: number;
@@ -1297,10 +1309,11 @@ export class TokenLedgerDO extends DurableObject<Env> {
     input: {
       workload: string;
       leaseId: string;
-      service?: 'axiom' | 'billing' | 'db' | 'perf-profile' | 'posthog' | 'pylon' | 'sentry';
+      service?: WorkloadDataService;
 
       outcomeEvent?: AuditEvent;
       notAfterMs?: number;
+      retainLease?: boolean;
       nowMs?: number;
     },
     auth?: string
@@ -1309,17 +1322,17 @@ export class TokenLedgerDO extends DurableObject<Env> {
     if (authz.mode === 'refused' || authz.mode === 'unavailable') {
       return { outcomeRecorded: false, live: false };
     }
-    const { service, outcomeEvent, leaseId } = input;
+    const { service, outcomeEvent, leaseId, retainLease } = input;
     const kvKey = `workload-inflight:${input.workload}`;
     const now = input.nowMs ?? Date.now();
     const live = input.notAfterMs === undefined ? undefined : now < input.notAfterMs;
     if (outcomeEvent === undefined || service === undefined) {
-      this.#deleteLeaseSync(kvKey, leaseId);
+      if (retainLease !== true) this.#deleteLeaseSync(kvKey, leaseId);
       return live === undefined ? { outcomeRecorded: false } : { outcomeRecorded: false, live };
     }
     try {
       this.#transactionSync(() => {
-        this.#deleteLeaseSync(kvKey, leaseId);
+        if (retainLease !== true) this.#deleteLeaseSync(kvKey, leaseId);
         this.#bindStream(service);
         this.#outbox.appendSync(outcomeEvent);
       });
@@ -1379,11 +1392,16 @@ export class TokenLedgerDO extends DurableObject<Env> {
     }
     const now = Date.now();
     const pruneResult = this.#outbox.pruneIfDue(now);
+    let retentionPrunePending =
+      this.ctx.storage.kv.get<boolean>(RETENTION_PRUNE_PENDING_KEY) === true;
     // Reuse the outbox's hourly prune gate so frequent 2s audit relay alarms triggered by query
-    // traffic do not scan expired tokens and rate windows on every tick.
-    if (pruneResult.due && !pruneResult.moreToPruneNow) {
+    // traffic do not scan expired tokens and rate windows on every tick. A previous bounded pass
+    // that hit a batch limit leaves `retention-prune-pending` set so its follow-up alarm keeps
+    // draining remaining rows before the next hourly outbox prune interval.
+    if ((pruneResult.due && !pruneResult.moreToPruneNow) || retentionPrunePending) {
       const pruneBefore = now - TOKEN_RETENTION_MS;
       this.ctx.storage.transactionSync(() => {
+        let moreRetentionWork = false;
         // Periodically clean up coverage watermarks of expired tokens alongside 30-day row
         // retention so watermark keys never outlive their token lifecycle.
         // Clean up watermarks in bounded batches ordered by `expiresAt` (never unbounded on first
@@ -1411,30 +1429,78 @@ export class TokenLedgerDO extends DurableObject<Env> {
           this.ctx.storage.kv.delete(feedVerifiedKey(row.tokenId));
         }
         const nextCutoff =
-          staleWatermarks.length < WATERMARK_PRUNE_BATCH_SIZE
-            ? now
-            : staleWatermarks[staleWatermarks.length - 1].expiresAt;
-        this.ctx.storage.kv.put(WATERMARK_PRUNE_CUTOFF_KEY, nextCutoff);
-        const deletedTokens = this.#db
-          .delete(schema.readProxyToken)
-          .where(lte(schema.readProxyToken.expiresAt, pruneBefore))
-          .returning({ tokenId: schema.readProxyToken.tokenId })
-          .all();
-        for (const row of deletedTokens) {
-          this.ctx.storage.kv.delete(feedVerifiedKey(row.tokenId));
+          staleWatermarks.length > 0
+            ? staleWatermarks[staleWatermarks.length - 1].expiresAt
+            : undefined;
+        const cutoffChanged = nextCutoff !== undefined && lastWatermarkCutoff !== nextCutoff;
+        if (cutoffChanged) {
+          this.ctx.storage.kv.put(WATERMARK_PRUNE_CUTOFF_KEY, nextCutoff);
         }
-        this.#db
-          .delete(schema.revocationOperation)
-          .where(lte(schema.revocationOperation.appliedAt, pruneBefore))
-          .run();
-        this.#db
-          .delete(schema.tokenRateWindow)
-          .where(lte(schema.tokenRateWindow.windowStartMs, now - RATE_WINDOW_RETENTION_MS))
-          .run();
+        if (staleWatermarks.length >= WATERMARK_PRUNE_BATCH_SIZE && cutoffChanged) {
+          moreRetentionWork = true;
+        }
+        const deletedTokens = this.ctx.storage.sql
+          .exec<{ token_id: string }>(
+            RETENTION_TOKEN_DELETE_SQL,
+            pruneBefore,
+            RETENTION_DELETE_BATCH_SIZE
+          )
+          .toArray();
+        for (const row of deletedTokens) {
+          this.ctx.storage.kv.delete(feedVerifiedKey(row.token_id));
+        }
+        if (deletedTokens.length >= RETENTION_DELETE_BATCH_SIZE) {
+          moreRetentionWork = true;
+        }
+        const deletedOperations = this.ctx.storage.sql
+          .exec<{ operation_id: string }>(
+            `DELETE FROM revocation_operation
+             WHERE rowid IN (
+               SELECT rowid FROM revocation_operation
+               WHERE applied_at <= ?
+               ORDER BY rowid
+               LIMIT ?
+             )
+             RETURNING operation_id`,
+            pruneBefore,
+            RETENTION_DELETE_BATCH_SIZE
+          )
+          .toArray();
+        if (deletedOperations.length >= RETENTION_DELETE_BATCH_SIZE) {
+          moreRetentionWork = true;
+        }
+        const deletedRateWindows = this.ctx.storage.sql
+          .exec<{ token_id: string }>(
+            `DELETE FROM token_rate_window
+             WHERE rowid IN (
+               SELECT rowid FROM token_rate_window
+               WHERE window_start_ms <= ?
+               ORDER BY rowid
+               LIMIT ?
+             )
+             RETURNING token_id`,
+            now - RATE_WINDOW_RETENTION_MS,
+            RETENTION_DELETE_BATCH_SIZE
+          )
+          .toArray();
+        if (deletedRateWindows.length >= RETENTION_DELETE_BATCH_SIZE) {
+          moreRetentionWork = true;
+        }
+        if (moreRetentionWork) {
+          this.ctx.storage.kv.put(RETENTION_PRUNE_PENDING_KEY, true);
+        } else if (retentionPrunePending) {
+          this.ctx.storage.kv.delete(RETENTION_PRUNE_PENDING_KEY);
+        }
+        retentionPrunePending = moreRetentionWork;
       });
     }
 
-    if (failed || this.#outbox.hasPending() || pruneResult.moreToPruneNow) {
+    if (
+      failed ||
+      this.#outbox.hasPending() ||
+      pruneResult.moreToPruneNow ||
+      retentionPrunePending
+    ) {
       await this.#outbox.scheduleAlarm(now + AUDIT_RELAY_RETRY_MS, now);
       return;
     }
@@ -1493,7 +1559,8 @@ export class TokenLedgerDO extends DurableObject<Env> {
     service: InternalReadProxyKnownService,
     storedBinding: StoredR2Binding | undefined
   ): Extract<AuthenticateTokenOutcome, { status: 'ok' }> {
-    const allowedBuckets = readAllowedBuckets(row);
+    const allowedBuckets =
+      storedBinding === undefined ? undefined : allowedBucketsFromGrants(storedBinding.grants);
     return {
       status: 'ok',
       tokenId: row.tokenId,
@@ -1552,11 +1619,18 @@ export class TokenLedgerDO extends DurableObject<Env> {
   ): { leaseId: string; expiresAtMs: number } | null {
     const stored = this.ctx.storage.kv.get<Record<string, number>>(leaseKey) ?? {};
     const active: Record<string, number> = {};
+    let activeCount = 0;
+    let pruned = false;
     for (const [id, expiresAt] of Object.entries(stored)) {
-      if (expiresAt > now) active[id] = expiresAt;
+      if (expiresAt > now) {
+        active[id] = expiresAt;
+        activeCount += 1;
+      } else {
+        pruned = true;
+      }
     }
-    if (Object.keys(active).length >= maxActive) {
-      this.ctx.storage.kv.put(leaseKey, active);
+    if (activeCount >= maxActive) {
+      if (pruned) this.ctx.storage.kv.put(leaseKey, active);
       return null;
     }
     const leaseId = crypto.randomUUID();

@@ -60,9 +60,11 @@ export class WaiterGate {
   /**
    * Admits `key` (idempotently) until `deadlineAt`; false when the gate is full and `key` holds
    * no slot. Sweeps slots whose deadline has passed when full, so a workerd request cancelled
-   * mid-wait without running `finally` cannot permanently occupy a slot.
+   * mid-wait without running `finally` cannot permanently occupy a slot. A gate without a limit
+   * is never full, so it would never sweep: it tracks no slots.
    */
   acquire(key: object, deadlineAt?: number, now = Date.now()): boolean {
+    if (this.#limit === Infinity) return true;
     const expiresAt = deadlineAt ?? now + DEFAULT_WAITER_TTL_MS;
     if (this.#held.has(key)) {
       this.#held.set(key, expiresAt);

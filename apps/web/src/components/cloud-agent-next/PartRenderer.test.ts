@@ -22,12 +22,8 @@ jest.mock('remark-gfm', () =>
 );
 
 import type { FilePart, ReasoningPart, ToolPart } from './types';
-import {
-  TextPartRenderer,
-  FilePartRenderer,
-  ToolPartRenderer,
-  ReasoningPartRenderer,
-} from './part-content';
+import { TextPartRenderer, FilePartRenderer } from './chat-part-content';
+import { ToolPartRenderer, ReasoningPartRenderer } from './part-content';
 import { PreviewLinksContext } from './use-preview';
 import type { NativeSessionState } from '@kilocode/cloud-agent-sdk';
 import { readNativeConversation } from '@kilocode/cloud-agent-sdk/native-conversation-source';

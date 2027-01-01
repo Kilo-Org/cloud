@@ -1,4 +1,5 @@
 import { withTimeout } from '@kilocode/worker-utils';
+import { logControlDiagnostic } from '../../sandbox-control/diagnostics.js';
 import type {
   ControlPlaneHistoryPageFrame,
   ControlPlaneHistoryRecentFrame,
@@ -62,7 +63,18 @@ export async function serveHistoryPage(input: {
     );
     if (page === null) return fail('not_found', 'Session history was not found', false);
     input.send({ type: 'history.result', requestId: frame.requestId, ok: true, page });
-  } catch {
+  } catch (error) {
+    logControlDiagnostic(
+      'history_page_failed',
+      {
+        requestId: frame.requestId,
+        sessionId: frame.sessionId,
+        kiloSessionId: frame.kiloSessionId,
+        workspaceSessionId: frame.workspaceSessionId,
+        errorName: error instanceof Error ? error.name : 'unknown',
+      },
+      'warn'
+    );
     fail('unavailable', 'Session history is temporarily unavailable', true);
   }
 }
@@ -86,7 +98,16 @@ export async function serveRecentHistory(input: {
             'Workspace history discovery timed out'
           );
     input.send({ type: 'history.result', requestId, ok: true, page });
-  } catch {
+  } catch (error) {
+    logControlDiagnostic(
+      'history_recent_failed',
+      {
+        requestId,
+        sessionId,
+        errorName: error instanceof Error ? error.name : 'unknown',
+      },
+      'warn'
+    );
     input.send({
       type: 'history.result',
       requestId,

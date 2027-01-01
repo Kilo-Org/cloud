@@ -2,6 +2,7 @@
 /* eslint-disable max-lines -- one suite covers the pre-prompt, the request path, its retry and its cancellation against the same native and SecureStore harness */
 import { createElement, type FC } from 'react';
 import { act, TestRenderer } from '@/test/renderer';
+import { isPendingClearStorageKey, pendingClearStorageValue } from '@/test/pending-clear-storage';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const { getTrackingPermissionsAsync, requestTrackingPermissionsAsync } = vi.hoisted(() => ({
@@ -41,6 +42,11 @@ vi.mock('sonner-native', () => ({ toast: { error: toastError } }));
 const configStub = vi.hoisted(() => new Proxy({}, { get: () => undefined, has: () => true }));
 vi.mock('@/lib/config', () => configStub);
 
+import {
+  isTrackingDecisionSettled,
+  resetTrackingDecision,
+  whenTrackingDecisionSettled,
+} from '@/lib/telemetry/tracking-decision';
 import {
   clearTrackingPromptDismissed,
   useTrackingPermissionPrompt,
@@ -106,6 +112,7 @@ function flushMicrotasks(): Promise<undefined> {
 
 describe('useTrackingPermissionPrompt', () => {
   beforeEach(() => {
+    resetTrackingDecision();
     getTrackingPermissionsAsync.mockReset();
     requestTrackingPermissionsAsync.mockReset();
     alertMock.mockReset();
@@ -114,7 +121,10 @@ describe('useTrackingPermissionPrompt', () => {
     setItemAsync.mockReset();
     deleteItemAsync.mockReset();
     // Default: nothing persisted, so the preference reads its default value.
-    getItemAsync.mockResolvedValue(null);
+    // eslint-disable-next-line typescript-eslint/promise-function-async -- conflicting require-await rule
+    getItemAsync.mockImplementation((key: string) =>
+      Promise.resolve(pendingClearStorageValue(key, ['tracking-prompt-dismissed']))
+    );
     setItemAsync.mockResolvedValue(undefined);
     deleteItemAsync.mockResolvedValue(undefined);
   });
@@ -148,6 +158,7 @@ describe('useTrackingPermissionPrompt', () => {
     expect(getTrackingPermissionsAsync).toHaveBeenCalledOnce();
     expect(alertMock).not.toHaveBeenCalled();
     expect(requestTrackingPermissionsAsync).not.toHaveBeenCalled();
+    expect(isTrackingDecisionSettled()).toBe(true);
     renderer.unmount();
   });
 
@@ -176,6 +187,7 @@ describe('useTrackingPermissionPrompt', () => {
     });
 
     expect(requestTrackingPermissionsAsync).toHaveBeenCalledOnce();
+    expect(isTrackingDecisionSettled()).toBe(true);
     renderer.unmount();
   });
 
@@ -199,6 +211,7 @@ describe('useTrackingPermissionPrompt', () => {
     });
 
     expect(requestTrackingPermissionsAsync).not.toHaveBeenCalled();
+    expect(isTrackingDecisionSettled()).toBe(true);
     renderer.unmount();
 
     // Not now persists the dismissal so later mounts never see the alert.
@@ -216,14 +229,25 @@ describe('useTrackingPermissionPrompt', () => {
   // a static import would reuse a store that already resolved its disk read
   // in an earlier test and would never see the seeded value.
   it('does not show the pre-prompt again on a later launch after Not now was persisted', async () => {
-    getItemAsync.mockResolvedValue('true');
+    getItemAsync.mockImplementation(
+      // eslint-disable-next-line typescript-eslint/promise-function-async -- the test double resolves immediately
+      (key: string) =>
+        Promise.resolve(
+          isPendingClearStorageKey(key)
+            ? pendingClearStorageValue(key, ['tracking-prompt-dismissed'])
+            : 'true'
+        )
+    );
     getTrackingPermissionsAsync.mockResolvedValue({ status: 'undetermined' });
 
     let renderer: TestRenderer.ReactTestRenderer | undefined = undefined;
+    let freshSettled = (): boolean => false;
     await act(async () => {
       vi.resetModules();
       const { useTrackingPermissionPrompt: freshHook } =
         await import('./use-tracking-permission-prompt');
+      const freshDecision = await import('@/lib/telemetry/tracking-decision');
+      freshSettled = freshDecision.isTrackingDecisionSettled;
       const FreshHarness: FC<{ enabled: boolean }> = ({ enabled }) => {
         freshHook(enabled);
         return null;
@@ -236,6 +260,7 @@ describe('useTrackingPermissionPrompt', () => {
     expect(requestTrackingPermissionsAsync).not.toHaveBeenCalled();
     // The hook skips the ATT read entirely once the dismissal is on disk.
     expect(getTrackingPermissionsAsync).not.toHaveBeenCalled();
+    expect(freshSettled()).toBe(true);
     (renderer as unknown as TestRenderer.ReactTestRenderer).unmount();
   });
 
@@ -244,14 +269,23 @@ describe('useTrackingPermissionPrompt', () => {
   // hidden when the flag lands after the mount.
   it('still suppresses the alert when the flag read resolves after the mount', async () => {
     const { promise: diskPromise, resolve: resolveDisk } = Promise.withResolvers<string | null>();
-    getItemAsync.mockReturnValue(diskPromise);
+    getItemAsync.mockImplementation(
+      // eslint-disable-next-line typescript-eslint/promise-function-async -- the held read is released by the test
+      (key: string) =>
+        isPendingClearStorageKey(key)
+          ? Promise.resolve(pendingClearStorageValue(key, ['tracking-prompt-dismissed']))
+          : diskPromise
+    );
     getTrackingPermissionsAsync.mockResolvedValue({ status: 'undetermined' });
 
     let renderer: TestRenderer.ReactTestRenderer | undefined = undefined;
+    let freshSettled = (): boolean => false;
     await act(async () => {
       vi.resetModules();
       const { useTrackingPermissionPrompt: freshHook } =
         await import('./use-tracking-permission-prompt');
+      const freshDecision = await import('@/lib/telemetry/tracking-decision');
+      freshSettled = freshDecision.isTrackingDecisionSettled;
       const FreshHarness: FC<{ enabled: boolean }> = ({ enabled }) => {
         freshHook(enabled);
         return null;
@@ -268,6 +302,7 @@ describe('useTrackingPermissionPrompt', () => {
 
     expect(alertMock).not.toHaveBeenCalled();
     expect(requestTrackingPermissionsAsync).not.toHaveBeenCalled();
+    expect(freshSettled()).toBe(true);
     (renderer as unknown as TestRenderer.ReactTestRenderer).unmount();
   });
 
@@ -302,6 +337,7 @@ describe('useTrackingPermissionPrompt', () => {
       },
     });
     getFailureAlertButtons();
+    expect(isTrackingDecisionSettled()).toBe(false);
     renderer.unmount();
   });
 
@@ -325,6 +361,7 @@ describe('useTrackingPermissionPrompt', () => {
       await Promise.resolve();
     });
     expect(requestTrackingPermissionsAsync).toHaveBeenCalledOnce();
+    expect(isTrackingDecisionSettled()).toBe(false);
 
     const [, retryButton] = getFailureAlertButtons();
     await act(async () => {
@@ -335,6 +372,7 @@ describe('useTrackingPermissionPrompt', () => {
     expect(requestTrackingPermissionsAsync).toHaveBeenCalledTimes(2);
     // A successful retry adds no alert of its own.
     expect(alertMock).toHaveBeenCalledTimes(2);
+    expect(isTrackingDecisionSettled()).toBe(true);
     renderer.unmount();
   });
 
@@ -356,12 +394,14 @@ describe('useTrackingPermissionPrompt', () => {
       await Promise.resolve();
     });
 
+    expect(isTrackingDecisionSettled()).toBe(false);
     const [cancelButton] = getFailureAlertButtons();
     await act(async () => {
       cancelButton.onPress?.();
       await flushMicrotasks();
     });
 
+    expect(isTrackingDecisionSettled()).toBe(true);
     expect(setItemAsync).not.toHaveBeenCalledWith('tracking-prompt-dismissed', 'true');
     expect(setItemAsync).not.toHaveBeenCalledWith('tracking-prompt-dismissed', 'false');
     renderer.unmount();
@@ -424,7 +464,22 @@ describe('useTrackingPermissionPrompt', () => {
     expect(captureException).toHaveBeenCalledWith(checkError, {
       tags: { 'error.subsystem': 'tracking_permission', 'error.operation': 'get_permission' },
     });
+    expect(isTrackingDecisionSettled()).toBe(true);
     renderer.unmount();
+  });
+
+  it('resets the shared tracking decision on clearTrackingPromptDismissed and releases pending waiters as aborted', async () => {
+    let outcome: boolean | undefined = undefined;
+    void (async () => {
+      outcome = await whenTrackingDecisionSettled();
+    })();
+    await Promise.resolve();
+    expect(outcome).toBeUndefined();
+
+    clearTrackingPromptDismissed();
+    await Promise.resolve();
+    expect(outcome).toBe(false);
+    expect(isTrackingDecisionSettled()).toBe(false);
   });
 
   it('does not show Alert when enabled becomes false before status resolves', async () => {

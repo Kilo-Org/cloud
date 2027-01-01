@@ -27,7 +27,7 @@ import {
   LOWEST_SECURITY_SEVERITY_RANK,
 } from '@kilocode/worker-utils/security-severity';
 
-import { eq, and, sql, or, isNull, not, like } from 'drizzle-orm';
+import { eq, and, sql, or, isNull, isNotNull, not, like } from 'drizzle-orm';
 import { captureException } from '@sentry/nextjs';
 import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 import type {
@@ -631,49 +631,22 @@ export async function cleanupStaleStartReservations(maxAgeMinutes = 10): Promise
   }
 }
 
-export async function setOwnerAutoAnalysisEnabledAtNow(
-  owner: SecurityReviewOwner,
-  /** Run inside the caller's transaction; defaults to the primary db. */
-  tx?: DrizzleTransaction
-): Promise<void> {
-  const ownerConverted = toOwner(owner);
-  const ownerCondition =
-    ownerConverted.type === 'org'
-      ? eq(security_analysis_owner_state.owned_by_organization_id, ownerConverted.id)
-      : eq(security_analysis_owner_state.owned_by_user_id, ownerConverted.id);
-  const executor = tx ?? db;
-
-  await executor
-    .insert(security_analysis_owner_state)
-    .values({
-      owned_by_organization_id: ownerConverted.type === 'org' ? ownerConverted.id : null,
-      owned_by_user_id: ownerConverted.type === 'user' ? ownerConverted.id : null,
-      auto_analysis_enabled_at: sql`now()`,
-      updated_at: sql`now()`,
-    })
-    .onConflictDoNothing();
-
-  await executor
-    .update(security_analysis_owner_state)
-    .set({ auto_analysis_enabled_at: sql`now()`, updated_at: sql`now()` })
-    .where(and(ownerCondition, isNull(security_analysis_owner_state.auto_analysis_enabled_at)));
-}
-
 /**
- * Unconditionally reset auto_analysis_enabled_at to now().
- * Used when auto-analysis is re-enabled (toggled OFF then ON) so the time
- * boundary reflects the latest activation, not the original one.
+ * Record the auto-analysis activation boundary for an owner in a single upsert.
+ * Preserves an existing non-null boundary unless `overwrite` is set, which
+ * moves the boundary to now() when auto-analysis is re-enabled.
  */
-export async function resetOwnerAutoAnalysisEnabledAt(
+export async function upsertOwnerAutoAnalysisEnabledAt(
   owner: SecurityReviewOwner,
   /** Run inside the caller's transaction; defaults to the primary db. */
-  tx?: DrizzleTransaction
+  tx?: DrizzleTransaction,
+  options?: { overwrite?: boolean }
 ): Promise<void> {
   const ownerConverted = toOwner(owner);
-  const ownerCondition =
+  const target =
     ownerConverted.type === 'org'
-      ? eq(security_analysis_owner_state.owned_by_organization_id, ownerConverted.id)
-      : eq(security_analysis_owner_state.owned_by_user_id, ownerConverted.id);
+      ? security_analysis_owner_state.owned_by_organization_id
+      : security_analysis_owner_state.owned_by_user_id;
   const executor = tx ?? db;
 
   await executor
@@ -684,12 +657,14 @@ export async function resetOwnerAutoAnalysisEnabledAt(
       auto_analysis_enabled_at: sql`now()`,
       updated_at: sql`now()`,
     })
-    .onConflictDoNothing();
-
-  await executor
-    .update(security_analysis_owner_state)
-    .set({ auto_analysis_enabled_at: sql`now()`, updated_at: sql`now()` })
-    .where(ownerCondition);
+    .onConflictDoUpdate({
+      target,
+      targetWhere: isNotNull(target),
+      set: { auto_analysis_enabled_at: sql`now()`, updated_at: sql`now()` },
+      ...(options?.overwrite
+        ? {}
+        : { setWhere: isNull(security_analysis_owner_state.auto_analysis_enabled_at) }),
+    });
 }
 
 export async function tryAcquireAnalysisStartLease(findingId: string): Promise<boolean> {

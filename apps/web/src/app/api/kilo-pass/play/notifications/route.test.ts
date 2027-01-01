@@ -44,8 +44,11 @@ function request(body: unknown, token?: string) {
 }
 
 describe('POST /api/kilo-pass/play/notifications', () => {
+  let warnSpy: jest.SpyInstance;
+
   beforeEach(() => {
     jest.clearAllMocks();
+    warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
     mockProcess.mockResolvedValue({ processed: true });
     mockVerifyIdToken.mockResolvedValue({
       getPayload: () => ({ email: SERVICE_ACCOUNT_EMAIL, email_verified: true }),
@@ -151,6 +154,201 @@ describe('POST /api/kilo-pass/play/notifications', () => {
     expect(response.status).toBe(401);
     expect(await response.json()).toEqual({ error: 'Unauthorized' });
     expect(mockProcess).not.toHaveBeenCalled();
+  });
+
+  afterEach(() => {
+    warnSpy.mockRestore();
+  });
+
+  function loggedAuthFailure(): Record<string, unknown> {
+    expect(warnSpy).toHaveBeenCalledTimes(1);
+    const [line] = warnSpy.mock.calls[0] as [string];
+    expect(typeof line).toBe('string');
+    return JSON.parse(line);
+  }
+
+  function loggedAuthFailureText(): string {
+    return String(warnSpy.mock.calls[0]?.[0]);
+  }
+
+  it('logs structured attribution when the RTDN audience is not configured', async () => {
+    mockGetEnvVariable.mockImplementation(name =>
+      name === 'GOOGLE_PLAY_RTDN_PUSH_AUDIENCE' ? '' : SERVICE_ACCOUNT_EMAIL
+    );
+
+    const response = await POST(request({ message: { data: 'payload' } }, 'valid-token'));
+
+    expect(response.status).toBe(401);
+    expect(await response.json()).toEqual({ error: 'Unauthorized' });
+    expect(loggedAuthFailure()).toEqual({
+      event: 'google_play_kilo_pass_notification.auth_failed',
+      route: '/api/kilo-pass/play/notifications',
+      reason: 'config_missing_audience',
+    });
+    expect(loggedAuthFailureText()).not.toContain(SERVICE_ACCOUNT_EMAIL);
+    expect(loggedAuthFailureText()).not.toContain(AUDIENCE);
+    expect(loggedAuthFailureText()).not.toContain('valid-token');
+    expect(captureException).not.toHaveBeenCalled();
+  });
+
+  it('logs structured attribution when the RTDN service account email is not configured', async () => {
+    mockGetEnvVariable.mockImplementation(name =>
+      name === 'GOOGLE_PLAY_RTDN_PUSH_AUDIENCE' ? AUDIENCE : ''
+    );
+
+    const response = await POST(request({ message: { data: 'payload' } }, 'valid-token'));
+
+    expect(response.status).toBe(401);
+    expect(await response.json()).toEqual({ error: 'Unauthorized' });
+    expect(loggedAuthFailure()).toEqual({
+      event: 'google_play_kilo_pass_notification.auth_failed',
+      route: '/api/kilo-pass/play/notifications',
+      reason: 'config_missing_service_account_email',
+    });
+    expect(loggedAuthFailureText()).not.toContain(AUDIENCE);
+    expect(captureException).not.toHaveBeenCalled();
+  });
+
+  it('logs email_unverified for unverified and missing token emails', async () => {
+    const payloads = [
+      { email: SERVICE_ACCOUNT_EMAIL, email_verified: false },
+      { email_verified: true },
+    ];
+    for (const payload of payloads) {
+      warnSpy.mockClear();
+      mockVerifyIdToken.mockResolvedValueOnce({ getPayload: () => payload });
+
+      const response = await POST(request({ message: { data: 'payload' } }, 'valid-token'));
+
+      expect(response.status).toBe(401);
+      expect(loggedAuthFailure()).toEqual({
+        event: 'google_play_kilo_pass_notification.auth_failed',
+        route: '/api/kilo-pass/play/notifications',
+        reason: 'email_unverified',
+      });
+      expect(loggedAuthFailureText()).not.toContain(SERVICE_ACCOUNT_EMAIL);
+    }
+    expect(captureException).not.toHaveBeenCalled();
+  });
+
+  it('logs email_mismatch without leaking the token email or configured email', async () => {
+    mockVerifyIdToken.mockResolvedValueOnce({
+      getPayload: () => ({ email: 'attacker@example.com', email_verified: true }),
+    });
+
+    const response = await POST(request({ message: { data: 'payload' } }, 'valid-token'));
+
+    expect(response.status).toBe(401);
+    expect(loggedAuthFailure()).toEqual({
+      event: 'google_play_kilo_pass_notification.auth_failed',
+      route: '/api/kilo-pass/play/notifications',
+      reason: 'email_mismatch',
+    });
+    expect(loggedAuthFailureText()).not.toContain('attacker@example.com');
+    expect(loggedAuthFailureText()).not.toContain(SERVICE_ACCOUNT_EMAIL);
+    expect(captureException).not.toHaveBeenCalled();
+  });
+
+  it('logs bounded error name and direct error code for verifier failures', async () => {
+    const error = Object.assign(new Error('raw transport secret'), { code: 'ETIMEDOUT' });
+    mockVerifyIdToken.mockRejectedValueOnce(error);
+
+    const response = await POST(request({ message: { data: 'payload' } }, 'valid-token'));
+
+    expect(response.status).toBe(401);
+    expect(loggedAuthFailure()).toEqual({
+      event: 'google_play_kilo_pass_notification.auth_failed',
+      route: '/api/kilo-pass/play/notifications',
+      reason: 'token_verification_failed',
+      errorName: 'Error',
+      errorCode: 'ETIMEDOUT',
+    });
+    expect(loggedAuthFailureText()).not.toContain('raw transport secret');
+    expect(loggedAuthFailureText()).not.toContain(AUDIENCE);
+    expect(loggedAuthFailureText()).not.toContain('valid-token');
+    expect(captureException).not.toHaveBeenCalled();
+  });
+
+  it('logs bounded error code from a nested cause', async () => {
+    const error = Object.assign(new Error('raw transport secret'), {
+      cause: Object.assign(new Error('cause'), { code: 'ECONNRESET' }),
+    });
+    mockVerifyIdToken.mockRejectedValueOnce(error);
+
+    const response = await POST(request({ message: { data: 'payload' } }, 'valid-token'));
+
+    expect(response.status).toBe(401);
+    expect(loggedAuthFailure()).toEqual({
+      event: 'google_play_kilo_pass_notification.auth_failed',
+      route: '/api/kilo-pass/play/notifications',
+      reason: 'token_verification_failed',
+      errorName: 'Error',
+      errorCode: 'ECONNRESET',
+    });
+  });
+
+  it('bounds unsafe error names and codes and omits an absent code', async () => {
+    const unsafe = Object.assign(new Error('msg'), {
+      name: 'bad name with spaces!',
+      code: 'bad code with spaces!',
+    });
+    mockVerifyIdToken.mockRejectedValueOnce(unsafe);
+    await POST(request({ message: { data: 'payload' } }, 'valid-token'));
+    expect(loggedAuthFailure()).toEqual({
+      event: 'google_play_kilo_pass_notification.auth_failed',
+      route: '/api/kilo-pass/play/notifications',
+      reason: 'token_verification_failed',
+      errorName: 'Error',
+      errorCode: 'Unknown',
+    });
+
+    warnSpy.mockClear();
+    const tooLongName = Object.assign(new Error('msg'), {
+      name: `A${'a'.repeat(100)}`,
+      code: `A${'a'.repeat(100)}`,
+    });
+    mockVerifyIdToken.mockRejectedValueOnce(tooLongName);
+    await POST(request({ message: { data: 'payload' } }, 'valid-token'));
+    expect(loggedAuthFailure()).toEqual({
+      event: 'google_play_kilo_pass_notification.auth_failed',
+      route: '/api/kilo-pass/play/notifications',
+      reason: 'token_verification_failed',
+      errorName: 'Error',
+      errorCode: 'Unknown',
+    });
+
+    warnSpy.mockClear();
+    const noCode = new Error('msg');
+    mockVerifyIdToken.mockRejectedValueOnce(noCode);
+    await POST(request({ message: { data: 'payload' } }, 'valid-token'));
+    expect(loggedAuthFailure()).toEqual({
+      event: 'google_play_kilo_pass_notification.auth_failed',
+      route: '/api/kilo-pass/play/notifications',
+      reason: 'token_verification_failed',
+      errorName: 'Error',
+    });
+  });
+
+  it('logs NonError for non-Error thrown values', async () => {
+    mockVerifyIdToken.mockRejectedValueOnce('not an error');
+
+    const response = await POST(request({ message: { data: 'payload' } }, 'valid-token'));
+
+    expect(response.status).toBe(401);
+    expect(loggedAuthFailure()).toEqual({
+      event: 'google_play_kilo_pass_notification.auth_failed',
+      route: '/api/kilo-pass/play/notifications',
+      reason: 'token_verification_failed',
+      errorName: 'NonError',
+    });
+    expect(captureException).not.toHaveBeenCalled();
+  });
+
+  it('does not emit an auth failure warning on successful verification', async () => {
+    const response = await POST(request({ message: { data: 'payload' } }, 'valid-token'));
+
+    expect(response.status).toBe(200);
+    expect(warnSpy).not.toHaveBeenCalled();
   });
 
   it('returns 400 when the Pub/Sub message data is missing', async () => {

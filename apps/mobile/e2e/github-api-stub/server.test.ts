@@ -125,3 +125,35 @@ test('PrReviewInbox metadata matches the fixture pull detail endpoint', async ()
     fs.rmSync(logDir, { recursive: true, force: true });
   }
 });
+
+test('PrReviewThreadCommentsBatch routes batch follow-up queries with aliased results', async () => {
+  const { child, port, logDir } = await startStub();
+  try {
+    const res = await fetch(`http://127.0.0.1:${port}/graphql`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        query:
+          'query PrReviewThreadCommentsBatch($id0: ID!, $after0: String, $id1: ID!, $after1: String) { t0: node(id: $id0) { ... on PullRequestReviewThread { comments(after: $after0) { pageInfo { hasNextPage endCursor } nodes { id } } } } t1: node(id: $id1) { ... on PullRequestReviewThread { comments(after: $after1) { pageInfo { hasNextPage endCursor } nodes { id } } } } }',
+        variables: { id0: 'thread-0', after0: null, id1: 'thread-1', after1: null },
+      }),
+    });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      data: Record<
+        string,
+        { comments: { pageInfo: { hasNextPage: boolean }; nodes: unknown[] } }
+      > | null;
+      errors?: unknown;
+    };
+    expect(body.errors).toBeUndefined();
+    expect(Object.keys(body.data ?? {}).sort()).toEqual(['t0', 't1']);
+    expect(body.data?.t0?.comments.pageInfo.hasNextPage).toBe(false);
+    expect(body.data?.t0?.comments.nodes).toEqual([]);
+    expect(body.data?.t1?.comments.pageInfo.hasNextPage).toBe(false);
+    expect(body.data?.t1?.comments.nodes).toEqual([]);
+  } finally {
+    child.kill();
+    fs.rmSync(logDir, { recursive: true, force: true });
+  }
+});

@@ -15,12 +15,19 @@ import type { CoreUsage, UsageMetaData, UsageRecordWriteOutcome } from './proces
 import { autoModelTier } from './auto-model';
 import { routingLookupFields } from './routing-usage-lookups';
 
+export {
+  parseTraceContext,
+  traceHeaders,
+  type TraceContext,
+} from '@kilocode/ai-gateway-secure-proxy-contracts';
+
 type UsageRecordEntrypoint =
   (typeof USAGE_WRITER_TELEMETRY.entrypoints)[keyof typeof USAGE_WRITER_TELEMETRY.entrypoints];
 
 export type UsageRecordObservationContext = {
   entrypoint: UsageRecordEntrypoint;
   writer_caller: UsageWriteSource | 'unknown';
+  trace_id?: string;
 };
 
 function completionSuccessSampleRate(): number {
@@ -182,6 +189,7 @@ export async function observeUsageRecordCompletion(
             [USAGE_WRITER_TELEMETRY.fields.outcome]: outcome,
             [USAGE_WRITER_TELEMETRY.fields.entrypoint]: context.entrypoint,
             [USAGE_WRITER_TELEMETRY.fields.writerCaller]: context.writer_caller,
+            ...(context.trace_id === undefined ? {} : { trace_id: context.trace_id }),
             duration_ms: Math.round(performance.now() - startedAt),
             ...(Number.isFinite(createdAt)
               ? { event_age_ms: Math.max(0, Date.now() - createdAt) }
@@ -279,6 +287,7 @@ export type UsageRecordTiming = {
   usageId: string;
   outcome: 'recorded' | 'duplicate' | 'not_recorded' | 'unavailable';
   totalMs: number;
+  traceId?: string;
   phases: UsageRecordPhase[];
   poolBefore: PoolGauges;
   poolAfter: PoolGauges;
@@ -302,6 +311,7 @@ export function emitUsageRecordTiming(timing: UsageRecordTiming): void {
       type: 'usage_record_timing',
       usage_id: timing.usageId,
       outcome: timing.outcome,
+      ...(timing.traceId === undefined ? {} : { trace_id: timing.traceId }),
       total_ms: timing.totalMs,
       phases: Object.fromEntries(timing.phases.map(({ phase, ms }) => [`${phase}_ms`, ms])),
       pool_before: timing.poolBefore,

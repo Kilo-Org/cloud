@@ -116,7 +116,6 @@ function expireHeartbeat() {
   );
 }
 const previous = {
-  hold: process.env.UTS_WEB_AUTHORITY_HOLD,
   deployment: {
     VERCEL: process.env.VERCEL,
     VERCEL_ENV: process.env.VERCEL_ENV,
@@ -129,7 +128,6 @@ async function setup(addGithub?: string, passkeys: string[] = []) {
   delete process.env.VERCEL;
   delete process.env.VERCEL_ENV;
   delete process.env.VERCEL_TARGET_ENV;
-  process.env.UTS_WEB_AUTHORITY_HOLD = 'on';
   expect(await heartbeat(AbortSignal.timeout(5000))).toBe(true);
   const user = await insertTestUserAndGoogleAuth({
     google_user_email: `${randomUUID()}@gmail.com`,
@@ -374,8 +372,6 @@ proof('Web hold source adapters with a real UTS receiver', () => {
     } else {
       process.env.VERCEL_TARGET_ENV = previous.deployment.VERCEL_TARGET_ENV;
     }
-    if (previous.hold === undefined) delete process.env.UTS_WEB_AUTHORITY_HOLD;
-    else process.env.UTS_WEB_AUTHORITY_HOLD = previous.hold;
     if (fixture) {
       await db
         .delete(uts_web_authority_intents)

@@ -41,7 +41,7 @@ describe('organizations.creditTransactionsPage authorization', () => {
   });
 
   it.each(['owner', 'admin', 'billing_manager'] as const)(
-    'lets a %s read the credit ledger page',
+    'lets a %s read the credit ledger page with summary by default',
     async role => {
       const user = {
         owner: ownerUser,
@@ -50,9 +50,28 @@ describe('organizations.creditTransactionsPage authorization', () => {
       }[role];
       const caller = await createCallerForUser(user.id);
 
-      await expect(
-        caller.organizations.creditTransactionsPage({ organizationId: organization.id })
-      ).resolves.toMatchObject({ entries: [], hasMore: false, nextCursor: null });
+      const page = await caller.organizations.creditTransactionsPage({
+        organizationId: organization.id,
+      });
+
+      expect(page).toMatchObject({ entries: [], hasMore: false, nextCursor: null });
+      expect(page.summary).toEqual({
+        total_promotional_musd: 0,
+        total_purchased_musd: 0,
+        credit_transaction_count: 0,
+      });
     }
   );
+
+  it('omits the summary when includeSummary is false', async () => {
+    const caller = await createCallerForUser(ownerUser.id);
+
+    const page = await caller.organizations.creditTransactionsPage({
+      organizationId: organization.id,
+      includeSummary: false,
+    });
+
+    expect(page).toMatchObject({ entries: [], hasMore: false, nextCursor: null });
+    expect('summary' in page).toBe(false);
+  });
 });

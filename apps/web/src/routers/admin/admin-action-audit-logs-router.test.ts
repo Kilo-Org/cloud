@@ -2,7 +2,18 @@ import { afterEach, describe, expect, jest, test } from '@jest/globals';
 import { admin_action_audit_logs } from '@kilocode/db/schema';
 import { cleanupDbForTest, db, pool } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
-import { createSessionCallerForUser } from '@/routers/test-utils';
+import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import {
+  createSessionCallerForRouter,
+  type SessionCallerForRouterOptions,
+} from '@/routers/router-test-caller';
+import { adminActionAuditLogsRouter } from './admin-action-audit-logs-router';
+
+const testRouter = createTRPCRouter({
+  admin: createTRPCRouter({ actionAuditLogs: adminActionAuditLogsRouter }),
+});
+const createSessionCallerForUser = (userId: string, opts?: SessionCallerForRouterOptions) =>
+  createSessionCallerForRouter(testRouter, userId, opts);
 
 function minutesAgo(minutes: number): string {
   return new Date(Date.now() - minutes * 60_000).toISOString();

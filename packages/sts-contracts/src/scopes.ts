@@ -265,27 +265,10 @@ export const STS_AUTO_ROUTING_BENCHMARK_CASE_INFERENCE = stsScope(
 );
 
 /**
- * The workloads each mapped scope may be granted to: the single allowlist shared by STS policy
- * validation and the receivers that admit these tokens. A policy granting a mapped scope to any
- * other workload is refused, and a receiver checks the same list as defense in depth.
+ * A GitHub Actions job asks the web app to mint the one-hour catalog API token
+ * (`POST /api/internal/mcp-catalog/token`): the MCP catalog dump and the kilo-app changelog jobs.
  */
-export const STS_SCOPE_WORKLOADS = {
-  [STS_O11Y_API_METRICS_WRITE.scope]: ['ai-gateway', 'web'],
-  [STS_O11Y_ALERTING_READ.scope]: ['web'],
-  [STS_O11Y_ALERTING_WRITE.scope]: ['web'],
-  [STS_AI_ATTRIBUTION_ADMIN_READ.scope]: ['web'],
-  [STS_AI_ATTRIBUTION_ADMIN_WRITE.scope]: ['web'],
-  [STS_AUTO_ROUTING_ADMIN_READ.scope]: ['web'],
-  [STS_AUTO_ROUTING_ADMIN_WRITE.scope]: ['web'],
-  [STS_AUTO_ROUTING_DECIDE.scope]: ['ai-gateway'],
-  [STS_AUTO_ROUTING_CLASSIFY.scope]: ['ai-gateway'],
-  [STS_AUTO_ROUTING_BENCHMARK_ROUTING_TABLES_READ.scope]: ['ai-gateway', 'auto-routing', 'web'],
-  [STS_AUTO_ROUTING_BENCHMARK_ADMIN_READ.scope]: ['web'],
-  [STS_AUTO_ROUTING_BENCHMARK_ADMIN_WRITE.scope]: ['web'],
-  [STS_AUTO_ROUTING_BENCHMARK_CASE_INFERENCE.scope]: ['ai-gateway'],
-  [STS_AUTO_ROUTING_BENCHMARK_CLIENT_EVAL.scope]: ['auto-routing'],
-  [STS_WEBHOOK_AGENT_INGEST_RUNTIME_ADMISSION.scope]: ['cloud-agent-next', 'uts'],
-} as const satisfies Readonly<Record<string, readonly string[]>>;
+export const STS_WEB_MCP_CATALOG_TOKEN_MINT = stsScope('web', 'mcp-catalog-token.mint');
 
 /** The web app asks Security Sync to enqueue a manual sync. Only the `web` workload may send it. */
 export const STS_SECURITY_SYNC_MANUAL_SYNC = stsScope('security-sync', 'manual-sync.enqueue');
@@ -968,12 +951,6 @@ export const STS_CLOUD_AGENT_NEXT_ORG_PENDING_INTERACTIONS_FORWARD = stsScope(
 );
 
 /**
- * A GitHub Actions job asks the web app to mint the one-hour catalog API token
- * (`POST /api/internal/mcp-catalog/token`): the MCP catalog dump and the kilo-app changelog jobs.
- */
-export const STS_WEB_MCP_CATALOG_TOKEN_MINT = stsScope('web', 'mcp-catalog-token.mint');
-
-/**
  * The production operator workflow (`prod-operator-script.yml`, `production-operator-scripts-read`)
  * calls `apps/web` internal operator routes (`POST /api/internal/operator/*`) in `dry-run` mode.
  */
@@ -1046,6 +1023,100 @@ export const STS_WEB_PAGES_AUTH_ORGANIZATION_MEMBERS_READ = stsScope(
   'web',
   'pages-auth.organization-members.read'
 );
+
+/**
+ * The workloads each mapped scope may be granted to: the single allowlist shared by STS policy
+ * validation and the receivers that admit these tokens. A policy granting a mapped scope to any
+ * other workload is refused, and a receiver checks the same list as defense in depth.
+ */
+export const STS_SCOPE_WORKLOADS = {
+  [STS_O11Y_API_METRICS_WRITE.scope]: ['ai-gateway', 'web'],
+  [STS_O11Y_ALERTING_READ.scope]: ['web'],
+  [STS_O11Y_ALERTING_WRITE.scope]: ['web'],
+  [STS_AI_ATTRIBUTION_ADMIN_READ.scope]: ['web'],
+  [STS_AI_ATTRIBUTION_ADMIN_WRITE.scope]: ['web'],
+  [STS_AUTO_ROUTING_ADMIN_READ.scope]: ['web'],
+  [STS_AUTO_ROUTING_ADMIN_WRITE.scope]: ['web'],
+  [STS_AUTO_ROUTING_DECIDE.scope]: ['ai-gateway'],
+  [STS_AUTO_ROUTING_CLASSIFY.scope]: ['ai-gateway'],
+  [STS_AUTO_ROUTING_BENCHMARK_ROUTING_TABLES_READ.scope]: ['ai-gateway', 'auto-routing', 'web'],
+  [STS_AUTO_ROUTING_BENCHMARK_ADMIN_READ.scope]: ['web'],
+  [STS_AUTO_ROUTING_BENCHMARK_ADMIN_WRITE.scope]: ['web'],
+  [STS_AUTO_ROUTING_BENCHMARK_CASE_INFERENCE.scope]: ['ai-gateway'],
+  [STS_AUTO_ROUTING_BENCHMARK_CLIENT_EVAL.scope]: ['auto-routing'],
+  [STS_WEBHOOK_AGENT_INGEST_RUNTIME_ADMISSION.scope]: ['cloud-agent-next', 'uts'],
+  [STS_WEB_MCP_CATALOG_TOKEN_MINT.scope]: [
+    'ci-cloud-catalog-merge',
+    'ci-kilo-app-changelog-history',
+    'ci-kilo-app-release-notes',
+  ],
+  // Cloud Agent Next internal procedures, HTTP routes and balance bypass.
+  [STS_CLOUD_AGENT_NEXT_SESSION_PREPARE.scope]: [
+    'web',
+    'kilo-code-review-worker',
+    'security-auto-analysis',
+    'cloudflare-webhook-agent-ingest',
+  ],
+  [STS_CLOUD_AGENT_NEXT_SESSION_UPDATE.scope]: ['kilo-code-review-worker'],
+  [STS_CLOUD_AGENT_NEXT_SESSION_CLEANUP.scope]: ['web'],
+  [STS_CLOUD_AGENT_NEXT_BALANCE_BYPASS.scope]: [
+    'web',
+    'kilo-code-review-worker',
+    'cloudflare-webhook-agent-ingest',
+  ],
+  [STS_CLOUD_AGENT_NEXT_CODE_REVIEW_BILLING_READ.scope]: ['web'],
+  [STS_CLOUD_AGENT_NEXT_CONTAINER_BILLING_READ.scope]: ['web'],
+  [STS_CLOUD_AGENT_NEXT_BYOC_AWS_SETUP.scope]: ['web'],
+  [STS_CLOUD_AGENT_NEXT_STREAMS_CLOSE.scope]: ['web'],
+  [STS_CLOUD_AGENT_NEXT_WIDGET_APPROVAL_KEY_READ.scope]: ['web'],
+  [STS_CLOUD_AGENT_NEXT_ORG_PENDING_INTERACTIONS_FORWARD.scope]: ['web'],
+  // Internal Read Proxy management, revocation and read-only data-plane routes.
+  [STS_INTERNAL_READ_PROXY_TOKENS_MANAGE.scope]: ['web'],
+  [STS_INTERNAL_READ_PROXY_SUBJECTS_REVOKE.scope]: ['web'],
+  [STS_INTERNAL_READ_PROXY_SENTRY_READ.scope]: ['kwf-scanner'],
+  [STS_INTERNAL_READ_PROXY_AXIOM_READ.scope]: ['kwf-scanner'],
+  [STS_INTERNAL_READ_PROXY_DB_EXPLAIN.scope]: ['kwf-scanner'],
+  [STS_INTERNAL_READ_PROXY_BILLING_READ.scope]: ['kwf-scanner'],
+  [STS_INTERNAL_READ_PROXY_POSTHOG_READ.scope]: ['kwf-scanner', 'kwf-fixer-launcher'],
+  [STS_INTERNAL_READ_PROXY_PYLON_READ.scope]: ['kwf-scanner'],
+  [STS_INTERNAL_READ_PROXY_PERF_PROFILE_READ.scope]: ['kwf-scanner'],
+  // Web receiver edges: one sender workload per route family.
+  [STS_WEB_BOT_SESSION_CALLBACK.scope]: ['cloud-agent-next'],
+  [STS_WEB_SECURITY_ANALYSIS_CALLBACK.scope]: ['cloud-agent-next'],
+  [STS_WEB_CODE_REVIEW_STATUS_CALLBACK.scope]: ['kilo-code-review-worker'],
+  [STS_WEB_CODE_REVIEW_AGENT_CALLBACK.scope]: ['cloud-agent-next'],
+  [STS_WEB_AUTO_ROUTING_POOL_PINS_WRITE.scope]: ['auto-routing-benchmark'],
+  [STS_WEB_AUTO_ROUTING_PRODUCTION_PROFILE_READ.scope]: ['auto-routing-benchmark'],
+  [STS_WEB_USAGE_RECEIPTS_READ.scope]: ['auto-routing-benchmark'],
+  [STS_WEB_BYOC_CREDENTIALS_READ.scope]: ['cloud-agent-next'],
+  [STS_WEB_HOSTED_WORKSPACE_PULL_REQUESTS_REFRESH.scope]: ['cloud-agent-next'],
+  [STS_WEB_GLANCEABLE_SNAPSHOT_READ.scope]: ['notifications'],
+  [STS_WEB_COMPUTE_BALANCE_ALERT.scope]: ['container-usage-meter'],
+  [STS_WEB_SCIM_SYNC.scope]: ['cloudflare-scim-sync'],
+  [STS_WEB_USER_DATA_EXPORT_READY.scope]: ['user-data-export'],
+  [STS_WEB_INTERNAL_READ_PROXY_ELIGIBILITY_READ.scope]: ['internal-read-proxy'],
+  [STS_WEB_OPERATOR_READ.scope]: ['ci-prod-operator-read'],
+  [STS_WEB_OPERATOR_WRITE.scope]: ['ci-prod-operator-write'],
+  [STS_WEB_MODELS_HEALTH_READ.scope]: ['models-health-check'],
+  [STS_WEB_UPTIME_READ.scope]: ['web-health-check'],
+  [STS_WEB_CODE_REVIEWS_HEALTH_READ.scope]: ['web-health-check'],
+  [STS_WEB_DISPATCH_HEALTH_READ.scope]: ['web-health-check'],
+  [STS_WEB_KILOCLAW_BILLING_SIDE_EFFECTS_WRITE.scope]: ['kiloclaw-billing'],
+  [STS_WEB_KILOCLAW_INSTANCE_READY_WRITE.scope]: ['kiloclaw'],
+  [STS_WEB_KILOCLAW_SCHEDULED_ACTIONS_WRITE.scope]: ['kiloclaw'],
+  [STS_WEB_SECURITY_NOTIFICATIONS_DISPATCH.scope]: ['cloudflare-security-sync'],
+  [STS_WEB_SECURITY_NOTIFICATIONS_LIFECYCLE.scope]: ['security-auto-analysis'],
+} as const satisfies Readonly<Record<string, readonly string[]>>;
+
+/**
+ * The additional workloads a development-only local policy may grant: the `dev-stack` driver
+ * presents these service tokens locally but never holds a deployed policy.
+ */
+export const STS_LOCAL_SCOPE_WORKLOADS = {
+  [STS_CLOUD_AGENT_NEXT_SESSION_PREPARE.scope]: ['dev-stack'],
+  [STS_CLOUD_AGENT_NEXT_SESSION_UPDATE.scope]: ['dev-stack'],
+  [STS_CLOUD_AGENT_NEXT_BALANCE_BYPASS.scope]: ['dev-stack'],
+} as const satisfies Readonly<Record<string, readonly string[]>>;
 
 /**
  * The pilot pair (decision D6c): usage-ingest's canary calls the web app and the web app calls

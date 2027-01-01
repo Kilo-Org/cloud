@@ -7,6 +7,7 @@ import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import {
   findOrganizationMemberDisplayBalanceWithAccessRow,
   getProfileBalance,
+  type OrganizationMemberDisplayBalanceWithAccess,
 } from '@kilocode/web-shared/lib/organizations/organization-usage';
 import { resolveEffectiveOrganizationSsoPolicy } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { invalidateAllOrganizationSsoPolicyCache } from '@kilocode/web-shared/lib/organizations/organization-sso-policy-cache';
@@ -375,6 +376,108 @@ describe('GET /api/profile/balance', () => {
     expectBalanceReadFromReplica(orgId, user);
   });
 
+  it('admits a browser session with SSO provenance but no web session ID', async () => {
+    const orgId = randomUUID();
+    const workosOrganizationId = 'org_workos_sso';
+    mockedGetUserFromAuth.mockResolvedValue({
+      user,
+      authFailedResponse: null,
+      organizationId: orgId,
+      browserSessionSsoOrganization: workosOrganizationId,
+    });
+    mockedResolveEffectiveOrganizationSsoPolicy.mockResolvedValue({
+      status: 'required',
+      organizationId: orgId,
+      source: 'self',
+      sourceOrganizationId: orgId,
+      domains: ['example.com'],
+      workosOrganizationId,
+    });
+    mockedGetProfileBalance.mockResolvedValue(11);
+
+    const response = await GET(new NextRequest('https://example.test/api/profile/balance'));
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ balance: 11, isDepleted: false });
+    expectBalanceReadFromReplica(orgId, user);
+  });
+
+  it('admits a source organization alone when the required policy matches', async () => {
+    const orgId = randomUUID();
+    mockedGetUserFromAuth.mockResolvedValue({
+      user,
+      authFailedResponse: null,
+      organizationId: orgId,
+      ssoSourceOrganizationId: orgId.toUpperCase(),
+    });
+    mockedResolveEffectiveOrganizationSsoPolicy.mockResolvedValue({
+      status: 'required',
+      organizationId: orgId,
+      source: 'self',
+      sourceOrganizationId: orgId,
+      domains: ['example.com'],
+    });
+    mockedGetProfileBalance.mockResolvedValue(13);
+
+    const response = await GET(new NextRequest('https://example.test/api/profile/balance'));
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ balance: 13, isDepleted: false });
+    expectBalanceReadFromReplica(orgId, user);
+  });
+
+  it('admits a browser session whose source organization provenance matches a direct-parent SSO policy', async () => {
+    const orgId = randomUUID();
+    const parentOrgId = randomUUID();
+    mockedGetUserFromAuth.mockResolvedValue({
+      user,
+      authFailedResponse: null,
+      organizationId: orgId,
+      ssoSourceOrganizationId: parentOrgId.toUpperCase(),
+    });
+    mockedResolveEffectiveOrganizationSsoPolicy.mockResolvedValue({
+      status: 'required',
+      organizationId: orgId,
+      source: 'direct_parent',
+      sourceOrganizationId: parentOrgId,
+      domains: ['example.com'],
+      workosOrganizationId: 'org_workos_sso',
+    });
+    mockedGetProfileBalance.mockResolvedValue(13);
+
+    const response = await GET(new NextRequest('https://example.test/api/profile/balance'));
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ balance: 13, isDepleted: false });
+    expectBalanceReadFromReplica(orgId, user);
+  });
+
+  it('rejects a browser session whose source organization provenance does not match the required SSO policy', async () => {
+    const orgId = randomUUID();
+    const otherOrgId = randomUUID();
+    mockedGetUserFromAuth.mockResolvedValue({
+      user,
+      authFailedResponse: null,
+      organizationId: orgId,
+      ssoSourceOrganizationId: otherOrgId,
+    });
+    mockedResolveEffectiveOrganizationSsoPolicy.mockResolvedValue({
+      status: 'required',
+      organizationId: orgId,
+      source: 'self',
+      sourceOrganizationId: orgId,
+      domains: ['example.com'],
+      workosOrganizationId: 'org_workos_sso',
+    });
+
+    const response = await GET(new NextRequest('https://example.test/api/profile/balance'));
+
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ error: 'sso_required' });
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(mockedGetProfileBalance).not.toHaveBeenCalled();
+  });
+
   it('rejects a malformed organizationId with 400 before calling auth', async () => {
     const response = await GET(
       new NextRequest('http://localhost:3000/api/profile/balance?organizationId=not-a-uuid')
@@ -421,14 +524,21 @@ describe('GET /api/profile/balance', () => {
     expect(mockedGetProfileBalance).not.toHaveBeenCalled();
   });
 
-  it('refuses a non-member before resolving the organization SSO policy', async () => {
+  it('refuses a non-member without waiting for the concurrent organization SSO policy', async () => {
     const orgId = randomUUID();
     const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    let rejectPolicy!: (error: Error) => void;
     mockedGetUserFromAuth.mockResolvedValue({
       user,
       authFailedResponse: null,
       organizationId: orgId,
     });
+    mockedResolveEffectiveOrganizationSsoPolicy.mockReturnValue(
+      new Promise<EffectiveOrganizationSsoPolicy>((_resolve, reject) => {
+        rejectPolicy = reject;
+      })
+    );
     mockedFindOrganizationMemberDisplayBalanceWithAccessRow.mockResolvedValue({
       hasAccess: false,
       displayBalanceRow: null,
@@ -446,8 +556,50 @@ describe('GET /api/profile/balance', () => {
     expect(warnSpy.mock.calls.map(call => String(call[0])).join('\n')).toContain(
       'Access denied (not a member of the organization)'
     );
-    expect(mockedResolveEffectiveOrganizationSsoPolicy).not.toHaveBeenCalled();
+    expect(mockedResolveEffectiveOrganizationSsoPolicy).toHaveBeenCalledTimes(1);
     expect(mockedGetProfileBalance).not.toHaveBeenCalled();
+
+    // The background lookup rejects after the membership refusal has already returned.
+    rejectPolicy(new Error('policy lookup failed'));
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(errorLogEvents(errorSpy)).toEqual([]);
+    expect(mockedCaptureException).not.toHaveBeenCalled();
+  });
+
+  it('starts the organization SSO policy lookup before the membership read settles', async () => {
+    const orgId = randomUUID();
+    let resolveMembership!: (value: OrganizationMemberDisplayBalanceWithAccess) => void;
+    let resolvePolicy!: (value: EffectiveOrganizationSsoPolicy) => void;
+    mockedGetUserFromAuth.mockResolvedValue({
+      user,
+      authFailedResponse: null,
+      organizationId: orgId.toUpperCase(),
+      webSessionId: randomUUID(),
+    });
+    mockedFindOrganizationMemberDisplayBalanceWithAccessRow.mockReturnValue(
+      new Promise<OrganizationMemberDisplayBalanceWithAccess>(resolve => {
+        resolveMembership = resolve;
+      })
+    );
+    mockedResolveEffectiveOrganizationSsoPolicy.mockReturnValue(
+      new Promise<EffectiveOrganizationSsoPolicy>(resolve => {
+        resolvePolicy = resolve;
+      })
+    );
+    mockedGetProfileBalance.mockResolvedValue(42);
+
+    const pendingResponse = GET(new NextRequest('https://example.test/api/profile/balance'));
+    await new Promise<void>(resolve => setImmediate(resolve));
+
+    expect(mockedResolveEffectiveOrganizationSsoPolicy).toHaveBeenCalledWith(orgId);
+    expect(mockedGetProfileBalance).not.toHaveBeenCalled();
+
+    resolvePolicy({ status: 'not_required', organizationId: orgId });
+    resolveMembership({ hasAccess: true, displayBalanceRow: null });
+    const response = await pendingResponse;
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ balance: 42, isDepleted: false });
   });
 
   it('logs a UTS non-member refusal without naming the account', async () => {

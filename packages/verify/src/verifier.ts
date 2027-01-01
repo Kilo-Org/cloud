@@ -14,6 +14,10 @@ import {
   type Actor,
   type StsScopeRegistry,
 } from '@kilocode/sts-contracts';
+import {
+  KILO_GATEWAY_AUDIENCE,
+  KILO_GATEWAY_INFERENCE_SCOPE,
+} from '@kilocode/sts-contracts/service-names';
 import { z } from 'zod';
 import { createBootstrap, type Bootstrap, type UtsBootstrapSource } from './bootstrap';
 import {
@@ -23,7 +27,13 @@ import {
   type DpopRequestInput,
 } from './dpop';
 import { createFailures, type FailureReason, type VerifyFailure } from './failure';
-import { handOff, newCallScope, type CallScope, type WaitUntil } from './flight';
+import {
+  MAX_WAITERS_PER_DEPENDENCY,
+  handOff,
+  newCallScope,
+  type CallScope,
+  type WaitUntil,
+} from './flight';
 import {
   UTS_FEED_KID_PREFIX,
   UTS_TOKEN_KID_PREFIX,
@@ -106,16 +116,16 @@ const VerifiedAccessTokenClaimsSchema = AccessTokenClaimsSchema.extend({
       (claims.workflow_root !== undefined &&
         claims.workflow_source !== claims.workflow_root &&
         claims.workflow_source !== claims.sid &&
-        claims.aud === 'kilo-gateway' &&
-        claims.scope === 'kilo-gateway:inference' &&
+        claims.aud === KILO_GATEWAY_AUDIENCE &&
+        claims.scope === KILO_GATEWAY_INFERENCE_SCOPE &&
         claims.act?.sub === 'cloud-agent-next' &&
         claims.req === 'cloud-agent-next')
   )
   .refine(
     claims =>
       claims.dlg === undefined ||
-      (claims.aud === 'kilo-gateway' &&
-        claims.scope === 'kilo-gateway:inference' &&
+      (claims.aud === KILO_GATEWAY_AUDIENCE &&
+        claims.scope === KILO_GATEWAY_INFERENCE_SCOPE &&
         claims.act?.sub === 'cloud-agent-next' &&
         claims.req === undefined &&
         claims.workflow_root === undefined)
@@ -156,6 +166,12 @@ export type VerifierConfig = {
     jwks: JwksSource;
     /** Defaults to `STS_SCOPE_REGISTRY`. */
     scopeRegistry?: StsScopeRegistry;
+    /**
+     * How many requests may wait on another request's load of this key set: a positive integer,
+     * or `Infinity` for a service that bounds each wait itself. Defaults to
+     * `MAX_WAITERS_PER_DEPENDENCY`.
+     */
+    maxKeySetWaiters?: number;
   };
   uts?: {
     /** Exact `iss` of UTS tokens; `https:`, or `http:` on localhost. */
@@ -380,7 +396,12 @@ const ConfigSchema = z.object({
     .url()
     .refine(url => !/["\\]/.test(url), 'must not contain quotes')
     .optional(),
-  sts: z.object({ issuer: IssuerUrlSchema }).optional(),
+  sts: z
+    .object({
+      issuer: IssuerUrlSchema,
+      maxKeySetWaiters: z.union([z.int().positive(), z.literal(Infinity)]).optional(),
+    })
+    .optional(),
   uts: z.object({ issuer: IssuerUrlSchema }).optional(),
 });
 
@@ -566,15 +587,24 @@ function utsTrustFor(uts: {
  * The STS key set of one source in this isolate. Verifiers built from the same `jwks` object (as
  * every default `httpJwksSource(issuer)` for one issuer is) share one cache: one fetch, one
  * unknown-`kid` cooldown and one background refresh. Audience, issuer, scope and claims checks
- * stay per verifier; the cache holds only the issuer's public keys.
+ * stay per verifier; the cache holds only the issuer's public keys. Verifiers with different
+ * waiter limits do not share a cache, so neither changes the other's limit.
  */
-const stsKeySets = new WeakMap<JwksSource, KeySetCache>();
+const stsKeySets = new WeakMap<JwksSource, Map<number, KeySetCache>>();
 
-function stsKeySetFor(jwks: JwksSource): KeySetCache {
-  let keySet = stsKeySets.get(jwks);
+function stsKeySetFor(
+  jwks: JwksSource,
+  maxWaiters: number = MAX_WAITERS_PER_DEPENDENCY
+): KeySetCache {
+  let byLimit = stsKeySets.get(jwks);
+  if (byLimit === undefined) {
+    byLimit = new Map();
+    stsKeySets.set(jwks, byLimit);
+  }
+  let keySet = byLimit.get(maxWaiters);
   if (keySet === undefined) {
-    keySet = createKeySetCache(jwks, 'sts');
-    stsKeySets.set(jwks, keySet);
+    keySet = createKeySetCache(jwks, 'sts', maxWaiters);
+    byLimit.set(maxWaiters, keySet);
   }
   return keySet;
 }
@@ -625,7 +655,7 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
           kind: 'sts',
           issuer: config.sts.issuer,
           acceptedIssuers: new Set([config.sts.issuer]),
-          keySet: stsKeySetFor(config.sts.jwks),
+          keySet: stsKeySetFor(config.sts.jwks, config.sts.maxKeySetWaiters),
           scopeRegistry: config.sts.scopeRegistry ?? STS_SCOPE_REGISTRY,
         };
   const uts: UtsIssuer | null = (() => {

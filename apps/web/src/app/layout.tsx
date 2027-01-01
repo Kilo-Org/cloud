@@ -1,3 +1,4 @@
+import React from 'react';
 import type { Metadata, Viewport } from 'next';
 import { Inter, Roboto_Mono, JetBrains_Mono } from 'next/font/google';
 import Script from 'next/script';
@@ -5,7 +6,6 @@ import './globals.css';
 import { PostHogProvider } from '../components/PostHogProvider';
 import { Providers } from '../components/Providers';
 import { isAdminStepUpEnabled } from '@kilocode/web-shared/lib/config.server';
-import { servesUtsBrowserSignIn } from '@kilocode/web-shared/lib/uts-bff/browser-signin';
 
 import { DataLayerProvider } from '../components/DataLayerProvider';
 import { ImpactIdentify } from '@/components/ImpactIdentify';
@@ -104,7 +104,6 @@ export default async function RootLayout({
 }: Readonly<{
   children: React.ReactNode;
 }>) {
-  const browserSessions: 'uts' | 'nextauth' = servesUtsBrowserSignIn() ? 'uts' : 'nextauth';
   return (
     <html
       suppressHydrationWarning
@@ -113,7 +112,7 @@ export default async function RootLayout({
     >
       <head />
       <body>
-        <Providers stepUpEnabled={isAdminStepUpEnabled()} browserSessions={browserSessions}>
+        <Providers stepUpEnabled={isAdminStepUpEnabled()}>
           <DataLayerProvider />
           <ImpactIdentify />
           <PostHogProvider>{children}</PostHogProvider>
@@ -128,7 +127,7 @@ export default async function RootLayout({
         )}
 
         {process.env.NEXT_PUBLIC_IMPACT_UTT_ID && (
-          <Script id="impact-utt" src="/api/marketing-tags/impact" strategy="beforeInteractive" />
+          <Script id="impact-utt" src="/api/marketing-tags/impact" strategy="afterInteractive" />
         )}
       </body>
     </html>

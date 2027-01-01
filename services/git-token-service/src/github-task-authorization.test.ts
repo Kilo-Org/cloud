@@ -373,6 +373,90 @@ describe('connected identity isolation for organization worktrees', () => {
     ).toBe(false);
   });
 
+  it('starts cold-cache permission resolution while resource verification is still pending', async () => {
+    let releaseRepository!: () => void;
+    const repositoryGate = new Promise<void>(resolve => {
+      releaseRepository = resolve;
+    });
+    const defaultFetch = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (input: string, init: RequestInit) => {
+      if (new URL(input).pathname === '/repos/acme/current') await repositoryGate;
+      return defaultFetch(input, init);
+    });
+    const pending = credential({
+      method: 'GET',
+      url: 'https://api.github.com/repos/acme/current/contents/file',
+    });
+    try {
+      expect(tokens.resolveSessionRepositoryPermissions).toHaveBeenCalledOnce();
+      expect(tokens.resolveSessionRepositoryPermissions).toHaveBeenCalledWith(
+        '123',
+        'standard',
+        null
+      );
+      expect(
+        fetchMock.mock.calls.some(([url]) => new URL(url).pathname === '/repos/acme/current')
+      ).toBe(true);
+      expect(
+        fetchMock.mock.calls.some(([url]) => new URL(url).pathname.endsWith('/token/scoped'))
+      ).toBe(false);
+    } finally {
+      releaseRepository();
+    }
+    await expect(pending).resolves.toBe('owner-scoped-user-token');
+  });
+
+  it('keeps resource verification errors ahead of concurrent permission failures', async () => {
+    const permissions = Promise.withResolvers<never>();
+    tokens.resolveSessionRepositoryPermissions.mockReturnValueOnce(permissions.promise);
+    fetchMock.mockImplementationOnce(async () => new Response(null, { status: 404 }));
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      unhandled.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      await expect(
+        credential({
+          method: 'GET',
+          url: 'https://api.github.com/repos/acme/current/contents/file',
+        })
+      ).rejects.toMatchObject({ reason: 'repository_mismatch' });
+      permissions.reject(new GitHubRepositoryPermissionsUnavailableError());
+      await new Promise(resolve => setImmediate(resolve));
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+    expect(unhandled).toEqual([]);
+    expect(tokens.resolveSessionRepositoryPermissions).toHaveBeenCalledOnce();
+  });
+
+  it('does not resolve permissions for a foreign non-GraphQL read', async () => {
+    expect(
+      await credential({
+        method: 'GET',
+        url: 'https://api.github.com/repos/public-owner/public/contents/file',
+      })
+    ).toBeNull();
+    expect(tokens.resolveSessionRepositoryPermissions).not.toHaveBeenCalled();
+  });
+
+  it('does not resolve permissions for installation credentials', async () => {
+    const identity = {
+      ...auth,
+      source: 'installation' as const,
+      githubToken: 'current-repository-token',
+    };
+    expect(
+      await credential(
+        { method: 'GET', url: 'https://api.github.com/repos/acme/current/contents/file' },
+        identity
+      )
+    ).toBe('current-repository-token');
+    expect(tokens.resolveSessionRepositoryPermissions).not.toHaveBeenCalled();
+    expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
   it('refuses to mint a multi-repository installation token when permissions cannot be narrowed', async () => {
     const identity = {
       ...auth,

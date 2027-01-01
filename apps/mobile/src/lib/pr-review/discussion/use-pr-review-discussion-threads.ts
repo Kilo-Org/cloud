@@ -72,9 +72,13 @@ export function usePrReviewDiscussionThreads(args: {
   // request; it is read here because the retention store is process-wide and
   // its key must name the account, not only the PR.
   const { userId } = useCurrentUserId();
-  const query = useInfiniteQuery(
-    buildPrReviewDiscussionThreadsQueryOptions(trpc, { owner, repo, number, scope })
-  );
+  const queryOptions = buildPrReviewDiscussionThreadsQueryOptions(trpc, {
+    owner,
+    repo,
+    number,
+    scope,
+  });
+  const query = useInfiniteQuery(queryOptions);
 
   const hasLoadedPages = (query.data?.pages.length ?? 0) > 0;
   // Neither arm sets `initialPageParam`, so page one's `pageParam` is
@@ -129,6 +133,7 @@ export function usePrReviewDiscussionThreads(args: {
 
   return {
     query,
+    queryKey: queryOptions.queryKey,
     threads,
     conversation: conversationEntry.comments,
     conversationTruncated: conversationEntry.truncated,

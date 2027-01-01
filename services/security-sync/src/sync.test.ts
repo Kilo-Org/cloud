@@ -158,7 +158,10 @@ function createFakeDb(options: FakeDbOptions = {}) {
         return { onConflictDoUpdate: async () => undefined };
       },
     }),
-    execute: async () => ({ rows: [] }),
+    delete: () => ({ where: async () => undefined }),
+    execute: async (_query?: unknown): Promise<{ rows: Record<string, unknown>[] }> => ({
+      rows: [],
+    }),
     transaction: async (callback: (transaction: unknown) => Promise<unknown>) => callback(db),
   };
 
@@ -191,7 +194,12 @@ function collectSqlParts(node: unknown, parts: string[]): void {
     return;
   }
   if (typeof node === 'object') {
-    const record = node as { queryChunks?: unknown; value?: unknown; name?: unknown };
+    const record = node as {
+      queryChunks?: unknown;
+      value?: unknown;
+      name?: unknown;
+      [key: symbol]: unknown;
+    };
     if (Array.isArray(record.queryChunks)) {
       collectSqlParts(record.queryChunks, parts);
       return;
@@ -206,6 +214,10 @@ function collectSqlParts(node: unknown, parts: string[]): void {
     }
     if (typeof record.name === 'string') {
       parts.push(record.name);
+    }
+    for (const symbol of Object.getOwnPropertySymbols(record)) {
+      const value = record[symbol];
+      if (typeof value === 'string') parts.push(value);
     }
   }
 }
@@ -398,6 +410,12 @@ describe('Worker GitHub auth-invalid sync', () => {
       JSON.stringify({ message: 'Dependabot alerts are disabled for this repository.' }),
       { status: 'alerts_disabled', httpStatus: 422, reason: 'dependabot_alerts_disabled' },
     ],
+    [
+      '403 permission denied',
+      403,
+      JSON.stringify({ message: 'Resource not accessible by integration' }),
+      { status: 'permission_denied', httpStatus: 403 },
+    ],
   ];
   it.each(permanentRefusals)(
     'classifies permanent GitHub %s without throwing',
@@ -405,6 +423,40 @@ describe('Worker GitHub auth-invalid sync', () => {
       stubFetch(new Response(body, { status }));
 
       await expect(fetchAllDependabotAlerts('github-token', 23)).resolves.toEqual(expected);
+    }
+  );
+
+  it.each<{ label: string; headers: Record<string, string>; body: string }>([
+    {
+      label: 'zero remaining rate limit header',
+      headers: { 'x-ratelimit-remaining': '0' },
+      body: JSON.stringify({ message: 'You have exceeded a secondary rate limit' }),
+    },
+    {
+      label: 'retry-after header',
+      headers: { 'retry-after': '60' },
+      body: JSON.stringify({ message: 'Resource not accessible by integration' }),
+    },
+    {
+      label: 'secondary rate limit body without headers',
+      headers: {},
+      body: JSON.stringify({ message: 'You have exceeded a secondary rate limit' }),
+    },
+  ])(
+    'keeps retryable GitHub 403 rate limits throwing a typed error ($label)',
+    async ({ headers, body }) => {
+      stubFetch(new Response(body, { status: 403, headers }));
+
+      const error = await fetchAllDependabotAlerts('github-token', 23).then(
+        () => null,
+        (thrown: unknown) => thrown
+      );
+
+      expect(error).toBeInstanceOf(GitHubApiError);
+      expect(error).toMatchObject({
+        status: 403,
+        operation: 'fetch_dependabot_alerts',
+      });
     }
   );
 
@@ -986,6 +1038,69 @@ describe('Worker GitHub auth-invalid sync', () => {
     expect(wheres[releaseIndex]).toContain('chunkIndex');
   });
 
+  it('records a permanent GitHub 403 permission denial and completes the owner sync without retrying', async () => {
+    const { db, inserts, sets } = createFakeDb({ repositories: ['acme/widgets'] });
+    const gitTokenService = createGitTokenService();
+    const warnings = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    stubFetch(
+      new Response(JSON.stringify({ message: 'Resource not accessible by integration' }), {
+        status: 403,
+      })
+    );
+
+    await expect(
+      syncOwner({
+        db: db as never,
+        gitTokenService,
+        owner: { userId: 'user-1' },
+        runId: 'run-1',
+      })
+    ).resolves.toMatchObject({
+      errors: 1,
+      synced: 0,
+      skipped: 0,
+      staleRepos: [],
+    });
+
+    expect(inserts).toContainEqual(
+      expect.objectContaining({
+        repo_full_name: 'acme/widgets',
+        last_failure_code: 'GITHUB_PERMISSION_DENIED',
+      })
+    );
+    const deniedLog = warnings.mock.calls.find(
+      ([message]) =>
+        typeof message === 'string' &&
+        message === `GitHub denied Dependabot alerts access for ${redactedRepoRef('acme/widgets')}`
+    );
+    expect(deniedLog?.[1]).toMatchObject({
+      httpStatus: 403,
+      error_code: 'GITHUB_PERMISSION_DENIED',
+    });
+    expect(JSON.stringify(warnings.mock.calls)).not.toContain('acme/widgets');
+    expect(sets.some(entry => runtimeStateSqlText(entry).includes('last_synced_at'))).toBe(false);
+  });
+
+  it('still fails a retryable GitHub 403 rate limit so the queue can retry it', async () => {
+    const { db } = createFakeDb({ repositories: ['acme/widgets'] });
+    const gitTokenService = createGitTokenService();
+    stubFetch(
+      new Response(JSON.stringify({ message: 'API rate limit exceeded' }), {
+        status: 403,
+        headers: { 'x-ratelimit-remaining': '0' },
+      })
+    );
+
+    await expect(
+      syncOwner({
+        db: db as never,
+        gitTokenService,
+        owner: { userId: 'user-1' },
+        runId: 'run-1',
+      })
+    ).rejects.toBeInstanceOf(GitHubApiError);
+  });
+
   it('stops a denied token mint without retry, reauth state or grant changes', async () => {
     const { db, sets } = createFakeDb({ repositories: ['acme/widgets', 'acme/api'] });
     const denial = new Error('GitHub installation is not available through one active association');
@@ -1412,6 +1527,403 @@ describe('Worker GitHub auth-invalid sync', () => {
     const emitted = JSON.stringify(errors.mock.calls);
     expect(emitted).not.toContain('acme/widgets');
     expect(emitted).not.toContain('insert into');
+  });
+
+  it('reconciles a matching unadopted legacy rename holder into the proven finding and preserves analysis', async () => {
+    const { db } = createFakeDb({ repositories: ['acme/widgets'] });
+    installFindingUpsertMocks(db);
+    const baseExecute = db.execute;
+    const seen: string[] = [];
+    const auditRows: Array<{ values: Record<string, unknown>; inTransaction: boolean }> = [];
+    let inTransaction = false;
+    db.transaction = async callback => {
+      inTransaction = true;
+      try {
+        return await callback(db);
+      } finally {
+        inTransaction = false;
+      }
+    };
+    const dbWithInsert = db as unknown as {
+      insert: () => {
+        values: (values: Record<string, unknown>) => {
+          onConflictDoNothing: () => {
+            returning: () => Promise<Array<{ id: string }>>;
+          };
+          onConflictDoUpdate: () => Promise<undefined>;
+        };
+      };
+    };
+    dbWithInsert.insert = () => ({
+      values: (values: Record<string, unknown>) => {
+        auditRows.push({ values, inTransaction });
+        return {
+          onConflictDoNothing: () => ({
+            returning: async (): Promise<Array<{ id: string }>> => [{ id: 'audit-row-1' }],
+          }),
+          onConflictDoUpdate: async () => undefined,
+        };
+      },
+    });
+    db.execute = async query => {
+      const text = sqlToText(query);
+      seen.push(text);
+      if (text.includes('"legacyPresent"')) {
+        return {
+          rows: [{ adopted: false, eligible: true, legacyPresent: false, legacyHolder: true }],
+        };
+      }
+      if (text.includes('"fieldsMatch"')) {
+        return {
+          rows: [
+            {
+              provenId: '11111111-1111-4111-8111-111111111111',
+              legacyId: '22222222-2222-4222-8222-222222222222',
+              fieldsMatch: true,
+              legacyAnalysisStatus: 'completed',
+              legacyHasAnalysisState: true,
+              provenHasAnalysisState: false,
+            },
+          ],
+        };
+      }
+      if (text.includes('"notificationConflict"')) {
+        return {
+          rows: [
+            {
+              notificationConflict: false,
+              queueConflict: false,
+              remediationConflict: false,
+              attemptConflict: false,
+              legacyQueueInFlight: false,
+            },
+          ],
+        };
+      }
+      if (text.includes('DELETE FROM') && text.includes('RETURNING *')) {
+        return {
+          rows: [
+            {
+              id: '22222222-2222-4222-8222-222222222222',
+              owned_by_user_id: 'user-1',
+              owned_by_organization_id: null,
+              source: 'dependabot',
+              source_id: '7',
+              repo_full_name: 'acme/widgets',
+              title: 'Legacy finding',
+              severity: 'high',
+              status: 'open',
+              first_detected_at: '2026-05-18T10:00:00.000Z',
+              fixed_at: null,
+              sla_due_at: '2026-06-17T10:00:00.000Z',
+            },
+          ],
+        };
+      }
+      return baseExecute(query);
+    };
+    const gitTokenService = createGitTokenService();
+    stubFetch(
+      new Response(JSON.stringify([createDependabotAlert({ number: 7 })]), { status: 200 })
+    );
+
+    await expect(
+      syncOwner({
+        db: db as never,
+        gitTokenService,
+        owner: { userId: 'user-1' },
+        runId: 'run-rename-merge',
+      })
+    ).resolves.toMatchObject({ synced: 1, errors: 0 });
+
+    const normalizedQueries = seen.map(text =>
+      text.replace(/"/g, '').replace(/\s+/g, ' ').trim().toLowerCase()
+    );
+    for (const table of [
+      'security_finding_notifications',
+      'security_analysis_queue',
+      'security_remediations',
+      'security_remediation_attempts',
+      'security_agent_commands',
+    ]) {
+      expect(
+        normalizedQueries.some(text => text.startsWith('update ') && text.includes(table))
+      ).toBe(true);
+    }
+    expect(
+      normalizedQueries.some(
+        text =>
+          text.startsWith('update ') &&
+          text.includes('security_findings') &&
+          text.includes('analysis = legacy.analysis') &&
+          text.includes('analysis_status = legacy.analysis_status') &&
+          text.includes('analysis_started_at = legacy.analysis_started_at') &&
+          text.includes('analysis_completed_at = legacy.analysis_completed_at') &&
+          text.includes('analysis_error = legacy.analysis_error') &&
+          text.includes('session_id = legacy.session_id') &&
+          text.includes('cli_session_id = legacy.cli_session_id')
+      )
+    ).toBe(true);
+    expect(
+      normalizedQueries.some(
+        text =>
+          text.startsWith('delete from ') &&
+          text.includes('security_findings') &&
+          text.includes('provider_repository_id is null')
+      )
+    ).toBe(true);
+    expect(
+      normalizedQueries.some(
+        text =>
+          text.startsWith('update ') &&
+          text.includes('security_findings') &&
+          text.includes('acme/widgets') &&
+          text.includes('/security/dependabot/')
+      )
+    ).toBe(true);
+    const deletedAudit = auditRows.find(row => row.values.action === 'security.finding.deleted');
+    expect(deletedAudit).toMatchObject({
+      inTransaction: true,
+      values: {
+        action: 'security.finding.deleted',
+        resource_type: 'security_finding',
+        resource_id: '22222222-2222-4222-8222-222222222222',
+        finding_id: '22222222-2222-4222-8222-222222222222',
+        source_context: 'security_sync',
+        actor_type: 'system',
+        metadata: {
+          repo_full_name: 'acme/widgets',
+          merged_into_finding_id: '11111111-1111-4111-8111-111111111111',
+        },
+        after_state: {
+          deleted: true,
+          merged_into_finding_id: '11111111-1111-4111-8111-111111111111',
+        },
+      },
+    });
+  });
+
+  it('treats a rename holder as unmergeable when both findings already have analysis state', async () => {
+    const { db } = createFakeDb({ repositories: ['acme/widgets'] });
+    installFindingUpsertMocks(db);
+    const baseExecute = db.execute;
+    const seen: string[] = [];
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    db.execute = async query => {
+      const text = sqlToText(query);
+      seen.push(text);
+      if (text.includes('"legacyPresent"')) {
+        return {
+          rows: [{ adopted: false, eligible: true, legacyPresent: false, legacyHolder: true }],
+        };
+      }
+      if (text.includes('"fieldsMatch"')) {
+        return {
+          rows: [
+            {
+              provenId: '11111111-1111-4111-8111-111111111111',
+              legacyId: '22222222-2222-4222-8222-222222222222',
+              fieldsMatch: true,
+              legacyAnalysisStatus: 'completed',
+              legacyHasAnalysisState: true,
+              provenHasAnalysisState: true,
+            },
+          ],
+        };
+      }
+      const result = await baseExecute(query);
+      if (text.includes('wasInserted') && text.includes('FROM upserted')) {
+        return { rows: result.rows.map(row => ({ ...row, repoFullName: 'acme/old' })) };
+      }
+      return result;
+    };
+    const gitTokenService = createGitTokenService();
+    stubFetch(
+      new Response(JSON.stringify([createDependabotAlert({ number: 7 })]), { status: 200 })
+    );
+
+    await expect(
+      syncOwner({
+        db: db as never,
+        gitTokenService,
+        owner: { userId: 'user-1' },
+        runId: 'run-rename-both-analysis',
+      })
+    ).resolves.toMatchObject({ synced: 0, errors: 1 });
+
+    expect(seen.some(text => text.includes('"notificationConflict"'))).toBe(false);
+    const normalizedQueries = seen.map(text =>
+      text.replace(/"/g, '').replace(/\s+/g, ' ').trim().toLowerCase()
+    );
+    expect(normalizedQueries.some(text => text.startsWith('delete from '))).toBe(false);
+    expect(
+      normalizedQueries.some(
+        text => text.startsWith('update ') && text.includes('security_finding_notifications')
+      )
+    ).toBe(false);
+  });
+
+  it.each([
+    {
+      label: 'legacy queue row is running',
+      legacyAnalysisStatus: null,
+      legacyAnalysisState: true,
+      childQueueInFlight: true,
+      expectsChildQuery: true,
+    },
+    {
+      label: 'legacy analysis status is pending',
+      legacyAnalysisStatus: 'pending',
+      legacyAnalysisState: true,
+      childQueueInFlight: false,
+      expectsChildQuery: false,
+    },
+  ])(
+    'does not merge while legacy analysis is in flight ($label)',
+    async ({
+      legacyAnalysisStatus,
+      legacyAnalysisState,
+      childQueueInFlight,
+      expectsChildQuery,
+    }) => {
+      const { db } = createFakeDb({ repositories: ['acme/widgets'] });
+      installFindingUpsertMocks(db);
+      const baseExecute = db.execute;
+      const seen: string[] = [];
+      vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      db.execute = async query => {
+        const text = sqlToText(query);
+        seen.push(text);
+        if (text.includes('"legacyPresent"')) {
+          return {
+            rows: [{ adopted: false, eligible: true, legacyPresent: false, legacyHolder: true }],
+          };
+        }
+        if (text.includes('"fieldsMatch"')) {
+          return {
+            rows: [
+              {
+                provenId: '11111111-1111-4111-8111-111111111111',
+                legacyId: '22222222-2222-4222-8222-222222222222',
+                fieldsMatch: true,
+                legacyAnalysisStatus,
+                legacyHasAnalysisState: legacyAnalysisState,
+                provenHasAnalysisState: false,
+              },
+            ],
+          };
+        }
+        if (text.includes('"notificationConflict"')) {
+          return {
+            rows: [
+              {
+                notificationConflict: false,
+                queueConflict: false,
+                remediationConflict: false,
+                attemptConflict: false,
+                legacyQueueInFlight: childQueueInFlight,
+              },
+            ],
+          };
+        }
+        const result = await baseExecute(query);
+        if (text.includes('wasInserted') && text.includes('FROM upserted')) {
+          return { rows: result.rows.map(row => ({ ...row, repoFullName: 'acme/old' })) };
+        }
+        return result;
+      };
+      const gitTokenService = createGitTokenService();
+      stubFetch(
+        new Response(JSON.stringify([createDependabotAlert({ number: 7 })]), { status: 200 })
+      );
+
+      await expect(
+        syncOwner({
+          db: db as never,
+          gitTokenService,
+          owner: { userId: 'user-1' },
+          runId: 'run-rename-in-flight',
+        })
+      ).resolves.toMatchObject({ synced: 0, errors: 1 });
+
+      const normalizedQueries = seen.map(text =>
+        text.replace(/"/g, '').replace(/\s+/g, ' ').trim().toLowerCase()
+      );
+      expect(seen.some(text => text.includes('"notificationConflict"')) === expectsChildQuery).toBe(
+        true
+      );
+      if (childQueueInFlight) {
+        expect(
+          normalizedQueries.some(text => text.includes("queue_status in ('pending', 'running')"))
+        ).toBe(true);
+      }
+      expect(normalizedQueries.some(text => text.startsWith('delete from '))).toBe(false);
+    }
+  );
+
+  it('marks an unmergeable rename conflict processed so a budget chunk still makes progress', async () => {
+    const { db, sets } = createFakeDb({ repositories: ['acme/widgets'] });
+    installFindingUpsertMocks(db);
+    const baseExecute = db.execute;
+    let now = 1_000_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    db.execute = async query => {
+      const text = sqlToText(query);
+      if (text.includes('"legacyPresent"')) {
+        return {
+          rows: [{ adopted: false, eligible: true, legacyPresent: false, legacyHolder: true }],
+        };
+      }
+      if (text.includes('"fieldsMatch"')) {
+        return {
+          rows: [
+            {
+              provenId: '11111111-1111-4111-8111-111111111111',
+              legacyId: '22222222-2222-4222-8222-222222222222',
+              fieldsMatch: false,
+            },
+          ],
+        };
+      }
+      const result = await baseExecute(query);
+      if (text.includes('wasInserted') && text.includes('FROM upserted')) {
+        now += 120_000;
+        return { rows: result.rows.map(row => ({ ...row, repoFullName: 'acme/old' })) };
+      }
+      return result;
+    };
+    const gitTokenService = createGitTokenService();
+    const alerts = [1, 2].map(number =>
+      createDependabotAlert({
+        number,
+        html_url: `https://github.com/acme/widgets/security/dependabot/${number}`,
+        url: `https://api.github.com/repos/acme/widgets/dependabot/alerts/${number}`,
+      })
+    );
+    stubFetch(new Response(JSON.stringify(alerts), { status: 200 }));
+
+    const result = await syncOwner({
+      db: db as never,
+      gitTokenService,
+      owner: { userId: 'user-1' },
+      runId: 'run-rename-conflict',
+      budgetMs: 60_000,
+    });
+
+    expect(result).toMatchObject({ synced: 0, errors: 1, exhaustedBudget: true });
+    const progressSql = sets.map(runtimeStateSqlText).find(text => text.includes('"partialRepo"'));
+    expect(progressSql).toContain('"processedSourceIds":["1"]');
+    expect(progressSql).toContain('"errors":1');
+    const upsertLog = errors.mock.calls.find(
+      ([message]) => message === 'Security finding upsert failed'
+    );
+    expect(upsertLog?.[1]).toMatchObject({
+      error_class: 'FindingRenameConflictError',
+      error_code: 'FINDING_RENAME_CONFLICT',
+      reason: 'legacy_finding_conflict',
+    });
+    expect(JSON.stringify(errors.mock.calls)).not.toContain('acme/old');
   });
 
   it('logs an allowlisted class and SQLSTATE, not the driver message, when the audit write fails', async () => {

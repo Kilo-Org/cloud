@@ -5,6 +5,7 @@ import { GET } from './route';
 import { createControlTokenForRequest } from '@/lib/auth/resource-delegation';
 import type { User } from '@kilocode/db/schema';
 import type * as OrganizationSsoPolicyModule from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import { invalidateAllOrganizationSsoPolicyCache } from '@kilocode/web-shared/lib/organizations/organization-sso-policy-cache';
 import { GET as getGenericBalance } from '@/app/api/profile/balance/route';
 
 // Keep getUserFromAuth and validateAuthorizationHeader real; substitute only
@@ -17,11 +18,6 @@ const mockProfileBalance = jest.fn();
 const mockDeviceSession = jest.fn();
 const mockSsoPolicy = jest.fn();
 jest.mock('next/headers', () => ({ headers: () => mockHeaders(), cookies: jest.fn() }));
-jest.mock('next-auth', () => ({
-  __esModule: true,
-  default: jest.fn(),
-  getServerSession: jest.fn(),
-}));
 jest.mock('@/lib/user', () => ({}));
 jest.mock('@kilocode/web-shared/lib/user/find-user-by-id', () => ({
   findUserById: (...args: unknown[]) => mockFindUser(...args),
@@ -112,6 +108,7 @@ function controlToken(overrides: Record<string, unknown> = {}, secret = 'balance
 beforeEach(() => {
   jest.replaceProperty(process, 'env', { ...process.env, NEXTAUTH_SECRET: 'balance-test-secret' });
   jest.clearAllMocks();
+  invalidateAllOrganizationSsoPolicyCache();
   mockFindUser.mockResolvedValue(user);
   mockMembership.mockResolvedValue(true);
   mockBalance.mockResolvedValue({ balance: 12 });
@@ -140,7 +137,8 @@ it.each(['human-api', 'device-access'])(
       kiloUserId: user.id,
       organizationId,
     });
-    expect(mockBalance).toHaveBeenCalledWith(organizationId, user);
+    expect(mockProfileBalance).toHaveBeenCalledWith(organizationId, user);
+    expect(mockBalance).not.toHaveBeenCalled();
     mockBalance.mockClear();
     mockProfileBalance.mockClear();
     expect((await getGenericBalance()).status).toBe(401);
@@ -162,6 +160,7 @@ it.each([
   requestWith(controlToken(overrides, secret));
   expect((await GET()).status).toBe(401);
   expect(mockBalance).not.toHaveBeenCalled();
+  expect(mockProfileBalance).not.toHaveBeenCalled();
 });
 
 it('rejects an organization the user cannot access', async () => {
@@ -169,12 +168,14 @@ it('rejects an organization the user cannot access', async () => {
   requestWith(controlToken());
   expect((await GET()).status).toBe(403);
   expect(mockBalance).not.toHaveBeenCalled();
+  expect(mockProfileBalance).not.toHaveBeenCalled();
 });
 
 it('rejects malformed bearer input', async () => {
   requestWith('not-a-jwt');
   expect((await GET()).status).toBe(401);
   expect(mockBalance).not.toHaveBeenCalled();
+  expect(mockProfileBalance).not.toHaveBeenCalled();
 });
 
 it('admits an organization-bound control token', async () => {
@@ -188,7 +189,8 @@ it('admits an organization-bound control token', async () => {
   requestWith(controlToken());
   expect((await GET()).status).toBe(200);
   expect(mockSsoPolicy).not.toHaveBeenCalled();
-  expect(mockBalance).toHaveBeenCalledWith(organizationId, user);
+  expect(mockProfileBalance).toHaveBeenCalledWith(organizationId, user);
+  expect(mockBalance).not.toHaveBeenCalled();
 });
 
 it('rejects a header-selected SSO organization for a personal control token', async () => {
@@ -207,6 +209,7 @@ it('rejects a header-selected SSO organization for a personal control token', as
   expect(response.headers.get('cache-control')).toBe('no-store');
   expect(mockSsoPolicy).toHaveBeenCalledWith(organizationId);
   expect(mockBalance).not.toHaveBeenCalled();
+  expect(mockProfileBalance).not.toHaveBeenCalled();
 });
 
 it('admits a header-selected SSO organization when an unbound control token carries matching verified WorkOS provenance', async () => {
@@ -224,7 +227,8 @@ it('admits a header-selected SSO organization when an unbound control token carr
   const response = await GET();
   expect(response.status).toBe(200);
   expect(mockSsoPolicy).toHaveBeenCalledWith(organizationId);
-  expect(mockBalance).toHaveBeenCalledWith(organizationId, user);
+  expect(mockProfileBalance).toHaveBeenCalledWith(organizationId, user);
+  expect(mockBalance).not.toHaveBeenCalled();
 });
 
 it('rejects a header-selected SSO organization when an unbound control token carries foreign WorkOS provenance', async () => {
@@ -243,6 +247,7 @@ it('rejects a header-selected SSO organization when an unbound control token car
   expect(response.status).toBe(403);
   expect(response.headers.get('cache-control')).toBe('no-store');
   expect(mockBalance).not.toHaveBeenCalled();
+  expect(mockProfileBalance).not.toHaveBeenCalled();
 });
 
 it('rejects a header-selected organization with uppercase UUID when SSO policy is misconfigured', async () => {
@@ -260,6 +265,7 @@ it('rejects a header-selected organization with uppercase UUID when SSO policy i
   expect(response.headers.get('cache-control')).toBe('no-store');
   expect(mockSsoPolicy).toHaveBeenCalledWith(mixedCaseOrganizationId);
   expect(mockBalance).not.toHaveBeenCalled();
+  expect(mockProfileBalance).not.toHaveBeenCalled();
 });
 
 it('rejects a header-selected SSO organization for a legacy personal token', async () => {
@@ -286,6 +292,7 @@ it('rejects a header-selected SSO organization for a legacy personal token', asy
   expect(response.headers.get('cache-control')).toBe('no-store');
   expect(mockSsoPolicy).toHaveBeenCalledWith(organizationId);
   expect(mockBalance).not.toHaveBeenCalled();
+  expect(mockProfileBalance).not.toHaveBeenCalled();
 });
 
 it('fails closed when a header-selected organization SSO policy cannot be read', async () => {
@@ -297,6 +304,7 @@ it('fails closed when a header-selected organization SSO policy cannot be read',
   expect(response.status).toBe(503);
   expect(response.headers.get('cache-control')).toBe('no-store');
   expect(mockBalance).not.toHaveBeenCalled();
+  expect(mockProfileBalance).not.toHaveBeenCalled();
 });
 
 it('allows a header-selected non-SSO organization for a personal control token', async () => {
@@ -307,7 +315,8 @@ it('allows a header-selected non-SSO organization for a personal control token',
   const response = await GET();
   expect(response.status).toBe(200);
   expect(mockSsoPolicy).toHaveBeenCalledWith(organizationId);
-  expect(mockBalance).toHaveBeenCalledWith(organizationId, user);
+  expect(mockProfileBalance).toHaveBeenCalledWith(organizationId, user);
+  expect(mockBalance).not.toHaveBeenCalled();
 });
 
 it('accepts the actual control issuer output with its environment and pepper claims', async () => {

@@ -1,6 +1,6 @@
 'use client';
 
-import { memo } from 'react';
+import { memo, useRef, type ComponentProps } from 'react';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
@@ -21,6 +21,7 @@ type DeleteTriggerDialogProps = {
   open: boolean;
   trigger: DeleteTarget | null;
   onClose: () => void;
+  onCloseAutoFocus?: ComponentProps<typeof DialogContent>['onCloseAutoFocus'];
   onConfirm: () => void;
   isDeleting: boolean;
 };
@@ -32,12 +33,29 @@ export const DeleteTriggerDialog = memo(function DeleteTriggerDialog({
   open,
   trigger,
   onClose,
+  onCloseAutoFocus,
   onConfirm,
   isDeleting,
 }: DeleteTriggerDialogProps) {
+  const previouslyFocusedRef = useRef<HTMLElement | null>(null);
   return (
     <Dialog open={open} onOpenChange={onClose}>
-      <DialogContent>
+      <DialogContent
+        onOpenAutoFocus={() => {
+          const activeElement = document.activeElement;
+          previouslyFocusedRef.current =
+            activeElement instanceof HTMLElement ? activeElement : null;
+        }}
+        onCloseAutoFocus={event => {
+          onCloseAutoFocus?.(event);
+          const previouslyFocused = previouslyFocusedRef.current;
+          previouslyFocusedRef.current = null;
+          if (event.defaultPrevented) return;
+          if (!previouslyFocused?.isConnected) return;
+          event.preventDefault();
+          previouslyFocused.focus();
+        }}
+      >
         <DialogHeader>
           <DialogTitle>Delete Trigger</DialogTitle>
           <DialogDescription>

@@ -30,7 +30,13 @@ export type TaggedUsageIngressHarness = {
   readonly maxBytes: number;
   logs: () => LogRecord[];
   env: (overrides?: Partial<Env>) => Env;
-  post: (path: string, body: BodyInit | null, authorization?: string, method?: string) => Request;
+  post: (
+    path: string,
+    body: BodyInit | null,
+    authorization?: string,
+    method?: string,
+    headers?: Record<string, string>
+  ) => Request;
   trackedBody: (text: string) => { body: ReadableStream<Uint8Array>; pull: MockFunction };
   expectNoRecordValues: () => void;
   get send(): MockFunction;
@@ -68,10 +74,19 @@ export function createTaggedUsageIngressHarness(
       ...overrides,
     }) as unknown as Env;
 
-  const post = (path: string, body: BodyInit | null, authorization?: string, method = 'POST') =>
+  const post = (
+    path: string,
+    body: BodyInit | null,
+    authorization?: string,
+    method = 'POST',
+    traceHeaders: Record<string, string> = {}
+  ) =>
     new Request(`https://test.invalid${path}`, {
       method,
-      headers: authorization ? { authorization } : undefined,
+      headers: {
+        ...(authorization ? { authorization } : {}),
+        ...traceHeaders,
+      },
       body,
       ...(body instanceof ReadableStream ? { duplex: 'half' } : {}),
     });
@@ -272,6 +287,111 @@ export function describeTaggedUsageIngress(
         send_duration_ms: anyNumber,
       });
       harness.expectNoRecordValues();
+    });
+
+    const TRACE_ID = '4bf92f3577b34da6a3ce929d0e0e4736';
+    const TRACEPARENT = `00-${TRACE_ID}-00f067aa0ba902b7-01`;
+    const TRACESTATE = 'kilo=test';
+
+    it('attaches trace_context for a valid trace without changing the strict envelope fields', async () => {
+      const response = await handleFetch(
+        post(path, JSON.stringify(record), `Bearer ${taggedUsagePublishSecret}`, 'POST', {
+          traceparent: TRACEPARENT,
+          tracestate: TRACESTATE,
+        }),
+        env()
+      );
+      expect(response.status).toBe(202);
+      expect(harness.send).toHaveBeenCalledExactlyOnceWith(
+        {
+          ...(message as Record<string, unknown>),
+          trace_context: { traceparent: TRACEPARENT, tracestate: TRACESTATE },
+        },
+        { contentType: 'json' }
+      );
+      expect(harness.logs()).toEqual([
+        expect.objectContaining({
+          event: 'usage_ingest_enqueue_start',
+          trace_id: TRACE_ID,
+        }),
+        expect.objectContaining({
+          event: 'usage_ingest_enqueue',
+          outcome: 'accepted',
+          trace_id: TRACE_ID,
+        }),
+      ]);
+    });
+
+    it('keeps the valid traceparent for logs and the envelope when tracestate is malformed', async () => {
+      const response = await handleFetch(
+        post(path, JSON.stringify(record), `Bearer ${taggedUsagePublishSecret}`, 'POST', {
+          traceparent: TRACEPARENT,
+          tracestate: 'k'.repeat(513),
+        }),
+        env()
+      );
+      expect(response.status).toBe(202);
+      expect(harness.send).toHaveBeenCalledExactlyOnceWith(
+        {
+          ...(message as Record<string, unknown>),
+          trace_context: { traceparent: TRACEPARENT },
+        },
+        { contentType: 'json' }
+      );
+      expect(harness.logs()[0]).toMatchObject({ trace_id: TRACE_ID });
+      expect(harness.logs()[1]).toMatchObject({ trace_id: TRACE_ID });
+      expect(JSON.stringify(harness.logs())).not.toContain(TRACEPARENT);
+    });
+
+    it('drops the whole trace context for a malformed traceparent', async () => {
+      const response = await handleFetch(
+        post(path, JSON.stringify(record), `Bearer ${taggedUsagePublishSecret}`, 'POST', {
+          traceparent: `ff-${TRACE_ID}-00f067aa0ba902b7-01`,
+          tracestate: TRACESTATE,
+        }),
+        env()
+      );
+      expect(response.status).toBe(202);
+      expect(harness.send).toHaveBeenCalledExactlyOnceWith(message, { contentType: 'json' });
+      expect(harness.send.mock.calls[0][0]).not.toHaveProperty('trace_context');
+      for (const log of harness.logs()) expect(log).not.toHaveProperty('trace_id');
+    });
+
+    it('adds no trace fields for an untraced tagged request', async () => {
+      const response = await handleFetch(
+        post(path, JSON.stringify(record), `Bearer ${taggedUsagePublishSecret}`),
+        env()
+      );
+      expect(response.status).toBe(202);
+      expect(harness.send).toHaveBeenCalledExactlyOnceWith(message, { contentType: 'json' });
+      expect(harness.send.mock.calls[0][0]).not.toHaveProperty('trace_context');
+      for (const log of harness.logs()) expect(log).not.toHaveProperty('trace_id');
+    });
+
+    it('logs trace_id on rejection and unavailable enqueue logs when traced', async () => {
+      const headers = { traceparent: TRACEPARENT, tracestate: TRACESTATE };
+      const rejected = await handleFetch(
+        post(path, JSON.stringify({ x: 1 }), `Bearer ${taggedUsagePublishSecret}`, 'POST', headers),
+        env()
+      );
+      expect(rejected.status).toBe(400);
+      expect(harness.logs()[0]).toMatchObject({
+        event: 'usage_ingest_rejected',
+        trace_id: TRACE_ID,
+      });
+      harness.send = vi.fn().mockRejectedValue(new Error('send failed'));
+      const unavailable = await handleFetch(
+        post(path, JSON.stringify(record), `Bearer ${taggedUsagePublishSecret}`, 'POST', headers),
+        env()
+      );
+      expect(unavailable.status).toBe(503);
+      expect(harness.logs().at(-1)).toMatchObject({
+        event: 'usage_ingest_enqueue',
+        outcome: 'unavailable',
+        trace_id: TRACE_ID,
+      });
+      expect(JSON.stringify(harness.logs())).not.toContain(TRACEPARENT);
+      expect(JSON.stringify(harness.logs())).not.toContain(TRACESTATE);
     });
 
     it('returns 503 without a shared-queue fallback when the dedicated binding is missing', async () => {

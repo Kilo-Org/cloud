@@ -479,6 +479,14 @@ const trpcEntries: PrivilegedInventoryEntry[] = [
     target: 'none',
   },
   {
+    // Not admin-only: the staff admission only adds the baseline model name.
+    id: 'trpc.autoRoutingAnalytics.getSavings',
+    surface: 'trpc',
+    route: 'autoRoutingAnalytics.getSavings',
+    read: 'platform_read',
+    target: 'none',
+  },
+  {
     id: 'trpc.organizations.securityAgent.getAuditReport',
     surface: 'trpc',
     route: 'organizations.securityAgent.getAuditReport',
@@ -600,6 +608,13 @@ const restEntries: PrivilegedInventoryEntry[] = [
     route: '/admin/api/revenue*',
     read: 'platform_read',
     target: 'none',
+  },
+  {
+    id: 'rest.admin.ossSponsorships',
+    surface: 'rest',
+    route: '/admin/api/oss-sponsorships*',
+    read: 'platform_read',
+    target: 'organization',
   },
   {
     id: 'rest.private.users',
@@ -906,7 +921,7 @@ export const internalElevationSites: readonly InternalElevationSite[] = [
     file: 'apps/web/src/lib/abuse/block-blacklisted-domains.ts',
     actionClass: 'sensitive_write',
     surface: 'rest',
-    reads: [{ snippet: 'eq(kilocode_users.is_admin,false)', use: 'target_metadata' }],
+    reads: [{ snippet: 'return sql`${kilocode_users.is_admin}=false`;', use: 'target_metadata' }],
   },
   {
     id: 'internal.abuse.bulkBlock',
@@ -949,6 +964,10 @@ export const internalElevationSites: readonly InternalElevationSite[] = [
       { snippet: 'return user.is_admin&&user.can_view_sessions;', use: 'guard' },
       { snippet: 'return user.is_admin&&user.can_export_api_request_logs;', use: 'guard' },
       { snippet: 'return user.is_admin&&user.can_use_internal_read_proxy;', use: 'guard' },
+      {
+        snippet: 'currentUserHasPermission(kiloUserId,user=>user.is_admin,options)',
+        use: 'guard',
+      },
     ],
   },
   {
@@ -1083,24 +1102,6 @@ export const internalElevationSites: readonly InternalElevationSite[] = [
     ],
   },
   {
-    id: 'internal.user.nextAuthOptions',
-    file: 'apps/web/src/lib/user/next-auth-options.ts',
-    actionClass: 'platform_read',
-    surface: 'server-component',
-    reads: [
-      { snippet: 'token.isAdmin=existingUser.is_admin;', use: 'claim' },
-      { snippet: 'token.isAdmin=existingUser.is_admin;', use: 'claim' },
-      { snippet: 'if(existingUser.is_admin)', use: 'audit_metadata' },
-    ],
-  },
-  {
-    id: 'internal.middleware.adminApiRoutes',
-    file: 'apps/web/src/middleware/withAuthenticatedAdminApiRoutes.ts',
-    actionClass: 'platform_read',
-    surface: 'rest',
-    reads: [{ snippet: 'authorized:({token})=>!!token?.isAdmin', use: 'claim' }],
-  },
-  {
     id: 'internal.routers.adminKiloclawInstances',
     file: 'apps/web/src/routers/admin-kiloclaw-instances-router.ts',
     actionClass: 'platform_write',
@@ -1155,13 +1156,22 @@ export const internalElevationSites: readonly InternalElevationSite[] = [
     ],
   },
   {
-    // Daily savings and the savings breakdown show the baseline model name
-    // only to admitted staff; everyone else gets the same figures without it.
+    // Daily savings, the savings breakdown and period savings show the baseline
+    // model name only to admitted staff; everyone else gets the same figures without it.
     id: 'internal.routers.autoRoutingAnalytics',
     file: 'apps/web/src/routers/auto-routing-analytics-router.ts',
     actionClass: 'platform_read',
     surface: 'trpc',
     reads: [{ snippet: 'if(!ctx.user.is_admin)', use: 'grant', guard: 'requireStaffAuthority' }],
+  },
+  {
+    // Staff admissions depend on the procedure path and audit state; this
+    // read only declines to share a pending membership check, never grants.
+    id: 'internal.routers.sidebarPrefetchAccess',
+    file: 'apps/web/src/routers/sidebar-prefetch-access.ts',
+    actionClass: 'support_read',
+    surface: 'trpc',
+    reads: [{ snippet: 'return!ctx.user.is_admin;', use: 'prefilter' }],
   },
   {
     id: 'internal.routers.codeIndexing',
@@ -1230,11 +1240,7 @@ export const internalElevationSites: readonly InternalElevationSite[] = [
     file: 'packages/web-shared/src/lib/user/server.ts',
     actionClass: 'platform_read',
     surface: 'rest',
-    reads: [
-      { snippet: 'session.isAdmin=castToken.isAdmin||false;', use: 'claim' },
-      { snippet: 'session.isAdmin=castToken.isAdmin||false;', use: 'claim' },
-      { snippet: 'if(opts.adminOnly&&!user.is_admin)', use: 'prefilter' },
-    ],
+    reads: [{ snippet: 'if(opts.adminOnly&&!user.is_admin)', use: 'prefilter' }],
   },
   {
     // Invite acceptance decides from the inviter's current row: staff without a

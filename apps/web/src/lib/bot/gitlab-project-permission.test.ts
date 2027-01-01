@@ -1,16 +1,15 @@
 import { beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { TRPCError } from '@trpc/server';
-import type { PlatformIntegration } from '@kilocode/db/schema';
 import { PLATFORM } from '@/lib/integrations/core/constants';
 import type { authorizeGitLabProject as AuthorizeGitLabProject } from './gitlab-project-permission';
 import type { GitLabProjectAuthorization } from './gitlab-project-permission';
-import type { getAllIntegrationsForOwner as GetAllIntegrationsForOwner } from '@/lib/integrations/db/platform-integrations';
+import type { getGitLabAuthorizationRowsForOwner as GetGitLabAuthorizationRowsForOwner } from '@/lib/integrations/db/platform-integrations';
 import type { isPlatformIntegrationHealthy as IsPlatformIntegrationHealthy } from '@/lib/integrations/core/health';
 import type { getValidGitLabToken as GetValidGitLabToken } from '@/lib/integrations/gitlab-service';
 import { GitLabAuthenticationError } from '@/lib/integrations/platforms/gitlab/adapter';
 
 jest.mock('@/lib/integrations/db/platform-integrations', () => ({
-  getAllIntegrationsForOwner: jest.fn(),
+  getGitLabAuthorizationRowsForOwner: jest.fn(),
 }));
 
 jest.mock('@/lib/integrations/core/health', () => ({
@@ -31,10 +30,13 @@ jest.mock('@/lib/integrations/platforms/gitlab/adapter', () => ({
   }>('@/lib/integrations/platforms/gitlab/adapter').GitLabAuthenticationError,
 }));
 
-// The production lookup answers every row of the owner, so the test mock names
-// the array shape explicitly.
-let mockGetAllIntegrationsForOwner: jest.MockedFunction<
-  (...args: Parameters<typeof GetAllIntegrationsForOwner>) => Promise<PlatformIntegration[]>
+// The production lookup answers only the GitLab authorization columns, so the
+// test mock names that projected row shape explicitly.
+type GitLabAuthorizationRow = Awaited<
+  ReturnType<typeof GetGitLabAuthorizationRowsForOwner>
+>[number];
+let mockGetGitLabAuthorizationRowsForOwner: jest.MockedFunction<
+  typeof GetGitLabAuthorizationRowsForOwner
 >;
 let mockIsPlatformIntegrationHealthy: jest.MockedFunction<typeof IsPlatformIntegrationHealthy>;
 let mockGetValidGitLabToken: jest.MockedFunction<typeof GetValidGitLabToken>;
@@ -45,7 +47,9 @@ let authorizeGitLabProject: typeof AuthorizeGitLabProject;
 
 beforeAll(async () => {
   const platformIntegrations = await import('@/lib/integrations/db/platform-integrations');
-  mockGetAllIntegrationsForOwner = jest.mocked(platformIntegrations.getAllIntegrationsForOwner);
+  mockGetGitLabAuthorizationRowsForOwner = jest.mocked(
+    platformIntegrations.getGitLabAuthorizationRowsForOwner
+  );
   const health = await import('@/lib/integrations/core/health');
   mockIsPlatformIntegrationHealthy = jest.mocked(health.isPlatformIntegrationHealthy);
   const gitlabService = await import('@/lib/integrations/gitlab-service');
@@ -59,12 +63,16 @@ beforeAll(async () => {
 function gitlabConnection(
   instanceUrl: string | null = 'https://gitlab.com',
   id = 'gitlab-integration-1'
-): PlatformIntegration {
+): GitLabAuthorizationRow {
   return {
     id,
     platform: PLATFORM.GITLAB,
+    integration_status: 'active',
+    suspended_at: null,
+    auth_invalid_at: null,
+    github_disconnected_at: null,
     metadata: instanceUrl === null ? null : { gitlab_instance_url: instanceUrl },
-  } as PlatformIntegration;
+  };
 }
 
 function refusalMarkdown(result: GitLabProjectAuthorization): string {
@@ -75,7 +83,7 @@ function refusalMarkdown(result: GitLabProjectAuthorization): string {
 describe('authorizeGitLabProject', () => {
   beforeEach(() => {
     jest.clearAllMocks();
-    mockGetAllIntegrationsForOwner.mockResolvedValue([gitlabConnection()]);
+    mockGetGitLabAuthorizationRowsForOwner.mockResolvedValue([gitlabConnection()]);
     mockIsPlatformIntegrationHealthy.mockReturnValue(true);
     mockGetValidGitLabToken.mockResolvedValue('requester-token');
     mockFetchGitLabProjectAccessLevel.mockResolvedValue(30);
@@ -93,7 +101,7 @@ describe('authorizeGitLabProject', () => {
         retryDelayMs: 0,
       })
     ).resolves.toEqual({ allowed: true });
-    expect(mockGetAllIntegrationsForOwner).not.toHaveBeenCalled();
+    expect(mockGetGitLabAuthorizationRowsForOwner).not.toHaveBeenCalled();
     expect(mockFetchGitLabProjectAccessLevel).not.toHaveBeenCalled();
   });
 
@@ -108,13 +116,13 @@ describe('authorizeGitLabProject', () => {
 
     expect(markdown).toContain('`group/project`');
     expect(markdown).toContain('GitLab connection in Kilo Code settings');
-    expect(mockGetAllIntegrationsForOwner).not.toHaveBeenCalled();
+    expect(mockGetGitLabAuthorizationRowsForOwner).not.toHaveBeenCalled();
     expect(mockGetValidGitLabToken).not.toHaveBeenCalled();
     expect(mockFetchGitLabProjectAccessLevel).not.toHaveBeenCalled();
   });
 
   it('allows a project the requester holds Developer access to on the same instance', async () => {
-    mockGetAllIntegrationsForOwner.mockResolvedValue([
+    mockGetGitLabAuthorizationRowsForOwner.mockResolvedValue([
       gitlabConnection('https://gitlab.example.test/'),
     ]);
     mockFetchGitLabProjectAccessLevel.mockResolvedValue(30);
@@ -128,7 +136,10 @@ describe('authorizeGitLabProject', () => {
         retryDelayMs: 0,
       })
     ).resolves.toEqual({ allowed: true });
-    expect(mockGetAllIntegrationsForOwner).toHaveBeenCalledWith({ type: 'user', id: 'user-1' });
+    expect(mockGetGitLabAuthorizationRowsForOwner).toHaveBeenCalledWith({
+      type: 'user',
+      id: 'user-1',
+    });
     expect(mockGetValidGitLabToken).toHaveBeenCalledWith(
       expect.objectContaining({ id: 'gitlab-integration-1' }),
       { userId: 'user-1' }
@@ -189,7 +200,7 @@ describe('authorizeGitLabProject', () => {
   });
 
   it('allows a project reached by the second of two healthy rows on different instances', async () => {
-    mockGetAllIntegrationsForOwner.mockResolvedValue([
+    mockGetGitLabAuthorizationRowsForOwner.mockResolvedValue([
       gitlabConnection('https://gitlab.com', 'gitlab-integration-gitlab-com'),
       gitlabConnection('https://gitlab.example.test', 'gitlab-integration-self-managed'),
     ]);
@@ -217,7 +228,7 @@ describe('authorizeGitLabProject', () => {
   });
 
   it('refuses a project when the requester connection is on another instance without reading its access level', async () => {
-    mockGetAllIntegrationsForOwner.mockResolvedValue([
+    mockGetGitLabAuthorizationRowsForOwner.mockResolvedValue([
       gitlabConnection('https://gitlab.example.test'),
     ]);
 
@@ -237,7 +248,7 @@ describe('authorizeGitLabProject', () => {
   });
 
   it('refuses with the instance copy when healthy rows exist but none reaches the project instance', async () => {
-    mockGetAllIntegrationsForOwner.mockResolvedValue([
+    mockGetGitLabAuthorizationRowsForOwner.mockResolvedValue([
       gitlabConnection('https://gitlab.com', 'gitlab-integration-gitlab-com'),
       gitlabConnection('https://gitlab.example.test/team-b', 'gitlab-integration-self-managed'),
     ]);
@@ -258,7 +269,7 @@ describe('authorizeGitLabProject', () => {
   });
 
   it('skips a healthy row whose instance URL cannot be normalized', async () => {
-    mockGetAllIntegrationsForOwner.mockResolvedValue([
+    mockGetGitLabAuthorizationRowsForOwner.mockResolvedValue([
       gitlabConnection('http://gitlab.example.test', 'gitlab-integration-plain-http'),
       gitlabConnection('https://gitlab.example.test', 'gitlab-integration-https'),
     ]);
@@ -279,7 +290,7 @@ describe('authorizeGitLabProject', () => {
   });
 
   it('ignores a healthy row of another platform', async () => {
-    mockGetAllIntegrationsForOwner.mockResolvedValue([
+    mockGetGitLabAuthorizationRowsForOwner.mockResolvedValue([
       { ...gitlabConnection('https://gitlab.com'), platform: PLATFORM.GITHUB },
     ]);
 
@@ -298,7 +309,7 @@ describe('authorizeGitLabProject', () => {
   });
 
   it('refuses a project when the requester connection differs only by base path', async () => {
-    mockGetAllIntegrationsForOwner.mockResolvedValue([
+    mockGetGitLabAuthorizationRowsForOwner.mockResolvedValue([
       gitlabConnection('https://gitlab.example.test/team-b'),
     ]);
 
@@ -409,7 +420,7 @@ describe('authorizeGitLabProject', () => {
   });
 
   it('refuses a project when the requester has no GitLab connection', async () => {
-    mockGetAllIntegrationsForOwner.mockResolvedValue([]);
+    mockGetGitLabAuthorizationRowsForOwner.mockResolvedValue([]);
 
     const markdown = refusalMarkdown(
       await authorizeGitLabProject({

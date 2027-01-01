@@ -1,4 +1,10 @@
 import * as z from 'zod';
+import {
+  PERSISTENT_PTY_INPUT_PROTOCOL,
+  persistentPtySizeSchema,
+  persistentPtySnapshotSchema,
+  type PersistentPtySize,
+} from '@cloud-agent-shared/persistent-pty-protocol';
 import type { TerminalClientFailureCode } from '@/lib/cloud-agent-next/terminal-client-failure';
 
 /**
@@ -10,7 +16,7 @@ import type { TerminalClientFailureCode } from '@/lib/cloud-agent-next/terminal-
  * answers with `resized` and a checkpoint at the canonical size.
  */
 
-export type TerminalSize = { cols: number; rows: number };
+export type TerminalSize = PersistentPtySize;
 
 export type PersistentTerminalEffect =
   /** Resize the emulator to the PTY's canonical size. */
@@ -21,23 +27,17 @@ export type PersistentTerminalEffect =
   | { type: 'exited' }
   | { type: 'failure'; code: Exclude<TerminalClientFailureCode, 'ghostty_load_failed'> };
 
-const INPUT_PROTOCOL = 1;
 const MAX_FRAME_DATA_BYTES = 64 * 1024;
 const MAX_PENDING_INPUT_BYTES = 256 * 1024;
 const RESET = '\x1bc';
 
-const sizeSchema = z.object({
-  cols: z.number().int().positive(),
-  rows: z.number().int().positive(),
-});
-
 const messageSchema = z.discriminatedUnion('type', [
-  z.object({ type: z.literal('snapshot'), size: sizeSchema, checkpoint: z.string() }),
+  persistentPtySnapshotSchema,
   z.object({
     type: z.literal('attached'),
     attachmentID: z.string().optional(),
     inputProtocol: z.number().optional(),
-    info: z.object({ size: sizeSchema }),
+    info: z.object({ size: persistentPtySizeSchema }),
     role: z.enum(['controller', 'observer']).optional(),
   }),
   z.object({ type: z.literal('replay_complete') }),
@@ -158,7 +158,7 @@ export function createPersistentTerminalProtocol() {
 
     if (message.type === 'attached') {
       if (state.status !== 'restoring') return [];
-      if (message.inputProtocol !== INPUT_PROTOCOL) {
+      if (message.inputProtocol !== PERSISTENT_PTY_INPUT_PROTOCOL) {
         return fail('protocol_unsupported');
       }
       state = {

@@ -422,7 +422,7 @@ audit row. It mints only scopes the registry allows `kilo-cli`.
 | `GET`/`POST` `/userinfo` | OIDC Core 5.3; requires `Authorization: Bearer` with a `uts`-audience access token carrying `uts:openid` or `uts:openid.email`, issued to an active third-party client and live grant family; one read-only statement also checks the account is active and not revoked, the family/client are active and unexpired, and the signing key is live; `uts:openid` returns only `sub`, while `uts:openid.email` adds `email` and `email_verified` (true only when a sign-in method proved the primary address), with no profile claims; refused calls are rate-limited per writer and reads per account (`120/min` each per isolate); `405` for other methods, `503` without `IDENTITY_STORE`, CORS for GET/POST | `handleUserinfo`, `identityStoreUserinfo` (`src/oauth/userinfo.ts`) |
 | `GET`/`HEAD`/`POST` `/logout` | OIDC RP-Initiated Logout 1.0: accepts `id_token_hint`, `client_id`, `post_logout_redirect_uri`, `state`; `post_logout_redirect_uri` fails closed unless registered for the named client (CIMD `post_logout_redirect_uris`, else `redirect_uris`, or a pre-registered id's loopback callback), and a hint/client mismatch is refused with a page, never a redirect; a GET with a session cookie shows a same-origin confirmation form carrying a session-bound `logout_binding`, and a cross-site POST turns into a GET; an accepted POST ends the browser session, publishes feed entries, clears the cookie, and kicks immediate Back-Channel Logout `logout+jwt` delivery; without a session, first-party and pre-registered client returns redirect, while discovered client returns show the signed-out page; `405` for other methods | `handleEndSession` (`src/oauth/end-session.ts`) |
 
-A registered public first-party client may authorize up to 48 of its registered scopes through
+A registered public first-party client may authorize up to 64 of its registered scopes through
 `/authorize` or `/device_authorization`. The browser authorization still holds at most eight
 audiences. A device authorization has no organization selector, so it refuses scopes that require
 an organization. Third-party and confidential Web authorizations keep their eight-scope cap.
@@ -1612,7 +1612,8 @@ and no usable bundle it is not offered and its routes answer 503 with `Retry-Aft
 
 | Method | Vars | Secrets |
 |---|---|---|
-| Google, OpenAI, Anaconda, GitHub, GitLab, Discord, LinkedIn | `SIGNIN_<PROVIDER>_CLIENT_ID` | `SIGNIN_<PROVIDER>_CLIENT_SECRET` |
+| Google | `SIGNIN_GOOGLE_CLIENT_ID`, optional `SIGNIN_GOOGLE_NATIVE_CLIENT_IDS` | `SIGNIN_GOOGLE_CLIENT_SECRET` |
+| OpenAI, Anaconda, GitHub, GitLab, Discord, LinkedIn | `SIGNIN_<PROVIDER>_CLIENT_ID` | `SIGNIN_<PROVIDER>_CLIENT_SECRET` |
 | Apple | `SIGNIN_APPLE_CLIENT_ID` (services id), `SIGNIN_APPLE_TEAM_ID`, `SIGNIN_APPLE_KEY_ID` | `SIGNIN_APPLE_PRIVATE_KEY` (P-256, PKCS #8 PEM) |
 | Anthropic | `SIGNIN_ANTHROPIC_CLIENT_ID`, `SIGNIN_ANTHROPIC_ASSERTION_{AUDIENCE,ISSUER,SUBJECT,KEY_ID}` | `SIGNIN_ANTHROPIC_ASSERTION_PRIVATE_KEY` (P-256) |
 | WorkOS SSO | `SIGNIN_WORKOS_CLIENT_ID` | `SIGNIN_WORKOS_API_KEY` |
@@ -2011,7 +2012,7 @@ briefly report `exists: false`; let it catch up instead of treating `false` as p
 again. Stop on `email_taken` or `identity_taken`: an existing native UTS account is not merged,
 renamed, or reassigned. On an unknown write outcome use the read check before trying again.
 
-To stop scheduled imports, disable the Web drain (`UTS_ACCOUNT_IMPORT_DRAIN`); disabling the drain
+To stop scheduled imports, stop the Web `uts-account-import` cron dispatch; stopping the drain
 does not stop manual superadmin imports. To stop manual imports as well, revert the `web` STS
 grants (`uts:accounts.import` / `uts:accounts.read`) and UTS caller admission (or disable admin
 access). Stopping imports does not undo an import already committed or revoke already-issued
@@ -2128,7 +2129,7 @@ included, to the bulk writer: it requires the provider list to parse and a fresh
 both before and after reconciliation regardless of outcome, including `already_imported` replays.
 If readiness expires after reconciliation, it rolls back and returns `not_ready`. Unsetting the
 receiver alone therefore does not pause a running Web drain: stop Web dispatch
-(`UTS_ACCOUNT_IMPORT_DRAIN`) first, which stops the
+(the `uts-account-import` cron) first, which stops the
 scheduled partner of the on-demand sign-in route, then turn the receiver off. Stopping the receiver
 does not reverse already committed imports, and pausing the drain does not fence an
 in-flight send.
@@ -2412,6 +2413,7 @@ secrets have no Worker secret (Production sign-in providers).
 | `WORKFLOW_TOKEN_POLICIES` | var | JSON array of workflow token policies (`workload`, `purpose`, `scopes`); absent leaves the workflow token routes closed with 404. Production grants the `web` workload the six `git-forge` scopes. |
 | `DEVICE_USER_CODE_KEY` | runtime secret | 32 random bytes in base64url, the HMAC key of RFC 8628 user codes; unset or malformed, the device grant is not served and every other route works (a malformed value logs `uts.signin.misconfigured` with the name on each device page request). Generate it once and put it in the environment's `/workloads/uts` folder |
 | `SIGNIN_GITHUB_CLIENT_ID`, `SIGNIN_GOOGLE_CLIENT_ID`, `SIGNIN_GITLAB_CLIENT_ID`, `SIGNIN_DISCORD_CLIENT_ID`, `SIGNIN_LINKEDIN_CLIENT_ID` | var | The OAuth client ids of the GitHub, Google, GitLab, Discord and LinkedIn sign-in registrations of the environment. Production sets all five (Production sign-in providers) |
+| `SIGNIN_GOOGLE_NATIVE_CLIENT_IDS` | var | Optional comma-separated native mobile Google OAuth client ids accepted as ID-token audiences on `/signin/native/token` alongside `SIGNIN_GOOGLE_CLIENT_ID`. Rolling Google back to `off` requires removing both `SIGNIN_GOOGLE_CLIENT_ID` and `SIGNIN_GOOGLE_NATIVE_CLIENT_IDS` |
 | `SIGNIN_OPENAI_CLIENT_ID`, `SIGNIN_ANACONDA_CLIENT_ID`, `SIGNIN_ANTHROPIC_CLIENT_ID`, `SIGNIN_ANTHROPIC_ASSERTION_{AUDIENCE,ISSUER,SUBJECT,KEY_ID}` | var | Production only: the Web app's own OpenAI and Claude registrations and Claude federation identifiers, and UTS's own Anaconda client (Production sign-in providers) |
 | `SIGNIN_GITHUB_CLIENT_SECRET`, `SIGNIN_GOOGLE_CLIENT_SECRET`, `SIGNIN_GITLAB_CLIENT_SECRET`, `SIGNIN_DISCORD_CLIENT_SECRET`, `SIGNIN_LINKEDIN_CLIENT_SECRET`, `SIGNIN_OPENAI_CLIENT_SECRET`, `SIGNIN_ANACONDA_CLIENT_SECRET`, `SIGNIN_APPLE_PRIVATE_KEY`, `SIGNIN_ANTHROPIC_ASSERTION_PRIVATE_KEY` | runtime secret | The client secrets and keys of those registrations, set only where the matching client id is set: in the environment's `/workloads/uts` folder in the secrets manager, before the deploy that adds the client id. In production the five that duplicate a Web credential reference their canonical `/shared` rows (Runtime secrets) |
 | `STS` | service binding | `sts`, entrypoint `SecretsBroker`, props `{ "caller": "uts" }` |
@@ -2529,7 +2531,8 @@ In this order:
    `SIGNIN_DISCORD_CLIENT_ID` at once: remove that var alone, as below; the other four providers
    stay.
 
-**Rollback:** remove the five `SIGNIN_<PROVIDER>_CLIENT_ID` vars (or only the failing provider's)
+**Rollback:** remove the five `SIGNIN_<PROVIDER>_CLIENT_ID` vars (or only the failing provider's,
+plus `SIGNIN_GOOGLE_NATIVE_CLIENT_IDS` when rolling back Google)
 from the top level of `wrangler.jsonc` and let that deploy, so production offers none of the
 removed providers (the proof with those providers left out of `UTS_PROOF_PROVIDERS` passes: the
 page does not offer them and their start answers 404, not the 503 of a client id still set without
@@ -2780,8 +2783,8 @@ grants, each verified under the policy issuer's JWKS:
   `repo:owner@ownerId/name@repoId:`; IDs in the subject must equal the pinned `repository_owner_id`
   and `repository_id` claims.
 - **Algorithms.** `ML-DSA-87` and the RSA, ECDSA and EdDSA algorithms verify. An algorithm outside
-  CNSA (such as `RS256`, `ES256` or `EdDSA`) logs `uts.oidc.legacy_alg_used` with the algorithm and
-  issuer.
+  CNSA (such as `RS256`, `ES256` or `EdDSA`) logs `uts.oidc.legacy_alg_used` with the algorithm
+  only.
 - **Audit.** `ai.kilo.uts.token.issued` is written after the signer returned the token and before
   the answer; if the row cannot be written, no token leaves UTS. A token whose signature verified but
   that policy, scope, revocation or replay refused writes `ai.kilo.uts.token.denied`, at most once
@@ -3266,12 +3269,17 @@ do not remove ledger rows or run unreviewed down SQL.
 #### Production migrations from CI
 
 The workflow `UTS production migrations` (`.github/workflows/uts-production-migrations.yml`)
-applies the pending migrations on `main` before a deploy can use the commit. `ci.yml`'s
-`uts-migrations` job calls it on every push to `main`, with the pushed commit checked out, so a
-commit's migrations are applied before CI reports success. The production deploy
-(`deploy-production.yml`) starts only from a successful `main` CI run and deploys the same
-commit, so a UTS Worker (or web) release can never go live before the migrations of its commit; a
-failed apply fails CI, and with it the deploy.
+applies pending migrations on pushes to `main` except under `hold`. Under `enforce`, migrations
+start only after a complete green verdict from the same CI attempt. A failed apply fails CI.
+During a hold, automatic migrations do not run. CI can be green without a successful
+`uts-migrations / migrate` job, and UTS Workers refuse that commit without this receipt.
+
+To leave a hold, pause scheduled production deploys (`DEPLOY_RECONCILER_PAUSED=true`)
+before changing `CI_DEPLOY_GATE`. Also set `DEPLOY_RECONCILER_PAUSED` and `CI_DEPLOY_GATE` in
+`config/env/github.yaml` so the next variable sync cannot undo the pause or restore the old mode.
+Select **Re-run all jobs** on the tip of `main` or land a new push. Check that CI is green and
+`uts-migrations / migrate` succeeded for that commit before clearing the pause in both the
+repository settings and the manifest.
 
 - `mode: status` prints each migration on the checkout as `applied <name>` or `pending <name>`,
   read-only.
@@ -3286,12 +3294,12 @@ failed apply fails CI, and with it the deploy.
   applied checksum against this checkout.
 
 Manual recovery: dispatch `UTS production migrations` on `main` with `mode: status` to read the
-ledger. If a failed migration made main red, fix the cause and rerun the failed
-`uts-migrations` job in that commit's CI run. It applies the remaining migrations
-before the verdict. Manual `mode: apply` requires an admitted commit when enforcement
+ledger. If a failed migration made main red, fix the cause and use "Re-run all jobs" on that
+commit's CI run while it is still the tip of `main` (or land a new push). Re-running only the
+failed jobs is not enough when the deploy gate enforces: the gated call accepts a verdict only
+from the same attempt, so it stays refused. Manual `mode: apply` requires an admitted commit when enforcement
 is active and cannot repair its own failed verdict. A manual single-Worker deploy
-(`Deploy Cloudflare Workers` dispatch) bypasses CI; run it only for a commit whose CI is green, so
-its migrations are already applied.
+(`Deploy Cloudflare Workers` dispatch) also needs the migration receipt for the selected commit.
 
 The `migrate` job runs in the GitHub environment `uts-production-migrations`, which admits
 deployments from `main` only and has no required reviewers. The `build` job installs the

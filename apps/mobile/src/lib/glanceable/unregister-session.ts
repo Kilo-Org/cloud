@@ -144,10 +144,10 @@ export function unionTokens(records: readonly Set<string>[]): string[] {
 }
 
 /** The server's per-request limits for the batched lookup and versioned delete. */
-const LOOKUP_TOKENS_PER_REQUEST = 100;
+export const LOOKUP_TOKENS_PER_REQUEST = 100;
 const REGISTRATIONS_PER_REQUEST = 200;
 
-function chunk<T>(items: readonly T[], size: number): T[][] {
+export function chunk<T>(items: readonly T[], size: number): T[][] {
   const chunks: T[][] = [];
   for (let start = 0; start < items.length; start += size) {
     chunks.push(items.slice(start, start + size));
@@ -162,17 +162,15 @@ type Registration = {
   conflict: boolean;
 };
 
-type LookupRow = {
-  id: string;
-  updatedAt: string;
-  token: string;
-  sessionId?: string | null;
-};
-
-function registrationsByToken(
+export function registrationsByToken(
   chunkTokens: readonly string[],
-  activity: readonly LookupRow[],
-  sessionId: string | undefined
+  activity: readonly {
+    id: string;
+    updatedAt: string;
+    token: string;
+    sessionId?: string | null;
+  }[],
+  sessionIdForToken?: (token: string) => string | undefined
 ): Map<string, ObservedRegistration[]> {
   const tokensByCanonical = new Map<string, string[]>();
   for (const token of chunkTokens) {
@@ -188,11 +186,12 @@ function registrationsByToken(
     chunkTokens.map(token => [token, []])
   );
   for (const row of activity) {
-    if (sessionId === undefined || row.sessionId === sessionId) {
-      const matches = tokensByCanonical.get(canonicalizeApnsDeviceToken(row.token));
-      if (matches !== undefined) {
-        const registration = { id: row.id, updatedAt: row.updatedAt };
-        for (const token of matches) {
+    const matches = tokensByCanonical.get(canonicalizeApnsDeviceToken(row.token));
+    if (matches !== undefined) {
+      const registration = { id: row.id, updatedAt: row.updatedAt };
+      for (const token of matches) {
+        const sessionId = sessionIdForToken?.(token);
+        if (sessionId === undefined || row.sessionId === sessionId) {
           rowsByToken.get(token)?.push(registration);
         }
       }
@@ -201,34 +200,94 @@ function registrationsByToken(
   return rowsByToken;
 }
 
-function removeResolvedRegistrations(
-  chunkRegistrations: readonly Registration[],
-  pendingIdsByToken: Map<string, Set<string>>
-): void {
-  for (const registration of chunkRegistrations) {
-    for (const token of registration.owners) {
-      pendingIdsByToken.get(token)?.delete(registration.id);
+type UnregisterChunkAnswer = { success: boolean; pendingRegistrationIds?: unknown };
+
+function applyUnregisterAnswer({
+  chunkIds,
+  answer,
+  unresolvedIds,
+  pendingIds,
+}: {
+  chunkIds: ReadonlySet<string>;
+  answer: UnregisterChunkAnswer;
+  unresolvedIds: Set<string>;
+  pendingIds: Set<string>;
+}): void {
+  if (answer.success) {
+    for (const id of chunkIds) {
+      unresolvedIds.delete(id);
+    }
+    return;
+  }
+  /* A versioned delete answers `success: false` when rows moved since they
+     were observed. Only a well-formed pending id list within this chunk can
+     resolve its other rows; anything else keeps the whole chunk unresolved. */
+  const answeredPendingIds =
+    'pendingRegistrationIds' in answer && Array.isArray(answer.pendingRegistrationIds)
+      ? answer.pendingRegistrationIds
+      : null;
+  if (answeredPendingIds === null || !answeredPendingIds.every(id => chunkIds.has(id as string))) {
+    for (const id of chunkIds) {
+      pendingIds.add(id);
+    }
+    return;
+  }
+  const pending = new Set(answeredPendingIds);
+  for (const id of chunkIds) {
+    if (pending.has(id)) {
+      pendingIds.add(id);
+    } else {
+      unresolvedIds.delete(id);
     }
   }
 }
 
-function reconcilePendingRegistrations(
-  chunkRegistrations: readonly Registration[],
-  pendingIds: readonly string[],
-  pendingIdsByToken: Map<string, Set<string>>
-): void {
-  const chunkIds = new Set(chunkRegistrations.map(registration => registration.id));
-  if (pendingIds.some(id => !chunkIds.has(id))) {
-    return;
-  }
-  const pending = new Set(pendingIds);
-  for (const registration of chunkRegistrations) {
-    if (!pending.has(registration.id)) {
-      for (const token of registration.owners) {
-        pendingIdsByToken.get(token)?.delete(registration.id);
-      }
+/**
+ * Retires registrations in versioned-delete chunks of at most 200. Returns the ids that remain
+ * unresolved. A chunk whose answer is missing, malformed, or names ids outside the chunk stays
+ * unresolved rather than silently retiring its tokens. `canContinue` is checked before every
+ * chunk dispatch, so a moved auth epoch stops remaining chunks.
+ */
+export async function unregisterRegistrationChunks<T extends { id: string; updatedAt: string }>(
+  registrations: readonly T[],
+  handlers: {
+    canContinue?: () => boolean;
+    onResponse?: (chunkRegistrations: readonly T[], answer: UnregisterChunkAnswer) => void;
+    onError?: (error: unknown) => void;
+  } = {}
+): Promise<{ unresolvedIds: Set<string>; pendingIds: Set<string> }> {
+  const unresolvedIds = new Set(registrations.map(registration => registration.id));
+  const pendingIds = new Set<string>();
+  for (const chunkRegistrations of chunk(registrations, REGISTRATIONS_PER_REQUEST)) {
+    if (handlers.canContinue && !handlers.canContinue()) {
+      break;
+    }
+    const chunkIds = new Set(chunkRegistrations.map(registration => registration.id));
+    try {
+      // eslint-disable-next-line no-await-in-loop -- bounded chunks retire tokens in input order
+      const answer = await trpcClient.user.unregisterActivityToken.mutate({
+        registrations: chunkRegistrations.map(({ id, updatedAt }) => ({ id, updatedAt })),
+      });
+      handlers.onResponse?.(chunkRegistrations, answer);
+      applyUnregisterAnswer({ chunkIds, answer, unresolvedIds, pendingIds });
+    } catch (error) {
+      handlers.onError?.(error);
     }
   }
+  return { unresolvedIds, pendingIds };
+}
+
+type ActivityTokenSessionIds = string | ReadonlyMap<string, string>;
+
+function sessionIdFor(
+  sessionIds: ActivityTokenSessionIds | undefined,
+  token: string
+): string | undefined {
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- the public boundary accepts a shared session id or a per-token map; the union has no discriminant
+  if (typeof sessionIds === 'string') {
+    return sessionIds;
+  }
+  return sessionIds?.get(token);
 }
 
 /**
@@ -241,9 +300,11 @@ export async function deleteActivityTokens(
   tokens: readonly string[],
   authToken: string,
   records: readonly Set<string>[],
-  sessionId?: string
+  sessionIds?: ActivityTokenSessionIds
 ): Promise<string[]> {
   const uniqueTokens = [...new Set(tokens)];
+  const sessionIdForToken =
+    sessionIds === undefined ? undefined : (token: string) => sessionIdFor(sessionIds, token);
   const failed = new Set<string>();
   const retired = new Set<string>();
   const removeToken = (token: string): void => {
@@ -255,7 +316,7 @@ export async function deleteActivityTokens(
   const observed = new Map<string, ObservedRegistration[]>();
   const lookupTokens: string[] = [];
   for (const token of uniqueTokens) {
-    const versions = observationFor(token, sessionId);
+    const versions = observationFor(token, sessionIdForToken?.(token));
     if (versions.length > 0) {
       observed.set(token, versions);
     } else {
@@ -275,7 +336,7 @@ export async function deleteActivityTokens(
       const { activity } = await trpcClient.user.lookupDeliveryRegistrations.query({
         activityTokens: [...chunkTokens],
       });
-      const rowsByToken = registrationsByToken(chunkTokens, activity, sessionId);
+      const rowsByToken = registrationsByToken(chunkTokens, activity, sessionIdForToken);
       for (const token of chunkTokens) {
         const rows = rowsByToken.get(token) ?? [];
         if (rows.length === 0) {
@@ -338,62 +399,42 @@ export async function deleteActivityTokens(
     }
   }
 
-  // Each token stays outstanding until every one of its registrations is confirmed retired.
-  const pendingIdsByToken = new Map<string, Set<string>>();
-  for (const registration of registrations) {
-    for (const token of registration.owners) {
-      let pendingIds = pendingIdsByToken.get(token);
-      if (pendingIds === undefined) {
-        pendingIds = new Set();
-        pendingIdsByToken.set(token, pendingIds);
-      }
-      pendingIds.add(registration.id);
-    }
-  }
-
-  for (const chunkRegistrations of chunk(registrations, REGISTRATIONS_PER_REQUEST)) {
-    const affectedTokens = new Set<string>();
-    for (const registration of chunkRegistrations) {
-      for (const token of registration.owners) {
-        affectedTokens.add(token);
-      }
-    }
-    try {
-      // eslint-disable-next-line no-await-in-loop -- bounded chunks retire tokens in input order
-      const answer = await trpcClient.user.unregisterActivityToken.mutate({
-        registrations: chunkRegistrations.map(({ id, updatedAt }) => ({ id, updatedAt })),
-      });
+  const { unresolvedIds } = await unregisterRegistrationChunks(registrations, {
+    onResponse: chunkRegistrations => {
       /* A versioned delete answers `success: false` when rows moved since they
          were observed. The affected tokens' observations are stale, so a retry
          reads the current versions instead of sending the refused ones again. */
-      for (const token of affectedTokens) {
-        forgetObservations(token, sessionId);
-      }
-      if (answer.success) {
-        removeResolvedRegistrations(chunkRegistrations, pendingIdsByToken);
-      } else {
-        const pendingIds =
-          'pendingRegistrationIds' in answer && Array.isArray(answer.pendingRegistrationIds)
-            ? answer.pendingRegistrationIds
-            : null;
-        if (pendingIds !== null) {
-          reconcilePendingRegistrations(chunkRegistrations, pendingIds, pendingIdsByToken);
+      const affectedTokens = new Set<string>();
+      for (const registration of chunkRegistrations) {
+        for (const token of registration.owners) {
+          affectedTokens.add(token);
         }
       }
-    } catch (error) {
+      for (const token of affectedTokens) {
+        forgetObservations(token, sessionIdForToken?.(token));
+      }
+    },
+    onError: error => {
       noteUnregisterFailure(authToken, error);
-      // A failed mutation leaves its affected tokens outstanding and keeps observations.
+    },
+  });
+
+  // Each token stays outstanding until every one of its registrations is confirmed retired.
+  const tokensWithUnresolved = new Set<string>();
+  for (const registration of registrations) {
+    if (unresolvedIds.has(registration.id)) {
+      for (const token of registration.owners) {
+        tokensWithUnresolved.add(token);
+      }
     }
   }
-
   for (const token of uniqueTokens) {
     if (!failed.has(token) && !retired.has(token)) {
-      const pendingIds = pendingIdsByToken.get(token);
-      if (pendingIds === undefined || pendingIds.size === 0) {
+      if (tokensWithUnresolved.has(token)) {
+        failed.add(token);
+      } else {
         removeToken(token);
         retired.add(token);
-      } else {
-        failed.add(token);
       }
     }
   }

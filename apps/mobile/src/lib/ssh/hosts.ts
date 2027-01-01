@@ -1,46 +1,24 @@
 import { z } from 'zod';
 
-import { SSH_AUTH_METHODS } from '@/lib/persist/schema';
+import { SSH_AUTH_METHODS, sshHosts } from '@/lib/persist/schema';
 
 import {
-  booleanColumn,
   booleanValue,
   portSchema,
   readRow,
   readRows,
   requireAccountId,
   type SshDatabase,
+  sshRowSchema,
+  sshSelectColumns,
   updateRow,
 } from './database';
 import { newId } from './id';
-import { getKey } from './keys';
 import { hasControlChars } from './shell-quote';
 
-const COLUMNS = `
-  id, label, hostname, port, username, auth_method as authMethod, password,
-  key_id as keyId, jump_host_id as jumpHostId, tmux_attach as tmuxAttach,
-  tmux_session_name as tmuxSessionName, sort_order as sortOrder,
-  created_at as createdAt, updated_at as updatedAt,
-  last_connected_at as lastConnectedAt
-`;
+const COLUMNS = sshSelectColumns(sshHosts);
 
-const hostRowSchema = z.object({
-  id: z.string(),
-  label: z.string(),
-  hostname: z.string(),
-  port: z.number().int(),
-  username: z.string(),
-  authMethod: z.enum(SSH_AUTH_METHODS),
-  password: z.string().nullable(),
-  keyId: z.string().nullable(),
-  jumpHostId: z.string().nullable(),
-  tmuxAttach: booleanColumn,
-  tmuxSessionName: z.string().nullable(),
-  sortOrder: z.number().int(),
-  createdAt: z.number(),
-  updatedAt: z.number(),
-  lastConnectedAt: z.number().nullable(),
-});
+const hostRowSchema = sshRowSchema(sshHosts);
 
 export type SshHost = z.infer<typeof hostRowSchema>;
 
@@ -99,28 +77,53 @@ export class SshJumpHostCycleError extends Error {
   override readonly name = 'SshJumpHostCycleError';
 }
 
+type JumpLink = Readonly<{ jumpHostId: string | null }>;
+
+function readJumpLink(db: SshDatabase, accountId: string, id: string): JumpLink | null {
+  const rows = db.getAllSync<JumpLink>(
+    'select jump_host_id as jumpHostId from ssh_hosts where id = ? and account_id = ?',
+    [id, accountId]
+  );
+  return rows[0] ?? null;
+}
+
 /**
  * Refuses a jump host that would close a loop. A connection follows the jump
  * chain, so it has to reach a host that jumps nowhere; a loop would ask for a
  * route through hosts that each wait on the next one.
  */
 function assertJumpHostAcyclic(db: SshDatabase, id: string, jumpHostId: string | null): void {
-  if (jumpHostId !== null && getHost(db, jumpHostId) === null) {
+  if (jumpHostId === null) {
+    return;
+  }
+  const accountId = requireAccountId(db);
+  const first = readJumpLink(db, accountId, jumpHostId);
+  if (first === null) {
     throw new Error(`ssh_hosts: jump host ${jumpHostId} is not stored for this account`);
   }
   const seen = new Set<string>();
-  let current = jumpHostId;
+  let current: string | null = jumpHostId;
+  let link: JumpLink | null = first;
   while (current !== null && !seen.has(current)) {
     if (current === id) {
       throw new SshJumpHostCycleError(`ssh_hosts: ${id} cannot jump through itself`);
     }
     seen.add(current);
-    current = getHost(db, current)?.jumpHostId ?? null;
+    current = link?.jumpHostId ?? null;
+    link = current === null ? null : readJumpLink(db, accountId, current);
   }
 }
 
 function assertKeyInAccount(db: SshDatabase, keyId: string | null): void {
-  if (keyId !== null && getKey(db, keyId) === null) {
+  if (keyId === null) {
+    return;
+  }
+  const accountId = requireAccountId(db);
+  const present = db.getAllSync<{ id: string }>(
+    'select id from ssh_keys where id = ? and account_id = ? limit 1',
+    [keyId, accountId]
+  );
+  if (present.length === 0) {
     throw new Error(`ssh_hosts: key ${keyId} is not stored for this account`);
   }
 }
@@ -165,11 +168,23 @@ export function createHost(db: SshDatabase, input: SshHostInput, at: number = Da
       host.lastConnectedAt,
     ]
   );
-  const created = getHost(db, id);
-  if (!created) {
-    throw new Error(`ssh_hosts: row ${id} is missing after its own insert`);
-  }
-  return created;
+  return {
+    id,
+    label: host.label,
+    hostname: host.hostname,
+    port: host.port,
+    username: host.username,
+    authMethod: host.authMethod,
+    password: host.password,
+    keyId: host.keyId,
+    jumpHostId: host.jumpHostId,
+    tmuxAttach: host.tmuxAttach,
+    tmuxSessionName: host.tmuxSessionName,
+    sortOrder: host.sortOrder,
+    createdAt: at,
+    updatedAt: at,
+    lastConnectedAt: host.lastConnectedAt,
+  };
 }
 
 export function updateHost(db: SshDatabase, id: string, patch: SshHostPatch): SshHost | null {
@@ -181,6 +196,11 @@ export function updateHost(db: SshDatabase, id: string, patch: SshHostPatch): Ss
   if (host.jumpHostId !== undefined) {
     assertJumpHostAcyclic(db, id, host.jumpHostId);
   }
+  const existing = getHost(db, id);
+  if (existing === null) {
+    return null;
+  }
+  const updatedAt = Date.now();
   updateRow({
     db,
     table: 'ssh_hosts',
@@ -198,10 +218,47 @@ export function updateHost(db: SshDatabase, id: string, patch: SshHostPatch): Ss
       tmux_session_name: host.tmuxSessionName,
       sort_order: host.sortOrder,
       last_connected_at: host.lastConnectedAt,
-      updated_at: Date.now(),
+      updated_at: updatedAt,
     },
   });
-  return getHost(db, id);
+  const updated: SshHost = { ...existing, updatedAt };
+  if (host.label !== undefined) {
+    updated.label = host.label;
+  }
+  if (host.hostname !== undefined) {
+    updated.hostname = host.hostname;
+  }
+  if (host.port !== undefined) {
+    updated.port = host.port;
+  }
+  if (host.username !== undefined) {
+    updated.username = host.username;
+  }
+  if (host.authMethod !== undefined) {
+    updated.authMethod = host.authMethod;
+  }
+  if (host.password !== undefined) {
+    updated.password = host.password;
+  }
+  if (host.keyId !== undefined) {
+    updated.keyId = host.keyId;
+  }
+  if (host.jumpHostId !== undefined) {
+    updated.jumpHostId = host.jumpHostId;
+  }
+  if (host.tmuxAttach !== undefined) {
+    updated.tmuxAttach = host.tmuxAttach;
+  }
+  if (host.tmuxSessionName !== undefined) {
+    updated.tmuxSessionName = host.tmuxSessionName;
+  }
+  if (host.sortOrder !== undefined) {
+    updated.sortOrder = host.sortOrder;
+  }
+  if (host.lastConnectedAt !== undefined) {
+    updated.lastConnectedAt = host.lastConnectedAt;
+  }
+  return updated;
 }
 
 export function deleteHost(db: SshDatabase, id: string): void {

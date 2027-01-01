@@ -30,6 +30,7 @@ import { ACTIVE_AGENTS_LIVE_ACTIVITY_NAME } from '@kilocode/app-shared/glanceabl
 
 import { LAUNCHER_SESSION_URL_PREFIX } from '@/lib/launcher-surfaces';
 
+import { type WidgetButtonProps } from './active-agents-widget';
 import { withGlanceableCopy } from './layout-copy';
 import { type GlanceableLiveActivityProps } from './view-props';
 import { withWidgetLogo } from './widget-logo';
@@ -77,6 +78,7 @@ const layout: LiveActivityComponent<ContentState> = (props, activityEnvironment)
   const COPY = JSON.parse(copySource.startsWith('{') ? copySource : '{}') as Record<string, string>;
   const locale = COPY.locale ?? 'en';
   const approveTarget = COPY.approveTarget ?? 'approve';
+  const WidgetButton = Button as (props: WidgetButtonProps) => React.JSX.Element;
   // Mirrors @kilocode/app-shared parseTimestamp: the stringified 'widget'
   // layout cannot call imported helpers, so Hermes parsing semantics stay
   // local. Backend timestamps may be PostgreSQL or date-only values.
@@ -159,25 +161,31 @@ const layout: LiveActivityComponent<ContentState> = (props, activityEnvironment)
 
   // Rank order: what the user must act on, then what is making progress, then
   // what will wake, then what is only connected. One number leads every
-  // presentation, so this ranking decides what a glance says.
-  const countLines = [
-    {
-      kind: 'needsInput',
-      label: COPY.needsInput ?? 'Needs input',
-      count: props.needsInput ?? 0,
-    },
-    {
-      kind: 'running',
-      label: COPY.running ?? 'Working',
-      count: props.running ?? 0,
-    },
-    {
-      kind: 'scheduled',
-      label: COPY.scheduled ?? 'Scheduled',
-      count: props.scheduled ?? 0,
-    },
-    { kind: 'idle', label: COPY.idle ?? 'Idle', count: props.idle ?? 0 },
-  ] as const;
+  // presentation, so this ranking decides what a glance says. The canonical
+  // order arrives in `COPY.statusRank`; the fallback keeps an untransformed
+  // layout's labels and order unchanged.
+  type StatusKind = 'needsInput' | 'running' | 'scheduled' | 'idle';
+  const defaultRank: StatusKind[] = ['needsInput', 'running', 'scheduled', 'idle'];
+  const labels = {
+    needsInput: COPY.needsInput ?? 'Needs input',
+    running: COPY.running ?? 'Working',
+    scheduled: COPY.scheduled ?? 'Scheduled',
+    idle: COPY.idle ?? 'Idle',
+  } satisfies Record<StatusKind, string>;
+  const bakedRank = (COPY.statusRank ?? '')
+    .split(',')
+    .filter((kind): kind is StatusKind => defaultRank.some(rankKind => rankKind === kind));
+  const rank: StatusKind[] = [];
+  for (const kind of [...bakedRank, ...defaultRank]) {
+    if (!rank.includes(kind)) {
+      rank.push(kind);
+    }
+  }
+  const countLines: { kind: StatusKind; label: string; count: number }[] = rank.map(kind => ({
+    kind,
+    label: labels[kind],
+    count: props[kind] ?? 0,
+  }));
   const primary = countLines.find(line => line.count > 0) ?? null;
   const others = countLines
     .filter(line => line.count > 0 && line !== primary)
@@ -379,7 +387,8 @@ const layout: LiveActivityComponent<ContentState> = (props, activityEnvironment)
       return null;
     }
     return (
-      <Button
+      <WidgetButton
+        openAppWhenRun
         target={approveTarget}
         modifiers={[buttonStyle('plain'), accessibilityLabel(COPY.approve ?? 'Approve')]}
       >
@@ -387,7 +396,7 @@ const layout: LiveActivityComponent<ContentState> = (props, activityEnvironment)
           fill: scheme.primary,
           color: scheme.primaryFg,
         })}
-      </Button>
+      </WidgetButton>
     );
   };
 
@@ -558,7 +567,8 @@ const layout: LiveActivityComponent<ContentState> = (props, activityEnvironment)
               </Text>
             ) : null}
             {!approving && canApprove ? (
-              <Button
+              <WidgetButton
+                openAppWhenRun
                 target={approveTarget}
                 modifiers={[buttonStyle('plain'), accessibilityLabel(COPY.approve ?? 'Approve')]}
               >
@@ -575,7 +585,7 @@ const layout: LiveActivityComponent<ContentState> = (props, activityEnvironment)
                 >
                   {COPY.approve ?? 'Approve'}
                 </Text>
-              </Button>
+              </WidgetButton>
             ) : null}
           </HStack>
         )}

@@ -4,6 +4,10 @@ import { eq } from 'drizzle-orm';
 import type Stripe from 'stripe';
 
 import type * as StripeDisputesModule from '@/lib/stripe/disputes';
+import {
+  getCachedDuplicateGroupSummaries,
+  invalidateAccountDeduplicationCache,
+} from '@/lib/admin/account-deduplication';
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
@@ -136,9 +140,16 @@ describe('acceptStripeDisputeCase', () => {
       status: 'lost',
     } as Stripe.Response<Stripe.Dispute>);
 
+    invalidateAccountDeduplicationCache();
+    const primedLoader = jest.fn(async () => ({ kind: 'groups' as const, groups: [] }));
+    await getCachedDuplicateGroupSummaries(primedLoader);
+    const refreshLoader = jest.fn(async () => ({ kind: 'groups' as const, groups: [] }));
     const result = await acceptStripeDisputeCase({ caseId: caseRow.id, actor: admin });
 
     expect(result).toEqual({ status: 'accepted', failures: [] });
+    await getCachedDuplicateGroupSummaries(refreshLoader);
+    expect(refreshLoader).toHaveBeenCalledTimes(1);
+    invalidateAccountDeduplicationCache();
     expect(closeDisputeMock).toHaveBeenCalledWith('dp_accept_personal');
     expect(revokeWebSessionsMock).toHaveBeenCalledWith(user.id);
 

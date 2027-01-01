@@ -8,6 +8,7 @@ import { z } from 'zod';
 import { encodeRouteOutput, type RouteExecutionOutput } from '../routes';
 import {
   UPSTREAM_UNAVAILABLE,
+  createMemoizedRedactor,
   fetchBoundedUpstream,
   fetchBoundedUpstreamWithTimeout,
   redactSensitive,
@@ -64,7 +65,10 @@ function nextDayIso(dateStr: string): string {
   return new Date(ms + 24 * 60 * 60 * 1000).toISOString();
 }
 
-function projectNameOf(tags: Record<string, unknown> | null | undefined): string {
+function projectNameOf(
+  tags: Record<string, unknown> | null | undefined,
+  redact: (text: string) => string
+): string {
   for (const candidate of [
     tags?.ProjectName,
     tags?.projectName,
@@ -72,13 +76,14 @@ function projectNameOf(tags: Record<string, unknown> | null | undefined): string
     tags?.projectId,
   ]) {
     if (typeof candidate === 'string' && candidate.trim().length > 0) {
-      return redactSensitive(candidate.trim());
+      return redact(candidate.trim());
     }
   }
   return 'team';
 }
 
 function parseAndAggregateFocusJsonl(text: string): BillingVercelChargeRow[] | null {
+  const redact = createMemoizedRedactor(redactSensitive);
   const byKey = new Map<string, BillingVercelChargeRow>();
   let parsedAny = false;
   for (const rawLine of text.split('\n')) {
@@ -94,14 +99,14 @@ function parseAndAggregateFocusJsonl(text: string): BillingVercelChargeRow[] | n
     if (!parsed.success) return null;
     parsedAny = true;
     const item = parsed.data;
-    const projectName = projectNameOf(item.Tags);
-    const serviceCategory = redactSensitive(item.ServiceCategory ?? 'unknown');
-    const serviceName = redactSensitive(item.ServiceName);
-    const skuId = redactSensitive(item.SkuId ?? 'unknown');
-    const regionId = redactSensitive(item.RegionId ?? 'global');
-    const chargeCategory = redactSensitive(item.ChargeCategory);
-    const consumedUnit = redactSensitive(item.ConsumedUnit ?? 'units');
-    const pricingUnit = redactSensitive(item.PricingUnit ?? 'USD');
+    const projectName = projectNameOf(item.Tags, redact);
+    const serviceCategory = redact(item.ServiceCategory ?? 'unknown');
+    const serviceName = redact(item.ServiceName);
+    const skuId = redact(item.SkuId ?? 'unknown');
+    const regionId = redact(item.RegionId ?? 'global');
+    const chargeCategory = redact(item.ChargeCategory);
+    const consumedUnit = redact(item.ConsumedUnit ?? 'units');
+    const pricingUnit = redact(item.PricingUnit ?? 'USD');
     const key = [
       projectName,
       serviceCategory,
@@ -133,13 +138,10 @@ function parseAndAggregateFocusJsonl(text: string): BillingVercelChargeRow[] | n
         listCost,
       });
     } else {
-      byKey.set(key, {
-        ...existing,
-        consumedQuantity: existing.consumedQuantity + consumedQuantity,
-        billedCost: existing.billedCost + billedCost,
-        effectiveCost: existing.effectiveCost + effectiveCost,
-        listCost: existing.listCost + listCost,
-      });
+      existing.consumedQuantity += consumedQuantity;
+      existing.billedCost += billedCost;
+      existing.effectiveCost += effectiveCost;
+      existing.listCost += listCost;
     }
   }
   if (!parsedAny && text.trim().length > 0) return null;

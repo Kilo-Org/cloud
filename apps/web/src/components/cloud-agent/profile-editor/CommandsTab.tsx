@@ -30,9 +30,10 @@ export function CommandsTab({
 }: CommandsTabProps) {
   const [isAdding, setIsAdding] = useState(false);
   const [newCommand, setNewCommand] = useState('');
-  const [saving, setSaving] = useState(false);
+  const saving = mutations.setCommands.isPending;
 
   const handleAdd = async () => {
+    if (saving) return;
     // Only whitespace separates a blank draft from a command. A script keeps
     // its own text, including a leading or trailing newline.
     if (!newCommand.trim()) {
@@ -40,7 +41,6 @@ export function CommandsTab({
       return;
     }
     const current = commands.map(c => c.command);
-    setSaving(true);
     try {
       await mutations.setCommands.mutateAsync({
         profileId,
@@ -52,21 +52,17 @@ export function CommandsTab({
       setNewCommand('');
     } catch {
       toast.error('Failed to add command');
-    } finally {
-      setSaving(false);
     }
   };
 
   const handleDelete = async (index: number) => {
+    if (saving) return;
     const updated = commands.filter((_, i) => i !== index).map(c => c.command);
-    setSaving(true);
     try {
       await mutations.setCommands.mutateAsync({ profileId, commands: updated, organizationId });
       toast.success('Command deleted');
     } catch {
       toast.error('Failed to delete command');
-    } finally {
-      setSaving(false);
     }
   };
 
@@ -140,6 +136,7 @@ export function CommandsTab({
             variant="outline"
             className="h-11 w-full border-dashed"
             onClick={() => setIsAdding(true)}
+            disabled={saving}
           >
             <Plus className="mr-2 h-4 w-4" />
             Add Command

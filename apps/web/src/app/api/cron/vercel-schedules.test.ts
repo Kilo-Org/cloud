@@ -27,6 +27,14 @@ describe('apps/web/vercel.json schedules', () => {
     });
   });
 
+  it('schedules the expired impact attribution touch cleanup daily', () => {
+    expect(vercelConfig.schedules['cleanup-impact-attribution-touches']).toEqual({
+      schedule: '25 4 * * *',
+      path: '/api/cron/cleanup-impact-attribution-touches',
+      requestMethod: 'GET',
+    });
+  });
+
   it('schedules the app reported messages retention cleanup', () => {
     expect(vercelConfig.schedules['cleanup-app-reported-messages']).toEqual({
       schedule: '20 4 * * *',
@@ -39,6 +47,14 @@ describe('apps/web/vercel.json schedules', () => {
     expect(vercelConfig.schedules['cleanup-code-indexing-search']).toEqual({
       schedule: '55 3 * * *',
       path: '/api/cron/cleanup-code-indexing-search',
+      requestMethod: 'GET',
+    });
+  });
+
+  it('schedules the abandoned KFactory upload cleanup hourly', () => {
+    expect(vercelConfig.schedules['reap-abandoned-kfactory-uploads']).toEqual({
+      schedule: '37 * * * *',
+      path: '/api/cron/reap-abandoned-kfactory-uploads',
       requestMethod: 'GET',
     });
   });

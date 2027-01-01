@@ -6,6 +6,12 @@ import {
   type MintRequest,
   type MintResult,
 } from '@kilocode/sts-contracts';
+import {
+  BENCHMARK_CLASSIFIER_WINNER_PATH,
+  CUSTOM_ROUTER_EPOCH_PATH,
+  CUSTOM_ROUTER_TABLE_PATH,
+  CUSTOM_ROUTER_TABLE_VERSION_PATH,
+} from '@kilocode/auto-routing-contracts';
 import type * as AutoRoutingContracts from '@kilocode/auto-routing-contracts';
 import { forwardClientEval } from './benchmark-origin';
 import type * as BenchmarkOrigin from './benchmark-origin';
@@ -357,5 +363,201 @@ describe('routing-table reads over BENCHMARK_SERVICE', () => {
     expect(sentAuthorization(fetch)).toBe('Bearer minted-token-1');
     expect(sentAuthorization(fetch, 1)).toBe('Bearer minted-token-1');
     expect(readSecret).not.toHaveBeenCalled();
+  });
+
+  const probeContext: AutoRoutingContracts.CustomRouterBenchmarkContext = {
+    ownerType: 'user',
+    ownerId: 'synthetic-owner-context-value',
+    baseRouter: 'efficient',
+    entries: [{ kind: 'gateway', model: 'anthropic/claude-sonnet-4.6' }],
+    clientEvalEntryKeys: [],
+  };
+
+  async function invokeProbe(
+    target: typeof BenchmarkOrigin,
+    env: ReturnType<typeof routingTablesEnv>['env'],
+    probe: 'epoch' | 'table_version'
+  ): Promise<number | string | null> {
+    return probe === 'epoch'
+      ? target.fetchCustomRouterEpoch(env, 'efficient', executionCtx)
+      : target.fetchCustomRouterTableVersion(env, probeContext, executionCtx);
+  }
+
+  function probeWarnings() {
+    return vi.mocked(console.warn).mock.calls.map(([line]) => ({
+      raw: String(line),
+      parsed: JSON.parse(String(line)) as Record<string, unknown>,
+    }));
+  }
+
+  it.each(['epoch', 'table_version'] as const)(
+    'treats a 404 %s probe as an absent endpoint without warning',
+    async probe => {
+      const { env, fetch } = routingTablesEnv();
+      const response = new Response('not found', { status: 404 });
+      const cancel = vi.spyOn(response.body!, 'cancel');
+      fetch.mockResolvedValue(response);
+
+      await expect(invokeProbe(origin, env, probe)).resolves.toBeNull();
+
+      expect(fetch).toHaveBeenCalledTimes(1);
+      expect(cancel).toHaveBeenCalled();
+      expect(probeWarnings()).toEqual([]);
+    }
+  );
+
+  it.each([
+    ['epoch', { epoch: 7 }, 7],
+    ['table_version', { readinessVersion: 'readiness-7' }, 'readiness-7'],
+  ] as const)('returns the %s probe value without warning', async (probe, body, expected) => {
+    const { env, fetch } = routingTablesEnv();
+    fetch.mockResolvedValue(Response.json(body));
+
+    await expect(invokeProbe(origin, env, probe)).resolves.toBe(expected);
+
+    expect(probeWarnings()).toEqual([]);
+  });
+
+  it.each(['epoch', 'table_version'] as const)(
+    'warns with the HTTP status when the %s probe fails',
+    async probe => {
+      const { env, fetch } = routingTablesEnv();
+      const response = new Response('synthetic-sensitive-response-body', { status: 503 });
+      const cancel = vi.spyOn(response.body!, 'cancel');
+      fetch.mockResolvedValue(response);
+
+      await expect(invokeProbe(origin, env, probe)).resolves.toBeNull();
+
+      expect(cancel).toHaveBeenCalled();
+      const warnings = probeWarnings();
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]?.parsed).toEqual({
+        event: 'auto_routing_custom_router_probe_failed',
+        probe,
+        reason: 'http_status',
+        status: 503,
+      });
+      expect(warnings[0]?.raw).not.toContain('synthetic-sensitive-response-body');
+      expect(warnings[0]?.raw).not.toContain('minted-token-1');
+      expect(warnings[0]?.raw).not.toContain(probeContext.ownerId);
+    }
+  );
+
+  it.each(['epoch', 'table_version'] as const)(
+    'attributes a rejected %s probe request without logging its error message',
+    async probe => {
+      const { env, fetch } = routingTablesEnv();
+      fetch.mockRejectedValue(new Error('synthetic-upstream-failure-detail'));
+
+      await expect(invokeProbe(origin, env, probe)).resolves.toBeNull();
+
+      const warnings = probeWarnings();
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]?.parsed).toEqual({
+        event: 'auto_routing_custom_router_probe_failed',
+        probe,
+        reason: 'request_failed',
+      });
+      expect(warnings[0]?.raw).not.toContain('synthetic-upstream-failure-detail');
+    }
+  );
+
+  it.each(['epoch', 'table_version'] as const)(
+    'attributes invalid JSON from a successful %s probe response',
+    async probe => {
+      const { env, fetch } = routingTablesEnv();
+      fetch.mockResolvedValue(new Response('synthetic-invalid-json-body', { status: 200 }));
+
+      await expect(invokeProbe(origin, env, probe)).resolves.toBeNull();
+
+      const warnings = probeWarnings();
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]?.parsed).toEqual({
+        event: 'auto_routing_custom_router_probe_failed',
+        probe,
+        reason: 'invalid_json',
+      });
+      expect(warnings[0]?.raw).not.toContain('synthetic-invalid-json-body');
+    }
+  );
+
+  it.each(['epoch', 'table_version'] as const)(
+    'attributes a schema-invalid %s probe response',
+    async probe => {
+      const { env, fetch } = routingTablesEnv();
+      fetch.mockResolvedValue(
+        Response.json({
+          epoch: 'not-a-number',
+          readinessVersion: '',
+          secret: 'synthetic-schema-invalid-value',
+        })
+      );
+
+      await expect(invokeProbe(origin, env, probe)).resolves.toBeNull();
+
+      const warnings = probeWarnings();
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]?.parsed).toEqual({
+        event: 'auto_routing_custom_router_probe_failed',
+        probe,
+        reason: 'invalid_schema',
+      });
+      expect(warnings[0]?.raw).not.toContain('synthetic-schema-invalid-value');
+    }
+  );
+
+  it('propagates the ambient trace context on every BENCHMARK_SERVICE hop', async () => {
+    const { env, fetch } = routingTablesEnv();
+    fetch.mockImplementation(async (url: string) => {
+      if (new URL(url).pathname === CUSTOM_ROUTER_TABLE_PATH) {
+        return Response.json({
+          table: null,
+          servingPins: {},
+          servingFallback: [],
+        });
+      }
+      if (url.includes(CUSTOM_ROUTER_EPOCH_PATH)) return Response.json({ epoch: 3 });
+      if (url.includes(CUSTOM_ROUTER_TABLE_VERSION_PATH)) {
+        return Response.json({ readinessVersion: 'readiness-7' });
+      }
+      if (url.includes(BENCHMARK_CLASSIFIER_WINNER_PATH)) {
+        return Response.json({ winner: null });
+      }
+      return Response.json({ table: null, publishedAt: null });
+    });
+    const { parseTraceContext, runWithTraceContext } = await import('./trace');
+    const traceparent = '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01';
+    const tracestate = 'congo=t61rcWkgMzE';
+    const context = parseTraceContext(new Headers({ traceparent, tracestate }));
+    expect(context).toBeDefined();
+
+    await runWithTraceContext(context, async () => {
+      await origin.fetchRoutingTableFromOrigin(env);
+      await origin.fetchClassifierWinnerFromOrigin(env);
+      await origin.fetchCustomRouterEpoch(env, 'efficient');
+      await origin.fetchCustomRouterTableVersion(env, probeContext);
+      await origin.fetchCustomRouterTable(env, probeContext);
+      await origin.forwardClientEval(env, '/v1/eval/plan', { routerId: 'r' });
+    });
+
+    expect(fetch).toHaveBeenCalledTimes(6);
+    for (const [, init] of fetch.mock.calls) {
+      const headers = new Headers(init?.headers);
+      expect(headers.get('traceparent')).toBe(traceparent);
+      expect(headers.get('tracestate')).toBe(tracestate);
+      expect(headers.get('authorization')).toMatch(/^Bearer /);
+    }
+    expect(new Headers(fetch.mock.calls[4]?.[1]?.headers).get('content-type')).toBe(
+      'application/json'
+    );
+  });
+
+  it('omits trace headers when no trace context is active', async () => {
+    const { env, fetch } = routingTablesEnv();
+    await origin.fetchRoutingTableFromOrigin(env);
+
+    const headers = new Headers(fetch.mock.calls[0]?.[1]?.headers);
+    expect(headers.get('traceparent')).toBeNull();
+    expect(headers.get('tracestate')).toBeNull();
   });
 });

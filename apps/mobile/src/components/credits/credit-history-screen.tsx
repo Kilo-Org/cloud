@@ -1,5 +1,5 @@
 import { FlashList, type ListRenderItemInfo } from '@shopify/flash-list';
-import { useMutation } from '@tanstack/react-query';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { Receipt } from '@/components/ui/icons';
 import { type ReactNode, useCallback, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -27,6 +27,8 @@ import {
   useCreditGrantHistory,
   useCreditPurchaseHistory,
 } from '@/lib/hooks/use-personal-credits';
+import { useRouteForegroundRefresh } from '@/lib/hooks/use-route-foreground-refresh';
+import { reconcileFirstPage } from '@/lib/query/infinite-retention';
 import { PROFILE_TAB_HREF } from '@/lib/profile-navigation';
 import { trpcErrorVariant } from '@/lib/trpc-error';
 import { useTRPC } from '@/lib/trpc';
@@ -36,6 +38,17 @@ import { useTRPC } from '@/lib/trpc';
 // container carrying a page inset.
 const listStyle = { flex: 1 } satisfies ViewStyle;
 const listContentContainerStyle = { flexGrow: 1 } satisfies ViewStyle;
+
+/**
+ * The paged reads merged into this screen. Foreground refresh reconciles page
+ * one of each instead of invalidating the whole user prefix, which would
+ * re-request every retained page; the finite grant history stays with the
+ * layout's refresh.
+ */
+const CREDIT_HISTORY_FOREGROUND_REFRESH_KEYS: readonly (readonly unknown[])[] = [
+  [['user', 'getCreditDeductionHistory']],
+  [['user', 'getCreditPurchaseHistory']],
+];
 
 function HistoryRowSkeleton({ last }: Readonly<{ last: boolean }>) {
   return <RowSkeleton subtitle last={last} />;
@@ -53,7 +66,21 @@ function HistoryRowSkeleton({ last }: Readonly<{ last: boolean }>) {
 export function PersonalCreditHistoryScreen() {
   const { t } = useTranslation();
   const trpc = useTRPC();
+  const queryClient = useQueryClient();
   const paddingBottom = useTabBarBottomPadding();
+
+  // Foreground and focus regain refresh page one of the paged reads so the
+  // merged history does not keep stale purchases and deductions. The profile
+  // layout still refreshes the finite grant history and owns this route's
+  // wider recovery scope.
+  useRouteForegroundRefresh(CREDIT_HISTORY_FOREGROUND_REFRESH_KEYS, {
+    recoveryScope: false,
+    onRefresh: async () => {
+      await Promise.all(
+        CREDIT_HISTORY_FOREGROUND_REFRESH_KEYS.map(key => reconcileFirstPage(queryClient, key))
+      );
+    },
+  });
 
   const purchases = useCreditPurchaseHistory(true);
   const deductionHistory = useCreditDeductionHistory(true);

@@ -2,6 +2,8 @@ import { act, type ReactTestRenderer, TestRenderer } from '@/test/renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { noteLauncherSurfacesCleared } from '@/lib/launcher-surfaces-publish';
+import { LiveSessionAttentionProvider } from '@/lib/live-session-attention-context';
+import type * as SessionAttention from '@/lib/session-attention';
 
 import { LauncherSurfacesMount } from './launcher-surfaces-mount';
 
@@ -15,7 +17,15 @@ const nativeMock = vi.hoisted(() => ({
 }));
 
 const sessionsMock = vi.hoisted(() => ({
-  activeSessions: [{ id: 'ses_wait', status: 'question', title: 'Waiting', connectionId: 'c1' }],
+  activeSessions: [
+    {
+      id: 'ses_wait',
+      status: 'question',
+      statusUpdatedAt: undefined as string | undefined,
+      title: 'Waiting',
+      connectionId: 'c1',
+    },
+  ],
   isLoading: false,
   isError: false,
   hasAcceptedSuccess: true,
@@ -43,6 +53,7 @@ vi.mock('@/lib/deep-link-launch', () => ({ setPendingDeepLink: vi.fn() }));
 vi.mock('@/lib/native-launcher-surfaces', () => nativeMock);
 vi.mock('@/lib/last-opened-session', () => ({
   getLastOpenedSession: () => null,
+  getLastOpenedSessionSnapshotForUser: () => null,
   subscribeLastOpenedSession: () => () => undefined,
 }));
 vi.mock('@/lib/hooks/use-agent-sessions', () => ({
@@ -52,7 +63,8 @@ vi.mock('@/lib/hooks/use-current-user-id', () => ({ useCurrentUserId: () => ({ u
 vi.mock('@/lib/organization-context', () => ({
   useOrganization: () => ({ organizationId: 'o1', isLoaded: true }),
 }));
-vi.mock('@/lib/session-attention', () => ({
+vi.mock('@/lib/session-attention', async importOriginal => ({
+  ...(await importOriginal<typeof SessionAttention>()),
   batchSessionAttention: (run: () => void) => {
     attentionMock.batchCalls += 1;
     run();
@@ -76,10 +88,18 @@ const expectedPayload = {
   openLastSessionLabel: 'launcher.openLastSession',
 };
 
+function tree() {
+  return (
+    <LiveSessionAttentionProvider>
+      <LauncherSurfacesMount />
+    </LiveSessionAttentionProvider>
+  );
+}
+
 function mount(): ReactTestRenderer {
   const ref: { current?: ReactTestRenderer } = {};
   act(() => {
-    ref.current = TestRenderer.create(<LauncherSurfacesMount />);
+    ref.current = TestRenderer.create(tree());
   });
   if (!ref.current) {
     throw new Error('the launcher mount did not render');
@@ -93,6 +113,9 @@ beforeEach(() => {
   attentionMock.batchCalls = 0;
   attentionMock.reconcileSessionAttention.mockClear();
   attentionHydration.current = 'ready';
+  sessionsMock.isLoading = false;
+  sessionsMock.isError = false;
+  sessionsMock.hasAcceptedSuccess = true;
 });
 
 describe('LauncherSurfacesMount', () => {
@@ -114,11 +137,33 @@ describe('LauncherSurfacesMount', () => {
     });
   });
 
+  it('reconciles each live session with its row status time', () => {
+    const original = sessionsMock.activeSessions;
+    const statusUpdatedAt = '2026-09-18T21:00:00.000Z';
+    sessionsMock.activeSessions = [
+      { id: 'ses_wait', status: 'question', statusUpdatedAt, title: 'Waiting', connectionId: 'c1' },
+    ];
+    try {
+      const renderer = mount();
+
+      expect(attentionMock.reconcileSessionAttention).toHaveBeenCalledWith(
+        'ses_wait',
+        'question',
+        statusUpdatedAt
+      );
+      act(() => {
+        renderer.unmount();
+      });
+    } finally {
+      sessionsMock.activeSessions = original;
+    }
+  });
+
   it('does not rewrite the surface when a rerender derives the same list', () => {
     const renderer = mount();
 
     act(() => {
-      renderer.update(<LauncherSurfacesMount />);
+      renderer.update(tree());
     });
 
     expect(nativeMock.publishLauncherSurfaces).toHaveBeenCalledOnce();
@@ -138,7 +183,7 @@ describe('LauncherSurfacesMount', () => {
     noteLauncherSurfacesCleared();
 
     act(() => {
-      renderer.update(<LauncherSurfacesMount />);
+      renderer.update(tree());
     });
 
     expect(nativeMock.publishLauncherSurfaces).toHaveBeenCalledTimes(2);
@@ -169,6 +214,26 @@ describe('LauncherSurfacesMount', () => {
     });
   });
 
+  it.each(['isLoading', 'isError', 'hasAcceptedSuccess'] as const)(
+    'holds the published surface while %s blocks publication',
+    flag => {
+      sessionsMock[flag] = flag !== 'hasAcceptedSuccess';
+      const renderer = mount();
+      expect(nativeMock.publishLauncherSurfaces).not.toHaveBeenCalled();
+
+      sessionsMock[flag] = flag === 'hasAcceptedSuccess';
+      act(() => {
+        renderer.update(tree());
+      });
+      expect(nativeMock.publishLauncherSurfaces).toHaveBeenCalledOnce();
+      expect(nativeMock.publishLauncherSurfaces).toHaveBeenCalledWith(expectedPayload);
+
+      act(() => {
+        renderer.unmount();
+      });
+    }
+  );
+
   it('publishes nothing while the ack store loads, then publishes once it settles', () => {
     // While the store loads it answers "not acked" for every raise, so the
     // derived list would drop a shortcut the person already answered. The last
@@ -182,7 +247,7 @@ describe('LauncherSurfacesMount', () => {
 
     attentionHydration.current = 'ready';
     act(() => {
-      renderer.update(<LauncherSurfacesMount />);
+      renderer.update(tree());
     });
 
     expect(nativeMock.publishLauncherSurfaces).toHaveBeenCalledOnce();

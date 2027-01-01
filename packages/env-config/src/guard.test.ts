@@ -3,7 +3,18 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { loadManifest } from './load';
-import { loadStsSecretNames, runSecretGuard } from './guard';
+import {
+  loadStsSecretNames,
+  runSecretGuard,
+  SECRET_VALUE_PATTERNS,
+  StsEnvironmentGrantSubsetSchema,
+  StsPolicySubsetSchema,
+} from './guard';
+import { PROVIDER_TOKEN_PATTERN_SOURCES } from '../../app-shared/src/credential-keys';
+import {
+  STS_POLICY_ENV_GRANT_SECRET_FIELDS,
+  STS_POLICY_SECRET_FIELDS,
+} from '../../sts-contracts/src/bundle';
 
 const tempDirs: string[] = [];
 
@@ -504,6 +515,58 @@ vars:
       'catalog:JSON_NESTED_CONFIG:secret_value_pattern',
     ]);
     expect(violations[0]?.message).toContain('GitHub token');
+  });
+
+  it('mirrors every shared provider token pattern source', () => {
+    const sources = new Set(SECRET_VALUE_PATTERNS.map(pattern => pattern.regex.source));
+    for (const source of Object.values(PROVIDER_TOKEN_PATTERN_SOURCES)) {
+      expect(sources.has(source)).toBe(true);
+    }
+  });
+
+  it('mirrors the canonical STS policy secret fields', () => {
+    expect(Object.keys(StsPolicySubsetSchema.shape).sort()).toEqual(
+      ['environmentGrants', ...STS_POLICY_SECRET_FIELDS].sort()
+    );
+    expect(Object.keys(StsEnvironmentGrantSubsetSchema.shape).sort()).toEqual(
+      [...STS_POLICY_ENV_GRANT_SECRET_FIELDS].sort()
+    );
+  });
+
+  it('rejects provider tokens covered only by aligned pattern sources', () => {
+    const tokens: Record<string, string> = {
+      GITLAB_TOKEN_VALUE: ['gl', 'pat-', 'a'.repeat(20)].join(''),
+      NPM_TOKEN_VALUE: ['np', 'm_', 'a'.repeat(36)].join(''),
+      GOOGLE_API_KEY_VALUE: ['AI', 'za', 'a'.repeat(30)].join(''),
+      GOOGLE_OAUTH_TOKEN_VALUE: ['ya', '29.', 'a'.repeat(20)].join(''),
+      GOOGLE_AUTH_KEY_VALUE: ['A', 'Q.', 'a'.repeat(20)].join(''),
+      SENTRY_USER_TOKEN_VALUE: ['sntry', 'u_', 'a'.repeat(64)].join(''),
+      AWS_IAM_KEY_VALUE: ['AB', 'IA', 'ABCDEFGHIJKLMNOP'].join(''),
+      OPENROUTER_KEY_VALUE: ['sk', '-or-', 'a'.repeat(20)].join(''),
+      STRIPE_WEBHOOK_VALUE: ['whs', 'ec_', 'a+b/c='].join('') + 'a'.repeat(16),
+      SLACK_TOKEN_VALUE: ['xo', 'xb-', 'abcdefghij'].join(''),
+      JWE_VALUE: ['eyJ' + 'a'.repeat(12), '', 'b'.repeat(12), 'c'.repeat(12), 'd'.repeat(12)].join(
+        '.'
+      ),
+    };
+    const vars = Object.entries(tokens)
+      .map(
+        ([key, value]) =>
+          `  ${key}:\n    description: Synthetic token.\n    production: "${value}"\n    targets: [github:repo]\n`
+      )
+      .join('');
+    const dir = writeFiles({
+      'env.yaml': `
+targets:
+  github:repo:
+    kind: github-repo
+    repository: Kilo-Org/cloud
+vars:
+${vars}`,
+    });
+    const violations = runSecretGuard(loadManifest(path.join(dir, 'env.yaml')));
+    expect(violations.map(v => v.key).sort()).toEqual(Object.keys(tokens).sort());
+    expect(violations.every(v => v.kind === 'secret_value_pattern')).toBe(true);
   });
 
   it('rejects escaped secrets in catalog-only json: true values excluded by only:', () => {

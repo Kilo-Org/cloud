@@ -8,6 +8,7 @@ import {
   resolveEffectiveOrganizationSsoPolicy,
 } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import {
+  browserSsoProofFromAuth,
   enforceOrganizationSsoPolicy,
   filterOrganizationIdsBySso,
   resolveEffectiveOrganizationSsoPoliciesOrThrow,
@@ -141,6 +142,49 @@ describe('ssoProofFromContext', () => {
         browserSso: { ssoOrganizationId: 'ORG_1' },
       })
     ).toMatchObject({ kind: 'browser', kiloSourceOrganizationId: 'org_1' });
+  });
+});
+
+describe('browserSsoProofFromAuth', () => {
+  it('never borrows browser-session proof for a UTS credential', () => {
+    expect(
+      browserSsoProofFromAuth({
+        userBearerFamily: 'uts',
+        webSessionId: 'session_1',
+        browserSessionFamily: 'web',
+        ssoSourceOrganizationId: 'org_1',
+        browserSessionSsoOrganization: 'workos_1',
+      })
+    ).toEqual(NO_SSO_PROOF);
+  });
+
+  it('fails closed when no browser-session provenance is present', () => {
+    expect(browserSsoProofFromAuth({})).toEqual(NO_SSO_PROOF);
+  });
+
+  it('maps matching browser-session provenance into browser proof', () => {
+    expect(
+      browserSsoProofFromAuth({
+        browserSessionFamily: 'web',
+        ssoSourceOrganizationId: 'ORG_1',
+        browserSessionSsoOrganization: 'workos_1',
+      })
+    ).toEqual({
+      kind: 'browser',
+      kiloSourceOrganizationId: 'org_1',
+      workosOrganizationId: 'workos_1',
+    });
+  });
+
+  it('treats a source organization alone as browser-session provenance', () => {
+    expect(
+      browserSsoProofFromAuth({
+        ssoSourceOrganizationId: 'ORG_1',
+      })
+    ).toEqual({
+      kind: 'browser',
+      kiloSourceOrganizationId: 'org_1',
+    });
   });
 });
 

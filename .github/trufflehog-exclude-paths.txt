@@ -213,3 +213,22 @@ apps/web/src/scripts/enkrypt-guardrail-e2e\.ts
 ^apps/mobile/modules/kilo-ssh/rust/ssh-core/tests/fixtures/id_ecdsa_p256\.pub$
 ^apps/mobile/modules/kilo-ssh/rust/ssh-core/tests/fixtures/id_ecdsa_p384\.pub$
 ^apps/mobile/modules/kilo-ssh/rust/ssh-core/tests/fixtures/id_rsa\.pub$
+
+# Local-only target guard fixtures. local-targets.test.ts carried a synthetic
+# embedded-userinfo loopback URL in an earlier commit (now constructed at
+# runtime) to assert that credential-bearing URLs are rejected. Exclude the
+# fixture path so branch history does not fail the scan.
+^apps/web/src/lib/kfactory/m0-smoke/local/local-targets\.test\.ts$
+
+# Localized strings in the German and Danish mobile i18n catalogs trigger a
+# false-positive token detector match on line 5188; exclude only these two
+# catalog files.
+^apps/mobile/src/i18n/locales/de\.json$
+^apps/mobile/src/i18n/locales/da\.json$
+
+# Isolated-environment origin fixtures. isolated.test.ts asserts that embedded
+# userinfo is rejected. An earlier commit on the branch used a literal
+# synthetic credential URI and a later commit constructs it at runtime, but the
+# earlier commit stays in PR history. Exclude the fixture path so historical
+# commits do not fail the scan.
+^dev/local/isolated/isolated\.test\.ts$

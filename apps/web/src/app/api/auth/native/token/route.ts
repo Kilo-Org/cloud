@@ -166,7 +166,7 @@ async function settlementFailureResponse(
             expiresAt: new Date(row.expires_at).toISOString(),
           },
         },
-        { status: 403 }
+        { status: 403, headers: { 'Cache-Control': 'no-store' } }
       );
     }
   }
@@ -662,7 +662,7 @@ async function deliverNativeSignIn(params: {
     );
     return NextResponse.json(
       { token, created, ...(pendingLink ? { pendingLink } : {}) },
-      { status: 200 }
+      { status: 200, headers: { 'Cache-Control': 'no-store' } }
     );
   }
 
@@ -674,7 +674,7 @@ async function deliverNativeSignIn(params: {
       created,
       ...(pendingLink ? { pendingLink } : {}),
     },
-    { status: 200 }
+    { status: 200, headers: { 'Cache-Control': 'no-store' } }
   );
 }
 

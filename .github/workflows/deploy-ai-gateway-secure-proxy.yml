@@ -12,13 +12,17 @@ concurrency:
 
 jobs:
   verify-main:
+    outputs:
+      gate: ${{ steps.deploy_gate_mode.outputs.gate }}
+      source_sha: ${{ steps.deploy_gate_mode.outputs.gate == 'legacy' && github.sha || steps.entry.outputs.source-sha }}
+      admission: ${{ steps.entry.outputs.admission }}
     permissions:
       actions: read
       contents: read
     # This job holds no secrets, so it can report the reason a dispatch is
     # rejected instead of being silently skipped. The jobs that use repo
     # secrets carry the canonical-repo guard.
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
     timeout-minutes: 5
 
     steps:
@@ -46,8 +50,6 @@ jobs:
             enforce|hold) echo "gate=on" >> "$GITHUB_OUTPUT" ;;
             *) echo "::error::CI_DEPLOY_GATE must be empty, off, shadow, enforce or hold" >&2; exit 1 ;;
           esac
-      # Outside the legacy deploy-gate modes (off, absent or shadow) the
-      # dispatch SHA itself must be admitted before any credential job runs.
       - name: Checkout trusted deploy gate reader
         if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' }}
         uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
@@ -59,11 +61,20 @@ jobs:
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/actions/require-deploy-gate/
+            /scripts/ci/deploy-candidate.mjs
+            /scripts/ci/deploy-identical-inputs.mjs
+            /scripts/ci/deploy-hold.jq
 
       - name: Require deploy gate admission
+        id: entry
         if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' }}
         uses: ./.deploy-gate-trusted/.github/actions/require-deploy-gate # zizmor: ignore[self-repository]
         with:
+          select: latest
+          no-baseline: 'true'
           checkout-path: .deploy-gate-trusted
           mode: ${{ vars.CI_DEPLOY_GATE }}
           sha: ${{ github.sha }}
@@ -85,7 +96,7 @@ jobs:
       github.repository == 'Kilo-Org/cloud' &&
       github.ref == 'refs/heads/main' &&
       !cancelled() &&
-      (needs.verify-main.result == 'success' || (vars.CI_DEPLOY_GATE != 'enforce' && vars.CI_DEPLOY_GATE != 'hold')) &&
+      (needs.verify-main.result == 'success' || needs.verify-main.outputs.gate == 'legacy') &&
       vars.ENV_SYNC_VERCEL_OIDC_POLICY_ID != ''
     permissions:
       contents: read
@@ -93,8 +104,9 @@ jobs:
     uses: ./.github/workflows/reconcile-env-vars.yml
     with:
       mode: apply
-      engine_ref: ${{ github.sha }}
-      source_sha: ${{ github.sha }}
+      admission: ${{ needs.verify-main.outputs.admission }}
+      engine_ref: ${{ needs.verify-main.outputs.source_sha }}
+      source_sha: ${{ needs.verify-main.outputs.source_sha }}
       manifest_path: config/env
       visibility: public
       kind: vercel
@@ -121,12 +133,14 @@ jobs:
     with:
       target_environment: production
       vercel_project: ai-gateway-secure-proxy
-      source_sha: ${{ github.sha }}
+      manual_release: true
+      admission: ${{ needs.verify-main.outputs.admission }}
+      source_sha: ${{ needs.verify-main.outputs.source_sha }}
       vercel_cli_artifact: ${{ needs.vercel-cli.outputs.artifact }}
       vercel_cli_sha256: ${{ needs.vercel-cli.outputs.sha256 }}
 
   promote-secure-proxy:
-    needs: [stage-secure-proxy, vercel-cli]
+    needs: [verify-main, stage-secure-proxy, vercel-cli]
     # Guard: privileged workflow. Only the canonical repo may run it.
     if: >-
       github.repository == 'Kilo-Org/cloud' &&
@@ -142,6 +156,11 @@ jobs:
     uses: ./.github/workflows/promote-vercel-deployment.yml
     with:
       deployment_url: ${{ needs.stage-secure-proxy.outputs.deployment_url }}
-      source_sha: ${{ needs.stage-secure-proxy.outputs.source_sha }}
+      manual_release: true
+      admission: ${{ needs.verify-main.outputs.admission }}
+      source_sha: >-
+        ${{ needs.verify-main.outputs.gate == 'legacy' && needs.stage-secure-proxy.outputs.source_sha ||
+            needs.verify-main.outputs.gate == 'on' && needs.verify-main.outputs.source_sha || '' }}
+      staged_sha: ${{ needs.stage-secure-proxy.outputs.source_sha }}
       vercel_cli_artifact: ${{ needs.vercel-cli.outputs.artifact }}
       vercel_cli_sha256: ${{ needs.vercel-cli.outputs.sha256 }}

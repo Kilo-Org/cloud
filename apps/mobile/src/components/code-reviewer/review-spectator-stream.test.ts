@@ -32,6 +32,7 @@ function okTicketResponseFetchInit() {
   return {
     ok: true,
     json: vi.fn().mockResolvedValue(ticketResponse),
+    text: vi.fn().mockResolvedValue(JSON.stringify(ticketResponse)),
   };
 }
 
@@ -104,6 +105,7 @@ describe('createReviewSpectatorStream', () => {
       'https://api.test/api/cloud-agent-next/sessions/stream-ticket',
       {
         method: 'POST',
+        redirect: 'manual',
         headers: {
           'Content-Type': 'application/json',
           Authorization: 'Bearer tok-1',

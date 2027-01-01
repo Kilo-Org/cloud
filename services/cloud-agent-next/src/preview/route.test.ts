@@ -1,6 +1,7 @@
 import jwt from 'jsonwebtoken';
 import { TRPCError } from '@trpc/server';
-import { describe, expect, it, vi } from 'vitest';
+import { SecretUnavailableError } from '@kilocode/secrets-client';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('cloudflare:workers', () => ({ DurableObject: class {} }));
 import {
@@ -843,6 +844,256 @@ describe('preview entry', () => {
     expect((await handlePreviewRequest(entryRequest(entryTicket()), env, outage.deps)).status).toBe(
       503
     );
+  });
+});
+
+describe('preview signing secret read failure diagnostics', () => {
+  const LOG_TAG = 'cloud_agent_preview_secret_read_failed';
+  const STREAM_SECRET = 'fixture-stream-ticket-secret';
+  const DEDICATED_PREVIEW_SECRET = 'fixture-dedicated-preview-session-secret';
+  const RAW_ERROR = 'raw-secret-store-error-with-sensitive-detail';
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  function captureLogs(): Record<string, unknown>[] {
+    const records: Record<string, unknown>[] = [];
+    const capture = (...args: unknown[]) => {
+      for (const arg of args) {
+        if (arg && typeof arg === 'object') {
+          records.push(arg as Record<string, unknown>);
+          continue;
+        }
+        if (typeof arg !== 'string') continue;
+        try {
+          const parsed = JSON.parse(arg);
+          if (parsed && typeof parsed === 'object') {
+            records.push(parsed as Record<string, unknown>);
+          }
+        } catch {
+          // Ignore non-JSON console output from unrelated code.
+        }
+      }
+    };
+    vi.spyOn(console, 'log').mockImplementation(capture);
+    vi.spyOn(console, 'warn').mockImplementation(capture);
+    vi.spyOn(console, 'error').mockImplementation(capture);
+    return records;
+  }
+
+  function secretFailures(records: Record<string, unknown>[]) {
+    return records.filter(record => record.logTag === LOG_TAG);
+  }
+
+  function streamTicket() {
+    return jwt.sign(
+      {
+        type: 'stream_ticket',
+        purpose: 'preview',
+        userId: 'user-1',
+        cloudAgentSessionId: SESSION_ID,
+        port: PORT,
+        nonce: 'nonce-secret-failure',
+      },
+      STREAM_SECRET,
+      { algorithm: 'HS384', expiresIn: 3600, audience: 'cloud-agent-preview' }
+    );
+  }
+
+  function dedicatedSessionToken() {
+    return mintPreviewSessionToken(
+      {
+        userId: 'user-1',
+        cloudAgentSessionId: SESSION_ID,
+        port: PORT,
+        ...FENCE,
+      } as unknown as PreviewClaims,
+      DEDICATED_PREVIEW_SECRET
+    );
+  }
+
+  function throwingSecret(error: unknown) {
+    return {
+      get: vi.fn(async () => {
+        throw error;
+      }),
+    };
+  }
+
+  it.each([
+    [
+      'typed',
+      () =>
+        new SecretUnavailableError('unavailable', {
+          secretName: 'NEXTAUTH_SECRET',
+          cause: new Error(RAW_ERROR),
+        }),
+      'unavailable',
+      true,
+    ],
+    ['unclassified', () => new Error(RAW_ERROR), 'unclassified', false],
+  ] as const)(
+    'logs a %s entry secret read failure without exposing credentials and still returns 401',
+    async (_kind, failureFactory, secretReason, retryable) => {
+      const logs = captureLogs();
+      const { deps, validateAccess } = fixture();
+      const ticket = streamTicket();
+      const failingEnv = {
+        NEXTAUTH_SECRET: throwingSecret(failureFactory()),
+        CLOUD_AGENT_STREAM_TICKET_SECRET: STREAM_SECRET,
+        PREVIEW_HOST_SUFFIX: SUFFIX,
+      } as unknown as Env;
+
+      const response = await handlePreviewRequest(entryRequest(ticket), failingEnv, deps);
+
+      expect(response.status).toBe(401);
+      await expect(response.text()).resolves.toBe('Preview ticket is missing or invalid');
+      expect(response.headers.get('set-cookie')).toBeNull();
+      expect(validateAccess).not.toHaveBeenCalled();
+      expect(secretFailures(logs)).toEqual([
+        expect.objectContaining({
+          route: 'entry',
+          stage: 'secret_read',
+          secretReason,
+          retryable,
+        }),
+      ]);
+      const serialized = JSON.stringify(logs);
+      expect(serialized).not.toContain(RAW_ERROR);
+      expect(serialized).not.toContain(ticket);
+      expect(serialized).not.toContain(STREAM_SECRET);
+      expect(serialized).not.toContain(SECRET);
+    }
+  );
+
+  it.each([
+    [
+      'typed',
+      () =>
+        new SecretUnavailableError('unavailable', {
+          secretName: 'NEXTAUTH_SECRET',
+          cause: new Error(RAW_ERROR),
+        }),
+      'unavailable',
+      true,
+    ],
+    ['unclassified', () => new Error(RAW_ERROR), 'unclassified', false],
+  ] as const)(
+    'logs a %s proxy secret read failure without exposing credentials and still returns 401',
+    async (_kind, failureFactory, secretReason, retryable) => {
+      const logs = captureLogs();
+      const { deps, fetchUpstream } = fixture();
+      const token = sessionToken();
+      const failingEnv = {
+        NEXTAUTH_SECRET: throwingSecret(failureFactory()),
+        PREVIEW_HOST_SUFFIX: SUFFIX,
+      } as unknown as Env;
+
+      const response = await handlePreviewRequest(proxyRequest(token), failingEnv, deps);
+
+      expect(response.status).toBe(401);
+      await expect(response.text()).resolves.toBe(PREVIEW_SESSION_MISSING_TEXT);
+      expect(fetchUpstream).not.toHaveBeenCalled();
+      expect(secretFailures(logs)).toEqual([
+        expect.objectContaining({
+          route: 'proxy',
+          stage: 'secret_read',
+          secretReason,
+          retryable,
+        }),
+      ]);
+      const serialized = JSON.stringify(logs);
+      expect(serialized).not.toContain(RAW_ERROR);
+      expect(serialized).not.toContain(token);
+      expect(serialized).not.toContain(SECRET);
+      expect(serialized).not.toContain(`${HOST}/page`);
+    }
+  );
+
+  it('prefers the dedicated entry session secret without reading the failing legacy binding', async () => {
+    const logs = captureLogs();
+    const { deps } = fixture();
+    const legacyGet = vi.fn(async () => {
+      throw new Error(RAW_ERROR);
+    });
+    const dedicatedEnv = {
+      NEXTAUTH_SECRET: { get: legacyGet },
+      CLOUD_AGENT_STREAM_TICKET_SECRET: STREAM_SECRET,
+      CLOUD_AGENT_PREVIEW_SESSION_SECRET: DEDICATED_PREVIEW_SECRET,
+      PREVIEW_HOST_SUFFIX: SUFFIX,
+    } as unknown as Env;
+
+    const response = await handlePreviewRequest(entryRequest(streamTicket()), dedicatedEnv, deps);
+
+    expect(response.status).toBe(303);
+    expect(response.headers.get('set-cookie')).toContain(PREVIEW_HOST_COOKIE_NAME);
+    expect(legacyGet).not.toHaveBeenCalled();
+    expect(secretFailures(logs)).toEqual([]);
+  });
+
+  it('uses the dedicated proxy session key when the legacy read fails', async () => {
+    const logs = captureLogs();
+    const { deps, fetchUpstream } = fixture();
+    const token = dedicatedSessionToken();
+    const failingLegacyEnv = {
+      NEXTAUTH_SECRET: throwingSecret(new Error(RAW_ERROR)),
+      CLOUD_AGENT_PREVIEW_SESSION_SECRET: DEDICATED_PREVIEW_SECRET,
+      PREVIEW_HOST_SUFFIX: SUFFIX,
+    } as unknown as Env;
+
+    const response = await handlePreviewRequest(proxyRequest(token), failingLegacyEnv, deps);
+
+    expect(response.status).toBe(200);
+    expect(fetchUpstream).toHaveBeenCalledTimes(1);
+    expect(secretFailures(logs)).toEqual([
+      expect.objectContaining({
+        route: 'proxy',
+        stage: 'secret_read',
+        secretReason: 'unclassified',
+        retryable: false,
+      }),
+    ]);
+    const serialized = JSON.stringify(logs);
+    expect(serialized).not.toContain(RAW_ERROR);
+    expect(serialized).not.toContain(token);
+    expect(serialized).not.toContain(DEDICATED_PREVIEW_SECRET);
+  });
+
+  it('still verifies with the legacy proxy key when the optional dedicated read fails', async () => {
+    const logs = captureLogs();
+    const { deps, fetchUpstream } = fixture();
+    const token = sessionToken();
+    const optionalFailureEnv = {
+      NEXTAUTH_SECRET: SECRET,
+      CLOUD_AGENT_PREVIEW_SESSION_SECRET: throwingSecret(new Error(RAW_ERROR)),
+      PREVIEW_HOST_SUFFIX: SUFFIX,
+    } as unknown as Env;
+
+    const response = await handlePreviewRequest(proxyRequest(token), optionalFailureEnv, deps);
+
+    expect(response.status).toBe(200);
+    expect(fetchUpstream).toHaveBeenCalledTimes(1);
+    expect(secretFailures(logs)).toEqual([]);
+    const serialized = JSON.stringify(logs);
+    expect(serialized).not.toContain(RAW_ERROR);
+    expect(serialized).not.toContain(token);
+  });
+
+  it('emits no secret read failure diagnostic for ordinary invalid credentials', async () => {
+    const logs = captureLogs();
+    const { deps } = fixture();
+    const validEnv = {
+      NEXTAUTH_SECRET: SECRET,
+      CLOUD_AGENT_STREAM_TICKET_SECRET: STREAM_SECRET,
+      PREVIEW_HOST_SUFFIX: SUFFIX,
+    } as unknown as Env;
+
+    const entryResponse = await handlePreviewRequest(entryRequest('not-a-ticket'), validEnv, deps);
+    expect(entryResponse.status).toBe(401);
+    const proxyResponse = await handlePreviewRequest(proxyRequest('not-a-cookie'), validEnv, deps);
+    expect(proxyResponse.status).toBe(401);
+    expect(secretFailures(logs)).toEqual([]);
   });
 });
 

@@ -1,10 +1,11 @@
 import '@/tests/setup/mock-device-session-realtime';
 import {
-  createBearerCallerForUser,
-  createCallerForUser,
-  createNativeCallerForUser,
-  createSessionCallerForUser,
-} from '@/routers/test-utils';
+  createBearerCallerForRouter,
+  createCallerForRouter,
+  createNativeCallerForRouter,
+  createSessionCallerForRouter,
+  type RouterCaller,
+} from '@/routers/router-test-caller';
 import { userRouter } from '@/routers/user-router';
 import { SELF_CLEANUP_PROCEDURES } from '@kilocode/app-shared/auth';
 import { db } from '@kilocode/web-shared/lib/drizzle';
@@ -30,7 +31,7 @@ import {
   uts_web_authority_versions,
 } from '@kilocode/db/schema';
 import { and, eq, inArray, isNull } from 'drizzle-orm';
-import { createCallerFactory } from '@kilocode/web-shared/lib/trpc/init';
+import { createCallerFactory, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import { endUtsBrowserSessionsOf } from '@/lib/auth/uts-sign-out-everywhere';
 import { createSignInCode } from '@kilocode/web-shared/lib/auth/magic-link-tokens';
 import {
@@ -153,6 +154,9 @@ jest.mock('@kilocode/web-shared/lib/bouncer/credit-events', () => ({
   reportChargeAttempted: jest.fn(),
 }));
 
+const testRouter = createTRPCRouter({ user: userRouter });
+type UserRouterTestCaller = RouterCaller<typeof testRouter>;
+
 const mockSendSignInCodeEmail = jest.mocked(sendSignInCodeEmail);
 const mockSendDeletionConfirmation = jest.mocked(sendAccountDeletionConfirmationEmail);
 const mockSendDeletionSupportNotification = jest.mocked(sendAccountDeletionSupportNotification);
@@ -205,7 +209,7 @@ describe('user router - register activity token', () => {
   });
 
   it('upserts the single row when the same token re-registers with a different kind, platform, and organizationId', async () => {
-    const caller = await createCallerForUser(tokenUser.id);
+    const caller = await createCallerForRouter(testRouter, tokenUser.id);
     const token = apnsToken('activity-token-upsert');
 
     await expect(
@@ -240,7 +244,7 @@ describe('user router - register activity token', () => {
   it.each(['ios_push_to_start', 'ios_activity', 'ios_session_activity'])(
     'rejects a non-hex APNs token for %s',
     async kind => {
-      const caller = await createCallerForUser(tokenUser.id);
+      const caller = await createCallerForRouter(testRouter, tokenUser.id);
       await expect(
         caller.user.registerActivityToken({
           token: `../device/${apnsToken('other-token')}`,
@@ -262,7 +266,7 @@ describe('user router - register activity token', () => {
     { label: 'short', token: 'a'.repeat(31) },
     { label: 'long', token: 'b'.repeat(513) },
   ])('rejects a $label APNs token outside the allowed length', async ({ token }) => {
-    const caller = await createCallerForUser(tokenUser.id);
+    const caller = await createCallerForRouter(testRouter, tokenUser.id);
     await expect(
       caller.user.registerActivityToken({
         token,
@@ -299,7 +303,7 @@ describe('user router - register activity token', () => {
     ]);
     const newest = apnsToken('cap-newest');
     await (
-      await createCallerForUser(tokenUser.id)
+      await createCallerForRouter(testRouter, tokenUser.id)
     ).user.registerActivityToken({
       token: newest,
       kind: 'ios_push_to_start',
@@ -319,7 +323,7 @@ describe('user router - register activity token', () => {
   });
 
   it('accepts APNs tokens at both allowed length boundaries', async () => {
-    const caller = await createCallerForUser(tokenUser.id);
+    const caller = await createCallerForRouter(testRouter, tokenUser.id);
     const shortest = 'c'.repeat(32);
     const longest = 'd'.repeat(512);
 
@@ -340,7 +344,7 @@ describe('user router - register activity token', () => {
   });
 
   it('canonicalizes uppercase APNs tokens for registration, lookup, and unregistration', async () => {
-    const caller = await createCallerForUser(tokenUser.id);
+    const caller = await createCallerForRouter(testRouter, tokenUser.id);
     const token = apnsToken('canonical-token');
 
     await caller.user.registerActivityToken({
@@ -370,7 +374,7 @@ describe('user router - register activity token', () => {
   });
 
   it('matches legacy uppercase rows during lookup, registration, and unregistration', async () => {
-    const caller = await createCallerForUser(tokenUser.id);
+    const caller = await createCallerForRouter(testRouter, tokenUser.id);
     const token = apnsToken('legacy-uppercase-token');
     await db.insert(user_activity_tokens).values({
       user_id: tokenUser.id,
@@ -408,7 +412,7 @@ describe('user router - register activity token', () => {
   });
 
   it('folds a legacy spelling on registration without losing a grant-bound row', async () => {
-    const caller = await createCallerForUser(tokenUser.id);
+    const caller = await createCallerForRouter(testRouter, tokenUser.id);
     const token = apnsToken('grant-owned-legacy-token');
     await db.insert(user_activity_tokens).values([
       {
@@ -454,7 +458,7 @@ describe('user router - register activity token', () => {
   });
 
   it('canonicalizes non-iOS hexadecimal tokens consistently', async () => {
-    const caller = await createCallerForUser(tokenUser.id);
+    const caller = await createCallerForRouter(testRouter, tokenUser.id);
     const token = apnsToken('android-hex-token');
 
     await caller.user.registerActivityToken({
@@ -484,7 +488,7 @@ describe('user router - register activity token', () => {
   });
 
   it('leaves non-hex activity tokens unchanged across registration, lookup, and unregistration', async () => {
-    const caller = await createCallerForUser(tokenUser.id);
+    const caller = await createCallerForRouter(testRouter, tokenUser.id);
     const token = `Legacy-Android-${crypto.randomUUID()}`;
 
     await caller.user.registerActivityToken({
@@ -514,7 +518,7 @@ describe('user router - register activity token', () => {
   });
 
   it('matches non-hex activity tokens only by their exact spelling', async () => {
-    const caller = await createCallerForUser(tokenUser.id);
+    const caller = await createCallerForRouter(testRouter, tokenUser.id);
     const token = `Legacy-Android-${crypto.randomUUID()}`;
     const differentlyCased = token.toLowerCase();
 
@@ -539,7 +543,7 @@ describe('user router - register activity token', () => {
   });
 
   it('looks up hex and non-hex activity tokens together', async () => {
-    const caller = await createCallerForUser(tokenUser.id);
+    const caller = await createCallerForRouter(testRouter, tokenUser.id);
     const hexToken = apnsToken('mixed-lookup-hex');
     const otherToken = `Legacy-Android-${crypto.randomUUID()}`;
 
@@ -559,7 +563,7 @@ describe('user router - register activity token', () => {
   });
 
   it('replaces the previous live ios_activity row for the same scope', async () => {
-    const caller = await createCallerForUser(tokenUser.id);
+    const caller = await createCallerForRouter(testRouter, tokenUser.id);
     const tokenA = apnsToken('activity-token-replace-a');
     const tokenB = apnsToken('activity-token-replace-b');
 
@@ -630,7 +634,7 @@ describe('user router - register activity token', () => {
   });
 
   it('converges when concurrent registrations race for one scope', async () => {
-    const caller = await createCallerForUser(tokenUser.id);
+    const caller = await createCallerForRouter(testRouter, tokenUser.id);
 
     // A live card already exists, so both concurrent registrations take the
     // replace path: retire the live row, then insert. Both retire the same row
@@ -679,7 +683,7 @@ describe('user router - register activity token', () => {
   });
 
   it('asks the notifications worker to end the replaced card at registration', async () => {
-    const caller = await createCallerForUser(tokenUser.id);
+    const caller = await createCallerForRouter(testRouter, tokenUser.id);
 
     await caller.user.registerActivityToken({
       token: apnsToken('activity-token-refresh-a'),
@@ -708,7 +712,7 @@ describe('user router - register activity token', () => {
   });
 
   it('asks for the scope refresh for each replaced card in its own scope', async () => {
-    const caller = await createCallerForUser(tokenUser.id);
+    const caller = await createCallerForRouter(testRouter, tokenUser.id);
 
     await caller.user.registerActivityToken({
       token: apnsToken('activity-token-refresh-scope-org-1'),
@@ -731,7 +735,7 @@ describe('user router - register activity token', () => {
   });
 
   it('does not refresh when the same token re-registers its own card', async () => {
-    const caller = await createCallerForUser(tokenUser.id);
+    const caller = await createCallerForRouter(testRouter, tokenUser.id);
     const token = apnsToken('activity-token-refresh-same');
 
     await caller.user.registerActivityToken({
@@ -754,7 +758,7 @@ describe('user router - register activity token', () => {
   });
 
   it('still registers the replacement when the notifications worker call fails', async () => {
-    const caller = await createCallerForUser(tokenUser.id);
+    const caller = await createCallerForRouter(testRouter, tokenUser.id);
     mockRefreshGlanceableScope.mockRejectedValueOnce(new Error('notifications worker down'));
 
     await caller.user.registerActivityToken({
@@ -787,7 +791,7 @@ describe('user router - register activity token', () => {
   });
 
   it('keeps other scopes live when a scoped ios_activity token replaces its scope', async () => {
-    const caller = await createCallerForUser(tokenUser.id);
+    const caller = await createCallerForRouter(testRouter, tokenUser.id);
 
     await caller.user.registerActivityToken({
       token: apnsToken('activity-token-scope-org-a'),
@@ -825,8 +829,8 @@ describe('user router - register activity token', () => {
   });
 
   it('unregisterActivityToken deletes only the authenticated user matching token', async () => {
-    const caller = await createCallerForUser(tokenUser.id);
-    const otherCaller = await createCallerForUser(otherUser.id);
+    const caller = await createCallerForRouter(testRouter, tokenUser.id);
+    const otherCaller = await createCallerForRouter(testRouter, otherUser.id);
     const ownToken = apnsToken('activity-token-own');
     const otherToken = apnsToken('activity-token-other');
 
@@ -870,7 +874,7 @@ describe('user router - register activity token', () => {
   });
 
   it('keeps the recovered activity registration when the reconnect delete arrives late', async () => {
-    const caller = await createCallerForUser(tokenUser.id);
+    const caller = await createCallerForRouter(testRouter, tokenUser.id);
     const token = apnsToken('reconnect-activity');
     const activity = {
       token,
@@ -879,7 +883,7 @@ describe('user router - register activity token', () => {
       organizationId: null,
     } as const;
     await caller.user.registerActivityToken(activity);
-    const other = await createCallerForUser(otherUser.id);
+    const other = await createCallerForRouter(testRouter, otherUser.id);
     await expect(
       other.user.lookupDeliveryRegistrations({ activityTokens: [token] })
     ).resolves.toEqual({
@@ -952,7 +956,7 @@ describe('user router - register activity token', () => {
     });
 
     it('requires sessionId for a session card and rejects it for every other kind', async () => {
-      const caller = await createCallerForUser(tokenUser.id);
+      const caller = await createCallerForRouter(testRouter, tokenUser.id);
       await expect(
         caller.user.registerActivityToken({
           token: apnsToken('session-card-missing-id'),
@@ -978,7 +982,7 @@ describe('user router - register activity token', () => {
     });
 
     it('rejects a session the caller does not own in the given scope', async () => {
-      const caller = await createCallerForUser(tokenUser.id);
+      const caller = await createCallerForRouter(testRouter, tokenUser.id);
       await expect(
         caller.user.registerActivityToken({
           token: apnsToken('session-card-foreign'),
@@ -1007,7 +1011,7 @@ describe('user router - register activity token', () => {
     });
 
     it('keeps many live session cards beside the aggregate card and refreshes the scope', async () => {
-      const caller = await createCallerForUser(tokenUser.id);
+      const caller = await createCallerForRouter(testRouter, tokenUser.id);
       await caller.user.registerActivityToken({
         token: apnsToken('session-card-aggregate'),
         kind: 'ios_activity',
@@ -1065,7 +1069,7 @@ describe('user router - register activity token', () => {
     });
 
     it('refreshes the scope when a session card is unregistered', async () => {
-      const caller = await createCallerForUser(tokenUser.id);
+      const caller = await createCallerForRouter(testRouter, tokenUser.id);
       await caller.user.registerActivityToken({
         token: apnsToken('session-card-unfollow'),
         kind: 'ios_session_activity',
@@ -1165,7 +1169,9 @@ describe('user router - device sessions', () => {
   });
 
   it('lists active owned sessions ordered by last seen with normalized timestamps and isCurrent', async () => {
-    const caller = await createCallerForUser(owner.id, { deviceSessionId: currentSessionId });
+    const caller = await createCallerForRouter(testRouter, owner.id, {
+      deviceSessionId: currentSessionId,
+    });
 
     const result = await caller.user.listDeviceSessions();
 
@@ -1218,7 +1224,7 @@ describe('user router - device sessions', () => {
   });
 
   it('lists sessions only for the expected signed-in account', async () => {
-    const caller = await createCallerForUser(owner.id);
+    const caller = await createCallerForRouter(testRouter, owner.id);
 
     await expect(caller.user.listDeviceSessions({ expectedUserId: owner.id })).resolves.toEqual(
       await caller.user.listDeviceSessions()
@@ -1230,7 +1236,7 @@ describe('user router - device sessions', () => {
 
   it('does not revoke a device when the expected account differs from the signed-in account', async () => {
     mockDispatchSecurityPush.mockClear();
-    const caller = await createCallerForUser(owner.id);
+    const caller = await createCallerForRouter(testRouter, owner.id);
 
     await expect(
       caller.user.revokeDeviceSessionById({
@@ -1246,7 +1252,7 @@ describe('user router - device sessions', () => {
   });
 
   it('marks no session as current when the request carries no deviceSessionId claim', async () => {
-    const caller = await createCallerForUser(owner.id);
+    const caller = await createCallerForRouter(testRouter, owner.id);
 
     const result = await caller.user.listDeviceSessions();
 
@@ -1298,7 +1304,7 @@ describe('user router - device sessions', () => {
       },
     ]);
 
-    const caller = await createCallerForUser(owner.id);
+    const caller = await createCallerForRouter(testRouter, owner.id);
     await expect(caller.user.revokeDeviceSessionById({ sessionId: session!.id })).resolves.toEqual({
       success: true,
       revoked: true,
@@ -1340,7 +1346,7 @@ describe('user router - device sessions', () => {
 
   it('revokes an owned active session with the user_revoked reason and notifies the owner once', async () => {
     mockDispatchSecurityPush.mockClear();
-    const caller = await createCallerForUser(owner.id);
+    const caller = await createCallerForRouter(testRouter, owner.id);
 
     await expect(
       caller.user.revokeDeviceSessionById({
@@ -1372,7 +1378,7 @@ describe('user router - device sessions', () => {
 
   it('refuses to revoke a session owned by another user, and sends no notice', async () => {
     mockDispatchSecurityPush.mockClear();
-    const caller = await createCallerForUser(otherUser.id);
+    const caller = await createCallerForRouter(testRouter, otherUser.id);
 
     await expect(
       caller.user.revokeDeviceSessionById({ sessionId: currentSessionId })
@@ -1391,7 +1397,7 @@ describe('user router - device sessions', () => {
   });
 
   it('rejects a non-UUID session id', async () => {
-    const caller = await createCallerForUser(owner.id);
+    const caller = await createCallerForRouter(testRouter, owner.id);
 
     await expect(
       caller.user.revokeDeviceSessionById({ sessionId: 'not-a-uuid' })
@@ -1409,7 +1415,7 @@ describe('user router - device sessions', () => {
       last_seen_at: '2026-04-25 10:00:00+00',
     });
 
-    const caller = await createCallerForUser(owner.id);
+    const caller = await createCallerForRouter(testRouter, owner.id);
 
     const listed = await caller.user.listDeviceSessions();
     expect(listed.some(row => row.id === versionlessSessionId)).toBe(true);
@@ -1427,7 +1433,7 @@ describe('user router - device sessions', () => {
   });
 
   it('revokes the current device session with the logout reason', async () => {
-    const caller = await createCallerForUser(owner.id, {
+    const caller = await createCallerForRouter(testRouter, owner.id, {
       deviceSessionId: revokeCurrentSessionId,
     });
 
@@ -1442,13 +1448,13 @@ describe('user router - device sessions', () => {
   });
 
   it('is a no-op when the request carries no deviceSessionId claim', async () => {
-    const caller = await createCallerForUser(owner.id);
+    const caller = await createCallerForRouter(testRouter, owner.id);
 
     await expect(caller.user.revokeCurrentDeviceSession()).resolves.toBeDefined();
   });
 
   it('refuses to revoke the current session when the claim names a session owned by another user', async () => {
-    const caller = await createCallerForUser(otherUser.id, {
+    const caller = await createCallerForRouter(testRouter, otherUser.id, {
       deviceSessionId: currentSessionId,
     });
 
@@ -1492,7 +1498,7 @@ describe('user router - account deletion', () => {
   });
 
   it('challenge sends the sign-in code email to the authenticated email', async () => {
-    const caller = await createCallerForUser(deletionUser.id);
+    const caller = await createCallerForRouter(testRouter, deletionUser.id);
 
     const result = await caller.user.requestAccountDeletionChallenge();
 
@@ -1506,7 +1512,7 @@ describe('user router - account deletion', () => {
   });
 
   it('challenge does not accept a client-supplied email', async () => {
-    const caller = await createCallerForUser(deletionUser.id);
+    const caller = await createCallerForRouter(testRouter, deletionUser.id);
 
     await caller.user.requestAccountDeletionChallenge();
 
@@ -1523,7 +1529,7 @@ describe('user router - account deletion', () => {
       .update(kilocode_users)
       .set({ personal_account_disabled: true })
       .where(eq(kilocode_users.id, deletionUser.id));
-    const caller = await createCallerForUser(deletionUser.id);
+    const caller = await createCallerForRouter(testRouter, deletionUser.id);
 
     await expect(caller.user.requestAccountDeletionChallenge()).rejects.toMatchObject({
       code: 'FORBIDDEN',
@@ -1554,7 +1560,7 @@ describe('user router - account deletion', () => {
   });
 
   it('uses the primary eligibility flag when the authenticated user is stale', async () => {
-    const caller = await createCallerForUser(deletionUser.id);
+    const caller = await createCallerForRouter(testRouter, deletionUser.id);
     await db
       .update(kilocode_users)
       .set({ personal_account_disabled: true })
@@ -1573,7 +1579,7 @@ describe('user router - account deletion', () => {
 
   it('challenge returns devCode when the email sends in non-production', async () => {
     mockSendSignInCodeEmail.mockResolvedValue({ sent: true });
-    const caller = await createCallerForUser(deletionUser.id);
+    const caller = await createCallerForRouter(testRouter, deletionUser.id);
 
     const result = await caller.user.requestAccountDeletionChallenge();
 
@@ -1583,7 +1589,7 @@ describe('user router - account deletion', () => {
 
   it('challenge omits devCode in production', async () => {
     mockSendSignInCodeEmail.mockResolvedValue({ sent: true });
-    const caller = await createCallerForUser(deletionUser.id);
+    const caller = await createCallerForRouter(testRouter, deletionUser.id);
     const restoreNodeEnv = jest.replaceProperty(process.env, 'NODE_ENV', 'production');
     try {
       const result = await caller.user.requestAccountDeletionChallenge();
@@ -1596,7 +1602,7 @@ describe('user router - account deletion', () => {
   });
 
   it('wrong code does not delete the account', async () => {
-    const caller = await createCallerForUser(deletionUser.id);
+    const caller = await createCallerForRouter(testRouter, deletionUser.id);
     const { challengeId, devCode } = await caller.user.requestAccountDeletionChallenge();
     const wrongCode = devCode === '000000' ? '111111' : '000000';
 
@@ -1608,7 +1614,7 @@ describe('user router - account deletion', () => {
   });
 
   it('no input keeps the legacy request flow: emails only, no removal', async () => {
-    const caller = await createCallerForUser(deletionUser.id);
+    const caller = await createCallerForRouter(testRouter, deletionUser.id);
 
     const result = await caller.user.requestAccountDeletion();
 
@@ -1628,7 +1634,7 @@ describe('user router - account deletion', () => {
   });
 
   it('valid code calls performGdprRemoval once', async () => {
-    const caller = await createCallerForUser(deletionUser.id);
+    const caller = await createCallerForRouter(testRouter, deletionUser.id);
     const { challengeId, devCode } = await caller.user.requestAccountDeletionChallenge();
 
     const result = await caller.user.requestAccountDeletion({
@@ -1650,7 +1656,7 @@ describe('user router - account deletion', () => {
 
   it('keeps the code usable when performGdprRemoval fails, so a retry succeeds', async () => {
     mockPerformGdprRemoval.mockRejectedValueOnce(new Error('kiloclaw destroy failed'));
-    const caller = await createCallerForUser(deletionUser.id);
+    const caller = await createCallerForRouter(testRouter, deletionUser.id);
     const { challengeId, devCode } = await caller.user.requestAccountDeletionChallenge();
 
     await expect(
@@ -1678,7 +1684,7 @@ describe('user router - account deletion', () => {
   });
 
   it('rejects a replay of the code after a successful deletion', async () => {
-    const caller = await createCallerForUser(deletionUser.id);
+    const caller = await createCallerForRouter(testRouter, deletionUser.id);
     const { challengeId, devCode } = await caller.user.requestAccountDeletionChallenge();
 
     await caller.user.requestAccountDeletion({ challengeId, code: devCode as string });
@@ -1691,7 +1697,7 @@ describe('user router - account deletion', () => {
   });
 
   it('rejects an expired code without deleting', async () => {
-    const caller = await createCallerForUser(deletionUser.id);
+    const caller = await createCallerForRouter(testRouter, deletionUser.id);
     const { challengeId, devCode } = await caller.user.requestAccountDeletionChallenge();
 
     await db
@@ -1712,7 +1718,7 @@ describe('user router - account deletion', () => {
   });
 
   it('wrong code increments attempts and does not delete', async () => {
-    const caller = await createCallerForUser(deletionUser.id);
+    const caller = await createCallerForRouter(testRouter, deletionUser.id);
     const { challengeId, devCode } = await caller.user.requestAccountDeletionChallenge();
     const wrongCode = devCode === '000000' ? '111111' : '000000';
 
@@ -1730,7 +1736,7 @@ describe('user router - account deletion', () => {
   });
 
   it('maps too_many_attempts to TOO_MANY_REQUESTS', async () => {
-    const caller = await createCallerForUser(deletionUser.id);
+    const caller = await createCallerForRouter(testRouter, deletionUser.id);
     const { challengeId, devCode } = await caller.user.requestAccountDeletionChallenge();
 
     await db
@@ -1746,7 +1752,7 @@ describe('user router - account deletion', () => {
   });
 
   it('production provider_not_configured does not stamp and throws INTERNAL_SERVER_ERROR', async () => {
-    const caller = await createCallerForUser(deletionUser.id);
+    const caller = await createCallerForRouter(testRouter, deletionUser.id);
     const restoreNodeEnv = jest.replaceProperty(process.env, 'NODE_ENV', 'production');
     try {
       await expect(caller.user.requestAccountDeletionChallenge()).rejects.toMatchObject({
@@ -1767,7 +1773,7 @@ describe('user router - account deletion', () => {
     mockAssertUserCanBeSoftDeleted.mockRejectedValue(
       new SoftDeletePreconditionError('active subscription')
     );
-    const caller = await createCallerForUser(deletionUser.id);
+    const caller = await createCallerForRouter(testRouter, deletionUser.id);
     const { challengeId, devCode } = await caller.user.requestAccountDeletionChallenge();
 
     await expect(
@@ -1778,7 +1784,7 @@ describe('user router - account deletion', () => {
   });
 
   it('rejects codes issued for unrelated purposes while tolerating in-flight sign_in_code during expand', async () => {
-    const caller = await createCallerForUser(deletionUser.id);
+    const caller = await createCallerForRouter(testRouter, deletionUser.id);
     const linkCode = await createSignInCode(deletionUser.google_user_email, {
       purpose: 'account_link',
     });
@@ -1892,19 +1898,19 @@ describe('user router - hasGatewayUsage', () => {
   });
 
   it('reports no usage for a fresh user', async () => {
-    const caller = await createCallerForUser(freshUser.id);
+    const caller = await createCallerForRouter(testRouter, freshUser.id);
 
     await expect(caller.user.hasGatewayUsage()).resolves.toEqual({ hasUsage: false });
   });
 
   it('reports usage after a personal gateway row', async () => {
-    const caller = await createCallerForUser(usedUser.id);
+    const caller = await createCallerForRouter(testRouter, usedUser.id);
 
     await expect(caller.user.hasGatewayUsage()).resolves.toEqual({ hasUsage: true });
   });
 
   it('reports usage for an org-scoped row', async () => {
-    const caller = await createCallerForUser(orgUser.id);
+    const caller = await createCallerForRouter(testRouter, orgUser.id);
 
     await expect(caller.user.hasGatewayUsage()).resolves.toEqual({ hasUsage: true });
   });
@@ -1915,7 +1921,7 @@ describe('user router - hasGatewayUsage', () => {
     });
 
     try {
-      const caller = await createCallerForUser(isolatedUser.id);
+      const caller = await createCallerForRouter(testRouter, isolatedUser.id);
 
       await expect(caller.user.hasGatewayUsage()).resolves.toEqual({ hasUsage: false });
     } finally {
@@ -1959,7 +1965,7 @@ describe('user router - passkeys', () => {
 
   it('lists the caller passkeys without the public key or the credential id', async () => {
     const row = await insertPasskey(owner.id, 'Work laptop');
-    const caller = await createSessionCallerForUser(owner.id);
+    const caller = await createSessionCallerForRouter(testRouter, owner.id);
 
     const result = await caller.user.getPasskeys();
 
@@ -2016,7 +2022,7 @@ describe('user router - passkeys', () => {
         ...row,
       });
     }
-    const caller = await createSessionCallerForUser(owner.id);
+    const caller = await createSessionCallerForRouter(testRouter, owner.id);
 
     const result = await caller.user.getPasskeys();
 
@@ -2036,7 +2042,7 @@ describe('user router - passkeys', () => {
   it('lists only the caller passkeys', async () => {
     await insertPasskey(owner.id, 'Owner passkey');
     await insertPasskey(other.id, 'Other passkey');
-    const caller = await createSessionCallerForUser(owner.id);
+    const caller = await createSessionCallerForRouter(testRouter, owner.id);
 
     const result = await caller.user.getPasskeys();
 
@@ -2045,7 +2051,7 @@ describe('user router - passkeys', () => {
 
   it('renames an owned passkey', async () => {
     const row = await insertPasskey(owner.id, 'Work laptop');
-    const caller = await createSessionCallerForUser(owner.id);
+    const caller = await createSessionCallerForRouter(testRouter, owner.id);
 
     const result = await caller.user.renamePasskey({ id: row.id, name: 'Home desktop' });
 
@@ -2059,7 +2065,7 @@ describe('user router - passkeys', () => {
 
   it('refuses to rename another user passkey', async () => {
     const row = await insertPasskey(other.id, 'Other passkey');
-    const caller = await createSessionCallerForUser(owner.id);
+    const caller = await createSessionCallerForRouter(testRouter, owner.id);
 
     await expect(caller.user.renamePasskey({ id: row.id, name: 'Hijacked' })).rejects.toMatchObject(
       { code: 'NOT_FOUND' }
@@ -2074,7 +2080,7 @@ describe('user router - passkeys', () => {
 
   it('deletes an owned passkey', async () => {
     const row = await insertPasskey(owner.id, 'Work laptop');
-    const caller = await createSessionCallerForUser(owner.id);
+    const caller = await createSessionCallerForRouter(testRouter, owner.id);
 
     const result = await caller.user.deletePasskey({ id: row!.id });
 
@@ -2095,7 +2101,9 @@ describe('user router - passkeys', () => {
 
   it('renames an owned passkey from a UTS browser session', async () => {
     const row = await insertPasskey(owner.id, 'Work laptop');
-    const caller = await createSessionCallerForUser(owner.id, { browserSessionFamily: 'uts' });
+    const caller = await createSessionCallerForRouter(testRouter, owner.id, {
+      browserSessionFamily: 'uts',
+    });
 
     await expect(caller.user.renamePasskey({ id: row.id, name: 'Home desktop' })).resolves.toEqual({
       success: true,
@@ -2109,7 +2117,9 @@ describe('user router - passkeys', () => {
 
   it('deletes an owned passkey from a UTS browser session', async () => {
     const row = await insertPasskey(owner.id, 'Work laptop');
-    const caller = await createSessionCallerForUser(owner.id, { browserSessionFamily: 'uts' });
+    const caller = await createSessionCallerForRouter(testRouter, owner.id, {
+      browserSessionFamily: 'uts',
+    });
 
     await expect(caller.user.deletePasskey({ id: row.id })).resolves.toEqual({ success: true });
     const stored = await db
@@ -2121,7 +2131,7 @@ describe('user router - passkeys', () => {
 
   it('refuses to delete another user passkey and leaves it in place', async () => {
     const row = await insertPasskey(other.id, 'Other passkey');
-    const caller = await createSessionCallerForUser(owner.id);
+    const caller = await createSessionCallerForRouter(testRouter, owner.id);
 
     await expect(caller.user.deletePasskey({ id: row.id })).rejects.toMatchObject({
       code: 'NOT_FOUND',
@@ -2136,7 +2146,7 @@ describe('user router - passkeys', () => {
   });
 
   it('refuses an unknown passkey id', async () => {
-    const caller = await createSessionCallerForUser(owner.id);
+    const caller = await createSessionCallerForRouter(testRouter, owner.id);
 
     await expect(
       caller.user.deletePasskey({ id: '11111111-1111-4111-8111-111111111111' })
@@ -2145,7 +2155,7 @@ describe('user router - passkeys', () => {
 
   it('refuses an empty passkey name', async () => {
     const row = await insertPasskey(owner.id, 'Work laptop');
-    const caller = await createSessionCallerForUser(owner.id);
+    const caller = await createSessionCallerForRouter(testRouter, owner.id);
 
     await expect(caller.user.renamePasskey({ id: row.id, name: '   ' })).rejects.toThrow();
 
@@ -2159,17 +2169,13 @@ describe('user router - passkeys', () => {
   it.each([
     [
       'rename',
-      (caller: Awaited<ReturnType<typeof createSessionCallerForUser>>, id: string) =>
+      (caller: UserRouterTestCaller, id: string) =>
         caller.user.renamePasskey({ id, name: 'Bearer rename' }),
     ],
-    [
-      'delete',
-      (caller: Awaited<ReturnType<typeof createSessionCallerForUser>>, id: string) =>
-        caller.user.deletePasskey({ id }),
-    ],
+    ['delete', (caller: UserRouterTestCaller, id: string) => caller.user.deletePasskey({ id })],
   ])('refuses %s through an API key bearer', async (_label, invoke) => {
     const row = await insertPasskey(owner.id, 'Work laptop');
-    const bearerCaller = await createBearerCallerForUser(owner.id);
+    const bearerCaller = await createBearerCallerForRouter(testRouter, owner.id);
 
     await expect(invoke(bearerCaller, row.id)).rejects.toMatchObject({
       code: 'FORBIDDEN',
@@ -2215,18 +2221,14 @@ describe('user router - passkeys', () => {
   it.each([
     [
       'rename',
-      (caller: Awaited<ReturnType<typeof createNativeCallerForUser>>, id: string) =>
+      (caller: UserRouterTestCaller, id: string) =>
         caller.user.renamePasskey({ id, name: 'Native rename' }),
     ],
-    [
-      'delete',
-      (caller: Awaited<ReturnType<typeof createNativeCallerForUser>>, id: string) =>
-        caller.user.deletePasskey({ id }),
-    ],
+    ['delete', (caller: UserRouterTestCaller, id: string) => caller.user.deletePasskey({ id })],
   ])('requires a management grant to %s from a native session', async (_label, invoke) => {
     const row = await insertPasskey(owner.id, 'Work laptop');
     const deviceSessionId = await insertNativeSession(owner.id);
-    const caller = await createNativeCallerForUser(owner.id, deviceSessionId);
+    const caller = await createNativeCallerForRouter(testRouter, owner.id, deviceSessionId);
 
     await expect(invoke(caller, row.id)).rejects.toMatchObject({
       code: 'FORBIDDEN',
@@ -2243,7 +2245,7 @@ describe('user router - passkeys', () => {
   it('renames with a rename grant and spends it', async () => {
     const row = await insertPasskey(owner.id, 'Work laptop');
     const deviceSessionId = await insertNativeSession(owner.id);
-    const caller = await createNativeCallerForUser(owner.id, deviceSessionId);
+    const caller = await createNativeCallerForRouter(testRouter, owner.id, deviceSessionId);
     const grant = await mintGrant(deviceSessionId, 'rename');
 
     await expect(
@@ -2277,7 +2279,7 @@ describe('user router - passkeys', () => {
   it('spends a rename grant exactly once when two renames race', async () => {
     const row = await insertPasskey(owner.id, 'Work laptop');
     const deviceSessionId = await insertNativeSession(owner.id);
-    const caller = await createNativeCallerForUser(owner.id, deviceSessionId);
+    const caller = await createNativeCallerForRouter(testRouter, owner.id, deviceSessionId);
     const grant = await mintGrant(deviceSessionId, 'rename');
 
     const outcomes = await Promise.allSettled([
@@ -2304,7 +2306,7 @@ describe('user router - passkeys', () => {
   it('renames through the session the app signed in with the browser', async () => {
     const row = await insertPasskey(owner.id, 'Work laptop');
     const deviceSessionId = await insertNativeSession(owner.id, { browserSignIn: true });
-    const caller = await createNativeCallerForUser(owner.id, deviceSessionId);
+    const caller = await createNativeCallerForRouter(testRouter, owner.id, deviceSessionId);
     const grant = await mintGrant(deviceSessionId, 'rename');
 
     await expect(
@@ -2325,7 +2327,7 @@ describe('user router - passkeys', () => {
   it('does not let a rename grant authorize a removal', async () => {
     const row = await insertPasskey(owner.id, 'Work laptop');
     const deviceSessionId = await insertNativeSession(owner.id);
-    const caller = await createNativeCallerForUser(owner.id, deviceSessionId);
+    const caller = await createNativeCallerForRouter(testRouter, owner.id, deviceSessionId);
     const grant = await mintGrant(deviceSessionId, 'rename');
 
     await expect(
@@ -2345,7 +2347,7 @@ describe('user router - passkeys', () => {
   it('removes the only passkey with a removal grant', async () => {
     const row = await insertPasskey(owner.id, 'Only passkey');
     const deviceSessionId = await insertNativeSession(owner.id);
-    const caller = await createNativeCallerForUser(owner.id, deviceSessionId);
+    const caller = await createNativeCallerForRouter(testRouter, owner.id, deviceSessionId);
     const grant = await mintGrant(deviceSessionId, 'remove');
 
     await expect(
@@ -2363,12 +2365,11 @@ describe('user router - passkeys', () => {
     const env = jest.replaceProperty(process, 'env', {
       ...process.env,
       UTS_BROWSER_SESSIONS: 'on',
-      UTS_WEB_AUTHORITY_HOLD: 'on',
     });
     try {
       const row = await insertPasskey(owner.id, 'Native removal');
       const deviceSessionId = await insertNativeSession(owner.id);
-      const caller = await createNativeCallerForUser(owner.id, deviceSessionId);
+      const caller = await createNativeCallerForRouter(testRouter, owner.id, deviceSessionId);
       const grant = await mintGrant(deviceSessionId, 'remove');
 
       await expect(
@@ -2406,7 +2407,7 @@ describe('user router - passkeys', () => {
     const mintingSession = await insertNativeSession(owner.id);
     const otherSession = await insertNativeSession(owner.id);
     const grant = await mintGrant(mintingSession, 'remove');
-    const caller = await createNativeCallerForUser(owner.id, otherSession);
+    const caller = await createNativeCallerForRouter(testRouter, owner.id, otherSession);
 
     await expect(
       caller.user.deletePasskey({ id: row.id, managementAuthorization: grant })
@@ -2421,7 +2422,7 @@ describe('user router - passkeys', () => {
     const ownerSession = await insertNativeSession(owner.id);
     const otherSession = await insertNativeSession(other.id);
     const grant = await mintGrant(ownerSession, 'remove', owner.id);
-    const caller = await createNativeCallerForUser(other.id, otherSession);
+    const caller = await createNativeCallerForRouter(testRouter, other.id, otherSession);
 
     await expect(
       caller.user.deletePasskey({ id: row.id, managementAuthorization: grant })
@@ -2441,7 +2442,7 @@ describe('user router - passkeys', () => {
     const row = await insertPasskey(owner.id, 'Work laptop');
     const deviceSessionId = await insertNativeSession(owner.id);
     const grant = await mintGrant(deviceSessionId, 'remove');
-    const caller = await createNativeCallerForUser(owner.id, deviceSessionId);
+    const caller = await createNativeCallerForRouter(testRouter, owner.id, deviceSessionId);
     await db
       .update(device_sessions)
       .set({ revoked_at: new Date().toISOString() })
@@ -2465,7 +2466,7 @@ describe('user router - passkeys', () => {
     const admin = await insertTestUser({ is_admin: true });
     const row = await insertPasskey(admin.id, 'Admin MFA key');
     const deviceSessionId = await insertNativeSession(admin.id);
-    const caller = await createNativeCallerForUser(admin.id, deviceSessionId);
+    const caller = await createNativeCallerForRouter(testRouter, admin.id, deviceSessionId);
 
     await expect(caller.user.deletePasskey({ id: row.id })).rejects.toMatchObject({
       code: 'FORBIDDEN',
@@ -2492,7 +2493,7 @@ describe('user router - passkeys', () => {
       verified_at: new Date().toISOString(),
       expires_at: new Date(Date.now() + 15 * 60_000).toISOString(),
     });
-    const caller = await createSessionCallerForUser(owner.id);
+    const caller = await createSessionCallerForRouter(testRouter, owner.id);
 
     await caller.user.deletePasskey({ id: row!.id });
 
@@ -2537,7 +2538,7 @@ describe('user router - self-cleanup procedures', () => {
 describe('user router - auto-top-up payment method cache', () => {
   it('invalidates cached payment method info when removing the payment method', async () => {
     const user = await insertTestUser();
-    const caller = await createCallerForUser(user.id);
+    const caller = await createCallerForRouter(testRouter, user.id);
     const paymentMethodId = `pm_user_remove_${Math.random()}`;
     const client = await getStripeClient();
     const retrieveSpy = jest.spyOn(client.paymentMethods, 'retrieve').mockResolvedValue({
@@ -2705,7 +2706,7 @@ describe('user router - credit blocks', () => {
         ),
       ]);
 
-      const caller = await createCallerForUser(user.id);
+      const caller = await createCallerForRouter(testRouter, user.id);
       const queries: string[] = [];
       const original = Client.prototype.query as unknown as (
         this: InstanceType<typeof Client>,
@@ -2939,7 +2940,7 @@ describe('user router - self-serve avatars', () => {
     const user = await insertTestUser({
       google_user_image_url: 'https://lh3.googleusercontent.com/initial-avatar',
     });
-    const caller = await createCallerForUser(user.id);
+    const caller = await createCallerForRouter(testRouter, user.id);
 
     const first = await caller.user.uploadAvatar({ data_base64: makeValidAvatarPngBase64(64, 64) });
     const firstId = extractManagedAvatarId(first.image_url);
@@ -2964,7 +2965,8 @@ describe('user router - self-serve avatars', () => {
       .where(eq(user_avatars.user_id, user.id));
     expect(rowsAfterSecond).toEqual([{ id: secondId }]);
 
-    await caller.user.removeAvatar();
+    const removed = await caller.user.removeAvatar();
+    expect(removed).toEqual({ success: true, image_url: null });
 
     const rowsAfterRemove = await db
       .select({ id: user_avatars.id })
@@ -2985,7 +2987,7 @@ describe('user router - self-serve avatars', () => {
 
   it('rejects invalid payloads with BAD_REQUEST and rate-limited uploads with TOO_MANY_REQUESTS', async () => {
     const user = await insertTestUser();
-    const caller = await createCallerForUser(user.id);
+    const caller = await createCallerForRouter(testRouter, user.id);
 
     await expect(
       caller.user.uploadAvatar({ data_base64: Buffer.from('<svg/>').toString('base64') })
@@ -2999,7 +3001,7 @@ describe('user router - self-serve avatars', () => {
 
   it('rejects uploadAvatar and removeAvatar for blocked accounts with FORBIDDEN', async () => {
     const user = await insertTestUser();
-    const caller = await createCallerForUser(user.id);
+    const caller = await createCallerForRouter(testRouter, user.id);
 
     await db
       .update(kilocode_users)
@@ -3027,7 +3029,7 @@ describe('user.toggleAutoTopUp attempt lock preservation', () => {
     });
 
     try {
-      const caller = await createCallerForUser(user.id);
+      const caller = await createCallerForRouter(testRouter, user.id);
       const result = await caller.user.toggleAutoTopUp({ currentEnabled: false });
       expect(result).toEqual({ enabled: true });
 
@@ -3064,7 +3066,7 @@ describe('user.toggleAutoTopUp attempt lock preservation', () => {
     });
 
     try {
-      const caller = await createCallerForUser(user.id);
+      const caller = await createCallerForRouter(testRouter, user.id);
       const result = await caller.user.toggleAutoTopUp({ currentEnabled: false });
       expect(result).toEqual({ enabled: true });
 
@@ -3104,7 +3106,7 @@ describe('user.changeAutoTopUpPaymentMethod amount validation', () => {
   it.each([2000, 5000, 10000] as const)(
     'creates checkout with valid amountCents %i',
     async amountCents => {
-      const caller = await createCallerForUser(autoTopUpUser.id);
+      const caller = await createCallerForRouter(testRouter, autoTopUpUser.id);
       const result = await caller.user.changeAutoTopUpPaymentMethod({ amountCents });
 
       expect(result).toEqual({ redirectUrl: 'https://checkout.stripe.com/test-session' });
@@ -3125,7 +3127,7 @@ describe('user.changeAutoTopUpPaymentMethod amount validation', () => {
   );
 
   it('uses the default amount when input is omitted', async () => {
-    const caller = await createCallerForUser(autoTopUpUser.id);
+    const caller = await createCallerForRouter(testRouter, autoTopUpUser.id);
     const result = await caller.user.changeAutoTopUpPaymentMethod(undefined);
 
     expect(result).toEqual({ redirectUrl: 'https://checkout.stripe.com/test-session' });
@@ -3140,7 +3142,7 @@ describe('user.changeAutoTopUpPaymentMethod amount validation', () => {
   });
 
   it('uses the default amount when amountCents is omitted from input', async () => {
-    const caller = await createCallerForUser(autoTopUpUser.id);
+    const caller = await createCallerForRouter(testRouter, autoTopUpUser.id);
     const result = await caller.user.changeAutoTopUpPaymentMethod({});
 
     expect(result).toEqual({ redirectUrl: 'https://checkout.stripe.com/test-session' });
@@ -3157,7 +3159,7 @@ describe('user.changeAutoTopUpPaymentMethod amount validation', () => {
   it.each([0, -5000, 1500, 5000.5, 99999999])(
     'rejects invalid amountCents %p before charge checks or checkout',
     async amountCents => {
-      const caller = await createCallerForUser(autoTopUpUser.id);
+      const caller = await createCallerForRouter(testRouter, autoTopUpUser.id);
       await expect(
         caller.user.changeAutoTopUpPaymentMethod({
           // @ts-expect-error testing runtime validation with an invalid amountCents value

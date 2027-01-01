@@ -1,13 +1,15 @@
+import { BLANK_LINE_END_SOURCE } from './markdown-html-block-syntax';
 import { type HtmlElement, type HtmlNode, type MaskRange } from './markdown-html-scan';
 
 // Sets, not object literals: tag names come from the message, and a name like
 // `constructor` must not find an inherited member.
-const VOID_TAGS: ReadonlySet<string> = new Set([
+export const VOID_TAGS: ReadonlySet<string> = new Set([
   'area',
   'base',
   'br',
   'col',
   'embed',
+  'frame',
   'hr',
   'img',
   'input',
@@ -113,7 +115,7 @@ const OPEN_TAG =
   /<([a-zA-Z][a-zA-Z0-9-]*)((?:\s+[a-zA-Z_:][-a-zA-Z0-9_:.]*(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+))?)*)\s*(\/?)>/y;
 const CLOSE_TAG = /<\/([a-zA-Z][a-zA-Z0-9-]*)\s*>/y;
 const ATTRIBUTE = /([a-zA-Z_:][-a-zA-Z0-9_:.]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
-const BLANK_LINE_AFTER_NEWLINE = /[ \t]*(?:\n|$)/y;
+const BLANK_LINE_AFTER_NEWLINE = new RegExp(BLANK_LINE_END_SOURCE, 'y');
 
 /**
  * Returns the offset of a tag still streaming in at the end of
@@ -286,9 +288,6 @@ export function parseMarkdownHtml(value: string, masks: readonly MaskRange[]): H
       return end;
     }
     stack.push(element);
-    if (!RAW_TEXT_TAGS.has(name)) {
-      return end;
-    }
     const rawClose = RAW_TEXT_CLOSE.get(name);
     if (!rawClose) {
       return end;

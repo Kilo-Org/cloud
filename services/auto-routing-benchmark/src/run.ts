@@ -487,9 +487,20 @@ export async function sweepStaleRuns(env: Env, ctx?: SecretsExecutionContext): P
   const db = env.BENCH_DB;
   const olderThanIso = settledPendingRecoveryCutoffIso(Date.now());
   // Capture ids before the bulk status flip so profile claims can be settled.
-  const stale = await listStaleRunningDeciderRuns(db, olderThanIso).catch(
-    () => [] as Array<{ id: string; purpose: BenchmarkRunPurpose }>
-  );
+  // A failed read must not look like an empty sweep: leaving the runs untouched
+  // lets a later recovery attempt salvage them instead of bulk-failing them.
+  let stale: Array<{ id: string; purpose: BenchmarkRunPurpose }>;
+  try {
+    stale = await listStaleRunningDeciderRuns(db, olderThanIso);
+  } catch (error) {
+    console.warn(
+      JSON.stringify({
+        event: 'benchmark_stale_runs_read_error',
+        ...formatError(error),
+      })
+    );
+    throw error;
+  }
   for (const run of stale) {
     // Salvage before the bulk flip — markRunCompleted guards on status='running'.
     await salvageTimedOutDeciderRun(env, run.id, ctx).catch(error => {
@@ -518,7 +529,15 @@ export async function sweepStaleRuns(env: Env, ctx?: SecretsExecutionContext): P
     await markProfilesFailedForRun(db, run.id, {
       failureClass: 'run_timed_out',
       reason: 'timed out',
-    }).catch(() => {});
+    }).catch(error => {
+      console.warn(
+        JSON.stringify({
+          event: 'benchmark_profile_fail_transition_error',
+          runId: run.id,
+          ...formatError(error),
+        })
+      );
+    });
   }
   return stale.map(run => run.id);
 }

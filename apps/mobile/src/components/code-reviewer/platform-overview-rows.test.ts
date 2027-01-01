@@ -19,6 +19,7 @@ vi.mock('@/components/ui/icons', () => ({
   FileSliders: 'FileSliders',
   FolderGit2: 'FolderGit2',
   Gauge: 'Gauge',
+  GitBranch: 'GitBranch',
   MessageSquareText: 'MessageSquareText',
   ScrollText: 'ScrollText',
   ShieldCheck: 'ShieldCheck',
@@ -37,6 +38,7 @@ function makeConfig(over: Partial<ReviewConfigData> = {}): ReviewConfigData {
     gateThreshold: 'off',
     repositorySelectionMode: 'all',
     selectedRepositoryIds: [],
+    excludedBaseBranches: [],
     ...over,
   } satisfies Partial<ReviewConfigData>;
   return base as ReviewConfigData;
@@ -55,6 +57,42 @@ function focusSubtitle(config: ReviewConfigData): string {
   }
   return focusRow.subtitle;
 }
+
+describe('buildOverviewRows excluded branches row', () => {
+  function excludedBranchesRow(config: ReviewConfigData) {
+    const row = buildOverviewRows({
+      data: config,
+      capabilities,
+      models: [],
+      modelsLoading: false,
+      onOpenModelPicker: () => undefined,
+    }).find(candidate => candidate.field === 'excluded-branches');
+    if (!row) {
+      throw new Error('excluded-branches row not found');
+    }
+    return row;
+  }
+
+  it('shows the not-set subtitle when no branches are skipped', () => {
+    expect(excludedBranchesRow(makeConfig({ excludedBaseBranches: [] })).subtitle).toBe('Not set');
+  });
+
+  it('shows the localized branch count when branches are skipped', () => {
+    expect(
+      excludedBranchesRow(makeConfig({ excludedBaseBranches: ['release', 'production'] })).subtitle
+    ).toBe('2 branches');
+  });
+
+  it('uses singular copy for one skipped branch', () => {
+    expect(excludedBranchesRow(makeConfig({ excludedBaseBranches: ['release'] })).subtitle).toBe(
+      '1 branch'
+    );
+  });
+
+  it('names the screen with its own title', () => {
+    expect(excludedBranchesRow(makeConfig()).title).toBe('Skipped base branches');
+  });
+});
 
 describe('buildOverviewRows model label', () => {
   afterEach(async () => {

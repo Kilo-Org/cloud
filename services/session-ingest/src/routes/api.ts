@@ -75,6 +75,7 @@ import {
   type SessionEventExecutionContext,
 } from '../session-events';
 import { handleDirectIngestRequest } from '../ingest/direct-ingest';
+import { parseTraceContext } from '../trace';
 import { isPersonalDiffSession, resolveAccessibleKiloSession } from '../services/session-access';
 import {
   checkLegacyOrganizationSso,
@@ -98,7 +99,10 @@ import {
   signSessionShareToken,
 } from '../services/session-share-token';
 import {
+  ACTIVE_SESSIONS_ROUTE,
   CLI_WEBSOCKET_ROUTE,
+  INSTANCES_ACTIVE_ROUTE,
+  SCOPED_ACTIVE_SESSIONS_ROUTE,
   SESSION_RENAME_NOTIFY_ROUTE,
   WEB_SUBSCRIPTION_TICKET_ROUTE,
   WEB_TICKET_ROUTE,
@@ -1638,6 +1642,7 @@ api.post('/session/:sessionId/ingest', async c => {
   if (ssoRefusal) return ssoRefusal;
 
   const ingestVersion = ingestVersionSchema.parse(c.req.query('v') ?? 0);
+  const traceContext = parseTraceContext(c.req.raw.headers);
 
   const result = await handleDirectIngestRequest({
     env: c.env,
@@ -1650,6 +1655,7 @@ api.post('/session/:sessionId/ingest', async c => {
     ingestRequestId,
     ...(expectedOrganizationId !== undefined && { expectedOrganizationId }),
     executionContext: getOptionalExecutionContext(c),
+    ...(traceContext !== undefined && { traceContext }),
   });
 
   return c.json(result.body, result.status, result.headers);
@@ -2994,7 +3000,7 @@ api.post('/session/:sessionId/title', bodyLimit({ maxSize: 1024 }), async c => {
   return c.json({ title: session.title ?? bodyParse.data.title, applied: true }, 200);
 });
 
-api.get('/sessions/active', async c => {
+api.get(ACTIVE_SESSIONS_ROUTE, async c => {
   const kiloUserId = c.get('user_id');
   const stub = getUserConnectionDO(c.env, { kiloUserId });
   const sessionId = c.req.query('sessionId');
@@ -3013,7 +3019,7 @@ api.get('/sessions/active', async c => {
  * account-wide `/api/sessions/active` arm is never consulted after this route
  * is selected, so a scoped selection cannot silently widen to the account.
  */
-api.get('/sessions/active/scoped', async c => {
+api.get(SCOPED_ACTIVE_SESSIONS_ROUTE, async c => {
   if (c.get('userBearer') !== 'uts') {
     return c.json({ success: false, error: 'Scoped roster requires a UTS bearer' }, 403, {
       'cache-control': 'no-store',
@@ -3038,7 +3044,7 @@ api.get('/sessions/active/scoped', async c => {
   }
 });
 
-api.get('/instances/active', async c => {
+api.get(INSTANCES_ACTIVE_ROUTE, async c => {
   const kiloUserId = c.get('user_id');
   const stub = getUserConnectionDO(c.env, { kiloUserId });
   const { instances } = await stub.getConnectedInstances();

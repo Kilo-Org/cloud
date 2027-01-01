@@ -142,17 +142,15 @@ describe('pending-link response schemas', () => {
   it('keeps provider optional on verify responses', () => {
     expect(
       PendingLinkVerifyResponseSchema.parse({
-        token: 'token-1',
         callbackUrl: '/users/after-sign-in',
       })
-    ).toEqual({ token: 'token-1', callbackUrl: '/users/after-sign-in' });
+    ).toEqual({ callbackUrl: '/users/after-sign-in' });
     expect(
       PendingLinkVerifyResponseSchema.parse({
-        token: 'token-1',
         callbackUrl: '/users/after-sign-in',
         provider: 'github',
       })
-    ).toEqual({ token: 'token-1', callbackUrl: '/users/after-sign-in', provider: 'github' });
+    ).toEqual({ callbackUrl: '/users/after-sign-in', provider: 'github' });
   });
 
   it('accepts error responses with optional message and attemptsLeft', () => {

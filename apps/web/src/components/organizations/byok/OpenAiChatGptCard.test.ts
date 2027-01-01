@@ -5,8 +5,6 @@ jest.mock('next/navigation', () => ({
   useSearchParams: () => new URLSearchParams(),
 }));
 
-jest.mock('next-auth/react', () => ({ signIn: jest.fn() }));
-
 // The dialog primitives are stubbed so the usage-limit content renders as
 // plain markup: Radix portals its content, which no server renderer emits.
 jest.mock('@/components/ui/dialog', () => ({
@@ -531,15 +529,13 @@ describe('startOpenAiChatGptConnect', () => {
 
   async function loadConnect() {
     const connect = await import('@/lib/auth/openai/connect');
-    const nextAuth = await import('next-auth/react');
     return {
       startOpenAiChatGptConnect: connect.startOpenAiChatGptConnect,
-      signIn: jest.mocked(nextAuth.signIn),
     };
   }
 
   it('navigates to the redirect URL returned by the linking session without a second request', async () => {
-    const { startOpenAiChatGptConnect, signIn } = await loadConnect();
+    const { startOpenAiChatGptConnect } = await loadConnect();
     const createLinkingSession = jest.fn(async () => ({
       success: true,
       redirectUrl: AUTHORIZE_URL,
@@ -550,7 +546,6 @@ describe('startOpenAiChatGptConnect', () => {
     expect(createLinkingSession).toHaveBeenCalledTimes(1);
     expect(mockFetch).not.toHaveBeenCalled();
     expect(mockAssign).toHaveBeenCalledWith(AUTHORIZE_URL);
-    expect(signIn).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -601,7 +596,7 @@ describe('startOpenAiChatGptConnect', () => {
   );
 
   it('does not start the OpenAI authorization when the linking session fails', async () => {
-    const { startOpenAiChatGptConnect, signIn } = await loadConnect();
+    const { startOpenAiChatGptConnect } = await loadConnect();
     const createLinkingSession = jest.fn(async () => {
       throw new Error('linking session failed');
     });
@@ -611,7 +606,6 @@ describe('startOpenAiChatGptConnect', () => {
     );
     expect(mockFetch).not.toHaveBeenCalled();
     expect(mockAssign).not.toHaveBeenCalled();
-    expect(signIn).not.toHaveBeenCalled();
   });
 });
 

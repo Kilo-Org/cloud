@@ -55,6 +55,7 @@ import { errorExceptInTest, logExceptInTest } from '@kilocode/web-shared/lib/uti
 import { invalidateOrganizationEntitlementCache } from '@kilocode/web-shared/lib/organizations/organization-entitlement-cache';
 import { invalidateOrganizationSsoPolicyCache } from '@kilocode/web-shared/lib/organizations/organization-sso-policy-cache';
 import { invalidateOpenAiChatGptConnectorCache } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/connector-cache';
+import { invalidateProfileRedirectPathCache } from '@kilocode/web-shared/lib/organizations/profile-redirect-path-cache';
 import { and, eq, inArray, isNotNull, isNull, ne, or, type SQL } from 'drizzle-orm';
 
 import type { Organization as WorkOsOrganization } from '@workos-inc/node';
@@ -2349,6 +2350,7 @@ export async function revokeAllDirectoryMemberships(
   const cleanUpAfterCommit = async (removed: readonly RemovedDirectoryMembership[]) => {
     if (removed.length === 0) return;
     invalidateOpenAiChatGptConnectorCache(user.id);
+    invalidateProfileRedirectPathCache(user.id);
     const limitCleanup = pLimit(REVOCATION_CLEANUP_CONCURRENCY);
     await Promise.all(
       removed.map(({ organizationId, destroyedInstances, revokedOrganizationIds: inheritedIds }) =>

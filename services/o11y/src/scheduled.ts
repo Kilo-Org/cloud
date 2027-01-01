@@ -13,11 +13,11 @@ export async function runScheduledJobs(
   const pagesProbePromise = probePagesHealth
     ? Promise.resolve()
         .then(probePagesHealth)
-        .catch(error => {
+        .catch(() => {
           console.error(
             JSON.stringify({
               event: 'pages_health_probe_error',
-              error: error instanceof Error ? error.message : String(error),
+              error: 'unexpected_failure',
             })
           );
         })

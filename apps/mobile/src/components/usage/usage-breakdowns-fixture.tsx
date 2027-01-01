@@ -8,6 +8,7 @@ import { SCREEN_BODY_CLASS } from '@/lib/layout';
 
 import { UsageBreakdownList } from './usage-breakdown-list';
 import { projectDisplayLabels } from './usage-project-labels';
+import { UsageSummarySkeleton, UsageSummaryTiles } from './usage-summary-tiles';
 
 const STATES = ['happy', 'loading', 'empty', 'error'] as const;
 type FixtureState = (typeof STATES)[number];
@@ -49,9 +50,20 @@ const PROJECT_ENTRIES: readonly FixtureEntry[] = [
 ];
 
 const USER_ENTRIES: readonly FixtureEntry[] = [
-  { key: 'user-fixture-1', label: 'Ada Lovelace', value: 3_500_000, percentage: 66 },
+  { key: 'user-fixture-1', label: 'ada@example.com', value: 3_500_000, percentage: 66 },
   { key: 'user-fixture-2', label: 'Grace Hopper', value: 1_800_000, percentage: 34 },
 ];
+
+const FIXTURE_SUMMARY = {
+  costMicrodollars: 5_300_000,
+  requestCount: 1842,
+  totalTokens: 1_240_000,
+  inputTokens: 980_000,
+  outputTokens: 260_000,
+  costPerRequest: 2877,
+  distinctUsers: 7,
+  distinctBots: 2,
+};
 
 const NO_ENTRIES: readonly FixtureEntry[] = [];
 
@@ -88,6 +100,8 @@ export function UsageBreakdownsFixture({ state }: Readonly<{ state?: string }>) 
         showsVerticalScrollIndicator={false}
       >
         <View className="gap-6">
+          {active === 'loading' && <UsageSummarySkeleton showActiveUsers />}
+          {active === 'happy' && <UsageSummaryTiles summary={FIXTURE_SUMMARY} showActiveUsers />}
           <UsageBreakdownList
             title={t('usage.topModels')}
             entries={fixtureEntries(active, MODEL_ENTRIES)}

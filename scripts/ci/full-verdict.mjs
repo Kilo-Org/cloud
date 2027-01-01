@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { appendFileSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { appendFileSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';
 import { isMainModule } from '../validate.mjs';
@@ -52,7 +52,7 @@ const KNOWN_FAMILIES = new Set([
 const STATE_RANK = { proven: 0, unproven: 1, missing: 2, inconclusive: 3, failed: 4 };
 export const FULL_SELECTION_STEP = 'Enforce full selection v1';
 const SETUP_STEP_RE =
-  /^(Set up job|Set up runner|Initialize containers|Fast warm checkout|Run useblacksmith\/checkout|Setup |Mount pnpm store|Install |Cache |Save |Populate |Restore |Compute |Plan |Create the identity-store|Create the manual|Build the SSH test server|Probe |Download |Resolve |Post |Stop containers|Complete )/;
+  /^(Set up job|Set up runner|Initialize containers|Fast warm checkout|Run useblacksmith\/checkout|Setup |Mount pnpm store|Install |Cache |Save |Populate |Restore |Compute |Plan |Create the identity-store|Create the manual|Prepare the session-sync|Clone the manual|Build the SSH test server|Probe |Download |Resolve |Post |Stop containers|Complete )/;
 
 const stepSchema = z.object({
   name: z.string().min(1),
@@ -144,7 +144,10 @@ const DEDICATED_STEPS = {
   'mobile-ssh-rust-integration': ['Run the integration suites'],
   'sts-db-lease-postgres': ['Run STS database-lease PostgreSQL tests'],
   'webhook-execution-callbacks': ['Test webhook callback settlement'],
-  'build-ai-gateway-secure-proxy': ['Build ai-gateway-secure-proxy'],
+  'build-ai-gateway-secure-proxy': [
+    'Check ai-gateway-secure-proxy Next config',
+    'Build ai-gateway-secure-proxy',
+  ],
   build: ['Build application'],
   'dependency-cycle-check': ['Dependency cycle check'],
   'build-ai-gateway': ['Check ai-gateway Vercel config', 'Build ai-gateway'],
@@ -212,6 +215,7 @@ function workspaceSteps(identity) {
     return ['Run auto-routing-benchmark vitest tests'];
   }
   if (name === 'kilo-chat') return ['Run kilo-chat tests'];
+  if (name === 'cloudflare-internal-read-proxy') return ['Run internal-read-proxy test shards'];
   if (name === 'cloudflare-session-sync') {
     return suite === 'scripts'
       ? ['Run session-sync script tests']
@@ -336,10 +340,6 @@ export function expectedJobs(
         recordShard: shardMatch[1],
         recordStep: 'Test',
       });
-    } else if (identity === 'prepare-harness-sdk') {
-      add('mobile', identity, identity, { kind: 'steps', steps: ['Upload the harness SDK build'] });
-    } else if (identity === 'prepare-trpc') {
-      add('mobile', identity, identity, { kind: 'steps', steps: ['Upload the tRPC declarations'] });
     } else {
       add('mobile', identity, identity, { kind: 'job' });
     }
@@ -1064,6 +1064,27 @@ const runSchema = z.object({
   conclusion: z.string().nullable().optional(),
 });
 
+const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+
+function assertRepo(repo) {
+  const segments = String(repo ?? '').split('/');
+  if (!REPO_RE.test(repo ?? '') || segments.some(segment => segment === '.' || segment === '..')) {
+    throw coded('invalid-arguments', 'repo must be owner/name');
+  }
+}
+
+function assertPositiveInteger(value, label) {
+  if (!/^[1-9]\d*$/.test(String(value ?? ''))) {
+    throw coded('invalid-arguments', `${label} must be a positive integer`);
+  }
+}
+
+function assertRunCoordinates(repo, runId, runAttempt) {
+  assertRepo(repo);
+  assertPositiveInteger(runId, 'run id');
+  assertPositiveInteger(runAttempt, 'run attempt');
+}
+
 async function fetchJson(url, { token, fetchImpl }) {
   const response = await fetchImpl(url, {
     headers: {
@@ -1086,6 +1107,7 @@ export async function fetchAttemptJobs({
   fetchImpl = fetch,
   maxPages = 50,
 }) {
+  assertRunCoordinates(repo, runId, runAttempt);
   const jobs = [];
   let total = null;
   for (let page = 1; page <= maxPages; page += 1) {
@@ -1104,6 +1126,7 @@ export async function fetchAttemptJobs({
 }
 
 export async function fetchRunAttempt({ repo, runId, runAttempt, token, fetchImpl = fetch }) {
+  assertRunCoordinates(repo, runId, runAttempt);
   const url = `${API_BASE}/repos/${repo}/actions/runs/${runId}/attempts/${runAttempt}`;
   const run = runSchema.parse(await fetchJson(url, { token, fetchImpl }));
   if (String(run.id) !== String(runId) || String(run.run_attempt) !== String(runAttempt)) {
@@ -1139,6 +1162,8 @@ export async function fetchJobLog({
   fetchImpl = fetch,
   maxBytes = MAX_JOB_LOG_BYTES,
 }) {
+  assertRepo(repo);
+  assertPositiveInteger(jobId, 'job id');
   const url = `${API_BASE}/repos/${repo}/actions/jobs/${jobId}/logs`;
   const first = await fetchImpl(url, {
     headers: {
@@ -1315,7 +1340,7 @@ export function assertCheckoutMatches({
 }
 
 export const FULL_VERDICT_CLI_USAGE = `Usage: node scripts/ci/full-verdict.mjs --run-id <id> --attempt <n> --tree <sha> --mode enforce --firewall-configured <true|false> --mobile-qualifier 'mobile-full' --extension-qualifier 'extension-full' [--ci-qualifier <name>] [--repo <owner/name>] [--summary-file <path>] [--verdict-file <path>]
-Offline replay: --mode replay --jobs-file <path> --run-file <path> --logs-dir <dir> [--script-commands-file <path>] [--trust-tree=true]
+Offline replay: --run-id <id> --tree <sha> --mode replay --jobs-file <path> --run-file <path> --logs-dir <dir> [--script-commands-file <path>] [--trust-tree=true]
 Environment: GH_TOKEN or GITHUB_TOKEN for live reads; in live enforce mode the repository, run, attempt and SHA must equal GITHUB_REPOSITORY, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT and GITHUB_SHA when set.
 Unknown flags are errors. --firewall-configured false requires exactly one skipped vercel-firewall-rules row.
 Prints one bounded full-verdict-v1 record and appends the job summary to GITHUB_STEP_SUMMARY.
@@ -1360,14 +1385,29 @@ function errorVerdict(error, mode) {
   return verdict;
 }
 
-function writeOutputs(verdict, args, env) {
+function writeSummaries(verdict, args, env) {
+  let failed = false;
   try {
     if (args['summary-file']) writeFileSync(args['summary-file'], formatVerdictSummary(verdict));
+  } catch {
+    failed = true;
+  }
+  try {
     if (env.GITHUB_STEP_SUMMARY)
       appendFileSync(env.GITHUB_STEP_SUMMARY, formatVerdictSummary(verdict));
+  } catch {
+    failed = true;
+  }
+  if (failed) throw coded('output-unwritable', 'a verdict summary cannot be written');
+}
+
+function writeOutputs(verdict, args, env) {
+  try {
     if (args['verdict-file'])
       writeFileSync(args['verdict-file'], `${JSON.stringify(verdict, null, 2)}\n`);
+    writeSummaries(verdict, args, env);
   } catch {
+    if (args['verdict-file']) rmSync(args['verdict-file'], { force: true });
     throw coded('output-unwritable', 'the summary or verdict file cannot be written');
   }
 }
@@ -1393,6 +1433,11 @@ export async function runFullVerdictCli({
     writeOutputs(verdict, args, env);
   } catch (error) {
     verdict = errorVerdict(error, args.mode);
+    try {
+      writeSummaries(verdict, args, env);
+    } catch {
+      // The printed record already reports the failed write.
+    }
   }
   stdout.write(`${formatVerdictRecord(verdict)}\n`);
   return verdict;
@@ -1404,6 +1449,7 @@ async function computeVerdict(args, env) {
   const runAttempt = args.attempt ?? env.GITHUB_RUN_ATTEMPT ?? '1';
   if (!runId) throw new Error('--run-id is required');
   if (!args.tree) throw new Error('--tree is required');
+  assertRunCoordinates(repo, runId, runAttempt);
   const mode = args.mode ?? 'enforce';
   if (mode !== 'enforce' && mode !== 'replay') throw new Error(`--mode ${mode} is invalid`);
   const firewallRaw = args['firewall-configured'];

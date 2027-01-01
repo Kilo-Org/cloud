@@ -164,6 +164,17 @@ function typePrompt(root: ReactTestRenderer['root'], value: string): void {
   });
 }
 
+function switchRow(root: ReactTestRenderer['root'], key: string) {
+  const found = root.findAll(
+    node => Object.is(node.type, 'TriggerSwitchRow') && node.props.title === i18n.t(key)
+  );
+  const [only] = found;
+  if (!only || found.length !== 1) {
+    throw new Error(`expected one ${key} switch row, found ${found.length}`);
+  }
+  return only;
+}
+
 /** The one field a scheduled form labels with `key`. */
 function scheduledField(root: ReactTestRenderer['root'], key: string) {
   const found = root.findAll(
@@ -184,6 +195,42 @@ afterEach(() => {
   i18nManager.isRTL = false;
 });
 
+describe('trigger create form skip if running', () => {
+  const TITLE_KEY = 'cloudAgent.triggers.skipIfRunning';
+
+  it('shows the webhook description and starts off', async () => {
+    const root = await mount();
+
+    expect(switchRow(root, TITLE_KEY).props.value).toBe(false);
+    expect(switchRow(root, TITLE_KEY).props.description).toBe(
+      i18n.t('cloudAgent.triggers.skipIfRunningDescriptionWebhook')
+    );
+  });
+
+  it('shows the scheduled description after switching activation', async () => {
+    const root = await mount();
+
+    pressActivation(root, 'scheduled');
+
+    expect(switchRow(root, TITLE_KEY).props.description).toBe(
+      i18n.t('cloudAgent.triggers.skipIfRunningDescriptionScheduled')
+    );
+  });
+
+  it('toggles the setting and keeps it across an activation switch', async () => {
+    const root = await mount();
+    act(() => {
+      (switchRow(root, TITLE_KEY).props.onValueChange as (next: boolean) => void)(true);
+    });
+
+    expect(switchRow(root, TITLE_KEY).props.value).toBe(true);
+
+    pressActivation(root, 'scheduled');
+
+    expect(switchRow(root, TITLE_KEY).props.value).toBe(true);
+  });
+});
+
 describe('trigger create form prompt', () => {
   it('shows the scheduled default after switching activation', async () => {
     const root = await mount();
@@ -201,6 +248,36 @@ describe('trigger create form prompt', () => {
     pressActivation(root, 'scheduled');
 
     expect(promptField(root).props.shownValue).toBe('Summarise the payload for me.');
+  });
+});
+
+describe('trigger create form body schema direction', () => {
+  const CODE_FIELD_STYLE = {
+    direction: 'ltr',
+    writingDirection: 'ltr',
+    textAlign: 'left',
+    fontVariant: ['no-common-ligatures', 'no-discretionary-ligatures', 'no-contextual'],
+  } as const;
+
+  it('keeps JSON body schema input left to right and left aligned in LTR', async () => {
+    const root = await mount();
+
+    expect(scheduledField(root, 'cloudAgent.triggers.fieldBodySchema').props.style).toEqual(
+      CODE_FIELD_STYLE
+    );
+  });
+
+  it('keeps JSON body schema input left to right and left aligned in RTL', async () => {
+    i18nManager.isRTL = true;
+    try {
+      const root = await mount();
+
+      expect(scheduledField(root, 'cloudAgent.triggers.fieldBodySchema').props.style).toEqual(
+        CODE_FIELD_STYLE
+      );
+    } finally {
+      i18nManager.isRTL = false;
+    }
   });
 });
 

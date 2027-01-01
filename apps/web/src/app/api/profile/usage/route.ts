@@ -3,29 +3,35 @@ import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import {
   admitsSsoPolicy,
-  browserSsoProof,
-  NO_SSO_PROOF,
   type EffectiveOrganizationSsoPolicy,
-  type SsoProof,
 } from '@kilocode/app-shared/organizations/sso-policy';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import {
-  loadEffectiveMembershipRows,
-  loadEffectiveMembershipRowsForUser,
+  loadEffectiveMembershipSsoRows,
+  projectMembershipSsoPolicyRows,
+  type EffectiveMembershipSsoRow,
 } from '@kilocode/web-shared/lib/organizations/effective-membership';
-import {
-  resolveEffectiveOrganizationSsoPolicy,
-  resolveEffectiveOrganizationSsoPolicies,
-} from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import { resolveEffectiveOrganizationSsoPoliciesFromRows } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { TimePeriodSchema } from '@kilocode/web-shared/lib/organizations/organization-types';
 import { timedUsageQuery } from '@/lib/usage-query';
 import { getUsageCoverage } from '@/lib/usage-analytics/coverage';
 import { readProfileUsage, type ProfileUsageScope } from '@/lib/profile-usage';
 import { getDateThreshold, type Period } from '@/routers/user-router';
+import { reportProfileRouteError } from '../error-reporting';
+import { browserSsoProofFromAuth } from '@/lib/organizations/organization-sso-admission';
 
 const refusalHeaders = { 'Cache-Control': 'no-store' };
+
+function reportScopeLookupError(error: unknown, operation: string): void {
+  reportProfileRouteError({
+    event: 'profile.usage.scope_lookup_error',
+    route: '/api/profile/usage',
+    operation,
+    error,
+  });
+}
 
 function refusal(error: string, status: number) {
   return NextResponse.json({ error }, { status, headers: refusalHeaders });
@@ -68,17 +74,13 @@ export async function GET(request: NextRequest) {
 
   const isUtsBearer = userBearerFamily === 'uts';
   const isBotCredential = user.is_bot || auth.botId !== undefined;
-  const isBrowserSession =
-    auth.webSessionId !== undefined ||
-    auth.browserSessionFamily !== undefined ||
-    auth.ssoSourceOrganizationId !== undefined ||
-    auth.browserSessionSsoOrganization !== undefined;
-  const ssoProof: SsoProof = isBrowserSession
-    ? browserSsoProof({
-        kiloSourceOrganizationId: auth.ssoSourceOrganizationId,
-        workosOrganizationId: auth.browserSessionSsoOrganization,
-      })
-    : NO_SSO_PROOF;
+  const ssoProof = browserSsoProofFromAuth({
+    userBearerFamily,
+    webSessionId: auth.webSessionId,
+    browserSessionFamily: auth.browserSessionFamily,
+    ssoSourceOrganizationId: auth.ssoSourceOrganizationId,
+    browserSessionSsoOrganization: auth.browserSessionSsoOrganization,
+  });
 
   const scope = await resolveScope();
 
@@ -96,22 +98,25 @@ export async function GET(request: NextRequest) {
       // including one the user has since left.
       if (isUtsBearer) return { kind: 'personal' };
 
-      let memberships: { organizationId: string }[];
+      let rows: EffectiveMembershipSsoRow[];
       try {
-        memberships = await loadEffectiveMembershipRowsForUser(user.id);
-      } catch {
+        rows = await loadEffectiveMembershipSsoRows(user.id);
+      } catch (error) {
+        reportScopeLookupError(error, 'load_user_memberships');
         return refusal('Organization membership is unavailable', 503);
       }
-      const organizationIds = [
-        ...new Set(memberships.map(row => row.organizationId.toLowerCase())),
-      ];
+      const { organizationIds, policyRows } = projectMembershipSsoPolicyRows(rows);
       let policies: Map<string, EffectiveOrganizationSsoPolicy>;
       if (organizationIds.length === 0) {
         policies = new Map();
       } else {
         try {
-          policies = await resolveEffectiveOrganizationSsoPolicies(organizationIds);
-        } catch {
+          policies = await resolveEffectiveOrganizationSsoPoliciesFromRows(
+            policyRows,
+            organizationIds
+          );
+        } catch (error) {
+          reportScopeLookupError(error, 'resolve_organization_sso_policies');
           return refusal('Organization SSO policy is unavailable', 503);
         }
       }
@@ -133,18 +138,27 @@ export async function GET(request: NextRequest) {
       return { kind: 'organization', organizationId: viewType };
     }
 
-    let memberships: { organizationId: string }[];
+    let rows: EffectiveMembershipSsoRow[];
     try {
-      memberships = await loadEffectiveMembershipRows(user.id, viewType);
-    } catch {
+      rows = await loadEffectiveMembershipSsoRows(user.id, viewType);
+    } catch (error) {
+      reportScopeLookupError(error, 'load_organization_membership');
       return refusal('Organization membership is unavailable', 503);
     }
-    if (memberships.length === 0) return refusal('Access denied', 403);
+    if (rows.length === 0) return refusal('Access denied', 403);
 
+    const { organizationIds, policyRows } = projectMembershipSsoPolicyRows(rows);
     let policy: EffectiveOrganizationSsoPolicy;
     try {
-      policy = await resolveEffectiveOrganizationSsoPolicy(viewType);
-    } catch {
+      const policies = await resolveEffectiveOrganizationSsoPoliciesFromRows(
+        policyRows,
+        organizationIds
+      );
+      const resolved = policies.get(viewType);
+      if (resolved === undefined) throw new Error('Missing SSO policy for organization');
+      policy = resolved;
+    } catch (error) {
+      reportScopeLookupError(error, 'resolve_organization_sso_policy');
       return refusal('Organization SSO policy is unavailable', 503);
     }
     if (!admitsSsoPolicy(policy, ssoProof)) return refusal('sso_required', 403);

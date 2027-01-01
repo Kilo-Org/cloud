@@ -6,7 +6,7 @@ import test from 'node:test';
 import { load } from 'js-yaml';
 
 import { evaluateFilters } from './ci/match-path-filters.mjs';
-import { wiringExtras, wiringSuites } from './ci-wiring-suites.mjs';
+import { wiringExtras, wiringSuiteParts, wiringSuites } from './ci-wiring-suites.mjs';
 
 // This guard runs in the `test-scripts` job, not in `ci-wiring`: a guard inside
 // the list it protects disappears together with its own row. Both expectations
@@ -46,8 +46,6 @@ const EXPECTED_SUITES = [
   'scripts/prod-operator-http-loop.test.mjs',
   'scripts/sts-github-app-token.test.mjs',
   'scripts/vercel-oidc-token-action.test.mjs',
-  'scripts/firewall-rule-inventory.test.mjs',
-  'scripts/vercel-firewall-rules.test.mjs',
   'scripts/ci/mcp-catalog-token.test.mjs',
   'scripts/ci/resolve-base-sha.test.mjs',
   'scripts/ci/verify-main-tree-reuse.test.mjs',
@@ -60,8 +58,15 @@ const EXPECTED_SUITES = [
   'scripts/ci/full-verdict.test.mjs',
   'scripts/ci/deploy-batch.test.mjs',
   'scripts/ci/deploy-candidate.test.mjs',
+  'scripts/ci/deploy-identical-inputs.test.mjs',
+  'scripts/ci/deploy-reader-probe.test.mjs',
   'scripts/pnpm-store-node-cache.test.mjs',
   'scripts/ci/check-cache-key.test.mjs',
+  'scripts/ci/pack-selected-tests.test.mjs',
+  'scripts/ci/selected-obligations.test.mjs',
+  'scripts/ci/kwf-plan.test.mjs',
+  'scripts/ci/kwf-task.test.mjs',
+  'scripts/ci/run-packed-tests.test.mjs',
   'scripts/ci/check-uts-migrations-needed.test.mjs',
   'scripts/ci/cancel-destroyed-merge-group.test.mjs',
   'scripts/ci/run-with-flake-telemetry.test.mjs',
@@ -76,6 +81,31 @@ const EXPECTED_SUITES = [
 
 test('the wiring job runs exactly the pinned suites', () => {
   assert.deepEqual(wiringSuites, EXPECTED_SUITES);
+});
+
+const EXPECTED_PARTS = {
+  'scripts/ci/execution-record.test.mjs': 12,
+  'scripts/ci/scan-commit-range-trufflehog.test.mjs': 3,
+  'scripts/ci/selected-obligations.test.mjs': 8,
+  'scripts/deployment-workflows.test.mjs': 8,
+  'scripts/vercel-app-decision.test.mjs': 4,
+};
+
+const partCounts = parts =>
+  Object.fromEntries(Object.entries(parts).map(([file, entry]) => [file, entry.parts]));
+
+function validateParts(parts) {
+  assert.deepEqual(partCounts(parts), EXPECTED_PARTS);
+}
+
+test('the wiring job splits exactly the pinned suites into the pinned parts', () => {
+  validateParts(wiringSuiteParts);
+});
+
+test('the wiring parts pin rejects a removed partition entry', () => {
+  const parts = { ...wiringSuiteParts };
+  delete parts['scripts/ci/execution-record.test.mjs'];
+  assert.throws(() => validateParts(parts), assert.AssertionError);
 });
 
 test('the wiring job runs exactly the pinned extra commands', () => {
@@ -111,15 +141,23 @@ function validateWiringJob(ci) {
       SKIP_HEAVY:
         "${{ steps.main_reuse.outputs.reused == 'true' || steps.kwf_receipt.outputs.reused == 'true' }}",
     },
-    run: 'node scripts/ci/match-path-filters.mjs >> "$GITHUB_OUTPUT"',
+    run:
+      'if [ "${FORCE_FULL:-}" = "true" ]; then\n' +
+      '  node scripts/ci/match-path-filters.mjs --full >> "$GITHUB_OUTPUT"\n' +
+      'else\n' +
+      '  node scripts/ci/match-path-filters.mjs >> "$GITHUB_OUTPUT"\n' +
+      'fi\n',
   });
   const { steps, ...job } = ci.jobs['ci-wiring'];
   delete job['runs-on'];
   assert.deepEqual(job, {
     needs: 'changes',
-    if: "needs.changes.outputs.wiring == 'true'",
-    name: 'ci-wiring (${{ matrix.shard }}/4)',
-    strategy: { 'fail-fast': false, matrix: { shard: [1, 2, 3, 4] } },
+    if: "(vars.CI_LEGACY_GHA_SHARDS == 'true' || needs.changes.outputs.force_full == 'true') && needs.changes.outputs.wiring == 'true'",
+    name: 'ci-wiring (${{ matrix.shard }}/12)',
+    strategy: {
+      'fail-fast': false,
+      matrix: { shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] },
+    },
     'timeout-minutes': 10,
   });
   // The exact step also rules out a condition, `continue-on-error`, another
@@ -139,10 +177,16 @@ function validateWiringJob(ci) {
   assert.deepEqual(result, {
     name: 'Check test results',
     env: {
+      LEGACY_SHARDS:
+        "${{ vars.CI_LEGACY_GHA_SHARDS == 'true' || needs.changes.outputs.force_full == 'true' }}",
       RESULTS: '${{ toJSON(needs.*.result) }}',
       REPO_GUARDS_RESULT: '${{ needs.repo-guards.result }}',
       WIRING_SELECTED: '${{ needs.changes.outputs.wiring }}',
       WIRING_RESULT: '${{ needs.ci-wiring.result }}',
+      WORKSPACE_MATRIX: '${{ needs.changes.outputs.workspace_matrix }}',
+      WORKSPACE_RESULT: '${{ needs.workspace-tests.result }}',
+      WORKSPACE_EXPECTED: '${{ needs.changes.outputs.workspace_expected }}',
+      WORKSPACE_COMPLETED: '${{ toJSON(needs.workspace-tests.outputs) }}',
     },
   });
 }
@@ -188,14 +232,23 @@ for (const [defect, apply] of Object.entries(defects)) {
 
 test('the required check accepts a skipped wiring job only when wiring was not selected', () => {
   const { run } = resultStep(readCi());
-  const passes = (selected, wiring) =>
+  const passes = (
+    selected,
+    wiring,
+    { legacy = 'true', results = JSON.stringify(['success', wiring]) } = {}
+  ) =>
     spawnSync('bash', ['-c', run], {
       env: {
         ...process.env,
+        LEGACY_SHARDS: legacy,
         REPO_GUARDS_RESULT: 'success',
-        RESULTS: JSON.stringify(['success', wiring]),
+        RESULTS: results,
         WIRING_SELECTED: selected,
         WIRING_RESULT: wiring,
+        WORKSPACE_MATRIX: '[]',
+        WORKSPACE_RESULT: 'skipped',
+        WORKSPACE_EXPECTED: '{}',
+        WORKSPACE_COMPLETED: '{}',
       },
     }).status === 0;
   assert.equal(passes('true', 'success'), true);
@@ -206,6 +259,21 @@ test('the required check accepts a skipped wiring job only when wiring was not s
     assert.equal(passes(selected, 'failure'), false);
     assert.equal(passes(selected, 'cancelled'), false);
   }
+  // Native CI runs the shards directly: the shared result check still rejects
+  // every failed delegated job while legacy-only checks stand down.
+  assert.equal(
+    passes('true', 'skipped', {
+      legacy: 'false',
+      results: JSON.stringify(['success', 'skipped']),
+    }),
+    true,
+    'legacy-only wiring is not required when native CI runs the shards'
+  );
+  assert.equal(
+    passes('true', 'skipped', { legacy: 'false', results: JSON.stringify(['failure']) }),
+    false,
+    'a failed delegated job still fails the required test check'
+  );
 });
 
 test('the path filters always report the wiring selection', () => {

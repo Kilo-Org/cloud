@@ -12,7 +12,11 @@ import { ProviderDetailsSheet } from './provider-details-sheet';
 type ProviderDetails = ProviderDetailsPayload['providers'][number];
 type Offering = ProviderDetails['models'][number];
 
-vi.mock('react-native', () => ({ ScrollView: 'ScrollView', View: 'View' }));
+vi.mock('react-native', () => ({
+  ScrollView: 'ScrollView',
+  View: 'View',
+  useWindowDimensions: () => ({ width: 390, height: 844 }),
+}));
 vi.mock('@/components/ui/sheet', () => ({ Sheet: 'Sheet' }));
 vi.mock('@/components/sheet-header', () => ({ SheetHeader: 'SheetHeader' }));
 vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
@@ -179,7 +183,7 @@ describe('ProviderDetailsSheet happy state', () => {
       variant: 'close',
     });
     const labels = texts(root);
-    expect(labels).toContain('No training');
+    expect(labels).not.toContain('No training');
     expect(labels).toContain(i18n.t('organizationModelAccess.badgeZdr'));
     expect(labels.join('\n')).toContain('ZDR');
     expect(labels.join('\n')).toContain('Headquarters: US');
@@ -200,7 +204,14 @@ describe('ProviderDetailsSheet happy state', () => {
   it('shows BYOK-only status and Safety only instead of ZDR', () => {
     const { root } = renderSheet({
       details: {
-        providers: [provider({ byokOnly: true, zdr: true, safetyRetention: true })],
+        providers: [
+          provider({
+            byokOnly: true,
+            zdr: true,
+            safetyRetention: true,
+            models: [offering({ zdr: true, safetyRetention: true })],
+          }),
+        ],
       },
     });
 
@@ -209,6 +220,89 @@ describe('ProviderDetailsSheet happy state', () => {
     expect(labels).toContain(i18n.t('organizationModelAccess.byokOnlyDescription'));
     expect(labels).toContain('Safety only');
     expect(labels).not.toContain(i18n.t('organizationModelAccess.badgeZdr'));
+  });
+
+  it('narrows policy badges to the draft allow list instead of the global provider aggregate', () => {
+    const { root } = renderSheet({
+      details: {
+        providers: [
+          provider({
+            noTraining: false,
+            zdr: true,
+            safetyRetention: true,
+            models: [
+              offering({ modelId: 'anthropic/claude', zdr: true, safetyRetention: false }),
+              offering({
+                modelId: 'anthropic/claude-2',
+                variantId: 'anthropic/claude-2',
+                modelName: 'Claude 2',
+                zdr: false,
+                noTraining: false,
+                safetyRetention: true,
+              }),
+            ],
+          }),
+        ],
+      },
+      draft: { providerAllowList: ['anthropic'], modelAllowList: ['anthropic/claude'] },
+    });
+
+    const labels = texts(root);
+    expect(labels).not.toContain('No training');
+    expect(labels).toContain(i18n.t('organizationModelAccess.badgeZdr'));
+    expect(labels).not.toContain('Safety only');
+  });
+
+  it('includes pending auto-enable models in the policy badge summary', () => {
+    const { root } = renderSheet({
+      details: {
+        providers: [
+          provider({
+            noTraining: false,
+            zdr: false,
+            safetyRetention: false,
+            models: [
+              offering({
+                modelId: 'anthropic/claude',
+                noTraining: false,
+                zdr: false,
+                safetyRetention: false,
+              }),
+              offering({
+                modelId: 'anthropic/claude-2',
+                variantId: 'anthropic/claude-2',
+                modelName: 'Claude 2',
+                noTraining: true,
+                zdr: true,
+                safetyRetention: false,
+              }),
+            ],
+          }),
+        ],
+      },
+      draft: {
+        providerAllowList: ['anthropic'],
+        modelAllowList: [],
+        pendingAutoEnable: ['anthropic/claude-2'],
+      },
+    });
+
+    const labels = texts(root);
+    expect(labels).toContain(i18n.t('organizationModelAccess.badgeZdr'));
+  });
+
+  it('shows no policy badges when every enabled model is disabled', () => {
+    const { root } = renderSheet({
+      details: {
+        providers: [provider({ noTraining: true, zdr: true })],
+      },
+      draft: { providerAllowList: ['anthropic'], modelAllowList: [] },
+    });
+
+    const labels = texts(root);
+    expect(labels).not.toContain('No training');
+    expect(labels).not.toContain(i18n.t('organizationModelAccess.badgeZdr'));
+    expect(labels).not.toContain('Safety only');
   });
 
   it('closes from the sheet header', () => {
@@ -301,6 +395,17 @@ describe('ProviderDetailsSheet draft actions', () => {
     expect(claudeRow?.props.note).toContain(i18n.t('organizationModelAccess.pendingAutoEnable'));
   });
 
+  it('disables both bulk actions when only exempt models remain', () => {
+    const { root } = renderSheet({
+      details: { providers: [provider({ models: [] })] },
+      catalog: [{ id: 'kilo-auto/free', name: 'Auto', inference_provider_ids: ['anthropic'] }],
+      modelRows: [{ id: 'kilo-auto/free', name: 'Auto', exempt: true }],
+    });
+
+    expect(button(root, 'Select all').props.disabled).toBe(true);
+    expect(button(root, 'Deselect all').props.disabled).toBe(true);
+  });
+
   it('disables every control for a read-only viewer', () => {
     const { root, onChange } = renderSheet({ disabled: true });
     const rows = root.findAllByType('PreferenceRow');
@@ -329,6 +434,31 @@ describe('ProviderDetailsSheet loading, empty and error states', () => {
     expect(root.findAllByType('QueryError')).toHaveLength(0);
   });
 
+  it('renders provider offerings while the gateway catalog is still loading', () => {
+    const { root } = renderSheet({
+      details: {
+        providers: [
+          provider({
+            models: [
+              offering({
+                modelId: 'anthropic/denied-model',
+                variantId: 'anthropic/denied-model',
+                modelName: 'Denied Model',
+              }),
+            ],
+          }),
+        ],
+      },
+      catalog: [],
+      modelRows: [],
+    });
+
+    expect(root.findAllByType('EmptyState')).toHaveLength(0);
+    expect(root.findAllByType('PreferenceRow').map(row => row.props.title)).toContain(
+      'Denied Model'
+    );
+  });
+
   it('renders the empty state when the provider has no models', () => {
     const { root } = renderSheet({
       details: { providers: [provider({ models: [] })] },
@@ -352,7 +482,7 @@ describe('ProviderDetailsSheet loading, empty and error states', () => {
     });
 
     const error = root.findByType('QueryError');
-    expect(error.props.title).toBe(i18n.t('organizationModelAccess.providerDetailsError'));
+    expect(error.props.title).toBe(i18n.t('organizationModelAccess.providerMetadataError'));
     act(() => {
       (error.props.onRetry as () => void)();
     });

@@ -38,20 +38,16 @@ jest.mock('@trpc/tanstack-react-query', () => ({
   })),
 }));
 
-jest.mock('@/components/auth/SignInForm', () => ({
-  SignInForm: () => null,
-}));
-
 jest.mock('@/components/auth/AuthPageLayout', () => ({
   AuthPageLayout: ({ children }: { children: React.ReactNode }) => children,
 }));
 
 import { redirect } from 'next/navigation';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
-import { SignInForm } from '@/components/auth/SignInForm';
-import { GetStartedPage } from '@/components/auth/GetStartedPage';
 import { SlackGetStartedFlow } from './_components/SlackGetStartedFlow';
 import GetStartedSlackPage from './page';
+
+const ReactSuspense = React.Suspense;
 
 const mockedRedirect = jest.mocked(redirect);
 const mockedGetUserFromAuth = jest.mocked(getUserFromAuth);
@@ -61,20 +57,6 @@ function renderPage(searchParams: Record<string, string> = {}) {
 }
 
 type TestElementProps = { children?: React.ReactNode; [key: string]: unknown };
-
-function findElement(
-  node: React.ReactNode,
-  type: unknown
-): React.ReactElement<TestElementProps> | undefined {
-  if (!React.isValidElement<TestElementProps>(node)) return undefined;
-  if (node.type === type) return node;
-
-  let found: React.ReactElement<TestElementProps> | undefined;
-  React.Children.forEach(node.props.children, child => {
-    found ??= findElement(child, type);
-  });
-  return found;
-}
 
 function collectElements(node: React.ReactNode): React.ReactElement<TestElementProps>[] {
   if (!React.isValidElement<TestElementProps>(node)) return [];
@@ -91,8 +73,60 @@ function hydratedOrganizations(node: React.ReactNode) {
   return data;
 }
 
+function deferredOrganizationsElement(node: React.ReactNode) {
+  const suspense = collectElements(node).find(element => element.type === ReactSuspense);
+  if (!suspense) throw new Error('missing Suspense boundary');
+  const child = React.Children.toArray(suspense.props.children).find(element =>
+    React.isValidElement(element)
+  ) as React.ReactElement<TestElementProps> | undefined;
+  if (!child) throw new Error('missing deferred prefetch child');
+  return child;
+}
+
+async function settleDeferredOrganizations(node: React.ReactNode) {
+  const child = deferredOrganizationsElement(node);
+  if (typeof child.type !== 'function') throw new Error('deferred prefetch child is not callable');
+  const rendered = await (child.type as (props: TestElementProps) => Promise<React.ReactNode>)(
+    child.props
+  );
+  return hydratedOrganizations(rendered);
+}
+
+function installBlockingOrganizationsQuery() {
+  let signal: AbortSignal | undefined;
+  const started = Promise.withResolvers<void>();
+  const queryOptions = jest.fn(
+    (_input: unknown, options?: { trpc?: { abortOnUnmount?: boolean } }) => ({
+      queryKey: ['organizations'],
+      queryFn: (context: { signal?: AbortSignal }) => {
+        const effectiveSignal =
+          options?.trpc?.abortOnUnmount && context?.signal
+            ? context.signal
+            : new AbortController().signal;
+        signal = effectiveSignal;
+        started.resolve();
+        return new Promise<unknown>((_, reject) => {
+          effectiveSignal.addEventListener(
+            'abort',
+            () => {
+              const error = new Error('request aborted');
+              error.name = 'AbortError';
+              reject(error);
+            },
+            { once: true }
+          );
+        });
+      },
+    })
+  );
+  jest.mocked(createTRPCOptionsProxy).mockReturnValueOnce({
+    organizations: { list: { queryOptions } },
+  } as unknown as ReturnType<typeof createTRPCOptionsProxy>);
+  return { started: started.promise, queryOptions, getSignal: () => signal };
+}
+
 function signInUser(overrides: Record<string, unknown>) {
-  mockedGetUserFromAuth.mockResolvedValue({
+  const auth = {
     user: {
       id: 'user-1',
       google_user_email: 'ada@kilo.test',
@@ -101,7 +135,9 @@ function signInUser(overrides: Record<string, unknown>) {
       has_validation_stytch: true,
       ...overrides,
     },
-  } as never);
+  };
+  mockedGetUserFromAuth.mockResolvedValue(auth as never);
+  return auth;
 }
 
 describe('GetStartedSlackPage', () => {
@@ -152,17 +188,44 @@ describe('GetStartedSlackPage', () => {
   });
 
   test('returns the onboarding flow for a normal account with hydrated organizations', async () => {
-    signInUser({});
+    const auth = signInUser({});
 
     const element = await renderPage();
 
     expect(collectElements(element).some(el => el.type === SlackGetStartedFlow)).toBe(true);
-    expect(collectElements(element).some(el => el.type === HydrationBoundary)).toBe(true);
-    expect(hydratedOrganizations(element)).toEqual([]);
+    expect(collectElements(element).some(el => el.type === HydrationBoundary)).toBe(false);
+    expect(await settleDeferredOrganizations(element)).toEqual([]);
+    expect(mockedGetUserFromAuth).toHaveBeenCalledTimes(1);
+    expect(createTRPCContext).toHaveBeenCalledWith({ resolvedAuth: auth });
     expect(createTRPCOptionsProxy).toHaveBeenCalledWith(
       expect.objectContaining({ router: {}, ctx: { user: { id: 'user-1' } } })
     );
     expect(mockedRedirect).not.toHaveBeenCalled();
+  });
+
+  test('streams the onboarding shell before deferred organizations settle', async () => {
+    const auth = signInUser({});
+    let resolveContext!: () => void;
+    jest.mocked(createTRPCContext).mockReturnValueOnce(
+      new Promise(resolve => {
+        resolveContext = () => resolve({ user: { id: 'user-1' } } as never);
+      }) as ReturnType<typeof createTRPCContext>
+    );
+
+    const element = await renderPage();
+
+    expect(collectElements(element).some(el => el.type === SlackGetStartedFlow)).toBe(true);
+    expect(collectElements(element).some(el => el.type === ReactSuspense)).toBe(true);
+    expect(collectElements(element).some(el => el.type === HydrationBoundary)).toBe(false);
+    expect(createTRPCContext).toHaveBeenCalledWith({ resolvedAuth: auth });
+    expect(mockedGetUserFromAuth).toHaveBeenCalledTimes(1);
+    expect(createTRPCOptionsProxy).not.toHaveBeenCalled();
+
+    resolveContext();
+    expect(await settleDeferredOrganizations(element)).toEqual([]);
+    expect(createTRPCOptionsProxy).toHaveBeenCalledWith(
+      expect.objectContaining({ router: {}, ctx: { user: { id: 'user-1' } } })
+    );
   });
 
   test('keeps the account-verification redirect for an unverified account', async () => {
@@ -215,21 +278,12 @@ describe('GetStartedSlackPage', () => {
     expect(createTRPCOptionsProxy).not.toHaveBeenCalled();
   });
 
-  test('keeps the sign-up form for a signed-out visitor on the NextAuth fallback', async () => {
+  test('renders the UTS sign-up link for a signed-out visitor', async () => {
     mockedGetUserFromAuth.mockResolvedValue({ user: null } as never);
 
-    const element = await renderPage();
-    expect(element.type).toBe(GetStartedPage);
-    const signInForm = findElement(GetStartedPage(element.props), SignInForm);
-
-    expect(signInForm).toBeDefined();
-    expect(signInForm?.props).toMatchObject({
-      isSignUp: true,
-      title: 'Get Started with Kilo for Slack',
-    });
-    expect(signInForm?.props.searchParams).toEqual(
-      expect.objectContaining({ callbackPath: '/get-started/slack' })
-    );
+    const html = renderToStaticMarkup(await renderPage());
+    expect(html).toContain('Get Started with Kilo for Slack');
+    expect(html).toContain('/api/auth/uts/start');
     expect(mockedRedirect).not.toHaveBeenCalled();
     expect(createTRPCContext).not.toHaveBeenCalled();
     expect(createTRPCOptionsProxy).not.toHaveBeenCalled();
@@ -245,13 +299,13 @@ describe('GetStartedSlackPage', () => {
       }) as ReturnType<typeof createTRPCContext>
     );
 
-    const page = renderPage();
-    await jest.advanceTimersByTimeAsync(1500);
-    const element = await page;
+    const element = await renderPage();
 
     expect(collectElements(element).some(el => el.type === SlackGetStartedFlow)).toBe(true);
+    await jest.advanceTimersByTimeAsync(1500);
+
     expect(createTRPCOptionsProxy).not.toHaveBeenCalled();
-    expect(hydratedOrganizations(element)).toBeUndefined();
+    expect(await settleDeferredOrganizations(element)).toBeUndefined();
     expect(Sentry.captureException).not.toHaveBeenCalled();
 
     rejectContext(new Error('Late context failure'));
@@ -269,15 +323,34 @@ describe('GetStartedSlackPage', () => {
       }) as ReturnType<typeof createTRPCContext>
     );
 
-    const page = renderPage();
+    const element = await renderPage();
     await jest.advanceTimersByTimeAsync(1500);
-    const element = await page;
+    expect(await settleDeferredOrganizations(element)).toBeUndefined();
     expect(createTRPCOptionsProxy).not.toHaveBeenCalled();
 
     resolveContext();
     await jest.advanceTimersByTimeAsync(0);
     expect(createTRPCOptionsProxy).not.toHaveBeenCalled();
-    expect(hydratedOrganizations(element)).toBeUndefined();
+    expect(Sentry.captureException).not.toHaveBeenCalled();
+  });
+
+  test('aborts a timed-out organizations prefetch and suppresses cancellation errors', async () => {
+    jest.useFakeTimers();
+    signInUser({});
+    const query = installBlockingOrganizationsQuery();
+
+    const element = await renderPage();
+    await query.started;
+
+    expect(query.queryOptions).toHaveBeenCalledWith(undefined, {
+      trpc: { abortOnUnmount: true },
+    });
+    expect(query.getSignal()?.aborted).toBe(false);
+
+    await jest.advanceTimersByTimeAsync(1500);
+
+    expect(query.getSignal()?.aborted).toBe(true);
+    expect(await settleDeferredOrganizations(element)).toBeUndefined();
     expect(Sentry.captureException).not.toHaveBeenCalled();
   });
 
@@ -290,7 +363,7 @@ describe('GetStartedSlackPage', () => {
     const element = await renderPage();
 
     expect(collectElements(element).some(el => el.type === SlackGetStartedFlow)).toBe(true);
-    expect(hydratedOrganizations(element)).toBeUndefined();
+    expect(await settleDeferredOrganizations(element)).toBeUndefined();
     expect(Sentry.captureException).toHaveBeenCalledWith(expect.any(Error));
   });
 
@@ -308,6 +381,7 @@ describe('GetStartedSlackPage', () => {
       const element = await renderPage();
 
       expect(collectElements(element).some(el => el.type === SlackGetStartedFlow)).toBe(true);
+      expect(await settleDeferredOrganizations(element)).toBeUndefined();
       expect(Sentry.captureException).not.toHaveBeenCalled();
     }
   );
@@ -324,6 +398,7 @@ describe('GetStartedSlackPage', () => {
     const element = await renderPage();
 
     expect(collectElements(element).some(el => el.type === SlackGetStartedFlow)).toBe(true);
+    expect(await settleDeferredOrganizations(element)).toBeUndefined();
     expect(Sentry.captureException).toHaveBeenCalledWith(expect.any(Error));
   });
 });

@@ -2,18 +2,19 @@ import { type Href, useRouter } from 'expo-router';
 import { selectionHaptic } from '@/lib/haptics';
 import { useTranslation } from 'react-i18next';
 import { useQuery } from '@tanstack/react-query';
-import { Pressable, useWindowDimensions, View } from 'react-native';
+import { Pressable, View } from 'react-native';
 
 import { ConfigureRow } from '@/components/ui/configure-row';
 import { RowGroup } from '@/components/ui/row-group';
 import { RowSkeleton } from '@/components/ui/row-skeleton';
 import { Text } from '@/components/ui/text';
 import { KiloPassIcon } from '@/components/kilo-pass/kilo-pass-icon';
-import { LARGE_FONT_SCALE, useLiveFontScale } from '@/lib/font-scale/system-font-scale-context';
 import { getKiloPassCardContentState } from '@/lib/kilo-pass/state';
-import { isNarrowLayout } from '@/lib/narrow-layout';
+import { useShouldStackRow } from '@/lib/narrow-layout-context';
 import { useTRPC } from '@/lib/trpc';
 import { cn } from '@/lib/utils';
+
+const KILO_PASS_STATE_STALE_TIME_MS = 5 * 60 * 1000;
 
 export function KiloPassSubscriptionCard({
   hideLoadingSkeleton = false,
@@ -29,13 +30,14 @@ export function KiloPassSubscriptionCard({
   const router = useRouter();
   const trpc = useTRPC();
   const { t } = useTranslation();
-  const { width } = useWindowDimensions();
-  const fontScale = useLiveFontScale();
   // The same presentation `ConfigureRow` picks: a narrow window or a large
   // Dynamic Type scale hands the copy the row's full width, so the loading row
   // and the description's line cap follow it.
-  const stack = fontScale >= LARGE_FONT_SCALE || isNarrowLayout(width);
-  const stateQuery = useQuery(trpc.kiloPass.getState.queryOptions());
+  const stack = useShouldStackRow();
+  const stateQuery = useQuery({
+    ...trpc.kiloPass.getState.queryOptions(),
+    staleTime: KILO_PASS_STATE_STALE_TIME_MS,
+  });
   const contentState = getKiloPassCardContentState({
     subscription: stateQuery.data?.subscription,
     isError: stateQuery.isError,

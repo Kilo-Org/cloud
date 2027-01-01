@@ -12,7 +12,7 @@ import { ScrollView, type ScrollViewInstance, View } from 'react-native';
 
 import {
   MANUAL_REVIEW_INSTRUCTIONS_MAX_LENGTH,
-  matchesCodeReviewUrlSuffix,
+  parseManualReviewUrl,
 } from '@kilocode/app-shared/code-review';
 import { ModelSelector } from '@/components/agents/model-selector';
 import { EmptyState, StateAction } from '@/components/empty-state';
@@ -30,7 +30,7 @@ import { Text } from '@/components/ui/text';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import { encodeRouteSegment } from '@/lib/route-params';
 import { PLATFORM_CAPABILITIES } from '@/lib/code-reviewer-config';
-import { canConnectProvider, classifyProviderErrorCode } from '@/lib/code-reviewer-status';
+import { canConnectProvider, classifyProviderState } from '@/lib/code-reviewer-status';
 import {
   useGitHubStatus,
   useGitLabStatus,
@@ -44,7 +44,7 @@ import { useReviewerScopeTitle } from '@/lib/hooks/use-reviewer-scope-title';
 import { useSideInsetMarginStyle } from '@/lib/screen-insets';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { isTrialExpiredRefusal } from '@/lib/server-error-copy';
-import { isControlPlaneTimeout, readTrpcErrorField } from '@/lib/trpc-error';
+import { isControlPlaneTimeout } from '@/lib/trpc-error';
 import { cn } from '@/lib/utils';
 
 import { ManualReviewActionFooter } from './manual-review-action-footer';
@@ -62,24 +62,6 @@ const URL_PLACEHOLDER = {
   github: 'https://github.com/owner/repo/pull/123',
   gitlab: 'https://gitlab.com/group/project/-/merge_requests/123',
 } satisfies Record<ManualReviewPlatform, string>;
-
-// The shared check (matchesCodeReviewUrlSuffix, ported from web's
-// code-review-links.ts) reads the PR/MR shape from the URL path and accepts a
-// link copied from a review sub-tab. It isn't anchored to a host or protocol,
-// so on its own it would accept e.g. "ftp://evil.example/owner/repo/pull/123".
-// Mobile keeps this host/protocol anchor locally and combines it with the
-// shared check, rather than adopting the shared pattern unanchored (see
-// isValidManualReviewUrl below). GitLab nests groups arbitrarily deep, so only
-// the protocol is anchored there; the shared check requires the
-// /-/merge_requests/<n> tail.
-const URL_HOST_PATTERN = {
-  github: /^https:\/\/github\.com\/[^/]+\/[^/]+\/pull\//,
-  gitlab: /^https:\/\//,
-} satisfies Record<ManualReviewPlatform, RegExp>;
-
-function isValidManualReviewUrl(platform: ManualReviewPlatform, url: string): boolean {
-  return URL_HOST_PATTERN[platform].test(url) && matchesCodeReviewUrlSuffix(platform, url);
-}
 
 // Breathing room kept above the URL section when the body scrolls back to it, so
 // the field label is not flush against the header.
@@ -169,10 +151,30 @@ export function ManualReviewScreen({ scope }: Readonly<{ scope: string }>) {
   const sideInsetMarginStyle = useSideInsetMarginStyle();
   const githubStatus = useGitHubStatus(scope);
   const gitlabStatus = useGitLabStatus(scope);
-  const statusFor = { github: githubStatus, gitlab: gitlabStatus };
-  const isConnected = (option: ManualReviewPlatform) => statusFor[option].data?.connected === true;
-  const statusesLoading = githubStatus.isLoading || gitlabStatus.isLoading;
-  const statusesError = githubStatus.isError || gitlabStatus.isError;
+  // Provider state, including paused pending queries with no cached data and
+  // background refetch failures over cached data, comes from the shared
+  // classifier so this screen agrees with the other code-reviewer surfaces.
+  const classifyStatus = (status: typeof githubStatus) =>
+    classifyProviderState({
+      isLoading: status.isLoading,
+      isError: status.isError,
+      isFetching: status.isFetching,
+      connected: status.data?.connected,
+      hasData: status.data !== undefined,
+      refetch: () => void status.refetch(),
+      error: status.error,
+    });
+  const githubState = classifyStatus(githubStatus);
+  const gitlabState = classifyStatus(gitlabStatus);
+  const stateFor = { github: githubState, gitlab: gitlabState };
+  const isConnected = (option: ManualReviewPlatform) => stateFor[option].status === 'connected';
+  const statusesLoading = githubState.status === 'loading' || gitlabState.status === 'loading';
+  let providerError: typeof githubState | undefined = undefined;
+  if (githubState.status === 'error') {
+    providerError = githubState;
+  } else if (gitlabState.status === 'error') {
+    providerError = gitlabState;
+  }
   const firstConnected = MANUAL_REVIEW_PLATFORMS.find(option => isConnected(option));
   const permission = useReviewerPermission(scope);
   // The organization trial gate refuses a start for the whole organization, so
@@ -197,8 +199,9 @@ export function ManualReviewScreen({ scope }: Readonly<{ scope: string }>) {
   const urlSectionY = useRef(0);
   const [urlError, setUrlError] = useState<string | null>(null);
   // A disabled config query can still expose cached placeholder data, so the
-  // screen reads the config only while the query is enabled.
-  const configEnabled = !statusesLoading && isConnected(platform);
+  // screen reads the config only while the query is enabled. The gate depends
+  // only on the selected platform's own status, never on the other provider.
+  const configEnabled = isConnected(platform);
   const config = useReviewConfig(scope, platform, { enabled: configEnabled });
   const configData = configEnabled ? config.data : undefined;
   // The screen renders the create's failure inline (stall or settled error),
@@ -215,7 +218,7 @@ export function ManualReviewScreen({ scope }: Readonly<{ scope: string }>) {
     () => createReview.isPending,
     settle => {
       const url = urlRef.current.trim();
-      if (!isValidManualReviewUrl(platform, url)) {
+      if (!parseManualReviewUrl(platform, url).ok) {
         setUrlError(
           t(
             platform === 'gitlab'
@@ -310,7 +313,7 @@ export function ManualReviewScreen({ scope }: Readonly<{ scope: string }>) {
     }
   );
   const reviewerModels = useReviewerModels(scope, {
-    enabled: !statusesLoading && firstConnected !== undefined,
+    enabled: firstConnected !== undefined,
   });
   const [modelChoice, setModelChoice] = useState<ModelChoice | null>(null);
   const effectiveModel = modelChoice ?? {
@@ -335,35 +338,39 @@ export function ManualReviewScreen({ scope }: Readonly<{ scope: string }>) {
     );
   }
 
-  if (statusesError && !isConnected('github') && !isConnected('gitlab')) {
+  if (providerError && !isConnected('github') && !isConnected('gitlab')) {
     // A permission/not-found error can't be fixed by retrying — show the
     // permanent variant with no retry instead of a misleading "try again".
-    const statusErrorCode =
-      readTrpcErrorField(githubStatus.error, 'code') ??
-      readTrpcErrorField(gitlabStatus.error, 'code');
-    const { permanent, variant } = classifyProviderErrorCode(statusErrorCode);
     return (
       <View className="flex-1 bg-background">
         <ReviewerHeader title={t('codeReviewer.manualReview.title')} subtitle={scopeTitle} />
         <QueryError
-          variant={variant}
-          title={permanent ? undefined : t('codeReviewer.manualReview.couldNotCheckProviderStatus')}
-          message={permanent ? undefined : t('codeReviewer.manualReview.couldNotLoadProviders')}
+          variant={providerError.variant}
+          title={
+            providerError.permanent
+              ? undefined
+              : t('codeReviewer.manualReview.couldNotCheckProviderStatus')
+          }
+          message={
+            providerError.permanent
+              ? undefined
+              : t('codeReviewer.manualReview.couldNotLoadProviders')
+          }
           onRetry={
-            permanent
+            providerError.permanent
               ? undefined
               : () => {
                   void githubStatus.refetch();
                   void gitlabStatus.refetch();
                 }
           }
-          isRetrying={githubStatus.isRefetching || gitlabStatus.isRefetching}
+          isRetrying={providerError.isRetrying}
         />
       </View>
     );
   }
 
-  if (!statusesError && !isConnected('github') && !isConnected('gitlab')) {
+  if (!isConnected('github') && !isConnected('gitlab')) {
     // The only way out of this state is installing the provider's app for the
     // scope, which the shell page's install start restricts to an
     // organization-manage role (`beginGitHubAppInstall` takes

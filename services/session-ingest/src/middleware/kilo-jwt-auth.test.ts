@@ -49,6 +49,7 @@ const dbState = vi.hoisted(() => ({
   fails: false,
   deviceFails: false,
   deviceActive: true,
+  deviceQueryGate: null as Promise<void> | null,
   queries: 0,
   downstreamCalls: 0,
   accountInFlight: false,
@@ -85,6 +86,7 @@ vi.mock('@kilocode/db/client', () => ({
             dbState.queries++;
             if (fields && 'id' in fields) {
               dbState.onDeviceQuery?.();
+              if (dbState.deviceQueryGate) await dbState.deviceQueryGate;
               if (dbState.deviceFails) throw new Error('connection refused');
               return dbState.deviceActive ? [{ id: 'device-session-id' }] : [];
             }
@@ -438,6 +440,7 @@ describe('kiloJwtAuthMiddleware', () => {
     dbState.fails = false;
     dbState.deviceFails = false;
     dbState.deviceActive = true;
+    dbState.deviceQueryGate = null;
     dbState.queries = 0;
     dbState.downstreamCalls = 0;
     dbState.accountInFlight = false;
@@ -1456,6 +1459,7 @@ describe('kiloJwtAuthMiddleware', () => {
       dbState.deviceFails = true;
       expect((await connect()).status).toBe(503);
       expect(dbState.downstreamCalls).toBe(0);
+      expect(log).toHaveBeenCalledTimes(1);
       expect(log).toHaveBeenCalledWith(
         JSON.stringify({
           event: 'device_session_check_failed',
@@ -1797,23 +1801,108 @@ describe('kiloJwtAuthMiddleware', () => {
     );
     const log = vi.spyOn(console, 'error').mockImplementation(() => {});
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const pending: Promise<unknown>[] = [];
+    const executionCtx = {
+      waitUntil: (promise: Promise<unknown>) => {
+        pending.push(promise);
+      },
+      passThroughOnException: () => {},
+    } as unknown as ExecutionContext;
     dbState.deviceFails = true;
     try {
       const res = await makeApp().fetch(
         new Request(`http://local/api/user/web?ticket=${ticket}`, {
           headers: { Upgrade: 'websocket' },
         }),
-        env
+        env,
+        executionCtx
       );
       expect(res.status).toBe(401);
       expect(await res.json()).toEqual({ success: false, error: 'Invalid or expired ticket' });
-      expect(log).not.toHaveBeenCalled();
       expect(warn).toHaveBeenCalledWith(
         expect.objectContaining({ event: 'session_ingest_relay_ticket_refused' })
       );
+      expect(pending.length).toBeGreaterThan(0);
+      await Promise.all(pending);
+      expect(log).toHaveBeenCalledTimes(1);
+      expect(log).toHaveBeenCalledWith(
+        JSON.stringify({
+          event: 'device_session_check_failed',
+          receiver: 'session-ingest',
+          stage: 'ticket_redeem',
+        })
+      );
+      expect(JSON.stringify(log.mock.calls)).not.toContain('connection refused');
     } finally {
       log.mockRestore();
       warn.mockRestore();
+    }
+  });
+
+  it('attributes a device-session lookup that fails after a UTS feed refusal', async () => {
+    const fixture = await (developmentFixture ??= createUtsFixture());
+    const ticketStore = makeTicketStore();
+    const deviceSessionId = '22222222-2222-4222-8222-222222222222';
+    const env = {
+      ...makeEnv(TEST_JWT_SECRET, ticketStore),
+      WORKER_ENV: 'development',
+      UTS_FEED: fixture.feed,
+    };
+    const ticket = ticketStore.mint(
+      'usr_123',
+      Date.now() + 60_000,
+      {
+        sub: 'usr_123',
+        sid: FIXTURE_REVOKED_SESSION,
+        issuedAt: Math.floor(Date.now() / 1000) - 60,
+        expiresAt: Math.floor(Date.now() / 1000) + 600,
+      },
+      deviceSessionId
+    );
+    let releaseDeviceQuery!: () => void;
+    dbState.deviceQueryGate = new Promise<void>(resolve => {
+      releaseDeviceQuery = resolve;
+    });
+    dbState.deviceFails = true;
+    const pending: Promise<unknown>[] = [];
+    const executionCtx = {
+      waitUntil: (promise: Promise<unknown>) => {
+        pending.push(promise);
+      },
+      passThroughOnException: () => {},
+    } as unknown as ExecutionContext;
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const res = await makeApp().fetch(
+        new Request(`http://local/api/user/web?ticket=${ticket}`, {
+          headers: { Upgrade: 'websocket' },
+        }),
+        env,
+        executionCtx
+      );
+      expect(res.status).toBe(401);
+      expect(await res.json()).toEqual({ success: false, error: 'Invalid or expired ticket' });
+      expect(warn).toHaveBeenCalledWith(
+        expect.objectContaining({ event: 'session_ingest_relay_ticket_refused' })
+      );
+      expect(log).not.toHaveBeenCalled();
+      releaseDeviceQuery();
+      await Promise.all(pending);
+      expect(log).toHaveBeenCalledTimes(1);
+      expect(log).toHaveBeenCalledWith(
+        JSON.stringify({
+          event: 'device_session_check_failed',
+          receiver: 'session-ingest',
+          stage: 'ticket_redeem',
+        })
+      );
+      expect(JSON.stringify(log.mock.calls)).not.toContain('connection refused');
+    } finally {
+      releaseDeviceQuery();
+      log.mockRestore();
+      warn.mockRestore();
+      dbState.deviceQueryGate = null;
     }
   });
 

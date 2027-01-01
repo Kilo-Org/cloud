@@ -33,6 +33,9 @@ function isMockStorageEnvironmentError(error: unknown): boolean {
 const kvMock = vi.hoisted(() => ({
   isStorageEnvironmentError: vi.fn(isMockStorageEnvironmentError),
   getItem: vi.fn(async (_scope: string, _k: string): Promise<string | null> => null),
+  getItems: vi.fn(
+    async (_scope: string, _keys: readonly string[]): Promise<Map<string, string>> => new Map()
+  ),
   setItem: vi.fn(async (_scope: string, _k: string, _v: string): Promise<void> => undefined),
   removeItem: vi.fn(async (_scope: string, _k: string): Promise<void> => undefined),
   removeItems: vi.fn(async (_scope: string, _keys: readonly string[]): Promise<void> => undefined),
@@ -91,6 +94,16 @@ beforeEach(() => {
   kvMock.getItem.mockImplementation(
     async (scope, k) => kvStore.get(storageKey(scope, k))?.v ?? null
   );
+  kvMock.getItems.mockImplementation(async (scope, keys) => {
+    const found = new Map<string, string>();
+    for (const k of keys) {
+      const entry = kvStore.get(storageKey(scope, k));
+      if (entry) {
+        found.set(k, entry.v);
+      }
+    }
+    return found;
+  });
   kvMock.setItem.mockImplementation(async (scope, k, v) => {
     kvStore.set(storageKey(scope, k), { scope, k, v, updatedAt: nextUpdatedAt });
     nextUpdatedAt += 1;
@@ -188,6 +201,106 @@ describe('listSecurityDismissFailures', () => {
 
     await expect(listSecurityDismissFailures('u1', 'personal')).resolves.toEqual([
       { findingId: 'f1', lastError: 'boom', lastErrorKey: null, retryable: true },
+    ]);
+  });
+
+  it('reads all matching drafts in one batched getItems call and preserves list order', async () => {
+    seedStoredValue(
+      'draft:u1',
+      'security-dismiss:personal:f2',
+      JSON.stringify({ reason: 'not_used', comment: '', lastError: 'first', retryable: false })
+    );
+    seedStoredValue(
+      'draft:u1',
+      'security-dismiss:personal:f1',
+      JSON.stringify({
+        reason: 'not_used',
+        comment: '',
+        lastError: 'second',
+        lastErrorKey: 'securityAgent.mutations.syncInProgress',
+        retryable: true,
+      })
+    );
+    seedStoredValue(
+      'draft:u1',
+      'security-dismiss:personal:f3',
+      JSON.stringify({ reason: 'not_used', comment: '', lastError: null, retryable: null })
+    );
+    seedStoredValue(
+      'draft:u1',
+      'security-dismiss:org-1:f4',
+      JSON.stringify({ reason: 'not_used', comment: '', lastError: 'other', retryable: true })
+    );
+
+    await expect(listSecurityDismissFailures('u1', 'personal')).resolves.toEqual([
+      { findingId: 'f2', lastError: 'first', lastErrorKey: null, retryable: false },
+      {
+        findingId: 'f1',
+        lastError: 'second',
+        lastErrorKey: 'securityAgent.mutations.syncInProgress',
+        retryable: true,
+      },
+    ]);
+    expect(kvMock.getItems).toHaveBeenCalledTimes(1);
+    expect(kvMock.getItems).toHaveBeenCalledWith('draft:u1', [
+      'security-dismiss:personal:f2',
+      'security-dismiss:personal:f1',
+      'security-dismiss:personal:f3',
+    ]);
+    expect(kvMock.getItem).not.toHaveBeenCalled();
+  });
+
+  it('returns an empty list without a batch read when no entry matches the scope', async () => {
+    seedStoredValue(
+      'draft:u1',
+      'security-dismiss:org-1:f1',
+      JSON.stringify({ reason: 'not_used', comment: '', lastError: 'other', retryable: true })
+    );
+    seedStoredValue('draft:u1', 'unrelated', JSON.stringify('text'));
+
+    await expect(listSecurityDismissFailures('u1', 'personal')).resolves.toEqual([]);
+    expect(kvMock.getItems).not.toHaveBeenCalled();
+    expect(kvMock.getItem).not.toHaveBeenCalled();
+  });
+
+  it('reports a batch read rejection and returns an empty list', async () => {
+    seedStoredValue(
+      'draft:u1',
+      'security-dismiss:personal:f1',
+      JSON.stringify({ reason: 'not_used', comment: '', lastError: 'boom', retryable: true })
+    );
+    kvMock.getItems.mockRejectedValueOnce(new Error('batch read failed'));
+
+    await expect(listSecurityDismissFailures('u1', 'personal')).resolves.toEqual([]);
+    expect(kvMock.getItem).not.toHaveBeenCalled();
+    expect(Sentry.captureException).toHaveBeenCalledTimes(1);
+    expect(Sentry.captureException).toHaveBeenCalledWith(expect.any(Error), {
+      level: 'warning',
+      tags: { 'error.subsystem': 'drafts', 'error.operation': 'read' },
+    });
+  });
+
+  it('demotes a storage environment batch read rejection to a breadcrumb', async () => {
+    const breadcrumbs: TelemetryBreadcrumb[] = [];
+    setBreadcrumbSink(breadcrumb => {
+      breadcrumbs.push(breadcrumb);
+    });
+    seedStoredValue(
+      'draft:u1',
+      'security-dismiss:personal:f1',
+      JSON.stringify({ reason: 'not_used', comment: '', lastError: 'boom', retryable: true })
+    );
+    kvMock.getItems.mockRejectedValueOnce(new Error('SQLITE_FULL: database or disk is full'));
+
+    await expect(listSecurityDismissFailures('u1', 'personal')).resolves.toEqual([]);
+    expect(Sentry.captureException).not.toHaveBeenCalled();
+    expect(breadcrumbs).toEqual([
+      {
+        category: 'drafts',
+        level: 'warning',
+        message: 'draft storage skipped for device storage limit',
+        data: { operation: 'read' },
+      },
     ]);
   });
 });
@@ -536,6 +649,7 @@ describe('useSecurityDismissDraft identity isolation', () => {
     act(() => {
       holder.current = TestRenderer.create(createElement(Probe, from));
     });
+    await flushAsync();
     act(() => {
       holder.current?.update(createElement(Probe, to));
     });
@@ -997,7 +1111,13 @@ describe('useSecurityDismissFailures refresh', () => {
       retryable: true,
     });
     seedStoredValue('draft:u1', 'security-dismiss:personal:f1', storedFailure);
-    kvMock.getItem.mockImplementation(() => Promise.resolve(storedFailure));
+    kvMock.getItems.mockImplementation(async (_scope, keys) => {
+      const found = new Map<string, string>();
+      if (keys.includes('security-dismiss:personal:f1')) {
+        found.set('security-dismiss:personal:f1', storedFailure);
+      }
+      return found;
+    });
 
     const firstEntries = deferred<{ k: string; updatedAt: number }[]>();
     kvMock.listEntries.mockImplementationOnce(() => firstEntries.promise);

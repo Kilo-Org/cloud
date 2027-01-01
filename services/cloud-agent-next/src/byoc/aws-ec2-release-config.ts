@@ -1,3 +1,4 @@
+import { AWS_SETUP_UNAVAILABLE_CODE } from '@kilocode/app-shared/cloud-agent-error';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { awsEc2ImageIdSchema } from '@kilocode/worker-utils/aws-ec2';
 import { awsEc2ByocReleaseSchema } from '@kilocode/worker-utils/aws-onboarding';
@@ -50,7 +51,7 @@ export async function readAwsEc2Release(env: Env, ctx?: SecretsExecutionContext)
 
   const selected = awsEc2ByocReleaseSchema.parse(manifest);
   if (!isApprovedAwsEc2Image(approvedImages, selected.imageId)) {
-    throw new AwsSetupError('byoc_aws_setup_unavailable');
+    throw new AwsSetupError(AWS_SETUP_UNAVAILABLE_CODE);
   }
   return selected;
 }

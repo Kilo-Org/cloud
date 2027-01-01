@@ -1,6 +1,6 @@
 import { ADMIN_SIGN_IN_CALLBACK_PATHS } from '@kilocode/uts-contracts';
 import { STANDARD_OAUTH_PLATFORMS } from '@/lib/integrations/oauth/paths';
-import { APP_SHELL_HANDOFF_START_PATH, appShellTargetSchema } from '@/lib/app-shell/shell-paths';
+import { APP_SHELL_HANDOFF_START_PATH, parseAppShellTarget } from '@/lib/app-shell/shell-paths';
 import {
   IMPACT_AFFILIATE_QUERY_PARAMS,
   IMPACT_REFERRAL_QUERY_PARAMS,
@@ -89,9 +89,7 @@ function isAppShellHandoffStartCallback(path: string): boolean {
     return false;
   }
   if (url.hash) return false;
-  const keys = [...url.searchParams.keys()];
-  if (new Set(keys).size !== keys.length) return false;
-  return appShellTargetSchema.safeParse(Object.fromEntries(url.searchParams)).success;
+  return parseAppShellTarget(url.searchParams) !== null;
 }
 
 function isValidIntegrationOAuthConnectCallbackPath(path: string): boolean {

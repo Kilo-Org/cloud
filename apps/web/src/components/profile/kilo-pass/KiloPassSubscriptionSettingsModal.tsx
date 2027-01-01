@@ -1,7 +1,7 @@
 'use client';
 
 import { Settings } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { toast } from 'sonner';
 
 import { Button } from '@/components/ui/button';
@@ -21,7 +21,10 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useTRPC } from '@/lib/trpc/utils';
 
 import { getKiloPassTierDisplayName } from '@kilocode/app-shared/commerce';
-import { formatKiloPassCadenceLabel } from '@/components/subscriptions/helpers';
+import {
+  formatKiloPassCadenceLabel,
+  formatKiloPassPrice,
+} from '@/components/subscriptions/helpers';
 import { getPlanChangeBlockedReason } from './kiloPassPlanChange.logic';
 import { invalidateKiloPassSubscriptionCache } from './kiloPassSubscriptionCache';
 import { useKiloPassSubscriptionInfo } from './useKiloPassSubscriptionInfo';
@@ -35,17 +38,25 @@ import { MainPanel } from '@/components/profile/kilo-pass/KiloPassSubscriptionSe
 type SettingsModalProps = {
   isOpen: boolean;
   onClose: () => void;
+  fallbackFocusRef?: RefObject<HTMLElement | null>;
 };
 
 export function KiloPassSubscriptionSettingsModal(props: SettingsModalProps) {
   const { isOpen, onClose } = props;
   const { subscription, view, actions } = useKiloPassSubscriptionInfo();
+  const openerRef = useRef<HTMLElement | null>(null);
+  const skipFocusRestoreRef = useRef(false);
+  const redirectToFallbackRef = useRef(false);
   const trpc = useTRPC();
   const queryClient = useQueryClient();
   const { openCancelFlow, isOpeningCancelFlow } = useKiloPassChurnkeyCancelFlow({
     stripeSubscriptionId: subscription.stripeSubscriptionId,
     fallbackCancelSubscription: actions.cancelSubscription,
-    onBeforeOpen: onClose,
+    onBeforeOpen: () => {
+      // The Churnkey flow (or its fallback confirm dialog) takes over focus.
+      skipFocusRestoreRef.current = true;
+      onClose();
+    },
   });
 
   const scheduleChange = useMutation(trpc.kiloPass.scheduleChange.mutationOptions());
@@ -60,22 +71,32 @@ export function KiloPassSubscriptionSettingsModal(props: SettingsModalProps) {
     onClose();
   };
 
-  const [targetTier, setTargetTier] = useState<KiloPassTier>(subscription.tier);
-  const [targetCadence, setTargetCadence] = useState<KiloPassCadence>(subscription.cadence);
+  const defaultTargetTier = scheduledChange?.toTier ?? subscription.tier;
+  const defaultTargetCadence = scheduledChange?.toCadence ?? subscription.cadence;
+
+  const [targetTier, setTargetTier] = useState<KiloPassTier>(defaultTargetTier);
+  const [targetCadence, setTargetCadence] = useState<KiloPassCadence>(defaultTargetCadence);
 
   useEffect(() => {
     if (isOpen) {
-      setTargetTier(subscription.tier);
-      setTargetCadence(subscription.cadence);
+      setTargetTier(defaultTargetTier);
+      setTargetCadence(defaultTargetCadence);
     }
-  }, [isOpen, subscription.tier, subscription.cadence]);
+  }, [isOpen, defaultTargetTier, defaultTargetCadence]);
 
-  useEffect(() => {
-    if (isOpen && scheduledChange) {
-      setTargetTier(scheduledChange.toTier);
-      setTargetCadence(scheduledChange.toCadence);
+  useLayoutEffect(() => {
+    if (!isOpen) return;
+    skipFocusRestoreRef.current = false;
+    redirectToFallbackRef.current = false;
+    const active = document.activeElement;
+    if (
+      active instanceof HTMLElement &&
+      active !== document.body &&
+      active !== document.documentElement
+    ) {
+      openerRef.current = active;
     }
-  }, [isOpen, scheduledChange]);
+  }, [isOpen]);
 
   const isCancelingPendingChange =
     cancelScheduledChange.isPending || isCancelingPendingChangeUntilRefetch;
@@ -171,19 +192,8 @@ export function KiloPassSubscriptionSettingsModal(props: SettingsModalProps) {
     };
   }, [subscription.cadence, subscription.tier, effectiveAtLabel, targetTier, targetCadence]);
 
-  const currentPriceLabel = useMemo(() => {
-    const monthly = getMonthlyPriceUsd(subscription.tier);
-    const amount = subscription.cadence === KiloPassCadence.Monthly ? monthly : monthly * 12;
-    const cadenceLabel = subscription.cadence === KiloPassCadence.Monthly ? '/month' : '/year';
-    return `$${amount}${cadenceLabel}`;
-  }, [subscription.cadence, subscription.tier]);
-
-  const newPriceLabel = useMemo(() => {
-    const monthly = getMonthlyPriceUsd(targetTier);
-    const amount = targetCadence === KiloPassCadence.Monthly ? monthly : monthly * 12;
-    const cadenceLabel = targetCadence === KiloPassCadence.Monthly ? '/month' : '/year';
-    return `$${amount}${cadenceLabel}`;
-  }, [targetCadence, targetTier]);
+  const currentPriceLabel = formatKiloPassPrice(subscription.tier, subscription.cadence);
+  const newPriceLabel = formatKiloPassPrice(targetTier, targetCadence);
 
   const handleScheduleChange = async () => {
     if (isSameSelection || planChangeBlockedReason) return;
@@ -194,6 +204,9 @@ export function KiloPassSubscriptionSettingsModal(props: SettingsModalProps) {
         targetCadence,
       });
       toast(`Change scheduled for ${formatIsoDateString_UsaDateOnlyFormat(result.effectiveAt)}`);
+      // The invoking button can become disabled or unmounted when the scheduled change loads,
+      // so restore focus to a stable fallback instead of the opener.
+      redirectToFallbackRef.current = true;
       closeModal();
       await invalidateKiloPassSubscriptionCache({ queryClient, trpc, history: 'billing' });
     } catch (error) {
@@ -234,7 +247,30 @@ export function KiloPassSubscriptionSettingsModal(props: SettingsModalProps) {
         }
       }}
     >
-      <DialogContent className="sm:max-w-lg">
+      <DialogContent
+        className="sm:max-w-lg"
+        onCloseAutoFocus={event => {
+          event.preventDefault();
+          const opener = openerRef.current;
+          const skip = skipFocusRestoreRef.current;
+          const redirect = redirectToFallbackRef.current;
+          openerRef.current = null;
+          skipFocusRestoreRef.current = false;
+          redirectToFallbackRef.current = false;
+          if (skip) return;
+          const openerFocusable = opener?.isConnected && !(opener as HTMLButtonElement).disabled;
+          if (!redirect && openerFocusable) {
+            opener?.focus();
+            return;
+          }
+          const fallback = props.fallbackFocusRef?.current;
+          if (fallback?.isConnected) {
+            fallback.focus();
+            return;
+          }
+          if (openerFocusable) opener.focus();
+        }}
+      >
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <Settings className="h-5 w-5 text-blue-400" />

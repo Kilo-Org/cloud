@@ -27,7 +27,10 @@ import {
 import { createSecurityAgentCommand } from '@kilocode/db';
 import { toSecurityAgentCommandOwner } from '@kilocode/worker-utils/security-auto-analysis-policy';
 import { agent_configs } from '@kilocode/db/schema';
-import type { WorkGrantRetirement } from '@kilocode/db/unattended-work-grants';
+import {
+  workGrantRuntimeKeys,
+  type WorkGrantRetirement,
+} from '@kilocode/db/unattended-work-grants';
 import {
   SECURITY_CONFIG_CONFLICT_CODE,
   type SecurityCommandType,
@@ -42,11 +45,7 @@ import {
   type SecurityAgentConfig,
   type SecurityReviewOwner,
 } from '../core/types';
-import {
-  setOwnerAutoAnalysisEnabledAtNow,
-  resetOwnerAutoAnalysisEnabledAt,
-  enqueueBacklogFindings,
-} from './security-analysis';
+import { upsertOwnerAutoAnalysisEnabledAt, enqueueBacklogFindings } from './security-analysis';
 
 const AGENT_TYPE = 'security_scan';
 const DEFAULT_PLATFORM = 'github';
@@ -306,7 +305,8 @@ export async function saveSecurityAgentConfigWithRevision(params: {
               [{ target: `security-config:${row.id}`, integrationId, authorize: true }],
               preEnrolledGrants
             )
-          : (!shouldAuthorize || selectionChanged) && row.runtimeState?.uts_work_grants
+          : (!shouldAuthorize || selectionChanged) &&
+              row.runtimeState?.[workGrantRuntimeKeys.active]
             ? await reconcileWorkGrants(tx, row.id, 'security-config:', [])
             : [];
       const used = preEnrolledGrants
@@ -317,11 +317,9 @@ export async function saveSecurityAgentConfigWithRevision(params: {
       // below: a worker that claims a queued row must never see a null boundary
       // and skip the finding as ineligible.
       if (isNowAutoAnalysisEnabled) {
-        if (!wasAutoAnalysisEnabled) {
-          await resetOwnerAutoAnalysisEnabledAt(securityOwner, tx);
-        } else {
-          await setOwnerAutoAnalysisEnabledAtNow(securityOwner, tx);
-        }
+        await upsertOwnerAutoAnalysisEnabledAt(securityOwner, tx, {
+          overwrite: !wasAutoAnalysisEnabled,
+        });
       }
 
       let existingFindingsQueuedCount: number | undefined;
@@ -404,7 +402,7 @@ export async function setSecurityAgentEnabled(
           )
         )
         .returning(workGrantColumns);
-      return row?.runtimeState?.uts_work_grants
+      return row?.runtimeState?.[workGrantRuntimeKeys.active]
         ? reconcileWorkGrants(tx, row.id, 'security-config:', [])
         : [];
     });

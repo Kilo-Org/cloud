@@ -19,7 +19,7 @@ import { getBotPlatform } from '@/lib/bot/platforms';
 import { isSameOriginBotConsentPost } from '@/lib/bot/same-origin-consent';
 import { processLinkedMessage } from '@/lib/bot/run';
 import { Message, type Thread } from 'chat';
-import type { User } from '@kilocode/db';
+import type { PlatformIntegration, User } from '@kilocode/db';
 
 const LINK_ACCOUNT_PATH = '/api/chat/link-account';
 
@@ -301,7 +301,9 @@ export async function POST(request: Request) {
 
   await linkKiloUser(state, identity, user.id);
 
-  after(() => reprocessLinkedMessage(identity, linkedThread, Message.fromJSON(message), user));
+  after(() =>
+    reprocessLinkedMessage(access.integration, linkedThread, Message.fromJSON(message), user)
+  );
 
   return page(
     'Account linked',
@@ -311,15 +313,12 @@ export async function POST(request: Request) {
 }
 
 async function reprocessLinkedMessage(
-  identity: PlatformIdentity,
+  platformIntegration: PlatformIntegration,
   thread: Thread,
   message: Message,
   user: User
 ): Promise<void> {
   try {
-    const platformIntegration = await getPlatformIntegration(identity);
-    if (!platformIntegration) return;
-
     await (
       await getBotPlatform(thread.adapter)
     ).withAuthContext({

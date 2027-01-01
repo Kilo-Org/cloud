@@ -1,8 +1,9 @@
+import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import {
-  createBearerCallerForUser,
-  createCallerForUser,
-  createSessionCallerForUser,
-} from '@/routers/test-utils';
+  createBearerCallerForRouter,
+  createCallerForRouter,
+  createSessionCallerForRouter,
+} from '@/routers/router-test-caller';
 import { organizationsMembersRouter } from './organization-members-router';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import {
@@ -39,6 +40,7 @@ import { hashStepUpBinding, hashWebSessionId } from '@kilocode/web-shared/lib/ad
 import { setAdminStepUpEnabledForTest } from '@kilocode/web-shared/lib/config.server';
 
 import { db, readDb } from '@kilocode/web-shared/lib/drizzle';
+import { withWebAuthorityWriter } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import { and, eq, inArray, sql, type SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { invalidateOrganizationSessionAccess } from '@/lib/session-ingest-client';
@@ -68,6 +70,10 @@ import {
   lockOrganizationInvites,
 } from '@/lib/organizations/organization-seats';
 import { ORGANIZATION_INVITE_SEAT_LIMIT_REACHED } from '@kilocode/app-shared/organizations';
+
+const testRouter = createTRPCRouter({
+  organizations: createTRPCRouter({ members: organizationsMembersRouter }),
+});
 
 /**
  * Runs `run` with the fixture organization's plan and seat state overridden,
@@ -268,8 +274,8 @@ describe('organizations members trpc router', () => {
 
   describe('listPublic procedure', () => {
     it('returns members without private invite fields', async () => {
-      const ownerCaller = await createCallerForUser(regularUser.id);
-      const memberCaller = await createCallerForUser(memberUser.id);
+      const ownerCaller = await createCallerForRouter(testRouter, regularUser.id);
+      const memberCaller = await createCallerForRouter(testRouter, memberUser.id);
       const invitedEmail = `${crypto.randomUUID()}@public-list-invite.example.com`;
 
       await ownerCaller.organizations.members.invite({
@@ -314,7 +320,7 @@ describe('organizations members trpc router', () => {
     });
 
     it('reads public members from readDb without limit or usage joins', async () => {
-      const caller = await createCallerForUser(memberUser.id);
+      const caller = await createCallerForRouter(testRouter, memberUser.id);
       const readStatements: string[] = [];
       const actualReadSelect = readDb.select.bind(readDb) as unknown as (
         ...args: unknown[]
@@ -351,7 +357,7 @@ describe('organizations members trpc router', () => {
 
   describe('search procedure', () => {
     it('answers a member with names and avatars only', async () => {
-      const memberCaller = await createCallerForUser(memberUser.id);
+      const memberCaller = await createCallerForRouter(testRouter, memberUser.id);
 
       const result = await memberCaller.organizations.members.search({
         organizationId: testOrganization.id,
@@ -411,7 +417,7 @@ describe('organizations members trpc router', () => {
     });
 
     it('refuses a Kilo admin who holds no membership of their own', async () => {
-      const kiloAdminCaller = await createCallerForUser(adminUser.id);
+      const kiloAdminCaller = await createCallerForRouter(testRouter, adminUser.id);
 
       await expect(
         kiloAdminCaller.organizations.members.search({
@@ -422,7 +428,7 @@ describe('organizations members trpc router', () => {
     });
 
     it('refuses a query shorter than two characters', async () => {
-      const memberCaller = await createCallerForUser(memberUser.id);
+      const memberCaller = await createCallerForRouter(testRouter, memberUser.id);
 
       await expect(
         memberCaller.organizations.members.search({
@@ -449,7 +455,7 @@ describe('organizations members trpc router', () => {
     it('refuses a support write grant acting on an owner invitation', async () => {
       const owner = await insertTestUser({ is_admin: false });
       const organization = await createOrganizationWithSeats('Support Owner Invite Org', owner.id);
-      const ownerCaller = await createSessionCallerForUser(owner.id);
+      const ownerCaller = await createSessionCallerForRouter(testRouter, owner.id);
       const invitation = await ownerCaller.organizations.members.invite({
         organizationId: organization.id,
         email: `owner-support-${crypto.randomUUID()}@example.com`,
@@ -496,7 +502,7 @@ describe('organizations members trpc router', () => {
       });
       setAdminStepUpEnabledForTest(true);
       try {
-        const caller = await createSessionCallerForUser(staff.id, { webSessionId });
+        const caller = await createSessionCallerForRouter(testRouter, staff.id, { webSessionId });
         await expect(
           caller.organizations.members.resendInvite({
             organizationId: organization.id,
@@ -527,7 +533,7 @@ describe('organizations members trpc router', () => {
     it('records nothing when a real owner acts on an owner invitation', async () => {
       const owner = await insertTestUser({ is_admin: false });
       const organization = await createOrganizationWithSeats('Real Owner Invite Org', owner.id);
-      const caller = await createSessionCallerForUser(owner.id);
+      const caller = await createSessionCallerForRouter(testRouter, owner.id);
 
       const invite = await caller.organizations.members.invite({
         organizationId: organization.id,
@@ -551,7 +557,7 @@ describe('organizations members trpc router', () => {
       await addUserToOrganization(organization.id, coOwner.id, 'owner');
       const kiloAdmin = await insertTestUser({ is_admin: true });
       await addUserToOrganization(organization.id, kiloAdmin.id, 'admin');
-      const caller = await createSessionCallerForUser(kiloAdmin.id);
+      const caller = await createSessionCallerForRouter(testRouter, kiloAdmin.id);
 
       // Both halves of owner authority: granting owner, and changing an owner.
       for (const change of [
@@ -617,7 +623,7 @@ describe('organizations members trpc router', () => {
       await addUserToOrganization(organization.id, kiloAdmin.id, 'admin');
 
       await expect(
-        (await createBearerCallerForUser(kiloAdmin.id)).organizations.members.remove({
+        (await createBearerCallerForRouter(testRouter, kiloAdmin.id)).organizations.members.remove({
           organizationId: organization.id,
           memberId: kiloAdmin.id,
         })
@@ -638,7 +644,7 @@ describe('organizations members trpc router', () => {
       const kiloAdmin = await insertTestUser({ is_admin: true });
       await addUserToOrganization(organization.id, kiloAdmin.id, 'admin');
       await expect(
-        (await createCallerForUser(kiloAdmin.id)).organizations.members.remove({
+        (await createCallerForRouter(testRouter, kiloAdmin.id)).organizations.members.remove({
           organizationId: organization.id,
           memberId: kiloAdmin.id,
         })
@@ -654,14 +660,14 @@ describe('organizations members trpc router', () => {
       await addUserToOrganization(organization.id, kiloAdminOwner.id, 'owner');
 
       await (
-        await createCallerForUser(owner.id)
+        await createCallerForRouter(testRouter, owner.id)
       ).organizations.members.update({
         organizationId: organization.id,
         memberId: member.id,
         role: 'admin',
       });
       await (
-        await createCallerForUser(kiloAdminOwner.id)
+        await createCallerForRouter(testRouter, kiloAdminOwner.id)
       ).organizations.members.update({
         organizationId: organization.id,
         memberId: member.id,
@@ -682,7 +688,7 @@ describe('organizations members trpc router', () => {
         .set({ plan: 'teams', require_seats: true, seat_count: 1 })
         .where(eq(organizations.id, organization.id));
       await addUserToOrganization(organization.id, billingManagerUser.id, 'billing_manager');
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForRouter(testRouter, owner.id);
       const input = { organizationId: organization.id, memberId: billingManagerUser.id };
       const readRole = async (memberId = input.memberId) => {
         const [membership] = await db
@@ -739,7 +745,7 @@ describe('organizations members trpc router', () => {
         .where(eq(organizations.id, organizationId));
       const memberId = billingManagerUser.id;
       await addUserToOrganization(organizationId, memberId, 'billing_manager');
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForRouter(testRouter, owner.id);
       const email = `${crypto.randomUUID()}@last-seat.example.com`;
       const { promise: lockHeld, resolve: signalLockHeld } = Promise.withResolvers<number>();
       const { promise: releaseGate, resolve: finishInvite } = Promise.withResolvers<void>();
@@ -806,7 +812,7 @@ describe('organizations members trpc router', () => {
         is_admin: false,
       });
       await addUserToOrganization(testOrganization.id, targetUser.id, 'member');
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
 
       const result = await caller.organizations.members.update({
         organizationId: testOrganization.id,
@@ -827,7 +833,7 @@ describe('organizations members trpc router', () => {
         is_admin: false,
       });
       await addUserToOrganization(testOrganization.id, targetUser.id, 'member');
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
 
       await caller.organizations.members.update({
         organizationId: testOrganization.id,
@@ -868,7 +874,7 @@ describe('organizations members trpc router', () => {
       // audit row written in the same transaction must roll back.
       await addUserToOrganization(testOrganization.id, targetUser.id, 'member');
 
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
 
       jest
         .mocked(updateUserRoleInOrganization)
@@ -900,7 +906,7 @@ describe('organizations members trpc router', () => {
     });
 
     it('should update daily usage limit for organization owner', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
 
       const result = await caller.organizations.members.update({
         organizationId: testOrganization.id,
@@ -915,7 +921,7 @@ describe('organizations members trpc router', () => {
     });
 
     it('should throw FORBIDDEN error when user tries to change their own role', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
 
       await expect(
         caller.organizations.members.update({
@@ -927,7 +933,7 @@ describe('organizations members trpc router', () => {
     });
 
     it('throws FORBIDDEN when an organization admin tries to modify or remove their own daily usage limit', async () => {
-      const ownerCaller = await createCallerForUser(regularUser.id);
+      const ownerCaller = await createCallerForRouter(testRouter, regularUser.id);
       await ownerCaller.organizations.members.update({
         organizationId: testOrganization.id,
         memberId: orgAdminUser.id,
@@ -944,7 +950,7 @@ describe('organizations members trpc router', () => {
         );
       expect(beforeRows).toHaveLength(1);
 
-      const adminCaller = await createCallerForUser(orgAdminUser.id);
+      const adminCaller = await createCallerForRouter(testRouter, orgAdminUser.id);
 
       await expect(
         adminCaller.organizations.members.update({
@@ -993,7 +999,7 @@ describe('organizations members trpc router', () => {
     });
 
     it('refuses an organization admin changing the daily usage limit of an owner', async () => {
-      const caller = await createCallerForUser(orgAdminUser.id);
+      const caller = await createCallerForRouter(testRouter, orgAdminUser.id);
 
       await expect(
         caller.organizations.members.update({
@@ -1021,7 +1027,7 @@ describe('organizations members trpc router', () => {
     it('refuses an organization admin setting the limit of a member promoted to owner meanwhile', async () => {
       const target = await insertTestUser();
       await addUserToOrganization(testOrganization.id, target.id, 'member');
-      const caller = await createCallerForUser(orgAdminUser.id);
+      const caller = await createCallerForRouter(testRouter, orgAdminUser.id);
       const targetMembership = and(
         eq(organization_memberships.organization_id, testOrganization.id),
         eq(organization_memberships.kilo_user_id, target.id)
@@ -1068,7 +1074,7 @@ describe('organizations members trpc router', () => {
     it('writes the limit sent together with a role change', async () => {
       const target = await insertTestUser();
       await addUserToOrganization(testOrganization.id, target.id, 'member');
-      const caller = await createCallerForUser(orgAdminUser.id);
+      const caller = await createCallerForRouter(testRouter, orgAdminUser.id);
 
       await caller.organizations.members.update({
         organizationId: testOrganization.id,
@@ -1093,7 +1099,7 @@ describe('organizations members trpc router', () => {
       });
       await addUserToOrganization(testOrganization.id, targetUser.id, 'member');
 
-      const caller = await createCallerForUser(orgAdminUser.id);
+      const caller = await createCallerForRouter(testRouter, orgAdminUser.id);
 
       const result = await caller.organizations.members.update({
         organizationId: testOrganization.id,
@@ -1112,7 +1118,7 @@ describe('organizations members trpc router', () => {
       });
       await addUserToOrganization(testOrganization.id, targetUser.id, 'member');
 
-      const caller = await createCallerForUser(orgAdminUser.id);
+      const caller = await createCallerForRouter(testRouter, orgAdminUser.id);
 
       const result = await caller.organizations.members.update({
         organizationId: testOrganization.id,
@@ -1126,7 +1132,7 @@ describe('organizations members trpc router', () => {
     it('does not let an administrator change a target promoted after admission', async () => {
       const target = await insertTestUser();
       await addUserToOrganization(testOrganization.id, target.id, 'member');
-      const caller = await createCallerForUser(orgAdminUser.id);
+      const caller = await createCallerForRouter(testRouter, orgAdminUser.id);
       const real = jest.requireActual<{
         updateUserRoleInOrganization: typeof updateUserRoleInOrganization;
       }>('@kilocode/web-shared/lib/organizations/organizations');
@@ -1166,7 +1172,7 @@ describe('organizations members trpc router', () => {
         { organization_id: parent, kilo_user_id: actor.id, role: 'owner' },
         { organization_id: child, kilo_user_id: target.id, role: 'member' },
       ]);
-      const caller = await createCallerForUser(actor.id);
+      const caller = await createCallerForRouter(testRouter, actor.id);
       const real = jest.requireActual<{
         updateUserRoleInOrganization: typeof updateUserRoleInOrganization;
       }>('@kilocode/web-shared/lib/organizations/organizations');
@@ -1224,7 +1230,7 @@ describe('organizations members trpc router', () => {
       });
       await addUserToOrganization(testOrganization.id, targetUser.id, 'member');
 
-      const caller = await createCallerForUser(orgAdminUser.id);
+      const caller = await createCallerForRouter(testRouter, orgAdminUser.id);
 
       await expect(
         caller.organizations.members.update({
@@ -1243,7 +1249,7 @@ describe('organizations members trpc router', () => {
       });
       await addUserToOrganization(testOrganization.id, targetUser.id, 'owner');
 
-      const caller = await createCallerForUser(orgAdminUser.id);
+      const caller = await createCallerForRouter(testRouter, orgAdminUser.id);
 
       await expect(
         caller.organizations.members.update({
@@ -1262,7 +1268,7 @@ describe('organizations members trpc router', () => {
       });
       await addUserToOrganization(testOrganization.id, targetUser.id, 'member');
 
-      const caller = await createCallerForUser(memberUser.id);
+      const caller = await createCallerForRouter(testRouter, memberUser.id);
 
       await expect(
         caller.organizations.members.update({
@@ -1281,7 +1287,7 @@ describe('organizations members trpc router', () => {
       });
       await addUserToOrganization(testOrganization.id, targetUser.id, 'member');
 
-      const caller = await createCallerForUser(billingManagerUser.id);
+      const caller = await createCallerForRouter(testRouter, billingManagerUser.id);
 
       await expect(
         caller.organizations.members.update({
@@ -1293,7 +1299,7 @@ describe('organizations members trpc router', () => {
     });
 
     it('should reject billing managers changing owner roles', async () => {
-      const caller = await createCallerForUser(billingManagerUser.id);
+      const caller = await createCallerForRouter(testRouter, billingManagerUser.id);
 
       await expect(
         caller.organizations.members.update({
@@ -1305,7 +1311,7 @@ describe('organizations members trpc router', () => {
     });
 
     it('should reject billing managers updating member usage limits', async () => {
-      const caller = await createCallerForUser(billingManagerUser.id);
+      const caller = await createCallerForRouter(testRouter, billingManagerUser.id);
 
       await expect(
         caller.organizations.members.update({
@@ -1317,7 +1323,7 @@ describe('organizations members trpc router', () => {
     });
 
     it('should throw UNAUTHORIZED error for non-member users', async () => {
-      const caller = await createCallerForUser(nonMemberUser.id);
+      const caller = await createCallerForRouter(testRouter, nonMemberUser.id);
 
       await expect(
         caller.organizations.members.update({
@@ -1353,7 +1359,7 @@ describe('organizations members trpc router', () => {
         });
         expect(directMembership).toBeUndefined();
 
-        const caller = await createCallerForUser(regularUser.id);
+        const caller = await createCallerForRouter(testRouter, regularUser.id);
         const result = await caller.organizations.members.update({
           organizationId: child.id,
           memberId: childMember.id,
@@ -1381,7 +1387,7 @@ describe('organizations members trpc router', () => {
     });
 
     it('should validate input schema', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
 
       // Test invalid UUID
       await expect(
@@ -1499,7 +1505,7 @@ describe('organizations members trpc router', () => {
         mockKiloClawDestroy.mockClear();
 
         try {
-          const caller = await createCallerForUser(parentOwner.id);
+          const caller = await createCallerForRouter(testRouter, parentOwner.id);
           await caller.organizations.members.update({
             organizationId: parent.id,
             memberId: target.id,
@@ -1591,7 +1597,7 @@ describe('organizations members trpc router', () => {
         .mocked(updateUserRoleInOrganization)
         .mockRejectedValueOnce(new OrganizationRoleUpdateLimitError());
 
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       await expect(
         caller.organizations.members.update({
           organizationId: testOrganization.id,
@@ -1632,7 +1638,9 @@ describe('organizations members trpc router', () => {
       const kiloAdmin = await insertTestUser({ is_admin: true });
       try {
         await expect(
-          (await createCallerForUser(kiloAdmin.id)).organizations.members.setChildMemberships({
+          (
+            await createCallerForRouter(testRouter, kiloAdmin.id)
+          ).organizations.members.setChildMemberships({
             organizationId: testOrganization.id,
             memberId: memberUser.id,
             childOrganizationIds: [child.id],
@@ -1650,7 +1658,7 @@ describe('organizations members trpc router', () => {
       await addUserToOrganization(testOrganization.id, kiloAdmin.id, 'billing_manager');
       try {
         const result = await (
-          await createCallerForUser(kiloAdmin.id)
+          await createCallerForRouter(testRouter, kiloAdmin.id)
         ).organizations.members.setChildMemberships({
           organizationId: testOrganization.id,
           memberId: memberUser.id,
@@ -1670,7 +1678,7 @@ describe('organizations members trpc router', () => {
       await addUserToOrganization(testOrganization.id, target.id, 'member');
       await addUserToOrganization(testOrganization.id, kiloAdmin.id, 'admin');
       try {
-        const caller = await createCallerForUser(kiloAdmin.id);
+        const caller = await createCallerForRouter(testRouter, kiloAdmin.id);
         const input = { organizationId: testOrganization.id, memberId: target.id };
         await expect(
           caller.organizations.members.setChildMemberships({
@@ -1720,7 +1728,9 @@ describe('organizations members trpc router', () => {
       });
       try {
         await expect(
-          (await createCallerForUser(kiloAdmin.id)).organizations.members.setChildMemberships({
+          (
+            await createCallerForRouter(testRouter, kiloAdmin.id)
+          ).organizations.members.setChildMemberships({
             organizationId: testOrganization.id,
             memberId: target.id,
             childOrganizationIds: [child.id],
@@ -1749,7 +1759,7 @@ describe('organizations members trpc router', () => {
       });
       const childA = await createChildOrganization('Child Members A', childOwner.id);
       const childB = await createChildOrganization('Child Members B', childOwner.id);
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
 
       try {
         const result = await caller.organizations.members.setChildMemberships({
@@ -1785,7 +1795,7 @@ describe('organizations members trpc router', () => {
         is_admin: false,
       });
       const child = await createChildOrganization('Billing Child Members', childOwner.id);
-      const caller = await createCallerForUser(billingManagerUser.id);
+      const caller = await createCallerForRouter(testRouter, billingManagerUser.id);
 
       try {
         const result = await caller.organizations.members.setChildMemberships({
@@ -1812,7 +1822,7 @@ describe('organizations members trpc router', () => {
       const target = await insertTestUser({ is_admin: false });
       await addUserToOrganization(testOrganization.id, target.id, 'member');
       const child = await createChildOrganization('Admin Child Members', childOwner.id);
-      const caller = await createCallerForUser(orgAdminUser.id);
+      const caller = await createCallerForRouter(testRouter, orgAdminUser.id);
       const input = { organizationId: testOrganization.id, memberId: target.id };
       jest.mocked(invalidateOrganizationSessionAccess).mockClear();
 
@@ -1854,7 +1864,7 @@ describe('organizations members trpc router', () => {
       const target = await insertTestUser({ is_admin: false });
       await addUserToOrganization(testOrganization.id, target.id, 'member');
       const child = await createChildOrganization('Parent Name Child Members', childOwner.id);
-      const caller = await createCallerForUser(orgAdminUser.id);
+      const caller = await createCallerForRouter(testRouter, orgAdminUser.id);
       const input = { organizationId: testOrganization.id, memberId: target.id };
 
       try {
@@ -1909,7 +1919,7 @@ describe('organizations members trpc router', () => {
       const target = await insertTestUser({ is_admin: false });
       await addUserToOrganization(testOrganization.id, target.id, 'member');
       const child = await createChildOrganization('Child Tombstone Clear', childOwner.id);
-      const caller = await createCallerForUser(orgAdminUser.id);
+      const caller = await createCallerForRouter(testRouter, orgAdminUser.id);
 
       try {
         await db.insert(organization_membership_removals).values({
@@ -1962,13 +1972,13 @@ describe('organizations members trpc router', () => {
       const child = await createChildOrganization('Bearer Staff Child Members', childOwner.id);
       try {
         await expect(
-          (await createBearerCallerForUser(kiloAdmin.id)).organizations.members.setChildMemberships(
-            {
-              organizationId: testOrganization.id,
-              memberId: target.id,
-              childOrganizationIds: [child.id],
-            }
-          )
+          (
+            await createBearerCallerForRouter(testRouter, kiloAdmin.id)
+          ).organizations.members.setChildMemberships({
+            organizationId: testOrganization.id,
+            memberId: target.id,
+            childOrganizationIds: [child.id],
+          })
         ).rejects.toMatchObject({ code: expect.stringMatching(/^(FORBIDDEN|UNAUTHORIZED)$/) });
         const membership = await db.query.organization_memberships.findFirst({
           where: and(
@@ -1990,7 +2000,7 @@ describe('organizations members trpc router', () => {
         is_admin: false,
       });
       const child = await createChildOrganization('Member Child Members', childOwner.id);
-      const caller = await createCallerForUser(memberUser.id);
+      const caller = await createCallerForRouter(testRouter, memberUser.id);
 
       try {
         await expect(
@@ -2039,7 +2049,7 @@ describe('organizations members trpc router', () => {
       const target = await insertTestUser({ is_admin: false });
       await addUserToOrganization(testOrganization.id, target.id, 'member');
       const child = await createChildOrganization('Outsider Child Members', childOwner.id);
-      const caller = await createCallerForUser(nonMemberUser.id);
+      const caller = await createCallerForRouter(testRouter, nonMemberUser.id);
       const input = { organizationId: testOrganization.id, memberId: target.id };
 
       try {
@@ -2091,7 +2101,7 @@ describe('organizations members trpc router', () => {
         await addUserToOrganization(grandparent.id, actor.id, role);
         await addUserToOrganization(testOrganization.id, target.id, 'member');
         const child = await createChildOrganization('Inherited Actor Child Members', childOwner.id);
-        const caller = await createCallerForUser(actor.id);
+        const caller = await createCallerForRouter(testRouter, actor.id);
 
         try {
           await db
@@ -2144,7 +2154,7 @@ describe('organizations members trpc router', () => {
       const bot = await insertTestUser({ is_bot: true });
       await addUserToOrganization(testOrganization.id, bot.id, 'member');
       const child = await createChildOrganization('Bot Child Members', childOwner.id);
-      const caller = await createCallerForUser(orgAdminUser.id);
+      const caller = await createCallerForRouter(testRouter, orgAdminUser.id);
 
       try {
         await expect(
@@ -2177,7 +2187,7 @@ describe('organizations members trpc router', () => {
         is_admin: false,
       });
       const child = await createChildOrganization('Non Parent Child Members', childOwner.id);
-      const caller = await createCallerForUser(orgAdminUser.id);
+      const caller = await createCallerForRouter(testRouter, orgAdminUser.id);
 
       try {
         await expect(
@@ -2202,7 +2212,7 @@ describe('organizations members trpc router', () => {
         'Unrelated Members Org',
         unrelatedOwner.id
       );
-      const caller = await createCallerForUser(orgAdminUser.id);
+      const caller = await createCallerForRouter(testRouter, orgAdminUser.id);
 
       try {
         await expect(
@@ -2228,7 +2238,7 @@ describe('organizations members trpc router', () => {
         await addUserToOrganization(elevatedChild.id, memberUser.id, role);
         await addUserToOrganization(existingChild.id, memberUser.id, 'member');
         jest.mocked(invalidateOrganizationSessionAccess).mockClear();
-        const caller = await createCallerForUser(billingManagerUser.id);
+        const caller = await createCallerForRouter(testRouter, billingManagerUser.id);
 
         try {
           await expect(
@@ -2281,7 +2291,7 @@ describe('organizations members trpc router', () => {
         const childOwner = await insertTestUser({ is_admin: false });
         const child = await createChildOrganization('Protected Child', childOwner.id);
         await addUserToOrganization(child.id, memberUser.id, 'owner');
-        const caller = await createSessionCallerForUser(getActorId());
+        const caller = await createSessionCallerForRouter(testRouter, getActorId());
         jest.mocked(invalidateOrganizationSessionAccess).mockClear();
         const readActorAudits = () =>
           db
@@ -2346,7 +2356,7 @@ describe('organizations members trpc router', () => {
       await addUserToOrganization(elevatedChild.id, memberUser.id, 'admin');
       await addUserToOrganization(memberChild.id, memberUser.id, 'member');
       jest.mocked(invalidateOrganizationSessionAccess).mockClear();
-      const caller = await createCallerForUser(billingManagerUser.id);
+      const caller = await createCallerForRouter(testRouter, billingManagerUser.id);
 
       try {
         const result = await caller.organizations.members.setChildMemberships({
@@ -2412,30 +2422,28 @@ describe('organizations members trpc router', () => {
         const childOwner = await insertTestUser({ is_admin: false });
         const child = await createChildOrganization('Concurrent Demotion Child', childOwner.id);
         await addUserToOrganization(child.id, memberUser.id, role);
-        const caller = await createCallerForUser(billingManagerUser.id);
+        const caller = await createCallerForRouter(testRouter, billingManagerUser.id);
         jest.mocked(invalidateOrganizationSessionAccess).mockClear();
         const demoted = Promise.withResolvers<number>();
         const allowCompletion = Promise.withResolvers<void>();
         const rollbackError = new Error('Demotion rolled back');
-        const demotion = db
-          .transaction(async tx => {
-            await updateUserRoleInOrganization(child.id, memberUser.id, 'member', { tx });
-            const result = await tx.execute<{ pid: number }>(
-              sql`SELECT pg_backend_pid()::int AS pid`
-            );
-            const pid = result.rows[0]?.pid;
-            if (pid === undefined) throw new Error('PostgreSQL backend pid unavailable');
-            demoted.resolve(pid);
-            await allowCompletion.promise;
-            if (outcome === 'rollback') throw rollbackError;
-          })
-          .then(
-            value => ({ value }),
-            (error: unknown) => {
-              demoted.reject(error);
-              return { error };
-            }
+        const demotion = withWebAuthorityWriter(async tx => {
+          await updateUserRoleInOrganization(child.id, memberUser.id, 'member', { tx });
+          const result = await tx.execute<{ pid: number }>(
+            sql`SELECT pg_backend_pid()::int AS pid`
           );
+          const pid = result.rows[0]?.pid;
+          if (pid === undefined) throw new Error('PostgreSQL backend pid unavailable');
+          demoted.resolve(pid);
+          await allowCompletion.promise;
+          if (outcome === 'rollback') throw rollbackError;
+        }).then(
+          value => ({ value }),
+          (error: unknown) => {
+            demoted.reject(error);
+            return { error };
+          }
+        );
         const holderPid = await demoted.promise;
         let requestFinished = false;
         const attempt = caller.organizations.members
@@ -2540,7 +2548,7 @@ describe('organizations members trpc router', () => {
       }
       await addUserToOrganization(removedChildId, memberUser.id, 'member');
       await addUserToOrganization(elevatedChildId, memberUser.id, 'admin');
-      const caller = await createCallerForUser(billingManagerUser.id);
+      const caller = await createCallerForRouter(testRouter, billingManagerUser.id);
       const createAudits = jest.mocked(createAuditLogs);
       createAudits.mockClear();
       jest.mocked(invalidateOrganizationSessionAccess).mockClear();
@@ -2597,7 +2605,7 @@ describe('organizations members trpc router', () => {
       const newChild = await createChildOrganization('Concurrent Addition Child', childOwner.id);
       const childIds = [existingChild.id, newChild.id];
       await addUserToOrganization(existingChild.id, memberUser.id, 'member');
-      const caller = await createCallerForUser(billingManagerUser.id);
+      const caller = await createCallerForRouter(testRouter, billingManagerUser.id);
       jest.mocked(invalidateOrganizationSessionAccess).mockClear();
       const promoted = Promise.withResolvers<number>();
       const allowCommit = Promise.withResolvers<void>();
@@ -2680,7 +2688,7 @@ describe('organizations members trpc router', () => {
     it('completes concurrent additions without reversing policy and membership locks', async () => {
       const childOwner = await insertTestUser({ is_admin: false });
       const child = await createChildOrganization('Concurrent Membership Addition', childOwner.id);
-      const caller = await createCallerForUser(billingManagerUser.id);
+      const caller = await createCallerForRouter(testRouter, billingManagerUser.id);
       const inserted = Promise.withResolvers<number>();
       const allowPolicyUpdate = Promise.withResolvers<void>();
       const competingAddition = db.transaction(async tx => {
@@ -2748,7 +2756,7 @@ describe('organizations members trpc router', () => {
       const [firstId, secondId] = [firstChild.id, secondChild.id].sort();
       await addUserToOrganization(firstId, memberUser.id, 'member');
       await addUserToOrganization(secondId, orgAdminUser.id, 'member');
-      const caller = await createCallerForUser(billingManagerUser.id);
+      const caller = await createCallerForRouter(testRouter, billingManagerUser.id);
       const policyLockHeld = Promise.withResolvers<number>();
       const releasePolicyLock = Promise.withResolvers<void>();
       const policyLock = db.transaction(async tx => {
@@ -2830,7 +2838,7 @@ describe('organizations members trpc router', () => {
       await db
         .delete(organization_group_policy_settings)
         .where(eq(organization_group_policy_settings.organization_id, secondId));
-      const caller = await createCallerForUser(billingManagerUser.id);
+      const caller = await createCallerForRouter(testRouter, billingManagerUser.id);
       const organizationLockHeld = Promise.withResolvers<number>();
       const allowInvitation = Promise.withResolvers<void>();
       const invitation = db.transaction(async tx => {
@@ -2913,7 +2921,7 @@ describe('organizations members trpc router', () => {
       const [existingChildId, newChildId] = [firstChild.id, secondChild.id].sort();
       const childIds = [existingChildId, newChildId];
       await addUserToOrganization(existingChildId, memberUser.id, 'member');
-      const caller = await createCallerForUser(billingManagerUser.id);
+      const caller = await createCallerForRouter(testRouter, billingManagerUser.id);
       const createAudits = jest.mocked(createAuditLogs);
       const actual = jest.requireActual<typeof OrganizationAuditLogsModule>(
         '@kilocode/web-shared/lib/organizations/organization-audit-logs'
@@ -2988,7 +2996,7 @@ describe('organizations members trpc router', () => {
           previous_role: 'member' as const,
         }))
       );
-      const caller = await createCallerForUser(billingManagerUser.id);
+      const caller = await createCallerForRouter(testRouter, billingManagerUser.id);
       const createAudits = jest.mocked(createAuditLogs);
       createAudits.mockClear();
       jest.mocked(createAuditLog).mockClear();
@@ -3133,7 +3141,7 @@ describe('organizations members trpc router', () => {
           await new Promise(resolve => setTimeout(resolve, 0));
           inFlight -= 1;
         });
-      const caller = await createCallerForUser(billingManagerUser.id);
+      const caller = await createCallerForRouter(testRouter, billingManagerUser.id);
 
       try {
         const result = await caller.organizations.members.setChildMemberships({
@@ -3173,7 +3181,7 @@ describe('organizations members trpc router', () => {
             throw new Error('session ingest unavailable');
           }
         });
-      const caller = await createCallerForUser(billingManagerUser.id);
+      const caller = await createCallerForRouter(testRouter, billingManagerUser.id);
 
       try {
         const result = await caller.organizations.members.setChildMemberships({
@@ -3203,7 +3211,7 @@ describe('organizations members trpc router', () => {
         .set({ plan: 'teams', require_seats: true, seat_count: 1 })
         .where(eq(organizations.id, fullChild.id));
 
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
 
       try {
         await expect(
@@ -3265,7 +3273,7 @@ describe('organizations members trpc router', () => {
     });
 
     it('should remove member for organization owner', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
 
       const result = await caller.organizations.members.remove({
         organizationId: testOrganization.id,
@@ -3295,7 +3303,7 @@ describe('organizations members trpc router', () => {
       jest
         .mocked(invalidateOrganizationSessionAccess)
         .mockRejectedValueOnce(new Error('invalidation unavailable'));
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
 
       await expect(
         caller.organizations.members.remove({
@@ -3329,7 +3337,7 @@ describe('organizations members trpc router', () => {
       // Add them to the organization as a regular member (not admin/owner)
       await addUserToOrganization(testOrganization.id, freshMemberUser.id, 'member');
 
-      const caller = await createCallerForUser(freshMemberUser.id);
+      const caller = await createCallerForRouter(testRouter, freshMemberUser.id);
 
       // Regular members don't have permission to remove members (including themselves)
       // The access check happens first, so they get UNAUTHORIZED before the self-removal check
@@ -3342,7 +3350,7 @@ describe('organizations members trpc router', () => {
     });
 
     it('should throw NOT_FOUND error for non-existent member', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
 
       await expect(
         caller.organizations.members.remove({
@@ -3353,7 +3361,7 @@ describe('organizations members trpc router', () => {
     });
 
     it('should throw UNAUTHORIZED error for non-member users', async () => {
-      const caller = await createCallerForUser(nonMemberUser.id);
+      const caller = await createCallerForRouter(testRouter, nonMemberUser.id);
 
       await expect(
         caller.organizations.members.remove({
@@ -3370,7 +3378,7 @@ describe('organizations members trpc router', () => {
         is_bot: true,
       });
       await addUserToOrganization(testOrganization.id, botUser.id, 'member');
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
 
       await expect(
         caller.organizations.members.remove({
@@ -3395,7 +3403,7 @@ describe('organizations members trpc router', () => {
         is_admin: false,
       });
       await addUserToOrganization(testOrganization.id, targetUser.id, 'member');
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
 
       await caller.organizations.members.remove({
         organizationId: testOrganization.id,
@@ -3429,7 +3437,7 @@ describe('organizations members trpc router', () => {
       });
       await addUserToOrganization(testOrganization.id, targetUser.id, 'member');
 
-      const caller = await createCallerForUser(orgAdminUser.id);
+      const caller = await createCallerForRouter(testRouter, orgAdminUser.id);
 
       const result = await caller.organizations.members.remove({
         organizationId: testOrganization.id,
@@ -3447,7 +3455,7 @@ describe('organizations members trpc router', () => {
       });
       await addUserToOrganization(testOrganization.id, targetUser.id, 'owner');
 
-      const caller = await createCallerForUser(orgAdminUser.id);
+      const caller = await createCallerForRouter(testRouter, orgAdminUser.id);
 
       await expect(
         caller.organizations.members.remove({
@@ -3460,7 +3468,7 @@ describe('organizations members trpc router', () => {
     it('does not let an administrator remove a target promoted after admission', async () => {
       const target = await insertTestUser();
       await addUserToOrganization(testOrganization.id, target.id, 'member');
-      const caller = await createCallerForUser(orgAdminUser.id);
+      const caller = await createCallerForRouter(testRouter, orgAdminUser.id);
       const real = jest.requireActual<typeof MemberRemovalModule>(
         '@/lib/organizations/organization-member-removal'
       );
@@ -3488,7 +3496,7 @@ describe('organizations members trpc router', () => {
     });
 
     it('should reject billing managers removing owners', async () => {
-      const caller = await createCallerForUser(billingManagerUser.id);
+      const caller = await createCallerForRouter(testRouter, billingManagerUser.id);
 
       await expect(
         caller.organizations.members.remove({
@@ -3499,7 +3507,7 @@ describe('organizations members trpc router', () => {
     });
 
     it('should validate input schema', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
 
       // Test invalid UUID
       await expect(
@@ -3514,7 +3522,7 @@ describe('organizations members trpc router', () => {
   describe('invite procedure', () => {
     it('refuses a seat-consuming invitation when every seat is used', async () => {
       const { used } = await getOrganizationSeatUsage(testOrganization.id);
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const email = `${crypto.randomUUID()}@seats-full.example.com`;
 
       await withOrganizationSeats({ seat_count: used }, async () => {
@@ -3550,7 +3558,7 @@ describe('organizations members trpc router', () => {
 
     it('still invites a billing manager when every seat is used', async () => {
       const { used } = await getOrganizationSeatUsage(testOrganization.id);
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const email = `${crypto.randomUUID()}@seats-full-billing.example.com`;
 
       await withOrganizationSeats({ seat_count: used }, async () => {
@@ -3565,7 +3573,7 @@ describe('organizations members trpc router', () => {
 
     it('does not limit invitations when the plan does not require seats or is enterprise', async () => {
       const { used } = await getOrganizationSeatUsage(testOrganization.id);
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
 
       const unrestrictedPlans = [
         { seat_count: used, require_seats: false },
@@ -3586,7 +3594,7 @@ describe('organizations members trpc router', () => {
     });
 
     it('reports an outstanding invitation before a full organization', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const email = `${crypto.randomUUID()}@full-org-existing-invite.example.com`;
 
       // The organization still has room while the invitation is created.
@@ -3612,7 +3620,7 @@ describe('organizations members trpc router', () => {
     });
 
     it('reports an existing member before a full organization', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const { used } = await getOrganizationSeatUsage(testOrganization.id);
 
       await withOrganizationSeats({ seat_count: used }, async () => {
@@ -3640,7 +3648,7 @@ describe('organizations members trpc router', () => {
         () => Promise.reject(new Error(ORGANIZATION_MISSING_MESSAGE)) as never
       );
       try {
-        const caller = await createCallerForUser(regularUser.id);
+        const caller = await createCallerForRouter(testRouter, regularUser.id);
 
         await expect(
           caller.organizations.members.invite({
@@ -3660,7 +3668,7 @@ describe('organizations members trpc router', () => {
     });
 
     it('creates one invitation when the same new address is invited twice at once', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const email = `${crypto.randomUUID()}@concurrent-invite.example.com`;
       const invite = () =>
         caller.organizations.members.invite({
@@ -3697,7 +3705,7 @@ describe('organizations members trpc router', () => {
     });
 
     it('should invite member for organization owner', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
 
       const result = await caller.organizations.members.invite({
         organizationId: testOrganization.id,
@@ -3712,7 +3720,7 @@ describe('organizations members trpc router', () => {
     });
 
     it('refuses an address past the 254-character maximum and creates no invitation', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
 
       // A 64-character local part then three 63-character labels: 254 characters
       // is the longest address a mail system delivers.
@@ -3761,7 +3769,7 @@ describe('organizations members trpc router', () => {
       const sendInviteEmail = jest.mocked(sendOrganizationInviteEmail);
       sendInviteEmail.mockClear();
 
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const email = `${crypto.randomUUID()}@outbox-invite.example.com`;
 
       const result = await caller.organizations.members.invite({
@@ -3797,7 +3805,7 @@ describe('organizations members trpc router', () => {
       const sendInviteEmail = jest.mocked(sendOrganizationInviteEmail);
       sendInviteEmail.mockClear();
 
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const email = `${crypto.randomUUID()}@drain-invite.example.com`;
 
       const result = await caller.organizations.members.invite({
@@ -3830,7 +3838,7 @@ describe('organizations members trpc router', () => {
       const sendInviteEmail = jest.mocked(sendOrganizationInviteEmail);
       sendInviteEmail.mockClear();
 
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const email = `${crypto.randomUUID()}@accepted-before-drain.example.com`;
 
       const result = await caller.organizations.members.invite({
@@ -3860,7 +3868,7 @@ describe('organizations members trpc router', () => {
     });
 
     it('resendInvite resets the same outbox row without inserting a second', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const email = `${crypto.randomUUID()}@resend-invite.example.com`;
 
       const result = await caller.organizations.members.invite({
@@ -3930,7 +3938,7 @@ describe('organizations members trpc router', () => {
     });
 
     it('resendInvite refuses a revoked invitation and leaves the outbox row terminal', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const email = `${crypto.randomUUID()}@resend-after-revoke.example.com`;
 
       const result = await caller.organizations.members.invite({
@@ -3962,7 +3970,7 @@ describe('organizations members trpc router', () => {
     });
 
     it('resetInviteEmailForResend does not re-arm a revoked invitation outbox row', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const email = `${crypto.randomUUID()}@reset-fence-revoke.example.com`;
 
       const result = await caller.organizations.members.invite({
@@ -4000,7 +4008,7 @@ describe('organizations members trpc router', () => {
     });
 
     it('resetInviteEmailForResend returns null when the outbox row is sending', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const email = `${crypto.randomUUID()}@reset-fence-sending.example.com`;
 
       const result = await caller.organizations.members.invite({
@@ -4033,7 +4041,7 @@ describe('organizations members trpc router', () => {
     });
 
     it('resendInvite refuses an expired invitation and does not reset the outbox row', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const email = `${crypto.randomUUID()}@resend-after-expiry.example.com`;
 
       const result = await caller.organizations.members.invite({
@@ -4069,7 +4077,7 @@ describe('organizations members trpc router', () => {
     });
 
     it('resendInvite refuses an already-accepted invitation', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const email = `${crypto.randomUUID()}@resend-after-accept.example.com`;
 
       const result = await caller.organizations.members.invite({
@@ -4095,7 +4103,7 @@ describe('organizations members trpc router', () => {
       const sendInviteEmail = jest.mocked(sendOrganizationInviteEmail);
       sendInviteEmail.mockRejectedValue(new Error('send failed'));
 
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const email = `${crypto.randomUUID()}@eight-failures.example.com`;
 
       const result = await caller.organizations.members.invite({
@@ -4141,7 +4149,7 @@ describe('organizations members trpc router', () => {
     });
 
     it('redacts invite details on force-fail and terminal retry', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const email = `${crypto.randomUUID()}@force-failed-invite.example.com`;
       const invite = await caller.organizations.members.invite({
         organizationId: testOrganization.id,
@@ -4244,7 +4252,7 @@ describe('organizations members trpc router', () => {
     });
 
     it('cleanup deletes terminal non-live rows and redacts legacy rows', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const inviteFor = async (local: string) => {
         const email = `${crypto.randomUUID()}@${local}.example.com`;
         const result = await caller.organizations.members.invite({
@@ -4381,7 +4389,7 @@ describe('organizations members trpc router', () => {
     });
 
     it('should allow owner to invite owner', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
 
       const result = await caller.organizations.members.invite({
         organizationId: testOrganization.id,
@@ -4394,7 +4402,7 @@ describe('organizations members trpc router', () => {
     });
 
     it('should allow an organization admin to invite an admin', async () => {
-      const caller = await createCallerForUser(orgAdminUser.id);
+      const caller = await createCallerForRouter(testRouter, orgAdminUser.id);
 
       const result = await caller.organizations.members.invite({
         organizationId: testOrganization.id,
@@ -4406,7 +4414,7 @@ describe('organizations members trpc router', () => {
     });
 
     it('should reject an organization admin inviting an owner', async () => {
-      const caller = await createCallerForUser(orgAdminUser.id);
+      const caller = await createCallerForRouter(testRouter, orgAdminUser.id);
 
       await expect(
         caller.organizations.members.invite({
@@ -4427,7 +4435,7 @@ describe('organizations members trpc router', () => {
         .set({ parent_organization_id: testOrganization.id })
         .where(eq(organizations.id, childOrg.id));
 
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
 
       await expect(
         caller.organizations.members.invite({
@@ -4450,7 +4458,7 @@ describe('organizations members trpc router', () => {
         .set({ parent_organization_id: testOrganization.id })
         .where(eq(organizations.id, childOrg.id));
 
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const result = await caller.organizations.members.invite({
         organizationId: childOrg.id,
         email: memberUser.google_user_email,
@@ -4480,7 +4488,7 @@ describe('organizations members trpc router', () => {
         });
         expect(directMembership).toBeUndefined();
 
-        const caller = await createCallerForUser(regularUser.id);
+        const caller = await createCallerForRouter(testRouter, regularUser.id);
         const result = await caller.organizations.members.invite({
           organizationId: child.id,
           email: memberUser.google_user_email,
@@ -4512,7 +4520,7 @@ describe('organizations members trpc router', () => {
     });
 
     it('should reject billing managers inviting owners', async () => {
-      const caller = await createCallerForUser(billingManagerUser.id);
+      const caller = await createCallerForRouter(testRouter, billingManagerUser.id);
 
       await expect(
         caller.organizations.members.invite({
@@ -4524,7 +4532,7 @@ describe('organizations members trpc router', () => {
     });
 
     it('should allow billing managers inviting members', async () => {
-      const caller = await createCallerForUser(billingManagerUser.id);
+      const caller = await createCallerForRouter(testRouter, billingManagerUser.id);
 
       const result = await caller.organizations.members.invite({
         organizationId: testOrganization.id,
@@ -4537,7 +4545,7 @@ describe('organizations members trpc router', () => {
     });
 
     it('should reject billing managers inviting billing managers', async () => {
-      const caller = await createCallerForUser(billingManagerUser.id);
+      const caller = await createCallerForRouter(testRouter, billingManagerUser.id);
 
       await expect(
         caller.organizations.members.invite({
@@ -4549,7 +4557,7 @@ describe('organizations members trpc router', () => {
     });
 
     it('should throw UNAUTHORIZED error for non-member users', async () => {
-      const caller = await createCallerForUser(nonMemberUser.id);
+      const caller = await createCallerForRouter(testRouter, nonMemberUser.id);
 
       await expect(
         caller.organizations.members.invite({
@@ -4561,7 +4569,7 @@ describe('organizations members trpc router', () => {
     });
 
     it('should throw NOT_FOUND error for non-existent organization', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const nonExistentOrgId = '550e8400-e29b-41d4-a716-446655440003';
 
       await expect(
@@ -4574,7 +4582,7 @@ describe('organizations members trpc router', () => {
     });
 
     it('should validate input schema', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
 
       // Test invalid UUID
       await expect(
@@ -4611,7 +4619,7 @@ describe('organizations members trpc router', () => {
 
     beforeAll(async () => {
       // Create a test invitation to delete
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       await caller.organizations.members.invite({
         organizationId: testOrganization.id,
         email: 'delete-test@example.com',
@@ -4638,7 +4646,7 @@ describe('organizations members trpc router', () => {
     });
 
     it('should delete invitation for organization owner', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
 
       const result = await caller.organizations.members.deleteInvite({
         organizationId: testOrganization.id,
@@ -4655,7 +4663,7 @@ describe('organizations members trpc router', () => {
       const sendInviteEmail = jest.mocked(sendOrganizationInviteEmail);
       sendInviteEmail.mockClear();
 
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const email = `${crypto.randomUUID()}@revoke-no-mail.example.com`;
 
       const result = await caller.organizations.members.invite({
@@ -4693,7 +4701,7 @@ describe('organizations members trpc router', () => {
       await addUserToOrganization(testOrganization.id, testAdminUser.id, 'owner');
 
       // Create a member invitation
-      const ownerCaller = await createCallerForUser(regularUser.id);
+      const ownerCaller = await createCallerForRouter(testRouter, regularUser.id);
       await ownerCaller.organizations.members.invite({
         organizationId: testOrganization.id,
         email: 'admin-delete-member@example.com',
@@ -4718,7 +4726,7 @@ describe('organizations members trpc router', () => {
 
       const inviteId = invitation[0].id;
 
-      const caller = await createCallerForUser(testAdminUser.id);
+      const caller = await createCallerForRouter(testRouter, testAdminUser.id);
 
       const result = await caller.organizations.members.deleteInvite({
         organizationId: testOrganization.id,
@@ -4732,7 +4740,7 @@ describe('organizations members trpc router', () => {
     });
 
     it('should reject billing managers deleting invitations', async () => {
-      const ownerCaller = await createCallerForUser(regularUser.id);
+      const ownerCaller = await createCallerForRouter(testRouter, regularUser.id);
       const invitedEmail = `${crypto.randomUUID()}@billing-manager-delete-invite.example.com`;
       await ownerCaller.organizations.members.invite({
         organizationId: testOrganization.id,
@@ -4755,7 +4763,7 @@ describe('organizations members trpc router', () => {
         )
         .limit(1);
 
-      const caller = await createCallerForUser(billingManagerUser.id);
+      const caller = await createCallerForRouter(testRouter, billingManagerUser.id);
 
       await expect(
         caller.organizations.members.deleteInvite({
@@ -4766,7 +4774,7 @@ describe('organizations members trpc router', () => {
     });
 
     it('should throw NOT_FOUND error for non-existent invitation', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const nonExistentInviteId = '550e8400-e29b-41d4-a716-446655440004';
 
       await expect(
@@ -4778,7 +4786,7 @@ describe('organizations members trpc router', () => {
     });
 
     it('should throw UNAUTHORIZED error for non-member users', async () => {
-      const caller = await createCallerForUser(nonMemberUser.id);
+      const caller = await createCallerForRouter(testRouter, nonMemberUser.id);
 
       await expect(
         caller.organizations.members.deleteInvite({
@@ -4789,7 +4797,7 @@ describe('organizations members trpc router', () => {
     });
 
     it('should validate input schema', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
 
       // Test invalid UUID
       await expect(

@@ -1,11 +1,9 @@
 name: UTS production migrations
 
 # Applies the pending production identity-store migrations through the UTS launcher
-# (services/uts/README.md, "Production migrations from CI"). ci.yml calls it on every push to
-# main with the pushed commit checked out, so a commit's migrations are applied before CI reports
-# success; the production deploy starts only from a successful main CI run and deploys the same
-# commit, so the UTS Worker it deploys cannot go live before that commit's migrations. A dispatch
-# on main reads the ledger, or applies everything pending for recovery. The migrate job runs in
+# (services/uts/README.md, "Production migrations from CI"). CI calls it on main pushes
+# except under hold. A green run during hold does not prove that migrations ran.
+# A dispatch on main can read the ledger or request an apply. The migrate job runs in
 # the GitHub environment uts-production-migrations (deployments from main only) and issues a
 # short-lived migration login from STS (workload ci-uts-migrate).
 on:
@@ -31,7 +29,7 @@ jobs:
   # the installed trees to the migrate job, which installs nothing.
   build:
     if: github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main'
-    runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}
+    runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'ubuntu-latest' }}
     timeout-minutes: 15
     permissions:
       contents: read
@@ -93,7 +91,7 @@ jobs:
   migrate:
     needs: [build]
     if: github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main'
-    runs-on: ${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}
+    runs-on: ${{ vars.RUNNER_MEDIUM_LABEL || 'ubuntu-latest' }}
     timeout-minutes: 15
     environment:
       name: uts-production-migrations
@@ -115,6 +113,13 @@ jobs:
             enforce|hold) echo "gate=on" >> "$GITHUB_OUTPUT" ;;
             *) echo "::error::CI_DEPLOY_GATE must be empty, off, shadow, enforce or hold" >&2; exit 1 ;;
           esac
+      # A hold stops new source: only a manual dispatch may reach the reader below.
+      - name: Refuse an automatic apply under a production hold
+        if: ${{ vars.CI_DEPLOY_GATE == 'hold' && github.event_name != 'workflow_dispatch' && needs.build.outputs.run_migrate != 'false' }}
+        run: |
+          echo "::error::CI_DEPLOY_GATE is hold; automatic production migrations do not run" >&2
+          exit 1
+
       - name: Checkout trusted deploy gate reader
         if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' && github.event_name == 'workflow_dispatch' && inputs.mode == 'apply' }}
         uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
@@ -126,6 +131,12 @@ jobs:
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/actions/require-deploy-gate/
+            /scripts/ci/deploy-candidate.mjs
+            /scripts/ci/deploy-identical-inputs.mjs
+            /scripts/ci/deploy-hold.jq
 
       - name: Require deploy gate admission
         if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' && github.event_name == 'workflow_dispatch' && inputs.mode == 'apply' }}

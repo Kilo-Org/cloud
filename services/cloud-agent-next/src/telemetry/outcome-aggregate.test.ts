@@ -340,6 +340,64 @@ describe('failure breakdown assembly', () => {
     ]);
   });
 
+  it('normalizes unrecognized labels and merges rows that share emitted dimensions', () => {
+    const cell = {
+      generation: 'legacy',
+      role: 'initial',
+      origin: 'other',
+      status: 'failed',
+      responsibility: 'platform',
+    } as const;
+    const rows = assembleFailureRows([
+      runRow({
+        ...cell,
+        runCount: 2,
+        failureStage: 'arbitrary_stage',
+        failureCode: 'arbitrary_code',
+        failureReason: 'arbitrary_reason',
+      }),
+      runRow({
+        ...cell,
+        runCount: 3,
+        failureStage: 'unknown',
+        failureCode: 'unclassified',
+        failureReason: 'unclassified',
+      }),
+      runRow({
+        ...cell,
+        runCount: 1,
+        failureStage: 'agent_activity',
+        failureCode: 'assistant_error',
+        failureReason: 'invalid_request',
+      }),
+    ]);
+
+    expect(rows).toEqual([
+      {
+        generation: 'legacy',
+        role: 'initial',
+        productOrigin: 'other',
+        runtimeHarness: 'kilo',
+        responsibility: 'platform',
+        stage: 'agent_activity',
+        code: 'assistant_error',
+        reason: 'invalid_request',
+        count: 1,
+      },
+      {
+        generation: 'legacy',
+        role: 'initial',
+        productOrigin: 'other',
+        runtimeHarness: 'kilo',
+        responsibility: 'platform',
+        stage: 'unknown',
+        code: 'unclassified',
+        reason: 'unclassified',
+        count: 5,
+      },
+    ]);
+  });
+
   it('matches the responsibility sum to the headline for the same cell', () => {
     const runCounts: RunCountRow[] = [
       runRow({
@@ -531,7 +589,7 @@ describe('interruption breakdown assembly', () => {
     expect(rows.reduce((sum, row) => sum + row.count, 0)).toBe(5);
   });
 
-  it('reports an unrecognized stored code as unknown instead of guessing an owner', () => {
+  it('reports an unrecognized stored code as unclassified instead of guessing an owner', () => {
     const [row] = assembleInterruptionRows([
       runRow({
         generation: 'legacy',
@@ -551,10 +609,44 @@ describe('interruption breakdown assembly', () => {
       runtimeHarness: 'kilo',
       status: 'interrupted',
       responsibility: 'unknown',
-      code: 'removed_failure_code',
+      code: 'unclassified',
       reason: 'unclassified',
       count: 2,
     });
+  });
+
+  it('merges unrecognized interruption codes with the unclassified bucket', () => {
+    const cell = { generation: 'legacy', role: 'initial', origin: 'unknown' } as const;
+    const rows = assembleInterruptionRows([
+      runRow({
+        ...cell,
+        status: 'interrupted',
+        runCount: 2,
+        failureStage: 'unknown',
+        failureCode: 'removed_failure_code',
+      }),
+      runRow({
+        ...cell,
+        status: 'interrupted',
+        runCount: 3,
+        failureStage: 'unknown',
+        failureCode: 'unclassified',
+      }),
+    ]);
+
+    expect(rows).toEqual([
+      {
+        generation: 'legacy',
+        role: 'initial',
+        productOrigin: 'unknown',
+        runtimeHarness: 'kilo',
+        status: 'interrupted',
+        responsibility: 'unknown',
+        code: 'unclassified',
+        reason: 'unclassified',
+        count: 5,
+      },
+    ]);
   });
 });
 
@@ -602,6 +694,77 @@ describe('runtime harness split', () => {
 });
 
 describe('setup failure assembly', () => {
+  it('normalizes setup stage and code independently and merges normalized duplicates', () => {
+    const rows = assembleSetupFailureRows([
+      setupRow({
+        generation: 'legacy',
+        origin: 'code-review',
+        failureStage: 'registration',
+        failureCode: 'arbitrary_code',
+        failureCount: 2,
+      }),
+      setupRow({
+        generation: 'legacy',
+        origin: 'code-review',
+        failureStage: 'arbitrary_stage',
+        failureCode: 'do_registration_rejected',
+        failureCount: 3,
+      }),
+      setupRow({
+        generation: 'legacy',
+        origin: 'code-review',
+        failureStage: 'arbitrary_stage',
+        failureCode: 'arbitrary_code',
+        failureCount: 4,
+      }),
+      setupRow({
+        generation: 'legacy',
+        origin: 'code-review',
+        failureStage: 'unknown',
+        failureCode: 'unclassified',
+        failureCount: 5,
+      }),
+      setupRow({
+        generation: 'legacy',
+        origin: 'code-review',
+        failureStage: 'registration',
+        failureCode: 'do_registration_rejected',
+        failureCount: 6,
+      }),
+    ]);
+
+    expect(rows).toEqual([
+      {
+        generation: 'legacy',
+        productOrigin: 'code-review',
+        stage: 'registration',
+        code: 'do_registration_rejected',
+        count: 6,
+      },
+      {
+        generation: 'legacy',
+        productOrigin: 'code-review',
+        stage: 'registration',
+        code: 'unclassified',
+        count: 2,
+      },
+      {
+        generation: 'legacy',
+        productOrigin: 'code-review',
+        stage: 'unknown',
+        code: 'do_registration_rejected',
+        count: 3,
+      },
+      {
+        generation: 'legacy',
+        productOrigin: 'code-review',
+        stage: 'unknown',
+        code: 'unclassified',
+        count: 9,
+      },
+    ]);
+  });
+
   it('keeps generation and origin but never a role, and does not join the headline', () => {
     const rows = assembleSetupFailureRows([
       setupRow({

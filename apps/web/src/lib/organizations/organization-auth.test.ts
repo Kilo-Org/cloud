@@ -1,3 +1,5 @@
+import type { AsyncLocalStorage as AsyncLocalStorageType } from 'node:async_hooks';
+import type * as React from 'react';
 import { describe, test, expect, beforeEach, afterEach } from '@jest/globals';
 import { getAuthorizedOrgContext } from './organization-auth';
 import { db } from '@kilocode/web-shared/lib/drizzle';
@@ -33,6 +35,42 @@ import {
 } from '@kilocode/worker-utils/runtime-proxy-attestation';
 import { KILO_API_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
+
+type CacheStorage = Map<unknown, Map<string, unknown>>;
+
+jest.mock('react', () => {
+  const actual = jest.requireActual('react') as typeof React;
+  const { AsyncLocalStorage } = jest.requireActual('node:async_hooks') as {
+    AsyncLocalStorage: typeof AsyncLocalStorageType;
+  };
+  const storage = new AsyncLocalStorage<CacheStorage>();
+  return {
+    ...actual,
+    cache:
+      <Args extends unknown[], Result>(fn: (...args: Args) => Result) =>
+      (...args: Args): Result => {
+        const cache = storage.getStore();
+        if (!cache) return fn(...args);
+        const key = JSON.stringify(args);
+        const byFunction = cache.get(fn) ?? new Map<string, unknown>();
+        if (byFunction.has(key)) return byFunction.get(key) as Result;
+        const value = fn(...args);
+        byFunction.set(key, value);
+        cache.set(fn, byFunction);
+        return value;
+      },
+    __cacheStorage: storage,
+  };
+});
+
+const reactMock = jest.requireMock('react') as {
+  __cacheStorage: AsyncLocalStorageType<CacheStorage>;
+};
+const cacheStorage = reactMock.__cacheStorage;
+
+function withinServerRender<T>(fn: () => Promise<T>): Promise<T> {
+  return cacheStorage.run(new Map(), fn);
+}
 
 // The REST staff admission reads the request headers for the network check.
 // The global `jest` (not the `@jest/globals` binding) lets SWC hoist this mock
@@ -1390,6 +1428,99 @@ describe('getAuthorizedOrgContext', () => {
       }
     });
 
+    test('folds payer family into direct organization authorization when requested', async () => {
+      const owner = await insertTestUser({ is_admin: false });
+      await db.insert(organization_memberships).values({
+        organization_id: testOrganizationId,
+        kilo_user_id: owner.id,
+        role: 'owner',
+        invited_by: 'test-admin',
+      });
+      await db
+        .update(organizations)
+        .set({ microdollars_used: 12, total_microdollars_acquired: 50 })
+        .where(eq(organizations.id, testOrganizationId));
+
+      const result = await getAuthorizedOrgContext(testOrganizationId, undefined, {
+        getUserFromAuthOverride: async () => ({ user: owner, authFailedResponse: null }),
+        includePayerFamily: true,
+      });
+
+      expect(result.success).toBe(true);
+      if (result.success) {
+        expect(result.data.membershipSource).toBe('direct');
+        expect(result.data.payerFamily).toMatchObject({
+          payerRootOrganizationId: testOrganizationId,
+          payerMicrodollarsUsed: 12,
+          payerTotalMicrodollarsAcquired: 50,
+        });
+        expect(typeof result.data.payerFamily?.payerMicrodollarsUsed).toBe('number');
+        expect(typeof result.data.payerFamily?.payerTotalMicrodollarsAcquired).toBe('number');
+      }
+    });
+
+    test('folds the parent root and family totals into inherited child authorization', async () => {
+      const parentOwner = await insertTestUser({ is_admin: false });
+      const [childOrganization] = await db
+        .insert(organizations)
+        .values({
+          name: 'Child Payer Family Organization',
+          parent_organization_id: testOrganizationId,
+        })
+        .returning();
+      await db
+        .update(organizations)
+        .set({ microdollars_used: 30, total_microdollars_acquired: 200 })
+        .where(eq(organizations.id, testOrganizationId));
+      await db
+        .update(organizations)
+        .set({ microdollars_used: 5, total_microdollars_acquired: 50 })
+        .where(eq(organizations.id, childOrganization.id));
+      await db.insert(organization_memberships).values({
+        organization_id: testOrganizationId,
+        kilo_user_id: parentOwner.id,
+        role: 'owner',
+        invited_by: 'test-admin',
+      });
+
+      const result = await getAuthorizedOrgContext(childOrganization.id, undefined, {
+        getUserFromAuthOverride: async () => ({
+          user: parentOwner,
+          authFailedResponse: null,
+        }),
+        includePayerFamily: true,
+      });
+
+      expect(result.success).toBe(true);
+      if (result.success) {
+        expect(result.data.membershipSource).toBe('inherited');
+        expect(result.data.payerFamily).toMatchObject({
+          payerRootOrganizationId: testOrganizationId,
+          payerMicrodollarsUsed: 35,
+          payerTotalMicrodollarsAcquired: 250,
+        });
+      }
+    });
+
+    test('omits payer family from authorization unless requested', async () => {
+      const owner = await insertTestUser({ is_admin: false });
+      await db.insert(organization_memberships).values({
+        organization_id: testOrganizationId,
+        kilo_user_id: owner.id,
+        role: 'owner',
+        invited_by: 'test-admin',
+      });
+
+      const result = await getAuthorizedOrgContext(testOrganizationId, undefined, {
+        getUserFromAuthOverride: async () => ({ user: owner, authFailedResponse: null }),
+      });
+
+      expect(result.success).toBe(true);
+      if (result.success) {
+        expect(result.data.payerFamily).toBeUndefined();
+      }
+    });
+
     test('should allow parent organization billing managers to access child billing pages', async () => {
       const parentBillingManager = await insertTestUser({ is_admin: false });
       const [childOrganization] = await db
@@ -2034,6 +2165,103 @@ describe('getAuthorizedOrgContext', () => {
 
       expect(result.success).toBe(true);
       if (result.success) expect(result.data.user.role).toBe('member');
+    });
+  });
+
+  describe('server-component request cache', () => {
+    function cachedServerAuth(user: User, fields: Record<string, unknown> = {}) {
+      return {
+        user,
+        authFailedResponse: null,
+        credential: 'session',
+        ...fields,
+      } as unknown as GetAuthResponse;
+    }
+
+    test('shares one authorization result for matching arguments within a render', async () => {
+      const user = await insertTestUser({ is_admin: false });
+      await addTestMember(testOrganizationId, user.id);
+      const options = {
+        surface: 'server-component' as const,
+        resolvedAuth: cachedServerAuth(user),
+      };
+      let firstResult: Awaited<ReturnType<typeof getAuthorizedOrgContext>> | undefined;
+
+      await withinServerRender(async () => {
+        const [first, concurrent] = await Promise.all([
+          getAuthorizedOrgContext(testOrganizationId, undefined, options),
+          getAuthorizedOrgContext(testOrganizationId, undefined, options),
+        ]);
+        firstResult = first;
+        expect(first.success).toBe(true);
+        expect(concurrent).toBe(first);
+        await expect(getAuthorizedOrgContext(testOrganizationId, undefined, options)).resolves.toBe(
+          first
+        );
+      });
+
+      const freshResult = await withinServerRender(() =>
+        getAuthorizedOrgContext(testOrganizationId, undefined, options)
+      );
+      expect(freshResult.success).toBe(true);
+      expect(freshResult).not.toBe(firstResult);
+    });
+
+    test('uses distinct cache keys for different roles, resolved auth, and explicit empty roles', async () => {
+      const user = await insertTestUser({ is_admin: false });
+      await addTestMember(testOrganizationId, user.id);
+      const auth = cachedServerAuth(user);
+
+      await withinServerRender(async () => {
+        const member = await getAuthorizedOrgContext(testOrganizationId, ['member'], {
+          surface: 'server-component',
+          resolvedAuth: auth,
+        });
+        const admin = await getAuthorizedOrgContext(testOrganizationId, ['admin'], {
+          surface: 'server-component',
+          resolvedAuth: auth,
+        });
+        expect(member.success).toBe(true);
+        expect(admin.success).toBe(false);
+        expect(admin).not.toBe(member);
+
+        const otherAuth = await getAuthorizedOrgContext(testOrganizationId, ['member'], {
+          surface: 'server-component',
+          resolvedAuth: cachedServerAuth(user, { webSessionId: 'other-session' }),
+        });
+        expect(otherAuth.success).toBe(true);
+        expect(otherAuth).not.toBe(member);
+
+        const unrestricted = await getAuthorizedOrgContext(testOrganizationId, undefined, {
+          surface: 'server-component',
+          resolvedAuth: auth,
+        });
+        const emptyRoles = await getAuthorizedOrgContext(testOrganizationId, [], {
+          surface: 'server-component',
+          resolvedAuth: auth,
+        });
+        expect(unrestricted.success).toBe(true);
+        expect(emptyRoles.success).toBe(true);
+        expect(emptyRoles).not.toBe(unrestricted);
+      });
+    });
+
+    test('bypasses the cache when options cannot be shared across the request', async () => {
+      const user = await insertTestUser({ is_admin: false });
+      await addTestMember(testOrganizationId, user.id);
+      const options = {
+        surface: 'server-component' as const,
+        resolvedAuth: cachedServerAuth(user),
+        requestMethod: 'GET',
+      };
+
+      await withinServerRender(async () => {
+        const first = await getAuthorizedOrgContext(testOrganizationId, undefined, options);
+        const second = await getAuthorizedOrgContext(testOrganizationId, undefined, options);
+        expect(first.success).toBe(true);
+        expect(second.success).toBe(true);
+        expect(second).not.toBe(first);
+      });
     });
   });
 });

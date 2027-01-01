@@ -1,3 +1,4 @@
+// @jest-needs-db
 import { beforeEach, describe, expect, it } from '@jest/globals';
 import { byokOnlyIneligibleCandidates } from './byok-only-candidates';
 import {

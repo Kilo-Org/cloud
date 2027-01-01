@@ -1,5 +1,6 @@
 import type { UtsDecisionBinding } from '@kilocode/uts-contracts';
 import { checkAccountBearer, type AccessTokenKeys } from '../account/bearer';
+import { errorFields } from '../audit/maintenance';
 import { withIdentityStore, type WaitUntil } from '../db/client';
 import type { UtsConfig } from '../env';
 import { readStaffSession, type StaffSession } from '../keys/revoke-store';
@@ -71,18 +72,24 @@ export function staffAdmission(params: {
     if (!params.config.staffAccountIds?.has(check.caller.accountId)) return { status: 'not_staff' };
 
     let session: StaffSession | null;
+    let stage: 'identity_store' | 'sso_authority' | 'staff_session' = 'identity_store';
+    let ssoUnavailable = false;
     try {
       session = await withIdentityStore(
         params.connectionString,
         params.context,
         async store => {
+          stage = 'identity_store';
           const target = await store.drizzle(db =>
             browserSessionConnectionById(db, check.caller.grantId)
           );
-          const sessionSso: OrgAuthority | null =
-            target === null || target.connection === null
-              ? null
-              : await ssoAuthorityForConnection(params.sso, target.connection);
+          let sessionSso: OrgAuthority | null = null;
+          if (target !== null && target.connection !== null) {
+            stage = 'sso_authority';
+            sessionSso = await ssoAuthorityForConnection(params.sso, target.connection);
+            ssoUnavailable = sessionSso.kind === 'unavailable';
+          }
+          stage = 'staff_session';
           return readStaffSession(
             store,
             check.caller.grantId,
@@ -93,7 +100,16 @@ export function staffAdmission(params: {
         },
         { connectionTimeoutMillis: 5_000 }
       );
-    } catch {
+    } catch (error) {
+      console.error(
+        JSON.stringify({
+          event: 'uts.staff.admission_failed',
+          scope: params.scope,
+          stage,
+          ...(ssoUnavailable ? { ssoUnavailable: true } : {}),
+          ...errorFields(error),
+        })
+      );
       return { status: 'unavailable' };
     }
     if (session === null || session.accountId !== check.caller.accountId) {

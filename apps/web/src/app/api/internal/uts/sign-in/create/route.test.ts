@@ -38,6 +38,8 @@ import { clearUtsCopyFixtures } from '@/tests/helpers/uts-copy-fixtures';
 import type * as AccountSnapshotModule from '@kilocode/web-shared/lib/uts-bff/account-snapshot';
 import { POST } from './route';
 
+const mockCaptureException = jest.fn();
+
 jest.mock('@/lib/auth/uts-signup-import', () => {
   const actual = jest.requireActual<typeof SignupImportModule>('@/lib/auth/uts-signup-import');
   return { ...actual, planSignupImport: jest.fn(actual.planSignupImport) };
@@ -48,6 +50,9 @@ jest.mock('@/lib/user/deletion-queue/deletion-identity-fence', () => {
   );
   return { ...actual, precomputeDeletionEmailHmac: jest.fn(actual.precomputeDeletionEmailHmac) };
 });
+jest.mock('@sentry/nextjs', () => ({
+  captureException: (...args: unknown[]) => mockCaptureException(...args),
+}));
 jest.mock('@/lib/internal-api-auth', () => ({
   verifyInternalServiceCall: jest.fn(),
 }));
@@ -154,6 +159,7 @@ beforeEach(() => {
   process.env.UTS_BROWSER_SESSIONS = 'on';
   process.env.EMAIL_SIGNUPS_ENABLED = 'true';
   admission.mockReset().mockResolvedValue({ ok: true, deployment: development });
+  mockCaptureException.mockReset();
   const actual = jest.requireActual<typeof AccountSnapshotModule>(
     '@kilocode/web-shared/lib/uts-bff/account-snapshot'
   );
@@ -1155,6 +1161,110 @@ it('keeps the email and account id out of every log on the transactional collisi
     info.mockRestore();
     warn.mockRestore();
     error.mockRestore();
+  }
+});
+
+it('captures structured safe details for a preflight rejection without leaking request PII', async () => {
+  const email = uniqueEmail('gmail.com');
+  const admissionId = randomUUID();
+  const message = `upstream failure for ${email} admission ${admissionId} secret-token`;
+  const failure = Object.assign(new Error(message), {
+    name: 'UpstreamError',
+    status: 502,
+    cause: { code: 'provider_unavailable' },
+  });
+  ssoPolicy.mockRejectedValueOnce(failure);
+  const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+  try {
+    const response = await call(oauthCreate(email, { admissionId }));
+    expect(response.status).toBe(503);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(await response.json()).toEqual({ outcome: 'retry' });
+
+    expect(errorSpy).toHaveBeenCalledTimes(1);
+    const logged = JSON.parse(String(errorSpy.mock.calls[0]?.[0]));
+    const details = { name: 'UpstreamError', status: 502, code: 'provider_unavailable' };
+    expect(logged).toEqual({
+      event: 'uts.sign_in_create.error',
+      provider: 'google',
+      error: details,
+    });
+    expect(mockCaptureException).toHaveBeenCalledTimes(1);
+    const [capturedError, options] = mockCaptureException.mock.calls[0] as [
+      Error,
+      { tags: Record<string, string>; extra: { error: typeof details } },
+    ];
+    expect(capturedError).toBeInstanceOf(Error);
+    expect(capturedError.message).toBe('UTS sign-in create failed');
+    expect(options).toEqual({
+      tags: { operation: 'uts_sign_in_create', provider: 'google' },
+      extra: { error: details },
+    });
+
+    const serialized = JSON.stringify({
+      logged,
+      errorMessage: capturedError.message,
+      options,
+    });
+    expect(serialized).not.toContain(email);
+    expect(serialized).not.toContain(admissionId);
+    expect(serialized).not.toContain(message);
+    expect(serialized).not.toContain('secret-token');
+  } finally {
+    errorSpy.mockRestore();
+  }
+});
+
+it('captures safe fallback details for a planning rejection with unsafe name and code', async () => {
+  const email = uniqueEmail('gmail.com');
+  const admissionId = randomUUID();
+  const message = `planning failed for ${email} admission ${admissionId}`;
+  const failure = Object.assign(new Error(message), {
+    name: `unsafe name ${email}`,
+    status: 502.5,
+    code: `bad code ${admissionId}`,
+  });
+  jest.mocked(planSignupImport).mockRejectedValueOnce(failure);
+  const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+  try {
+    const response = await call(oauthCreate(email, { admissionId }));
+    expect(response.status).toBe(503);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(await response.json()).toEqual({ outcome: 'retry' });
+
+    expect(errorSpy).toHaveBeenCalledTimes(1);
+    const logged = JSON.parse(String(errorSpy.mock.calls[0]?.[0]));
+    const details = { name: 'Error' };
+    expect(logged).toEqual({
+      event: 'uts.sign_in_create.error',
+      provider: 'google',
+      error: details,
+    });
+    expect(mockCaptureException).toHaveBeenCalledTimes(1);
+    const [capturedError, options] = mockCaptureException.mock.calls[0] as [
+      Error,
+      { tags: Record<string, string>; extra: { error: typeof details } },
+    ];
+    expect(capturedError).toBeInstanceOf(Error);
+    expect(capturedError.message).toBe('UTS sign-in create failed');
+    expect(options).toEqual({
+      tags: { operation: 'uts_sign_in_create', provider: 'google' },
+      extra: { error: details },
+    });
+
+    const serialized = JSON.stringify({
+      logged,
+      errorMessage: capturedError.message,
+      options,
+    });
+    expect(serialized).not.toContain(email);
+    expect(serialized).not.toContain(admissionId);
+    expect(serialized).not.toContain(message);
+    expect(serialized).not.toContain('unsafe name');
+    expect(serialized).not.toContain('bad code');
+    expect(serialized).not.toContain('502.5');
+  } finally {
+    errorSpy.mockRestore();
   }
 });
 

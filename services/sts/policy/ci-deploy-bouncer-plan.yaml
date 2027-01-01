@@ -12,14 +12,12 @@ identity:
   requireRefProtected: true
   directWorkflow: true
   events: [schedule]
-localOnlySecrets: [BOUNCER_DEPLOY_AXIOM_QUERY_TOKEN]
+secrets: [BOUNCER_DEPLOY_AXIOM_QUERY_TOKEN]
 dynamic:
   - grant: cloudflare-deploy
     permissionSet: bouncer-deploy-plan
     permissionGroups: [individualWorkersContentReadOnly]
-    scriptTags:
-      bouncer: 'a542c210332645b7bad8e8424ef5cedb'
-      bouncer-watch: 'd844de0c3b4b4606bf2bc5ce8f3c381b'
+    scriptTagsFrom: ci-deploy-bouncer
     allowAllScripts: true
     ttlSeconds: 540
     maxActive: 1

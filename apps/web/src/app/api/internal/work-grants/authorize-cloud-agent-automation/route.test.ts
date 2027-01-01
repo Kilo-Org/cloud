@@ -14,6 +14,7 @@ import {
 import { db, pool } from '@kilocode/web-shared/lib/drizzle';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { TRPCError } from '@trpc/server';
 import { sql } from 'drizzle-orm';
 
 const mockVerifyServiceToken = jest.fn<() => Promise<{ ok: true; grant: { scope: string } }>>(
@@ -69,8 +70,11 @@ const mockGetWorkerTrigger = jest.fn<(...args: unknown[]) => Promise<WorkerTrigg
   })
 );
 
+const mockWebStsDeployment = jest.fn<() => Promise<{ origin: string } | null>>(async () => ({
+  origin: 'https://example.test',
+}));
 jest.mock('@/lib/internal-api-auth', () => ({
-  webStsDeployment: async () => ({ origin: 'http://localhost:3000' }),
+  webStsDeployment: () => mockWebStsDeployment(),
   verifyServiceToken: () => mockVerifyServiceToken(),
 }));
 jest.mock('../job-link', () => ({ activeFinding: jest.fn(), activeReview: jest.fn() }));
@@ -112,6 +116,8 @@ beforeEach(() => {
     isFree: false,
     hasUserByokAvailable: false,
   });
+  mockWebStsDeployment.mockReset();
+  mockWebStsDeployment.mockResolvedValue({ origin: 'https://example.test' });
   mockGetWorkerTrigger.mockReset();
   mockGetWorkerTrigger.mockResolvedValue({
     found: true,
@@ -119,16 +125,25 @@ beforeEach(() => {
   });
 });
 
-async function postAdmission(body: unknown, signal?: AbortSignal) {
+async function postAdmission(
+  body: unknown,
+  signal?: AbortSignal,
+  extraHeaders: Record<string, string> = {}
+) {
   const { POST } = await import('./route');
   return POST(
     new Request(`${ORIGIN}${UTS_AUTOMATION_RUNTIME_ADMISSION_PATH}`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', ...extraHeaders },
       body: JSON.stringify(body),
       ...(signal ? { signal } : {}),
     })
   );
+}
+
+function lastWorkerSignal(): AbortSignal | undefined {
+  const call = mockGetWorkerTrigger.mock.calls.at(-1);
+  return (call?.[3] as { signal?: AbortSignal } | undefined)?.signal;
 }
 
 function authorizeRuntimeAdmission() {
@@ -561,7 +576,7 @@ it('rejects deleted organizations, non-members, and mismatched creator bindings 
       })
     ).status
   ).toBe(403);
-  expect(mockGetWorkerTrigger).not.toHaveBeenCalled();
+  expect(lastWorkerSignal()?.aborted).toBe(true);
 
   mockGetWorkerTrigger.mockResolvedValueOnce({
     found: true,
@@ -796,7 +811,7 @@ it('rejects bot payers and disallowed membership roles for creator triggers', as
     blocked_reason: null,
   });
   expect((await postAdmission(await admission(admin.id))).status).toBe(403);
-  expect(mockGetWorkerTrigger).not.toHaveBeenCalled();
+  expect(lastWorkerSignal()?.aborted).toBe(true);
 
   mockGetWorkerTrigger.mockResolvedValueOnce({
     found: true,
@@ -811,7 +826,8 @@ it('rejects bot payers and disallowed membership roles for creator triggers', as
     role: 'billing_manager',
   });
   expect((await postAdmission(await admission(billing.id))).status).toBe(403);
-  expect(mockGetWorkerTrigger).toHaveBeenCalledTimes(1);
+  expect(lastWorkerSignal()?.aborted).toBe(true);
+  expect(mockGetWorkerTrigger).toHaveBeenCalledTimes(3);
 });
 
 it('dispatches the independent admission checks concurrently', async () => {
@@ -850,16 +866,23 @@ it('dispatches the independent admission checks concurrently', async () => {
     releasePayer?.();
     return true;
   });
+  const controller = new AbortController();
 
   try {
-    expect((await postAdmission(body)).status).toBe(204);
+    expect((await postAdmission(body, controller.signal)).status).toBe(204);
     expect(reviewStartedBeforePayerFinished).toBe(true);
+    const reviewCalls = jest.mocked(activeReview).mock.calls;
+    const forwardedSignal = reviewCalls[reviewCalls.length - 1]?.[2];
+    expect(forwardedSignal).toBeInstanceOf(AbortSignal);
+    expect(forwardedSignal?.aborted).toBe(false);
+    controller.abort();
+    expect(forwardedSignal?.aborted).toBe(true);
   } finally {
     clearTimeout(fallback);
   }
 });
 
-it('gates worker trigger lookup on payer, membership, and trigger-row checks', async () => {
+it('dispatches worker trigger lookup concurrently and aborts it when admission checks refuse', async () => {
   authorizeRuntimeAdmission();
   const owner = await insertTestUser();
   const organization = await createTestOrganization(`gate-org-${randomUUID()}`, owner.id, 0);
@@ -879,61 +902,83 @@ it('gates worker trigger lookup on payer, membership, and trigger-row checks', a
     repository: { platform: 'github', identity: 'acme/repo' },
   };
 
-  mockFindUserById.mockResolvedValueOnce({
-    id: owner.id,
-    is_bot: false,
-    blocked_at: '2024-01-01T00:00:00.000Z',
-    blocked_reason: null,
-  });
-  expect((await postAdmission(body)).status).toBe(403);
-  expect(mockGetWorkerTrigger).not.toHaveBeenCalled();
-
-  const nonMember = organizationSource(organization.id, `non-member-${randomUUID()}`, triggerId);
-  expect(
-    (
-      await postAdmission({
-        ...body,
-        source: nonMember,
-        cloudAgentSessionId: await automationWorkspaceId(nonMember),
-      })
-    ).status
-  ).toBe(403);
-  expect(mockGetWorkerTrigger).not.toHaveBeenCalled();
-
-  const missingSource = organizationSource(organization.id, owner.id, `missing-${randomUUID()}`);
-  expect(
-    (
-      await postAdmission({
-        ...body,
-        source: missingSource,
-        cloudAgentSessionId: await automationWorkspaceId(missingSource),
-      })
-    ).status
-  ).toBe(403);
-  expect(mockGetWorkerTrigger).not.toHaveBeenCalled();
-
-  let releasePayer: (() => void) | undefined;
-  const payerGate = new Promise<void>(resolve => {
-    releasePayer = resolve;
-  });
-  let payerFinished = false;
-  let workerStartedBeforePayerFinished = false;
-  const fallback = setTimeout(() => releasePayer?.(), 1000);
-  mockFindUserById.mockImplementationOnce(async (id: string) => {
-    await payerGate;
-    payerFinished = true;
-    return { id, is_bot: false, blocked_at: null, blocked_reason: null };
-  });
-  mockGetWorkerTrigger.mockImplementationOnce(async () => {
-    workerStartedBeforePayerFinished = !payerFinished;
-    return { found: true, config: { ...defaultWorkerConfig, executionUserId: owner.id } };
-  });
-
+  const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
   try {
-    expect((await postAdmission(body)).status).toBe(204);
-    expect(workerStartedBeforePayerFinished).toBe(false);
+    mockFindUserById.mockResolvedValueOnce({
+      id: owner.id,
+      is_bot: false,
+      blocked_at: '2024-01-01T00:00:00.000Z',
+      blocked_reason: null,
+    });
+    expect((await postAdmission(body)).status).toBe(403);
+    expect(lastWorkerSignal()?.aborted).toBe(true);
+
+    const nonMember = organizationSource(organization.id, `non-member-${randomUUID()}`, triggerId);
+    expect(
+      (
+        await postAdmission({
+          ...body,
+          source: nonMember,
+          cloudAgentSessionId: await automationWorkspaceId(nonMember),
+        })
+      ).status
+    ).toBe(403);
+    expect(lastWorkerSignal()?.aborted).toBe(true);
+
+    const missingSource = organizationSource(organization.id, owner.id, `missing-${randomUUID()}`);
+    expect(
+      (
+        await postAdmission({
+          ...body,
+          source: missingSource,
+          cloudAgentSessionId: await automationWorkspaceId(missingSource),
+        })
+      ).status
+    ).toBe(403);
+    expect(lastWorkerSignal()?.aborted).toBe(true);
+
+    mockFindUserById.mockResolvedValueOnce({
+      id: owner.id,
+      is_bot: false,
+      blocked_at: '2024-01-01T00:00:00.000Z',
+      blocked_reason: null,
+    });
+    mockGetWorkerTrigger.mockRejectedValueOnce(new Error('worker unavailable'));
+    expect((await postAdmission(body)).status).toBe(403);
+    expect(lastWorkerSignal()?.aborted).toBe(true);
+    await Promise.resolve();
+    expect(errorSpy).not.toHaveBeenCalled();
+
+    let releasePayer: (() => void) | undefined;
+    const payerGate = new Promise<void>(resolve => {
+      releasePayer = resolve;
+    });
+    let payerFinished = false;
+    let workerStartedBeforePayerFinished = false;
+    let workerSignalAborted = true;
+    const fallback = setTimeout(() => releasePayer?.(), 1000);
+    mockFindUserById.mockImplementationOnce(async (id: string) => {
+      await payerGate;
+      payerFinished = true;
+      return { id, is_bot: false, blocked_at: null, blocked_reason: null };
+    });
+    mockGetWorkerTrigger.mockImplementationOnce(async () => {
+      workerStartedBeforePayerFinished = !payerFinished;
+      releasePayer?.();
+      return { found: true, config: { ...defaultWorkerConfig, executionUserId: owner.id } };
+    });
+
+    try {
+      expect((await postAdmission(body)).status).toBe(204);
+      expect(workerStartedBeforePayerFinished).toBe(true);
+      workerSignalAborted = lastWorkerSignal()?.aborted ?? true;
+      expect(workerSignalAborted).toBe(false);
+      expect(errorSpy).not.toHaveBeenCalled();
+    } finally {
+      clearTimeout(fallback);
+    }
   } finally {
-    clearTimeout(fallback);
+    errorSpy.mockRestore();
   }
 });
 
@@ -1001,7 +1046,7 @@ it('preserves admission precedence over later worker failures and rejections', a
     blocked_reason: null,
   });
   expect((await postAdmission(body)).status).toBe(403);
-  expect(mockGetWorkerTrigger).not.toHaveBeenCalled();
+  expect(lastWorkerSignal()?.aborted).toBe(true);
 
   try {
     await db.execute(
@@ -1011,7 +1056,7 @@ it('preserves admission precedence over later worker failures and rejections', a
   } finally {
     await db.execute(sql`UPDATE organizations SET deleted_at = NULL WHERE id = ${organization.id}`);
   }
-  expect(mockGetWorkerTrigger).not.toHaveBeenCalled();
+  expect(lastWorkerSignal()?.aborted).toBe(true);
 
   const missingSource = organizationSource(organization.id, owner.id, 'missing-trigger');
   expect(
@@ -1023,10 +1068,142 @@ it('preserves admission precedence over later worker failures and rejections', a
       })
     ).status
   ).toBe(403);
-  expect(mockGetWorkerTrigger).not.toHaveBeenCalled();
+  expect(lastWorkerSignal()?.aborted).toBe(true);
+
+  const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+  try {
+    mockFindUserById.mockResolvedValueOnce({
+      id: owner.id,
+      is_bot: false,
+      blocked_at: '2024-01-01T00:00:00.000Z',
+      blocked_reason: null,
+    });
+    mockGetWorkerTrigger.mockRejectedValueOnce(new Error('worker unavailable'));
+    expect((await postAdmission(body)).status).toBe(403);
+    await Promise.resolve();
+    expect(errorSpy).not.toHaveBeenCalled();
+  } finally {
+    errorSpy.mockRestore();
+  }
 
   mockGetWorkerTrigger.mockRejectedValueOnce(new Error('worker unavailable'));
   expect((await postAdmission(body)).status).toBe(503);
+});
+
+it('logs worker trigger lookup errors before returning 503', async () => {
+  authorizeRuntimeAdmission();
+  const userId = `oauth/worker-error-${randomUUID()}`;
+  await insertTestUser({ id: userId });
+  const triggerId = `worker-error-trigger-${randomUUID()}`;
+  await db.insert(triggers).values({
+    trigger_id: triggerId,
+    user_id: userId,
+    target_type: 'cloud_agent',
+    github_repo: 'acme/repo',
+    is_active: true,
+  });
+  const source = personalSource(userId, triggerId);
+  mockGetWorkerTrigger.mockResolvedValueOnce({
+    found: 'error',
+    error: 'UNCONFIGURED',
+    status: 503,
+  });
+  const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+  try {
+    const response = await postAdmission({
+      source,
+      phase: 'prepare',
+      cloudAgentSessionId: await automationWorkspaceId(source),
+      repository: { platform: 'github', identity: 'acme/repo' },
+    });
+
+    expect(response.status).toBe(503);
+    expect(errorSpy).toHaveBeenCalledWith(
+      '[cloud-agent-automation-admission] worker trigger lookup failed',
+      {
+        phase: 'prepare',
+        sourceScope: 'cloud-agent-next:webhook.personal.execute',
+        status: 503,
+        error: 'UNCONFIGURED',
+      }
+    );
+  } finally {
+    errorSpy.mockRestore();
+  }
+});
+
+it('logs unexpected dependency errors without leaking error messages', async () => {
+  authorizeRuntimeAdmission();
+  const userId = `oauth/worker-throw-${randomUUID()}`;
+  await insertTestUser({ id: userId });
+  const triggerId = `worker-throw-trigger-${randomUUID()}`;
+  await db.insert(triggers).values({
+    trigger_id: triggerId,
+    user_id: userId,
+    target_type: 'cloud_agent',
+    github_repo: 'acme/repo',
+    is_active: true,
+  });
+  const source = personalSource(userId, triggerId);
+  const error = Object.assign(new Error('secret-token-value'), {
+    name: 'PostgresError',
+    code: '57014',
+  });
+  mockGetWorkerTrigger.mockRejectedValueOnce(error);
+  const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+  try {
+    const response = await postAdmission({
+      source,
+      phase: 'prepare',
+      cloudAgentSessionId: await automationWorkspaceId(source),
+      repository: { platform: 'github', identity: 'acme/repo' },
+    });
+
+    expect(response.status).toBe(503);
+    expect(errorSpy).toHaveBeenCalledWith(
+      '[cloud-agent-automation-admission] dependency unavailable',
+      {
+        phase: 'prepare',
+        sourceScope: 'cloud-agent-next:webhook.personal.execute',
+        errorName: 'PostgresError',
+        errorCode: '57014',
+      }
+    );
+    expect(JSON.stringify(errorSpy.mock.calls)).not.toContain('secret-token-value');
+  } finally {
+    errorSpy.mockRestore();
+  }
+});
+
+it('does not log expected TRPC refusals as dependency failures', async () => {
+  authorizeRuntimeAdmission();
+  const userId = `oauth/worker-trpc-${randomUUID()}`;
+  await insertTestUser({ id: userId });
+  const triggerId = `worker-trpc-trigger-${randomUUID()}`;
+  await db.insert(triggers).values({
+    trigger_id: triggerId,
+    user_id: userId,
+    target_type: 'cloud_agent',
+    github_repo: 'acme/repo',
+    is_active: true,
+  });
+  const source = personalSource(userId, triggerId);
+  const body = {
+    source,
+    phase: 'prepare',
+    cloudAgentSessionId: await automationWorkspaceId(source),
+    repository: { platform: 'github', identity: 'acme/repo' },
+  };
+  const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+  try {
+    for (const code of ['FORBIDDEN', 'NOT_FOUND'] as const) {
+      mockGetWorkerTrigger.mockRejectedValueOnce(new TRPCError({ code, message: 'refused' }));
+      expect((await postAdmission(body)).status).toBe(403);
+    }
+    expect(errorSpy).not.toHaveBeenCalled();
+  } finally {
+    errorSpy.mockRestore();
+  }
 });
 
 it('runs model admission checks concurrently and keeps model refusal precedence', async () => {
@@ -1099,4 +1276,339 @@ it('runs model admission checks concurrently and keeps model refusal precedence'
     reconnectRequired: 'claude_billing',
   });
   expect((await postAdmission(body)).status).toBe(403);
+});
+
+it('starts model and eligibility checks before findUserById resolves', async () => {
+  authorizeRuntimeAdmission();
+  const userId = `oauth/early-model-${randomUUID()}`;
+  await insertTestUser({ id: userId });
+  const triggerId = `early-model-trigger-${randomUUID()}`;
+  await db.insert(triggers).values({
+    trigger_id: triggerId,
+    user_id: userId,
+    target_type: 'cloud_agent',
+    github_repo: 'acme/repo',
+    is_active: true,
+  });
+  const source = personalSource(userId, triggerId);
+  const body = {
+    source,
+    phase: 'initiate',
+    cloudAgentSessionId: await automationWorkspaceId(source),
+    modelId: 'anthropic/claude',
+  };
+
+  let releasePayer: (() => void) | undefined;
+  const payerGate = new Promise<void>(resolve => {
+    releasePayer = resolve;
+  });
+  let payerFinished = false;
+  let modelStartedBeforePayerFinished = false;
+  let eligibilityStartedBeforePayerFinished = false;
+  const fallback = setTimeout(() => releasePayer?.(), 1000);
+  mockFindUserById.mockImplementationOnce(async (id: string) => {
+    await payerGate;
+    payerFinished = true;
+    return { id, is_bot: false, blocked_at: null, blocked_reason: null };
+  });
+  mockIsGatewayModelAvailable.mockImplementationOnce(async () => {
+    modelStartedBeforePayerFinished = !payerFinished;
+    return true;
+  });
+  mockComputeBalanceCheckEligibility.mockImplementationOnce(async () => {
+    eligibilityStartedBeforePayerFinished = !payerFinished;
+    releasePayer?.();
+    return { isFree: false, hasUserByokAvailable: false };
+  });
+
+  try {
+    expect((await postAdmission(body)).status).toBe(204);
+    expect(modelStartedBeforePayerFinished).toBe(true);
+    expect(eligibilityStartedBeforePayerFinished).toBe(true);
+    expect(mockIsGatewayModelAvailable).toHaveBeenCalledWith(
+      expect.objectContaining({
+        modelId: 'anthropic/claude',
+        payer: { kiloUserId: userId, organizationId: null },
+      })
+    );
+    expect(mockComputeBalanceCheckEligibility).toHaveBeenCalledWith(
+      expect.objectContaining({
+        user: { id: userId },
+        modelId: 'anthropic/claude',
+      })
+    );
+  } finally {
+    clearTimeout(fallback);
+  }
+});
+
+it('starts getWorkerTrigger before slow model and eligibility checks resolve on webhook initiate', async () => {
+  authorizeRuntimeAdmission();
+  const userId = `oauth/worker-model-${randomUUID()}`;
+  await insertTestUser({ id: userId });
+  const triggerId = `worker-model-trigger-${randomUUID()}`;
+  await db.insert(triggers).values({
+    trigger_id: triggerId,
+    user_id: userId,
+    target_type: 'cloud_agent',
+    github_repo: 'acme/repo',
+    is_active: true,
+  });
+  const source = personalSource(userId, triggerId);
+  const body = {
+    source,
+    phase: 'initiate',
+    cloudAgentSessionId: await automationWorkspaceId(source),
+    modelId: 'anthropic/claude',
+  };
+
+  let resolveModel: ((available: boolean) => void) | undefined;
+  let resolveEligibility:
+    | ((eligibility: { isFree: boolean; hasUserByokAvailable: boolean }) => void)
+    | undefined;
+  const modelGate = new Promise<boolean>(resolve => {
+    resolveModel = resolve;
+  });
+  const eligibilityGate = new Promise<{ isFree: boolean; hasUserByokAvailable: boolean }>(
+    resolve => {
+      resolveEligibility = resolve;
+    }
+  );
+  let checksSettled = false;
+  let workerStartedBeforeChecksSettled = false;
+  const fallback = setTimeout(() => {
+    resolveModel?.(true);
+    resolveEligibility?.({ isFree: false, hasUserByokAvailable: false });
+  }, 1000);
+  mockIsGatewayModelAvailable.mockImplementationOnce(async () => {
+    const available = await modelGate;
+    checksSettled = true;
+    return available;
+  });
+  mockComputeBalanceCheckEligibility.mockImplementationOnce(async () => {
+    const eligibility = await eligibilityGate;
+    checksSettled = true;
+    return eligibility;
+  });
+  mockGetWorkerTrigger.mockImplementationOnce(async () => {
+    workerStartedBeforeChecksSettled = !checksSettled;
+    resolveModel?.(true);
+    resolveEligibility?.({ isFree: false, hasUserByokAvailable: false });
+    return { found: true, config: { ...defaultWorkerConfig } };
+  });
+
+  try {
+    expect((await postAdmission(body)).status).toBe(204);
+    expect(workerStartedBeforeChecksSettled).toBe(true);
+  } finally {
+    clearTimeout(fallback);
+  }
+});
+
+it('preserves payer and worker refusal precedence and observes model eligibility rejections', async () => {
+  authorizeRuntimeAdmission();
+  const userId = `oauth/rejection-${randomUUID()}`;
+  await insertTestUser({ id: userId });
+  const triggerId = `rejection-trigger-${randomUUID()}`;
+  await db.insert(triggers).values({
+    trigger_id: triggerId,
+    user_id: userId,
+    target_type: 'cloud_agent',
+    github_repo: 'acme/repo',
+    is_active: true,
+  });
+  const source = personalSource(userId, triggerId);
+  const body = {
+    source,
+    phase: 'initiate',
+    cloudAgentSessionId: await automationWorkspaceId(source),
+    modelId: 'anthropic/claude',
+  };
+
+  const unhandled: unknown[] = [];
+  const onUnhandled = (reason: unknown) => {
+    unhandled.push(reason);
+  };
+  const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+  process.on('unhandledRejection', onUnhandled);
+  try {
+    mockIsGatewayModelAvailable.mockRejectedValueOnce(new Error('model unavailable'));
+    mockComputeBalanceCheckEligibility.mockRejectedValueOnce(new Error('eligibility unavailable'));
+    mockFindUserById.mockResolvedValueOnce({
+      id: userId,
+      is_bot: false,
+      blocked_at: '2024-01-01T00:00:00.000Z',
+      blocked_reason: null,
+    });
+    expect((await postAdmission(body)).status).toBe(403);
+    expect(lastWorkerSignal()?.aborted).toBe(true);
+
+    mockIsGatewayModelAvailable.mockRejectedValueOnce(new Error('model unavailable'));
+    mockComputeBalanceCheckEligibility.mockRejectedValueOnce(new Error('eligibility unavailable'));
+    mockGetWorkerTrigger.mockResolvedValueOnce({
+      found: 'error',
+      error: 'UNCONFIGURED',
+      status: 503,
+    });
+    expect((await postAdmission(body)).status).toBe(503);
+
+    await new Promise<void>(resolve => setTimeout(resolve, 0));
+    expect(unhandled).toEqual([]);
+  } finally {
+    errorSpy.mockRestore();
+    process.off('unhandledRejection', onUnhandled);
+  }
+});
+
+it('skips model and eligibility checks when modelId is omitted', async () => {
+  authorizeRuntimeAdmission();
+  const userId = `oauth/no-model-${randomUUID()}`;
+  await insertTestUser({ id: userId });
+  const triggerId = `no-model-trigger-${randomUUID()}`;
+  await db.insert(triggers).values({
+    trigger_id: triggerId,
+    user_id: userId,
+    target_type: 'cloud_agent',
+    github_repo: 'acme/repo',
+    is_active: true,
+  });
+  const source = personalSource(userId, triggerId);
+
+  const response = await postAdmission({
+    source,
+    phase: 'prepare',
+    cloudAgentSessionId: await automationWorkspaceId(source),
+    repository: { platform: 'github', identity: 'acme/repo' },
+  });
+
+  expect(response.status).toBe(204);
+  expect(mockIsGatewayModelAvailable).not.toHaveBeenCalled();
+  expect(mockComputeBalanceCheckEligibility).not.toHaveBeenCalled();
+});
+
+const TRACEPARENT = '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01';
+const TRACE_ID = '4bf92f3577b34da6a3ce929d0e0e4736';
+
+async function seedPersonalAdmission() {
+  authorizeRuntimeAdmission();
+  const userId = `oauth/trace-${randomUUID()}`;
+  await insertTestUser({ id: userId });
+  const triggerId = `trace-trigger-${randomUUID()}`;
+  await db.insert(triggers).values({
+    trigger_id: triggerId,
+    user_id: userId,
+    target_type: 'cloud_agent',
+    github_repo: 'acme/repo',
+    is_active: true,
+  });
+  const source = personalSource(userId, triggerId);
+  return {
+    source,
+    body: {
+      source,
+      phase: 'prepare',
+      cloudAgentSessionId: await automationWorkspaceId(source),
+      repository: { platform: 'github', identity: 'acme/repo' },
+    },
+  };
+}
+
+it('forwards validated W3C trace context to the worker trigger lookup', async () => {
+  const { body } = await seedPersonalAdmission();
+  const response = await postAdmission(body, undefined, {
+    traceparent: TRACEPARENT,
+    tracestate: 'rojo=00f067aa0ba902b7,venus=foo',
+  });
+
+  expect(response.status).toBe(204);
+  expect(mockGetWorkerTrigger.mock.calls[0]?.[3]).toMatchObject({
+    traceContext: {
+      traceparent: TRACEPARENT,
+      tracestate: 'rojo=00f067aa0ba902b7,venus=foo',
+      traceId: TRACE_ID,
+    },
+  });
+});
+
+it('drops malformed tracestate while keeping a valid traceparent', async () => {
+  const { body } = await seedPersonalAdmission();
+  const response = await postAdmission(body, undefined, {
+    traceparent: TRACEPARENT,
+    tracestate: 'a'.repeat(513),
+  });
+
+  expect(response.status).toBe(204);
+  const options = mockGetWorkerTrigger.mock.calls[0]?.[3] as {
+    traceContext?: Record<string, unknown>;
+  };
+  expect(options.traceContext).toEqual({ traceparent: TRACEPARENT, traceId: TRACE_ID });
+  expect(options.traceContext).not.toHaveProperty('tracestate');
+});
+
+it('drops the entire trace context for a malformed traceparent', async () => {
+  const { body } = await seedPersonalAdmission();
+  const response = await postAdmission(body, undefined, {
+    traceparent: `00-${'0'.repeat(32)}-00f067aa0ba902b7-01`,
+    tracestate: 'rojo=00f067aa0ba902b7',
+  });
+
+  expect(response.status).toBe(204);
+  expect(mockGetWorkerTrigger.mock.calls[0]?.[3]).not.toHaveProperty('traceContext');
+});
+
+it('omits the trace context option when the request is untraced', async () => {
+  const { body } = await seedPersonalAdmission();
+  const response = await postAdmission(body);
+
+  expect(response.status).toBe(204);
+  expect(mockGetWorkerTrigger.mock.calls[0]?.[3]).not.toHaveProperty('traceContext');
+});
+
+it('correlates worker lookup and dependency failures with the incoming trace id', async () => {
+  const { body } = await seedPersonalAdmission();
+  const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+  try {
+    mockGetWorkerTrigger.mockResolvedValueOnce({
+      found: 'error',
+      error: 'UNCONFIGURED',
+      status: 503,
+    });
+    expect((await postAdmission(body, undefined, { traceparent: TRACEPARENT })).status).toBe(503);
+    expect(errorSpy).toHaveBeenCalledWith(
+      '[cloud-agent-automation-admission] worker trigger lookup failed',
+      expect.objectContaining({ traceId: TRACE_ID })
+    );
+
+    errorSpy.mockClear();
+    mockGetWorkerTrigger.mockRejectedValueOnce(new Error('dependency down'));
+    expect((await postAdmission(body, undefined, { traceparent: TRACEPARENT })).status).toBe(503);
+    expect(errorSpy).toHaveBeenCalledWith(
+      '[cloud-agent-automation-admission] dependency unavailable',
+      expect.objectContaining({ traceId: TRACE_ID })
+    );
+  } finally {
+    errorSpy.mockRestore();
+  }
+});
+
+it('correlates STS deployment unavailable logs with the trace id without changing untraced args', async () => {
+  const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+  try {
+    mockWebStsDeployment.mockResolvedValueOnce(null);
+    const traced = await postAdmission({}, undefined, { traceparent: TRACEPARENT });
+    expect(traced.status).toBe(503);
+    expect(errorSpy).toHaveBeenCalledWith(
+      '[cloud-agent-automation-admission] STS deployment unavailable',
+      { traceId: TRACE_ID }
+    );
+
+    errorSpy.mockClear();
+    mockWebStsDeployment.mockResolvedValueOnce(null);
+    const untraced = await postAdmission({});
+    expect(untraced.status).toBe(503);
+    expect(errorSpy).toHaveBeenCalledTimes(1);
+    expect(errorSpy.mock.calls[0]).toHaveLength(1);
+  } finally {
+    errorSpy.mockRestore();
+  }
 });

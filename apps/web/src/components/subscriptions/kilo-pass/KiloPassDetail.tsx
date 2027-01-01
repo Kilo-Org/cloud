@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { AlertTriangle, Calendar, Coins, ExternalLink, Loader2 } from 'lucide-react';
@@ -39,6 +39,7 @@ import {
   type KiloPassPaymentProvider,
 } from '@kilocode/web-shared/lib/kilo-pass/enums';
 import {
+  computeCurrentPeriodBonusModel,
   computeUsageProgressModel,
   computeRenewInfoRowModel,
 } from '@/components/profile/kilo-pass/KiloPassActiveSubscriptionCard.logic';
@@ -72,6 +73,7 @@ export function KiloPassDetail({
   const trpcClient = useRawTRPCClient();
   const queryClient = useQueryClient();
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const focusFallbackRef = useRef<HTMLDivElement>(null);
 
   const stateQuery = useQuery(trpc.kiloPass.getState.queryOptions());
   const subscription = stateQuery.data?.subscription ?? null;
@@ -140,7 +142,7 @@ export function KiloPassDetail({
 
   return (
     <KiloPassSubscriptionInfoProvider subscription={subscription}>
-      <div className="space-y-6">
+      <div ref={focusFallbackRef} tabIndex={-1} className="space-y-6 outline-none">
         <DetailPageHeader
           backHref="/subscriptions#kilo-pass"
           backLabel="Back to subscriptions"
@@ -276,6 +278,7 @@ export function KiloPassDetail({
           <KiloPassSubscriptionSettingsModal
             isOpen={settingsOpen}
             onClose={() => setSettingsOpen(false)}
+            fallbackFocusRef={focusFallbackRef}
           />
         ) : null}
       </div>
@@ -438,13 +441,16 @@ function BonusStreakContent({
 }) {
   const { view } = useKiloPassSubscriptionInfo();
 
-  const model = computeUsageProgressModel({
-    baseUsd: subscription.currentPeriodBaseCreditsUsd,
-    usageUsd: subscription.currentPeriodUsageUsd,
-    bonusUsd: subscription.currentPeriodBonusCreditsUsd,
-    isBonusUnlocked: subscription.isBonusUnlocked,
-    isBonusAvailableToUnlock: subscription.isBonusAvailableToUnlock,
-  });
+  const bonus = computeCurrentPeriodBonusModel(subscription.currentPeriodBonus);
+  const model = bonus
+    ? computeUsageProgressModel({
+        baseUsd: subscription.currentPeriodBaseCreditsUsd,
+        usageUsd: subscription.currentPeriodUsageUsd,
+        bonusUsd: bonus.amountUsd,
+        isBonusUnlocked: subscription.isBonusUnlocked,
+        isBonusAvailableToUnlock: subscription.isBonusAvailableToUnlock,
+      })
+    : null;
 
   const renewRows = computeRenewInfoRowModel({
     subscription,
@@ -462,7 +468,7 @@ function BonusStreakContent({
 
   return (
     <div className="space-y-4">
-      {model ? (
+      {model && bonus ? (
         <div className="bg-muted/20 border-border/60 grid gap-3 rounded-lg border p-3">
           <div className="flex items-center justify-between gap-3 text-sm">
             <span className="text-muted-foreground">This month&apos;s usage</span>
@@ -521,7 +527,7 @@ function BonusStreakContent({
               </div>
               <div className="flex items-center gap-2">
                 <span className="h-2 w-2 rounded-sm bg-emerald-400/80" />
-                Free bonus
+                {bonus.label}
               </div>
             </div>
           </div>

@@ -12,6 +12,7 @@ import { Pressable, type ScrollViewProps, View } from 'react-native';
 import { Button } from '@/components/ui/button';
 import { Text } from '@/components/ui/text';
 import { i18n } from '@/i18n';
+import { useStatusAnnouncement } from '@/lib/a11y/status-announcement';
 import { STATE_ACTION_CLASS } from '@/lib/a11y/tap-target';
 import { formatNumber } from '@/lib/format';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
@@ -105,14 +106,12 @@ export function ExpandSeparatorRow({
     );
   }
 
-  const windowEnd = isUnknownEnd
-    ? startLine + DEFAULT_EXPAND_WINDOW - 1
-    : Math.min(startLine + DEFAULT_EXPAND_WINDOW - 1, endLine);
   const windowSize = Math.min(gapSize, DEFAULT_EXPAND_WINDOW);
   let expandText = isPartial
     ? t('prReview.hunkRows.expandMoreContext')
     : t('prReview.hunkRows.expandContext');
   if (!isUnknownEnd) {
+    const windowEnd = Math.min(startLine + DEFAULT_EXPAND_WINDOW - 1, endLine);
     // i18n-dup-ok: 'prReview.hunkRows.expandMoreLines_other' and 'prReview.hunkRows.expandLines_other' are these counted messages' plural other categories — the bare key carries that copy by i18next convention, and every catalog inflects the family by its own count rules.
     expandText = isPartial
       ? t('prReview.hunkRows.expandMoreLines', {
@@ -196,6 +195,8 @@ export function PaginationRow({
 }) {
   const colors = useThemeColors();
   const { t } = useTranslation();
+  const errorMessage = t('prReview.fileNavigator.failedToLoadMoreFiles');
+  useStatusAnnouncement(state === 'error' ? errorMessage : null);
   if (state === 'loading') {
     return (
       <View className="flex-row items-center justify-center gap-2 py-4">
@@ -214,8 +215,13 @@ export function PaginationRow({
         accessibilityLabel={t('prReview.fileNavigator.retryLoadingNextPage')}
       >
         {/* eslint-disable-next-line react-native/no-inline-styles, react-native/no-color-literals -- dynamic destructive color */}
-        <Text className="text-sm" style={{ color: colors.destructive }}>
-          {t('prReview.fileNavigator.failedToLoadMoreFiles')}
+        <Text
+          className="text-sm"
+          style={{ color: colors.destructive }}
+          accessibilityRole="alert"
+          accessibilityLiveRegion="polite"
+        >
+          {errorMessage}
         </Text>
       </Pressable>
     );

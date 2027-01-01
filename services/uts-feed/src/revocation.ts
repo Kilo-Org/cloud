@@ -587,7 +587,13 @@ async function coalesceRead<T extends HeadRead | ListRead>(
         completeSlot(slots, key, slot, value, completedAt);
         pruneCompletedSlots(slots, completedAt);
         return value;
-      } catch {
+      } catch (error) {
+        console.error(
+          JSON.stringify({
+            event: 'uts_feed.head.fill_failed',
+            error: error instanceof Error ? error.name : typeof error,
+          })
+        );
         abandonSlot(slots, key, slot);
         return UNAVAILABLE;
       }

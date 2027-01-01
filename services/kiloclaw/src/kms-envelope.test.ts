@@ -198,7 +198,18 @@ describe('decryptKiloClawEnvelope', () => {
     ).rejects.toThrow(LEGACY_RSA_ENVELOPE_RETIRED_MESSAGE);
   });
 
-  it('rejects writing legacy RSA envelopes when KMS_GCP is bound and allows them when unbound', async () => {
+  it('rejects production RSA reads and writes even without a KMS binding', async () => {
+    const env = { WORKER_ENV: 'production', AGENT_ENV_VARS_PRIVATE_KEY: privateKey };
+    const legacy = rsaEncrypt('secret', publicKey);
+    await expect(createKiloClawEnvelopeReader(env).decrypt(legacy, 'aad')).rejects.toThrow(
+      LEGACY_RSA_ENVELOPE_RETIRED_MESSAGE
+    );
+    expect(() => assertWritableKiloClawEnvelopes(env, { API_KEY: legacy })).toThrow(
+      LEGACY_RSA_ENVELOPE_RETIRED_MESSAGE
+    );
+  });
+
+  it('rejects writing legacy RSA envelopes when KMS_GCP is bound and allows local RSA', async () => {
     const { binding } = fakeKmsBinding();
     const legacyEnvelope = rsaEncrypt('secret', publicKey);
     const kmsEnvelope = await kmsEncrypt(

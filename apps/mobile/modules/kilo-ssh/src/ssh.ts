@@ -12,7 +12,7 @@ import {
   type SshEvents,
 } from './ReactNativeSsh.types';
 import ReactNativeSsh from './ReactNativeSshModule';
-import { guard, isRetryableError, SshError, translate } from './errors';
+import { guard, isRetryableError, SshError } from './errors';
 
 const DEFAULT_PORT = 22;
 const DEFAULT_CONNECT_TIMEOUT_MS = 15_000;
@@ -122,12 +122,8 @@ export function isIdleNotifyArmed(shellId: string): boolean {
 }
 
 /** Reads an OpenSSH or PEM private key without contacting a server. */
-export function parsePrivateKey(pem: string, passphrase?: string): ParsedKey {
-  try {
-    return ReactNativeSsh.parsePrivateKey(pem, passphrase ?? null);
-  } catch (error) {
-    throw translate(error);
-  }
+export function parsePrivateKey(pem: string, passphrase?: string | null): Promise<ParsedKey> {
+  return guard(() => ReactNativeSsh.parsePrivateKey(pem, passphrase ?? null));
 }
 
 /** Accepts or rejects the host key of a pending connection. */
@@ -180,15 +176,23 @@ function nativeConnectConfig(options: ConnectOptions): NativeConnectConfig {
 }
 
 function nativeAuth(auth: ConnectOptions['auth']): NativeAuth {
-  if (auth.type === 'password') {
-    return { type: 'password', password: auth.password };
+  switch (auth.type) {
+    case 'password': {
+      return { type: 'password', password: auth.password };
+    }
+    case 'key': {
+      return {
+        type: 'key',
+        privateKeyOpenssh: auth.privateKeyOpenssh,
+        passphrase: auth.passphrase ?? null,
+      };
+    }
+    case 'keyboardInteractive': {
+      return { type: 'keyboardInteractive' };
+    }
+    default: {
+      const unsupported: never = auth;
+      throw new Error(`Unsupported SSH auth type: ${String(unsupported)}`);
+    }
   }
-  if (auth.type === 'key') {
-    return {
-      type: 'key',
-      privateKeyOpenssh: auth.privateKeyOpenssh,
-      passphrase: auth.passphrase ?? null,
-    };
-  }
-  return { type: 'keyboardInteractive' };
 }

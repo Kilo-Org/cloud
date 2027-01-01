@@ -14,8 +14,12 @@ import { assertOrganizationSso } from '@kilocode/web-shared/lib/organizations/or
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { utsSignedOrganizationId } from '@/lib/trpc/uts-signed-organization';
 import { canonicalOrganizationIdSchema } from '@kilocode/app-shared/organizations';
-import { meetsCloudAgentMinimumBalance } from '@kilocode/app-shared/cloud-agent';
+import { storedCloudAgentSessionIdSchema } from '@kilocode/session-ingest-contracts';
 import { computeCloudAgentNextBalanceCheckEligibility } from '@/lib/cloud-agent-next/balance-check-eligibility';
+import {
+  admissionOutcome,
+  resolveModelAndBalanceAdmission,
+} from '../../internal/work-grants/admission';
 
 const admissionPayerFields = {
   organizationId: canonicalOrganizationIdSchema.nullable(),
@@ -25,7 +29,7 @@ const admissionPayerFields = {
 
 const admissionInput = z.union([
   z.strictObject({
-    cloudAgentSessionId: z.string().min(1).max(256),
+    cloudAgentSessionId: storedCloudAgentSessionIdSchema,
     ...admissionPayerFields,
   }),
   z.strictObject({
@@ -100,12 +104,19 @@ export async function POST(request: Request): Promise<Response> {
   const balanceCheck = input.requiresBalance
     ? getBalanceAndOrgSettings(payerOrganizationId ?? undefined, auth.user).then(tagRequired)
     : Promise.resolve({ required: false as const });
+  const eligibilityCheck =
+    input.requiresBalance && input.modelId !== undefined
+      ? computeCloudAgentNextBalanceCheckEligibility({
+          fromDb: db,
+          user: auth.user,
+          organizationId: payerOrganizationId ?? undefined,
+          modelId: input.modelId,
+        })
+      : Promise.resolve(null);
 
-  const [ssoResult, entitlementResult, balanceResult] = await Promise.allSettled([
-    ssoCheck,
-    entitlementCheck,
-    balanceCheck,
-  ] as const);
+  const [ssoResult, entitlementResult, balanceResult, eligibilityResult] = await Promise.allSettled(
+    [ssoCheck, entitlementCheck, balanceCheck, eligibilityCheck] as const
+  );
 
   // A request that pays an organization answers to that organization's live SSO policy: an
   // interactive personal token owns neither the payer nor the sign-in requirement it names. A
@@ -129,21 +140,12 @@ export async function POST(request: Request): Promise<Response> {
   }
   if (balanceResult.value.required) {
     const { balance, payer } = balanceResult.value.result;
-    if (!payer) return new Response(null, { status: 403 });
-    if (!meetsCloudAgentMinimumBalance(balance)) {
-      const eligibility =
-        input.modelId === undefined
-          ? undefined
-          : await computeCloudAgentNextBalanceCheckEligibility({
-              fromDb: db,
-              user: auth.user,
-              organizationId: payerOrganizationId ?? undefined,
-              modelId: input.modelId,
-            });
-      if (!eligibility?.isFree && !eligibility?.hasUserByokAvailable) {
-        return new Response(null, { status: 402 });
-      }
-    }
+    if (!payer) return admissionOutcome(403);
+    return resolveModelAndBalanceAdmission({
+      eligibilityResult,
+      organizationId: payerOrganizationId,
+      balance,
+    });
   }
-  return new Response(null, { status: 204 });
+  return admissionOutcome(204);
 }

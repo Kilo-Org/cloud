@@ -198,6 +198,65 @@ describe('Android Gemini Nano', () => {
       })
     );
   });
+
+  it('shares one bridge check between concurrent availability calls', async () => {
+    const pending = Promise.withResolvers<NativeAvailability>();
+    android.availability.mockReturnValue(pending.promise);
+    const provider = localModelProvider('android');
+    const first = provider?.availability();
+    const second = provider?.availability();
+    pending.resolve({ ...android.available, tools: true });
+    const [a, b] = await Promise.all([first, second]);
+    expect(android.availability).toHaveBeenCalledOnce();
+    expect(a).toBe(b);
+    expect(a).toMatchObject({ ...android.available, tools: true });
+  });
+
+  it('replaces the cached answer when a capability changes', async () => {
+    const provider = localModelProvider('android');
+    const first = await provider?.availability();
+    android.availability.mockResolvedValue({ ...android.available, accounting: true });
+    const second = await provider?.availability();
+
+    expect(second).not.toBe(first);
+    expect(second?.accounting).toBe(true);
+  });
+
+  it('returns the prior answer object when a sequential check reports no change', async () => {
+    const provider = localModelProvider('android');
+    const first = await provider?.availability();
+    android.availability.mockResolvedValue({ ...android.available, accounting: undefined });
+    const second = await provider?.availability();
+
+    expect(android.availability).toHaveBeenCalledTimes(2);
+    expect(second).toBe(first);
+  });
+
+  it('resolves every coalesced waiter as unavailable on rejection and retries next time', async () => {
+    const pending = Promise.withResolvers<NativeAvailability>();
+    android.availability.mockReturnValue(pending.promise);
+    const provider = localModelProvider('android');
+    const first = provider?.availability();
+    const second = provider?.availability();
+    pending.reject(new Error('bridge failed'));
+
+    const [a, b] = await Promise.all([first, second]);
+    expect(a).toBe(b);
+    expect(a).toEqual({
+      status: 'unavailable',
+      reason: 'check_failed',
+      modelId: '',
+      contextWindow: 0,
+      maxOutputTokens: 0,
+      systemInstructions: false,
+    });
+    expect(android.availability).toHaveBeenCalledOnce();
+
+    android.availability.mockResolvedValue({ ...android.available });
+    const retried = await provider?.availability();
+    expect(android.availability).toHaveBeenCalledTimes(2);
+    expect(retried).toEqual(android.available);
+  });
 });
 
 function fakeDownload() {

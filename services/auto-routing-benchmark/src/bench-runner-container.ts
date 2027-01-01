@@ -882,8 +882,9 @@ export class BenchRunnerContainer extends Container<Env> {
       };
       if (stop !== null) headers[BENCHMARK_CASE_STOP_HEADER] = stop.reason;
       return new Response(read.bytes, { status: response.status, headers });
-    } catch {
+    } catch (error) {
       if (controller.signal.aborted) return this.abortedProbe(controller);
+      this.logProbeFailure(execution, endpoint, error);
       return runnerState('gateway_error', 502);
     } finally {
       clearTimeout(timer);
@@ -927,6 +928,21 @@ export class BenchRunnerContainer extends Container<Env> {
       // this restart-surviving note is lost, which the caller can re-send.
       this.logStorageFailure('write', generation, error);
     }
+  }
+
+  private logProbeFailure(generation: PaidCaseGeneration, endpoint: string, error: unknown): void {
+    console.warn(
+      JSON.stringify({
+        event: 'benchmark_runner_probe_failed',
+        runId: generation.runId,
+        model: generation.model,
+        rep: generation.rep,
+        caseId: generation.caseId,
+        attemptStartedAt: generation.attemptStartedAt,
+        endpoint,
+        error: formatError(error).error,
+      })
+    );
   }
 
   private logStorageFailure(

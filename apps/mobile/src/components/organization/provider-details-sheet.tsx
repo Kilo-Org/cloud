@@ -4,7 +4,8 @@ import { normalizeModelId } from '@kilocode/app-shared/organizations/model-acces
 import { normalizeInferenceProviderId } from '@kilocode/app-shared/organizations/model-access-providers';
 import { type ReactNode, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
-import { ScrollView, View } from 'react-native';
+import { ScrollView, useWindowDimensions, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { EmptyState } from '@/components/empty-state';
 import { QueryError } from '@/components/query-error';
@@ -33,15 +34,19 @@ import {
   type ProviderModelRow,
   providerModelRows,
   providerModelSelectionState,
+} from '@/lib/organization/provider-details';
+import {
+  buildProviderMetadata,
   type ProviderPolicyBadge,
   providerPolicyBadges,
-} from '@/lib/organization/provider-details';
+} from '@/lib/organization/provider-filters';
 import { cn } from '@/lib/utils';
 
 const POLICY_BADGE_KEYS = {
-  noTraining: 'organizationModelAccess.badgeNoTraining',
+  noTraining: 'organizationModelAccess.providerFilterNoTraining',
   zdr: 'organizationModelAccess.badgeZdr',
-  safetyOnly: 'organizationModelAccess.badgeSafetyOnly',
+  safetyOnly: 'organizationModelAccess.providerBadgeSafetyOnly',
+  byokRequired: 'organizationModelAccess.providerBadgeByokRequired',
 } satisfies Record<ProviderPolicyBadge, string>;
 
 const REGION_KEYS = {
@@ -96,13 +101,35 @@ export function ProviderDetailsSheet({
   onClose: () => void;
 }>) {
   const { t } = useTranslation();
+  const insets = useSafeAreaInsets();
+  const { height: windowHeight } = useWindowDimensions();
+  // Reserve the header and a scrim margin so a content-sized sheet stops below the
+  // status bar, while still bounding a long model list inside the scroll view.
+  const scrollMaxHeight = Math.max(
+    240,
+    Math.min(560, windowHeight - insets.top - insets.bottom - 140)
+  );
   const provider = findProviderDetails(details, providerSlug);
   const displayName =
     provider?.displayName ??
     (providerName !== undefined && providerName.trim() !== '' ? providerName : undefined) ??
     (providerSlug.trim() !== '' ? providerSlug : t('organizationModelAccess.providerDetails'));
   const slug = provider?.slug ?? providerSlug;
-  const badges = provider === undefined ? [] : providerPolicyBadges(provider);
+  const enabledModelIds = new Set(
+    [...draft.modelAllowList, ...(draft.pendingAutoEnable ?? [])].map(id => normalizeModelId(id))
+  );
+  const policySummary =
+    provider === undefined
+      ? undefined
+      : buildProviderMetadata([provider], enabledModelIds).get(
+          normalizeInferenceProviderId(provider.slug)
+        );
+  // The sheet renders BYOK-only status in its own section, so the policy badge
+  // row keeps only the data-policy guarantees, matching web `ProviderPolicyTags`.
+  const badges =
+    provider === undefined || policySummary === undefined
+      ? []
+      : providerPolicyBadges({ ...policySummary, byokOnly: false });
   const regions = provider === undefined ? [] : providerInferenceRegions(provider);
   const models = providerModelRows({
     providerSlug,
@@ -112,8 +139,10 @@ export function ProviderDetailsSheet({
     pendingAutoEnable: draft.pendingAutoEnable,
   });
   const selection = providerModelSelectionState(models, draft);
-  const allowedProviders = new Set(draft.providerAllowList.map(normalizeInferenceProviderId));
-  const enabledModelIds = new Set(draft.modelAllowList.map(normalizeModelId));
+  const allowedProviders = new Set(
+    draft.providerAllowList.map(slugEntry => normalizeInferenceProviderId(slugEntry))
+  );
+  const allowedModelIds = new Set(draft.modelAllowList.map(id => normalizeModelId(id)));
   // A failed query holds no cached data, so TanStack Query flips back to pending
   // during a retry. Keep the failure and its loading Retry visible until data
   // arrives, scoped to the provider this sheet opened.
@@ -157,7 +186,7 @@ export function ProviderDetailsSheet({
         compact
         placement="top"
         inset="none"
-        title={t('organizationModelAccess.providerDetailsError')}
+        title={t('organizationModelAccess.providerMetadataError')}
         onRetry={onRetry}
         isRetrying={isFetching}
       />
@@ -220,7 +249,7 @@ export function ProviderDetailsSheet({
           <View className="gap-1">
             {provider.headquarters !== undefined ? (
               <Text variant="caption">
-                {t('organizationModelAccess.headquarters')}:{' '}
+                {t('organizationModelAccess.providerFilterLocation')}:{' '}
                 <Text className="text-foreground">{provider.headquarters}</Text>
               </Text>
             ) : null}
@@ -249,7 +278,7 @@ export function ProviderDetailsSheet({
               <Button
                 variant="outline"
                 size="sm"
-                disabled={disabled || selection.allEnabled}
+                disabled={disabled || selection.allEnabled || selection.editableIds.length === 0}
                 onPress={() => {
                   onChange(setModelsAllowed(draft, selection.editableIds, true));
                 }}
@@ -286,7 +315,7 @@ export function ProviderDetailsSheet({
                     accessibilityLabel={t('organizationModelAccess.modelToggleA11y', {
                       model: model.name,
                     })}
-                    value={model.exempt || enabledModelIds.has(normalizeModelId(model.id))}
+                    value={model.exempt || allowedModelIds.has(normalizeModelId(model.id))}
                     disabled={disabled || model.exempt}
                     onValueChange={next => {
                       if (!disabled && !model.exempt) {
@@ -314,7 +343,11 @@ export function ProviderDetailsSheet({
         underHandle
         surfaceClassName="bg-card"
       />
-      <ScrollView className="max-h-96">
+      <ScrollView
+        nestedScrollEnabled
+        style={{ maxHeight: scrollMaxHeight }}
+        contentContainerStyle={{ paddingBottom: insets.bottom }}
+      >
         <View className="gap-4 px-4 pb-6 pt-3">{body}</View>
       </ScrollView>
     </Sheet>

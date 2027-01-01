@@ -46,13 +46,6 @@ export function useSaveOrgGuardrails(organizationId: string | null, canManageBil
             trpc.organizations.guardrails.get.queryKey({ organizationId }),
             result
           );
-        }
-        await queryClient.invalidateQueries({
-          queryKey: trpc.organizations.withMembers.queryKey({
-            organizationId: organizationId ?? '',
-          }),
-        });
-        if (organizationId != null) {
           await reconcileFirstPage(queryClient, orgAuditLogQueryKey(organizationId));
         }
       },
@@ -102,7 +95,7 @@ export function useProviderDisplayNames(enabled: boolean) {
  * BYOK-only status, headquarters and per-offering inference regions. The
  * Providers tab resolves a sheet from this cache without blocking first paint.
  */
-export function useProviderDetails(enabled: boolean) {
+export function useModelProviderDetails(enabled: boolean) {
   const trpc = useTRPC();
   return useQuery(
     trpc.models.byProvider.queryOptions(undefined, { enabled, ...SETTLE_WHILE_OFFLINE })
@@ -170,6 +163,45 @@ export function useSaveOrgGatewaySettings(organizationId: string | null, canMana
             queryKey: trpc.organizations.settings.getGatewaySettings.queryKey({ organizationId }),
           });
           await reconcileFirstPage(queryClient, orgAuditLogQueryKey(organizationId));
+        }
+      },
+      onError: error => {
+        toast.error(organizationErrorMessage(error, canManageBilling, 'absent'));
+      },
+    })
+  );
+}
+
+/**
+ * Enables or disables new models by default. The policy rewrite changes the
+ * organization's model lists, so gateway settings, membership settings and the
+ * member model catalog are all refreshed along with the audit log's first page.
+ */
+export function useSaveOrgNewModelsPolicy(organizationId: string | null, canManageBilling = false) {
+  const trpc = useTRPC();
+  const queryClient = useQueryClient();
+  return useMutation(
+    trpc.organizations.settings.updateNewModelsPolicy.mutationOptions({
+      networkMode: 'always',
+      onSuccess: async () => {
+        if (organizationId != null) {
+          await Promise.all([
+            queryClient.invalidateQueries({
+              queryKey: trpc.organizations.settings.getGatewaySettings.queryKey({
+                organizationId,
+              }),
+            }),
+            queryClient.invalidateQueries({
+              queryKey: trpc.organizations.withMembers.queryKey({ organizationId }),
+            }),
+            queryClient.invalidateQueries({
+              queryKey: trpc.organizations.settings.listAvailableModels.queryKey({
+                organizationId,
+                audience: 'member',
+              }),
+            }),
+            reconcileFirstPage(queryClient, orgAuditLogQueryKey(organizationId)),
+          ]);
         }
       },
       onError: error => {

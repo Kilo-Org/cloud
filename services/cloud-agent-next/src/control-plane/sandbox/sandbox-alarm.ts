@@ -28,10 +28,14 @@ import { logAlarmSchedule, logControlDiagnostic } from '../../sandbox-control/di
 import { type ControlPlaneFailureReason } from '../../shared/control-plane-protocol.js';
 import { nextAllocationAlarmAt, type AllocationState } from './allocation.js';
 import {
-  earliestRouteDeadlineAt,
-  failExpiredRoutes,
+  earliestPreparingRouteDeadlineAt,
+  expireOverdueRoutes,
   listRoutes,
+  notifyExpiredRoutes,
+  notifyWorkspacePreparationSettledRoutes,
   routeRetryAllowed,
+  settledWorkspaceRoutes,
+  throwNotificationFailures,
   type RouteContext,
   type RouteRecord,
 } from './routes.js';
@@ -176,11 +180,11 @@ export async function runSandboxAlarm(
     return;
   }
   try {
-    const renewalAt = owners.credentials.nextRenewalAt(await listRoutes(db));
-    const renewalDue =
-      !obligationBackedOff(backoff, SANDBOX_ALARM_OBLIGATIONS.renewRouteGrants) &&
-      renewalAt !== null &&
-      renewalAt <= Date.now();
+    let renewalDue = false;
+    if (!obligationBackedOff(backoff, SANDBOX_ALARM_OBLIGATIONS.renewRouteGrants)) {
+      const renewalAt = owners.credentials.nextRenewalAt(await listRoutes(db));
+      renewalDue = renewalAt !== null && renewalAt <= Date.now();
+    }
     const initial = await owners.allocation.read();
     const canPrefetchDeadline =
       !obligationBackedOff(backoff, SANDBOX_ALARM_OBLIGATIONS.providerDeadline) &&
@@ -222,6 +226,8 @@ export async function runSandboxAlarm(
     ]);
     const prefetchedDeadline = await prefetchPromise;
     const deferredArm = renewalDue;
+    let expiredRoutes: RouteRecord[] | null = null;
+    let expiredContext: RouteContext | null = null;
     const maintenance = platform.enqueue(async () => {
       try {
         await runAlarmObligation(
@@ -312,7 +318,14 @@ export async function runSandboxAlarm(
           platform,
           backoff,
           SANDBOX_ALARM_OBLIGATIONS.expiredRoutes,
-          async () => failExpiredRoutes(owners.routes.context(state))
+          async () => {
+            const ctx = owners.routes.context(state);
+            const expired = await expireOverdueRoutes(ctx);
+            if (expired.length > 0) {
+              expiredRoutes = expired;
+              expiredContext = ctx;
+            }
+          }
         );
         await runAlarmObligation(
           platform,
@@ -422,7 +435,7 @@ export async function runSandboxAlarm(
         try {
           owners.teardown.postponeDueRetry();
         } finally {
-          if (!deferredArm) {
+          if (!deferredArm && expiredRoutes === null) {
             await armSandboxAlarm(
               platform,
               storage,
@@ -436,40 +449,62 @@ export async function runSandboxAlarm(
         }
       }
     });
+    let maintenanceError: { error: unknown } | null = null;
     try {
       await maintenance;
-    } finally {
-      if (deferredArm) {
-        try {
-          await runAlarmObligation(
-            platform,
-            backoff,
-            SANDBOX_ALARM_OBLIGATIONS.renewRouteGrants,
-            async () => owners.credentials.renewDue(await owners.allocation.read())
-          );
-        } finally {
-          await platform.enqueue(async () => {
-            try {
-              // Renewal outcomes are committed; re-arm from the updated grants.
-            } finally {
-              try {
-                owners.teardown.postponeDueRetry();
-              } finally {
-                await armSandboxAlarm(
-                  platform,
-                  storage,
-                  db,
-                  owners,
-                  backoff,
-                  await owners.allocation.read(),
-                  prefetchedDeadline
-                );
-              }
-            }
-          });
-        }
-      }
+    } catch (error) {
+      maintenanceError = { error };
     }
+    const pendingRoutes = expiredRoutes;
+    const pendingContext = expiredContext;
+    const pendingExpiry = pendingRoutes !== null && pendingContext !== null;
+    let expiryTask: Promise<void> = Promise.resolve();
+    if (pendingRoutes !== null && pendingContext !== null) {
+      const routes = pendingRoutes;
+      const ctx = pendingContext;
+      expiryTask = runAlarmObligation(
+        platform,
+        backoff,
+        SANDBOX_ALARM_OBLIGATIONS.expiredRoutes,
+        async () => {
+          const outcomes = await notifyExpiredRoutes(ctx, routes);
+          const settled = await platform.enqueue(() => settledWorkspaceRoutes(ctx));
+          if (settled !== null) {
+            outcomes.push(...(await notifyWorkspacePreparationSettledRoutes(ctx, settled)));
+          }
+          throwNotificationFailures(outcomes);
+        }
+      );
+    }
+    const renewalTask = deferredArm
+      ? runAlarmObligation(
+          platform,
+          backoff,
+          SANDBOX_ALARM_OBLIGATIONS.renewRouteGrants,
+          async () => owners.credentials.renewDue(await owners.allocation.read())
+        )
+      : Promise.resolve();
+    const [expiryOutcome, renewalOutcome] = await Promise.allSettled([expiryTask, renewalTask]);
+    if (deferredArm || pendingExpiry) {
+      await platform.enqueue(async () => {
+        try {
+          owners.teardown.postponeDueRetry();
+        } finally {
+          await armSandboxAlarm(
+            platform,
+            storage,
+            db,
+            owners,
+            backoff,
+            await owners.allocation.read(),
+            prefetchedDeadline
+          );
+        }
+      });
+    }
+    if (maintenanceError !== null) throw maintenanceError.error;
+    if (expiryOutcome.status === 'rejected') throw expiryOutcome.reason;
+    if (renewalOutcome.status === 'rejected') throw renewalOutcome.reason;
     if (statusFailure.failed) throw statusFailure.error;
   } finally {
     platform.waitUntil(
@@ -644,23 +679,29 @@ async function alarmCandidates(
   // preparation deadlines, so a hung wrapper's route cannot outlive its
   // preparation attempt.
   const allocationAt = allocationAlarmAt(platform, db, owners, state);
+  const routes = await listRoutes(db);
   const deadline =
     prefetchedDeadline !== undefined && providerDeadlineStillCurrent(prefetchedDeadline, state)
       ? prefetchedDeadline.outcome.ok
         ? prefetchedDeadline.outcome.deadline
         : undefined
       : await providerDeadline(owners.provider.adapter(), state);
-  const routeAt = await earliestRouteDeadlineAt(db);
-  const renewalAt = owners.credentials.nextRenewalAt(await listRoutes(db));
+  const routeAt = earliestPreparingRouteDeadlineAt(routes);
+  const renewalAt = owners.credentials.nextRenewalAt(routes);
+  const latestRouteDeadlineAt = routes.reduce<number | null>(
+    (latest, route) =>
+      route.state === 'preparing' && (latest === null || route.attemptDeadlineAt > latest)
+        ? route.attemptDeadlineAt
+        : latest,
+    null
+  );
   // Pending work must survive loss of the in-memory launch continuation.
   const retryAt =
-    state.kind === 'stopped' &&
-    routeAt !== null &&
-    (await routeRetryAllowed(owners.routes.context(state)))
+    state.kind === 'stopped' && latestRouteDeadlineAt !== null && latestRouteDeadlineAt > Date.now()
       ? Date.now() + platform.timers().providerCreateRetryMs
       : null;
   const disk = readWorkspaceSnapshotAllocation(db);
-  const snapshotRoutes = disk === undefined ? [] : liveWorkspaceRoutes(await listRoutes(db));
+  const snapshotRoutes = disk === undefined ? [] : liveWorkspaceRoutes(routes);
   const workspaceSpec = readWorkspaceSpec(db);
   const workspaceOwned = isSandboxV1Workspace(workspaceSpec);
   const snapshotSocket = owners.wrapper.bound(state);
@@ -709,11 +750,7 @@ async function alarmCandidates(
   );
   const admissionAt =
     state.kind === 'creating' && providerSupports(owners.provider.kind(), 'meteredBilling')
-      ? await storedNativeBillingAdmissionDeadlineAt(
-          storage,
-          await listRoutes(db),
-          state.allocationId
-        )
+      ? await storedNativeBillingAdmissionDeadlineAt(storage, routes, state.allocationId)
       : undefined;
   const readyRetryAt = owners.credentials.readyRetryAt(state);
   const prepareDeadline = workspacePrepareDeadlineAt(workspaceSpec);

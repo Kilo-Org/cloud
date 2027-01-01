@@ -5,7 +5,7 @@ import { Client, envs } from 'stytch';
 import { db, type DrizzleConnection } from '@kilocode/web-shared/lib/drizzle';
 import type { User } from '@kilocode/db/schema';
 import { kilocode_users, stytch_fingerprints } from '@kilocode/db/schema';
-import { eq, sql } from 'drizzle-orm';
+import { and, eq, ne, sql } from 'drizzle-orm';
 import { blockUser } from '@/lib/user/block';
 import { getFraudDetectionHeaders } from '@kilocode/web-shared/lib/fraud-detection-headers';
 import { captureException } from '@sentry/nextjs';
@@ -19,17 +19,42 @@ const STYTCH_PROJECT_ID = getEnvVariable('STYTCH_PROJECT_ID');
 let cachedClient: { secret: string; client: Client } | undefined;
 
 /** The Stytch client for this request's secret, rebuilt when the read secret changes. */
+function stytchLoopbackBaseUrl(
+  name: 'STYTCH_API_BASE_URL' | 'STYTCH_FRAUD_API_BASE_URL'
+): string | undefined {
+  const raw = process.env[name];
+  if (raw === undefined || raw === '') return undefined;
+  const url = new URL(raw);
+  const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+  if (
+    (url.protocol !== 'http:' && url.protocol !== 'https:') ||
+    !loopback ||
+    url.username !== '' ||
+    url.password !== '' ||
+    (url.pathname !== '' && url.pathname !== '/')
+  ) {
+    throw new Error(`${name} must be a loopback http(s) origin`);
+  }
+  return url.origin;
+}
+
 async function getStytchClient(): Promise<Client> {
   const secret = await readServerSecret('STYTCH_PROJECT_SECRET').catch(() => {
     throw new Error('Stytch credential unavailable');
   });
-  if (cachedClient?.secret === secret) return cachedClient.client;
+  const customBaseUrl = stytchLoopbackBaseUrl('STYTCH_API_BASE_URL');
+  const fraudBaseUrl = stytchLoopbackBaseUrl('STYTCH_FRAUD_API_BASE_URL');
+  const cacheKey = `${secret}\0${customBaseUrl ?? ''}\0${fraudBaseUrl ?? ''}`;
+  if (cachedClient?.secret === cacheKey) return cachedClient.client;
   const client = new Client({
     project_id: STYTCH_PROJECT_ID,
     secret,
-    env: NEXT_PUBLIC_STYTCH_PROJECT_ENV === 'test' ? envs.test : envs.live,
+    ...(customBaseUrl === undefined
+      ? { env: NEXT_PUBLIC_STYTCH_PROJECT_ENV === 'test' ? envs.test : envs.live }
+      : { custom_base_url: customBaseUrl }),
+    ...(fraudBaseUrl === undefined ? {} : { fraud_env: `${fraudBaseUrl}/` }),
   });
-  cachedClient = { secret, client };
+  cachedClient = { secret: cacheKey, client };
   return client;
 }
 
@@ -132,20 +157,19 @@ export async function isKnownFingerprintOfOtherUser(
   visitorFingerprint: string,
   connection: DrizzleConnection = db
 ): Promise<boolean> {
-  const existingFingerprints = await connection.query.stytch_fingerprints.findMany({
-    where: eq(stytch_fingerprints.visitor_fingerprint, visitorFingerprint),
-    columns: { kilo_user_id: true },
-  });
+  const otherUserMatches = await connection
+    .select({ matched: sql<number>`1` })
+    .from(stytch_fingerprints)
+    .where(
+      and(
+        eq(stytch_fingerprints.visitor_fingerprint, visitorFingerprint),
+        ne(stytch_fingerprints.kilo_user_id, kiloUserId)
+      )
+    )
+    .limit(1);
 
-  const fingerprintsOfOtherUsers = existingFingerprints.filter(
-    fingerprint => fingerprint.kilo_user_id !== kiloUserId
-  );
-
-  if (existingFingerprints.length > 0 && fingerprintsOfOtherUsers.length > 0) {
-    if (process.env.NODE_ENV !== 'test')
-      console.log('SECURITY: fingerprint found for other users:', {
-        otherUserMatchCount: fingerprintsOfOtherUsers.length,
-      });
+  if (otherUserMatches.length > 0) {
+    if (process.env.NODE_ENV !== 'test') console.log('SECURITY: fingerprint found for other users');
     return true;
   }
 

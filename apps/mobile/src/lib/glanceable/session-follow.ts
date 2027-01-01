@@ -12,6 +12,7 @@ import type * as AndroidFollowStorage from '@/glanceable-android/session-follow-
 import type * as IosFollow from '@/glanceable-ios/session-follow';
 
 import { isGlanceableFixtureHeld } from './fixture-hold';
+import { type FollowScope } from './scope';
 
 /**
  * The per-session follow lifecycle, per platform
@@ -56,7 +57,7 @@ function iosFollow(): typeof IosFollow {
   return require('@/glanceable-ios/session-follow') as typeof IosFollow;
 }
 
-export type SessionFollowContext = IosFollow.SessionFollowContext;
+export type SessionFollowContext = FollowScope;
 export type FollowResult = IosFollow.FollowResult;
 /** The one shared row shape both platforms follow: the notifications package's. */
 export type SessionCardRow = SessionLiveActivityRow;

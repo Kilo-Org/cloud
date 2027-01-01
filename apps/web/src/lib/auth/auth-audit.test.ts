@@ -9,6 +9,7 @@ import {
 } from '@kilocode/db/user-soft-delete-reasons';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import * as drizzle from '@kilocode/web-shared/lib/drizzle';
+import { withWebAuthorityWriter } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import { anonymizeCloudUserData } from '@/lib/user';
 import {
   auditAuthProcedure,
@@ -523,7 +524,7 @@ describe('account deletion serialization', () => {
       await started.promise;
       // The account is deleted and its audit rows anonymized before the
       // deferred insert runs.
-      await realTransaction(tx => anonymizeCloudUserData(tx, user.id));
+      await withWebAuthorityWriter(tx => anonymizeCloudUserData(tx, user.id));
       released.resolve();
       await recorded;
     } finally {

@@ -157,6 +157,89 @@ describe('getStripeInvoiceChargeId', () => {
 
     expect(await getStripeInvoiceChargeId(stripe, makeInvoice())).toBeNull();
   });
+
+  test.each([
+    { label: 'empty', data: [] },
+    {
+      label: 'unpaid-only',
+      data: [{ status: 'open', payment: { type: 'charge', charge: 'ch_open' } }],
+    },
+    {
+      label: 'unsettled',
+      data: [
+        paidPayment({
+          type: 'payment_intent',
+          payment_intent: { id: 'pi_123', latest_charge: null },
+        }),
+      ],
+    },
+  ])('falls back to invoicePayments.list when an embedded snapshot is $label', async ({ data }) => {
+    const { stripe, list } = makeStripe({
+      invoicePayments: {
+        data: [paidPayment({ type: 'charge', charge: 'ch_listed' })],
+        has_more: false,
+      },
+    });
+    const invoice = makeInvoice({ data: data as Stripe.InvoicePayment[], has_more: false });
+
+    const chargeId = await getStripeInvoiceChargeId(stripe, invoice);
+
+    expect(chargeId).toBe('ch_listed');
+    expect(list).toHaveBeenCalledTimes(1);
+  });
+
+  test('returns null without falling back when the embedded snapshot has multiple paid payments', async () => {
+    const { stripe, list } = makeStripe({
+      invoicePayments: {
+        data: [paidPayment({ type: 'charge', charge: 'ch_listed' })],
+        has_more: false,
+      },
+    });
+    const invoice = makeInvoice({
+      data: [
+        paidPayment({ type: 'charge', charge: 'ch_1' }),
+        paidPayment({ type: 'charge', charge: 'ch_2' }),
+      ],
+      has_more: false,
+    });
+
+    expect(await getStripeInvoiceChargeId(stripe, invoice)).toBeNull();
+    expect(list).not.toHaveBeenCalled();
+  });
+
+  test('returns null from a listed page with multiple paid payments or no settled charge', async () => {
+    const { stripe: multiStripe } = makeStripe({
+      invoicePayments: {
+        data: [
+          paidPayment({ type: 'charge', charge: 'ch_1' }),
+          paidPayment({ type: 'charge', charge: 'ch_2' }),
+        ],
+        has_more: false,
+      },
+    });
+    expect(await getStripeInvoiceChargeId(multiStripe, makeInvoice())).toBeNull();
+
+    const { stripe: paginatedStripe } = makeStripe({
+      invoicePayments: {
+        data: [paidPayment({ type: 'charge', charge: 'ch_1' })],
+        has_more: true,
+      },
+    });
+    expect(await getStripeInvoiceChargeId(paginatedStripe, makeInvoice())).toBeNull();
+
+    const { stripe: unsettledStripe } = makeStripe({
+      invoicePayments: {
+        data: [
+          paidPayment({
+            type: 'payment_intent',
+            payment_intent: { id: 'pi_123', latest_charge: null },
+          }),
+        ],
+        has_more: false,
+      },
+    });
+    expect(await getStripeInvoiceChargeId(unsettledStripe, makeInvoice())).toBeNull();
+  });
 });
 
 describe('getStripeChargeInvoice', () => {

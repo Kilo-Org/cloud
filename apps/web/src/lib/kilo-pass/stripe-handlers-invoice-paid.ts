@@ -18,6 +18,7 @@ import { and, asc, desc, eq, gt, gte, isNotNull, isNull, lt, or, sql } from 'dri
 
 import { KILO_PASS_TIER_CONFIG } from '@kilocode/web-shared/lib/kilo-pass/constants';
 import { blockUser } from '@/lib/user/block';
+import { invalidateAccountDeduplicationCache } from '@/lib/admin/account-deduplication';
 import { evictBotInferenceTokens } from '@/lib/bot/inference-token-cache';
 import { invalidateOpenAiChatGptConnectorCache } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/connector-cache';
 import { scheduleDeviceSessionRealtimeClose } from '@/lib/auth/device-session-realtime';
@@ -1417,6 +1418,7 @@ export async function handleKiloPassInvoicePaid(params: {
   }
 
   if (duplicateCardEnforcement) {
+    invalidateAccountDeduplicationCache();
     invalidateOpenAiChatGptConnectorCache(duplicateCardEnforcement.kiloUserId);
     evictBotInferenceTokens({ subject: duplicateCardEnforcement.kiloUserId });
     await scheduleDeviceSessionRealtimeClose({ kiloUserId: duplicateCardEnforcement.kiloUserId });

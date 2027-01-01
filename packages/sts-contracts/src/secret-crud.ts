@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { RetryAfterSchema } from './bundle';
+import { RetryAfterSchema, SecretNameSchema } from './bundle';
 import {
   APPROVER_STEP_UP_MAX_AGE_SECONDS,
   SECRET_CRUD_APPROVAL_ACTIONS,
@@ -10,15 +10,24 @@ import {
   SECRET_CRUD_VALUE_SHA256_PATTERN,
   STS_SECRET_CRUD,
   STS_SECRET_CRUD_APPROVE,
+  WORKLOAD_NAME_PATTERN,
 } from './service-names';
 
 export {
   APPROVER_STEP_UP_MAX_AGE_SECONDS,
+  SECRET_CRUD_DECISIONS,
   SECRET_CRUD_EXECUTE_WRITE_ACTION,
   SECRET_CRUD_VALUE_SHA256_PATTERN,
   STS_SECRET_CRUD,
   STS_SECRET_CRUD_APPROVE,
 };
+
+/** Fragment keys of the UTS→Web secret-CRUD confirmation return. */
+export const SECRET_CRUD_CONFIRM_RETURN_PARAMS = {
+  confirmCode: 'confirm_code',
+  requestId: 'request_id',
+  decision: 'decision',
+} as const;
 
 /**
  * Self-serve secret CRUD (Step 14 / IMP-18). Split custody:
@@ -86,6 +95,49 @@ export const SECRET_CRUD_PATHS = [
 ] as const;
 export type SecretCrudPath = (typeof SECRET_CRUD_PATHS)[number];
 
+/**
+ * Shared timeout budgets for the secret-CRUD routes. Callers' allowances strictly exceed the
+ * matching STS route deadlines so a mutation can finish settling before the caller aborts.
+ */
+export const SECRET_CRUD_ROUTE_TIMEOUT_MS = {
+  default: 20_000,
+  executeWrite: 25_000,
+  executeDelete: 35_000,
+  listMetadataDeadline: 15_000,
+  executeWritePreMutation: 13_000,
+  executeDeletePreMutation: 23_000,
+} as const;
+
+/**
+ * STS stops waiting for one approval-ledger Durable Object RPC after this long; a wedged cached
+ * stub rejects instead of hanging the Worker or stretching a delete gate past its budget.
+ */
+export const SECRET_CRUD_LEDGER_DEADLINE_MS = 5_000;
+
+/** Bounded increasing backoff around settlement readback retries. */
+export const SECRET_CRUD_SETTLE_RETRY_DELAYS_MS = [100, 250] as const;
+
+/**
+ * Reserved tail of each mutating route's budget for settling an applied mutation. Covers one
+ * full ledger RPC timeout plus the bounded backoff and a retry/readback RPC, so an ambiguous
+ * commit can still be resolved inside the route budget. Pre-mutation work and the Infisical
+ * call are bounded by the route deadline minus this window.
+ */
+export const SECRET_CRUD_SETTLEMENT_RESERVE_MS =
+  SECRET_CRUD_LEDGER_DEADLINE_MS * 2 + SECRET_CRUD_SETTLE_RETRY_DELAYS_MS[1];
+
+/**
+ * Whole-route STS deadlines derived from the pre-mutation budgets plus the settlement reserve.
+ * Each stays strictly below the caller's matching allowance in `SECRET_CRUD_ROUTE_TIMEOUT_MS`.
+ */
+export const SECRET_CRUD_ROUTE_DEADLINE_MS = {
+  executeWrite:
+    SECRET_CRUD_ROUTE_TIMEOUT_MS.executeWritePreMutation + SECRET_CRUD_SETTLEMENT_RESERVE_MS,
+  executeDelete:
+    SECRET_CRUD_ROUTE_TIMEOUT_MS.executeDeletePreMutation + SECRET_CRUD_SETTLEMENT_RESERVE_MS,
+  listMetadata: SECRET_CRUD_ROUTE_TIMEOUT_MS.listMetadataDeadline,
+} as const;
+
 /** Carries the largest secret value (32 KiB UTF-8) at JSON's worst 6x escape expansion, plus fields. */
 export const SECRET_CRUD_MAX_BODY_BYTES = 256 * 1024;
 export const SECRET_VALUE_MAX_BYTES = 32 * 1024;
@@ -126,12 +178,16 @@ export type SecretChangeReasonCode = z.infer<typeof SecretChangeReasonCodeSchema
 export const TicketRefSchema = z.string().regex(/^[A-Z0-9#/_-]{2,40}$/);
 
 /** Secret key names are SCREAMING_SNAKE_CASE env names. */
-export const SecretKeySchema = z.string().regex(/^[A-Z][A-Z0-9_]{0,127}$/);
+export const SecretKeySchema = SecretNameSchema;
+
+export const SHARED_SECRET_FOLDER_PATH = '/shared';
+
+const SECRET_FOLDER_PATTERN = new RegExp(
+  `^\\/(${SHARED_SECRET_FOLDER_PATH.slice(1)}|(workloads|ci)\\/${WORKLOAD_NAME_PATTERN.source.slice(1, -1)})$`
+);
 
 /** Canonical Infisical folders: `/workloads/<w>`, `/shared`, `/ci/<w>`. */
-export const SecretFolderSchema = z
-  .string()
-  .regex(/^\/(shared|(workloads|ci)\/[a-z0-9][a-z0-9-]{0,62})$/);
+export const SecretFolderSchema = z.string().regex(SECRET_FOLDER_PATTERN);
 
 export const MINTING_FOLDER_PATH = '/ci/minting';
 

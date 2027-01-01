@@ -55,6 +55,20 @@ describe('agentSecretEncryptionForWrite with KMS_GCP bound', () => {
 });
 
 describe('agentSecretEncryptionForWrite without KMS_GCP', () => {
+  it('refuses to seal with a leftover production RSA key', async () => {
+    const readKey = vi.fn(() => 'unused');
+    const env = {
+      ENVIRONMENT: 'production',
+      get AGENT_ENV_VARS_PRIVATE_KEY() {
+        return readKey();
+      },
+    };
+    await expect(agentSecretEncryptionForWrite(env, true)).rejects.toMatchObject({
+      status: 503,
+      code: 'encryption_unavailable',
+    });
+    expect(readKey).not.toHaveBeenCalled();
+  });
   it('derives the base64 SPKI public key from the worker private key', async () => {
     const { publicKey, privateKey } = generateKeyPairSync('rsa', {
       modulusLength: 2048,

@@ -1,10 +1,24 @@
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
+import { Client, type QueryConfig } from 'pg';
 import type { TemplateAdminClient } from './template-db';
 import {
   cloneWorkerDatabase,
+  ensureTemplateDatabase,
   isLoopbackPostgresUrl,
+  migrateLocalDatabase,
   templateDbNameFor,
   tuneEphemeralCiPostgres,
 } from './template-db';
+
+jest.mock('drizzle-orm/node-postgres/migrator', () => ({ migrate: jest.fn() }));
+
+// eslint-disable-next-line @typescript-eslint/no-require-imports -- CJS helper shared with timing-sequencer.cjs
+const { isDbTestFile, usesOwnPostgres } = require('./db-test-detection.cjs') as {
+  isDbTestFile: (testPath: string | undefined) => boolean;
+  usesOwnPostgres: (testPath: string | undefined) => boolean;
+};
 
 function createAdminClient(createImpl: (sql: string) => Promise<unknown>) {
   const query = jest.fn((sql: string) => {
@@ -22,6 +36,37 @@ describe('templateDbNameFor', () => {
   it('appends the template suffix to the target database name', () => {
     expect(templateDbNameFor('postgres')).toBe('postgres-template');
     expect(templateDbNameFor('kilo-test')).toBe('kilo-test-template');
+  });
+});
+
+describe('migrateLocalDatabase', () => {
+  it('creates current partitions beyond the migration snapshots', async () => {
+    const client = new Client();
+    const statements: string[] = [];
+    client.query = jest.fn().mockImplementation(async (query: string | QueryConfig) => {
+      statements.push(typeof query === 'string' ? query : query.text);
+      return { rows: [] };
+    });
+    jest.useFakeTimers({ now: new Date('2027-01-15T12:00:00Z') });
+    try {
+      await migrateLocalDatabase(client);
+    } finally {
+      jest.useRealTimers();
+    }
+
+    const sql = statements.join('\n');
+    for (const name of [
+      'exa_usage_log_2027_01',
+      'compute_usage_charge_2027_01',
+      'enkrypt_usage_v2_2027_01',
+      'manual_request_labels_2027_01',
+      'manual_request_label_attempts_2027_01',
+      'usage_hourly_2027_01',
+      'usage_daily_2027_01',
+      'webhook_events_v2_2027_01_15',
+    ]) {
+      expect(sql).toContain(`"${name}" PARTITION OF`);
+    }
   });
 });
 
@@ -71,7 +116,9 @@ describe('cloneWorkerDatabase', () => {
         dbName: 'postgres-3',
         templateName: 'postgres-template',
       })
-    ).rejects.toThrow(/Template database "postgres-template" does not exist; globalSetup/);
+    ).rejects.toThrow(
+      /Template database "postgres-template" does not exist; ensureTemplateDatabase/
+    );
     expect(createImpl).toHaveBeenCalledTimes(1);
   });
 
@@ -153,5 +200,122 @@ describe('tuneEphemeralCiPostgres', () => {
       })
     ).toBe(false);
     expect(query).not.toHaveBeenCalled();
+  });
+});
+
+describe('ensureTemplateDatabase and isDbTestFile', () => {
+  it('returns immediately without connecting when the ready flag already exists', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'kilo-template-flag-test-'));
+    try {
+      writeFileSync(join(dir, 'jest-template-db-ready.flag'), 'ready');
+      await expect(
+        ensureTemplateDatabase('postgresql://postgres:postgres@127.0.0.1:54399/unreachable', dir)
+      ).resolves.toBeUndefined();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('classifies pure vs DB-backed test files accurately', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'kilo-db-detect-test-'));
+    try {
+      const pureFile = join(dir, 'pure.test.ts');
+      const typeOnlyDrizzleFile = join(dir, 'type-only-drizzle.test.ts');
+      const stringPragmaFile = join(dir, 'string-pragma.test.ts');
+      const mockedDrizzleFile = join(dir, 'mocked.test.ts');
+      const partialMockDrizzleFile = join(dir, 'partial-mock.test.ts');
+      const directDrizzleFile = join(dir, 'direct.test.ts');
+      const pragmaFile = join(dir, 'indirect.test.ts');
+      const ownPostgresFile = join(dir, 'own-postgres.test.ts');
+      const bothPragmaAndDrizzleFile = join(dir, 'both.test.ts');
+
+      writeFileSync(pureFile, "import { sum } from './math';\nexpect(sum(1, 2)).toBe(3);\n");
+      writeFileSync(
+        typeOnlyDrizzleFile,
+        "import type { DrizzleDb } from '@kilocode/web-shared/lib/drizzle';\nexport type X = DrizzleDb;\n"
+      );
+      writeFileSync(stringPragmaFile, "const hint = 'add // @jest-needs-db';\nexport { hint };\n");
+      writeFileSync(
+        mockedDrizzleFile,
+        "jest.mock('@kilocode/web-shared/lib/drizzle', () => ({ db: {} }));\nimport { db } from '@kilocode/web-shared/lib/drizzle';\n"
+      );
+      writeFileSync(
+        partialMockDrizzleFile,
+        "jest.mock('@kilocode/web-shared/lib/drizzle', () => ({ ...jest.requireActual('@kilocode/web-shared/lib/drizzle') }));\nimport { db } from '@kilocode/web-shared/lib/drizzle';\n"
+      );
+      writeFileSync(directDrizzleFile, "import { db } from '@kilocode/web-shared/lib/drizzle';\n");
+      writeFileSync(pragmaFile, '// @jest-needs-db\nexport const x = 1;\n');
+      writeFileSync(ownPostgresFile, '// @jest-own-postgres\nexport const x = 1;\n');
+      writeFileSync(
+        bothPragmaAndDrizzleFile,
+        "// @jest-own-postgres\nimport { db } from '@kilocode/web-shared/lib/drizzle';\nexport { db };\n"
+      );
+
+      expect(isDbTestFile(__filename)).toBe(false);
+      expect(isDbTestFile(pureFile)).toBe(false);
+      expect(isDbTestFile(typeOnlyDrizzleFile)).toBe(false);
+      expect(isDbTestFile(stringPragmaFile)).toBe(false);
+      expect(isDbTestFile(mockedDrizzleFile)).toBe(false);
+      expect(isDbTestFile(partialMockDrizzleFile)).toBe(true);
+      expect(isDbTestFile(directDrizzleFile)).toBe(true);
+      expect(isDbTestFile(pragmaFile)).toBe(true);
+      expect(isDbTestFile('/repo/apps/web/src/routers/x.integration.test.ts')).toBe(true);
+      expect(isDbTestFile(ownPostgresFile)).toBe(false);
+      expect(usesOwnPostgres(ownPostgresFile)).toBe(true);
+      expect(usesOwnPostgres(pureFile)).toBe(false);
+      expect(usesOwnPostgres(pragmaFile)).toBe(false);
+      expect(isDbTestFile(bothPragmaAndDrizzleFile)).toBe(true);
+      expect(usesOwnPostgres(bothPragmaAndDrizzleFile)).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('classifies real KFactory suites by PostgreSQL ownership', () => {
+    const kfactoryDir = join(__dirname, '../../lib/kfactory');
+    const workerDbFiles = [
+      'handoffs.e2e.test.ts',
+      'local-planning-routes.test.ts',
+      'messages-routes.test.ts',
+      'storage.test.ts',
+      'workspace-routes.test.ts',
+      'm0-smoke/m0-smoke.integration.test.ts',
+    ];
+    for (const file of workerDbFiles) {
+      const testPath = join(kfactoryDir, file);
+      expect(existsSync(testPath)).toBe(true);
+      expect(isDbTestFile(testPath)).toBe(true);
+      expect(usesOwnPostgres(testPath)).toBe(false);
+    }
+
+    const ownPostgresFiles = [
+      'configurations.test.ts',
+      'content.test.ts',
+      'documents.test.ts',
+      'handoffs.test.ts',
+      'messages.test.ts',
+      'tasks.test.ts',
+      'transitions.test.ts',
+    ];
+    for (const file of ownPostgresFiles) {
+      const testPath = join(kfactoryDir, file);
+      expect(existsSync(testPath)).toBe(true);
+      expect(isDbTestFile(testPath)).toBe(false);
+      expect(usesOwnPostgres(testPath)).toBe(true);
+    }
+
+    const pureFiles = [
+      'workflows.test.ts',
+      'tasks.preview.test.ts',
+      'runtime.test.ts',
+      'm0-smoke/m0-smoke.unit.test.ts',
+      'm0-smoke/local/local-targets.test.ts',
+    ];
+    for (const file of pureFiles) {
+      const testPath = join(kfactoryDir, file);
+      expect(existsSync(testPath)).toBe(true);
+      expect(isDbTestFile(testPath)).toBe(false);
+      expect(usesOwnPostgres(testPath)).toBe(false);
+    }
   });
 });

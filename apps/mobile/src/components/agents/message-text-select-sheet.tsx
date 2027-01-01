@@ -1,4 +1,5 @@
-import { ScrollView, View } from 'react-native';
+import { type Ref } from 'react';
+import { ScrollView, type TextInstance, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTranslation } from 'react-i18next';
 
@@ -10,6 +11,7 @@ import { cn } from '@/lib/utils';
 type MessageTextSelectSheetProps = {
   text: string;
   onClose: () => void;
+  titleRef?: Ref<TextInstance>;
 };
 
 /**
@@ -17,7 +19,11 @@ type MessageTextSelectSheetProps = {
  * renders this inside the single details Modal when `selectVisible` is true.
  * An empty string never renders `SelectableText`.
  */
-export function MessageTextSelectSheet({ text, onClose }: Readonly<MessageTextSelectSheetProps>) {
+export function MessageTextSelectSheet({
+  text,
+  onClose,
+  titleRef,
+}: Readonly<MessageTextSelectSheetProps>) {
   const insets = useSafeAreaInsets();
   const { t } = useTranslation();
 
@@ -28,6 +34,7 @@ export function MessageTextSelectSheet({ text, onClose }: Readonly<MessageTextSe
         onDone={onClose}
         doneLabel={t('common.done')}
         topInset="ios-page-sheet"
+        titleRef={titleRef}
       />
 
       {text.length > 0 ? (

@@ -1,4 +1,5 @@
 import { once } from 'node:events';
+import { readFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { Effect } from 'effect';
@@ -18,11 +19,9 @@ import { type RemoteMcpClientDeps, type RemoteMcpServer } from './index.js';
 
 /** A response, whole: a status and, for one that answered, its body. */
 type Answered = readonly [status: number, body?: unknown];
-
 interface Seen {
   readonly authorization: (string | undefined)[];
 }
-
 interface Tools {
   readonly list: readonly unknown[];
   call: (arguments_: Readonly<Record<string, unknown>>) => unknown;
@@ -40,7 +39,6 @@ interface Wire {
     uri?: unknown;
   };
 }
-
 /** One server's state, so the request handler takes one argument and not five. */
 interface Fixture {
   readonly tools: Tools;
@@ -49,7 +47,6 @@ interface Fixture {
   /** How long a `tools/call` is held before it answers. */
   readonly callDelayMs: number;
 }
-
 const opened: Server[] = [];
 
 afterAll(() => {
@@ -280,6 +277,8 @@ const chartApp: Tools = {
       : undefined,
 };
 
+const readText = (url: string | URL): string => readFileSync(url, 'utf8');
+
 export type { Answered, Fixture, Seen, Tools, Wire };
 export {
   answer,
@@ -289,6 +288,7 @@ export {
   deps,
   noTools,
   only,
+  readText,
   readingFile,
   run,
   schema,

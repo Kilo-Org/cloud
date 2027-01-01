@@ -8,11 +8,18 @@ import Animated, { FadeIn, LinearTransition } from 'react-native-reanimated';
 import { openModelPicker } from '@/components/agents/model-selector';
 import { ActionRequiredBanner } from '@/components/code-reviewer/action-required-banner';
 import { BitbucketOverview } from '@/components/code-reviewer/bitbucket-overview';
+import { ComputeAllocationSection } from '@/components/code-reviewer/compute-allocation-section';
+import { GitLabSkippedRepositoriesBanner } from '@/components/code-reviewer/gitlab-skipped-repositories-banner';
+import {
+  CodeReviewComputeNoticeCard,
+  useCodeReviewComputeNotice,
+} from '@/components/code-reviewer/code-review-compute-notice';
 import {
   buildOverviewRows,
   resolveRowOnPress,
 } from '@/components/code-reviewer/platform-overview-rows';
 import { ProviderConnectState } from '@/components/code-reviewer/provider-connect-state';
+import { ReviewerPreferencesSection } from '@/components/code-reviewer/reviewer-preferences-section';
 import { useSinglePushRoute } from '@/lib/hooks/use-single-push-route';
 import { ReviewerErrorScreen } from '@/components/code-reviewer/reviewer-error-screen';
 import { PlatformOverviewSkeleton } from '@/components/code-reviewer/platform-overview-skeleton';
@@ -20,13 +27,15 @@ import { ReviewerHeader } from '@/components/code-reviewer/reviewer-header';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { ConfigureRow } from '@/components/ui/configure-row';
-import { PreferenceRow } from '@/components/ui/preference-row';
 import { RowGroup } from '@/components/ui/row-group';
 import { renderRowTrailing } from '@/components/ui/row-trailing';
 import { Text } from '@/components/ui/text';
-import { Bot, ScrollText } from '@/components/ui/icons';
 import { TabScreenScrollView } from '@/components/tab-screen';
-import { PLATFORM_CAPABILITIES, type ReviewerPlatform } from '@/lib/code-reviewer-config';
+import {
+  isPersonal,
+  PLATFORM_CAPABILITIES,
+  type ReviewerPlatform,
+} from '@/lib/code-reviewer-config';
 import { canConnectProvider } from '@/lib/code-reviewer-status';
 import { STATE_ACTION_CLASS } from '@/lib/a11y/tap-target';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
@@ -36,7 +45,9 @@ import { selectReducedMotionEntrance, useMotionPolicy } from '@/lib/a11y/motion'
 import { useQueryBodyState } from '@/lib/hooks/use-query-body-state';
 import {
   classifyProviderState,
+  reviewerOrganizationId,
   useGitHubStatus,
+  useGitLabSkippedRepositories,
   useGitLabStatus,
   useGitLabWebhookWarning,
   useReviewConfig,
@@ -66,6 +77,7 @@ export function PlatformOverviewScreen({
   const permission = useReviewerPermission(scope);
   const canEdit = permission.status === 'ready' && permission.canEdit;
   const { hasWebhookSyncWarning } = useGitLabWebhookWarning(scope, platform);
+  const { skippedRepositories } = useGitLabSkippedRepositories(scope, platform);
   const { models, isLoading: modelsLoading } = useReviewerModels(scope);
   const councilEntryAvailable = useCouncilEntryAvailable(scope);
   const { reducedMotion } = useMotionPolicy();
@@ -73,6 +85,28 @@ export function PlatformOverviewScreen({
   // error with retry, or a loading state. Bitbucket renders its own overview,
   // which owns its restart, so this screen must not run a second one.
   const configBody = useQueryBodyState(config, { restartable: platform !== 'bitbucket' });
+  const status = platform === 'gitlab' ? gitlabStatus : githubStatus;
+  const providerState = classifyProviderState({
+    isLoading: status.isLoading,
+    isError: status.isError,
+    isFetching: status.isFetching,
+    connected: status.data?.connected,
+    hasData: status.data !== undefined,
+    refetch: () => void status.refetch(),
+    error: status.error,
+  });
+  const noticeEnabled =
+    platform !== 'bitbucket' &&
+    permission.status !== 'error' &&
+    providerState.status === 'connected' &&
+    configBody.body.status === 'ready' &&
+    config.data != null;
+  const computeNotice = useCodeReviewComputeNotice({
+    organizationId: reviewerOrganizationId(scope),
+    repositoryType: platform,
+    allocation: config.data?.sandboxAllocation ?? null,
+    enabled: noticeEnabled,
+  });
 
   if (permission.status === 'error') {
     return (
@@ -98,17 +132,6 @@ export function PlatformOverviewScreen({
       />
     );
   }
-
-  const status = platform === 'gitlab' ? gitlabStatus : githubStatus;
-  const providerState = classifyProviderState({
-    isLoading: status.isLoading,
-    isError: status.isError,
-    isFetching: status.isFetching,
-    connected: status.data?.connected,
-    hasData: status.data !== undefined,
-    refetch: () => void status.refetch(),
-    error: status.error,
-  });
 
   if (providerState.status === 'error') {
     return (
@@ -236,13 +259,19 @@ export function PlatformOverviewScreen({
           {/* Every read state paints something: while connectivity is unsettled a
              paused read keeps the skeleton, and a pending read that nothing is
              fetching also keeps it until its restart runs. */}
-          {(isLoading || configBody.body.status === 'loading') && <PlatformOverviewSkeleton />}
+          {(isLoading || configBody.body.status === 'loading' || computeNotice.isLoading) && (
+            <PlatformOverviewSkeleton />
+          )}
 
-          {!isLoading && data != null && rows != null && (
+          {!isLoading && !computeNotice.isLoading && data != null && rows != null && (
             <Animated.View
               entering={selectReducedMotionEntrance(reducedMotion, FadeIn.duration(200))}
               className="gap-6"
             >
+              {platform === 'gitlab' && skippedRepositories.length > 0 && (
+                <GitLabSkippedRepositoriesBanner repositories={skippedRepositories} />
+              )}
+
               {platform === 'gitlab' && hasWebhookSyncWarning && (
                 <View className="flex-row items-center justify-between rounded-xl bg-warn-tile-bg p-4">
                   <View className="flex-1 pe-3">
@@ -279,6 +308,15 @@ export function PlatformOverviewScreen({
                   canEdit={canEdit}
                   onRefreshConfig={() => void config.refetch()}
                   onOpenModelPicker={openReviewerModelPicker}
+                />
+              )}
+
+              {computeNotice.state !== null && (
+                <CodeReviewComputeNoticeCard
+                  state={computeNotice.state}
+                  onRetry={() => {
+                    computeNotice.onRetry();
+                  }}
                 />
               )}
 
@@ -336,43 +374,31 @@ export function PlatformOverviewScreen({
                 ))}
               </RowGroup>
 
-              {/* Every platform that reaches this body offers the review-md
-                  setting; the bot-detection row exists on GitHub only, whose
-                  webhooks carry the user type GitLab's do not. */}
-              <View className="gap-3">
-                <RowGroup leadingTile>
-                  <PreferenceRow
-                    icon={ScrollText}
-                    title={t('codeReviewer.followReviewMd')}
-                    subtitle={t('codeReviewer.followReviewMdSubtitle')}
-                    value={!data.disableReviewMd}
-                    disabled={!canEdit || save.isPending}
-                    onValueChange={value => {
-                      save.mutate({ disableReviewMd: !value });
-                    }}
-                  />
-                  {capabilities.skipBotPullRequests && (
-                    <PreferenceRow
-                      icon={Bot}
-                      title={t('codeReviewer.skipBotPullRequests.title')}
-                      value={data.skipBotPullRequests}
-                      disabled={!canEdit || save.isPending}
-                      onValueChange={value => {
-                        save.mutate({ skipBotPullRequests: value });
-                      }}
-                    />
-                  )}
-                </RowGroup>
-                {/* The explanation is the caption the card answers to, so the
-                    bot row keeps its two-line subtitle budget whatever the
-                    width, as Voice input does in Preferences. */}
-                {capabilities.skipBotPullRequests && (
-                  <Text variant="caption">{t('codeReviewer.skipBotPullRequests.subtitle')}</Text>
-                )}
-              </View>
+              <ReviewerPreferencesSection
+                platform={platform}
+                data={data}
+                canEdit={canEdit}
+                isSaving={save.isPending}
+                onSave={patch => {
+                  save.mutate(patch);
+                }}
+              />
+
+              {!isPersonal(scope) && (
+                <ComputeAllocationSection
+                  scope={scope}
+                  repositoryType={platform}
+                  savedAllocation={data.sandboxAllocation}
+                  canEdit={canEdit}
+                  isSaving={save.isPending}
+                  onSelect={allocation => {
+                    save.mutate({ sandboxAllocation: allocation });
+                  }}
+                />
+              )}
 
               {!canEdit && (
-                <Text className="text-center text-xs text-muted-foreground">
+                <Text className="text-xs text-muted-foreground">
                   {t('securityAgent.sla.permissionNote')}
                 </Text>
               )}

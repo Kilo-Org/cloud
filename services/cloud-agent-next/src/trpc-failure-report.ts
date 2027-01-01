@@ -15,7 +15,7 @@ function isClientRefusal(error: unknown): error is TRPCError {
  * Reports one failed tRPC call. A client refusal is logged once at warn with
  * its code and no stack, and is not sent to Sentry. Every other failure keeps
  * the base behaviour: `captureCloudAgentException` decides Sentry capture, and
- * the record stays at error with its stack.
+ * the record stays at error with its stack and bounded failure attributes.
  */
 export function reportTrpcFailure(
   error: Error,
@@ -30,13 +30,26 @@ export function reportTrpcFailure(
   }
 
   const access = ctx?.validatedSessionAccess;
+  const scope = access && {
+    sessionId: access.cloudAgentSessionId,
+    orgId: access.organizationId ?? '(personal)',
+  };
   captureCloudAgentException(error, {
     operation: path ?? 'trpc',
     userId: ctx?.userId,
-    ...(access && {
-      sessionId: access.cloudAgentSessionId,
-      orgId: access.organizationId ?? '(personal)',
-    }),
+    ...scope,
   });
-  logger.withFields({ error: error.message, stack: error.stack }).error('tRPC error');
+
+  const errorCode = error instanceof TRPCError ? error.code : 'INTERNAL_SERVER_ERROR';
+  const statusCode = error instanceof TRPCError ? getHTTPStatusCodeFromError(error) : 500;
+  logger
+    .withFields({
+      error: error.message,
+      stack: error.stack,
+      errorCode,
+      statusCode,
+      ...(ctx?.userId === undefined ? {} : { userId: ctx.userId }),
+      ...scope,
+    })
+    .error('tRPC error');
 }

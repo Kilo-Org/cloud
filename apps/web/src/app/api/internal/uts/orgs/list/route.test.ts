@@ -1134,3 +1134,86 @@ describe('explicit sign-in admission on negotiating sign-in checks', () => {
     expect(await response.json()).toEqual({ error: 'payload_too_large' });
   });
 });
+
+describe('telemetry', () => {
+  it('logs a safe structured error when the membership read fails for legacy and explicit sign-in', async () => {
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const userId = await seedUser();
+      const organizationId = await seedOrganization({ name: 'Telemetry Failure' });
+      mockEffectiveMemberships.mockRejectedValue(
+        Object.assign(new Error(`database unavailable for ${userId} in ${organizationId}`), {
+          code: '57P01',
+          status: 503,
+        })
+      );
+
+      const explicit = await call(
+        { appUserId: userId, appOrganizationId: organizationId },
+        { 'x-uts-orgs-purpose': 'signin', 'x-uts-signin-admission': 'explicit-v1' }
+      );
+      expect(explicit.status).toBe(503);
+      expect(explicit.headers.get('cache-control')).toBe('no-store');
+      expect(await explicit.json()).toEqual({
+        outcome: 'retry',
+        signInAdmission: 'unavailable',
+      });
+
+      const legacy = await call(
+        { appUserId: userId, appOrganizationId: organizationId },
+        { 'x-uts-orgs-purpose': 'signin' }
+      );
+      expect(legacy.status).toBe(503);
+      expect(legacy.headers.get('cache-control')).toBe('no-store');
+      expect(await legacy.json()).toEqual({ outcome: 'retry' });
+
+      expect(errorSpy).toHaveBeenCalledTimes(2);
+      for (const [line] of errorSpy.mock.calls) {
+        const logged = JSON.parse(String(line));
+        expect(logged).toEqual({
+          event: 'uts.orgs_list.error',
+          error: { name: 'Error', status: 503, code: '57P01' },
+        });
+        const serialized = JSON.stringify(logged);
+        expect(serialized).not.toContain(userId);
+        expect(serialized).not.toContain(organizationId);
+        expect(serialized).not.toContain('database unavailable');
+      }
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  it('logs a safe structured error when resolving SSO policies fails', async () => {
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const userId = await seedUser();
+      const organizationId = await seedOrganization({ name: 'SSO Telemetry Failure' });
+      await seedMembership(organizationId, userId, 'member');
+      mockSsoPolicies.mockRejectedValue(
+        Object.assign(new Error(`sso policy failure for ${organizationId}`), {
+          code: 'policy unavailable with spaces',
+          cause: { code: 'E_SSO_POLICY' },
+        })
+      );
+
+      const response = await call({ appUserId: userId, appOrganizationId: organizationId });
+      expect(response.status).toBe(503);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      expect(await response.json()).toEqual({ outcome: 'retry' });
+
+      expect(errorSpy).toHaveBeenCalledTimes(1);
+      const logged = JSON.parse(String(errorSpy.mock.calls[0]![0]));
+      expect(logged).toEqual({
+        event: 'uts.orgs_list.error',
+        error: { name: 'Error', code: 'E_SSO_POLICY' },
+      });
+      const serialized = JSON.stringify(logged);
+      expect(serialized).not.toContain(userId);
+      expect(serialized).not.toContain(organizationId);
+      expect(serialized).not.toContain('sso policy failure');
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+});

@@ -25,6 +25,7 @@ const enrichmentRows = [
     organization_is_accessible: true,
   },
 ].map(row => ({
+  cloud_agent_session_id: null as string | null,
   created_on_platform: null,
   created_at: '2026-09-22T09:00:00.000Z',
   updated_at: '2026-09-22T09:30:00.000Z',
@@ -63,7 +64,7 @@ const chain = {
   leftJoinLateral: jest.fn((): unknown => chain),
   where,
 };
-const selectMock = jest.fn((): unknown => chain);
+const selectMock = jest.fn((_selection: unknown): unknown => chain);
 const dbMock = { select: selectMock };
 
 jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
@@ -265,4 +266,33 @@ describe('listActiveSessions heartbeat enrichment', () => {
       });
     }
   );
+
+  it('projects cloud_agent_session_id and maps only non-null values', async () => {
+    where.mockResolvedValueOnce(
+      enrichmentRows.map(row => ({
+        ...row,
+        cloud_agent_session_id: row.session_id === 'personal' ? 'workspace-1' : null,
+      }))
+    );
+
+    const result = await listActiveSessions({
+      userId: 'user-1',
+      organizationId: undefined,
+      includeCloudAgentSessions: false,
+    });
+
+    const selectedFields = (selectMock.mock.calls[0]?.[0] ?? {}) as Record<
+      string,
+      { name?: string }
+    >;
+    expect(
+      Object.values(selectedFields).some(column => column.name === 'cloud_agent_session_id')
+    ).toBe(true);
+    expect(result.sessions.find(session => session.id === 'personal')?.cloudAgentSessionId).toBe(
+      'workspace-1'
+    );
+    expect(result.sessions.find(session => session.id === 'active-org')).not.toHaveProperty(
+      'cloudAgentSessionId'
+    );
+  });
 });

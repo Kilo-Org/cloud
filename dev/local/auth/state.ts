@@ -282,6 +282,7 @@ export function resolveLocalGitHubAppIdentityVars(
 }
 
 function readLocalAppEnvFiles(): Record<string, string> {
+  if (process.env.KILO_DEV_ISOLATED_INSTANCE) return {};
   const root = fileURLToPath(new URL('../../../', import.meta.url));
   const vars: Record<string, string> = {};
   for (const name of ['.env.local', '.env.development.local']) {
@@ -339,6 +340,8 @@ function localAppSecrets(): Record<string, string | undefined> {
       vars,
       process.env
     ),
+    // Local security-auto-analysis reads its legacy callback HMAC over STS and must match Web.
+    CALLBACK_TOKEN_SECRET: resolveSharedSecret('CALLBACK_TOKEN_SECRET', vars, process.env),
     OPENROUTER_API_KEY:
       openRouterKey === 'sk-or-v1-your-openrouter-key' ? undefined : openRouterKey,
     AI_GATEWAY_PROVIDER_API_KEY:

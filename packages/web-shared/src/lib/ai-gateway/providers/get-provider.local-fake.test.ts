@@ -1,3 +1,4 @@
+// @jest-needs-db
 import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
 import {
   getProvider,
@@ -790,6 +791,7 @@ describe('getProvider gateway BYOK routing', () => {
       userByok: null,
       isFree: false,
       bypassAccessCheck: false,
+      kiloCreditsFallback: true,
     });
   });
 

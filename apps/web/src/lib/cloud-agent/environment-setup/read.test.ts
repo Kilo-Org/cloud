@@ -1,10 +1,25 @@
 import { TRPCError } from '@trpc/server';
-import type { CloudAgentEnvironmentSetupRun, User } from '@kilocode/db/schema';
+import {
+  cloud_agent_environment_setup_runs,
+  cloud_agent_environments,
+  type CloudAgentEnvironmentSetupRun,
+  type User,
+} from '@kilocode/db/schema';
 import type * as Profile from '@kilocode/cloud-agent-profile';
+import { db as mockDb } from '@kilocode/web-shared/lib/drizzle';
 import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 import type * as DiffModule from './diff';
-import { setupRunListResponses, setupRunResponse, setupRunResponses } from './read';
+import {
+  setupRunBySessionWithToken,
+  setupRunCompactToken,
+  setupRunListCompactToken,
+  setupRunListResponses,
+  setupRunResponse,
+  setupRunResponses,
+  setupRunsForEnvironmentWithTokens,
+} from './read';
 
+const mockDbSelect = jest.fn();
 const mockLegacyMint = jest.fn();
 const mockCreateClient = jest.fn();
 const mockLegacyGetSession = jest.fn();
@@ -14,7 +29,9 @@ const mockGetEnvironments = jest.fn();
 const mockGetEnvironmentNames = jest.fn();
 const mockBuildSetupRunDiff = jest.fn();
 
-jest.mock('@kilocode/web-shared/lib/drizzle', () => ({ db: {} }));
+jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
+  db: { select: (selection: Record<string, unknown>) => mockDbSelect(selection) },
+}));
 jest.mock('./diff', () => ({
   ...jest.requireActual<typeof DiffModule>('./diff'),
   buildSetupRunDiff: (...args: unknown[]) => mockBuildSetupRunDiff(...args),
@@ -42,6 +59,51 @@ jest.mock('@kilocode/cloud-agent-profile', () => {
     getEnvironmentNames: (...args: unknown[]) => mockGetEnvironmentNames(...args),
   };
 });
+
+type FakeQueryChain = {
+  from: (table: unknown) => FakeQueryChain;
+  where: () => FakeQueryChain;
+  orderBy: () => FakeQueryChain;
+  limit: () => FakeQueryChain;
+  then: (
+    resolve: (value: unknown[]) => unknown,
+    reject?: (reason: unknown) => unknown
+  ) => Promise<unknown>;
+};
+
+const dbSelectCalls: Array<{ table: 'runs' | 'environments' | 'other'; selection: unknown }> = [];
+let dbSelectResults: { runs?: unknown[]; environments?: unknown[] } = {};
+
+function installFakeDbSelect() {
+  mockDbSelect.mockImplementation((selection: Record<string, unknown>) => {
+    let table: 'runs' | 'environments' | 'other' = 'other';
+    const chain: FakeQueryChain = {
+      from(next) {
+        table =
+          next === cloud_agent_environment_setup_runs
+            ? 'runs'
+            : next === cloud_agent_environments
+              ? 'environments'
+              : 'other';
+        dbSelectCalls.push({ table, selection });
+        return chain;
+      },
+      where: () => chain,
+      orderBy: () => chain,
+      limit: () => chain,
+      then(resolve, reject) {
+        const rows =
+          table === 'runs'
+            ? (dbSelectResults.runs ?? [])
+            : table === 'environments'
+              ? (dbSelectResults.environments ?? [])
+              : [];
+        return Promise.resolve(rows).then(resolve, reject);
+      },
+    };
+    return chain;
+  });
+}
 
 const user = { id: 'synthetic-user' } as User;
 const owner = { type: 'user', id: user.id } as const;
@@ -90,6 +152,31 @@ function runFixture(): CloudAgentEnvironmentSetupRun {
   };
 }
 
+function environmentResponse(id: string, name: string) {
+  return {
+    id,
+    name,
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+    plainVars: [],
+    commands: [],
+    startCommands: [],
+    configurationRevision: 1,
+    sandboxAllocation: null,
+    egressMode: null,
+    egressAllowlist: null,
+    egressRequiredHosts: [],
+    isDraft: true,
+    secretKeys: [],
+    networkSecrets: [],
+    platform: 'github',
+    repoFullName: 'synthetic/repo',
+    gitlabCloneUrl: null,
+    bitbucketWorkspaceUuid: null,
+    bitbucketRepositoryUuid: null,
+  };
+}
+
 function context(): TRPCContext {
   return {
     user,
@@ -104,6 +191,9 @@ const ctx = context();
 
 beforeEach(() => {
   jest.resetAllMocks();
+  dbSelectCalls.length = 0;
+  dbSelectResults = {};
+  installFakeDbSelect();
   mockGetEnvironment.mockResolvedValue(null);
   mockGetEnvironments.mockResolvedValue(new Map());
   mockGetEnvironmentNames.mockResolvedValue(new Map());
@@ -179,7 +269,7 @@ it('batches unique environment ids across runs through getEnvironments', async (
 
   expect(mockGetEnvironments).toHaveBeenCalledTimes(1);
   expect(mockGetEnvironments).toHaveBeenCalledWith(
-    {},
+    mockDb,
     [draftEnvironmentId, secondDraftId, targetId],
     owner
   );
@@ -196,7 +286,7 @@ it('delegates single-run responses with distinct draft and target reads to getEn
   await setupRunResponse(run, owner, undefined, undefined);
 
   expect(mockGetEnvironments).toHaveBeenCalledTimes(1);
-  expect(mockGetEnvironments).toHaveBeenCalledWith({}, [draftEnvironmentId, targetId], owner);
+  expect(mockGetEnvironments).toHaveBeenCalledWith(mockDb, [draftEnvironmentId, targetId], owner);
   expect(mockGetEnvironment).not.toHaveBeenCalled();
 });
 
@@ -308,7 +398,7 @@ it('lists runs with one batched name read and draft-over-target precedence', asy
 
   expect(mockGetEnvironmentNames).toHaveBeenCalledTimes(1);
   expect(mockGetEnvironmentNames).toHaveBeenCalledWith(
-    {},
+    mockDb,
     ['draft-1', 'pub-1', 'draft-missing', 'target-2', 'pub-3', 'draft-empty', 'target-4'],
     owner
   );
@@ -335,4 +425,144 @@ it('propagates errors from batched name reads', async () => {
   await expect(setupRunListResponses([runFixture()], owner)).rejects.toMatchObject({
     code: 'INTERNAL_SERVER_ERROR',
   });
+});
+
+it('reads a session run with its compact token before the environment payload', async () => {
+  let environmentSelectsBeforePayload = -1;
+  mockGetEnvironments.mockImplementation(async () => {
+    environmentSelectsBeforePayload = dbSelectCalls.filter(
+      call => call.table === 'environments'
+    ).length;
+    return new Map([[draftEnvironmentId, environmentResponse(draftEnvironmentId, 'Draft One')]]);
+  });
+  dbSelectResults = {
+    runs: [{ ...runFixture(), runToken: 'run-token' }],
+    environments: [{ id: draftEnvironmentId, token: 'draft-token' }],
+  };
+
+  const response = await setupRunBySessionWithToken(sessionId, owner);
+
+  expect(environmentSelectsBeforePayload).toBe(1);
+
+  expect(response).toMatchObject({
+    id: 'run-1',
+    environmentName: 'Draft One',
+    compactToken: setupRunCompactToken({
+      runId: 'run-1',
+      runToken: 'run-token',
+      draftEnvironmentId,
+      draftEnvironmentToken: 'draft-token',
+      targetEnvironmentId: null,
+      targetEnvironmentToken: null,
+    }),
+  });
+  expect(dbSelectCalls.filter(call => call.table === 'runs')).toHaveLength(1);
+  expect(dbSelectCalls.filter(call => call.table === 'environments')).toHaveLength(1);
+  expect(mockGetEnvironments).toHaveBeenCalledTimes(1);
+  expect(mockGetEnvironments).toHaveBeenCalledWith(mockDb, [draftEnvironmentId], owner);
+});
+
+it('returns null for an absent session run without reading environments', async () => {
+  dbSelectResults = { runs: [] };
+
+  await expect(setupRunBySessionWithToken(sessionId, owner)).resolves.toBeNull();
+
+  expect(dbSelectCalls).toHaveLength(1);
+  expect(dbSelectCalls[0]?.table).toBe('runs');
+  expect(mockGetEnvironments).not.toHaveBeenCalled();
+});
+
+it('lists runs with tokens in one run query and one batched environment name/token query', async () => {
+  const targetId = '55555555-5555-4555-8555-555555555555';
+  mockGetEnvironments.mockResolvedValue(new Map());
+  dbSelectResults = {
+    runs: [
+      { ...runFixture(), runToken: 'run-token-1' },
+      {
+        ...runFixture(),
+        id: 'run-2',
+        draft_environment_id: null,
+        target_environment_id: targetId,
+        published_environment_id: targetId,
+        runToken: 'run-token-2',
+      },
+    ],
+    environments: [
+      { id: draftEnvironmentId, name: 'Draft One', token: 'draft-token' },
+      { id: targetId, name: 'Target Two', token: 'target-token' },
+    ],
+  };
+
+  const responses = await setupRunsForEnvironmentWithTokens(draftEnvironmentId, owner);
+
+  expect(responses).toHaveLength(2);
+  expect(responses[0]).toMatchObject({
+    id: 'run-1',
+    environmentName: 'Draft One',
+    diff: null,
+    agentState: null,
+    compactToken: setupRunCompactToken({
+      runId: 'run-1',
+      runToken: 'run-token-1',
+      draftEnvironmentId,
+      draftEnvironmentToken: 'draft-token',
+      targetEnvironmentId: null,
+      targetEnvironmentToken: null,
+    }),
+  });
+  expect(responses[1]).toMatchObject({
+    id: 'run-2',
+    environmentName: 'Target Two',
+    compactToken: setupRunCompactToken({
+      runId: 'run-2',
+      runToken: 'run-token-2',
+      draftEnvironmentId: null,
+      draftEnvironmentToken: null,
+      targetEnvironmentId: targetId,
+      targetEnvironmentToken: 'target-token',
+    }),
+  });
+  expect(dbSelectCalls.filter(call => call.table === 'runs')).toHaveLength(1);
+  expect(dbSelectCalls.filter(call => call.table === 'environments')).toHaveLength(1);
+  expect(mockGetEnvironments).not.toHaveBeenCalled();
+  expect(mockGetEnvironmentNames).not.toHaveBeenCalled();
+  expect(mockBuildSetupRunDiff).not.toHaveBeenCalled();
+  expect(mockUtsRead).not.toHaveBeenCalled();
+  expect(mockLegacyGetSession).not.toHaveBeenCalled();
+});
+
+it('combines run and environment identity, membership and values into one change token', () => {
+  const base = {
+    runId: 'run-1',
+    runToken: 'run-token',
+    draftEnvironmentId: 'draft-1',
+    draftEnvironmentToken: 'draft-token',
+    targetEnvironmentId: 'target-1',
+    targetEnvironmentToken: 'target-token',
+  } as const;
+  const token = setupRunCompactToken(base);
+
+  expect(token).not.toBe(base.runToken);
+  expect(setupRunCompactToken({ ...base, runToken: 'run-token-2' })).not.toBe(token);
+  expect(setupRunCompactToken({ ...base, draftEnvironmentToken: 'draft-token-2' })).not.toBe(token);
+  expect(setupRunCompactToken({ ...base, targetEnvironmentToken: 'target-token-2' })).not.toBe(
+    token
+  );
+  expect(setupRunCompactToken({ ...base, targetEnvironmentId: 'target-2' })).not.toBe(token);
+  expect(setupRunCompactToken({ ...base, targetEnvironmentId: null })).not.toBe(token);
+  expect(setupRunCompactToken({ ...base, targetEnvironmentToken: null })).not.toBe(token);
+});
+
+it('includes list order and membership in the compact list token', () => {
+  const runs = [
+    { id: 'run-1', token: 'token-1' },
+    { id: 'run-2', token: 'token-2' },
+  ];
+  const token = setupRunListCompactToken(runs);
+
+  expect(setupRunListCompactToken([runs[1], runs[0]])).not.toBe(token);
+  expect(setupRunListCompactToken([runs[0]])).not.toBe(token);
+  expect(setupRunListCompactToken([...runs, { id: 'run-3', token: 'token-3' }])).not.toBe(token);
+  expect(setupRunListCompactToken([{ ...runs[0], token: 'changed' }, runs[1]])).not.toBe(token);
+  expect(setupRunListCompactToken([])).toBe(setupRunListCompactToken([]));
 });

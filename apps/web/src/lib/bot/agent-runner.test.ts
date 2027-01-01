@@ -1,3 +1,4 @@
+// @jest-needs-db
 import type { PlatformIntegration, User } from '@kilocode/db';
 import type { Message, Thread } from 'chat';
 import { z } from 'zod';
@@ -17,7 +18,7 @@ import {
 } from '@/lib/cloud-agent/gitlab-integration-helpers';
 import { fetchGitLabProjectAccessLevel } from '@/lib/integrations/platforms/gitlab/adapter';
 import {
-  getAllIntegrationsForOwner,
+  getGitLabAuthorizationRowsForOwner,
   getIntegrationForOrganization,
 } from '@/lib/integrations/db/platform-integrations';
 import { PLATFORM } from '@/lib/integrations/core/constants';
@@ -159,7 +160,7 @@ jest.mock('@/lib/slack-bot/gitlab-repository-context', () => ({
 jest.mock('@/lib/integrations/db/platform-integrations', () => ({
   getGitHubIntegrationById: (...args: unknown[]) => mockGetGitHubIntegrationById(...args),
   getIntegrationForOrganization: jest.fn(),
-  getAllIntegrationsForOwner: jest.fn(),
+  getGitLabAuthorizationRowsForOwner: jest.fn(),
 }));
 jest.mock('@/lib/integrations/core/health', () => ({
   isPlatformIntegrationHealthy: jest.fn(),
@@ -332,7 +333,7 @@ beforeEach(() => {
   });
   jest.mocked(validateGitLabRepoAccessForIntegration).mockResolvedValue(true);
   jest.mocked(fetchGitLabProjectAccessLevel).mockResolvedValue(30);
-  jest.mocked(getAllIntegrationsForOwner).mockResolvedValue([
+  jest.mocked(getGitLabAuthorizationRowsForOwner).mockResolvedValue([
     {
       ...runParams().platformIntegration,
       id: 'gitlab-association-1',
@@ -848,6 +849,22 @@ it('starts inference authorization, model resolution, and system prompt setup co
     resolveConversation('Conversation');
     await resultPromise;
   }
+});
+
+it('does not register session spawning tools when disabled for a run', async () => {
+  mockGenerate.mockImplementationOnce(async () => {
+    expect(agentOptions().tools).toEqual({});
+    return { text: 'Summarized completed work.' };
+  });
+
+  const result = await runBotAgent({
+    ...runParams(),
+    allowSpawnCloudAgentSession: false,
+  });
+
+  expect(result.startedCloudAgentSession).toBe(false);
+  expect(result.finalText).toBe('Summarized completed work.');
+  expect(mockPrepareSession).not.toHaveBeenCalled();
 });
 
 it('does not resolve requester info for a direct reply without spawning a session', async () => {

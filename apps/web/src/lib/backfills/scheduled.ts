@@ -21,18 +21,21 @@ const BOT_IDENTITY_TTL_BACKFILL_BUDGET_MS = 20_000;
 
 // Exhaustive: adding a job to the manifest fails compilation until its runner is registered.
 const backfillHandlers: Record<BackfillJobId, ScheduledBackfill['run']> = {
-  'normalized-email': () => backfillNormalizedEmailBatch(),
-  'email-domain': () => backfillEmailDomainBatch(),
+  'normalized-email': deadlineAt => backfillNormalizedEmailBatch(deadlineAt),
+  'email-domain': deadlineAt => backfillEmailDomainBatch(deadlineAt),
   'block-blacklisted-domains': async deadlineAt =>
     backfillBlockBlacklistedDomainsBatch({
       deadlineAt,
       actorId: null,
       domains: await listBlacklistedDomains(),
     }),
-  'blocked-at': () => backfillBlockedAtBatch(),
-  'blocked-user-pepper': () => backfillBlockedUserPepperBatch(),
-  'safety-identifiers': () => backfillSafetyIdentifiersBatch(),
+  'blocked-at': deadlineAt => backfillBlockedAtBatch(undefined, deadlineAt),
+  'blocked-user-pepper': deadlineAt => backfillBlockedUserPepperBatch(undefined, deadlineAt),
+  'safety-identifiers': deadlineAt => backfillSafetyIdentifiersBatch(deadlineAt),
 };
+
+const EMAIL_DOMAIN_BACKFILL = BACKFILL_MANIFEST['email-domain'].scheduledName;
+const BLACKLISTED_DOMAINS_BACKFILL = BACKFILL_MANIFEST['block-blacklisted-domains'].scheduledName;
 
 // Email domains are filled before blacklisted domains are blocked.
 const scheduledBackfills: ScheduledBackfill[] = [
@@ -42,7 +45,7 @@ const scheduledBackfills: ScheduledBackfill[] = [
   })),
   {
     name: 'app_reported_messages_ownership',
-    run: () => backfillAppReportedMessageOwnershipBatch(),
+    run: deadlineAt => backfillAppReportedMessageOwnershipBatch(deadlineAt),
   },
   {
     name: 'bot_identity_ttl',
@@ -68,25 +71,39 @@ export type ScheduledBackfillOutcome = { name: string } & (
  * Runs one batch of every backfill; a failing backfill does not stop the others. Backfills not
  * started by `deadlineAt` are skipped so the run can report before the function is killed.
  */
+async function runScheduledBackfill(
+  { name, run }: ScheduledBackfill,
+  deadlineAt: number
+): Promise<ScheduledBackfillOutcome> {
+  if (Date.now() >= deadlineAt) {
+    return { name, status: 'skipped' };
+  }
+  try {
+    return { name, status: 'completed', ...(await run(deadlineAt)) };
+  } catch (error) {
+    console.error('Scheduled backfill failed', {
+      backfill: name,
+      exception_name: sanitizedExceptionName(error),
+      database_error_code: getPostgresErrorCode(error),
+    });
+    return { name, status: 'failed' };
+  }
+}
+
 export async function runScheduledBackfills(params: {
   deadlineAt: number;
 }): Promise<ScheduledBackfillOutcome[]> {
-  const outcomes: ScheduledBackfillOutcome[] = [];
-  for (const { name, run } of scheduledBackfills) {
-    if (Date.now() >= params.deadlineAt) {
-      outcomes.push({ name, status: 'skipped' });
-      continue;
+  let emailDomainSettled: Promise<void> = Promise.resolve();
+  const runs = scheduledBackfills.map(backfill => {
+    if (backfill.name === EMAIL_DOMAIN_BACKFILL) {
+      const pending = runScheduledBackfill(backfill, params.deadlineAt);
+      emailDomainSettled = pending.then(() => undefined);
+      return pending;
     }
-    try {
-      outcomes.push({ name, status: 'completed', ...(await run(params.deadlineAt)) });
-    } catch (error) {
-      console.error('Scheduled backfill failed', {
-        backfill: name,
-        exception_name: sanitizedExceptionName(error),
-        database_error_code: getPostgresErrorCode(error),
-      });
-      outcomes.push({ name, status: 'failed' });
+    if (backfill.name === BLACKLISTED_DOMAINS_BACKFILL) {
+      return emailDomainSettled.then(() => runScheduledBackfill(backfill, params.deadlineAt));
     }
-  }
-  return outcomes;
+    return runScheduledBackfill(backfill, params.deadlineAt);
+  });
+  return Promise.all(runs);
 }

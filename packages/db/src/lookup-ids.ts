@@ -1,4 +1,7 @@
-import { USAGE_DIMENSION_MAX_LENGTH } from '@kilocode/usage-contracts';
+import {
+  GATEWAY_HEADER_VALUE_MAX_LENGTH,
+  USAGE_DIMENSION_MAX_LENGTH,
+} from '@kilocode/usage-contracts';
 import { sql } from 'drizzle-orm';
 import type { NodePgQueryResultHKT } from 'drizzle-orm/node-postgres';
 import type { PgDatabase } from 'drizzle-orm/pg-core';
@@ -14,12 +17,14 @@ type Tx = Pick<PgDatabase<NodePgQueryResultHKT>, 'execute'>;
 type LookupTable = 'usage_model' | 'usage_provider' | 'usage_project';
 
 /** Session ids come from a header capped at `GATEWAY_HEADER_VALUE_MAX_LENGTH`. */
-export const USAGE_SESSION_MAX_LENGTH = 500;
+export const USAGE_SESSION_MAX_LENGTH = GATEWAY_HEADER_VALUE_MAX_LENGTH;
 
 /**
  * The `usage_session` id of a session, inserting the session when it is new. A concurrent insert
- * of the same session makes the insert return nothing, so the session is read again. The caller
- * caps the value at `USAGE_SESSION_MAX_LENGTH`.
+ * of the same session makes the insert return nothing, so the session is read again. A read that
+ * still misses means the concurrent row was deleted, so the insert is retried once. Requires a
+ * READ COMMITTED transaction, because under snapshot isolation a concurrently committed row is
+ * invisible to the follow-up read. The caller caps the value at `USAGE_SESSION_MAX_LENGTH`.
  */
 export async function resolveUsageSessionId(tx: Tx, sessionId: string): Promise<number> {
   const select = async () =>
@@ -28,19 +33,21 @@ export async function resolveUsageSessionId(tx: Tx, sessionId: string): Promise<
         SELECT session_numeric_id AS id FROM usage_session WHERE session_id = ${sessionId}
       `)
     ).rows[0]?.id;
-  const existing = await select();
-  if (existing !== undefined) return Number(existing);
-  const inserted = (
-    await tx.execute<{ id: string | number }>(sql`
-      INSERT INTO usage_session (session_id) VALUES (${sessionId})
-      ON CONFLICT (session_id) DO NOTHING
-      RETURNING session_numeric_id AS id
-    `)
-  ).rows[0]?.id;
-  if (inserted !== undefined) return Number(inserted);
-  const concurrent = await select();
-  if (concurrent === undefined) throw new Error('usage_session lookup resolution failed');
-  return Number(concurrent);
+  const insert = async () =>
+    (
+      await tx.execute<{ id: string | number }>(sql`
+        INSERT INTO usage_session (session_id) VALUES (${sessionId})
+        ON CONFLICT (session_id) DO NOTHING
+        RETURNING session_numeric_id AS id
+      `)
+    ).rows[0]?.id;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const existing = await select();
+    if (existing !== undefined) return Number(existing);
+    const inserted = await insert();
+    if (inserted !== undefined) return Number(inserted);
+  }
+  throw new Error('usage_session lookup resolution failed');
 }
 
 /**

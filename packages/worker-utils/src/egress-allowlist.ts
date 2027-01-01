@@ -1,42 +1,50 @@
+import {
+  EGRESS_MODES,
+  egressModeSchema,
+  type EgressMode,
+} from '@kilocode/session-ingest-contracts';
 import { z } from 'zod';
+
+export { EGRESS_MODES, egressModeSchema, type EgressMode };
 
 /**
  * IPv4/IPv6 public-address classification shared with `@kilocode/app-shared`.
  * Re-exported from this existing subpath so Node-bundled egress consumers do
  * not pull the worker-utils root barrel into their artifacts.
  */
-export { isIpAddress, isPublicIp } from '@kilocode/app-shared/utils';
+export { isIpAddress, isPrivateHostname, isPublicIp } from '@kilocode/app-shared/utils';
+
+export function isCanonicalEgressHostname(value: string): boolean {
+  if (value.length > 253) return false;
+  const labels = value.split('.');
+  if (
+    labels.length < 2 ||
+    labels.some(label => !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))
+  ) {
+    return false;
+  }
+  try {
+    const hostname = new URL(`https://${value}`).hostname;
+    return hostname === value && !/^\d+\.\d+\.\d+\.\d+$/.test(hostname);
+  } catch {
+    return false;
+  }
+}
 
 export const egressDomainSchema = z
   .string()
   .max(254)
   .regex(/^[A-Za-z0-9.-]+$/)
   .transform(value => value.toLowerCase().replace(/\.$/, ''))
-  .refine(value => {
-    if (value.length > 253) return false;
-    const labels = value.split('.');
-    if (
-      labels.length < 2 ||
-      labels.some(label => !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))
-    ) {
-      return false;
-    }
-    try {
-      const hostname = new URL(`https://${value}`).hostname;
-      return hostname === value && !/^\d+\.\d+\.\d+\.\d+$/.test(hostname);
-    } catch {
-      return false;
-    }
-  }, 'Expected an exact ASCII DNS hostname, not a URL, wildcard, or IP address');
+  .refine(
+    isCanonicalEgressHostname,
+    'Expected an exact ASCII DNS hostname, not a URL, wildcard, or IP address'
+  );
 
 export const egressAllowlistSchema = z
   .array(egressDomainSchema)
   .max(100)
   .transform(domains => [...new Set(domains)].sort());
-
-export const egressModeSchema = z.enum(['unrestricted', 'allowlist']);
-
-export type EgressMode = z.infer<typeof egressModeSchema>;
 
 export const egressPolicySchema = z
   .object({

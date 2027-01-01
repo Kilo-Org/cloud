@@ -27,6 +27,7 @@ import {
   createSoftDeletedBlockedReason,
 } from '@kilocode/db/user-soft-delete';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import { withWebAuthorityWriter } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 
@@ -228,7 +229,7 @@ describe('blockUser (integration)', () => {
   test('runs inside a provided transaction', async () => {
     const user = await insertTestUser({ api_token_pepper: 'initial-pepper' });
 
-    await db.transaction(async tx => {
+    await withWebAuthorityWriter(async tx => {
       const didBlock = await blockUser({
         kiloUserId: user.id,
         reason: 'tx block',
@@ -248,7 +249,7 @@ describe('blockUser (integration)', () => {
     const user = await insertTestUser({ api_token_pepper: 'initial-pepper' });
 
     await expect(
-      db.transaction(async tx => {
+      withWebAuthorityWriter(async tx => {
         await blockUser({ kiloUserId: user.id, reason: 'tx block', dbOrTx: tx });
         throw new Error('boom');
       })
@@ -497,7 +498,7 @@ describe('blockUser (integration)', () => {
       .returning({ id: device_auth_requests.id });
 
     await expect(
-      db.transaction(async tx => {
+      withWebAuthorityWriter(async tx => {
         await blockUser({ kiloUserId: user.id, reason: 'tx block', dbOrTx: tx });
         throw new Error('boom');
       })
@@ -677,7 +678,7 @@ describe('blockUser (integration)', () => {
       .returning();
 
     await expect(
-      db.transaction(async tx => {
+      withWebAuthorityWriter(async tx => {
         await blockUser({
           kiloUserId: user.id,
           reason: 'tx block',
@@ -807,7 +808,7 @@ describe('blockUsers hold and cache handling', () => {
       VERCEL_TARGET_ENV: 'preview',
     });
     try {
-      await db.transaction(async tx => {
+      await withWebAuthorityWriter(async tx => {
         await tx.execute(
           sql`ALTER TABLE web_uts_authority.uts_web_authority_versions RENAME TO uts_web_authority_versions_missing`
         );
@@ -851,7 +852,7 @@ describe('blockUsers hold and cache handling', () => {
     });
     try {
       await expect(
-        db.transaction(async tx => {
+        withWebAuthorityWriter(async tx => {
           await blockUser({
             kiloUserId: held.id,
             reason: 'tx hold block',

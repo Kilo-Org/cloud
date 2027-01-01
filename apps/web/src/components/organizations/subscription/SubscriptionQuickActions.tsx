@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Edit, CreditCard, Download, AlertTriangle, Loader2, Repeat } from 'lucide-react';
@@ -34,6 +34,8 @@ export function SubscriptionQuickActions({
   const [showSeatChangeModal, setShowSeatChangeModal] = useState(false);
   const [showCycleChangeDialog, setShowCycleChangeDialog] = useState(false);
   const [isNavigatingToPortal, setIsNavigatingToPortal] = useState(false);
+  const cardRef = useRef<HTMLDivElement>(null);
+  const cancelSucceededRef = useRef(false);
   const cancelSubscription = useCancelOrganizationSubscription();
   const changeBillingCycle = useChangeBillingCycle();
   const getCustomerPortalUrl = useGetCustomerPortalUrl();
@@ -44,6 +46,7 @@ export function SubscriptionQuickActions({
     try {
       const result = await cancelSubscription.mutateAsync({ organizationId });
       toast.success(result.message);
+      cancelSucceededRef.current = true;
       setShowCancelModal(false);
     } catch (error) {
       toast.error(error instanceof Error ? error.message : 'Failed to cancel subscription');
@@ -89,7 +92,7 @@ export function SubscriptionQuickActions({
 
   return (
     <>
-      <Card>
+      <Card ref={cardRef} tabIndex={-1} className="outline-none">
         <CardHeader>
           <CardTitle className="m-2">Quick Actions</CardTitle>
         </CardHeader>
@@ -147,7 +150,10 @@ export function SubscriptionQuickActions({
             <Button
               variant="outline"
               className="text-destructive w-64 justify-center border-red-800 hover:bg-red-950 hover:text-red-400"
-              onClick={() => setShowCancelModal(true)}
+              onClick={() => {
+                cancelSucceededRef.current = false;
+                setShowCancelModal(true);
+              }}
             >
               <AlertTriangle className="mr-2 h-4 w-4" />
               Cancel Subscription
@@ -161,6 +167,8 @@ export function SubscriptionQuickActions({
         onClose={() => setShowCancelModal(false)}
         onConfirm={handleCancelSubscription}
         isLoading={cancelSubscription.isPending}
+        fallbackFocusRef={cardRef}
+        preferFallbackFocus={cancelSucceededRef.current}
       />
 
       {org.data && (

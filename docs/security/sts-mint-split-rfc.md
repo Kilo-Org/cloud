@@ -10,8 +10,9 @@
 `services/sts` is one Worker with two jobs of very different blast radius:
 
 1. **Bundle serving and service-token verification** — `/v1/bundle`, `/v1/token`, the JWKS and
-   snapshot routes, the manager webhook, `BundleDO`, `RefresherDO`, `SignerDO`, `TokenSignerDO`,
-   `TokenKeySetDO`. This path is read-mostly, serves every registered workload, and necessarily
+   snapshot routes, the manager webhook, `BundleDO`, `RefresherDO`, `SignerDO`, `DenialDO`,
+   `TokenSignerDO`, `TokenKeySetDO`, `SecretCrudDO`. This path is read-mostly, serves every
+   registered workload, and necessarily
    holds the refresher identity that reads the whole `/shared` (and per-workload `/workloads/…`)
    tree.
 2. **Tier-0 minting** — five routes: `/v1/ci/cloudflare-deploy-token` and
@@ -52,7 +53,7 @@ extra trust boundary, so it is not considered separately.
 | Surface | `sts` (after) | `sts-mint` |
 |---|---|---|
 | Routes | `/v1/bundle`, `/v1/token`, `/.well-known/*`, `/manager-webhook` | the five `/v1/ci/*` minting routes (three credits, two revokes) |
-| Durable Objects | `BundleDO`, `RefresherDO`, `SignerDO`, `TokenSignerDO`, `TokenKeySetDO`, `DenialDO` | `DeployTokenDO`, `GithubAppTokenDO`, `DbMigrationLeaseDO`, plus the minting `SignerDO` that authenticates the manager login |
+| Durable Objects | `BundleDO`, `RefresherDO`, `SignerDO`, `TokenSignerDO`, `TokenKeySetDO`, `DenialDO`, `SecretCrudDO` | `DeployTokenDO`, `GithubAppTokenDO`, `DbMigrationLeaseDO`, plus the minting `SignerDO` that authenticates the manager login and a separate relay token signer/keyset (`TokenSignerDO`/`TokenKeySetDO` or equivalent) for the GitHub relay service token |
 | Infisical identity | refresher `MANAGER_IDENTITY_ID` (`/shared`, `/workloads/…`, `/ci/**` with the `/ci/minting` deny) | `MINTING_MANAGER_IDENTITY_ID` (`/ci/minting` only), rebound from `sts`'s signer to `sts-mint`'s signer |
 | Audit | existing streams and `kilo-audit` producer | its own stream names and the same `kilo-audit` producer |
 | Hostname | `sts.kilo-sts.dev` | `sts-mint.kiloapps.io` |
@@ -72,8 +73,13 @@ audience and the Web workload's scope grant; it must never accept an STS token s
 bundle Worker for this route, or the split would recreate the trust path it removes.
 
 `GithubAppTokenDO` keeps its own GitHub relay authentication (`GITHUB_APP_RELAY_URL` and its
-short-lived relay token signed by `sts-mint`'s manager signer). The relay cutover is a separate
-change: `github-app-relay` must trust a new `sts-mint` relay credential/issuer and its own keyset,
+short-lived relay service token). Today `GithubAppTokenDO` mints that token through `TokenSignerDO`
+with audience/scope `STS_GITHUB_APP_RELAY_STS_MINT`; `services/github-app-relay/src/main.ts`
+verifies it against `STS_ISSUERS[environment]` and the `TokenKeySetDO`-backed
+`/.well-known/jwks.json` — it does not use the Infisical manager `SignerDO`. Splitting this flow to
+`sts-mint` therefore requires a separate relay token signer/keyset on `sts-mint` and updated trust
+in `github-app-relay` (its issuer, audience, and JWKS source). The relay cutover is a separate
+change: `github-app-relay` must trust the new `sts-mint` relay credential/issuer and its keyset,
 and stop trusting the bundle Worker's signing key for minting, before the old minting routes are
 removed. Until that verifier is live, keep the old relay path serving; do not dual-trust both
 issuers longer than the drain window.
@@ -94,8 +100,9 @@ issuers longer than the drain window.
 
 - Infisical folder grants and the STS policy documents remain the source of truth; only the
   identity that reads them is split.
-- Verifiers, token formats, `kid` sets and revocation mechanisms are untouched. The signing keys
-  stay in `sts`; `sts-mint` does not sign end-user tokens.
+- Verifiers, token formats, `kid` sets and revocation mechanisms are untouched. The end-user token
+  signing keys stay in `sts`, and `sts-mint` does not sign end-user tokens; it does need its own
+  relay service-token signer/keyset for `GithubAppTokenDO`'s `github-app-relay` calls.
 - The audit relay and `kilo-audit` dataset are unchanged; `sts-mint` is one more producer with
   its own stream names. Minting audit rows go through `AUDIT_QUEUE` to R2 and Axiom, never through
   Web's `writeAdminActions`; verification is the Axiom `deploy_token.*`, `github_app_token.*` and
@@ -104,13 +111,14 @@ issuers longer than the drain window.
 ## 4. Durable Object migration path
 
 A Durable Object cannot move between Workers. The three minting objects hold only bounded,
-transient state, which makes a drain-and-cutover safe:
+transient or operational state, which makes a drain-and-cutover safe once that retained state is
+accounted for:
 
 | Object | State | Bound |
 |---|---|---|
-| `DeployTokenDO` | one row per mint in flight, its audit rows and stream | up to 3600 s (1 h) Cloudflare token TTL; the object's 30 s budget and alarm close a stopped creation as `unknown` |
-| `GithubAppTokenDO` | the hour's mint rows, the cached installation token and its stream | GitHub installation token lifetime is 1 h |
-| `DbMigrationLeaseDO` | lease rows, revocation retries and the stream | lease TTL is clamped to 1800 s; the sweeper alarm handles revocations |
+| `DeployTokenDO` | one row per mint in flight, its audit rows and stream; retained `deploy_token` rows (including owed deletions, unchecked windows, and `outcome_unknown` rows); `deploy_token_sweep` and `deploy_token_sweep_retry`; `deploy_token_credential_hold`; and `deploy_token_route` / `deploy_token_route_zone` baselines | Cloudflare token TTL is up to 3600 s (1 h), but rows are retained for 24 h (`DEPLOY_TOKEN_ROW_RETENTION_MS`); owed deletions, unchecked windows, `outcome_unknown` rows, sweep retries, credential holds and route baselines can outlive that window and must drain (or be proven unnecessary) before deletion |
+| `GithubAppTokenDO` | the mint rows, the cached installation token and its stream; AES-GCM sealed outstanding tokens in `github_app_token.sealed_token` and legacy `github-token-revoke:` KV keys | Rows are retained for 1 h (`GITHUB_APP_TOKEN_ROW_RETENTION_MS`); GitHub installation token lifetime is 1 h; sealed tokens and legacy revoke keys block row pruning until the token expires or is confirmed revoked |
+| `DbMigrationLeaseDO` | lease rows, revocation retries and the stream | lease TTL is clamped to 1800 s; the sweeper alarm handles revocations, and owed or `unconfirmed` rows can outlive 24 h |
 
 Steps:
 
@@ -128,16 +136,22 @@ Steps:
    on `sts-mint`. Keep the legacy **revoke** routes open against the old Durable Objects until
    every in-flight old-generation credential and database lease has expired or been revoked: a
    token minted by the old object must still be revocable through its own object.
-4. **Drain.** After the last request to the old routes, wait one token TTL plus the audit relay
-   window (at least 1 h) before removing the classes. The old objects' streams relay their final
-   rows; the audit queue is the record after that.
+4. **Drain.** After the last request to the old routes, wait out the retained-state bounds above —
+   for `DeployTokenDO` at least 24 h (`DEPLOY_TOKEN_ROW_RETENTION_MS`) plus the audit relay window,
+   and only once owed deletions, unchecked windows, `outcome_unknown` rows, sweep retries and
+   credential holds are cleared or explicitly resolved; for `GithubAppTokenDO` at least 1 h
+   (`GITHUB_APP_TOKEN_ROW_RETENTION_MS`) plus the audit relay window, and only once no
+   `github_app_token.sealed_token` record or legacy `github-token-revoke:` KV key remains for an
+   unexpired or unrevoked token — before removing the classes. The old objects' streams relay their
+   final rows; the audit queue is the record after that.
    **Irreversible boundary.** Steps 1-4 keep a URL-only rollback. Step 5 deletes the two
    short-drain classes and their routes; after it there is no URL-only rollback for those two
    objects. Recovery then means redeploying/recreating the classes and their Durable Objects and
    accepting a mint gap. Do Step 5 only after Step 4's drain is proven.
 
 5. **Short-drain cleanup.** Delete only `DeployTokenDO` and `GithubAppTokenDO` from `sts`
-   (`deleted_classes`) and remove their routes and minting credentials. Keep `DbMigrationLeaseDO`,
+   (`deleted_classes`) and remove their routes and minting credentials only after Step 4's drain
+   bounds and retained-state proofs are satisfied. Keep `DbMigrationLeaseDO`,
    its routes, its policy grant and the old minting identity in place: an owed or `unconfirmed`
    lease can outlive the short drain, and its revoke path must keep working.
 6. **Lease cleanup, separately.** Once an explicit database proof shows every issued role and
@@ -157,13 +171,17 @@ class. So there is a genuine choice:
   TTLs above, then delete the old classes. It is slower but reversible with a URL switch until
   deletion, and the old and new objects never share state.
 
-The fresh-class path is chosen because these objects hold only transient mint state and the
-audit stream; a transfer would save a one-hour drain but make rollback harder.
+The fresh-class path is chosen because these objects hold only bounded mint and operational state
+and the audit stream; a transfer would save the drain but make rollback harder.
 
-The fresh-class migration does not copy DO storage (whereas a `transferred_classes` move would). That is
-safe only because every object's durable state is either an in-flight mint (bounded by the TTL
-above) or an audit row already relayed. A future object that keeps long-lived state must use the
-transfer path or its own drain, not this procedure.
+The fresh-class migration does not copy DO storage (whereas a `transferred_classes` move would).
+That is safe only because every piece of retained state is drained before deletion: for
+`DeployTokenDO`, in-flight mints and retained rows (including owed deletions, unchecked windows,
+`outcome_unknown` rows), sweep/retry state, credential hold, and route baselines are cleared or
+resolved; for `GithubAppTokenDO`, rows are drained and no sealed token or legacy revoke key remains
+unexpired or unrevoked; and all audit rows are already relayed. Deleting an object with unresolved
+owed deletions, `outcome_unknown` rows, or unrevoked sealed tokens would strand them. A future
+object that keeps long-lived state must use the transfer path or its own drain, not this procedure.
 
 `DbMigrationLeaseDO` is excluded from the short-drain deletion. Its lease rows and revocation
 retries can stay owed for up to 24 hours, and rows whose outcome is `unconfirmed` can outlive that

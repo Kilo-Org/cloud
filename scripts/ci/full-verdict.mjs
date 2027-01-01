@@ -207,10 +207,10 @@ function workspaceSteps(identity) {
     return ['Run STS repo and runtime tests'];
   }
   if (name === 'cloudflare-uts') {
-    if (suite?.startsWith('shard-')) return ['Run UTS Worker test shards'];
-    if (suite?.startsWith('repo-script-unit-')) return ['Run UTS unit test shards'];
+    if (/^repo-script-unit-\d+$/.test(suite)) return ['Run UTS unit test shards'];
     if (suite === 'repo-script-repo') return ['Run UTS repo tests'];
     if (suite === 'repo-script-script') return ['Run UTS script tests'];
+    return ['Run UTS Worker test shards'];
   }
   if (name === 'auto-routing-benchmark') {
     if (suite === 'deploy') return ['Run auto-routing-benchmark deploy tests'];

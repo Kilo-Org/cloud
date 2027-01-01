@@ -7,6 +7,9 @@
  * in this order and derive their filter state from the mapping.
  */
 
+/** Upper bound on table rows one usage analytics read can return. */
+export const USAGE_TABLE_ROW_LIMIT = 10_000;
+
 export const USAGE_UI_DIMENSIONS = [
   'feature',
   'model',

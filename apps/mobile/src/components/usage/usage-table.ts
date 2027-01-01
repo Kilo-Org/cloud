@@ -65,9 +65,6 @@ export const DEFAULT_USAGE_TABLE_SORT: UsageTableSort = {
   direction: 'desc',
 };
 
-/** The server's row cap for one table read; reaching it means the result may be truncated. */
-export const USAGE_TABLE_ROW_LIMIT = 10_000;
-
 const EncodedUsageFiltersSchema = z.record(z.string(), z.array(z.string()));
 
 function firstQueryValue(value: string | string[] | undefined): string | undefined {

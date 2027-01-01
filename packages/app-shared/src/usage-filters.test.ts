@@ -4,6 +4,7 @@ import {
   EMPTY_USAGE_FILTERS,
   USAGE_DIMENSION_FILTER_FIELDS,
   USAGE_FILTER_KEYS,
+  USAGE_TABLE_ROW_LIMIT,
   USAGE_UI_DIMENSIONS,
   createEmptyUsageFilters,
   pickUsageFiltersInput,
@@ -82,6 +83,12 @@ describe('usage dimension filter fields', () => {
         usageFilterKeyFor(dimension, 'exclude')
       );
     }
+  });
+});
+
+describe('usage table row limit', () => {
+  it('caps usage table reads at 10,000 rows', () => {
+    expect(USAGE_TABLE_ROW_LIMIT).toBe(10_000);
   });
 });
 

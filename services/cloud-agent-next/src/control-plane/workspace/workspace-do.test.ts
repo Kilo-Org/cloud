@@ -780,6 +780,82 @@ describe('workspace delegation and child registry', () => {
     expect(getMetadata).toHaveBeenCalledExactlyOnceWith(childSessionId);
   });
 
+  it('probes only the first indexed child when it matches', async () => {
+    const { workspace, getMetadata } = fixture();
+    const issued = await workspace.issueMcpGrant(binding);
+    const authority = CloudAgentAuthoritySchema.parse(scopeOf(issued?.token));
+    const candidates = [
+      'workspace_00000000-0000-4000-8000-000000000001',
+      'workspace_00000000-0000-4000-8000-000000000002',
+      'workspace_00000000-0000-4000-8000-000000000003',
+    ];
+    for (const candidate of candidates) {
+      await workspace.recordChild({
+        cloudAgentSessionId: candidate,
+        worktreeId: childWorktreeId,
+      });
+    }
+    getMetadata.mockImplementation(async id => (id === candidates[0] ? childMetadata(id) : null));
+
+    await expect(workspace.assertStackTarget(authority, childWorktreeId)).resolves.toBeUndefined();
+    expect(getMetadata.mock.calls.map(([id]) => id)).toEqual([childSessionId, candidates[0]]);
+  });
+
+  it('returns from a fallback batch without waiting for unrelated probes', async () => {
+    const { workspace, getMetadata } = fixture();
+    const issued = await workspace.issueMcpGrant(binding);
+    const authority = CloudAgentAuthoritySchema.parse(scopeOf(issued?.token));
+    const candidates = [
+      'workspace_00000000-0000-4000-8000-000000000001',
+      'workspace_00000000-0000-4000-8000-000000000002',
+      'workspace_00000000-0000-4000-8000-000000000003',
+      'workspace_00000000-0000-4000-8000-000000000004',
+    ];
+    for (const candidate of candidates) {
+      await workspace.recordChild({
+        cloudAgentSessionId: candidate,
+        worktreeId: childWorktreeId,
+      });
+    }
+    let releaseDelayed!: (metadata: SessionMetadata | null) => void;
+    const delayed = new Promise<SessionMetadata | null>(resolve => {
+      releaseDelayed = resolve;
+    });
+    let markDelayedStarted!: () => void;
+    const delayedStarted = new Promise<void>(resolve => {
+      markDelayedStarted = resolve;
+    });
+    getMetadata.mockImplementation(id => {
+      if (id === childSessionId) return Promise.resolve(null);
+      if (id === candidates[0]) return Promise.resolve(null);
+      if (id === candidates[1]) return Promise.resolve(childMetadata(id));
+      if (id === candidates[2]) {
+        markDelayedStarted();
+        return delayed;
+      }
+      return Promise.resolve(null);
+    });
+
+    const result = workspace.assertStackTarget(authority, childWorktreeId);
+    let settled = false;
+    const observed = result.then(
+      () => {
+        settled = true;
+      },
+      () => {
+        settled = true;
+      }
+    );
+    await delayedStarted;
+    for (let index = 0; index < 10; index += 1) await Promise.resolve();
+    const settledBeforeRelease = settled;
+    releaseDelayed(null);
+    await observed;
+
+    expect(settledBeforeRelease).toBe(true);
+    await expect(result).resolves.toBeUndefined();
+  });
+
   it('reads only the per-worktree index on an anchor miss', async () => {
     const { workspace, storage, getMetadata } = fixture();
     const issued = await workspace.issueMcpGrant(binding);

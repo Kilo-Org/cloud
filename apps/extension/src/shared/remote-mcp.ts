@@ -14,6 +14,15 @@ export interface RemoteMcpOAuthState {
   readonly codeVerifier?: string | undefined;
 }
 
+export const REMOTE_MCP_AUTH_TYPES = [
+  'none',
+  'bearer',
+  'header',
+  'oauth',
+] as const satisfies readonly RemoteMcpAuth['type'][];
+
+export type RemoteMcpAuthType = (typeof REMOTE_MCP_AUTH_TYPES)[number];
+
 export type RemoteMcpAuth =
   | { readonly type: 'none' }
   | { readonly token?: string; readonly type: 'bearer' }

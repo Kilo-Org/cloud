@@ -1,6 +1,7 @@
 /* eslint-disable max-lines -- cohesive unit suite for the remote MCP settings logic: draft building, storage application and formatting helpers */
 import { describe, expect, it } from 'vitest';
 import type { RemoteMcpStore } from '../../src/shared/remote-mcp';
+import { REMOTE_MCP_AUTH_TYPES } from '../../src/shared/remote-mcp';
 import {
   applyUpsert,
   buildDraftFromForm,
@@ -387,6 +388,13 @@ describe('remote-mcp-settings pure logic', () => {
     it('oauth server switched to bearer — oauth blob dropped', () => {
       const draft = buildDraftFromForm({ ...baseFields, authType: 'bearer' }, savedOAuthAuth);
       expect(draft.auth).toStrictEqual({ type: 'bearer' });
+    });
+
+    it('builds auth for every shared auth type without coercing it', () => {
+      for (const authType of REMOTE_MCP_AUTH_TYPES) {
+        const draft = buildDraftFromForm({ ...baseFields, authType });
+        expect(draft.auth.type).toBe(authType);
+      }
     });
   });
 

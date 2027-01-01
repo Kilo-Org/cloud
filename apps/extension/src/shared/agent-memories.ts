@@ -69,10 +69,9 @@ export interface PendingAgentMemoryDraft {
   truncated?: boolean | undefined;
 }
 
-export const agentMemorySchema = z
+const memoryContentSchema = z
   .object({
     createdAt: z.number(),
-    id: z.string().min(1),
     note: z.string().max(MAX_MEMORY_NOTE_LENGTH).optional(),
     pageTitle: z.string().transform(sanitizeMemoryPageTitle),
     pageUrl: z.string(),
@@ -81,29 +80,18 @@ export const agentMemorySchema = z
   })
   .strip();
 
-export const agentMemoryInputSchema = z
+export const agentMemorySchema = z
   .object({
-    createdAt: z.number(),
-    note: z.string().max(MAX_MEMORY_NOTE_LENGTH).optional(),
-    pageTitle: z.string().transform(sanitizeMemoryPageTitle),
-    pageUrl: z.string(),
-    text: z.string(),
-    truncated: z.boolean().optional(),
+    id: z.string().min(1),
+    ...memoryContentSchema.shape,
   })
   .strip();
+
+export const agentMemoryInputSchema = memoryContentSchema;
 
 export const storedAgentMemoriesSchema = z.array(z.unknown());
 
-export const pendingAgentMemoryDraftSchema = z
-  .object({
-    createdAt: z.number(),
-    note: z.string().max(MAX_MEMORY_NOTE_LENGTH).optional(),
-    pageTitle: z.string().transform(sanitizeMemoryPageTitle),
-    pageUrl: z.string(),
-    text: z.string(),
-    truncated: z.boolean().optional(),
-  })
-  .strip();
+export const pendingAgentMemoryDraftSchema = memoryContentSchema;
 
 const singleLinePreview = (value: string, maxLength: number): string => {
   const collapsed = collapseWhitespace(value);

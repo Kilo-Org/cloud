@@ -62,17 +62,7 @@ export class AgentMemoryStoreFullError extends Error {
   }
 }
 
-const toAgentMemory = (value: z.infer<typeof agentMemorySchema>): AgentMemory => ({
-  createdAt: value.createdAt,
-  id: value.id,
-  pageTitle: value.pageTitle,
-  pageUrl: value.pageUrl,
-  text: value.text,
-  ...(value.note === undefined ? {} : { note: value.note }),
-  ...(value.truncated === undefined ? {} : { truncated: value.truncated }),
-});
-
-const toPendingDraft = (
+const toMemoryContent = (
   value: z.infer<typeof pendingAgentMemoryDraftSchema>
 ): PendingAgentMemoryDraft => ({
   createdAt: value.createdAt,
@@ -82,6 +72,13 @@ const toPendingDraft = (
   ...(value.note === undefined ? {} : { note: value.note }),
   ...(value.truncated === undefined ? {} : { truncated: value.truncated }),
 });
+
+const toAgentMemory = (value: z.infer<typeof agentMemorySchema>): AgentMemory => ({
+  id: value.id,
+  ...toMemoryContent(value),
+});
+
+const toPendingDraft = toMemoryContent;
 
 export const normalizeAgentMemories = (value: unknown): AgentMemory[] => {
   const parsed = storedAgentMemoriesSchema.safeParse(value);

@@ -18,7 +18,10 @@ import type { BrowserToolPageLoadEvent } from './browser-tool-session';
 import { BROWSER_TOOL_DIALOG_OPEN_ERROR } from './browser-tool-dialog';
 import { TAB_NOT_INSPECTABLE_ERROR } from './tab-debugger';
 import { STALE_REF_ERROR } from './browser-agent-checks';
-import { frameExecutionContext } from './browser-agent-probes';
+import {
+  DISPOSE_HIDDEN_TEXT_STATE_EXPRESSION,
+  frameExecutionContext,
+} from './browser-agent-probes';
 import type { IsolatedWorldCache } from './browser-agent-probes';
 import { TAB_TAKEN_ERROR } from './browser-caller';
 import { MAX_BROWSER_TOOL_SNAPSHOT_LINES } from './browser-tool-snapshot';
@@ -1130,9 +1133,15 @@ describe('browser tool session', () => {
     const worlds = probeWorldsOf(session);
 
     await expect(frameExecutionContext(session, 'main')).resolves.toBe(42);
+    const generation = worlds.closedRootScanGeneration({
+      executionContextId: 42,
+      frameId: 'main',
+    })!;
+
     worlds.rememberClosedRootScan({
       executionContextId: 42,
       frameId: 'main',
+      generation,
       result: 'none',
       revision: 3,
     });
@@ -1153,6 +1162,71 @@ describe('browser tool session', () => {
     expect(
       debuggerApi.commands.filter(command => command.method === 'Page.createIsolatedWorld')
     ).toHaveLength(1);
+  });
+
+  it('invalidates only the closed-root scans of the session that pushed a shadow root', async () => {
+    const { debuggerApi, session } = createSession();
+    const worlds = probeWorldsOf(session);
+
+    await expect(frameExecutionContext(session, 'main')).resolves.toBe(42);
+    await expect(frameExecutionContext(session, 'oopif', 'child-session')).resolves.toBe(42);
+    const remember = (frameId: string, sessionId?: string): void => {
+      const input = { executionContextId: 42, frameId, sessionId };
+      const generation = worlds.closedRootScanGeneration(input)!;
+
+      worlds.rememberClosedRootScan({ ...input, generation, result: 'none', revision: 3 });
+    };
+    const read = (frameId: string, sessionId?: string) =>
+      worlds.readClosedRootScan({
+        executionContextId: 42,
+        frameId,
+        revision: 3,
+        sessionId,
+      });
+
+    remember('main');
+    remember('oopif', 'child-session');
+
+    debuggerApi.emitEvent(7, 'DOM.shadowRootPushed', {
+      host: { nodeId: 1 },
+      root: { nodeId: 2 },
+    });
+
+    expect(read('main')).toBeUndefined();
+    expect(read('oopif', 'child-session')).toBe('none');
+
+    remember('main');
+    debuggerApi.emitEvent(
+      7,
+      'DOM.shadowRootPushed',
+      { host: { nodeId: 3 }, root: { nodeId: 4 } },
+      'child-session'
+    );
+
+    expect(read('main')).toBe('none');
+    expect(read('oopif', 'child-session')).toBeUndefined();
+  });
+
+  it('disconnects a probe world observer when its cache entry is evicted', async () => {
+    const { debuggerApi, session } = createSession();
+    const worlds = probeWorldsOf(session);
+
+    for (let index = 1; index <= 65; index += 1) {
+      // eslint-disable-next-line no-await-in-loop -- fills the bounded cache so the oldest entry is evicted
+      await worlds.resolve({
+        create: () => Promise.resolve(index),
+        frameId: `frame-${String(index)}`,
+      });
+    }
+
+    expect(debuggerApi.commands).toContainEqual({
+      method: 'Runtime.evaluate',
+      params: {
+        contextId: 1,
+        expression: DISPOSE_HIDDEN_TEXT_STATE_EXPRESSION,
+        returnByValue: true,
+      },
+    });
   });
 
   it('keeps refs across turns and drops every registry on navigation', async () => {

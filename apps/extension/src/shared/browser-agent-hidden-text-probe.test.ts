@@ -2,6 +2,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { JSDOM } from 'jsdom';
 import {
+  DISPOSE_HIDDEN_TEXT_STATE_EXPRESSION,
   KEEP_CLOSED_ROOT_FUNCTION,
   MAX_HIDDEN_TEXT_NODES,
   hiddenTextProbeExpression,
@@ -684,7 +685,7 @@ const closedRootSend =
       case 'Runtime.callFunctionOn': {
         keepRoot();
 
-        return Promise.resolve({});
+        return Promise.resolve({ result: { value: true } });
       }
       case 'Runtime.evaluate': {
         const result =
@@ -755,6 +756,76 @@ describe('document revision', () => {
       closedRoot.append(page.document.createElement('span'));
       const afterClosedMutation = revisionOf(page, ['Closed']);
       expect(afterClosedMutation).toBeGreaterThan(afterKeep);
+    } finally {
+      Reflect.deleteProperty(globalThis, '__kiloClosedRoots');
+      Reflect.deleteProperty(globalThis, '__kiloHiddenTextState');
+      Reflect.deleteProperty(globalThis, '__kiloScanNodesLeft');
+    }
+  });
+
+  it('does not watch a closed root rejected by the scan budget', () => {
+    const page = probePage('<div></div>');
+    const host = page.document.querySelector('div') as HTMLDivElement;
+    const closedRoot = host.attachShadow({ mode: 'closed' });
+    closedRoot.innerHTML = '<p>Closed</p>';
+    const keep = new Function(
+      'document',
+      'NodeFilter',
+      `globalThis.__kiloScanNodesLeft = 0; return (${KEEP_CLOSED_ROOT_FUNCTION});`
+    )(page.document, page.document.defaultView?.NodeFilter) as (this: ShadowRoot) => boolean;
+
+    try {
+      const before = revisionOf(page, ['Closed']);
+      expect(keep.call(closedRoot)).toBe(false);
+
+      const state = Reflect.get(globalThis, '__kiloHiddenTextState') as {
+        readonly watched: Set<ShadowRoot>;
+      };
+
+      expect(state.watched.size).toBe(0);
+      expect(Reflect.get(globalThis, '__kiloClosedRoots')).toBeUndefined();
+      expect(revisionOf(page, ['Closed'])).toBe(before);
+    } finally {
+      Reflect.deleteProperty(globalThis, '__kiloClosedRoots');
+      Reflect.deleteProperty(globalThis, '__kiloHiddenTextState');
+      Reflect.deleteProperty(globalThis, '__kiloScanNodesLeft');
+    }
+  });
+
+  it('stops observing disconnected roots and disconnects its observer when disposed', async () => {
+    const page = probePage('<div></div>');
+    const host = page.document.querySelector('div') as HTMLDivElement;
+    const closedRoot = host.attachShadow({ mode: 'closed' });
+    closedRoot.innerHTML = '<p>Closed</p>';
+    const keep = new Function(
+      'document',
+      'NodeFilter',
+      `globalThis.__kiloScanNodesLeft = 100; return (${KEEP_CLOSED_ROOT_FUNCTION});`
+    )(page.document, page.document.defaultView?.NodeFilter) as (this: ShadowRoot) => boolean;
+
+    try {
+      revisionOf(page, ['Closed']);
+      expect(keep.call(closedRoot)).toBe(true);
+      const state = Reflect.get(globalThis, '__kiloHiddenTextState') as {
+        readonly observer: { disconnect: () => void };
+        readonly watched: Set<ShadowRoot>;
+      };
+
+      expect(state.watched.has(closedRoot)).toBe(true);
+
+      host.remove();
+      await Promise.resolve();
+      expect(state.watched.size).toBe(0);
+
+      const disconnect = vi.spyOn(state.observer, 'disconnect');
+      const dispose: unknown = new Function(`return ${DISPOSE_HIDDEN_TEXT_STATE_EXPRESSION};`)();
+
+      expect({
+        closedRoots: Reflect.get(globalThis, '__kiloClosedRoots') as unknown,
+        dispose,
+        state: Reflect.get(globalThis, '__kiloHiddenTextState') as unknown,
+      }).toStrictEqual({ closedRoots: undefined, dispose: true, state: undefined });
+      expect(disconnect).toHaveBeenCalledWith();
     } finally {
       Reflect.deleteProperty(globalThis, '__kiloClosedRoots');
       Reflect.deleteProperty(globalThis, '__kiloHiddenTextState');

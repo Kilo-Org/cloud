@@ -104,17 +104,29 @@ export interface IsolatedWorldCache {
     readonly revision: number;
     readonly sessionId?: string | undefined;
   }) => ClosedRootScanOutcome | undefined;
+  /**
+   * Returns the current invalidation generation of a live isolated-world entry.
+   * A scan captures it before reading and only stores its outcome while it
+   * still matches, so an invalidation that arrives mid-scan wins.
+   */
+  readonly closedRootScanGeneration: (input: {
+    readonly executionContextId: number;
+    readonly frameId: string;
+    readonly sessionId?: string | undefined;
+  }) => number | undefined;
   /** Stores a closed-root scan outcome on the live isolated-world entry it belongs to. */
   readonly rememberClosedRootScan: (input: {
     readonly executionContextId: number;
     readonly frameId: string;
+    readonly generation: number;
     readonly result: ClosedRootScanOutcome;
     readonly revision: number;
     readonly sessionId?: string | undefined;
   }) => void;
   /**
-   * Drops cached closed-root scan outcomes matching the given frame and/or
-   * child session without discarding the isolated worlds themselves.
+   * Drops cached closed-root scan outcomes for the given frame and exact
+   * session without discarding the isolated worlds themselves. An undefined
+   * session targets only the tab's own session, not child sessions.
    */
   readonly invalidateClosedRootScan: (frameId?: string, sessionId?: string) => void;
   /** Drops cached entries matching the given frame and/or child session. */
@@ -148,8 +160,16 @@ interface CachedClosedRootScan {
 
 interface CachedWorldEntry {
   closedRootScan?: CachedClosedRootScan | undefined;
+  closedRootScanGeneration: number;
   readonly executionContextId: number;
   readonly expiresAt: number;
+  readonly frameId: string;
+  readonly sessionId: string | undefined;
+}
+
+/** The isolated-world entry being dropped, so its page-side observer can be released. */
+export interface IsolatedWorldDiscard {
+  readonly executionContextId: number;
   readonly frameId: string;
   readonly sessionId: string | undefined;
 }
@@ -176,14 +196,28 @@ interface InFlightMainFrameEntry {
 export const createIsolatedWorldCache = ({
   maxEntries = 64,
   now = Date.now,
+  onDiscard,
   ttlMs = 60_000,
 }: {
   readonly maxEntries?: number | undefined;
   readonly now?: (() => number) | undefined;
+  readonly onDiscard?: ((entry: IsolatedWorldDiscard) => void) | undefined;
   readonly ttlMs?: number | undefined;
 } = {}): IsolatedWorldCache => {
   const entries = new Map<string, CachedWorldEntry>();
   const inFlight = new Map<string, InFlightWorldEntry>();
+  let nextClosedRootScanGeneration = 0;
+  const freshClosedRootScanGeneration = (): number => {
+    nextClosedRootScanGeneration += 1;
+    return nextClosedRootScanGeneration;
+  };
+  const discardEntry = (entry: CachedWorldEntry): void => {
+    onDiscard?.({
+      executionContextId: entry.executionContextId,
+      frameId: entry.frameId,
+      sessionId: entry.sessionId,
+    });
+  };
   // eslint-disable-next-line init-declarations -- filled by the frame-tree probe and cleared by invalidation
   let mainFrame: { readonly id: string; readonly expiresAt: number } | undefined;
   // eslint-disable-next-line init-declarations -- filled by the in-flight frame-tree lookup and cleared when it settles
@@ -211,6 +245,7 @@ export const createIsolatedWorldCache = ({
 
     if (cached.expiresAt <= now()) {
       entries.delete(key);
+      discardEntry(cached);
       return;
     }
 
@@ -227,7 +262,12 @@ export const createIsolatedWorldCache = ({
     const oldestKey = entries.keys().next().value;
 
     if (oldestKey !== undefined) {
+      const oldest = entries.get(oldestKey);
       entries.delete(oldestKey);
+
+      if (oldest !== undefined) {
+        discardEntry(oldest);
+      }
     }
   };
 
@@ -323,6 +363,7 @@ export const createIsolatedWorldCache = ({
       if (executionContextId !== null && !entry.cancelled) {
         entries.delete(key);
         entries.set(key, {
+          closedRootScanGeneration: freshClosedRootScanGeneration(),
           executionContextId,
           expiresAt: now() + ttlMs,
           frameId,
@@ -357,6 +398,13 @@ export const createIsolatedWorldCache = ({
   };
 
   return {
+    closedRootScanGeneration: ({ executionContextId, frameId, sessionId }) => {
+      const entry = liveEntry(frameId, sessionId);
+
+      return entry === undefined || entry.executionContextId !== executionContextId
+        ? undefined
+        : entry.closedRootScanGeneration;
+    },
     evict: (frameId, sessionId, executionContextId) => {
       const key = keyOf(frameId, sessionId);
 
@@ -368,7 +416,12 @@ export const createIsolatedWorldCache = ({
         }
       }
 
+      const evicted = entries.get(key);
       entries.delete(key);
+
+      if (evicted !== undefined) {
+        discardEntry(evicted);
+      }
     },
     invalidate: (frameId, sessionId) => {
       if (
@@ -398,8 +451,9 @@ export const createIsolatedWorldCache = ({
     },
     invalidateClosedRootScan: (frameId, sessionId) => {
       for (const entry of entries.values()) {
-        if (matches(entry, frameId, sessionId)) {
+        if ((frameId === undefined || frameId === entry.frameId) && sessionId === entry.sessionId) {
           entry.closedRootScan = undefined;
+          entry.closedRootScanGeneration = freshClosedRootScanGeneration();
         }
       }
     },
@@ -429,10 +483,21 @@ export const createIsolatedWorldCache = ({
         ? scan.result
         : undefined;
     },
-    rememberClosedRootScan: ({ executionContextId, frameId, result, revision, sessionId }) => {
+    rememberClosedRootScan: ({
+      executionContextId,
+      frameId,
+      generation,
+      result,
+      revision,
+      sessionId,
+    }) => {
       const entry = liveEntry(frameId, sessionId);
 
-      if (entry === undefined || entry.executionContextId !== executionContextId) {
+      if (
+        entry === undefined ||
+        entry.executionContextId !== executionContextId ||
+        entry.closedRootScanGeneration !== generation
+      ) {
         return;
       }
 
@@ -744,14 +809,26 @@ export const boundedDocumentExpression = (limit: number): string => `(() => {
  * Answers whether the search can still afford to read the root.
  */
 export const KEEP_CLOSED_ROOT_FUNCTION = `function () {
+  if (!(${SPEND_SCAN_NODES_FUNCTION})(this)) { return false; }
   globalThis.__kiloClosedRoots = globalThis.__kiloClosedRoots || new WeakMap();
   globalThis.__kiloClosedRoots.set(this.host, this);
   var state = globalThis.__kiloHiddenTextState;
   if (state && state.document === this.ownerDocument && typeof state.watch === 'function') {
     state.watch(this);
   }
-  return (${SPEND_SCAN_NODES_FUNCTION})(this);
+  return true;
 }`;
+
+/** Releases the probe's page-side observer and references when its isolated world is discarded. */
+export const DISPOSE_HIDDEN_TEXT_STATE_EXPRESSION = `(() => {
+  var state = globalThis.__kiloHiddenTextState;
+  if (state && state.observer) { state.observer.disconnect(); }
+  if (state && state.watched) { state.watched.clear(); }
+  delete globalThis.__kiloHiddenTextState;
+  delete globalThis.__kiloClosedRoots;
+  delete globalThis.__kiloScanNodesLeft;
+  return true;
+})()`;
 
 /**
  * `unproven` in its answer says that a candidate was not found hidden. A closed
@@ -917,20 +994,48 @@ export const hiddenTextProbeExpression = (candidates: readonly string[]): string
     if (!state) {
       var view = document.defaultView || globalThis;
       var Observer = view.MutationObserver || globalThis.MutationObserver;
-      state = { document: document, observer: null, revision: 0, watched: new WeakSet() };
+      var OPTIONS = { attributes: true, childList: true, characterData: true, subtree: true };
+      state = { document: document, observer: null, revision: 0, watched: new Set() };
+      state.connected = function (tree) {
+        if (!tree) { return false; }
+        return Boolean(tree.host ? tree.host.isConnected : tree.isConnected);
+      };
+      state.prune = function () {
+        var removed = 0;
+        state.watched.forEach(function (tree) {
+          if (!state.connected(tree)) {
+            state.watched.delete(tree);
+            removed += 1;
+          }
+        });
+        if (removed === 0 || !state.observer) { return; }
+        state.observer.disconnect();
+        state.observer.observe(document, OPTIONS);
+        state.watched.forEach(function (tree) {
+          state.observer.observe(tree, OPTIONS);
+        });
+      };
       state.watch = function (tree) {
-        if (!tree || state.watched.has(tree)) { return; }
+        if (!state.connected(tree) || state.watched.has(tree)) { return; }
         state.watched.add(tree);
         if (state.observer) {
-          state.observer.observe(tree, { attributes: true, childList: true, characterData: true, subtree: true });
+          state.observer.observe(tree, OPTIONS);
         }
         state.revision += 1;
       };
       if (typeof Observer === 'function') {
         state.observer = new Observer(function (records) {
-          if (records && records.length > 0) { state.revision += 1; }
+          if (!records || records.length === 0) { return; }
+          state.revision += 1;
+          for (var index = 0; index < records.length; index += 1) {
+            var record = records[index];
+            if (record && record.type === 'childList' && record.removedNodes && record.removedNodes.length > 0) {
+              state.prune();
+              break;
+            }
+          }
         });
-        state.observer.observe(document, { attributes: true, childList: true, characterData: true, subtree: true });
+        state.observer.observe(document, OPTIONS);
       }
       globalThis.__kiloHiddenTextState = state;
     }
@@ -938,6 +1043,7 @@ export const hiddenTextProbeExpression = (candidates: readonly string[]): string
       var pending = state.observer.takeRecords();
       if (pending && pending.length > 0) { state.revision += 1; }
     }
+    state.prune();
     return state;
   })();
   var root = document.body || document.documentElement;
@@ -1109,11 +1215,18 @@ interface ClosedRootRead {
   readonly sessionId: string | undefined;
 }
 
+interface KeptClosedRoot {
+  readonly complete: boolean;
+  /** Whether handing the root over advanced the document revision through its observer. */
+  readonly watched: boolean;
+  readonly state: 'gone' | 'kept' | 'large';
+}
+
 /** Hands one closed shadow root to the probe's world. `large` is one the search has too few nodes left to read. */
 const keepClosedRoot = async (
   { contextId, objectGroup, session, sessionId }: ClosedRootRead,
   backendNodeId: number
-): Promise<'gone' | 'kept' | 'large'> => {
+): Promise<KeptClosedRoot> => {
   const objectId = remoteObjectIdOf(
     await session.send(
       'DOM.resolveNode',
@@ -1124,7 +1237,7 @@ const keepClosedRoot = async (
   );
 
   if (objectId === undefined) {
-    return 'gone';
+    return { complete: false, state: 'gone', watched: false };
   }
 
   const answer: unknown = await session.send(
@@ -1132,32 +1245,54 @@ const keepClosedRoot = async (
     { functionDeclaration: KEEP_CLOSED_ROOT_FUNCTION, objectId, returnByValue: true },
     sessionId
   );
+  const value = evaluateValueOf(answer)?.value;
 
-  return evaluateValueOf(answer)?.value === false ? 'large' : 'kept';
+  if (value === false) {
+    return { complete: true, state: 'large', watched: false };
+  }
+
+  return value === true
+    ? { complete: true, state: 'kept', watched: true }
+    : { complete: false, state: 'kept', watched: true };
 };
+
+interface ClosedRootScan {
+  readonly complete: boolean;
+  readonly outcome: ClosedRootScanOutcome;
+  /** Whether handing a root over may have advanced the document revision. */
+  readonly watched: boolean;
+}
 
 /**
  * Hands the frame's closed shadow roots to the probe's world, one level of
  * shadow roots at a time: every tree is counted before the debugger serializes
- * it. `unread` is a frame too large to look for all of them in.
+ * it. `unread` is a frame too large to look for all of them in. A rejected or
+ * malformed read still lets the rest of the scan answer for this snapshot,
+ * but marks the scan incomplete so its outcome is not cached.
  */
-const keepClosedRoots = async (read: ClosedRootRead): Promise<'kept' | 'none' | 'unread'> => {
+const keepClosedRoots = async (read: ClosedRootRead): Promise<ClosedRootScan> => {
   const { contextId, objectGroup, session, sessionId } = read;
-  const documentId = remoteObjectIdOf(
-    await session.send(
-      'Runtime.evaluate',
-      {
-        contextId,
-        expression: boundedDocumentExpression(MAX_CLOSED_ROOT_SCAN_NODES),
-        objectGroup,
-      },
-      sessionId
-    ),
-    'result'
+  const documentResponse: unknown = await session.send(
+    'Runtime.evaluate',
+    {
+      contextId,
+      expression: boundedDocumentExpression(MAX_CLOSED_ROOT_SCAN_NODES),
+      objectGroup,
+    },
+    sessionId
   );
+  const documentId = remoteObjectIdOf(documentResponse, 'result');
+  let complete = true;
+  let watched = false;
 
   if (documentId === undefined) {
-    return 'unread';
+    const value = evaluateValueOf(documentResponse)?.value;
+
+    return {
+      complete: value === null,
+      outcome: 'unread',
+      watched,
+    };
   }
 
   let answer: 'kept' | 'none' = 'none';
@@ -1177,13 +1312,24 @@ const keepClosedRoots = async (read: ClosedRootRead): Promise<'kept' | 'none' | 
         return shadowRootsIn(isRecord(response) ? response['node'] : undefined);
       })
     );
-    const roots = described.flatMap(result => (result.status === 'fulfilled' ? result.value : []));
+    const roots: DescribedShadowRoot[] = [];
+
+    for (const result of described) {
+      if (result.status === 'fulfilled') {
+        roots.push(...result.value);
+      } else {
+        complete = false;
+      }
+    }
+
     // eslint-disable-next-line no-await-in-loop -- a closed root is counted before the next level reads it
     const counted = await Promise.allSettled(
       roots.map(async ({ backendNodeId, closed }) => ({
         backendNodeId,
         // The count of the tree around an open root included it.
-        state: closed ? await keepClosedRoot(read, backendNodeId) : 'open',
+        state: closed
+          ? await keepClosedRoot(read, backendNodeId)
+          : { complete: true, state: 'open' as const, watched: false },
       }))
     );
     const next: Record<string, unknown>[] = [];
@@ -1192,24 +1338,59 @@ const keepClosedRoots = async (read: ClosedRootRead): Promise<'kept' | 'none' | 
       if (result.status === 'fulfilled') {
         const { backendNodeId, state } = result.value;
 
-        if (state === 'large') {
-          return 'unread';
+        complete &&= state.complete;
+        watched ||= state.watched;
+
+        if (state.state === 'large') {
+          return { complete, outcome: 'unread', watched };
         }
 
-        if (state === 'kept') {
+        if (state.state === 'kept') {
           answer = 'kept';
         }
 
-        if (state !== 'gone') {
+        if (state.state !== 'gone') {
           next.push({ backendNodeId });
         }
+      } else {
+        complete = false;
       }
     }
 
     trees = next;
   }
 
-  return answer;
+  return { complete, outcome: answer, watched };
+};
+
+const CLOSED_ROOT_REVISION_EXPRESSION = `(() => {
+  var state = globalThis.__kiloHiddenTextState;
+  if (!state) { return 0; }
+  if (state.observer) {
+    var pending = state.observer.takeRecords();
+    if (pending && pending.length > 0) { state.revision += 1; }
+  }
+  return state.revision;
+})()`;
+
+/** Reads the page-side document revision after handing a rooted closed shadow root over. */
+const readClosedRootRevision = async (
+  session: Pick<BrowserToolPageSession, 'send'>,
+  contextId: number,
+  sessionId: string | undefined
+): Promise<number | undefined> => {
+  const response = await session.send(
+    'Runtime.evaluate',
+    {
+      contextId,
+      expression: CLOSED_ROOT_REVISION_EXPRESSION,
+      returnByValue: true,
+    },
+    sessionId
+  );
+  const value = evaluateValueOf(response)?.value;
+
+  return isNumber(value) ? value : undefined;
 };
 
 const releaseObjectGroup = async ({
@@ -1273,6 +1454,16 @@ const hiddenNamesOf = async ({
       : { names: hidden, unchecked };
   }
 
+  const generation = cache.closedRootScanGeneration({
+    executionContextId: contextId,
+    frameId,
+    sessionId,
+  });
+
+  if (generation === undefined) {
+    return { names: hidden, unchecked };
+  }
+
   const read: ClosedRootRead = {
     contextId,
     objectGroup: `kilo-closed-roots-${crypto.randomUUID()}`,
@@ -1282,23 +1473,34 @@ const hiddenNamesOf = async ({
   let found: readonly string[] = [];
 
   try {
-    const roots = await keepClosedRoots(read);
+    const scan = await keepClosedRoots(read);
+    const postScanRevision = (): Promise<number | undefined> =>
+      scan.watched
+        ? readClosedRootRevision(session, contextId, sessionId)
+        : Promise.resolve(first.revision);
 
-    if (roots === 'unread') {
-      cache.rememberClosedRootScan({
-        executionContextId: contextId,
-        frameId,
-        result: roots,
-        revision: first.revision,
-        sessionId,
-      });
+    if (scan.outcome === 'unread') {
+      if (scan.complete) {
+        const revision = await postScanRevision();
+
+        if (revision !== undefined) {
+          cache.rememberClosedRootScan({
+            executionContextId: contextId,
+            frameId,
+            generation,
+            result: scan.outcome,
+            revision,
+            sessionId,
+          });
+        }
+      }
 
       return { names: new Set(candidates), unchecked: true };
     }
 
-    let scanRevision = first.revision;
+    let scanRevision: number | undefined = first.revision;
 
-    if (roots === 'kept') {
+    if (scan.outcome === 'kept') {
       const second = await readProbePayloadInContext(
         session,
         contextId,
@@ -1309,19 +1511,19 @@ const hiddenNamesOf = async ({
 
       found = second?.hidden ?? [];
       unchecked ||= second?.truncated === true;
-
-      if (second !== undefined) {
-        scanRevision = second.revision;
-      }
+      scanRevision = second?.revision ?? (await postScanRevision());
     }
 
-    cache.rememberClosedRootScan({
-      executionContextId: contextId,
-      frameId,
-      result: roots,
-      revision: scanRevision,
-      sessionId,
-    });
+    if (scan.complete && scanRevision !== undefined) {
+      cache.rememberClosedRootScan({
+        executionContextId: contextId,
+        frameId,
+        generation,
+        result: scan.outcome,
+        revision: scanRevision,
+        sessionId,
+      });
+    }
   } catch {
     // The frame is gone or changed under the read: the first answer stands.
   } finally {

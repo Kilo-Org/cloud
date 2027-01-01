@@ -20,7 +20,10 @@ import {
   webMcpCallArgumentsSchema,
 } from './browser-agent-checks';
 import { runIsolatedAgentProbe } from './browser-agent-isolated-probe-script';
-import { createIsolatedWorldCache } from './browser-agent-probes';
+import {
+  createIsolatedWorldCache,
+  DISPOSE_HIDDEN_TEXT_STATE_EXPRESSION,
+} from './browser-agent-probes';
 import type { IsolatedWorldCache } from './browser-agent-probes';
 import {
   MAIN_FRAME_ID,
@@ -1936,7 +1939,29 @@ export const createBrowserToolSession = ({
   // One isolated world per top-level document for workflow evals; reusing it keeps CDP worlds from accumulating across evals.
   const isolatedWorld: TabIsolatedWorldCache = { executionContextId: undefined };
   // Per-frame isolated worlds for agent probes, shared by every caller view of this tab.
-  const probeWorlds = createIsolatedWorldCache();
+  const probeWorlds = createIsolatedWorldCache({
+    onDiscard: entry => {
+      if (debuggerApi === undefined || disposed) {
+        return;
+      }
+
+      const api = debuggerApi;
+      const commandTarget =
+        entry.sessionId === undefined ? target : { ...target, sessionId: entry.sessionId };
+
+      void (async () => {
+        try {
+          await api.sendCommand(commandTarget, 'Runtime.evaluate', {
+            contextId: entry.executionContextId,
+            expression: DISPOSE_HIDDEN_TEXT_STATE_EXPRESSION,
+            returnByValue: true,
+          });
+        } catch {
+          // The world is gone and its page-side observer with it.
+        }
+      })();
+    },
+  });
   // Out-of-process iframes auto-attached under this tab, keyed by frame id (for an OOPIF the frame id is the target id). `Page.getFrameTree` omits them, so this map is the tab's only record of them.
   const childFrames = new Map<string, BrowserToolChildFrame>();
   /** Each frame's security origin, as `Page.frameNavigated` reports it: the browser's own inheritance. */

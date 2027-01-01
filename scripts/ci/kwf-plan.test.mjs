@@ -2087,10 +2087,7 @@ test('task cache keys cover the audited deterministic task allowlist', () => {
       'workspace-packed-bin packed',
       {
         key: 'ci/workspace-tests/packed-01',
-        obligations: [
-          'workspace-tests/@kilocode/shared',
-          'workspace-tests/@kilocode/web-shared',
-        ],
+        obligations: ['workspace-tests/@kilocode/shared', 'workspace-tests/@kilocode/web-shared'],
         input: {
           kind: 'workspace-packed-bin',
           bin: 1,
@@ -2254,10 +2251,7 @@ test('task cache eligibility fails closed for every unaudited input', () => {
       'typecheck unexpected field',
       cacheArgs({ input: { kind: 'typecheck-group', group: 'web', affected: {}, extra: true } }),
     ],
-    [
-      'format-check unexpected field',
-      cacheArgs({ input: { kind: 'format-check', extra: true } }),
-    ],
+    ['format-check unexpected field', cacheArgs({ input: { kind: 'format-check', extra: true } })],
     [
       'web-build',
       cacheArgs({

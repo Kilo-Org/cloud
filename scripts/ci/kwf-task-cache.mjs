@@ -86,7 +86,10 @@ function pathTokens(value) {
 function isWellFormedRelativePath(value) {
   if (typeof value !== 'string' || value.length === 0 || value.length > 4096) return false;
   if (value.startsWith('/') || value.endsWith('/') || value.includes('\\')) return false;
-  if (/[\u0000-\u001f\u007f]/.test(value)) return false;
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    if (code < 0x20 || code === 0x7f) return false;
+  }
   const segments = value.split('/');
   return segments.every(segment => segment !== '' && segment !== '.' && segment !== '..');
 }
@@ -119,9 +122,7 @@ function isAllowedWorkspaceMember(member) {
   }
   if (typeof member.name !== 'string' || !PACKAGE_NAME_RE.test(member.name)) return false;
   if (member.name.startsWith('-')) return false;
-  const segments = member.name.startsWith('@')
-    ? member.name.slice(1).split('/')
-    : [member.name];
+  const segments = member.name.startsWith('@') ? member.name.slice(1).split('/') : [member.name];
   if (segments.some(segment => segment === '.' || segment === '..' || segment.startsWith('-'))) {
     return false;
   }
@@ -221,9 +222,7 @@ function canonicalJson(value) {
       throw new TypeError('non-plain object');
     }
     const keys = Object.keys(value).sort();
-    return `{${keys
-      .map(key => `${JSON.stringify(key)}:${canonicalJson(value[key])}`)
-      .join(',')}}`;
+    return `{${keys.map(key => `${JSON.stringify(key)}:${canonicalJson(value[key])}`).join(',')}}`;
   }
   throw new TypeError(`unsupported value type ${typeof value}`);
 }

@@ -343,6 +343,12 @@ function readGeneration(storage: FakeStorage): string | undefined {
   return context?.generation;
 }
 
+function requireGeneration(storage: FakeStorage): string {
+  const generation = readGeneration(storage);
+  if (generation === undefined) throw new Error('expected billing generation');
+  return generation;
+}
+
 function readMeasurementStarted(storage: FakeStorage): boolean | undefined {
   const context = storage.map.get(BILLING_CONTEXT_KEY) as
     | { measurementStarted?: boolean }
@@ -475,8 +481,7 @@ describe('ContainersBilling identity and admission', () => {
   it('settles only an unstarted admission still on its expected generation', async () => {
     const first = setup();
     await admit(first.instance, 'standard-4');
-    const generation = readGeneration(first.storage);
-    expect(generation).toBeDefined();
+    const generation = requireGeneration(first.storage);
 
     await first.instance.settleUnstartedAdmission('00000000-0000-4000-8000-000000000000');
     expect(readGeneration(first.storage)).toBe(generation);
@@ -489,11 +494,61 @@ describe('ContainersBilling identity and admission', () => {
 
     const consumed = setup();
     await admit(consumed.instance, 'standard-4');
-    const consumedGeneration = readGeneration(consumed.storage);
+    const consumedGeneration = requireGeneration(consumed.storage);
     consumed.container.running = true;
     await consumed.instance.settleUnstartedAdmission(consumedGeneration);
     expect(readGeneration(consumed.storage)).toBe(consumedGeneration);
     expect(consumed.meter.recordStopInputs).toHaveLength(0);
+  });
+
+  it('ignores settlement without an exact generation', async () => {
+    const { instance, storage, meter } = setup();
+    await admit(instance, 'standard-4');
+    const generation = readGeneration(storage);
+
+    await (instance.settleUnstartedAdmission as unknown as (expected?: string) => Promise<void>)();
+
+    expect(readGeneration(storage)).toBe(generation);
+    expect(meter.recordStopInputs).toHaveLength(0);
+  });
+
+  it('ignores settlement whose admission claim a newer reuse replaced', async () => {
+    const { instance, storage, meter } = setup();
+    const first = await admit(instance, 'standard-4');
+    const generation = requireGeneration(storage);
+    expect(first).toMatchObject({ success: true, billingGeneration: generation });
+    const firstClaim = first.success ? first.billingAdmissionClaim : undefined;
+    if (firstClaim === undefined) throw new Error('expected first admission claim');
+
+    const second = await admit(instance, 'standard-4');
+    expect(second).toMatchObject({ success: true, billingGeneration: generation });
+    const secondClaim = second.success ? second.billingAdmissionClaim : undefined;
+    if (secondClaim === undefined) throw new Error('expected second admission claim');
+    expect(secondClaim).not.toBe(firstClaim);
+
+    await instance.settleUnstartedAdmission(generation, firstClaim);
+    expect(readGeneration(storage)).toBe(generation);
+    expect(meter.recordStopInputs).toHaveLength(0);
+
+    await instance.settleUnstartedAdmission(generation, secondClaim);
+    expect(readGeneration(storage)).toBeUndefined();
+    expect(meter.recordStopInputs).toHaveLength(1);
+  });
+
+  it('does not settle a measured generation after its container stopped', async () => {
+    const { instance, container, storage, meter, pendingTasks } = setup();
+    await admit(instance, 'standard-4');
+    const generation = requireGeneration(storage);
+    await launch(instance, REF_A, 'standard-4');
+    await flushPending(pendingTasks);
+    expect(readMeasurementStarted(storage)).toBe(true);
+    container.running = false;
+    const stopsBefore = meter.recordStopInputs.length;
+
+    await instance.settleUnstartedAdmission(generation);
+
+    expect(readGeneration(storage)).toBe(generation);
+    expect(meter.recordStopInputs).toHaveLength(stopsBefore);
   });
 
   it('returns a capacity rejection without retrying or leaving a generation', async () => {

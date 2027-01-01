@@ -205,6 +205,9 @@ export function createCloudflareContainersProviderAdapter(deps: {
       ...(admission.billingGeneration === undefined
         ? {}
         : { billingGeneration: admission.billingGeneration }),
+      ...(admission.billingAdmissionClaim === undefined
+        ? {}
+        : { billingAdmissionClaim: admission.billingAdmissionClaim }),
     };
   };
 
@@ -215,10 +218,13 @@ export function createCloudflareContainersProviderAdapter(deps: {
     return admitStart(billing);
   };
 
-  const settleAdmission: NonNullable<
-    ProviderAdapter['settleAdmission']
-  > = async billingGeneration =>
-    deps.getContainer(deps.logicalSandboxId).settleUnstartedAdmission(billingGeneration);
+  const settleAdmission: NonNullable<ProviderAdapter['settleAdmission']> = async (
+    billingGeneration,
+    admissionClaim
+  ) =>
+    deps
+      .getContainer(deps.logicalSandboxId)
+      .settleUnstartedAdmission(billingGeneration, admissionClaim);
 
   return {
     admitStart,

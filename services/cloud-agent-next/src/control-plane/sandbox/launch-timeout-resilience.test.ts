@@ -1372,7 +1372,10 @@ describe('ensureCompute queue split and admission handoff', () => {
   function ensureOwners(options: {
     read: () => Promise<AllocationState>;
     admit: ReturnType<typeof vi.fn>;
-    admitStart?: () => Promise<{ billingGeneration?: string } | void>;
+    admitStart?: () => Promise<{
+      billingGeneration?: string;
+      billingAdmissionClaim?: string;
+    } | void>;
     settleAdmission?: ReturnType<typeof vi.fn>;
     bind?: ReturnType<typeof vi.fn>;
     recordBillingAdmission?: ReturnType<typeof vi.fn>;
@@ -1415,7 +1418,8 @@ describe('ensureCompute queue split and admission handoff', () => {
 
   function ensurePlatform(
     enqueue: ReturnType<typeof serialQueue>,
-    dispatch: ReturnType<typeof vi.fn>
+    dispatch: ReturnType<typeof vi.fn>,
+    waitUntil: (work: Promise<unknown>) => void = vi.fn()
   ) {
     return {
       sandboxId: SANDBOX_ID,
@@ -1425,7 +1429,7 @@ describe('ensureCompute queue split and admission handoff', () => {
       dispatch,
       reschedule: vi.fn(async () => {}),
       armBy: vi.fn(async () => {}),
-      waitUntil: vi.fn(),
+      waitUntil,
     } as never;
   }
 
@@ -1515,6 +1519,72 @@ describe('ensureCompute queue split and admission handoff', () => {
     expect(bind).not.toHaveBeenCalled();
     expect(recordBillingAdmission).not.toHaveBeenCalled();
     expect(dispatch).not.toHaveBeenCalled();
+  });
+
+  it('keeps a timed-out meter settlement alive and surfaces its failure', async () => {
+    const f = await sqliteFixture();
+    prepareWorkspace(f);
+    vi.useFakeTimers();
+    try {
+      const enqueue = serialQueue();
+      const meterStarted = deferred<void>();
+      const meter = deferred<{ billingGeneration: string; billingAdmissionClaim: string }>();
+      const dispatch = vi.fn();
+      const bind = vi.fn(async () => {});
+      const settleAdmission = vi.fn(async () => {
+        throw new Error('settlement unavailable');
+      });
+      const waitUntilTasks: Promise<unknown>[] = [];
+      const owners = ensureOwners({
+        read: async () => initialAllocationState(),
+        admit: vi.fn(async () => ({
+          ok: true as const,
+          freshAdmission: { policy: 'charged' as const, admitted: true as const },
+        })),
+        admitStart: () => {
+          meterStarted.resolve(undefined);
+          return meter.promise;
+        },
+        settleAdmission,
+        bind,
+      });
+      const platform = ensurePlatform(enqueue, dispatch, work => {
+        waitUntilTasks.push(Promise.resolve(work));
+      });
+
+      const ensure = ensureCompute(platform, f.db as never, owners, {} as never);
+      const outcome = ensure.then(
+        () => undefined,
+        error => error
+      );
+      await settleWithin(meterStarted.promise, 1_000);
+      await vi.advanceTimersByTimeAsync(5_000);
+      await expect(settleWithin(outcome, 1_000)).resolves.toMatchObject({
+        refusal: { code: 'compute_admission_unavailable' },
+      });
+      expect(settleAdmission).not.toHaveBeenCalled();
+
+      meter.resolve({
+        billingGeneration: 'gen-late',
+        billingAdmissionClaim: 'claim-late',
+      });
+      await flushMicrotasks();
+      await Promise.all(waitUntilTasks);
+
+      expect(waitUntilTasks).toHaveLength(1);
+      expect(settleAdmission).toHaveBeenCalledWith('gen-late', 'claim-late');
+      expect(diagnosticsLog).toHaveBeenCalledWith(
+        'meter_admission_settlement_failed',
+        expect.objectContaining({
+          sandboxId: SANDBOX_ID,
+          billingGeneration: 'gen-late',
+          errorName: 'Error',
+        }),
+        'warn'
+      );
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('discards a late admission when the allocation state changed before commit', async () => {

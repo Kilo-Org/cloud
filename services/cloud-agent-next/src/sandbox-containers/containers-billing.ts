@@ -314,8 +314,8 @@ export class ContainersBilling {
     return this.lifecycle.ensureBillingAdmission(this.billingIdentity, input);
   }
 
-  settleUnstartedAdmission(generation?: string): Promise<void> {
-    return this.lifecycle.settleUnstartedAdmission(generation);
+  settleUnstartedAdmission(generation: string, admissionClaim?: string): Promise<void> {
+    return this.lifecycle.settleUnstartedAdmission(generation, admissionClaim);
   }
 
   configureBilling(input: unknown) {

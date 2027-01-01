@@ -1003,9 +1003,9 @@ export class SandboxContainers extends DurableObject<Env> {
   }
 
   /** Settle an admission whose container never started, when it is still the current generation. */
-  async settleUnstartedAdmission(generation?: string): Promise<void> {
+  async settleUnstartedAdmission(generation: string, admissionClaim?: string): Promise<void> {
     const billing = this.billingForRecord(await this.readRecord());
-    await billing?.settleUnstartedAdmission(generation);
+    await billing?.settleUnstartedAdmission(generation, admissionClaim);
   }
 
   async isContainerRunning(): Promise<boolean> {

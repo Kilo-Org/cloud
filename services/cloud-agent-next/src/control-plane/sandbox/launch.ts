@@ -337,21 +337,35 @@ type EnsureAdmissionFlight = {
 type EnsureMeterFlight = {
   key: string;
   promise: Promise<ProviderBillingAdmission | void>;
-  release?: (billingGeneration?: string) => Promise<void>;
+  release?: (billingGeneration: string, admissionClaim?: string) => Promise<void>;
   claims: number;
   consumed: boolean;
   generation?: string;
+  claim?: string;
   settlement?: Promise<void>;
 };
 
-function settleMeterFlight(flight: EnsureMeterFlight): Promise<void> {
+function settleMeterFlight(platform: Platform, flight: EnsureMeterFlight): Promise<void> {
   if (flight.settlement !== undefined) return flight.settlement;
   if (flight.generation === undefined || flight.release === undefined) return Promise.resolve();
   const generation = flight.generation;
+  const claim = flight.claim;
   flight.settlement = Promise.resolve()
-    .then(() => flight.release?.(generation))
+    .then(() =>
+      claim === undefined ? flight.release?.(generation) : flight.release?.(generation, claim)
+    )
     .then(() => undefined)
-    .catch(() => {});
+    .catch(error => {
+      logControlDiagnostic(
+        'meter_admission_settlement_failed',
+        {
+          sandboxId: platform.sandboxId,
+          billingGeneration: sanitizeDiagnosticToken(generation),
+          errorName: sanitizeDiagnosticToken(error instanceof Error ? error.name : 'unknown'),
+        },
+        'warn'
+      );
+    });
   return flight.settlement;
 }
 
@@ -360,6 +374,7 @@ function clearMeterFlight(runtime: EnsureRuntime, flight: EnsureMeterFlight): vo
 }
 
 function releaseMeterClaim(
+  platform: Platform,
   runtime: EnsureRuntime,
   flight: EnsureMeterFlight,
   consumed: boolean
@@ -372,7 +387,7 @@ function releaseMeterClaim(
   // generation while an earlier attempt has not committed yet.
   clearMeterFlight(runtime, flight);
   if (flight.consumed) return Promise.resolve();
-  return settleMeterFlight(flight);
+  return settleMeterFlight(platform, flight);
 }
 
 type EnsureRuntime = {
@@ -655,14 +670,19 @@ export async function ensureCompute(
               : { release: provider.settleAdmission.bind(provider) }),
           };
           runtime.meterFlight = created;
-          started.then(
-            result => {
-              if (result?.billingGeneration !== undefined)
-                created.generation = result.billingGeneration;
-              if (created.claims === 0 && !created.consumed)
-                void settleMeterFlight(created).catch(() => {});
-            },
-            () => {}
+          platform.waitUntil(
+            started.then(
+              result => {
+                if (result?.billingGeneration !== undefined)
+                  created.generation = result.billingGeneration;
+                if (result?.billingAdmissionClaim !== undefined)
+                  created.claim = result.billingAdmissionClaim;
+                if (created.claims === 0 && !created.consumed)
+                  return settleMeterFlight(platform, created);
+                return undefined;
+              },
+              () => undefined
+            )
           );
           meterFlight = created;
         }
@@ -674,6 +694,8 @@ export async function ensureCompute(
           billingAdmission = (await sharedMeter.promise) ?? undefined;
           if (billingAdmission?.billingGeneration !== undefined)
             sharedMeter.generation = billingAdmission.billingGeneration;
+          if (billingAdmission?.billingAdmissionClaim !== undefined)
+            sharedMeter.claim = billingAdmission.billingAdmissionClaim;
         } catch (error) {
           if (runtime.sequence !== attempt) return;
           if (getContainerCapacityFailureReason(error) === 'container_limit_reached') {
@@ -805,7 +827,8 @@ export async function ensureCompute(
         }
       });
     } finally {
-      if (meterClaim !== undefined) await releaseMeterClaim(runtime, meterClaim, meterConsumed);
+      if (meterClaim !== undefined)
+        await releaseMeterClaim(platform, runtime, meterClaim, meterConsumed);
     }
     return;
   }

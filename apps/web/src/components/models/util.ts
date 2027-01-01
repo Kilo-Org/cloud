@@ -4,26 +4,6 @@ import type {
   OpenRouterPricing,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/openrouter-types';
 
-export type FilterState = {
-  search: string;
-  inputModalities: string[];
-  outputModalities: string[];
-  contextLengthMin: number;
-  contextLengthMax: number;
-  promptPricingMin: number;
-  promptPricingMax: number;
-  series: string[];
-  categories: string[];
-  supportedParameters: string[];
-  providers: string[];
-  providerLocations: string[];
-  noTraining: 'all' | 'yes' | 'no';
-  zdr: 'all' | 'yes' | 'no';
-  canPublish: 'all' | 'yes' | 'no';
-  showFreeOnly: boolean;
-  sortBySelected: boolean;
-};
-
 export type OpenRouterProvider = NormalizedProvider;
 
 export interface ProviderSelection {
@@ -60,63 +40,6 @@ export function getWildcardModel(providerSlug: string): string {
 export function hasWildcard(selection: ProviderSelection): boolean {
   return selection.models.includes(getWildcardModel(selection.slug));
 }
-
-export const INITIAL_FILTER_STATE: FilterState = {
-  search: '',
-  inputModalities: [],
-  outputModalities: [],
-  contextLengthMin: 0,
-  contextLengthMax: 2000000,
-  promptPricingMin: 0,
-  promptPricingMax: 0.01,
-  series: [],
-  categories: [],
-  supportedParameters: [],
-  providers: [],
-  providerLocations: [],
-  noTraining: 'all',
-  zdr: 'all',
-  canPublish: 'all',
-  showFreeOnly: false,
-  sortBySelected: false,
-};
-
-export const SERIES_OPTIONS = [
-  'GPT',
-  'Claude',
-  'Gemini',
-  'Grok',
-  'Cohere',
-  'Nova',
-  'Qwen',
-  'Yi',
-  'DeepSeek',
-  'Mistral',
-  'Llama2',
-  'Llama3',
-  'Llama4',
-  'RWKV',
-  'Qwen3',
-  'Router',
-  'Media',
-  'Other',
-  'PaLM',
-];
-
-export const CATEGORY_OPTIONS = [
-  'Programming',
-  'Roleplay',
-  'Marketing',
-  'Marketing/Seo',
-  'Technology',
-  'Science',
-  'Translation',
-  'Legal',
-  'Finance',
-  'Health',
-  'Trivia',
-  'Academia',
-];
 
 function formatPrice(price: string, unit: string): string {
   const num = parseFloat(price);

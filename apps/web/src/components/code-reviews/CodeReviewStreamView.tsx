@@ -1428,11 +1428,18 @@ export function CodeReviewStreamView({
   ]);
 
   useEffect(() => {
+    if (streamBlocked && accessDenied) {
+      setAccessDenied(false);
+    }
+  }, [streamBlocked, accessDenied]);
+
+  useEffect(() => {
+    if (streamBlocked) return;
     if (streamInfoAccessDenied || sessionMessagesAccessDenied) {
       setAccessDenied(true);
       retainedTranscriptRef.current = null;
     }
-  }, [streamInfoAccessDenied, sessionMessagesAccessDenied]);
+  }, [streamBlocked, streamInfoAccessDenied, sessionMessagesAccessDenied]);
 
   const sessionEnded = sessionRetired || sessionRetiredRef.current;
   const currentViewerGeneration = viewerGenerationRef.current;

@@ -1999,6 +1999,39 @@ describe('CodeReviewStreamView', () => {
     ).toHaveLength(0);
   });
 
+  it('re-enables review queries after a transient block clears following a rejected stream check', async () => {
+    mockGetStreamInfo.mockRejectedValue(
+      TRPCClientError.from<RootRouter>({
+        error: {
+          code: -32003,
+          message: 'Review stream unavailable.',
+          data: { code: 'FORBIDDEN', httpStatus: 403 },
+        },
+      })
+    );
+    await renderView({}, authenticatedStatus());
+    expect(text()).toContain('Review stream unavailable.');
+    const rejectedCalls = mockGetStreamInfo.mock.calls.length;
+
+    await renderView(
+      {},
+      authenticatedStatus({
+        viewerRetained: false,
+        viewerSession: null,
+        viewerUser: undefined,
+      })
+    );
+    expect(text()).toContain('Loading');
+
+    mockGetStreamInfo.mockResolvedValue(streamInfo({ status: 'completed' }));
+    mockGetMessages.mockResolvedValue(transcript('Recovered viewer transcript.'));
+    await renderView({}, authenticatedStatus());
+
+    expect(mockGetStreamInfo.mock.calls.length).toBeGreaterThan(rejectedCalls);
+    expect(text()).not.toContain('Loading');
+    expect(text()).toContain('Recovered viewer transcript.');
+  });
+
   it('blocks and recovers the transcript through a transient unavailable session check', async () => {
     mockGetStreamInfo.mockResolvedValue(streamInfo({ status: 'completed' }));
     mockGetMessages.mockResolvedValue(transcript('Private review transcript.'));
@@ -2154,6 +2187,7 @@ describe('CodeReviewStreamView', () => {
     await act(async () => {
       root.unmount();
     });
+    committedText.length = 0;
     root = createRoot(dom.container);
     mockGetMessages.mockResolvedValue(transcript('Resolved viewer transcript.'));
     await renderView(
@@ -2166,6 +2200,10 @@ describe('CodeReviewStreamView', () => {
       authenticatedStatus()
     );
 
+    expect(committedText.length).toBeGreaterThan(0);
+    expect(committedText.some(snapshot => snapshot.includes('Unresolved viewer transcript.'))).toBe(
+      false
+    );
     expect(text()).not.toContain('Unresolved viewer transcript.');
     expect(text()).toContain('Resolved viewer transcript.');
   });
@@ -2210,6 +2248,7 @@ describe('CodeReviewStreamView', () => {
     await act(async () => {
       root.unmount();
     });
+    committedText.length = 0;
     root = createRoot(dom.container);
     mockGetMessages.mockResolvedValue(transcript('Second viewer transcript.'));
     await renderView(
@@ -2222,6 +2261,10 @@ describe('CodeReviewStreamView', () => {
       })
     );
 
+    expect(committedText.length).toBeGreaterThan(0);
+    expect(committedText.some(snapshot => snapshot.includes('First viewer transcript.'))).toBe(
+      false
+    );
     expect(text()).not.toContain('First viewer transcript.');
     expect(text()).toContain('Second viewer transcript.');
   });

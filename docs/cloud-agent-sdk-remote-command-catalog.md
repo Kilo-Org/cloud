@@ -24,7 +24,8 @@ It is also cleared to `undefined` in every non-success state: while command
 discovery is loading, on failure (transient refresh error, malformed or
 oversized catalog, upgrade-required, legacy no-commands), and on owner
 replacement or disconnect. Consumers must gate on
-`state.canExitSession === true` and fail closed otherwise.
+`state.canExitSession === true` and fail closed otherwise; an explicit
+`false` and an absent `undefined` are treated identically by that gate.
 
 ## Non-fatal refresh failures
 

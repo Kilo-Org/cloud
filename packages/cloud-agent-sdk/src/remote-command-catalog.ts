@@ -46,7 +46,8 @@ export type RemoteCommandParseResult =
  * discovery is loading, on failure (transient refresh error, malformed or
  * oversized catalog, upgrade-required, legacy no-commands), and on owner
  * replacement or disconnect. Consumers must gate on
- * `state.canExitSession === true` and fail closed otherwise.
+ * `state.canExitSession === true` and fail closed otherwise; an explicit
+ * `false` and an absent `undefined` are treated identically by that gate.
  *
  * `refresh: 'error'` indicates a failed discovery: transient same-owner
  * failures retain the prior catalog, while malformed catalog parses and

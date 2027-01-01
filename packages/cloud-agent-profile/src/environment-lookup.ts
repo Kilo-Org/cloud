@@ -1,11 +1,9 @@
-import type { WorkerDb } from '@kilocode/db';
 import {
   cloud_agent_environment_setup_runs,
   cloud_agent_environments,
-  organizations,
   type CloudAgentEnvironment,
 } from '@kilocode/db/schema';
-import { and, asc, eq, inArray, isNull, or, sql, type SQL } from 'drizzle-orm';
+import { and, eq, inArray, sql, type SQL } from 'drizzle-orm';
 import {
   normalizeBitbucketUuid,
   normalizeGitlabCloneUrl,
@@ -132,48 +130,6 @@ export function environmentContainsRepository(repository: EnvironmentRepositoryI
   );
   const v2Containment = sql`${cloud_agent_environments.repositories} @> ${JSON.stringify([probe])}::jsonb`;
   return sql`(${v1Identity} OR ${v2Containment})`;
-}
-
-/**
- * The environments that match a condition, ordered by name and id, whose owning
- * organization is active. A personal environment has no organization row, so the
- * left join keeps it. Drafts are excluded unless the caller names the one draft
- * it may see.
- */
-export async function selectActiveEnvironments(
-  db: Pick<WorkerDb, 'select'>,
-  condition: SQL | undefined,
-  options?: { includeDraftId?: string }
-): Promise<CloudAgentEnvironment[]> {
-  const draftVisibility =
-    options?.includeDraftId === undefined
-      ? eq(cloud_agent_environments.is_draft, false)
-      : or(
-          eq(cloud_agent_environments.is_draft, false),
-          eq(cloud_agent_environments.id, options.includeDraftId)
-        );
-  const rows = await db
-    .select({ environment: cloud_agent_environments })
-    .from(cloud_agent_environments)
-    .leftJoin(
-      organizations,
-      eq(cloud_agent_environments.owned_by_organization_id, organizations.id)
-    )
-    .where(and(condition, draftVisibility, isNull(organizations.deleted_at)))
-    .orderBy(asc(cloud_agent_environments.name), asc(cloud_agent_environments.id));
-  return rows.map(row => row.environment);
-}
-
-/** Every active environment of an owner that contains a repository. */
-export function selectEnvironmentsContainingRepository(
-  db: Pick<WorkerDb, 'select'>,
-  owner: EnvironmentOwner,
-  repository: EnvironmentRepositoryIdentity
-): Promise<CloudAgentEnvironment[]> {
-  return selectActiveEnvironments(
-    db,
-    and(buildEnvironmentOwnershipCondition(owner), environmentContainsRepository(repository))
-  );
 }
 
 /** The outcome of choosing the environment of a session's launch repository. */

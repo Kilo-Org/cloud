@@ -72,6 +72,7 @@ export type FailureReason =
   | 'dpop_htu_mismatch'
   | 'dpop_iat'
   | 'dpop_replayed'
+  | 'dpop_replay_capacity'
   | 'jwks_unavailable'
   | 'bootstrap_unavailable'
   | 'feed_unavailable'

@@ -387,7 +387,11 @@ async function resolveContinuationPlan(args: {
     args.ctx,
     'continueHostedWorkspace',
     undefined,
-    { includeWebDefaults: true, continuationModeResolution: true }
+    {
+      includeWebDefaults: true,
+      continuationModeResolution: true,
+      verifiedOrganizationId: args.organizationId ?? undefined,
+    }
   );
   const resolvedProfile = request.profile?.resolved ?? {};
   const sources = args.input.sessions.map((session, index) => {
@@ -671,7 +675,9 @@ async function runContinuationEffects(args: {
     if (!firstStep) throw continuationError('continuation_incomplete', true);
     let workspaceSource: Awaited<ReturnType<typeof loadWorkspaceSource>>;
     try {
-      workspaceSource = await loadWorkspaceSource(db, ctx, workspaceId, organizationId);
+      workspaceSource = await loadWorkspaceSource(db, ctx, workspaceId, organizationId, {
+        verifiedOrganizationId: organizationId,
+      });
     } catch (error) {
       throw await classifyChildFailure({
         db,
@@ -766,10 +772,14 @@ async function replayCompletedParent(args: {
   ctx: TRPCContext;
   input: ContinuationInput;
   row: OperationLedgerRow;
+  verifiedOrganizationId?: string | undefined;
 }): Promise<ContinuationOutput> {
   const { db, ctx, input, row } = args;
   assertHostedTenant(effectiveHostedTenant(ctx), row.organization_id);
-  if (row.organization_id) {
+  if (
+    row.organization_id &&
+    !sameOrganizationId(args.verifiedOrganizationId, row.organization_id)
+  ) {
     await assertOrganizationMembership(db, ctx.userId, row.organization_id);
   }
   if (row.status !== 'completed') throw continuationError('session_creation_failed', false);
@@ -862,7 +872,13 @@ const continueHostedWorkspaceHandler = protectedProcedure
       throw continuationError(conflicts.OPERATION_KEY_REUSE_MISMATCH_MESSAGE, false);
     }
     if (admission.admission === 'duplicate_settled') {
-      return replayCompletedParent({ db, ctx, input, row: admission.row });
+      return replayCompletedParent({
+        db,
+        ctx,
+        input,
+        row: admission.row,
+        verifiedOrganizationId: organizationId ?? undefined,
+      });
     }
     if (
       admission.admission === 'duplicate_in_flight' ||

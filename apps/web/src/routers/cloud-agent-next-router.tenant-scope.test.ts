@@ -114,6 +114,8 @@ jest.mock('@/lib/cloud-agent/gitlab-integration-helpers', () => ({
 jest.mock('@/lib/cloud-agent/order-repositories', () => ({
   fetchRepositoryUsageByKey: (...args: unknown[]) => mockFetchRepositoryUsageByKey(...(args as [])),
   sortRepositoriesByUsage: (...args: unknown[]) => mockSortRepositoriesByUsage(...(args as [any])),
+  REPOSITORY_SEARCH_MAX_LENGTH: 200,
+  REPOSITORY_PAGE_MAX_LIMIT: 100,
 }));
 jest.mock('@/lib/r2/cloud-agent-attachments', () => ({
   generateCloudAgentAttachmentUploadUrl: (...args: unknown[]) =>

@@ -66,7 +66,11 @@ export interface ProxyClaimDeps {
   /** Whether a reconcile run already confirmed ownership in this boot. */
   hasClaimConfirmed: (path: string) => Promise<boolean>;
   writeClaimConfirmed: (path: string) => Promise<void>;
-  /** Whether reconciliation yielded .10 to another ENI in this boot. */
+  /**
+   * Whether a yield marker exists on persistent storage (`DEFAULT_CLAIM_YIELDED_FILE` under
+   * `DEFAULT_STATE_DIR`, surviving reboots). Written by post-signal boot or reconciliation when
+   * yielding .10 or the Elastic IP to a peer.
+   */
   hasClaimYielded: (path: string) => Promise<boolean>;
   writeClaimYielded: (path: string) => Promise<void>;
   removeClaimYielded: (path: string) => Promise<void>;
@@ -447,9 +451,11 @@ export type ProxyClaimBootResult =
 /**
  * Boot path for an instance that already completed its initial CloudFormation signal and then
  * rebooted. /run markers and the local /32 were wiped, but the stack is finished: never use a
- * forcible takeover claim, never signal FAILURE, and never unassign address ownership this ENI
- * already holds. Restore local state if IMDS still confirms ownership; otherwise yield to a peer
- * ENI holding .10, or reclaim an unassigned .10 without AllowReassignment.
+ * forcible takeover claim and never signal FAILURE. Restore local state if IMDS still confirms
+ * ownership; otherwise delegate to acquireClaimWithoutTakeover, which yields when a peer owns .10
+ * or the Elastic IP and, when yielding, unassigns .10 from this ENI if shouldReleasePrivateIp
+ * holds (this ENI is observed as holder or claimed .10 with no peer reported holding it). If no
+ * peer owns either address, reclaim an unassigned .10 without AllowReassignment.
  */
 async function proxyClaimPostSignalBoot(
   deps: ProxyClaimDeps,
@@ -659,7 +665,8 @@ export type ProxyReconcileResult =
  * Periodic reconciliation (15s timer):
  * - Zero AWS API calls in steady state (checks IMDS only).
  * - If .10 or EIP was lost:
- *   - Yields while another ENI holds .10 (healthy replacement in progress).
+ *   - Yields while another ENI holds .10 or another ENI/instance owns the Elastic IP (healthy
+ *     replacement in progress; see peerClaimOwner).
  *   - Immediately reclaims .10 (without AllowReassignment) + EIP when .10 is unassigned (CFN
  *     rollback terminated the failed replacement) or when our ENI still holds .10 without EIP.
  */

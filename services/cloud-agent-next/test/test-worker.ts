@@ -7,6 +7,7 @@
  * The tests expose only the Durable Objects needed for runtime coverage.
  */
 
+import { AsyncLocalStorage } from 'node:async_hooks';
 import type { CloudAgentQueueReport } from '@kilocode/worker-utils/cloud-agent-queue-report';
 import { UserKiloFacade as RealUserKiloFacade } from '../src/kilo-facade/user-kilo-facade.js';
 import {
@@ -36,11 +37,63 @@ import { getSandboxSessionStub } from '../src/sandbox-session/session-stub';
 import { SESSION_ID_RE } from '../src/shared/protocol.js';
 import { terminalPtyIdSchema } from '../src/shared/sandbox-control-protocol.js';
 import type { Env } from '../src/types';
+import {
+  invalidateRuntimeReleaseCache,
+  loadRuntimeRelease,
+  type RuntimeArtifactReader,
+} from '../src/sandbox-control/runtime-release-loader.js';
 
 type RecordedPushCall = SendCloudAgentSessionNotificationParams;
 
 const recordedNotificationCalls: RecordedPushCall[] = [];
 let remainingNotificationDispatchFailures = 0;
+
+type ProbeBucket = NonNullable<Env['RUNTIME_RELEASE_BUCKET']>;
+
+const probeBucketContext = new AsyncLocalStorage<ProbeBucket>();
+
+type RuntimeReleaseProbe = {
+  requests: number;
+  gets: number;
+  heads: number;
+  hold: boolean;
+  gate: Promise<void>;
+  releaseGate: () => void;
+  reader: RuntimeArtifactReader;
+};
+
+function createRuntimeReleaseProbe(): RuntimeReleaseProbe {
+  let releaseGate = () => {};
+  const gate = new Promise<void>(resolve => {
+    releaseGate = resolve;
+  });
+  const probe: RuntimeReleaseProbe = {
+    requests: 0,
+    gets: 0,
+    heads: 0,
+    hold: true,
+    gate,
+    releaseGate,
+    reader: {
+      async get(key) {
+        const bucket = probeBucketContext.getStore();
+        if (!bucket) throw new Error('Missing runtime release bucket');
+        probe.gets += 1;
+        if (probe.hold) await probe.gate;
+        return bucket.get(key);
+      },
+      async head(key) {
+        const bucket = probeBucketContext.getStore();
+        if (!bucket) throw new Error('Missing runtime release bucket');
+        probe.heads += 1;
+        return bucket.head(key);
+      },
+    },
+  };
+  return probe;
+}
+
+let runtimeReleaseProbe = createRuntimeReleaseProbe();
 
 // The Workers-runtime suite binds no `SESSION_INGEST` service and no Postgres,
 // so replace the binding with a storage-backed double. Integration tests seed it
@@ -144,6 +197,7 @@ type TestEnv = {
   SANDBOX_SESSION: Env['SANDBOX_SESSION'];
   NEXTAUTH_SECRET: Env['NEXTAUTH_SECRET'];
   PREVIEW_TUNNEL: Env['PREVIEW_TUNNEL'];
+  RUNTIME_RELEASE_BUCKET: Env['RUNTIME_RELEASE_BUCKET'];
 };
 
 function routeToUserKiloFacade(request: Request, env: TestEnv, userId: string): Promise<Response> {
@@ -327,6 +381,59 @@ export default {
       facadeUrl.searchParams.set('userId', userId);
       const facade = env.USER_KILO_FACADE.get(env.USER_KILO_FACADE.idFromName(userId));
       return facade.fetch(new Request(facadeUrl, request));
+    }
+
+    if (url.pathname === '/test/runtime-release-cache/reset' && request.method === 'POST') {
+      invalidateRuntimeReleaseCache();
+      runtimeReleaseProbe = createRuntimeReleaseProbe();
+      return Response.json({
+        requests: runtimeReleaseProbe.requests,
+        gets: runtimeReleaseProbe.gets,
+        heads: runtimeReleaseProbe.heads,
+      });
+    }
+
+    if (url.pathname === '/test/runtime-release-cache/release' && request.method === 'POST') {
+      runtimeReleaseProbe.hold = false;
+      runtimeReleaseProbe.releaseGate();
+      return Response.json({
+        requests: runtimeReleaseProbe.requests,
+        gets: runtimeReleaseProbe.gets,
+        heads: runtimeReleaseProbe.heads,
+      });
+    }
+
+    if (url.pathname === '/test/runtime-release-cache/stats' && request.method === 'GET') {
+      return Response.json({
+        requests: runtimeReleaseProbe.requests,
+        gets: runtimeReleaseProbe.gets,
+        heads: runtimeReleaseProbe.heads,
+      });
+    }
+
+    if (url.pathname === '/test/runtime-release-cache/load' && request.method === 'POST') {
+      const bucket = env.RUNTIME_RELEASE_BUCKET;
+      if (!bucket) return Response.json({ ok: false }, { status: 500 });
+      let descriptor: unknown;
+      try {
+        const body = await request.json<{ descriptor?: unknown }>();
+        descriptor = body.descriptor;
+      } catch {
+        return new Response('Invalid JSON', { status: 400 });
+      }
+      if (typeof descriptor !== 'string') {
+        return new Response('Missing descriptor', { status: 400 });
+      }
+      const probe = runtimeReleaseProbe;
+      probe.requests += 1;
+      try {
+        const release = await probeBucketContext.run(bucket, () =>
+          loadRuntimeRelease(descriptor, probe.reader)
+        );
+        return Response.json({ ok: true, format: release.format });
+      } catch {
+        return Response.json({ ok: false }, { status: 422 });
+      }
     }
 
     return new Response('Not Found', { status: 404 });

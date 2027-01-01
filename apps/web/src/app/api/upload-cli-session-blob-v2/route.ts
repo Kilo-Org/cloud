@@ -4,6 +4,7 @@ import * as z from 'zod';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import { personalUtsBearerSsoContext } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import { isExemptNonInteractiveCredential } from '@kilocode/web-shared/lib/organizations/organization-sso-context';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { activeOrganizationAccessSql } from '@kilocode/worker-utils/organization-membership';
 import { eq, and, isNull } from 'drizzle-orm';
@@ -40,17 +41,6 @@ type AuthenticatedRequest = Extract<
   { authFailedResponse: null }
 >;
 
-function isNonInteractiveCredential(authenticated: AuthenticatedRequest): boolean {
-  return (
-    authenticated.user.is_bot ||
-    authenticated.botId !== undefined ||
-    authenticated.cloudAgentAuthority !== undefined ||
-    authenticated.internalApiUse === true ||
-    authenticated.credential === 'delegated_workload' ||
-    authenticated.credential === 'service_assertion'
-  );
-}
-
 function organizationUploadAccessContext(
   authenticated: AuthenticatedRequest,
   request: NextRequest
@@ -64,7 +54,7 @@ function organizationUploadAccessContext(
   if (
     context.userBearerFamily === 'uts' ||
     context.browserSso !== undefined ||
-    isNonInteractiveCredential(authenticated)
+    isExemptNonInteractiveCredential(authenticated)
   ) {
     return context;
   }

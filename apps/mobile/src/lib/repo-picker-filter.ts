@@ -32,15 +32,15 @@ export function filterRepoPickerOptions<T extends NamedRepository>({
   repositories,
   search,
 }: {
-  repositories: T[];
+  repositories: readonly T[];
   search: string;
 }): T[] {
   if (search.trim() === '') {
-    return repositories;
+    return repositories as T[];
   }
   const query = foldForSearch(search).trim();
   if (!query) {
-    return repositories;
+    return repositories as T[];
   }
   return repositories.filter(repo =>
     (repo.foldedFullName ?? foldForSearch(repo.fullName)).includes(query)

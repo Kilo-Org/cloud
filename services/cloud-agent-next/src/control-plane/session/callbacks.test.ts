@@ -16,6 +16,7 @@ import {
 } from '../../do-capability.js';
 import { storeMessageCallbackTrace } from './message-callback-trace.js';
 import {
+  CALLBACK_ENQUEUE_MAX_ATTEMPTS,
   CALLBACK_ENQUEUE_RETRY_MS,
   CALLBACK_OUTBOX_CACHE_MAX_ENTRIES,
   CALLBACK_OUTBOX_CACHE_TTL_MS,
@@ -720,6 +721,254 @@ describe('control-plane callback outbox cache', () => {
     const activity = JSON.parse(payload?.recentActivity ?? 'null');
     expect(activity.messages).toHaveLength(2);
     expect(activity.messages[1].text).toBe('Final answer');
+  });
+});
+
+describe('control-plane callback outbox batching', () => {
+  function pendingJob(dueAt: number, messageId: string, attempts = 0): PendingCallbackJob {
+    return {
+      job: {
+        target: { url: 'https://example.com/callback' },
+        payload: {
+          sessionId: metadata.identity.sessionId,
+          cloudAgentSessionId: metadata.identity.sessionId,
+          messageId,
+          status: 'completed',
+        },
+      },
+      attempts,
+      dueAt,
+    };
+  }
+
+  function createBatchHarness(options?: {
+    sendBatch?: (messages: Array<{ body: CallbackQueueMessage }>) => Promise<unknown>;
+  }) {
+    const stored = new Map<string, unknown>();
+    const batches: CallbackQueueMessage[][] = [];
+    const sent: CallbackQueueMessage[] = [];
+    const send = vi.fn(async (message: CallbackQueueMessage) => {
+      sent.push(structuredClone(message));
+      return { metadata: { metrics: { backlogCount: 0, backlogBytes: 0 } } };
+    });
+    const sendBatch = vi.fn(async (messages: Array<{ body: CallbackQueueMessage }>) => {
+      const batch = messages.map(message => structuredClone(message.body));
+      batches.push(batch);
+      if (options?.sendBatch) await options.sendBatch(messages);
+      return { metadata: { metrics: { backlogCount: 0, backlogBytes: 0 } } };
+    });
+    const callbacks = createMessageCallbacks({
+      storage: {
+        kv: {
+          get: <T>(key: string) => stored.get(key) as T | undefined,
+          put: (key: string, value: unknown) => {
+            stored.set(key, value);
+          },
+          delete: (key: string) => stored.delete(key),
+          list: () => stored,
+        } as unknown as DurableObjectStorage['kv'],
+      },
+      getMetadata: () => metadata,
+      getCallbackQueue: () => ({ send, sendBatch }),
+      getTurnAssistantAnswersForUserMessage: () => ({ finalAnswer: null, recentAnswers: [] }),
+    });
+    return { stored, batches, sent, send, sendBatch, callbacks };
+  }
+
+  it('splits more than 100 due entries into bounded sendBatch chunks in order', async () => {
+    const now = 1_000_000;
+    const { callbacks, stored, batches, sent, send } = createBatchHarness();
+    for (let index = 0; index < 250; index++) {
+      stored.set(
+        `${CALLBACK_OUTBOX_PREFIX}msg_${index}`,
+        pendingJob(now - 1, `msg_${String(index).padStart(3, '0')}`)
+      );
+    }
+
+    await callbacks.repair(now);
+
+    expect(batches.map(batch => batch.length)).toEqual([100, 100, 50]);
+    expect(
+      batches.flat().map(message => ('type' in message ? undefined : message.payload.messageId))
+    ).toEqual(Array.from({ length: 250 }, (_, index) => `msg_${String(index).padStart(3, '0')}`));
+    expect(send).not.toHaveBeenCalled();
+    expect(sent).toHaveLength(0);
+    expect(stored.size).toBe(0);
+  });
+
+  it('splits batches by the conservative serialized-byte budget', async () => {
+    const now = 1_000_000;
+    const { callbacks, stored, batches } = createBatchHarness();
+    for (let index = 0; index < 5; index++) {
+      const messageId = `msg_${index}`;
+      stored.set(`${CALLBACK_OUTBOX_PREFIX}${messageId}`, {
+        job: {
+          target: { url: 'https://example.com/callback' },
+          payload: {
+            sessionId: metadata.identity.sessionId,
+            cloudAgentSessionId: metadata.identity.sessionId,
+            messageId,
+            status: 'completed',
+            lastAssistantMessageText: 'x'.repeat(70_000),
+          },
+        },
+        attempts: 0,
+        dueAt: now - 1,
+      } satisfies PendingCallbackJob);
+    }
+
+    await callbacks.repair(now);
+
+    expect(batches.map(batch => batch.length)).toEqual([2, 2, 1]);
+    for (const batch of batches) {
+      const bytes = new TextEncoder().encode(JSON.stringify(batch)).byteLength;
+      expect(bytes).toBeLessThan(256 * 1024);
+    }
+    expect(stored.size).toBe(0);
+  });
+
+  it('counts UTF-8 bytes rather than UTF-16 code units when packing batches', async () => {
+    const now = 1_000_000;
+    const { callbacks, stored, batches } = createBatchHarness();
+    for (let index = 0; index < 6; index++) {
+      const messageId = `msg_${index}`;
+      stored.set(`${CALLBACK_OUTBOX_PREFIX}${messageId}`, {
+        job: {
+          target: { url: 'https://example.com/callback' },
+          payload: {
+            sessionId: metadata.identity.sessionId,
+            cloudAgentSessionId: metadata.identity.sessionId,
+            messageId,
+            status: 'completed',
+            // Each character encodes to two UTF-8 bytes, placing three messages
+            // over the 200 KB budget even though the UTF-16 length is under it.
+            lastAssistantMessageText: 'é'.repeat(40_000),
+          },
+        },
+        attempts: 0,
+        dueAt: now - 1,
+      } satisfies PendingCallbackJob);
+    }
+
+    await callbacks.repair(now);
+
+    expect(batches.map(batch => batch.length)).toEqual([2, 2, 2]);
+    for (const batch of batches) {
+      const bytes = new TextEncoder().encode(
+        JSON.stringify(batch.map(body => ({ body, contentType: 'json' })))
+      ).byteLength;
+      expect(bytes).toBeLessThanOrEqual(200_000);
+    }
+    expect(stored.size).toBe(0);
+  });
+
+  it('serializes each outbound message once instead of probing candidate batches', async () => {
+    const now = 1_000_000;
+    const { callbacks, stored, batches } = createBatchHarness();
+    for (let index = 0; index < 3; index++) {
+      const messageId = `msg_${index}`;
+      stored.set(`${CALLBACK_OUTBOX_PREFIX}${messageId}`, {
+        job: {
+          target: { url: 'https://example.com/callback' },
+          payload: {
+            sessionId: metadata.identity.sessionId,
+            cloudAgentSessionId: metadata.identity.sessionId,
+            messageId,
+            status: 'completed',
+            lastAssistantMessageText: 'x'.repeat(70_000),
+          },
+        },
+        attempts: 0,
+        dueAt: now - 1,
+      } satisfies PendingCallbackJob);
+    }
+
+    const stringifySpy = vi.spyOn(JSON, 'stringify');
+    let stringifyCalls = 0;
+    let stringifiedArrays = 0;
+    try {
+      await callbacks.repair(now);
+      stringifyCalls = stringifySpy.mock.calls.length;
+      stringifiedArrays = stringifySpy.mock.calls.filter(([value]) => Array.isArray(value)).length;
+    } finally {
+      stringifySpy.mockRestore();
+    }
+
+    expect(batches.map(batch => batch.length)).toEqual([2, 1]);
+    expect(stringifiedArrays).toBe(0);
+    expect(stringifyCalls).toBe(3);
+    expect(stored.size).toBe(0);
+  });
+
+  it('accounts for per-entry wrapper bytes when packing near the byte budget', async () => {
+    const now = 1_000_000;
+    const { callbacks, stored, batches } = createBatchHarness();
+    const encoder = new TextEncoder();
+    for (let index = 0; index < 2; index++) {
+      const messageId = `msg_${index}`;
+      const makeJob = (lastAssistantMessageText: string) => ({
+        target: { url: 'https://example.com/callback' },
+        payload: {
+          sessionId: metadata.identity.sessionId,
+          cloudAgentSessionId: metadata.identity.sessionId,
+          messageId,
+          status: 'completed' as const,
+          lastAssistantMessageText,
+        },
+      });
+      const baseEntryBytes = encoder.encode(
+        JSON.stringify({ body: makeJob(''), contentType: 'json' })
+      ).byteLength;
+      // Two entries at exactly 100 KB each exceed the 200 KB batch budget once
+      // the array brackets and separator are included, even though the payload
+      // objects alone would fit.
+      const job = makeJob('x'.repeat(100_000 - baseEntryBytes));
+      stored.set(`${CALLBACK_OUTBOX_PREFIX}${messageId}`, {
+        job,
+        attempts: 0,
+        dueAt: now - 1,
+      } satisfies PendingCallbackJob);
+    }
+
+    await callbacks.repair(now);
+
+    expect(batches.map(batch => batch.length)).toEqual([1, 1]);
+    const combinedBytes = encoder.encode(
+      JSON.stringify(batches.flat().map(body => ({ body, contentType: 'json' })))
+    ).byteLength;
+    expect(combinedBytes).toBeGreaterThan(200_000);
+    expect(stored.size).toBe(0);
+  });
+
+  it('retains retry reservations, abandons exhausted entries, and continues after a failed batch', async () => {
+    const now = 1_000_000;
+    let batchCall = 0;
+    const { callbacks, stored, batches } = createBatchHarness({
+      sendBatch: async () => {
+        batchCall += 1;
+        if (batchCall === 1) throw new Error('batch failed');
+      },
+    });
+    for (let index = 0; index < 101; index++) {
+      const messageId = `msg_${index}`;
+      stored.set(
+        `${CALLBACK_OUTBOX_PREFIX}${messageId}`,
+        pendingJob(now - 1, messageId, index === 0 ? CALLBACK_ENQUEUE_MAX_ATTEMPTS - 1 : 0)
+      );
+    }
+
+    await callbacks.repair(now);
+
+    expect(batches.map(batch => batch.length)).toEqual([100, 1]);
+    expect(stored.has(`${CALLBACK_OUTBOX_PREFIX}msg_0`)).toBe(false);
+    for (let index = 1; index < 100; index++) {
+      expect(stored.get(`${CALLBACK_OUTBOX_PREFIX}msg_${index}`)).toMatchObject({
+        attempts: 1,
+        dueAt: now + CALLBACK_ENQUEUE_RETRY_MS,
+      });
+    }
+    expect(stored.has(`${CALLBACK_OUTBOX_PREFIX}msg_100`)).toBe(false);
+    expect(stored.size).toBe(99);
   });
 });
 

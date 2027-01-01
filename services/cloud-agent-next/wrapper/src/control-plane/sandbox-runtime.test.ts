@@ -21,6 +21,7 @@ import { SandboxTerminals } from './sandbox-terminals.js';
 import { directoryHome } from './workspace-home.js';
 import { readWorkspaceStamp } from './workspace-stamp.js';
 import { createSandboxRuntime } from './sandbox-runtime.js';
+import { loadLibc } from './sandbox-files.js';
 
 let root: string;
 let workspace: string;
@@ -348,6 +349,96 @@ describe('sandbox runtime file and change redaction', () => {
       expect(refused.error.message).not.toContain('secret-file');
       expect(JSON.stringify(frames)).not.toContain('secret-file');
     } finally {
+      await runtime.shutdown();
+    }
+  });
+});
+
+describe('sandbox runtime file operation interleaving', () => {
+  it('delivers another file result while a large directory removal yields', async () => {
+    const bulk = path.join(workspace, 'bulk');
+    await fs.mkdir(bulk);
+    for (let index = 0; index < 120; index += 1) {
+      await fs.writeFile(path.join(bulk, `f-${index}`), 'x');
+    }
+    const libc = loadLibc();
+    if (libc === null) return;
+    const realUnlinkat = libc.unlinkat.bind(libc);
+    let unlinks = 0;
+    const unlinksWhenListed: number[] = [];
+    const unlinkat = spyOn(libc, 'unlinkat').mockImplementation(
+      (dirfd: number, name: Buffer, flags: number) => {
+        unlinks += 1;
+        return realUnlinkat(dirfd, name, flags);
+      }
+    );
+    const frames: ControlPlaneWrapperFrame[] = [];
+    const preparation = {
+      prepareSandbox: async () => ({
+        outcome: 'blank' as const,
+        setupExecuted: false,
+        commandFailures: 0,
+      }),
+    } as unknown as PreparationManager;
+    const runtime = createSandboxRuntime({
+      controlUrl: 'ws://127.0.0.1:1/sandbox-control/sbx_1',
+      credential: 'launch-credential',
+      preparation: { current: preparation },
+      workload: {
+        uid: process.getuid?.() ?? 0,
+        gid: process.getgid?.() ?? 0,
+        user: 'test-workload',
+        home: path.join(root, 'workload-home'),
+      },
+      allowUnseparatedIdentityForTest: true,
+      send: frame => {
+        frames.push(frame);
+        if (frame.type === 'sandbox.result' && frame.requestId === 'list-during-remove') {
+          if (unlinksWhenListed.length === 0) unlinksWhenListed.push(unlinks);
+        }
+      },
+    });
+    try {
+      runtime.handle({
+        type: 'sandbox.prepare',
+        requestId: 'prepare-interleave',
+        spec: spec(),
+      } as ControlPlaneWrapperFrame);
+      await waitFor(() => frames.some(frame => frame.type === 'sandbox.result'));
+      runtime.handle({
+        type: 'sandbox.file.op',
+        requestId: 'remove-bulk',
+        op: 'remove',
+        path: 'bulk',
+      } as unknown as ControlPlaneWrapperFrame);
+      runtime.handle({
+        type: 'sandbox.file.op',
+        requestId: 'list-during-remove',
+        op: 'list',
+        path: '',
+      } as unknown as ControlPlaneWrapperFrame);
+      await waitFor(
+        () =>
+          frames.filter(
+            frame =>
+              frame.type === 'sandbox.result' &&
+              (frame.requestId === 'remove-bulk' || frame.requestId === 'list-during-remove')
+          ).length === 2
+      );
+      const removeResult = frames.find(
+        frame => frame.type === 'sandbox.result' && frame.requestId === 'remove-bulk'
+      );
+      const listResult = frames.find(
+        frame => frame.type === 'sandbox.result' && frame.requestId === 'list-during-remove'
+      );
+      expect(removeResult).toMatchObject({ ok: true });
+      expect(listResult).toMatchObject({ ok: true });
+      expect(unlinksWhenListed).toHaveLength(1);
+      expect(unlinksWhenListed[0]).toBeGreaterThan(0);
+      expect(unlinksWhenListed[0]).toBeLessThan(120);
+      expect(await fs.readdir(workspace)).toEqual([]);
+    } finally {
+      unlinkat.mockRestore();
       await runtime.shutdown();
     }
   });

@@ -401,6 +401,37 @@ describe('workspaceComputeAdmission recorded admission', () => {
     expect(h.lease.admit).toHaveBeenCalledWith(expect.objectContaining({ accountAdmission }));
   });
 
+  it('reads the workspace spec once per compute admission evaluation', async () => {
+    const h = harness({ currentGeneration: 'gen-1' });
+    h.lease.admit.mockResolvedValue({
+      ok: true,
+      freshAdmission: { policy: 'charged', admitted: true },
+    });
+
+    await expect(
+      workspaceComputeAdmission(h.platform as never, {} as never, h.owners as never, 'alloc-1')
+    ).resolves.toMatchObject({ ok: true });
+    expect(spec.reads).toBe(1);
+  });
+
+  it('reads the workspace spec once per preview evaluation', async () => {
+    const h = harness({ currentGeneration: 'gen-1' });
+    h.lease.admit.mockResolvedValue({
+      ok: true,
+      freshAdmission: { policy: 'exempt', admitted: true },
+    });
+
+    await expect(
+      previewWorkspaceComputeAdmission(
+        h.platform as never,
+        {} as never,
+        h.owners as never,
+        'alloc-1'
+      )
+    ).resolves.toMatchObject({ ok: true });
+    expect(spec.reads).toBe(1);
+  });
+
   it('does not reuse an admission recorded for another allocation and records only a confirmed generation', async () => {
     const h = harness({
       recorded: {

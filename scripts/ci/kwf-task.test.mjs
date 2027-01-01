@@ -3176,10 +3176,14 @@ test('workspace-packed-bin caps packed Vitest members with per-member VITEST_MAX
   );
   const steps = resolved.steps.slice(1);
   const stepFor = name => steps.find(entry => entry.args.includes(name));
+  const workerdStep = steps.find(
+    entry => entry.args.includes('cloudflare-uts') && entry.args.includes('test:workers')
+  );
+  assert.ok(workerdStep, 'cloudflare-uts Workerd shard step is emitted');
   assert.equal(
-    stepFor('cloudflare-uts').env.VITEST_MAX_WORKERS,
+    workerdStep.env.VITEST_MAX_WORKERS,
     '2',
-    'cloudflare-uts keeps its config cap of 2'
+    'cloudflare-uts Workerd shards keep their config cap of 2'
   );
   assert.equal(
     stepFor('event-service').env.VITEST_MAX_WORKERS,
@@ -3190,6 +3194,34 @@ test('workspace-packed-bin caps packed Vitest members with per-member VITEST_MAX
     stepFor('kilo-chat').env.VITEST_MAX_WORKERS,
     '4',
     'normal parallel member uses packedWorkerCap'
+  );
+  const repoScript = resolveTaskCommand(
+    {
+      version: 1,
+      taskKey: 'ci/workspace-tests/cloudflare-uts-repo-script',
+      suite: 'ci',
+      profile: 'normal',
+      input: {
+        kind: 'workspace-packed-bin',
+        bin: null,
+        members: [{ name: 'cloudflare-uts', dir: 'services/uts', suite: 'repo-script' }],
+      },
+    },
+    { cwd: '/workspace/repo', runnerTemp: '/tmp' }
+  );
+  const repoScriptStep = repoScript.steps
+    .slice(1)
+    .find(entry => entry.args.includes('vitest.node.config.ts'));
+  assert.ok(repoScriptStep, 'cloudflare-uts repo-script step is emitted');
+  assert.equal(
+    repoScriptStep.env.VITEST_MAX_WORKERS,
+    '4',
+    'cloudflare-uts repo-script runs Node without the Workerd cap'
+  );
+  assert.notEqual(
+    repoScriptStep.env.VITEST_MAX_WORKERS,
+    '2',
+    'cloudflare-uts repo-script is not capped to 2'
   );
 });
 

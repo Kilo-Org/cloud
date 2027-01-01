@@ -235,12 +235,17 @@ function ensureRootManifestDependencies(repoDir, filters) {
     });
   const storeDir = pnpmStoreDir();
   if (storeDir !== null) {
+    const storeArgs = ['--store-dir', storeDir];
     try {
-      run([...args, '--offline', '--store-dir', storeDir]);
+      run([...args, '--offline', ...storeArgs]);
       return;
     } catch (error) {
       if (error?.signal) throw error;
     }
+    // Offline misses delta packages; stay on the mounted store and prefer it
+    // so only missing packages hit the registry and writes stay in the upper.
+    run([...args, '--prefer-offline', ...storeArgs]);
+    return;
   }
   run(args);
 }

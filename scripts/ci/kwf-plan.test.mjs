@@ -1639,8 +1639,20 @@ test('manifest pull requests install root dependencies only when js-yaml is miss
     runPlan('lockfile change fallback', { 'pnpm-lock.yaml': `# fallback\n${lockfile}` });
     assert.deepEqual(
       invocations(),
-      [[...baseArgs, '--offline', '--store-dir', storeDir], baseArgs],
-      'offline failure retries online once without the store flags'
+      [
+        [...baseArgs, '--offline', '--store-dir', storeDir],
+        [...baseArgs, '--prefer-offline', '--store-dir', storeDir],
+      ],
+      'offline failure retries online once, keeping --prefer-offline and the store dir'
+    );
+    for (const args of invocations()) {
+      const storeIndex = args.indexOf('--store-dir');
+      assert.ok(storeIndex !== -1, 'root install keeps --store-dir');
+      assert.equal(args[storeIndex + 1], storeDir, 'root install keeps the seed store dir');
+    }
+    assert.ok(
+      invocations()[1].includes('--prefer-offline'),
+      'online fallback prefers the seeded store over the registry'
     );
     delete process.env.FAKE_PNPM_FAIL_OFFLINE;
 

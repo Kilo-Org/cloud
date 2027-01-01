@@ -37,6 +37,8 @@ const requestFields = new Set([
   'verbosity',
   'user',
   'cache_control',
+  'prompt_cache_key',
+  'prompt_cache_retention',
 ]);
 
 const localContentTypes = new Set([
@@ -93,6 +95,7 @@ const reasoningDetailTypes = new Set([
 ]);
 
 const cacheControlTtlValues = new Set(['5m', '1h']);
+const promptCacheRetentionValues = new Set(['in-memory', '24h']);
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -105,6 +108,18 @@ function cacheControl(value: unknown): boolean {
     Object.keys(value).every(key => key === 'type' || key === 'ttl') &&
     (value.ttl === undefined ||
       (typeof value.ttl === 'string' && cacheControlTtlValues.has(value.ttl)))
+  );
+}
+
+function promptCacheKey(value: unknown): boolean {
+  return (
+    value === undefined || (typeof value === 'string' && value.length > 0 && value.length <= 64)
+  );
+}
+
+function promptCacheRetention(value: unknown): boolean {
+  return (
+    value === undefined || (typeof value === 'string' && promptCacheRetentionValues.has(value))
   );
 }
 
@@ -237,7 +252,9 @@ export async function isolatedInferenceBody(request: Request): Promise<string | 
       ) ||
       (body.tools !== undefined && (!Array.isArray(body.tools) || !body.tools.every(clientTool))) ||
       !clientToolChoice(body.tool_choice) ||
-      (body.cache_control !== undefined && !cacheControl(body.cache_control))
+      (body.cache_control !== undefined && !cacheControl(body.cache_control)) ||
+      !promptCacheKey(body.prompt_cache_key) ||
+      !promptCacheRetention(body.prompt_cache_retention)
     ) {
       return null;
     }

@@ -257,6 +257,8 @@ function setupSignedCommitGit(input: {
           : Response.json({
               data: { createCommitOnBranch: { commit: { oid: signedServerCommit } } },
             });
+      if (String(url).includes(`/commits/${signedServerCommit}`))
+        return Response.json({ commit: { verification: { verified: true } } });
       return Response.json({ ref: 'refs/heads/feature/cool-stuff' }, { status: 201 });
     })
   );

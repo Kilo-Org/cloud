@@ -26,9 +26,12 @@ vi.mock('../../scm-broker/github-egress.js', async importOriginal => ({
 import { router } from '../auth.js';
 import {
   HOSTED_PULL_REQUEST_FILE_FETCH_CONCURRENCY,
+  findPullRequestFile,
   getHostedWorkspacePullRequest,
   getHostedWorkspacePullRequestFile,
+  listPullRequestFiles,
   resetHostedWorkspacePullRequestCachesForTest,
+  type PullRequestTarget,
 } from './hosted-workspace-pull-request.js';
 
 const userId = 'usr_owner';
@@ -340,7 +343,7 @@ describe('getHostedWorkspacePullRequest', () => {
         },
       ],
     });
-    expect(fetch).toHaveBeenCalledTimes(6);
+    expect(fetch).toHaveBeenCalledTimes(3);
     const headers = (fetch.mock.calls[0]?.[1] as RequestInit | undefined)?.headers as Record<
       string,
       string
@@ -366,11 +369,11 @@ describe('getHostedWorkspacePullRequest', () => {
     );
 
     await test.caller.getHostedWorkspacePullRequest({ workspaceId });
-    expect(fetch).toHaveBeenCalledTimes(6);
+    expect(fetch).toHaveBeenCalledTimes(3);
     await test.caller.getHostedWorkspacePullRequest({ workspaceId });
-    expect(fetch).toHaveBeenCalledTimes(7);
-    expect(requestUrl(fetch.mock.calls[6]?.[0])).toContain('/pulls/145');
-    expect(requestUrl(fetch.mock.calls[6]?.[0])).not.toContain('/files');
+    expect(fetch).toHaveBeenCalledTimes(4);
+    expect(requestUrl(fetch.mock.calls[3]?.[0])).toContain('/pulls/145');
+    expect(requestUrl(fetch.mock.calls[3]?.[0])).not.toContain('/files');
   });
 
   it('surfaces a timed-out GitHub request as unavailable', async () => {
@@ -616,7 +619,7 @@ describe('getHostedWorkspacePullRequestFile', () => {
     });
 
     await test.caller.getHostedWorkspacePullRequest({ workspaceId });
-    expect(fetch).toHaveBeenCalledTimes(7);
+    expect(fetch).toHaveBeenCalledTimes(4);
 
     const nextFetch = routeFetch({
       pullRequests: [jsonResponse(livePullRequest()), jsonResponse(livePullRequest())],
@@ -729,18 +732,29 @@ describe('pull request file pagination', () => {
         return jsonResponse(livePullRequest());
       })
     );
+    const link = (next: number, last: number) =>
+      `<https://api.github.com/repos/Kilo-Org/cloud/pulls/145/files?page=${next}>; rel="next", <https://api.github.com/repos/Kilo-Org/cloud/pulls/145/files?page=${last}>; rel="last"`;
     const test = fixture({ rows: [cachedRow] });
     const resultPromise = test.caller.getHostedWorkspacePullRequest({ workspaceId });
 
-    await waitUntil(() => deferredPages.size === HOSTED_PULL_REQUEST_FILE_FETCH_CONCURRENCY);
-    expect(requestedPages).toEqual([1, 2, 3, 4]);
+    await vi.waitFor(() => expect(deferredPages.has(1)).toBe(true));
+    expect(requestedPages).toEqual([1]);
+    deferredPages
+      .get(1)!
+      .resolve(jsonResponse(pageFiles(1, 50), { headers: { link: link(2, 6) } }));
+
+    await vi.waitFor(() => expect(requestedPages).toEqual([1, 2, 3, 4, 5]));
     expect(maxActive).toBeGreaterThan(1);
     expect(maxActive).toBeLessThanOrEqual(HOSTED_PULL_REQUEST_FILE_FETCH_CONCURRENCY);
 
-    for (let page = 1; page <= 6; page += 1) {
-      await waitUntil(() => deferredPages.has(page));
-      deferredPages.get(page)!.resolve(jsonResponse(pageFiles(page, page === 6 ? 1 : 50)));
+    for (let page = 2; page <= 5; page += 1) {
+      await vi.waitFor(() => expect(deferredPages.has(page)).toBe(true));
+      deferredPages
+        .get(page)!
+        .resolve(jsonResponse(pageFiles(page, 50), { headers: { link: link(page + 1, 6) } }));
     }
+    await vi.waitFor(() => expect(deferredPages.has(6)).toBe(true));
+    deferredPages.get(6)!.resolve(jsonResponse(pageFiles(6, 1)));
 
     const result = await resultPromise;
     expect(result).toMatchObject({ status: 'linked', truncated: false });
@@ -792,7 +806,7 @@ describe('pull request file pagination', () => {
       .map(([input]) => requestUrl(input))
       .filter(url => url.includes('/files?'))
       .map(url => Number(new URL(url).searchParams.get('page')));
-    expect(requestedPages).toEqual([1, 2, 3, 4]);
+    expect(requestedPages).toEqual([1]);
 
     const listFetch = routeFetch({
       pullRequests: [jsonResponse(livePullRequest()), jsonResponse(livePullRequest())],
@@ -809,31 +823,38 @@ describe('pull request file pagination', () => {
   });
 
   it('publishes a newly built complete index only after successful head revalidation', async () => {
+    const revalidationGate = deferred<Response>();
+    let pulls = 0;
+    let files = 0;
+    const fetch = vi.fn((input: RequestInfo | URL) => {
+      const url = requestUrl(input);
+      if (/\/files\?/.test(url)) {
+        files += 1;
+        return Promise.resolve(jsonResponse(filesPayload));
+      }
+      pulls += 1;
+      if (pulls === 2) return revalidationGate.promise;
+      return Promise.resolve(jsonResponse(livePullRequest()));
+    });
+    vi.stubGlobal('fetch', fetch);
     const test = fixture({ rows: [cachedRow] });
-    routeFetch({
-      pullRequests: [
-        jsonResponse(livePullRequest()),
-        jsonResponse(
-          livePullRequest({
-            head: { ref: 'feature/diffs', sha: otherSha, repo: { full_name: 'Kilo-Org/cloud' } },
-          })
-        ),
-      ],
-      filesPages: { 1: jsonResponse(filesPayload) },
-    });
 
-    await expect(test.caller.getHostedWorkspacePullRequest({ workspaceId })).resolves.toMatchObject(
-      { status: 'stale' }
-    );
+    const owner = test.caller.getHostedWorkspacePullRequest({ workspaceId });
+    await vi.waitFor(() => expect(pulls).toBe(2));
 
-    const refetch = routeFetch({
-      pullRequests: [jsonResponse(livePullRequest()), jsonResponse(livePullRequest())],
-      filesPages: { 1: jsonResponse(filesPayload) },
-    });
+    const concurrent = await test.caller.getHostedWorkspacePullRequest({ workspaceId });
+    expect(concurrent).toMatchObject({ status: 'linked' });
+
+    revalidationGate.resolve(jsonResponse(livePullRequest()));
+    await expect(owner).resolves.toMatchObject({ status: 'linked' });
+    expect(files).toBe(2);
+    expect(pulls).toBe(4);
+
+    const acceptedFiles = files;
     await expect(test.caller.getHostedWorkspacePullRequest({ workspaceId })).resolves.toMatchObject(
       { status: 'linked' }
     );
-    expect(refetch.mock.calls.some(([input]) => requestUrl(input).includes('/files?'))).toBe(true);
+    expect(files).toBe(acceptedFiles);
   });
 
   it.each([
@@ -968,7 +989,7 @@ describe('hosted workspace pull request egress route', () => {
     });
     expect(egressMocks.create).toHaveBeenCalledTimes(1);
     expect(egressMocks.create.mock.calls[0]?.[1]).toBe(ORGANIZATION);
-    expect(egressFetch).toHaveBeenCalledTimes(6);
+    expect(egressFetch).toHaveBeenCalledTimes(3);
     expect(egressFetch.mock.calls[0]?.[0]).toEqual(expect.stringContaining('/pulls/145'));
     expect(directFetch).not.toHaveBeenCalled();
     expect(refusals()).toEqual([]);
@@ -993,7 +1014,7 @@ describe('hosted workspace pull request egress route', () => {
     );
     expect(egressMocks.create).not.toHaveBeenCalled();
     expect(egressFetch).not.toHaveBeenCalled();
-    expect(directFetch).toHaveBeenCalledTimes(6);
+    expect(directFetch).toHaveBeenCalledTimes(3);
     expect(refusals()).toEqual([]);
   });
 
@@ -1162,8 +1183,7 @@ describe('hosted workspace pull request egress route', () => {
     await expect(test.caller.getHostedWorkspacePullRequest({ workspaceId })).resolves.toMatchObject(
       { status: 'unavailable', reason: 'github_unavailable' }
     );
-    expect(mocks.resolveAuth).toHaveBeenCalledTimes(1);
-    expect(mocks.resolveAuth.mock.calls[0]?.[1]).toMatchObject({ allowUserAuthorization: false });
+    expect(mocks.resolveAuth).not.toHaveBeenCalled();
     expect(directFetch).not.toHaveBeenCalled();
     const logs = refusals();
     expect(logs).toEqual([
@@ -1242,8 +1262,7 @@ describe('hosted workspace pull request egress route', () => {
     await expect(test.caller.getHostedWorkspacePullRequest({ workspaceId })).resolves.toMatchObject(
       { status: 'unavailable', reason: 'github_unavailable' }
     );
-    expect(mocks.resolveAuth).toHaveBeenCalledTimes(1);
-    expect(mocks.resolveAuth.mock.calls[0]?.[1]).toMatchObject({ allowUserAuthorization: false });
+    expect(mocks.resolveAuth).not.toHaveBeenCalled();
     expect(directFetch).not.toHaveBeenCalled();
     const logs = refusals();
     expect(logs).toEqual([
@@ -1287,8 +1306,7 @@ describe('hosted workspace pull request egress route', () => {
       status: 'unavailable',
       reason: 'github_unavailable',
     });
-    expect(mocks.resolveAuth).toHaveBeenCalledTimes(1);
-    expect(mocks.resolveAuth.mock.calls[0]?.[1]).toMatchObject({ allowUserAuthorization: false });
+    expect(mocks.resolveAuth).not.toHaveBeenCalled();
     expect(directFetch).not.toHaveBeenCalled();
     const logs = refusals();
     expect(logs).toEqual([
@@ -1317,8 +1335,7 @@ describe('hosted workspace pull request egress route', () => {
     await expect(test.caller.getHostedWorkspacePullRequest({ workspaceId })).resolves.toMatchObject(
       { status: 'unavailable', reason: 'github_unavailable' }
     );
-    expect(mocks.resolveAuth).toHaveBeenCalledTimes(1);
-    expect(mocks.resolveAuth.mock.calls[0]?.[1]).toMatchObject({ allowUserAuthorization: false });
+    expect(mocks.resolveAuth).not.toHaveBeenCalled();
     expect(directFetch).not.toHaveBeenCalled();
     const logs = refusals();
     expect(logs).toEqual([
@@ -1347,8 +1364,7 @@ describe('hosted workspace pull request egress route', () => {
     await expect(test.caller.getHostedWorkspacePullRequest({ workspaceId })).resolves.toMatchObject(
       { status: 'unavailable', reason: 'github_unavailable' }
     );
-    expect(mocks.resolveAuth).toHaveBeenCalledTimes(1);
-    expect(mocks.resolveAuth.mock.calls[0]?.[1]).toMatchObject({ allowUserAuthorization: false });
+    expect(mocks.resolveAuth).not.toHaveBeenCalled();
     expect(directFetch).not.toHaveBeenCalled();
     const logs = refusals();
     expect(logs).toEqual([
@@ -1380,9 +1396,8 @@ describe('hosted workspace pull request egress route', () => {
     expect(refusals()).toEqual([]);
   });
 
-  it('starts the route lookup and installation credential lookup concurrently', async () => {
+  it('does not start the installation credential lookup before the route lookup resolves', async () => {
     const routeGate = deferred<void>();
-    const authGate = deferred<void>();
     const directFetch = routeFetch({
       pullRequests: [jsonResponse(livePullRequest()), jsonResponse(livePullRequest())],
       filesPages: { 1: jsonResponse(filesPayload) },
@@ -1392,20 +1407,18 @@ describe('hosted workspace pull request egress route', () => {
       workspace: enrolledWorkspace,
       auth: installationAuth(ORGANIZATION),
       egressLookupGate: routeGate.promise,
-      authGate: authGate.promise,
     });
     const resultPromise = test.caller.getHostedWorkspacePullRequest({ workspaceId });
 
-    await waitUntil(
-      () => test.select.mock.calls.length >= 2 && mocks.resolveAuth.mock.calls.length === 1
-    );
-    expect(mocks.resolveAuth.mock.calls[0]?.[1]).toMatchObject({ allowUserAuthorization: false });
+    await waitUntil(() => test.select.mock.calls.length >= 2);
+    await new Promise(resolve => setTimeout(resolve, 10));
+    expect(mocks.resolveAuth).not.toHaveBeenCalled();
 
     routeGate.resolve(undefined);
-    authGate.resolve(undefined);
     await expect(resultPromise).resolves.toMatchObject({ status: 'linked' });
     expect(directFetch).toHaveBeenCalled();
     expect(mocks.resolveAuth).toHaveBeenCalledTimes(1);
+    expect(mocks.resolveAuth.mock.calls[0]?.[1]).toMatchObject({ allowUserAuthorization: false });
   });
 
   it('preserves route failure precedence without attempting user fallback when both lookups fail', async () => {
@@ -1421,8 +1434,7 @@ describe('hosted workspace pull request egress route', () => {
     await expect(test.caller.getHostedWorkspacePullRequest({ workspaceId })).resolves.toMatchObject(
       { status: 'unavailable', reason: 'github_unavailable' }
     );
-    expect(mocks.resolveAuth).toHaveBeenCalledTimes(1);
-    expect(mocks.resolveAuth.mock.calls[0]?.[1]).toMatchObject({ allowUserAuthorization: false });
+    expect(mocks.resolveAuth).not.toHaveBeenCalled();
     expect(directFetch).not.toHaveBeenCalled();
     expect(refusals()).toEqual([
       {
@@ -1432,5 +1444,499 @@ describe('hosted workspace pull request egress route', () => {
         reason: 'connection_timeout',
       },
     ]);
+  });
+});
+
+describe('pull request file pagination and scan coordination', () => {
+  type Deferred<T> = {
+    promise: Promise<T>;
+    resolve: (value: T) => void;
+    reject: (reason?: unknown) => void;
+  };
+
+  function deferred<T>(): Deferred<T> {
+    let resolve!: (value: T) => void;
+    let reject!: (reason?: unknown) => void;
+    const promise = new Promise<T>((res, rej) => {
+      resolve = res;
+      reject = rej;
+    });
+    return { promise, resolve, reject };
+  }
+
+  function pageFile(filename: string, patch = '@@ -1 +1 @@\n-a\n+b\n') {
+    return {
+      filename,
+      status: 'modified' as const,
+      additions: 1,
+      deletions: 1,
+      ...(patch === '' ? {} : { patch }),
+    };
+  }
+
+  function linkHeader(pages: { next?: number; last?: number }): string {
+    const entries: string[] = [];
+    for (const rel of ['next', 'last'] as const) {
+      const page = pages[rel];
+      if (page === undefined) continue;
+      entries.push(
+        `<https://api.github.com/repos/kilo-org/cloud/pulls/145/files?per_page=50&page=${page}>; rel="${rel}"`
+      );
+    }
+    return entries.join(', ');
+  }
+
+  function pageResponse(files: unknown[], pages: { next?: number; last?: number } = {}): Response {
+    const link = linkHeader(pages);
+    return jsonResponse(files, link.length === 0 ? {} : { headers: { Link: link } });
+  }
+
+  function scanTarget(
+    githubFetch: (input: unknown) => Promise<Response>,
+    overrides: Partial<PullRequestTarget> = {}
+  ): PullRequestTarget {
+    return {
+      owner: 'Kilo-Org',
+      repo: 'cloud',
+      repoFullName: 'Kilo-Org/cloud',
+      number: 145,
+      token: 'installation-token',
+      githubFetch: githubFetch as unknown as PullRequestTarget['githubFetch'],
+      routeKey: 'user:usr_owner:direct',
+      ...overrides,
+    };
+  }
+
+  function requestPage(input: unknown): number {
+    const url = new URL(String(input));
+    return Number(url.searchParams.get('page') ?? '1');
+  }
+
+  it('fetches known pages with bounded concurrency while preserving page order', async () => {
+    const responses = new Map<number, Deferred<Response>>();
+    const requested: number[] = [];
+    const fetch = vi.fn((input: unknown) => {
+      const page = requestPage(input);
+      requested.push(page);
+      const response = deferred<Response>();
+      responses.set(page, response);
+      return response.promise;
+    });
+    const scanPromise = listPullRequestFiles(scanTarget(fetch), headSha);
+    await vi.waitFor(() => expect(requested).toEqual([1]));
+    responses.get(1)?.resolve(pageResponse([pageFile('p1.ts')], { next: 2, last: 6 }));
+    await vi.waitFor(() => expect(requested).toEqual([1, 2, 3, 4, 5]));
+    expect(requested).not.toContain(6);
+
+    responses.get(4)?.resolve(pageResponse([pageFile('p4.ts')], { next: 5, last: 6 }));
+    responses.get(3)?.resolve(pageResponse([pageFile('p3.ts')], { next: 4, last: 6 }));
+    responses.get(5)?.resolve(pageResponse([pageFile('p5.ts')], { next: 6, last: 6 }));
+    responses.get(2)?.resolve(pageResponse([pageFile('p2.ts')], { next: 3, last: 6 }));
+    await vi.waitFor(() => expect(requested).toContain(6));
+    responses.get(6)?.resolve(pageResponse([pageFile('p6.ts')]));
+
+    const result = await scanPromise;
+    expect(result.truncated).toBe(false);
+    expect(result.files.map(file => file.filename)).toEqual([
+      'p1.ts',
+      'p2.ts',
+      'p3.ts',
+      'p4.ts',
+      'p5.ts',
+      'p6.ts',
+    ]);
+    expect(requested).toEqual([1, 2, 3, 4, 5, 6]);
+  });
+
+  it('falls back to sequential next-page reads when the last page link is malformed', async () => {
+    const responses = new Map<number, Deferred<Response>>();
+    const requested: number[] = [];
+    const fetch = vi.fn((input: unknown) => {
+      const page = requestPage(input);
+      requested.push(page);
+      const response = deferred<Response>();
+      responses.set(page, response);
+      return response.promise;
+    });
+    const scanPromise = listPullRequestFiles(scanTarget(fetch), headSha);
+    responses.get(1)?.resolve(
+      jsonResponse([pageFile('p1.ts')], {
+        headers: {
+          Link: '<https://api.github.com/repos/kilo-org/cloud/pulls/145/files?page=2>; rel="next", <https://api.github.com/repos/kilo-org/cloud/pulls/145/files?page=bad>; rel="last"',
+        },
+      })
+    );
+    await vi.waitFor(() => expect(requested).toEqual([1, 2]));
+    await new Promise(resolve => setTimeout(resolve, 10));
+    expect(requested).toEqual([1, 2]);
+
+    responses.get(2)?.resolve(pageResponse([pageFile('p2.ts')], { next: 3 }));
+    await vi.waitFor(() => expect(requested).toEqual([1, 2, 3]));
+    responses.get(3)?.resolve(pageResponse([pageFile('p3.ts')]));
+
+    const result = await scanPromise;
+    expect(result.files.map(file => file.filename)).toEqual(['p1.ts', 'p2.ts', 'p3.ts']);
+    expect(requested).toEqual([1, 2, 3]);
+  });
+
+  it('returns a single-file match before later speculative pages settle and never caches a partial scan', async () => {
+    const responses = new Map<number, Deferred<Response>>();
+    const requested: number[] = [];
+    const fetch = vi.fn((input: unknown) => {
+      const page = requestPage(input);
+      requested.push(page);
+      const response = deferred<Response>();
+      responses.set(page, response);
+      return response.promise;
+    });
+    const target = scanTarget(fetch);
+    const filePromise = findPullRequestFile(target, headSha, 'src/target.ts');
+    await vi.waitFor(() => expect(requested).toEqual([1]));
+    responses.get(1)?.resolve(pageResponse([pageFile('src/one.ts')], { next: 2, last: 4 }));
+    await vi.waitFor(() => expect(requested).toEqual([1, 2, 3, 4]));
+    responses.get(3)?.resolve(jsonResponse({ message: 'failed' }, { status: 500 }));
+    responses
+      .get(2)
+      ?.resolve(
+        pageResponse([pageFile('src/target.ts', '@@ -1 +1 @@\n-x\n+y\n')], { next: 3, last: 4 })
+      );
+
+    await expect(filePromise).resolves.toMatchObject({
+      filename: 'src/target.ts',
+      patch: '@@ -1 +1 @@\n-x\n+y\n',
+    });
+
+    const fullPages = new Map([
+      [1, [pageFile('src/one.ts')]],
+      [2, [pageFile('src/two.ts')]],
+      [3, [pageFile('src/three.ts')]],
+      [4, [pageFile('src/four.ts')]],
+    ]);
+    const fullRequests: number[] = [];
+    const fullFetch = vi.fn(async (input: unknown) => {
+      const page = requestPage(input);
+      fullRequests.push(page);
+      return page < 4
+        ? pageResponse(fullPages.get(page) ?? [], { next: page + 1, last: 4 })
+        : pageResponse(fullPages.get(page) ?? []);
+    });
+
+    const listed = await listPullRequestFiles(scanTarget(fullFetch), headSha);
+    expect(listed.files.map(file => file.filename)).toEqual([
+      'src/one.ts',
+      'src/two.ts',
+      'src/three.ts',
+      'src/four.ts',
+    ]);
+    expect(fullRequests).toEqual([1, 2, 3, 4]);
+  });
+
+  it('coalesces concurrent cold scans with the same credential and route', async () => {
+    const responses: Deferred<Response>[] = [];
+    const fetch = vi.fn(() => {
+      const response = deferred<Response>();
+      responses.push(response);
+      return response.promise;
+    });
+    const target = scanTarget(fetch);
+    const first = listPullRequestFiles(target, headSha);
+    const second = listPullRequestFiles(target, headSha);
+    expect(fetch).toHaveBeenCalledTimes(1);
+
+    responses[0]?.resolve(pageResponse([pageFile('src/app.ts')]));
+    const [firstResult, secondResult] = await Promise.all([first, second]);
+    expect(firstResult.files.map(file => file.filename)).toEqual(['src/app.ts']);
+    expect(secondResult.files.map(file => file.filename)).toEqual(['src/app.ts']);
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('lets a waiting file lookup return from published progress of a list scan', async () => {
+    const calls: Array<{ page: number; deferred: Deferred<Response> }> = [];
+    const fetch = vi.fn((input: unknown) => {
+      const response = deferred<Response>();
+      calls.push({ page: requestPage(input), deferred: response });
+      return response.promise;
+    });
+    const target = scanTarget(fetch);
+    const listPromise = listPullRequestFiles(target, headSha);
+    let fileResolved = false;
+    const filePromise = findPullRequestFile(target, headSha, 'src/page-two.ts').then(result => {
+      fileResolved = true;
+      return result;
+    });
+    expect(calls.map(call => call.page)).toEqual([1]);
+
+    calls[0]?.deferred.resolve(pageResponse([pageFile('src/page-one.ts')], { next: 2, last: 3 }));
+    await vi.waitFor(() => expect(calls.map(call => call.page)).toEqual([1, 2, 3]));
+    calls[1]?.deferred.resolve(
+      pageResponse([pageFile('src/page-two.ts', '@@ -1 +1 @@\n-page\n+two\n')], {
+        next: 3,
+        last: 3,
+      })
+    );
+
+    await vi.waitFor(() => expect(fileResolved).toBe(true), { timeout: 1_000, interval: 5 });
+    await expect(filePromise).resolves.toMatchObject({
+      filename: 'src/page-two.ts',
+      patch: '@@ -1 +1 @@\n-page\n+two\n',
+    });
+
+    calls[2]?.deferred.resolve(pageResponse([pageFile('src/page-three.ts')]));
+    const listed = await listPromise;
+    expect(listed.files.map(file => file.filename)).toEqual([
+      'src/page-one.ts',
+      'src/page-two.ts',
+      'src/page-three.ts',
+    ]);
+    expect(calls.map(call => call.page)).toEqual([1, 2, 3]);
+  });
+
+  it('partitions in-flight scans by credential and egress route', async () => {
+    const combinations = [
+      { token: 'token-a', routeKey: 'user:usr_owner:direct', filename: 'a-direct.ts' },
+      { token: 'token-b', routeKey: 'user:usr_owner:direct', filename: 'b-direct.ts' },
+      { token: 'token-a', routeKey: 'user:usr_owner:shared:org', filename: 'a-shared.ts' },
+      { token: 'token-b', routeKey: 'user:usr_owner:shared:org', filename: 'b-shared.ts' },
+    ];
+    const entries = combinations.map(combination => {
+      const response = deferred<Response>();
+      const fetch = vi.fn(() => response.promise);
+      return {
+        ...combination,
+        response,
+        fetch,
+        target: scanTarget(fetch, {
+          token: combination.token,
+          routeKey: combination.routeKey,
+        }),
+      };
+    });
+    const scans = entries.map(entry => listPullRequestFiles(entry.target, headSha));
+    for (const entry of entries) expect(entry.fetch).toHaveBeenCalledTimes(1);
+    for (const entry of entries) {
+      entry.response.resolve(pageResponse([pageFile(entry.filename)]));
+    }
+    const results = await Promise.all(scans);
+    expect(results.map(result => result.files[0]?.filename)).toEqual(
+      combinations.map(combination => combination.filename)
+    );
+  });
+
+  it('propagates a shared scan failure and cleans up coordination for a retry', async () => {
+    let call = 0;
+    const firstResponse = deferred<Response>();
+    const fetch = vi.fn((input: unknown) => {
+      call += 1;
+      expect(requestPage(input)).toBe(1);
+      if (call === 1) return firstResponse.promise;
+      return Promise.resolve(pageResponse([pageFile('src/retry.ts')]));
+    });
+    const target = scanTarget(fetch);
+    const first = listPullRequestFiles(target, headSha);
+    const second = listPullRequestFiles(target, headSha);
+    expect(call).toBe(1);
+    firstResponse.resolve(jsonResponse({ message: 'unavailable' }, { status: 500 }));
+    const settled = await Promise.allSettled([first, second]);
+    expect(settled.map(result => result.status)).toEqual(['rejected', 'rejected']);
+
+    const retried = await listPullRequestFiles(target, headSha);
+    expect(retried.files.map(file => file.filename)).toEqual(['src/retry.ts']);
+    expect(call).toBe(2);
+  });
+
+  it('cancels waiters when caches reset so they fall back to their own scan', async () => {
+    const responses: Deferred<Response>[] = [];
+    const fetch = vi.fn(() => {
+      const response = deferred<Response>();
+      responses.push(response);
+      return response.promise;
+    });
+    const target = scanTarget(fetch);
+    const first = listPullRequestFiles(target, headSha);
+    const waiting = listPullRequestFiles(target, headSha);
+    expect(responses).toHaveLength(1);
+    resetHostedWorkspacePullRequestCachesForTest();
+    await vi.waitFor(() => expect(responses).toHaveLength(2));
+    responses[1]?.resolve(pageResponse([pageFile('fallback.ts')]));
+    await expect(waiting).resolves.toMatchObject({
+      files: [{ filename: 'fallback.ts' }],
+    });
+    responses[0]?.resolve(pageResponse([pageFile('owner.ts')]));
+    await expect(first).resolves.toMatchObject({ files: [{ filename: 'owner.ts' }] });
+  });
+
+  it('does not let an expired owner remove or overwrite its replacement scan', async () => {
+    let now = 1_000_000;
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      const responses: Deferred<Response>[] = [];
+      const fetch = vi.fn(() => {
+        const response = deferred<Response>();
+        responses.push(response);
+        return response.promise;
+      });
+      const target = scanTarget(fetch);
+      const expiredOwner = findPullRequestFile(target, headSha, 'a.ts');
+      expect(responses).toHaveLength(1);
+      now += 16_000;
+
+      const replacement = listPullRequestFiles(target, headSha);
+      expect(responses).toHaveLength(2);
+      responses[0]?.resolve(pageResponse([pageFile('a.ts')], { next: 2, last: 2 }));
+      await expect(expiredOwner).resolves.toMatchObject({ filename: 'a.ts' });
+      expect(responses).toHaveLength(2);
+
+      const waitingLookup = findPullRequestFile(target, headSha, 'a.ts');
+      expect(responses).toHaveLength(2);
+
+      responses[1]?.resolve(pageResponse([pageFile('b.ts')], { next: 2, last: 2 }));
+      await vi.waitFor(() => expect(responses).toHaveLength(3));
+      responses[2]?.resolve(pageResponse([pageFile('b2.ts')]));
+
+      const listed = await replacement;
+      expect(listed.files.map(file => file.filename)).toEqual(['b.ts', 'b2.ts']);
+      await expect(waitingLookup).resolves.toBeNull();
+      expect(responses).toHaveLength(3);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('does not let an expired scan owner overwrite the replacement cache after revalidation', async () => {
+    let now = 1_000_000;
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      const ownerFiles = deferred<Response>();
+      let filesRequests = 0;
+      vi.stubGlobal(
+        'fetch',
+        vi.fn((input: RequestInfo | URL) => {
+          const url = requestUrl(input);
+          if (/\/files\?/.test(url)) {
+            filesRequests += 1;
+            if (filesRequests === 1) return ownerFiles.promise;
+            return Promise.resolve(pageResponse([pageFile('replacement.ts')]));
+          }
+          return Promise.resolve(jsonResponse(livePullRequest()));
+        })
+      );
+      const test = fixture({ rows: [cachedRow] });
+
+      const owner = test.caller.getHostedWorkspacePullRequest({ workspaceId });
+      await vi.waitFor(() => expect(filesRequests).toBe(1));
+      now += 16_000;
+
+      await expect(
+        test.caller.getHostedWorkspacePullRequest({ workspaceId })
+      ).resolves.toMatchObject({ status: 'linked', files: [{ path: 'replacement.ts' }] });
+
+      ownerFiles.resolve(pageResponse([pageFile('stale.ts')]));
+      await expect(owner).resolves.toMatchObject({
+        status: 'linked',
+        files: [{ path: 'stale.ts' }],
+      });
+
+      const cachedFetch = routeFetch({
+        pullRequests: [jsonResponse(livePullRequest())],
+      });
+      await expect(
+        test.caller.getHostedWorkspacePullRequest({ workspaceId })
+      ).resolves.toMatchObject({ status: 'linked', files: [{ path: 'replacement.ts' }] });
+      expect(cachedFetch.mock.calls.some(([input]) => requestUrl(input).includes('/files?'))).toBe(
+        false
+      );
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('populates the file index cache from exported lookups', async () => {
+    const fetch = vi.fn(async () => pageResponse([pageFile('cached.ts')]));
+    await expect(listPullRequestFiles(scanTarget(fetch), headSha)).resolves.toMatchObject({
+      files: [{ filename: 'cached.ts' }],
+    });
+
+    const cachedFetch = vi.fn(async () => {
+      throw new Error('cache should serve the accepted index');
+    });
+    await expect(listPullRequestFiles(scanTarget(cachedFetch), headSha)).resolves.toMatchObject({
+      files: [{ filename: 'cached.ts' }],
+    });
+    expect(cachedFetch).not.toHaveBeenCalled();
+  });
+
+  it('fetches the owning page on demand when coordinated patches exceed the retention bound', async () => {
+    const hugePatch = `@@ ${'x'.repeat(256 * 1024)}`;
+    const page2 = deferred<Response>();
+    let page1Requests = 0;
+    const fetch = vi.fn((input: unknown) => {
+      const page = requestPage(input);
+      if (page === 1) {
+        page1Requests += 1;
+        return Promise.resolve(pageResponse([pageFile('big.ts', hugePatch)], { next: 2, last: 2 }));
+      }
+      return page2.promise;
+    });
+    const target = scanTarget(fetch);
+    const listPromise = listPullRequestFiles(target, headSha);
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+
+    const filePromise = findPullRequestFile(target, headSha, 'big.ts');
+    await expect(filePromise).resolves.toMatchObject({ filename: 'big.ts', patch: hugePatch });
+    expect(page1Requests).toBe(2);
+
+    page2.resolve(pageResponse([pageFile('other.ts')]));
+    await expect(listPromise).resolves.toMatchObject({
+      files: [{ filename: 'big.ts' }, { filename: 'other.ts' }],
+    });
+  });
+
+  it('aborts speculative prefetches when a single-file match returns early', async () => {
+    const signals = new Map<number, AbortSignal | undefined>();
+    const page1 = deferred<Response>();
+    const page2 = deferred<Response>();
+    const fetch = vi.fn((input: unknown, init?: RequestInit) => {
+      const page = requestPage(input);
+      const signal = init?.signal ?? undefined;
+      signals.set(page, signal);
+      if (page === 1) return page1.promise;
+      if (page === 2) return page2.promise;
+      return new Promise<Response>((_, reject) => {
+        const abort = (): void => reject(new DOMException('Aborted', 'AbortError'));
+        if (signal?.aborted) {
+          abort();
+          return;
+        }
+        signal?.addEventListener('abort', abort, { once: true });
+      });
+    });
+    const filePromise = findPullRequestFile(scanTarget(fetch), headSha, 'src/target.ts');
+    await vi.waitFor(() => expect(signals.has(1)).toBe(true));
+    page1.resolve(pageResponse([pageFile('src/one.ts')], { next: 2, last: 4 }));
+    await vi.waitFor(() => expect([...signals.keys()]).toEqual([1, 2, 3, 4]));
+    page2.resolve(pageResponse([pageFile('src/target.ts')], { next: 3, last: 4 }));
+
+    await expect(filePromise).resolves.toMatchObject({ filename: 'src/target.ts' });
+    expect(signals.get(3)?.aborted).toBe(true);
+    expect(signals.get(4)?.aborted).toBe(true);
+  });
+
+  it('caps pagination at the page limit and reports truncation', async () => {
+    const requested: number[] = [];
+    const fetch = vi.fn(async (input: unknown) => {
+      const page = requestPage(input);
+      requested.push(page);
+      const files = Array.from({ length: 50 }, (_, index) => pageFile(`p${page}-${index}.ts`, ''));
+      return page < 60
+        ? pageResponse(files, { next: page + 1, last: 61 })
+        : pageResponse(files, { next: 61, last: 61 });
+    });
+    const result = await listPullRequestFiles(scanTarget(fetch), headSha);
+    expect(result.truncated).toBe(true);
+    expect(result.files).toHaveLength(3000);
+    expect(result.files[0]?.filename).toBe('p1-0.ts');
+    expect(result.files[2999]?.filename).toBe('p60-49.ts');
+    expect(requested).toHaveLength(60);
+    expect(Math.max(...requested)).toBe(60);
   });
 });

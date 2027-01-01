@@ -4,7 +4,12 @@ import { PgDialect } from 'drizzle-orm/pg-core';
 import { signKiloToken } from '@kilocode/worker-utils';
 import type * as KiloTokenPolicy from '@kilocode/worker-utils/kilo-token-policy';
 import jwt from 'jsonwebtoken';
-import { validateKiloToken } from './validate-kilo-token.js';
+import {
+  ORGANIZATION_MEMBERSHIP_CACHE_MAX,
+  ORGANIZATION_MEMBERSHIP_CACHE_TTL_MS,
+  clearOrganizationMembershipCache,
+  validateKiloToken,
+} from './validate-kilo-token.js';
 
 const TEST_JWT_SECRET = 'test-secret-that-is-long-enough-for-hs256';
 
@@ -23,6 +28,7 @@ const organizationMembership = vi.hoisted(() => ({
   error: null as Error | null,
 }));
 const resourceVerifications = vi.hoisted(() => ({ count: 0 }));
+const membershipLookups = vi.hoisted(() => ({ count: 0 }));
 
 vi.mock('@kilocode/db/client', () => ({
   getWorkerDb,
@@ -46,6 +52,7 @@ getWorkerDb.mockImplementation(() => ({
         leftJoin: () => membershipChain,
         where: (condition: SQL) => ({
           limit: async () => {
+            membershipLookups.count += 1;
             if (organizationMembership.error) throw organizationMembership.error;
             if (!organizationMembership.accessible) return [];
             if (organizationMembership.organizationDeletedAt !== null) {
@@ -128,6 +135,8 @@ describe('validateKiloToken', () => {
     organizationMembership.organizationDeletedAt = null;
     organizationMembership.error = null;
     resourceVerifications.count = 0;
+    membershipLookups.count = 0;
+    clearOrganizationMembershipCache();
   });
 
   it('returns a configuration error when NEXTAUTH_SECRET is missing', async () => {
@@ -628,6 +637,200 @@ describe('validateKiloToken', () => {
     const exchangeableResult = await validateKiloToken(`Bearer ${exchangeableToken}`, validParams);
     expect(exchangeableResult).toMatchObject({ success: true });
     expect(exchangeableResult).not.toHaveProperty('ssoOrganizationId');
+  });
+
+  it('reuses a cached positive organization membership lookup for repeated requests', async () => {
+    const organizationId = '11111111-1111-4111-8111-111111111111';
+    userRowByUserId.set('user-1', { pepper: 'pepper-current', blockedReason: null });
+    organizationMembership.accessible = true;
+    const token = signResourceToken({ apiTokenPepper: 'pepper-current', organizationId });
+
+    await expect(validateKiloToken(`Bearer ${token}`, validParams)).resolves.toMatchObject({
+      success: true,
+      organizationId,
+    });
+    await expect(validateKiloToken(`Bearer ${token}`, validParams)).resolves.toMatchObject({
+      success: true,
+      organizationId,
+    });
+    expect(membershipLookups.count).toBe(1);
+    expect(getWorkerDb).toHaveBeenCalledTimes(3);
+  });
+
+  it('caches canonicalized organization ids across uppercase and lowercase tokens', async () => {
+    const organizationId = '11111111-1111-4111-8111-111111111111';
+    userRowByUserId.set('user-1', { pepper: 'pepper-current', blockedReason: null });
+    organizationMembership.accessible = true;
+    const uppercaseToken = signResourceToken({
+      apiTokenPepper: 'pepper-current',
+      organizationId: organizationId.toUpperCase(),
+    });
+    const lowercaseToken = signResourceToken({
+      apiTokenPepper: 'pepper-current',
+      organizationId,
+    });
+
+    await expect(validateKiloToken(`Bearer ${uppercaseToken}`, validParams)).resolves.toMatchObject(
+      { success: true, organizationId }
+    );
+    await expect(validateKiloToken(`Bearer ${lowercaseToken}`, validParams)).resolves.toMatchObject(
+      { success: true, organizationId }
+    );
+    expect(membershipLookups.count).toBe(1);
+  });
+
+  it('expires organization membership cache entries after the TTL', async () => {
+    const organizationId = '11111111-1111-4111-8111-111111111111';
+    userRowByUserId.set('user-1', { pepper: 'pepper-current', blockedReason: null });
+    organizationMembership.accessible = true;
+    const token = signResourceToken({ apiTokenPepper: 'pepper-current', organizationId });
+    const baseNow = Date.now();
+    let offset = 0;
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => baseNow + offset);
+    try {
+      await expect(validateKiloToken(`Bearer ${token}`, validParams)).resolves.toMatchObject({
+        success: true,
+      });
+      offset = ORGANIZATION_MEMBERSHIP_CACHE_TTL_MS - 1;
+      await expect(validateKiloToken(`Bearer ${token}`, validParams)).resolves.toMatchObject({
+        success: true,
+      });
+      expect(membershipLookups.count).toBe(1);
+
+      offset = ORGANIZATION_MEMBERSHIP_CACHE_TTL_MS;
+      await expect(validateKiloToken(`Bearer ${token}`, validParams)).resolves.toMatchObject({
+        success: true,
+      });
+      expect(membershipLookups.count).toBe(2);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('does not cache transient organization membership failures', async () => {
+    const organizationId = '11111111-1111-4111-8111-111111111111';
+    userRowByUserId.set('user-1', { pepper: 'pepper-current', blockedReason: null });
+    organizationMembership.error = new Error('database unavailable');
+    const token = signResourceToken({ apiTokenPepper: 'pepper-current', organizationId });
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      await expect(validateKiloToken(`Bearer ${token}`, validParams)).resolves.toEqual({
+        success: false,
+        unavailable: true,
+        error: 'Authentication is temporarily unavailable',
+      });
+      organizationMembership.error = null;
+      organizationMembership.accessible = true;
+      await expect(validateKiloToken(`Bearer ${token}`, validParams)).resolves.toMatchObject({
+        success: true,
+        organizationId,
+      });
+      expect(membershipLookups.count).toBe(2);
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it('does not cache negative organization membership lookups', async () => {
+    const organizationId = '11111111-1111-4111-8111-111111111111';
+    userRowByUserId.set('user-1', { pepper: 'pepper-current', blockedReason: null });
+    organizationMembership.accessible = false;
+    const token = signResourceToken({ apiTokenPepper: 'pepper-current', organizationId });
+
+    await expect(validateKiloToken(`Bearer ${token}`, validParams)).resolves.toEqual({
+      success: false,
+      error: 'Invalid or expired token',
+    });
+    organizationMembership.accessible = true;
+    await expect(validateKiloToken(`Bearer ${token}`, validParams)).resolves.toMatchObject({
+      success: true,
+      organizationId,
+    });
+    expect(membershipLookups.count).toBe(2);
+  });
+
+  it('coalesces concurrent organization membership lookups for the same key', async () => {
+    const organizationId = '11111111-1111-4111-8111-111111111111';
+    userRowByUserId.set('user-1', { pepper: 'pepper-current', blockedReason: null });
+    organizationMembership.accessible = true;
+    const token = signResourceToken({ apiTokenPepper: 'pepper-current', organizationId });
+
+    const results = await Promise.all(
+      Array.from({ length: 5 }, () => validateKiloToken(`Bearer ${token}`, validParams))
+    );
+    expect(results).toHaveLength(5);
+    for (const result of results) {
+      expect(result).toMatchObject({ success: true, organizationId });
+    }
+    expect(membershipLookups.count).toBe(1);
+  });
+
+  it('evicts least recently used organization membership entries at the cache bound', async () => {
+    userRowByUserId.set('user-1', { pepper: 'pepper-current', blockedReason: null });
+    organizationMembership.accessible = true;
+    const organizationId = (index: number) =>
+      `11111111-1111-4111-8111-${String(index).padStart(12, '0')}`;
+    const tokenFor = (index: number) =>
+      signResourceToken({
+        apiTokenPepper: 'pepper-current',
+        organizationId: organizationId(index),
+      });
+
+    for (let index = 0; index < ORGANIZATION_MEMBERSHIP_CACHE_MAX; index += 1) {
+      await expect(
+        validateKiloToken(`Bearer ${tokenFor(index)}`, validParams)
+      ).resolves.toMatchObject({ success: true });
+    }
+    expect(membershipLookups.count).toBe(ORGANIZATION_MEMBERSHIP_CACHE_MAX);
+
+    await expect(validateKiloToken(`Bearer ${tokenFor(0)}`, validParams)).resolves.toMatchObject({
+      success: true,
+    });
+    await expect(
+      validateKiloToken(`Bearer ${tokenFor(ORGANIZATION_MEMBERSHIP_CACHE_MAX)}`, validParams)
+    ).resolves.toMatchObject({ success: true });
+    await expect(validateKiloToken(`Bearer ${tokenFor(0)}`, validParams)).resolves.toMatchObject({
+      success: true,
+    });
+    expect(membershipLookups.count).toBe(ORGANIZATION_MEMBERSHIP_CACHE_MAX + 1);
+
+    await expect(validateKiloToken(`Bearer ${tokenFor(1)}`, validParams)).resolves.toMatchObject({
+      success: true,
+    });
+    expect(membershipLookups.count).toBe(ORGANIZATION_MEMBERSHIP_CACHE_MAX + 2);
+  });
+
+  it('clears cached organization membership entries explicitly', async () => {
+    const organizationId = '11111111-1111-4111-8111-111111111111';
+    userRowByUserId.set('user-1', { pepper: 'pepper-current', blockedReason: null });
+    organizationMembership.accessible = true;
+    const token = signResourceToken({ apiTokenPepper: 'pepper-current', organizationId });
+
+    await validateKiloToken(`Bearer ${token}`, validParams);
+    expect(membershipLookups.count).toBe(1);
+    clearOrganizationMembershipCache();
+    await validateKiloToken(`Bearer ${token}`, validParams);
+    expect(membershipLookups.count).toBe(2);
+  });
+
+  it('isolates organization membership cache entries by connection string and user', async () => {
+    const organizationId = '11111111-1111-4111-8111-111111111111';
+    userRowByUserId.set('user-1', { pepper: 'pepper-current', blockedReason: null });
+    organizationMembership.accessible = true;
+    const userToken = signResourceToken({ apiTokenPepper: 'pepper-current', organizationId });
+    const otherUserToken = signResourceToken({
+      kiloUserId: 'user-2',
+      apiTokenPepper: 'pepper-current',
+      organizationId,
+    });
+
+    await validateKiloToken(`Bearer ${userToken}`, validParams);
+    await validateKiloToken(`Bearer ${userToken}`, {
+      ...validParams,
+      connectionString: 'postgres://other',
+    });
+    await validateKiloToken(`Bearer ${otherUserToken}`, validParams);
+    expect(membershipLookups.count).toBe(3);
   });
 
   it('returns a retryable result and omits SQL parameters from logs on organization lookup failure', async () => {

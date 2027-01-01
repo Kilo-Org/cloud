@@ -545,21 +545,28 @@ export function createWorkspaceArtifactIndex(input: {
         .orderBy(asc(workspaceArtifactOrphans.queued_at))
         .limit(limit)
         .all();
-      const claimed: string[] = [];
-      for (const row of rows) {
-        const reservation = readReservation(row.objectKey);
-        if (reservation !== null) {
-          if (reservation.expiresAt > at) continue;
-          deleteReservation(row.objectKey);
+      if (rows.length === 0) return [];
+      const selected = new Set(rows.map(row => row.objectKey));
+      const protectedKeys = new Set<string>();
+      const reservationsToDelete: string[] = [];
+      for (const [key, value] of input.storage.kv.list<unknown>({
+        prefix: WORKSPACE_ARTIFACT_RESERVATION_PREFIX,
+      })) {
+        const objectKey = key.slice(WORKSPACE_ARTIFACT_RESERVATION_PREFIX.length);
+        if (!selected.has(objectKey)) continue;
+        const parsed = workspaceArtifactReservationSchema.safeParse(value);
+        if (parsed.success && parsed.data.expiresAt > at) {
+          protectedKeys.add(objectKey);
+          continue;
         }
-        claimed.push(row.objectKey);
+        reservationsToDelete.push(key);
       }
-      return claimed;
+      for (const key of reservationsToDelete) input.storage.kv.delete(key);
+      return rows.filter(row => !protectedKeys.has(row.objectKey)).map(row => row.objectKey);
     },
 
     removeOrphans(objectKeys: readonly string[]): void {
       if (objectKeys.length === 0) return;
-      for (const objectKey of objectKeys) deleteReservation(objectKey);
       input.db
         .delete(workspaceArtifactOrphans)
         .where(inArray(workspaceArtifactOrphans.object_key, [...objectKeys]))

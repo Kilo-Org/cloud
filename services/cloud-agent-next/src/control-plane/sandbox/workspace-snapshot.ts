@@ -662,7 +662,7 @@ export function snapshotOwner(
  * The snapshot owner a zero-chat workspace already has. Snapshot capture and
  * restore must not wait for `routes`: the workspace spec carries the identity.
  */
-function workspaceSpecSnapshotOwner(
+export function workspaceSpecSnapshotOwner(
   sandboxId: string,
   record: WorkspaceSpecRecord | null
 ): WorkspaceSnapshotIdentity | null {

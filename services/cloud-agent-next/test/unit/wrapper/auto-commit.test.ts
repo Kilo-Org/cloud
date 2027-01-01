@@ -178,6 +178,7 @@ function setupSignedCommitGit(input: {
   diff?: string;
   graphql?: () => Response;
   configUrl?: string;
+  getRemoteHead?: () => string | undefined;
 }): { requests: Array<{ url: string; body: unknown }> } {
   const requests: Array<{ url: string; body: unknown }> = [];
   const diff =
@@ -191,12 +192,23 @@ function setupSignedCommitGit(input: {
       return ok(statusV2({ branch: 'feature/cool-stuff', upstream: 'origin/feature/cool-stuff' }));
     if (args[0] === 'commit') return ok();
     if (args.includes('reflog')) return raw(`${commitHash}\n`);
-    if (args.includes('cat-file') && args.includes('commit'))
+    if (args.includes('cat-file') && args.includes('commit')) {
+      if (args.at(-1) === signedServerCommit)
+        return raw(
+          `tree ${signedTreeSha}\nparent ${signedParent}\nauthor Test <test@example.com> 0 +0000\ncommitter Test <test@example.com> 0 +0000\ngpgsig synthetic-test-signature\n\ntest commit\n\nbody line\n`
+        );
       return commitObject('test commit\n\nbody line\n');
+    }
     if (args.includes('remote') && args.includes('get-url'))
       return ok(`${input.configUrl ?? `https://github.com/${input.owner}/repo.git`}\n`);
-    if (args.includes('ls-remote'))
-      return ok(input.existingBranch ? `${signedParent}\trefs/heads/feature/cool-stuff\n` : '');
+    if (args.includes('ls-remote')) {
+      const head = input.getRemoteHead
+        ? input.getRemoteHead()
+        : input.existingBranch
+          ? signedParent
+          : undefined;
+      return ok(head === undefined ? '' : `${head}\trefs/heads/feature/cool-stuff\n`);
+    }
     if (args.includes('rev-list')) return ok(`${signedLocalHead}\n`);
     if (args.includes('rev-parse')) {
       const ref = args.at(-1) ?? '';
@@ -2229,6 +2241,41 @@ describe('runAutoCommit', () => {
     expect(mockGit.mock.calls.some(([args]) => args[0] === 'push')).toBe(false);
     expect(events.at(-1)?.data).toMatchObject({ success: true, pushStatus: 'unknown' });
     expect(events.at(-1)?.data.message).toContain('push failed');
+  });
+
+  it('recovers an applied signed commit after a 502 response without retrying the mutation', async () => {
+    mockGetCurrentBranch.mockResolvedValue('feature/cool-stuff');
+    let remoteHead = signedParent;
+    const { requests } = setupSignedCommitGit({
+      owner: 'kilo-org',
+      existingBranch: true,
+      getRemoteHead: () => remoteHead,
+      graphql: () => {
+        remoteHead = signedServerCommit;
+        return Response.json({ message: 'Bad Gateway' }, { status: 502 });
+      },
+    });
+
+    const { opts, events } = createOpts({
+      env: { ['GH_' + 'TOKEN']: signedCredential },
+    });
+    expect(await runAutoCommit(opts)).toEqual({ success: true });
+
+    expect(requests.filter(request => request.url.endsWith('/graphql'))).toHaveLength(1);
+    expect(mockGit.mock.calls.some(([args]) => args[0] === 'push')).toBe(false);
+    expect(
+      mockGit.mock.calls.some(
+        ([args]) =>
+          args[0] === 'update-ref' &&
+          args.includes('refs/heads/feature/cool-stuff') &&
+          args.includes(signedServerCommit)
+      )
+    ).toBe(true);
+    expect(events.at(-1)?.data).toMatchObject({
+      success: true,
+      commitHash: signedServerCommit,
+      message: 'Changes committed; push command completed',
+    });
   });
 
   it('reports an uncertain push when the caller aborts while reading a signed-commit response', async () => {

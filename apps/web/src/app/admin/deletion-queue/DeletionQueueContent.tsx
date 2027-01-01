@@ -549,6 +549,15 @@ function AddRequestsDialog({
     setPreview(null);
   };
 
+  useRetireSecretDrafts(() => {
+    reset();
+    setMode('standard');
+    setHistoricalSubmitting(false);
+    previewMutation.reset();
+    submitMutation.reset();
+    onOpenChange(false);
+  });
+
   return (
     <Dialog
       open={open}
@@ -677,6 +686,7 @@ function AddRequestsDialog({
                 disabled={!canSubmit}
                 onClick={async () => {
                   if (!preview || preview.accepted.length === 0) return;
+                  const version = previewVersion.current;
                   try {
                     await submitMutation.mutateAsync({
                       entries: preview.accepted.map(entry => ({
@@ -684,11 +694,13 @@ function AddRequestsDialog({
                         pylonTicket: entry.pylonTicket ?? undefined,
                       })),
                     });
+                    if (version !== previewVersion.current) return;
                     toast.success('Requests submitted');
                     onSubmitted();
                     reset();
                     onOpenChange(false);
                   } catch (error) {
+                    if (version !== previewVersion.current) return;
                     toast.error(error instanceof Error ? error.message : 'Submit failed');
                   }
                 }}
@@ -750,7 +762,10 @@ function SubstackCredentialDialog({
     setMaterial('');
     setTotpSecret('');
   };
-  useRetireSecretDrafts(resetForm);
+  useRetireSecretDrafts(() => {
+    resetForm();
+    onOpenChange(false);
+  });
 
   const onMaterialChange = (value: string) => {
     invalidateTest();
@@ -960,6 +975,10 @@ function BulkRetryDialog({
     setReason('');
     bulkRetryMutation.reset();
   };
+  useRetireSecretDrafts(() => {
+    resetForm();
+    onOpenChange(false);
+  });
 
   const batchSize = selectedGroup ? Math.min(selectedGroup.count, USER_DELETION_BULK_RETRY_MAX) : 0;
 

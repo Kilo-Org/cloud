@@ -7,6 +7,7 @@ import Link from 'next/link';
 import { toast } from 'sonner';
 import type { RootRouter } from '@/routers/root-router';
 import { useTRPC } from '@/lib/trpc/utils';
+import { useRetireSecretDrafts } from '@/components/auth/useRetireSecretDrafts';
 import {
   USER_DELETION_HISTORICAL_MAX_BATCH_SIZE,
   USER_DELETION_HISTORICAL_MAX_USER_ID_LENGTH,
@@ -100,6 +101,7 @@ export function HistoricalUserIdsForm({
   const [results, setResults] = useState<HistoricalResults | null>(null);
   const [previewRetry, setPreviewRetry] = useState(0);
   const previewVersion = useRef(0);
+  const submittingRef = useRef(false);
   const userIds = useMemo(() => parseHistoricalDeletionUserIds(text), [text]);
   const userIdsKey = JSON.stringify(userIds);
   const previewCache = useRef<HistoricalPreviewCache | null>(null);
@@ -122,6 +124,20 @@ export function HistoricalUserIdsForm({
   const error = inputError ?? preview.error?.message ?? submit.error?.message;
   const canRetryPreview =
     preview.isError || submit.isError || results?.some(result => result.status === 'failed');
+
+  useRetireSecretDrafts(() => {
+    previewVersion.current += 1;
+    previewCache.current?.clear();
+    setText('');
+    setResults(null);
+    setPreviewRetry(0);
+    preview.reset();
+    submit.reset();
+    if (submittingRef.current) {
+      submittingRef.current = false;
+      onSubmittingChange(false);
+    }
+  });
 
   useEffect(() => {
     if (userIds.length === 0 || inputError) return;
@@ -296,9 +312,12 @@ export function HistoricalUserIdsForm({
           onClick={async () => {
             previewCache.current?.clear();
             previewVersion.current += 1;
+            const version = previewVersion.current;
+            submittingRef.current = true;
             onSubmittingChange(true);
             try {
               const outcomes = await submit.mutateAsync({ userIds: eligibleIds });
+              if (version !== previewVersion.current) return;
               const allResults =
                 results?.map(
                   result => outcomes.find(outcome => outcome.userId === result.userId) ?? result
@@ -314,9 +333,13 @@ export function HistoricalUserIdsForm({
                 toast.success(`${queued} requests queued. No notifications will be sent.`);
               }
             } catch {
+              if (version !== previewVersion.current) return;
               setResults(null);
             } finally {
-              onSubmittingChange(false);
+              if (version === previewVersion.current) {
+                submittingRef.current = false;
+                onSubmittingChange(false);
+              }
             }
           }}
         >

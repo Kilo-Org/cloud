@@ -22,6 +22,13 @@ function installDom() {
     document,
     HTMLElement: window.HTMLElement,
     HTMLInputElement: window.HTMLInputElement,
+    HTMLTextAreaElement: window.HTMLTextAreaElement,
+    HTMLButtonElement: window.HTMLButtonElement,
+    Element: window.Element,
+    Node: window.Node,
+    Text: window.Text,
+    Comment: window.Comment,
+    DocumentFragment: window.DocumentFragment,
     Event: window.Event,
     IS_REACT_ACT_ENVIRONMENT: true,
   });
@@ -37,6 +44,12 @@ const mockReplace = jest.fn<(url: string, options?: { scroll?: boolean }) => voi
 const mockPush = jest.fn<(url: string, options?: { scroll?: boolean }) => void>();
 const mockListInputs: Array<{ tab: string; searchEmail?: string; limit: number }> = [];
 const mockTabsState: { onValueChange?: (value: string) => void } = {};
+let mockViewerStatus = 'authenticated';
+let mockKiloUserId = 'user-1';
+let mockViewerAttempt = 'attempt-1';
+let mockViewerSession = 'session-1';
+let mockNeedsAttention = 0;
+let mockAttentionGroups: Array<{ stepKey: string; errorCode: string; count: number }> = [];
 
 jest.mock('next/navigation', () => ({
   useRouter: () => ({ push: mockPush, replace: mockReplace }),
@@ -88,7 +101,21 @@ jest.mock('@tanstack/react-query', () => ({
     const key = options?.queryKey;
     if (Array.isArray(key) && key[0] === 'summary') {
       return {
-        data: undefined,
+        data: {
+          queued: 0,
+          needsAttention: mockNeedsAttention,
+          completedWindowDays: 7,
+          completedLast7Days: 0,
+        },
+        isLoading: false,
+        isFetching: false,
+        isError: false,
+        refetch: jest.fn(),
+      };
+    }
+    if (Array.isArray(key) && key[0] === 'attentionGroups') {
+      return {
+        data: mockAttentionGroups,
         isLoading: false,
         isFetching: false,
         isError: false,
@@ -150,8 +177,12 @@ jest.mock('@kilocode/web-shared/lib/user/deletion-queue/deletion-constants', () 
   USER_DELETION_BULK_RETRY_MAX: 10,
 }));
 
-jest.mock('@/components/auth/useRetireSecretDrafts', () => ({
-  useRetireSecretDrafts: jest.fn(),
+jest.mock('@/components/auth/UtsSessionProvider', () => ({
+  useBrowserViewer: () => ({ status: mockViewerStatus, kiloUserId: mockKiloUserId }),
+  useUtsBrowserStatus: () => ({
+    viewerAttempt: mockViewerAttempt,
+    viewerSession: mockViewerSession,
+  }),
 }));
 
 jest.mock('./[id]/DeletionQueueDetailContent', () => ({
@@ -198,14 +229,19 @@ jest.mock('@/components/ui/button', () => ({
   }) => createElement('button', props, children),
 }));
 
-jest.mock('@/components/ui/dialog', () => ({
-  Dialog: () => null,
-  DialogContent: () => null,
-  DialogDescription: () => null,
-  DialogFooter: () => null,
-  DialogHeader: () => null,
-  DialogTitle: () => null,
-}));
+jest.mock('@/components/ui/dialog', () => {
+  const PassThrough = ({ children }: { children?: React.ReactNode }) =>
+    createElement(React.Fragment, null, children);
+  return {
+    Dialog: ({ open, children }: { open?: boolean; children?: React.ReactNode }) =>
+      open ? createElement(React.Fragment, null, children) : null,
+    DialogContent: PassThrough,
+    DialogDescription: PassThrough,
+    DialogFooter: PassThrough,
+    DialogHeader: PassThrough,
+    DialogTitle: PassThrough,
+  };
+});
 
 jest.mock('@/components/ui/input', () => ({
   Input: ({ onChange, ...props }: React.InputHTMLAttributes<HTMLInputElement>) =>
@@ -349,6 +385,44 @@ describe('DeletionQueueContent email filter', () => {
     return replacedUrls().every(url => !url.searchParams.has('email'));
   }
 
+  async function clickButton(label: string) {
+    const button = [...dom.container.querySelectorAll('button')].find(candidate =>
+      candidate.textContent?.trim().includes(label)
+    );
+    if (!button) throw new Error(`Button ${label} missing`);
+    await act(async () => {
+      button.dispatchEvent(new Event('click', { bubbles: true }));
+      await Promise.resolve();
+    });
+  }
+
+  async function typeInto(element: HTMLTextAreaElement | HTMLInputElement, value: string) {
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(element), 'value')?.set;
+      if (!setter) throw new Error('Value setter missing');
+      setter.call(element, value);
+      element.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+  }
+
+  function getTextarea(id: string) {
+    const textarea = dom.container.querySelector<HTMLTextAreaElement>(`#${id}`);
+    if (!textarea) throw new Error(`Textarea ${id} missing`);
+    return textarea;
+  }
+
+  async function dispatchPeerSignOut() {
+    await act(async () => {
+      const event = new Event('storage');
+      Object.defineProperty(event, 'key', { value: 'nextauth.message' });
+      Object.defineProperty(event, 'newValue', {
+        value: JSON.stringify({ event: 'session', data: { trigger: 'signout' } }),
+      });
+      window.dispatchEvent(event);
+      await Promise.resolve();
+    });
+  }
+
   async function clickTab(label: string) {
     const tabButton = [...dom.container.querySelectorAll('button')].find(
       button => button.textContent === label
@@ -370,6 +444,12 @@ describe('DeletionQueueContent email filter', () => {
     mockPush.mockClear();
     mockListInputs.length = 0;
     mockTabsState.onValueChange = undefined;
+    mockViewerStatus = 'authenticated';
+    mockKiloUserId = 'user-1';
+    mockViewerAttempt = 'attempt-1';
+    mockViewerSession = 'session-1';
+    mockNeedsAttention = 0;
+    mockAttentionGroups = [];
     const { createRoot } = await import('react-dom/client');
     const { DeletionQueueContent } = await import('./DeletionQueueContent');
     Content = DeletionQueueContent;
@@ -566,5 +646,62 @@ describe('DeletionQueueContent email filter', () => {
 
     expect(mockReplace).toHaveBeenCalledTimes(1);
     expect(urlsExposeCanary(canary)).toBe(false);
+  });
+
+  it('retires add-request drafts and closes the dialog on peer-tab sign-out', async () => {
+    await renderWithSearchParams();
+    await clickButton('Add requests');
+    const draft = getTextarea('deletion-entries');
+    await typeInto(draft, 'draft-customer@example.com 1234');
+    expect(getTextarea('deletion-entries').value).toBe('draft-customer@example.com 1234');
+
+    await dispatchPeerSignOut();
+
+    expect(dom.container.querySelector('#deletion-entries')).toBeNull();
+    expect(dom.container.textContent).not.toContain('draft-customer@example.com');
+
+    await clickButton('Add requests');
+    expect(getTextarea('deletion-entries').value).toBe('');
+  });
+
+  it('retires add-request drafts when the viewer changes', async () => {
+    await renderWithSearchParams();
+    await clickButton('Add requests');
+    await typeInto(getTextarea('deletion-entries'), 'viewer-canary@example.com');
+    expect(dom.container.querySelector('#deletion-entries')).not.toBeNull();
+
+    mockKiloUserId = 'user-2';
+    mockViewerAttempt = 'attempt-2';
+    mockViewerSession = 'session-2';
+    await renderWithSearchParams();
+
+    expect(dom.container.querySelector('#deletion-entries')).toBeNull();
+    expect(dom.container.textContent).not.toContain('viewer-canary@example.com');
+  });
+
+  it('closes the substack credential dialog and clears its draft on peer-tab sign-out', async () => {
+    await renderWithSearchParams();
+    await clickButton('Substack credential');
+    await typeInto(getTextarea('substack-material'), 'connect.sid=structured-canary');
+    expect(getTextarea('substack-material').value).toBe('connect.sid=structured-canary');
+
+    await dispatchPeerSignOut();
+
+    expect(dom.container.querySelector('#substack-material')).toBeNull();
+    expect(dom.container.textContent).not.toContain('structured-canary');
+  });
+
+  it('closes the bulk retry dialog and clears its reason on peer-tab sign-out', async () => {
+    mockNeedsAttention = 1;
+    mockAttentionGroups = [{ stepKey: 'delete_v1', errorCode: 'timeout', count: 1 }];
+    await renderWithSearchParams();
+    await clickButton('Bulk retry');
+    await typeInto(getTextarea('bulk-retry-reason'), 'safe to retry now');
+    expect(getTextarea('bulk-retry-reason').value).toBe('safe to retry now');
+
+    await dispatchPeerSignOut();
+
+    expect(dom.container.querySelector('#bulk-retry-reason')).toBeNull();
+    expect(dom.container.textContent).not.toContain('safe to retry now');
   });
 });

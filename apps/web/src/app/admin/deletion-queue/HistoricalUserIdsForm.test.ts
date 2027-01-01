@@ -27,6 +27,10 @@ type HistoricalMutationOptions = UseMutationOptions<HistoricalResults, Error, Hi
 const mockPreview = jest.fn<(input: HistoricalInput) => Promise<HistoricalResults>>();
 const mockSubmit = jest.fn<(input: HistoricalInput) => Promise<HistoricalResults>>();
 const mockToast = { success: jest.fn(), error: jest.fn() };
+let mockViewerStatus = 'authenticated';
+let mockKiloUserId = 'user-1';
+let mockViewerAttempt = 'attempt-1';
+let mockViewerSession = 'session-1';
 
 const mockTrpc = {
   admin: {
@@ -48,6 +52,14 @@ const mockTrpc = {
 };
 
 jest.mock('@/lib/trpc/utils', () => ({ useTRPC: () => mockTrpc }));
+
+jest.mock('@/components/auth/UtsSessionProvider', () => ({
+  useBrowserViewer: () => ({ status: mockViewerStatus, kiloUserId: mockKiloUserId }),
+  useUtsBrowserStatus: () => ({
+    viewerAttempt: mockViewerAttempt,
+    viewerSession: mockViewerSession,
+  }),
+}));
 
 jest.mock('sonner', () => ({ toast: mockToast }));
 
@@ -184,11 +196,27 @@ describe('HistoricalUserIdsForm', () => {
     return dom.container.querySelector('#historical-deletion-error')?.textContent ?? '';
   }
 
+  async function dispatchPeerSignOut() {
+    await act(async () => {
+      const event = new Event('storage');
+      Object.defineProperty(event, 'key', { value: 'nextauth.message' });
+      Object.defineProperty(event, 'newValue', {
+        value: JSON.stringify({ event: 'session', data: { trigger: 'signout' } }),
+      });
+      window.dispatchEvent(event);
+      await jest.advanceTimersByTimeAsync(0);
+    });
+  }
+
   beforeEach(async () => {
     jest.useFakeTimers();
     jest.clearAllMocks();
     mockPreview.mockReset().mockResolvedValue([]);
     mockSubmit.mockReset().mockResolvedValue([]);
+    mockViewerStatus = 'authenticated';
+    mockKiloUserId = 'user-1';
+    mockViewerAttempt = 'attempt-1';
+    mockViewerSession = 'session-1';
     dom = installDom();
     ({ createRoot } = await import('react-dom/client'));
     ({ HistoricalUserIdsForm } = await import('./HistoricalUserIdsForm'));
@@ -747,6 +775,87 @@ describe('HistoricalUserIdsForm', () => {
     expect(lru.get('overflow', 1002)).toEqual(eligible);
     lru.clear();
     expect(lru.get('user-0', 1002)).toBeUndefined();
+  });
+
+  it('clears drafts, results, and preview cache on peer-tab sign-out', async () => {
+    mockPreview.mockResolvedValue([{ userId: 'cached-user', status: 'eligible' }]);
+    editText('cached-user');
+    await advanceTime(401);
+    expect(mockPreview).toHaveBeenCalledTimes(1);
+    expect(resultText()).toContain('cached-user');
+
+    await dispatchPeerSignOut();
+
+    expect(textarea().value).toBe('');
+    expect(resultText()).toBe('');
+    expect(findButton('Retry check')).toBeUndefined();
+    expect(onSubmittingChange).not.toHaveBeenCalled();
+
+    editText('cached-user');
+    expect(resultText()).toBe('');
+    await advanceTime(401);
+    expect(mockPreview).toHaveBeenCalledTimes(2);
+    expect(resultText()).toContain('cached-user');
+  });
+
+  it('clears drafts and results when the viewer session changes', async () => {
+    mockPreview.mockResolvedValue([{ userId: 'viewer-user', status: 'eligible' }]);
+    editText('viewer-user');
+    await advanceTime(401);
+    expect(resultText()).toContain('viewer-user');
+
+    mockKiloUserId = 'user-2';
+    mockViewerAttempt = 'attempt-2';
+    mockViewerSession = 'session-2';
+    renderForm();
+
+    expect(textarea().value).toBe('');
+    expect(resultText()).toBe('');
+    expect(button('Confirm ID-only cleanup').disabled).toBe(true);
+  });
+
+  it('ignores an in-flight submit completion after peer-tab sign-out', async () => {
+    const submission = Promise.withResolvers<HistoricalResults>();
+    mockPreview.mockResolvedValue([{ userId: 'submitted-user', status: 'eligible' }]);
+    mockSubmit.mockReturnValueOnce(submission.promise);
+    editText('submitted-user');
+    await advanceTime(401);
+    await settle(() => button('Confirm ID-only cleanup').click());
+    expect(onSubmittingChange.mock.calls).toEqual([[true]]);
+    expect(textarea().disabled).toBe(true);
+
+    await dispatchPeerSignOut();
+
+    expect(textarea().value).toBe('');
+    expect(resultText()).toBe('');
+    expect(onSubmittingChange.mock.calls).toEqual([[true], [false]]);
+
+    await settle(() =>
+      submission.resolve([
+        { userId: 'submitted-user', status: 'enqueued', requestId: 'request-after-signout' },
+      ])
+    );
+    expect(textarea().value).toBe('');
+    expect(resultText()).toBe('');
+    expect(onSubmitted).not.toHaveBeenCalled();
+    expect(mockToast.success).not.toHaveBeenCalled();
+    expect(mockToast.error).not.toHaveBeenCalled();
+    expect(onSubmittingChange.mock.calls).toEqual([[true], [false]]);
+  });
+
+  it('ignores an in-flight preview result after peer-tab sign-out', async () => {
+    const preview = Promise.withResolvers<HistoricalResults>();
+    mockPreview.mockReturnValueOnce(preview.promise);
+    editText('late-user');
+    await advanceTime(401);
+    expect(mockPreview).toHaveBeenCalledTimes(1);
+
+    await dispatchPeerSignOut();
+    await settle(() => preview.resolve([{ userId: 'late-user', status: 'eligible' }]));
+
+    expect(textarea().value).toBe('');
+    expect(resultText()).toBe('');
+    expect(button('Confirm ID-only cleanup').disabled).toBe(true);
   });
 
   it('disables View request navigation while historical cleanup is submitting', async () => {

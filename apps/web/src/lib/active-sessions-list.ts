@@ -193,15 +193,12 @@ export const CLOUD_AGENT_CANDIDATE_LIMIT = 500;
  * per candidate row, and each scope keeps its tenant index usable.
  */
 const joinedUserSessionAssociatedPr = createSessionAssociatedPr({
-  workspaceMatch: 'joined',
   tenant: 'user',
 });
 const joinedOrganizationSessionAssociatedPr = createSessionAssociatedPr({
-  workspaceMatch: 'joined',
   tenant: 'organization',
 });
 const joinedMixedSessionAssociatedPr = createSessionAssociatedPr({
-  workspaceMatch: 'joined',
   tenant: 'mixed',
 });
 

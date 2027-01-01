@@ -118,7 +118,6 @@ const sessionAssociatedPrColumns = {
 } as const;
 
 export type SessionAssociatedPrQueryOptions = {
-  workspaceMatch: 'joined';
   tenant: 'mixed' | 'organization' | 'user';
   rawObservations?: boolean;
 };

@@ -2680,6 +2680,142 @@ exec ${JSON.stringify(realGit ?? 'git')} "$@"
     }
   });
 
+  it('skips patches when the repository metadata directory is a symlink', async () => {
+    const outsideRepo = path.join(tmpDir, 'outside-repo');
+    fs.mkdirSync(outsideRepo, { recursive: true });
+    const run = (args: string[]) => {
+      const result = Bun.spawnSync(['git', ...args], {
+        cwd: outsideRepo,
+        stdout: 'pipe',
+        stderr: 'pipe',
+      });
+      if (result.exitCode !== 0) {
+        throw new Error(`git ${args.join(' ')} failed: ${result.stderr.toString()}`);
+      }
+    };
+    run(['init']);
+    run(['config', 'user.email', 'test@example.com']);
+    run(['config', 'user.name', 'Test User']);
+    fs.writeFileSync(path.join(outsideRepo, 'target'), 'base\n');
+    run(['add', '.']);
+    run(['commit', '-m', 'initial']);
+    fs.symlinkSync(path.join(outsideRepo, '.git'), path.join(workspace, '.git'), 'dir');
+    fs.writeFileSync(path.join(workspace, 'target'), 'base\n');
+    const patch = ['--- a/target', '+++ b/target', '@@ -1 +1 @@', '-base', '+after', ''].join('\n');
+    mockFetchOk(conflictingSnapshot(patch));
+
+    const result = await restoreSession(SESSION_ID, workspace, undefined, {
+      env: {
+        PATH: process.env.PATH ?? '',
+        HOME: path.join(tmpDir, 'home'),
+        KILO_SESSION_INGEST_URL: 'https://ingest.example.test',
+        KILOCODE_TOKEN: 'test-token',
+      },
+    });
+
+    expect(result).toEqual({
+      ok: true,
+      downloaded: true,
+      imported: true,
+      diffs: {
+        applied: 0,
+        skipped: 1,
+        total: 1,
+        skippedDiffs: [{ file: 'target', reason: 'patch_apply_failed' }],
+      },
+    });
+    expect(fs.readFileSync(path.join(workspace, 'target'), 'utf8')).toBe('base\n');
+  });
+
+  it('skips patches when gitdir points outside the workspace', async () => {
+    const outsideRepo = path.join(tmpDir, 'outside-gitdir-repo');
+    fs.mkdirSync(outsideRepo, { recursive: true });
+    const run = (args: string[]) => {
+      const result = Bun.spawnSync(['git', ...args], {
+        cwd: outsideRepo,
+        stdout: 'pipe',
+        stderr: 'pipe',
+      });
+      if (result.exitCode !== 0) {
+        throw new Error(`git ${args.join(' ')} failed: ${result.stderr.toString()}`);
+      }
+    };
+    run(['init']);
+    run(['config', 'user.email', 'test@example.com']);
+    run(['config', 'user.name', 'Test User']);
+    fs.writeFileSync(path.join(outsideRepo, 'target'), 'base\n');
+    run(['add', '.']);
+    run(['commit', '-m', 'initial']);
+    fs.writeFileSync(path.join(workspace, '.git'), `gitdir: ${path.join(outsideRepo, '.git')}\n`);
+    fs.writeFileSync(path.join(workspace, 'target'), 'base\n');
+    const patch = ['--- a/target', '+++ b/target', '@@ -1 +1 @@', '-base', '+after', ''].join('\n');
+    mockFetchOk(conflictingSnapshot(patch));
+
+    const result = await restoreSession(SESSION_ID, workspace, undefined, {
+      env: {
+        PATH: process.env.PATH ?? '',
+        HOME: path.join(tmpDir, 'home'),
+        KILO_SESSION_INGEST_URL: 'https://ingest.example.test',
+        KILOCODE_TOKEN: 'test-token',
+      },
+    });
+
+    expect(result).toEqual({
+      ok: true,
+      downloaded: true,
+      imported: true,
+      diffs: {
+        applied: 0,
+        skipped: 1,
+        total: 1,
+        skippedDiffs: [{ file: 'target', reason: 'patch_apply_failed' }],
+      },
+    });
+    expect(fs.readFileSync(path.join(workspace, 'target'), 'utf8')).toBe('base\n');
+  });
+
+  it('restores patches when the workspace path contains a symlink prefix', async () => {
+    const realWorkspace = path.join(tmpDir, 'real-workspace');
+    const linkedWorkspace = path.join(tmpDir, 'linked-workspace');
+    fs.mkdirSync(realWorkspace, { recursive: true });
+    const run = (args: string[]) => {
+      const result = Bun.spawnSync(['git', ...args], {
+        cwd: realWorkspace,
+        stdout: 'pipe',
+        stderr: 'pipe',
+      });
+      if (result.exitCode !== 0) {
+        throw new Error(`git ${args.join(' ')} failed: ${result.stderr.toString()}`);
+      }
+    };
+    run(['init']);
+    run(['config', 'user.email', 'test@example.com']);
+    run(['config', 'user.name', 'Test User']);
+    fs.writeFileSync(path.join(realWorkspace, 'target'), 'base\n');
+    run(['add', '.']);
+    run(['commit', '-m', 'initial']);
+    fs.symlinkSync(realWorkspace, linkedWorkspace, 'dir');
+    const patch = ['--- a/target', '+++ b/target', '@@ -1 +1 @@', '-base', '+after', ''].join('\n');
+    mockFetchOk(conflictingSnapshot(patch));
+
+    const result = await restoreSession(SESSION_ID, linkedWorkspace, undefined, {
+      env: {
+        PATH: process.env.PATH ?? '',
+        HOME: path.join(tmpDir, 'home'),
+        KILO_SESSION_INGEST_URL: 'https://ingest.example.test',
+        KILOCODE_TOKEN: 'test-token',
+      },
+    });
+
+    expect(result).toEqual({
+      ok: true,
+      downloaded: true,
+      imported: true,
+      diffs: { applied: 1, skipped: 0, total: 1 },
+    });
+    expect(fs.readFileSync(path.join(realWorkspace, 'target'), 'utf8')).toBe('after\n');
+  });
+
   it('runs kilo import and workspace git commands with the workload identity', async () => {
     const { patch } = initConflictingMergeRepo();
     const actualUid = process.getuid?.() ?? 0;

@@ -240,9 +240,17 @@ export type WorktreeGitOptions = {
 export type WorktreeGitExecutor = ReturnType<typeof createWorktreeGitExecutor>;
 
 function isValidBranch(branch: string): boolean {
-  return (
-    branch.length > 0 && branch.length <= 256 && !branch.startsWith('-') && !/[\0\r\n]/.test(branch)
-  );
+  if (branch.length === 0 || branch.length > 256) return false;
+  if (branch.startsWith('-') || branch.startsWith('+') || branch.startsWith('refs/')) return false;
+  if (branch === '@' || branch === 'HEAD') return false;
+  for (let index = 0; index < branch.length; index += 1) {
+    const code = branch.charCodeAt(index);
+    if (code <= 32 || code === 127) return false;
+  }
+  if (/[~^:?*[\\]/.test(branch)) return false;
+  if (branch.includes('..') || branch.includes('@{') || branch.includes('//')) return false;
+  if (branch.startsWith('/') || branch.endsWith('/') || branch.endsWith('.')) return false;
+  return branch.split('/').every(segment => !segment.startsWith('.') && !segment.endsWith('.lock'));
 }
 
 function assertBranch(branch: string): void {

@@ -647,7 +647,13 @@ export class EnvironmentBuildCoordinator {
       now,
       current
     )
-      ? await this.admitAutomatic(request.reference, request.actorUserId, request.admission)
+      ? await this.admitAutomatic(
+          request.reference,
+          request.actorUserId,
+          request.admission,
+          input,
+          target.target
+        )
       : ({ status: 'not_needed' } as const);
     if (admission.status === 'skipped' && admission.reason === 'environment_deleted') {
       return {
@@ -677,7 +683,9 @@ export class EnvironmentBuildCoordinator {
   private async admitAutomatic(
     reference: EnvironmentScope,
     actorUserId: string,
-    admission: BuildAdmission | undefined
+    admission: BuildAdmission | undefined,
+    input: ProfileBuildInput,
+    target: EnvironmentBuildTarget
   ): Promise<SnapshotAdmission> {
     const { store } = this.deps;
     if (this.deps.unsupportedReason(reference.owner) !== null) {
@@ -710,28 +718,16 @@ export class EnvironmentBuildCoordinator {
       this.deps.now()
     );
     if (!backoff.admit) return { status: 'skipped', reason: 'backoff', retryAt: backoff.retryAt };
-    const input = await this.deps.environment.buildInput(this.environmentId);
-    if (
-      input === null ||
-      input.reference.configurationRevision !== reference.configurationRevision
-    ) {
+    if (input.reference.configurationRevision !== reference.configurationRevision) {
       return { status: 'skipped', reason: 'revision_superseded' };
     }
-    const target = await this.deps.environment.buildTarget({
-      reference: input.reference,
-      repoFullName: input.repoFullName,
-      commands: input.commands,
-      sandboxAllocation: input.sandboxAllocation,
-      egressMode: input.egressMode,
-    });
-    if (!target.ok) return { status: 'skipped', reason: 'unsupported' };
-    if (networkSecretBuildRejection(input.networkSecrets, target.target))
+    if (networkSecretBuildRejection(input.networkSecrets, target))
       return { status: 'skipped', reason: 'unsupported' };
     if (admission === 'sandbox_v1' && this.deps.sandboxV1Admission !== undefined) {
       const entitled = await this.deps.sandboxV1Admission({
         owner: input.reference.owner,
         actorUserId,
-        target: target.target,
+        target,
         recordedAdmission: false,
       });
       if (!entitled.ok) {
@@ -747,7 +743,7 @@ export class EnvironmentBuildCoordinator {
     try {
       admitted = await this.admit(
         input,
-        target.target,
+        target,
         `session:${reference.configurationRevision}:${this.deps.uuid()}`,
         'session',
         actorUserId,
@@ -1326,13 +1322,20 @@ export class EnvironmentBuildCoordinator {
   ): Promise<'ok' | 'unavailable' | 'unauthorized'> {
     const members = buildInputMembers(input);
     if (members.length === 0) return 'unauthorized';
-    for (const member of members) {
-      const git = await this.deps.environment.gitSource({
-        reference: input.reference,
-        member,
-        actorUserId,
-      });
-      if (!git.ok) return git.reason === 'unavailable' ? 'unavailable' : 'unauthorized';
+    const settled = await Promise.allSettled(
+      members.map(member =>
+        this.deps.environment.gitSource({
+          reference: input.reference,
+          member,
+          actorUserId,
+        })
+      )
+    );
+    for (const result of settled) {
+      if (result.status === 'rejected') throw result.reason;
+      if (!result.value.ok) {
+        return result.value.reason === 'unavailable' ? 'unavailable' : 'unauthorized';
+      }
     }
     return 'ok';
   }

@@ -88,6 +88,12 @@ async function waitFor(predicate: () => boolean): Promise<void> {
   throw new Error('Condition was not reached');
 }
 
+async function settleMicrotasks(turns = 20): Promise<void> {
+  for (let turn = 0; turn < turns; turn += 1) {
+    await Promise.resolve();
+  }
+}
+
 /** Deterministic seeded shuffle (mulberry32) for reproducible completion orders. */
 function seededShuffle<T>(values: readonly T[], seed: number): T[] {
   let state = seed >>> 0;
@@ -491,6 +497,101 @@ describe('runner callbacks after asynchronous credential verification', () => {
       log_seq: 0,
     });
     expect(harness.store.readLogs(BUILD_ID, 0, 10)).toEqual([]);
+  });
+});
+
+describe('automatic session-launch admission', () => {
+  it('authorizes every build member concurrently and maps the first member failure in order', async () => {
+    const v2Scope: EnvironmentScope = {
+      environmentId: ENVIRONMENT_ID,
+      owner: OWNER,
+      configurationRevision: SCOPE.configurationRevision,
+      repositories: [
+        {
+          identity: { platform: 'github', repoFullName: 'acme/api' },
+          repoFullName: 'acme/api',
+          leaf: 'api',
+        },
+        {
+          identity: { platform: 'github', repoFullName: 'acme/web' },
+          repoFullName: 'acme/web',
+          leaf: 'web',
+        },
+      ],
+    };
+    const v2Input: ProfileBuildInput = {
+      reference: v2Scope,
+      repositories: v2Scope.repositories,
+      commands: [],
+      plainVars: {},
+      encryptedSecrets: {},
+      sandboxAllocation: null,
+    };
+    const calls: string[] = [];
+    const results: Array<Deferred<Awaited<ReturnType<CoordinatorEnvironment['gitSource']>>>> = [];
+    const harness = await createHarness({
+      environment: {
+        reference: async () => v2Scope,
+        buildInput: async () => v2Input,
+        gitSource: input => {
+          calls.push(input.member.repoFullName);
+          const result = deferred<Awaited<ReturnType<CoordinatorEnvironment['gitSource']>>>();
+          results.push(result);
+          return result.promise;
+        },
+      },
+      provider: {
+        runtimeReleaseId: async () => 'release-1',
+      },
+    });
+
+    const accepted = await harness.coordinator.requestBuild(buildRequest(REQUEST_ID));
+    const buildId = acceptedBuildId(accepted);
+    const pending = harness.coordinator.alarm();
+    await waitFor(() => calls.length === 2);
+    expect(calls).toEqual(['acme/api', 'acme/web']);
+    expect(results).toHaveLength(2);
+
+    // The second member fails first, but authorization must wait for the first member.
+    results[1]!.resolve({ ok: false, reason: 'repository_unauthorized' });
+    await settleMicrotasks();
+    expect(harness.store.build(buildId)?.state).toBe('queued');
+    expect(harness.alarms).toHaveLength(1);
+
+    // The first member's unavailable result maps as the ordered first failure, so the
+    // queued build remains retryable instead of failing as repository_unauthorized.
+    results[0]!.resolve({ ok: false, reason: 'unavailable' });
+    await settleMicrotasks();
+    await pending;
+    expect(harness.store.build(buildId)).toMatchObject({ state: 'queued', outcome: null });
+    expect(harness.alarms).toEqual([NOW, NOW + 30_000]);
+  });
+
+  it('loads build input and target once during automatic admission', async () => {
+    let buildInputCalls = 0;
+    let buildTargetCalls = 0;
+    const harness = await createHarness({
+      environment: {
+        buildInput: async () => {
+          buildInputCalls += 1;
+          return BUILD_INPUT;
+        },
+        buildTarget: async () => {
+          buildTargetCalls += 1;
+          return TARGET_RESOLUTION;
+        },
+      },
+    });
+
+    const resolution = await harness.coordinator.resolveSnapshot({
+      reference: SCOPE,
+      actorUserId: ACTOR_USER_ID,
+      provider: 'cloudflare-containers',
+    });
+
+    expect(resolution.admission).toMatchObject({ status: 'admitted' });
+    expect(buildInputCalls).toBe(1);
+    expect(buildTargetCalls).toBe(1);
   });
 });
 

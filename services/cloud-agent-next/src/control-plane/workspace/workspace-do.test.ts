@@ -113,7 +113,10 @@ class MemoryStorage {
       this.values.set(key, structuredClone(value));
     },
   };
-  async get(key: string): Promise<unknown> {
+  async get(key: string | string[]): Promise<unknown> {
+    if (Array.isArray(key)) {
+      return new Map(key.map(entry => [entry, structuredClone(this.values.get(entry))]));
+    }
     return structuredClone(this.values.get(key));
   }
   async put(key: string | Record<string, unknown>, value?: unknown): Promise<void> {
@@ -1162,5 +1165,266 @@ describe('workspace-first establishment', () => {
     expect(await storage.get('deleted')).toEqual(tombstone);
     expect(await storage.get('authority')).toBeUndefined();
     expect(await storage.get('identity')).toBeUndefined();
+  });
+});
+
+describe('workspace authority read batching and caching', () => {
+  it('batches multi-key authority reads into a single storage get', async () => {
+    const { workspace, storage } = fixture();
+    const get = vi.spyOn(storage, 'get');
+
+    await expect(
+      workspace.establishFromWorkspace({ ownerId, organizationId: null, worktreeId })
+    ).resolves.toBe('established');
+    expect(get).toHaveBeenCalledTimes(1);
+    expect(get).toHaveBeenCalledWith(['deleted', 'identity', 'authority']);
+
+    get.mockClear();
+    await workspace.markDeleted();
+    expect(get).toHaveBeenCalledTimes(1);
+    expect(get).toHaveBeenCalledWith(['deleted', 'identity', 'authority']);
+  });
+
+  it('serves warm authority reads from cache and batches renewal checks', async () => {
+    const { workspace, storage } = fixture();
+    const issued = await workspace.issueMcpGrant(binding);
+    const authority = CloudAgentAuthoritySchema.parse(scopeOf(issued?.token));
+    const get = vi.spyOn(storage, 'get');
+
+    await workspace.describe();
+    expect(get).not.toHaveBeenCalled();
+
+    await workspace.assertAuthority(authority);
+    expect(get).toHaveBeenCalledTimes(1);
+    expect(get).toHaveBeenCalledWith(['authority', 'deleted']);
+  });
+
+  it('keeps expiration checks live while the authority record is cached', async () => {
+    const { workspace, seed, storage } = fixture();
+    seed.current!.authorization = authorization({
+      delegationExpiresAt: new Date(now.getTime() + 1000).toISOString(),
+    });
+    await workspace.issueMcpGrant(binding);
+    vi.setSystemTime(now.getTime() + 2000);
+
+    const get = vi.spyOn(storage, 'get');
+    await expect(workspace.describe()).resolves.toMatchObject({ state: 'expired' });
+    expect(get).not.toHaveBeenCalled();
+
+    await expect(
+      workspace.reauthorize({
+        expectedAuthorizationId: authorizationId,
+        runtimeAuthorizationSeal: await freshSeal(),
+      })
+    ).resolves.toEqual({ status: 'renewed' });
+    expect(get).toHaveBeenCalledTimes(2);
+    expect(get).toHaveBeenNthCalledWith(1, ['authority', 'deleted']);
+    expect(get).toHaveBeenNthCalledWith(2, ['authority', 'deleted']);
+
+    get.mockClear();
+    await expect(workspace.describe()).resolves.toMatchObject({
+      state: 'active',
+      authorizationId: '32345678-1234-4234-8234-123456789abc',
+    });
+    expect(get).not.toHaveBeenCalled();
+  });
+
+  it('invalidates the memoized authority when a binding check revokes it', async () => {
+    const { workspace, storage } = fixture();
+    const issued = await workspace.issueMcpGrant(binding);
+    renew.mockRejectedValueOnce(new RuntimeAuthorizationRevokedError());
+
+    await expect(workspace.assertAuthority(scopeOf(issued?.token))).rejects.toThrow(
+      'Cloud Agent parent authority denied'
+    );
+    const get = vi.spyOn(storage, 'get');
+    await expect(workspace.describe()).resolves.toMatchObject({ state: 'revoked' });
+    expect(get).not.toHaveBeenCalled();
+  });
+
+  it('invalidates the memoized authority synchronously on deletion', async () => {
+    const { workspace, storage } = fixture();
+    await workspace.issueMcpGrant(binding);
+    await workspace.markDeleted();
+
+    const get = vi.spyOn(storage, 'get');
+    await expect(workspace.describe()).resolves.toMatchObject({ state: 'deleted' });
+    await expect(workspace.issueMcpGrant(binding)).resolves.toBeUndefined();
+    expect(get).not.toHaveBeenCalled();
+  });
+
+  it('rereads storage after the authority cache TTL expires', async () => {
+    const { workspace, storage } = fixture();
+    await workspace.issueMcpGrant(binding);
+    const get = vi.spyOn(storage, 'get');
+
+    await workspace.describe();
+    expect(get).not.toHaveBeenCalled();
+
+    vi.setSystemTime(now.getTime() + 60_000 + 1);
+    await storage.put('deleted', { deletedAt: Date.now() });
+    await expect(workspace.describe()).resolves.toMatchObject({ state: 'deleted' });
+    expect(get).toHaveBeenCalledWith(['deleted', 'authority', 'unadoptable_until']);
+  });
+
+  it('memoizes child worktree index readiness after the first observation', async () => {
+    const { workspace, storage, getMetadata } = fixture();
+    const issued = await workspace.issueMcpGrant(binding);
+    const authority = CloudAgentAuthoritySchema.parse(scopeOf(issued?.token));
+    await workspace.recordChild({
+      cloudAgentSessionId: childChatSessionId,
+      worktreeId: childWorktreeId,
+    });
+    getMetadata.mockImplementation(async id =>
+      id === childChatSessionId ? childMetadata(id) : null
+    );
+    const get = vi.spyOn(storage, 'get');
+
+    await expect(workspace.assertStackTarget(authority, childWorktreeId)).resolves.toBeUndefined();
+    await expect(workspace.assertStackTarget(authority, childWorktreeId)).resolves.toBeUndefined();
+    const flagReads = get.mock.calls.filter(([key]) => key === 'child_worktree_index_ready');
+    expect(flagReads).toHaveLength(1);
+  });
+
+  it('rechecks the tombstone after a batched authorization read', async () => {
+    const { workspace, storage } = fixture();
+    const issued = await workspace.issueMcpGrant(binding);
+    const authority = CloudAgentAuthoritySchema.parse(scopeOf(issued?.token));
+    const read = storage.get.bind(storage);
+    const paused = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    let pausing = true;
+    vi.spyOn(storage, 'get').mockImplementation(async key => {
+      const value = await read(key);
+      if (pausing && Array.isArray(key) && key.join(',') === 'authority,deleted') {
+        pausing = false;
+        paused.resolve();
+        await resume.promise;
+      }
+      return value;
+    });
+
+    const checking = workspace.assertAuthority(authority);
+    await paused.promise;
+    await workspace.markDeleted();
+    resume.resolve();
+    await expect(checking).rejects.toThrow('Cloud Agent parent authority denied');
+  });
+
+  it('does not cache a batched authority read that raced with deletion', async () => {
+    const { workspace, storage } = fixture();
+    await workspace.issueMcpGrant(binding);
+    vi.setSystemTime(now.getTime() + 60_000 + 1);
+    const read = storage.get.bind(storage);
+    const paused = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    let pausing = true;
+    const readSpy = vi.spyOn(storage, 'get').mockImplementation(async key => {
+      const value = await read(key);
+      if (
+        pausing &&
+        Array.isArray(key) &&
+        key.join(',') === 'deleted,authority,unadoptable_until'
+      ) {
+        pausing = false;
+        paused.resolve();
+        await resume.promise;
+      }
+      return value;
+    });
+
+    const describing = workspace.describe();
+    await paused.promise;
+    await workspace.markDeleted();
+    resume.resolve();
+    await expect(describing).resolves.toMatchObject({ state: 'deleted' });
+    readSpy.mockRestore();
+
+    const get = vi.spyOn(storage, 'get');
+    await expect(workspace.describe()).resolves.toMatchObject({ state: 'deleted' });
+    await expect(workspace.issueMcpGrant(binding)).resolves.toBeUndefined();
+    expect(get).not.toHaveBeenCalled();
+  });
+
+  it('does not cache an adoption read that raced with deletion', async () => {
+    const { workspace, storage } = fixture();
+    const read = storage.get.bind(storage);
+    const paused = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    let pausing = true;
+    const readSpy = vi.spyOn(storage, 'get').mockImplementation(async key => {
+      const value = await read(key);
+      if (pausing && Array.isArray(key) && key.join(',') === 'deleted,authority,identity') {
+        pausing = false;
+        paused.resolve();
+        await resume.promise;
+      }
+      return value;
+    });
+
+    const describing = workspace.describe();
+    await paused.promise;
+    await workspace.markDeleted();
+    resume.resolve();
+    await expect(describing).resolves.toMatchObject({ state: 'deleted' });
+    readSpy.mockRestore();
+
+    const get = vi.spyOn(storage, 'get');
+    await expect(workspace.issueMcpGrant(binding)).resolves.toBeUndefined();
+    expect(get).not.toHaveBeenCalled();
+  });
+
+  it('does not overwrite an invalidation queued after the batch snapshot is produced', async () => {
+    const { workspace, storage } = fixture();
+    await workspace.issueMcpGrant(binding);
+    vi.setSystemTime(now.getTime() + 60_000 + 1);
+
+    const read = storage.get.bind(storage);
+    const paused = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const markDeletedDone = Promise.withResolvers<void>();
+    let pauseDeletionRead = false;
+    const getSpy = vi.spyOn(storage, 'get').mockImplementation(async key => {
+      if (
+        pauseDeletionRead &&
+        Array.isArray(key) &&
+        key.join(',') === 'deleted,identity,authority'
+      ) {
+        pauseDeletionRead = false;
+        paused.resolve();
+        await resume.promise;
+      }
+      return read(key);
+    });
+
+    const readKey = storage.kv.get;
+    let armed = true;
+    const kvGet = vi.spyOn(storage.kv, 'get').mockImplementation((key: string) => {
+      const value = readKey(key);
+      if (armed && key === 'deleted') {
+        armed = false;
+        pauseDeletionRead = true;
+        void Promise.resolve().then(() =>
+          workspace.markDeleted().then(() => markDeletedDone.resolve())
+        );
+      }
+      return value;
+    });
+
+    const describing = workspace.describe();
+    await paused.promise;
+    await describing;
+
+    await expect(workspace.describe()).resolves.toMatchObject({ state: 'deleted' });
+    await expect(workspace.issueMcpGrant(binding)).resolves.toBeUndefined();
+
+    resume.resolve();
+    await markDeletedDone.promise;
+    kvGet.mockRestore();
+    getSpy.mockRestore();
+
+    const get = vi.spyOn(storage, 'get');
+    await expect(workspace.describe()).resolves.toMatchObject({ state: 'deleted' });
+    expect(get).not.toHaveBeenCalled();
   });
 });

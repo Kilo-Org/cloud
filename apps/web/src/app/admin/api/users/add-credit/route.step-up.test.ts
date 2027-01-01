@@ -94,6 +94,14 @@ function grant(email: string) {
   });
 }
 
+function grantBody(body: Record<string, unknown>) {
+  return new NextRequest(`https://example.test${route}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ credit_category: 'custom', amount_usd: 5, ...body }),
+  });
+}
+
 async function consumedAt(proofId: string) {
   const [row] = await db
     .select({ consumed_at: session_step_up_proofs.consumed_at })
@@ -157,5 +165,39 @@ describe('POST /admin/api/users/add-credit operation proof', () => {
     expect(response.status).toBe(200);
     expect(await consumedAt(proof.id)).not.toBeNull();
     expect(await creditRows(recipient.id)).toHaveLength(1);
+  });
+
+  it('binds the proof to kilo_user_id rather than a stale email', async () => {
+    const { operator, credentialId } = await creditOperator();
+
+    const recipient = await insertTestUser();
+    const other = await insertTestUser();
+    const proof = await proofFor(operator.id, credentialId, recipient.id);
+
+    const response = await POST(
+      grantBody({ kilo_user_id: recipient.id, email: other.google_user_email })
+    );
+
+    expect(response.status).toBe(200);
+    expect(await consumedAt(proof.id)).not.toBeNull();
+    expect(await creditRows(recipient.id)).toHaveLength(1);
+    expect(await creditRows(other.id)).toHaveLength(0);
+  });
+
+  it('refuses a proof minted for the stale email when kilo_user_id names another account', async () => {
+    const { operator, credentialId } = await creditOperator();
+
+    const recipient = await insertTestUser();
+    const other = await insertTestUser();
+    const proof = await proofFor(operator.id, credentialId, other.id);
+
+    const response = await POST(
+      grantBody({ kilo_user_id: recipient.id, email: other.google_user_email })
+    );
+
+    expect(response.status).toBe(403);
+    expect(await consumedAt(proof.id)).toBeNull();
+    expect(await creditRows(recipient.id)).toHaveLength(0);
+    expect(await creditRows(other.id)).toHaveLength(0);
   });
 });

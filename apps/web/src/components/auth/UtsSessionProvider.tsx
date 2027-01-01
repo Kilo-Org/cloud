@@ -38,6 +38,7 @@ export { UtsBrowserStatusContext, useUtsBrowserStatus };
 const SESSION_PATH = '/api/auth/uts/session';
 const SESSION_VIEWER_PATH = '/api/auth/uts/session/viewer';
 const QUERY_KEY = ['browser-session'] as const;
+const KILO_PASS_ROOT_QUERY_KEY = [['kiloPass']] as const;
 /** When the server names no `Retry-After`, and the most a named one may delay a check. */
 const DEFAULT_RETRY_SECONDS = 5;
 const MAX_RETRY_SECONDS = 60;
@@ -234,11 +235,19 @@ export function UtsSessionProvider({ children }: PropsWithChildren) {
     queryClient.removeQueries({ queryKey: signedInDevicesRootQueryKey() });
   }, [queryClient]);
 
+  const clearKiloPassQueries = useCallback(() => {
+    // Personal Kilo Pass state and history belong to the previous viewer. Cancel in-flight reads
+    // before removing them so a late reply cannot repopulate the cache.
+    void queryClient.cancelQueries({ queryKey: KILO_PASS_ROOT_QUERY_KEY });
+    queryClient.removeQueries({ queryKey: KILO_PASS_ROOT_QUERY_KEY });
+  }, [queryClient]);
+
   useEffect(() => {
     const onStorage = (event: StorageEvent) => {
       if (event.storageArea && event.storageArea !== window.localStorage) return;
       if (!isPeerSignOutNotice(event.key, event.newValue)) return;
       clearSignedInDevices();
+      clearKiloPassQueries();
       if (!enabled) {
         // Legacy NextAuth mode owns a bare ['user'] query. Cancel any in-flight read, then
         // publish null so mounted observers drop stale identity immediately. Meanwhile keep the
@@ -268,7 +277,10 @@ export function UtsSessionProvider({ children }: PropsWithChildren) {
       void refetch();
     };
     const onPageShow = (event: PageTransitionEvent) => {
-      if (event.persisted) clearSignedInDevices();
+      if (event.persisted) {
+        clearSignedInDevices();
+        clearKiloPassQueries();
+      }
     };
     window.addEventListener('storage', onStorage);
     window.addEventListener('pageshow', onPageShow);
@@ -276,7 +288,7 @@ export function UtsSessionProvider({ children }: PropsWithChildren) {
       window.removeEventListener('storage', onStorage);
       window.removeEventListener('pageshow', onPageShow);
     };
-  }, [enabled, queryClient, refetch, retireSeededUser, clearSignedInDevices]);
+  }, [enabled, queryClient, refetch, retireSeededUser, clearSignedInDevices, clearKiloPassQueries]);
 
   const check = data?.check;
   const signedIn = check?.kind === 'signed_out' ? null : (check?.signedIn ?? null);
@@ -329,9 +341,10 @@ export function UtsSessionProvider({ children }: PropsWithChildren) {
     if (signedOut && !previouslySignedOutRef.current) {
       invalidateSidebarAccessQueries(queryClient, { refetchType: 'none' });
       clearSignedInDevices();
+      clearKiloPassQueries();
     }
     previouslySignedOutRef.current = signedOut;
-  }, [enabled, check, queryClient, clearSignedInDevices]);
+  }, [enabled, check, queryClient, clearSignedInDevices, clearKiloPassQueries]);
 
   const previousViewerSessionRef = useRef<string | null | undefined>(undefined);
   const lastSignedInViewerSessionRef = useRef<string | null>(null);
@@ -345,12 +358,13 @@ export function UtsSessionProvider({ children }: PropsWithChildren) {
       lastSignedInViewerSessionRef.current = viewerSession;
       if (lastSignedIn !== null && lastSignedIn !== viewerSession) {
         clearSignedInDevices();
+        clearKiloPassQueries();
       }
     }
     if (previous !== undefined && previous !== viewerSession) {
       invalidateSidebarAccessQueries(queryClient, { refetchType: 'none' });
     }
-  }, [viewerSession, queryClient, clearSignedInDevices]);
+  }, [viewerSession, queryClient, clearSignedInDevices, clearKiloPassQueries]);
 
   useEffect(() => {
     if (

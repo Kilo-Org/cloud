@@ -9,17 +9,53 @@ jest.mock('@/components/icons/KiloPassIcon', () => ({ KiloPassIcon: () => null }
 jest.mock('@/components/referrals/KiloPassReferralButton', () => ({
   KiloPassReferralButton: () => null,
 }));
-type MockSettingsModalProps = {
-  fallbackFocusRef?: React.RefObject<HTMLDivElement | null>;
-};
+let mockDialogCloseAutoFocus: ((event: { preventDefault: () => void }) => void) | undefined;
 
-let mockSettingsModalProps: MockSettingsModalProps | undefined;
+jest.mock('sonner', () => ({ toast: jest.fn() }));
 
-jest.mock('./KiloPassSubscriptionSettingsModal', () => ({
-  KiloPassSubscriptionSettingsModal: (props: MockSettingsModalProps) => {
-    mockSettingsModalProps = props;
-    return null;
-  },
+jest.mock('@/components/ui/dialog', () => {
+  const ActualReact = jest.requireActual('react') as typeof React;
+  const Context = ActualReact.createContext(false);
+  return {
+    Dialog: ({ open, children }: { open: boolean; children?: React.ReactNode }) =>
+      ActualReact.createElement(Context.Provider, { value: open }, children),
+    DialogContent: ({
+      children,
+      onCloseAutoFocus,
+    }: {
+      children?: React.ReactNode;
+      onCloseAutoFocus?: (event: { preventDefault: () => void }) => void;
+    }) => {
+      mockDialogCloseAutoFocus = onCloseAutoFocus;
+      return ActualReact.useContext(Context)
+        ? ActualReact.createElement('div', { role: 'dialog' }, children)
+        : null;
+    },
+    DialogDescription: ({ children }: { children?: React.ReactNode }) =>
+      ActualReact.createElement('p', {}, children),
+    DialogFooter: ({ children }: { children?: React.ReactNode }) =>
+      ActualReact.createElement('div', {}, children),
+    DialogHeader: ({ children }: { children?: React.ReactNode }) =>
+      ActualReact.createElement('div', {}, children),
+    DialogTitle: ({ children }: { children?: React.ReactNode }) =>
+      ActualReact.createElement('h2', {}, children),
+  };
+});
+
+jest.mock('@/components/profile/kilo-pass/KiloPassSubscriptionSettingsUpdatePanel', () => ({
+  UpdateFooter: () => null,
+  UpdatePanel: () => null,
+}));
+
+jest.mock('@/components/profile/kilo-pass/KiloPassSubscriptionSettingsMainPanel', () => ({
+  MainPanel: () => null,
+}));
+
+jest.mock('./useKiloPassChurnkeyCancelFlow', () => ({
+  useKiloPassChurnkeyCancelFlow: () => ({
+    openCancelFlow: jest.fn(),
+    isOpeningCancelFlow: false,
+  }),
 }));
 
 jest.mock('@/lib/utils', () => ({
@@ -28,12 +64,19 @@ jest.mock('@/lib/utils', () => ({
   formatIsoDateString_UsaDateOnlyFormat: (value: string) => `DATE(${value})`,
 }));
 
+jest.mock('@/components/subscriptions/helpers', () => ({
+  formatKiloPassCadenceLabel: (cadence: string) => (cadence === 'yearly' ? 'Yearly' : 'Monthly'),
+  formatKiloPassPrice: () => '$19',
+}));
+
 jest.mock('@/lib/trpc/utils', () => ({
   useTRPC: () => ({
     kiloPass: {
       getScheduledChange: {
         queryOptions: () => ({ queryKey: ['kiloPass', 'getScheduledChange'] }),
       },
+      scheduleChange: { mutationOptions: () => ({}) },
+      cancelScheduledChange: { mutationOptions: () => ({}) },
     },
   }),
   useRawTRPCClient: () => ({}),
@@ -43,6 +86,7 @@ jest.mock('@tanstack/react-query', () => ({
   useQuery: () => {
     throw new Error('KiloPassActiveSubscriptionCard must not query getScheduledChange');
   },
+  useMutation: () => ({ isPending: false, mutateAsync: jest.fn() }),
   useQueryClient: () => ({ invalidateQueries: jest.fn() }),
 }));
 
@@ -126,6 +170,7 @@ function installDom() {
   const container = parsed.document.getElementById('root');
   if (!container) throw new Error('linkedom root missing');
   return {
+    document: parsed.document,
     container: container as HTMLElement,
     cleanup: () => {
       for (const [name, value] of previous) globals[name] = value;
@@ -134,7 +179,7 @@ function installDom() {
 }
 
 afterEach(() => {
-  mockSettingsModalProps = undefined;
+  mockDialogCloseAutoFocus = undefined;
 });
 
 function buildSubscription(): KiloPassSubscription {
@@ -194,7 +239,7 @@ describe('KiloPassActiveSubscriptionCard', () => {
     expect(html).toContain('DATE(2026-02-01T00:00:00.000Z)');
   });
 
-  test('passes the mounted focusable header as the settings modal fallback focus target', async () => {
+  test('restores focus to the enabled manage opener when the modal closes', async () => {
     const dom = installDom();
     let root: Root | undefined;
     try {
@@ -209,25 +254,93 @@ describe('KiloPassActiveSubscriptionCard', () => {
         );
       });
 
-      const fallbackFocusRef = mockSettingsModalProps?.fallbackFocusRef;
-      expect(fallbackFocusRef).toBeDefined();
-      const header = fallbackFocusRef?.current;
+      const manageButton = dom.container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Manage Kilo Pass subscription"]'
+      );
+      if (!manageButton) {
+        throw new Error('Expected manage button to be rendered');
+      }
+      Object.defineProperty(dom.document, 'activeElement', {
+        configurable: true,
+        get: () => manageButton,
+      });
+      act(() => {
+        manageButton.click();
+      });
+      expect(dom.container.querySelector('[role="dialog"]')).not.toBeNull();
+      expect(mockDialogCloseAutoFocus).toBeDefined();
+
+      const openerFocusSpy = jest.spyOn(manageButton, 'focus');
+      const preventDefault = jest.fn();
+      act(() => {
+        mockDialogCloseAutoFocus?.({ preventDefault });
+      });
+
+      expect(preventDefault).toHaveBeenCalled();
+      expect(openerFocusSpy).toHaveBeenCalled();
+      expect(manageButton.disabled).toBe(false);
+    } finally {
+      if (root) act(() => root?.unmount());
+      dom.cleanup();
+    }
+  });
+
+  test('moves focus to the header container when the manage opener becomes unavailable on modal close', async () => {
+    const dom = installDom();
+    let root: Root | undefined;
+    try {
+      const { KiloPassActiveSubscriptionCard } =
+        (await import('./KiloPassActiveSubscriptionCard')) as {
+          KiloPassActiveSubscriptionCard: typeof KiloPassActiveSubscriptionCardComponent;
+        };
+      root = createRoot(dom.container);
+      act(() => {
+        root?.render(
+          createElement(KiloPassActiveSubscriptionCard, { subscription: buildSubscription() })
+        );
+      });
+
+      const manageButton = dom.container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Manage Kilo Pass subscription"]'
+      );
+      if (!manageButton) {
+        throw new Error('Expected manage button to be rendered');
+      }
+      const header = dom.container.querySelector<HTMLDivElement>('div[tabindex="-1"]');
       if (!header) {
-        throw new Error('Expected fallbackFocusRef.current to reference the header element');
+        throw new Error('Expected header fallback container to be rendered');
       }
       expect(header.isConnected).toBe(true);
       expect(dom.container.contains(header)).toBe(true);
-      expect(header.getAttribute('tabindex')).toBe('-1');
+      expect(header.contains(manageButton)).toBe(true);
       const heading = Array.from(header.querySelectorAll('span')).find(
         element => element.textContent?.trim() === 'Kilo Pass'
       );
       expect(heading).not.toBeUndefined();
       expect(header.contains(heading ?? null)).toBe(true);
-      const manageButton = header.querySelector(
-        'button[aria-label="Manage Kilo Pass subscription"]'
-      );
-      expect(manageButton).not.toBeNull();
-      expect(header.contains(manageButton)).toBe(true);
+
+      Object.defineProperty(dom.document, 'activeElement', {
+        configurable: true,
+        get: () => manageButton,
+      });
+      act(() => {
+        manageButton.click();
+      });
+      expect(dom.container.querySelector('[role="dialog"]')).not.toBeNull();
+      expect(mockDialogCloseAutoFocus).toBeDefined();
+
+      manageButton.disabled = true;
+      const openerFocusSpy = jest.spyOn(manageButton, 'focus');
+      const headerFocusSpy = jest.spyOn(header, 'focus');
+      const preventDefault = jest.fn();
+      act(() => {
+        mockDialogCloseAutoFocus?.({ preventDefault });
+      });
+
+      expect(preventDefault).toHaveBeenCalled();
+      expect(openerFocusSpy).not.toHaveBeenCalled();
+      expect(headerFocusSpy).toHaveBeenCalled();
+      expect(header.isConnected).toBe(true);
     } finally {
       if (root) act(() => root?.unmount());
       dom.cleanup();

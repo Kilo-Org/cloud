@@ -48,6 +48,17 @@ cleanup_other_run_dir() {
     other_run_dir=""
   fi
 }
+abort_other_launch() {
+  local pid
+  for pid in "${parallel_child_pids[@]}"; do
+    kill -TERM -- -"${pid}" 2>/dev/null || kill -TERM "${pid}" 2>/dev/null || true
+  done
+  for pid in "${parallel_child_pids[@]}"; do
+    wait "${pid}" 2>/dev/null || true
+  done
+  parallel_child_pids=()
+  cleanup_other_run_dir
+}
 signal_exit_code() {
   case "$1" in
     SIGINT) printf '130' ;;
@@ -96,20 +107,25 @@ cancel_step() {
     pending_signal="${pending_signal:-${signal}}"
     return 0
   fi
+  local pid
   if [ -n "${cancel_caught}" ]; then
     # A second signal during the wait does not replace the first signal's
-    # status; the cancelled result was already recorded below.
+    # status; terminate any still-active parallel checks cleanly before the
+    # log directory is deleted.
+    for pid in "${parallel_child_pids[@]}"; do
+      kill -KILL -- -"${pid}" 2>/dev/null || kill -KILL "${pid}" 2>/dev/null || true
+    done
+    for pid in "${parallel_child_pids[@]}"; do
+      wait "${pid}" 2>/dev/null || true
+    done
+    parallel_child_pids=()
     cleanup_other_run_dir
     exit "${cancel_exit_code}"
   fi
   cancel_caught=1
   cancel_exit_code="$code"
-  if [ -n "${current_logical}" ]; then
-    record_part_cancelled "${current_logical}" "${signal}"
-    current_logical=""
-  fi
-  print_other_checks_before_cleanup
-  local pid
+  # Terminate active children before any diagnostic output so a repeated signal
+  # cannot skip stopping them.
   if [ -n "${child_pid}" ]; then
     # Background commands can inherit SIGINT ignored, so terminate the whole
     # child process group with SIGTERM (test runners terminate on TERM and the
@@ -119,6 +135,11 @@ cancel_step() {
   for pid in "${parallel_child_pids[@]}"; do
     kill -TERM -- -"${pid}" 2>/dev/null || kill -TERM "${pid}" 2>/dev/null || true
   done
+  if [ -n "${current_logical}" ]; then
+    record_part_cancelled "${current_logical}" "${signal}"
+    current_logical=""
+  fi
+  print_other_checks_before_cleanup
   if [ -n "${child_pid}" ]; then
     wait "${child_pid}" 2>/dev/null || true
     child_pid=""
@@ -317,6 +338,14 @@ build_wrapper_bundles() {
 }
 
 now_ms() {
+  if ((BASH_VERSINFO[0] >= 5)) && [ -n "${EPOCHREALTIME:-}" ]; then
+    local value="${EPOCHREALTIME}"
+    local seconds="${value%%[.,]*}"
+    local fraction="${value#*[.,]}"
+    fraction="${fraction}000"
+    printf '%s' "$((10#${seconds} * 1000 + 10#${fraction:0:3}))"
+    return 0
+  fi
   node -p 'Date.now()'
 }
 
@@ -380,7 +409,10 @@ build_wrapper_bundles"
     fi
     local log_path="${logs_dir}/${other_check_names[$index]}.log"
     local scratch_path="${tmp_root}/${index}"
-    mkdir -p "${scratch_path}"
+    if ! mkdir -p "${scratch_path}"; then
+      echo "::error::Cloud Agent other could not create scratch directory '${scratch_path}' for ${other_check_names[$index]}" >&2
+      return 1
+    fi
     other_check_logs[$index]="${log_path}"
     other_check_statuses[$index]=""
     check_starts[$index]="$(now_ms)"
@@ -396,12 +428,16 @@ build_wrapper_bundles"
   }
 
   in_launch_loop=1
-  start_other_check 0 pnpm --filter cloud-agent-next typecheck:fake-llm
-  start_other_check 1 bash -euo pipefail -c "${build_script}"
-  start_other_check 2 pnpm --filter cloud-agent-next test:aws-runtime-bundle
-  start_other_check 3 pnpm --filter cloud-agent-next test:aws-templates
-  start_other_check 4 pnpm --filter cloud-agent-next test:checkers
-  start_other_check 5 pnpm --filter cloud-agent-next check:duplication
+  if ! start_other_check 0 pnpm --filter cloud-agent-next typecheck:fake-llm || \
+    ! start_other_check 1 bash -euo pipefail -c "${build_script}" || \
+    ! start_other_check 2 pnpm --filter cloud-agent-next test:aws-runtime-bundle || \
+    ! start_other_check 3 pnpm --filter cloud-agent-next test:aws-templates || \
+    ! start_other_check 4 pnpm --filter cloud-agent-next test:checkers || \
+    ! start_other_check 5 pnpm --filter cloud-agent-next check:duplication; then
+    in_launch_loop=0
+    abort_other_launch
+    return 1
+  fi
   in_launch_loop=0
   if [ -n "${pending_signal}" ]; then
     local deferred_signal="${pending_signal}"

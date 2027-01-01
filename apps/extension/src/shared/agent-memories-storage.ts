@@ -62,9 +62,15 @@ export class AgentMemoryStoreFullError extends Error {
   }
 }
 
-const toAgentMemory = (value: z.infer<typeof agentMemorySchema>): AgentMemory => ({
+const toMemoryContent = (value: {
+  createdAt: number;
+  note?: string | undefined;
+  pageTitle: string;
+  pageUrl: string;
+  text: string;
+  truncated?: boolean | undefined;
+}): PendingAgentMemoryDraft => ({
   createdAt: value.createdAt,
-  id: value.id,
   pageTitle: value.pageTitle,
   pageUrl: value.pageUrl,
   text: value.text,
@@ -72,15 +78,9 @@ const toAgentMemory = (value: z.infer<typeof agentMemorySchema>): AgentMemory =>
   ...(value.truncated === undefined ? {} : { truncated: value.truncated }),
 });
 
-const toPendingDraft = (
-  value: z.infer<typeof pendingAgentMemoryDraftSchema>
-): PendingAgentMemoryDraft => ({
-  createdAt: value.createdAt,
-  pageTitle: value.pageTitle,
-  pageUrl: value.pageUrl,
-  text: value.text,
-  ...(value.note === undefined ? {} : { note: value.note }),
-  ...(value.truncated === undefined ? {} : { truncated: value.truncated }),
+const toAgentMemory = (value: z.infer<typeof agentMemorySchema>): AgentMemory => ({
+  ...toMemoryContent(value),
+  id: value.id,
 });
 
 export const normalizeAgentMemories = (value: unknown): AgentMemory[] => {
@@ -365,7 +365,7 @@ export const savePendingAgentMemoryDraft = async (
   draft: PendingAgentMemoryDraft,
   scope: MemoryWriteScope = captureMemoryWriteScope()
 ): Promise<void> => {
-  const parsed = toPendingDraft(pendingAgentMemoryDraftSchema.parse(draft));
+  const parsed = toMemoryContent(pendingAgentMemoryDraftSchema.parse(draft));
   if (!isScopeCurrent(scope)) {
     return;
   }
@@ -391,7 +391,7 @@ export const loadPendingAgentMemoryDraft = async (
     return undefined;
   }
 
-  return toPendingDraft(parsed.data);
+  return toMemoryContent(parsed.data);
 };
 
 export const clearPendingAgentMemoryDraft = async (

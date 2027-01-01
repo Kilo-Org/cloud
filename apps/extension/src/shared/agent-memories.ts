@@ -69,41 +69,27 @@ export interface PendingAgentMemoryDraft {
   truncated?: boolean | undefined;
 }
 
+const memoryContentShape = {
+  createdAt: z.number(),
+  note: z.string().max(MAX_MEMORY_NOTE_LENGTH).optional(),
+  pageTitle: z.string().transform(sanitizeMemoryPageTitle),
+  pageUrl: z.string(),
+  text: z.string(),
+  truncated: z.boolean().optional(),
+};
+
 export const agentMemorySchema = z
   .object({
-    createdAt: z.number(),
+    ...memoryContentShape,
     id: z.string().min(1),
-    note: z.string().max(MAX_MEMORY_NOTE_LENGTH).optional(),
-    pageTitle: z.string().transform(sanitizeMemoryPageTitle),
-    pageUrl: z.string(),
-    text: z.string(),
-    truncated: z.boolean().optional(),
   })
   .strip();
 
-export const agentMemoryInputSchema = z
-  .object({
-    createdAt: z.number(),
-    note: z.string().max(MAX_MEMORY_NOTE_LENGTH).optional(),
-    pageTitle: z.string().transform(sanitizeMemoryPageTitle),
-    pageUrl: z.string(),
-    text: z.string(),
-    truncated: z.boolean().optional(),
-  })
-  .strip();
+export const agentMemoryInputSchema = z.object(memoryContentShape).strip();
 
 export const storedAgentMemoriesSchema = z.array(z.unknown());
 
-export const pendingAgentMemoryDraftSchema = z
-  .object({
-    createdAt: z.number(),
-    note: z.string().max(MAX_MEMORY_NOTE_LENGTH).optional(),
-    pageTitle: z.string().transform(sanitizeMemoryPageTitle),
-    pageUrl: z.string(),
-    text: z.string(),
-    truncated: z.boolean().optional(),
-  })
-  .strip();
+export const pendingAgentMemoryDraftSchema = agentMemoryInputSchema;
 
 const singleLinePreview = (value: string, maxLength: number): string => {
   const collapsed = collapseWhitespace(value);

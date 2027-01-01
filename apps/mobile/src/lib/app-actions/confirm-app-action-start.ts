@@ -63,11 +63,12 @@ export type StartConfirmationInput = {
 };
 
 /**
- * The prompt as one line and whole: the confirmation shows exactly the text the
- * run sends, so the alert body scrolls rather than hiding a tail.
+ * The prompt whole and faithful: the confirmation shows exactly the text the
+ * run sends, so the alert body scrolls rather than hiding a tail. Line breaks
+ * and other line separators normalize to `\n` so separate lines stay separate.
  */
 function displayPrompt(prompt: string): string {
-  return prompt.replaceAll(/\s+/g, ' ').trim();
+  return prompt.replaceAll(/\r\n?|[\u2028\u2029\f\v]/g, '\n').trim();
 }
 
 /** The repository the confirmation names: the request's, or the fallback. */

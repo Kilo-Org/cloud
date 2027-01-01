@@ -55,10 +55,24 @@ describe('confirmAppActionStart', () => {
     expect(message).not.toContain('…');
   });
 
-  it('collapses whitespace in the prompt for the one-line alert', async () => {
+  it('preserves newlines, blank lines, and internal spacing in the prompt', async () => {
     void confirmAppActionStart({ prompt: '  fix\n\nthe   build  ', repository: 'owner/repo' });
     const { message } = await openedAlert();
-    expect(message).toContain('fix the build');
+    expect(message).toContain('fix\n\nthe   build');
+  });
+
+  it('normalizes line separators to newlines without collapsing lines', async () => {
+    const prompt = 'first\r\nsecond\rthird\ffourth\vfifth\u2028sixth\u2029seventh';
+    void confirmAppActionStart({ prompt, repository: 'owner/repo' });
+    const { message } = await openedAlert();
+    expect(message).toContain('first\nsecond\nthird\nfourth\nfifth\nsixth\nseventh');
+  });
+
+  it('keeps multi-line command-like prompts on separate lines', async () => {
+    const prompt = 'Run the setup\nnpm install\nnpm run build';
+    void confirmAppActionStart({ prompt, repository: 'owner/repo' });
+    const { message } = await openedAlert();
+    expect(message).toContain('Run the setup\nnpm install\nnpm run build');
   });
 
   it('renders repository text in full', async () => {

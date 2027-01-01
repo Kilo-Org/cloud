@@ -371,7 +371,7 @@ export function validateTtscArchive(archive, manifest) {
   }
   const maxTarBytes = Math.min(
     MAX_TAR_BYTES,
-    validated.unpackedBytes + (validated.fileCount + 2) * 1024 + 1024 * 1024
+    validated.unpackedBytes + (validated.fileCount + 2) * 4096 + 4 * 1024 * 1024
   );
   const inventory = inspectTtscArchive(bytes, { maxOutputLength: maxTarBytes });
   if (

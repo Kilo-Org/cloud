@@ -29,7 +29,7 @@ function manifestFor(archive, overrides = {}) {
 }
 
 test('manifest-derived archive bound rejects an oversized compressed tar stream', () => {
-  const archive = zstdCompressSync(Buffer.alloc(4 * 1024 * 1024));
+  const archive = zstdCompressSync(Buffer.alloc(8 * 1024 * 1024));
   const manifest = manifestFor(archive);
   assert.throws(
     () => T.validateTtscArchive(archive, manifest),

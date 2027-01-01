@@ -99,7 +99,7 @@ export async function consumeCloudAgentReportBatch(
   }
 
   const sessionGroups = [...groups.values()];
-  const applied: Array<{ cloudAgentSessionId: string; kiloSessionId: string }> = [];
+  const applied = new Map<string, string>();
   let refreshDb: WorkerDb | undefined;
   let nextGroup = 0;
   async function worker(): Promise<void> {
@@ -110,39 +110,52 @@ export async function consumeCloudAgentReportBatch(
     while (nextGroup < sessionGroups.length) {
       const group = sessionGroups[nextGroup++];
       if (!group) continue;
-      for (const { message, report } of group) {
-        try {
-          const result = await reportStore.saveReport(report);
-          if (result.outcome === 'missing_parent') {
-            console.warn('Retrying Cloud Agent run report without a session anchor', {
+      const results = await reportStore
+        .saveReports(group.map(entry => entry.report))
+        .catch(error => {
+          const details = errorDetails(error);
+          for (const { message, report } of group) {
+            console.error('Saving Cloud Agent report failed; message will retry', {
+              reportType: report.type,
               cloudAgentSessionId: report.session.cloudAgentSessionId,
               messageId: report.run.messageId,
-              status: report.run.status,
               attempt: message.attempts,
+              ...details,
             });
             message.retry();
-            continue;
           }
-          if (result.outcome === 'conflict') {
-            console.error(
-              'Dropping Cloud Agent run report with conflicting session parent identity',
-              {
-                cloudAgentSessionId: report.session.cloudAgentSessionId,
-                messageId: report.run.messageId,
-              }
-            );
-            message.ack();
-            continue;
-          }
-          if (result.outcome === 'applied' && result.kiloSessionId) {
-            applied.push({
+          return null;
+        });
+      if (!results) continue;
+      for (const [index, { message, report }] of group.entries()) {
+        const result = results[index];
+        if (!result) {
+          message.retry();
+          continue;
+        }
+        if (result.outcome === 'missing_parent') {
+          console.warn('Retrying Cloud Agent run report without a session anchor', {
+            cloudAgentSessionId: report.session.cloudAgentSessionId,
+            messageId: report.run.messageId,
+            status: report.run.status,
+            attempt: message.attempts,
+          });
+          message.retry();
+          continue;
+        }
+        if (result.outcome === 'conflict') {
+          console.error(
+            'Dropping Cloud Agent run report with conflicting session parent identity',
+            {
               cloudAgentSessionId: report.session.cloudAgentSessionId,
-              kiloSessionId: result.kiloSessionId,
-            });
-          }
+              messageId: report.run.messageId,
+            }
+          );
           message.ack();
-        } catch (error) {
-          const details = errorDetails(error);
+          continue;
+        }
+        if (result.outcome === 'failed') {
+          const details = errorDetails(result.error);
           if (isDeterministicPersistenceError(details.sqlState)) {
             console.error('Dropping Cloud Agent report after non-retryable save failure', {
               reportType: report.type,
@@ -162,7 +175,12 @@ export async function consumeCloudAgentReportBatch(
             ...details,
           });
           message.retry();
+          continue;
         }
+        if (result.outcome === 'applied' && result.kiloSessionId && result.changed !== false) {
+          applied.set(report.session.cloudAgentSessionId, result.kiloSessionId);
+        }
+        message.ack();
       }
     }
   }
@@ -170,13 +188,13 @@ export async function consumeCloudAgentReportBatch(
   await Promise.all(Array.from({ length: workerCount }, () => worker()));
 
   const notifications = env.NOTIFICATIONS;
-  if (applied.length === 0 || !notifications || !refreshDb) return;
+  if (applied.size === 0 || !notifications || !refreshDb) return;
 
-  const kiloSessionIds = [...new Set(applied.map(entry => entry.kiloSessionId))];
+  const kiloSessionIds = [...new Set(applied.values())];
   const cloudAgentSessionIdByKiloSessionId = new Map<string, string>();
-  for (const entry of applied) {
-    if (!cloudAgentSessionIdByKiloSessionId.has(entry.kiloSessionId)) {
-      cloudAgentSessionIdByKiloSessionId.set(entry.kiloSessionId, entry.cloudAgentSessionId);
+  for (const [cloudAgentSessionId, kiloSessionId] of applied) {
+    if (!cloudAgentSessionIdByKiloSessionId.has(kiloSessionId)) {
+      cloudAgentSessionIdByKiloSessionId.set(kiloSessionId, cloudAgentSessionId);
     }
   }
   try {
@@ -233,7 +251,7 @@ export async function consumeCloudAgentReportBatch(
     );
   } catch (error) {
     const details = errorDetails(error);
-    for (const cloudAgentSessionId of new Set(applied.map(entry => entry.cloudAgentSessionId))) {
+    for (const cloudAgentSessionId of applied.keys()) {
       console.warn('Cloud Agent glanceable refresh failed', {
         stage: 'session_lookup',
         cloudAgentSessionId,

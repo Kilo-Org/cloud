@@ -168,11 +168,30 @@ function setup(options: { beforeCommit?: () => Promise<void>; refreshError?: Err
   // The batch consumer runs distinct-session workers concurrently; a single SQLite
   // connection can only hold one transaction at a time, so serialize them like a pool.
   let transactionTail = Promise.resolve();
+  let transactionDepth = 0;
+  let savepointCounter = 0;
   db.transaction = async operation => {
+    if (transactionDepth > 0) {
+      const savepoint = `report_savepoint_${++savepointCounter}`;
+      sqlite.exec(`SAVEPOINT ${savepoint}`);
+      transactionDepth += 1;
+      try {
+        const result = await operation(db as never);
+        sqlite.exec(`RELEASE SAVEPOINT ${savepoint}`);
+        return result;
+      } catch (error) {
+        sqlite.exec(`ROLLBACK TO SAVEPOINT ${savepoint}`);
+        sqlite.exec(`RELEASE SAVEPOINT ${savepoint}`);
+        throw error;
+      } finally {
+        transactionDepth -= 1;
+      }
+    }
     const previous = transactionTail;
     const gate = Promise.withResolvers<void>();
     transactionTail = gate.promise;
     await previous;
+    transactionDepth = 1;
     sqlite.exec('BEGIN');
     try {
       const result = await operation(db as never);
@@ -183,6 +202,7 @@ function setup(options: { beforeCommit?: () => Promise<void>; refreshError?: Err
       sqlite.exec('ROLLBACK');
       throw error;
     } finally {
+      transactionDepth = 0;
       gate.resolve();
     }
   };
@@ -358,7 +378,10 @@ describe('committed cloud eligibility refresh', () => {
       .update(cli_sessions_v2)
       .set({ status: 'retry', updated_at: new Date().toISOString() })
       .where(eq(cli_sessions_v2.session_id, cliSessionId));
-    await fixture.consume();
+    await fixture.consume({
+      ...report,
+      run: { ...report.run, agentActivityObservedAt: '2026-08-28T10:02:00.000Z' },
+    });
     // The wait reaches the wire from the row's own `status_updated_at`, so
     // running work carries none and the retry carries the seeded timestamp.
     expect(fixture.messages.map(message => message.data)).toMatchObject([
@@ -436,9 +459,6 @@ describe('committed cloud eligibility refresh', () => {
     ).toEqual([{ status: 'completed', terminalAt: occurredAt }]);
     expect(fixture.messages.map(message => message.data)).toMatchObject([
       { running: 1 },
-      { running: 1 },
-      { running: 0 },
-      { running: 0 },
       { running: 0 },
     ]);
   });
@@ -541,6 +561,87 @@ describe('committed cloud eligibility refresh', () => {
     const refreshed = refresh.mock.calls[0]?.[0];
     expect(refreshed?.cliSessionIds).toHaveLength(2);
     expect(fixture.messages.map(message => message.data)).toMatchObject([{ running: 2 }]);
+  });
+
+  it('drops a report whose parent identity conflicts without inserting a run or refreshing', async () => {
+    fixture = setup();
+    await fixture.seed();
+    const refresh = vi.spyOn(fixture.env.NOTIFICATIONS, 'refreshGlanceableSessions');
+    const outcome = await fixture.consume({
+      ...report,
+      session: {
+        cloudAgentSessionId,
+        kiloSessionId: 'ses_ffffffffffffffffffffffffffff',
+        initialMessageId: 'msg_other',
+        reportingCreatedAt: occurredAt,
+      },
+    });
+    expect(outcome).toBe('ack');
+    expect(await fixture.db.select().from(cloud_agent_session_runs)).toEqual([]);
+    expect(refresh).not.toHaveBeenCalled();
+    expect(fixture.messages).toEqual([]);
+  });
+
+  it('processes interleaved mixed-session batch reports in order and refreshes once', async () => {
+    fixture = setup();
+    await fixture.seed();
+    const secondCloudAgentSessionId = 'workspace_12345678-1234-4234-8234-123456789ddd';
+    const secondCliSessionId = 'ses_22222222222222222222222222';
+    await fixture.db.insert(cloud_agent_sessions).values({
+      cloud_agent_session_id: secondCloudAgentSessionId,
+      kilo_session_id: secondCliSessionId,
+      initial_message_id: 'msg_2',
+      created_at: occurredAt,
+    });
+    await fixture.db.insert(cli_sessions_v2).values({
+      session_id: secondCliSessionId,
+      kilo_user_id: userId,
+      cloud_agent_session_id: secondCloudAgentSessionId,
+      status: 'busy',
+      organization_id: null,
+      created_at: occurredAt,
+      updated_at: occurredAt,
+      status_updated_at: occurredAt,
+    });
+    const refresh = vi.spyOn(fixture.env.NOTIFICATIONS, 'refreshGlanceableSessions');
+    const first = messageFor(report);
+    const second = messageFor({
+      ...report,
+      session: { cloudAgentSessionId: secondCloudAgentSessionId },
+      run: { messageId: 'msg_2', status: 'queued', queuedAt: occurredAt },
+    });
+    const repeated = messageFor({
+      ...report,
+      run: {
+        messageId: report.run.messageId,
+        status: 'failed',
+        terminalAt: '2026-08-28T10:04:00.000Z',
+        failureStage: 'unknown',
+        failureCode: 'unclassified',
+      },
+    });
+
+    await consumeCloudAgentReportBatch(
+      { messages: [first, second, repeated] } as never,
+      fixture.env as never
+    );
+
+    expect([first.outcome, second.outcome, repeated.outcome]).toEqual(['ack', 'ack', 'ack']);
+    expect(
+      await fixture.db
+        .select({
+          messageId: cloud_agent_session_runs.message_id,
+          status: cloud_agent_session_runs.status,
+        })
+        .from(cloud_agent_session_runs)
+    ).toEqual(
+      expect.arrayContaining([
+        { messageId: report.run.messageId, status: 'failed' },
+        { messageId: 'msg_2', status: 'queued' },
+      ])
+    );
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(refresh.mock.calls[0]?.[0].cliSessionIds).toHaveLength(2);
   });
 
   it('uses the real cloud predicate for roots, run liveness, warm idle, and scope', async () => {

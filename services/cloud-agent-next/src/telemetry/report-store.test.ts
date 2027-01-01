@@ -196,6 +196,12 @@ function makeDb(
   }
 
   const tx = { insert, update, delete: deleteFrom, select, execute };
+  const transactionTx = {
+    ...tx,
+    transaction: vi.fn(async (operation: (transaction: typeof tx) => Promise<unknown>) =>
+      operation(tx)
+    ),
+  };
   return {
     db: {
       insert,
@@ -203,8 +209,9 @@ function makeDb(
       delete: deleteFrom,
       select,
       execute,
-      transaction: vi.fn(async (operation: (transaction: typeof tx) => Promise<unknown>) =>
-        operation(tx)
+      transaction: vi.fn(
+        async (operation: (transaction: typeof transactionTx) => Promise<unknown>) =>
+          operation(transactionTx)
       ),
     },
     execute,
@@ -215,6 +222,7 @@ function makeDb(
     selects,
     operations,
     executedQueries,
+    tx: transactionTx,
   };
 }
 
@@ -348,10 +356,17 @@ function makeSeededDb(seed: readonly SeededSessionParent[] = []) {
     insert,
     execute: vi.fn(async () => ({ rows: [] })),
   };
+  const transactionTx = {
+    ...tx,
+    transaction: vi.fn(async (operation: (transaction: typeof tx) => Promise<unknown>) =>
+      operation(tx)
+    ),
+  };
   return {
     db: {
-      transaction: vi.fn(async (operation: (transaction: typeof tx) => Promise<unknown>) =>
-        operation(tx)
+      transaction: vi.fn(
+        async (operation: (transaction: typeof transactionTx) => Promise<unknown>) =>
+          operation(transactionTx)
       ),
     },
     sessions,
@@ -427,6 +442,7 @@ describe('cloud agent reporting store', () => {
     await expect(store.saveReport(failedReport, occurredAt)).resolves.toEqual({
       outcome: 'applied',
       kiloSessionId,
+      changed: true,
     });
   });
 
@@ -459,7 +475,7 @@ describe('cloud agent reporting store', () => {
         { ...failedReport, run: { ...failedReport.run, queuedAt: occurredAt } },
         occurredAt
       )
-    ).resolves.toEqual({ outcome: 'applied', kiloSessionId: null });
+    ).resolves.toEqual({ outcome: 'applied', kiloSessionId: null, changed: false });
     expect(fake.updates).toHaveLength(0);
   });
 
@@ -678,6 +694,7 @@ describe('cloud agent reporting store', () => {
     expect(await store.saveReport(anchoredReport, occurredAt)).toEqual({
       outcome: 'applied',
       kiloSessionId: anchor.kiloSessionId,
+      changed: true,
     });
     expect(fake.sessionInserts).toEqual([
       {
@@ -808,6 +825,7 @@ describe('cloud agent reporting store', () => {
     expect(await store.saveReport(anchoredReport, occurredAt)).toEqual({
       outcome: 'applied',
       kiloSessionId: anchor.kiloSessionId,
+      changed: true,
     });
     expect(fake.inserts.some(call => call.table === cloud_agent_sessions)).toBe(false);
   });
@@ -831,6 +849,7 @@ describe('cloud agent reporting store', () => {
     expect(await store.saveReport(anchoredReport, occurredAt)).toEqual({
       outcome: 'applied',
       kiloSessionId: anchor.kiloSessionId,
+      changed: true,
     });
     expect(fake.updates.find(call => call.table === cloud_agent_sessions)?.values).toEqual({
       initial_message_id: anchor.initialMessageId,
@@ -963,7 +982,7 @@ describe('cloud agent reporting store', () => {
       },
       occurredAt
     );
-    expect(result).toEqual({ outcome: 'applied', kiloSessionId: null });
+    expect(result).toEqual({ outcome: 'applied', kiloSessionId: null, changed: true });
     expect(
       fake.inserts.find(call => call.table === cloud_agent_session_runs)?.values
     ).toMatchObject({
@@ -990,7 +1009,7 @@ describe('cloud agent reporting store', () => {
       },
       occurredAt
     );
-    expect(result).toEqual({ outcome: 'applied', kiloSessionId: null });
+    expect(result).toEqual({ outcome: 'applied', kiloSessionId: null, changed: true });
     expect(
       fake.inserts.find(call => call.table === cloud_agent_session_runs)?.values
     ).toMatchObject({
@@ -1090,6 +1109,7 @@ describe('cloud agent reporting store', () => {
     expect(await store.saveReport(failedReport, occurredAt)).toEqual({
       outcome: 'applied',
       kiloSessionId: null,
+      changed: true,
     });
     expect(fake.inserts[0]?.values).toMatchObject({
       cloud_agent_session_id: cloudAgentSessionId,
@@ -1144,6 +1164,7 @@ describe('cloud agent reporting store', () => {
     expect(await store.saveReport(report, occurredAt)).toEqual({
       outcome: 'applied',
       kiloSessionId: null,
+      changed: true,
     });
     expect(fake.inserts[0]?.values).toMatchObject({ status: 'failed' });
     expect(fake.inserts[0]?.values).not.toHaveProperty('error_message_redacted');
@@ -1266,6 +1287,7 @@ describe('cloud agent reporting store', () => {
       expect(await store.saveReport(failedReport, occurredAt)).toEqual({
         outcome: 'applied',
         kiloSessionId: null,
+        changed: updates,
       });
       const runUpdate = fake.updates.find(call => call.table === cloud_agent_session_runs);
       if (!updates) {
@@ -1410,6 +1432,7 @@ describe('cloud agent reporting store', () => {
     expect(await store.saveReport(failedReport, diagnostic.errorExpiresAt)).toEqual({
       outcome: 'applied',
       kiloSessionId: null,
+      changed: true,
     });
     expect(fake.inserts[0]?.values).toMatchObject({ status: 'failed' });
     expect(fake.inserts[0]?.values).not.toHaveProperty('error_message_redacted');
@@ -1530,7 +1553,7 @@ describe('cloud agent reporting store', () => {
     const fake = makeDb([[{ createdAt }]]);
     const store = createCloudAgentReportStore(fake.db as never);
     expect(await store.saveReport(failedReport, occurredAt)).toEqual(
-      age < 90 ? { outcome: 'applied', kiloSessionId: null } : { outcome: 'expired' }
+      age < 90 ? { outcome: 'applied', kiloSessionId: null, changed: true } : { outcome: 'expired' }
     );
     expect(fake.inserts).toHaveLength(age < 90 ? 1 : 0);
   });
@@ -1818,6 +1841,98 @@ describe('cloud agent reporting store', () => {
       await expect(store.removeExpiredData(occurredAt, { maxBatches })).rejects.toThrow(RangeError);
     }
     expect(fake.execute).not.toHaveBeenCalled();
+  });
+
+  it('batches same-session reports in one transaction, lock, and deduplicated prefetch', async () => {
+    const first = {
+      ...failedReport,
+      run: { ...failedReport.run, messageId: 'msg_1' },
+    };
+    const second = {
+      ...failedReport,
+      run: { ...failedReport.run, messageId: 'msg_2' },
+    };
+    const fake = makeDb([[{ createdAt: occurredAt }]]);
+    const store = createCloudAgentReportStore(fake.db as never);
+
+    const results = await store.saveReports([first, second, first], occurredAt);
+
+    expect(results).toEqual([
+      { outcome: 'applied', kiloSessionId: null, changed: true },
+      { outcome: 'applied', kiloSessionId: null, changed: true },
+      { outcome: 'applied', kiloSessionId: null, changed: false },
+    ]);
+    expect(fake.db.transaction).toHaveBeenCalledOnce();
+    expect(fake.execute).toHaveBeenCalledOnce();
+    expect(fake.selects).toHaveLength(1);
+    const selection = fake.selects[0];
+    if (!selection?.joinCondition) {
+      throw new Error('expected prefetched parent and run selection');
+    }
+    expect(renderQuery(selection.joinCondition).params).toEqual([
+      cloudAgentSessionId,
+      'msg_1',
+      'msg_2',
+    ]);
+    expect(fake.inserts.filter(call => call.table === cloud_agent_session_runs)).toHaveLength(2);
+    expect(fake.tx.transaction).toHaveBeenCalledTimes(3);
+  });
+
+  it('rolls back a failed message savepoint without contaminating later merges', async () => {
+    const first = {
+      ...failedReport,
+      run: { ...failedReport.run, messageId: 'msg_1' },
+    };
+    const second = {
+      ...failedReport,
+      run: { ...failedReport.run, messageId: 'msg_2' },
+    };
+    const failure = new Error('savepoint failed');
+    const fake = makeDb([[{ createdAt: occurredAt }]]);
+    const store = createCloudAgentReportStore(fake.db as never);
+    let savepoint = 0;
+    const transaction = async (operation: (tx: typeof fake.tx) => Promise<unknown>) => {
+      savepoint += 1;
+      if (savepoint === 2) {
+        await operation(fake.tx);
+        throw failure;
+      }
+      return operation(fake.tx);
+    };
+    fake.tx.transaction.mockImplementation(transaction as never);
+
+    const results = await store.saveReports([first, second, second], occurredAt);
+
+    expect(results).toEqual([
+      { outcome: 'applied', kiloSessionId: null, changed: true },
+      { outcome: 'failed', error: failure },
+      { outcome: 'applied', kiloSessionId: null, changed: true },
+    ]);
+    expect(
+      fake.inserts.filter(
+        call => call.table === cloud_agent_session_runs && call.values?.message_id === 'msg_2'
+      )
+    ).toHaveLength(2);
+    expect(fake.tx.transaction).toHaveBeenCalledTimes(3);
+  });
+
+  it('propagates an outer transaction failure before applying any batch state', async () => {
+    const first = {
+      ...failedReport,
+      run: { ...failedReport.run, messageId: 'msg_1' },
+    };
+    const second = {
+      ...failedReport,
+      run: { ...failedReport.run, messageId: 'msg_2' },
+    };
+    const failure = new Error('commit failed');
+    const fake = makeDb([[{ createdAt: occurredAt }]]);
+    fake.db.transaction.mockRejectedValueOnce(failure);
+    const store = createCloudAgentReportStore(fake.db as never);
+
+    await expect(store.saveReports([first, second], occurredAt)).rejects.toBe(failure);
+    expect(fake.inserts).toHaveLength(0);
+    expect(fake.tx.transaction).not.toHaveBeenCalled();
   });
 
   it('logs session and message correlation fields for every run conflict', async () => {

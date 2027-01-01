@@ -205,6 +205,79 @@ describe('billing enrollment sandbox selection', () => {
     ).resolves.toMatchObject({ enabled: true });
     expect(getBillingPolicy).not.toHaveBeenCalled();
   });
+
+  it('reuses precomputed capabilities without another RPC and keeps the same rejections', async () => {
+    const getBillingPolicy = vi.fn(
+      async (input: Parameters<ContainerBillingStatusRpcMethods['getBillingPolicy']>[0]) =>
+        input.service === 'cloud-agent-next-sandbox-containers-standard3'
+          ? { policy: 'charged', admitted: true }
+          : { policy: 'shadow', admitted: false }
+    );
+    const env = { CONTAINER_USAGE_METER: { getBillingPolicy } } as unknown as Env;
+    const owner = { userId: 'oauth/billing-user' };
+    const capabilities = await getSandboxSelectionCapabilities(env, owner);
+    expect(getBillingPolicy).toHaveBeenCalledTimes(2);
+
+    await expect(
+      assertSandboxAllocationAvailable(
+        env,
+        owner,
+        'cloudflare-containers-standard-3',
+        undefined,
+        undefined,
+        capabilities
+      )
+    ).resolves.toBeUndefined();
+    await expect(
+      assertSandboxAllocationAvailable(
+        env,
+        owner,
+        'cloudflare-containers-standard-4',
+        undefined,
+        undefined,
+        capabilities
+      )
+    ).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      message: 'Paid compute billing is not enabled for this sandbox size',
+    });
+    await expect(
+      assertSandboxAllocationAvailable(
+        env,
+        owner,
+        'vercel-large',
+        undefined,
+        undefined,
+        capabilities
+      )
+    ).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      message: RETIRED_SANDBOX_ALLOCATION_MESSAGE,
+    });
+    const disabled = await getSandboxSelectionCapabilities(
+      {
+        CONTAINER_USAGE_METER: {
+          getBillingPolicy: vi.fn().mockResolvedValue({ policy: 'shadow', admitted: false }),
+        },
+      } as unknown as Env,
+      owner
+    );
+    const callsAfterDisabled = getBillingPolicy.mock.calls.length;
+    await expect(
+      assertSandboxAllocationAvailable(
+        env,
+        owner,
+        'cloudflare-containers-standard-3',
+        undefined,
+        undefined,
+        disabled
+      )
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Sandbox selection is not enabled for this owner',
+    });
+    expect(getBillingPolicy).toHaveBeenCalledTimes(callsAfterDisabled);
+  });
 });
 
 /**
@@ -331,5 +404,42 @@ describe('AWS BYOC enrollment and paid container billing', () => {
     ).rejects.toMatchObject({
       message: 'Configure AWS BYOC in Cloud Agent settings to use AWS compute',
     });
+  });
+
+  it('starts AWS BYOC readiness and container billing lookups concurrently', async () => {
+    let resolveAws!: (connection: {
+      organizationId: string;
+      credentialId: string;
+      setupStatus: 'ready';
+      credentialsEncrypted: Record<string, never>;
+    }) => void;
+    const awsConnection = new Promise<Parameters<typeof resolveAws>[0]>(resolve => {
+      resolveAws = resolve;
+    });
+    fetchAwsByocConnectionMock.mockReturnValue(awsConnection);
+    const policyResolvers: Array<(policy: { policy: string; admitted: boolean }) => void> = [];
+    const getBillingPolicy = vi.fn(
+      () =>
+        new Promise<{ policy: string; admitted: boolean }>(resolve => {
+          policyResolvers.push(resolve);
+        })
+    );
+    const env = awsEnv(getBillingPolicy);
+
+    const pending = getSandboxSelectionCapabilities(env, owner);
+    await Promise.resolve();
+    expect(fetchAwsByocConnectionMock).toHaveBeenCalledTimes(1);
+    expect(getBillingPolicy).toHaveBeenCalledTimes(2);
+    expect(policyResolvers).toHaveLength(2);
+
+    resolveAws({
+      organizationId: owner.orgId,
+      credentialId: '11111111-1111-4111-8111-111111111111',
+      setupStatus: 'ready',
+      credentialsEncrypted: {},
+    });
+    for (const resolve of policyResolvers) resolve({ policy: 'shadow', admitted: false });
+
+    await expect(pending).resolves.toMatchObject({ enabled: true });
   });
 });

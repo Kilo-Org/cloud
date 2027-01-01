@@ -17,6 +17,7 @@ import { isMultiRepositoryEnvironment } from '../environment-build/reference.js'
 import {
   assertSandboxAllocationAvailable,
   getSandboxSelectionCapabilities,
+  isRetiredSandboxAllocation,
   isSandboxAllocationAvailable,
   type SandboxAllocationCapability,
 } from '../sandbox-selection.js';
@@ -115,6 +116,8 @@ export async function resolveSavedSandboxAllocation(args: {
   runtime?: SessionRuntimeIntent;
   /** Precomputed or in-flight selection capabilities, so callers do not fetch them twice. */
   capabilities?: SandboxSelectionCapabilities | Promise<SandboxSelectionCapabilities>;
+  /** Receives the capabilities used for this resolution so callers can reuse them. */
+  onCapabilities?: (capabilities: SandboxSelectionCapabilities) => void;
 }): Promise<SandboxAllocation | undefined> {
   const { db, env, owner, target, capability, environmentAllocation } = args;
   const selectionOptions = {
@@ -131,6 +134,7 @@ export async function resolveSavedSandboxAllocation(args: {
 
   const capabilities = await (args.capabilities ??
     getSandboxSelectionCapabilities(env, owner, selectionOptions));
+  args.onCapabilities?.(capabilities);
   if (!capabilities.enabled) return undefined;
 
   for (const allocation of allocations) {
@@ -172,6 +176,8 @@ export async function withSavedSandboxAllocation(
     userId: string;
     billingOrigin?: string;
     ctx?: SecretsExecutionContext;
+    capabilities?: SandboxSelectionCapabilities;
+    onCapabilities?: (capabilities: SandboxSelectionCapabilities) => void;
   }
 ): Promise<SessionCreateRequest> {
   if (
@@ -197,6 +203,8 @@ export async function withSavedSandboxAllocation(
       ? { environmentAllocation: input.environmentSandboxAllocation }
       : {}),
     ...(input.runtime ? { runtime: input.runtime } : {}),
+    ...(args.capabilities ? { capabilities: args.capabilities } : {}),
+    ...(args.onCapabilities ? { onCapabilities: args.onCapabilities } : {}),
   });
   return { ...input, savedSandboxAllocation: saved ?? null };
 }
@@ -251,6 +259,8 @@ export async function withTrustedCodeReviewAllocationFallback(
     internalServiceWorkload?: string;
     botGrantPlatform?: string;
     ctx?: SecretsExecutionContext;
+    capabilities?: SandboxSelectionCapabilities;
+    onCapabilities?: (capabilities: SandboxSelectionCapabilities) => void;
   }
 ): Promise<SessionCreateRequest> {
   const allocation = input.runtime?.sandboxAllocation;
@@ -267,13 +277,23 @@ export async function withTrustedCodeReviewAllocationFallback(
     return input;
   }
   const orgId = input.options?.kilocodeOrganizationId;
+  const owner = { userId: args.userId, ...(orgId === undefined ? {} : { orgId }) };
+  let capabilities = args.capabilities;
   try {
+    if (capabilities === undefined && !isRetiredSandboxAllocation(allocation)) {
+      capabilities = await getSandboxSelectionCapabilities(args.env, owner, {
+        capability: 'review',
+        ...(args.ctx === undefined ? {} : { ctx: args.ctx }),
+      });
+    }
+    if (capabilities !== undefined) args.onCapabilities?.(capabilities);
     await assertSandboxAllocationAvailable(
       args.env,
-      { userId: args.userId, ...(orgId === undefined ? {} : { orgId }) },
+      owner,
       allocation,
       'review',
-      args.ctx
+      args.ctx,
+      capabilities
     );
     return input;
   } catch (error) {

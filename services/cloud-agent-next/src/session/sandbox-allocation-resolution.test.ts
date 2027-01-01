@@ -282,6 +282,37 @@ describe('resolveSavedSandboxAllocation', () => {
     expect(getBillingPolicy).not.toHaveBeenCalled();
   });
 
+  it('emits resolved capabilities and reuses them on a later resolution', async () => {
+    getSandboxAllocationCandidatesMock.mockResolvedValue({
+      contextAllocation: 'cloudflare-containers-standard-4',
+    });
+    const getBillingPolicy = vi.fn().mockResolvedValue(chargedPolicy);
+    const billingEnv = { CONTAINER_USAGE_METER: { getBillingPolicy } } as unknown as Env;
+    const onCapabilities = vi.fn();
+
+    await expect(
+      resolveSavedSandboxAllocation({
+        db,
+        env: billingEnv,
+        owner,
+        onCapabilities,
+      })
+    ).resolves.toBe('cloudflare-containers-standard-4');
+    expect(onCapabilities).toHaveBeenCalledTimes(1);
+    expect(getBillingPolicy).toHaveBeenCalledTimes(2);
+    const capabilities = onCapabilities.mock.calls[0]?.[0] as SandboxSelectionCapabilities;
+
+    await expect(
+      resolveSavedSandboxAllocation({
+        db,
+        env: billingEnv,
+        owner,
+        capabilities,
+      })
+    ).resolves.toBe('cloudflare-containers-standard-4');
+    expect(getBillingPolicy).toHaveBeenCalledTimes(2);
+  });
+
   it('reads only the context setting when no repository override applies', async () => {
     getSandboxAllocationCandidatesMock.mockResolvedValue({
       contextAllocation: 'cloudflare-single',
@@ -467,6 +498,38 @@ describe('withSavedSandboxAllocation', () => {
     expect(requestedSandboxAllocation(resolved)).toBeUndefined();
     expect(getSandboxAllocationCandidatesMock).not.toHaveBeenCalled();
   });
+
+  it('forwards onCapabilities and reuses supplied capabilities without another billing lookup', async () => {
+    getSandboxAllocationCandidatesMock.mockResolvedValue({
+      repositoryAllocation: 'cloudflare-containers-standard-4',
+    });
+    const getBillingPolicy = vi.fn().mockResolvedValue(chargedPolicy);
+    const billingEnv = { CONTAINER_USAGE_METER: { getBillingPolicy } } as unknown as Env;
+    const onCapabilities = vi.fn();
+
+    const resolved = await withSavedSandboxAllocation(request(), {
+      db,
+      env: billingEnv,
+      userId: owner.userId,
+      onCapabilities,
+    });
+    expect(requestedSandboxAllocation(resolved)).toBe('cloudflare-containers-standard-4');
+    expect(onCapabilities).toHaveBeenCalledTimes(1);
+    expect(getBillingPolicy).toHaveBeenCalledTimes(2);
+    const capabilities = onCapabilities.mock.calls[0]?.[0] as SandboxSelectionCapabilities;
+
+    getSandboxAllocationCandidatesMock.mockResolvedValue({
+      repositoryAllocation: 'cloudflare-containers-standard-3',
+    });
+    const reused = await withSavedSandboxAllocation(request(), {
+      db,
+      env: billingEnv,
+      userId: owner.userId,
+      capabilities,
+    });
+    expect(requestedSandboxAllocation(reused)).toBe('cloudflare-containers-standard-3');
+    expect(getBillingPolicy).toHaveBeenCalledTimes(2);
+  });
 });
 
 describe('assertEnvironmentSupportsSandbox', () => {
@@ -531,5 +594,48 @@ describe('withTrustedCodeReviewAllocationFallback', () => {
     });
 
     expect(input.runtime?.sandboxAllocation).toBe('vercel-small');
+  });
+
+  it('drops a retired review allocation without fetching capabilities', async () => {
+    const getBillingPolicy = vi.fn().mockResolvedValue(shadowPolicy);
+    const input = await withTrustedCodeReviewAllocationFallback(reviewRequest(), {
+      ...reviewArgs,
+      env: { CONTAINER_USAGE_METER: { getBillingPolicy } } as unknown as Env,
+    });
+
+    expect(input.runtime?.sandboxAllocation).toBeUndefined();
+    expect(input.savedSandboxAllocation).toBeNull();
+    expect(getBillingPolicy).not.toHaveBeenCalled();
+  });
+
+  it('emits fetched review capabilities and reuses supplied ones without another RPC', async () => {
+    const getBillingPolicy = vi.fn().mockResolvedValue(shadowPolicy);
+    const reviewEnv = { CONTAINER_USAGE_METER: { getBillingPolicy } } as unknown as Env;
+    const request = () =>
+      ({
+        agent: { mode: 'code', model: 'kilo/test' },
+        repository: { type: 'github', repo: 'acme/repo' },
+        options: { createdOnPlatform: 'code-review', kilocodeOrganizationId: owner.orgId },
+        runtime: { sandboxAllocation: 'cloudflare-containers-standard-3' },
+      }) as SessionCreateRequest;
+    const onCapabilities = vi.fn();
+
+    const first = await withTrustedCodeReviewAllocationFallback(request(), {
+      ...reviewArgs,
+      env: reviewEnv,
+      onCapabilities,
+    });
+    expect(first.runtime?.sandboxAllocation).toBeUndefined();
+    expect(onCapabilities).toHaveBeenCalledTimes(1);
+    expect(getBillingPolicy).toHaveBeenCalledTimes(1);
+    const capabilities = onCapabilities.mock.calls[0]?.[0] as SandboxSelectionCapabilities;
+
+    const second = await withTrustedCodeReviewAllocationFallback(request(), {
+      ...reviewArgs,
+      env: reviewEnv,
+      capabilities,
+    });
+    expect(second.runtime?.sandboxAllocation).toBeUndefined();
+    expect(getBillingPolicy).toHaveBeenCalledTimes(1);
   });
 });

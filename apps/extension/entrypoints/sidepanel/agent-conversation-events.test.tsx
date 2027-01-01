@@ -38,6 +38,14 @@ vi.mock('#imports', () => ({
 type ToolCallEvent = Extract<AgentConversationEvent, { type: 'tool-call' }>;
 type ToolResultEvent = Extract<AgentConversationEvent, { type: 'tool-result' }>;
 
+const expandToolDetails = (container: HTMLElement): void => {
+  const summary = container.querySelector('summary');
+  if (summary === null) {
+    throw new Error('Expected tool exchange summary');
+  }
+  fireEvent.click(summary);
+};
+
 describe('conversation item memoization', () => {
   const createScreenshotExchange = (): Extract<
     GroupedConversationItem,
@@ -167,6 +175,7 @@ describe('workflow tool exchange rendering', () => {
     const { container } = renderToolExchange(toolCall, result, new Map([[7, 'Kilo - Wikipedia']]));
 
     expect(container.textContent).toContain('run_workflow');
+    expandToolDetails(container);
     expect(container.textContent).toContain('completed');
     expect(container.textContent).toContain('Kilo - Wikipedia');
     expect(container.textContent).not.toContain('tab 7');
@@ -195,6 +204,7 @@ describe('workflow tool exchange rendering', () => {
 
     expect(container.textContent).toContain('run_workflow');
     expect(container.textContent).toContain('failed');
+    expandToolDetails(container);
     expect(container.textContent).toContain('Workflow not found.');
   });
 
@@ -245,6 +255,7 @@ describe('workflow tool exchange rendering', () => {
 
     expect(container.textContent).toContain('save_workflow');
     expect(container.textContent).toContain('completed');
+    expandToolDetails(container);
     expect(container.textContent).toContain('"saved"');
     expect(container.textContent).toContain('"wf-new"');
   });
@@ -269,6 +280,7 @@ describe('workflow tool exchange rendering', () => {
 
     expect(container.textContent).toContain('delete_workflow');
     expect(container.textContent).toContain('completed');
+    expandToolDetails(container);
     expect(container.textContent).toContain('"deleted"');
   });
 
@@ -323,6 +335,7 @@ describe('playwright browser tool exchange rendering', () => {
     expect(container.textContent).toContain('completed');
     expect(container.textContent).toContain('Example Domain');
     expect(container.textContent).not.toContain('tab 7');
+    expandToolDetails(container);
     expect(container.textContent).toContain('Arguments');
     expect(container.textContent).toContain('https://example.com');
     expect(container.textContent).toContain('Example Domain');
@@ -351,6 +364,9 @@ describe('playwright browser tool exchange rendering', () => {
     };
 
     const { container } = render(<AgentConversationItemView item={item} />);
+
+    expect(container.querySelector('img')).toBeNull();
+    expandToolDetails(container);
 
     const image = container.querySelector('img');
     expect(image).not.toBeNull();
@@ -392,6 +408,7 @@ describe('web MCP tool exchange rendering', () => {
     expect(container.textContent).toContain('search');
     expect(container.textContent).toContain('https://example.com');
     expect(container.textContent).toContain('completed');
+    expandToolDetails(container);
     expect(container.textContent).toContain('Arguments');
     expect(container.textContent).toContain('query');
     expect(container.textContent).not.toContain('tab 7');
@@ -426,6 +443,7 @@ describe('agent tool exchange rendering', () => {
     expect(container.textContent).toContain('read');
     expect(container.textContent).toContain('completed');
     expect(container.textContent).toContain('src/auth.ts');
+    expandToolDetails(container);
     expect(container.textContent).toContain('Arguments');
     expect(container.textContent).toContain('filePath');
     expect(container.textContent).toContain('Result');
@@ -458,6 +476,7 @@ describe('agent tool exchange rendering', () => {
 
     expect(container.textContent).toContain('read');
     expect(container.textContent).toContain('failed');
+    expandToolDetails(container);
     expect(container.textContent).toContain('Error');
     expect(container.textContent).toContain('File not found.');
   });
@@ -480,6 +499,7 @@ describe('agent tool exchange rendering', () => {
 
     expect(container.textContent).toContain('read');
     expect(container.textContent).toContain('running');
+    expandToolDetails(container);
     expect(container.textContent).toContain('Arguments');
     expect(container.textContent).not.toContain('Result');
   });
@@ -510,11 +530,88 @@ describe('agent tool exchange rendering', () => {
 
     const { container } = render(<AgentConversationItemView item={item} />);
 
+    expect(container.querySelector('img')).toBeNull();
+    expandToolDetails(container);
+
     const image = container.querySelector('img');
     expect(image).not.toBeNull();
     expect(image?.getAttribute('src')).toContain('data:image/png;base64,');
     expect(image?.getAttribute('alt')).toBe('Image produced by browser_screenshot');
     expect(container.textContent).not.toContain('captured');
+  });
+});
+
+describe('collapsed tool exchange details', () => {
+  const createSerializedExchange = (): {
+    argumentsToJson: ReturnType<typeof vi.fn>;
+    item: GroupedConversationItem;
+    resultToJson: ReturnType<typeof vi.fn>;
+  } => {
+    const argumentsToJson = vi.fn(() => ({ filePath: 'src/auth.ts' }));
+    const resultToJson = vi.fn(() => ({ saved: true }));
+    const toolCall = createToolCall({
+      arguments: { toJSON: argumentsToJson },
+      name: 'kilo_browser_navigate',
+      tabId: 7,
+    });
+    const result = {
+      id: 'tr-1',
+      ok: true,
+      toolCallId: toolCall.id,
+      type: 'tool-result' as const,
+      value: { toJSON: resultToJson },
+    };
+
+    return {
+      argumentsToJson,
+      item: { result, toolCall, type: 'tool-exchange' },
+      resultToJson,
+    };
+  };
+
+  it('does not serialize or mount body content until the row is expanded', () => {
+    const { argumentsToJson, item, resultToJson } = createSerializedExchange();
+
+    const { container } = render(
+      <AgentConversationItemView item={item} tabLabels={new Map([[7, 'Example Domain']])} />
+    );
+
+    expect(container.textContent).toContain('Navigate to a URL');
+    expect(container.textContent).toContain('completed');
+    expect(container.textContent).toContain('Example Domain');
+    expect(argumentsToJson).not.toHaveBeenCalled();
+    expect(resultToJson).not.toHaveBeenCalled();
+    expect(container.querySelectorAll('pre')).toHaveLength(0);
+    expect(container.querySelector('img')).toBeNull();
+    expect(container.textContent).not.toContain('Arguments');
+    expect(container.textContent).not.toContain('Result');
+
+    expandToolDetails(container);
+
+    // eslint-disable-next-line vitest/prefer-called-once, vitest/prefer-called-times -- explicit call count asserts single serialization on expand
+    expect(argumentsToJson).toHaveBeenCalledTimes(1);
+    // eslint-disable-next-line vitest/prefer-called-once, vitest/prefer-called-times -- explicit call count asserts single serialization on expand
+    expect(resultToJson).toHaveBeenCalledTimes(1);
+    expect(container.textContent).toContain('Arguments');
+    expect(container.textContent).toContain('filePath');
+    expect(container.textContent).toContain('Result');
+    expect(container.textContent).toContain('saved');
+  });
+
+  it('unmounts the body on collapse while keeping the details element mounted', () => {
+    const { item } = createSerializedExchange();
+    const { container } = render(<AgentConversationItemView item={item} />);
+    const details = container.querySelector('details');
+
+    expect(details).not.toBeNull();
+    expandToolDetails(container);
+    expect(container.querySelectorAll('pre')).toHaveLength(2);
+    expect(container.querySelector('details')).toBe(details);
+
+    expandToolDetails(container);
+    expect(container.querySelector('details')).toBe(details);
+    expect(container.querySelectorAll('pre')).toHaveLength(0);
+    expect(container.textContent).not.toContain('Arguments');
   });
 });
 
@@ -590,10 +687,11 @@ describe('running tool call rendering', () => {
     expect(container.querySelector('details')).not.toBeNull();
     expect(container.textContent).toContain('Page snapshot');
     expect(container.textContent).toContain('running');
+    expect(container.querySelector('svg')).not.toBeNull();
+    expandToolDetails(container);
     // Nothing to report yet, and no empty Arguments block for a call that takes none.
     expect(container.textContent).not.toContain('Arguments');
     expect(container.textContent).not.toContain('Result');
-    expect(container.querySelector('svg')).not.toBeNull();
   });
 
   it('hides the Arguments block when the call takes no arguments', () => {
@@ -611,6 +709,7 @@ describe('running tool call rendering', () => {
     );
 
     expect(container.textContent).toContain('completed');
+    expandToolDetails(container);
     expect(container.textContent).not.toContain('Arguments');
     expect(container.textContent).toContain('Snapshot text');
   });

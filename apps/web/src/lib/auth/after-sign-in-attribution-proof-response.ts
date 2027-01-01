@@ -59,7 +59,9 @@ async function responseDestination(
  * response is returned unchanged; otherwise a copy of the response is returned
  * with the proof cookie appended to `Set-Cookie`.
  *
- * Current callers: `apps/web/src/app/api/auth/uts/callback/route.ts` calls
+ * Current callers: within this module, `withAfterSignInAttributionProof` is
+ * the only caller of `attachAfterSignInAttributionProof`.
+ * `apps/web/src/app/api/auth/uts/callback/route.ts` calls
  * `createAfterSignInAttributionProofCookie` directly, and no production code
  * calls `claimAfterSignInAttributionProofUser`. The only remaining caller of
  * `withAfterSignInAttributionProof` is

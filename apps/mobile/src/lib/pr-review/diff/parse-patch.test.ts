@@ -278,9 +278,9 @@ describe('parsePatch', () => {
     expect(result.hunks).toEqual([]);
   });
 
-  it('rejects hunk headers with unsafe line numbers and flushes preceding valid hunks', () => {
+  it('rejects out-of-range hunk headers and flushes preceding valid hunks', () => {
     const validHunk = ['@@ -1,1 +1,1 @@', '-old', '+new'];
-    const unsafeHeaders = [
+    const invalidHeaders = [
       '@@ -9007199254740992,1 +1,1 @@',
       '@@ -9007199254740991,2 +1,1 @@',
       '@@ -1 +1,9007199254740991 @@',
@@ -288,7 +288,7 @@ describe('parsePatch', () => {
       '@@ -1,1 +9007199254740992,1 @@',
     ];
 
-    for (const header of unsafeHeaders) {
+    for (const header of invalidHeaders) {
       const patch = ['diff --git a/x.ts b/x.ts', ...validHunk, header, '-bad', '+bad'].join('\n');
 
       const result = parsePatch(patch);
@@ -298,16 +298,19 @@ describe('parsePatch', () => {
     }
   });
 
-  it('aborts when a hunk body pushes a line counter past Number.MAX_SAFE_INTEGER', () => {
-    const patch = [
+  it('stops parsing when a hunk body line counter exceeds Number.MAX_SAFE_INTEGER', () => {
+    const multiLine = [
       'diff --git a/x.ts b/x.ts',
       '@@ -9007199254740991,0 +1,1 @@',
       ' one',
       ' two',
       ' three',
     ].join('\n');
+    expect(parsePatch(multiLine).hunks).toEqual([]);
 
-    const result = parsePatch(patch);
-    expect(result.hunks).toEqual([]);
+    const singleLine = ['diff --git a/x.ts b/x.ts', '@@ -9007199254740991,0 +1,1 @@', ' one'].join(
+      '\n'
+    );
+    expect(parsePatch(singleLine).hunks).toEqual([]);
   });
 });

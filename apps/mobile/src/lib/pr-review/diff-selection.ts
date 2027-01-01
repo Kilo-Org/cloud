@@ -62,6 +62,13 @@ export function selectLine(
   tap: SelectionTap,
   hunkLines: ReadonlyMap<number, string>
 ): SelectionState {
+  if (!Number.isSafeInteger(tap.line)) {
+    if (state && Number.isSafeInteger(state.startLine) && Number.isSafeInteger(state.line)) {
+      return state;
+    }
+    return singleLineSelection(tap);
+  }
+
   if (
     !state ||
     state.path !== tap.path ||
@@ -71,10 +78,6 @@ export function selectLine(
     !Number.isSafeInteger(state.line)
   ) {
     return singleLineSelection(tap);
-  }
-
-  if (!Number.isSafeInteger(tap.line)) {
-    return state;
   }
 
   const startLine = Math.min(state.startLine, tap.line);

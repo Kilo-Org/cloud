@@ -187,6 +187,11 @@ function attachNoNewlineMarker(state: ParseState): void {
   };
 }
 
+function stopHunk(state: ParseState): void {
+  state.currentHunk = null;
+  state.abort = true;
+}
+
 function processBodyLine(state: ParseState, line: string): void {
   if (!state.currentHunk) {
     // Diff metadata lines (index, ---, +++, similarity, etc.) are
@@ -194,8 +199,7 @@ function processBodyLine(state: ParseState, line: string): void {
     return;
   }
   if (!Number.isSafeInteger(state.oldLineNo) || !Number.isSafeInteger(state.newLineNo)) {
-    state.currentHunk = null;
-    state.abort = true;
+    stopHunk(state);
     return;
   }
   if (line === NO_NEWLINE_MARKER) {
@@ -220,6 +224,10 @@ function processBodyLine(state: ParseState, line: string): void {
     });
     state.oldLineNo += 1;
     state.newLineNo += 1;
+    if (!Number.isSafeInteger(state.oldLineNo) || !Number.isSafeInteger(state.newLineNo)) {
+      stopHunk(state);
+      return;
+    }
     state.lastLineIndex = state.currentHunk.lines.length - 1;
     return;
   }
@@ -231,6 +239,10 @@ function processBodyLine(state: ParseState, line: string): void {
       noNewlineAtEndOfFile: false,
     });
     state.newLineNo += 1;
+    if (!Number.isSafeInteger(state.newLineNo)) {
+      stopHunk(state);
+      return;
+    }
     state.lastLineIndex = state.currentHunk.lines.length - 1;
     return;
   }
@@ -242,6 +254,10 @@ function processBodyLine(state: ParseState, line: string): void {
     noNewlineAtEndOfFile: false,
   });
   state.oldLineNo += 1;
+  if (!Number.isSafeInteger(state.oldLineNo)) {
+    stopHunk(state);
+    return;
+  }
   state.lastLineIndex = state.currentHunk.lines.length - 1;
 }
 

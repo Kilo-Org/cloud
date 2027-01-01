@@ -123,16 +123,18 @@ describe('selectLine', () => {
     expect(second.selectedText).toBe('a\nb\nc');
   });
 
-  it('returns the current selection unchanged when tapping an unsafe line number', () => {
+  it('returns the current selection unchanged when tapping an invalid line number', () => {
     const first = selectLine(null, tap({ line: 5, text: 'a' }), hunkLines([]));
-    for (const unsafeLine of [Number.MAX_SAFE_INTEGER + 1, Number.NaN, Infinity, -Infinity, 1.5]) {
-      const result = selectLine(first, tap({ line: unsafeLine, text: 'x' }), hunkLines([]));
+    for (const invalidLine of [Number.MAX_SAFE_INTEGER + 1, Number.NaN, Infinity, -Infinity, 1.5]) {
+      const result = selectLine(first, tap({ line: invalidLine, text: 'x' }), hunkLines([]));
       expect(result).toBe(first);
     }
+    const otherFile = tap({ path: 'src/bar.ts', line: Number.MAX_SAFE_INTEGER + 1, text: 'x' });
+    expect(selectLine(first, otherFile, hunkLines([]))).toBe(first);
   });
 
-  it('resets to a single-line selection when existing state has unsafe line numbers', () => {
-    const unsafeState = {
+  it('resets to a single-line selection when existing state has invalid line numbers', () => {
+    const invalidState = {
       path: 'src/foo.ts',
       side: 'RIGHT' as const,
       hunkKey: 'src/foo.ts:0',
@@ -140,7 +142,7 @@ describe('selectLine', () => {
       line: Number.MAX_SAFE_INTEGER + 1,
       selectedText: 'x',
     };
-    const result = selectLine(unsafeState, tap({ line: 5, text: 'a' }), hunkLines([]));
+    const result = selectLine(invalidState, tap({ line: 5, text: 'a' }), hunkLines([]));
     expect(result).toEqual({
       path: 'src/foo.ts',
       side: 'RIGHT',
@@ -151,10 +153,10 @@ describe('selectLine', () => {
     });
   });
 
-  it('resets to a single-line selection when the range span is unsafe or exceeds the limit', () => {
+  it('resets to a single-line selection when the range span is not safe or too large', () => {
     const first = selectLine(null, tap({ line: 1, text: 'a' }), hunkLines([]));
 
-    // Huge safe-integer span (1 to MAX_SAFE_INTEGER) must not enter the loop.
+    // Huge safe-integer span (1 to MAX_SAFE_INTEGER) must not run the range loop.
     const hugeSpan = selectLine(
       first,
       tap({ line: Number.MAX_SAFE_INTEGER, text: 'z' }),
@@ -163,19 +165,19 @@ describe('selectLine', () => {
     expect(hugeSpan.line).toBe(Number.MAX_SAFE_INTEGER);
     expect(hugeSpan.selectedText).toBe('z');
 
-    // Span computed across negative-to-max overflows to a non-safe integer.
+    // Span computed across negative-to-max is not a safe integer.
     const negativeState = {
       ...first,
       startLine: -10,
       line: -10,
     };
-    const overflowSpan = selectLine(
+    const invalidSpan = selectLine(
       negativeState,
       tap({ line: Number.MAX_SAFE_INTEGER, text: 'z' }),
       hunkLines([])
     );
-    expect(overflowSpan.line).toBe(Number.MAX_SAFE_INTEGER);
-    expect(overflowSpan.selectedText).toBe('z');
+    expect(invalidSpan.line).toBe(Number.MAX_SAFE_INTEGER);
+    expect(invalidSpan.selectedText).toBe('z');
 
     // Span just above MAX_SELECTION_SPAN resets as well.
     const overLimit = selectLine(first, tap({ line: 10_002, text: 'z' }), hunkLines([]));
@@ -196,7 +198,7 @@ describe('selectLine', () => {
     expect(atLimit.selectedText.split('\n')).toHaveLength(10_001);
   });
 
-  it('does not loop when a valid state is extended near Number.MAX_SAFE_INTEGER', () => {
+  it('keeps the range bounded when a valid state is extended near Number.MAX_SAFE_INTEGER', () => {
     const baseLine = Number.MAX_SAFE_INTEGER - 1;
     const first = selectLine(null, tap({ line: baseLine, text: 'a' }), hunkLines([]));
     const second = selectLine(

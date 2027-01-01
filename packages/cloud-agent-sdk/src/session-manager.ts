@@ -92,7 +92,7 @@ import type {
   AssociatedPrData,
 } from './types';
 import type { QuestionInfo } from '@kilocode/app-shared/opencode';
-import { splitByContiguousPrefix } from './array-utils';
+import { splitByContiguousPrefixIncremental, type ContiguousPrefixSplit } from './array-utils';
 import { addBoundedKeeping, setBoundedKeeping } from './bounded-map';
 import { createRevisionedSetProjection } from './revisioned-set-projection';
 import { sessionConfigFromFetchedSession } from './session-config';
@@ -1475,6 +1475,13 @@ function createSessionManager(config: CreateSessionManagerConfig): SessionManage
     return next;
   });
   let previousMessagesList: StoredMessage[] | null = null;
+  // Each list array carries the leading unchanged-row count and the list it
+  // replaced. Keyed by the array itself so a stale hint can never be applied
+  // to a different list or a different previous split.
+  const messagesListChangeHints = new WeakMap<
+    StoredMessage[],
+    { previousList: StoredMessage[] | null; unchangedLeadingCount: number }
+  >();
   const messagesListAtom = atom<StoredMessage[]>(get => {
     const storage = get(sessionStorageAtom);
     const out: StoredMessage[] = [];
@@ -1493,23 +1500,62 @@ function createSessionManager(config: CreateSessionManagerConfig): SessionManage
       }
       pruneStoredMessageMemo(ids);
     }
-    if (previousMessagesList !== null && sameMessageRows(previousMessagesList, out)) {
-      return previousMessagesList;
+    if (previousMessagesList !== null) {
+      const sharedLength = Math.min(previousMessagesList.length, out.length);
+      let unchangedLeadingCount = 0;
+      while (
+        unchangedLeadingCount < sharedLength &&
+        previousMessagesList[unchangedLeadingCount] === out[unchangedLeadingCount]
+      ) {
+        unchangedLeadingCount++;
+      }
+      if (previousMessagesList.length === out.length && unchangedLeadingCount === out.length) {
+        return previousMessagesList;
+      }
+      messagesListChangeHints.set(out, {
+        previousList: previousMessagesList,
+        unchangedLeadingCount,
+      });
+    } else {
+      messagesListChangeHints.set(out, { previousList: null, unchangedLeadingCount: 0 });
     }
     previousMessagesList = out;
     return out;
   });
 
   const notStreaming = (msg: StoredMessage) => !isMessageStreaming(msg);
+  let previousTranscriptSplit: ContiguousPrefixSplit<StoredMessage> | null = null;
+  let previousTranscriptSplitSource: StoredMessage[] | null = null;
   /**
    * The one contiguous-prefix split of the message list, shared by the two
-   * halves below so a list change scans it once instead of once per half. The
-   * halves keep their own row memo: this split allocates new arrays, and the
-   * rendered halves must keep their identity while their rows are unchanged.
+   * halves below so a list change scans it once instead of once per half. A
+   * streaming delta leaves the completed prefix untouched, so the splitter
+   * reuses it and only evaluates and slices the dynamic tail. Anything the
+   * change hint cannot prove falls back to a full scan.
    */
-  const contiguousTranscriptSplitAtom = atom(get =>
-    splitByContiguousPrefix(get(messagesListAtom), notStreaming)
-  );
+  const contiguousTranscriptSplitAtom = atom(get => {
+    const items = get(messagesListAtom);
+    if (previousTranscriptSplit !== null && previousTranscriptSplitSource === items) {
+      return previousTranscriptSplit;
+    }
+    const hint = messagesListChangeHints.get(items);
+    const unchangedLeadingCount =
+      previousTranscriptSplit !== null &&
+      previousTranscriptSplitSource !== null &&
+      hint !== undefined &&
+      hint.previousList === previousTranscriptSplitSource
+        ? hint.unchangedLeadingCount
+        : 0;
+    const next = splitByContiguousPrefixIncremental(
+      items,
+      notStreaming,
+      previousTranscriptSplit,
+      unchangedLeadingCount
+    );
+    previousTranscriptSplit = next;
+    previousTranscriptSplitSource = items;
+    return next;
+  });
   let previousStaticMessages: StoredMessage[] | null = null;
   const staticMessagesAtom = atom(get => {
     const next = get(contiguousTranscriptSplitAtom).staticItems;

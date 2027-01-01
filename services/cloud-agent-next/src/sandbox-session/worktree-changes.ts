@@ -393,6 +393,24 @@ export function createWorktreeChanges(deps: WorktreeChangesDependencies) {
     return readWorktreeChangeStatesProjection(stored, snapshot);
   }
 
+  function statesForSnapshot(snapshot: WorktreeChangesSnapshot): HostedWorkspaceChangeState[] {
+    const projected = readProjection(snapshot);
+    if (projected !== undefined) return projected;
+    const states = readStates(snapshot);
+    try {
+      deps.storage.transactionSync(() => {
+        const existingRevision = worktreeStatesProjectionRevision(
+          deps.storage.kv.get(WORKTREE_STATES_KEY)
+        );
+        if (existingRevision !== undefined && existingRevision > snapshot.revision) return;
+        deps.storage.kv.put(WORKTREE_STATES_KEY, { revision: snapshot.revision, states });
+      });
+    } catch {
+      // Projection backfill is an optimization; keep serving the derived states.
+    }
+    return states;
+  }
+
   function readRecovery(
     snapshot: WorktreeChangesSnapshot | null = readSnapshot(),
     listedRecords?: Map<string, WorktreeFileRecord | null>
@@ -463,11 +481,15 @@ export function createWorktreeChanges(deps: WorktreeChangesDependencies) {
 
   async function capture(trigger: CaptureTrigger): Promise<WorktreeChangesRefreshResult> {
     let snapshot: WorktreeChangesSnapshot | null = null;
-    function local(result: RefreshWorktreeChangesOutput): WorktreeChangesRefreshResult {
+    function local(
+      result: RefreshWorktreeChangesOutput,
+      precomputedStates?: HostedWorkspaceChangeState[]
+    ): WorktreeChangesRefreshResult {
       if (!trigger.request?.includeChangeStates) return result;
       return {
         ...result,
-        states: result.snapshot === null ? [] : readStates(result.snapshot),
+        states:
+          result.snapshot === null ? [] : (precomputedStates ?? statesForSnapshot(result.snapshot)),
       };
     }
     try {
@@ -619,10 +641,11 @@ export function createWorktreeChanges(deps: WorktreeChangesDependencies) {
               }
               deps.storage.kv.put(`${WORKTREE_FILE_PREFIX}${identity}`, file);
             }
+            const states = worktreeChangeStatesFromRecords(saved, records);
             deps.storage.kv.put(WORKTREE_CHANGES_KEY, saved);
             deps.storage.kv.put(WORKTREE_STATES_KEY, {
               revision: saved.revision,
-              states: worktreeChangeStatesFromRecords(saved, records),
+              states,
             });
             if (captured.recovery === undefined) deps.storage.kv.delete(WORKTREE_RECOVERY_KEY);
             else
@@ -630,7 +653,7 @@ export function createWorktreeChanges(deps: WorktreeChangesDependencies) {
                 revision: saved.revision,
                 recovery: captured.recovery,
               });
-            return { saved, broadcast: deps.saveSnapshotEvent?.(saved) };
+            return { saved, broadcast: deps.saveSnapshotEvent?.(saved), states };
           });
         } finally {
           snapshotCache.invalidate(snapshotCacheKey);
@@ -638,7 +661,7 @@ export function createWorktreeChanges(deps: WorktreeChangesDependencies) {
       })();
       if (!persisted) return local({ status: 'failed', snapshot });
       persisted.broadcast?.();
-      return local({ status: 'refreshed', snapshot: persisted.saved });
+      return local({ status: 'refreshed', snapshot: persisted.saved }, persisted.states);
     } catch {
       return local({ status: 'failed', snapshot });
     }
@@ -706,21 +729,7 @@ export function createWorktreeChanges(deps: WorktreeChangesDependencies) {
     } {
       const snapshot = readSnapshot();
       if (snapshot === null) return { snapshot: null, states: [] };
-      const projected = readProjection(snapshot);
-      if (projected !== undefined) return { snapshot, states: projected };
-      const states = readStates(snapshot);
-      try {
-        deps.storage.transactionSync(() => {
-          const existingRevision = worktreeStatesProjectionRevision(
-            deps.storage.kv.get(WORKTREE_STATES_KEY)
-          );
-          if (existingRevision !== undefined && existingRevision > snapshot.revision) return;
-          deps.storage.kv.put(WORKTREE_STATES_KEY, { revision: snapshot.revision, states });
-        });
-      } catch {
-        // Projection backfill is an optimization; keep serving the derived states.
-      }
-      return { snapshot, states };
+      return { snapshot, states: statesForSnapshot(snapshot) };
     },
     async get(): Promise<GetWorktreeChangesOutput> {
       return { snapshot: readSnapshot() };

@@ -61,6 +61,7 @@ function fixture() {
   let invalidRecords = false;
   let omittedRecords = false;
   let recovery: WorktreeRecovery | undefined;
+  let captureFailure: { code: string; message: string; retryable: boolean } | undefined;
   const waitUntilTasks: Promise<unknown>[] = [];
   const flush = async () => {
     while (waitUntilTasks.length > 0) {
@@ -107,27 +108,30 @@ function fixture() {
       },
     },
     readContext: async () => context,
-    requestCapture: async (_context, { revision }) => ({
-      ok: true,
-      result: {
-        summary: { revision, comparison, files: summaries, truncated: false },
-        files: summaries.map((summary, index) => {
-          const saved = record(
-            invalidRecords ? file(undefined, summary.path) : summary,
-            revision,
-            texts[index]
-          );
-          return omittedRecords
-            ? {
-                ...saved,
-                diff: { status: 'omitted' as const, reason: 'binary' as const },
-                content: { status: 'unavailable' as const, reason: 'binary' as const },
-              }
-            : saved;
-        }),
-        ...(recovery === undefined ? {} : { recovery }),
-      },
-    }),
+    requestCapture: async (_context, { revision }) => {
+      if (captureFailure) return { ok: false, ...captureFailure };
+      return {
+        ok: true,
+        result: {
+          summary: { revision, comparison, files: summaries, truncated: false },
+          files: summaries.map((summary, index) => {
+            const saved = record(
+              invalidRecords ? file(undefined, summary.path) : summary,
+              revision,
+              texts[index]
+            );
+            return omittedRecords
+              ? {
+                  ...saved,
+                  diff: { status: 'omitted' as const, reason: 'binary' as const },
+                  content: { status: 'unavailable' as const, reason: 'binary' as const },
+                }
+              : saved;
+          }),
+          ...(recovery === undefined ? {} : { recovery }),
+        },
+      };
+    },
     waitUntil: promise => {
       waitUntilTasks.push(promise);
     },
@@ -146,6 +150,9 @@ function fixture() {
     },
     omitPayloads: (next: boolean) => {
       omittedRecords = next;
+    },
+    failCapture: (code = 'failed') => {
+      captureFailure = { code, message: 'capture failed', retryable: true };
     },
     kvReads: () => kvReads,
     kvLists: () => kvLists,
@@ -613,6 +620,61 @@ describe('saved workspace change states', () => {
 
     expect(result).not.toHaveProperty('states');
     expect(kvLists() - before).toBe(1);
+  });
+
+  it('reuses precomputed states on refresh without rescanning stored file records', async () => {
+    const { manager, update, kvLists, values } = fixture();
+    const files = Array.from({ length: 64 }, (_, index) => file(undefined, `file-${index}.txt`));
+    update(
+      files,
+      files.map((_, index) => `text ${index}`)
+    );
+    const before = kvLists();
+
+    const result = await manager.refresh({ includeChangeStates: true });
+
+    expect(result.status).toBe('refreshed');
+    expect(result.states).toHaveLength(files.length);
+    expect(kvLists() - before).toBe(1);
+    expect(values.get(WORKTREE_STATES_KEY)).toEqual({
+      revision: result.snapshot?.revision,
+      states: result.states,
+    });
+  });
+
+  it.each(['failed', 'not_ready'] as const)(
+    'serves %s refresh change states from the compact projection without scanning file records',
+    async code => {
+      const { manager, update, kvLists, failCapture } = fixture();
+      update([file(undefined, 'a.txt')], ['a']);
+      const first = await manager.refresh({ includeChangeStates: true });
+      failCapture(code);
+      const before = kvLists();
+
+      const result = await manager.refresh({ includeChangeStates: true });
+
+      expect(result.status).toBe(code === 'not_ready' ? 'offline' : 'failed');
+      expect(result.snapshot?.revision).toBe(1);
+      expect(result.states).toEqual(first.states);
+      expect(kvLists() - before).toBe(0);
+    }
+  );
+
+  it('backfills a stale projection on failed refresh while preserving a newer projection', async () => {
+    const { manager, update, values, failCapture } = fixture();
+    update([file(undefined, 'a.txt')], ['a']);
+    const first = await manager.refresh({ includeChangeStates: true });
+    failCapture('failed');
+
+    values.set(WORKTREE_STATES_KEY, { revision: 0, states: [] });
+    const backfilled = await manager.refresh({ includeChangeStates: true });
+    expect(backfilled.states).toEqual(first.states);
+    expect(values.get(WORKTREE_STATES_KEY)).toEqual({ revision: 1, states: first.states });
+
+    values.set(WORKTREE_STATES_KEY, { revision: 2, states: [] });
+    const preserved = await manager.refresh({ includeChangeStates: true });
+    expect(preserved.states).toEqual(first.states);
+    expect(values.get(WORKTREE_STATES_KEY)).toEqual({ revision: 2, states: [] });
   });
 
   it('bundles an empty states array for an empty capture', async () => {

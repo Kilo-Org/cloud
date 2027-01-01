@@ -30,6 +30,20 @@ export function isSeatLineItem(item: Stripe.SubscriptionItem): boolean {
   return typeof productId === 'string' && SEAT_PRODUCT_IDS.has(productId);
 }
 
+export function getSubscriptionSeatBreakdown(
+  subscription: Stripe.Subscription,
+  knownSeatPriceIds: ReadonlySet<string> = SEAT_PRICE_IDS
+): {
+  paidSeatItem: Stripe.SubscriptionItem | undefined;
+  freeSeatCount: number;
+} {
+  const paidSeatItem = subscription.items.data.find(item => knownSeatPriceIds.has(item.price.id));
+  const freeSeatCount = subscription.items.data
+    .filter(item => isSeatLineItem(item) && !knownSeatPriceIds.has(item.price.id))
+    .reduce((sum, item) => sum + (item.quantity ?? 0), 0);
+  return { paidSeatItem, freeSeatCount };
+}
+
 export type SeatInvoiceLineClassification = 'paid_seat' | 'seat';
 
 /**

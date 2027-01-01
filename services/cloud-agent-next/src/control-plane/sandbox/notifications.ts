@@ -862,7 +862,7 @@ export function createSandboxNotificationDispatcher(options: {
   }
 
   return {
-    enqueue(sessionId: string, notification: SandboxNotification) {
+    enqueue(sessionId: string, notification: SandboxNotification, contentBytes?: number) {
       expire();
       if (isCritical(notification)) {
         yieldToCritical(sessionId);
@@ -878,7 +878,7 @@ export function createSandboxNotificationDispatcher(options: {
         const delivery = { id: crypto.randomUUID(), expiresAt: deadlineAt };
         queued = { kind: 'events', payload: { events, delivery } };
         emptyBytes = eventsEnvelopeBytes(sessionId, delivery);
-        entryBytes = emptyBytes + eventsContentBytes(events);
+        entryBytes = emptyBytes + (contentBytes ?? eventsContentBytes(events));
       } else {
         queued = notification;
         entryBytes = jsonObjectBytes(queued, sessionId);

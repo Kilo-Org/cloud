@@ -6,6 +6,7 @@ import {
 import {
   BitbucketWorkspaceSlugSchema,
   CanonicalBitbucketUuidSchema,
+  hasNonVisibleAscii,
   normalizeBitbucketUuid,
 } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
 import { z } from 'zod';
@@ -17,7 +18,6 @@ import {
 import {
   BitbucketApiError,
   cancelBitbucketResponseBody,
-  hasNonVisibleAscii,
   isBitbucketRedirectResponse,
   readBitbucketJsonResponse,
 } from './bitbucket-api.js';

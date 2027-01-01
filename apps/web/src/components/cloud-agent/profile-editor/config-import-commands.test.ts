@@ -27,10 +27,26 @@ describe('getConfigImportCommands', () => {
     expect(global.command).toMatch(
       /^\(cd "\$HOME\/\.config\/kilo" && zip -r -FS "\$HOME\/kilo-config\.zip" \. -x /
     );
+    expect(global.command).not.toContain('-y');
     expect(project).toMatchObject({ id: 'project', displayPath: '.kilo' });
-    expect(project.command).toMatch(
-      /^\(cd \.kilo && zip -r -FS "\$HOME\/kilo-project-config\.zip" \. -x /
+    expect(project.command).toContain(
+      "if [ -L .kilo ]; then echo 'Refusing to archive symlinked .kilo directory.' >&2; false; else "
     );
+    expect(project.command).toContain(
+      '(cd .kilo && zip -r -y -FS "$HOME/kilo-project-config.zip" . -x '
+    );
+    expect(project.command).not.toContain('exit');
+  });
+
+  it('refuses a symlinked project root on Windows while leaving global configs unchanged', () => {
+    const [global, project] = getConfigImportCommands('windows');
+
+    expect(global.command).not.toContain('ReparsePoint');
+    expect(global.command).toContain('tar.exe -a -cf "$HOME\\kilo-config.zip"');
+    expect(project.command).toContain(
+      'if (-not ((Get-Item -LiteralPath ".kilo" -Force).Attributes -band [IO.FileAttributes]::ReparsePoint))'
+    );
+    expect(project.command).toContain('tar.exe -a -cf "$HOME\\kilo-project-config.zip"');
   });
 
   it('excludes shared archive directories, metadata, and root files from Unix zip commands', () => {

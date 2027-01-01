@@ -45,6 +45,42 @@ const privateKeyPem = privateKey.export({ type: 'pkcs8', format: 'pem' }).toStri
 
 const SECRET_PLAINTEXT = 'swordfish-secret-value';
 
+type CompiledQuery = { sql: string; params: unknown[] };
+
+/** Capture each SELECT statement the service executes, including its parameters. */
+async function captureSelectQueries<T>(
+  run: () => Promise<T>
+): Promise<{ result: T; queries: CompiledQuery[] }> {
+  const queries: CompiledQuery[] = [];
+  const actualSelect = db.select.bind(db) as unknown as (...args: unknown[]) => {
+    from: (...fromArgs: unknown[]) => unknown;
+  };
+  const spy = jest.spyOn(db, 'select').mockImplementation(((...args: unknown[]) => {
+    const builder = actualSelect(...args);
+    const originalFrom = builder.from.bind(builder);
+    builder.from = (...fromArgs: unknown[]) => {
+      const query = originalFrom(...fromArgs) as {
+        then?: (...thenArgs: unknown[]) => unknown;
+        toSQL?: () => CompiledQuery;
+      };
+      const originalThen = query.then?.bind(query);
+      if (originalThen) {
+        query.then = (...thenArgs: unknown[]) => {
+          if (typeof query.toSQL === 'function') queries.push(query.toSQL());
+          return originalThen(...thenArgs);
+        };
+      }
+      return query;
+    };
+    return builder;
+  }) as unknown as typeof db.select);
+  try {
+    return { result: await run(), queries };
+  } finally {
+    spy.mockRestore();
+  }
+}
+
 /** Wrap a transaction so a test can see which statements the service built. */
 function recordStatements<T extends object>(tx: T, statements: string[]): T {
   return new Proxy(tx, {
@@ -644,6 +680,120 @@ describe('repository environment service', () => {
 
       expect(all.map(summary => summary.name)).toEqual(['a', 'b']);
       expect(all.map(summary => summary.repoFullName)).toEqual(['acme/one', 'acme/two']);
+    });
+
+    test('returns ordered summaries and counts from one statement, including empty lists', async () => {
+      const user = await insertTestUser();
+      const owner = userOwner(user.id);
+      const widgetsId = await createEnv({
+        owner,
+        createdByUserId: user.id,
+        name: 'B widgets',
+        platform: 'github',
+        repoFullName: 'acme/widgets',
+        plainVars: { PLAIN: 'plain-listing-value' },
+        secrets: { SECRET: 'secret-listing-value' },
+        commands: ['one\ntwo'],
+      });
+      await db.insert(cloud_agent_environment_vars).values({
+        environment_id: widgetsId,
+        key: 'NETWORK_SECRET',
+        value: '{"network":{}}',
+        is_secret: true,
+        delivery: 'network',
+      });
+      await createEnv({
+        owner,
+        createdByUserId: user.id,
+        name: 'A other',
+        platform: 'github',
+        repoFullName: 'acme/other',
+        commands: ['single'],
+      });
+
+      const repositoryList = await captureSelectQueries(() =>
+        listEnvironments(db, owner, { platform: 'github', repoFullName: 'ACME/Widgets' })
+      );
+      expect(repositoryList.queries).toHaveLength(1);
+      expect(repositoryList.result).toHaveLength(1);
+      expect(repositoryList.result[0]).toMatchObject({
+        id: widgetsId,
+        name: 'B widgets',
+        repoFullName: 'acme/widgets',
+        plainVarCount: 1,
+        secretCount: 2,
+        commandCount: 1,
+      });
+      expect(JSON.stringify(repositoryList.result)).not.toContain('secret-listing-value');
+
+      const ownerList = await captureSelectQueries(() => listEnvironmentsForOwner(db, owner));
+      expect(ownerList.queries).toHaveLength(1);
+      expect(ownerList.result.map(summary => summary.name)).toEqual(['A other', 'B widgets']);
+      expect(ownerList.result[0]).toMatchObject({
+        plainVarCount: 0,
+        secretCount: 0,
+        commandCount: 1,
+      });
+      expect(ownerList.result[1]).toEqual(repositoryList.result[0]);
+
+      const emptyUser = await insertTestUser();
+      const emptyOwner = userOwner(emptyUser.id);
+      const emptyRepository = await captureSelectQueries(() =>
+        listEnvironments(db, emptyOwner, { platform: 'github', repoFullName: 'acme/none' })
+      );
+      expect(emptyRepository.queries).toHaveLength(1);
+      expect(emptyRepository.result).toEqual([]);
+      const emptyOwnerList = await captureSelectQueries(() =>
+        listEnvironmentsForOwner(db, emptyOwner)
+      );
+      expect(emptyOwnerList.queries).toHaveLength(1);
+      expect(emptyOwnerList.result).toEqual([]);
+    });
+
+    test('preserves draft and deleted-organization filters per listing API', async () => {
+      const user = await insertTestUser();
+      const owner = userOwner(user.id);
+      const savedId = await createEnv({
+        owner,
+        createdByUserId: user.id,
+        name: 'saved',
+        platform: 'github',
+        repoFullName: 'acme/widgets',
+      });
+      await db.insert(cloud_agent_environments).values({
+        owned_by_user_id: user.id,
+        name: 'draft',
+        repositories: [{ platform: 'github', repoFullName: 'acme/widgets' }],
+        is_draft: true,
+      });
+
+      const listed = await listEnvironments(db, owner, {
+        platform: 'github',
+        repoFullName: 'acme/widgets',
+      });
+      expect(listed.map(summary => summary.id)).toEqual([savedId]);
+      const all = await listEnvironmentsForOwner(db, owner);
+      expect(all.map(summary => summary.id)).toEqual([savedId]);
+
+      const organization = await createTestOrganization('Deleted env org', user.id, 0);
+      const orgOwner: EnvironmentOwner = { type: 'organization', id: organization.id };
+      const orgEnvironmentId = await createEnv({
+        owner: orgOwner,
+        createdByUserId: user.id,
+        name: 'org',
+        platform: 'github',
+        repoFullName: 'acme/widgets',
+      });
+      await db
+        .update(organizations)
+        .set({ deleted_at: new Date().toISOString() })
+        .where(eq(organizations.id, organization.id));
+
+      await expect(
+        listEnvironments(db, orgOwner, { platform: 'github', repoFullName: 'acme/widgets' })
+      ).resolves.toEqual([]);
+      const orgList = await listEnvironmentsForOwner(db, orgOwner);
+      expect(orgList.map(summary => summary.id)).toEqual([orgEnvironmentId]);
     });
   });
 

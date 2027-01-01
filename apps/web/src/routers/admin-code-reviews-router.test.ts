@@ -2,6 +2,12 @@ import { db, pool, readDb } from '@kilocode/web-shared/lib/drizzle';
 import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import { createSessionCallerForRouter } from '@/routers/router-test-caller';
 import { adminCodeReviewsRouter } from '@/routers/admin-code-reviews-router';
+import {
+  collectPlanNodes,
+  readCapturedQuery,
+  type CapturedQuery,
+  type PlanNode,
+} from '@/tests/helpers/pg-explain.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import {
   admin_action_audit_logs,
@@ -57,45 +63,6 @@ function timestamp(minutesFromDayStart: number): string {
 
 function minutesAgo(minutes: number): string {
   return new Date(Date.now() - minutes * 60 * 1000).toISOString();
-}
-
-type CapturedQuery = { text: string; params: unknown[] };
-
-function readCapturedQuery(call: unknown[]): CapturedQuery {
-  const first = call[0];
-  let text = '';
-  if (typeof first === 'string') {
-    text = first;
-  } else if (first && typeof first === 'object' && 'text' in first) {
-    text = (first as { text?: string }).text ?? '';
-  }
-
-  const second = call[1];
-  if (second !== undefined) return { text, params: second as unknown[] };
-  if (first && typeof first === 'object' && 'values' in first) {
-    return { text, params: (first as { values?: unknown[] }).values ?? [] };
-  }
-  return { text, params: [] };
-}
-
-type PlanNode = {
-  'Node Type'?: string;
-  'Relation Name'?: string;
-  Plans?: PlanNode[];
-};
-
-function collectPlanNodes(value: unknown, nodes: PlanNode[] = []): PlanNode[] {
-  if (Array.isArray(value)) {
-    for (const item of value) collectPlanNodes(item, nodes);
-    return nodes;
-  }
-  if (value === null || typeof value !== 'object') return nodes;
-  const record = value as Record<string, unknown>;
-  if (typeof record['Node Type'] === 'string') nodes.push(record as PlanNode);
-  for (const [key, child] of Object.entries(record)) {
-    if (key !== 'Node Type') collectPlanNodes(child, nodes);
-  }
-  return nodes;
 }
 
 function countRelationScans(nodes: PlanNode[], relation: string): number {
@@ -1154,6 +1121,76 @@ describe('adminCodeReviewsRouter', () => {
     ]);
     expect(modelSessions).toEqual([]);
     expect(segmentation.ownershipBreakdown[0]).toMatchObject({ failed: 1 });
+  });
+
+  it('separates billing failures and excludes abandoned durations across overview, daily, and segmentation', async () => {
+    const owner = { type: 'user', id: adminUser.id } satisfies ReviewOwner;
+
+    await db.insert(cloud_agent_code_reviews).values([
+      reviewValues({
+        owner,
+        status: 'completed',
+        createdAt: timestamp(600),
+        startedAt: timestamp(600),
+        completedAt: timestamp(620),
+      }),
+      reviewValues({
+        owner,
+        status: 'completed',
+        createdAt: timestamp(700),
+        startedAt: timestamp(700),
+        completedAt: timestamp(1000),
+        terminalReason: 'abandoned',
+      }),
+      reviewValues({
+        owner,
+        status: 'failed',
+        createdAt: timestamp(1100),
+        terminalReason: 'billing',
+      }),
+    ]);
+
+    const caller = await createSessionCallerForRouter(testRouter, adminUser.id);
+    const [dashboard, overview, daily, segmentation] = await Promise.all([
+      caller.admin.codeReviews.getDashboardStats(filterInput()),
+      caller.admin.codeReviews.getOverviewStats(filterInput()),
+      caller.admin.codeReviews.getDailyStats(filterInput()),
+      caller.admin.codeReviews.getUserSegmentation(filterInput()),
+    ]);
+
+    expect(overview).toMatchObject({
+      totalReviews: 3,
+      completedCount: 2,
+      failedCount: 0,
+      billingErrorCount: 1,
+      avgDurationSeconds: 1200,
+    });
+    expect(dashboard.overview).toEqual(overview);
+    expect(daily).toEqual([
+      {
+        day: '2035-01-10',
+        total: 3,
+        completed: 2,
+        failed: 0,
+        cancelled: 0,
+        interrupted: 0,
+        inProgress: 0,
+        billingErrors: 1,
+      },
+    ]);
+    expect(dashboard.daily).toEqual(daily);
+    expect(segmentation.ownershipBreakdown).toEqual([
+      {
+        type: 'personal',
+        count: 3,
+        completed: 2,
+        failed: 0,
+        waitStartedCount: 2,
+        avgWaitSeconds: 0,
+        p95WaitSeconds: 0,
+      },
+    ]);
+    expect(dashboard.segmentation.ownershipBreakdown).toEqual(segmentation.ownershipBreakdown);
   });
 
   it('returns ownership wait breakdown and daily trend series', async () => {

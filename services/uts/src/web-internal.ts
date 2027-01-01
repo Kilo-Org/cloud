@@ -52,6 +52,9 @@ export async function postWeb(
   call: WebPostCall
 ): Promise<WebPost> {
   if (call.signal?.aborted) return { status: 'request_failed', reason: 'timeout' };
+  const timeoutMs = call.timeoutMs ?? WEB_POST_DEFAULT_TIMEOUT_MS;
+  const deadlineAt = Date.now() + timeoutMs;
+  const remainingMs = () => deadlineAt - Date.now();
   const origin = resourceOriginOf(config.environment, 'kilo-api');
   if (origin === null) return { status: 'unavailable', reason: 'no_origin' };
   if (!call.path.startsWith('/') || call.path.startsWith('//')) {
@@ -62,6 +65,7 @@ export async function postWeb(
     return { status: 'request_failed', reason: 'network' };
   }
   if (!canMint(binding)) return { status: 'unavailable', reason: 'no_binding' };
+  if (remainingMs() <= 0) return { status: 'request_failed', reason: 'timeout' };
   let read;
   try {
     const proof = call.brokerProof;
@@ -81,6 +85,7 @@ export async function postWeb(
       ...(read.deniedReason === undefined ? {} : { deniedReason: read.deniedReason }),
     };
   }
+  if (remainingMs() <= 0) return { status: 'request_failed', reason: 'timeout' };
   const headers = new Headers(call.headers);
   if (headers.has('traceparent') || headers.has('tracestate')) {
     const explicit = parseTraceContext(headers);
@@ -94,6 +99,8 @@ export async function postWeb(
   }
   headers.set('authorization', `Bearer ${read.token}`);
   headers.set('content-type', 'application/json');
+  const fetchTimeoutMs = remainingMs();
+  if (fetchTimeoutMs <= 0) return { status: 'request_failed', reason: 'timeout' };
   try {
     return {
       status: 'sent',
@@ -106,7 +113,7 @@ export async function postWeb(
           headers,
           redirect: 'manual',
         },
-        call.timeoutMs ?? WEB_POST_DEFAULT_TIMEOUT_MS,
+        fetchTimeoutMs,
         call.signal
       ),
     };

@@ -12,13 +12,10 @@ import { logTRPCError } from '@kilocode/web-shared/lib/trpc/error-utils';
 import { AuthContextError } from '@kilocode/web-shared/lib/trpc/transport';
 import { isAppOriginRequest } from '@kilocode/web-shared/lib/admin/admin-guard';
 import {
-  isBrowserSessionCredential,
-  type PrivilegedCredentialKind,
-} from '@kilocode/web-shared/lib/admin/privileged-access';
-import {
   organizationRestAccessContext,
   StaffRequestRefusal,
 } from '@kilocode/web-shared/routers/organizations/utils';
+import { isBrowserSessionAuth } from '@/lib/auth/same-origin';
 import {
   codeIndexingGoneResponse,
   isCodeIndexingEnabled,
@@ -38,14 +35,6 @@ function isJsonContentType(headers: Headers): boolean {
   if (contentType === null) return false;
   const [mediaType] = contentType.split(';', 1);
   return mediaType.trim().toLowerCase() === 'application/json';
-}
-
-function isBrowserSessionAuth(
-  auth: { credential?: PrivilegedCredentialKind },
-  request: NextRequest
-): boolean {
-  if (isBrowserSessionCredential(auth.credential)) return true;
-  return auth.credential === undefined && !request.headers.has('authorization');
 }
 
 /**

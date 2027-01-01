@@ -26,6 +26,7 @@ import {
   isNativeTokenAddressRateLimited,
 } from '@/lib/auth/native-token-rate-limit';
 import { checkDomainSignInEligibility } from '@/lib/auth/email-signin-eligibility';
+import { domainSignInEligibilityResponse } from '@/lib/auth/email-signin-eligibility-response';
 import { firewallRateLimitRefusal } from '@/lib/auth/firewall-rate-limit';
 import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
@@ -145,15 +146,7 @@ async function exchangeForDeviceSession(
     knownExistingUser: { google_user_email: auth.user.google_user_email },
   });
   if (!eligibility.ok) {
-    return NextResponse.json(
-      {
-        error: eligibility.errorCode,
-        ...(eligibility.ssoOrganizationId
-          ? { ssoOrganizationId: eligibility.ssoOrganizationId }
-          : {}),
-      },
-      { status: eligibility.status }
-    );
+    return domainSignInEligibilityResponse(eligibility);
   }
   const userLimitRefusal = firewallRateLimitRefusal(
     await checkNativeTokenUserRateLimit(request, auth.user.id)

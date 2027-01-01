@@ -70,11 +70,7 @@ import {
 } from '@/lib/organizations/sso-status';
 import { invalidateAllSsoDiscoveryWorkosFallback } from '@/lib/auth/sso-discovery-workos-fallback';
 import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
-import {
-  createCallerForRouter,
-  createSessionCallerForRouter,
-  type SessionCallerForRouterOptions,
-} from '@/routers/router-test-caller';
+import { createCallerForRouter, createSessionCallerForRouter } from '@/routers/router-test-caller';
 import { organizationSsoRouter } from './organization-sso-router';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 
@@ -143,15 +139,10 @@ describe('organization SSO router', () => {
     return user;
   }
 
-  type SsoSessionCallerOptions = SessionCallerForRouterOptions & {
-    browserSso?: { ssoOrganizationId?: string };
-  };
-
   async function createSsoSessionCaller(userId: string, ssoOrganizationId: string) {
-    const options: SsoSessionCallerOptions = {
+    return createSessionCallerForRouter(testRouter, userId, {
       browserSso: { ssoOrganizationId },
-    };
-    return createSessionCallerForRouter(testRouter, userId, options);
+    });
   }
 
   async function createSsoOrganization(name: string, ssoDomain: string | null, addCreator = true) {

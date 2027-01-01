@@ -115,12 +115,16 @@ export function captureSystemSearchLaunch(): void {
 /**
  * Read the single-shot slot once more now that the app tree is mounted.
  *
- * The module-scope capture can land before Android's activity exists:
- * `takeLaunchIdentifier()` returns null in that window without consuming the
- * launch Intent, deliberately keeping it for a later read rather than
+ * The module-scope capture can land before Android's activity exists: the
+ * native `consumePendingRoute()` reads the launch Intent through its private
+ * `readLaunchTap()`, which reports the launch tap unavailable in that window;
+ * `consumePendingSystemSearchRoute()` then resolves to null without consuming
+ * the launch Intent, deliberately keeping it for a later read rather than
  * forfeiting the tap for the process's life. Nothing else consumed the slot
- * again on a cold launch, so this retry is that later read; when the launch
- * capture already took the tap the read finds an empty slot and is a no-op.
+ * again on a cold launch, so this retry through the async
+ * `consumePendingSystemSearchRoute()` bridge is that later read; when the
+ * launch capture already took the tap the read finds an empty slot and is a
+ * no-op.
  */
 export function consumeSystemSearchRouteOnce(): void {
   consumeAndRoute();

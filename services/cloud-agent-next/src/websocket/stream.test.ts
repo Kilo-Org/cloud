@@ -280,6 +280,97 @@ describe('stream handler replayEvents', () => {
     });
   });
 
+  it('limits direct replayEvents calls to the per-DO replay concurrency cap', async () => {
+    const state = makeFakeState();
+    const row = makeEvent(1, makePayload(1024 * 1024));
+    const sockets = Array.from({ length: 9 }, () => makeFakeWebSocket());
+    const filters: StreamFilters = { sessionId: SESSION_ID };
+    const handlers = sockets.map(() =>
+      createStreamHandler(state, makeFakeEventQueries([row]), SESSION_ID)
+    );
+
+    const running = handlers
+      .slice(0, 8)
+      .map((handler, i) => handler.replayEvents(sockets[i], filters));
+    await expect(handlers[8].replayEvents(sockets[8], filters)).resolves.toBe(false);
+    expect(sockets[8].sentMessages).toEqual([]);
+    await Promise.all(running);
+  });
+
+  it('enforces an aggregate held-live replay byte cap across sockets and releases it', async () => {
+    const state = makeFakeState();
+    const filters: StreamFilters = { sessionId: SESSION_ID };
+    const largePayload = makePayload(Math.floor(3.5 * 1024 * 1024));
+    const row = makeEvent(1, makePayload(1024 * 1024));
+    let currentSockets: WebSocket[] = [];
+    vi.spyOn(state, 'getWebSockets').mockImplementation(() => currentSockets);
+
+    const makeReplaySocket = () =>
+      Object.assign(makeFakeWebSocket(), {
+        deserializeAttachment: () => ({ filters, connectedAt: 0 }),
+      });
+
+    const runReplays = async (
+      sockets: ReturnType<typeof makeReplaySocket>[],
+      broadcast: (live: StreamHandler) => Promise<void>
+    ) => {
+      currentSockets = sockets;
+      const live = createStreamHandler(state, makeFakeEventQueries([]), SESSION_ID);
+      const broadcastDone = Promise.withResolvers<void>();
+      let sentCount = 0;
+      for (const ws of sockets) {
+        const send = ws.send.bind(ws);
+        vi.spyOn(ws, 'send').mockImplementation(message => {
+          send(message);
+          sentCount++;
+          if (sentCount === sockets.length) {
+            queueMicrotask(() => {
+              void broadcast(live).then(() => broadcastDone.resolve());
+            });
+          }
+        });
+      }
+      const running = sockets.map(ws =>
+        createStreamHandler(state, makeFakeEventQueries([row]), SESSION_ID).replayEvents(
+          ws,
+          filters
+        )
+      );
+      await broadcastDone.promise;
+      await Promise.all(running);
+    };
+
+    const firstSockets = Array.from({ length: 5 }, makeReplaySocket);
+    await runReplays(firstSockets, async live => {
+      await live.broadcastEvent({
+        ...makeEvent(3, largePayload),
+        mutation_cursor: 3,
+      });
+      await live.broadcastEvent({
+        ...makeEvent(4, makePayload(64)),
+        mutation_cursor: 4,
+      });
+    });
+    expect(firstSockets[4].close).toHaveBeenCalledExactlyOnceWith(
+      1013,
+      'Live events outpaced replay'
+    );
+    for (const ws of firstSockets.slice(0, 4)) {
+      expect(ws.close).not.toHaveBeenCalled();
+    }
+
+    const secondSockets = Array.from({ length: 4 }, makeReplaySocket);
+    await runReplays(secondSockets, async live => {
+      await live.broadcastEvent({
+        ...makeEvent(5, largePayload),
+        mutation_cursor: 5,
+      });
+    });
+    for (const ws of secondSockets) {
+      expect(ws.close).not.toHaveBeenCalled();
+    }
+  });
+
   it('preserves legacy fromId replay on cursor-enabled sessions', async () => {
     const rows = [
       { ...makeEvent(9), mutation_cursor: 20 },
@@ -871,6 +962,138 @@ describe('stream handler handleStreamRequest', () => {
     });
   }
 
+  function mockWebSocketPairSequence(servers: WebSocket[]): void {
+    let next = 0;
+    // @ts-expect-error WebSocketPair is a Workers runtime global
+    globalThis.WebSocketPair = vi.fn(function WebSocketPair() {
+      return [{}, servers[next++]];
+    });
+  }
+
+  function utsStreamRequest(path = '/stream'): Request {
+    const expiresAt = Math.floor(Date.now() / 1000) + 60;
+    const headers = new Headers({ Upgrade: 'websocket' });
+    setUtsSocketHeaders(headers, {
+      sid: 'abcdefab-0000-4000-8000-000000000001',
+      sub: 'user-1',
+      issuedAt: expiresAt - 60,
+      expiresAt,
+    });
+    return new Request(`https://example.com${path}`, { headers });
+  }
+
+  it('rejects a stream upgrade with 429 when 32 open stream sockets are connected', async () => {
+    const sockets = Array.from({ length: 32 }, () => makeFakeWebSocket());
+    const serverWs = makeFakeWebSocket();
+    mockWebSocketPair(serverWs);
+    const state = makeFakeState();
+    vi.spyOn(state, 'getWebSockets').mockReturnValue(sockets);
+    const handler = createStreamHandler(state, makeFakeEventQueries([]), SESSION_ID);
+
+    const response = await handler.handleStreamRequest(
+      new Request('https://example.com/stream?replay=false', {
+        headers: { Upgrade: 'websocket' },
+      })
+    );
+
+    expect(response.status).toBe(429);
+    expect(response.headers.get('Retry-After')).toBe('1');
+    expect(state.acceptWebSocket).not.toHaveBeenCalled();
+    expect(serverWs.sentMessages).toEqual([]);
+  });
+
+  it('accepts a stream upgrade when only non-OPEN sockets fill the connection cap', async () => {
+    const sockets = [
+      ...Array.from({ length: 31 }, () => makeFakeWebSocket()),
+      Object.assign(makeFakeWebSocket(), { readyState: WebSocket.CLOSED }),
+      Object.assign(makeFakeWebSocket(), { readyState: WebSocket.CLOSING }),
+    ];
+    const serverWs = makeFakeWebSocket();
+    mockWebSocketPair(serverWs);
+    const state = makeFakeState();
+    vi.spyOn(state, 'getWebSockets').mockReturnValue(sockets);
+    const handler = createStreamHandler(state, makeFakeEventQueries([]), SESSION_ID);
+
+    const response = await handler.handleStreamRequest(
+      new Request('https://example.com/stream?replay=false', {
+        headers: { Upgrade: 'websocket' },
+      })
+    );
+
+    expect(response.status).toBe(200);
+    expect(state.acceptWebSocket).toHaveBeenCalledOnce();
+  });
+
+  it('rejects the ninth concurrent replay with 429 while replay=false ignores the replay cap', async () => {
+    const servers = Array.from({ length: 10 }, () => makeFakeWebSocket());
+    mockWebSocketPairSequence(servers);
+    const state = makeFakeState();
+    const arm = Promise.withResolvers<void>();
+    const makeHandler = () =>
+      createStreamHandler(state, makeFakeEventQueries([]), SESSION_ID, {
+        armUtsSocketAlarm: () => arm.promise,
+      });
+
+    const connecting = Array.from({ length: 8 }, () =>
+      makeHandler().handleStreamRequest(utsStreamRequest())
+    );
+    expect(state.acceptWebSocket).toHaveBeenCalledTimes(8);
+
+    const rejected = await makeHandler().handleStreamRequest(utsStreamRequest());
+    expect(rejected.status).toBe(429);
+    expect(rejected.headers.get('Retry-After')).toBe('1');
+    expect(state.acceptWebSocket).toHaveBeenCalledTimes(8);
+
+    const skippedReplay = await makeHandler().handleStreamRequest(
+      new Request('https://example.com/stream?replay=false', {
+        headers: { Upgrade: 'websocket' },
+      })
+    );
+    expect(skippedReplay.status).toBe(200);
+    expect(state.acceptWebSocket).toHaveBeenCalledTimes(9);
+
+    arm.resolve();
+    await Promise.all(connecting);
+
+    const reconnected = await makeHandler().handleStreamRequest(utsStreamRequest());
+    expect(reconnected.status).toBe(200);
+  });
+
+  it('releases a reserved replay slot when arming the revocation alarm fails', async () => {
+    const servers = Array.from({ length: 11 }, () => makeFakeWebSocket());
+    mockWebSocketPairSequence(servers);
+    const state = makeFakeState();
+    const failing = createStreamHandler(state, makeFakeEventQueries([]), SESSION_ID, {
+      armUtsSocketAlarm: async () => {
+        throw new Error('alarm failed');
+      },
+    });
+
+    const failed = await failing.handleStreamRequest(utsStreamRequest());
+    expect(failed.status).toBe(500);
+    expect(state.acceptWebSocket).toHaveBeenCalledTimes(1);
+
+    const arm = Promise.withResolvers<void>();
+    const makeHandler = () =>
+      createStreamHandler(state, makeFakeEventQueries([]), SESSION_ID, {
+        armUtsSocketAlarm: () => arm.promise,
+      });
+    const connecting = Array.from({ length: 8 }, () =>
+      makeHandler().handleStreamRequest(utsStreamRequest())
+    );
+    expect(state.acceptWebSocket).toHaveBeenCalledTimes(9);
+
+    const rejected = await makeHandler().handleStreamRequest(utsStreamRequest());
+    expect(rejected.status).toBe(429);
+    expect(state.acceptWebSocket).toHaveBeenCalledTimes(9);
+
+    arm.resolve();
+    await Promise.all(connecting);
+
+    const reconnected = await makeHandler().handleStreamRequest(utsStreamRequest());
+    expect(reconnected.status).toBe(200);
+  });
+
   it('rejects a grant that is already expired when history hydration hands over the upgrade', async () => {
     const serverWs = makeFakeWebSocket();
     mockWebSocketPair(serverWs);
@@ -1348,6 +1571,362 @@ describe('stream handler handleStreamRequest', () => {
     const frames = parseSentMessages(serverWs);
     expect(frames.some(frame => frame.streamEventType === 'cloud.hosted.status')).toBe(false);
     expect(frames.at(-1)?.streamEventType).toBe('bootstrap.complete');
+  });
+
+  it('sends the sandbox status snapshot after preparation snapshots and before bootstrap.complete', async () => {
+    const serverWs = makeFakeWebSocket();
+    mockWebSocketPair(serverWs);
+    const snapshot = {
+      status: 'active',
+      provider: 'Cloudflare',
+      observedAt: 1_700_000_000_000,
+      detailCode: 'sandbox_ready',
+      inactivityTimeoutMs: null,
+      estimatedSleepAt: null,
+    } as const;
+    const preparation = {
+      ...makeEvent(4, JSON.stringify({ step: 'setup' })),
+      stream_event_type: 'preparing',
+    };
+    const handler = createStreamHandler(makeFakeState(), makeFakeEventQueries([]), SESSION_ID, {
+      getPreparationSnapshots: async () => [preparation],
+      getSandboxStatus: async () => snapshot,
+    });
+
+    await handler.handleStreamRequest(
+      new Request(
+        'https://example.com/stream?bootstrap=true&eventTypes=preparing,cloud.sandbox.status',
+        {
+          headers: { Upgrade: 'websocket' },
+        }
+      )
+    );
+
+    const frames = parseSentMessages(serverWs);
+    const types = frames.map(frame => frame.streamEventType);
+    const preparationIndex = types.indexOf('preparing');
+    const sandboxIndex = types.indexOf('cloud.sandbox.status');
+    const bootstrapIndex = types.lastIndexOf('bootstrap.complete');
+    expect(preparationIndex).toBeGreaterThanOrEqual(0);
+    expect(sandboxIndex).toBeGreaterThan(preparationIndex);
+    expect(bootstrapIndex).toBeGreaterThan(sandboxIndex);
+    expect(frames[sandboxIndex]).toMatchObject({
+      eventId: 0,
+      sessionId: SESSION_ID,
+      streamEventType: 'cloud.sandbox.status',
+      data: snapshot,
+    });
+  });
+
+  it('skips the sandbox status snapshot when eventTypes excludes it', async () => {
+    const serverWs = makeFakeWebSocket();
+    mockWebSocketPair(serverWs);
+    const getSandboxStatus = vi.fn(
+      async () =>
+        ({
+          status: 'active',
+          provider: 'Cloudflare',
+          observedAt: 1_700_000_000_000,
+          detailCode: 'sandbox_ready',
+          inactivityTimeoutMs: null,
+          estimatedSleepAt: null,
+        }) as const
+    );
+    const handler = createStreamHandler(makeFakeState(), makeFakeEventQueries([]), SESSION_ID, {
+      getSandboxStatus,
+    });
+
+    await handler.handleStreamRequest(
+      new Request('https://example.com/stream?eventTypes=preparing,cloud.status', {
+        headers: { Upgrade: 'websocket' },
+      })
+    );
+
+    expect(getSandboxStatus).not.toHaveBeenCalled();
+    expect(
+      parseSentMessages(serverWs).some(frame => frame.streamEventType === 'cloud.sandbox.status')
+    ).toBe(false);
+  });
+
+  it('keeps the handshake open when deriving the sandbox status fails', async () => {
+    const serverWs = makeFakeWebSocket();
+    mockWebSocketPair(serverWs);
+    const handler = createStreamHandler(makeFakeState(), makeFakeEventQueries([]), SESSION_ID, {
+      getSandboxStatus: async () => {
+        throw new Error('sandbox status unavailable');
+      },
+    });
+
+    await handler.handleStreamRequest(
+      new Request('https://example.com/stream?bootstrap=true', {
+        headers: { Upgrade: 'websocket' },
+      })
+    );
+
+    const frames = parseSentMessages(serverWs);
+    expect(frames.some(frame => frame.streamEventType === 'cloud.sandbox.status')).toBe(false);
+    expect(frames.at(-1)?.streamEventType).toBe('bootstrap.complete');
+    expect(serverWs.close).not.toHaveBeenCalled();
+  });
+
+  it('skips the handshake sandbox status read when a live frame already arrived', async () => {
+    const snapshot = {
+      status: 'active',
+      provider: 'Cloudflare',
+      observedAt: 1_700_000_000_200,
+      detailCode: 'sandbox_ready',
+      inactivityTimeoutMs: null,
+      estimatedSleepAt: null,
+    } as const;
+    const serverWs = Object.assign(makeFakeWebSocket(), {
+      deserializeAttachment: () => ({ filters: { sessionId: SESSION_ID }, connectedAt: 0 }),
+    });
+    mockWebSocketPair(serverWs);
+    const state = makeFakeState();
+    vi.spyOn(state, 'getWebSockets').mockReturnValue([serverWs]);
+    const getSandboxStatus = vi.fn(async () => ({
+      ...snapshot,
+      observedAt: snapshot.observedAt - 100,
+    }));
+    const handler = createStreamHandler(state, makeFakeEventQueries([]), SESSION_ID, {
+      getSandboxStatus,
+      getPreparationSnapshots: async () => {
+        await handler.broadcastEvent({
+          id: 0,
+          execution_id: '',
+          session_id: SESSION_ID,
+          stream_event_type: 'cloud.sandbox.status',
+          payload: JSON.stringify(snapshot),
+          timestamp: snapshot.observedAt,
+        });
+        return [];
+      },
+    });
+
+    await handler.handleStreamRequest(
+      new Request('https://example.com/stream', { headers: { Upgrade: 'websocket' } })
+    );
+
+    expect(getSandboxStatus).not.toHaveBeenCalled();
+    const statusFrames = parseSentMessages(serverWs).filter(
+      frame => frame.streamEventType === 'cloud.sandbox.status'
+    );
+    expect(statusFrames).toHaveLength(1);
+    expect(statusFrames[0]?.data).toEqual(snapshot);
+  });
+
+  it('deduplicates sandbox status frames and rejects stale ones per socket', async () => {
+    const snapshot = {
+      status: 'active',
+      provider: 'Cloudflare',
+      observedAt: 1_700_000_000_000,
+      detailCode: 'sandbox_ready',
+      inactivityTimeoutMs: null,
+      estimatedSleepAt: null,
+    } as const;
+    const serverWs = Object.assign(makeFakeWebSocket(), {
+      deserializeAttachment: () => ({ filters: { sessionId: SESSION_ID }, connectedAt: 0 }),
+    });
+    mockWebSocketPair(serverWs);
+    const state = makeFakeState();
+    vi.spyOn(state, 'getWebSockets').mockReturnValue([serverWs]);
+    const handler = createStreamHandler(state, makeFakeEventQueries([]), SESSION_ID, {
+      getSandboxStatus: async () => snapshot,
+    });
+    const sendStatus = (data: { observedAt: number } & Record<string, unknown>) =>
+      handler.broadcastEvent({
+        id: 0,
+        execution_id: '',
+        session_id: SESSION_ID,
+        stream_event_type: 'cloud.sandbox.status',
+        payload: JSON.stringify(data),
+        timestamp: data.observedAt,
+      });
+
+    await handler.handleStreamRequest(
+      new Request('https://example.com/stream?eventTypes=cloud.sandbox.status', {
+        headers: { Upgrade: 'websocket' },
+      })
+    );
+    await sendStatus({ ...snapshot, observedAt: snapshot.observedAt + 50 });
+    const newer = {
+      ...snapshot,
+      status: 'sleeping' as const,
+      detailCode: 'sandbox_stopped' as const,
+      observedAt: snapshot.observedAt + 100,
+    };
+    await sendStatus(newer);
+    await sendStatus({
+      ...snapshot,
+      status: 'starting',
+      detailCode: 'sandbox_starting',
+      observedAt: snapshot.observedAt + 75,
+    });
+
+    const statusFrames = parseSentMessages(serverWs).filter(
+      frame => frame.streamEventType === 'cloud.sandbox.status'
+    );
+    expect(statusFrames.map(frame => frame.data)).toEqual([snapshot, newer]);
+  });
+
+  it('does not let a slower handshake status overwrite a newer live frame', async () => {
+    const newer = {
+      status: 'active',
+      provider: 'Cloudflare',
+      observedAt: 1_700_000_000_200,
+      detailCode: 'sandbox_ready',
+      inactivityTimeoutMs: null,
+      estimatedSleepAt: null,
+    } as const;
+    const serverWs = Object.assign(makeFakeWebSocket(), {
+      deserializeAttachment: () => ({ filters: { sessionId: SESSION_ID }, connectedAt: 0 }),
+    });
+    mockWebSocketPair(serverWs);
+    const state = makeFakeState();
+    vi.spyOn(state, 'getWebSockets').mockReturnValue([serverWs]);
+    const getSandboxStatus = vi.fn(() => {
+      void handler.broadcastEvent({
+        id: 0,
+        execution_id: '',
+        session_id: SESSION_ID,
+        stream_event_type: 'cloud.sandbox.status',
+        payload: JSON.stringify(newer),
+        timestamp: newer.observedAt,
+      });
+      return Promise.resolve({
+        ...newer,
+        status: 'sleeping' as const,
+        detailCode: 'sandbox_stopped' as const,
+        observedAt: newer.observedAt - 100,
+      });
+    });
+    const handler = createStreamHandler(state, makeFakeEventQueries([]), SESSION_ID, {
+      getSandboxStatus,
+    });
+
+    await handler.handleStreamRequest(
+      new Request('https://example.com/stream?eventTypes=cloud.sandbox.status', {
+        headers: { Upgrade: 'websocket' },
+      })
+    );
+
+    expect(getSandboxStatus).toHaveBeenCalledOnce();
+    const statusFrames = parseSentMessages(serverWs).filter(
+      frame => frame.streamEventType === 'cloud.sandbox.status'
+    );
+    expect(statusFrames).toHaveLength(1);
+    expect(statusFrames[0]?.data).toEqual(newer);
+  });
+
+  it('does not let a timed-out handshake snapshot replace a live frame', async () => {
+    const live = {
+      status: 'active',
+      provider: 'Cloudflare',
+      observedAt: 1_700_000_000_200,
+      detailCode: 'sandbox_ready',
+      inactivityTimeoutMs: null,
+      estimatedSleepAt: null,
+    } as const;
+    const serverWs = Object.assign(makeFakeWebSocket(), {
+      deserializeAttachment: () => ({ filters: { sessionId: SESSION_ID }, connectedAt: 0 }),
+    });
+    mockWebSocketPair(serverWs);
+    const state = makeFakeState();
+    vi.spyOn(state, 'getWebSockets').mockReturnValue([serverWs]);
+    const getSandboxStatus = vi.fn(async () => {
+      await handler.broadcastEvent({
+        id: 0,
+        execution_id: '',
+        session_id: SESSION_ID,
+        stream_event_type: 'cloud.sandbox.status',
+        payload: JSON.stringify(live),
+        timestamp: live.observedAt,
+      });
+      return {
+        status: 'unknown' as const,
+        provider: 'Unknown' as const,
+        observedAt: live.observedAt + 1_000,
+        detailCode: 'status_unavailable' as const,
+        inactivityTimeoutMs: null,
+        estimatedSleepAt: null,
+      };
+    });
+    const handler = createStreamHandler(state, makeFakeEventQueries([]), SESSION_ID, {
+      getSandboxStatus,
+    });
+
+    await handler.handleStreamRequest(
+      new Request('https://example.com/stream?eventTypes=cloud.sandbox.status', {
+        headers: { Upgrade: 'websocket' },
+      })
+    );
+    const newer = {
+      ...live,
+      status: 'sleeping' as const,
+      detailCode: 'sandbox_stopped' as const,
+      observedAt: live.observedAt + 500,
+    };
+    await handler.broadcastEvent({
+      id: 0,
+      execution_id: '',
+      session_id: SESSION_ID,
+      stream_event_type: 'cloud.sandbox.status',
+      payload: JSON.stringify(newer),
+      timestamp: newer.observedAt,
+    });
+
+    const statusFrames = parseSentMessages(serverWs).filter(
+      frame => frame.streamEventType === 'cloud.sandbox.status'
+    );
+    expect(statusFrames.map(frame => frame.data)).toEqual([live, newer]);
+  });
+
+  it('sends a newer valid handshake snapshot that arrived after a live frame', async () => {
+    const live = {
+      status: 'active',
+      provider: 'Cloudflare',
+      observedAt: 1_700_000_000_200,
+      detailCode: 'sandbox_ready',
+      inactivityTimeoutMs: null,
+      estimatedSleepAt: null,
+    } as const;
+    const newer = {
+      ...live,
+      status: 'sleeping' as const,
+      detailCode: 'sandbox_stopped' as const,
+      observedAt: live.observedAt + 500,
+    } as const;
+    const serverWs = Object.assign(makeFakeWebSocket(), {
+      deserializeAttachment: () => ({ filters: { sessionId: SESSION_ID }, connectedAt: 0 }),
+    });
+    mockWebSocketPair(serverWs);
+    const state = makeFakeState();
+    vi.spyOn(state, 'getWebSockets').mockReturnValue([serverWs]);
+    const getSandboxStatus = vi.fn(async () => {
+      await handler.broadcastEvent({
+        id: 0,
+        execution_id: '',
+        session_id: SESSION_ID,
+        stream_event_type: 'cloud.sandbox.status',
+        payload: JSON.stringify(live),
+        timestamp: live.observedAt,
+      });
+      return newer;
+    });
+    const handler = createStreamHandler(state, makeFakeEventQueries([]), SESSION_ID, {
+      getSandboxStatus,
+    });
+
+    await handler.handleStreamRequest(
+      new Request('https://example.com/stream?eventTypes=cloud.sandbox.status', {
+        headers: { Upgrade: 'websocket' },
+      })
+    );
+
+    const statusFrames = parseSentMessages(serverWs).filter(
+      frame => frame.streamEventType === 'cloud.sandbox.status'
+    );
+    expect(statusFrames.map(frame => frame.data)).toEqual([live, newer]);
   });
 
   it('preserves legacy rebuild preparation over historical readiness on reconnect', async () => {

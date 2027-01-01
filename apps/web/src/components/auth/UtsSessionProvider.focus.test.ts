@@ -34,6 +34,18 @@ import { installLinkedom } from '@/tests/setup/installLinkedom';
 
 const START = new Date('2026-11-28T12:00:00.000Z');
 const SESSION_PATH = '/api/auth/uts/session/viewer';
+const KILO_PASS_STATE_KEY = [
+  ['kiloPass', 'getState'],
+  { input: undefined, type: 'query' },
+] as const;
+const KILO_PASS_HISTORY_KEY = [
+  ['kiloPass', 'getCreditHistory'],
+  { input: {}, type: 'query' },
+] as const;
+const ORGANIZATION_KILO_PASS_KEY = [
+  ['organizations', 'kiloPass', 'usage'],
+  { input: undefined, type: 'query' },
+] as const;
 
 function viewerAnswer(email = 'person@example.com'): Response {
   return Response.json({ id: 'u1', google_user_name: 'Person', google_user_email: email });
@@ -629,16 +641,21 @@ describe('UtsSessionProvider revalidation', () => {
     await mount();
     const deviceKey = ['uts-signed-in-devices', 'session-reference'] as const;
     client?.setQueryData(deviceKey, { status: 'empty' });
+    client?.setQueryData(KILO_PASS_STATE_KEY, { subscription: null });
+    client?.setQueryData(ORGANIZATION_KILO_PASS_KEY, { usage: 1 });
 
     await act(async () => {
       dispatchPageShow(false);
     });
     expect(client?.getQueryData(deviceKey)).toEqual({ status: 'empty' });
+    expect(client?.getQueryData(KILO_PASS_STATE_KEY)).toEqual({ subscription: null });
 
     await act(async () => {
       dispatchPageShow(true);
     });
     expect(client?.getQueryData(deviceKey)).toBeUndefined();
+    expect(client?.getQueryData(KILO_PASS_STATE_KEY)).toBeUndefined();
+    expect(client?.getQueryData(ORGANIZATION_KILO_PASS_KEY)).toEqual({ usage: 1 });
     expect(requested).toEqual([SESSION_PATH]);
   });
 
@@ -649,6 +666,7 @@ describe('UtsSessionProvider revalidation', () => {
     await mount();
     const deviceKey = ['uts-signed-in-devices', 'session-reference'] as const;
     client?.setQueryData(deviceKey, { status: 'empty' });
+    client?.setQueryData(KILO_PASS_STATE_KEY, { subscription: null });
 
     await act(async () => {
       jest.advanceTimersByTime(61_000);
@@ -661,6 +679,7 @@ describe('UtsSessionProvider revalidation', () => {
     });
     await settle(() => probe().status === 'unauthenticated', 'the ended session answer');
     expect(client?.getQueryData(deviceKey)).toBeUndefined();
+    expect(client?.getQueryData(KILO_PASS_STATE_KEY)).toBeUndefined();
   });
 
   test('initial session resolution preserves a hydrated device list', async () => {
@@ -671,6 +690,7 @@ describe('UtsSessionProvider revalidation', () => {
     await render();
     const deviceKey = ['uts-signed-in-devices', 'session-reference'] as const;
     client?.setQueryData(deviceKey, { status: 'empty' });
+    client?.setQueryData(KILO_PASS_STATE_KEY, { subscription: null });
 
     await act(async () => {
       firstCheck.resolve(signedInAnswer());
@@ -680,6 +700,7 @@ describe('UtsSessionProvider revalidation', () => {
     await settle(() => probe().text === 'person@example.com', 'the first viewer answer');
 
     expect(client?.getQueryData(deviceKey)).toEqual({ status: 'empty' });
+    expect(client?.getQueryData(KILO_PASS_STATE_KEY)).toEqual({ subscription: null });
   });
 
   test('a transient unavailable session check preserves a cached device list until it recovers', async () => {
@@ -690,6 +711,7 @@ describe('UtsSessionProvider revalidation', () => {
     await mount();
     const deviceKey = ['uts-signed-in-devices', 'session-reference'] as const;
     client?.setQueryData(deviceKey, { status: 'empty' });
+    client?.setQueryData(KILO_PASS_STATE_KEY, { subscription: null });
 
     await act(async () => {
       jest.advanceTimersByTime(61_000);
@@ -709,6 +731,7 @@ describe('UtsSessionProvider revalidation', () => {
     );
     await flush();
     expect(client?.getQueryData(deviceKey)).toEqual({ status: 'empty' });
+    expect(client?.getQueryData(KILO_PASS_STATE_KEY)).toEqual({ subscription: null });
 
     await act(async () => {
       await jest.advanceTimersByTimeAsync(5_100);
@@ -717,6 +740,7 @@ describe('UtsSessionProvider revalidation', () => {
     await settle(() => probe().text === 'person@example.com', 'the recovered viewer answer');
     await flush();
     expect(client?.getQueryData(deviceKey)).toEqual({ status: 'empty' });
+    expect(client?.getQueryData(KILO_PASS_STATE_KEY)).toEqual({ subscription: null });
   });
 
   test('replacing an established signed-in session drops cached device lists', async () => {
@@ -729,6 +753,7 @@ describe('UtsSessionProvider revalidation', () => {
     await mount();
     const deviceKey = ['uts-signed-in-devices', 'session-reference'] as const;
     client?.setQueryData(deviceKey, { status: 'empty' });
+    client?.setQueryData(KILO_PASS_STATE_KEY, { subscription: null });
 
     await act(async () => {
       jest.advanceTimersByTime(61_000);
@@ -752,6 +777,54 @@ describe('UtsSessionProvider revalidation', () => {
     await flush();
 
     expect(client?.getQueryData(deviceKey)).toBeUndefined();
+    expect(client?.getQueryData(KILO_PASS_STATE_KEY)).toBeUndefined();
+  });
+
+  test('a peer sign-out cancels and removes personal Kilo Pass queries', async () => {
+    jest.useFakeTimers({ now: START });
+    dom = installDom();
+    const peerCheck = Promise.withResolvers<Response>();
+    answerInOrder(signedInAnswer, () => peerCheck.promise);
+    await mount();
+    const late = Promise.withResolvers<{ entries: string[] }>();
+    let markStarted!: () => void;
+    const started = new Promise<void>(resolve => {
+      markStarted = resolve;
+    });
+    const inFlight = client!
+      .fetchQuery({
+        queryKey: KILO_PASS_HISTORY_KEY,
+        queryFn: () => {
+          markStarted();
+          return late.promise;
+        },
+      })
+      .catch(error => error);
+    await act(async () => {
+      await started;
+    });
+    expect(client?.getQueryState(KILO_PASS_HISTORY_KEY)?.fetchStatus).toBe('fetching');
+    client?.setQueryData(KILO_PASS_STATE_KEY, { subscription: null });
+    client?.setQueryData(ORGANIZATION_KILO_PASS_KEY, { usage: 1 });
+
+    await act(async () => {
+      dispatchStorage('nextauth.message', PEER_SIGN_OUT);
+    });
+
+    expect(client?.getQueryData(KILO_PASS_STATE_KEY)).toBeUndefined();
+    expect(client?.getQueryData(ORGANIZATION_KILO_PASS_KEY)).toEqual({ usage: 1 });
+    late.resolve({ entries: ['previous-account'] });
+    await act(async () => {
+      await inFlight;
+    });
+    await flush();
+    expect(client?.getQueryData(KILO_PASS_HISTORY_KEY)).toBeUndefined();
+
+    await act(async () => {
+      peerCheck.resolve(endedAnswer());
+      await jest.advanceTimersByTimeAsync(25);
+    });
+    await settle(() => probe().status === 'unauthenticated', 'the signed-out peer answer');
   });
 
   test('a peer sign-out checks at once even before the first answer', async () => {

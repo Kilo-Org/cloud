@@ -35,6 +35,21 @@ vi.mock('../execution/attachment-prompt-parts.js', () => ({
   buildSignedPromptAttachments: vi.fn(async () => []),
 }));
 
+const sandboxV1AdmissionMocks = vi.hoisted(() => ({
+  assertSandboxV1Enabled: vi.fn(),
+  assertWorkspaceEntitled: vi.fn(),
+  requireSandbox: vi.fn(),
+}));
+
+vi.mock('../v1/admission.js', () => ({
+  assertSandboxV1Enabled: sandboxV1AdmissionMocks.assertSandboxV1Enabled,
+  assertWorkspaceEntitled: sandboxV1AdmissionMocks.assertWorkspaceEntitled,
+}));
+
+vi.mock('../v1/workspaces.js', () => ({
+  requireSandbox: sandboxV1AdmissionMocks.requireSandbox,
+}));
+
 import {
   pendingQueueFullAdmissionFailure,
   preflightAndQueuePromptMessage,
@@ -45,6 +60,9 @@ import {
 } from './queue-message.js';
 import { preflightExistingPromptModel, preflightSessionRuntime } from './model-preflight.js';
 import { RETRYABLE_RESULT_CODES } from '../shared/retryable-result-codes.js';
+import { V1Failure } from '../v1/errors.js';
+import { ISOLATED_REPOSITORY_MODEL } from '../kilo/isolated-repository-gateway.js';
+import type { SandboxHandle } from '../v1/workspaces.js';
 
 const metadata = {
   metadataSchemaVersion: 2,
@@ -75,10 +93,61 @@ const promptInput: QueueMessageInput = {
   turn: { type: 'prompt', prompt: 'follow up' },
 };
 
+const sandboxWorktreeId = 'worktree_11111111-1111-4111-8111-111111111111';
+
+function sandboxMetadata(
+  overrides: {
+    identity?: {
+      sessionId?: string;
+      userId?: string;
+      createdOnPlatform?: string;
+      billingOrigin?: string;
+    };
+    agent?: { mode?: string; model?: string };
+    workspace?: { worktreeId?: string };
+  } = {}
+): SessionMetadata {
+  return {
+    ...metadata,
+    identity: {
+      sessionId: 'workspace_sandbox',
+      userId: 'user_abc',
+      createdOnPlatform: 'sandbox-v1',
+      billingOrigin: 'sandbox-v1',
+      ...overrides.identity,
+    },
+    agent: overrides.agent ?? { mode: 'code', model: ISOLATED_REPOSITORY_MODEL },
+    workspace: overrides.workspace ?? { worktreeId: sandboxWorktreeId },
+  } as unknown as SessionMetadata;
+}
+
+function sandboxHandle(repositoryPolicy?: 'isolated-read-only'): SandboxHandle {
+  return {
+    runtime: { workspace: { spec: repositoryPolicy === undefined ? {} : { repositoryPolicy } } },
+  } as unknown as SandboxHandle;
+}
+
+const sandboxPromptInput: QueueMessageInput = {
+  cloudAgentSessionId: 'workspace_sandbox',
+  turn: { type: 'prompt', prompt: 'follow up' },
+  agent: { model: ISOLATED_REPOSITORY_MODEL },
+};
+
+function useSandboxMetadata(sessionMetadata = sandboxMetadata()) {
+  const send = makeSend({ type: 'ok' });
+  const env = makeEnv({ send }) as Env;
+  vi.mocked(fetchSessionMetadata).mockResolvedValue(sessionMetadata);
+  vi.mocked(preflightSessionRuntime).mockResolvedValue(sessionMetadata);
+  return { send, env, sessionMetadata };
+}
+
 beforeEach(() => {
   vi.mocked(fetchSessionMetadata).mockReset().mockResolvedValue(metadata);
   vi.mocked(preflightExistingPromptModel).mockReset().mockResolvedValue(undefined);
   vi.mocked(preflightSessionRuntime).mockReset().mockResolvedValue(undefined);
+  sandboxV1AdmissionMocks.assertSandboxV1Enabled.mockReset();
+  sandboxV1AdmissionMocks.assertWorkspaceEntitled.mockReset().mockResolvedValue(undefined);
+  sandboxV1AdmissionMocks.requireSandbox.mockReset().mockResolvedValue(sandboxHandle());
 });
 
 describe('preflightAndQueuePromptMessage', () => {
@@ -369,6 +438,208 @@ describe('preflightAndQueuePromptMessage', () => {
         'send'
       )
     ).rejects.toMatchObject({ code: 'NOT_FOUND', message: 'Session not found' });
+    expect(send).not.toHaveBeenCalled();
+  });
+});
+
+describe('sandbox-v1 admission on shared prompt admission', () => {
+  it.each([
+    ['createdOnPlatform', { createdOnPlatform: 'sandbox-v1', billingOrigin: undefined }],
+    ['billingOrigin', { createdOnPlatform: undefined, billingOrigin: 'sandbox-v1' }],
+  ])('refuses a %s sandbox-v1 session when the rollout is disabled', async (_label, identity) => {
+    const { send, env } = useSandboxMetadata(sandboxMetadata({ identity }));
+    const failure = new V1Failure(
+      403,
+      'sandbox_v1_not_enabled',
+      'The sandbox API is not enabled for this account'
+    );
+    sandboxV1AdmissionMocks.assertSandboxV1Enabled.mockImplementation(() => {
+      throw failure;
+    });
+
+    await expect(
+      preflightAndQueuePromptMessage(sandboxPromptInput, { env, userId: 'user_abc' }, 'send')
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: failure.message,
+      cause: failure,
+    });
+    expect(sandboxV1AdmissionMocks.requireSandbox).not.toHaveBeenCalled();
+    expect(preflightExistingPromptModel).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('fails closed when a sandbox-v1 session has no workspace placement', async () => {
+    const { send, env } = useSandboxMetadata(sandboxMetadata({ workspace: {} }));
+
+    await expect(
+      preflightAndQueuePromptMessage(sandboxPromptInput, { env, userId: 'user_abc' }, 'send')
+    ).rejects.toMatchObject({
+      code: 'CONFLICT',
+      message: 'The workspace has no adopted placement',
+    });
+    expect(sandboxV1AdmissionMocks.assertSandboxV1Enabled).toHaveBeenCalledWith(env, {
+      userId: 'user_abc',
+      orgId: null,
+    });
+    expect(sandboxV1AdmissionMocks.requireSandbox).not.toHaveBeenCalled();
+    expect(preflightExistingPromptModel).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('refuses an unentitled sandbox-v1 workspace before model preflight and queueing', async () => {
+    const { send, env } = useSandboxMetadata();
+    const failure = new V1Failure(
+      403,
+      'byoc_or_paid_compute_required',
+      'Sandbox compute requires a ready BYOC connection or paid managed compute'
+    );
+    sandboxV1AdmissionMocks.assertWorkspaceEntitled.mockRejectedValue(failure);
+
+    await expect(
+      preflightAndQueuePromptMessage(sandboxPromptInput, { env, userId: 'user_abc' }, 'send')
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: failure.message,
+      cause: failure,
+    });
+    expect(sandboxV1AdmissionMocks.requireSandbox).toHaveBeenCalledWith(
+      env,
+      { principal: { userId: 'user_abc', orgId: null } },
+      sandboxWorktreeId
+    );
+    expect(preflightExistingPromptModel).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('refuses an explicit disallowed model on an isolated read-only workspace before queueing', async () => {
+    const { send, env } = useSandboxMetadata();
+    sandboxV1AdmissionMocks.requireSandbox.mockResolvedValue(sandboxHandle('isolated-read-only'));
+
+    await expect(
+      preflightAndQueuePromptMessage(
+        { ...sandboxPromptInput, agent: { model: 'other/model' } },
+        { env, userId: 'user_abc' },
+        'send'
+      )
+    ).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      message: `Isolated repository sandboxes require ${ISOLATED_REPOSITORY_MODEL}`,
+    });
+    expect(sandboxV1AdmissionMocks.assertWorkspaceEntitled).not.toHaveBeenCalled();
+    expect(preflightExistingPromptModel).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('refuses the stored disallowed model on an isolated read-only workspace before queueing', async () => {
+    const { send, env } = useSandboxMetadata(
+      sandboxMetadata({ agent: { mode: 'code', model: 'other/model' } })
+    );
+    sandboxV1AdmissionMocks.requireSandbox.mockResolvedValue(sandboxHandle('isolated-read-only'));
+
+    await expect(
+      preflightAndQueuePromptMessage(
+        {
+          cloudAgentSessionId: sandboxPromptInput.cloudAgentSessionId,
+          turn: sandboxPromptInput.turn,
+        },
+        { env, userId: 'user_abc' },
+        'send'
+      )
+    ).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      message: `Isolated repository sandboxes require ${ISOLATED_REPOSITORY_MODEL}`,
+    });
+    expect(sandboxV1AdmissionMocks.assertWorkspaceEntitled).not.toHaveBeenCalled();
+    expect(preflightExistingPromptModel).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('admits an isolated read-only workspace request that uses the required model', async () => {
+    const handle = sandboxHandle('isolated-read-only');
+    sandboxV1AdmissionMocks.requireSandbox.mockResolvedValue(handle);
+    const { send, env } = useSandboxMetadata();
+
+    await expect(
+      preflightAndQueuePromptMessage(sandboxPromptInput, { env, userId: 'user_abc' }, 'send')
+    ).resolves.toMatchObject({ delivery: 'queued' });
+    expect(sandboxV1AdmissionMocks.assertSandboxV1Enabled).toHaveBeenCalledWith(env, {
+      userId: 'user_abc',
+      orgId: null,
+    });
+    expect(sandboxV1AdmissionMocks.requireSandbox).toHaveBeenCalledWith(
+      env,
+      { principal: { userId: 'user_abc', orgId: null } },
+      sandboxWorktreeId
+    );
+    expect(sandboxV1AdmissionMocks.assertWorkspaceEntitled).toHaveBeenCalledWith(
+      env,
+      { userId: 'user_abc', orgId: null },
+      handle.runtime?.workspace
+    );
+    expect(preflightExistingPromptModel).toHaveBeenCalled();
+    expect(send).toHaveBeenCalledOnce();
+    expect(sandboxV1AdmissionMocks.requireSandbox.mock.invocationCallOrder[0]).toBeLessThan(
+      vi.mocked(preflightExistingPromptModel).mock.invocationCallOrder[0] ??
+        Number.POSITIVE_INFINITY
+    );
+  });
+
+  it('skips sandbox-v1 checks when /v1 admission already verified the request', async () => {
+    const { send, env } = useSandboxMetadata();
+
+    await expect(
+      preflightAndQueuePromptMessage(
+        sandboxPromptInput,
+        { env, userId: 'user_abc', sandboxV1AdmissionVerified: true },
+        'send'
+      )
+    ).resolves.toMatchObject({ delivery: 'queued' });
+    expect(sandboxV1AdmissionMocks.assertSandboxV1Enabled).not.toHaveBeenCalled();
+    expect(sandboxV1AdmissionMocks.requireSandbox).not.toHaveBeenCalled();
+    expect(sandboxV1AdmissionMocks.assertWorkspaceEntitled).not.toHaveBeenCalled();
+    expect(send).toHaveBeenCalledOnce();
+  });
+
+  it('skips sandbox-v1 checks for non-sandbox sessions', async () => {
+    const send = makeSend({ type: 'ok' });
+    const env = makeEnv({ send }) as Env;
+    vi.mocked(fetchSessionMetadata).mockResolvedValue(metadata);
+    vi.mocked(preflightSessionRuntime).mockResolvedValue(metadata);
+
+    await expect(
+      preflightAndQueuePromptMessage(promptInput, { env, userId: 'user_abc' }, 'send')
+    ).resolves.toMatchObject({ delivery: 'queued' });
+    expect(sandboxV1AdmissionMocks.assertSandboxV1Enabled).not.toHaveBeenCalled();
+    expect(sandboxV1AdmissionMocks.requireSandbox).not.toHaveBeenCalled();
+    expect(sandboxV1AdmissionMocks.assertWorkspaceEntitled).not.toHaveBeenCalled();
+    expect(send).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    [400, 'BAD_REQUEST'],
+    [401, 'UNAUTHORIZED'],
+    [402, 'PAYMENT_REQUIRED'],
+    [403, 'FORBIDDEN'],
+    [404, 'NOT_FOUND'],
+    [409, 'CONFLICT'],
+    [413, 'PAYLOAD_TOO_LARGE'],
+    [429, 'TOO_MANY_REQUESTS'],
+    [503, 'SERVICE_UNAVAILABLE'],
+  ] as const)('maps an admission refusal status %s to %s', async (status, code) => {
+    const { send, env } = useSandboxMetadata();
+    const failure = new V1Failure(status, 'sandbox_v1_refused', 'Admission refused');
+    sandboxV1AdmissionMocks.assertSandboxV1Enabled.mockImplementation(() => {
+      throw failure;
+    });
+
+    await expect(
+      preflightAndQueuePromptMessage(sandboxPromptInput, { env, userId: 'user_abc' }, 'send')
+    ).rejects.toMatchObject({
+      code,
+      message: 'Admission refused',
+      cause: failure,
+    });
     expect(send).not.toHaveBeenCalled();
   });
 });

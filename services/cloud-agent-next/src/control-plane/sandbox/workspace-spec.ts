@@ -1,7 +1,7 @@
 import { billingSubjectSchema } from '@kilocode/container-usage';
 import { ENVIRONMENT_LIMITS } from '@kilocode/cloud-agent-profile';
 import { egressModeSchema, MAX_GIT_BRANCH_LENGTH } from '@kilocode/session-ingest-contracts';
-import { and, eq, ne } from 'drizzle-orm';
+import { and, eq, ne, sql } from 'drizzle-orm';
 import type { drizzle } from 'drizzle-orm/durable-sqlite';
 import { z } from 'zod';
 import { environmentReferenceSchema } from '../../environment-build/reference.js';
@@ -225,6 +225,91 @@ export function readWorkspaceSpec(db: WorkspaceSpecDatabase): WorkspaceSpecRecor
   return row === undefined ? null : toRecord(row);
 }
 
+/** How long the narrow workspace policy projection stays cached per DO client. */
+export const WORKSPACE_SPEC_CACHE_TTL_MS = 60_000;
+
+export type WorkspaceSpecRepositoryPolicy = WorkspaceSpecPayload['repositoryPolicy'];
+
+/** The workspace policy fields hot paths gate on without reading or validating `spec_json`. */
+export type WorkspaceSpecPolicy = {
+  idleTimeoutMs: number | null;
+  repositoryPolicy: WorkspaceSpecRepositoryPolicy;
+};
+
+type WorkspaceSpecPolicyCacheEntry = {
+  value: WorkspaceSpecPolicy | null;
+  expiresAt: number;
+};
+
+/** The narrow policy projection is scoped to one DO storage, so all database wrappers share it. */
+const workspaceSpecPolicyCache = new WeakMap<object, WorkspaceSpecPolicyCacheEntry>();
+
+export function invalidateWorkspaceSpecCache(db: WorkspaceSpecDatabase): void {
+  workspaceSpecPolicyCache.delete(db.$client);
+}
+
+/**
+ * Reads only the workspace policy fields used by status broadcasts and idle timing. It projects
+ * them in SQLite instead of selecting and parsing the whole `spec_json`, and caches the single
+ * `current` row per DO client for a bounded TTL. An unreadable specification still throws and is
+ * never cached.
+ */
+export function readWorkspaceSpecPolicy(db: WorkspaceSpecDatabase): WorkspaceSpecPolicy | null {
+  const key = db.$client;
+  const now = Date.now();
+  const cached = workspaceSpecPolicyCache.get(key);
+  if (cached !== undefined && cached.expiresAt > now) return cached.value;
+
+  const specJson = workspaceSpecTable.spec_json;
+  const validJson = sql<number>`json_valid(${specJson})`;
+  const row = db
+    .select({
+      idleTimeoutMs: workspaceSpecTable.idle_timeout_ms,
+      specIdleTimeoutMs: sql<unknown>`case when ${validJson} then json_extract(${specJson}, '$.idleTimeoutMs') end`,
+      repositoryPolicy: sql<unknown>`case when ${validJson} then json_extract(${specJson}, '$.repositoryPolicy') end`,
+      specType: sql<unknown>`case when ${validJson} then json_type(${specJson}) end`,
+      specValid: validJson,
+    })
+    .from(workspaceSpecTable)
+    .where(eq(workspaceSpecTable.id, WORKSPACE_SPEC_ROW_ID))
+    .get();
+
+  const cacheValue = (value: WorkspaceSpecPolicy | null) =>
+    workspaceSpecPolicyCache.set(key, {
+      value,
+      expiresAt: now + WORKSPACE_SPEC_CACHE_TTL_MS,
+    });
+
+  if (row === undefined) {
+    cacheValue(null);
+    return null;
+  }
+  if (row.specValid !== 1 || row.specType !== 'object') {
+    invalidateWorkspaceSpecCache(db);
+    throw new WorkspaceSpecUnreadableError();
+  }
+  const rawSpecIdleTimeoutMs = row.specIdleTimeoutMs;
+  if (
+    rawSpecIdleTimeoutMs != null &&
+    (typeof rawSpecIdleTimeoutMs !== 'number' || !Number.isInteger(rawSpecIdleTimeoutMs))
+  ) {
+    invalidateWorkspaceSpecCache(db);
+    throw new WorkspaceSpecUnreadableError();
+  }
+  const rawRepositoryPolicy = row.repositoryPolicy;
+  if (rawRepositoryPolicy != null && rawRepositoryPolicy !== 'isolated-read-only') {
+    invalidateWorkspaceSpecCache(db);
+    throw new WorkspaceSpecUnreadableError();
+  }
+  const value: WorkspaceSpecPolicy = {
+    idleTimeoutMs: row.idleTimeoutMs ?? rawSpecIdleTimeoutMs ?? null,
+    repositoryPolicy:
+      rawRepositoryPolicy === 'isolated-read-only' ? rawRepositoryPolicy : undefined,
+  };
+  cacheValue(value);
+  return value;
+}
+
 export type WorkspaceSpecState = Pick<
   WorkspaceSpecRecord,
   'contract' | 'harness' | 'desiredState' | 'allocationGeneration'
@@ -306,6 +391,7 @@ export function adoptWorkspaceSpec(
   };
   const record = toRecord(row);
   db.insert(workspaceSpecTable).values(row).run();
+  invalidateWorkspaceSpecCache(db);
   return record;
 }
 
@@ -322,6 +408,7 @@ function update(
       )
     )
     .run();
+  invalidateWorkspaceSpecCache(db);
   return readWorkspaceSpec(db);
 }
 

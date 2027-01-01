@@ -112,6 +112,62 @@ import {
 
 const TRIGGER_WRITE_ROLES: readonly OrganizationRole[] = ORGANIZATION_SESSION_ACCESS_ROLES;
 
+const TIMESTAMP_PATTERN =
+  /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,6}))?(Z|[+-]\d{2}(?::?\d{2})?)$/i;
+
+function padTimestampPart(value: number, length: number): string {
+  return String(value).padStart(length, '0');
+}
+
+/**
+ * Parse a PostgreSQL timestamptz text value or ISO timestamp and return its
+ * canonical UTC ISO representation with microsecond precision.
+ */
+function canonicalUtcTimestamp(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const match = TIMESTAMP_PATTERN.exec(value.trim());
+  if (!match) return null;
+
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = Number(match[4]);
+  const minute = Number(match[5]);
+  const second = Number(match[6]);
+  if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+  if (hour > 23 || minute > 59 || second > 59) return null;
+
+  const zone = match[8];
+  let offsetMinutes = 0;
+  if (zone.toUpperCase() !== 'Z') {
+    const sign = zone[0] === '-' ? -1 : 1;
+    const digits = zone.slice(1).replace(':', '');
+    const offsetHours = Number(digits.slice(0, 2));
+    const offsetMins = digits.length === 4 ? Number(digits.slice(2, 4)) : 0;
+    if (offsetHours > 23 || offsetMins > 59) return null;
+    offsetMinutes = sign * (offsetHours * 60 + offsetMins);
+  }
+
+  const local = new Date(0);
+  local.setUTCFullYear(year, month - 1, day);
+  local.setUTCHours(hour, minute, second, 0);
+  if (
+    local.getUTCFullYear() !== year ||
+    local.getUTCMonth() !== month - 1 ||
+    local.getUTCDate() !== day ||
+    local.getUTCHours() !== hour ||
+    local.getUTCMinutes() !== minute ||
+    local.getUTCSeconds() !== second
+  ) {
+    return null;
+  }
+
+  const utc = new Date(local.getTime() - offsetMinutes * 60_000);
+  if (Number.isNaN(utc.getTime())) return null;
+  const fraction = (match[7] ?? '').padEnd(6, '0');
+  return `${padTimestampPart(utc.getUTCFullYear(), 4)}-${padTimestampPart(utc.getUTCMonth() + 1, 2)}-${padTimestampPart(utc.getUTCDate(), 2)}T${padTimestampPart(utc.getUTCHours(), 2)}:${padTimestampPart(utc.getUTCMinutes(), 2)}:${padTimestampPart(utc.getUTCSeconds(), 2)}.${fraction}Z`;
+}
+
 // `list` falls back to one worker read per row for workers without the batch
 // execution-identity endpoint. The cap keeps that fallback from turning one
 // query into an unbounded burst.
@@ -250,6 +306,8 @@ export const WebhookTriggerUpdateInput = z
     condenseOnComplete: z.boolean().nullable().optional(),
     skipIfRunning: z.boolean().optional(),
     isActive: z.boolean().optional(),
+    expectedUpdatedAt: z.string().min(1).max(64).optional(),
+    expectedIsActive: z.boolean().optional(),
     webhookAuth: webhookAuthUpdateSchema.optional(),
     // activationMode is immutable — not included in update
     cronExpression: z.string().max(TRIGGER_CRON_EXPRESSION_MAX_LENGTH).optional(),
@@ -1151,6 +1209,7 @@ export const webhookTriggersRouter = createTRPCRouter({
 
       const result: typeof workerResult.config & {
         inboundUrl: string;
+        updatedAt?: string;
         canEdit: boolean;
         canEditReason: WebhookTriggerEditRestriction | null;
         canRun: boolean;
@@ -1160,6 +1219,7 @@ export const webhookTriggersRouter = createTRPCRouter({
       } = {
         ...workerResult.config,
         inboundUrl,
+        updatedAt: canonicalUtcTimestamp(dbTrigger.updated_at) ?? dbTrigger.updated_at,
         canEdit,
         canEditReason,
         canRun,
@@ -1558,6 +1618,8 @@ export const webhookTriggersRouter = createTRPCRouter({
           key !== 'triggerId' &&
           key !== 'organizationId' &&
           key !== 'isActive' &&
+          key !== 'expectedUpdatedAt' &&
+          key !== 'expectedIsActive' &&
           value !== undefined
       );
       const isDeactivationOnly = input.isActive === false && !hasConfigurationUpdates;
@@ -1565,6 +1627,25 @@ export const webhookTriggersRouter = createTRPCRouter({
       const executionUserId = liveConfig.executionUserId ?? null;
       if (input.organizationId) {
         assertCanEditExecutionUserTrigger(executionUserId, userId, actorRole, isDeactivationOnly);
+      }
+
+      const actualUpdatedAt = canonicalUtcTimestamp(dbTrigger.updated_at);
+      const expectedUpdatedAt =
+        input.expectedUpdatedAt === undefined
+          ? null
+          : canonicalUtcTimestamp(input.expectedUpdatedAt);
+      const updatedAtChanged =
+        input.expectedUpdatedAt !== undefined &&
+        (actualUpdatedAt === null ||
+          expectedUpdatedAt === null ||
+          actualUpdatedAt !== expectedUpdatedAt);
+      const activeStateChanged =
+        input.expectedIsActive !== undefined && liveConfig.isActive !== input.expectedIsActive;
+      if (updatedAtChanged || activeStateChanged) {
+        throw new TRPCError({
+          code: 'CONFLICT',
+          message: 'Trigger changed since it was loaded. Reload and try again.',
+        });
       }
 
       if (!isDeactivationOnly) {

@@ -2,6 +2,7 @@
 // (services/sts/src/dos/TokenSignerDO.ts). Web Crypto only, so it runs in workerd. Test suites
 // import this instead of copying the fixture; it is never imported by shipped code.
 
+import { BROKER_CALLER_BUCKET_MS, type BrokerMethod } from './broker-auth';
 import type { BundleResult } from './bundle';
 import { STS_ISSUERS } from './token';
 
@@ -11,10 +12,61 @@ export type TestSigner = {
   jwks: { keys: (JsonWebKey & { kid: string })[] };
 };
 
-function base64url(bytes: Uint8Array): string {
+export function base64url(bytes: Uint8Array): string {
   let binary = '';
   for (const byte of bytes) binary += String.fromCharCode(byte);
   return btoa(binary).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
+}
+
+function unboundedCanonicalArgument(value: unknown): string {
+  if (value === undefined) return 'undefined';
+  if (value === null || typeof value === 'string' || typeof value === 'boolean') {
+    return JSON.stringify(value);
+  }
+  if (typeof value === 'number' && Number.isFinite(value)) return JSON.stringify(value);
+  if (Array.isArray(value)) {
+    return `[${Array.from(value, unboundedCanonicalArgument).join(',')}]`;
+  }
+  if (typeof value === 'object') {
+    const prototype: unknown = Object.getPrototypeOf(value);
+    if (prototype === Object.prototype || prototype === null) {
+      const members = Object.entries(value)
+        .filter(([, member]) => member !== undefined)
+        .sort(([left], [right]) => (left < right ? -1 : 1))
+        .map(([key, member]) => `${JSON.stringify(key)}:${unboundedCanonicalArgument(member)}`);
+      return `{${members.join(',')}}`;
+    }
+  }
+  throw new TypeError('a broker RPC argument is not plain data');
+}
+
+/**
+ * Mints a v3 broker caller proof for arguments outside the canonical bounds,
+ * bypassing canonicalization limits so tests can exercise verifier rejection.
+ */
+export async function mintUnboundedBrokerCallerProof(
+  key: string,
+  method: BrokerMethod,
+  caller: string,
+  args: readonly unknown[],
+  options: { environment?: string; now?: number } = {}
+): Promise<string> {
+  const encoder = new TextEncoder();
+  const digest = new Uint8Array(
+    await crypto.subtle.digest('SHA-256', encoder.encode(unboundedCanonicalArgument(args)))
+  );
+  const cryptoKey = await crypto.subtle.importKey(
+    'raw',
+    encoder.encode(key),
+    { name: 'HMAC', hash: 'SHA-384' },
+    false,
+    ['sign']
+  );
+  const bucket = Math.floor((options.now ?? Date.now()) / BROKER_CALLER_BUCKET_MS);
+  const environment = options.environment ?? 'production';
+  const message = `v3\nSecretsBroker\n${method}\n${environment}\n${caller}\n${bucket}\n${base64url(digest)}`;
+  const tag = new Uint8Array(await crypto.subtle.sign('HMAC', cryptoKey, encoder.encode(message)));
+  return `v3.${base64url(tag)}`;
 }
 
 function encodeJson(value: unknown): string {

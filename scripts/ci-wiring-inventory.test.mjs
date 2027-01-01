@@ -66,6 +66,7 @@ const EXPECTED_SUITES = [
   'scripts/ci/selected-obligations.test.mjs',
   'scripts/ci/kwf-plan.test.mjs',
   'scripts/ci/kwf-task.test.mjs',
+  'scripts/ci/kwf-task-cache.test.mjs',
   'scripts/ci/run-packed-tests.test.mjs',
   'scripts/ci/check-uts-migrations-needed.test.mjs',
   'scripts/ci/cancel-destroyed-merge-group.test.mjs',
@@ -75,6 +76,7 @@ const EXPECTED_SUITES = [
   'scripts/ci/oxfmt-cache.test.mjs',
   'scripts/ci/trpc-program-probe.test.mjs',
   'scripts/ci/pnpm-seed.test.mjs',
+  'scripts/ci/ttsc-seed.test.mjs',
   'scripts/ci/pnpm-seed-consumer.test.mjs',
   'scripts/ci-wiring-shards.test.mjs',
 ];

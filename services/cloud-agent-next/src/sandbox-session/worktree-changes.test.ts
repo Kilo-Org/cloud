@@ -1,10 +1,14 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   worktreeFileIdentity,
   type WorktreeChangesFile,
   type WorktreeFileRecord,
   type WorktreeRecovery,
 } from '@kilocode/worker-utils/cloud-agent-worktree-changes';
+import {
+  MAX_WORKTREE_FILE_BYTES,
+  worktreeFileRecordJsonByteLength,
+} from '../shared/worktree-changes-wire.js';
 import {
   classifyWorktreeChangesEvent,
   createWorktreeChanges,
@@ -63,6 +67,7 @@ function fixture() {
   let recovery: WorktreeRecovery | undefined;
   let captureFailure: { code: string; message: string; retryable: boolean } | undefined;
   let onCapture: (() => void | Promise<void>) | undefined;
+  let transactionMiddleware: <T>(callback: () => T) => T = callback => callback();
   const waitUntilTasks: Promise<unknown>[] = [];
   const flush = async () => {
     while (waitUntilTasks.length > 0) {
@@ -95,7 +100,7 @@ function fixture() {
         };
         let result: T;
         try {
-          result = callback();
+          result = transactionMiddleware(callback);
         } catch (error) {
           restore();
           throw error;
@@ -158,6 +163,9 @@ function fixture() {
     },
     setOnCapture: (next: (() => void | Promise<void>) | undefined) => {
       onCapture = next;
+    },
+    withTransactionMiddleware: (middleware: (callback: () => unknown) => unknown) => {
+      transactionMiddleware = middleware as <U>(callback: () => U) => U;
     },
     kvReads: () => kvReads,
     kvLists: () => kvLists,
@@ -812,6 +820,130 @@ describe('saved workspace change states', () => {
 
     expect(refreshed.snapshot?.files.map(file => file.revision)).toEqual([2, 1]);
     expect(puts).toContain(key);
+  });
+
+  it('rewrites missing or malformed prior records instead of reusing their revision', async () => {
+    const mutations = [
+      (values: Map<string, unknown>, key: string) => values.delete(key),
+      (values: Map<string, unknown>, key: string) =>
+        values.set(key, { ...(values.get(key) as object), extra: true }),
+      (values: Map<string, unknown>, key: string) =>
+        values.set(key, {
+          ...(values.get(key) as object),
+          diff: { status: 'omitted', reason: 'binary', patch: 'hidden' },
+        }),
+      (values: Map<string, unknown>, key: string) =>
+        values.set(key, {
+          ...(values.get(key) as object),
+          content: { status: 'unavailable', reason: 'binary', text: 'hidden' },
+        }),
+    ];
+    for (const mutate of mutations) {
+      const { manager, values, puts, update } = fixture();
+      update([file(undefined, 'prior.txt')], ['payload']);
+      await manager.refresh();
+      const key = `${WORKTREE_FILE_PREFIX}${worktreeFileIdentity(file(undefined, 'prior.txt'))}`;
+      mutate(values, key);
+
+      puts.length = 0;
+      const refreshed = await manager.refresh();
+
+      expect(refreshed.status).toBe('refreshed');
+      expect(refreshed.snapshot?.files.map(entry => entry.revision)).toEqual([2]);
+      expect(puts).toContain(key);
+    }
+  });
+
+  it('does not reuse a prior record whose serialized revision exceeds the file limit', async () => {
+    const path = 'big.txt';
+    const priorRevision = 999_999_999_999_999;
+    const makeRecord = (revision: number, patch: string): WorktreeFileRecord => ({
+      schemaVersion: 1,
+      revision,
+      path,
+      diff: { status: 'available', patch },
+      content: { status: 'available', source: 'current', text: 'y' },
+    });
+    const template = makeRecord(2, 'x');
+    const padding = MAX_WORKTREE_FILE_BYTES - worktreeFileRecordJsonByteLength(template);
+    const patch = `x${'x'.repeat(padding)}`;
+    const capturedRecord = makeRecord(2, patch);
+    expect(worktreeFileRecordJsonByteLength(capturedRecord)).toBe(MAX_WORKTREE_FILE_BYTES);
+    const values = new Map<string, unknown>();
+    const listed = {
+      ...file(undefined, path),
+      revision: priorRevision,
+    };
+    values.set(WORKTREE_CHANGES_KEY, {
+      schemaVersion: 2,
+      revision: 1,
+      capturedAt: new Date().toISOString(),
+      comparison,
+      files: [listed],
+      truncated: false,
+    });
+    const key = `${WORKTREE_FILE_PREFIX}${path}`;
+    values.set(key, makeRecord(priorRevision, patch));
+    const manager = createWorktreeChanges({
+      storage: {
+        kv: {
+          get: keyValue => values.get(keyValue),
+          put: (keyValue, value) => {
+            values.set(keyValue, value);
+          },
+          delete: keyValue => values.delete(keyValue),
+          list: ({ prefix }) => [...values].filter(([entry]) => entry.startsWith(prefix)),
+        },
+        transactionSync: callback => callback(),
+      },
+      readContext: async () => context,
+      requestCapture: async (_context, { revision }) => ({
+        ok: true,
+        result: {
+          summary: {
+            revision,
+            comparison,
+            files: [file(undefined, path)],
+            truncated: false,
+          },
+          files: [{ ...capturedRecord, revision }],
+        },
+      }),
+      waitUntil: () => undefined,
+    });
+
+    const refreshed = await manager.refresh();
+
+    expect(refreshed.status).toBe('refreshed');
+    expect(refreshed.snapshot?.files[0]?.revision).toBe(2);
+    expect(values.get(key)).toEqual(capturedRecord);
+  });
+
+  it('performs no payload validation byte walks inside the capture transaction', async () => {
+    const { manager, update, withTransactionMiddleware } = fixture();
+    update([file(undefined, 'large.txt')], ['x'.repeat(50_000)]);
+    await manager.refresh();
+    const charCodeAt = vi.spyOn(String.prototype, 'charCodeAt');
+    let insideTransaction = 0;
+    withTransactionMiddleware(callback => {
+      const before = charCodeAt.mock.calls.length;
+      try {
+        return callback();
+      } finally {
+        insideTransaction += charCodeAt.mock.calls.length - before;
+      }
+    });
+    try {
+      charCodeAt.mockClear();
+      expect((await manager.refresh()).status).toBe('refreshed');
+      expect(insideTransaction).toBe(0);
+
+      update([file(undefined, 'large.txt')], ['y'.repeat(50_000)]);
+      expect((await manager.refresh()).status).toBe('refreshed');
+      expect(insideTransaction).toBe(0);
+    } finally {
+      charCodeAt.mockRestore();
+    }
   });
 
   it('reuses the compact state projection for repeated polls without scanning file records', async () => {

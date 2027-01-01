@@ -504,6 +504,46 @@ describe('named organization policy storage', () => {
     ).resolves.toMatchObject({ schema_version: 1, managed: false, revision: 1, policy: {} });
   });
 
+  it('rejects stale expected policy revisions without changing the policy, revision, or audit log', async () => {
+    const access = await createOrganization();
+    const { organizationId } = access;
+    await enableFor(organizationId);
+    const { result: policy, policyRevision: createdRevision } = await createNamedOrganizationPolicy(
+      access,
+      {
+        ...agentPermissions,
+        name: 'Baseline',
+      }
+    );
+    const updated = await updateNamedOrganizationPolicy(access, policy.id, {
+      name: 'Renamed',
+      expectedPolicyRevision: createdRevision,
+    });
+    expect(updated).toMatchObject({
+      result: { id: policy.id, name: 'Renamed' },
+      policyRevision: createdRevision + 1,
+    });
+    const before = await getNamedOrganizationPolicy(access, policy.id);
+    const audit = await namedAudit(organizationId);
+    await expect(
+      updateNamedOrganizationPolicy(access, policy.id, {
+        name: 'Stale rename',
+        expectedPolicyRevision: createdRevision,
+      })
+    ).rejects.toMatchObject({
+      code: 'CONFLICT',
+      message: 'This policy was updated since you opened it. Reload and try again.',
+    });
+    await expect(
+      updateNamedOrganizationPolicy(access, policy.id, {
+        name: 'Invalid revision',
+        expectedPolicyRevision: -1,
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    await expect(getNamedOrganizationPolicy(access, policy.id)).resolves.toEqual(before);
+    expect(await namedAudit(organizationId)).toEqual(audit);
+  });
+
   it('rejects edits to an invalid stored document in the active schema', async () => {
     const access = await createOrganization();
     const { organizationId } = access;

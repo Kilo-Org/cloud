@@ -23,6 +23,7 @@ const projectionSchema = cloudWakeupSchema
 const projectionIdSchema = projectionSchema.pick({ id: true });
 
 type WakeupProjection = z.infer<typeof projectionSchema>;
+type OrgEvaluationSummary = { holdUntil: number; earlyCapture: boolean };
 
 export interface SandboxWakeupPolicyOptions {
   /** Maximum entries kept in the in-memory projection cache. */
@@ -48,19 +49,39 @@ export function createSandboxWakeupPolicy(
   );
   const cacheTtlMs = Math.max(0, options.cacheTtlMs ?? defaultCacheTtlMs);
   const cache = new Map<string, WakeupProjection>();
+  let overflowSummary: Map<string, OrgEvaluationSummary> | null = null;
+  let nextAwakeExpiry = Number.POSITIVE_INFINITY;
+  let nextSleepExpiry = Number.POSITIVE_INFINITY;
   let hydratedAt = 0;
-  let cacheComplete = false;
+  let hydrated = false;
 
-  function accumulate(
+  function isOrgEnabled(memo: Map<string, boolean>, orgId: string) {
+    const cached = memo.get(orgId);
+    if (cached !== undefined) return cached;
+    const enabled = isEnabledForOrg(orgId);
+    memo.set(orgId, enabled);
+    return enabled;
+  }
+
+  function addContribution(
     result: { holdUntil: number; earlyCapture: boolean },
     wakeup: WakeupProjection,
     now: number
   ) {
-    if (!isEnabledForOrg(wakeup.orgId)) return;
     if (wakeup.mode === 'stay-awake' && wakeup.dueAt + CLOUD_WAKEUP_HOLD_MARGIN_MS > now)
       result.holdUntil = Math.max(result.holdUntil, wakeup.dueAt + CLOUD_WAKEUP_HOLD_MARGIN_MS);
     if (wakeup.mode === 'sleep' && wakeup.dueAt - now >= CLOUD_WAKEUP_MIN_SLEEP_MS)
       result.earlyCapture = true;
+  }
+
+  function accumulate(
+    result: { holdUntil: number; earlyCapture: boolean },
+    wakeup: WakeupProjection,
+    now: number,
+    memo: Map<string, boolean>
+  ) {
+    if (!isOrgEnabled(memo, wakeup.orgId)) return;
+    addContribution(result, wakeup, now);
   }
 
   function evaluate(result: { holdUntil: number; earlyCapture: boolean }) {
@@ -72,7 +93,10 @@ export function createSandboxWakeupPolicy(
 
   function hydrate(now: number) {
     cache.clear();
-    cacheComplete = true;
+    overflowSummary = null;
+    nextAwakeExpiry = Number.POSITIVE_INFINITY;
+    nextSleepExpiry = Number.POSITIVE_INFINITY;
+    const memo = new Map<string, boolean>();
     const result = { holdUntil: 0, earlyCapture: false };
     for (const [key, data] of kv.list({ prefix })) {
       const wakeup = projectionSchema.safeParse(data).data;
@@ -80,11 +104,25 @@ export function createSandboxWakeupPolicy(
         kv.delete(key);
         continue;
       }
-      if (cache.size < maxCachedProjections) cache.set(key, wakeup);
-      else cacheComplete = false;
-      accumulate(result, wakeup, now);
+      if (cache.size < maxCachedProjections) {
+        cache.set(key, wakeup);
+      } else {
+        overflowSummary ??= new Map();
+        let summary = overflowSummary.get(wakeup.orgId);
+        if (!summary) {
+          summary = { holdUntil: 0, earlyCapture: false };
+          overflowSummary.set(wakeup.orgId, summary);
+        }
+        addContribution(summary, wakeup, now);
+        if (wakeup.mode === 'stay-awake')
+          nextAwakeExpiry = Math.min(nextAwakeExpiry, wakeup.dueAt + CLOUD_WAKEUP_HOLD_MARGIN_MS);
+        else if (wakeup.dueAt - now >= CLOUD_WAKEUP_MIN_SLEEP_MS)
+          nextSleepExpiry = Math.min(nextSleepExpiry, wakeup.dueAt - CLOUD_WAKEUP_MIN_SLEEP_MS);
+      }
+      accumulate(result, wakeup, now, memo);
     }
     hydratedAt = now;
+    hydrated = true;
     return evaluate(result);
   }
 
@@ -95,9 +133,13 @@ export function createSandboxWakeupPolicy(
       const key = `${prefix}${sessionId}`;
       const projection = projectionSchema.parse({ ...wakeup, orgId });
       kv.put(key, projection);
-      if (!cacheComplete) return;
+      if (!hydrated) return;
+      if (overflowSummary) {
+        hydrated = false;
+        return;
+      }
       if (cache.has(key) || cache.size < maxCachedProjections) cache.set(key, projection);
-      else cacheComplete = false;
+      else hydrated = false;
     },
     end(sessionId: string, id: string) {
       const key = `${prefix}${sessionId}`;
@@ -108,9 +150,12 @@ export function createSandboxWakeupPolicy(
       kv.put(`${settledPrefix}${id}`, now);
       if (projectionIdSchema.safeParse(kv.get(key)).data?.id === id) kv.delete(key);
       if (cache.get(key)?.id === id) cache.delete(key);
+      if (overflowSummary) hydrated = false;
     },
     read(now: number) {
-      if (!cacheComplete || now - hydratedAt >= cacheTtlMs) return hydrate(now);
+      if (!hydrated || now - hydratedAt >= cacheTtlMs) return hydrate(now);
+      if (now >= nextAwakeExpiry || now > nextSleepExpiry) return hydrate(now);
+      const memo = new Map<string, boolean>();
       const result = { holdUntil: 0, earlyCapture: false };
       for (const [key, wakeup] of cache) {
         if (isExpired(wakeup, now)) {
@@ -118,13 +163,23 @@ export function createSandboxWakeupPolicy(
           kv.delete(key);
           continue;
         }
-        accumulate(result, wakeup, now);
+        accumulate(result, wakeup, now, memo);
+      }
+      if (overflowSummary) {
+        for (const [orgId, summary] of overflowSummary) {
+          if (!isOrgEnabled(memo, orgId)) continue;
+          result.holdUntil = Math.max(result.holdUntil, summary.holdUntil);
+          result.earlyCapture ||= summary.earlyCapture;
+        }
       }
       return evaluate(result);
     },
     invalidate() {
       cache.clear();
-      cacheComplete = false;
+      overflowSummary = null;
+      nextAwakeExpiry = Number.POSITIVE_INFINITY;
+      nextSleepExpiry = Number.POSITIVE_INFINITY;
+      hydrated = false;
       hydratedAt = 0;
     },
   };

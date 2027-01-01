@@ -70,24 +70,31 @@ function isProtectedBranchName(name: string): boolean {
   return name === 'main' || name === 'master';
 }
 
-type BranchStatus = { dirty: boolean; upstream: string | undefined };
+type BranchStatus = { branch: string; dirty: boolean; upstream: string | undefined };
 
 /**
- * Reads the worktree state and branch tracking target from a single
- * `git status --porcelain=v2 --branch` invocation.
+ * Reads the checked-out branch, worktree state, and tracking target from a
+ * single `git status --porcelain=v2 --branch` invocation. A missing header or
+ * `(detached)` represents detached HEAD; callers must treat a missing header
+ * as ambiguous when the status output was truncated, since the tail-only
+ * bounded output drops leading headers.
  */
 function parseBranchStatus(stdout: string): BranchStatus {
+  let branch = '';
   let upstream: string | undefined;
   let dirty = false;
   for (const line of stdout.split('\n')) {
-    if (line.startsWith('# branch.upstream ')) {
+    if (line.startsWith('# branch.head ')) {
+      const value = line.slice('# branch.head '.length).trim();
+      if (value !== '' && value !== '(detached)') branch = value;
+    } else if (line.startsWith('# branch.upstream ')) {
       const value = line.slice('# branch.upstream '.length).trim();
       if (value !== '') upstream = value;
     } else if (line !== '' && !line.startsWith('# ')) {
       dirty = true;
     }
   }
-  return { dirty, upstream };
+  return { branch, dirty, upstream };
 }
 
 function allowsProtectedBranch(
@@ -561,8 +568,32 @@ export async function runAutoCommit(opts: AutoCommitOptions): Promise<AutoCommit
       signal?.removeEventListener('abort', onAbort);
     }
     signal?.throwIfAborted();
-    // Check current branch (agent may have switched branches during execution)
-    const branch = await readCurrentBranch();
+    // Read branch, worktree state, and tracking target in a single call: a
+    // clean worktree needs no separate branch lookup and skips after one Git
+    // subprocess.
+    const status = await runAutoGit(['status', '--porcelain=v2', '--branch'], GIT_LOCAL_TIMEOUT_MS);
+    if (status.terminationReason === 'abort') {
+      const msg = 'git status aborted';
+      logToFile(`auto-commit: ${msg} (exit 124)`);
+      emitCompleted(onEvent, { success: false, message: msg }, messageId);
+      return { success: false, error: msg };
+    }
+    if (status.exitCode === 124) {
+      const msg = 'git status timed out';
+      logToFile(`auto-commit: ${msg} (exit 124)`);
+      emitCompleted(onEvent, { success: false, message: msg }, messageId);
+      return { success: false, error: msg };
+    }
+    logToFile(`auto-commit: git status exitCode=${status.exitCode}`);
+    const branchStatus = parseBranchStatus(status.stdout);
+    let branch = branchStatus.branch;
+    if (!branch && status.stdoutTruncated === true) {
+      // Large dirty worktrees exceed the output cap and keep only the status
+      // tail, dropping the leading `# branch.head` header. Fall back to a
+      // separate branch lookup instead of misclassifying the worktree as
+      // detached HEAD.
+      branch = await readCurrentBranch();
+    }
     logToFile(`auto-commit: branch=${branch || '(detached HEAD)'}`);
     if (!branch) {
       logToFile('auto-commit: skipping - detached HEAD state');
@@ -613,23 +644,6 @@ export async function runAutoCommit(opts: AutoCommitOptions): Promise<AutoCommit
       );
     }
 
-    // Check for uncommitted changes and the upstream target in one call: a
-    // clean worktree skips without any additional Git subprocess.
-    const status = await runAutoGit(['status', '--porcelain=v2', '--branch'], GIT_LOCAL_TIMEOUT_MS);
-    if (status.terminationReason === 'abort') {
-      const msg = 'git status aborted';
-      logToFile(`auto-commit: ${msg} (exit 124)`);
-      emitCompleted(onEvent, { success: false, message: msg }, messageId);
-      return { success: false, error: msg };
-    }
-    if (status.exitCode === 124) {
-      const msg = 'git status timed out';
-      logToFile(`auto-commit: ${msg} (exit 124)`);
-      emitCompleted(onEvent, { success: false, message: msg }, messageId);
-      return { success: false, error: msg };
-    }
-    logToFile(`auto-commit: git status exitCode=${status.exitCode}`);
-    const branchStatus = parseBranchStatus(status.stdout);
     if (!branchStatus.dirty) {
       logToFile('auto-commit: skipping - no uncommitted changes');
       emitCompleted(

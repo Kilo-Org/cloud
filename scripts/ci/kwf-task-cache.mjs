@@ -2,34 +2,66 @@ import { createHash } from 'node:crypto';
 
 import { EXTRA_CLOSURES, MAX_MEMBERS_PER_BIN, SPECIAL_SUITES } from './pack-selected-tests.mjs';
 import { isSensitivePath } from './sensitive-paths.mjs';
+import { readLocalCommitTreeSha } from './verify-main-tree-reuse.mjs';
 
 export const TASK_CACHE_KEY_RE = /^t1:[0-9a-f]{64}$/;
 
-const TREE_SHA_RE = /^[0-9a-f]{40}$/;
+const SHA_RE = /^[0-9a-f]{40}$/;
+const ZERO_SHA = '0'.repeat(40);
 const TASK_KEY_RE = /^[a-zA-Z0-9._:/-]{1,256}$/;
 const PACKAGE_NAME_RE = /^(?:@[a-z0-9._-]+\/)?[a-zA-Z0-9._-]+$/;
+const ALLOWED_EVENTS = new Set(['merge_group', 'push']);
 const ALLOWED_PROFILES = new Set(['fast', 'normal']);
+const ALLOWED_ORIGINAL_LANES = new Set(['fast', 'normal']);
 const ALLOWED_KINDS = new Set([
-  'format-check',
-  'repo-guards',
   'typecheck-group',
   'lint-group',
+  'format-check',
+  'repo-guards',
+  'dependency-cycle-check',
   'mobile-typecheck',
   'mobile-lint',
-  'workspace-packed-bin',
-  'web-test-shard',
+  'mobile-i18n-catalogs',
   'mobile-test-shard',
+  'workspace-packed-bin',
+  'test-scripts-shard',
 ]);
 const SUITE_BY_KIND = new Map([
-  ['format-check', 'ci'],
-  ['repo-guards', 'ci'],
   ['typecheck-group', 'ci'],
   ['lint-group', 'ci'],
+  ['format-check', 'ci'],
+  ['repo-guards', 'ci'],
+  ['dependency-cycle-check', 'ci'],
+  ['test-scripts-shard', 'ci'],
   ['workspace-packed-bin', 'ci'],
-  ['web-test-shard', 'ci'],
   ['mobile-typecheck', 'kilo-app-ci'],
   ['mobile-lint', 'kilo-app-ci'],
+  ['mobile-i18n-catalogs', 'kilo-app-ci'],
   ['mobile-test-shard', 'kilo-app-ci'],
+]);
+// typecheck-all.sh branches its trpc extension leg on GITHUB_EVENT_NAME, so
+// merge_group and main push can differ for the same tree; that group stays out.
+const ALLOWED_TYPECHECK_GROUPS = new Set([
+  'web',
+  'storybook',
+  'packages-1',
+  'packages-2',
+  'packages-3',
+  'packages-4',
+]);
+const ALLOWED_LINT_GROUPS = new Set([
+  'trpc',
+  'web-1',
+  'web-2',
+  'packages',
+  'services-1',
+  'services-2',
+]);
+const MEMBER_KEYS = new Set(['name', 'dir', 'suite', 'heartbeatResponsible', 'lane']);
+const FORBIDDEN_WORKSPACE_PACKAGE_FRAGMENTS = Object.freeze([
+  'kilo-extension',
+  'cloudflare-uts',
+  'cloudflare-session-ingest',
 ]);
 const FORBIDDEN_WORKSPACE_MEMBERS = new Set([
   'auto-routing-benchmark',
@@ -62,6 +94,7 @@ const FORBIDDEN_WORKSPACE_MEMBERS = new Set([
 const FORBIDDEN_WORKSPACE_DIRS = new Set([
   'apps/ai-gateway',
   'apps/ai-gateway-secure-proxy',
+  'apps/extension',
   'packages/ai-gateway-secure-proxy-contracts',
   'packages/encryption',
   'packages/github-egress-client',
@@ -80,28 +113,13 @@ const FORBIDDEN_WORKSPACE_DIRS = new Set([
   'services/scim-sync',
   'services/security-auto-analysis',
   'services/security-sync',
+  'services/session-ingest',
   'services/sts',
   'services/uts',
   'services/uts-feed',
 ]);
-// typecheck-all.sh branches its trpc extension leg on GITHUB_EVENT_NAME, so
-// merge_group and main push can differ for the same tree; that group stays out.
-const ALLOWED_TYPECHECK_GROUPS = new Set([
-  'web',
-  'storybook',
-  'packages-1',
-  'packages-2',
-  'packages-3',
-  'packages-4',
-]);
-const ALLOWED_LINT_GROUPS = new Set([
-  'trpc',
-  'web-1',
-  'web-2',
-  'packages',
-  'services-1',
-  'services-2',
-]);
+// Member packages that need a database, container, network, or external
+// service during their test run stay out of the exact-tree cache.
 const FORBIDDEN_SCOPE_TOKENS = new Set([
   'security',
   'e2e',
@@ -116,6 +134,11 @@ const FORBIDDEN_SCOPE_TOKENS = new Set([
   'migrations',
   'sql',
   'sqlite',
+  'docker',
+  'network',
+  'networks',
+  'networking',
+  'redis',
 ]);
 const FORBIDDEN_TREE_PREFIXES = Object.freeze([
   '.github',
@@ -146,19 +169,13 @@ const FORBIDDEN_TREE_PREFIXES = Object.freeze([
   'services/uts',
   'services/uts-feed',
 ]);
-const MEMBER_KEYS = new Set(['name', 'dir', 'suite', 'heartbeatResponsible', 'lane']);
-// Blacksmith selective execution changes which tests a task runs based on
-// BLACKSMITH_TEST_SELECTION. kwf-task.mjs pins it to '0' for these kinds, so
-// the key binds that fixed disabled mode and fails closed for any other mode.
-const FIXED_TEST_SELECTION_KINDS = new Set([
-  'web-test-shard',
-  'mobile-test-shard',
-  'workspace-packed-bin',
-]);
-const FIXED_TEST_SELECTION_MODE = 'disabled';
 
 function isRecord(value) {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isSha(value) {
+  return typeof value === 'string' && SHA_RE.test(value) && value !== ZERO_SHA;
 }
 
 function isPositiveInt(value) {
@@ -193,19 +210,31 @@ function touchesPrefix(file, prefix) {
   return file === prefix || file.startsWith(`${prefix}/`);
 }
 
-function isForbiddenTreePath(file) {
+function isForbiddenChangePath(file) {
   if (isSensitivePath(file)) return true;
-  return FORBIDDEN_TREE_PREFIXES.some(prefix => touchesPrefix(file, prefix));
+  const lower = file.toLowerCase();
+  return FORBIDDEN_TREE_PREFIXES.some(prefix => touchesPrefix(lower, prefix));
 }
 
 function isForbiddenWorkspaceMember(member) {
-  if (member.suite !== undefined || member.heartbeatResponsible !== undefined) return true;
+  if (member.suite !== undefined) return true;
+  if (member.heartbeatResponsible !== undefined && member.heartbeatResponsible !== false) {
+    return true;
+  }
   if (FORBIDDEN_WORKSPACE_MEMBERS.has(member.name)) return true;
   if (FORBIDDEN_WORKSPACE_DIRS.has(member.dir)) return true;
   if (Object.hasOwn(EXTRA_CLOSURES, member.name)) return true;
   if (Object.hasOwn(SPECIAL_SUITES, member.name)) return true;
-  const lower = `${member.name} ${member.dir}`.toLowerCase();
-  if (lower.includes('end-to-end') || lower.includes('end_to_end')) return true;
+  const lowerName = member.name.toLowerCase();
+  const lowerDir = member.dir.toLowerCase();
+  if (
+    FORBIDDEN_WORKSPACE_PACKAGE_FRAGMENTS.some(
+      fragment => lowerName.includes(fragment) || lowerDir.includes(fragment)
+    )
+  ) {
+    return true;
+  }
+  if (lowerName.includes('end-to-end') || lowerName.includes('end_to_end')) return true;
   const tokens = [...pathTokens(member.name), ...pathTokens(member.dir)];
   if (tokens.some(token => FORBIDDEN_SCOPE_TOKENS.has(token))) return true;
   const directory = member.dir.endsWith('/') ? member.dir : `${member.dir}/`;
@@ -228,12 +257,39 @@ function isAllowedWorkspaceMember(member) {
   return !isForbiddenWorkspaceMember(member);
 }
 
+function isOptionalProbeBase(value) {
+  return value === undefined || isSha(value);
+}
+
+function isAllowedWorkspacePackedInput(input) {
+  if (!onlyKeys(input, ['kind', 'bin', 'members'])) return false;
+  if (input.bin !== null && !isPositiveInt(input.bin)) return false;
+  if (
+    !Array.isArray(input.members) ||
+    input.members.length === 0 ||
+    input.members.length > MAX_MEMBERS_PER_BIN
+  ) {
+    return false;
+  }
+  if (input.bin === null && input.members.length !== 1) return false;
+  return input.members.every(isAllowedWorkspaceMember);
+}
+
 function isAllowedKindInput(kind, input) {
   switch (kind) {
     case 'format-check':
     case 'repo-guards':
-    case 'mobile-lint':
+    case 'dependency-cycle-check':
+    case 'mobile-i18n-catalogs':
       return onlyKeys(input, ['kind']);
+    case 'mobile-lint':
+      return onlyKeys(input, ['kind', 'probeBase']) && isOptionalProbeBase(input.probeBase);
+    case 'mobile-typecheck':
+      return (
+        onlyKeys(input, ['kind', 'trpcOnly', 'probeBase']) &&
+        (input.trpcOnly === undefined || typeof input.trpcOnly === 'boolean') &&
+        isOptionalProbeBase(input.probeBase)
+      );
     case 'typecheck-group':
       return (
         onlyKeys(input, ['kind', 'group', 'affected']) &&
@@ -248,46 +304,16 @@ function isAllowedKindInput(kind, input) {
         ALLOWED_LINT_GROUPS.has(input.group) &&
         isRecord(input.affected)
       );
-    case 'mobile-typecheck':
-      return (
-        onlyKeys(input, ['kind', 'trpcOnly']) &&
-        (input.trpcOnly === undefined || typeof input.trpcOnly === 'boolean')
-      );
     case 'mobile-test-shard':
+    case 'test-scripts-shard':
       return (
         onlyKeys(input, ['kind', 'shard', 'total']) &&
         isPositiveInt(input.shard) &&
         isPositiveInt(input.total) &&
         input.shard <= input.total
       );
-    case 'web-test-shard':
-      if (!onlyKeys(input, ['kind', 'mode', 'shard', 'shardTotal', 'files'])) return false;
-      if (input.mode !== 'full' && input.mode !== 'related') return false;
-      if (
-        !isPositiveInt(input.shard) ||
-        !isPositiveInt(input.shardTotal) ||
-        input.shard > input.shardTotal
-      ) {
-        return false;
-      }
-      if (input.mode === 'full') return input.files === undefined;
-      return (
-        Array.isArray(input.files) &&
-        input.files.length > 0 &&
-        input.files.every(file => isWellFormedRelativePath(file) && !isForbiddenTreePath(file))
-      );
     case 'workspace-packed-bin':
-      if (!onlyKeys(input, ['kind', 'bin', 'members'])) return false;
-      if (input.bin !== null && !isPositiveInt(input.bin)) return false;
-      if (
-        !Array.isArray(input.members) ||
-        input.members.length === 0 ||
-        input.members.length > MAX_MEMBERS_PER_BIN
-      ) {
-        return false;
-      }
-      if (input.bin === null && input.members.length !== 1) return false;
-      return input.members.every(isAllowedWorkspaceMember);
+      return isAllowedWorkspacePackedInput(input);
     default:
       return false;
   }
@@ -330,79 +356,104 @@ function canonicalJson(value) {
   throw new TypeError(`unsupported value type ${typeof value}`);
 }
 
-export function computeTaskCacheKey(args = {}) {
-  if (!isRecord(args)) return null;
+function taskTreeHintKey({ treeSha, policySha, task }) {
+  const payload = canonicalJson([
+    'kwf-tree-hint-v1',
+    treeSha,
+    policySha,
+    process.platform,
+    process.arch,
+    process.versions.node,
+    task.key,
+    task.suite,
+    task.profile,
+    task.input,
+  ]);
+  return `t1:${createHash('sha256').update(payload).digest('hex')}`;
+}
+
+function isEligibleTask({ task, requiredKeys, originalLanes }) {
+  if (!isRecord(task)) return false;
+  if (typeof task.key !== 'string' || !TASK_KEY_RE.test(task.key)) return false;
+  if (typeof task.suite !== 'string' || task.suite === '') return false;
+  if (!ALLOWED_PROFILES.has(task.profile)) return false;
+  if (!Array.isArray(task.requires) || task.requires.length > 0) return false;
+  if (requiredKeys.has(task.key)) return false;
+  if (!Array.isArray(task.obligations) || task.obligations.length === 0) return false;
+  if (task.obligations.some(obligation => typeof obligation !== 'string' || obligation === '')) {
+    return false;
+  }
+  if (new Set(task.obligations).size !== task.obligations.length) return false;
+  for (const [index, obligation] of task.obligations.entries()) {
+    const lane = originalLaneFor(originalLanes, obligation, index);
+    if (!ALLOWED_ORIGINAL_LANES.has(lane)) return false;
+  }
+  if (!isRecord(task.input) || typeof task.input.kind !== 'string') return false;
+  const kind = task.input.kind;
+  if (!ALLOWED_KINDS.has(kind)) return false;
+  if (SUITE_BY_KIND.get(kind) !== task.suite) return false;
+  return isAllowedKindInput(kind, task.input);
+}
+
+/**
+ * Attach exact-tree cache eligibility hints (`cacheKey: "t1:<64 hex>"`) to
+ * eligible, independent Native CI tasks. Runs that are not merge_group/push,
+ * lack a local tree for testedSha, have a missing/invalid baseSha, changed a
+ * sensitive/policy path, or ran full CI stay untouched: ineligible tasks never
+ * receive a `cacheKey` property.
+ */
+export function attachTreeCacheHints(input = {}) {
+  if (!isRecord(input)) return [];
   const {
-    task,
-    originalLanes,
+    tasks,
+    event,
+    testedSha,
+    baseSha,
+    policySha,
+    repoDir,
     changedFiles,
     forceFull,
     policyChanged,
-    testedTreeSha,
-    nodeVersion,
-    pnpmVersion,
-    hasDependents,
-    platform = process.platform,
-    arch = process.arch,
-    testSelection = FIXED_TEST_SELECTION_MODE,
-  } = args;
-  if (forceFull === true || policyChanged === true) return null;
-  if (forceFull !== undefined && typeof forceFull !== 'boolean') return null;
-  if (policyChanged !== undefined && typeof policyChanged !== 'boolean') return null;
-  if (hasDependents !== undefined && typeof hasDependents !== 'boolean') return null;
-  if (hasDependents === true) return null;
-  if (typeof testedTreeSha !== 'string' || !TREE_SHA_RE.test(testedTreeSha)) return null;
-  if (typeof nodeVersion !== 'string' || nodeVersion.trim() === '') return null;
-  if (typeof pnpmVersion !== 'string' || pnpmVersion.trim() === '') return null;
-  if (typeof platform !== 'string' || platform.trim() === '') return null;
-  if (typeof arch !== 'string' || arch.trim() === '') return null;
-  if (!Array.isArray(changedFiles) || changedFiles.length === 0) return null;
+    originalObligationLanes,
+  } = input;
+  if (!Array.isArray(tasks)) return tasks;
+  if (!ALLOWED_EVENTS.has(event)) return tasks;
+  if (forceFull !== undefined && forceFull !== false) return tasks;
+  if (policyChanged !== undefined && policyChanged !== false) return tasks;
+  if (!isSha(testedSha) || !isSha(policySha) || !isSha(baseSha)) return tasks;
+  if (typeof repoDir !== 'string' || repoDir === '') return tasks;
+  if (!Array.isArray(changedFiles) || changedFiles.length === 0) return tasks;
   for (const file of changedFiles) {
-    if (!isWellFormedRelativePath(file) || isForbiddenTreePath(file)) return null;
+    if (!isWellFormedRelativePath(file) || isForbiddenChangePath(file)) return tasks;
   }
-  if (!isRecord(task)) return null;
-  if (typeof task.key !== 'string' || !TASK_KEY_RE.test(task.key)) return null;
-  if (typeof task.suite !== 'string' || task.suite === '') return null;
-  if (!ALLOWED_PROFILES.has(task.profile)) return null;
-  if (!Array.isArray(task.requires) || task.requires.length > 0) return null;
-  if (!Array.isArray(task.obligations) || task.obligations.length === 0) return null;
-  if (task.obligations.some(obligation => typeof obligation !== 'string' || obligation === '')) {
-    return null;
+  const originalLanes = originalObligationLanes;
+  if (
+    !(originalLanes instanceof Map) &&
+    !isRecord(originalLanes) &&
+    !Array.isArray(originalLanes)
+  ) {
+    return tasks;
   }
-  if (new Set(task.obligations).size !== task.obligations.length) return null;
-  for (const [index, obligation] of task.obligations.entries()) {
-    const lane = originalLaneFor(originalLanes, obligation, index);
-    if (lane !== 'fast' && lane !== 'normal') return null;
+  const treeSha = readLocalCommitTreeSha(testedSha, repoDir);
+  if (!isSha(treeSha)) return tasks;
+  if (!isSha(readLocalCommitTreeSha(baseSha, repoDir))) return tasks;
+
+  const requiredKeys = new Set();
+  for (const task of tasks) {
+    if (!isRecord(task) || !Array.isArray(task.requires)) return tasks;
+    if (task.requires.some(requirement => typeof requirement !== 'string')) return tasks;
+    for (const requirement of task.requires) requiredKeys.add(requirement);
   }
-  if (!isRecord(task.input) || typeof task.input.kind !== 'string') return null;
-  const kind = task.input.kind;
-  if (!ALLOWED_KINDS.has(kind)) return null;
-  if (SUITE_BY_KIND.get(kind) !== task.suite) return null;
-  if (!isAllowedKindInput(kind, task.input)) return null;
-  if (FIXED_TEST_SELECTION_KINDS.has(kind) && testSelection !== FIXED_TEST_SELECTION_MODE) {
-    return null;
+
+  for (const task of tasks) {
+    if (!isEligibleTask({ task, requiredKeys, originalLanes })) continue;
+    let cacheKey;
+    try {
+      cacheKey = taskTreeHintKey({ treeSha, policySha, task });
+    } catch {
+      continue;
+    }
+    if (TASK_CACHE_KEY_RE.test(cacheKey)) task.cacheKey = cacheKey;
   }
-  // changedFiles is validated above only to reject sensitive/forbidden paths;
-  // it is intentionally omitted from the payload because every item of work
-  // that can change a task's result is encoded in task.input.
-  let payload;
-  try {
-    payload = canonicalJson([
-      'kwf-cloud-tree-v1',
-      testedTreeSha,
-      nodeVersion,
-      pnpmVersion,
-      platform,
-      arch,
-      task.suite,
-      task.key,
-      task.profile,
-      task.obligations,
-      task.input,
-      FIXED_TEST_SELECTION_KINDS.has(kind) ? FIXED_TEST_SELECTION_MODE : 'none',
-    ]);
-  } catch {
-    return null;
-  }
-  return `t1:${createHash('sha256').update(payload).digest('hex')}`;
+  return tasks;
 }

@@ -1,9 +1,8 @@
-import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import pg from 'pg';
 import { describe, expect, it } from 'vitest';
+import { ensureNonSuperPostgres, runPsqlFile, withClient } from './postgres-test-harness';
 import { repoRoot, serviceRoot } from './repo';
 
 /**
@@ -115,53 +114,12 @@ function runSetupSql(
   password = PROXY_PASSWORD
 ): string {
   const sqlFile = join(serviceRoot, 'sql/setup-internal-read-proxy.sql');
-  return execFileSync(
-    'psql',
-    ['-X', '-v', 'ON_ERROR_STOP=1', '-v', 'owner_role=kilocode_app', '-f', sqlFile],
-    {
-      encoding: 'utf8',
-      env: {
-        ...process.env,
-        PGHOST: conn.host,
-        PGPORT: String(conn.port),
-        PGDATABASE: conn.database,
-        PGUSER: conn.user,
-        PGPASSWORD: conn.password,
-        KILO_INTERNAL_READ_PROXY_PASSWORD: password,
-      },
-    }
+  return runPsqlFile(
+    conn,
+    sqlFile,
+    { owner_role: 'kilocode_app' },
+    { KILO_INTERNAL_READ_PROXY_PASSWORD: password }
   );
-}
-
-async function withClient<T>(dbUrl: string, fn: (client: pg.Client) => Promise<T>): Promise<T> {
-  const client = new pg.Client({ connectionString: dbUrl });
-  await client.connect();
-  try {
-    return await fn(client);
-  } finally {
-    await client.end().catch(() => undefined);
-  }
-}
-
-async function ensureNonSuperPostgres(superHref: string): Promise<void> {
-  await withClient(superHref, async superAdmin => {
-    const { rows } = await superAdmin.query<{ superuser: boolean; exists: boolean }>(`
-      SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'postgres') AS exists,
-             COALESCE((SELECT rolsuper FROM pg_roles WHERE rolname = 'postgres'), false) AS superuser
-    `);
-    if (rows[0]?.superuser) {
-      throw new Error('Bootstrap URL must use a separate superuser so `postgres` is non-superuser');
-    }
-    if (!rows[0]?.exists) {
-      await superAdmin.query(
-        `CREATE ROLE postgres LOGIN NOSUPERUSER CREATEDB CREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD '${NONSUPER_POSTGRES_PASSWORD}'`
-      );
-    } else {
-      await superAdmin.query(
-        `ALTER ROLE postgres LOGIN NOSUPERUSER CREATEDB CREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD '${NONSUPER_POSTGRES_PASSWORD}'`
-      );
-    }
-  });
 }
 
 describe('setup-internal-read-proxy.sql schema-sync guard', () => {
@@ -408,7 +366,7 @@ function suiteFor(label: string, superUrl: string | undefined) {
         return u.href;
       };
 
-      await ensureNonSuperPostgres(superUrl);
+      await ensureNonSuperPostgres(superUrl, NONSUPER_POSTGRES_PASSWORD);
       let serverVersionNum = 150000;
       await withClient(superUrl, async superAdmin => {
         const ver = await superAdmin.query<{ v: string }>(

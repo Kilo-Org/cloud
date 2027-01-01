@@ -166,8 +166,11 @@ Both routers expose the same procedures, with organization procedures taking an
 | `saveConfig` | Mutation | Save security agent configuration |
 | `setEnabled` | Mutation | Enable/disable security reviews |
 | `getRepositories` | Query | List repositories available for syncing |
+| `getRepositoryCount` | Query | Count repositories available for syncing (`{ count, hasRepositories }`) |
 | `listFindings` | Query | List findings with filters |
+| `getAnalysisCapacity` | Query | Get analysis concurrency usage, limit, and active finding IDs; excluded from MCP (`mcpExcluded: true`) |
 | `getFinding` | Query | Get single finding by ID |
+| `getFindingStatuses` | Query | Get status, analysis status, and remediation status for finding IDs |
 | `getStats` | Query | Get summary statistics |
 | `getDashboardStats` | Query | Get dashboard statistics |
 | `getLastSyncTime` | Query | Get the last sync time |

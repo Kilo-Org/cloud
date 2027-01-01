@@ -82,9 +82,6 @@ export async function POST(request: NextRequest): Promise<NextResponse<unknown>>
 
   // validate org id
   const organizationId = searchParams.get('organization-id');
-  if (organizationId && typeof organizationId !== 'string') {
-    return NextResponse.json({ error: 'Invalid org id' }, { status: 400 });
-  }
 
   let accountCreatedAt: Date | string = currentUser.created_at;
   let accountUsedMicrodollars = currentUser.microdollars_used;
@@ -145,7 +142,7 @@ export async function POST(request: NextRequest): Promise<NextResponse<unknown>>
   const url = await getStripeTopUpCheckoutUrl(
     currentUser.id,
     stripeCustomerId,
-    validationResult.amount as number,
+    validationResult.amount,
     origin,
     organizationId,
     cancelPath,

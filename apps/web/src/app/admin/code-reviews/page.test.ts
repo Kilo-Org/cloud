@@ -40,29 +40,9 @@ const mockQueueHealthHook = jest.fn((_params: unknown) => ({
   refetch: mockQueueHealthRefetch,
 }));
 
-const mockIndividualRefetch = jest.fn<() => Promise<void>>(() => Promise.resolve());
-const mockIndividualHook = jest.fn((_params: unknown) => ({
-  data: undefined,
-  isLoading: false,
-  isFetching: false,
-  error: null,
-  refetch: mockIndividualRefetch,
-}));
-
-const mockIndividualHooks = {
-  useCodeReviewQueueHealthStats: jest.fn((params: unknown) => mockQueueHealthHook(params)),
-  useCodeReviewOverviewStats: jest.fn((params: unknown) => mockIndividualHook(params)),
-  useCodeReviewDailyStats: jest.fn((params: unknown) => mockIndividualHook(params)),
-  useCodeReviewPerformanceStats: jest.fn((params: unknown) => mockIndividualHook(params)),
-  useCodeReviewWaitTimeStats: jest.fn((params: unknown) => mockIndividualHook(params)),
-  useCodeReviewCancellationAnalysis: jest.fn((params: unknown) => mockIndividualHook(params)),
-  useCodeReviewErrorAnalysis: jest.fn((params: unknown) => mockIndividualHook(params)),
-  useCodeReviewUserSegmentation: jest.fn((params: unknown) => mockIndividualHook(params)),
-};
-
 jest.mock('@/app/admin/api/code-reviews/hooks', () => ({
   useCodeReviewDashboardStats: (params: unknown) => mockDashboardHook(params),
-  ...mockIndividualHooks,
+  useCodeReviewQueueHealthStats: (params: unknown) => mockQueueHealthHook(params),
 }));
 
 const mockGetExportData = jest.fn<(input: unknown) => Promise<unknown[]>>(() =>
@@ -282,16 +262,6 @@ describe('CodeReviewsPage dashboard query', () => {
     return match;
   }
 
-  function expectOnlyQueueHealthAndDashboardHooksUsed() {
-    expect(mockDashboardHook).toHaveBeenCalled();
-    expect(mockQueueHealthHook).toHaveBeenCalled();
-    for (const [name, hook] of Object.entries(mockIndividualHooks)) {
-      if (name === 'useCodeReviewQueueHealthStats') continue;
-      expect(hook).not.toHaveBeenCalled();
-    }
-    expect(mockIndividualHook).not.toHaveBeenCalled();
-  }
-
   it('keeps queue health scoped while consolidating historical dashboard queries', () => {
     render();
     expect(mockDashboardHook).toHaveBeenCalledTimes(1);
@@ -305,7 +275,6 @@ describe('CodeReviewsPage dashboard query', () => {
       organizationId: undefined,
       ownershipType: 'all',
     });
-    expectOnlyQueueHealthAndDashboardHooksUsed();
 
     act(() => buttonContaining('Personal only').click());
     expect(mockDashboardHook.mock.calls.at(-1)?.[0]).toMatchObject({
@@ -317,7 +286,6 @@ describe('CodeReviewsPage dashboard query', () => {
       organizationId: undefined,
       ownershipType: 'personal',
     });
-    expectOnlyQueueHealthAndDashboardHooksUsed();
 
     const intervalRadio = container.querySelector<HTMLInputElement>('input[value="interval"]');
     if (!intervalRadio) throw new Error('Interval range radio missing');
@@ -336,15 +304,12 @@ describe('CodeReviewsPage dashboard query', () => {
       organizationId: undefined,
       ownershipType: 'personal',
     });
-    expectOnlyQueueHealthAndDashboardHooksUsed();
 
     mockDashboardRefetch.mockClear();
     mockQueueHealthRefetch.mockClear();
     act(() => buttonContaining('Refresh').click());
     expect(mockDashboardRefetch).toHaveBeenCalledTimes(1);
     expect(mockQueueHealthRefetch).toHaveBeenCalledTimes(1);
-    expect(mockIndividualRefetch).not.toHaveBeenCalled();
-    expectOnlyQueueHealthAndDashboardHooksUsed();
   });
 
   it('refreshes queue health without refetching the superseded preset interval', () => {

@@ -749,6 +749,72 @@ describe('HistoricalUserIdsForm', () => {
     expect(lru.get('user-0', 1002)).toBeUndefined();
   });
 
+  it('clears results and cancels pending previews on a peer-tab sign-out notice', async () => {
+    mockPreview.mockResolvedValueOnce([{ userId: 'visible-user', status: 'eligible' }]);
+    editText('visible-user');
+    await advanceTime(401);
+    expect(resultText()).toContain('visible-user');
+    expect(button('Confirm ID-only cleanup').disabled).toBe(false);
+
+    await act(async () => {
+      const event = new Event('storage');
+      Object.assign(event, { key: 'unrelated-key', newValue: 'value', storageArea: null });
+      window.dispatchEvent(event);
+      const sessionEvent = new Event('storage');
+      Object.assign(sessionEvent, {
+        key: 'nextauth.message',
+        newValue: JSON.stringify({ event: 'session', data: { trigger: 'signout' }, timestamp: 1 }),
+        storageArea: {},
+      });
+      window.dispatchEvent(sessionEvent);
+    });
+    expect(resultText()).toContain('visible-user');
+    expect(button('Confirm ID-only cleanup').disabled).toBe(false);
+
+    editText('pending-user');
+    await act(async () => {
+      const event = new Event('storage');
+      Object.assign(event, {
+        key: 'nextauth.message',
+        newValue: JSON.stringify({ event: 'session', data: { trigger: 'signout' }, timestamp: 1 }),
+        storageArea: null,
+      });
+      window.dispatchEvent(event);
+    });
+    expect(dom.container.innerHTML).toBe('');
+    await advanceTime(1000);
+    expect(mockPreview).toHaveBeenCalledTimes(1);
+  });
+
+  it('releases the submitting state when a peer-tab sign-out arrives during submit', async () => {
+    const submission = Promise.withResolvers<HistoricalResults>();
+    mockPreview.mockResolvedValueOnce([{ userId: 'eligible-user', status: 'eligible' }]);
+    mockSubmit.mockReturnValueOnce(submission.promise);
+    editText('eligible-user');
+    await advanceTime(401);
+
+    await settle(() => button('Confirm ID-only cleanup').click());
+    expect(onSubmittingChange.mock.calls).toEqual([[true]]);
+
+    await act(async () => {
+      const event = new Event('storage');
+      Object.assign(event, {
+        key: 'nextauth.message',
+        newValue: JSON.stringify({ event: 'session', data: { trigger: 'signout' }, timestamp: 1 }),
+        storageArea: null,
+      });
+      window.dispatchEvent(event);
+    });
+    expect(onSubmittingChange.mock.calls).toEqual([[true], [false]]);
+    expect(dom.container.innerHTML).toBe('');
+
+    await settle(() =>
+      submission.resolve([{ userId: 'eligible-user', status: 'enqueued', requestId: 'request-1' }])
+    );
+    expect(onSubmittingChange.mock.calls).toEqual([[true], [false]]);
+    expect(onSubmitted).not.toHaveBeenCalled();
+  });
+
   it('disables View request navigation while historical cleanup is submitting', async () => {
     const existingId = '11111111-1111-4111-8111-111111111111';
     const enqueuedId = '22222222-2222-4222-8222-222222222222';

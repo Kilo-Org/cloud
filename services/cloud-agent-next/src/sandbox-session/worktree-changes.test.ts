@@ -466,7 +466,8 @@ describe('concurrent worktree change capture scheduling', () => {
         revision: 2,
       }),
     ]);
-    expect(firstResult).toEqual(secondResult);
+    expect(firstResult.snapshot?.revision).toBe(2);
+    expect(firstResult).not.toHaveProperty('states');
   });
 
   it('omits bundled states when a trailing capture did not request them', async () => {

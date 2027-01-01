@@ -524,6 +524,7 @@ describe('shared worktree changes', () => {
         content: { status: 'available', source: 'current' },
       },
     ]);
-    expect(firstResult).toEqual(secondResult);
+    expect(firstResult.snapshot?.revision).toBe(4);
+    expect(firstResult).not.toHaveProperty('states');
   });
 });

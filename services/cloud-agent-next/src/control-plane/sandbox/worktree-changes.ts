@@ -11,6 +11,7 @@ import {
 } from '@kilocode/worker-utils/cloud-agent-worktree-changes';
 import {
   createWorktreeChanges,
+  projectWorktreeChangesRefreshResult,
   WORKTREE_CHANGES_KEY,
   WORKTREE_FILE_PREFIX,
   WORKTREE_RECOVERY_KEY,
@@ -225,7 +226,9 @@ export function createSharedWorktreeChanges(deps: {
       const existing = captures.get(key);
       if (existing) {
         existing.pending = { input, request };
-        return existing.promise;
+        return existing.promise.then(result =>
+          projectWorktreeChangesRefreshResult(result, request)
+        );
       }
       const initial = manager(input);
       const entry: {
@@ -250,7 +253,7 @@ export function createSharedWorktreeChanges(deps: {
         }),
       };
       captures.set(key, entry);
-      return entry.promise;
+      return entry.promise.then(result => projectWorktreeChangesRefreshResult(result, request));
     },
     purge(worktreeId: string) {
       for (const [key] of deps.storage.kv.list({ prefix: `worktree_changes/${worktreeId}/` })) {

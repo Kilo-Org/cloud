@@ -57,6 +57,16 @@ export type WorktreeChangesRefreshResult = RefreshWorktreeChangesOutput & {
   states?: HostedWorkspaceChangeState[];
 };
 
+/** Keeps bundled change states only on results for callers that requested them. */
+export function projectWorktreeChangesRefreshResult(
+  result: WorktreeChangesRefreshResult,
+  request?: WorktreeChangesRefreshRequest
+): WorktreeChangesRefreshResult {
+  if (request?.includeChangeStates || result.states === undefined) return result;
+  const { states: _states, ...withoutStates } = result;
+  return withoutStates;
+}
+
 export type WorktreeChangesContext = {
   session: { sessionId: string; kiloSessionId: string; directory: string };
   ownerId: string;
@@ -494,7 +504,7 @@ export function createWorktreeChanges(deps: WorktreeChangesDependencies) {
   function start(trigger: CaptureTrigger): Promise<WorktreeChangesRefreshResult> {
     if (inFlight) {
       pending = trigger;
-      return inFlight;
+      return inFlight.then(result => projectWorktreeChangesRefreshResult(result, trigger.request));
     }
     inFlight = Promise.resolve().then(async () => {
       try {
@@ -510,7 +520,7 @@ export function createWorktreeChanges(deps: WorktreeChangesDependencies) {
         inFlight = undefined;
       }
     });
-    return inFlight;
+    return inFlight.then(result => projectWorktreeChangesRefreshResult(result, trigger.request));
   }
 
   function schedule(context: WorktreeChangesContext): void {

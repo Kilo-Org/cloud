@@ -448,6 +448,39 @@ describe('control-plane worktree changes', () => {
     expect(refresh.mock.calls[0]?.[1]).toBeUndefined();
   });
 
+  it('does not return bundled states to a refresh that did not request them', async () => {
+    const { changes, refresh } = fixture();
+    const gate = deferred<void>();
+    const states = [
+      {
+        path: 'src/example.ts',
+        revision: 3,
+        diff: { status: 'available' as const },
+        content: { status: 'available' as const, source: 'current' as const },
+      },
+    ];
+    let calls = 0;
+    refresh.mockImplementation(async (_input, request) => {
+      calls += 1;
+      if (calls === 1) {
+        await gate.promise;
+        return { status: 'offline', snapshot: legacySnapshot };
+      }
+      expect(request).toEqual({ includeChangeStates: true });
+      return { status: 'offline', snapshot: legacySnapshot, states };
+    });
+
+    const plain = changes.refresh();
+    await vi.waitFor(() => expect(refresh).toHaveBeenCalledTimes(1));
+    const withStates = changes.refresh({ includeChangeStates: true });
+    gate.resolve(undefined);
+
+    const [plainResult, statesResult] = await Promise.all([plain, withStates]);
+    expect(plainResult).toEqual({ status: 'offline', snapshot: legacySnapshot });
+    expect(plainResult).not.toHaveProperty('states');
+    expect(statesResult).toEqual({ status: 'offline', snapshot: legacySnapshot, states });
+  });
+
   it('reads bundled snapshot and states together when a requested refresh returns early', async () => {
     const { changes, values, peer, getWorktreeChanges } = fixture();
     seedLegacy(values);

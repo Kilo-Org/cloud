@@ -294,9 +294,10 @@ function associatedPrFromRow(row: EnrichmentRow): z.infer<typeof associatedPrSch
  * asynchronously and reads `idle` (or null) while the agent works, so the
  * open run — the tray's own liveness proof (`cloud_agent_session_runs.
  * terminal_at IS NULL`) — wins: a non-attention stored status reports `busy`
- * while the run is open. Attention statuses pass through unchanged (a run
- * open while the agent waits on the user must still show needs-input), and a
- * row without an open run keeps its stored status, so the finished state
+ * while the run is open. Attention statuses and `retry` pass through
+ * unchanged (a run open while the agent waits on the user must still show
+ * needs-input, and a retrying session must still show retry), and a row
+ * without an open run keeps its stored status, so the finished state
  * (terminal run + fresh idle) still reads idle in the warm-idle window.
  */
 export function resolveCloudCandidateStatus(

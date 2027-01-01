@@ -21,8 +21,14 @@ import type {
 import type { BrowserToolPageSession } from './browser-tool-snapshot';
 import type { ScreenshotBox } from './browser-screenshot-masking';
 import {
-  MAX_BROWSER_TOOL_NAME_LENGTH,
+  axValueText,
+  collapseWhitespace,
+  INTERACTIVE_ROLES,
   MAX_BROWSER_TOOL_SNAPSHOT_LINES,
+  normalizeAriaName,
+  renderBrowserAriaSnapshotLine,
+  TEXT_ROLES,
+  toAriaRef,
 } from './browser-tool-snapshot';
 
 /**
@@ -402,36 +408,6 @@ const axNodeSchema = z.object({
 const axTreePayloadSchema = z.object({ nodes: z.array(axNodeSchema).optional() });
 type AxNode = z.infer<typeof axNodeSchema>;
 
-const INTERACTIVE_ROLES: ReadonlySet<string> = new Set([
-  'button',
-  'checkbox',
-  'combobox',
-  'link',
-  'listbox',
-  'menuitem',
-  'option',
-  'radio',
-  'searchbox',
-  'slider',
-  'spinbutton',
-  'switch',
-  'tab',
-  'textbox',
-  'treeitem',
-]);
-
-const TEXT_ROLES: ReadonlySet<string> = new Set([
-  'InlineTextBox',
-  'LineBreak',
-  'StaticText',
-  'text',
-]);
-
-const collapseWhitespace = (value: string): string => value.replaceAll(/\s+/gu, ' ').trim();
-
-const axText = (value: z.infer<typeof axValueSchema> | undefined): string =>
-  value?.value === undefined ? '' : String(value.value);
-
 const REF_PATTERN = /^e(\d+)$/u;
 
 /** Ref → backend node id: refs encode the node id, so a withheld frame's refs can be recognised. */
@@ -520,8 +496,8 @@ export const buildScopedSnapshot = (input: ScopedSnapshotInput): ScopedSnapshot 
         return;
       }
 
-      const role = collapseWhitespace(axText(node.role));
-      const name = collapseWhitespace(axText(node.name)).slice(0, MAX_BROWSER_TOOL_NAME_LENGTH);
+      const role = collapseWhitespace(axValueText(node.role));
+      const name = normalizeAriaName(axValueText(node.name));
       const backendNodeId = node.backendDOMNodeId;
       const ownerFrameId = backendNodeId === undefined ? undefined : owners.get(backendNodeId);
       const withheldOrigin =
@@ -538,7 +514,7 @@ export const buildScopedSnapshot = (input: ScopedSnapshotInput): ScopedSnapshot 
           }
         } else if (role !== '' && (name !== '' || interactive)) {
           const emittedRef =
-            interactive && backendNodeId !== undefined ? `e${String(backendNodeId)}` : undefined;
+            interactive && backendNodeId !== undefined ? toAriaRef(backendNodeId) : undefined;
 
           if (emittedRef !== undefined && backendNodeId !== undefined) {
             refs.push({ backendNodeId, ref: emittedRef });
@@ -561,7 +537,7 @@ export const buildScopedSnapshot = (input: ScopedSnapshotInput): ScopedSnapshot 
 
       if (withheldOrigin !== undefined) {
         // A withheld frame's owner element is all the agent may see of it: one line carrying a ref (so the frame can be targeted for `read:<origin>`) and the withheld origin, with no child node and no document content. Rendered like the Playwright backend's `- iframe [ref=eN] [origin withheld: <origin>]`.
-        const emittedRef = backendNodeId === undefined ? undefined : `e${String(backendNodeId)}`;
+        const emittedRef = backendNodeId === undefined ? undefined : toAriaRef(backendNodeId);
 
         if (emittedRef !== undefined && backendNodeId !== undefined) {
           refs.push({ backendNodeId, ref: emittedRef });
@@ -911,22 +887,10 @@ export interface AgentReadScope {
   readonly readableOrigins: readonly string[];
 }
 
-const renderLine = (line: AgentSnapshotLine): string => {
-  const indent = '  '.repeat(line.depth);
-
-  if (line.textLeaf === true) {
-    return `${indent}- text: ${line.name}`;
-  }
-
-  const name = line.name === '' ? '' : ` "${line.name.replaceAll('"', '')}"`;
-  const ref = line.ref === undefined ? '' : ` [ref=${line.ref}]`;
-  const attributes = line.attributes === undefined ? '' : ` ${line.attributes}`;
-
-  return `${indent}- ${line.role}${name}${ref}${attributes}`;
-};
-
-/** The line renderer shared with the plain snapshot path; exported so the agent format stays one format. */
-export const renderAgentSnapshotLine = renderLine;
+const renderLine = (line: AgentSnapshotLine): string =>
+  renderBrowserAriaSnapshotLine(
+    line.attributes === undefined ? line : { ...line, attributes: ` ${line.attributes}` }
+  );
 
 const markFrameSubtreeUnreadable = (input: {
   readonly frames: readonly BrowserAgentFrame[];
@@ -1291,15 +1255,11 @@ export const captureAgentAriaSnapshot = async (
     const mainOwner = anchor?.sessionId === undefined ? anchor?.backendNodeId : undefined;
 
     if (mainOwner !== undefined) {
-      refs.push({ backendNodeId: mainOwner, ref: `e${String(mainOwner)}` });
+      refs.push({ backendNodeId: mainOwner, ref: toAriaRef(mainOwner) });
     }
 
     lines.push(
-      withheldFrameLine(
-        frame.origin,
-        0,
-        mainOwner === undefined ? undefined : `e${String(mainOwner)}`
-      )
+      withheldFrameLine(frame.origin, 0, mainOwner === undefined ? undefined : toAriaRef(mainOwner))
     );
   }
 

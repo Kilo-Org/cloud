@@ -422,6 +422,7 @@ async function createClient(
     });
     if (!loopback) auth.guard(client.connection);
   }
+  client.on('error', () => undefined);
   return client;
 }
 

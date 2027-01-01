@@ -186,6 +186,18 @@ describe('what a page can hide from the isolated probe', () => {
     expect(frames.map(frame => frame.origin)).toStrictEqual([shop, 'opaque:null']);
   });
 
+  it('reports a "://" child-frame security origin as opaque', async () => {
+    const shop = 'https://shop.example.com';
+    const { frames } = await readIsolatedFrames(
+      fakeProbe({
+        0: { frame: { origin: shop, owners: [], parentFrameId: null, url: `${shop}/` } },
+        4: { frame: { origin: '://', owners: [], parentFrameId: 0, url: `${shop}/ad` } },
+      })
+    );
+
+    expect(frames.map(frame => frame.origin)).toStrictEqual([shop, 'opaque:null']);
+  });
+
   it.each([
     ['<input id="field" autocomplete="current-password">', ['password']],
     ['<input id="field" name="userPassword" type="text">', ['password']],

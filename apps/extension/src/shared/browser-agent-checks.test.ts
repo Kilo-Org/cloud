@@ -15,6 +15,8 @@ import {
   isUploadCall,
   maskSensitiveValues,
   MASKED_VALUE,
+  normalizeFrameOrigin,
+  OPAQUE_ORIGIN,
   originPatternMatches,
   runsPageCode,
   SENSITIVE_REASON,
@@ -47,6 +49,62 @@ describe('origin normalisation', () => {
     expect(toBrowserOrigin('chrome-extension://abc/sidepanel.html')).toBeUndefined();
     expect(toBrowserOrigin('about:blank')).toBeUndefined();
     expect(toBrowserOrigin(absentUrl)).toBeUndefined();
+  });
+});
+
+describe('frame origin normalization', () => {
+  it.each(['', '://', 'null', undefined])(
+    'treats declared security origin %j in a child frame as opaque whatever its url',
+    securityOrigin => {
+      expect(
+        normalizeFrameOrigin({
+          childFrame: true,
+          securityOrigin,
+          url: 'https://shop.example.com/ad',
+        })
+      ).toBe(OPAQUE_ORIGIN);
+    }
+  );
+
+  it('keeps url-derived origins for top-level and non-opaque frames', () => {
+    expect(
+      normalizeFrameOrigin({
+        securityOrigin: 'https://shop.example.com',
+        url: 'https://shop.example.com:443/cart',
+      })
+    ).toBe('https://shop.example.com');
+    expect(
+      normalizeFrameOrigin({
+        childFrame: true,
+        securityOrigin: 'https://shop.example.com',
+        url: 'file:///tmp/frame.html',
+      })
+    ).toBe('file://');
+    expect(
+      normalizeFrameOrigin({
+        childFrame: true,
+        securityOrigin: undefined,
+        url: 'file:///tmp/frame.html',
+      })
+    ).toBe(OPAQUE_ORIGIN);
+    expect(
+      normalizeFrameOrigin({
+        securityOrigin: '://',
+        url: 'https://shop.example.com/cart',
+      })
+    ).toBe('https://shop.example.com');
+    expect(
+      normalizeFrameOrigin({
+        securityOrigin: '://',
+        url: 'about:blank',
+      })
+    ).toBe(OPAQUE_ORIGIN);
+    expect(
+      normalizeFrameOrigin({
+        securityOrigin: absentUrl,
+        url: 'about:blank',
+      })
+    ).toBe(OPAQUE_ORIGIN);
   });
 });
 

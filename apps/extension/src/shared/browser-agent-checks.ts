@@ -321,6 +321,50 @@ export const toBrowserOrigin = (url: string | undefined): string | undefined => 
 };
 
 /**
+ * How the protocol spells the origin of a sandboxed, `about:` or `data:`
+ * document: absent, empty, `'null'`, or Firefox's `'://'` form.
+ */
+const OPAQUE_SECURITY_ORIGINS: ReadonlySet<string | undefined> = new Set([
+  '',
+  '://',
+  'null',
+  undefined,
+]);
+
+/** The sentinel for a document whose origin is opaque; no grant can match it. */
+export const OPAQUE_ORIGIN = 'opaque:null';
+
+/**
+ * The origin used for grant matching from a frame's URL and declared security
+ * origin. A child frame with an opaque security origin stays opaque whatever
+ * its URL says; otherwise the URL decides when it is http(s) or file, and the
+ * declared origin decides (or stays opaque) for everything else.
+ */
+export const normalizeFrameOrigin = ({
+  url,
+  securityOrigin,
+  childFrame = false,
+}: {
+  readonly url: string | undefined;
+  readonly securityOrigin?: string | undefined;
+  readonly childFrame?: boolean;
+}): string => {
+  if (childFrame && OPAQUE_SECURITY_ORIGINS.has(securityOrigin)) {
+    return OPAQUE_ORIGIN;
+  }
+
+  const fromUrl = toBrowserOrigin(url);
+
+  if (fromUrl !== undefined) {
+    return fromUrl;
+  }
+
+  const declared = securityOrigin ?? '';
+
+  return OPAQUE_SECURITY_ORIGINS.has(declared) ? OPAQUE_ORIGIN : declared;
+};
+
+/**
  * One glob segment (`*`) match, used for both origin wildcards and path
  * prefixes. The CLI writes concrete origins; wildcards exist for the
  * localhost family and for a future `*` grant.

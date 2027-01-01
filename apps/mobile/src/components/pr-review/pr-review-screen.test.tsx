@@ -918,7 +918,7 @@ describe('PrReviewScreen fixed header and disabled actions', () => {
   it('switches to Overview when a terminal read fails from another tab', () => {
     // The reader had Files or Discussion open when a refetch turned terminal:
     // the cached tab bodies must unmount immediately and the stored tab must
-    // reset so recovery does not return to the revoked tab.
+    // reset so recovery does not return to the stale tab.
     for (const code of ['FORBIDDEN', 'NOT_FOUND', 'UNAUTHORIZED', 'PRECONDITION_FAILED'] as const) {
       for (const tab of ['files', 'discussion'] as const) {
         prQueryResult = {
@@ -935,7 +935,7 @@ describe('PrReviewScreen fixed header and disabled actions', () => {
           error: { data: { code } },
           isFetching: false,
         };
-        const setTab = vi.fn<() => void>();
+        const setTab = vi.fn<(value: unknown) => void>();
         vi.mocked(React.useState)
           .mockReturnValueOnce([tab, setTab])
           .mockReturnValueOnce([false, vi.fn<() => void>()])
@@ -991,7 +991,11 @@ describe('PrReviewScreen fixed header and disabled actions', () => {
         for (const effect of vi.mocked(React.useEffect).mock.calls) {
           effect[0]();
         }
-        expect(setTab).toHaveBeenCalledWith('overview');
+        const reset = setTab.mock.calls.find(([arg]) => typeof arg === 'function')?.[0];
+        expect(reset).toEqual(expect.any(Function));
+        expect((reset as (current: string) => string)('files')).toBe('overview');
+        expect((reset as (current: string) => string)('discussion')).toBe('overview');
+        expect((reset as (current: string) => string)('overview')).toBe('overview');
       }
     }
   });

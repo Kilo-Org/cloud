@@ -244,15 +244,16 @@ export function PrReviewScreen({ owner, repo, number }: PrReviewScreenProps) {
   const failure = pr.isError ? resolvePrReviewQueryFailure(pr.error, pr.data !== undefined) : null;
   const loadFailed = failure?.loadFailed ?? false;
   const requestLoaded = !loadFailed && pr.data !== undefined;
-  // A terminal overview read revokes what Files and Discussion read from, so
-  // show Overview immediately even before the reset effect below commits the
-  // stored tab state.
+  // A terminal overview read leaves Files and Discussion with nothing to show,
+  // so show Overview immediately even before the reset effect below commits
+  // the stored tab state.
   const activeTab: PrReviewTabId = loadFailed ? 'overview' : tab;
   useEffect(() => {
-    if (loadFailed && tab !== 'overview') {
-      setTab('overview');
+    if (!loadFailed) {
+      return;
     }
-  }, [loadFailed, tab]);
+    setTab(current => (current === 'overview' ? current : 'overview'));
+  }, [loadFailed]);
   // Files and Discussion read from the request, so a failed load leaves them
   // with nothing to show. Overview owns that failure: it renders the
   // unavailable state and its recovery, and it stays selectable, so a reader

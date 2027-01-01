@@ -1244,6 +1244,7 @@ describe('GitLabCredentialService workflow grant reads', () => {
       projectId: '42',
       ownerUserId: 'user-1',
       ownerOrgId: null,
+      providerAccountId: '77',
     });
     expect(fences[0]?.actor).toEqual({ userId: 'user-1' });
   });

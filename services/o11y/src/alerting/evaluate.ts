@@ -183,23 +183,6 @@ type ConfigByModel = Map<string, AlertingConfig>;
 type TtfbConfigByModel = Map<string, TtfbAlertingConfig>;
 
 /**
- * Group TTFB configs by their threshold value so we can batch AE queries.
- * Returns a map of thresholdMs -> set of model IDs.
- */
-export function groupByThreshold(configs: TtfbConfigByModel): Map<number, Set<string>> {
-  const groups = new Map<number, Set<string>>();
-  for (const [model, config] of configs) {
-    const existing = groups.get(config.ttfbThresholdMs);
-    if (existing) {
-      existing.add(model);
-    } else {
-      groups.set(config.ttfbThresholdMs, new Set([model]));
-    }
-  }
-  return groups;
-}
-
-/**
  * One dimension observed in one burn-rate window. `alert` is null only for a
  * positive clear: a usable sample whose configured predicate was false.
  */

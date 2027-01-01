@@ -902,6 +902,67 @@ describe('Session Sync descendant authorization', () => {
     }
   );
 
+  it('lets an in-flight owner win over a sibling RPC failure', { timeout: 10_000 }, async () => {
+    const memberCloudSessionId = `workspace_${crypto.randomUUID()}`;
+    const memberRoots = [{ kiloSessionId: memberRoot, cloudAgentSessionId: memberCloudSessionId }];
+    const f = await fixture({
+      scopeId: 'synthetic-scope',
+      expectedOrganizationId: null,
+      memberRoots,
+    });
+    postgres({});
+    const rootIds = [f.kiloSessionId, memberRoot];
+    const gates = new Map(
+      rootIds.map(id => [id, Promise.withResolvers<DescendantState>()] as const)
+    );
+    const yieldStub = getSandboxSessionStub(
+      f.bindings,
+      f.userId,
+      `workspace_${crypto.randomUUID()}`
+    );
+    const pump = async (condition: () => boolean) => {
+      for (let turn = 0; turn < 1000 && !condition(); turn += 1) {
+        await runInDurableObject(yieldStub, () => undefined);
+      }
+    };
+    const calls: string[] = [];
+    let active = 0;
+    await runInDurableObject(f.stub, instance => {
+      vi.spyOn(Object.getPrototypeOf(instance), 'getSessionSyncDescendantState').mockImplementation(
+        async (root: unknown) => {
+          const id = String(root);
+          const gate = gates.get(id);
+          if (gate === undefined) throw new Error(`unexpected root probe ${id}`);
+          calls.push(id);
+          active += 1;
+          try {
+            return await gate.promise;
+          } finally {
+            active -= 1;
+          }
+        }
+      );
+    });
+    const result = f.service.authorizeUpload({ handle: f.handle, sessionID: childId });
+    try {
+      await pump(() => calls.length >= 2);
+      // The sibling fault reaches the batch while the handle root probe is still in flight.
+      gates.get(memberRoot)?.reject(new Error('synthetic sibling fault'));
+      await pump(() => active === 1);
+      for (let turn = 0; turn < 100; turn += 1) {
+        await runInDurableObject(yieldStub, () => undefined);
+      }
+      gates.get(f.kiloSessionId)?.resolve('owned');
+      expect(await result).toEqual({ userID: f.userId, expiresAt: expect.any(Number) });
+    } finally {
+      for (const gate of gates.values()) gate.resolve('missing');
+      await pump(() => active === 0);
+      for (let turn = 0; turn < 5; turn += 1) {
+        await runInDurableObject(yieldStub, () => undefined);
+      }
+    }
+  });
+
   it(
     'deduplicates stored fallback roots and probes them at the bounded concurrency',
     { timeout: 10_000 },

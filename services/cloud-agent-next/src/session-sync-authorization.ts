@@ -412,10 +412,13 @@ export class SessionSyncAuthorization extends WorkerEntrypoint<Env> {
             let owned = false;
             let failure: { error: unknown } | undefined;
             let next = 0;
-            const recordFailure = (error: unknown) => {
+            // A sibling fault stops new probes but lets probes already in flight finish: one of
+            // them may still prove ownership, which wins over the fault. Only a spent deadline
+            // aborts them, since no candidate can produce a usable answer after it.
+            const recordFailure = (error: unknown, abortInFlight: boolean) => {
               if (owned || failure !== undefined) return;
               failure = { error };
-              controller.abort(error);
+              if (abortInFlight) controller.abort(error);
             };
             const worker = async (): Promise<void> => {
               for (;;) {
@@ -427,7 +430,7 @@ export class SessionSyncAuthorization extends WorkerEntrypoint<Env> {
                   try {
                     trace.expire();
                   } catch (error) {
-                    recordFailure(error);
+                    recordFailure(error, true);
                     return;
                   }
                 }
@@ -441,16 +444,20 @@ export class SessionSyncAuthorization extends WorkerEntrypoint<Env> {
                       target.settleMs ?? 0
                     )
                   );
-                  if (owned || failure !== undefined) return;
-                  checkedRootStates.set(rootKey(target), state);
+                  if (owned) return;
                   if (state === 'owned') {
                     owned = true;
                     controller.abort();
                     return;
                   }
+                  if (failure === undefined) {
+                    checkedRootStates.set(rootKey(target), state);
+                  } else {
+                    return;
+                  }
                 } catch (error) {
-                  if (owned || failure !== undefined) return;
-                  recordFailure(error);
+                  if (owned) return;
+                  recordFailure(error, Date.now() >= deadlineAt);
                   return;
                 }
               }
@@ -460,7 +467,7 @@ export class SessionSyncAuthorization extends WorkerEntrypoint<Env> {
                 worker()
               )
             );
-            if (failure !== undefined) throw failure.error;
+            if (failure !== undefined && !owned) throw failure.error;
             return owned;
           });
         };

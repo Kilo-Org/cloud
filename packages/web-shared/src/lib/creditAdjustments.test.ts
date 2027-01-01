@@ -18,6 +18,7 @@ import {
   retireCreditBalance,
   transferCreditLots,
   transferCreditLotsBatch,
+  updatePromotionalCreditExpiry,
   type PromotionalExpiryEligibilityRow,
 } from './creditAdjustments';
 
@@ -781,6 +782,56 @@ async function transfer(fromId: string, toId: string, amount: number, now = befo
 }
 
 describe('source-lot transfers', () => {
+  it('preserves promotional provenance when transferring and allows expiring the incoming lot', async () => {
+    const source = await insertTestUser({ total_microdollars_acquired: 100 });
+    const target = await insertTestUser();
+    const [promoLot] = await db
+      .insert(credit_transactions)
+      .values({
+        kilo_user_id: source.id,
+        amount_microdollars: 100,
+        is_free: true,
+        paid_credit_policy: null,
+        credit_source: 'promotion',
+        credit_category: 'organization_custom',
+        expiry_date: deadline,
+        original_baseline_microdollars_used: 0,
+        expiration_baseline_microdollars_used: 0,
+      })
+      .returning();
+    await transfer(source.id, target.id, 100);
+    const [incoming] = await db
+      .select()
+      .from(credit_transactions)
+      .where(
+        and(
+          eq(credit_transactions.kilo_user_id, target.id),
+          eq(credit_transactions.credit_category, 'parent_to_child_transfer_in')
+        )
+      );
+    expect(incoming).toMatchObject({
+      amount_microdollars: 100,
+      is_free: true,
+      paid_credit_policy: null,
+      credit_source: 'promotion',
+      credit_category: 'parent_to_child_transfer_in',
+      source_transaction_id: promoLot.id,
+    });
+    expect(incoming.expiry_date ? new Date(incoming.expiry_date).toISOString() : null).toBe(
+      deadline
+    );
+    expect(isPromotionalGrantEligibleForExpiryEdit(incoming)).toBe(true);
+    const updatedExpiry = '2030-08-01T00:00:00.000Z';
+    const result = await db.transaction(tx =>
+      updatePromotionalCreditExpiry(tx, {
+        owner: { type: 'user', id: target.id },
+        transactionId: incoming.id,
+        expiryDate: updatedExpiry,
+      })
+    );
+    expect(result).toMatchObject({ ok: true, expiryDate: updatedExpiry });
+  });
+
   it('preserves a nonexpiring Apple lot after earlier expiry has claimed prior usage', async () => {
     const source = await insertTestUser({
       total_microdollars_acquired: 200,

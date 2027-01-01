@@ -1,9 +1,16 @@
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { availableParallelism } from 'node:os';
 import { PassThrough } from 'node:stream';
 import { test } from 'node:test';
-import { PHASES, defaultParallelism, exitCodeForSignal, runCheckCi } from './check-ci.mjs';
+import {
+  PHASES,
+  createRunState,
+  defaultParallelism,
+  exitCodeForSignal,
+  runCheckCi,
+} from './check-ci.mjs';
 
 const fakeSpawn = behavior => {
   const spawned = [];
@@ -121,6 +128,131 @@ test('buffered output prints each task contiguously under its label', async () =
   assert.match(text, /--- typecheck: passed ---\nA1\nA2\n/);
   assert.match(text, /--- typecheck:e2e: passed ---\nB1\nB2\n/);
   assert.ok(!/A1\n[^\n]*B1/.test(text));
+});
+
+test('multi-byte UTF-8 split across pipe reads is decoded intact', async () => {
+  const bytes = Buffer.from('café 🚀 日本語\n', 'utf8');
+  const { spawnProcess } = fakeSpawn((script, child) => {
+    setTimeout(() => child.stdout.write(bytes.subarray(0, 3)), 1);
+    setTimeout(() => child.stdout.write(bytes.subarray(3, 8)), 2);
+    setTimeout(() => child.stderr.write(bytes.subarray(8)), 3);
+    setTimeout(() => child.emit('close', 0, null), 10);
+  });
+  const out = writeCapture();
+  const result = await runCheckCi({
+    phases: [['utf8']],
+    parallelism: 1,
+    spawnProcess,
+    signalSource: signalSourceWith(),
+    write: out.write,
+  });
+  assert.equal(result.ok, true);
+  assert.match(out.read(), /--- utf8: passed ---\ncafé 🚀 日本語\n/);
+});
+
+test('spawn errors report the error message instead of a null signal', async () => {
+  const spawnProcess = () => {
+    const child = new EventEmitter();
+    child.stdout = new PassThrough();
+    child.stderr = new PassThrough();
+    child.kill = () => true;
+    setImmediate(() => child.emit('error', new Error('spawn pnpm ENOENT')));
+    return child;
+  };
+  const out = writeCapture();
+  const result = await runCheckCi({
+    phases: [['broken']],
+    parallelism: 1,
+    spawnProcess,
+    signalSource: signalSourceWith(),
+    write: out.write,
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.failed.script, 'broken');
+  assert.equal(result.failed.error, 'spawn pnpm ENOENT');
+  assert.match(out.read(), /--- broken: failed \(spawn pnpm ENOENT\) ---\nspawn pnpm ENOENT\n/);
+});
+
+test(
+  'real detached child process group is killed on POSIX',
+  { skip: process.platform === 'win32' },
+  async () => {
+    const parent = spawn(
+      process.execPath,
+      [
+        '-e',
+        `const { spawn } = require('node:child_process');
+const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+process.stdout.write(String(child.pid) + '\\n');
+setInterval(() => {}, 1000);`,
+      ],
+      { detached: true, stdio: ['ignore', 'pipe', 'ignore'] }
+    );
+    const closed = new Promise(resolve =>
+      parent.on('close', (code, signal) => resolve({ code, signal }))
+    );
+    const grandchild = await new Promise((resolve, reject) => {
+      let text = '';
+      parent.stdout.on('data', chunk => {
+        text += chunk.toString('utf8');
+        const newline = text.indexOf('\n');
+        if (newline !== -1) {
+          resolve(Number(text.slice(0, newline)));
+        }
+      });
+      parent.on('error', reject);
+    });
+    try {
+      const state = createRunState();
+      state.register(parent);
+      state.abort({ kind: 'signal', signal: 'SIGTERM' });
+      const exit = await closed;
+      assert.equal(exit.signal, 'SIGTERM');
+      let alive = true;
+      for (let attempt = 0; attempt < 100 && alive; attempt += 1) {
+        try {
+          process.kill(grandchild, 0);
+        } catch {
+          alive = false;
+          break;
+        }
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+      assert.equal(alive, false, 'grandchild in the process group should be dead');
+    } finally {
+      try {
+        process.kill(grandchild, 'SIGKILL');
+      } catch {
+        /* already dead */
+      }
+      try {
+        process.kill(-parent.pid, 'SIGKILL');
+      } catch {
+        /* already dead */
+      }
+    }
+  }
+);
+
+test('win32 falls back to child.kill without signalling a process group', () => {
+  const kills = [];
+  const groupKills = [];
+  const state = createRunState({
+    platform: 'win32',
+    kill: (pid, signal) => groupKills.push([pid, signal]),
+  });
+  const child = {
+    pid: 6000,
+    kill: signal => {
+      kills.push(signal);
+      return true;
+    },
+  };
+  state.register(child);
+  state.abort({ kind: 'signal', signal: 'SIGTERM' });
+  assert.deepEqual(kills, ['SIGTERM']);
+  assert.deepEqual(groupKills, []);
+  state.unregister(child);
 });
 
 test('fail-fast stops queued work and skips the next phase', async () => {

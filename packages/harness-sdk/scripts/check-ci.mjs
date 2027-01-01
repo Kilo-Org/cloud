@@ -30,6 +30,7 @@ export const exitCodeForSignal = signal => 128 + (osConstants.signals[signal] ??
 export const createRunState = ({
   graceMs = 2000,
   kill = (pid, signal) => process.kill(pid, signal),
+  platform = process.platform,
 } = {}) => {
   const active = new Set();
   const killTimers = new Map();
@@ -37,7 +38,7 @@ export const createRunState = ({
 
   const killChild = (child, signal) => {
     try {
-      if (process.platform !== 'win32' && typeof child.pid === 'number') {
+      if (platform !== 'win32' && typeof child.pid === 'number') {
         kill(-child.pid, signal);
         return;
       }
@@ -116,7 +117,8 @@ export async function runPhase(scripts, options) {
       });
       running.set(script, child);
       state.register(child);
-      let output = '';
+      const chunks = [];
+      const output = () => Buffer.concat(chunks).toString('utf8');
       let settled = false;
       const settle = result => {
         if (settled) {
@@ -127,23 +129,24 @@ export async function runPhase(scripts, options) {
         state.unregister(child);
         resolve(result);
       };
-      child.stdout?.on('data', chunk => {
-        output += chunk;
-      });
-      child.stderr?.on('data', chunk => {
-        output += chunk;
-      });
+      const record = chunk => {
+        chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)));
+      };
+      child.stdout?.on('data', record);
+      child.stderr?.on('data', record);
       child.on('error', error => {
+        const message = error instanceof Error ? error.message : String(error);
         settle({
           script,
           ok: false,
           code: null,
           signal: null,
-          output: `${output}${String(error)}\n`,
+          error: message,
+          output: `${output()}${message}\n`,
         });
       });
       child.on('close', (code, signal) => {
-        settle({ script, ok: code === 0, code, signal, output });
+        settle({ script, ok: code === 0, code, signal, output: output() });
       });
     });
 
@@ -207,7 +210,9 @@ export async function runCheckCi(options = {}) {
         onResult: task => {
           const status = task.ok
             ? 'passed'
-            : `failed (${task.code !== null ? `exit ${String(task.code)}` : `signal ${String(task.signal)}`})`;
+            : task.error !== undefined
+              ? `failed (${task.error})`
+              : `failed (${task.code !== null ? `exit ${String(task.code)}` : `signal ${String(task.signal)}`})`;
           write(`\n--- ${task.script}: ${status} ---\n`);
           if (task.output !== '') {
             write(task.output.endsWith('\n') ? task.output : `${task.output}\n`);

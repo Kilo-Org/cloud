@@ -415,6 +415,7 @@ describe('workspace lease stops', () => {
       stopInFlight?: boolean;
       ensureLeaseAtLeast?: ReturnType<typeof vi.fn>;
       getBillingProjection?: ReturnType<typeof vi.fn>;
+      leaseMs?: () => number;
     } = {}
   ) {
     workspaceSpec.current = {
@@ -481,7 +482,7 @@ describe('workspace lease stops', () => {
       lease,
       stop,
       allocation: { read: vi.fn(async () => options.state ?? disconnected) },
-      provider: { adapter: () => adapter, leaseMs: () => 60_000 },
+      provider: { adapter: () => adapter, leaseMs: options.leaseMs ?? (() => 60_000) },
       processes: { settleProcesses: vi.fn() },
     };
     const platform = {
@@ -663,15 +664,17 @@ describe('workspace lease stops', () => {
   });
 
   describe('activity-driven lease renewal', () => {
-    const LEASE_MS = 60_000;
+    const LEASE_MS = 180_000;
     const HEALTHY_MARGIN_MS = DEADLINE_MS.idleStopLeaseMargin / 2;
     const THRESHOLD_REMAINING_MS = LEASE_MS - HEALTHY_MARGIN_MS;
+    const activityHarness = (options: Parameters<typeof deniedHarness>[0] = {}) =>
+      deniedHarness({ leaseMs: () => LEASE_MS, ...options });
 
     it('skips admission and provider renewal for repeated sequential activity with ample coverage', async () => {
       const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(AT);
       try {
         const ensureLeaseAtLeast = vi.fn(async () => {});
-        const h = deniedHarness({
+        const h = activityHarness({
           state: connected,
           admission: { ok: true },
           initialLease: { allocationId: 'alloc-1', expiresAt: AT + LEASE_MS },
@@ -699,7 +702,7 @@ describe('workspace lease stops', () => {
       const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(AT);
       try {
         const ensureLeaseAtLeast = vi.fn(async () => {});
-        const h = deniedHarness({
+        const h = activityHarness({
           state: connected,
           admission: { ok: true },
           initialLease: { allocationId: 'alloc-1', expiresAt: AT + remaining },
@@ -719,11 +722,63 @@ describe('workspace lease stops', () => {
       }
     });
 
+    it.each([
+      ['at lease expiry', AT + LEASE_MS],
+      ['within the stop margin', AT + LEASE_MS - DEADLINE_MS.idleStopLeaseMargin],
+    ])(
+      'rechecks when the scheduled check is not before the lease stop deadline (%s)',
+      async (_case, checkAt) => {
+        const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(AT);
+        try {
+          const ensureLeaseAtLeast = vi.fn(async () => {});
+          const h = activityHarness({
+            state: connected,
+            admission: { ok: true },
+            initialLease: { allocationId: 'alloc-1', expiresAt: AT + LEASE_MS },
+            initialCheckAt: checkAt,
+            ensureLeaseAtLeast,
+          });
+          await renewWorkspaceLease(h.platform as never, {} as never, h.owners as never, connected);
+          expect(h.admit).toHaveBeenCalledTimes(1);
+          expect(ensureLeaseAtLeast).toHaveBeenCalledTimes(1);
+        } finally {
+          nowSpy.mockRestore();
+        }
+      }
+    );
+
+    it('falls back to rechecking when the lease duration cannot be read', async () => {
+      const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(AT);
+      try {
+        const ensureLeaseAtLeast = vi.fn(async () => {});
+        const leaseMs = vi.fn<() => number>(() => 60_000);
+        leaseMs.mockImplementationOnce(() => {
+          throw new Error('workspace spec unreadable');
+        });
+        const h = activityHarness({
+          state: connected,
+          admission: { ok: true },
+          initialLease: { allocationId: 'alloc-1', expiresAt: AT + LEASE_MS },
+          initialCheckAt: AT + INTERVAL_MS,
+          leaseMs,
+          ensureLeaseAtLeast,
+        });
+        await expect(
+          renewWorkspaceLease(h.platform as never, {} as never, h.owners as never, connected)
+        ).resolves.toBeUndefined();
+        expect(h.admit).toHaveBeenCalledTimes(1);
+        expect(ensureLeaseAtLeast).toHaveBeenCalledTimes(1);
+        expect(leaseMs).toHaveBeenCalledTimes(2);
+      } finally {
+        nowSpy.mockRestore();
+      }
+    });
+
     it('rechecks when the stored lease belongs to another allocation', async () => {
       const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(AT);
       try {
         const ensureLeaseAtLeast = vi.fn(async () => {});
-        const h = deniedHarness({
+        const h = activityHarness({
           state: connected,
           admission: { ok: true },
           initialLease: { allocationId: 'alloc-other', expiresAt: AT + LEASE_MS },
@@ -751,7 +806,7 @@ describe('workspace lease stops', () => {
       const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(AT);
       try {
         const ensureLeaseAtLeast = vi.fn(async () => {});
-        const h = deniedHarness({
+        const h = activityHarness({
           state: connected,
           admission: { ok: true },
           ...(initialLease === undefined ? {} : { initialLease }),
@@ -770,7 +825,7 @@ describe('workspace lease stops', () => {
       const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(AT);
       try {
         const ensureLeaseAtLeast = vi.fn(async () => {});
-        const open = deniedHarness({
+        const open = activityHarness({
           state: connected,
           admission: { ok: true },
           initialLease: {
@@ -790,7 +845,7 @@ describe('workspace lease stops', () => {
         expect(open.admit).not.toHaveBeenCalled();
         expect(ensureLeaseAtLeast).not.toHaveBeenCalled();
 
-        const due = deniedHarness({
+        const due = activityHarness({
           state: connected,
           admission: { ok: true },
           initialLease: {
@@ -819,7 +874,7 @@ describe('workspace lease stops', () => {
       const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => now);
       try {
         const ensureLeaseAtLeast = vi.fn(async () => {});
-        const h = deniedHarness({
+        const h = activityHarness({
           state: connected,
           admission: { ok: true },
           initialLease: { allocationId: 'alloc-1', expiresAt: AT + THRESHOLD_REMAINING_MS - 1 },
@@ -848,7 +903,7 @@ describe('workspace lease stops', () => {
       const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(AT);
       try {
         const ensureLeaseAtLeast = vi.fn(async () => {});
-        const h = deniedHarness({
+        const h = activityHarness({
           state: connected,
           admission: { ok: false, reason: 'entitlement_denied' },
           initialLease: { allocationId: 'alloc-1', expiresAt: AT + LEASE_MS },
@@ -873,7 +928,7 @@ describe('workspace lease stops', () => {
         const ensureLeaseAtLeast = vi.fn(async () => {
           throw new Error('provider unavailable');
         });
-        const h = deniedHarness({
+        const h = activityHarness({
           state: connected,
           admission: { ok: true },
           initialLease: { allocationId: 'alloc-1', expiresAt: AT + LEASE_MS * 2 },

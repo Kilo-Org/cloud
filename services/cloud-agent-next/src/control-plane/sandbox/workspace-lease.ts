@@ -562,17 +562,18 @@ export async function renewWorkspaceLease(
     lease !== undefined &&
     lease.retryUntil === undefined &&
     nextCheckAt !== undefined &&
-    nextCheckAt > now
+    nextCheckAt > now &&
+    lease.expiresAt !== undefined &&
+    nextCheckAt < lease.expiresAt - DEADLINE_MS.idleStopLeaseMargin
   ) {
-    const leaseMs = owners.provider.leaseMs();
+    let leaseMs = 0;
+    try {
+      leaseMs = owners.provider.leaseMs();
+    } catch {
+      // Fall through to the bounded recheck so the failure takes the existing diagnostic path.
+    }
     const margin = Math.min(ACTIVITY_LEASE_RENEWAL_MARGIN_MS, leaseMs / 2);
-    if (
-      lease.expiresAt !== undefined &&
-      leaseMs > 0 &&
-      lease.expiresAt > now &&
-      lease.expiresAt - now >= leaseMs - margin
-    )
-      return;
+    if (leaseMs > 0 && lease.expiresAt > now && lease.expiresAt - now >= leaseMs - margin) return;
   }
   await recheckWorkspaceLease(platform, db, owners, state, true);
 }

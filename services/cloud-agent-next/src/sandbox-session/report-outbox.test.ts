@@ -5,8 +5,13 @@ import {
 } from '@kilocode/worker-utils/cloud-agent-queue-report';
 import {
   REPORT_OUTBOX_MAX_ENTRIES,
+  REPORT_QUEUE_BATCH_MAX_BYTES,
+  REPORT_QUEUE_BATCH_MAX_MESSAGES,
+  REPORT_QUEUE_MAX_MESSAGE_BYTES,
+  REPORT_REPAIR_CHUNK_SIZE,
   createReportOutbox,
   parsePendingRunReport,
+  planSendBatches,
   reportOutboxKey,
 } from './report-outbox.js';
 
@@ -27,6 +32,31 @@ function quotaReport(messageId = 'msg_quota'): CloudAgentQueueReport {
       failureCode: 'compute_account_limit_reached',
       failureResponsibility: 'user',
       failureReason: 'compute_account_limit_reached',
+    },
+  } as CloudAgentQueueReport;
+}
+
+function largeQuotaReport(messageId: string): CloudAgentQueueReport {
+  const report = quotaReport(messageId);
+  return {
+    ...report,
+    run: {
+      ...report.run,
+      container: {
+        provider: 'cloudflare',
+        sandboxId: 's'.repeat(128),
+        allocationId: 'a'.repeat(128),
+        instanceId: 'i'.repeat(128),
+        instanceType: 't'.repeat(128),
+        region: 'r'.repeat(128),
+        imageRef: 'g'.repeat(1024),
+        snapshotId: 'n'.repeat(128),
+        runtimeBuildId: 'b'.repeat(128),
+      },
+      diagnostic: {
+        errorMessageRedacted: 'x'.repeat(4096),
+        errorExpiresAt: '2026-12-20T12:00:00.000Z',
+      },
     },
   } as CloudAgentQueueReport;
 }
@@ -428,7 +458,7 @@ describe('report outbox batched repair', () => {
       expect(sends).toEqual([]);
       expect(counts.bulkPut).toBe(1);
       expect(counts.bulkDelete).toBe(1);
-      expect(counts.bulkGet).toBe(2);
+      expect(counts.bulkGet).toBe(1);
       expect(counts.list).toBe(0);
       expect(outbox.pendingCount()).toBe(0);
     } finally {
@@ -642,7 +672,7 @@ describe('report outbox batched repair', () => {
     }
   });
 
-  it('chunks large backlogs and keeps every sendBatch within the queue limits', async () => {
+  it('repairs large backlogs in repair-sized chunks', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(1_000);
     try {
@@ -660,7 +690,8 @@ describe('report outbox batched repair', () => {
           }) as never,
         createObligationId: () => `obligation-${++obligation}`,
       });
-      for (let index = 0; index < 60; index++) {
+      const total = REPORT_REPAIR_CHUNK_SIZE * 2 + 10;
+      for (let index = 0; index < total; index++) {
         const report = quotaReport(`msg_${index}`);
         entries.set(reportOutboxKey(report.run.messageId), {
           report,
@@ -672,13 +703,292 @@ describe('report outbox batched repair', () => {
 
       await outbox.repair(1_000);
 
-      expect(batches.flat()).toHaveLength(60);
-      expect(batches.map(batch => batch.length)).toEqual([25, 25, 10]);
-      expect(batches.every(batch => batch.length <= 100)).toBe(true);
+      expect(batches.flat()).toHaveLength(total);
+      expect(batches.map(batch => batch.length)).toEqual([
+        REPORT_REPAIR_CHUNK_SIZE,
+        REPORT_REPAIR_CHUNK_SIZE,
+        10,
+      ]);
       expect(outbox.pendingCount()).toBe(0);
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('splits large reports so every batch stays within the byte limit', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_000);
+    try {
+      const { entries, storage } = trackedMemoryStorage();
+      const batches: CloudAgentQueueReport[][] = [];
+      let obligation = 0;
+      const outbox = createReportOutbox({
+        storage,
+        getQueue: () =>
+          ({
+            send: async () => {},
+            sendBatch: async (messages: { body: CloudAgentQueueReport }[]) => {
+              batches.push(messages.map(message => message.body));
+            },
+          }) as never,
+        createObligationId: () => `obligation-${++obligation}`,
+      });
+      for (let index = 0; index < REPORT_REPAIR_CHUNK_SIZE; index++) {
+        const report = largeQuotaReport(`msg_large_${index}`);
+        entries.set(reportOutboxKey(report.run.messageId), {
+          report,
+          obligationId: `obligation-${index}`,
+          attempts: 0,
+          dueAt: 1_000,
+        });
+      }
+
+      await outbox.repair(1_000);
+
+      expect(batches.flat()).toHaveLength(REPORT_REPAIR_CHUNK_SIZE);
+      expect(batches.length).toBeGreaterThan(1);
+      const encoder = new TextEncoder();
+      for (const batch of batches) {
+        const bytes = batch.reduce(
+          (total, report) => total + encoder.encode(JSON.stringify(report)).byteLength,
+          0
+        );
+        expect(bytes).toBeLessThanOrEqual(REPORT_QUEUE_BATCH_MAX_BYTES);
+        expect(batch.length).toBeLessThan(REPORT_REPAIR_CHUNK_SIZE);
+      }
+      expect(outbox.pendingCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not duplicate a delivered batch when post-send cleanup fails', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_000);
+    try {
+      const { entries, storage } = trackedMemoryStorage();
+      const batches: CloudAgentQueueReport[][] = [];
+      const sends: CloudAgentQueueReport[] = [];
+      const bulk = storage as unknown as { delete: (keys: unknown) => Promise<unknown> };
+      const originalDelete = bulk.delete;
+      let failCleanup = true;
+      bulk.delete = async keys => {
+        if (failCleanup) {
+          failCleanup = false;
+          throw new Error('cleanup failed');
+        }
+        return originalDelete(keys);
+      };
+      let obligation = 0;
+      const outbox = createReportOutbox({
+        storage,
+        getQueue: () =>
+          ({
+            send: async (report: CloudAgentQueueReport) => {
+              sends.push(report);
+            },
+            sendBatch: async (messages: { body: CloudAgentQueueReport }[]) => {
+              batches.push(messages.map(message => message.body));
+            },
+          }) as never,
+        createObligationId: () => `obligation-${++obligation}`,
+      });
+      outbox.record(quotaReport('msg_a'));
+      outbox.record(quotaReport('msg_b'));
+
+      await outbox.repair(1_000);
+
+      expect(batches).toHaveLength(1);
+      expect(sends).toEqual([]);
+      expect(outbox.pendingCount()).toBe(2);
+      for (const key of entries.keys()) {
+        if (!key.startsWith('report_outbox:')) continue;
+        expect(parsePendingRunReport(entries.get(key))?.attempts).toBe(1);
+      }
+
+      await outbox.repair(31_000);
+
+      expect(batches).toHaveLength(2);
+      expect(sends).toEqual([]);
+      expect(outbox.pendingCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not send a report replaced while reserving attempts', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_000);
+    try {
+      const { entries, storage } = trackedMemoryStorage();
+      const sent: CloudAgentQueueReport[] = [];
+      const bulk = storage as unknown as { put: (entries: unknown) => Promise<void> };
+      const originalPut = bulk.put;
+      let obligation = 0;
+      const outbox = createReportOutbox({
+        storage,
+        getQueue: () =>
+          ({
+            send: async (report: CloudAgentQueueReport) => {
+              sent.push(report);
+            },
+          }) as never,
+        createObligationId: () => `obligation-${++obligation}`,
+      });
+      bulk.put = async putEntries => {
+        await originalPut(putEntries);
+        outbox.record(quotaReport('msg_one'));
+      };
+      outbox.record(quotaReport('msg_one'));
+
+      await outbox.repair(1_000);
+
+      expect(sent).toEqual([]);
+      expect(parsePendingRunReport(entries.get(reportOutboxKey('msg_one')))?.obligationId).toBe(
+        'obligation-2'
+      );
+      expect(outbox.pendingCount()).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('skips sending when invalidated while reserving attempts', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_000);
+    try {
+      const { storage } = trackedMemoryStorage();
+      const sent: CloudAgentQueueReport[] = [];
+      const bulk = storage as unknown as { put: (entries: unknown) => Promise<void> };
+      const originalPut = bulk.put;
+      const outbox = createReportOutbox({
+        storage,
+        getQueue: () =>
+          ({
+            send: async (report: CloudAgentQueueReport) => {
+              sent.push(report);
+            },
+          }) as never,
+      });
+      bulk.put = async putEntries => {
+        await originalPut(putEntries);
+        outbox.invalidate();
+      };
+      outbox.record(quotaReport('msg_one'));
+
+      await outbox.repair(1_000);
+
+      expect(sent).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps index metadata for a replacement recorded during cleanup delete', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_000);
+    try {
+      const { entries, storage } = trackedMemoryStorage();
+      const sent: CloudAgentQueueReport[] = [];
+      const bulk = storage as unknown as { delete: (keys: unknown) => Promise<unknown> };
+      const originalDelete = bulk.delete;
+      let obligation = 0;
+      let replaced = false;
+      const outbox = createReportOutbox({
+        storage,
+        getQueue: () =>
+          ({
+            send: async (report: CloudAgentQueueReport) => {
+              sent.push(report);
+            },
+          }) as never,
+        createObligationId: () => `obligation-${++obligation}`,
+      });
+      bulk.delete = async keys => {
+        const result = await originalDelete(keys);
+        if (!replaced) {
+          replaced = true;
+          outbox.record(quotaReport('msg_one'));
+        }
+        return result;
+      };
+      outbox.record(quotaReport('msg_one'));
+
+      await outbox.repair(1_000);
+
+      expect(sent).toHaveLength(1);
+      expect(parsePendingRunReport(entries.get(reportOutboxKey('msg_one')))?.obligationId).toBe(
+        'obligation-2'
+      );
+      expect(outbox.pendingCount()).toBe(1);
+      expect(outbox.nextDueAt()).toBe(1_000);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps index metadata for a replacement recorded during invalid entry cleanup', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_000);
+    try {
+      const { entries, storage } = trackedMemoryStorage();
+      const badKey = reportOutboxKey('msg_one');
+      entries.set(badKey, { report: {}, obligationId: 'bad', attempts: 0, dueAt: 1 });
+      const bulk = storage as unknown as { delete: (keys: unknown) => Promise<unknown> };
+      const originalDelete = bulk.delete;
+      let replaced = false;
+      const outbox = createReportOutbox({
+        storage,
+        getQueue: () =>
+          ({
+            send: async () => {},
+          }) as never,
+        createObligationId: () => 'obligation-1',
+      });
+      bulk.delete = async keys => {
+        const result = await originalDelete(keys);
+        if (!replaced) {
+          replaced = true;
+          outbox.record(quotaReport('msg_one'));
+        }
+        return result;
+      };
+
+      await outbox.repair(1_000);
+
+      expect(parsePendingRunReport(entries.get(badKey))?.obligationId).toBe('obligation-1');
+      expect(outbox.pendingCount()).toBe(1);
+      expect(outbox.nextDueAt()).toBe(1_000);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('isolates oversized messages and splits at the message-count limit', () => {
+    const parsed = {
+      report: quotaReport('msg_a'),
+      obligationId: 'obligation-1',
+      attempts: 0,
+      dueAt: 1_000,
+    };
+    const oversized = { key: 'oversized', parsed, bytes: REPORT_QUEUE_MAX_MESSAGE_BYTES + 1 };
+    const normal = { key: 'normal', parsed, bytes: 1 };
+    const oversizedBatches = planSendBatches([normal, oversized, normal]);
+    expect(oversizedBatches.map(batch => batch.map(entry => entry.key))).toEqual([
+      ['normal'],
+      ['oversized'],
+      ['normal'],
+    ]);
+
+    const many = Array.from({ length: REPORT_QUEUE_BATCH_MAX_MESSAGES + 1 }, (_, index) => ({
+      key: `msg_${index}`,
+      parsed,
+      bytes: 1,
+    }));
+    expect(planSendBatches(many).map(batch => batch.length)).toEqual([
+      REPORT_QUEUE_BATCH_MAX_MESSAGES,
+      1,
+    ]);
   });
 });
 

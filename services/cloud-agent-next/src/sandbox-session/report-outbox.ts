@@ -22,7 +22,7 @@ type ReportQueue = {
 };
 type ReportStorage = Pick<DurableObjectStorage, 'kv' | 'get' | 'put' | 'delete'>;
 
-const REPORT_REPAIR_CHUNK_SIZE = 25;
+export const REPORT_REPAIR_CHUNK_SIZE = 25;
 export const REPORT_QUEUE_BATCH_MAX_MESSAGES = 100;
 export const REPORT_QUEUE_BATCH_MAX_BYTES = 128 * 1024;
 export const REPORT_QUEUE_MAX_MESSAGE_BYTES = 128 * 1024;
@@ -130,6 +130,38 @@ export function writeReportAnchor(
   anchor: Omit<ReportAnchor, 'version'>
 ): void {
   storage.kv.put<ReportAnchor>(REPORT_ANCHOR_KEY, { version: 1, ...anchor });
+}
+
+export type DueEntry = { key: string; parsed: PendingRunReport; bytes: number };
+
+export function planSendBatches(entries: readonly DueEntry[]): DueEntry[][] {
+  const batches: DueEntry[][] = [];
+  let current: DueEntry[] = [];
+  let currentBytes = 0;
+  for (const entry of entries) {
+    if (entry.bytes > REPORT_QUEUE_MAX_MESSAGE_BYTES) {
+      if (current.length > 0) {
+        batches.push(current);
+        current = [];
+        currentBytes = 0;
+      }
+      batches.push([entry]);
+      continue;
+    }
+    if (
+      current.length > 0 &&
+      (current.length >= REPORT_QUEUE_BATCH_MAX_MESSAGES ||
+        currentBytes + entry.bytes > REPORT_QUEUE_BATCH_MAX_BYTES)
+    ) {
+      batches.push(current);
+      current = [];
+      currentBytes = 0;
+    }
+    current.push(entry);
+    currentBytes += entry.bytes;
+  }
+  if (current.length > 0) batches.push(current);
+  return batches;
 }
 
 export function createReportOutbox(dependencies: ReportOutboxDependencies): ReportOutbox {
@@ -297,10 +329,16 @@ export function createReportOutbox(dependencies: ReportOutboxDependencies): Repo
     });
     if (confirmed.length === 0) return;
     await storage.delete(confirmed.map(entry => entry.key));
-    for (const entry of confirmed) removeIndexedMeta(entry.key);
+    for (const entry of confirmed) {
+      const current = storage.kv.get<unknown>(entry.key);
+      if (current === undefined) {
+        removeIndexedMeta(entry.key);
+      } else {
+        setIndexedMeta(entry.key, indexedMeta(parsePendingRunReport(current)));
+      }
+    }
   }
 
-  type DueEntry = { key: string; parsed: PendingRunReport; bytes: number };
   type ReservedEntry = {
     key: string;
     parsed: PendingRunReport;
@@ -338,61 +376,51 @@ export function createReportOutbox(dependencies: ReportOutboxDependencies): Repo
     }
     if (reserved.length === 0) return [];
     await storage.put(records);
+    const confirmed: ReservedEntry[] = [];
     for (const entry of reserved) {
-      setIndexedMeta(
-        entry.key,
-        {
-          valid: true,
-          obligationId: entry.parsed.obligationId,
-          attempts: entry.attempts,
-          dueAt,
-        },
-        expectedGeneration
-      );
-    }
-    return reserved;
-  }
-
-  function planSendBatches(entries: readonly DueEntry[]): DueEntry[][] {
-    const batches: DueEntry[][] = [];
-    let current: DueEntry[] = [];
-    let currentBytes = 0;
-    for (const entry of entries) {
-      if (entry.bytes > REPORT_QUEUE_MAX_MESSAGE_BYTES) {
-        if (current.length > 0) {
-          batches.push(current);
-          current = [];
-          currentBytes = 0;
-        }
-        batches.push([entry]);
+      const current = storage.kv.get<unknown>(entry.key);
+      const envelope = readPendingReportEnvelope(current);
+      if (
+        envelope !== undefined &&
+        envelope.obligationId === entry.parsed.obligationId &&
+        envelope.attempts === entry.attempts &&
+        envelope.dueAt === dueAt
+      ) {
+        setIndexedMeta(entry.key, envelope, expectedGeneration);
+        confirmed.push(entry);
         continue;
       }
-      if (
-        current.length > 0 &&
-        (current.length >= REPORT_QUEUE_BATCH_MAX_MESSAGES ||
-          currentBytes + entry.bytes > REPORT_QUEUE_BATCH_MAX_BYTES)
-      ) {
-        batches.push(current);
-        current = [];
-        currentBytes = 0;
+      if (current === undefined) {
+        removeIndexedMeta(entry.key);
+      } else {
+        setIndexedMeta(entry.key, indexedMeta(parsePendingRunReport(current)), expectedGeneration);
       }
-      current.push(entry);
-      currentBytes += entry.bytes;
     }
-    if (current.length > 0) batches.push(current);
-    return batches;
+    return confirmed;
+  }
+
+  async function cleanupAfterSend(
+    expected: readonly { key: string; obligationId: string }[]
+  ): Promise<void> {
+    try {
+      await deleteIfUnchanged(expected);
+    } catch {
+      logger
+        .withFields({ keyPrefix: REPORT_OUTBOX_PREFIX })
+        .warn('Cloud Agent report outbox cleanup failed; retry scheduled');
+    }
   }
 
   async function sendSingle(queue: ReportQueue, entry: ReservedEntry): Promise<void> {
+    const expected = [{ key: entry.key, obligationId: entry.parsed.obligationId }];
     try {
       await queue.send(entry.parsed.report);
-      await deleteIfUnchanged([{ key: entry.key, obligationId: entry.parsed.obligationId }]);
     } catch {
       logFailure(entry.parsed, entry.attempts, entry.abandoned);
-      if (entry.abandoned) {
-        await deleteIfUnchanged([{ key: entry.key, obligationId: entry.parsed.obligationId }]);
-      }
+      if (entry.abandoned) await cleanupAfterSend(expected);
+      return;
     }
+    await cleanupAfterSend(expected);
   }
 
   async function dispatchBatch(
@@ -414,18 +442,19 @@ export function createReportOutbox(dependencies: ReportOutboxDependencies): Repo
       }
       return;
     }
+    const expected = entries.map(entry => ({
+      key: entry.key,
+      obligationId: entry.parsed.obligationId,
+    }));
     try {
       await sendBatch(entries.map(entry => ({ body: entry.parsed.report })));
-      await deleteIfUnchanged(
-        entries.map(entry => ({ key: entry.key, obligationId: entry.parsed.obligationId }))
-      );
     } catch {
       if (expectedGeneration !== generation) {
         for (const entry of entries) {
           logFailure(entry.parsed, entry.attempts, entry.abandoned);
         }
         const abandoned = entries.filter(entry => entry.abandoned);
-        await deleteIfUnchanged(
+        await cleanupAfterSend(
           abandoned.map(entry => ({ key: entry.key, obligationId: entry.parsed.obligationId }))
         );
         return;
@@ -434,7 +463,9 @@ export function createReportOutbox(dependencies: ReportOutboxDependencies): Repo
         if (expectedGeneration !== generation) return;
         await sendSingle(queue, entry);
       }
+      return;
     }
+    await cleanupAfterSend(expected);
   }
 
   async function runRepair(now: number): Promise<void> {
@@ -450,18 +481,16 @@ export function createReportOutbox(dependencies: ReportOutboxDependencies): Repo
     for (let offset = 0; offset < keys.length; offset += REPORT_REPAIR_CHUNK_SIZE) {
       if (repairGeneration !== generation) return;
       const chunkKeys = keys.slice(offset, offset + REPORT_REPAIR_CHUNK_SIZE);
-      // Re-read the bounded chunk after any earlier queue I/O so direct
-      // storage mutations and replacement obligations are observed.
-      const rawByKey = await storage.get<unknown>(chunkKeys);
-      if (repairGeneration !== generation) return;
 
-      const invalidKeys: string[] = [];
+      const invalidEntries: { key: string; raw: unknown }[] = [];
       const abandonedExpected: { key: string; obligationId: string }[] = [];
       const dueEntries: DueEntry[] = [];
 
       for (const key of chunkKeys) {
         if (repairGeneration !== generation) return;
-        const raw = rawByKey.get(key);
+        // Re-read each key after any earlier queue I/O so replacements recorded
+        // while an awaited operation was in flight are observed.
+        const raw = storage.kv.get<unknown>(key);
         const envelope = readPendingReportEnvelope(raw);
         const index = indexEntriesFor(repairGeneration);
         const cachedMeta = index?.get(key);
@@ -486,7 +515,7 @@ export function createReportOutbox(dependencies: ReportOutboxDependencies): Repo
         if (index) setIndexedMeta(key, indexedMeta(parsed), repairGeneration);
         if (parsed === undefined) {
           if (raw !== undefined) {
-            invalidKeys.push(key);
+            invalidEntries.push({ key, raw });
           } else {
             removeIndexedMeta(key);
           }
@@ -509,6 +538,7 @@ export function createReportOutbox(dependencies: ReportOutboxDependencies): Repo
         const queue = getQueue();
         if (!queue) {
           const reserved = await reserveEntries(dueEntries, now, repairGeneration);
+          if (repairGeneration !== generation) return;
           const abandoned: { key: string; obligationId: string }[] = [];
           for (const entry of reserved) {
             logFailure(entry.parsed, entry.attempts, entry.abandoned);
@@ -521,6 +551,7 @@ export function createReportOutbox(dependencies: ReportOutboxDependencies): Repo
           for (const dueEntry of dueEntries) {
             if (repairGeneration !== generation) return;
             const reserved = await reserveEntries([dueEntry], now, repairGeneration);
+            if (repairGeneration !== generation) return;
             for (const entry of reserved) {
               await sendSingle(queue, entry);
             }
@@ -538,10 +569,9 @@ export function createReportOutbox(dependencies: ReportOutboxDependencies): Repo
       }
 
       if (repairGeneration !== generation) return;
-      if (invalidKeys.length > 0) {
+      if (invalidEntries.length > 0) {
         const toDelete: string[] = [];
-        for (const key of invalidKeys) {
-          const raw = rawByKey.get(key);
+        for (const { key, raw } of invalidEntries) {
           const current = storage.kv.get<unknown>(key);
           if (current === undefined) {
             removeIndexedMeta(key);
@@ -566,7 +596,14 @@ export function createReportOutbox(dependencies: ReportOutboxDependencies): Repo
         }
         if (toDelete.length > 0) {
           await storage.delete(toDelete);
-          for (const key of toDelete) removeIndexedMeta(key);
+          for (const key of toDelete) {
+            const current = storage.kv.get<unknown>(key);
+            if (current === undefined) {
+              removeIndexedMeta(key);
+            } else {
+              setIndexedMeta(key, indexedMeta(parsePendingRunReport(current)), repairGeneration);
+            }
+          }
         }
       }
       await deleteIfUnchanged(abandonedExpected);

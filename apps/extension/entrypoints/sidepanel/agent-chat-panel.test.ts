@@ -941,6 +941,33 @@ describe('streamed conversation updates', () => {
     expect(store.get(streamingAssistantTextAtomFamily('conversation-1'))).toBeUndefined();
   });
 
+  it('reads the canonical conversation store atom before sending', async () => {
+    renderPanel();
+    await waitFor(() => {
+      expect(panelFixture.composer).toBeDefined();
+    });
+    const updated = createPanelConversationStore();
+    act(() => {
+      store.set(conversationStoreAtom, {
+        ...updated,
+        conversations: updated.conversations.map(conversation => ({
+          ...conversation,
+          eventsLoaded: false,
+        })),
+      });
+      store.set(draftAtomFamily('conversation-1'), 'question');
+    });
+
+    act(() => {
+      panelFixture.composer?.onSubmit();
+    });
+
+    expect({
+      draft: store.get(draftAtomFamily('conversation-1')),
+      runStarted: panelFixture.runAgentOptions !== undefined,
+    }).toStrictEqual({ draft: 'question', runStarted: false });
+  });
+
   it('commits pending streamed text and flushes persistence on pagehide', async () => {
     const assistant: Extract<AgentConversationEvent, { readonly type: 'message' }> = {
       id: 'assistant-1',

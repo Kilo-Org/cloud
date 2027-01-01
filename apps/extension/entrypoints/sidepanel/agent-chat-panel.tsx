@@ -419,13 +419,16 @@ export const AgentChatPanel = ({
   const isChatActive =
     isVisible || hasActiveRun || compactingConversationIds.length > 0 || isWorkflowRunPending;
   const [
-    conversationStore,
+    hookConversationStore,
     setConversationStore,
     isConversationStoreLoaded,
     isConversationStoreSettled,
     ,
     flushConversationStore,
   ] = useStoredAgentConversations({ enabled: isChatActive });
+  const conversationStoreFromAtom = useAtomValue(conversationStoreAtom);
+  const conversationStore = conversationStoreFromAtom ?? hookConversationStore;
+  const readConversationStore = () => store.get(conversationStoreAtom) ?? hookConversationStore;
   const {
     isLoaded: isMemoriesLoaded,
     loadError: isMemoriesLoadError,
@@ -443,7 +446,6 @@ export const AgentChatPanel = ({
   const isMemoriesSettled = isMemoriesLoaded || isMemoriesLoadError;
   const isWorkflowsSettled = isWorkflowsLoaded || isWorkflowsLoadError;
   const isConversationStoreLoadError = isConversationStoreSettled && !isConversationStoreLoaded;
-  const conversationStoreRef = useRef(conversationStore);
   const memoriesRef = useRef(memories);
   const workflowsRef = useRef(workflows);
   const runStatesRef = useRef(new Map<string, ConversationRunState>());
@@ -528,7 +530,7 @@ export const AgentChatPanel = ({
         return;
       }
 
-      const conversation = conversationStoreRef.current.conversations.find(
+      const conversation = readConversationStore().conversations.find(
         item => item.id === conversationId
       );
       const runModel = conversation?.model ?? '';
@@ -644,7 +646,6 @@ export const AgentChatPanel = ({
     isTabSelected: selectedTabId !== undefined,
   });
 
-  conversationStoreRef.current = conversationStore;
   memoriesRef.current = memories;
   workflowsRef.current = workflows;
 
@@ -937,11 +938,7 @@ export const AgentChatPanel = ({
         }
       );
       storeChanged = changed;
-      if (changed) {
-        conversationStoreRef.current = nextStore;
-        return nextStore;
-      }
-      return currentStore;
+      return changed ? nextStore : currentStore;
     });
     return storeChanged;
   };
@@ -974,11 +971,6 @@ export const AgentChatPanel = ({
       return;
     }
 
-    conversationStoreRef.current = updateStoredConversationSettings(
-      conversationStoreRef.current,
-      conversationStoreRef.current.activeConversationId,
-      settings
-    );
     setConversationStore(currentStore =>
       updateStoredConversationSettings(currentStore, currentStore.activeConversationId, settings)
     );
@@ -1087,7 +1079,7 @@ export const AgentChatPanel = ({
       clearRunState(conversationId);
     };
 
-    const conversation = conversationStoreRef.current.conversations.find(
+    const conversation = readConversationStore().conversations.find(
       candidate => candidate.id === conversationId
     );
     if (conversation === undefined) {
@@ -1236,7 +1228,7 @@ export const AgentChatPanel = ({
   };
 
   const submitMessage = (conversationId: string, text: string): void => {
-    const conversation = conversationStoreRef.current.conversations.find(
+    const conversation = readConversationStore().conversations.find(
       candidate => candidate.id === conversationId
     );
 
@@ -1278,7 +1270,7 @@ export const AgentChatPanel = ({
 
   const submitDraft = (): void => {
     const text = store.get(draftAtomFamily(activeConversationId)).trim();
-    const conversation = getActiveStoredConversation(conversationStoreRef.current);
+    const conversation = getActiveStoredConversation(readConversationStore());
     const action = resolveSendAction({
       hasModel: isModelInCatalog(conversation.model ?? ''),
       hasTargetTab:
@@ -1316,7 +1308,7 @@ export const AgentChatPanel = ({
   };
 
   const retryTurn = (conversationId: string, errorEventId: string): void => {
-    const conversation = conversationStoreRef.current.conversations.find(
+    const conversation = readConversationStore().conversations.find(
       candidate => candidate.id === conversationId
     );
     const runSelectedTabId = getSelectedInspectableTabId({
@@ -1383,7 +1375,7 @@ export const AgentChatPanel = ({
       return;
     }
     const targetConversationId = workflowRunRequest.conversationId ?? activeConversationId;
-    const targetConversationForRun = conversationStoreRef.current.conversations.find(
+    const targetConversationForRun = readConversationStore().conversations.find(
       candidate => candidate.id === targetConversationId
     );
     if (targetConversationForRun === undefined) {
@@ -1422,7 +1414,7 @@ export const AgentChatPanel = ({
 
     void (async (): Promise<void> => {
       try {
-        const initialConversation = conversationStoreRef.current.conversations.find(
+        const initialConversation = readConversationStore().conversations.find(
           candidate => candidate.id === activeConversationId
         );
         if (
@@ -1447,9 +1439,7 @@ export const AgentChatPanel = ({
           });
         } catch {
           if (
-            conversationStoreRef.current.conversations.some(
-              candidate => candidate.id === conversationId
-            )
+            readConversationStore().conversations.some(candidate => candidate.id === conversationId)
           ) {
             appendEvents(conversationId, [
               createConversationErrorEvent({
@@ -1466,7 +1456,7 @@ export const AgentChatPanel = ({
           return;
         }
 
-        const conversation = conversationStoreRef.current.conversations.find(
+        const conversation = readConversationStore().conversations.find(
           candidate => candidate.id === conversationId
         );
         if (conversation === undefined || !isStoredConversationHydrated(conversation)) {
@@ -1614,9 +1604,9 @@ export const AgentChatPanel = ({
 
   /*
    * Drain a queued message once its conversation is idle. This must be an effect, not part
-   * of startTurn's finally: React batches the run's last setConversationStore calls, so
-   * conversationStoreRef.current is only current after the commit, and a drain inside the
-   * finally would build the next request without the turn it is answering. A conversation
+   * of startTurn's finally: React batches the run's last setConversationStore calls, so the
+   * committed conversation store render state is only current after the commit, and a drain
+   * inside the finally would build the next request without the turn it is answering. A conversation
    * whose stored model is not in the loaded catalog keeps waiting; the model-repair effect
    * repairs the model and re-runs this one through the modelOptions dependency.
    */
@@ -1628,7 +1618,7 @@ export const AgentChatPanel = ({
     const runningIds = store.get(runningConversationIdsAtom);
     const compactingIds = store.get(compactingConversationIdsAtom);
 
-    for (const conversation of conversationStoreRef.current.conversations) {
+    for (const conversation of readConversationStore().conversations) {
       const queued = store.get(queuedMessageAtomFamily(conversation.id));
 
       if (
@@ -1665,17 +1655,18 @@ export const AgentChatPanel = ({
 
     captureEvent(CONVERSATION_CREATED_EVENT);
 
+    let createdConversationId: string | undefined;
     setConversationStore(currentStore => {
       const nextStore = createNextStoredConversation(currentStore, {
         mode,
         model,
         thinkingEffort,
       });
-      conversationStoreRef.current = nextStore;
+      createdConversationId = nextStore.activeConversationId;
       return nextStore;
     });
 
-    const newConversationId = conversationStoreRef.current.activeConversationId;
+    const newConversationId = createdConversationId ?? readConversationStore().activeConversationId;
 
     isCreateDefaultInFlightRef.current = true;
     setPendingCreateDefaultConversationId(newConversationId);
@@ -1693,15 +1684,11 @@ export const AgentChatPanel = ({
             const conversation = currentStore.conversations.find(
               item => item.id === newConversationId
             );
-            const nextStore =
-              conversation === undefined || conversation.selectedTabId !== undefined
-                ? currentStore
-                : updateStoredConversationSettings(currentStore, newConversationId, {
-                    selectedTabId: initialTabId,
-                  });
-
-            conversationStoreRef.current = nextStore;
-            return nextStore;
+            return conversation === undefined || conversation.selectedTabId !== undefined
+              ? currentStore
+              : updateStoredConversationSettings(currentStore, newConversationId, {
+                  selectedTabId: initialTabId,
+                });
           });
         }
       } finally {
@@ -1718,11 +1705,7 @@ export const AgentChatPanel = ({
       return;
     }
 
-    conversationStoreRef.current = setActiveStoredConversation(
-      conversationStoreRef.current,
-      conversationId
-    );
-    setConversationStore(conversationStoreRef.current);
+    setConversationStore(currentStore => setActiveStoredConversation(currentStore, conversationId));
   };
 
   const abortConversationRun = useCallback(
@@ -1750,14 +1733,13 @@ export const AgentChatPanel = ({
       }
 
       abortConversationRun(conversationId);
-      const currentStore = conversationStoreRef.current;
+      const currentStore = readConversationStore();
       const closedConversation = currentStore.conversations.find(
         conversation => conversation.id === conversationId
       );
       const wasEmpty =
         closedConversation !== undefined && isStoredConversationEmpty(closedConversation);
       const nextStore = closeStoredConversationTab(currentStore, conversationId);
-      conversationStoreRef.current = nextStore;
       setConversationStore(nextStore);
 
       /*
@@ -1780,6 +1762,8 @@ export const AgentChatPanel = ({
         persistDraft(id, '');
       }
     },
+    // ReadConversationStore reads the canonical atom through the stable store.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
     [abortConversationRun, isConversationStoreLoaded, setConversationStore]
   );
 
@@ -1790,7 +1774,7 @@ export const AgentChatPanel = ({
       }
 
       if (
-        isStoredConversationOpen(conversationStoreRef.current, conversationId) &&
+        isStoredConversationOpen(readConversationStore(), conversationId) &&
         !globalThis.confirm('Delete this conversation and close its tab?')
       ) {
         return;
@@ -1804,6 +1788,8 @@ export const AgentChatPanel = ({
       evictConversationAtoms(conversationId);
       persistDraft(conversationId, '');
     },
+    // ReadConversationStore reads the canonical atom through the stable store.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
     [abortConversationRun, isConversationStoreLoaded, setConversationStore]
   );
 
@@ -1814,7 +1800,7 @@ export const AgentChatPanel = ({
       }
 
       const runningIds = store.get(runningConversationIdsAtom);
-      const currentStore = conversationStoreRef.current;
+      const currentStore = readConversationStore();
       const nextStore = openStoredConversation({
         conversationId,
         isActiveConversationEmpty:
@@ -1829,9 +1815,10 @@ export const AgentChatPanel = ({
           persistDraft(conversation.id, '');
         }
       }
-      conversationStoreRef.current = nextStore;
       setConversationStore(nextStore);
     },
+    // ReadConversationStore reads the canonical atom through the stable store.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
     [isConversationStoreLoaded, setConversationStore, store]
   );
 

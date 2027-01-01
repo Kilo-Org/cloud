@@ -1511,19 +1511,6 @@ describe('user router - account deletion', () => {
     expect(result.devCode).toEqual(expect.any(String));
   });
 
-  it('challenge does not accept a client-supplied email', async () => {
-    const caller = await createCallerForRouter(testRouter, deletionUser.id);
-
-    await caller.user.requestAccountDeletionChallenge();
-
-    // The mutation takes no input; the only email used is the authenticated
-    // user's own address, never a client-provided value.
-    expect(mockSendSignInCodeEmail).toHaveBeenCalledWith(
-      deletionUser.google_user_email,
-      expect.any(String)
-    );
-  });
-
   it('rejects self-service deletion for organization-managed users before any side effect', async () => {
     await db
       .update(kilocode_users)

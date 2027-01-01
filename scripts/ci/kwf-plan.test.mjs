@@ -1247,6 +1247,58 @@ test('sensitive CI policy paths trigger conservative full planning', () => {
   }
 });
 
+test('CI tests and task execution runners do not trigger conservative full planning', () => {
+  const { dir, base, git } = fixture;
+  const nonPolicyPaths = [
+    'scripts/ci/cloud-agent-plan.test.mjs',
+    'scripts/ci/run-cloud-agent-parts.sh',
+  ];
+  try {
+    for (const rel of nonPolicyPaths) {
+      git(['reset', '--quiet', '--hard', base]);
+      git(['clean', '--quiet', '-f']);
+      const target = join(dir, rel);
+      mkdirSync(dirname(target), { recursive: true });
+      writeFileSync(target, '// touched non-policy input\n');
+      git(['add', '-A']);
+      git(['commit', '--quiet', '-m', `touch ${rel}`]);
+      const headSha = git(['rev-parse', 'HEAD']).trim();
+      const plan = buildNativePlan(
+        {
+          version: 1,
+          event: 'pull_request',
+          repo: 'Kilo-Org/cloud',
+          testedSha: headSha,
+          baseSha: base,
+          policySha: base,
+          prNumber: 1,
+        },
+        { cwd: dir, policyRoot: repoRoot }
+      );
+      assert.deepEqual(validateNativePlan(plan), { ok: true, problems: [] });
+      const suites = normalizeSuites(plan);
+      assert.equal(
+        suites['extension-ci'].disposition,
+        'not_applicable',
+        `${rel} does not fan out the extension suite`
+      );
+      assert.equal(
+        suites['kilo-app-ci'].disposition,
+        'not_applicable',
+        `${rel} does not fan out the mobile suite`
+      );
+      assert.equal(
+        suites.ci.obligations.filter(id => id.startsWith('web-test/shard-')).length,
+        0,
+        `${rel} does not fan out full web shards`
+      );
+    }
+  } finally {
+    git(['reset', '--quiet', '--hard', base]);
+    git(['clean', '--quiet', '-f']);
+  }
+});
+
 test('unsafe workspace member names fail closed in planning', () => {
   const { dir, base, git } = fixture;
   const workspaceManifest = join(dir, 'packages/shared/package.json');

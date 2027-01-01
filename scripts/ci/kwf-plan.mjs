@@ -34,6 +34,11 @@ const EVENTS = new Set(['pull_request', 'merge_group', 'push']);
 const SUPPORTED_REPO = 'Kilo-Org/cloud';
 const POLICY_FILE_RE =
   /^(?:\.github\/(?:workflows|actions)\/.+|scripts\/ci\/.+|scripts\/(?:affected-workspaces|changed-dependencies|ci-wiring-suites|validate|build-key-inputs|ttsc-plugin-key)\.mjs|scripts\/changed-workspaces\.sh|scripts\/(?:typecheck-all|lint-all)\.sh|services\/uts\/scripts\/ci-postgres\.ts)$/;
+// Tests and task execution runners under scripts/ci cannot change selection
+// policy. Their dedicated path filters still select the affected suites, so
+// treating them as policy would fan out every suite for no coverage gain.
+const NON_POLICY_CI_FILE_RE =
+  /^scripts\/ci\/(?:.*\.(?:test|spec)\.[cm]?[jt]sx?|run-cloud-agent-parts\.sh)$/;
 const TASK_KEY_RE = /^[a-zA-Z0-9._:/-]{1,256}$/;
 
 const INPUT_KEYS = new Set([
@@ -1104,7 +1109,9 @@ export function buildNativePlan(rawInput, options = {}) {
     input.changedFiles !== undefined
       ? [...input.changedFiles]
       : changedFilesFromGit(baseSha, input.testedSha, repoDir);
-  const policyChanged = changedFiles.some(file => POLICY_FILE_RE.test(file));
+  const policyChanged = changedFiles.some(
+    file => POLICY_FILE_RE.test(file) && !NON_POLICY_CI_FILE_RE.test(file)
+  );
   const effectiveFull = input.forceFull || policyChanged;
   const ttscPluginMissing = input.event === 'push';
 

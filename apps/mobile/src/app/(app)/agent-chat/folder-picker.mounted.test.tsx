@@ -257,6 +257,103 @@ describe('FolderPickerScreen hardware Back', () => {
     });
   });
 
+  it('pops one level per rapid Back press and restores the launch listing', async () => {
+    listFn.mockImplementation((_connection, _connectionId, requestedPath) => {
+      if (requestedPath === 'src') {
+        return Promise.resolve({
+          ok: true,
+          path: 'src',
+          directories: [{ name: 'server', path: 'src/server' }],
+        });
+      }
+      if (requestedPath === 'src/server') {
+        return Promise.resolve({ ok: true, path: 'src/server', directories: [] });
+      }
+      return Promise.resolve({
+        ok: true,
+        path: '',
+        directories: [{ name: 'src', path: 'src' }],
+      });
+    });
+    const renderer = await mount();
+    const first = findByType(renderer.root, 'Pressable')[0];
+    if (!first) {
+      throw new Error('folder row did not mount');
+    }
+    act(() => {
+      (first.props.onPress as () => void)();
+    });
+    await settle();
+    const second = findByType(renderer.root, 'Pressable')[0];
+    if (!second) {
+      throw new Error('child folder row did not mount');
+    }
+    act(() => {
+      (second.props.onPress as () => void)();
+    });
+    await settle();
+
+    // Two Back presses before a render must pop both levels: src/server ->
+    // src -> ''. The second press must not reuse the stale parent path.
+    act(() => {
+      expect(backHandlers.press()).toEqual([true]);
+      expect(backHandlers.press()).toEqual([true]);
+    });
+    await settle();
+
+    expect(findByType(renderer.root, 'Skeleton')).toHaveLength(0);
+    expect(findByType(renderer.root, 'Pressable')).toHaveLength(1);
+    const header = findByType(renderer.root, 'SheetHeader')[0];
+    if (!header) {
+      throw new Error('picker header did not mount');
+    }
+    expect(propOf(header, 'title')).toBe('my-project');
+
+    act(() => {
+      (header.props.onDone as () => void)();
+    });
+    expect(bridge.onSelect).toHaveBeenLastCalledWith('');
+    act(() => {
+      renderer.unmount();
+    });
+  });
+
+  it('uses Windows separators for the nested title and one-level Back', async () => {
+    listFn.mockImplementation((_connection, _connectionId, requestedPath) => {
+      if (requestedPath === 'src') {
+        return Promise.resolve({
+          ok: true,
+          path: 'src',
+          directories: [{ name: 'server', path: 'src\\server' }],
+        });
+      }
+      if (requestedPath === 'src\\server') {
+        return Promise.resolve({ ok: true, path: 'src\\server', directories: [] });
+      }
+      return Promise.resolve({ ok: true, path: '', directories: [] });
+    });
+    bridge.currentPath = 'src\\server';
+    const renderer = await mount();
+
+    const header = findByType(renderer.root, 'SheetHeader')[0];
+    if (!header) {
+      throw new Error('The nested picker header did not mount');
+    }
+    expect(propOf(header, 'title')).toBe('server');
+
+    expect(backHandlers.press()).toEqual([true]);
+    await settle();
+    expect(listFn.mock.calls.at(-1)?.[2]).toBe('src');
+    expect(propOf(findByType(renderer.root, 'SheetHeader')[0], 'title')).toBe('src');
+
+    expect(backHandlers.press()).toEqual([true]);
+    await settle();
+    expect(listFn.mock.calls.at(-1)?.[2]).toBeUndefined();
+    act(() => {
+      renderer.unmount();
+    });
+  });
+
   it('ignores hardware Back while the route is not focused', async () => {
     listFn.mockResolvedValueOnce({ ok: true, path: '', directories: [] });
     const renderer = await mount();

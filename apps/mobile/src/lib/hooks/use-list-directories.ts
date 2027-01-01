@@ -39,6 +39,26 @@ function sortDirectories(directories: readonly DirectoryEntry[], locale: string)
   });
 }
 
+/**
+ * Index of the last `/` or `\` separator in a CLI path (`-1` when the path has
+ * no separator). The SDK accepts either separator, so parent and title
+ * derivation must handle both.
+ */
+function lastPathSeparatorIndex(path: string): number {
+  return Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'));
+}
+
+/** Parent of a CLI directory path (`''` for a top-level path). */
+export function directoryParentPath(path: string): string {
+  const separator = lastPathSeparatorIndex(path);
+  return separator === -1 ? '' : path.slice(0, separator);
+}
+
+/** Final segment of a CLI directory path, used as the folder picker title. */
+export function directoryName(path: string): string {
+  return path.slice(lastPathSeparatorIndex(path) + 1);
+}
+
 /** The folder picker's view of the current listing. */
 type ListDirectoriesState =
   | { phase: 'skeleton'; path: string }
@@ -49,6 +69,8 @@ type ListDirectoriesState =
 export type UseListDirectoriesResult = {
   /** State of the most recently requested listing. */
   state: ListDirectoriesState | null;
+  /** The current directory path (`null` before the first `list` call). */
+  path: string | null;
   /**
    * List one level of `path` (`""` means the CLI launch directory). Serves a
    * previously listed path from cache synchronously; otherwise shows skeleton
@@ -59,6 +81,12 @@ export type UseListDirectoriesResult = {
    * attempt cannot start and the Retry budget must stay unarmed.
    */
   list: (path: string) => void;
+  /**
+   * Move up one directory level and restore its listing. Reads the current
+   * path synchronously, so rapid repeated calls each pop one level. Returns
+   * whether the path moved (false at the launch directory).
+   */
+  goBack: () => boolean;
 };
 
 /**
@@ -292,6 +320,15 @@ export function useListDirectories(connectionId: string | null): UseListDirector
     setPath(nextPath);
   }, []);
 
+  const goBack = useCallback((): boolean => {
+    const currentPath = requestedPathRef.current;
+    if (currentPath === null || currentPath === '') {
+      return false;
+    }
+    list(directoryParentPath(currentPath));
+    return true;
+  }, [list]);
+
   const state = useMemo<ListDirectoriesState | null>(() => {
     if (path === null) {
       // No `list` call yet: the picker renders its skeleton branch.
@@ -321,5 +358,5 @@ export function useListDirectories(connectionId: string | null): UseListDirector
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [path, query.data, query.isError, query.isPending, getLanguageSnapshot()]);
 
-  return { state, list };
+  return { state, path, list, goBack };
 }

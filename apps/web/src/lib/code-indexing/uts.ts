@@ -9,6 +9,7 @@ type CodeIndexingSsoContext = {
   botId?: string;
   delegatedWorkload?: boolean;
   cloudAgentAuthority?: unknown;
+  cloudAgentRuntimeProxied?: boolean;
   userBearerFamily?: string;
   browserSso?: { ssoOrganizationId?: string; workosOrganizationId?: string };
 };

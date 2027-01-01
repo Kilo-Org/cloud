@@ -398,8 +398,10 @@ describe('resolveEnvironmentBuildTarget', () => {
 
       pending.get(STANDARD4)?.resolve({ policy: 'charged', admitted: true });
       await flush();
-      pending.get(STANDARD3)?.reject(new Error('earlier admission failure'));
+      const firstAttempt = pending.get(STANDARD3);
+      firstAttempt?.reject(new Error('earlier admission failure'));
       await flush();
+      expect(pending.get(STANDARD3)).not.toBe(firstAttempt);
       pending.get(STANDARD3)?.reject(new Error('earlier admission failure'));
       await expect(resolution).rejects.toMatchObject({
         code: 'SERVICE_UNAVAILABLE',
@@ -415,8 +417,10 @@ describe('resolveEnvironmentBuildTarget', () => {
       const resolution = target([], { sandboxAllocation: 'cloudflare-containers-standard-3' });
       await flush();
 
-      pending.get(STANDARD3)?.reject(new Error('first check failed'));
+      const firstAttempt = pending.get(STANDARD3);
+      firstAttempt?.reject(new Error('first check failed'));
       await flush();
+      expect(pending.get(STANDARD3)).not.toBe(firstAttempt);
       pending.get(STANDARD3)?.reject(new Error('first check failed'));
       await expect(resolution).rejects.toMatchObject({
         code: 'SERVICE_UNAVAILABLE',

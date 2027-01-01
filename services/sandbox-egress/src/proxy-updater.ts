@@ -184,7 +184,7 @@ export interface ProxyUpdaterDeps {
   readyFile: string;
   keys: ReleaseKeySet;
   readReleaseParameter: (signal?: AbortSignal) => Promise<string | undefined>;
-  downloadBytes: (url: string) => Promise<Uint8Array>;
+  downloadBytes: (url: string, signal?: AbortSignal) => Promise<Uint8Array>;
   checkSyntax: (filePath: string) => Promise<void>;
   restartProxy: () => Promise<void>;
   hasReadyMarker?: (path: string) => Promise<boolean>;
@@ -302,6 +302,55 @@ async function waitForReady(input: {
   }
 }
 
+function abortError(signal: AbortSignal): unknown {
+  return signal.reason ?? new DOMException('The operation was aborted', 'AbortError');
+}
+
+function throwIfAborted(signal?: AbortSignal) {
+  if (signal?.aborted) throw abortError(signal);
+}
+
+function raceAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise;
+  if (signal.aborted) {
+    promise.catch(() => {});
+    return Promise.reject(abortError(signal));
+  }
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      cleanup();
+      promise.catch(() => {});
+      reject(abortError(signal));
+    };
+    const cleanup = () => {
+      signal.removeEventListener('abort', onAbort);
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      value => {
+        cleanup();
+        resolve(value);
+      },
+      error => {
+        cleanup();
+        reject(error);
+      }
+    );
+  });
+}
+
+function abortableSleep(
+  customSleep: ((ms: number) => Promise<void>) | undefined,
+  signal?: AbortSignal
+): (ms: number) => Promise<void> {
+  if (!signal) return customSleep ?? (ms => delay(ms));
+  if (!customSleep) return ms => delay(ms, undefined, { signal });
+  return ms => {
+    throwIfAborted(signal);
+    return raceAbort(customSleep(ms), signal);
+  };
+}
+
 async function pruneOldReleases(stateDir: string, keepTargets: Array<string | undefined>) {
   const releasesDir = join(stateDir, 'releases');
   const keep = new Set(
@@ -326,7 +375,7 @@ export async function runProxyUpdate(
   deps: ProxyUpdaterDeps,
   signal?: AbortSignal
 ): Promise<ProxyUpdateResult> {
-  const sleep = deps.sleep ?? (ms => delay(ms));
+  const sleep = abortableSleep(deps.sleep, signal);
   const now = deps.now ?? Date.now;
   const hasReady = deps.hasReadyMarker ?? (async path => existsSync(path));
   const currentLink = join(deps.stateDir, 'current');
@@ -385,6 +434,7 @@ export async function runProxyUpdate(
     await syncDirectory(deps.stateDir);
   };
   const rollbackActivation = async (pending: PendingActivation): Promise<ProxyUpdateResult> => {
+    throwIfAborted(signal);
     invalidateCache();
     if (pending.rollbackTarget) {
       await atomicSymlink(currentLink, pending.rollbackTarget);
@@ -403,6 +453,7 @@ export async function runProxyUpdate(
     return { status: 'rolled_back', version: pending.version, sha256: pending.sha256 };
   };
 
+  throwIfAborted(signal);
   // Complete any activation that was interrupted before readiness or rollback finished.
   let pending: PendingActivation | undefined;
   try {
@@ -415,10 +466,14 @@ export async function runProxyUpdate(
     return await rollbackActivation(pending);
   }
 
+  throwIfAborted(signal);
   const raw = (await deps.readReleaseParameter(signal))?.trim();
+  throwIfAborted(signal);
 
   const restartAndConfirmReady = async () => {
+    throwIfAborted(signal);
     await rm(deps.readyFile, { force: true });
+    throwIfAborted(signal);
     try {
       await deps.restartProxy();
       return await waitForReady({
@@ -429,12 +484,14 @@ export async function runProxyUpdate(
         now,
       });
     } catch {
+      if (signal?.aborted) throw abortError(signal);
       // A restart error is not readiness. Fall through and restore the known-good release.
       return false;
     }
   };
 
   if (!raw || raw === 'baked') {
+    throwIfAborted(signal);
     invalidateCache();
     const existingTarget = await readSymlinkTarget(currentLink);
     if (!existingTarget) return { status: 'baked' };
@@ -537,7 +594,9 @@ export async function runProxyUpdate(
     return { status: 'skipped_failed', sha256: manifest.sha256 };
   }
 
-  const bytes = await deps.downloadBytes(manifest.url);
+  throwIfAborted(signal);
+  const bytes = await deps.downloadBytes(manifest.url, signal);
+  throwIfAborted(signal);
   if (cacheStats) cacheStats.digestVerifications += 1;
   verifyProxyReleaseDigests(bytes, manifest);
 
@@ -562,6 +621,7 @@ export async function runProxyUpdate(
     await writeFile(join(stagingDir, 'version.txt'), `${manifest.version}\n`, { mode: 0o644 });
     await writeFile(join(stagingDir, 'sha256.txt'), `${manifest.sha256}\n`, { mode: 0o644 });
     await deps.checkSyntax(scriptPath);
+    throwIfAborted(signal);
     if (repairing) {
       // The live release is about to be overwritten in place; persist the rollback plan first.
       await writePendingActivation(pendingForRelease);
@@ -612,10 +672,11 @@ export async function runProxyUpdate(
   return await rollbackActivation(pendingForRelease);
 }
 
-async function boundedDownload(url: string): Promise<Uint8Array> {
+async function boundedDownload(url: string, signal?: AbortSignal): Promise<Uint8Array> {
+  const timeoutSignal = AbortSignal.timeout(30_000);
   const response = await fetch(url, {
     redirect: 'error',
-    signal: AbortSignal.timeout(30_000),
+    signal: signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal,
   });
   if (!response.ok) {
     await response.body?.cancel();
@@ -675,14 +736,19 @@ export async function proxyUpdateLoop(
   options: ProxyUpdateLoopOptions = {}
 ): Promise<void> {
   const intervalMs = options.intervalMs ?? DEFAULT_UPDATE_INTERVAL_MS;
+  if (!Number.isFinite(intervalMs) || intervalMs <= 0) {
+    throw new Error('Proxy update interval must be a positive finite number');
+  }
   const signal = options.signal;
   const wait = options.wait ?? waitForUpdateInterval;
   const onError = options.onError ?? reportUpdateError;
   while (!signal?.aborted) {
     try {
       const result = await runProxyUpdate(deps, signal);
+      if (signal?.aborted) break;
       options.onResult?.(result);
     } catch (error) {
+      if (signal?.aborted) break;
       onError(error);
     }
     if (signal?.aborted) break;

@@ -1503,4 +1503,141 @@ describe('proxy update loop', () => {
     expect(results).toEqual([{ status: 'baked' }, { status: 'baked' }]);
     expect(readReleaseParameter).toHaveBeenCalledTimes(3);
   });
+
+  it('rejects non-positive or non-finite intervals', async () => {
+    const stateDir = await makeTempDir();
+    const signal = new AbortController().signal;
+    const deps: ProxyUpdaterDeps = {
+      stateDir,
+      readyFile: join(stateDir, 'ready'),
+      keys: trustedKeys,
+      readReleaseParameter: vi.fn(async () => 'baked'),
+      downloadBytes: vi.fn(async () => new Uint8Array()),
+      checkSyntax: vi.fn(async () => {}),
+      restartProxy: vi.fn(async () => {}),
+    };
+    for (const intervalMs of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
+      await expect(proxyUpdateLoop(deps, { intervalMs, signal })).rejects.toThrow(
+        'positive finite number'
+      );
+    }
+  });
+
+  it('suppresses update results and errors once aborted', async () => {
+    const stateDir = await makeTempDir();
+    const readyFile = join(stateDir, 'ready');
+    const baseDeps = {
+      stateDir,
+      readyFile,
+      keys: trustedKeys,
+      downloadBytes: vi.fn(async () => new Uint8Array()),
+      checkSyntax: vi.fn(async () => {}),
+      restartProxy: vi.fn(async () => {}),
+    };
+
+    const controller = new AbortController();
+    let markStarted!: () => void;
+    const started = new Promise<void>(resolve => {
+      markStarted = resolve;
+    });
+    const readReleaseParameter = vi.fn((signal?: AbortSignal) => {
+      markStarted();
+      return new Promise<string>((_resolve, reject) => {
+        signal?.addEventListener('abort', () => {
+          reject(new Error('AWS request failed (0, TransportError)'));
+        });
+      });
+    });
+    const onError = vi.fn();
+    const onResult = vi.fn();
+    const loop = proxyUpdateLoop(
+      { ...baseDeps, readReleaseParameter },
+      { signal: controller.signal, onError, onResult }
+    );
+    await started;
+    controller.abort();
+    await loop;
+    expect(onError).not.toHaveBeenCalled();
+    expect(onResult).not.toHaveBeenCalled();
+
+    const lateController = new AbortController();
+    const lateError = vi.fn();
+    const lateResult = vi.fn();
+    await proxyUpdateLoop(
+      {
+        ...baseDeps,
+        readReleaseParameter: async () => {
+          lateController.abort();
+          return 'baked';
+        },
+      },
+      { signal: lateController.signal, onError: lateError, onResult: lateResult }
+    );
+    expect(lateError).not.toHaveBeenCalled();
+    expect(lateResult).not.toHaveBeenCalled();
+  });
+
+  it('stops before download and activation when aborted after the SSM read', async () => {
+    const stateDir = await makeTempDir();
+    const readyFile = join(stateDir, 'ready');
+    const bytes = Buffer.from('console.log("aborted release");\n');
+    const manifest = makeModernManifest(bytes, { dual: true });
+    const controller = new AbortController();
+    const downloadBytes = vi.fn(async () => bytes);
+    const restartProxy = vi.fn(async () => {});
+
+    await expect(
+      runProxyUpdate(
+        {
+          stateDir,
+          readyFile,
+          keys: trustedKeys,
+          readReleaseParameter: async () => {
+            controller.abort();
+            return JSON.stringify(manifest);
+          },
+          downloadBytes,
+          checkSyntax: vi.fn(async () => {}),
+          restartProxy,
+        },
+        controller.signal
+      )
+    ).rejects.toMatchObject({ name: 'AbortError' });
+
+    expect(downloadBytes).not.toHaveBeenCalled();
+    expect(restartProxy).not.toHaveBeenCalled();
+    expect(existsSync(join(stateDir, 'current'))).toBe(false);
+  });
+
+  it('stops readiness polling on abort without restarting the proxy again', async () => {
+    const stateDir = await makeTempDir();
+    const readyFile = join(stateDir, 'ready');
+    const bytes = Buffer.from('console.log("slow ready release");\n');
+    const manifest = makeModernManifest(bytes, { dual: true });
+    const controller = new AbortController();
+    const downloadBytes = vi.fn(async () => bytes);
+    const restartProxy = vi.fn(async () => {});
+
+    await expect(
+      runProxyUpdate(
+        {
+          stateDir,
+          readyFile,
+          keys: trustedKeys,
+          readReleaseParameter: async () => JSON.stringify(manifest),
+          downloadBytes,
+          checkSyntax: vi.fn(async () => {}),
+          restartProxy,
+          readyTimeoutMs: 30_000,
+          sleep: async () => {
+            controller.abort();
+          },
+        },
+        controller.signal
+      )
+    ).rejects.toMatchObject({ name: 'AbortError' });
+
+    expect(downloadBytes).toHaveBeenCalledWith(manifest.url, controller.signal);
+    expect(restartProxy).toHaveBeenCalledTimes(1);
+  });
 });

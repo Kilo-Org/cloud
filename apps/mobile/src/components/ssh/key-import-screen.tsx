@@ -120,6 +120,7 @@ export function SshKeyImportScreen() {
           return;
         }
         pemRef.current = text;
+        passphraseRef.current = '';
         inputRef.current?.setNativeProps({ text });
         setHasText(text.trim().length > 0);
         setReady(null);

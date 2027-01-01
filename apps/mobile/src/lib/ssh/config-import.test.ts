@@ -342,4 +342,113 @@ Host web
       startSortOrder: 0,
     });
   });
+
+  it('refuses repeated Host blocks that exceed the directive limit', () => {
+    const text = 'Host a\nPort\n'.repeat(20_001);
+
+    expect(() => planSshConfigImport(text, [])).toThrow(SshConfigTooLargeError);
+  });
+
+  it('refuses repeated aliases on one Host line that exceed the directive limit', () => {
+    const aliases = Array.from({ length: 20_001 }, () => 'web').join(' ');
+    const text = `Host ${aliases}\nUser igor\n`;
+
+    expect(() => planSshConfigImport(text, [])).toThrow(SshConfigTooLargeError);
+  });
+
+  it('applies a global ProxyJump default', () => {
+    const plan = planSshConfigImport('ProxyJump gateway\nHost internal\n  User igor\n', [
+      existingHost('gateway'),
+    ]);
+
+    expect(plan.hosts[0]).toMatchObject({
+      alias: 'internal',
+      jumpTarget: 'gateway',
+      jumpHostId: 'id-gateway',
+    });
+  });
+
+  it('applies a wildcard ProxyJump default that appears after the host', () => {
+    const plan = planSshConfigImport(
+      `
+Host internal.corp
+  User igor
+
+Host *.corp
+  ProxyJump gateway
+`,
+      [existingHost('gateway')]
+    );
+
+    expect(plan.hosts[0]).toMatchObject({
+      alias: 'internal.corp',
+      jumpTarget: 'gateway',
+      jumpHostId: 'id-gateway',
+    });
+  });
+
+  it('uses the first matching ProxyJump rule and keeps an explicit none', () => {
+    const plan = planSshConfigImport(
+      `
+Host internal
+  User igor
+
+Host explicit
+  User igor
+  ProxyJump none
+
+Host *
+  ProxyJump gateway
+`,
+      [existingHost('gateway')]
+    );
+
+    expect(plan.hosts[0]).toMatchObject({ alias: 'internal', jumpTarget: 'gateway' });
+    expect(plan.hosts[1]).toMatchObject({
+      alias: 'explicit',
+      jumpTarget: null,
+      jumpHostId: null,
+      warnings: [],
+    });
+  });
+
+  it('skips negated Host patterns and does not apply their ProxyJump to the excluded host', () => {
+    const plan = planSshConfigImport(
+      `
+Host * !bastion
+  ProxyJump gateway
+
+Host bastion
+  User jump
+
+Host internal
+  User igor
+`,
+      []
+    );
+
+    expect(plan.skipped).toEqual([]);
+    expect(plan.hosts.map(host => host.alias)).toEqual(['bastion', 'internal']);
+    expect(plan.hosts[0]).toMatchObject({ alias: 'bastion', jumpTarget: null, warnings: [] });
+    expect(plan.hosts[1]).toMatchObject({ alias: 'internal', jumpTarget: null });
+    expect(plan.hosts[1]?.warnings).toEqual([{ kind: 'jumpHostMissing', target: 'gateway' }]);
+  });
+
+  it('reports an unresolved wildcard ProxyJump target instead of connecting directly', () => {
+    const plan = planSshConfigImport(
+      `
+Host web.corp
+  User igor
+
+Host *.corp
+  ProxyJump missing-bastion
+`,
+      []
+    );
+
+    expect(plan.hosts[0]).toMatchObject({ alias: 'web.corp', jumpTarget: null });
+    expect(plan.hosts[0]?.warnings).toEqual([
+      { kind: 'jumpHostMissing', target: 'missing-bastion' },
+    ]);
+  });
 });

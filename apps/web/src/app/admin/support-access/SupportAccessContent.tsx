@@ -42,6 +42,14 @@ function formatDate(value: string | null): string {
   return value ? new Date(value).toLocaleString() : '—';
 }
 
+function formatDuration(seconds: number): string {
+  const minutes = Math.floor(seconds / 60);
+  const remainingSeconds = seconds % 60;
+  if (remainingSeconds === 0) return `${minutes} min`;
+  if (minutes === 0) return `${remainingSeconds} sec`;
+  return `${minutes} min ${remainingSeconds} sec`;
+}
+
 function OrganizationCell({ id, name }: { id: string; name: string | null }) {
   return (
     <TableCell>
@@ -449,6 +457,7 @@ export function SupportAccessContent() {
                   <TableHead>Requester</TableHead>
                   <TableHead>Reason</TableHead>
                   <TableHead>Requested</TableHead>
+                  <TableHead>Duration</TableHead>
                   <TableHead />
                 </TableRow>
               </TableHeader>
@@ -459,6 +468,7 @@ export function SupportAccessContent() {
                     <PersonCell person={grant.actor} />
                     <TableCell className="max-w-80 truncate">{grant.reason}</TableCell>
                     <TableCell>{formatDate(grant.requestedAt)}</TableCell>
+                    <TableCell>{formatDuration(grant.requestedDurationSeconds)}</TableCell>
                     <TableCell>
                       <div className="flex gap-2">
                         <Button

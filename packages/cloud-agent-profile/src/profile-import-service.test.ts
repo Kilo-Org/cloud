@@ -1,7 +1,10 @@
 import { describe, expect, test } from 'vitest';
 import type { WorkerDb } from '@kilocode/db';
 import {
+  agent_environment_profile_agents,
+  agent_environment_profile_instructions,
   agent_environment_profile_kilo_commands,
+  agent_environment_profile_skills,
   agent_environment_profiles,
 } from '@kilocode/db/schema';
 import {
@@ -253,6 +256,7 @@ function createImportDb(
     lockCalls: 0,
     selectsInsideTransaction: 0,
     selectsOutsideTransaction: 0,
+    queriedTablesInsideTransaction: [] as unknown[],
     inserts: [] as Array<{
       table: unknown;
       rows: Array<Record<string, unknown>>;
@@ -283,6 +287,7 @@ function createImportDb(
       const result = {
         from(nextTable: unknown) {
           table = nextTable;
+          if (inTransaction) state.queriedTablesInsideTransaction.push(nextTable);
           return result;
         },
         where: (nextCondition: unknown) => {
@@ -359,6 +364,9 @@ describe('applyImport transactional ownership', () => {
     expect(state.transactionCalls).toBe(1);
     expect(state.selectsOutsideTransaction).toBe(0);
     expect(state.lockCalls).toBe(1);
+    expect(new Set(state.queriedTablesInsideTransaction)).toEqual(
+      new Set([agent_environment_profiles, agent_environment_profile_kilo_commands])
+    );
     const commandInsert = state.inserts.find(
       insert => insert.table === agent_environment_profile_kilo_commands
     );
@@ -420,6 +428,16 @@ describe('applyImport transactional ownership', () => {
     expect(state.inserts).toHaveLength(0);
   });
 
+  test('queries no stored identities for categories absent from the payload', async () => {
+    const { db, state } = createImportDb();
+
+    await applyImport(db, IMPORT_PROFILE_ID, parsedImport(), IMPORT_OWNER);
+
+    expect(state.selectsInsideTransaction).toBe(1);
+    expect(state.queriedTablesInsideTransaction).toEqual([agent_environment_profiles]);
+    expect(state.inserts).toHaveLength(0);
+  });
+
   test('rejects an import over the cap without writing any category', async () => {
     const { db, state } = createImportDb();
 
@@ -438,5 +456,29 @@ describe('applyImport transactional ownership', () => {
     ).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
     expect(state.lockCalls).toBe(1);
     expect(state.inserts).toHaveLength(0);
+  });
+
+  test('queries only the categories present in a partial import', async () => {
+    const { db, state } = createImportDb();
+
+    await applyImport(
+      db,
+      IMPORT_PROFILE_ID,
+      parsedImport({
+        commands: [{ name: 'deploy', template: 'Deploy' }],
+        instructions: [{ name: 'rules', content: 'body' }],
+      }),
+      IMPORT_OWNER
+    );
+
+    expect(new Set(state.queriedTablesInsideTransaction)).toEqual(
+      new Set([
+        agent_environment_profiles,
+        agent_environment_profile_kilo_commands,
+        agent_environment_profile_instructions,
+      ])
+    );
+    expect(state.queriedTablesInsideTransaction).not.toContain(agent_environment_profile_agents);
+    expect(state.queriedTablesInsideTransaction).not.toContain(agent_environment_profile_skills);
   });
 });

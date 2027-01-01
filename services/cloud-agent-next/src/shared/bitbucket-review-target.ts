@@ -1,3 +1,9 @@
+/**
+ * Locally resolvable mirror of the canonical Bitbucket Cloud review scratch path
+ * and target contract in `@kilocode/worker-utils`. The isolated wrapper build
+ * cannot resolve the workspace package, so this copy is kept in sync by
+ * `bitbucket-review-target.parity.test.ts`.
+ */
 import { z } from 'zod';
 
 export const BITBUCKET_REVIEW_TARGET_ENV = 'KILO_BITBUCKET_REVIEW_TARGET';

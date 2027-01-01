@@ -12,7 +12,11 @@ import { cli_sessions_v2 } from '@kilocode/db/schema';
 import { and, desc, eq, inArray, isNull } from 'drizzle-orm';
 import { z } from 'zod';
 import { getPgDb } from './db/pg.js';
-import { readRuntimeCredentialProxyGrant } from './sandbox-session/session-rpc.js';
+import {
+  readPresenceRunnerGrant,
+  readRuntimeCredentialProxyGrant,
+  readSessionSyncDescendantState,
+} from './sandbox-session/session-rpc.js';
 import { getSandboxSessionStub } from './sandbox-session/session-stub.js';
 import {
   resolveRuntimeHandleIssuer,
@@ -180,9 +184,13 @@ export class SessionSyncAuthorization extends WorkerEntrypoint<Env> {
           if (!claims) return deny('invalid_handle');
           const deadlineAt = Date.now() + 4_000;
           const credential = await withCallScope({ deadlineAt }, () =>
-            getSandboxSessionStub(this.env, claims.userId, claims.sessionId, {
-              retry: stubRetryForDeadline(deadlineAt),
-            }).resolvePresenceRunnerGrant(handle, originProof)
+            readPresenceRunnerGrant(
+              getSandboxSessionStub(this.env, claims.userId, claims.sessionId, {
+                retry: stubRetryForDeadline(deadlineAt),
+              }),
+              handle,
+              originProof
+            )
           );
           if (
             !credential ||
@@ -436,9 +444,10 @@ export class SessionSyncAuthorization extends WorkerEntrypoint<Env> {
                 }
                 try {
                   const state = await withCallScope({ deadlineAt, signal: controller.signal }, () =>
-                    getSandboxSessionStub(this.env, claims.userId, target.cloudAgentSessionId, {
-                      retry: stubRetryForDeadline(deadlineAt),
-                    }).getSessionSyncDescendantState(
+                    readSessionSyncDescendantState(
+                      getSandboxSessionStub(this.env, claims.userId, target.cloudAgentSessionId, {
+                        retry: stubRetryForDeadline(deadlineAt),
+                      }),
                       target.kiloSessionId,
                       sessionID,
                       target.settleMs ?? 0

@@ -401,6 +401,80 @@ describe('workspace session callback delivery', () => {
       'workspace_session_callback'
     );
   });
+
+  it('overlaps the account lookup with workspace reads and settles it before access', async () => {
+    const events: string[] = [];
+    let resolveAccount: ((value: { pepper: string | null; blocked: boolean }) => void) | undefined;
+    findKiloUserPepper.mockImplementation(() => {
+      events.push('account');
+      return new Promise(resolve => {
+        resolveAccount = resolve;
+      });
+    });
+    const baseGetMetadata = getMetadata.getMockImplementation()!;
+    getMetadata.mockImplementation((...args) => {
+      const sessionId = args[2];
+      if (sessionId === childId || sessionId === targetId) events.push(`metadata:${sessionId}`);
+      return baseGetMetadata(...args);
+    });
+    describeWorkspace.mockImplementation(async () => {
+      events.push('workspace');
+      return {
+        state: 'active',
+        authorizationId: '32345678-1234-4234-8234-123456789abc',
+        worktreeId,
+        organizationId: null,
+      };
+    });
+    assertAccess.mockImplementation(async () => {
+      events.push('access');
+    });
+
+    const delivery = deliverWorkspaceSessionCallback(env, job, 1);
+    try {
+      // Let workspace and target reads finish while the account query is still pending.
+      await new Promise(resolve => setTimeout(resolve, 0));
+
+      expect(events.indexOf('account')).toBe(0);
+      expect(events.indexOf('account')).toBeLessThan(events.indexOf(`metadata:${childId}`));
+      expect(events.indexOf('account')).toBeLessThan(events.indexOf('workspace'));
+      expect(events.indexOf('account')).toBeLessThan(events.indexOf(`metadata:${targetId}`));
+      expect(events).not.toContain('access');
+      expect(queuePrompt).not.toHaveBeenCalled();
+    } finally {
+      resolveAccount?.({ pepper: null, blocked: false });
+    }
+
+    await expect(delivery).resolves.toEqual({ type: 'success' });
+    expect(events.indexOf('access')).toBeGreaterThan(events.indexOf(`metadata:${targetId}`));
+    expect(events.indexOf('access')).toBeGreaterThan(events.indexOf('workspace'));
+    expect(queuePrompt).toHaveBeenCalledOnce();
+  });
+
+  it('preserves permanent denial precedence over a transient account lookup failure', async () => {
+    describeWorkspace.mockResolvedValue({
+      state: 'revoked',
+      authorizationId: null,
+      worktreeId,
+      organizationId: null,
+    });
+    findKiloUserPepper.mockRejectedValue(new Error('synthetic database outage'));
+    expect(await deliverWorkspaceSessionCallback(env, job, 1)).toMatchObject({ type: 'failed' });
+    expect(queuePrompt).not.toHaveBeenCalled();
+  });
+
+  it('refuses a workspace organization mismatch before queueing', async () => {
+    child.identity.orgId = 'org-child';
+    describeWorkspace.mockResolvedValue({
+      state: 'active',
+      authorizationId: '32345678-1234-4234-8234-123456789abc',
+      worktreeId,
+      organizationId: 'org-workspace',
+    });
+    findKiloUserPepper.mockRejectedValue(new Error('synthetic database outage'));
+    expect(await deliverWorkspaceSessionCallback(env, job, 1)).toMatchObject({ type: 'failed' });
+    expect(queuePrompt).not.toHaveBeenCalled();
+  });
 });
 
 describe('callback fallbacks', () => {

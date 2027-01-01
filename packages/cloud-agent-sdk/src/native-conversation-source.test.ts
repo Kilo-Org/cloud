@@ -1592,3 +1592,207 @@ test('projection cache sweeps idle expired sessions on TTL', () => {
     clearNativeConversationProjectionCache();
   }
 });
+
+test('incomplete ids keep category order while recovery gaps exclude incomplete-only references', () => {
+  clearNativeConversationProjectionCache();
+  const mediaURI = `media:${'e'.repeat(64)}`;
+  const remoteURI = 'https://example.test/unavailable.png';
+  const messages: NativeSnapshotMessage[] = [
+    {
+      seq: 1,
+      message: {
+        id: 'msg_order_referenced',
+        type: 'assistant',
+        time: { created: 1, completed: 2 },
+        content: [
+          { type: 'text', text: 'Referenced' },
+          {
+            type: 'tool',
+            id: 'call_referenced',
+            name: 'read',
+            state: {
+              status: 'completed',
+              input: { path: 'unavailable.png' },
+              content: [{ type: 'file', uri: remoteURI, mime: 'image/png' }],
+            },
+          },
+        ],
+      },
+    },
+    {
+      seq: 2,
+      message: {
+        id: 'msg_order_blocked',
+        type: 'user',
+        time: { created: 2 },
+        text: 'Blocked',
+        files: [{ uri: mediaURI, mime: 'image/png', source: { type: 'inline' } }],
+      },
+    },
+    {
+      seq: 3,
+      incomplete: true,
+      message: { id: 'msg_order_a', type: 'assistant', time: { created: 3 } },
+    },
+    {
+      seq: 4,
+      incomplete: true,
+      message: { id: 'msg_order_b', type: 'assistant', time: { created: 4 } },
+    },
+    {
+      seq: 5,
+      incomplete: true,
+      message: { id: 'msg_order_a', type: 'assistant', time: { created: 5 } },
+    },
+  ];
+  try {
+    const conversation = readNativeConversation({
+      ...state,
+      messages,
+      pendingSnapshotMessageIDs: ['msg_order_pending', 'msg_order_blocked', 'msg_order_a'],
+      unavailableAssetKeys: [
+        kilo2AssetKey(kilo2ToolFileId('msg_order_referenced', 1, 0), remoteURI, 'image/png'),
+      ],
+    });
+    expect(conversation.incompleteMessageIDs).toEqual([
+      'msg_order_a',
+      'msg_order_b',
+      'msg_order_pending',
+      'msg_order_blocked',
+      'msg_order_referenced',
+    ]);
+    expect(conversation.recoveryGaps).toBe(4);
+    expect(conversation.messages.map(item => item.info.id)).toEqual(['msg_order_referenced']);
+  } finally {
+    clearNativeConversationProjectionCache();
+  }
+});
+
+test('a gap-free streamed frame performs one transcript pass and allocates no Sets', () => {
+  clearNativeConversationProjectionCache();
+  const plain: NativeSnapshotMessage[] = Array.from(
+    { length: 32 },
+    (_, index): NativeSnapshotMessage => ({
+      seq: index + 1,
+      message: {
+        id: `msg_frame_${index}`,
+        type: 'assistant',
+        time: { created: index + 1, completed: index + 1 },
+        content: [{ type: 'text', text: `part ${index}` }],
+      },
+    })
+  );
+  readNativeConversation({ ...state, messages: plain });
+  let reads = 0;
+  const messages = new Proxy(plain, {
+    get(target, property, receiver) {
+      if (typeof property === 'string' && /^\d+$/.test(property)) reads += 1;
+      return Reflect.get(target, property, receiver);
+    },
+  });
+  const OriginalSet = globalThis.Set;
+  let sets = 0;
+  class CountingSet<T> extends OriginalSet<T> {
+    constructor(iterable?: Iterable<T> | null) {
+      super(iterable);
+      sets += 1;
+    }
+  }
+  let result: ReturnType<typeof readNativeConversation> | undefined;
+  try {
+    globalThis.Set = CountingSet as unknown as typeof Set;
+    result = readNativeConversation({ ...state, messages });
+  } finally {
+    globalThis.Set = OriginalSet;
+    clearNativeConversationProjectionCache();
+  }
+  expect(result?.incompleteMessageIDs).toEqual([]);
+  expect(result?.recoveryGaps).toBe(0);
+  expect(result?.messages).toHaveLength(plain.length);
+  expect(sets).toBe(0);
+  expect(reads).toBe(plain.length + 1);
+});
+
+test('unavailable asset key cache classifies identically and only reuses matching entries', () => {
+  clearNativeConversationProjectionCache();
+  const mediaURI = `media:${'f'.repeat(64)}`;
+  const media: NativeSnapshotMessage = {
+    seq: 1,
+    message: {
+      id: 'msg_asset_cache',
+      type: 'user',
+      time: { created: 1 },
+      text: 'Attached',
+      files: [{ uri: mediaURI, mime: 'image/png', source: { type: 'inline' } }],
+    },
+  };
+  const key = kilo2AssetKey('msg_asset_cache_000001', mediaURI, 'image/png');
+  const classify = (unavailableAssetKeys: string[] | undefined) =>
+    readNativeConversation({
+      ...state,
+      messages: [media],
+      ...(unavailableAssetKeys === undefined ? {} : { unavailableAssetKeys }),
+    });
+  try {
+    const missing = classify(undefined);
+    const empty = classify([]);
+    expect(empty.messages).toEqual(missing.messages);
+    expect(empty.incompleteMessageIDs).toEqual(missing.incompleteMessageIDs);
+    expect(empty.recoveryGaps).toBe(missing.recoveryGaps);
+    expect(missing.messages).toEqual([]);
+    expect(missing.incompleteMessageIDs).toEqual(['msg_asset_cache']);
+    expect(missing.recoveryGaps).toBe(1);
+
+    const keys = [key];
+    const unavailable = classify(keys);
+    expect(unavailable.messages.map(item => item.info.id)).toEqual(['msg_asset_cache']);
+    expect(unavailable.incompleteMessageIDs).toEqual(['msg_asset_cache']);
+    expect(unavailable.recoveryGaps).toBe(0);
+
+    keys[0] = 'other-key';
+    const mutated = classify(keys);
+    expect(mutated.messages).toEqual([]);
+    expect(mutated.incompleteMessageIDs).toEqual(['msg_asset_cache']);
+    expect(mutated.recoveryGaps).toBe(1);
+  } finally {
+    clearNativeConversationProjectionCache();
+  }
+
+  const plain: NativeSnapshotMessage = {
+    seq: 1,
+    message: { id: 'msg_asset_plain', type: 'user', time: { created: 1 }, text: 'Plain' },
+  };
+  const OriginalSet = globalThis.Set;
+  let sets = 0;
+  class CountingSet<T> extends OriginalSet<T> {
+    constructor(iterable?: Iterable<T> | null) {
+      super(iterable);
+      sets += 1;
+    }
+  }
+  const readSets = (keys: string[]) => {
+    sets = 0;
+    try {
+      globalThis.Set = CountingSet as unknown as typeof Set;
+      readNativeConversation({
+        ...state,
+        messages: [plain],
+        unavailableAssetKeys: keys,
+      });
+    } finally {
+      globalThis.Set = OriginalSet;
+    }
+    return sets;
+  };
+  try {
+    const first = [kilo2AssetKey('msg_asset_plain_000001', 'media:a', 'image/png')];
+    expect(readSets(first)).toBe(1);
+    expect(readSets(first)).toBe(0);
+    expect(readSets([...first])).toBe(0);
+    first.push('next-key');
+    expect(readSets(first)).toBe(1);
+    expect(readSets([])).toBe(0);
+  } finally {
+    clearNativeConversationProjectionCache();
+  }
+});

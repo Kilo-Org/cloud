@@ -300,13 +300,58 @@ type SessionProjectionCache = {
  */
 const sessionMessageProjectionCaches = new Map<string | undefined, SessionProjectionCache>();
 
+const NATIVE_CONVERSATION_UNAVAILABLE_CACHE_MAX_KEYS = 1024;
+
+type UnavailableAssetCache = {
+  entries: string[];
+  set: ReadonlySet<string>;
+  expiresAt: number;
+};
+
+/** Single bounded entry for the snapshot's unavailable asset keys across streamed frames. */
+let unavailableAssetCache: UnavailableAssetCache | undefined;
+
 /** Drop cached message projections, optionally only those read for one session. */
 export function clearNativeConversationProjectionCache(sessionID?: string): void {
+  unavailableAssetCache = undefined;
   if (sessionID === undefined) {
     sessionMessageProjectionCaches.clear();
     return;
   }
   sessionMessageProjectionCaches.delete(sessionID);
+}
+
+function unavailableAssetSet(
+  keys: readonly string[] | undefined,
+  now: number
+): ReadonlySet<string> | undefined {
+  if (keys === undefined || keys.length === 0) {
+    unavailableAssetCache = undefined;
+    return undefined;
+  }
+  const cached = unavailableAssetCache;
+  if (cached !== undefined && now < cached.expiresAt && cached.entries.length === keys.length) {
+    let matches = true;
+    for (let index = 0; index < keys.length; index += 1) {
+      if (cached.entries[index] !== keys[index]) {
+        matches = false;
+        break;
+      }
+    }
+    if (matches) return cached.set;
+  }
+  const set = new Set(keys);
+  if (keys.length <= NATIVE_CONVERSATION_UNAVAILABLE_CACHE_MAX_KEYS) {
+    unavailableAssetCache = {
+      entries: keys.slice(),
+      // Reuse only while the key array still contains exactly these entries.
+      set,
+      expiresAt: now + NATIVE_CONVERSATION_PROJECTION_CACHE_TTL_MS,
+    };
+  } else {
+    unavailableAssetCache = undefined;
+  }
+  return set;
 }
 
 function sweepExpiredSessionProjectionCaches(now: number): void {
@@ -446,19 +491,18 @@ function projectCachedMessage(
 /** Shared native display boundary. It never opens a socket or owns replay/recovery. */
 export function readNativeConversation(state: NativeSessionState): NativeConversation {
   const session = state.session && withDisplayLocation(state.session);
-  const unavailable = new Set(state.unavailableAssetKeys ?? []);
   const now = Date.now();
+  const unavailable = unavailableAssetSet(state.unavailableAssetKeys, now);
   const projectionCache = messageProjectionCacheForSession(session?.id, now);
-  const incompleteIDs: string[] = [];
-  const blockedMessageIDs: string[] = [];
-  const blockedIDSet = new Set<string>();
-  const incompleteReferencedIDs: string[] = [];
+  let incompleteIDs: string[] | undefined;
+  let blockedMessageIDs: string[] | undefined;
+  let incompleteReferencedIDs: string[] | undefined;
   let messages: SessionSnapshot['messages'] = [];
   let projectionError: string | undefined;
   let parentID = '';
   for (const item of state.messages) {
     if (item.incomplete) {
-      incompleteIDs.push(item.message.id);
+      (incompleteIDs ??= []).push(item.message.id);
       continue;
     }
     // A reference a later snapshot can still authorize withholds the message and is a
@@ -475,12 +519,11 @@ export function readNativeConversation(state: NativeSessionState): NativeConvers
       now
     );
     if (entry.unresolved) {
-      blockedMessageIDs.push(item.message.id);
-      blockedIDSet.add(item.message.id);
-      if (entry.incomplete) incompleteReferencedIDs.push(item.message.id);
+      (blockedMessageIDs ??= []).push(item.message.id);
+      if (entry.incomplete) (incompleteReferencedIDs ??= []).push(item.message.id);
       continue;
     }
-    if (entry.incomplete) incompleteReferencedIDs.push(item.message.id);
+    if (entry.incomplete) (incompleteReferencedIDs ??= []).push(item.message.id);
     if (!session || projectionError !== undefined) continue;
     try {
       const projected = projectCachedMessage(
@@ -500,30 +543,59 @@ export function readNativeConversation(state: NativeSessionState): NativeConvers
       messages = [];
     }
   }
-  const incompleteMessageIDs = [
-    ...new Set([
-      ...incompleteIDs,
-      ...(state.pendingSnapshotMessageIDs ?? []),
-      ...blockedMessageIDs,
-      ...incompleteReferencedIDs,
-    ]),
-  ];
-  if (projectionError !== undefined) {
-    const seen = new Set(incompleteMessageIDs);
-    for (const item of state.messages) {
-      if (item.incomplete) continue;
-      const id = item.message.id;
-      if (seen.has(id)) continue;
-      seen.add(id);
-      incompleteMessageIDs.push(id);
+  const pendingIDs = state.pendingSnapshotMessageIDs;
+  const hasPendingIDs = pendingIDs !== undefined && pendingIDs.length > 0;
+  const incompleteMessageIDs: string[] = [];
+  let recoveryGaps = 0;
+  if (
+    incompleteIDs !== undefined ||
+    hasPendingIDs ||
+    blockedMessageIDs !== undefined ||
+    incompleteReferencedIDs !== undefined ||
+    projectionError !== undefined
+  ) {
+    const seen = new Set<string>();
+    if (incompleteIDs !== undefined) {
+      for (const id of incompleteIDs) {
+        if (seen.has(id)) continue;
+        seen.add(id);
+        incompleteMessageIDs.push(id);
+      }
+    }
+    if (pendingIDs !== undefined && pendingIDs.length > 0) {
+      for (const id of pendingIDs) {
+        if (seen.has(id)) continue;
+        seen.add(id);
+        incompleteMessageIDs.push(id);
+      }
+    }
+    // A projection failure charges only genuinely incomplete identities as gaps.
+    if (projectionError !== undefined) recoveryGaps = seen.size;
+    if (blockedMessageIDs !== undefined) {
+      for (const id of blockedMessageIDs) {
+        if (seen.has(id)) continue;
+        seen.add(id);
+        incompleteMessageIDs.push(id);
+      }
+    }
+    if (projectionError === undefined) recoveryGaps = seen.size;
+    if (incompleteReferencedIDs !== undefined) {
+      for (const id of incompleteReferencedIDs) {
+        if (seen.has(id)) continue;
+        seen.add(id);
+        incompleteMessageIDs.push(id);
+      }
+    }
+    if (projectionError !== undefined) {
+      for (const item of state.messages) {
+        if (item.incomplete) continue;
+        const id = item.message.id;
+        if (seen.has(id)) continue;
+        seen.add(id);
+        incompleteMessageIDs.push(id);
+      }
     }
   }
-  const recoveryGaps = retryableGapCount(
-    state.messages,
-    state.pendingSnapshotMessageIDs,
-    blockedIDSet,
-    projectionError !== undefined
-  );
   const last = state.messages.at(-1)?.message;
   return {
     source: { version: 'v2' as const, runtime: 'native' as const },

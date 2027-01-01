@@ -309,7 +309,7 @@ export type SetupCommandsInput = {
 };
 
 export type RepositoryPreparation = {
-  /** Validate a raw clone URL before credentials are stripped or Git starts. */
+  /** Validate a raw clone URL before normalization or Git starts. */
   validateCloneUrl: (url: string) => void;
   runNetworkGit: (
     args: string[],
@@ -331,9 +331,9 @@ export type RepositoryPreparation = {
 };
 
 /**
- * Validate the raw repository URL before credentials are stripped or any git
- * process starts. The refusal deliberately omits the URL so credentials never
- * reach a message or log line.
+ * Validate the raw repository URL before normalization or any git process
+ * starts. The refusal deliberately omits the URL so no URL content reaches a
+ * message or log line.
  */
 function assertAllowedCloneUrl(url: string, allowFileProtocolForTest: boolean): void {
   const reject = (): never => {

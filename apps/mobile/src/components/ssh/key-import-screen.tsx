@@ -8,6 +8,7 @@ import { type TextInput, View } from 'react-native';
 
 import { DetailScreenScrollView } from '@/components/detail-screen';
 import { ScreenHeader } from '@/components/screen-header';
+import { failureMessageKey, type ImportFailure } from '@/components/ssh/key-import-failure';
 import { SshPublicKeyBlock } from '@/components/ssh/public-key-block';
 import { AccessibleStatus } from '@/components/ui/accessible-status';
 import { Button } from '@/components/ui/button';
@@ -27,22 +28,13 @@ import { SSH_HOSTS_ROUTE } from '@/lib/ssh/routes';
 import { useSshKeyMutations } from '@/lib/ssh/use-ssh';
 import { registerTempFile } from '@/lib/temp-file-registry';
 
-type ImportMessageKey =
-  | 'ssh.keys.unsupported'
-  | 'ssh.keys.unreadable'
-  | 'ssh.import.unreadableFile';
-type ImportFailure =
-  | { readonly kind: 'wrongPassphrase' }
-  | { readonly kind: 'unreadable'; readonly messageKey: ImportMessageKey };
+const PEM_LINES = 8;
 
 type ReadyKey = {
   readonly label: string;
   readonly publicKey: string;
   readonly fingerprint: string;
 };
-function failureMessageKey(failure: ImportFailure | null): string | null {
-  return failure === null || failure.kind === 'wrongPassphrase' ? null : failure.messageKey;
-}
 
 /**
  * Reads an OpenSSH or PEM private key with the native core and stores it.
@@ -242,7 +234,7 @@ export function SshKeyImportScreen() {
               <Input
                 ref={inputRef}
                 multiline
-                numberOfLines={8}
+                numberOfLines={PEM_LINES}
                 textAlignVertical="top"
                 autoCapitalize="none"
                 autoCorrect={false}

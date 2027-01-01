@@ -1040,10 +1040,21 @@ function makeMobileTask(row, addTask, mobile) {
     ['check-unused', 'mobile-check-unused'],
   ]);
   if (simple.has(suffix)) {
-    const input =
-      suffix === 'mobile-typecheck'
-        ? { kind: simple.get(suffix), trpcOnly: mobile?.trpcOnly === true }
-        : { kind: simple.get(suffix) };
+    const kind = simple.get(suffix);
+    const input = { kind };
+    if (suffix === 'mobile-typecheck') input.trpcOnly = mobile?.trpcOnly === true;
+    // A tRPC-only change still selects these mobile checks because the app
+    // reaches the changed workspace through packages/trpc. When the base is
+    // known they probe the declaration program after install and skip their
+    // heavy work; the task fails open to the full check when the probe or base
+    // is missing. GHA gates the typecheck and lint jobs with the same probe;
+    // the probe already answers true for any manifest change check-unused reads.
+    if (
+      typeof mobile?.probeBase === 'string' &&
+      (suffix === 'mobile-typecheck' || suffix === 'mobile-lint' || suffix === 'check-unused')
+    ) {
+      input.probeBase = mobile.probeBase;
+    }
     addTask({ ...base, input });
     return;
   }
@@ -1165,7 +1176,7 @@ export function buildNativePlan(rawInput, options = {}) {
     effectiveFull,
     ttscPluginMissing,
   });
-  const mobile = selectMobile({
+  const mobileSelection = selectMobile({
     policyRoot,
     changedFiles,
     affected,
@@ -1173,6 +1184,10 @@ export function buildNativePlan(rawInput, options = {}) {
     event: input.event,
     effectiveFull,
   });
+  const mobile =
+    mobileSelection.trpcOnly && baseValid && baseSha
+      ? { ...mobileSelection, probeBase: baseSha }
+      : mobileSelection;
   const extension = selectExtension({
     policyRoot,
     changedFiles,

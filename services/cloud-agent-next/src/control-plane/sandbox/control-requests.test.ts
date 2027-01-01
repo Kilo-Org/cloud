@@ -16,6 +16,7 @@ import {
 } from '@kilocode/app-shared/cloud-agent-error';
 import { initialAllocationState, type AllocationState } from './allocation.js';
 import {
+  MAX_WRAPPER_FRAME_BYTES,
   createPendingRequests,
   decodeWrapperMessage,
   requestKilo,
@@ -626,6 +627,64 @@ describe('wrapper frame decode and validation reuse', () => {
 
     expect(validateWrapperFrame(decoded)).toEqual({ ok: false });
     expect(validateSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects oversized string frames before parsing without invoking JSON.parse', () => {
+    const parseSpy = vi.spyOn(JSON, 'parse');
+    onTestFinished(() => parseSpy.mockRestore());
+
+    const oversizedAscii = `"${'a'.repeat(MAX_WRAPPER_FRAME_BYTES)}"`;
+    expect(decodeWrapperMessage(oversizedAscii)).toEqual({ ok: false });
+
+    const oversizedMultiByte = `"${'é'.repeat(MAX_WRAPPER_FRAME_BYTES / 2)}"`;
+    expect(oversizedMultiByte.length).toBeLessThanOrEqual(MAX_WRAPPER_FRAME_BYTES);
+    expect(Buffer.byteLength(oversizedMultiByte, 'utf8')).toBeGreaterThan(MAX_WRAPPER_FRAME_BYTES);
+    expect(decodeWrapperMessage(oversizedMultiByte)).toEqual({ ok: false });
+
+    expect(parseSpy).not.toHaveBeenCalled();
+  });
+
+  it('rejects oversized ArrayBuffer frames before decoding or parsing', () => {
+    const decodeSpy = vi.spyOn(TextDecoder.prototype, 'decode');
+    const parseSpy = vi.spyOn(JSON, 'parse');
+    onTestFinished(() => {
+      decodeSpy.mockRestore();
+      parseSpy.mockRestore();
+    });
+
+    const oversized = new ArrayBuffer(MAX_WRAPPER_FRAME_BYTES + 1);
+    expect(decodeWrapperMessage(oversized)).toEqual({ ok: false });
+
+    expect(decodeSpy).not.toHaveBeenCalled();
+    expect(parseSpy).not.toHaveBeenCalled();
+  });
+
+  it('accepts frames at the exact byte limit for string and ArrayBuffer inputs', () => {
+    const asciiJson = `"${'a'.repeat(MAX_WRAPPER_FRAME_BYTES - 2)}"`;
+    expect(Buffer.byteLength(asciiJson, 'utf8')).toBe(MAX_WRAPPER_FRAME_BYTES);
+    expect(decodeWrapperMessage(asciiJson)).toEqual({
+      ok: true,
+      value: 'a'.repeat(MAX_WRAPPER_FRAME_BYTES - 2),
+    });
+
+    const multiByteJson = `"${'é'.repeat(MAX_WRAPPER_FRAME_BYTES / 2 - 1)}"`;
+    expect(Buffer.byteLength(multiByteJson, 'utf8')).toBe(MAX_WRAPPER_FRAME_BYTES);
+    expect(multiByteJson.length).toBeLessThan(MAX_WRAPPER_FRAME_BYTES);
+    expect(decodeWrapperMessage(multiByteJson)).toEqual({
+      ok: true,
+      value: 'é'.repeat(MAX_WRAPPER_FRAME_BYTES / 2 - 1),
+    });
+
+    const binaryJson = new TextEncoder().encode(asciiJson);
+    expect(binaryJson.byteLength).toBe(MAX_WRAPPER_FRAME_BYTES);
+    const binaryBuffer = binaryJson.buffer.slice(
+      binaryJson.byteOffset,
+      binaryJson.byteOffset + binaryJson.byteLength
+    ) as ArrayBuffer;
+    expect(decodeWrapperMessage(binaryBuffer)).toEqual({
+      ok: true,
+      value: 'a'.repeat(MAX_WRAPPER_FRAME_BYTES - 2),
+    });
   });
 });
 

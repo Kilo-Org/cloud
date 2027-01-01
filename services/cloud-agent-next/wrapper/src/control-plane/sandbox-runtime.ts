@@ -143,6 +143,14 @@ export function createSandboxRuntime(options: SandboxRuntimeOptions): SandboxRun
     }
   }
 
+  function preparedRuntime(): { exec: SandboxExec; files: SandboxFiles } | null {
+    return prepared !== null && exec !== null && files !== null ? { exec, files } : null;
+  }
+
+  function notPreparedResult(requestId: string): ControlPlaneSandboxResultFrame {
+    return terminalResult(requestId, notPrepared);
+  }
+
   async function ensure(
     directoryValue: string
   ): Promise<{ exec: SandboxExec; files: SandboxFiles }> {
@@ -293,13 +301,7 @@ export function createSandboxRuntime(options: SandboxRuntimeOptions): SandboxRun
         }
         case 'sandbox.changes': {
           if (prepared === null) {
-            options.send(
-              result(frame.requestId, false, {
-                code: 'not_ready',
-                message: 'The workspace is not prepared',
-                retryable: true,
-              })
-            );
+            options.send(notPreparedResult(frame.requestId));
             return true;
           }
           const entry: { controller: AbortController; done: Promise<void> } = {
@@ -335,16 +337,9 @@ export function createSandboxRuntime(options: SandboxRuntimeOptions): SandboxRun
           return true;
         }
         case 'sandbox.process.start': {
-          const runtime =
-            prepared !== null && exec !== null && files !== null ? { exec, files } : null;
+          const runtime = preparedRuntime();
           if (runtime === null) {
-            options.send(
-              result(frame.requestId, false, {
-                code: 'not_ready',
-                message: 'The workspace is not prepared',
-                retryable: true,
-              })
-            );
+            options.send(notPreparedResult(frame.requestId));
             return true;
           }
           const started = runtime.exec.start(frame);
@@ -405,16 +400,9 @@ export function createSandboxRuntime(options: SandboxRuntimeOptions): SandboxRun
           return true;
         }
         case 'sandbox.file.op': {
-          const runtime =
-            prepared !== null && exec !== null && files !== null ? { exec, files } : null;
+          const runtime = preparedRuntime();
           if (runtime === null) {
-            options.send(
-              result(frame.requestId, false, {
-                code: 'not_ready',
-                message: 'The workspace is not prepared',
-                retryable: true,
-              })
-            );
+            options.send(notPreparedResult(frame.requestId));
             return true;
           }
           void runtime.files
@@ -438,16 +426,9 @@ export function createSandboxRuntime(options: SandboxRuntimeOptions): SandboxRun
           return true;
         }
         case 'sandbox.file.write.begin': {
-          const runtime =
-            prepared !== null && exec !== null && files !== null ? { exec, files } : null;
+          const runtime = preparedRuntime();
           if (runtime === null) {
-            options.send(
-              result(frame.requestId, false, {
-                code: 'not_ready',
-                message: 'The workspace is not prepared',
-                retryable: true,
-              })
-            );
+            options.send(notPreparedResult(frame.requestId));
             return true;
           }
           options.send(runtime.files.beginWrite(frame));
@@ -462,8 +443,7 @@ export function createSandboxRuntime(options: SandboxRuntimeOptions): SandboxRun
           return true;
         }
         case 'sandbox.file.write.end': {
-          const runtime =
-            prepared !== null && exec !== null && files !== null ? { exec, files } : null;
+          const runtime = preparedRuntime();
           if (runtime === null) return true;
           options.send(runtime.files.endWrite(frame));
           return true;

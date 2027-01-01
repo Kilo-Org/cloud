@@ -350,10 +350,7 @@
         "includePersonal": {
           "type": "boolean"
         }
-      },
-      "required": [
-        "profileId"
-      ]
+      }
     },
     "tags": [
       "agentprofiles",

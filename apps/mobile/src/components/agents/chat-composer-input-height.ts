@@ -67,17 +67,16 @@ export function shouldEnableComposerInputScroll(height: number, maxHeight: numbe
 export const COMPOSER_INPUT_MAX_HEIGHT = 124;
 
 /**
- * New-session prompt TextInput geometry, mirroring the input's own classes:
- * `leading-[1.5rem]` lines, `py-2` vertical padding, and the three-line floor an empty
+ * New-session prompt TextInput geometry, applied inline from these constants:
+ * a 24-point line height, vertical padding, and the three-line floor an empty
  * prompt starts at. Exported so the clipped-last-line regression test measures
  * the frame the prompt actually renders instead of re-declaring the numbers.
  */
 export const NEW_SESSION_PROMPT_LINE_HEIGHT = 24;
 /**
- * The input's `py-2` in dp per side: NativeWind's native rem is 14, so the
- * utility is 7, which the design-gate dump reports as `paddingBlock: 7`.
- * Shared with the prompt's clip-edge math so the rendered padding and the
- * height model cannot drift apart.
+ * The input's vertical padding in dp per side, applied inline as
+ * `paddingVertical`. Shared with the prompt's clip-edge math so the rendered
+ * padding and the height model cannot drift apart.
  */
 export const NEW_SESSION_PROMPT_VERTICAL_INSET = 7;
 export const NEW_SESSION_PROMPT_DEFAULT_LINES = 3;

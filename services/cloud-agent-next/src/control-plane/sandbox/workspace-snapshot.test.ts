@@ -273,7 +273,7 @@ function fakeDatabase(
   const queriedTables: unknown[] = [];
   const db = {
     $client: shared?.client ?? {},
-    select() {
+    select(fields?: unknown) {
       return {
         from(table: unknown) {
           queriedTables.push(table);
@@ -291,9 +291,29 @@ function fakeDatabase(
                   : { data: structuredClone(state.allocation) };
               }
               if (table === workspaceSpecTable) {
-                return state.workspaceSpec === undefined
-                  ? undefined
-                  : structuredClone(state.workspaceSpec as object);
+                if (state.workspaceSpec === undefined) return undefined;
+                const row = structuredClone(state.workspaceSpec as Record<string, unknown>);
+                const selected =
+                  fields !== null && typeof fields === 'object'
+                    ? (fields as Record<string, unknown>)
+                    : null;
+                if (selected === null || !('specValid' in selected)) return row;
+                let spec: Record<string, unknown> | null = null;
+                try {
+                  const parsed: unknown = JSON.parse(String(row.spec_json));
+                  if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
+                    spec = parsed as Record<string, unknown>;
+                  }
+                } catch {
+                  spec = null;
+                }
+                return {
+                  idleTimeoutMs: row.idle_timeout_ms,
+                  specIdleTimeoutMs: spec?.idleTimeoutMs ?? null,
+                  repositoryPolicy: spec?.repositoryPolicy ?? null,
+                  specType: spec === null ? null : 'object',
+                  specValid: spec === null ? 0 : 1,
+                };
               }
               const id = conditionValue(condition);
               const value =
@@ -395,6 +415,12 @@ describe('workspace snapshot status', () => {
     } as unknown as WorkspaceSpecRecord;
 
     expect(workspaceSnapshotStatus(db, statusIdentity, isolated)).toEqual({});
+    expect(
+      workspaceSnapshotStatus(db, statusIdentity, {
+        idleTimeoutMs: null,
+        repositoryPolicy: 'isolated-read-only',
+      })
+    ).toEqual({});
     expect(workspaceSnapshotStatus(db, statusIdentity, null)).toEqual({
       workspaceSnapshot: { capturedAt: 1_000 },
     });

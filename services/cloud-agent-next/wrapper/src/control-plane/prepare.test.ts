@@ -6981,7 +6981,7 @@ describe('workspace-first preparation reuse', () => {
           },
           {
             sessionId,
-            git: { token: 'build-token', platform: 'github' },
+            git: { token: 'fixture-d', platform: 'github' },
           }
         )
         .catch(error => error);

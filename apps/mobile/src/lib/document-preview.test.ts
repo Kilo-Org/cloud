@@ -6,6 +6,13 @@ import {
   __resetFilePartCacheForTests,
   clearFilePartCache,
 } from '@/components/agents/file-part-cache';
+import { clearFilePartCacheStorage } from '@/components/agents/file-part-cache-storage';
+import {
+  evictPreviewCopy,
+  findPreviewCopy,
+  previewCopyCacheKey,
+  storePreviewCopy,
+} from '@/components/agents/file-part-preview-cache';
 import { setSignOutActive } from '@/lib/auth/sign-out-state';
 import * as ShareRemoteFileModule from '@/lib/share-remote-file';
 
@@ -1235,6 +1242,65 @@ describe('previewRemoteDocument', () => {
       2,
       expect.objectContaining({ cacheFilename: 'doc-private-part-gen-g1-report.pdf' })
     );
+  });
+
+  it('keeps a shared disk copy referenced by file-part preview when document cache clears', async () => {
+    const sharedUri = 'file:///cache/session-file-parts/doc-private-part-shared-report.pdf';
+    fileSystem.directory.files.add(sharedUri);
+    const input = {
+      partId: 'part-shared',
+      url: allowedDocumentUrl('bucket/shared-report.pdf'),
+      epoch: 0,
+      untrusted: false,
+    };
+    storePreviewCopy(input, sharedUri);
+    downloadRemoteFile.mockResolvedValue(ownedCopy(sharedUri));
+
+    expect(
+      await previewRemoteDocument({
+        key: 'part-shared',
+        url: allowedDocumentUrl('bucket/shared-report.pdf'),
+        mimeType: 'application/pdf',
+        filename: 'report.pdf',
+      })
+    ).toBe('opened');
+
+    clearDocumentPreviewCache();
+
+    expect(callsFor(sharedUri, 'delete')).toBe(0);
+    expect(fileSystem.directory.files.has(sharedUri)).toBe(true);
+    expect(findPreviewCopy(input)?.file.uri).toBe(sharedUri);
+
+    evictPreviewCopy(previewCopyCacheKey(input) as string);
+    expect(callsFor(sharedUri, 'delete')).toBeGreaterThan(0);
+  });
+
+  it('drops both preview indexes and presented marks immediately when shared storage clears', async () => {
+    const uri = 'file:///cache/session-file-parts/doc-private-part-storage-clear-report.pdf';
+    fileSystem.directory.files.add(uri);
+    const input = {
+      partId: 'part-storage-clear',
+      url: allowedDocumentUrl('bucket/storage-clear.pdf'),
+      epoch: 0,
+      untrusted: false,
+    };
+    storePreviewCopy(input, uri);
+    downloadRemoteFile.mockResolvedValue(ownedCopy(uri));
+
+    expect(
+      await previewRemoteDocument({
+        key: 'part-storage-clear',
+        url: allowedDocumentUrl('bucket/storage-clear.pdf'),
+        mimeType: 'application/pdf',
+        filename: 'report.pdf',
+      })
+    ).toBe('opened');
+
+    clearFilePartCacheStorage();
+
+    expect(callsFor(uri, 'delete')).toBeGreaterThan(0);
+    expect(fileSystem.directory.files.has(uri)).toBe(false);
+    expect(findPreviewCopy(input)).toBeUndefined();
   });
 
   it('evicts a cached copy when the platform cannot present it', async () => {

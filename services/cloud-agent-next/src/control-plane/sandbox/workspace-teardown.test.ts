@@ -80,10 +80,12 @@ const LEGACY_RELEASE_KEY = 'retained_workspace_release';
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
-  const promise = new Promise<T>(res => {
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
     resolve = res;
+    reject = rej;
   });
-  return { promise, resolve };
+  return { promise, resolve, reject };
 }
 
 /** Fails fast instead of hanging the suite when a bounded fault path is unbounded. */
@@ -1490,6 +1492,7 @@ function createTeardownOwners(options: {
   const fence = vi.fn();
   const stopConfirmed = vi.fn(options.stopConfirmed ?? (async () => true));
   const settleProcesses = vi.fn();
+  const purge = vi.fn(async () => {});
   const adapter = { fenceAndStop: options.fenceAndStop };
   const owners = {
     sessions: { claimOwner, retire },
@@ -1502,12 +1505,12 @@ function createTeardownOwners(options: {
       kind: vi.fn(() => (options.fenceAndStop ? 'cloudflare-containers' : 'aws-ec2')),
       stopConfirmed,
     },
-    worktreeChanges: { purge: vi.fn() },
+    worktreeChanges: { purge },
     artifacts: {},
     teardown: options.teardown,
     processes: { settleProcesses },
   } as never;
-  return { owners, claimOwner, retire, fence, stopConfirmed, settleProcesses };
+  return { owners, claimOwner, retire, fence, stopConfirmed, settleProcesses, purge };
 }
 
 describe('Factory worktree teardown', () => {
@@ -1533,12 +1536,14 @@ describe('Factory worktree teardown', () => {
     recordFactoryAllocationDispatch(kv, ALLOCATION_ID, provider, platform.sandboxId);
     const teardown = createWorkspaceTeardownState(kv);
     teardown.scheduleRetry(teardown.nextRetryAt());
-    const { owners, retire, stopConfirmed } = createTeardownOwners({
+    const { owners, retire, stopConfirmed, purge } = createTeardownOwners({
       allocation,
       teardown,
       fenceAndStop,
     });
     return {
+      owners,
+      purge,
       deleteWorktree: () =>
         deleteWorktree(platform, storage, {} as never, owners, {
           worktreeId: WORKTREE_ID,
@@ -1558,6 +1563,36 @@ describe('Factory worktree teardown', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+  });
+
+  it('awaits worktree changes purge before completing the journal and retries after a storage failure', async () => {
+    const fenceAndStop = vi.fn<NonNullable<ProviderAdapter['fenceAndStop']>>();
+    fenceAndStop.mockResolvedValue('terminal');
+    const fixture = setup(fenceAndStop);
+    const pending = deferred<void>();
+    fixture.purge.mockImplementationOnce(() => pending.promise);
+
+    const deletion = fixture.deleteWorktree();
+    await vi.waitFor(() => expect(fixture.purge).toHaveBeenCalledWith(WORKTREE_ID));
+    await expect(fixture.journal()).resolves.toMatchObject({ completed: false });
+
+    const failed = expect(deletion).rejects.toThrow('kv purge failed');
+    pending.reject(new Error('kv purge failed'));
+    await failed;
+    await expect(fixture.journal()).resolves.toMatchObject({ completed: false });
+    expect(fixture.teardown.retryAt()).toBeDefined();
+
+    await expect(fixture.deleteWorktree()).resolves.toEqual({
+      deleted: true,
+      sessionIds: [fixture.sessionId],
+    });
+    expect(fixture.purge).toHaveBeenCalledTimes(2);
+    expect(fixture.purge).toHaveBeenLastCalledWith(WORKTREE_ID);
+    await expect(fixture.journal()).resolves.toMatchObject({
+      completed: true,
+      resourcesCleaned: true,
+      destroyed: true,
+    });
   });
 
   it('accepts a terminal provider fence while a tracked provider call is still pending', async () => {

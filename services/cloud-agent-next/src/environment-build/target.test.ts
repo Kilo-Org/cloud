@@ -27,6 +27,7 @@ vi.mock('../byoc/aws-ec2-runtime.js', () => ({
 }));
 
 import { CLOUDFLARE_CONTAINERS_INSTANCES } from '@kilocode/worker-utils/sandbox-allocation';
+import { invalidateAwsEc2BuildTargetRuntimeCache } from './aws-ec2-build-target.js';
 import { environmentBuildTargetSchema, resolveEnvironmentBuildTarget } from './target.js';
 
 const OWNER = { type: 'organization' as const, id: '22222222-2222-4222-8222-222222222222' };
@@ -65,6 +66,7 @@ function target(
     sandboxAllocation?: string | null;
     reference?: EnvironmentReference;
     repoFullName?: string | undefined;
+    cacheConnection?: boolean;
   } = {}
 ) {
   return resolveEnvironmentBuildTarget({
@@ -76,10 +78,12 @@ function target(
     commands,
     sandboxAllocation: options.sandboxAllocation ?? null,
     egressMode: options.egressMode ?? null,
+    cacheConnection: options.cacheConnection,
   });
 }
 
 beforeEach(() => {
+  invalidateAwsEc2BuildTargetRuntimeCache();
   getCandidates.mockReset().mockResolvedValue({});
   fetchAwsConnection.mockReset().mockResolvedValue(CONNECTION);
   decryptConnection.mockReset().mockResolvedValue({
@@ -127,6 +131,23 @@ describe('resolveEnvironmentBuildTarget', () => {
       { organizationId: OWNER.id, credentialId: CREDENTIAL_ID },
       CONNECTION
     );
+  });
+
+  it('reuses the AWS connection only when active status resolution opts in', async () => {
+    getCandidates.mockResolvedValue({ repositoryAllocation: 'aws-ec2-8g' });
+
+    await target([], { cacheConnection: true });
+    await target([], { cacheConnection: true });
+    expect(fetchAwsConnection).toHaveBeenCalledTimes(1);
+    expect(decryptConnection).toHaveBeenCalledTimes(1);
+
+    await target();
+    expect(fetchAwsConnection).toHaveBeenCalledTimes(2);
+    expect(decryptConnection).toHaveBeenCalledTimes(2);
+
+    await target([], { cacheConnection: true });
+    expect(fetchAwsConnection).toHaveBeenCalledTimes(2);
+    expect(decryptConnection).toHaveBeenCalledTimes(2);
   });
 
   it('targets the live host AMI after a stack update', async () => {

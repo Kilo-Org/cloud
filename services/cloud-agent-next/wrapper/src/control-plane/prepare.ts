@@ -1459,8 +1459,8 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
         });
       }
     }
-    // Validate raw repository URLs before any credential record strips their
-    // userinfo or a token-bearing route reaches credential setup.
+    // Validate raw repository URLs before normalization strips their userinfo
+    // or an unsupported route reaches repository setup.
     try {
       if (spec.git) repository.validateCloneUrl(spec.git.url);
       for (const root of roots) {

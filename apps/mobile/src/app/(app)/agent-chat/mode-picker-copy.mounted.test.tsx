@@ -14,11 +14,36 @@ import { NavigationContext } from '@/lib/navigation/navigation-context';
 
 // `reviewer` is a custom profile-agent slug the loaded options do not name, so
 // the screen appends `{ value: 'reviewer', label: '', description: '' }`.
-const bridge = vi.hoisted(() => ({
-  currentValue: 'reviewer',
-  onSelect: vi.fn(),
-  customOptions: [],
-}));
+const slot = vi.hoisted(() => {
+  const listeners = new Set<() => void>();
+  const initial = {
+    currentValue: 'reviewer',
+    onSelect: vi.fn(),
+    customOptions: [] as { value: string; label: string; description: string }[],
+  };
+  let current = initial;
+  return {
+    initial,
+    get: () => current,
+    set(next: typeof initial) {
+      current = next;
+      for (const listener of listeners) {
+        listener();
+      }
+    },
+    reset() {
+      current = initial;
+      listeners.clear();
+    },
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+  };
+});
+const bridge = slot.initial;
 const modePickerSlotClear = vi.hoisted(() => vi.fn());
 const router = vi.hoisted(() => ({ back: vi.fn() }));
 const navigation = vi.hoisted(() => ({ isFocused: () => true }));
@@ -81,8 +106,9 @@ vi.mock('@/lib/hooks/use-theme-colors', () => ({
 }));
 vi.mock('@/lib/route-registry', () => ({
   modePickerSlot: {
-    get: () => bridge,
+    get: () => slot.get(),
     clear: modePickerSlotClear,
+    subscribe: (listener: () => void) => slot.subscribe(listener),
   },
   UNFENCED_ROUTE_KEY: 'unscoped',
   useRouteRegistry: vi.fn(),
@@ -141,6 +167,7 @@ function unmount(renderer: TestRenderer.ReactTestRenderer) {
 describe('ModePickerScreen copy for an unnamed custom mode', () => {
   beforeEach(() => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    slot.reset();
     bridge.onSelect.mockClear();
     router.back.mockClear();
     modePickerSlotClear.mockClear();
@@ -188,6 +215,28 @@ describe('ModePickerScreen copy for an unnamed custom mode', () => {
       throw new Error('The built-in Code row did not mount');
     }
     expect(textsUnder(codeRow)).toEqual(['Code', 'Write and modify code']);
+
+    unmount(renderer);
+  });
+
+  it('renders custom modes published to the slot after mount', async () => {
+    const renderer = await mount();
+    expect(textsUnder(renderer.root)).toContain('Custom mode');
+
+    act(() => {
+      slot.set({
+        currentValue: 'reviewer',
+        onSelect: vi.fn(),
+        customOptions: [
+          { value: 'reviewer', label: 'Reviewer Agent', description: 'Reviews changes' },
+        ],
+      });
+    });
+
+    const updated = textsUnder(renderer.root);
+    expect(updated).toContain('Reviewer Agent');
+    expect(updated).toContain('Reviews changes');
+    expect(updated).not.toContain('Custom mode');
 
     unmount(renderer);
   });

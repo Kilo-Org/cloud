@@ -126,7 +126,9 @@ const token = {
   scope: 'kilo-gateway:inference',
 };
 
-beforeEach(() => request.mockReset());
+beforeEach(() => {
+  request.mockReset();
+});
 
 afterEach(() => {
   vi.useRealTimers();
@@ -445,6 +447,133 @@ describe('mintSandboxGrantToken', () => {
     expect(await mint(storage)).toBeNull();
     expect(request).toHaveBeenCalledTimes(2);
   });
+
+  it('reuses a minted token until the renewal point before its lifetime ends', async () => {
+    const storage = await admitted();
+    request.mockResolvedValueOnce({ status: 'ok', body: { ...token, access_token: 'first' } });
+    expect(await mint(storage)).toBe('first');
+    request.mockResolvedValueOnce({ status: 'ok', body: { ...token, access_token: 'second' } });
+    expect(await mint(storage, { now: NOW + 239_999 })).toBe('first');
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(await mint(storage, { now: NOW + 240_000 })).toBe('second');
+    expect(request).toHaveBeenCalledTimes(3);
+  });
+
+  it('caps cached tokens at the grant and delegation expiry minus renewal lead', async () => {
+    const grantStorage = memory();
+    request.mockResolvedValueOnce({
+      status: 'ok',
+      body: { grant_id: GRANT, expires_at: NOW / 1000 + 120 },
+    });
+    await admit(grantStorage, 'alloc-1');
+    request.mockResolvedValueOnce({ status: 'ok', body: { ...token, access_token: 'grant' } });
+    expect(await mint(grantStorage)).toBe('grant');
+    request.mockResolvedValueOnce({ status: 'ok', body: { ...token, access_token: 'grant-next' } });
+    expect(await mint(grantStorage, { now: NOW + 59_999 })).toBe('grant');
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(await mint(grantStorage, { now: NOW + 60_000 })).toBe('grant-next');
+    expect(request).toHaveBeenCalledTimes(3);
+
+    request.mockReset();
+    const delegationStorage = await admitted();
+    const auth = authorization({
+      delegationExpiresAt: new Date(NOW + 120_000).toISOString(),
+    });
+    request.mockResolvedValueOnce({ status: 'ok', body: { ...token, access_token: 'delegated' } });
+    expect(await mint(delegationStorage, { authorization: auth })).toBe('delegated');
+    request.mockResolvedValueOnce({
+      status: 'ok',
+      body: { ...token, access_token: 'delegated-next' },
+    });
+    expect(await mint(delegationStorage, { authorization: auth, now: NOW + 59_999 })).toBe(
+      'delegated'
+    );
+    expect(await mint(delegationStorage, { authorization: auth, now: NOW + 60_000 })).toBe(
+      'delegated-next'
+    );
+    expect(request).toHaveBeenCalledTimes(3);
+  });
+
+  it('bounds entries per storage and evicts the oldest entry', async () => {
+    const storage = await admitted();
+    request.mockReset();
+    request.mockImplementation((_env, _path, _scope, body) => {
+      const scope = (body as { scope: string }).scope;
+      return Promise.resolve({
+        status: 'ok',
+        body: { ...token, scope, access_token: `token:${scope}` },
+      });
+    });
+    for (let index = 0; index < 17; index++) {
+      const scope = `kilo-gateway:scope-${index}`;
+      expect(await mint(storage, { scope })).toBe(`token:${scope}`);
+    }
+    expect(request).toHaveBeenCalledTimes(17);
+    expect(await mint(storage, { scope: 'kilo-gateway:scope-16' })).toBe(
+      'token:kilo-gateway:scope-16'
+    );
+    expect(request).toHaveBeenCalledTimes(17);
+    expect(await mint(storage, { scope: 'kilo-gateway:scope-0' })).toBe(
+      'token:kilo-gateway:scope-0'
+    );
+    expect(request).toHaveBeenCalledTimes(18);
+  });
+
+  it('invalidates cached tokens on denial and on a mismatched mint answer', async () => {
+    const storage = await admitted();
+    request.mockResolvedValueOnce({ status: 'ok', body: { ...token, access_token: 'cached' } });
+    expect(await mint(storage)).toBe('cached');
+    request.mockResolvedValueOnce({ status: 'denied', error: 'access_denied' });
+    expect(await mint(storage, { scope: 'kilo-gateway:scope-b' })).toBeNull();
+    request.mockResolvedValueOnce({ status: 'ok', body: { ...token, access_token: 'fresh' } });
+    expect(await mint(storage)).toBe('fresh');
+    expect(request).toHaveBeenCalledTimes(4);
+
+    request.mockResolvedValueOnce({
+      status: 'ok',
+      body: { ...token, scope: 'kilo-api:profile.read' },
+    });
+    expect(await mint(storage, { scope: 'kilo-gateway:scope-b' })).toBeNull();
+    request.mockResolvedValueOnce({ status: 'ok', body: { ...token, access_token: 'fresh-2' } });
+    expect(await mint(storage)).toBe('fresh-2');
+    expect(request).toHaveBeenCalledTimes(6);
+  });
+
+  it('invalidates cached tokens when a stop retires the current grant', async () => {
+    const storage = await admitted();
+    request.mockResolvedValueOnce({ status: 'ok', body: { ...token, access_token: 'cached' } });
+    expect(await mint(storage)).toBe('cached');
+    expect(await sandboxStateAfterStop(storage, 'attempt-1', NOW)).not.toBeNull();
+    request.mockResolvedValueOnce({ status: 'ok', body: { ...token, access_token: 'fresh' } });
+    // The caller has not persisted the stop state yet, so only invalidation forces a fresh mint.
+    expect(await mint(storage)).toBe('fresh');
+    expect(request).toHaveBeenCalledTimes(3);
+  });
+
+  it('does not repopulate the cache from a mint racing an invalidation', async () => {
+    const storage = await admitted();
+    let signalRequested!: () => void;
+    const requested = new Promise<void>(resolve => {
+      signalRequested = resolve;
+    });
+    let resolveMint!: (value: unknown) => void;
+    request.mockReset();
+    request.mockImplementation(
+      () =>
+        new Promise(resolve => {
+          resolveMint = resolve;
+          signalRequested();
+        })
+    );
+    const pending = mint(storage);
+    await requested;
+    expect(await sandboxStateAfterStop(storage, 'attempt-1', NOW)).not.toBeNull();
+    resolveMint({ status: 'ok', body: { ...token, access_token: 'raced' } });
+    expect(await pending).toBe('raced');
+    request.mockResolvedValueOnce({ status: 'ok', body: { ...token, access_token: 'fresh' } });
+    expect(await mint(storage)).toBe('fresh');
+    expect(request).toHaveBeenCalledTimes(2);
+  });
 });
 
 describe('retireSandboxGrants', () => {
@@ -587,7 +716,7 @@ describe('retireSandboxGrants', () => {
   it('bounds total retirement work and preserves unattempted and unconfirmed ends', async () => {
     vi.useFakeTimers();
     const storage = memory();
-    const bindings = [0, 1, 2].map(index => ({
+    const bindings = [0, 1, 2, 3, 4, 5].map(index => ({
       sessionKey: `session-1:${index}`,
       sub: 'user-1',
       org: null,
@@ -598,7 +727,7 @@ describe('retireSandboxGrants', () => {
       expiresAt: EXPIRES * 1000,
     }));
     await storage.put(UTS_SANDBOX_GRANT_KEY, {
-      generation: 3,
+      generation: 6,
       attempt: 'attempt-1',
       current: null,
       retiring: bindings,
@@ -625,17 +754,113 @@ describe('retireSandboxGrants', () => {
     });
     const retiring = retireSandboxGrants({ env, storage, all: false, now: NOW });
     await vi.advanceTimersByTimeAsync(0);
-    expect(calls).toBe(1);
+    expect(calls).toBe(4);
     await vi.advanceTimersByTimeAsync(3_000);
-    expect(calls).toBe(2);
+    expect(calls).toBe(4);
     await vi.advanceTimersByTimeAsync(2_000);
     expect(await retiring).toBe(NOW + 60_000);
-    expect(request).toHaveBeenCalledTimes(2);
+    expect(request).toHaveBeenCalledTimes(4);
     await expect(storage.get(UTS_SANDBOX_GRANT_KEY)).resolves.toMatchObject({
-      retiring: [bindings[1], bindings[2]],
+      retiring: bindings.slice(1),
       retryAt: NOW + 60_000,
+      retryFailures: 0,
     });
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('checkpoints a confirmed batch before rethrowing a mid-batch rejection', async () => {
+    const storage = memory();
+    const bindings = [0, 1, 2, 3, 4].map(retiringBinding);
+    await storage.put(UTS_SANDBOX_GRANT_KEY, {
+      generation: 5,
+      attempt: 'attempt-1',
+      current: null,
+      retiring: bindings,
+      retryAt: NOW,
+    });
+    storage.writes.length = 0;
+    request.mockReset();
+    request.mockImplementation((_env, _path, _scope, body) => {
+      const allocationId = (body as { allocation_id: string }).allocation_id;
+      if (allocationId === 'alloc-1') return Promise.reject(new Error('simulated crash'));
+      if (allocationId === 'alloc-3') {
+        return Promise.resolve({ status: 'denied', error: 'access_denied', description: null });
+      }
+      return Promise.resolve({ status: 'ok', body: null });
+    });
+    await expect(retireSandboxGrants({ env, storage, all: false, now: NOW })).rejects.toThrow(
+      'simulated crash'
+    );
+    expect(request).toHaveBeenCalledTimes(4);
+    expect(storage.writes).toEqual([UTS_SANDBOX_GRANT_KEY]);
+    await expect(storage.get(UTS_SANDBOX_GRANT_KEY)).resolves.toMatchObject({
+      retiring: [bindings[1], bindings[3], bindings[4]],
+      retryAt: NOW + 60_000,
+      retryFailures: 0,
+    });
+    request.mockReset();
+    request.mockResolvedValue({ status: 'ok', body: null });
+    expect(await retireSandboxGrants({ env, storage, all: false, now: NOW + 60_000 })).toBeNull();
+    expect(request).toHaveBeenCalledTimes(3);
+    expect(
+      request.mock.calls.map(call => (call[3] as { allocation_id: string }).allocation_id)
+    ).toEqual(['alloc-1', 'alloc-3', 'alloc-4']);
+  });
+
+  it('writes one checkpoint per progressing batch and no trailing checkpoint', async () => {
+    const storage = memory();
+    const bindings = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9].map(retiringBinding);
+    await storage.put(UTS_SANDBOX_GRANT_KEY, {
+      generation: 10,
+      attempt: 'attempt-1',
+      current: null,
+      retiring: bindings,
+      retryAt: NOW,
+    });
+    storage.writes.length = 0;
+    const pending: Array<() => void> = [];
+    let active = 0;
+    let maxActive = 0;
+    request.mockReset();
+    request.mockImplementation(
+      () =>
+        new Promise(resolve => {
+          active += 1;
+          maxActive = Math.max(maxActive, active);
+          pending.push(() => {
+            active -= 1;
+            resolve({ status: 'ok', body: null });
+          });
+        })
+    );
+    const flush = async () => {
+      for (let turn = 0; turn < 20; turn++) await Promise.resolve();
+    };
+    const retiring = retireSandboxGrants({ env, storage, all: false, now: NOW });
+    for (let batch = 0; batch < 3; batch++) {
+      await flush();
+      const expectedBatchSize = batch < 2 ? 4 : 2;
+      expect(request).toHaveBeenCalledTimes(batch * 4 + expectedBatchSize);
+      expect(active).toBe(expectedBatchSize);
+      expect(maxActive).toBe(4);
+      expect(storage.writes).toEqual(Array.from({ length: batch }, () => UTS_SANDBOX_GRANT_KEY));
+      const resolvers = pending.splice(0, pending.length);
+      for (const resolve of resolvers) resolve();
+      await flush();
+    }
+    expect(await retiring).toBeNull();
+    expect(request).toHaveBeenCalledTimes(10);
+    expect(maxActive).toBe(4);
+    expect(storage.writes).toEqual([
+      UTS_SANDBOX_GRANT_KEY,
+      UTS_SANDBOX_GRANT_KEY,
+      UTS_SANDBOX_GRANT_KEY,
+    ]);
+    await expect(storage.get(UTS_SANDBOX_GRANT_KEY)).resolves.toMatchObject({
+      retiring: [],
+      retryAt: null,
+      retryFailures: 0,
+    });
   });
 
   it('does nothing without a grant', async () => {
@@ -671,21 +896,23 @@ describe('retireSandboxGrants', () => {
     'breaks the retirement pass on %s and keeps every binding',
     async (_, failure) => {
       const storage = memory();
-      const bindings = [0, 1, 2].map(retiringBinding);
+      const bindings = [0, 1, 2, 3, 4].map(retiringBinding);
       await storage.put(UTS_SANDBOX_GRANT_KEY, {
-        generation: 3,
+        generation: 5,
         attempt: 'attempt-1',
         current: null,
         retiring: bindings,
         retryAt: NOW,
       });
+      storage.writes.length = 0;
       request.mockReset();
-      request.mockResolvedValueOnce(failure).mockResolvedValue({ status: 'ok', body: null });
+      request.mockResolvedValue(failure);
       const expectedDelay = Math.max(60_000, failure.retryAfterMs ?? 0);
       expect(await retireSandboxGrants({ env, storage, all: false, now: NOW })).toBe(
         NOW + expectedDelay
       );
-      expect(request).toHaveBeenCalledTimes(1);
+      expect(request).toHaveBeenCalledTimes(4);
+      expect(storage.writes).toEqual([UTS_SANDBOX_GRANT_KEY]);
       await expect(storage.get(UTS_SANDBOX_GRANT_KEY)).resolves.toMatchObject({
         retiring: bindings,
         retryAt: NOW + expectedDelay,
@@ -740,14 +967,20 @@ describe('retireSandboxGrants', () => {
       passes += 1;
       expect(await retireSandboxGrants({ env, storage, all: false, now: at })).toBe(at + delay);
       at += delay;
-      expect(request).toHaveBeenCalledTimes(passes);
+      expect(request).toHaveBeenCalledTimes(passes * 3);
       expect(await sandboxGrantRetryAt(storage)).toBe(at);
     }
     request.mockReset();
-    request
-      .mockResolvedValueOnce({ status: 'ok', body: null })
-      .mockResolvedValueOnce({ status: 'unavailable', dispatched: true });
+    request.mockImplementation((_env, _path, _scope, body) => {
+      const allocationId = (body as { allocation_id: string }).allocation_id;
+      return Promise.resolve(
+        allocationId === 'alloc-0'
+          ? { status: 'ok', body: null }
+          : { status: 'unavailable', dispatched: true }
+      );
+    });
     expect(await retireSandboxGrants({ env, storage, all: false, now: at })).toBe(at + 60_000);
+    expect(request).toHaveBeenCalledTimes(3);
     await expect(storage.get(UTS_SANDBOX_GRANT_KEY)).resolves.toMatchObject({
       retiring: [bindings[1], bindings[2]],
       retryAt: at + 60_000,
@@ -756,52 +989,7 @@ describe('retireSandboxGrants', () => {
     request.mockReset();
     request.mockResolvedValue({ status: 'ok', body: null });
     expect(await retireSandboxGrants({ env, storage, all: false, now: at + 60_000 })).toBeNull();
-    await expect(storage.get(UTS_SANDBOX_GRANT_KEY)).resolves.toMatchObject({
-      retiring: [],
-      retryAt: null,
-      retryFailures: 0,
-    });
-  });
-
-  it('checkpoints each confirmed end so a mid-loop crash never replays it', async () => {
-    const storage = memory();
-    const bindings = [0, 1, 2].map(retiringBinding);
-    await storage.put(UTS_SANDBOX_GRANT_KEY, {
-      generation: 3,
-      attempt: 'attempt-1',
-      current: null,
-      retiring: bindings,
-      retryAt: NOW,
-    });
-    request.mockReset();
-    request
-      .mockResolvedValueOnce({ status: 'ok', body: null })
-      .mockRejectedValueOnce(new Error('simulated Durable Object crash'));
-    await expect(retireSandboxGrants({ env, storage, all: false, now: NOW })).rejects.toThrow(
-      'simulated Durable Object crash'
-    );
     expect(request).toHaveBeenCalledTimes(2);
-    await expect(storage.get(UTS_SANDBOX_GRANT_KEY)).resolves.toMatchObject({
-      retiring: [bindings[1], bindings[2]],
-      retryAt: NOW + 60_000,
-      retryFailures: 0,
-    });
-    request.mockClear();
-    request.mockResolvedValue({ status: 'ok', body: null });
-    expect(await retireSandboxGrants({ env, storage, all: false, now: NOW + 60_000 })).toBeNull();
-    expect(request).toHaveBeenCalledTimes(2);
-    expect(request.mock.calls.map(call => call[3])).toEqual([
-      {
-        session_id: 'session-1:1',
-        authorization_id: authorization().id,
-        allocation_id: 'alloc-1',
-      },
-      {
-        session_id: 'session-1:2',
-        authorization_id: authorization().id,
-        allocation_id: 'alloc-2',
-      },
-    ]);
     await expect(storage.get(UTS_SANDBOX_GRANT_KEY)).resolves.toMatchObject({
       retiring: [],
       retryAt: null,

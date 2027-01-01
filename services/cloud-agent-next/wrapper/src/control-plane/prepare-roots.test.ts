@@ -690,7 +690,7 @@ describe('preparing a route with several git roots', () => {
     }
   });
 
-  it('refuses an unsupported token-bearing root URL before credential setup', async () => {
+  it('refuses an unsupported root URL before repository setup', async () => {
     const harness = rootsHarness();
     await fs.rm(harness.credentialFile, { force: true });
     const roots = rootSpec().roots ?? [];
@@ -698,15 +698,15 @@ describe('preparing a route with several git roots', () => {
     if (apiRoot === undefined || webRoot === undefined) throw new Error('missing roots');
     const unsupportedUrl = 'ftp://example.test/acme/api.git';
     const spec = rootSpec({
-      git: { url: API_URL, token: 'launch-token', platform: 'github' },
+      git: { url: API_URL, token: 'fixture-a', platform: 'github' },
       roots: [{ ...apiRoot, git: { url: unsupportedUrl, platform: 'github' } }, webRoot],
     });
 
     await harness.manager.prepare(spec, {
       sessionId: spec.sessionId,
-      git: { token: 'launch-token', platform: 'github' },
-      gitCredentials: [{ url: unsupportedUrl, token: 'root-token', platform: 'github' }],
-      kilo: { token: 'kilo-token' },
+      git: { token: 'fixture-a', platform: 'github' },
+      gitCredentials: [{ url: unsupportedUrl, token: 'fixture-b', platform: 'github' }],
+      kilo: { token: 'fixture-c' },
     });
 
     expect(failure(harness.frames)).toMatchObject({
@@ -725,14 +725,14 @@ describe('preparing a route with several git roots', () => {
     expect(harness.clones()).toEqual([]);
   });
 
-  it('refuses an unsupported root URL before writing the launch credential when the root has no token', async () => {
+  it('refuses an unsupported root URL before writing the launch record when the root has no URL', async () => {
     const harness = rootsHarness();
     await fs.rm(harness.credentialFile, { force: true });
     const roots = rootSpec().roots ?? [];
     const [apiRoot, webRoot] = roots;
     if (apiRoot === undefined || webRoot === undefined) throw new Error('missing roots');
     const spec = rootSpec({
-      git: { url: API_URL, token: 'launch-token', platform: 'github' },
+      git: { url: API_URL, token: 'fixture-a', platform: 'github' },
       roots: [
         {
           ...apiRoot,
@@ -759,11 +759,11 @@ describe('preparing a route with several git roots', () => {
     expect(harness.clones()).toEqual([]);
   });
 
-  it('refuses an unsupported top-level token-bearing URL before credential setup', async () => {
+  it('refuses an unsupported top-level URL before repository setup', async () => {
     const harness = rootsHarness();
     await fs.rm(harness.credentialFile, { force: true });
     const spec = rootSpec({
-      git: { url: 'ftp://example.test/acme/api.git', token: 'launch-token', platform: 'github' },
+      git: { url: 'ftp://example.test/acme/api.git', token: 'fixture-a', platform: 'github' },
     });
 
     await harness.manager.prepare(spec);
@@ -787,10 +787,10 @@ describe('preparing a route with several git roots', () => {
   it('refuses an unsupported URL carrying embedded userinfo without logging it', async () => {
     const harness = rootsHarness();
     await fs.rm(harness.credentialFile, { force: true });
-    const embeddedSecret = 'embedded-secret';
+    const embeddedValue = 'fixture-embedded';
     const embeddedUrl = new URL('ftp://example.test/acme/api.git');
-    embeddedUrl.username = 'git';
-    embeddedUrl.password = embeddedSecret;
+    embeddedUrl.username = 'fixture-user';
+    embeddedUrl.password = embeddedValue;
     const spec = rootSpec({
       git: {
         url: embeddedUrl.toString(),
@@ -806,7 +806,7 @@ describe('preparing a route with several git roots', () => {
       subtype: 'workspace_setup_unknown',
     });
     expect(harness.logs.some(line => line.includes('Repository URL is not supported'))).toBe(true);
-    expect(harness.logs.join('\n')).not.toContain(embeddedSecret);
+    expect(harness.logs.join('\n')).not.toContain(embeddedValue);
     expect(harness.clones()).toEqual([]);
   });
 

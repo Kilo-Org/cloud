@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import {
   ATTRIBUTION_WAIT_MS,
+  createDownloadApprovalStore,
   createDownloadHold,
   SETTLE_QUIET_MS,
   targetOf,
@@ -2294,6 +2295,21 @@ describe('a sign-gated settle', () => {
     await expect(settled).resolves.toBe('decided');
     expect(signCalls).toBe(0);
     expect(nowCalls).toBeLessThan(10);
+  });
+
+  it('forgets only the revoked session approval on a shared tab', () => {
+    const approvals = createDownloadApprovalStore({ now: () => 1000 });
+    const first = { ...armedNeed({ url: attachment }), expiresAt: 2000 };
+    const other = { ...armedNeed({ session: 'session-2', url: attachment }), expiresAt: 2000 };
+
+    approvals.arm(first);
+    approvals.arm(other);
+
+    expect(approvals.forgetSessionTab('session-1', 8)).toBe(false);
+    expect(approvals.forgetSessionTab('session-1', 7)).toBe(true);
+    expect(approvals.needOf('session-1')).toBeUndefined();
+    expect(approvals.needOf('session-2')).toStrictEqual(other);
+    expect(approvals.forgetSessionTab('session-1', 7)).toBe(false);
   });
 
   it('wakes an attribution wait as soon as the announcement names the item', async () => {

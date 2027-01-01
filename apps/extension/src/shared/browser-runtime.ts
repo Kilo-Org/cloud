@@ -4123,9 +4123,11 @@ export const createBrowserRuntime = ({
       tabDownloadSteps.delete(tabId);
     }
 
-    tokens.clearTab(tabId);
-    approvals.forgetTab(tabId);
-    lastApprovedAt.delete(sessionHandle);
+    tokens.clearSessionTab(sessionHandle, tabId);
+
+    if (approvals.forgetSessionTab(sessionHandle, tabId)) {
+      lastApprovedAt.delete(sessionHandle);
+    }
 
     const interceptorOwner =
       tabInterceptors.get(tabId)?.ownerSession() ?? dormantInterceptors.get(tabId)?.ownerSession;
@@ -5835,7 +5837,7 @@ export const createBrowserRuntime = ({
 
         // The approval the repeat redeemed is the one file its guard lets through, and it is armed before the tool
         // Runs whatever step the call is. The hold persists its own canonical record when present; without a hold
-        // the same canonical store backs the legacy guard.
+        // The same canonical store backs the legacy guard.
         if (approvedFile !== null) {
           const armed: ApprovalNeed = {
             expiresAt: nowMs() + STEP_TOKEN_TTL_MS,
@@ -5846,10 +5848,10 @@ export const createBrowserRuntime = ({
             target: targetOfNeed(approvedFile.need),
           };
 
-          if (downloadHold !== undefined) {
-            downloadHold.arm(armed);
-          } else {
+          if (downloadHold === undefined) {
             approvals.arm(armed);
+          } else {
+            downloadHold.arm(armed);
           }
         }
 

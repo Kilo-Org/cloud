@@ -10005,6 +10005,39 @@ describe('agent browser calls', () => {
     expect(cdp.detachedTabs()).toContain(TAB_ID);
   });
 
+  it('revokes only the revoked session retry metadata on a shared tab', async () => {
+    const tokens = createStepTokenStore({ now: () => Date.now() });
+    const { controller } = createGroups();
+    const { runtime } = await createHarness({ stepTokens: tokens, tabGroups: controller });
+    const revoked = {
+      argumentHash: 'revoked-step',
+      session: 'session-1',
+      tabId: TAB_ID,
+      toolName: 'browser_tabs',
+    };
+    const kept = {
+      argumentHash: 'kept-step',
+      session: 'session-2',
+      tabId: TAB_ID,
+      toolName: 'browser_tabs',
+    };
+
+    tokens.rememberStepTab(revoked);
+    tokens.rememberStepTab(kept);
+    tokens.rememberApprovedBinding(revoked, { origin: MAIN_ORIGIN, tabId: TAB_ID });
+    tokens.rememberApprovedBinding(kept, { origin: MAIN_ORIGIN, tabId: TAB_ID });
+
+    await runtime.noteTabGroupUpdated(TAB_ID, -1);
+
+    expect(tokens.peekStepTab(revoked)).toBeUndefined();
+    expect(tokens.peekApprovedBinding(revoked, TAB_ID)).toBeUndefined();
+    expect(tokens.peekStepTab(kept)).toBe(TAB_ID);
+    expect(tokens.peekApprovedBinding(kept, TAB_ID)).toMatchObject({
+      origin: MAIN_ORIGIN,
+      tabId: TAB_ID,
+    });
+  });
+
   it('keeps the debugger attached to a revoked session tab while a panel holds it', async () => {
     const { controller } = createGroups();
     const { cdp, leases, runtime } = await createHarness({ tabGroups: controller });

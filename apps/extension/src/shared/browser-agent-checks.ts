@@ -687,6 +687,8 @@ export interface StepTokenStore {
   readonly clearSession: (session: string) => void;
   /** Forgets the retry records of a closed tab: no call is left to redeem them on it. */
   readonly clearTab: (tabId: number) => void;
+  /** Forgets one session's retry records for a tab, leaving other sessions' records on it intact. */
+  readonly clearSessionTab: (session: string, tabId: number) => void;
   /** Issues a single-use token bound to one call; the clock is the store's, not the caller's. */
   readonly issue: (input: StepTokenIssue) => string;
   /** The tab a refused `browser_tabs new` step opened, while its token lifetime is live. */
@@ -1013,6 +1015,19 @@ export const createStepTokenStore = ({
         }
       }
     },
+    clearSessionTab: (session, tabId) => {
+      for (const [key, entry] of stepTabs) {
+        if (entry.session === session && entry.tabId === tabId) {
+          stepTabs.delete(key);
+        }
+      }
+
+      for (const [key, entry] of approvedBindings) {
+        if (entry.session === session && entry.binding.tabId === tabId) {
+          approvedBindings.delete(key);
+        }
+      }
+    },
     clearTab: tabId => {
       prune();
 
@@ -1027,6 +1042,25 @@ export const createStepTokenStore = ({
           approvedBindings.delete(key);
         }
       }
+    },
+    issue: input => {
+      prune();
+
+      const token = random();
+
+      tokens.set(token, {
+        argumentHash: input.argumentHash,
+        element: input.element,
+        expiresAt: now() + STEP_TOKEN_TTL_MS,
+        origin: input.origin,
+        reason: input.reason,
+        session: input.session,
+        tabId: input.tabId,
+        toolName: input.toolName,
+        ...(input.need === undefined ? {} : { need: input.need }),
+      });
+
+      return token;
     },
     peekApprovedBinding: (step, tabId) => {
       prune();
@@ -1060,6 +1094,12 @@ export const createStepTokenStore = ({
       });
       bound(stepTabs);
     },
+    size: () => {
+      prune();
+
+      return tokens.size;
+    },
+    take,
     takeStepTab: step => {
       prune();
 
@@ -1070,31 +1110,6 @@ export const createStepTokenStore = ({
 
       return tabId;
     },
-    issue: input => {
-      prune();
-
-      const token = random();
-
-      tokens.set(token, {
-        argumentHash: input.argumentHash,
-        element: input.element,
-        expiresAt: now() + STEP_TOKEN_TTL_MS,
-        origin: input.origin,
-        reason: input.reason,
-        session: input.session,
-        tabId: input.tabId,
-        toolName: input.toolName,
-        ...(input.need === undefined ? {} : { need: input.need }),
-      });
-
-      return token;
-    },
-    size: () => {
-      prune();
-
-      return tokens.size;
-    },
-    take,
   };
 };
 

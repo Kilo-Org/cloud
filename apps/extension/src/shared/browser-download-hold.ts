@@ -434,7 +434,7 @@ const nameOfItem = (
 export const downloadTargetMatches = (
   target: DownloadTarget,
   item: DownloadHoldItem,
-  announcement?: DownloadHoldAnnouncement | undefined
+  announcement?: DownloadHoldAnnouncement
 ): boolean => {
   if (target.kind === 'exact') {
     return item.url === target.url;
@@ -521,17 +521,20 @@ export interface DownloadApprovalStore {
   /** Arms the approval a redeemed step token carries, replacing the session's earlier one. */
   readonly arm: (need: ApprovalNeed) => void;
   /** The armed approval matching this tab and item, with expired approvals dropped before matching. */
+  // eslint-disable-next-line max-params -- session, tab id, item, and optional announcement are separate match inputs
   readonly armedFor: (
     session: string,
     tabId: number,
     item: DownloadHoldItem,
-    announcement?: DownloadHoldAnnouncement | undefined
+    announcement?: DownloadHoldAnnouncement
   ) => ApprovalNeed | undefined;
   /** Matches an approved download from its url alone, before the browser names its item. */
   readonly matchesUrl: (session: string, tabId: number, url: string) => boolean;
   readonly clearSession: (session: string) => void;
   /** Drops every approval issued for a disposed tab. */
   readonly forgetTab: (tabId: number) => void;
+  /** Drops one session's approval when it was issued for this tab; answers whether it dropped one. */
+  readonly forgetSessionTab: (session: string, tabId: number) => boolean;
   /** The session's approval, dropped once its token's own lifetime is over. */
   readonly needOf: (session: string) => ApprovalNeed | undefined;
   /** Marks the approval spent: the one file it bought is the only one it can exempt. */
@@ -564,11 +567,12 @@ export const createDownloadApprovalStore = ({
     return need;
   };
 
+  // eslint-disable-next-line max-params -- session, tab id, item, and optional announcement are separate match inputs
   const armedFor = (
     session: string,
     tabId: number,
     item: DownloadHoldItem,
-    announcement?: DownloadHoldAnnouncement | undefined
+    announcement?: DownloadHoldAnnouncement
   ): ApprovalNeed | undefined => {
     const need = needOf(session);
 
@@ -599,12 +603,21 @@ export const createDownloadApprovalStore = ({
   };
 
   return {
-    armedFor,
     arm: need => {
       needs.set(need.session, need);
     },
+    armedFor,
     clearSession: session => {
       needs.delete(session);
+    },
+    forgetSessionTab: (session, tabId) => {
+      if (needs.get(session)?.tabId !== tabId) {
+        return false;
+      }
+
+      needs.delete(session);
+
+      return true;
     },
     forgetTab: tabId => {
       for (const [session, need] of needs) {

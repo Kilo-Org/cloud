@@ -515,24 +515,53 @@ describe('step tokens', () => {
       toolName: 'browser_tabs',
     };
     const second = { ...first, argumentHash: 'step-two', tabId: 8 };
-    const binding = { element: 'e1', origin: 'https://example.com', tabId: 7 };
+    const firstBinding = { element: 'e1', origin: 'https://example.com', tabId: 7 };
 
     store.rememberStepTab(first);
     store.rememberStepTab(second);
-    store.rememberApprovedBinding(first, binding);
+    store.rememberApprovedBinding(first, firstBinding);
 
     expect(store.takeStepTab(first)).toBe(7);
-    expect(store.peekStepTab(first)).toBeUndefined();
-    expect(store.peekStepTab(second)).toBe(8);
-    expect(store.peekApprovedBinding(first, 7)).toStrictEqual(binding);
+    expect({
+      approved: store.peekApprovedBinding(first, 7),
+      first: store.peekStepTab(first),
+      second: store.peekStepTab(second),
+    }).toStrictEqual({ approved: firstBinding, first: undefined, second: 8 });
 
     store.clearTab(7);
     expect(store.peekApprovedBinding(first, 7)).toBeUndefined();
 
-    store.rememberApprovedBinding(second, { ...binding, tabId: 8 });
+    store.rememberApprovedBinding(second, { ...firstBinding, tabId: 8 });
     store.clearSession('session-1');
-    expect(store.peekStepTab(second)).toBeUndefined();
-    expect(store.peekApprovedBinding(second, 8)).toBeUndefined();
+    expect({
+      approved: store.peekApprovedBinding(second, 8),
+      stepTab: store.peekStepTab(second),
+    }).toStrictEqual({ approved: undefined, stepTab: undefined });
+  });
+
+  it('clears one session tab without dropping another session retry metadata on that tab', () => {
+    const store = createStepTokenStore({ now: () => 1000, random: () => 'token-shared' });
+    const first = {
+      argumentHash: 'step-one',
+      session: 'session-1',
+      tabId: 7,
+      toolName: 'browser_tabs',
+    };
+    const other = { ...first, argumentHash: 'step-two', session: 'session-2' };
+    const firstBinding = { element: 'e1', origin: 'https://example.com', tabId: 7 };
+    const otherBinding = { element: 'e2', origin: 'https://example.com', tabId: 7 };
+
+    store.rememberStepTab(first);
+    store.rememberStepTab(other);
+    store.rememberApprovedBinding(first, firstBinding);
+    store.rememberApprovedBinding(other, otherBinding);
+
+    store.clearSessionTab('session-1', 7);
+
+    expect(store.peekStepTab(first)).toBeUndefined();
+    expect(store.peekApprovedBinding(first, 7)).toBeUndefined();
+    expect(store.peekStepTab(other)).toBe(7);
+    expect(store.peekApprovedBinding(other, 7)).toStrictEqual(otherBinding);
   });
 
   it('bounds remembered step-retry metadata', () => {

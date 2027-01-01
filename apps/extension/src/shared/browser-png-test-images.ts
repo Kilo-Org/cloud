@@ -115,6 +115,26 @@ export const pngChunksOf = (png: Uint8Array): PngChunks => {
   return { nonImageChunks, types };
 };
 
+/** Offsets of chunks whose stored CRC-32 does not match their type and data. */
+export const pngChunkCrcMismatches = (png: Uint8Array): readonly number[] => {
+  const bytes = Buffer.from(png);
+  const mismatches: number[] = [];
+
+  for (let offset = 8; offset < bytes.length;) {
+    const length = bytes.readUInt32BE(offset);
+    const typeAndData = bytes.subarray(offset + 4, offset + 8 + length);
+    const stored = bytes.readUInt32BE(offset + 8 + length);
+
+    if (stored !== crc32(typeAndData)) {
+      mismatches.push(offset);
+    }
+
+    offset += 12 + length;
+  }
+
+  return mismatches;
+};
+
 /** A PNG's filtered scanlines: its IDAT data joined and inflated, the bytes every pixel is decoded from. */
 export const pngScanlinesOf = (png: Uint8Array): Buffer => {
   const bytes = Buffer.from(png);

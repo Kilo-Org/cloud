@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { recompressPng, recompressPngBase64 } from './browser-png';
 import {
   pngChunk,
+  pngChunkCrcMismatches,
   pngChunksOf,
   pngCompressionLevelOf,
   pngScanlinesOf,
@@ -209,6 +210,18 @@ const expectSameImage = (actual: Uint8Array, expected: Uint8Array): void => {
   expect(pngScanlinesOf(actual).equals(pngScanlinesOf(expected))).toBe(true);
 };
 
+const restoreProperty = (
+  target: object,
+  key: string,
+  descriptor: PropertyDescriptor | undefined
+): void => {
+  if (descriptor === undefined) {
+    Reflect.deleteProperty(target, key);
+  } else {
+    Object.defineProperty(target, key, descriptor);
+  }
+};
+
 describe('png re-deflate', () => {
   it('re-deflates a speed-compressed PNG into fewer bytes of the same scanlines', async () => {
     const fast = writeRgbPng({ level: 0 });
@@ -261,6 +274,15 @@ describe('png re-deflate', () => {
 
     expect(pngCompressionLevelOf(png)).toBe(0);
     await expect(recompressPng(png)).resolves.toBe(png);
+  });
+
+  it('writes the PNG CRC-32 for the incrementally streamed IDAT chunk', async () => {
+    const fast = writeRgbPng({ idatChunks: 3, level: 0 });
+    const recompressed = await recompressPng(fast);
+
+    expect(recompressed.length).toBeLessThan(fast.length);
+    expect(pngScanlinesOf(recompressed).equals(pngScanlinesOf(fast))).toBe(true);
+    expect(pngChunkCrcMismatches(recompressed)).toStrictEqual([]);
   });
 
   it('streams IDAT subarray views directly into inflate and deflate', async () => {
@@ -461,5 +483,103 @@ describe('base64 png re-deflate', () => {
     }
 
     expect([...remainders].toSorted((left, right) => left - right)).toStrictEqual([0, 1, 2]);
+  });
+
+  it('uses native base64 helpers when available', async () => {
+    const fromDescriptor = Object.getOwnPropertyDescriptor(Uint8Array, 'fromBase64');
+    const toDescriptor = Object.getOwnPropertyDescriptor(Uint8Array.prototype, 'toBase64');
+    const fromBase64 = vi.fn(
+      (input: string, _options?: { lastChunkHandling?: string }) =>
+        new Uint8Array(Buffer.from(input, 'base64'))
+    );
+    const toBase64 = vi.fn(function toBase64Impl(this: Uint8Array): string {
+      return Buffer.from(this).toString('base64');
+    });
+
+    Object.defineProperty(Uint8Array, 'fromBase64', {
+      configurable: true,
+      value: fromBase64,
+      writable: true,
+    });
+    // eslint-disable-next-line no-extend-native -- simulating the native helper used by feature detection.
+    Object.defineProperty(Uint8Array.prototype, 'toBase64', {
+      configurable: true,
+      value: toBase64,
+      writable: true,
+    });
+
+    try {
+      const fast = writeRgbPng({ level: 0 });
+      const base64 = Buffer.from(fast).toString('base64');
+      const recompressed = await recompressPngBase64(base64);
+
+      expect(recompressed.length).toBeLessThan(base64.length);
+      expectSameImage(new Uint8Array(Buffer.from(recompressed, 'base64')), fast);
+      // eslint-disable-next-line vitest/prefer-called-once -- the extension config enforces explicit call counts.
+      expect(fromBase64).toHaveBeenCalledTimes(1);
+      expect(fromBase64.mock.calls[0]?.[1]).toStrictEqual({ lastChunkHandling: 'loose' });
+      // eslint-disable-next-line vitest/prefer-called-once -- the extension config enforces explicit call counts.
+      expect(toBase64).toHaveBeenCalledTimes(1);
+    } finally {
+      restoreProperty(Uint8Array, 'fromBase64', fromDescriptor);
+      restoreProperty(Uint8Array.prototype, 'toBase64', toDescriptor);
+    }
+  });
+
+  it('chunks and yields through the fallback base64 path without native helpers', async () => {
+    const fromDescriptor = Object.getOwnPropertyDescriptor(Uint8Array, 'fromBase64');
+    const toDescriptor = Object.getOwnPropertyDescriptor(Uint8Array.prototype, 'toBase64');
+    const schedulerDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'scheduler');
+    const yieldSpy = vi.fn(async () => {});
+
+    Object.defineProperty(Uint8Array, 'fromBase64', {
+      configurable: true,
+      value: undefined,
+      writable: true,
+    });
+    // eslint-disable-next-line no-extend-native -- simulating absent native helpers for the fallback path.
+    Object.defineProperty(Uint8Array.prototype, 'toBase64', {
+      configurable: true,
+      value: undefined,
+      writable: true,
+    });
+    Object.defineProperty(globalThis, 'scheduler', {
+      configurable: true,
+      value: { yield: yieldSpy },
+      writable: true,
+    });
+
+    try {
+      const fast = writeRgbPng({ level: 0, size: { height: 384, width: 384 } });
+      const base64 = Buffer.from(fast).toString('base64');
+      const unpadded = base64.replace(/=+$/, '');
+      const spacedUnpadded = withBase64Whitespace(unpadded);
+      const recompressed = await recompressPngBase64(base64);
+      const unpaddedRecompressed = await recompressPngBase64(unpadded);
+      const spacedRecompressed = await recompressPngBase64(spacedUnpadded);
+      const recompressedBytes = new Uint8Array(Buffer.from(recompressed, 'base64'));
+      const unpaddedBytes = Buffer.from(unpaddedRecompressed, 'base64');
+      const spacedBytes = Buffer.from(spacedRecompressed, 'base64');
+
+      expect(recompressed.length).toBeLessThan(base64.length);
+      expectSameImage(recompressedBytes, fast);
+      expect(unpaddedBytes.equals(recompressedBytes)).toBe(true);
+      expect(spacedBytes.equals(recompressedBytes)).toBe(true);
+      expect(yieldSpy.mock.calls.length).toBeGreaterThan(0);
+    } finally {
+      restoreProperty(globalThis, 'scheduler', schedulerDescriptor);
+      restoreProperty(Uint8Array, 'fromBase64', fromDescriptor);
+      restoreProperty(Uint8Array.prototype, 'toBase64', toDescriptor);
+    }
+  });
+
+  it('rejects invalid base64 after a speed-compressed header without re-encoding', async () => {
+    const fast = writeRgbPng({ level: 0 });
+    const base64 = Buffer.from(fast).toString('base64');
+    const invalid = `${base64.slice(0, -8)}!${base64.slice(-7)}`;
+    const patched = `${base64.slice(0, -8)}${base64.slice(-8, -7)}=${base64.slice(-6)}`;
+
+    await expect(recompressPngBase64(invalid)).resolves.toBe(invalid);
+    await expect(recompressPngBase64(patched)).resolves.toBe(patched);
   });
 });

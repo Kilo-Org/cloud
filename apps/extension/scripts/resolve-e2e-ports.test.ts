@@ -1,9 +1,11 @@
 /* eslint-disable import/no-nodejs-modules -- Runs the resolver as a real process to observe its command line contract. */
 import { spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { resolveE2ePorts } from './resolve-e2e-ports.mjs';
+import { loadDefaultPorts, resolveE2ePorts } from './resolve-e2e-ports.mjs';
 
 const SCRIPT_PATH = join(dirname(fileURLToPath(import.meta.url)), 'resolve-e2e-ports.mjs');
 
@@ -80,6 +82,71 @@ describe('e2e port resolution', () => {
       VITE_SESSION_INGEST_WS_URL: 'ws://localhost:8821',
       VITE_UTS_ISSUER: 'http://localhost:8800',
     });
+  });
+
+  it('reads fallback ports from the canonical Wrangler configs', () => {
+    const root = mkdtempSync(join(tmpdir(), 'resolve-e2e-ports-'));
+    try {
+      const configs: Record<string, string> = {
+        'services/cloud-agent-next/wrangler.jsonc':
+          '// canonical worker port\n{ "dev": { "port": 9794, }, }\n',
+        'services/session-ingest/wrangler.jsonc':
+          '/* session ingest */\n{ "dev": { "port": 9821, }, }\n',
+        'services/uts/wrangler.dev.jsonc': '{ "dev": { "port": 9800 } }\n',
+      };
+      for (const [relativePath, contents] of Object.entries(configs)) {
+        const file = join(root, relativePath);
+        mkdirSync(dirname(file), { recursive: true });
+        writeFileSync(file, contents);
+      }
+
+      expect(loadDefaultPorts(root)).toStrictEqual({
+        'ai-gateway': 3010,
+        'cloud-agent-next': 9794,
+        'cloudflare-session-ingest': 9821,
+        nextjs: 3000,
+        uts: 9800,
+      });
+      const resolved = resolveE2ePorts({ portOffset: 0, services: [] }, {}, loadDefaultPorts(root));
+      expect(
+        Object.fromEntries(
+          Object.entries(resolved).map(([name, value]) => {
+            const url = new URL(value);
+            return [name, `${url.protocol}//:${url.port}`];
+          })
+        )
+      ).toStrictEqual({
+        LOCAL_BACKEND_ORIGIN: 'http://:3000',
+        UTS_ISSUER: 'http://:9800',
+        VITE_CLOUD_AGENT_WS_URL: 'ws://:9794',
+        VITE_KILO_API_BASE_URL: 'http://:3000',
+        VITE_KILO_GATEWAY_URL: 'http://:3010',
+        VITE_SESSION_INGEST_WS_URL: 'ws://:9821',
+        VITE_UTS_ISSUER: 'http://:9800',
+      });
+    } finally {
+      rmSync(root, { force: true, recursive: true });
+    }
+  });
+
+  it('fails when a Wrangler config has no dev.port', () => {
+    const root = mkdtempSync(join(tmpdir(), 'resolve-e2e-ports-'));
+    try {
+      const configs: Record<string, string> = {
+        'services/cloud-agent-next/wrangler.jsonc': '{ "dev": { "port": 9794 } }\n',
+        'services/session-ingest/wrangler.jsonc': '{ "dev": { "port": 9821 } }\n',
+        'services/uts/wrangler.dev.jsonc': '{ "dev": {} }\n',
+      };
+      for (const [relativePath, contents] of Object.entries(configs)) {
+        const file = join(root, relativePath);
+        mkdirSync(dirname(file), { recursive: true });
+        writeFileSync(file, contents);
+      }
+
+      expect(() => loadDefaultPorts(root)).toThrow('No dev.port in');
+    } finally {
+      rmSync(root, { force: true, recursive: true });
+    }
   });
 
   it('leaves variables that are already set alone', () => {

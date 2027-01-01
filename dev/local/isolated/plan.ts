@@ -14,6 +14,7 @@ import { basename, dirname, join, relative, resolve, isAbsolute } from 'node:pat
 import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
 import { LOCAL_BASE_PORTS } from '../local-ports';
+import { LOCAL_NEXTJS_BASE_PORT } from '../service-ports.mjs';
 import { withProcessLock } from '../process-lock';
 import {
   expectedSandboxRuntimeVersions,
@@ -28,7 +29,7 @@ import {
  * development contracts use. Mocks for external boundaries sit beyond the stack ports.
  */
 export const ISOLATED_BASE_PORTS = {
-  web: 3000,
+  web: LOCAL_NEXTJS_BASE_PORT,
   aiGateway: 3010,
   postgres: 5432,
   redis: 6379,

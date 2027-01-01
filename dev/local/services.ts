@@ -2,6 +2,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 
 import { LOCAL_AI_GATEWAY_BASE_PORT } from '../../apps/web/ai-gateway-rewrites.mjs';
+import { LOCAL_NEXTJS_BASE_PORT, readWranglerPort } from './service-ports.mjs';
 import { authDir, localAuthOrigins } from './auth/paths';
 import { localBrokerCallerKey, localDirectBrokerCallers } from './auth/broker-keys';
 import { readLocalPortOffset } from './port-offset';
@@ -364,7 +365,7 @@ export let portOffset = readLocalPortOffset();
 
 function getNextjsTargetPort(): number {
   const explicit = process.env.PORT;
-  if (explicit === undefined || explicit === '') return 3000 + portOffset;
+  if (explicit === undefined || explicit === '') return LOCAL_NEXTJS_BASE_PORT + portOffset;
 
   const port = Number(explicit);
   if (!Number.isInteger(port) || port < 1 || port > 65535) {
@@ -419,55 +420,6 @@ export function resolveDeletionMockSessionEnv(args: {
     sessionEnv.POSTHOG_ENVIRONMENT_ID = DELETION_MOCK_DUMMY;
   }
   return sessionEnv;
-}
-
-function stripJsonComments(text: string): string {
-  let result = '';
-  let i = 0;
-  while (i < text.length) {
-    // Strings: copy verbatim (preserves "//" inside strings)
-    if (text[i] === '"') {
-      const start = i;
-      i++; // opening quote
-      while (i < text.length && text[i] !== '"') {
-        if (text[i] === '\\') i++; // skip escaped char
-        i++;
-      }
-      i++; // closing quote
-      result += text.slice(start, i);
-      continue;
-    }
-    // Line comment
-    if (text[i] === '/' && text[i + 1] === '/') {
-      while (i < text.length && text[i] !== '\n') i++;
-      continue;
-    }
-    // Block comment
-    if (text[i] === '/' && text[i + 1] === '*') {
-      i += 2;
-      while (i < text.length && !(text[i] === '*' && text[i + 1] === '/')) i++;
-      i += 2; // skip */
-      continue;
-    }
-    result += text[i];
-    i++;
-  }
-  // Remove trailing commas before } or ]
-  return result.replace(/,(\s*[}\]])/g, '$1');
-}
-
-function readWranglerPort(dir: string, fileName = 'wrangler.jsonc'): number {
-  const configPath = path.join(dir, fileName);
-  if (!fs.existsSync(configPath)) {
-    throw new Error(`No ${fileName} found in ${dir}`);
-  }
-  const text = fs.readFileSync(configPath, 'utf-8');
-  const config = JSON.parse(stripJsonComments(text));
-  const port = config?.dev?.port;
-  if (typeof port !== 'number') {
-    throw new Error(`No dev.port in ${configPath}`);
-  }
-  return port;
 }
 
 /** Host port of the fake-LLM Worker under the active offset. */

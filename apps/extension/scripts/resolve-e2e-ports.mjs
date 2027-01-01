@@ -4,20 +4,29 @@
 // An unusable value falls back to the service default plus the stack's port offset.
 // Manual run: pnpm -s -w dev:status --json | node apps/extension/scripts/resolve-e2e-ports.mjs
 import { readFileSync } from 'node:fs';
-import { pathToFileURL } from 'node:url';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { LOCAL_AI_GATEWAY_BASE_PORT } from '../../web/ai-gateway-rewrites.mjs';
+import { LOCAL_NEXTJS_BASE_PORT, readWranglerPort } from '../../../dev/local/service-ports.mjs';
 
 const MAX_PORT = 65_535;
 const ESCAPED_SINGLE_QUOTE = String.raw`'\''`;
 
-/** @type {Record<string, number>} */
-const DEFAULT_PORTS = {
+const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
+
+/**
+ * Reads the canonical fallback ports from Wrangler configs and shared port constants.
+ *
+ * @param {string} [repoRoot]
+ * @returns {Record<string, number>}
+ */
+export const loadDefaultPorts = (repoRoot = REPO_ROOT) => ({
   'ai-gateway': LOCAL_AI_GATEWAY_BASE_PORT,
-  'cloud-agent-next': 8794,
-  'cloudflare-session-ingest': 8821,
-  nextjs: 3000,
-  uts: 8800,
-};
+  'cloud-agent-next': readWranglerPort(resolve(repoRoot, 'services/cloud-agent-next')),
+  'cloudflare-session-ingest': readWranglerPort(resolve(repoRoot, 'services/session-ingest')),
+  nextjs: LOCAL_NEXTJS_BASE_PORT,
+  uts: readWranglerPort(resolve(repoRoot, 'services/uts'), 'wrangler.dev.jsonc'),
+});
 
 const isRecord = value => typeof value === 'object' && value !== null;
 const isPort = value => Number.isInteger(value) && value >= 1 && value <= MAX_PORT;
@@ -38,16 +47,17 @@ export const parseDevStatus = input => {
  *
  * @param {unknown} payload Parsed `pnpm dev:status --json` output.
  * @param {Record<string, string | undefined>} [env]
+ * @param {Record<string, number>} [defaultPorts]
  * @returns {Record<string, string>}
  */
-export const resolveE2ePorts = (payload, env = process.env) => {
+export const resolveE2ePorts = (payload, env = process.env, defaultPorts = loadDefaultPorts()) => {
   const data = isRecord(payload) ? payload : {};
   const offset = Number.isInteger(data.portOffset) && data.portOffset >= 0 ? data.portOffset : 0;
   const services = Array.isArray(data.services) ? data.services : [];
 
   /** @param {string} name */
   const portFor = name => {
-    const fallback = DEFAULT_PORTS[name] + offset;
+    const fallback = defaultPorts[name] + offset;
     const entry = services.find(service => isRecord(service) && service.name === name);
     if (entry === undefined) {
       return fallback;

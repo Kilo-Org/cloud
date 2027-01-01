@@ -1,0 +1,10 @@
+[
+  "onHostKey",
+  "onKeyboardInteractive",
+  "onDisconnect",
+  "onSessionsChanged",
+  "onCommandFinished",
+  "onDisconnectAll",
+  "onTransferProgress",
+  "onForwardError"
+]

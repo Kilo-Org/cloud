@@ -1,5 +1,6 @@
 /* eslint-disable max-lines, promise/avoid-new, promise/no-multiple-resolved -- one session module owns commit, refresh, batched per-scope mint and sign-out; each token caller needs a guard-settled promise for its own abort signal */
 import { UTS_MAX_TOKENS_PER_CALL } from '@kilocode/uts-contracts';
+import type { AccountGrant } from './account-lifecycle';
 import type { UtsTarget } from './uts-target';
 import {
   authorize,
@@ -37,10 +38,7 @@ export type UtsSessionStatus =
   | { grantId: string | null; kind: 'revocationPending' };
 
 /** The confirmed account a credential belongs to; a caller from another grant is stale. */
-export interface UtsAccount {
-  readonly grantId: string;
-  readonly subject: string;
-}
+export type UtsAccount = AccountGrant;
 
 /*
  * One access token per scope, cached until shortly before its expiry. Tokens are bearer

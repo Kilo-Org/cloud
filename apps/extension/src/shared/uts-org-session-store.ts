@@ -2,6 +2,7 @@
 import type { UtsEnvironment } from '@kilocode/uts-contracts';
 import { FirstPartyRefreshTokenSchema } from '@kilocode/uts-contracts';
 import { z } from 'zod';
+import { accountGrantSchema } from './account-lifecycle';
 import { createIdbConnectionPool } from './uts-idb-pool';
 import {
   cachedChangeChannel,
@@ -26,7 +27,7 @@ const recordKeySchema = z.string();
 
 const recordSchema = z.discriminatedUnion('kind', [
   z.object({
-    account: z.object({ grantId: z.uuid(), subject: z.string().min(1) }),
+    account: accountGrantSchema,
     keys: z.unknown(),
     kind: z.literal('active'),
     organizationId: z.uuid(),

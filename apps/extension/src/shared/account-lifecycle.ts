@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { ACCOUNT_SCOPED_STORE_KEYS } from './account-scope';
 
-const grantSchema = z.object({ grantId: z.uuid(), subject: z.string().min(1) });
+export const accountGrantSchema = z.object({ grantId: z.uuid(), subject: z.string().min(1) });
 const markerTextSchema = z.string().min(1);
 const cleanupReasonSchema = z.enum(['absent', 'expired', 'signout', 'switch']);
 const cleanupIntentSchema = z.object({
@@ -11,7 +11,7 @@ const cleanupIntentSchema = z.object({
 });
 
 /** One confirmed UTS grant: the unit of account identity for the panel and its stores. */
-export type AccountGrant = Readonly<z.infer<typeof grantSchema>>;
+export type AccountGrant = Readonly<z.infer<typeof accountGrantSchema>>;
 
 export type CleanupReason = z.infer<typeof cleanupReasonSchema>;
 
@@ -68,9 +68,9 @@ export const readOwner = async (storage: MarkerStorageArea): Promise<AccountGran
   }
   const parsed = (() => {
     try {
-      return grantSchema.safeParse(JSON.parse(stored.data));
+      return accountGrantSchema.safeParse(JSON.parse(stored.data));
     } catch {
-      return grantSchema.safeParse(null);
+      return accountGrantSchema.safeParse(null);
     }
   })();
   if (!parsed.success) {
@@ -83,7 +83,7 @@ export const claimGrant = async (
   storage: MarkerStorageArea,
   grant: AccountGrant
 ): Promise<void> => {
-  const parsed = grantSchema.safeParse(grant);
+  const parsed = accountGrantSchema.safeParse(grant);
   if (!parsed.success) {
     throw new Error('The account grant is not valid.');
   }

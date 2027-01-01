@@ -15,6 +15,7 @@ import {
   encodeBase64Url,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
+import type { AccountGrant } from './account-lifecycle';
 import type { ExtensionUtsScope } from './uts-scopes';
 import {
   EXTENSION_ORG_AGENT_SCOPES,
@@ -63,10 +64,7 @@ export class UtsAuthError extends Error {
   }
 }
 
-export interface AccountIdentity {
-  subject: string;
-  grantId: string;
-}
+export type AccountIdentity = AccountGrant;
 export type DeviceKeys = CryptoKeyPair;
 
 /** One minted access token and the instant it expires. */

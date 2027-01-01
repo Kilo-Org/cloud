@@ -738,6 +738,55 @@ describe('CreditsPage', () => {
     expect(html).not.toContain('No credit purchases yet.');
   });
 
+  it('renders receipt actions by purchase channel and hides them for other channels', () => {
+    const entry = (id: string, amount_mUsd: number, creditSource: string | null) => ({
+      id,
+      date: '2026-09-01T00:00:00Z',
+      kind: 'credit_purchase',
+      amount_mUsd,
+      expiryDate: '2027-09-01T00:00:00Z',
+      creditSource,
+    });
+    const html = renderPage(
+      { creditExpiryPolicy: 'one_year' },
+      {
+        purchaseHistory: {
+          data: {
+            entries: [
+              entry('purchase-apple', 10_000_000, 'apple'),
+              entry('purchase-google', 20_000_000, 'google_play'),
+              entry('purchase-legacy', 30_000_000, null),
+              entry('purchase-pass', 40_000_000, 'pass'),
+            ],
+            previousCursor: null,
+            nextCursor: null,
+          },
+        },
+      }
+    );
+
+    const rowFor = (amount: string) => {
+      const start = html.lastIndexOf('<tr', html.indexOf(amount));
+      return html.slice(start, html.indexOf('</tr>', start));
+    };
+
+    const appleRow = rowFor('$10.00');
+    expect(appleRow).toContain('Receipt from the App Store');
+    expect(appleRow).not.toContain('View invoice');
+
+    const googleRow = rowFor('$20.00');
+    expect(googleRow).toContain('Receipt from Google Play');
+    expect(googleRow).not.toContain('View invoice');
+
+    const legacyRow = rowFor('$30.00');
+    expect(legacyRow).toContain('View invoice');
+    expect(legacyRow).not.toContain('Receipt from');
+
+    const passRow = rowFor('$40.00');
+    expect(passRow).not.toContain('Receipt from');
+    expect(passRow).not.toContain('View invoice');
+  });
+
   it('hides cached purchase history rows and pagination when the history query errors', () => {
     const html = renderPage(
       { creditExpiryPolicy: 'one_year' },

@@ -2,7 +2,7 @@
 
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { SUPPORT_EMAIL } from '@kilocode/app-shared/support';
-import { getNextCreditExpiry } from '@kilocode/app-shared/commerce';
+import { creditPurchaseChannel, getNextCreditExpiry } from '@kilocode/app-shared/commerce';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -575,6 +575,7 @@ function CreditsPageContent() {
                       </tr>
                     )}
                     {purchaseHistoryData?.entries.map(entry => {
+                      const channel = creditPurchaseChannel(entry.creditSource);
                       const isOpeningReceipt =
                         receiptMutation.isPending &&
                         receiptMutation.variables?.transactionId === entry.id;
@@ -595,14 +596,15 @@ function CreditsPageContent() {
                           <TableCell>
                             {/* A pack bought in the app has no Stripe invoice: the
                                 store's own record is its receipt. */}
-                            {entry.creditSource === 'apple' ||
-                            entry.creditSource === 'google_play' ? (
+                            {channel === 'app_store' ? (
                               <span className="type-body text-muted-foreground">
-                                {entry.creditSource === 'apple'
-                                  ? 'Receipt from the App Store'
-                                  : 'Receipt from Google Play'}
+                                Receipt from the App Store
                               </span>
-                            ) : (
+                            ) : channel === 'google_play' ? (
+                              <span className="type-body text-muted-foreground">
+                                Receipt from Google Play
+                              </span>
+                            ) : channel === 'card' ? (
                               <Button
                                 variant="link"
                                 className="h-auto p-0"
@@ -620,7 +622,7 @@ function CreditsPageContent() {
                                   </>
                                 )}
                               </Button>
-                            )}
+                            ) : null}
                           </TableCell>
                         </tr>
                       );

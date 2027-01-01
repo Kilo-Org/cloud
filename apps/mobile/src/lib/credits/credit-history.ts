@@ -27,35 +27,12 @@ export type CreditGrant = RouterOutputs['user']['getCreditGrantHistory']['grants
  */
 export type CreditGrantReason = CreditGrant['kind'];
 
-/**
- * Where a paid credit grant came from. The web credits page reads the same
- * column to label a grant, and the purchase row needs it to decide between a
- * Stripe receipt and the store that sold the pack.
- */
-export type CreditPurchaseChannel = 'card' | 'app_store' | 'google_play' | 'other';
-
-export function creditPurchaseChannel(creditSource: string | null): CreditPurchaseChannel {
-  // A legacy top-up recorded before the column existed has no channel, and it
-  // is still a card purchase: the receipt lookup decides whether a receipt
-  // exists at all.
-  switch (creditSource) {
-    case 'apple': {
-      return 'app_store';
-    }
-    case 'google_play': {
-      return 'google_play';
-    }
-    case 'stripe':
-    case null: {
-      return 'card';
-    }
-    default: {
-      return 'other';
-    }
-  }
-}
-
-export { type CreditGrantKind, creditGrantKind } from '@kilocode/app-shared/commerce';
+export {
+  type CreditGrantKind,
+  creditGrantKind,
+  type CreditPurchaseChannel,
+  creditPurchaseChannel,
+} from '@kilocode/app-shared/commerce';
 
 /**
  * One row of the personal credit history.

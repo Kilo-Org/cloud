@@ -4,6 +4,7 @@ import {
   _resetUnregisterSessionForTests,
   deleteActivityTokens,
   noteObservedRegistration,
+  observedRegistrationVersions,
 } from './unregister-session';
 
 const { lookup, unregister } = vi.hoisted(() => ({
@@ -152,6 +153,55 @@ describe('deleteActivityTokens', () => {
     expect(lookup.mock.calls.map(([input]) => input.activityTokens.length)).toEqual([100, 100, 1]);
     expect(unregister.mock.calls.map(([input]) => input.registrations.length)).toEqual([200, 1]);
     expect(recorded.size).toBe(0);
+  });
+
+  it('keeps tokens and records when continuation stops before lookup', async () => {
+    lookup.mockResolvedValue({ activity: [row('ses_1', '1')] });
+    const recorded = new Set([TOKEN]);
+
+    const result = await deleteActivityTokens([TOKEN], 'auth', [recorded], undefined, () => false);
+
+    expect(result).toEqual([TOKEN]);
+    expect(lookup).not.toHaveBeenCalled();
+    expect(unregister).not.toHaveBeenCalled();
+    expect(recorded).toEqual(new Set([TOKEN]));
+  });
+
+  it('keeps tokens and records when continuation stops after lookup', async () => {
+    let checks = 0;
+    lookup.mockImplementation(async () => {
+      await Promise.resolve();
+      return { activity: [row('ses_1', '1')] };
+    });
+    const recorded = new Set([TOKEN]);
+
+    const result = await deleteActivityTokens([TOKEN], 'auth', [recorded], undefined, () => {
+      checks += 1;
+      return checks === 1;
+    });
+
+    expect(result).toEqual([TOKEN]);
+    expect(lookup).toHaveBeenCalledTimes(1);
+    expect(unregister).not.toHaveBeenCalled();
+    expect(recorded).toEqual(new Set([TOKEN]));
+  });
+
+  it('keeps observations and records when continuation stops after unregister resolves', async () => {
+    noteObservedRegistration(TOKEN, 'ses_1', { id: 'row-ses_1', updatedAt: '1' });
+    let checks = 0;
+    const recorded = new Set([TOKEN]);
+
+    const result = await deleteActivityTokens([TOKEN], 'auth', [recorded], 'ses_1', () => {
+      checks += 1;
+      return checks === 1;
+    });
+
+    expect(result).toEqual([TOKEN]);
+    expect(unregister).toHaveBeenCalledTimes(1);
+    expect(recorded).toEqual(new Set([TOKEN]));
+    expect(observedRegistrationVersions([TOKEN])).toEqual([
+      { token: TOKEN, sessionId: 'ses_1', id: 'row-ses_1', updatedAt: '1' },
+    ]);
   });
 
   it('keeps a token with more than 200 rows outstanding until every chunk succeeds', async () => {

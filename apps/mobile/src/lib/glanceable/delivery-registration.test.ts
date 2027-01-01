@@ -108,6 +108,7 @@ vi.mock('@/lib/auth/uts-api', async () => {
   };
 });
 
+import { setActiveAccountUserId } from '@/lib/auth/active-account-state';
 import { bumpAuthEpoch, currentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { setSignOutActive } from '@/lib/auth/sign-out-state';
 import { chainSave } from '@/lib/hooks/save-chain';
@@ -275,6 +276,7 @@ describe('delivery registerTokens', () => {
     logoutMock.hasPendingActivityUnregister.mockResolvedValue(false);
     _resetLiveActivitySwitchForTests();
     setSignOutActive(false);
+    setActiveAccountUserId(null);
     holdAuthToken('access-1');
     setNotificationPermissionGrantedValue(true);
   });
@@ -746,6 +748,160 @@ describe('delivery registerTokens', () => {
     const retried = await getGlanceableDelivery().unregisterTokens('scope');
 
     expect(retried).toEqual({ ok: true, tokens: [token] });
+    expect(rows.has(token)).toBe(false);
+    expect(values.get(SESSION_TOKEN_IDENTITY_KEY) ?? '').not.toContain(token);
+  });
+
+  it('fences a queued scope teardown when the auth session moves to another account', async () => {
+    platformMock.OS = 'android';
+    const token = 'shared-device-token';
+    const { values, store } = memoryIdentityStore();
+    _setSessionTokenIdentityStoreForTests(store);
+    setActiveAccountUserId('u-a');
+    await setActiveUserId('u-a');
+    const registering = Promise.withResolvers<undefined>();
+    const releaseRegister = Promise.withResolvers<undefined>();
+    trpcMock.registerActivityToken.mutate.mockImplementationOnce(async () => {
+      registering.resolve(undefined);
+      await releaseRegister.promise;
+      return { success: true };
+    });
+    // eslint-disable-next-line promise-function-async, prefer-await-to-then -- tension between lint rules
+    _setGetDevicePushTokenForTests(() => Promise.resolve(token));
+    getGlanceableDelivery().registerTokens(snapshot(), 'org-a', 'u-a');
+    await registering.promise;
+    const authReadsBefore = authToken.reads;
+
+    const teardown = getGlanceableDelivery().unregisterTokens('scope', undefined, 'u-a');
+    bumpAuthEpoch();
+    setActiveAccountUserId('u-b');
+    await setActiveUserId('u-b');
+    holdAuthToken('access-b');
+    releaseRegister.resolve(undefined);
+
+    await expect(teardown).resolves.toEqual({ ok: false, tokens: [token] });
+    expect(authToken.reads).toBe(authReadsBefore);
+    expect(trpcMock.lookupDeliveryRegistrations.query).not.toHaveBeenCalled();
+    expect(trpcMock.unregisterActivityToken.mutate).not.toHaveBeenCalled();
+    expect(await readScopeTokenIdentitiesForAccount({ userId: 'u-a' })).toEqual([token]);
+    expect(values.get(SESSION_TOKEN_IDENTITY_KEY) ?? '').toContain(token);
+  });
+
+  it('fences teardown when the active account no longer matches the retiring account', async () => {
+    platformMock.OS = 'android';
+    const rows = trackRemoteTokens();
+    const token = 'scope-other-account';
+    rows.set(token, null);
+    const { values, store } = memoryIdentityStore({
+      [SESSION_TOKEN_IDENTITY_KEY]: JSON.stringify({
+        version: 1,
+        sessions: {},
+        scopes: { 'u-a': { tokens: [token] } },
+      }),
+    });
+    _setSessionTokenIdentityStoreForTests(store);
+    setActiveAccountUserId('u-b');
+    await setActiveUserId('u-a');
+
+    const result = await getGlanceableDelivery().unregisterTokens('scope', undefined, 'u-a');
+
+    expect(result).toEqual({ ok: false, tokens: [token] });
+    expect(rows.has(token)).toBe(true);
+    expect(trpcMock.lookupDeliveryRegistrations.query).not.toHaveBeenCalled();
+    expect(trpcMock.unregisterActivityToken.mutate).not.toHaveBeenCalled();
+    expect(values.get(SESSION_TOKEN_IDENTITY_KEY) ?? '').toContain(token);
+  });
+
+  it('stops a teardown and keeps identities when the auth epoch moves after lookup', async () => {
+    platformMock.OS = 'android';
+    const token = 'scope-epoch-moved-mid-delete';
+    const { values, store } = memoryIdentityStore({
+      [SESSION_TOKEN_IDENTITY_KEY]: JSON.stringify({
+        version: 1,
+        sessions: {},
+        scopes: { 'u-a': { tokens: [token] } },
+      }),
+    });
+    _setSessionTokenIdentityStoreForTests(store);
+    setActiveAccountUserId('u-a');
+    await setActiveUserId('u-a');
+    trpcMock.lookupDeliveryRegistrations.query.mockImplementationOnce(
+      async ({ activityTokens }: { activityTokens: string[] }) => {
+        await Promise.resolve();
+        bumpAuthEpoch();
+        return {
+          expo: null,
+          activity: activityTokens.map(activityToken => ({
+            id: `reg:${activityToken}:`,
+            updatedAt: '1',
+            token: activityToken,
+            sessionId: null,
+          })),
+        };
+      }
+    );
+
+    const result = await getGlanceableDelivery().unregisterTokens('scope', undefined, 'u-a');
+
+    expect(result).toEqual({ ok: false, tokens: [token] });
+    expect(trpcMock.unregisterActivityToken.mutate).not.toHaveBeenCalled();
+    expect(values.get(SESSION_TOKEN_IDENTITY_KEY) ?? '').toContain(token);
+  });
+
+  it('fences a queued activity teardown when the auth epoch moves', async () => {
+    platformMock.OS = 'ios';
+    setActiveAccountUserId('u-a');
+    await setActiveUserId('u-a');
+    const registering = Promise.withResolvers<undefined>();
+    const releaseRegister = Promise.withResolvers<undefined>();
+    trpcMock.registerActivityToken.mutate.mockImplementationOnce(async () => {
+      registering.resolve(undefined);
+      await releaseRegister.promise;
+      return { success: true };
+    });
+    activityMock.getPushToken.mockResolvedValue(null);
+    expoWidgetsMock.pushToStartListener?.({ activityPushToStartToken: 'blocking-scope-token' });
+    getGlanceableDelivery().registerTokens(snapshot(), 'org-a', 'u-a');
+    await registering.promise;
+
+    const teardown = getGlanceableDelivery().unregisterTokens(
+      'activity',
+      Promise.resolve('queued-activity-token')
+    );
+    bumpAuthEpoch();
+    setActiveAccountUserId('u-b');
+    await setActiveUserId('u-b');
+    holdAuthToken('access-b');
+    releaseRegister.resolve(undefined);
+
+    await expect(teardown).resolves.toEqual({
+      ok: false,
+      tokens: ['queued-activity-token'],
+    });
+    expect(trpcMock.lookupDeliveryRegistrations.query).not.toHaveBeenCalled();
+    expect(trpcMock.unregisterActivityToken.mutate).not.toHaveBeenCalled();
+  });
+
+  it('still tears down while sign-out is active when the epoch and account match', async () => {
+    platformMock.OS = 'android';
+    const rows = trackRemoteTokens();
+    const token = 'scope-signing-out';
+    rows.set(token, null);
+    const { values, store } = memoryIdentityStore({
+      [SESSION_TOKEN_IDENTITY_KEY]: JSON.stringify({
+        version: 1,
+        sessions: {},
+        scopes: { 'u-a': { tokens: [token] } },
+      }),
+    });
+    _setSessionTokenIdentityStoreForTests(store);
+    setActiveAccountUserId('u-a');
+    await setActiveUserId('u-a');
+    setSignOutActive(true);
+
+    const result = await getGlanceableDelivery().unregisterTokens('scope', undefined, 'u-a');
+
+    expect(result).toEqual({ ok: true, tokens: [token] });
     expect(rows.has(token)).toBe(false);
     expect(values.get(SESSION_TOKEN_IDENTITY_KEY) ?? '').not.toContain(token);
   });
@@ -1899,6 +2055,7 @@ describe('delivery session card tokens', () => {
     logoutMock.awaitLogoutReconciliationSettled.mockResolvedValue(undefined);
     logoutMock.hasPendingActivityUnregister.mockResolvedValue(false);
     setSignOutActive(false);
+    setActiveAccountUserId(null);
     holdAuthToken('access-1');
   });
 

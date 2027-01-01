@@ -1678,6 +1678,34 @@ describe('operation ledger (integration)', () => {
     expect(await db.select().from(analytics_event_outbox)).toHaveLength(1);
   });
 
+  it('refuses batch settlement for a non-sandbox row with a mismatched claim token', async () => {
+    const admitted = await admitSession('batch-stale-claim-user');
+    if (admitted.admission !== 'admitted') {
+      throw new Error('Expected admission');
+    }
+    const before = admitted.row;
+
+    const settled = await settleOperationsBatch(db, [
+      {
+        rowId: before.id,
+        status: 'failed',
+        canonicalResult: { stale: true },
+        outboxEvent: terminalSessionEvent(),
+        expectedClaimToken: 'stale-token',
+      },
+    ]);
+
+    expect(settled).toEqual([]);
+    const [after] = await db
+      .select()
+      .from(operation_ledgers)
+      .where(eq(operation_ledgers.id, before.id));
+    expect(after?.status).toBe('admitted');
+    expect(after?.canonical_result).toBeNull();
+    expect(after?.settled_at).toBeNull();
+    expect(await db.select().from(analytics_event_outbox)).toHaveLength(0);
+  });
+
   it('routes rows rejected by the conservative canonical result guard through locked settle', async () => {
     const canonicalResult = { pad: 'x'.repeat(MAX_CANONICAL_RESULT_BYTES - 10) };
     expect(new TextEncoder().encode(JSON.stringify(canonicalResult)).length).toBe(

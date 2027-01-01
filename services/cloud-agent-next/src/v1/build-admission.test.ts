@@ -55,6 +55,16 @@ async function refusal(promise: Promise<unknown>): Promise<V1Failure> {
   return error;
 }
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
   billingPolicyForOwner.mockResolvedValue({ policy: 'shadow', admitted: false });
@@ -527,6 +537,174 @@ describe('admitLiveEnvironmentBuildTarget', () => {
       { kiloUserId: 'user-active-org', organizationId: 'org-1' }
     );
     expect(billingPolicyForOwner).not.toHaveBeenCalled();
+  });
+
+  const orgTarget = {
+    provider: 'cloudflare-containers',
+    instance: 'standard-3',
+  } as const;
+
+  it('starts account and organization reads before either completes', async () => {
+    const account = deferred<{ pepper: null; blocked: boolean }>();
+    const membership = deferred<boolean>();
+    findKiloUserPepper.mockReturnValueOnce(account.promise);
+    hasEffectiveOrganizationAccess.mockReturnValueOnce(membership.promise);
+    const pending = admitLiveEnvironmentBuildTarget(
+      enrolledEnv,
+      { userId: 'user-org-account-first', orgId: 'org-1' },
+      orgTarget,
+      { recordedAdmission: true }
+    );
+    expect(findKiloUserPepper).toHaveBeenCalledOnce();
+    expect(hasEffectiveOrganizationAccess).toHaveBeenCalledOnce();
+
+    let settled = false;
+    const tracker = pending.then(
+      () => {
+        settled = true;
+      },
+      () => {
+        settled = true;
+      }
+    );
+    account.resolve({ pepper: null, blocked: false });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(settled).toBe(false);
+
+    membership.resolve(true);
+    await expect(pending).resolves.toEqual({ ok: true });
+    await tracker;
+  });
+
+  it('finishes when the organization read completes before the account read', async () => {
+    const account = deferred<{ pepper: null; blocked: boolean }>();
+    const membership = deferred<boolean>();
+    findKiloUserPepper.mockReturnValueOnce(account.promise);
+    hasEffectiveOrganizationAccess.mockReturnValueOnce(membership.promise);
+    const pending = admitLiveEnvironmentBuildTarget(
+      enrolledEnv,
+      { userId: 'user-org-membership-first', orgId: 'org-1' },
+      orgTarget,
+      { recordedAdmission: true }
+    );
+    expect(findKiloUserPepper).toHaveBeenCalledOnce();
+    expect(hasEffectiveOrganizationAccess).toHaveBeenCalledOnce();
+
+    let settled = false;
+    const tracker = pending.then(
+      () => {
+        settled = true;
+      },
+      () => {
+        settled = true;
+      }
+    );
+    membership.resolve(true);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(settled).toBe(false);
+
+    account.resolve({ pepper: null, blocked: false });
+    await expect(pending).resolves.toEqual({ ok: true });
+    await tracker;
+  });
+
+  it('keeps account refusal precedence when both live reads fail', async () => {
+    findKiloUserPepper.mockRejectedValue(new Error('account database unavailable'));
+    hasEffectiveOrganizationAccess.mockRejectedValue(new Error('membership database unavailable'));
+    await expect(
+      admitLiveEnvironmentBuildTarget(
+        enrolledEnv,
+        { userId: 'user-org-both-fail', orgId: 'org-1' },
+        orgTarget,
+        { recordedAdmission: true }
+      )
+    ).resolves.toEqual({
+      ok: false,
+      reason: 'account_check_unavailable',
+      retryable: true,
+    });
+  });
+
+  it('keeps a blocked account refusal over a revoked organization membership', async () => {
+    findKiloUserPepper.mockResolvedValue({ pepper: null, blocked: true });
+    hasEffectiveOrganizationAccess.mockResolvedValue(false);
+    await expect(
+      admitLiveEnvironmentBuildTarget(
+        enrolledEnv,
+        { userId: 'user-org-blocked-revoked', orgId: 'org-1' },
+        orgTarget,
+        { recordedAdmission: true }
+      )
+    ).resolves.toEqual({ ok: false, reason: 'account_blocked', retryable: false });
+  });
+
+  it('returns an account refusal without waiting for a pending organization read', async () => {
+    const account = deferred<{ pepper: null; blocked: boolean }>();
+    const membership = deferred<boolean>();
+    findKiloUserPepper.mockReturnValueOnce(account.promise);
+    hasEffectiveOrganizationAccess.mockReturnValueOnce(membership.promise);
+    const pending = admitLiveEnvironmentBuildTarget(
+      enrolledEnv,
+      { userId: 'user-org-account-refused', orgId: 'org-1' },
+      orgTarget,
+      { recordedAdmission: true }
+    );
+    expect(findKiloUserPepper).toHaveBeenCalledOnce();
+    expect(hasEffectiveOrganizationAccess).toHaveBeenCalledOnce();
+
+    account.resolve({ pepper: null, blocked: true });
+    await expect(pending).resolves.toEqual({
+      ok: false,
+      reason: 'account_blocked',
+      retryable: false,
+    });
+
+    membership.reject(new Error('membership failure after account refusal'));
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+
+  it('keeps a blocked account refusal when membership rejects first', async () => {
+    const account = deferred<{ pepper: null; blocked: boolean }>();
+    const membership = deferred<boolean>();
+    findKiloUserPepper.mockReturnValueOnce(account.promise);
+    hasEffectiveOrganizationAccess.mockReturnValueOnce(membership.promise);
+    const pending = admitLiveEnvironmentBuildTarget(
+      enrolledEnv,
+      { userId: 'user-org-membership-rejected', orgId: 'org-1' },
+      orgTarget,
+      { recordedAdmission: true }
+    );
+    membership.reject(new Error('membership database unavailable'));
+    await Promise.resolve();
+    account.resolve({ pepper: null, blocked: true });
+    await expect(pending).resolves.toEqual({
+      ok: false,
+      reason: 'account_blocked',
+      retryable: false,
+    });
+  });
+
+  it('keeps an unexpected account error over a revoked organization membership', async () => {
+    const unexpected = new Error('unexpected account inspection failure');
+    findKiloUserPepper.mockResolvedValueOnce(
+      Object.defineProperty({}, 'blocked', {
+        get() {
+          throw unexpected;
+        },
+      })
+    );
+    hasEffectiveOrganizationAccess.mockResolvedValue(false);
+    await expect(
+      admitLiveEnvironmentBuildTarget(
+        enrolledEnv,
+        { userId: 'user-org-unexpected-account-error', orgId: 'org-1' },
+        orgTarget,
+        { recordedAdmission: true }
+      )
+    ).rejects.toBe(unexpected);
   });
 
   it('reuses a recorded admission but keeps the live BYOC check', async () => {

@@ -48,7 +48,18 @@ function workspace(providerBinding: unknown): WorkspaceSpecRecord {
   } as WorkspaceSpecRecord;
 }
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
 beforeEach(() => {
+  vi.clearAllMocks();
   vi.mocked(findKiloUserPepper).mockResolvedValue({ pepper: null, blocked: false });
   vi.mocked(fetchAwsByocConnection).mockReset();
   vi.mocked(hasEffectiveOrganizationAccess).mockReset().mockResolvedValue(true);
@@ -231,6 +242,26 @@ describe('managed workspace admission', () => {
       reason: 'organization_membership_unavailable',
       retryable: true,
     });
+  });
+
+  it('starts account and organization reads together on workspace renewal', async () => {
+    const account = deferred<{ pepper: null; blocked: boolean }>();
+    const membership = deferred<boolean>();
+    vi.mocked(findKiloUserPepper).mockReturnValueOnce(account.promise);
+    vi.mocked(hasEffectiveOrganizationAccess).mockReturnValueOnce(membership.promise);
+    const pending = admitWorkspaceCompute({
+      env: managedEnv(vi.fn()),
+      owner: { userId: 'user-org-live', orgId: 'org-live' },
+      providerBinding: binding,
+      allocation: 'cloudflare-containers-standard-3',
+      recordedAdmission: { admitted: true, policy: 'charged', billingGeneration: 'gen-1' },
+    });
+    expect(findKiloUserPepper).toHaveBeenCalledOnce();
+    expect(hasEffectiveOrganizationAccess).toHaveBeenCalledOnce();
+
+    account.resolve({ pepper: null, blocked: false });
+    membership.resolve(true);
+    await expect(pending).resolves.toEqual({ ok: true });
   });
 
   it('reuses a recorded admission for an active organization member', async () => {

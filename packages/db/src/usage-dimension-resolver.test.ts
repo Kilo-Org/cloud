@@ -168,6 +168,77 @@ describe('resolveUsageDimensions', () => {
     expect(insertCalls).toHaveLength(0);
   });
 
+  it('maps every v2 source row field to its distinct usage dimension bucket', () => {
+    const values = usageV2DimensionValues([
+      {
+        model: 'model-a',
+        requested_model: 'requested-model-a',
+        provider: 'provider-a',
+        inference_provider: 'inference-provider-a',
+        project_id: 'project-a',
+        session_id: 'session-a',
+        parent_session_id: 'parent-session-a',
+        machine_id: 'machine-a',
+      },
+      {
+        model: 'model-b',
+        requested_model: 'requested-model-b',
+        provider: 'provider-b',
+        inference_provider: 'inference-provider-b',
+        project_id: 'project-b',
+        session_id: 'session-b',
+        parent_session_id: 'parent-session-b',
+        machine_id: 'machine-b',
+      },
+      { model: 'model-c' },
+      {
+        model: null,
+        requested_model: null,
+        provider: null,
+        inference_provider: null,
+        project_id: null,
+        session_id: null,
+        parent_session_id: null,
+        machine_id: null,
+      },
+    ]);
+
+    expect(values).toEqual({
+      usage_model: [
+        'model-a',
+        'requested-model-a',
+        'model-b',
+        'requested-model-b',
+        'model-c',
+        undefined,
+        null,
+        null,
+      ],
+      usage_provider: [
+        'provider-a',
+        'inference-provider-a',
+        'provider-b',
+        'inference-provider-b',
+        undefined,
+        undefined,
+        null,
+        null,
+      ],
+      usage_project: ['project-a', 'project-b', undefined, null],
+      usage_session: [
+        'session-a',
+        'parent-session-a',
+        'session-b',
+        'parent-session-b',
+        undefined,
+        undefined,
+        null,
+        null,
+      ],
+      usage_machine: ['machine-a', 'machine-b', undefined, null],
+    });
+  });
+
   it('remembers resolved keys so warm writes skip the dictionary round trip', async () => {
     const { executor, selectCalls, insertCalls } = fakeExecutor({
       selectResults: [[{ kind: 'http_user_agent', key: 'cached-agent' }]],

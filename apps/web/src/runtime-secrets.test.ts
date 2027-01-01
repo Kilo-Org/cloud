@@ -1,5 +1,6 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { join, relative, resolve, sep } from 'node:path';
+import { WEB_PRODUCTION_SECRET_NAMES as STS_WEB_PRODUCTION_SECRET_NAMES } from '@kilocode/sts-contracts';
 import { readServerSecret, serverSecretFromSts } from '@kilocode/web-shared/lib/server-secret';
 import type { StsSecretSnapshot } from '@kilocode/web-shared/lib/sts-secret-transport';
 import { installWebRuntimeSecrets } from './runtime-secrets';
@@ -45,6 +46,10 @@ it('installs once per isolate', () => {
   installWebRuntimeSecrets();
 
   expect(globalThis.__kilocodeServerSecretRead).toBe(installed);
+});
+
+it('re-exports the production secret names generated from the Web STS policy', () => {
+  expect(WEB_PRODUCTION_SECRET_NAMES).toBe(STS_WEB_PRODUCTION_SECRET_NAMES);
 });
 
 it('marks the optional production secret names as optional on production', () => {

@@ -1,112 +1,6 @@
-/**
- * Every Web production secret is declared once with its enrollment requirement. Names the Web
- * production target enrolls; every other target keeps its environment values.
- */
-export const WEB_PRODUCTION_SECRET_ENROLLMENT = {
-  ADMIN_ACTIONS_FEED_SLACK_WEBHOOK_URL: 'optional',
-  AI_GATEWAY_PROVIDER_API_KEY: 'required',
-  ANACONDA_CLIENT_SECRET: 'required',
-  ANTHROPIC_USER_PROFILE_HASH_KEY: 'optional',
-  APPLE_IAP_PRIVATE_KEY: 'required',
-  APPLE_PRIVATE_KEY: 'required',
-  ARTIFICIAL_ANALYSIS_API_KEY: 'required',
-  BITBUCKET_CLIENT_SECRET: 'required',
-  BITBUCKET_CODE_REVIEW_WEBHOOK_SIGNING_KEYS: 'required',
-  BYOK_ENCRYPTION_KEY: 'required',
-  BYTEPLUS_CODING_PLAN_ACCESS_KEY_ID: 'required',
-  BYTEPLUS_CODING_PLAN_SECRET_ACCESS_KEY: 'required',
-  CALLBACK_TOKEN_SECRET: 'required',
-  CF_ANALYTICS_ENGINE_TOKEN: 'required',
-  CHURNKEY_API_SECRET: 'required',
-  CLAUDE_FEDERATION_PRIVATE_KEY: 'required',
-  CLOUDFLARE_ANALYTICS_API_TOKEN: 'required',
-  CLOUD_AGENT_STREAM_TICKET_SECRET: 'optional',
-  CODE_REVIEW_HEALTH_SECRET: 'required',
-  CONTRIBUTOR_CHAMPION_TEAM_EMAILS: 'optional',
-  CREDIT_CATEGORIES_ENCRYPTION_KEY: 'required',
-  CREDIT_CATEGORIES_ENCRYPTION_KEY_V2: 'required',
-  CRON_SECRET: 'required',
-  CUSTOMERIO_API_KEY: 'required',
-  DATA_EXPORT_POSTGRES_URL: 'required',
-  DISCORD_BOT_TOKEN: 'required',
-  DISCORD_CLIENT_SECRET: 'required',
-  DISCORD_OAUTH_BOT_TOKEN: 'required',
-  DISCORD_OAUTH_CLIENT_SECRET: 'required',
-  DOLTHUB_APP_CLIENT_SECRET: 'required',
-  ENKRYPT_API_KEY: 'required',
-  EXA_API_KEY: 'required',
-  FACTORY_DATABASE_URL: 'required',
-  GITHUB_APP_CLIENT_SECRET: 'required',
-  GITHUB_APP_PRIVATE_KEY: 'required',
-  GITHUB_APP_WEBHOOK_SECRET: 'required',
-  GITHUB_APP_WEBHOOK_SECRET_PREVIOUS: 'required',
-  GITHUB_CLIENT_SECRET: 'required',
-  GITHUB_LITE_APP_CLIENT_SECRET: 'required',
-  GITHUB_LITE_APP_PRIVATE_KEY: 'required',
-  GITHUB_LITE_APP_WEBHOOK_SECRET: 'required',
-  GITHUB_LITE_APP_WEBHOOK_SECRET_PREVIOUS: 'required',
-  GITLAB_CLIENT_SECRET: 'required',
-  GITLAB_PROJECT_WEBHOOK_PREVIOUS_SIGNING_KEY: 'required',
-  GITLAB_PROJECT_WEBHOOK_SIGNING_KEY: 'required',
-  GIT_TOKEN_SERVICE_WEB_ASSERTION_KEY: 'required',
-  GOOGLE_CLIENT_SECRET: 'required',
-  GOOGLE_WORKSPACE_REFRESH_TOKEN_ENCRYPTION_KEY: 'required',
-  IMPACT_ACCOUNT_SID: 'required',
-  IMPACT_ADVOCATE_ACCOUNT_SID: 'required',
-  IMPACT_ADVOCATE_AUTH_TOKEN: 'required',
-  IMPACT_AUTH_TOKEN: 'required',
-  INTERNAL_API_SECRET: 'required',
-  ITERABLE_API_KEY: 'required',
-  LINEAR_CLIENT_SECRET: 'required',
-  LINEAR_WEBHOOK_SECRET: 'required',
-  LINKEDIN_CLIENT_SECRET: 'required',
-  MAILGUN_API_KEY: 'required',
-  MILVUS_TOKEN: 'required',
-  MISTRAL_API_KEY: 'required',
-  NEXTAUTH_SECRET: 'required',
-  OPENAI_CHATGPT_API_KEY: 'required',
-  OPENAI_CLIENT_SECRET: 'required',
-  OPENROUTER_API_KEY: 'required',
-  POSTGRES_REPLICA_EU_URL: 'required',
-  POSTGRES_REPLICA_EU_URL_2: 'required',
-  POSTGRES_REPLICA_US_URL: 'required',
-  POSTGRES_URL: 'required',
-  POSTHOG_PERSONAL_API_KEY: 'required',
-  POSTHOG_QUERY_API_KEY: 'required',
-  PYLON_API_KEY: 'required',
-  PYLON_IDENTITY_SECRET: 'required',
-  R2_ACCESS_KEY_ID: 'required',
-  R2_AI_PROVIDER_METADATA_ACCESS_KEY_ID: 'required',
-  R2_AI_PROVIDER_METADATA_SECRET_ACCESS_KEY: 'required',
-  R2_API_REQUEST_LOG_ACCESS_KEY_ID: 'required',
-  R2_API_REQUEST_LOG_SECRET_ACCESS_KEY: 'required',
-  R2_SECRET_ACCESS_KEY: 'required',
-  R2_WEBHOOK_EVENTS_ACCESS_KEY_ID: 'required',
-  R2_WEBHOOK_EVENTS_SECRET_ACCESS_KEY: 'required',
-  REDIS_URL: 'required',
-  SLACK_ADMIN_NOTIFICATIONS_WEBHOOK_URL: 'required',
-  SLACK_CLIENT_SECRET: 'required',
-  SLACK_ENCRYPTION_KEY: 'required',
-  SLACK_SIGNING_SECRET: 'required',
-  SLACK_USER_FEEDBACK_WEBHOOK_URL: 'required',
-  STRIPE_SECRET_KEY: 'required',
-  STRIPE_WEBHOOK_SECRET: 'required',
-  STYTCH_PROJECT_SECRET: 'required',
-  SUPABASE_SERVICE_ROLE_KEY: 'required',
-  TURNSTILE_SECRET_KEY: 'required',
-  UPSTASH_REDIS_REST_TOKEN: 'required',
-  UPTIME_PROBE_SECRET: 'required',
-  USER_DATA_EXPORT_DISPATCH_SECRET: 'optional',
-  USER_DELETION_AUDIT_HMAC_KEY: 'required',
-  USER_DELETION_ENCRYPTION_KEY: 'required',
-  UTS_BROWSER_COHORT_KEY: 'required',
-  UTS_KILO_WEB_CLIENT_KEY: 'required',
-  WORKOS_API_KEY: 'required',
-} as const satisfies Record<string, 'required' | 'optional'>;
+import type { WebProductionSecretName } from '@kilocode/sts-contracts';
 
-export const WEB_PRODUCTION_SECRET_NAMES = Object.keys(
-  WEB_PRODUCTION_SECRET_ENROLLMENT
-) as (keyof typeof WEB_PRODUCTION_SECRET_ENROLLMENT)[];
+export { WEB_PRODUCTION_SECRET_NAMES } from '@kilocode/sts-contracts';
 
 // A policy grants the admin-actions feed webhook before the manager publishes it. The feed treats
 // an empty value as "channel not configured", so this window is a silent no-op rather than a
@@ -114,6 +8,10 @@ export const WEB_PRODUCTION_SECRET_NAMES = Object.keys(
 // no profiles are created and the admin page shows a warning. The two dedicated HMAC secrets are
 // optional until provisioned: their signers fall back to NEXTAUTH_SECRET while the bundle holds no
 // value for them.
-export const WEB_OPTIONAL_SECRET_NAMES = Object.entries(WEB_PRODUCTION_SECRET_ENROLLMENT)
-  .filter(([, requirement]) => requirement === 'optional')
-  .map(([name]) => name);
+export const WEB_OPTIONAL_SECRET_NAMES = [
+  'ADMIN_ACTIONS_FEED_SLACK_WEBHOOK_URL',
+  'ANTHROPIC_USER_PROFILE_HASH_KEY',
+  'CLOUD_AGENT_STREAM_TICKET_SECRET',
+  'CONTRIBUTOR_CHAMPION_TEAM_EMAILS',
+  'USER_DATA_EXPORT_DISPATCH_SECRET',
+] as const satisfies readonly WebProductionSecretName[];

@@ -4,7 +4,11 @@ import {
   createServiceTokens,
   type MintTransport,
 } from '@kilocode/service-token-client';
-import type { MintRequest, MintResult } from '@kilocode/sts-contracts';
+import {
+  BOUNCER_APP_POLICY_SCOPES,
+  type MintRequest,
+  type MintResult,
+} from '@kilocode/sts-contracts';
 import {
   BOUNCER_ADMISSION_WAIT,
   BOUNCER_AFTER_RESPONSE_WAIT,
@@ -37,6 +41,12 @@ import {
 const TOKEN = 'header.payload.signature';
 const WEB_SCOPES = BOUNCER_APP_SCOPES['kilocode-app'];
 const GATEWAY_SCOPES = BOUNCER_APP_SCOPES['kilocode-ai-gateway'];
+
+describe('BOUNCER_APP_SCOPES', () => {
+  it('references the policy-generated Bouncer scopes directly', () => {
+    expect(BOUNCER_APP_SCOPES).toBe(BOUNCER_APP_POLICY_SCOPES);
+  });
+});
 
 type Line = Record<string, unknown> & { level: 'info' | 'warn' };
 

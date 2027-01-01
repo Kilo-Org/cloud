@@ -277,7 +277,7 @@ describe('KiloPassSubscriptionSettingsModal', () => {
     }
   });
 
-  it('restores focus to the opener after a scheduled change when the fallback is disconnected', async () => {
+  it('restores focus to opener when scheduled-change fallback is disconnected', async () => {
     const dom = installDom();
     let root: Root | undefined;
     try {

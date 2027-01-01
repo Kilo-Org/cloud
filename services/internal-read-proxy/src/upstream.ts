@@ -1365,9 +1365,9 @@ const SENSITIVE_TIERS: ReadonlyArray<PatternTier> = [
     prefiltered: true,
     guard: text => text.indexOf('.') !== -1 && /\d/.test(text),
     // No \b anchors: an address embedded against word characters (`x1.2.3.4y`) is still an
-    // address. Digit/dot lookarounds keep longer dotted runs and version-like tails intact
-    // unless the whole run is exactly an IPv4 (octet range checked in the replacer below via
-    // the dedicated pass in `redactCredentials`).
+    // address. Digit/dot lookarounds keep longer dotted runs and version-like tails intact;
+    // any matching 4-group `\d{1,3}` dotted sequence is replaced unconditionally with `IP`
+    // without octet-range validation.
     pattern: /(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])/g,
     replacement: IP,
   },

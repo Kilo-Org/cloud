@@ -187,13 +187,26 @@ describe('what a page can hide from the isolated probe', () => {
   });
 
   it.each([
+    ['<input id="field" type="password">', ['password']],
+    ['<input id="field" autocomplete="one-time-code">', ['one-time-code']],
+    ['<input id="field" autocomplete="section-a cc-number">', ['payment']],
+    ['<input id="field" name="card-number">', ['payment']],
+    ['<input id="field" name="email" type="email">', []],
     ['<input id="field" autocomplete="current-password">', ['password']],
+    ['<input id="field" autocomplete="section-a new-password">', ['password']],
     ['<input id="field" name="userPassword" type="text">', ['password']],
     ['<input id="login-pwd" name="code" type="text">', ['password']],
+    ['<textarea id="login_pwd"></textarea>', ['password']],
+    ['<select id="login_pwd"></select>', []],
+    ['<select id="field" type="password"></select>', []],
+    ['<div id="login-pwd"></div>', []],
     ['<input id="show-password" type="checkbox">', []],
+    ['<input id="field" name="password" type="submit">', []],
     ['<button id="show-password">Show</button>', []],
   ])('classifies %s', (html, kinds) => {
-    const answer = runInPage(html, 'target', { selector: 'input, button' });
+    const answer = runInPage(html, 'target', {
+      selector: '#field, #login-pwd, #login_pwd, #show-password, button',
+    });
 
     expect(answer).toMatchObject({ probe: { fields: kinds.map(kind => ({ kind })) } });
   });

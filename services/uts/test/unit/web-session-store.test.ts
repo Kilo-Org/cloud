@@ -1381,6 +1381,45 @@ describe('identityStoreWebSessions mint observe-mode domain SSO deferral', () =>
     }
   });
 
+  it('reports a timeout again for the same domain after another domain success resets the streak', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    vi.useFakeTimers();
+    const timeout = new Error('authority timed out');
+    timeout.name = 'TimeoutError';
+    let response: UtsSsoResolveResponse | Error = timeout;
+    const sso = vi.fn(async () => {
+      if (response instanceof Error) throw response;
+      return response;
+    });
+    const base = {
+      sessionSso: null,
+      proof: { connection: null, organization: null },
+      meta: { flow: 'browser_token' as const, clientKind: 'first_party' as const },
+      timeoutMs: 10,
+    };
+    const timeoutWarnings = () =>
+      warn.mock.calls.filter(call =>
+        String(call[0]).includes('uts.grant.personal_domain_sso_timeout')
+      );
+    try {
+      resetObservePersonalDomainSsoCache();
+      await observePersonalDomainSso({ sso }, { ...base, primaryEmail: 'alice@first.example' });
+      expect(timeoutWarnings()).toHaveLength(1);
+
+      await vi.advanceTimersByTimeAsync(OBSERVE_PERSONAL_DOMAIN_SSO_FAILURE_BACKOFF_MS);
+      response = ssoAuthority();
+      await observePersonalDomainSso({ sso }, { ...base, primaryEmail: 'bob@second.example' });
+
+      response = timeout;
+      await observePersonalDomainSso({ sso }, { ...base, primaryEmail: 'alice@first.example' });
+      expect(sso).toHaveBeenCalledTimes(3);
+      expect(timeoutWarnings()).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+      warn.mockRestore();
+    }
+  });
+
   it('deduplicates unavailable warnings, backs off exponentially, and resets on observe success', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     let now = 4_000_000;

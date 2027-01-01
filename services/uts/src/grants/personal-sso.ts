@@ -394,6 +394,7 @@ export async function observePersonalDomainSso(
           expiresAt: Date.now() + OBSERVE_PERSONAL_DOMAIN_SSO_CACHE_TTL_MS,
         });
         observeDomainBackoff.delete(domain);
+        for (const entry of observeDomainBackoff.values()) entry.timeoutReported = false;
         observeGlobalBackoff = undefined;
       }
       if (runObservePersonalDomainSsoCheck(domainSso, input) && failureEntry !== undefined) {

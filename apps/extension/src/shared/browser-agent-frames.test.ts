@@ -2684,6 +2684,9 @@ describe('out-of-process iframes', () => {
     ]);
     expect(inventory.loaderIds?.get(attachedFrameId)).toBe('root-loader');
     expect(inventory.loaderIds?.get('child-nested')).toBe('nested-loader');
+    expect(inventory.frames.find(frame => frame.id === 'child-nested')?.parentId).toBe(
+      attachedFrameId
+    );
   });
 
   it('reports the inventory incomplete when an out-of-process frame tree has a malformed nested frame', async () => {

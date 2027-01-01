@@ -290,10 +290,13 @@ export const readAgentFrames = async (session: AgentFrameSession): Promise<Agent
     for (const nested of tree?.frames.slice(1) ?? []) {
       if (!seenFrameIds.has(nested.id)) {
         seenFrameIds.add(nested.id);
+        const nestedParentId =
+          nested.parentId === undefined || nested.parentId === root?.id ? frameId : nested.parentId;
+
         frames.push({
           id: nested.id,
           origin: nested.origin,
-          parentId: nested.parentId ?? frameId,
+          parentId: nestedParentId,
           url: nested.url,
         });
       }

@@ -1263,6 +1263,7 @@ export async function clearViewedFiles(): Promise<void> {
       lastTouchedKey = null;
       legacyFallbackMap = {};
       const kv = await loadKv();
+      const preDeleteFencePersisted = await storeFence.writeClearFence(kv);
       const failures: Error[] = [];
       let legacyDeleteFailed = false;
       const recordFailure = (error: unknown): void => {
@@ -1287,7 +1288,8 @@ export async function clearViewedFiles(): Promise<void> {
       if (failure !== undefined) {
         const { clearFencePersisted, legacyMarkerPersisted } = await storeFence.recordClearFailure(
           kv,
-          legacyDeleteFailed
+          legacyDeleteFailed,
+          preDeleteFencePersisted
         );
         if (!clearFencePersisted || !legacyMarkerPersisted) {
           captureTelemetry({

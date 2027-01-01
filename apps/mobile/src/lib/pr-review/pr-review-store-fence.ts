@@ -32,7 +32,8 @@ type PrReviewStoreFence = {
   endClear: () => void;
   recordClearFailure: (
     kv: StoreFenceKv | null,
-    legacyDeleteFailed: boolean
+    legacyDeleteFailed: boolean,
+    clearFenceAlreadyPersisted?: boolean
   ) => Promise<{ clearFencePersisted: boolean; legacyMarkerPersisted: boolean }>;
   recordClearSuccess: (kv: StoreFenceKv | null) => Promise<boolean>;
   isLegacyMigrationDone: () => boolean;
@@ -194,6 +195,9 @@ export function createPrReviewStoreFence(
     return trackLegacyMigration(promise);
   }
 
+  // Callers must durably persist the clear fence with `writeClearFence(kv)`
+  // right after this synchronous invalidation and before deleting any data, so
+  // a process restart mid-clear still sees the fence.
   function beginClear(): void {
     // Fence first: a concurrent read must not return the prior account's data
     // while deletion is in flight, and a concurrent migration must not
@@ -212,7 +216,8 @@ export function createPrReviewStoreFence(
 
   async function recordClearFailure(
     kv: StoreFenceKv | null,
-    legacyDeleteFailed: boolean
+    legacyDeleteFailed: boolean,
+    clearFenceAlreadyPersisted = false
   ): Promise<{ clearFencePersisted: boolean; legacyMarkerPersisted: boolean }> {
     // Fail closed in this process and persist the fence for the next launch:
     // the surviving data belongs to the cleared account, and a surviving legacy
@@ -220,7 +225,10 @@ export function createPrReviewStoreFence(
     clearBlocked = true;
     clearMarkerChecked = true;
     legacyMigrationDone = true;
-    const clearFencePersisted = await writeClearFence(kv);
+    // Callers write the fence before starting deletion so a crash mid-clear
+    // cannot leave the data unfenced. Skip the redundant rewrite when that
+    // pre-delete write already landed; retry it when it did not.
+    const clearFencePersisted = clearFenceAlreadyPersisted || (await writeClearFence(kv));
     // A surviving legacy map must never migrate into the cleared scope; record
     // its consumption in both marker stores.
     const legacyMarkerPersisted = legacyDeleteFailed ? await markLegacyMigration(kv) : true;

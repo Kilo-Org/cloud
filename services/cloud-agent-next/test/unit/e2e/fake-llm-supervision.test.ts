@@ -82,14 +82,14 @@ describe('supervision fake request boundaries', () => {
   });
   afterEach(async () => server.close());
 
-  const post = (messages: unknown[], signal?: AbortSignal) =>
+  const post = (messages: unknown[], signal?: AbortSignal, names = ['bash', 'goal_report']) =>
     fetch(`${server.url}/api/openrouter/chat/completions`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         model: 'fake-deterministic',
         messages,
-        tools: ['bash', 'goal_report'].map(name => ({
+        tools: names.map(name => ({
           type: 'function',
           function: { name, parameters: { type: 'object', properties: {} } },
         })),
@@ -120,6 +120,55 @@ describe('supervision fake request boundaries', () => {
     expect(body).toContain('supervision_tag_bootstrap');
     expect(body).toContain('bash');
     expect(body).not.toContain('goal_report');
+  });
+
+  it('reports a missing bash tool before streaming progress continuations', async () => {
+    const response = await post(
+      [
+        { role: 'assistant', content: 'supervision-bootstrap-tag' },
+        { role: 'user', content: '__fake__:supervision:tag:progress:10' },
+      ],
+      undefined,
+      ['goal_report']
+    );
+    expect(response.status).toBe(422);
+    expect(await response.json()).toEqual({ error: 'supervision fixture requires native bash' });
+  });
+
+  it('reports a missing goal_report tool before streaming progress completion', async () => {
+    const response = await post(
+      [
+        { role: 'assistant', content: 'supervision-bootstrap-tag' },
+        { role: 'user', content: '__fake__:supervision:tag:progress:1' },
+        { role: 'assistant', content: '' },
+        { role: 'tool', tool_call_id: 'supervision_tag_work_0', content: 'ok' },
+      ],
+      undefined,
+      ['bash']
+    );
+    expect(response.status).toBe(422);
+    expect(await response.json()).toEqual({
+      error: 'supervision fixture requires native goal_report',
+    });
+  });
+
+  it('reports a missing goal_report tool before holding stuck continuations', async () => {
+    const response = await post(
+      [
+        { role: 'assistant', content: 'supervision-bootstrap-tag' },
+        { role: 'user', content: '__fake__:supervision:tag:stuck:1800' },
+      ],
+      undefined,
+      ['bash']
+    );
+    expect(response.status).toBe(422);
+    expect(await response.json()).toEqual({
+      error: 'supervision fixture requires native goal_report',
+    });
+    expect(await (await server.adminFetch('/test/waiters')).json()).toEqual({
+      tags: [],
+      liveResponses: 0,
+    });
   });
 
   it('releases a stalled continuation and its timer when the model request is aborted', async () => {

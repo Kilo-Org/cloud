@@ -10,8 +10,10 @@ import {
   awsBuildEgressContext,
   createAwsByocConfigurationCache,
   createAwsEnvironmentBuildServices,
+  createAwsEgressCache,
 } from './aws-build.js';
 import { createAwsBuildContexts } from './aws-build-context.js';
+import { createBuilderLifecycleState } from './builder-state.js';
 import { builderSandboxIdForBuild } from './builder-identity.js';
 import {
   ContainerAccountBlockedError,
@@ -258,6 +260,7 @@ describe('awsBuildEgressContext', () => {
   it('reuses the compiled allowlist and identity prefix until contributing values change', () => {
     const allowlist = vi.mocked(EgressPolicy.buildNativeEgressAllowlist);
     allowlist.mockClear();
+    const cache = createAwsEgressCache();
     const allowlistInput: BuildInputRecord = {
       ...input,
       egressPolicy: { egressMode: 'allowlist', egressAllowlist: ['registry.example.com'] },
@@ -267,27 +270,27 @@ describe('awsBuildEgressContext', () => {
     const envA = { WORKER_URL: 'https://worker-a.test' } as Env;
     const envB = { WORKER_URL: 'https://worker-b.test' } as Env;
 
-    const first = awsBuildEgressContext(envA, context, true);
+    const first = awsBuildEgressContext(envA, context, true, cache);
     expect(allowlist).toHaveBeenCalledTimes(1);
     expect(first.allowlist).toContain('worker-a.test');
     expect(first.identityBinding).toBe(
       JSON.stringify([buildId, 1, 2_000_000, row.input, 'active'])
     );
 
-    const second = awsBuildEgressContext(envA, context, true);
+    const second = awsBuildEgressContext(envA, context, true, cache);
     expect(allowlist).toHaveBeenCalledTimes(1);
     expect(second.allowlist).toBe(first.allowlist);
     expect(second.identityBinding).toBe(first.identityBinding);
 
     const retiredContext = { ...context, state: { ...context.state, scm: 'retired' as const } };
-    const retiredEgress = awsBuildEgressContext(envA, retiredContext, true);
+    const retiredEgress = awsBuildEgressContext(envA, retiredContext, true, cache);
     expect(allowlist).toHaveBeenCalledTimes(1);
     expect(retiredEgress.identityBinding).toBe(
       JSON.stringify([buildId, 1, 2_000_000, row.input, 'retired'])
     );
     expect(retiredEgress.grants).toEqual([]);
 
-    const changedEnvironment = awsBuildEgressContext(envB, context, true);
+    const changedEnvironment = awsBuildEgressContext(envB, context, true, cache);
     expect(allowlist).toHaveBeenCalledTimes(2);
     expect(changedEnvironment.allowlist).toContain('worker-b.test');
     expect(changedEnvironment.allowlist).not.toContain('worker-a.test');
@@ -296,7 +299,7 @@ describe('awsBuildEgressContext', () => {
       ...context,
       build: { ...context.build, revision: 2, deadline_at: 3_000_000 },
     };
-    const revised = awsBuildEgressContext(envB, revisedContext, true);
+    const revised = awsBuildEgressContext(envB, revisedContext, true, cache);
     expect(allowlist).toHaveBeenCalledTimes(3);
     expect(revised.identityBinding).toBe(
       JSON.stringify([buildId, 2, 3_000_000, row.input, 'active'])
@@ -311,7 +314,7 @@ describe('awsBuildEgressContext', () => {
     };
     const changedRow = { ...row, input: JSON.stringify(changedInput) };
     const changedContext = contextsFor(changedRow).pinned(buildId);
-    const changed = awsBuildEgressContext(envB, changedContext, true);
+    const changed = awsBuildEgressContext(envB, changedContext, true, cache);
     expect(allowlist).toHaveBeenCalledTimes(4);
     expect(changed.allowlist).toContain('extra.example.com');
     expect(changed.identityBinding).toBe(
@@ -337,12 +340,13 @@ describe('awsBuildEgressContext', () => {
       };
       const context = contextsFor(row).pinned(uniqueBuildId);
       const envA = { WORKER_URL: 'https://worker-a.test' } as Env;
-      awsBuildEgressContext(envA, context, true);
-      awsBuildEgressContext(envA, context, true);
+      const cache = createAwsEgressCache();
+      awsBuildEgressContext(envA, context, true, cache);
+      awsBuildEgressContext(envA, context, true, cache);
       expect(allowlist).toHaveBeenCalledTimes(1);
 
       vi.setSystemTime(1_060_000);
-      awsBuildEgressContext(envA, context, true);
+      awsBuildEgressContext(envA, context, true, cache);
       expect(allowlist).toHaveBeenCalledTimes(2);
 
       allowlist.mockClear();
@@ -356,15 +360,15 @@ describe('awsBuildEgressContext', () => {
         build: { ...base.build, id },
         allocation: { ...base.allocation, buildId: id, sandboxId: builderSandboxIdForBuild(id) },
       }));
-      for (const candidate of contexts) awsBuildEgressContext(envA, candidate, true);
+      for (const candidate of contexts) awsBuildEgressContext(envA, candidate, true, cache);
       expect(allowlist).toHaveBeenCalledTimes(65);
-      awsBuildEgressContext(envA, contexts[0], true);
+      awsBuildEgressContext(envA, contexts[0], true, cache);
       expect(allowlist).toHaveBeenCalledTimes(66);
-      awsBuildEgressContext(envA, contexts[2], true);
+      awsBuildEgressContext(envA, contexts[2], true, cache);
       expect(allowlist).toHaveBeenCalledTimes(66);
-      awsBuildEgressContext(envA, contexts[1], true);
+      awsBuildEgressContext(envA, contexts[1], true, cache);
       expect(allowlist).toHaveBeenCalledTimes(67);
-      awsBuildEgressContext(envA, contexts[1], true);
+      awsBuildEgressContext(envA, contexts[1], true, cache);
       expect(allowlist).toHaveBeenCalledTimes(67);
     } finally {
       vi.useRealTimers();
@@ -1009,9 +1013,13 @@ describe('AWS build admission authority', () => {
     expect(resolveByocConfig).toHaveBeenCalledOnce();
   });
 
-  it('invalidates cached input when the build retires or stops', async () => {
+  it('invalidates cached input and egress derivations when the build retires, stops, or refuses', async () => {
     const grant = await activeBuildGrant();
-    const row = buildRow('preparing');
+    const allowlistInput: BuildInputRecord = {
+      ...input,
+      egressPolicy: { egressMode: 'allowlist', egressAllowlist: ['registry.example.com'] },
+    };
+    const row = { ...buildRow('preparing'), input: JSON.stringify(allowlistInput) };
     const workspace: AwsEc2Workspace = {
       sandboxId: builderSandboxIdForBuild(row.id),
       config: EC2_TEST_CONFIG,
@@ -1023,11 +1031,18 @@ describe('AWS build admission authority', () => {
     };
     row.provider_state = JSON.stringify({ format: 1, workspace, scm: grant });
     const inputParse = vi.spyOn(buildInputRecordSchema, 'parse');
+    const allowlist = vi.mocked(EgressPolicy.buildNativeEgressAllowlist);
+    allowlist.mockClear();
     const setProviderState = vi.fn((_buildId: string, value: unknown) => {
       row.provider_state = value === undefined ? null : JSON.stringify(value);
     });
+    let referenceAvailable = true;
+    const refuse = vi.fn(async () => {});
     const services = createAwsEnvironmentBuildServices({
-      env: { BYOC_AWS_IDS: input.reference.owner.id } as unknown as Env,
+      env: {
+        BYOC_AWS_IDS: input.reference.owner.id,
+        WORKER_URL: 'https://worker-a.test',
+      } as Env,
       store: {
         build: () => row,
         environment: () => ({ environmentId, deletedAt: null }),
@@ -1035,9 +1050,10 @@ describe('AWS build admission authority', () => {
         setProviderState,
       },
       transaction: write => write(),
-      reference: async () => input.reference as unknown as EnvironmentReference,
+      reference: async () =>
+        referenceAvailable ? (input.reference as unknown as EnvironmentReference) : null,
       actorAccess: async () => 'manage',
-      refuse: async () => {},
+      refuse,
       now: () => 1_000_000,
     });
     try {
@@ -1045,13 +1061,17 @@ describe('AWS build admission authority', () => {
         ok: true,
       });
       expect(inputParse).toHaveBeenCalledTimes(1);
+      expect(allowlist).toHaveBeenCalledTimes(1);
 
       services.retireScm(buildId);
       await expect(services.admitScm(buildId, activeProof, publicDownload)).resolves.toMatchObject({
         ok: true,
       });
       expect(inputParse).toHaveBeenCalledTimes(2);
+      expect(allowlist).toHaveBeenCalledTimes(2);
 
+      // Stop succeeds without AWS calls once the workspace has been torn down.
+      row.provider_state = JSON.stringify({ format: 1, scm: 'retired' });
       const allocation = {
         environmentId,
         buildId,
@@ -1062,16 +1082,94 @@ describe('AWS build admission authority', () => {
         sandboxId: builderSandboxIdForBuild(buildId),
         target: awsEc2BuildTargetSchema.parse(input.target),
       };
-      await services
-        .stop(allocation, { get: async () => row.provider_state, update: async () => {} } as never)
-        .catch(() => undefined);
+      const lifecycle = createBuilderLifecycleState({
+        read: () => parseProviderState(row.provider_state ?? null),
+        write: value => {
+          row.provider_state = value === undefined ? null : JSON.stringify(value);
+        },
+        transaction: write => write(),
+      });
+      await expect(services.stop(allocation, lifecycle)).resolves.toBe('terminal');
+      // The stopped build keeps a workspace for admission to prove its allocation again.
+      row.provider_state = JSON.stringify({ format: 1, workspace, scm: 'retired' });
       await expect(services.admitScm(buildId, activeProof, publicDownload)).resolves.toMatchObject({
         ok: true,
       });
       expect(inputParse).toHaveBeenCalledTimes(3);
+      expect(allowlist).toHaveBeenCalledTimes(3);
+
+      referenceAvailable = false;
+      await expect(services.admitScm(buildId, activeProof, publicDownload)).resolves.toEqual({
+        ok: false,
+        status: 403,
+        code: 'allocation_unavailable',
+      });
+      expect(refuse).toHaveBeenCalledExactlyOnceWith(buildId, 'environment_deleted');
+
+      referenceAvailable = true;
+      await expect(services.admitScm(buildId, activeProof, publicDownload)).resolves.toMatchObject({
+        ok: true,
+      });
+      expect(inputParse).toHaveBeenCalledTimes(4);
+      expect(allowlist).toHaveBeenCalledTimes(4);
     } finally {
       inputParse.mockRestore();
     }
+  });
+
+  it('expires cached egress derivations against the injected clock', async () => {
+    let now = 1_000_000;
+    const allowlistInput: BuildInputRecord = {
+      ...input,
+      egressPolicy: { egressMode: 'allowlist', egressAllowlist: ['registry.example.com'] },
+    };
+    const row = { ...buildRow('preparing'), input: JSON.stringify(allowlistInput) };
+    const workspace: AwsEc2Workspace = {
+      sandboxId: builderSandboxIdForBuild(row.id),
+      config: EC2_TEST_CONFIG,
+      generation: '66666666-6666-4666-8666-666666666666',
+      createdForAllocation: row.allocation_id!,
+      phase: 'active',
+      instanceId: activeProof.instanceId,
+      allocation: { id: row.allocation_id!, startedAt: 1_000_000, granted: true },
+    };
+    row.provider_state = JSON.stringify({ format: 1, workspace });
+    const allowlist = vi.mocked(EgressPolicy.buildNativeEgressAllowlist);
+    allowlist.mockClear();
+    const services = createAwsEnvironmentBuildServices({
+      env: {
+        BYOC_AWS_IDS: input.reference.owner.id,
+        WORKER_URL: 'https://worker-a.test',
+      } as Env,
+      store: {
+        build: () => row,
+        environment: () => ({ environmentId, deletedAt: null }),
+        providerState: () => parseProviderState(row.provider_state ?? null),
+        setProviderState: () => {},
+      },
+      transaction: write => write(),
+      reference: async () => input.reference as unknown as EnvironmentReference,
+      actorAccess: async () => 'manage',
+      refuse: async () => {},
+      now: () => now,
+    });
+
+    await expect(services.admitScm(buildId, activeProof, publicDownload)).resolves.toMatchObject({
+      ok: true,
+    });
+    expect(allowlist).toHaveBeenCalledTimes(1);
+
+    now += 59_999;
+    await expect(services.admitScm(buildId, activeProof, publicDownload)).resolves.toMatchObject({
+      ok: true,
+    });
+    expect(allowlist).toHaveBeenCalledTimes(1);
+
+    now += 1;
+    await expect(services.admitScm(buildId, activeProof, publicDownload)).resolves.toMatchObject({
+      ok: true,
+    });
+    expect(allowlist).toHaveBeenCalledTimes(2);
   });
 });
 

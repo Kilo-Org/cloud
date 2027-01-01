@@ -6,17 +6,23 @@ import type { AllocationState } from './allocation.js';
 import type { Platform } from './platform.js';
 import type * as RoutesModule from './routes.js';
 import {
+  EnvironmentSnapshotRequiredError,
+  environmentSnapshotLaunch,
   failEnvironmentSnapshotRequired,
   launchWithSnapshotRetry,
   type SnapshotLaunchDeps,
   type SnapshotStartOwners,
 } from './snapshot-start.js';
 
-const { notifyPreparingRoutes } = vi.hoisted(() => ({ notifyPreparingRoutes: vi.fn() }));
+const { notifyPreparingRoutes, listRoutes } = vi.hoisted(() => ({
+  notifyPreparingRoutes: vi.fn(),
+  listRoutes: vi.fn(),
+}));
 
 vi.mock('./routes.js', async importOriginal => ({
   ...(await importOriginal<typeof RoutesModule>()),
   notifyPreparingRoutes,
+  listRoutes,
 }));
 
 const ALLOCATION_ID = 'allocation-test';
@@ -152,6 +158,85 @@ it('fails a blocked environment snapshot start in one queue turn', async () => {
     detail,
   });
   expect(failCreation).not.toHaveBeenCalled();
+  expect(failCreationNow).toHaveBeenCalledWith(
+    ALLOCATION_ID,
+    false,
+    'workspace_setup_failed',
+    'environment_snapshot_required'
+  );
+});
+
+it('notifies preparing routes once for a blocked environment snapshot launch', async () => {
+  notifyPreparingRoutes.mockClear();
+  listRoutes.mockResolvedValue([
+    {
+      sessionId: 'workspace_1',
+      spec: {
+        sessionId: 'workspace_1',
+        kiloSessionId: 'ses_1',
+        directory: '/workspace/app',
+        attemptId: 'a1',
+        environmentSetupCommandCount: 1,
+      },
+      grant: null,
+      credentialSource: { userId: 'user-1', kiloSessionId: 'ses_1', kiloToken: 'token' },
+      environment: {
+        environmentId: '11111111-1111-4111-8111-111111111111',
+        owner: { type: 'user', id: 'user-1' },
+        configurationRevision: 1,
+        repository: { platform: 'github', repoFullName: 'acme/widgets' },
+      },
+      state: 'preparing',
+      attemptId: 'a1',
+      attemptDeadlineAt: 0,
+      reason: null,
+    },
+  ]);
+  const state = { kind: 'creating', allocationId: ALLOCATION_ID } as AllocationState;
+  const failCreationNow = vi.fn(async () => {});
+  const platform = {
+    sandboxId: 'sandbox-test',
+    env: () => ({}),
+    enqueue: <T>(task: () => Promise<T>) => task(),
+  } as unknown as Platform;
+  const owners = {
+    provider: {
+      adapter: () => ({ environmentSnapshots: { provider: 'vercel' } }),
+    },
+    allocation: { read: async () => state },
+    routes: {
+      context: (value: AllocationState) => ({ state: value }) as never,
+      failCreationNow,
+    },
+  } as unknown as SnapshotStartOwners;
+  const db = {
+    select: () => ({
+      from: () => ({
+        where: () => ({ get: () => undefined }),
+      }),
+    }),
+  } as never;
+
+  const error = await environmentSnapshotLaunch(
+    platform,
+    db,
+    owners,
+    state,
+    ALLOCATION_ID,
+    Date.now() + 10_000
+  ).catch(caught => caught);
+
+  expect(error).toBeInstanceOf(EnvironmentSnapshotRequiredError);
+  const block = (error as EnvironmentSnapshotRequiredError).block;
+  expect(notifyPreparingRoutes).not.toHaveBeenCalled();
+
+  await failEnvironmentSnapshotRequired(platform, owners, ALLOCATION_ID, block);
+
+  expect(notifyPreparingRoutes).toHaveBeenCalledTimes(1);
+  expect(notifyPreparingRoutes).toHaveBeenCalledWith(expect.anything(), {
+    step: 'environment_snapshot',
+    detail: block.detail,
+  });
   expect(failCreationNow).toHaveBeenCalledWith(
     ALLOCATION_ID,
     false,

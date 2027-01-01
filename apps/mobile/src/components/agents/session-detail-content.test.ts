@@ -3687,6 +3687,7 @@ describe('session detail coordinated metadata refresh', () => {
         await vi.advanceTimersByTimeAsync(4000);
       });
       expect(refreshSessionMetadata).toHaveBeenCalledTimes(1);
+      expect(refreshSessionMetadata).toHaveBeenCalledWith({ staleTime: 0 });
       await act(async () => {
         await vi.advanceTimersByTimeAsync(4000);
       });
@@ -3708,6 +3709,7 @@ describe('session detail coordinated metadata refresh', () => {
         await Promise.resolve();
       });
       expect(refreshSessionMetadata).toHaveBeenCalledTimes(2);
+      expect(refreshSessionMetadata).toHaveBeenLastCalledWith({ staleTime: 0 });
       expect(directRuntimeStateQuery).not.toHaveBeenCalled();
       await act(async () => {
         await vi.advanceTimersByTimeAsync(4000);
@@ -3921,8 +3923,10 @@ describe('session detail coordinated metadata refresh', () => {
         await vi.advanceTimersByTimeAsync(1);
         await Promise.resolve();
       });
-      // The delayed follow-up ran once through the shared route refresh.
+      // The delayed follow-up ran once through the shared route refresh,
+      // bypassing the route cache's freshness gate.
       expect(refreshSessionMetadata).toHaveBeenCalledTimes(1);
+      expect(refreshSessionMetadata).toHaveBeenCalledWith({ staleTime: 0 });
       expect(notify).toBeTypeOf('function');
     } finally {
       vi.useRealTimers();

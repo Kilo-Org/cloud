@@ -303,7 +303,9 @@ type SessionDetailContentProps = {
    * `getWithRuntimeState` request and both route metadata and PR badge update
    * from its result. Standalone mounts fall back to the direct query.
    */
-  refreshSessionMetadata?: () => Promise<SessionMetadataRefreshResult>;
+  refreshSessionMetadata?: (options?: {
+    staleTime?: number;
+  }) => Promise<SessionMetadataRefreshResult>;
   /** Receives every coordinated metadata refresh result for this session. */
   subscribeSessionMetadata?: (
     listener: (result: SessionMetadataRefreshResult) => void
@@ -1088,7 +1090,7 @@ export function SessionDetailContent({
 
       const fetchMetadata = () =>
         refreshSessionMetadata
-          ? refreshSessionMetadata()
+          ? refreshSessionMetadata({ staleTime: 0 })
           : trpcClient.cliSessionsV2.getWithRuntimeState.query({ session_id: sessionId });
 
       async function refetch(allowFollowUp: boolean) {

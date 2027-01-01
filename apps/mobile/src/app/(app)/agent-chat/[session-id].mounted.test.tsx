@@ -1484,6 +1484,47 @@ describe('SessionDetailScreen foreground refresh scope', () => {
     unsubscribe();
   });
 
+  it('lets content force a metadata refresh while foreground refresh honors staleTime', async () => {
+    useLocalSearchParamsMock.mockReturnValue({ 'session-id': SESSION_ID });
+    const renderer = await mountRoute();
+    const content = findByType(renderer.root, 'SessionDetailContent')[0];
+    const refreshFromContent = propOf(content, 'refreshSessionMetadata') as (options?: {
+      staleTime?: number;
+    }) => Promise<unknown>;
+    const firstResult = {
+      associatedPr: { url: 'https://github.com/acme/repo/pull/42', state: 'open' },
+      session_id: SESSION_ID,
+    };
+    const secondResult = { associatedPr: null, session_id: SESSION_ID };
+    sessionRuntimeStateQueryMock.mockResolvedValueOnce(firstResult).mockResolvedValue(secondResult);
+
+    await act(async () => {
+      expect(await refreshFromContent({ staleTime: 0 })).toEqual(firstResult);
+    });
+    expect(rawQueryFn).toHaveBeenCalledTimes(1);
+
+    // A foreground refresh while the cached entry is fresh stays cache-only.
+    const options = useRouteForegroundRefreshMock.mock.calls.at(-1)?.[1];
+    await act(async () => {
+      await options?.onRefresh?.();
+      await Promise.resolve();
+    });
+    expect(rawQueryFn).toHaveBeenCalledTimes(1);
+
+    // The content's pending-review follow-up bypasses the freshness gate.
+    await act(async () => {
+      expect(await refreshFromContent({ staleTime: 0 })).toEqual(secondResult);
+    });
+    expect(rawQueryFn).toHaveBeenCalledTimes(2);
+
+    // A later foreground refresh still honors the default freshness window.
+    await act(async () => {
+      await options?.onRefresh?.();
+      await Promise.resolve();
+    });
+    expect(rawQueryFn).toHaveBeenCalledTimes(2);
+  });
+
   it('refreshes only the resolved organization preference query', async () => {
     const organizationId = organizations[0]?.organizationId ?? 'org-a';
     useLocalSearchParamsMock.mockReturnValue({ 'session-id': SESSION_ID });

@@ -342,36 +342,41 @@ export default function SessionDetailScreen() {
     [refreshSnapshot]
   );
 
-  const refreshSessionMetadata = useCallback((): Promise<SessionRuntimeStateResult> => {
-    const { coordinator: refreshCoordinator, target } = refreshSnapshot;
-    if (refreshCoordinator.refreshInFlight !== null) {
-      return refreshCoordinator.refreshInFlight;
-    }
-    const request = (async () => {
-      try {
-        if (target !== null) {
-          // Reuse the route's account-scoped query entry without a second
-          // request: fetchQuery targets the same queryHash, shares the raw read
-          // through the coordinator, and writes the result (or its retryable
-          // error) into the route's metadata cache. Leaving `staleTime`
-          // unset honors the route query's effective QueryClient freshness
-          // policy, and `retry: false` keeps the pending-ingest NOT_FOUND
-          // budget out of foreground refreshes.
-          return await queryClient.fetchQuery({
-            ...foregroundMetadataRefreshOptions(target.options),
-            queryKey: target.queryKey,
-            queryHash: target.queryHash,
-            queryFn: fetchSessionMetadata,
-          });
-        }
-        return await fetchSessionMetadata();
-      } finally {
-        refreshCoordinator.refreshInFlight = null;
+  const refreshSessionMetadata = useCallback(
+    (options?: { staleTime?: number }): Promise<SessionRuntimeStateResult> => {
+      const { coordinator: refreshCoordinator, target } = refreshSnapshot;
+      if (refreshCoordinator.refreshInFlight !== null) {
+        return refreshCoordinator.refreshInFlight;
       }
-    })();
-    refreshCoordinator.refreshInFlight = request;
-    return request;
-  }, [fetchSessionMetadata, queryClient, refreshSnapshot]);
+      const request = (async () => {
+        try {
+          if (target !== null) {
+            // Reuse the route's account-scoped query entry without a second
+            // request: fetchQuery targets the same queryHash, shares the raw
+            // read through the coordinator, and writes the result (or its
+            // retryable error) into the route's metadata cache. Leaving
+            // `staleTime` unset honors the route query's effective QueryClient
+            // freshness policy, while the content's forced PR follow-up passes
+            // `staleTime: 0` to bypass it. `retry: false` keeps the
+            // pending-ingest NOT_FOUND budget out of foreground refreshes.
+            return await queryClient.fetchQuery({
+              ...foregroundMetadataRefreshOptions(target.options),
+              ...(options?.staleTime === undefined ? {} : { staleTime: options.staleTime }),
+              queryKey: target.queryKey,
+              queryHash: target.queryHash,
+              queryFn: fetchSessionMetadata,
+            });
+          }
+          return await fetchSessionMetadata();
+        } finally {
+          refreshCoordinator.refreshInFlight = null;
+        }
+      })();
+      refreshCoordinator.refreshInFlight = request;
+      return request;
+    },
+    [fetchSessionMetadata, queryClient, refreshSnapshot]
+  );
 
   const subscribeSessionMetadata = useCallback((listener: SessionMetadataRefreshListener) => {
     const listeners = sessionMetadataListenersRef.current?.listeners;

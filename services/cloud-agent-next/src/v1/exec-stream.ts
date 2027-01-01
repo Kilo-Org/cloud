@@ -11,6 +11,10 @@ const IDLE_POLL_MIN_INTERVAL_MS = 250;
 const IDLE_POLL_MAX_INTERVAL_MS = 2_000;
 const HEARTBEAT_INTERVAL_MS = 15_000;
 
+function nextPollDelay(currentDelayMs: number, maxDelayMs: number): number {
+  return Math.min(currentDelayMs * 2, maxDelayMs);
+}
+
 type LimitedResult<T> =
   | { kind: 'value'; value: T }
   | { kind: 'error'; error: unknown }
@@ -137,6 +141,12 @@ export function streamExec(
         });
       let from = 0;
       let lastCheck = Date.now();
+      // Do not sleep past credential expiry; if revalidation already succeeded after expiry,
+      // keep the full poll delay instead of spinning on a non-positive remaining budget.
+      const sleepDelay = (delayMs: number) => {
+        const remainingMs = auth.previewCredential.exp * 1000 - Date.now();
+        return remainingMs > 0 ? Math.min(delayMs, remainingMs) : delayMs;
+      };
       const authorized = async () => {
         if (cancelled) return false;
         if (Date.now() - lastCheck >= 5_000 || Date.now() >= auth.previewCredential.exp * 1000) {
@@ -184,8 +194,8 @@ export function streamExec(
             send({ type: 'exit', exitCode: null, error: 'stream_unavailable' });
             return false;
           }
-          await sleep(pollDelay);
-          pollDelay = Math.min(pollDelay * 2, CAPACITY_POLL_MAX_INTERVAL_MS);
+          await sleep(sleepDelay(pollDelay));
+          pollDelay = nextPollDelay(pollDelay, CAPACITY_POLL_MAX_INTERVAL_MS);
         }
         return false;
       };
@@ -289,8 +299,8 @@ export function streamExec(
             idleDelay = IDLE_POLL_MIN_INTERVAL_MS;
             continue;
           }
-          await sleep(idleDelay);
-          idleDelay = Math.min(idleDelay * 2, IDLE_POLL_MAX_INTERVAL_MS);
+          await sleep(sleepDelay(idleDelay));
+          idleDelay = nextPollDelay(idleDelay, IDLE_POLL_MAX_INTERVAL_MS);
         }
       } catch (error) {
         logControlDiagnostic(

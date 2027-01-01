@@ -599,6 +599,43 @@ it('backs off capacity polling up to the capped interval', async () => {
   }
 });
 
+it('stops idle polling at credential expiry instead of sleeping past it', async () => {
+  vi.useFakeTimers();
+  const readWorkspaceProcessOutput = vi.fn(async () => ({
+    ok: true as const,
+    chunks: [],
+    process: process('running'),
+  }));
+  const revalidate = vi.fn(async () => false);
+  try {
+    const response = streamExec(
+      { readWorkspaceProcessOutput },
+      credentials(Date.now() / 1000 + 1, revalidate),
+      pid
+    );
+    const reader = response.body?.getReader();
+    if (reader === undefined) throw new Error('expected a stream body');
+    try {
+      expect(await readStalledFrame(reader)).toEqual({ type: 'start', pid });
+      // Reads land at 0, 250, and 750ms; the next 1s backoff must shrink to the 250ms left
+      // before expiry instead of overshooting the credential deadline.
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(await readStalledFrame(reader)).toEqual({
+        type: 'exit',
+        exitCode: null,
+        error: 'unauthorized',
+      });
+      expect(readWorkspaceProcessOutput).toHaveBeenCalledTimes(3);
+      expect(revalidate).toHaveBeenCalledTimes(1);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      await reader.cancel();
+    }
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it('times out a stalled backend read as stream_unavailable without leaking timers or late rejections', async () => {
   vi.useFakeTimers();
   const pending = stalledRead();
@@ -717,6 +754,40 @@ it('clears timers and stays silent when cancelled during a stalled revalidation'
     pending.reject(new Error('late revalidation failure after cancel'))
   );
   expect(logControlDiagnostic).not.toHaveBeenCalled();
+});
+
+it('clears the capped idle poll timer immediately when cancelled', async () => {
+  vi.useFakeTimers();
+  const readWorkspaceProcessOutput = vi.fn(async () => ({
+    ok: true as const,
+    chunks: [],
+    process: process('running'),
+  }));
+  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+  try {
+    const response = streamExec(
+      { readWorkspaceProcessOutput },
+      credentials(Date.now() / 1000 + 120),
+      pid
+    );
+    reader = response.body?.getReader();
+    if (reader === undefined) throw new Error('expected a stream body');
+    expect(await readStalledFrame(reader)).toEqual({ type: 'start', pid });
+    await vi.advanceTimersByTimeAsync(1_750);
+    // Reads land at 0, 250, 750, and 1,750ms; the next idle delay is capped at 2s.
+    expect(readWorkspaceProcessOutput).toHaveBeenCalledTimes(4);
+    expect(vi.getTimerCount()).toBeGreaterThan(0);
+
+    await reader.cancel();
+    reader = undefined;
+    expect(vi.getTimerCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(readWorkspaceProcessOutput).toHaveBeenCalledTimes(4);
+    expect(logControlDiagnostic).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+    if (reader !== undefined) await reader.cancel().catch(() => undefined);
+  }
 });
 
 it('clears the idle poll timer and heartbeat immediately when cancelled', async () => {

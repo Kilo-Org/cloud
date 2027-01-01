@@ -2298,10 +2298,7 @@ test('web-test shard delegation fails closed when TimingSequencer.shard returns 
     assert.match(wrapperSource, /return shardTests\(tests, options\);/);
     writeFileSync(
       wrapperPath,
-      wrapperSource.replace(
-        'return shardTests(tests, options);',
-        'return tests.slice(0, 1);'
-      )
+      wrapperSource.replace('return shardTests(tests, options);', 'return tests.slice(0, 1);')
     );
     assert.equal(
       computeWebShardProfiles(dir, {

@@ -718,13 +718,20 @@ const waitForPageText = async (
       }
 
       const predicateExpression = pageTextPredicateExpression(needle);
-      const fallbackOutcome = await runPageEvaluationBounded(
-        deps.session,
-        predicateExpression,
-        remaining
-      );
+      const readFallbackOutcome = async (): Promise<PageTextWaitOutcome | undefined> => {
+        try {
+          return await runPageEvaluationBounded(deps.session, predicateExpression, remaining);
+        } catch (error) {
+          if (isNavigationEvaluateError(error)) {
+            return undefined;
+          }
 
-      if (fallbackOutcome.kind !== 'value') {
+          throw error;
+        }
+      };
+      const fallbackOutcome = await readFallbackOutcome();
+
+      if (fallbackOutcome === undefined || fallbackOutcome.kind !== 'value') {
         return false;
       }
 

@@ -2896,6 +2896,44 @@ describe('browser_wait_for', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it('retries fallback predicate polling after a navigation destroys the context', async () => {
+    vi.useFakeTimers();
+    let predicateEvaluations = 0;
+    const { session } = createSession({
+      runtimeResult: expression => {
+        if (expression.includes('const cancel = globalThis[')) {
+          return { result: { value: true } };
+        }
+
+        if (expression.includes('const cancelKey =')) {
+          return { result: { value: 'not-a-boolean' } };
+        }
+
+        predicateEvaluations += 1;
+
+        if (predicateEvaluations === 1) {
+          throw new Error('Execution context was destroyed.');
+        }
+
+        return { result: { value: true } };
+      },
+    });
+    const pending = runReadBrowserTool('browser_wait_for', { text: 'Ready' }, session, {
+      pollIntervalMs: 100,
+      waitTimeoutMs: 500,
+    });
+    await flushMicrotasks();
+    expect(predicateEvaluations).toBe(1);
+
+    await vi.advanceTimersByTimeAsync(100);
+    await flushMicrotasks();
+    const result = await pending;
+
+    expect(result.ok).toBe(true);
+    expect(predicateEvaluations).toBe(2);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it('removes the page cancel hook when wait setup throws', async () => {
     const cancelKeys = (): string[] =>
       Object.keys(globalThis).filter(key => key.startsWith('__kiloBrowserWaitCancel_'));

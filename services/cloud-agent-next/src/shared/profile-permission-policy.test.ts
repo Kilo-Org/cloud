@@ -71,6 +71,30 @@ describe('matchesKiloPermissionPattern', () => {
     expect(matchesKiloPermissionPattern('a.b', 'a.b')).toBe(true);
     expect(matchesKiloPermissionPattern('axb', 'a.b')).toBe(false);
   });
+
+  it('preserves wildcard, optional suffix, newline, and UTF-16 matching semantics', () => {
+    expect(matchesKiloPermissionPattern('git log', 'git log *')).toBe(true);
+    expect(matchesKiloPermissionPattern('git log ', 'git log *')).toBe(true);
+    expect(matchesKiloPermissionPattern('git log --oneline', 'git log *')).toBe(true);
+    expect(matchesKiloPermissionPattern('git logs', 'git log *')).toBe(false);
+    expect(matchesKiloPermissionPattern('a\nb', 'a*b')).toBe(true);
+    expect(matchesKiloPermissionPattern('😀', '?')).toBe(false);
+    expect(matchesKiloPermissionPattern('😀', '??')).toBe(true);
+    expect(matchesKiloPermissionPattern('😀', '😀')).toBe(true);
+    expect(matchesKiloPermissionPattern('', '')).toBe(true);
+    expect(matchesKiloPermissionPattern('', '*')).toBe(true);
+    expect(matchesKiloPermissionPattern('', '?')).toBe(false);
+    expect(matchesKiloPermissionPattern('a+b(c)[d]', 'a+b(c)[d]')).toBe(true);
+    expect(matchesKiloPermissionPattern('aab', 'a+b')).toBe(false);
+    expect(matchesKiloPermissionPattern('a+b', 'a+b')).toBe(true);
+    expect(matchesKiloPermissionPattern('dir/file', 'dir\\*')).toBe(true);
+  });
+
+  it('matches multiple wildcard runs within bounded work', () => {
+    const pattern = `${'*a'.repeat(40)}*b`;
+    expect(matchesKiloPermissionPattern('a'.repeat(200), pattern)).toBe(false);
+    expect(matchesKiloPermissionPattern(`${'a'.repeat(200)}b`, pattern)).toBe(true);
+  });
 });
 
 const reviewSession: PermissionMap = {
@@ -1483,6 +1507,33 @@ describe('glob coverage edge cases', () => {
         { bash: { 'a*c': 'allow' } }
       )
     ).toEqual({ bash: { 'a*c': 'allow', 'a?b*c': 'deny' } });
+  });
+
+  it('bounds overlap DFS work across pattern pairs in one policy context', () => {
+    const session: PermissionMap = {};
+    const agentRules: PermissionMap = {};
+    for (let index = 0; index < 8; index++) {
+      const wildcards = '?*'.repeat(60 + index);
+      const refusal = `${wildcards}ba`;
+      const allow = `${wildcards}ca`;
+      session[`tool${index}`] = { [refusal]: 'deny' };
+      agentRules[`tool${index}`] = { [allow]: 'ask' };
+    }
+    const popSpy = vi.spyOn(Array.prototype, 'pop');
+    let narrowed: PermissionMap | undefined;
+    let popCalls = 0;
+    try {
+      narrowed = narrowProfilePermission(session, agentRules) as PermissionMap | undefined;
+      popCalls = popSpy.mock.calls.length;
+    } finally {
+      popSpy.mockRestore();
+    }
+    expect(popCalls).toBeLessThan(50_010);
+    const narrowedMap = narrowed as PermissionMap | undefined;
+    for (let index = 0; index < 8; index++) {
+      const rules = (narrowedMap?.[`tool${index}`] as Record<string, string> | undefined) ?? {};
+      expect(rules[`${'?*'.repeat(60 + index)}ba`]).toBe('deny');
+    }
   });
 
   it('handles patterns longer than a 64-bit mask', () => {

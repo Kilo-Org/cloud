@@ -1,9 +1,11 @@
 import type { Deadline, RemoteMcpAbort } from './deadline.js';
 import type { RemoteMcpServer } from './server.js';
 import {
+  assertAllowedDestination,
   assertAllowedResolvedDestination,
   loopbackOriginOf,
   type DestinationPolicy,
+  type ResolvedDestination,
 } from './url.js';
 
 /**
@@ -43,6 +45,16 @@ type RemoteMcpHostResolver = (
   signal: RemoteMcpAbort
 ) => Promise<readonly string[]>;
 
+/** A validated hostname and the frozen addresses it resolved to. */
+type RemoteMcpPinnedDestination = ResolvedDestination;
+
+/** A runtime's `fetch` that connects only to the validated destination addresses. */
+type RemoteMcpPinnedFetch = (
+  url: string,
+  init: RemoteMcpRequest | undefined,
+  target: RemoteMcpPinnedDestination
+) => Promise<Response>;
+
 /**
  * The caller of that `fetch`.
  *
@@ -58,6 +70,12 @@ interface RemoteMcpFetchHost {
    * request is handed to `fetch`.
    */
   resolveHostAddresses?: RemoteMcpHostResolver;
+  /**
+   * Fetches using the validated resolved addresses rather than resolving the
+   * hostname again. Required whenever `resolveHostAddresses` can answer for a
+   * request hostname.
+   */
+  fetchPinned?: RemoteMcpPinnedFetch;
 }
 
 /** How long discovery may take when the caller names no deadline. */
@@ -79,15 +97,26 @@ const parseUrl = (value: string): URL | undefined => {
   }
 };
 
+interface DestinationPinning {
+  readonly canPin: boolean;
+}
+
+interface ValidatedDestination {
+  readonly url: URL;
+  readonly pinned: RemoteMcpPinnedDestination | undefined;
+}
+
 /**
  * Parses a destination URL, requires `http:` or `https:`, applies the
  * destination policy, and strips its fragment. Shared by outbound requests and
  * OAuth authorization redirects, which must follow the same policy.
+ *
+ * When `pinning.canPin` is false and a resolver is configured, a hostname that
+ * needs resolution is refused before the resolver runs: validating addresses
+ * that the outbound connection will not use would leave it free to resolve the
+ * hostname again.
  */
-const validatedDestinationUrl = async (
-  requested: string | URL,
-  policy: DestinationPolicy
-): Promise<URL> => {
+const parseRequestUrl = (requested: string | URL): URL => {
   const parsed = parseUrl(typeof requested === 'string' ? requested : requested.href);
   if (parsed === undefined) {
     throw new Error('remote MCP request URL is invalid');
@@ -95,9 +124,41 @@ const validatedDestinationUrl = async (
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
     throw new Error(`remote MCP request must use http or https (${parsed.protocol})`);
   }
-  await assertAllowedResolvedDestination(parsed, policy);
-  parsed.hash = '';
   return parsed;
+};
+
+const assertPinningAvailable = (
+  parsed: URL,
+  policy: DestinationPolicy,
+  pinning: DestinationPinning | undefined
+): void => {
+  if (pinning?.canPin !== false || policy.resolveHostAddresses === undefined) {
+    return;
+  }
+  const hostname = assertAllowedDestination(parsed, policy.loopbackOrigin);
+  if (hostname !== undefined) {
+    throw new Error(`remote MCP request host requires a pinned fetch (${hostname})`);
+  }
+};
+
+const validatedDestination = async (
+  requested: string | URL,
+  policy: DestinationPolicy,
+  pinning?: DestinationPinning
+): Promise<ValidatedDestination> => {
+  const parsed = parseRequestUrl(requested);
+  assertPinningAvailable(parsed, policy, pinning);
+  const pinned = await assertAllowedResolvedDestination(parsed, policy);
+  parsed.hash = '';
+  return { url: parsed, pinned };
+};
+
+const validatedDestinationUrl = async (
+  requested: string | URL,
+  policy: DestinationPolicy
+): Promise<URL> => {
+  const destination = await validatedDestination(requested, policy);
+  return destination.url;
 };
 
 /** A response URL without its fragment, or `undefined` when it cannot be parsed. */
@@ -164,7 +225,14 @@ const headersFor = (
   credential: Readonly<Record<string, string>>
 ): Readonly<Record<string, string>> => ({ ...server.headers, ...credential });
 
-export type { RemoteMcpFetch, RemoteMcpFetchHost, RemoteMcpHostResolver, RemoteMcpRequest };
+export type {
+  RemoteMcpFetch,
+  RemoteMcpFetchHost,
+  RemoteMcpHostResolver,
+  RemoteMcpPinnedDestination,
+  RemoteMcpPinnedFetch,
+  RemoteMcpRequest,
+};
 export {
   defaultCallTimeoutMs,
   defaultTimeoutMs,
@@ -172,5 +240,6 @@ export {
   discard,
   headersFor,
   redirected,
+  validatedDestination,
   validatedDestinationUrl,
 };

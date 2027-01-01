@@ -716,7 +716,10 @@ gets the same failures as a tagged `RemoteMcpError`, whose `kind` tells
 `unreachable`, `unauthorized`, `missing` and `protocol` apart. A runtime that
 resolves hostnames supplies `deps.resolveHostAddresses`; every address a
 hostname answers with is checked against the same destination policy before a
-request is sent, and a failed lookup or any non-public answer rejects it.
+request is sent, and a failed lookup or any non-public answer rejects it. Such a
+caller must also supply `deps.fetchPinned` so the request connects only to the
+validated addresses; without it, requests to hostnames that need resolution are
+refused before the lookup runs.
 
 A tool may carry an MCP Apps view: the server names a `ui://` resource in the
 tool's `_meta`, and the host renders it beside the conversation. Discovery

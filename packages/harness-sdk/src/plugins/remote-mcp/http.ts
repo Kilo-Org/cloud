@@ -3,9 +3,12 @@ import {
   destinationPolicyFor,
   discard,
   redirected,
+  validatedDestination,
   validatedDestinationUrl,
   type RemoteMcpFetch,
   type RemoteMcpFetchHost,
+  type RemoteMcpPinnedDestination,
+  type RemoteMcpPinnedFetch,
   type RemoteMcpRequest,
 } from './request.js';
 import type { DestinationPolicy } from './url.js';
@@ -129,13 +132,14 @@ interface RequestContext {
   readonly policy: DestinationPolicy;
   readonly release: () => void;
   readonly wrap: (response: Response) => Response;
+  readonly fetchPinned: RemoteMcpPinnedFetch | undefined;
 }
 
 const requestContextFor = (
   upstream: RemoteMcpAbort | undefined,
   deadline: Deadline,
   policy: DestinationPolicy
-): RequestContext => {
+): Omit<RequestContext, 'fetchPinned'> => {
   const child = childDeadline(upstream, deadline);
   const signal = child?.signal ?? deadline.signal;
   const release = (): void => {
@@ -154,21 +158,40 @@ interface RequestTarget {
   readonly init: RemoteMcpRequest | undefined;
 }
 
+type ValidatedDestination = Awaited<ReturnType<typeof validatedDestination>>;
+
+const sendRequest = async (input: {
+  readonly host: RemoteMcpFetchHost;
+  readonly asked: ValidatedDestination;
+  readonly init: RemoteMcpRequest;
+  readonly fetchPinned: RemoteMcpPinnedFetch | undefined;
+}): Promise<Response> => {
+  const { host, asked, init, fetchPinned } = input;
+  if (asked.pinned === undefined) {
+    return host.fetch(asked.url.href, init);
+  }
+  if (fetchPinned === undefined) {
+    throw new Error('remote MCP validated destination has no pinned fetch');
+  }
+  return fetchPinned(asked.url.href, init, asked.pinned);
+};
+
 const checkedFetch = async (
   host: RemoteMcpFetchHost,
   target: RequestTarget,
   context: RequestContext
 ): Promise<Response> => {
-  const { policy, signal } = context;
+  const { policy, signal, fetchPinned } = context;
   const { init, url } = target;
-  const asked = await validatedDestinationUrl(url, policy);
-  const response = await host.fetch(asked.href, {
+  const asked = await validatedDestination(url, policy, { canPin: fetchPinned !== undefined });
+  const requestInit: RemoteMcpRequest = {
     ...init,
     signal,
     redirect: 'manual',
     credentials: 'omit',
-  });
-  if (redirected(response, asked.href)) {
+  };
+  const response = await sendRequest({ host, asked, init: requestInit, fetchPinned });
+  if (redirected(response, asked.url.href)) {
     discard(response);
     throw new Error(`remote MCP request was redirected (${String(response.status)})`);
   }
@@ -195,8 +218,12 @@ const bounded = (
   serverUrl?: string
 ): RemoteMcpFetch => {
   const policy = destinationPolicyFor(host, deadline, serverUrl);
+  const fetchPinned = host.fetchPinned?.bind(host);
   return async (url, init) => {
-    const context = requestContextFor(init?.signal ?? undefined, deadline, policy);
+    const context = {
+      ...requestContextFor(init?.signal ?? undefined, deadline, policy),
+      fetchPinned,
+    };
     try {
       const response = await checkedFetch(host, { url, init }, context);
       return context.wrap(response);
@@ -207,7 +234,15 @@ const bounded = (
   };
 };
 
-export type { Deadline, RemoteMcpAbort, RemoteMcpFetch, RemoteMcpFetchHost, RemoteMcpRequest };
+export type {
+  Deadline,
+  RemoteMcpAbort,
+  RemoteMcpFetch,
+  RemoteMcpFetchHost,
+  RemoteMcpPinnedDestination,
+  RemoteMcpPinnedFetch,
+  RemoteMcpRequest,
+};
 export type { RemoteMcpHostResolver } from './request.js';
 export { defaultCallTimeoutMs, defaultTimeoutMs, headersFor } from './request.js';
 export {
@@ -216,5 +251,6 @@ export {
   discard,
   makeDeadline,
   redirected,
+  validatedDestination,
   validatedDestinationUrl,
 };

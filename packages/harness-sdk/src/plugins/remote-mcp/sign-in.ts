@@ -13,6 +13,8 @@ import {
   makeDeadline,
   type RemoteMcpAbort,
   type RemoteMcpHostResolver,
+  type RemoteMcpPinnedDestination,
+  type RemoteMcpPinnedFetch,
   type RemoteMcpRequest,
 } from './http.js';
 import type { RemoteMcpError, RemoteMcpServer } from './server.js';
@@ -30,6 +32,8 @@ interface RemoteMcpSignInDeps {
   fetch(url: string | URL, init?: RemoteMcpRequest): Promise<Response>;
   /** Resolves a hostname to every address it answers with, when available. */
   resolveHostAddresses?: RemoteMcpHostResolver;
+  /** Fetches using the validated resolved addresses rather than resolving again. */
+  fetchPinned?: RemoteMcpPinnedFetch;
   authProvider: RemoteMcpSignInProvider;
   signal?: RemoteMcpAbort;
   /** How long the whole sign-in may take. Five minutes by default. */
@@ -84,5 +88,10 @@ const remoteMcpSignIn = (
     })
   );
 
-export type { RemoteMcpSignInDeps, RemoteMcpSignInProvider };
+export type {
+  RemoteMcpPinnedDestination,
+  RemoteMcpPinnedFetch,
+  RemoteMcpSignInDeps,
+  RemoteMcpSignInProvider,
+};
 export { remoteMcpSignIn };

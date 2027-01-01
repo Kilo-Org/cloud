@@ -29,3 +29,11 @@ it('shares a connection between fresh objects that carry the same function', () 
   const fetch = (): Promise<Response> => Promise.resolve(new Response('{}'));
   expect(keyOf({ fetch })).toBe(keyOf({ fetch }));
 });
+
+it('keeps callers with different pinned fetchers on connections of their own', () => {
+  const fetch = (): Promise<Response> => Promise.resolve(new Response('{}'));
+  const first = (): Promise<Response> => Promise.resolve(new Response('{}'));
+  const second = (): Promise<Response> => Promise.resolve(new Response('{}'));
+  expect(keyOf({ fetch, fetchPinned: first })).not.toBe(keyOf({ fetch, fetchPinned: second }));
+  expect(keyOf({ fetch, fetchPinned: first })).toBe(keyOf({ fetch, fetchPinned: first }));
+});

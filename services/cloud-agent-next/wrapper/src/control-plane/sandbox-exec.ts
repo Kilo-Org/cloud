@@ -189,6 +189,8 @@ type ProcessState = {
   flushQueued: boolean;
   /** Lifecycle generation a covering completion scan must have started after. */
   teardownRequiredActivity: number;
+  /** The terminal exit frame has been sent and its result is final. */
+  terminalSent: boolean;
   forgotten: boolean;
   aborted: boolean;
 };
@@ -522,8 +524,9 @@ export class SandboxExec {
   private readonly processes = new Map<string, ProcessState>();
   private readonly options: SandboxExecOptions;
   private ringRoot: string | null = null;
+  private ringGeneration = 0;
   private totalRingBytes = 0;
-  private aggregateTrimTask: Promise<void> | null = null;
+  private aggregateTrimTask: Promise<boolean> | null = null;
   private fallbackSnapshot: FallbackScan | null = null;
   private fallbackScanTask: {
     tokens: ReadonlySet<string>;
@@ -567,7 +570,7 @@ export class SandboxExec {
    */
   replayTerminal(): Array<{ processId: string; exit: SandboxProcessExit }> {
     return [...this.processes.values()]
-      .filter(state => state.exited && state.exit !== null)
+      .filter(state => state.exited && state.terminalSent && state.exit !== null)
       .map(state => ({ processId: state.processId, exit: state.exit as SandboxProcessExit }));
   }
 
@@ -657,7 +660,10 @@ export class SandboxExec {
           : (this.options.defaultTimeoutMs ?? 0);
     // Open the ring before the child exists: a failed ring must not leave a
     // process with no record, timeout or cleanup.
-    const ringPath = path.join(this.root(), `${encodeURIComponent(frame.processId)}.ring`);
+    const ringPath = path.join(
+      this.root(),
+      `${encodeURIComponent(frame.processId)}-${++this.ringGeneration}.ring`
+    );
     try {
       const ringFd = fs.openSync(ringPath, 'w+', 0o600);
       fs.closeSync(ringFd);
@@ -711,6 +717,7 @@ export class SandboxExec {
       outputGaps: [],
       flushQueued: false,
       teardownRequiredActivity: this.fallbackActivity,
+      terminalSent: false,
       forgotten: false,
       aborted: false,
     };
@@ -1030,22 +1037,26 @@ export class SandboxExec {
       let task = this.aggregateTrimTask;
       if (task === null) {
         task = this.runAggregateTrim()
-          .catch(() => undefined)
+          .catch(() => false)
           .finally(() => {
             if (this.aggregateTrimTask === task) this.aggregateTrimTask = null;
           });
         this.aggregateTrimTask = task;
       }
-      await task;
+      // Stop when a trimming pass cannot reclaim anything (for example during
+      // abortAll when every peer is already forgotten), so ingest cannot spin
+      // forever and deadlock abortAll waiting on the pumps.
+      if (!(await task)) return;
     }
   }
 
-  private async runAggregateTrim(): Promise<void> {
+  private async runAggregateTrim(): Promise<boolean> {
     for (;;) {
       const cap = this.aggregateCap();
-      if (this.totalRingBytes <= cap) return;
+      if (this.totalRingBytes <= cap) return true;
       const limit = cap * 0.85;
       const excess = this.totalRingBytes - limit;
+      const before = this.totalRingBytes;
       const absorbing = this.findAbsorbingPeer(excess);
       if (absorbing !== null) {
         let trimmed = false;
@@ -1057,12 +1068,13 @@ export class SandboxExec {
             return;
           trimmed = await this.trimRing(absorbing, absorbing.ringBytes - currentExcess, true);
         });
-        if (trimmed) continue;
+        if (trimmed && this.totalRingBytes < before) continue;
       }
-      const before = this.totalRingBytes;
+      const peerBefore = this.totalRingBytes;
       await this.trimPeersToward(limit);
       if (this.totalRingBytes > cap) await this.dropWholePeers(cap);
-      if (this.totalRingBytes <= cap || this.totalRingBytes >= before) return;
+      if (this.totalRingBytes <= cap) return true;
+      if (this.totalRingBytes >= peerBefore) return false;
     }
   }
 
@@ -1725,6 +1737,10 @@ export class SandboxExec {
   private ensureTeardown(state: ProcessState): Promise<void> {
     if (state.teardownTask !== null) return state.teardownTask;
     if (state.teardownDone) return Promise.resolve();
+    // Completion scans must start after teardown begins, never join a scan
+    // that started while the root was still able to fork descendants.
+    this.invalidateFallbackSnapshot();
+    state.teardownRequiredActivity = this.fallbackActivity;
     const task = this.runTeardown(state)
       .catch(() => undefined)
       .finally(() => {
@@ -1843,6 +1859,7 @@ export class SandboxExec {
       const withheldBytes = this.unsentBytes(state);
       if (withheldBytes > 0) exit.withheldBytes = withheldBytes;
       this.options.sendExit(state.processId, exit);
+      state.terminalSent = true;
       await this.closeRing(state);
     });
     if (state.forgotten) return;
@@ -1856,7 +1873,7 @@ export class SandboxExec {
   }
 
   private dropOldestExits(): void {
-    const exited = [...this.processes.values()].filter(state => state.exited);
+    const exited = [...this.processes.values()].filter(state => state.exited && state.terminalSent);
     const excess =
       exited.length - (this.options.maxRetainedExits ?? SANDBOX_EXEC_MAX_RETAINED_EXITS);
     for (const state of exited.slice(0, Math.max(0, excess))) this.forget(state.processId);
@@ -1913,15 +1930,19 @@ export class SandboxExec {
   /** Drops one finished process and its ring file. */
   forget(processId: string): void {
     const state = this.processes.get(processId);
-    if (state === undefined || !state.exited || state.forgotten) return;
+    if (state === undefined || !state.exited || !state.terminalSent || state.forgotten) return;
     if (state.forgetTimer !== null) clearTimeout(state.forgetTimer);
     state.forgotten = true;
     this.processes.delete(processId);
-    this.totalRingBytes -= state.ringBytes;
     if (state.execLeaf !== null) closeExecCgroupLeaf(state.execLeaf);
     this.invalidateFallbackSnapshot();
     this.clearIdleFallbackSnapshot();
     void this.enqueueRing(state, async () => {
+      // Subtract after any trim already queued for this ring so the aggregate
+      // counter is never debited twice, then release the ring file.
+      this.totalRingBytes -= state.ringBytes;
+      state.ringBytes = 0;
+      state.ringIndex = [];
       await this.closeRing(state).catch(() => undefined);
       await fsp.unlink(state.ringPath).catch(() => undefined);
     }).catch(() => undefined);

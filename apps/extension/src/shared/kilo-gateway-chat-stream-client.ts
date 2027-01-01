@@ -1,4 +1,5 @@
 /* eslint-disable max-lines, max-classes-per-file */
+import { ORGANIZATION_ID_HEADER } from '@kilocode/uts-contracts';
 import type {
   KiloGatewayChatCompletion,
   KiloGatewayChatMessage,
@@ -133,7 +134,6 @@ interface StreamingDeltaHandlers {
 }
 
 const trimTrailingSlash = (value: string): string => value.replace(/\/+$/, '');
-const organizationHeaderName = 'x-kilocode-organizationid';
 // Map exposed catalog variants to the gateway reasoning effort. `xhigh` and `max` both run at xhigh effort; `max` additionally requests maximum verbosity (handled in toReasoningRequest).
 const variantToGatewayEffort = new Map<string, string>([
   ['high', 'high'],
@@ -763,7 +763,7 @@ export const fetchKiloGatewayChatCompletionStream = async ({
             'Content-Type': 'application/json',
             ...(organizationId === undefined || organizationId === ''
               ? {}
-              : { [organizationHeaderName]: organizationId }),
+              : { [ORGANIZATION_ID_HEADER]: organizationId }),
           },
           method: 'POST',
           signal: stallController.signal,

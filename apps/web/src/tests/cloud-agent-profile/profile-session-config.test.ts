@@ -15,6 +15,7 @@ import {
   agent_environment_profile_mcp_servers,
   agent_environment_profile_skills,
   agent_environment_profile_agents,
+  agent_environment_profile_kilo_commands,
   agent_environment_profile_instructions,
   cloud_agent_environments,
 } from '@kilocode/db/schema';
@@ -82,6 +83,21 @@ async function addCommands(profileId: string, commands: string[]): Promise<void>
       command,
     }))
   );
+}
+
+async function addKiloCommand(
+  profileId: string,
+  name: string,
+  template: string,
+  opts: { enabled?: boolean; sortOrder?: number } = {}
+): Promise<void> {
+  await db.insert(agent_environment_profile_kilo_commands).values({
+    profile_id: profileId,
+    name,
+    template,
+    enabled: opts.enabled ?? true,
+    sort_order: opts.sortOrder ?? 0,
+  });
 }
 
 async function bindRepo(
@@ -1148,8 +1164,7 @@ describe('mergeProfileConfiguration', () => {
   });
 
   describe('profile collection reads', () => {
-    const profileCollectionTables = [
-      'agent_environment_profiles',
+    const collectionTables = [
       'agent_environment_profile_vars',
       'agent_environment_profile_commands',
       'agent_environment_profile_mcp_servers',
@@ -1182,14 +1197,35 @@ describe('mergeProfileConfiguration', () => {
       const fromClause = `from "${tableName}"`;
       let matches = 0;
       for (const statement of statements) {
-        if (statement.includes(fromClause)) {
+        if (statement.toLowerCase().includes(fromClause)) {
           matches += 1;
         }
       }
       return matches;
     }
 
-    test('resolving the implicit default reads the profile and its collections once', async () => {
+    function countCollectionStatements(statements: string[]): number {
+      return statements.filter(statement => {
+        const lower = statement.toLowerCase();
+        return collectionTables.some(table => lower.includes(`from "${table}"`));
+      }).length;
+    }
+
+    test('resolving with no profile issues no collection statements', async () => {
+      const user = await insertTestUser();
+      const owner: ProfileOwner = { type: 'user', id: user.id };
+      const { countingDb, statements } = createQueryCountingDb();
+
+      const result = await mergeProfileConfiguration(countingDb, { owner });
+
+      expect(result.resolvedProfileId).toBeUndefined();
+      for (const name of collectionTables) {
+        expect(`${name}: ${countTableReads(statements, name)}`).toBe(`${name}: 0`);
+      }
+      expect(countCollectionStatements(statements)).toBe(0);
+    });
+
+    test('resolving the implicit default loads its collections in one statement', async () => {
       const user = await insertTestUser();
       const owner: ProfileOwner = { type: 'user', id: user.id };
       const profileId = await createProfile(owner, 'default-with-content', { isDefault: true });
@@ -1212,15 +1248,13 @@ describe('mergeProfileConfiguration', () => {
       expect(result.setupCommands).toEqual(['profile-setup-command']);
       expect(result.agents?.map(a => a.slug)).toEqual(['reviewer']);
 
-      // The default resolution reads each profile table exactly once: the
-      // session layer transaction holds the only collection reads.
-      for (const name of profileCollectionTables) {
+      for (const name of collectionTables) {
         expect(`${name}: ${countTableReads(statements, name)}`).toBe(`${name}: 1`);
       }
-      expect(statements.length).toBeGreaterThanOrEqual(profileCollectionTables.length);
+      expect(countCollectionStatements(statements)).toBe(1);
     });
 
-    test('an explicit profileId reads its collections once', async () => {
+    test('an explicit profileId loads its collections in one statement', async () => {
       const user = await insertTestUser();
       const owner: ProfileOwner = { type: 'user', id: user.id };
       const defaultId = await createProfile(owner, 'unused-default', { isDefault: true });
@@ -1234,9 +1268,82 @@ describe('mergeProfileConfiguration', () => {
 
       expect(result.skills?.map(s => s.name)).toEqual(['selected-skill']);
 
-      for (const name of profileCollectionTables) {
+      for (const name of collectionTables) {
         expect(`${name}: ${countTableReads(statements, name)}`).toBe(`${name}: 1`);
       }
+      expect(countCollectionStatements(statements)).toBe(1);
+    });
+
+    test('two distinct layers share one statement while preserving ordering and filtering', async () => {
+      const user = await insertTestUser();
+      const owner: ProfileOwner = { type: 'user', id: user.id };
+
+      const baseProfileId = await createProfile(owner, 'ordered-base');
+      await addVar(baseProfileId, 'SHARED', 'base-value');
+      await addVar(baseProfileId, 'BASE_ONLY', 'base-only-value');
+      await addCommands(baseProfileId, ['base-cmd-2', 'base-cmd-1']);
+      await addMcpLocal(baseProfileId, 'base-mcp', ['node', 'base.js'], {
+        environment: { PLAIN: 'value' },
+      });
+      await addMcpLocal(baseProfileId, 'disabled-mcp', ['node', 'off.js'], { enabled: false });
+      await addSkill(baseProfileId, 'zeta-skill', 'zeta body', { enabled: true });
+      await addSkill(baseProfileId, 'disabled-skill', 'disabled body', { enabled: false });
+      await addSkill(baseProfileId, 'alpha-skill', 'alpha body', { enabled: true });
+      await addAgent(baseProfileId, 'zeta-agent', 'Zeta Agent', 'zeta prompt');
+      await addAgent(baseProfileId, 'build', 'Reserved Agent', 'reserved prompt');
+      await addAgent(baseProfileId, 'alpha-agent', 'Alpha Agent', 'alpha prompt');
+      await addKiloCommand(baseProfileId, 'zeta-command', 'zeta template', { sortOrder: 2 });
+      await addKiloCommand(baseProfileId, 'disabled-command', 'disabled template', {
+        enabled: false,
+      });
+      await addKiloCommand(baseProfileId, 'alpha-command', 'alpha template', { sortOrder: 1 });
+      await addInstruction(baseProfileId, 'zeta-instruction', 'zeta content');
+      await addInstruction(baseProfileId, 'disabled-instruction', 'disabled content', {
+        enabled: false,
+      });
+      await addInstruction(baseProfileId, 'alpha-instruction', 'alpha content');
+      await bindRepo(owner, 'org/repo', 'github', baseProfileId);
+
+      // The top layer has only vars; its empty collections still produce a row
+      // and must not disturb the base layer's collections.
+      const topProfileId = await createProfile(owner, 'ordered-top');
+      await addVar(topProfileId, 'SHARED', 'top-value');
+      await addVar(topProfileId, 'TOP_ONLY', 'top-only-value');
+
+      const { countingDb, statements } = createQueryCountingDb();
+      const result = await mergeProfileConfiguration(countingDb, {
+        owner,
+        profileId: topProfileId,
+        repoFullName: 'org/repo',
+        platform: 'github',
+      });
+
+      expect(result.resolvedProfileId).toBe(topProfileId);
+      expect(result.envVars).toEqual({
+        SHARED: 'top-value',
+        BASE_ONLY: 'base-only-value',
+        TOP_ONLY: 'top-only-value',
+      });
+      expect(result.setupCommands).toEqual(['base-cmd-2', 'base-cmd-1']);
+      expect(result.mcpServers?.map(server => server.name)).toEqual(['base-mcp']);
+      expect(result.mcpServers?.[0]?.environment).toEqual({ PLAIN: 'value' });
+      expect(result.skills?.map(skill => skill.name)).toEqual(['alpha-skill', 'zeta-skill']);
+      expect(result.skills?.[0]).toMatchObject({ rawMarkdown: 'alpha body', files: {} });
+      expect(result.agents?.map(agent => agent.slug)).toEqual(['alpha-agent', 'zeta-agent']);
+      expect(result.skippedAgentSlugs).toEqual(['build']);
+      expect(result.kiloCommands?.map(command => command.name)).toEqual([
+        'alpha-command',
+        'zeta-command',
+      ]);
+      expect(result.instructions?.map(instruction => instruction.name)).toEqual([
+        'alpha-instruction',
+        'zeta-instruction',
+      ]);
+
+      for (const name of collectionTables) {
+        expect(`${name}: ${countTableReads(statements, name)}`).toBe(`${name}: 1`);
+      }
+      expect(countCollectionStatements(statements)).toBe(1);
     });
   });
 });

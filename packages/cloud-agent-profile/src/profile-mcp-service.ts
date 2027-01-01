@@ -491,18 +491,19 @@ function parseSecretValueRecord(
 }
 
 /**
- * Internal: load MCP servers (with encrypted envelopes intact) for session preparation.
- * No ownership check — the caller must have already verified.
+ * The stored fields of an MCP server row needed to materialize a session value.
+ * Kept structural so both the single-profile getter and the batched snapshot
+ * query feed the same conversion.
  */
-export async function getMcpServersForSession(
-  db: WorkerDb,
-  profileId: string
-): Promise<McpServerForSession[]> {
-  const servers = await db
-    .select()
-    .from(agent_environment_profile_mcp_servers)
-    .where(eq(agent_environment_profile_mcp_servers.profile_id, profileId));
+export type McpServerForSessionRow = Pick<
+  AgentEnvironmentProfileMcpServer,
+  'id' | 'name' | 'type' | 'enabled' | 'timeout' | 'config'
+>;
 
+export function materializeMcpServersForSession(
+  servers: readonly McpServerForSessionRow[],
+  profileId: string
+): McpServerForSession[] {
   return servers.map(server => {
     const config = server.config as StoredMcpConfig;
     const leafAad = (section: AgentProfileMcpSection) => (leaf: string) =>
@@ -528,4 +529,20 @@ export async function getMcpServersForSession(
       headers: parseSecretValueRecord(c.headers, leafAad('headers')),
     };
   });
+}
+
+/**
+ * Internal: load MCP servers (with encrypted envelopes intact) for session preparation.
+ * No ownership check — the caller must have already verified.
+ */
+export async function getMcpServersForSession(
+  db: WorkerDb,
+  profileId: string
+): Promise<McpServerForSession[]> {
+  const servers = await db
+    .select()
+    .from(agent_environment_profile_mcp_servers)
+    .where(eq(agent_environment_profile_mcp_servers.profile_id, profileId));
+
+  return materializeMcpServersForSession(servers, profileId);
 }

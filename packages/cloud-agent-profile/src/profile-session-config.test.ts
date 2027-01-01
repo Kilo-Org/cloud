@@ -10,23 +10,9 @@ import {
 const getBindingForRepo = vi.hoisted(() => vi.fn());
 const getDefaultProfileId = vi.hoisted(() => vi.fn());
 const getEffectiveDefaultProfileId = vi.hoisted(() => vi.fn());
-const getVarsForSession = vi.hoisted(() => vi.fn());
-const getCommandsForSession = vi.hoisted(() => vi.fn());
-const getMcpServersForSession = vi.hoisted(() => vi.fn());
-const getSkillsForSession = vi.hoisted(() => vi.fn());
-const getAgentsForSession = vi.hoisted(() => vi.fn());
-const getKiloCommandsForSession = vi.hoisted(() => vi.fn());
-const getInstructionsForSession = vi.hoisted(() => vi.fn());
 
 vi.mock('./repo-binding-service', () => ({ getBindingForRepo }));
 vi.mock('./profile-service', () => ({ getDefaultProfileId, getEffectiveDefaultProfileId }));
-vi.mock('./profile-vars-service', () => ({ getVarsForSession }));
-vi.mock('./profile-commands-service', () => ({ getCommandsForSession }));
-vi.mock('./profile-mcp-service', () => ({ getMcpServersForSession }));
-vi.mock('./profile-skills-service', () => ({ getSkillsForSession }));
-vi.mock('./profile-agents-service', () => ({ getAgentsForSession }));
-vi.mock('./profile-kilo-commands-service', () => ({ getKiloCommandsForSession }));
-vi.mock('./profile-instructions-service', () => ({ getInstructionsForSession }));
 
 const OWNER: ProfileOwner = { type: 'user', id: 'user-1' };
 const PROFILE_ID = '11111111-1111-4111-8111-111111111111';
@@ -44,17 +30,69 @@ function environmentVar(key: string, value: string) {
   };
 }
 
+let varsByProfile = new Map<string, unknown[]>();
+
+function sessionRow(profileId: string) {
+  return {
+    profileId,
+    vars: varsByProfile.get(profileId) ?? [],
+    commands: [],
+    mcpServers: [],
+    skills: [],
+    agents: [],
+    kiloCommands: [],
+    instructions: [],
+  };
+}
+
+function extractRequestedProfileIds(query: unknown): string[] {
+  const ids: string[] = [];
+  const visit = (node: unknown): void => {
+    if (Array.isArray(node)) {
+      for (const chunk of node) visit(chunk);
+      return;
+    }
+    if (isSqlChunk(node)) {
+      for (const chunk of node.queryChunks) visit(chunk);
+      return;
+    }
+    if (isStringChunk(node) || isColumnChunk(node)) return;
+    if (typeof node === 'object' && node !== null && 'value' in node) {
+      const value = (node as { value: unknown }).value;
+      if (Array.isArray(value) && value.every(item => typeof item === 'string')) {
+        ids.push(...(value as string[]));
+      }
+    }
+  };
+  visit(query);
+  return ids;
+}
+
+function createExecute() {
+  return vi.fn(async (query: unknown) => ({
+    rows: extractRequestedProfileIds(query).map(sessionRow),
+  }));
+}
+
+type FakeWorkerDb = WorkerDb & {
+  select: ReturnType<typeof vi.fn>;
+  transaction: ReturnType<typeof vi.fn>;
+  execute: ReturnType<typeof vi.fn>;
+};
+
 /**
  * The profile row lookups the merge makes with `select`. The fake answers one
- * profile id; the merge's own variable/command reads are mocked above.
+ * profile id; the collection snapshot query returns the per-profile rows
+ * seeded in `varsByProfile`.
  */
-function fakeDb() {
+function fakeDb(): FakeWorkerDb {
+  const execute = createExecute();
   const limit = vi.fn(async () => [{ id: PROFILE_ID }]);
   const where = vi.fn(() => ({ limit }));
   const from = vi.fn(() => ({ where }));
   const select = vi.fn(() => ({ from }));
-  const transaction = vi.fn(async (callback: (tx: unknown) => unknown) => callback({}));
-  return { select, transaction } as unknown as WorkerDb;
+  const transaction = vi.fn(async (callback: (tx: unknown) => unknown) => callback({ execute }));
+  return { select, transaction, execute } as unknown as FakeWorkerDb;
 }
 
 type SeededProfile = {
@@ -191,6 +229,7 @@ function matchesCondition(condition: unknown, row: SeededProfile): boolean {
  * predicate, so the number of queries and the matched owner are observable.
  */
 function ownershipFakeDb(profiles: SeededProfile[]) {
+  const execute = createExecute();
   const select = vi.fn(() => ({
     from: () => ({
       where: (condition: unknown) => ({
@@ -201,8 +240,8 @@ function ownershipFakeDb(profiles: SeededProfile[]) {
       }),
     }),
   }));
-  const transaction = vi.fn(async (callback: (tx: unknown) => unknown) => callback({}));
-  return { db: { select, transaction } as unknown as WorkerDb, select };
+  const transaction = vi.fn(async (callback: (tx: unknown) => unknown) => callback({ execute }));
+  return { db: { select, transaction, execute } as unknown as WorkerDb, select, execute };
 }
 
 beforeEach(() => {
@@ -210,29 +249,20 @@ beforeEach(() => {
   getBindingForRepo.mockResolvedValue(null);
   getDefaultProfileId.mockResolvedValue(null);
   getEffectiveDefaultProfileId.mockResolvedValue(null);
-  getVarsForSession.mockImplementation(async (_db: unknown, profileId: string) =>
-    profileId === PROFILE_ID
-      ? [environmentVar('EXPLICIT_VAR', 'explicit')]
-      : profileId === DEFAULT_PROFILE_ID
-        ? [environmentVar('DEFAULT_VAR', 'default')]
-        : profileId === BINDING_PROFILE_ID
-          ? [environmentVar('BINDING_VAR', 'binding')]
-          : []
-  );
-  getCommandsForSession.mockResolvedValue([]);
-  getMcpServersForSession.mockResolvedValue([]);
-  getSkillsForSession.mockResolvedValue([]);
-  getAgentsForSession.mockResolvedValue({ agents: [], skippedSlugs: [] });
-  getKiloCommandsForSession.mockResolvedValue([]);
-  getInstructionsForSession.mockResolvedValue([]);
+  varsByProfile = new Map<string, unknown[]>([
+    [PROFILE_ID, [environmentVar('EXPLICIT_VAR', 'explicit')]],
+    [DEFAULT_PROFILE_ID, [environmentVar('DEFAULT_VAR', 'default')]],
+    [BINDING_PROFILE_ID, [environmentVar('BINDING_VAR', 'binding')]],
+  ]);
 });
 
 describe('explicit-profile-only resolution', () => {
   it('resolves no profile when the caller names none, even with a binding and a default', async () => {
     getBindingForRepo.mockResolvedValue(BINDING_PROFILE_ID);
     getDefaultProfileId.mockResolvedValue(DEFAULT_PROFILE_ID);
+    const db = fakeDb();
 
-    const merged = await mergeExplicitProfileConfiguration(fakeDb(), {
+    const merged = await mergeExplicitProfileConfiguration(db, {
       owner: OWNER,
       repoFullName: 'o/r',
       platform: 'github',
@@ -249,14 +279,16 @@ describe('explicit-profile-only resolution', () => {
     expect(getBindingForRepo).not.toHaveBeenCalled();
     expect(getDefaultProfileId).not.toHaveBeenCalled();
     expect(getEffectiveDefaultProfileId).not.toHaveBeenCalled();
-    expect(getVarsForSession).not.toHaveBeenCalled();
+    expect(db.transaction).not.toHaveBeenCalled();
+    expect(db.execute).not.toHaveBeenCalled();
   });
 
   it('uses only the named profile and still skips the binding and the default', async () => {
     getBindingForRepo.mockResolvedValue(BINDING_PROFILE_ID);
     getDefaultProfileId.mockResolvedValue(DEFAULT_PROFILE_ID);
+    const db = fakeDb();
 
-    const merged = await mergeExplicitProfileConfiguration(fakeDb(), {
+    const merged = await mergeExplicitProfileConfiguration(db, {
       profileId: PROFILE_ID,
       owner: OWNER,
       repoFullName: 'o/r',
@@ -267,8 +299,9 @@ describe('explicit-profile-only resolution', () => {
     expect(merged.envVars).toEqual({ EXPLICIT_VAR: 'explicit' });
     expect(getBindingForRepo).not.toHaveBeenCalled();
     expect(getDefaultProfileId).not.toHaveBeenCalled();
-    expect(getVarsForSession).toHaveBeenCalledTimes(1);
-    expect(getVarsForSession).toHaveBeenCalledWith(expect.anything(), PROFILE_ID);
+    expect(db.transaction).toHaveBeenCalledTimes(1);
+    expect(db.execute).toHaveBeenCalledTimes(1);
+    expect(extractRequestedProfileIds(db.execute.mock.calls[0]?.[0])).toEqual([PROFILE_ID]);
   });
 
   it('keeps the environment layer under the explicit profile', async () => {
@@ -313,7 +346,7 @@ describe('encrypted profile values', () => {
   };
 
   it('binds each KMS secret to its profile row AAD and keeps legacy RSA secrets unchanged', async () => {
-    getVarsForSession.mockResolvedValue([
+    varsByProfile.set(PROFILE_ID, [
       { ...environmentVar('KMS_SECRET', JSON.stringify(kmsEnvelope)), isSecret: true },
       { ...environmentVar('RSA_SECRET', JSON.stringify(rsaEnvelope)), isSecret: true },
       {
@@ -343,7 +376,7 @@ describe('encrypted profile values', () => {
   });
 
   it('refuses a tampered KMS secret instead of reading it as legacy RSA', async () => {
-    getVarsForSession.mockResolvedValue([
+    varsByProfile.set(PROFILE_ID, [
       {
         ...environmentVar('KMS_SECRET', JSON.stringify({ ...kmsEnvelope, iv: 'AAAA' })),
         isSecret: true,
@@ -360,7 +393,7 @@ describe('profile access verification', () => {
   it('selects a personal profile in organization context with one ownership query', async () => {
     const personalProfileId = '44444444-4444-4444-8444-444444444444';
     const orgOwner: ProfileOwner = { type: 'organization', id: 'org-1' };
-    const { db, select } = ownershipFakeDb([
+    const { db, select, execute } = ownershipFakeDb([
       {
         id: personalProfileId,
         owned_by_user_id: 'user-1',
@@ -375,8 +408,9 @@ describe('profile access verification', () => {
     });
 
     expect(merged.resolvedProfileId).toBe(personalProfileId);
-    expect(getVarsForSession).toHaveBeenCalledWith(expect.anything(), personalProfileId);
     expect(select).toHaveBeenCalledTimes(1);
+    expect(execute).toHaveBeenCalledTimes(1);
+    expect(extractRequestedProfileIds(execute.mock.calls[0]?.[0])).toEqual([personalProfileId]);
   });
 
   it('rejects a profile owned by a different user in organization context', async () => {

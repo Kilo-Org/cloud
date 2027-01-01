@@ -825,33 +825,45 @@ describe('Profile config import', () => {
       const lockClient = await pool.connect();
       try {
         await lockClient.query('BEGIN');
-        // ACCESS EXCLUSIVE blocks plain SELECTs on this table. Resolution
-        // reads mcp servers third, after vars and setup commands, so its
-        // repeatable-read snapshot is established before the import commits.
+        // ACCESS EXCLUSIVE blocks plain SELECTs on this table. The resolution
+        // statement reads every collection table, so it waits here until the
+        // lock is released; its snapshot may be taken before or after that
+        // wait, and either way it must see one complete bundle.
         await lockClient.query(
           'LOCK TABLE agent_environment_profile_mcp_servers IN ACCESS EXCLUSIVE MODE'
         );
 
         const resolution = mergeProfileConfiguration(db, { profileId, owner: ownerRef });
 
-        // Observing resolution blocked on the MCP table proves its earlier
-        // reads already ran, so its repeatable-read snapshot predates the apply
-        // that commits below and it must return the complete old bundle.
         await waitForBlockedLockWaiters(lockClient, 1);
 
-        // Apply commits while resolution is blocked mid-read. It touches no
+        // Apply commits while resolution is blocked on the lock. It touches no
         // MCP table, so it does not wait on the lock we hold.
         await applyImport(db, profileId, makeSnapshot('B'), ownerRef);
 
         await lockClient.query('COMMIT');
 
         const result = await resolution;
-        expect(result.agents?.map(agent => agent.slug).sort()).toEqual(['agent-a-1', 'agent-a-2']);
-        expect(result.kiloCommands?.map(command => command.name)).toEqual(['command-a']);
-        expect(result.skills?.map(skill => skill.name)).toEqual(['skill-a']);
-        expect(result.instructions?.map(instruction => instruction.name)).toEqual([
-          'instruction-a',
-        ]);
+        const actual = {
+          agents: (result.agents?.map(agent => agent.slug) ?? []).sort(),
+          kiloCommands: (result.kiloCommands?.map(command => command.name) ?? []).sort(),
+          skills: (result.skills?.map(skill => skill.name) ?? []).sort(),
+          instructions: (result.instructions?.map(instruction => instruction.name) ?? []).sort(),
+        };
+        const beforeImport = {
+          agents: ['agent-a-1', 'agent-a-2'],
+          kiloCommands: ['command-a'],
+          skills: ['skill-a'],
+          instructions: ['instruction-a'],
+        };
+        // Upsert retains the pre-import rows alongside the imported B rows.
+        const afterImport = {
+          agents: ['agent-a-1', 'agent-a-2', 'agent-b-1', 'agent-b-2'],
+          kiloCommands: ['command-a', 'command-b'],
+          skills: ['skill-a', 'skill-b'],
+          instructions: ['instruction-a', 'instruction-b'],
+        };
+        expect([beforeImport, afterImport]).toContainEqual(actual);
       } finally {
         await rollbackQuietly(lockClient);
         lockClient.release();

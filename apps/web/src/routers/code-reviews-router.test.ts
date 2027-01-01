@@ -4341,6 +4341,14 @@ describe('review agent config repository model overrides', () => {
       );
   });
 
+  afterAll(async () => {
+    await db
+      .delete(organization_memberships)
+      .where(eq(organization_memberships.organization_id, organization.id));
+    await db.delete(organizations).where(eq(organizations.id, organization.id));
+    await db.delete(kilocode_users).where(eq(kilocode_users.id, testUser.id));
+  });
+
   it('round-trips personal overrides independent of the selected repositories', async () => {
     const caller = await createCallerForUser(testUser.id);
 
@@ -6357,6 +6365,7 @@ describe('personalReviewAgent: GitLab cached repository scope validation', () =>
     await db
       .delete(platform_integrations)
       .where(eq(platform_integrations.owned_by_user_id, userId));
+    await db.delete(kilocode_users).where(eq(kilocode_users.id, userId));
   });
 
   const basePersonalGitLabSave = {

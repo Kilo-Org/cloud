@@ -6301,7 +6301,7 @@ test('one direct database gate: production holds the credential only', () => {
   assert.deepEqual(productionDbJobs, ['db-gate'], 'production must gate the database with one job');
   const productionGate = production.jobs['db-gate'];
   assert.equal(productionGate.environment, 'production');
-  assert.equal(productionGate['timeout-minutes'], 45);
+  assert.equal(productionGate['timeout-minutes'], 30);
   assert.deepEqual(productionGate.permissions, {
     actions: 'read',
     contents: 'read',
@@ -12021,6 +12021,29 @@ printf '%s' 'fixture: true' > "$2/policy.yaml"
     }
   } finally {
     rmSync(fixture, { recursive: true, force: true });
+  }
+});
+
+test('database migration lease policies cover their gate job timeouts', () => {
+  const compiledPolicies = JSON.parse(
+    readFileSync(
+      new URL('../services/sts/src/policy/compiled.generated.json', import.meta.url),
+      'utf8'
+    )
+  );
+  for (const [policyFile, workflowName, jobId] of [
+    ['ci-db-migrate-app.yaml', 'deploy-production', 'db-gate'],
+    ['ci-uts-migrate.yaml', 'uts-production-migrations', 'migrate'],
+    ['ci-prod-operator-read.yaml', 'prod-operator-script', 'run-read-only'],
+    ['ci-prod-operator-write.yaml', 'prod-operator-script', 'run-write'],
+  ]) {
+    const [grant] = compiledPolicies[policyFile].dynamic;
+    assert.equal(grant.grant, 'db-migration-lease', `${policyFile}: migration lease grant`);
+    const job = workflow(workflowName).jobs[jobId];
+    assert.ok(
+      Number.isInteger(job['timeout-minutes']) && grant.ttlSeconds / 60 >= job['timeout-minutes'],
+      `${policyFile}: ${workflowName}/${jobId} lease lifetime covers its job timeout`
+    );
   }
 });
 

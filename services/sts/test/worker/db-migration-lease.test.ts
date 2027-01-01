@@ -381,7 +381,13 @@ describe('db-migration-lease policy validation', () => {
     const prodApp = policyIndex.get('production', 'ci-db-migrate-app');
     const prodUts = policyIndex.get('production', 'ci-uts-migrate');
     expect(prodApp?.dynamic).toEqual([
-      { grant: 'db-migration-lease', target: 'app', ttlSeconds: 900, maxPerRun: 2, maxPerHour: 60 },
+      {
+        grant: 'db-migration-lease',
+        target: 'app',
+        ttlSeconds: 1800,
+        maxPerRun: 2,
+        maxPerHour: 60,
+      },
     ]);
     expect(prodUts?.dynamic).toEqual([
       { grant: 'db-migration-lease', target: 'uts', ttlSeconds: 900, maxPerRun: 2, maxPerHour: 60 },

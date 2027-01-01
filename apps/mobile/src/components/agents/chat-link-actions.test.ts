@@ -14,8 +14,11 @@ import {
   performChatLinkActionAfterSheet,
 } from './chat-link-actions';
 
+const mockAnnounceForAccessibility = vi.hoisted(() => vi.fn());
+
 vi.mock('expo-clipboard', () => ({ setStringAsync: vi.fn() }));
 vi.mock('react-native', () => ({
+  AccessibilityInfo: { announceForAccessibility: mockAnnounceForAccessibility },
   Share: { share: vi.fn(), dismissedAction: 'dismissedAction', sharedAction: 'sharedAction' },
 }));
 vi.mock('sonner-native', () => ({
@@ -106,6 +109,7 @@ describe('chat link actions', () => {
       throw new Error('Expected a toast duration');
     }
     expect(options.duration).toBeGreaterThan(6000);
+    expect(mockAnnounceForAccessibility).toHaveBeenCalledWith('Link copied');
   });
 
   it('retries only copying after a clipboard failure', async () => {
@@ -118,6 +122,7 @@ describe('chat link actions', () => {
     expect(toast.error).toHaveBeenCalledWith('Could not copy link', {
       action: { label: 'Try again', onClick: expect.any(Function) },
     });
+    expect(mockAnnounceForAccessibility).toHaveBeenCalledWith('Could not copy link');
     const options = vi.mocked(toast.error).mock.calls[0]?.[1];
     if (!options?.action || typeof options.action !== 'object' || !('onClick' in options.action)) {
       throw new Error('Expected retry action');
@@ -149,6 +154,7 @@ describe('chat link actions', () => {
 
     expect(mockedShare).toHaveBeenCalledWith({ message: 'https://kilo.ai/docs' });
     expect(toast.error).not.toHaveBeenCalled();
+    expect(mockAnnounceForAccessibility).not.toHaveBeenCalled();
   });
 
   it('retries only sharing after a share failure', async () => {
@@ -161,6 +167,7 @@ describe('chat link actions', () => {
     expect(toast.error).toHaveBeenCalledWith('Could not share link', {
       action: { label: 'Try again', onClick: expect.any(Function) },
     });
+    expect(mockAnnounceForAccessibility).toHaveBeenCalledWith('Could not share link');
     const options = vi.mocked(toast.error).mock.calls[0]?.[1];
     if (!options?.action || typeof options.action !== 'object' || !('onClick' in options.action)) {
       throw new Error('Expected retry action');

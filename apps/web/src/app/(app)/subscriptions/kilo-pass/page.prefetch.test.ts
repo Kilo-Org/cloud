@@ -214,6 +214,18 @@ describe('KiloPassSubscriptionPage prefetch', () => {
     }
   );
 
+  it('disables query GC timers on the per-request client', async () => {
+    const setTimeoutSpy = jest.spyOn(globalThis, 'setTimeout');
+    try {
+      const Page = await loadPage();
+      await Page();
+
+      expect(setTimeoutSpy.mock.calls.some(([, delay]) => delay === 300000)).toBe(false);
+    } finally {
+      setTimeoutSpy.mockRestore();
+    }
+  });
+
   it('propagates the unauthenticated redirect before prefetching', async () => {
     const redirectSentinel = new Error('NEXT_REDIRECT');
     mockGetServerComponentUserOrRedirect.mockRejectedValue(redirectSentinel);

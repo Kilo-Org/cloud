@@ -199,31 +199,46 @@ const PROFILE_CAPS: Record<ImportCategory, number> = {
 /** Queries run in sequence: one transaction owns one connection. */
 async function readStoredIdentities(
   tx: ImportTransaction,
-  profileId: string
+  profileId: string,
+  categories: readonly ImportCategory[]
 ): Promise<Record<ImportCategory, string[]>> {
-  const agents = await tx
-    .select({ id: agent_environment_profile_agents.slug })
-    .from(agent_environment_profile_agents)
-    .where(eq(agent_environment_profile_agents.profile_id, profileId));
-  const commands = await tx
-    .select({ id: agent_environment_profile_kilo_commands.name })
-    .from(agent_environment_profile_kilo_commands)
-    .where(eq(agent_environment_profile_kilo_commands.profile_id, profileId));
-  const skills = await tx
-    .select({ id: agent_environment_profile_skills.name })
-    .from(agent_environment_profile_skills)
-    .where(eq(agent_environment_profile_skills.profile_id, profileId));
-  const instructions = await tx
-    .select({ id: agent_environment_profile_instructions.name })
-    .from(agent_environment_profile_instructions)
-    .where(eq(agent_environment_profile_instructions.profile_id, profileId));
-  const ids = (rows: Array<{ id: string }>) => rows.map(row => row.id);
-  return {
-    agents: ids(agents),
-    commands: ids(commands),
-    skills: ids(skills),
-    instructions: ids(instructions),
+  const stored: Record<ImportCategory, string[]> = {
+    agents: [],
+    commands: [],
+    skills: [],
+    instructions: [],
   };
+  for (const category of categories) {
+    let rows: Array<{ id: string }> = [];
+    switch (category) {
+      case 'agents':
+        rows = await tx
+          .select({ id: agent_environment_profile_agents.slug })
+          .from(agent_environment_profile_agents)
+          .where(eq(agent_environment_profile_agents.profile_id, profileId));
+        break;
+      case 'commands':
+        rows = await tx
+          .select({ id: agent_environment_profile_kilo_commands.name })
+          .from(agent_environment_profile_kilo_commands)
+          .where(eq(agent_environment_profile_kilo_commands.profile_id, profileId));
+        break;
+      case 'skills':
+        rows = await tx
+          .select({ id: agent_environment_profile_skills.name })
+          .from(agent_environment_profile_skills)
+          .where(eq(agent_environment_profile_skills.profile_id, profileId));
+        break;
+      case 'instructions':
+        rows = await tx
+          .select({ id: agent_environment_profile_instructions.name })
+          .from(agent_environment_profile_instructions)
+          .where(eq(agent_environment_profile_instructions.profile_id, profileId));
+        break;
+    }
+    stored[category] = rows.map(row => row.id);
+  }
+  return stored;
 }
 
 /** Caps apply to the profile after import: stored rows plus the new identities. */
@@ -232,8 +247,12 @@ async function assertWithinCaps(
   profileId: string,
   parsed: ParsedLocalConfig
 ): Promise<void> {
-  const stored = await readStoredIdentities(tx, profileId);
-  for (const category of Object.keys(PROFILE_CAPS) as ImportCategory[]) {
+  const categories = (Object.keys(PROFILE_CAPS) as ImportCategory[]).filter(
+    category => parsed[category].length > 0
+  );
+  if (categories.length === 0) return;
+  const stored = await readStoredIdentities(tx, profileId, categories);
+  for (const category of categories) {
     const total = new Set([...stored[category], ...parsed[category].map(importItemId)]).size;
     const limit = PROFILE_CAPS[category];
     if (total > limit) {

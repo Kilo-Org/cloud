@@ -1563,7 +1563,10 @@ async function runGitApply(
   return runGitApplyStreaming(workspacePath, [patch], extraArgs, gitContext, signal);
 }
 
-type PatchPathCheck = { ok: true } | { ok: false; reason: 'outside_workspace' | 'unparseable' };
+type PatchPathCheck =
+  | { ok: true }
+  | { ok: false; reason: 'outside_workspace' }
+  | { ok: false; reason: 'unparseable'; exitCode: number; stderr: string };
 
 type PatchVerificationEntry = { patch: string; relativeFile: string };
 
@@ -1753,7 +1756,7 @@ async function verifyPatchesTouchOnlyPaths(
   }
   const exitCode = await proc.exited;
   const stdout = await stdoutPromise;
-  await stderrPromise;
+  const stderr = await stderrPromise;
   signal?.throwIfAborted();
   if (stdout === null) return { ok: false, reason: 'outside_workspace' };
   if (writeError !== undefined) return { ok: false, reason: 'outside_workspace' };
@@ -1770,7 +1773,7 @@ async function verifyPatchesTouchOnlyPaths(
     return { ok: false, reason: 'outside_workspace' };
   }
   if (exitCode !== 0 || records.length === 0) {
-    return { ok: false, reason: 'unparseable' };
+    return { ok: false, reason: 'unparseable', exitCode, stderr };
   }
   if (records.length !== entries.length) return { ok: false, reason: 'outside_workspace' };
   for (let index = 0; index < records.length; index++) {
@@ -2026,29 +2029,6 @@ function logPatchFailureMetadata(relativeFile: string, rawPatch: string, patch: 
   }
 }
 
-async function logGitPatchDiagnostics(
-  workspacePath: string,
-  patch: string,
-  file: string,
-  gitContext: RestoreGitContext,
-  signal?: AbortSignal
-): Promise<void> {
-  const checks: Array<{ mode: string; args: string[] }> = [
-    { mode: 'stat', args: ['--stat'] },
-    { mode: 'recount-stat', args: ['--recount', '--stat'] },
-    { mode: 'check', args: ['--check'] },
-    { mode: 'recount-check', args: ['--recount', '--check'] },
-  ];
-
-  for (const check of checks) {
-    const result = await runGitApply(workspacePath, patch, check.args, gitContext, signal);
-    const stderr = result.stderr.replace(/\s+/g, ' ').slice(0, 512);
-    log(
-      `git patch diagnostic file=${file} mode=${check.mode} exitCode=${result.exitCode}${stderr ? ` stderr=${stderr}` : ''}`
-    );
-  }
-}
-
 async function applyPatchBatch(
   workspacePath: string,
   diffs: SnapshotDiff[],
@@ -2264,7 +2244,10 @@ async function applyPatch(
     }
     log(`git apply could not parse patch file=${diff.file}`);
     logPatchFailureMetadata(normalized.relativeFile, diff.patch ?? '', normalized.patch);
-    await logGitPatchDiagnostics(workspacePath, normalized.patch, diff.file, gitContext, signal);
+    const diagnosticStderr = check.stderr.replace(/\s+/g, ' ').slice(0, 512);
+    log(
+      `git patch diagnostic file=${diff.file} exitCode=${check.exitCode}${diagnosticStderr ? ` stderr=${diagnosticStderr}` : ''}`
+    );
     signal?.throwIfAborted();
     return applyFallbackAfterPatchFailure(workspacePath, diff, gitContext.workload);
   }
@@ -2324,7 +2307,6 @@ async function applyPatch(
   }
 
   logPatchFailureMetadata(normalized.relativeFile, diff.patch ?? '', patch);
-  await logGitPatchDiagnostics(workspacePath, patch, diff.file, gitContext, signal);
 
   const plain = await runGitApply(workspacePath, patch, [], gitContext, signal);
   signal?.throwIfAborted();

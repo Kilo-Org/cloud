@@ -4438,7 +4438,14 @@ exec ${JSON.stringify(realGit ?? 'git')} "$@"
         sessionDiff: [
           {
             file: 'src/index.ts',
-            patch: 'not a git patch with private source content',
+            patch: [
+              'diff --git a/src/index.ts b/src/index.ts',
+              '--- a/src/index.ts',
+              '+++ b/src/index.ts',
+              '@@ -1,2 +1,2 @@',
+              '-private source content',
+              '',
+            ].join('\n'),
             status: 'modified',
           },
         ],
@@ -4453,19 +4460,67 @@ exec ${JSON.stringify(realGit ?? 'git')} "$@"
         logs.some(
           message =>
             message.includes('patch metadata file=src/index.ts phase=raw') &&
-            message.includes('finalNewline=false') &&
+            message.includes('finalNewline=true') &&
             message.includes('eofMarkers=0') &&
-            message.includes('hunkHeaders=0')
+            message.includes('hunkHeaders=1')
         )
       ).toBe(true);
+      const diagnosticLogs = logs.filter(message =>
+        message.includes('git patch diagnostic file=src/index.ts')
+      );
+      expect(diagnosticLogs).toHaveLength(1);
+      expect(diagnosticLogs[0]).toContain('exitCode=128');
+      expect(diagnosticLogs[0]).toContain('stderr=error: corrupt patch');
       for (const mode of ['stat', 'recount-stat', 'check', 'recount-check']) {
-        expect(
-          logs.some(message =>
-            message.includes(`git patch diagnostic file=src/index.ts mode=${mode}`)
-          )
-        ).toBe(true);
+        expect(logs.some(message => message.includes(`mode=${mode}`))).toBe(false);
       }
       expect(logs.every(message => !message.includes('private source content'))).toBe(true);
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  it('runs only the parse-verification git apply for unparseable patches', async () => {
+    const realGit = Bun.which('git');
+    expect(realGit).toBeTruthy();
+    Bun.spawnSync(['git', 'init'], { cwd: workspace, stdout: 'pipe', stderr: 'pipe' });
+    fs.mkdirSync(path.join(workspace, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(workspace, 'src/index.ts'), 'original\n');
+    const gitLog = path.join(tmpDir, 'git-calls.log');
+    writeLoggingWrapper(binDir, 'git', realGit ?? 'git', gitLog);
+    const errorSpy = spyOn(console, 'error').mockImplementation(() => undefined);
+    mockFetchOk(
+      JSON.stringify({
+        info: snapshotInfo(),
+        sessionDiff: [
+          {
+            file: 'src/index.ts',
+            patch: 'not a git patch',
+            after: 'recovered\n',
+            status: 'modified',
+          },
+        ],
+      })
+    );
+
+    try {
+      const result = await restoreSession(SESSION_ID, workspace);
+
+      expect(result).toEqual({
+        ok: true,
+        downloaded: true,
+        imported: true,
+        diffs: { applied: 1, skipped: 0, total: 1 },
+      });
+      expect(fs.readFileSync(path.join(workspace, 'src/index.ts'), 'utf8')).toBe('recovered\n');
+      const calls = fs.readFileSync(gitLog, 'utf8').trim().split('\n');
+      const applyCalls = calls.filter(line => line.split(' ').includes('apply'));
+      expect(applyCalls).toHaveLength(1);
+      expect(applyCalls[0]).toContain('--numstat');
+      const logs = errorSpy.mock.calls.map(args => String(args[0]));
+      expect(
+        logs.filter(message => message.includes('git patch diagnostic file=src/index.ts'))
+      ).toHaveLength(1);
     } finally {
       errorSpy.mockRestore();
     }
@@ -5465,6 +5520,11 @@ exec ${JSON.stringify(realGit ?? 'git')} "$@"
     expect(applyCalls[0]).toContain(' apply --whitespace=nowarn');
     expect(applyCalls.slice(1).some(line => line.includes('--3way'))).toBe(true);
     expect(calls.filter(line => line.split(' ').includes('--numstat'))).toHaveLength(1);
+    const diagnosticApplyCalls = calls.filter(line => {
+      const args = line.split(' ');
+      return args.includes('apply') && (args.includes('--stat') || args.includes('--check'));
+    });
+    expect(diagnosticApplyCalls).toHaveLength(0);
   });
 });
 

@@ -2651,7 +2651,7 @@ export async function createAutoTopUpSetupCheckoutSession(
 export async function getStripeTopUpCheckoutUrl(
   kiloUserId: User['id'],
   stripeCustomerId: User['stripe_customer_id'],
-  amount: number,
+  amount: number | undefined,
   origin: string = 'web',
   organizationId?: string | null,
   /** Optional internal path to redirect to when the user cancels checkout. */

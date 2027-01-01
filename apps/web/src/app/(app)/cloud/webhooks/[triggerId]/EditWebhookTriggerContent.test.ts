@@ -256,7 +256,7 @@ describe('EditWebhookTriggerContent save and invoke', () => {
     invokeTrigger.mockReset();
   });
 
-  async function render() {
+  async function renderForm() {
     const dom = installDom();
     container = dom.container;
     cleanup = dom.cleanup;
@@ -270,8 +270,14 @@ describe('EditWebhookTriggerContent save and invoke', () => {
       );
       await Promise.resolve();
     });
-    if (!formProps?.onSaveAndInvoke) throw new Error('save and invoke callback missing');
-    return formProps.onSaveAndInvoke;
+    if (!formProps) throw new Error('form props missing');
+    return formProps;
+  }
+
+  async function render() {
+    const props = await renderForm();
+    if (!props.onSaveAndInvoke) throw new Error('save and invoke callback missing');
+    return props.onSaveAndInvoke;
   }
 
   it('pauses an existing-chat trigger without submitting the form configuration', async () => {
@@ -391,6 +397,194 @@ describe('EditWebhookTriggerContent save and invoke', () => {
       expect.objectContaining({ environmentId: savedEnvironmentId })
     );
     expect(invokeTrigger).toHaveBeenCalledWith('daily-report');
+  });
+
+  it('omits webhookAuth when an unauthenticated trigger keeps authentication disabled', async () => {
+    updateMutation.mockResolvedValue(undefined);
+    triggerQuery = {
+      data: {
+        ...defaultTriggerData(),
+        activationMode: 'webhook',
+        webhookAuthConfigured: false,
+      },
+    };
+    const onSubmit = (await renderForm()).onSubmit;
+    if (!onSubmit) throw new Error('submit callback missing');
+
+    await act(async () => {
+      await onSubmit({
+        ...data,
+        activationMode: 'webhook',
+        webhookAuth: { enabled: false },
+      });
+    });
+
+    const [input] = updateMutation.mock.calls.at(-1) ?? [];
+    expect(Object.hasOwn(input as object, 'webhookAuth')).toBe(false);
+  });
+
+  it('omits webhookAuth when the form does not provide it', async () => {
+    updateMutation.mockResolvedValue(undefined);
+    triggerQuery = {
+      data: {
+        ...defaultTriggerData(),
+        activationMode: 'webhook',
+        webhookAuthConfigured: false,
+      },
+    };
+    const onSubmit = (await renderForm()).onSubmit;
+    if (!onSubmit) throw new Error('submit callback missing');
+
+    await act(async () => {
+      await onSubmit({
+        ...data,
+        activationMode: 'webhook',
+        webhookAuth: undefined,
+      });
+    });
+
+    const [input] = updateMutation.mock.calls.at(-1) ?? [];
+    expect(Object.hasOwn(input as object, 'webhookAuth')).toBe(false);
+  });
+
+  it('omits webhookAuth for scheduled trigger edits', async () => {
+    updateMutation.mockResolvedValue(undefined);
+    triggerQuery = { data: defaultTriggerData() };
+    await render();
+    const onSubmit = formProps?.onSubmit;
+    if (!onSubmit) throw new Error('submit callback missing');
+
+    await act(async () => {
+      await onSubmit({
+        ...data,
+        webhookAuth: { enabled: false },
+      });
+    });
+
+    const [input] = updateMutation.mock.calls.at(-1) ?? [];
+    expect(Object.hasOwn(input as object, 'webhookAuth')).toBe(false);
+  });
+
+  it('omits unchanged enabled webhookAuth using normalized header comparison', async () => {
+    updateMutation.mockResolvedValue(undefined);
+    triggerQuery = {
+      data: {
+        ...defaultTriggerData(),
+        activationMode: 'webhook',
+        webhookAuthConfigured: true,
+        webhookAuthHeader: 'X-Webhook-Secret',
+      },
+    };
+    const onSubmit = (await renderForm()).onSubmit;
+    if (!onSubmit) throw new Error('submit callback missing');
+
+    await act(async () => {
+      await onSubmit({
+        ...data,
+        activationMode: 'webhook',
+        webhookAuth: { enabled: true, header: ' x-webhook-secret ' },
+      });
+    });
+
+    const [input] = updateMutation.mock.calls.at(-1) ?? [];
+    expect(Object.hasOwn(input as object, 'webhookAuth')).toBe(false);
+  });
+
+  it('sends explicit disable only when disabling configured webhook authentication', async () => {
+    updateMutation.mockResolvedValue(undefined);
+    triggerQuery = {
+      data: {
+        ...defaultTriggerData(),
+        activationMode: 'webhook',
+        webhookAuthConfigured: true,
+        webhookAuthHeader: 'x-webhook-secret',
+      },
+    };
+    const onSubmit = (await renderForm()).onSubmit;
+    if (!onSubmit) throw new Error('submit callback missing');
+
+    await act(async () => {
+      await onSubmit({
+        ...data,
+        activationMode: 'webhook',
+        webhookAuth: { enabled: false },
+      });
+    });
+
+    expect(updateMutation).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        webhookAuth: { header: null, secret: null },
+      })
+    );
+  });
+
+  it('sends webhookAuth when enabling authentication on a disabled trigger', async () => {
+    updateMutation.mockResolvedValue(undefined);
+    triggerQuery = {
+      data: {
+        ...defaultTriggerData(),
+        activationMode: 'webhook',
+        webhookAuthConfigured: false,
+      },
+    };
+    const onSubmit = (await renderForm()).onSubmit;
+    if (!onSubmit) throw new Error('submit callback missing');
+    const secret = '0123456789abcdef';
+
+    await act(async () => {
+      await onSubmit({
+        ...data,
+        activationMode: 'webhook',
+        webhookAuth: { enabled: true, header: 'x-new-header', secret },
+      });
+    });
+
+    expect(updateMutation).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        webhookAuth: { header: 'x-new-header', secret },
+      })
+    );
+  });
+
+  it('sends webhookAuth for header changes and secret rotation', async () => {
+    updateMutation.mockResolvedValue(undefined);
+    triggerQuery = {
+      data: {
+        ...defaultTriggerData(),
+        activationMode: 'webhook',
+        webhookAuthConfigured: true,
+        webhookAuthHeader: 'x-webhook-secret',
+      },
+    };
+    const onSubmit = (await renderForm()).onSubmit;
+    if (!onSubmit) throw new Error('submit callback missing');
+
+    await act(async () => {
+      await onSubmit({
+        ...data,
+        activationMode: 'webhook',
+        webhookAuth: { enabled: true, header: 'x-rotated-header' },
+      });
+    });
+    expect(updateMutation).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        webhookAuth: { header: 'x-rotated-header' },
+      })
+    );
+
+    const secret = 'fedcba9876543210';
+    await act(async () => {
+      await onSubmit({
+        ...data,
+        activationMode: 'webhook',
+        webhookAuth: { enabled: true, header: 'X-Webhook-Secret', secret },
+      });
+    });
+    expect(updateMutation).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        webhookAuth: { header: 'X-Webhook-Secret', secret },
+      })
+    );
   });
 });
 

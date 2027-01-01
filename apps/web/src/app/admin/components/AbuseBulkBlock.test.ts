@@ -1,5 +1,6 @@
 import { createRequire } from 'node:module';
 import React, { act, createElement, type ComponentProps, type ReactNode } from 'react';
+import type { QueryClient } from '@tanstack/react-query';
 import type { BulkBlockResponse } from '@/lib/abuse/bulkBlock';
 
 const mockAdminFetch = jest.fn<Promise<Response>, [string, RequestInit]>();
@@ -30,7 +31,12 @@ jest.mock('@/components/ui/textarea', () => ({
 }));
 
 async function withForm(
-  run: (container: HTMLElement) => Promise<void>,
+  run: (
+    container: HTMLElement,
+    updateSearchParams: (next: URLSearchParams) => Promise<void>,
+    client: QueryClient,
+    unmount: () => Promise<void>
+  ) => Promise<void>,
   searchParams: URLSearchParams = new URLSearchParams()
 ) {
   const requireHere = createRequire(__filename);
@@ -51,6 +57,7 @@ async function withForm(
   });
   const globals = {
     window,
+    self: window,
     React,
     document,
     HTMLElement: window.HTMLElement,
@@ -78,13 +85,27 @@ async function withForm(
       defaultOptions: { mutations: { gcTime: Infinity }, queries: { retry: false } },
     });
     const root = createRoot(container);
+    const render = () =>
+      root.render(createElement(QueryClientProvider, { client }, createElement(AbuseBulkBlock)));
+    const updateSearchParams = async (next: URLSearchParams) => {
+      mockSearchParams.current = next;
+      await act(async () => {
+        render();
+      });
+    };
+    let unmounted = false;
+    const unmount = async () => {
+      if (unmounted) return;
+      unmounted = true;
+      await act(async () => root.unmount());
+    };
     try {
       await act(async () => {
-        root.render(createElement(QueryClientProvider, { client }, createElement(AbuseBulkBlock)));
+        render();
       });
-      await run(container);
+      await run(container, updateSearchParams, client, unmount);
     } finally {
-      await act(async () => root.unmount());
+      await unmount();
       client.clear();
     }
   } finally {
@@ -286,6 +307,251 @@ it('shows an error alert when the recent blocks query fails', async () => {
     expect(alert?.textContent).toContain('Recent blocks unavailable');
     expect(alert?.className).toContain('text-destructive');
     expect(container.textContent).not.toContain('No blocked accounts found');
+  }, new URLSearchParams('tab=recent'));
+  mockTrpcValue.current = null;
+});
+
+it('clears bulk-block targets and results on a peer-tab sign-out notice', async () => {
+  mockAdminFetch
+    .mockReset()
+    .mockResolvedValueOnce(
+      Response.json({ success: true, updatedCount: 2, alreadyBlockedCount: 0, skippedCount: 0 })
+    );
+  mockTrpcValue.current = {
+    admin: {
+      bulkBlock: {
+        recentBlocks: {
+          queryOptions: () => ({
+            queryKey: ['bulk-block-recent'],
+            queryFn: async () => [],
+          }),
+          queryKey: () => ['bulk-block-recent'],
+        },
+        unblockRecentBlock: {
+          mutationOptions: (options: Record<string, unknown>) => ({
+            mutationFn: async () => ({ updatedCount: 0 }),
+            ...options,
+          }),
+        },
+      },
+    },
+  };
+
+  await withForm(async container => {
+    const ids = container.querySelector<HTMLTextAreaElement>('textarea#ids');
+    const reason = container.querySelector<HTMLInputElement>('input#reason');
+    const button = container.querySelector<HTMLButtonElement>('button');
+    if (!ids || !reason || !button) throw new Error('Missing bulk block form controls');
+    await act(async () => {
+      setInput(ids, 'user-1 user-2');
+      setInput(reason, 'private reason');
+    });
+    await clickAndFlush(button);
+    expect(container.textContent).toContain('private reason');
+
+    await act(async () => {
+      const event = new Event('storage');
+      Object.assign(event, { key: 'unrelated-key', newValue: 'value', storageArea: null });
+      window.dispatchEvent(event);
+    });
+    expect(container.textContent).toContain('private reason');
+
+    await act(async () => {
+      const event = new Event('storage');
+      Object.assign(event, {
+        key: 'nextauth.message',
+        newValue: JSON.stringify({ event: 'session', data: { trigger: 'signout' }, timestamp: 1 }),
+        storageArea: {},
+      });
+      window.dispatchEvent(event);
+    });
+    expect(container.textContent).toContain('private reason');
+
+    await act(async () => {
+      const event = new Event('storage');
+      Object.assign(event, {
+        key: 'nextauth.message',
+        newValue: JSON.stringify({ event: 'session', data: { trigger: 'signout' }, timestamp: 1 }),
+        storageArea: null,
+      });
+      window.dispatchEvent(event);
+    });
+    expect(container.textContent).toBe('');
+  });
+  mockTrpcValue.current = null;
+});
+
+it('drops cached recent blocks when the panel unmounts', async () => {
+  mockTrpcValue.current = {
+    admin: {
+      bulkBlock: {
+        recentBlocks: {
+          queryOptions: (_input: unknown, options?: { enabled?: boolean }) => ({
+            queryKey: ['bulk-block-recent'],
+            queryFn: async () => [
+              {
+                blocked_reason: 'private reason',
+                date: '2026-01-01',
+                blocked_by_kilo_user_id: null,
+                blocked_by_email: 'admin@example.com',
+                blocked_count: 2,
+              },
+            ],
+            enabled: options?.enabled,
+          }),
+          queryKey: () => ['bulk-block-recent'],
+        },
+        unblockRecentBlock: {
+          mutationOptions: (options: Record<string, unknown>) => ({
+            mutationFn: async () => ({ updatedCount: 0 }),
+            ...options,
+          }),
+        },
+      },
+    },
+  };
+
+  await withForm(async (container, _updateSearchParams, client, unmount) => {
+    await act(async () => {
+      await jest.runAllTimersAsync();
+    });
+    expect(container.textContent).toContain('private reason');
+    expect(client.getQueryData(['bulk-block-recent'])).toHaveLength(1);
+
+    await unmount();
+    expect(client.getQueryData(['bulk-block-recent'])).toBeUndefined();
+  }, new URLSearchParams('tab=recent'));
+  mockTrpcValue.current = null;
+});
+
+it('clears recent blocks when a peer tab signs out while another tab is active', async () => {
+  let queryCalls = 0;
+  mockTrpcValue.current = {
+    admin: {
+      bulkBlock: {
+        recentBlocks: {
+          queryOptions: (_input: unknown, options?: { enabled?: boolean }) => ({
+            queryKey: ['bulk-block-recent'],
+            queryFn: async () => {
+              queryCalls += 1;
+              return [
+                {
+                  blocked_reason: 'private reason',
+                  date: '2026-01-01',
+                  blocked_by_kilo_user_id: null,
+                  blocked_by_email: 'admin@example.com',
+                  blocked_count: 2,
+                },
+              ];
+            },
+            enabled: options?.enabled,
+          }),
+          queryKey: () => ['bulk-block-recent'],
+        },
+        unblockRecentBlock: {
+          mutationOptions: (options: Record<string, unknown>) => ({
+            mutationFn: async () => ({ updatedCount: 0 }),
+            ...options,
+          }),
+        },
+      },
+    },
+  };
+
+  await withForm(async (container, updateSearchParams) => {
+    await act(async () => {
+      await jest.runAllTimersAsync();
+    });
+    expect(container.textContent).toContain('private reason');
+    expect(queryCalls).toBe(1);
+
+    await updateSearchParams(new URLSearchParams());
+    expect(container.textContent).not.toContain('private reason');
+
+    await act(async () => {
+      const event = new Event('storage');
+      Object.assign(event, {
+        key: 'nextauth.message',
+        newValue: JSON.stringify({ event: 'session', data: { trigger: 'signout' }, timestamp: 1 }),
+        storageArea: null,
+      });
+      window.dispatchEvent(event);
+    });
+    expect(container.textContent).toBe('');
+
+    await updateSearchParams(new URLSearchParams('tab=recent'));
+    expect(container.textContent).toBe('');
+    await act(async () => {
+      await jest.runAllTimersAsync();
+    });
+    expect(queryCalls).toBe(1);
+  }, new URLSearchParams('tab=recent'));
+  mockTrpcValue.current = null;
+});
+
+it('clears recent blocks and does not refetch after a peer-tab sign-out notice', async () => {
+  let queryCalls = 0;
+  mockTrpcValue.current = {
+    admin: {
+      bulkBlock: {
+        recentBlocks: {
+          queryOptions: (_input: unknown, options?: { enabled?: boolean }) => ({
+            queryKey: ['bulk-block-recent'],
+            queryFn: async () => {
+              queryCalls += 1;
+              return [
+                {
+                  blocked_reason: 'private reason',
+                  date: '2026-01-01',
+                  blocked_by_kilo_user_id: null,
+                  blocked_by_email: 'admin@example.com',
+                  blocked_count: 2,
+                },
+              ];
+            },
+            enabled: options?.enabled,
+          }),
+          queryKey: () => ['bulk-block-recent'],
+        },
+        unblockRecentBlock: {
+          mutationOptions: (options: Record<string, unknown>) => ({
+            mutationFn: async () => ({ updatedCount: 0 }),
+            ...options,
+          }),
+        },
+      },
+    },
+  };
+
+  await withForm(async container => {
+    await act(async () => {
+      await jest.runAllTimersAsync();
+    });
+    expect(container.textContent).toContain('private reason');
+    expect(queryCalls).toBe(1);
+
+    await act(async () => {
+      const event = new Event('storage');
+      Object.assign(event, { key: 'unrelated-key', newValue: 'value', storageArea: null });
+      window.dispatchEvent(event);
+    });
+    expect(container.textContent).toContain('private reason');
+
+    await act(async () => {
+      const event = new Event('storage');
+      Object.assign(event, {
+        key: 'nextauth.message',
+        newValue: JSON.stringify({ event: 'session', data: { trigger: 'signout' }, timestamp: 1 }),
+        storageArea: null,
+      });
+      window.dispatchEvent(event);
+    });
+    expect(container.textContent).toBe('');
+
+    await act(async () => {
+      await jest.runAllTimersAsync();
+    });
+    expect(queryCalls).toBe(1);
   }, new URLSearchParams('tab=recent'));
   mockTrpcValue.current = null;
 });

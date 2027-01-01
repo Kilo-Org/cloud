@@ -1146,6 +1146,52 @@ describe('local agent browser bridge', () => {
     await expect(call).rejects.toMatchObject({ code: LOCAL_AGENT_ERROR_CODES.userStopped });
   });
 
+  it.each([
+    { code: LOCAL_AGENT_ERROR_CODES.userStopped, stoppedHandles: [HANDLE] },
+    { code: LOCAL_AGENT_ERROR_CODES.sessionLost, stoppedHandles: [] },
+  ])(
+    'reports $code for an aborted TAB_TAKEN call while the runtime close is still pending',
+    async ({ code, stoppedHandles }) => {
+      const { promise: callStarted, resolve: startCall } = Promise.withResolvers<void>();
+      const { promise: abortCall, resolve: releaseCall } = Promise.withResolvers<void>();
+      const { promise: closeStarted, resolve: startClose } = Promise.withResolvers<void>();
+      const { promise: finishClose, resolve: releaseClose } = Promise.withResolvers<void>();
+      const fake = createFakeRuntime();
+      const stopped = new Set<string>(stoppedHandles);
+      const bridge = createRuntimeBrowserBridge({
+        isSessionStopped: sessionHandle => stopped.has(sessionHandle),
+        runtime: () => ({
+          ...fake.runtime,
+          closeSession: async input => {
+            startClose();
+            await finishClose;
+
+            return fake.runtime.closeSession(input);
+          },
+          runTool: async () => {
+            startCall();
+            await abortCall;
+
+            return { kind: 'result', result: { error: TAB_TAKEN_ERROR, ok: false } };
+          },
+        }),
+      });
+
+      await openAndShare(bridge);
+      const call = bridge.callTool(CONTROLLER, snapshotParams());
+      await callStarted;
+
+      const closing = bridge.closeSession({ controllerId: CONTROLLER, sessionHandle: HANDLE });
+      await closeStarted;
+      releaseCall();
+
+      await expect(call).rejects.toMatchObject({ code });
+
+      releaseClose();
+      await closing;
+    }
+  );
+
   it('lists the contract tools with their read-only flag', async () => {
     const fake = createFakeRuntime();
     const bridge = createRuntimeBrowserBridge({ runtime: () => fake.runtime });

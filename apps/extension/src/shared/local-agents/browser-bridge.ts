@@ -235,10 +235,17 @@ export const createRuntimeBrowserBridge = ({
    * calls at once; the lease is the session's until the last of them ends.
    */
   const callsInFlight = new Map<string, number>();
+  /**
+   * Sessions whose runtime close is still in flight. The runtime ends the
+   * session's calls synchronously, while the group only records it ended after
+   * interceptor cleanup, so an aborted call can settle while `listSessions`
+   * still reports the session live.
+   */
+  const closing = new Map<string, number>();
 
   // A stopped handle keeps its user reason; any other missing session was lost and the CLI may open a new one.
   const missingSessionError = async (sessionHandle: string) =>
-    isSessionStopped !== undefined && (await isSessionStopped(sessionHandle)) === true
+    isSessionStopped !== undefined && (await isSessionStopped(sessionHandle))
       ? new LocalAgentRpcError(LOCAL_AGENT_ERROR_CODES.userStopped, SESSION_STOPPED_ERROR)
       : new LocalAgentRpcError(LOCAL_AGENT_ERROR_CODES.sessionLost, SESSION_LOST_MESSAGE);
 
@@ -279,10 +286,29 @@ export const createRuntimeBrowserBridge = ({
   };
 
   const closeOne = async (input: LocalAgentBrowserSessionRef): Promise<void> => {
-    // A closed session owes no approval: the tab it opened is the next session's to adopt.
-    await runtime().closeSession({ sessionHandle: input.sessionHandle });
-    // The lease and the caller's refs go with the session; the ended group keeps its tabs.
-    runtime().disposeCaller(sessionCaller(input));
+    closing.set(input.sessionHandle, (closing.get(input.sessionHandle) ?? 0) + 1);
+
+    try {
+      // A closed session owes no approval: the tab it opened is the next session's to adopt.
+      await runtime().closeSession({ sessionHandle: input.sessionHandle });
+      // The lease and the caller's refs go with the session; the ended group keeps its tabs.
+      runtime().disposeCaller(sessionCaller(input));
+    } finally {
+      const remaining = (closing.get(input.sessionHandle) ?? 1) - 1;
+
+      if (remaining > 0) {
+        closing.set(input.sessionHandle, remaining);
+      } else {
+        closing.delete(input.sessionHandle);
+      }
+    }
+  };
+
+  const assertSessionLiveAfterCall = async (sessionHandle: string): Promise<void> => {
+    // A close, drop or Stop all may have ended the session while the call ran: its page effects are not reported as a live result.
+    if (closing.has(sessionHandle) || liveSession(sessionHandle) === undefined) {
+      throw await missingSessionError(sessionHandle);
+    }
   };
 
   /** One tool call on a tab the session already has, mapped onto results and protocol errors. */
@@ -315,8 +341,9 @@ export const createRuntimeBrowserBridge = ({
         toolName: parsed.name,
       })
       // A take-over that lands before the tool runs surfaces as the tab session's thrown guard error: same answer as a result.
-      .catch((error: unknown) => {
+      .catch(async (error: unknown) => {
         if (error instanceof Error && error.message === TAB_TAKEN_ERROR) {
+          await assertSessionLiveAfterCall(input.sessionHandle);
           throw new LocalAgentRpcError(LOCAL_AGENT_ERROR_CODES.tabTaken, TAB_TAKEN_ERROR);
         }
 
@@ -335,10 +362,7 @@ export const createRuntimeBrowserBridge = ({
         runtime().releaseTab({ caller, tabId });
       });
 
-    // A close, drop or Stop all may have ended the session while the call ran: its page effects are not reported as a live result.
-    if (liveSession(input.sessionHandle) === undefined) {
-      throw await missingSessionError(input.sessionHandle);
-    }
+    await assertSessionLiveAfterCall(input.sessionHandle);
 
     if (outcome.kind === 'needs_permission') {
       throw new LocalAgentRpcError(

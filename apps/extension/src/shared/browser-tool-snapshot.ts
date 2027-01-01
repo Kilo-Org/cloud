@@ -1,6 +1,7 @@
 /* eslint-disable max-lines -- The aria snapshot substrate: CDP Accessibility decoding, ref allocation, box lookup and the injected DOM fallback are one cohesive unit. */
 import { z } from 'zod';
 import { ambiguousSelectorError } from './browser-agent-checks';
+import type { ScreenshotBox } from './browser-screenshot-masking';
 import { TAB_NOT_INSPECTABLE_ERROR } from './tab-debugger';
 import type { BrowserToolRefEntry, BrowserToolSession } from './browser-tool-session';
 
@@ -32,6 +33,36 @@ export const MAX_BROWSER_TOOL_NAME_LENGTH = 300;
 export const MAX_BROWSER_TOOL_FIND_CONTEXT_LINES = 3;
 /** Lines `browser_find` walks: far past one snapshot's printed lines, still a stop for a pathologically large or deep tree. */
 export const MAX_BROWSER_TOOL_FIND_LINES = 50_000;
+
+/** Keeps each distinct mask region once when the pre- and post-capture probes overlap. */
+export const mergeScreenshotBoxes = (
+  first: readonly ScreenshotBox[],
+  second: readonly ScreenshotBox[]
+): readonly ScreenshotBox[] => {
+  if (first.length === 0) {
+    return second;
+  }
+
+  if (second.length === 0) {
+    return first;
+  }
+
+  const keyOf = (box: ScreenshotBox): string =>
+    `${String(box.left)},${String(box.top)},${String(box.width)},${String(box.height)}`;
+  const seen = new Set(first.map(box => keyOf(box)));
+  const merged = [...first];
+
+  for (const box of second) {
+    const key = keyOf(box);
+
+    if (!seen.has(key)) {
+      seen.add(key);
+      merged.push(box);
+    }
+  }
+
+  return merged;
+};
 
 /**
  * An extension page has no workspace root, so a Playwright `filename` argument

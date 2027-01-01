@@ -7,6 +7,7 @@ import {
   captureBrowserAriaSnapshot,
   caughtMessage,
   describeUnsupportedFilename,
+  mergeScreenshotBoxes,
   readPageBoolean,
   renderBrowserAriaSnapshotLine,
   resolveTargetBackendNodeId,
@@ -18,7 +19,6 @@ import type {
   BrowserToolPageSession,
 } from './browser-tool-snapshot';
 import { ambiguousSelectorError, originPatternMatches } from './browser-agent-checks';
-import { mergeIsolatedScreenshotBoxes } from './browser-agent-isolated-probe';
 import { KILO_BROWSER_TOOL_PREFIX } from './browser-tool-contract';
 import type {
   BrowserConsoleMessage,
@@ -1335,7 +1335,7 @@ const browserTakeScreenshotHandler: BrowserReadActionHandler = async (arguments_
       }
 
       probes = {
-        boxes: mergeIsolatedScreenshotBoxes(preProbeBoxes.boxes, postProbeBoxes.boxes),
+        boxes: mergeScreenshotBoxes(preProbeBoxes.boxes, postProbeBoxes.boxes),
       };
     } else {
       probes = preProbeBoxes;

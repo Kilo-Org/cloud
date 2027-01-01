@@ -15,12 +15,12 @@ import type {
 } from './browser-tool-page-actions';
 import { READ_BROWSER_TOOL_NAMES, runReadBrowserTool } from './browser-tool-read-actions';
 import type { BrowserReadToolOptions } from './browser-tool-read-actions';
+import { mergeScreenshotBoxes } from './browser-tool-snapshot';
 import type { BrowserToolPageSession } from './browser-tool-snapshot';
 import { toolGrantClass } from './browser-agent-checks';
 import { createAgentFrameReader, mainFrameOf, readAgentFrames } from './browser-agent-frames';
 import type { AgentFrameInventory, AgentReadScope } from './browser-agent-frames';
 import {
-  mergeIsolatedScreenshotBoxes,
   maskIsolatedScreenshotData,
   readIsolatedScreenshotGeometry,
 } from './browser-agent-isolated-probe';
@@ -375,7 +375,7 @@ export const runKiloBrowserTool = async ({
         return { error: ISOLATED_MAIN_FRAME_CHANGED_ERROR, ok: false };
       }
 
-      const boxes = mergeIsolatedScreenshotBoxes(pre.geometry.boxes, post.geometry.boxes);
+      const boxes = mergeScreenshotBoxes(pre.geometry.boxes, post.geometry.boxes);
       const preViewport = pre.geometry.viewport;
       const postViewport = post.geometry.viewport;
       const compatibleViewport =

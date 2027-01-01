@@ -503,36 +503,6 @@ export const readIsolatedScreenshotMask = async (
   return 'error' in geometry ? geometry : { boxes: geometry.boxes };
 };
 
-/** Keeps each distinct mask region once when the pre- and post-capture probes overlap. */
-export const mergeIsolatedScreenshotBoxes = (
-  first: readonly ScreenshotBox[],
-  second: readonly ScreenshotBox[]
-): readonly ScreenshotBox[] => {
-  if (first.length === 0) {
-    return second;
-  }
-
-  if (second.length === 0) {
-    return first;
-  }
-
-  const keyOf = (box: ScreenshotBox): string =>
-    `${String(box.left)},${String(box.top)},${String(box.width)},${String(box.height)}`;
-  const seen = new Set(first.map(box => keyOf(box)));
-  const merged = [...first];
-
-  for (const box of second) {
-    const key = keyOf(box);
-
-    if (!seen.has(key)) {
-      seen.add(key);
-      merged.push(box);
-    }
-  }
-
-  return merged;
-};
-
 /**
  * Derives the screenshot's device-pixel scale from its PNG dimensions and the
  * main frame's CSS viewport. Returns undefined when either is missing or the

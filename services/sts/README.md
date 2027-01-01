@@ -1476,8 +1476,11 @@ App's from `/ci/minting/KWF_READONLY_APP_PRIVATE_KEY`, the KWF publisher App's f
 JWT itself (GitHub allows at most 10 minutes), resolves the App's installation id from a cache in
 the object's DO KV storage (kept up to 24h under `(owner, slug, clientId, keyThumbprint)`), and
 calls `POST /app/installations/<id>/access_tokens` with the grant's exact
-`repositories` and `permissions`. The key stays in STS; the App JWT and the token are never logged
-or stored. GitHub caps the token at one hour, so the grant has no lifetime field.
+`repositories` and `permissions`. The key stays in STS; the App JWT is never logged or stored. A
+minted token is kept sealed under an object-local key in `github_app_token.sealed_token` until it
+expires, solely so the object's alarm can revoke it when its grant is withdrawn or narrowed; the
+plaintext token never enters a row, a log or an audit event, and a mint fails closed (revoking the
+token) if sealing it fails. GitHub caps the token at one hour, so the grant has no lifetime field.
 
 On a cache miss the relay checks GitHub's `GET /orgs/Kilo-Org/installation` reply against
 the pinned App ID, installation ID, slug and owner. A missing or mismatched `app_id` blocks

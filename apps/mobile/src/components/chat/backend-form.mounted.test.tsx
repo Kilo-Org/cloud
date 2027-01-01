@@ -94,7 +94,7 @@ const backend: StoredChatBackend = {
   name: 'Custom',
   baseUrl: 'https://models.example/v1',
   apiKind: 'chat_completions',
-  apiKey: '',
+  apiKey: 'stored-key',
   headers: { Authorization: 'Bearer stored-secret', 'X-API-Key': 'stored-api-key' },
   models: [{ id: 'model', name: 'Model', tools: false, images: false, reasoning: false }],
   allowLocalHttp: false,
@@ -104,7 +104,10 @@ let renderer: TestRenderer.ReactTestRenderer | undefined = undefined;
 let commitCount = 0;
 const save = vi.fn<(draft: ChatBackendDraft) => void>();
 
-function backendFormElement(onDirtyChange?: (dirty: boolean) => void) {
+function backendFormElement(
+  onDirtyChange?: (dirty: boolean) => void,
+  formBackend?: StoredChatBackend
+) {
   return createElement(
     Profiler,
     {
@@ -114,16 +117,19 @@ function backendFormElement(onDirtyChange?: (dirty: boolean) => void) {
       },
     },
     createElement(BackendForm, {
-      backend,
+      backend: formBackend,
       onSave: save,
       onDirtyChange,
     })
   );
 }
 
-async function mount(options: { onDirtyChange?: (dirty: boolean) => void } = {}) {
+async function mount(
+  options: { onDirtyChange?: (dirty: boolean) => void; backend?: StoredChatBackend | null } = {}
+) {
+  const formBackend = options.backend === null ? undefined : (options.backend ?? backend);
   await act(async () => {
-    renderer = TestRenderer.create(backendFormElement(options.onDirtyChange));
+    renderer = TestRenderer.create(backendFormElement(options.onDirtyChange, formBackend));
     await Promise.resolve();
   });
 }
@@ -142,6 +148,13 @@ function formField(label: string) {
 async function changeText(label: string, value: string) {
   await act(async () => {
     callHandler(formField(label).props.onChangeText, value);
+    await Promise.resolve();
+  });
+}
+
+async function blurField(label: string) {
+  await act(async () => {
+    callHandler(formField(label).props.onBlur);
     await Promise.resolve();
   });
 }
@@ -515,7 +528,7 @@ describe('backend discovered models', () => {
     const commitsAfterMount = commitCount;
 
     await changeText('modelChat.backends.name', 'Renamed');
-    await changeText('modelChat.backends.baseUrl', 'https://models.example/v2');
+    await changeText('modelChat.backends.baseUrl', 'https://models.example/v1/');
     await changeText('modelChat.backends.apiKey', 'new-key');
     await editModel({ name: 'Edited Model' });
     expect(commitCount).toBe(commitsAfterMount);
@@ -545,5 +558,115 @@ describe('backend discovered models', () => {
     await changeText('modelChat.backends.baseUrl', 'https://second.example/v1');
     await changeText('modelChat.backends.apiKey', 'another-key');
     expect(commitCount).toBe(commitsAfterClear);
+  });
+});
+
+describe('backend credential endpoint ownership', () => {
+  it('clears saved api key and headers before requests to another server', async () => {
+    await mount();
+    await changeText('modelChat.backends.baseUrl', 'https://other.example/v1');
+    expect(formField('modelChat.backends.apiKey').props.defaultValue).toBe('');
+    await toggleHeaders();
+    expect(headersField()[0]?.props.defaultValue).toBe('{}');
+
+    await checkModel();
+    expect(requests.check.mock.calls[0]?.[0]).toMatchObject({
+      baseUrl: 'https://other.example/v1',
+      apiKey: '',
+      headers: {},
+    });
+    await pressDiscover();
+    await flush();
+    expect(requests.discover.mock.calls[0]?.[0]).toMatchObject({
+      baseUrl: 'https://other.example/v1',
+      apiKey: '',
+      headers: {},
+    });
+    await pressSave();
+    expect(save.mock.calls[0]?.[0]).toMatchObject({ apiKey: '', headers: {} });
+  });
+
+  it('clears saved credentials when only the path changes on the same host', async () => {
+    await mount();
+    await changeText('modelChat.backends.baseUrl', 'https://models.example/v2');
+    await checkModel();
+    expect(requests.check.mock.calls[0]?.[0]).toMatchObject({ apiKey: '', headers: {} });
+  });
+
+  it('clears saved credentials for invalid and public HTTP endpoints', async () => {
+    async function expectClearedFor(endpoint: string) {
+      await mount();
+      await changeText('modelChat.backends.baseUrl', endpoint);
+      expect(formField('modelChat.backends.apiKey').props.defaultValue).toBe('');
+      await toggleHeaders();
+      expect(headersField()[0]?.props.defaultValue).toBe('{}');
+      renderer?.unmount();
+      renderer = undefined;
+    }
+
+    await expectClearedFor('not a url');
+    await expectClearedFor('http://models.example/v1');
+  });
+
+  it('keeps saved credentials for a same-endpoint respelling and restores them after a detour', async () => {
+    await mount();
+    const commitsAfterMount = commitCount;
+
+    await changeText('modelChat.backends.baseUrl', '  HTTPS://MODELS.EXAMPLE:443/v1/  ');
+    expect(commitCount).toBe(commitsAfterMount);
+    await toggleHeaders();
+    expect(headersField()[0]?.props.defaultValue).toBe(JSON.stringify(backend.headers, null, 2));
+
+    await changeText('modelChat.backends.baseUrl', 'https://models.example/v2');
+    expect(commitCount).toBeGreaterThan(commitsAfterMount);
+    expect(headersField()).toHaveLength(0);
+
+    await changeText('modelChat.backends.baseUrl', 'https://models.example/v1');
+    await toggleHeaders();
+    expect(headersField()[0]?.props.defaultValue).toBe(JSON.stringify(backend.headers, null, 2));
+    await checkModel();
+    expect(requests.check.mock.calls[0]?.[0]).toMatchObject({
+      apiKey: backend.apiKey,
+      headers: backend.headers,
+    });
+  });
+
+  it('clears credentials typed for one endpoint when baseUrl moves to another', async () => {
+    await mount();
+    await changeText('modelChat.backends.apiKey', 'typed-key');
+    await changeText('modelChat.backends.baseUrl', 'https://models.example/v2');
+    await pressSave();
+    expect(save.mock.calls[0]?.[0]).toMatchObject({ apiKey: '', headers: {} });
+  });
+
+  it('binds credentials typed while baseUrl is empty on blur and clears them for a new endpoint', async () => {
+    await mount();
+    await changeText('modelChat.backends.baseUrl', '');
+    await changeText('modelChat.backends.apiKey', 'typed-key');
+    await changeText('modelChat.backends.baseUrl', 'https://first.example/v1');
+    await pressSave();
+    expect(save.mock.calls.at(-1)?.[0]).toMatchObject({
+      baseUrl: 'https://first.example/v1',
+      apiKey: 'typed-key',
+      headers: {},
+    });
+
+    await blurField('modelChat.backends.baseUrl');
+    await changeText('modelChat.backends.baseUrl', 'https://second.example/v1');
+    await pressSave();
+    expect(save.mock.calls.at(-1)?.[0]).toMatchObject({
+      baseUrl: 'https://second.example/v1',
+      apiKey: '',
+      headers: {},
+    });
+  });
+
+  it('skips remounts while editing baseUrl in add mode with untouched empty credentials', async () => {
+    await mount({ backend: null });
+    const commitsAfterMount = commitCount;
+
+    await changeText('modelChat.backends.baseUrl', 'https://first.example/v1');
+    await changeText('modelChat.backends.baseUrl', 'https://second.example/v1');
+    expect(commitCount).toBe(commitsAfterMount);
   });
 });

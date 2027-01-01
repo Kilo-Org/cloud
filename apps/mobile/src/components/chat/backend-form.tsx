@@ -30,6 +30,7 @@ import { API_KINDS, type BackendFormFields, modelFields } from './backend-form-s
 import { BackendHeadersField } from './backend-headers-field';
 import { BackendModelList } from './backend-model-list';
 import { useBackendFormActions } from './use-backend-form-actions';
+import { useBackendCredentials } from './use-backend-credentials';
 
 const DISCOVERED_ROW_HEIGHT = 60;
 const DISCOVERED_LIST_MAX_HEIGHT = 240;
@@ -74,6 +75,7 @@ export function BackendForm({
   const [, rerender] = useReducer((count: number) => count + 1, 0);
   const approvedUrl = useRef(backend?.allowLocalHttp ? backend.baseUrl : null);
   const reportDirty = useBackendFormDirty(fields, onDirtyChange);
+  const { credentialKey, retarget, bind, markTyped } = useBackendCredentials(fields);
 
   const statusRef = useRef<string | null>(null);
   const setStatus = useCallback((next: string | null) => {
@@ -197,11 +199,13 @@ export function BackendForm({
         disabled={busy}
         onChangeText={baseUrl => {
           fields.current.baseUrl = baseUrl;
+          retarget(baseUrl);
           approvedUrl.current = null;
           setStatus(null);
           clearDiscovered();
           reportDirty();
         }}
+        onBlur={bind}
       />
       <Text className="text-sm text-muted-foreground">{t('modelChat.backends.baseUrlHelp')}</Text>
       <Text>{t('modelChat.backends.protocol')}</Text>
@@ -242,6 +246,7 @@ export function BackendForm({
         </View>
       )}
       <FormField
+        key={`apiKey-${credentialKey}`}
         label={t('modelChat.backends.apiKey')}
         defaultValue={fields.current.apiKey}
         secureTextEntry
@@ -250,16 +255,19 @@ export function BackendForm({
         disabled={busy}
         onChangeText={apiKey => {
           fields.current.apiKey = apiKey;
+          markTyped();
           setStatus(null);
           clearDiscovered();
           reportDirty();
         }}
       />
       <BackendHeadersField
+        key={`headers-${credentialKey}`}
         defaultValue={fields.current.headers}
         busy={busy}
         onChangeText={headers => {
           fields.current.headers = headers;
+          markTyped();
           setStatus(null);
           clearDiscovered();
           reportDirty();

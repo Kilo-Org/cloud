@@ -81,7 +81,7 @@ const toModel = (event: unknown): string | undefined =>
 
 const completionsWire: Wire = {
   path: '/api/gateway/v1/chat/completions',
-  toBody,
+  toBody: request => toBody(request),
   toDelta,
   toUsage,
   toModel,

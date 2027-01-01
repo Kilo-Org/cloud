@@ -3,6 +3,7 @@ import { createAssert } from 'typia';
 import type { ModelRequest } from '../../../core/model.js';
 import type { PromptMessage, PromptPart } from '../../../core/prompt.js';
 import type { ToolDefinition } from '../../../core/tool.js';
+import type { DecodedCache, ReasoningSealScope } from './decoded-cache.js';
 import { dataUri, resultText } from './parts.js';
 
 /**
@@ -79,17 +80,25 @@ interface ReasoningSeal {
 
 const assertSeal = createAssert<ReasoningSeal>();
 
+const decodeSeal = (text: string): ReasoningSeal => assertSeal(JSON.parse(text));
+
+const sealOf = (text: string, decoded: ReasoningSealScope | undefined): ReasoningSeal =>
+  decoded === undefined ? decodeSeal(text) : decoded.read(text, () => decodeSeal(text));
+
 /**
  * The reasoning item to send back, or nothing when there is none to send.
  *
  * A malformed seal throws, which the caller turns into a failed call. It cannot
  * be repaired and sending the item without it would be refused anyway.
  */
-const reasoningItem = (part: PromptPart): OpenAI.Responses.ResponseReasoningItem | undefined => {
+const reasoningItem = (
+  part: PromptPart,
+  decoded: ReasoningSealScope | undefined
+): OpenAI.Responses.ResponseReasoningItem | undefined => {
   if (part.kind !== 'reasoning' || part.signature === undefined) {
     return undefined;
   }
-  const seal = assertSeal(JSON.parse(part.signature));
+  const seal = sealOf(part.signature, decoded);
   return {
     type: 'reasoning',
     id: seal.id,
@@ -108,8 +117,13 @@ const reasoningItem = (part: PromptPart): OpenAI.Responses.ResponseReasoningItem
  * produced it in and the order this shape reports it in. A message with nothing
  * but reasoning produces no message item at all: an empty one is refused.
  */
-const itemsOf = (message: PromptMessage): OpenAI.Responses.ResponseInputItem[] => {
-  const thinking = message.parts.map(reasoningItem).filter(item => item !== undefined);
+const itemsOf = (
+  message: PromptMessage,
+  decoded: ReasoningSealScope | undefined
+): OpenAI.Responses.ResponseInputItem[] => {
+  const thinking = message.parts
+    .map(part => reasoningItem(part, decoded))
+    .filter(item => item !== undefined);
   const content = message.parts.map(renderPart).filter(part => part !== undefined);
   const tools = message.parts.map(toolItem).filter(item => item !== undefined);
   const said = content.length === 0 ? [] : [{ role: message.role, content }];
@@ -131,8 +145,10 @@ const toolItemFor = (tool: ToolDefinition): OpenAI.Responses.FunctionTool => ({
 
 /* Typed `unknown` outward, as `completions-body.ts` is: the declaration must not
    name the OpenAI package, which a consumer does not install. */
-const toBody = ({ prompt, model, maxTokens, cacheKey, effort, tools }: ModelRequest): unknown =>
-  ({
+const toBody = (request: ModelRequest, cache?: DecodedCache): unknown => {
+  const { prompt, model, maxTokens, cacheKey, effort, tools } = request;
+  const decoded = cache?.reasoningSeals(cacheKey);
+  const body = {
     model,
     max_output_tokens: maxTokens,
     stream: true,
@@ -144,8 +160,11 @@ const toBody = ({ prompt, model, maxTokens, cacheKey, effort, tools }: ModelRequ
     instructions: prompt.system.map(part => part.text).join('\n'),
     ...(cacheKey === undefined ? {} : { prompt_cache_key: cacheKey }),
     ...(tools === undefined || tools.length === 0 ? {} : { tools: tools.map(toolItemFor) }),
-    input: prompt.messages.flatMap(itemsOf),
-  }) satisfies ResponsesBody;
+    input: prompt.messages.flatMap(message => itemsOf(message, decoded)),
+  } satisfies ResponsesBody;
+  decoded?.retain();
+  return body;
+};
 
 export type { ReasoningSeal };
 export { toBody };

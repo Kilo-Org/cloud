@@ -3,6 +3,7 @@ import { createAssert, createIs } from 'typia';
 import type { Effort, ModelRequest } from '../../../core/model.js';
 import type { PromptMessage, PromptPart } from '../../../core/prompt.js';
 import type { ToolDefinition } from '../../../core/tool.js';
+import type { DecodedCache, ToolArgumentsScope } from './decoded-cache.js';
 import { isLast } from './parts.js';
 
 /** The Anthropic types are the contract. `cache_control` marks a breakpoint. */
@@ -50,7 +51,7 @@ const thinkingBlock = (text: string, signature: string): Anthropic.ThinkingBlock
  * result already says so; an empty object keeps that exchange replayable, where
  * throwing would make the session unusable forever over one bad call.
  */
-const argumentsIn = (text: string): Record<string, unknown> => {
+const decodeArguments = (text: string): Record<string, unknown> => {
   try {
     const parsed: unknown = JSON.parse(text);
     return isArguments(parsed) ? parsed : {};
@@ -61,14 +62,24 @@ const argumentsIn = (text: string): Record<string, unknown> => {
 
 const isArguments = createIs<Record<string, unknown>>();
 
-const renderPart = (part: PromptPart, cache: boolean): ContentBlock | undefined => {
+const argumentsIn = (
+  text: string,
+  decoded: ToolArgumentsScope | undefined
+): Record<string, unknown> =>
+  decoded === undefined ? decodeArguments(text) : decoded.read(text, () => decodeArguments(text));
+
+const renderPart = (
+  part: PromptPart,
+  cache: boolean,
+  decoded: ToolArgumentsScope | undefined
+): ContentBlock | undefined => {
   switch (part.kind) {
     case 'toolCall': {
       return {
         type: 'tool_use',
         id: part.callId,
         name: part.name,
-        input: argumentsIn(part.arguments),
+        input: argumentsIn(part.arguments, decoded),
       };
     }
     case 'toolResult': {
@@ -99,11 +110,12 @@ const renderPart = (part: PromptPart, cache: boolean): ContentBlock | undefined 
 };
 
 const renderMessage = (
-  message: PromptMessage
+  message: PromptMessage,
+  decoded: ToolArgumentsScope | undefined
 ): { role: 'user' | 'assistant'; content: ContentBlock[] } => ({
   role: message.role,
   content: message.parts
-    .map((part, index) => renderPart(part, isLast(message, index)))
+    .map((part, index) => renderPart(part, isLast(message, index), decoded))
     .filter(block => block !== undefined),
 });
 
@@ -141,8 +153,10 @@ const effortFields = (
 
 /* Typed `unknown` outward, as `completions-body.ts` is: the declaration must not
    name the Anthropic package, which a consumer does not install. */
-const toBody = ({ prompt, model, maxTokens, effort, tools }: ModelRequest): unknown =>
-  ({
+const toBody = (request: ModelRequest, cache?: DecodedCache): unknown => {
+  const { prompt, model, maxTokens, effort, tools, cacheKey } = request;
+  const decoded = cache?.toolArguments(cacheKey);
+  const body = {
     model,
     max_tokens: maxTokens,
     stream: true,
@@ -152,7 +166,10 @@ const toBody = ({ prompt, model, maxTokens, effort, tools }: ModelRequest): unkn
      prefix of a session that has none. */
     ...(tools === undefined || tools.length === 0 ? {} : { tools: tools.map(toolBlock) }),
     system: prompt.system.map(part => textBlock(part.text, part.cache)),
-    messages: prompt.messages.map(renderMessage),
-  }) satisfies MessagesBody;
+    messages: prompt.messages.map(message => renderMessage(message, decoded)),
+  } satisfies MessagesBody;
+  decoded?.retain();
+  return body;
+};
 
 export { toBody };

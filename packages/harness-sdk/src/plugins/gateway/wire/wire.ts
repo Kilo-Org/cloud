@@ -1,5 +1,6 @@
 import { createIs } from 'typia';
 import type { ModelRequest, ModelUsage, StopReason } from '../../../core/model.js';
+import type { DecodedCache } from './decoded-cache.js';
 
 /**
  * What one streamed event says, when it says anything.
@@ -60,7 +61,7 @@ type WirePart =
  */
 interface Wire {
   readonly path: string;
-  readonly toBody: (request: ModelRequest) => unknown;
+  readonly toBody: (request: ModelRequest, cache?: DecodedCache) => unknown;
   readonly toDelta: (event: unknown) => WirePart | undefined;
   /** Remote providers may interleave multiple tool fragments in one frame. */
   readonly toParts?: (event: unknown) => readonly WirePart[] | undefined;

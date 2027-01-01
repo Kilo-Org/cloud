@@ -1,5 +1,5 @@
 /* @vitest-environment jsdom */
-/* eslint-disable jest/no-hooks, require-await, vitest/max-expects, vitest/no-hooks, vitest/prefer-import-in-mock, vitest/prefer-lowercase-title, vitest/prefer-expect-resolves, vitest/prefer-called-with, vitest/require-top-level-describe, max-lines, promise/prefer-await-to-callbacks -- The fixture mocks stand in for the panel's modules and each test drives one lifecycle transition, including retired-credential retry cases that assert the guarded storage state before and after Retry together. */
+/* eslint-disable import/no-namespace, jest/no-hooks, require-await, vitest/max-expects, vitest/no-hooks, vitest/prefer-import-in-mock, vitest/prefer-lowercase-title, vitest/prefer-expect-resolves, vitest/prefer-called-with, vitest/require-top-level-describe, max-lines, promise/prefer-await-to-callbacks -- The fixture mocks stand in for the panel's modules and each test drives one lifecycle transition, including retired-credential retry cases that assert the guarded storage state before and after Retry together. */
 
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';

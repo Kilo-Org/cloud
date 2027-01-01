@@ -7,8 +7,8 @@ export const ACCOUNT_ITEM_STORE_KEYS = Object.freeze([
   'local:kiloAgentConversationItem',
   'local:kiloAgentWorkflowItem',
 ] as const);
-export const AGENT_CONVERSATION_ITEM_STORE_KEY = ACCOUNT_ITEM_STORE_KEYS[0];
-export const AGENT_WORKFLOW_ITEM_STORE_KEY = ACCOUNT_ITEM_STORE_KEYS[1];
+export const [AGENT_CONVERSATION_ITEM_STORE_KEY, AGENT_WORKFLOW_ITEM_STORE_KEY] =
+  ACCOUNT_ITEM_STORE_KEYS;
 
 export const ACCOUNT_STORE_KEYS = {
   agentConversation: 'local:kiloAgentConversation',

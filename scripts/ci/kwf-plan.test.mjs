@@ -1582,18 +1582,32 @@ test('standalone workspaces stay native and never poison suite ci', () => {
     const utsPlan = planFor('cloudflare-uts repo-script change', {
       'services/uts/test/repo/example.test.ts': 'export const repo = 2;\n',
     });
-    const utsTask = utsPlan.tasks.find(task =>
+    const utsTasks = utsPlan.tasks.filter(task =>
       task.input.members?.some(
-        member => member.name === 'cloudflare-uts' && member.suite === 'repo-script'
+        member => member.name === 'cloudflare-uts' && member.suite?.startsWith('repo-script-')
       )
     );
-    assert.ok(utsTask, 'cloudflare-uts repo-script task exists');
-    assert.equal(utsTask.profile, 'normal');
-    assert.equal(resolveTaskCommand(utsTask).supported, true);
+    assert.equal(utsTasks.length, 4, 'all cloudflare-uts repo-script shards exist');
+    for (let shard = 1; shard <= 4; shard++) {
+      const suite = `repo-script-${shard}`;
+      const task = utsTasks.find(entry =>
+        entry.input.members.some(
+          member => member.name === 'cloudflare-uts' && member.suite === suite
+        )
+      );
+      assert.ok(task, `cloudflare-uts ${suite} task exists`);
+      assert.equal(task.profile, 'normal');
+      const resolved = resolveTaskCommand(task, { cwd: repoRoot, runnerTemp: '/tmp' });
+      assert.equal(resolved.supported, true);
+      const step = resolved.steps.slice(1).find(entry => entry.args.includes(`--shard=${shard}/4`));
+      assert.ok(step, `${suite} runs --shard=${shard}/4`);
+      assert.ok(step.args.includes('vitest.node.config.ts'), `${suite} uses the Node config`);
+      assert.equal(step.env.VITEST_MAX_WORKERS, '4', `${suite} keeps the Node worker cap`);
+    }
     assert.equal(
       normalizeSuites(utsPlan).ci.disposition,
       'execute',
-      'cloudflare-uts repo-script does not poison suite ci as unsupported'
+      'cloudflare-uts repo-script shards do not poison suite ci as unsupported'
     );
 
     const pythonPlan = planFor('auto-routing-benchmark change', {

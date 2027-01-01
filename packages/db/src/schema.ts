@@ -187,6 +187,7 @@ import {
   CodeReviewFindingSecurityClass,
   EnkryptBenchmarkSchema,
   BYOC_SETUP_STATUSES,
+  SKILL_SOURCE_TYPES,
 } from './schema-types';
 import type {
   AnthropicUserProfileDeletionReason,
@@ -12377,7 +12378,7 @@ export const agent_environment_profile_skills = pgTable(
     // Skill slug — must match the frontmatter `name` and is used as the directory name
     name: text().notNull(),
     description: text(),
-    source_type: text({ enum: ['marketplace', 'custom', 'skills-sh'] }).notNull(),
+    source_type: text({ enum: SKILL_SOURCE_TYPES }).notNull(),
     // URL the skill was imported from (marketplace entry or skills.sh reference URL, or null for 'custom')
     source_url: text(),
     raw_markdown: text().notNull(),

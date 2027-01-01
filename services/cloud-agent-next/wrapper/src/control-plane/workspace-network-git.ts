@@ -1,4 +1,3 @@
-import { constants as fsConstants } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -10,323 +9,11 @@ import {
   verifiedLocalReviewCommit,
 } from '../git-review-ref.js';
 import { BITMAP_CLONE_HISTORY_DEEPEN } from './repository-preparation.js';
-import {
-  closePinnedDescriptor,
-  openPinnedDirectory,
-  openPinnedDirectoryAt,
-  openPinnedFileAt,
-  pinnedDescriptorPath,
-} from './sandbox-files.js';
 
 type Git = (args: string[], options: ProcessOptions) => Promise<ExecResult>;
 
-const SEED_REF_PREFIX = 'refs/kilo/have/';
-const SEED_MAX_TIPS = 512;
-const LOCAL_OBJECT_ID = /^[0-9a-f]{40}$/;
-const LOOSE_DIRECTORY = /^[0-9a-f]{2}$/;
-const LOOSE_OBJECT = /^[0-9a-f]{38}$/;
 const SNAPSHOT_DIRECTORY_MODE = 0o750;
 const SNAPSHOT_FILE_MODE = 0o640;
-const SNAPSHOT_YIELD_INTERVAL = 64;
-const SNAPSHOT_MAX_ENTRIES = 10_000;
-const SNAPSHOT_DIRECTORY_WORKERS = 4;
-const SNAPSHOT_FILE_WORKERS = 4;
-
-type LocalSeed = {
-  objects: string;
-  commits: string[];
-};
-
-function yieldSnapshot(): Promise<void> {
-  return new Promise(resolve => setImmediate(resolve));
-}
-
-async function readSnapshotDirectory(fd: number): Promise<string[] | null> {
-  const directory = await fs.opendir(pinnedDescriptorPath(fd));
-  const entries: string[] = [];
-  try {
-    for (;;) {
-      const entry = await directory.read();
-      if (entry === null) return entries;
-      if (entries.length >= SNAPSHOT_MAX_ENTRIES) return null;
-      entries.push(entry.name);
-    }
-  } finally {
-    await directory.close();
-  }
-}
-
-async function createSnapshotDirectory(directory: string, gid: number): Promise<void> {
-  await fs.mkdir(directory);
-  await fs.chown(directory, -1, gid);
-  await fs.chmod(directory, SNAPSHOT_DIRECTORY_MODE);
-}
-
-async function placeSnapshotFile(
-  sourceFd: number,
-  destinationDirectory: string,
-  name: string,
-  gid: number
-): Promise<void> {
-  const destination = path.join(destinationDirectory, name);
-  await fs.copyFile(pinnedDescriptorPath(sourceFd), destination, fsConstants.COPYFILE_FICLONE);
-  await fs.chown(destination, -1, gid);
-  await fs.chmod(destination, SNAPSHOT_FILE_MODE);
-}
-
-/**
- * Runs a fixed number of workers over the items. A failing or invalid item
- * stops new work from being scheduled, but every worker already in flight is
- * awaited before the failure is reported so descriptors and partial copies are
- * settled before callers fall back or remove the scratch directory.
- */
-async function runSnapshotPool<T>(
-  items: readonly T[],
-  limit: number,
-  worker: (item: T) => Promise<boolean>,
-  stop: { stopped: boolean } = { stopped: false }
-): Promise<boolean> {
-  let next = 0;
-  let invalid = false;
-  let processed = 0;
-  const runnerCount = Math.min(limit, items.length);
-  const runners = Array.from({ length: runnerCount }, async () => {
-    while (!stop.stopped) {
-      const index = next;
-      next += 1;
-      if (index >= items.length) return;
-      try {
-        if (!(await worker(items[index]))) {
-          invalid = true;
-          stop.stopped = true;
-          return;
-        }
-      } catch (error) {
-        stop.stopped = true;
-        throw error;
-      }
-      processed += 1;
-      if (processed % SNAPSHOT_YIELD_INTERVAL === 0) await yieldSnapshot();
-    }
-  });
-  let hasError = false;
-  let firstError: unknown;
-  for (const result of await Promise.allSettled(runners)) {
-    if (result.status === 'rejected' && !hasError) {
-      hasError = true;
-      firstError = result.reason;
-    }
-  }
-  if (hasError) throw firstError;
-  return !invalid;
-}
-
-async function snapshotInfoDirectory(infoFd: number): Promise<boolean> {
-  const entries = await readSnapshotDirectory(infoFd);
-  if (entries === null) return false;
-  return !entries.includes('alternates') && !entries.includes('http-alternates');
-}
-
-async function snapshotFiles(
-  sourceFd: number,
-  destinationDirectory: string,
-  entries: string[],
-  gid: number,
-  reject: (entry: string) => boolean,
-  copy: (entry: string) => boolean,
-  stop: { stopped: boolean }
-): Promise<boolean> {
-  return runSnapshotPool(
-    entries,
-    SNAPSHOT_FILE_WORKERS,
-    async entry => {
-      if (reject(entry)) return false;
-      const fileFd = openPinnedFileAt(sourceFd, entry);
-      if (fileFd === null) return false;
-      try {
-        const stat = await fs.stat(pinnedDescriptorPath(fileFd));
-        if (!stat.isFile()) return false;
-        if (copy(entry)) await placeSnapshotFile(fileFd, destinationDirectory, entry, gid);
-        return true;
-      } finally {
-        closePinnedDescriptor(fileFd);
-      }
-    },
-    stop
-  );
-}
-
-async function snapshotPackDirectory(
-  sourceFd: number,
-  destinationDirectory: string,
-  gid: number,
-  stop: { stopped: boolean }
-): Promise<boolean> {
-  await createSnapshotDirectory(destinationDirectory, gid);
-  const entries = await readSnapshotDirectory(sourceFd);
-  if (entries === null) return false;
-  return snapshotFiles(
-    sourceFd,
-    destinationDirectory,
-    entries,
-    gid,
-    entry => entry.endsWith('.promisor'),
-    () => true,
-    stop
-  );
-}
-
-async function snapshotLooseDirectory(
-  parentFd: number,
-  name: string,
-  destinationObjects: string,
-  gid: number,
-  stop: { stopped: boolean }
-): Promise<boolean> {
-  const sourceFd = openPinnedDirectoryAt(parentFd, name);
-  if (sourceFd === null) return false;
-  try {
-    const destinationDirectory = path.join(destinationObjects, name);
-    await createSnapshotDirectory(destinationDirectory, gid);
-    const entries = await readSnapshotDirectory(sourceFd);
-    if (entries === null) return false;
-    return await snapshotFiles(
-      sourceFd,
-      destinationDirectory,
-      entries,
-      gid,
-      () => false,
-      entry => LOOSE_OBJECT.test(entry),
-      stop
-    );
-  } finally {
-    closePinnedDescriptor(sourceFd);
-  }
-}
-
-type SnapshotDirectoryTask = { kind: 'pack' } | { kind: 'loose'; name: string };
-
-/**
- * Snapshot the checkout's object store through descriptor-pinned, no-follow
- * traversal. The wrapper's Git only ever opens the root-owned snapshot, so a
- * workload racing the checkout path cannot redirect it to another directory.
- */
-async function snapshotObjectStore(
-  workspace: string,
-  relativeSegments: string[],
-  destination: string,
-  gid: number
-): Promise<boolean> {
-  const objectsFd = openPinnedDirectory(workspace, relativeSegments.join('/'));
-  if (objectsFd === null) return false;
-  try {
-    await createSnapshotDirectory(destination, gid);
-    const entries = await readSnapshotDirectory(objectsFd);
-    if (entries === null) return false;
-    let sawInfo = false;
-    let sawPack = false;
-    const directories: SnapshotDirectoryTask[] = [];
-    for (const entry of entries) {
-      if (entry === 'info') {
-        sawInfo = true;
-      } else if (entry === 'pack') {
-        sawPack = true;
-        directories.push({ kind: 'pack' });
-      } else if (LOOSE_DIRECTORY.test(entry)) {
-        directories.push({ kind: 'loose', name: entry });
-      } else {
-        return false;
-      }
-    }
-    if (!sawInfo || !sawPack) return false;
-    const infoFd = openPinnedDirectoryAt(objectsFd, 'info');
-    if (infoFd === null) return false;
-    try {
-      if (!(await snapshotInfoDirectory(infoFd))) return false;
-    } finally {
-      closePinnedDescriptor(infoFd);
-    }
-    const stop = { stopped: false };
-    return await runSnapshotPool(
-      directories,
-      SNAPSHOT_DIRECTORY_WORKERS,
-      async task => {
-        if (task.kind === 'pack') {
-          const packFd = openPinnedDirectoryAt(objectsFd, 'pack');
-          if (packFd === null) return false;
-          try {
-            return await snapshotPackDirectory(packFd, path.join(destination, 'pack'), gid, stop);
-          } finally {
-            closePinnedDescriptor(packFd);
-          }
-        }
-        return await snapshotLooseDirectory(objectsFd, task.name, destination, gid, stop);
-      },
-      stop
-    );
-  } finally {
-    closePinnedDescriptor(objectsFd);
-  }
-}
-
-async function readLocalSeed(
-  input: IsolatedWorkspaceGit,
-  scratch: string
-): Promise<LocalSeed | null> {
-  const local = async (args: string[]): Promise<string | null> => {
-    const result = await input.runLocal(args, input.options);
-    return result.exitCode === 0 ? result.stdout.trim() : null;
-  };
-  try {
-    if (input.options.cwd === undefined) return null;
-    const workspace = await fs.realpath(input.options.cwd);
-    const layout = await local([
-      'rev-parse',
-      '--is-shallow-repository',
-      '--path-format=absolute',
-      '--git-path',
-      'objects',
-    ]);
-    const [shallow, objects, ...extra] = layout?.split('\n') ?? [];
-    if (shallow !== 'false' || !objects || extra.length > 0) return null;
-    if (!path.isAbsolute(objects)) return null;
-    const relative = path.relative(workspace, objects);
-    if (
-      relative === '' ||
-      relative === '..' ||
-      relative.startsWith(`..${path.sep}`) ||
-      path.isAbsolute(relative)
-    )
-      return null;
-    const segments = relative.split(path.sep);
-    if (segments.some(segment => segment === '' || segment === '.' || segment === '..'))
-      return null;
-    const refs = await local([
-      'for-each-ref',
-      '--sort=-creatordate',
-      `--count=${SEED_MAX_TIPS}`,
-      '--format=%(objecttype) %(objectname) %(*objecttype) %(*objectname)',
-    ]);
-    if (refs === null) return null;
-    const commits: string[] = [];
-    const seen = new Set<string>();
-    for (const line of refs.split('\n')) {
-      const [type, name, peeledType, peeled] = line.trim().split(/\s+/);
-      const commit = type === 'commit' ? name : peeledType === 'commit' ? peeled : undefined;
-      if (commit === undefined || !LOCAL_OBJECT_ID.test(commit) || seen.has(commit)) continue;
-      seen.add(commit);
-      commits.push(commit);
-    }
-    if (commits.length === 0) return null;
-    const snapshot = path.join(scratch, 'workload-objects');
-    if (!(await snapshotObjectStore(workspace, segments, snapshot, input.workloadGid))) {
-      return null;
-    }
-    return { objects: snapshot, commits };
-  } catch {
-    return null;
-  }
-}
 
 async function createBareRepository(bare: string): Promise<void> {
   await fs.mkdir(path.join(bare, 'objects', 'info'), { recursive: true });
@@ -338,16 +25,6 @@ async function createBareRepository(bare: string): Promise<void> {
     path.join(bare, 'config'),
     '[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tbare = true\n'
   );
-}
-
-async function seedBareRepository(bare: string, seed: LocalSeed): Promise<void> {
-  await fs.writeFile(path.join(bare, 'objects', 'info', 'alternates'), `${seed.objects}\n`);
-  const lines = ['# pack-refs with: peeled fully-peeled sorted '];
-  const width = String(SEED_MAX_TIPS).length;
-  for (const [index, commit] of seed.commits.entries()) {
-    lines.push(`${commit} ${SEED_REF_PREFIX}${String(index + 1).padStart(width, '0')}`);
-  }
-  await fs.writeFile(path.join(bare, 'packed-refs'), `${lines.join('\n')}\n`);
 }
 
 async function grantWorkloadReadAccess(scratch: string, bare: string, gid: number): Promise<void> {
@@ -447,7 +124,10 @@ export async function fetchIsolatedWorkspace(
     input.options.inactivityTimeoutMs !== undefined || historyStep || expandReview
       ? ['--progress']
       : [];
-  const localFetchFlags = [...progress, ref === undefined ? '--prune' : '--no-tags'];
+  const localFetchFlags = [
+    ...progress,
+    ...(ref === undefined ? ['--prune', '--tags'] : ['--no-tags']),
+  ];
   const branch = ref === undefined || ref.startsWith('refs/') ? ref : `refs/heads/${ref}`;
   const fetchRef = branches ? '+refs/heads/*:refs/heads/*' : `${branch}:refs/kilo/fetched`;
   try {
@@ -461,10 +141,7 @@ export async function fetchIsolatedWorkspace(
         return filter;
       blobless = filter.exitCode === 0 && filter.stdout.trim() === 'blob:none';
     }
-    // A promisor pack cannot serve as a complete local seed.
-    const seed = blobless || historyStep ? null : await readLocalSeed(input, scratch);
     await createBareRepository(bare);
-    if (seed !== null) await seedBareRepository(bare, seed);
     // The scratch repository is discarded after the import; prevent fetch from
     // starting a detached maintenance process that could repack it concurrently.
     const fetched = await input.runRemote(
@@ -528,56 +205,39 @@ export async function fetchIsolatedWorkspace(
       : branch?.startsWith('refs/heads/')
         ? `+refs/kilo/fetched:refs/remotes/origin/${branch.slice('refs/heads/'.length)}`
         : 'refs/kilo/fetched';
-    if (seed === null) {
-      const packed = await input.runRemote(
-        [
-          ...(blobless ? ['--no-lazy-fetch'] : []),
-          'bundle',
-          'create',
-          ...progress,
-          bundle,
-          ...(blobless ? ['--filter=blob:none'] : []),
-          ...(branches ? ['--branches', '--tags'] : ['refs/kilo/fetched']),
-        ],
-        { ...remoteOptions, cwd: bare }
-      );
-      if (packed.exitCode !== 0) return packed;
-      const treeBundle = path.join(scratch, 'tree.bundle');
-      const tree = blobless
-        ? await bundleReviewTree(input, remoteOptions, bare, treeBundle)
-        : undefined;
-      if (tree && tree.exitCode !== 0) return tree;
-      await fs.chmod(bare, 0o700);
-      for (const file of tree ? [bundle, treeBundle] : [bundle]) {
-        await fs.chown(file, -1, input.workloadGid);
-        await fs.chmod(file, SNAPSHOT_FILE_MODE);
-      }
-      await fs.chown(scratch, -1, input.workloadGid);
-      await fs.chmod(scratch, SNAPSHOT_DIRECTORY_MODE);
-      if (tree) {
-        // Import the objects directly: fetch can skip a tree it already knows
-        // from the partial clone, even if its blobs are still missing.
-        const imported = await input.runLocal(['bundle', 'unbundle', treeBundle], input.options);
-        if (imported.exitCode !== 0) return imported;
-      }
-      return await input.runLocal(
-        ['-c', 'protocol.file.allow=always', 'fetch', ...localFetchFlags, '--', bundle, localRef],
-        input.options
-      );
-    }
-    await grantWorkloadReadAccess(scratch, bare, input.workloadGid);
-    return await input.runLocal(
+    const packed = await input.runRemote(
       [
-        '-c',
-        'protocol.file.allow=always',
-        'fetch',
-        ...localFetchFlags,
-        '--upload-pack',
-        "git -c safe.directory='*' -c uploadpack.hideRefs=refs/kilo/have/ upload-pack",
-        '--',
-        bare,
-        localRef,
+        ...(blobless ? ['--no-lazy-fetch'] : []),
+        'bundle',
+        'create',
+        ...progress,
+        bundle,
+        ...(blobless ? ['--filter=blob:none'] : []),
+        ...(branches ? ['--branches', '--tags'] : ['refs/kilo/fetched']),
       ],
+      { ...remoteOptions, cwd: bare }
+    );
+    if (packed.exitCode !== 0) return packed;
+    const treeBundle = path.join(scratch, 'tree.bundle');
+    const tree = blobless
+      ? await bundleReviewTree(input, remoteOptions, bare, treeBundle)
+      : undefined;
+    if (tree && tree.exitCode !== 0) return tree;
+    await fs.chmod(bare, 0o700);
+    for (const file of tree ? [bundle, treeBundle] : [bundle]) {
+      await fs.chown(file, -1, input.workloadGid);
+      await fs.chmod(file, SNAPSHOT_FILE_MODE);
+    }
+    await fs.chown(scratch, -1, input.workloadGid);
+    await fs.chmod(scratch, SNAPSHOT_DIRECTORY_MODE);
+    if (tree) {
+      // Import the objects directly: fetch can skip a tree it already knows
+      // from the partial clone, even if its blobs are still missing.
+      const imported = await input.runLocal(['bundle', 'unbundle', treeBundle], input.options);
+      if (imported.exitCode !== 0) return imported;
+    }
+    return await input.runLocal(
+      ['-c', 'protocol.file.allow=always', 'fetch', ...localFetchFlags, '--', bundle, localRef],
       input.options
     );
   } finally {

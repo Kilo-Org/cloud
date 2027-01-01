@@ -112,6 +112,7 @@ export type CoordinatorEnvironment = {
     commands: readonly string[];
     sandboxAllocation: string | null;
     egressMode: ProfileBuildInput['egressMode'];
+    cacheConnection?: boolean;
   }): Promise<BuildTargetResolution>;
 };
 
@@ -784,7 +785,9 @@ export class EnvironmentBuildCoordinator {
    * resolved now. A transient resolver failure must not fail the read or mark
    * the published snapshot incompatible.
    */
-  private async currentTarget(): Promise<BuildTargetResolution | null | 'unknown'> {
+  private async currentTarget(
+    cacheConnection = false
+  ): Promise<BuildTargetResolution | null | 'unknown'> {
     try {
       const input = await this.deps.environment.buildInput(this.environmentId);
       if (input === null) return null;
@@ -794,6 +797,7 @@ export class EnvironmentBuildCoordinator {
         commands: input.commands,
         sandboxAllocation: input.sandboxAllocation,
         egressMode: input.egressMode,
+        cacheConnection,
       });
     } catch (error) {
       this.deps.log('Environment build target is temporarily unavailable', {
@@ -810,7 +814,8 @@ export class EnvironmentBuildCoordinator {
   ): Promise<EnvironmentBuildStatus> {
     const { store } = this.deps;
     const now = this.deps.now();
-    const target = await this.currentTarget();
+    const activeBeforeTarget = store.activeBuild();
+    const target = await this.currentTarget(activeBeforeTarget !== null);
     const active = store.activeBuild();
     const latest = store.latestTerminal();
     const published = store.published();

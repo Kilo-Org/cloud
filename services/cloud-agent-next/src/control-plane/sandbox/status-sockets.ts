@@ -22,6 +22,7 @@ import { projectAllocationStatusSnapshot } from './status-snapshot.js';
 import {
   workspaceSnapshotIdentitySchema,
   workspaceSnapshotStatus,
+  workspaceSnapshotStatusSuppressed,
   type WorkspaceSnapshotIdentity,
   type WorkspaceSnapshotStatus,
 } from './workspace-snapshot.js';
@@ -195,6 +196,9 @@ export function createStatusSockets(
       // per-workspace snapshot fields differ.
       const allocationSnapshot = project(state);
       const workspaceStatuses = new Map<string, WorkspaceSnapshotStatus>();
+      // The repository policy is workspace-wide, so it is read at most once for
+      // the broadcast and reused for every viewer identity.
+      let statusSuppressed: boolean | undefined;
       for (const socket of sockets) {
         const attachment: unknown = socket.deserializeAttachment();
         if (
@@ -222,7 +226,10 @@ export function createStatusSockets(
                 ].join('\0');
           let workspaceStatus = workspaceStatuses.get(key);
           if (workspaceStatus === undefined) {
-            workspaceStatus = workspaceSnapshotStatus(db, identity);
+            if (identity !== null && statusSuppressed === undefined) {
+              statusSuppressed = workspaceSnapshotStatusSuppressed(db);
+            }
+            workspaceStatus = workspaceSnapshotStatus(db, identity, statusSuppressed);
             workspaceStatuses.set(key, workspaceStatus);
           }
           deliver(socket, attachment.sessionId, { ...allocationSnapshot, ...workspaceStatus });

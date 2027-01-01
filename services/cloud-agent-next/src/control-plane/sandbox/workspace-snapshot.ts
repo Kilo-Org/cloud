@@ -407,12 +407,18 @@ export function readWorkspaceSnapshotRaw(db: RouteDatabase, workspaceId: string)
 /** The snapshot fields a status projection adds for one workspace identity. */
 export type WorkspaceSnapshotStatus = { workspaceSnapshot?: { capturedAt: number } };
 
+/** Whether the workspace policy suppresses workspace snapshot status for every viewer. */
+export function workspaceSnapshotStatusSuppressed(db: WorkspaceSpecDatabase): boolean {
+  return readWorkspaceSpec(db)?.spec.repositoryPolicy === 'isolated-read-only';
+}
+
 export function workspaceSnapshotStatus(
   db: WorkspaceSpecDatabase,
-  identity: WorkspaceSnapshotIdentity | null
+  identity: WorkspaceSnapshotIdentity | null,
+  suppressed?: boolean
 ): WorkspaceSnapshotStatus {
-  if (identity === null || readWorkspaceSpec(db)?.spec.repositoryPolicy === 'isolated-read-only')
-    return {};
+  if (identity === null) return {};
+  if (suppressed ?? workspaceSnapshotStatusSuppressed(db)) return {};
   const descriptor = readWorkspaceSnapshot(db, identity.workspaceId);
   return descriptor !== null && sameWorkspaceSnapshotIdentity(descriptor, identity)
     ? { workspaceSnapshot: { capturedAt: descriptor.capturedAt } }

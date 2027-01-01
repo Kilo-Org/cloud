@@ -37,6 +37,59 @@ const FORBIDDEN_WORKSPACE_MEMBERS = new Set([
   'kilo-mcp',
   'kilo-extension',
   'cloudflare-session-ingest',
+  'ai-gateway-secure-proxy',
+  '@kilocode/ai-gateway-secure-proxy-contracts',
+  '@kilocode/encryption',
+  '@kilocode/scim-contracts',
+  '@kilocode/secrets-client',
+  '@kilocode/service-token-client',
+  '@kilocode/uts-contracts',
+  '@kilocode/worker-uts-auth',
+  'cloudflare-git-token-service',
+  'cloudflare-internal-read-proxy',
+  'cloudflare-scim-sync',
+  'cloudflare-security-auto-analysis',
+  'cloudflare-security-sync',
+  'cloudflare-sts',
+  'cloudflare-uts',
+  'cloudflare-uts-feed',
+]);
+const FORBIDDEN_WORKSPACE_DIRS = new Set([
+  'apps/ai-gateway',
+  'apps/ai-gateway-secure-proxy',
+  'packages/ai-gateway-secure-proxy-contracts',
+  'packages/encryption',
+  'packages/scim-contracts',
+  'packages/secrets-client',
+  'packages/service-token-client',
+  'packages/uts-contracts',
+  'packages/worker-uts-auth',
+  'services/git-token-service',
+  'services/internal-read-proxy',
+  'services/scim-sync',
+  'services/security-auto-analysis',
+  'services/security-sync',
+  'services/sts',
+  'services/uts',
+  'services/uts-feed',
+]);
+// typecheck-all.sh branches its trpc extension leg on GITHUB_EVENT_NAME, so
+// merge_group and main push can differ for the same tree; that group stays out.
+const ALLOWED_TYPECHECK_GROUPS = new Set([
+  'web',
+  'storybook',
+  'packages-1',
+  'packages-2',
+  'packages-3',
+  'packages-4',
+]);
+const ALLOWED_LINT_GROUPS = new Set([
+  'trpc',
+  'web-1',
+  'web-2',
+  'packages',
+  'services-1',
+  'services-2',
 ]);
 const FORBIDDEN_SCOPE_TOKENS = new Set([
   'security',
@@ -58,7 +111,23 @@ const FORBIDDEN_TREE_PREFIXES = Object.freeze([
   'scripts/ci',
   'config/env',
   'packages/db/src/migrations',
+  'packages/encryption',
+  'packages/scim-contracts',
+  'packages/secrets-client',
+  'packages/service-token-client',
+  'packages/uts-contracts',
+  'packages/worker-uts-auth',
+  'packages/ai-gateway-secure-proxy-contracts',
+  'apps/ai-gateway',
+  'apps/ai-gateway-secure-proxy',
+  'services/git-token-service',
+  'services/internal-read-proxy',
+  'services/scim-sync',
+  'services/security-auto-analysis',
+  'services/security-sync',
   'services/sts',
+  'services/uts',
+  'services/uts-feed',
 ]);
 const MEMBER_KEYS = new Set(['name', 'dir', 'suite', 'heartbeatResponsible', 'lane']);
 
@@ -106,6 +175,7 @@ function isForbiddenTreePath(file) {
 function isForbiddenWorkspaceMember(member) {
   if (member.suite !== undefined || member.heartbeatResponsible !== undefined) return true;
   if (FORBIDDEN_WORKSPACE_MEMBERS.has(member.name)) return true;
+  if (FORBIDDEN_WORKSPACE_DIRS.has(member.dir)) return true;
   if (Object.hasOwn(EXTRA_CLOSURES, member.name)) return true;
   if (Object.hasOwn(SPECIAL_SUITES, member.name)) return true;
   const lower = `${member.name} ${member.dir}`.toLowerCase();
@@ -139,11 +209,17 @@ function isAllowedKindInput(kind, input) {
     case 'mobile-lint':
       return onlyKeys(input, ['kind']);
     case 'typecheck-group':
+      return (
+        onlyKeys(input, ['kind', 'group', 'affected']) &&
+        typeof input.group === 'string' &&
+        ALLOWED_TYPECHECK_GROUPS.has(input.group) &&
+        isRecord(input.affected)
+      );
     case 'lint-group':
       return (
         onlyKeys(input, ['kind', 'group', 'affected']) &&
         typeof input.group === 'string' &&
-        input.group !== '' &&
+        ALLOWED_LINT_GROUPS.has(input.group) &&
         isRecord(input.affected)
       );
     case 'mobile-typecheck':
@@ -240,6 +316,8 @@ export function computeTaskCacheKey(args = {}) {
     nodeVersion,
     pnpmVersion,
     hasDependents,
+    platform = process.platform,
+    arch = process.arch,
   } = args;
   if (forceFull === true || policyChanged === true) return null;
   if (forceFull !== undefined && typeof forceFull !== 'boolean') return null;
@@ -249,6 +327,8 @@ export function computeTaskCacheKey(args = {}) {
   if (typeof testedTreeSha !== 'string' || !TREE_SHA_RE.test(testedTreeSha)) return null;
   if (typeof nodeVersion !== 'string' || nodeVersion.trim() === '') return null;
   if (typeof pnpmVersion !== 'string' || pnpmVersion.trim() === '') return null;
+  if (typeof platform !== 'string' || platform.trim() === '') return null;
+  if (typeof arch !== 'string' || arch.trim() === '') return null;
   if (!Array.isArray(changedFiles) || changedFiles.length === 0) return null;
   for (const file of changedFiles) {
     if (!isWellFormedRelativePath(file) || isForbiddenTreePath(file)) return null;
@@ -279,6 +359,8 @@ export function computeTaskCacheKey(args = {}) {
       testedTreeSha,
       nodeVersion,
       pnpmVersion,
+      platform,
+      arch,
       task.suite,
       task.key,
       task.profile,

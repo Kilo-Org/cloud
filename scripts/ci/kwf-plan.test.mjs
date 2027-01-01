@@ -2165,6 +2165,16 @@ test('task cache keys cover the audited deterministic task allowlist', () => {
     baseKey,
     'pnpm version is part of the key'
   );
+  assert.notEqual(
+    computeTaskCacheKey(cacheArgs({}, { platform: 'win32' })),
+    baseKey,
+    'platform is part of the key'
+  );
+  assert.notEqual(
+    computeTaskCacheKey(cacheArgs({}, { arch: 'arm64' })),
+    baseKey,
+    'arch is part of the key'
+  );
 });
 
 test('task cache eligibility fails closed for every unaudited input', () => {
@@ -2176,6 +2186,8 @@ test('task cache eligibility fails closed for every unaudited input', () => {
     ['uppercase testedTreeSha', cacheArgs({}, { testedTreeSha: 'A'.repeat(40) })],
     ['missing nodeVersion', cacheArgs({}, { nodeVersion: undefined })],
     ['empty pnpmVersion', cacheArgs({}, { pnpmVersion: '' })],
+    ['empty platform', cacheArgs({}, { platform: '' })],
+    ['empty arch', cacheArgs({}, { arch: '' })],
     ['forceFull', cacheArgs({}, { forceFull: true })],
     ['policyChanged', cacheArgs({}, { policyChanged: true })],
     ['non-boolean forceFull', cacheArgs({}, { forceFull: 'true' })],
@@ -2198,6 +2210,10 @@ test('task cache eligibility fails closed for every unaudited input', () => {
       cacheArgs({}, { changedFiles: ['packages/db/src/migrations/0001_drop.sql'] }),
     ],
     ['sts path', cacheArgs({}, { changedFiles: ['services/sts/src/index.ts'] })],
+    [
+      'ai-gateway-secure-proxy path',
+      cacheArgs({}, { changedFiles: ['apps/ai-gateway-secure-proxy/src/index.ts'] }),
+    ],
     [
       'sensitive path in mixed list',
       cacheArgs({}, { changedFiles: ['docs/guide.md', '.github/workflows/ci.yml'] }),
@@ -2239,6 +2255,22 @@ test('task cache eligibility fails closed for every unaudited input', () => {
       ),
     ],
     ['suite mismatch', cacheArgs({ suite: 'kilo-app-ci' })],
+    [
+      'event-dependent trpc typecheck group',
+      cacheArgs({
+        key: 'ci/typecheck/trpc',
+        obligations: ['typecheck/trpc'],
+        input: { kind: 'typecheck-group', group: 'trpc', affected: { full: false, packages: [] } },
+      }),
+    ],
+    [
+      'unknown lint group',
+      cacheArgs({
+        key: 'ci/lint/unknown',
+        obligations: ['lint/unknown'],
+        input: { kind: 'lint-group', group: 'unknown', affected: { full: false, packages: [] } },
+      }),
+    ],
     [
       'missing input kind',
       cacheArgs({ input: { group: 'web', affected: { full: false, packages: [] } } }),
@@ -2381,9 +2413,9 @@ test('task cache eligibility fails closed for every unaudited input', () => {
       }),
     ],
     [
-      'workspace extra closure member',
+      'workspace extra closure member auto-routing',
       workspaceCacheArgs({
-        members: [{ name: 'cloudflare-sts', dir: 'services/sts' }],
+        members: [{ name: 'auto-routing', dir: 'services/auto-routing' }],
       }),
     ],
     [
@@ -2420,6 +2452,66 @@ test('task cache eligibility fails closed for every unaudited input', () => {
           },
         ],
       }),
+    ],
+    [
+      'workspace ai-gateway-secure-proxy with dependency change',
+      workspaceCacheArgs(
+        {
+          members: [
+            {
+              name: 'ai-gateway-secure-proxy',
+              dir: 'apps/ai-gateway-secure-proxy',
+            },
+          ],
+        },
+        {},
+        { changedFiles: ['packages/db/src/client.ts'] }
+      ),
+    ],
+    [
+      'workspace security-auto-analysis with dependency change',
+      workspaceCacheArgs(
+        {
+          members: [
+            {
+              name: 'cloudflare-security-auto-analysis',
+              dir: 'services/security-auto-analysis',
+            },
+          ],
+        },
+        {},
+        { changedFiles: ['packages/db/src/client.ts'] }
+      ),
+    ],
+    [
+      'workspace security-sync with dependency change',
+      workspaceCacheArgs(
+        {
+          members: [
+            {
+              name: 'cloudflare-security-sync',
+              dir: 'services/security-sync',
+            },
+          ],
+        },
+        {},
+        { changedFiles: ['packages/db/src/client.ts'] }
+      ),
+    ],
+    [
+      'workspace worker-uts-auth with dependency change',
+      workspaceCacheArgs(
+        {
+          members: [
+            {
+              name: '@kilocode/worker-uts-auth',
+              dir: 'packages/worker-uts-auth',
+            },
+          ],
+        },
+        {},
+        { changedFiles: ['packages/db/src/client.ts'] }
+      ),
     ],
     [
       'workspace db scope member',
@@ -2642,6 +2734,10 @@ test('plans emit deterministic t1 cache keys for eligible independent tasks', ()
     assert.ok(lintTasks.length > 0, 'shared change selects lint groups');
     const treeSha = shared.git(['rev-parse', 'HEAD^{tree}']).trim();
     for (const task of [...typecheckTasks, ...lintTasks]) {
+      if (task.input.kind === 'typecheck-group' && task.input.group === 'trpc') {
+        assert.equal(task.cacheKey, null, `${task.key} is event-dependent and fails closed`);
+        continue;
+      }
       assert.match(task.cacheKey, TASK_CACHE_KEY_RE, `${task.key} emits a t1 key`);
       assert.equal(
         task.cacheKey,

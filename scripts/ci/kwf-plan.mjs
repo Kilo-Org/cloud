@@ -1238,6 +1238,8 @@ export function buildNativePlan(rawInput, options = {}) {
         testedTreeSha,
         nodeVersion,
         pnpmVersion,
+        platform: process.platform,
+        arch: process.arch,
         hasDependents: dependedOn.has(task.key),
       });
     }

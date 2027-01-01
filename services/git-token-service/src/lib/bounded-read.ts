@@ -43,6 +43,30 @@ export async function readBoundedBytes(
   return body;
 }
 
+const strictUtf8Decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+
+export function parseBufferedJsonBody(
+  contentType: string | undefined,
+  body: Uint8Array | undefined,
+  maxBytes: number,
+  expectedContentType = 'application/json'
+): { ok: true; value: unknown } | { ok: false; reason: 'missing_body' | 'invalid_request' } {
+  if (!body || body.byteLength === 0) {
+    return { ok: false, reason: 'missing_body' };
+  }
+  if (
+    contentType?.split(';', 1)[0].trim().toLowerCase() !== expectedContentType ||
+    body.byteLength > maxBytes
+  ) {
+    return { ok: false, reason: 'invalid_request' };
+  }
+  try {
+    return { ok: true, value: JSON.parse(strictUtf8Decoder.decode(body)) };
+  } catch {
+    return { ok: false, reason: 'invalid_request' };
+  }
+}
+
 export async function readBoundedJsonBody(
   stream: ReadableStream<unknown>,
   maxBytes: number

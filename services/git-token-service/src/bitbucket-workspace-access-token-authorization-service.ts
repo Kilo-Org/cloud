@@ -1,4 +1,3 @@
-import { createPrivateKey, createPublicKey } from 'node:crypto';
 import { getWorkerDb, type WorkerDb } from '@kilocode/db/client';
 import {
   kilocode_users,
@@ -34,7 +33,10 @@ import {
   invalidateGitTokenKmsDekCacheScope,
 } from './kms-envelope.js';
 import { isLastUsedAtFresh, lastUsedAtStaleBefore } from './lib/last-used-at.js';
-import { readDevRsaPrivateKey, type DevRsaPrivateKeyEnv } from './secrets';
+import {
+  loadActiveBitbucketRsaCredentialKeyPair,
+  type BitbucketRsaCredentialKeyPairEnv,
+} from './secrets';
 
 export type BitbucketWorkspaceAccessTokenAuthorizationCandidate = {
   integrationId: string;
@@ -113,11 +115,7 @@ export type BitbucketWorkspaceAccessTokenAuthorizationResult =
   | { status: 'reconnect_required' }
   | { status: 'temporarily_unavailable' };
 
-type AuthorizationEnv = Pick<CloudflareEnv, 'HYPERDRIVE'> &
-  DevRsaPrivateKeyEnv & {
-    BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID?: string;
-    BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PUBLIC_KEY?: string;
-  };
+type AuthorizationEnv = Pick<CloudflareEnv, 'HYPERDRIVE'> & BitbucketRsaCredentialKeyPairEnv;
 type AuthorizationDependencies = {
   store?: BitbucketWorkspaceAccessTokenAuthorizationStore;
   now?: () => Date;
@@ -775,41 +773,9 @@ export class BitbucketWorkspaceAccessTokenAuthorizationService {
     }
     if (this.env.KMS_GCP) return { status: 'reconnect_required' };
 
-    const keyId = this.env.BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID;
-    const encodedPublicKey = this.env.BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PUBLIC_KEY;
-    let encodedPrivateKey: string;
-    try {
-      encodedPrivateKey = await readDevRsaPrivateKey(
-        this.env,
-        'BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PRIVATE_KEY'
-      );
-    } catch {
-      return temporarilyUnavailable('secret_resolution_failed');
-    }
-    if (!keyId || !encodedPublicKey || !encodedPrivateKey) {
-      return temporarilyUnavailable('secret_missing');
-    }
-
-    let privateKeyPem: string;
-    try {
-      const publicKeyPem = Buffer.from(encodedPublicKey, 'base64').toString('utf8');
-      privateKeyPem = Buffer.from(encodedPrivateKey, 'base64').toString('utf8');
-      if (publicKeyPem.includes('PRIVATE KEY')) {
-        return temporarilyUnavailable('public_key_contains_private_key');
-      }
-      const publicKey = createPublicKey(publicKeyPem);
-      const privateKey = createPrivateKey(privateKeyPem);
-      if (publicKey.asymmetricKeyType !== 'rsa' || privateKey.asymmetricKeyType !== 'rsa') {
-        return temporarilyUnavailable('non_rsa_key_material');
-      }
-      const configuredPublicKey = publicKey.export({ type: 'spki', format: 'der' });
-      const derivedPublicKey = createPublicKey(privateKey).export({ type: 'spki', format: 'der' });
-      if (!configuredPublicKey.equals(derivedPublicKey)) {
-        return temporarilyUnavailable('key_pair_mismatch');
-      }
-    } catch {
-      return temporarilyUnavailable('key_material_invalid');
-    }
+    const keyPair = await loadActiveBitbucketRsaCredentialKeyPair(this.env);
+    if (keyPair.status === 'unavailable') return temporarilyUnavailable(keyPair.reason);
+    const { keyId, privateKeyPem } = keyPair;
 
     let envelope;
     try {

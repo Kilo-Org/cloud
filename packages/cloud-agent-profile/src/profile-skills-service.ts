@@ -296,6 +296,37 @@ export type SkillForSession =
       source: string;
     };
 
+/** Columns needed to materialize one stored skill for a session. */
+export type SkillForSessionRow = {
+  name: string;
+  sourceType: string;
+  sourceUrl: string | null;
+  rawMarkdown: string;
+  files: Record<string, string> | null;
+};
+
+/**
+ * Map a stored skill row to its session shape. Shared by the per-profile
+ * getter and the bundled session-layer query so both validate skills.sh source
+ * URLs and filter companion files identically.
+ */
+export function mapSkillForSession(skill: SkillForSessionRow): SkillForSession {
+  if (skill.sourceType === 'skills-sh') {
+    const parsed = skill.sourceUrl ? parseSkillsShSourceUrl(skill.sourceUrl) : null;
+    if (!parsed || parsed.skill !== skill.name) {
+      throw new Error(`Skill '${skill.name}' does not match its skills.sh source URL`);
+    }
+    return { name: skill.name, source: parsed.ownerRepo };
+  }
+  return {
+    name: skill.name,
+    rawMarkdown: skill.rawMarkdown,
+    // Stored rows keep their accepted entries; entries outside the path rule
+    // are dropped.
+    files: acceptedSkillCompanionFiles(skill.files ?? {}),
+  };
+}
+
 export async function getSkillsForSession(
   db: WorkerDb,
   profileId: string
@@ -317,20 +348,5 @@ export async function getSkillsForSession(
     )
     .orderBy(agent_environment_profile_skills.name);
 
-  return skills.map(skill => {
-    if (skill.sourceType === 'skills-sh') {
-      const parsed = skill.sourceUrl ? parseSkillsShSourceUrl(skill.sourceUrl) : null;
-      if (!parsed || parsed.skill !== skill.name) {
-        throw new Error(`Skill '${skill.name}' does not match its skills.sh source URL`);
-      }
-      return { name: skill.name, source: parsed.ownerRepo };
-    }
-    return {
-      name: skill.name,
-      rawMarkdown: skill.rawMarkdown,
-      // Stored rows keep their accepted entries; entries outside the path rule
-      // are dropped.
-      files: acceptedSkillCompanionFiles(skill.files ?? {}),
-    };
-  });
+  return skills.map(skill => mapSkillForSession(skill));
 }

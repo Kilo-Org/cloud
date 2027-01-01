@@ -502,6 +502,50 @@ function parseSecretValueRecord(
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
+/** Columns needed to materialize one stored MCP server for a session. */
+export type McpServerForSessionRow = {
+  id: string;
+  name: string;
+  type: 'local' | 'remote';
+  enabled: boolean;
+  timeout: number | null;
+  config: unknown;
+};
+
+/**
+ * Map a stored MCP server row to its session shape. Shared by the per-profile
+ * getter and the bundled session-layer query so both bind KMS leaves and drop
+ * malformed values identically.
+ */
+export function mapMcpServerForSession(
+  profileId: string,
+  server: McpServerForSessionRow
+): McpServerForSession {
+  const config = server.config as StoredMcpConfig;
+  const leafAad = (section: AgentProfileMcpSection) => (leaf: string) =>
+    buildAgentProfileMcpSecretAad(profileId, server.id, section, leaf);
+  if (server.type === 'local') {
+    const c = config as StoredMcpLocalConfig;
+    return {
+      name: server.name,
+      type: 'local' as const,
+      enabled: server.enabled,
+      timeout: server.timeout ?? undefined,
+      command: c.command,
+      environment: parseSecretValueRecord(c.environment, leafAad('environment')),
+    };
+  }
+  const c = config as StoredMcpRemoteConfig;
+  return {
+    name: server.name,
+    type: 'remote' as const,
+    enabled: server.enabled,
+    timeout: server.timeout ?? undefined,
+    url: c.url,
+    headers: parseSecretValueRecord(c.headers, leafAad('headers')),
+  };
+}
+
 /**
  * Internal: load MCP servers (with encrypted envelopes intact) for session preparation.
  * No ownership check — the caller must have already verified.
@@ -511,33 +555,16 @@ export async function getMcpServersForSession(
   profileId: string
 ): Promise<McpServerForSession[]> {
   const servers = await db
-    .select()
+    .select({
+      id: agent_environment_profile_mcp_servers.id,
+      name: agent_environment_profile_mcp_servers.name,
+      type: agent_environment_profile_mcp_servers.type,
+      enabled: agent_environment_profile_mcp_servers.enabled,
+      timeout: agent_environment_profile_mcp_servers.timeout,
+      config: agent_environment_profile_mcp_servers.config,
+    })
     .from(agent_environment_profile_mcp_servers)
     .where(eq(agent_environment_profile_mcp_servers.profile_id, profileId));
 
-  return servers.map(server => {
-    const config = server.config as StoredMcpConfig;
-    const leafAad = (section: AgentProfileMcpSection) => (leaf: string) =>
-      buildAgentProfileMcpSecretAad(profileId, server.id, section, leaf);
-    if (server.type === 'local') {
-      const c = config as StoredMcpLocalConfig;
-      return {
-        name: server.name,
-        type: 'local' as const,
-        enabled: server.enabled,
-        timeout: server.timeout ?? undefined,
-        command: c.command,
-        environment: parseSecretValueRecord(c.environment, leafAad('environment')),
-      };
-    }
-    const c = config as StoredMcpRemoteConfig;
-    return {
-      name: server.name,
-      type: 'remote' as const,
-      enabled: server.enabled,
-      timeout: server.timeout ?? undefined,
-      url: c.url,
-      headers: parseSecretValueRecord(c.headers, leafAad('headers')),
-    };
-  });
+  return servers.map(server => mapMcpServerForSession(profileId, server));
 }

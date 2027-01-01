@@ -6,7 +6,14 @@ import { fireEvent, render, waitFor } from '@testing-library/react';
 
 vi.mock('#imports', () => ({ storage: {} }));
 
+const mockDefaults = vi.hoisted(() => ({
+  value: { allowWebMcpInSafeMode: false },
+}));
+
 vi.mock('@/src/shared/web-mcp-settings', () => ({
+  get DEFAULT_WEB_MCP_SETTINGS() {
+    return mockDefaults.value;
+  },
   loadWebMcpSettings: vi.fn(),
   saveWebMcpSettings: vi.fn(),
 }));
@@ -48,6 +55,22 @@ describe('web MCP settings toggle', () => {
       });
     });
     expect(toggle.getAttribute('aria-checked')).toBe('true');
+  });
+
+  it('uses the shared default settings before the stored value loads', () => {
+    mockDefaults.value = { allowWebMcpInSafeMode: true };
+    mockLoad.mockReturnValue(Promise.withResolvers<{ allowWebMcpInSafeMode: boolean }>().promise);
+
+    try {
+      const { getByLabelText } = render(<WebMcpSettings />);
+      const toggle = getByLabelText(TOGGLE_LABEL) as HTMLButtonElement;
+
+      expect(toggle.disabled).toBe(true);
+      expect(toggle.getAttribute('aria-checked')).toBe('true');
+    } finally {
+      mockDefaults.value = { allowWebMcpInSafeMode: false };
+      mockLoad.mockReset();
+    }
   });
 
   it('shows the saved value after a reload', async () => {

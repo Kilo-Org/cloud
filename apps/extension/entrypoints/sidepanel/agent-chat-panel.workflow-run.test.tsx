@@ -13,6 +13,7 @@ import type { AgentWorkflow } from '@/src/shared/agent-workflows';
 import type { EvalTabResult, InspectableTab } from '@/src/shared/tab-debugger';
 
 interface CapturedRunOptions {
+  readonly allowWebMcpInSafeMode?: boolean;
   readonly workflowToolContext?: {
     readonly allowWorkflowsInSafeMode: boolean;
     readonly selectedTabId: number;
@@ -29,6 +30,7 @@ const fixture = vi.hoisted(() => ({
   inspectableTabs: [] as InspectableTab[],
   modelCatalogLoaded: true,
   modelLoadError: undefined as string | undefined,
+  defaultWebMcpSettings: { allowWebMcpInSafeMode: false },
   loadWebMcpSettings: vi.fn(async () => ({ allowWebMcpInSafeMode: false })),
   loadWorkflowSettings: vi.fn(async () => ({
     allowWorkflowsInSafeMode: true,
@@ -242,6 +244,9 @@ vi.mock('@/src/shared/remote-mcp-storage', () => ({
 }));
 
 vi.mock('@/src/shared/web-mcp-settings', () => ({
+  get DEFAULT_WEB_MCP_SETTINGS() {
+    return fixture.defaultWebMcpSettings;
+  },
   loadWebMcpSettings: () => fixture.loadWebMcpSettings(),
 }));
 
@@ -297,6 +302,7 @@ describe('panel workflow runs', () => {
     fixture.conversationStoreLoaded = true;
     fixture.conversationStoreSettled = true;
     fixture.inspectableTabs = [];
+    fixture.defaultWebMcpSettings = { allowWebMcpInSafeMode: false };
     fixture.loadWebMcpSettings.mockClear();
     fixture.loadWorkflowSettings.mockClear();
     fixture.memoriesLoadError = false;
@@ -322,6 +328,7 @@ describe('panel workflow runs', () => {
   });
 
   afterEach(() => {
+    fixture.defaultWebMcpSettings = { allowWebMcpInSafeMode: false };
     getDefaultStore().set(workflowRunRequestAtom, undefined);
   });
 
@@ -429,6 +436,20 @@ describe('panel workflow runs', () => {
 
     expect(fixture.loadWorkflowSettings).not.toHaveBeenCalled();
     expect(fixture.loadWebMcpSettings).not.toHaveBeenCalled();
+  });
+
+  it('falls back to the shared WebMCP default when loading the setting fails', async () => {
+    fixture.defaultWebMcpSettings = { allowWebMcpInSafeMode: true };
+    fixture.loadWebMcpSettings.mockRejectedValueOnce(new Error('read failed'));
+    getDefaultStore().set(workflowRunRequestAtom, { workflowId: 'wf-1' });
+
+    renderPanel();
+
+    await waitFor(() => {
+      expect(fixture.runAgentOptions).toBeDefined();
+    });
+
+    expect(fixture.runAgentOptions?.allowWebMcpInSafeMode).toBe(true);
   });
 
   it('re-reads workflow settings for the started turn', async () => {

@@ -319,8 +319,8 @@ describe('session card layout: states', () => {
     expect(texts(banner)).toContain('Last known ·');
   });
 
-  it('shows the trimmed command with Approve and Open on a permission wait', () => {
-    const { banner } = render({
+  it('shows the command with Open on the Lock Screen card and Approve on the expanded card', () => {
+    const { banner, expandedBottom } = render({
       ...BASE,
       statusKind: 'needsInput',
       awaitingPermission: true,
@@ -332,7 +332,7 @@ describe('session card layout: states', () => {
     expect(shown).toContain('Needs input');
     expect(shown).toContain('Wants to run');
     expect(shown).toContain('pnpm drizzle migrate');
-    expect(shown).toContain('Approve');
+    expect(shown).not.toContain('Approve');
     // Open is a round icon with a spoken label, so the card fits the controls.
     const open = collect(banner).find(item => item.kind === 'Link');
     expect(
@@ -341,6 +341,81 @@ describe('session card layout: states', () => {
     expect(shown).not.toContain('Open');
     // The plan bar stays off this state: the command owns the room.
     expect(shown).not.toContain('7');
+    expect(collect(banner).some(item => item.kind === 'Button')).toBe(false);
+
+    expect(texts(expandedBottom)).toContain('Approve');
+    expect(texts(expandedBottom)).toContain('pnpm drizzle migrate');
+    expect(collect(expandedBottom).some(item => item.kind === 'Link')).toBe(true);
+    expect(collect(expandedBottom).some(item => item.kind === 'Button')).toBe(true);
+  });
+
+  it('offers Open without Approve on the Watch and CarPlay card', () => {
+    const { bannerSmall } = renderWithCopy({
+      sessionUrlPrefix: 'kiloapp:///test-prefix',
+      open: 'Open',
+    })({
+      ...BASE,
+      statusKind: 'needsInput',
+      awaitingPermission: true,
+      approvalKey: 'a'.repeat(64),
+      permissionCommand: 'pnpm test',
+    });
+    const shown = texts(bannerSmall);
+    expect(shown).toContain('Open');
+    expect(shown).not.toContain('Approve');
+    expect(collect(bannerSmall).some(item => item.kind === 'Button')).toBe(false);
+    const open = collect(bannerSmall).find(item => item.kind === 'Link');
+    expect(open?.props.destination).toBe('kiloapp:///test-prefix/ses_1');
+  });
+
+  it.each([
+    ['missing', undefined],
+    ['blank', '   '],
+    ['over the display limit', 'x'.repeat(61)],
+    ['truncated upstream', `${'x'.repeat(59)}…`],
+  ])(
+    'offers Open without Approve on the expanded card when the command is %s',
+    (_label, permissionCommand) => {
+      const { expandedBottom } = render({
+        ...BASE,
+        statusKind: 'needsInput',
+        awaitingPermission: true,
+        approvalKey: 'a'.repeat(64),
+        permissionCommand,
+      });
+      const shown = texts(expandedBottom);
+      expect(shown).not.toContain('Approve');
+      expect(collect(expandedBottom).some(item => item.kind === 'Button')).toBe(false);
+      expect(collect(expandedBottom).some(item => item.kind === 'Link')).toBe(true);
+      const command = (permissionCommand ?? '').trim();
+      if (command.length > 0) {
+        const preview = collect(expandedBottom).find(
+          item => item.kind === 'Text' && item.props.children === command
+        );
+        const modifiers = (preview?.props.modifiers ?? []) as { $type: string; args?: unknown }[];
+        expect(modifiers.find(modifier => modifier.$type === 'lineLimit')?.args).toBe(2);
+      }
+    }
+  );
+
+  it('shows the complete expanded command unwrapped across its own row', () => {
+    const command = 'pnpm --filter web exec next build --no-lint';
+    const { expandedBottom } = render({
+      ...BASE,
+      statusKind: 'needsInput',
+      awaitingPermission: true,
+      approvalKey: 'a'.repeat(64),
+      permissionCommand: command,
+    });
+    const commandText = collect(expandedBottom).find(
+      item => item.kind === 'Text' && item.props.children === command
+    );
+    const modifiers = (commandText?.props.modifiers ?? []) as { $type: string; args?: unknown }[];
+    expect(modifiers.find(modifier => modifier.$type === 'lineLimit')).toBeUndefined();
+    expect(modifiers.find(modifier => modifier.$type === 'fixedSize')?.args).toEqual({
+      horizontal: false,
+      vertical: true,
+    });
   });
 
   it('builds the Open link from the baked session prefix', () => {
@@ -831,15 +906,19 @@ describe('session card layout: surfaces', () => {
     );
   });
 
-  it('keeps the approve and open targets for a press', () => {
-    const { banner } = render({
+  it('keeps the approve and open targets for a press on the expanded card', () => {
+    const state: State = {
       ...BASE,
       statusKind: 'needsInput',
       awaitingPermission: true,
       approvalKey: 'a'.repeat(64),
-    });
-    const buttons = collect(banner).filter(item => item.kind === 'Button');
+      permissionCommand: 'pnpm test',
+    };
+    const { banner, expandedBottom } = render(state);
+    const buttons = collect(expandedBottom).filter(item => item.kind === 'Button');
     expect(buttons.map(button => button.props.target)).toEqual(['approve']);
+    expect(collect(expandedBottom).some(item => item.kind === 'Link')).toBe(true);
+    expect(collect(banner).some(item => item.kind === 'Button')).toBe(false);
     expect(collect(banner).some(item => item.kind === 'Link')).toBe(true);
   });
 
@@ -850,12 +929,15 @@ describe('session card layout: surfaces', () => {
       statusKind: 'needsInput',
       awaitingPermission: true,
       approvalKey: 'a'.repeat(64),
+      permissionCommand: 'pnpm test',
     });
-    for (const surface of [layout.banner, layout.bannerSmall, layout.expandedBottom]) {
-      const buttons = collect(surface).filter(item => item.kind === 'Button');
-      expect(buttons.map(button => button.props)).toMatchObject([
-        { target: approveTarget, openAppWhenRun: true },
-      ]);
+    for (const surface of [layout.banner, layout.bannerSmall]) {
+      expect(collect(surface).filter(item => item.kind === 'Button')).toEqual([]);
+      expect(collect(surface).some(item => item.kind === 'Link')).toBe(true);
     }
+    const buttons = collect(layout.expandedBottom).filter(item => item.kind === 'Button');
+    expect(buttons.map(button => button.props)).toMatchObject([
+      { target: approveTarget, openAppWhenRun: true },
+    ]);
   });
 });

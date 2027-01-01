@@ -505,6 +505,7 @@ describe('handleGlanceableInteraction on a session card', () => {
     statusKind: 'needsInput',
     awaitingPermission: true,
     approvalKey: KEY,
+    permissionCommand: 'pnpm test',
   };
   const PRESS_KEY = mocks.pressKey('session-3', KEY);
   /** The attempt the press flow admits; one per tap. */
@@ -779,6 +780,22 @@ describe('handleGlanceableInteraction on a session card', () => {
     ).resolves.toEqual({ kind: 'none' });
     expect(mocks.runGlanceableApprove).not.toHaveBeenCalled();
     expect(mocks.beginSessionCardPress).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['missing', undefined],
+    ['blank', '   '],
+    ['over the display limit', 'x'.repeat(61)],
+    ['truncated upstream', `${'x'.repeat(59)}…`],
+  ])('answers nothing when the card command is %s', async (_label, permissionCommand) => {
+    mocks.findSessionCard.mockReturnValue(card({ ...WAITING, permissionCommand }));
+
+    await expect(
+      handleGlanceableInteraction(event(SESSION_ACTIVITY_ID, GLANCEABLE_APPROVE_TARGET))
+    ).resolves.toEqual({ kind: 'none' });
+    expect(mocks.runGlanceableApprove).not.toHaveBeenCalled();
+    expect(mocks.beginSessionCardPress).not.toHaveBeenCalled();
+    expect(mocks.toastError).not.toHaveBeenCalled();
   });
 
   it('refuses a second tap while the first request is still in flight', async () => {

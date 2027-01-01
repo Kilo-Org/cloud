@@ -79,12 +79,18 @@ const layout: LiveActivityComponent<ContentState> = (props, activityEnvironment)
   // The literal, not an imported constant: see the note at the top of the file.
   // eslint-disable-next-line typescript-eslint/no-inferrable-types -- replaced source literal
   const copySource: string = '__KILO_GLANCEABLE_COPY__';
-  type Copy = Record<string, string> & { quietAfterMs?: number };
+  type Copy = Record<string, string> & {
+    quietAfterMs?: number;
+    permissionCommandLimit?: number;
+  };
   const COPY = JSON.parse(copySource.startsWith('{') ? copySource : '{}') as Copy;
   // The quiet window arrives through the baked copy, which `layout-copy.ts`
   // sources from the shared `SESSION_CARD_QUIET_AFTER_MS`; the fallback matches
   // it when no copy is baked.
   const QUIET_AFTER_MS = COPY.quietAfterMs ?? 5 * 60 * 1000;
+  // The command limit arrives the same way; the fallback matches
+  // `SESSION_LIVE_COMMAND_LIMIT` when no copy is baked.
+  const PERMISSION_COMMAND_LIMIT = COPY.permissionCommandLimit ?? 60;
   const locale = COPY.locale ?? 'en';
   const approveTarget = COPY.approveTarget ?? 'approve';
   const WidgetButton = Button as (props: WidgetButtonProps) => React.JSX.Element;
@@ -352,12 +358,20 @@ const layout: LiveActivityComponent<ContentState> = (props, activityEnvironment)
   const finishedInText = (duration: string) =>
     finishedInTemplate.split('{{duration}}').join(duration);
 
-  // Approve answers only the exact request the card carries.
+  // Approve answers only the exact request the card carries, and only when the
+  // card can show the whole command: a missing or upstream-truncated command
+  // leaves Open as the way to inspect the request before approving.
   const approving = props.approving === true && kind === 'needsInput';
+  const permissionCommand = (props.permissionCommand ?? '').trim();
+  const hasCompleteCommand =
+    permissionCommand.length > 0 &&
+    permissionCommand.length <= PERMISSION_COMMAND_LIMIT &&
+    !permissionCommand.endsWith('…');
   const canApprove =
     kind === 'needsInput' &&
     props.awaitingPermission === true &&
-    (props.approvalKey ?? '').length > 0;
+    (props.approvalKey ?? '').length > 0 &&
+    hasCompleteCommand;
   // A retry in flight hides the failure line it answers.
   const notice = approving || kind !== 'needsInput' ? null : (props.notice ?? null);
   const sessionId = props.sessionId ?? '';
@@ -653,9 +667,8 @@ const layout: LiveActivityComponent<ContentState> = (props, activityEnvironment)
       return parts.join(', ');
     }
     if (kind === 'needsInput') {
-      const command = (props.permissionCommand ?? '').trim();
-      return command.length > 0
-        ? `${COPY.permissionWants ?? 'Wants to run'} ${command}`
+      return permissionCommand.length > 0
+        ? `${COPY.permissionWants ?? 'Wants to run'} ${permissionCommand}`
         : (COPY.answerNeeded ?? 'Answer needed');
     }
     if (quiet) {
@@ -733,19 +746,17 @@ const layout: LiveActivityComponent<ContentState> = (props, activityEnvironment)
       );
     }
     if (kind === 'needsInput') {
-      const command = (props.permissionCommand ?? '').trim();
       return (
         <HStack spacing={6}>
           {text(
-            command.length > 0
+            permissionCommand.length > 0
               ? (COPY.permissionWants ?? 'Wants to run')
               : (COPY.answerNeeded ?? 'Answer needed'),
             size,
             scheme.fg,
             'semibold'
           )}
-          {command.length > 0 ? text(command, size, scheme.muted) : null}
-          {command.length > 0 || plan === null
+          {permissionCommand.length > 0 || plan === null
             ? null
             : text(`${count(planDone)}/${count(planTotal)}`, size, scheme.muted)}
           <Spacer minLength={6} />
@@ -814,16 +825,17 @@ const layout: LiveActivityComponent<ContentState> = (props, activityEnvironment)
   // Approve (or the muted Approving… pill while the press runs) and Open. The
   // target comes from the baked `approveTarget` copy, which `layout-copy.ts`
   // sources from `GLANCEABLE_APPROVE_TARGET` in `approve-target.ts`.
-  const actions = (scheme: Scheme) => {
+  const actions = (scheme: Scheme, allowDirectApprove = true) => {
     const open =
       openUrl === null ? null : (
         <Link destination={openUrl} modifiers={[accessibilityLabel(COPY.open ?? 'Open')]}>
           {openIcon({ fill: scheme.secondary, color: scheme.fg })}
         </Link>
       );
-    // A waiting question has nothing to approve: its card offers Open alone,
-    // which is the way to answer it.
-    if (!approving && !canApprove) {
+    const showsApprove = allowDirectApprove && canApprove;
+    // A waiting question has nothing to approve, and a card that cannot show
+    // the whole command leaves approval to the app: it offers Open alone.
+    if (!approving && !showsApprove) {
       if (kind !== 'needsInput') {
         return null;
       }
@@ -833,22 +845,26 @@ const layout: LiveActivityComponent<ContentState> = (props, activityEnvironment)
         </HStack>
       );
     }
+    let control = null;
+    if (approving) {
+      control = pill(COPY.approving ?? 'Approving…', {
+        fill: scheme.secondary,
+        color: scheme.muted,
+      });
+    } else if (showsApprove) {
+      control = (
+        <WidgetButton
+          openAppWhenRun
+          target={approveTarget}
+          modifiers={[buttonStyle('plain'), accessibilityLabel(COPY.approve ?? 'Approve')]}
+        >
+          {pill(COPY.approve ?? 'Approve', { fill: scheme.primary, color: scheme.primaryFg })}
+        </WidgetButton>
+      );
+    }
     return (
       <HStack alignment="center" spacing={4}>
-        {approving ? (
-          pill(COPY.approving ?? 'Approving…', {
-            fill: scheme.secondary,
-            color: scheme.muted,
-          })
-        ) : (
-          <WidgetButton
-            openAppWhenRun
-            target={approveTarget}
-            modifiers={[buttonStyle('plain'), accessibilityLabel(COPY.approve ?? 'Approve')]}
-          >
-            {pill(COPY.approve ?? 'Approve', { fill: scheme.primary, color: scheme.primaryFg })}
-          </WidgetButton>
-        )}
+        {control}
         {open}
       </HStack>
     );
@@ -866,6 +882,25 @@ const layout: LiveActivityComponent<ContentState> = (props, activityEnvironment)
         <Spacer minLength={6} />
         {actions(scheme)}
       </HStack>
+      {kind === 'needsInput' && permissionCommand.length > 0 ? (
+        <VStack alignment="leading" spacing={0} modifiers={[padding({ top: 6 })]}>
+          {hasCompleteCommand ? (
+            <Text
+              modifiers={[
+                scaledFont(13),
+                foregroundStyle(scheme.fg),
+                fixedSize({ horizontal: false, vertical: true }),
+              ]}
+            >
+              {permissionCommand}
+            </Text>
+          ) : (
+            <Text modifiers={[scaledFont(13), lineLimit(2), foregroundStyle(scheme.muted)]}>
+              {permissionCommand}
+            </Text>
+          )}
+        </VStack>
+      ) : null}
       {quiet ? (
         <VStack alignment="leading" spacing={0} modifiers={[padding({ top: 6 })]}>
           {quietLine(13, scheme.warn)}
@@ -958,11 +993,10 @@ const layout: LiveActivityComponent<ContentState> = (props, activityEnvironment)
       );
     }
     if (kind === 'needsInput') {
-      const command = (props.permissionCommand ?? '').trim();
-      return command.length > 0 ? (
+      return permissionCommand.length > 0 ? (
         <HStack spacing={6}>
           {text(COPY.permissionWants ?? 'Wants to run', size, scheme.fg, 'semibold')}
-          {text(command, size, scheme.muted)}
+          {text(permissionCommand, size, scheme.muted)}
         </HStack>
       ) : (
         text(COPY.answerNeeded ?? 'Answer needed', size, scheme.fg, 'semibold')
@@ -1040,7 +1074,7 @@ const layout: LiveActivityComponent<ContentState> = (props, activityEnvironment)
         </HStack>
         <HStack alignment="center" spacing={8} modifiers={[padding({ top: 8 })]}>
           {statusLine(scheme, true)}
-          {actions(scheme)}
+          {actions(scheme, false)}
         </HStack>
         {detail === null ? null : (
           <HStack alignment="center" spacing={0} modifiers={[padding({ top: 6 })]}>
@@ -1071,10 +1105,10 @@ const layout: LiveActivityComponent<ContentState> = (props, activityEnvironment)
     ),
     // The Apple Watch and CarPlay small family. The CarPlay Dashboard slot is
     // narrow and short and adds no margins, so the card is two compact rows:
-    // the mark, the title and a compact Approve (the title truncates to make
-    // room), then the status line or a failed press's line. Tapping the card
-    // opens the session, so Open is not drawn. CarPlay shows Approve but
-    // disables it; Apple Watch lets it act.
+    // the mark and the title with an Open link on a permission wait (the title
+    // truncates to make room), then the status line or a failed press's line.
+    // These small frames cannot show the command being approved, so approval
+    // happens after opening the session to inspect the full command.
     bannerSmall: (
       <VStack
         alignment="leading"
@@ -1097,26 +1131,10 @@ const layout: LiveActivityComponent<ContentState> = (props, activityEnvironment)
             {text(title, 13, island.fg, 'semibold')}
           </HStack>
           <Spacer minLength={4} />
-          {canApprove && !approving ? (
-            <WidgetButton
-              openAppWhenRun
-              target={approveTarget}
-              modifiers={[buttonStyle('plain'), accessibilityLabel(COPY.approve ?? 'Approve')]}
-            >
-              <Text
-                modifiers={[
-                  font({ size: 12, weight: 'semibold' }),
-                  lineLimit(1),
-                  fixedSize({ horizontal: true, vertical: false }),
-                  foregroundStyle(island.primaryFg),
-                  padding({ horizontal: 10 }),
-                  frame({ height: 24 }),
-                  background(island.primary, shapes.capsule()),
-                ]}
-              >
-                {COPY.approve ?? 'Approve'}
-              </Text>
-            </WidgetButton>
+          {kind === 'needsInput' && !approving && openUrl !== null ? (
+            <Link destination={openUrl} modifiers={[accessibilityLabel(COPY.open ?? 'Open')]}>
+              {pill(COPY.open ?? 'Open', { fill: island.secondary, color: island.fg })}
+            </Link>
           ) : null}
         </HStack>
         {notice === null ? statusLine(island, true) : text(notice, 12, island.warn, 'semibold')}

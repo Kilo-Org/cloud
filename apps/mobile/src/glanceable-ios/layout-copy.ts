@@ -1,5 +1,6 @@
 import { GLANCEABLE_STATUS_KIND_RANK } from '@kilocode/app-shared/glanceable-agents-snapshot';
 import { SESSION_CARD_QUIET_AFTER_MS } from '@kilocode/notifications/schemas';
+import { SESSION_LIVE_COMMAND_LIMIT } from '@kilocode/session-ingest-contracts';
 
 import { i18n } from '@/i18n';
 import { glanceableDigits, glanceableGroupSeparator } from '@/lib/glanceable/count-format';
@@ -136,6 +137,9 @@ export function glanceableLayoutCopy() {
     widgetApproveAction: HOME_WIDGET_CONTRACT.press.actions.approve,
     widgetNewAgentAction: HOME_WIDGET_CONTRACT.press.actions.newAgent,
     quietAfterMs: SESSION_CARD_QUIET_AFTER_MS,
+    // The longest permission command a card can show without truncation; the
+    // stringified layout cannot import the shared constant.
+    permissionCommandLimit: SESSION_LIVE_COMMAND_LIMIT,
   };
 }
 

@@ -3,6 +3,8 @@
 import { type UserInteractionEvent } from 'expo-widgets';
 import { toast } from 'sonner-native';
 
+import { SESSION_LIVE_COMMAND_LIMIT } from '@kilocode/session-ingest-contracts';
+
 import { i18n } from '@/i18n';
 import { applyStoredLanguage } from '@/lib/glanceable/apply-stored-language';
 import { type GlanceableApproveResult, runGlanceableApprove } from '@/lib/glanceable/approve-ask';
@@ -283,7 +285,15 @@ async function approveFromSessionCard(activity: SessionActivity): Promise<Glance
   const props = activity.getProps();
   const sessionId = props?.sessionId ?? '';
   const approvalKey = props?.approvalKey ?? '';
-  if (sessionId.length === 0 || approvalKey.length === 0 || props?.awaitingPermission !== true) {
+  const permissionCommand = (props?.permissionCommand ?? '').trim();
+  if (
+    sessionId.length === 0 ||
+    approvalKey.length === 0 ||
+    props?.awaitingPermission !== true ||
+    permissionCommand.length === 0 ||
+    permissionCommand.length > SESSION_LIVE_COMMAND_LIMIT ||
+    permissionCommand.endsWith('…')
+  ) {
     return { kind: 'none' };
   }
   // The request itself is the press key, so a second tap while this one is in

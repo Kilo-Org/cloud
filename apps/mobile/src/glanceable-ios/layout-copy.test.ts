@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest';
 
 import { GLANCEABLE_STATUS_KIND_RANK } from '@kilocode/app-shared/glanceable-agents-snapshot';
 import { SESSION_CARD_QUIET_AFTER_MS } from '@kilocode/notifications/schemas';
+import { SESSION_LIVE_COMMAND_LIMIT } from '@kilocode/session-ingest-contracts';
 
 import { i18n } from '@/i18n';
 
@@ -162,6 +163,10 @@ describe('withGlanceableCopy', () => {
 
   it('bakes the session card quiet window from the shared constant', () => {
     expect(glanceableLayoutCopy().quietAfterMs).toBe(SESSION_CARD_QUIET_AFTER_MS);
+  });
+
+  it('bakes the session card permission command limit from the shared constant', () => {
+    expect(glanceableLayoutCopy().permissionCommandLimit).toBe(SESSION_LIVE_COMMAND_LIMIT);
   });
 
   it('bakes the scheduled row label from the reviewed key', () => {

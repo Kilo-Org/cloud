@@ -296,6 +296,37 @@ export type SkillForSession =
       source: string;
     };
 
+/** Raw stored skill fields needed to materialize a session entry. */
+export type StoredSkillForSessionRow = {
+  name: string;
+  sourceType: AgentEnvironmentProfileSkill['source_type'];
+  sourceUrl: string | null;
+  rawMarkdown: string;
+  files: Record<string, string> | null | undefined;
+};
+
+/**
+ * Materialize one stored skill for session preparation. Shared by the
+ * per-profile getter and the batched session read so both validate skills.sh
+ * references and filter companion files identically.
+ */
+export function materializeSkillForSession(skill: StoredSkillForSessionRow): SkillForSession {
+  if (skill.sourceType === 'skills-sh') {
+    const parsed = skill.sourceUrl ? parseSkillsShSourceUrl(skill.sourceUrl) : null;
+    if (!parsed || parsed.skill !== skill.name) {
+      throw new Error(`Skill '${skill.name}' does not match its skills.sh source URL`);
+    }
+    return { name: skill.name, source: parsed.ownerRepo };
+  }
+  return {
+    name: skill.name,
+    rawMarkdown: skill.rawMarkdown,
+    // Stored rows keep their accepted entries; entries outside the path rule
+    // are dropped.
+    files: acceptedSkillCompanionFiles(skill.files ?? {}),
+  };
+}
+
 export async function getSkillsForSession(
   db: WorkerDb,
   profileId: string
@@ -317,20 +348,5 @@ export async function getSkillsForSession(
     )
     .orderBy(agent_environment_profile_skills.name);
 
-  return skills.map(skill => {
-    if (skill.sourceType === 'skills-sh') {
-      const parsed = skill.sourceUrl ? parseSkillsShSourceUrl(skill.sourceUrl) : null;
-      if (!parsed || parsed.skill !== skill.name) {
-        throw new Error(`Skill '${skill.name}' does not match its skills.sh source URL`);
-      }
-      return { name: skill.name, source: parsed.ownerRepo };
-    }
-    return {
-      name: skill.name,
-      rawMarkdown: skill.rawMarkdown,
-      // Stored rows keep their accepted entries; entries outside the path rule
-      // are dropped.
-      files: acceptedSkillCompanionFiles(skill.files ?? {}),
-    };
-  });
+  return skills.map(materializeSkillForSession);
 }

@@ -1160,20 +1160,20 @@ describe('mergeProfileConfiguration', () => {
     ] as const;
 
     /**
-     * A drizzle client over the shared test pool whose query logger records
-     * every SQL statement, so a test can count how often the merge reads
-     * each profile collection table.
+     * A drizzle client over the shared test pool whose client records every
+     * SQL statement sent through pg, including raw `execute` statements. That
+     * makes both per-table reads and the total statement count observable.
      */
     function createQueryCountingDb() {
       const statements: string[] = [];
-      const countingDb = drizzle(pool, {
-        schema,
-        logger: {
-          logQuery: (query: string) => {
-            statements.push(query);
-          },
+      const client = {
+        query: (query: string | { text: string }, params?: unknown[]) => {
+          statements.push(typeof query === 'string' ? query : query.text);
+          return (pool.query as (...args: unknown[]) => unknown).apply(pool, [query, params]);
         },
-      });
+        connect: () => pool.connect(),
+      };
+      const countingDb = drizzle(client as unknown as typeof pool, { schema });
       return { countingDb, statements };
     }
 
@@ -1197,6 +1197,10 @@ describe('mergeProfileConfiguration', () => {
       await addCommands(profileId, ['profile-setup-command']);
       await addSkill(profileId, 'reviewer-skill', 'profile skill body', { enabled: true });
       await addAgent(profileId, 'reviewer', 'Reviewer', 'profile reviewer prompt');
+      await addMcpLocal(profileId, 'reviewer-mcp', ['mcp-command'], {
+        environment: { PLAIN: 'value' },
+      });
+      await addInstruction(profileId, 'reviewer-instruction', 'profile instruction body');
 
       const { countingDb, statements } = createQueryCountingDb();
 
@@ -1211,29 +1215,92 @@ describe('mergeProfileConfiguration', () => {
       expect(result.envVars).toEqual({ PROFILE_VAR: 'profile-var-value' });
       expect(result.setupCommands).toEqual(['profile-setup-command']);
       expect(result.agents?.map(a => a.slug)).toEqual(['reviewer']);
+      expect(result.mcpServers?.map(server => server.name)).toEqual(['reviewer-mcp']);
+      expect(result.instructions?.map(instruction => instruction.name)).toEqual([
+        'reviewer-instruction',
+      ]);
 
-      // The default resolution reads each profile table exactly once: the
-      // session layer transaction holds the only collection reads.
+      // One statement resolves selection and one reads every collection for
+      // the resolved profile, with each table read exactly once.
+      expect(statements).toHaveLength(2);
       for (const name of profileCollectionTables) {
         expect(`${name}: ${countTableReads(statements, name)}`).toBe(`${name}: 1`);
       }
-      expect(statements.length).toBeGreaterThanOrEqual(profileCollectionTables.length);
     });
 
     test('an explicit profileId reads its collections once', async () => {
       const user = await insertTestUser();
       const owner: ProfileOwner = { type: 'user', id: user.id };
       const defaultId = await createProfile(owner, 'unused-default', { isDefault: true });
+      await addVar(defaultId, 'DEFAULT_VAR', 'default-var-value');
+      await addCommands(defaultId, ['default-setup-command']);
       await addSkill(defaultId, 'default-skill', 'default skill body');
       const selectedId = await createProfile(owner, 'selected-profile');
+      await addVar(selectedId, 'SELECTED_VAR', 'selected-var-value');
+      await addCommands(selectedId, ['selected-setup-command']);
       await addSkill(selectedId, 'selected-skill', 'selected skill body', { enabled: true });
+      await addAgent(selectedId, 'selected-agent', 'Selected', 'selected agent prompt');
 
       const { countingDb, statements } = createQueryCountingDb();
 
       const result = await mergeProfileConfiguration(countingDb, { owner, profileId: selectedId });
 
+      expect(result.envVars).toEqual({ SELECTED_VAR: 'selected-var-value' });
+      expect(result.setupCommands).toEqual(['selected-setup-command']);
       expect(result.skills?.map(s => s.name)).toEqual(['selected-skill']);
+      expect(result.agents?.map(a => a.slug)).toEqual(['selected-agent']);
+      expect(statements).toHaveLength(2);
+      for (const name of profileCollectionTables) {
+        expect(`${name}: ${countTableReads(statements, name)}`).toBe(`${name}: 1`);
+      }
+    });
 
+    test('two resolved layers merge their collections in one statement per table', async () => {
+      const user = await insertTestUser();
+      const owner: ProfileOwner = { type: 'user', id: user.id };
+      const baseProfileId = await createProfile(owner, 'repo-bound-base');
+      await addVar(baseProfileId, 'SHARED_VAR', 'base-value');
+      await addVar(baseProfileId, 'BASE_ONLY_VAR', 'base-only-value');
+      await addCommands(baseProfileId, ['base-setup-command']);
+      await addSkill(baseProfileId, 'base-skill', 'base skill body');
+      await addAgent(baseProfileId, 'base-agent', 'Base Agent', 'base agent prompt');
+      await bindRepo(owner, 'org/repo', 'github', baseProfileId);
+
+      const overrideProfileId = await createProfile(owner, 'explicit-override');
+      await addVar(overrideProfileId, 'SHARED_VAR', 'override-value');
+      await addVar(overrideProfileId, 'OVERRIDE_ONLY_VAR', 'override-only-value');
+      await addCommands(overrideProfileId, ['override-setup-command']);
+      await addSkill(overrideProfileId, 'override-skill', 'override skill body');
+      await addAgent(overrideProfileId, 'override-agent', 'Override Agent', 'override prompt');
+
+      const { countingDb, statements } = createQueryCountingDb();
+
+      const result = await mergeProfileConfiguration(countingDb, {
+        owner,
+        profileId: overrideProfileId,
+        repoFullName: ' ORG/Repo ',
+        platform: 'github',
+      });
+
+      expect(result.envVars).toEqual({
+        SHARED_VAR: 'override-value',
+        BASE_ONLY_VAR: 'base-only-value',
+        OVERRIDE_ONLY_VAR: 'override-only-value',
+      });
+      expect(result.setupCommands).toEqual(['base-setup-command', 'override-setup-command']);
+      expect(result.skills?.map(skill => skill.name).sort()).toEqual([
+        'base-skill',
+        'override-skill',
+      ]);
+      expect(result.agents?.map(agent => agent.slug).sort()).toEqual([
+        'base-agent',
+        'override-agent',
+      ]);
+      expect(result.resolvedProfileId).toBe(overrideProfileId);
+
+      // Selection resolves both layers at once and one collection statement
+      // spans both profiles, reading each table exactly once.
+      expect(statements).toHaveLength(2);
       for (const name of profileCollectionTables) {
         expect(`${name}: ${countTableReads(statements, name)}`).toBe(`${name}: 1`);
       }

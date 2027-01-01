@@ -825,18 +825,18 @@ describe('Profile config import', () => {
       const lockClient = await pool.connect();
       try {
         await lockClient.query('BEGIN');
-        // ACCESS EXCLUSIVE blocks plain SELECTs on this table. Resolution
-        // reads mcp servers third, after vars and setup commands, so its
-        // repeatable-read snapshot is established before the import commits.
+        // ACCESS EXCLUSIVE blocks the collection statement, which reads all
+        // collection tables (including MCP servers) in one snapshot.
         await lockClient.query(
           'LOCK TABLE agent_environment_profile_mcp_servers IN ACCESS EXCLUSIVE MODE'
         );
 
         const resolution = mergeProfileConfiguration(db, { profileId, owner: ownerRef });
 
-        // Observing resolution blocked on the MCP table proves its earlier
-        // reads already ran, so its repeatable-read snapshot predates the apply
-        // that commits below and it must return the complete old bundle.
+        // Observing resolution blocked on the MCP table proves the import and
+        // the collection read overlap. Whether the statement takes its
+        // snapshot before or after the import commits depends on lock timing;
+        // either way it must observe one complete bundle.
         await waitForBlockedLockWaiters(lockClient, 1);
 
         // Apply commits while resolution is blocked mid-read. It touches no
@@ -846,12 +846,25 @@ describe('Profile config import', () => {
         await lockClient.query('COMMIT');
 
         const result = await resolution;
-        expect(result.agents?.map(agent => agent.slug).sort()).toEqual(['agent-a-1', 'agent-a-2']);
-        expect(result.kiloCommands?.map(command => command.name)).toEqual(['command-a']);
-        expect(result.skills?.map(skill => skill.name)).toEqual(['skill-a']);
-        expect(result.instructions?.map(instruction => instruction.name)).toEqual([
-          'instruction-a',
-        ]);
+        expect([
+          {
+            agents: ['agent-a-1', 'agent-a-2'],
+            commands: ['command-a'],
+            skills: ['skill-a'],
+            instructions: ['instruction-a'],
+          },
+          {
+            agents: ['agent-a-1', 'agent-a-2', 'agent-b-1', 'agent-b-2'],
+            commands: ['command-a', 'command-b'],
+            skills: ['skill-a', 'skill-b'],
+            instructions: ['instruction-a', 'instruction-b'],
+          },
+        ]).toContainEqual({
+          agents: result.agents?.map(agent => agent.slug).sort(),
+          commands: result.kiloCommands?.map(command => command.name).sort(),
+          skills: result.skills?.map(skill => skill.name).sort(),
+          instructions: result.instructions?.map(instruction => instruction.name).sort(),
+        });
       } finally {
         await rollbackQuietly(lockClient);
         lockClient.release();

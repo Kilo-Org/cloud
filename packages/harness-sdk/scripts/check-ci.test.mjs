@@ -292,6 +292,27 @@ test('win32 falls back to child.kill when taskkill cannot spawn', () => {
   state.unregister(child);
 });
 
+test('win32 falls back to child.kill when taskkill throws synchronously', () => {
+  const kills = [];
+  const state = createRunState({
+    platform: 'win32',
+    spawnTaskkill: () => {
+      throw new Error('EINVAL');
+    },
+  });
+  const child = {
+    pid: 6003,
+    kill: signal => {
+      kills.push(signal);
+      return true;
+    },
+  };
+  state.register(child);
+  state.abort({ kind: 'signal', signal: 'SIGTERM' });
+  assert.deepEqual(kills, ['SIGTERM']);
+  state.unregister(child);
+});
+
 test('win32 falls back to child.kill when taskkill exits non-zero without double killing', () => {
   for (const [event, code] of [
     ['exit', 1],
@@ -325,14 +346,14 @@ test('win32 falls back to child.kill when taskkill exits non-zero without double
   }
 });
 
-test('win32 spawns the pnpm.cmd shim and linux spawns pnpm', async () => {
+test('win32 runs pnpm through cmd.exe and linux spawns pnpm', async () => {
   for (const [platform, expected] of [
-    ['linux', 'pnpm'],
-    ['win32', 'pnpm.cmd'],
+    ['linux', ['pnpm', ['typecheck']]],
+    ['win32', ['cmd.exe', ['/d', '/s', '/c', 'pnpm typecheck']]],
   ]) {
     const commands = [];
     const spawnProcess = (command, args) => {
-      commands.push([command, args[0]]);
+      commands.push([command, args]);
       const child = new EventEmitter();
       child.stdout = new PassThrough();
       child.stderr = new PassThrough();
@@ -340,7 +361,7 @@ test('win32 spawns the pnpm.cmd shim and linux spawns pnpm', async () => {
       return child;
     };
     const result = await runCheckCi({
-      phases: [['ok']],
+      phases: [['typecheck']],
       parallelism: 1,
       spawnProcess,
       platform,
@@ -348,7 +369,7 @@ test('win32 spawns the pnpm.cmd shim and linux spawns pnpm', async () => {
       write: () => {},
     });
     assert.equal(result.ok, true);
-    assert.deepEqual(commands, [[expected, 'ok']]);
+    assert.deepEqual(commands, [expected]);
   }
 });
 

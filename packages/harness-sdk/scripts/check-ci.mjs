@@ -141,11 +141,14 @@ export async function runPhase(scripts, options) {
   let next = 0;
   let failed;
   const results = [];
-  const pnpmCommand = platform === 'win32' ? 'pnpm.cmd' : 'pnpm';
 
   const runOne = script =>
     new Promise(resolve => {
-      const child = spawnProcess(pnpmCommand, [script], {
+      /* Node 24 refuses to spawn `.cmd` shims without a shell (EINVAL), so
+         Windows runs the fixed script names through cmd.exe. */
+      const command = platform === 'win32' ? 'cmd.exe' : 'pnpm';
+      const args = platform === 'win32' ? ['/d', '/s', '/c', `pnpm ${script}`] : [script];
+      const child = spawnProcess(command, args, {
         cwd: root,
         stdio: ['ignore', 'pipe', 'pipe'],
         detached: platform !== 'win32',

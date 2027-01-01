@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { buildSessionLiveActivityContentState } from '@kilocode/notifications/schemas';
 
+import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
 import { i18n } from '@/i18n';
 import {
   _resetLiveActivitySwitchForTests,
@@ -94,6 +95,8 @@ vi.mock('@/lib/glanceable/approve-ask', () => ({
 
 const NOW = Date.parse('2026-10-12T10:00:00.000Z');
 const CTX = { userId: 'user-1', organizationId: 'org-1' };
+const OTHER_CTX = { userId: 'user-2', organizationId: 'org-2' };
+const APPROVAL_KEY = 'a'.repeat(64);
 const RUNNING = {
   id: 'session-1',
   title: 'Migrate the billing webhooks',
@@ -105,6 +108,28 @@ const RUNNING = {
 function lastCard(): Record<string, unknown> {
   const call = mocks.postSessionCard.mock.calls.at(-1);
   return (call?.[0] ?? {}) as Record<string, unknown>;
+}
+
+function deferred<T>() {
+  let resolvePromise: (value: T) => void = () => undefined;
+  const promise = new Promise<T>(resolve => {
+    resolvePromise = resolve;
+  });
+  return { promise, resolve: resolvePromise };
+}
+
+async function followAwaitingApproval(key = APPROVAL_KEY, ctx = CTX): Promise<void> {
+  followSession({ ...RUNNING, status: 'permission' }, ctx, NOW);
+  await applySessionLiveUpdate('update', {
+    sessionId: 'session-1',
+    title: RUNNING.title,
+    statusKind: 'needsInput',
+    statusSince: '2026-10-12T09:55:00.000Z',
+    scheduledAt: null,
+    awaitingPermission: true,
+    approvalKey: key,
+    updatedAt: '2026-10-12T10:01:00.000Z',
+  });
 }
 
 beforeEach(() => {
@@ -526,6 +551,189 @@ describe('syncFollowedSessionCards', () => {
       startedAt: '2026-10-12T09:40:00.000Z',
     });
     expect(lastCard().subText).toBe(i18n.t('glanceable.planProgress', { done: '3', total: '4' }));
+  });
+});
+
+describe('approveFollowedSession in-flight revalidation', () => {
+  it.each(['approved', 'gone'] as const)(
+    'ignores a %s result after teardown clears the follow',
+    async kind => {
+      await followAwaitingApproval();
+      const pending = deferred<{ kind: string }>();
+      mocks.runGlanceableApprove.mockReturnValue(pending.promise);
+
+      const approval = approveFollowedSession('session-1', APPROVAL_KEY);
+      endAllSessionCards();
+      mocks.postSessionCard.mockClear();
+      mocks.clearSessionApproval.mockClear();
+      pending.resolve({ kind });
+
+      await expect(approval).resolves.toBe(false);
+      expect(isSessionFollowed('session-1')).toBe(false);
+      expect(mocks.postSessionCard).not.toHaveBeenCalled();
+      expect(mocks.clearSessionApproval).not.toHaveBeenCalled();
+    }
+  );
+
+  it('ignores a result after teardown clears a restored follow with no content', async () => {
+    mocks.getStoredSessionCards.mockReturnValue([
+      {
+        sessionId: 'session-1',
+        userId: 'user-1',
+        organizationId: 'org-1',
+        approvalKey: APPROVAL_KEY,
+      },
+    ]);
+    restoreFollowedSessionCards(CTX, NOW);
+    const pending = deferred<{ kind: string }>();
+    mocks.runGlanceableApprove.mockReturnValue(pending.promise);
+
+    const approval = approveFollowedSession('session-1', APPROVAL_KEY);
+    endAllSessionCards();
+    mocks.postSessionCard.mockClear();
+    mocks.clearSessionApproval.mockClear();
+    pending.resolve({ kind: 'approved' });
+
+    await expect(approval).resolves.toBe(false);
+    expect(isSessionFollowed('session-1')).toBe(false);
+    expect(mocks.postSessionCard).not.toHaveBeenCalled();
+    expect(mocks.clearSessionApproval).not.toHaveBeenCalled();
+  });
+
+  it('does not write the old scope back after another account follows the same session', async () => {
+    await followAwaitingApproval();
+    const pending = deferred<{ kind: string }>();
+    mocks.runGlanceableApprove.mockReturnValue(pending.promise);
+
+    const approval = approveFollowedSession('session-1', APPROVAL_KEY);
+    endAllSessionCards();
+    followSession(RUNNING, OTHER_CTX, NOW + 1000);
+    mocks.postSessionCard.mockClear();
+    mocks.clearSessionApproval.mockClear();
+    pending.resolve({ kind: 'approved' });
+
+    await expect(approval).resolves.toBe(false);
+    expect(mocks.postSessionCard).not.toHaveBeenCalled();
+    expect(mocks.clearSessionApproval).not.toHaveBeenCalled();
+    expect(_peekFollowedContentForTests('session-1')).toMatchObject({
+      updatedAt: new Date(NOW + 1000).toISOString(),
+      approvalKey: null,
+    });
+  });
+
+  it('does not write the old follow back after the same scope re-follows', async () => {
+    await followAwaitingApproval();
+    const pending = deferred<{ kind: string }>();
+    mocks.runGlanceableApprove.mockReturnValue(pending.promise);
+
+    const approval = approveFollowedSession('session-1', APPROVAL_KEY);
+    unfollowSession('session-1');
+    followSession(RUNNING, CTX, NOW + 1000);
+    mocks.postSessionCard.mockClear();
+    mocks.clearSessionApproval.mockClear();
+    pending.resolve({ kind: 'approved' });
+
+    await expect(approval).resolves.toBe(false);
+    expect(mocks.postSessionCard).not.toHaveBeenCalled();
+    expect(mocks.clearSessionApproval).not.toHaveBeenCalled();
+    expect(_peekFollowedContentForTests('session-1')).toMatchObject({
+      updatedAt: new Date(NOW + 1000).toISOString(),
+      approvalKey: null,
+    });
+  });
+
+  it('does not apply a result after the auth epoch changes', async () => {
+    await followAwaitingApproval();
+    const pending = deferred<{ kind: string }>();
+    mocks.runGlanceableApprove.mockReturnValue(pending.promise);
+
+    const approval = approveFollowedSession('session-1', APPROVAL_KEY);
+    bumpAuthEpoch();
+    mocks.postSessionCard.mockClear();
+    mocks.clearSessionApproval.mockClear();
+    pending.resolve({ kind: 'approved' });
+
+    await expect(approval).resolves.toBe(false);
+    expect(mocks.postSessionCard).not.toHaveBeenCalled();
+    expect(mocks.clearSessionApproval).not.toHaveBeenCalled();
+    expect(_peekFollowedContentForTests('session-1')).toMatchObject({
+      awaitingPermission: true,
+      approvalKey: APPROVAL_KEY,
+      updatedAt: '2026-10-12T10:01:00.000Z',
+    });
+  });
+
+  it('evicts the old scope entry when a restore keeps a card with the same session id', async () => {
+    await followAwaitingApproval();
+    const pending = deferred<{ kind: string }>();
+    mocks.runGlanceableApprove.mockReturnValue(pending.promise);
+
+    const approval = approveFollowedSession('session-1', APPROVAL_KEY);
+    mocks.getStoredSessionCards.mockReturnValue([
+      {
+        sessionId: 'session-1',
+        userId: OTHER_CTX.userId,
+        organizationId: OTHER_CTX.organizationId,
+        approvalKey: APPROVAL_KEY,
+      },
+    ]);
+    restoreFollowedSessionCards(OTHER_CTX, NOW);
+    expect(isSessionFollowed('session-1')).toBe(true);
+    expect(_peekFollowedContentForTests('session-1')).toBeNull();
+    mocks.postSessionCard.mockClear();
+    mocks.clearSessionApproval.mockClear();
+    pending.resolve({ kind: 'approved' });
+
+    await expect(approval).resolves.toBe(false);
+    expect(mocks.postSessionCard).not.toHaveBeenCalled();
+    expect(mocks.clearSessionApproval).not.toHaveBeenCalled();
+    expect(_peekFollowedContentForTests('session-1')).toBeNull();
+  });
+
+  it('keeps a newer approval that arrived while the request was in flight', async () => {
+    await followAwaitingApproval();
+    const pending = deferred<{ kind: string }>();
+    mocks.runGlanceableApprove.mockReturnValue(pending.promise);
+    const nextKey = 'b'.repeat(64);
+
+    const approval = approveFollowedSession('session-1', APPROVAL_KEY);
+    await applySessionLiveUpdate('update', {
+      sessionId: 'session-1',
+      title: RUNNING.title,
+      statusKind: 'needsInput',
+      statusSince: '2026-10-12T09:55:00.000Z',
+      scheduledAt: null,
+      awaitingPermission: true,
+      approvalKey: nextKey,
+      updatedAt: '2026-10-12T10:02:00.000Z',
+    });
+    mocks.postSessionCard.mockClear();
+    mocks.clearSessionApproval.mockClear();
+    pending.resolve({ kind: 'approved' });
+
+    await expect(approval).resolves.toBe(true);
+    expect(mocks.postSessionCard).not.toHaveBeenCalled();
+    expect(mocks.clearSessionApproval).not.toHaveBeenCalled();
+    expect(_peekFollowedContentForTests('session-1')).toMatchObject({
+      awaitingPermission: true,
+      approvalKey: nextKey,
+      updatedAt: '2026-10-12T10:02:00.000Z',
+    });
+  });
+
+  it('still applies an approval for the same active follow', async () => {
+    await followAwaitingApproval();
+    mocks.runGlanceableApprove.mockResolvedValue({ kind: 'approved' });
+    mocks.postSessionCard.mockClear();
+
+    await expect(approveFollowedSession('session-1', APPROVAL_KEY)).resolves.toBe(true);
+    expect(mocks.postSessionCard).toHaveBeenCalledTimes(1);
+    expect(lastCard()).toMatchObject({ approveLabel: null, approvalKey: null });
+    expect(mocks.clearSessionApproval).not.toHaveBeenCalled();
+    expect(_peekFollowedContentForTests('session-1')).toMatchObject({
+      awaitingPermission: false,
+      approvalKey: null,
+    });
   });
 });
 

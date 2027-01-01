@@ -30,6 +30,7 @@ import type {
   StepTokenNeed,
   StepTokenStore,
 } from './browser-agent-checks';
+import { isNavigateDownloadStep } from './browser-tool-capabilities';
 import { postAgentNavigate, preflightAgentCall, takeStartedDownloads } from './browser-agent-gate';
 import type { BrowserSensitiveStep } from './browser-agent-gate';
 import { ATTRIBUTION_WAIT_MS, DOWNLOAD_PATH_SEPARATOR, targetOf } from './browser-download-hold';
@@ -5993,12 +5994,7 @@ export const createBrowserRuntime = ({
           // On real Chrome, no announcement either: the call's own expectation is then the only tie to the tab.
           // It is registered now so the file is claimed while the tool runs, and extended when the tool returns
           // Below: a slow navigation still produces its file inside its own settle window, never after a fixed span.
-          if (
-            stepToolName === 'browser_navigate' ||
-            stepToolName === 'browser_navigate_back' ||
-            stepToolName === 'browser_reload' ||
-            (stepToolName === 'browser_tabs' && stepArgumentsRecord['action'] === 'new')
-          ) {
+          if (isNavigateDownloadStep(stepToolName, stepArgumentsRecord)) {
             navigateExpectation = {
               attempt: `call-${String(guardArmedAt)}-${String(runTabId)}`,
               session: sessionKey,

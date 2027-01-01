@@ -17,6 +17,7 @@ import { READ_BROWSER_TOOL_NAMES, runReadBrowserTool } from './browser-tool-read
 import type { BrowserReadToolOptions } from './browser-tool-read-actions';
 import type { BrowserToolPageSession } from './browser-tool-snapshot';
 import { toolGrantClass } from './browser-agent-checks';
+import { TAB_ONLY_BROWSER_TOOL_NAMES } from './browser-tool-capabilities';
 import { createAgentFrameReader, mainFrameOf, readAgentFrames } from './browser-agent-frames';
 import type { AgentFrameInventory, AgentReadScope } from './browser-agent-frames';
 import {
@@ -211,13 +212,6 @@ const validateBrowserToolArguments = (
 const contractEntryFor = (upstreamName: string): BrowserToolContractEntry | undefined =>
   BROWSER_TOOL_CONTRACT.find(entry => entry.name === upstreamName);
 
-/**
- * The tools that only drive the tabs API. Their page-family handlers never
- * speak the debugger protocol, and they carry the agent's group boundary
- * (D9), so every backend runs them there.
- */
-const TAB_ONLY_TOOL_NAMES: ReadonlySet<string> = new Set(['browser_close', 'browser_tabs']);
-
 const ISOLATED_FRAME_LIST_UNREADABLE_ERROR =
   'The tab’s frames could not be read, so no screenshot was returned. Try again once the page has loaded.';
 const ISOLATED_MAIN_FRAME_CHANGED_ERROR =
@@ -290,7 +284,7 @@ export const runKiloBrowserTool = async ({
      * the contract-validated arguments go there. The platform gate above has
      * already refused the tools Firefox cannot express.
      */
-    if (session.backend === 'scripting' && !TAB_ONLY_TOOL_NAMES.has(upstreamName)) {
+    if (session.backend === 'scripting' && !TAB_ONLY_BROWSER_TOOL_NAMES.has(upstreamName)) {
       const scope = options?.agentScope;
       const readFrames = options?.readFrames ?? createAgentFrameReader(session);
       const access = options?.agentAccess;

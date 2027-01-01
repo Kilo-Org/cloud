@@ -110,9 +110,7 @@ describe('download-capable tools', () => {
       'browser_hover',
       'browser_navigate',
       'browser_navigate_back',
-      'browser_navigate_forward',
       'browser_press_key',
-      'browser_reload',
       // Resizing fires the page's `resize` handler, which can start a download.
       'browser_resize',
       'browser_run_code_unsafe',

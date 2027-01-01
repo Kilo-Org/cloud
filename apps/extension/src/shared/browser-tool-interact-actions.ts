@@ -14,9 +14,12 @@ import {
   RETARGET_TO_CONTROL_FUNCTION,
 } from './browser-agent-probes';
 import { KILO_BROWSER_TOOL_PREFIX } from './browser-tool-contract';
+import { INTERACT_BROWSER_TOOL_NAMES } from './browser-tool-capabilities';
 import type { BrowserToolPageSession } from './browser-tool-snapshot';
 import type { BrowserToolResolvedTarget, BrowserToolUniqueTarget } from './browser-tool-session';
 import type { EvalTabResult } from './tab-debugger';
+
+export { INTERACT_BROWSER_TOOL_NAMES } from './browser-tool-capabilities';
 
 /**
  * Agent-call binding handed down from `preflightAgentCall`: pins every target
@@ -64,17 +67,6 @@ export interface BrowserToolInteractSession {
  * Names are upstream names (no `kilo_` prefix); the executor maps a model-facing
  * `kilo_browser_*` call onto one of these.
  */
-export const INTERACT_BROWSER_TOOL_NAMES = [
-  'browser_click',
-  'browser_drag',
-  'browser_drop',
-  'browser_fill_form',
-  'browser_hover',
-  'browser_press_key',
-  'browser_select_option',
-  'browser_type',
-] as const;
-
 export type InteractBrowserToolName = (typeof INTERACT_BROWSER_TOOL_NAMES)[number];
 
 const INTERACT_BROWSER_TOOL_NAME_SET: ReadonlySet<string> = new Set(INTERACT_BROWSER_TOOL_NAMES);
@@ -662,7 +654,7 @@ const selectOptionResultSchema = z.discriminatedUnion('status', [
   z.object({ status: z.literal('selected') }),
 ]);
 
-const clickArgsSchema = z.object({
+export const clickArgsSchema = z.object({
   button: z.enum(['left', 'right', 'middle']).optional(),
   doubleClick: z.boolean().optional(),
   element: z.string().optional(),
@@ -729,7 +721,7 @@ const handleClick = async (
   return ok(`Clicked "${label}" with the ${button} button${qualifier}.`);
 };
 
-const typeArgsSchema = z.object({
+export const typeArgsSchema = z.object({
   element: z.string().optional(),
   slowly: z.boolean().optional(),
   submit: z.boolean().optional(),
@@ -1092,7 +1084,7 @@ const handleType = async (
   );
 };
 
-const hoverArgsSchema = z.object({
+export const hoverArgsSchema = z.object({
   element: z.string().optional(),
   target: z.string().min(1),
 });
@@ -1146,7 +1138,7 @@ const handleHover = async (
   return ok(`Hovered over "${label}".`);
 };
 
-const dragArgsSchema = z.object({
+export const dragArgsSchema = z.object({
   endElement: z.string().optional(),
   endTarget: z.string().min(1),
   startElement: z.string().optional(),
@@ -1266,7 +1258,7 @@ const handleDrag = async (
   return ok(`Dragged from "${startLabel}" to "${endLabel}".`);
 };
 
-const dropArgsSchema = z.object({
+export const dropArgsSchema = z.object({
   data: z.record(z.string(), z.string()).optional(),
   element: z.string().optional(),
   /** An empty entry is refused here because it names no file. */
@@ -1368,7 +1360,7 @@ const formFieldSchema = z.object({
   value: z.string(),
 });
 
-const fillFormArgsSchema = z.object({ fields: z.array(formFieldSchema).min(1) });
+export const fillFormArgsSchema = z.object({ fields: z.array(formFieldSchema).min(1) });
 
 const READ_CHECKED_FUNCTION = `function () {
   if (this.isConnected !== true) { return { status: 'detached' }; }
@@ -1537,7 +1529,7 @@ const handleFillForm = async (
       );
 };
 
-const selectOptionArgsSchema = z.object({
+export const selectOptionArgsSchema = z.object({
   element: z.string().optional(),
   target: z.string().min(1),
   values: z.array(z.string()).min(1),
@@ -1605,7 +1597,7 @@ const handleSelectOption = async (
   return ok(`Selected ${parsed.data.values.map(value => `"${value}"`).join(', ')} in "${label}".`);
 };
 
-const pressKeyArgsSchema = z.object({ key: z.string().min(1) });
+export const pressKeyArgsSchema = z.object({ key: z.string().min(1) });
 
 const handlePressKey = async (
   args: Record<string, unknown>,

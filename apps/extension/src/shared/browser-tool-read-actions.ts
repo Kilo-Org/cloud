@@ -19,6 +19,7 @@ import type {
 } from './browser-tool-snapshot';
 import { ambiguousSelectorError, originPatternMatches } from './browser-agent-checks';
 import { KILO_BROWSER_TOOL_PREFIX } from './browser-tool-contract';
+import { READ_BROWSER_TOOL_NAMES } from './browser-tool-capabilities';
 import type {
   BrowserConsoleMessage,
   BrowserNetworkRequest,
@@ -60,6 +61,8 @@ import {
 import { compileSearchPattern, UNSAFE_PATTERN_PROBLEM } from './browser-tool-search-pattern';
 import type { SearchPattern } from './browser-tool-search-pattern';
 
+export { READ_BROWSER_TOOL_NAMES } from './browser-tool-capabilities';
+
 /**
  * The seven upstream Playwright MCP read-only tools (`readOnlyHint: true`)
  * implemented by the debugger read path. Safe mode also exposes the read-only
@@ -67,16 +70,6 @@ import type { SearchPattern } from './browser-tool-search-pattern';
  * discovery hook and origin scoping. Names are upstream names (no `kilo_`
  * prefix); the executor maps a model-facing `kilo_browser_*` call onto one.
  */
-export const READ_BROWSER_TOOL_NAMES = [
-  'browser_console_messages',
-  'browser_find',
-  'browser_network_request',
-  'browser_network_requests',
-  'browser_snapshot',
-  'browser_take_screenshot',
-  'browser_wait_for',
-] as const;
-
 export type ReadBrowserToolName = (typeof READ_BROWSER_TOOL_NAMES)[number];
 
 const READ_BROWSER_TOOL_NAME_SET: ReadonlySet<string> = new Set(READ_BROWSER_TOOL_NAMES);
@@ -160,17 +153,17 @@ const ALL_NETWORK_REQUEST_PARTS = [
   'response-body',
 ] as const;
 
-const browserSnapshotArgumentsSchema = z.object({
+export const browserSnapshotArgumentsSchema = z.object({
   boxes: z.boolean().optional(),
   depth: z.number().optional(),
   filename: z.string().optional(),
   target: z.string().optional(),
 });
-const browserFindArgumentsSchema = z.object({
+export const browserFindArgumentsSchema = z.object({
   regex: z.string().optional(),
   text: z.string().optional(),
 });
-const browserTakeScreenshotArgumentsSchema = z.object({
+export const browserTakeScreenshotArgumentsSchema = z.object({
   element: z.string().optional(),
   filename: z.string().optional(),
   fullPage: z.boolean().optional(),
@@ -178,22 +171,22 @@ const browserTakeScreenshotArgumentsSchema = z.object({
   target: z.string().optional(),
   type: z.enum(['png', 'jpeg', 'webp']).optional(),
 });
-const browserWaitForArgumentsSchema = z.object({
+export const browserWaitForArgumentsSchema = z.object({
   text: z.string().optional(),
   textGone: z.string().optional(),
   time: z.number().optional(),
 });
-const browserConsoleMessagesArgumentsSchema = z.object({
+export const browserConsoleMessagesArgumentsSchema = z.object({
   all: z.boolean().optional(),
   filename: z.string().optional(),
   level: z.enum(CONSOLE_LEVELS).optional(),
 });
-const browserNetworkRequestsArgumentsSchema = z.object({
+export const browserNetworkRequestsArgumentsSchema = z.object({
   filename: z.string().optional(),
   filter: z.string().optional(),
   static: z.boolean().optional(),
 });
-const browserNetworkRequestArgumentsSchema = z.object({
+export const browserNetworkRequestArgumentsSchema = z.object({
   filename: z.string().optional(),
   index: z.number().int().optional(),
   number: z.number().int().optional(),

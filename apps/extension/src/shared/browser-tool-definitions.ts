@@ -2,6 +2,7 @@ import type { AgentMode } from './agent-conversation';
 import {
   BROWSER_TOOL_CONTRACT,
   KILO_BROWSER_TOOL_PREFIX,
+  SAFE_BROWSER_TOOL_NAMES,
   toKiloBrowserToolName,
 } from './browser-tool-contract';
 import type {
@@ -126,6 +127,5 @@ export const createKiloBrowserToolDefinitions = (mode: AgentMode): KiloGatewayTo
   entriesFor(mode).map(entry => toDefinition(entry));
 
 /** The prefixed read-only browser tool names, in upstream order — the safe-mode browser set. */
-export const KILO_SAFE_BROWSER_TOOL_NAMES: readonly string[] = BROWSER_TOOL_CONTRACT.filter(
-  entry => entry.readOnly
-).map(entry => toKiloBrowserToolName(entry.name));
+export const KILO_SAFE_BROWSER_TOOL_NAMES: readonly string[] =
+  SAFE_BROWSER_TOOL_NAMES.map(toKiloBrowserToolName);

@@ -1359,8 +1359,8 @@ describe('browser tool session', () => {
     });
 
     const result = await session.callTool('kilo_browser_network_request', {
-      number: 1,
-      part: 'body',
+      index: 1,
+      part: 'response-body',
     });
 
     const text = JSON.stringify(result);
@@ -1388,7 +1388,7 @@ describe('browser tool session', () => {
 
     const result = await session.callTool('kilo_browser_network_request', {
       number: 1,
-      part: 'body',
+      part: 'response-body',
     });
 
     const text = JSON.stringify(result);
@@ -1543,7 +1543,11 @@ describe('browser tool session', () => {
       ok: false,
     });
     await expect(
-      session.callTool('kilo_browser_network_request', { part: 'body', requestId: 'api-a' }, scope)
+      session.callTool(
+        'kilo_browser_network_request',
+        { part: 'response-body', requestId: 'api-a' },
+        scope
+      )
     ).resolves.toStrictEqual({
       error: 'No matching network request. List the network requests for the numbered list.',
       ok: false,
@@ -1791,7 +1795,7 @@ describe('browser tool session', () => {
     await expect(
       session.callTool(
         'kilo_browser_network_request',
-        { part: 'body', requestId: 'failed-post' },
+        { part: 'response-body', requestId: 'failed-post' },
         scope
       )
     ).resolves.toStrictEqual(noMatch);
@@ -4500,7 +4504,7 @@ describe('browser tool session scripting backend', () => {
     await withPageGlobals(globals, async () => {
       await expect(
         session.callTool('kilo_browser_fill_form', {
-          fields: [{ name: 'email', target: '#name', type: 'text', value: 'ada@example.com' }],
+          fields: [{ name: 'email', target: '#name', type: 'textbox', value: 'ada@example.com' }],
         })
       ).resolves.toStrictEqual({
         ok: true,

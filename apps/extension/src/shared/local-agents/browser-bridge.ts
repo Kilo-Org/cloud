@@ -8,12 +8,15 @@ import {
   NEEDS_PERMISSION_ERROR,
   ORIGIN_CHANGED_ERROR,
   RUN_CODE_UNSUPPORTED_ERROR,
-  UNSERVED_BROWSER_TOOL_NAMES,
 } from '../browser-agent-checks';
 import type { BrowserCaller } from '../browser-caller';
 import { TAB_BUSY_ERROR, TAB_TAKEN_ERROR } from '../browser-caller';
 import { navigateDestinationCheck, tabsNewDestinationCheck } from '../browser-agent-gate';
 import type { BrowserRuntime } from '../browser-runtime';
+import {
+  UNSERVED_BROWSER_TOOL_NAMES,
+  isBrowserToolContractName,
+} from '../browser-tool-capabilities';
 import { BROWSER_TOOL_CONTRACT } from '../browser-tool-contract';
 import { publishedBrowserToolInputSchema } from '../browser-tool-published-schema';
 import { boundBrowserToolText } from '../browser-tool-snapshot';
@@ -115,11 +118,6 @@ const screenshotSchema = z.object({
 });
 
 const IMAGE_DATA_URL = /^data:(?<mediaType>image\/(?:jpeg|png|webp));base64,/u;
-
-/** The only names an agent may call: the ones `tools.list` offers. The panel's `kilo_` spelling is not one of them. */
-const CONTRACT_TOOL_NAMES: ReadonlySet<string> = new Set(
-  BROWSER_TOOL_CONTRACT.map(tool => tool.name)
-);
 
 const argumentStringSchema = z.string().min(1);
 
@@ -545,12 +543,12 @@ export const createRuntimeBrowserBridge = ({
       await runtime().restoreSessions();
       const session = assertLive(input.sessionHandle);
 
-      if (!CONTRACT_TOOL_NAMES.has(parsed.data.name)) {
+      if (!isBrowserToolContractName(parsed.data.name)) {
         return { ...textContent(`Unknown browser tool: ${parsed.data.name}.`), isError: true };
       }
 
       // Nothing can run it here: answered before the gate, so the CLI never asks for a grant it could not use.
-      if (parsed.data.name === 'browser_run_code_unsafe') {
+      if (UNSERVED_BROWSER_TOOL_NAMES.has(parsed.data.name)) {
         throw new LocalAgentRpcError(
           LOCAL_AGENT_ERROR_CODES.unsupportedInBrowser,
           RUN_CODE_UNSUPPORTED_ERROR

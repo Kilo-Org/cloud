@@ -12,6 +12,7 @@ import {
 } from './browser-agent-checks';
 import type { AgentReadScope } from './browser-agent-frames';
 import { KILO_BROWSER_TOOL_PREFIX } from './browser-tool-contract';
+import { PAGE_BROWSER_TOOL_NAMES } from './browser-tool-capabilities';
 import { BROWSER_TOOL_DIALOG_OPEN_ERROR } from './browser-tool-dialog';
 import type {
   BrowserToolDialog,
@@ -31,6 +32,8 @@ import type {
 import type { WebMcpToolCallEvent } from './agent-conversation';
 import { buildWebMcpToolDefinitions, readableWebMcpTools } from './web-mcp-tools';
 
+export { PAGE_BROWSER_TOOL_NAMES } from './browser-tool-capabilities';
+
 /**
  * The eleven upstream Playwright MCP page and lifecycle tools the debugger
  * backend implements. Names are upstream names (no `kilo_` prefix); the
@@ -38,20 +41,6 @@ import { buildWebMcpToolDefinitions, readableWebMcpTools } from './web-mcp-tools
  * `browser_webmcp_list` lives only here, so its discovery hook and origin
  * scoping apply to every caller.
  */
-export const PAGE_BROWSER_TOOL_NAMES = [
-  'browser_close',
-  'browser_evaluate',
-  'browser_file_upload',
-  'browser_handle_dialog',
-  'browser_navigate',
-  'browser_navigate_back',
-  'browser_resize',
-  'browser_run_code_unsafe',
-  'browser_tabs',
-  'browser_webmcp_call',
-  'browser_webmcp_list',
-] as const;
-
 export type PageBrowserToolName = (typeof PAGE_BROWSER_TOOL_NAMES)[number];
 
 const PAGE_BROWSER_TOOL_NAME_SET: ReadonlySet<string> = new Set(PAGE_BROWSER_TOOL_NAMES);

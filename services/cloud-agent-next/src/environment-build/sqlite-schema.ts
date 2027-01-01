@@ -104,9 +104,12 @@ export const builds = sqliteTable(
 );
 
 /**
- * Every accepted build request, including a request coalesced onto an active build. The
- * ledger's request id must find its build after a restart, a lost acknowledgement or the
- * build's own history pruning.
+ * Receipts for admitted `sandbox_v1` build requests, including requests coalesced onto an
+ * active build. Legacy and automatic requests do not get a receipt. Receipts expire after
+ * `BUILD_REQUEST_RECEIPT_TTL_MS` (24 hours): `acceptedBuild` enforces the TTL on lookup and
+ * `requestBuild` prunes expired receipts. If history pruning has removed the referenced build,
+ * the receipt still resolves as pruned (`acceptedBuild` returns `{ kind: 'pruned' }` and
+ * `requestBuild` rejects with `not_found`) so retries do not start a fresh admission.
  */
 export const buildRequests = sqliteTable('build_requests', {
   request_id: text('request_id').primaryKey(),
@@ -126,8 +129,12 @@ export const buildLogs = sqliteTable(
 );
 
 /**
- * The single published snapshot descriptor (`id = 'current'`). It is replaced
- * atomically by a successful publication and survives history pruning.
+ * Published snapshot state. Row `id = 'current'` holds the single active published snapshot
+ * descriptor; it is replaced atomically on publication and cleared on expiry or deletion.
+ * Rows keyed `cleanup:<buildId>` hold pending snapshot cleanup entries (`{ snapshot, nextAt }`).
+ * `BuildStore.prune()` retains the `buildId` referenced by `current` and every
+ * `cleanup:<buildId>` entry, so those builds and their logs are not pruned until cleanup
+ * completes.
  */
 export const publishedSnapshot = sqliteTable('published_snapshot', {
   id: text('id').primaryKey(),

@@ -519,10 +519,33 @@ export const isOAuthConsentUrl = (url: string | undefined): boolean => {
   return OAUTH_CONSENT_ROUTES.some(route => host === route.host && route.path.test(path));
 };
 
+export const SENSITIVE_FIELD_KINDS = ['one-time-code', 'password', 'payment'] as const;
+
+export type SensitiveFieldKind = (typeof SENSITIVE_FIELD_KINDS)[number];
+
+export const sensitiveFieldKindSchema = z.enum(SENSITIVE_FIELD_KINDS);
+
 export interface BrowserSensitiveField {
   /** The element's role in the page, used only for the reason text. */
-  readonly kind: 'one-time-code' | 'password' | 'payment';
+  readonly kind: SensitiveFieldKind;
 }
+
+/** One element's sensitive-target classification, shared by the debugger and isolated probes. */
+export const sensitiveTargetProbeSchema = z.object({
+  fields: z.array(z.object({ kind: sensitiveFieldKindSchema })),
+  inPaymentForm: z.boolean().optional(),
+  paymentFormSubmit: z.boolean(),
+});
+
+export type SensitiveTargetProbe = z.infer<typeof sensitiveTargetProbeSchema>;
+
+export const parseSensitiveTargetProbePayload = (
+  value: unknown
+): SensitiveTargetProbe | undefined => {
+  const parsed = sensitiveTargetProbeSchema.safeParse(value);
+
+  return parsed.success ? parsed.data : undefined;
+};
 
 /**
  * One form-field probe finding: the sensitive inputs (password, one-time
@@ -530,10 +553,23 @@ export interface BrowserSensitiveField {
  * fields. The injected expression returns this shape; `kind` drives the
  * refusal reason.
  */
-export interface BrowserSensitiveProbe {
-  readonly fields: readonly BrowserSensitiveField[];
-  readonly paymentFormSubmit: boolean;
-}
+export type BrowserSensitiveProbe = Pick<SensitiveTargetProbe, 'fields' | 'paymentFormSubmit'>;
+
+/** Whether a frame holds a sensitive field and whether an unreadable closed root could hide one. */
+export const sensitiveFieldPresencePayloadSchema = z.object({
+  closed: z.boolean(),
+  present: z.boolean(),
+});
+
+export type SensitiveFieldPresencePayload = z.infer<typeof sensitiveFieldPresencePayloadSchema>;
+
+export const parseSensitiveFieldPresencePayload = (
+  value: unknown
+): SensitiveFieldPresencePayload | undefined => {
+  const parsed = sensitiveFieldPresencePayloadSchema.safeParse(value);
+
+  return parsed.success ? parsed.data : undefined;
+};
 
 const AUTOFILL_SENSITIVE_PREFIXES: readonly string[] = ['cc-'];
 const ONE_TIME_CODE_AUTOCOMPLETE = 'one-time-code';

@@ -19,7 +19,10 @@ import {
   webMcpCallArgumentError,
   webMcpCallArgumentsSchema,
 } from './browser-agent-checks';
-import { runIsolatedAgentProbe } from './browser-agent-isolated-probe-script';
+import {
+  ISOLATED_PROBE_SETTINGS_JSON,
+  runIsolatedAgentProbe,
+} from './browser-agent-isolated-probe-script';
 import { createIsolatedWorldCache } from './browser-agent-probes';
 import type { IsolatedWorldCache } from './browser-agent-probes';
 import {
@@ -968,6 +971,7 @@ const SCRIPTING_SENSITIVE_FOCUSED_BLOCKED_ERROR =
 
 const SCRIPTING_SENSITIVE_GUARD_HELPER = `
 const __probeSensitive = ${runIsolatedAgentProbe.toString()};
+const __probeSettings = ${scriptJson(ISOLATED_PROBE_SETTINGS_JSON)};
 const __assertUniqueSelector = (selector) => {
   if (typeof document.querySelectorAll === 'function') {
     const matches = document.querySelectorAll(selector);
@@ -992,7 +996,7 @@ const __assertPlainElement = (el) => {
   }
 };
 const __assertPlainFocused = (active) => {
-  const raw = __probeSensitive('focused', '');
+  const raw = __probeSensitive('focused', '', undefined, __probeSettings);
   let parsed = null;
   try { parsed = typeof raw === 'string' ? JSON.parse(raw) : null; } catch (error) { parsed = null; }
   if (parsed === null || typeof parsed !== 'object') {
@@ -5165,7 +5169,7 @@ export const createBrowserToolSession = ({
     backend === 'scripting' && scriptingApi !== undefined
       ? async (request, frameIds) => {
           const results = await scriptingApi.executeScript({
-            args: [request.kind, request.selector ?? ''],
+            args: [request.kind, request.selector ?? '', '', ISOLATED_PROBE_SETTINGS_JSON],
             func: runIsolatedAgentProbe,
             target:
               frameIds === undefined

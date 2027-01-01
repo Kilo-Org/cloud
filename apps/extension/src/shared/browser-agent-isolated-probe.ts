@@ -1,6 +1,12 @@
 /* eslint-disable max-lines -- every probe answer the Firefox gate reads is parsed here against one payload set: frames, targets, focus, presence and mask boxes */
 import { z } from 'zod';
-import { originPatternMatches, toBrowserOrigin } from './browser-agent-checks';
+import {
+  originPatternMatches,
+  sensitiveFieldPresencePayloadSchema,
+  sensitiveTargetProbeSchema,
+  toBrowserOrigin,
+} from './browser-agent-checks';
+import type { SensitiveTargetProbe } from './browser-agent-checks';
 import {
   MASK_FAILED_ERROR,
   maskScreenshotDataUrl,
@@ -46,11 +52,7 @@ export interface IsolatedAgentFrame {
 }
 
 /** The sensitive-target classification the debugger probe answers too, read by `browser-agent-probes.ts`. */
-export interface IsolatedTargetProbe {
-  readonly fields: readonly { readonly kind: string }[];
-  readonly inPaymentForm?: boolean | undefined;
-  readonly paymentFormSubmit: boolean;
-}
+export type IsolatedTargetProbe = SensitiveTargetProbe;
 
 /**
  * One `target` probe's answer: the single matched element's classification,
@@ -73,20 +75,14 @@ const framePayloadSchema = z.object({
   parentFrameId: z.number().nullable(),
   url: z.string(),
 });
-const targetProbeSchema = z.object({
-  fields: z.array(z.object({ kind: z.string() })),
-  inPaymentForm: z.boolean().optional(),
-  paymentFormSubmit: z.boolean(),
-});
 const targetPayloadSchema = z.object({
   frameId: z.number().nullable().optional(),
-  probe: targetProbeSchema.optional(),
+  probe: sensitiveTargetProbeSchema.optional(),
 });
 const focusedPayloadSchema = z.object({
   frameId: z.number().nullable().optional(),
-  probe: targetProbeSchema.optional(),
+  probe: sensitiveTargetProbeSchema.optional(),
 });
-const presencePayloadSchema = z.object({ closed: z.boolean(), present: z.boolean() });
 const boxSchema = z.object({
   height: z.number(),
   left: z.number(),
@@ -244,7 +240,7 @@ export const readIsolatedSensitivePresence = async (
   frameId: string
 ): Promise<'absent' | 'present' | 'unknown'> => {
   const [answer] = await runProbe(probe, { kind: 'presence' }, [Number(frameId)]);
-  const payload = parsePayload(answer?.result, presencePayloadSchema);
+  const payload = parsePayload(answer?.result, sensitiveFieldPresencePayloadSchema);
 
   if (payload === undefined) {
     return 'unknown';

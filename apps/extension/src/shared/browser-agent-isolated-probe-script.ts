@@ -22,11 +22,97 @@ interface ProbeBox {
   readonly width: number;
 }
 
+/** The most text nodes the hidden-text probe walks before treating unproven candidates as hidden. */
+export const MAX_HIDDEN_TEXT_NODES = 5000;
+
+/** Built-in HTML tags that can host a closed shadow root in a world that cannot read it. */
+export const SHADOW_HOSTABLE_HTML_TAGS = [
+  'article',
+  'aside',
+  'blockquote',
+  'body',
+  'div',
+  'footer',
+  'h1',
+  'h2',
+  'h3',
+  'h4',
+  'h5',
+  'h6',
+  'header',
+  'main',
+  'nav',
+  'p',
+  'section',
+  'span',
+] as const;
+
+export interface IsolatedProbeSettings {
+  readonly maxHiddenTextNodes: number;
+  readonly shadowHostableHtmlTags: readonly string[];
+}
+
+export const ISOLATED_PROBE_SETTINGS: IsolatedProbeSettings = {
+  maxHiddenTextNodes: MAX_HIDDEN_TEXT_NODES,
+  shadowHostableHtmlTags: SHADOW_HOSTABLE_HTML_TAGS,
+};
+
+export const ISOLATED_PROBE_SETTINGS_JSON = JSON.stringify(ISOLATED_PROBE_SETTINGS);
+
 export const runIsolatedAgentProbe = (
   kind: string,
   selector: string,
-  target?: unknown
+  target?: unknown,
+  settingsJson?: string
 ): string | Element | null => {
+  const settingsOf = (): {
+    readonly maxHiddenTextNodes: number;
+    readonly shadowHostableHtmlTags: ReadonlySet<string>;
+  } | null => {
+    try {
+      // eslint-disable-next-line anti-slop/no-runtime-typeof -- validates the serialized settings at the probe boundary
+      if (typeof settingsJson !== 'string' || settingsJson === '') {
+        return null;
+      }
+
+      const parsed: unknown = JSON.parse(settingsJson);
+
+      // eslint-disable-next-line anti-slop/no-runtime-typeof -- validates the serialized settings at the probe boundary
+      if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+        return null;
+      }
+
+      const { maxHiddenTextNodes, shadowHostableHtmlTags } = parsed as {
+        readonly maxHiddenTextNodes?: unknown;
+        readonly shadowHostableHtmlTags?: unknown;
+      };
+
+      if (
+        // eslint-disable-next-line anti-slop/no-runtime-typeof -- validates the serialized settings at the probe boundary
+        typeof maxHiddenTextNodes !== 'number' ||
+        !Number.isInteger(maxHiddenTextNodes) ||
+        maxHiddenTextNodes < 0 ||
+        !Array.isArray(shadowHostableHtmlTags)
+      ) {
+        return null;
+      }
+
+      const tags: string[] = [];
+
+      for (const tag of shadowHostableHtmlTags as readonly unknown[]) {
+        // eslint-disable-next-line anti-slop/no-runtime-typeof -- validates the serialized settings at the probe boundary
+        if (typeof tag !== 'string') {
+          return null;
+        }
+
+        tags.push(tag);
+      }
+
+      return { maxHiddenTextNodes, shadowHostableHtmlTags: new Set(tags) };
+    } catch {
+      return null;
+    }
+  };
   const frameIdOf = (frameNode: unknown): number | null => {
     try {
       const runtime = (
@@ -487,26 +573,13 @@ export const runIsolatedAgentProbe = (
   }
 
   if (kind === 'focused') {
-    const shadowHostableNames = new Set([
-      'article',
-      'aside',
-      'blockquote',
-      'body',
-      'div',
-      'footer',
-      'h1',
-      'h2',
-      'h3',
-      'h4',
-      'h5',
-      'h6',
-      'header',
-      'main',
-      'nav',
-      'p',
-      'section',
-      'span',
-    ]);
+    const settings = settingsOf();
+
+    if (settings === null) {
+      return JSON.stringify({});
+    }
+
+    const shadowHostableNames = settings.shadowHostableHtmlTags;
     let current: Document = document;
     let element: Element | null = current.activeElement;
 
@@ -581,7 +654,13 @@ export const runIsolatedAgentProbe = (
     }
 
     const candidateSet = new Set(candidates);
-    const MAX_TEXT_NODES = 5000;
+    const settings = settingsOf();
+
+    if (settings === null) {
+      return JSON.stringify({ hidden: [...candidateSet].filter(candidate => candidate !== '') });
+    }
+
+    const MAX_TEXT_NODES = settings.maxHiddenTextNodes;
     const HIDDEN: string[] = [];
     const seen = new Set<string>();
     const WHITESPACE = /\s/u;

@@ -8,7 +8,10 @@ import {
   readIsolatedSnapshotProbes,
 } from './browser-agent-isolated-probe';
 import type { IsolatedAgentProbe, IsolatedProbeResult } from './browser-agent-isolated-probe';
-import { runIsolatedAgentProbe } from './browser-agent-isolated-probe-script';
+import {
+  ISOLATED_PROBE_SETTINGS_JSON,
+  runIsolatedAgentProbe,
+} from './browser-agent-isolated-probe-script';
 import { classifyFocusedElement, classifyTargetElement } from './browser-agent-probes';
 import { readAgentFrames } from './browser-agent-frames';
 import { preflightAgentCall } from './browser-agent-gate';
@@ -41,6 +44,8 @@ const runInPage = (
           };
         }
       | undefined;
+    /** Overrides the serialized probe settings; omit for the real settings. */
+    readonly settingsJson?: string;
   } = {}
 ): unknown => {
   const dom = new JSDOM(html, {
@@ -56,7 +61,8 @@ const runInPage = (
     'globalThis',
     'kind',
     'selector',
-    `return (${runIsolatedAgentProbe.toString()})(kind, selector);`
+    'settingsJson',
+    `return (${runIsolatedAgentProbe.toString()})(kind, selector, undefined, settingsJson);`
   );
 
   return JSON.parse(
@@ -71,7 +77,8 @@ const runInPage = (
           chrome: page.chrome,
         },
         kind,
-        page.selector ?? ''
+        page.selector ?? '',
+        page.settingsJson ?? ISOLATED_PROBE_SETTINGS_JSON
       )
     )
   );
@@ -434,6 +441,19 @@ describe('isolated agent probe in the page', () => {
         },
       })
     ).toStrictEqual({ closed: false, present: true });
+  });
+
+  it('fails closed for focused and hidden-text probes without valid settings', () => {
+    expect(runInPage('<input type="password">', 'focused', { settingsJson: '' })).toStrictEqual({});
+    expect(
+      runInPage('<input type="password">', 'focused', { settingsJson: '{"maxHiddenTextNodes":-1}' })
+    ).toStrictEqual({});
+    expect(
+      runInPage('<p>Visible</p>', 'hidden-text', {
+        selector: JSON.stringify(['Visible']),
+        settingsJson: '{bad json',
+      })
+    ).toStrictEqual({ hidden: ['Visible'] });
   });
 
   it('reports hidden text with the debugger probe rules', () => {

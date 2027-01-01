@@ -11,6 +11,7 @@ import {
   frameExecutionContext,
   invalidateIsolatedWorldCache,
   readFrameAgentProbes,
+  readFrameSensitiveFields,
   sensitiveTargetsOf,
   targetArgumentsOf,
 } from './browser-agent-probes';
@@ -341,6 +342,24 @@ describe('sensitive classification', () => {
       const verdict = await classifyTargetElement(session, 'e12');
 
       expect(verdict.kind).not.toBe('plain');
+    }
+  });
+
+  it('fails closed when the debugger presence payload omits closed or present', async () => {
+    for (const payload of [
+      { present: false },
+      { closed: false },
+      { closed: 'false', present: false },
+    ]) {
+      const { session } = createSession({
+        'Page.createIsolatedWorld': () => ({ executionContextId: 9 }),
+        'Runtime.evaluate': () => ({ result: { value: JSON.stringify(payload) } }),
+      });
+
+      // eslint-disable-next-line no-await-in-loop -- each malformed payload is an independent boundary case
+      await expect(
+        readFrameSensitiveFields({ ...session, isolatedProbe: undefined }, 'main')
+      ).resolves.toBe('unknown');
     }
   });
 

@@ -35,6 +35,7 @@ import type { AgentFrameInventory, BrowserAgentFrame } from './browser-agent-fra
 import { readIsolatedTargetProbe } from './browser-agent-isolated-probe';
 import type { IsolatedTargetProbeAnswer } from './browser-agent-isolated-probe';
 import {
+  TARGET_ARGUMENT_KEYS,
   argumentStringOf as argumentString,
   classifyFocusedElement,
   classifyTargetElement,
@@ -206,7 +207,7 @@ const targetReferencesOf = (args: Record<string, unknown>): readonly string[] =>
  * a reference and is never resolved.
  */
 const targetTextsOf = (args: Record<string, unknown>): readonly string[] =>
-  targetArgumentsOf(args, ['target', 'ref', 'selector', 'startTarget', 'endTarget']);
+  targetArgumentsOf(args, TARGET_ARGUMENT_KEYS);
 
 /**
  * Runs in the candidate frame's isolated world, where `document` is that

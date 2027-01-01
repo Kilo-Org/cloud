@@ -406,11 +406,18 @@ describe('preparation output buffering', () => {
     const base = createMemoryEventQueries();
     const { attemptId } = seedRunningAttempt(base);
     let upserts = 0;
+    let batches = 0;
+    let batchedRows = 0;
     const eventQueries = {
       ...base,
       upsert: (params: Parameters<typeof base.upsert>[0]) => {
         upserts++;
         return base.upsert(params);
+      },
+      upsertManyWithCursors: (rows: Parameters<typeof base.upsertManyWithCursors>[0]) => {
+        batches++;
+        batchedRows += rows.length;
+        return base.upsertManyWithCursors(rows);
       },
     } as typeof base;
     const broadcasts: unknown[] = [];
@@ -446,11 +453,14 @@ describe('preparation output buffering', () => {
     ]);
     // Coalesced: nothing persisted until flush.
     expect(upserts).toBe(0);
+    expect(batches).toBe(0);
     expect(readStep(eventQueries, attemptId, 'phase:kilo_server').outputTail).toBeUndefined();
 
     buffer.flush();
 
-    expect(upserts).toBe(2);
+    expect(upserts).toBe(0);
+    expect(batches).toBe(1);
+    expect(batchedRows).toBe(2);
     const step = readStep(eventQueries, attemptId, 'phase:kilo_server');
     expect(step.outputTail).toBe(chunks.join(''));
     expect(step.outputTruncated).toBe(false);

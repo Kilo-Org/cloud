@@ -6,6 +6,7 @@ import { KILO2_IDENTIFIER_MAX_LENGTH } from '@kilocode/session-ingest-contracts'
 import type { SandboxControlSessionEventInput } from '../../sandbox-session/sandbox-control-event.js';
 import { MAX_INGEST_EVENT_BYTES } from '../../shared/ingest-frame.js';
 import {
+  createPreparationOutputBuffer,
   materializePreparationEvent,
   readLatestPreparationAttemptForMessage,
 } from '../../session/preparation-history.js';
@@ -31,6 +32,7 @@ async function fixture() {
   const sqlite = new DatabaseSync(':memory:');
   onTestFinished(() => sqlite.close());
   const statements: { sql: string; params: SQLInputValue[] }[] = [];
+  let transactionCount = 0;
   const storage = {
     sql: {
       exec(query: string, ...params: SQLInputValue[]) {
@@ -46,6 +48,7 @@ async function fixture() {
       },
     },
     transactionSync<T>(action: () => T): T {
+      transactionCount++;
       sqlite.exec('BEGIN');
       try {
         const result = action();
@@ -72,6 +75,7 @@ async function fixture() {
     sqlite,
     statements,
     partText,
+    transactionCount: () => transactionCount,
     publish: (event: SandboxControlSessionEventInput, seed = false, onBuffered?: () => void) =>
       persistSessionEvent({ sessionId, queries, partText, event, seed, onBuffered }),
   };
@@ -1385,6 +1389,293 @@ it.each([
     expect(readLatestPreparationAttemptForMessage(queries, 'msg_unknown')).toBeNull();
   }
 );
+
+it('batches new and updated preparation snapshots into one transaction with ordered cursors', async () => {
+  const { queries, statements, transactionCount } = await fixture();
+  const attemptId = 'attempt_batch';
+  const triggerMessageId = 'msg_batch';
+  const stepEntity = `preparation/attempt/${attemptId}/step/setup-command`;
+  const attemptEntity = `preparation/attempt/${attemptId}`;
+  const stored = (timestamp: number) => ({
+    session_id: sessionId,
+    execution_id: '',
+    timestamp,
+  });
+  const base = {
+    version: 2,
+    attemptId,
+    triggerMessageId,
+    step: 'workspace_setup',
+    message: 'Preparing environment',
+  } as const;
+
+  expect(
+    materializePreparationEvent(queries, stored(1000), {
+      ...base,
+      action: 'attempt_started',
+      revision: 1,
+      timestamp: 1000,
+    })
+  ).toBe(true);
+  const cursorBeforePair = queries.getUpdateCursor();
+
+  statements.length = 0;
+  const transactionsBeforeInsert = transactionCount();
+  expect(
+    materializePreparationEvent(queries, stored(1100), {
+      ...base,
+      action: 'step_started',
+      step: 'setup_commands',
+      stepId: 'setup-command',
+      kind: 'setup_command',
+      label: 'Setup command',
+      revision: 2,
+      timestamp: 1100,
+    })
+  ).toBe(true);
+
+  expect(transactionCount() - transactionsBeforeInsert).toBe(1);
+  expect(
+    statements.filter(statement => insertInto(statement.sql, 'event_mutation_cursor'))
+  ).toHaveLength(1);
+  expect(statements.filter(statement => insertInto(statement.sql, 'events'))).toHaveLength(2);
+
+  const insertedStep = queries.findByEntityId(stepEntity);
+  const insertedAttempt = queries.findByEntityId(attemptEntity);
+  expect(insertedStep).not.toBeNull();
+  expect(insertedAttempt).not.toBeNull();
+  expect(insertedAttempt?.mutation_cursor).toBe((insertedStep?.mutation_cursor ?? -1) + 1);
+  expect(queries.getUpdateCursor()).toBe(insertedAttempt?.mutation_cursor);
+
+  const firstPage = queries.findByFilters({ afterCursor: cursorBeforePair, limit: 1 });
+  expect(firstPage).toHaveLength(1);
+  expect(firstPage[0].id).toBe(insertedStep?.id);
+  const secondPage = queries.findByFilters({
+    afterCursor: firstPage[0].mutation_cursor,
+    limit: 1,
+  });
+  expect(secondPage).toHaveLength(1);
+  expect(secondPage[0].id).toBe(insertedAttempt?.id);
+
+  statements.length = 0;
+  const transactionsBeforeUpdate = transactionCount();
+  expect(
+    materializePreparationEvent(queries, stored(1200), {
+      ...base,
+      action: 'step_progress',
+      step: 'setup_commands',
+      stepId: 'setup-command',
+      detail: 'installing dependencies',
+      revision: 3,
+      timestamp: 1200,
+    })
+  ).toBe(true);
+
+  expect(transactionCount() - transactionsBeforeUpdate).toBe(1);
+  expect(
+    statements.filter(statement => insertInto(statement.sql, 'event_mutation_cursor'))
+  ).toHaveLength(1);
+  expect(statements.filter(statement => insertInto(statement.sql, 'events'))).toHaveLength(2);
+
+  const updatedStep = queries.findByEntityId(stepEntity);
+  const updatedAttempt = queries.findByEntityId(attemptEntity);
+  expect(updatedStep?.id).toBe(insertedStep?.id);
+  expect(updatedAttempt?.id).toBe(insertedAttempt?.id);
+  expect(updatedStep?.mutation_cursor).toBe((insertedAttempt?.mutation_cursor ?? -1) + 1);
+  expect(updatedAttempt?.mutation_cursor).toBe((updatedStep?.mutation_cursor ?? -1) + 1);
+  expect(queries.getUpdateCursor()).toBe(updatedAttempt?.mutation_cursor);
+  expect(JSON.parse(updatedStep?.payload ?? 'null').stepSnapshot).toMatchObject({
+    latestDetail: 'installing dependencies',
+    revision: 3,
+  });
+  expect(JSON.parse(updatedAttempt?.payload ?? 'null').attempt.revision).toBe(3);
+});
+
+it('batches buffered preparation output snapshots into one transaction with ordered cursors', async () => {
+  const { queries, statements, transactionCount } = await fixture();
+  const attemptId = 'attempt_flush_batch';
+  const triggerMessageId = 'msg_flush_batch';
+  const stepEntity = `preparation/attempt/${attemptId}/step/phase:kilo_server`;
+  const attemptEntity = `preparation/attempt/${attemptId}`;
+  const stored = (timestamp: number) => ({
+    session_id: sessionId,
+    execution_id: '',
+    timestamp,
+  });
+  const base = {
+    version: 2,
+    attemptId,
+    triggerMessageId,
+    step: 'workspace_setup',
+    message: 'Preparing environment',
+  } as const;
+
+  expect(
+    materializePreparationEvent(queries, stored(1000), {
+      ...base,
+      action: 'attempt_started',
+      revision: 1,
+      timestamp: 1000,
+    })
+  ).toBe(true);
+  expect(
+    materializePreparationEvent(queries, stored(1100), {
+      ...base,
+      action: 'step_started',
+      step: 'kilo_server',
+      stepId: 'phase:kilo_server',
+      kind: 'phase',
+      label: 'Kilo server',
+      revision: 2,
+      timestamp: 1100,
+    })
+  ).toBe(true);
+  const stepBefore = queries.findByEntityId(stepEntity);
+  const attemptBefore = queries.findByEntityId(attemptEntity);
+
+  const buffer = createPreparationOutputBuffer({
+    eventQueries: queries,
+    sessionId,
+    broadcast: () => {},
+    flushDelayMs: 0,
+  });
+  buffer.recordOutput({
+    attemptId,
+    triggerMessageId,
+    step: 'kilo_server',
+    message: 'Kilo output',
+    stepId: 'phase:kilo_server',
+    output: 'ready',
+    timestamp: 1200,
+  });
+  expect(queries.findByEntityId(stepEntity)?.payload).toBe(stepBefore?.payload);
+
+  statements.length = 0;
+  const transactionsBeforeFlush = transactionCount();
+  buffer.flush();
+
+  expect(transactionCount() - transactionsBeforeFlush).toBe(1);
+  expect(
+    statements.filter(statement => insertInto(statement.sql, 'event_mutation_cursor'))
+  ).toHaveLength(1);
+  expect(statements.filter(statement => insertInto(statement.sql, 'events'))).toHaveLength(2);
+
+  const flushedStep = queries.findByEntityId(stepEntity);
+  const flushedAttempt = queries.findByEntityId(attemptEntity);
+  expect(flushedStep?.id).toBe(stepBefore?.id);
+  expect(flushedAttempt?.id).toBe(attemptBefore?.id);
+  expect(flushedStep?.mutation_cursor).toBe((attemptBefore?.mutation_cursor ?? -1) + 1);
+  expect(flushedAttempt?.mutation_cursor).toBe((flushedStep?.mutation_cursor ?? -1) + 1);
+  expect(queries.getUpdateCursor()).toBe(flushedAttempt?.mutation_cursor);
+  expect(JSON.parse(flushedStep?.payload ?? 'null').stepSnapshot).toMatchObject({
+    outputTail: 'ready',
+    revision: 3,
+  });
+  expect(JSON.parse(flushedAttempt?.payload ?? 'null').attempt.revision).toBe(3);
+});
+
+it('rolls back paired preparation snapshots and cursor reservation when the second write fails', async () => {
+  const { queries, sqlite, statements, transactionCount } = await fixture();
+  const attemptId = 'attempt_rollback';
+  const triggerMessageId = 'msg_rollback';
+  const stepEntity = `preparation/attempt/${attemptId}/step/setup-command`;
+  const attemptEntity = `preparation/attempt/${attemptId}`;
+  const stored = (timestamp: number) => ({
+    session_id: sessionId,
+    execution_id: '',
+    timestamp,
+  });
+  const base = {
+    version: 2,
+    attemptId,
+    triggerMessageId,
+    step: 'workspace_setup',
+    message: 'Preparing environment',
+  } as const;
+
+  expect(
+    materializePreparationEvent(queries, stored(1000), {
+      ...base,
+      action: 'attempt_started',
+      revision: 1,
+      timestamp: 1000,
+    })
+  ).toBe(true);
+  expect(
+    materializePreparationEvent(queries, stored(1100), {
+      ...base,
+      action: 'step_started',
+      step: 'setup_commands',
+      stepId: 'setup-command',
+      kind: 'setup_command',
+      label: 'Setup command',
+      revision: 2,
+      timestamp: 1100,
+    })
+  ).toBe(true);
+  const stepBefore = queries.findByEntityId(stepEntity);
+  const attemptBefore = queries.findByEntityId(attemptEntity);
+  const cursorBefore = queries.getUpdateCursor();
+
+  sqlite.exec(`
+    CREATE TRIGGER fail_attempt_snapshot
+    BEFORE UPDATE ON events
+    WHEN NEW.entity_id = '${attemptEntity}'
+      AND json_extract(NEW.payload, '$.revision') = 3
+    BEGIN
+      SELECT RAISE(ABORT, 'attempt snapshot failed');
+    END;
+  `);
+
+  statements.length = 0;
+  const transactionsBefore = transactionCount();
+  expect(() =>
+    materializePreparationEvent(queries, stored(1200), {
+      ...base,
+      action: 'step_progress',
+      step: 'setup_commands',
+      stepId: 'setup-command',
+      detail: 'installing',
+      revision: 3,
+      timestamp: 1200,
+    })
+  ).toThrow(/attempt snapshot failed/);
+
+  expect(transactionCount() - transactionsBefore).toBe(1);
+  expect(
+    statements.filter(statement => insertInto(statement.sql, 'event_mutation_cursor'))
+  ).toHaveLength(1);
+  expect(queries.getUpdateCursor()).toBe(cursorBefore);
+  expect(queries.findByEntityId(stepEntity)).toEqual(stepBefore);
+  expect(queries.findByEntityId(attemptEntity)).toEqual(attemptBefore);
+
+  const buffer = createPreparationOutputBuffer({
+    eventQueries: queries,
+    sessionId,
+    broadcast: () => {},
+    flushDelayMs: 0,
+  });
+  buffer.recordOutput({
+    attemptId,
+    triggerMessageId,
+    step: 'setup_commands',
+    message: 'Setup output',
+    stepId: 'setup-command',
+    output: 'installing',
+    timestamp: 1300,
+  });
+  statements.length = 0;
+  const transactionsBeforeFlush = transactionCount();
+  buffer.flush();
+
+  expect(transactionCount() - transactionsBeforeFlush).toBe(1);
+  expect(
+    statements.filter(statement => insertInto(statement.sql, 'event_mutation_cursor'))
+  ).toHaveLength(1);
+  expect(queries.getUpdateCursor()).toBe(cursorBefore);
+  expect(queries.findByEntityId(stepEntity)).toEqual(stepBefore);
+  expect(queries.findByEntityId(attemptEntity)).toEqual(attemptBefore);
+});
 
 it('rejects oversized Kilo v2 message updates by exact UTF-8 bytes without persisting', async () => {
   const { queries, statements, publish } = await fixture();

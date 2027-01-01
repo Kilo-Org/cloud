@@ -139,15 +139,14 @@ function stepEntityId(attemptId: string, stepId: string): string {
   return `${attemptEntityId(attemptId)}/step/${stepId}`;
 }
 
-function writeSnapshot(
-  eventQueries: SessionEventQueries,
+function snapshotParams(
   event: Pick<StoredEvent, 'execution_id' | 'session_id' | 'timestamp'>,
   entityId: string,
   attempt: Omit<PreparationAttempt, 'steps'>,
   snapshot: PreparationSnapshot
-): void {
+): Parameters<SessionEventQueries['upsert']>[0] {
   const step = snapshot.action === 'step_snapshot' ? snapshot.stepSnapshot.key : 'workspace_setup';
-  eventQueries.upsert({
+  return {
     executionId: event.execution_id,
     sessionId: event.session_id,
     streamEventType: 'preparing',
@@ -167,7 +166,42 @@ function writeSnapshot(
     }),
     timestamp: event.timestamp,
     entityId,
-  });
+  };
+}
+
+function writeSnapshot(
+  eventQueries: SessionEventQueries,
+  event: Pick<StoredEvent, 'execution_id' | 'session_id' | 'timestamp'>,
+  entityId: string,
+  attempt: Omit<PreparationAttempt, 'steps'>,
+  snapshot: PreparationSnapshot
+): void {
+  eventQueries.upsert(snapshotParams(event, entityId, attempt, snapshot));
+}
+
+/**
+ * Persist one step snapshot and its attempt snapshot in a single transaction,
+ * with the step row taking the earlier cursor so feed pagination can observe
+ * each row independently.
+ */
+function writeStepSnapshotPair(
+  eventQueries: SessionEventQueries,
+  event: Pick<StoredEvent, 'execution_id' | 'session_id' | 'timestamp'>,
+  stepEntityIdValue: string,
+  attemptId: string,
+  attempt: Omit<PreparationAttempt, 'steps'>,
+  stepSnapshot: PreparationStepSnapshot
+): void {
+  eventQueries.upsertManyWithCursors([
+    snapshotParams(event, stepEntityIdValue, attempt, {
+      action: 'step_snapshot',
+      stepSnapshot,
+    }),
+    snapshotParams(event, attemptEntityId(attemptId), attempt, {
+      action: 'attempt_snapshot',
+      attempt,
+    }),
+  ]);
 }
 
 type BufferedOutputEntry = {
@@ -311,17 +345,14 @@ export function createPreparationOutputBuffer(options: {
           session_id: attemptRow.session_id,
           timestamp: entry.timestamp,
         };
-        writeSnapshot(
+        writeStepSnapshotPair(
           eventQueries,
           event,
           stepEntityId(entry.attemptId, entry.stepId),
+          entry.attemptId,
           updatedAttempt,
-          { action: 'step_snapshot', stepSnapshot: updatedStep }
+          updatedStep
         );
-        writeSnapshot(eventQueries, event, attemptEntityId(entry.attemptId), updatedAttempt, {
-          action: 'attempt_snapshot',
-          attempt: updatedAttempt,
-        });
       }
     } catch (error) {
       logger
@@ -669,14 +700,7 @@ export function materializePreparationEvent(
   }
 
   const updatedAttempt = { ...attempt, revision: data.revision };
-  writeSnapshot(eventQueries, event, entityId, updatedAttempt, {
-    action: 'step_snapshot',
-    stepSnapshot: step,
-  });
-  writeSnapshot(eventQueries, event, attemptIdKey, updatedAttempt, {
-    action: 'attempt_snapshot',
-    attempt: updatedAttempt,
-  });
+  writeStepSnapshotPair(eventQueries, event, entityId, attemptId, updatedAttempt, step);
   return true;
 }
 

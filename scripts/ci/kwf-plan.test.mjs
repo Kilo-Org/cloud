@@ -2135,9 +2135,7 @@ test('kwf-plan runs from a sparse policy checkout without apps/ and keeps pure w
       shardCount: FULL_WEB_SHARDS.length,
     });
     assert.ok(expectedProfiles !== undefined, 'expected partition profiles for live repo');
-    const actualByShard = new Map(
-      fullShardTasks.map(task => [task.input.shard, task.profile])
-    );
+    const actualByShard = new Map(fullShardTasks.map(task => [task.input.shard, task.profile]));
     for (let shard = 1; shard <= FULL_WEB_SHARDS.length; shard += 1) {
       assert.equal(
         actualByShard.get(shard),

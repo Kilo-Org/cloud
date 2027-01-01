@@ -44,6 +44,18 @@ export function isDefaultSessionTitle(title: string | null | undefined): boolean
   return title == null || DEFAULT_SESSION_TITLE_PATTERN.test(title);
 }
 
+/**
+ * The user-facing session title, trimmed, or undefined when the row carries no
+ * name a person wrote (null, blank, or still the creation placeholder).
+ */
+export function normalizeSessionTitle(title: string | null | undefined): string | undefined {
+  const trimmed = title?.trim();
+  if (!trimmed || isDefaultSessionTitle(trimmed)) {
+    return undefined;
+  }
+  return trimmed;
+}
+
 export const SESSION_LIVE_STEP_VERBS = [
   'editing',
   'reading',

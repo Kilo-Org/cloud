@@ -1,4 +1,4 @@
-import { isDefaultSessionTitle } from '@kilocode/session-ingest-contracts';
+import { normalizeSessionTitle } from '@kilocode/session-ingest-contracts';
 
 /**
  * The user-facing title for a session, or undefined when the row carries no
@@ -18,9 +18,5 @@ import { isDefaultSessionTitle } from '@kilocode/session-ingest-contracts';
  * same rules, so every surface shares this one name.
  */
 export function sessionDisplayTitle(title: string | null | undefined): string | undefined {
-  const trimmed = title?.trim();
-  if (!trimmed || isDefaultSessionTitle(trimmed)) {
-    return undefined;
-  }
-  return trimmed;
+  return normalizeSessionTitle(title);
 }

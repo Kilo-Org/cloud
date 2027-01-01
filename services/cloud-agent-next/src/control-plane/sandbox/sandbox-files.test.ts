@@ -7,6 +7,7 @@ import {
   type ControlPlaneSandboxFileWriteChunkFrame,
 } from '../../shared/control-plane-protocol.js';
 import {
+  SANDBOX_FILE_MAX_CHUNKS,
   SANDBOX_FILE_MAX_IN_FLIGHT_BYTES,
   SandboxFileTransfers,
   type SandboxFileTransferPorts,
@@ -223,6 +224,118 @@ describe('SandboxFileTransfers base64', () => {
     expect(readOk).toBe(true);
     expect(writtenOk).toBe(true);
     expect(indexOf).not.toHaveBeenCalled();
+  });
+});
+
+describe('SandboxFileTransfers read chunk validation', () => {
+  function createGatedTransfer() {
+    const gate = deferredRequest();
+    let requestId = '';
+    const transfer = new SandboxFileTransfers({
+      send: () => true,
+      request: frame => {
+        requestId = frame.requestId;
+        return gate.promise;
+      },
+    });
+    const sendData = (seq: number, data: string) =>
+      transfer.acceptData({
+        type: 'sandbox.file.data',
+        requestId,
+        seq,
+        data,
+      });
+    return { transfer, gate, sendData };
+  }
+
+  it.each([
+    {
+      name: 'duplicate',
+      frames: [
+        { seq: 0, data: 'AA==' },
+        { seq: 0, data: 'AA!A' },
+      ],
+    },
+    {
+      name: 'skipped',
+      frames: [
+        { seq: 0, data: 'AA==' },
+        { seq: 2, data: 'AA!A' },
+      ],
+    },
+    {
+      name: 'out-of-order initial',
+      frames: [{ seq: 1, data: 'AA!A' }],
+    },
+  ])('refuses a $name sequence before decoding', async ({ frames }) => {
+    const { transfer, gate, sendData } = createGatedTransfer();
+    const reading = transfer.readFile('/file');
+    for (const frame of frames) sendData(frame.seq, frame.data);
+    // Further frames are ignored once the transfer is refused.
+    sendData(1, 'AA==');
+    expect(transfer.activeTransfers).toBe(0);
+    expect(transfer.inFlightBytes).toBe(0);
+    gate.resolve({ ok: true, result: { size: 0 } });
+    await expect(reading).resolves.toEqual({
+      ok: false,
+      error: {
+        code: 'protocol_error',
+        message: 'File read chunk sequence is out of order',
+        retryable: false,
+      },
+    });
+  });
+
+  it('refuses zero-byte chunks and releases the transfer immediately', async () => {
+    const { transfer, gate, sendData } = createGatedTransfer();
+    const reading = transfer.readFile('/file');
+    sendData(0, '');
+    sendData(1, 'AA==');
+    expect(transfer.activeTransfers).toBe(0);
+    expect(transfer.inFlightBytes).toBe(0);
+    gate.resolve({ ok: true, result: { size: 0 } });
+    await expect(reading).resolves.toEqual({
+      ok: false,
+      error: {
+        code: 'protocol_error',
+        message: 'File read contained an empty chunk',
+        retryable: false,
+      },
+    });
+  });
+
+  it('refuses more than the maximum number of chunks', async () => {
+    const { transfer, gate, sendData } = createGatedTransfer();
+    const reading = transfer.readFile('/file');
+    for (let seq = 0; seq < SANDBOX_FILE_MAX_CHUNKS; seq += 1) sendData(seq, 'AA==');
+    expect(transfer.activeTransfers).toBe(1);
+    expect(transfer.inFlightBytes).toBe(SANDBOX_FILE_MAX_CHUNKS);
+    sendData(SANDBOX_FILE_MAX_CHUNKS, 'AA==');
+    expect(transfer.activeTransfers).toBe(0);
+    expect(transfer.inFlightBytes).toBe(0);
+    gate.resolve({ ok: true, result: { size: SANDBOX_FILE_MAX_CHUNKS } });
+    await expect(reading).resolves.toEqual({
+      ok: false,
+      error: {
+        code: 'protocol_error',
+        message: 'File read exceeded the maximum chunk count',
+        retryable: false,
+      },
+    });
+  });
+
+  it('reads a maximum-size file in the maximum number of chunks', async () => {
+    const content = Uint8Array.from(
+      { length: SANDBOX_FILE_MAX_BYTES },
+      (_, index) => (index * 31) & 0xff
+    );
+    const encodedFrames = splitChunks(content).map(chunk => Buffer.from(chunk).toString('base64'));
+    expect(encodedFrames).toHaveLength(SANDBOX_FILE_MAX_CHUNKS);
+    const { transfer } = createTransfer({ encodedFrames, size: content.byteLength });
+    const result = await transfer.readFile('/big');
+    if (!result.ok) throw new Error('expected read');
+    expect(result.value.byteLength).toBe(content.byteLength);
+    expect(Buffer.from(result.value).equals(content)).toBe(true);
   });
 });
 

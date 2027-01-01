@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { cloudSessionMessagesPageSchema } from '../../../packages/cloud-agent-sdk/src/cloud-conversation-schemas';
 import type { BoundaryMocks } from './mocks';
 
 export type TrpcErrorInfo = {
@@ -374,25 +375,20 @@ export type SessionMessage = {
   parts: SessionMessagePart[];
 };
 
-export type SessionMessagePageRow =
-  | SessionMessage
-  | { message: SessionMessage; parentID?: string | null };
+export type SessionMessagePageRow = SessionMessage | { message: unknown; parentID?: string | null };
 
 export type SessionMessagesPage = {
   kind?: string;
+  source?: { version?: string; [key: string]: unknown };
   info?: { id?: string; [key: string]: unknown };
   messages?: SessionMessagePageRow[];
   totalCostMicrodollars?: number;
   [key: string]: unknown;
 };
 
-function normalizeSessionMessage(row: SessionMessagePageRow): SessionMessage | undefined {
+function normalizeV1SessionMessage(row: SessionMessagePageRow): SessionMessage | undefined {
   if ('info' in row && row.info !== null && typeof row.info === 'object') {
     return row as SessionMessage;
-  }
-  if ('message' in row && row.message !== null && typeof row.message === 'object') {
-    const nested = row.message as SessionMessage;
-    if (nested.info !== null && typeof nested.info === 'object') return nested;
   }
   return undefined;
 }
@@ -400,8 +396,13 @@ function normalizeSessionMessage(row: SessionMessagePageRow): SessionMessage | u
 export function normalizedSessionMessages(
   page: SessionMessagesPage | null | undefined
 ): SessionMessage[] {
-  return (page?.messages ?? [])
-    .map(normalizeSessionMessage)
+  if (page === null || page === undefined) return [];
+  if (page.source?.version === 'v2') {
+    const parsed = cloudSessionMessagesPageSchema.parse(page);
+    return (parsed?.messages ?? []) as SessionMessage[];
+  }
+  return (page.messages ?? [])
+    .map(normalizeV1SessionMessage)
     .filter((message): message is SessionMessage => message !== undefined);
 }
 
@@ -510,7 +511,7 @@ export type OwnershipCheckEvidence = {
   worktreeDeleteCode: string;
 };
 
-const OWNERSHIP_REFUSAL_CODES = new Set(['FORBIDDEN', 'NOT_FOUND', 'UNAUTHORIZED']);
+const OWNERSHIP_REFUSAL_CODES = new Set(['FORBIDDEN', 'NOT_FOUND']);
 
 function ownershipRefusalCode(label: string, code: string, status: number): string {
   if (!OWNERSHIP_REFUSAL_CODES.has(code)) {

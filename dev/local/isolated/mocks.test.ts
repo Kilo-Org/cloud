@@ -302,27 +302,49 @@ void test('acceptance teardown hooks run around the first teardown with the seco
 
 void test('session message helpers normalize v2 rows and canonical assistant errors', () => {
   assert.match(createInitialMessageId(), /^msg_[0-9a-f]{12}[A-Za-z0-9]{14}$/);
+  const source = {
+    version: 'v2' as const,
+    session: {
+      id: 'ses_fixture',
+      location: { directory: '/workspace/app' },
+      time: { created: 1, updated: 2 },
+      model: { providerID: 'kilo', id: 'fake-deterministic' },
+    },
+  };
   const page = {
+    kind: 'success' as const,
+    source,
+    info: { id: source.session.id },
     messages: [
       {
-        parentID: null,
         message: {
-          info: {
-            id: 'msg_fixture',
-            role: 'assistant',
-            time: { completed: 1 },
-            error: { name: 'ProviderError', data: { message: 'canonical error message' } },
-          },
-          parts: [{ type: 'text', text: 'normalized assistant text' }],
+          id: 'msg_aaaaaaaabbbbccccdddd',
+          type: 'user',
+          time: { created: 1 },
+          text: 'hi',
+        },
+      },
+      {
+        parentID: 'msg_aaaaaaaabbbbccccdddd',
+        message: {
+          id: 'msg_eeeeeeeeffffgggghhhh',
+          type: 'assistant',
+          time: { created: 2, completed: 3 },
+          content: [{ type: 'text', text: 'normalized assistant text' }],
+          error: { type: 'unknown', message: 'canonical error message' },
         },
       },
     ],
+    nextCursor: null,
+    omittedItemCount: 0,
+    updateCursor: 1,
+    totalCostMicrodollars: 0,
   };
   const assistant = getLatestAssistantMessage(page);
   assert.equal(messageText(assistant), 'normalized assistant text');
   assert.equal(messageError(assistant), 'canonical error message');
+  assert.equal(assistant?.info.time?.completed, 3);
 });
-
 async function acceptanceFixture(t: TestContext, afterStatus = 401) {
   const worktreeRoot = await mkdtemp(join(tmpdir(), 'isolated-acceptance-'));
   t.after(() => rm(worktreeRoot, { recursive: true, force: true }));

@@ -581,7 +581,11 @@ async function runFailedTurn(input: {
     async () => {
       const page = await getSessionMessages(input.client, session.cloudAgentSessionId);
       const message = getLatestAssistantMessage(page);
-      return message !== undefined && messageError(message) !== null ? message : null;
+      return message !== undefined &&
+        message.info.time?.completed !== undefined &&
+        messageError(message) !== null
+        ? message
+        : null;
     },
     500
   );
@@ -824,6 +828,8 @@ async function main(): Promise<void> {
       webOrigin: a.origins.web,
       cookieHeader: otherWeb.cookieHeader,
     });
+    const otherProfile = await otherClient.getProfile();
+    assert.equal(otherProfile.user?.id, otherWeb.userId);
 
     const successTurn = await runSuccessfulTurn({
       client,
@@ -876,8 +882,8 @@ async function main(): Promise<void> {
       revokeAllBrowsers: true,
       expectedUserId: web.userId,
     });
-    const otherProfile = await otherClient.getProfile();
-    assert.equal(otherProfile.user?.id, otherWeb.userId);
+    const otherProfileAfterSignOut = await otherClient.getProfile();
+    assert.equal(otherProfileAfterSignOut.user?.id, otherWeb.userId);
     evidence.revocationLogout = {
       webSignOut: signOutEvidence,
       oidc: {

@@ -284,16 +284,10 @@ describe('CancelSubscriptionModal focus return', () => {
     trigger.focus();
     root = createRoot(dom.container);
     const fallbackFocusRef = { current: fallback };
-    renderModal(root, true, {
-      fallbackFocusRef,
-      preferFallbackFocus: false,
-    });
+    renderModal(root, true, { fallbackFocusRef });
     const focusCount = dom.focused.length;
 
-    renderModal(root, false, {
-      fallbackFocusRef,
-      preferFallbackFocus: false,
-    });
+    renderModal(root, false, { fallbackFocusRef });
 
     expect(mockClosePrevented).toBe(true);
     expect(dom.focused).toHaveLength(focusCount + 1);

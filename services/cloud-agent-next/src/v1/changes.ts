@@ -118,34 +118,84 @@ function ifNoneMatchMatches(header: string | undefined, etag: string): boolean {
   return candidates.includes(target);
 }
 
+/** Subsequent fallback probes run in fixed concurrent batches of at most this many sessions. */
+const SESSION_PROBE_BATCH_SIZE = 6;
+
+type SessionProbe = {
+  stub: SessionStub;
+  states: Awaited<ReturnType<SessionStub['getWorktreeChangeStates']>>;
+};
+
+type SessionProbeOutcome = ({ ok: true } & SessionProbe) | { ok: false; error: unknown };
+
+/** Starts one probe and attaches its rejection handler immediately, never leaving it unhandled. */
+function startSessionProbe(
+  env: Env,
+  auth: V1Auth,
+  sessionId: string
+): Promise<SessionProbeOutcome> {
+  try {
+    const stub = getSandboxSessionStub(env, auth.principal.userId, sessionId);
+    let pending: ReturnType<SessionStub['getWorktreeChangeStates']>;
+    try {
+      pending = stub.getWorktreeChangeStates();
+    } catch (error) {
+      return Promise.resolve({ ok: false, error });
+    }
+    return Promise.resolve(pending).then(
+      (states): SessionProbeOutcome => ({ ok: true, stub, states }),
+      (error: unknown): SessionProbeOutcome => ({ ok: false, error })
+    );
+  } catch (error) {
+    return Promise.resolve({ ok: false, error });
+  }
+}
+
 /**
  * The first root session of the worktree whose shared capture exists. The Sandbox DO owns the
  * shared capture, but a worktree that has not migrated yet can still hold its only capture in
  * Session DO storage; reading one of those sessions seeds the Sandbox DO before serving it. A
- * root without a cloud session id cannot serve a capture and is never asked. A Durable Object
- * failure is kept and rethrown, so an outage stays a retryable 5xx instead of "not captured".
+ * root without a cloud session id cannot serve a capture and is never asked. The first eligible
+ * session is probed alone; after a miss or failure, later sessions are probed in fixed batches
+ * while outcomes are still consumed in chat order. A Durable Object failure is kept and rethrown
+ * once no capture is found, so an outage stays a retryable 5xx instead of "not captured".
  */
 async function captureSession(
   env: Env,
   auth: V1Auth,
   worktreeId: string,
   operation: ChangesOperation
-): Promise<{
-  stub: SessionStub;
-  states: Awaited<ReturnType<SessionStub['getWorktreeChangeStates']>>;
-} | null> {
+): Promise<SessionProbe | null> {
+  const sessions = (await listWorkspaceChats(env, auth, worktreeId))
+    .map(chat => chat.cloudAgentSessionId)
+    .filter(sessionId => sessionId !== '');
+  if (sessions.length === 0) return null;
+
   let lastError: unknown;
-  for (const chat of await listWorkspaceChats(env, auth, worktreeId)) {
-    if (chat.cloudAgentSessionId === '') continue;
-    try {
-      const stub = getSandboxSessionStub(env, auth.principal.userId, chat.cloudAgentSessionId);
-      const states = await stub.getWorktreeChangeStates();
-      if (states.snapshot != null) return { stub, states };
-    } catch (error) {
-      lastError = error;
+  let failed = false;
+
+  const consumeBatch = async (batch: string[]): Promise<SessionProbe | null> => {
+    const probes = batch.map(sessionId => startSessionProbe(env, auth, sessionId));
+    for (const probe of probes) {
+      const outcome = await probe;
+      if (outcome.ok && outcome.states.snapshot != null) {
+        return { stub: outcome.stub, states: outcome.states };
+      }
+      if (!outcome.ok) {
+        failed = true;
+        lastError = outcome.error;
+      }
     }
+    return null;
+  };
+
+  const first = await consumeBatch(sessions.slice(0, 1));
+  if (first !== null) return first;
+  for (let start = 1; start < sessions.length; start += SESSION_PROBE_BATCH_SIZE) {
+    const capture = await consumeBatch(sessions.slice(start, start + SESSION_PROBE_BATCH_SIZE));
+    if (capture !== null) return capture;
   }
-  if (lastError !== undefined) {
+  if (failed) {
     logChangesUnavailable(operation, 'session', worktreeId, lastError);
     throw changesUnavailable();
   }

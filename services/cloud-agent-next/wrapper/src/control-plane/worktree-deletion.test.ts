@@ -191,6 +191,17 @@ async function flushMicrotasks() {
   for (let index = 0; index < 20; index++) await Promise.resolve();
 }
 
+async function expectConflict(promise: Promise<unknown>): Promise<void> {
+  let error: unknown;
+  try {
+    await promise;
+  } catch (caught) {
+    error = caught;
+  }
+  expect(error).toBeInstanceOf(Error);
+  expect((error as Error).message).toBe('Worktree session directory conflict');
+}
+
 function batchedDeletionFixture(count: number) {
   const f = fixture();
   const ids = Array.from({ length: count }, (_, index) => sessionId(index));
@@ -418,6 +429,185 @@ describe('direct worktree deletion batches', () => {
     expect(events.slice(0, firstStop).filter(event => event.startsWith('get:'))).toHaveLength(
       ids.length * 2
     );
+  });
+
+  test('reuses listing metadata without discovery getSession or children calls', async () => {
+    const f = fixture();
+    const parent = sessionId(0);
+    const child = sessionId(1);
+    for (const id of [parent, child]) f.sessions.set(id, { id, directory });
+    const getSessionCalls: string[] = [];
+    const childrenCalls: string[] = [];
+    const deleted: string[] = [];
+    let listCalls = 0;
+    const client: WorktreeKiloCleanupClient = {
+      ...f.client,
+      listSessions: async dir => {
+        listCalls += 1;
+        expect(dir).toBe(directory);
+        return [
+          { id: parent, directory },
+          { id: child, directory, parentID: parent },
+        ];
+      },
+      getSession: async (dir, id) => {
+        getSessionCalls.push(id);
+        return f.client.getSession(dir, id);
+      },
+      children: async (_dir, id) => {
+        childrenCalls.push(id);
+        return [];
+      },
+      deleteSession: async (dir, id) => {
+        deleted.push(id);
+        await f.client.deleteSession(dir, id);
+      },
+    };
+    const result = await deleteWorktree(
+      { worktreeId, directory, sessionIds: [parent, child] },
+      {
+        clients: [client],
+        assertDirectory: async () => undefined,
+        removeDirectory: async () => undefined,
+      }
+    );
+    expect(result).toEqual({ deleted: true, sessionIds: [parent, child] });
+    expect(listCalls).toBe(1);
+    expect(childrenCalls).toEqual([]);
+    // Only post-delete confirmations read each owned session.
+    expect(getSessionCalls.sort()).toEqual([parent, child].sort());
+    expect(deleted).toEqual([child, parent]);
+  });
+
+  test('falls back to getSession and children for sessions absent from the listing', async () => {
+    const listed = sessionId(0);
+    const unlisted = sessionId(1);
+    const child = sessionId(2);
+    const sessions = new Map([
+      [unlisted, { id: unlisted, directory }],
+      [child, { id: child, directory }],
+    ]);
+    const getCalls: string[] = [];
+    const childrenCalls: string[] = [];
+    const client: WorktreeKiloCleanupClient = {
+      listSessionIds: async () => [listed],
+      listSessions: async () => [{ id: listed, directory }],
+      getSession: async (_dir, id) => {
+        getCalls.push(id);
+        return sessions.get(id) ?? null;
+      },
+      children: async (_dir, id) => {
+        childrenCalls.push(id);
+        return id === unlisted ? [{ id: child, directory }] : [];
+      },
+      abortSession: async () => undefined,
+      stopSessionProcesses: async () => undefined,
+      deleteSession: async () => undefined,
+      closeTerminals: async () => undefined,
+      disposeDirectory: async () => undefined,
+    };
+    const result = await prepareWorktreeDeletion(
+      { worktreeId, directory, sessionIds: [listed, unlisted] },
+      { clients: [client], assertDirectory: async () => undefined }
+    );
+    expect(result).toEqual([listed, unlisted, child]);
+    expect(getCalls).toEqual([unlisted, child]);
+    expect(childrenCalls).toEqual([unlisted, child]);
+  });
+
+  test('rejects listed session directory conflicts before aborting or deleting', async () => {
+    const id = sessionId(0);
+    const otherDirectory = `/workspace/other/worktrees/${worktreeId}`;
+    const calls: string[] = [];
+    const client: WorktreeKiloCleanupClient = {
+      listSessionIds: async () => [id],
+      listSessions: async () => [{ id, directory: otherDirectory }],
+      getSession: async () => {
+        calls.push('get');
+        return { id, directory };
+      },
+      children: async () => {
+        calls.push('children');
+        return [];
+      },
+      abortSession: async () => {
+        calls.push('abort');
+      },
+      stopSessionProcesses: async () => {
+        calls.push('stop');
+      },
+      deleteSession: async () => {
+        calls.push('delete');
+      },
+      closeTerminals: async () => {
+        calls.push('terminals');
+      },
+      disposeDirectory: async () => {
+        calls.push('dispose');
+      },
+    };
+    await expectConflict(
+      prepareWorktreeDeletion(
+        { worktreeId, directory, sessionIds: [id] },
+        { clients: [client], assertDirectory: async () => undefined }
+      )
+    );
+    await expectConflict(
+      deleteWorktree(
+        { worktreeId, directory, sessionIds: [id] },
+        {
+          clients: [client],
+          assertDirectory: async () => undefined,
+          removeDirectory: async () => undefined,
+        }
+      )
+    );
+    expect(calls).toEqual([]);
+  });
+
+  test('never lets a matching duplicate listing entry hide a conflicting directory', async () => {
+    const id = sessionId(0);
+    const otherDirectory = `/workspace/other/worktrees/${worktreeId}`;
+    for (const sessions of [
+      [
+        { id, directory },
+        { id, directory: otherDirectory },
+      ],
+      [
+        { id, directory: otherDirectory },
+        { id, directory },
+      ],
+    ]) {
+      const calls: string[] = [];
+      const client: WorktreeKiloCleanupClient = {
+        listSessionIds: async () => [id],
+        listSessions: async () => sessions,
+        getSession: async () => null,
+        children: async () => [],
+        abortSession: async () => {
+          calls.push('abort');
+        },
+        stopSessionProcesses: async () => {
+          calls.push('stop');
+        },
+        deleteSession: async () => {
+          calls.push('delete');
+        },
+        closeTerminals: async () => undefined,
+        disposeDirectory: async () => undefined,
+      };
+      await expectConflict(
+        deleteWorktree(
+          { worktreeId, directory, sessionIds: [id] },
+          {
+            clients: [client],
+            assertDirectory: async () => undefined,
+            removeDirectory: async () => undefined,
+          }
+        )
+      );
+      expect(calls).toEqual([]);
+    }
   });
 
   test('deletes children before parents even when both are listed', async () => {
@@ -738,6 +928,60 @@ function startCleanupStub() {
     client: createWorktreeKiloCleanupClient({ url: server.url.toString() }),
   };
 }
+
+test('lists worktree session metadata from paginated session responses', async () => {
+  const first = sessionId(0);
+  const second = sessionId(1);
+  const conflicting = `/workspace/other/worktrees/${worktreeId}`;
+  let listRequests = 0;
+  const server = Bun.serve({
+    port: 0,
+    fetch(request) {
+      const url = new URL(request.url);
+      if (url.pathname === '/api/session' && request.method === 'GET') {
+        listRequests += 1;
+        const cursor = url.searchParams.get('cursor');
+        if (!cursor) {
+          return Response.json({
+            data: [{ id: first, location: { directory }, time: { created: 1, updated: 1 } }],
+            cursor: { next: 'page-2' },
+          });
+        }
+        if (cursor === 'page-2') {
+          return Response.json({
+            data: [
+              {
+                id: first,
+                location: { directory: conflicting },
+                time: { created: 1, updated: 1 },
+              },
+              {
+                id: second,
+                location: { directory },
+                parentID: first,
+                time: { created: 1, updated: 1 },
+              },
+            ],
+            cursor: { next: null },
+          });
+        }
+      }
+      return new Response(null, { status: 404 });
+    },
+  });
+  try {
+    const client = createWorktreeKiloCleanupClient({ url: server.url.toString() });
+    expect(await client.listSessions?.(directory)).toEqual([
+      { id: first, directory },
+      { id: first, directory: conflicting },
+      { id: second, directory, parentID: first },
+    ]);
+    expect(await client.listSessionIds(directory)).toEqual([first, second]);
+    expect(listRequests).toBe(4);
+  } finally {
+    await server.stop(true);
+  }
+});
 
 describe('worktree deletion clears the session ruleset marker', () => {
   const homes: string[] = [];

@@ -20,9 +20,11 @@ import { sessionChildSchema, type SessionChild } from './session-child-schema';
 import { invalidateChangesRemoteRefreshCache } from './worktree-git-operations';
 
 type CleanupSession = SessionChild;
+export type CleanupListedSession = CleanupSession & { parentID?: string };
 
 export type WorktreeKiloCleanupClient = {
   listSessionIds(directory: string): Promise<string[]>;
+  listSessions?(directory: string): Promise<CleanupListedSession[]>;
   getSession(directory: string, sessionId: string): Promise<CleanupSession | null>;
   children(directory: string, sessionId: string): Promise<CleanupSession[]>;
   abortSession(directory: string, sessionId: string): Promise<void>;
@@ -51,23 +53,41 @@ function requireTrue(result: { data?: boolean; error?: unknown; response?: Respo
 export function createWorktreeKiloCleanupClient(server: KiloServer): WorktreeKiloCleanupClient {
   const client = createKiloClient(kiloClientConfig(server));
   const options = () => ({ signal: AbortSignal.timeout(60_000) });
+  const listedSessionSchema = z.object({
+    id: z.string(),
+    location: z.object({ directory: z.string() }),
+    parentID: z.string().optional(),
+  });
+  async function listSessions(directory: string): Promise<CleanupListedSession[]> {
+    const sessions: CleanupListedSession[] = [];
+    const cursors = new Set<string>();
+    let cursor: string | undefined;
+    do {
+      const page = requireData(
+        await client.v2.session.list({ directory, limit: 100, cursor }, options())
+      );
+      for (const raw of page.data) {
+        const session = listedSessionSchema.parse(raw);
+        const child = sessionChildSchema.parse({
+          id: session.id,
+          directory: session.location.directory,
+        });
+        sessions.push({
+          ...child,
+          ...(session.parentID !== undefined ? { parentID: session.parentID } : {}),
+        });
+      }
+      cursor = page.cursor.next;
+      if (cursor && cursors.has(cursor)) throw new Error('Kilo session pagination did not advance');
+      if (cursor) cursors.add(cursor);
+    } while (cursor);
+    return sessions;
+  }
   return {
     async listSessionIds(directory) {
-      const ids = new Set<string>();
-      const cursors = new Set<string>();
-      let cursor: string | undefined;
-      do {
-        const page = requireData(
-          await client.v2.session.list({ directory, limit: 100, cursor }, options())
-        );
-        for (const session of page.data) ids.add(session.id);
-        cursor = page.cursor.next;
-        if (cursor && cursors.has(cursor))
-          throw new Error('Kilo session pagination did not advance');
-        if (cursor) cursors.add(cursor);
-      } while (cursor);
-      return [...ids];
+      return [...new Set((await listSessions(directory)).map(session => session.id))];
     },
+    listSessions,
     async getSession(directory, sessionId) {
       const result = await client.session.get({ sessionID: sessionId, directory }, options());
       if (result.response?.status === 404) return null;
@@ -179,24 +199,21 @@ async function cleanupInBatches<T>(
   }
 }
 
-async function ownersForSession(
-  clients: readonly WorktreeKiloCleanupClient[],
-  directory: string,
-  sessionId: string
-): Promise<Array<{ client: WorktreeKiloCleanupClient; session: CleanupSession }>> {
-  const sessions = await awaitCleanup(
-    clients.map(async client => ({
-      client,
-      session: await client.getSession(directory, sessionId),
-    }))
-  );
-  return sessions.flatMap(({ client, session }) => (session ? [{ client, session }] : []));
-}
-
 type CleanupStage = Exclude<
   ControlDiagnosticRecord,
   { event: 'control.terminal' }
 >['fields']['stage'];
+
+const timingFieldNames = new Map<NonNullable<CleanupStage>, string>();
+
+function timingFieldName(stage: NonNullable<CleanupStage>): string {
+  let field = timingFieldNames.get(stage);
+  if (field === undefined) {
+    field = `${stage.replace(/_([a-z])/g, (_, letter: string) => letter.toUpperCase())}Ms`;
+    timingFieldNames.set(stage, field);
+  }
+  return field;
+}
 
 function cleanupTiming(initialStage: CleanupStage) {
   let stage = initialStage;
@@ -206,7 +223,7 @@ function cleanupTiming(initialStage: CleanupStage) {
     setStage(next: CleanupStage) {
       const now = Date.now();
       if (stage) {
-        const field = `${stage.replace(/_([a-z])/g, (_, letter: string) => letter.toUpperCase())}Ms`;
+        const field = timingFieldName(stage);
         durations[field] = (durations[field] ?? 0) + Math.max(0, now - startedAt);
       }
       stage = next;
@@ -244,51 +261,169 @@ async function discoverWorktreeSessions(
   await (deps.assertDirectory ?? assertNoSymlinks)(input.directory);
   const clients = uniqueClients(deps.clients);
   timing.setStage('manifest_discovery');
-  const discovered = new Set([
-    ...input.sessionIds,
-    ...(await awaitCleanup(clients.map(client => client.listSessionIds(input.directory)))).flat(),
-  ]);
-  setSessionCount(discovered.size);
+  const discovered = new Set(input.sessionIds);
   const ownersBySession = new Map<string, SessionOwners>();
   const childrenByParent = new Map<string, Set<string>>();
+  const listings = new Map<WorktreeKiloCleanupClient, Map<string, CleanupSession>>();
+  const clientDiscoveries = await awaitCleanup(
+    clients.map(async client => {
+      if (client.listSessions) {
+        return { client, sessions: await client.listSessions(input.directory), legacyIds: null };
+      }
+      return {
+        client,
+        sessions: null,
+        legacyIds: await client.listSessionIds(input.directory),
+      };
+    })
+  );
+  for (const { client, sessions, legacyIds } of clientDiscoveries) {
+    if (sessions) {
+      const listed = new Map<string, CleanupSession>();
+      for (const session of sessions) {
+        if (session.directory !== input.directory)
+          throw new Error('Worktree session directory conflict');
+        if (!listed.has(session.id)) {
+          listed.set(session.id, { id: session.id, directory: session.directory });
+        }
+        discovered.add(session.id);
+        if (session.parentID !== undefined) {
+          let edges = childrenByParent.get(session.parentID);
+          if (!edges) {
+            edges = new Set();
+            childrenByParent.set(session.parentID, edges);
+          }
+          edges.add(session.id);
+        }
+      }
+      listings.set(client, listed);
+    } else {
+      for (const sessionId of legacyIds ?? []) discovered.add(sessionId);
+    }
+  }
+  for (const sessionId of discovered) {
+    const rememberedDirectory = directoryForSession(sessionId);
+    if (rememberedDirectory && rememberedDirectory !== input.directory)
+      throw new Error('Worktree session directory conflict');
+  }
+  setSessionCount(discovered.size);
+  const singleClient = clients.length === 1 ? clients[0] : undefined;
+  const singleListing = singleClient ? listings.get(singleClient) : undefined;
   let frontier = [...discovered];
   while (frontier.length > 0) {
     const nextFrontier: string[] = [];
     for (let offset = 0; offset < frontier.length; offset += 8) {
       const batch = frontier.slice(offset, offset + 8);
-      timing.setStage('manifest_discovery');
-      for (const sessionId of batch) {
-        const rememberedDirectory = directoryForSession(sessionId);
-        if (rememberedDirectory && rememberedDirectory !== input.directory)
-          throw new Error('Worktree session directory conflict');
-      }
-      const batchOwners = await awaitCleanup(
-        batch.map(sessionId => ownersForSession(clients, input.directory, sessionId))
-      );
-      for (let index = 0; index < batch.length; index++) {
-        const sessionId = batch[index];
-        const owners = batchOwners[index];
-        if (owners.some(({ session }) => session.directory !== input.directory))
-          throw new Error('Worktree session directory conflict');
-        ownersBySession.set(sessionId, owners);
+      let batchOwners: Array<{ owners: SessionOwners; fallbackOwners: SessionOwners }>;
+      if (singleClient && singleListing) {
+        const listedSessions: CleanupSession[] = [];
+        for (const sessionId of batch) {
+          const listed = singleListing.get(sessionId);
+          if (!listed) break;
+          listedSessions.push(listed);
+        }
+        if (listedSessions.length === batch.length) {
+          timing.setStage('session_abort');
+          const aborts = new Array<Promise<void>>(batch.length);
+          for (let index = 0; index < batch.length; index++) {
+            const sessionId = batch[index];
+            ownersBySession.set(sessionId, [
+              { client: singleClient, session: listedSessions[index] },
+            ]);
+            aborts[index] = singleClient.abortSession(input.directory, sessionId);
+          }
+          await awaitCleanup(aborts);
+          timing.setStage('manifest_discovery');
+          continue;
+        }
+        batchOwners = await awaitCleanup(
+          batch.map(async sessionId => {
+            const listed = singleListing.get(sessionId);
+            if (listed)
+              return {
+                owners: [{ client: singleClient, session: listed }],
+                fallbackOwners: [],
+              };
+            const session = await singleClient.getSession(input.directory, sessionId);
+            if (!session) return { owners: [], fallbackOwners: [] };
+            if (session.directory !== input.directory)
+              throw new Error('Worktree session directory conflict');
+            const owner = { client: singleClient, session };
+            return { owners: [owner], fallbackOwners: [owner] };
+          })
+        );
+      } else if (singleClient) {
+        batchOwners = await awaitCleanup(
+          batch.map(async sessionId => {
+            const session = await singleClient.getSession(input.directory, sessionId);
+            if (!session) return { owners: [], fallbackOwners: [] };
+            if (session.directory !== input.directory)
+              throw new Error('Worktree session directory conflict');
+            const owner = { client: singleClient, session };
+            return { owners: [owner], fallbackOwners: [owner] };
+          })
+        );
+      } else {
+        batchOwners = await awaitCleanup(
+          batch.map(async sessionId => {
+            const ownerResults = await awaitCleanup(
+              clients.map(async client => {
+                const listed = listings.get(client)?.get(sessionId);
+                if (listed) return { owner: { client, session: listed }, fallback: false };
+                const session = await client.getSession(input.directory, sessionId);
+                if (!session) return { owner: null, fallback: false };
+                if (session.directory !== input.directory)
+                  throw new Error('Worktree session directory conflict');
+                return { owner: { client, session }, fallback: true };
+              })
+            );
+            const owners: SessionOwners = [];
+            const fallbackOwners: SessionOwners = [];
+            for (const result of ownerResults) {
+              if (!result.owner) continue;
+              if (result.owner.session.directory !== input.directory)
+                throw new Error('Worktree session directory conflict');
+              owners.push(result.owner);
+              if (result.fallback) fallbackOwners.push(result.owner);
+            }
+            return { owners, fallbackOwners };
+          })
+        );
       }
       timing.setStage('session_abort');
-      await awaitCleanup(
-        batch.flatMap(sessionId =>
-          (ownersBySession.get(sessionId) ?? []).map(({ client }) =>
-            client.abortSession(input.directory, sessionId)
-          )
-        )
-      );
+      const aborts: Promise<void>[] = [];
+      for (let index = 0; index < batch.length; index++) {
+        const sessionId = batch[index];
+        for (const { client } of batchOwners[index].owners) {
+          aborts.push(client.abortSession(input.directory, sessionId));
+        }
+      }
+      await awaitCleanup(aborts);
       timing.setStage('manifest_discovery');
-      const childResults = await awaitCleanup(
-        batch.flatMap(sessionId =>
-          (ownersBySession.get(sessionId) ?? []).map(async ({ client }) => ({
-            parentId: sessionId,
-            children: await client.children(input.directory, sessionId),
-          }))
-        )
-      );
+      for (let index = 0; index < batch.length; index++) {
+        ownersBySession.set(batch[index], batchOwners[index].owners);
+      }
+      let hasFallbackOwners = false;
+      for (const entry of batchOwners) {
+        if (entry.fallbackOwners.length > 0) {
+          hasFallbackOwners = true;
+          break;
+        }
+      }
+      if (!hasFallbackOwners) continue;
+      const childRequests: Promise<{ parentId: string; children: CleanupSession[] }>[] = [];
+      for (let index = 0; index < batch.length; index++) {
+        const sessionId = batch[index];
+        for (const { client } of batchOwners[index].fallbackOwners) {
+          childRequests.push(
+            client.children(input.directory, sessionId).then(children => ({
+              parentId: sessionId,
+              children,
+            }))
+          );
+        }
+      }
+      const childResults = await awaitCleanup(childRequests);
       for (const { parentId, children } of childResults) {
         let edges = childrenByParent.get(parentId);
         if (!edges) {
@@ -300,6 +435,9 @@ async function discoverWorktreeSessions(
             throw new Error('Worktree child directory conflict');
           edges.add(child.id);
           if (!discovered.has(child.id)) {
+            const rememberedDirectory = directoryForSession(child.id);
+            if (rememberedDirectory && rememberedDirectory !== input.directory)
+              throw new Error('Worktree session directory conflict');
             discovered.add(child.id);
             nextFrontier.push(child.id);
             setSessionCount(discovered.size);

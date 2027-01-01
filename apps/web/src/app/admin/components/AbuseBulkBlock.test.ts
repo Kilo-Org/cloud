@@ -1,5 +1,6 @@
 import { createRequire } from 'node:module';
 import React, { act, createElement, type ComponentProps, type ReactNode } from 'react';
+import type { QueryClient } from '@tanstack/react-query';
 import type { BulkBlockResponse } from '@/lib/abuse/bulkBlock';
 
 const mockAdminFetch = jest.fn<Promise<Response>, [string, RequestInit]>();
@@ -32,7 +33,9 @@ jest.mock('@/components/ui/textarea', () => ({
 async function withForm(
   run: (
     container: HTMLElement,
-    updateSearchParams: (next: URLSearchParams) => Promise<void>
+    updateSearchParams: (next: URLSearchParams) => Promise<void>,
+    client: QueryClient,
+    unmount: () => Promise<void>
   ) => Promise<void>,
   searchParams: URLSearchParams = new URLSearchParams()
 ) {
@@ -90,13 +93,19 @@ async function withForm(
         render();
       });
     };
+    let unmounted = false;
+    const unmount = async () => {
+      if (unmounted) return;
+      unmounted = true;
+      await act(async () => root.unmount());
+    };
     try {
       await act(async () => {
         render();
       });
-      await run(container, updateSearchParams);
+      await run(container, updateSearchParams, client, unmount);
     } finally {
-      await act(async () => root.unmount());
+      await unmount();
       client.clear();
     }
   } finally {
@@ -369,6 +378,49 @@ it('clears bulk-block targets and results on a peer-tab sign-out notice', async 
     });
     expect(container.textContent).toBe('');
   });
+  mockTrpcValue.current = null;
+});
+
+it('drops cached recent blocks when the panel unmounts', async () => {
+  mockTrpcValue.current = {
+    admin: {
+      bulkBlock: {
+        recentBlocks: {
+          queryOptions: (_input: unknown, options?: { enabled?: boolean }) => ({
+            queryKey: ['bulk-block-recent'],
+            queryFn: async () => [
+              {
+                blocked_reason: 'private reason',
+                date: '2026-01-01',
+                blocked_by_kilo_user_id: null,
+                blocked_by_email: 'admin@example.com',
+                blocked_count: 2,
+              },
+            ],
+            enabled: options?.enabled,
+          }),
+          queryKey: () => ['bulk-block-recent'],
+        },
+        unblockRecentBlock: {
+          mutationOptions: (options: Record<string, unknown>) => ({
+            mutationFn: async () => ({ updatedCount: 0 }),
+            ...options,
+          }),
+        },
+      },
+    },
+  };
+
+  await withForm(async (container, _updateSearchParams, client, unmount) => {
+    await act(async () => {
+      await jest.runAllTimersAsync();
+    });
+    expect(container.textContent).toContain('private reason');
+    expect(client.getQueryData(['bulk-block-recent'])).toHaveLength(1);
+
+    await unmount();
+    expect(client.getQueryData(['bulk-block-recent'])).toBeUndefined();
+  }, new URLSearchParams('tab=recent'));
   mockTrpcValue.current = null;
 });
 

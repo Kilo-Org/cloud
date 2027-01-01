@@ -324,7 +324,12 @@ function RecentBlocksTab() {
       resetUnblockMutation();
     };
     window.addEventListener('storage', onStorage);
-    return () => window.removeEventListener('storage', onStorage);
+    return () => {
+      window.removeEventListener('storage', onStorage);
+      const queryKey = trpc.admin.bulkBlock.recentBlocks.queryKey();
+      void queryClient.cancelQueries({ queryKey });
+      queryClient.removeQueries({ queryKey });
+    };
   }, [queryClient, resetUnblockMutation, trpc]);
 
   if (signedOut) {

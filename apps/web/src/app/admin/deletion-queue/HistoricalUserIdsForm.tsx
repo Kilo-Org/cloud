@@ -134,6 +134,7 @@ export function HistoricalUserIdsForm({
       if (!isPeerSignOutNotice(event.key, event.newValue)) return;
       signedOutRef.current = true;
       setSignedOut(true);
+      onSubmittingChange(false);
       previewCache.current?.clear();
       previewVersion.current += 1;
       setText('');
@@ -143,7 +144,7 @@ export function HistoricalUserIdsForm({
     };
     window.addEventListener('storage', onStorage);
     return () => window.removeEventListener('storage', onStorage);
-  }, [resetPreview, resetSubmit]);
+  }, [onSubmittingChange, resetPreview, resetSubmit]);
 
   useEffect(() => {
     if (signedOut || userIds.length === 0 || inputError) return;

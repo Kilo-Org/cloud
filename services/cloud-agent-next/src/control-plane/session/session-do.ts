@@ -6781,11 +6781,13 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   async getSandboxStatus(): Promise<SandboxStatusSnapshot> {
     await this.initialized;
     const sandboxId = this.registration?.sandboxId;
-    const peer = sandboxId === undefined ? null : this.sandboxPeerFor(sandboxId);
+    if (sandboxId === undefined) return unavailableStatusSnapshot();
+    const deadlineAt = Date.now() + this.sessionTimers().sandboxRpcDeadlineMs;
+    const peer = this.sandboxPeer(deadlineAt);
     if (peer === null) return unavailableStatusSnapshot();
-    const snapshot = await peer
-      .getStatusSnapshot(statusWorkspaceIdentity(this.registration))
-      .catch(() => null);
+    const snapshot = await withCallScope({ deadlineAt }, () =>
+      peer.getStatusSnapshot(statusWorkspaceIdentity(this.registration))
+    ).catch(() => null);
     // A bootstrap read is also the self-healing point for the pushed snapshot:
     // if the object was evicted, the status proxy is gone and this restores it.
     // Only a read that proves there is no allocation skips that attempt: a sandbox

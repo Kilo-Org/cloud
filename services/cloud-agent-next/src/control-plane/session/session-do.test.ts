@@ -828,6 +828,31 @@ it('ignores an invalid sandbox status frame without publishing or broadcasting',
   expect(waitUntil).not.toHaveBeenCalled();
 });
 
+it('bounds a sandbox status snapshot read by the sandbox RPC deadline', async () => {
+  vi.useFakeTimers();
+  const openSandboxStatusSubscription = vi.fn(async () => {});
+  const instance = Object.assign(Object.create(SandboxSessionV2.prototype), {
+    initialized: Promise.resolve(),
+    registration: { sandboxId: 'sandbox-1' },
+    sessionTimers: () => ({ sandboxRpcDeadlineMs: 1_000 }),
+    sandboxPeer: () => ({
+      getStatusSnapshot: () => new Promise(() => {}),
+    }),
+    openSandboxStatusSubscription,
+    ctx: { waitUntil: vi.fn() },
+  }) as unknown as { getSandboxStatus(): Promise<Record<string, unknown>> };
+
+  const pending = instance.getSandboxStatus();
+  await Promise.resolve();
+  await vi.advanceTimersByTimeAsync(1_000);
+
+  await expect(pending).resolves.toMatchObject({
+    status: 'unknown',
+    detailCode: 'status_unavailable',
+  });
+  expect(openSandboxStatusSubscription).toHaveBeenCalledOnce();
+});
+
 it('persists the trace carrier through admitAnswerContinuation for the admitted continuation', async () => {
   const { instance, stored, priorMessage } = traceSession();
   const reply: ControlPlaneAnswerReply = {

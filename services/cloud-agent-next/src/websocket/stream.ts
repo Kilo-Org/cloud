@@ -67,6 +67,49 @@ type HeldLiveEvents = { events: StoredEvent[]; bytes: number };
  */
 const replayingSockets = new WeakMap<WebSocket, HeldLiveEvents>();
 
+type SentSandboxStatus = { observedAt: number; fingerprint: string };
+
+/** Last sandbox status delivered to a socket, so bootstrap and proxy frames cannot race. */
+const sentSandboxStatuses = new WeakMap<WebSocket, SentSandboxStatus>();
+
+function canonicalStatusValue(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonicalStatusValue).join(',')}]`;
+  if (value !== null && typeof value === 'object') {
+    const entries = Object.entries(value as Record<string, unknown>)
+      .filter(([key, entry]) => key !== 'observedAt' && entry !== undefined)
+      .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
+      .map(([key, entry]) => `${JSON.stringify(key)}:${canonicalStatusValue(entry)}`);
+    return `{${entries.join(',')}}`;
+  }
+  return JSON.stringify(value) ?? 'null';
+}
+
+function sandboxStatusState(snapshot: unknown): SentSandboxStatus | null {
+  if (snapshot === null || typeof snapshot !== 'object') return null;
+  const observedAt = (snapshot as { observedAt?: unknown }).observedAt;
+  if (typeof observedAt !== 'number') return null;
+  return { observedAt, fingerprint: canonicalStatusValue(snapshot) };
+}
+
+function sandboxStatusFromPayload(payload: string): SentSandboxStatus | null {
+  try {
+    return sandboxStatusState(JSON.parse(payload));
+  } catch {
+    return null;
+  }
+}
+
+function shouldSendSandboxStatus(ws: WebSocket, status: SentSandboxStatus): boolean {
+  const seen = sentSandboxStatuses.get(ws);
+  if (seen === undefined) return true;
+  if (seen.fingerprint === status.fingerprint) return false;
+  return status.observedAt >= seen.observedAt;
+}
+
+function rememberSandboxStatus(ws: WebSocket, status: SentSandboxStatus): void {
+  sentSandboxStatuses.set(ws, status);
+}
+
 /** Keeps a live event for a replaying socket. Returns false when the socket is not replaying. */
 function holdForReplay(ws: WebSocket, event: StoredEvent): boolean {
   const held = replayingSockets.get(ws);
@@ -457,23 +500,28 @@ export function createStreamHandler(
 
         if (options?.getSandboxStatus) {
           const eventTypes = filters.eventTypes;
-          const shouldSendSandboxStatus =
+          const allowsSandboxStatus =
             !eventTypes || eventTypes.length === 0 || eventTypes.includes('cloud.sandbox.status');
-          if (shouldSendSandboxStatus) {
+          // A live proxy frame that arrived during bootstrap already carries current status.
+          if (allowsSandboxStatus && !sentSandboxStatuses.has(server)) {
             try {
               const sandbox = await options.getSandboxStatus();
               if (!socketMaySend(server, attachment)) {
                 return new Response(null, { status: 101, webSocket: client });
               }
-              sendIfAuthorized(
-                JSON.stringify({
-                  eventId: 0,
-                  sessionId,
-                  streamEventType: 'cloud.sandbox.status' as const,
-                  timestamp: new Date().toISOString(),
-                  data: sandbox,
-                })
-              );
+              const status = sandboxStatusState(sandbox);
+              if (status === null || shouldSendSandboxStatus(server, status)) {
+                sendIfAuthorized(
+                  JSON.stringify({
+                    eventId: 0,
+                    sessionId,
+                    streamEventType: 'cloud.sandbox.status' as const,
+                    timestamp: new Date().toISOString(),
+                    data: sandbox,
+                  })
+                );
+                if (status !== null) rememberSandboxStatus(server, status);
+              }
             } catch {
               // Optional state must not fail the bootstrap: the next connect tries again.
               logger.warn('Sandbox status unavailable');
@@ -643,10 +691,17 @@ export function createStreamHandler(
             }
             const message = serializeStreamEvent(event, sessionId, event.id, serializedData);
             if (!socketMaySend(ws, authorization)) return false;
-            ws.send(message);
-            bytesSent += message.length;
-            totalBytesSent += message.length;
-            totalEventsSent++;
+            const status =
+              event.stream_event_type === 'cloud.sandbox.status'
+                ? sandboxStatusFromPayload(event.payload)
+                : null;
+            if (status === null || shouldSendSandboxStatus(ws, status)) {
+              ws.send(message);
+              if (status !== null) rememberSandboxStatus(ws, status);
+              bytesSent += message.length;
+              totalBytesSent += message.length;
+              totalEventsSent++;
+            }
 
             if (bytesSent >= REPLAY_BATCH_BYTES) {
               batchLimitReached = true;
@@ -683,7 +738,13 @@ export function createStreamHandler(
           if (event.mutation_cursor !== undefined && event.mutation_cursor <= replayedCursor)
             continue;
           if (!socketMaySend(ws, authorization)) return false;
+          const status =
+            event.stream_event_type === 'cloud.sandbox.status'
+              ? sandboxStatusFromPayload(event.payload)
+              : null;
+          if (status !== null && !shouldSendSandboxStatus(ws, status)) continue;
           ws.send(serializeStreamEvent(event, sessionId));
+          if (status !== null) rememberSandboxStatus(ws, status);
         }
         logger
           .withFields({
@@ -733,10 +794,16 @@ export function createStreamHandler(
      */
     async broadcastEvent(event: StoredEvent): Promise<void> {
       const allWs = state.getWebSockets('stream');
+      const status =
+        event.stream_event_type === 'cloud.sandbox.status'
+          ? sandboxStatusFromPayload(event.payload)
+          : null;
       let frame: string | undefined;
       const sendFrame = (ws: WebSocket) => {
+        if (status !== null && !shouldSendSandboxStatus(ws, status)) return;
         frame ??= serializeStreamEvent(event, sessionId);
         ws.send(frame);
+        if (status !== null) rememberSandboxStatus(ws, status);
       };
       const logBroadcastError = (ws: WebSocket, error: unknown) => {
         logger

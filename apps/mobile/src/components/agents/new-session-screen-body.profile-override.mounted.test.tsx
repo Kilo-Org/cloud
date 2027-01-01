@@ -670,26 +670,45 @@ describe('NewSessionScreenBody profile override', () => {
     expect(formProps.current?.model).toBe('anthropic/claude-pinned');
   });
 
-  it('gates the agents read while the profile list is loading', () => {
+  it('reads the default agents immediately during the profile list load', () => {
     fixture.profileListLoading = true;
     act(() => {
       renderer = TestRenderer.create(<NewSessionScreenBody />);
     });
 
     expect(agentProfileReads.length).toBeGreaterThan(0);
-    expect(agentProfileReads.every(read => !read.enabled)).toBe(true);
+    expect(agentProfileReads.at(-1)).toEqual({ profileId: undefined, enabled: true });
+  });
+
+  it('gates a prefilled override only until the profile list resolves', () => {
+    fixture.profileListLoading = true;
+    act(() => {
+      renderer = TestRenderer.create(<NewSessionScreenBody />);
+    });
 
     act(() => {
       formProps.current?.onSelectProfile('profile-override');
     });
-    expect(agentProfileReads.every(read => read.profileId === undefined)).toBe(true);
-    expect(agentProfileReads.every(read => !read.enabled)).toBe(true);
+    expect(agentProfileReads.at(-1)).toEqual({ profileId: undefined, enabled: false });
 
     fixture.profileListLoading = false;
     act(() => {
       renderer?.update(<NewSessionScreenBody />);
     });
     expect(agentProfileReads.at(-1)).toEqual({ profileId: 'profile-override', enabled: true });
+  });
+
+  it('reads the default agents immediately on a remote target even during the profile list load', () => {
+    fixture.profileListLoading = true;
+    act(() => {
+      renderer = TestRenderer.create(<NewSessionScreenBody />);
+    });
+
+    act(() => {
+      formProps.current?.onSelectProfile('profile-override');
+      formProps.current?.onChangeRunOnInstance({ connectionId: 'conn-1' });
+    });
+    expect(agentProfileReads.at(-1)).toEqual({ profileId: undefined, enabled: true });
   });
 
   it('revalidates a picked custom mode when the override profile changes or clears', () => {

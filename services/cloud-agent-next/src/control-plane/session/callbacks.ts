@@ -47,6 +47,11 @@ export const QUESTION_CALLBACK_MAX_ID_LENGTH = 128;
 export const QUESTION_CALLBACK_STATE_KEY = 'callback_question_state';
 export const CALLBACK_OUTBOX_CACHE_MAX_ENTRIES = 64;
 export const CALLBACK_OUTBOX_CACHE_TTL_MS = 5_000;
+const CALLBACK_QUEUE_SEND_BATCH_MAX_MESSAGES = 100;
+// Cloudflare Queues limits a batch to 256 KB; keep headroom for queue
+// metadata around the serialized sendBatch request.
+const CALLBACK_QUEUE_SEND_BATCH_MAX_SERIALIZED_BYTES = 200_000;
+const utf8Encoder = new TextEncoder();
 
 const QUESTION_CALLBACK_OUTBOX_PREFIX = `${CALLBACK_OUTBOX_PREFIX}question:`;
 
@@ -83,7 +88,8 @@ function parseQuestionCallbackState(value: unknown): QuestionCallbackState {
   return { total, timestamps, seenIds };
 }
 
-type CallbackQueue = Pick<Queue<CallbackQueueMessage>, 'send'>;
+type CallbackQueue = Pick<Queue<CallbackQueueMessage>, 'send'> &
+  Partial<Pick<Queue<CallbackQueueMessage>, 'sendBatch'>>;
 type CallbackStorage = Pick<DurableObjectStorage, 'kv'>;
 
 export type PendingCallbackJob = {
@@ -562,6 +568,25 @@ export function createMessageCallbacks(
       entries.length > CALLBACK_OUTBOX_CACHE_MAX_ENTRIES
         ? undefined
         : { entries, loadedAt: Date.now(), generation };
+    const queue = getCallbackQueue();
+    type ReadyEntry = {
+      key: string;
+      parsed: PendingCallbackJob;
+      attempts: number;
+      message: CallbackQueueMessage;
+    };
+    const ready: ReadyEntry[] = [];
+
+    function failEnqueue(key: string, parsed: PendingCallbackJob, attempts: number): void {
+      if (attempts >= CALLBACK_ENQUEUE_MAX_ATTEMPTS) {
+        logEnqueueFailure(parsed.job, attempts, true);
+        storage.kv.delete(key);
+        cacheDelete(key, generation);
+      } else {
+        logEnqueueFailure(parsed.job, attempts, false);
+      }
+    }
+
     for (const [key, parsed] of entries) {
       if (!parsed) {
         logger
@@ -588,37 +613,98 @@ export function createMessageCallbacks(
       storage.kv.put(key, reserved);
       cachePut(key, reserved, generation);
 
-      const queue = getCallbackQueue();
       if (!queue) {
-        if (attempts >= CALLBACK_ENQUEUE_MAX_ATTEMPTS) {
-          logEnqueueFailure(parsed.job, attempts, true);
-          storage.kv.delete(key);
-          cacheDelete(key, generation);
-        } else {
-          logEnqueueFailure(parsed.job, attempts, false);
-        }
+        failEnqueue(key, parsed, attempts);
         continue;
       }
 
       try {
         const trace = parseQueueTraceContext(parsed.traceContext);
         const carrier = toQueueTraceCarrier(trace);
-        const job: CallbackQueueMessage =
+        const traced: CallbackQueueMessage =
           carrier.trace_context === undefined
             ? parsed.job
             : { ...parsed.job, trace_context: carrier.trace_context };
-        const provenance = dependencies.signJob?.(job);
-        await queue.send(provenance === undefined ? job : { ...job, provenance });
-        storage.kv.delete(key);
-        cacheDelete(key, generation);
+        const provenance = dependencies.signJob?.(traced);
+        const message = provenance === undefined ? traced : { ...traced, provenance };
+        ready.push({ key, parsed, attempts, message });
       } catch {
-        if (attempts >= CALLBACK_ENQUEUE_MAX_ATTEMPTS) {
-          logEnqueueFailure(parsed.job, attempts, true);
-          storage.kv.delete(key);
-          cacheDelete(key, generation);
-        } else {
-          logEnqueueFailure(parsed.job, attempts, false);
+        failEnqueue(key, parsed, attempts);
+      }
+    }
+
+    if (ready.length === 0 || !queue) return;
+
+    const sendBatch = queue.sendBatch;
+    if (typeof sendBatch !== 'function') {
+      for (const entry of ready) {
+        try {
+          await queue.send(entry.message);
+          storage.kv.delete(entry.key);
+          cacheDelete(entry.key, generation);
+        } catch {
+          failEnqueue(entry.key, entry.parsed, entry.attempts);
         }
+      }
+      return;
+    }
+    const batchSender = sendBatch;
+
+    type BatchMessage = { body: CallbackQueueMessage; contentType: 'json' };
+
+    function buildBatchMessages(entries: ReadyEntry[]): BatchMessage[] {
+      return entries.map(entry => ({ body: entry.message, contentType: 'json' }));
+    }
+
+    function batchFits(entries: ReadyEntry[]): boolean {
+      const serialized = JSON.stringify(buildBatchMessages(entries));
+      return (
+        utf8Encoder.encode(serialized).byteLength <= CALLBACK_QUEUE_SEND_BATCH_MAX_SERIALIZED_BYTES
+      );
+    }
+
+    async function flush(entries: ReadyEntry[]): Promise<void> {
+      try {
+        await batchSender.call(queue, buildBatchMessages(entries));
+        for (const entry of entries) {
+          storage.kv.delete(entry.key);
+          cacheDelete(entry.key, generation);
+        }
+      } catch {
+        for (const entry of entries) {
+          failEnqueue(entry.key, entry.parsed, entry.attempts);
+        }
+      }
+    }
+
+    for (
+      let groupStart = 0;
+      groupStart < ready.length;
+      groupStart += CALLBACK_QUEUE_SEND_BATCH_MAX_MESSAGES
+    ) {
+      const group = ready.slice(groupStart, groupStart + CALLBACK_QUEUE_SEND_BATCH_MAX_MESSAGES);
+      let start = 0;
+      while (start < group.length) {
+        let end = group.length;
+        if (!batchFits(group.slice(start, end))) {
+          // Find the largest prefix that fits; a single message always fits
+          // because outbox jobs are already bounded below the queue limit.
+          let low = start + 1;
+          let high = group.length - 1;
+          let best = start + 1;
+          while (low <= high) {
+            const middle = (low + high) >> 1;
+            if (batchFits(group.slice(start, middle))) {
+              best = middle;
+              low = middle + 1;
+            } else {
+              high = middle - 1;
+            }
+          }
+          end = best;
+        }
+        await flush(group.slice(start, end));
+        start = end;
       }
     }
   }

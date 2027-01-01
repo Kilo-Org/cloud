@@ -1427,13 +1427,13 @@ describe('CliLiveTransport unified user web connection', () => {
     }
   });
 
-  it('replays a new snapshot after reconnect and drains pre-reconnect buffered chat on failure', async () => {
+  it('coalesces reconnects with in-flight legacy reads and recovers on a later reconnect', async () => {
     jest.useFakeTimers();
     try {
-      const firstSnapshot = new Promise<SessionSnapshot>(() => {});
+      const firstSnapshot = deferred<SessionSnapshot>();
       const fetchSnapshot = jest
         .fn()
-        .mockReturnValueOnce(firstSnapshot)
+        .mockReturnValueOnce(firstSnapshot.promise)
         .mockRejectedValueOnce(new Error('replacement unavailable'))
         .mockRejectedValue(new Error('replacement unavailable'));
       const onError = jest.fn();
@@ -1444,16 +1444,32 @@ describe('CliLiveTransport unified user web connection', () => {
       transport.connect();
       emitMessageUpdated(userWebConnection);
 
-      // Every attempt of the reconnect chain rejects, so the pre-reconnect
-      // buffered chat is released once the chain is exhausted.
+      // Reconnects while the initial read is in flight coalesce with it rather
+      // than cancelling it and starting duplicate replacement chains.
+      userWebConnection.emitReconnect();
       userWebConnection.emitReconnect();
       await Promise.resolve();
       await Promise.resolve();
+      expect(fetchSnapshot).toHaveBeenCalledTimes(1);
       expect(chatEvents).toHaveLength(0);
+
+      firstSnapshot.resolve(makeSnapshot({ id: KILO_SESSION_ID }));
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(chatEvents).toHaveLength(1);
+
+      // A later reconnect has no active read: every attempt of its replacement
+      // chain rejects, so buffered chat is released once the chain is exhausted.
+      userWebConnection.emitReconnect();
+      await Promise.resolve();
+      await Promise.resolve();
+      emitMessageUpdated(userWebConnection);
+      await Promise.resolve();
+      expect(chatEvents).toHaveLength(1);
       await jest.advanceTimersByTimeAsync(
         SNAPSHOT_READ_BASE_DELAY_MS * (2 ** SNAPSHOT_READ_MAX_RETRIES - 1)
       );
-      expect(chatEvents).toHaveLength(1);
+      expect(chatEvents).toHaveLength(2);
       expect(onError).not.toHaveBeenCalled();
 
       // A later reconnect whose read applies replays the snapshot.
@@ -3858,7 +3874,7 @@ describe('CliLiveTransport exitSession', () => {
 // bounded read AND for reconnect/delayed resync replays. Only the first page
 // that applies fires onInitialPageLoaded, so a reconnect never resets the
 // user's already-advanced older-pages cursor back to the latest 50 — and a
-// reconnect page that supersedes the in-flight read still seeds it.
+// coalesced reconnect reuses an in-flight read rather than resetting it.
 
 type FetchPage = (
   kiloSessionId: KiloSessionId,
@@ -3957,7 +3973,10 @@ describe('CliLiveTransport page-seam + reconnect', () => {
     const initial = makeLivePage({ nextCursor: 'cursor-A', omittedItemCount: 0 });
     const reconnect = makeLivePage({ nextCursor: 'cursor-B', omittedItemCount: 0 });
     const fetchSnapshotPage = jest
-      .fn<Promise<SessionSnapshotPageOutcome | null>, [KiloSessionId, { cursor?: string }]>()
+      .fn<
+        Promise<SessionSnapshotPageOutcome | null>,
+        [KiloSessionId, { cursor?: string; signal?: AbortSignal }]
+      >()
       .mockResolvedValueOnce(initial)
       .mockResolvedValueOnce(reconnect);
     const onInitialPageLoaded = jest.fn();
@@ -3989,19 +4008,22 @@ describe('CliLiveTransport page-seam + reconnect', () => {
     transport.destroy();
   });
 
-  it('seeds the cursor from a reconnect page that supersedes the in-flight initial read', async () => {
+  it('coalesces reconnects with the in-flight initial read and still seeds the cursor once', async () => {
     jest.useFakeTimers();
     try {
-      const reconnectPage = makeLivePage({ nextCursor: 'cursor-R', omittedItemCount: 1 });
+      const initialPage = makeLivePage({ nextCursor: 'cursor-S', omittedItemCount: 1 });
       // This package's `lib` target predates `Promise.withResolvers`.
       let resolveInitial!: (page: SessionSnapshotPageOutcome | null) => void;
       const initialRead = new Promise<SessionSnapshotPageOutcome | null>(resolve => {
         resolveInitial = resolve;
       });
       const fetchSnapshotPage = jest
-        .fn<Promise<SessionSnapshotPageOutcome | null>, [KiloSessionId, { cursor?: string }]>()
+        .fn<
+          Promise<SessionSnapshotPageOutcome | null>,
+          [KiloSessionId, { cursor?: string; signal?: AbortSignal }]
+        >()
         .mockReturnValueOnce(initialRead)
-        .mockResolvedValueOnce(reconnectPage);
+        .mockResolvedValueOnce(makeLivePage({ nextCursor: 'cursor-R' }));
       const onInitialPageLoaded = jest.fn();
       const { transport, userWebConnection } = createPageTransport({
         fetchSnapshotPage,
@@ -4010,26 +4032,79 @@ describe('CliLiveTransport page-seam + reconnect', () => {
 
       transport.connect();
       await Promise.resolve();
+      const signal = fetchSnapshotPage.mock.calls[0]?.[1].signal;
       expect(onInitialPageLoaded).not.toHaveBeenCalled();
 
       // The shared socket reconnects while the connect() read is still in
-      // flight. Its page is the first one that applies, so it must seed the
-      // manager's older-pages cursor even though the connect() read started
-      // first.
+      // flight. The read is coalesced rather than cancelled, and its page
+      // seeds the manager's older-pages cursor exactly once.
+      userWebConnection.emitReconnect();
       userWebConnection.emitReconnect();
       await Promise.resolve();
       await Promise.resolve();
-      await Promise.resolve();
-      expect(onInitialPageLoaded).toHaveBeenCalledTimes(1);
-      expect(onInitialPageLoaded).toHaveBeenLastCalledWith(reconnectPage);
+      expect(fetchSnapshotPage).toHaveBeenCalledTimes(1);
+      expect(signal?.aborted).toBe(false);
 
-      // The superseded connect() read lands afterwards: it must not seed a
-      // second time and must not clear the recorded cursor.
-      resolveInitial(makeLivePage({ nextCursor: 'cursor-S' }));
+      resolveInitial(initialPage);
       await Promise.resolve();
       await Promise.resolve();
       expect(onInitialPageLoaded).toHaveBeenCalledTimes(1);
-      expect(onInitialPageLoaded).toHaveBeenLastCalledWith(reconnectPage);
+      expect(onInitialPageLoaded).toHaveBeenLastCalledWith(initialPage);
+
+      // The delayed post-reconnect resync still runs even though the coalesced
+      // root page applied, so changes missed while disconnected can recover.
+      await jest.advanceTimersByTimeAsync(5000);
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(fetchSnapshotPage).toHaveBeenCalledTimes(2);
+      expect(onInitialPageLoaded).toHaveBeenCalledTimes(1);
+      transport.destroy();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('coalesces repeated root reconnects and keeps the latest delayed resync deadline', async () => {
+    jest.useFakeTimers();
+    try {
+      const initialPage = makeLivePage({ nextCursor: 'cursor-A' });
+      const initialRead = deferred<SessionSnapshotPageOutcome>();
+      const fetchSnapshotPage = jest
+        .fn<
+          Promise<SessionSnapshotPageOutcome | null>,
+          [KiloSessionId, { cursor?: string; signal?: AbortSignal }]
+        >()
+        .mockReturnValueOnce(initialRead.promise)
+        .mockResolvedValue(makeLivePage({ nextCursor: 'cursor-B' }));
+      const { transport, userWebConnection, onInitialPageLoaded } = createPageTransport({
+        fetchSnapshotPage,
+      });
+
+      transport.connect();
+      await Promise.resolve();
+      const signal = fetchSnapshotPage.mock.calls[0]?.[1].signal;
+
+      userWebConnection.emitReconnect();
+      await jest.advanceTimersByTimeAsync(4000);
+      userWebConnection.emitReconnect();
+      await jest.advanceTimersByTimeAsync(1000);
+      expect(fetchSnapshotPage).toHaveBeenCalledTimes(1);
+      expect(signal?.aborted).toBe(false);
+
+      initialRead.resolve(initialPage);
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(onInitialPageLoaded).toHaveBeenCalledTimes(1);
+      expect(onInitialPageLoaded).toHaveBeenCalledWith(initialPage);
+
+      // The second reconnect moved the delayed resync from 5000 to 9000.
+      await jest.advanceTimersByTimeAsync(3999);
+      expect(fetchSnapshotPage).toHaveBeenCalledTimes(1);
+      await jest.advanceTimersByTimeAsync(1);
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(fetchSnapshotPage).toHaveBeenCalledTimes(2);
+      expect(onInitialPageLoaded).toHaveBeenCalledTimes(1);
       transport.destroy();
     } finally {
       jest.useRealTimers();
@@ -4041,7 +4116,10 @@ describe('CliLiveTransport page-seam + reconnect', () => {
     try {
       const initial = makeLivePage({ nextCursor: 'cursor-A' });
       const fetchSnapshotPage = jest
-        .fn<Promise<SessionSnapshotPageOutcome | null>, [KiloSessionId, { cursor?: string }]>()
+        .fn<
+          Promise<SessionSnapshotPageOutcome | null>,
+          [KiloSessionId, { cursor?: string; signal?: AbortSignal }]
+        >()
         .mockResolvedValueOnce(initial)
         .mockResolvedValue(makeLivePage({ nextCursor: 'cursor-B' }));
       const onInitialPageLoaded = jest.fn();
@@ -4116,7 +4194,10 @@ describe('CliLiveTransport page-seam + reconnect', () => {
     try {
       const page = makeLivePage({ nextCursor: 'cursor-A' });
       const fetchSnapshotPage = jest
-        .fn<Promise<SessionSnapshotPageOutcome | null>, [KiloSessionId, { cursor?: string }]>()
+        .fn<
+          Promise<SessionSnapshotPageOutcome | null>,
+          [KiloSessionId, { cursor?: string; signal?: AbortSignal }]
+        >()
         .mockRejectedValueOnce(new Error('page read failed'))
         .mockResolvedValueOnce(page);
       const onError = jest.fn();
@@ -4159,7 +4240,10 @@ describe('CliLiveTransport page-seam + reconnect', () => {
     jest.useFakeTimers();
     try {
       const fetchSnapshotPage = jest
-        .fn<Promise<SessionSnapshotPageOutcome | null>, [KiloSessionId, { cursor?: string }]>()
+        .fn<
+          Promise<SessionSnapshotPageOutcome | null>,
+          [KiloSessionId, { cursor?: string; signal?: AbortSignal }]
+        >()
         .mockResolvedValue({ kind: 'retryable_failure' });
       const onError = jest.fn();
       const {
@@ -4198,34 +4282,50 @@ describe('CliLiveTransport page-seam + reconnect', () => {
     }
   });
 
-  it('cancels a pending retry when a newer replay supersedes it', async () => {
+  it('coalesces reconnects during retry backoff without cancelling the retry', async () => {
     jest.useFakeTimers();
     try {
+      const page = makeLivePage({ nextCursor: 'cursor-A' });
       const fetchSnapshotPage = jest
-        .fn<Promise<SessionSnapshotPageOutcome | null>, [KiloSessionId, { cursor?: string }]>()
-        .mockRejectedValue(new Error('page read failed'));
-      const { transport, userWebConnection } = createPageTransport({ fetchSnapshotPage });
+        .fn<
+          Promise<SessionSnapshotPageOutcome | null>,
+          [KiloSessionId, { cursor?: string; signal?: AbortSignal }]
+        >()
+        .mockRejectedValueOnce(new Error('page read failed'))
+        .mockResolvedValue(page);
+      const onError = jest.fn();
+      const { transport, userWebConnection, onInitialPageLoaded } = createPageTransport({
+        fetchSnapshotPage,
+        onError,
+      });
 
       transport.connect();
       await Promise.resolve();
       await Promise.resolve();
       expect(fetchSnapshotPage).toHaveBeenCalledTimes(1);
-      expect(jest.getTimerCount()).toBe(1);
 
-      // The reconnect cancels the connect() retry and starts its own episode,
-      // whose first attempt runs immediately.
+      // Reconnects during the retry backoff coalesce with the episode: they
+      // neither cancel the scheduled retry nor start a duplicate first-page
+      // fetch immediately.
+      userWebConnection.emitReconnect();
       userWebConnection.emitReconnect();
       await Promise.resolve();
       await Promise.resolve();
-      expect(fetchSnapshotPage).toHaveBeenCalledTimes(2);
+      expect(fetchSnapshotPage).toHaveBeenCalledTimes(1);
 
       await jest.advanceTimersByTimeAsync(SNAPSHOT_READ_BASE_DELAY_MS);
       await Promise.resolve();
       await Promise.resolve();
+      expect(fetchSnapshotPage).toHaveBeenCalledTimes(2);
+      expect(onInitialPageLoaded).toHaveBeenCalledWith(page);
+      expect(onError).not.toHaveBeenCalled();
 
-      // Only the surviving episode's retry read the snapshot; the cancelled
-      // one would have added a third call at the same 500 ms mark.
+      // The delayed post-reconnect resync still runs after the retry applies.
+      await jest.advanceTimersByTimeAsync(5000);
+      await Promise.resolve();
+      await Promise.resolve();
       expect(fetchSnapshotPage).toHaveBeenCalledTimes(3);
+      expect(onInitialPageLoaded).toHaveBeenCalledTimes(1);
       transport.destroy();
     } finally {
       jest.useRealTimers();
@@ -4236,7 +4336,10 @@ describe('CliLiveTransport page-seam + reconnect', () => {
     jest.useFakeTimers();
     try {
       const fetchSnapshotPage = jest
-        .fn<Promise<SessionSnapshotPageOutcome | null>, [KiloSessionId, { cursor?: string }]>()
+        .fn<
+          Promise<SessionSnapshotPageOutcome | null>,
+          [KiloSessionId, { cursor?: string; signal?: AbortSignal }]
+        >()
         .mockRejectedValue(new Error('page read failed'));
       const { transport } = createPageTransport({ fetchSnapshotPage });
 
@@ -4337,11 +4440,16 @@ describe('CliLiveTransport page-seam + reconnect', () => {
         const childRead = deferred<SessionSnapshotPageOutcome>();
         const reconnectRead = deferred<SessionSnapshotPageOutcome>();
         const fetchPage = jest
-          .fn<Promise<SessionSnapshotPageOutcome | null>, [KiloSessionId, { cursor?: string }]>()
+          .fn<
+            Promise<SessionSnapshotPageOutcome | null>,
+            [KiloSessionId, { cursor?: string; signal?: AbortSignal }]
+          >()
           .mockResolvedValueOnce(makeLivePage())
           .mockReturnValueOnce(childRead.promise);
         if (order === 'reconnect') {
-          fetchPage.mockReturnValueOnce(reconnectRead.promise).mockResolvedValueOnce(history);
+          fetchPage
+            .mockReturnValueOnce(reconnectRead.promise)
+            .mockResolvedValueOnce(makeLivePage());
         }
         const { transport, userWebConnection, chatEvents } = createPageTransport({
           fetchSnapshotPage: fetchPage,
@@ -4403,8 +4511,21 @@ describe('CliLiveTransport page-seam + reconnect', () => {
 
         const beforeReplay = chatEvents.length;
         if (order === 'reconnect') {
+          // The reconnect did not discard the active child read; it queues the
+          // root catch-up until the child episode settles.
+          expect(fetchPage.mock.calls.map(([id]) => id)).toEqual([KILO_SESSION_ID, child]);
+          childRead.resolve(history);
+          await jest.advanceTimersByTimeAsync(0);
+          expect(fetchPage.mock.calls.map(([id]) => id)).toEqual([
+            KILO_SESSION_ID,
+            child,
+            KILO_SESSION_ID,
+          ]);
           reconnectRead.resolve(makeLivePage());
+          await jest.advanceTimersByTimeAsync(0);
           await jest.advanceTimersByTimeAsync(5000);
+          // The delayed child resync still runs after the child episode was
+          // kept alive across the reconnect.
           expect(fetchPage.mock.calls.map(([id]) => id)).toEqual([
             KILO_SESSION_ID,
             child,
@@ -4426,6 +4547,79 @@ describe('CliLiveTransport page-seam + reconnect', () => {
       }
     }
   );
+
+  it('keeps an active child read and queues immediate plus delayed root catch-up on reconnects', async () => {
+    jest.useFakeTimers();
+    try {
+      const child = kiloId(`ses_${'3'.repeat(26)}`);
+      const childFrame = { sessionId: child, parentSessionId: KILO_SESSION_ID };
+      const childRead = deferred<SessionSnapshotPageOutcome>();
+      const fetchSnapshotPage = jest
+        .fn<
+          Promise<SessionSnapshotPageOutcome | null>,
+          [KiloSessionId, { cursor?: string; signal?: AbortSignal }]
+        >()
+        .mockResolvedValueOnce(makeLivePage({ nextCursor: 'cursor-A' }))
+        .mockReturnValueOnce(childRead.promise)
+        .mockResolvedValue(makeLivePage({ nextCursor: 'cursor-B' }));
+      const { transport, userWebConnection } = createPageTransport({ fetchSnapshotPage });
+
+      transport.connect();
+      await Promise.resolve();
+      await Promise.resolve();
+      userWebConnection.emitCli({
+        ...childFrame,
+        event: 'session.transcript.invalidate',
+        data: null,
+      });
+      await jest.advanceTimersByTimeAsync(5000);
+      expect(fetchSnapshotPage.mock.calls.map(([id]) => id)).toEqual([KILO_SESSION_ID, child]);
+      const childSignal = fetchSnapshotPage.mock.calls[1]?.[1].signal;
+
+      userWebConnection.emitReconnect();
+      await jest.advanceTimersByTimeAsync(4000);
+      userWebConnection.emitReconnect();
+      await jest.advanceTimersByTimeAsync(1000);
+      // The child read is neither aborted nor superseded while it is active.
+      expect(fetchSnapshotPage).toHaveBeenCalledTimes(2);
+      expect(childSignal?.aborted).toBe(false);
+
+      // Settling the child runs the queued immediate root catch-up once.
+      childRead.resolve(makeLivePage({ id: child }));
+      await jest.advanceTimersByTimeAsync(0);
+      expect(fetchSnapshotPage.mock.calls.map(([id]) => id)).toEqual([
+        KILO_SESSION_ID,
+        child,
+        KILO_SESSION_ID,
+      ]);
+
+      // The later reconnect extended the delayed resyncs to 14000. The child
+      // resync runs first (it was queued before the root resync), then the
+      // delayed root resync follows.
+      await jest.advanceTimersByTimeAsync(3999);
+      expect(fetchSnapshotPage).toHaveBeenCalledTimes(3);
+      await jest.advanceTimersByTimeAsync(1);
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(fetchSnapshotPage).toHaveBeenCalledTimes(4);
+      expect(fetchSnapshotPage.mock.calls.slice(2).map(([id]) => id)).toEqual([
+        KILO_SESSION_ID,
+        child,
+      ]);
+      await jest.advanceTimersByTimeAsync(10);
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(fetchSnapshotPage).toHaveBeenCalledTimes(5);
+      expect(fetchSnapshotPage.mock.calls.slice(2).map(([id]) => id)).toEqual([
+        KILO_SESSION_ID,
+        child,
+        KILO_SESSION_ID,
+      ]);
+      transport.destroy();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
 
   it.each([
     ['existing baseline', true, true, 'AB', false],
@@ -4593,7 +4787,10 @@ describe('CliLiveTransport page-seam + reconnect', () => {
       const slowRead = deferred<SessionSnapshotPageOutcome>();
       const { transport, userWebConnection, chatEvents, fetchSnapshotPage } = createPageTransport({
         fetchSnapshotPage: jest
-          .fn<Promise<SessionSnapshotPageOutcome | null>, [KiloSessionId, { cursor?: string }]>()
+          .fn<
+            Promise<SessionSnapshotPageOutcome | null>,
+            [KiloSessionId, { cursor?: string; signal?: AbortSignal }]
+          >()
           .mockResolvedValueOnce(initial)
           .mockReturnValueOnce(slowRead.promise)
           .mockResolvedValue(refreshed),
@@ -4639,7 +4836,10 @@ describe('CliLiveTransport page-seam + reconnect', () => {
     let resolveReconnectPage: ((page: SessionSnapshotPageOutcome | null) => void) | undefined;
     const initial = makeLivePage({ nextCursor: 'cursor-A' });
     const fetchSnapshotPage = jest
-      .fn<Promise<SessionSnapshotPageOutcome | null>, [KiloSessionId, { cursor?: string }]>()
+      .fn<
+        Promise<SessionSnapshotPageOutcome | null>,
+        [KiloSessionId, { cursor?: string; signal?: AbortSignal }]
+      >()
       .mockResolvedValueOnce(initial)
       .mockReturnValueOnce(
         new Promise<SessionSnapshotPageOutcome | null>(resolve => {
@@ -4684,7 +4884,10 @@ describe('CliLiveTransport page-seam + reconnect', () => {
     try {
       const initial = makeLivePage({ nextCursor: 'cursor-A' });
       const fetchSnapshotPage = jest
-        .fn<Promise<SessionSnapshotPageOutcome | null>, [KiloSessionId, { cursor?: string }]>()
+        .fn<
+          Promise<SessionSnapshotPageOutcome | null>,
+          [KiloSessionId, { cursor?: string; signal?: AbortSignal }]
+        >()
         .mockResolvedValueOnce(initial)
         .mockRejectedValue(new Error('reconnect refetch failed'));
       const onError = jest.fn();
@@ -4827,7 +5030,7 @@ describe('CliLiveTransport page-seam + reconnect', () => {
     transport.destroy();
   });
 
-  it('applies the buffer cap across reads superseded by reconnects', async () => {
+  it('applies the buffer cap across reads coalesced by reconnects', async () => {
     const { transport, userWebConnection, chatEvents } = createPageTransport({
       fetchSnapshotPage: () => new Promise<SessionSnapshotPageOutcome | null>(() => undefined),
     });
@@ -4860,7 +5063,10 @@ describe('CliLiveTransport page-seam + reconnect', () => {
     jest.useFakeTimers();
     try {
       const fetchSnapshotPage = jest
-        .fn<Promise<SessionSnapshotPageOutcome | null>, [KiloSessionId, { cursor?: string }]>()
+        .fn<
+          Promise<SessionSnapshotPageOutcome | null>,
+          [KiloSessionId, { cursor?: string; signal?: AbortSignal }]
+        >()
         .mockRejectedValue(new Error('page read failed'));
       const { transport, userWebConnection, chatEvents, onError, getReplayCompleteCount } =
         createPageTransport({ fetchSnapshotPage });

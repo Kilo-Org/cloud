@@ -83,8 +83,8 @@ type CliLiveTransportConfig = {
     | undefined;
   /**
    * Called once per attach with the first successful page that applies — the
-   * connect() read, a reconnect catch-up that supersedes it, or the delayed
-   * resync. Later replays do NOT call this so the user's already-advanced
+   * connect() read, a coalesced reconnect catch-up, or the delayed resync.
+   * Later replays do NOT call this so the user's already-advanced
    * older-messages cursor is never reset to the latest 50.
    */
   onInitialPageLoaded?: ((page: SessionSnapshotPage) => void) | undefined;
@@ -793,6 +793,11 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
         resetOwnerState(previousOwnerConnectionId);
         let resyncTimer: ReturnType<typeof setTimeout> | undefined;
         const pendingRefreshes = new Map<KiloSessionId, number>();
+        // A reconnect that arrives while a child snapshot read is active must
+        // not discard that read. Queue the root catch-up separately so it runs
+        // once the child episode settles, while the delayed root resync keeps
+        // its own deadline.
+        let pendingImmediateRootCatchUp = false;
         type PartDelta = Extract<ChatEvent, { type: 'message.part.delta' }>;
         type ChildRecovery = {
           messages: Map<string, boolean>;
@@ -1066,6 +1071,14 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
           clearTimeout(resyncTimer);
           resyncTimer = undefined;
           if (snapshotRead || expectedGeneration !== generation) return;
+          if (pendingImmediateRootCatchUp) {
+            resyncTimer = setTimeout(() => {
+              resyncTimer = undefined;
+              pendingImmediateRootCatchUp = false;
+              replayCurrentSnapshot(false);
+            }, 0);
+            return;
+          }
           let nextSession: KiloSessionId | undefined;
           let nextDue = Infinity;
           for (const [sessionId, due] of pendingRefreshes) {
@@ -1174,14 +1187,27 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
           // heartbeat / sessions.list either re-advertises the capability or
           // explicitly denies it.
           publishCapabilities(undefined);
-          if (snapshotRead && readSessionId !== config.kiloSessionId) {
+          if (snapshotRead && readSessionId === config.kiloSessionId) {
+            // A root snapshot episode is already in flight, including retry
+            // backoff. Coalesce this reconnect into it instead of aborting the
+            // read and issuing another cursorless first-page fetch.
+          } else if (snapshotRead) {
+            // Keep the active child episode; its pending deltas still belong
+            // to it. Catch the root up immediately once it settles, and keep a
+            // delayed resync for the child too so changes missed while
+            // disconnected can still be recovered after persistence catches up.
+            pendingImmediateRootCatchUp = true;
             pendingRefreshes.set(readSessionId, Date.now() + RECONNECT_RESYNC_DELAY_MS);
+          } else {
+            pendingImmediateRootCatchUp = false;
+            replayCurrentSnapshot(false);
           }
-          replayCurrentSnapshot(false);
           // The snapshot store lags the live stream, and the CLI only forwards
           // events "from now" after a resubscribe — parts finalized while the
-          // socket was dead are in neither. One delayed re-sync picks them up
-          // once persistence catches up.
+          // socket was dead are in neither. Keep one delayed root re-sync so
+          // changes missed during disconnection are picked up once persistence
+          // catches up, even when the active root read supplied an older page
+          // or repeated reconnects overlap.
           pendingRefreshes.set(config.kiloSessionId, Date.now() + RECONNECT_RESYNC_DELAY_MS);
           schedulePendingRefresh();
           if (ownerConnectionId) {
@@ -1198,6 +1224,7 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
           released = true;
           cancelSnapshotRead();
           clearTimeout(resyncTimer);
+          pendingImmediateRootCatchUp = false;
           offCli();
           offSystem();
           offReconnect();

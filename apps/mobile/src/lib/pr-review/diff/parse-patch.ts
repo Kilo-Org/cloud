@@ -96,8 +96,8 @@ export type ParsedPatch = {
   hunks: ParsedHunk[];
 };
 
-const HUNK_HEADER_RE = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(.*)$/;
-const NO_NEWLINE_MARKER = String.raw`\ No newline at end of file`;
+export const HUNK_HEADER_RE = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(.*)$/;
+export const NO_NEWLINE_MARKER = String.raw`\ No newline at end of file`;
 // `git apply` accepts " " / "+" / "-" / "\" as line-type markers.
 const LINE_MARKERS = new Set([' ', '+', '-', '\\']);
 

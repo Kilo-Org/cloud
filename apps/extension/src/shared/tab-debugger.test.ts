@@ -21,6 +21,7 @@ import {
 } from './tab-debugger';
 import type {
   BrowserScriptingApi,
+  BrowserTabActivatedInfo,
   BrowserTabsApi,
   ChromeDebuggerApi,
   ChromeDebuggerTargetInfo,
@@ -747,6 +748,7 @@ describe('tab debugger helpers', () => {
       { name: 'update', tabId: 7, updateProperties: { active: true } },
       { name: 'query', queryInfo: { active: true, windowId: 3 } },
       { name: 'captureVisibleTab', options: { format: 'png' }, windowId: 3 },
+      { name: 'query', queryInfo: { active: true, windowId: 3 } },
       { name: 'update', tabId: 1, updateProperties: { active: true } },
     ]);
   });
@@ -876,6 +878,153 @@ describe('tab debugger helpers', () => {
       error: 'The selected tab was not active at capture time.',
       ok: false,
     });
+  });
+
+  it('refuses to capture when the active tab changes during capture', async () => {
+    let activeTabId = 1;
+    const tabsApi: BrowserTabsApi = {
+      captureVisibleTab: () => {
+        activeTabId = 9;
+        return restoreFailingPngDataUrl;
+      },
+      get: tabId => ({ id: tabId, title: 'Target', url: 'https://example.com/', windowId: 3 }),
+      query: () => [{ id: activeTabId, title: 'Active', url: 'https://kilo.ai/', windowId: 3 }],
+      update: tabId => {
+        activeTabId = tabId;
+        return { id: tabId, title: 'Tab', url: 'https://example.com/', windowId: 3 };
+      },
+    };
+
+    await expect(getViewportScreenshotWithTabsApi({ tabId: 7, tabsApi })).resolves.toStrictEqual({
+      error: 'The selected tab was not active at capture time.',
+      ok: false,
+    });
+  });
+
+  it('refuses to capture when another tab activates and returns to the target during capture', async () => {
+    let activeTabId = 1;
+    let listener: ((activeInfo: BrowserTabActivatedInfo) => void) | undefined;
+    let listenerRemoved = false;
+    const activated = {
+      addListener(next: (activeInfo: BrowserTabActivatedInfo) => void) {
+        expect(this).toBe(activated);
+        listener = next;
+      },
+      removeListener(next: (activeInfo: BrowserTabActivatedInfo) => void) {
+        expect(this).toBe(activated);
+        expect(next).toBe(listener);
+        listenerRemoved = true;
+      },
+    };
+    const tabsApi: BrowserTabsApi = {
+      captureVisibleTab: () => {
+        listener?.({ tabId: 9, windowId: 3 });
+        listener?.({ tabId: 7, windowId: 3 });
+        return restoreFailingPngDataUrl;
+      },
+      get: tabId => ({ id: tabId, title: 'Target', url: 'https://example.com/', windowId: 3 }),
+      onActivated: activated,
+      query: () => [{ id: activeTabId, title: 'Active', url: 'https://kilo.ai/', windowId: 3 }],
+      update: tabId => {
+        activeTabId = tabId;
+        return { id: tabId, title: 'Tab', url: 'https://example.com/', windowId: 3 };
+      },
+    };
+
+    await expect(getViewportScreenshotWithTabsApi({ tabId: 7, tabsApi })).resolves.toStrictEqual({
+      error: 'The selected tab was not active at capture time.',
+      ok: false,
+    });
+    expect(listenerRemoved).toBe(true);
+  });
+
+  it('ignores activations in unrelated windows during capture', async () => {
+    let activeTabId = 1;
+    let listener: ((activeInfo: BrowserTabActivatedInfo) => void) | undefined;
+    let listenerRemoved = false;
+    const tabsApi: BrowserTabsApi = {
+      captureVisibleTab: () => {
+        listener?.({ tabId: 9, windowId: 4 });
+        return restoreFailingPngDataUrl;
+      },
+      get: tabId => ({ id: tabId, title: 'Target', url: 'https://example.com/', windowId: 3 }),
+      onActivated: {
+        addListener: next => {
+          listener = next;
+        },
+        removeListener: () => {
+          listenerRemoved = true;
+        },
+      },
+      query: () => [{ id: activeTabId, title: 'Active', url: 'https://kilo.ai/', windowId: 3 }],
+      update: tabId => {
+        activeTabId = tabId;
+        return { id: tabId, title: 'Tab', url: 'https://example.com/', windowId: 3 };
+      },
+    };
+
+    await expect(getViewportScreenshotWithTabsApi({ tabId: 7, tabsApi })).resolves.toMatchObject({
+      ok: true,
+      value: { dataUrl: restoreFailingPngDataUrl },
+    });
+    expect(listenerRemoved).toBe(true);
+  });
+
+  it('removes the activated listener when capture rejects', async () => {
+    let listener: ((activeInfo: BrowserTabActivatedInfo) => void) | undefined;
+    let listenerRemoved = false;
+    const tabsApi: BrowserTabsApi = {
+      captureVisibleTab: () => Promise.reject(new Error('capture failed')),
+      get: tabId => ({ id: tabId, title: 'Target', url: 'https://example.com/', windowId: 3 }),
+      onActivated: {
+        addListener: next => {
+          listener = next;
+        },
+        removeListener: next => {
+          expect(next).toBe(listener);
+          listenerRemoved = true;
+        },
+      },
+      query: () => [{ id: 7, title: 'Active', url: 'https://kilo.ai/', windowId: 3 }],
+      update: tabId => ({ id: tabId, title: 'Tab', url: 'https://example.com/', windowId: 3 }),
+    };
+
+    await expect(getViewportScreenshotWithTabsApi({ tabId: 7, tabsApi })).rejects.toThrow(
+      'capture failed'
+    );
+    expect(listenerRemoved).toBe(true);
+  });
+
+  it('pins capture and verification to the active tab window when get omits windowId', async () => {
+    let activeTabId = 1;
+    const captureWindowIds: Array<number | undefined> = [];
+    const queryInfos: unknown[] = [];
+    const tabsApi: BrowserTabsApi = {
+      captureVisibleTab: windowId => {
+        captureWindowIds.push(windowId);
+        return restoreFailingPngDataUrl;
+      },
+      get: tabId => ({ id: tabId, title: 'Target', url: 'https://example.com/' }),
+      query: queryInfo => {
+        queryInfos.push(queryInfo);
+        return [{ id: activeTabId, title: 'Active', url: 'https://kilo.ai/', windowId: 3 }];
+      },
+      update: tabId => {
+        activeTabId = tabId;
+        return { id: tabId, title: 'Tab', url: 'https://example.com/', windowId: 3 };
+      },
+    };
+
+    await expect(getViewportScreenshotWithTabsApi({ tabId: 7, tabsApi })).resolves.toMatchObject({
+      ok: true,
+      value: { dataUrl: restoreFailingPngDataUrl },
+    });
+    expect(captureWindowIds).toStrictEqual([3]);
+    expect(queryInfos).toStrictEqual([
+      { active: true, currentWindow: true },
+      { active: true, currentWindow: true },
+      { active: true, windowId: 3 },
+    ]);
   });
 
   it('returns the screenshot even when restoring the previous tab fails', async () => {

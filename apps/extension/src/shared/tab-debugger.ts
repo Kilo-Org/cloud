@@ -111,6 +111,16 @@ export interface BrowserTabRemovedApi {
   readonly removeListener: (listener: (tabId: number) => void) => void;
 }
 
+export interface BrowserTabActivatedInfo {
+  readonly tabId: number;
+  readonly windowId: number;
+}
+
+export interface BrowserTabActivatedApi {
+  readonly addListener: (listener: (activeInfo: BrowserTabActivatedInfo) => void) => void;
+  readonly removeListener: (listener: (activeInfo: BrowserTabActivatedInfo) => void) => void;
+}
+
 export interface BrowserTabsApi {
   /** Firefox's `tabs.captureTab`: renders one tab's viewport without making it the active tab. */
   readonly captureTab?: (
@@ -122,6 +132,8 @@ export interface BrowserTabsApi {
     options?: { readonly format: 'png' }
   ) => Promise<string> | string;
   readonly get?: (tabId: number) => Promise<BrowserTabInfo> | BrowserTabInfo;
+  /** `chrome.tabs.onActivated` — fires when another tab becomes active during capture. */
+  readonly onActivated?: BrowserTabActivatedApi;
   /** `chrome.tabs.onRemoved` — a browser-tool session disposes when its tab closes. */
   /** `chrome.tabs.onCreated` — a tab opened from a session's tab joins that session. */
   readonly onCreated?: BrowserTabCreatedApi;
@@ -745,6 +757,8 @@ const viewportScreenshotOf = (dataUrl: string): EvalTabResult => {
   };
 };
 
+const TAB_NOT_ACTIVE_ERROR = 'The selected tab was not active at capture time.';
+
 export const getViewportScreenshotWithTabsApi = async ({
   tabId,
   tabsApi,
@@ -781,18 +795,51 @@ export const getViewportScreenshotWithTabsApi = async ({
       windowId === undefined ? { active: true, currentWindow: true } : { active: true, windowId };
     const [previousActiveTab] = await queryTabs(activeTabQuery);
     const previousActiveTabId = getTabId(previousActiveTab);
+    const onActivated = tabsApi.onActivated;
+    let activeTabChanged = false;
+    let listenerAdded = false;
+    let targetWindowId = windowId;
+    const handleActivated = (activeInfo: BrowserTabActivatedInfo): void => {
+      if (activeInfo.tabId === tabId) {
+        return;
+      }
+      if (windowId !== undefined && activeInfo.windowId !== windowId) {
+        return;
+      }
+      activeTabChanged = true;
+    };
 
     try {
       await updateTab(tabId, { active: true });
+      if (onActivated !== undefined) {
+        onActivated.addListener(handleActivated);
+        listenerAdded = true;
+      }
       const [activeTab] = await queryTabs(activeTabQuery);
 
       // A manual tab switch can land between activation and capture; refuse rather than capture and upload a different tab's contents.
       if (getTabId(activeTab) !== tabId) {
-        return { error: 'The selected tab was not active at capture time.', ok: false };
+        return { error: TAB_NOT_ACTIVE_ERROR, ok: false };
       }
 
-      return viewportScreenshotOf(await captureVisibleTab(windowId, { format: 'png' }));
+      targetWindowId = windowId ?? activeTab?.windowId;
+      const activeTabAfterQuery =
+        targetWindowId === undefined
+          ? { active: true, currentWindow: true }
+          : { active: true, windowId: targetWindowId };
+      const dataUrl = await captureVisibleTab(targetWindowId, { format: 'png' });
+      const [activeTabAfter] = await queryTabs(activeTabAfterQuery);
+
+      // Capture is not atomic with the active-tab lookup; discard pixels if another tab became active during capture.
+      if (activeTabChanged || getTabId(activeTabAfter) !== tabId) {
+        return { error: TAB_NOT_ACTIVE_ERROR, ok: false };
+      }
+
+      return viewportScreenshotOf(dataUrl);
     } finally {
+      if (onActivated !== undefined && listenerAdded) {
+        onActivated.removeListener(handleActivated);
+      }
       if (previousActiveTabId !== undefined && previousActiveTabId !== tabId) {
         try {
           await updateTab(previousActiveTabId, { active: true });

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { RouteRecord } from './routes.js';
 import {
   DEFAULT_RETAINED_WORKSPACE_INTERACTIVE_RELEASE_MS,
@@ -8,6 +8,7 @@ import {
   retainedWorkspaceInteractiveReleaseMs,
   retainedWorkspaceReleaseBlocker,
   retainedWorkspaceReleaseMs,
+  retainedWorkspaceReleasePostGuardBlocker,
   workspaceResetNotice,
   type RetainedWorkspaceReleaseInput,
 } from './retained-workspace-release.js';
@@ -111,6 +112,35 @@ describe('retained workspace release policy', () => {
         })
       )
     ).toBe('explicit_lifetime');
+  });
+
+  it('shares post-guard precedence and evaluates disk input lazily', () => {
+    const readDisk = vi.fn(() => undefined);
+    expect(
+      retainedWorkspaceReleasePostGuardBlocker({
+        hasPreparingRoute: () => true,
+        readDisk,
+      })
+    ).toBe('preparing_route');
+    expect(readDisk).not.toHaveBeenCalled();
+
+    const recovery = vi.fn(() => ({
+      recovery: { allocationId: 'a', reason: 'r', failedAt: 1 },
+    }));
+    expect(
+      retainedWorkspaceReleasePostGuardBlocker({
+        hasPreparingRoute: () => false,
+        readDisk: recovery,
+      })
+    ).toBe('pending_restore');
+    expect(recovery).toHaveBeenCalledTimes(1);
+
+    expect(
+      retainedWorkspaceReleasePostGuardBlocker({
+        hasPreparingRoute: () => false,
+        readDisk: () => undefined,
+      })
+    ).toBeUndefined();
   });
 
   it('keeps the disk while a retained restore is pending or offers recovery', () => {

@@ -138,6 +138,25 @@ export function retainedWorkspaceReleaseGuardBlocker(
   return undefined;
 }
 
+export type RetainedWorkspaceReleasePostGuardInput = {
+  /** Whether any route is preparing. Evaluated lazily so guards short-circuit it. */
+  hasPreparingRoute: () => boolean;
+  /** The persisted disk allocation. Evaluated lazily so guards short-circuit it. */
+  readDisk: () => RetainedWorkspaceReleaseInput['disk'];
+};
+
+/**
+ * The post-guard part of the release decision, shared by the pure policy and
+ * the production reader so precedence and blockers cannot drift apart.
+ */
+export function retainedWorkspaceReleasePostGuardBlocker(
+  input: RetainedWorkspaceReleasePostGuardInput
+): RetainedWorkspaceReleaseBlocker | undefined {
+  if (input.hasPreparingRoute()) return 'preparing_route';
+  if (retainedRestorePending(input.readDisk())) return 'pending_restore';
+  return undefined;
+}
+
 /**
  * The one owner of the release decision for a retained BYOC disk. A workspace
  * with no route at all is unattended: nothing can resume it without a new
@@ -149,9 +168,10 @@ export function retainedWorkspaceReleaseBlocker(
 ): RetainedWorkspaceReleaseBlocker | undefined {
   const guardBlocker = retainedWorkspaceReleaseGuardBlocker(input);
   if (guardBlocker !== undefined) return guardBlocker;
-  if (input.routes.some(route => route.state === 'preparing')) return 'preparing_route';
-  if (retainedRestorePending(input.disk)) return 'pending_restore';
-  return undefined;
+  return retainedWorkspaceReleasePostGuardBlocker({
+    hasPreparingRoute: () => input.routes.some(route => route.state === 'preparing'),
+    readDisk: () => input.disk,
+  });
 }
 
 /**

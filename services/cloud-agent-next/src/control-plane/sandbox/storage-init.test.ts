@@ -9,6 +9,7 @@ import {
   type SessionCredentialGrant,
 } from '../../sandbox-control/session-credentials.js';
 import { CONTROL_PLANE_TIMERS } from '../../shared/control-plane-timers.js';
+import { addAcceptedHandleSync, type AcceptedRuntimeProxyHandle } from './accepted-handles.js';
 import type { Platform } from './platform.js';
 import type { StoredProviderPin } from './provider-adapters.js';
 import {
@@ -68,6 +69,42 @@ function grant(
   const parsed = persistedSessionCredentialGrantSchema.safeParse(value);
   if (!parsed.success) throw new Error(`test grant invalid: ${parsed.error.message}`);
   return parsed.data;
+}
+
+function multiMemberGrant(
+  scopeId: string,
+  members: SessionCredentialGrant['members']
+): SessionCredentialGrant {
+  const base = grant(true, scopeId, members[0]!.sessionId);
+  const { runtimeCredentialKind: _runtimeCredentialKind, ...kilo } = base.kilo;
+  const parsed = persistedSessionCredentialGrantSchema.safeParse({
+    ...base,
+    members,
+    kilo: { ...kilo, token: 'test-kilo-token' },
+  });
+  if (!parsed.success) throw new Error(`test grant invalid: ${parsed.error.message}`);
+  return parsed.data;
+}
+
+function acceptedHandle(
+  scopeId: string,
+  sessionId: string,
+  digest: string
+): AcceptedRuntimeProxyHandle {
+  return {
+    handleDigest: digest.repeat(64).slice(0, 64),
+    handle: `handle-${scopeId}`,
+    issuerSessionId: sessionId,
+    scopeId,
+    exp: Date.now() + 60_000,
+    fence: {
+      plane: 'control',
+      allocationId: 'allocation-1',
+      providerInstanceId: 'provider-1',
+      connectionId: 'connection-1',
+      wrapperInstanceId: 'wrapper-1',
+    },
+  };
 }
 
 type RouteSeed = {
@@ -526,6 +563,56 @@ describe('deleteRoutes', () => {
     expect(f.routes().map(route => route.session_id)).toEqual(['workspace_keep']);
     expect(f.sqlite.prepare('SELECT id FROM scope_grants').all()).toEqual([]);
     expect(parseSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps a multi-member grant and its accepted handles when a batch removes only one member', async () => {
+    const sessionA = 'workspace_aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const sessionB = 'workspace_bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    const sessionC = 'workspace_cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+    const sessionD = 'workspace_dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+    const member = (sessionId: string, digit: string) => ({
+      sessionId,
+      kiloSessionId: `ses_${digit.repeat(26)}`,
+    });
+    const keptId = 'scope-kept:legacy';
+    const retiredId = 'scope-retired:legacy';
+    const f = await fixture({
+      grants: [
+        {
+          id: keptId,
+          grant: JSON.stringify(
+            multiMemberGrant('scope-kept', [member(sessionA, 'a'), member(sessionB, 'b')])
+          ),
+        },
+        {
+          id: retiredId,
+          grant: JSON.stringify(
+            multiMemberGrant('scope-retired', [member(sessionC, 'c'), member(sessionD, 'd')])
+          ),
+        },
+      ],
+      routes: [
+        { sessionId: sessionA, grant: keptId, state: 'ready' },
+        { sessionId: sessionB, grant: keptId, state: 'ready' },
+        { sessionId: sessionC, grant: retiredId, state: 'ready' },
+        { sessionId: sessionD, grant: retiredId, state: 'ready' },
+      ],
+    });
+    addAcceptedHandleSync(f.storage.kv, keptId, acceptedHandle('scope-kept', sessionA, 'a'));
+    addAcceptedHandleSync(f.storage.kv, retiredId, acceptedHandle('scope-retired', sessionC, 'c'));
+
+    await deleteRoutes(f.db, f.storage.kv, [sessionA, sessionC, sessionD]);
+
+    const rows = f.sqlite.prepare('SELECT id, grant FROM scope_grants').all() as {
+      id: string;
+      grant: string;
+    }[];
+    expect(rows.map(row => row.id)).toEqual([keptId]);
+    expect(JSON.parse(rows[0]!.grant).members).toEqual([member(sessionB, 'b')]);
+    expect(f.routes().map(route => route.session_id)).toEqual([sessionB]);
+    expect(Object.keys(f.kvStore.get('runtime_proxy_accepted_handles') as object)).toEqual([
+      keptId,
+    ]);
   });
 
   it('short-circuits on no session ids and chunks route deletes to 32 bound parameters', async () => {

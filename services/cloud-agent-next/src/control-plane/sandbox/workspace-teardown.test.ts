@@ -181,6 +181,7 @@ describe('retained workspace release blockers', () => {
     });
 
     expect(blocker).toBe('allocation_not_stopped');
+    expect(listRoutes).not.toHaveBeenCalled();
     expect(hasPreparingRoute).not.toHaveBeenCalled();
     expect(readWorkspaceSnapshotAllocation).not.toHaveBeenCalled();
   });
@@ -207,6 +208,7 @@ describe('retained workspace release blockers', () => {
     });
 
     expect(blocker).toBe('preparing_route');
+    expect(listRoutes).not.toHaveBeenCalled();
     expect(readWorkspaceSnapshotAllocation).not.toHaveBeenCalled();
   });
 
@@ -221,6 +223,7 @@ describe('retained workspace release blockers', () => {
     });
 
     expect(blocker).toBe('pending_restore');
+    expect(listRoutes).not.toHaveBeenCalled();
   });
 });
 

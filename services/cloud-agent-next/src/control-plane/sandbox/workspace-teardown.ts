@@ -28,9 +28,9 @@ import { beginControlRequest, type ControlOwners } from './control-requests.js';
 import { deleteNetworkSecretSnapshot } from './network-secret-snapshot.js';
 import type { Platform } from './platform.js';
 import {
-  retainedRestorePending,
   retainedWorkspaceGrace,
   retainedWorkspaceReleaseGuardBlocker,
+  retainedWorkspaceReleasePostGuardBlocker,
   type RetainedWorkspaceReleaseBlocker,
 } from './retained-workspace-release.js';
 import {
@@ -1269,10 +1269,10 @@ export async function retainedWorkspaceReleaseBlockerFor(
           },
   });
   if (guardBlocker !== undefined) return guardBlocker;
-  if (hasPreparingRoute(db)) return 'preparing_route';
-  return retainedRestorePending(readWorkspaceSnapshotAllocation(db))
-    ? 'pending_restore'
-    : undefined;
+  return retainedWorkspaceReleasePostGuardBlocker({
+    hasPreparingRoute: () => hasPreparingRoute(db),
+    readDisk: () => readWorkspaceSnapshotAllocation(db),
+  });
 }
 
 /** True when the lifecycle may still create a new unattended release. */

@@ -791,12 +791,10 @@ export function NewSessionScreenBody() {
     preselectRunOn,
   ]);
 
-  // The chosen target is a snapshot of the row, not a durable identity: a host
-  // that reboots reconnects its CLI with the same name and project under a new
-  // connectionId. Follow the live row so the launch folder, the model catalog
-  // and the CLI agents keep reading a connected instance, and so the picker
-  // marks the row the form actually shows. A target the live list no longer
-  // represents keeps its value here; the spawn path reports that case.
+  // The chosen target is a snapshot of the row. `followLiveRunOn` only matches
+  // on connectionId, so a target the live list no longer represents (including
+  // a host that reconnected under a new connectionId) keeps its value here; the
+  // spawn path fails closed and reports that case.
   useEffect(() => {
     if (instancesData === undefined || runOnInstance === null) {
       return;

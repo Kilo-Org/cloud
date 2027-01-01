@@ -70,11 +70,11 @@ export function resolvePersistedRunOn<T extends { connectionId: string }>(
 }
 
 /**
- * The target the form should hold after a refetch. A host that reboots
- * reconnects its CLI with the same name and project under a new
- * connectionId, so the selection follows the live row
- * (`resolveLiveInstance`); a live list that no longer represents it leaves the
- * selection unchanged, because the spawn path reports that case to the user.
+ * The target the form should hold after a refetch. `resolveLiveInstance` only
+ * matches on `connectionId`, so a selection that is still live follows the
+ * fresh row; a selection missing from the live list (including a host that
+ * reconnected under a new connectionId) leaves the snapshot unchanged, because
+ * the spawn path fails closed and reports that case to the user.
  */
 export function followLiveRunOn(
   selected: InstancePickerInstance | null,

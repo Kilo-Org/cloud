@@ -933,10 +933,24 @@ describe('agent browser calls', () => {
     expect(String(result.value)).toContain('marker-42');
     expect(withheldFrames).toStrictEqual([]);
 
+    cdp.emit('Runtime.executionContextCreated', {
+      context: { auxData: { frameId: 'main' }, id: 1 },
+    });
+    cdp.emit('Runtime.executionContextCreated', {
+      context: { auxData: { frameId: 'f1' }, id: 2 },
+    });
+
     // A console entry sourced from another origin the agent may not read is dropped.
     cdp.emit('Runtime.consoleAPICalled', {
       args: [{ value: 'secret from frame' }],
+      executionContextId: 2,
       timestamp: 1_000_000,
+      type: 'log',
+    });
+    cdp.emit('Runtime.consoleAPICalled', {
+      args: [{ value: 'page log' }],
+      executionContextId: 1,
+      timestamp: 1_000_001,
       type: 'log',
     });
 
@@ -952,8 +966,10 @@ describe('agent browser calls', () => {
       consoleOutcome,
       `expected console output: ${JSON.stringify(consoleOutcome)}`
     );
+    const consoleText = String(consoleResult.value);
 
-    expect(String(consoleResult.value)).not.toContain('secret from frame');
+    expect(consoleText).toContain('page log');
+    expect(consoleText).not.toContain('secret from frame');
   });
 
   it('reports origin_changed when a navigation redirects to another origin', async () => {

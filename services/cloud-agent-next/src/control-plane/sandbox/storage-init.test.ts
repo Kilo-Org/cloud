@@ -565,6 +565,8 @@ describe('preparing route projections', () => {
           state: 'preparing',
           grant: 'scope-a',
           credentialSource: JSON.stringify({
+            userId: 'user-1',
+            kiloSessionId: 'ses_1',
             orgId: 'org-1',
             billingOrigin: 'cloud-agent-web',
             kiloToken: 'secret',
@@ -588,9 +590,8 @@ describe('preparing route projections', () => {
     expect(selects[0].sql).toMatch(/\bjson_extract\b/i);
     expect(selects[0].sql).toMatch(/\$\.orgId/);
     expect(selects[0].sql).toMatch(/\$\.billingOrigin/);
-    expect(selects[0].sql).not.toMatch(
-      /\bspec\b|\bkiloToken\b|\bmcpServers\b|\bencryptedSecrets\b/i
-    );
+    expect(selects[0].sql).not.toMatch(/\bspec\b|\bmcpServers\b|\bencryptedSecrets\b/i);
+    expect(selects[0].sql).not.toMatch(/json_extract\([^)]*kiloToken/i);
     expect(selects[0].params).toContain('preparing');
     expect(f.scopeGrantSelects()).toHaveLength(0);
   });
@@ -598,6 +599,48 @@ describe('preparing route projections', () => {
   it('throws for an unreadable preparing credential source', async () => {
     const f = await fixture({
       routes: [{ state: 'preparing', credentialSource: '{' }],
+    });
+
+    expect(() => listPreparingRouteCohortHints(f.db)).toThrow();
+  });
+
+  it.each(['[]', 'null'])(
+    'throws for a valid non-object preparing credential source: %s',
+    async credentialSource => {
+      const f = await fixture({
+        routes: [{ state: 'preparing', credentialSource }],
+      });
+
+      expect(() => listPreparingRouteCohortHints(f.db)).toThrow('Invalid route credential source');
+    }
+  );
+
+  it.each([
+    { field: 'orgId', value: { nested: true } },
+    { field: 'billingOrigin', value: ['cloud-agent-web'] },
+  ])('throws for a non-string preparing $field', async ({ field, value }) => {
+    const f = await fixture({
+      routes: [
+        {
+          state: 'preparing',
+          credentialSource: JSON.stringify({
+            userId: 'user-1',
+            kiloSessionId: 'ses_1',
+            runtimeCredentialKind: 'uts-inference',
+            [field]: value,
+          }),
+        },
+      ],
+    });
+
+    expect(() => listPreparingRouteCohortHints(f.db)).toThrow(
+      `Invalid route credential source: ${field}`
+    );
+  });
+
+  it('throws for a preparing source missing required identity fields', async () => {
+    const f = await fixture({
+      routes: [{ state: 'preparing', credentialSource: JSON.stringify({ orgId: 'org-1' }) }],
     });
 
     expect(() => listPreparingRouteCohortHints(f.db)).toThrow();

@@ -162,19 +162,19 @@ pnpm dev        # or: wrangler dev
 
 Use `pnpm dev:start <group>` to run groups of related services via the tmux dashboard. The easiest way to manage workers during development is through the dev dashboard.
 
-## Fake Login (Local Auth)
+## Local Sign-In
 
-Sign in without real OAuth:
+Local development signs in through the local UTS identity stack instead of real OAuth. Open `localhost:<port>/users/sign_in?uts=1&callbackPath=<path>` in a browser over HTTP, using the port from `pnpm dev:status` and setting `callbackPath` to the page needed after login. See [Local identity stack](DEVELOPMENT.md#local-identity-stack) for the full setup.
 
-```
-http://localhost:<port>/users/sign_in?fakeUser=<email>&callbackPath=<path>
-```
+- The local UTS records the sign-in email instead of sending it. Read the newest message with its link and code from the UTS dev mail endpoint on port 8800 (HTTP):
 
-Use the port from `pnpm dev:status`. Set `callbackPath` to the page needed after login. Use an `@admin.example.com` email for fake admin access:
+  ```bash
+  curl -H "Authorization: Bearer $(cat .wrangler/dev-auth/uts.fixture-handoff)" \
+    "localhost:8800/__dev/mail?to=<email>"
+  ```
 
-```
-http://localhost:<port>/users/sign_in?fakeUser=<email>@admin.example.com&callbackPath=<path>
-```
+- Set `EMAIL_SIGNUPS_ENABLED=true` in `apps/web/.env.development.local` before `pnpm dev:start` to create a new local account.
+- Grant local admin access with `pnpm dev:seed app:create-user "<name>" <email> --admin`.
 
 ## Git Workflow
 

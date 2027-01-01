@@ -215,8 +215,8 @@ type ChatComposerProps = {
    * above this composer; the composer forwards it to the input row only as the
    * input's accessibility hint. Null/omitted while send can proceed or when the
    * host knows no reason — including while the session is still opening. Each
-   * actionable cannot-send state supplies its own reason (the load-error state:
-   * "The session could not be loaded. Retry first.").
+   * actionable cannot-send state supplies its own reason; the host suppresses
+   * the reason while a terminal error card states the failure in the body.
    */
   sendDisabledReason?: string | null;
   isStreaming?: boolean;
@@ -241,7 +241,10 @@ type ChatComposerProps = {
   /** Refetches the model catalog; the model chip offers it when the catalog is empty. */
   onRetryModels?: () => void;
   organizationId?: string;
-  /** Only Cloud Agent sessions and image-capable chat models can receive attachments. */
+  /**
+   * Cloud Agent sessions, capability-gated remote sessions (`supportsAttachments`),
+   * and image-capable chat models can receive attachments.
+   */
   attachmentsEnabled?: boolean;
   /**
    * `upload` sends files to Cloud Agent storage. `local` accepts images only,
@@ -250,7 +253,13 @@ type ChatComposerProps = {
   attachmentDelivery?: 'upload' | 'local';
   /** Active resolved session type — drives slash command selection. */
   activeSessionType?: 'cloud-agent' | 'remote' | 'read-only' | null;
-  /** Wrapper commands; remote presentation adds /new and capability-gated /exit after stripping aliases. */
+  /**
+   * Wrapper commands. Cloud Agent sessions show the wrapper catalog verbatim.
+   * Remote presentation strips CLI-reported `new`, `exit`, `quit`, `q`, and
+   * `clear`, then appends local `/new`, capability-gated `/exit` with its
+   * `/quit` alias, and capability-gated `/clear`. Read-only and unresolved
+   * sessions show none.
+   */
   commands?: SlashCommandInfo[];
   /**
    * Bound status the wrapper reported for `commands`. Present when the wrapper
@@ -266,8 +275,10 @@ type ChatComposerProps = {
   autoSend?: boolean;
   /**
    * Durable draft persistence key. When set (with a resolved identity), text
-   * changes are saved debounced, flushed on background/unmount, and cleared
-   * on successful send — the draft survives process kill, never navigation.
+   * changes are saved debounced and flushed on background and unmount, so the
+   * draft survives process kill and navigation and is restored through
+   * `initialDraft`. A stored draft is cleared only on successful send, explicit
+   * clear, or consumption of a delivered draft.
    */
   draftKey?: string;
   /**
@@ -948,6 +959,7 @@ export function ChatComposer({
         return;
       }
       voiceExpectedDraftRef.current = result.draft;
+      selectionRef.current = result.selection;
     },
   });
   abortVoiceInputRef.current = voiceInput.abort;

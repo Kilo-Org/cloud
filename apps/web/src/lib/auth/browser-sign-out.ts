@@ -202,8 +202,9 @@ export function finishConfirmedSignOut(callbackUrl: string): void {
 /**
  * Signs this browser out, then loads `callbackUrl`.
  *
- * A cookie-free prepare pins the original browser authority. Commit and retry present
- * only that receipt; they never choose another account from the browser's newer cookies.
+ * A same-origin prepare sends the browser's current cookies to pin the original browser
+ * authority and returns a receipt. Commit and retry present only that receipt; they never
+ * choose another account from the browser's newer cookies.
  */
 export async function signOutBrowser(
   _mode: BrowserSessionMode,

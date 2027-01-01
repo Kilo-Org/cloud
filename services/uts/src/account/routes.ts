@@ -59,14 +59,17 @@ export function chargeAccountRouteQuota(accountId: string, now = Date.now()): nu
 
 /**
  * The account API for PATs, org bot keys, and OIDC trust policies (design 5.3, 5.5, 5.8, 5.11).
- * Every route takes a UTS access token for the `uts` audience with the route's scope and a `sid`,
- * from the CLI or from the web BFF `kilo-web`. Each PAT and bot-key action checks the session
- * `sid` names (a CLI grant and its device session, or the BFF's browser session) for the token's
- * subject inside its read or write statement, so an ended session fails there at once; its writes
- * record the audit row with the credential, and the tier B gate runs for PAT create, bot-key
- * create, bot-key keep, and OIDC policy create. OIDC policy create and revoke validate the session
- * inside their write transaction and write audit rows; the OIDC policy list validates the session
- * with a separate read-only query after the org-admin admission read.
+ * Every route takes a UTS access token for the `uts` audience with the route's scope and a `sid`.
+ * PAT routes (`uts:pats.manage`) accept a token from the CLI, backed by a CLI grant and its device
+ * session, or from the web BFF `kilo-web`, backed by the BFF's browser session. Bot-key and OIDC
+ * policy routes (`uts:bot-keys.manage`) require an organization-bound web BFF `kilo-web` token
+ * backed by a browser session; a CLI device session cannot reach them. Each PAT and bot-key action
+ * checks the session its `sid` names for the token's subject inside its read or write statement,
+ * so an ended session fails there at once; its writes record the audit row with the credential,
+ * and the tier B gate runs for PAT create, bot-key create, bot-key keep, and OIDC policy create.
+ * OIDC policy create and revoke validate the session inside their write transaction and write
+ * audit rows; the OIDC policy list validates the session with a separate read-only query after
+ * the org-admin admission read.
  *
  * | Route | Scope |
  * |---|---|

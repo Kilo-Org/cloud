@@ -185,9 +185,11 @@ function assertValidAckReceipt(receipt: AxiomAckReceipt): void {
 }
 
 /**
- * A range was already acked with a different content digest. Thrown inside the ack's
- * transaction, so neither the watermark fold nor the stored receipt changes: the caller must
- * quarantine the conflicting delivery instead of acking it as a duplicate.
+ * A range was already acked with a different content digest. The ack transaction's conflict
+ * check returns a `'conflict'` outcome without mutating the watermark fold or the stored
+ * receipt. `noteAxiomAcked` throws this error on that outcome; `noteAxiomAckedBatch` instead
+ * returns per-entry conflict outcomes. Callers must quarantine the conflicting delivery instead
+ * of acking it as a duplicate.
  */
 export class AckConflictError extends Error {
   constructor(
@@ -372,9 +374,10 @@ export class RegistryDO extends DurableObject<Env> {
   }
 
   /**
-   * Lists every storage key under `prefix` using bounded pages. One extra key per page
-   * proves whether another page exists; scanning past the page cap throws rather than
-   * reporting partial custody totals.
+   * Lists every storage key under `prefix` using bounded pages. The `sts:` suffix is appended
+   * to `prefix` when querying `this.ctx.storage.list` and in the truncation error message. One
+   * extra key per page proves whether another page exists; scanning past the page cap throws
+   * rather than reporting partial custody totals.
    */
   async #listCustodyKeys(prefix: string): Promise<string[]> {
     const keys: string[] = [];

@@ -8,6 +8,92 @@ import {
 } from './session-supervisor.js';
 import { mapWithConcurrency } from '../utils.js';
 
+type ScheduledRequest = {
+  run: (signal: AbortSignal) => Promise<unknown>;
+  resolve: (value: unknown) => void;
+  reject: (reason: unknown) => void;
+};
+
+function createRequestScheduler(limit: number, signal: AbortSignal) {
+  const controller = new AbortController();
+  const queue: ScheduledRequest[] = [];
+  const idleWaiters: Array<() => void> = [];
+  let active = 0;
+  let stopped = false;
+  let firstError: unknown;
+
+  const notifyIdle = (): void => {
+    if (active !== 0 || queue.length !== 0) return;
+    while (idleWaiters.length > 0) idleWaiters.shift()?.();
+  };
+
+  const stop = (error: unknown): void => {
+    if (stopped) return;
+    stopped = true;
+    firstError = error;
+    if (!controller.signal.aborted) controller.abort(error);
+    while (queue.length > 0) queue.shift()?.reject(error);
+    notifyIdle();
+  };
+
+  const abortFromParent = (): void => stop(signal.reason);
+  const dispose = (): void => {
+    signal.removeEventListener('abort', abortFromParent);
+  };
+  if (signal.aborted) stop(signal.reason);
+  else signal.addEventListener('abort', abortFromParent, { once: true });
+
+  const drain = (): void => {
+    while (!stopped && active < limit && queue.length > 0) {
+      const item = queue.shift();
+      if (!item) return;
+      active += 1;
+      Promise.resolve()
+        .then(() => item.run(controller.signal))
+        .then(
+          value => item.resolve(value),
+          error => {
+            stop(error);
+            item.reject(error);
+          }
+        )
+        .finally(() => {
+          active -= 1;
+          drain();
+          notifyIdle();
+        });
+    }
+  };
+
+  const schedule = <T>(run: (signal: AbortSignal) => Promise<T>): Promise<T> =>
+    new Promise<T>((resolve, reject) => {
+      if (stopped) {
+        reject(firstError);
+        return;
+      }
+      queue.push({
+        run: requestSignal => run(requestSignal),
+        resolve: value => resolve(value as T),
+        reject,
+      });
+      drain();
+    });
+
+  const whenIdle = (): Promise<void> =>
+    active === 0 && queue.length === 0
+      ? Promise.resolve()
+      : new Promise<void>(resolve => idleWaiters.push(resolve));
+
+  return {
+    schedule,
+    stop,
+    whenIdle,
+    dispose,
+    stopped: () => stopped,
+    error: () => firstError,
+  };
+}
+
 const MAX_ACTIVITY_DIRECTORIES = 64;
 const SNAPSHOT_CONCURRENCY = 4;
 const SNAPSHOT_REQUEST_CONCURRENCY = 8;
@@ -113,55 +199,66 @@ export async function readSessionSnapshot(input: {
     }
   }
 
-  const sessionReads = await mapWithConcurrency(
-    sessionEntries,
-    SNAPSHOT_REQUEST_CONCURRENCY,
-    async (entry, _index, requestSignal) => {
-      let details = sessions.get(entry.id);
-      if (!details)
-        details = await client.getSessionDetails(entry.id, entry.directory, requestSignal);
-      if (details.directory !== entry.directory)
-        throw new Error('Activity snapshot received mismatched execution directory');
-      const messages = await client.getRecentActivity(entry.id, entry.directory, requestSignal);
-      const byId = new Map(messages.map(message => [message.id, message]));
-      const messageIds = new Set([
-        ...entry.knownMessageIds,
-        ...entry.requests.flatMap(request => (request.tool ? [request.tool.messageID] : [])),
-        ...messages
-          .filter(message => message.role === 'assistant' && message.time?.completed === undefined)
-          .map(message => message.id),
-      ]);
-      return { entry, details, messages, byId, messageIds: [...messageIds] };
-    },
-    signal
-  );
-
-  const hydrationTasks: Array<{ sessionIndex: number; messageId: string }> = [];
-  sessionReads.forEach((sessionRead, sessionIndex) => {
-    for (const messageId of sessionRead.messageIds)
-      hydrationTasks.push({ sessionIndex, messageId });
-  });
-  const hydratedMessages = await mapWithConcurrency(
-    hydrationTasks,
-    SNAPSHOT_REQUEST_CONCURRENCY,
-    async (task, _index, requestSignal) => {
-      const { entry } = sessionReads[task.sessionIndex];
-      const message = await client.getMessageActivity(
-        entry.id,
-        entry.directory,
-        task.messageId,
-        requestSignal
+  signal.throwIfAborted();
+  const scheduler = createRequestScheduler(SNAPSHOT_REQUEST_CONCURRENCY, signal);
+  const sessionResults = await (async () => {
+    try {
+      const results = await Promise.allSettled(
+        sessionEntries.map(async entry => {
+          try {
+            let details = sessions.get(entry.id);
+            if (!details)
+              details = await scheduler.schedule(requestSignal =>
+                client.getSessionDetails(entry.id, entry.directory, requestSignal)
+              );
+            if (details.directory !== entry.directory)
+              throw new Error('Activity snapshot received mismatched execution directory');
+            const messages = await scheduler.schedule(requestSignal =>
+              client.getRecentActivity(entry.id, entry.directory, requestSignal)
+            );
+            const byId = new Map(messages.map(message => [message.id, message]));
+            const messageIds = [
+              ...new Set([
+                ...entry.knownMessageIds,
+                ...entry.requests.flatMap(request =>
+                  request.tool ? [request.tool.messageID] : []
+                ),
+                ...messages
+                  .filter(
+                    message => message.role === 'assistant' && message.time?.completed === undefined
+                  )
+                  .map(message => message.id),
+              ]),
+            ];
+            const hydrated = await Promise.all(
+              messageIds.map(async messageId => {
+                const message = await scheduler.schedule(requestSignal =>
+                  client.getMessageActivity(entry.id, entry.directory, messageId, requestSignal)
+                );
+                if (message.sessionId !== entry.id || message.id !== messageId)
+                  throw new Error('Activity snapshot received mismatched message identity');
+                return message;
+              })
+            );
+            messageIds.forEach((messageId, index) => byId.set(messageId, hydrated[index]));
+            return { entry, details, messages, byId };
+          } catch (error) {
+            scheduler.stop(error);
+            throw error;
+          }
+        })
       );
-      if (message.sessionId !== entry.id || message.id !== task.messageId)
-        throw new Error('Activity snapshot received mismatched message identity');
-      return message;
-    },
-    signal
-  );
-  for (let index = 0; index < hydrationTasks.length; index++) {
-    const task = hydrationTasks[index];
-    sessionReads[task.sessionIndex].byId.set(task.messageId, hydratedMessages[index]);
-  }
+      await scheduler.whenIdle();
+      return results;
+    } finally {
+      scheduler.dispose();
+    }
+  })();
+  if (scheduler.stopped()) throw scheduler.error();
+  const sessionReads = sessionResults.map(result => {
+    if (result.status === 'rejected') throw result.reason;
+    return result.value;
+  });
 
   for (const { entry, details, messages, byId } of sessionReads) {
     // A full window containing only queued user messages cannot establish where

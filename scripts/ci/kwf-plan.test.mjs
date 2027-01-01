@@ -44,10 +44,7 @@ function addWebShardPartitionFixture(write) {
     'packages/db/database-backed-suites.json',
     readRepo('packages/db/database-backed-suites.json')
   );
-  write(
-    'scripts/ci/web-test-timing-shards.cjs',
-    readRepo('scripts/ci/web-test-timing-shards.cjs')
-  );
+  write('scripts/ci/web-test-timing-shards.cjs', readRepo('scripts/ci/web-test-timing-shards.cjs'));
   write('scripts/ci/web-test-db-detection.cjs', readRepo('scripts/ci/web-test-db-detection.cjs'));
   write(
     'apps/web/src/tests/setup/timing-sequencer.cjs',

@@ -47,9 +47,7 @@ function escapeRegExpLiteral(value) {
 }
 
 function hasDelegationRequire(source, target) {
-  return new RegExp(`require\\(\\s*(['"])${escapeRegExpLiteral(target)}\\1\\s*\\)`).test(
-    source
-  );
+  return new RegExp(`require\\(\\s*(['"])${escapeRegExpLiteral(target)}\\1\\s*\\)`).test(source);
 }
 
 function sharedModulesMatchPolicy(repoDir, policyDir) {
@@ -72,7 +70,8 @@ function delegatesToPolicyModules(repoDir) {
   if (!hasDelegationRequire(timingCleaned, DELEGATING_TIMING_SHARDS)) return false;
   const forbiddenDefinitions =
     /function\s+(?:classifyTestFile|isDbTestFile|usesOwnPostgres|partitionTests|shardTests|testWeight|packLpt|statSizeBytes|categoryWeight)\b|(?:const|let|var)\s+(?:partitionTests|shardTests|testWeight|packLpt|statSizeBytes|categoryWeight|DB_SHARD_COST_MULTIPLIER|classifyTestFile|isDbTestFile|usesOwnPostgres|DB_PATH_RE|EXPLICIT_DB_PRAGMA_RE|OWN_POSTGRES_PRAGMA_RE)\b/;
-  if (forbiddenDefinitions.test(dbCleaned) || forbiddenDefinitions.test(timingCleaned)) return false;
+  if (forbiddenDefinitions.test(dbCleaned) || forbiddenDefinitions.test(timingCleaned))
+    return false;
   const expectedDbWrapper = new RegExp(
     `^(?:'use strict';\\s*)?module\\.exports\\s*=\\s*require\\((['"])${escapeRegExpLiteral(
       DELEGATING_DB_DETECTION

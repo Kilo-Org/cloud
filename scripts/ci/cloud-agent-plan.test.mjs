@@ -1793,7 +1793,10 @@ test('other runner runs all six checks in parallel with deterministic attributed
       assert.ok(!block.includes(`stderr-${other}`), `${other} error stays out of ${key}`);
     }
   }
-  assert.match(readFileSync(f.summary, 'utf8'), /\| cloud-agent-next \(other\) \| `other` \| passed \|/);
+  assert.match(
+    readFileSync(f.summary, 'utf8'),
+    /\| cloud-agent-next \(other\) \| `other` \| passed \|/
+  );
   assert.deepEqual(
     readdirSync(f.dir).filter(name => name.startsWith('cloud-agent-other-')),
     [],
@@ -1819,7 +1822,9 @@ test('other runner waits for every check and preserves the failing exit status',
     assert.ok(result.stdout.includes(`----- begin ${key} output -----`), `${key} ran`);
     assert.ok(result.stdout.includes(`stdout-${key}`), `${key} output printed`);
     if (key === 'test:checkers') {
-      assert.ok(result.stdout.includes('Cloud Agent other check test:checkers: failed (exit 7) in '));
+      assert.ok(
+        result.stdout.includes('Cloud Agent other check test:checkers: failed (exit 7) in ')
+      );
     } else {
       assert.ok(result.stdout.includes(`Cloud Agent other check ${key}: passed in `), key);
     }
@@ -1879,7 +1884,9 @@ test('other runner terminates every parallel check and removes temp dirs on sign
       );
       assert.match(
         readFileSync(f.summary, 'utf8'),
-        new RegExp(`\\| cloud-agent-next \\(other\\) \\| \`other\` \\| cancelled \\(${signal}\\) \\|`)
+        new RegExp(
+          `\\| cloud-agent-next \\(other\\) \\| \`other\` \\| cancelled \\(${signal}\\) \\|`
+        )
       );
       assert.deepEqual(
         readdirSync(f.dir).filter(name => name.startsWith('cloud-agent-other-')),

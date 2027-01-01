@@ -2387,8 +2387,12 @@ function parseArgs(argv) {
   return { resultOut };
 }
 
-function readStdinJson() {
-  const raw = readFileSync(0, 'utf8').trim();
+async function readStdinJson() {
+  const chunks = [];
+  for await (const chunk of process.stdin) {
+    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+  }
+  const raw = Buffer.concat(chunks).toString('utf8').trim();
   if (!raw) throw new Error('stdin JSON must not be empty');
   const parsed = JSON.parse(raw);
   if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
@@ -2400,7 +2404,7 @@ function readStdinJson() {
 if (isMainModule(import.meta.url, process.argv[1])) {
   try {
     const { resultOut } = parseArgs(process.argv.slice(2));
-    const task = readStdinJson();
+    const task = await readStdinJson();
     const result = await executeTask(task, { stream: resultOut !== null });
     const serialized = serializeResult(result);
     if (resultOut) writeFileSync(resultOut, serialized);

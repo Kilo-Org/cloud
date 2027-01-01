@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -10,6 +10,109 @@ import { localFactoryIdentityVars } from './state.js';
 import { localWorkers, renderLocalWorker } from './worker.js';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
+const identityDbScript = path.join(repoRoot, 'dev/local/auth/identity-db.sh');
+const identityDbExports = [
+  'UTS_PG_CONTAINER',
+  'UTS_PG_PORT',
+  'UTS_PG_DATABASE',
+  'UTS_PG_APP_A_PASSWORD',
+  'UTS_PG_PAT_A_PASSWORD',
+  'UTS_PG_READER_A_PASSWORD',
+  'UTS_PG_IMPORT_PASSWORD',
+] as const;
+
+function launchIdentityDb(env: NodeJS.ProcessEnv) {
+  return spawnSync(
+    'bash',
+    [
+      '-c',
+      [
+        'exec 3>&1',
+        'bash() {',
+        ...identityDbExports.map(name => `  printf '%s=%s\\n' '${name}' "\${${name}:-}" >&3`),
+        '  exit',
+        '}',
+        'source "$0"',
+      ].join('\n'),
+      identityDbScript,
+    ],
+    { encoding: 'utf8', env }
+  );
+}
+
+function parseIdentityDbExports(stdout: string): Record<string, string> {
+  return Object.fromEntries(
+    stdout
+      .trim()
+      .split('\n')
+      .filter(Boolean)
+      .map(line => {
+        const separator = line.indexOf('=');
+        return [line.slice(0, separator), line.slice(separator + 1)];
+      })
+  );
+}
+
+void test('identity-db resolves valid offset bounds to container and port', () => {
+  const cases: Array<[string | undefined, string, string]> = [
+    [undefined, 'kilo-dev-identity-postgres', '55432'],
+    ['auto', 'kilo-dev-identity-postgres', '55432'],
+    ['0', 'kilo-dev-identity-postgres', '55432'],
+    ['08', 'kilo-dev-identity-postgres-8', '55440'],
+    ['100', 'kilo-dev-identity-postgres-100', '55532'],
+    ['5000', 'kilo-dev-identity-postgres-5000', '60432'],
+  ];
+
+  for (const [offset, container, port] of cases) {
+    const env = offset === undefined ? {} : { KILO_PORT_OFFSET: offset };
+    const result = launchIdentityDb(env);
+    assert.equal(result.status, 0, `offset ${String(offset)}: ${result.stderr}`);
+    const exported = parseIdentityDbExports(result.stdout);
+    assert.equal(exported.UTS_PG_CONTAINER, container, `offset ${String(offset)}`);
+    assert.equal(exported.UTS_PG_PORT, port, `offset ${String(offset)}`);
+  }
+});
+
+void test('identity-db rejects invalid offsets without starting Postgres', () => {
+  for (const offset of ['5001', '10000', '-1', 'abc']) {
+    const result = launchIdentityDb({ KILO_PORT_OFFSET: offset });
+    assert.equal(result.status, 1, `offset ${offset}`);
+    assert.equal(result.stdout, '', `offset ${offset} must not invoke local-db.sh`);
+    assert.equal(
+      result.stderr.trim(),
+      'KILO_PORT_OFFSET must be auto or an integer between 0 and 5000',
+      `offset ${offset}`
+    );
+  }
+});
+
+void test('identity-db exports default database and role passwords unless overridden', () => {
+  const defaults = parseIdentityDbExports(launchIdentityDb({}).stdout);
+  assert.equal(defaults.UTS_PG_DATABASE, 'uts');
+  assert.equal(defaults.UTS_PG_APP_A_PASSWORD, 'uts-local-app');
+  assert.equal(defaults.UTS_PG_PAT_A_PASSWORD, 'uts-local-pat');
+  assert.equal(defaults.UTS_PG_READER_A_PASSWORD, 'uts-local-reader');
+  assert.equal(defaults.UTS_PG_IMPORT_PASSWORD, 'uts-local-import');
+
+  const overrides = parseIdentityDbExports(
+    launchIdentityDb({
+      UTS_PG_CONTAINER: 'isolated',
+      UTS_PG_PORT: '56000',
+      UTS_PG_DATABASE: 'custom-db',
+      UTS_PG_APP_A_PASSWORD: 'custom-app',
+      UTS_PG_PAT_A_PASSWORD: 'custom-pat',
+      UTS_PG_READER_A_PASSWORD: 'custom-reader',
+      UTS_PG_IMPORT_PASSWORD: 'custom-import',
+    }).stdout
+  );
+  assert.equal(overrides.UTS_PG_CONTAINER, 'isolated');
+  assert.equal(overrides.UTS_PG_PORT, '56000');
+  assert.equal(overrides.UTS_PG_DATABASE, 'custom-db');
+  assert.equal(overrides.UTS_PG_APP_A_PASSWORD, 'custom-app');
+  assert.equal(overrides.UTS_PG_PAT_A_PASSWORD, 'custom-pat');
+  assert.equal(overrides.UTS_PG_READER_A_PASSWORD, 'custom-reader');
+  assert.equal(overrides.UTS_PG_IMPORT_PASSWORD, 'custom-import');
+});
 
 void test('identity Postgres uses the session offset unless its port and container are supplied', () => {
   const launch = (env: NodeJS.ProcessEnv) =>
@@ -18,7 +121,7 @@ void test('identity Postgres uses the session offset unless its port and contain
       [
         '-c',
         'exec 3>&1; bash() { echo "$UTS_PG_CONTAINER:$UTS_PG_PORT" >&3; exit; }; source "$0"',
-        path.join(repoRoot, 'dev/local/auth/identity-db.sh'),
+        identityDbScript,
       ],
       { encoding: 'utf8', env }
     ).trim();

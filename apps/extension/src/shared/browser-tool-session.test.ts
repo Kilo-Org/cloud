@@ -4150,6 +4150,25 @@ describe('browser tool session scripting backend', () => {
     );
   });
 
+  it('parses browser_find regexes with the shared plain and slash-flag semantics', async () => {
+    const dom = new JSDOM('<body><button id="go">Go</button></body>');
+    const { session } = createExecutingScriptingSession();
+
+    await withPageGlobals(
+      { document: dom.window.document, location: dom.window.location, window: dom.window },
+      async () => {
+        await expect(session.callTool('browser_find', { regex: 'go' })).resolves.toStrictEqual({
+          ok: true,
+          value: 'No matches for /go/.',
+        });
+        await expect(session.callTool('browser_find', { regex: '/go/i' })).resolves.toStrictEqual({
+          ok: true,
+          value: 'Found 1 matching line(s):\n\n- button "Go" [ref=e2]',
+        });
+      }
+    );
+  });
+
   it('keeps the snapshot refs after a find, which only adds its own', async () => {
     const dom = new JSDOM('<body><button id="go">Go</button><p>idle</p></body>');
     const { session } = createExecutingScriptingSession();

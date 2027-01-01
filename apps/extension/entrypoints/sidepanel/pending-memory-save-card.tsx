@@ -29,7 +29,9 @@ const primaryButtonClass =
   'type-label h-8 rounded-md bg-brand-primary px-3 text-brand-primary-foreground transition hover:bg-brand-primary-hover focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary-ring focus-visible:ring-offset-2 focus-visible:ring-offset-surface-background disabled:cursor-not-allowed disabled:bg-surface-selected disabled:text-foreground-subtle';
 
 export const PendingMemorySaveCard = (): JSX.Element | null => {
-  const { isLoaded, loadError, memories, pendingDraft, reload } = useAgentMemories();
+  const { isLoaded, loadError, memories, pendingDraft, reload } = useAgentMemories({
+    deferMemoriesUntilDraft: true,
+  });
   const store = useStore();
   const settingsDialogOpen = useAtomValue(settingsDialogOpenAtom);
   const setSettingsOpen = useSetAtom(settingsDialogOpenAtom);

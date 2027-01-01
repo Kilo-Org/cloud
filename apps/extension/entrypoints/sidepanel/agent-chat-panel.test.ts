@@ -1227,10 +1227,16 @@ describe('streamed conversation updates', () => {
       })
     );
     const details = view.container.querySelector('details');
-    const paragraph = details?.querySelector('.agent-message-markdown p');
     expect(details).not.toBeNull();
-    expect(paragraph?.textContent).toBe('partial thought');
+    expect(details?.open).toBe(false);
+    expect(details?.querySelector('.agent-message-markdown')).toBeNull();
+
     details!.open = true;
+    act(() => {
+      details!.dispatchEvent(new Event('toggle', { bubbles: true }));
+    });
+    const paragraph = details?.querySelector('.agent-message-markdown p');
+    expect(paragraph?.textContent).toBe('partial thought');
 
     act(() => {
       store.set(streamingThinkingTextAtomFamily('conversation-1'), {

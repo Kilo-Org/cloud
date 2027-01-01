@@ -2,7 +2,8 @@
 // @vitest-environment jsdom
 
 import { describe, expect, it, vi } from 'vitest';
-import { fireEvent, render } from '@testing-library/react';
+import { act, fireEvent, render } from '@testing-library/react';
+import { getDefaultStore } from 'jotai';
 import {
   AgentConversationItemView,
   getConversationItemTabLabel,
@@ -10,6 +11,7 @@ import {
   retryStartEvents,
   withRetryOnlyOnLatestError,
 } from './agent-conversation-events';
+import { streamingThinkingTextAtomFamily } from './agent-chat-atoms';
 import {
   createAssistantMessage,
   createCompactionSummary,
@@ -22,6 +24,23 @@ import type {
   AgentConversationEvent,
   GroupedConversationItem,
 } from '@/src/shared/agent-conversation';
+import type * as ReactMarkdownModule from 'react-markdown';
+
+const markdownRenderCount = vi.hoisted(() => ({ value: 0 }));
+
+vi.mock('react-markdown', async importOriginal => {
+  const actual = await importOriginal<typeof ReactMarkdownModule>();
+  const { createElement } = await import('react');
+  const Original = actual.default;
+
+  return {
+    ...actual,
+    default: function CountedMarkdown(props: Parameters<typeof Original>[0]) {
+      markdownRenderCount.value += 1;
+      return createElement(Original, props);
+    },
+  };
+});
 
 // eslint-disable-next-line vitest/prefer-import-in-mock, jest/no-untyped-mock-factory
 vi.mock('#imports', () => ({
@@ -576,6 +595,131 @@ describe('markdown links', () => {
 
     const user = renderUserText('![Tracking](https://evil.example/pixel.png)');
     expect(user.container.querySelector('img')).toBeNull();
+  });
+});
+
+describe('thinking details rendering', () => {
+  const store = getDefaultStore();
+
+  const setDetailsOpen = (details: HTMLDetailsElement, open: boolean): void => {
+    details.open = open;
+    fireEvent(details, new Event('toggle', { bubbles: true }));
+  };
+
+  it('renders only the summary while collapsed without parsing streamed thinking markdown', () => {
+    const conversationId = 'thinking-collapsed-conversation';
+    const thinking: Extract<AgentConversationEvent, { readonly type: 'thinking' }> = {
+      id: 'thinking-collapsed-1',
+      text: 'final **thought**',
+      type: 'thinking',
+    };
+    store.set(streamingThinkingTextAtomFamily(conversationId), {
+      eventId: thinking.id,
+      text: 'streamed **thought**',
+    });
+    markdownRenderCount.value = 0;
+
+    const view = render(
+      <AgentConversationItemView
+        conversationId={conversationId}
+        item={{ event: thinking, type: 'event' }}
+        streamingThinkingMessageId={thinking.id}
+      />
+    );
+    const details = view.container.querySelector('details');
+
+    expect(details?.open).toBe(false);
+    expect(details?.querySelector('summary')?.textContent).toBe('thinking');
+    expect(view.container.querySelector('.agent-message-markdown')).toBeNull();
+    expect(view.container.textContent).not.toContain('streamed');
+    expect(markdownRenderCount.value).toBe(0);
+
+    act(() => {
+      store.set(streamingThinkingTextAtomFamily(conversationId), {
+        eventId: thinking.id,
+        text: 'later **streamed** thought',
+      });
+    });
+
+    expect(view.container.querySelector('.agent-message-markdown')).toBeNull();
+    expect(view.container.textContent).not.toContain('later');
+    expect(markdownRenderCount.value).toBe(0);
+  });
+
+  it('mounts latest streamed markdown only while expanded and unmounts it on collapse', () => {
+    const conversationId = 'thinking-expanded-conversation';
+    const thinking: Extract<AgentConversationEvent, { readonly type: 'thinking' }> = {
+      id: 'thinking-expanded-1',
+      text: 'final **thought**',
+      type: 'thinking',
+    };
+    store.set(streamingThinkingTextAtomFamily(conversationId), {
+      eventId: thinking.id,
+      text: '[Example](https://example.com) [Blocked](javascript:alert(1))',
+    });
+    markdownRenderCount.value = 0;
+
+    const view = render(
+      <AgentConversationItemView
+        conversationId={conversationId}
+        item={{ event: thinking, type: 'event' }}
+        streamingThinkingMessageId={thinking.id}
+      />
+    );
+    const details = view.container.querySelector<HTMLDetailsElement>('details');
+    expect(details).not.toBeNull();
+
+    setDetailsOpen(details!, true);
+
+    const markdown = view.container.querySelector('.agent-message-markdown');
+    expect(markdown).not.toBeNull();
+    expect(markdown?.textContent).toContain('Example');
+    const link = markdown?.querySelector('a');
+    expect(link?.getAttribute('href')).toBe('https://example.com');
+    expect(link?.getAttribute('target')).toBe('_blank');
+    expect(markdown?.querySelector('a[href^="javascript"]')).toBeNull();
+    const expandedCount = markdownRenderCount.value;
+    expect(expandedCount).toBeGreaterThan(0);
+
+    act(() => {
+      store.set(streamingThinkingTextAtomFamily(conversationId), {
+        eventId: thinking.id,
+        text: 'streamed **update**',
+      });
+    });
+
+    expect(view.container.textContent).toContain('streamed update');
+    expect(markdownRenderCount.value).toBeGreaterThan(expandedCount);
+
+    setDetailsOpen(details!, false);
+
+    expect(view.container.querySelector('.agent-message-markdown')).toBeNull();
+    const collapsedCount = markdownRenderCount.value;
+
+    act(() => {
+      store.set(streamingThinkingTextAtomFamily(conversationId), {
+        eventId: thinking.id,
+        text: 'hidden **again**',
+      });
+    });
+
+    expect(view.container.querySelector('.agent-message-markdown')).toBeNull();
+    expect(view.container.textContent).not.toContain('hidden');
+    expect(markdownRenderCount.value).toBe(collapsedCount);
+
+    view.rerender(
+      <AgentConversationItemView
+        conversationId={conversationId}
+        item={{ event: thinking, type: 'event' }}
+        streamingThinkingMessageId={undefined}
+      />
+    );
+    setDetailsOpen(details!, true);
+
+    expect(view.container.querySelector('.agent-message-markdown')?.textContent).toContain(
+      'final thought'
+    );
+    expect(markdownRenderCount.value).toBeGreaterThan(collapsedCount);
   });
 });
 

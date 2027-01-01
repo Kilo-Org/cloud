@@ -210,29 +210,34 @@ function directoryHasFiles(dir) {
   return false;
 }
 
-function containsDepsSsr(dir) {
-  const stack = [dir];
-  while (stack.length > 0) {
-    const current = stack.pop();
-    for (const entry of readdirSync(current)) {
-      const full = join(current, entry);
-      const stats = lstatSync(full);
-      if (!stats.isDirectory() || stats.isSymbolicLink()) continue;
-      if (entry === 'deps_ssr' && directoryHasFiles(full)) return true;
-      stack.push(full);
-    }
-  }
-  return false;
-}
-
 function publishWorkersTransforms(cacheRoot, destRoot) {
   const sourceDir = join(cacheRoot, 'vite-cloud-agent-next');
   const sourceStats = lstatOrNull(sourceDir);
   if (!sourceStats || sourceStats.isSymbolicLink() || !sourceStats.isDirectory()) {
     fail('workers warm produced no vite-cloud-agent-next cache directory');
   }
-  copyTree(sourceDir, destRoot);
-  if (!containsDepsSsr(destRoot)) {
+  const vitestDir = join(sourceDir, 'vitest');
+  const vitestStats = lstatOrNull(vitestDir);
+  if (!vitestStats || vitestStats.isSymbolicLink() || !vitestStats.isDirectory()) {
+    fail('workers warm produced no vitest optimizer cache directory');
+  }
+  let published = 0;
+  for (const entry of readdirSync(vitestDir)) {
+    const hashDir = join(vitestDir, entry);
+    const hashStats = lstatSync(hashDir);
+    if (hashStats.isSymbolicLink()) fail(`symlink in warmed workers cache: vitest/${entry}`);
+    if (!hashStats.isDirectory()) continue;
+    const depsSsr = join(hashDir, 'deps_ssr');
+    const depsStats = lstatOrNull(depsSsr);
+    if (!depsStats) continue;
+    if (depsStats.isSymbolicLink() || !depsStats.isDirectory()) {
+      fail(`unsupported warmed workers optimizer entry: vitest/${entry}/deps_ssr`);
+    }
+    if (!directoryHasFiles(depsSsr)) continue;
+    copyTree(depsSsr, join(destRoot, 'vitest', entry, 'deps_ssr'));
+    published += 1;
+  }
+  if (published === 0) {
     fail('workers warm produced no SSR optimizer deps_ssr cache');
   }
 }

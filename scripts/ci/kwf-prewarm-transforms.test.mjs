@@ -156,6 +156,14 @@ test('publishWarmedCache preserves workers SSR optimizer cache entries', t => {
     join(cacheRoot, 'vite-cloud-agent-next', 'vitest', 'deadbeef', 'deps_ssr', 'chunk.js'),
     'export const chunk = true;\n'
   );
+  writeFile(
+    join(cacheRoot, 'vite-cloud-agent-next', 'vitest', 'deadbeef', 'results.json'),
+    '{"stale":true}\n'
+  );
+  writeFile(
+    join(cacheRoot, 'vite-cloud-agent-next', 'vitest', 'deadbeef', 'deps_ssr_other.js'),
+    'stale'
+  );
   const out = join(root, 'transforms');
   const counts = publishWarmedCache('workers', cacheRoot, out);
   assert.deepEqual(readdirSync(out), ['vite-cloud-agent-next']);
@@ -166,6 +174,9 @@ test('publishWarmedCache preserves workers SSR optimizer cache entries', t => {
     ),
     '{}'
   );
+  assert.deepEqual(readdirSync(join(out, 'vite-cloud-agent-next', 'vitest', 'deadbeef')), [
+    'deps_ssr',
+  ]);
   assert.equal(counts.files, 2);
 });
 

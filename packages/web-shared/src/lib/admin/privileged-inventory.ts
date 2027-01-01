@@ -1900,7 +1900,7 @@ function readProxyMintScope(input: unknown): string | null {
     if (!Array.isArray(prefixes) || prefixes.length === 0) return null;
     const names: string[] = [];
     for (const prefix of prefixes) {
-      if (typeof prefix !== 'string' || prefix.length === 0) return null;
+      if (typeof prefix !== 'string') return null;
       if (!names.includes(prefix)) names.push(prefix);
     }
     seenBuckets.add(bucket);

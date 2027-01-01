@@ -499,6 +499,54 @@ export type LaunchOwners = SnapshotStartOwners &
     workspace: { networkSecretGrants(): readonly NetworkSecretGrant[] | undefined };
   };
 
+type CommitWorkspaceValidation =
+  | { kind: 'discard' }
+  | { kind: 'valid'; workspace: WorkspaceSpecRecord | null };
+
+/**
+ * Revalidates the allocation, workspace and stop state inside a queued commit before binding
+ * or dispatching. `requirePreparedWorkspace` enforces that a v1 workspace still has an active
+ * preparation; otherwise the workspace only has to still match the snapshot's desired state.
+ */
+async function validateCommitWorkspace(
+  snapshot: EnsureSnapshot,
+  db: LaunchDatabase,
+  owners: LaunchOwners,
+  options: { requirePreparedWorkspace: boolean }
+): Promise<CommitWorkspaceValidation> {
+  const state = await owners.allocation.read();
+  if (!sameEnsureState(snapshot.state, state)) return { kind: 'discard' };
+  const workspace = readWorkspaceSpec(db);
+  if (owners.stop.inFlight()) {
+    clearAdmissionHandoff(owners);
+    throw new Error('The workspace is stopping');
+  }
+  if (owners.stop.factoryGrantDenied()) {
+    clearAdmissionHandoff(owners);
+    throw startRefusal('compute_not_entitled', 'Factory workflow authorization denied', false);
+  }
+  if (snapshot.requiresV1) {
+    const live = requireLiveWorkspace(workspace);
+    if (!sameAdmissionWorkspace(snapshot.workspaceIdentity, admissionWorkspaceIdentity(live)))
+      return { kind: 'discard' };
+    if (options.requirePreparedWorkspace) {
+      if (
+        live.desiredState !== 'preparing' ||
+        !owners.prepare.authorizes(live.allocationGeneration)
+      )
+        throw new Error('The workspace has no active preparation');
+    } else if (live.desiredState !== snapshot.desiredState) {
+      return { kind: 'discard' };
+    }
+  } else if (
+    (snapshot.workspace === null) !== (workspace === null) ||
+    (workspace !== null && workspace.desiredState !== snapshot.desiredState)
+  ) {
+    return { kind: 'discard' };
+  }
+  return { kind: 'valid', workspace };
+}
+
 /**
  * Admits compute and starts the allocation, from the pin `input` sets when the sandbox is
  * stopped. Takes a short queued snapshot, runs the bounded admission and meter work off the
@@ -727,36 +775,11 @@ export async function ensureCompute(
 
       await platform.enqueue(async () => {
         if (runtime.sequence !== attempt) return;
-        const state = await owners.allocation.read();
-        if (!sameEnsureState(snapshot.state, state)) return;
-        const workspace = readWorkspaceSpec(db);
-        if (owners.stop.inFlight()) {
-          clearAdmissionHandoff(owners);
-          throw new Error('The workspace is stopping');
-        }
-        if (owners.stop.factoryGrantDenied()) {
-          clearAdmissionHandoff(owners);
-          throw startRefusal(
-            'compute_not_entitled',
-            'Factory workflow authorization denied',
-            false
-          );
-        }
-        if (snapshot.requiresV1) {
-          const live = requireLiveWorkspace(workspace);
-          if (!sameAdmissionWorkspace(snapshot.workspaceIdentity, admissionWorkspaceIdentity(live)))
-            return;
-          if (
-            live.desiredState !== 'preparing' ||
-            !owners.prepare.authorizes(live.allocationGeneration)
-          )
-            throw new Error('The workspace has no active preparation');
-        } else if (
-          (snapshot.workspace === null) !== (workspace === null) ||
-          (snapshot.workspace !== null && workspace?.desiredState !== snapshot.desiredState)
-        ) {
-          return;
-        }
+        const validated = await validateCommitWorkspace(snapshot, db, owners, {
+          requirePreparedWorkspace: true,
+        });
+        if (validated.kind === 'discard') return;
+        const { workspace } = validated;
         const currentWorkspaceOwned = isSandboxV1Workspace(workspace);
         const currentFreshOnly = workspace?.spec.repositoryPolicy === 'isolated-read-only';
         const currentPin = pinFromInput(
@@ -835,25 +858,10 @@ export async function ensureCompute(
 
   await platform.enqueue(async () => {
     if (runtime.sequence !== attempt) return;
-    const state = await owners.allocation.read();
-    if (!sameEnsureState(snapshot.state, state)) return;
-    const workspace = readWorkspaceSpec(db);
-    if (owners.stop.inFlight()) {
-      clearAdmissionHandoff(owners);
-      throw new Error('The workspace is stopping');
-    }
-    if (owners.stop.factoryGrantDenied()) {
-      clearAdmissionHandoff(owners);
-      throw startRefusal('compute_not_entitled', 'Factory workflow authorization denied', false);
-    }
-    if (snapshot.requiresV1) {
-      const live = requireLiveWorkspace(workspace);
-      if (!sameAdmissionWorkspace(snapshot.workspaceIdentity, admissionWorkspaceIdentity(live)))
-        return;
-      if (live.desiredState !== snapshot.desiredState) return;
-    } else if (snapshot.workspace !== null && workspace?.desiredState !== snapshot.desiredState) {
-      return;
-    }
+    const validated = await validateCommitWorkspace(snapshot, db, owners, {
+      requirePreparedWorkspace: false,
+    });
+    if (validated.kind === 'discard') return;
     await platform.dispatch({ type: 'ensure', at: Date.now(), allocationId });
   });
 }

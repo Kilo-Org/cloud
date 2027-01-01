@@ -1822,6 +1822,78 @@ describe('ensureCompute queue split and admission handoff', () => {
     expect(secretGet).toHaveBeenCalledTimes(1);
     expect(stopRef).toHaveBeenCalledWith('provider-ref-1', allocationId);
   });
+
+  it('discards a running-allocation commit when a workspace appears after the snapshot', async () => {
+    const f = await sqliteFixture();
+    const runEnqueue = serialQueue();
+    let enqueueCalls = 0;
+    const enqueue = <T>(task: () => Promise<T>): Promise<T> => {
+      enqueueCalls += 1;
+      if (enqueueCalls !== 2) return runEnqueue(task);
+      return runEnqueue(async () => {
+        adoptWorkspaceSpec(f.db, {
+          workspaceId: WORKSPACE_ID,
+          contract: 'legacy_chat_workspace',
+          origin: null,
+          spec: workspaceSpec(),
+        });
+        return task();
+      });
+    };
+    const dispatch = vi.fn(async () => connectedState());
+    const bind = vi.fn(async () => {});
+    const owners = ensureOwners({
+      read: async () => connectedState(),
+      admit: vi.fn(async () => ({
+        ok: true as const,
+        freshAdmission: { policy: 'charged' as const, admitted: true as const },
+      })),
+      bind,
+    });
+    const platform = ensurePlatform(enqueue, dispatch);
+
+    await expect(
+      settleWithin(ensureCompute(platform, f.db as never, owners, {} as never), 1_000)
+    ).resolves.toBeUndefined();
+    expect(enqueueCalls).toBe(2);
+    expect(bind).not.toHaveBeenCalled();
+    expect(dispatch).not.toHaveBeenCalled();
+  });
+
+  it('discards a running-allocation commit when the workspace disappears after the snapshot', async () => {
+    const f = await sqliteFixture();
+    adoptWorkspaceSpec(f.db, {
+      workspaceId: WORKSPACE_ID,
+      contract: 'legacy_chat_workspace',
+      origin: null,
+      spec: workspaceSpec(),
+    });
+    const runEnqueue = serialQueue();
+    let enqueueCalls = 0;
+    const enqueue = <T>(task: () => Promise<T>): Promise<T> => {
+      enqueueCalls += 1;
+      if (enqueueCalls !== 2) return runEnqueue(task);
+      return runEnqueue(async () => {
+        f.sqlite.exec('DELETE FROM workspace_spec');
+        return task();
+      });
+    };
+    const dispatch = vi.fn(async () => connectedState());
+    const owners = ensureOwners({
+      read: async () => connectedState(),
+      admit: vi.fn(async () => ({
+        ok: true as const,
+        freshAdmission: { policy: 'charged' as const, admitted: true as const },
+      })),
+    });
+    const platform = ensurePlatform(enqueue, dispatch);
+
+    await expect(
+      settleWithin(ensureCompute(platform, f.db as never, owners, {} as never), 1_000)
+    ).resolves.toBeUndefined();
+    expect(enqueueCalls).toBe(2);
+    expect(dispatch).not.toHaveBeenCalled();
+  });
 });
 
 describe('passive billing projection and reset notices', () => {

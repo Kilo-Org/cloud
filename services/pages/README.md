@@ -24,7 +24,7 @@ source.json (this folder) → nteract release pages-<build_id> + sha256 of its a
   → dist/worker (Worker module + WASM), dist/public (browser assets)
 wrangler.jsonc → wrangler deploy
 
-../pages-prod/source.json (production) → the same archive, read by the same code
+../pages-prod/source.json (production) → its archive, read by the same code
   → ../pages-output: pnpm run build (compare output/wrangler.json, check output/worker.js)
   → ../pages-output/dist/worker.js
 ../pages-output/wrangler.jsonc → wrangler deploy (nteract-pages-outputs)

@@ -140,7 +140,7 @@ async function createSnapshotFixture(
   root: string,
   onRemote?: (args: string[]) => Promise<void> | void
 ): Promise<SnapshotFixture> {
-  const workspace = path.join(root, 'workspace');
+  const workspace = path.join(await fs.realpath(root), 'workspace');
   const objects = path.join(workspace, '.git', 'objects');
   await fs.mkdir(path.join(objects, 'info'), { recursive: true });
   await fs.mkdir(path.join(objects, 'pack'), { recursive: true });
@@ -332,6 +332,68 @@ it('drains in-flight snapshot copies before starting the full-fetch fallback', a
       expect(fixture.remoteCalls.some(args => args.includes('bundle'))).toBe(true);
     } finally {
       releaseGood();
+      copy.mockRestore();
+    }
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+it('stops scheduling snapshot copies in sibling directories once one directory fails', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'workspace-network-git-snapshot-stop-'));
+  try {
+    const fixture = await createSnapshotFixture(root);
+    const names = Array.from(
+      { length: 24 },
+      (_, index) => `${index.toString(16).padStart(2, '0')}${'a'.repeat(36)}`
+    );
+    await populateSnapshotDirectory(path.join(fixture.objects, 'aa'), names);
+    const badDirectory = path.join(fixture.objects, 'bb');
+    await fs.mkdir(badDirectory);
+    await fs.symlink(path.join(root, 'untrusted'), path.join(badDirectory, 'b'.repeat(38)));
+    const realCopyFile = fs.copyFile.bind(fs);
+    let active = 0;
+    let copyCount = 0;
+    let releaseGate!: () => void;
+    let signalGate!: () => void;
+    const gate = new Promise<void>(resolve => {
+      releaseGate = resolve;
+    });
+    const gateReached = new Promise<void>(resolve => {
+      signalGate = resolve;
+    });
+    const copy = spyOn(fs, 'copyFile').mockImplementation(async (source, destination, mode) => {
+      copyCount += 1;
+      active += 1;
+      if (active >= 4) signalGate();
+      try {
+        await gate;
+        await realCopyFile(source, destination, mode);
+      } finally {
+        active -= 1;
+      }
+    });
+    try {
+      let settled = false;
+      const fetch = fetchIsolatedWorkspace(fixture.input, undefined).then(result => {
+        settled = true;
+        return result;
+      });
+      const outcome = await Promise.race([
+        gateReached.then(() => 'gate' as const),
+        fetch.then(() => 'settled' as const),
+      ]);
+      if (outcome === 'gate') {
+        // Give the sibling directory time to reject its symlink and set the stop token.
+        await new Promise(resolve => setTimeout(resolve, 75));
+        expect(settled).toBe(false);
+      }
+      releaseGate();
+      expect(await fetch).toMatchObject({ exitCode: 0 });
+      expect(copyCount).toBeLessThanOrEqual(4);
+      expect(fixture.remoteCalls.some(args => args.includes('bundle'))).toBe(true);
+    } finally {
+      releaseGate();
       copy.mockRestore();
     }
   } finally {

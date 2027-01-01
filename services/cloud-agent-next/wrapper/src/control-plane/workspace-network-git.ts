@@ -83,26 +83,26 @@ async function placeSnapshotFile(
 async function runSnapshotPool<T>(
   items: readonly T[],
   limit: number,
-  worker: (item: T) => Promise<boolean>
+  worker: (item: T) => Promise<boolean>,
+  stop: { stopped: boolean } = { stopped: false }
 ): Promise<boolean> {
   let next = 0;
-  let stopped = false;
   let invalid = false;
   let processed = 0;
   const runnerCount = Math.min(limit, items.length);
   const runners = Array.from({ length: runnerCount }, async () => {
-    while (!stopped) {
+    while (!stop.stopped) {
       const index = next;
       next += 1;
       if (index >= items.length) return;
       try {
         if (!(await worker(items[index]))) {
           invalid = true;
-          stopped = true;
+          stop.stopped = true;
           return;
         }
       } catch (error) {
-        stopped = true;
+        stop.stopped = true;
         throw error;
       }
       processed += 1;
@@ -133,27 +133,34 @@ async function snapshotFiles(
   entries: string[],
   gid: number,
   reject: (entry: string) => boolean,
-  copy: (entry: string) => boolean
+  copy: (entry: string) => boolean,
+  stop: { stopped: boolean }
 ): Promise<boolean> {
-  return runSnapshotPool(entries, SNAPSHOT_FILE_WORKERS, async entry => {
-    if (reject(entry)) return false;
-    const fileFd = openPinnedFileAt(sourceFd, entry);
-    if (fileFd === null) return false;
-    try {
-      const stat = await fs.stat(pinnedDescriptorPath(fileFd));
-      if (!stat.isFile()) return false;
-      if (copy(entry)) await placeSnapshotFile(fileFd, destinationDirectory, entry, gid);
-      return true;
-    } finally {
-      closePinnedDescriptor(fileFd);
-    }
-  });
+  return runSnapshotPool(
+    entries,
+    SNAPSHOT_FILE_WORKERS,
+    async entry => {
+      if (reject(entry)) return false;
+      const fileFd = openPinnedFileAt(sourceFd, entry);
+      if (fileFd === null) return false;
+      try {
+        const stat = await fs.stat(pinnedDescriptorPath(fileFd));
+        if (!stat.isFile()) return false;
+        if (copy(entry)) await placeSnapshotFile(fileFd, destinationDirectory, entry, gid);
+        return true;
+      } finally {
+        closePinnedDescriptor(fileFd);
+      }
+    },
+    stop
+  );
 }
 
 async function snapshotPackDirectory(
   sourceFd: number,
   destinationDirectory: string,
-  gid: number
+  gid: number,
+  stop: { stopped: boolean }
 ): Promise<boolean> {
   await createSnapshotDirectory(destinationDirectory, gid);
   const entries = await readSnapshotDirectory(sourceFd);
@@ -164,7 +171,8 @@ async function snapshotPackDirectory(
     entries,
     gid,
     entry => entry.endsWith('.promisor'),
-    () => true
+    () => true,
+    stop
   );
 }
 
@@ -172,7 +180,8 @@ async function snapshotLooseDirectory(
   parentFd: number,
   name: string,
   destinationObjects: string,
-  gid: number
+  gid: number,
+  stop: { stopped: boolean }
 ): Promise<boolean> {
   const sourceFd = openPinnedDirectoryAt(parentFd, name);
   if (sourceFd === null) return false;
@@ -187,7 +196,8 @@ async function snapshotLooseDirectory(
       entries,
       gid,
       () => false,
-      entry => LOOSE_OBJECT.test(entry)
+      entry => LOOSE_OBJECT.test(entry),
+      stop
     );
   } finally {
     closePinnedDescriptor(sourceFd);
@@ -236,18 +246,24 @@ async function snapshotObjectStore(
     } finally {
       closePinnedDescriptor(infoFd);
     }
-    return await runSnapshotPool(directories, SNAPSHOT_DIRECTORY_WORKERS, async task => {
-      if (task.kind === 'pack') {
-        const packFd = openPinnedDirectoryAt(objectsFd, 'pack');
-        if (packFd === null) return false;
-        try {
-          return await snapshotPackDirectory(packFd, path.join(destination, 'pack'), gid);
-        } finally {
-          closePinnedDescriptor(packFd);
+    const stop = { stopped: false };
+    return await runSnapshotPool(
+      directories,
+      SNAPSHOT_DIRECTORY_WORKERS,
+      async task => {
+        if (task.kind === 'pack') {
+          const packFd = openPinnedDirectoryAt(objectsFd, 'pack');
+          if (packFd === null) return false;
+          try {
+            return await snapshotPackDirectory(packFd, path.join(destination, 'pack'), gid, stop);
+          } finally {
+            closePinnedDescriptor(packFd);
+          }
         }
-      }
-      return await snapshotLooseDirectory(objectsFd, task.name, destination, gid);
-    });
+        return await snapshotLooseDirectory(objectsFd, task.name, destination, gid, stop);
+      },
+      stop
+    );
   } finally {
     closePinnedDescriptor(objectsFd);
   }

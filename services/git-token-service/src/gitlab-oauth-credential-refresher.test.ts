@@ -1,5 +1,5 @@
 import { testSts } from './sts-test-fixture';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
 import type * as DbClientModule from '@kilocode/db/client';
 import { getWorkerDb } from '@kilocode/db/client';
 import {
@@ -1339,7 +1339,10 @@ describe('GitLabOAuthCredentialRefresher', () => {
   it('selects the live-lease precheck in one query while transactional reloads stay lease-free', () => {
     const db = getWorkerDb('postgres://query-builder');
     const input = refreshInput();
-    const precheck = buildGitLabOAuthRefreshPrecheckQuery(db, input).toSQL();
+    const precheckQuery = buildGitLabOAuthRefreshPrecheckQuery(db, input);
+    type PrecheckRow = NonNullable<Awaited<typeof precheckQuery>[number]>;
+    expectTypeOf<PrecheckRow['hasLiveLease']>().toEqualTypeOf<boolean>();
+    const precheck = precheckQuery.toSQL();
     expect(precheck.sql).toContain('from "oauth_refresh_exchange_leases"');
     expect(precheck.sql).toContain(
       '"oauth_refresh_exchange_leases"."platform_oauth_credential_id"'
@@ -1349,6 +1352,7 @@ describe('GitLabOAuthCredentialRefresher', () => {
     );
     expect(precheck.sql.match(/clock_timestamp\(\)/g)).toHaveLength(1);
     expect(precheck.sql).not.toContain('now()');
+    expect(precheck.sql.match(/select 1 from "oauth_refresh_exchange_leases"/g)).toHaveLength(1);
     expect(precheck.params).toContain(input.credential.id);
 
     const reload = buildGitLabOAuthRefreshRowQuery(db, input).toSQL();

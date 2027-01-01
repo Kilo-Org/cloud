@@ -1212,7 +1212,7 @@ it('reuses cached session metadata and invalidates it on lifecycle events', asyn
   let sessionReads = 0;
   const frame = (type: string, data: Record<string, unknown> = {}) =>
     new TextEncoder().encode(
-      `data: ${JSON.stringify({ id: `evt_${type}`, type, data, created: 10, location: { directory } })}\n\n`
+      `data: ${JSON.stringify({ id: 'evt_' + type, type, data, created: 10, location: { directory } })}\n\n`
     );
   const native = Bun.serve({
     hostname: '127.0.0.1',
@@ -1256,6 +1256,19 @@ it('reuses cached session metadata and invalidates it on lifecycle events', asyn
     throw new Error('Native event did not arrive');
   }
   const sourceCount = () => events.filter(event => event.type === 'conversation.source').length;
+  const retryCount = () =>
+    events.filter(
+      event =>
+        event.type === 'session.status' &&
+        (event.properties.status as { type?: string } | undefined)?.type === 'retry'
+    ).length;
+  const retryFrame = (sessionID: string) =>
+    frame('session.retry.scheduled', {
+      sessionID,
+      attempt: 1,
+      at: 20,
+      error: { message: 'retry' },
+    });
   try {
     await feed.open();
     const sessionID = 'ses_cached';
@@ -1264,28 +1277,34 @@ it('reuses cached session metadata and invalidates it on lifecycle events', asyn
     expect(sessionReads).toBe(1);
 
     controller?.enqueue(frame('session.step.ended', { sessionID }));
-    await waitFor(() => sourceCount() === 2);
+    controller?.enqueue(retryFrame(sessionID));
+    await waitFor(() => retryCount() === 1);
+    expect(sourceCount()).toBe(1);
     controller?.enqueue(frame('session.execution.updated', { sessionID }));
-    await waitFor(() => sourceCount() === 3);
+    controller?.enqueue(retryFrame(sessionID));
+    await waitFor(() => retryCount() === 2);
+    expect(sourceCount()).toBe(1);
     expect(sessionReads).toBe(1);
 
     controller?.enqueue(frame('session.execution.started', { sessionID }));
-    await waitFor(() => sourceCount() === 4);
+    await waitFor(() => sourceCount() === 2);
     expect(sessionReads).toBe(2);
 
     controller?.enqueue(frame('session.renamed', { sessionID }));
     await waitFor(() => events.some(event => event.type === 'session.updated'));
     expect(sessionReads).toBe(3);
+    expect(sourceCount()).toBe(3);
     expect(events.find(event => event.type === 'session.updated')?.properties.info).toMatchObject({
       title: 'title-3',
     });
 
     controller?.enqueue(frame('session.updated', { sessionID }));
-    await waitFor(() => sourceCount() === 6);
+    await waitFor(() => sourceCount() === 4);
     expect(sessionReads).toBe(4);
     controller?.enqueue(frame('session.created', { sessionID }));
     await waitFor(() => events.some(event => event.type === 'session.created'));
     expect(sessionReads).toBe(5);
+    expect(sourceCount()).toBe(5);
 
     let expectedSources = sourceCount();
     let expectedReads = sessionReads;
@@ -1300,29 +1319,16 @@ it('reuses cached session metadata and invalidates it on lifecycle events', asyn
     controller?.enqueue(frame('session.deleted', { sessionID }));
     await waitFor(() => events.some(event => event.type === 'session.deleted'));
     expect(sessionReads).toBe(8);
-    controller?.enqueue(
-      frame('session.retry.scheduled', {
-        sessionID,
-        attempt: 1,
-        at: 20,
-        error: { message: 'retry' },
-      })
-    );
-    await waitFor(() =>
-      events.some(
-        event =>
-          event.type === 'session.status' &&
-          (event.properties.status as { type?: string } | undefined)?.type === 'retry'
-      )
-    );
+    expect(sourceCount()).toBe(8);
+    controller?.enqueue(retryFrame(sessionID));
+    await waitFor(() => retryCount() === 3);
     expect(sessionReads).toBe(9);
-    expect(sourceCount()).toBe(11);
+    expect(sourceCount()).toBe(9);
   } finally {
     feed.close();
     await native.stop(true);
   }
 });
-
 it('fetches session metadata and messages concurrently while preserving event order', async () => {
   const directory = '/workspace';
   const sessionID = 'ses_concurrent';
@@ -1879,6 +1885,742 @@ it('bounds cached sessions with LRU eviction and a finite TTL', async () => {
     expect(sessionReads).toBe(259);
   } finally {
     Date.now = originalNow;
+    feed.close();
+    await native.stop(true);
+  }
+});
+
+it('coalesces a burst of deferred history reads per session and preserves order', async () => {
+  const directory = '/workspace';
+  const events: KiloFeedEvent[] = [];
+  const reads = new Map<string, number>();
+  let controller: ReadableStreamDefaultController<Uint8Array> | undefined;
+  const frame = (type: string, data: Record<string, unknown>) =>
+    new TextEncoder().encode(
+      `data: ${JSON.stringify({ id: `evt_${type}_${String(data.sessionID)}`, type, data, created: 10, location: { directory } })}\n\n`
+    );
+  const native = Bun.serve({
+    hostname: '127.0.0.1',
+    port: 0,
+    fetch(request) {
+      const url = new URL(request.url);
+      if (url.pathname === '/api/event')
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            start(stream) {
+              controller = stream;
+              stream.enqueue(
+                new TextEncoder().encode(
+                  `data: ${JSON.stringify({ id: 'evt_connected', type: 'server.connected', data: {}, created: 1 })}\n\n`
+                )
+              );
+            },
+          }),
+          { headers: { 'content-type': 'text/event-stream' } }
+        );
+      if (url.pathname.endsWith('/message')) {
+        const sessionID = url.pathname.split('/').at(-2) ?? '';
+        reads.set(sessionID, (reads.get(sessionID) ?? 0) + 1);
+        return Response.json({
+          data: [
+            {
+              id: `msg_${sessionID}`,
+              type: 'assistant',
+              time: { created: 2, completed: 3 },
+              content: [{ type: 'text', text: `answer-${sessionID}` }],
+            },
+          ],
+          cursor: { next: null },
+        });
+      }
+      return Response.json({
+        data: {
+          id: url.pathname.split('/').at(-1),
+          location: { directory },
+          time: { created: 0, updated: 10 },
+        },
+      });
+    },
+  });
+  const feed = createKilo2EventFeed({
+    source: { server: { url: native.url.origin }, directory, nativeRuntimeId: 'runtime_local' },
+    signal: AbortSignal.timeout(5000),
+    messageCoalesceMs: 10_000,
+    onEvent: event => events.push(event),
+    onFailure() {},
+  });
+  async function waitForTest(predicate: () => boolean, message: string) {
+    for (let attempt = 0; attempt < 400; attempt++) {
+      if (predicate()) return;
+      await Bun.sleep(5);
+    }
+    throw new Error(message);
+  }
+  try {
+    await feed.open();
+    const a = 'ses_a';
+    const b = 'ses_b';
+    for (const [sessionID, type] of [
+      [a, 'session.tool.started'],
+      [b, 'session.tool.started'],
+      [a, 'session.tool.ended'],
+      [b, 'session.tool.ended'],
+      [a, 'session.renamed'],
+      [b, 'session.renamed'],
+    ] as const)
+      controller?.enqueue(frame(type, { sessionID }));
+    await waitForTest(
+      () => events.filter(event => event.type === 'session.updated').length === 2,
+      'Burst session updates did not arrive'
+    );
+    expect(reads.get(a)).toBe(1);
+    expect(reads.get(b)).toBe(1);
+    expect(
+      events.filter(event => event.type === 'conversation.source').map(event => event.properties)
+    ).toEqual([
+      expect.objectContaining({ sessionID: a }),
+      expect.objectContaining({ sessionID: b }),
+    ]);
+    expect(
+      events
+        .filter(event => event.type === 'conversation.message.updated')
+        .map(event => [event.properties.sessionID, (event.properties.message as { id: string }).id])
+    ).toEqual([
+      [a, `msg_${a}`],
+      [b, `msg_${b}`],
+    ]);
+  } finally {
+    feed.close();
+    await native.stop(true);
+  }
+});
+
+it('marks the session dirty and runs a trailing fresh read with no later event', async () => {
+  const directory = '/workspace';
+  const sessionID = 'ses_inflight';
+  const events: KiloFeedEvent[] = [];
+  let controller: ReadableStreamDefaultController<Uint8Array> | undefined;
+  let text = 'first';
+  let reads = 0;
+  const firstStarted = Promise.withResolvers<void>();
+  const releaseFirst = Promise.withResolvers<void>();
+  const frame = (type: string, id = `evt_${type}`) =>
+    new TextEncoder().encode(
+      `data: ${JSON.stringify({ id, type, data: { sessionID }, created: 10, location: { directory } })}\n\n`
+    );
+  const native = Bun.serve({
+    hostname: '127.0.0.1',
+    port: 0,
+    async fetch(request) {
+      const url = new URL(request.url);
+      if (url.pathname === '/api/event')
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            start(stream) {
+              controller = stream;
+              stream.enqueue(
+                new TextEncoder().encode(
+                  `data: ${JSON.stringify({ id: 'evt_connected', type: 'server.connected', data: {}, created: 1 })}\n\n`
+                )
+              );
+            },
+          }),
+          { headers: { 'content-type': 'text/event-stream' } }
+        );
+      if (url.pathname.endsWith('/message')) {
+        reads += 1;
+        const snapshot = text;
+        if (reads === 1) {
+          firstStarted.resolve();
+          await releaseFirst.promise;
+        }
+        return Response.json({
+          data: [
+            {
+              id: 'msg_answer',
+              type: 'assistant',
+              time: { created: 2, completed: 3 },
+              content: [{ type: 'text', text: snapshot }],
+            },
+          ],
+          cursor: { next: null },
+        });
+      }
+      return Response.json({
+        data: { id: sessionID, location: { directory }, time: { created: 0, updated: 10 } },
+      });
+    },
+  });
+  const feed = createKilo2EventFeed({
+    source: { server: { url: native.url.origin }, directory, nativeRuntimeId: 'runtime_local' },
+    signal: AbortSignal.timeout(5000),
+    readTimeoutMs: 1000,
+    messageCoalesceMs: 1,
+    onEvent: event => events.push(event),
+    onFailure() {},
+  });
+  async function waitForTest(predicate: () => boolean, message: string) {
+    for (let attempt = 0; attempt < 400; attempt++) {
+      if (predicate()) return;
+      await Bun.sleep(5);
+    }
+    throw new Error(message);
+  }
+  try {
+    await feed.open();
+    controller?.enqueue(frame('session.tool.started', 'evt_first'));
+    await firstStarted.promise;
+    text = 'final';
+    controller?.enqueue(frame('session.tool.ended', 'evt_second'));
+    await waitForTest(
+      () =>
+        events.some(
+          event =>
+            event.type === 'conversation.event' &&
+            (event.properties.event as { id?: string }).id === 'evt_second'
+        ),
+      'Second event was not translated while the first read was in flight'
+    );
+    await Bun.sleep(0);
+    releaseFirst.resolve();
+    await waitForTest(
+      () =>
+        events.some(
+          event =>
+            event.type === 'conversation.message.updated' &&
+            (event.properties.message as { content?: { text?: string }[] }).content?.[0]?.text ===
+              'final'
+        ),
+      'Trailing fresh read did not emit the final update'
+    );
+    expect(reads).toBe(2);
+    const updates = events.filter(event => event.type === 'conversation.message.updated');
+    expect(updates).toHaveLength(1);
+    expect(updates[0].properties).toMatchObject({
+      sessionID,
+      message: { content: [{ type: 'text', text: 'final' }] },
+    });
+  } finally {
+    feed.close();
+    await native.stop(true);
+  }
+});
+
+it('cancels pending history work on session deletion and feed close', async () => {
+  const directory = '/workspace';
+  const events: KiloFeedEvent[] = [];
+  const aborted = new Set<string>();
+  const started = new Map<string, PromiseWithResolvers<void>>();
+  let controller: ReadableStreamDefaultController<Uint8Array> | undefined;
+  const frame = (type: string, sessionID: string) =>
+    new TextEncoder().encode(
+      `data: ${JSON.stringify({ id: `evt_${type}_${sessionID}`, type, data: { sessionID }, created: 10, location: { directory } })}\n\n`
+    );
+  const native = Bun.serve({
+    hostname: '127.0.0.1',
+    port: 0,
+    async fetch(request) {
+      const url = new URL(request.url);
+      if (url.pathname === '/api/event')
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            start(stream) {
+              controller = stream;
+              stream.enqueue(
+                new TextEncoder().encode(
+                  `data: ${JSON.stringify({ id: 'evt_connected', type: 'server.connected', data: {}, created: 1 })}\n\n`
+                )
+              );
+            },
+          }),
+          { headers: { 'content-type': 'text/event-stream' } }
+        );
+      if (url.pathname.endsWith('/message')) {
+        const sessionID = url.pathname.split('/').at(-2) ?? '';
+        started.get(sessionID)?.resolve();
+        await stallUntilAborted(request, aborted);
+        return new Response(null, { status: 503 });
+      }
+      return Response.json({
+        data: {
+          id: url.pathname.split('/').at(-1),
+          location: { directory },
+          time: { created: 0, updated: 10 },
+        },
+      });
+    },
+  });
+  const feed = createKilo2EventFeed({
+    source: { server: { url: native.url.origin }, directory, nativeRuntimeId: 'runtime_local' },
+    signal: AbortSignal.timeout(5000),
+    readTimeoutMs: 1000,
+    messageCoalesceMs: 1,
+    onEvent: event => events.push(event),
+    onFailure() {},
+  });
+  async function waitForTest(predicate: () => boolean, message: string) {
+    for (let attempt = 0; attempt < 400; attempt++) {
+      if (predicate()) return;
+      await Bun.sleep(5);
+    }
+    throw new Error(message);
+  }
+  try {
+    await feed.open();
+    const deletedSession = 'ses_deleted';
+    const closeSession = 'ses_closed';
+    started.set(deletedSession, Promise.withResolvers<void>());
+    started.set(closeSession, Promise.withResolvers<void>());
+    controller?.enqueue(frame('session.tool.started', deletedSession));
+    await started.get(deletedSession)?.promise;
+    controller?.enqueue(frame('session.deleted', deletedSession));
+    await waitForTest(
+      () => aborted.has(`/api/session/${deletedSession}/message`),
+      'Pending read was not aborted on session deletion'
+    );
+    await waitForTest(
+      () => events.some(event => event.type === 'session.deleted'),
+      'Session deletion was not forwarded'
+    );
+    expect(
+      events.some(
+        event =>
+          event.type === 'conversation.message.updated' &&
+          event.properties.sessionID === deletedSession
+      )
+    ).toBe(false);
+
+    controller?.enqueue(frame('session.tool.started', closeSession));
+    await started.get(closeSession)?.promise;
+    feed.close();
+    await waitForTest(
+      () => aborted.has(`/api/session/${closeSession}/message`),
+      'Pending read was not aborted on feed close'
+    );
+    expect(
+      events.some(
+        event =>
+          event.type === 'conversation.message.updated' &&
+          event.properties.sessionID === closeSession
+      )
+    ).toBe(false);
+  } finally {
+    feed.close();
+    await native.stop(true);
+  }
+});
+
+it('does not retain a failed deferred history read and recovers on the next event', async () => {
+  const directory = '/workspace';
+  const sessionID = 'ses_failure';
+  const events: KiloFeedEvent[] = [];
+  const logs: string[] = [];
+  let controller: ReadableStreamDefaultController<Uint8Array> | undefined;
+  let reads = 0;
+  const firstRead = Promise.withResolvers<void>();
+  const frame = (type: string) =>
+    new TextEncoder().encode(
+      `data: ${JSON.stringify({ id: `evt_${type}`, type, data: { sessionID }, created: 10, location: { directory } })}\n\n`
+    );
+  const native = Bun.serve({
+    hostname: '127.0.0.1',
+    port: 0,
+    fetch(request) {
+      const url = new URL(request.url);
+      if (url.pathname === '/api/event')
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            start(stream) {
+              controller = stream;
+              stream.enqueue(
+                new TextEncoder().encode(
+                  `data: ${JSON.stringify({ id: 'evt_connected', type: 'server.connected', data: {}, created: 1 })}\n\n`
+                )
+              );
+            },
+          }),
+          { headers: { 'content-type': 'text/event-stream' } }
+        );
+      if (url.pathname.endsWith('/message')) {
+        reads += 1;
+        if (reads === 1) {
+          firstRead.resolve();
+          return new Response('unavailable', { status: 500 });
+        }
+        return Response.json({
+          data: [
+            {
+              id: 'msg_answer',
+              type: 'assistant',
+              time: { created: 2, completed: 3 },
+              content: [{ type: 'text', text: 'recovered' }],
+            },
+          ],
+          cursor: { next: null },
+        });
+      }
+      return Response.json({
+        data: { id: sessionID, location: { directory }, time: { created: 0, updated: 10 } },
+      });
+    },
+  });
+  const feed = createKilo2EventFeed({
+    source: { server: { url: native.url.origin }, directory, nativeRuntimeId: 'runtime_local' },
+    signal: AbortSignal.timeout(5000),
+    messageCoalesceMs: 1,
+    log: line => logs.push(line),
+    onEvent: event => events.push(event),
+    onFailure() {},
+  });
+  async function waitForTest(predicate: () => boolean, message: string) {
+    for (let attempt = 0; attempt < 400; attempt++) {
+      if (predicate()) return;
+      await Bun.sleep(5);
+    }
+    throw new Error(message);
+  }
+  try {
+    await feed.open();
+    controller?.enqueue(frame('session.tool.started'));
+    await firstRead.promise;
+    await waitForTest(
+      () => logs.some(line => line.includes('phase=frame_failed')),
+      'Failed deferred read did not report'
+    );
+    controller?.enqueue(frame('session.tool.ended'));
+    await waitForTest(
+      () => events.some(event => event.type === 'conversation.message.updated'),
+      'Next event did not recover from the failed read'
+    );
+    expect(reads).toBe(2);
+    expect(
+      events.find(event => event.type === 'conversation.message.updated')?.properties
+    ).toMatchObject({ sessionID, message: { content: [{ type: 'text', text: 'recovered' }] } });
+  } finally {
+    feed.close();
+    await native.stop(true);
+  }
+});
+
+it('bounds cached history state by session count and TTL while refreshing metadata', async () => {
+  const directory = '/workspace';
+  const events: KiloFeedEvent[] = [];
+  const reads = new Map<string, number>();
+  let controller: ReadableStreamDefaultController<Uint8Array> | undefined;
+  let epoch = 1_000;
+  const frame = (type: string, sessionID: string) =>
+    new TextEncoder().encode(
+      `data: ${JSON.stringify({ id: `evt_${type}_${sessionID}`, type, data: { sessionID }, created: 10, location: { directory } })}\n\n`
+    );
+  const native = Bun.serve({
+    hostname: '127.0.0.1',
+    port: 0,
+    fetch(request) {
+      const url = new URL(request.url);
+      if (url.pathname === '/api/event')
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            start(stream) {
+              controller = stream;
+              stream.enqueue(
+                new TextEncoder().encode(
+                  `data: ${JSON.stringify({ id: 'evt_connected', type: 'server.connected', data: {}, created: 1 })}\n\n`
+                )
+              );
+            },
+          }),
+          { headers: { 'content-type': 'text/event-stream' } }
+        );
+      if (url.pathname.endsWith('/message')) {
+        const sessionID = url.pathname.split('/').at(-2) ?? '';
+        const count = (reads.get(sessionID) ?? 0) + 1;
+        reads.set(sessionID, count);
+        return Response.json({
+          data: [
+            {
+              id: `msg_${sessionID}`,
+              type: 'assistant',
+              time: { created: 2, completed: 2 + count },
+              content: [{ type: 'text', text: `${sessionID}-${count}` }],
+            },
+          ],
+          cursor: { next: null },
+        });
+      }
+      return Response.json({
+        data: {
+          id: url.pathname.split('/').at(-1),
+          location: { directory },
+          time: { created: 0, updated: 10 },
+        },
+      });
+    },
+  });
+  const feed = createKilo2EventFeed({
+    source: { server: { url: native.url.origin }, directory, nativeRuntimeId: 'runtime_local' },
+    signal: AbortSignal.timeout(5000),
+    messageCoalesceMs: 1,
+    messageCacheTtlMs: 10,
+    maxHistorySessions: 2,
+    now: () => epoch,
+    onEvent: event => events.push(event),
+    onFailure() {},
+  });
+  const lastMessageText = () => {
+    const update = events.filter(event => event.type === 'conversation.message.updated').at(-1);
+    return (update?.properties.message as { content?: { text?: string }[] } | undefined)
+      ?.content?.[0]?.text;
+  };
+  async function waitForTest(predicate: () => boolean, message: string) {
+    for (let attempt = 0; attempt < 400; attempt++) {
+      if (predicate()) return;
+      await Bun.sleep(5);
+    }
+    throw new Error(message);
+  }
+  try {
+    await feed.open();
+    controller?.enqueue(frame('session.tool.started', 'ses_1'));
+    await waitForTest(() => lastMessageText() === 'ses_1-1', 'First session did not project');
+    controller?.enqueue(frame('session.tool.started', 'ses_2'));
+    await waitForTest(() => lastMessageText() === 'ses_2-1', 'Second session did not project');
+    controller?.enqueue(frame('session.tool.started', 'ses_3'));
+    await waitForTest(() => lastMessageText() === 'ses_3-1', 'Third session did not project');
+    epoch += 11;
+    controller?.enqueue(frame('session.tool.ended', 'ses_1'));
+    await waitForTest(() => lastMessageText() === 'ses_1-2', 'Evicted session did not refresh');
+    controller?.enqueue(frame('session.tool.ended', 'ses_2'));
+    await waitForTest(() => lastMessageText() === 'ses_2-2', 'Expired session did not refresh');
+    expect(reads).toEqual(
+      new Map([
+        ['ses_1', 2],
+        ['ses_2', 2],
+        ['ses_3', 1],
+      ])
+    );
+  } finally {
+    feed.close();
+    await native.stop(true);
+  }
+});
+
+it('emits session source only when metadata changes and retries after a throwing callback', async () => {
+  const directory = '/workspace';
+  const events: KiloFeedEvent[] = [];
+  const logs: string[] = [];
+  let controller: ReadableStreamDefaultController<Uint8Array> | undefined;
+  let sessionReads = 0;
+  const titles = new Map<string, string>([['ses_source', 'initial']]);
+  let throwSource = false;
+  let sources = 0;
+  const frame = (type: string, data: Record<string, unknown> = {}) =>
+    new TextEncoder().encode(
+      `data: ${JSON.stringify({ id: `evt_${type}`, type, data, created: 10, location: { directory } })}\n\n`
+    );
+  const native = Bun.serve({
+    hostname: '127.0.0.1',
+    port: 0,
+    fetch(request) {
+      const url = new URL(request.url);
+      if (url.pathname === '/api/event')
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            start(stream) {
+              controller = stream;
+              stream.enqueue(frame('server.connected'));
+            },
+          }),
+          { headers: { 'content-type': 'text/event-stream' } }
+        );
+      if (url.pathname.endsWith('/message'))
+        return Response.json({ data: [], cursor: { next: null } });
+      sessionReads += 1;
+      const id = url.pathname.split('/').at(-1) ?? '';
+      return Response.json({
+        data: {
+          id,
+          title: titles.get(id) ?? `title-${id}`,
+          location: { directory },
+          time: { created: 0, updated: 10 },
+        },
+      });
+    },
+  });
+  const options = {
+    source: { server: { url: native.url.origin }, directory, nativeRuntimeId: 'runtime_local' },
+    signal: AbortSignal.timeout(5000),
+    log: (line: string) => logs.push(line),
+    onEvent(event: KiloFeedEvent) {
+      events.push(event);
+      if (event.type !== 'conversation.source') return;
+      sources += 1;
+      if (throwSource) throw new Error('source callback failed');
+    },
+    onFailure() {},
+  };
+  const feed = createKilo2EventFeed(options);
+  async function waitForTest(predicate: () => boolean, message: string) {
+    for (let attempt = 0; attempt < 400; attempt++) {
+      if (predicate()) return;
+      await Bun.sleep(5);
+    }
+    throw new Error(message);
+  }
+  const retryFrame = () =>
+    frame('session.retry.scheduled', {
+      sessionID: 'ses_source',
+      attempt: 1,
+      at: 20,
+      error: { message: 'retry' },
+    });
+  let secondFeed: ReturnType<typeof createKilo2EventFeed> | undefined;
+  try {
+    await feed.open();
+    const sessionID = 'ses_source';
+    controller?.enqueue(retryFrame());
+    await waitForTest(() => sources === 1, 'First source was not emitted');
+    expect(sessionReads).toBe(1);
+
+    titles.set(sessionID, 'changed');
+    throwSource = true;
+    controller?.enqueue(frame('session.renamed', { sessionID }));
+    await waitForTest(
+      () => logs.some(line => line.includes('phase=frame_failed')),
+      'Throwing source callback was not reported'
+    );
+    expect(sources).toBe(2);
+    expect(sessionReads).toBe(2);
+
+    throwSource = false;
+    controller?.enqueue(frame('session.renamed', { sessionID }));
+    await waitForTest(
+      () => sources === 3,
+      'Changed metadata was not re-emitted after callback throw'
+    );
+    expect(sessionReads).toBe(3);
+    expect(
+      events.filter(event => event.type === 'conversation.source').at(-1)?.properties
+    ).toMatchObject({ sessionID, source: { session: { title: 'changed' } } });
+
+    controller?.enqueue(frame('session.renamed', { sessionID }));
+    await waitForTest(
+      () => events.filter(event => event.type === 'session.updated').length === 2,
+      'Forced refresh did not update the session'
+    );
+    expect(sessionReads).toBe(4);
+    expect(sources).toBe(3);
+
+    titles.set(sessionID, 'changed-again');
+    controller?.enqueue(frame('session.renamed', { sessionID }));
+    await waitForTest(() => sources === 4, 'Changed metadata was not emitted');
+
+    feed.close();
+    secondFeed = createKilo2EventFeed(options);
+    await secondFeed.open();
+    controller?.enqueue(retryFrame());
+    await waitForTest(() => sources === 5, 'New feed did not emit its first source');
+    expect(
+      events.filter(event => event.type === 'conversation.source').at(-1)?.properties
+    ).toMatchObject({ sessionID, source: { session: { title: 'changed-again' } } });
+  } finally {
+    secondFeed?.close();
+    feed.close();
+    await native.stop(true);
+  }
+});
+
+it('re-emits source metadata after session cache eviction and TTL expiry', async () => {
+  const directory = '/workspace';
+  const events: KiloFeedEvent[] = [];
+  let controller: ReadableStreamDefaultController<Uint8Array> | undefined;
+  let sessionReads = 0;
+  let epoch = 1_000;
+  const frame = (sessionID: string) =>
+    new TextEncoder().encode(
+      `data: ${JSON.stringify({ id: `evt_retry_${sessionID}`, type: 'session.retry.scheduled', data: { sessionID, attempt: 1, at: 20, error: { message: 'retry' } }, created: 10, location: { directory } })}\n\n`
+    );
+  const native = Bun.serve({
+    hostname: '127.0.0.1',
+    port: 0,
+    fetch(request) {
+      const url = new URL(request.url);
+      if (url.pathname === '/api/event')
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            start(stream) {
+              controller = stream;
+              stream.enqueue(
+                new TextEncoder().encode(
+                  `data: ${JSON.stringify({ id: 'evt_connected', type: 'server.connected', data: {}, created: 1 })}\n\n`
+                )
+              );
+            },
+          }),
+          { headers: { 'content-type': 'text/event-stream' } }
+        );
+      sessionReads += 1;
+      const id = url.pathname.split('/').at(-1) ?? '';
+      return Response.json({
+        data: {
+          id,
+          title: `title-${id}`,
+          location: { directory },
+          time: { created: 0, updated: 10 },
+        },
+      });
+    },
+  });
+  const feed = createKilo2EventFeed({
+    source: { server: { url: native.url.origin }, directory, nativeRuntimeId: 'runtime_local' },
+    signal: AbortSignal.timeout(5000),
+    maxCachedSessions: 2,
+    now: () => epoch,
+    onEvent: event => events.push(event),
+    onFailure() {},
+  });
+  const sources = () => events.filter(event => event.type === 'conversation.source').length;
+  const retries = () =>
+    events.filter(
+      event =>
+        event.type === 'session.status' &&
+        (event.properties.status as { type?: string } | undefined)?.type === 'retry'
+    ).length;
+  async function waitForTest(predicate: () => boolean, message: string) {
+    for (let attempt = 0; attempt < 400; attempt++) {
+      if (predicate()) return;
+      await Bun.sleep(5);
+    }
+    throw new Error(message);
+  }
+  try {
+    await feed.open();
+    controller?.enqueue(frame('ses_a'));
+    controller?.enqueue(frame('ses_b'));
+    await waitForTest(() => retries() === 2, 'Initial sessions did not retry');
+    expect(sources()).toBe(2);
+    expect(sessionReads).toBe(2);
+
+    controller?.enqueue(frame('ses_a'));
+    await waitForTest(() => retries() === 3, 'Cached session did not retry');
+    expect(sources()).toBe(2);
+    expect(sessionReads).toBe(2);
+
+    controller?.enqueue(frame('ses_c'));
+    await waitForTest(() => retries() === 4, 'Third session did not retry');
+    expect(sources()).toBe(3);
+    expect(sessionReads).toBe(3);
+
+    controller?.enqueue(frame('ses_b'));
+    await waitForTest(() => retries() === 5, 'Evicted session did not retry');
+    expect(sources()).toBe(4);
+    expect(sessionReads).toBe(4);
+
+    epoch += 30_001;
+    controller?.enqueue(frame('ses_a'));
+    await waitForTest(() => retries() === 6, 'Expired session did not retry');
+    expect(sources()).toBe(5);
+    expect(sessionReads).toBe(5);
+  } finally {
     feed.close();
     await native.stop(true);
   }

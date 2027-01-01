@@ -1,7 +1,40 @@
-const deletingDirectories = new Set<string>();
-const operations = new Map<string, Set<Promise<unknown>>>();
-const rewriteDirectories = new Set<string>();
-const rewriteQueues = new Map<string, Promise<unknown>>();
+type DirectoryState = {
+  deleting: boolean;
+  operations: Set<Promise<unknown>>;
+  rewriteActive: boolean;
+  rewriteQueue: Promise<unknown> | undefined;
+  autoCommitQueue: Promise<void> | undefined;
+};
+
+const directoryStates = new Map<string, DirectoryState>();
+
+function getDirectoryState(directory: string): DirectoryState {
+  let state = directoryStates.get(directory);
+  if (state === undefined) {
+    state = {
+      deleting: false,
+      operations: new Set(),
+      rewriteActive: false,
+      rewriteQueue: undefined,
+      autoCommitQueue: undefined,
+    };
+    directoryStates.set(directory, state);
+  }
+  return state;
+}
+
+function pruneDirectoryState(directory: string, state: DirectoryState): void {
+  if (state.deleting) return;
+  if (
+    state.operations.size === 0 &&
+    !state.rewriteActive &&
+    state.rewriteQueue === undefined &&
+    state.autoCommitQueue === undefined &&
+    directoryStates.get(directory) === state
+  ) {
+    directoryStates.delete(directory);
+  }
+}
 
 export class WorktreeDeletingError extends Error {
   constructor() {
@@ -11,24 +44,24 @@ export class WorktreeDeletingError extends Error {
 }
 
 export function assertDirectoryActive(directory: string): void {
-  if (deletingDirectories.has(directory)) throw new WorktreeDeletingError();
+  if (directoryStates.get(directory)?.deleting === true) throw new WorktreeDeletingError();
 }
 
 export function runDirectoryOperation<T>(
   directory: string,
   operation: () => Promise<T>
 ): Promise<T> {
-  if (deletingDirectories.has(directory)) return Promise.reject(new WorktreeDeletingError());
+  const existing = directoryStates.get(directory);
+  if (existing?.deleting === true) return Promise.reject(new WorktreeDeletingError());
+  const state = existing ?? getDirectoryState(directory);
   const pending = Promise.resolve().then(() => {
-    if (deletingDirectories.has(directory)) throw new WorktreeDeletingError();
+    if (state.deleting) throw new WorktreeDeletingError();
     return operation();
   });
-  const active = operations.get(directory) ?? new Set<Promise<unknown>>();
-  active.add(pending);
-  operations.set(directory, active);
+  state.operations.add(pending);
   return pending.finally(() => {
-    active.delete(pending);
-    if (active.size === 0) operations.delete(directory);
+    state.operations.delete(pending);
+    pruneDirectoryState(directory, state);
   });
 }
 
@@ -38,7 +71,7 @@ export function runDirectoryOperation<T>(
  * a new turn can never rewrite and read the same checkout concurrently.
  */
 export function isDirectoryRewriteActive(directory: string): boolean {
-  return rewriteDirectories.has(directory);
+  return directoryStates.get(directory)?.rewriteActive === true;
 }
 
 /**
@@ -47,29 +80,64 @@ export function isDirectoryRewriteActive(directory: string): boolean {
  * other; a pending rewrite still blocks new prompts.
  */
 export function runDirectoryRewrite<T>(directory: string, operation: () => Promise<T>): Promise<T> {
-  rewriteDirectories.add(directory);
-  const previous = rewriteQueues.get(directory) ?? Promise.resolve();
+  const state = getDirectoryState(directory);
+  state.rewriteActive = true;
+  const previous = state.rewriteQueue ?? Promise.resolve();
   const current = previous
     .catch(() => undefined)
     .then(() => runDirectoryOperation(directory, operation));
   const tracked = current.finally(() => {
-    if (rewriteQueues.get(directory) === tracked) {
-      rewriteQueues.delete(directory);
-      rewriteDirectories.delete(directory);
+    if (state.rewriteQueue === tracked) {
+      state.rewriteQueue = undefined;
+      state.rewriteActive = false;
+      pruneDirectoryState(directory, state);
     }
   });
-  rewriteQueues.set(directory, tracked);
+  state.rewriteQueue = tracked;
   return tracked;
 }
 
+/**
+ * Serialize an auto-commit per directory inside the shared directory lifecycle.
+ * The directory is fenced while the commit runs, and a queued commit is rejected
+ * if deletion starts before its turn.
+ */
+export function runDirectoryAutoCommit<T>(
+  directory: string,
+  operation: (previous: Promise<void>) => Promise<T>
+): Promise<T> {
+  const existing = directoryStates.get(directory);
+  if (existing?.deleting === true) return Promise.reject(new WorktreeDeletingError());
+  const state = existing ?? getDirectoryState(directory);
+  const previousTurn = state.autoCommitQueue ?? Promise.resolve();
+  const previous = previousTurn.then(() => {
+    if (state.deleting) throw new WorktreeDeletingError();
+  });
+  const released = Promise.withResolvers<void>();
+  const active = released.promise;
+  state.operations.add(active);
+  const current = previousTurn
+    .then(() => active)
+    .finally(() => {
+      if (state.autoCommitQueue === current) state.autoCommitQueue = undefined;
+      pruneDirectoryState(directory, state);
+    });
+  state.autoCommitQueue = current;
+  return Promise.resolve()
+    .then(() => operation(previous))
+    .finally(() => {
+      state.operations.delete(active);
+      released.resolve();
+      pruneDirectoryState(directory, state);
+    });
+}
+
 export async function fenceDirectoryOperations(directory: string): Promise<void> {
-  deletingDirectories.add(directory);
-  await Promise.allSettled([...(operations.get(directory) ?? [])]);
+  const state = getDirectoryState(directory);
+  state.deleting = true;
+  await Promise.allSettled([...state.operations]);
 }
 
 export function resetDirectoryOperationState(): void {
-  deletingDirectories.clear();
-  operations.clear();
-  rewriteDirectories.clear();
-  rewriteQueues.clear();
+  directoryStates.clear();
 }

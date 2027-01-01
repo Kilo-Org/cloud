@@ -176,6 +176,7 @@ test('fail-fast kills running siblings and never starts the next phase', async (
 
 test('SIGTERM terminates detached child groups, stops queued work, and removes listeners', async () => {
   const spawned = [];
+  const children = [];
   const killCalls = [];
   let onFirstSpawn;
   const firstSpawned = new Promise(resolve => {
@@ -195,6 +196,7 @@ test('SIGTERM terminates detached child groups, stops queued work, and removes l
       child.stderr.end();
     });
     spawned.push(script);
+    children.push(child);
     onFirstSpawn();
     return child;
   };
@@ -204,11 +206,11 @@ test('SIGTERM terminates detached child groups, stops queued work, and removes l
     parallelism: 1,
     spawnProcess,
     signalSource: source,
+    write: () => {},
     kill: (pid, signal) => {
       killCalls.push([pid, signal]);
       if (signal === 'SIGTERM') {
-        const child = spawned[0];
-        setImmediate(() => child.emit('close', null, 'SIGTERM'));
+        setImmediate(() => children[0].emit('close', null, 'SIGTERM'));
       }
     },
   });
@@ -254,6 +256,7 @@ test('signal escalation sends SIGKILL after the grace period and awaits exit', a
     parallelism: 1,
     spawnProcess,
     signalSource: source,
+    write: () => {},
     graceMs: 20,
     kill: (pid, signal) => {
       killCalls.push([pid, signal]);

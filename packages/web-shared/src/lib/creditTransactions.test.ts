@@ -5,6 +5,7 @@ import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 
 import {
+  getAdminCreditTransactionsForOrganization,
   getCreditTransactionsSummaryByUserId,
   summarizeUserPayments,
 } from '@kilocode/web-shared/lib/creditTransactions';
@@ -377,6 +378,48 @@ describe('Credit Transactions', () => {
       expect(summary.total_purchased_musd).toBe(20000000);
       expect(summary.total_promotional_musd).toBe(0);
       expect(summary.credit_transaction_count).toBe(1);
+    });
+  });
+
+  describe('getAdminCreditTransactionsForOrganization', () => {
+    test('disallows editing expiry for open promotional grants with a past expiry date', async () => {
+      const user = await insertTestUser();
+      const organization = await createTestOrganization(
+        `Admin credit transactions ${crypto.randomUUID()}`,
+        user.id,
+        0
+      );
+      const nowMs = Date.now();
+      const [pastExpiryGrant, futureExpiryGrant] = await db
+        .insert(credit_transactions)
+        .values([
+          {
+            kilo_user_id: user.id,
+            organization_id: organization.id,
+            is_free: true,
+            amount_microdollars: 10_000_000,
+            credit_source: 'promotion',
+            description: 'Open promotional grant with past expiry',
+            expiry_date: new Date(nowMs - 60_000).toISOString(),
+          },
+          {
+            kilo_user_id: user.id,
+            organization_id: organization.id,
+            is_free: true,
+            amount_microdollars: 10_000_000,
+            credit_source: 'promotion',
+            description: 'Open promotional grant with future expiry',
+            expiry_date: new Date(nowMs + 60_000).toISOString(),
+          },
+        ])
+        .returning({ id: credit_transactions.id });
+
+      const { transactions } = await getAdminCreditTransactionsForOrganization(organization.id, {
+        limit: 10,
+      });
+
+      expect(transactions.find(tx => tx.id === pastExpiryGrant!.id)?.can_edit_expiry).toBe(false);
+      expect(transactions.find(tx => tx.id === futureExpiryGrant!.id)?.can_edit_expiry).toBe(true);
     });
   });
 });

@@ -5,6 +5,8 @@ export const utsKeysSchema = z.object({
   privateKey: z.instanceof(CryptoKey).refine(key => key.type === 'private' && !key.extractable),
   publicKey: z.instanceof(CryptoKey).refine(key => key.type === 'public'),
 });
+export const accountGrantSchema = z.object({ grantId: z.uuid(), subject: z.string().min(1) });
+export type AccountGrant = Readonly<z.infer<typeof accountGrantSchema>>;
 
 export function cachedChangeChannel<Key>(
   channels: Map<Key, BroadcastChannel>,

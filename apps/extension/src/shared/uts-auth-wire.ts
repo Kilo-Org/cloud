@@ -21,6 +21,7 @@ import {
   EXTENSION_UTS_SCOPE_LIST,
   isExtensionUtsScope,
 } from './uts-scopes';
+import type { AccountGrant } from './uts-session-store-shared';
 import type { UtsTarget } from './uts-target';
 import { acceptsCallback } from './uts-target';
 
@@ -63,10 +64,7 @@ export class UtsAuthError extends Error {
   }
 }
 
-export interface AccountIdentity {
-  subject: string;
-  grantId: string;
-}
+export type AccountIdentity = AccountGrant;
 export type DeviceKeys = CryptoKeyPair;
 
 /** One minted access token and the instant it expires. */

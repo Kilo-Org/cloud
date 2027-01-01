@@ -14,6 +14,7 @@ import type { ExtensionUtsScope } from './uts-scopes';
 import { EXTENSION_UTS_SCOPES } from './uts-scopes';
 import { readSession, sessionChanges, utsSessionStore, writeSession } from './uts-session-store';
 import type { StoredUtsSession } from './uts-session-store';
+import type { AccountGrant } from './uts-session-store-shared';
 
 /*
  * The product scopes an admitted grant must reach, including every scope the sidepanel reads on
@@ -37,10 +38,7 @@ export type UtsSessionStatus =
   | { grantId: string | null; kind: 'revocationPending' };
 
 /** The confirmed account a credential belongs to; a caller from another grant is stale. */
-export interface UtsAccount {
-  readonly grantId: string;
-  readonly subject: string;
-}
+export type UtsAccount = AccountGrant;
 
 /*
  * One access token per scope, cached until shortly before its expiry. Tokens are bearer

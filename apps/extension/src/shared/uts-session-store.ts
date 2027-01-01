@@ -3,6 +3,7 @@ import { FirstPartyRefreshTokenSchema } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import { createIdbConnectionPool } from './uts-idb-pool';
 import {
+  accountGrantSchema,
   cachedChangeChannel,
   readStoreRecord,
   utsKeysSchema,
@@ -22,7 +23,7 @@ const objectStore = 'session';
 const recordKey = 'account';
 const schemas = z.discriminatedUnion('kind', [
   z.object({
-    account: z.object({ grantId: z.uuid(), subject: z.string().min(1) }),
+    account: accountGrantSchema,
     keys: z.unknown(),
     kind: z.literal('active'),
     refreshToken: FirstPartyRefreshTokenSchema,

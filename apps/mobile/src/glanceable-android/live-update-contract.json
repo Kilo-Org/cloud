@@ -1,0 +1,28 @@
+{
+  "stringFields": {
+    "title": true,
+    "text": true,
+    "subText": true,
+    "compactText": true,
+    "openLabel": true,
+    "openUrl": true,
+    "approveLabel": true,
+    "approveSessionId": true,
+    "approvePermissionId": true,
+    "newAgentLabel": true,
+    "newAgentUrl": true
+  },
+  "booleanFields": {
+    "textIsError": true,
+    "needsInput": true
+  },
+  "nullableFields": {
+    "needsInput": true,
+    "subText": true,
+    "compactText": true,
+    "approveLabel": true,
+    "approveSessionId": true,
+    "approvePermissionId": true,
+    "newAgentLabel": true
+  }
+}

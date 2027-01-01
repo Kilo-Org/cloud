@@ -20,7 +20,10 @@
 #   publish job downloads that output, so a rerun of publish alone can reuse
 #   the prepare artifact from the earlier attempt within its retention.
 # - A stale or wrong pointer can only make a host miss, never use wrong
-#   packages: the consumer compares the pointer key with the checkout key.
+# packages: the consumer compares the pointer key with the checkout key.
+# - The compiled ttsc compiler plugin seed rides the same pointer: its blob and
+#   generation-keyed sidecar manifest are written create-only to both buckets
+#   before v1/current.json moves, so a pointer never names missing companions.
 name: publish-ci-pnpm-seed
 on:
   push:
@@ -37,8 +40,15 @@ on:
       - pnpm-workspace.yaml
       - patches/**
       - scripts/affected-workspaces.mjs
+      - scripts/build-key-inputs.mjs
+      - scripts/changed-dependencies.mjs
+      - scripts/ci/kwf-task.mjs
       - scripts/ci/pnpm-seed-key.mjs
       - scripts/ci/publish-pnpm-seed.mjs
+      - scripts/ci/ttsc-seed.mjs
+      - scripts/ttsc-plugin-key.mjs
+      - .github/actions/ttsc-plugin-cache/**
+      - packages/harness-sdk/package.json
       - .github/workflows/publish-ci-pnpm-seed.yml
   schedule:
     - cron: '17 3 * * *'
@@ -122,6 +132,40 @@ jobs:
             --repo-root "$GITHUB_WORKSPACE" \
             --scratch "$RUNNER_TEMP/seed-validation"
 
+      - name: Install harness SDK dependencies from the fetched store
+        run: |
+          set -euo pipefail
+          pnpm_config_store_dir="$RUNNER_TEMP/seed-store" \
+          pnpm_config_side_effects_cache=false \
+          pnpm install --frozen-lockfile --offline --ignore-scripts --ignore-pnpmfile \
+            --filter '@kilocode/harness-sdk...' \
+            --filter kilocode-monorepo
+
+      - name: Verify compiler plugin toolchain
+        run: |
+          set -euo pipefail
+          node scripts/ci/ttsc-seed.mjs check-toolchain --repo-root "$GITHUB_WORKSPACE"
+
+      - name: Build compiled ttsc compiler plugins
+        env:
+          pnpm_config_verify_deps_before_run: 'false'
+        run: |
+          set -euo pipefail
+          pnpm --filter @kilocode/harness-sdk run build
+
+      - name: Pack ttsc compiler plugin seed and manifest
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/seed"
+          node scripts/ci/ttsc-seed.mjs prepare \
+            --repo-root "$GITHUB_WORKSPACE" \
+            --source-sha "$GITHUB_SHA" \
+            --generation "$GITHUB_RUN_ID" \
+            --pnpm-manifest "$out/manifest.json" \
+            --archive-out "$out/ttsc-archive.tar.zst" \
+            --manifest-out "$out/ttsc-manifest.json"
+          (cd "$out" && sha256sum archive.tar.zst manifest.json ttsc-archive.tar.zst ttsc-manifest.json > SHA256SUMS)
+
       - name: Name seed artifact
         id: artifact_name
         run: echo "name=pnpm-seed-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_OUTPUT"
@@ -191,6 +235,8 @@ jobs:
           node scripts/ci/publish-pnpm-seed.mjs publish \
             --manifest "$RUNNER_TEMP/seed/manifest.json" \
             --archive "$RUNNER_TEMP/seed/archive.tar.zst" \
+            --ttsc-manifest "$RUNNER_TEMP/seed/ttsc-manifest.json" \
+            --ttsc-archive "$RUNNER_TEMP/seed/ttsc-archive.tar.zst" \
             --order "$GITHUB_RUN_ID" \
             --bucket kwf-ci-seed-merge-kilocode \
             --bucket kwf-ci-seed-pr-kilocode

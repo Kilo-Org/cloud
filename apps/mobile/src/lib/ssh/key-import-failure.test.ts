@@ -36,9 +36,10 @@ describe('failureMessageKey', () => {
   });
 
   it('keeps the translation key type private to this helper module', () => {
+    /* eslint-disable @typescript-eslint/consistent-type-imports -- probe whether the type is exported */
     // @ts-expect-error ImportMessageKey is an implementation detail; callers use ImportFailure.
-    // eslint-disable-next-line @typescript-eslint/consistent-type-imports -- probe whether the type is exported
     type InternalKey = import('./key-import-failure').ImportMessageKey;
+    /* eslint-enable @typescript-eslint/consistent-type-imports */
     const internalKey: InternalKey | null = null;
     void internalKey;
 

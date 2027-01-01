@@ -1,12 +1,12 @@
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
-import { describe, expect, it, onTestFinished } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { Env } from '../../types.js';
 import { initialAllocationState, type AllocationState } from './allocation.js';
 import migrations from './drizzle/migrations.js';
 import { createStatusSockets } from './status-sockets.js';
-import { WorkspaceSpecUnreadableError } from './workspace-spec.js';
+import { WORKSPACE_SPEC_CACHE_TTL_MS, WorkspaceSpecUnreadableError } from './workspace-spec.js';
 import { writeWorkspaceSnapshot } from './workspace-snapshot.js';
 
 function workspaceIdFor(index: number): `worktree_${string}` {
@@ -152,7 +152,18 @@ describe('status socket workspace policy reads', () => {
     status.broadcast(initialAllocationState());
 
     expect(workspaceSpecReadCount(statements)).toBe(1);
-    expect(sent).toHaveLength(3);
+    const workspaceSpecReads = statements.filter(sql => /from\s+"?workspace_spec"?\b/i.test(sql));
+    expect(workspaceSpecReads[0]).toMatch(/json_extract/i);
+    expect(workspaceSpecReads[0]).not.toMatch(/select\s+\*/i);
+    statements.length = 0;
+    status.broadcast(initialAllocationState());
+    expect(workspaceSpecReadCount(statements)).toBe(0);
+    expect(sent).toHaveLength(6);
+    for (const index of [1, 2, 3]) {
+      expect((sent[3 + index - 1] as StatusFrame).data.workspaceSnapshot).toEqual({
+        capturedAt: 1_000 + index,
+      });
+    }
     for (const index of [1, 2, 3]) {
       expect((sent[index - 1] as StatusFrame).data.workspaceSnapshot).toEqual({
         capturedAt: 1_000 + index,
@@ -206,5 +217,37 @@ describe('status socket workspace policy reads', () => {
     statements.length = 0;
     expect(() => status.broadcast(initialAllocationState())).toThrow(WorkspaceSpecUnreadableError);
     expect(workspaceSpecReadCount(statements)).toBe(1);
+    expect(() => status.broadcast(initialAllocationState())).toThrow(WorkspaceSpecUnreadableError);
+    expect(workspaceSpecReadCount(statements)).toBe(2);
+  });
+
+  it('refreshes the cached workspace policy after the TTL expires', async () => {
+    const { db, statements } = await createFixture();
+    writeWorkspaceSnapshot(db, descriptor(1));
+    const sent: unknown[] = [];
+    const sockets = [
+      statusSocket(
+        { kind: 'sandbox-status', sessionId: 'session-1', identity: viewerIdentity(1) },
+        sent
+      ),
+    ];
+    const status = createStatusSockets(statusContext(sockets), db, statusReads());
+    const now = 1_000_000;
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(now);
+    try {
+      statements.length = 0;
+      status.broadcast(initialAllocationState());
+      expect(workspaceSpecReadCount(statements)).toBe(1);
+
+      nowSpy.mockReturnValue(now + WORKSPACE_SPEC_CACHE_TTL_MS - 1);
+      status.broadcast(initialAllocationState());
+      expect(workspaceSpecReadCount(statements)).toBe(1);
+
+      nowSpy.mockReturnValue(now + WORKSPACE_SPEC_CACHE_TTL_MS);
+      status.broadcast(initialAllocationState());
+      expect(workspaceSpecReadCount(statements)).toBe(2);
+    } finally {
+      nowSpy.mockRestore();
+    }
   });
 });

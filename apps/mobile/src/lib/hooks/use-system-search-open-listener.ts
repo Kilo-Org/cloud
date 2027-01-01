@@ -17,8 +17,10 @@ import {
  * an unreleased handle leaves that listener alive past the tree that uses it.
  *
  * The mount also re-reads the slot once: on Android the cold-launch capture can
- * run before `currentActivity` exists, where `takeLaunchIdentifier()` returns
- * null without consuming the launch Intent, and nothing else consumes it again.
+ * run before `currentActivity` exists, where native `consumePendingRoute()`
+ * reads the launch Intent through `readLaunchTap()`, reports it unavailable,
+ * and returns null without consuming the launch Intent, and nothing else
+ * consumes it again.
  */
 export function useSystemSearchOpenListener(): void {
   useEffect(() => {

@@ -225,29 +225,40 @@ export const RuntimeSkillsSchema = z
 export function projectStoredRuntimeSkills(value: unknown): unknown {
   if (!Array.isArray(value)) return value;
   const skills: unknown[] = value;
-  return skills.map(skill => {
+  let changed = false;
+  const projected = skills.map(skill => {
     if (typeof skill !== 'object' || skill === null || !('files' in skill)) return skill;
     const files = skill.files;
     if (typeof files !== 'object' || files === null || Array.isArray(files)) return skill;
-    const companions = Object.fromEntries(
-      Object.entries(files as Record<string, unknown>).filter(
-        (entry): entry is [string, string] => typeof entry[1] === 'string'
-      )
-    );
-    return { ...skill, files: acceptedRuntimeSkillFiles(companions).accepted };
+    const companions: Array<[string, string]> = [];
+    let filesChanged = false;
+    for (const [path, content] of Object.entries(files as Record<string, unknown>)) {
+      if (typeof content === 'string') {
+        companions.push([path, content]);
+      } else {
+        filesChanged = true;
+      }
+    }
+    const accepted = acceptedRuntimeSkillFiles(Object.fromEntries(companions));
+    if (accepted.rejected.length > 0) filesChanged = true;
+    if (!filesChanged) return skill;
+    changed = true;
+    return { ...skill, files: accepted.accepted };
   });
+  return changed ? projected : skills;
 }
 
 /** Drop stored runtime agents whose slug the CLI owns, whatever the stored shape. */
 export function projectStoredRuntimeAgents(value: unknown): unknown {
   if (!Array.isArray(value)) return value;
   const agents: unknown[] = value;
-  return agents.filter(agent => {
+  const projected = agents.filter(agent => {
     if (typeof agent !== 'object' || agent === null) return true;
     if (!('slug' in agent)) return true;
     const slug = agent.slug;
     return typeof slug !== 'string' || !isReservedRuntimeAgentSlug(slug);
   });
+  return projected.length === agents.length ? agents : projected;
 }
 
 /**
@@ -259,20 +270,40 @@ export function projectStoredRuntimeAgents(value: unknown): unknown {
  */
 export function projectStoredRouteSpec(spec: unknown): unknown {
   if (typeof spec !== 'object' || spec === null) return spec;
+  if (!('runtimeSkills' in spec) && !('runtimeAgents' in spec)) return spec;
   let projected = spec;
   if ('runtimeSkills' in projected) {
-    projected = {
-      ...projected,
-      runtimeSkills: projectStoredRuntimeSkills(projected.runtimeSkills),
-    };
+    const runtimeSkills = projectStoredRuntimeSkills(projected.runtimeSkills);
+    if (runtimeSkills !== projected.runtimeSkills) {
+      projected = { ...projected, runtimeSkills };
+    }
   }
   if ('runtimeAgents' in projected) {
-    projected = {
-      ...projected,
-      runtimeAgents: projectStoredRuntimeAgents(projected.runtimeAgents),
-    };
+    const runtimeAgents = projectStoredRuntimeAgents(projected.runtimeAgents);
+    if (runtimeAgents !== projected.runtimeAgents) {
+      projected = { ...projected, runtimeAgents };
+    }
   }
   return projected;
+}
+
+function parseStoredFirst<T extends z.ZodType>(
+  schema: T,
+  project: (value: unknown) => unknown
+): z.ZodType<z.output<T>> {
+  return z
+    .unknown()
+    .optional()
+    .transform((value, ctx) => {
+      const strict = schema.safeParse(value);
+      if (strict.success) return strict.data;
+      const projected = schema.safeParse(project(value));
+      if (projected.success) return projected.data;
+      for (const issue of projected.error.issues) {
+        ctx.addIssue({ code: 'custom', message: issue.message, path: issue.path });
+      }
+      return z.NEVER;
+    });
 }
 
 /**
@@ -281,10 +312,10 @@ export function projectStoredRouteSpec(spec: unknown): unknown {
  * or registration parses with the rest of its configuration. Anything a caller
  * supplies is validated with `RuntimeSkillsSchema` instead.
  */
-export const PersistedRuntimeSkillsSchema = z.preprocess(
-  projectStoredRuntimeSkills,
-  RuntimeSkillsSchema.optional()
-);
+export const PersistedRuntimeSkillsSchema = parseStoredFirst(
+  RuntimeSkillsSchema,
+  projectStoredRuntimeSkills
+).optional();
 
 export type RuntimeSkillInput = z.infer<typeof RuntimeSkillSchema>;
 
@@ -586,10 +617,10 @@ export const StoredRuntimeAgentsSchema = z
  * slug rule keeps loading: entries whose slug the CLI owns are dropped, so a
  * stored session or registration parses with the rest of its configuration.
  */
-export const PersistedRuntimeAgentsSchema = z.preprocess(
-  projectStoredRuntimeAgents,
-  StoredRuntimeAgentsSchema
-);
+export const PersistedRuntimeAgentsSchema = parseStoredFirst(
+  StoredRuntimeAgentsSchema,
+  projectStoredRuntimeAgents
+).optional();
 
 export type RuntimeAgentInput = z.infer<typeof RuntimeAgentSchema>;
 

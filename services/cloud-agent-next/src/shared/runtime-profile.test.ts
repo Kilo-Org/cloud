@@ -17,10 +17,14 @@ import {
   PERMISSION_RESPONSES,
   permissionResponseSchema,
   PersistedRuntimeAgentsSchema,
+  PersistedRuntimeSkillsSchema,
   projectStoredRouteSpec,
   projectStoredRuntimeAgents,
+  projectStoredRuntimeSkills,
   RESERVED_RUNTIME_AGENT_SLUGS,
   RuntimeAgentSchema,
+  RuntimeAgentsSchema,
+  RuntimeSkillsSchema,
 } from './runtime-profile.js';
 
 function agent(slug: string) {
@@ -120,6 +124,126 @@ describe('PersistedRuntimeAgentsSchema', () => {
 
     expect(projectStoredRuntimeAgents(notAList)).toBe(notAList);
     expect(PersistedRuntimeAgentsSchema.safeParse(notAList).success).toBe(false);
+  });
+
+  it('preserves the array and its entries when nothing is dropped', () => {
+    const reviewer = agent('reviewer');
+    const agents = [reviewer];
+
+    expect(projectStoredRuntimeAgents(agents)).toBe(agents);
+    expect(PersistedRuntimeAgentsSchema.parse(agents)).toEqual([reviewer]);
+  });
+
+  it('keeps wire agent validation strict for the same reserved slug', () => {
+    expect(RuntimeAgentsSchema.safeParse([agent('explore')]).success).toBe(false);
+  });
+});
+
+describe('PersistedRuntimeSkillsSchema', () => {
+  it('keeps valid companion files and leaves wire validation strict', () => {
+    const skills = [
+      { name: 'review', rawMarkdown: '# Review', files: { 'scripts/run.sh': 'echo ok' } },
+    ];
+
+    expect(PersistedRuntimeSkillsSchema.parse(skills)).toEqual(skills);
+    expect(RuntimeSkillsSchema.parse(skills)).toEqual(skills);
+  });
+
+  it('drops rejected, duplicate, and non-string companion entries and keeps the rest', () => {
+    const parsed = PersistedRuntimeSkillsSchema.parse([
+      {
+        name: 'review',
+        rawMarkdown: '# Review',
+        files: {
+          'scripts/run.sh': 'echo ok',
+          './bad.md': 'drop',
+          'scripts/RUN.sh': 'duplicate',
+          'notes.txt': 7,
+        },
+      },
+    ]);
+
+    expect(parsed).toEqual([
+      { name: 'review', rawMarkdown: '# Review', files: { 'scripts/run.sh': 'echo ok' } },
+    ]);
+  });
+
+  it('reads each valid companion property once during schema validation', () => {
+    let reads = 0;
+    const files: Record<string, string> = {};
+    Object.defineProperty(files, 'scripts/run.sh', {
+      enumerable: true,
+      configurable: true,
+      get() {
+        reads += 1;
+        return 'echo ok';
+      },
+    });
+    const parsed = PersistedRuntimeSkillsSchema.parse([
+      { name: 'review', rawMarkdown: '# Review', files },
+    ]);
+
+    expect(parsed).toEqual([
+      { name: 'review', rawMarkdown: '# Review', files: { 'scripts/run.sh': 'echo ok' } },
+    ]);
+    expect(reads).toBe(1);
+  });
+
+  it('keeps wire skill validation strict for the same stored companion paths', () => {
+    expect(
+      RuntimeSkillsSchema.safeParse([
+        {
+          name: 'review',
+          rawMarkdown: '# Review',
+          files: { 'legacy/./notes.md': 'legacy', 'scripts/run.sh': 'echo ok' },
+        },
+      ]).success
+    ).toBe(false);
+  });
+});
+
+describe('projectStoredRuntimeSkills', () => {
+  it('preserves the array, skill, and companion map references when nothing changes', () => {
+    const files = { 'scripts/run.sh': 'echo ok' };
+    const skill = { name: 'review', rawMarkdown: '# Review', files };
+    const skills = [skill];
+
+    const projected = projectStoredRuntimeSkills(skills) as typeof skills;
+
+    expect(projected).toBe(skills);
+    expect(projected[0]).toBe(skill);
+    expect(projected[0].files).toBe(files);
+  });
+
+  it('preserves untouched skill references when another skill drops a companion entry', () => {
+    const validSkill = { name: 'review', rawMarkdown: '# Review', files: { 'a.txt': 'ok' } };
+    const legacySkill = {
+      name: 'legacy',
+      rawMarkdown: '# Legacy',
+      files: { './bad.md': 'drop', 'b.txt': 'ok' },
+    };
+    const skills = [validSkill, legacySkill];
+
+    const projected = projectStoredRuntimeSkills(skills) as typeof skills;
+
+    expect(projected).not.toBe(skills);
+    expect(projected[0]).toBe(validSkill);
+    expect(projected[1]).not.toBe(legacySkill);
+    expect(projected[1].files).toEqual({ 'b.txt': 'ok' });
+  });
+
+  it('keeps an own __proto__ companion entry when another entry is dropped', () => {
+    const files = Object.fromEntries([
+      ['__proto__', 'kept'],
+      ['./bad.md', 'drop'],
+    ]);
+    const skills = [{ name: 'legacy', rawMarkdown: '# Legacy', files }];
+
+    const projected = projectStoredRuntimeSkills(skills) as typeof skills;
+    const projectedFiles = projected[0].files;
+
+    expect(Object.keys(projectedFiles)).toEqual(['__proto__']);
+    expect(Object.getOwnPropertyDescriptor(projectedFiles, '__proto__')?.value).toBe('kept');
   });
 });
 
@@ -224,6 +348,53 @@ describe('RuntimeAgentSchema permission and options bounds', () => {
 });
 
 describe('projectStoredRouteSpec', () => {
+  it('returns a valid stored spec and its runtime fields unchanged', () => {
+    const skill = { name: 'review', rawMarkdown: '# Review', files: { 'scripts/run.sh': 'ok' } };
+    const reviewer = agent('reviewer');
+    const runtimeSkills = [skill];
+    const runtimeAgents = [reviewer];
+    const spec = {
+      model: 'kilo/anthropic/claude-sonnet-4.5',
+      runtimeSkills,
+      runtimeAgents,
+    };
+
+    const projected = projectStoredRouteSpec(spec);
+
+    expect(projected).toBe(spec);
+  });
+
+  it('preserves untouched nested runtime references when only one field changes', () => {
+    const skill = { name: 'review', rawMarkdown: '# Review', files: { './bad.md': 'drop' } };
+    const runtimeAgents = [agent('reviewer')];
+    const skillsSpec = {
+      runtimeSkills: [skill],
+      runtimeAgents,
+    };
+
+    const projectedSkills = projectStoredRouteSpec(skillsSpec) as typeof skillsSpec;
+
+    expect(projectedSkills).not.toBe(skillsSpec);
+    expect(projectedSkills.runtimeAgents).toBe(runtimeAgents);
+    expect(projectedSkills.runtimeSkills).toEqual([
+      { name: 'review', rawMarkdown: '# Review', files: {} },
+    ]);
+
+    const validRuntimeSkills = [
+      { name: 'review', rawMarkdown: '# Review', files: { 'a.txt': 'ok' } },
+    ];
+    const agentsSpec = {
+      runtimeSkills: validRuntimeSkills,
+      runtimeAgents: [agent('reviewer'), agent('explore')],
+    };
+
+    const projectedAgents = projectStoredRouteSpec(agentsSpec) as typeof agentsSpec;
+
+    expect(projectedAgents).not.toBe(agentsSpec);
+    expect(projectedAgents.runtimeSkills).toBe(validRuntimeSkills);
+    expect(projectedAgents.runtimeAgents).toEqual([agent('reviewer')]);
+  });
+
   it('projects both the skill files and the runtime agents of a stored spec', () => {
     const spec = {
       model: 'kilo/anthropic/claude-sonnet-4.5',

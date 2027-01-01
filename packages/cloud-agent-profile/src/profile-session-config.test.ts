@@ -8,26 +8,9 @@ import {
   ProfileNotFoundError,
 } from './profile-session-config';
 
-const getBindingForRepo = vi.hoisted(() => vi.fn());
-const getDefaultProfileId = vi.hoisted(() => vi.fn());
-const getEffectiveDefaultProfileId = vi.hoisted(() => vi.fn());
-const getVarsForSession = vi.hoisted(() => vi.fn());
-const getCommandsForSession = vi.hoisted(() => vi.fn());
-const getMcpServersForSession = vi.hoisted(() => vi.fn());
-const getSkillsForSession = vi.hoisted(() => vi.fn());
-const getAgentsForSession = vi.hoisted(() => vi.fn());
-const getKiloCommandsForSession = vi.hoisted(() => vi.fn());
-const getInstructionsForSession = vi.hoisted(() => vi.fn());
+const resolveSessionProfileSelection = vi.hoisted(() => vi.fn());
 
-vi.mock('./repo-binding-service', () => ({ getBindingForRepo }));
-vi.mock('./profile-service', () => ({ getDefaultProfileId, getEffectiveDefaultProfileId }));
-vi.mock('./profile-vars-service', () => ({ getVarsForSession }));
-vi.mock('./profile-commands-service', () => ({ getCommandsForSession }));
-vi.mock('./profile-mcp-service', () => ({ getMcpServersForSession }));
-vi.mock('./profile-skills-service', () => ({ getSkillsForSession }));
-vi.mock('./profile-agents-service', () => ({ getAgentsForSession }));
-vi.mock('./profile-kilo-commands-service', () => ({ getKiloCommandsForSession }));
-vi.mock('./profile-instructions-service', () => ({ getInstructionsForSession }));
+vi.mock('./profile-service', () => ({ resolveSessionProfileSelection }));
 
 const OWNER: ProfileOwner = { type: 'user', id: 'user-1' };
 const PROFILE_ID = '11111111-1111-4111-8111-111111111111';
@@ -45,195 +28,112 @@ function environmentVar(key: string, value: string) {
   };
 }
 
-/**
- * The profile row lookups the merge makes with `select`. The fake answers one
- * profile id; the merge's own variable/command reads are mocked above.
- */
-function fakeDb() {
-  const limit = vi.fn(async () => [{ id: PROFILE_ID }]);
-  const where = vi.fn(() => ({ limit }));
-  const from = vi.fn(() => ({ where }));
-  const select = vi.fn(() => ({ from }));
-  const transaction = vi.fn(async (callback: (tx: unknown) => unknown) => callback({}));
-  return { select, transaction } as unknown as WorkerDb;
+function selection(
+  partial: {
+    explicitProfileId?: string | null;
+    repoBindingProfileId?: string | null;
+    defaultProfileId?: string | null;
+  } = {}
+) {
+  resolveSessionProfileSelection.mockResolvedValue({
+    explicitProfileId: null,
+    repoBindingProfileId: null,
+    defaultProfileId: null,
+    ...partial,
+  });
 }
 
-type SeededProfile = {
-  id: string;
-  owned_by_user_id: string | null;
-  owned_by_organization_id: string | null;
+type SeedProfile = {
+  vars?: unknown[];
+  commands?: string[];
+  mcpServers?: unknown[];
+  skills?: unknown[];
+  agents?: unknown[];
+  kiloCommands?: unknown[];
+  instructions?: unknown[];
 };
 
-type SqlToken =
-  | { kind: 'column'; name: string }
-  | { kind: 'param'; value: unknown }
-  | { kind: 'op'; text: '(' | ')' | '=' | 'and' | 'or' };
-
-function isSqlChunk(value: unknown): value is { queryChunks: unknown[] } {
-  return (
-    typeof value === 'object' &&
-    value !== null &&
-    Array.isArray((value as { queryChunks?: unknown }).queryChunks)
-  );
-}
-
-function isStringChunk(value: unknown): value is { value: string[] } {
-  return (
-    typeof value === 'object' &&
-    value !== null &&
-    Array.isArray((value as { value?: unknown }).value) &&
-    (value as { value: unknown[] }).value.every(part => typeof part === 'string') &&
-    !('encoder' in value) &&
-    !('name' in value) &&
-    !isSqlChunk(value)
-  );
-}
-
-function isColumnChunk(value: unknown): value is { name: string } {
-  return (
-    typeof value === 'object' &&
-    value !== null &&
-    typeof (value as { name?: unknown }).name === 'string' &&
-    'table' in value
-  );
-}
-
-function isParamChunk(value: unknown): value is { value: unknown } {
-  return typeof value === 'object' && value !== null && 'value' in value && 'encoder' in value;
-}
-
-function collectConditionTokens(node: unknown, tokens: SqlToken[]): void {
-  if (isSqlChunk(node)) {
-    for (const chunk of node.queryChunks) collectConditionTokens(chunk, tokens);
-    return;
-  }
-  if (isStringChunk(node)) {
-    for (const chunk of node.value) {
-      for (const part of chunk.split(/(\band\b|\bor\b|=|\(|\))/i)) {
-        const text = part.trim().toLowerCase();
-        if (text === '') continue;
-        if (text === '(' || text === ')' || text === '=' || text === 'and' || text === 'or') {
-          tokens.push({ kind: 'op', text: text as '(' | ')' | '=' | 'and' | 'or' });
-        } else {
-          throw new Error(`unrecognized predicate token: ${text}`);
-        }
-      }
-    }
-    return;
-  }
-  if (isColumnChunk(node)) {
-    tokens.push({ kind: 'column', name: node.name });
-    return;
-  }
-  if (isParamChunk(node)) {
-    tokens.push({ kind: 'param', value: node.value });
-    return;
-  }
-  throw new Error('unrecognized predicate chunk');
-}
-
-/** Evaluate the simple ownership predicates the access lookup builds. */
-function matchesCondition(condition: unknown, row: SeededProfile): boolean {
-  const tokens: SqlToken[] = [];
-  collectConditionTokens(condition, tokens);
-  let index = 0;
-  const peekOp = () => {
-    const token = tokens[index];
-    return token?.kind === 'op' ? token.text : undefined;
-  };
-  const expectOp = (text: '(' | ')' | '=' | 'and' | 'or') => {
-    const token = tokens[index];
-    if (token?.kind !== 'op' || token.text !== text) {
-      throw new Error(`expected predicate operator ${text}`);
-    }
-    index += 1;
-  };
-  const parsePrimary = (): boolean => {
-    if (peekOp() === '(') {
-      index += 1;
-      const value = parseExpression();
-      expectOp(')');
-      return value;
-    }
-    const column = tokens[index];
-    if (column?.kind !== 'column') throw new Error('expected predicate column');
-    index += 1;
-    expectOp('=');
-    const param = tokens[index];
-    if (param?.kind !== 'param') throw new Error('expected predicate parameter');
-    index += 1;
-    return row[column.name as keyof SeededProfile] === param.value;
-  };
-  const parseConjunction = (): boolean => {
-    let value = parsePrimary();
-    while (peekOp() === 'and') {
-      index += 1;
-      const rhs = parsePrimary();
-      value = value && rhs;
-    }
-    return value;
-  };
-  const parseExpression = (): boolean => {
-    let value = parseConjunction();
-    while (peekOp() === 'or') {
-      index += 1;
-      const rhs = parseConjunction();
-      value = value || rhs;
-    }
-    return value;
-  };
-  const result = parseExpression();
-  if (index !== tokens.length) throw new Error('unconsumed predicate tokens');
-  return result;
-}
-
 /**
- * Answers profile ownership lookups from seeded rows by evaluating the query
- * predicate, so the number of queries and the matched owner are observable.
+ * A WorkerDb whose only statement is the batched session collection read. It
+ * returns one row per populated profile/category, like the UNION ALL query,
+ * and exposes the call count so tests can assert structural work.
  */
-function ownershipFakeDb(profiles: SeededProfile[]) {
-  const select = vi.fn(() => ({
-    from: () => ({
-      where: (condition: unknown) => ({
-        limit: async () =>
-          profiles
-            .filter(profile => matchesCondition(condition, profile))
-            .map(profile => ({ id: profile.id })),
-      }),
-    }),
+function fakeDb(profiles: Record<string, SeedProfile> = {}) {
+  const rows: Array<{ profile_id: string; kind: string; items: unknown[] }> = [];
+  for (const [profileId, data] of Object.entries(profiles)) {
+    if (data.vars?.length) rows.push({ profile_id: profileId, kind: 'vars', items: data.vars });
+    if (data.commands?.length) {
+      rows.push({ profile_id: profileId, kind: 'commands', items: data.commands });
+    }
+    if (data.mcpServers?.length) {
+      rows.push({ profile_id: profileId, kind: 'mcpServers', items: data.mcpServers });
+    }
+    if (data.skills?.length) {
+      rows.push({ profile_id: profileId, kind: 'skills', items: data.skills });
+    }
+    if (data.agents?.length) {
+      rows.push({ profile_id: profileId, kind: 'agents', items: data.agents });
+    }
+    if (data.kiloCommands?.length) {
+      rows.push({ profile_id: profileId, kind: 'kiloCommands', items: data.kiloCommands });
+    }
+    if (data.instructions?.length) {
+      rows.push({ profile_id: profileId, kind: 'instructions', items: data.instructions });
+    }
+  }
+
+  const execute = vi.fn(async () => ({
+    rows,
+    fields: [],
+    rowCount: rows.length,
+    command: 'SELECT',
+    oid: 0,
   }));
-  const transaction = vi.fn(async (callback: (tx: unknown) => unknown) => callback({}));
-  return { db: { select, transaction } as unknown as WorkerDb, select };
+  const transaction = vi.fn(async (callback: (tx: { execute: typeof execute }) => unknown) =>
+    callback({ execute })
+  );
+  return { db: { transaction } as unknown as WorkerDb, execute, transaction };
 }
 
 beforeEach(() => {
-  vi.clearAllMocks();
-  getBindingForRepo.mockResolvedValue(null);
-  getDefaultProfileId.mockResolvedValue(null);
-  getEffectiveDefaultProfileId.mockResolvedValue(null);
-  getVarsForSession.mockImplementation(async (_db: unknown, profileId: string) =>
-    profileId === PROFILE_ID
-      ? [environmentVar('EXPLICIT_VAR', 'explicit')]
-      : profileId === DEFAULT_PROFILE_ID
-        ? [environmentVar('DEFAULT_VAR', 'default')]
-        : profileId === BINDING_PROFILE_ID
-          ? [environmentVar('BINDING_VAR', 'binding')]
-          : []
+  resolveSessionProfileSelection.mockReset();
+  resolveSessionProfileSelection.mockImplementation(
+    async (_db: unknown, args: { profileId?: string }) => ({
+      explicitProfileId: args.profileId ?? null,
+      repoBindingProfileId: null,
+      defaultProfileId: null,
+    })
   );
-  getCommandsForSession.mockResolvedValue([]);
-  getMcpServersForSession.mockResolvedValue([]);
-  getSkillsForSession.mockResolvedValue([]);
-  getAgentsForSession.mockResolvedValue({ agents: [], skippedSlugs: [] });
-  getKiloCommandsForSession.mockResolvedValue([]);
-  getInstructionsForSession.mockResolvedValue([]);
 });
 
 describe('explicit-profile-only resolution', () => {
-  it('resolves no profile when the caller names none, even with a binding and a default', async () => {
-    getBindingForRepo.mockResolvedValue(BINDING_PROFILE_ID);
-    getDefaultProfileId.mockResolvedValue(DEFAULT_PROFILE_ID);
+  it('loads collections for a non-canonical explicit UUID within the transaction bound', async () => {
+    const canonicalProfileId = PROFILE_ID.toLowerCase();
+    const uppercaseProfileId = PROFILE_ID.toUpperCase();
+    selection({ explicitProfileId: canonicalProfileId });
+    const { db, execute, transaction } = fakeDb({
+      [canonicalProfileId]: { vars: [environmentVar('CANONICAL_VAR', 'canonical')] },
+    });
 
-    const merged = await mergeExplicitProfileConfiguration(fakeDb(), {
+    const merged = await mergeExplicitProfileConfiguration(db, {
+      profileId: uppercaseProfileId,
+      owner: OWNER,
+    });
+
+    expect(merged.resolvedProfileId).toBe(canonicalProfileId);
+    expect(merged.envVars).toEqual({ CANONICAL_VAR: 'canonical' });
+    expect(resolveSessionProfileSelection).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ profileId: uppercaseProfileId })
+    );
+    expect(transaction).toHaveBeenCalledTimes(1);
+    expect(execute).toHaveBeenCalledTimes(1);
+  });
+
+  it('resolves no profile when the caller names none, even with a binding and a default', async () => {
+    const { db, execute, transaction } = fakeDb();
+
+    const merged = await mergeExplicitProfileConfiguration(db, {
       owner: OWNER,
       repoFullName: 'o/r',
       platform: 'github',
@@ -247,17 +147,24 @@ describe('explicit-profile-only resolution', () => {
       agents: undefined,
     });
     expect(merged.resolvedProfileId).toBeUndefined();
-    expect(getBindingForRepo).not.toHaveBeenCalled();
-    expect(getDefaultProfileId).not.toHaveBeenCalled();
-    expect(getEffectiveDefaultProfileId).not.toHaveBeenCalled();
-    expect(getVarsForSession).not.toHaveBeenCalled();
+    expect(resolveSessionProfileSelection).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        owner: OWNER,
+        includeBinding: false,
+        resolveDefault: false,
+      })
+    );
+    expect(execute).not.toHaveBeenCalled();
+    expect(transaction).not.toHaveBeenCalled();
   });
 
   it('uses only the named profile and still skips the binding and the default', async () => {
-    getBindingForRepo.mockResolvedValue(BINDING_PROFILE_ID);
-    getDefaultProfileId.mockResolvedValue(DEFAULT_PROFILE_ID);
+    const { db, execute, transaction } = fakeDb({
+      [PROFILE_ID]: { vars: [environmentVar('EXPLICIT_VAR', 'explicit')] },
+    });
 
-    const merged = await mergeExplicitProfileConfiguration(fakeDb(), {
+    const merged = await mergeExplicitProfileConfiguration(db, {
       profileId: PROFILE_ID,
       owner: OWNER,
       repoFullName: 'o/r',
@@ -266,14 +173,25 @@ describe('explicit-profile-only resolution', () => {
 
     expect(merged.resolvedProfileId).toBe(PROFILE_ID);
     expect(merged.envVars).toEqual({ EXPLICIT_VAR: 'explicit' });
-    expect(getBindingForRepo).not.toHaveBeenCalled();
-    expect(getDefaultProfileId).not.toHaveBeenCalled();
-    expect(getVarsForSession).toHaveBeenCalledTimes(1);
-    expect(getVarsForSession).toHaveBeenCalledWith(expect.anything(), PROFILE_ID);
+    expect(resolveSessionProfileSelection).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        profileId: PROFILE_ID,
+        owner: OWNER,
+        includeBinding: false,
+        resolveDefault: false,
+      })
+    );
+    expect(execute).toHaveBeenCalledTimes(1);
+    expect(transaction).toHaveBeenCalledTimes(1);
   });
 
   it('keeps the environment layer under the explicit profile', async () => {
-    const merged = await mergeExplicitProfileConfiguration(fakeDb(), {
+    const { db, execute } = fakeDb({
+      [PROFILE_ID]: { vars: [environmentVar('EXPLICIT_VAR', 'explicit')] },
+    });
+
+    const merged = await mergeExplicitProfileConfiguration(db, {
       profileId: PROFILE_ID,
       owner: OWNER,
       environment: {
@@ -290,8 +208,7 @@ describe('explicit-profile-only resolution', () => {
     expect(merged.setupCommands).toEqual(['environment-setup']);
     expect(merged.startCommands).toEqual(['environment-start']);
     expect(merged.environmentSetupCommandCount).toBe(1);
-    expect(getBindingForRepo).not.toHaveBeenCalled();
-    expect(getDefaultProfileId).not.toHaveBeenCalled();
+    expect(execute).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -314,20 +231,24 @@ describe('encrypted profile values', () => {
   };
 
   it('binds each KMS secret to its profile row AAD and keeps legacy RSA secrets unchanged', async () => {
-    getVarsForSession.mockResolvedValue([
-      { ...environmentVar('KMS_SECRET', JSON.stringify(kmsEnvelope)), isSecret: true },
-      { ...environmentVar('RSA_SECRET', JSON.stringify(rsaEnvelope)), isSecret: true },
-      {
-        key: 'NPM_TOKEN',
-        value: JSON.stringify({ network: kmsEnvelope }),
-        isSecret: true,
-        delivery: 'network',
-        allowedHosts: ['registry.npmjs.org'],
-        locations: ['header'],
+    const { db } = fakeDb({
+      [PROFILE_ID]: {
+        vars: [
+          { ...environmentVar('KMS_SECRET', JSON.stringify(kmsEnvelope)), isSecret: true },
+          { ...environmentVar('RSA_SECRET', JSON.stringify(rsaEnvelope)), isSecret: true },
+          {
+            key: 'NPM_TOKEN',
+            value: JSON.stringify({ network: kmsEnvelope }),
+            isSecret: true,
+            delivery: 'network',
+            allowedHosts: ['registry.npmjs.org'],
+            locations: ['header'],
+          },
+        ],
       },
-    ]);
+    });
 
-    const merged = await mergeExplicitProfileConfiguration(fakeDb(), {
+    const merged = await mergeExplicitProfileConfiguration(db, {
       profileId: PROFILE_ID,
       owner: OWNER,
     });
@@ -344,11 +265,13 @@ describe('encrypted profile values', () => {
   });
 
   it('resolves same-key variables by representation precedence within and across layers', async () => {
-    getVarsForSession.mockResolvedValue([
-      { ...environmentVar('SHARED', JSON.stringify(rsaEnvelope)), isSecret: true },
-    ]);
+    const { db } = fakeDb({
+      [PROFILE_ID]: {
+        vars: [{ ...environmentVar('SHARED', JSON.stringify(rsaEnvelope)), isSecret: true }],
+      },
+    });
 
-    const merged = await mergeExplicitProfileConfiguration(fakeDb(), {
+    const merged = await mergeExplicitProfileConfiguration(db, {
       profileId: PROFILE_ID,
       owner: OWNER,
       envVars: { SHARED: 'inline-plain', SAME_LAYER: 'inline-plain' },
@@ -360,30 +283,29 @@ describe('encrypted profile values', () => {
   });
 
   it('refuses a tampered KMS secret instead of reading it as legacy RSA', async () => {
-    getVarsForSession.mockResolvedValue([
-      {
-        ...environmentVar('KMS_SECRET', JSON.stringify({ ...kmsEnvelope, iv: 'AAAA' })),
-        isSecret: true,
+    const { db } = fakeDb({
+      [PROFILE_ID]: {
+        vars: [
+          {
+            ...environmentVar('KMS_SECRET', JSON.stringify({ ...kmsEnvelope, iv: 'AAAA' })),
+            isSecret: true,
+          },
+        ],
       },
-    ]);
+    });
 
     await expect(
-      mergeExplicitProfileConfiguration(fakeDb(), { profileId: PROFILE_ID, owner: OWNER })
+      mergeExplicitProfileConfiguration(db, { profileId: PROFILE_ID, owner: OWNER })
     ).rejects.toThrow();
   });
 });
 
 describe('profile access verification', () => {
-  it('selects a personal profile in organization context with one ownership query', async () => {
+  it('selects a personal profile in organization context with one selection read', async () => {
     const personalProfileId = '44444444-4444-4444-8444-444444444444';
     const orgOwner: ProfileOwner = { type: 'organization', id: 'org-1' };
-    const { db, select } = ownershipFakeDb([
-      {
-        id: personalProfileId,
-        owned_by_user_id: 'user-1',
-        owned_by_organization_id: null,
-      },
-    ]);
+    selection({ explicitProfileId: personalProfileId });
+    const { db, execute, transaction } = fakeDb();
 
     const merged = await mergeExplicitProfileConfiguration(db, {
       profileId: personalProfileId,
@@ -392,20 +314,25 @@ describe('profile access verification', () => {
     });
 
     expect(merged.resolvedProfileId).toBe(personalProfileId);
-    expect(getVarsForSession).toHaveBeenCalledWith(expect.anything(), personalProfileId);
-    expect(select).toHaveBeenCalledTimes(1);
+    expect(resolveSessionProfileSelection).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        profileId: personalProfileId,
+        owner: orgOwner,
+        userId: 'user-1',
+        includeBinding: false,
+        resolveDefault: false,
+      })
+    );
+    expect(execute).toHaveBeenCalledTimes(1);
+    expect(transaction).toHaveBeenCalledTimes(1);
   });
 
   it('rejects a profile owned by a different user in organization context', async () => {
     const otherProfileId = '55555555-5555-4555-8555-555555555555';
     const orgOwner: ProfileOwner = { type: 'organization', id: 'org-1' };
-    const { db } = ownershipFakeDb([
-      {
-        id: otherProfileId,
-        owned_by_user_id: 'user-2',
-        owned_by_organization_id: null,
-      },
-    ]);
+    selection({ explicitProfileId: null });
+    const { db, execute, transaction } = fakeDb();
 
     await expect(
       mergeExplicitProfileConfiguration(db, {
@@ -414,88 +341,242 @@ describe('profile access verification', () => {
         userId: 'user-1',
       })
     ).rejects.toBeInstanceOf(ProfileNotFoundError);
+    expect(execute).not.toHaveBeenCalled();
+    expect(transaction).not.toHaveBeenCalled();
   });
 });
 
 describe('the Web and session resolution', () => {
   it('still layers the repository binding and the owner default', async () => {
-    getBindingForRepo.mockResolvedValue(BINDING_PROFILE_ID);
-    getDefaultProfileId.mockResolvedValue(DEFAULT_PROFILE_ID);
+    selection({ repoBindingProfileId: BINDING_PROFILE_ID, defaultProfileId: DEFAULT_PROFILE_ID });
+    const { db, execute } = fakeDb({
+      [BINDING_PROFILE_ID]: { vars: [environmentVar('BINDING_VAR', 'binding')] },
+      [DEFAULT_PROFILE_ID]: { vars: [environmentVar('DEFAULT_VAR', 'default')] },
+    });
 
-    const merged = await mergeProfileConfiguration(fakeDb(), {
+    const merged = await mergeProfileConfiguration(db, {
       owner: OWNER,
       repoFullName: 'o/r',
       platform: 'github',
     });
 
-    expect(getBindingForRepo).toHaveBeenCalledWith(expect.anything(), OWNER, 'o/r', 'github');
-    expect(getDefaultProfileId).toHaveBeenCalledWith(expect.anything(), OWNER);
+    expect(resolveSessionProfileSelection).toHaveBeenCalledTimes(1);
+    expect(resolveSessionProfileSelection).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        owner: OWNER,
+        repoFullName: 'o/r',
+        platform: 'github',
+        includeBinding: true,
+        resolveDefault: true,
+      })
+    );
     expect(merged.envVars).toEqual({ BINDING_VAR: 'binding', DEFAULT_VAR: 'default' });
     expect(merged.resolvedProfileId).toBe(DEFAULT_PROFILE_ID);
+    expect(execute).toHaveBeenCalledTimes(1);
   });
 
   it('does not consult the default when the caller names a profile, but keeps the binding', async () => {
-    getBindingForRepo.mockResolvedValue(BINDING_PROFILE_ID);
+    selection({ explicitProfileId: PROFILE_ID, repoBindingProfileId: BINDING_PROFILE_ID });
+    const { db, execute } = fakeDb({
+      [BINDING_PROFILE_ID]: { vars: [environmentVar('BINDING_VAR', 'binding')] },
+      [PROFILE_ID]: { vars: [environmentVar('EXPLICIT_VAR', 'explicit')] },
+    });
 
-    const merged = await mergeProfileConfiguration(fakeDb(), {
+    const merged = await mergeProfileConfiguration(db, {
       profileId: PROFILE_ID,
       owner: OWNER,
       repoFullName: 'o/r',
       platform: 'github',
     });
 
-    expect(getBindingForRepo).toHaveBeenCalledTimes(1);
-    expect(getDefaultProfileId).not.toHaveBeenCalled();
+    expect(resolveSessionProfileSelection).toHaveBeenCalledTimes(1);
+    expect(resolveSessionProfileSelection).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        profileId: PROFILE_ID,
+        owner: OWNER,
+        includeBinding: true,
+        resolveDefault: false,
+      })
+    );
     expect(merged.envVars).toEqual({ BINDING_VAR: 'binding', EXPLICIT_VAR: 'explicit' });
     expect(merged.resolvedProfileId).toBe(PROFILE_ID);
+    expect(execute).toHaveBeenCalledTimes(1);
   });
 
   it('forwards includePersonalDefault false for organization-scoped sessions', async () => {
-    getEffectiveDefaultProfileId.mockResolvedValue(DEFAULT_PROFILE_ID);
+    selection({ defaultProfileId: DEFAULT_PROFILE_ID });
+    const { db } = fakeDb({
+      [DEFAULT_PROFILE_ID]: { vars: [environmentVar('DEFAULT_VAR', 'default')] },
+    });
 
-    const merged = await mergeProfileConfiguration(fakeDb(), {
+    const merged = await mergeProfileConfiguration(db, {
       owner: { type: 'organization', id: 'org-1' },
       userId: 'user-1',
       includePersonalDefault: false,
     });
 
-    expect(getEffectiveDefaultProfileId).toHaveBeenCalledWith(
+    expect(resolveSessionProfileSelection).toHaveBeenCalledWith(
       expect.anything(),
-      'user-1',
-      'org-1',
-      { includePersonalDefault: false }
+      expect.objectContaining({
+        owner: { type: 'organization', id: 'org-1' },
+        userId: 'user-1',
+        includePersonalDefault: false,
+        includeBinding: false,
+        resolveDefault: true,
+      })
     );
     expect(merged.resolvedProfileId).toBe(DEFAULT_PROFILE_ID);
   });
 
-  it('starts the repository binding and default lookups concurrently', async () => {
-    let resolveBinding!: (profileId: string | null) => void;
-    const bindingLookup = new Promise<string | null>(resolve => {
-      resolveBinding = resolve;
+  it('resolves binding and default together for organization context', async () => {
+    selection({ repoBindingProfileId: BINDING_PROFILE_ID, defaultProfileId: DEFAULT_PROFILE_ID });
+    const { db, execute } = fakeDb({
+      [BINDING_PROFILE_ID]: { vars: [environmentVar('BINDING_VAR', 'binding')] },
+      [DEFAULT_PROFILE_ID]: { vars: [environmentVar('DEFAULT_VAR', 'default')] },
     });
-    let resolveDefault!: (profileId: string | null) => void;
-    const defaultLookup = new Promise<string | null>(resolve => {
-      resolveDefault = resolve;
-    });
-    getBindingForRepo.mockReturnValue(bindingLookup);
-    getEffectiveDefaultProfileId.mockReturnValue(defaultLookup);
 
-    const mergedPromise = mergeProfileConfiguration(fakeDb(), {
+    const merged = await mergeProfileConfiguration(db, {
       owner: { type: 'organization', id: 'org-1' },
       userId: 'user-1',
       repoFullName: 'o/r',
       platform: 'github',
     });
 
-    await Promise.resolve();
-    expect(getBindingForRepo).toHaveBeenCalledTimes(1);
-    expect(getEffectiveDefaultProfileId).toHaveBeenCalledTimes(1);
+    expect(resolveSessionProfileSelection).toHaveBeenCalledTimes(1);
+    expect(merged.envVars).toEqual({ BINDING_VAR: 'binding', DEFAULT_VAR: 'default' });
+    expect(merged.resolvedProfileId).toBe(DEFAULT_PROFILE_ID);
+    expect(execute).toHaveBeenCalledTimes(1);
+  });
 
-    resolveBinding(null);
-    resolveDefault(DEFAULT_PROFILE_ID);
-    await expect(mergedPromise).resolves.toMatchObject({
-      envVars: { DEFAULT_VAR: 'default' },
-      resolvedProfileId: DEFAULT_PROFILE_ID,
+  it('skips collection reads when no profile resolves', async () => {
+    selection({ repoBindingProfileId: null, defaultProfileId: null });
+    const { db, execute } = fakeDb();
+
+    const merged = await mergeProfileConfiguration(db, { owner: OWNER });
+
+    expect(merged.envVars).toBeUndefined();
+    expect(resolveSessionProfileSelection).toHaveBeenCalledTimes(1);
+    expect(execute).not.toHaveBeenCalled();
+  });
+
+  it('loads both resolved layers and every collection in one statement', async () => {
+    selection({ explicitProfileId: PROFILE_ID, repoBindingProfileId: BINDING_PROFILE_ID });
+    const { db, execute } = fakeDb({
+      [BINDING_PROFILE_ID]: {
+        vars: [environmentVar('SHARED', 'base'), environmentVar('BASE_ONLY', 'base-value')],
+        commands: ['base-command'],
+        mcpServers: [
+          {
+            id: 'mcp-base',
+            name: 'base-server',
+            type: 'local',
+            enabled: true,
+            timeout: null,
+            config: { command: ['base-mcp'], environment: { PLAIN: 'base' } },
+          },
+        ],
+        skills: [
+          {
+            name: 'base-skill',
+            sourceType: 'custom',
+            sourceUrl: null,
+            rawMarkdown: 'base skill',
+            files: {},
+          },
+        ],
+        agents: [
+          { slug: 'build', name: 'Reserved', config: { prompt: 'reserved' } },
+          { slug: 'base-agent', name: 'Base', config: { prompt: 'base' } },
+        ],
+        kiloCommands: [
+          {
+            name: 'shared-command',
+            description: null,
+            template: 'base-template',
+            agent: null,
+            model: null,
+            subtask: false,
+          },
+        ],
+        instructions: [{ name: 'base-instruction', content: 'base content' }],
+      },
+      [PROFILE_ID]: {
+        vars: [
+          environmentVar('SHARED', 'override'),
+          environmentVar('OVERRIDE_ONLY', 'override-value'),
+        ],
+        commands: ['override-command'],
+        skills: [
+          {
+            name: 'override-skill',
+            sourceType: 'custom',
+            sourceUrl: null,
+            rawMarkdown: 'override skill',
+            files: {},
+          },
+        ],
+        agents: [{ slug: 'override-agent', name: 'Override', config: { prompt: 'override' } }],
+        kiloCommands: [
+          {
+            name: 'shared-command',
+            description: null,
+            template: 'override-template',
+            agent: 'reviewer',
+            model: null,
+            subtask: true,
+          },
+          {
+            name: 'override-command',
+            description: 'desc',
+            template: 'override-only-template',
+            agent: null,
+            model: null,
+            subtask: false,
+          },
+        ],
+        instructions: [{ name: 'override-instruction', content: 'override content' }],
+      },
     });
+
+    const merged = await mergeProfileConfiguration(db, {
+      profileId: PROFILE_ID,
+      owner: OWNER,
+      repoFullName: 'o/r',
+      platform: 'github',
+    });
+
+    expect(merged.envVars).toEqual({
+      SHARED: 'override',
+      BASE_ONLY: 'base-value',
+      OVERRIDE_ONLY: 'override-value',
+    });
+    expect(merged.setupCommands).toEqual(['base-command', 'override-command']);
+    expect(merged.mcpServers?.map(server => server.name)).toEqual(['base-server']);
+    expect(merged.skills?.map(skill => skill.name).sort()).toEqual([
+      'base-skill',
+      'override-skill',
+    ]);
+    expect(merged.agents?.map(agent => agent.slug).sort()).toEqual([
+      'base-agent',
+      'override-agent',
+    ]);
+    expect(merged.skippedAgentSlugs).toEqual(['build']);
+    expect(merged.kiloCommands?.find(command => command.name === 'shared-command')).toMatchObject({
+      template: 'override-template',
+      agent: 'reviewer',
+      subtask: true,
+    });
+    expect(merged.kiloCommands?.map(command => command.name).sort()).toEqual([
+      'override-command',
+      'shared-command',
+    ]);
+    expect(merged.instructions?.map(instruction => instruction.name).sort()).toEqual([
+      'base-instruction',
+      'override-instruction',
+    ]);
+    expect(merged.resolvedProfileId).toBe(PROFILE_ID);
+    expect(execute).toHaveBeenCalledTimes(1);
   });
 });

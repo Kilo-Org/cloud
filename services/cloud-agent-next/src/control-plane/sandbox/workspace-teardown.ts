@@ -418,7 +418,7 @@ export type TeardownOwners = ControlOwners & {
   status: { broadcast(state: AllocationState): void };
   artifacts: WorkspaceArtifactIndex;
   /** Drops the cached worktree changes of a deleted worktree. */
-  worktreeChanges: { purge(worktreeId: string): void };
+  worktreeChanges: { purge(worktreeId: string): Promise<void> };
   /** Settles in-flight `exec` waiters after a committed teardown abandons live processes. */
   processes: Pick<WorkspaceProcesses, 'settleProcesses'>;
 };
@@ -881,7 +881,7 @@ async function deleteWorktreeInternal(
       // Revoke the worktree's routes/grants even for a confirmed stop, so a
       // failed route cannot keep the sandbox looking shared forever.
       await revokeWorktreeRoutes(storage, db, owners, handoff.targetSessionIds);
-      owners.worktreeChanges.purge(parsed.worktreeId);
+      await owners.worktreeChanges.purge(parsed.worktreeId);
       if (handoff.plan.exclusive)
         await clearWorkspaceArtifactsForDeletion(platform, storage, db, owners);
       if (

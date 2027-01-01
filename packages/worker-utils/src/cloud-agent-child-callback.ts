@@ -2,6 +2,7 @@ import { z } from 'zod';
 import {
   CloudAgentCallbackFailureSchema,
   CloudAgentFailureStageSchema,
+  ExecutionCallbackStatusSchema,
 } from './cloud-agent-failure';
 
 export const CHILD_SESSION_CALLBACK_INTRO =
@@ -12,8 +13,6 @@ export const CHILD_SESSION_CALLBACK_VERSION = 1;
 
 const CHILD_SESSION_CALLBACK_PREFIX = `${CHILD_SESSION_CALLBACK_INTRO}\n${CHILD_SESSION_CALLBACK_DATA_NOTICE}\n`;
 
-const childSessionCallbackStatusSchema = z.enum(['completed', 'failed', 'interrupted']);
-
 export const ChildSessionCallbackPayloadSchema = z
   .object({
     version: z.literal(CHILD_SESSION_CALLBACK_VERSION).default(CHILD_SESSION_CALLBACK_VERSION),
@@ -21,7 +20,7 @@ export const ChildSessionCallbackPayloadSchema = z
     callbackSessionId: z.string().min(1).optional(),
     kiloSessionId: z.string().min(1).optional(),
     messageId: z.string().min(1).optional(),
-    status: childSessionCallbackStatusSchema,
+    status: ExecutionCallbackStatusSchema,
     gateResult: z.enum(['pass', 'fail']).optional(),
     failure: CloudAgentCallbackFailureSchema,
     failureStage: CloudAgentFailureStageSchema.optional(),

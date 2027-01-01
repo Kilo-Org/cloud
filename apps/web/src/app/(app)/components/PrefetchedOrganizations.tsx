@@ -26,9 +26,11 @@ function isAbortError(error: unknown): boolean {
  * sidebar cache entry from the same result.
  *
  * It also hands the resolved user to `SeedUserQuery`, which seeds the `['user']`
- * query the sidebar footer and the customer-source survey read, so both render
- * their final markup during SSR instead of swapping a loading state for real
- * content while React is still hydrating.
+ * query when this streamed boundary renders on the client, after the app shell
+ * has streamed, so client components such as the sidebar footer read the seeded
+ * user instead of starting from a pending fetch. (The customer-source survey
+ * intentionally returns null until after mount and decides visibility
+ * client-side, so it does not rely on the SSR seed for its initial markup.)
  *
  * Render this in a Suspense boundary as a sibling of the app shell so the shell
  * and page children stream immediately while this prefetch completes or is

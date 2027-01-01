@@ -30,13 +30,14 @@ export default function OrganizationLayout() {
         name="invite-member"
         options={{
           ...organizationSheetOptions,
-          // The invite form auto-focuses its email field, so the keyboard opens
+          // On Android windows tall enough for the half detent (1000dp and up),
+          // the invite form auto-focuses its email field, so the keyboard opens
           // while the sheet is still at the half detent and covers the field
           // and the role list. The fields sit at the sheet's top, so a half
-          // sheet cannot keep them above the IME: one full detent keeps the
-          // form above the keyboard and the dismissal inside the sheet, the
-          // same single-detent layout every other Android formSheet with a
-          // focused input carries.
+          // sheet cannot keep them above the IME: pinning one full detent keeps
+          // the form above the keyboard and the dismissal inside the sheet.
+          // Shorter windows already receive `[full]` from
+          // `organizationSheetDetents`, so this override changes nothing there.
           ...(Platform.OS === 'android'
             ? { sheetAllowedDetents: [sheetOptions.sheetAllowedDetents[1]] }
             : {}),

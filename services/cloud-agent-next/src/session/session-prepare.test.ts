@@ -3395,6 +3395,91 @@ describe('explicit sandbox session creation', () => {
     );
   });
 
+  it('checks container billing once per create when requested capabilities are reused', async () => {
+    const getBillingPolicy = vi.fn().mockResolvedValue({ policy: 'charged', admitted: true });
+    const doStub = makeDoStub();
+    const ctx = makeContext(doStub);
+    ctx.env.CONTAINER_USAGE_METER = { getBillingPolicy } as unknown as Env['CONTAINER_USAGE_METER'];
+
+    await expect(
+      createSessionWithLedger(
+        requestForPreset('cloudflare-containers-standard-3'),
+        ctx,
+        CREATE_OPTIONS
+      )
+    ).resolves.toMatchObject({ cloudAgentSessionId: WORKSPACE_SESSION_ID });
+
+    expect(getBillingPolicy).toHaveBeenCalledTimes(2);
+    expect(createdMetadata(doStub)?.workspace?.sandboxAllocation).toBe(
+      'cloudflare-containers-standard-3'
+    );
+  });
+
+  it('checks container billing once when a fresh saved allocation is resolved', async () => {
+    getSandboxAllocationCandidatesMock.mockResolvedValue({
+      contextAllocation: 'cloudflare-containers-standard-4',
+    });
+    const getBillingPolicy = vi.fn().mockResolvedValue({ policy: 'charged', admitted: true });
+    const doStub = makeDoStub();
+    const ctx = makeContext(doStub);
+    ctx.env.CONTAINER_USAGE_METER = { getBillingPolicy } as unknown as Env['CONTAINER_USAGE_METER'];
+    admitOperationMock.mockImplementationOnce(
+      async (_db: unknown, admitted: { initialCanonicalResult: Record<string, unknown> }) => ({
+        admission: 'admitted' as const,
+        row: makeLedgerRow({
+          organization_id: orgId,
+          canonical_result: admitted.initialCanonicalResult,
+        }),
+      })
+    );
+    const request = makeRequest({
+      repository: { type: 'github', repo: 'acme/repo' },
+      options: { kilocodeOrganizationId: orgId, operationKey: OPERATION_KEY },
+    });
+
+    await expect(createSessionWithLedger(request, ctx, CREATE_OPTIONS)).resolves.toMatchObject({
+      cloudAgentSessionId: WORKSPACE_SESSION_ID,
+    });
+
+    expect(getBillingPolicy).toHaveBeenCalledTimes(2);
+    expect(createdMetadata(doStub)?.workspace?.sandboxAllocation).toBe(
+      'cloudflare-containers-standard-4'
+    );
+  });
+
+  it('validates a pinned saved allocation against live capabilities', async () => {
+    const getBillingPolicy = vi.fn(async ({ service }: { service: string }) =>
+      service === 'cloud-agent-next-sandbox-containers-standard4'
+        ? { policy: 'shadow', admitted: false }
+        : { policy: 'charged', admitted: true }
+    );
+    const request = makeRequest({
+      repository: { type: 'github', repo: 'acme/repo' },
+      options: { kilocodeOrganizationId: orgId, operationKey: OPERATION_KEY },
+    });
+    const row = makeLedgerRow({
+      organization_id: orgId,
+      canonical_result: {
+        sandboxAllocation: 'cloudflare-containers-standard-4',
+        [SESSION_CREATE_SAVED_ALLOCATION_KEY]: 'cloudflare-containers-standard-4',
+        [SESSION_CREATE_INTENT_FINGERPRINT_KEY]: await sessionCreateIntentFingerprint(request),
+      },
+    });
+    const doStub = makeDoStub();
+    const ctx = makeContext(doStub);
+    ctx.env.CONTAINER_USAGE_METER = { getBillingPolicy } as unknown as Env['CONTAINER_USAGE_METER'];
+    getPgDbMock.mockReturnValue(makeDb([[{ email: 'test@example.com' }]]));
+    admitOperationMock.mockResolvedValue({ admission: 'takeover', row });
+
+    await expect(createSessionWithLedger(request, ctx, CREATE_OPTIONS)).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      message: 'Paid compute billing is not enabled for this sandbox size',
+    });
+    expect(getBillingPolicy).toHaveBeenCalledTimes(2);
+    expect(getSandboxAllocationCandidatesMock).not.toHaveBeenCalled();
+    expect(doStub.createSessionWithInitialAdmission).not.toHaveBeenCalled();
+  });
+
   it('settles a fresh create when saved-size billing lookup fails after admission', async () => {
     getSandboxAllocationCandidatesMock.mockResolvedValue({
       contextAllocation: 'cloudflare-containers-standard-4',

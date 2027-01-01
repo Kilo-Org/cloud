@@ -9,16 +9,19 @@ import {
   getSandboxAllocationProvider,
   isSelectableSandboxAllocation,
   type SandboxAllocation,
-  type SandboxSelectionCapabilities,
 } from '@kilocode/worker-utils/sandbox-allocation';
 import { egressRequestSupported } from '@kilocode/worker-utils/sandbox-provider-capabilities';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { isMultiRepositoryEnvironment } from '../environment-build/reference.js';
 import {
   assertSandboxAllocationAvailable,
-  getSandboxSelectionCapabilities,
+  getSandboxSelectionSnapshot,
+  isRetiredSandboxAllocation,
   isSandboxAllocationAvailable,
+  matchesSandboxSelectionSnapshot,
+  resolveSandboxSelectionSnapshot,
   type SandboxAllocationCapability,
+  type SandboxSelectionSnapshot,
 } from '../sandbox-selection.js';
 import { requiredProviderCapability } from '../session-identity.js';
 import type { Env } from '../types.js';
@@ -113,8 +116,10 @@ export async function resolveSavedSandboxAllocation(args: {
   capability?: SandboxAllocationCapability;
   environmentAllocation?: string;
   runtime?: SessionRuntimeIntent;
-  /** Precomputed or in-flight selection capabilities, so callers do not fetch them twice. */
-  capabilities?: SandboxSelectionCapabilities | Promise<SandboxSelectionCapabilities>;
+  /** Precomputed or in-flight selection snapshot, so callers do not fetch them twice. */
+  capabilities?: SandboxSelectionSnapshot | Promise<SandboxSelectionSnapshot>;
+  /** Receives the snapshot used for this resolution so callers can reuse it. */
+  onCapabilities?: (capabilities: SandboxSelectionSnapshot) => void;
 }): Promise<SandboxAllocation | undefined> {
   const { db, env, owner, target, capability, environmentAllocation } = args;
   const selectionOptions = {
@@ -129,8 +134,14 @@ export async function resolveSavedSandboxAllocation(args: {
   const allocations = [...selectableAllocations([environmentAllocation]), ...ownerDefaults];
   if (allocations.length === 0) return undefined;
 
-  const capabilities = await (args.capabilities ??
-    getSandboxSelectionCapabilities(env, owner, selectionOptions));
+  const snapshot = await resolveSandboxSelectionSnapshot(
+    env,
+    owner,
+    selectionOptions,
+    args.capabilities === undefined ? undefined : await args.capabilities
+  );
+  args.onCapabilities?.(snapshot);
+  const capabilities = snapshot.capabilities;
   if (!capabilities.enabled) return undefined;
 
   for (const allocation of allocations) {
@@ -172,6 +183,8 @@ export async function withSavedSandboxAllocation(
     userId: string;
     billingOrigin?: string;
     ctx?: SecretsExecutionContext;
+    capabilities?: SandboxSelectionSnapshot;
+    onCapabilities?: (capabilities: SandboxSelectionSnapshot) => void;
   }
 ): Promise<SessionCreateRequest> {
   if (
@@ -197,6 +210,8 @@ export async function withSavedSandboxAllocation(
       ? { environmentAllocation: input.environmentSandboxAllocation }
       : {}),
     ...(input.runtime ? { runtime: input.runtime } : {}),
+    ...(args.capabilities ? { capabilities: args.capabilities } : {}),
+    ...(args.onCapabilities ? { onCapabilities: args.onCapabilities } : {}),
   });
   return { ...input, savedSandboxAllocation: saved ?? null };
 }
@@ -251,6 +266,8 @@ export async function withTrustedCodeReviewAllocationFallback(
     internalServiceWorkload?: string;
     botGrantPlatform?: string;
     ctx?: SecretsExecutionContext;
+    capabilities?: SandboxSelectionSnapshot;
+    onCapabilities?: (capabilities: SandboxSelectionSnapshot) => void;
   }
 ): Promise<SessionCreateRequest> {
   const allocation = input.runtime?.sandboxAllocation;
@@ -267,13 +284,28 @@ export async function withTrustedCodeReviewAllocationFallback(
     return input;
   }
   const orgId = input.options?.kilocodeOrganizationId;
+  const owner = { userId: args.userId, ...(orgId === undefined ? {} : { orgId }) };
+  const selectionOptions = {
+    capability: 'review' as const,
+    ...(args.ctx === undefined ? {} : { ctx: args.ctx }),
+  };
+  let snapshot =
+    args.capabilities !== undefined &&
+    matchesSandboxSelectionSnapshot(args.capabilities, owner, selectionOptions)
+      ? args.capabilities
+      : undefined;
   try {
+    if (snapshot === undefined && !isRetiredSandboxAllocation(allocation)) {
+      snapshot = await getSandboxSelectionSnapshot(args.env, owner, selectionOptions);
+    }
+    if (snapshot !== undefined) args.onCapabilities?.(snapshot);
     await assertSandboxAllocationAvailable(
       args.env,
-      { userId: args.userId, ...(orgId === undefined ? {} : { orgId }) },
+      owner,
       allocation,
       'review',
-      args.ctx
+      args.ctx,
+      snapshot
     );
     return input;
   } catch (error) {

@@ -59,7 +59,18 @@ vi.mock('@kilocode/db/operation-ledger', async importOriginal => ({
 }));
 vi.mock('../db/pg.js', () => ({ getPgDb }));
 vi.mock('../environment-build/access.js', () => ({ environmentActorAccess: access }));
-vi.mock('../sandbox-selection.js', () => ({ getSandboxSelectionCapabilities: capabilities }));
+vi.mock('../sandbox-selection.js', () => ({
+  getSandboxSelectionCapabilities: capabilities,
+  getSandboxSelectionSnapshot: async (
+    env: unknown,
+    owner: { userId: string; orgId?: string },
+    options?: { capability?: 'review' | 'remediation' }
+  ) => ({
+    capabilities: await capabilities(env, owner, options),
+    owner,
+    ...(options?.capability === undefined ? {} : { capability: options.capability }),
+  }),
+}));
 vi.mock('./config-support.js', async importOriginal => ({
   ...(await importOriginal<typeof ConfigSupportModule>()),
   agentSecretEncryptionForWrite: publicKey,

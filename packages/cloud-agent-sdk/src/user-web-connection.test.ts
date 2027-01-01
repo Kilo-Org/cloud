@@ -180,29 +180,30 @@ describe('createUserWebConnection', () => {
     client.destroy();
   });
 
-  it('uses one stable logical viewer id per instance and safely appends query parameters', () => {
+  it('sends the one-use ticket in the WebSocket subprotocol and preserves query parameters', () => {
     const client = createUserWebConnection({
       websocketUrl: `${WS_URL}?source=web`,
-      getAuthToken: () => 'token with spaces',
+      getAuthToken: () => 'token.with_chars-123',
     });
     const release = client.retain();
 
-    expect(webSocketConstructor).toHaveBeenCalledWith(
-      `${WS_URL}?source=web&ticket=token+with+spaces&connectionId=uuid-1`
-    );
+    expect(webSocketConstructor).toHaveBeenCalledWith(`${WS_URL}?source=web&connectionId=uuid-1`, [
+      'kilo-session-ticket.token.with_chars-123',
+    ]);
     release();
 
     const secondRelease = client.retain();
     expect(webSocketConstructor).toHaveBeenLastCalledWith(
-      `${WS_URL}?source=web&ticket=token+with+spaces&connectionId=uuid-1`
+      `${WS_URL}?source=web&connectionId=uuid-1`,
+      ['kilo-session-ticket.token.with_chars-123']
     );
     secondRelease();
 
     const other = createUserWebConnection({ websocketUrl: WS_URL, getAuthToken: () => 'token' });
     const otherRelease = other.retain();
-    expect(webSocketConstructor).toHaveBeenLastCalledWith(
-      `${WS_URL}?ticket=token&connectionId=uuid-2`
-    );
+    expect(webSocketConstructor).toHaveBeenLastCalledWith(`${WS_URL}?connectionId=uuid-2`, [
+      'kilo-session-ticket.token',
+    ]);
     otherRelease();
     client.destroy();
     other.destroy();
@@ -302,9 +303,9 @@ describe('createUserWebConnection', () => {
 
       expect(sockets[0].close).toHaveBeenCalledTimes(1);
       expect(getAuthToken).toHaveBeenCalledTimes(2);
-      expect(webSocketConstructor).toHaveBeenLastCalledWith(
-        `${WS_URL}?ticket=new-token&connectionId=uuid-1`
-      );
+      expect(webSocketConstructor).toHaveBeenLastCalledWith(`${WS_URL}?connectionId=uuid-1`, [
+        'kilo-session-ticket.new-token',
+      ]);
       open(sockets[1]);
       expect(sockets[1].send).toHaveBeenCalledWith(
         JSON.stringify({ type: 'subscribe', sessionId: 'ses-1' })
@@ -620,7 +621,9 @@ describe('createUserWebConnection', () => {
     client.retain();
 
     expect(webSocketConstructor).toHaveBeenCalledTimes(1);
-    expect(webSocketConstructor).toHaveBeenCalledWith(`${WS_URL}?ticket=token&connectionId=uuid-1`);
+    expect(webSocketConstructor).toHaveBeenCalledWith(`${WS_URL}?connectionId=uuid-1`, [
+      'kilo-session-ticket.token',
+    ]);
     client.destroy();
   });
 
@@ -641,9 +644,9 @@ describe('createUserWebConnection', () => {
     await Promise.resolve();
 
     expect(webSocketConstructor).toHaveBeenCalledTimes(1);
-    expect(webSocketConstructor).toHaveBeenCalledWith(
-      `${WS_URL}?ticket=async-token&connectionId=uuid-1`
-    );
+    expect(webSocketConstructor).toHaveBeenCalledWith(`${WS_URL}?connectionId=uuid-1`, [
+      'kilo-session-ticket.async-token',
+    ]);
     client.destroy();
   });
 
@@ -708,9 +711,9 @@ describe('createUserWebConnection', () => {
       await Promise.resolve();
 
       expect(getAuthToken).toHaveBeenCalledTimes(2);
-      expect(webSocketConstructor).toHaveBeenCalledWith(
-        `${WS_URL}?ticket=recovered-token&connectionId=uuid-1`
-      );
+      expect(webSocketConstructor).toHaveBeenCalledWith(`${WS_URL}?connectionId=uuid-1`, [
+        'kilo-session-ticket.recovered-token',
+      ]);
       release();
       client.destroy();
     } finally {
@@ -748,9 +751,9 @@ describe('createUserWebConnection', () => {
 
       expect(getAuthToken).toHaveBeenCalledTimes(8);
       expect(client.isReconnectExhausted()).toBe(false);
-      expect(webSocketConstructor).toHaveBeenCalledWith(
-        `${WS_URL}?ticket=eventual-token&connectionId=uuid-1`
-      );
+      expect(webSocketConstructor).toHaveBeenCalledWith(`${WS_URL}?connectionId=uuid-1`, [
+        'kilo-session-ticket.eventual-token',
+      ]);
       release();
       client.destroy();
     } finally {
@@ -930,9 +933,9 @@ describe('createUserWebConnection', () => {
       for (let turn = 0; turn < 6; turn += 1) await Promise.resolve();
 
       expect(getAuthToken).toHaveBeenCalledTimes(2);
-      expect(webSocketConstructor).toHaveBeenCalledWith(
-        `${WS_URL}?ticket=recovered-token&connectionId=uuid-1`
-      );
+      expect(webSocketConstructor).toHaveBeenCalledWith(`${WS_URL}?connectionId=uuid-1`, [
+        'kilo-session-ticket.recovered-token',
+      ]);
 
       release();
       client.destroy();
@@ -1043,9 +1046,9 @@ describe('createUserWebConnection', () => {
       expect(getAuthToken).toHaveBeenCalledTimes(4);
       expect(client.isReconnectExhausted()).toBe(false);
       expect(listener).toHaveBeenLastCalledWith(false);
-      expect(webSocketConstructor).toHaveBeenCalledWith(
-        `${WS_URL}?ticket=recovered-token&connectionId=uuid-1`
-      );
+      expect(webSocketConstructor).toHaveBeenCalledWith(`${WS_URL}?connectionId=uuid-1`, [
+        'kilo-session-ticket.recovered-token',
+      ]);
 
       release();
       client.destroy();
@@ -1114,9 +1117,9 @@ describe('createUserWebConnection', () => {
       expect(getAuthToken).toHaveBeenCalledTimes(5);
       expect(client.isReconnectExhausted()).toBe(false);
       expect(listener).toHaveBeenLastCalledWith(false);
-      expect(webSocketConstructor).toHaveBeenCalledWith(
-        `${WS_URL}?ticket=online-token&connectionId=uuid-1`
-      );
+      expect(webSocketConstructor).toHaveBeenCalledWith(`${WS_URL}?connectionId=uuid-1`, [
+        'kilo-session-ticket.online-token',
+      ]);
 
       release();
       client.destroy();
@@ -1298,9 +1301,9 @@ describe('createUserWebConnection', () => {
       await Promise.resolve();
       await Promise.resolve();
       await Promise.resolve();
-      expect(webSocketConstructor).toHaveBeenCalledWith(
-        `${WS_URL}?ticket=fresh-token&connectionId=uuid-1`
-      );
+      expect(webSocketConstructor).toHaveBeenCalledWith(`${WS_URL}?connectionId=uuid-1`, [
+        'kilo-session-ticket.fresh-token',
+      ]);
       open();
       await Promise.resolve();
       inbound({ type: 'response', id: 'uuid-2', result: { done: true } });
@@ -1337,17 +1340,17 @@ describe('createUserWebConnection', () => {
       await Promise.resolve();
 
       expect(webSocketConstructor).not.toHaveBeenCalled();
-      expect(webSocketConstructor).not.toHaveBeenCalledWith(
-        `${WS_URL}?ticket=stale-token&connectionId=uuid-1`
-      );
+      expect(webSocketConstructor).not.toHaveBeenCalledWith(`${WS_URL}?connectionId=uuid-1`, [
+        'kilo-session-ticket.stale-token',
+      ]);
 
       second.resolve('fresh-token');
       await Promise.resolve();
       await Promise.resolve();
 
-      expect(webSocketConstructor).toHaveBeenCalledWith(
-        `${WS_URL}?ticket=fresh-token&connectionId=uuid-1`
-      );
+      expect(webSocketConstructor).toHaveBeenCalledWith(`${WS_URL}?connectionId=uuid-1`, [
+        'kilo-session-ticket.fresh-token',
+      ]);
 
       release();
       client.destroy();
@@ -1498,9 +1501,9 @@ describe('createUserWebConnection', () => {
       await Promise.resolve();
 
       expect(getAuthToken).toHaveBeenCalledTimes(2);
-      expect(webSocketConstructor).toHaveBeenCalledWith(
-        `${WS_URL}?ticket=online-token&connectionId=uuid-1`
-      );
+      expect(webSocketConstructor).toHaveBeenCalledWith(`${WS_URL}?connectionId=uuid-1`, [
+        'kilo-session-ticket.online-token',
+      ]);
       expect(removeOnline).not.toHaveBeenCalled();
       open();
       jest.advanceTimersByTime(1_000);
@@ -1547,9 +1550,9 @@ describe('createUserWebConnection', () => {
       await Promise.resolve();
 
       expect(getAuthToken).toHaveBeenCalledTimes(2);
-      expect(webSocketConstructor).toHaveBeenCalledWith(
-        `${WS_URL}?ticket=restored-token&connectionId=uuid-1`
-      );
+      expect(webSocketConstructor).toHaveBeenCalledWith(`${WS_URL}?connectionId=uuid-1`, [
+        'kilo-session-ticket.restored-token',
+      ]);
       release();
       client.destroy();
     } finally {
@@ -1587,9 +1590,9 @@ describe('createUserWebConnection', () => {
       await Promise.resolve();
 
       expect(getAuthToken).toHaveBeenCalledTimes(2);
-      expect(webSocketConstructor).toHaveBeenCalledWith(
-        `${WS_URL}?ticket=foreground-token&connectionId=uuid-1`
-      );
+      expect(webSocketConstructor).toHaveBeenCalledWith(`${WS_URL}?connectionId=uuid-1`, [
+        'kilo-session-ticket.foreground-token',
+      ]);
       release();
       client.destroy();
     } finally {
@@ -1867,9 +1870,9 @@ describe('createUserWebConnection', () => {
       open();
       inbound({ type: 'system', event: 'sessions.list', data: { sessions: [] } });
       expect(getAuthToken).toHaveBeenCalledTimes(1);
-      expect(webSocketConstructor).toHaveBeenLastCalledWith(
-        `${WS_URL}?ticket=old-token&connectionId=uuid-1`
-      );
+      expect(webSocketConstructor).toHaveBeenLastCalledWith(`${WS_URL}?connectionId=uuid-1`, [
+        'kilo-session-ticket.old-token',
+      ]);
 
       sockets[0].onclose?.({ code: 1006 } as CloseEvent);
       jest.advanceTimersByTime(60_000);
@@ -1877,9 +1880,9 @@ describe('createUserWebConnection', () => {
       await Promise.resolve();
 
       expect(getAuthToken).toHaveBeenCalledTimes(2);
-      expect(webSocketConstructor).toHaveBeenLastCalledWith(
-        `${WS_URL}?ticket=new-token&connectionId=uuid-1`
-      );
+      expect(webSocketConstructor).toHaveBeenLastCalledWith(`${WS_URL}?connectionId=uuid-1`, [
+        'kilo-session-ticket.new-token',
+      ]);
       client.destroy();
     } finally {
       jest.useRealTimers();

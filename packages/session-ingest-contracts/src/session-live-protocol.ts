@@ -66,6 +66,39 @@ export function liveTicketSubprotocol(ticket: string): string {
   return `${LIVE_TICKET_SUBPROTOCOL_PREFIX}${ticket}`;
 }
 
+export type LiveTicketSubprotocolParseResult =
+  | { status: 'none' }
+  | { status: 'invalid' }
+  | { status: 'ok'; ticket: string };
+
+const LIVE_TICKET_MAX_OFFER_CHARS = 8192;
+const LIVE_TICKET_TOKEN_RE = /^[A-Za-z0-9_.-]+$/;
+
+/**
+ * Parse the one-use ticket from a `Sec-WebSocket-Protocol` offer. Absence of
+ * any `kilo-session-ticket.*` token is `none`; a malformed, oversized, empty,
+ * or ambiguous offer is `invalid`, so callers never fall back to a URL ticket
+ * after seeing an unreadable subprotocol offer.
+ */
+export function parseLiveTicketSubprotocol(
+  header: string | null | undefined
+): LiveTicketSubprotocolParseResult {
+  if (header === null || header === undefined) return { status: 'none' };
+  if (header.length === 0 || header.length > LIVE_TICKET_MAX_OFFER_CHARS) {
+    return { status: 'invalid' };
+  }
+  const offers = header.split(',').map(value => value.trim());
+  if (offers.some(value => value.length === 0)) return { status: 'invalid' };
+  const tickets = offers.filter(value => value.startsWith(LIVE_TICKET_SUBPROTOCOL_PREFIX));
+  if (tickets.length === 0) return { status: 'none' };
+  if (tickets.length !== 1) return { status: 'invalid' };
+  const selected = tickets[0];
+  if (!selected) return { status: 'invalid' };
+  const ticket = selected.slice(LIVE_TICKET_SUBPROTOCOL_PREFIX.length);
+  if (!LIVE_TICKET_TOKEN_RE.test(ticket)) return { status: 'invalid' };
+  return { status: 'ok', ticket };
+}
+
 /**
  * Delivered error string the session-ingest relay sends when a command has no
  * target CLI socket (the instance disconnected). Shared by the producer and

@@ -370,6 +370,50 @@ describe('viewer keepalive auto-response', () => {
   });
 });
 
+describe('web socket subprotocol negotiation', () => {
+  it('echoes the validated ticket subprotocol on a /web upgrade', async () => {
+    const { doInstance } = setup();
+    const { response } = openSocketRequest(
+      doInstance,
+      '/web?connectionId=web-protocol&kiloUserId=usr_1',
+      { 'Sec-WebSocket-Protocol': 'kilo-session-ticket.ticket_1' }
+    );
+
+    const res = await response;
+    expect(res.status).toBe(101);
+    expect(res.headers.get('Sec-WebSocket-Protocol')).toBe('kilo-session-ticket.ticket_1');
+  });
+
+  it('does not echo a ticket subprotocol on a /web upgrade without one', async () => {
+    const { doInstance } = setup();
+    const { response } = openSocketRequest(
+      doInstance,
+      '/web?connectionId=web-no-protocol&kiloUserId=usr_1'
+    );
+
+    const res = await response;
+    expect(res.status).toBe(101);
+    expect(res.headers.get('Sec-WebSocket-Protocol')).toBeNull();
+  });
+
+  it('does not echo a ticket subprotocol on a /cli upgrade or a rejected /web upgrade', async () => {
+    const { doInstance } = setup();
+    const cli = await openSocketRequest(doInstance, '/cli?connectionId=cli-protocol', {
+      'Sec-WebSocket-Protocol': 'kilo-session-ticket.ticket_1',
+    }).response;
+    expect(cli.status).toBe(101);
+    expect(cli.headers.get('Sec-WebSocket-Protocol')).toBeNull();
+
+    const rejected = await openSocketRequest(
+      doInstance,
+      '/web?connectionId=web-rejected&sessionSid=invalid&kiloUserId=usr_1',
+      { 'Sec-WebSocket-Protocol': 'kilo-session-ticket.ticket_1' }
+    ).response;
+    expect(rejected.status).toBe(401);
+    expect(rejected.headers.get('Sec-WebSocket-Protocol')).toBeNull();
+  });
+});
+
 describe('UTS CLI relay authorization', () => {
   it('only claims persisted personal sessions and stops routing at expiry', async () => {
     const fixture = await createUtsFixture();
@@ -1457,6 +1501,43 @@ function connectCliSocket(doInstance: UserConnectionDO, connectionId: string): M
     })
   );
   return server;
+}
+
+function openSocketRequest(
+  doInstance: UserConnectionDO,
+  path: string,
+  headers: Record<string, string> = {}
+): { server: MockWS; response: Promise<Response> } {
+  const client = createMockWs();
+  const server = createMockWs();
+  vi.stubGlobal(
+    'WebSocketPair',
+    class {
+      0 = client;
+      1 = server;
+    }
+  );
+  vi.stubGlobal(
+    'Response',
+    class {
+      status: number;
+      headers: Headers;
+      webSocket: unknown;
+      constructor(_body?: BodyInit | null, init?: ResponseInit & { webSocket?: unknown }) {
+        this.status = init?.status ?? 200;
+        this.headers = new Headers(init?.headers);
+        this.webSocket = init?.webSocket;
+      }
+    }
+  );
+  const response = Promise.resolve(
+    doInstance.fetch(
+      new Request(`http://local${path}`, {
+        headers: { Upgrade: 'websocket', ...headers },
+      })
+    )
+  );
+  return { server, response };
 }
 
 /** Create a CLI WebSocket and add it to the context with proper attachment. */

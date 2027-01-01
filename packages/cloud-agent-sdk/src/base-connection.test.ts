@@ -153,6 +153,34 @@ it('drops an oversized inbound frame before parsing and reports it', () => {
   connection.destroy();
 });
 
+it('opens a single-argument WebSocket when getProtocols is omitted', () => {
+  const { connection } = createTestConnection();
+  connection.connect();
+  expect(webSocketMock.mock.calls[0]).toEqual(['ws://localhost:9999/test']);
+  connection.destroy();
+});
+
+it('passes refreshed protocols to WebSocket on connect and reconnect', () => {
+  jest.spyOn(Math, 'random').mockReturnValue(0);
+  const getProtocols = jest
+    .fn<string[] | undefined, []>()
+    .mockReturnValueOnce(['kilo-session-ticket.first'])
+    .mockReturnValue(['kilo-session-ticket.second']);
+  const { connection } = createTestConnection({ getProtocols });
+
+  connection.connect();
+  expect(webSocketMock).toHaveBeenLastCalledWith('ws://localhost:9999/test', [
+    'kilo-session-ticket.first',
+  ]);
+
+  closeSocket(0);
+  jest.advanceTimersByTime(500);
+  expect(webSocketMock).toHaveBeenLastCalledWith('ws://localhost:9999/test', [
+    'kilo-session-ticket.second',
+  ]);
+  connection.destroy();
+});
+
 describe('createBaseConnection – stale WebSocket recovery', () => {
   describe('visibility change', () => {
     it('reconnects with reset attempts when tab becomes visible and WS is dead', () => {

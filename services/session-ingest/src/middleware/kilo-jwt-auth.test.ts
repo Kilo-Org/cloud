@@ -1701,6 +1701,99 @@ describe('kiloJwtAuthMiddleware', () => {
     expect(await res.json()).toEqual({ user_id: 'usr_123' });
   });
 
+  it('accepts a fresh ticket in the websocket subprotocol', async () => {
+    const ticketStore = makeTicketStore();
+    const ticket = ticketStore.mint('usr_123', Date.now() + 60_000);
+
+    const res = await makeApp().fetch(
+      new Request('http://local/api/user/web', {
+        headers: {
+          Upgrade: 'websocket',
+          'Sec-WebSocket-Protocol': `kilo-session-ticket.${ticket}`,
+        },
+      }),
+      makeEnv(TEST_JWT_SECRET, ticketStore)
+    );
+
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ user_id: 'usr_123' });
+    expect(ticketStore.tickets.size).toBe(0);
+  });
+
+  it('refuses a query ticket presented alongside a subprotocol ticket', async () => {
+    const ticketStore = makeTicketStore();
+    const queryTicket = ticketStore.mint('usr_123', Date.now() + 60_000);
+    const protocolTicket = ticketStore.mint('usr_123', Date.now() + 60_000);
+
+    const res = await makeApp().fetch(
+      new Request(`http://local/api/user/web?ticket=${queryTicket}`, {
+        headers: {
+          Upgrade: 'websocket',
+          'Sec-WebSocket-Protocol': `kilo-session-ticket.${protocolTicket}`,
+        },
+      }),
+      makeEnv(TEST_JWT_SECRET, ticketStore)
+    );
+
+    expect(res.status).toBe(401);
+    expect(ticketStore.tickets.size).toBe(2);
+  });
+
+  it('refuses a malformed ticket subprotocol instead of falling back to the query ticket', async () => {
+    const ticketStore = makeTicketStore();
+    const ticket = ticketStore.mint('usr_123', Date.now() + 60_000);
+
+    const res = await makeApp().fetch(
+      new Request(`http://local/api/user/web?ticket=${ticket}`, {
+        headers: {
+          Upgrade: 'websocket',
+          'Sec-WebSocket-Protocol': 'kilo-session-ticket.',
+        },
+      }),
+      makeEnv(TEST_JWT_SECRET, ticketStore)
+    );
+
+    expect(res.status).toBe(401);
+    expect(ticketStore.tickets.size).toBe(1);
+  });
+
+  it('refuses an ambiguous ticket subprotocol instead of falling back to the query ticket', async () => {
+    const ticketStore = makeTicketStore();
+    const ticket = ticketStore.mint('usr_123', Date.now() + 60_000);
+    const otherTicket = ticketStore.mint('usr_123', Date.now() + 60_000);
+
+    const res = await makeApp().fetch(
+      new Request(`http://local/api/user/web?ticket=${ticket}`, {
+        headers: {
+          Upgrade: 'websocket',
+          'Sec-WebSocket-Protocol': `kilo-session-ticket.${ticket}, kilo-session-ticket.${otherTicket}`,
+        },
+      }),
+      makeEnv(TEST_JWT_SECRET, ticketStore)
+    );
+
+    expect(res.status).toBe(401);
+    expect(ticketStore.tickets.size).toBe(2);
+  });
+
+  it('refuses an oversized ticket subprotocol instead of falling back to the query ticket', async () => {
+    const ticketStore = makeTicketStore();
+    const ticket = ticketStore.mint('usr_123', Date.now() + 60_000);
+
+    const res = await makeApp().fetch(
+      new Request(`http://local/api/user/web?ticket=${ticket}`, {
+        headers: {
+          Upgrade: 'websocket',
+          'Sec-WebSocket-Protocol': `kilo-session-ticket.${'a'.repeat(8200)}`,
+        },
+      }),
+      makeEnv(TEST_JWT_SECRET, ticketStore)
+    );
+
+    expect(res.status).toBe(401);
+    expect(ticketStore.tickets.size).toBe(1);
+  });
+
   it('rechecks a UTS-bound ticket grant against the live feed at redemption', async () => {
     const fixture = await (developmentFixture ??= createUtsFixture());
     const ticketStore = makeTicketStore();

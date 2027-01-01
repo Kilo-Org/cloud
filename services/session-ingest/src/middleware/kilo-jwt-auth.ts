@@ -1,4 +1,5 @@
 import { canonicalOrganizationIdSchema } from '@kilocode/app-shared/organizations';
+import { parseLiveTicketSubprotocol } from '@kilocode/session-ingest-contracts';
 import { findActiveDeviceSession } from '@kilocode/worker-utils/device-session-auth';
 import { createMiddleware } from 'hono/factory';
 import { extractBearerToken, hasEffectiveOrganizationAccess } from '@kilocode/worker-utils';
@@ -353,7 +354,15 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
     return observed;
   };
   if (websocketUpgrade && c.req.method === 'GET' && c.req.path === WEB_WEBSOCKET_PATH) {
-    const ticket = c.req.query('ticket');
+    const offeredTicket = parseLiveTicketSubprotocol(c.req.header('Sec-WebSocket-Protocol'));
+    if (offeredTicket.status === 'invalid') {
+      return c.json({ success: false, error: 'Missing or invalid ticket' }, 401);
+    }
+    const queryTicket = c.req.query('ticket');
+    if (offeredTicket.status === 'ok' && queryTicket !== undefined) {
+      return c.json({ success: false, error: 'Missing or invalid ticket' }, 401);
+    }
+    const ticket = offeredTicket.status === 'ok' ? offeredTicket.ticket : queryTicket;
     if (!ticket) {
       return c.json({ success: false, error: 'Missing or invalid ticket' }, 401);
     }

@@ -68,6 +68,8 @@ import {
   VIEWER_PING_FRAME,
   VIEWER_PONG_FRAME,
   connectionCapabilitiesSchema,
+  liveTicketSubprotocol,
+  parseLiveTicketSubprotocol,
   prHeadRefSchema,
   prHeadShaSchema,
   prNumberSchema,
@@ -1166,6 +1168,7 @@ export class UserConnectionDO extends DurableObject<Env> {
     const [client, server] = [pair[0], pair[1]];
     const connectionId = url.searchParams.get('connectionId') || crypto.randomUUID();
     const deviceSessionId = url.searchParams.get('deviceSessionId') ?? undefined;
+    let acceptedWebProtocol: string | undefined;
 
     if (role === 'cli') {
       const rawGrant = request.headers.get(CLI_RELAY_GRANT_HEADER);
@@ -1228,6 +1231,12 @@ export class UserConnectionDO extends DurableObject<Env> {
         });
       }
     } else {
+      const offeredTicket = parseLiveTicketSubprotocol(
+        request.headers.get('Sec-WebSocket-Protocol')
+      );
+      if (offeredTicket.status === 'ok') {
+        acceptedWebProtocol = liveTicketSubprotocol(offeredTicket.ticket);
+      }
       const subscriptionOnly = url.searchParams.get('subscriptionOnly') === 'true';
       const kiloUserId = url.searchParams.get('kiloUserId') ?? undefined;
       // The grant a UTS-minted relay ticket was redeemed for (server-verified). Absent on a
@@ -1332,7 +1341,13 @@ export class UserConnectionDO extends DurableObject<Env> {
       });
     }
 
-    return new Response(null, { status: 101, webSocket: client });
+    return new Response(null, {
+      status: 101,
+      webSocket: client,
+      ...(acceptedWebProtocol
+        ? { headers: { 'Sec-WebSocket-Protocol': acceptedWebProtocol } }
+        : {}),
+    });
   }
 
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {

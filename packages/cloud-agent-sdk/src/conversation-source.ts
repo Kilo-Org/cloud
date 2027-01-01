@@ -13,26 +13,69 @@ import {
   type NativeTextReasoningEventType,
 } from './native-conversation-reducer';
 import {
-  projectKilo2Message,
+  countKilo2MessageItems,
+  hasUnresolvedKilo2Assets,
+  kilo2MessageHeaderKey,
+  nativeContentOffset,
+  projectKilo2MessageHeaderParts,
+  projectKilo2MessageInfo,
+  projectKilo2MessageItem,
   readKilo2ContentLayout,
+  readKilo2MessageItem,
   isCompactionSummaryPart,
   kilo2ContentLayoutKey,
   kilo2PartPosition,
   type Kilo2ContentLayout,
+  type Kilo2ProjectionOptions,
 } from './kilo2-source-messages';
+import { projectKilo2Notification } from './kilo2-notification';
 import { NATIVE_MESSAGE_MAX_PARTS } from './limits';
 import type { SessionSnapshot } from './types';
 import { structurallyEqual } from './storage/helpers';
 
 const MAX_TRACKED_MESSAGES = 2048;
 const EMISSION_CACHE_TTL_MS = 60_000;
+const liveProjectionOptions: Kilo2ProjectionOptions = {};
 
 type ProjectedMessage = SessionSnapshot['messages'][number];
+type ProjectedPart = ProjectedMessage['parts'][number];
+type CachedItem = {
+  native: unknown;
+  parts: ProjectedPart[];
+};
+type CachedHeader = {
+  key: unknown;
+  parts: ProjectedPart[];
+};
+type ProjectionContext = {
+  sessionID: string;
+  messageID: string;
+  type: string;
+  offset: 0 | 1;
+  timeCreated: number;
+  options: Kilo2ProjectionOptions;
+};
 type EmittedMessage = {
   info: ProjectedMessage['info'];
-  parts: Map<string, ProjectedMessage['parts'][number]>;
+  parts: Map<string, ProjectedPart>;
   expiresAt: number;
+  context: ProjectionContext;
+  header: CachedHeader;
+  items: CachedItem[];
+  invalidated: Set<string>;
+  hasReasoning: boolean;
 };
+
+function sameProjectionContext(a: ProjectionContext, b: ProjectionContext): boolean {
+  return (
+    a.sessionID === b.sessionID &&
+    a.messageID === b.messageID &&
+    a.type === b.type &&
+    a.offset === b.offset &&
+    a.timeCreated === b.timeCreated &&
+    a.options === b.options
+  );
+}
 
 export type ConversationSource = { version: 'v1' } | { version: 'v2' };
 
@@ -95,7 +138,10 @@ export function createConversationSourceReader() {
     }
   }
   function invalidateEmittedPart(messageId: string, partId: string): void {
-    emittedMessages.get(messageId)?.parts.delete(partId);
+    const entry = emittedMessages.get(messageId);
+    if (!entry) return;
+    entry.parts.delete(partId);
+    entry.invalidated.add(partId);
   }
   function observeReasoning(
     messageId: string,
@@ -105,6 +151,18 @@ export function createConversationSourceReader() {
     for (const part of parts)
       if (part.type === 'reasoning' && !starts.has(part.id)) starts.set(part.id, part.time.start);
     if (starts.size) setBounded(reasoningStarts, messageId, starts, MAX_TRACKED_MESSAGES);
+  }
+  function observeReasoningIfPresent(
+    messageId: string,
+    parts: SessionSnapshot['messages'][number]['parts']
+  ) {
+    if (parts.some(part => part.type === 'reasoning')) observeReasoning(messageId, parts);
+  }
+  function observeAllReasoning(messageId: string, entry: EmittedMessage) {
+    const reasoningParts: ProjectedPart[] = [];
+    for (const item of entry.items)
+      for (const part of item.parts) if (part.type === 'reasoning') reasoningParts.push(part);
+    if (reasoningParts.length) observeReasoning(messageId, reasoningParts);
   }
   /** The content position of one item, or `undefined` once the message holds too many. */
   function positionOf(messageId: string, kind: string, ordinal: number): number | undefined {
@@ -126,36 +184,209 @@ export function createConversationSourceReader() {
     if (type === 'conversation.message.updated') {
       const parsed = kilo2ConversationMessageSchema.safeParse(properties);
       if (!parsed.success) return [];
-      const { source, message, parentID } = parsed.data;
-      if (message.time.completed !== undefined) markCompleted(message.id);
-      setBounded(layouts, message.id, readKilo2ContentLayout(message), MAX_TRACKED_MESSAGES);
+      const { source, message: rawMessage, parentID } = parsed.data;
+      if (rawMessage.time.completed !== undefined) markCompleted(rawMessage.id);
+      setBounded(layouts, rawMessage.id, readKilo2ContentLayout(rawMessage), MAX_TRACKED_MESSAGES);
+      const now = Date.now();
+      const previous = emittedMessages.get(rawMessage.id);
+      const cached = previous !== undefined && now < previous.expiresAt ? previous : undefined;
+      const message = projectKilo2Notification(rawMessage);
+      if (
+        message !== rawMessage &&
+        hasUnresolvedKilo2Assets(
+          rawMessage,
+          liveProjectionOptions.assetURLs,
+          liveProjectionOptions.unavailable
+        )
+      )
+        return [];
       // A live event must never throw into the socket handler: omit only the message
       // that cannot display and keep the rest of the event batch.
-      const display = projectKilo2Message(source.session, message, parentID);
-      if (!display) return [];
-      observeReasoning(message.id, display.parts);
-      const now = Date.now();
-      const previous = emittedMessages.get(message.id);
-      const cached = previous !== undefined && now < previous.expiresAt ? previous : undefined;
-      const events: NormalizedEvent[] = [];
-      if (!cached || !structurallyEqual(cached.info, display.info)) {
-        events.push({ type: 'message.updated', info: display.info });
+      let info: ProjectedMessage['info'] | undefined;
+      try {
+        info = projectKilo2MessageInfo(source.session, message, parentID ?? '');
+      } catch (error) {
+        console.error(
+          `[ConversationSource] Native message ${rawMessage.id} projection failed:`,
+          error
+        );
+        return [];
       }
-      const emittedParts = new Map<string, ProjectedMessage['parts'][number]>();
-      for (const part of display.parts) {
-        emittedParts.set(part.id, part);
-        const priorPart = cached?.parts.get(part.id);
-        if (!priorPart || !structurallyEqual(priorPart, part)) {
-          events.push({ type: 'message.part.updated', part });
+      if (!info) return [];
+      if (info.role === 'assistant' && parentID !== undefined) info.parentID = parentID;
+      const context: ProjectionContext = {
+        sessionID: source.session.id,
+        messageID: message.id,
+        type: message.type,
+        offset: nativeContentOffset(message),
+        timeCreated: message.time.created,
+        options: liveProjectionOptions,
+      };
+      const itemCount = countKilo2MessageItems(message);
+      if (!cached || !sameProjectionContext(cached.context, context)) {
+        try {
+          const headerKey = kilo2MessageHeaderKey(message, info);
+          const headerParts = projectKilo2MessageHeaderParts(source.session, message, info);
+          const items: CachedItem[] = [];
+          for (let index = 0; index < itemCount; index += 1) {
+            const native = readKilo2MessageItem(message, index);
+            const projected = projectKilo2MessageItem(
+              source.session,
+              message,
+              index,
+              liveProjectionOptions,
+              true
+            );
+            if (!projected || projected.unresolved) return [];
+            items.push({ native, parts: projected.parts });
+          }
+          const events: NormalizedEvent[] = [{ type: 'message.updated', info }];
+          const emittedParts = new Map<string, ProjectedPart>();
+          for (const part of headerParts) {
+            emittedParts.set(part.id, part);
+            events.push({ type: 'message.part.updated', part });
+          }
+          for (const item of items)
+            for (const part of item.parts) {
+              emittedParts.set(part.id, part);
+              events.push({ type: 'message.part.updated', part });
+            }
+          const entry: EmittedMessage = {
+            info,
+            parts: emittedParts,
+            expiresAt: now + EMISSION_CACHE_TTL_MS,
+            context,
+            header: { key: headerKey, parts: headerParts },
+            items,
+            invalidated: new Set(),
+            hasReasoning: false,
+          };
+          for (const item of items)
+            if (item.parts.some(part => part.type === 'reasoning')) {
+              entry.hasReasoning = true;
+              observeReasoning(message.id, item.parts);
+            }
+          setBoundedExpiring(emittedMessages, message.id, entry, MAX_TRACKED_MESSAGES, now);
+          return events;
+        } catch (error) {
+          console.error(
+            `[ConversationSource] Native message ${rawMessage.id} projection failed:`,
+            error
+          );
+          return [];
         }
       }
-      setBoundedExpiring(
-        emittedMessages,
-        message.id,
-        { info: display.info, parts: emittedParts, expiresAt: now + EMISSION_CACHE_TTL_MS },
-        MAX_TRACKED_MESSAGES,
-        now
-      );
+      const headerKey = kilo2MessageHeaderKey(message, info);
+      const headerChanged = !structurallyEqual(cached.header.key, headerKey);
+      const changed: { index: number; item: CachedItem }[] = [];
+      let changedHasReasoning = false;
+      let headerParts: ProjectedPart[] | undefined;
+      try {
+        if (headerChanged)
+          headerParts = projectKilo2MessageHeaderParts(source.session, message, info);
+        for (let index = 0; index < itemCount; index += 1) {
+          const native = readKilo2MessageItem(message, index);
+          const previousItem = cached.items[index];
+          if (previousItem && structurallyEqual(previousItem.native, native)) continue;
+          const projected = projectKilo2MessageItem(
+            source.session,
+            message,
+            index,
+            liveProjectionOptions,
+            true
+          );
+          if (!projected || projected.unresolved) return [];
+          changed.push({ index, item: { native, parts: projected.parts } });
+          if (!changedHasReasoning && projected.parts.some(part => part.type === 'reasoning'))
+            changedHasReasoning = true;
+        }
+      } catch (error) {
+        console.error(
+          `[ConversationSource] Native message ${rawMessage.id} projection failed:`,
+          error
+        );
+        return [];
+      }
+      const events: NormalizedEvent[] = [];
+      if (!structurallyEqual(cached.info, info)) events.push({ type: 'message.updated', info });
+      cached.info = info;
+      const invalidated = cached.invalidated;
+      const headerInvalidated =
+        !headerChanged && cached.header.parts.some(part => invalidated.has(part.id));
+      const invalidatedItemIndexes =
+        invalidated.size > 0 && itemCount > 0 ? new Set<number>() : undefined;
+      if (invalidatedItemIndexes) {
+        const limit = Math.min(cached.items.length, itemCount);
+        for (let index = 0; index < limit; index += 1) {
+          const item = cached.items[index];
+          if (item && item.parts.some(part => invalidated.has(part.id)))
+            invalidatedItemIndexes.add(index);
+        }
+      }
+      if (headerChanged && headerParts) {
+        for (const part of cached.header.parts)
+          if (!headerParts.some(next => next.id === part.id)) cached.parts.delete(part.id);
+        cached.header = { key: headerKey, parts: headerParts };
+      }
+      for (const change of changed) {
+        const previousItem = cached.items[change.index];
+        if (previousItem)
+          for (const part of previousItem.parts)
+            if (!change.item.parts.some(next => next.id === part.id)) cached.parts.delete(part.id);
+        cached.items[change.index] = change.item;
+      }
+      for (let index = itemCount; index < cached.items.length; index += 1) {
+        const removed = cached.items[index];
+        if (!removed) continue;
+        for (const part of removed.parts) cached.parts.delete(part.id);
+      }
+      cached.items.length = itemCount;
+      if (headerChanged && headerParts) {
+        for (const part of headerParts) {
+          const prior = cached.parts.get(part.id);
+          if (!prior || !structurallyEqual(prior, part))
+            events.push({ type: 'message.part.updated', part });
+          cached.parts.set(part.id, part);
+        }
+      } else if (headerInvalidated) {
+        for (const part of cached.header.parts)
+          if (invalidated.has(part.id) && !cached.parts.has(part.id)) {
+            events.push({ type: 'message.part.updated', part });
+            cached.parts.set(part.id, part);
+          }
+      }
+      let changePosition = 0;
+      for (let index = 0; index < itemCount; index += 1) {
+        const isChanged =
+          changePosition < changed.length && changed[changePosition]?.index === index;
+        if (isChanged) changePosition += 1;
+        const item = cached.items[index];
+        if (!item) continue;
+        if (isChanged) {
+          for (const part of item.parts) {
+            const prior = cached.parts.get(part.id);
+            if (!prior || !structurallyEqual(prior, part))
+              events.push({ type: 'message.part.updated', part });
+            cached.parts.set(part.id, part);
+          }
+        } else if (invalidatedItemIndexes?.has(index)) {
+          for (const part of item.parts)
+            if (invalidated.has(part.id) && !cached.parts.has(part.id)) {
+              events.push({ type: 'message.part.updated', part });
+              cached.parts.set(part.id, part);
+            }
+        }
+      }
+      invalidated.clear();
+      if (cached.hasReasoning && !reasoningStarts.has(message.id))
+        observeAllReasoning(message.id, cached);
+      else {
+        if (headerChanged && headerParts) observeReasoningIfPresent(message.id, headerParts);
+        for (const change of changed) observeReasoningIfPresent(message.id, change.item.parts);
+      }
+      if (changedHasReasoning) cached.hasReasoning = true;
+      cached.expiresAt = now + EMISSION_CACHE_TTL_MS;
+      setBoundedExpiring(emittedMessages, message.id, cached, MAX_TRACKED_MESSAGES, now);
       return events;
     }
     if (type !== 'conversation.event') return [];

@@ -1528,3 +1528,320 @@ describe('native display part-id grammar', () => {
     expect(kilo2PartFileId('msg_answer', 3, 2)).toBe('msg_answer_000003_file_2');
   });
 });
+
+describe('incremental live v2 message projection', () => {
+  const messageUpdated = (
+    reader: ReturnType<typeof createConversationSourceReader>,
+    message: unknown,
+    eventSource: unknown = source
+  ) =>
+    reader.read(
+      wire('conversation.message.updated', {
+        sessionID: session.id,
+        source: eventSource,
+        message,
+      })
+    ).events;
+  type Events = ReturnType<typeof messageUpdated>;
+  const partIds = (events: Events) =>
+    events.flatMap(event => (event.type === 'message.part.updated' ? [event.part.id] : []));
+
+  it('reuses unchanged attachment-bearing items instead of re-projecting them', () => {
+    const reader = createConversationSourceReader();
+    const remoteTool = (index: number) => ({
+      type: 'tool',
+      id: `call_remote_${index}`,
+      name: 'read',
+      state: {
+        status: 'completed',
+        input: { path: `remote-${index}.png` },
+        content: [
+          { type: 'text', text: `remote ${index}` },
+          { type: 'file', uri: `https://example.test/${index}.png`, mime: 'image/png' },
+        ],
+      },
+    });
+    const content = [
+      remoteTool(0),
+      remoteTool(1),
+      remoteTool(2),
+      remoteTool(3),
+      { type: 'text', text: 'stream 0' },
+    ];
+    const send = (nextContent: unknown[]) =>
+      messageUpdated(reader, {
+        id: 'msg_work_count',
+        type: 'assistant',
+        time: { created: 2 },
+        content: nextContent,
+      });
+    expect(partIds(send(content))).toHaveLength(5);
+    const stringify = jest.spyOn(JSON, 'stringify');
+    try {
+      const events = send([...content.slice(0, 4), { type: 'text', text: 'stream 1' }]);
+      expect(stringify).not.toHaveBeenCalled();
+      expect(events).toHaveLength(1);
+      expect(events[0]).toEqual({
+        type: 'message.part.updated',
+        part: expect.objectContaining({ text: 'stream 1' }),
+      });
+    } finally {
+      stringify.mockRestore();
+    }
+  });
+
+  it('drops removed parts without removal events and emits them when they reappear', () => {
+    const reader = createConversationSourceReader();
+    const messageId = 'msg_readd';
+    const tool = {
+      type: 'tool',
+      id: 'call_readd',
+      name: 'read',
+      state: {
+        status: 'completed',
+        input: {},
+        content: [
+          { type: 'text', text: 'ok' },
+          { type: 'file', uri: 'data:image/png;base64,AQID', mime: 'image/png' },
+        ],
+      },
+    };
+    const content = [{ type: 'text', text: 'kept' }, tool];
+    const send = (nextContent: unknown[]) =>
+      messageUpdated(reader, {
+        id: messageId,
+        type: 'assistant',
+        time: { created: 2 },
+        content: nextContent,
+      });
+    expect(partIds(send(content))).toEqual([
+      kilo2PartId(messageId, 0),
+      kilo2PartId(messageId, 1),
+      kilo2ToolFileId(messageId, 1, 1),
+    ]);
+    expect(send([{ type: 'text', text: 'kept' }])).toEqual([]);
+    expect(partIds(send(content))).toEqual([
+      kilo2PartId(messageId, 1),
+      kilo2ToolFileId(messageId, 1, 1),
+    ]);
+  });
+
+  it('re-projects and emits the full message when projection context changes', () => {
+    const reader = createConversationSourceReader();
+    const message = {
+      id: 'msg_context',
+      type: 'assistant',
+      time: { created: 2 },
+      content: [
+        { type: 'reasoning', text: 'think' },
+        { type: 'text', text: 'answer' },
+      ],
+    };
+    expect(partIds(messageUpdated(reader, message))).toHaveLength(2);
+    expect(messageUpdated(reader, message)).toEqual([]);
+    const changed = messageUpdated(reader, { ...message, time: { created: 5 } });
+    expect(changed[0]).toMatchObject({ type: 'message.updated' });
+    expect(partIds(changed)).toEqual([
+      kilo2PartId('msg_context', 0),
+      kilo2PartId('msg_context', 1),
+    ]);
+  });
+
+  it('suppresses unresolved updates without mutating the emitted cache or expiry', () => {
+    let now = 1_000;
+    const nowSpy = jest.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      const good = {
+        id: 'msg_gate_cache',
+        type: 'assistant',
+        time: { created: 2 },
+        content: [{ type: 'text', text: 'stable' }],
+      };
+      const unresolved = {
+        ...good,
+        content: [
+          { type: 'text', text: 'stable' },
+          {
+            type: 'tool',
+            id: 'call_media',
+            name: 'read',
+            state: {
+              status: 'completed',
+              input: {},
+              content: [{ type: 'file', uri: `media:${'a'.repeat(64)}`, mime: 'image/png' }],
+            },
+          },
+        ],
+      };
+      const reader = createConversationSourceReader();
+      expect(partIds(messageUpdated(reader, good))).toHaveLength(1);
+      now = 30_000;
+      expect(messageUpdated(reader, unresolved)).toEqual([]);
+      now = 30_001;
+      expect(messageUpdated(reader, good)).toEqual([]);
+
+      const expiryReader = createConversationSourceReader();
+      now = 1_000;
+      expect(partIds(messageUpdated(expiryReader, good))).toHaveLength(1);
+      now = 30_000;
+      expect(messageUpdated(expiryReader, unresolved)).toEqual([]);
+      now = 61_000;
+      const expired = messageUpdated(expiryReader, good);
+      expect(expired[0]).toMatchObject({ type: 'message.updated' });
+      expect(partIds(expired)).toHaveLength(1);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('emits changed and invalidated parts in display order', () => {
+    const reader = createConversationSourceReader();
+    const message = {
+      id: 'msg_order',
+      type: 'assistant',
+      time: { created: 2 },
+      content: [
+        { type: 'text', text: 'a' },
+        { type: 'text', text: 'b' },
+      ],
+    };
+    expect(partIds(messageUpdated(reader, message))).toHaveLength(2);
+    reader.read(
+      wire('conversation.event', {
+        sessionID: session.id,
+        source: { version: 'v2' },
+        event: {
+          id: 'evt_order',
+          type: 'session.text.ended',
+          data: {
+            sessionID: session.id,
+            assistantMessageID: 'msg_order',
+            ordinal: 1,
+            text: 'b',
+          },
+        },
+      })
+    );
+    const events = messageUpdated(reader, {
+      ...message,
+      content: [
+        { type: 'text', text: 'a2' },
+        { type: 'text', text: 'b' },
+      ],
+    });
+    expect(partIds(events)).toEqual([kilo2PartId('msg_order', 0), kilo2PartId('msg_order', 1)]);
+    expect(events[0]).toMatchObject({
+      type: 'message.part.updated',
+      part: { id: kilo2PartId('msg_order', 0), text: 'a2' },
+    });
+    expect(events[1]).toMatchObject({
+      type: 'message.part.updated',
+      part: { id: kilo2PartId('msg_order', 1), text: 'b' },
+    });
+  });
+
+  it('keeps reasoning start times for unchanged items across live updates', () => {
+    const reader = createConversationSourceReader();
+    const reasoning = { type: 'reasoning', text: 'thinking', time: { created: 10 } };
+    const message = {
+      id: 'msg_reason',
+      type: 'assistant',
+      time: { created: 2 },
+      content: [reasoning, { type: 'text', text: 'a' }],
+    };
+    expect(partIds(messageUpdated(reader, message))).toHaveLength(2);
+    expect(
+      partIds(
+        messageUpdated(reader, {
+          ...message,
+          content: [reasoning, { type: 'text', text: 'b' }],
+        })
+      )
+    ).toHaveLength(1);
+    const events = reader.read(
+      wire('conversation.event', {
+        sessionID: session.id,
+        source: { version: 'v2' },
+        event: {
+          id: 'evt_reason',
+          type: 'session.reasoning.ended',
+          created: 99,
+          data: {
+            sessionID: session.id,
+            assistantMessageID: 'msg_reason',
+            ordinal: 0,
+            text: 'thinking',
+          },
+        },
+      })
+    ).events;
+    expect(events).toEqual([
+      expect.objectContaining({
+        type: 'message.part.updated',
+        part: expect.objectContaining({
+          id: kilo2PartId('msg_reason', 0),
+          type: 'reasoning',
+          time: { start: 10, end: 99 },
+        }),
+      }),
+    ]);
+  });
+
+  const parityMessages: [string, unknown][] = [
+    [
+      'user',
+      {
+        id: 'msg_parity_user',
+        type: 'user',
+        time: { created: 1 },
+        text: 'hello',
+        files: [{ mime: 'image/png', data: 'AQID', source: { type: 'inline' } }],
+      },
+    ],
+    [
+      'assistant',
+      {
+        id: 'msg_parity_assistant',
+        type: 'assistant',
+        time: { created: 2, completed: 3 },
+        content: [
+          { type: 'reasoning', text: 'thinking' },
+          { type: 'text', text: 'done' },
+        ],
+      },
+    ],
+    [
+      'compaction',
+      {
+        id: 'msg_parity_compaction',
+        type: 'compaction',
+        time: { created: 4, completed: 5 },
+        status: 'completed',
+        reason: 'auto',
+        summary: 'summary text',
+        content: [{ type: 'text', text: 'body' }],
+      },
+    ],
+    [
+      'synthetic',
+      {
+        id: 'msg_parity_synthetic',
+        type: 'synthetic',
+        time: { created: 6 },
+        text: '<system-reminder>remember this</system-reminder>',
+      },
+    ],
+  ];
+  it.each(parityMessages)(
+    'matches history projection on the first live update for %s messages',
+    (_kind, message) => {
+      const reader = createConversationSourceReader();
+      const events = messageUpdated(reader, message);
+      const display = readKilo2Messages(session, [kilo2MessageSchema.parse(message)])[0];
+      expect(events[0]).toEqual({ type: 'message.updated', info: display?.info });
+      expect(events.slice(1)).toEqual(
+        display?.parts.map(part => ({ type: 'message.part.updated', part }))
+      );
+    }
+  );
+});

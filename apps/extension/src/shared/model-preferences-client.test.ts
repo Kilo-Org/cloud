@@ -346,6 +346,25 @@ describe('model preferences client', () => {
     );
   });
 
+  it('keeps a 200 error envelope retryable without exposing a 2xx status', async () => {
+    captureFetch(() =>
+      trpcError({
+        code: 'INTERNAL_SERVER_ERROR',
+        httpStatus: 200,
+        message: 'boom',
+        rpcCode: -32_603,
+      })
+    );
+    await expectModelPreferencesError(
+      () => fetchModelPreferences(clientOpts()),
+      error => {
+        expect(error.status).toBeNull();
+        expect(error.trpcCode).toBe('INTERNAL_SERVER_ERROR');
+        expect(classifyModelPreferencesError(error)).toBe('retryable');
+      }
+    );
+  });
+
   it('maps tRPC INTERNAL_SERVER_ERROR envelope to retryable', async () => {
     captureFetch(() =>
       trpcError({

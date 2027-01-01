@@ -108,11 +108,12 @@ const toModelPreferencesError = (
     parsed.success && parsed.data.message !== undefined
       ? parsed.data.message
       : 'Model preferences request failed';
+  const httpStatus =
+    direct?.httpStatus ?? nested?.httpStatus ?? responseStatus ?? observedResponseStatus ?? null;
 
   return new ModelPreferencesError(message, {
     cause: error,
-    status:
-      direct?.httpStatus ?? nested?.httpStatus ?? responseStatus ?? observedResponseStatus ?? null,
+    status: httpStatus !== null && httpStatus >= 200 && httpStatus < 300 ? null : httpStatus,
     trpcCode: direct?.code ?? nested?.code ?? null,
   });
 };

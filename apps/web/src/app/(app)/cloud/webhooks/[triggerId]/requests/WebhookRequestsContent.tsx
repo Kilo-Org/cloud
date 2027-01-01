@@ -347,7 +347,10 @@ export function WebhookRequestsContent({
 
   // Fetch requests, refreshing every 10 seconds only while at least one request
   // is still being processed. Both queries return server-side summary
-  // projections; raw headers and body load on demand when details expand.
+  // projections; only the owner view loads raw headers and body on demand via
+  // detailsQuery when non-scheduled details expand. The admin view renders
+  // masked headers and body byte length from its summary, with detailsQuery
+  // disabled.
   const {
     data: adminRequests,
     isLoading: isLoadingAdminRequests,

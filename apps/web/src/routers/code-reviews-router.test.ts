@@ -4345,6 +4345,9 @@ describe('review agent config repository model overrides', () => {
     await db
       .delete(organization_memberships)
       .where(eq(organization_memberships.organization_id, organization.id));
+    await db
+      .delete(organization_audit_logs)
+      .where(eq(organization_audit_logs.organization_id, organization.id));
     await db.delete(organizations).where(eq(organizations.id, organization.id));
     await db.delete(kilocode_users).where(eq(kilocode_users.id, testUser.id));
   });

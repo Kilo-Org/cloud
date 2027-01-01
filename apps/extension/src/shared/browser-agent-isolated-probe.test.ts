@@ -2,8 +2,9 @@
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { JSDOM } from 'jsdom';
 import {
-  maskIsolatedAgentScreenshot,
+  maskIsolatedScreenshotData,
   readIsolatedFrames,
+  readIsolatedScreenshotGeometry,
   readIsolatedScreenshotMask,
   readIsolatedSnapshotProbes,
 } from './browser-agent-isolated-probe';
@@ -1583,6 +1584,65 @@ describe('isolated screenshot mask', () => {
   });
   const owner = frameOwner(box, 12);
 
+  const stubScreenshotMasking = (size = 100) => {
+    const pngBytes = new Uint8Array(24);
+    pngBytes.set([137, 80, 78, 71, 13, 10, 26, 10]);
+    pngBytes.set([73, 72, 68, 82], 12);
+    const view = new DataView(pngBytes.buffer);
+    view.setUint32(16, size);
+    view.setUint32(20, size);
+    const dataUrl = `data:image/png;base64,${Buffer.from(pngBytes).toString('base64')}`;
+    const fillRect = vi.fn();
+    const bitmap = { close: vi.fn(), height: size, width: size };
+    class FakeOffscreenCanvas {
+      readonly height: number;
+      readonly width: number;
+
+      constructor(width: number, height: number) {
+        this.width = width;
+        this.height = height;
+      }
+
+      getContext = () => ({ drawImage: vi.fn(), fillRect, fillStyle: '' });
+      convertToBlob = () => Promise.resolve(new Blob([new Uint8Array([1])], { type: 'image/png' }));
+    }
+    class FakeFileReader {
+      error: Error | null = null;
+      result: string | null = null;
+      readonly listeners: Record<string, (() => void)[]> = { abort: [], error: [], load: [] };
+
+      addEventListener(type: string, listener: () => void) {
+        this.listeners[type]!.push(listener);
+      }
+
+      readAsDataURL() {
+        queueMicrotask(() => {
+          this.result = 'data:image/png;base64,bWFza2Vk';
+          for (const listener of this.listeners['load']!) {
+            listener();
+          }
+        });
+      }
+    }
+    vi.stubGlobal('FileReader', FakeFileReader);
+    vi.stubGlobal('OffscreenCanvas', FakeOffscreenCanvas);
+    vi.stubGlobal(
+      'createImageBitmap',
+      vi.fn(() => Promise.resolve(bitmap))
+    );
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() =>
+        Promise.resolve({ blob: () => Promise.resolve(new Blob([], { type: 'image/png' })) })
+      )
+    );
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+    });
+
+    return { dataUrl, fillRect };
+  };
+
   it('blacks out a frame the agent may not read', async () => {
     const probe = fakeProbe({ 0: { boxes: { fields: [], owners: [owner] } } });
 
@@ -1701,60 +1761,7 @@ describe('isolated screenshot mask', () => {
   });
 
   it('scales mask boxes by the captured PNG scale on HiDPI screens', async () => {
-    const pngBytes = new Uint8Array(24);
-    pngBytes.set([137, 80, 78, 71, 13, 10, 26, 10]);
-    pngBytes.set([73, 72, 68, 82], 12);
-    const view = new DataView(pngBytes.buffer);
-    view.setUint32(16, 200);
-    view.setUint32(20, 200);
-    const dataUrl = `data:image/png;base64,${Buffer.from(pngBytes).toString('base64')}`;
-    const fillRect = vi.fn();
-    const bitmap = { close: vi.fn(), height: 200, width: 200 };
-    class FakeOffscreenCanvas {
-      readonly height: number;
-      readonly width: number;
-
-      constructor(width: number, height: number) {
-        this.width = width;
-        this.height = height;
-      }
-
-      getContext = () => ({ drawImage: vi.fn(), fillRect, fillStyle: '' });
-      convertToBlob = () => Promise.resolve(new Blob([new Uint8Array([1])], { type: 'image/png' }));
-    }
-    class FakeFileReader {
-      error: Error | null = null;
-      result: string | null = null;
-      readonly listeners: Record<string, (() => void)[]> = { abort: [], error: [], load: [] };
-
-      addEventListener(type: string, listener: () => void) {
-        this.listeners[type]!.push(listener);
-      }
-
-      readAsDataURL() {
-        queueMicrotask(() => {
-          this.result = 'data:image/png;base64,bWFza2Vk';
-          for (const listener of this.listeners['load']!) {
-            listener();
-          }
-        });
-      }
-    }
-    vi.stubGlobal('FileReader', FakeFileReader);
-    vi.stubGlobal('OffscreenCanvas', FakeOffscreenCanvas);
-    vi.stubGlobal(
-      'createImageBitmap',
-      vi.fn(() => Promise.resolve(bitmap))
-    );
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(() =>
-        Promise.resolve({ blob: () => Promise.resolve(new Blob([], { type: 'image/png' })) })
-      )
-    );
-    onTestFinished(() => {
-      vi.unstubAllGlobals();
-    });
+    const { dataUrl, fillRect } = stubScreenshotMasking(200);
     const probe = fakeProbe({
       0: {
         boxes: {
@@ -1764,35 +1771,30 @@ describe('isolated screenshot mask', () => {
         },
       },
     });
+    const geometry = await readIsolatedScreenshotGeometry(probe, frames, [SHOP]);
+    expect('error' in geometry).toBe(false);
+    if ('error' in geometry) {
+      throw new Error(geometry.error);
+    }
 
     await expect(
-      maskIsolatedAgentScreenshot({
+      maskIsolatedScreenshotData({
+        boxes: geometry.boxes,
         capture: { ok: true, value: { dataUrl } },
-        frames,
-        probe,
-        readableOrigins: [SHOP],
+        viewport: geometry.viewport,
       })
     ).resolves.toMatchObject({ ok: true });
     expect(fillRect).toHaveBeenCalledWith(20, 20, 40, 40);
   });
 
   it('fails closed when the screenshot scale cannot be proven', async () => {
-    const probe = fakeProbe({
-      0: {
-        boxes: {
-          fields: [{ height: 20, left: 10, top: 10, width: 20 }],
-          owners: [],
-          viewport: { height: 100, width: 100 },
-        },
-      },
-    });
+    const { dataUrl } = stubScreenshotMasking();
 
     await expect(
-      maskIsolatedAgentScreenshot({
-        capture: { ok: true, value: { dataUrl: 'data:image/png;base64,AAAA' } },
-        frames,
-        probe,
-        readableOrigins: [SHOP],
+      maskIsolatedScreenshotData({
+        boxes: [{ height: 20, left: 10, top: 10, width: 20 }],
+        capture: { ok: true, value: { dataUrl } },
+        viewport: undefined,
       })
     ).resolves.toStrictEqual({
       error: 'The screenshot could not be masked for this caller.',
@@ -1802,13 +1804,8 @@ describe('isolated screenshot mask', () => {
 
   it('returns no image when the page geometry cannot be read', async () => {
     await expect(
-      maskIsolatedAgentScreenshot({
-        capture: { ok: true, value: { dataUrl: 'data:image/png;base64,AAAA' } },
-        frames,
-        probe: fakeProbe({}),
-        readableOrigins: [SHOP],
-      })
-    ).resolves.toMatchObject({ ok: false });
+      readIsolatedScreenshotGeometry(fakeProbe({}), frames, [SHOP])
+    ).resolves.toStrictEqual({ error: MASK_ERROR });
   });
 
   it('probes only the main frame and readable frames', async () => {

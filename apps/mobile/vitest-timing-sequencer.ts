@@ -103,6 +103,23 @@ export function resolveWeightMs(
   return defaultWeightMs(manifest, project);
 }
 
+export function shardOneOverheadMsForRun(
+  manifest: MobileTimingManifest,
+  env: Record<string, string | undefined> = process.env
+): number {
+  const override = env.KILO_MOBILE_SHARD1_OVERHEAD_MS;
+  if (override !== undefined && override !== '') {
+    const parsed = Number(override);
+    if (!Number.isFinite(parsed) || parsed < 0) {
+      throw new Error(
+        `vitest-timing-sequencer: KILO_MOBILE_SHARD1_OVERHEAD_MS must be a non-negative number, got ${override}`
+      );
+    }
+    return Math.ceil(parsed);
+  }
+  return env.CI === 'true' ? manifest.shardOneOverheadMs : 0;
+}
+
 export function compareShardableEntries<T>(
   left: ShardableEntry<T>,
   right: ShardableEntry<T>
@@ -132,7 +149,10 @@ function validateShardOptions({ shardCount, shardIndex }: LptOptions): void {
  * assign each to the currently lightest bin. Ties break on lowest bin index and
  * on relative path, so every shard is deterministic, disjoint, and together
  * cover every entry exactly once. Bin 0 (shard 1) starts with the fixed
- * `assert:all` overhead when the gate runs its 24-shard matrix.
+ * `assert:all` overhead when the runner passes it for the 24-shard gate
+ * matrix. If every entry still fits while bin 0 stays empty, the lightest
+ * entry from a multi-entry bin moves into bin 0 so a filtered shard run never
+ * leaves shard 1 empty.
  */
 export function assignLptBins<T>(
   entries: readonly ShardableEntry<T>[],
@@ -164,6 +184,31 @@ export function assignLptBins<T>(
     loads[target] = targetLoad + entry.weightMs;
   }
   for (const bin of bins) bin.sort(compareShardableEntries);
+  if (entries.length >= shardCount && (bins[0]?.length ?? 0) === 0) {
+    let sourceIndex = -1;
+    let lightest: ShardableEntry<T> | undefined;
+    for (let index = 1; index < shardCount; index += 1) {
+      const bin = bins[index];
+      if (!bin || bin.length <= 1) continue;
+      const candidate = bin[bin.length - 1];
+      if (!candidate) continue;
+      if (
+        lightest === undefined ||
+        candidate.weightMs < lightest.weightMs ||
+        (candidate.weightMs === lightest.weightMs &&
+          (candidate.path < lightest.path ||
+            (candidate.path === lightest.path && candidate.project < lightest.project)))
+      ) {
+        lightest = candidate;
+        sourceIndex = index;
+      }
+    }
+    if (lightest && sourceIndex >= 0) {
+      bins[sourceIndex]?.pop();
+      bins[0]?.push(lightest);
+      bins[0]?.sort(compareShardableEntries);
+    }
+  }
   return bins;
 }
 
@@ -213,7 +258,7 @@ export class MobileTimingSequencer extends BaseSequencer {
     const entries = selectLptShard(this.#entries(files), {
       shardCount: shard.count,
       shardIndex: shard.index,
-      shardOneOverheadMs: manifest.shardOneOverheadMs,
+      shardOneOverheadMs: shardOneOverheadMsForRun(manifest),
     });
     return entries.map(entry => entry.item);
   }

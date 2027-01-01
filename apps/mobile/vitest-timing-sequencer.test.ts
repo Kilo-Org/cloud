@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { TestSpecification, Vitest } from 'vitest/node';
 
+import { buildTimingManifest } from './scripts/update-vitest-timings.mjs';
 import {
   assignLptBins,
   compareShardableEntries,
@@ -10,6 +11,7 @@ import {
   MOBILE_GATE_SHARD_COUNT,
   MOBILE_ROOT,
   resolveWeightMs,
+  shardOneOverheadMsForRun,
   type MobileTimingManifest,
   type ShardableEntry,
 } from './vitest-timing-sequencer';
@@ -139,9 +141,11 @@ describe('mobile timing sequencer', () => {
     });
     const shardOne = gateBins[0] ?? [];
     expect(shardOne.some(entry => entry.item === 'heavy')).toBe(false);
-    // The 5000 ms fixed overhead already exceeds one light entry per other
-    // bin, so the pre-seeded first bin receives no specs at all.
-    expect(shardOne).toHaveLength(0);
+    // LPT leaves bin 0 empty while its pre-seeded overhead exceeds the other
+    // bins; the rebalance moves the lightest entry from a multi-entry bin into
+    // bin 0 so filtered shard runs never leave shard 1 empty.
+    expect(shardOne).toHaveLength(1);
+    expect(shardOne[0]?.item).toMatch(/^light-/);
     expect((gateBins[1] ?? []).some(entry => entry.item === 'heavy')).toBe(true);
 
     const fourShardBins = assignLptBins(entries, {
@@ -189,6 +193,65 @@ describe('mobile timing sequencer', () => {
     const partition = bins.flat().sort(compareShardableEntries);
     expect(partition).toHaveLength(entries.length);
     expect(new Set(partition.map(entry => entry.item)).size).toBe(entries.length);
+  });
+
+  it('gates the shard-1 overhead on CI and honors the explicit env override', () => {
+    expect(shardOneOverheadMsForRun(manifest, {})).toBe(0);
+    expect(shardOneOverheadMsForRun(manifest, { CI: 'false' })).toBe(0);
+    expect(shardOneOverheadMsForRun(manifest, { CI: 'true' })).toBe(manifest.shardOneOverheadMs);
+    expect(
+      shardOneOverheadMsForRun(manifest, {
+        CI: 'true',
+        KILO_MOBILE_SHARD1_OVERHEAD_MS: '1234.2',
+      })
+    ).toBe(1235);
+    expect(shardOneOverheadMsForRun(manifest, { KILO_MOBILE_SHARD1_OVERHEAD_MS: '0' })).toBe(0);
+    expect(() =>
+      shardOneOverheadMsForRun(manifest, { KILO_MOBILE_SHARD1_OVERHEAD_MS: 'nope' })
+    ).toThrow(/KILO_MOBILE_SHARD1_OVERHEAD_MS/);
+  });
+
+  it('never leaves shard 1 empty when there are at least as many entries as shards', () => {
+    const entries: ShardableEntry<string>[] = Array.from({ length: SHARD_COUNT }, (_, index) => ({
+      item: `entry-${index}`,
+      path: `src/lib/entry-${String(index).padStart(2, '0')}.test.ts`,
+      project: 'mobile-pure',
+      weightMs: 100 + index,
+    }));
+    const bins = assignLptBins(entries, {
+      shardCount: SHARD_COUNT,
+      shardOneOverheadMs: 50_000,
+    });
+    expect(bins.every(bin => bin.length >= 1)).toBe(true);
+    expect(new Set(bins.flat().map(entry => entry.item)).size).toBe(entries.length);
+  });
+
+  it('falls back to the overall median when a project has no samples', () => {
+    const mountedOnly = buildTimingManifest(
+      new Map([
+        ['src/components/a.mounted.test.tsx', 300],
+        ['src/components/b.mounted.test.tsx', 500],
+      ]),
+      { assertAllMs: 1000, generatedAt: '2026-01-01T00:00:00.000Z' }
+    );
+    expect(mountedOnly.defaultWeightsMs).toEqual({
+      'mobile-pure': 400,
+      'mobile-mounted': 400,
+    });
+    const pureOnly = buildTimingManifest(
+      new Map([
+        ['src/lib/a.test.ts', 100],
+        ['src/lib/b.test.ts', 200],
+      ]),
+      { assertAllMs: 1000 }
+    );
+    expect(pureOnly.defaultWeightsMs).toEqual({
+      'mobile-pure': 150,
+      'mobile-mounted': 150,
+    });
+    expect(() => buildTimingManifest(new Map(), { assertAllMs: 1000 })).toThrow(
+      /no test results found/
+    );
   });
 
   it('sorts heavier specs first within each shard', async () => {

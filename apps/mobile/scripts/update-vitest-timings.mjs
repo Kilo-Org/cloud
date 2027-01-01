@@ -14,7 +14,7 @@
 
 import { readFileSync, writeFileSync } from 'node:fs';
 import { dirname, relative, resolve, sep } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const MOBILE_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const DEFAULT_OUTPUT = resolve(MOBILE_ROOT, 'vitest-timings.json');
@@ -58,7 +58,9 @@ function toPosix(filePath) {
 }
 
 function median(values) {
-  if (values.length === 0) return 1;
+  if (values.length === 0) {
+    throw new Error('median requires at least one duration');
+  }
   const sorted = [...values].sort((left, right) => left - right);
   const middle = Math.floor(sorted.length / 2);
   if (sorted.length % 2 === 1) return sorted[middle];
@@ -84,13 +86,56 @@ function readReportDurations(reportPath) {
     if (!Number.isFinite(startTime) || !Number.isFinite(endTime) || endTime < startTime) {
       throw new Error(`${reportPath}: test result ${result.name} has invalid start/end times`);
     }
-    // The file's wall-clock span covers its hooks and test execution; keep at
+    // Vitest's JSON reporter spans the first test's start to the last test's
+    // end, so this measures test-execution span (including in-file hooks) and
+    // excludes module import/transform and worker startup overhead. Keep at
     // least 1 ms so an empty or fully skipped file stays in the manifest.
     const durationMs = Math.max(1, Math.ceil(endTime - startTime));
     const previous = durations.get(mobilePath) ?? 0;
     durations.set(mobilePath, Math.max(previous, durationMs));
   }
   return durations;
+}
+
+export function buildTimingManifest(
+  durationsByPath,
+  { assertAllMs, generatedAt = new Date().toISOString() }
+) {
+  if (!Number.isFinite(assertAllMs) || assertAllMs <= 0) {
+    throw new Error('assertAllMs must be a positive number');
+  }
+  if (durationsByPath.size === 0) {
+    throw new Error('no test results found in the supplied reports');
+  }
+  const sortedPaths = [...durationsByPath.keys()].sort();
+  const durationsMs = {};
+  const allDurations = [];
+  const pureDurations = [];
+  const mountedDurations = [];
+  for (const mobilePath of sortedPaths) {
+    const durationMs = durationsByPath.get(mobilePath);
+    if (!Number.isFinite(durationMs) || durationMs <= 0) {
+      throw new Error(`${mobilePath}: duration must be a positive number`);
+    }
+    durationsMs[mobilePath] = durationMs;
+    allDurations.push(durationMs);
+    if (MOUNTED_TEST_RE.test(mobilePath)) {
+      mountedDurations.push(durationMs);
+    } else {
+      pureDurations.push(durationMs);
+    }
+  }
+  const allMedian = median(allDurations);
+  return {
+    version: 1,
+    generatedAt,
+    defaultWeightsMs: {
+      'mobile-pure': pureDurations.length > 0 ? median(pureDurations) : allMedian,
+      'mobile-mounted': mountedDurations.length > 0 ? median(mountedDurations) : allMedian,
+    },
+    shardOneOverheadMs: Math.ceil(assertAllMs),
+    durationsMs,
+  };
 }
 
 function main() {
@@ -101,36 +146,19 @@ function main() {
       durationsByPath.set(mobilePath, Math.max(durationsByPath.get(mobilePath) ?? 0, durationMs));
     }
   }
-  if (durationsByPath.size === 0) {
-    throw new Error('no test results found in the supplied reports');
-  }
-  const sortedPaths = [...durationsByPath.keys()].sort();
-  const durationsMs = {};
-  const pureDurations = [];
-  const mountedDurations = [];
-  for (const mobilePath of sortedPaths) {
-    const durationMs = durationsByPath.get(mobilePath);
-    durationsMs[mobilePath] = durationMs;
-    if (MOUNTED_TEST_RE.test(mobilePath)) {
-      mountedDurations.push(durationMs);
-    } else {
-      pureDurations.push(durationMs);
-    }
-  }
-  const manifest = {
-    version: 1,
+  const manifest = buildTimingManifest(durationsByPath, {
+    assertAllMs,
     generatedAt: new Date().toISOString(),
-    defaultWeightsMs: {
-      'mobile-pure': median(pureDurations),
-      'mobile-mounted': median(mountedDurations),
-    },
-    shardOneOverheadMs: assertAllMs,
-    durationsMs,
-  };
+  });
   writeFileSync(output, `${JSON.stringify(manifest, null, 2)}\n`);
   console.log(
-    `wrote ${output}: ${sortedPaths.length} files, defaults ${JSON.stringify(manifest.defaultWeightsMs)}, shard-1 overhead ${assertAllMs}ms`
+    `wrote ${output}: ${Object.keys(manifest.durationsMs).length} files, defaults ${JSON.stringify(manifest.defaultWeightsMs)}, shard-1 overhead ${manifest.shardOneOverheadMs}ms`
   );
 }
 
-main();
+const isEntryPoint =
+  process.argv[1] !== undefined && import.meta.url === pathToFileURL(resolve(process.argv[1])).href;
+
+if (isEntryPoint) {
+  main();
+}

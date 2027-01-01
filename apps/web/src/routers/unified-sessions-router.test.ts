@@ -382,7 +382,7 @@ describe('unifiedSessionsRouter unfiltered SSO policy enforcement', () => {
     ]);
   });
 
-  it('admits matching organizations for an interactive UTS bearer with SSO', async () => {
+  it('restricts an unbound interactive UTS bearer with SSO to personal rows', async () => {
     const matching = unifiedSessionsRouter.createCaller({
       user,
       userBearerFamily: 'uts',
@@ -394,7 +394,10 @@ describe('unifiedSessionsRouter unfiltered SSO policy enforcement', () => {
       },
       headersList: new Headers(),
     });
-    await expectUnfilteredScope(matching, ['personal', 'nonSso', 'parent', 'child']);
+    await expectUnfilteredScope(matching, ['personal']);
+    await expect(matching.list({ organizationId: parentSsoOrganization.id })).rejects.toMatchObject(
+      { code: 'FORBIDDEN' }
+    );
 
     const nonSsoAmr = unifiedSessionsRouter.createCaller({
       user,
@@ -407,7 +410,38 @@ describe('unifiedSessionsRouter unfiltered SSO policy enforcement', () => {
       },
       headersList: new Headers(),
     });
-    await expectUnfilteredScope(nonSsoAmr, ['personal', 'nonSso']);
+    await expectUnfilteredScope(nonSsoAmr, ['personal']);
+  });
+
+  it('restricts personal UTS grants to personal rows and refuses organization scopes', async () => {
+    const caller = unifiedSessionsRouter.createCaller({
+      user,
+      userBearerFamily: 'uts',
+      headersList: new Headers(),
+    });
+    await expectUnfilteredScope(caller, ['personal']);
+    await expect(caller.list({ organizationId: nonSsoOrganization.id })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+    await expect(
+      caller.recentRepositories({ updatedSince, organizationId: nonSsoOrganization.id })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
+
+  it('enforces the live SSO policy for a mobile personal UTS grant naming an organization', async () => {
+    const caller = unifiedSessionsRouter.createCaller({
+      user,
+      userBearerFamily: 'uts',
+      userBearerClientId: 'kilo-mobile',
+      headersList: new Headers(),
+    });
+    await expect(caller.list({ organizationId: directSsoOrganization.id })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+    const listed = await caller.list({ organizationId: nonSsoOrganization.id });
+    expect(new Set(listed.cliSessions.map(session => session.session_id))).toEqual(
+      new Set(idsFor('nonSso'))
+    );
   });
 });
 

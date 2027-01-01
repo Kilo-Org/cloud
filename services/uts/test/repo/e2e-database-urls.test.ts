@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -83,6 +83,53 @@ describe('localAdminUrl', () => {
   it('refuses an out-of-range UTS_PG_PORT', () => {
     process.env.UTS_PG_PORT = '70000';
     expect(() => localAdminUrl()).toThrow();
+  });
+});
+
+describe('local-db.sh identifier validation', () => {
+  const runUp = (env: Record<string, string>) =>
+    spawnSync(
+      'bash',
+      [
+        '-c',
+        `
+        docker() {
+          echo "__docker__ $1"
+          [[ $1 != container ]]
+        }
+        source scripts/local-db.sh up
+      `,
+      ],
+      {
+        cwd: process.cwd(),
+        encoding: 'utf8',
+        env: { PATH: process.env.PATH, ...env },
+      }
+    );
+
+  it.each([
+    ['UTS_ADMIN_USER', 'invalid@host'],
+    ['UTS_ADMIN_USER', '1leading_digit'],
+    ['UTS_ADMIN_USER', 'has-hyphen'],
+    ['UTS_PG_DATABASE', 'invalid@host'],
+    ['UTS_PG_DATABASE', '1leading_digit'],
+    ['UTS_PG_DATABASE', 'has-hyphen'],
+  ])('rejects an invalid %s before invoking docker', (name, value) => {
+    const result = runUp({ [name]: value });
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain(
+      'UTS_ADMIN_USER and UTS_PG_DATABASE must be valid local identifiers'
+    );
+    expect(result.stdout).not.toContain('__docker__');
+  });
+
+  it('accepts valid local identifiers and proceeds to docker', () => {
+    const result = runUp({
+      UTS_ADMIN_USER: 'Isolated_Admin1',
+      UTS_PG_DATABASE: '_isolated_db2',
+    });
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain('__docker__');
   });
 });
 

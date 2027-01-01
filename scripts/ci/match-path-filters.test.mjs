@@ -223,21 +223,50 @@ test('scoped PR and merge_group web source changes select related web test mode 
   assert.equal(push.web_test_shard_count, '72');
 });
 
-test('related web-test shard count follows the predicted single-job test time', () => {
+test('related web-test shard count follows the predicted six-worker test time and fanout floors', () => {
   const components = count =>
     Array.from({ length: count }, (_, index) => `apps/web/src/components/C${index}.tsx`);
+  const componentTests = count =>
+    Array.from({ length: count }, (_, index) => `apps/web/src/components/C${index}.test.tsx`);
   const select = changedFiles =>
     evaluateFilters({ changedFiles, baseValid: true, eventName: 'merge_group' });
 
-  const three = select(components(3));
-  assert.equal(three.web_test_mode, 'related');
-  assert.equal(three.web_test_shards, '[1]');
-  assert.equal(three.web_test_shard_count, '1');
+  // A single ordinary test file or low-risk component leaf stays on one shard.
+  for (const changedFiles of [
+    ['apps/web/src/routers/user-router.test.ts'],
+    ['apps/web/src/components/C0.tsx'],
+  ]) {
+    const out = select(changedFiles);
+    assert.equal(out.web_test_mode, 'related', changedFiles[0]);
+    assert.equal(out.web_test_shards, '[1]', changedFiles[0]);
+    assert.equal(out.web_test_shard_count, '1', changedFiles[0]);
+  }
 
-  const testOnly = select(['apps/web/src/routers/user-router.test.ts']);
-  assert.equal(testOnly.web_test_mode, 'related');
-  assert.equal(testOnly.web_test_shards, '[1]');
-  assert.equal(testOnly.web_test_shard_count, '1');
+  // Other low-fanout source changes (including 2-3 files) and mixed batches
+  // fan out past the old one-shard shortcut.
+  for (const changedFiles of [
+    components(2),
+    components(3),
+    ['apps/web/src/hooks/use-a.ts', 'apps/web/src/hooks/use-b.ts'],
+    [...components(2), 'apps/web/src/components/C0.test.tsx'],
+  ]) {
+    const out = select(changedFiles);
+    assert.equal(out.web_test_mode, 'related-sharded', changedFiles.join(','));
+    assert.ok(Number(out.web_test_shard_count) >= 4, changedFiles.join(','));
+    assert.equal(out.web_test_shard_count, '6', changedFiles.join(','));
+  }
+
+  // API/middleware/gateway sources keep the six-shard server floor.
+  for (const file of [
+    'apps/web/src/app/api/foo/route.ts',
+    'apps/web/src/middleware.ts',
+    'apps/ai-gateway/src/index.ts',
+  ]) {
+    const out = select([file]);
+    assert.equal(out.web_test_mode, 'related-sharded', file);
+    assert.ok(Number(out.web_test_shard_count) >= 6, file);
+    assert.equal(out.web_test_shard_count, '6', file);
+  }
 
   const testPlusSource = select([
     'apps/web/src/routers/user-router.test.ts',
@@ -250,10 +279,25 @@ test('related web-test shard count follows the predicted single-job test time', 
   );
   assert.equal(testPlusSource.web_test_shard_count, '20');
 
+  // Small ordinary test-only batches stay on one shard; larger or heavy
+  // DB/integration test-only batches honor the calculated count.
+  assert.equal(select(componentTests(2)).web_test_shard_count, '1');
+  assert.equal(select(componentTests(3)).web_test_shard_count, '1');
+  const fourTests = select(componentTests(4));
+  assert.equal(fourTests.web_test_mode, 'related-sharded');
+  assert.equal(fourTests.web_test_shard_count, '8');
+
+  const twoIntegrationTests = select([
+    'apps/web/src/lib/one.integration.test.ts',
+    'apps/web/src/lib/two.integration.test.ts',
+  ]);
+  assert.equal(twoIntegrationTests.web_test_mode, 'related-sharded');
+  assert.equal(twoIntegrationTests.web_test_shard_count, '6');
+
   const four = select(components(4));
   assert.equal(four.web_test_mode, 'related-sharded');
-  assert.equal(four.web_test_shards, '[1,2,3,4,5,6]');
-  assert.equal(four.web_test_shard_count, '6');
+  assert.equal(four.web_test_shards, '[1,2,3,4,5,6,7,8]');
+  assert.equal(four.web_test_shard_count, '8');
 
   const capped = select(
     Array.from({ length: 20 }, (_, index) => `apps/web/src/lib/module-${index}.ts`)

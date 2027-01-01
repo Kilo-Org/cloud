@@ -20,6 +20,7 @@ import { fileURLToPath } from 'node:url';
 import { EXTENSION_IDENTITIES, MOBILE_IDENTITIES } from './full-inventory.mjs';
 import {
   FULL_WEB_SHARDS,
+  MAX_RELATED_WEB_SHARDS,
   WEB_SOURCE_GUARD_TESTS,
   evaluateFilters,
   matchesFilterPattern,
@@ -356,8 +357,6 @@ function suiteTaskObligations(plan, suiteName) {
   ].sort();
 }
 
-const WEB_TEST_FILE_RE = /\.(test|spec)\.[cm]?[jt]sx?$/i;
-
 function expectedCiObligations(doc, filters) {
   const ids = doc.obligations
     .filter(row => row.family !== 'mobile' && row.family !== 'extension')
@@ -367,15 +366,9 @@ function expectedCiObligations(doc, filters) {
     .filter(row => row.family === 'web-test' && row.id.startsWith('web-test/file:'))
     .map(row => row.id.slice('web-test/file:'.length));
   if (relatedFiles.length > 0) {
-    const hasSource = relatedFiles.some(
-      file => !(WEB_TEST_FILE_RE.test(file) || file.includes('/__tests__/'))
-    );
     const parsed = Number.parseInt(filters?.web_test_shard_count ?? '', 10);
-    const requested = hasSource
-      ? Number.isInteger(parsed) && parsed >= 1
-        ? Math.min(32, parsed)
-        : 1
-      : 1;
+    const requested =
+      Number.isInteger(parsed) && parsed >= 1 ? Math.min(MAX_RELATED_WEB_SHARDS, parsed) : 1;
     for (let shard = 1; shard <= requested; shard++) {
       ids.push(`web-test/related-shard-${shard}/${requested}`);
     }
@@ -1150,6 +1143,66 @@ test('related web shards keep every requested shard when requested exceeds relat
     );
   } finally {
     WEB_SOURCE_GUARD_TESTS.splice(0, WEB_SOURCE_GUARD_TESTS.length, ...savedGuards);
+    git(['reset', '--quiet', '--hard', base]);
+    git(['clean', '--quiet', '-f']);
+  }
+});
+
+test('related web test-only batches honor the filter shard count', () => {
+  const { dir, base, git } = fixture;
+  const rels = [
+    'apps/web/src/components/batch-1.test.tsx',
+    'apps/web/src/components/batch-2.test.tsx',
+    'apps/web/src/components/batch-3.test.tsx',
+    'apps/web/src/components/batch-4.test.tsx',
+  ];
+  try {
+    git(['reset', '--quiet', '--hard', base]);
+    git(['clean', '--quiet', '-f']);
+    for (const rel of rels) {
+      const target = join(dir, rel);
+      mkdirSync(dirname(target), { recursive: true });
+      writeFileSync(target, 'export const test = true;\n');
+    }
+    git(['add', '-A']);
+    git(['commit', '--quiet', '-m', 'related web test batch']);
+    const headSha = git(['rev-parse', 'HEAD']).trim();
+    const plan = buildNativePlan(
+      {
+        version: 1,
+        event: 'pull_request',
+        repo: 'Kilo-Org/cloud',
+        testedSha: headSha,
+        baseSha: base,
+        policySha: base,
+        prNumber: 35,
+      },
+      { cwd: dir, policyRoot: repoRoot }
+    );
+    assert.deepEqual(validateNativePlan(plan), { ok: true, problems: [] });
+    const filters = evaluateFilters({
+      changedFiles: rels,
+      baseValid: true,
+      mainReused: false,
+      full: false,
+      eventName: 'pull_request',
+    });
+    const shardTotal = Number(filters.web_test_shard_count);
+    assert.ok(shardTotal > 1, 'test-only batch requests multiple shards');
+    const expectedFiles = JSON.parse(filters.web_test_files).sort();
+    const relatedTasks = plan.tasks.filter(task =>
+      task.key.startsWith('ci/web-test/related-shard-')
+    );
+    assert.equal(relatedTasks.length, shardTotal);
+    for (const task of relatedTasks) {
+      assert.equal(task.key, `ci/web-test/related-shard-${task.input.shard}/${shardTotal}`);
+      assert.equal(task.input.kind, 'web-test-shard');
+      assert.equal(task.input.mode, 'related');
+      assert.equal(task.input.shardTotal, shardTotal);
+      assert.deepEqual(task.input.files, expectedFiles);
+      for (const rel of rels) assert.ok(task.input.files.includes(rel), rel);
+    }
+  } finally {
     git(['reset', '--quiet', '--hard', base]);
     git(['clean', '--quiet', '-f']);
   }

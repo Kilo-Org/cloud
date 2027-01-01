@@ -68,13 +68,13 @@ function withDeadline<T>(promise: Promise<T>, timeoutMs: number, label: string):
  * label injected failures and never touches real processes or production systems.
  */
 function injectSessionDiscoveryFault(seed: number, failures: number) {
-  const original = fsSync.readFileSync;
+  const original = fs.readFile;
   const fault: { failuresRemaining: number; restore: () => void } = {
     failuresRemaining: failures,
     restore: () => {},
   };
   let state = seed >>> 0;
-  const spy = spyOn(fsSync, 'readFileSync').mockImplementation(((...args: unknown[]) => {
+  const spy = spyOn(fs, 'readFile').mockImplementation(((...args: unknown[]) => {
     const file = args[0];
     if (
       typeof file === 'string' &&
@@ -83,12 +83,14 @@ function injectSessionDiscoveryFault(seed: number, failures: number) {
     ) {
       if (Number.isFinite(fault.failuresRemaining)) fault.failuresRemaining -= 1;
       state = (Math.imul(state, 1_664_525) + 1_013_904_223) >>> 0;
-      throw Object.assign(new Error(`injected /proc EIO (seed=${seed}, state=${state})`), {
-        code: 'EIO',
-      });
+      return Promise.reject(
+        Object.assign(new Error(`injected /proc EIO (seed=${seed}, state=${state})`), {
+          code: 'EIO',
+        })
+      );
     }
-    return Reflect.apply(original, fsSync, args);
-  }) as unknown as typeof fsSync.readFileSync);
+    return Reflect.apply(original, fs, args);
+  }) as unknown as typeof fs.readFile);
   fault.restore = () => spy.mockRestore();
   return fault;
 }
@@ -393,6 +395,60 @@ describe('SandboxTerminals', () => {
       expect(terminals.live).toBe(0);
     }
   );
+
+  it('performs no synchronous /proc reads while closing terminals', async () => {
+    startTerminals();
+    const id = crypto.randomUUID();
+    create(id);
+    const connection = await connect(id);
+    await waitForShellReady(connection);
+    const originalReadFileSync = fsSync.readFileSync;
+    const originalReaddirSync = fsSync.readdirSync;
+    const syncProcCalls: string[] = [];
+    const readSpy = spyOn(fsSync, 'readFileSync').mockImplementation(((...args: unknown[]) => {
+      if (typeof args[0] === 'string' && args[0].startsWith('/proc')) {
+        syncProcCalls.push(args[0]);
+      }
+      return Reflect.apply(originalReadFileSync, fsSync, args);
+    }) as unknown as typeof fsSync.readFileSync);
+    const dirSpy = spyOn(fsSync, 'readdirSync').mockImplementation(((...args: unknown[]) => {
+      if (typeof args[0] === 'string' && args[0].startsWith('/proc')) {
+        syncProcCalls.push(args[0]);
+      }
+      return Reflect.apply(originalReaddirSync, fsSync, args);
+    }) as unknown as typeof fsSync.readdirSync);
+    try {
+      await withDeadline(terminals.closeAll(), 2_000, 'terminal teardown');
+    } finally {
+      readSpy.mockRestore();
+      dirSpy.mockRestore();
+    }
+    expect(syncProcCalls).toEqual([]);
+  });
+
+  it('shares bounded /proc snapshots across session discovery retries', async () => {
+    startTerminals({}, 2_000);
+    const id = crypto.randomUUID();
+    create(id);
+    const connection = await connect(id);
+    await waitForShellReady(connection);
+    const originalReaddir = fs.readdir;
+    let procScans = 0;
+    const spy = spyOn(fs, 'readdir').mockImplementation(((...args: unknown[]) => {
+      if (args[0] === '/proc') procScans += 1;
+      return Reflect.apply(originalReaddir, fs, args);
+    }) as unknown as typeof fs.readdir);
+    const fault = injectSessionDiscoveryFault(0x5eed, Number.POSITIVE_INFINITY);
+    try {
+      await withDeadline(terminals.closeAll(), 2_000, 'bounded retry teardown');
+    } finally {
+      fault.restore();
+      spy.mockRestore();
+    }
+    expect(procScans).toBeGreaterThan(0);
+    expect(procScans).toBeLessThanOrEqual(8);
+    expect(terminals.live).toBe(0);
+  });
 
   it('kills a SIGHUP-ignoring shell session on closeAll before resolving', async () => {
     startTerminals({}, 200);

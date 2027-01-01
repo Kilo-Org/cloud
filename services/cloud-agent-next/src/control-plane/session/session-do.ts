@@ -6750,7 +6750,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
           rootKiloSessionId: registration.spec.kiloSessionId,
           userId: metadata.identity.userId,
           isCurrent: () => this.registration === registration,
-          broadcast: event => this.broadcast(event),
+          broadcast: event => this.broadcast(event, false, true),
         });
       })().finally(() => {
         if (this.historyHydrations.get(kiloSessionId) === hydration)
@@ -9466,7 +9466,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     };
   }
 
-  private broadcast(event: StoredEvent, buffered = false): void {
+  private broadcast(event: StoredEvent, buffered = false, skipReplayHold = false): void {
     // A buffered text delta names the stored row but has not written it, so it is a live
     // update: the waiters coalesce it instead of flushing the buffer on every token.
     this.chatEventWaiters.wake(buffered ? 'delta' : event.id > 0 ? 'changed' : 'delta');
@@ -9475,20 +9475,22 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       event.id > 0 && event.mutation_cursor === undefined
         ? this.eventQueries.findById(event.id)
         : null;
+    const resolved =
+      stored === null ? event : { ...event, mutation_cursor: stored.mutation_cursor };
+    const handler = this.streamHandler();
+    const broadcast = skipReplayHold
+      ? handler.broadcastEvent(resolved, true)
+      : handler.broadcastEvent(resolved);
     this.ctx.waitUntil(
-      this.streamHandler()
-        .broadcastEvent(
-          stored === null ? event : { ...event, mutation_cursor: stored.mutation_cursor }
-        )
-        .catch((error: unknown) => {
-          logger
-            .withFields({
-              sessionId: this.sessionId,
-              eventId: event.id,
-              error: error instanceof Error ? error.name : 'UnknownError',
-            })
-            .error('Stream broadcast failed');
-        })
+      broadcast.catch((error: unknown) => {
+        logger
+          .withFields({
+            sessionId: this.sessionId,
+            eventId: event.id,
+            error: error instanceof Error ? error.name : 'UnknownError',
+          })
+          .error('Stream broadcast failed');
+      })
     );
   }
 

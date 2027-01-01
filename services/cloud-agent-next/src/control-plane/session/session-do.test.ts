@@ -871,3 +871,41 @@ it('broadcasts with a resolved mutation cursor when stream clients are connected
   expect(waitUntil).toHaveBeenCalledOnce();
   await task;
 });
+
+it('marks hydration history broadcasts to skip the connecting replay hold', async () => {
+  const storedEvent: StoredEvent = {
+    id: 7,
+    execution_id: '',
+    session_id: 'sess-1',
+    stream_event_type: 'kilocode',
+    payload: '{}',
+    timestamp: 1,
+  };
+  const socket = { readyState: WebSocket.OPEN } as WebSocket;
+  const broadcastEvent = vi.fn(async () => {});
+  const streamHandler = vi.fn(() => ({ broadcastEvent }));
+  let task: Promise<void> | undefined;
+  const waitUntil = vi.fn((promise: Promise<void>) => {
+    task = promise;
+  });
+  const instance = Object.assign(Object.create(SandboxSessionV2.prototype), {
+    chatEventWaiters: { wake: vi.fn() },
+    ctx: {
+      getWebSockets: vi.fn((tag: string) => (tag === 'stream' ? [socket] : [])),
+      waitUntil,
+    },
+    eventQueries: { findById: vi.fn(() => ({ ...storedEvent, mutation_cursor: 42 })) },
+    sessionId: 'sess-1',
+    streamHandler,
+  }) as unknown as {
+    broadcast(event: StoredEvent, buffered?: boolean, skipReplayHold?: boolean): void;
+  };
+
+  instance.broadcast(storedEvent, false, true);
+
+  expect(broadcastEvent).toHaveBeenCalledExactlyOnceWith(
+    { ...storedEvent, mutation_cursor: 42 },
+    true
+  );
+  await task;
+});

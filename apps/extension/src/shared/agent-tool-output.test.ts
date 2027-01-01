@@ -15,9 +15,11 @@ describe('agent tool output helpers', () => {
     expect(KILO_BROWSER_TAKE_SCREENSHOT_TOOL_NAME).toBe(
       toKiloBrowserToolName('browser_take_screenshot')
     );
+    expect(KILO_BROWSER_TAKE_SCREENSHOT_TOOL_NAME).toBe('kilo_browser_take_screenshot');
     expect(KILO_BROWSER_TOOL_NAMES).toContain(KILO_BROWSER_TAKE_SCREENSHOT_TOOL_NAME);
     expect(isKiloBrowserToolCallName(KILO_BROWSER_TAKE_SCREENSHOT_TOOL_NAME)).toBe(true);
   });
+
   it('returns the captured screenshot image for every browser_take_screenshot image type', () => {
     const png = 'data:image/png;base64,iVBORw0KGgo=';
     const jpeg = 'data:image/jpeg;base64,/9j/';

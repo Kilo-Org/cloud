@@ -222,21 +222,45 @@ const listen = async (server: Server): Promise<ServerHandle> => {
 };
 
 const writeCorsHeaders = (response: ServerResponse): void => {
+  if (response.destroyed || response.headersSent) {
+    return;
+  }
+
   response.setHeader('access-control-allow-headers', '*');
   response.setHeader('access-control-allow-methods', '*');
   response.setHeader('access-control-allow-origin', '*');
 };
 
 const sendJson = (response: ServerResponse, body: unknown): void => {
+  if (response.destroyed) {
+    return;
+  }
+
   writeCorsHeaders(response);
-  response.writeHead(200, { 'content-type': 'application/json' });
-  response.end(JSON.stringify(body));
+
+  if (!response.headersSent) {
+    response.writeHead(200, { 'content-type': 'application/json' });
+  }
+
+  if (!response.writableEnded) {
+    response.end(JSON.stringify(body));
+  }
 };
 
 const sendSse = (response: ServerResponse, events: unknown[]): void => {
+  if (response.destroyed) {
+    return;
+  }
+
   writeCorsHeaders(response);
-  response.writeHead(200, { 'content-type': 'text/event-stream' });
-  response.end(chatCompletionStreamResponse(events));
+
+  if (!response.headersSent) {
+    response.writeHead(200, { 'content-type': 'text/event-stream' });
+  }
+
+  if (!response.writableEnded) {
+    response.end(chatCompletionStreamResponse(events));
+  }
 };
 
 const readFormBody = async (request: IncomingMessage): Promise<string> => {
@@ -420,7 +444,7 @@ const startKiloApiServer = async (): Promise<KiloApiHandle> => {
           );
 
           if (chatCall === 1 && options.observeFirstChatAbort !== undefined) {
-            request.once('close', () => {
+            response.once('close', () => {
               if (!response.writableEnded) {
                 options.observeFirstChatAbort?.();
               }
@@ -471,8 +495,17 @@ const startKiloApiServer = async (): Promise<KiloApiHandle> => {
         response.writeHead(404);
         response.end('not found');
       } catch (error) {
-        response.writeHead(500);
-        response.end(error instanceof Error ? error.message : String(error));
+        if (response.destroyed) {
+          return;
+        }
+
+        if (!response.headersSent) {
+          response.writeHead(500);
+        }
+
+        if (!response.writableEnded) {
+          response.end(error instanceof Error ? error.message : String(error));
+        }
       }
     })();
   });

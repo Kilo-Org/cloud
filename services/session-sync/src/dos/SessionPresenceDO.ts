@@ -10,6 +10,7 @@ import migrations from '../../drizzle-presence/migrations';
 import {
   presenceAdvertisements,
   presenceCommandRates,
+  presenceCommandReceipts,
   presenceCommandRoutes,
 } from '../db/presence-sqlite-schema';
 import { encodeLiveEnvelope } from '@kilocode/session-ingest-contracts';
@@ -54,6 +55,9 @@ const ATTACHMENT_BYTES = 1_536;
 const ADVERTISEMENT_BYTES = 8_192;
 const COMMAND_TIMEOUT_MS = 10_000;
 const COMMAND_ROUTE_LIMIT = 1_000;
+const COMMAND_RECEIPT_MS = LIVE_LIMITS.mailboxMaxMs;
+const COMMAND_RECEIPT_LIMIT = COMMAND_ROUTE_LIMIT;
+const COMMAND_RECEIPT_INSERT_CHUNK = 10;
 const ORPHAN_QUERY_CHUNK = 32;
 const encoder = new TextEncoder();
 const text = z.string().max(256);
@@ -127,6 +131,8 @@ type CommandResult =
       expiresAt: number;
     };
 type CommandRoute = typeof presenceCommandRoutes.$inferSelect;
+type CommandReceipt = typeof presenceCommandReceipts.$inferInsert;
+type CommandStatus = 'replied' | 'unknown';
 type HTTPWaiter = { resolve: (response: Response) => void; cancel: () => void };
 const frameSchema = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('reauth'), ticket: z.string().min(1).max(8_192) }),
@@ -194,9 +200,13 @@ function presenceName(userID: string): string {
 }
 
 function chunks<T>(items: readonly T[]): T[][] {
+  return batches(items, ORPHAN_QUERY_CHUNK);
+}
+
+function batches<T>(items: readonly T[], size: number): T[][] {
   const result: T[][] = [];
-  for (let index = 0; index < items.length; index += ORPHAN_QUERY_CHUNK)
-    result.push(items.slice(index, index + ORPHAN_QUERY_CHUNK));
+  for (let index = 0; index < items.length; index += size)
+    result.push(items.slice(index, index + size));
   return result;
 }
 
@@ -277,11 +287,14 @@ export class SessionPresenceDO extends DurableObject<Env> {
             .limit(1)
             .get() !== undefined;
         if (hasRoutes) {
-          if (active.size === 0) {
-            // No active sockets means no waiters or controllers to notify.
-            this.db.delete(presenceCommandRoutes).run();
-          } else {
-            const removed = [
+          const removed = this.ctx.storage.transactionSync(() => {
+            if (active.size === 0) {
+              // No active sockets means no waiters or controllers to notify.
+              const routes = this.db.delete(presenceCommandRoutes).returning().all();
+              this.recordReceipts(routes, 'unknown', now);
+              return routes;
+            }
+            const routes: CommandRoute[] = [
               ...this.db
                 .delete(presenceCommandRoutes)
                 .where(lte(presenceCommandRoutes.expires_at, now))
@@ -306,7 +319,7 @@ export class SessionPresenceDO extends DurableObject<Env> {
               .map(row => row.id)
               .filter((id): id is string => id !== null && !active.has(id));
             for (const chunk of chunks(orphanedRunners))
-              removed.push(
+              routes.push(
                 ...this.db
                   .delete(presenceCommandRoutes)
                   .where(inArray(presenceCommandRoutes.runner_connection_id, chunk))
@@ -314,16 +327,22 @@ export class SessionPresenceDO extends DurableObject<Env> {
                   .all()
               );
             for (const chunk of chunks(orphanedControllers))
-              removed.push(
+              routes.push(
                 ...this.db
                   .delete(presenceCommandRoutes)
                   .where(inArray(presenceCommandRoutes.controller_connection_id, chunk))
                   .returning()
                   .all()
               );
-            this.notifyUnknown(removed);
-          }
+            this.recordReceipts(routes, 'unknown', now);
+            return routes;
+          });
+          this.notifyUnknown(removed);
         }
+        this.db
+          .delete(presenceCommandReceipts)
+          .where(lte(presenceCommandReceipts.expires_at, now))
+          .run();
         this.db
           .delete(presenceCommandRates)
           .where(lt(presenceCommandRates.window, Math.floor(now / 60_000)))
@@ -769,10 +788,15 @@ export class SessionPresenceDO extends DurableObject<Env> {
     const pending = Promise.withResolvers<Response>();
     const timer = setTimeout(
       () => {
-        this.db
-          .delete(presenceCommandRoutes)
-          .where(eq(presenceCommandRoutes.command_id, result.commandID))
-          .run();
+        const now = Date.now();
+        this.ctx.storage.transactionSync(() => {
+          const removed = this.db
+            .delete(presenceCommandRoutes)
+            .where(eq(presenceCommandRoutes.command_id, result.commandID))
+            .returning()
+            .all();
+          this.recordReceipts(removed, 'unknown', now);
+        });
         this.httpWaiters.delete(result.commandID);
         pending.resolve(
           Response.json(
@@ -876,13 +900,6 @@ export class SessionPresenceDO extends DurableObject<Env> {
         message: 'Instance command exceeds the message limit',
       };
     }
-    if (!runner)
-      return {
-        ok: false,
-        status: 409,
-        code: 'instance_offline',
-        message: 'The instance is not online',
-      };
     if (
       this.db
         .select()
@@ -897,6 +914,32 @@ export class SessionPresenceDO extends DurableObject<Env> {
         message: 'The command ID is already pending',
       };
     }
+    const receipt = this.db
+      .select()
+      .from(presenceCommandReceipts)
+      .where(eq(presenceCommandReceipts.command_id, command.commandID))
+      .get();
+    if (receipt) {
+      if (receipt.expires_at > now) {
+        return {
+          ok: false,
+          status: 409,
+          code: 'command_conflict',
+          message: 'The command ID is already in use',
+        };
+      }
+      this.db
+        .delete(presenceCommandReceipts)
+        .where(eq(presenceCommandReceipts.command_id, command.commandID))
+        .run();
+    }
+    if (!runner)
+      return {
+        ok: false,
+        status: 409,
+        code: 'instance_offline',
+        message: 'The instance is not online',
+      };
     const outstanding = this.db.select({ count: count() }).from(presenceCommandRoutes).get();
     if ((outstanding?.count ?? 0) >= COMMAND_ROUTE_LIMIT) {
       return {
@@ -907,14 +950,6 @@ export class SessionPresenceDO extends DurableObject<Env> {
       };
     }
     const expiresAt = now + COMMAND_TIMEOUT_MS;
-    if (!this.emit(runner[0], runner[1], command.type, body, 'commands', ticket.userID)) {
-      return {
-        ok: false,
-        status: 409,
-        code: 'instance_offline',
-        message: 'The instance is not online',
-      };
-    }
     this.db
       .insert(presenceCommandRoutes)
       .values({
@@ -927,6 +962,38 @@ export class SessionPresenceDO extends DurableObject<Env> {
         expires_at: expiresAt,
       })
       .run();
+    const emitted = this.emitCommand(
+      runner[0],
+      runner[1],
+      command.type,
+      body,
+      'commands',
+      ticket.userID
+    );
+    if (emitted !== 'sent') {
+      if (emitted === 'not_sent') {
+        this.db
+          .delete(presenceCommandRoutes)
+          .where(eq(presenceCommandRoutes.command_id, command.commandID))
+          .run();
+      } else {
+        this.ctx.storage.transactionSync(() => {
+          const removed = this.db
+            .delete(presenceCommandRoutes)
+            .where(eq(presenceCommandRoutes.command_id, command.commandID))
+            .returning()
+            .all();
+          this.recordReceipts(removed, 'unknown', now);
+        });
+      }
+      this.closeAndBroadcast(runner[0], runner[1], 1011, 'Transport unavailable', 'socket_error');
+      return {
+        ok: false,
+        status: 409,
+        code: 'instance_offline',
+        message: 'The instance is not online',
+      };
+    }
     liveMetric(this.env, {
       route: 'presence_command',
       role: ticket.role,
@@ -979,10 +1046,22 @@ export class SessionPresenceDO extends DurableObject<Env> {
       });
       return;
     }
-    this.db
-      .delete(presenceCommandRoutes)
-      .where(eq(presenceCommandRoutes.command_id, commandID))
-      .run();
+    const removed = this.ctx.storage.transactionSync(() => {
+      const deleted = this.db
+        .delete(presenceCommandRoutes)
+        .where(eq(presenceCommandRoutes.command_id, commandID))
+        .returning()
+        .all();
+      this.recordReceipts(deleted, 'replied', now);
+      return deleted;
+    });
+    if (removed.length === 0) {
+      this.emit(ws, state, 'error', {
+        code: 'command_not_found',
+        message: 'No pending command for this runner',
+      });
+      return;
+    }
     const waiter = this.httpWaiters.get(commandID);
     if (waiter) {
       this.httpWaiters.delete(commandID);
@@ -1056,17 +1135,24 @@ export class SessionPresenceDO extends DurableObject<Env> {
   }
 
   private expireCommands(now: number): void {
-    this.notifyUnknown(
-      this.db
+    const removed = this.ctx.storage.transactionSync(() => {
+      const routes = this.db
         .delete(presenceCommandRoutes)
         .where(lte(presenceCommandRoutes.expires_at, now))
         .returning()
-        .all()
-    );
-    this.db
-      .delete(presenceCommandRates)
-      .where(lt(presenceCommandRates.window, Math.floor(now / 60_000)))
-      .run();
+        .all();
+      this.db
+        .delete(presenceCommandReceipts)
+        .where(lte(presenceCommandReceipts.expires_at, now))
+        .run();
+      this.recordReceipts(routes, 'unknown', now);
+      this.db
+        .delete(presenceCommandRates)
+        .where(lt(presenceCommandRates.window, Math.floor(now / 60_000)))
+        .run();
+      return routes;
+    });
+    this.notifyUnknown(removed);
   }
 
   async webSocketClose(ws: WebSocket, code: number, reason: string): Promise<void> {
@@ -1243,6 +1329,82 @@ export class SessionPresenceDO extends DurableObject<Env> {
     return true;
   }
 
+  private emitCommand(
+    ws: WebSocket,
+    state: Attachment,
+    type: string,
+    body: unknown,
+    channel: 'commands' | 'control',
+    from: string
+  ): 'sent' | 'not_sent' | 'ambiguous' {
+    if (state.closed) return 'not_sent';
+    state.seq++;
+    if (!this.saveAttachment(ws, state)) return 'not_sent';
+    let sent = false;
+    try {
+      sent = sendEnvelope(
+        ws,
+        {
+          channel,
+          seq: state.seq,
+          from,
+          at: Date.now(),
+          type,
+        },
+        body
+      );
+    } catch {
+      sent = false;
+    }
+    return sent ? 'sent' : 'ambiguous';
+  }
+
+  private recordReceipts(
+    routes: readonly CommandRoute[],
+    status: CommandStatus,
+    now: number
+  ): void {
+    const rows: CommandReceipt[] = routes.map(route => ({
+      command_id: route.command_id,
+      tenant_type: route.tenant_type,
+      tenant_id: route.tenant_id,
+      instance_id: route.instance_id,
+      status,
+      expires_at: now + COMMAND_RECEIPT_MS,
+    }));
+    if (rows.length === 0) return;
+    this.db
+      .delete(presenceCommandReceipts)
+      .where(lte(presenceCommandReceipts.expires_at, now))
+      .run();
+    const existing =
+      this.db.select({ count: count() }).from(presenceCommandReceipts).get()?.count ?? 0;
+    const overflow = Math.max(
+      0,
+      Math.min(existing, existing + rows.length - COMMAND_RECEIPT_LIMIT)
+    );
+    if (overflow > 0) {
+      const oldest = this.db
+        .select({ commandID: presenceCommandReceipts.command_id })
+        .from(presenceCommandReceipts)
+        .orderBy(asc(presenceCommandReceipts.expires_at))
+        .limit(overflow)
+        .all();
+      for (const batch of batches(
+        oldest.map(row => row.commandID),
+        ORPHAN_QUERY_CHUNK
+      )) {
+        this.db
+          .delete(presenceCommandReceipts)
+          .where(inArray(presenceCommandReceipts.command_id, batch))
+          .run();
+      }
+    }
+    for (const batch of batches(rows, COMMAND_RECEIPT_INSERT_CHUNK)) {
+      this.db.insert(presenceCommandReceipts).values(batch).onConflictDoNothing().run();
+    }
+  }
+
   private close(ws: WebSocket, state: Attachment, code: number, reason: string): void {
     if (state.closed) {
       this.attachments.delete(ws);
@@ -1256,8 +1418,8 @@ export class SessionPresenceDO extends DurableObject<Env> {
       .where(eq(presenceAdvertisements.connection_id, state.connectionID))
       .run();
     this.advertisements.delete(state.connectionID);
-    this.notifyUnknown(
-      this.db
+    const removed = this.ctx.storage.transactionSync(() => {
+      const routes = this.db
         .delete(presenceCommandRoutes)
         .where(
           or(
@@ -1266,8 +1428,11 @@ export class SessionPresenceDO extends DurableObject<Env> {
           )
         )
         .returning()
-        .all()
-    );
+        .all();
+      this.recordReceipts(routes, 'unknown', Date.now());
+      return routes;
+    });
+    this.notifyUnknown(removed);
     closeSocketQuietly(ws, code, reason);
   }
 
@@ -1364,6 +1529,13 @@ export class SessionPresenceDO extends DurableObject<Env> {
       .limit(1)
       .get();
     if (command) due = Math.min(due, command.expires_at);
+    const receipt = this.db
+      .select()
+      .from(presenceCommandReceipts)
+      .orderBy(asc(presenceCommandReceipts.expires_at))
+      .limit(1)
+      .get();
+    if (receipt) due = Math.min(due, receipt.expires_at);
     const rate = this.db
       .select()
       .from(presenceCommandRates)

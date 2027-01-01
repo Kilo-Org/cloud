@@ -7,6 +7,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { z } from 'zod';
 import { REMOTE_MCP_STORAGE_KEY } from '../../src/shared/remote-mcp-storage';
+import { safeToolNames } from './kilo-api-fixture';
 
 type StreamableTransportOptions = ConstructorParameters<typeof StreamableHTTPServerTransport>[0];
 
@@ -407,3 +408,37 @@ export const writeStoredServers = (page: Page, store: unknown): Promise<void> =>
       }),
     { storageKey: REMOTE_MCP_STORAGE_KEY, value: store }
   );
+
+// Display name "Fixture MCP" -> slug "fixture-mcp" -> gateway tool name below.
+export const MAPPED_TOOL_NAME = 'mcp_fixture-mcp_get_weather';
+
+// A two-turn Kilo API script: call the mapped MCP tool, then answer.
+export const turnMockConfig = {
+  firstCompletionEvents: [
+    {
+      choices: [
+        {
+          delta: {
+            tool_calls: [
+              {
+                function: {
+                  arguments: JSON.stringify({ city: 'Skopje' }),
+                  name: MAPPED_TOOL_NAME,
+                },
+                id: 'call_mcp_1',
+                index: 0,
+                type: 'function',
+              },
+            ],
+          },
+        },
+      ],
+    },
+  ],
+  secondCompletionEvents: [{ choices: [{ delta: { content: 'The weather in Skopje is 21C.' } }] }],
+  // Both turns offer the safe tools plus the mapped MCP tool.
+  toolNamesByCall: [
+    [...safeToolNames, MAPPED_TOOL_NAME],
+    [...safeToolNames, MAPPED_TOOL_NAME],
+  ],
+};

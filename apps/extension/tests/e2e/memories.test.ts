@@ -4,6 +4,11 @@ import type { BrowserContext, Page } from '@playwright/test';
 import { readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { z } from 'zod';
+import {
+  findStoredMemoryByText,
+  lastUserMessageContent,
+  memoryListPreview,
+} from './gateway-e2e-helpers';
 import { dangerousToolNames, mockKiloApi, safeToolNames } from './kilo-api-fixture';
 import {
   openSettings,
@@ -27,27 +32,6 @@ const FULL_MESSAGE = 'Memory is full. Delete memories to save new ones.';
 const extensionManifestSchema = z.object({
   permissions: z.array(z.string()).optional(),
 });
-
-const userMessageSchema = z.object({
-  content: z.string(),
-  role: z.literal('user'),
-});
-
-const chatBodySchema = z.object({
-  messages: z.array(z.unknown()).optional(),
-});
-
-const storedMemorySchema = z
-  .object({
-    createdAt: z.number(),
-    id: z.string(),
-    note: z.string().optional(),
-    pageTitle: z.string(),
-    pageUrl: z.string(),
-    text: z.string(),
-    truncated: z.boolean().optional(),
-  })
-  .strip();
 
 const contentOnlyCompletion = (text: string): unknown[] => [
   { choices: [{ delta: { content: text } }] },
@@ -97,10 +81,6 @@ const openAuthenticatedSidePanel = async (
   await expect(sidePanel.getByLabel('Settings')).toBeVisible({ timeout: 15_000 });
   return sidePanel;
 };
-
-/** List/delete labels use the first 40 chars of note-or-text. */
-const memoryListPreview = (text: string): string =>
-  text.trim().replaceAll(/\s+/g, ' ').slice(0, 40);
 
 const readExtensionStorage = (
   page: Page,
@@ -229,37 +209,6 @@ const makeMemory = ({
   text,
   ...(note === undefined ? {} : { note }),
 });
-
-const lastUserMessageContent = (body: unknown): string => {
-  const parsedBody = chatBodySchema.safeParse(body);
-  if (!parsedBody.success || parsedBody.data.messages === undefined) {
-    return '';
-  }
-
-  const { messages } = parsedBody.data;
-  for (let index = messages.length - 1; index >= 0; index -= 1) {
-    const parsedMessage = userMessageSchema.safeParse(messages[index]);
-    if (parsedMessage.success) {
-      return parsedMessage.data.content;
-    }
-  }
-
-  return '';
-};
-
-const findStoredMemoryByText = (
-  value: unknown,
-  text: string
-): z.infer<typeof storedMemorySchema> | undefined => {
-  const memories = z.array(z.unknown()).safeParse(value);
-  if (!memories.success) {
-    return undefined;
-  }
-
-  return memories.data
-    .map(entry => storedMemorySchema.safeParse(entry))
-    .find(entry => entry.success && entry.data.text === text)?.data;
-};
 
 const expandToolExchange = async (sidePanel: Page, toolName: string, index = 0): Promise<void> => {
   const summary = sidePanel.getByText(`${toolName} completed`).nth(index);

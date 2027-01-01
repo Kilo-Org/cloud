@@ -9,10 +9,11 @@ import { ONCE_DOWNLOAD_PATH, startDownloadFixture } from './download-fixture';
 import { withFixtureCleanups } from './fixture-cleanup';
 import { mockKiloApi } from './kilo-api-fixture';
 import { startFakeHub } from './local-agents-hub-fixture';
-import { activateTab, openPairedAgentSession } from './local-agents-fixture';
+import { activateTab, grant, openPairedAgentSession } from './local-agents-fixture';
 import type { LocalAgentSession } from './local-agents-fixture';
 import {
   downloadFiles,
+  expectNothingSaved,
   launchRealDownloadBrowser,
   tempDownloadFiles,
 } from './real-download-launch';
@@ -42,13 +43,6 @@ import {
  * The same spec fails against the merge-base build, where the record still holds the closed
  * session: that comparison is a manual checkout of the merge base, a rebuild, and a rerun.
  */
-
-/** The grant set this spec's calls carry: the fixture page's own origin. */
-const grant = (origin: string) => [
-  { class: 'act', origin },
-  { class: 'navigate', origin },
-  { class: 'read', origin },
-];
 
 /**
  * Disposes one agent session's browser caller from an extension page, the path the side panel
@@ -172,12 +166,6 @@ const stepTokenOf = (answer: unknown): string => {
   expect(refused.data.stepToken).toEqual(expect.any(String));
 
   return refused.data.stepToken ?? '';
-};
-
-/** Nothing landed: no finished file, and no temp file still growing. */
-const expectNothingSaved = async (downloadsPath: string): Promise<void> => {
-  await expect.poll(() => downloadFiles(downloadsPath), { timeout: 20_000 }).toStrictEqual([]);
-  await expect.poll(() => tempDownloadFiles(downloadsPath), { timeout: 20_000 }).toStrictEqual([]);
 };
 
 test('a session whose browser caller was disposed keeps no tab or approval of its own', async () => {

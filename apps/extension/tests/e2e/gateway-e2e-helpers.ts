@@ -114,3 +114,54 @@ export const expectedToolNamesForMode = (mode: ExtensionAgentMode): string[] =>
 
 export const safeToolNames = expectedToolNamesForMode('safe');
 export const dangerousToolNames = expectedToolNamesForMode('dangerous');
+
+export const chatBodySchema = z.object({
+  messages: z.array(z.unknown()).optional(),
+});
+
+export const storedMemorySchema = z
+  .object({
+    createdAt: z.number(),
+    id: z.string(),
+    note: z.string().optional(),
+    pageTitle: z.string(),
+    pageUrl: z.string(),
+    text: z.string(),
+    truncated: z.boolean().optional(),
+  })
+  .strip();
+
+export const lastUserMessageContent = (body: unknown): string => {
+  const parsedBody = chatBodySchema.safeParse(body);
+  if (!parsedBody.success || parsedBody.data.messages === undefined) {
+    return '';
+  }
+
+  const { messages } = parsedBody.data;
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const parsedMessage = userMessageSchema.safeParse(messages[index]);
+    if (parsedMessage.success) {
+      return parsedMessage.data.content;
+    }
+  }
+
+  return '';
+};
+
+export const findStoredMemoryByText = (
+  value: unknown,
+  text: string
+): z.infer<typeof storedMemorySchema> | undefined => {
+  const memories = z.array(z.unknown()).safeParse(value);
+  if (!memories.success) {
+    return undefined;
+  }
+
+  return memories.data
+    .map(entry => storedMemorySchema.safeParse(entry))
+    .find(entry => entry.success && entry.data.text === text)?.data;
+};
+
+/** List/delete labels use the first 40 chars of note-or-text. */
+export const memoryListPreview = (text: string): string =>
+  text.trim().replaceAll(/\s+/g, ' ').slice(0, 40);

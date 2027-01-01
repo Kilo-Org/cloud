@@ -4,7 +4,7 @@ import { rm } from 'node:fs/promises';
 import { launchExtensionContext } from './extension-context-fixture';
 import { mockKiloApi } from './kilo-api-fixture';
 import { startFakeHub } from './local-agents-hub-fixture';
-import { activateTab, openPairedAgentSession } from './local-agents-fixture';
+import { activateTab, grant, openPairedAgentSession } from './local-agents-fixture';
 import type { LocalAgentSession } from './local-agents-fixture';
 
 /*
@@ -13,12 +13,6 @@ import type { LocalAgentSession } from './local-agents-fixture';
  * `browser_type` replaces what a field holds, as Playwright's `fill` does,
  * while `slowly` types at the caret like `pressSequentially`.
  */
-
-const grant = (origin: string) => [
-  { class: 'act', origin },
-  { class: 'navigate', origin },
-  { class: 'read', origin },
-];
 
 const snapshotLine = (snapshot: string, fragment: string): string => {
   const line = snapshot.split('\n').find(candidate => candidate.includes(fragment));

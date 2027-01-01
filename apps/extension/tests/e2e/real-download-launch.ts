@@ -1,5 +1,5 @@
 /* eslint-disable import/no-nodejs-modules, max-lines, promise/avoid-new -- the harness spawns the browser binary, writes its profile and polls its port file */
-import { chromium } from '@playwright/test';
+import { chromium, expect } from '@playwright/test';
 import type { Browser, BrowserContext } from '@playwright/test';
 import { spawn } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
@@ -207,6 +207,12 @@ export const tempDownloadFiles = async (downloadsPath: string): Promise<string[]
   return names
     .filter(name => name.startsWith('.'))
     .toSorted((left, right) => left.localeCompare(right));
+};
+
+/** A refusal leaves the folder as it was: no finished file, and no temp file still growing. */
+export const expectNothingSaved = async (downloadsPath: string): Promise<void> => {
+  await expect.poll(() => downloadFiles(downloadsPath), { timeout: 20_000 }).toStrictEqual([]);
+  await expect.poll(() => tempDownloadFiles(downloadsPath), { timeout: 20_000 }).toStrictEqual([]);
 };
 
 /** The text of a downloaded file, read from the folder Chrome really wrote into. */

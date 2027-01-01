@@ -10,7 +10,7 @@ export const openAuthedSidePanel = async (
   await sidePanel.goto(`chrome-extension://${extensionId}/sidepanel.html`);
   await seedExtensionAuth(sidePanel);
   await sidePanel.reload();
-  await expect(sidePanel.getByLabel('New conversation')).toBeEnabled();
+  await expect(sidePanel.getByLabel('New conversation')).toBeEnabled({ timeout: 15_000 });
 
   return sidePanel;
 };

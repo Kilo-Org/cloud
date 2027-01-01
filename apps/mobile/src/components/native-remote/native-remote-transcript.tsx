@@ -3,6 +3,7 @@ import { type TextInput, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { displaySafeText } from '@kilocode/app-shared/display-text';
 import { UnreadableRequestNotices } from '@/components/agents/unreadable-request-notices';
+import { AccessibleStatus } from '@/components/ui/accessible-status';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { renderRowTrailing } from '@/components/ui/row-trailing';
@@ -43,12 +44,14 @@ export function NativeRemoteTranscript({
       <Text accessibilityRole="header" selectable className="font-mono text-sm">
         {sessionID}
       </Text>
-      <Text accessibilityLiveRegion="polite" variant="muted">
-        {t('nativeRemote.status', {
+      <AccessibleStatus
+        tone="status"
+        className="text-sm"
+        message={t('nativeRemote.status', {
           connection: t(connectionKeys[state?.connection ?? 'connecting']),
           runner: state?.runnerConnected ? t('common.online') : t('chat.botStatus.offline'),
         })}
-      </Text>
+      />
       {loading && <Skeleton className="h-80 rounded-md" />}
       {!loading && conversation && conversation.recoveryGaps > 0 ? (
         <View className="gap-2 rounded-lg border border-border p-3">
@@ -149,11 +152,15 @@ export function NativeRemoteTranscript({
           {remote.error || conversation?.error}
         </Text>
       ) : null}
-      {commandStatus ? (
-        <Text accessibilityLiveRegion="polite">
-          {t('nativeRemote.commandStatus', { status: t(commandKeys[commandStatus]) })}
-        </Text>
-      ) : null}
+      <AccessibleStatus
+        tone="status"
+        className="text-foreground"
+        message={
+          commandStatus
+            ? t('nativeRemote.commandStatus', { status: t(commandKeys[commandStatus]) })
+            : null
+        }
+      />
       {state?.events
         .filter(event => event.type === 'command.outcome')
         .map(event => (

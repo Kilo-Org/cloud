@@ -129,7 +129,9 @@ const SYSTEM_GIT_CONFIG_KEYS: ReadonlySet<string> = new Set(Object.keys(SYSTEM_G
  * a faithful reflection of the profile it was built from.
  */
 export function isStrippedGitConfigEnvVar(key: string): boolean {
-  return key.startsWith('GIT_CONFIG_') && !SYSTEM_GIT_CONFIG_KEYS.has(key);
+  return (
+    key === 'GIT_CONFIG' || (key.startsWith('GIT_CONFIG_') && !SYSTEM_GIT_CONFIG_KEYS.has(key))
+  );
 }
 
 /**

@@ -8,7 +8,10 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { SYSTEM_GIT_CONFIG_ENV } from '../../../src/shared/runtime-environment.js';
+import {
+  REPOSITORY_SELECTION_GIT_ENV_VARS,
+  SYSTEM_GIT_CONFIG_ENV,
+} from '../../../src/shared/runtime-environment.js';
 import { CONTROL_PLANE_SETUP_EVENTS } from '../../../src/shared/control-plane-protocol.js';
 import type {
   EnvironmentBuildEvents,
@@ -22,7 +25,7 @@ import {
 import { directoryHome } from '../control-plane/workspace-home.js';
 import { readWorkspaceStamp, writeWorkspaceStamp } from '../control-plane/workspace-stamp.js';
 import { gitCredentialRecordPath } from '../control/git-credentials.js';
-import { git, runProcess, type ProcessOptions } from '../utils.js';
+import { git, runProcess, type GitOptions } from '../utils.js';
 import { removeBuildCredentials, stopOtherProcesses, type CleanupInput } from './cleanup.js';
 import { createBuildReporter } from './reporter.js';
 import {
@@ -143,6 +146,8 @@ function harness(
     remotes?: Record<string, string>;
     /** Progress details emitted for each target before it clones. */
     cloneProgress?: readonly string[];
+    /** Wrapper process environment inherited by the build. */
+    inherited?: NodeJS.ProcessEnv;
   } = {}
 ) {
   const lines: string[] = [];
@@ -204,7 +209,11 @@ function harness(
       retireScm: options.retireScm,
       writeStamp: (dir, stamp) => writeWorkspaceStamp(dir, true, stamp),
       signal,
-      inherited: { PATH: process.env.PATH, ENVIRONMENT_BUILD_CREDENTIAL: 'jwt', HOME: '/root' },
+      inherited: options.inherited ?? {
+        PATH: process.env.PATH,
+        ENVIRONMENT_BUILD_CREDENTIAL: 'jwt',
+        HOME: '/root',
+      },
       logPath: undefined,
       homeRoot,
     });
@@ -568,7 +577,7 @@ describe('environment build run', () => {
       },
       { url: second.url, directory: '/workspace/two', repoFullName: 'acme/two' },
     ]);
-    const revParseOptions: Array<ProcessOptions | undefined> = [];
+    const revParseOptions: Array<GitOptions | undefined> = [];
     const h = harness({
       runGit: (args, options) => {
         if (args[0] === 'rev-parse') revParseOptions.push(options);
@@ -584,6 +593,96 @@ describe('environment build run', () => {
       expect(options?.signal).toBeDefined();
       expect(options?.timeoutMs).toBe(LOCAL_GIT_TIMEOUT_MS);
     }
+  });
+
+  it('runs post-clone and cleanup git commands with a minimal environment and hardened config', async () => {
+    const buildCredential = 'fixture-value';
+    const decoy = path.join(root, 'decoy');
+    const hostileConfig = path.join(root, 'hostile.gitconfig');
+    execFileSync('git', ['init', '-q', '-b', 'main', decoy], { env: GIT_ENV });
+    await fs.writeFile(path.join(decoy, 'README'), 'decoy');
+    gitIn(decoy, 'add', 'README');
+    gitIn(decoy, 'commit', '-q', '-m', 'decoy');
+    gitIn(decoy, 'remote', 'add', 'origin', 'https://example.test/decoy.git');
+    await fs.writeFile(hostileConfig, '[core]\n\tfsmonitor = false\n');
+    const gitExecPath = execFileSync('git', ['--exec-path'], {
+      env: GIT_ENV,
+      encoding: 'utf8',
+    }).trim();
+    const hostile = {
+      GIT_CONFIG: hostileConfig,
+      GIT_DIR: path.join(decoy, '.git'),
+      GIT_WORK_TREE: decoy,
+      GIT_COMMON_DIR: path.join(decoy, '.git'),
+      GIT_EXEC_PATH: gitExecPath,
+      GIT_SSH_COMMAND: 'false',
+      GIT_ASKPASS: path.join(root, 'askpass.sh'),
+      GIT_PAGER: 'false',
+    };
+    const calls: Array<{ args: string[]; options: GitOptions | undefined }> = [];
+    const h = harness({
+      inherited: { PATH: process.env.PATH, ...hostile },
+      runGit: (args, options) => {
+        if (args[0] === 'rev-parse' || args[0] === 'remote' || args[0] === 'reflog') {
+          calls.push({ args, options });
+        }
+        return git(args, options);
+      },
+    });
+
+    const result = await h.run(
+      buildInput({
+        git: { url: pathToFileURL(origin).toString(), token: buildCredential },
+        env: { SAFE_PROFILE: 'kept', ...hostile },
+        secretKeys: [],
+        commands: [`git remote set-url origin 'https://example.test/updated.git'`],
+      })
+    );
+
+    expect(result).toMatchObject({ outcome: 'ready' });
+    const revParses = calls.filter(call => call.args[0] === 'rev-parse');
+    const cleanupCalls = calls.filter(
+      call => call.args[0] === 'remote' || call.args[0] === 'reflog'
+    );
+    expect(revParses).toHaveLength(1);
+    expect(cleanupCalls.length).toBeGreaterThanOrEqual(2);
+    for (const call of [...revParses, ...cleanupCalls]) {
+      expect(call.options?.inheritEnv).toBe(false);
+      expect(call.options?.env).toEqual({
+        ...(process.env.PATH === undefined ? {} : { PATH: process.env.PATH }),
+        GIT_CONFIG_NOSYSTEM: '1',
+        GIT_CONFIG_GLOBAL: '/dev/null',
+        GIT_ATTR_NOSYSTEM: '1',
+        GIT_TERMINAL_PROMPT: '0',
+        GIT_NO_REPLACE_OBJECTS: '1',
+        GIT_LFS_SKIP_SMUDGE: '1',
+      });
+      expect(call.options?.configArgs).toEqual(
+        expect.arrayContaining([
+          '--no-pager',
+          '-c',
+          'core.fsmonitor=false',
+          '-c',
+          'core.sshCommand=false',
+          '-c',
+          'protocol.ext.allow=never',
+          '-c',
+          'core.hooksPath=/dev/null',
+          '-c',
+          'core.attributesFile=/dev/null',
+          '-c',
+          'filter.lfs.smudge=',
+          '-c',
+          'filter.lfs.clean=',
+          '-c',
+          'filter.lfs.process=',
+          '-c',
+          'filter.lfs.required=false',
+        ])
+      );
+    }
+    expect(gitIn(directory, 'remote', 'get-url', 'origin')).toBe(pathToFileURL(origin).toString());
+    expect(gitIn(directory, 'reflog', '--all')).toBe('');
   });
 
   it('clones and cleans up with bounded concurrency and preserves order', async () => {
@@ -980,6 +1079,27 @@ describe('builder setup environment', () => {
       'NODE_OPTIONS',
     ]) {
       expect(env).not.toHaveProperty(name);
+    }
+  });
+
+  it('strips bare GIT_CONFIG and repository-selection Git variables from inherited and profile env', () => {
+    const hostile = {
+      GIT_CONFIG: '/tmp/hostile.gitconfig',
+      ...Object.fromEntries(REPOSITORY_SELECTION_GIT_ENV_VARS.map(name => [name, `/tmp/${name}`])),
+    };
+    const env = builderSetupEnvironment({
+      inherited: { PATH: '/bin', SAFE_INHERITED: 'kept', ...hostile },
+      vars: { SAFE_PROFILE: 'kept', ...hostile },
+      home: '/home/abc',
+      directory: '/workspace/app',
+      isV2: false,
+    });
+
+    expect(env.PATH).toBe('/bin');
+    expect(env.SAFE_INHERITED).toBe('kept');
+    expect(env.SAFE_PROFILE).toBe('kept');
+    for (const name of ['GIT_CONFIG', ...REPOSITORY_SELECTION_GIT_ENV_VARS]) {
+      expect(env, name).not.toHaveProperty(name);
     }
   });
 

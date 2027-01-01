@@ -565,6 +565,45 @@ describe('cloudAgentNextRouter preflight concurrency', () => {
     });
   });
 
+  it.each([
+    ['GitHub', 'listGitHubRepositories', mockFetchGitHubRepositoriesForUser],
+    ['GitLab', 'listGitLabRepositories', mockFetchGitLabRepositoriesForUser],
+  ] as const)(
+    'overlaps the %s provider fetch with usage loading for a blank search',
+    async (_, method, fetchRepositories) => {
+      const pendingFetch = deferred<unknown>();
+      const pendingUsage = deferred<unknown>();
+      const repositories = [
+        { id: 1, name: 'repo-a', fullName: 'acme/repo-a', private: false },
+        { id: 2, name: 'repo-b', fullName: 'acme/repo-b', private: false },
+      ];
+      fetchRepositories.mockReturnValueOnce(pendingFetch.promise);
+      mockFetchRepositoryUsageByKey.mockReturnValueOnce(pendingUsage.promise);
+
+      const result = settle(createCaller({ user })[method]({ forceRefresh: false, search: '   ' }));
+      await flush();
+
+      expect(fetchRepositories).toHaveBeenCalledTimes(1);
+      expect(mockFetchRepositoryUsageByKey).toHaveBeenCalledWith({
+        userId: user.id,
+        organizationId: null,
+      });
+      expect(mockSortRepositoriesByUsage).not.toHaveBeenCalled();
+
+      pendingFetch.resolve({
+        repositories,
+        integrationInstalled: true,
+        syncedAt: null,
+        instanceUrl: 'https://gitlab.example.com',
+      });
+      await flush();
+      expect(mockSortRepositoriesByUsage).not.toHaveBeenCalled();
+
+      pendingUsage.resolve(null);
+      await expect(result).resolves.toMatchObject({ ok: true });
+    }
+  );
+
   it('filters a GitHub search before loading usage', async () => {
     const pendingFetch = deferred<unknown>();
     const repositories = [

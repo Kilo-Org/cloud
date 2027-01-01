@@ -112,7 +112,7 @@ export function useRepoOptions(
   const search = options.search?.trim() ?? '';
   const baseInput = {
     forceRefresh: false,
-    search,
+    ...(search === '' ? {} : { search }),
     limit: REPO_PICKER_PAGE_SIZE,
   };
 

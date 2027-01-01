@@ -254,13 +254,14 @@ async function loadPersonalRepositoriesForListing<
       ...(params.headersList === undefined ? {} : { headersList: params.headersList }),
     });
 
-  if (params.search === undefined) {
+  const search = params.search?.trim();
+  if (!search) {
     const [result, usageByKey] = await Promise.all([params.fetchRepositories(), loadUsage()]);
     return { result, repositories: result.repositories, usageByKey };
   }
 
   const result = await params.fetchRepositories();
-  const repositories = filterRepositoriesBySearch(result.repositories, params.search);
+  const repositories = filterRepositoriesBySearch(result.repositories, search);
   const usageByKey = repositories.length <= 1 ? null : await loadUsage();
   return { result, repositories, usageByKey };
 }

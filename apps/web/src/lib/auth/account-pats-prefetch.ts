@@ -12,8 +12,10 @@ export type PrefetchedAccountPats = {
 };
 
 /**
- * Load the personal access token list during server rendering. A slow or failed prefetch never
- * blocks the page and never seeds an error state: the card loads on the client instead.
+ * Load the personal access token list during server rendering. SSR waits at most `timeoutMs`
+ * (default `ACCOUNT_PATS_PREFETCH_TIMEOUT_MS`, 1.5 s), aborting the in-flight request on timeout.
+ * Timeouts and failures both return `null` without seeding an error state so the client card
+ * loads on its own.
  */
 export async function prefetchAccountPats({
   userId,

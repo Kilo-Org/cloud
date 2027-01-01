@@ -1,6 +1,6 @@
 /* eslint-disable max-lines, promise/prefer-await-to-callbacks, vitest/max-expects, vitest/no-conditional-in-test -- Scoped isolation, migration, and generation fencing share the storage fixtures, storage mocks branch on keys, and tests assert cache invalidation across multiple transitions. */
 import { describe, expect, it, vi } from 'vitest';
-import { setAccountScope } from './account-scope';
+import { memoryItemStoreKey, setAccountScope } from './account-scope';
 import {
   MAX_MEMORY_COUNT,
   MAX_MEMORY_NOTE_LENGTH,
@@ -13,6 +13,7 @@ import type { AgentMemory, PendingAgentMemoryDraft } from './agent-memories';
 import {
   AGENT_MEMORIES_CACHE_MAX_SIZE,
   AGENT_MEMORIES_CACHE_TTL_MS,
+  AGENT_MEMORIES_INDEX_STORAGE_KEY,
   AGENT_MEMORIES_STORAGE_KEY,
   AgentMemoryStoreFullError,
   PENDING_AGENT_MEMORY_DRAFT_STORAGE_KEY,
@@ -213,18 +214,47 @@ describe('agent memories storage', () => {
     expect(storage.values.has(PENDING_AGENT_MEMORY_DRAFT_STORAGE_KEY)).toBe(false);
   });
 
-  it('does not revalidate the full list when adding or deleting a memory', async () => {
+  it('writes only the new item key and compact index in steady state without revalidating the list', async () => {
     const storage = createStorage();
+    const initial: AgentMemory[] = [
+      { ...baseInput, id: 'existing-1', text: 'one' },
+      { ...baseInput, id: 'existing-2', text: 'two' },
+    ];
+    await saveAgentMemories(storage, initial);
+    const writtenKeys: string[] = [];
+    const setItem = storage.setItem.bind(storage);
+    storage.setItem = (key, value) => {
+      writtenKeys.push(key);
+      return setItem(key, value);
+    };
     const safeParse = vi.spyOn(storedAgentMemoriesSchema, 'safeParse');
     try {
       const added = await addAgentMemory(storage, baseInput);
-      // eslint-disable-next-line vitest/prefer-called-once -- exact parse count is the assertion
-      expect(safeParse).toHaveBeenCalledTimes(1);
 
-      safeParse.mockClear();
+      expect(safeParse).not.toHaveBeenCalled();
+      expect(writtenKeys).toStrictEqual([
+        memoryItemStoreKey(null, added.id),
+        AGENT_MEMORIES_INDEX_STORAGE_KEY,
+      ]);
+      expect(storage.values.has(AGENT_MEMORIES_STORAGE_KEY)).toBe(false);
+      expect(storage.values.get(AGENT_MEMORIES_INDEX_STORAGE_KEY)).toStrictEqual([
+        'existing-1',
+        'existing-2',
+        added.id,
+      ]);
+
+      writtenKeys.length = 0;
+      const removeItem = storage.removeItem.bind(storage);
+      const removedKeys: string[] = [];
+      storage.removeItem = key => {
+        removedKeys.push(key);
+        return removeItem(key);
+      };
       await deleteAgentMemory(storage, added.id);
-      // eslint-disable-next-line vitest/prefer-called-once -- exact parse count is the assertion
-      expect(safeParse).toHaveBeenCalledTimes(1);
+
+      expect(safeParse).not.toHaveBeenCalled();
+      expect(writtenKeys).toStrictEqual([AGENT_MEMORIES_INDEX_STORAGE_KEY]);
+      expect(removedKeys).toStrictEqual([memoryItemStoreKey(null, added.id)]);
     } finally {
       safeParse.mockRestore();
     }
@@ -243,8 +273,21 @@ describe('agent memories storage', () => {
         ...baseInput,
         text: 'account b text',
       });
-      expect(storage.values.get('local:kiloAgentMemories:account-a')).toHaveLength(1);
-      expect(storage.values.get('local:kiloAgentMemories:account-b')).toHaveLength(1);
+      expect(storage.values.get('local:kiloAgentMemoriesIndex:account-a')).toStrictEqual([
+        accountAMemory.id,
+      ]);
+      expect(storage.values.get('local:kiloAgentMemoriesIndex:account-b')).toStrictEqual([
+        accountBMemory.id,
+      ]);
+      expect(storage.values.get(memoryItemStoreKey('account-a', accountAMemory.id))).toStrictEqual(
+        accountAMemory
+      );
+      expect(storage.values.get(memoryItemStoreKey('account-b', accountBMemory.id))).toStrictEqual(
+        accountBMemory
+      );
+      expect(storage.values.has('local:kiloAgentMemories')).toBe(false);
+      expect(storage.values.has('local:kiloAgentMemories:account-a')).toBe(false);
+      expect(storage.values.has('local:kiloAgentMemories:account-b')).toBe(false);
 
       setAccountScope('account-a');
       await expect(loadAgentMemories(storage)).resolves.toStrictEqual([accountAMemory]);
@@ -327,9 +370,12 @@ describe('agent memories storage', () => {
       callbacks.set(key, callback);
       return unwatch;
     });
+    const removeItem = vi.fn((key: string) => {
+      values.delete(key);
+    });
     const storage: AgentMemoriesStorageArea = {
       getItem: key => getItem(key),
-      removeItem: vi.fn(),
+      removeItem: key => removeItem(key),
       setItem: (key, value) => {
         setItem(key, value);
       },
@@ -349,20 +395,20 @@ describe('agent memories storage', () => {
       await expect(loadAgentMemories(storage)).resolves.toStrictEqual([cachedMemory]);
       await expect(loadAgentMemories(storage)).resolves.toStrictEqual([cachedMemory]);
       await expect(loadAgentMemoryById(storage, 'cached')).resolves.toStrictEqual(cachedMemory);
-      // eslint-disable-next-line vitest/prefer-called-once -- Repeated reads share one storage load.
-      expect(getItem).toHaveBeenCalledTimes(1);
+      // eslint-disable-next-line vitest/prefer-called-times -- Repeated reads share one index + legacy load.
+      expect(getItem).toHaveBeenCalledTimes(2);
 
       callbacks.get(AGENT_MEMORIES_STORAGE_KEY)?.();
       await loadAgentMemories(storage);
-      expect(getItem).toHaveBeenCalledTimes(2);
+      expect(getItem).toHaveBeenCalledTimes(4);
 
       invalidateAgentMemoriesCache(storage);
       await loadAgentMemories(storage);
-      expect(getItem).toHaveBeenCalledTimes(3);
+      expect(getItem).toHaveBeenCalledTimes(6);
 
       now.mockReturnValue(1_000_000 + AGENT_MEMORIES_CACHE_TTL_MS + 1);
       await loadAgentMemories(storage);
-      expect(getItem).toHaveBeenCalledTimes(4);
+      expect(getItem).toHaveBeenCalledTimes(8);
     } finally {
       now.mockRestore();
     }
@@ -400,7 +446,7 @@ describe('agent memories storage', () => {
     storage.getItem = async key => {
       reads += 1;
       const value = await read(key);
-      if (reads === 1) {
+      if (key === AGENT_MEMORIES_STORAGE_KEY) {
         started.resolve();
         await gate.promise;
       }
@@ -415,7 +461,7 @@ describe('agent memories storage', () => {
     await expect(load).resolves.toStrictEqual([stale]);
 
     await expect(loadAgentMemories(storage)).resolves.toStrictEqual([fresh]);
-    expect(reads).toBe(2);
+    expect(reads).toBe(4);
   });
 
   it('invalidates cached snapshots and rewires watchers on account switch', async () => {
@@ -430,14 +476,22 @@ describe('agent memories storage', () => {
       const { getItem, storage, unwatch, watch } = createWatchableStorage(values);
 
       await expect(loadAgentMemories(storage)).resolves.toStrictEqual([accountAMemory]);
+      expect(watch).toHaveBeenCalledWith(
+        'local:kiloAgentMemoriesIndex:account-a',
+        expect.any(Function)
+      );
       expect(watch).toHaveBeenCalledWith('local:kiloAgentMemories:account-a', expect.any(Function));
 
       setAccountScope('account-b');
       await expect(loadAgentMemories(storage)).resolves.toStrictEqual([accountBMemory]);
-      // eslint-disable-next-line vitest/prefer-called-times -- Single watcher teardown is the assertion.
-      expect(unwatch).toHaveBeenCalledOnce();
+      // eslint-disable-next-line vitest/prefer-called-times -- Both watchers for the previous account are torn down.
+      expect(unwatch).toHaveBeenCalledTimes(2);
+      expect(watch).toHaveBeenCalledWith(
+        'local:kiloAgentMemoriesIndex:account-b',
+        expect.any(Function)
+      );
       expect(watch).toHaveBeenCalledWith('local:kiloAgentMemories:account-b', expect.any(Function));
-      expect(getItem).toHaveBeenCalledTimes(2);
+      expect(getItem).toHaveBeenCalledTimes(4);
     } finally {
       setAccountScope(null);
     }
@@ -465,8 +519,8 @@ describe('agent memories storage', () => {
 
     await loadAgentMemories(storages[AGENT_MEMORIES_CACHE_MAX_SIZE]!.storage);
 
-    // eslint-disable-next-line vitest/prefer-called-times -- The untouched oldest entry unwatches exactly once.
-    expect(storages[1]?.unwatch).toHaveBeenCalledOnce();
+    // eslint-disable-next-line vitest/prefer-called-times -- The untouched oldest entry unwatches both keys.
+    expect(storages[1]?.unwatch).toHaveBeenCalledTimes(2);
     expect(storages[0]?.unwatch).not.toHaveBeenCalled();
     expect(storages.at(-1)?.unwatch).not.toHaveBeenCalled();
   });
@@ -493,9 +547,156 @@ describe('agent memories storage', () => {
 
       expect(storage.values.has('local:kiloAgentMemories:account-a')).toBe(false);
       expect(storage.values.has('local:kiloAgentMemories:account-b')).toBe(false);
+      expect(storage.values.has('local:kiloAgentMemoriesIndex:account-a')).toBe(false);
+      expect(storage.values.has('local:kiloAgentMemoriesIndex:account-b')).toBe(false);
       expect(storage.values.has('local:kiloAgentMemories')).toBe(false);
     } finally {
       setAccountScope(null);
     }
+  });
+
+  it('stores each memory under its own item key and keeps an ordered compact index', async () => {
+    const storage = createStorage();
+    const memories: AgentMemory[] = [
+      { ...baseInput, id: 'first', text: 'first text' },
+      { ...baseInput, id: 'second', text: 'second text', note: 'note' },
+    ];
+
+    await saveAgentMemories(storage, memories);
+
+    expect(storage.values.get(AGENT_MEMORIES_INDEX_STORAGE_KEY)).toStrictEqual(['first', 'second']);
+    expect(storage.values.get(memoryItemStoreKey(null, 'first'))).toStrictEqual(memories[0]);
+    expect(storage.values.get(memoryItemStoreKey(null, 'second'))).toStrictEqual(memories[1]);
+    expect(storage.values.has(AGENT_MEMORIES_STORAGE_KEY)).toBe(false);
+    await expect(loadAgentMemories(storage)).resolves.toStrictEqual(memories);
+    await expect(loadAgentMemoryById(storage, 'second')).resolves.toStrictEqual(memories[1]);
+  });
+
+  it('migrates legacy array blobs to per-record keys and index on first add and delete', async () => {
+    const storage = createStorage();
+    const legacy: AgentMemory[] = [
+      { ...baseInput, id: 'legacy-1', text: 'one' },
+      { ...baseInput, id: 'legacy-2', text: 'two' },
+    ];
+    storage.values.set(AGENT_MEMORIES_STORAGE_KEY, legacy);
+
+    const added = await addAgentMemory(storage, { ...baseInput, text: 'three' });
+
+    expect(storage.values.has(AGENT_MEMORIES_STORAGE_KEY)).toBe(false);
+    expect(storage.values.get(AGENT_MEMORIES_INDEX_STORAGE_KEY)).toStrictEqual([
+      'legacy-1',
+      'legacy-2',
+      added.id,
+    ]);
+    expect(storage.values.get(memoryItemStoreKey(null, 'legacy-1'))).toStrictEqual(legacy[0]);
+    expect(storage.values.get(memoryItemStoreKey(null, 'legacy-2'))).toStrictEqual(legacy[1]);
+    expect(storage.values.get(memoryItemStoreKey(null, added.id))).toStrictEqual(added);
+
+    const deleteStorage = createStorage();
+    deleteStorage.values.set(AGENT_MEMORIES_STORAGE_KEY, legacy);
+    await deleteAgentMemory(deleteStorage, 'legacy-1');
+
+    expect(deleteStorage.values.has(AGENT_MEMORIES_STORAGE_KEY)).toBe(false);
+    expect(deleteStorage.values.get(AGENT_MEMORIES_INDEX_STORAGE_KEY)).toStrictEqual(['legacy-2']);
+    expect(deleteStorage.values.has(memoryItemStoreKey(null, 'legacy-1'))).toBe(false);
+    expect(deleteStorage.values.get(memoryItemStoreKey(null, 'legacy-2'))).toStrictEqual(legacy[1]);
+  });
+
+  it('loads a record with a single per-record read on cache miss and falls back to legacy only without an index', async () => {
+    const storage = createStorage();
+    const memories: AgentMemory[] = [
+      { ...baseInput, id: 'first', text: 'one' },
+      { ...baseInput, id: 'second', text: 'two' },
+    ];
+    await saveAgentMemories(storage, memories);
+    const getItem = vi.spyOn(storage, 'getItem');
+
+    invalidateAgentMemoriesCache(storage);
+    await expect(loadAgentMemoryById(storage, 'second')).resolves.toStrictEqual(memories[1]);
+    expect(getItem.mock.calls.map(([key]) => key)).toStrictEqual([
+      memoryItemStoreKey(null, 'second'),
+    ]);
+
+    getItem.mockClear();
+    invalidateAgentMemoriesCache(storage);
+    await expect(loadAgentMemoryById(storage, 'missing')).resolves.toBeUndefined();
+    expect(getItem.mock.calls.map(([key]) => key)).toStrictEqual([
+      memoryItemStoreKey(null, 'missing'),
+      AGENT_MEMORIES_INDEX_STORAGE_KEY,
+    ]);
+
+    const legacyStorage = createStorage();
+    legacyStorage.values.set(AGENT_MEMORIES_STORAGE_KEY, memories);
+    const legacyGetItem = vi.spyOn(legacyStorage, 'getItem');
+    await expect(loadAgentMemoryById(legacyStorage, 'first')).resolves.toStrictEqual(memories[0]);
+    expect(legacyGetItem.mock.calls.map(([key]) => key)).toStrictEqual([
+      memoryItemStoreKey(null, 'first'),
+      AGENT_MEMORIES_INDEX_STORAGE_KEY,
+      AGENT_MEMORIES_STORAGE_KEY,
+    ]);
+  });
+
+  it('updates the compact index before removing the deleted per-record key', async () => {
+    const storage = createStorage();
+    const memories: AgentMemory[] = [
+      { ...baseInput, id: 'first', text: 'one' },
+      { ...baseInput, id: 'second', text: 'two' },
+    ];
+    await saveAgentMemories(storage, memories);
+    const events: string[] = [];
+    const setItem = storage.setItem.bind(storage);
+    const removeItem = storage.removeItem.bind(storage);
+    storage.setItem = (key, value) => {
+      events.push(`set:${key}`);
+      return setItem(key, value);
+    };
+    storage.removeItem = key => {
+      events.push(`remove:${key}`);
+      return removeItem(key);
+    };
+
+    await deleteAgentMemory(storage, 'first');
+
+    expect(events).toStrictEqual([
+      `set:${AGENT_MEMORIES_INDEX_STORAGE_KEY}`,
+      `remove:${memoryItemStoreKey(null, 'first')}`,
+    ]);
+    expect(storage.values.get(AGENT_MEMORIES_INDEX_STORAGE_KEY)).toStrictEqual(['second']);
+  });
+
+  it('does not resurrect an expired snapshot after a per-record lookup', async () => {
+    const now = vi.spyOn(Date, 'now');
+    try {
+      now.mockReturnValue(1_000_000);
+      const original: AgentMemory = { ...baseInput, id: 'first', text: 'old text' };
+      const updated: AgentMemory = { ...baseInput, id: 'first', text: 'new text' };
+      const { storage } = createWatchableStorage(
+        new Map<string, unknown>([
+          [AGENT_MEMORIES_INDEX_STORAGE_KEY, ['first']],
+          [memoryItemStoreKey(null, 'first'), original],
+        ])
+      );
+
+      await expect(loadAgentMemories(storage)).resolves.toStrictEqual([original]);
+      now.mockReturnValue(1_000_000 + AGENT_MEMORIES_CACHE_TTL_MS + 1);
+      await storage.setItem(memoryItemStoreKey(null, 'first'), updated);
+
+      await expect(loadAgentMemoryById(storage, 'first')).resolves.toStrictEqual(updated);
+      await expect(loadAgentMemories(storage)).resolves.toStrictEqual([updated]);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it('watches both the compact index and legacy keys for cache invalidation', async () => {
+    const { callbacks, getItem, storage } = createWatchableStorage(new Map());
+    await loadAgentMemories(storage);
+    expect([...callbacks.keys()].toSorted()).toStrictEqual(
+      [AGENT_MEMORIES_INDEX_STORAGE_KEY, AGENT_MEMORIES_STORAGE_KEY].toSorted()
+    );
+
+    callbacks.get(AGENT_MEMORIES_INDEX_STORAGE_KEY)?.();
+    await loadAgentMemories(storage);
+    expect(getItem).toHaveBeenCalledTimes(4);
   });
 });

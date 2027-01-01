@@ -9,6 +9,8 @@ export const ACCOUNT_STORE_KEYS = {
   agentConversations: 'local:kiloAgentConversations',
   agentDrafts: 'local:kiloAgentDrafts',
   agentMemories: 'local:kiloAgentMemories',
+  agentMemoriesIndex: 'local:kiloAgentMemoriesIndex',
+  agentMemoryItem: 'local:kiloAgentMemoryItem',
   agentWorkflowItem: 'local:kiloAgentWorkflowItem',
   agentWorkflows: 'local:kiloAgentWorkflows',
   agentWorkflowsIndex: 'local:kiloAgentWorkflowsIndex',
@@ -26,6 +28,7 @@ export const ACCOUNT_SCOPED_STORE_KEYS = Object.freeze(
   Object.values(ACCOUNT_STORE_KEYS) as readonly AccountScopedStoreKey[]
 );
 export const AGENT_CONVERSATION_ITEM_STORE_KEY = ACCOUNT_STORE_KEYS.agentConversationItem;
+export const AGENT_MEMORY_ITEM_STORE_KEY = ACCOUNT_STORE_KEYS.agentMemoryItem;
 export const AGENT_WORKFLOW_ITEM_STORE_KEY = ACCOUNT_STORE_KEYS.agentWorkflowItem;
 
 const itemStoreKey = (
@@ -48,6 +51,10 @@ export const workflowItemStoreKey = (
   subject: string | null,
   workflowId: string
 ): `local:${string}` => itemStoreKey(AGENT_WORKFLOW_ITEM_STORE_KEY, subject, workflowId);
+
+/** One account's per-memory record key; unscoped keys use an empty account slot. */
+export const memoryItemStoreKey = (subject: string | null, memoryId: string): `local:${string}` =>
+  itemStoreKey(AGENT_MEMORY_ITEM_STORE_KEY, subject, memoryId);
 
 let currentAccount: string | null = null;
 let scopeGeneration = 0;
@@ -90,7 +97,11 @@ const decodeAccountSubject = (value: string): string => {
 /** The account a scoped key belongs to, or `null` for an unkeyed (legacy) key. */
 export const scopedKeyAccount = (key: string): string | null => {
   for (const base of ACCOUNT_SCOPED_STORE_KEYS) {
-    if (base === AGENT_CONVERSATION_ITEM_STORE_KEY || base === AGENT_WORKFLOW_ITEM_STORE_KEY) {
+    if (
+      base === AGENT_CONVERSATION_ITEM_STORE_KEY ||
+      base === AGENT_MEMORY_ITEM_STORE_KEY ||
+      base === AGENT_WORKFLOW_ITEM_STORE_KEY
+    ) {
       if (key.startsWith(`${base}::`)) {
         return null;
       }

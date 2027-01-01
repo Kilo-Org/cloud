@@ -4,6 +4,7 @@ import {
   ACCOUNT_SCOPED_STORE_KEYS,
   ACCOUNT_STORE_KEYS,
   AGENT_CONVERSATION_ITEM_STORE_KEY,
+  AGENT_MEMORY_ITEM_STORE_KEY,
   AGENT_WORKFLOW_ITEM_STORE_KEY,
   scopedKeyAccount,
 } from './account-scope';
@@ -103,6 +104,10 @@ describe('account storage on sign-out', () => {
       'kiloAgentDrafts:user-1': { 'conversation-1': 'half typed' },
       'kiloAgentMemories:user-1': [{ id: 'mem-old' }],
       'kiloAgentMemories:user-2': [{ id: 'mem-kept' }],
+      'kiloAgentMemoriesIndex:user-1': ['mem-old'],
+      'kiloAgentMemoriesIndex:user-2': ['mem-kept'],
+      'kiloAgentMemoryItem:user-1::mem-old': { id: 'mem-old' },
+      'kiloAgentMemoryItem:user-2::mem-kept': { id: 'mem-kept' },
       'kiloAgentWorkflowItem:user-1::wf-old': { id: 'wf-old' },
       'kiloAgentWorkflowItem:user-2::wf-kept': { id: 'wf-kept' },
       'kiloAgentWorkflows:user-1': [{ id: 'wf-old' }],
@@ -132,6 +137,8 @@ describe('account storage on sign-out', () => {
       'kiloAgentConversationItem:user-2::conv-2': { events: ['kept'] },
       'kiloAgentConversations:user-2': { conversations: ['kept'] },
       'kiloAgentMemories:user-2': [{ id: 'mem-kept' }],
+      'kiloAgentMemoriesIndex:user-2': ['mem-kept'],
+      'kiloAgentMemoryItem:user-2::mem-kept': { id: 'mem-kept' },
       'kiloAgentWorkflowItem:user-2::wf-kept': { id: 'wf-kept' },
       'kiloAgentWorkflows:user-2': [{ id: 'wf-kept' }],
       'kiloAgentWorkflowsIndex:user-2': { revision: 'kept' },
@@ -155,7 +162,11 @@ describe('account storage on sign-out', () => {
       expect(scopedKeyAccount(storeKey)).toBeNull();
     }
 
-    for (const itemKey of [AGENT_CONVERSATION_ITEM_STORE_KEY, AGENT_WORKFLOW_ITEM_STORE_KEY]) {
+    for (const itemKey of [
+      AGENT_CONVERSATION_ITEM_STORE_KEY,
+      AGENT_MEMORY_ITEM_STORE_KEY,
+      AGENT_WORKFLOW_ITEM_STORE_KEY,
+    ]) {
       expect(scopedKeyAccount(`${itemKey}::conv-1`)).toBeNull();
     }
   });
@@ -179,6 +190,19 @@ describe('account storage on sign-out', () => {
     expect(local.get('kiloAgentConversationItem:team%3A%3Abob::conv-2')).toStrictEqual({
       events: ['bob'],
     });
+  });
+
+  it('attributes encoded per-memory item keys to their exact subject', async () => {
+    const { local, storage } = createLocalStorage({
+      'kiloAgentMemoryItem::mem-unscoped': { id: 'mem-unscoped' },
+      'kiloAgentMemoryItem:team%3A%3Aalice::mem-1': { id: 'mem-1' },
+      'kiloAgentMemoryItem:team%3A%3Abob::mem-2': { id: 'mem-2' },
+    });
+
+    await clearAccountStorage(storage, 'team::alice');
+    expect(local.has('kiloAgentMemoryItem:team%3A%3Aalice::mem-1')).toBe(false);
+    expect(local.has('kiloAgentMemoryItem::mem-unscoped')).toBe(false);
+    expect(local.get('kiloAgentMemoryItem:team%3A%3Abob::mem-2')).toStrictEqual({ id: 'mem-2' });
   });
 
   it('attributes encoded per-workflow item keys to their exact subject', async () => {
@@ -240,6 +264,8 @@ describe('account storage on sign-out', () => {
       kiloAgentConversations: { conversations: ['legacy'] },
       kiloAgentDrafts: { 'conversation-1': 'half typed' },
       kiloAgentMemories: [{ id: 'mem-legacy' }],
+      kiloAgentMemoriesIndex: ['mem-legacy'],
+      'kiloAgentMemoryItem::mem-1': { id: 'mem-1' },
       'kiloAgentWorkflowItem::wf-1': { id: 'wf-1' },
       kiloAgentWorkflows: [{ id: 'wf-legacy' }],
       kiloAgentWorkflowsIndex: { revision: 'legacy' },
@@ -261,6 +287,8 @@ describe('account storage on sign-out', () => {
       'kiloAgentConversations:user-1': { conversations: ['legacy'] },
       'kiloAgentDrafts:user-1': { 'conversation-1': 'half typed' },
       'kiloAgentMemories:user-1': [{ id: 'mem-legacy' }],
+      'kiloAgentMemoriesIndex:user-1': ['mem-legacy'],
+      'kiloAgentMemoryItem:user-1::mem-1': { id: 'mem-1' },
       'kiloAgentWorkflowItem:user-1::wf-1': { id: 'wf-1' },
       'kiloAgentWorkflows:user-1': [{ id: 'wf-legacy' }],
       'kiloAgentWorkflowsIndex:user-1': { revision: 'legacy' },
@@ -281,6 +309,8 @@ describe('account storage on sign-out', () => {
       'kiloAgentConversations:user-1',
       'kiloAgentDrafts:user-1',
       'kiloAgentMemories:user-1',
+      'kiloAgentMemoriesIndex:user-1',
+      'kiloAgentMemoryItem:user-1::mem-1',
       'kiloAgentWorkflowItem:user-1::wf-1',
       'kiloAgentWorkflows:user-1',
       'kiloAgentWorkflowsIndex:user-1',

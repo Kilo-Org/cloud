@@ -293,7 +293,7 @@ describe('account scoped state cleanup', () => {
     const approvalStorage = createLocalApprovalStorage();
     gateSetItemForKey(approvalStorage, {
       gate: gate.promise,
-      gatedKey: 'local:kiloAgentMemories',
+      gatedKey: 'local:kiloAgentMemoriesIndex',
       onStart: () => {
         writeStarted.resolve();
       },
@@ -319,6 +319,10 @@ describe('account scoped state cleanup', () => {
     expect(outcome.status).toBe('approved');
     await expect(approval).resolves.toStrictEqual(outcome);
     expect(harness.localStore.has('local:kiloAgentMemories')).toBe(false);
+    expect(harness.localStore.has('local:kiloAgentMemoriesIndex')).toBe(false);
+    expect(
+      [...harness.localStore.keys()].filter(key => key.includes('kiloAgentMemoryItem'))
+    ).toStrictEqual([]);
     expect(harness.localStore.has('local:kiloPendingAgentMemoryDraft')).toBe(false);
     expect(store.get(pendingLifecycleAtom)).toStrictEqual({ phase: 'idle' });
   });

@@ -3,6 +3,7 @@ import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { createStore, getDefaultStore } from 'jotai';
 import { setAccountScope } from '@/src/shared/account-scope';
 import type { PendingAgentMemoryDraft } from '@/src/shared/agent-memories';
+import { loadAgentMemories } from '@/src/shared/agent-memories-storage';
 import { DEFAULT_WORKFLOW_SETTINGS, MAX_WORKFLOW_COUNT } from '@/src/shared/agent-workflows';
 import type { PendingAgentWorkflowDraft } from '@/src/shared/agent-workflows';
 import {
@@ -201,9 +202,9 @@ describe(applyApprovalDecision, () => {
     expect(outcome.status).toBe('approved');
     expect(typeof (outcome as { savedId: string }).savedId).toBe('string');
     expect(storage.values.has('local:kiloPendingAgentMemoryDraft')).toBe(false);
-    const memories = storage.values.get('local:kiloAgentMemories') as Record<string, unknown>[];
+    const memories = await loadAgentMemories(storage);
     expect(memories).toHaveLength(1);
-    expect(memories[0]?.['note']).toBe('my note');
+    expect(memories[0]?.note).toBe('my note');
   });
 
   it('approve keeps card-edited note', async () => {
@@ -214,8 +215,8 @@ describe(applyApprovalDecision, () => {
     const outcome = await applyApprovalDecision(storage, 'memory', draft, true);
     expect(outcome.status).toBe('approved');
 
-    const memories = storage.values.get('local:kiloAgentMemories') as Record<string, unknown>[];
-    expect(memories[0]?.['note']).toBe('original note');
+    const memories = await loadAgentMemories(storage);
+    expect(memories[0]?.note).toBe('original note');
   });
 
   it('approve omits note when explicitly set to undefined', async () => {
@@ -230,7 +231,7 @@ describe(applyApprovalDecision, () => {
     const outcome = await applyApprovalDecision(storage, 'memory', draft, true);
     expect(outcome.status).toBe('approved');
 
-    const memories = storage.values.get('local:kiloAgentMemories') as Record<string, unknown>[];
+    const memories = await loadAgentMemories(storage);
     expect(memories[0]).not.toHaveProperty('note');
   });
 
@@ -525,6 +526,8 @@ describe(applyApprovalDecision, () => {
     expect(storage.values.has('local:kiloPendingAgentMemoryDraft:account-a')).toBe(false);
     expect(storage.values.has('local:kiloAgentMemories:account-b')).toBe(false);
     expect(storage.values.has('local:kiloAgentMemories:account-a')).toBe(false);
+    expect(storage.values.has('local:kiloAgentMemoriesIndex:account-b')).toBe(false);
+    expect(storage.values.has('local:kiloAgentMemoriesIndex:account-a')).toBe(false);
   });
 
   it('reloaded clear-intent draft clears stored fields on approve', async () => {
@@ -1255,8 +1258,7 @@ describe(requestApproval, () => {
     expect(entry?.kind).toBe('memory');
     expect(storage.values.has('local:kiloPendingAgentMemoryDraft')).toBe(true);
     // The memory was NOT auto-saved.
-    const memories = storage.values.get('local:kiloAgentMemories') as unknown[];
-    expect(memories).toStrictEqual([]);
+    await expect(loadAgentMemories(storage)).resolves.toStrictEqual([]);
 
     entry?.settle({ autoApproved: false, savedId: 'mem-card', status: 'approved' });
     const outcome = await promise;
@@ -1282,8 +1284,8 @@ describe(requestApproval, () => {
     );
     expect(outcome).toMatchObject({ autoApproved: true, status: 'approved' });
 
-    const memories = storage.values.get('local:kiloAgentMemories') as Record<string, unknown>[];
-    expect(memories[0]?.['id']).toBe((outcome as { savedId: string }).savedId);
+    const memories = await loadAgentMemories(storage);
+    expect(memories[0]?.id).toBe((outcome as { savedId: string }).savedId);
     expect(storage.values.has('local:kiloPendingAgentMemoryDraft')).toBe(false);
 
     // No card and the lock released.
@@ -1333,14 +1335,14 @@ describe(requestApproval, () => {
 
     expect(entry?.kind).toBe('memory');
     expect(storage.values.has('local:kiloPendingAgentMemoryDraft')).toBe(true);
-    expect(storage.values.get('local:kiloAgentMemories')).toStrictEqual([]);
+    await expect(loadAgentMemories(storage)).resolves.toStrictEqual([]);
     expect(getItem).not.toHaveBeenCalledWith('local:kiloMemorySettings');
 
     const outcome = await decidePendingApproval(atomStore, storage, 'memory', entry.draft, true);
     expect(outcome).toMatchObject({ autoApproved: false, status: 'approved' });
     await expect(approval).resolves.toStrictEqual(outcome);
     expect(storage.values.has('local:kiloPendingAgentMemoryDraft')).toBe(false);
-    const memories = storage.values.get('local:kiloAgentMemories') as Record<string, unknown>[];
+    const memories = await loadAgentMemories(storage);
     expect(memories).toHaveLength(1);
   });
 
@@ -1354,7 +1356,7 @@ describe(requestApproval, () => {
     const entry = await vi.waitUntil(() => atomStore.get(pendingApprovalAtom));
 
     expect(entry?.kind).toBe('memory');
-    expect(storage.values.get('local:kiloAgentMemories')).toStrictEqual([]);
+    await expect(loadAgentMemories(storage)).resolves.toStrictEqual([]);
     entry?.settle({ autoApproved: false, savedId: 'mem-card', status: 'approved' });
     await expect(promise).resolves.toStrictEqual({
       autoApproved: false,
@@ -1377,7 +1379,7 @@ describe(requestApproval, () => {
     expect({
       draft: storage.values.has('local:kiloPendingAgentMemoryDraft'),
       kind: atomStore.get(pendingApprovalAtom)?.kind,
-      memories: storage.values.get('local:kiloAgentMemories'),
+      memories: await loadAgentMemories(storage),
     }).toStrictEqual({ draft: true, kind: 'memory', memories: [] });
 
     atomStore.get(pendingApprovalAtom)?.settle({
@@ -1401,7 +1403,7 @@ describe(requestApproval, () => {
     const atomStore = getDefaultStore();
     expect({
       kind: atomStore.get(pendingApprovalAtom)?.kind,
-      memories: storage.values.get('local:kiloAgentMemories'),
+      memories: await loadAgentMemories(storage),
     }).toStrictEqual({ kind: 'memory', memories: [] });
 
     atomStore.get(pendingApprovalAtom)?.settle({
@@ -1627,7 +1629,7 @@ describe('pending approval lifecycle', () => {
     await expect(approval).resolves.toMatchObject({ autoApproved: false });
     expect(atomStore.get(pendingLifecycleAtom)).toStrictEqual({ phase: 'idle' });
     expect(storage.values.has('local:kiloPendingAgentMemoryDraft')).toBe(false);
-    const memories = storage.values.get('local:kiloAgentMemories') as Record<string, unknown>[];
+    const memories = await loadAgentMemories(storage);
     expect(memories).toHaveLength(1);
   });
 
@@ -1741,7 +1743,7 @@ describe('pending approval lifecycle', () => {
     storage.values.set('local:kiloAgentMemories', []);
     gateSetItemForKey(storage, {
       gate: gate.promise,
-      gatedKey: 'local:kiloAgentMemories',
+      gatedKey: 'local:kiloAgentMemoriesIndex',
       onStart: () => {
         writeStarted.resolve();
       },
@@ -1818,6 +1820,7 @@ describe('pending approval lifecycle', () => {
     expect(atomStore.get(pendingApprovalAtom)).toBeUndefined();
     expect(atomStore.get(pendingLockAtom)).toBe(false);
     expect(storage.values.has('local:kiloAgentMemories')).toBe(false);
+    expect(storage.values.has('local:kiloAgentMemoriesIndex')).toBe(false);
     expect(storage.values.has('local:kiloPendingAgentMemoryDraft')).toBe(false);
 
     const nextController = new AbortController();
@@ -1889,7 +1892,7 @@ describe('pending approval lifecycle', () => {
     const storage = createStorage();
     gateSetItemForKey(storage, {
       gate: gate.promise,
-      gatedKey: 'local:kiloAgentMemories',
+      gatedKey: 'local:kiloAgentMemoriesIndex',
       onStart: () => {
         writeStarted.resolve();
       },
@@ -1902,7 +1905,7 @@ describe('pending approval lifecycle', () => {
 
     const cleanup = (async () => {
       await clearPendingApproval(atomStore);
-      await storage.removeItem('local:kiloAgentMemories');
+      await storage.removeItem('local:kiloAgentMemoriesIndex');
     })();
     // Enough turns for an unguarded cleanup to sweep the store before the write lands.
     for (let turn = 0; turn < 10; turn += 1) {
@@ -1914,7 +1917,7 @@ describe('pending approval lifecycle', () => {
     await expect(decision).resolves.toMatchObject({ status: 'approved' });
     await cleanup;
 
-    expect(storage.values.has('local:kiloAgentMemories')).toBe(false);
+    expect(storage.values.has('local:kiloAgentMemoriesIndex')).toBe(false);
   });
 
   it('waits for a reload-path decision that starts while cleanup awaits an earlier one', async () => {
@@ -1926,7 +1929,7 @@ describe('pending approval lifecycle', () => {
     storage.values.set('local:kiloAgentWorkflows', []);
     gateSetItemForKey(storage, {
       gate: memoryGate.promise,
-      gatedKey: 'local:kiloAgentMemories',
+      gatedKey: 'local:kiloAgentMemoriesIndex',
       onStart: () => {
         memoryStarted.resolve();
       },
@@ -1970,7 +1973,7 @@ describe('pending approval lifecycle', () => {
     storage.values.set('local:kiloMemorySettings', autoApproveMemorySettings());
     gateSetItemForKey(storage, {
       gate: gate.promise,
-      gatedKey: 'local:kiloAgentMemories',
+      gatedKey: 'local:kiloAgentMemoriesIndex',
       onStart: () => {
         writeStarted.resolve();
       },

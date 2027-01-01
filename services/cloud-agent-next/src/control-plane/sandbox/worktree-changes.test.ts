@@ -85,10 +85,13 @@ function fakeStorage(seed: Record<string, unknown> = {}) {
   const values = new Map(Object.entries(seed));
   const reads: string[] = [];
   const lists: string[] = [];
+  const listCalls: Array<{ prefix?: string; limit?: number; startAfter?: string }> = [];
   const transactions = { count: 0 };
+  const transactionDeletes: number[] = [];
   let transactionDepth = 0;
   let deletesOutsideTransaction = 0;
   let failNextTransactionCommit = false;
+  let failTransactionCommitOnCall: number | undefined;
   const restore = (before: Map<string, unknown>) => {
     values.clear();
     for (const [key, value] of before) values.set(key, value);
@@ -104,21 +107,31 @@ function fakeStorage(seed: Record<string, unknown> = {}) {
       },
       delete: (key: string) => {
         if (transactionDepth === 0) deletesOutsideTransaction++;
+        else transactionDeletes[transactionDeletes.length - 1]++;
         return values.delete(key);
       },
-      list: ({ prefix }: { prefix?: string } = {}) => {
+      list: (options: { prefix?: string; limit?: number; startAfter?: string } = {}) => {
+        const { prefix, limit, startAfter } = options;
         lists.push(prefix ?? '');
-        return [...values].filter(([key]) => prefix === undefined || key.startsWith(prefix));
+        listCalls.push({ ...options });
+        let entries = [...values]
+          .filter(([key]) => prefix === undefined || key.startsWith(prefix))
+          .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+        if (startAfter !== undefined) entries = entries.filter(([key]) => key > startAfter);
+        if (limit !== undefined) entries = entries.slice(0, limit);
+        return entries;
       },
     },
     transactionSync: <T>(callback: () => T) => {
       transactions.count++;
+      transactionDeletes.push(0);
       transactionDepth++;
       const before = new Map(values);
       try {
         const result = callback();
-        if (failNextTransactionCommit) {
+        if (failNextTransactionCommit || failTransactionCommitOnCall === transactions.count) {
           failNextTransactionCommit = false;
+          failTransactionCommitOnCall = undefined;
           restore(before);
           throw new Error('transaction commit failed');
         }
@@ -135,11 +148,16 @@ function fakeStorage(seed: Record<string, unknown> = {}) {
     values,
     reads,
     lists,
+    listCalls,
     transactions,
+    transactionDeletes,
     readCount: (key: string) => reads.filter(read => read === key).length,
     deletesOutsideTransaction: () => deletesOutsideTransaction,
     failNextTransactionCommit: () => {
       failNextTransactionCommit = true;
+    },
+    failTransactionCommitOnCall: (call: number) => {
+      failTransactionCommitOnCall = call;
     },
     storage: storage as unknown as DurableObjectStorage,
   };
@@ -572,7 +590,7 @@ describe('shared worktree changes', () => {
     expect(await f.changes.get({ context })).toEqual({ snapshot: null });
   });
 
-  it('purges only the requested worktree prefix inside one transaction and invalidates its cache', () => {
+  it('purges only the requested worktree prefix inside one bounded transaction and invalidates its cache', async () => {
     const other = 'worktree_other';
     const otherPrefix = `worktree_changes/${other}/`;
     const otherChangesKey = `${otherPrefix}${WORKTREE_CHANGES_KEY}`;
@@ -589,13 +607,81 @@ describe('shared worktree changes', () => {
     expect(f.changes.getSavedSnapshot(WORKTREE_ID)?.revision).toBe(3);
     expect(f.changes.getSavedSnapshot(other)?.revision).toBe(2);
 
-    f.changes.purge(WORKTREE_ID);
+    await f.changes.purge(WORKTREE_ID);
 
     expect(f.transactions.count).toBe(1);
     expect(f.deletesOutsideTransaction()).toBe(0);
+    expect(f.listCalls).toEqual([{ prefix: PREFIX, limit: 128 }]);
     expect([...f.values.keys()].sort()).toEqual([otherChangesKey, otherFileKey].sort());
     expect(f.changes.getSavedSnapshot(WORKTREE_ID)).toBeNull();
     expect(f.changes.getSavedSnapshot(other)?.revision).toBe(2);
+  });
+
+  it('purges many worktree keys in bounded pages using startAfter cursors', async () => {
+    const other = 'worktree_other';
+    const otherChangesKey = `worktree_changes/${other}/${WORKTREE_CHANGES_KEY}`;
+    const ownKeys = Array.from(
+      { length: 300 },
+      (_, index) => `${PREFIX}${WORKTREE_FILE_PREFIX}file-${String(index).padStart(4, '0')}`
+    );
+    const seed: Record<string, unknown> = {
+      [CHANGES_KEY]: snapshot(3),
+      [otherChangesKey]: snapshot(2),
+    };
+    for (const key of ownKeys) seed[key] = record('src/example.ts', 3);
+    const f = fixture({ seed });
+    const sortedOwnKeys = [...ownKeys, CHANGES_KEY].sort();
+    const firstPageLast = sortedOwnKeys[127];
+    const secondPageLast = sortedOwnKeys[255];
+
+    await f.changes.purge(WORKTREE_ID);
+
+    expect(f.listCalls).toEqual([
+      { prefix: PREFIX, limit: 128 },
+      { prefix: PREFIX, limit: 128, startAfter: firstPageLast },
+      { prefix: PREFIX, limit: 128, startAfter: secondPageLast },
+    ]);
+    expect(f.transactionDeletes).toEqual([128, 128, 45]);
+    expect(f.transactions.count).toBe(3);
+    expect(f.deletesOutsideTransaction()).toBe(0);
+    expect([...f.values.keys()]).toEqual([otherChangesKey]);
+    expect(f.changes.getSavedSnapshot(WORKTREE_ID)).toBeNull();
+  });
+
+  it('resolves cleanly when the worktree prefix is missing or empty', async () => {
+    const f = fixture({
+      seed: {
+        [`worktree_changes/other/${WORKTREE_CHANGES_KEY}`]: snapshot(2),
+      },
+    });
+
+    await expect(f.changes.purge(WORKTREE_ID)).resolves.toBeUndefined();
+    expect(f.listCalls).toEqual([{ prefix: PREFIX, limit: 128 }]);
+    expect(f.transactions.count).toBe(0);
+    expect(f.values.has(`worktree_changes/other/${WORKTREE_CHANGES_KEY}`)).toBe(true);
+  });
+
+  it('invalidates its cache on a failed page and retries only the remaining keys', async () => {
+    const prefixKeys = Array.from(
+      { length: 200 },
+      (_, index) => `${PREFIX}a-file-${String(index).padStart(4, '0')}`
+    );
+    const seed: Record<string, unknown> = { [CHANGES_KEY]: snapshot(3) };
+    for (const key of prefixKeys) seed[key] = record('src/example.ts', 3);
+    const f = fixture({ seed });
+    expect(f.changes.getSavedSnapshot(WORKTREE_ID)?.revision).toBe(3);
+    f.values.set(CHANGES_KEY, snapshot(2));
+    f.failTransactionCommitOnCall(2);
+
+    await expect(f.changes.purge(WORKTREE_ID)).rejects.toThrow('transaction commit failed');
+    expect(f.values.has(prefixKeys[0])).toBe(false);
+    expect(f.values.has(prefixKeys[199])).toBe(true);
+    expect(f.values.has(CHANGES_KEY)).toBe(true);
+    expect(f.changes.getSavedSnapshot(WORKTREE_ID)?.revision).toBe(2);
+
+    await f.changes.purge(WORKTREE_ID);
+    expect([...f.values.keys()]).toEqual([]);
+    expect(f.changes.getSavedSnapshot(WORKTREE_ID)).toBeNull();
   });
 
   it('returns bundled states with the shared refresh when requested', async () => {

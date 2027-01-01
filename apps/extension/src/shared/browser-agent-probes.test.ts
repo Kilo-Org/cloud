@@ -350,6 +350,9 @@ describe('sensitive classification', () => {
       { present: false },
       { closed: false },
       { closed: 'false', present: false },
+      { closed: 'true', present: false },
+      { closed: false, present: 'false' },
+      { closed: false, present: 1 },
     ]) {
       const { session } = createSession({
         'Page.createIsolatedWorld': () => ({ executionContextId: 9 }),

@@ -59,6 +59,7 @@ export const ISOLATED_PROBE_SETTINGS: IsolatedProbeSettings = {
 
 export const ISOLATED_PROBE_SETTINGS_JSON = JSON.stringify(ISOLATED_PROBE_SETTINGS);
 
+// eslint-disable-next-line max-params -- serialized probe entry point; optional target and serialized settings are positional through scripting.executeScript
 export const runIsolatedAgentProbe = (
   kind: string,
   selector: string,

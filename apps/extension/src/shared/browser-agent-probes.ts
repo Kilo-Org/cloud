@@ -55,6 +55,9 @@ const isString = (value: unknown): value is string =>
 const isStringArray = (value: unknown): value is readonly string[] =>
   Array.isArray(value) && value.every(item => isString(item));
 
+/** Strictly narrows a boundary value to `true`; non-boolean truthy values do not pass. */
+const isTrue = (value: unknown): value is true => value === true;
+
 const executionContextIdOf = (response: unknown): number | undefined =>
   isRecord(response) && isNumber(response['executionContextId'])
     ? response['executionContextId']
@@ -2177,11 +2180,11 @@ export const readFrameSensitiveFields = async (
     return 'unknown';
   }
 
-  if (payload.present === true) {
+  if (isTrue(payload.present)) {
     return 'present';
   }
 
-  return payload.closed === true ? 'unknown' : 'absent';
+  return isTrue(payload.closed) ? 'unknown' : 'absent';
 };
 
 /**

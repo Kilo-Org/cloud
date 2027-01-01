@@ -1269,14 +1269,17 @@ describe('safe turn runner workflow wiring', () => {
     const isReadOnly = (event: Parameters<NonNullable<typeof isReadOnlyToolCall>>[0]): boolean =>
       isReadOnlyToolCall(event);
 
-    const safeCases = SAFE_TOOL_NAMES.map(name => [
-      { arguments: {}, id: `tc-safe-${name}`, name, tabId: 7, type: 'tool-call' },
-      true,
-    ]);
-    const workflowCases = WORKFLOW_TOOL_NAMES.map(name => [
-      { arguments: {}, id: `tc-workflow-${name}`, name, tabId: 7, type: 'tool-call' },
-      readOnlyWorkflowToolNames.has(name),
-    ]);
+    const safeCases: [Parameters<typeof isReadOnly>[0], boolean][] = SAFE_TOOL_NAMES.map(
+      name =>
+        [{ arguments: {}, id: `tc-safe-${name}`, name, tabId: 7, type: 'tool-call' }, true] as const
+    );
+    const workflowCases: [Parameters<typeof isReadOnly>[0], boolean][] = WORKFLOW_TOOL_NAMES.map(
+      name =>
+        [
+          { arguments: {}, id: `tc-workflow-${name}`, name, tabId: 7, type: 'tool-call' },
+          readOnlyWorkflowToolNames.has(name),
+        ] as const
+    );
 
     expect(
       [...safeCases, ...workflowCases].map(([event]) =>

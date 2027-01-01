@@ -3,7 +3,8 @@ import { atomFamily } from 'jotai-family';
 import { accountScopeGeneration } from '@/src/shared/account-scope';
 import type { ContextUsage } from '@/src/shared/context-usage';
 import type { RemoteMcpStore } from '@/src/shared/remote-mcp';
-import { loadRemoteMcpStore, type RemoteMcpStorageArea } from '@/src/shared/remote-mcp-storage';
+import type { RemoteMcpStorageArea } from '@/src/shared/remote-mcp-storage';
+import { loadRemoteMcpStore } from '@/src/shared/remote-mcp-storage';
 import { conversationStoreAtom } from '@/src/shared/agent-conversation-tabs';
 
 export { conversationStoreAtom };
@@ -18,18 +19,34 @@ export const remoteMcpStoreAtom = atom<RemoteMcpStore>({ servers: [] });
 type AgentAtomStore = ReturnType<typeof getDefaultStore>;
 
 /*
- * Every write to the canonical remote MCP atom advances the mutation version and marks the
- * store authoritative. Hydration snapshots taken before a write are discarded instead of
- * overwriting newer saves, connects, or live refresh progress.
+ * Every write to the canonical remote MCP atom advances the store's mutation version and
+ * marks it authoritative. Hydration snapshots taken before a write are discarded instead of
+ * overwriting newer saves, connects, or live refresh progress. State is per Jotai store so
+ * hydrating one store cannot suppress or overwrite another.
  */
-let remoteMcpStoreMutationVersion = 0;
-let remoteMcpHydratedVersion: number | undefined;
+interface RemoteMcpStoreState {
+  hydratedVersion: number | null;
+  mutationVersion: number;
+  resetEpoch: number;
+}
+const remoteMcpStoreStates = new WeakMap<AgentAtomStore, RemoteMcpStoreState>();
 let remoteMcpHydrationEpoch = 0;
 
+const remoteMcpStoreStateFor = (store: AgentAtomStore): RemoteMcpStoreState => {
+  let state = remoteMcpStoreStates.get(store);
+  if (state === undefined) {
+    state = { hydratedVersion: null, mutationVersion: 0, resetEpoch: remoteMcpHydrationEpoch };
+    remoteMcpStoreStates.set(store, state);
+  }
+  return state;
+};
+
 export const setRemoteMcpStore = (store: AgentAtomStore, next: RemoteMcpStore): void => {
+  const state = remoteMcpStoreStateFor(store);
   store.set(remoteMcpStoreAtom, next);
-  remoteMcpStoreMutationVersion += 1;
-  remoteMcpHydratedVersion = remoteMcpStoreMutationVersion;
+  state.mutationVersion += 1;
+  state.hydratedVersion = state.mutationVersion;
+  state.resetEpoch = remoteMcpHydrationEpoch;
 };
 
 export const updateRemoteMcpStoreAtom = (
@@ -52,18 +69,20 @@ export const hydrateRemoteMcpStoreAtom = async ({
   if (isAborted()) {
     return undefined;
   }
-  if (remoteMcpHydratedVersion === remoteMcpStoreMutationVersion) {
+  const state = remoteMcpStoreStateFor(store);
+  if (
+    state.hydratedVersion === state.mutationVersion &&
+    state.resetEpoch === remoteMcpHydrationEpoch
+  ) {
     return store.get(remoteMcpStoreAtom);
   }
 
   const accountGeneration = accountScopeGeneration();
-  const mutationVersion = remoteMcpStoreMutationVersion;
+  const { mutationVersion } = state;
   const hydrationEpoch = remoteMcpHydrationEpoch;
 
-  let loaded: RemoteMcpStore;
-  try {
-    loaded = await loadRemoteMcpStore(storageArea);
-  } catch {
+  const loaded = await loadRemoteMcpStore(storageArea).catch(() => null);
+  if (loaded === null) {
     // A failed hydration leaves the shared store untouched and must not reject.
     return undefined;
   }
@@ -75,7 +94,7 @@ export const hydrateRemoteMcpStoreAtom = async ({
   ) {
     return undefined;
   }
-  if (remoteMcpStoreMutationVersion !== mutationVersion) {
+  if (state.mutationVersion !== mutationVersion) {
     return store.get(remoteMcpStoreAtom);
   }
   setRemoteMcpStore(store, loaded);
@@ -181,9 +200,11 @@ export const clearPerConversationAtoms = (): void => {
   // The shared remote MCP servers carry the previous account's credentials.
   // The next account must start from an empty store and hydrate its own.
   store.set(remoteMcpStoreAtom, { servers: [] });
-  remoteMcpStoreMutationVersion += 1;
-  remoteMcpHydratedVersion = undefined;
+  const remoteMcpState = remoteMcpStoreStateFor(store);
+  remoteMcpState.mutationVersion += 1;
+  remoteMcpState.hydratedVersion = null;
   remoteMcpHydrationEpoch += 1;
+  remoteMcpState.resetEpoch = remoteMcpHydrationEpoch;
   /*
    * Drop the active conversation store so a different account cannot read the
    * previous account's active conversation id or mode.

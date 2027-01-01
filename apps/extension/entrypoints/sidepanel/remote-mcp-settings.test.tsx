@@ -130,6 +130,81 @@ describe('RemoteMcpSettings hydration lifecycle', () => {
     expect(store.get(remoteMcpStoreAtom)).toStrictEqual({ servers: [firstServer] });
   });
 
+  it('hydrates each Jotai store independently', async () => {
+    const firstServer: RemoteMcpServer = { ...lateServer, displayName: 'First server' };
+    const secondServer: RemoteMcpServer = { ...lateServer, displayName: 'Second server' };
+    mockLoad
+      .mockResolvedValueOnce({ servers: [firstServer] })
+      .mockResolvedValueOnce({ servers: [secondServer] });
+    const firstStore = createStore();
+    const secondStore = createStore();
+    render(
+      <>
+        <JotaiProvider store={firstStore}>
+          <RemoteMcpSettings />
+        </JotaiProvider>
+        <JotaiProvider store={secondStore}>
+          <RemoteMcpSettings />
+        </JotaiProvider>
+      </>
+    );
+    await waitFor(() => {
+      expect(firstStore.get(remoteMcpStoreAtom)).toStrictEqual({ servers: [firstServer] });
+      expect(secondStore.get(remoteMcpStoreAtom)).toStrictEqual({ servers: [secondServer] });
+    });
+    expect(mockLoad).toHaveBeenCalledTimes(2);
+  });
+
+  it('rehydrates every Jotai store after an account reset', async () => {
+    const firstAccountServer: RemoteMcpServer = { ...lateServer, displayName: 'Account A' };
+    const secondAccountServer: RemoteMcpServer = { ...lateServer, displayName: 'Account B' };
+    mockLoad.mockResolvedValue({ servers: [firstAccountServer] });
+    const firstStore = createStore();
+    const secondStore = createStore();
+    const initial = render(
+      <>
+        <JotaiProvider store={firstStore}>
+          <RemoteMcpSettings />
+        </JotaiProvider>
+        <JotaiProvider store={secondStore}>
+          <RemoteMcpSettings />
+        </JotaiProvider>
+      </>
+    );
+    await waitFor(() => {
+      expect(firstStore.get(remoteMcpStoreAtom)).toStrictEqual({
+        servers: [firstAccountServer],
+      });
+      expect(secondStore.get(remoteMcpStoreAtom)).toStrictEqual({
+        servers: [firstAccountServer],
+      });
+    });
+    initial.unmount();
+    act(() => {
+      clearPerConversationAtoms();
+    });
+    mockLoad.mockResolvedValue({ servers: [secondAccountServer] });
+    render(
+      <>
+        <JotaiProvider store={firstStore}>
+          <RemoteMcpSettings />
+        </JotaiProvider>
+        <JotaiProvider store={secondStore}>
+          <RemoteMcpSettings />
+        </JotaiProvider>
+      </>
+    );
+    await waitFor(() => {
+      expect(firstStore.get(remoteMcpStoreAtom)).toStrictEqual({
+        servers: [secondAccountServer],
+      });
+      expect(secondStore.get(remoteMcpStoreAtom)).toStrictEqual({
+        servers: [secondAccountServer],
+      });
+    });
+    expect(mockLoad).toHaveBeenCalledTimes(4);
+  });
+
   it('does not publish a hydration snapshot after sign-out resets the store', async () => {
     let resolveLoad: ((store: RemoteMcpStore) => void) | undefined;
     mockLoad.mockReturnValue(

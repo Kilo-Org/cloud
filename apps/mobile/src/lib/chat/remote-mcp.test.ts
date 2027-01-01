@@ -159,7 +159,7 @@ describe('the discovered state', () => {
     const reentered: Promise<unknown>[] = [];
     let reenter = true;
     const unsubscribe = subscribeRemoteMcp(() => {
-      if (!reenter) {
+      if (!reenter || remoteMcpState()[0]?.status !== 'connecting') {
         return;
       }
       reenter = false;

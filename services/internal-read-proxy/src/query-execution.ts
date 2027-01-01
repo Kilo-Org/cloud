@@ -100,6 +100,8 @@ type RunAdmittedQueryInput = {
   waitUntil?: (promise: Promise<unknown>) => void;
   /** Re-checks the caller's authority once a successful result is ready to disclose. */
   reverifyAuthority?: () => Promise<{ ok: true } | { ok: false; refuse: () => Promise<Response> }>;
+  /** Clock override for lease deadline checks; production uses the current time. */
+  nowMs?: number;
 };
 
 function boundedErrorName(error: unknown): string {
@@ -118,10 +120,11 @@ async function execute(
   executor: RouteExecutor,
   expiresAtMs: number,
   service: InternalReadProxyKnownService,
-  operation: string
+  operation: string,
+  nowMs?: number
 ): Promise<RouteExecutionOutput> {
   const hardDeadlineMs = expiresAtMs - LEASE_HARD_DEADLINE_MARGIN_MS;
-  if (hardDeadlineMs - Date.now() <= 1_000) {
+  if (hardDeadlineMs - (nowMs ?? Date.now()) <= 1_000) {
     return encodeRouteOutput({ status: 'timeout' }, undefined, '57014');
   }
   try {
@@ -242,7 +245,13 @@ export async function runAdmittedQuery(input: RunAdmittedQueryInput): Promise<Re
     }
 
     // The executor keeps only the encoded body and small audit/HTTP fields.
-    const output = await execute(dispatch.executor, lease.expiresAtMs, service, operation);
+    const output = await execute(
+      dispatch.executor,
+      lease.expiresAtMs,
+      service,
+      operation,
+      input.nowMs
+    );
     teardown = output.teardown;
     if (teardown !== undefined && input.waitUntil === undefined) {
       // Without a post-response lifetime hook, hold the lease until teardown actually finishes.

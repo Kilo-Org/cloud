@@ -809,6 +809,7 @@ async function handleRequestWithTrace(
         auditTokenId: workloadTokenId,
         lease: fencedLease,
         dispatch,
+        ...(workloadNowMs === undefined ? {} : { nowMs: workloadNowMs }),
         recordAudit: async event => {
           if (!(await recordQueryAuditShard(env, config, workloadTokenId, event))) {
             throw new Error('audit_record_refused');
@@ -969,6 +970,7 @@ async function handleRequestWithTrace(
         auditTokenId: authToken.tokenId,
         lease,
         dispatch,
+        ...(nowMs === undefined ? {} : { nowMs }),
         recordAudit: async event => {
           if (!(await recordQueryAuditShard(env, config, authToken.tokenId, event))) {
             throw new Error('audit_record_refused');

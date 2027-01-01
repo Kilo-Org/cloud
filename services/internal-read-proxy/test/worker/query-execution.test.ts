@@ -289,6 +289,26 @@ describe('runAdmittedQuery outcome audit', () => {
     expect(harness.releaseLease.mock.calls[1]?.[0]).toBeNull();
   });
 
+  it('checks the lease deadline against the injected clock', async () => {
+    const record = vi.fn(async (_event: AuditEvent) => undefined);
+    const injectedNow = Date.now() - 5 * 60_000;
+    const executor = vi.fn(async () => encodeRouteOutput(payload));
+    const response = await runAdmittedQuery({
+      config,
+      service: 'sentry',
+      operation: 'release.get',
+      actor: { kind: 'user', id: 'admin-clock-test' },
+      auditTokenId: TOKEN_ID,
+      lease: { expiresAtMs: injectedNow + 45_000, admittedRecorded: true },
+      dispatch: { kind: 'ready', executor, requestAttributes: REQUEST_ATTRIBUTES },
+      recordAudit: record,
+      releaseLease: async () => ({ outcomeRecorded: false }),
+      nowMs: injectedNow,
+    });
+    expect(response.status).toBe(200);
+    expect(executor).toHaveBeenCalledOnce();
+  });
+
   it('logs one bounded structured record with trace correlation when the executor throws', async () => {
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
     try {

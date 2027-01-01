@@ -2,6 +2,11 @@
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import extensionConfig from '../../../wxt.config';
+import { STOP_ALL_LOCAL_AGENTS_COMMAND } from './commands';
+import {
+  LOCAL_AGENT_OPTIONAL_PERMISSIONS,
+  LOCAL_AGENT_WEB_NAVIGATION_PERMISSION,
+} from './permissions';
 
 /*
  * Chrome refuses to load an extension whose command has no `description`, and
@@ -58,6 +63,16 @@ describe('extension manifest', () => {
 
       expect(manifest.permissions).toContain('alarms');
       expect(manifest.optional_permissions).toContain('nativeMessaging');
+    }
+  });
+
+  it('derives the command key and optional permissions from the shared local-agent contracts', () => {
+    for (const browser of ['chrome', 'firefox'] as const) {
+      const manifest = readManifest(browser);
+
+      expect(Object.keys(manifest.commands ?? {})).toContain(STOP_ALL_LOCAL_AGENTS_COMMAND);
+      expect(manifest.optional_permissions).toStrictEqual([...LOCAL_AGENT_OPTIONAL_PERMISSIONS]);
+      expect(manifest.permissions).not.toContain(LOCAL_AGENT_WEB_NAVIGATION_PERMISSION);
     }
   });
 

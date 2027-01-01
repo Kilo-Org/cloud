@@ -41,6 +41,7 @@ import { savePairingNotice } from './pairing-notice';
 import { redeemPairingKey } from './redeem';
 import type { LocalAgentFetch } from './redeem';
 import { createPairingConsumption } from './pairing-consumption';
+import { LOCAL_AGENT_WEB_NAVIGATION_PERMISSION } from './permissions';
 import type { LocalAgentPairingConsumption } from './pairing-consumption';
 import type { LocalAgentPairingEndpoint } from './pairing';
 import { createLocalAgentControllerRegistry } from './registry';
@@ -1167,12 +1168,12 @@ export const startLocalAgentsHost = (
 
   try {
     permissions?.onAdded?.addListener(added => {
-      if (added.permissions?.includes('webNavigation') === true) {
+      if (added.permissions?.includes(LOCAL_AGENT_WEB_NAVIGATION_PERMISSION) === true) {
         installPageOpenedTracking();
       }
     });
     permissions?.onRemoved?.addListener(removed => {
-      if (removed.permissions?.includes('webNavigation') === true) {
+      if (removed.permissions?.includes(LOCAL_AGENT_WEB_NAVIGATION_PERMISSION) === true) {
         uninstallPageOpenedTracking();
       }
     });

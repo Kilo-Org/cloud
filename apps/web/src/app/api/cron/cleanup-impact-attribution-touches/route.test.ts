@@ -317,6 +317,61 @@ describe('GET /api/cron/cleanup-impact-attribution-touches', () => {
     );
   });
 
+  it('combines has_more and timed_out from either retention cleanup', async () => {
+    mockCleanupTouches
+      .mockResolvedValueOnce({
+        deletedCount: 1,
+        batchesRun: 1,
+        hasMore: true,
+        timedOut: false,
+      })
+      .mockResolvedValueOnce({
+        deletedCount: 1,
+        batchesRun: 1,
+        hasMore: false,
+        timedOut: true,
+      });
+    mockCleanupRegistrationAttempts
+      .mockResolvedValueOnce({
+        deletedCount: 1,
+        batchesRun: 1,
+        hasMore: false,
+        timedOut: true,
+      })
+      .mockResolvedValueOnce({
+        deletedCount: 1,
+        batchesRun: 1,
+        hasMore: true,
+        timedOut: false,
+      });
+
+    const firstResponse = await GET(makeRequest());
+    const firstBody = await firstResponse.json();
+
+    expect(firstResponse.status).toBe(200);
+    expect(firstBody.hasMore).toBe(true);
+    expect(firstBody.timedOut).toBe(true);
+    expect(mockEmitScheduledJobEvent).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        has_more: true,
+        timed_out: true,
+      })
+    );
+
+    const secondResponse = await GET(makeRequest());
+    const secondBody = await secondResponse.json();
+
+    expect(secondResponse.status).toBe(200);
+    expect(secondBody.hasMore).toBe(true);
+    expect(secondBody.timedOut).toBe(true);
+    expect(mockEmitScheduledJobEvent).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        has_more: true,
+        timed_out: true,
+      })
+    );
+  });
+
   it('deletes expired completed registration attempts while preserving active attempts', async () => {
     const owner = await insertTestUser({
       google_user_email: 'canary-route-owner@example.test',

@@ -11,6 +11,7 @@ import {
   utsBotTokenAnswer,
 } from './test-support/uts-bot-token';
 import type * as DbModule from './db';
+import type { RunModelRow, RunRow } from './db';
 import type * as SchedulerModule from './scheduler';
 import { DECIDER_CASES } from './datasets/decider-cases';
 
@@ -245,31 +246,49 @@ describe('processDeadLetter — legacy migration', () => {
     status: 'running' | 'completed' | 'failed' = 'running',
     organizationId: string | null = DEFAULT_BENCHMARK_ORG_ID
   ) {
-    vi.mocked(getRunWithModels).mockResolvedValue({
-      run: {
-        id: runId,
-        router: 'efficient',
-        kind: 'decider',
-        status,
-        started_at: '2026-08-07T09:00:00.000Z',
-        min_accuracy: 0.7,
-        switch_cost_factor: 3,
-        best_accuracy_switch_threshold: 0.05,
-        max_concurrency: 0,
-        benchmark_user_id: DEFAULT_BENCHMARK_USER_ID,
-        benchmark_org_id: organizationId,
-        repetitions: 2,
-        classifier_max_p95_latency_ms: null,
-        purpose: 'platform',
-        // A run the dead letter re-materializes is current work: the cutover fence retires
-        // only runs without this marker.
-        admission_marker: 'marker-dead-letter',
+    const run: RunRow = {
+      id: runId,
+      router: 'efficient',
+      kind: 'decider',
+      status,
+      started_at: '2026-08-07T09:00:00.000Z',
+      completed_at: null,
+      error: null,
+      min_accuracy: 0.7,
+      accuracy_noise_band: 0.05,
+      frontier_min_accuracy_delta: 0,
+      switch_cost_factor: 3,
+      best_accuracy_switch_threshold: 0.05,
+      max_concurrency: 0,
+      benchmark_user_id: DEFAULT_BENCHMARK_USER_ID,
+      benchmark_org_id: organizationId,
+      repetitions: 2,
+      classifier_max_p95_latency_ms: null,
+      engine_identity: '',
+      purpose: 'platform',
+      measurement_revision: 2,
+      // A run the dead letter re-materializes is current work: the cutover fence retires
+      // only runs without this marker.
+      admission_marker: 'marker-dead-letter',
+      plan_fingerprint: null,
+    };
+    const models: RunModelRow[] = [
+      {
+        run_id: runId,
+        model: 'b/dead',
+        variant: 'high',
+        enqueued: true,
+        reasoning_effort: 'high',
       },
-      models: [
-        { model: 'b/dead', variant: 'high', enqueued: true, reasoning_effort: 'high' },
-        { model: 'b/dead', variant: 'low', enqueued: true, reasoning_effort: 'low' },
-      ],
-    } as never);
+      {
+        run_id: runId,
+        model: 'b/dead',
+        variant: 'low',
+        enqueued: true,
+        reasoning_effort: 'low',
+      },
+    ];
+    vi.mocked(getRunWithModels).mockResolvedValue({ run, models });
   }
 
   it('materializes legacy work under its persisted execution scope', async () => {

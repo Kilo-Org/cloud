@@ -25,6 +25,7 @@ import {
 import { modelNameWithRetirement } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/retirement';
 import { Save, FileText } from 'lucide-react';
 import { useModeTemplates } from './useModeTemplates';
+import { DEFAULT_MODES } from './default-modes';
 import { useModelSelectorList } from '@/lib/hooks/use-openrouter-models';
 import { isOrganizationAutoRouteEligible } from '@kilocode/web-shared/lib/organizations/organization-auto-model-shared';
 import {
@@ -44,6 +45,8 @@ const GROUP_LABELS = {
 const availableGroups = MODE_TOOL_GROUPS.map(value => ({ value, label: GROUP_LABELS[value] }));
 
 const noDefaultModelValue = '__no-mode-specific-default__';
+
+const BUILT_IN_MODE_SLUGS = new Set(DEFAULT_MODES.map(defaultMode => defaultMode.slug));
 
 const modeFormSchema = OrganizationModeConfigSchema.extend({
   name: OrganizationModeNameSchema,
@@ -156,6 +159,16 @@ export function ModeForm({
   const routeFieldDirtyRef = useRef(false);
   routeFieldDirtyRef.current = formData.defaultModel !== initialFormData.defaultModel;
 
+  const takenSlugs = useMemo(() => {
+    const slugs = existingModes
+      .filter(existingMode => existingMode.id !== mode?.id)
+      .map(existingMode => existingMode.slug);
+    if (!isEditingBuiltIn) {
+      slugs.push(...DEFAULT_MODES.map(defaultMode => defaultMode.slug));
+    }
+    return slugs;
+  }, [existingModes, isEditingBuiltIn, mode?.id]);
+
   // Fetch mode templates
   const { data: templates, isLoading: templatesLoading } = useModeTemplates();
   const {
@@ -250,10 +263,16 @@ export function ModeForm({
     const template = templates?.find(t => t.id === templateId);
     if (!template) return;
 
+    const templateSlug = template.config.slug;
+    const slug =
+      !isEditingBuiltIn && takenSlugs.includes(templateSlug)
+        ? modeSlugFromName(templateSlug, takenSlugs)
+        : templateSlug;
+
     // Populate form with template data
     const newFormData = {
       name: template.config.name,
-      slug: template.config.slug,
+      slug,
       roleDefinition: template.config.roleDefinition || '',
       description: template.config.description || '',
       whenToUse: template.config.whenToUse || '',
@@ -289,6 +308,13 @@ export function ModeForm({
     );
     if (duplicateMode) {
       newErrors.slug = `A mode with the slug "${formData.slug}" already exists`;
+    }
+    if (
+      !isEditingBuiltIn &&
+      BUILT_IN_MODE_SLUGS.has(formData.slug) &&
+      formData.slug !== mode?.slug
+    ) {
+      newErrors.slug ||= `The slug "${formData.slug}" is reserved for a built-in mode`;
     }
 
     if (defaultModelChanged && hasUnavailableDefaultModel) {
@@ -388,10 +414,7 @@ export function ModeForm({
                 setFormData(prev => {
                   const next = { ...prev, name };
                   if (!mode && name) {
-                    next.slug = modeSlugFromName(
-                      name,
-                      existingModes.map(existing => existing.slug)
-                    );
+                    next.slug = modeSlugFromName(name, takenSlugs);
                   }
                   return next;
                 });

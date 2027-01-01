@@ -1541,6 +1541,45 @@ describe('AccountCredentialsCard revoke focus return', () => {
     }
   });
 
+  it('focuses the Refresh list button when a confirmed revoke finishes in a failed-list state', async () => {
+    mockQueryResult.data = { status: 'ready', keys: [ROW] };
+    const pendingRevoke = Promise.withResolvers<unknown>();
+    mockFetch.mockImplementationOnce(() => pendingRevoke.promise);
+    const mounted = mountCard();
+    const focus = trackFocus(mounted.container);
+    try {
+      const revoke = mounted.container.querySelector(
+        'button[aria-label="Revoke MacBook CLI"]'
+      ) as HTMLButtonElement;
+      act(() => revoke.click());
+      act(() => button(mounted.container, 'Revoke token').click());
+      expect(mockAlertDialogClosePrevented).toBe(true);
+
+      mockQueryResult.data = undefined;
+      mockQueryResult.isError = true;
+      mockQueryResult.error = new Error('Couldn’t load keys. Try again.');
+      act(() => mounted.root.render(createElement(AccountCredentialsCard, BASE)));
+
+      const refresh = button(mounted.container, 'Refresh list');
+      expect(refresh.disabled).toBe(false);
+      expect(mounted.container.querySelector('button[aria-label="Revoke MacBook CLI"]')).toBeNull();
+      expect(
+        Array.from(mounted.container.querySelectorAll('button')).some(
+          candidate => candidate.textContent?.trim() === 'New token'
+        )
+      ).toBe(false);
+
+      pendingRevoke.resolve({ ok: true, status: 200, json: async () => ({}) });
+      await flush();
+
+      expect(focus.focused.at(-1)).toBe(refresh);
+      expect(focus.getActive()).toBe(refresh);
+    } finally {
+      focus.restore();
+      mounted.cleanup();
+    }
+  });
+
   it('focuses the card when a confirmed revoke succeeds and the header fallback is unavailable', async () => {
     mockQueryResult.data = { status: 'ready', keys: [ROW] };
     const pendingRevoke = Promise.withResolvers<unknown>();

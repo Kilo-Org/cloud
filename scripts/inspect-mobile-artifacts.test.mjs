@@ -219,7 +219,19 @@ test('inspection rejects an empty iOS permission usage description for every key
   for (const emptyKey of REQUIRED_USAGE_DESCRIPTIONS) {
     const result = runInspectionWithDownload('process.exit(0);', undefined, emptyKey);
     assert.equal(result.status, 1, `${emptyKey}: ${result.stderr}`);
+    assert.equal(
+      result.stderr.match(/Info\.plist must contain a non-empty/g)?.length,
+      1,
+      `${emptyKey}: only the empty key must fail: ${result.stderr}`
+    );
     assert.match(result.stderr, new RegExp(`Info\\.plist must contain a non-empty ${emptyKey}`));
+    for (const otherKey of REQUIRED_USAGE_DESCRIPTIONS.filter(key => key !== emptyKey)) {
+      assert.doesNotMatch(
+        result.stderr,
+        new RegExp(`Info\\.plist must contain a non-empty ${otherKey}`),
+        `${emptyKey}: ${otherKey} must remain valid`
+      );
+    }
   }
 });
 

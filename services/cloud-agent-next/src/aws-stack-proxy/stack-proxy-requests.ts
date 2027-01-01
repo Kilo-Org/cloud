@@ -4,6 +4,7 @@ import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { withTimeout } from '@kilocode/worker-utils';
 import { AWS_EGRESS_CONTROL_TIMEOUT_MS } from '@kilocode/worker-utils/aws-egress';
 import {
+  AWS_STACK_PROXY_SCM_CREDENTIAL_HEADERS,
   AWS_STACK_PROXY_SCM_METHOD_OVERRIDE_HEADERS,
   awsStackProxyWorkerMessageSchema,
   type AwsStackProxyGrant,
@@ -19,6 +20,7 @@ import type {
 } from '../egress/aws-network-secret-admission.js';
 import { logger } from '../logger.js';
 import {
+  resolveGitCommitSigningDenial,
   resolveRuntimeHandleIssuer,
   runtimeHandleVerificationMethod,
   verifyRuntimeCredentialProxyHandle,
@@ -52,6 +54,13 @@ const PUBLIC_SCM_DOWNLOAD_HEADERS: [string, string][] = [
 ];
 
 const METHOD_OVERRIDE_HEADER_NAMES = new Set<string>(AWS_STACK_PROXY_SCM_METHOD_OVERRIDE_HEADERS);
+const SCM_CREDENTIAL_AUTHORIZATION_FIELDS = {
+  authorization: 'authorization',
+  'private-token': 'privateToken',
+} satisfies Record<
+  (typeof AWS_STACK_PROXY_SCM_CREDENTIAL_HEADERS)[number],
+  keyof AwsScmAdmission['authorization']
+>;
 const METHOD_OVERRIDE_CLEARING_HEADERS: [string, string][] =
   AWS_STACK_PROXY_SCM_METHOD_OVERRIDE_HEADERS.map((name): [string, string] => [name, '']);
 
@@ -168,20 +177,18 @@ async function decideScm(
   ctx?: SecretsExecutionContext
 ): Promise<ScmDecision> {
   const presented = new Map(message.headers);
+  const authorization: AwsScmAdmission['authorization'] = {};
+  for (const header of AWS_STACK_PROXY_SCM_CREDENTIAL_HEADERS) {
+    const value = presented.get(header);
+    if (value !== undefined) authorization[SCM_CREDENTIAL_AUTHORIZATION_FIELDS[header]] = value;
+  }
   const admission = await withDownstreamDeadline<ControlPlaneScmForwardAdmissionResult>(
     deadlineAt,
     'AWS stack proxy SCM admission timed out',
     () =>
       owner(env, grant).admitScm({
         target: { url: message.url, method: message.method },
-        authorization: {
-          ...(presented.has('authorization')
-            ? { authorization: presented.get('authorization') ?? '' }
-            : {}),
-          ...(presented.has('private-token')
-            ? { privateToken: presented.get('private-token') ?? '' }
-            : {}),
-        },
+        authorization,
       })
   );
   if (!admission.ok) return { kind: 'deny', status: admission.status };
@@ -339,16 +346,11 @@ async function answerGitSign(
   if (authorization.type === 'unavailable')
     return deny(503, 'sandbox_authorization_unavailable', claims.sessionId);
   if (authorization.type === 'denied') {
-    const status =
-      authorization.reason === 'quota_exceeded'
-        ? 429
-        : authorization.reason === 'handle_invalid'
-          ? 401
-          : 403;
+    const denial = resolveGitCommitSigningDenial(authorization);
     // The Sandbox DO logs its own denials with the sandbox and provider ids. Only a
     // Session DO denial, which has no provider, is logged here, so one attempt is
     // counted once.
-    if (!('provider' in authorization)) {
+    if (denial.shouldLog) {
       logGitSign({
         outcome: 'cloud_agent_git_commit_sign_denied',
         reason: authorization.reason,
@@ -356,7 +358,11 @@ async function answerGitSign(
         sessionId: claims.sessionId,
       });
     }
-    return { type: 'git_sign_result', id: message.id, result: { kind: 'deny', status } };
+    return {
+      type: 'git_sign_result',
+      id: message.id,
+      result: { kind: 'deny', status: denial.status },
+    };
   }
   let result: Awaited<ReturnType<Env['GIT_COMMIT_SIGNER']['signGitCommit']>>;
   try {

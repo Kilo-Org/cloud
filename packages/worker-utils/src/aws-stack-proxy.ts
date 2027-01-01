@@ -20,7 +20,12 @@ import {
   AWS_STACK_PROXY_VM_ADDRESS,
   AWS_STACK_PROXY_VM_PORT,
 } from './aws-stack-proxy-constants.mjs';
-
+export {
+  AWS_STACK_PROXY_LINK_ROUTE_PATH,
+  AWS_STACK_PROXY_RELEASE_HEALTH_AUDIENCE,
+  AWS_STACK_PROXY_RELEASE_HEALTH_PATH,
+  awsStackProxyLinkPath,
+} from './aws-stack-proxy-constants.mjs';
 export { AWS_STACK_PROXY_VM_ADDRESS, AWS_STACK_PROXY_VM_PORT };
 
 export {

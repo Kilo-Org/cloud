@@ -30,6 +30,7 @@ import {
   type RuntimeCredentialProxyRoute,
 } from './kilo/runtime-credential-proxy-routes.js';
 import { RUNTIME_CREDENTIAL_PROXY_AUDIENCE } from './shared/runtime-credential-proxy-handle.js';
+import type { SessionGitCommitSigningAuthorization } from './control-plane/session/session-do.js';
 
 const sessionClaimsSchema = z
   .object({
@@ -694,6 +695,30 @@ export function gitCommitSigningFacadeUrl(workerUrl: string | undefined): string
   if (!workerUrl) return null;
   const facade = runtimeCredentialProxyFacadeBaseUrl(workerUrl);
   return facade === null ? null : `${facade}/api/git-sign`;
+}
+
+type GitCommitSigningDeniedAuthorization = Extract<
+  SessionGitCommitSigningAuthorization,
+  { type: 'denied' }
+>;
+
+/**
+ * The one commit-signing denial policy shared by the runtime-proxy and stack-proxy transports.
+ * Quota exhaustion is 429, an invalid handle uses the transport's status (401 or 403), and every
+ * other denial is 403. Only a Session DO denial lacks `provider`; the Sandbox DO has already
+ * logged its own denial with the sandbox and provider ids, so those are not logged twice.
+ */
+export function resolveGitCommitSigningDenial(
+  authorization: GitCommitSigningDeniedAuthorization,
+  handleInvalidStatus: 401 | 403 = 401
+): { status: 401 | 403 | 429; shouldLog: boolean } {
+  const status =
+    authorization.reason === 'quota_exceeded'
+      ? 429
+      : authorization.reason === 'handle_invalid'
+        ? handleInvalidStatus
+        : 403;
+  return { status, shouldLog: !('provider' in authorization) };
 }
 
 function hasUnsafeFacadePathEncoding(value: string): boolean {

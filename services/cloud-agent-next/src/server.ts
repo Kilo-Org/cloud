@@ -89,6 +89,7 @@ import { registerControlLogRoutes } from './sandbox-control/log-routes.js';
 import { registerWorkspaceArtifactRoutes } from './sandbox-control/workspace-artifact-routes.js';
 import { registerEnvironmentBuildRoutes } from './environment-build/routes.js';
 import {
+  resolveGitCommitSigningDenial,
   resolveRuntimeHandleIssuer,
   runtimeCredentialProxyFacadeBaseUrl,
   runtimeCredentialProxyUpstream,
@@ -739,11 +740,9 @@ async function handleGitCommitSigning(
     return c.text('Signing unavailable', 503);
   }
   if (authorization.type === 'denied') {
+    const denial = resolveGitCommitSigningDenial(authorization, 403);
     // Sandbox-level denials already logged with their provider and sandbox ids.
-    if (
-      authorization.reason === 'handle_invalid' ||
-      authorization.reason === 'runtime_binding_changed'
-    ) {
+    if (denial.shouldLog) {
       logGitSign({
         logTag: 'cloud_agent_git_commit_sign_denied',
         reason: authorization.reason,
@@ -752,9 +751,11 @@ async function handleGitCommitSigning(
       });
     }
     return c.text(
-      authorization.reason === 'quota_exceeded' ? 'Signing quota exceeded' : 'Signing denied',
-      authorization.reason === 'quota_exceeded' ? 429 : 403,
-      { 'Cache-Control': 'no-store' }
+      denial.status === 429 ? 'Signing quota exceeded' : 'Signing denied',
+      denial.status,
+      {
+        'Cache-Control': 'no-store',
+      }
     );
   }
   let result: Awaited<ReturnType<Env['GIT_COMMIT_SIGNER']['signGitCommit']>>;

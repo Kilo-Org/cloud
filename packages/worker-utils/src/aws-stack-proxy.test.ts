@@ -2,10 +2,14 @@ import { describe, expect, it } from 'vitest';
 import {
   AWS_STACK_PROXY_EGRESS_DIAGNOSTICS_MIN_PROTOCOL_VERSION,
   AWS_STACK_PROXY_GIT_SIGN_MIN_PROTOCOL_VERSION,
+  AWS_STACK_PROXY_LINK_ROUTE_PATH,
   AWS_STACK_PROXY_MAX_GIT_SIGN_COMMIT_BASE64_CHARS,
   AWS_STACK_PROXY_MAX_GIT_SIGN_COMMIT_BYTES,
   AWS_STACK_PROXY_PROTOCOL_VERSION,
+  AWS_STACK_PROXY_RELEASE_HEALTH_AUDIENCE,
+  AWS_STACK_PROXY_RELEASE_HEALTH_PATH,
   awsStackProxyGitSignUrl,
+  awsStackProxyLinkPath,
   awsStackProxyMessageSchema,
   awsStackProxyReleaseHealthRequestSchema,
   awsStackProxyStackSchema,
@@ -46,6 +50,18 @@ describe('AWS stack proxy stack identity', () => {
       { installation, account: valid.account },
     ])
       expect(awsStackProxyReleaseHealthRequestSchema.safeParse(value).success).toBe(false);
+  });
+});
+
+describe('AWS stack proxy routes', () => {
+  const installation = '11111111-1111-4111-8111-111111111111';
+
+  it('publishes the release-health and link route contracts from one module', () => {
+    expect(AWS_STACK_PROXY_RELEASE_HEALTH_PATH).toBe('/internal/aws-stack-proxy/health');
+    expect(AWS_STACK_PROXY_RELEASE_HEALTH_AUDIENCE).toBe('byoc-proxy-health');
+    expect(awsStackProxyLinkPath(installation)).toBe(`/aws-stack-proxy/${installation}/link`);
+    expect(AWS_STACK_PROXY_LINK_ROUTE_PATH).toBe(awsStackProxyLinkPath(':installationId'));
+    expect(AWS_STACK_PROXY_LINK_ROUTE_PATH).toBe('/aws-stack-proxy/:installationId/link');
   });
 });
 

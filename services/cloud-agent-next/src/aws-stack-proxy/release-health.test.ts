@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { jwtVerify } from 'jose';
+import { AWS_STACK_PROXY_RELEASE_HEALTH_AUDIENCE } from '@kilocode/worker-utils/aws-stack-proxy';
 import { releaseHealth } from './release-health.js';
 import type { Context } from 'hono';
 import type { HonoContext } from '../hono-context.js';
@@ -60,6 +61,12 @@ describe('releaseHealth', () => {
     });
     expect(getByName).toHaveBeenCalledWith(installation, expect.any(Object));
     expect(headers.get('Cache-Control')).toBe('no-store');
+    expect(AWS_STACK_PROXY_RELEASE_HEALTH_AUDIENCE).toBe('byoc-proxy-health');
+    expect(jwtVerify).toHaveBeenCalledWith(
+      'token',
+      expect.anything(),
+      expect.objectContaining({ audience: AWS_STACK_PROXY_RELEASE_HEALTH_AUDIENCE })
+    );
   });
 
   it.each([

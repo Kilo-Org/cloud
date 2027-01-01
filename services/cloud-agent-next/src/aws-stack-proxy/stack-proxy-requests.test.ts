@@ -2,8 +2,10 @@ import { Buffer } from 'node:buffer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AWS_EGRESS_CONTROL_TIMEOUT_MS } from '@kilocode/worker-utils/aws-egress';
 import type { AwsStackProxyGrant } from '@kilocode/worker-utils/aws-stack-proxy';
+import type { AwsScmAdmission } from '../egress/aws-scm-admission.js';
 import type { RedeemedScmHeaders } from '../scm-broker/managed-forwarding.js';
 import type { RuntimeProxyHandleClaims } from '../runtime-credential-proxy.js';
+import { logger } from '../logger.js';
 import type { Env } from '../types.js';
 import { AwsStackProxy } from './aws-stack-proxy-do.js';
 import { answerStackProxyRequest } from './stack-proxy-requests.js';
@@ -66,6 +68,24 @@ const grant: AwsStackProxyGrant = {
 };
 
 describe('AWS stack proxy signing request', () => {
+  it('denies an invalid runtime handle with the stack-proxy status', async () => {
+    verifyRuntimeCredentialProxyHandleMock.mockResolvedValueOnce(null);
+    const message = {
+      type: 'git_sign' as const,
+      id: crypto.randomUUID(),
+      sandboxId: 'sbx_test',
+      allocationId: '11111111-1111-4111-8111-111111111111',
+      handle: 'handle-token',
+      commit: { base64: VALID_COMMIT_BASE64 },
+    };
+    const reply = await answerStackProxyRequest({} as Env, grant, message);
+    expect(reply).toEqual({
+      type: 'git_sign_result',
+      id: message.id,
+      result: { kind: 'deny', status: 401 },
+    });
+  });
+
   it('answers a refusal when the signing handler throws', async () => {
     const throwingGrant: AwsStackProxyGrant = { ...grant };
     Object.defineProperty(throwingGrant, 'build', {
@@ -173,6 +193,76 @@ describe('AWS stack proxy signing request', () => {
       commit: { base64: VALID_COMMIT_BASE64 },
     });
     expect(reply).toEqual({ type: 'git_sign_result', id, result: { kind: 'deny', status } });
+  });
+
+  it('maps commit-signing denials per transport and logs only session-level denials', async () => {
+    const cases = [
+      {
+        authorization: { type: 'denied', reason: 'handle_invalid' },
+        status: 401,
+        logged: true,
+      },
+      {
+        authorization: {
+          type: 'denied',
+          reason: 'runtime_binding_changed',
+          sandboxId: 'sbx_test',
+          provider: 'aws-ec2',
+        },
+        status: 403,
+        logged: false,
+      },
+      {
+        authorization: {
+          type: 'denied',
+          reason: 'quota_exceeded',
+          sandboxId: 'sbx_test',
+          provider: 'aws-ec2',
+        },
+        status: 429,
+        logged: false,
+      },
+    ] as const;
+    for (const scenario of cases) {
+      verifyRuntimeCredentialProxyHandleMock.mockResolvedValueOnce({
+        userId: 'user-1',
+        sessionId: 'workspace_00000000-0000-4000-8000-000000000001',
+      } as unknown as RuntimeProxyHandleClaims);
+      const env = {
+        SANDBOX_SESSION: {
+          idFromName: (name: string) => name,
+          get: () => ({
+            authorizeAwsGitCommitSigning: async () => scenario.authorization,
+          }),
+        },
+      } as unknown as Env;
+      const withFields = vi.spyOn(logger, 'withFields');
+      const message = {
+        type: 'git_sign' as const,
+        id: crypto.randomUUID(),
+        sandboxId: 'sbx_test',
+        allocationId: '11111111-1111-4111-8111-111111111111',
+        handle: 'handle-token',
+        commit: { base64: VALID_COMMIT_BASE64 },
+      };
+      const reply = await answerStackProxyRequest(env, grant, message);
+      expect(reply).toEqual({
+        type: 'git_sign_result',
+        id: message.id,
+        result: { kind: 'deny', status: scenario.status },
+      });
+      if (scenario.logged) {
+        expect(withFields).toHaveBeenCalledWith(
+          expect.objectContaining({
+            logTag: 'cloud_agent_git_commit_sign_denied',
+            reason: scenario.authorization.reason,
+          })
+        );
+      } else {
+        expect(withFields).not.toHaveBeenCalled();
+      }
+      withFields.mockRestore();
+    }
   });
 
   it('denies when the deployment runtime handle issuer is invalid', async () => {
@@ -397,6 +487,37 @@ describe('AWS stack proxy SCM request', () => {
       type: 'scm_result',
       id: message.id,
       result: { kind: 'deny', status: 502 },
+    });
+  });
+
+  it('forwards authorization and private-token through the shared credential header map', async () => {
+    let admitted: unknown;
+    const env = {
+      SANDBOX_CONTROL: {
+        getByName: () => ({
+          admitAwsScm: async (_proof: unknown, request: AwsScmAdmission) => {
+            admitted = request;
+            return { ok: true, authority: { type: 'unmanaged' } };
+          },
+        }),
+      },
+    } as unknown as Env;
+    const message = {
+      type: 'scm' as const,
+      id: crypto.randomUUID(),
+      sandboxId: 'sbx_test',
+      allocationId: '11111111-1111-4111-8111-111111111111',
+      method: 'GET',
+      url: 'https://github.com/o/r.git/info/refs',
+      headers: [
+        ['authorization', 'Bearer placeholder'],
+        ['private-token', 'placeholder'],
+      ] as ['authorization' | 'private-token', string][],
+    };
+    await answerStackProxyRequest(env, grant, message);
+    expect(admitted).toEqual({
+      target: { url: message.url, method: message.method },
+      authorization: { authorization: 'Bearer placeholder', privateToken: 'placeholder' },
     });
   });
 

@@ -9,6 +9,7 @@ import {
   AWS_STACK_PROXY_SCM_CREDENTIAL_HEADERS,
   AWS_STACK_PROXY_SCM_METHOD_OVERRIDE_HEADERS,
   awsStackProxyInstallationIdSchema,
+  awsStackProxyLinkPath,
   awsStackProxyMessageSchema,
   awsStackProxyWorkerMessageSchema,
   type AwsStackProxyEgressDiagnostics,
@@ -425,7 +426,7 @@ export function createStackLink(input: {
 }) {
   const origin = workerOrigin(input.origin);
   const installationId = awsStackProxyInstallationIdSchema.parse(input.installationId);
-  const linkUrl = new URL(`/aws-stack-proxy/${installationId}/link`, origin);
+  const linkUrl = new URL(awsStackProxyLinkPath(installationId), origin);
   linkUrl.protocol = 'wss:';
   const now = input.now ?? Date.now;
   const log = input.log ?? ((line: string) => console.warn(line));

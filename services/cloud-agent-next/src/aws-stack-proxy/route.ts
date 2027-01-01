@@ -1,6 +1,10 @@
 import { releaseHealth } from './release-health.js';
 import type { Hono } from 'hono';
-import { awsStackProxyInstallationIdSchema } from '@kilocode/worker-utils/aws-stack-proxy';
+import {
+  AWS_STACK_PROXY_LINK_ROUTE_PATH,
+  AWS_STACK_PROXY_RELEASE_HEALTH_PATH,
+  awsStackProxyInstallationIdSchema,
+} from '@kilocode/worker-utils/aws-stack-proxy';
 import type { HonoContext } from '../hono-context.js';
 
 /**
@@ -12,8 +16,8 @@ import type { HonoContext } from '../hono-context.js';
  *   proves its instance role inside the WebSocket link, not in this route handler.
  */
 export function registerAwsStackProxyRoute(app: Hono<HonoContext>): void {
-  app.post('/internal/aws-stack-proxy/health', releaseHealth);
-  app.get('/aws-stack-proxy/:installationId/link', async context => {
+  app.post(AWS_STACK_PROXY_RELEASE_HEALTH_PATH, releaseHealth);
+  app.get(AWS_STACK_PROXY_LINK_ROUTE_PATH, async context => {
     const installationId = awsStackProxyInstallationIdSchema.safeParse(
       context.req.param('installationId')
     );

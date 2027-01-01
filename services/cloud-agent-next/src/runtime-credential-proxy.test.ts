@@ -18,6 +18,7 @@ import {
   runtimeProxyGrantSchema,
   runtimeCredentialProxyBaseUrl,
   runtimeCredentialProxyFacadeBaseUrl,
+  resolveGitCommitSigningDenial,
   runtimeCredentialProxyUpstream,
   verifyRuntimeCredentialProxyHandle,
   verifyRuntimeCredentialProxyHandleExpiresAt,
@@ -726,6 +727,36 @@ function utsOpaqueHandle(claims: Record<string, unknown>): string {
   const payload = Buffer.from(JSON.stringify(claims)).toString('base64url');
   return `${header}.${payload}.fixture`;
 }
+
+describe('resolveGitCommitSigningDenial', () => {
+  it('maps denial reasons per transport and suppresses sandbox duplicate logs', () => {
+    expect(
+      resolveGitCommitSigningDenial({
+        type: 'denied',
+        reason: 'quota_exceeded',
+        sandboxId: 'sbx_test',
+        provider: 'aws-ec2',
+      })
+    ).toEqual({ status: 429, shouldLog: false });
+    expect(
+      resolveGitCommitSigningDenial({
+        type: 'denied',
+        reason: 'runtime_binding_changed',
+        sandboxId: 'sbx_test',
+        provider: 'aws-ec2',
+      })
+    ).toEqual({ status: 403, shouldLog: false });
+    expect(
+      resolveGitCommitSigningDenial({ type: 'denied', reason: 'handle_invalid', sandboxId: 'sbx' })
+    ).toEqual({ status: 401, shouldLog: true });
+    expect(
+      resolveGitCommitSigningDenial(
+        { type: 'denied', reason: 'handle_invalid', sandboxId: 'sbx' },
+        403
+      )
+    ).toEqual({ status: 403, shouldLog: true });
+  });
+});
 
 describe('runtimeProxyClaimsMatchFence', () => {
   const fence: RuntimeProxyFence = {

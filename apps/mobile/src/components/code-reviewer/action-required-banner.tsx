@@ -13,10 +13,7 @@ import { appShellHandoffUrl } from '@/lib/app-shell-handoff';
 import { providerKeyScope, providerKeysHref } from '@/lib/byok/provider-key-scope';
 import { openExternalUrl } from '@/lib/external-link';
 import { PERSONAL_SCOPE } from '@/lib/hooks/use-code-reviewer';
-import {
-  openAuthorizationAndWaitForReturn,
-  reportLateLaunchFailure,
-} from '@/lib/pr-review/connect-gate-platform';
+import { launchConnectGateBrowser } from '@/lib/pr-review/connect-gate-platform';
 
 // Where each reason's recovery label takes the user. Every destination exists:
 // the two GitHub App reasons and the GitLab reason open the integration shell
@@ -100,16 +97,16 @@ export function ActionRequiredBanner({
     setOpening(true);
     try {
       const url = await recoveryUrl();
-      const wait = await openAuthorizationAndWaitForReturn(url);
-      // A launch that fails after the app's own return edge ended the wait never
-      // reaches the catch below, and the user saw no browser.
-      reportLateLaunchFailure(wait, {
-        onFailure: () => {
+      await launchConnectGateBrowser(url, {
+        onOpenFailure: () => {
           toast.error(t('authErrors.couldNotOpenBrowser'));
         },
+        // Back from the browser: the fix may be in place, so re-read the config.
+        onReturn: () => {
+          onRefreshConfig();
+          return Promise.resolve();
+        },
       });
-      // Back from the browser: the fix may be in place, so re-read the config.
-      onRefreshConfig();
     } catch {
       toast.error(t('authErrors.couldNotOpenBrowser'));
     } finally {

@@ -320,7 +320,7 @@ afterAll(() => {
   jest.restoreAllMocks();
 });
 
-it('validates only the enrolled root on an active job under the actual owner', async () => {
+describe('security work-grant link validation', () => {
   const requestBody = {
     ...input,
     target: attemptTarget(claimToken),
@@ -344,126 +344,146 @@ it('validates only the enrolled root on an active job under the actual owner', a
       })
     );
   }
-  expect((await request(requestBody)).status).toBe(204);
-  const installation = eq(github_app_installations.id, installationId);
-  const config = eq(agent_configs.id, configId);
-  const integration = eq(platform_integrations.id, integrationId);
-  try {
-    await db.update(platform_integrations).set({ github_connection_role: null }).where(integration);
+
+  it('validates only the enrolled root on an active job under the actual owner', async () => {
     expect((await request(requestBody)).status).toBe(204);
-    verifyRepository.mockResolvedValueOnce(false);
-    expect((await request(requestBody)).status).toBe(404);
-    expect(verifyRepository).toHaveBeenLastCalledWith({
-      integrationId,
-      installationId: providerInstallationId,
-      appType: 'standard',
-      repositoryId: repository.id,
-      repositoryFullName: repository.full_name,
-    });
-  } finally {
-    await db
-      .update(platform_integrations)
-      .set({ github_connection_role: 'workflow' })
-      .where(integration);
-  }
-  try {
-    await db
-      .update(github_app_installations)
-      .set({ repositories: [{ ...repository, id: 112 }] })
-      .where(installation);
-    expect((await request(requestBody)).status).toBe(404);
-    await db
-      .update(github_app_installations)
-      .set({ repositories: [repository], lifecycle_state: 'suspended' })
-      .where(installation);
-    expect((await request(requestBody)).status).toBe(404);
-    await db
-      .update(github_app_installations)
-      .set({ lifecycle_state: 'active' })
-      .where(installation);
-    await db
-      .update(agent_configs)
-      .set({
-        config: {
-          ...enabledConfig,
-          repository_selection_mode: 'selected',
-          selected_repository_ids: [],
-        },
-      })
-      .where(config);
-    expect((await request(requestBody)).status).toBe(404);
-    await db
-      .update(agent_configs)
-      .set({
-        config: enabledConfig,
-        runtime_state: {
-          ...securityLinkState,
-          uts_work_grant_integrations: { [root]: randomUUID() },
-        },
-      })
-      .where(config);
-    expect((await request(requestBody)).status).toBe(404);
-    await db
-      .update(agent_configs)
-      .set({
-        runtime_state: {
-          ...securityLinkState,
-          uts_work_grant_removed_repository_ids: { [root]: [String(repository.id)] },
-        },
-      })
-      .where(config);
-    expect((await request(requestBody)).status).toBe(404);
-  } finally {
-    await db
-      .update(github_app_installations)
-      .set({ repositories: [repository], lifecycle_state: 'active' })
-      .where(installation);
-    await db
-      .update(agent_configs)
-      .set({ config: enabledConfig, runtime_state: securityLinkState })
-      .where(config);
-  }
-  expect((await request(requestBody)).status).toBe(204);
-  const revocation = { grant_id: rootGrantId, target: root };
-  expect((await request(revocation)).status).toBe(404);
-  try {
-    await db.insert(work_grant_root_retirements).values(revocation);
-    expect((await request(revocation)).status).toBe(204);
-    expect((await request(revocation, 'cloud-agent-next')).status).toBe(403);
-    expect((await request({ ...revocation, target: requestBody.target })).status).toBe(400);
-    expect((await request({ ...revocation, grant_id: randomUUID() })).status).toBe(404);
-  } finally {
-    await db
-      .delete(work_grant_root_retirements)
-      .where(eq(work_grant_root_retirements.grant_id, rootGrantId));
-  }
-  expect((await request(requestBody, 'cloud-agent-next')).status).toBe(403);
-  expect((await request(requestBody, 'uts', scope)).status).toBe(403);
-  expect((await request({ ...requestBody, user_id: olderOwner })).status).toBe(400);
-  expect((await request({ ...requestBody, grant_id: randomUUID() })).status).toBe(404);
-  expect((await request({ ...requestBody, root: `security-config:${randomUUID()}` })).status).toBe(
-    404
-  );
-  expect((await request({ ...requestBody, org: otherOrg })).status).toBe(404);
-  const legacyClaim = 'legacy-claim';
-  await db
-    .update(security_analysis_queue)
-    .set({ claim_token: legacyClaim })
-    .where(eq(security_analysis_queue.finding_id, finding));
-  expect((await request({ ...requestBody, target: attemptTarget(legacyClaim) })).status).toBe(404);
-  const nextClaim = randomUUID();
-  await db
-    .update(security_analysis_queue)
-    .set({ claim_token: nextClaim })
-    .where(eq(security_analysis_queue.finding_id, finding));
-  expect((await request(requestBody)).status).toBe(404);
-  const nextRequest = { ...requestBody, target: attemptTarget(nextClaim) };
-  expect((await request(nextRequest)).status).toBe(204);
-  await db
-    .update(security_analysis_queue)
-    .set({ queue_status: 'completed' })
-    .where(eq(security_analysis_queue.finding_id, finding));
-  expect((await request(nextRequest)).status).toBe(404);
+    const integration = eq(platform_integrations.id, integrationId);
+    try {
+      await db
+        .update(platform_integrations)
+        .set({ github_connection_role: null })
+        .where(integration);
+      expect((await request(requestBody)).status).toBe(204);
+      verifyRepository.mockResolvedValueOnce(false);
+      expect((await request(requestBody)).status).toBe(404);
+      expect(verifyRepository).toHaveBeenLastCalledWith({
+        integrationId,
+        installationId: providerInstallationId,
+        appType: 'standard',
+        repositoryId: repository.id,
+        repositoryFullName: repository.full_name,
+      });
+    } finally {
+      await db
+        .update(platform_integrations)
+        .set({ github_connection_role: 'workflow' })
+        .where(integration);
+    }
+  });
+
+  it('rejects installation repository, lifecycle, and config exclusions', async () => {
+    const installation = eq(github_app_installations.id, installationId);
+    const config = eq(agent_configs.id, configId);
+    expect((await request(requestBody)).status).toBe(204);
+    try {
+      await db
+        .update(github_app_installations)
+        .set({ repositories: [{ ...repository, id: 112 }] })
+        .where(installation);
+      expect((await request(requestBody)).status).toBe(404);
+      await db
+        .update(github_app_installations)
+        .set({ repositories: [repository], lifecycle_state: 'suspended' })
+        .where(installation);
+      expect((await request(requestBody)).status).toBe(404);
+      await db
+        .update(github_app_installations)
+        .set({ lifecycle_state: 'active' })
+        .where(installation);
+      await db
+        .update(agent_configs)
+        .set({
+          config: {
+            ...enabledConfig,
+            repository_selection_mode: 'selected',
+            selected_repository_ids: [],
+          },
+        })
+        .where(config);
+      expect((await request(requestBody)).status).toBe(404);
+      await db
+        .update(agent_configs)
+        .set({
+          config: enabledConfig,
+          runtime_state: {
+            ...securityLinkState,
+            uts_work_grant_integrations: { [root]: randomUUID() },
+          },
+        })
+        .where(config);
+      expect((await request(requestBody)).status).toBe(404);
+      await db
+        .update(agent_configs)
+        .set({
+          runtime_state: {
+            ...securityLinkState,
+            uts_work_grant_removed_repository_ids: { [root]: [String(repository.id)] },
+          },
+        })
+        .where(config);
+      expect((await request(requestBody)).status).toBe(404);
+    } finally {
+      await db
+        .update(github_app_installations)
+        .set({ repositories: [repository], lifecycle_state: 'active' })
+        .where(installation);
+      await db
+        .update(agent_configs)
+        .set({ config: enabledConfig, runtime_state: securityLinkState })
+        .where(config);
+    }
+    expect((await request(requestBody)).status).toBe(204);
+  });
+
+  it('validates retired work-grant roots', async () => {
+    const revocation = { grant_id: rootGrantId, target: root };
+    expect((await request(revocation)).status).toBe(404);
+    try {
+      await db.insert(work_grant_root_retirements).values(revocation);
+      expect((await request(revocation)).status).toBe(204);
+      expect((await request(revocation, 'cloud-agent-next')).status).toBe(403);
+      expect((await request({ ...revocation, target: requestBody.target })).status).toBe(400);
+      expect((await request({ ...revocation, grant_id: randomUUID() })).status).toBe(404);
+    } finally {
+      await db
+        .delete(work_grant_root_retirements)
+        .where(eq(work_grant_root_retirements.grant_id, rootGrantId));
+    }
+  });
+
+  it('rejects unexpected callers, scopes, and link parameters', async () => {
+    expect((await request(requestBody, 'cloud-agent-next')).status).toBe(403);
+    expect((await request(requestBody, 'uts', scope)).status).toBe(403);
+    expect((await request({ ...requestBody, user_id: olderOwner })).status).toBe(400);
+    expect((await request({ ...requestBody, grant_id: randomUUID() })).status).toBe(404);
+    expect(
+      (await request({ ...requestBody, root: `security-config:${randomUUID()}` })).status
+    ).toBe(404);
+    expect((await request({ ...requestBody, org: otherOrg })).status).toBe(404);
+  });
+
+  it('supports the current queue claim token on a running job', async () => {
+    const queueRow = eq(security_analysis_queue.finding_id, finding);
+    try {
+      const legacyClaim = 'legacy-claim';
+      await db.update(security_analysis_queue).set({ claim_token: legacyClaim }).where(queueRow);
+      expect((await request({ ...requestBody, target: attemptTarget(legacyClaim) })).status).toBe(
+        404
+      );
+      const nextClaim = randomUUID();
+      await db.update(security_analysis_queue).set({ claim_token: nextClaim }).where(queueRow);
+      expect((await request(requestBody)).status).toBe(404);
+      const nextRequest = { ...requestBody, target: attemptTarget(nextClaim) };
+      expect((await request(nextRequest)).status).toBe(204);
+      await db.update(security_analysis_queue).set({ queue_status: 'completed' }).where(queueRow);
+      expect((await request(nextRequest)).status).toBe(404);
+    } finally {
+      await db
+        .update(security_analysis_queue)
+        .set({ claim_token: claimToken, queue_status: 'running' })
+        .where(queueRow);
+    }
+  });
 });
 
 describe('security analysis principal resolution', () => {
@@ -515,11 +535,6 @@ describe('security analysis principal resolution', () => {
         })
       );
     const orgRow = eq(organizations.id, org);
-    const queueRow = eq(security_analysis_queue.finding_id, finding);
-    await db
-      .update(security_analysis_queue)
-      .set({ claim_token: claimToken, queue_status: 'running' })
-      .where(queueRow);
     try {
       expect((await resolve(input, headers)).status).toBe(200);
       expect((await requestLink()).status).toBe(204);

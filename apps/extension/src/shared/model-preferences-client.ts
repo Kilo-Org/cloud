@@ -1,5 +1,6 @@
 import { z } from 'zod';
-import type { FetchLike } from './kilo-api-url';
+import type { AccountCredential } from './account-credential';
+import { createExtensionTrpcClient } from './extension-trpc-client';
 
 export type ModelPreferencesErrorKind = 'retryable' | 'terminal';
 
@@ -27,10 +28,8 @@ export class ModelPreferencesError extends Error {
 }
 
 interface ModelPreferencesBaseOptions {
-  readonly apiBaseUrl: string;
-  readonly fetch: FetchLike;
+  readonly credential: AccountCredential;
   readonly signal?: AbortSignal;
-  readonly token: string;
 }
 
 interface ModelPreferencesClientOptions extends ModelPreferencesBaseOptions {
@@ -40,21 +39,6 @@ interface ModelPreferencesClientOptions extends ModelPreferencesBaseOptions {
 interface ModelFavoriteMutationOptions extends ModelPreferencesBaseOptions {
   readonly model: string;
 }
-
-/* The read accepts an organization scope; the mutations are per user and carry none. */
-type ModelPreferencesRequestOptions<Data> = {
-  readonly apiBaseUrl: string;
-  readonly fetch: FetchLike;
-  readonly procedure: string;
-  readonly signal?: AbortSignal;
-  readonly successEnvelopeSchema: z.ZodType<{ result: { data: Data } }>;
-  readonly token: string;
-} & (
-  | { readonly method: 'GET'; readonly organizationId?: string | undefined }
-  | { readonly body: string; readonly method: 'POST' }
-);
-
-const trimTrailingSlash = (value: string): string => value.replace(/\/+$/, '');
 
 export interface ModelPreferencesLastSelected {
   readonly model: string;
@@ -78,140 +62,63 @@ const mutationDataSchema = z.object({
   success: z.literal(true),
 });
 
-const favoritesSuccessEnvelopeSchema = z.object({
-  result: z.object({
-    data: favoritesDataSchema,
-  }),
+const errorDataSchema = z.object({
+  code: z.string().optional(),
+  httpStatus: z.number().optional(),
 });
 
-const mutationSuccessEnvelopeSchema = z.object({
-  result: z.object({
-    data: mutationDataSchema,
-  }),
+const trpcFailureSchema = z.object({
+  data: errorDataSchema.nullish(),
+  message: z.string().optional(),
+  meta: z
+    .object({
+      response: z.object({ status: z.number().optional() }).nullish(),
+    })
+    .nullish(),
+  shape: z.object({ data: errorDataSchema.nullish() }).nullish(),
 });
 
-const errorEnvelopeSchema = z.object({
-  error: z.object({
-    code: z.number().optional(),
-    data: z
-      .object({
-        code: z.string(),
-        httpStatus: z.number().optional(),
-        path: z.string().optional(),
-      })
-      .optional(),
-    message: z.string(),
-  }),
-});
-
-const buildProcedureUrl = (
-  apiBaseUrl: string,
-  procedure: string,
-  input?: Record<string, unknown>
-): string => {
-  const base = `${trimTrailingSlash(apiBaseUrl)}/api/trpc/${procedure}`;
-
-  if (input === undefined) {
-    return base;
-  }
-
-  return `${base}?input=${encodeURIComponent(JSON.stringify(input))}`;
-};
-
-const getQueryInput = (organizationId: string | undefined): Record<string, unknown> | undefined =>
+const getQueryInput = (
+  organizationId: string | undefined
+): { organizationId: string } | undefined =>
   organizationId === undefined || organizationId === '' ? undefined : { organizationId };
 
-const performModelPreferencesFetch = async ({
-  body,
-  fetch,
-  signal,
-  token,
-  url,
-  method,
-}: {
-  readonly body?: string;
-  readonly fetch: FetchLike;
-  readonly method: 'GET' | 'POST';
-  readonly signal?: AbortSignal;
-  readonly token: string;
-  readonly url: string;
-}): Promise<Response> => {
-  const headers = {
-    Accept: 'application/json',
-    Authorization: `Bearer ${token}`,
-    ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
-  };
+const malformedResponseError = (): ModelPreferencesError =>
+  new ModelPreferencesError('Model preferences response envelope was malformed', {
+    status: null,
+    trpcCode: null,
+  });
 
-  try {
-    return await fetch(url, {
-      headers,
-      method,
-      ...(body === undefined ? {} : { body }),
-      ...(signal === undefined ? {} : { signal }),
-    });
-  } catch (error) {
-    throw new ModelPreferencesError('Model preferences request failed', {
-      cause: error,
-      status: null,
-      trpcCode: null,
-    });
+const getRequestOptions = (signal: AbortSignal | undefined): { signal: AbortSignal } | undefined =>
+  signal === undefined ? undefined : { signal };
+
+const toModelPreferencesError = (error: unknown): ModelPreferencesError => {
+  if (error instanceof ModelPreferencesError) {
+    return error;
   }
+
+  const parsed = trpcFailureSchema.safeParse(error);
+  const direct = parsed.success ? parsed.data.data : undefined;
+  const nested = parsed.success ? parsed.data.shape?.data : undefined;
+  const responseStatus = parsed.success ? parsed.data.meta?.response?.status : undefined;
+  const message =
+    parsed.success && parsed.data.message !== undefined
+      ? parsed.data.message
+      : 'Model preferences request failed';
+
+  return new ModelPreferencesError(message, {
+    cause: error,
+    status: direct?.httpStatus ?? nested?.httpStatus ?? responseStatus ?? null,
+    trpcCode: direct?.code ?? nested?.code ?? null,
+  });
 };
 
-const requestModelPreferences = async <Data>(
-  options: ModelPreferencesRequestOptions<Data>
-): Promise<Data> => {
-  const { apiBaseUrl, fetch, procedure, signal, successEnvelopeSchema, token } = options;
-  const url =
-    options.method === 'GET'
-      ? buildProcedureUrl(apiBaseUrl, procedure, getQueryInput(options.organizationId))
-      : buildProcedureUrl(apiBaseUrl, procedure);
-
-  const response = await performModelPreferencesFetch({
-    fetch,
-    method: options.method,
-    token,
-    url,
-    ...(options.method === 'POST' ? { body: options.body } : {}),
-    ...(signal === undefined ? {} : { signal }),
-  });
-  // eslint-disable-next-line unicorn/no-useless-undefined -- initialized in the try block below
-  let payload: unknown = undefined;
+const runModelPreferencesRequest = async <Data>(request: () => Promise<Data>): Promise<Data> => {
   try {
-    payload = await response.json();
+    return await request();
   } catch (error) {
-    throw new ModelPreferencesError('Model preferences response was not JSON', {
-      cause: error,
-      status: response.status,
-      trpcCode: null,
-    });
+    throw toModelPreferencesError(error);
   }
-  const errorEnvelope = errorEnvelopeSchema.safeParse(payload);
-
-  if (errorEnvelope.success) {
-    throw new ModelPreferencesError(errorEnvelope.data.error.message, {
-      status: response.status,
-      trpcCode: errorEnvelope.data.error.data?.code ?? null,
-    });
-  }
-
-  if (!response.ok) {
-    throw new ModelPreferencesError(`Model preferences request failed: ${response.status}`, {
-      status: response.status,
-      trpcCode: null,
-    });
-  }
-
-  const successEnvelope = successEnvelopeSchema.safeParse(payload);
-
-  if (!successEnvelope.success) {
-    throw new ModelPreferencesError('Model preferences response envelope was malformed', {
-      status: response.status,
-      trpcCode: null,
-    });
-  }
-
-  return successEnvelope.data.result.data;
 };
 
 export const classifyModelPreferencesError = (error: unknown): ModelPreferencesErrorKind => {
@@ -231,27 +138,24 @@ export const classifyModelPreferencesError = (error: unknown): ModelPreferencesE
 };
 
 export const fetchModelPreferences = async ({
-  apiBaseUrl,
-  fetch,
+  credential,
   organizationId,
   signal,
-  token,
 }: ModelPreferencesClientOptions): Promise<{
   favorites: string[];
   lastSelected: ModelPreferencesLastSelected | null;
 }> => {
-  const data = await requestModelPreferences({
-    apiBaseUrl,
-    fetch,
-    method: 'GET',
-    procedure: 'modelPreferences.get',
-    successEnvelopeSchema: favoritesSuccessEnvelopeSchema,
-    token,
-    ...(organizationId === undefined ? {} : { organizationId }),
-    ...(signal === undefined ? {} : { signal }),
-  });
+  const client = createExtensionTrpcClient({ apiBaseUrl: credential.apiBaseUrl, credential });
+  const data = await runModelPreferencesRequest(() =>
+    client.modelPreferences.get.query(getQueryInput(organizationId), getRequestOptions(signal))
+  );
+  const parsed = favoritesDataSchema.safeParse(data);
 
-  return { favorites: data.favorites, lastSelected: data.lastSelected };
+  if (!parsed.success) {
+    throw malformedResponseError();
+  }
+
+  return { favorites: parsed.data.favorites, lastSelected: parsed.data.lastSelected };
 };
 
 /*
@@ -259,39 +163,31 @@ export const fetchModelPreferences = async ({
  * neither mutation takes the organization selector the read accepts.
  */
 export const addModelFavorite = async ({
-  apiBaseUrl,
-  fetch,
+  credential,
   model,
   signal,
-  token,
 }: ModelFavoriteMutationOptions): Promise<void> => {
-  await requestModelPreferences({
-    apiBaseUrl,
-    body: JSON.stringify({ model }),
-    fetch,
-    method: 'POST',
-    procedure: 'modelPreferences.addFavorite',
-    successEnvelopeSchema: mutationSuccessEnvelopeSchema,
-    token,
-    ...(signal === undefined ? {} : { signal }),
-  });
+  const client = createExtensionTrpcClient({ apiBaseUrl: credential.apiBaseUrl, credential });
+  const data = await runModelPreferencesRequest(() =>
+    client.modelPreferences.addFavorite.mutate({ model }, getRequestOptions(signal))
+  );
+
+  if (!mutationDataSchema.safeParse(data).success) {
+    throw malformedResponseError();
+  }
 };
 
 export const removeModelFavorite = async ({
-  apiBaseUrl,
-  fetch,
+  credential,
   model,
   signal,
-  token,
 }: ModelFavoriteMutationOptions): Promise<void> => {
-  await requestModelPreferences({
-    apiBaseUrl,
-    body: JSON.stringify({ model }),
-    fetch,
-    method: 'POST',
-    procedure: 'modelPreferences.removeFavorite',
-    successEnvelopeSchema: mutationSuccessEnvelopeSchema,
-    token,
-    ...(signal === undefined ? {} : { signal }),
-  });
+  const client = createExtensionTrpcClient({ apiBaseUrl: credential.apiBaseUrl, credential });
+  const data = await runModelPreferencesRequest(() =>
+    client.modelPreferences.removeFavorite.mutate({ model }, getRequestOptions(signal))
+  );
+
+  if (!mutationDataSchema.safeParse(data).success) {
+    throw malformedResponseError();
+  }
 };

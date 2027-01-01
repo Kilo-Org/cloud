@@ -1,6 +1,6 @@
-/* eslint-disable max-lines -- Covers the wire contract, error classification, and lastSelected fallbacks in one suite. */
-import { describe, expect, it } from 'vitest';
-import type { FetchLike } from './kilo-api-url';
+/* eslint-disable max-lines, jest/no-hooks -- Covers the wire contract, error classification, and lastSelected fallbacks in one suite. */
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { AccountCredential } from './account-credential';
 import {
   addModelFavorite,
   classifyModelPreferencesError,
@@ -15,6 +15,13 @@ const favoritesEnvelope = (favorites: string[] = []) =>
   jsonResponse({ result: { data: { favorites, lastSelected: null } } });
 const mutationEnvelope = () => jsonResponse({ result: { data: { success: true } } });
 
+const requestUrl = (input: RequestInfo | URL): string => {
+  if (typeof input === 'string') {
+    return input;
+  }
+  return input instanceof URL ? input.href : input.url;
+};
+
 const firstRequest = <Request>(requests: Request[]): Request => {
   const [request] = requests;
   if (request === undefined) {
@@ -28,30 +35,36 @@ interface CapturedRequest {
   readonly headers: Headers;
   readonly input: string;
   readonly method: string | undefined;
+  readonly signal: AbortSignal | null | undefined;
 }
 
 const captureFetch = (
   handler: (request: CapturedRequest) => Response | Promise<Response>
-): { readonly fetch: FetchLike; readonly seen: CapturedRequest[] } => {
+): { readonly seen: CapturedRequest[] } => {
   const seen: CapturedRequest[] = [];
-  return {
-    fetch: (input, init) => {
-      const request: CapturedRequest = {
-        body: typeof init?.body === 'string' ? init.body : undefined,
-        headers: new Headers(init?.headers),
-        input: String(input),
-        method: init?.method,
-      };
-      seen.push(request);
-      return handler(request);
-    },
-    seen,
-  };
+  vi.stubGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit) => {
+    const request: CapturedRequest = {
+      body: typeof init?.body === 'string' ? init.body : undefined,
+      headers: new Headers(init?.headers),
+      input: requestUrl(input),
+      method: init?.method,
+      signal: init?.signal,
+    };
+    seen.push(request);
+    return handler(request);
+  });
+  return { seen };
 };
 
-const networkFetch: FetchLike = () => {
-  throw new TypeError('Failed to fetch');
-};
+const createCredential = (
+  tokenFor: AccountCredential['tokenFor'] = () => Promise.resolve('token-1')
+): AccountCredential => ({
+  apiBaseUrl: 'https://app.kilo.ai',
+  identity: 'grant-1',
+  tokenFor,
+});
+
+const clientOpts = (credential = createCredential()) => ({ credential });
 
 const expectModelPreferencesError = async (
   run: () => Promise<unknown>,
@@ -65,12 +78,6 @@ const expectModelPreferencesError = async (
     return true;
   });
 };
-
-const clientOpts = (fetch: FetchLike) => ({
-  apiBaseUrl: 'https://app.kilo.ai',
-  fetch,
-  token: 'token-1',
-});
 
 const classify = (status: number | null, trpcCode: string | null) =>
   classifyModelPreferencesError(new ModelPreferencesError('x', { status, trpcCode }));
@@ -92,27 +99,38 @@ const trpcError = ({
   );
 
 describe('model preferences client', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
   it('fetches personal preferences without an input query param', async () => {
-    const { fetch, seen } = captureFetch(() => favoritesEnvelope(['anthropic/claude-sonnet-4']));
+    const tokenFor = vi.fn((_scope: string, _path?: string) => Promise.resolve('token-1'));
+    const { seen } = captureFetch(() => favoritesEnvelope(['anthropic/claude-sonnet-4']));
     await expect(
-      fetchModelPreferences({ apiBaseUrl: 'https://app.kilo.ai/', fetch, token: 'token-1' })
+      fetchModelPreferences({ credential: createCredential(tokenFor) })
     ).resolves.toStrictEqual({
       favorites: ['anthropic/claude-sonnet-4'],
       lastSelected: null,
     });
     const request = firstRequest(seen);
-    expect(request.input).toBe('https://app.kilo.ai/api/trpc/modelPreferences.get');
-    expect(request.input).not.toContain('batch');
-    expect(Object.fromEntries(request.headers.entries())).toMatchObject({
-      accept: 'application/json',
+    expect({
+      authorization: request.headers.get('authorization'),
+      hasOrgHeader: request.headers.has('x-kilocode-organizationid'),
+      input: request.input,
+    }).toStrictEqual({
       authorization: 'Bearer token-1',
+      hasOrgHeader: false,
+      input: 'https://app.kilo.ai/api/trpc/modelPreferences.get',
     });
-    expect(request.headers.has('x-kilocode-organizationid')).toBe(false);
+    expect(tokenFor).toHaveBeenCalledWith(
+      'kilo-api:model-preferences.read',
+      'modelPreferences.get'
+    );
   });
 
   it('scopes org get via tRPC input and never sends the org header', async () => {
-    const { fetch, seen } = captureFetch(() => favoritesEnvelope());
-    await fetchModelPreferences({ ...clientOpts(fetch), organizationId: 'org-1' });
+    const { seen } = captureFetch(() => favoritesEnvelope());
+    await fetchModelPreferences({ ...clientOpts(), organizationId: 'org-1' });
     const request = firstRequest(seen);
     expect(request.input).toBe(
       `https://app.kilo.ai/api/trpc/modelPreferences.get?input=${encodeURIComponent(
@@ -125,7 +143,7 @@ describe('model preferences client', () => {
   });
 
   it('parses a populated lastSelected object without breaking', async () => {
-    const { fetch } = captureFetch(() =>
+    captureFetch(() =>
       jsonResponse({
         result: {
           data: { favorites: ['model-a'], lastSelected: { model: 'model-a', variant: 'high' } },
@@ -134,42 +152,42 @@ describe('model preferences client', () => {
     );
     // The lastSelected value passes through so the new-session form can reuse
     // This request instead of issuing its own.
-    await expect(fetchModelPreferences(clientOpts(fetch))).resolves.toStrictEqual({
+    await expect(fetchModelPreferences(clientOpts())).resolves.toStrictEqual({
       favorites: ['model-a'],
       lastSelected: { model: 'model-a', variant: 'high' },
     });
   });
 
   it('degrades malformed lastSelected to null while keeping favorites', async () => {
-    const { fetch } = captureFetch(() =>
+    captureFetch(() =>
       jsonResponse({
         result: {
           data: { favorites: ['model-a'], lastSelected: { model: 42 } },
         },
       })
     );
-    await expect(fetchModelPreferences(clientOpts(fetch))).resolves.toStrictEqual({
+    await expect(fetchModelPreferences(clientOpts())).resolves.toStrictEqual({
       favorites: ['model-a'],
       lastSelected: null,
     });
   });
 
   it('defaults a missing lastSelected to null', async () => {
-    const { fetch } = captureFetch(() =>
+    captureFetch(() =>
       jsonResponse({
         result: {
           data: { favorites: ['model-a'] },
         },
       })
     );
-    await expect(fetchModelPreferences(clientOpts(fetch))).resolves.toStrictEqual({
+    await expect(fetchModelPreferences(clientOpts())).resolves.toStrictEqual({
       favorites: ['model-a'],
       lastSelected: null,
     });
   });
 
   it('strips unknown future lastSelected fields without dropping the selection', async () => {
-    const { fetch } = captureFetch(() =>
+    captureFetch(() =>
       jsonResponse({
         result: {
           data: {
@@ -179,17 +197,17 @@ describe('model preferences client', () => {
         },
       })
     );
-    await expect(fetchModelPreferences(clientOpts(fetch))).resolves.toStrictEqual({
+    await expect(fetchModelPreferences(clientOpts())).resolves.toStrictEqual({
       favorites: ['model-a'],
       lastSelected: { model: 'model-a', variant: 'high' },
     });
   });
 
-  it('posts add favorite with raw model JSON and no scope', async () => {
-    const { fetch, seen } = captureFetch(() => mutationEnvelope());
+  it('posts add favorite with raw model JSON and the write scope', async () => {
+    const tokenFor = vi.fn((_scope: string, _path?: string) => Promise.resolve('token-1'));
+    const { seen } = captureFetch(() => mutationEnvelope());
     await addModelFavorite({
-      ...clientOpts(fetch),
-      apiBaseUrl: 'https://app.kilo.ai/',
+      credential: { ...createCredential(tokenFor), apiBaseUrl: 'https://app.kilo.ai/' },
       model: 'anthropic/claude-sonnet-4',
     });
     const request = firstRequest(seen);
@@ -208,13 +226,17 @@ describe('model preferences client', () => {
       input: 'https://app.kilo.ai/api/trpc/modelPreferences.addFavorite',
       method: 'POST',
     });
+    expect(tokenFor).toHaveBeenCalledWith(
+      'kilo-api:model-preferences.write',
+      'modelPreferences.addFavorite'
+    );
   });
 
-  it('posts remove favorite with raw model JSON and no scope', async () => {
-    const { fetch, seen } = captureFetch(() => mutationEnvelope());
+  it('posts remove favorite with raw model JSON and the write scope', async () => {
+    const tokenFor = vi.fn((_scope: string, _path?: string) => Promise.resolve('token-1'));
+    const { seen } = captureFetch(() => mutationEnvelope());
     await removeModelFavorite({
-      ...clientOpts(fetch),
-      apiBaseUrl: 'https://app.kilo.ai/',
+      credential: createCredential(tokenFor),
       model: 'anthropic/claude-sonnet-4',
     });
     const request = firstRequest(seen);
@@ -233,6 +255,20 @@ describe('model preferences client', () => {
       input: 'https://app.kilo.ai/api/trpc/modelPreferences.removeFavorite',
       method: 'POST',
     });
+    expect(tokenFor).toHaveBeenCalledWith(
+      'kilo-api:model-preferences.write',
+      'modelPreferences.removeFavorite'
+    );
+  });
+
+  it('forwards a caller abort signal to the request', async () => {
+    const controller = new AbortController();
+    const { seen } = captureFetch(() => favoritesEnvelope());
+    await fetchModelPreferences({ ...clientOpts(), signal: controller.signal });
+    const request = firstRequest(seen);
+    expect(request.signal).toBeDefined();
+    controller.abort();
+    expect(request.signal?.aborted).toBe(true);
   });
 
   it('classifies HTTP and tRPC auth failures as terminal', () => {
@@ -250,18 +286,23 @@ describe('model preferences client', () => {
   });
 
   it('maps network fetch failures to retryable ModelPreferencesError', async () => {
+    vi.stubGlobal('fetch', () => {
+      throw new TypeError('Failed to fetch');
+    });
     await expectModelPreferencesError(
-      () => fetchModelPreferences(clientOpts(networkFetch)),
+      () => fetchModelPreferences(clientOpts()),
       error => {
+        expect(error.status).toBeNull();
+        expect(error.trpcCode).toBeNull();
         expect(classifyModelPreferencesError(error)).toBe('retryable');
       }
     );
   });
 
   it('maps HTTP 404 without tRPC envelope to retryable status 404', async () => {
-    const notFoundFetch = captureFetch(() => jsonResponse({ error: 'nope' }, { status: 404 }));
+    captureFetch(() => jsonResponse({ error: 'nope' }, { status: 404 }));
     await expectModelPreferencesError(
-      () => fetchModelPreferences(clientOpts(notFoundFetch.fetch)),
+      () => fetchModelPreferences(clientOpts()),
       error => {
         expect(error.status).toBe(404);
         expect(classifyModelPreferencesError(error)).toBe('retryable');
@@ -270,7 +311,7 @@ describe('model preferences client', () => {
   });
 
   it('maps tRPC INTERNAL_SERVER_ERROR envelope to retryable', async () => {
-    const serverErrorFetch = captureFetch(() =>
+    captureFetch(() =>
       trpcError({
         code: 'INTERNAL_SERVER_ERROR',
         httpStatus: 500,
@@ -279,15 +320,17 @@ describe('model preferences client', () => {
       })
     );
     await expectModelPreferencesError(
-      () => fetchModelPreferences(clientOpts(serverErrorFetch.fetch)),
+      () => fetchModelPreferences(clientOpts()),
       error => {
+        expect(error.status).toBe(500);
+        expect(error.trpcCode).toBe('INTERNAL_SERVER_ERROR');
         expect(classifyModelPreferencesError(error)).toBe('retryable');
       }
     );
   });
 
   it('maps tRPC UNAUTHORIZED envelope to terminal with trpcCode', async () => {
-    const unauthorizedEnvelopeFetch = captureFetch(() =>
+    captureFetch(() =>
       trpcError({
         code: 'UNAUTHORIZED',
         httpStatus: 401,
@@ -296,7 +339,7 @@ describe('model preferences client', () => {
       })
     );
     await expectModelPreferencesError(
-      () => fetchModelPreferences(clientOpts(unauthorizedEnvelopeFetch.fetch)),
+      () => fetchModelPreferences(clientOpts()),
       error => {
         expect(error.trpcCode).toBe('UNAUTHORIZED');
         expect(classifyModelPreferencesError(error)).toBe('terminal');
@@ -305,9 +348,9 @@ describe('model preferences client', () => {
   });
 
   it('maps malformed success envelopes to retryable ModelPreferencesError', async () => {
-    const malformedFetch = captureFetch(() => jsonResponse({ not: 'an envelope' }));
+    captureFetch(() => jsonResponse({ not: 'an envelope' }));
     await expectModelPreferencesError(
-      () => fetchModelPreferences(clientOpts(malformedFetch.fetch)),
+      () => fetchModelPreferences(clientOpts()),
       error => {
         expect(classifyModelPreferencesError(error)).toBe('retryable');
       }
@@ -315,8 +358,8 @@ describe('model preferences client', () => {
   });
 
   it('never adds a batch query parameter on get', async () => {
-    const { fetch, seen } = captureFetch(() => favoritesEnvelope());
-    await fetchModelPreferences({ ...clientOpts(fetch), organizationId: 'org-2' });
+    const { seen } = captureFetch(() => favoritesEnvelope());
+    await fetchModelPreferences({ ...clientOpts(), organizationId: 'org-2' });
     expect(firstRequest(seen).input).not.toMatch(/[?&]batch=/);
   });
 });

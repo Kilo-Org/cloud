@@ -2520,8 +2520,10 @@ export async function processStripePaymentEventHook(event: Stripe.Event) {
       break;
     }
 
-    // A declined card reaches the webhook as this event, not as `charge.failed`. Reporting it keeps
-    // bouncer's `card_testing` rule fed; without it the rule never sees a failure.
+    // Declined cards can also arrive as `charge.failed`, or only as this event when no charge
+    // exists. `reportDeclinedCharge` keys both on the charge ID when present (falling back to the
+    // payment intent ID) so a single declined attempt counts once and still feeds bouncer's
+    // `card_testing` rule.
     case 'payment_intent.payment_failed': {
       const paymentIntent = event.data.object;
       if (isAuthenticationFailure(paymentIntent)) {

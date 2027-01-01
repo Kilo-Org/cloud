@@ -33,6 +33,7 @@ import type { GithubRun } from './identity/verify';
 import { policyIndex } from './policy';
 import { mintPolicyIdentityDigest, type PolicyIndex } from './policy/load';
 import { callWithDeadline } from './rpc';
+import { currentRpcTraceContext } from './trace';
 import { defaultMintAuthority, serveMint, type MintAuthority } from './tokens/mint';
 
 export type SecretsBrokerProps = { caller: string };
@@ -48,8 +49,7 @@ type DeniedReason = BundleDenial['reason'];
 const CallerPropsSchema = z.strictObject({ caller: WorkloadNameSchema });
 
 /**
- * The challenge lookup's opt-in, the RPC equivalent of the
- * `STS_SECRET_CRUD_CHALLENGE_CONTEXT_HEADER` HTTP header (`x-sts-challenge-context: 1`):
+ * The challenge lookup's opt-in, and the sole mechanism for requesting challenge context:
  * only an explicit `includeContext: true` asks STS for requester/reason/ticket, so a caller
  * on an older binary (which ignores this second argument) and an older consumer of the
  * answer both stay on the legacy six-field view.
@@ -337,7 +337,8 @@ export async function serveBundle(
       request,
       options.run ?? null,
       identityDigest,
-      capability
+      capability,
+      currentRpcTraceContext()
     );
   }, options.deadlineMs ?? BUNDLE_OBJECT_DEADLINE_MS);
   if (outcome.status === 'answered') return outcome.value;

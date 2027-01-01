@@ -1,21 +1,28 @@
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as WorkspaceSpecModule from './workspace-spec.js';
 import { previewWorkspaceComputeAdmission, workspaceComputeAdmission } from './workspace-lease.js';
 
-const spec = vi.hoisted(() => ({
-  contract: 'sandbox_v1',
-  spec: {
-    owner: { userId: 'user-1', orgId: null },
-    providerBinding: { kind: 'cloudflare-containers' },
-    allocation: 'cloudflare-containers-standard-3',
-  },
-}));
+const mocks = vi.hoisted(() => {
+  const spec = {
+    contract: 'sandbox_v1',
+    spec: {
+      owner: { userId: 'user-1', orgId: null },
+      providerBinding: { kind: 'cloudflare-containers' },
+      allocation: 'cloudflare-containers-standard-3',
+    },
+  };
+  return { spec, readWorkspaceSpec: vi.fn(() => spec) };
+});
 
 vi.mock('./workspace-spec.js', async importOriginal => ({
   ...(await importOriginal<typeof WorkspaceSpecModule>()),
-  readWorkspaceSpec: () => spec,
+  readWorkspaceSpec: mocks.readWorkspaceSpec,
   isSandboxV1Workspace: () => true,
 }));
+
+beforeEach(() => {
+  mocks.readWorkspaceSpec.mockClear();
+});
 
 function harness(options?: {
   recorded?: {
@@ -221,6 +228,57 @@ describe('workspaceComputeAdmission recorded admission', () => {
     });
     expect(h.lease.recordBillingAdmission).not.toHaveBeenCalled();
     expect(h.getBillingProjection).not.toHaveBeenCalled();
+  });
+
+  it('forwards the attempt account read to fresh admission', async () => {
+    const h = harness({ currentGeneration: 'gen-1' });
+    h.lease.admit.mockResolvedValue({
+      ok: true,
+      freshAdmission: { policy: 'charged', admitted: true },
+    });
+    const accountAdmission = { read: vi.fn() };
+    await expect(
+      workspaceComputeAdmission(
+        h.platform as never,
+        {} as never,
+        h.owners as never,
+        'alloc-1',
+        undefined,
+        accountAdmission
+      )
+    ).resolves.toMatchObject({ ok: true });
+    expect(h.lease.admit).toHaveBeenCalledWith(expect.objectContaining({ accountAdmission }));
+  });
+
+  it('reads the workspace spec once per compute admission evaluation', async () => {
+    const h = harness({ currentGeneration: 'gen-1' });
+    h.lease.admit.mockResolvedValue({
+      ok: true,
+      freshAdmission: { policy: 'charged', admitted: true },
+    });
+
+    await expect(
+      workspaceComputeAdmission(h.platform as never, {} as never, h.owners as never, 'alloc-1')
+    ).resolves.toMatchObject({ ok: true });
+    expect(mocks.readWorkspaceSpec).toHaveBeenCalledTimes(1);
+  });
+
+  it('reads the workspace spec once per preview evaluation', async () => {
+    const h = harness({ currentGeneration: 'gen-1' });
+    h.lease.admit.mockResolvedValue({
+      ok: true,
+      freshAdmission: { policy: 'exempt', admitted: true },
+    });
+
+    await expect(
+      previewWorkspaceComputeAdmission(
+        h.platform as never,
+        {} as never,
+        h.owners as never,
+        'alloc-1'
+      )
+    ).resolves.toMatchObject({ ok: true });
+    expect(mocks.readWorkspaceSpec).toHaveBeenCalledTimes(1);
   });
 
   it('does not reuse an admission recorded for another allocation and records only a confirmed generation', async () => {

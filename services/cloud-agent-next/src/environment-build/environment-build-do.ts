@@ -73,8 +73,16 @@ import { networkSecretInfrastructureUrls } from '../network-secrets/grants.js';
 import { builderCredentialEnvironmentId } from '../network-secrets/builder-scope.js';
 import { parseControlPlaneCredential } from '../shared/control-plane-credential.js';
 import { parseQueueTraceContext } from '../../../../packages/ai-gateway-secure-proxy-contracts/src/trace';
-import { resolveBuilderNetworkSecret } from './network-secrets.js';
-import type { NetworkSecretResolution } from '../network-secrets/contract.js';
+import { resolveBuilderNetworkSecret, resolveBuilderNetworkSecrets } from './network-secrets.js';
+import { networkSecretBatchFailure } from '../network-secrets/admission.js';
+import {
+  beginNetworkSecretBatch,
+  expandNetworkSecretBatchOutcomes,
+} from '../network-secrets/batch.js';
+import type {
+  NetworkSecretBatchResolution,
+  NetworkSecretResolution,
+} from '../network-secrets/contract.js';
 
 /**
  * One coordinator per environment id (`idFromName(environmentId)`). The DO is a
@@ -546,6 +554,75 @@ export class EnvironmentBuild extends DurableObject<Env> {
         retryable: error instanceof Error && Reflect.get(error, 'retryable') === true,
       });
     }
+  }
+
+  async resolveNetworkSecrets(input: {
+    credentials: readonly string[];
+    outboundContainerId: string;
+    url: string;
+    method: string;
+  }): Promise<NetworkSecretBatchResolution[]> {
+    await this.initialized;
+    const batch = beginNetworkSecretBatch(input.credentials);
+    if (Array.isArray(batch)) return batch;
+    const { plan, credentials, outcomes } = batch;
+    const storeEnvironmentId = this.store.environment()?.environmentId ?? null;
+    const candidates: { index: number; credential: string; environmentId: string }[] = [];
+    for (const [index, credential] of credentials.entries()) {
+      const alias = parseControlPlaneCredential(credential);
+      const environmentId = alias ? builderCredentialEnvironmentId(alias.sandboxId) : null;
+      if (
+        !alias ||
+        environmentId === null ||
+        storeEnvironmentId !== environmentId ||
+        alias.purpose !== 'secret'
+      ) {
+        outcomes[index] = { ok: true, result: null };
+        continue;
+      }
+      candidates.push({ index, credential, environmentId });
+    }
+    const environmentId = candidates[0]?.environmentId;
+    if (environmentId === undefined) {
+      return expandNetworkSecretBatchOutcomes(
+        plan.sources,
+        outcomes as NetworkSecretBatchResolution[],
+        input.credentials.length
+      );
+    }
+    let results: NetworkSecretBatchResolution[];
+    try {
+      results = await resolveBuilderNetworkSecrets({
+        env: this.env,
+        store: this.store,
+        environmentId,
+        physicalSandboxId: await builderSandboxId(environmentId),
+        request: {
+          credentials: candidates.map(candidate => candidate.credential),
+          outboundContainerId: input.outboundContainerId,
+          url: input.url,
+          method: input.method,
+        },
+        authority: (subject, options) => this.authorityFor().authority(subject, options),
+        refuse: (buildId, reason) => this.refuseBuild(environmentId, buildId, reason),
+      });
+    } catch (error) {
+      const failure = networkSecretBatchFailure(error);
+      for (const candidate of candidates) outcomes[candidate.index] = failure;
+      return expandNetworkSecretBatchOutcomes(
+        plan.sources,
+        outcomes as NetworkSecretBatchResolution[],
+        input.credentials.length
+      );
+    }
+    for (const [offset, candidate] of candidates.entries()) {
+      outcomes[candidate.index] = results[offset] ?? { ok: false, retryable: false };
+    }
+    return expandNetworkSecretBatchOutcomes(
+      plan.sources,
+      outcomes as NetworkSecretBatchResolution[],
+      input.credentials.length
+    );
   }
 
   async runnerEvents(

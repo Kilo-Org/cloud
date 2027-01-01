@@ -1617,7 +1617,6 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
               throw error;
             }
           },
-          hasGit,
           clone: async (root, rootSignal) => {
             let checkoutStarted = false;
             if (roots.length === 1 && collectsReviewCheckoutDiagnostics(root.spec)) {

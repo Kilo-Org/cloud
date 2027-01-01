@@ -11,6 +11,7 @@ import {
   WORKTREE_CHANGES_KEY,
   WORKTREE_FILE_PREFIX,
   WORKTREE_RECOVERY_KEY,
+  WORKTREE_STATES_KEY,
   type WorktreeChangesContext,
 } from './worktree-changes.js';
 
@@ -54,11 +55,14 @@ function fixture() {
   let kvLists = 0;
   let transactions = 0;
   const puts: string[] = [];
+  let failNextTransactionCommit = false;
   let summaries = [file('uncommitted'), file('against-base-branch')];
   let texts = ['working', 'committed'];
   let invalidRecords = false;
   let omittedRecords = false;
   let recovery: WorktreeRecovery | undefined;
+  let captureFailure: { code: string; message: string; retryable: boolean } | undefined;
+  let onCapture: (() => void | Promise<void>) | undefined;
   const waitUntilTasks: Promise<unknown>[] = [];
   const flush = async () => {
     while (waitUntilTasks.length > 0) {
@@ -82,33 +86,54 @@ function fixture() {
           return [...values].filter(([key]) => key.startsWith(prefix));
         },
       },
-      transactionSync: callback => {
+      transactionSync: <T>(callback: () => T) => {
         transactions++;
-        return callback();
+        const before = new Map(values);
+        const restore = () => {
+          values.clear();
+          for (const [key, value] of before) values.set(key, value);
+        };
+        let result: T;
+        try {
+          result = callback();
+        } catch (error) {
+          restore();
+          throw error;
+        }
+        if (failNextTransactionCommit) {
+          failNextTransactionCommit = false;
+          restore();
+          throw new Error('transaction commit failed');
+        }
+        return result;
       },
     },
     readContext: async () => context,
-    requestCapture: async (_context, { revision }) => ({
-      ok: true,
-      result: {
-        summary: { revision, comparison, files: summaries, truncated: false },
-        files: summaries.map((summary, index) => {
-          const saved = record(
-            invalidRecords ? file(undefined, summary.path) : summary,
-            revision,
-            texts[index]
-          );
-          return omittedRecords
-            ? {
-                ...saved,
-                diff: { status: 'omitted' as const, reason: 'binary' as const },
-                content: { status: 'unavailable' as const, reason: 'binary' as const },
-              }
-            : saved;
-        }),
-        ...(recovery === undefined ? {} : { recovery }),
-      },
-    }),
+    requestCapture: async (_context, { revision }) => {
+      await onCapture?.();
+      if (captureFailure) return { ok: false, ...captureFailure };
+      return {
+        ok: true,
+        result: {
+          summary: { revision, comparison, files: summaries, truncated: false },
+          files: summaries.map((summary, index) => {
+            const saved = record(
+              invalidRecords ? file(undefined, summary.path) : summary,
+              revision,
+              texts[index]
+            );
+            return omittedRecords
+              ? {
+                  ...saved,
+                  diff: { status: 'omitted' as const, reason: 'binary' as const },
+                  content: { status: 'unavailable' as const, reason: 'binary' as const },
+                }
+              : saved;
+          }),
+          ...(recovery === undefined ? {} : { recovery }),
+        },
+      };
+    },
     waitUntil: promise => {
       waitUntilTasks.push(promise);
     },
@@ -128,10 +153,19 @@ function fixture() {
     omitPayloads: (next: boolean) => {
       omittedRecords = next;
     },
+    failCapture: (code = 'failed') => {
+      captureFailure = { code, message: 'capture failed', retryable: true };
+    },
+    setOnCapture: (next: (() => void | Promise<void>) | undefined) => {
+      onCapture = next;
+    },
     kvReads: () => kvReads,
     kvLists: () => kvLists,
     transactions: () => transactions,
     puts,
+    failNextTransactionCommit: () => {
+      failNextTransactionCommit = true;
+    },
   };
 }
 
@@ -141,7 +175,7 @@ describe('scoped worktree snapshot persistence', () => {
     const initial = await manager.refresh();
     expect(initial.status).toBe('refreshed');
     expect(initial.snapshot?.files.map(file => file.revision)).toEqual([1, 1]);
-    expect(values.size).toBe(3);
+    expect(values.size).toBe(4);
     for (const [scope, text] of [
       ['uncommitted', 'working'],
       ['against-base-branch', 'committed'],
@@ -179,7 +213,7 @@ describe('scoped worktree snapshot persistence', () => {
     expect(values.has(`${WORKTREE_FILE_PREFIX}${worktreeFileIdentity(file('uncommitted'))}`)).toBe(
       false
     );
-    expect(values.size).toBe(2);
+    expect(values.size).toBe(3);
   });
 
   it('resolves the preferred listed entry inside one transaction when expectedRevision is omitted', async () => {
@@ -330,7 +364,7 @@ describe('scoped worktree snapshot persistence', () => {
     const legacy = file(undefined, 'uncommitted:same.txt');
     update([scoped, legacy], ['scoped', 'legacy']);
     await manager.refresh();
-    expect(values.size).toBe(3);
+    expect(values.size).toBe(4);
     expect(manager.getFile({ path: legacy.path, expectedRevision: 1 })).toMatchObject({
       file: { content: { text: 'legacy' } },
     });
@@ -449,6 +483,41 @@ describe('concurrent worktree change capture scheduling', () => {
     }
   });
 
+  it('returns bundled states with the trailing refresh snapshot', async () => {
+    const { manager, waitForFirstCapture, releaseFirstCapture } = controlledFixture();
+    const first = manager.refresh();
+    await waitForFirstCapture();
+    const second = manager.refresh({ includeChangeStates: true });
+    releaseFirstCapture();
+
+    const [firstResult, secondResult] = await Promise.all([first, second]);
+    expect(secondResult.snapshot?.revision).toBe(2);
+    expect(secondResult.snapshot?.files[0]?.revision).toBe(2);
+    expect(secondResult.states).toEqual([
+      expect.objectContaining({
+        path: 'same.txt',
+        scope: 'uncommitted',
+        revision: 2,
+      }),
+    ]);
+    expect(firstResult.snapshot?.revision).toBe(2);
+    expect(firstResult).not.toHaveProperty('states');
+  });
+
+  it('omits bundled states when a trailing capture did not request them', async () => {
+    const { manager, waitForFirstCapture, releaseFirstCapture } = controlledFixture();
+    const first = manager.refresh({ includeChangeStates: true });
+    await waitForFirstCapture();
+    const second = manager.refresh();
+    releaseFirstCapture();
+
+    const [firstResult, secondResult] = await Promise.all([first, second]);
+    expect(firstResult.status).toBe('refreshed');
+    expect(firstResult.snapshot?.revision).toBe(2);
+    expect(firstResult).not.toHaveProperty('states');
+    expect(secondResult).toEqual(firstResult);
+  });
+
   it('clears stale pending triggers when invalidated', async () => {
     const { manager, waitForFirstCapture, releaseFirstCapture, calls } = controlledFixture();
     const first = manager.refresh();
@@ -527,6 +596,102 @@ describe('worktree change event triggers', () => {
 });
 
 describe('saved workspace change states', () => {
+  it('bundles states matching the refreshed snapshot when requested', async () => {
+    const { manager, update } = fixture();
+    update([file(undefined, 'first.txt')], ['first']);
+
+    const result = await manager.refresh({ includeChangeStates: true });
+
+    expect(result.status).toBe('refreshed');
+    expect(result.states).toEqual([
+      {
+        path: 'first.txt',
+        revision: 1,
+        diff: { status: 'available' },
+        content: { status: 'available', source: 'current' },
+      },
+    ]);
+    expect(manager.savedStates()).toEqual({
+      snapshot: result.snapshot,
+      states: result.states,
+    });
+  });
+
+  it('does not read or return states for an ordinary refresh', async () => {
+    const { manager, kvLists } = fixture();
+    const before = kvLists();
+
+    const result = await manager.refresh();
+
+    expect(result).not.toHaveProperty('states');
+    expect(kvLists() - before).toBe(1);
+  });
+
+  it('reuses precomputed states on refresh without rescanning stored file records', async () => {
+    const { manager, update, kvLists, values } = fixture();
+    const files = Array.from({ length: 64 }, (_, index) => file(undefined, `file-${index}.txt`));
+    update(
+      files,
+      files.map((_, index) => `text ${index}`)
+    );
+    const before = kvLists();
+
+    const result = await manager.refresh({ includeChangeStates: true });
+
+    expect(result.status).toBe('refreshed');
+    expect(result.states).toHaveLength(files.length);
+    expect(kvLists() - before).toBe(1);
+    expect(values.get(WORKTREE_STATES_KEY)).toEqual({
+      revision: result.snapshot?.revision,
+      states: result.states,
+    });
+  });
+
+  it.each(['failed', 'not_ready'] as const)(
+    'serves %s refresh change states from the compact projection without scanning file records',
+    async code => {
+      const { manager, update, kvLists, failCapture } = fixture();
+      update([file(undefined, 'a.txt')], ['a']);
+      const first = await manager.refresh({ includeChangeStates: true });
+      failCapture(code);
+      const before = kvLists();
+
+      const result = await manager.refresh({ includeChangeStates: true });
+
+      expect(result.status).toBe(code === 'not_ready' ? 'offline' : 'failed');
+      expect(result.snapshot?.revision).toBe(1);
+      expect(result.states).toEqual(first.states);
+      expect(kvLists() - before).toBe(0);
+    }
+  );
+
+  it('backfills a stale projection on failed refresh while preserving a newer projection', async () => {
+    const { manager, update, values, failCapture } = fixture();
+    update([file(undefined, 'a.txt')], ['a']);
+    const first = await manager.refresh({ includeChangeStates: true });
+    failCapture('failed');
+
+    values.set(WORKTREE_STATES_KEY, { revision: 0, states: [] });
+    const backfilled = await manager.refresh({ includeChangeStates: true });
+    expect(backfilled.states).toEqual(first.states);
+    expect(values.get(WORKTREE_STATES_KEY)).toEqual({ revision: 1, states: first.states });
+
+    values.set(WORKTREE_STATES_KEY, { revision: 2, states: [] });
+    const preserved = await manager.refresh({ includeChangeStates: true });
+    expect(preserved.states).toEqual(first.states);
+    expect(values.get(WORKTREE_STATES_KEY)).toEqual({ revision: 2, states: [] });
+  });
+
+  it('bundles an empty states array for an empty capture', async () => {
+    const { manager, update } = fixture();
+    update([], []);
+
+    const result = await manager.refresh({ includeChangeStates: true });
+
+    expect(result.snapshot?.files).toEqual([]);
+    expect(result.states).toEqual([]);
+  });
+
   it('projects diff and content availability without returning payloads', async () => {
     const { manager } = fixture();
     await manager.refresh();
@@ -570,6 +735,7 @@ describe('saved workspace change states', () => {
     const { manager, values } = fixture();
     await manager.refresh();
     values.delete(`${WORKTREE_FILE_PREFIX}${worktreeFileIdentity(file('uncommitted'))}`);
+    values.delete(WORKTREE_STATES_KEY);
 
     const { states } = manager.savedStates();
 
@@ -583,6 +749,7 @@ describe('saved workspace change states', () => {
       scope: 'against-base-branch',
       diff: { status: 'available' },
     });
+    expect(values.get(WORKTREE_STATES_KEY)).toEqual({ revision: 1, states });
   });
 
   it('returns no snapshot when nothing has been captured', () => {
@@ -618,7 +785,7 @@ describe('saved workspace change states', () => {
     const unchanged = await manager.refresh();
     expect(unchanged.status).toBe('refreshed');
     expect(puts.filter(key => key.startsWith(WORKTREE_FILE_PREFIX))).toEqual([]);
-    expect(puts).toEqual([WORKTREE_CHANGES_KEY]);
+    expect(puts).toEqual([WORKTREE_CHANGES_KEY, WORKTREE_STATES_KEY]);
 
     puts.length = 0;
     await manager.refresh();
@@ -645,5 +812,158 @@ describe('saved workspace change states', () => {
 
     expect(refreshed.snapshot?.files.map(file => file.revision)).toEqual([2, 1]);
     expect(puts).toContain(key);
+  });
+
+  it('reuses the compact state projection for repeated polls without scanning file records', async () => {
+    const { manager, update, kvReads, kvLists, values } = fixture();
+    const files = Array.from({ length: 64 }, (_, index) => file(undefined, `file-${index}.txt`));
+    update(
+      files,
+      files.map((_, index) => `text ${index}`)
+    );
+    await manager.refresh();
+
+    const beforeReads = kvReads();
+    const beforeLists = kvLists();
+    const first = manager.savedStates();
+    const second = manager.savedStates();
+
+    expect(first.states).toHaveLength(files.length);
+    expect(second.states).toEqual(first.states);
+    expect(kvLists() - beforeLists).toBe(0);
+    expect(kvReads() - beforeReads).toBe(3);
+    expect(values.get(WORKTREE_STATES_KEY)).toEqual({ revision: 1, states: first.states });
+  });
+
+  it('derives and backfills a projection for legacy snapshots and replaces a stale projection', async () => {
+    const { manager, values, update } = fixture();
+    update([file(undefined, 'a.txt'), file(undefined, 'b.txt')], ['a', 'b']);
+    await manager.refresh();
+    const states = manager.savedStates().states;
+
+    values.delete(WORKTREE_STATES_KEY);
+    expect(manager.savedStates().states).toEqual(states);
+    expect(values.get(WORKTREE_STATES_KEY)).toEqual({ revision: 1, states });
+
+    values.set(WORKTREE_STATES_KEY, { revision: 0, states: [] });
+    expect(manager.savedStates().states).toEqual(states);
+    expect(values.get(WORKTREE_STATES_KEY)).toEqual({ revision: 1, states });
+
+    values.set(WORKTREE_STATES_KEY, { revision: 2, states: [] });
+    expect(manager.savedStates().states).toEqual(states);
+    expect(values.get(WORKTREE_STATES_KEY)).toEqual({ revision: 2, states: [] });
+  });
+
+  it('replaces the persisted projection atomically when a capture replaces files', async () => {
+    const { manager, values, update } = fixture();
+    await manager.refresh();
+
+    update([file('against-base-branch')], ['changed']);
+    const refreshed = await manager.refresh();
+
+    expect(refreshed.status).toBe('refreshed');
+    expect(values.get(WORKTREE_STATES_KEY)).toEqual({
+      revision: 2,
+      states: [
+        {
+          path: 'same.txt',
+          scope: 'against-base-branch',
+          revision: 2,
+          diff: { status: 'available' },
+          content: { status: 'available', source: 'current' },
+        },
+      ],
+    });
+    expect(manager.savedStates().states).toEqual(
+      (values.get(WORKTREE_STATES_KEY) as { states: unknown }).states
+    );
+  });
+
+  it('keeps the previous snapshot, projection, and parsed cache after a failed capture transaction', async () => {
+    const { manager, values, update, failNextTransactionCommit } = fixture();
+    await manager.refresh();
+    const previousSnapshot = structuredClone(values.get(WORKTREE_CHANGES_KEY));
+    const previousProjection = structuredClone(values.get(WORKTREE_STATES_KEY));
+
+    update([file('uncommitted'), file('against-base-branch')], ['changed', 'changed']);
+    failNextTransactionCommit();
+    expect((await manager.refresh()).status).toBe('failed');
+
+    expect(values.get(WORKTREE_CHANGES_KEY)).toEqual(previousSnapshot);
+    expect(values.get(WORKTREE_STATES_KEY)).toEqual(previousProjection);
+    expect(manager.savedStates()).toMatchObject({ snapshot: { revision: 1 } });
+
+    expect((await manager.refresh()).status).toBe('refreshed');
+    expect(values.get(WORKTREE_STATES_KEY)).toMatchObject({ revision: 3 });
+  });
+
+  it('does not recreate the states projection when the snapshot is purged during a failed refresh', async () => {
+    const { manager, values, setOnCapture, failCapture } = fixture();
+    await manager.refresh();
+    setOnCapture(() => {
+      values.clear();
+      failCapture('not_ready');
+    });
+
+    const result = await manager.refresh({ includeChangeStates: true });
+
+    expect(result.status).toBe('offline');
+    expect(result.snapshot?.revision).toBe(1);
+    expect(values.has(WORKTREE_STATES_KEY)).toBe(false);
+    expect(values.has(WORKTREE_CHANGES_KEY)).toBe(false);
+  });
+
+  it('does not recreate the states projection when suppressed during a failed refresh', async () => {
+    const { manager, values, setOnCapture } = fixture();
+    await manager.refresh();
+    setOnCapture(() => {
+      values.delete(WORKTREE_STATES_KEY);
+      manager.suppress();
+    });
+
+    const result = await manager.refresh({ includeChangeStates: true });
+
+    expect(result.status).toBe('failed');
+    expect(result.snapshot?.revision).toBe(1);
+    expect(values.has(WORKTREE_STATES_KEY)).toBe(false);
+    expect(values.get(WORKTREE_CHANGES_KEY)).toMatchObject({ revision: 1 });
+  });
+
+  it('does not recreate the states projection at an old revision after the stored snapshot advances during a failed refresh', async () => {
+    const { manager, values, setOnCapture, failCapture } = fixture();
+    await manager.refresh();
+    setOnCapture(() => {
+      const stored = values.get(WORKTREE_CHANGES_KEY) as Record<string, unknown>;
+      values.set(WORKTREE_CHANGES_KEY, { ...stored, revision: 2 });
+      values.delete(WORKTREE_STATES_KEY);
+      failCapture('failed');
+    });
+
+    const result = await manager.refresh({ includeChangeStates: true });
+
+    expect(result.status).toBe('failed');
+    expect(result.snapshot?.revision).toBe(1);
+    expect(result.states).toHaveLength(2);
+    expect(values.has(WORKTREE_STATES_KEY)).toBe(false);
+    expect(values.get(WORKTREE_CHANGES_KEY)).toMatchObject({ revision: 2 });
+  });
+
+  it('serves no snapshot and does not repopulate storage after suppress and wipe', async () => {
+    const { manager, values } = fixture();
+    await manager.refresh();
+    expect(manager.savedStates().snapshot?.revision).toBe(1);
+
+    manager.suppress();
+    expect(manager.saved()).toBeUndefined();
+    expect(manager.savedStates()).toEqual({ snapshot: null, states: [] });
+    expect(await manager.get()).toEqual({ snapshot: null });
+    expect((await manager.refresh()).snapshot).toBeNull();
+
+    values.clear();
+    expect(manager.saved()).toBeUndefined();
+    expect(manager.savedStates()).toEqual({ snapshot: null, states: [] });
+    expect(await manager.get()).toEqual({ snapshot: null });
+    expect((await manager.refresh()).snapshot).toBeNull();
+    expect(values.has(WORKTREE_STATES_KEY)).toBe(false);
   });
 });

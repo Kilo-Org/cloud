@@ -443,6 +443,8 @@ import {
   type ControlPlaneWorktreeChanges,
   type SharedWorktreeChangesPeer,
   type WorktreeChangeStates,
+  type WorktreeChangesRefreshRequest,
+  type WorktreeChangesRefreshResult,
 } from './worktree-changes.js';
 import {
   worktreeChangesReadySchema,
@@ -507,7 +509,6 @@ import {
 import type {
   GetWorktreeChangesOutput,
   GetWorktreeFileOutput,
-  RefreshWorktreeChangesOutput,
 } from '@kilocode/worker-utils/cloud-agent-worktree-changes';
 import {
   cloudAgentChildSessions,
@@ -5902,14 +5903,16 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     return this.worktreeChanges.getFile(input);
   }
 
-  async getWorktreeChangeStates(): Promise<WorktreeChangeStates> {
+  async getWorktreeChangeStates(options?: { seedLegacy?: boolean }): Promise<WorktreeChangeStates> {
     await this.initialized;
-    return this.worktreeChanges.changeStates();
+    return this.worktreeChanges.changeStates(options);
   }
 
-  async refreshWorktreeChanges(): Promise<RefreshWorktreeChangesOutput> {
+  async refreshWorktreeChanges(
+    request?: WorktreeChangesRefreshRequest
+  ): Promise<WorktreeChangesRefreshResult> {
     await this.initialized;
-    return this.worktreeChanges.refresh();
+    return this.worktreeChanges.refresh(request);
   }
 
   private factoryCheckDeadline() {

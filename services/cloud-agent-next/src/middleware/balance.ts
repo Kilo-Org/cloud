@@ -24,6 +24,7 @@ import {
 import {
   projectSessionAccessHttpError,
   requireCurrentSessionAccess,
+  resolveCurrentSessionsAccess,
   withValidatedSessionAccessCache,
 } from '../session-access.js';
 import { canonicalOrganizationId, sameOrganizationId } from '../shared/organization-id.js';
@@ -62,6 +63,7 @@ const SESSION_SCOPED_MUTATIONS = new Set([
 const HANDLER_VALIDATED_BALANCE_MUTATIONS = new Set(['continueHostedWorkspace']);
 
 const MAX_CONCURRENT_CALL_VALIDATIONS = 4;
+export const MAX_SESSION_ACCESS_PAGE_SIZE = 32;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -449,29 +451,79 @@ export const balanceMiddleware = createMiddleware<HonoContext>(
       }
     };
 
+    // Keep absent, null, and organization-scoped expectations distinct while treating
+    // organization IDs case-insensitively.
+    const sessionScopeKey = (expectedOrganizationId: string | null | undefined): string =>
+      expectedOrganizationId === undefined
+        ? 'undefined'
+        : expectedOrganizationId === null
+          ? 'null'
+          : `org:${canonicalOrganizationId(expectedOrganizationId)}`;
+
+    const expectedOrganizationIdFor = (prepared: PreparedCall): string | null | undefined => {
+      if (prepared.authority !== undefined) return prepared.authority.organizationId;
+      if (tenant !== undefined) return tenant.organizationId;
+      return prepared.scope.orgId;
+    };
+
+    type SessionAccessGroup = {
+      expectedOrganizationId: string | null | undefined;
+      sessionIds: string[];
+      sessionIdSet: Set<string>;
+      sessionPageIndex: Map<string, number>;
+      pages?: Map<number, Promise<Map<string, AccessibleCloudAgentSession>>>;
+    };
+
+    const sessionAccessGroups = new Map<string, SessionAccessGroup>();
     const sessionAccessCache = new Map<string, Promise<SessionAccessResult>>();
     const startSessionAccess = (
       cloudAgentSessionId: string,
-      expectedOrganizationId: string | null | undefined
+      scopeKey: string
     ): Promise<SessionAccessResult> => {
-      // Keep absent, null, and organization-scoped expectations distinct while treating
-      // organization IDs case-insensitively.
-      const scopeKey =
-        expectedOrganizationId === undefined
-          ? 'undefined'
-          : expectedOrganizationId === null
-            ? 'null'
-            : `org:${canonicalOrganizationId(expectedOrganizationId)}`;
       const key = `${cloudAgentSessionId}\0${scopeKey}`;
       const cached = sessionAccessCache.get(key);
       if (cached) return cached;
+      const group = sessionAccessGroups.get(scopeKey);
+      if (group !== undefined && group.sessionIds.length >= 2) {
+        const pageIndex = group.sessionPageIndex.get(cloudAgentSessionId) ?? 0;
+        group.pages ??= new Map();
+        let resolved = group.pages.get(pageIndex);
+        if (resolved === undefined) {
+          const start = pageIndex * MAX_SESSION_ACCESS_PAGE_SIZE;
+          resolved = resolveCurrentSessionsAccess({
+            env: c.env,
+            kiloUserId: userId,
+            cloudAgentSessionIds: group.sessionIds.slice(
+              start,
+              start + MAX_SESSION_ACCESS_PAGE_SIZE
+            ),
+            expectedOrganizationId: group.expectedOrganizationId,
+          });
+          group.pages.set(pageIndex, resolved);
+        }
+        const pending = resolved.then(
+          sessions => {
+            const access = sessions.get(cloudAgentSessionId);
+            if (access === undefined) {
+              return {
+                ok: false as const,
+                error: new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' }),
+              };
+            }
+            return { ok: true as const, access, cloudAgentSessionId };
+          },
+          (error: unknown) => ({ ok: false as const, error })
+        );
+        sessionAccessCache.set(key, pending);
+        return pending;
+      }
       const pending = requireCurrentSessionAccess({
         env: c.env,
         kiloUserId: userId,
         cloudAgentSessionId,
         // A hosted CLI credential is bound to its verified personal tenant, so the session
         // must be personal before any balance lookup or queue admission.
-        expectedOrganizationId,
+        expectedOrganizationId: group?.expectedOrganizationId,
       }).then(
         access => ({ ok: true as const, access, cloudAgentSessionId }),
         (error: unknown) => ({ ok: false as const, error })
@@ -486,11 +538,7 @@ export const balanceMiddleware = createMiddleware<HonoContext>(
         sessionScoped && scope.sessionId
           ? startSessionAccess(
               scope.sessionId,
-              authority !== undefined
-                ? authority.organizationId
-                : tenant !== undefined
-                  ? tenant.organizationId
-                  : scope.orgId
+              sessionScopeKey(expectedOrganizationIdFor(prepared))
             )
           : undefined;
 
@@ -534,6 +582,29 @@ export const balanceMiddleware = createMiddleware<HonoContext>(
       }
 
       if (accessPromise !== undefined) {
+        if (tenant !== undefined) {
+          const balancePromise = checkBalance(
+            authToken,
+            tenant.organizationId ?? undefined,
+            'user'
+          );
+          return Promise.all([accessPromise, balancePromise]).then(
+            ([access, balanceOutcome]): CallOutcome => {
+              if (!access.ok) {
+                return { ok: false, failure: { kind: 'sessionAccess', error: access.error } };
+              }
+              const balanceFailure = balanceFailureOf(balanceOutcome);
+              if (balanceFailure) return { ok: false, failure: balanceFailure };
+              return {
+                ok: true,
+                sessionAccess: {
+                  cloudAgentSessionId: access.cloudAgentSessionId,
+                  access: access.access,
+                },
+              };
+            }
+          );
+        }
         return accessPromise.then(async (access): Promise<CallOutcome> => {
           if (!access.ok) {
             return { ok: false, failure: { kind: 'sessionAccess', error: access.error } };
@@ -604,84 +675,127 @@ export const balanceMiddleware = createMiddleware<HonoContext>(
         }
       }
       preparedCalls.push({ call, authority, scope, sessionScoped });
+      if (sessionScoped && scope.sessionId) {
+        const expectedOrganizationId =
+          authority !== undefined
+            ? authority.organizationId
+            : tenant !== undefined
+              ? tenant.organizationId
+              : scope.orgId;
+        const scopeKey = sessionScopeKey(expectedOrganizationId);
+        let group = sessionAccessGroups.get(scopeKey);
+        if (group === undefined) {
+          group = {
+            expectedOrganizationId,
+            sessionIds: [],
+            sessionIdSet: new Set(),
+            sessionPageIndex: new Map(),
+          };
+          sessionAccessGroups.set(scopeKey, group);
+        }
+        if (!group.sessionIdSet.has(scope.sessionId)) {
+          const index = group.sessionIds.length;
+          group.sessionIdSet.add(scope.sessionId);
+          group.sessionIds.push(scope.sessionId);
+          group.sessionPageIndex.set(
+            scope.sessionId,
+            Math.floor(index / MAX_SESSION_ACCESS_PAGE_SIZE)
+          );
+        }
+      }
     }
 
     let validatedSessionAccess: ValidatedSessionAccess | undefined;
     let sessionAccessCount = 0;
     const validatedSessionAccessBySessionId = new Map<string, ValidatedSessionAccess>();
 
-    for (
-      let chunkStart = 0;
-      chunkStart < preparedCalls.length;
-      chunkStart += MAX_CONCURRENT_CALL_VALIDATIONS
-    ) {
-      const chunk = preparedCalls.slice(chunkStart, chunkStart + MAX_CONCURRENT_CALL_VALIDATIONS);
-      const outcomes = await Promise.all(
-        chunk.map(async prepared => ({
-          call: prepared.call,
-          outcome: await evaluateCall(prepared),
-        }))
-      );
-
-      for (const { call, outcome } of outcomes) {
-        if (outcome.ok) {
-          if (outcome.sessionAccess) {
-            sessionAccessCount += 1;
-            validatedSessionAccess = {
-              kiloUserId: userId,
-              cloudAgentSessionId: outcome.sessionAccess.cloudAgentSessionId,
-              ...outcome.sessionAccess.access,
-            };
-            validatedSessionAccessBySessionId.set(
-              outcome.sessionAccess.cloudAgentSessionId,
-              validatedSessionAccess
-            );
-          }
-          continue;
+    const outcomes: Array<{ call: PreparedCall['call']; outcome: CallOutcome } | undefined> =
+      Array.from({ length: preparedCalls.length }, () => undefined);
+    let nextCallIndex = 0;
+    let stopLaunching = false;
+    const validateNextCalls = async (): Promise<void> => {
+      while (!stopLaunching) {
+        const index = nextCallIndex;
+        nextCallIndex += 1;
+        const prepared = preparedCalls[index];
+        if (prepared === undefined) return;
+        let outcome: CallOutcome;
+        try {
+          outcome = await evaluateCall(prepared);
+        } catch (error) {
+          outcome = { ok: false, failure: { kind: 'throw', error } };
         }
+        outcomes[index] = { call: prepared.call, outcome };
+        if (!outcome.ok) {
+          stopLaunching = true;
+          return;
+        }
+      }
+    };
+    const workerCount = Math.min(MAX_CONCURRENT_CALL_VALIDATIONS, preparedCalls.length);
+    await Promise.all(Array.from({ length: workerCount }, () => validateNextCalls()));
 
-        const failure = outcome.failure;
-        switch (failure.kind) {
-          case 'sessionAccess': {
-            if (hostedTenant !== undefined) {
-              const refused =
-                failure.error instanceof TRPCError && failure.error.code === 'FORBIDDEN';
-              logger
-                .withFields({
-                  event: refused
-                    ? 'cloud_agent_next_hosted_cli_send_refused'
-                    : 'cloud_agent_next_hosted_cli_send_failed',
-                  reason: refused ? 'session_access_denied' : 'session_access_unavailable',
-                })
-                .warn('Hosted CLI send was not admitted');
-            }
-            const response = projectSessionAccessHttpError(failure.error);
-            return buildTrpcErrorResponse(response.status, await response.text(), call.procedure);
-          }
-          case 'parentToken': {
-            const denied =
-              failure.error instanceof Error &&
-              failure.error.message.includes(CLOUD_AGENT_PARENT_AUTHORITY_DENIED);
-            return buildTrpcErrorResponse(
-              denied ? 403 : 503,
-              denied
-                ? 'Cloud Agent parent authorization unavailable'
-                : 'Cloud Agent parent authorization is temporarily unavailable',
-              call.procedure
-            );
-          }
-          case 'balance':
+    for (let index = 0; index < preparedCalls.length; index++) {
+      const entry = outcomes[index];
+      if (entry === undefined) break;
+      const { call, outcome } = entry;
+      if (outcome.ok) {
+        if (outcome.sessionAccess) {
+          sessionAccessCount += 1;
+          validatedSessionAccess = {
+            kiloUserId: userId,
+            cloudAgentSessionId: outcome.sessionAccess.cloudAgentSessionId,
+            ...outcome.sessionAccess.access,
+          };
+          validatedSessionAccessBySessionId.set(
+            outcome.sessionAccess.cloudAgentSessionId,
+            validatedSessionAccess
+          );
+        }
+        continue;
+      }
+
+      const failure = outcome.failure;
+      switch (failure.kind) {
+        case 'sessionAccess': {
+          if (hostedTenant !== undefined) {
+            const refused =
+              failure.error instanceof TRPCError && failure.error.code === 'FORBIDDEN';
             logger
-              .withFields({ status: failure.result.status, procedure: call.procedure })
-              .warn('Pre-flight balance validation failed');
-            return buildTrpcErrorResponse(
-              failure.result.status,
-              failure.result.message,
-              call.procedure
-            );
-          case 'throw':
-            throw failure.error;
+              .withFields({
+                event: refused
+                  ? 'cloud_agent_next_hosted_cli_send_refused'
+                  : 'cloud_agent_next_hosted_cli_send_failed',
+                reason: refused ? 'session_access_denied' : 'session_access_unavailable',
+              })
+              .warn('Hosted CLI send was not admitted');
+          }
+          const response = projectSessionAccessHttpError(failure.error);
+          return buildTrpcErrorResponse(response.status, await response.text(), call.procedure);
         }
+        case 'parentToken': {
+          const denied =
+            failure.error instanceof Error &&
+            failure.error.message.includes(CLOUD_AGENT_PARENT_AUTHORITY_DENIED);
+          return buildTrpcErrorResponse(
+            denied ? 403 : 503,
+            denied
+              ? 'Cloud Agent parent authorization unavailable'
+              : 'Cloud Agent parent authorization is temporarily unavailable',
+            call.procedure
+          );
+        }
+        case 'balance':
+          logger
+            .withFields({ status: failure.result.status, procedure: call.procedure })
+            .warn('Pre-flight balance validation failed');
+          return buildTrpcErrorResponse(
+            failure.result.status,
+            failure.result.message,
+            call.procedure
+          );
+        case 'throw':
+          throw failure.error;
       }
     }
 

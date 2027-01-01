@@ -1212,12 +1212,13 @@ describe('mergeProfileConfiguration', () => {
       expect(result.setupCommands).toEqual(['profile-setup-command']);
       expect(result.agents?.map(a => a.slug)).toEqual(['reviewer']);
 
-      // The default resolution reads each profile table exactly once: the
-      // session layer transaction holds the only collection reads.
+      // The single layer SELECT reads every child collection table once; the
+      // default-profile lookup adds one more read of the parent profile table.
       for (const name of profileCollectionTables) {
-        expect(`${name}: ${countTableReads(statements, name)}`).toBe(`${name}: 1`);
+        const expectedReads = name === 'agent_environment_profiles' ? 2 : 1;
+        expect(`${name}: ${countTableReads(statements, name)}`).toBe(`${name}: ${expectedReads}`);
       }
-      expect(statements.length).toBeGreaterThanOrEqual(profileCollectionTables.length);
+      expect(statements.length).toBeGreaterThanOrEqual(2);
     });
 
     test('an explicit profileId reads its collections once', async () => {
@@ -1234,9 +1235,13 @@ describe('mergeProfileConfiguration', () => {
 
       expect(result.skills?.map(s => s.name)).toEqual(['selected-skill']);
 
+      // The access check and the single layer SELECT each read the parent
+      // profile table; every child collection table is read once.
       for (const name of profileCollectionTables) {
-        expect(`${name}: ${countTableReads(statements, name)}`).toBe(`${name}: 1`);
+        const expectedReads = name === 'agent_environment_profiles' ? 2 : 1;
+        expect(`${name}: ${countTableReads(statements, name)}`).toBe(`${name}: ${expectedReads}`);
       }
+      expect(statements.length).toBeGreaterThanOrEqual(2);
     });
   });
 });

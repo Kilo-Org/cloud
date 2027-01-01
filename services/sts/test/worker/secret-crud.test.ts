@@ -4881,6 +4881,80 @@ describe('secret-crud serve flow', () => {
       `Bearer error="insufficient_user_authentication", error_description="approver passkey step-up required", acr_values="urn:kilocode:acr:aal2", max_age="600", resource_metadata="${config.issuer}/.well-known/oauth-protected-resource"`
     );
     expect(await staleResponse.json()).toEqual({ status: 'refused', reason: 'step_up_stale' });
+
+    // RFC 6750 §3/§3.1: an authenticated workload token with the wrong scope answers 403
+    // insufficient_scope naming the required scope, before any body read.
+    const wrongScopeWorkloadToken = await signToken(workloadSigner, {
+      iss: config.issuer,
+      aud: STS_SECRET_CRUD.audience,
+      sub: 'service:web',
+      client_id: 'web',
+      req: 'web',
+      scope: STS_SECRET_CRUD_APPROVE.scope,
+      env: config.environment,
+      iat: nowSeconds,
+      exp: nowSeconds + 120,
+      jti: 'http-workload-wrong-scope',
+    });
+    let wrongScopeReads = 0;
+    const wrongScopeWorkloadResponse = await handleSecretCrudRequest({
+      request: new Request(`${config.issuer}${STS_SECRET_CRUD_LIST_METADATA_PATH}`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          authorization: `Bearer ${wrongScopeWorkloadToken}`,
+          'x-uts-staff-authorization': `Bearer ${staffToken}`,
+        },
+        body: JSON.stringify({ environment: 'production' }),
+      }),
+      env: { ...env, UTS_FEED: feed },
+      config,
+      policies: policiesIndex,
+      loadTokenJwks: async () => [workloadJwk],
+      readBody: async () => {
+        wrongScopeReads += 1;
+        return { status: 'ok', text: '{}' };
+      },
+      waitUntil: () => undefined,
+    });
+    expect(wrongScopeWorkloadResponse.status).toBe(403);
+    expect(wrongScopeWorkloadResponse.headers.get('www-authenticate')).toBe(
+      `Bearer resource_metadata="${config.issuer}/.well-known/oauth-protected-resource", error="insufficient_scope", scope="sts:secret-crud"`
+    );
+    expect(wrongScopeWorkloadResponse.headers.get('cache-control')).toBe('no-store');
+    await expect(wrongScopeWorkloadResponse.json()).resolves.toEqual({
+      status: 'refused',
+      reason: 'scope_mismatch',
+    });
+    expect(wrongScopeReads).toBe(0);
+
+    // An authenticated staff token without the approve scope answers 403 insufficient_scope
+    // naming the route's required scope.
+    const wrongScopeStaffResponse = await handleSecretCrudRequest({
+      request: new Request(`${config.issuer}${STS_SECRET_CRUD_APPROVE_PATH}`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          authorization: `Bearer ${workloadToken}`,
+          'x-uts-staff-authorization': `Bearer ${staffToken}`,
+        },
+        body: staleBody,
+      }),
+      env: { ...env, UTS_FEED: feed },
+      config,
+      policies: policiesIndex,
+      loadTokenJwks: async () => [workloadJwk],
+      readBody: async () => ({ status: 'ok', text: staleBody }),
+      waitUntil: () => undefined,
+    });
+    expect(wrongScopeStaffResponse.status).toBe(403);
+    expect(wrongScopeStaffResponse.headers.get('www-authenticate')).toBe(
+      `Bearer resource_metadata="${config.issuer}/.well-known/oauth-protected-resource", error="insufficient_scope", scope="sts:secret-crud.approve"`
+    );
+    await expect(wrongScopeStaffResponse.json()).resolves.toEqual({
+      status: 'refused',
+      reason: 'scope_mismatch',
+    });
   });
 
   it('crud client cache validates full manager config and signer context', async () => {
@@ -4930,6 +5004,7 @@ describe('secret-crud serve flow', () => {
     }));
     vi.doMock('../../src/secret-crud/serve', () => ({
       secretCrudAttemptedAction: () => 'list_metadata',
+      secretCrudRequiredScope: () => STS_SECRET_CRUD.scope,
       secretCrudTargetEnvironment: () => 'production',
       serveSecretCrud: async () => ({ status: 'ok' }),
     }));

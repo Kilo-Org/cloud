@@ -44,6 +44,42 @@ export function rejectSandboxWrapperUpgrade(): Response {
 
 export type SandboxLaunch = NonNullable<ReturnType<typeof verifySandboxLaunchCredential>>;
 
+export type SandboxLaunchVerification =
+  | { ok: true; launch: SandboxLaunch }
+  | {
+      ok: false;
+      reason: 'invalid_bearer' | 'secret_unavailable' | 'invalid_credential';
+    };
+
+/**
+ * Verifies the signed launch credential carried by an Authorization header for
+ * one sandbox, reading NEXTAUTH_SECRET only after the bearer token parses, and
+ * reports secret-read failures under the route's own scope.
+ */
+export async function verifySandboxLaunchAuthorization(
+  authorization: string | null,
+  env: CloudAgentNextSecretsEnv,
+  sandboxId: string,
+  scope: SandboxControlSecretReadScope,
+  ctx?: SecretsExecutionContext
+): Promise<SandboxLaunchVerification> {
+  const token = parseSandboxLaunchBearer(authorization);
+  if (token === null) return { ok: false, reason: 'invalid_bearer' };
+  let secret: string;
+  try {
+    secret = await readCloudAgentNextSecret(env, 'NEXTAUTH_SECRET', ctx);
+  } catch (error) {
+    reportSandboxControlSecretReadFailure(scope, error);
+    return { ok: false, reason: 'secret_unavailable' };
+  }
+  if (!secret) return { ok: false, reason: 'secret_unavailable' };
+  const launch = verifySandboxLaunchCredential(token, secret);
+  if (launch === null || launch.sandboxId !== sandboxId) {
+    return { ok: false, reason: 'invalid_credential' };
+  }
+  return { ok: true, launch };
+}
+
 export type WrapperLaunchVerdict =
   | { ok: true; launch: SandboxLaunch }
   | { ok: false; refusal: Response | 'rejected' };
@@ -65,24 +101,22 @@ export async function verifyWrapperLaunch(
   if (!isSandboxControlId(sandboxId)) {
     return { ok: false, refusal: new Response('Invalid sandboxId', { status: 400 }) };
   }
-  const token = parseSandboxLaunchBearer(request.headers.get('Authorization'));
-  if (token === null) {
+  const verification = await verifySandboxLaunchAuthorization(
+    request.headers.get('Authorization'),
+    env,
+    sandboxId,
+    'wrapper_launch',
+    ctx
+  );
+  if (verification.ok) return { ok: true, launch: verification.launch };
+  if (verification.reason === 'invalid_bearer') {
     const refusal = new Response('Invalid or missing Authorization header', { status: 401 });
     return { ok: false, refusal };
   }
-  let secret: string;
-  try {
-    secret = await readCloudAgentNextSecret(env, 'NEXTAUTH_SECRET', ctx);
-  } catch (error) {
-    reportSandboxControlSecretReadFailure('wrapper_launch', error);
+  if (verification.reason === 'secret_unavailable') {
     return { ok: false, refusal: new Response('Authentication unavailable', { status: 503 }) };
   }
-  if (!secret) {
-    return { ok: false, refusal: new Response('Authentication unavailable', { status: 503 }) };
-  }
-  const launch = verifySandboxLaunchCredential(token, secret);
-  if (launch === null || launch.sandboxId !== sandboxId) return { ok: false, refusal: 'rejected' };
-  return { ok: true, launch };
+  return { ok: false, refusal: 'rejected' };
 }
 
 export async function admitSandboxWrapperUpgrade(

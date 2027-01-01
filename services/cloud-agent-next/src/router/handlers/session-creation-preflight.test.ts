@@ -233,6 +233,23 @@ describe('session creation preflight', () => {
     expect(assertOrganizationAutomationAdmittedMock).not.toHaveBeenCalled();
   });
 
+  it('reuses a matching verified organization id and still checks a mismatched one', async () => {
+    const creation = request({
+      options: { kilocodeOrganizationId: 'org-1', createdOnPlatform: 'cloud-agent-web' },
+    });
+
+    await preflightSessionCreation(creation, context, 'continueHostedWorkspace', undefined, {
+      verifiedOrganizationId: 'ORG-1',
+    });
+    expect(assertOrganizationMembershipMock).not.toHaveBeenCalled();
+
+    await preflightSessionCreation(creation, context, 'continueHostedWorkspace', undefined, {
+      verifiedOrganizationId: 'org-2',
+    });
+    expect(assertOrganizationMembershipMock).toHaveBeenCalledTimes(1);
+    expect(assertOrganizationMembershipMock).toHaveBeenCalledWith(db, context.userId, 'org-1');
+  });
+
   it('stops an automation create before registration when the organization is access-blocked', async () => {
     const creation = request({ options: { kilocodeOrganizationId: 'org-1' } });
     assertOrganizationAutomationAdmittedMock.mockRejectedValueOnce(

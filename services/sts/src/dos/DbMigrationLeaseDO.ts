@@ -54,6 +54,7 @@ import { InfisicalClient } from '../infisical/client';
 import { MintingSecretCache } from '../infisical/minting-secret-cache';
 import { signManagerAssertion } from '../infisical/sign-manager-assertion';
 import { policyIndex } from '../policy';
+import { runWithRpcTraceContext, type RpcTraceContext } from '../trace';
 import { mintPolicyIdentityDigest, type PolicyIndex } from '../policy/load';
 import {
   DbMigrationLeaseGrantSchema,
@@ -141,7 +142,10 @@ function listStillAdmits(current: readonly string[], issued: readonly string[]):
  * identity lacked, dropping `legacySubject`, or rebinding a scalar (repository, its ids,
  * environment, the repo-context caller, whose subject forms are disjoint, or `directWorkflow`,
  * which admits tokens without `job_workflow_ref` but refuses reusable-workflow callers, so adding
- * or removing it admits incomparable callers) no longer does.
+ * or removing it admits incomparable callers) no longer does. For `github-oidc`,
+ * `requireRefProtected` and `runnerEnvironments` are excluded from the comparison, so adding,
+ * removing, or changing either leaves an active lease alone on alarm, matching
+ * `policyIdentityDigest` in `services/sts/src/policy/load.ts`.
  */
 function currentIdentityAdmitsIssued(admitted: PolicyIdentity, issued: PolicyIdentity): boolean {
   switch (issued.kind) {
@@ -375,7 +379,8 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
    */
   async issue(
     raw: DbMigrationLeaseIssueRequest,
-    capability?: string
+    capability?: string,
+    traceContext?: RpcTraceContext
   ): Promise<DbMigrationLeaseIssueResult> {
     if (
       await doCapabilityRefused(
@@ -388,6 +393,10 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
     ) {
       return UNAVAILABLE;
     }
+    return await runWithRpcTraceContext(traceContext, () => this.#issue(raw));
+  }
+
+  async #issue(raw: DbMigrationLeaseIssueRequest): Promise<DbMigrationLeaseIssueResult> {
     const input = DbMigrationLeaseIssueRequestSchema.parse(raw);
     if (input.environment !== this.#config.environment) return UNAVAILABLE;
 
@@ -492,7 +501,8 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
    */
   async revoke(
     raw: DbMigrationLeaseRevokeRequest,
-    capability?: string
+    capability?: string,
+    traceContext?: RpcTraceContext
   ): Promise<DbMigrationLeaseRevokeOutcome> {
     if (
       await doCapabilityRefused(
@@ -505,6 +515,10 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
     ) {
       return UNAVAILABLE;
     }
+    return await runWithRpcTraceContext(traceContext, () => this.#revoke(raw));
+  }
+
+  async #revoke(raw: DbMigrationLeaseRevokeRequest): Promise<DbMigrationLeaseRevokeOutcome> {
     const input = DbMigrationLeaseRevokeRequestSchema.parse(raw);
     if (input.environment !== this.#config.environment) return UNAVAILABLE;
 

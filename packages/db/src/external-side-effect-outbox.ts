@@ -79,6 +79,16 @@ export const EXTERNAL_SIDE_EFFECT_OUTBOX_PENDING_RETENTION_DAYS = 30;
 /** Maximum rows deleted per retention branch in one maintenance pass. */
 export const EXTERNAL_SIDE_EFFECT_OUTBOX_PURGE_LIMIT = DEFAULT_OUTBOX_PURGE_LIMIT;
 
+/**
+ * Persisted `last_error` markers for erasure outbox rows whose persisted payload
+ * cannot be drained. Shared by retention purge SQL, failed-row re-arm guards,
+ * and web drainers so malformed rows are handled consistently.
+ */
+export const BOT_IDENTITY_PURGE_MALFORMED_ERROR = 'bot_identity_purge_malformed';
+export const WEBHOOK_TRIGGER_ERASURE_MALFORMED_ERROR = 'webhook_trigger_erasure_malformed';
+export const KFACTORY_ORGANIZATION_ERASURE_MALFORMED_ERROR =
+  'kfactory_organization_erasure_malformed';
+
 // ----- connection types ------------------------------------------------------
 
 export type SideEffectOutboxTransaction = PgTransaction<
@@ -120,10 +130,10 @@ export async function enqueueInviteEmail(
 
 /**
  * Claims due `pending` rows in a bounded batch: transitions them to `sending`
- * with `claimed_at`, ordered oldest-first, `FOR UPDATE SKIP LOCKED` so
- * concurrent drainers never double-claim. A row is due when
- * `next_attempt_at` is null or in the past. The claim is fenced on the linked
- * invitation still being valid (`accepted_at IS NULL AND expires_at > now()`),
+ * with `claimed_at`, ordered by coalesced due time then oldest-first,
+ * `FOR UPDATE SKIP LOCKED` so concurrent drainers never double-claim. A row is
+ * due when `next_attempt_at` is null or in the past. The claim is fenced on
+ * the linked invitation still being valid (`accepted_at IS NULL AND expires_at > now()`),
  * so an invitee who accepts before the next pass, or whose invite expires in
  * retry backoff, is never emailed.
  */
@@ -142,7 +152,7 @@ export async function claimDueInviteEmails(
       FROM ${external_side_effect_outbox}
       WHERE ${external_side_effect_outbox.status} = 'pending'
         AND ${external_side_effect_outbox.operation} = 'send_org_invite_email'
-        AND (${external_side_effect_outbox.next_attempt_at} IS NULL OR ${external_side_effect_outbox.next_attempt_at} <= now())
+        AND coalesce(${external_side_effect_outbox.next_attempt_at}, '-infinity'::timestamptz) <= now()
         AND ${exists(
           database
             .select({ one: sql`1` })
@@ -155,7 +165,7 @@ export async function claimDueInviteEmails(
               )
             )
         )}
-      ORDER BY ${external_side_effect_outbox.created_at} ASC, ${external_side_effect_outbox.id} ASC
+      ORDER BY coalesce(${external_side_effect_outbox.next_attempt_at}, '-infinity'::timestamptz) ASC, ${external_side_effect_outbox.created_at} ASC, ${external_side_effect_outbox.id} ASC
       LIMIT ${limit}
       FOR UPDATE SKIP LOCKED
     )`)
@@ -562,15 +572,15 @@ export async function purgeExpiredExternalSideEffectOutbox(
             )
             OR (
               ${external_side_effect_outbox.operation} = 'purge_bot_identity_links'
-              AND ${external_side_effect_outbox.last_error} = 'bot_identity_purge_malformed'
+              AND ${external_side_effect_outbox.last_error} = ${sql.raw(`'${BOT_IDENTITY_PURGE_MALFORMED_ERROR}'`)}
             )
             OR (
               ${external_side_effect_outbox.operation} = 'purge_webhook_triggers'
-              AND ${external_side_effect_outbox.last_error} = 'webhook_trigger_erasure_malformed'
+              AND ${external_side_effect_outbox.last_error} = ${sql.raw(`'${WEBHOOK_TRIGGER_ERASURE_MALFORMED_ERROR}'`)}
             )
             OR (
               ${external_side_effect_outbox.operation} = 'purge_kfactory_organization'
-              AND ${external_side_effect_outbox.last_error} = 'kfactory_organization_erasure_malformed'
+              AND ${external_side_effect_outbox.last_error} = ${sql.raw(`'${KFACTORY_ORGANIZATION_ERASURE_MALFORMED_ERROR}'`)}
             )
           )
         ORDER BY ${external_side_effect_outbox.created_at} ASC, ${external_side_effect_outbox.id} ASC
@@ -628,7 +638,7 @@ async function claimDueErasureRows(
       WHERE ${external_side_effect_outbox.status} = 'pending'
         AND ${external_side_effect_outbox.operation} = ${operation}
         AND coalesce(${external_side_effect_outbox.next_attempt_at}, '-infinity'::timestamptz) <= now()
-      ORDER BY ${external_side_effect_outbox.created_at} ASC, ${external_side_effect_outbox.id} ASC
+      ORDER BY coalesce(${external_side_effect_outbox.next_attempt_at}, '-infinity'::timestamptz) ASC, ${external_side_effect_outbox.created_at} ASC, ${external_side_effect_outbox.id} ASC
       LIMIT ${limit}
       FOR UPDATE SKIP LOCKED
     )`)
@@ -781,7 +791,7 @@ export async function rearmFailedBotIdentityLinkPurges(
   return rearmFailedErasureRows(
     database,
     BOT_IDENTITY_PURGE_OPERATION,
-    'bot_identity_purge_malformed'
+    BOT_IDENTITY_PURGE_MALFORMED_ERROR
   );
 }
 
@@ -1003,7 +1013,7 @@ export async function rearmFailedWebhookTriggerErasures(
   return rearmFailedErasureRows(
     database,
     WEBHOOK_TRIGGER_ERASURE_OPERATION,
-    'webhook_trigger_erasure_malformed'
+    WEBHOOK_TRIGGER_ERASURE_MALFORMED_ERROR
   );
 }
 
@@ -1094,6 +1104,6 @@ export async function rearmFailedKFactoryOrganizationErasures(
   return rearmFailedErasureRows(
     database,
     KFACTORY_ORGANIZATION_ERASURE_OPERATION,
-    'kfactory_organization_erasure_malformed'
+    KFACTORY_ORGANIZATION_ERASURE_MALFORMED_ERROR
   );
 }

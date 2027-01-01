@@ -6,6 +6,7 @@
  * entity-upserted message events are slimmed before persist.
  */
 
+import { jsonStringUtf8ByteLength, utf8ByteLengthExceeds } from '@kilocode/app-shared/cloud-agent';
 import {
   kilo2ConversationEventSchema,
   kilo2ConversationMessageSchema,
@@ -24,38 +25,42 @@ import { projectSafeAssistantError } from './assistant-failure.js';
  */
 export const MAX_INGEST_EVENT_BYTES = 1 * 1024 * 1024;
 
-function utf8ByteLength(value: string): number {
-  let bytes = 0;
-  for (let index = 0; index < value.length; index++) {
-    const code = value.charCodeAt(index);
-    if (code < 0x80) bytes += 1;
-    else if (code < 0x800) bytes += 2;
-    else if (
-      code >= 0xd800 &&
-      code <= 0xdbff &&
-      index + 1 < value.length &&
-      (value.charCodeAt(index + 1) & 0xfc00) === 0xdc00
-    ) {
-      bytes += 4;
-      index++;
-    } else bytes += 3;
+/**
+ * Additional serialized UTF-8 bytes contributed by appending `delta` to
+ * `previous` inside a JSON string. A surrogate pair split across the boundary
+ * joins into one 4-byte character instead of two escaped code units.
+ */
+export function jsonStringAppendByteLength(previous: string, delta: string): number {
+  if (delta.length === 0) return 0;
+  let bytes = jsonStringUtf8ByteLength(delta) - 2;
+  if (previous.length > 0) {
+    const high = previous.charCodeAt(previous.length - 1);
+    const low = delta.charCodeAt(0);
+    if (high >= 0xd800 && high <= 0xdbff && low >= 0xdc00 && low <= 0xdfff) bytes -= 8;
   }
   return bytes;
 }
 
-/** Whether a serialized or serializable ingest value fits in the persisted byte cap. */
-export function isWithinIngestEventLimit(value: unknown): boolean {
+function serializedIngestExceedsLimit(value: unknown): boolean {
   let serialized: string | undefined;
   if (typeof value === 'string') serialized = value;
   else {
     try {
       serialized = JSON.stringify(value);
     } catch {
-      return false;
+      return true;
     }
   }
-  if (serialized === undefined) return true;
-  return utf8ByteLength(serialized) <= MAX_INGEST_EVENT_BYTES;
+  if (serialized === undefined) return false;
+  // Every UTF-16 code unit encodes to at least one UTF-8 byte, so a string longer
+  // than the byte cap is over the limit without scanning it.
+  if (serialized.length > MAX_INGEST_EVENT_BYTES) return true;
+  return utf8ByteLengthExceeds(serialized, MAX_INGEST_EVENT_BYTES);
+}
+
+/** Whether a serialized or serializable ingest value fits in the persisted byte cap. */
+export function isWithinIngestEventLimit(value: unknown): boolean {
+  return !serializedIngestExceedsLimit(value);
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -241,7 +246,8 @@ export function boundIngestEvent(
     const normalized = normalizedConversationEvent(projected);
     return normalized !== null && withinIngestEventLimit(normalized) ? normalized : null;
   }
-  if (withinIngestEventLimit(projected)) return projected;
+  const projectionChanged = projected.properties !== event.properties;
+  if (projectionChanged && withinIngestEventLimit(projected)) return projected;
   const slimmed = slimPersistedKilocodeEvent({
     type: projected.type,
     event: projected.type,
@@ -250,6 +256,7 @@ export function boundIngestEvent(
   if (!isRecord(slimmed)) return null;
   const slimmedProperties = slimmed.properties;
   if (!isRecord(slimmedProperties)) return null;
+  if (slimmedProperties === projected.properties) return null;
   const bounded = withIngestProperties(projected, slimmedProperties);
   return withinIngestEventLimit(bounded) ? bounded : null;
 }

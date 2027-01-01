@@ -7,11 +7,20 @@ import type * as AwsResolverModule from '../byoc/aws-credential-resolver.js';
 import type { WorkspaceSpecRecord } from '../control-plane/sandbox/workspace-spec.js';
 import type { Env } from '../types.js';
 import { ByocAwsProviderError } from '../byoc/aws-errors.js';
+import {
+  assertContainerAccountAvailable,
+  createAccountAdmissionContext,
+} from '../container-account-admission.js';
+import {
+  ContainerAccountBlockedError,
+  ContainerCapacityUnavailableError,
+} from '../container-concurrency.js';
 import { fetchAwsByocConnection } from '../byoc/aws-credential-resolver.js';
 import { logger } from '../logger.js';
 import {
   admitWorkspaceCompute,
   assertWorkspaceEntitled,
+  clearBillingPolicyCache,
   entitledProviders,
   resolvePlacement,
 } from './admission.js';
@@ -49,7 +58,8 @@ function workspace(providerBinding: unknown): WorkspaceSpecRecord {
 }
 
 beforeEach(() => {
-  vi.mocked(findKiloUserPepper).mockResolvedValue({ pepper: null, blocked: false });
+  clearBillingPolicyCache();
+  vi.mocked(findKiloUserPepper).mockReset().mockResolvedValue({ pepper: null, blocked: false });
   vi.mocked(fetchAwsByocConnection).mockReset();
   vi.mocked(hasEffectiveOrganizationAccess).mockReset().mockResolvedValue(true);
 });
@@ -471,6 +481,113 @@ describe('the default provider of a new create', () => {
       code: 'unsupported_size',
     });
   });
+
+  function meterEnv(getBillingPolicy: ReturnType<typeof vi.fn>, managedIds = ''): Env {
+    return {
+      ...env,
+      SANDBOX_V1_MANAGED_COMPUTE_IDS: managedIds,
+      CONTAINER_USAGE_METER: { getBillingPolicy },
+    } as unknown as Env;
+  }
+
+  it.each([
+    {
+      label: 'default',
+      requested: {},
+      allocation: 'cloudflare-containers-standard-3',
+      service: 'cloud-agent-next-sandbox-containers-standard3',
+    },
+    {
+      label: 'small',
+      requested: { size: 'small' as const },
+      allocation: 'cloudflare-containers-standard-3',
+      service: 'cloud-agent-next-sandbox-containers-standard3',
+    },
+    {
+      label: 'large',
+      requested: { size: 'large' as const },
+      allocation: 'cloudflare-containers-standard-4',
+      service: 'cloud-agent-next-sandbox-containers-standard4',
+    },
+  ])(
+    'evaluates managed entitlement once for the selected $label allocation',
+    async ({ label, requested, allocation, service }) => {
+      const getBillingPolicy = vi.fn().mockResolvedValue({ policy: 'charged', admitted: true });
+      const owner = { userId: `user-default-meter-${label}`, orgId: null };
+      vi.mocked(fetchAwsByocConnection).mockRejectedValueOnce(
+        new ByocAwsProviderError('byoc_aws_not_ready', { retryable: true })
+      );
+
+      await expect(
+        resolvePlacement(meterEnv(getBillingPolicy), owner, requested)
+      ).resolves.toMatchObject({ provider: 'kilo-managed', allocation });
+      expect(getBillingPolicy).toHaveBeenCalledOnce();
+      expect(getBillingPolicy).toHaveBeenCalledWith({
+        service,
+        subject: { type: 'user', id: owner.userId },
+      });
+    }
+  );
+
+  it('bypasses the meter for an allowlisted default managed placement', async () => {
+    const getBillingPolicy = vi.fn();
+    const owner = { userId: 'user-default-allowlisted', orgId: null };
+    vi.mocked(fetchAwsByocConnection).mockRejectedValueOnce(
+      new ByocAwsProviderError('byoc_aws_not_ready', { retryable: true })
+    );
+
+    await expect(
+      resolvePlacement(meterEnv(getBillingPolicy, '*'), owner, { size: 'large' })
+    ).resolves.toMatchObject({
+      provider: 'kilo-managed',
+      allocation: 'cloudflare-containers-standard-4',
+    });
+    expect(getBillingPolicy).not.toHaveBeenCalled();
+  });
+
+  it('fails closed for a denied default managed policy', async () => {
+    const getBillingPolicy = vi.fn().mockResolvedValue({ policy: 'shadow', admitted: false });
+    const owner = { userId: 'user-default-denied', orgId: null };
+    vi.mocked(fetchAwsByocConnection).mockRejectedValueOnce(
+      new ByocAwsProviderError('byoc_aws_not_ready')
+    );
+
+    await expect(
+      resolvePlacement(meterEnv(getBillingPolicy), owner, { size: 'large' })
+    ).rejects.toMatchObject({ status: 403, code: 'byoc_or_paid_compute_required' });
+    expect(getBillingPolicy).toHaveBeenCalledOnce();
+  });
+
+  it('answers a retryable meter failure for a default managed placement', async () => {
+    const getBillingPolicy = vi.fn().mockRejectedValue(new Error('meter unavailable'));
+    const owner = { userId: 'user-default-meter-down', orgId: null };
+    vi.mocked(fetchAwsByocConnection).mockRejectedValueOnce(
+      new ByocAwsProviderError('byoc_aws_not_ready', { retryable: true })
+    );
+
+    await expect(resolvePlacement(meterEnv(getBillingPolicy), owner, {})).rejects.toMatchObject({
+      status: 503,
+      code: 'billing_policy_unavailable',
+      options: { retryable: true },
+    });
+  });
+
+  it('keeps a single fresh meter check for an explicit managed provider', async () => {
+    const getBillingPolicy = vi.fn().mockResolvedValue({ policy: 'charged', admitted: true });
+    const owner = { userId: 'user-explicit-managed', orgId: null };
+
+    await expect(
+      resolvePlacement(meterEnv(getBillingPolicy), owner, {
+        provider: 'kilo-managed',
+        size: 'large',
+      })
+    ).resolves.toMatchObject({
+      provider: 'kilo-managed',
+      allocation: 'cloudflare-containers-standard-4',
+    });
+    expect(getBillingPolicy).toHaveBeenCalledOnce();
+    expect(fetchAwsByocConnection).not.toHaveBeenCalled();
+  });
 });
 
 describe('entitled providers for the options catalog', () => {
@@ -687,6 +804,133 @@ describe('BYOC entitlement lookup diagnostics', () => {
     }
   });
 
+  it('shares one fresh account read for an exact personal actor and payer', async () => {
+    const read = vi.fn(async () => ({ blocked: false }));
+    const context = createAccountAdmissionContext(env, read);
+    const getBillingPolicy = vi.fn().mockResolvedValue({ policy: 'charged', admitted: true });
+    const billing = {
+      subject: { type: 'user' as const, id: 'user-shared' },
+      actor: { type: 'user' as const, id: 'user-shared' },
+    };
+    const [, admission] = await Promise.all([
+      assertContainerAccountAvailable(env, billing, {
+        accountAdmission: context,
+        coveredPersonalUserId: 'user-shared',
+      }),
+      admitWorkspaceCompute({
+        env: { ...env, CONTAINER_USAGE_METER: { getBillingPolicy } } as unknown as Env,
+        owner: { userId: 'user-shared', orgId: null },
+        providerBinding: { kind: 'cloudflare-containers' },
+        allocation: 'cloudflare-containers-standard-3',
+        accountAdmission: context,
+      }),
+    ]);
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(admission).toMatchObject({ ok: true });
+  });
+
+  it('keeps missing-user denial and concurrency-disabled behavior with a shared context', async () => {
+    const read = vi.fn(async () => undefined);
+    const context = createAccountAdmissionContext(env, read);
+    const billing = {
+      subject: { type: 'user' as const, id: 'user-missing' },
+      actor: { type: 'user' as const, id: 'user-missing' },
+    };
+    await expect(
+      admitWorkspaceCompute({
+        env,
+        owner: { userId: 'user-missing', orgId: null },
+        providerBinding: { kind: 'cloudflare-containers' },
+        allocation: 'cloudflare-containers-standard-3',
+        accountAdmission: context,
+      })
+    ).resolves.toEqual({ ok: false, reason: 'account_blocked' });
+    await expect(
+      assertContainerAccountAvailable(env, billing, {
+        accountAdmission: context,
+        coveredPersonalUserId: 'user-missing',
+      })
+    ).resolves.toBeUndefined();
+    expect(read).toHaveBeenCalledTimes(1);
+
+    const disabledRead = vi.fn();
+    const disabled = createAccountAdmissionContext(env, disabledRead);
+    await expect(
+      assertContainerAccountAvailable(
+        {
+          ...env,
+          CLOUD_AGENT_CONTAINER_CONCURRENCY_DISABLED: 'true',
+        } as unknown as Env,
+        billing,
+        { accountAdmission: disabled, coveredPersonalUserId: 'user-missing' }
+      )
+    ).resolves.toBeUndefined();
+    expect(disabledRead).not.toHaveBeenCalled();
+  });
+
+  it('shares one fresh account read for an org-billed launch along the covered owner', async () => {
+    const read = vi.fn(async () => ({ blocked: false }));
+    const context = createAccountAdmissionContext(env, read);
+    const billing = {
+      subject: { type: 'org' as const, id: 'org-shared' },
+      actor: { type: 'user' as const, id: 'user-shared' },
+    };
+    await expect(
+      assertContainerAccountAvailable(env, billing, {
+        accountAdmission: context,
+        coveredPersonalUserId: 'user-shared',
+      })
+    ).resolves.toBeUndefined();
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(read).toHaveBeenCalledWith('postgres://unused', 'user-shared');
+  });
+
+  it('falls back to the full check when a distinct user identity is not covered', async () => {
+    const read = vi.fn(async () => ({ blocked: false }));
+    const context = createAccountAdmissionContext(env, read);
+    const billing = {
+      subject: { type: 'user' as const, id: 'user-payer' },
+      actor: { type: 'user' as const, id: 'user-shared' },
+    };
+    await expect(
+      assertContainerAccountAvailable(env, billing, {
+        accountAdmission: context,
+        coveredPersonalUserId: 'user-shared',
+      })
+    ).rejects.toBeInstanceOf(ContainerCapacityUnavailableError);
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it('keeps shared-read blocks and failure state observable for org-billed launches', async () => {
+    const blockedContext = createAccountAdmissionContext(env, async () => ({ blocked: true }));
+    await expect(
+      assertContainerAccountAvailable(
+        env,
+        {
+          subject: { type: 'org', id: 'org-shared' },
+          actor: { type: 'user', id: 'user-shared' },
+        },
+        { accountAdmission: blockedContext, coveredPersonalUserId: 'user-shared' }
+      )
+    ).rejects.toBeInstanceOf(ContainerAccountBlockedError);
+    expect(blockedContext.peek?.('user-shared')).toEqual({ exists: true, blocked: true });
+
+    const failingContext = createAccountAdmissionContext(env, async () => {
+      throw new Error('account lookup failed');
+    });
+    await expect(
+      assertContainerAccountAvailable(
+        env,
+        {
+          subject: { type: 'org', id: 'org-shared' },
+          actor: { type: 'user', id: 'user-shared' },
+        },
+        { accountAdmission: failingContext, coveredPersonalUserId: 'user-shared' }
+      )
+    ).rejects.toBeInstanceOf(ContainerCapacityUnavailableError);
+    expect(failingContext.failed?.('user-shared')).toBe(true);
+  });
+
   it('does not log an absent BYOC connection as a lookup failure', async () => {
     const principal = { userId: 'user-byoc-diag-missing', orgId: null };
     vi.mocked(fetchAwsByocConnection).mockRejectedValueOnce(
@@ -702,5 +946,220 @@ describe('BYOC entitlement lookup diagnostics', () => {
     } finally {
       withFields.mockRestore();
     }
+  });
+});
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+async function flushMicrotasks(): Promise<void> {
+  await Promise.resolve();
+  await Promise.resolve();
+}
+
+describe('live identity admission concurrency', () => {
+  const binding = { kind: 'cloudflare-containers' as const };
+  const recordedAdmission = {
+    admitted: true as const,
+    policy: 'charged' as const,
+    billingGeneration: 'gen-1',
+  };
+  const healthyAccount = { pepper: null, blocked: false };
+
+  function orgAdmission(userId: string, orgId: string | null = 'org-concurrent') {
+    return admitWorkspaceCompute({
+      env,
+      owner: { userId, orgId },
+      providerBinding: binding,
+      allocation: 'cloudflare-containers-standard-3',
+      recordedAdmission,
+    });
+  }
+
+  it('starts the account and membership reads without awaiting either first', async () => {
+    const account = deferred<typeof healthyAccount>();
+    const membership = deferred<boolean>();
+    vi.mocked(findKiloUserPepper).mockReturnValueOnce(account.promise);
+    vi.mocked(hasEffectiveOrganizationAccess).mockReturnValueOnce(membership.promise);
+
+    const pending = orgAdmission('user-overlap');
+
+    expect(findKiloUserPepper).toHaveBeenCalledOnce();
+    expect(hasEffectiveOrganizationAccess).toHaveBeenCalledOnce();
+    await flushMicrotasks();
+
+    expect(findKiloUserPepper).toHaveBeenCalledOnce();
+    expect(hasEffectiveOrganizationAccess).toHaveBeenCalledOnce();
+
+    account.resolve(healthyAccount);
+    membership.resolve(true);
+    await expect(pending).resolves.toEqual({ ok: true });
+    expect(findKiloUserPepper).toHaveBeenCalledOnce();
+    expect(hasEffectiveOrganizationAccess).toHaveBeenCalledOnce();
+  });
+
+  it('resolves when membership finishes before the account read', async () => {
+    const account = deferred<typeof healthyAccount>();
+    const membership = deferred<boolean>();
+    vi.mocked(findKiloUserPepper).mockReturnValueOnce(account.promise);
+    vi.mocked(hasEffectiveOrganizationAccess).mockReturnValueOnce(membership.promise);
+
+    const pending = orgAdmission('user-membership-first');
+    membership.resolve(true);
+    await flushMicrotasks();
+
+    account.resolve(healthyAccount);
+    await expect(pending).resolves.toEqual({ ok: true });
+    expect(findKiloUserPepper).toHaveBeenCalledOnce();
+    expect(hasEffectiveOrganizationAccess).toHaveBeenCalledOnce();
+  });
+
+  it('resolves when the account read finishes before membership', async () => {
+    const account = deferred<typeof healthyAccount>();
+    const membership = deferred<boolean>();
+    vi.mocked(findKiloUserPepper).mockReturnValueOnce(account.promise);
+    vi.mocked(hasEffectiveOrganizationAccess).mockReturnValueOnce(membership.promise);
+
+    const pending = orgAdmission('user-account-first');
+    account.resolve(healthyAccount);
+    await flushMicrotasks();
+
+    membership.resolve(true);
+    await expect(pending).resolves.toEqual({ ok: true });
+    expect(findKiloUserPepper).toHaveBeenCalledOnce();
+    expect(hasEffectiveOrganizationAccess).toHaveBeenCalledOnce();
+  });
+
+  it('keeps a blocked account refusal ahead of a revoked membership', async () => {
+    const account = deferred<typeof healthyAccount>();
+    const membership = deferred<boolean>();
+    vi.mocked(findKiloUserPepper).mockReturnValueOnce(account.promise);
+    vi.mocked(hasEffectiveOrganizationAccess).mockReturnValueOnce(membership.promise);
+
+    const pending = orgAdmission('user-precedence-blocked');
+    membership.resolve(false);
+    await flushMicrotasks();
+    account.resolve({ pepper: null, blocked: true });
+
+    await expect(pending).resolves.toEqual({
+      ok: false,
+      reason: 'account_blocked',
+    });
+    expect(hasEffectiveOrganizationAccess).toHaveBeenCalledOnce();
+  });
+
+  it('keeps an account lookup failure ahead of a membership lookup failure', async () => {
+    const account = deferred<typeof healthyAccount>();
+    const membership = deferred<boolean>();
+    vi.mocked(findKiloUserPepper).mockReturnValueOnce(account.promise);
+    vi.mocked(hasEffectiveOrganizationAccess).mockReturnValueOnce(membership.promise);
+
+    const pending = orgAdmission('user-precedence-failure');
+    membership.reject(new Error('membership unavailable'));
+    await flushMicrotasks();
+    account.reject(new Error('account unavailable'));
+
+    await expect(pending).resolves.toEqual({
+      ok: false,
+      reason: 'account_check_unavailable',
+      retryable: true,
+    });
+    expect(hasEffectiveOrganizationAccess).toHaveBeenCalledOnce();
+  });
+
+  it('returns an account refusal promptly while membership is still pending', async () => {
+    const account = deferred<typeof healthyAccount>();
+    const membership = deferred<boolean>();
+    vi.mocked(findKiloUserPepper).mockReturnValueOnce(account.promise);
+    vi.mocked(hasEffectiveOrganizationAccess).mockReturnValueOnce(membership.promise);
+
+    const pending = orgAdmission('user-prompt-refusal');
+    account.resolve({ pepper: null, blocked: true });
+    await expect(pending).resolves.toEqual({
+      ok: false,
+      reason: 'account_blocked',
+    });
+
+    membership.reject(new Error('late membership failure'));
+    await flushMicrotasks();
+  });
+
+  it('handles a synchronous membership setup failure as retryable', async () => {
+    vi.mocked(hasEffectiveOrganizationAccess).mockImplementationOnce(() => {
+      throw new Error('synchronous membership setup failure');
+    });
+
+    await expect(orgAdmission('user-sync-membership')).resolves.toEqual({
+      ok: false,
+      reason: 'organization_membership_unavailable',
+      retryable: true,
+    });
+    expect(findKiloUserPepper).toHaveBeenCalledOnce();
+    expect(hasEffectiveOrganizationAccess).toHaveBeenCalledOnce();
+  });
+
+  it('keeps account refusal ahead of a synchronous membership setup failure', async () => {
+    vi.mocked(findKiloUserPepper).mockResolvedValueOnce({ pepper: null, blocked: true });
+    vi.mocked(hasEffectiveOrganizationAccess).mockImplementationOnce(() => {
+      throw new Error('synchronous membership setup failure');
+    });
+
+    await expect(orgAdmission('user-sync-account-precedence')).resolves.toEqual({
+      ok: false,
+      reason: 'account_blocked',
+    });
+  });
+
+  it('starts a synchronous membership setup failure while the account read is still pending', async () => {
+    const account = deferred<typeof healthyAccount>();
+    vi.mocked(findKiloUserPepper).mockReturnValueOnce(account.promise);
+    vi.mocked(hasEffectiveOrganizationAccess).mockImplementationOnce(() => {
+      throw new Error('synchronous membership setup failure');
+    });
+
+    const pending = orgAdmission('user-sync-overlap');
+    const membershipStartedBeforeAccount = vi.mocked(hasEffectiveOrganizationAccess).mock.calls
+      .length;
+    expect(membershipStartedBeforeAccount).toBe(1);
+
+    await flushMicrotasks();
+    expect(hasEffectiveOrganizationAccess).toHaveBeenCalledOnce();
+
+    account.resolve(healthyAccount);
+    await expect(pending).resolves.toEqual({
+      ok: false,
+      reason: 'organization_membership_unavailable',
+      retryable: true,
+    });
+    expect(membershipStartedBeforeAccount).toBe(1);
+    expect(findKiloUserPepper).toHaveBeenCalledOnce();
+    expect(hasEffectiveOrganizationAccess).toHaveBeenCalledOnce();
+  });
+
+  it('does not look up membership for personal admissions', async () => {
+    await expect(orgAdmission('user-personal-only', null)).resolves.toEqual({ ok: true });
+    expect(findKiloUserPepper).toHaveBeenCalledOnce();
+    expect(hasEffectiveOrganizationAccess).not.toHaveBeenCalled();
+  });
+
+  it('reads account and membership fresh on a later attempt that sees revocation', async () => {
+    vi.mocked(hasEffectiveOrganizationAccess)
+      .mockResolvedValueOnce(true)
+      .mockResolvedValueOnce(false);
+
+    await expect(orgAdmission('user-revoked-later')).resolves.toEqual({ ok: true });
+    await expect(orgAdmission('user-revoked-later')).resolves.toEqual({
+      ok: false,
+      reason: 'organization_access_revoked',
+    });
+    expect(findKiloUserPepper).toHaveBeenCalledTimes(2);
+    expect(hasEffectiveOrganizationAccess).toHaveBeenCalledTimes(2);
   });
 });

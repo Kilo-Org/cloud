@@ -353,6 +353,28 @@ describe('startup selection and preflight', () => {
       expect(command.argv.some(arg => arg.includes('https://worker.test'))).toBe(true);
     }
   );
+  it('uses an injected attempt-scoped signing secret read', async () => {
+    const readSigningSecret = vi.fn(async () => secret);
+    const command = await downloadedStartup({
+      env: {
+        WORKER_URL: 'https://worker.test',
+        NEXTAUTH_SECRET: secret,
+        RUNTIME_RELEASE_BUCKET: {
+          async head() {
+            return { size: 1 };
+          },
+        } as unknown as R2Bucket,
+      },
+      readSigningSecret,
+      descriptor: text,
+      sandboxId: 'sbx_test',
+      allocationId: crypto.randomUUID(),
+      deadlineAt: Date.now() + 60_000,
+    });
+    expect(readSigningSecret).toHaveBeenCalledOnce();
+    expect(command.argv.some(arg => arg.includes('https://worker.test'))).toBe(true);
+  });
+
   it('rejects an escaped bootstrap argument above the Linux limit even when the descriptor fits', async () => {
     const large = structuredClone(descriptor);
     const control = large.artifacts.find(artifact => artifact.role === 'control')!;

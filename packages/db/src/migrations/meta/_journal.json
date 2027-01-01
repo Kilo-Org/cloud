@@ -4670,6 +4670,20 @@
       "when": 1798747894750,
       "tag": "0666_freezing_nekra",
       "breakpoints": true
+    },
+    {
+      "idx": 667,
+      "version": "7",
+      "when": 1798747894751,
+      "tag": "0667_external_side_effect_outbox_pending_due_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 668,
+      "version": "7",
+      "when": 1798747894752,
+      "tag": "0668_revenue_kpi_partial_indexes",
+      "breakpoints": true
     }
   ]
 }

@@ -1,11 +1,9 @@
 import { z } from 'zod';
 import type { Hono } from 'hono';
 import type { HonoContext } from '../hono-context.js';
-import { readCloudAgentNextSecret } from '../secrets.js';
 import { requestContext } from '../request-context.js';
-import { parseSandboxLaunchBearer, verifySandboxLaunchCredential } from './credential.js';
 import { boundedBodyReadFailureResponse, readBoundedBytes } from './sandbox-transfer-http.js';
-import { reportSandboxControlSecretReadFailure } from './socket-admission.js';
+import { verifySandboxLaunchAuthorization } from './socket-admission.js';
 import { getSandboxControlStub, isSandboxControlId } from './stub.js';
 
 export const STARTUP_FAILURES = {
@@ -134,18 +132,19 @@ export function registerStartupFailureRoute(app: Hono<HonoContext>): void {
   app.post('/sandbox-control/:sandboxId/startup-failure', async c => {
     const sandboxId = c.req.param('sandboxId');
     if (!isSandboxControlId(sandboxId)) return c.text('Invalid sandboxId', 400);
-    const token = parseSandboxLaunchBearer(c.req.header('Authorization') ?? null);
-    if (token === null) return c.text('Unauthorized', 401);
-    let secret: string;
-    try {
-      secret = await readCloudAgentNextSecret(c.env, 'NEXTAUTH_SECRET', requestContext(c));
-    } catch (error) {
-      reportSandboxControlSecretReadFailure('startup_failure', error);
-      return c.text('Authentication unavailable', 503);
+    const verification = await verifySandboxLaunchAuthorization(
+      c.req.header('Authorization') ?? null,
+      c.env,
+      sandboxId,
+      'startup_failure',
+      requestContext(c)
+    );
+    if (!verification.ok) {
+      return verification.reason === 'secret_unavailable'
+        ? c.text('Authentication unavailable', 503)
+        : c.text('Unauthorized', 401);
     }
-    if (!secret) return c.text('Authentication unavailable', 503);
-    const launch = verifySandboxLaunchCredential(token, secret);
-    if (launch === null || launch.sandboxId !== sandboxId) return c.text('Unauthorized', 401);
+    const { launch } = verification;
     // Streaming limit also applies when Content-Length is absent or incorrect.
     let bytes: Uint8Array | undefined;
     try {

@@ -1,4 +1,7 @@
-import type { EnvironmentBuildInput as ProfileBuildInput } from '@kilocode/cloud-agent-profile';
+import type {
+  EnvironmentBuildInput as ProfileBuildInput,
+  EnvironmentReferenceRepository,
+} from '@kilocode/cloud-agent-profile';
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
@@ -6,6 +9,8 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { environmentSnapshotDecision } from '../control-plane/sandbox/environment-snapshot-launch.js';
 import type { EnvironmentBuildEvents } from '../shared/environment-build-protocol.js';
 import { RUNTIME_BASE_ABI } from '../sandbox-control/runtime-release.js';
+import { buildInputRecordOf } from './build-input.js';
+import type { BuilderGitSource } from './access.js';
 import {
   EnvironmentBuildCoordinator,
   type CoordinatorDeps,
@@ -14,7 +19,7 @@ import {
 } from './coordinator.js';
 import migrations from './drizzle/migrations.js';
 import type { EnvironmentScope } from './reference.js';
-import { BuildStore, type BuildRow } from './store.js';
+import { BuildStore, type BuildInputRecord, type BuildRow } from './store.js';
 import type { BuildTargetResolution, EnvironmentBuildTarget } from './target.js';
 
 vi.mock('cloudflare:workers', () => ({
@@ -70,14 +75,17 @@ const GIT_SOURCE: CoordinatorEnvironment['gitSource'] = async () => ({
 type Deferred<T> = {
   promise: Promise<T>;
   resolve(value: T): void;
+  reject(reason?: unknown): void;
 };
 
 function deferred<T>(): Deferred<T> {
   let resolve!: (value: T) => void;
-  const promise = new Promise<T>(res => {
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
     resolve = res;
+    reject = rej;
   });
-  return { promise, resolve };
+  return { promise, resolve, reject };
 }
 
 async function waitFor(predicate: () => boolean): Promise<void> {
@@ -350,6 +358,69 @@ function buildRequest(requestId: string, admission?: 'sandbox_v1') {
 function acceptedBuildId(result: Awaited<ReturnType<EnvironmentBuildCoordinator['requestBuild']>>) {
   if (result.status !== 'accepted') throw new Error(`Build was not accepted: ${result.status}`);
   return result.buildId;
+}
+
+const OK_GIT_SOURCE: BuilderGitSource = {
+  ok: true,
+  git: { url: 'https://github.com/acme/widgets.git' },
+};
+
+function v2Fixture(
+  memberCount: number,
+  platform: EnvironmentReferenceRepository['identity']['platform'] = 'github'
+) {
+  const repositories: EnvironmentReferenceRepository[] = Array.from(
+    { length: memberCount },
+    (_, index): EnvironmentReferenceRepository => {
+      const repoFullName = `acme/repo-${index}`;
+      const identity: EnvironmentReferenceRepository['identity'] =
+        platform === 'github'
+          ? { platform, repoFullName }
+          : platform === 'gitlab'
+            ? { platform, cloneUrl: `https://gitlab.com/${repoFullName}.git` }
+            : {
+                platform,
+                workspaceUuid: `workspace-${index}`,
+                repositoryUuid: `repository-${index}`,
+              };
+      return {
+        identity,
+        repoFullName,
+        leaf: `repo-${index}`,
+      };
+    }
+  );
+  const reference = {
+    environmentId: ENVIRONMENT_ID,
+    owner: OWNER,
+    configurationRevision: SCOPE.configurationRevision,
+    repositories,
+  } satisfies EnvironmentScope;
+  const input: ProfileBuildInput = {
+    reference,
+    repositories,
+    commands: [],
+    plainVars: {},
+    encryptedSecrets: {},
+    sandboxAllocation: null,
+  };
+  const record = buildInputRecordOf(input, TARGET);
+  return { repositories, reference, input, record };
+}
+
+function authorizeMembers(
+  coordinator: EnvironmentBuildCoordinator,
+  input: BuildInputRecord,
+  actorUserId = ACTOR_USER_ID
+): Promise<'ok' | 'unavailable' | 'unauthorized'> {
+  return (
+    coordinator as unknown as {
+      authorizeBuildMembers(
+        input: BuildInputRecord,
+        actorUserId: string
+      ): Promise<'ok' | 'unavailable' | 'unauthorized'>;
+    }
+  ).authorizeBuildMembers(input, actorUserId);
 }
 
 describe('runner callbacks after asynchronous credential verification', () => {
@@ -1304,5 +1375,397 @@ describe('lease renewal failure reporting', () => {
         harness.logs.some(entry => entry.message === 'Environment build lease renewal failed')
       ).toBe(false);
     }
+  });
+});
+
+describe('bounded member authorization', () => {
+  it('starts at most eight lookups concurrently and runs a partial final batch', async () => {
+    const { record, repositories } = v2Fixture(10);
+    const calls: Array<{
+      member: EnvironmentReferenceRepository;
+      pending: Deferred<BuilderGitSource>;
+    }> = [];
+    const harness = await createHarness({
+      environment: {
+        gitSource: async ({ member }) => {
+          const pending = deferred<BuilderGitSource>();
+          calls.push({ member, pending });
+          return pending.promise;
+        },
+      },
+    });
+
+    let settled = false;
+    const result = authorizeMembers(harness.coordinator, record).finally(() => {
+      settled = true;
+    });
+    await waitFor(() => calls.length === 8);
+    await Promise.resolve();
+    expect(calls.map(call => call.member.repoFullName)).toEqual(
+      repositories.slice(0, 8).map(repository => repository.repoFullName)
+    );
+    expect(settled).toBe(false);
+
+    for (const call of [...calls].reverse()) call.pending.resolve(OK_GIT_SOURCE);
+    await waitFor(() => calls.length === 10);
+    expect(calls.slice(8).map(call => call.member.repoFullName)).toEqual(
+      repositories.slice(8).map(repository => repository.repoFullName)
+    );
+
+    for (const call of calls.slice(8)) call.pending.resolve(OK_GIT_SOURCE);
+    await expect(result).resolves.toBe('ok');
+  });
+
+  it('returns the first failure in member order without waiting for later lookups', async () => {
+    const { record } = v2Fixture(4);
+    const calls: Array<{
+      pending: Deferred<BuilderGitSource>;
+    }> = [];
+    const harness = await createHarness({
+      environment: {
+        gitSource: async () => {
+          const pending = deferred<BuilderGitSource>();
+          calls.push({ pending });
+          return pending.promise;
+        },
+      },
+    });
+
+    let outcome: unknown;
+    const result = authorizeMembers(harness.coordinator, record).then(
+      value => {
+        outcome = { resolved: value };
+      },
+      error => {
+        outcome = { rejected: error };
+      }
+    );
+    await waitFor(() => calls.length === 4);
+    calls[2]!.pending.resolve({ ok: false, reason: 'repository_unauthorized' });
+    calls[1]!.pending.resolve({ ok: false, reason: 'unavailable' });
+    await Promise.resolve();
+    expect(outcome).toBeUndefined();
+    calls[0]!.pending.resolve(OK_GIT_SOURCE);
+    await waitFor(() => outcome !== undefined);
+    expect(outcome).toEqual({ resolved: 'unavailable' });
+    expect(calls).toHaveLength(4);
+
+    calls[3]!.pending.resolve(OK_GIT_SOURCE);
+    await result;
+  });
+
+  it('rejects with a thrown lookup error at its ordered position', async () => {
+    const { record } = v2Fixture(3);
+    const calls: Array<{ pending: Deferred<BuilderGitSource> }> = [];
+    const harness = await createHarness({
+      environment: {
+        gitSource: async () => {
+          const pending = deferred<BuilderGitSource>();
+          calls.push({ pending });
+          return pending.promise;
+        },
+      },
+    });
+    const failure = new Error('synthetic member authorization failure');
+    let outcome: unknown;
+    const result = authorizeMembers(harness.coordinator, record).then(
+      value => {
+        outcome = { resolved: value };
+      },
+      error => {
+        outcome = { rejected: error };
+      }
+    );
+    await waitFor(() => calls.length === 3);
+    calls[1]!.pending.reject(failure);
+    calls[0]!.pending.resolve(OK_GIT_SOURCE);
+    await waitFor(() => outcome !== undefined);
+    expect(outcome).toEqual({ rejected: failure });
+
+    const laterFailure = new Error('synthetic later authorization failure');
+    calls[2]!.pending.reject(laterFailure);
+    await Promise.resolve();
+    await Promise.resolve();
+    await result;
+  });
+
+  it('does not start the next batch after the current batch fails', async () => {
+    const { record } = v2Fixture(10);
+    const calls: Array<{ pending: Deferred<BuilderGitSource> }> = [];
+    const harness = await createHarness({
+      environment: {
+        gitSource: async () => {
+          const pending = deferred<BuilderGitSource>();
+          calls.push({ pending });
+          return pending.promise;
+        },
+      },
+    });
+    let settled = false;
+    const result = authorizeMembers(harness.coordinator, record).finally(() => {
+      settled = true;
+    });
+    await waitFor(() => calls.length === 8);
+    calls[0]!.pending.resolve({ ok: false, reason: 'repository_unauthorized' });
+    await waitFor(() => settled);
+    await expect(result).resolves.toBe('unauthorized');
+
+    calls[1]!.pending.reject(new Error('synthetic later authorization failure'));
+    for (const call of calls.slice(2)) call.pending.resolve(OK_GIT_SOURCE);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(calls).toHaveLength(8);
+  });
+
+  it.each(['gitlab', 'bitbucket'] as const)(
+    'retries %s lease contention once after its batch settles',
+    async platform => {
+      const { record, repositories } = v2Fixture(2, platform);
+      const calls: string[] = [];
+      const sibling = deferred<BuilderGitSource>();
+      const harness = await createHarness({
+        environment: {
+          gitSource: async ({ member }) => {
+            calls.push(member.repoFullName);
+            if (member.repoFullName === repositories[0]!.repoFullName) {
+              const attempts = calls.filter(name => name === repositories[0]!.repoFullName).length;
+              return attempts === 1 ? { ok: false, reason: 'unavailable' } : OK_GIT_SOURCE;
+            }
+            return sibling.promise;
+          },
+        },
+      });
+
+      let settled = false;
+      const result = authorizeMembers(harness.coordinator, record).finally(() => {
+        settled = true;
+      });
+      await waitFor(() => calls.length === 2);
+      await Promise.resolve();
+      expect(settled).toBe(false);
+      expect(calls).toEqual([repositories[0]!.repoFullName, repositories[1]!.repoFullName]);
+
+      sibling.resolve(OK_GIT_SOURCE);
+      await expect(result).resolves.toBe('ok');
+      expect(calls).toEqual([
+        repositories[0]!.repoFullName,
+        repositories[1]!.repoFullName,
+        repositories[0]!.repoFullName,
+      ]);
+    }
+  );
+
+  it('returns unavailable when a GitLab retry is still unavailable', async () => {
+    const { record, repositories } = v2Fixture(2, 'gitlab');
+    const calls: string[] = [];
+    const harness = await createHarness({
+      environment: {
+        gitSource: async ({ member }) => {
+          calls.push(member.repoFullName);
+          return { ok: false, reason: 'unavailable' };
+        },
+      },
+    });
+
+    await expect(authorizeMembers(harness.coordinator, record)).resolves.toBe('unavailable');
+    expect(calls).toEqual([
+      repositories[0]!.repoFullName,
+      repositories[1]!.repoFullName,
+      repositories[0]!.repoFullName,
+    ]);
+  });
+
+  it('does not retry a GitLab lookup without a same-platform sibling', async () => {
+    const { record, repositories } = v2Fixture(2, 'gitlab');
+    record.reference.repositories![1] = {
+      identity: { platform: 'github', repoFullName: repositories[1]!.repoFullName },
+      repoFullName: repositories[1]!.repoFullName,
+      leaf: repositories[1]!.leaf,
+    };
+    const calls: string[] = [];
+    const harness = await createHarness({
+      environment: {
+        gitSource: async ({ member }) => {
+          calls.push(member.repoFullName);
+          return { ok: false, reason: 'unavailable' };
+        },
+      },
+    });
+
+    await expect(authorizeMembers(harness.coordinator, record)).resolves.toBe('unavailable');
+    expect(calls).toEqual([repositories[0]!.repoFullName, repositories[1]!.repoFullName]);
+  });
+});
+
+describe('member authorization during admission and publication', () => {
+  it('keeps a queued build retrying after a transient authorization failure', async () => {
+    const { reference, input, record, repositories } = v2Fixture(2);
+    let allow = false;
+    const calls: string[] = [];
+    const harness = await createHarness({
+      environment: {
+        reference: async () => reference,
+        buildInput: async () => input,
+        gitSource: async ({ member }) => {
+          calls.push(member.repoFullName);
+          if (!allow && member.repoFullName === repositories[1]!.repoFullName) {
+            return { ok: false, reason: 'unavailable' };
+          }
+          return OK_GIT_SOURCE;
+        },
+      },
+    });
+    seedBuild(harness.store, {
+      state: 'queued',
+      allocation_id: null,
+      runtime_release: 'release-1',
+      input: JSON.stringify(record),
+    });
+
+    await harness.coordinator.alarm();
+    expect(harness.store.build(BUILD_ID)).toMatchObject({
+      state: 'queued',
+      failure_reason: null,
+    });
+    expect(calls).toHaveLength(2);
+
+    allow = true;
+    await harness.coordinator.alarm();
+    expect(harness.store.build(BUILD_ID)).toMatchObject({
+      state: 'preparing',
+      launched_at: NOW,
+    });
+    expect(calls).toHaveLength(4);
+  });
+
+  it('fails a queued build when a member is unauthorized', async () => {
+    const { reference, input, record, repositories } = v2Fixture(2);
+    const calls: string[] = [];
+    const harness = await createHarness({
+      environment: {
+        reference: async () => reference,
+        buildInput: async () => input,
+        gitSource: async ({ member }) => {
+          calls.push(member.repoFullName);
+          return member.repoFullName === repositories[1]!.repoFullName
+            ? { ok: false, reason: 'repository_unauthorized' }
+            : OK_GIT_SOURCE;
+        },
+      },
+    });
+    seedBuild(harness.store, {
+      state: 'queued',
+      allocation_id: null,
+      runtime_release: 'release-1',
+      input: JSON.stringify(record),
+    });
+
+    await harness.coordinator.alarm();
+    expect(harness.store.build(BUILD_ID)).toMatchObject({
+      state: 'failed',
+      outcome: 'failed',
+      failure_reason: 'repository_unauthorized',
+    });
+    expect(calls).toHaveLength(2);
+  });
+
+  it('keeps a publishing build retrying and publishes once authorization succeeds', async () => {
+    const { reference, input, record, repositories } = v2Fixture(2);
+    let allow = false;
+    const calls: string[] = [];
+    const harness = await createHarness({
+      environment: {
+        reference: async () => reference,
+        buildInput: async () => input,
+        gitSource: async ({ member }) => {
+          calls.push(member.repoFullName);
+          if (!allow && member.repoFullName === repositories[1]!.repoFullName) {
+            return { ok: false, reason: 'unavailable' };
+          }
+          return OK_GIT_SOURCE;
+        },
+      },
+    });
+    seedBuild(harness.store, {
+      state: 'publishing',
+      runtime_release: 'release-1',
+      input: JSON.stringify(record),
+      pin_group: JSON.stringify({
+        members: repositories.map(repository => ({
+          repoFullName: repository.repoFullName,
+          commit: 'a'.repeat(40),
+          branch: 'main',
+        })),
+      }),
+      capture_result: JSON.stringify({
+        status: 'stored',
+        snapshotId: 'snap-v2',
+        capturedAt: NOW,
+        baseImage: 'registry.example/app:1',
+      }),
+    });
+
+    await harness.coordinator.alarm();
+    expect(harness.store.build(BUILD_ID)?.state).toBe('publishing');
+    expect(harness.store.published()).toBeNull();
+    expect(calls).toHaveLength(2);
+
+    allow = true;
+    await harness.coordinator.alarm();
+    expect(harness.store.build(BUILD_ID)).toMatchObject({
+      state: 'stopping',
+      outcome: 'succeeded',
+    });
+    const published = harness.store.published();
+    expect(published).not.toBeNull();
+    expect(published?.buildId).toBe(BUILD_ID);
+    expect(published?.repositories?.map(repository => repository.repoFullName)).toEqual(
+      repositories.map(repository => repository.repoFullName)
+    );
+    expect(calls).toHaveLength(4);
+  });
+
+  it('denies publication when a member is unauthorized', async () => {
+    const { reference, input, record, repositories } = v2Fixture(2);
+    const calls: string[] = [];
+    const harness = await createHarness({
+      environment: {
+        reference: async () => reference,
+        buildInput: async () => input,
+        gitSource: async ({ member }) => {
+          calls.push(member.repoFullName);
+          return member.repoFullName === repositories[1]!.repoFullName
+            ? { ok: false, reason: 'repository_unauthorized' }
+            : OK_GIT_SOURCE;
+        },
+      },
+    });
+    seedBuild(harness.store, {
+      state: 'publishing',
+      runtime_release: 'release-1',
+      input: JSON.stringify(record),
+      pin_group: JSON.stringify({
+        members: repositories.map(repository => ({
+          repoFullName: repository.repoFullName,
+          commit: 'a'.repeat(40),
+          branch: 'main',
+        })),
+      }),
+      capture_result: JSON.stringify({
+        status: 'stored',
+        snapshotId: 'snap-v2',
+        capturedAt: NOW,
+        baseImage: 'registry.example/app:1',
+      }),
+    });
+
+    await harness.coordinator.alarm();
+    expect(harness.store.build(BUILD_ID)).toMatchObject({
+      state: 'stopping',
+      outcome: 'failed',
+      failure_reason: 'repository_unauthorized',
+    });
+    expect(harness.store.published()).toBeNull();
+    expect(calls).toHaveLength(2);
   });
 });

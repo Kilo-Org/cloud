@@ -282,6 +282,46 @@ function refusalForFailedCaller(caller: DelegationCallerTokenAnswer): RuntimeDel
       };
 }
 
+async function acquireCallerToken(
+  call: RuntimeDelegationCall,
+  signal: AbortSignal
+): Promise<DelegationCallerTokenAnswer> {
+  const caller = await call.callerToken(signal).catch(() => ({
+    status: 'unavailable' as const,
+    retryAfterSeconds: DEFAULT_RETRY_AFTER_SECONDS,
+  }));
+  if (caller.status !== 'ok') return caller;
+  if (signal.aborted) {
+    return { status: 'unavailable', retryAfterSeconds: DEFAULT_RETRY_AFTER_SECONDS };
+  }
+  return caller;
+}
+
+function delegationRequestBody(delegationId: string): string {
+  return JSON.stringify(RuntimeDelegationRequestSchema.parse({ delegation_id: delegationId }));
+}
+
+function issuerPost(
+  call: RuntimeDelegationCall,
+  path: string,
+  token: string,
+  signal: AbortSignal,
+  options: { contentType: string; accept?: string; body: string }
+): Promise<Response | null> {
+  const headers: Record<string, string> = {
+    Authorization: `Bearer ${token}`,
+    'Content-Type': options.contentType,
+  };
+  if (options.accept !== undefined) headers.Accept = options.accept;
+  return (call.fetch ?? fetch)(`${UTS_ENDPOINTS[call.environment].issuer}${path}`, {
+    method: 'POST',
+    headers,
+    body: options.body,
+    redirect: 'manual',
+    signal,
+  }).catch(() => null);
+}
+
 /**
  * One settlement for both delegation routes. A 429 is the limiter's definite non-issuance and is
  * answered before any body read, so an empty body still carries its Retry-After. Every other
@@ -341,18 +381,8 @@ export async function createRuntimeDelegation(
 ): Promise<RuntimeDelegationResult> {
   const resource = resourceOriginOf(call.environment, 'kilo-gateway');
   if (resource === null) return { status: 'refused', reason: 'invalid_request' };
-  const caller = await call.callerToken(input.signal).catch(() => ({
-    status: 'unavailable' as const,
-    retryAfterSeconds: DEFAULT_RETRY_AFTER_SECONDS,
-  }));
+  const caller = await acquireCallerToken(call, input.signal);
   if (caller.status !== 'ok') return refusalForFailedCaller(caller);
-  if (input.signal.aborted) {
-    return {
-      status: 'refused',
-      reason: 'caller_unavailable',
-      retryAfterSeconds: DEFAULT_RETRY_AFTER_SECONDS,
-    };
-  }
 
   const form = new URLSearchParams([
     ['grant_type', UTS_GRANT_TYPES.tokenExchange],
@@ -363,20 +393,11 @@ export async function createRuntimeDelegation(
     ['scope', KILO_GATEWAY_INFERENCE_SCOPE],
     ['session_deadline', String(input.deadlineSeconds)],
   ]);
-  const response = await (call.fetch ?? fetch)(
-    `${UTS_ENDPOINTS[call.environment].issuer}${UTS_TOKEN_PATH}`,
-    {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${caller.token}`,
-        'Content-Type': 'application/x-www-form-urlencoded',
-        Accept: 'application/json',
-      },
-      body: form.toString(),
-      redirect: 'manual',
-      signal: input.signal,
-    }
-  ).catch(() => null);
+  const response = await issuerPost(call, UTS_TOKEN_PATH, caller.token, input.signal, {
+    contentType: 'application/x-www-form-urlencoded',
+    accept: 'application/json',
+    body: form.toString(),
+  });
 
   if (response === null) return { status: 'refused', reason: 'unavailable' };
   return settleDelegationAnswer(response, { requireDelegationId: true });
@@ -401,35 +422,20 @@ export async function renewRuntimeDelegation(
   input: DelegationOperationInput
 ): Promise<RuntimeDelegationResult> {
   const signal = fetchSignalFor(input);
-  const caller = await call.callerToken(signal).catch(() => ({
-    status: 'unavailable' as const,
-    retryAfterSeconds: DEFAULT_RETRY_AFTER_SECONDS,
-  }));
+  const caller = await acquireCallerToken(call, signal);
   if (caller.status !== 'ok') return refusalForFailedCaller(caller);
-  if (signal.aborted) {
-    return {
-      status: 'refused',
-      reason: 'caller_unavailable',
-      retryAfterSeconds: DEFAULT_RETRY_AFTER_SECONDS,
-    };
-  }
 
-  const response = await (call.fetch ?? fetch)(
-    `${UTS_ENDPOINTS[call.environment].issuer}${UTS_RUNTIME_DELEGATION_PATHS.renew}`,
+  const response = await issuerPost(
+    call,
+    UTS_RUNTIME_DELEGATION_PATHS.renew,
+    caller.token,
+    signal,
     {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${caller.token}`,
-        'Content-Type': 'application/json',
-        Accept: 'application/json',
-      },
-      body: JSON.stringify(
-        RuntimeDelegationRequestSchema.parse({ delegation_id: input.delegationId })
-      ),
-      redirect: 'manual',
-      signal,
+      contentType: 'application/json',
+      accept: 'application/json',
+      body: delegationRequestBody(input.delegationId),
     }
-  ).catch(() => null);
+  );
 
   if (response === null) return { status: 'refused', reason: 'unavailable' };
   return settleDelegationAnswer(response, { requireDelegationId: false });
@@ -441,30 +447,22 @@ export async function revokeRuntimeDelegation(
   input: DelegationOperationInput
 ): Promise<{ status: 'revoked' | 'refused'; retryAfterSeconds?: number }> {
   const signal = fetchSignalFor(input);
-  const caller = await call.callerToken(signal).catch(() => ({
-    status: 'unavailable' as const,
-    retryAfterSeconds: DEFAULT_RETRY_AFTER_SECONDS,
-  }));
+  const caller = await acquireCallerToken(call, signal);
   if (caller.status !== 'ok') {
     return caller.status === 'unavailable'
       ? { status: 'refused', retryAfterSeconds: caller.retryAfterSeconds }
       : { status: 'refused' };
   }
-  if (signal.aborted) {
-    return { status: 'refused', retryAfterSeconds: DEFAULT_RETRY_AFTER_SECONDS };
-  }
-  const response = await (call.fetch ?? fetch)(
-    `${UTS_ENDPOINTS[call.environment].issuer}${UTS_RUNTIME_DELEGATION_PATHS.revoke}`,
+  const response = await issuerPost(
+    call,
+    UTS_RUNTIME_DELEGATION_PATHS.revoke,
+    caller.token,
+    signal,
     {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${caller.token}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify(
-        RuntimeDelegationRequestSchema.parse({ delegation_id: input.delegationId })
-      ),
-      redirect: 'manual',
-      signal,
+      contentType: 'application/json',
+      body: delegationRequestBody(input.delegationId),
     }
-  ).catch(() => null);
+  );
   if (response?.status === 204) return { status: 'revoked' };
   if (response === null) return { status: 'refused' };
   await response.body?.cancel().catch(() => undefined);

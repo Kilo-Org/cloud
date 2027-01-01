@@ -99,9 +99,10 @@ export function createUtsOriginResolver(
 
 /** The RFC 9728 metadata URL this deployment serves, or null while it serves 404. */
 export function metadataUrl(resourceOrigin: string | null, feed?: UtsFeedBinding): string | null {
-  return resourceOrigin !== null && feed !== undefined
-    ? `${resourceOrigin}${RESOURCE_METADATA_PATH}`
-    : null;
+  if (resourceOrigin === null || feed === undefined) return null;
+  const url = new URL(resourceOrigin);
+  const path = url.pathname === '/' ? '' : url.pathname;
+  return `${url.origin}${RESOURCE_METADATA_PATH}${path}`;
 }
 
 /** The RFC 9728 metadata response: 200 naming the resource, issuer and scopes, or 404. */

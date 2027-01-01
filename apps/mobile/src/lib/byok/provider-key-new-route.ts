@@ -7,9 +7,11 @@ export type ProviderKeyNewRoute = ReturnType<typeof providerKeyNewParams.safePar
 /**
  * Parse the new-key route and derive a stable identity for its target.
  *
- * A repeated `?org=` arrives as an array; every other org route takes its first
- * value rather than failing the parse this screen answers with. Keying the
- * form on this identity remounts it when warm navigation changes the target.
+ * A repeated `?org=` arrives as an array and is normalized with
+ * `normalizeOrgQueryParam` before parsing, matching every other org route:
+ * the first value is used, and an empty or absent first value means no
+ * explicit org scope. Keying the form on this identity remounts it when warm
+ * navigation changes the target.
  */
 export function providerKeyNewRoute(params: Record<string, string | string[]>) {
   const org = normalizeOrgQueryParam(params.org);

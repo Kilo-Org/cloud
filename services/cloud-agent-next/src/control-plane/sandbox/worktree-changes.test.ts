@@ -10,7 +10,9 @@ import {
   WORKTREE_CHANGES_KEY,
   WORKTREE_FILE_PREFIX,
   WORKTREE_RECOVERY_KEY,
+  WORKTREE_STATES_KEY,
   type WorktreeChangesContext,
+  type WorktreeSnapshotCacheOptions,
 } from '../../sandbox-session/worktree-changes.js';
 import type { ControlPlaneControlResult } from '../../shared/control-plane-protocol.js';
 import { createSharedWorktreeChanges } from './worktree-changes.js';
@@ -84,6 +86,14 @@ function fakeStorage(seed: Record<string, unknown> = {}) {
   const reads: string[] = [];
   const lists: string[] = [];
   const transactions = { count: 0 };
+  let transactionDepth = 0;
+  let deletesOutsideTransaction = 0;
+  const deleted: string[] = [];
+  let failNextTransactionCommit = false;
+  const restore = (before: Map<string, unknown>) => {
+    values.clear();
+    for (const [key, value] of before) values.set(key, value);
+  };
   const storage = {
     kv: {
       get: (key: string) => {
@@ -93,7 +103,11 @@ function fakeStorage(seed: Record<string, unknown> = {}) {
       put: (key: string, value: unknown) => {
         values.set(key, value);
       },
-      delete: (key: string) => values.delete(key),
+      delete: (key: string) => {
+        if (transactionDepth === 0) deletesOutsideTransaction++;
+        deleted.push(key);
+        return values.delete(key);
+      },
       list: ({ prefix }: { prefix?: string } = {}) => {
         lists.push(prefix ?? '');
         return [...values].filter(([key]) => prefix === undefined || key.startsWith(prefix));
@@ -101,7 +115,22 @@ function fakeStorage(seed: Record<string, unknown> = {}) {
     },
     transactionSync: <T>(callback: () => T) => {
       transactions.count++;
-      return callback();
+      transactionDepth++;
+      const before = new Map(values);
+      try {
+        const result = callback();
+        if (failNextTransactionCommit) {
+          failNextTransactionCommit = false;
+          restore(before);
+          throw new Error('transaction commit failed');
+        }
+        return result;
+      } catch (error) {
+        restore(before);
+        throw error;
+      } finally {
+        transactionDepth--;
+      }
     },
   };
   return {
@@ -110,6 +139,11 @@ function fakeStorage(seed: Record<string, unknown> = {}) {
     lists,
     transactions,
     readCount: (key: string) => reads.filter(read => read === key).length,
+    deletesOutsideTransaction: () => deletesOutsideTransaction,
+    deleted: () => deleted,
+    failNextTransactionCommit: () => {
+      failNextTransactionCommit = true;
+    },
     storage: storage as unknown as DurableObjectStorage,
   };
 }
@@ -118,6 +152,7 @@ function fixture(
   options: {
     seed?: Record<string, unknown>;
     capture?: () => Promise<ControlPlaneControlResult>;
+    snapshotCache?: WorktreeSnapshotCacheOptions;
   } = {}
 ) {
   const fake = fakeStorage(options.seed);
@@ -129,7 +164,12 @@ function fixture(
         error: { code: 'failed', message: 'capture failed', retryable: true },
       }))
   );
-  const changes = createSharedWorktreeChanges({ storage: fake.storage, capture, onSnapshot });
+  const changes = createSharedWorktreeChanges({
+    storage: fake.storage,
+    capture,
+    onSnapshot,
+    snapshotCache: options.snapshotCache,
+  });
   return { ...fake, changes, capture, onSnapshot };
 }
 
@@ -343,6 +383,27 @@ describe('shared worktree changes', () => {
     expect(f.values.has(`${PREFIX}${WORKTREE_RECOVERY_KEY}`)).toBe(false);
   });
 
+  it('deletes only obsolete file keys when promoting a migration', async () => {
+    const retained = listedFile('src/example.ts', 7);
+    const obsolete = listedFile('src/obsolete.ts', 7);
+    const retainedKey = `${PREFIX}${WORKTREE_FILE_PREFIX}${worktreeFileIdentity(retained)}`;
+    const obsoleteKey = `${PREFIX}${WORKTREE_FILE_PREFIX}${worktreeFileIdentity(obsolete)}`;
+    const f = fixture({
+      seed: {
+        [retainedKey]: record('src/example.ts', 6),
+        [obsoleteKey]: record('src/obsolete.ts', 6),
+      },
+    });
+
+    await f.changes.get(savedInput(snapshot(7), [record('src/example.ts', 7)]));
+
+    expect(f.deleted().filter(key => key.startsWith(`${PREFIX}${WORKTREE_FILE_PREFIX}`))).toEqual([
+      obsoleteKey,
+    ]);
+    expect(f.values.get(retainedKey)).toEqual(record('src/example.ts', 7));
+    expect(f.values.has(obsoleteKey)).toBe(false);
+  });
+
   it('skips migration without reading stored changes when deletion has started', async () => {
     const f = fixture({ seed: { [DELETION_KEY]: { worktreeId: WORKTREE_ID } } });
     const initialKeys = [...f.values.keys()];
@@ -367,6 +428,17 @@ describe('shared worktree changes', () => {
       revision: 6,
       capturedAt: previous.capturedAt,
       files: previous.files,
+    });
+    expect(f.values.get(`${PREFIX}${WORKTREE_STATES_KEY}`)).toEqual({
+      revision: 6,
+      states: [
+        {
+          path: 'src/example.ts',
+          revision: 2,
+          diff: { status: 'omitted', reason: 'inconsistent' },
+          content: { status: 'unavailable', reason: 'inconsistent' },
+        },
+      ],
     });
   });
 
@@ -403,5 +475,302 @@ describe('shared worktree changes', () => {
 
     expect(output.status).toBe('failed');
     expect(f.capture).toHaveBeenCalledTimes(1);
+  });
+
+  it('reuses a bounded parsed snapshot cache across saved reads and keeps cached state immutable', () => {
+    const listed = listedFile('src/example.ts', 3);
+    const fileKey = `${PREFIX}${WORKTREE_FILE_PREFIX}${worktreeFileIdentity(listed)}`;
+    const f = fixture({
+      seed: { [CHANGES_KEY]: snapshot(3), [fileKey]: record('src/example.ts', 3) },
+    });
+
+    const first = f.changes.getSavedSnapshot(WORKTREE_ID);
+    expect(first).toEqual(snapshot(3));
+    expect(f.readCount(CHANGES_KEY)).toBe(1);
+    expect(
+      f.changes.getSavedFile(WORKTREE_ID, { path: 'src/example.ts', expectedRevision: 3 })
+    ).toMatchObject({ status: 'available' });
+    expect(f.readCount(CHANGES_KEY)).toBe(1);
+    expect(f.changes.getSavedSnapshot(WORKTREE_ID)).toEqual(snapshot(3));
+    expect(f.readCount(CHANGES_KEY)).toBe(1);
+    expect(Object.isFrozen(first)).toBe(true);
+    expect(() => first?.files.push(listedFile('src/other.ts', 3))).toThrow();
+    expect(f.changes.getSavedSnapshot(WORKTREE_ID)?.files).toHaveLength(1);
+  });
+
+  it('evicts the oldest cached snapshot and expires entries after the ttl', () => {
+    const other = 'worktree_other';
+    const otherChangesKey = `worktree_changes/${other}/${WORKTREE_CHANGES_KEY}`;
+    const now = 1_000;
+    let clock = now;
+    const f = fixture({
+      seed: { [CHANGES_KEY]: snapshot(3), [otherChangesKey]: snapshot(4) },
+      snapshotCache: { maxSize: 1, ttlMs: 100, now: () => clock },
+    });
+
+    expect(f.changes.getSavedSnapshot(WORKTREE_ID)?.revision).toBe(3);
+    expect(f.changes.getSavedSnapshot(WORKTREE_ID)?.revision).toBe(3);
+    expect(f.readCount(CHANGES_KEY)).toBe(1);
+
+    expect(f.changes.getSavedSnapshot(other)?.revision).toBe(4);
+    expect(f.changes.getSavedSnapshot(WORKTREE_ID)?.revision).toBe(3);
+    expect(f.readCount(CHANGES_KEY)).toBe(2);
+
+    clock += 100;
+    expect(f.changes.getSavedSnapshot(WORKTREE_ID)?.revision).toBe(3);
+    expect(f.readCount(CHANGES_KEY)).toBe(3);
+  });
+
+  it('writes a compact projection atomically during migration, including inconsistent entries', async () => {
+    const files = [listedFile('src/example.ts', 7), listedFile('src/missing.ts', 7)];
+    const f = fixture();
+
+    await f.changes.get(savedInput(snapshot(7, undefined, files), [record('src/example.ts', 7)]));
+
+    expect(f.values.get(`${PREFIX}${WORKTREE_STATES_KEY}`)).toEqual({
+      revision: 7,
+      states: [
+        {
+          path: 'src/example.ts',
+          revision: 7,
+          diff: { status: 'available' },
+          content: { status: 'available', source: 'current' },
+        },
+        {
+          path: 'src/missing.ts',
+          revision: 7,
+          diff: { status: 'omitted', reason: 'inconsistent' },
+          content: { status: 'unavailable', reason: 'inconsistent' },
+        },
+      ],
+    });
+
+    const listsBefore = f.lists.length;
+    const states = f.changes.savedStates({ context }).states;
+    expect(states).toHaveLength(2);
+    expect(states[1]).toMatchObject({
+      path: 'src/missing.ts',
+      diff: { status: 'omitted', reason: 'inconsistent' },
+    });
+    expect(f.lists.length).toBe(listsBefore);
+  });
+
+  it('serves repeated change-state polls from the projection without rescanning file records', async () => {
+    const files = Array.from({ length: 32 }, (_, index) => listedFile(`src/f-${index}.ts`, 3));
+    const seed: Record<string, unknown> = {
+      [CHANGES_KEY]: snapshot(3, undefined, files),
+    };
+    for (const listed of files) {
+      seed[`${PREFIX}${WORKTREE_FILE_PREFIX}${worktreeFileIdentity(listed)}`] = record(
+        listed.path,
+        3
+      );
+    }
+    const f = fixture({ seed });
+
+    const first = f.changes.savedStates({ context });
+    expect(first.states).toHaveLength(files.length);
+    const listsAfterFirst = f.lists.length;
+    const readsAfterFirst = f.reads.length;
+
+    const second = f.changes.savedStates({ context });
+    expect(second.states).toEqual(first.states);
+    expect(f.lists.length).toBe(listsAfterFirst);
+    expect(f.reads.length - readsAfterFirst).toBe(1);
+    expect(f.values.get(`${PREFIX}${WORKTREE_STATES_KEY}`)).toEqual({
+      revision: 3,
+      states: first.states,
+    });
+  });
+
+  it('does not publish or cache snapshot or projection writes from a failed migration transaction', async () => {
+    const f = fixture();
+    f.failNextTransactionCommit();
+
+    expect(() => f.changes.get(savedInput(snapshot(7), [record('src/example.ts', 7)]))).toThrow(
+      'transaction commit failed'
+    );
+
+    expect(f.values.has(CHANGES_KEY)).toBe(false);
+    expect(f.values.has(`${PREFIX}${WORKTREE_STATES_KEY}`)).toBe(false);
+    expect(await f.changes.get({ context })).toEqual({ snapshot: null });
+  });
+
+  it('purges only the requested worktree prefix inside one transaction and invalidates its cache', () => {
+    const other = 'worktree_other';
+    const otherPrefix = `worktree_changes/${other}/`;
+    const otherChangesKey = `${otherPrefix}${WORKTREE_CHANGES_KEY}`;
+    const otherFileKey = `${otherPrefix}${WORKTREE_FILE_PREFIX}src/other.ts`;
+    const f = fixture({
+      seed: {
+        [CHANGES_KEY]: snapshot(3),
+        [`${PREFIX}${WORKTREE_FILE_PREFIX}src/example.ts`]: record('src/example.ts', 3),
+        [SOURCE_KEY]: 'live',
+        [otherChangesKey]: snapshot(2),
+        [otherFileKey]: record('src/other.ts', 2),
+      },
+    });
+    expect(f.changes.getSavedSnapshot(WORKTREE_ID)?.revision).toBe(3);
+    expect(f.changes.getSavedSnapshot(other)?.revision).toBe(2);
+
+    f.changes.purge(WORKTREE_ID);
+
+    expect(f.transactions.count).toBe(1);
+    expect(f.deletesOutsideTransaction()).toBe(0);
+    expect([...f.values.keys()].sort()).toEqual([otherChangesKey, otherFileKey].sort());
+    expect(f.changes.getSavedSnapshot(WORKTREE_ID)).toBeNull();
+    expect(f.changes.getSavedSnapshot(other)?.revision).toBe(2);
+  });
+
+  it('returns bundled states with the shared refresh when requested', async () => {
+    const listed = listedFile('src/example.ts', 3);
+    const fileKey = `${PREFIX}${WORKTREE_FILE_PREFIX}${worktreeFileIdentity(listed)}`;
+    const f = fixture({
+      seed: {
+        [CHANGES_KEY]: snapshot(3),
+        [fileKey]: record('src/example.ts', 3),
+      },
+    });
+
+    const output = await f.changes.refresh({ context }, { includeChangeStates: true });
+
+    expect(output).toEqual({
+      status: 'failed',
+      snapshot: snapshot(3),
+      states: [
+        {
+          path: 'src/example.ts',
+          revision: 3,
+          diff: { status: 'available' },
+          content: { status: 'available', source: 'current' },
+        },
+      ],
+    });
+    expect(await f.changes.refresh({ context })).toEqual({
+      status: 'failed',
+      snapshot: snapshot(3),
+    });
+    expect(f.values.get(`${PREFIX}${WORKTREE_STATES_KEY}`)).toEqual({
+      revision: 3,
+      states: output.states,
+    });
+  });
+
+  it('serves failed refresh states without scanning file records', async () => {
+    const listed = listedFile('src/example.ts', 3);
+    const fileKey = `${PREFIX}${WORKTREE_FILE_PREFIX}${worktreeFileIdentity(listed)}`;
+    const states = [
+      {
+        path: 'src/example.ts',
+        revision: 3,
+        diff: { status: 'available' as const },
+        content: { status: 'available' as const, source: 'current' as const },
+      },
+    ];
+    const f = fixture({
+      seed: {
+        [CHANGES_KEY]: snapshot(3),
+        [fileKey]: record('src/example.ts', 3),
+        [`${PREFIX}${WORKTREE_STATES_KEY}`]: { revision: 3, states },
+      },
+    });
+
+    const output = await f.changes.refresh({ context }, { includeChangeStates: true });
+
+    expect(output).toEqual({ status: 'failed', snapshot: snapshot(3), states });
+    expect(f.lists.filter(prefix => prefix === `${PREFIX}${WORKTREE_FILE_PREFIX}`)).toEqual([]);
+  });
+
+  it('returns bundled inconsistent states when a saved file record is missing', async () => {
+    const f = fixture({ seed: { [CHANGES_KEY]: snapshot(3) } });
+
+    const output = await f.changes.refresh({ context }, { includeChangeStates: true });
+
+    expect(output.states).toEqual([
+      {
+        path: 'src/example.ts',
+        revision: 3,
+        diff: { status: 'omitted', reason: 'inconsistent' },
+        content: { status: 'unavailable', reason: 'inconsistent' },
+      },
+    ]);
+  });
+
+  it('returns bundled empty states for an empty saved snapshot', async () => {
+    const f = fixture({ seed: { [CHANGES_KEY]: snapshot(3, undefined, []) } });
+
+    const output = await f.changes.refresh({ context }, { includeChangeStates: true });
+
+    expect(output.states).toEqual([]);
+  });
+
+  it('never pairs an earlier requested state bundle with a trailing capture snapshot', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    let captureCalls = 0;
+    const fileKey = `${PREFIX}${WORKTREE_FILE_PREFIX}${worktreeFileIdentity(listedFile('src/example.ts', 4))}`;
+    const f = fixture({
+      seed: { [CHANGES_KEY]: snapshot(3) },
+      capture: async () => {
+        captureCalls += 1;
+        if (captureCalls === 1) await gate;
+        return {
+          ok: false,
+          error: { code: 'failed', message: 'capture failed', retryable: true },
+        };
+      },
+    });
+    const initialized = f.changes.refresh({ context }, { includeChangeStates: true });
+    await vi.waitFor(() => expect(f.capture).toHaveBeenCalledTimes(1));
+    const trailing = f.changes.refresh({ context });
+    f.values.set(CHANGES_KEY, snapshot(4));
+    f.values.set(fileKey, record('src/example.ts', 4));
+    release();
+
+    const [first, second] = await Promise.all([initialized, trailing]);
+    expect(second.snapshot?.revision).toBe(4);
+    expect(second).not.toHaveProperty('states');
+    expect(first).toEqual(second);
+  });
+
+  it('returns trailing bundled states only for the trailing capture snapshot', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    let captureCalls = 0;
+    const fileKey = `${PREFIX}${WORKTREE_FILE_PREFIX}${worktreeFileIdentity(listedFile('src/example.ts', 4))}`;
+    const f = fixture({
+      seed: { [CHANGES_KEY]: snapshot(3) },
+      capture: async () => {
+        captureCalls += 1;
+        if (captureCalls === 1) await gate;
+        return {
+          ok: false,
+          error: { code: 'failed', message: 'capture failed', retryable: true },
+        };
+      },
+    });
+    const first = f.changes.refresh({ context });
+    await vi.waitFor(() => expect(f.capture).toHaveBeenCalledTimes(1));
+    const trailing = f.changes.refresh({ context }, { includeChangeStates: true });
+    f.values.set(CHANGES_KEY, snapshot(4));
+    f.values.set(fileKey, record('src/example.ts', 4));
+    release();
+
+    const [firstResult, secondResult] = await Promise.all([first, trailing]);
+    expect(secondResult.snapshot?.revision).toBe(4);
+    expect(secondResult.states).toEqual([
+      {
+        path: 'src/example.ts',
+        revision: 4,
+        diff: { status: 'available' },
+        content: { status: 'available', source: 'current' },
+      },
+    ]);
+    expect(firstResult.snapshot?.revision).toBe(4);
+    expect(firstResult).not.toHaveProperty('states');
   });
 });

@@ -5,9 +5,14 @@ import * as fs from 'fs';
 import * as path from 'path';
 
 import {
+  BOT_IDENTITY_PURGE_MALFORMED_ERROR,
+  claimDueBotIdentityLinkPurges,
   claimDueInviteEmails,
+  claimDueKFactoryOrganizationErasures,
+  claimDueWebhookTriggerErasures,
   EXTERNAL_SIDE_EFFECT_OUTBOX_PURGE_LIMIT,
   INVITE_EMAIL_OUTBOX_STALE_SENDING_WINDOW_MS,
+  KFACTORY_ORGANIZATION_ERASURE_MALFORMED_ERROR,
   purgeExpiredExternalSideEffectOutbox,
   rearmFailedBotIdentityLinkPurges,
   rearmFailedKFactoryOrganizationErasures,
@@ -16,6 +21,7 @@ import {
   reclaimStaleInviteEmails,
   reclaimStaleKFactoryOrganizationErasures,
   reclaimStaleWebhookTriggerErasures,
+  WEBHOOK_TRIGGER_ERASURE_MALFORMED_ERROR,
   type SideEffectOutboxDatabase,
 } from './external-side-effect-outbox';
 import * as schema from './schema';
@@ -167,12 +173,10 @@ describe('claimDueInviteEmails', () => {
       `"external_side_effect_outbox"."operation" = 'send_org_invite_email'`
     );
     expect(whereSql).toContain(
-      `("external_side_effect_outbox"."next_attempt_at" IS NULL OR "external_side_effect_outbox"."next_attempt_at" <= now())`
+      `coalesce("external_side_effect_outbox"."next_attempt_at", '-infinity'::timestamptz) <= now()`
     );
-    expect(whereSql).not.toMatch(/coalesce/i);
-    expect(whereSql).not.toContain('-infinity');
     expect(whereSql).toContain(
-      `ORDER BY "external_side_effect_outbox"."created_at" ASC, "external_side_effect_outbox"."id" ASC`
+      `ORDER BY coalesce("external_side_effect_outbox"."next_attempt_at", '-infinity'::timestamptz) ASC, "external_side_effect_outbox"."created_at" ASC, "external_side_effect_outbox"."id" ASC`
     );
     expect(whereSql).toContain('LIMIT $1');
     expect(whereSql).toContain('FOR UPDATE SKIP LOCKED');
@@ -185,6 +189,42 @@ describe('claimDueInviteEmails', () => {
     expect(subquerySql).toContain(`"organization_invitations"."expires_at" > now()`);
     expect(recorded.subqueryParams).toEqual([]);
   });
+});
+
+describe('claim due erasure rows', () => {
+  const erasureCases = [
+    ['bot identity link purge', 'purge_bot_identity_links', claimDueBotIdentityLinkPurges],
+    ['webhook trigger erasure', 'purge_webhook_triggers', claimDueWebhookTriggerErasures],
+    [
+      'KFactory organization erasure',
+      'purge_kfactory_organization',
+      claimDueKFactoryOrganizationErasures,
+    ],
+  ] as const;
+
+  for (const [name, operation, claim] of erasureCases) {
+    it(`uses the pending-due predicate and order for ${name}`, async () => {
+      const { db, recorded } = recordingClaimDatabase([]);
+
+      await claim(db, 10);
+
+      const whereSql = recorded.whereSql;
+      const whereParams = recorded.whereParams;
+      if (!whereSql || !whereParams) throw new Error('expected erasure claim predicate');
+
+      expect(whereSql).toContain(`"external_side_effect_outbox"."status" = 'pending'`);
+      expect(whereSql).toContain(`"external_side_effect_outbox"."operation" = $1`);
+      expect(whereSql).toContain(
+        `coalesce("external_side_effect_outbox"."next_attempt_at", '-infinity'::timestamptz) <= now()`
+      );
+      expect(whereSql).toContain(
+        `ORDER BY coalesce("external_side_effect_outbox"."next_attempt_at", '-infinity'::timestamptz) ASC, "external_side_effect_outbox"."created_at" ASC, "external_side_effect_outbox"."id" ASC`
+      );
+      expect(whereSql).toContain('LIMIT $2');
+      expect(whereSql).toContain('FOR UPDATE SKIP LOCKED');
+      expect(whereParams).toEqual([operation, 10]);
+    });
+  }
 });
 
 describe('external side-effect stale reclaimers', () => {
@@ -305,6 +345,20 @@ describe('external side-effect outbox partial indexes and retention', () => {
         params: [],
       },
     });
+    expect(indexes.get('IDX_external_side_effect_outbox_pending_due')).toEqual({
+      columns: [
+        'operation',
+        `coalesce("external_side_effect_outbox"."next_attempt_at", '-infinity'::timestamptz)`,
+        'created_at',
+        'id',
+      ],
+      unique: false,
+      concurrently: true,
+      where: {
+        sql: `"external_side_effect_outbox"."status" = 'pending'`,
+        params: [],
+      },
+    });
     expect(indexes.get('IDX_external_side_effect_outbox_delivered_purge')).toEqual({
       columns: ['delivered_at'],
       unique: false,
@@ -354,9 +408,21 @@ describe('external side-effect outbox partial indexes and retention', () => {
 
   it('covers every failed re-arm predicate with the operation-scoped partial index', async () => {
     const rearmCases = [
-      ['bot identity link purge', rearmFailedBotIdentityLinkPurges],
-      ['webhook trigger erasure', rearmFailedWebhookTriggerErasures],
-      ['KFactory organization erasure', rearmFailedKFactoryOrganizationErasures],
+      [
+        'bot identity link purge',
+        rearmFailedBotIdentityLinkPurges,
+        BOT_IDENTITY_PURGE_MALFORMED_ERROR,
+      ],
+      [
+        'webhook trigger erasure',
+        rearmFailedWebhookTriggerErasures,
+        WEBHOOK_TRIGGER_ERASURE_MALFORMED_ERROR,
+      ],
+      [
+        'KFactory organization erasure',
+        rearmFailedKFactoryOrganizationErasures,
+        KFACTORY_ORGANIZATION_ERASURE_MALFORMED_ERROR,
+      ],
     ] as const;
     const index = indexDefinitions(schema.external_side_effect_outbox).get(
       'IDX_external_side_effect_outbox_failed_operation'
@@ -368,7 +434,7 @@ describe('external side-effect outbox partial indexes and retention', () => {
       params: [],
     });
 
-    for (const [name, rearm] of rearmCases) {
+    for (const [name, rearm, malformedError] of rearmCases) {
       const { db, recorded } = recordingReclaimDatabase([]);
       await rearm(db);
       const whereSql = recorded.whereSql;
@@ -377,6 +443,7 @@ describe('external side-effect outbox partial indexes and retention', () => {
       expect(whereSql).toMatch(/"external_side_effect_outbox"\."status" = \$\d+/);
       expect(whereSql).toMatch(/"external_side_effect_outbox"\."operation" = \$\d+/);
       expect(whereParams.slice(0, 2)).toEqual(['failed', expect.stringMatching(/^purge_/)]);
+      expect(whereParams.slice(2)).toContain(malformedError);
     }
   });
 
@@ -425,6 +492,7 @@ describe('external side-effect outbox partial indexes and retention', () => {
         'UQ_external_side_effect_outbox_invitation_id',
         'IDX_external_side_effect_outbox_status_next_attempt_at',
         'IDX_external_side_effect_outbox_pending_claim',
+        'IDX_external_side_effect_outbox_pending_due',
         'IDX_external_side_effect_outbox_delivered_purge',
         'IDX_external_side_effect_outbox_failed_purge',
         'IDX_external_side_effect_outbox_failed_operation',
@@ -480,14 +548,14 @@ describe('external side-effect outbox partial indexes and retention', () => {
     expect(failedSql).toContain(
       `"external_side_effect_outbox"."operation" = 'send_org_invite_email' AND NOT ${liveInvitationFence}`
     );
-    expect(failedSql).toMatch(
-      /"external_side_effect_outbox"\."operation" = 'purge_bot_identity_links' AND "external_side_effect_outbox"\."last_error" = 'bot_identity_purge_malformed'/
+    expect(failedSql).toContain(
+      `"external_side_effect_outbox"."operation" = 'purge_bot_identity_links' AND "external_side_effect_outbox"."last_error" = '${BOT_IDENTITY_PURGE_MALFORMED_ERROR}'`
     );
-    expect(failedSql).toMatch(
-      /"external_side_effect_outbox"\."operation" = 'purge_webhook_triggers' AND "external_side_effect_outbox"\."last_error" = 'webhook_trigger_erasure_malformed'/
+    expect(failedSql).toContain(
+      `"external_side_effect_outbox"."operation" = 'purge_webhook_triggers' AND "external_side_effect_outbox"."last_error" = '${WEBHOOK_TRIGGER_ERASURE_MALFORMED_ERROR}'`
     );
-    expect(failedSql).toMatch(
-      /"external_side_effect_outbox"\."operation" = 'purge_kfactory_organization' AND "external_side_effect_outbox"\."last_error" = 'kfactory_organization_erasure_malformed'/
+    expect(failedSql).toContain(
+      `"external_side_effect_outbox"."operation" = 'purge_kfactory_organization' AND "external_side_effect_outbox"."last_error" = '${KFACTORY_ORGANIZATION_ERASURE_MALFORMED_ERROR}'`
     );
     expect(failedSql).toContain(
       `ORDER BY "external_side_effect_outbox"."created_at" ASC, "external_side_effect_outbox"."id" ASC`

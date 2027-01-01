@@ -451,7 +451,7 @@ export async function loadWorkspaceSource(
   ctx: TRPCContext,
   workspaceId: CloudAgentWorktreeId,
   organizationId: string | undefined,
-  options?: { allowInteractiveOrigin?: boolean }
+  options?: { allowInteractiveOrigin?: boolean; verifiedOrganizationId?: string | undefined }
 ): Promise<WorktreeSource> {
   if (ctx.botId !== undefined || ctx.cloudAgentAuthority !== undefined) {
     throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
@@ -459,7 +459,10 @@ export async function loadWorkspaceSource(
   const normalizedOrganizationId =
     organizationId === undefined ? undefined : canonicalOrganizationId(organizationId);
   assertHostedTenant(effectiveHostedTenant(ctx), normalizedOrganizationId);
-  if (normalizedOrganizationId) {
+  if (
+    normalizedOrganizationId &&
+    !sameOrganizationId(options?.verifiedOrganizationId, normalizedOrganizationId)
+  ) {
     await assertOrganizationMembership(db, ctx.userId, normalizedOrganizationId);
   }
 
@@ -1927,12 +1930,33 @@ const createWorktreeChatHandler = cloudAgentManagedProcedure
       })
     );
     if (authority) {
+      const verifiedAuthority =
+        result.replayed !== true &&
+        authority.ownerId === ctx.userId &&
+        sameOrganizationId(source.ownership.organizationId, authority.organizationId)
+          ? authority
+          : undefined;
+      const stub = getWorkspaceStub(ctx.env, ctx.userId, authority.parentSessionId);
+      const hint = {
+        cloudAgentSessionId: result.cloudAgentSessionId,
+        worktreeId: result.worktreeId,
+      };
       try {
-        await getWorkspaceStub(ctx.env, ctx.userId, authority.parentSessionId).recordChild({
-          cloudAgentSessionId: result.cloudAgentSessionId,
-          worktreeId: result.worktreeId,
+        await stub.recordChild({
+          ...hint,
+          ...(verifiedAuthority === undefined ? {} : { authority: verifiedAuthority }),
         });
       } catch {
+        if (verifiedAuthority !== undefined) {
+          // A rejected verified write must still leave a discovery hint; the
+          // verification retry can repair it later.
+          try {
+            await stub.recordChild(hint);
+            return result;
+          } catch {
+            // fall through to the diagnostic
+          }
+        }
         logControlDiagnostic(
           'worktree_chat_child_registry_write_failed',
           { cloudAgentSessionId: result.cloudAgentSessionId, worktreeId: result.worktreeId },

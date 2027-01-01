@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { mkdir, open, readFile, rename, rm } from 'node:fs/promises';
+import { networkInterfaces } from 'node:os';
 import { dirname } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
@@ -66,7 +67,11 @@ export interface ProxyClaimDeps {
   /** Whether a reconcile run already confirmed ownership in this boot. */
   hasClaimConfirmed: (path: string) => Promise<boolean>;
   writeClaimConfirmed: (path: string) => Promise<void>;
-  /** Whether reconciliation yielded .10 to another ENI in this boot. */
+  /**
+   * Whether a yield marker exists on persistent storage (`DEFAULT_CLAIM_YIELDED_FILE` under
+   * `DEFAULT_STATE_DIR`, surviving reboots). Written by post-signal boot or reconciliation when
+   * yielding .10 or the Elastic IP to a peer.
+   */
   hasClaimYielded: (path: string) => Promise<boolean>;
   writeClaimYielded: (path: string) => Promise<void>;
   removeClaimYielded: (path: string) => Promise<void>;
@@ -113,13 +118,21 @@ function peerClaimOwner(input: {
   }
   return undefined;
 }
-async function describeClaimState(deps: ProxyClaimDeps) {
+async function describeClaimState(deps: ProxyClaimDeps, signal?: AbortSignal) {
   const [holders, address] = await Promise.all([
-    deps.aws.describeNetworkInterfacesByPrivateIp(
-      deps.config.publicSubnetId,
-      deps.config.proxyAddress
-    ),
-    deps.aws.describeAddress(deps.config.egressAllocationId),
+    signal
+      ? deps.aws.describeNetworkInterfacesByPrivateIp(
+          deps.config.publicSubnetId,
+          deps.config.proxyAddress,
+          signal
+        )
+      : deps.aws.describeNetworkInterfacesByPrivateIp(
+          deps.config.publicSubnetId,
+          deps.config.proxyAddress
+        ),
+    signal
+      ? deps.aws.describeAddress(deps.config.egressAllocationId, signal)
+      : deps.aws.describeAddress(deps.config.egressAllocationId),
   ]);
   return { holders, address };
 }
@@ -147,10 +160,13 @@ async function waitForImdsOwnership(input: {
   timeoutMs: number;
   sleep: (ms: number) => Promise<void>;
   now: () => number;
+  signal?: AbortSignal;
 }): Promise<InstanceNetworkState> {
   const deadline = input.now() + input.timeoutMs;
   while (true) {
+    throwIfAborted(input.signal);
     const state = await input.networkState();
+    throwIfAborted(input.signal);
     if (ownsAddressAndEip(state, input.proxyAddress, input.expectedEgressIp)) return state;
     if (input.now() >= deadline) {
       throw new Error(
@@ -291,21 +307,28 @@ async function acquireClaimWithoutTakeover(
     yieldedFile: string;
     sleep: (ms: number) => Promise<void>;
     now: () => number;
+    signal?: AbortSignal;
     onAddressDescribed?: (publicIp: string | undefined) => Promise<void>;
   }
 ): Promise<AcquireClaimOutcome> {
-  const { interfaceId, yieldedFile, sleep, now } = input;
+  const { interfaceId, yieldedFile, sleep, now, signal } = input;
   const instanceId = deps.identity.instanceId;
   const proxyAddress = deps.config.proxyAddress;
   let claimedPrivateIp = false;
   let newlyAssignedPrivateIp = false;
   let awaitingImdsOwnership = false;
+  const unassignPrivateIp = () =>
+    signal
+      ? deps.aws.unassignPrivateIpAddress(interfaceId, proxyAddress, signal)
+      : deps.aws.unassignPrivateIpAddress(interfaceId, proxyAddress);
 
   const yieldToPeer = async (
     ownerEni: string,
     observedHolders: Array<{ networkInterfaceId: string }>
   ): Promise<AcquireClaimOutcome> => {
+    throwIfAborted(signal);
     await deps.writeClaimYielded(yieldedFile);
+    throwIfAborted(signal);
     await deps.removeLocalAddress(proxyAddress).catch(() => {});
     if (
       shouldReleasePrivateIp({
@@ -314,15 +337,18 @@ async function acquireClaimWithoutTakeover(
         claimedPrivateIp,
       })
     ) {
-      await deps.aws.unassignPrivateIpAddress(interfaceId, proxyAddress).catch(() => {});
+      throwIfAborted(signal);
+      await unassignPrivateIp().catch(() => {});
       newlyAssignedPrivateIp = false;
     }
     return { outcome: 'yielded', ownerEni };
   };
 
   try {
-    const { holders, address } = await describeClaimState(deps);
+    throwIfAborted(signal);
+    const { holders, address } = await describeClaimState(deps, signal);
     claimedPrivateIp = holders.some(eni => eni.networkInterfaceId === interfaceId);
+    throwIfAborted(signal);
     await input.onAddressDescribed?.(address?.publicIp);
     const ownerEni = peerClaimOwner({ holders, address, interfaceId, instanceId });
     if (ownerEni) return yieldToPeer(ownerEni, holders);
@@ -334,14 +360,18 @@ async function acquireClaimWithoutTakeover(
 
     if (!claimedPrivateIp) {
       try {
+        throwIfAborted(signal);
         // Never pass AllowReassignment=true so we cannot steal from a healthy peer.
-        await deps.aws.assignPrivateIpAddress(interfaceId, proxyAddress, false);
+        await (signal
+          ? deps.aws.assignPrivateIpAddress(interfaceId, proxyAddress, false, signal)
+          : deps.aws.assignPrivateIpAddress(interfaceId, proxyAddress, false));
         claimedPrivateIp = true;
         newlyAssignedPrivateIp = true;
       } catch (error) {
+        if (signal?.aborted) throw error;
         // A replacement may win the race between DescribeNetworkInterfaces and Assign. Re-check
         // both addresses before surfacing the error so a lost race yields cleanly.
-        const raced = await describeClaimState(deps);
+        const raced = await describeClaimState(deps, signal);
         const racedOwner = peerClaimOwner({
           holders: raced.holders,
           address: raced.address,
@@ -355,7 +385,8 @@ async function acquireClaimWithoutTakeover(
 
     // Re-verify both resources immediately before AssociateAddress: a concurrent replacement
     // may have taken .10 or the Elastic IP since our initial Describe.
-    const verified = await describeClaimState(deps);
+    throwIfAborted(signal);
+    const verified = await describeClaimState(deps, signal);
     const verifiedOwner = peerClaimOwner({
       holders: verified.holders,
       address: verified.address,
@@ -375,18 +406,28 @@ async function acquireClaimWithoutTakeover(
       verified.address.privateIpAddress === input.primaryPrivateIp;
     if (!associatedWithOurPrimaryIp) {
       try {
+        throwIfAborted(signal);
         // Never pass AllowReassociation=true here: EC2 rejects the call if a replacement owns
         // the Elastic IP, so this path yields instead of stealing it.
-        await deps.aws.associateAddress(
-          deps.config.egressAllocationId,
-          interfaceId,
-          input.primaryPrivateIp,
-          false
-        );
+        await (signal
+          ? deps.aws.associateAddress(
+              deps.config.egressAllocationId,
+              interfaceId,
+              input.primaryPrivateIp,
+              false,
+              signal
+            )
+          : deps.aws.associateAddress(
+              deps.config.egressAllocationId,
+              interfaceId,
+              input.primaryPrivateIp,
+              false
+            ));
       } catch (error) {
+        if (signal?.aborted) throw error;
         // A replacement may win the EIP between DescribeAddress and Associate. Re-check both
         // addresses before surfacing the error so a lost race yields cleanly.
-        const raced = await describeClaimState(deps);
+        const raced = await describeClaimState(deps, signal);
         const racedOwner = peerClaimOwner({
           holders: raced.holders,
           address: raced.address,
@@ -398,6 +439,7 @@ async function acquireClaimWithoutTakeover(
       }
     }
 
+    throwIfAborted(signal);
     await deps.configureLocalAddress(proxyAddress);
     awaitingImdsOwnership = true;
     try {
@@ -408,11 +450,13 @@ async function acquireClaimWithoutTakeover(
         timeoutMs: deps.imdsConfirmTimeoutMs ?? 30_000,
         sleep,
         now,
+        signal,
       });
     } catch (error) {
+      if (signal?.aborted) throw error;
       await deps.removeLocalAddress(proxyAddress).catch(() => {});
       awaitingImdsOwnership = false;
-      const raced = await describeClaimState(deps).catch(() => undefined);
+      const raced = await describeClaimState(deps, signal).catch(() => undefined);
       if (raced) {
         const racedOwner = peerClaimOwner({
           holders: raced.holders,
@@ -428,12 +472,14 @@ async function acquireClaimWithoutTakeover(
     newlyAssignedPrivateIp = false;
     return { outcome: 'acquired', expectedEgressIp, hadPrivateIp };
   } catch (error) {
-    if (awaitingImdsOwnership) {
-      await deps.removeLocalAddress(proxyAddress).catch(() => {});
-    }
-    if (newlyAssignedPrivateIp) {
-      newlyAssignedPrivateIp = false;
-      await deps.aws.unassignPrivateIpAddress(interfaceId, proxyAddress).catch(() => {});
+    if (!signal?.aborted) {
+      if (awaitingImdsOwnership) {
+        await deps.removeLocalAddress(proxyAddress).catch(() => {});
+      }
+      if (newlyAssignedPrivateIp) {
+        newlyAssignedPrivateIp = false;
+        await unassignPrivateIp().catch(() => {});
+      }
     }
     throw error;
   }
@@ -447,9 +493,11 @@ export type ProxyClaimBootResult =
 /**
  * Boot path for an instance that already completed its initial CloudFormation signal and then
  * rebooted. /run markers and the local /32 were wiped, but the stack is finished: never use a
- * forcible takeover claim, never signal FAILURE, and never unassign address ownership this ENI
- * already holds. Restore local state if IMDS still confirms ownership; otherwise yield to a peer
- * ENI holding .10, or reclaim an unassigned .10 without AllowReassignment.
+ * forcible takeover claim and never signal FAILURE. Restore local state if IMDS still confirms
+ * ownership; otherwise delegate to acquireClaimWithoutTakeover, which yields when a peer owns .10
+ * or the Elastic IP and, when yielding, unassigns .10 from this ENI if shouldReleasePrivateIp
+ * holds (this ENI is observed as holder or claimed .10 with no peer reported holding it). If no
+ * peer owns either address, reclaim an unassigned .10 without AllowReassignment.
  */
 async function proxyClaimPostSignalBoot(
   deps: ProxyClaimDeps,
@@ -655,41 +703,164 @@ export type ProxyReconcileResult =
   | { action: 'reclaimed' }
   | { action: 'reassociated_eip' };
 
+export const DEFAULT_RECONCILE_INTERVAL_MS = 15_000;
+
+export interface ProxyClaimReconcileLoopOptions {
+  intervalMs?: number;
+  signal?: AbortSignal;
+  onResult?: (result: ProxyReconcileResult) => void;
+  onError?: (error: unknown) => void;
+}
+
+function abortError(signal: AbortSignal): unknown {
+  return signal.reason ?? new DOMException('The operation was aborted', 'AbortError');
+}
+
+function throwIfAborted(signal?: AbortSignal) {
+  if (signal?.aborted) throw abortError(signal);
+}
+
+function raceAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise;
+  if (signal.aborted) {
+    promise.catch(() => {});
+    return Promise.reject(abortError(signal));
+  }
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      cleanup();
+      promise.catch(() => {});
+      reject(abortError(signal));
+    };
+    const cleanup = () => {
+      signal.removeEventListener('abort', onAbort);
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      value => {
+        cleanup();
+        resolve(value);
+      },
+      error => {
+        cleanup();
+        reject(error);
+      }
+    );
+  });
+}
+
+function reconcileSleep(
+  customSleep: ((ms: number) => Promise<void>) | undefined,
+  signal?: AbortSignal
+): (ms: number) => Promise<void> {
+  if (!signal) return customSleep ?? (ms => delay(ms));
+  if (!customSleep) return ms => delay(ms, undefined, { signal });
+  return ms => {
+    throwIfAborted(signal);
+    return raceAbort(customSleep(ms), signal);
+  };
+}
+
+function waitForReconcileInterval(ms: number, signal?: AbortSignal): Promise<boolean> {
+  if (signal?.aborted) return Promise.resolve(false);
+  return new Promise(resolve => {
+    const timer = setTimeout(() => {
+      cleanup();
+      resolve(true);
+    }, ms);
+    const onAbort = () => {
+      cleanup();
+      resolve(false);
+    };
+    const cleanup = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+export async function proxyClaimReconcileLoop(
+  deps: ProxyClaimDeps,
+  options: ProxyClaimReconcileLoopOptions | AbortSignal = {}
+): Promise<void> {
+  const resolved: ProxyClaimReconcileLoopOptions =
+    options instanceof AbortSignal ? { signal: options } : options;
+  const intervalMs = resolved.intervalMs ?? DEFAULT_RECONCILE_INTERVAL_MS;
+  if (!Number.isFinite(intervalMs) || intervalMs <= 0) {
+    throw new Error('Reconcile interval must be a positive finite number');
+  }
+  const signal = resolved.signal;
+  while (!signal?.aborted) {
+    try {
+      const result = await proxyClaimReconcile(deps, signal);
+      if (signal?.aborted) break;
+      resolved.onResult?.(result);
+    } catch (error) {
+      if (signal?.aborted) break;
+      if (resolved.onError) {
+        resolved.onError(error);
+      } else {
+        console.error(
+          `proxy-claim: reconcile failed: ${error instanceof Error ? error.message : String(error)}`
+        );
+      }
+    }
+    if (signal?.aborted) break;
+    if (!(await waitForReconcileInterval(intervalMs, signal))) break;
+  }
+}
+
 /**
  * Periodic reconciliation (15s timer):
  * - Zero AWS API calls in steady state (checks IMDS only).
  * - If .10 or EIP was lost:
- *   - Yields while another ENI holds .10 (healthy replacement in progress).
+ *   - Yields while another ENI holds .10 or another ENI/instance owns the Elastic IP (healthy
+ *     replacement in progress; see peerClaimOwner).
  *   - Immediately reclaims .10 (without AllowReassignment) + EIP when .10 is unassigned (CFN
  *     rollback terminated the failed replacement) or when our ENI still holds .10 without EIP.
  */
-export async function proxyClaimReconcile(deps: ProxyClaimDeps): Promise<ProxyReconcileResult> {
-  const sleep = deps.sleep ?? (ms => delay(ms));
+export async function proxyClaimReconcile(
+  deps: ProxyClaimDeps,
+  signal?: AbortSignal
+): Promise<ProxyReconcileResult> {
+  const sleep = reconcileSleep(deps.sleep, signal);
   const now = deps.now ?? Date.now;
   const expectedFile = deps.config.expectedEgressIpFile ?? DEFAULT_EXPECTED_EGRESS_IP_FILE;
   const readyFile = deps.config.readyFile ?? DEFAULT_READY_FILE;
   const confirmedFile = deps.config.claimConfirmedFile ?? DEFAULT_CLAIM_CONFIRMED_FILE;
   const yieldedFile = deps.config.claimYieldedFile ?? DEFAULT_CLAIM_YIELDED_FILE;
 
+  throwIfAborted(signal);
   let expectedEgressIp = await deps.readExpectedEgressIp(expectedFile);
   if (!expectedEgressIp) {
-    const address = await deps.aws.describeAddress(deps.config.egressAllocationId);
+    throwIfAborted(signal);
+    const address = signal
+      ? await deps.aws.describeAddress(deps.config.egressAllocationId, signal)
+      : await deps.aws.describeAddress(deps.config.egressAllocationId);
     if (!address) throw new Error(`Elastic IP ${deps.config.egressAllocationId} was not found`);
     expectedEgressIp = address.publicIp;
+    throwIfAborted(signal);
     await deps.writeExpectedEgressIp(expectedFile, expectedEgressIp);
   }
 
+  throwIfAborted(signal);
   const state = await deps.networkState();
+  throwIfAborted(signal);
   if (ownsAddressAndEip(state, deps.config.proxyAddress, expectedEgressIp)) {
     await deps.removeClaimYielded(yieldedFile).catch(() => {});
+    throwIfAborted(signal);
     // Re-assert local address in case DHCP lease renewal flushed the secondary /32.
     await deps.configureLocalAddress(deps.config.proxyAddress);
+    throwIfAborted(signal);
     if (!(await deps.proxyRunning())) {
+      throwIfAborted(signal);
       // The boot claim can fail on a transient preflight while the ENI still owns both
       // addresses, and systemd then never starts the dependent proxy. Mark the confirmed
       // ownership first: starting the proxy pulls in the failed claim unit, and its retry must
       // not run the takeover claim. Then start the proxy.
       await deps.writeClaimConfirmed(confirmedFile);
+      throwIfAborted(signal);
       await deps.restartProxy();
       return { action: 'started' };
     }
@@ -697,27 +868,35 @@ export async function proxyClaimReconcile(deps: ProxyClaimDeps): Promise<ProxyRe
   }
 
   // Ownership is lost or incomplete: strip local .10 immediately so no partial traffic is served.
+  throwIfAborted(signal);
   await deps.removeReadyMarker(readyFile).catch(() => {});
+  throwIfAborted(signal);
   await deps.removeLocalAddress(deps.config.proxyAddress).catch(() => {});
 
+  throwIfAborted(signal);
   const result = await acquireClaimWithoutTakeover(deps, {
     interfaceId: state.interfaceId,
     primaryPrivateIp: state.primaryPrivateIp,
     yieldedFile,
     sleep,
     now,
+    signal,
     onAddressDescribed: async publicIp => {
       if (publicIp && publicIp !== expectedEgressIp) {
+        throwIfAborted(signal);
         expectedEgressIp = publicIp;
         await deps.writeExpectedEgressIp(expectedFile, publicIp);
       }
     },
   });
+  throwIfAborted(signal);
   if (result.outcome === 'yielded') return { action: 'yielded', ownerEni: result.ownerEni };
   // Ownership is confirmed. Record it before the restart pulls in a failed claim unit, so its
   // retry cannot reassign the address while this ENI owns it.
   await deps.writeClaimConfirmed(confirmedFile);
+  throwIfAborted(signal);
   await deps.removeClaimYielded(yieldedFile).catch(() => {});
+  throwIfAborted(signal);
   await deps.restartProxy();
   return { action: result.hadPrivateIp ? 'reassociated_eip' : 'reclaimed' };
 }
@@ -729,14 +908,55 @@ async function defaultNetworkDevice(): Promise<string> {
   return match[1];
 }
 
-async function configureKernelAddress(address: string) {
-  const dev = await defaultNetworkDevice();
+export function hasKernelAddress(
+  address: string,
+  interfaces: ReturnType<typeof networkInterfaces> = networkInterfaces()
+): boolean {
+  return Object.values(interfaces).some(entries =>
+    entries?.some(entry => entry.address === address)
+  );
+}
+
+async function replaceKernelAddress(address: string, dev: string) {
   await execFileAsync('ip', ['addr', 'replace', `${address}/32`, 'dev', dev, 'noprefixroute']);
+}
+
+export async function configureKernelAddress(
+  address: string,
+  options: {
+    interfaces?: ReturnType<typeof networkInterfaces>;
+    defaultDevice?: () => Promise<string>;
+    replaceAddress?: (address: string, dev: string) => Promise<void>;
+  } = {}
+) {
+  if (hasKernelAddress(address, options.interfaces)) return;
+  const dev = await (options.defaultDevice ?? defaultNetworkDevice)();
+  await (options.replaceAddress ?? replaceKernelAddress)(address, dev);
 }
 
 async function removeKernelAddress(address: string) {
   const dev = await defaultNetworkDevice();
   await execFileAsync('ip', ['addr', 'del', `${address}/32`, 'dev', dev]).catch(() => {});
+}
+
+async function checkProxySystemdActive(): Promise<boolean> {
+  try {
+    await execFileAsync('systemctl', ['is-active', '--quiet', 'kilo-proxy.service']);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function isProxyServiceRunning(
+  readyFile: string,
+  options: {
+    fileExists?: (path: string) => boolean;
+    systemdActive?: () => Promise<boolean>;
+  } = {}
+): Promise<boolean> {
+  if ((options.fileExists ?? existsSync)(readyFile)) return true;
+  return (options.systemdActive ?? checkProxySystemdActive)();
 }
 
 async function writeFileAtomically(path: string, content: string) {
@@ -782,13 +1002,14 @@ const envSchema = awsStackProxyEnvV2Schema
   });
 
 async function runCli(mode: string | undefined) {
-  if (mode !== 'boot' && mode !== 'signal' && mode !== 'reconcile') {
-    throw new Error('Usage: proxy-claim <boot|signal|reconcile>');
+  if (mode !== 'boot' && mode !== 'signal' && mode !== 'reconcile' && mode !== 'watch') {
+    throw new Error('Usage: proxy-claim <boot|signal|reconcile|watch>');
   }
   const env = envSchema.parse(process.env);
   const role = createInstanceRole();
   const identity = await role.identity();
   const aws = createProxyControlAws({ role, identity });
+  const readyFile = env.KILO_READY_FILE ?? DEFAULT_READY_FILE;
   const deps: ProxyClaimDeps = {
     config: {
       installationId: env.KILO_INSTALLATION_ID,
@@ -829,14 +1050,7 @@ async function runCli(mode: string | undefined) {
     restartProxy: async () => {
       await execFileAsync('systemctl', ['restart', 'kilo-proxy.service']);
     },
-    proxyRunning: async () => {
-      try {
-        await execFileAsync('systemctl', ['is-active', '--quiet', 'kilo-proxy.service']);
-        return true;
-      } catch {
-        return false;
-      }
-    },
+    proxyRunning: async () => isProxyServiceRunning(readyFile),
     hasClaimConfirmed: async path => existsSync(path),
     writeClaimConfirmed: async path => {
       await writeFileAtomically(path, `${new Date().toISOString()}\n`);
@@ -855,9 +1069,23 @@ async function runCli(mode: string | undefined) {
   } else if (mode === 'signal') {
     const result = await proxyClaimSignal(deps);
     console.log(JSON.stringify(result));
-  } else {
+  } else if (mode === 'reconcile') {
     const result = await proxyClaimReconcile(deps);
     console.log(JSON.stringify(result));
+  } else {
+    const controller = new AbortController();
+    const stop = () => controller.abort();
+    process.once('SIGTERM', stop);
+    process.once('SIGINT', stop);
+    try {
+      await proxyClaimReconcileLoop(deps, {
+        signal: controller.signal,
+        onResult: result => console.log(JSON.stringify(result)),
+      });
+    } finally {
+      process.off('SIGTERM', stop);
+      process.off('SIGINT', stop);
+    }
   }
 }
 

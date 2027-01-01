@@ -7,7 +7,7 @@ import {
   workflowGrants,
 } from '../../src/db/schema';
 import type { OrgsDirectory, SsoAuthority } from '../../src/sso-authority/ports';
-import type { ServiceTokenVerifier } from '../../src/subjects/service-tokens';
+import type { ServiceTokenCheck, ServiceTokenVerifier } from '../../src/subjects/service-tokens';
 import type * as PgModule from 'pg';
 import type * as DrizzleNodePostgresModule from 'drizzle-orm/node-postgres';
 import type * as DiscordStreamStoreModule from '../../src/tickets/discord-stream-store';
@@ -684,7 +684,10 @@ describe('discord stream request prefetch', () => {
       expect(bad.response.status).toBe(400);
 
       const unauthorized = await call(path, validBody(path), { username: 'wrong-workload' });
-      expect(unauthorized.response.status).toBe(401);
+      expect(unauthorized.response.status).toBe(403);
+      expect(unauthorized.response.headers.get('WWW-Authenticate')).toBe(
+        'Bearer realm="uts", error="insufficient_scope"'
+      );
 
       const unavailable = await call(path, validBody(path), { verifyStatus: 'unavailable' });
       expect(unavailable.response.status).toBe(503);
@@ -703,5 +706,97 @@ describe('discord stream request prefetch', () => {
     );
     expect(get.status).toBe(405);
     expect(mocks.clients).toBe(0);
+  });
+
+  it('returns RFC 6750 bearer challenges for service-token refusals on every path', async () => {
+    const paths = [
+      '/internal/discord-stream/register',
+      '/internal/discord-stream/issue',
+      '/internal/discord-stream/redeem',
+    ] as const;
+    const scopes = {
+      '/internal/discord-stream/register': 'uts:discord-stream.register',
+      '/internal/discord-stream/issue': 'uts:discord-stream.issue',
+      '/internal/discord-stream/redeem': 'uts:discord-stream.redeem',
+    } as const;
+    const cases: {
+      check: ServiceTokenCheck;
+      status: number;
+      error: string;
+      challenge?: (path: (typeof paths)[number]) => string;
+      retryAfter?: string;
+    }[] = [
+      {
+        check: { status: 'missing' },
+        status: 401,
+        error: 'invalid_token',
+        challenge: () => 'Bearer realm="uts"',
+      },
+      {
+        check: { status: 'invalid' },
+        status: 401,
+        error: 'invalid_token',
+        challenge: () => 'Bearer realm="uts", error="invalid_token"',
+      },
+      {
+        check: { status: 'insufficient_scope' },
+        status: 403,
+        error: 'insufficient_scope',
+        challenge: path => `Bearer error="insufficient_scope", scope="${scopes[path]}"`,
+      },
+      {
+        check: { status: 'workload_refused', workload: 'other-worker' },
+        status: 403,
+        error: 'insufficient_scope',
+        challenge: () => 'Bearer realm="uts", error="insufficient_scope"',
+      },
+      {
+        check: { status: 'verified', workload: 'wrong-workload' },
+        status: 403,
+        error: 'insufficient_scope',
+        challenge: () => 'Bearer realm="uts", error="insufficient_scope"',
+      },
+      {
+        check: { status: 'unavailable', retryAfterSeconds: 17 },
+        status: 503,
+        error: 'temporarily_unavailable',
+        retryAfter: '17',
+      },
+    ];
+
+    for (const path of paths) {
+      for (const testCase of cases) {
+        mocks.clients = 0;
+        mocks.queries = [];
+        const d = deps();
+        d.verify.mockResolvedValue(testCase.check);
+        const response = await handleDiscordStream(
+          request(path, validBody(path)),
+          path,
+          d.config,
+          d.connection,
+          d.ctx,
+          d.verify,
+          d.validateLink,
+          d.ports
+        );
+
+        expect(response.status).toBe(testCase.status);
+        expect(await response.json()).toEqual({ error: testCase.error });
+        expect(response.headers.get('Cache-Control')).toBe('no-store');
+        if (testCase.challenge !== undefined) {
+          expect(response.headers.get('WWW-Authenticate')).toBe(testCase.challenge(path));
+        } else {
+          expect(response.headers.get('WWW-Authenticate')).toBeNull();
+          expect(response.headers.get('Retry-After')).toBe(testCase.retryAfter);
+        }
+        expect(mocks.clients).toBe(0);
+        expect(mocks.queries).toHaveLength(0);
+        expect(d.validateLink).not.toHaveBeenCalled();
+        expect(mocks.registerDiscordStreamRun).not.toHaveBeenCalled();
+        expect(mocks.issueDiscordStreamTicket).not.toHaveBeenCalled();
+        expect(mocks.redeemDiscordStreamTicket).not.toHaveBeenCalled();
+      }
+    }
   });
 });

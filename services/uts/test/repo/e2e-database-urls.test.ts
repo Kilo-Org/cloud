@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -56,6 +56,24 @@ describe('localAdminUrl', () => {
     expect(localAdminUrl()).toBe('postgres://uts_admin:uts-local-admin@127.0.0.1:55432/uts');
   });
 
+  it('treats empty identity-store overrides as unset', () => {
+    process.env.UTS_PG_DATABASE = '';
+    process.env.UTS_ADMIN_USER = '';
+    process.env.UTS_ADMIN_PASSWORD = '';
+    const url = new URL(localAdminUrl());
+    expect(url.host).toBe(`${LOCAL_ADMIN_HOST}:${DEFAULT_UTS_PG_PORT}`);
+    expect(url.pathname).toBe(`/${LOCAL_ADMIN_DATABASE}`);
+    expect(decodeURIComponent(url.username)).toBe(LOCAL_ADMIN_USER);
+    expect(decodeURIComponent(url.password)).toBe(LOCAL_ADMIN_PASSWORD);
+    expect(localAdminConfig()).toEqual({
+      host: LOCAL_ADMIN_HOST,
+      port: DEFAULT_UTS_PG_PORT,
+      database: LOCAL_ADMIN_DATABASE,
+      user: LOCAL_ADMIN_USER,
+      password: LOCAL_ADMIN_PASSWORD,
+    });
+  });
+
   it('round-trips reserved password characters without changing the connection target', () => {
     const password = 'fixture@:/#?%2F &=';
     process.env.UTS_ADMIN_USER = 'isolated_admin';
@@ -111,6 +129,76 @@ it('keeps local database passwords out of command arguments and output', () => {
     }
   );
   expect(output).not.toContain('fixture-');
+});
+
+describe('scripts/local-db.sh identifier validation', () => {
+  const message = 'UTS_ADMIN_USER and UTS_PG_DATABASE must be valid local identifiers';
+
+  it.each([
+    ['UTS_ADMIN_USER', 'invalid@host'],
+    ['UTS_ADMIN_USER', '1leading_digit'],
+    ['UTS_ADMIN_USER', 'bad-name'],
+    ['UTS_ADMIN_USER', 'name;drop'],
+    ['UTS_PG_DATABASE', 'invalid@host'],
+    ['UTS_PG_DATABASE', '1leading_digit'],
+    ['UTS_PG_DATABASE', 'bad-name'],
+    ['UTS_PG_DATABASE', 'name;drop'],
+  ])('rejects an invalid %s before calling docker', (name, value) => {
+    const result = spawnSync(
+      'bash',
+      [
+        '-c',
+        `
+    docker() {
+      echo docker-called >&2
+      exit 99
+    }
+    source scripts/local-db.sh up
+  `,
+      ],
+      {
+        cwd: process.cwd(),
+        encoding: 'utf8',
+        env: { PATH: process.env.PATH, [name]: value },
+      }
+    );
+    expect(result.status).toBe(1);
+    expect(result.stderr.trim()).toBe(message);
+  });
+
+  it.each([
+    ['isolated_admin', 'isolated_1'],
+    ['_admin2', 'db_2'],
+  ])('accepts valid custom identifiers (%s, %s)', (adminUser, adminDatabase) => {
+    const result = spawnSync(
+      'bash',
+      [
+        '-c',
+        `
+    docker() {
+      echo "docker:$1" >&2
+      if [[ "$1" == container ]]; then
+        return 1
+      fi
+      return 0
+    }
+    source scripts/local-db.sh up
+  `,
+      ],
+      {
+        cwd: process.cwd(),
+        encoding: 'utf8',
+        env: {
+          PATH: process.env.PATH,
+          UTS_ADMIN_USER: adminUser,
+          UTS_PG_DATABASE: adminDatabase,
+        },
+      }
+    );
+    expect(result.status).toBe(0);
+    expect(result.stderr).toContain('docker:run');
+    expect(result.stderr).not.toContain('must be valid local identifiers');
+  });
 });
 
 describe('localDatabaseUrl', () => {

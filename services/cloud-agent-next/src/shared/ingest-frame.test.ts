@@ -1,10 +1,30 @@
-import { describe, expect, it } from 'vitest';
+import { jsonStringUtf8ByteLength } from '@kilocode/app-shared/cloud-agent';
+import type * as CloudAgentShared from '@kilocode/app-shared/cloud-agent';
+import { describe, expect, it, vi } from 'vitest';
 import {
   boundIngestEvent,
   isWithinIngestEventLimit,
+  jsonStringAppendByteLength,
   MAX_INGEST_EVENT_BYTES,
   slimPersistedKilocodeEvent,
 } from './ingest-frame.js';
+
+const measureCalls = vi.hoisted(() => ({ utf8: 0, exceeds: 0 }));
+
+vi.mock('@kilocode/app-shared/cloud-agent', async importOriginal => {
+  const actual = await importOriginal<typeof CloudAgentShared>();
+  return {
+    ...actual,
+    utf8ByteLength: (text: string) => {
+      measureCalls.utf8 += 1;
+      return actual.utf8ByteLength(text);
+    },
+    utf8ByteLengthExceeds: (text: string, limit: number) => {
+      measureCalls.exceeds += 1;
+      return actual.utf8ByteLengthExceeds(text, limit);
+    },
+  };
+});
 
 describe('slimPersistedKilocodeEvent', () => {
   it('keeps cheap user message fields and drops summary diffs plus raw errors', () => {
@@ -297,6 +317,53 @@ describe('isWithinIngestEventLimit', () => {
     );
     expect(isWithinIngestEventLimit({ text: 'a'.repeat(MAX_INGEST_EVENT_BYTES) })).toBe(false);
   });
+
+  it('rejects strings longer than the cap without scanning UTF-8 bytes', () => {
+    measureCalls.utf8 = 0;
+    measureCalls.exceeds = 0;
+    expect(isWithinIngestEventLimit('a'.repeat(MAX_INGEST_EVENT_BYTES + 1))).toBe(false);
+    expect(measureCalls.utf8).toBe(0);
+    expect(measureCalls.exceeds).toBe(0);
+  });
+
+  it('uses the bounded UTF-8 check for payloads within the UTF-16 length cap', () => {
+    measureCalls.utf8 = 0;
+    measureCalls.exceeds = 0;
+    expect(isWithinIngestEventLimit('é'.repeat(MAX_INGEST_EVENT_BYTES / 2 + 1))).toBe(false);
+    expect(measureCalls.utf8).toBe(0);
+    expect(measureCalls.exceeds).toBe(1);
+
+    measureCalls.utf8 = 0;
+    measureCalls.exceeds = 0;
+    expect(isWithinIngestEventLimit({ text: 'é'.repeat(MAX_INGEST_EVENT_BYTES / 2) })).toBe(false);
+    expect(measureCalls.utf8).toBe(0);
+    expect(measureCalls.exceeds).toBe(1);
+  });
+});
+
+describe('jsonStringAppendByteLength', () => {
+  it('matches accumulated JSON UTF-8 bytes for escapes, multi-byte text, and split surrogate pairs', () => {
+    const high = String.fromCharCode(0xd83d);
+    const low = String.fromCharCode(0xde00);
+    const cases: { initial: string; chunks: string[] }[] = [
+      { initial: '', chunks: ['ascii', ' text'] },
+      { initial: '', chunks: ['é€', '"\\\n\u0001', 'more'] },
+      { initial: '', chunks: [high, low, high, 'x', low] },
+      { initial: `prefix${high}${low}`, chunks: ['tail', `${high}${low}`] },
+      { initial: `split${high}`, chunks: [`${low}tail`, 'é'] },
+    ];
+    for (const { initial, chunks } of cases) {
+      let text = initial;
+      let bytes = jsonStringUtf8ByteLength(text);
+      for (const chunk of chunks) {
+        bytes += jsonStringAppendByteLength(text, chunk);
+        text += chunk;
+        const expected = new TextEncoder().encode(JSON.stringify(text)).byteLength;
+        expect(jsonStringUtf8ByteLength(text)).toBe(expected);
+        expect(bytes).toBe(expected);
+      }
+    }
+  });
 });
 
 describe('boundIngestEvent', () => {
@@ -314,6 +381,17 @@ describe('boundIngestEvent', () => {
   it('leaves an event that already fits unchanged', () => {
     const event = { type: 'kilo.chunk', properties: { text: 'hi' } };
     expect(boundIngestEvent(event)).toBe(event);
+  });
+
+  it('serializes an unchanged oversized payload only once', () => {
+    const stringify = vi.spyOn(JSON, 'stringify');
+    try {
+      const event = { type: 'kilo.chunk', properties: { text: huge } };
+      expect(boundIngestEvent(event)).toBeNull();
+      expect(stringify).toHaveBeenCalledTimes(1);
+    } finally {
+      stringify.mockRestore();
+    }
   });
 
   it('projects an oversized provider error to the bounded public form', () => {

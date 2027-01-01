@@ -228,6 +228,7 @@ export type SnapshotResolution = {
 };
 
 const ACTIVE_RUNNER_STATES: readonly BuildState[] = ['preparing'];
+const MEMBER_AUTHORIZATION_CONCURRENCY = 8;
 const CAPTURE_POLL_MS = 15_000;
 const LEASE_RENEW_INTERVAL_MS = 60_000;
 /** Retry a `/v1` entitlement lookup that was unavailable; the build deadline bounds the wait. */
@@ -304,14 +305,6 @@ export class EnvironmentBuildCoordinator {
         return { status: 'accepted', buildId: active.id, created: false };
       }
       return { status: 'conflict', reason: 'build_in_progress', buildId: active.id };
-    }
-    const reference = await this.currentReference();
-    if (reference === null) {
-      store.markDeleted(this.deps.now());
-      return { status: 'rejected', reason: 'not_found' };
-    }
-    if (reference.configurationRevision !== request.expectedRevision) {
-      return { status: 'conflict', reason: 'revision_changed', buildId: null };
     }
     const input = await this.deps.environment.buildInput(this.environmentId);
     if (input === null) {
@@ -647,7 +640,13 @@ export class EnvironmentBuildCoordinator {
       now,
       current
     )
-      ? await this.admitAutomatic(request.reference, request.actorUserId, request.admission)
+      ? await this.admitAutomatic(
+          request.reference,
+          input,
+          target.target,
+          request.actorUserId,
+          request.admission
+        )
       : ({ status: 'not_needed' } as const);
     if (admission.status === 'skipped' && admission.reason === 'environment_deleted') {
       return {
@@ -676,6 +675,8 @@ export class EnvironmentBuildCoordinator {
 
   private async admitAutomatic(
     reference: EnvironmentScope,
+    input: ProfileBuildInput,
+    target: EnvironmentBuildTarget,
     actorUserId: string,
     admission: BuildAdmission | undefined
   ): Promise<SnapshotAdmission> {
@@ -710,28 +711,16 @@ export class EnvironmentBuildCoordinator {
       this.deps.now()
     );
     if (!backoff.admit) return { status: 'skipped', reason: 'backoff', retryAt: backoff.retryAt };
-    const input = await this.deps.environment.buildInput(this.environmentId);
-    if (
-      input === null ||
-      input.reference.configurationRevision !== reference.configurationRevision
-    ) {
+    if (input.reference.configurationRevision !== reference.configurationRevision) {
       return { status: 'skipped', reason: 'revision_superseded' };
     }
-    const target = await this.deps.environment.buildTarget({
-      reference: input.reference,
-      repoFullName: input.repoFullName,
-      commands: input.commands,
-      sandboxAllocation: input.sandboxAllocation,
-      egressMode: input.egressMode,
-    });
-    if (!target.ok) return { status: 'skipped', reason: 'unsupported' };
-    if (networkSecretBuildRejection(input.networkSecrets, target.target))
+    if (networkSecretBuildRejection(input.networkSecrets, target))
       return { status: 'skipped', reason: 'unsupported' };
     if (admission === 'sandbox_v1' && this.deps.sandboxV1Admission !== undefined) {
       const entitled = await this.deps.sandboxV1Admission({
         owner: input.reference.owner,
         actorUserId,
-        target: target.target,
+        target,
         recordedAdmission: false,
       });
       if (!entitled.ok) {
@@ -747,7 +736,7 @@ export class EnvironmentBuildCoordinator {
     try {
       admitted = await this.admit(
         input,
-        target.target,
+        target,
         `session:${reference.configurationRevision}:${this.deps.uuid()}`,
         'session',
         actorUserId,
@@ -1326,13 +1315,52 @@ export class EnvironmentBuildCoordinator {
   ): Promise<'ok' | 'unavailable' | 'unauthorized'> {
     const members = buildInputMembers(input);
     if (members.length === 0) return 'unauthorized';
-    for (const member of members) {
-      const git = await this.deps.environment.gitSource({
-        reference: input.reference,
-        member,
-        actorUserId,
-      });
-      if (!git.ok) return git.reason === 'unavailable' ? 'unavailable' : 'unauthorized';
+    const lookup = (member: EnvironmentReferenceRepository) => {
+      try {
+        return this.deps.environment
+          .gitSource({ reference: input.reference, member, actorUserId })
+          .then(
+            git => ({ kind: 'result' as const, git }),
+            (error: unknown) => ({ kind: 'threw' as const, error })
+          );
+      } catch (error) {
+        return Promise.resolve({ kind: 'threw' as const, error });
+      }
+    };
+    for (let offset = 0; offset < members.length; offset += MEMBER_AUTHORIZATION_CONCURRENCY) {
+      const batch = members.slice(offset, offset + MEMBER_AUTHORIZATION_CONCURRENCY);
+      const platformCounts = new Map<
+        EnvironmentReferenceRepository['identity']['platform'],
+        number
+      >();
+      for (const member of batch) {
+        const platform = member.identity.platform;
+        platformCounts.set(platform, (platformCounts.get(platform) ?? 0) + 1);
+      }
+      const outcomes = batch.map(member => ({ member, pending: lookup(member) }));
+      for (const { member, pending } of outcomes) {
+        const outcome = await pending;
+        if (outcome.kind === 'threw') throw outcome.error;
+        let git = outcome.git;
+        if (
+          !git.ok &&
+          git.reason === 'unavailable' &&
+          (member.identity.platform === 'gitlab' || member.identity.platform === 'bitbucket') &&
+          (platformCounts.get(member.identity.platform) ?? 0) > 1
+        ) {
+          // Siblings sharing one OAuth integration can pass the refresh precheck
+          // together, then lose the exchange-lease race and report unavailable.
+          // Wait for the batch to settle so a winning sibling has stored the new
+          // credential, then retry once to reuse it instead of deferring the build.
+          await Promise.all(outcomes.map(entry => entry.pending));
+          const retried = await lookup(member);
+          if (retried.kind === 'threw') throw retried.error;
+          git = retried.git;
+        }
+        if (!git.ok) {
+          return git.reason === 'unavailable' ? 'unavailable' : 'unauthorized';
+        }
+      }
     }
     return 'ok';
   }

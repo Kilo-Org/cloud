@@ -11,6 +11,7 @@ import type * as DispatcherModule from './webhook-trigger-erasure';
 
 jest.mock('@kilocode/web-shared/lib/drizzle', () => ({ db: { select: jest.fn() } }));
 jest.mock('@kilocode/db/external-side-effect-outbox', () => ({
+  ...jest.requireActual<typeof OutboxModule>('@kilocode/db/external-side-effect-outbox'),
   claimDueWebhookTriggerErasures: jest.fn(),
   deleteWebhookTriggerErasure: jest.fn(),
   getWebhookTriggerErasure: jest.fn(),

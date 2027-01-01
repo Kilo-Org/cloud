@@ -2,9 +2,10 @@ import { randomUUID } from 'node:crypto';
 import type { WorkerDb } from '@kilocode/db';
 import {
   agent_environment_profile_mcp_servers,
+  agent_environment_profiles,
   type AgentEnvironmentProfileMcpServer,
 } from '@kilocode/db/schema';
-import { and, eq, count } from 'drizzle-orm';
+import { and, asc, eq, count } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 import {
   anyEncryptedEnvelopeSchema,
@@ -21,7 +22,12 @@ import {
   type ProfileMcpServerResponse,
   type ProfileOwner,
 } from './types';
-import { lockProfileOwnership, verifyProfileOwnership } from './profile-utils';
+import {
+  buildOwnershipCondition,
+  buildProfileCollectionCondition,
+  lockProfileOwnership,
+  verifyProfileOwnership,
+} from './profile-utils';
 import { withProfileTransaction } from './database';
 import {
   MAX_MCP_ENV_OR_HEADERS,
@@ -255,27 +261,6 @@ async function assertMcpServerLimit(
   }
 }
 
-async function fetchMcpServer(
-  db: WorkerDb,
-  mcpServerId: string,
-  profileId: string
-): Promise<AgentEnvironmentProfileMcpServer> {
-  const [server] = await db
-    .select()
-    .from(agent_environment_profile_mcp_servers)
-    .where(
-      and(
-        eq(agent_environment_profile_mcp_servers.id, mcpServerId),
-        eq(agent_environment_profile_mcp_servers.profile_id, profileId)
-      )
-    )
-    .limit(1);
-  if (!server) {
-    throw new TRPCError({ code: 'NOT_FOUND', message: 'MCP server not found' });
-  }
-  return server;
-}
-
 function toResponse(server: AgentEnvironmentProfileMcpServer): ProfileMcpServerResponse {
   return {
     id: server.id,
@@ -292,16 +277,24 @@ function toResponse(server: AgentEnvironmentProfileMcpServer): ProfileMcpServerR
 /**
  * List all MCP servers for a profile.
  * Secret env/header values are masked in the response.
- * Internal: no ownership check; used by `profile-service.getProfile` which has already verified.
+ * Internal: pass `owner` to constrain the read to that owner; callers that
+ * omit it authorize separately.
  */
 export async function listMcpServersForProfile(
   db: WorkerDb,
-  profileId: string
+  profileId: string,
+  owner?: ProfileOwner
 ): Promise<ProfileMcpServerResponse[]> {
   const servers = await db
     .select()
     .from(agent_environment_profile_mcp_servers)
-    .where(eq(agent_environment_profile_mcp_servers.profile_id, profileId))
+    .where(
+      buildProfileCollectionCondition(
+        agent_environment_profile_mcp_servers.profile_id,
+        profileId,
+        owner
+      )
+    )
     .orderBy(agent_environment_profile_mcp_servers.name);
 
   return servers.map(toResponse);
@@ -317,8 +310,28 @@ export async function getProfileMcpServers(
   profileId: string,
   owner: ProfileOwner
 ): Promise<ProfileMcpServerResponse[]> {
-  await verifyProfileOwnership(db, profileId, owner);
-  return listMcpServersForProfile(db, profileId);
+  const rows = await db
+    .select()
+    .from(agent_environment_profiles)
+    .leftJoin(
+      agent_environment_profile_mcp_servers,
+      eq(agent_environment_profile_mcp_servers.profile_id, agent_environment_profiles.id)
+    )
+    .where(and(eq(agent_environment_profiles.id, profileId), buildOwnershipCondition(owner)))
+    .orderBy(asc(agent_environment_profile_mcp_servers.name));
+
+  if (rows.length === 0) {
+    throw new TRPCError({ code: 'NOT_FOUND', message: 'Profile not found' });
+  }
+
+  const servers: ProfileMcpServerResponse[] = [];
+  for (const row of rows) {
+    const server = row.agent_environment_profile_mcp_servers;
+    if (server) {
+      servers.push(toResponse(server));
+    }
+  }
+  return servers;
 }
 
 export async function createMcpServer(
@@ -368,8 +381,26 @@ export async function updateMcpServer(
   input: McpServerInput,
   owner: ProfileOwner
 ): Promise<void> {
-  await verifyProfileOwnership(db, profileId, owner);
-  const existing = await fetchMcpServer(db, mcpServerId, profileId);
+  const rows = await db
+    .select()
+    .from(agent_environment_profiles)
+    .leftJoin(
+      agent_environment_profile_mcp_servers,
+      and(
+        eq(agent_environment_profile_mcp_servers.profile_id, agent_environment_profiles.id),
+        eq(agent_environment_profile_mcp_servers.id, mcpServerId)
+      )
+    )
+    .where(and(eq(agent_environment_profiles.id, profileId), buildOwnershipCondition(owner)))
+    .limit(1);
+
+  if (rows.length === 0) {
+    throw new TRPCError({ code: 'NOT_FOUND', message: 'Profile not found' });
+  }
+  const existing = rows[0].agent_environment_profile_mcp_servers;
+  if (!existing) {
+    throw new TRPCError({ code: 'NOT_FOUND', message: 'MCP server not found' });
+  }
 
   const config = await buildStoredConfig(
     encryption,
@@ -490,6 +521,50 @@ function parseSecretValueRecord(
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
+/** Columns needed to materialize one stored MCP server for a session. */
+export type McpServerForSessionRow = {
+  id: string;
+  name: string;
+  type: 'local' | 'remote';
+  enabled: boolean;
+  timeout: number | null;
+  config: unknown;
+};
+
+/**
+ * Map a stored MCP server row to its session shape. Shared by the per-profile
+ * getter and the bundled session-layer query so both bind KMS leaves and drop
+ * malformed values identically.
+ */
+export function mapMcpServerForSession(
+  profileId: string,
+  server: McpServerForSessionRow
+): McpServerForSession {
+  const config = server.config as StoredMcpConfig;
+  const leafAad = (section: AgentProfileMcpSection) => (leaf: string) =>
+    buildAgentProfileMcpSecretAad(profileId, server.id, section, leaf);
+  if (server.type === 'local') {
+    const c = config as StoredMcpLocalConfig;
+    return {
+      name: server.name,
+      type: 'local' as const,
+      enabled: server.enabled,
+      timeout: server.timeout ?? undefined,
+      command: c.command,
+      environment: parseSecretValueRecord(c.environment, leafAad('environment')),
+    };
+  }
+  const c = config as StoredMcpRemoteConfig;
+  return {
+    name: server.name,
+    type: 'remote' as const,
+    enabled: server.enabled,
+    timeout: server.timeout ?? undefined,
+    url: c.url,
+    headers: parseSecretValueRecord(c.headers, leafAad('headers')),
+  };
+}
+
 /**
  * Internal: load MCP servers (with encrypted envelopes intact) for session preparation.
  * No ownership check — the caller must have already verified.
@@ -499,33 +574,16 @@ export async function getMcpServersForSession(
   profileId: string
 ): Promise<McpServerForSession[]> {
   const servers = await db
-    .select()
+    .select({
+      id: agent_environment_profile_mcp_servers.id,
+      name: agent_environment_profile_mcp_servers.name,
+      type: agent_environment_profile_mcp_servers.type,
+      enabled: agent_environment_profile_mcp_servers.enabled,
+      timeout: agent_environment_profile_mcp_servers.timeout,
+      config: agent_environment_profile_mcp_servers.config,
+    })
     .from(agent_environment_profile_mcp_servers)
     .where(eq(agent_environment_profile_mcp_servers.profile_id, profileId));
 
-  return servers.map(server => {
-    const config = server.config as StoredMcpConfig;
-    const leafAad = (section: AgentProfileMcpSection) => (leaf: string) =>
-      buildAgentProfileMcpSecretAad(profileId, server.id, section, leaf);
-    if (server.type === 'local') {
-      const c = config as StoredMcpLocalConfig;
-      return {
-        name: server.name,
-        type: 'local' as const,
-        enabled: server.enabled,
-        timeout: server.timeout ?? undefined,
-        command: c.command,
-        environment: parseSecretValueRecord(c.environment, leafAad('environment')),
-      };
-    }
-    const c = config as StoredMcpRemoteConfig;
-    return {
-      name: server.name,
-      type: 'remote' as const,
-      enabled: server.enabled,
-      timeout: server.timeout ?? undefined,
-      url: c.url,
-      headers: parseSecretValueRecord(c.headers, leafAad('headers')),
-    };
-  });
+  return servers.map(server => mapMcpServerForSession(profileId, server));
 }

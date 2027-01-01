@@ -227,7 +227,7 @@ export function readWorkspaceSpec(db: WorkspaceSpecDatabase): WorkspaceSpecRecor
 
 export type WorkspaceSpecState = Pick<
   WorkspaceSpecRecord,
-  'contract' | 'desiredState' | 'allocationGeneration'
+  'contract' | 'harness' | 'desiredState' | 'allocationGeneration'
 >;
 
 /**
@@ -238,6 +238,7 @@ export function readWorkspaceSpecState(db: WorkspaceSpecDatabase): WorkspaceSpec
   const row = db
     .select({
       contract: workspaceSpecTable.contract,
+      harness: workspaceSpecTable.harness,
       desiredState: workspaceSpecTable.desired_state,
       allocationGeneration: workspaceSpecTable.allocation_generation,
     })
@@ -247,6 +248,7 @@ export function readWorkspaceSpecState(db: WorkspaceSpecDatabase): WorkspaceSpec
   if (row === undefined) return null;
   return {
     contract: row.contract as WorkspaceContract,
+    harness: row.harness,
     desiredState: row.desiredState as WorkspaceDesiredState,
     allocationGeneration: row.allocationGeneration,
   };

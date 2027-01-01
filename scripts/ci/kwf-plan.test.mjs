@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import {
   chmodSync,
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -25,9 +26,40 @@ import {
 import { buildSelectedObligations, rowsByFamily } from './selected-obligations.mjs';
 import { GHA_DELEGATED_CI_OBLIGATIONS, buildNativePlan, validateNativePlan } from './kwf-plan.mjs';
 import { resolveTaskCommand } from './kwf-task.mjs';
+import { computeTaskCacheKey } from './kwf-task-cache.mjs';
+import {
+  computeWebShardProfiles,
+  discoverWebTestFiles,
+  globToRegExp,
+  normalizeRootDirTags,
+} from './web-test-partition.mjs';
+import webTestShards from '../../scripts/ci/web-test-timing-shards.cjs';
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const readRepo = rel => readFileSync(join(repoRoot, rel), 'utf8');
+
+function addWebShardPartitionFixture(write) {
+  write('apps/web/jest.config.ts', readRepo('apps/web/jest.config.ts'));
+  write(
+    'packages/db/database-backed-suites.json',
+    readRepo('packages/db/database-backed-suites.json')
+  );
+  write('scripts/ci/web-test-timing-shards.cjs', readRepo('scripts/ci/web-test-timing-shards.cjs'));
+  write('scripts/ci/web-test-db-detection.cjs', readRepo('scripts/ci/web-test-db-detection.cjs'));
+  write(
+    'apps/web/src/tests/setup/timing-sequencer.cjs',
+    readRepo('apps/web/src/tests/setup/timing-sequencer.cjs')
+  );
+  write(
+    'apps/web/src/tests/setup/db-test-detection.cjs',
+    readRepo('apps/web/src/tests/setup/db-test-detection.cjs')
+  );
+  write('apps/ai-gateway/src/index.test.ts', 'export const test = true;\n');
+  write('apps/web/src/integration/db-1.integration.test.ts', 'export const dbTest = true;\n');
+  for (let index = 0; index < 12; index++) {
+    write(`apps/web/src/lib/pure-${index}.test.ts`, `export const pure = ${index};\n`);
+  }
+}
 const MOB_TEXT = readRepo('.github/workflows/kilo-app-ci.yml');
 const EXT_TEXT = readRepo('.github/workflows/extension-ci.yml');
 
@@ -149,7 +181,16 @@ function makeFixture(root, { linkNodeModules = true, withLockfile = false } = {}
   write('.gitignore', 'node_modules\n');
   write(
     'package.json',
-    `${JSON.stringify({ name: 'kilocode-monorepo', private: true, scripts: {} }, null, 2)}\n`
+    `${JSON.stringify(
+      {
+        name: 'kilocode-monorepo',
+        private: true,
+        packageManager: 'pnpm@11.1.2',
+        scripts: {},
+      },
+      null,
+      2
+    )}\n`
   );
   if (withLockfile) {
     write(
@@ -588,7 +629,7 @@ for (const caseDef of CASES) {
       .filter(Boolean);
 
     const policyChanged = changedFiles.some(file =>
-      /^(?:\.github\/(?:workflows|actions)\/.+|scripts\/ci\/.+|scripts\/(?:affected-workspaces|changed-dependencies|ci-wiring-suites|validate|build-key-inputs|ttsc-plugin-key)\.mjs|scripts\/changed-workspaces\.sh|scripts\/(?:typecheck-all|lint-all)\.sh|services\/uts\/scripts\/ci-postgres\.ts)$/.test(
+      /^(?:\.github\/(?:workflows|actions)\/.+|scripts\/ci\/.+|scripts\/(?:affected-workspaces|changed-dependencies|ci-wiring-suites|validate|build-key-inputs|harness-sdk-build-key|trpc-declaration-key|ttsc-plugin-key)\.mjs|scripts\/changed-workspaces\.sh|scripts\/(?:typecheck-all|lint-all)\.sh|services\/uts\/scripts\/ci-postgres\.ts)$/.test(
         file
       )
     );
@@ -1495,7 +1536,7 @@ test('standalone workspaces stay native and never poison suite ci', () => {
     assert.deepEqual(mcpCommand.steps.at(-1), {
       command: 'pnpm',
       args: ['--filter', 'kilo-mcp', 'conformance'],
-      env: { VITEST_MAX_WORKERS: '4' },
+      env: { VITEST_MAX_WORKERS: '4', BLACKSMITH_TEST_SELECTION: '0' },
     });
     assert.equal(
       normalizeSuites(mcpPlan).ci.disposition,
@@ -1515,7 +1556,7 @@ test('standalone workspaces stay native and never poison suite ci', () => {
     assert.deepEqual(egressCommand.steps.at(-1), {
       command: 'pnpm',
       args: ['--filter', '@kilocode/github-egress', 'test:aws-templates'],
-      env: { VITEST_MAX_WORKERS: '4' },
+      env: { VITEST_MAX_WORKERS: '4', BLACKSMITH_TEST_SELECTION: '0' },
     });
 
     const heartbeatPlan = planFor('root tsconfig change', {
@@ -1541,7 +1582,7 @@ test('standalone workspaces stay native and never poison suite ci', () => {
         'test:integration',
         'test/integration/user-connection-attachment.test.ts',
       ],
-      env: { VITEST_MAX_WORKERS: '4' },
+      env: { VITEST_MAX_WORKERS: '4', BLACKSMITH_TEST_SELECTION: '0' },
     });
 
     const noHeartbeatPlan = planFor('session-ingest change', {
@@ -1957,6 +1998,375 @@ test('buildNativePlan fails closed when the tested checkout or git diff is broke
   }
 });
 
+test('web-test partition glob expansion supports brace alternatives', () => {
+  const pattern = '**/src/**/*.test.{ts,tsx}';
+  const regex = globToRegExp(pattern);
+  assert.ok(regex.test('apps/web/src/lib/foo.test.ts'));
+  assert.ok(regex.test('apps/web/src/lib/foo.test.tsx'));
+  assert.equal(regex.test('apps/web/src/lib/foo.test.mts'), false);
+  assert.equal(regex.test('apps/web/src/lib/foo.spec.ts'), false);
+});
+
+test('web-test partition normalizes <rootDir> plus .. glob patterns', () => {
+  const normalized = normalizeRootDirTags('<rootDir>/../pkg/**/*.test.ts');
+  assert.equal(normalized, 'apps/pkg/**/*.test.ts');
+  const regex = globToRegExp(normalized);
+  assert.ok(regex.test('apps/pkg/foo.test.ts'));
+  assert.ok(regex.test('apps/pkg/deep/nested/bar.test.ts'));
+  assert.equal(regex.test('apps/web/pkg/foo.test.ts'), false);
+});
+
+test('web-test discovery parses block and line comments in jest.config.ts', () => {
+  const tempRepo = mkdtempSync(join(tmpdir(), 'kwf-web-config-comments-'));
+  try {
+    const write = (rel, body) => {
+      const target = join(tempRepo, rel);
+      mkdirSync(dirname(target), { recursive: true });
+      writeFileSync(target, body);
+    };
+    write(
+      'apps/web/jest.config.ts',
+      [
+        '/** @jest-config-loader esbuild-register */',
+        'export default {',
+        '  roots: [',
+        "    /* a block comment with ' and ] must not break parsing */",
+        "    // a line comment with ' and [ must not toggle a quote",
+        "    '<rootDir>',",
+        '  ],',
+        '  testMatch: [',
+        "    /* another ' comment */",
+        "    '**/src/**/*.test.ts',",
+        '  ],',
+        '  testPathIgnorePatterns: [],',
+        '};',
+        '',
+      ].join('\n')
+    );
+    write('apps/web/src/lib/foo.test.ts', 'export const foo = 1;\n');
+    assert.deepEqual(discoverWebTestFiles(tempRepo), [
+      join(tempRepo, 'apps/web/src/lib/foo.test.ts'),
+    ]);
+  } finally {
+    rmSync(tempRepo, { recursive: true, force: true });
+  }
+});
+
+test('web-test full shards partition every Jest file once and keep Postgres tests off normal profiles', () => {
+  const files = discoverWebTestFiles(repoRoot);
+  assert.ok(files.length > 0, 'discovered web Jest test files');
+  const webRootAbs = resolve(repoRoot, 'apps/web');
+  const webFiles = files.filter(file => file.startsWith(`${webRootAbs}/`));
+  assert.ok(webFiles.length > 0, 'discovered apps/web Jest test files');
+  const tests = files.map(path => ({ path }));
+  const { profiles, partition } = webTestShards.shardProfiles(tests, FULL_WEB_SHARDS.length);
+  assert.equal(partition.split, true, 'real web tree splits DB and pure shards');
+  assert.equal(partition.shards.length, FULL_WEB_SHARDS.length);
+  const shardOf = new Map();
+  for (let index = 0; index < FULL_WEB_SHARDS.length; index++) {
+    for (const test of partition.shards[index]) {
+      assert.ok(!shardOf.has(test.path), `duplicate shard assignment for ${test.path}`);
+      shardOf.set(test.path, index + 1);
+    }
+    if (profiles[index] === 'normal') {
+      assert.ok(
+        index >= partition.dbShardCount,
+        `normal shard ${index + 1} must be past the DB shard boundary`
+      );
+      for (const test of partition.shards[index]) {
+        assert.equal(
+          webTestShards.requiresPostgres(test.path),
+          false,
+          `normal shard ${index + 1} must not run Postgres-requiring ${test.path}`
+        );
+      }
+    } else {
+      assert.equal(profiles[index], 'postgres');
+    }
+  }
+  assert.equal(shardOf.size, files.length, 'all discovered Jest files covered exactly once');
+  const coveredWebFiles = new Set(webFiles.filter(file => shardOf.has(file)));
+  assert.equal(
+    coveredWebFiles.size,
+    webFiles.length,
+    '100% of apps/web test files are covered across the 72 shards'
+  );
+  for (const file of webFiles) {
+    if (!webTestShards.requiresPostgres(file)) continue;
+    assert.equal(
+      profiles[shardOf.get(file) - 1],
+      'postgres',
+      `DB-detected apps/web test ${file} must stay on a postgres shard`
+    );
+  }
+  const computed = computeWebShardProfiles(repoRoot, { shardCount: FULL_WEB_SHARDS.length });
+  assert.equal(computed.dbShardCount, partition.dbShardCount);
+  assert.equal(computed.pureShardCount, partition.pureShardCount);
+  assert.deepEqual(computed.profiles, profiles);
+  assert.ok(computed.dbShardCount > 0 && computed.pureShardCount > 0);
+  for (let index = 0; index < computed.dbShardCount; index++) {
+    assert.equal(computed.profiles[index], 'postgres', `DB shard ${index + 1} stays postgres`);
+  }
+  assert.ok(computed.profiles.includes('normal'), 'proven-pure shards route to the normal profile');
+});
+
+test('kwf-plan routes full web shards by the shared partition and fails closed on missing discovery', () => {
+  const { dir, base, git } = fixture;
+  try {
+    git(['reset', '--quiet', '--hard', base]);
+    git(['clean', '--quiet', '-f']);
+    const write = (rel, body) => {
+      const target = join(dir, rel);
+      mkdirSync(dirname(target), { recursive: true });
+      writeFileSync(target, body);
+    };
+    addWebShardPartitionFixture(write);
+    git(['add', '-A']);
+    git(['commit', '--quiet', '-m', 'web shard partition fixture']);
+    const headSha = git(['rev-parse', 'HEAD']).trim();
+    const computed = computeWebShardProfiles(dir, {
+      shardCount: FULL_WEB_SHARDS.length,
+      changedFiles: [],
+    });
+    assert.equal(computed.split, true);
+    assert.ok(computed.dbShardCount > 0 && computed.pureShardCount > 0);
+    const plan = buildNativePlan(
+      {
+        version: 1,
+        event: 'pull_request',
+        repo: 'Kilo-Org/cloud',
+        testedSha: headSha,
+        baseSha: base,
+        policySha: base,
+        prNumber: 37,
+        forceFull: true,
+        changedFiles: ['docs/note.md'],
+      },
+      { cwd: dir, policyRoot: repoRoot }
+    );
+    assert.deepEqual(validateNativePlan(plan), { ok: true, problems: [] });
+    const fullShardTasks = plan.tasks.filter(
+      task => task.input.kind === 'web-test-shard' && task.input.mode === 'full'
+    );
+    assert.equal(fullShardTasks.length, FULL_WEB_SHARDS.length);
+    for (const task of fullShardTasks) {
+      const expected = computed.profiles[task.input.shard - 1];
+      assert.equal(task.profile, expected, `${task.key} follows the shared partition profile`);
+      if (task.input.shard <= computed.dbShardCount) {
+        assert.equal(task.profile, 'postgres');
+      }
+    }
+    assert.ok(fullShardTasks.some(task => task.profile === 'postgres'));
+    assert.ok(fullShardTasks.some(task => task.profile === 'normal'));
+
+    rmSync(join(dir, 'apps/web/jest.config.ts'));
+    const failed = buildNativePlan(
+      {
+        version: 1,
+        event: 'pull_request',
+        repo: 'Kilo-Org/cloud',
+        testedSha: headSha,
+        baseSha: base,
+        policySha: base,
+        prNumber: 37,
+        forceFull: true,
+        changedFiles: ['docs/note.md'],
+      },
+      { cwd: dir, policyRoot: repoRoot }
+    );
+    for (const task of failed.tasks.filter(
+      entry => entry.input.kind === 'web-test-shard' && entry.input.mode === 'full'
+    )) {
+      assert.equal(task.profile, 'postgres', `${task.key} fails closed without discovery`);
+    }
+  } finally {
+    git(['reset', '--quiet', '--hard', base]);
+    git(['clean', '--quiet', '-f']);
+  }
+});
+
+test('kwf-plan runs from a sparse policy checkout without apps/ and keeps pure web shard profiles', () => {
+  const tempRoot = mkdtempSync(join(tmpdir(), 'kwf-sparse-policy-'));
+  try {
+    const policyDir = join(tempRoot, 'policy');
+    mkdirSync(policyDir, { recursive: true });
+    cpSync(join(repoRoot, 'scripts'), join(policyDir, 'scripts'), { recursive: true });
+    cpSync(join(repoRoot, '.github'), join(policyDir, '.github'), { recursive: true });
+    cpSync(join(repoRoot, 'package.json'), join(policyDir, 'package.json'));
+    assert.equal(existsSync(join(policyDir, 'apps')), false, 'sparse policy omits apps/');
+    const headSha = execFileSync('git', ['rev-parse', '--verify', 'HEAD^{commit}'], {
+      cwd: repoRoot,
+      encoding: 'utf8',
+    }).trim();
+    const run = spawnSync(process.execPath, [join(policyDir, 'scripts/ci/kwf-plan.mjs')], {
+      cwd: repoRoot,
+      input: JSON.stringify({
+        version: 1,
+        event: 'push',
+        repo: 'Kilo-Org/cloud',
+        testedSha: headSha,
+        baseSha: headSha,
+        policySha: headSha,
+        forceFull: true,
+      }),
+      encoding: 'utf8',
+      maxBuffer: 64 * 1024 * 1024,
+    });
+    assert.equal(run.status, 0, `kwf-plan failed: ${run.stderr}`);
+    assert.doesNotMatch(run.stderr, /MODULE_NOT_FOUND/);
+    const plan = JSON.parse(run.stdout);
+    const fullShardTasks = plan.tasks.filter(
+      task => task.input.kind === 'web-test-shard' && task.input.mode === 'full'
+    );
+    assert.equal(fullShardTasks.length, FULL_WEB_SHARDS.length);
+    const expected = computeWebShardProfiles(repoRoot, {
+      shardCount: FULL_WEB_SHARDS.length,
+    });
+    assert.ok(expected !== undefined, 'expected partition profiles for live repo');
+    const actualByShard = new Map(fullShardTasks.map(task => [task.input.shard, task.profile]));
+    for (let shard = 1; shard <= FULL_WEB_SHARDS.length; shard += 1) {
+      assert.equal(
+        actualByShard.get(shard),
+        expected.profiles[shard - 1],
+        `sparse policy checkout profile mismatch for shard ${shard}`
+      );
+    }
+    const normalCount = fullShardTasks.filter(task => task.profile === 'normal').length;
+    const postgresCount = fullShardTasks.filter(task => task.profile === 'postgres').length;
+    assert.ok(normalCount > 0, 'expected at least one proven-pure normal shard');
+    assert.ok(postgresCount > 0, 'expected at least one postgres shard');
+  } finally {
+    rmSync(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test('partition drift and protected changed files fail closed to postgres for all 72 shards', () => {
+  const { dir, base, git } = fixture;
+  try {
+    git(['reset', '--quiet', '--hard', base]);
+    git(['clean', '--quiet', '-f']);
+    const write = (rel, body) => {
+      const target = join(dir, rel);
+      mkdirSync(dirname(target), { recursive: true });
+      writeFileSync(target, body);
+    };
+    addWebShardPartitionFixture(write);
+    git(['add', '-A']);
+    git(['commit', '--quiet', '-m', 'partition drift fixture']);
+    const headSha = git(['rev-parse', 'HEAD']).trim();
+    const planWith = changedFiles =>
+      buildNativePlan(
+        {
+          version: 1,
+          event: 'pull_request',
+          repo: 'Kilo-Org/cloud',
+          testedSha: headSha,
+          baseSha: base,
+          policySha: base,
+          prNumber: 38,
+          forceFull: true,
+          changedFiles,
+        },
+        { cwd: dir, policyRoot: repoRoot }
+      );
+    const assertAllPostgres = plan => {
+      const fullShardTasks = plan.tasks.filter(
+        task => task.input.kind === 'web-test-shard' && task.input.mode === 'full'
+      );
+      assert.equal(fullShardTasks.length, FULL_WEB_SHARDS.length);
+      for (const task of fullShardTasks) {
+        assert.equal(task.profile, 'postgres', `${task.key} fails closed to postgres`);
+      }
+    };
+    const timingShardsPath = join(dir, 'scripts/ci/web-test-timing-shards.cjs');
+    const timingShardsSource = readFileSync(timingShardsPath, 'utf8');
+    assert.match(timingShardsSource, /const DB_SHARD_COST_MULTIPLIER = 2;/);
+    writeFileSync(
+      timingShardsPath,
+      timingShardsSource.replace(
+        'const DB_SHARD_COST_MULTIPLIER = 2;',
+        'const DB_SHARD_COST_MULTIPLIER = 3;'
+      )
+    );
+    assert.equal(
+      computeWebShardProfiles(dir, {
+        shardCount: FULL_WEB_SHARDS.length,
+        changedFiles: [],
+        policyDir: repoRoot,
+      }),
+      undefined,
+      'mutated shared partition code fails closed'
+    );
+    assertAllPostgres(planWith(['docs/note.md']));
+
+    writeFileSync(timingShardsPath, timingShardsSource);
+    assert.equal(
+      computeWebShardProfiles(dir, {
+        shardCount: FULL_WEB_SHARDS.length,
+        changedFiles: ['apps/web/src/tests/setup/timing-sequencer.cjs'],
+        policyDir: repoRoot,
+      }),
+      undefined,
+      'protected changed file fails closed'
+    );
+    assertAllPostgres(planWith(['apps/web/src/tests/setup/timing-sequencer.cjs']));
+
+    const wrapperPath = join(dir, 'apps/web/src/tests/setup/timing-sequencer.cjs');
+    writeFileSync(
+      wrapperPath,
+      `${readFileSync(wrapperPath, 'utf8')}\nfunction shardTests() { return []; }\n`
+    );
+    assert.equal(
+      computeWebShardProfiles(dir, {
+        shardCount: FULL_WEB_SHARDS.length,
+        changedFiles: [],
+        policyDir: repoRoot,
+      }),
+      undefined,
+      'modified delegation wrapper fails closed'
+    );
+    assertAllPostgres(planWith(['docs/note.md']));
+  } finally {
+    git(['reset', '--quiet', '--hard', base]);
+    git(['clean', '--quiet', '-f']);
+  }
+});
+
+test('web-test shard delegation fails closed when TimingSequencer.shard returns a custom slice', () => {
+  const { dir, base, git } = fixture;
+  try {
+    git(['reset', '--quiet', '--hard', base]);
+    git(['clean', '--quiet', '-f']);
+    const write = (rel, body) => {
+      const target = join(dir, rel);
+      mkdirSync(dirname(target), { recursive: true });
+      writeFileSync(target, body);
+    };
+    addWebShardPartitionFixture(write);
+    git(['add', '-A']);
+    git(['commit', '--quiet', '-m', 'shard delegation fixture']);
+    const wrapperPath = join(dir, 'apps/web/src/tests/setup/timing-sequencer.cjs');
+    const wrapperSource = readFileSync(wrapperPath, 'utf8');
+    assert.match(wrapperSource, /return shardTests\(tests, options\);/);
+    writeFileSync(
+      wrapperPath,
+      wrapperSource.replace('return shardTests(tests, options);', 'return tests.slice(0, 1);')
+    );
+    assert.equal(
+      computeWebShardProfiles(dir, {
+        shardCount: FULL_WEB_SHARDS.length,
+        changedFiles: [],
+        policyDir: repoRoot,
+      }),
+      undefined,
+      'mutated shard() body fails closed to postgres'
+    );
+  } finally {
+    git(['reset', '--quiet', '--hard', base]);
+    git(['clean', '--quiet', '-f']);
+  }
+});
+
 test('uts-postgres tasks run the normal profile without sidecar services', () => {
   const { dir, base, git } = fixture;
   const rel = 'services/uts/src/index.ts';
@@ -2005,5 +2415,1084 @@ test('uts-postgres tasks run the normal profile without sidecar services', () =>
   } finally {
     git(['reset', '--quiet', '--hard', base]);
     git(['clean', '--quiet', '-f']);
+  }
+});
+
+const TASK_CACHE_TREE_SHA = '1'.repeat(40);
+const TASK_CACHE_KEY_RE = /^t1:[0-9a-f]{64}$/;
+
+function cacheArgs(taskOverrides = {}, argsOverrides = {}) {
+  const task = {
+    key: 'ci/typecheck/web',
+    suite: 'ci',
+    profile: 'normal',
+    requires: [],
+    obligations: ['typecheck/web'],
+    timeoutSeconds: 100,
+    input: { kind: 'typecheck-group', group: 'web', affected: { full: false, packages: [] } },
+    ...taskOverrides,
+  };
+  return {
+    task,
+    originalLanes: new Map(task.obligations.map(obligation => [obligation, 'normal'])),
+    changedFiles: ['packages/shared/src/index.ts'],
+    forceFull: false,
+    policyChanged: false,
+    testedTreeSha: TASK_CACHE_TREE_SHA,
+    nodeVersion: 'v24.14.1',
+    pnpmVersion: '11.1.2',
+    platform: 'linux',
+    arch: 'x64',
+    ...argsOverrides,
+  };
+}
+
+function workspaceCacheArgs(input, taskOverrides = {}, argsOverrides = {}) {
+  return cacheArgs(
+    {
+      key: 'ci/workspace-tests/shared',
+      suite: 'ci',
+      profile: 'normal',
+      obligations: ['workspace-tests/@kilocode/shared'],
+      input: { kind: 'workspace-packed-bin', bin: null, members: [], ...input },
+      ...taskOverrides,
+    },
+    argsOverrides
+  );
+}
+
+test('task cache keys cover the audited deterministic task allowlist', () => {
+  const eligibleCases = [
+    [
+      'format-check',
+      {
+        key: 'ci/dedicated/format-check',
+        obligations: ['dedicated/format-check'],
+        input: { kind: 'format-check' },
+      },
+    ],
+    [
+      'repo-guards',
+      {
+        key: 'ci/dedicated/repo-guards',
+        obligations: ['dedicated/repo-guards'],
+        input: { kind: 'repo-guards' },
+      },
+    ],
+    ['typecheck-group', {}],
+    [
+      'lint-group',
+      {
+        key: 'ci/lint/packages',
+        obligations: ['lint/packages'],
+        input: { kind: 'lint-group', group: 'packages', affected: { full: false, packages: [] } },
+      },
+    ],
+    [
+      'mobile-typecheck',
+      {
+        key: 'kilo-app-ci/mobile/mobile-typecheck',
+        suite: 'kilo-app-ci',
+        obligations: ['mobile/mobile-typecheck'],
+        input: { kind: 'mobile-typecheck', trpcOnly: false },
+      },
+    ],
+    [
+      'mobile-lint',
+      {
+        key: 'kilo-app-ci/mobile/mobile-lint',
+        suite: 'kilo-app-ci',
+        obligations: ['mobile/mobile-lint'],
+        input: { kind: 'mobile-lint' },
+      },
+    ],
+    [
+      'mobile-test-shard',
+      {
+        key: 'kilo-app-ci/mobile/mobile-test-1/24',
+        suite: 'kilo-app-ci',
+        obligations: ['mobile/mobile-test-1/24'],
+        input: { kind: 'mobile-test-shard', shard: 1, total: 24 },
+      },
+    ],
+    [
+      'web-test-shard full',
+      {
+        key: 'ci/web-test/shard-1',
+        obligations: ['web-test/shard-1'],
+        input: { kind: 'web-test-shard', mode: 'full', shard: 1, shardTotal: 2 },
+      },
+    ],
+    [
+      'web-test-shard related',
+      {
+        key: 'ci/web-test/related-shard-1/2',
+        obligations: ['web-test/related-shard-1/2'],
+        input: {
+          kind: 'web-test-shard',
+          mode: 'related',
+          files: ['apps/web/src/foo.test.ts'],
+          shard: 1,
+          shardTotal: 2,
+        },
+      },
+    ],
+    [
+      'workspace-packed-bin packed',
+      {
+        key: 'ci/workspace-tests/packed-01',
+        obligations: ['workspace-tests/@kilocode/shared', 'workspace-tests/@kilocode/web-shared'],
+        input: {
+          kind: 'workspace-packed-bin',
+          bin: 1,
+          members: [
+            { name: '@kilocode/shared', dir: 'packages/shared', lane: 0 },
+            { name: '@kilocode/web-shared', dir: 'packages/web-shared', lane: 1 },
+          ],
+        },
+      },
+    ],
+    [
+      'workspace-packed-bin single',
+      {
+        key: 'ci/workspace-tests/web-health-check',
+        obligations: ['workspace-tests/web-health-check'],
+        input: {
+          kind: 'workspace-packed-bin',
+          bin: null,
+          members: [{ name: 'web-health-check', dir: 'services/web-health-check' }],
+        },
+      },
+    ],
+  ];
+  for (const [label, taskOverrides] of eligibleCases) {
+    const key = computeTaskCacheKey(cacheArgs(taskOverrides));
+    assert.match(key, TASK_CACHE_KEY_RE, `${label} emits a t1 key`);
+    assert.equal(computeTaskCacheKey(cacheArgs(taskOverrides)), key, `${label} is deterministic`);
+  }
+  const baseKey = computeTaskCacheKey(cacheArgs());
+  assert.equal(
+    computeTaskCacheKey(
+      cacheArgs({
+        input: {
+          affected: { packages: [], full: false },
+          group: 'web',
+          kind: 'typecheck-group',
+        },
+      })
+    ),
+    baseKey,
+    'canonical JSON ignores input property order'
+  );
+  assert.equal(
+    computeTaskCacheKey(cacheArgs({}, { originalLanes: { 'typecheck/web': 'normal' } })),
+    baseKey,
+    'plain-object originalLanes is accepted'
+  );
+  assert.equal(
+    computeTaskCacheKey(cacheArgs({}, { originalLanes: ['normal'] })),
+    baseKey,
+    'array originalLanes is accepted'
+  );
+  assert.equal(
+    computeTaskCacheKey(cacheArgs({}, { hasDependents: false })),
+    baseKey,
+    'explicit hasDependents false matches the default'
+  );
+  assert.notEqual(
+    computeTaskCacheKey(cacheArgs({ profile: 'fast' })),
+    baseKey,
+    'fast and normal profiles produce different keys'
+  );
+  assert.notEqual(
+    computeTaskCacheKey(cacheArgs({}, { testedTreeSha: '2'.repeat(40) })),
+    baseKey,
+    'tree sha is part of the key'
+  );
+  assert.notEqual(
+    computeTaskCacheKey(cacheArgs({}, { nodeVersion: 'v24.14.2' })),
+    baseKey,
+    'node version is part of the key'
+  );
+  assert.notEqual(
+    computeTaskCacheKey(cacheArgs({}, { pnpmVersion: '11.1.3' })),
+    baseKey,
+    'pnpm version is part of the key'
+  );
+  assert.notEqual(
+    computeTaskCacheKey(cacheArgs({}, { platform: 'win32' })),
+    baseKey,
+    'platform is part of the key'
+  );
+  assert.notEqual(
+    computeTaskCacheKey(cacheArgs({}, { arch: 'arm64' })),
+    baseKey,
+    'arch is part of the key'
+  );
+  assert.equal(
+    computeTaskCacheKey(
+      cacheArgs({}, { changedFiles: ['apps/web/src/index.ts', 'docs/guide.md'] })
+    ),
+    baseKey,
+    'non-sensitive changedFiles are omitted from the key'
+  );
+  assert.notEqual(
+    computeTaskCacheKey(
+      cacheArgs({
+        input: {
+          affected: { packages: ['@kilocode/shared'], full: false },
+          group: 'web',
+          kind: 'typecheck-group',
+        },
+      })
+    ),
+    baseKey,
+    'task.input is part of the key'
+  );
+  for (const [label, taskOverrides] of [
+    [
+      'web-test-shard full',
+      {
+        key: 'ci/web-test/shard-1',
+        obligations: ['web-test/shard-1'],
+        input: { kind: 'web-test-shard', mode: 'full', shard: 1, shardTotal: 2 },
+      },
+    ],
+    [
+      'web-test-shard related',
+      {
+        key: 'ci/web-test/related-shard-1/2',
+        obligations: ['web-test/related-shard-1/2'],
+        input: {
+          kind: 'web-test-shard',
+          mode: 'related',
+          files: ['apps/web/src/foo.test.ts'],
+          shard: 1,
+          shardTotal: 2,
+        },
+      },
+    ],
+    [
+      'mobile-test-shard',
+      {
+        key: 'kilo-app-ci/mobile/mobile-test-1/24',
+        suite: 'kilo-app-ci',
+        obligations: ['mobile/mobile-test-1/24'],
+        input: { kind: 'mobile-test-shard', shard: 1, total: 24 },
+      },
+    ],
+    [
+      'workspace-packed-bin',
+      {
+        key: 'ci/workspace-tests/shared',
+        obligations: ['workspace-tests/@kilocode/shared'],
+        input: {
+          kind: 'workspace-packed-bin',
+          bin: null,
+          members: [{ name: '@kilocode/shared', dir: 'packages/shared' }],
+        },
+      },
+    ],
+  ]) {
+    const disabledKey = computeTaskCacheKey(
+      cacheArgs(taskOverrides, { testSelection: 'disabled' })
+    );
+    assert.equal(
+      disabledKey,
+      computeTaskCacheKey(cacheArgs(taskOverrides)),
+      `${label} defaults to the fixed disabled selection mode`
+    );
+    assert.equal(
+      computeTaskCacheKey(cacheArgs(taskOverrides, { testSelection: 'enabled' })),
+      null,
+      `${label} fails closed when selective test execution is enabled`
+    );
+  }
+});
+
+test('task cache eligibility fails closed for every unaudited input', () => {
+  assert.match(computeTaskCacheKey(cacheArgs()), TASK_CACHE_KEY_RE);
+  const nullCases = [
+    ['missing testedTreeSha', cacheArgs({}, { testedTreeSha: undefined })],
+    ['empty testedTreeSha', cacheArgs({}, { testedTreeSha: '' })],
+    ['short testedTreeSha', cacheArgs({}, { testedTreeSha: '1'.repeat(39) })],
+    ['uppercase testedTreeSha', cacheArgs({}, { testedTreeSha: 'A'.repeat(40) })],
+    ['missing nodeVersion', cacheArgs({}, { nodeVersion: undefined })],
+    ['empty pnpmVersion', cacheArgs({}, { pnpmVersion: '' })],
+    ['empty platform', cacheArgs({}, { platform: '' })],
+    ['empty arch', cacheArgs({}, { arch: '' })],
+    ['forceFull', cacheArgs({}, { forceFull: true })],
+    ['policyChanged', cacheArgs({}, { policyChanged: true })],
+    ['non-boolean forceFull', cacheArgs({}, { forceFull: 'true' })],
+    ['missing changedFiles', cacheArgs({}, { changedFiles: undefined })],
+    ['empty changedFiles', cacheArgs({}, { changedFiles: [] })],
+    ['non-array changedFiles', cacheArgs({}, { changedFiles: 'packages/shared/src/index.ts' })],
+    ['empty changed path', cacheArgs({}, { changedFiles: [''] })],
+    ['absolute changed path', cacheArgs({}, { changedFiles: ['/packages/shared/src/index.ts'] })],
+    ['parent changed path', cacheArgs({}, { changedFiles: ['../packages/shared/src/index.ts'] })],
+    ['backslash changed path', cacheArgs({}, { changedFiles: ['packages\\shared\\index.ts'] })],
+    ['dot-segment changed path', cacheArgs({}, { changedFiles: ['packages/./shared/index.ts'] })],
+    ['double-slash changed path', cacheArgs({}, { changedFiles: ['packages//shared/index.ts'] })],
+    ['control changed path', cacheArgs({}, { changedFiles: ['packages/shared/\tindex.ts'] })],
+    ['auth path', cacheArgs({}, { changedFiles: ['packages/shared/src/auth.ts'] })],
+    ['github workflow path', cacheArgs({}, { changedFiles: ['.github/workflows/ci.yml'] })],
+    ['scripts/ci path', cacheArgs({}, { changedFiles: ['scripts/ci/kwf-plan.mjs'] })],
+    ['config/env path', cacheArgs({}, { changedFiles: ['config/env/production.json'] })],
+    [
+      'db migration path',
+      cacheArgs({}, { changedFiles: ['packages/db/src/migrations/0001_drop.sql'] }),
+    ],
+    ['sts path', cacheArgs({}, { changedFiles: ['services/sts/src/index.ts'] })],
+    ['verify path', cacheArgs({}, { changedFiles: ['packages/verify/src/index.ts'] })],
+    [
+      'github-egress path',
+      cacheArgs({}, { changedFiles: ['services/github-egress/src/index.ts'] }),
+    ],
+    [
+      'github-app-relay path',
+      cacheArgs({}, { changedFiles: ['services/github-app-relay/src/index.ts'] }),
+    ],
+    [
+      'github-egress-client path',
+      cacheArgs({}, { changedFiles: ['packages/github-egress-client/src/index.ts'] }),
+    ],
+    [
+      'sandbox-egress path',
+      cacheArgs({}, { changedFiles: ['services/sandbox-egress/src/index.ts'] }),
+    ],
+    ['audit-relay path', cacheArgs({}, { changedFiles: ['services/audit-relay/src/index.ts'] })],
+    [
+      'ai-gateway-secure-proxy path',
+      cacheArgs({}, { changedFiles: ['apps/ai-gateway-secure-proxy/src/index.ts'] }),
+    ],
+    [
+      'sensitive path in mixed list',
+      cacheArgs({}, { changedFiles: ['docs/guide.md', '.github/workflows/ci.yml'] }),
+    ],
+    ['incoming dependency', cacheArgs({ requires: ['ci/dedicated/format-check'] })],
+    ['outgoing dependency', cacheArgs({}, { hasDependents: true })],
+    ['postgres profile', cacheArgs({ profile: 'postgres' })],
+    ['isolated profile', cacheArgs({ profile: 'isolated' })],
+    ['hosted profile', cacheArgs({ profile: 'hosted' })],
+    ['unknown profile', cacheArgs({ profile: 'turbo' })],
+    [
+      'original isolated lane',
+      cacheArgs({}, { originalLanes: new Map([['typecheck/web', 'isolated']]) }),
+    ],
+    [
+      'original hosted lane',
+      cacheArgs({}, { originalLanes: new Map([['typecheck/web', 'hosted']]) }),
+    ],
+    [
+      'original postgres lane',
+      cacheArgs({}, { originalLanes: new Map([['typecheck/web', 'postgres']]) }),
+    ],
+    [
+      'original lane object map isolated',
+      cacheArgs({}, { originalLanes: { 'typecheck/web': 'isolated' } }),
+    ],
+    ['original lane array postgres', cacheArgs({}, { originalLanes: ['postgres'] })],
+    ['missing original lane', cacheArgs({}, { originalLanes: new Map() })],
+    ['missing originalLanes', cacheArgs({}, { originalLanes: undefined })],
+    ['missing task', cacheArgs({}, { task: null })],
+    ['invalid task key', cacheArgs({ key: 'ci/workspace tests/shared' })],
+    ['empty obligations', cacheArgs({ obligations: [] })],
+    ['duplicate obligations', cacheArgs({ obligations: ['typecheck/web', 'typecheck/web'] })],
+    [
+      'missing original lane for second obligation',
+      cacheArgs(
+        { obligations: ['typecheck/web', 'lint/packages'] },
+        { originalLanes: new Map([['typecheck/web', 'normal']]) }
+      ),
+    ],
+    ['suite mismatch', cacheArgs({ suite: 'kilo-app-ci' })],
+    [
+      'event-dependent trpc typecheck group',
+      cacheArgs({
+        key: 'ci/typecheck/trpc',
+        obligations: ['typecheck/trpc'],
+        input: { kind: 'typecheck-group', group: 'trpc', affected: { full: false, packages: [] } },
+      }),
+    ],
+    [
+      'unknown lint group',
+      cacheArgs({
+        key: 'ci/lint/unknown',
+        obligations: ['lint/unknown'],
+        input: { kind: 'lint-group', group: 'unknown', affected: { full: false, packages: [] } },
+      }),
+    ],
+    [
+      'missing input kind',
+      cacheArgs({ input: { group: 'web', affected: { full: false, packages: [] } } }),
+    ],
+    [
+      'typecheck input without affected',
+      cacheArgs({ input: { kind: 'typecheck-group', group: 'web' } }),
+    ],
+    [
+      'typecheck unexpected field',
+      cacheArgs({ input: { kind: 'typecheck-group', group: 'web', affected: {}, extra: true } }),
+    ],
+    ['format-check unexpected field', cacheArgs({ input: { kind: 'format-check', extra: true } })],
+    [
+      'web-build',
+      cacheArgs({
+        key: 'ci/dedicated/build',
+        obligations: ['dedicated/build'],
+        input: { kind: 'web-build' },
+      }),
+    ],
+    [
+      'mobile-ssh-rust-integration',
+      cacheArgs({
+        key: 'kilo-app-ci/mobile/mobile-ssh-rust-integration',
+        suite: 'kilo-app-ci',
+        obligations: ['mobile/mobile-ssh-rust-integration'],
+        input: { kind: 'mobile-ssh-rust-integration' },
+      }),
+    ],
+    [
+      'uts-postgres',
+      cacheArgs({
+        key: 'ci/uts-postgres/container-usage',
+        obligations: ['uts-postgres/container-usage'],
+        input: { kind: 'uts-postgres', suite: 'container-usage' },
+      }),
+    ],
+    [
+      'test-scripts-db',
+      cacheArgs({
+        key: 'ci/test-scripts-db/container-usage',
+        obligations: ['test-scripts-db/container-usage'],
+        input: { kind: 'test-scripts-db', suite: 'container-usage' },
+      }),
+    ],
+    [
+      'catalog-pr',
+      cacheArgs({
+        key: 'kilo-mcp-catalog/catalog/pr',
+        suite: 'kilo-mcp-catalog',
+        obligations: ['catalog/pr'],
+        input: { kind: 'catalog-pr', catalog: true, tooling: false },
+      }),
+    ],
+    [
+      'harness-sdk',
+      cacheArgs({
+        key: 'ci/dedicated/harness-sdk',
+        obligations: ['dedicated/harness-sdk'],
+        input: { kind: 'harness-sdk' },
+      }),
+    ],
+    [
+      'extension-e2e-shard',
+      cacheArgs({
+        key: 'extension-ci/extension/e2e-chrome-1/4',
+        suite: 'extension-ci',
+        obligations: ['extension/e2e-chrome-1/4'],
+        input: { kind: 'extension-e2e-shard', shard: 1, total: 4 },
+      }),
+    ],
+    [
+      'cloud-agent-row',
+      cacheArgs({
+        key: 'ci/cloud-agent-next/cloud-agent-next',
+        obligations: ['cloud-agent-next/cloud-agent-next'],
+        input: {
+          kind: 'cloud-agent-row',
+          row: 'cloud-agent-next',
+          targetedFiles: [],
+          targetedFromTestOnly: false,
+        },
+      }),
+    ],
+    [
+      'ci-wiring-shard',
+      cacheArgs({
+        key: 'ci/dedicated/ci-wiring:1/7',
+        obligations: ['dedicated/ci-wiring:1/7'],
+        input: { kind: 'ci-wiring-shard', shard: 1, total: 7 },
+      }),
+    ],
+    [
+      'test-scripts-shard',
+      cacheArgs({
+        key: 'ci/test-scripts/1/4',
+        obligations: ['test-scripts/1/4'],
+        input: { kind: 'test-scripts-shard', shard: 1, total: 4 },
+      }),
+    ],
+    [
+      'mobile-i18n-leftover',
+      cacheArgs({
+        key: 'kilo-app-ci/mobile/i18n-leftover',
+        suite: 'kilo-app-ci',
+        obligations: ['mobile/i18n-leftover'],
+        input: { kind: 'mobile-i18n-leftover' },
+      }),
+    ],
+    ['unknown kind', cacheArgs({ input: { kind: 'not-a-task-kind' } })],
+    [
+      'workspace heartbeatResponsible',
+      workspaceCacheArgs({
+        members: [
+          {
+            name: 'cloudflare-session-ingest',
+            dir: 'services/session-ingest',
+            heartbeatResponsible: true,
+          },
+        ],
+      }),
+    ],
+    [
+      'workspace heartbeatResponsible false still marked',
+      workspaceCacheArgs({
+        members: [
+          {
+            name: '@kilocode/shared',
+            dir: 'packages/shared',
+            heartbeatResponsible: false,
+          },
+        ],
+      }),
+    ],
+    [
+      'workspace special suite member',
+      workspaceCacheArgs({
+        members: [{ name: '@kilocode/shared', dir: 'packages/shared', suite: 'shard-1' }],
+      }),
+    ],
+    [
+      'workspace extra closure member auto-routing',
+      workspaceCacheArgs({
+        members: [{ name: 'auto-routing', dir: 'services/auto-routing' }],
+      }),
+    ],
+    [
+      'workspace special suite map member',
+      workspaceCacheArgs({
+        members: [{ name: 'kilo-chat', dir: 'services/kilo-chat' }],
+      }),
+    ],
+    [
+      'workspace side-effect member',
+      workspaceCacheArgs({
+        members: [{ name: 'auto-routing-benchmark', dir: 'services/auto-routing-benchmark' }],
+      }),
+    ],
+    [
+      'workspace github egress side-effect member',
+      workspaceCacheArgs({
+        members: [{ name: '@kilocode/github-egress', dir: 'services/github-egress' }],
+      }),
+    ],
+    [
+      'workspace github app relay member',
+      workspaceCacheArgs({
+        members: [{ name: 'github-app-relay', dir: 'services/github-app-relay' }],
+      }),
+    ],
+    [
+      'workspace verify member',
+      workspaceCacheArgs({
+        members: [{ name: '@kilocode/verify', dir: 'packages/verify' }],
+      }),
+    ],
+    [
+      'workspace github egress client member',
+      workspaceCacheArgs({
+        members: [{ name: '@kilocode/github-egress-client', dir: 'packages/github-egress-client' }],
+      }),
+    ],
+    [
+      'workspace sandbox egress member',
+      workspaceCacheArgs({
+        members: [{ name: '@kilocode/sandbox-egress', dir: 'services/sandbox-egress' }],
+      }),
+    ],
+    [
+      'workspace audit relay member',
+      workspaceCacheArgs({
+        members: [{ name: 'cloudflare-audit-relay', dir: 'services/audit-relay' }],
+      }),
+    ],
+    [
+      'workspace kilo-mcp side-effect member',
+      workspaceCacheArgs({
+        members: [{ name: 'kilo-mcp', dir: 'services/kilo-mcp' }],
+      }),
+    ],
+    [
+      'workspace security scope member',
+      workspaceCacheArgs({
+        members: [
+          {
+            name: 'cloudflare-security-auto-analysis',
+            dir: 'services/security-auto-analysis',
+          },
+        ],
+      }),
+    ],
+    [
+      'workspace ai-gateway-secure-proxy with dependency change',
+      workspaceCacheArgs(
+        {
+          members: [
+            {
+              name: 'ai-gateway-secure-proxy',
+              dir: 'apps/ai-gateway-secure-proxy',
+            },
+          ],
+        },
+        {},
+        { changedFiles: ['packages/db/src/client.ts'] }
+      ),
+    ],
+    [
+      'workspace security-auto-analysis with dependency change',
+      workspaceCacheArgs(
+        {
+          members: [
+            {
+              name: 'cloudflare-security-auto-analysis',
+              dir: 'services/security-auto-analysis',
+            },
+          ],
+        },
+        {},
+        { changedFiles: ['packages/db/src/client.ts'] }
+      ),
+    ],
+    [
+      'workspace security-sync with dependency change',
+      workspaceCacheArgs(
+        {
+          members: [
+            {
+              name: 'cloudflare-security-sync',
+              dir: 'services/security-sync',
+            },
+          ],
+        },
+        {},
+        { changedFiles: ['packages/db/src/client.ts'] }
+      ),
+    ],
+    [
+      'workspace worker-uts-auth with dependency change',
+      workspaceCacheArgs(
+        {
+          members: [
+            {
+              name: '@kilocode/worker-uts-auth',
+              dir: 'packages/worker-uts-auth',
+            },
+          ],
+        },
+        {},
+        { changedFiles: ['packages/db/src/client.ts'] }
+      ),
+    ],
+    [
+      'workspace db scope member',
+      workspaceCacheArgs({
+        members: [{ name: '@kilocode/db', dir: 'packages/db' }],
+      }),
+    ],
+    [
+      'workspace e2e scope member',
+      workspaceCacheArgs({
+        members: [{ name: 'e2e-suite', dir: 'packages/e2e-suite' }],
+      }),
+    ],
+    [
+      'workspace integration scope member',
+      workspaceCacheArgs({
+        members: [{ name: 'integration-tests', dir: 'services/integration-tests' }],
+      }),
+    ],
+    [
+      'workspace sensitive member',
+      workspaceCacheArgs({
+        members: [{ name: '@kilocode/shared', dir: 'packages/shared/src/auth' }],
+      }),
+    ],
+    [
+      'workspace worker-utils directory sensitive',
+      workspaceCacheArgs(
+        { members: [{ name: '@kilocode/worker-utils', dir: 'packages/worker-utils' }] },
+        {},
+        { changedFiles: ['packages/db/src/client.ts'] }
+      ),
+    ],
+    [
+      'workspace sts-contracts directory sensitive',
+      workspaceCacheArgs(
+        { members: [{ name: '@kilocode/sts-contracts', dir: 'packages/sts-contracts' }] },
+        {},
+        { changedFiles: ['packages/db/src/client.ts'] }
+      ),
+    ],
+    [
+      'workspace unexpected member key',
+      workspaceCacheArgs({
+        members: [{ name: '@kilocode/shared', dir: 'packages/shared', runner: 'x' }],
+      }),
+    ],
+    [
+      'workspace malformed member name',
+      workspaceCacheArgs({
+        members: [{ name: '-bad', dir: 'packages/shared' }],
+      }),
+    ],
+    [
+      'workspace absolute member dir',
+      workspaceCacheArgs({
+        members: [{ name: '@kilocode/shared', dir: '/packages/shared' }],
+      }),
+    ],
+    [
+      'workspace parent member dir',
+      workspaceCacheArgs({
+        members: [{ name: '@kilocode/shared', dir: 'packages/../shared' }],
+      }),
+    ],
+    [
+      'workspace invalid lane',
+      workspaceCacheArgs({
+        members: [{ name: '@kilocode/shared', dir: 'packages/shared', lane: 2 }],
+      }),
+    ],
+    [
+      'workspace unexpected input key',
+      workspaceCacheArgs({
+        bin: 1,
+        members: [{ name: '@kilocode/shared', dir: 'packages/shared' }],
+        ignoreScripts: true,
+      }),
+    ],
+    ['workspace empty members', workspaceCacheArgs({ members: [] })],
+    [
+      'workspace null bin with packed members',
+      workspaceCacheArgs({
+        bin: null,
+        members: [
+          { name: '@kilocode/shared', dir: 'packages/shared' },
+          { name: '@kilocode/web-shared', dir: 'packages/web-shared' },
+        ],
+      }),
+    ],
+    [
+      'workspace invalid bin',
+      workspaceCacheArgs({
+        bin: 0,
+        members: [{ name: '@kilocode/shared', dir: 'packages/shared' }],
+      }),
+    ],
+    [
+      'workspace too many members',
+      workspaceCacheArgs({
+        bin: 1,
+        members: Array.from({ length: 10 }, (_, index) => ({
+          name: `pkg-${index}`,
+          dir: `packages/pkg-${index}`,
+        })),
+      }),
+    ],
+    [
+      'workspace one forbidden member in packed bin',
+      workspaceCacheArgs({
+        bin: 1,
+        members: [
+          { name: '@kilocode/shared', dir: 'packages/shared' },
+          { name: '@kilocode/db', dir: 'packages/db' },
+        ],
+      }),
+    ],
+  ];
+  for (const [label, args] of nullCases) {
+    assert.equal(computeTaskCacheKey(args), null, `${label} fails closed`);
+  }
+});
+
+function resetFixture() {
+  const { dir, base, git } = fixture;
+  git(['reset', '--quiet', '--hard', base]);
+  git(['clean', '--quiet', '-f']);
+  return { dir, base, git };
+}
+
+function commitFixtureChange(rel, body, message) {
+  const { dir, base, git } = resetFixture();
+  const target = join(dir, rel);
+  mkdirSync(dirname(target), { recursive: true });
+  writeFileSync(target, body);
+  git(['add', '-A']);
+  git(['commit', '--quiet', '-m', message]);
+  return { dir, base, git, headSha: git(['rev-parse', 'HEAD']).trim() };
+}
+
+function planInput(base, headSha, overrides = {}) {
+  return {
+    version: 1,
+    event: 'pull_request',
+    repo: 'Kilo-Org/cloud',
+    testedSha: headSha,
+    baseSha: base,
+    policySha: base,
+    prNumber: 51,
+    ...overrides,
+  };
+}
+
+function withTaskCacheEnv(value, fn) {
+  const saved = process.env.KWF_PLAN_EMIT_CACHE_KEYS;
+  try {
+    if (value === undefined) delete process.env.KWF_PLAN_EMIT_CACHE_KEYS;
+    else process.env.KWF_PLAN_EMIT_CACHE_KEYS = value;
+    return fn();
+  } finally {
+    if (saved === undefined) delete process.env.KWF_PLAN_EMIT_CACHE_KEYS;
+    else process.env.KWF_PLAN_EMIT_CACHE_KEYS = saved;
+  }
+}
+
+test('plans omit task cacheKey unless KWF_PLAN_EMIT_CACHE_KEYS is 1', () => {
+  const { dir, base, git, headSha } = commitFixtureChange(
+    'packages/shared/src/index.ts',
+    'export const value = "changed";\n',
+    'shared change'
+  );
+  try {
+    for (const envValue of [undefined, '0', 'true']) {
+      const plan = withTaskCacheEnv(envValue, () =>
+        buildNativePlan(planInput(base, headSha), { cwd: dir, policyRoot: repoRoot })
+      );
+      assert.ok(plan.tasks.length > 0);
+      for (const task of plan.tasks) {
+        assert.equal(
+          Object.hasOwn(task, 'cacheKey'),
+          false,
+          `task ${task.key} has no cacheKey with env ${String(envValue)}`
+        );
+      }
+    }
+    const plan = withTaskCacheEnv('1', () =>
+      buildNativePlan(planInput(base, headSha), { cwd: dir, policyRoot: repoRoot })
+    );
+    assert.deepEqual(validateNativePlan(plan), { ok: true, problems: [] });
+    for (const task of plan.tasks) {
+      assert.equal(Object.hasOwn(task, 'cacheKey'), true);
+      assert.ok(
+        task.cacheKey === null || TASK_CACHE_KEY_RE.test(task.cacheKey),
+        `task ${task.key} emits null or a t1 key`
+      );
+    }
+  } finally {
+    git(['reset', '--quiet', '--hard', base]);
+    git(['clean', '--quiet', '-f']);
+  }
+});
+
+test('plans emit deterministic t1 cache keys for eligible independent tasks', () => {
+  const shared = commitFixtureChange(
+    'packages/shared/src/index.ts',
+    'export const value = "changed";\n',
+    'shared change'
+  );
+  try {
+    const plan = withTaskCacheEnv('1', () =>
+      buildNativePlan(planInput(shared.base, shared.headSha), {
+        cwd: shared.dir,
+        policyRoot: repoRoot,
+      })
+    );
+    assert.deepEqual(validateNativePlan(plan), { ok: true, problems: [] });
+    const typecheckTasks = plan.tasks.filter(task => task.input.kind === 'typecheck-group');
+    const lintTasks = plan.tasks.filter(task => task.input.kind === 'lint-group');
+    assert.ok(typecheckTasks.length > 0, 'shared change selects typecheck groups');
+    assert.ok(lintTasks.length > 0, 'shared change selects lint groups');
+    const treeSha = shared.git(['rev-parse', 'HEAD^{tree}']).trim();
+    for (const task of [...typecheckTasks, ...lintTasks]) {
+      if (task.input.kind === 'typecheck-group' && task.input.group === 'trpc') {
+        assert.equal(task.cacheKey, null, `${task.key} is event-dependent and fails closed`);
+        continue;
+      }
+      assert.match(task.cacheKey, TASK_CACHE_KEY_RE, `${task.key} emits a t1 key`);
+      assert.equal(
+        task.cacheKey,
+        computeTaskCacheKey({
+          task,
+          originalLanes: new Map(task.obligations.map(id => [id, 'normal'])),
+          changedFiles: ['packages/shared/src/index.ts'],
+          forceFull: false,
+          policyChanged: false,
+          testedTreeSha: treeSha,
+          nodeVersion: process.version,
+          pnpmVersion: '11.1.2',
+        }),
+        `${task.key} matches the canonical key`
+      );
+    }
+  } finally {
+    shared.git(['reset', '--quiet', '--hard', shared.base]);
+    shared.git(['clean', '--quiet', '-f']);
+  }
+
+  const mobile = commitFixtureChange(
+    'apps/mobile/src/index.ts',
+    'export const mobile = 2;\n',
+    'mobile change'
+  );
+  try {
+    const plan = withTaskCacheEnv('1', () =>
+      buildNativePlan(planInput(mobile.base, mobile.headSha), {
+        cwd: mobile.dir,
+        policyRoot: repoRoot,
+      })
+    );
+    assert.deepEqual(validateNativePlan(plan), { ok: true, problems: [] });
+    const mobileKinds = new Set(['mobile-typecheck', 'mobile-lint', 'mobile-test-shard']);
+    const mobileTasks = plan.tasks.filter(task => mobileKinds.has(task.input.kind));
+    assert.ok(mobileTasks.some(task => task.input.kind === 'mobile-typecheck'));
+    assert.ok(mobileTasks.some(task => task.input.kind === 'mobile-lint'));
+    assert.ok(mobileTasks.some(task => task.input.kind === 'mobile-test-shard'));
+    for (const task of mobileTasks) {
+      assert.match(task.cacheKey, TASK_CACHE_KEY_RE, `${task.key} emits a t1 key`);
+    }
+    for (const task of plan.tasks.filter(task => task.input.kind === 'mobile-i18n-leftover')) {
+      assert.equal(task.cacheKey, null, `${task.key} is outside the audited allowlist`);
+    }
+  } finally {
+    mobile.git(['reset', '--quiet', '--hard', mobile.base]);
+    mobile.git(['clean', '--quiet', '-f']);
+  }
+});
+
+test('task cache keys depend on the tested tree, not the commit sha', () => {
+  const { dir, base, git } = resetFixture();
+  try {
+    const rel = 'services/web-health-check/src/index.ts';
+    writeFileSync(join(dir, rel), 'export const health = 1;\n');
+    git(['add', '-A']);
+    git(['commit', '--quiet', '-m', 'health one']);
+    const firstHead = git(['rev-parse', 'HEAD']).trim();
+    const firstTree = git(['rev-parse', 'HEAD^{tree}']).trim();
+    const build = headSha =>
+      withTaskCacheEnv('1', () =>
+        buildNativePlan(planInput(base, headSha), { cwd: dir, policyRoot: repoRoot })
+      );
+    const findTask = plan => {
+      const task = plan.tasks.find(entry =>
+        entry.obligations.some(id => id.startsWith('workspace-tests/web-health-check'))
+      );
+      assert.ok(task, 'web-health-check workspace task exists');
+      assert.equal(task.profile, 'normal');
+      assert.deepEqual(
+        task.input.members.map(member => member.name),
+        ['web-health-check']
+      );
+      return task;
+    };
+    const firstPlan = build(firstHead);
+    assert.deepEqual(validateNativePlan(firstPlan), { ok: true, problems: [] });
+    const firstKey = findTask(firstPlan).cacheKey;
+    assert.match(firstKey, TASK_CACHE_KEY_RE);
+
+    git(['commit', '--quiet', '--allow-empty', '-m', 'same tree new commit']);
+    const secondHead = git(['rev-parse', 'HEAD']).trim();
+    assert.notEqual(secondHead, firstHead);
+    assert.equal(git(['rev-parse', 'HEAD^{tree}']).trim(), firstTree);
+    const secondPlan = build(secondHead);
+    assert.equal(secondPlan.testedSha, secondHead);
+    assert.equal(findTask(secondPlan).cacheKey, firstKey);
+
+    writeFileSync(join(dir, rel), 'export const health = 2;\n');
+    git(['add', '-A']);
+    git(['commit', '--quiet', '-m', 'health two']);
+    const thirdHead = git(['rev-parse', 'HEAD']).trim();
+    assert.notEqual(git(['rev-parse', 'HEAD^{tree}']).trim(), firstTree);
+    const thirdPlan = build(thirdHead);
+    assert.notEqual(findTask(thirdPlan).cacheKey, firstKey);
+    assert.match(findTask(thirdPlan).cacheKey, TASK_CACHE_KEY_RE);
+  } finally {
+    git(['reset', '--quiet', '--hard', base]);
+    git(['clean', '--quiet', '-f']);
+  }
+});
+
+test('plans fail closed for cache keys on full, policy, sensitive, and un-audited runs', () => {
+  const allNullScenarios = [
+    ['forceFull', 'packages/shared/src/index.ts', { forceFull: true }],
+    ['policy change', '.github/workflows/ci.yml', {}],
+    ['sts change', 'services/sts/src/index.ts', {}],
+    ['auth path change', 'packages/shared/src/auth.ts', {}],
+  ];
+  for (const [label, rel, inputOverrides] of allNullScenarios) {
+    const { dir, base, git, headSha } = commitFixtureChange(
+      rel,
+      `changed ${label}\n`,
+      `${label} change`
+    );
+    try {
+      const plan = withTaskCacheEnv('1', () =>
+        buildNativePlan(planInput(base, headSha, inputOverrides), {
+          cwd: dir,
+          policyRoot: repoRoot,
+        })
+      );
+      assert.deepEqual(validateNativePlan(plan), { ok: true, problems: [] }, label);
+      for (const task of plan.tasks) {
+        assert.equal(task.cacheKey, null, `${label}: ${task.key} fails closed`);
+      }
+    } finally {
+      git(['reset', '--quiet', '--hard', base]);
+      git(['clean', '--quiet', '-f']);
+    }
+  }
+
+  const web = commitFixtureChange('apps/web/src/main.ts', 'export const main = 2;\n', 'web change');
+  try {
+    const plan = withTaskCacheEnv('1', () =>
+      buildNativePlan(planInput(web.base, web.headSha), {
+        cwd: web.dir,
+        policyRoot: repoRoot,
+      })
+    );
+    assert.deepEqual(validateNativePlan(plan), { ok: true, problems: [] });
+    const webTasks = plan.tasks.filter(task => task.input.kind === 'web-test-shard');
+    assert.ok(webTasks.length > 0);
+    for (const task of webTasks) {
+      assert.equal(task.profile, 'postgres');
+      assert.equal(task.cacheKey, null, `${task.key} postgres task fails closed`);
+    }
+  } finally {
+    web.git(['reset', '--quiet', '--hard', web.base]);
+    web.git(['clean', '--quiet', '-f']);
+  }
+
+  const isolated = commitFixtureChange(
+    'services/github-egress/src/index.ts',
+    'export const egress = 2;\n',
+    'isolated workspace change'
+  );
+  try {
+    const plan = withTaskCacheEnv('1', () =>
+      buildNativePlan(planInput(isolated.base, isolated.headSha), {
+        cwd: isolated.dir,
+        policyRoot: repoRoot,
+      })
+    );
+    assert.deepEqual(validateNativePlan(plan), { ok: true, problems: [] });
+    const task = plan.tasks.find(entry =>
+      entry.obligations.some(id => id.startsWith('workspace-tests/@kilocode/github-egress'))
+    );
+    assert.ok(task, 'isolated workspace task exists');
+    assert.equal(task.profile, 'normal');
+    assert.equal(task.cacheKey, null, 'original isolated lane fails closed after downgrade');
+  } finally {
+    isolated.git(['reset', '--quiet', '--hard', isolated.base]);
+    isolated.git(['clean', '--quiet', '-f']);
   }
 });

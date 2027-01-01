@@ -21,6 +21,7 @@ import {
   loadHostedEnvironmentForSession,
   listHostedEnvironmentSummaries,
   lockActiveOrganization,
+  readEnvironmentReference,
   updateEnvironment,
   type EnvironmentTransaction,
 } from './environment-service';
@@ -66,6 +67,7 @@ type RecordedStatement =
       forStrength: string | undefined;
       where: unknown;
       orderBy: unknown[];
+      limit: unknown;
     }
   | { kind: 'insert'; table: unknown; rows: unknown }
   | { kind: 'update'; table: unknown; values: Record<string, unknown> }
@@ -89,6 +91,7 @@ function createFakeDatabase(config: FakeDbConfig = {}) {
     private forStrength: string | undefined = undefined;
     private whereClause: unknown = undefined;
     private orderByClauses: unknown[] = [];
+    private limitValue: unknown = undefined;
     private result: Promise<unknown[]> | undefined;
     constructor(private selection: unknown) {}
 
@@ -107,7 +110,8 @@ function createFakeDatabase(config: FakeDbConfig = {}) {
       this.orderByClauses = clauses;
       return this;
     }
-    limit() {
+    limit(value: unknown) {
+      this.limitValue = value;
       return this;
     }
     offset() {
@@ -135,6 +139,7 @@ function createFakeDatabase(config: FakeDbConfig = {}) {
           forStrength: this.forStrength,
           where: this.whereClause,
           orderBy: this.orderByClauses,
+          limit: this.limitValue,
         });
         if (this.forStrength) events.push(`lock:${this.forStrength}`);
         return config.select ? await config.select(info) : [];
@@ -511,6 +516,119 @@ describe('environment service statement work', () => {
     expect(build?.plainVars).toEqual({ PLAIN: 'plain-value' });
     expect(buildFake.state.statements).toHaveLength(1);
     expect(buildFake.state.statements[0]).toMatchObject({ kind: 'select' });
+  });
+
+  test('readEnvironmentReference projects only reference columns without ordering', async () => {
+    const selectedColumns = [
+      'id',
+      'owned_by_organization_id',
+      'owned_by_user_id',
+      'configuration_revision',
+      'repositories',
+      'platform',
+      'repo_full_name',
+      'gitlab_clone_url',
+      'bitbucket_workspace_uuid',
+      'bitbucket_repository_uuid',
+    ].sort();
+    const v2Repositories = [{ platform: 'github', repoFullName: 'acme/widgets' }];
+    const fake = createFakeDatabase({
+      select: ({ selection }) => {
+        if (!selection || typeof selection !== 'object') return [];
+        return [
+          {
+            id: ENV_ID,
+            owned_by_organization_id: ORG_ID,
+            owned_by_user_id: null,
+            configuration_revision: 3,
+            repositories: v2Repositories,
+            platform: null,
+            repo_full_name: null,
+            gitlab_clone_url: null,
+            bitbucket_workspace_uuid: null,
+            bitbucket_repository_uuid: null,
+          },
+        ];
+      },
+    });
+
+    const reference = await readEnvironmentReference(fake.db, ENV_ID);
+
+    expect(reference).toEqual({
+      environmentId: ENV_ID,
+      owner: ORG_OWNER,
+      configurationRevision: 3,
+      repositories: [
+        {
+          identity: { platform: 'github', repoFullName: 'acme/widgets' },
+          repoFullName: 'acme/widgets',
+          leaf: 'widgets',
+        },
+      ],
+    });
+    const v1 = await readEnvironmentReference(
+      createFakeDatabase({
+        select: () => [
+          {
+            id: ENV_ID,
+            owned_by_organization_id: null,
+            owned_by_user_id: 'user-1',
+            configuration_revision: 2,
+            repositories: null,
+            platform: 'github',
+            repo_full_name: 'acme/widgets',
+            gitlab_clone_url: null,
+            bitbucket_workspace_uuid: null,
+            bitbucket_repository_uuid: null,
+          },
+        ],
+      }).db,
+      ENV_ID
+    );
+    expect(v1).toEqual({
+      environmentId: ENV_ID,
+      owner: USER_OWNER,
+      configurationRevision: 2,
+      repository: { platform: 'github', repoFullName: 'acme/widgets' },
+    });
+    const statement = fake.state.statements[0];
+    if (!statement || statement.kind !== 'select') throw new Error('Expected select');
+    expect(Object.keys(statement.selection as Record<string, unknown>).sort()).toEqual(
+      selectedColumns
+    );
+    expect(statement.orderBy).toEqual([]);
+    expect(statement.limit).toBe(1);
+    const dialect = new PgDialect();
+    const where = dialect.sqlToQuery(statement.where as SQL);
+    expect(where.params).toContain(ENV_ID);
+    expect(where.params).toContain(false);
+    expect(where.sql).toContain('is_draft');
+    expect(where.sql).toContain('deleted_at');
+  });
+
+  test('readEnvironmentReference returns null for a missing row and rejects corrupt repositories', async () => {
+    const missing = createFakeDatabase();
+    await expect(readEnvironmentReference(missing.db, ENV_ID)).resolves.toBeNull();
+
+    const corrupt = createFakeDatabase({
+      select: () => [
+        {
+          id: ENV_ID,
+          owned_by_organization_id: null,
+          owned_by_user_id: 'user-1',
+          configuration_revision: 1,
+          repositories: [{ platform: 'github' }],
+          platform: 'github',
+          repo_full_name: 'acme/widgets',
+          gitlab_clone_url: null,
+          bitbucket_workspace_uuid: null,
+          bitbucket_repository_uuid: null,
+        },
+      ],
+    });
+    await expect(readEnvironmentReference(corrupt.db, ENV_ID)).rejects.toThrow(
+      'Environment repositories are invalid'
+    );
   });
 
   test('a KMS secret survives a draft fork and publish copy and stays bound to its owner', async () => {
@@ -899,6 +1017,16 @@ describe('environment service statement work', () => {
     });
 
     expect(result).toEqual({ configurationRevision: 2 });
+    expect(
+      fake.state.statements.filter(
+        statement =>
+          statement.kind === 'select' &&
+          statement.table === cloud_agent_environment_vars &&
+          typeof statement.selection === 'object' &&
+          statement.selection !== null &&
+          'count' in statement.selection
+      )
+    ).toEqual([]);
 
     const deletes = fake.state.statements.filter(
       statement => statement.kind === 'delete' && statement.table === cloud_agent_environment_vars
@@ -1117,6 +1245,32 @@ describe('environment service statement work', () => {
       egress_mode: 'unrestricted',
       egress_allowlist: null,
     });
+  });
+
+  test('updateEnvironment enforces the variable cap from the resulting set before writing', async () => {
+    const storedVars = Array.from({ length: 50 }, (_, index) => ({
+      key: `KEY_${index}`,
+      plainValue: 'value',
+      isSecret: false,
+      delivery: 'env',
+      networkValue: null,
+    }));
+    const fake = createFakeDatabase({
+      select: ({ table }) => {
+        if (table === cloud_agent_environments) return [environmentRow()];
+        if (table === cloud_agent_environment_vars) return storedVars;
+        return [];
+      },
+    });
+
+    await expect(
+      updateEnvironment(fake.db, publicKeyBase64, {
+        owner: USER_OWNER,
+        environmentId: ENV_ID,
+        secrets: [{ key: 'EXTRA', value: 'secret-value' }],
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    expect(fake.state.statements.filter(statement => statement.kind !== 'select')).toEqual([]);
   });
 
   test('updateEnvironment does no UPDATE or variable count scan for a no-op edit', async () => {

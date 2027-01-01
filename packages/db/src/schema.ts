@@ -613,6 +613,10 @@ export const credit_transactions = pgTable(
     index('IDX_credit_transactions_category_stats_cover')
       .on(table.credit_category, table.kilo_user_id, table.created_at, table.amount_microdollars)
       .concurrently(),
+    index('IDX_credit_transactions_user_free_created_category')
+      .on(table.kilo_user_id, table.created_at, table.credit_category)
+      .where(sql`${table.is_free} = true`)
+      .concurrently(),
   ]
 );
 
@@ -15401,6 +15405,18 @@ export const external_side_effect_outbox = pgTable(
       .on(table.operation, table.created_at, table.id)
       .where(sql`${table.status} = 'pending'`)
       .concurrently(),
+    // Claiming due pending rows orders by the coalesced due time before
+    // creation order, without reading terminal, in-flight, or future-backoff
+    // rows.
+    index('IDX_external_side_effect_outbox_pending_due')
+      .on(
+        table.operation,
+        sql`coalesce(${table.next_attempt_at}, '-infinity'::timestamptz)`,
+        table.created_at,
+        table.id
+      )
+      .where(sql`${table.status} = 'pending'`)
+      .concurrently(),
     index('IDX_external_side_effect_outbox_delivered_purge')
       .on(table.delivered_at)
       .where(sql`${table.status} = 'delivered'`)
@@ -15911,6 +15927,10 @@ export const stripe_service_fee_assessments = pgTable(
       .where(
         sql`${table.outcome} = 'charged' AND ${table.settled_at} IS NULL AND ${table.charged_fee_minor} > 0`
       )
+      .concurrently(),
+    index('IDX_stripe_service_fee_assessments_settled_at')
+      .on(table.settled_at)
+      .where(sql`${table.settled_at} IS NOT NULL`)
       .concurrently(),
     enumCheck('stripe_service_fee_assessments_flow_check', table.flow, StripeServiceFeeFlow),
     enumCheck(

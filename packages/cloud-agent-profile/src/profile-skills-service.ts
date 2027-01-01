@@ -6,7 +6,11 @@ import {
 import { and, eq, count } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 import type { ProfileOwner, ProfileSkillResponse } from './types';
-import { lockProfileOwnership, verifyProfileOwnership } from './profile-utils';
+import {
+  buildProfileCollectionCondition,
+  lockProfileOwnership,
+  verifyProfileOwnership,
+} from './profile-utils';
 import {
   MAX_PROFILE_SKILLS,
   MAX_SKILL_NAME_LENGTH,
@@ -96,13 +100,13 @@ async function insertSkill(
   });
 }
 
-async function fetchSkill(
+async function fetchSkillSourceType(
   db: WorkerDb,
   skillId: string,
   profileId: string
-): Promise<AgentEnvironmentProfileSkill> {
+): Promise<AgentEnvironmentProfileSkill['source_type']> {
   const [skill] = await db
-    .select()
+    .select({ source_type: agent_environment_profile_skills.source_type })
     .from(agent_environment_profile_skills)
     .where(
       and(
@@ -114,21 +118,25 @@ async function fetchSkill(
   if (!skill) {
     throw new TRPCError({ code: 'NOT_FOUND', message: 'Skill not found' });
   }
-  return skill;
+  return skill.source_type;
 }
 
 /**
  * List all skills for a profile in name order.
- * Internal: no ownership check; used by `profile-service.getProfile`.
+ * Internal: pass `owner` to constrain the read to that owner; callers that
+ * omit it authorize separately.
  */
 export async function listSkillsForProfile(
   db: WorkerDb,
-  profileId: string
+  profileId: string,
+  owner?: ProfileOwner
 ): Promise<ProfileSkillResponse[]> {
   const skills = await db
     .select()
     .from(agent_environment_profile_skills)
-    .where(eq(agent_environment_profile_skills.profile_id, profileId))
+    .where(
+      buildProfileCollectionCondition(agent_environment_profile_skills.profile_id, profileId, owner)
+    )
     .orderBy(agent_environment_profile_skills.name);
   return skills.map(toResponse);
 }
@@ -189,10 +197,10 @@ export async function updateSkill(
   owner: ProfileOwner
 ): Promise<void> {
   await verifyProfileOwnership(db, profileId, owner);
-  const existing = await fetchSkill(db, skillId, profileId);
+  const sourceType = await fetchSkillSourceType(db, skillId, profileId);
 
   if (
-    existing.source_type === 'skills-sh' &&
+    sourceType === 'skills-sh' &&
     (input.name !== undefined || input.rawMarkdown !== undefined || input.files !== undefined)
   ) {
     throw new TRPCError({
@@ -288,6 +296,37 @@ export type SkillForSession =
       source: string;
     };
 
+/** Columns needed to materialize one stored skill for a session. */
+export type SkillForSessionRow = {
+  name: string;
+  sourceType: string;
+  sourceUrl: string | null;
+  rawMarkdown: string;
+  files: Record<string, string> | null;
+};
+
+/**
+ * Map a stored skill row to its session shape. Shared by the per-profile
+ * getter and the bundled session-layer query so both validate skills.sh source
+ * URLs and filter companion files identically.
+ */
+export function mapSkillForSession(skill: SkillForSessionRow): SkillForSession {
+  if (skill.sourceType === 'skills-sh') {
+    const parsed = skill.sourceUrl ? parseSkillsShSourceUrl(skill.sourceUrl) : null;
+    if (!parsed || parsed.skill !== skill.name) {
+      throw new Error(`Skill '${skill.name}' does not match its skills.sh source URL`);
+    }
+    return { name: skill.name, source: parsed.ownerRepo };
+  }
+  return {
+    name: skill.name,
+    rawMarkdown: skill.rawMarkdown,
+    // Stored rows keep their accepted entries; entries outside the path rule
+    // are dropped.
+    files: acceptedSkillCompanionFiles(skill.files ?? {}),
+  };
+}
+
 export async function getSkillsForSession(
   db: WorkerDb,
   profileId: string
@@ -309,20 +348,5 @@ export async function getSkillsForSession(
     )
     .orderBy(agent_environment_profile_skills.name);
 
-  return skills.map(skill => {
-    if (skill.sourceType === 'skills-sh') {
-      const parsed = skill.sourceUrl ? parseSkillsShSourceUrl(skill.sourceUrl) : null;
-      if (!parsed || parsed.skill !== skill.name) {
-        throw new Error(`Skill '${skill.name}' does not match its skills.sh source URL`);
-      }
-      return { name: skill.name, source: parsed.ownerRepo };
-    }
-    return {
-      name: skill.name,
-      rawMarkdown: skill.rawMarkdown,
-      // Stored rows keep their accepted entries; entries outside the path rule
-      // are dropped.
-      files: acceptedSkillCompanionFiles(skill.files ?? {}),
-    };
-  });
+  return skills.map(skill => mapSkillForSession(skill));
 }

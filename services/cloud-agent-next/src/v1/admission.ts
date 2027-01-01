@@ -2,6 +2,7 @@ import { and, eq, isNull, sql } from 'drizzle-orm';
 import type { BillingPolicyAdmission, ComputeBillingPolicy } from '@kilocode/container-usage';
 import {
   CLOUDFLARE_CONTAINERS_DEFAULT_ALLOCATION,
+  CLOUDFLARE_CONTAINERS_INSTANCES,
   getSandboxAllocationInstance,
   type SandboxAllocation,
 } from '@kilocode/worker-utils/sandbox-allocation';
@@ -36,6 +37,7 @@ import {
 } from '../sandbox-v1-catalog.js';
 import { V1Failure, forbidden, invalid } from './errors.js';
 import type { RecordedBillingAdmission } from '../shared/recorded-billing-admission.js';
+import type { AccountAdmissionContext } from '../container-account-admission.js';
 
 export { PROVIDER_SIZES, sizeOf } from '../sandbox-v1-catalog.js';
 export type { V1Provider, V1Size } from '../sandbox-v1-catalog.js';
@@ -60,6 +62,69 @@ export type V1ResolvedPlacement = {
 const ENTITLEMENT_TTL_MS = 60_000;
 const ENTITLEMENT_CACHE_LIMIT = 1024;
 const entitlementCache = new Map<string, { credentialId: string | null; at: number }>();
+
+type BillingPolicyCacheEntry = { admission: BillingPolicyAdmission; at: number };
+
+/** How long one payer's resolved managed-compute billing policy stays cached in the isolate. */
+const BILLING_POLICY_TTL_MS = 60_000;
+const BILLING_POLICY_CACHE_LIMIT = 1024;
+const billingPolicyCache = new Map<string, BillingPolicyCacheEntry>();
+
+function billingPolicyKey(env: Env, principal: V1Principal, service: string): string {
+  const subject = principal.orgId === null ? `user:${principal.userId}` : `org:${principal.orgId}`;
+  return `${env.ENVIRONMENT}:${service}:${subject}`;
+}
+
+/** Clears all cached billing-policy lookups in this isolate. */
+export function clearBillingPolicyCache(): void {
+  billingPolicyCache.clear();
+}
+
+/**
+ * Resolves one payer's managed-compute billing policy, caching resolved admissions briefly.
+ * A stale entry is dropped before a lookup so an outage stays retryable without a failed lookup
+ * evicting a fresher concurrent success.
+ * Returns a cached admission synchronously so hot checks avoid an extra async hop; a miss
+ * falls through to the async lookup.
+ */
+function cachedBillingPolicyForOwner(
+  env: Env,
+  principal: V1Principal,
+  service: string
+): BillingPolicyAdmission | Promise<BillingPolicyAdmission> {
+  const key = billingPolicyKey(env, principal, service);
+  const cached = billingPolicyCache.get(key);
+  if (cached !== undefined && Date.now() - cached.at < BILLING_POLICY_TTL_MS) {
+    return cached.admission;
+  }
+  return loadBillingPolicyForOwner(env, principal, service, key);
+}
+
+async function loadBillingPolicyForOwner(
+  env: Env,
+  principal: V1Principal,
+  service: string,
+  key: string
+): Promise<BillingPolicyAdmission> {
+  // Drop any expired entry before awaiting so a failed load cannot evict a fresher
+  // concurrent success that stores the same key while this lookup is in flight.
+  billingPolicyCache.delete(key);
+  const admission = await billingPolicyForOwner(
+    env,
+    {
+      userId: principal.userId,
+      ...(principal.orgId === null ? {} : { orgId: principal.orgId }),
+    },
+    service
+  );
+  billingPolicyCache.delete(key);
+  if (billingPolicyCache.size >= BILLING_POLICY_CACHE_LIMIT) {
+    const oldest = billingPolicyCache.keys().next();
+    if (!oldest.done) billingPolicyCache.delete(oldest.value);
+  }
+  billingPolicyCache.set(key, { admission, at: Date.now() });
+  return admission;
+}
 
 function logRefusal(
   event: string,
@@ -90,10 +155,22 @@ export function assertSandboxV1Enabled(env: Env, principal: V1Principal): void {
  * The live account gate. It reads the app account directly, never through the container
  * concurrency switch, so a blocked account cannot keep running compute.
  */
-export async function assertAccountHealthy(env: Env, userId: string): Promise<void> {
-  let account: Awaited<ReturnType<typeof findKiloUserPepper>>;
+export async function assertAccountHealthy(
+  env: Env,
+  userId: string,
+  accountAdmission?: AccountAdmissionContext
+): Promise<void> {
+  let account: { exists: boolean; blocked: boolean } | undefined;
   try {
-    account = await findKiloUserPepper(env.HYPERDRIVE.connectionString, userId);
+    if (accountAdmission !== undefined) {
+      account = await accountAdmission.read(userId);
+    } else {
+      const found = await findKiloUserPepper(env.HYPERDRIVE.connectionString, userId);
+      account =
+        found === null || found === undefined
+          ? undefined
+          : { exists: true, blocked: found.blocked };
+    }
   } catch (error) {
     logControlDiagnostic(
       'cloud_agent_account_check_unavailable',
@@ -105,7 +182,7 @@ export async function assertAccountHealthy(env: Env, userId: string): Promise<vo
       retryAfterSeconds: 2,
     });
   }
-  if (!account || account.blocked) {
+  if (!account || !account.exists || account.blocked) {
     logRefusal('cloud_agent_sandbox_v1_admission_refused', { reason: 'account_blocked' });
     throw forbidden('account_blocked', 'The account cannot use sandbox compute');
   }
@@ -119,28 +196,40 @@ type LiveIdentityAdmission = { ok: true } | { ok: false; reason: string; retryab
  */
 async function assertOrganizationAccess(
   env: Env,
-  principal: V1Principal
+  principal: V1Principal,
+  accountAdmission?: AccountAdmissionContext
 ): Promise<LiveIdentityAdmission> {
+  const organizationId = principal.orgId;
+  let membership: Promise<{ ok: true; member: boolean } | { ok: false }> | undefined;
+  if (organizationId !== null) {
+    try {
+      membership = Promise.resolve(
+        hasEffectiveOrganizationAccess(getPgDb(env), {
+          kiloUserId: principal.userId,
+          organizationId,
+        })
+      ).then(
+        member => ({ ok: true as const, member: member === true }),
+        () => ({ ok: false as const })
+      );
+    } catch {
+      membership = Promise.resolve({ ok: false as const });
+    }
+  }
   try {
-    await assertAccountHealthy(env, principal.userId);
+    await assertAccountHealthy(env, principal.userId, accountAdmission);
   } catch (error) {
     if (error instanceof V1Failure) {
       return { ok: false, reason: error.code, retryable: error.status === 503 };
     }
     throw error;
   }
-  if (principal.orgId !== null) {
-    let member: boolean;
-    try {
-      member = await hasEffectiveOrganizationAccess(getPgDb(env), {
-        kiloUserId: principal.userId,
-        organizationId: principal.orgId,
-      });
-    } catch {
-      return { ok: false, reason: 'organization_membership_unavailable', retryable: true };
-    }
-    if (!member) return { ok: false, reason: 'organization_access_revoked', retryable: false };
+  if (membership === undefined) return { ok: true };
+  const result = await membership;
+  if (!result.ok) {
+    return { ok: false, reason: 'organization_membership_unavailable', retryable: true };
   }
+  if (!result.member) return { ok: false, reason: 'organization_access_revoked', retryable: false };
   return { ok: true };
 }
 
@@ -170,14 +259,8 @@ async function managedComputeAdmission(
   const service = managedComputeService(allocation);
   if (service === null) return { admitted: false };
   try {
-    const admission = await billingPolicyForOwner(
-      env,
-      {
-        userId: principal.userId,
-        ...(principal.orgId === null ? {} : { orgId: principal.orgId }),
-      },
-      service
-    );
+    const pending = cachedBillingPolicyForOwner(env, principal, service);
+    const admission = pending instanceof Promise ? await pending : pending;
     return {
       admitted: billingAllowsManagedSelection(admission),
       policy: admission.policy,
@@ -337,7 +420,11 @@ export async function resolvePlacement(
     );
   }
   if (provider === 'kilo-managed') {
-    if (!(await managedComputeAdmission(env, principal, allocation)).admitted) {
+    const admission =
+      'managedAdmission' in selection && selection.managedAdmission !== undefined
+        ? selection.managedAdmission
+        : await managedComputeAdmission(env, principal, allocation);
+    if (!admission.admitted) {
       logRefusal('cloud_agent_sandbox_v1_admission_refused', {
         reason: 'managed_compute_not_paid',
         hasOrganization: principal.orgId !== null,
@@ -372,7 +459,7 @@ export async function resolvePlacement(
 }
 
 type DefaultPlacement =
-  | { provider: V1Provider }
+  | { provider: V1Provider; managedAdmission?: ManagedComputeAdmission }
   | { refusal: 'unsupported_size' | 'no_entitled_provider' };
 
 /**
@@ -390,9 +477,12 @@ async function defaultPlacement(
   let unknown = false;
   let entitled = false;
   for (const provider of PUBLIC_SANDBOX_PROVIDERS) {
+    const allocation = resolveAllocation(provider, size);
     let isEntitled: boolean;
+    let managedAdmission: ManagedComputeAdmission | undefined;
     if (provider === 'kilo-managed') {
-      isEntitled = (await managedComputeAdmission(env, principal)).admitted;
+      managedAdmission = await managedComputeAdmission(env, principal, allocation ?? undefined);
+      isEntitled = managedAdmission.admitted;
     } else {
       try {
         isEntitled = (await byocEntitlement(env, principal)) !== null;
@@ -400,13 +490,15 @@ async function defaultPlacement(
         if (!(error instanceof V1Failure)) throw error;
         // Only a provider that could serve the size makes the answer retryable; an unknown
         // lookup of an incompatible provider cannot change the outcome, so it stays definitive.
-        if (resolveAllocation(provider, size) !== null) unknown = true;
+        if (allocation !== null) unknown = true;
         continue;
       }
     }
     if (!isEntitled) continue;
     entitled = true;
-    if (resolveAllocation(provider, size) !== null) return { provider };
+    if (allocation !== null) {
+      return provider === 'kilo-managed' ? { provider, managedAdmission } : { provider };
+    }
   }
   if (unknown) throw byocUnknownFailure();
   return { refusal: entitled ? 'unsupported_size' : 'no_entitled_provider' };
@@ -605,6 +697,8 @@ export async function admitWorkspaceCompute(input: {
   >;
   /** Admission already recorded for this allocation's lease, when reused on a renewal. */
   recordedAdmission?: RecordedWorkspaceBillingAdmission;
+  /** One attempt's fresh authoritative account reads shared with container admission. */
+  accountAdmission?: AccountAdmissionContext;
 }): Promise<
   | { ok: true; freshAdmission?: FreshBillingAdmission }
   | { ok: false; reason: string; retryable?: true; factoryVerifierUnavailable?: never }
@@ -641,7 +735,7 @@ export async function admitWorkspaceCompute(input: {
         return { ok: false, reason: 'workflow_not_authorized' };
       }
     }
-    const identity = await assertOrganizationAccess(input.env, principal);
+    const identity = await assertOrganizationAccess(input.env, principal, input.accountAdmission);
     if (!identity.ok) {
       return identity.retryable
         ? { ok: false, reason: identity.reason, retryable: true }
@@ -760,6 +854,16 @@ function builderAllocationForTarget(
   return allocation;
 }
 
+/** Each builder instance maps to one fixed billing service for the life of the isolate. */
+const BUILDER_TARGET_SERVICES: Record<string, string | null> = Object.fromEntries(
+  CLOUDFLARE_CONTAINERS_INSTANCES.map(instance => [
+    instance,
+    managedComputeService(
+      builderAllocationForTarget({ provider: 'cloudflare-containers', instance })
+    ),
+  ])
+);
+
 /**
  * Returns the managed compute policy for an environment build target without denying shadow.
  * A lookup failure leaves the balance requirement in place so this preflight does not change
@@ -771,17 +875,11 @@ export async function environmentBuildTargetPolicy(
   target: EnvironmentBuildTarget
 ): Promise<BillingPolicyAdmission | null> {
   if (target.provider !== 'cloudflare-containers') return null;
-  const service = managedComputeService(builderAllocationForTarget(target));
+  const service = BUILDER_TARGET_SERVICES[target.instance] ?? null;
   if (service === null) return null;
   try {
-    return await billingPolicyForOwner(
-      env,
-      {
-        userId: principal.userId,
-        ...(principal.orgId === null ? {} : { orgId: principal.orgId }),
-      },
-      service
-    );
+    const pending = cachedBillingPolicyForOwner(env, principal, service);
+    return pending instanceof Promise ? await pending : pending;
   } catch {
     return null;
   }
@@ -854,14 +952,8 @@ export async function admitEnvironmentBuildTarget(
       try {
         const service = managedComputeService(allocation);
         if (service !== null) {
-          policyAdmission = await billingPolicyForOwner(
-            env,
-            {
-              userId: principal.userId,
-              ...(principal.orgId === null ? {} : { orgId: principal.orgId }),
-            },
-            service
-          );
+          const pending = cachedBillingPolicyForOwner(env, principal, service);
+          policyAdmission = pending instanceof Promise ? await pending : pending;
         }
       } catch {
         policyAdmission = null;

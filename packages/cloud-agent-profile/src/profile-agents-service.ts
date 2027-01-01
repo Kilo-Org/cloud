@@ -11,6 +11,7 @@ import { TRPCError } from '@trpc/server';
 import type { ProfileOwner, ProfileAgentResponse } from './types';
 import {
   buildOwnershipCondition,
+  buildProfileCollectionCondition,
   lockProfileOwnership,
   verifyProfileOwnership,
 } from './profile-utils';
@@ -97,16 +98,20 @@ async function assertAgentExists(db: WorkerDb, agentId: string, profileId: strin
 
 /**
  * List all agents for a profile in slug order.
- * Internal: no ownership check; used by `profile-service.getProfile`.
+ * Internal: pass `owner` to constrain the read to that owner; callers that
+ * omit it authorize separately.
  */
 export async function listAgentsForProfile(
   db: WorkerDb,
-  profileId: string
+  profileId: string,
+  owner?: ProfileOwner
 ): Promise<ProfileAgentResponse[]> {
   const rows = await db
     .select()
     .from(agent_environment_profile_agents)
-    .where(eq(agent_environment_profile_agents.profile_id, profileId))
+    .where(
+      buildProfileCollectionCondition(agent_environment_profile_agents.profile_id, profileId, owner)
+    )
     .orderBy(agent_environment_profile_agents.slug);
   return rows.map(toResponse);
 }
@@ -263,6 +268,31 @@ export type SessionAgents = {
   skippedSlugs: string[];
 };
 
+/** Columns needed to materialize stored agents for a session. */
+export type AgentForSessionRow = {
+  slug: string;
+  name: string;
+  config: unknown;
+};
+
+/**
+ * Split stored agent rows into materialized agents and skipped CLI-owned
+ * slugs. Shared by the per-profile getter and the bundled session-layer query
+ * so both apply the reserved-slug rule and config validation identically.
+ */
+export function mapAgentsForSession(rows: readonly AgentForSessionRow[]): SessionAgents {
+  return {
+    agents: rows
+      .filter(row => !isReservedAgentSlug(row.slug))
+      .map(row => ({
+        slug: row.slug,
+        name: row.name,
+        config: StoredAgentConfigSchema.parse(row.config ?? {}),
+      })),
+    skippedSlugs: rows.filter(row => isReservedAgentSlug(row.slug)).map(row => row.slug),
+  };
+}
+
 /**
  * A stored agent whose id belongs to the CLI stays visible in the profile
  * editor, and a session materializes only the agents that have an id of their
@@ -278,14 +308,5 @@ export async function getAgentsForSession(db: WorkerDb, profileId: string): Prom
     .from(agent_environment_profile_agents)
     .where(eq(agent_environment_profile_agents.profile_id, profileId))
     .orderBy(agent_environment_profile_agents.slug);
-  return {
-    agents: rows
-      .filter(row => !isReservedAgentSlug(row.slug))
-      .map(row => ({
-        slug: row.slug,
-        name: row.name,
-        config: StoredAgentConfigSchema.parse(row.config ?? {}),
-      })),
-    skippedSlugs: rows.filter(row => isReservedAgentSlug(row.slug)).map(row => row.slug),
-  };
+  return mapAgentsForSession(rows);
 }

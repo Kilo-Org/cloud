@@ -62,6 +62,7 @@ import {
   BotKeyRecordSchema,
   PatRecordSchema,
   RetryAfterSchema as RootRetryAfterSchema,
+  SECRET_CRUD_CONFIRM_RETURN_PARAMS as RootSecretCrudConfirmReturnParams,
   SHARED_SECRET_FOLDER_PATH as RootSharedSecretFolderPath,
   WorkloadNameSchema as RootWorkloadNameSchema,
   type BotKeyRecord,
@@ -73,6 +74,7 @@ import {
   APPROVER_STEP_UP_MAX_AGE_SECONDS as SecretCrudApproverStepUpMaxAgeSeconds,
   SECRET_CHANGE_REQUEST_ACTIVE_STATUSES,
   SECRET_CHANGE_REQUEST_STATUSES,
+  SECRET_CRUD_CONFIRM_RETURN_PARAMS,
   SECRET_CRUD_ROUTE_DEADLINE_MS,
   SECRET_CRUD_ROUTE_TIMEOUT_MS,
   SHARED_SECRET_FOLDER_PATH,
@@ -637,6 +639,15 @@ describe('secret CRUD lifecycle contract', () => {
   it('re-exports the approver step-up window from service-names by identity', () => {
     expect(SecretCrudApproverStepUpMaxAgeSeconds).toBe(APPROVER_STEP_UP_MAX_AGE_SECONDS);
     expect(APPROVER_STEP_UP_MAX_AGE_SECONDS).toBe(600);
+  });
+
+  it('pins the confirmation return fragment parameter keys and root barrel identity', () => {
+    expect(SECRET_CRUD_CONFIRM_RETURN_PARAMS).toEqual({
+      confirmCode: 'confirm_code',
+      requestId: 'request_id',
+      decision: 'decision',
+    });
+    expect(RootSecretCrudConfirmReturnParams).toBe(SECRET_CRUD_CONFIRM_RETURN_PARAMS);
   });
 
   it('aliases SecretKeySchema to the canonical SecretNameSchema by identity', () => {

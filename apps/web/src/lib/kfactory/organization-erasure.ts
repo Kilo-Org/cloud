@@ -1,5 +1,6 @@
 import 'server-only';
 import {
+  KFACTORY_ORGANIZATION_ERASURE_MALFORMED_ERROR,
   claimDueKFactoryOrganizationErasures,
   deleteKFactoryOrganizationErasure,
   kfactoryOrganizationErasureOutboxId,
@@ -27,7 +28,6 @@ import { canonicalKFactoryOrganizationId, kfactoryOrganizationOwnerId } from './
 const DEFAULT_CLAIM_LIMIT = 100;
 const DEFAULT_DEADLINE_MS = 30_000;
 const ERASURE_BATCH_SIZE = 100;
-const MALFORMED_ERROR = 'kfactory_organization_erasure_malformed';
 
 export type KFactoryOrganizationErasureSummary = {
   reclaimed: number;
@@ -163,7 +163,7 @@ export async function dispatchQueuedKFactoryOrganizationErasures(
           const failed = await markInviteEmailFailed(db, {
             id: row.id,
             claimedAt,
-            error: MALFORMED_ERROR,
+            error: KFACTORY_ORGANIZATION_ERASURE_MALFORMED_ERROR,
           });
           if (failed) summary.failed += 1;
         } else {

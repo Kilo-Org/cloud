@@ -18,6 +18,9 @@ import { DB_SUITES } from './full-inventory.mjs';
 import { logicalId, packMatrix } from './pack-selected-tests.mjs';
 import { isValidCommit } from './resolve-base-sha.mjs';
 import { buildSelectedObligations, validateSelectedObligations } from './selected-obligations.mjs';
+import { TASK_CACHE_KEY_RE, computeTaskCacheKey } from './kwf-task-cache.mjs';
+import { readLocalCommitTreeSha } from './verify-main-tree-reuse.mjs';
+import { computeWebShardProfiles } from './web-test-partition.mjs';
 
 export const NATIVE_PLAN_VERSION = 1;
 export const MAX_TASKS = 512;
@@ -33,7 +36,7 @@ const DISPOSITIONS = new Set(['execute', 'not_applicable', 'unsupported']);
 const EVENTS = new Set(['pull_request', 'merge_group', 'push']);
 const SUPPORTED_REPO = 'Kilo-Org/cloud';
 const POLICY_FILE_RE =
-  /^(?:\.github\/(?:workflows|actions)\/.+|scripts\/ci\/.+|scripts\/(?:affected-workspaces|changed-dependencies|ci-wiring-suites|validate|build-key-inputs|ttsc-plugin-key)\.mjs|scripts\/changed-workspaces\.sh|scripts\/(?:typecheck-all|lint-all)\.sh|services\/uts\/scripts\/ci-postgres\.ts)$/;
+  /^(?:\.github\/(?:workflows|actions)\/.+|scripts\/ci\/.+|scripts\/(?:affected-workspaces|changed-dependencies|ci-wiring-suites|validate|build-key-inputs|harness-sdk-build-key|trpc-declaration-key|ttsc-plugin-key)\.mjs|scripts\/changed-workspaces\.sh|scripts\/(?:typecheck-all|lint-all)\.sh|services\/uts\/scripts\/ci-postgres\.ts)$/;
 // Tests and task execution runners under scripts/ci cannot change selection
 // policy. Their dedicated path filters still select the affected suites, so
 // treating them as policy would fan out every suite for no coverage gain.
@@ -60,6 +63,7 @@ const MAX_RELATED_WEB_SHARDS = 32;
 const WEB_TEST_FILE_RE = /\.(test|spec)\.[cm]?[jt]sx?$/i;
 const ROOT_PROJECT = 'kilocode-monorepo';
 const PNPM_STORE_ENV = 'PNPM_STORE_DIR';
+const TASK_CACHE_EMIT_ENV = 'KWF_PLAN_EMIT_CACHE_KEYS';
 
 const UNSAFE_DISPOSITION_PROFILES = new Set(['isolated', 'hosted']);
 
@@ -215,6 +219,16 @@ function changedFilesFromGit(baseSha, testedSha, cwd) {
   if (!baseSha || !commitExists(baseSha, cwd)) return [];
   const out = gitStrict(['diff', '-z', '--no-renames', '--name-only', baseSha, testedSha], cwd);
   return out.split('\0').filter(Boolean);
+}
+
+function readPnpmVersion(repoDir) {
+  try {
+    const manifest = JSON.parse(readFileSync(resolve(repoDir, 'package.json'), 'utf8'));
+    const match = /^pnpm@([0-9A-Za-z.+-]+)$/.exec(String(manifest?.packageManager ?? '').trim());
+    return match ? match[1] : null;
+  } catch {
+    return null;
+  }
 }
 
 function pnpmStoreDir() {
@@ -619,6 +633,8 @@ function buildTasksFromObligations({
   affectedSelection,
   filters,
   mobile,
+  repoDir,
+  changedFiles,
 }) {
   const rows = doc.obligations.filter(row => !GHA_DELEGATED_CI_OBLIGATION_SET.has(row.id));
   const tasks = [];
@@ -729,6 +745,24 @@ function buildTasksFromObligations({
   }
 
   // Web test obligations: full shards or one unioned related batch.
+  // Full-mode shards inherit the DB/pure boundary from the same partition Jest
+  // runs; any discovery/partition failure keeps every shard on postgres.
+  let fullWebShardProfiles;
+  const fullWebShardProfile = shard => {
+    if (fullWebShardProfiles === undefined) {
+      try {
+        const computed = computeWebShardProfiles(repoDir, {
+          shardCount: FULL_WEB_SHARDS.length,
+          changedFiles,
+        });
+        fullWebShardProfiles = computed?.profiles ?? null;
+      } catch {
+        fullWebShardProfiles = null;
+      }
+    }
+    if (!fullWebShardProfiles) return 'postgres';
+    return fullWebShardProfiles[shard - 1] === 'normal' ? 'normal' : 'postgres';
+  };
   const relatedRows = [];
   for (const row of rows.filter(entry => entry.family === 'web-test')) {
     if (row.id.startsWith('web-test/shard-')) {
@@ -739,7 +773,7 @@ function buildTasksFromObligations({
       addTask({
         key: `ci/${row.id}`,
         suite: 'ci',
-        profile: row.profile.lane,
+        profile: fullWebShardProfile(shard),
         obligations: [row.id],
         timeoutSeconds: TIMEOUT_SECONDS.webTest,
         input: {
@@ -1192,6 +1226,8 @@ export function buildNativePlan(rawInput, options = {}) {
     affectedSelection,
     filters,
     mobile,
+    repoDir,
+    changedFiles,
   });
   makeCatalogTasks({ catalogSelection, event: input.event }, task => {
     if (!task.suite || !SUITE_NAMES.includes(task.suite)) {
@@ -1200,6 +1236,45 @@ export function buildNativePlan(rawInput, options = {}) {
     tasks.push(task);
   });
 
+  if (process.env[TASK_CACHE_EMIT_ENV] === '1') {
+    const originalLanes = new Map(selected.obligations.map(row => [row.id, row.profile.lane]));
+    const relatedWebRows = selected.obligations.filter(
+      row => row.family === 'web-test' && row.id.startsWith('web-test/file:')
+    );
+    if (relatedWebRows.length > 0) {
+      const relatedLane = relatedWebRows.some(row => row.profile.lane === 'postgres')
+        ? 'postgres'
+        : relatedWebRows[0].profile.lane;
+      for (const task of tasks) {
+        if (task.input.kind === 'web-test-shard' && task.input.mode === 'related') {
+          for (const obligation of task.obligations) originalLanes.set(obligation, relatedLane);
+        }
+      }
+    }
+    const dependedOn = new Set();
+    for (const task of tasks) {
+      for (const requirement of task.requires ?? []) dependedOn.add(requirement);
+    }
+    const testedTreeSha = readLocalCommitTreeSha(input.testedSha, repoDir);
+    const nodeVersion = process.version;
+    const pnpmVersion = readPnpmVersion(repoDir);
+    for (const task of tasks) {
+      task.cacheKey = computeTaskCacheKey({
+        task,
+        originalLanes,
+        changedFiles,
+        forceFull: input.forceFull,
+        policyChanged,
+        testedTreeSha,
+        nodeVersion,
+        pnpmVersion,
+        platform: process.platform,
+        arch: process.arch,
+        testSelection: 'disabled',
+        hasDependents: dependedOn.has(task.key),
+      });
+    }
+  }
   const suiteMap = {
     ci: [],
     'kilo-app-ci': [],
@@ -1340,6 +1415,13 @@ export function validateNativePlan(plan) {
       task.timeoutSeconds > 3600
     ) {
       problems.push(`task ${task.key} has invalid timeoutSeconds`);
+    }
+    if (
+      Object.hasOwn(task, 'cacheKey') &&
+      task.cacheKey !== null &&
+      (typeof task.cacheKey !== 'string' || !TASK_CACHE_KEY_RE.test(task.cacheKey))
+    ) {
+      problems.push(`task ${task.key} has invalid cacheKey`);
     }
     if (!Array.isArray(task.requires) || task.requires.some(entry => typeof entry !== 'string')) {
       problems.push(`task ${task.key} requires must be strings`);

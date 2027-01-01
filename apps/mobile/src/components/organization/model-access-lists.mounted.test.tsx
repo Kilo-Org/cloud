@@ -91,6 +91,9 @@ vi.mock('@/components/ui/icons', () => ({
 }));
 vi.mock('@/components/ui/preference-row', () => ({ PreferenceRow: 'PreferenceRow' }));
 vi.mock('@/components/ui/row-frame', () => ({ RowFrame: 'RowFrame' }));
+vi.mock('@/components/organization/provider-details-sheet', () => ({
+  ProviderDetailsSheet: 'ProviderDetailsSheet',
+}));
 vi.mock('@/components/ui/row-group', () => ({
   RowGroup: 'RowGroup',
   RowGroupItem: 'RowGroupItem',
@@ -404,6 +407,47 @@ describe('ProviderAllowList rows', () => {
     typeQuery(root, 'router');
 
     expect(providerTitles(root)).toEqual(['Aggregator']);
+  });
+
+  it('opens provider details from the row content while the switch toggles the provider', async () => {
+    await mount(['anthropic']);
+    const currentRoot = () => {
+      if (!renderer) {
+        throw new Error('renderer is not mounted');
+      }
+      return renderer.root;
+    };
+    const row = currentRoot().findByType('RowFrame' as never);
+    const sheet = () => currentRoot().findByType('ProviderDetailsSheet' as never);
+
+    expect(row.props.pressTarget).toBe('content');
+    expect(row.props.contentAccessibilityLabel).toBe(
+      i18n.t('organizationModelAccess.providerDetailsA11y', { provider: 'anthropic' })
+    );
+    expect(sheet().props.visible).toBe(false);
+
+    act(() => {
+      (row.props.onPress as () => void)();
+    });
+    expect(sheet().props).toMatchObject({
+      visible: true,
+      providerSlug: 'anthropic',
+      providerName: 'anthropic',
+    });
+
+    const trailing = row.props.trailing as {
+      value: boolean;
+      onValueChange: (next: boolean) => void;
+    };
+    expect(trailing.value).toBe(false);
+    act(() => {
+      trailing.onValueChange(true);
+    });
+    expect(onChange).toHaveBeenCalledExactlyOnceWith({
+      ...DRAFT,
+      providerAllowList: ['anthropic'],
+    });
+    expect(sheet().props.visible).toBe(true);
   });
 });
 

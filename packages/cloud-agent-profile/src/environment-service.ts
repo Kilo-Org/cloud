@@ -59,7 +59,6 @@ import {
   allowedDraftRunCondition,
   buildEnvironmentOwnershipCondition,
   environmentContainsRepository,
-  selectActiveEnvironments,
   selectEnvironmentsContainingRepository,
   type EnvironmentSelection,
 } from './environment-lookup';
@@ -72,6 +71,7 @@ import {
   repositoryColumnsOfCreate,
   repositoryPathOf,
   sandboxRepositoriesOf,
+  type EnvironmentReferenceSource,
   type EnvironmentSandboxRepository,
 } from './environment-repositories';
 import {
@@ -258,7 +258,12 @@ function toBaseResponseColumns(environment: CloudAgentEnvironment): {
   };
 }
 
-function ownerOf(environment: CloudAgentEnvironment): EnvironmentOwner {
+type EnvironmentReferenceRow = EnvironmentReferenceSource &
+  Pick<CloudAgentEnvironment, 'owned_by_organization_id' | 'owned_by_user_id'>;
+
+function ownerOf(
+  environment: Pick<CloudAgentEnvironment, 'owned_by_organization_id' | 'owned_by_user_id'>
+): EnvironmentOwner {
   if (environment.owned_by_organization_id !== null) {
     return { type: 'organization', id: environment.owned_by_organization_id };
   }
@@ -268,7 +273,7 @@ function ownerOf(environment: CloudAgentEnvironment): EnvironmentOwner {
   throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'Environment has no owner' });
 }
 
-function referenceOf(environment: CloudAgentEnvironment): EnvironmentReference {
+function referenceOf(environment: EnvironmentReferenceRow): EnvironmentReference {
   return referenceWithOwner(environment, ownerOf(environment));
 }
 
@@ -1019,17 +1024,8 @@ async function updateEnvironmentInternal(
     await replacePlainVars(tx, input.environmentId, plainVars);
   }
 
-  // The cap is enforced above from the resulting set; this keeps the stored
-  // rows as the last word for a set that predates the limit.
-  if (changesVariables) {
-    const [row] = await tx
-      .select({ count: count() })
-      .from(cloud_agent_environment_vars)
-      .where(eq(cloud_agent_environment_vars.environment_id, input.environmentId));
-    validateEnvironmentVarCount(Number(row?.count ?? 0));
-  }
-
-  // Name, allocation and network policy are not build inputs; they never advance the revision.
+  // Name, allocation and network-policy columns are not build inputs; the derived
+  // egress_required_hosts set is, so a change to it advances configuration_revision.
   // All column changes go into one UPDATE (none for a no-op edit).
   const updateValues = {
     ...(name !== undefined && name !== environment.name ? { name } : {}),
@@ -1632,18 +1628,6 @@ function sessionEnvironmentOf(
   };
 }
 
-/** The environment row with this id when its owning organization is active. */
-async function readActiveEnvironment(
-  db: Pick<WorkerDb, 'select'>,
-  environmentId: string
-): Promise<CloudAgentEnvironment | null> {
-  const [environment] = await selectActiveEnvironments(
-    db,
-    eq(cloud_agent_environments.id, environmentId)
-  );
-  return environment ?? null;
-}
-
 /**
  * The outcome of resolving a session's environment. `none`, `conflict` and the
  * two `requested-*` statuses carry no environment: the caller decides whether
@@ -1742,15 +1726,40 @@ export async function loadEnvironmentForSession(
 
 /**
  * The current owner, revision and repositories of an environment, or null when
- * it no longer exists or its owning organization is deleted. Build admission
- * and publication recheck this before acting.
+ * it no longer exists, is a draft, or its owning organization is deleted. Build
+ * admission and publication recheck this before acting.
  */
 export async function readEnvironmentReference(
-  db: WorkerDb,
+  db: Pick<WorkerDb, 'select'>,
   environmentId: string
 ): Promise<EnvironmentReference | null> {
-  const environment = await readActiveEnvironment(db, environmentId);
-  return environment === null ? null : referenceOf(environment);
+  const [environment] = await db
+    .select({
+      id: cloud_agent_environments.id,
+      owned_by_organization_id: cloud_agent_environments.owned_by_organization_id,
+      owned_by_user_id: cloud_agent_environments.owned_by_user_id,
+      configuration_revision: cloud_agent_environments.configuration_revision,
+      repositories: cloud_agent_environments.repositories,
+      platform: cloud_agent_environments.platform,
+      repo_full_name: cloud_agent_environments.repo_full_name,
+      gitlab_clone_url: cloud_agent_environments.gitlab_clone_url,
+      bitbucket_workspace_uuid: cloud_agent_environments.bitbucket_workspace_uuid,
+      bitbucket_repository_uuid: cloud_agent_environments.bitbucket_repository_uuid,
+    })
+    .from(cloud_agent_environments)
+    .leftJoin(
+      organizations,
+      eq(cloud_agent_environments.owned_by_organization_id, organizations.id)
+    )
+    .where(
+      and(
+        eq(cloud_agent_environments.id, environmentId),
+        eq(cloud_agent_environments.is_draft, false),
+        isNull(organizations.deleted_at)
+      )
+    )
+    .limit(1);
+  return environment === undefined ? null : referenceOf(environment);
 }
 
 /**

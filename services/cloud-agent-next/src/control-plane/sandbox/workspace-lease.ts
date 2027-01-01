@@ -2,6 +2,7 @@ import type { drizzle } from 'drizzle-orm/durable-sqlite';
 import { withTimeout } from '@kilocode/worker-utils';
 import { DEADLINE_MS } from '../../sandbox-control/deadlines.js';
 import { logControlDiagnostic } from '../../sandbox-control/diagnostics.js';
+import type { AccountAdmissionContext } from '../../container-account-admission.js';
 import type { ProviderAdapter } from '../../sandbox-control/provider.js';
 import {
   COMPUTE_ADMISSION_TIMEOUT_MS,
@@ -236,13 +237,20 @@ async function withAdmissionDeadline<T>(
 }
 
 export function computeAdmissionTimeoutMs(db: LeaseDatabase): number {
-  return readWorkspaceSpec(db)?.spec.factoryGrantId === undefined
+  return admissionTimeoutMsForFactoryGrant(readWorkspaceSpec(db)?.spec.factoryGrantId);
+}
+
+function admissionTimeoutMsForFactoryGrant(factoryGrantId: string | undefined): number {
+  return factoryGrantId === undefined
     ? COMPUTE_ADMISSION_TIMEOUT_MS
     : FACTORY_DELIVERY_ADMISSION_TIMEOUT_MS;
 }
 
-function admissionDeadlineAt(db: LeaseDatabase, callerDeadlineAt?: number): number {
-  const deadline = Date.now() + computeAdmissionTimeoutMs(db);
+function admissionDeadlineForFactoryGrant(
+  factoryGrantId: string | undefined,
+  callerDeadlineAt?: number
+): number {
+  const deadline = Date.now() + admissionTimeoutMsForFactoryGrant(factoryGrantId);
   return callerDeadlineAt === undefined ? deadline : Math.min(deadline, callerDeadlineAt);
 }
 
@@ -284,19 +292,32 @@ async function readCurrentBillingGeneration(
   }
 }
 
+type WorkspaceAdmissionEvaluation =
+  | {
+      result: WorkspaceAdmissionResult;
+      deadlineAt: number;
+      currentBillingGeneration?: BillingGenerationRead;
+    }
+  | {
+      result: WorkspaceAdmissionResult;
+      deadlineAt?: undefined;
+      currentBillingGeneration?: BillingGenerationRead;
+    };
+
 async function evaluateWorkspaceComputeAdmission(
   platform: Platform,
   db: LeaseDatabase,
   owners: WorkspaceAdmissionReadOwners,
   allocationId?: string | null,
-  callerDeadlineAt?: number
-): Promise<{
-  result: WorkspaceAdmissionResult;
-  currentBillingGeneration?: BillingGenerationRead;
-}> {
+  callerDeadlineAt?: number,
+  accountAdmission?: AccountAdmissionContext
+): Promise<WorkspaceAdmissionEvaluation> {
   const workspace = readWorkspaceSpec(db);
   if (workspace === null || !isSandboxV1Workspace(workspace)) return { result: { ok: true } };
-  const deadlineAt = admissionDeadlineAt(db, callerDeadlineAt);
+  const deadlineAt = admissionDeadlineForFactoryGrant(
+    workspace.spec.factoryGrantId,
+    callerDeadlineAt
+  );
   const recordedAdmission = owners.lease.readBillingAdmission(allocationId ?? null);
   const factoryWorkspace = workspace.spec.factoryGrantId === undefined ? undefined : workspace.spec;
   let currentBillingGeneration: BillingGenerationRead | undefined;
@@ -347,7 +368,10 @@ async function evaluateWorkspaceComputeAdmission(
   };
   const recorded = factoryWorkspace === undefined ? await loadRecordedAdmission() : undefined;
   if (recorded === 'unavailable') {
-    return { result: { ok: false, reason: 'billing_generation_unavailable', retryable: true } };
+    return {
+      result: { ok: false, reason: 'billing_generation_unavailable', retryable: true },
+      deadlineAt,
+    };
   }
   let result: WorkspaceAdmissionResult;
   try {
@@ -359,6 +383,7 @@ async function evaluateWorkspaceComputeAdmission(
         allocation: workspace.spec.allocation,
         ...(recorded === undefined ? {} : { recordedAdmission: recorded }),
         ...(factoryWorkspace === undefined ? {} : { factoryWorkspace, loadRecordedAdmission }),
+        ...(accountAdmission === undefined ? {} : { accountAdmission }),
       }),
       deadlineAt,
       'Compute admission timed out'
@@ -376,6 +401,7 @@ async function evaluateWorkspaceComputeAdmission(
       );
       return {
         result: { ok: false, reason: 'billing_generation_unavailable', retryable: true },
+        deadlineAt,
         ...(currentBillingGeneration === undefined ? {} : { currentBillingGeneration }),
       };
     }
@@ -386,6 +412,7 @@ async function evaluateWorkspaceComputeAdmission(
     );
     return {
       result: { ok: false, reason: 'entitlement_check_unavailable', retryable: true },
+      deadlineAt,
       ...(currentBillingGeneration === undefined ? {} : { currentBillingGeneration }),
     };
   }
@@ -406,6 +433,7 @@ async function evaluateWorkspaceComputeAdmission(
   }
   return {
     result,
+    deadlineAt,
     ...(currentBillingGeneration === undefined ? {} : { currentBillingGeneration }),
   };
 }
@@ -421,22 +449,24 @@ export async function workspaceComputeAdmission(
   db: LeaseDatabase,
   owners: WorkspaceAdmissionOwners,
   allocationId?: string | null,
-  callerDeadlineAt?: number
+  callerDeadlineAt?: number,
+  accountAdmission?: AccountAdmissionContext
 ): Promise<WorkspaceAdmissionResult> {
-  const deadlineAt = admissionDeadlineAt(db, callerDeadlineAt);
   const evaluated = await evaluateWorkspaceComputeAdmission(
     platform,
     db,
     owners,
     allocationId,
-    deadlineAt
+    callerDeadlineAt,
+    accountAdmission
   );
-  const { result } = evaluated;
+  const { result, deadlineAt } = evaluated;
   if (
     !result.ok ||
     result.freshAdmission === undefined ||
     allocationId === null ||
-    allocationId === undefined
+    allocationId === undefined ||
+    deadlineAt === undefined
   ) {
     return result;
   }
@@ -509,11 +539,19 @@ export async function previewWorkspaceComputeAdmission(
   db: LeaseDatabase,
   owners: WorkspaceAdmissionReadOwners,
   allocationId?: string | null,
-  callerDeadlineAt?: number
+  callerDeadlineAt?: number,
+  accountAdmission?: AccountAdmissionContext
 ): Promise<WorkspaceAdmissionResult> {
-  const deadlineAt = admissionDeadlineAt(db, callerDeadlineAt);
-  return (await evaluateWorkspaceComputeAdmission(platform, db, owners, allocationId, deadlineAt))
-    .result;
+  return (
+    await evaluateWorkspaceComputeAdmission(
+      platform,
+      db,
+      owners,
+      allocationId,
+      callerDeadlineAt,
+      accountAdmission
+    )
+  ).result;
 }
 
 /**

@@ -213,10 +213,14 @@ export function canonicalMintKey(
 /**
  * Single-flight owner for a scope's canonical mint. Concurrent preparers of the
  * same scope and fence share one Session DO call; a failed mint clears its entry
- * so a later prepare mints fresh rather than reusing a resolved null.
+ * so a later prepare mints fresh rather than reusing a resolved null. A denial
+ * is preserved so joiners do not repeat the same refused mint immediately.
  */
 export class CanonicalHandleMinter<TPeer, TFence> {
-  private readonly inFlight = new Map<string, Promise<CanonicalHandleMint | null>>();
+  private readonly inFlight = new Map<
+    string,
+    Promise<CanonicalHandleMint | RuntimeProxyGrantDenial | null>
+  >();
 
   constructor(
     private readonly mint: (
@@ -252,12 +256,10 @@ export class CanonicalHandleMinter<TPeer, TFence> {
     peer: TPeer,
     fence: TFence,
     attemptId: string
-  ): Promise<CanonicalHandleMint | null> {
+  ): Promise<CanonicalHandleMint | RuntimeProxyGrantDenial | null> {
     const inFlight = this.inFlight.get(key);
     if (inFlight !== undefined) return inFlight;
-    const mint = this.direct(peer, fence, attemptId).then(result =>
-      result !== null && 'handle' in result ? result : null
-    );
+    const mint = this.direct(peer, fence, attemptId);
     this.inFlight.set(key, mint);
     try {
       return await mint;

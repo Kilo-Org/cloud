@@ -95,7 +95,11 @@ const touch = (entry: CacheEntry): void => {
 };
 
 const pruneSession = (sessionKey: string, session: SessionCache): void => {
-  if (session['tool-arguments'].size === 0 && session['reasoning-seal'].size === 0) {
+  if (
+    session['tool-arguments'].size === 0 &&
+    session['reasoning-seal'].size === 0 &&
+    cache.sessions.get(sessionKey) === session
+  ) {
     cache.sessions.delete(sessionKey);
   }
 };
@@ -123,7 +127,9 @@ const sessionOf = (sessionKey: string): SessionCache => {
 };
 
 const sessionIn = (state: ScopeState): SessionCache => {
-  state.session ??= sessionOf(state.sessionKey);
+  if (state.session === undefined || cache.sessions.get(state.sessionKey) !== state.session) {
+    state.session = sessionOf(state.sessionKey);
+  }
   return state.session;
 };
 
@@ -196,12 +202,14 @@ const rememberDecoded = (state: ScopeState, source: string, value: unknown): voi
 const dropStale = (state: ScopeState): void => {
   const { sessionKey, kind, mark, live } = state;
   const session = state.session ?? cache.sessions.get(sessionKey);
-  if (session === undefined || session[kind].size === live) {
+  if (session === undefined) {
     return;
   }
-  for (const entry of session[kind].values()) {
-    if (entry.mark !== mark) {
-      forget(entry);
+  if (session[kind].size !== live) {
+    for (const entry of session[kind].values()) {
+      if (entry.mark !== mark) {
+        forget(entry);
+      }
     }
   }
   pruneSession(sessionKey, session);

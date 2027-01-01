@@ -219,9 +219,7 @@ test('cloudflare-latency-ingest is isolated by name without fast metadata', () =
   const latency = row('cloudflare-latency-ingest', 'services/latency-ingest', null, DEF);
   assert.equal(isPackable(latency, { runnerMedium: MED, runnerDefault: DEF }), false);
   const rows = [
-    ...Array.from({ length: 12 }, (_, i) =>
-      row('cloudflare-sts', 'services/sts', `node-${i + 1}`)
-    ),
+    ...Array.from({ length: 12 }, (_, i) => row('cloudflare-sts', 'services/sts', `node-${i + 1}`)),
     latency,
   ];
   const { matrix } = packMatrix(rows, {

@@ -162,10 +162,12 @@ export function normalizeMissingPartText(part: Part): Part {
  *
  * The state is read defensively at every level: a part arriving from the wire
  * or a replay can carry no usable `state` at all, and ingest-frame compaction
- * persists a part with only `state.status`
- * (`services/cloud-agent-next/src/shared/ingest-frame.ts` `compactMessagePart`),
- * so a replayed terminal can arrive with no time. Either case carries no
- * ordering evidence.
+ * (`services/cloud-agent-next/src/shared/ingest-frame.ts`
+ * `slimPersistedKilocodeEvent`/`omitExpensivePart`) drops expensive fields
+ * (snapshot, patch, metadata contents, data-URL bodies, source content) while
+ * retaining cheap fields including `state.status` and `state.time`, so a
+ * terminal part can still arrive with no numeric `time.end`. Either case
+ * carries no ordering evidence.
  *
  * The caller's `part` is not guaranteed to be a part at all: a replay hands a
  * stored page's rows to readers with no event schema in front of them, so a

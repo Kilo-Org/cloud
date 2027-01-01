@@ -3058,6 +3058,48 @@ describe('server /kilo facade route', () => {
     }
   });
 
+  it('rechecks live organization membership on legacy /kilo stream revalidation despite a refreshed cache entry', async () => {
+    const state = { orgAccessible: true };
+    mockLegacyAuthDb(state);
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const start = Date.parse('2026-12-23T00:00:00.000Z');
+    vi.setSystemTime(start);
+    let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+    let refreshReader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+    try {
+      const claims = {
+        organizationId: '33333333-3333-4333-8333-333333333333',
+        exp: Math.floor(start / 1000) + 3600,
+      };
+      const opened = await openLegacyKiloStream({
+        path: '/kilo/event',
+        claims,
+        frames: ['data: connected\n\n', 'data: after-org-removal\n\n'],
+      });
+      ({ reader } = opened);
+      expect(new TextDecoder().decode((await reader.read()).value)).toBe('data: connected\n\n');
+
+      // Another request refreshes the positive membership cache just before the stream recheck.
+      vi.setSystemTime(start + 16_000);
+      const refreshed = await openLegacyKiloStream({
+        path: '/kilo/event',
+        claims,
+        frames: ['data: refresh\n\n'],
+      });
+      refreshReader = refreshed.reader;
+      await refreshReader.cancel();
+
+      state.orgAccessible = false;
+      vi.setSystemTime(start + 30_500);
+      expect(await reader.read()).toMatchObject({ done: true });
+      expect(opened.cancelled).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+      await reader?.cancel();
+      await refreshReader?.cancel();
+    }
+  });
+
   it('fails closed when legacy /kilo stream revalidation hits a database error', async () => {
     const state: { error: Error | null } = { error: null };
     mockLegacyAuthDb(state);

@@ -1182,6 +1182,7 @@ async function routeAuthenticatedKiloFacade(c: Context<HonoContext>): Promise<Re
           secret: liveSecret,
           connectionString,
           workerEnv: env.ENVIRONMENT,
+          skipOrganizationMembershipCache: true,
         });
         return revalidated.success && !revalidated.cloudAgentAuthority;
       } catch {

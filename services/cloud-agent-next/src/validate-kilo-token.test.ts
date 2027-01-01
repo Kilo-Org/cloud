@@ -28,7 +28,7 @@ const organizationMembership = vi.hoisted(() => ({
   organizationDeletedAt: null as string | null,
   error: null as Error | null,
   lookupCount: 0,
-  beforeResolve: null as Promise<void> | null,
+  beforeResolve: null as Promise<void> | (() => Promise<void>) | null,
 }));
 const resourceVerifications = vi.hoisted(() => ({ count: 0 }));
 
@@ -55,10 +55,15 @@ getWorkerDb.mockImplementation(() => ({
         where: (condition: SQL) => ({
           limit: async () => {
             organizationMembership.lookupCount += 1;
-            if (organizationMembership.beforeResolve) await organizationMembership.beforeResolve;
+            const accessible = organizationMembership.accessible;
+            const organizationDeletedAt = organizationMembership.organizationDeletedAt;
+            const beforeResolve = organizationMembership.beforeResolve;
+            if (beforeResolve) {
+              await (typeof beforeResolve === 'function' ? beforeResolve() : beforeResolve);
+            }
             if (organizationMembership.error) throw organizationMembership.error;
-            if (!organizationMembership.accessible) return [];
-            if (organizationMembership.organizationDeletedAt !== null) {
+            if (!accessible) return [];
+            if (organizationDeletedAt !== null) {
               const query = new PgDialect().sqlToQuery(condition).sql;
               // Without the deleted_at filter the live membership row survives.
               return query.includes('"organizations"."deleted_at" is null')
@@ -71,10 +76,12 @@ getWorkerDb.mockImplementation(() => ({
       };
       return {
         ...membershipChain,
-        where: () => ({
+        where: (condition?: SQL) => ({
           limit: async () => {
             if (dbFailure.error) throw dbFailure.error;
-            const row = userRowByUserId.get('user-1');
+            const params = condition ? new PgDialect().sqlToQuery(condition).params : [];
+            const userId = typeof params[0] === 'string' ? params[0] : 'user-1';
+            const row = userRowByUserId.get(userId);
             if (!row) return [];
             return [
               {
@@ -101,6 +108,10 @@ function signResourceToken(
 }
 
 const validParams = { secret: TEST_JWT_SECRET, connectionString: 'postgres://test' };
+
+function bearerAuth(token: string): string {
+  return ['Bearer', token].join(' ');
+}
 
 function scopedControlToken(overrides: Record<string, unknown> = {}) {
   const expiresAt = Math.floor(Date.now() / 1000) + 24 * 3600;
@@ -156,7 +167,7 @@ describe('validateKiloToken', () => {
     userRowByUserId.set('user-1', { pepper: 'pepper-current', blockedReason: null });
     const { token } = scopedControlToken();
 
-    await expect(validateKiloToken(`Bearer ${token}`, validParams)).resolves.toEqual({
+    await expect(validateKiloToken(bearerAuth(token), validParams)).resolves.toEqual({
       success: false,
       error: 'Cloud Agent authority only permits internal preparation',
     });
@@ -167,12 +178,12 @@ describe('validateKiloToken', () => {
   it('retains verified authority only for explicitly allowed internal preparation', async () => {
     userRowByUserId.set('user-1', { pepper: 'pepper-current', blockedReason: null });
     const { token, cloudAgentAuthority } = scopedControlToken();
-    await expect(validateKiloToken(`Bearer ${token}`, validParams)).resolves.toEqual({
+    await expect(validateKiloToken(bearerAuth(token), validParams)).resolves.toEqual({
       success: false,
       error: 'Cloud Agent authority only permits internal preparation',
     });
     await expect(
-      validateKiloToken(`Bearer ${token}`, { ...validParams, allowCloudAgentAuthority: true })
+      validateKiloToken(bearerAuth(token), { ...validParams, allowCloudAgentAuthority: true })
     ).resolves.toMatchObject({
       success: true,
       userId: 'user-1',
@@ -196,7 +207,7 @@ describe('validateKiloToken', () => {
       userRowByUserId.set('user-1', { pepper: 'pepper-current', blockedReason: null });
       const { token } = scopedControlToken(overrides);
       await expect(
-        validateKiloToken(`Bearer ${token}`, { ...validParams, allowCloudAgentAuthority: true })
+        validateKiloToken(bearerAuth(token), { ...validParams, allowCloudAgentAuthority: true })
       ).resolves.toEqual({
         success: false,
         error: 'Invalid or expired token',
@@ -215,7 +226,7 @@ describe('validateKiloToken', () => {
     });
 
     await expect(
-      validateKiloToken(`Bearer ${token}`, { ...validParams, allowCloudAgentAuthority: true })
+      validateKiloToken(bearerAuth(token), { ...validParams, allowCloudAgentAuthority: true })
     ).resolves.toEqual({
       success: false,
       error: 'Invalid or expired token',
@@ -243,7 +254,7 @@ describe('validateKiloToken', () => {
     });
 
     await expect(
-      validateKiloToken(`Bearer ${token}`, {
+      validateKiloToken(bearerAuth(token), {
         secret: TEST_JWT_SECRET,
         connectionString: 'postgres://test',
       })
@@ -256,7 +267,7 @@ describe('validateKiloToken', () => {
 
     for (const tokenSource of ['app-builder', 'cloud-agent']) {
       const token = signResourceToken({ apiTokenPepper: 'pepper-current', tokenSource });
-      await expect(validateKiloToken(`Bearer ${token}`, validParams)).resolves.toEqual({
+      await expect(validateKiloToken(bearerAuth(token), validParams)).resolves.toEqual({
         success: true,
         userId: 'user-1',
         token,
@@ -284,7 +295,7 @@ describe('validateKiloToken', () => {
       },
     });
 
-    await expect(validateKiloToken(`Bearer ${token}`, validParams)).resolves.toMatchObject({
+    await expect(validateKiloToken(bearerAuth(token), validParams)).resolves.toMatchObject({
       success: true,
       userId: 'user-1',
       organizationId,
@@ -300,7 +311,7 @@ describe('validateKiloToken', () => {
 
     for (const aud of ['cloud-agent-next', ['another-service', 'cloud-agent-next']]) {
       const token = signResourceToken({ apiTokenPepper: 'pepper-current', aud });
-      await expect(validateKiloToken(`Bearer ${token}`, validParams)).resolves.toMatchObject({
+      await expect(validateKiloToken(bearerAuth(token), validParams)).resolves.toMatchObject({
         success: true,
         userId: 'user-1',
       });
@@ -318,7 +329,7 @@ describe('validateKiloToken', () => {
     ];
 
     for (const token of tokens) {
-      await expect(validateKiloToken(`Bearer ${token}`, validParams)).resolves.toEqual({
+      await expect(validateKiloToken(bearerAuth(token), validParams)).resolves.toEqual({
         success: false,
         error: 'Invalid or expired token',
       });
@@ -340,21 +351,21 @@ describe('validateKiloToken', () => {
       aud: 'cloud-agent-next',
     });
 
-    await expect(validateKiloToken(`Bearer ${currentPepper}`, validParams)).resolves.toEqual({
+    await expect(validateKiloToken(bearerAuth(currentPepper), validParams)).resolves.toEqual({
       success: true,
       userId: 'user-1',
       token: currentPepper,
       botId: 'bot-1',
     });
-    await expect(validateKiloToken(`Bearer ${absentPepper}`, validParams)).resolves.toEqual({
+    await expect(validateKiloToken(bearerAuth(absentPepper), validParams)).resolves.toEqual({
       success: false,
       error: 'Invalid or expired token',
     });
-    await expect(validateKiloToken(`Bearer ${nullPepper}`, validParams)).resolves.toEqual({
+    await expect(validateKiloToken(bearerAuth(nullPepper), validParams)).resolves.toEqual({
       success: false,
       error: 'Invalid or expired token',
     });
-    await expect(validateKiloToken(`Bearer ${stalePepper}`, validParams)).resolves.toEqual({
+    await expect(validateKiloToken(bearerAuth(stalePepper), validParams)).resolves.toEqual({
       success: false,
       error: 'Invalid or expired token',
     });
@@ -367,7 +378,7 @@ describe('validateKiloToken', () => {
       const sessionIngestAssertion = signResourceToken({});
 
       await expect(
-        validateKiloToken(`Bearer ${sessionIngestAssertion}`, validParams)
+        validateKiloToken(bearerAuth(sessionIngestAssertion), validParams)
       ).resolves.toEqual({ success: false, error: 'Invalid or expired token' });
     }
   );
@@ -376,7 +387,7 @@ describe('validateKiloToken', () => {
     userRowByUserId.set('user-1', { pepper: null, blockedReason: null });
     const token = signResourceToken({ apiTokenPepper: null });
 
-    await expect(validateKiloToken(`Bearer ${token}`, validParams)).resolves.toMatchObject({
+    await expect(validateKiloToken(bearerAuth(token), validParams)).resolves.toMatchObject({
       success: true,
       userId: 'user-1',
     });
@@ -387,18 +398,18 @@ describe('validateKiloToken', () => {
     const token = signResourceToken({ apiTokenPepper: 'pepper-current', env: 'production' });
     const tokenWithoutEnv = signResourceToken({ apiTokenPepper: 'pepper-current' });
 
-    await expect(validateKiloToken(`Bearer ${token}`, validParams)).resolves.toMatchObject({
+    await expect(validateKiloToken(bearerAuth(token), validParams)).resolves.toMatchObject({
       success: true,
       userId: 'user-1',
     });
     await expect(
-      validateKiloToken(`Bearer ${token}`, { ...validParams, workerEnv: 'production' })
+      validateKiloToken(bearerAuth(token), { ...validParams, workerEnv: 'production' })
     ).resolves.toMatchObject({ success: true, userId: 'user-1' });
     await expect(
-      validateKiloToken(`Bearer ${token}`, { ...validParams, workerEnv: 'staging' })
+      validateKiloToken(bearerAuth(token), { ...validParams, workerEnv: 'staging' })
     ).resolves.toEqual({ success: false, error: 'Invalid or expired token' });
     await expect(
-      validateKiloToken(`Bearer ${tokenWithoutEnv}`, { ...validParams, workerEnv: 'production' })
+      validateKiloToken(bearerAuth(tokenWithoutEnv), { ...validParams, workerEnv: 'production' })
     ).resolves.toEqual({ success: false, error: 'Invalid or expired token' });
   });
 
@@ -409,7 +420,7 @@ describe('validateKiloToken', () => {
       { algorithm: 'HS256', noTimestamp: true }
     );
 
-    await expect(validateKiloToken(`Bearer ${token}`, validParams)).resolves.toMatchObject({
+    await expect(validateKiloToken(bearerAuth(token), validParams)).resolves.toMatchObject({
       success: true,
       userId: 'user-1',
     });
@@ -426,7 +437,7 @@ describe('validateKiloToken', () => {
     });
 
     await expect(
-      validateKiloToken(`Bearer ${token}`, {
+      validateKiloToken(bearerAuth(token), {
         secret: TEST_JWT_SECRET,
         connectionString: 'postgres://test',
       })
@@ -447,7 +458,7 @@ describe('validateKiloToken', () => {
     });
 
     await expect(
-      validateKiloToken(`Bearer ${token}`, {
+      validateKiloToken(bearerAuth(token), {
         secret: TEST_JWT_SECRET,
         connectionString: 'postgres://test',
       })
@@ -465,7 +476,7 @@ describe('validateKiloToken', () => {
     });
 
     await expect(
-      validateKiloToken(`Bearer ${token}`, {
+      validateKiloToken(bearerAuth(token), {
         secret: TEST_JWT_SECRET,
         connectionString: 'postgres://test',
       })
@@ -475,14 +486,14 @@ describe('validateKiloToken', () => {
   it('rejects a missing user and propagates database failures after token verification', async () => {
     const token = signResourceToken({ apiTokenPepper: 'pepper-current' });
 
-    await expect(validateKiloToken(`Bearer ${token}`, validParams)).resolves.toEqual({
+    await expect(validateKiloToken(bearerAuth(token), validParams)).resolves.toEqual({
       success: false,
       error: 'Invalid or expired token',
     });
 
     userRowByUserId.set('user-1', { pepper: 'pepper-current', blockedReason: null });
     dbFailure.error = new Error('database unavailable');
-    await expect(validateKiloToken(`Bearer ${token}`, validParams)).rejects.toThrow(
+    await expect(validateKiloToken(bearerAuth(token), validParams)).rejects.toThrow(
       'database unavailable'
     );
   });
@@ -496,7 +507,7 @@ describe('validateKiloToken', () => {
       organizationId,
     });
 
-    await expect(validateKiloToken(`Bearer ${token}`, validParams)).resolves.toEqual({
+    await expect(validateKiloToken(bearerAuth(token), validParams)).resolves.toEqual({
       success: true,
       userId: 'user-1',
       token,
@@ -514,7 +525,7 @@ describe('validateKiloToken', () => {
       organizationId: organizationId.toUpperCase(),
     });
 
-    await expect(validateKiloToken(`Bearer ${token}`, validParams)).resolves.toEqual({
+    await expect(validateKiloToken(bearerAuth(token), validParams)).resolves.toEqual({
       success: true,
       userId: 'user-1',
       token,
@@ -538,7 +549,7 @@ describe('validateKiloToken', () => {
         organizationId,
       });
 
-      await expect(validateKiloToken(`Bearer ${token}`, validParams)).resolves.toEqual({
+      await expect(validateKiloToken(bearerAuth(token), validParams)).resolves.toEqual({
         success: false,
         error: 'Invalid or expired token',
       });
@@ -559,7 +570,7 @@ describe('validateKiloToken', () => {
         organizationId,
       });
 
-      await expect(validateKiloToken(`Bearer ${token}`, validParams)).resolves.toEqual({
+      await expect(validateKiloToken(bearerAuth(token), validParams)).resolves.toEqual({
         success: false,
         error: 'Invalid or expired token',
       });
@@ -571,7 +582,7 @@ describe('validateKiloToken', () => {
     userRowByUserId.set('user-1', { pepper: 'pepper-current', blockedReason: null });
     const token = signResourceToken({ apiTokenPepper: 'pepper-current' });
 
-    await expect(validateKiloToken(`Bearer ${token}`, validParams)).resolves.toEqual({
+    await expect(validateKiloToken(bearerAuth(token), validParams)).resolves.toEqual({
       success: true,
       userId: 'user-1',
       token,
@@ -599,7 +610,7 @@ describe('validateKiloToken', () => {
         authorizationPepper: 'pepper-current',
       },
     });
-    await expect(validateKiloToken(`Bearer ${validToken}`, validParams)).resolves.toEqual({
+    await expect(validateKiloToken(bearerAuth(validToken), validParams)).resolves.toEqual({
       success: true,
       userId: 'user-1',
       token: validToken,
@@ -616,7 +627,7 @@ describe('validateKiloToken', () => {
       credentialExchange: false,
       ssoOrganizationId: 'org_workos_synthetic_1',
     });
-    const audienceLessResult = await validateKiloToken(`Bearer ${audienceLessToken}`, validParams);
+    const audienceLessResult = await validateKiloToken(bearerAuth(audienceLessToken), validParams);
     expect(audienceLessResult).toMatchObject({ success: true });
     expect(audienceLessResult).not.toHaveProperty('ssoOrganizationId');
 
@@ -627,7 +638,7 @@ describe('validateKiloToken', () => {
       credentialExchange: false,
       ssoOrganizationId: 'org_workos_synthetic_1',
     });
-    const deviceAccessResult = await validateKiloToken(`Bearer ${deviceAccessToken}`, validParams);
+    const deviceAccessResult = await validateKiloToken(bearerAuth(deviceAccessToken), validParams);
     expect(deviceAccessResult).toMatchObject({ success: true });
     expect(deviceAccessResult).not.toHaveProperty('ssoOrganizationId');
 
@@ -638,7 +649,7 @@ describe('validateKiloToken', () => {
       credentialExchange: true,
       ssoOrganizationId: 'org_workos_synthetic_1',
     });
-    const exchangeableResult = await validateKiloToken(`Bearer ${exchangeableToken}`, validParams);
+    const exchangeableResult = await validateKiloToken(bearerAuth(exchangeableToken), validParams);
     expect(exchangeableResult).toMatchObject({ success: true });
     expect(exchangeableResult).not.toHaveProperty('ssoOrganizationId');
   });
@@ -653,7 +664,7 @@ describe('validateKiloToken', () => {
       organizationId,
     });
     try {
-      await expect(validateKiloToken(`Bearer ${token}`, validParams)).resolves.toEqual({
+      await expect(validateKiloToken(bearerAuth(token), validParams)).resolves.toEqual({
         success: false,
         unavailable: true,
         error: 'Authentication is temporarily unavailable',
@@ -685,7 +696,7 @@ describe('validateKiloToken', () => {
     ],
   ])('rejects %s', async (_description, token) => {
     userRowByUserId.set('user-1', { pepper: 'pepper-current', blockedReason: null });
-    await expect(validateKiloToken(`Bearer ${token}`, validParams)).resolves.toEqual({
+    await expect(validateKiloToken(bearerAuth(token), validParams)).resolves.toEqual({
       success: false,
       error: 'Invalid or expired token',
     });
@@ -698,18 +709,18 @@ describe('validateKiloToken', () => {
     organizationMembership.accessible = true;
     const token = signResourceToken({ apiTokenPepper: 'pepper-current', organizationId });
 
-    await expect(validateKiloToken(`Bearer ${token}`, validParams)).resolves.toMatchObject({
+    await expect(validateKiloToken(bearerAuth(token), validParams)).resolves.toMatchObject({
       success: true,
       organizationId,
     });
-    await expect(validateKiloToken(`Bearer ${token}`, validParams)).resolves.toMatchObject({
+    await expect(validateKiloToken(bearerAuth(token), validParams)).resolves.toMatchObject({
       success: true,
       organizationId,
     });
     expect(organizationMembership.lookupCount).toBe(1);
 
     userRowByUserId.set('user-1', { pepper: 'pepper-rotated', blockedReason: null });
-    await expect(validateKiloToken(`Bearer ${token}`, validParams)).resolves.toEqual({
+    await expect(validateKiloToken(bearerAuth(token), validParams)).resolves.toEqual({
       success: false,
       error: 'Invalid or expired token',
     });
@@ -729,10 +740,10 @@ describe('validateKiloToken', () => {
       organizationId: organizationId.toUpperCase(),
     });
 
-    await expect(validateKiloToken(`Bearer ${lowercaseToken}`, validParams)).resolves.toMatchObject(
+    await expect(validateKiloToken(bearerAuth(lowercaseToken), validParams)).resolves.toMatchObject(
       { success: true, organizationId }
     );
-    await expect(validateKiloToken(`Bearer ${uppercaseToken}`, validParams)).resolves.toMatchObject(
+    await expect(validateKiloToken(bearerAuth(uppercaseToken), validParams)).resolves.toMatchObject(
       { success: true, organizationId }
     );
     expect(organizationMembership.lookupCount).toBe(1);
@@ -749,18 +760,18 @@ describe('validateKiloToken', () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     try {
       const token = signResourceToken({ apiTokenPepper: 'pepper-current', organizationId });
-      const first = await validateKiloToken(`Bearer ${token}`, validParams);
+      const first = await validateKiloToken(bearerAuth(token), validParams);
       expect(first).toMatchObject({ success: true, organizationId });
       expect(organizationMembership.lookupCount).toBe(1);
 
       vi.setSystemTime(Date.now() + ORGANIZATION_MEMBERSHIP_CACHE_TTL_MS - 1);
-      await expect(validateKiloToken(`Bearer ${token}`, validParams)).resolves.toMatchObject({
+      await expect(validateKiloToken(bearerAuth(token), validParams)).resolves.toMatchObject({
         success: true,
       });
       expect(organizationMembership.lookupCount).toBe(1);
 
       vi.setSystemTime(Date.now() + 1);
-      await expect(validateKiloToken(`Bearer ${token}`, validParams)).resolves.toMatchObject({
+      await expect(validateKiloToken(bearerAuth(token), validParams)).resolves.toMatchObject({
         success: true,
       });
       expect(organizationMembership.lookupCount).toBe(2);
@@ -776,21 +787,21 @@ describe('validateKiloToken', () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     try {
       const token = signResourceToken({ apiTokenPepper: 'pepper-current', organizationId });
-      await expect(validateKiloToken(`Bearer ${token}`, validParams)).resolves.toEqual({
+      await expect(validateKiloToken(bearerAuth(token), validParams)).resolves.toEqual({
         success: false,
         error: 'Invalid or expired token',
       });
       expect(organizationMembership.lookupCount).toBe(1);
 
       vi.setSystemTime(Date.now() + ORGANIZATION_MEMBERSHIP_NEGATIVE_CACHE_TTL_MS - 1);
-      await expect(validateKiloToken(`Bearer ${token}`, validParams)).resolves.toEqual({
+      await expect(validateKiloToken(bearerAuth(token), validParams)).resolves.toEqual({
         success: false,
         error: 'Invalid or expired token',
       });
       expect(organizationMembership.lookupCount).toBe(1);
 
       vi.setSystemTime(Date.now() + 1);
-      await expect(validateKiloToken(`Bearer ${token}`, validParams)).resolves.toEqual({
+      await expect(validateKiloToken(bearerAuth(token), validParams)).resolves.toEqual({
         success: false,
         error: 'Invalid or expired token',
       });
@@ -798,7 +809,7 @@ describe('validateKiloToken', () => {
 
       organizationMembership.accessible = true;
       vi.setSystemTime(Date.now() + ORGANIZATION_MEMBERSHIP_NEGATIVE_CACHE_TTL_MS + 1);
-      await expect(validateKiloToken(`Bearer ${token}`, validParams)).resolves.toMatchObject({
+      await expect(validateKiloToken(bearerAuth(token), validParams)).resolves.toMatchObject({
         success: true,
         organizationId,
       });
@@ -815,7 +826,7 @@ describe('validateKiloToken', () => {
     const log = vi.spyOn(console, 'error').mockImplementation(() => {});
     try {
       const token = signResourceToken({ apiTokenPepper: 'pepper-current', organizationId });
-      await expect(validateKiloToken(`Bearer ${token}`, validParams)).resolves.toEqual({
+      await expect(validateKiloToken(bearerAuth(token), validParams)).resolves.toEqual({
         success: false,
         unavailable: true,
         error: 'Authentication is temporarily unavailable',
@@ -831,7 +842,7 @@ describe('validateKiloToken', () => {
 
       organizationMembership.error = null;
       organizationMembership.accessible = true;
-      await expect(validateKiloToken(`Bearer ${token}`, validParams)).resolves.toMatchObject({
+      await expect(validateKiloToken(bearerAuth(token), validParams)).resolves.toMatchObject({
         success: true,
         organizationId,
       });
@@ -847,10 +858,10 @@ describe('validateKiloToken', () => {
     organizationMembership.accessible = true;
     const token = signResourceToken({ apiTokenPepper: 'pepper-current', organizationId });
 
-    await expect(validateKiloToken(`Bearer ${token}`, validParams)).resolves.toMatchObject({
+    await expect(validateKiloToken(bearerAuth(token), validParams)).resolves.toMatchObject({
       success: true,
     });
-    await expect(validateKiloToken(`Bearer ${token}`, validParams)).resolves.toMatchObject({
+    await expect(validateKiloToken(bearerAuth(token), validParams)).resolves.toMatchObject({
       success: true,
     });
     expect(organizationMembership.lookupCount).toBe(1);
@@ -860,7 +871,7 @@ describe('validateKiloToken', () => {
       userId: 'user-1',
       organizationId,
     });
-    await expect(validateKiloToken(`Bearer ${token}`, validParams)).resolves.toMatchObject({
+    await expect(validateKiloToken(bearerAuth(token), validParams)).resolves.toMatchObject({
       success: true,
     });
     expect(organizationMembership.lookupCount).toBe(1);
@@ -870,13 +881,13 @@ describe('validateKiloToken', () => {
       userId: 'user-1',
       organizationId: organizationId.toUpperCase(),
     });
-    await expect(validateKiloToken(`Bearer ${token}`, validParams)).resolves.toMatchObject({
+    await expect(validateKiloToken(bearerAuth(token), validParams)).resolves.toMatchObject({
       success: true,
     });
     expect(organizationMembership.lookupCount).toBe(2);
 
     invalidateOrganizationMembershipCache();
-    await expect(validateKiloToken(`Bearer ${token}`, validParams)).resolves.toMatchObject({
+    await expect(validateKiloToken(bearerAuth(token), validParams)).resolves.toMatchObject({
       success: true,
     });
     expect(organizationMembership.lookupCount).toBe(3);
@@ -892,7 +903,7 @@ describe('validateKiloToken', () => {
     });
     const token = signResourceToken({ apiTokenPepper: 'pepper-current', organizationId });
 
-    const first = validateKiloToken(`Bearer ${token}`, validParams);
+    const first = validateKiloToken(bearerAuth(token), validParams);
     await vi.waitFor(() => {
       expect(organizationMembership.lookupCount).toBe(1);
     });
@@ -901,48 +912,116 @@ describe('validateKiloToken', () => {
     release();
     await expect(first).resolves.toMatchObject({ success: true, organizationId });
 
-    await expect(validateKiloToken(`Bearer ${token}`, validParams)).resolves.toMatchObject({
+    await expect(validateKiloToken(bearerAuth(token), validParams)).resolves.toMatchObject({
       success: true,
     });
+    expect(organizationMembership.lookupCount).toBe(2);
+  });
+
+  it('does not let an older concurrent lookup overwrite a newer membership decision', async () => {
+    const organizationId = '11111111-1111-4111-8111-111111111111';
+    userRowByUserId.set('user-1', { pepper: 'pepper-current', blockedReason: null });
+    organizationMembership.accessible = true;
+    const releases: Array<() => void> = [];
+    organizationMembership.beforeResolve = () =>
+      new Promise<void>(resolve => {
+        releases.push(resolve);
+      });
+    const token = signResourceToken({ apiTokenPepper: 'pepper-current', organizationId });
+
+    const older = validateKiloToken(bearerAuth(token), validParams);
+    await vi.waitFor(() => {
+      expect(releases).toHaveLength(1);
+    });
+    organizationMembership.accessible = false;
+    const newer = validateKiloToken(bearerAuth(token), validParams);
+    await vi.waitFor(() => {
+      expect(releases).toHaveLength(2);
+    });
+
+    releases[1]();
+    await expect(newer).resolves.toEqual({ success: false, error: 'Invalid or expired token' });
+    releases[0]();
+    await expect(older).resolves.toMatchObject({ success: true, organizationId });
+
+    await expect(validateKiloToken(bearerAuth(token), validParams)).resolves.toEqual({
+      success: false,
+      error: 'Invalid or expired token',
+    });
+    expect(organizationMembership.lookupCount).toBe(2);
+  });
+
+  it('bypasses cached positive membership on fresh revalidation', async () => {
+    const organizationId = '11111111-1111-4111-8111-111111111111';
+    userRowByUserId.set('user-1', { pepper: 'pepper-current', blockedReason: null });
+    organizationMembership.accessible = true;
+    const token = signResourceToken({ apiTokenPepper: 'pepper-current', organizationId });
+
+    await expect(validateKiloToken(bearerAuth(token), validParams)).resolves.toMatchObject({
+      success: true,
+    });
+    organizationMembership.accessible = false;
+    await expect(validateKiloToken(bearerAuth(token), validParams)).resolves.toMatchObject({
+      success: true,
+    });
+    expect(organizationMembership.lookupCount).toBe(1);
+
+    await expect(
+      validateKiloToken(bearerAuth(token), {
+        ...validParams,
+        skipOrganizationMembershipCache: true,
+      })
+    ).resolves.toEqual({ success: false, error: 'Invalid or expired token' });
     expect(organizationMembership.lookupCount).toBe(2);
   });
 
   it('keeps the membership cache bounded with LRU eviction', async () => {
     userRowByUserId.set('user-1', { pepper: 'pepper-current', blockedReason: null });
     organizationMembership.accessible = true;
-    const tokenFor = (index: number) =>
-      signResourceToken({
-        apiTokenPepper: 'pepper-current',
-        organizationId: `11111111-1111-4111-8111-${String(index).padStart(12, '0')}`,
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const tokenFor = (index: number) =>
+        signResourceToken({
+          apiTokenPepper: 'pepper-current',
+          organizationId: `11111111-1111-4111-8111-${String(index).padStart(12, '0')}`,
+        });
+
+      for (let index = 0; index < ORGANIZATION_MEMBERSHIP_CACHE_MAX_ENTRIES; index += 1) {
+        await expect(
+          validateKiloToken(bearerAuth(tokenFor(index)), validParams)
+        ).resolves.toMatchObject({ success: true });
+      }
+      expect(organizationMembership.lookupCount).toBe(ORGANIZATION_MEMBERSHIP_CACHE_MAX_ENTRIES);
+
+      await expect(validateKiloToken(bearerAuth(tokenFor(0)), validParams)).resolves.toMatchObject({
+        success: true,
       });
+      expect(organizationMembership.lookupCount).toBe(ORGANIZATION_MEMBERSHIP_CACHE_MAX_ENTRIES);
 
-    for (let index = 0; index < ORGANIZATION_MEMBERSHIP_CACHE_MAX_ENTRIES; index += 1) {
+      const overflowIndex = ORGANIZATION_MEMBERSHIP_CACHE_MAX_ENTRIES;
       await expect(
-        validateKiloToken(`Bearer ${tokenFor(index)}`, validParams)
+        validateKiloToken(bearerAuth(tokenFor(overflowIndex)), validParams)
       ).resolves.toMatchObject({ success: true });
+      expect(organizationMembership.lookupCount).toBe(
+        ORGANIZATION_MEMBERSHIP_CACHE_MAX_ENTRIES + 1
+      );
+
+      await expect(validateKiloToken(bearerAuth(tokenFor(0)), validParams)).resolves.toMatchObject({
+        success: true,
+      });
+      expect(organizationMembership.lookupCount).toBe(
+        ORGANIZATION_MEMBERSHIP_CACHE_MAX_ENTRIES + 1
+      );
+
+      await expect(validateKiloToken(bearerAuth(tokenFor(1)), validParams)).resolves.toMatchObject({
+        success: true,
+      });
+      expect(organizationMembership.lookupCount).toBe(
+        ORGANIZATION_MEMBERSHIP_CACHE_MAX_ENTRIES + 2
+      );
+    } finally {
+      vi.useRealTimers();
     }
-    expect(organizationMembership.lookupCount).toBe(ORGANIZATION_MEMBERSHIP_CACHE_MAX_ENTRIES);
-
-    await expect(validateKiloToken(`Bearer ${tokenFor(0)}`, validParams)).resolves.toMatchObject({
-      success: true,
-    });
-    expect(organizationMembership.lookupCount).toBe(ORGANIZATION_MEMBERSHIP_CACHE_MAX_ENTRIES);
-
-    const overflowIndex = ORGANIZATION_MEMBERSHIP_CACHE_MAX_ENTRIES;
-    await expect(
-      validateKiloToken(`Bearer ${tokenFor(overflowIndex)}`, validParams)
-    ).resolves.toMatchObject({ success: true });
-    expect(organizationMembership.lookupCount).toBe(ORGANIZATION_MEMBERSHIP_CACHE_MAX_ENTRIES + 1);
-
-    await expect(validateKiloToken(`Bearer ${tokenFor(0)}`, validParams)).resolves.toMatchObject({
-      success: true,
-    });
-    expect(organizationMembership.lookupCount).toBe(ORGANIZATION_MEMBERSHIP_CACHE_MAX_ENTRIES + 1);
-
-    await expect(validateKiloToken(`Bearer ${tokenFor(1)}`, validParams)).resolves.toMatchObject({
-      success: true,
-    });
-    expect(organizationMembership.lookupCount).toBe(ORGANIZATION_MEMBERSHIP_CACHE_MAX_ENTRIES + 2);
   });
 
   it('isolates membership cache entries by connection, user, and organization', async () => {
@@ -952,26 +1031,27 @@ describe('validateKiloToken', () => {
     organizationMembership.accessible = true;
 
     const firstToken = signResourceToken({ apiTokenPepper: 'pepper-current', organizationId });
-    await expect(validateKiloToken(`Bearer ${firstToken}`, validParams)).resolves.toMatchObject({
+    await expect(validateKiloToken(bearerAuth(firstToken), validParams)).resolves.toMatchObject({
       success: true,
     });
     expect(organizationMembership.lookupCount).toBe(1);
 
     await expect(
-      validateKiloToken(`Bearer ${firstToken}`, {
+      validateKiloToken(bearerAuth(firstToken), {
         ...validParams,
         connectionString: 'postgres://other',
       })
     ).resolves.toMatchObject({ success: true });
     expect(organizationMembership.lookupCount).toBe(2);
 
+    userRowByUserId.set('user-2', { pepper: 'pepper-current', blockedReason: null });
     const otherUserToken = signResourceToken({
       kiloUserId: 'user-2',
       apiTokenPepper: 'pepper-current',
       organizationId,
     });
-    await expect(validateKiloToken(`Bearer ${otherUserToken}`, validParams)).resolves.toMatchObject(
-      { success: true }
+    await expect(validateKiloToken(bearerAuth(otherUserToken), validParams)).resolves.toMatchObject(
+      { success: true, userId: 'user-2' }
     );
     expect(organizationMembership.lookupCount).toBe(3);
 
@@ -979,7 +1059,7 @@ describe('validateKiloToken', () => {
       apiTokenPepper: 'pepper-current',
       organizationId: otherOrganizationId,
     });
-    await expect(validateKiloToken(`Bearer ${otherOrgToken}`, validParams)).resolves.toMatchObject({
+    await expect(validateKiloToken(bearerAuth(otherOrgToken), validParams)).resolves.toMatchObject({
       success: true,
     });
     expect(organizationMembership.lookupCount).toBe(4);
@@ -1010,7 +1090,7 @@ it('returns a retryable result and omits SQL parameters from logs on device look
       extra: { deviceSessionId },
     });
     await expect(
-      validateKiloToken(`Bearer ${token}`, {
+      validateKiloToken(bearerAuth(token), {
         secret: TEST_JWT_SECRET,
         connectionString: 'postgres://local',
       })

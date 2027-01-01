@@ -50,6 +50,7 @@ import {
   type V1RouteId,
 } from './scopes.js';
 import type { V1Principal } from './admission.js';
+import { KeyedLookupGenerations } from '../keyed-lookup-generations.js';
 import {
   parseTraceContext,
   traceHeaders,
@@ -657,46 +658,6 @@ class ContextInflightLookups<T> {
   }
 }
 
-type LookupGeneration = { epoch: number; generation: number };
-
-/**
- * Per-key lookup generations so a slower, older lookup cannot overwrite a newer cached
- * decision or repopulate a cache that was invalidated while it was in flight. The map is
- * bounded; overflowing it resets the map and advances the epoch to invalidate every token.
- */
-class KeyedLookupGenerations {
-  private readonly generations = new Map<string, number>();
-  private nextGeneration = 0;
-  private epoch = 0;
-
-  begin(key: string): LookupGeneration {
-    return this.record(key);
-  }
-
-  invalidate(key: string): void {
-    this.record(key);
-  }
-
-  clear(): void {
-    this.epoch += 1;
-    this.generations.clear();
-  }
-
-  isCurrent(key: string, token: LookupGeneration): boolean {
-    return token.epoch === this.epoch && this.generations.get(key) === token.generation;
-  }
-
-  private record(key: string): LookupGeneration {
-    if (!this.generations.has(key) && this.generations.size >= REVALIDATION_LOOKUP_MAX_KEYS) {
-      this.epoch += 1;
-      this.generations.clear();
-    }
-    this.nextGeneration += 1;
-    this.generations.set(key, this.nextGeneration);
-    return { epoch: this.epoch, generation: this.nextGeneration };
-  }
-}
-
 type AccountRevalidation = 'ok' | 'blocked' | 'missing';
 
 type CachedAccountRevalidation = {
@@ -706,7 +667,7 @@ type CachedAccountRevalidation = {
 
 const accountRevalidationCache = new Map<string, CachedAccountRevalidation>();
 const accountRevalidationInflight = new ContextInflightLookups<AccountRevalidation>();
-const accountRevalidationGenerations = new KeyedLookupGenerations();
+const accountRevalidationGenerations = new KeyedLookupGenerations(REVALIDATION_LOOKUP_MAX_KEYS);
 
 export function clearAccountRevalidationCache(): void {
   accountRevalidationCache.clear();
@@ -959,7 +920,7 @@ type CachedOrgRevalidation = { expiresAt: number };
 
 const orgRevalidationCache = new Map<string, CachedOrgRevalidation>();
 const orgRevalidationInflight = new ContextInflightLookups<UtsAuthOrgDecision>();
-const orgRevalidationGenerations = new KeyedLookupGenerations();
+const orgRevalidationGenerations = new KeyedLookupGenerations(REVALIDATION_LOOKUP_MAX_KEYS);
 
 export function clearOrgRevalidationCache(): void {
   orgRevalidationGenerations.clear();

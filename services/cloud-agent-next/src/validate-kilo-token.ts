@@ -8,6 +8,7 @@ import type { CloudAgentAuthority } from '@kilocode/worker-utils/cloud-agent-aut
 import { hasEffectiveOrganizationAccess } from '@kilocode/worker-utils/organization-membership';
 import { getWorkerDb } from '@kilocode/db/client';
 import { decodeJwt } from 'jose';
+import { KeyedLookupGenerations } from './keyed-lookup-generations.js';
 
 export type RuntimeAdmissionSource = 'user' | 'automation';
 
@@ -27,7 +28,9 @@ type OrganizationMembershipCacheKey = {
 };
 
 const organizationMembershipCache = new Map<string, OrganizationMembershipCacheEntry>();
-let organizationMembershipCacheGeneration = 0;
+const organizationMembershipCacheGenerations = new KeyedLookupGenerations(
+  ORGANIZATION_MEMBERSHIP_CACHE_MAX_ENTRIES
+);
 
 function organizationMembershipCacheKey(params: OrganizationMembershipCacheKey): string {
   const organizationId = params.organizationId.toLowerCase();
@@ -35,19 +38,22 @@ function organizationMembershipCacheKey(params: OrganizationMembershipCacheKey):
 }
 
 /**
- * Clears resolved organization-membership decisions. A targeted invalidation removes the single
- * matching entry; additional entries only remain until their short TTL expires. The generation
- * guard prevents an in-flight lookup started before this call from repopulating the cache.
+ * Test-only helper that clears resolved organization-membership decisions. Membership mutations
+ * happen outside this Worker, so production code cannot invalidate isolate-local entries; stale
+ * decisions are bounded by the positive and negative TTLs. A targeted invalidation removes the
+ * single matching entry and prevents an in-flight lookup for it from repopulating the cache.
  */
 export function invalidateOrganizationMembershipCache(
   target?: OrganizationMembershipCacheKey
 ): void {
-  organizationMembershipCacheGeneration += 1;
   if (!target) {
     organizationMembershipCache.clear();
+    organizationMembershipCacheGenerations.clear();
     return;
   }
-  organizationMembershipCache.delete(organizationMembershipCacheKey(target));
+  const key = organizationMembershipCacheKey(target);
+  organizationMembershipCache.delete(key);
+  organizationMembershipCacheGenerations.invalidate(key);
 }
 
 function readOrganizationMembershipCache(key: string, now: number): boolean | undefined {
@@ -124,6 +130,8 @@ export async function validateKiloToken(
     connectionString: string;
     workerEnv?: string;
     allowCloudAgentAuthority?: boolean;
+    /** Bypass the cache read so long-lived streams re-check live membership on every revalidation. */
+    skipOrganizationMembershipCache?: boolean;
   }
 ): Promise<
   | {
@@ -216,9 +224,11 @@ export async function validateKiloToken(
       userId: auth.userId,
       organizationId,
     });
-    let member = readOrganizationMembershipCache(cacheKey, Date.now());
+    let member = params.skipOrganizationMembershipCache
+      ? undefined
+      : readOrganizationMembershipCache(cacheKey, Date.now());
     if (member === undefined) {
-      const generation = organizationMembershipCacheGeneration;
+      const generation = organizationMembershipCacheGenerations.begin(cacheKey);
       try {
         const db = getWorkerDb(connectionString, {
           connectionTimeoutMillis: 2_000,
@@ -242,7 +252,7 @@ export async function validateKiloToken(
           error: 'Authentication is temporarily unavailable',
         };
       }
-      if (generation === organizationMembershipCacheGeneration) {
+      if (organizationMembershipCacheGenerations.isCurrent(cacheKey, generation)) {
         writeOrganizationMembershipCache(cacheKey, member);
       }
     }

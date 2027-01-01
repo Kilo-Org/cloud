@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-/* eslint-disable max-lines */
+/* eslint-disable max-lines, import/no-nodejs-modules -- runInNewContext executes the generated CDP expression in a separate realm, like Runtime.evaluate */
 import { runInNewContext } from 'node:vm';
 import { describe, expect, it, vi } from 'vitest';
 import {
@@ -325,13 +325,16 @@ describe('tab debugger helpers', () => {
     const expression = evaluateCall?.params?.['expression'];
 
     expect(expression).toBeTypeOf('string');
-    const generatedExpression = expression as string;
+    // eslint-disable-next-line vitest/no-conditional-in-test -- Type guard after expect assertion, not a test conditional.
+    if (typeof expression !== 'string') {
+      throw new TypeError('Expected the CDP evaluation expression to be a string.');
+    }
 
     await expect(
-      runInNewContext(generatedExpression, { location: { origin: 'https://example.com' } })
+      runInNewContext(expression, { location: { origin: 'https://example.com' } })
     ).resolves.toBe(7);
     await expect(
-      runInNewContext(generatedExpression, { location: { origin: 'https://other.example' } })
+      runInNewContext(expression, { location: { origin: 'https://other.example' } })
     ).rejects.toThrow('Origin mismatch: expected https://example.com, got https://other.example');
   });
 

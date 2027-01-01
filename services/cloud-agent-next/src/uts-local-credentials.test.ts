@@ -557,8 +557,10 @@ describe('requestUtsLocalCredential', () => {
         }),
     ];
     let fetchCalls = 0;
+    let faultIndex = 0;
     const fetchMock = vi.fn((_input: RequestInfo | URL, init?: RequestInit) => {
-      const fault = faults[fetchCalls++];
+      fetchCalls += 1;
+      const fault = faults[faultIndex];
       return fault === undefined
         ? Promise.resolve(new Response(null, { status: 500 }))
         : fault(init);
@@ -567,6 +569,7 @@ describe('requestUtsLocalCredential', () => {
 
     const expectedDelays = [90_000, 120_000, 240_000, 480_000];
     for (const [index, delay] of expectedDelays.entries()) {
+      faultIndex = index;
       const retryAt = await retireSandboxGrants({
         env,
         storage,
@@ -575,7 +578,7 @@ describe('requestUtsLocalCredential', () => {
         budgetMs: 200,
       });
       expect(retryAt).toBe(at + delay);
-      expect(fetchCalls).toBe(index + 1);
+      expect(fetchCalls).toBe((index + 1) * 3);
       expect(map.get(UTS_SANDBOX_GRANT_KEY)).toMatchObject({
         retiring: bindings,
         retryAt: at + delay,

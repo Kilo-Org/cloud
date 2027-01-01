@@ -53,9 +53,9 @@ function fakeKv() {
   };
 }
 
-function setup(options: { retryMs?: number } = {}) {
+function setup(options: { retryMs?: number; db?: unknown } = {}) {
   const { kv, store } = fakeKv();
-  const peer = { onWorkspaceStopped: vi.fn(async () => {}) };
+  const peer = { onWorkspaceStopped: vi.fn(async () => {}), onEvents: vi.fn(async () => {}) };
   const waitUntil: Promise<unknown>[] = [];
   const sessions = createSessionPeers(
     {
@@ -67,7 +67,7 @@ function setup(options: { retryMs?: number } = {}) {
         waitUntil.push(work);
       },
     } as never,
-    {} as never,
+    (options.db ?? {}) as never,
     'sbx-000000000000000000000000000000000000000000000000',
     {
       timers: () => ({ sessionNotifyDeadlineMs: options.retryMs ?? BASE_RETRY_MS }) as never,
@@ -207,6 +207,35 @@ describe('pending workspace stop records', () => {
         reason: 'expired',
       })
     );
+  });
+
+  it('traverses each forwarded event payload only once while bounding and enqueueing', () => {
+    const routeDb = {
+      select: () => ({
+        from: () => ({
+          where: () => ({
+            get: () => ({ sessionId: SESSION_ID }),
+          }),
+        }),
+      }),
+    };
+    const { sessions } = setup({ db: routeDb });
+    let reads = 0;
+    const event = {
+      type: 'message.part.updated',
+      properties: {
+        sessionID: 'ses_1',
+        get part() {
+          reads++;
+          return { type: 'text', id: 'part_1', text: 'hello' };
+        },
+      },
+    };
+    sessions.forwardEvents(
+      { type: 'session.events', sessionId: SESSION_ID, events: [event] } as never,
+      true
+    );
+    expect(reads).toBe(1);
   });
 
   it('acknowledges a legacy record only for the matching stop epoch and attempt', async () => {

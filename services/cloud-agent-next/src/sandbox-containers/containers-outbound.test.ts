@@ -1355,6 +1355,69 @@ describe('ContainersOutbound egress enforcement', () => {
     expect(upstream).toHaveBeenCalledOnce();
   });
 
+  it('resolves two distinct network secret aliases with one batched DO RPC', async () => {
+    const first = createControlPlaneCredential('ses-audit', 'secret');
+    const second = createControlPlaneCredential('ses-audit', 'secret');
+    const resolveNetworkSecrets = vi.fn(
+      async ({ credentials }: { credentials: readonly string[] }) =>
+        credentials.map(credential => ({
+          ok: true as const,
+          result: {
+            type: 'network',
+            key: credential === first ? 'FIRST' : 'SECOND',
+            value: credential === first ? 'synthetic-first' : 'synthetic-second',
+            allowedHosts: ['api.example.com'],
+            locations: ['header'],
+          },
+        }))
+    );
+    const resolveCredential = vi.fn();
+    const getByName = vi.fn(() => ({ resolveNetworkSecrets, resolveCredential }));
+    const env = {
+      SANDBOX_CONTAINERS: {
+        idFromName: (id: string) => ({
+          toString: () => (id === 'ses-audit' ? 'container-1' : id),
+        }),
+      },
+      SANDBOX_CONTROL: { getByName },
+    } as unknown as ContainersOutboundEnv;
+    let forwardedFirst: string | null = null;
+    let forwardedSecond: string | null = null;
+    const upstream = vi.fn(async (request: Request) => {
+      forwardedFirst = request.headers.get('x-first');
+      forwardedSecond = request.headers.get('x-second');
+      return new Response('forwarded');
+    });
+    vi.stubGlobal('fetch', upstream);
+
+    const response = await outbound(
+      {
+        containerId: 'container-1',
+        egressAllowlist: ['api.example.com'],
+        credentialTarget: 'sandbox',
+      },
+      env
+    ).fetch(
+      new Request('https://api.example.com/resource', {
+        headers: { 'x-first': first, 'x-second': second },
+      })
+    );
+
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe('forwarded');
+    expect(forwardedFirst).toBe('synthetic-first');
+    expect(forwardedSecond).toBe('synthetic-second');
+    expect(getByName).toHaveBeenCalledExactlyOnceWith('ses-audit');
+    expect(resolveNetworkSecrets).toHaveBeenCalledExactlyOnceWith({
+      credentials: [first, second],
+      outboundContainerId: 'container-1',
+      url: 'https://api.example.com/resource',
+      method: 'GET',
+    });
+    expect(resolveCredential).not.toHaveBeenCalled();
+    expect(upstream).toHaveBeenCalledOnce();
+  });
+
   it('forwards the environment-build target when resolving a builder secret alias', async () => {
     const environmentId = '11111111-1111-4111-8111-111111111111';
     const physicalBuilderId = await builderSandboxId(environmentId);

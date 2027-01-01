@@ -18,11 +18,13 @@ import { fakeKmsBinding } from '../../test/helpers/fake-kms.js';
 import { networkSecretFixture } from '../../test/helpers/network-secrets.js';
 import {
   admitNetworkSecretCredential,
+  admitNetworkSecretCredentials,
   clearNetworkSecretDecryptCache,
   NETWORK_SECRET_DECRYPT_CACHE_TTL_MS,
   NETWORK_SECRET_DECRYPT_DEK_CACHE_MAX,
 } from './admission.js';
 import { prepareCredentialGrant } from '../sandbox-control/session-credentials.js';
+import { createControlPlaneCredential } from '../sandbox-control/managed-credential.js';
 import { buildFrameEnv } from '../control-plane/sandbox/frame-env.js';
 import { cloudAgentEnvelopeKeys } from '../kms-envelope.js';
 
@@ -451,6 +453,118 @@ describe('network secret admission', () => {
         'https://api.example.com/'
       )
     ).rejects.toBeInstanceOf(EncryptionFormatError);
+  });
+
+  describe('batched admission', () => {
+    function addSecondGrant(
+      fixture: Awaited<ReturnType<typeof networkSecretFixture>>,
+      overrides: { allowedHosts?: string[] } = {}
+    ) {
+      const first = fixture.grant.networkSecrets?.[0];
+      if (!first || !('envelope' in first)) throw new Error('Missing network secret fixture');
+      const alias = createControlPlaneCredential(fixture.preparation.sandboxId, 'secret');
+      const value = 'synthetic-second-network-value';
+      const publicKeyPem = createPublicKey(fixture.privateKeyPem)
+        .export({ type: 'spki', format: 'pem' })
+        .toString();
+      fixture.grant.networkSecrets?.push({
+        key: 'SECOND_TOKEN',
+        alias,
+        envelope: encryptWithPublicKey(value, Buffer.from(publicKeyPem)),
+        allowedHosts: overrides.allowedHosts ?? first.allowedHosts,
+        locations: first.locations,
+      });
+      return { alias, value };
+    }
+
+    it('resolves every alias with one admission pair', async () => {
+      const fixture = await networkSecretFixture();
+      const second = addSecondGrant(fixture);
+      const readContext = vi.fn(fixture.deps.readContext);
+      let serialCalls = 0;
+      const serial = <T>(operation: () => Promise<T>): Promise<T> => {
+        serialCalls += 1;
+        return operation();
+      };
+      const deps = { ...fixture.deps, readContext, serial };
+
+      const outcomes = await admitNetworkSecretCredentials(
+        [fixture.alias, second.alias],
+        deps,
+        fixture.keys,
+        [],
+        'https://api.example.com/'
+      );
+
+      expect(outcomes).toEqual([
+        {
+          ok: true,
+          result: expect.objectContaining({
+            type: 'network',
+            key: 'SERVICE_TOKEN',
+            value: fixture.value,
+          }),
+        },
+        {
+          ok: true,
+          result: expect.objectContaining({
+            type: 'network',
+            key: 'SECOND_TOKEN',
+            value: second.value,
+          }),
+        },
+      ]);
+      expect(serialCalls).toBe(4);
+      expect(readContext).toHaveBeenCalledTimes(4);
+      expect(vi.mocked(privateDecrypt)).toHaveBeenCalledTimes(2);
+    });
+
+    it('keeps presented-order denials ahead of later decrypt failures', async () => {
+      const fixture = await networkSecretFixture();
+      const second = addSecondGrant(fixture, { allowedHosts: ['other.example.com'] });
+      const noLegacyKey = cloudAgentEnvelopeKeys({}, 'cloud-agent-env');
+
+      const outcomes = await admitNetworkSecretCredentials(
+        [second.alias, fixture.alias],
+        fixture.deps,
+        noLegacyKey,
+        [],
+        'https://api.example.com/'
+      );
+
+      expect(outcomes[0]).toEqual({
+        ok: true,
+        result: { type: 'network-denied', key: 'SECOND_TOKEN', reason: 'host_mismatch' },
+      });
+      expect(outcomes[1]).toEqual({ ok: false, retryable: false });
+    });
+
+    it('rejects every pending alias when the grant changes between match and confirm', async () => {
+      const fixture = await networkSecretFixture();
+      const second = addSecondGrant(fixture);
+      let reads = 0;
+      const deps = {
+        ...fixture.deps,
+        readContext: async () => {
+          reads += 1;
+          if (reads === 4) fixture.grant.expiresAt = 0;
+          return fixture.context;
+        },
+      };
+
+      const outcomes = await admitNetworkSecretCredentials(
+        [fixture.alias, second.alias],
+        deps,
+        fixture.keys,
+        [],
+        'https://api.example.com/'
+      );
+
+      expect(outcomes).toEqual([
+        { ok: true, result: null },
+        { ok: true, result: null },
+      ]);
+    });
   });
 });
 

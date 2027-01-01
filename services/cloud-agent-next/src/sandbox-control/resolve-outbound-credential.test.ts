@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   resolveOutboundCredential,
+  resolveOutboundCredentials,
   type OutboundCredentialTarget,
 } from './resolve-outbound-credential.js';
 import { createControlPlaneCredential } from './managed-credential.js';
@@ -307,5 +308,156 @@ describe('resolveOutboundCredential routing authentication', () => {
       message: 'Control-plane authorization unavailable',
       retryable: false,
     });
+  });
+});
+
+describe('resolveOutboundCredentials batch routing', () => {
+  it('groups sandbox aliases into one resolveNetworkSecrets RPC per target DO', async () => {
+    const f = fixture();
+    const first = createControlPlaneCredential(SANDBOX_ID, 'secret');
+    const second = createControlPlaneCredential(SANDBOX_ID, 'secret');
+    const resolveNetworkSecrets = vi.fn(
+      async ({ credentials }: { credentials: readonly string[] }) =>
+        credentials.map((credential, index) => ({
+          ok: true as const,
+          result: { type: 'network', key: `KEY_${index}`, credential },
+        }))
+    );
+    const getByName = vi.fn(() => ({ resolveNetworkSecrets }));
+    const env = {
+      ...f.env,
+      SANDBOX_CONTROL: { getByName },
+    } as unknown as Cloudflare.Env;
+
+    const outcomes = await resolveOutboundCredentials(env, {
+      credentials: [first, second],
+      outboundContainerId: `container:${SANDBOX_ID}`,
+      url: 'https://api.example.com/resource',
+      method: 'GET',
+      credentialTarget: 'sandbox',
+    });
+
+    expect(outcomes).toEqual([
+      { ok: true, result: { type: 'network', key: 'KEY_0', credential: first } },
+      { ok: true, result: { type: 'network', key: 'KEY_1', credential: second } },
+    ]);
+    expect(getByName).toHaveBeenCalledExactlyOnceWith(SANDBOX_ID);
+    expect(resolveNetworkSecrets).toHaveBeenCalledExactlyOnceWith({
+      credentials: [first, second],
+      outboundContainerId: `container:${SANDBOX_ID}`,
+      url: 'https://api.example.com/resource',
+      method: 'GET',
+    });
+    expect(f.resolveCredential).not.toHaveBeenCalled();
+  });
+
+  it('falls back to resolveCredential for older stubs and memoizes target lookup', async () => {
+    const f = fixture(undefined, 'sandbox');
+    const first = createControlPlaneCredential(SANDBOX_ID, 'secret');
+    const second = createControlPlaneCredential(SANDBOX_ID, 'secret');
+
+    const outcomes = await resolveOutboundCredentials(f.env, {
+      credentials: [first, second],
+      outboundContainerId: `container:${SANDBOX_ID}`,
+      url: 'https://api.example.com/resource',
+      method: 'GET',
+    });
+
+    expect(outcomes).toEqual([
+      { ok: true, result: { credential: 'resolved' } },
+      { ok: true, result: { credential: 'resolved' } },
+    ]);
+    expect(f.containers.outboundCredentialTarget).toHaveBeenCalledOnce();
+    expect(f.resolveCredential).toHaveBeenCalledTimes(2);
+  });
+
+  it('fails closed non-retryably when a DO returns the wrong batch length', async () => {
+    const f = fixture();
+    const first = createControlPlaneCredential(SANDBOX_ID, 'secret');
+    const second = createControlPlaneCredential(SANDBOX_ID, 'secret');
+    const resolveNetworkSecrets = vi.fn(async () => [{ ok: true as const, result: null }]);
+    const env = {
+      ...f.env,
+      SANDBOX_CONTROL: { getByName: () => ({ resolveNetworkSecrets }) },
+    } as unknown as Cloudflare.Env;
+
+    const outcomes = await resolveOutboundCredentials(env, {
+      credentials: [first, second],
+      outboundContainerId: `container:${SANDBOX_ID}`,
+      url: 'https://api.example.com/resource',
+      method: 'GET',
+      credentialTarget: 'sandbox',
+    });
+
+    expect(outcomes).toEqual([
+      { ok: false, retryable: false },
+      { ok: false, retryable: false },
+    ]);
+    expect(f.resolveCredential).not.toHaveBeenCalled();
+  });
+
+  it('preserves denial and retryable failure entries from the batched DO', async () => {
+    const f = fixture();
+    const first = createControlPlaneCredential(SANDBOX_ID, 'secret');
+    const second = createControlPlaneCredential(SANDBOX_ID, 'secret');
+    const resolveNetworkSecrets = vi.fn(async () => [
+      {
+        ok: true as const,
+        result: { type: 'network-denied' as const, key: 'FIRST', reason: 'host_mismatch' as const },
+      },
+      { ok: false as const, retryable: true },
+    ]);
+    const env = {
+      ...f.env,
+      SANDBOX_CONTROL: { getByName: () => ({ resolveNetworkSecrets }) },
+    } as unknown as Cloudflare.Env;
+
+    const outcomes = await resolveOutboundCredentials(env, {
+      credentials: [first, second],
+      outboundContainerId: `container:${SANDBOX_ID}`,
+      url: 'https://api.example.com/resource',
+      method: 'GET',
+      credentialTarget: 'sandbox',
+    });
+
+    expect(outcomes).toEqual([
+      {
+        ok: true,
+        result: { type: 'network-denied', key: 'FIRST', reason: 'host_mismatch' },
+      },
+      { ok: false, retryable: true },
+    ]);
+  });
+
+  it('groups builder aliases by environment and calls the build DO once', async () => {
+    const f = fixture();
+    const physicalBuilderId = await builderSandboxId(ENVIRONMENT_ID);
+    const first = createControlPlaneCredential(builderCredentialScope(ENVIRONMENT_ID), 'secret');
+    const second = createControlPlaneCredential(builderCredentialScope(ENVIRONMENT_ID), 'secret');
+    const resolveNetworkSecrets = vi.fn(
+      async ({ credentials }: { credentials: readonly string[] }) =>
+        credentials.map(() => ({ ok: true as const, result: { type: 'network' } }))
+    );
+    const buildGetByName = vi.fn(() => ({ resolveNetworkSecrets }));
+    const env = {
+      ...f.env,
+      ENVIRONMENT_BUILD: { getByName: buildGetByName },
+    } as unknown as Cloudflare.Env;
+
+    const outcomes = await resolveOutboundCredentials(env, {
+      credentials: [first, second],
+      outboundContainerId: `container:${physicalBuilderId}`,
+      url: 'https://api.example.com/resource',
+      method: 'GET',
+      credentialTarget: 'environment-build',
+    });
+
+    expect(outcomes).toEqual([
+      { ok: true, result: { type: 'network' } },
+      { ok: true, result: { type: 'network' } },
+    ]);
+    expect(buildGetByName).toHaveBeenCalledExactlyOnceWith(ENVIRONMENT_ID);
+    expect(resolveNetworkSecrets).toHaveBeenCalledOnce();
+    expect(f.buildResolveCredential).not.toHaveBeenCalled();
   });
 });

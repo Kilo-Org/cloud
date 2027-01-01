@@ -1325,7 +1325,7 @@ describe('bb', () => {
     expect(requestBody(requests.at(-1))).toEqual({ content: { raw: body } });
   });
 
-  it('creates a summary when a heading comment carries no author object', async () => {
+  it('fails closed when a summary-shaped comment carries no author object', async () => {
     const requests: RecordedRequest[] = [];
     const body = '## Code Review Summary\n\n**Status:** No Issues Found';
     const result = await execute(
@@ -1337,6 +1337,24 @@ describe('bb', () => {
             omitAuthor: true,
           }),
         ],
+        createResponse: commentResponse(30, body),
+      }),
+      { body }
+    );
+
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr).toContain('bb: invalid_provider_response\n');
+    expect(requests.some(request => request.init.method === 'POST')).toBe(false);
+  });
+
+  it('creates a summary when a non-summary comment carries no author object', async () => {
+    const requests: RecordedRequest[] = [];
+    const body = '## Code Review Summary\n\n**Status:** No Issues Found';
+    const result = await execute(
+      ['comments', 'create', '42', '--input', '-'],
+      providerFetch({
+        requests,
+        comments: [commentResponse(29, 'Looks good to me', { omitAuthor: true })],
         createResponse: commentResponse(30, body),
       }),
       { body }

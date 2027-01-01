@@ -1,6 +1,8 @@
 import {
+  BITBUCKET_MAX_COMMENT_PAGES,
+  BITBUCKET_MAX_COMMENTS,
+  classifyBitbucketReviewSummaryComment,
   hasRequiredBitbucketWorkspaceAccessTokenScopes,
-  isBitbucketCodeReviewSummaryBody,
   parseBitbucketCodeReviewWebhookCallbackPath,
 } from '@kilocode/worker-utils';
 import {
@@ -31,16 +33,7 @@ const BITBUCKET_WEBHOOK_PAGE_LENGTH = 50;
 const BITBUCKET_MAX_WEBHOOK_PAGES = 10;
 const BITBUCKET_MAX_WEBHOOK_ITEMS = 200;
 const BITBUCKET_COMMENT_PAGE_LENGTH = 50;
-const BITBUCKET_MAX_COMMENT_PAGES = 50;
-const BITBUCKET_MAX_COMMENTS = 1_000;
 const BITBUCKET_COMMENT_PAGE_MAX_BYTES = 1_024 * 1_024;
-/**
- * The Code Reviewer summary is the durable top-level comment the sandbox CLI
- * writes as the workspace access token account. The body predicate and author
- * check match the CLI's own summary (isBitbucketCodeReviewSummaryBody), so the
- * read layer accepts exactly the comment the write layer owns.
- */
-const BITBUCKET_SUMMARY_AUTHOR_KIND = 'workspace_access_token';
 
 export const BITBUCKET_CODE_REVIEW_WEBHOOK_EVENTS = [
   'pullrequest:created',
@@ -495,42 +488,6 @@ function validateCommentNextLink(value: string, commentsEndpoint: string): strin
     throw new BitbucketCodeReviewProviderError('invalid_response');
   }
   return value;
-}
-
-type BitbucketSummaryCommentClassification = 'candidate' | 'not_candidate' | 'incomplete_candidate';
-
-/**
- * Classify one comment against the CLI's durable-summary shape. A deleted,
- * reply, inline or known other-author comment is a definite non-candidate and
- * is skipped. A comment whose body could be the summary but whose author or
- * body is missing is incomplete: it could be the summary, so the caller must
- * answer `unknown` instead of recording a false `missing`. The workspace
- * access token is the only author the CLI accepts; an absent kind is ambiguous
- * because Bitbucket's human-user object carries no `kind`.
- */
-function classifyBitbucketReviewSummaryComment(
-  comment: z.infer<typeof BitbucketCommentPayloadSchema>
-): BitbucketSummaryCommentClassification {
-  if (comment.deleted === true) return 'not_candidate';
-  if (comment.parent !== undefined && comment.parent !== null) return 'not_candidate';
-  if (comment.inline !== undefined && comment.inline !== null) return 'not_candidate';
-
-  const kind = comment.user?.kind;
-  if (kind !== undefined && kind !== BITBUCKET_SUMMARY_AUTHOR_KIND) return 'not_candidate';
-
-  const body = comment.content?.raw;
-  const bodyMatches = typeof body === 'string' && isBitbucketCodeReviewSummaryBody(body);
-
-  if (kind === BITBUCKET_SUMMARY_AUTHOR_KIND) {
-    if (typeof body !== 'string') return 'incomplete_candidate';
-    return bodyMatches ? 'candidate' : 'not_candidate';
-  }
-
-  // The author kind is absent: Bitbucket's human-user object has no kind, and
-  // a missing user could be the workspace account. Only a body that cannot be
-  // a summary is a safe skip.
-  if (typeof body !== 'string') return 'incomplete_candidate';
-  return bodyMatches ? 'incomplete_candidate' : 'not_candidate';
 }
 
 function providerFailureReason(

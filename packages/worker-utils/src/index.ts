@@ -154,8 +154,16 @@ export type {
 } from './bitbucket-workspace-access-token';
 export {
   BITBUCKET_LEGACY_SUMMARY_MARKER,
+  BITBUCKET_MAX_COMMENT_PAGES,
+  BITBUCKET_MAX_COMMENTS,
+  BITBUCKET_SUMMARY_AUTHOR_KIND,
   BITBUCKET_SUMMARY_HEADING,
+  classifyBitbucketReviewSummaryComment,
   isBitbucketCodeReviewSummaryBody,
+} from './bitbucket-review-summary';
+export type {
+  BitbucketSummaryCommentClassification,
+  BitbucketSummaryCommentInput,
 } from './bitbucket-review-summary';
 export {
   GITLAB_OAUTH_CREDENTIAL_ENVELOPE_SCHEME,

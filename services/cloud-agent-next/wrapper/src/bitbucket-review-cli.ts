@@ -12,8 +12,10 @@ import {
   type BitbucketReviewTarget,
 } from '../../src/shared/bitbucket-review-target.js';
 import {
+  BITBUCKET_MAX_COMMENT_PAGES,
+  BITBUCKET_MAX_COMMENTS,
   BITBUCKET_SUMMARY_HEADING,
-  isBitbucketCodeReviewSummaryBody,
+  classifyBitbucketReviewSummaryComment,
 } from '../../src/shared/bitbucket-review-summary.js';
 
 type FetchFunction = (url: string, init: RequestInit) => Promise<Response>;
@@ -84,20 +86,12 @@ const MAX_DIFFSTAT_FILES = 1000;
 const MAX_DIFFSTAT_PAGE_ENTRIES = 500;
 const DIFFSTAT_REQUEST_PAGE_SIZE = 100;
 const MAX_DIFFSTAT_TOTAL_BYTES = 10 * 1024 * 1024;
-const MAX_COMMENT_PAGES = 50;
-const MAX_COMMENTS = 1000;
 const MAX_COMMENTS_PER_PAGE = 100;
 const MAX_COMMENT_TOTAL_BYTES = 10 * 1024 * 1024;
 const MAX_COMMENT_BODY_BYTES = 64 * 1024;
 const MAX_BATCH_COMMENTS = 100;
 const MAX_REQUEST_BODY_BYTES = 128 * 1024;
 const MAX_STDIN_BYTES = 128 * 1024;
-/**
- * The Bitbucket `user.kind` value of the account a workspace access token acts
- * as. It is the only authorship a workspace access token exposes, because
- * `/2.0/user` answers 403 for that credential type.
- */
-const WORKSPACE_ACCESS_TOKEN_AUTHOR_KIND = 'workspace_access_token';
 
 const UUID_PATTERN = '[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}';
 const PROVIDER_UUID_PATTERN = new RegExp(`^(?:\\{(${UUID_PATTERN})\\}|(${UUID_PATTERN}))$`, 'i');
@@ -939,7 +933,7 @@ async function listComments(
   let nextUrl: string | null = `${baseUrl}?pagelen=100`;
 
   for (let page = 0; nextUrl !== null; page += 1) {
-    if (page >= MAX_COMMENT_PAGES || visitedUrls.has(nextUrl)) {
+    if (page >= BITBUCKET_MAX_COMMENT_PAGES || visitedUrls.has(nextUrl)) {
       throw new CliError('pagination_limit_exceeded');
     }
     visitedUrls.add(nextUrl);
@@ -956,7 +950,7 @@ async function listComments(
     }
     if (
       result.value.values.length > MAX_COMMENTS_PER_PAGE ||
-      comments.length + result.value.values.length > MAX_COMMENTS
+      comments.length + result.value.values.length > BITBUCKET_MAX_COMMENTS
     ) {
       throw new CliError('pagination_limit_exceeded');
     }
@@ -1220,60 +1214,31 @@ function createCommentRequestBody(input: CreateInput): string {
   );
 }
 
-function isTopLevelComment(value: Record<string, unknown>): boolean {
-  return value.parent === undefined || value.parent === null;
-}
-
-/**
- * The durable Code Review Summary is always a top-level, non-inline comment
- * authored by the reviewing account: findings carry an `inline` anchor, only
- * summary bodies use the heading, and the summary is the comment this CLI
- * published. Both the duplicate-create fence and the update scope rely on this.
- *
- * Bitbucket reports the account behind a workspace access token as an `app_user`
- * whose `kind` is `workspace_access_token`, and that object is the only
- * authorship the credential exposes: `/2.0/user` answers 403 for a workspace
- * access token. A comment whose author is not that account is not this CLI's
- * summary, so it is neither counted as the existing summary nor accepted as an
- * update target.
- *
- * The check keys on the credential type the review runs as. Comparing the exact
- * account uuid would need that uuid stored per integration, because no read-only
- * endpoint returns it, so the check stays on the credential type alone.
- */
-function isExistingCodeReviewSummaryComment(value: unknown): boolean {
-  if (
-    !isRecord(value) ||
-    value.deleted === true ||
-    !isTopLevelComment(value) ||
-    (value.inline !== undefined && value.inline !== null) ||
-    !isRecord(value.user) ||
-    value.user.kind !== WORKSPACE_ACCESS_TOKEN_AUTHOR_KIND
-  ) {
-    return false;
-  }
-  const content = value.content;
-  if (!isRecord(content) || typeof content.raw !== 'string') return false;
-  return isBitbucketCodeReviewSummaryBody(content.raw);
-}
-
 async function assertNoExistingSummaryComment(
   fetchFunction: FetchFunction,
   target: PullRequestTarget
 ): Promise<void> {
   const comments = await listComments(fetchFunction, target);
-  if (comments.some(isExistingCodeReviewSummaryComment)) {
-    throw new CliError('summary_already_exists', undefined, SUMMARY_ALREADY_EXISTS_HINT);
+  for (const comment of comments) {
+    const classification = isRecord(comment)
+      ? classifyBitbucketReviewSummaryComment(comment)
+      : 'incomplete_candidate';
+    if (classification === 'candidate') {
+      throw new CliError('summary_already_exists', undefined, SUMMARY_ALREADY_EXISTS_HINT);
+    }
+    if (classification === 'incomplete_candidate') {
+      throw new CliError('invalid_provider_response');
+    }
   }
 }
 
 /**
  * The write scope of an update is the durable Code Review Summary comment. The
- * update re-reads the target comment and accepts only the comment this publisher
- * writes: a non-deleted, non-inline, top-level comment authored by the workspace
- * access token, whose body carries the summary heading or the legacy marker. Any
- * other target, including another author's heading comment, fails before the
- * request.
+ * update re-reads the target comment and accepts only a classified candidate:
+ * a non-deleted, non-inline, top-level comment authored by the workspace access
+ * token, whose body carries the summary heading or the legacy marker. Any other
+ * target, including another author's heading comment or an ambiguous comment
+ * without an author kind, fails before the request.
  */
 async function assertUpdatableSummaryComment(
   fetchFunction: FetchFunction,
@@ -1282,7 +1247,7 @@ async function assertUpdatableSummaryComment(
 ): Promise<void> {
   const value = await requestJson(fetchFunction, target, `${commentsUrl(target)}/${commentId}`);
   if (!isRecord(value) || value.id !== commentId) throw new CliError('invalid_provider_response');
-  if (!isExistingCodeReviewSummaryComment(value)) {
+  if (classifyBitbucketReviewSummaryComment(value) !== 'candidate') {
     throw new CliError('comment_not_owned', undefined, UPDATE_COMMENT_TARGET_HINT);
   }
 }

@@ -323,3 +323,84 @@ it('surfaces unexpected save rejections and re-enables saving', async () => {
     mounted.cleanup();
   }
 });
+
+it('clears network secret drafts and blocks saving on a peer sign-out notice', async () => {
+  const saveNetworkSecrets = jest.fn(async () => ({ failures: [], saved: true }));
+  const mounted = await mountProfileNetworkSecrets(networkSecretMutations(saveNetworkSecrets), []);
+  const click = (label: string) =>
+    act(async () => {
+      const button = Array.from(mounted.container.querySelectorAll('button')).find(
+        element => element.textContent === label
+      );
+      if (!button) throw new Error(`Missing button: ${label}`);
+      button.click();
+    });
+  const changeInput = (index: number, value: string) =>
+    act(async () => {
+      const input = mounted.container.querySelectorAll<HTMLInputElement>('input')[index];
+      if (!input) throw new Error(`Missing input at index ${index}`);
+      const setter = Object.getOwnPropertyDescriptor(
+        window.HTMLInputElement.prototype,
+        'value'
+      )?.set;
+      if (!setter) throw new Error('Input value setter missing');
+      if (input.getAttribute('type') === null) input.setAttribute('type', 'text');
+      setter.call(input, value);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+  const dispatchStorage = (
+    key: string | null,
+    newValue: string | null,
+    storageArea: unknown = null
+  ) =>
+    act(async () => {
+      const event = new window.Event('storage');
+      Object.assign(event, { key, newValue, storageArea });
+      window.dispatchEvent(event);
+    });
+  const saveButton = () =>
+    Array.from(mounted.container.querySelectorAll('button')).find(
+      element => element.textContent === 'Save network secrets'
+    );
+
+  try {
+    await mounted.render([networkVar('ORIGINAL_TOKEN')]);
+    await changeInput(0, 'NEW_TOKEN');
+    await changeInput(1, 'synthetic-new');
+    await changeInput(2, 'new.example.com');
+    await click('Add network secret');
+    await changeInput(0, 'DRAFT_TOKEN');
+    await changeInput(1, 'synthetic-draft');
+    expect(saveButton()).toBeTruthy();
+
+    await dispatchStorage('unrelated-key', 'changed');
+    await dispatchStorage(
+      'nextauth.message',
+      JSON.stringify({ event: 'session', data: { trigger: 'signin' } })
+    );
+    await dispatchStorage(
+      'nextauth.message',
+      JSON.stringify({ event: 'session', data: { trigger: 'signout' } }),
+      {}
+    );
+    expect(saveButton()).toBeTruthy();
+    expect(mounted.container.textContent).toContain('ORIGINAL_TOKEN');
+    expect(mounted.container.textContent).toContain('NEW_TOKEN');
+    expect(mounted.container.querySelectorAll('input')[0]?.value).toBe('DRAFT_TOKEN');
+
+    await dispatchStorage(
+      'nextauth.message',
+      JSON.stringify({ event: 'session', data: { trigger: 'signout' } })
+    );
+
+    expect(mounted.container.querySelector('fieldset')?.hasAttribute('disabled')).toBe(true);
+    expect(mounted.container.textContent).not.toContain('ORIGINAL_TOKEN');
+    expect(mounted.container.textContent).not.toContain('NEW_TOKEN');
+    expect(mounted.container.querySelectorAll('input')).toHaveLength(0);
+    expect(saveButton()).toBeUndefined();
+    expect(saveNetworkSecrets).not.toHaveBeenCalled();
+  } finally {
+    mounted.cleanup();
+  }
+});

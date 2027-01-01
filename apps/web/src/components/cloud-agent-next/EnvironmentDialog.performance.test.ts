@@ -336,6 +336,11 @@ jest.mock('./NetworkSecretsEditor', () => {
         'div',
         null,
         react.createElement(
+          'pre',
+          { 'data-testid': 'network-editor-state' },
+          JSON.stringify({ value, form })
+        ),
+        react.createElement(
           'button',
           {
             type: 'button',
@@ -736,6 +741,71 @@ describe('environment editor parsing and profile impact work', () => {
       expect(text).toContain('NODE_ENV="changed"');
       expect(text).toContain('SECOND=');
       expect(content().querySelector('[data-testid="variables-error"]')).toBeNull();
+    } finally {
+      mounted.cleanup();
+    }
+  });
+
+  test('clears environment variable and network secret drafts on a peer sign-out notice', () => {
+    const mounted = mount(dialogElement(undefined, 'variables'));
+    try {
+      const content = () => dialogContent(mounted.container);
+      const editorState = () =>
+        content().querySelector('[data-testid="network-editor-state"]')?.textContent ?? '';
+      const dispatchStorage = (
+        key: string | null,
+        newValue: string | null,
+        storageArea: unknown = null
+      ) => {
+        act(() => {
+          const event = new window.Event('storage');
+          Object.assign(event, { key, newValue, storageArea });
+          window.dispatchEvent(event);
+        });
+      };
+
+      clickTestId(content(), 'append-variable');
+      expect(content().querySelector('[data-testid="variables-text"]')?.textContent).toContain(
+        'NEW_VAR=entered-value'
+      );
+      click(content().querySelector('[aria-label="Back to environment"]'));
+      clickButton(content(), 'Network secrets');
+      clickTestId(content(), 'edit-network-form');
+      clickTestId(content(), 'add-network-secret');
+      expect(editorState()).toContain('synthetic-network-secret');
+
+      dispatchStorage('unrelated-key', 'changed');
+      dispatchStorage(
+        'nextauth.message',
+        JSON.stringify({ event: 'session', data: { trigger: 'signin' } })
+      );
+      dispatchStorage(
+        'nextauth.message',
+        JSON.stringify({ event: 'session', data: { trigger: 'signout' } }),
+        {}
+      );
+      expect(editorState()).toContain('synthetic-network-secret');
+      expect(editorState()).toContain('PENDING_TOKEN');
+
+      dispatchStorage(
+        'nextauth.message',
+        JSON.stringify({ event: 'session', data: { trigger: 'signout' } })
+      );
+
+      expect(editorState()).not.toContain('synthetic-network-secret');
+      expect(editorState()).not.toContain('PENDING_TOKEN');
+      expect(editorState()).toContain('"value":[]');
+
+      const save = Array.from(content().querySelectorAll('button')).find(
+        button => button.textContent === 'Save environment'
+      );
+      expect(save?.disabled).toBe(true);
+      click(save);
+      expect(mockUpdateEnvironment).not.toHaveBeenCalled();
+
+      click(content().querySelector('[aria-label="Back to environment"]'));
+      clickButton(content(), 'Environment variables');
+      expect(content().querySelector('[data-testid="variables-text"]')?.textContent).toBe('');
     } finally {
       mounted.cleanup();
     }

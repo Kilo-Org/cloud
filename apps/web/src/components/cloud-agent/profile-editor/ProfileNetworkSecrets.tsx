@@ -1,7 +1,8 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
+import { isPeerSignOutNotice } from '@/lib/auth/browser-sign-out';
 import { Button } from '@/components/ui/button';
 import { NetworkSecretsEditor } from '@/components/cloud-agent-next/NetworkSecretsEditor';
 import {
@@ -45,9 +46,24 @@ export function ProfileNetworkSecrets({
     rows: NetworkSecretDraft[];
   } | null>(null);
   const [saving, setSaving] = useState(false);
+  const [peerSignedOut, setPeerSignedOut] = useState(false);
+  const peerSignedOutRef = useRef(false);
   const [form, setForm] = useState(emptyNetworkSecretForm);
   const changes = draft ? buildNetworkSecretChanges(draft.baseline, draft.rows) : [];
+  useEffect(() => {
+    const onStorage = (event: StorageEvent) => {
+      if (event.storageArea && event.storageArea !== window.localStorage) return;
+      if (!isPeerSignOutNotice(event.key, event.newValue)) return;
+      peerSignedOutRef.current = true;
+      setPeerSignedOut(true);
+      setDraft(null);
+      setForm(emptyNetworkSecretForm);
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, []);
   const save = async () => {
+    if (peerSignedOutRef.current) return;
     setSaving(true);
     try {
       const { failures } = await mutations.saveNetworkSecrets.mutateAsync({
@@ -85,17 +101,17 @@ export function ProfileNetworkSecrets({
     }
   };
   return (
-    <fieldset disabled={saving} className="space-y-3 border-t pt-4">
+    <fieldset disabled={saving || peerSignedOut} className="space-y-3 border-t pt-4">
       <h3 className="text-xs font-medium">Network secrets</h3>
       <NetworkSecretsEditor
         source="profile"
-        value={draft?.rows ?? saved}
+        value={peerSignedOut ? [] : (draft?.rows ?? saved)}
         onChange={rows => setDraft(current => ({ baseline: current?.baseline ?? saved, rows }))}
         form={form}
         onFormChange={setForm}
-        readOnly={readOnly}
+        readOnly={readOnly || peerSignedOut}
       />
-      {!readOnly && changes.length > 0 && (
+      {!readOnly && !peerSignedOut && changes.length > 0 && (
         <Button
           type="button"
           size="sm"

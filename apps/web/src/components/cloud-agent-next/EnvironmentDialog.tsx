@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { toast } from 'sonner';
 import {
   AlertCircle,
@@ -19,6 +19,7 @@ import {
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
+import { isPeerSignOutNotice } from '@/lib/auth/browser-sign-out';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
@@ -414,6 +415,8 @@ function EnvironmentForm({
 }: EnvironmentFormProps) {
   const { createEnvironment, updateEnvironment, deleteEnvironment } =
     useCloudAgentEnvironmentMutations();
+  const [peerSignedOut, setPeerSignedOut] = useState(false);
+  const peerSignedOutRef = useRef(false);
   const [page, setPage] = useState<EnvironmentEditorPage>(initialPage ?? 'overview');
   const { resolveSecretRequests } = useEnvironmentSetupRunMutations();
   const [skippedSecrets, setSkippedSecrets] = useState<string[]>([]);
@@ -489,7 +492,7 @@ function EnvironmentForm({
   const unseenSecretRequests = pendingSecretRequests.filter(
     request => !handledSecretKeys.includes(request.key)
   );
-  if (unseenSecretRequests.length > 0) {
+  if (!peerSignedOut && unseenSecretRequests.length > 0) {
     const newlySeeded = trySeedPendingSecretKeys(variablesText, unseenSecretRequests);
     // Keep requests unhandled while the editor text is invalid so they seed once it parses.
     if (newlySeeded) {
@@ -503,7 +506,9 @@ function EnvironmentForm({
       }
     }
   }
-  const [initialNetworkSecrets] = useState<NetworkSecretDraft[]>(existing?.networkSecrets ?? []);
+  const [initialNetworkSecrets, setInitialNetworkSecrets] = useState<NetworkSecretDraft[]>(
+    existing?.networkSecrets ?? []
+  );
   const [networkSecrets, setNetworkSecrets] = useState(initialNetworkSecrets);
   const [networkSecretForm, setNetworkSecretForm] = useState(emptyNetworkSecretForm);
   const pendingNetworkSecret = hasPendingNetworkSecret(networkSecretForm);
@@ -512,7 +517,8 @@ function EnvironmentForm({
     [initialNetworkSecrets, networkSecrets]
   );
   const hasUnsavedChanges =
-    hasEnvironmentFormChanges(
+    !peerSignedOut &&
+    (hasEnvironmentFormChanges(
       {
         name: existing ? initialName : defaultName,
         script: initialScript,
@@ -522,9 +528,9 @@ function EnvironmentForm({
       },
       { name: savedName, script, startScript, variablesText, sandboxAllocation }
     ) ||
-    repositoriesChanged ||
-    networkSecretChanges.length > 0 ||
-    pendingNetworkSecret;
+      repositoriesChanged ||
+      networkSecretChanges.length > 0 ||
+      pendingNetworkSecret);
   const [error, setError] = useState<string | null>(null);
   const variableState = useMemo(() => {
     try {
@@ -565,6 +571,26 @@ function EnvironmentForm({
   const isInline = variant === 'inline';
 
   useEffect(() => {
+    const onStorage = (event: StorageEvent) => {
+      if (event.storageArea && event.storageArea !== window.localStorage) return;
+      if (!isPeerSignOutNotice(event.key, event.newValue)) return;
+      peerSignedOutRef.current = true;
+      setPeerSignedOut(true);
+      setSavedVariables({ plainVars: [], secretKeys: [] });
+      setVariablesText('');
+      setSeededSecretKeys([]);
+      setSkippedSecrets([]);
+      setHandledSecretKeys([]);
+      setInitialNetworkSecrets([]);
+      setNetworkSecrets([]);
+      setNetworkSecretForm(emptyNetworkSecretForm);
+      setError(null);
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, []);
+
+  useEffect(() => {
     onDirtyChange?.(hasUnsavedChanges);
   }, [hasUnsavedChanges, onDirtyChange]);
 
@@ -581,7 +607,7 @@ function EnvironmentForm({
   };
 
   const handleSave = async () => {
-    if (!canManage) return;
+    if (!canManage || peerSignedOutRef.current) return;
     if (!variables) {
       changePage('variables');
       return;
@@ -662,7 +688,7 @@ function EnvironmentForm({
     }
   };
   const handleDelete = async () => {
-    if (!canManage || !existing) return;
+    if (!canManage || !existing || peerSignedOutRef.current) return;
     try {
       await deleteEnvironment.mutateAsync({ organizationId, environmentId: existing.id });
       toast.success('Environment deleted');
@@ -772,6 +798,7 @@ function EnvironmentForm({
   );
 
   const saveDisabled =
+    peerSignedOut ||
     isSaving ||
     deletePending ||
     profileQuery.isLoading ||

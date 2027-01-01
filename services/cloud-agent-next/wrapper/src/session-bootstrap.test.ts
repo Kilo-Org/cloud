@@ -131,6 +131,114 @@ describe('materializePromptAttachments', () => {
     expect(result.message.attachments).toBeUndefined();
   });
 
+  it('writes attachment chunks asynchronously without blocking the event loop', async () => {
+    const payload = 'async-attachment-body';
+    const localPath = path.join(tmpDir, 'async.txt');
+    const prompt: WrapperPromptRequest = {
+      message: {
+        id: 'msg_async_write',
+        prompt: 'Read this',
+        attachments: [
+          {
+            filename: 'async.txt',
+            mime: 'text/plain',
+            signedUrl: 'https://r2.example.com/async.txt',
+            localPath,
+          },
+        ],
+      },
+      session: {
+        ingestUrl: 'wss://worker.example.com/sessions/user/agent/ingest',
+        workerAuthToken: 'token',
+        wrapperRunId: 'wr_test',
+        wrapperGeneration: 1,
+        wrapperConnectionId: 'conn_test',
+      },
+    };
+
+    let writeCalls = 0;
+    let releaseFirstWrite!: () => void;
+    const firstWriteGate = new Promise<void>(resolve => {
+      releaseFirstWrite = resolve;
+    });
+    const originalWrite = fs.write;
+    const callWrite = originalWrite as unknown as (
+      this: typeof fs,
+      fd: number,
+      buffer: Uint8Array,
+      offset: number,
+      length: number,
+      position: number | null,
+      callback: (error: NodeJS.ErrnoException | null, bytesWritten: number) => void
+    ) => void;
+    const writeSyncSpy = spyOn(fs, 'writeSync');
+    const writeSpy = spyOn(fs, 'write').mockImplementation(((
+      fd: number,
+      buffer: Uint8Array,
+      offset: number,
+      length: number,
+      position: number | null,
+      callback: (error: NodeJS.ErrnoException | null, bytesWritten: number) => void
+    ) => {
+      writeCalls += 1;
+      if (writeCalls === 1) {
+        void firstWriteGate.then(() => {
+          const partialLength = Math.max(1, Math.floor(length / 2));
+          callWrite.call(fs, fd, buffer, offset, partialLength, position, callback);
+        });
+      } else {
+        callWrite.call(fs, fd, buffer, offset, length, position, callback);
+      }
+    }) as unknown as typeof fs.write);
+
+    try {
+      let settled = false;
+      const resultPromise = materializePromptAttachments(prompt, {
+        attachmentRoot: tmpDir,
+        fetch: asFetch(async () => new Response(payload, { status: 200 })),
+      }).then(result => {
+        settled = true;
+        return result;
+      });
+
+      for (let attempt = 0; attempt < 100 && writeCalls === 0; attempt++) {
+        await Bun.sleep(1);
+      }
+      expect(writeCalls).toBeGreaterThan(0);
+      expect(writeSyncSpy).not.toHaveBeenCalled();
+
+      let eventLoopTaskRan = false;
+      await new Promise<void>(resolve => {
+        setTimeout(() => {
+          eventLoopTaskRan = true;
+          resolve();
+        }, 0);
+      });
+      expect(eventLoopTaskRan).toBe(true);
+      expect(settled).toBe(false);
+
+      releaseFirstWrite();
+      const result = await resultPromise;
+
+      expect(writeCalls).toBeGreaterThanOrEqual(2);
+      expect(settled).toBe(true);
+      expect(result.message.parts).toEqual([
+        { type: 'text', text: 'Read this' },
+        {
+          type: 'file',
+          mime: 'text/plain',
+          url: `file://${localPath}`,
+          filename: 'async.txt',
+        },
+      ]);
+      expect(await fsp.readFile(localPath, 'utf8')).toBe(payload);
+    } finally {
+      releaseFirstWrite();
+      writeSpy.mockRestore();
+      writeSyncSpy.mockRestore();
+    }
+  });
+
   it('materializes PDF attachments as application/pdf file parts', async () => {
     const pdfPath = path.join(tmpDir, 'spec.pdf');
     const prompt: WrapperPromptRequest = {

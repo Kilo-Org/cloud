@@ -265,15 +265,35 @@ function parseMaterializeTarget(
   return { parentDir, filename };
 }
 
-function writeAllSync(fd: number, data: Uint8Array): void {
-  let offset = 0;
-  while (offset < data.byteLength) {
-    const written = fsSync.writeSync(fd, data, offset, data.byteLength - offset);
-    if (written <= 0) {
-      throw new Error('Attachment write made no progress');
-    }
-    offset += written;
-  }
+function writeAll(fd: number, data: Uint8Array, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    let offset = 0;
+    const writeNext = (): void => {
+      if (offset >= data.byteLength) {
+        resolve();
+        return;
+      }
+      try {
+        signal?.throwIfAborted();
+      } catch (error) {
+        reject(error);
+        return;
+      }
+      fsSync.write(fd, data, offset, data.byteLength - offset, null, (error, bytesWritten) => {
+        if (error) {
+          reject(error);
+          return;
+        }
+        if (bytesWritten <= 0) {
+          reject(new Error('Attachment write made no progress'));
+          return;
+        }
+        offset += bytesWritten;
+        writeNext();
+      });
+    };
+    writeNext();
+  });
 }
 
 function safeUnlinkAt(parentFd: number, filename: string, parentPath: string): void {
@@ -350,14 +370,15 @@ async function downloadBounded(
       const remaining = MAX_ATTACHMENT_DOWNLOAD_BYTES - bytesWritten;
       if (value.byteLength >= remaining) {
         const writable = MAX_ATTACHMENT_BYTES - bytesWritten;
-        writeAllSync(fd, value.subarray(0, writable));
+        await writeAll(fd, value.subarray(0, writable), signal);
+        signal.throwIfAborted();
         bytesWritten += writable;
         overflowed = true;
         shouldUnlink = true;
         void reader.cancel().catch(() => {});
         break;
       }
-      writeAllSync(fd, value);
+      await writeAll(fd, value, signal);
       signal.throwIfAborted();
       bytesWritten += value.byteLength;
     }

@@ -11,6 +11,53 @@ import { decodeJwt } from 'jose';
 
 export type RuntimeAdmissionSource = 'user' | 'automation';
 
+export const ORGANIZATION_MEMBERSHIP_CACHE_MAX = 256;
+export const ORGANIZATION_MEMBERSHIP_CACHE_TTL_MS = 30_000;
+
+type OrganizationMembershipCacheEntry = {
+  member: boolean;
+  expiresAt: number;
+};
+
+const organizationMembershipCache = new Map<string, OrganizationMembershipCacheEntry>();
+
+function organizationMembershipCacheKey(
+  connectionString: string,
+  userId: string,
+  organizationId: string
+): string {
+  return `${connectionString}\0${userId}\0${organizationId}`;
+}
+
+function readCachedOrganizationMembership(key: string, now: number): boolean | undefined {
+  const entry = organizationMembershipCache.get(key);
+  if (entry === undefined) return undefined;
+  if (entry.expiresAt <= now) {
+    organizationMembershipCache.delete(key);
+    return undefined;
+  }
+  organizationMembershipCache.delete(key);
+  organizationMembershipCache.set(key, entry);
+  return entry.member;
+}
+
+function writeCachedOrganizationMembership(key: string, member: boolean, now: number): void {
+  organizationMembershipCache.delete(key);
+  while (organizationMembershipCache.size >= ORGANIZATION_MEMBERSHIP_CACHE_MAX) {
+    const oldest = organizationMembershipCache.keys().next().value;
+    if (oldest === undefined) break;
+    organizationMembershipCache.delete(oldest);
+  }
+  organizationMembershipCache.set(key, {
+    member,
+    expiresAt: now + ORGANIZATION_MEMBERSHIP_CACHE_TTL_MS,
+  });
+}
+
+export function clearOrganizationMembershipCache(): void {
+  organizationMembershipCache.clear();
+}
+
 type LegacyCredentialClaims = {
   tokenPurpose?: string;
   internalApiUse?: boolean;
@@ -142,29 +189,34 @@ export async function validateKiloToken(
   let organizationId: string | undefined;
   if (auth.organizationId !== undefined) {
     organizationId = auth.organizationId.toLowerCase();
-    let member: boolean;
-    try {
-      const db = getWorkerDb(connectionString, {
-        connectionTimeoutMillis: 2_000,
-        query_timeout: 2_000,
-      });
-      member = await hasEffectiveOrganizationAccess(db, {
-        kiloUserId: auth.userId,
-        organizationId,
-      });
-    } catch {
-      console.error(
-        JSON.stringify({
-          event: 'organization_membership_check_failed',
-          receiver: 'cloud-agent-next',
-          stage: 'legacy_auth',
-        })
-      );
-      return {
-        success: false,
-        unavailable: true,
-        error: 'Authentication is temporarily unavailable',
-      };
+    const cacheKey = organizationMembershipCacheKey(connectionString, auth.userId, organizationId);
+    const now = Date.now();
+    let member = readCachedOrganizationMembership(cacheKey, now);
+    if (member === undefined) {
+      try {
+        const db = getWorkerDb(connectionString, {
+          connectionTimeoutMillis: 2_000,
+          query_timeout: 2_000,
+        });
+        member = await hasEffectiveOrganizationAccess(db, {
+          kiloUserId: auth.userId,
+          organizationId,
+        });
+        writeCachedOrganizationMembership(cacheKey, member, Date.now());
+      } catch {
+        console.error(
+          JSON.stringify({
+            event: 'organization_membership_check_failed',
+            receiver: 'cloud-agent-next',
+            stage: 'legacy_auth',
+          })
+        );
+        return {
+          success: false,
+          unavailable: true,
+          error: 'Authentication is temporarily unavailable',
+        };
+      }
     }
     if (!member) {
       return { success: false, error: 'Invalid or expired token' };

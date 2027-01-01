@@ -2,7 +2,6 @@
 import { z } from 'zod';
 import { toBrowserOrigin } from './browser-agent-checks';
 import { browserCallerSchema } from './browser-caller';
-import type { BrowserCaller } from './browser-caller';
 import { createSerialAsyncChain } from './serial-async-chain';
 
 export const DEBUGGER_PROTOCOL_VERSION = '1.3';
@@ -182,11 +181,7 @@ export interface BrowserScriptingApi {
   }) => Promise<BrowserScriptingInjectionResult[]> | BrowserScriptingInjectionResult[];
 }
 
-export interface InspectableTab {
-  readonly id: number;
-  readonly title: string;
-  readonly url: string;
-}
+export type InspectableTab = z.infer<typeof inspectableTabSchema>;
 
 export interface ViewportScreenshot {
   readonly dataUrl: string;
@@ -196,19 +191,9 @@ export interface ViewportScreenshot {
   readonly width: number;
 }
 
-export interface WebMcpToolDescriptor {
-  readonly name: string;
-  readonly title: string;
-  readonly description: string;
-  readonly origin: string;
-  readonly inputSchema: unknown;
-}
+export type WebMcpToolDescriptor = z.infer<typeof webMcpToolDescriptorSchema>;
 
-export interface WebMcpDiscoveryResult {
-  readonly documentId: string;
-  readonly tabOrigin?: string | undefined;
-  readonly tools: WebMcpToolDescriptor[];
-}
+export type WebMcpDiscoveryResult = z.infer<typeof webMcpDiscoveryResultSchema>;
 
 interface WebMcpDiscoveryPayload {
   readonly origin: string;
@@ -221,169 +206,27 @@ interface WebMcpDiscoveryPayload {
  * successful tool call. The injected executor therefore reports through this
  * envelope, and a missing envelope is treated as a failure.
  */
-export type WebMcpExecuteEnvelope =
+export type EvalEnvelope =
   | { readonly ok: true; readonly value: unknown }
   | { readonly ok: false; readonly error: string };
 
-export type EvalTabResult =
-  | {
-      readonly description?: string;
-      readonly ok: true;
-      readonly value?: unknown;
-    }
-  | {
-      readonly error: string;
-      readonly ok: false;
-    };
+export type WebMcpExecuteEnvelope = EvalEnvelope;
+
+export type EvalTabResult = z.infer<typeof evalTabResultSchema>;
 
 /**
  * A panel asked for a tab an agent holds. The side panel shows the
  * confirmation and sends the call again with `takeOver: true`; without that
  * answer the agent keeps the tab and the panel does not take it.
  */
-export interface BrowserTabTakeOverRequest {
-  readonly holderKind: 'agent';
-  readonly sessionTitle: string;
-  readonly tabId: number;
-}
+export type BrowserTabTakeOverRequest = z.infer<typeof browserTabTakeOverRequestSchema>;
 
-export type TabDebuggerRequest =
-  | {
-      readonly type: typeof LIST_INSPECTABLE_TABS_MESSAGE;
-    }
-  | {
-      readonly caller: BrowserCaller;
-      readonly code: string;
-      readonly expectedOrigin: string;
-      readonly tabId: number;
-      readonly timeoutMs?: number;
-      readonly type: typeof EVAL_TAB_MESSAGE;
-    }
-  | {
-      readonly caller: BrowserCaller;
-      readonly from?: BrowserCaller;
-      readonly tabId: number;
-      readonly type: typeof CLAIM_TAB_MESSAGE;
-    }
-  | {
-      readonly caller: BrowserCaller;
-      readonly type: typeof RELEASE_BROWSER_CALLER_MESSAGE;
-    }
-  | {
-      readonly caller: BrowserCaller;
-      readonly type: typeof DISPOSE_BROWSER_CALLER_MESSAGE;
-    }
-  | {
-      readonly tabId: number;
-      readonly type: typeof WEB_MCP_DISCOVER_MESSAGE;
-    }
-  | {
-      readonly arguments: string;
-      readonly definitionSignature: string;
-      readonly documentId: string;
-      readonly tabId: number;
-      readonly toolName: string;
-      readonly type: typeof WEB_MCP_EXECUTE_MESSAGE;
-    }
-  | {
-      /**
-       * Present only for the CLI agent transport: the grant pairs the session
-       * already approved and the sensitive step token a retry carries.
-       */
-      readonly agent?: BrowserToolAgentContext | undefined;
-      readonly arguments: Record<string, unknown>;
-      readonly caller: BrowserCaller;
-      /**
-       * The panel's mode, when it has one: safe mode exposes only the read-only
-       * tools, so a modal state must not name an answer the caller cannot call.
-       */
-      readonly safeMode?: boolean | undefined;
-      readonly tabId: number;
-      readonly takeOver?: boolean;
-      readonly tool: string;
-      readonly type: typeof BROWSER_TOOL_MESSAGE;
-    };
+export type TabDebuggerRequest = z.infer<typeof tabDebuggerRequestSchema>;
 
 /** The grant pairs and step tokens one CLI agent call carries. */
-export interface BrowserToolAgentContext {
-  readonly authorized: readonly {
-    readonly class: 'act' | 'navigate' | 'read';
-    readonly origin: string;
-  }[];
-  readonly sensitive?: readonly string[] | undefined;
-}
+export type BrowserToolAgentContext = z.infer<typeof browserToolAgentContextSchema>;
 
-export type TabDebuggerResponse =
-  | {
-      readonly ok: true;
-      readonly tabs: InspectableTab[];
-      readonly type: typeof LIST_INSPECTABLE_TABS_MESSAGE;
-    }
-  | {
-      readonly result: EvalTabResult;
-      readonly ok: true;
-      readonly type: typeof EVAL_TAB_MESSAGE;
-    }
-  | {
-      readonly result: EvalTabResult;
-      readonly ok: true;
-      readonly type: typeof WEB_MCP_DISCOVER_MESSAGE;
-    }
-  | {
-      readonly result: EvalTabResult;
-      readonly ok: true;
-      readonly type: typeof WEB_MCP_EXECUTE_MESSAGE;
-    }
-  | {
-      readonly granted: boolean;
-      readonly ok: true;
-      readonly type: typeof CLAIM_TAB_MESSAGE;
-    }
-  | {
-      readonly released: number;
-      readonly ok: true;
-      readonly type: typeof RELEASE_BROWSER_CALLER_MESSAGE;
-    }
-  | {
-      /** `needs_permission`: the transport maps this to JSON-RPC -32010. */
-      readonly permission?:
-        | {
-            readonly items: readonly Record<string, unknown>[];
-            readonly stepToken?: string | undefined;
-          }
-        | undefined;
-      readonly result: EvalTabResult;
-      readonly ok: true;
-      readonly type: typeof BROWSER_TOOL_MESSAGE;
-      /** Origins whose frames this agent call could not read. */
-      readonly withheldFrames?: readonly string[] | undefined;
-    }
-  | {
-      /** `origin_changed`: the transport maps this to JSON-RPC -32012. */
-      readonly originChanged: { readonly from: string; readonly to: string };
-      readonly result: EvalTabResult;
-      readonly ok: true;
-      readonly type: typeof BROWSER_TOOL_MESSAGE;
-    }
-  | {
-      readonly released: number;
-      readonly ok: true;
-      readonly type: typeof DISPOSE_BROWSER_CALLER_MESSAGE;
-    }
-  | {
-      readonly result: EvalTabResult;
-      readonly ok: true;
-      readonly type: typeof BROWSER_TOOL_MESSAGE;
-    }
-  | {
-      readonly ok: true;
-      readonly takeOver: BrowserTabTakeOverRequest;
-      readonly type: typeof BROWSER_TOOL_MESSAGE;
-    }
-  | {
-      readonly error: string;
-      readonly ok: false;
-    };
+export type TabDebuggerResponse = z.infer<typeof tabDebuggerResponseSchema>;
 
 const inspectableTabSchema = z.object({
   id: z.number(),
@@ -417,6 +260,17 @@ export const webMcpDiscoveryResultSchema = z.object({
 const webMcpDiscoveryPayloadSchema = z.object({
   origin: z.string(),
   tools: z.array(z.unknown()),
+});
+const browserToolAgentContextSchema = z.object({
+  authorized: z
+    .array(z.object({ class: z.enum(['act', 'navigate', 'read']), origin: z.string().min(1) }))
+    .readonly(),
+  sensitive: z.array(z.string()).readonly().optional(),
+});
+const browserTabTakeOverRequestSchema = z.object({
+  holderKind: z.literal('agent'),
+  sessionTitle: z.string(),
+  tabId: z.number(),
 });
 const tabDebuggerRequestSchema = z.union([
   z.object({
@@ -457,14 +311,7 @@ const tabDebuggerRequestSchema = z.union([
     type: z.literal(DISPOSE_BROWSER_CALLER_MESSAGE),
   }),
   z.object({
-    agent: z
-      .object({
-        authorized: z.array(
-          z.object({ class: z.enum(['act', 'navigate', 'read']), origin: z.string().min(1) })
-        ),
-        sensitive: z.array(z.string()).optional(),
-      })
-      .optional(),
+    agent: browserToolAgentContextSchema.optional(),
     arguments: z.record(z.string(), z.unknown()),
     caller: browserCallerSchema,
     /**
@@ -525,21 +372,17 @@ const tabDebuggerResponseSchema = z.union([
     ok: z.literal(true),
     permission: z
       .object({
-        items: z.array(z.record(z.string(), z.unknown())),
+        items: z.array(z.record(z.string(), z.unknown())).readonly(),
         stepToken: z.string().optional(),
       })
       .optional(),
     result: evalTabResultSchema,
     type: z.literal(BROWSER_TOOL_MESSAGE),
-    withheldFrames: z.array(z.string()).optional(),
+    withheldFrames: z.array(z.string()).readonly().optional(),
   }),
   z.object({
     ok: z.literal(true),
-    takeOver: z.object({
-      holderKind: z.literal('agent'),
-      sessionTitle: z.string(),
-      tabId: z.number(),
-    }),
+    takeOver: browserTabTakeOverRequestSchema,
     type: z.literal(BROWSER_TOOL_MESSAGE),
   }),
   z.object({
@@ -551,7 +394,7 @@ const chromeEvalResultSchema = z.object({
   description: z.string().optional(),
   value: z.unknown().optional(),
 });
-const chromeEvalResponseSchema = z.object({
+export const chromeEvalResponseSchema = z.object({
   exceptionDetails: z.unknown().optional(),
   result: chromeEvalResultSchema.optional(),
 });
@@ -567,7 +410,7 @@ const chromeFrameTreeSchema = z.object({
 const chromeIsolatedWorldSchema = z.object({
   executionContextId: z.number().int().positive(),
 });
-const maxEvalStringLength = 8000;
+export const MAX_EVAL_STRING_LENGTH = 8000;
 
 /** The page URLs the debugger can attach to: ordinary http(s)/file documents, never browser-internal pages. */
 export const isInspectablePageUrl = (url: string | undefined): url is string =>
@@ -839,7 +682,7 @@ const verifyFrameOrigin = (
     : undefined;
 };
 const exceptionDetailsTextSchema = z.object({ text: z.string() });
-const getExceptionMessage = (exceptionDetails: unknown): string => {
+export const getExceptionMessage = (exceptionDetails: unknown): string => {
   const parsed = exceptionDetailsTextSchema.safeParse(exceptionDetails);
 
   return parsed.success && parsed.data.text.trim() !== ''
@@ -864,7 +707,7 @@ const extractInjectionErrorText = (error: unknown): string | undefined => {
   return undefined;
 };
 const evalStringValueSchema = z.string();
-const toSerializableEvalResult = (
+export const toSerializableEvalResult = (
   value: unknown,
   { skipSerializabilityCheck = false }: { readonly skipSerializabilityCheck?: boolean } = {}
 ): EvalTabResult => {
@@ -885,14 +728,14 @@ const toSerializableEvalResult = (
 
   const stringValue = evalStringValueSchema.safeParse(value);
 
-  if (stringValue.success && stringValue.data.length > maxEvalStringLength) {
+  if (stringValue.success && stringValue.data.length > MAX_EVAL_STRING_LENGTH) {
     return {
       ok: true,
       value: {
         originalLength: stringValue.data.length,
         truncated: true,
         type: 'string',
-        value: stringValue.data.slice(0, maxEvalStringLength),
+        value: stringValue.data.slice(0, MAX_EVAL_STRING_LENGTH),
       },
     };
   }
@@ -905,11 +748,7 @@ const runInjectedEval = (code: string): unknown =>
   // eslint-disable-next-line eslint/no-new-func, typescript-eslint/no-implied-eval, typescript-eslint/no-unsafe-call
   new Function(`return (async () => { ${code} })()`)();
 
-type GuardedEvalEnvelope =
-  | { readonly ok: true; readonly value: unknown }
-  | { readonly ok: false; readonly error: string };
-
-const isGuardedEvalEnvelope = (value: unknown): value is GuardedEvalEnvelope =>
+const isEvalEnvelope = (value: unknown): value is EvalEnvelope =>
   // oxlint-disable-next-line anti-slop/no-runtime-typeof -- parse boundary for the page-side eval envelope's untyped response; there is no schema to hand it to.
   typeof value === 'object' &&
   value !== null &&
@@ -919,10 +758,7 @@ const isGuardedEvalEnvelope = (value: unknown): value is GuardedEvalEnvelope =>
     (value.ok === false && 'error' in value && typeof value.error === 'string'));
 
 /** Runs only in the isolated world: page script can replace `origin` in its own. */
-const runGuardedEval = async (
-  code: string,
-  expectedOrigin: string
-): Promise<GuardedEvalEnvelope> => {
+const runGuardedEval = async (code: string, expectedOrigin: string): Promise<EvalEnvelope> => {
   try {
     const pageLocation =
       // oxlint-disable-next-line anti-slop/no-runtime-typeof -- page-side function probing the page's document global; no narrower module type crosses the serialization boundary.
@@ -953,7 +789,7 @@ const CHILD_FRAME_EVAL_UNAVAILABLE_ERROR =
  * `document` and its `location`. So a document is named by the browser's own id
  * for it (an empty `urlOrigin`), or, for the tab's own document, by its url.
  */
-const runPageWorldEval = async (code: string, urlOrigin: string): Promise<GuardedEvalEnvelope> => {
+const runPageWorldEval = async (code: string, urlOrigin: string): Promise<EvalEnvelope> => {
   try {
     const { origin, protocol } = document.location;
     const actualOrigin = protocol === 'file:' ? 'file://' : origin;
@@ -1351,7 +1187,7 @@ export const evalInTabWithScripting = async ({
       const documentId = checked[0]?.documentId;
 
       // A failed check is the answer: the page's world runs nothing.
-      if (!isGuardedEvalEnvelope(envelope) || !envelope.ok) {
+      if (!isEvalEnvelope(envelope) || !envelope.ok) {
         return checked;
       }
 
@@ -1402,7 +1238,7 @@ export const evalInTabWithScripting = async ({
     if (normalizedExpectedOrigin !== undefined) {
       const envelope = response?.result;
 
-      if (!isGuardedEvalEnvelope(envelope)) {
+      if (!isEvalEnvelope(envelope)) {
         return {
           error: 'Page evaluation failed: the page returned no result.',
           ok: false,
@@ -1430,14 +1266,6 @@ export const evalInTabWithScripting = async ({
  * back (Chrome nulls a thrown injected result), so callers must not read it as
  * a successful call.
  */
-const isWebMcpExecuteEnvelope = (value: unknown): value is WebMcpExecuteEnvelope =>
-  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- this guard is the parse boundary for the injected function's untrusted response; there is no schema to hand it to.
-  typeof value === 'object' &&
-  value !== null &&
-  'ok' in value &&
-  ((value.ok === true && 'value' in value) ||
-    // oxlint-disable-next-line anti-slop/no-runtime-typeof -- same boundary: the envelope's error text arrives as an untyped injected value.
-    (value.ok === false && 'error' in value && typeof value.error === 'string'));
 
 const readTabOrigin = async (
   tabsApi: BrowserTabsApi | undefined,
@@ -1581,7 +1409,7 @@ export const executeWebMcpToolInTab = async ({
 
     const envelope = response?.result;
 
-    if (!isWebMcpExecuteEnvelope(envelope)) {
+    if (!isEvalEnvelope(envelope)) {
       return {
         error: 'WebMCP tool execution failed: the page returned no result.',
         ok: false,

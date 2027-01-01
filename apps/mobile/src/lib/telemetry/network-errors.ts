@@ -58,7 +58,11 @@ import {
   TRPC_PATH,
   trpcProcedureText,
 } from '@/lib/telemetry/request-target';
-import { NETWORK_BODY_CONTEXT, redactUrlText } from '@/lib/telemetry/sentry-scrub';
+import {
+  NETWORK_BODY_CONTEXT,
+  redactTrpcProcedureText,
+  redactUrlText,
+} from '@/lib/telemetry/sentry-scrub';
 import { isGuardrailsUnavailableRefusal } from '@/lib/trpc-error';
 
 // Re-exported for existing consumers and tests; the classifier lives in
@@ -613,7 +617,7 @@ function trpcPayload(trpc: TrpcErrorContext): TrpcErrorContext | undefined {
   const payload: TrpcErrorContext = {
     ...(trpc.code === undefined ? {} : { code: trpc.code }),
     ...(trpc.httpStatus === undefined ? {} : { httpStatus: trpc.httpStatus }),
-    ...(trpc.path === undefined ? {} : { path: trpc.path }),
+    ...(trpc.path === undefined ? {} : { path: redactTrpcProcedureText(trpc.path) }),
     ...(trpc.invalidFields === undefined ? {} : { invalidFields: trpc.invalidFields }),
     ...(trpc.formErrorCount === undefined ? {} : { formErrorCount: trpc.formErrorCount }),
   };
@@ -631,7 +635,7 @@ function bodyProcedure(trpc: TrpcErrorContext): string | undefined {
   if (trpc.path === undefined) {
     return undefined;
   }
-  const path = redactUrlText(trpc.path).trim();
+  const path = redactTrpcProcedureText(trpc.path).trim();
   return path.length === 0 ? undefined : path;
 }
 

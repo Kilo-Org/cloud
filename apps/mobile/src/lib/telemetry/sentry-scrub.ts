@@ -15,6 +15,7 @@
 
 import {
   redactNamedText,
+  redactTrpcProcedureText,
   redactUrlText,
   scrubBreadcrumbData,
   scrubSpanData,
@@ -27,7 +28,7 @@ import {
 } from '@/lib/telemetry/sentry-redact';
 import { scrubRequest } from '@/lib/telemetry/sentry-scrub-request';
 
-export { redactNamedText, redactUrlText, scrubSpanData };
+export { redactNamedText, redactTrpcProcedureText, redactUrlText, scrubSpanData };
 
 /** A `scheme://host[:port]` origin. */
 const URL_ORIGIN_PATTERN = /\b[a-z][\da-z+.-]*:\/\/[^\s/]+/giu;
@@ -154,9 +155,11 @@ function scrubNetworkContext(value: unknown): unknown {
 function scrubPayloadField(field: string, value: unknown): unknown {
   switch (field) {
     case 'code':
-    case 'invalidFields':
-    case 'path': {
+    case 'invalidFields': {
       return typeof value === 'string' ? redactString(value, true) : undefined;
+    }
+    case 'path': {
+      return typeof value === 'string' ? redactTrpcProcedureText(value) : undefined;
     }
     case 'httpStatus':
     case 'formErrorCount': {

@@ -32,6 +32,14 @@ import {
 export const BenchmarkKindSchema = z.enum(['classifier', 'decider']);
 export type BenchmarkKind = z.infer<typeof BenchmarkKindSchema>;
 
+/** Effective router a benchmark run executes on: classifier runs always use the default. */
+export function resolveBenchmarkRunRouter(
+  kind: BenchmarkKind,
+  router: AutoRouter = DEFAULT_AUTO_ROUTER
+): AutoRouter {
+  return kind === 'classifier' ? DEFAULT_AUTO_ROUTER : router;
+}
+
 /**
  * Which registry queue a run drains. Decider measurements all land in the one
  * global Benchmark-profile registry; the purpose only records who asked for the

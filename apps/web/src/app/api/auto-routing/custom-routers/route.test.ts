@@ -2179,12 +2179,16 @@ describe('/api/auto-routing/custom-routers', () => {
           botUser?: boolean;
           botId?: string;
           internalApiUse?: boolean;
+          cloudAgentRuntimeProxied?: boolean;
         },
       ]
     >([
       ['a bot account', { credential: 'human_bearer', botUser: true }],
       ['a bot credential', { credential: 'human_bearer', botId: 'bot-1' }],
-      ['a delegated workload', { credential: 'delegated_workload' }],
+      [
+        'a verified runtime-proxied credential',
+        { credential: 'human_bearer', cloudAgentRuntimeProxied: true },
+      ],
       ['a service assertion', { credential: 'service_assertion' }],
       ['an internal API assertion', { credential: 'human_bearer', internalApiUse: true }],
     ])('keeps %s exempt from legacy-bearer SSO enforcement', async (_label, fields) => {
@@ -2212,6 +2216,39 @@ describe('/api/auto-routing/custom-routers', () => {
       expect(listed.status).toBe(200);
       expect(mockResolveSsoPolicy).not.toHaveBeenCalled();
     });
+
+    test.each(['cloud-agent', 'kilo-chat'])(
+      'rejects a bare delegated workload credential from %s on an SSO-required organization',
+      async tokenSource => {
+        const organization = await createTestOrganization('Bare workload SSO routers', user.id, 0);
+        mockedGetUserFromAuth.mockResolvedValue({
+          user,
+          authFailedResponse: null,
+          credential: 'delegated_workload',
+          tokenSource,
+          signedOrganizationId: organization.id,
+        } as never);
+        mockResolveSsoPolicy.mockResolvedValue({
+          status: 'required',
+          organizationId: organization.id,
+          source: 'self',
+          sourceOrganizationId: organization.id,
+          domains: ['example.com'],
+        });
+        const query = `?organizationId=${organization.id}`;
+
+        const created = await create(routerBody({ scope: 'org', slug: 'team' }), query);
+        const listed = await list(query);
+
+        for (const response of [created, listed]) {
+          expect(response.status).toBe(403);
+          expect(response.body).toEqual({
+            error: { code: 'forbidden', message: 'This organization requires SSO sign-in' },
+          });
+        }
+        expect(mockResolveSsoPolicy).toHaveBeenCalledWith(organization.id);
+      }
+    );
   });
 
   describe('entry status', () => {

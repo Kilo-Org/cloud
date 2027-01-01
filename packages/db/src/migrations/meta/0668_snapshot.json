@@ -7467,34 +7467,6 @@
           "method": "btree",
           "with": {}
         },
-        "IDX_cli_sessions_v2_user_updated_ms_session": {
-          "name": "IDX_cli_sessions_v2_user_updated_ms_session",
-          "columns": [
-            {
-              "expression": "kilo_user_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "date_bin('1 millisecond', \"updated_at\", '1970-01-01 00:00:00+00'::timestamptz)",
-              "isExpression": true,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "session_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "where": "\"cli_sessions_v2\".\"cloud_agent_session_id\" IS NOT NULL AND \"cli_sessions_v2\".\"parent_session_id\" IS NULL",
-          "concurrently": true,
-          "method": "btree",
-          "with": {}
-        },
         "IDX_cli_sessions_v2_user_org_top_level_updated": {
           "name": "IDX_cli_sessions_v2_user_org_top_level_updated",
           "columns": [
@@ -17378,6 +17350,34 @@
             }
           ],
           "isUnique": false,
+          "concurrently": true,
+          "method": "btree",
+          "with": {}
+        },
+        "IDX_credit_transactions_user_free_created_category": {
+          "name": "IDX_credit_transactions_user_free_created_category",
+          "columns": [
+            {
+              "expression": "kilo_user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "credit_category",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"credit_transactions\".\"is_free\" = true",
           "concurrently": true,
           "method": "btree",
           "with": {}
@@ -48251,6 +48251,22 @@
           ],
           "isUnique": false,
           "where": "\"stripe_service_fee_assessments\".\"outcome\" = 'charged' AND \"stripe_service_fee_assessments\".\"settled_at\" IS NULL AND \"stripe_service_fee_assessments\".\"charged_fee_minor\" > 0",
+          "concurrently": true,
+          "method": "btree",
+          "with": {}
+        },
+        "IDX_stripe_service_fee_assessments_settled_at": {
+          "name": "IDX_stripe_service_fee_assessments_settled_at",
+          "columns": [
+            {
+              "expression": "settled_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"stripe_service_fee_assessments\".\"settled_at\" IS NOT NULL",
           "concurrently": true,
           "method": "btree",
           "with": {}

@@ -101,6 +101,7 @@ const childEntrySchema = z
   .strict();
 const childRegistrationSchema = z
   .object({
+    authority: CloudAgentAuthoritySchema.optional(),
     cloudAgentSessionId: cloudAgentSessionIdSchema,
     initialMessageId: z.string().min(1).optional(),
     worktreeId: z.string().min(1).optional(),
@@ -678,25 +679,74 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
     if (child.cloudAgentSessionId === record.workspaceSessionId) {
       throw new Error('Cloud Agent child registry requires another session');
     }
+    if (child.authority !== undefined) {
+      assertWorkspaceAuthority(record, child.authority);
+      if (
+        child.authority.ownerId !== record.ownerId ||
+        child.authority.parentSessionId !== record.workspaceSessionId ||
+        !sameOrganizationId(child.authority.organizationId, record.organizationId)
+      ) {
+        throw denied();
+      }
+    }
+    const verifiedLineage =
+      child.authority !== undefined &&
+      (child.initialMessageId !== undefined || child.worktreeId !== undefined)
+        ? {
+            ownerId: record.ownerId,
+            organizationId: record.organizationId,
+            parentSessionId: record.workspaceSessionId,
+          }
+        : undefined;
     const key = `${CHILD_PREFIX}${child.cloudAgentSessionId}`;
-    if ((await this.ctx.storage.get(key)) === undefined) {
+    const { kv } = this.ctx.storage;
+    if (kv.get(DELETED_KEY) !== undefined) throw new Error('Cloud Agent child registry denied');
+    const raw = kv.get(key);
+    if (raw !== undefined) {
+      const existing = childEntrySchema.safeParse(raw);
+      // A replay never replaces canonical data; only a verified write may
+      // upgrade an older unverified discovery hint.
+      if (
+        verifiedLineage === undefined ||
+        !existing.success ||
+        existing.data.verifiedLineage !== undefined
+      ) {
+        return { success: true };
+      }
       const entry = childEntrySchema.parse({
         ...(child.initialMessageId === undefined
           ? {}
           : { initialMessageId: child.initialMessageId }),
         ...(child.worktreeId === undefined ? {} : { worktreeId: child.worktreeId }),
-        createdAt: Date.now(),
+        createdAt: existing.data.createdAt,
+        verifiedLineage,
       });
-      const recorded = this.putUnlessDeleted({
-        [key]: entry,
-        ...(entry.worktreeId === undefined
-          ? {}
-          : {
-              [`${CHILD_WORKTREE_PREFIX}${entry.worktreeId}:${child.cloudAgentSessionId}`]: entry,
-            }),
-      });
-      if (!recorded) throw new Error('Cloud Agent child registry denied');
+      if (existing.data.worktreeId !== undefined && existing.data.worktreeId !== entry.worktreeId) {
+        kv.delete(
+          `${CHILD_WORKTREE_PREFIX}${existing.data.worktreeId}:${child.cloudAgentSessionId}`
+        );
+      }
+      if (entry.worktreeId !== undefined) {
+        kv.put(`${CHILD_WORKTREE_PREFIX}${entry.worktreeId}:${child.cloudAgentSessionId}`, entry);
+      }
+      kv.put(key, entry);
+      return { success: true };
     }
+    const entry = childEntrySchema.parse({
+      ...(child.initialMessageId === undefined ? {} : { initialMessageId: child.initialMessageId }),
+      ...(child.worktreeId === undefined ? {} : { worktreeId: child.worktreeId }),
+      createdAt: Date.now(),
+      ...(verifiedLineage === undefined ? {} : { verifiedLineage }),
+    });
+    const recorded = this.putUnlessDeleted({
+      [key]: entry,
+      ...(entry.worktreeId === undefined
+        ? {}
+        : {
+            [`${CHILD_WORKTREE_PREFIX}${entry.worktreeId}:${child.cloudAgentSessionId}`]: entry,
+          }),
+    });
+    if (!recorded) throw new Error('Cloud Agent child registry denied');
     return { success: true };
   }
 

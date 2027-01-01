@@ -443,10 +443,12 @@ export function overflowDenial(denial: Denial): Denial {
 export const MAX_ISOLATE_DISTINCT_PER_MINUTE = 100;
 
 /**
- * Overflow rows one minute can hold: one per kind and reason per channel, and one per operation
- * for the two kinds that carry one. DenialBuffer's per-minute cap lets a batch hold this many
- * overflow entries past the distinct ones, so the denial object's validation accepts every batch
- * the buffer can build.
+ * Distinct overflow buckets one minute can hold: one per channel, kind, operation, and reason,
+ * counting two operations for each kind whose contract carries one. DenialBuffer caps
+ * `pendingOverflow` at this many overflow entries past `MAX_ISOLATE_DISTINCT_PER_MINUTE` distinct
+ * ones, so `DenialCountsSchema` accepts every batch it can build. DenialDO can store up to
+ * `MAX_DISTINCT_OVERFLOW_ACTORS_PER_BUCKET_PER_MINUTE` per-actor rows plus one collapsed
+ * actor-less row per bucket per minute.
  */
 export const MAX_OVERFLOW_KEYS = Object.values(DENIAL_KIND_CONTRACTS).reduce(
   (total, contract) => total + contract.reasons.length * 2 * (contract.carriesOperation ? 2 : 1),

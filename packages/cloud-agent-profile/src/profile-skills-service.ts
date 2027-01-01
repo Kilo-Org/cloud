@@ -100,13 +100,13 @@ async function insertSkill(
   });
 }
 
-async function fetchSkill(
+async function fetchSkillSourceType(
   db: WorkerDb,
   skillId: string,
   profileId: string
-): Promise<AgentEnvironmentProfileSkill> {
+): Promise<AgentEnvironmentProfileSkill['source_type']> {
   const [skill] = await db
-    .select()
+    .select({ source_type: agent_environment_profile_skills.source_type })
     .from(agent_environment_profile_skills)
     .where(
       and(
@@ -118,7 +118,7 @@ async function fetchSkill(
   if (!skill) {
     throw new TRPCError({ code: 'NOT_FOUND', message: 'Skill not found' });
   }
-  return skill;
+  return skill.source_type;
 }
 
 /**
@@ -197,10 +197,10 @@ export async function updateSkill(
   owner: ProfileOwner
 ): Promise<void> {
   await verifyProfileOwnership(db, profileId, owner);
-  const existing = await fetchSkill(db, skillId, profileId);
+  const sourceType = await fetchSkillSourceType(db, skillId, profileId);
 
   if (
-    existing.source_type === 'skills-sh' &&
+    sourceType === 'skills-sh' &&
     (input.name !== undefined || input.rawMarkdown !== undefined || input.files !== undefined)
   ) {
     throw new TRPCError({

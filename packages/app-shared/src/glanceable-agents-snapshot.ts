@@ -803,3 +803,29 @@ export function shouldDiscardGlanceableRevision(
   }
   return false;
 }
+
+const GLANCEABLE_SNAPSHOT_KEYS = Object.keys(
+  glanceableAgentsSnapshotShape
+) as (keyof GlanceableAgentsSnapshot)[];
+const GLANCEABLE_CONTENT_IGNORED_KEYS = new Set<keyof GlanceableAgentsSnapshot>([
+  'schemaVersion',
+  'revision',
+  'updatedAt',
+  'expiresAt',
+  'scopeKey',
+  'accountEpoch',
+  'organizationBound',
+]);
+// Compare by the shared shape's keys so new schema fields participate automatically.
+// `content` skips frame metadata; absent optional values read as null.
+export function isSameGlanceableSnapshot(
+  a: GlanceableAgentsSnapshot,
+  b: GlanceableAgentsSnapshot,
+  scope: 'full' | 'content' = 'full'
+): boolean {
+  return GLANCEABLE_SNAPSHOT_KEYS.every(
+    key =>
+      (scope === 'content' && GLANCEABLE_CONTENT_IGNORED_KEYS.has(key)) ||
+      ((a[key] ?? null) as unknown) === ((b[key] ?? null) as unknown)
+  );
+}

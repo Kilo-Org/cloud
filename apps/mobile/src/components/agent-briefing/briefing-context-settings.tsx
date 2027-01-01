@@ -2,6 +2,7 @@ import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tansta
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
+import { toast } from 'sonner-native';
 
 import { ModelSelector } from '@/components/agents/model-selector';
 import {
@@ -16,6 +17,7 @@ import { Card } from '@/components/ui/card';
 import { FormField } from '@/components/ui/form-field';
 import { renderRowTrailing } from '@/components/ui/row-trailing';
 import { Text } from '@/components/ui/text';
+import { announceForA11y } from '@/lib/a11y/announce';
 import { announcingToast } from '@/lib/a11y/announcing-toast';
 import { STATE_ACTION_CLASS } from '@/lib/a11y/tap-target';
 import { type BriefingPreferences } from '@/lib/agent-briefing';
@@ -165,7 +167,9 @@ export function BriefingContextSettings({
             client.setQueryData(key, value);
           }
         }
-        announcingToast.error(t('common.couldNotSaveSetting'));
+        const message = t('common.couldNotSaveSetting');
+        announceForA11y(message);
+        toast.error(message, undefined);
       },
       onSettled: () => {
         void client.invalidateQueries({ queryKey: trpc.agentBriefing.preferences.pathKey() });

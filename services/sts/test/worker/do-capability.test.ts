@@ -23,7 +23,6 @@ import {
 } from '../../src/dos/stubs';
 import { TokenSignerDO, type TokenSignRequest } from '../../src/dos/TokenSignerDO';
 import { policyIndex } from '../../src/policy';
-import type { PolicyIndex } from '../../src/policy/load';
 import type { Policy } from '../../src/policy/schema';
 import type { VersionedWorkloadBundle } from '../../src/types';
 import { servedPolicies } from '../fixtures/served-policies';
@@ -376,11 +375,11 @@ describe('token signer capability gate', () => {
       environmentGrants: {},
     };
     TokenSignerDO.policyIndexOverride = {
+      ...policyIndex,
       get: (_env: string, workload: string) => (workload === 'probe' ? probePolicy : null),
-      forIdentity: () => [],
       snapshot: () => [],
       all: () => [probePolicy],
-    } as unknown as PolicyIndex;
+    };
   });
 
   afterEach(() => {

@@ -9,6 +9,16 @@
 
 export const SUPPORT_GRANT_LOOKUP_FAILED_REASON = 'support_grant_lookup_failed';
 
+/** Canonical support-grant action classes shared by API, types, and database checks. */
+export const SUPPORT_ACTION_CLASSES = ['support_read', 'support_write'] as const;
+
+export type SupportActionClass = (typeof SUPPORT_ACTION_CLASSES)[number];
+
+/** SQL list literal derived from the canonical action-class list. */
+export const SUPPORT_ACTION_CLASS_SQL = SUPPORT_ACTION_CLASSES.map(value => `'${value}'`).join(
+  ', '
+);
+
 export const SUPPORT_ACCESS_REASONS = [
   'support_grant_required',
   'support_grant_expired',

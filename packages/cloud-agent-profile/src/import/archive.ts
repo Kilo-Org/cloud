@@ -136,7 +136,7 @@ type CentralDirectory = {
 };
 
 const nameDecoder = new TextDecoder('utf-8', { fatal: false, ignoreBOM: false });
-const INFLATE_INPUT_CHUNK_BYTES = 512;
+const INFLATE_INPUT_CHUNK_BYTES = 64 * 1024;
 
 function invalidArchive(message: string): ImportArchiveError {
   return new ImportArchiveError('invalid-archive', message);
@@ -273,18 +273,23 @@ function validateCentralDirectoryEntries(zipBytes: Uint8Array, central: CentralD
   }
 }
 
-function inflateEntry(
+function inflateEntryText(
   zipBytes: Uint8Array,
   path: string,
   entry: CentralDirectoryEntry,
   actualExpandedTotal: number
-): Uint8Array {
+): string | null {
   const maxOutputBytes = Math.min(
     entry.originalSize,
     MAX_IMPORT_ENTRY_EXPANDED_BYTES,
     MAX_IMPORT_ARCHIVE_EXPANDED_BYTES - actualExpandedTotal
   );
-  const output = new Uint8Array(entry.originalSize);
+  let decoder: InstanceType<typeof TextDecoder> | null = new TextDecoder('utf-8', {
+    fatal: true,
+    ignoreBOM: false,
+  });
+  let unreadable = false;
+  const parts: string[] = [];
   let outputLength = 0;
 
   const inflate = new Inflate({}, chunk => {
@@ -293,8 +298,15 @@ function inflateEntry(
     if (nextLength > maxOutputBytes) {
       throw invalidArchive(`${path} expands beyond its declared size`);
     }
-    output.set(chunk, outputLength);
     outputLength = nextLength;
+    if (unreadable || decoder === null) return;
+    try {
+      parts.push(decoder.decode(chunk, { stream: true }));
+    } catch {
+      unreadable = true;
+      decoder = null;
+      parts.length = 0;
+    }
   });
 
   try {
@@ -312,7 +324,13 @@ function inflateEntry(
   if (outputLength !== entry.originalSize) {
     throw invalidArchive(`${path} does not match its declared size`);
   }
-  return output;
+  if (unreadable || decoder === null) return null;
+  try {
+    parts.push(decoder.decode());
+  } catch {
+    return null;
+  }
+  return parts.join('');
 }
 
 function decodeArchive(
@@ -394,14 +412,20 @@ function decodeArchive(
   const decoded: ArchiveEntry[] = [];
   let actualExpandedTotal = 0;
   for (const item of inventory) {
-    const bytes =
-      item.entry.compression === 0
-        ? zipBytes.slice(item.entry.dataStart, item.entry.dataEnd)
-        : inflateEntry(zipBytes, item.path, item.entry, actualExpandedTotal);
-    actualExpandedTotal += bytes.byteLength;
-    try {
-      decoded.push({ path: item.path, content: textDecoder.decode(bytes) });
-    } catch {
+    let content: string | null;
+    if (item.entry.compression === 0) {
+      const bytes = zipBytes.subarray(item.entry.dataStart, item.entry.dataEnd);
+      actualExpandedTotal += bytes.byteLength;
+      try {
+        content = textDecoder.decode(bytes);
+      } catch {
+        content = null;
+      }
+    } else {
+      content = inflateEntryText(zipBytes, item.path, item.entry, actualExpandedTotal);
+      actualExpandedTotal += item.entry.originalSize;
+    }
+    if (content === null) {
       issues.push(
         archiveIssue(
           'warning',
@@ -410,6 +434,8 @@ function decodeArchive(
           `${item.path} is not valid UTF-8 text`
         )
       );
+    } else {
+      decoded.push({ path: item.path, content });
     }
   }
 

@@ -1,4 +1,5 @@
-import { describe, expect, test } from 'vitest';
+import type * as fflate from 'fflate';
+import { describe, expect, test, vi } from 'vitest';
 import {
   decodeConfigArchive,
   decodeSkillBundleArchive,
@@ -22,6 +23,26 @@ import {
   isImportEncodedWithinLimit,
 } from './limits';
 import { buildStoredZip, buildZip } from './test-fixtures';
+
+const pushCalls = vi.hoisted(() => ({ count: 0 }));
+
+vi.mock('fflate', async importOriginal => {
+  const actual = await importOriginal<typeof fflate>();
+  const CountingInflate = new Proxy(actual.Inflate, {
+    construct(target, args) {
+      const instance = Reflect.construct(target, args) as {
+        push: (...pushArgs: unknown[]) => unknown;
+      };
+      const push = instance.push.bind(instance);
+      instance.push = (...pushArgs: unknown[]) => {
+        pushCalls.count += 1;
+        return push(...pushArgs);
+      };
+      return instance;
+    },
+  });
+  return { ...actual, Inflate: CountingInflate };
+});
 
 function expectArchiveError(run: () => unknown, code: ImportArchiveErrorCode): void {
   try {
@@ -200,6 +221,88 @@ describe('decodeConfigArchive', () => {
     const issue = decoded.issues.find(candidate => candidate.code === 'unreadable-entry');
     expect(issue?.severity).toBe('warning');
     expect(issue?.path).toBe('agent/binary.bin');
+  });
+
+  test('streams multi-chunk UTF-8 and strips a leading BOM', () => {
+    const text = '€'.repeat(70_000);
+    const encoded = new TextEncoder().encode(text);
+    const bomText = new Uint8Array(encoded.byteLength + 3);
+    bomText.set([0xef, 0xbb, 0xbf]);
+    bomText.set(encoded, 3);
+
+    const decoded = decodeConfigArchive(buildZip({ 'skills/deploy/SKILL.md': bomText }));
+    expect(decoded.issues).toEqual([]);
+    expect(decoded.entries).toEqual([{ path: 'skills/deploy/SKILL.md', content: text }]);
+  });
+
+  test('classifies deflated invalid UTF-8 without poisoning later entries', () => {
+    const decoded = decodeConfigArchive(
+      buildZip({
+        'agent/incomplete.md': new Uint8Array([0x61, 0xe2, 0x82]),
+        'agent/valid.md': 'Valid.',
+        'agent/invalid.md': new Uint8Array([0xff, 0xfe]),
+      })
+    );
+    expect(decoded.entries).toEqual([{ path: 'agent/valid.md', content: 'Valid.' }]);
+    expect(
+      decoded.issues.map(issue => ({
+        code: issue.code,
+        path: issue.path,
+        severity: issue.severity,
+      }))
+    ).toEqual([
+      { code: 'unreadable-entry', path: 'agent/incomplete.md', severity: 'warning' },
+      { code: 'unreadable-entry', path: 'agent/invalid.md', severity: 'warning' },
+    ]);
+  });
+
+  test('classifies malformed DEFLATE as invalid-archive', () => {
+    const zip = buildZip({
+      'agent/reviewer.md': new Uint8Array([0xff, 0xfe, 0x00, 0x01]),
+      'agent/other.md': 'Other.',
+    });
+    const view = new DataView(zip.buffer, zip.byteOffset, zip.byteLength);
+    const centralOffset = view.getUint32(zip.byteLength - 6, true);
+    const localOffset = view.getUint32(centralOffset + 42, true);
+    const dataStart =
+      localOffset +
+      30 +
+      view.getUint16(localOffset + 26, true) +
+      view.getUint16(localOffset + 28, true);
+    zip[dataStart] = 0xff;
+
+    expectArchiveError(() => decodeConfigArchive(zip), 'invalid-archive');
+  });
+
+  test('decodes stored members without copying their payload buffer', () => {
+    const zip = buildStoredZip([{ path: 'agent/reviewer.md', content: 'Review.' }]);
+    const sliceSpy = vi.spyOn(Uint8Array.prototype, 'slice');
+    try {
+      decodeConfigArchive(zip);
+      expect(sliceSpy).not.toHaveBeenCalled();
+    } finally {
+      sliceSpy.mockRestore();
+    }
+  });
+
+  test('inflates deflated members with bounded input push work', () => {
+    const bytes = new Uint8Array(256 * 1024);
+    let state = 0x12345678;
+    for (let index = 0; index < bytes.length; index += 1) {
+      state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+      bytes[index] = 0x20 + ((state >>> 24) % 0x5f);
+    }
+    const zip = buildZip({ 'agent/large.txt': bytes });
+    const view = new DataView(zip.buffer, zip.byteOffset, zip.byteLength);
+    const centralOffset = view.getUint32(zip.byteLength - 6, true);
+    const compressedSize = view.getUint32(centralOffset + 20, true);
+    expect(compressedSize).toBeGreaterThan(64 * 1024);
+
+    pushCalls.count = 0;
+    const decoded = decodeConfigArchive(zip);
+    expect(decoded.entries).toHaveLength(1);
+    expect(decoded.entries[0].content.length).toBe(bytes.length);
+    expect(pushCalls.count).toBeLessThanOrEqual(Math.ceil(compressedSize / (64 * 1024)));
   });
 
   test('rejects an archive over the derived compressed cap', () => {

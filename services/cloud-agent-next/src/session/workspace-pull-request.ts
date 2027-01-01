@@ -11,6 +11,7 @@ import {
   summarizePrCacheObservations,
 } from '@kilocode/worker-utils/pr-observations';
 import {
+  compactPrObservationsSql,
   displayablePullRequestCacheRowSql,
   isOpenOrDraftPullRequestSql,
   workspacePullRequestPriorityOrderSql,
@@ -250,7 +251,7 @@ export async function readWorkspacePullRequestSummaries(
         g.pr_state,
         g.pr_title,
         g.pr_head_sha,
-        g.pr_observations,
+        ${compactPrObservationsSql(sql`g.pr_observations`)} AS pr_observations,
         g.pr_last_synced_at,
         g.pr_review_decision,
         g.review_decision_pending
@@ -278,7 +279,7 @@ export async function readWorkspacePullRequestSummaries(
         g.pr_state,
         g.pr_title,
         g.pr_head_sha,
-        g.pr_observations,
+        ${compactPrObservationsSql(sql`g.pr_observations`)} AS pr_observations,
         g.pr_last_synced_at,
         g.pr_review_decision,
         g.review_decision_pending

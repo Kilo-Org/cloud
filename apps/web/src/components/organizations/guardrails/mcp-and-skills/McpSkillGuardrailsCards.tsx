@@ -89,8 +89,9 @@ export function McpGuardrailsCard({
           <div className="grid gap-1.5">
             <CardTitle id={titleId}>MCP guardrails</CardTitle>
             <CardDescription id={descriptionId}>
-              Control which MCP servers members can connect Kilo to. When guardrails are on, members
-              can only use the MCP servers you allow.
+              Control which MCP servers members can connect Kilo to. Turning guardrails on starts in
+              audit mode, allowing all MCP servers while recording connections. Turn audit mode off
+              to enforce the allow list and block servers you have not approved.
             </CardDescription>
           </div>
           <Switch

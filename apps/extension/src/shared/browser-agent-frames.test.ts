@@ -1193,6 +1193,41 @@ describe('screenshot geometry', () => {
       viewport: undefined,
     });
   });
+
+  it('keeps the CSS content size from the same layout measurement', async () => {
+    const session = createFakeSession({
+      'Page.getLayoutMetrics': () => ({
+        cssContentSize: { height: 5_000_000, width: 1000 },
+        cssLayoutViewport: { clientHeight: 400, clientWidth: 800 },
+        cssVisualViewport: { pageX: 12, pageY: 34 },
+        layoutViewport: { clientHeight: 800, clientWidth: 1600 },
+      }),
+    });
+
+    await expect(readAgentScreenshotGeometry(session)).resolves.toStrictEqual({
+      contentSize: { height: 5_000_000, width: 1000 },
+      scale: 2,
+      scroll: offsetOf(12, 34),
+      viewport: { height: 400, width: 800 },
+    });
+  });
+
+  it('ignores a malformed content size without losing the viewport geometry', async () => {
+    const session = createFakeSession({
+      'Page.getLayoutMetrics': () => ({
+        cssContentSize: { height: 'tall', width: -1 },
+        cssLayoutViewport: { clientHeight: 400, clientWidth: 800 },
+        cssVisualViewport: { pageX: 12, pageY: 34 },
+        layoutViewport: { clientHeight: 800, clientWidth: 1600 },
+      }),
+    });
+
+    await expect(readAgentScreenshotGeometry(session)).resolves.toStrictEqual({
+      scale: 2,
+      scroll: offsetOf(12, 34),
+      viewport: { height: 400, width: 800 },
+    });
+  });
 });
 
 describe('sensitive field masking', () => {

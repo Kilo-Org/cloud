@@ -749,7 +749,75 @@ describe('hostile and sensitive input to the read tools', () => {
       // eslint-disable-next-line id-length -- see above
       y: 0,
     });
+    expect(commands.filter(command => command.method === 'Page.getLayoutMetrics')).toHaveLength(1);
     expect(result.ok ? JSON.stringify(result.value) : '').toContain('1000x16384 CSS pixels');
+  });
+
+  it('reads layout metrics once for an agent full-page capture', async () => {
+    const { commands, session } = createSession({
+      frameTree: {
+        frameTree: {
+          frame: {
+            id: 'main',
+            securityOrigin: 'https://app.example.com',
+            url: 'https://app.example.com/dashboard',
+          },
+        },
+      },
+      layoutMetrics: {
+        cssContentSize: { height: 5_000_000, width: 1000 },
+        cssLayoutViewport: { clientHeight: 800, clientWidth: 1000 },
+        cssVisualViewport: { pageX: 0, pageY: 0 },
+        layoutViewport: { clientHeight: 800, clientWidth: 1000 },
+      },
+    });
+    const result = await runReadBrowserTool(
+      'browser_take_screenshot',
+      { fullPage: true, type: 'png' },
+      session,
+      {
+        agentScope: { readableOrigins: ['https://app.example.com'] },
+        maskScreenshot: async () => ({
+          dataUrl: 'data:image/jpeg;base64,QUJD',
+          ok: true,
+        }),
+      }
+    );
+    const capture = commands.find(command => command.method === 'Page.captureScreenshot');
+
+    expect(result.ok).toBe(true);
+    expect(commands.filter(command => command.method === 'Page.getLayoutMetrics')).toHaveLength(1);
+    expect(capture?.params?.['clip']).toStrictEqual({
+      height: 16_384,
+      scale: 1,
+      width: 1000,
+      // eslint-disable-next-line id-length -- CDP `clip` fields are named x and y
+      x: 0,
+      // eslint-disable-next-line id-length -- see above
+      y: 0,
+    });
+  });
+
+  it('fails an agent full-page capture closed on a malformed content size without querying again', async () => {
+    const { commands, session } = createSession({
+      layoutMetrics: {
+        cssContentSize: { height: 'tall', width: -1 },
+        cssLayoutViewport: { clientHeight: 400, clientWidth: 800 },
+        cssVisualViewport: { pageX: 12, pageY: 34 },
+        layoutViewport: { clientHeight: 800, clientWidth: 1600 },
+      },
+    });
+    const result = await runReadBrowserTool(
+      'browser_take_screenshot',
+      { fullPage: true },
+      session,
+      { agentScope: { readableOrigins: ['https://app.example.com'] } }
+    );
+
+    expect(result.ok).toBe(false);
+    expect(result.ok ? '' : result.error).toContain('The size of the page could not be read');
+    expect(commands.filter(command => command.method === 'Page.getLayoutMetrics')).toHaveLength(1);
+    expect(commands.some(command => command.method === 'Page.captureScreenshot')).toBe(false);
   });
 });
 
@@ -1897,7 +1965,18 @@ describe('browser_take_screenshot', () => {
     );
 
     expect(result.ok).toBe(false);
+    expect(commands.filter(command => command.method === 'Page.getLayoutMetrics')).toHaveLength(1);
     expect(commands.map(command => command.method)).not.toContain('Page.captureScreenshot');
+  });
+
+  it('omits a page clip for a non-agent full-page capture when layout metrics fail', async () => {
+    const { commands, session } = createSession({ layoutMetricsError: true });
+    const result = await runReadBrowserTool('browser_take_screenshot', { fullPage: true }, session);
+    const capture = commands.find(command => command.method === 'Page.captureScreenshot');
+
+    expect(result.ok).toBe(true);
+    expect(commands.filter(command => command.method === 'Page.getLayoutMetrics')).toHaveLength(1);
+    expect(capture?.params?.['clip']).toBeUndefined();
   });
 
   it('rejects fullPage combined with a target', async () => {

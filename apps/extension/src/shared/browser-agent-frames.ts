@@ -1354,6 +1354,10 @@ const layoutMetricsSchema = z.object({
     .optional(),
 });
 
+const screenshotContentSizeSchema = z.object({
+  cssContentSize: z.object({ height: z.number().positive(), width: z.number().positive() }),
+});
+
 const AXIS_ALIGNED_TOLERANCE = 1e-3;
 const SCALE_TOLERANCE = 0.5;
 
@@ -2017,6 +2021,8 @@ export const captureAgentSnapshotView = async (
 };
 
 export interface AgentScreenshotGeometry {
+  /** The page's CSS content size from the same layout measurement, when it was valid. */
+  readonly contentSize?: { readonly height: number; readonly width: number };
   /** Device pixels per CSS pixel, used to scale frame boxes onto the image. */
   readonly scale: number;
   /**
@@ -2037,7 +2043,9 @@ export interface AgentScreenshotGeometry {
 export const readAgentScreenshotGeometry = async (
   session: Pick<BrowserToolPageSession, 'send'>
 ): Promise<AgentScreenshotGeometry> => {
-  const parsed = layoutMetricsSchema.safeParse(await session.send('Page.getLayoutMetrics'));
+  const metrics = await session.send('Page.getLayoutMetrics');
+  const parsed = layoutMetricsSchema.safeParse(metrics);
+  const measured = screenshotContentSizeSchema.safeParse(metrics);
   const layoutWidth = parsed.success ? parsed.data.layoutViewport?.clientWidth : undefined;
   const cssWidth = parsed.success ? parsed.data.cssLayoutViewport?.clientWidth : undefined;
   const cssHeight = parsed.success ? parsed.data.cssLayoutViewport?.clientHeight : undefined;
@@ -2048,6 +2056,7 @@ export const readAgentScreenshotGeometry = async (
       : 1;
 
   return {
+    ...(measured.success ? { contentSize: measured.data.cssContentSize } : {}),
     scale,
     scroll: { x: visual?.pageX ?? 0, y: visual?.pageY ?? 0 },
     viewport:

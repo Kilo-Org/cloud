@@ -1099,25 +1099,11 @@ const contentSizeSchema = z.object({
  * page chooses its own size, so an uncut capture could exhaust the browser: an
  * agent gets none of a page whose size cannot be read.
  */
-const fullPageClip = async (
-  { agentScope, session }: BrowserReadActionDeps,
+const fullPageClipFor = (
+  contentSize: { readonly height: number; readonly width: number },
   scale: number
-): Promise<z.infer<typeof elementClipSchema> | undefined> => {
-  const measured = contentSizeSchema.safeParse(
-    await session.send('Page.getLayoutMetrics').catch(() => ({}))
-  );
-
-  if (!measured.success) {
-    if (agentScope !== undefined) {
-      throw new Error(
-        'The size of the page could not be read, so no full-page screenshot was returned. Capture the viewport or one element instead.'
-      );
-    }
-
-    return undefined;
-  }
-
-  const { height: pageHeight, width: pageWidth } = measured.data.cssContentSize;
+): z.infer<typeof elementClipSchema> | undefined => {
+  const { height: pageHeight, width: pageWidth } = contentSize;
   const maxSide = Math.floor(MAX_SCREENSHOT_SIDE / scale);
   const width = Math.min(pageWidth, maxSide);
   const height = Math.min(
@@ -1136,6 +1122,43 @@ const fullPageClip = async (
         // eslint-disable-next-line id-length -- see above
         y: 0,
       };
+};
+
+const unreadablePageSizeError = (): Error =>
+  new Error(
+    'The size of the page could not be read, so no full-page screenshot was returned. Capture the viewport or one element instead.'
+  );
+
+const fullPageClip = async (
+  { agentScope, session }: BrowserReadActionDeps,
+  scale: number,
+  geometry?: AgentScreenshotGeometry
+): Promise<z.infer<typeof elementClipSchema> | undefined> => {
+  if (geometry !== undefined) {
+    if (geometry.contentSize === undefined) {
+      if (agentScope !== undefined) {
+        throw unreadablePageSizeError();
+      }
+
+      return undefined;
+    }
+
+    return fullPageClipFor(geometry.contentSize, scale);
+  }
+
+  const measured = contentSizeSchema.safeParse(
+    await session.send('Page.getLayoutMetrics').catch(() => ({}))
+  );
+
+  if (!measured.success) {
+    if (agentScope !== undefined) {
+      throw unreadablePageSizeError();
+    }
+
+    return undefined;
+  }
+
+  return fullPageClipFor(measured.data.cssContentSize, scale);
 };
 
 interface ScreenshotPathCounters {
@@ -1285,7 +1308,8 @@ const browserTakeScreenshotHandler: BrowserReadActionHandler = async (arguments_
     // The contract's default is a CSS-pixel image: `css` renders the viewport at 1 pixel per CSS pixel even on a 2x
     // Tab, and only `device` returns the tab's own pixels.
     const requestedScale = scale ?? 'css';
-    const pageClip = fullPage === true ? await fullPageClip(deps, geometry?.scale ?? 1) : undefined;
+    const pageClip =
+      fullPage === true ? await fullPageClip(deps, geometry?.scale ?? 1, geometry) : undefined;
     const data = await readScreenshotData(deps, {
       clip,
       clipScale,

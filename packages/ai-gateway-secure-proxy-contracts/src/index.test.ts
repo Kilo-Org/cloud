@@ -7,12 +7,18 @@ import {
   SECURE_PROXY_MAX_REQUEST_BYTES,
   SecureProxyRequestBodySchema,
   UPSTREAM_STREAMING_PROTECTION_HEADERS,
+  UpstreamAddressUnverifiedError,
   buildUpstreamOutputHeaders,
+  familyOfIp,
   isIpAddress,
   isPublicIp,
   normalizeUpstreamHostname,
   pickSystemResolverError,
+  requestedAddressFamily,
   resolveUpstreamHostWithRetry,
+  selectPinnedUpstreamAddresses,
+  untilAborted,
+  validatePinnedUpstreamAddresses,
   validateUpstreamUrlHost,
 } from './index';
 
@@ -191,5 +197,58 @@ describe('upstream DNS retry policy', () => {
 
     expect(pickSystemResolverError('llm.example.com', [noRecords, transient])).toBe(transient);
     expect(pickSystemResolverError('llm.example.com', [])).toMatchObject({ code: 'ENODATA' });
+  });
+});
+
+describe('shared pinned upstream address helpers', () => {
+  it('identifies IP families and requested families', () => {
+    expect(familyOfIp('203.0.113.10')).toBe(4);
+    expect(familyOfIp('::1')).toBe(6);
+    expect(requestedAddressFamily(4)).toBe(4);
+    expect(requestedAddressFamily('IPv6')).toBe(6);
+    expect(requestedAddressFamily(0)).toBeNull();
+  });
+
+  it('validates that pinned addresses are present and public', () => {
+    expect(() =>
+      validatePinnedUpstreamAddresses('llm.example.com', ['203.0.113.10'], {
+        isPublicAddress: () => true,
+      })
+    ).not.toThrow();
+    expect(() => validatePinnedUpstreamAddresses('llm.example.com', [])).toThrow(
+      UpstreamAddressUnverifiedError
+    );
+    expect(() => validatePinnedUpstreamAddresses('llm.example.com', ['127.0.0.1'])).toThrow(
+      '127.0.0.1 is not a public address'
+    );
+  });
+
+  it('selects pinned addresses matching the requested family', () => {
+    expect(selectPinnedUpstreamAddresses('llm.example.com', ['203.0.113.10', '::1'], 6)).toEqual([
+      '::1',
+    ]);
+    expect(() =>
+      selectPinnedUpstreamAddresses('llm.example.com', ['203.0.113.10'], 4)
+    ).not.toThrow();
+    expect(() => selectPinnedUpstreamAddresses('llm.example.com', ['203.0.113.10'], 6)).toThrow(
+      'no verified IPv6 address'
+    );
+  });
+
+  it('builds the shared unverified address error shape', () => {
+    const error = new UpstreamAddressUnverifiedError('llm.example.com', 'no verified addresses');
+    expect(error).toBeInstanceOf(Error);
+    expect(error.name).toBe('UpstreamAddressUnverifiedError');
+    expect(error.code).toBe('ERR_UPSTREAM_ADDRESS_UNVERIFIED');
+    expect(error.message).toBe(
+      'The upstream host llm.example.com was not verified: no verified addresses.'
+    );
+  });
+
+  it('rejects with the abort reason when the signal is already aborted', async () => {
+    const reason = new Error('cancelled');
+    const work = Promise.withResolvers<void>();
+
+    await expect(untilAborted(work.promise, AbortSignal.abort(reason))).rejects.toBe(reason);
   });
 });

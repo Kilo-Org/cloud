@@ -21,6 +21,8 @@ import { AgentSessionProvider, useSessionManager } from '@/components/agents/ses
 import { SESSION_SLOW_LOAD_MS } from '@/components/agents/session-slow-load';
 import { UserWebConnectionProvider } from '@/components/agents/user-web-connection-provider';
 import { useSessionDetailRename } from '@/components/agents/use-session-detail-rename';
+import { rememberUserSessionTitle } from '@/components/agents/session-detail-rename-state';
+import { __resetUserSessionTitlesForTests } from '@/components/agents/session-user-titles';
 import { SESSION_HEADER_TITLE_LINES } from '@/components/agents/session-header';
 import { QueryError } from '@/components/query-error';
 import { ScreenHeader } from '@/components/screen-header';
@@ -126,7 +128,12 @@ const queryState = vi.hoisted(() => ({
   // will not run. The route holds its skeleton only for the first.
   fetchStatus: 'fetching' as 'fetching' | 'paused' | 'idle',
   error: null as { data?: { code?: string } } | null,
-  data: null as { organization_id?: string | null; id?: string; session_id?: string } | null,
+  data: null as {
+    organization_id?: string | null;
+    id?: string;
+    session_id?: string;
+    title?: string | null;
+  } | null,
   // Epoch ms of the successful read, or 0 before one. The route's
   // rendered-session guard reads this to tell a fresh open's data from a
   // previous mount's cached row.
@@ -330,7 +337,7 @@ vi.mock('@/lib/hooks/use-session-mutations', () => ({
 vi.mock('@/components/agents/session-detail-content', async () => {
   const { mergeSessionTranscript } = await import('@/components/agents/session-transcript');
   const { MessageBubble } = await import('@/components/agents/message-bubble');
-  const { displaySessionTitle } = await import('@/components/agents/session-detail-rename-state');
+  const { namedSessionTitle } = await import('@/components/agents/session-detail-rename-state');
   return {
     SessionDetailContent: function SessionDetailContent(
       props: Readonly<{ sessionId: KiloSessionId; cachedTitle?: string }>
@@ -350,7 +357,7 @@ vi.mock('@/components/agents/session-detail-content', async () => {
       const rename = useSessionDetailRename({
         sessionId,
         isLoaded: isSessionLoaded,
-        serverTitle: isSessionLoaded ? displaySessionTitle(fetchedData.title) : undefined,
+        serverTitle: isSessionLoaded ? namedSessionTitle(fetchedData.title, sessionId) : undefined,
         fallbackTitle: cachedTitle ?? t('agentChat.session.title'),
       });
       if (realTranscriptProbe.active) {
@@ -693,6 +700,29 @@ beforeEach(() => {
   _resetLastRouteForTests();
   globalContext.organizationId = 'global-org';
   globalContext.setOrganizationId.mockClear();
+});
+
+describe('SessionDetailScreen remembered placeholder title', () => {
+  const SESSION_ID = 'ses_12345678901234567890123456';
+  const PLACEHOLDER = 'New session - 2026-09-22T02:05:22.778Z';
+
+  it('passes a remembered placeholder-shaped cached title through while metadata loads', async () => {
+    __resetUserSessionTitlesForTests();
+    onTestFinished(() => {
+      __resetUserSessionTitlesForTests();
+    });
+    rememberUserSessionTitle(SESSION_ID, PLACEHOLDER);
+    useLocalSearchParamsMock.mockReturnValue({ 'session-id': SESSION_ID });
+    queryState.data = { session_id: SESSION_ID, title: PLACEHOLDER };
+    rootMetadataReady = new Promise<undefined>(() => undefined);
+
+    const renderer = await mountRoute();
+
+    const content = findByType(renderer.root, 'SessionDetailContent');
+    expect(content).toHaveLength(1);
+    expect(propOf(content[0], 'cachedTitle')).toBe(PLACEHOLDER);
+    expect(propOf(findByType(renderer.root, 'ScreenHeader')[0], 'title')).toBe(PLACEHOLDER);
+  });
 });
 
 describe('SessionDetailScreen invalid session-id', () => {

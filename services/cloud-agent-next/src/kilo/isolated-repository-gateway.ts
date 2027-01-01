@@ -1,24 +1,31 @@
 import {
+  ISOLATED_REPOSITORY_GATEWAY_PREFIX,
   isIsolatedRepositoryInferenceReady,
+  isolatedRepositoryInferenceOperation as isolatedGatewayInferenceOperation,
   resourceOriginOf,
   UtsEnvironmentSchema,
 } from '@kilocode/uts-contracts';
 import { readBoundedBody } from '@kilocode/worker-utils/bounded-stream-reader';
 
-export const ISOLATED_REPOSITORY_INFERENCE_PREFIX = '/api/isolated-repository-inference';
-export const ISOLATED_REPOSITORY_MODEL = 'anthropic/claude-sonnet-4.6';
-const isolatedGatewayPrefix = '/api/v1/isolated';
+export {
+  ISOLATED_REPOSITORY_INFERENCE_MODEL as ISOLATED_REPOSITORY_MODEL,
+  ISOLATED_REPOSITORY_INFERENCE_PREFIX,
+} from '@kilocode/uts-contracts';
+
+const AGENT_INFERENCE_PREFIX = '/api/v1/';
 
 export function isolatedRepositoryInferenceOperation(path: string): string | null {
-  const match = /^\/api\/v1\/(chat\/completions|messages|responses)$/.exec(path);
-  return match?.[1] ?? null;
+  if (!path.startsWith(AGENT_INFERENCE_PREFIX)) return null;
+  return isolatedGatewayInferenceOperation(
+    `${ISOLATED_REPOSITORY_GATEWAY_PREFIX}/${path.slice(AGENT_INFERENCE_PREFIX.length)}`
+  );
 }
 
 export function isolatedRepositoryGatewayUrl(environmentValue: unknown, path: string): URL | null {
   const environment = UtsEnvironmentSchema.safeParse(environmentValue);
   if (!environment.success || environment.data !== 'development') return null;
   const origin = resourceOriginOf(environment.data, 'kilo-gateway');
-  return origin === null ? null : new URL(`${isolatedGatewayPrefix}/${path}`, origin);
+  return origin === null ? null : new URL(`${ISOLATED_REPOSITORY_GATEWAY_PREFIX}/${path}`, origin);
 }
 
 export async function supportsIsolatedRepositoryInference(environment: unknown): Promise<boolean> {

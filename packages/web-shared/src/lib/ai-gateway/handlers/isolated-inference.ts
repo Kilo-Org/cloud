@@ -1,19 +1,23 @@
+import {
+  ISOLATED_REPOSITORY_INFERENCE_MODEL,
+  isolatedRepositoryInferenceOperation,
+} from '@kilocode/uts-contracts';
 import { readBoundedBody } from '@kilocode/worker-utils/bounded-stream-reader';
 import { z } from 'zod';
 import { reasoningDetailSchema } from '../custom-llm/reasoning-details';
 import type { LlmProxyPath } from './llm-proxy-request';
 
-export const ISOLATED_INFERENCE_MODEL = 'anthropic/claude-sonnet-4.6';
+export { ISOLATED_REPOSITORY_INFERENCE_MODEL as ISOLATED_INFERENCE_MODEL };
 export const ISOLATED_INFERENCE_PROVIDER = 'amazon-bedrock';
 
 export function parseIsolatedInferencePath(url: URL): LlmProxyPath | null {
   if (url.search !== '') return null;
-  switch (url.pathname) {
-    case '/api/v1/isolated/chat/completions':
+  switch (isolatedRepositoryInferenceOperation(url.pathname)) {
+    case 'chat/completions':
       return { kind: 'chat_completions' };
-    case '/api/v1/isolated/messages':
+    case 'messages':
       return { kind: 'messages' };
-    case '/api/v1/isolated/responses':
+    case 'responses':
       return { kind: 'responses' };
     default:
       return null;
@@ -159,7 +163,7 @@ const localInput: z.ZodType<LocalInput> = z.lazy(() =>
 );
 
 const isolatedBody = z.strictObject({
-  model: z.literal(ISOLATED_INFERENCE_MODEL),
+  model: z.literal(ISOLATED_REPOSITORY_INFERENCE_MODEL),
   instructions: z.string().optional(),
   system: localInput.optional(),
   tools: z.array(clientTool).optional(),

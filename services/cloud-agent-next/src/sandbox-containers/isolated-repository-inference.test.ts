@@ -1,6 +1,27 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { ISOLATED_REPOSITORY_MODEL } from '../kilo/isolated-repository-gateway.js';
+import {
+  ISOLATED_REPOSITORY_MODEL,
+  isolatedRepositoryInferenceOperation,
+} from '../kilo/isolated-repository-gateway.js';
 import { isolatedInferenceBody } from './isolated-repository-inference.js';
+
+describe('isolatedRepositoryInferenceOperation', () => {
+  it('accepts only agent-normalized allowed operations', () => {
+    expect(isolatedRepositoryInferenceOperation('/api/v1/chat/completions')).toBe(
+      'chat/completions'
+    );
+    expect(isolatedRepositoryInferenceOperation('/api/v1/messages')).toBe('messages');
+    expect(isolatedRepositoryInferenceOperation('/api/v1/responses')).toBe('responses');
+    for (const path of [
+      '/api/v1/isolated/messages',
+      '/api/v1/embeddings',
+      '/api/v1/messages/',
+      '/api/v1/messages?stream=true',
+    ]) {
+      expect(isolatedRepositoryInferenceOperation(path)).toBeNull();
+    }
+  });
+});
 
 function inferenceRequest(content: unknown): Request {
   return new Request('https://example.test/api/isolated-repository-inference', {

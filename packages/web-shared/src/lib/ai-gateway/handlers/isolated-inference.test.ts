@@ -1,8 +1,51 @@
 import { describe, expect, test } from '@jest/globals';
+import {
+  ISOLATED_REPOSITORY_GATEWAY_PREFIX,
+  ISOLATED_REPOSITORY_INFERENCE_MODEL,
+  isolatedRepositoryInferenceOperation,
+} from '@kilocode/uts-contracts';
 import { ReasoningDetailType } from '../custom-llm/reasoning-details';
 import { addCacheBreakpoints } from '../providers/openrouter/request-helpers';
 import type { GatewayRequest } from '../providers/openrouter/types';
-import { ISOLATED_INFERENCE_MODEL, readIsolatedInferenceBody } from './isolated-inference';
+import {
+  ISOLATED_INFERENCE_MODEL,
+  parseIsolatedInferencePath,
+  readIsolatedInferenceBody,
+} from './isolated-inference';
+
+describe('isolated inference contract', () => {
+  test('uses the canonical model and operation definitions', () => {
+    expect(ISOLATED_INFERENCE_MODEL).toBe(ISOLATED_REPOSITORY_INFERENCE_MODEL);
+    expect(ISOLATED_REPOSITORY_INFERENCE_MODEL).toBe('anthropic/claude-sonnet-4.6');
+
+    const operation = isolatedRepositoryInferenceOperation(
+      `${ISOLATED_REPOSITORY_GATEWAY_PREFIX}/messages`
+    );
+    expect(operation).toBe('messages');
+    expect(
+      parseIsolatedInferencePath(
+        new URL(`https://example.test${ISOLATED_REPOSITORY_GATEWAY_PREFIX}/messages`)
+      )
+    ).toEqual({ kind: 'messages' });
+    expect(
+      parseIsolatedInferencePath(
+        new URL(`https://example.test${ISOLATED_REPOSITORY_GATEWAY_PREFIX}/messages?stream=true`)
+      )
+    ).toBeNull();
+  });
+
+  test.each([
+    ['chat/completions', { kind: 'chat_completions' }],
+    ['messages', { kind: 'messages' }],
+    ['responses', { kind: 'responses' }],
+  ])('maps %s to its gateway request kind', (operation, expected) => {
+    expect(
+      parseIsolatedInferencePath(
+        new URL(`https://example.test${ISOLATED_REPOSITORY_GATEWAY_PREFIX}/${operation}`)
+      )
+    ).toEqual(expected);
+  });
+});
 
 function isolatedRequest(reasoningDetails: unknown[]) {
   return new Request('https://example.test/api/v1/isolated/chat/completions', {

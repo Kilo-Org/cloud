@@ -1229,6 +1229,34 @@ describe('browser tool session', () => {
     });
   });
 
+  it('disconnects probe world observers before releasing an attachment', async () => {
+    const disposalGate = createGate();
+    const { debuggerApi, session } = createSession({
+      gate: { command: 'Runtime.evaluate', wait: disposalGate.wait },
+    });
+    const worlds = probeWorldsOf(session);
+
+    await session.attach();
+    await worlds.resolve({ create: () => Promise.resolve(42), frameId: 'main' });
+    const releasing = session.releaseAttachment();
+    await flushPendingWork();
+
+    expect(debuggerApi.commands).toContainEqual({
+      method: 'Runtime.evaluate',
+      params: {
+        contextId: 42,
+        expression: DISPOSE_HIDDEN_TEXT_STATE_EXPRESSION,
+        returnByValue: true,
+      },
+    });
+    expect(debuggerApi.detachCalls).toStrictEqual([]);
+
+    disposalGate.release();
+    await releasing;
+
+    expect(debuggerApi.detachCalls).toStrictEqual([7]);
+  });
+
   it('keeps refs across turns and drops every registry on navigation', async () => {
     const { debuggerApi, session } = createSession();
     const first = session.bindCaller('panel:panel-1:conversation-1');

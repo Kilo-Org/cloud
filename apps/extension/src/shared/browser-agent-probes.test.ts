@@ -1301,6 +1301,31 @@ describe('isolated-world caching', () => {
     ]);
   });
 
+  it('reports discarded entries for observer cleanup on invalidation', async () => {
+    const discarded: {
+      readonly executionContextId: number;
+      readonly frameId: string;
+      readonly sessionId: string | undefined;
+    }[] = [];
+    const cache = createIsolatedWorldCache({
+      onDiscard: entry => {
+        discarded.push(entry);
+      },
+    });
+    let nextContextId = 1;
+    const create = () => Promise.resolve(nextContextId++);
+
+    await cache.resolve({ create, frameId: 'main' });
+    await cache.resolve({ create, frameId: 'child', sessionId: 'child-session' });
+    cache.invalidate('main');
+    cache.invalidateContext(2, 'child-session');
+
+    expect(discarded).toStrictEqual([
+      { executionContextId: 1, frameId: 'main', sessionId: undefined },
+      { executionContextId: 2, frameId: 'child', sessionId: 'child-session' },
+    ]);
+  });
+
   it('bounds cache entries with LRU eviction and expires them by TTL', async () => {
     let clock = 0;
     const cache = createIsolatedWorldCache({ maxEntries: 2, now: () => clock, ttlMs: 100 });
@@ -1890,6 +1915,126 @@ describe('isolated-world caching', () => {
     expect([...second.hiddenText].toSorted()).toStrictEqual(['secret', 'shown']);
     expect(second.hiddenTextUnchecked).toBe(true);
     expect(describes()).toBe(1);
+  });
+
+  it('accumulates the post-keep revision when an earlier closed root is too large to read', async () => {
+    const cache = createIsolatedWorldCache();
+    let revision = 1;
+    const { sends, session } = createSession({
+      'DOM.describeNode': params => ({
+        node:
+          params?.['objectId'] === 'document-1'
+            ? {
+                shadowRoots: [
+                  { backendNodeId: 4, shadowRootType: 'closed' },
+                  { backendNodeId: 5, shadowRootType: 'closed' },
+                ],
+              }
+            : {},
+      }),
+      'DOM.resolveNode': params => ({
+        object: { objectId: `node-${String(params?.['backendNodeId'])}` },
+      }),
+      'Page.createIsolatedWorld': () => ({ executionContextId: 9 }),
+      'Runtime.callFunctionOn': params => {
+        if (params?.['objectId'] === 'node-4') {
+          return { result: { value: false } };
+        }
+
+        revision = 2;
+        return { result: { value: true } };
+      },
+      'Runtime.evaluate': params => {
+        if (params?.['objectGroup'] !== undefined) {
+          return { result: { objectId: 'document-1' } };
+        }
+
+        const expression = String(params?.['expression']);
+
+        if (expression.includes('CANDIDATES')) {
+          return {
+            result: {
+              value: JSON.stringify({ hidden: [], revision, unproven: true }),
+            },
+          };
+        }
+
+        if (expression.includes('takeRecords')) {
+          return { result: { value: revision } };
+        }
+
+        return { result: { value: JSON.stringify({ values: [] }) } };
+      },
+      'Runtime.releaseObjectGroup': () => ({}),
+    });
+    const probeSession = { ...session, probeWorlds: cache };
+    const describes = () =>
+      sends.filter(entry => entry.method === 'DOM.describeNode' && entry.params?.['depth'] === -1)
+        .length;
+
+    const first = await readFrameAgentProbes(probeSession, 'main', ['secret', 'shown']);
+    expect([...first.hiddenText].toSorted()).toStrictEqual(['secret', 'shown']);
+    expect(first.hiddenTextUnchecked).toBe(true);
+    expect(describes()).toBe(1);
+
+    const second = await readFrameAgentProbes(probeSession, 'main', ['secret', 'shown']);
+    expect([...second.hiddenText].toSorted()).toStrictEqual(['secret', 'shown']);
+    expect(second.hiddenTextUnchecked).toBe(true);
+    expect(describes()).toBe(1);
+  });
+
+  it('still fails closed when the unread scan revision read rejects', async () => {
+    const cache = createIsolatedWorldCache();
+    const { sends, session } = createSession({
+      'DOM.describeNode': params => ({
+        node:
+          params?.['objectId'] === 'document-1'
+            ? {
+                shadowRoots: [
+                  { backendNodeId: 4, shadowRootType: 'closed' },
+                  { backendNodeId: 5, shadowRootType: 'closed' },
+                ],
+              }
+            : {},
+      }),
+      'DOM.resolveNode': params => ({
+        object: { objectId: `node-${String(params?.['backendNodeId'])}` },
+      }),
+      'Page.createIsolatedWorld': () => ({ executionContextId: 9 }),
+      'Runtime.callFunctionOn': params =>
+        params?.['objectId'] === 'node-4'
+          ? { result: { value: true } }
+          : { result: { value: false } },
+      'Runtime.evaluate': params => {
+        if (params?.['objectGroup'] !== undefined) {
+          return { result: { objectId: 'document-1' } };
+        }
+
+        const expression = String(params?.['expression']);
+
+        if (expression.includes('CANDIDATES')) {
+          return {
+            result: {
+              value: JSON.stringify({ hidden: [], revision: 1, unproven: true }),
+            },
+          };
+        }
+
+        if (expression.includes('takeRecords')) {
+          throw new Error('transient revision failure');
+        }
+
+        return { result: { value: JSON.stringify({ values: [] }) } };
+      },
+      'Runtime.releaseObjectGroup': () => ({}),
+    });
+    const probeSession = { ...session, probeWorlds: cache };
+
+    const probes = await readFrameAgentProbes(probeSession, 'main', ['secret', 'shown']);
+
+    expect([...probes.hiddenText].toSorted()).toStrictEqual(['secret', 'shown']);
+    expect(probes.hiddenTextUnchecked).toBe(true);
+    expect(sends.at(-1)?.method).toBe('Runtime.releaseObjectGroup');
   });
 
   it('serializes no closed shadow root past the node bound, and hides every name', async () => {

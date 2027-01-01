@@ -1938,6 +1938,8 @@ export const createBrowserToolSession = ({
   };
   // One isolated world per top-level document for workflow evals; reusing it keeps CDP worlds from accumulating across evals.
   const isolatedWorld: TabIsolatedWorldCache = { executionContextId: undefined };
+  const pendingProbeWorldDisposals = new Map<number, Promise<void>>();
+  let nextProbeWorldDisposalId = 0;
   // Per-frame isolated worlds for agent probes, shared by every caller view of this tab.
   const probeWorlds = createIsolatedWorldCache({
     onDiscard: entry => {
@@ -1948,8 +1950,10 @@ export const createBrowserToolSession = ({
       const api = debuggerApi;
       const commandTarget =
         entry.sessionId === undefined ? target : { ...target, sessionId: entry.sessionId };
-
-      void (async () => {
+      const disposalId = nextProbeWorldDisposalId;
+      nextProbeWorldDisposalId += 1;
+      let settled = false;
+      const disposal = (async () => {
         try {
           await api.sendCommand(commandTarget, 'Runtime.evaluate', {
             contextId: entry.executionContextId,
@@ -1958,8 +1962,15 @@ export const createBrowserToolSession = ({
           });
         } catch {
           // The world is gone and its page-side observer with it.
+        } finally {
+          settled = true;
+          pendingProbeWorldDisposals.delete(disposalId);
         }
       })();
+
+      if (!settled) {
+        pendingProbeWorldDisposals.set(disposalId, disposal);
+      }
     },
   });
   // Out-of-process iframes auto-attached under this tab, keyed by frame id (for an OOPIF the frame id is the target id). `Page.getFrameTree` omits them, so this map is the tab's only record of them.
@@ -3376,6 +3387,7 @@ export const createBrowserToolSession = ({
     focusEmulated = false;
     clearState();
     emitPageLoad({ kind: 'detached' });
+    await Promise.allSettled(pendingProbeWorldDisposals.values());
     const detaching = detachQuietly();
     releasePromise = detaching;
 

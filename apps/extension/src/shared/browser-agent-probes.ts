@@ -439,6 +439,7 @@ export const createIsolatedWorldCache = ({
       for (const [key, entry] of entries) {
         if (matches(entry, frameId, sessionId)) {
           entries.delete(key);
+          discardEntry(entry);
         }
       }
 
@@ -461,6 +462,7 @@ export const createIsolatedWorldCache = ({
       for (const [key, entry] of entries) {
         if (entry.executionContextId === executionContextId && entry.sessionId === sessionId) {
           entries.delete(key);
+          discardEntry(entry);
         }
       }
     },
@@ -1333,6 +1335,7 @@ const keepClosedRoots = async (read: ClosedRootRead): Promise<ClosedRootScan> =>
       }))
     );
     const next: Record<string, unknown>[] = [];
+    let tooLarge = false;
 
     for (const result of counted) {
       if (result.status === 'fulfilled') {
@@ -1342,19 +1345,23 @@ const keepClosedRoots = async (read: ClosedRootRead): Promise<ClosedRootScan> =>
         watched ||= state.watched;
 
         if (state.state === 'large') {
-          return { complete, outcome: 'unread', watched };
+          tooLarge = true;
         }
 
         if (state.state === 'kept') {
           answer = 'kept';
         }
 
-        if (state.state !== 'gone') {
+        if (state.state !== 'gone' && state.state !== 'large') {
           next.push({ backendNodeId });
         }
       } else {
         complete = false;
       }
+    }
+
+    if (tooLarge) {
+      return { complete, outcome: 'unread', watched };
     }
 
     trees = next;
@@ -1391,6 +1398,17 @@ const readClosedRootRevision = async (
   const value = evaluateValueOf(response)?.value;
 
   return isNumber(value) ? value : undefined;
+};
+
+/** Reads the revision after a scan, treating a failed read as no revision rather than failing the probe. */
+const readClosedRootRevisionSafely = async (
+  read: () => Promise<number | undefined>
+): Promise<number | null> => {
+  try {
+    return (await read()) ?? null;
+  } catch {
+    return null;
+  }
 };
 
 const releaseObjectGroup = async ({
@@ -1480,19 +1498,17 @@ const hiddenNamesOf = async ({
         : Promise.resolve(first.revision);
 
     if (scan.outcome === 'unread') {
-      if (scan.complete) {
-        const revision = await postScanRevision();
+      const revision = scan.complete ? await readClosedRootRevisionSafely(postScanRevision) : null;
 
-        if (revision !== undefined) {
-          cache.rememberClosedRootScan({
-            executionContextId: contextId,
-            frameId,
-            generation,
-            result: scan.outcome,
-            revision,
-            sessionId,
-          });
-        }
+      if (scan.complete && revision !== null) {
+        cache.rememberClosedRootScan({
+          executionContextId: contextId,
+          frameId,
+          generation,
+          result: scan.outcome,
+          revision,
+          sessionId,
+        });
       }
 
       return { names: new Set(candidates), unchecked: true };

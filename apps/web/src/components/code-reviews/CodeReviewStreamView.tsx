@@ -116,19 +116,11 @@ function decodeViewerScope(value: string): ViewerScope | null {
 function viewerScopeChanged(previous: string, current: ViewerScope): boolean {
   const previousScope = decodeViewerScope(previous);
   if (previousScope === null) return true;
-  if (
-    previousScope.identityReset === current.identityReset &&
-    previousScope.viewerId === current.viewerId &&
-    previousScope.viewerSession === current.viewerSession
-  ) {
-    return false;
-  }
-  if (previousScope.identityReset !== current.identityReset) return true;
-  const previousHasViewer = previousScope.viewerId !== null || previousScope.viewerSession !== null;
-  const currentHasViewer = current.viewerId !== null || current.viewerSession !== null;
-  // The initial loading response establishing the first viewer is not a viewer change.
-  if (!previousHasViewer && currentHasViewer) return false;
-  return true;
+  return (
+    previousScope.identityReset !== current.identityReset ||
+    previousScope.viewerId !== current.viewerId ||
+    previousScope.viewerSession !== current.viewerSession
+  );
 }
 
 function stripQueryKeyInput(queryKey: readonly unknown[]): readonly unknown[] {
@@ -577,6 +569,8 @@ export function CodeReviewStreamView({
   const [sessionRetired, setSessionRetired] = useState(false);
   const sessionRetiredRef = useRef(false);
   const viewerGenerationRef = useRef(0);
+  const viewerIdRef = useRef(viewerId);
+  viewerIdRef.current = viewerId;
   const [cacheScopePending, setCacheScopePending] = useState(() => {
     const previous = lastStreamViewerScopeByClient.get(queryClient);
     return previous !== undefined && viewerScopeChanged(previous, currentViewerScope);
@@ -643,26 +637,42 @@ export function CodeReviewStreamView({
   });
   const viewerTracker = viewerTrackerRef.current;
   let contextRetireTrigger = false;
-  if (!viewerTracker.initialized) {
-    if (utsStatus) {
-      if (browserStatus === 'unauthenticated') contextRetireTrigger = true;
-      if (viewerRetained === false && checkSettled) contextRetireTrigger = true;
-    }
-  } else if (utsStatus) {
-    if (viewerTracker.identityReset !== identityReset) contextRetireTrigger = true;
-    if (browserStatus === 'unauthenticated') contextRetireTrigger = true;
-    if (viewerRetained === false && (viewerTracker.everEstablished || checkSettled)) {
+  let contextTransientBlock = false;
+  if (utsStatus) {
+    if (browserStatus === 'unauthenticated') {
       contextRetireTrigger = true;
-    }
-    if (viewerTracker.viewerId !== null && viewerId !== viewerTracker.viewerId) {
-      contextRetireTrigger = true;
-    }
-    if (viewerTracker.viewerSession !== null && viewerSession !== viewerTracker.viewerSession) {
-      contextRetireTrigger = true;
+    } else if (!viewerTracker.initialized) {
+      if (viewerRetained === false && checkSettled) contextTransientBlock = true;
+    } else {
+      if (viewerTracker.identityReset !== identityReset) contextRetireTrigger = true;
+      if (
+        viewerTracker.viewerId !== null &&
+        viewerId !== null &&
+        viewerId !== viewerTracker.viewerId
+      ) {
+        contextRetireTrigger = true;
+      }
+      if (
+        viewerTracker.viewerSession !== null &&
+        viewerSession !== null &&
+        viewerSession !== viewerTracker.viewerSession
+      ) {
+        contextRetireTrigger = true;
+      }
+      const retentionLost =
+        viewerRetained === false && (viewerTracker.everEstablished || checkSettled);
+      const viewerIdentityLost =
+        (viewerTracker.viewerId !== null && viewerId === null) ||
+        (viewerTracker.viewerSession !== null && viewerSession === null);
+      if (retentionLost || viewerIdentityLost) contextTransientBlock = true;
     }
   }
   const streamBlocked =
-    sessionRetired || sessionRetiredRef.current || cacheScopePending || contextRetireTrigger;
+    sessionRetired ||
+    sessionRetiredRef.current ||
+    cacheScopePending ||
+    contextRetireTrigger ||
+    contextTransientBlock;
   const streamBlockedRef = useRef(streamBlocked);
   streamBlockedRef.current = streamBlocked;
 
@@ -731,7 +741,7 @@ export function CodeReviewStreamView({
       reviewId,
       attemptId: effectiveAttemptId,
       entries: [],
-      viewerId,
+      viewerId: viewerIdRef.current,
       viewerGeneration: viewerGenerationRef.current,
     });
     setAccessDenied(false);
@@ -776,8 +786,8 @@ export function CodeReviewStreamView({
     }
     const tracker = viewerTrackerRef.current;
     tracker.initialized = true;
-    tracker.viewerId = viewerId;
-    tracker.viewerSession = viewerSession;
+    if (viewerId !== null) tracker.viewerId = viewerId;
+    if (viewerSession !== null) tracker.viewerSession = viewerSession;
     tracker.identityReset = identityReset;
     if (
       browserStatus === 'authenticated' ||
@@ -823,11 +833,7 @@ export function CodeReviewStreamView({
   }, [attemptIds, effectiveAttemptId, orderedAttempts.length, queryAttemptId, updateAttemptParam]);
 
   useEffect(() => {
-    if (sessionRetiredRef.current || streamBlocked) {
-      wsManagerRef.current?.disconnect();
-      wsManagerRef.current = null;
-      return;
-    }
+    if (sessionRetiredRef.current) return;
     if (flushTimerRef.current !== null) {
       clearTimeout(flushTimerRef.current);
       flushTimerRef.current = null;
@@ -841,7 +847,7 @@ export function CodeReviewStreamView({
       reviewId,
       attemptId: effectiveAttemptId,
       entries: [],
-      viewerId,
+      viewerId: viewerIdRef.current,
       viewerGeneration: viewerGenerationRef.current,
     });
     setAccessDenied(false);
@@ -874,7 +880,7 @@ export function CodeReviewStreamView({
         copyResetTimerRef.current = null;
       }
     };
-  }, [reviewId, effectiveAttemptId, viewerId, streamBlocked]);
+  }, [reviewId, effectiveAttemptId]);
 
   const streamInfoOptions = trpc.codeReviews.getReviewStreamInfo.queryOptions({
     reviewId,
@@ -1174,6 +1180,13 @@ export function CodeReviewStreamView({
 
   useEffect(() => {
     if (!streamBlockedRef.current) return;
+    if (flushTimerRef.current !== null) {
+      clearTimeout(flushTimerRef.current);
+      flushTimerRef.current = null;
+    }
+    eventBufferRef.current = null;
+    wsManagerRef.current?.disconnect();
+    wsManagerRef.current = null;
     cancelReviewQueries();
   });
 
@@ -1242,7 +1255,7 @@ export function CodeReviewStreamView({
 
   const handleEvent = useCallback(
     (event: CloudAgentEvent) => {
-      if (sessionRetiredRef.current || streamBlocked) return;
+      if (sessionRetiredRef.current || streamBlockedRef.current) return;
       setWsError(null);
       const displayEvent = toCodeReviewDisplayEvent(event);
       if (displayEvent) {
@@ -1251,12 +1264,13 @@ export function CodeReviewStreamView({
         buffer.append(displayEvent);
         if (flushTimerRef.current === null) {
           const flushViewerGeneration = viewerGenerationRef.current;
-          const flushViewerId = viewerId;
+          const flushViewerId = viewerIdRef.current;
           flushTimerRef.current = setTimeout(() => {
             flushTimerRef.current = null;
             if (eventBufferRef.current !== buffer) return;
             if (
               sessionRetiredRef.current ||
+              streamBlockedRef.current ||
               flushViewerGeneration !== viewerGenerationRef.current
             ) {
               return;
@@ -1276,7 +1290,7 @@ export function CodeReviewStreamView({
         void refetchStreamInfo();
       }
     },
-    [reviewId, effectiveAttemptId, refetchStreamInfo, streamBlocked, viewerId]
+    [reviewId, effectiveAttemptId, refetchStreamInfo]
   );
 
   const handleWsError = useCallback((error: StreamError) => {
@@ -1442,7 +1456,7 @@ export function CodeReviewStreamView({
     !sessionEnded &&
     events.reviewId === reviewId &&
     events.attemptId === effectiveAttemptId &&
-    events.viewerId === viewerId &&
+    (events.viewerId === null || events.viewerId === viewerId) &&
     events.viewerGeneration === currentViewerGeneration
       ? events.entries
       : [];

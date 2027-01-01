@@ -1,4 +1,7 @@
-import { type BriefingSummary as BriefingSummaryPayload } from '@kilocode/app-shared/agent-briefing';
+import {
+  type BriefingSummary as BriefingSummaryPayload,
+  isBriefingSummaryInProgress,
+} from '@kilocode/app-shared/agent-briefing';
 import { useQueries } from '@tanstack/react-query';
 
 import { briefingAccessDenied, briefingReportMissing } from '@/lib/agent-briefing-state';
@@ -51,7 +54,7 @@ export function useSummaryStatusPoll({
         return false;
       }
       const status = current.state.data?.status;
-      return status === 'pending' || status === 'running' ? 15_000 : false;
+      return isBriefingSummaryInProgress(status) ? 15_000 : false;
     },
     refetchIntervalInBackground: false,
     retry: (failureCount: number, error: unknown) =>

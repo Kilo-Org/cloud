@@ -84,8 +84,40 @@ export const briefingSummaryErrorSchema = z.enum([
   'not_admitted',
   'generation_failed',
 ]);
+/**
+ * The canonical briefing summary status vocabulary. The schema and every
+ * in-progress/terminal classification derive from this list so a new status
+ * cannot drift between the contract and mobile polling.
+ */
+export const BRIEFING_SUMMARY_STATUSES = [
+  'disabled',
+  'pending',
+  'running',
+  'ready',
+  'failed',
+  'unavailable',
+] as const;
+export type BriefingSummaryStatusValue = (typeof BRIEFING_SUMMARY_STATUSES)[number];
+export const BRIEFING_SUMMARY_IN_PROGRESS_STATUSES = [
+  'pending',
+  'running',
+] as const satisfies readonly BriefingSummaryStatusValue[];
+export const BRIEFING_SUMMARY_TERMINAL_STATUSES: readonly BriefingSummaryStatusValue[] =
+  BRIEFING_SUMMARY_STATUSES.filter(
+    status => !(BRIEFING_SUMMARY_IN_PROGRESS_STATUSES as readonly string[]).includes(status)
+  );
+export function isBriefingSummaryInProgress(status: string | null | undefined): boolean {
+  return (BRIEFING_SUMMARY_IN_PROGRESS_STATUSES as readonly (string | null | undefined)[]).includes(
+    status
+  );
+}
+export function isBriefingSummaryTerminal(status: string | null | undefined): boolean {
+  return (BRIEFING_SUMMARY_TERMINAL_STATUSES as readonly (string | null | undefined)[]).includes(
+    status
+  );
+}
 export const briefingSummarySchema = z.object({
-  status: z.enum(['disabled', 'pending', 'running', 'ready', 'failed', 'unavailable']),
+  status: z.enum(BRIEFING_SUMMARY_STATUSES),
   text: z.string().nullable(),
   model: z.string().nullable(),
   costMicrodollars: microdollarsSchema,

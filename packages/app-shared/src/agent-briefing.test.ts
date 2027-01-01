@@ -3,6 +3,9 @@ import {
   BRIEFING_MAX_DURATION_SECONDS,
   BRIEFING_MAX_EXCERPT_BYTES,
   BRIEFING_MAX_TITLE_BYTES,
+  BRIEFING_SUMMARY_IN_PROGRESS_STATUSES,
+  BRIEFING_SUMMARY_STATUSES,
+  BRIEFING_SUMMARY_TERMINAL_STATUSES,
   DEFAULT_BRIEFING_MAX_DURATION_SECONDS,
   briefingContextPreferencesSchema,
   briefingEstimateSchema,
@@ -15,6 +18,8 @@ import {
   briefingTimezoneSchema,
   briefingTimesRefusal,
   briefingWallClockSchema,
+  isBriefingSummaryInProgress,
+  isBriefingSummaryTerminal,
   isBriefingTimezoneValid,
   redactBriefingExcerpt,
   redactBriefingExcerptOrDrop,
@@ -301,6 +306,25 @@ describe('scheduled briefing contracts', () => {
     const title = redactBriefingTitle('é'.repeat(200));
     expect(title).toBe('é'.repeat(80));
     expect(utf8ByteLength(title ?? '')).toBe(BRIEFING_MAX_TITLE_BYTES);
+  });
+
+  it('classifies summary statuses from the shared schema vocabulary', () => {
+    expect(briefingSummarySchema.shape.status.options).toEqual([...BRIEFING_SUMMARY_STATUSES]);
+    expect([...BRIEFING_SUMMARY_IN_PROGRESS_STATUSES]).toEqual(['pending', 'running']);
+    const expectedTerminal = BRIEFING_SUMMARY_STATUSES.filter(
+      status => status !== 'pending' && status !== 'running'
+    );
+    expect([...BRIEFING_SUMMARY_TERMINAL_STATUSES]).toEqual(expectedTerminal);
+    for (const status of BRIEFING_SUMMARY_STATUSES) {
+      const inProgress = isBriefingSummaryInProgress(status);
+      const terminal = isBriefingSummaryTerminal(status);
+      expect(inProgress).toBe(status === 'pending' || status === 'running');
+      expect(terminal).toBe(!inProgress);
+    }
+    for (const unknown of ['unknown', '', null, undefined]) {
+      expect(isBriefingSummaryInProgress(unknown)).toBe(false);
+      expect(isBriefingSummaryTerminal(unknown)).toBe(false);
+    }
   });
 
   it('derives active briefing facts from the canonical scorecard schema', () => {

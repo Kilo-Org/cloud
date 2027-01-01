@@ -1,4 +1,8 @@
-import { briefingHasActivity } from '@kilocode/app-shared/agent-briefing';
+import {
+  briefingHasActivity,
+  isBriefingSummaryInProgress,
+  isBriefingSummaryTerminal,
+} from '@kilocode/app-shared/agent-briefing';
 import { FlashList } from '@shopify/flash-list';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { type Href, useLocalSearchParams, useRouter } from 'expo-router';
@@ -87,8 +91,7 @@ export function BriefingDetailScreen() {
     // full report poll until that report adopts its terminal summary.
     refetchInterval: state =>
       summaryStatusUnsupportedRef.current &&
-      (state.state.data?.summary.status === 'pending' ||
-        state.state.data?.summary.status === 'running')
+      isBriefingSummaryInProgress(state.state.data?.summary.status)
         ? 15_000
         : false,
     retry: (failureCount, error) => !briefingReportMissing(error) && failureCount < 3,
@@ -102,8 +105,7 @@ export function BriefingDetailScreen() {
     access.canRead(query.data.context.organizationId)
       ? query.data
       : undefined;
-  const summaryPolling =
-    loadedReport?.summary.status === 'pending' || loadedReport?.summary.status === 'running';
+  const summaryPolling = isBriefingSummaryInProgress(loadedReport?.summary.status);
   const pollState = useSummaryStatusPoll({
     reportId,
     initialStatus: loadedReport?.summary.status,
@@ -137,11 +139,7 @@ export function BriefingDetailScreen() {
   }, [gone, queryClient, reportId, reportMissing, trpc]);
   const report = !missing && loadedReport && !statusAccessDenied ? loadedReport : undefined;
   const summaryStatus = pollState.status;
-  const summaryStatusTerminal =
-    summaryStatus === 'ready' ||
-    summaryStatus === 'failed' ||
-    summaryStatus === 'unavailable' ||
-    summaryStatus === 'disabled';
+  const summaryStatusTerminal = isBriefingSummaryTerminal(summaryStatus);
   useBriefingCompletionRefetch({
     reportId,
     reportDataUpdatedAt,

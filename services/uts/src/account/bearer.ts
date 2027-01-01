@@ -19,7 +19,6 @@ import { decodeProtectedHeader, importJWK, jwtVerify } from 'jose';
 import {
   verifyResourceDpopProof,
   type DpopFailureReason,
-  type DpopReplayCheck,
   type DpopRequestInput,
 } from '@kilocode/verify';
 import { PAT_PREFIX } from '@kilocode/verify/pat-format';
@@ -71,8 +70,11 @@ export type AccountCaller = {
   decisionBinding?: UtsDecisionBinding;
 };
 
+/** The verified DPoP proof a caller must record as consumed before the route acts. */
+export type AccountDpopProof = { jkt: string; jti: string; iat: number };
+
 export type BearerCheck =
-  | { status: 'ok'; caller: AccountCaller }
+  | { status: 'ok'; caller: AccountCaller; dpop?: AccountDpopProof }
   | { status: 'missing' }
   | { status: 'invalid' }
   | { status: 'invalid_dpop'; reason: DpopFailureReason }
@@ -425,8 +427,7 @@ export async function checkAccountBearer(
   config: UtsConfig,
   keys: AccessTokenKeys,
   nowSeconds: number,
-  dpop?: DpopRequestInput | null,
-  consumeDpopJti?: DpopReplayCheck
+  dpop?: DpopRequestInput | null
 ): Promise<BearerCheck> {
   const entry = utsScopeEntry(requiredScope);
   if (entry === null || !entry.requiresSession) {
@@ -453,7 +454,7 @@ export async function checkAccountBearer(
   // and a valid `DPoP` proof matching `cnf.jkt`, `htm`, `htu`, `iat`, and `ath`; an unbound token
   // must not be presented with the `DPoP` scheme.
   const expectedJkt = claims.cnf?.jkt;
-  let verifiedDpop: { jkt: string; jti: string; iat: number } | null = null;
+  let verifiedDpop: AccountDpopProof | null = null;
   if (expectedJkt !== undefined) {
     if (scheme !== 'dpop') return { status: 'invalid_dpop', reason: 'dpop_required' };
     if (dpop == null || dpop.proof === null) {
@@ -468,8 +469,8 @@ export async function checkAccountBearer(
       nowSeconds,
     });
     if (!checked.ok) return { status: 'invalid_dpop', reason: checked.reason };
-    // Record the proof's `jti` only after the token's session, scope, organization, and client
-    // checks pass, so an unauthorized request cannot consume a legitimate proof.
+    // Returned to the route to record only after the token's route checks and quota pass, so an
+    // unauthorized or throttled request cannot consume a legitimate proof.
     verifiedDpop = checked;
   } else if (scheme === 'dpop') {
     return { status: 'invalid_dpop', reason: 'dpop_unbound_token' };
@@ -489,16 +490,6 @@ export async function checkAccountBearer(
       ? { status: 'insufficient_scope' }
       : { status: 'client_not_allowed' };
   }
-  if (verifiedDpop !== null) {
-    if (consumeDpopJti === undefined) return { status: 'unavailable' };
-    let fresh: boolean;
-    try {
-      fresh = await consumeDpopJti(verifiedDpop.jti, verifiedDpop.iat, verifiedDpop.jkt);
-    } catch {
-      return { status: 'unavailable' };
-    }
-    if (!fresh) return { status: 'invalid_dpop', reason: 'dpop_replayed' };
-  }
   return {
     status: 'ok',
     caller: {
@@ -510,5 +501,6 @@ export async function checkAccountBearer(
         ? {}
         : { decisionBinding: claims.decision_binding }),
     },
+    ...(verifiedDpop === null ? {} : { dpop: verifiedDpop }),
   };
 }

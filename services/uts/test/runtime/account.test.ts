@@ -36,7 +36,11 @@ import {
   shardAccessTokenKeys,
 } from '../../src/signer-keys';
 import type { CredentialNotice } from '../../src/notices/credential';
-import { type AccountDeps, handleAccountRequest } from '../../src/account/routes';
+import {
+  type AccountDeps,
+  chargeAccountRouteQuota,
+  handleAccountRequest,
+} from '../../src/account/routes';
 import type { AccountAccess, AccountStore } from '../../src/account/store';
 import type { FeedEntry } from '../../src/revocation/entries';
 import type { SignableClaims } from '../../src/keys/claims';
@@ -122,6 +126,7 @@ function deps(
   return {
     config,
     account,
+    withStoreScope: work => work(),
     keys: shardAccessTokenKeys(env, config),
     notices: null,
     publish: recordingPublisher().publish,
@@ -294,11 +299,14 @@ describe('account API authentication', () => {
     expect(unused.calls).toEqual([]);
   });
 
-  async function dpopFixture(scope = UTS_PATS_MANAGE_SCOPE) {
+  async function dpopFixture(
+    scope = UTS_PATS_MANAGE_SCOPE,
+    overrides: Partial<SignableClaims> = {}
+  ) {
     const pair = await generateKeyPair('ES256', { extractable: true });
     const pub = await exportJWK(pair.publicKey);
     const jkt = await calculateJwkThumbprint(pub);
-    const token = await accessToken({ scope, cnf: { jkt } });
+    const token = await accessToken({ scope, cnf: { jkt }, ...overrides });
     const ath = await computeDpopAth(token);
     return { pair, pub, jkt, token, ath };
   }
@@ -365,6 +373,61 @@ describe('account API authentication', () => {
     const response = await call(dpopRequest(htu, fixture.token, proof), deps(store.access));
     expect(response.status).toBe(503);
     expect(await response.json()).toMatchObject({ error: 'temporarily_unavailable' });
+  });
+
+  it('charges the route quota before consuming a DPoP proof', async () => {
+    const accountId = `oauth/${crypto.randomUUID()}`;
+    let wait: number | null = null;
+    for (let index = 0; index < 1000 && wait === null; index++) {
+      wait = chargeAccountRouteQuota(accountId);
+    }
+    expect(wait).not.toBeNull();
+    const fixture = await dpopFixture(UTS_PATS_MANAGE_SCOPE, { sub: accountId });
+    const htu = `${config.endpoints.issuer}/account/pats`;
+    const proof = await dpopProofFor(fixture, htu, `acct-dpop-${crypto.randomUUID()}`);
+    const store = fakeAccount({
+      consumeDpopProof: async () => true,
+      listPats: async () => ({ outcome: 'listed', pats: [] }),
+    });
+    const response = await call(dpopRequest(htu, fixture.token, proof), deps(store.access));
+    expect(response.status).toBe(429);
+    expect(await response.json()).toMatchObject({ error: 'too_many_requests' });
+    expect(store.calls).toEqual([]);
+  });
+
+  it('consumes a DPoP proof and serves the route inside one store scope', async () => {
+    const fixture = await dpopFixture();
+    const htu = `${config.endpoints.issuer}/account/pats`;
+    const proof = await dpopProofFor(fixture, htu, `acct-dpop-${crypto.randomUUID()}`);
+    let scopes = 0;
+    let active = 0;
+    const inside = () => {
+      expect(scopes).toBe(1);
+      expect(active).toBe(1);
+    };
+    const store = fakeAccount({
+      consumeDpopProof: async () => {
+        inside();
+        return true;
+      },
+      listPats: async () => {
+        inside();
+        return { outcome: 'listed', pats: [] };
+      },
+    });
+    const accountDeps = deps(store.access, {
+      withStoreScope: work => {
+        scopes++;
+        active++;
+        return work().finally(() => {
+          active--;
+        });
+      },
+    });
+    const response = await call(dpopRequest(htu, fixture.token, proof), accountDeps);
+    expect(response.status).toBe(200);
+    expect(scopes).toBe(1);
+    expect(store.calls.map(call => call.method)).toEqual(['consumeDpopProof', 'listPats']);
   });
 
   it('does not consume a DPoP proof for an unauthorized scope', async () => {

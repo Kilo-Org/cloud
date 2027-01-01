@@ -511,6 +511,20 @@ export function createWorkspaceArtifactSync(
     const directoryLimiter = createScanLimiter(WORKSPACE_ARTIFACT_DIRECTORY_SCAN_CONCURRENCY);
     const inFlight = new Set<Promise<void>>();
     let fatalError: unknown;
+    const records: Array<{ key: readonly number[]; apply: () => void }> = [];
+
+    function record(key: readonly number[], apply: () => void): void {
+      records.push({ key, apply });
+    }
+
+    function compareKeys(left: readonly number[], right: readonly number[]): number {
+      const shared = Math.min(left.length, right.length);
+      for (let index = 0; index < shared; index += 1) {
+        const difference = (left[index] ?? 0) - (right[index] ?? 0);
+        if (difference !== 0) return difference;
+      }
+      return left.length - right.length;
+    }
 
     function track(promise: Promise<void>): void {
       const tracked: Promise<void> = promise
@@ -546,22 +560,31 @@ export function createWorkspaceArtifactSync(
       );
     }
 
-    async function walk(directory: string, prefix: string, depth: number): Promise<void> {
+    async function walk(
+      directory: string,
+      prefix: string,
+      depth: number,
+      key: readonly number[]
+    ): Promise<void> {
       await directoryLimiter.acquire(scanSignal);
       let handle: Dir | undefined;
       try {
         throwIfAborted(scanSignal);
+        const unreadableKey = [...key, Number.MAX_SAFE_INTEGER];
         handle = await metadataLimiter
           .run(scanSignal, () => fsp.opendir(directory))
           .catch(error => {
             if (scanSignal.aborted) throwIfAborted(scanSignal);
             if (prefix.length === 0) throw error;
-            unreadableDirectories.add(prefix);
-            reportSkip(prefix, `unreadable:${messageOf(error)}`);
+            record(unreadableKey, () => {
+              unreadableDirectories.add(prefix);
+              reportSkip(prefix, `unreadable:${messageOf(error)}`);
+            });
             return undefined;
           });
         if (handle === undefined) return;
         const directoryHandle = handle;
+        let entryIndex = 0;
         for (;;) {
           throwIfAborted(scanSignal);
           const entry = await metadataLimiter
@@ -569,12 +592,16 @@ export function createWorkspaceArtifactSync(
             .catch(error => {
               if (scanSignal.aborted) throwIfAborted(scanSignal);
               if (prefix.length === 0) throw error;
-              unreadableDirectories.add(prefix);
-              reportSkip(prefix, `unreadable:${messageOf(error)}`);
+              record(unreadableKey, () => {
+                unreadableDirectories.add(prefix);
+                reportSkip(prefix, `unreadable:${messageOf(error)}`);
+              });
               return null;
             });
           if (entry === null) break;
           throwIfAborted(scanSignal);
+          const entryKey = [...key, entryIndex];
+          entryIndex += 1;
           seenEntries += 1;
           if (seenEntries > WORKSPACE_ARTIFACT_MAX_SCAN_ENTRIES) {
             throw new Error(
@@ -587,57 +614,74 @@ export function createWorkspaceArtifactSync(
           const validation = validateWorkspaceArtifactPath(relativePath);
           if (!validation.ok) {
             if (validation.reason !== 'excluded_segment') {
-              present.add(relativePath);
-              reportSkip(relativePath, validation.reason);
+              record(entryKey, () => {
+                present.add(relativePath);
+                reportSkip(relativePath, validation.reason);
+              });
             }
             continue;
           }
           const kind = direntKind(entry);
           if (kind === 'symlink') {
-            present.add(relativePath);
-            reportSkip(relativePath, 'symlink');
+            record(entryKey, () => {
+              present.add(relativePath);
+              reportSkip(relativePath, 'symlink');
+            });
             continue;
           }
           if (kind === 'special') {
-            present.add(relativePath);
-            reportSkip(relativePath, 'special_file');
+            record(entryKey, () => {
+              present.add(relativePath);
+              reportSkip(relativePath, 'special_file');
+            });
             continue;
           }
           await launchMetadata(async () => {
             const stat = await fsp.lstat(absolutePath, { bigint: true }).catch(error => {
               if (scanSignal.aborted) throwIfAborted(scanSignal);
-              present.add(relativePath);
-              unreadableDirectories.add(relativePath);
-              reportSkip(relativePath, `unreadable:${messageOf(error)}`);
+              record(entryKey, () => {
+                present.add(relativePath);
+                unreadableDirectories.add(relativePath);
+                reportSkip(relativePath, `unreadable:${messageOf(error)}`);
+              });
               return undefined;
             });
             if (stat === undefined) return;
             if (stat.isSymbolicLink()) {
-              present.add(relativePath);
-              reportSkip(relativePath, 'symlink');
+              record(entryKey, () => {
+                present.add(relativePath);
+                reportSkip(relativePath, 'symlink');
+              });
               return;
             }
             if (stat.isDirectory()) {
               if (depth + 1 < WORKSPACE_ARTIFACT_MAX_DEPTH) {
-                track(walk(absolutePath, relativePath, depth + 1));
+                track(walk(absolutePath, relativePath, depth + 1, entryKey));
               }
               return;
             }
             if (!stat.isFile()) {
-              present.add(relativePath);
-              reportSkip(relativePath, 'special_file');
+              record(entryKey, () => {
+                present.add(relativePath);
+                reportSkip(relativePath, 'special_file');
+              });
               return;
             }
-            present.add(relativePath);
             if (stat.size > MAX_FILE_BYTES) {
-              reportSkip(relativePath, 'file_too_large');
+              record(entryKey, () => {
+                present.add(relativePath);
+                reportSkip(relativePath, 'file_too_large');
+              });
               return;
             }
-            files.set(relativePath, {
-              relativePath,
-              absolutePath,
-              canonicalPath: path.join(canonicalRoot, relativePath),
-              signature: signatureOf(stat),
+            record(entryKey, () => {
+              present.add(relativePath);
+              files.set(relativePath, {
+                relativePath,
+                absolutePath,
+                canonicalPath: path.join(canonicalRoot, relativePath),
+                signature: signatureOf(stat),
+              });
             });
           });
         }
@@ -648,10 +692,12 @@ export function createWorkspaceArtifactSync(
     }
 
     try {
-      track(walk(options.root, '', 0));
+      track(walk(options.root, '', 0, []));
       await settleInFlight();
       if (fatalError !== undefined) throw fatalError;
       throwIfAborted(signal);
+      records.sort((left, right) => compareKeys(left.key, right.key));
+      for (const record of records) record.apply();
       return { files, present, unreadableDirectories };
     } finally {
       signal.removeEventListener('abort', onExternalAbort);

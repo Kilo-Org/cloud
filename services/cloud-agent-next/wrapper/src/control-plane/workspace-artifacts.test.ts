@@ -464,6 +464,42 @@ describe('workspace artifact synchronizer scan rules', () => {
     }
   });
 
+  it('reports skipped entries in directory order despite out-of-order stat completion', async () => {
+    const fixture = await createFixture();
+    const originalOpendir = fsp.opendir;
+    const originalLstat = fsp.lstat;
+    try {
+      const sync = await fixture.startBaseline();
+      const slow = path.join(fixture.artifacts, 'slow.bin');
+      const fast = path.join(fixture.artifacts, 'fast.bin');
+      await fsp.writeFile(slow, '');
+      await fsp.writeFile(fast, '');
+      await fsp.truncate(slow, WORKSPACE_ARTIFACT_MAX_FILE_BYTES + 1);
+      await fsp.truncate(fast, WORKSPACE_ARTIFACT_MAX_FILE_BYTES + 1);
+      const counters: LazyDirectoryCounters = { pulled: 0, closes: 0 };
+      replaceFileSystemMethod('opendir', (target: string) =>
+        target === fixture.artifacts
+          ? Promise.resolve(lazyDirectory(['slow.bin', 'fast.bin'], counters))
+          : originalOpendir(target)
+      );
+      replaceFileSystemMethod('lstat', async (target: string, options: { bigint: boolean }) => {
+        if (target === slow) await Bun.sleep(30);
+        if (target === fast) await Bun.sleep(5);
+        return originalLstat(target, options as { bigint: true });
+      });
+
+      await sync.flush(5_000);
+      expect(fixture.diagnostics).toEqual([
+        'workspace artifact skipped: slow.bin (file_too_large)',
+        'workspace artifact skipped: fast.bin (file_too_large)',
+      ]);
+    } finally {
+      replaceFileSystemMethod('lstat', originalLstat);
+      replaceFileSystemMethod('opendir', originalOpendir);
+      await fixture.cleanup();
+    }
+  });
+
   it('bounds overlapping metadata work across directory entries', async () => {
     const files = Object.fromEntries(
       Array.from({ length: 40 }, (_, index) => [`f${index}.txt`, 'x'])

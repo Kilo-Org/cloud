@@ -1,3 +1,4 @@
+import { readUtsSocketLiveness } from '@kilocode/uts-contracts';
 import {
   PREVIEW_TUNNEL_WS_MESSAGE_MAX_BYTES,
   isPreviewTunnelWebSocketId,
@@ -5,7 +6,6 @@ import {
 } from '../shared/preview-tunnel-protocol.js';
 import {
   utsSocketLiveness,
-  utsSocketLivenessSchema,
   type UtsSocketLivenessState,
   type UtsSocketRecord,
 } from '../uts-socket-revocation.js';
@@ -58,9 +58,7 @@ export function readBrowserAttachment(socket: WebSocket): BrowserSocketAttachmen
   const rawExpiry = attachment.expiresAtMs;
   const expiresAtMs =
     typeof rawExpiry === 'number' && Number.isSafeInteger(rawExpiry) ? rawExpiry : undefined;
-  const uts =
-    'utsSid' in attachment ? utsSocketLivenessSchema.safeParse(attachment).data : undefined;
-  return { tunnelSeq: seq, expiresAtMs, uts: uts ?? {} };
+  return { tunnelSeq: seq, expiresAtMs, uts: readUtsSocketLiveness(attachment) };
 }
 
 export function readTunnelSeq(socket: WebSocket): number | null {

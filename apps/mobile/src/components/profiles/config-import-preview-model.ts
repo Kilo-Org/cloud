@@ -27,6 +27,16 @@ type CategoryItem<C extends ImportCategory> = CategoryDiff<C>['added'][number]['
 /** Whether the reader keeps each category of the preview. */
 export type ImportSelection = Record<ImportCategory, boolean>;
 
+/** One formatted field-level difference inside a changed definition. */
+export type ImportFieldChangeView = Readonly<{
+  field: string;
+  before: string;
+  after: string;
+}>;
+
+/** The maximum number of field diffs the sheet shows on one row. */
+export const MAX_VISIBLE_FIELD_CHANGES = 8;
+
 /** One preview row: what the archive would add or change. */
 export type ImportCategoryView = Readonly<{
   category: ImportCategory;
@@ -36,6 +46,10 @@ export type ImportCategoryView = Readonly<{
     id: string;
     label: string;
     status: 'added' | 'changed';
+    /** Whether a disabled definition becomes enabled again. */
+    reactivates: boolean;
+    /** Field-level differences, minus the redundant `enabled` reactivation entry. */
+    changes: readonly ImportFieldChangeView[];
   }>[];
 }>;
 
@@ -44,6 +58,84 @@ export type ImportIssueView = Readonly<{
   severity: 'error' | 'warning';
   message: string;
 }>;
+
+const MAX_DIFF_VALUE_LENGTH = 80;
+const DIFF_WINDOW_LEADING_CONTEXT = 20;
+
+type FieldChangeInput = Readonly<{
+  field: string;
+  before: unknown;
+  after: unknown;
+}>;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- field-change snapshots arrive as arbitrary JSON values; the object shape is only knowable at runtime
+  return typeof value === 'object' && value !== null;
+}
+
+function isReactivated(before: unknown, after: unknown): boolean {
+  return (
+    isRecord(before) &&
+    isRecord(after) &&
+    'enabled' in before &&
+    'enabled' in after &&
+    before.enabled === false &&
+    after.enabled === true
+  );
+}
+
+function escapeValue(value: unknown): string {
+  if (value === null || value === undefined) {
+    return 'null';
+  }
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- field-change values are decoded JSON, so string vs object must be distinguished at runtime
+  if (typeof value === 'string') {
+    if (value === '') {
+      return '""';
+    }
+    return value.replaceAll('\r', '\\r').replaceAll('\n', '\\n');
+  }
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- field-change values are decoded JSON, so scalar vs object must be distinguished at runtime
+  if (typeof value === 'boolean' || typeof value === 'number') {
+    return String(value);
+  }
+  if (isRecord(value)) {
+    return JSON.stringify(value);
+  }
+  return JSON.stringify(value);
+}
+
+function windowPair(before: string, after: string) {
+  if (before.length <= MAX_DIFF_VALUE_LENGTH && after.length <= MAX_DIFF_VALUE_LENGTH) {
+    return { before, after };
+  }
+  let divergence = 0;
+  while (
+    divergence < before.length &&
+    divergence < after.length &&
+    before[divergence] === after[divergence]
+  ) {
+    divergence += 1;
+  }
+  const start = Math.max(0, divergence - DIFF_WINDOW_LEADING_CONTEXT);
+  const windowValue = (value: string): string => {
+    if (value.length <= MAX_DIFF_VALUE_LENGTH) {
+      return value;
+    }
+    const slice = value.slice(start, start + MAX_DIFF_VALUE_LENGTH);
+    const prefix = start > 0 ? '…' : '';
+    const suffix = start + MAX_DIFF_VALUE_LENGTH < value.length ? '…' : '';
+    return `${prefix}${slice}${suffix}`;
+  };
+  return { before: windowValue(before), after: windowValue(after) };
+}
+
+function formatFieldChange(change: FieldChangeInput): ImportFieldChangeView {
+  const before = escapeValue(change.before);
+  const after = escapeValue(change.after);
+  const windowed = windowPair(before, after);
+  return { field: change.field, before: windowed.before, after: windowed.after };
+}
 
 function toView<C extends ImportCategory>({
   category,
@@ -64,12 +156,29 @@ function toView<C extends ImportCategory>({
         id: entry.id,
         label: label(entry.item),
         status: 'added' as const,
+        reactivates: false,
+        changes: [] as readonly ImportFieldChangeView[],
       })),
-      ...diff.changed.map(entry => ({
-        id: entry.id,
-        label: label(entry.after),
-        status: 'changed' as const,
-      })),
+      ...diff.changed.map(entry => {
+        const reactivates = isReactivated(entry.before, entry.after);
+        return {
+          id: entry.id,
+          label: label(entry.after),
+          status: 'changed' as const,
+          reactivates,
+          changes: entry.changes
+            .filter(
+              change =>
+                !(
+                  reactivates &&
+                  change.field === 'enabled' &&
+                  change.before === false &&
+                  change.after === true
+                )
+            )
+            .map(change => formatFieldChange(change)),
+        };
+      }),
     ],
   };
 }
@@ -146,6 +255,18 @@ export function selectedImportCount(
   return views.reduce(
     (total, section) => total + (selection[section.category] ? section.items.length : 0),
     0
+  );
+}
+
+/** The labels of selected definitions the import would re-enable. */
+export function selectedReactivatedLabels(
+  views: readonly ImportCategoryView[],
+  selection: ImportSelection
+): string[] {
+  return views.flatMap(section =>
+    selection[section.category]
+      ? section.items.filter(item => item.reactivates).map(item => item.label)
+      : []
   );
 }
 

@@ -9,6 +9,7 @@ import {
   importSelectionRequest,
   selectedImportCount,
   selectedOverwriteCount,
+  selectedReactivatedLabels,
 } from '@/components/profiles/config-import-preview-model';
 
 function makePreview(overrides: {
@@ -38,8 +39,11 @@ function added<T>(id: string, item: T) {
   return { id, item };
 }
 
-function changed<T>(id: string, item: T) {
-  return { id, before: item, after: item, changes: [] };
+type FieldChange = ImportPreviewInput['commands']['changed'][number]['changes'][number];
+
+function changed<T>(id: string, ...args: readonly [before: T, after: T, changes?: FieldChange[]]) {
+  const [before, after, changes = []] = args;
+  return { id, before, after, changes };
 }
 
 function agent(slug: string): AgentItem {
@@ -91,10 +95,13 @@ function issue(
 const populated = makePreview({
   agents: {
     added: [added('agent-new', agent('reviewer'))],
-    changed: [changed('agent-existing', agent('planner'))],
+    changed: [changed('agent-existing', agent('planner'), agent('planner'))],
   },
   commands: { added: [added('command-1', command('explain'))], changed: [] },
-  skills: { added: [], changed: [changed('skill-1', skill('pdf-tools'))] },
+  skills: {
+    added: [],
+    changed: [changed('skill-1', skill('pdf-tools'), skill('pdf-tools'))],
+  },
   instructions: { added: [added('instruction-1', instruction('release-notes'))], changed: [] },
 });
 
@@ -108,9 +115,109 @@ describe('importCategoryViews', () => {
       'instructions',
     ]);
     expect(views[0]?.items).toEqual([
-      { id: 'agent-new', label: 'reviewer', status: 'added' },
-      { id: 'agent-existing', label: 'planner', status: 'changed' },
+      { id: 'agent-new', label: 'reviewer', status: 'added', reactivates: false, changes: [] },
+      {
+        id: 'agent-existing',
+        label: 'planner',
+        status: 'changed',
+        reactivates: false,
+        changes: [],
+      },
     ]);
+  });
+
+  it('preserves reactivation and field changes across categories', () => {
+    const disabledCommand = { ...command('explain'), enabled: false };
+    const disabledSkill = { ...skill('pdf-tools'), enabled: false };
+    const disabledInstruction = { ...instruction('release-notes'), enabled: false };
+    const views = importCategoryViews(
+      makePreview({
+        agents: {
+          added: [],
+          changed: [
+            changed(
+              'agent-existing',
+              { ...agent('planner'), config: { model: 'old' } },
+              { ...agent('planner'), config: { model: 'new' } },
+              [{ field: 'config.model', before: 'old', after: 'new' }]
+            ),
+          ],
+        },
+        commands: {
+          added: [],
+          changed: [
+            changed('cmd-explain', disabledCommand, command('explain'), [
+              { field: 'enabled', before: false, after: true },
+              { field: 'template', before: 'old', after: 'new' },
+            ]),
+          ],
+        },
+        skills: {
+          added: [],
+          changed: [
+            changed('skill-pdf-tools', disabledSkill, skill('pdf-tools'), [
+              { field: 'enabled', before: false, after: true },
+            ]),
+          ],
+        },
+        instructions: {
+          added: [],
+          changed: [
+            changed(
+              'instruction-release-notes',
+              disabledInstruction,
+              instruction('release-notes'),
+              [{ field: 'enabled', before: false, after: true }]
+            ),
+          ],
+        },
+      })
+    );
+
+    expect(views[0]?.items[0]).toMatchObject({
+      reactivates: false,
+      changes: [{ field: 'config.model', before: 'old', after: 'new' }],
+    });
+    expect(views[1]?.items[0]).toMatchObject({
+      reactivates: true,
+      changes: [{ field: 'template', before: 'old', after: 'new' }],
+    });
+    expect(views[1]?.items[0]?.changes).toHaveLength(1);
+    expect(views[2]?.items[0]).toMatchObject({ reactivates: true, changes: [] });
+    expect(views[3]?.items[0]).toMatchObject({ reactivates: true, changes: [] });
+  });
+
+  it('formats null, empty, multiline, and long-prefix field values for display', () => {
+    const longPrefix = 'a'.repeat(120);
+    const views = importCategoryViews(
+      makePreview({
+        commands: {
+          added: [],
+          changed: [
+            changed('cmd-explain', command('explain'), command('explain'), [
+              { field: 'description', before: null, after: '' },
+              { field: 'template', before: 'line1\nline2', after: 'line1\nline3' },
+              {
+                field: 'agent',
+                before: `${longPrefix}OLD-tail`,
+                after: `${longPrefix}NEW-tail`,
+              },
+            ]),
+          ],
+        },
+      })
+    );
+    const changes = views[0]?.items[0]?.changes;
+    expect(changes).toEqual([
+      { field: 'description', before: 'null', after: '""' },
+      { field: 'template', before: 'line1\\nline2', after: 'line1\\nline3' },
+      { field: 'agent', before: expect.stringContaining('…'), after: expect.stringContaining('…') },
+    ]);
+    expect(changes?.[2]?.before).toContain('OLD-tail');
+    expect(changes?.[2]?.after).toContain('NEW-tail');
+    expect(changes?.[2]?.before.startsWith('…')).toBe(true);
+    expect(changes?.[2]?.before).not.toContain('a'.repeat(100));
+    expect((changes?.[2]?.before.length ?? 0) <= 82).toBe(true);
   });
 
   it('drops a category with nothing to import', () => {
@@ -159,6 +266,49 @@ describe('selection', () => {
         instructions: true,
       })
     ).toBe(0);
+  });
+
+  it('lists selected reactivated labels and drops unselected sections', () => {
+    const disabledCommand = { ...command('explain'), enabled: false };
+    const reactivationViews = importCategoryViews(
+      makePreview({
+        commands: {
+          added: [],
+          changed: [
+            changed('cmd-explain', disabledCommand, command('explain'), [
+              { field: 'enabled', before: false, after: true },
+            ]),
+          ],
+        },
+        skills: {
+          added: [],
+          changed: [
+            changed(
+              'skill-pdf-tools',
+              { ...skill('pdf-tools'), enabled: false },
+              skill('pdf-tools'),
+              [{ field: 'enabled', before: false, after: true }]
+            ),
+          ],
+        },
+      })
+    );
+    expect(
+      selectedReactivatedLabels(reactivationViews, {
+        agents: true,
+        commands: true,
+        skills: false,
+        instructions: true,
+      })
+    ).toEqual(['explain']);
+    expect(
+      selectedReactivatedLabels(reactivationViews, {
+        agents: false,
+        commands: false,
+        skills: true,
+        instructions: false,
+      })
+    ).toEqual(['pdf-tools']);
   });
 
   it('builds the id lists the server takes, dropping unselected sections', () => {

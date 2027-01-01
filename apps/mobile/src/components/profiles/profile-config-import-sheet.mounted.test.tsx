@@ -1,5 +1,5 @@
 import { type zipSync as ZipSync } from 'fflate';
-import { createElement } from 'react';
+import { createElement, type ReactNode } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ProfileConfigImportSheet } from '@/components/profiles/profile-config-import-sheet';
@@ -55,8 +55,20 @@ vi.mock('@/components/ui/form-field', () => ({ FormField: 'FormField' }));
 vi.mock('@/components/ui/icons', () => ({ ClipboardPaste: 'ClipboardPaste' }));
 vi.mock('@/components/ui/row-frame', () => ({ RowFrame: 'RowFrame' }));
 vi.mock('@/components/ui/row-group', () => ({ RowGroup: 'RowGroup' }));
-vi.mock('@/components/ui/row-trailing', () => ({ renderRowTrailing: () => null }));
-vi.mock('@/components/ui/section', () => ({ Section: 'Section' }));
+vi.mock('@/components/ui/row-trailing', async () => {
+  const { createElement: makeElement } = await import('react');
+  return {
+    renderRowTrailing: (spec: { onValueChange?: (value: boolean) => void }) =>
+      spec.onValueChange === undefined ? null : makeElement('SectionSwitch', spec),
+  };
+});
+vi.mock('@/components/ui/section', async () => {
+  const { createElement: makeElement } = await import('react');
+  return {
+    Section: (props: { label?: string; notice?: ReactNode; children?: ReactNode }) =>
+      makeElement('Section', { label: props.label }, props.notice, props.children),
+  };
+});
 vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
 vi.mock('@/lib/hooks/use-config-import-mutations', () => ({
   useConfigImportMutations: () => ({
@@ -75,6 +87,53 @@ const PREVIEW_RESULT = {
   },
   commands: { added: [], changed: [] },
   skills: { added: [], changed: [] },
+  instructions: { added: [], changed: [] },
+  issues: [],
+};
+
+const CHANGED_PREVIEW = {
+  agents: { added: [], changed: [] },
+  commands: {
+    added: [],
+    changed: [
+      {
+        id: 'release',
+        before: { name: 'release', enabled: false },
+        after: { name: 'release', enabled: true },
+        changes: [
+          { field: 'enabled', before: false, after: true },
+          { field: 'template', before: 'npm test', after: 'npm run test' },
+        ],
+      },
+      {
+        id: 'deploy',
+        before: { name: 'deploy', enabled: false },
+        after: { name: 'deploy', enabled: true },
+        changes: [{ field: 'enabled', before: false, after: true }],
+      },
+      {
+        id: 'many',
+        before: { name: 'many', enabled: true },
+        after: { name: 'many', enabled: true },
+        changes: Array.from({ length: 10 }, (_, index) => ({
+          field: `field${String(index)}`,
+          before: `old${String(index)}`,
+          after: `new${String(index)}`,
+        })),
+      },
+    ],
+  },
+  skills: {
+    added: [],
+    changed: [
+      {
+        id: 'notes',
+        before: { name: 'notes', enabled: false },
+        after: { name: 'notes', enabled: true },
+        changes: [{ field: 'enabled', before: false, after: true }],
+      },
+    ],
+  },
   instructions: { added: [], changed: [] },
   issues: [],
 };
@@ -113,6 +172,37 @@ function pressButton(root: ReactTestInstance, label: string): void {
 
 function doneDisabled(root: ReactTestInstance): boolean {
   return findOne(root, 'SheetHeader').props.doneDisabled === true;
+}
+
+function findRowFrame(root: ReactTestInstance, title: string): ReactTestInstance {
+  const row = root
+    .findAll(node => (node.type as string) === 'RowFrame')
+    .find(node => node.props.title === title);
+  if (row === undefined) {
+    throw new Error(`RowFrame for ${title} was not rendered`);
+  }
+  return row;
+}
+
+function collectText(node: ReactNode): string {
+  if (node === null || node === undefined || typeof node === 'boolean') {
+    return '';
+  }
+  if (typeof node === 'string' || typeof node === 'number') {
+    return String(node);
+  }
+  if (Array.isArray(node)) {
+    return node.map((child: ReactNode) => collectText(child)).join('\n');
+  }
+  if (typeof node === 'object' && 'type' in node && 'props' in node) {
+    const element = node as { type: unknown; props: Record<string, unknown> };
+    if (typeof element.type === 'function') {
+      const component = element.type as (props: Record<string, unknown>) => ReactNode;
+      return collectText(component(element.props));
+    }
+    return collectText(element.props.children as ReactNode);
+  }
+  return '';
 }
 
 function deferred(): { promise: Promise<void>; resolve: () => void } {
@@ -158,6 +248,7 @@ beforeEach(() => {
   h.applyMutateAsync.mockReset();
   h.applyMutateAsync.mockResolvedValue(undefined);
   h.toastSuccess.mockReset();
+  h.confirm.mockReset();
   h.duringZip = null;
   h.zipCalls = 0;
 });
@@ -197,6 +288,66 @@ describe('ProfileConfigImportSheet preview', () => {
     await flushMacrotask();
     await waitFor(() => h.previewMutateAsync.mock.calls.length === 2);
     await waitFor(() => !doneDisabled(renderer.root));
+    mounted.unmount();
+  });
+
+  it('shows reactivation warnings and capped field diffs on changed rows', async () => {
+    h.previewMutateAsync.mockResolvedValue(CHANGED_PREVIEW);
+    const { mounted } = await mountSheet();
+    const { renderer } = mounted;
+    await enterPreview(renderer.root);
+
+    const release = findRowFrame(renderer.root, 'release');
+    expect(release.props.subtitle).toEqual({
+      text: 'common.disabled → common.enabled',
+      className: 'text-warn',
+    });
+    const releaseFooter = collectText(release.props.footer as ReactNode);
+    expect(releaseFooter).toContain('template: npm test → npm run test');
+    expect(releaseFooter).not.toContain('enabled:');
+
+    const deploy = findRowFrame(renderer.root, 'deploy');
+    expect(deploy.props.subtitle).toEqual({
+      text: 'common.disabled → common.enabled',
+      className: 'text-warn',
+    });
+    expect(deploy.props.footer).toBeUndefined();
+
+    const many = findRowFrame(renderer.root, 'many');
+    expect(many.props.subtitle).toBeUndefined();
+    const manyFooter = collectText(many.props.footer as ReactNode);
+    expect(manyFooter).toContain('field0: old0 → new0');
+    expect(manyFooter).toContain('field7: old7 → new7');
+    expect(manyFooter).not.toContain('field8');
+    expect(manyFooter).toContain('+2');
+    mounted.unmount();
+  });
+
+  it('lists selected reactivated definitions in the overwrite confirmation', async () => {
+    h.previewMutateAsync.mockResolvedValue(CHANGED_PREVIEW);
+    const { mounted } = await mountSheet();
+    const { renderer } = mounted;
+    await enterPreview(renderer.root);
+
+    const skillsSection = renderer.root
+      .findAll(node => (node.type as string) === 'Section')
+      .find(node => node.props.label === 'profiles.skillsTitle');
+    const toggle = skillsSection?.findAll(node => (node.type as string) === 'SectionSwitch')[0];
+    if (toggle === undefined) {
+      throw new Error('skills section switch was not rendered');
+    }
+    act(() => {
+      (toggle.props.onValueChange as (value: boolean) => void)(false);
+    });
+
+    pressDone(renderer.root);
+    expect(h.confirm).toHaveBeenCalledTimes(1);
+    const request = h.confirm.mock.calls[0]?.[0] as { message: string };
+    expect(request.message).toContain('profiles.importConfigOverwriteMessage');
+    expect(request.message).toContain('release: common.disabled → common.enabled');
+    expect(request.message).toContain('deploy: common.disabled → common.enabled');
+    expect(request.message).not.toContain('notes');
+    expect(h.applyMutateAsync).not.toHaveBeenCalled();
     mounted.unmount();
   });
 

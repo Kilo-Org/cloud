@@ -832,30 +832,74 @@ describe('session card layout: surfaces', () => {
   });
 
   it('keeps the approve and open targets for a press', () => {
+    const approvalKey = 'a'.repeat(64);
     const { banner } = render({
       ...BASE,
       statusKind: 'needsInput',
       awaitingPermission: true,
-      approvalKey: 'a'.repeat(64),
+      approvalKey,
     });
     const buttons = collect(banner).filter(item => item.kind === 'Button');
-    expect(buttons.map(button => button.props.target)).toEqual(['approve']);
+    expect(buttons.map(button => button.props.target)).toEqual([`approve:${approvalKey}`]);
     expect(collect(banner).some(item => item.kind === 'Link')).toBe(true);
   });
 
-  it('routes every Approve button through the baked approve target', () => {
+  it('routes every Approve button through the baked approve target and displayed key', () => {
     const approveTarget = 'approve-from-copy';
+    const approvalKey = 'a'.repeat(64);
     const layout = renderWithCopy({ approveTarget })({
       ...BASE,
       statusKind: 'needsInput',
       awaitingPermission: true,
-      approvalKey: 'a'.repeat(64),
+      approvalKey,
     });
     for (const surface of [layout.banner, layout.bannerSmall, layout.expandedBottom]) {
       const buttons = collect(surface).filter(item => item.kind === 'Button');
       expect(buttons.map(button => button.props)).toMatchObject([
-        { target: approveTarget, openAppWhenRun: true },
+        { target: `${approveTarget}:${approvalKey}`, openAppWhenRun: true },
       ]);
+    }
+  });
+
+  it('binds each rendered Approve target to the request the card displays', () => {
+    const first = 'a'.repeat(64);
+    const second = 'b'.repeat(64);
+    const firstLayout = render({
+      ...BASE,
+      statusKind: 'needsInput',
+      awaitingPermission: true,
+      approvalKey: first,
+    });
+    const secondLayout = render({
+      ...BASE,
+      statusKind: 'needsInput',
+      awaitingPermission: true,
+      approvalKey: second,
+    });
+    for (const surface of ['banner', 'bannerSmall', 'expandedBottom'] as const) {
+      const firstTargets = collect(firstLayout[surface])
+        .filter(item => item.kind === 'Button')
+        .map(item => item.props.target);
+      const secondTargets = collect(secondLayout[surface])
+        .filter(item => item.kind === 'Button')
+        .map(item => item.props.target);
+      expect(firstTargets).toEqual([`approve:${first}`]);
+      expect(secondTargets).toEqual([`approve:${second}`]);
+    }
+  });
+
+  it('does not render Approve without a valid 64-character hex approval key', () => {
+    for (const approvalKey of ['', 'not-a-key', 'A'.repeat(64), 'a'.repeat(63), 'a'.repeat(65)]) {
+      const layout = render({
+        ...BASE,
+        statusKind: 'needsInput',
+        awaitingPermission: true,
+        approvalKey,
+      });
+      for (const surface of [layout.banner, layout.bannerSmall, layout.expandedBottom]) {
+        const buttons = collect(surface).filter(item => item.kind === 'Button');
+        expect(buttons).toEqual([]);
+      }
     }
   });
 });

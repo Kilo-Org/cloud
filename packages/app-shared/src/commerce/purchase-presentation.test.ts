@@ -250,7 +250,7 @@ describe('canonical commerce literals', () => {
       KiloPassTier.Tier199,
     ]);
     expect(KILO_PASS_ORDERED_TIERS).toEqual(
-      (Object.keys(KILO_PASS_TIER_CONFIG) as KiloPassTier[]).sort(
+      [...(Object.keys(KILO_PASS_TIER_CONFIG) as KiloPassTier[])].sort(
         (a, b) =>
           KILO_PASS_TIER_CONFIG[a].monthlyPriceUsd - KILO_PASS_TIER_CONFIG[b].monthlyPriceUsd
       )

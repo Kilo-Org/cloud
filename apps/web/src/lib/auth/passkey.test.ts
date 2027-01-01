@@ -539,7 +539,7 @@ describe('passkey', () => {
       const { challengeId, options } = await createAuthenticationOptions();
 
       expect(options.allowCredentials).toEqual([]);
-      expect(options.userVerification).toBe('preferred');
+      expect(options.userVerification).toBe('required');
       expect(options.rpId).toBe(rpId);
       expect(options.challenge).toHaveLength(43);
 
@@ -609,6 +609,36 @@ describe('passkey', () => {
       expect(ticketRow).toBeDefined();
       expect(ticketRow.kilo_user_id).toBe(userId);
       expect(ticketRow.consumed_at).toBeNull();
+    });
+
+    it('refuses an assertion without user verification', async () => {
+      const authenticator = createTestAuthenticator();
+      await insertCredential(authenticator, { signCount: 1 });
+
+      const { challengeId, options } = await createAuthenticationOptions();
+      await expectRefusal(
+        verifyAuthentication(
+          challengeId,
+          buildAuthenticationResponse(authenticator, {
+            challenge: options.challenge,
+            counter: 2,
+            flags: 0x01,
+            userHandle: createHash('sha256').update(userId).digest(),
+          })
+        ),
+        'VERIFICATION_FAILED'
+      );
+
+      const [credential] = await db
+        .select()
+        .from(passkey_credentials)
+        .where(eq(passkey_credentials.credential_id, authenticator.credentialId));
+      expect(credential.sign_count).toBe(1);
+      const tickets = await db
+        .select()
+        .from(passkey_sign_in_tickets)
+        .where(eq(passkey_sign_in_tickets.kilo_user_id, userId));
+      expect(tickets).toHaveLength(0);
     });
 
     it('accepts an assertion presenting an empty userHandle', async () => {

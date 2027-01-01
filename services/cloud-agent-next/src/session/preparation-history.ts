@@ -1046,9 +1046,13 @@ export function listPreparationAttempts(eventQueries: SessionEventQueries): Prep
           (nextOlderEntry.snapshot.action === 'attempt_snapshot'
             ? nextOlderEntry.snapshot.attempt.id
             : null));
-    // Rows are newest-first; only drop the oldest attempt when the next older
-    // row belongs to it, meaning the window cut that attempt mid-record.
-    if (oldestAttemptId !== null && nextOlderAttemptId === oldestAttemptId) {
+    // Rows are newest-first; only keep the oldest attempt when the next older
+    // row parses and belongs to an older attempt. An unparseable boundary row
+    // is conservative: the window may have cut the oldest attempt.
+    if (
+      oldestAttemptId !== null &&
+      (nextOlderAttemptId === null || nextOlderAttemptId === oldestAttemptId)
+    ) {
       truncatedAttemptId = oldestAttemptId;
     }
   }

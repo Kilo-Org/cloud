@@ -1701,6 +1701,15 @@ describe('preparation snapshot SQL queries', () => {
     expect(boundary).toHaveLength(exactCount);
     expect(boundary[0]?.id).toBe('attempt-0001');
     expect(boundary.every(attempt => attempt.steps.length === 1)).toBe(true);
+
+    const { queries: malformedBoundaryQueries } = await sqliteFixture();
+    const malformedRows = attemptIds(exactCount + 1).flatMap((id, index) => rowsFor(id, index));
+    malformedRows[1] = { ...malformedRows[1], payload: '{not-json' };
+    malformedBoundaryQueries.upsertMany(malformedRows);
+    const malformedBoundary = listPreparationAttempts(malformedBoundaryQueries);
+    expect(malformedBoundary).toHaveLength(exactCount - 1);
+    expect(malformedBoundary[0]?.id).toBe('attempt-0002');
+    expect(malformedBoundary.every(attempt => attempt.steps.length === 1)).toBe(true);
   });
 
   it('rejects invalid summary limits and accepts empty batch upserts', async () => {

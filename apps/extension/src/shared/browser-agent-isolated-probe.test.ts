@@ -3,6 +3,7 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { JSDOM } from 'jsdom';
 import {
   maskIsolatedAgentScreenshot,
+  readIsolatedFrameOrigin,
   readIsolatedFrames,
   readIsolatedScreenshotMask,
   readIsolatedSnapshotProbes,
@@ -1098,6 +1099,80 @@ describe('isolated frame list', () => {
     await expect(readIsolatedFrames(probe)).resolves.toMatchObject({
       frames: [{ id: '0', origin: 'opaque:null' }],
     });
+  });
+
+  it('reads one frame’s origin by probing only that frame', async () => {
+    const calls: { readonly frameIds: readonly number[] | undefined; readonly kind: string }[] = [];
+    const delegate = fakeProbe({
+      0: {
+        frame: {
+          origin: 'null',
+          owners: [],
+          parentFrameId: null,
+          url: 'file:///tmp/page.html',
+        },
+      },
+      4: {
+        frame: {
+          origin: 'null',
+          owners: [],
+          parentFrameId: 0,
+          url: 'https://shop.example.com/embed',
+        },
+      },
+    });
+    const probe: IsolatedAgentProbe = (request, frameIds) => {
+      calls.push({ frameIds, kind: request.kind });
+
+      return delegate(request, frameIds);
+    };
+
+    await expect(readIsolatedFrameOrigin(probe, 0)).resolves.toBe('file://');
+    await expect(readIsolatedFrameOrigin(probe, 4)).resolves.toBe('opaque:null');
+    expect(calls).toStrictEqual([
+      { frameIds: [0], kind: 'frame' },
+      { frameIds: [4], kind: 'frame' },
+    ]);
+  });
+
+  it('fails closed when the scoped frame origin answer is missing, malformed, errored, or for another frame', async () => {
+    await expect(readIsolatedFrameOrigin(fakeProbe({ 0: {} }), 0)).resolves.toBeUndefined();
+    await expect(
+      readIsolatedFrameOrigin(
+        fakeProbe({
+          0: {
+            frame: {
+              origin: 'https://shop.example.com',
+              parentFrameId: null,
+              url: 'https://shop.example.com/',
+            },
+          },
+        }),
+        0
+      )
+    ).resolves.toBe('https://shop.example.com');
+    await expect(
+      readIsolatedFrameOrigin(() => Promise.resolve([{ frameId: 0, result: '{not json' }]), 0)
+    ).resolves.toBeUndefined();
+    await expect(
+      readIsolatedFrameOrigin(
+        () =>
+          Promise.resolve([
+            {
+              frameId: 4,
+              result: JSON.stringify({
+                origin: 'https://pay.example.com',
+                parentFrameId: 0,
+                url: 'https://pay.example.com/',
+              }),
+            },
+          ]),
+        0
+      )
+    ).resolves.toBeUndefined();
+    await expect(
+      readIsolatedFrameOrigin(() => Promise.reject(new Error('injection failed')), 0)
+    ).resolves.toBeUndefined();
   });
 
   it('answers a frame element’s classification and hosted frame, and only classification elsewhere', () => {

@@ -145,6 +145,54 @@ export interface IsolatedFrameTree {
   readonly owners: ReadonlyMap<string, readonly (string | undefined)[]>;
 }
 
+type IsolatedFramePayload = z.infer<typeof framePayloadSchema>;
+
+const parseIsolatedFrame = (
+  frameId: number,
+  result: unknown
+): { readonly frame: IsolatedAgentFrame; readonly payload: IsolatedFramePayload } | undefined => {
+  const payload = parsePayload(result, framePayloadSchema);
+
+  if (payload === undefined) {
+    return undefined;
+  }
+
+  const opaque = payload.origin === '' || payload.origin === 'null';
+  const fromUrl = toBrowserOrigin(payload.url);
+
+  return {
+    frame: {
+      id: String(frameId),
+      // A sandboxed child frame has an opaque origin whatever its url says; the tab's own document is granted by url.
+      origin:
+        opaque && (fromUrl === undefined || frameId !== MAIN_FRAME_ID)
+          ? 'opaque:null'
+          : (fromUrl ?? payload.origin),
+      url: payload.url,
+    },
+    payload,
+  };
+};
+
+/**
+ * The normalized origin of one frame's document, read from an isolated probe
+ * scoped to that frame, or `undefined` when the probe answers nothing,
+ * answers for another frame, or its payload is malformed or errored.
+ */
+export const readIsolatedFrameOrigin = async (
+  probe: IsolatedAgentProbe,
+  frameId: number = MAIN_FRAME_ID
+): Promise<string | undefined> => {
+  const results = await runProbe(probe, { kind: 'frame' }, [frameId]);
+  const answer = results.find(result => result.frameId === frameId);
+
+  if (answer === undefined) {
+    return undefined;
+  }
+
+  return parseIsolatedFrame(frameId, answer.result)?.frame.origin;
+};
+
 /**
  * The tab's frames, main frame first, from one injection per frame. A frame
  * the extension cannot inject into is missing from the list, so every decision
@@ -156,20 +204,10 @@ export const readIsolatedFrames = async (probe: IsolatedAgentProbe): Promise<Iso
   const owners = new Map<string, readonly (string | undefined)[]>();
 
   for (const { frameId, result } of await runProbe(probe, { kind: 'frame' })) {
-    const payload = parsePayload(result, framePayloadSchema);
+    const parsed = parseIsolatedFrame(frameId, result);
 
-    if (payload !== undefined) {
-      const opaque = payload.origin === '' || payload.origin === 'null';
-      const fromUrl = toBrowserOrigin(payload.url);
-      const frame = {
-        id: String(frameId),
-        // A sandboxed child frame has an opaque origin whatever its url says; the tab's own document is granted by url.
-        origin:
-          opaque && (fromUrl === undefined || frameId !== MAIN_FRAME_ID)
-            ? 'opaque:null'
-            : (fromUrl ?? payload.origin),
-        url: payload.url,
-      };
+    if (parsed !== undefined) {
+      const { frame, payload } = parsed;
 
       owners.set(
         frame.id,

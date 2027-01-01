@@ -557,6 +557,11 @@ const createFramedScriptingSession = (payUrl = `${PAY_ORIGIN}/`, shopUrl = `${SH
     { frameId: 4, origin: PAY_ORIGIN, owners: [], parentFrameId: 0 },
   ];
   const isolatedKinds: string[] = [];
+  const isolatedTargets: {
+    readonly allFrames: boolean;
+    readonly frameIds: readonly number[] | undefined;
+    readonly kind: string;
+  }[] = [];
   const mainWorldFrames: (number | undefined)[] = [];
   const pressedIn = new Set<string>();
 
@@ -572,13 +577,25 @@ const createFramedScriptingSession = (payUrl = `${PAY_ORIGIN}/`, shopUrl = `${SH
   const scriptingApi: BrowserScriptingApi = {
     executeScript: async details => {
       if (details.func.name === 'runIsolatedAgentProbe') {
-        isolatedKinds.push(details.args[0] ?? '');
+        const kind = details.args[0] ?? '';
+        const requestedFrames = details.target.frameIds;
 
-        return details.args[0] === 'frame'
-          ? frameAnswers.map(({ frameId, ...answer }) => ({
-              frameId,
-              result: JSON.stringify({ ...answer, url: `${answer.origin}/` }),
-            }))
+        isolatedKinds.push(kind);
+        isolatedTargets.push({
+          allFrames: details.target.allFrames === true,
+          frameIds: requestedFrames === undefined ? undefined : [...requestedFrames],
+          kind,
+        });
+
+        return kind === 'frame'
+          ? frameAnswers
+              .filter(
+                ({ frameId }) => requestedFrames === undefined || requestedFrames.includes(frameId)
+              )
+              .map(({ frameId, ...answer }) => ({
+                frameId,
+                result: JSON.stringify({ ...answer, url: `${answer.origin}/` }),
+              }))
           : [];
       }
 
@@ -645,6 +662,7 @@ const createFramedScriptingSession = (payUrl = `${PAY_ORIGIN}/`, shopUrl = `${SH
       }
     },
     isolatedKinds,
+    isolatedTargets,
     mainWorldFrames,
     pay,
     // Where a dispatched key landed, by document name: the tab's own document versus the frame's.
@@ -2826,6 +2844,56 @@ describe('page scripts of an agent on the scripting backend', () => {
     expect(framed.mainWorldFrames).toStrictEqual([]);
 
     await expect(clickTop(framed, SHOP_ORIGIN)).resolves.toMatchObject({ ok: true });
+  });
+
+  it('probes only the target frame once before running a granted script', async () => {
+    const framed = createFramedScriptingSession();
+
+    await expect(clickTop(framed, SHOP_ORIGIN)).resolves.toMatchObject({ ok: true });
+
+    expect(framed.isolatedTargets).toStrictEqual([
+      { allFrames: false, frameIds: [0], kind: 'frame' },
+    ]);
+    expect(framed.mainWorldFrames).toStrictEqual([undefined]);
+  });
+
+  it('probes only a granted child frame, and refuses it under the top document’s grant', async () => {
+    const framed = createFramedScriptingSession();
+
+    await framed.session.callTool(
+      'browser_snapshot',
+      {},
+      { readableOrigins: [SHOP_ORIGIN, PAY_ORIGIN] }
+    );
+    framed.isolatedTargets.length = 0;
+    framed.mainWorldFrames.length = 0;
+
+    await expect(
+      framed.session.callTool(
+        'browser_click',
+        { target: 'e3' },
+        { readableOrigins: [SHOP_ORIGIN, PAY_ORIGIN], scriptOrigins: [PAY_ORIGIN] }
+      )
+    ).resolves.toMatchObject({ ok: true });
+    expect(framed.isolatedTargets).toStrictEqual([
+      { allFrames: false, frameIds: [4], kind: 'frame' },
+    ]);
+    expect(framed.mainWorldFrames).toStrictEqual([4]);
+
+    framed.isolatedTargets.length = 0;
+    framed.mainWorldFrames.length = 0;
+
+    await expect(
+      framed.session.callTool(
+        'browser_click',
+        { target: 'e3' },
+        { readableOrigins: [SHOP_ORIGIN, PAY_ORIGIN], scriptOrigins: [SHOP_ORIGIN] }
+      )
+    ).resolves.toMatchObject({ ok: false });
+    expect(framed.isolatedTargets).toStrictEqual([
+      { allFrames: false, frameIds: [4], kind: 'frame' },
+    ]);
+    expect(framed.mainWorldFrames).toStrictEqual([]);
   });
 
   it('runs nothing when the document navigated after its origin was read', async () => {

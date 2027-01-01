@@ -24,6 +24,7 @@ import { createIsolatedWorldCache } from './browser-agent-probes';
 import type { IsolatedWorldCache } from './browser-agent-probes';
 import {
   MAIN_FRAME_ID,
+  readIsolatedFrameOrigin,
   readIsolatedFrames,
   readIsolatedSnapshotProbes,
 } from './browser-agent-isolated-probe';
@@ -3976,8 +3977,7 @@ export const createBrowserToolSession = ({
     scriptOrigins: readonly string[],
     frameId: number | undefined
   ): Promise<string | undefined> => {
-    const { frames } = await readIsolatedFrames(probe);
-    const origin = frames.find(frame => frame.id === String(frameId ?? MAIN_FRAME_ID))?.origin;
+    const origin = await readIsolatedFrameOrigin(probe, frameId ?? MAIN_FRAME_ID);
 
     return origin !== undefined &&
       toBrowserOrigin(origin) !== undefined &&

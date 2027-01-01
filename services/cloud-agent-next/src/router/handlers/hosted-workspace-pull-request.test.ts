@@ -1450,6 +1450,96 @@ describe('pull request file pagination and scan coordination', () => {
     }
   });
 
+  it('does not let an expired owner overwrite the replacement file index cache', async () => {
+    let now = 1_000_000;
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      const ownerResponses: Deferred<Response>[] = [];
+      const ownerFetch = vi.fn(() => {
+        const response = deferred<Response>();
+        ownerResponses.push(response);
+        return response.promise;
+      });
+      const owner = listPullRequestFiles(scanTarget(ownerFetch), headSha);
+      expect(ownerResponses).toHaveLength(1);
+      now += 16_000;
+
+      const replacementFetch = vi.fn(async () => pageResponse([pageFile('replacement.ts')]));
+      await expect(
+        listPullRequestFiles(scanTarget(replacementFetch), headSha)
+      ).resolves.toMatchObject({ files: [{ filename: 'replacement.ts' }] });
+
+      ownerResponses[0]?.resolve(pageResponse([pageFile('stale.ts')]));
+      await expect(owner).resolves.toMatchObject({ files: [{ filename: 'stale.ts' }] });
+
+      const cachedFetch = vi.fn(async () => {
+        throw new Error('cache should serve the replacement index');
+      });
+      await expect(listPullRequestFiles(scanTarget(cachedFetch), headSha)).resolves.toMatchObject({
+        files: [{ filename: 'replacement.ts' }],
+      });
+      expect(cachedFetch).not.toHaveBeenCalled();
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('fetches the owning page on demand when coordinated patches exceed the retention bound', async () => {
+    const hugePatch = `@@ ${'x'.repeat(256 * 1024)}`;
+    const page2 = deferred<Response>();
+    let page1Requests = 0;
+    const fetch = vi.fn((input: unknown) => {
+      const page = requestPage(input);
+      if (page === 1) {
+        page1Requests += 1;
+        return Promise.resolve(pageResponse([pageFile('big.ts', hugePatch)], { next: 2, last: 2 }));
+      }
+      return page2.promise;
+    });
+    const target = scanTarget(fetch);
+    const listPromise = listPullRequestFiles(target, headSha);
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+
+    const filePromise = findPullRequestFile(target, headSha, 'big.ts');
+    await expect(filePromise).resolves.toMatchObject({ filename: 'big.ts', patch: hugePatch });
+    expect(page1Requests).toBe(2);
+
+    page2.resolve(pageResponse([pageFile('other.ts')]));
+    await expect(listPromise).resolves.toMatchObject({
+      files: [{ filename: 'big.ts' }, { filename: 'other.ts' }],
+    });
+  });
+
+  it('aborts speculative prefetches when a single-file match returns early', async () => {
+    const signals = new Map<number, AbortSignal | undefined>();
+    const page1 = deferred<Response>();
+    const page2 = deferred<Response>();
+    const fetch = vi.fn((input: unknown, init?: RequestInit) => {
+      const page = requestPage(input);
+      const signal = init?.signal ?? undefined;
+      signals.set(page, signal);
+      if (page === 1) return page1.promise;
+      if (page === 2) return page2.promise;
+      return new Promise<Response>((_, reject) => {
+        const abort = (): void => reject(new DOMException('Aborted', 'AbortError'));
+        if (signal?.aborted) {
+          abort();
+          return;
+        }
+        signal?.addEventListener('abort', abort, { once: true });
+      });
+    });
+    const filePromise = findPullRequestFile(scanTarget(fetch), headSha, 'src/target.ts');
+    await vi.waitFor(() => expect(signals.has(1)).toBe(true));
+    page1.resolve(pageResponse([pageFile('src/one.ts')], { next: 2, last: 4 }));
+    await vi.waitFor(() => expect([...signals.keys()]).toEqual([1, 2, 3, 4]));
+    page2.resolve(pageResponse([pageFile('src/target.ts')], { next: 3, last: 4 }));
+
+    await expect(filePromise).resolves.toMatchObject({ filename: 'src/target.ts' });
+    expect(signals.get(3)?.aborted).toBe(true);
+    expect(signals.get(4)?.aborted).toBe(true);
+  });
+
   it('caps pagination at the page limit and reports truncation', async () => {
     const requested: number[] = [];
     const fetch = vi.fn(async (input: unknown) => {

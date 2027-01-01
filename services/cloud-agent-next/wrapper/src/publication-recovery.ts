@@ -1,6 +1,8 @@
 import {
   assistantErrorDetail,
   assistantReportsNoActionableOutput,
+  assistantTextReportsNoActionableOutput,
+  assistantTextReportsOutputLimit,
 } from '../../src/shared/assistant-failure.js';
 import { isBitbucketCodeReviewSummaryBody } from '../../src/shared/bitbucket-review-summary.js';
 import {
@@ -589,7 +591,11 @@ function matchesBitbucketSummaryCommand(
   return null;
 }
 
-export { assistantReportsNoActionableOutput };
+export {
+  assistantReportsNoActionableOutput,
+  assistantTextReportsNoActionableOutput,
+  assistantTextReportsOutputLimit,
+};
 
 /**
  * True when a root assistant message carries any error. The session settles

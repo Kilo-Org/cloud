@@ -26,8 +26,10 @@ const INVALID_CREATE_SESSION_COMMAND = 'invalid create_session command';
 
 /**
  * True when `create_session` failed because an old CLI's strict parser rejected
- * the extended wire shape. Extended-field creates degrade with one bare
- * `{ protocolVersion: 1 }` retry on exactly this error.
+ * the extended wire shape. Non-clone extended-field creates degrade with one
+ * bare `{ protocolVersion: 1 }` retry on exactly this error; supplying
+ * `cloneFromKiloSessionId` suppresses that retry, because a bare retry would
+ * create a fresh session instead of cloning.
  */
 export function isInvalidCreateSessionCommand(error: unknown): boolean {
   return error instanceof CommandDeliveredError && error.message === INVALID_CREATE_SESSION_COMMAND;
@@ -165,7 +167,10 @@ export type CreateRemoteSessionRawResult = unknown;
  * Shared `create_session` command runner for both session-scoped and
  * connection-scoped creates: builds the wire data and durable mutation IDs,
  * sends the extended attempt, and bare-retries old CLIs exactly once when
- * non-clone extended fields are present.
+ * non-clone extended fields are present and no `cloneFromKiloSessionId` is
+ * supplied. Supplying `cloneFromKiloSessionId` suppresses the bare retry even
+ * alongside non-clone extended fields such as `agent`, because a bare retry
+ * would create a fresh session instead of cloning.
  */
 export async function executeCreateSessionCommand(
   send: (data: CreateSessionWireData, mutationId: string | undefined) => Promise<unknown>,
@@ -203,9 +208,11 @@ export async function executeCreateSessionCommand(
  * dedupe identity: the extended attempt uses `${key}:ext` and the old-CLI bare
  * retry uses `${key}:bare`. The two MUST NOT share an identity, because the
  * relay dedupes by mutationId and would replay the extended attempt's stored
- * `invalid create_session command` error to the bare retry. When omitted, the
- * wire carries no mutationId and the relay falls back to a per-wire random
- * correlation id.
+ * `invalid create_session command` error to the bare retry. The bare retry is
+ * skipped for clone creates (when `cloneFromKiloSessionId` is supplied), even
+ * alongside non-clone extended fields, because it would create a fresh session
+ * instead of cloning. When omitted, the wire carries no mutationId and the
+ * relay falls back to a per-wire random correlation id.
  *
  * The returned promise resolves with the raw reply; the caller is responsible
  * for parsing the response shape. A delivered error response (string or

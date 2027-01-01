@@ -116,9 +116,6 @@ export function matchesExpectedWorktree(
   return metadata?.workspace?.worktreeId === expectedWorktreeId;
 }
 
-const UNCHANGED_BASE_CACHE_MAX_ENTRIES = 256;
-const UNCHANGED_BASE_CACHE_TTL_MS = 60_000;
-
 type UnchangedBaseCacheEntry = {
   baseBranch: string | undefined;
   baseSha: string | undefined;
@@ -132,10 +129,9 @@ type UnchangedBaseCacheEntry = {
   agent: SessionMetadata['agent'];
   appendSystemPrompt: string | undefined;
   sessionId: string;
-  expiresAt: number;
 };
 
-const unchangedBaseCache = new Map<SessionMetadata, UnchangedBaseCacheEntry>();
+const unchangedBaseCache = new WeakMap<SessionMetadata, UnchangedBaseCacheEntry>();
 
 function readUnchangedBaseCache(
   metadata: SessionMetadata,
@@ -146,7 +142,6 @@ function readUnchangedBaseCache(
   if (cached === undefined) return false;
   const repository = metadata.repository;
   if (
-    cached.expiresAt <= Date.now() ||
     cached.baseBranch !== base.baseBranch ||
     cached.baseSha !== base.baseSha ||
     cached.fallbackBranch !== fallbackBranch ||
@@ -160,7 +155,6 @@ function readUnchangedBaseCache(
     cached.appendSystemPrompt !== metadata.agent?.appendSystemPrompt ||
     cached.sessionId !== metadata.identity.sessionId
   ) {
-    unchangedBaseCache.delete(metadata);
     return false;
   }
   return true;
@@ -171,10 +165,6 @@ function rememberUnchangedBase(
   base: { baseBranch?: string; baseSha?: string },
   fallbackBranch: string | undefined
 ): void {
-  if (unchangedBaseCache.size >= UNCHANGED_BASE_CACHE_MAX_ENTRIES) {
-    const oldest = unchangedBaseCache.keys().next().value;
-    if (oldest !== undefined) unchangedBaseCache.delete(oldest);
-  }
   const repository = metadata.repository;
   unchangedBaseCache.set(metadata, {
     baseBranch: base.baseBranch,
@@ -189,7 +179,6 @@ function rememberUnchangedBase(
     agent: metadata.agent,
     appendSystemPrompt: metadata.agent?.appendSystemPrompt,
     sessionId: metadata.identity.sessionId,
-    expiresAt: Date.now() + UNCHANGED_BASE_CACHE_TTL_MS,
   });
 }
 

@@ -1778,17 +1778,17 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     nextBase: { baseBranch?: string; baseSha?: string },
     fallbackBranch?: string
   ): Promise<boolean> {
-    const metadata = this.metadata;
-    if (metadata?.repository === undefined) return false;
-    const next = withRepositoryBase(metadata, nextBase, fallbackBranch);
-    const validated = CurrentSessionMetadataSchema.safeParse(next);
-    if (!validated.success) {
-      logger
-        .withFields({ sessionId: this.sessionId })
-        .warn('Worktree base adoption produced invalid session metadata');
-      return false;
-    }
-    await this.enqueue('persistAdoptedBase', async () => {
+    return this.enqueue('persistAdoptedBase', async () => {
+      const metadata = this.metadata;
+      if (metadata?.repository === undefined) return false;
+      const next = withRepositoryBase(metadata, nextBase, fallbackBranch);
+      const validated = CurrentSessionMetadataSchema.safeParse(next);
+      if (!validated.success) {
+        logger
+          .withFields({ sessionId: this.sessionId })
+          .warn('Worktree base adoption produced invalid session metadata');
+        return false;
+      }
       const nextMetadata = validated.data;
       const metadataChanged = next !== metadata;
       let nextRegistration: ControlPlaneSessionRegistration | null = null;
@@ -1809,7 +1809,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
           nextRegistration = { ...this.registration, spec };
         }
       }
-      if (!metadataChanged && nextRegistration === null) return;
+      if (!metadataChanged && nextRegistration === null) return true;
       const writes: Record<string, unknown> = {};
       if (metadataChanged) {
         writes[SESSION_METADATA_KEY] = serializeSessionMetadata(nextMetadata);
@@ -1820,8 +1820,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       await this.ctx.storage.put(writes);
       if (metadataChanged) this.metadata = nextMetadata;
       if (nextRegistration !== null) this.registration = nextRegistration;
+      return true;
     });
-    return true;
   }
 
   /** Wakes an idle sandbox through the ordinary preparation path. */

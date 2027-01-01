@@ -2663,6 +2663,69 @@ describe('SandboxSessionV2 worker RPC surface', () => {
     });
   });
 
+  it('recomputes adopted base metadata and registration from the queued snapshot', async () => {
+    const sessionId = newSessionId();
+    const worktreeId = `worktree_${crypto.randomUUID()}`;
+    const sandboxId = await generateSandboxId(sessionId);
+    const stub = sessions.getByName(sessionId);
+    const initialBase = { baseBranch: 'main', baseSha: 'a'.repeat(40) };
+    const adoptedBase = { baseBranch: 'release', baseSha: 'b'.repeat(40) };
+    await expect(
+      stub.registerSessionFromMetadata({
+        metadata: metadata({
+          sessionId,
+          kiloSessionId: kiloSessionId(),
+          sandboxId,
+          worktreeId,
+          repository: { type: 'github', repo: 'acme/widgets', ...initialBase },
+        }),
+        sandboxSelection: { provider: 'cloudflare-containers' },
+      })
+    ).resolves.toEqual({ success: true });
+
+    await runInDurableObject(stub, async (instance, state) => {
+      // Normalize the stacked instruction for the initial base so re-adopting it
+      // is a no-op while a queued adoption is using a stale snapshot.
+      await expect(
+        instance.adoptWorktreeBase({ expectedWorktreeId: worktreeId, ...initialBase })
+      ).resolves.toEqual({ ok: true });
+      let releaseBlocker!: () => void;
+      const blocker = new Promise<void>(resolve => {
+        releaseBlocker = resolve;
+      });
+      const enqueue = (
+        instance as unknown as {
+          enqueue<T>(operation: string, task: () => Promise<T>): Promise<T>;
+        }
+      ).enqueue.bind(instance);
+      const ahead = enqueue('testBlocker', async () => {
+        await blocker;
+      });
+      // Both calls queue while the metadata still holds the initial base. The first
+      // adopts `release`; the second must recompute against `release` rather than the
+      // pre-queue initial snapshot so metadata and registration end on the same base.
+      const adoptRelease = instance.adoptWorktreeBase({
+        expectedWorktreeId: worktreeId,
+        ...adoptedBase,
+      });
+      const adoptInitial = instance.adoptWorktreeBase({
+        expectedWorktreeId: worktreeId,
+        ...initialBase,
+      });
+      await new Promise(resolve => setTimeout(resolve, 0));
+      releaseBlocker();
+      await ahead;
+      await expect(adoptRelease).resolves.toEqual({ ok: true });
+      await expect(adoptInitial).resolves.toEqual({ ok: true });
+
+      const finalMetadata = await instance.getMetadata();
+      const finalRegistration =
+        await state.storage.get<ControlPlaneSessionRegistration>('control_plane_session');
+      expect(finalMetadata?.repository).toMatchObject(initialBase);
+      expect(finalRegistration?.spec).toMatchObject(initialBase);
+    });
+  });
+
   it('replays a repeated sibling register and rejects a changed intent (N3)', async () => {
     const sessionId = newSessionId();
     const sandboxId = await generateSandboxId(sessionId);

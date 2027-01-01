@@ -7,9 +7,13 @@ import { act, TestRenderer } from '@/test/renderer';
 import { EmailOtpForm } from '../email-otp-form';
 
 const i18nManager = vi.hoisted(() => ({ isRTL: false }));
+const platform = vi.hoisted(() => ({ OS: 'ios' as 'ios' | 'android' }));
+const announceForAccessibility = vi.hoisted(() => vi.fn());
 
 vi.mock('react-native', () => ({
+  AccessibilityInfo: { announceForAccessibility },
   I18nManager: i18nManager,
+  Platform: platform,
   TextInput: 'TextInput',
   View: 'View',
 }));
@@ -84,6 +88,8 @@ afterEach(async () => {
   act(() => renderer?.unmount());
   renderer = undefined;
   i18nManager.isRTL = false;
+  platform.OS = 'ios';
+  announceForAccessibility.mockClear();
   await i18n.changeLanguage('en');
 });
 
@@ -355,5 +361,69 @@ describe('EmailOtpForm alternative sign-in', () => {
       mounted.root.findByProps({ accessibilityLabel: i18n.t('login.moreSignInOptions') }).props
         .loading
     ).toBe(true);
+  });
+});
+
+describe('EmailOtpForm error announcements', () => {
+  function errorText(root: TestRenderer.ReactTestInstance, message: string) {
+    return root
+      .findAll(
+        node =>
+          typeof node.type === 'string' &&
+          (node.type as string) === 'Text' &&
+          node.props.children === message
+      )
+      .at(0);
+  }
+
+  it('announces each distinct error once on iOS without a live region', () => {
+    platform.OS = 'ios';
+    const { mounted, props } = mount();
+    const message = 'That code is not valid.';
+
+    act(() => {
+      mounted.update(createElement(EmailOtpForm, { ...props, error: message }));
+    });
+    const node = errorText(mounted.root, message);
+    expect(node).toBeDefined();
+    expect(node?.props.accessibilityLiveRegion).toBeUndefined();
+    expect(announceForAccessibility).toHaveBeenCalledTimes(1);
+    expect(announceForAccessibility).toHaveBeenLastCalledWith(message);
+
+    // Re-rendering the same error does not repeat the announcement.
+    act(() => {
+      mounted.update(createElement(EmailOtpForm, { ...props, error: message }));
+    });
+    expect(announceForAccessibility).toHaveBeenCalledTimes(1);
+
+    // Clearing the error removes the node and resets tracking, so the same
+    // error is announced again when it recurs.
+    act(() => {
+      mounted.update(createElement(EmailOtpForm, props));
+    });
+    expect(errorText(mounted.root, message)).toBeUndefined();
+    act(() => {
+      mounted.update(createElement(EmailOtpForm, { ...props, error: message }));
+    });
+    expect(announceForAccessibility).toHaveBeenCalledTimes(2);
+  });
+
+  it('uses a polite live region without imperative announcement on Android', () => {
+    platform.OS = 'android';
+    const { mounted, props } = mount();
+    const message = 'That code is not valid.';
+
+    act(() => {
+      mounted.update(createElement(EmailOtpForm, { ...props, error: message }));
+    });
+
+    const node = errorText(mounted.root, message);
+    expect(node?.props.accessibilityLiveRegion).toBe('polite');
+    expect(announceForAccessibility).not.toHaveBeenCalled();
+
+    act(() => {
+      mounted.update(createElement(EmailOtpForm, props));
+    });
+    expect(errorText(mounted.root, message)).toBeUndefined();
   });
 });

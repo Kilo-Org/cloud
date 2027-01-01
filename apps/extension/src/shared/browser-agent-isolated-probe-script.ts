@@ -924,7 +924,7 @@ export const runIsolatedAgentProbe = (
         visible.add(text);
       }
     };
-    const visitTextNode = (raw: string, parent: Element | null): boolean => {
+    const visitTextNode = (raw: string, node: Node): boolean => {
       if (raw.length < minCandidateLength || !NO_WHITESPACE.test(raw)) {
         return false;
       }
@@ -942,7 +942,7 @@ export const runIsolatedAgentProbe = (
           : boundedCollapse(raw, maxCandidateLength);
 
       if (text !== null && text.length >= minCandidateLength && candidateSet.has(text)) {
-        recordCandidate(text, parent);
+        recordCandidate(text, renderedParentOf(node));
       }
 
       return seen.size >= candidateCount;
@@ -960,7 +960,7 @@ export const runIsolatedAgentProbe = (
       while (node !== null && !done) {
         const raw: string | null = node.nodeType === 3 ? (node.textContent ?? '') : null;
 
-        done = raw !== null && visitTextNode(raw, renderedParentOf(node));
+        done = raw !== null && visitTextNode(raw, node);
         node = done ? null : walker.nextNode();
       }
     }

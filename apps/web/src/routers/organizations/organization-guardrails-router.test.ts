@@ -134,6 +134,7 @@ describe('organization guardrails router', () => {
       group_id: null,
       detectors: createDefaultEnkryptInputDetectors(),
       groups: [],
+      version: expect.stringMatching(/^[a-f0-9]{64}$/),
       invalid_saved_detectors: false,
       ...releasedMobileFields,
     });
@@ -155,6 +156,7 @@ describe('organization guardrails router', () => {
         policy_violation: { ...config.detectors.policy_violation, enabled: false },
       },
       groups: [],
+      version: expect.stringMatching(/^[a-f0-9]{64}$/),
       invalid_saved_detectors: false,
       ...releasedMobileFields,
     });
@@ -177,6 +179,75 @@ describe('organization guardrails router', () => {
     const storedDetectors = updated?.settings.enkrypt?.input_guardrail?.detectors;
     expect(storedDetectors).toMatchObject({ injection_attack: { enabled: true } });
     expect(storedDetectors).not.toHaveProperty('injection_attack.action');
+  });
+
+  it('rejects an update whose expected version is stale without changing settings or auditing', async () => {
+    const scoped = await createGuardrailsOrganization('Version Conflict Guardrails Org');
+    const caller = await createCallerForRouter(testRouter, owner.id);
+    const initial = await caller.organizations.guardrails.get({ organizationId: scoped.id });
+    const saved = await caller.organizations.guardrails.update({
+      organizationId: scoped.id,
+      ...savedConfig(),
+      expected_version: initial.version,
+    });
+    expect(saved.version).not.toBe(initial.version);
+    const previousSettings = (await getOrganizationById(scoped.id))?.settings;
+    const previousAudit = await latestAuditMessage(scoped.id);
+
+    await expect(
+      caller.organizations.guardrails.update({
+        organizationId: scoped.id,
+        ...savedConfig(),
+        enabled: false,
+        expected_version: initial.version,
+      })
+    ).rejects.toMatchObject({
+      code: 'CONFLICT',
+      message:
+        'AI Guardrails changed since you loaded them. Reload the latest settings and try again.',
+    });
+
+    expect((await getOrganizationById(scoped.id))?.settings).toEqual(previousSettings);
+    expect(await latestAuditMessage(scoped.id)).toBe(previousAudit);
+  });
+
+  it('keeps the version stable across unrelated settings edits and advances it on guardrail changes', async () => {
+    const scoped = await createGuardrailsOrganization('Version Stability Guardrails Org');
+    const caller = await createCallerForRouter(testRouter, owner.id);
+    const first = await caller.organizations.guardrails.update({
+      organizationId: scoped.id,
+      ...savedConfig(),
+    });
+
+    await mutateOrganizationSettings(scoped.id, current => ({
+      ...current.settings,
+      data_collection: 'allow',
+    }));
+    await expect(
+      caller.organizations.guardrails.get({ organizationId: scoped.id })
+    ).resolves.toMatchObject({ version: first.version });
+
+    await mutateOrganizationSettings(scoped.id, current => ({
+      ...current.settings,
+      enkrypt: {
+        ...current.settings.enkrypt,
+        input_guardrail: {
+          ...current.settings.enkrypt?.input_guardrail,
+          enabled: false,
+        },
+      },
+    }));
+    const externallyChanged = await caller.organizations.guardrails.get({
+      organizationId: scoped.id,
+    });
+    expect(externallyChanged.version).not.toBe(first.version);
+
+    const legacyUpdate = await caller.organizations.guardrails.update({
+      organizationId: scoped.id,
+      ...savedConfig(),
+      enabled: true,
+    });
+    expect(legacyUpdate.version).not.toBe(externallyChanged.version);
   });
 
   it('saves and reads log only input detectors and counts them as turned on', async () => {
@@ -693,6 +764,7 @@ describe('organization guardrails router', () => {
       group_id: null,
       detectors: createDefaultEnkryptInputDetectors(),
       groups: [],
+      version: expect.stringMatching(/^[a-f0-9]{64}$/),
       ...releasedMobileFields,
       invalid_saved_detectors: true,
     });

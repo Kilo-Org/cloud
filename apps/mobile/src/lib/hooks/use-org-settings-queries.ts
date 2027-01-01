@@ -7,6 +7,7 @@ import { reconcileFirstPage } from '@/lib/query/infinite-retention';
 import { SETTLE_WHILE_OFFLINE } from '@/lib/query/settle-while-offline';
 import { organizationErrorMessage } from '@/lib/server-error-copy';
 import { useTRPC } from '@/lib/trpc';
+import { readTrpcErrorField } from '@/lib/trpc-error';
 
 type RouterOutputs = inferRouterOutputs<MobileRouter>;
 
@@ -50,6 +51,11 @@ export function useSaveOrgGuardrails(organizationId: string | null, canManageBil
         }
       },
       onError: error => {
+        if (organizationId != null && readTrpcErrorField(error, 'code') === 'CONFLICT') {
+          void queryClient.invalidateQueries({
+            queryKey: trpc.organizations.guardrails.get.queryKey({ organizationId }),
+          });
+        }
         toast.error(organizationErrorMessage(error, canManageBilling, 'absent'));
       },
     })

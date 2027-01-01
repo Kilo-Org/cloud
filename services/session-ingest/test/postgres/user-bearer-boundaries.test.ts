@@ -21,6 +21,7 @@ import {
 import { INTERNAL_SERVICE_AUTHORIZATION_HEADER } from '@kilocode/worker-utils/internal-auth-observation';
 import { SESSION_INGEST_USER_DELETION_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { STS_ISSUERS } from '@kilocode/sts-contracts';
+import { MAX_AUTHORIZATION_LENGTH } from '@kilocode/verify/limits';
 import { base64url, decodeJwt } from 'jose';
 
 import {
@@ -2594,6 +2595,17 @@ describe('Session Ingest user bearer boundaries', () => {
       [items, userId, id, 0, expect.any(Number)],
       [items, userId, id, 0, expect.any(Number)],
     ]);
+  });
+
+  it('keeps the legacy oversized bearer refusal when scoped uploads are enabled', async () => {
+    const id = await seedSession();
+    const oversizedLegacyBearer = `not-a-jwt.${'a'.repeat(MAX_AUTHORIZATION_LENGTH)}.invalid`;
+    const response = await upload(id, oversizedLegacyBearer);
+
+    expect(response.status).toBe(401);
+    expect(await response.json()).toEqual({ success: false, error: 'Invalid or expired token' });
+    expect(ingest).not.toHaveBeenCalled();
+    expect(ingestScoped).not.toHaveBeenCalled();
   });
 
   it('does not project delayed personal metadata into an organization session', async () => {

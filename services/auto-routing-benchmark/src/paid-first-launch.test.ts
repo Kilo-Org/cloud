@@ -1,5 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { applyBenchmarkMigrations, sqliteD1 } from '../test/sqlite-d1';
 import { ACTIVE_MEASUREMENT_REVISION, deciderCasesForRouter } from './measurement-revision';
 import {
@@ -64,6 +64,10 @@ describe('first paid request for an unmeasured pair (production migrations)', ()
       .run();
     sent = [];
     providerCalls = 0;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
+      providerCalls += 1;
+      throw new Error('paid launch must not reach the provider');
+    });
     env = {
       BENCH_DB: sqliteD1(sqlite),
       BENCH_QUEUE: {
@@ -83,6 +87,7 @@ describe('first paid request for an unmeasured pair (production migrations)', ()
 
   afterEach(() => {
     sqlite.close();
+    vi.restoreAllMocks();
   });
 
   /** Register an active request whose plan has `pairs` fully staged as queued slots. */

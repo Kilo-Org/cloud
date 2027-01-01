@@ -21,6 +21,7 @@ import {
   type InternalReadProxyR2Grant,
   type InternalReadProxyTtlDays,
 } from '@kilocode/sts-contracts';
+import { sha256Hex } from '@kilocode/worker-utils/sha256';
 import { DurableObject } from 'cloudflare:workers';
 import { z } from 'zod';
 import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lte, or, sql } from 'drizzle-orm';
@@ -38,6 +39,8 @@ import { readConfig, type Env, type ProxyConfig } from './env';
 import { DB_MAX_HARD_BUDGET_MS } from './db/query';
 import type { WorkloadDataService } from './routes';
 import * as schema from './token-ledger/sqlite-schema';
+
+export { sha256Hex };
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const MINUTE_MS = 60 * 1000;
@@ -87,10 +90,6 @@ export const MAX_FEED_COVERAGE_GAP_MS = 60 * 60 * 1000;
 // and watermark cleanup keep their full coverage guarantee.
 const LAST_USED_AT_UPDATE_INTERVAL_MS = MINUTE_MS;
 const FEED_WATERMARK_WRITE_INTERVAL_MS = MINUTE_MS;
-const ENCODER = new TextEncoder();
-const HEX_TABLE: readonly string[] = Array.from({ length: 256 }, (_, i) =>
-  i.toString(16).padStart(2, '0')
-);
 function feedVerifiedKey(tokenId: string): string {
   return `feed_verified:${tokenId}`;
 }
@@ -231,16 +230,6 @@ function toBase64Url(bytes: Uint8Array): string {
   let binary = '';
   for (const b of bytes) binary += String.fromCharCode(b);
   return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-}
-
-export async function sha256Hex(value: string): Promise<string> {
-  const digest = await crypto.subtle.digest('SHA-256', ENCODER.encode(value));
-  const bytes = new Uint8Array(digest);
-  let out = '';
-  for (let i = 0; i < bytes.length; i += 1) {
-    out += HEX_TABLE[bytes[i]];
-  }
-  return out;
 }
 
 const R2AllowedGrantsEnvelopeSchema = z.strictObject({

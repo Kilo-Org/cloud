@@ -44,18 +44,41 @@ const thinkingBlock = (text: string, signature: string): Anthropic.ThinkingBlock
   signature,
 });
 
+class JsonParseError extends Error {
+  constructor(cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause));
+    this.name = 'JsonParseError';
+  }
+}
+
 /**
  * The arguments as this shape wants them: an object, not the text the model
- * wrote. Text this cannot parse produced a call nothing could run, and its
- * result already says so; an empty object keeps that exchange replayable, where
- * throwing would make the session unusable forever over one bad call.
+ * wrote. Malformed JSON throws here so the cache does not retain a failed
+ * decode; `readArguments` turns only that failure into an empty object because
+ * the call's result already says it failed, where throwing would make the
+ * session unusable forever over one bad call. Unexpected errors still surface.
  */
-const argumentsIn = (text: string): Record<string, unknown> => {
+const parseJson = (text: string): unknown => {
   try {
-    const parsed: unknown = JSON.parse(text);
-    return isArguments(parsed) ? parsed : {};
-  } catch {
-    return {};
+    return JSON.parse(text);
+  } catch (error) {
+    throw error instanceof SyntaxError ? new JsonParseError(error) : error;
+  }
+};
+
+const argumentsIn = (text: string): Record<string, unknown> => {
+  const parsed = parseJson(text);
+  return isArguments(parsed) ? parsed : {};
+};
+
+const fallbackArguments = (text: string): Record<string, unknown> => {
+  try {
+    return argumentsIn(text);
+  } catch (error) {
+    if (error instanceof JsonParseError) {
+      return {};
+    }
+    throw error;
   }
 };
 
@@ -101,8 +124,21 @@ const cloneArguments = (stored: unknown): Record<string, unknown> => {
 
 const readArguments = (
   scope: DecodeScope | undefined
-): ((source: string) => Record<string, unknown>) =>
-  scope === undefined ? argumentsIn : source => scope.read(source, argumentsIn, cloneArguments);
+): ((source: string) => Record<string, unknown>) => {
+  if (scope === undefined) {
+    return fallbackArguments;
+  }
+  return source => {
+    try {
+      return scope.read(source, argumentsIn, cloneArguments);
+    } catch (error) {
+      if (error instanceof JsonParseError) {
+        return {};
+      }
+      throw error;
+    }
+  };
+};
 
 const renderPart = (
   part: PromptPart,

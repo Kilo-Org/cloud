@@ -272,7 +272,7 @@ it('isolates sessions, purges compacted entries, and copies cached arguments', (
   for (const source of ['not json', '[1]', 'null']) {
     expect([inputOf('ses_bad', source), inputOf('ses_bad', source)]).toEqual([{}, {}]);
   }
-  expect(parse).toHaveBeenCalledTimes(9);
+  expect(parse).toHaveBeenCalledTimes(10);
 });
 
 it('expires entries after the ttl', () => {

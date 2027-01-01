@@ -15,12 +15,33 @@ type DebouncedReaderOptions = {
   onStop?: () => void;
 };
 
+/**
+ * Creates a debounced poller used to reload incrementally updated board state.
+ *
+ * Scheduling and error-handling invariants:
+ * - At most one read runs at a time. Invalidations received while a read is in
+ *   flight or a timer is pending set `dirty` and coalesce into a single follow-up
+ *   read scheduled with `dirtyDelay` once the current read settles.
+ * - `invalidate()` resets the retry budget on every call. A successful
+ *   `handleValue` returning `true` also resets it; throwing takes the failure
+ *   path instead.
+ * - Failed reads retry with bounded exponential backoff (`500ms * 2^(retries - 1)`)
+ *   only while the retry count is below `maxRetries`. `onError` is invoked only
+ *   for non-dirty failures, so invalidations that arrive mid-failure are not
+ *   reported as errors.
+ * - Reads overtaken by `stop()` or by a newer read do not publish results or
+ *   schedule follow-up work. `stop()` aborts the in-flight signal, clears timer
+ *   and dirty state, and invokes `onStop()`.
+ * - While stopped, `invalidate()` is a no-op and `start()` schedules the initial
+ *   read after `START_DELAY`.
+ */
 export function createDebouncedReader(options: DebouncedReaderOptions) {
   let active = false;
   let dirty = false;
   let retries = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let pendingRead: AbortController | undefined;
+  // Coalesces scheduling: never queue a timer while one is pending or a read is active.
   function schedule(delay: number) {
     if (!active || pendingRead || timer) return;
     timer = setTimeout(() => {
@@ -29,6 +50,7 @@ export function createDebouncedReader(options: DebouncedReaderOptions) {
     }, delay);
   }
   async function refresh() {
+    // Guard against concurrent reads; an overtaken read is ignored below.
     if (!active || pendingRead) return;
     dirty = false;
     const request = new AbortController();
@@ -36,15 +58,19 @@ export function createDebouncedReader(options: DebouncedReaderOptions) {
     let failed = false;
     try {
       const value = await options.read(request.signal);
+      // Only publish/reset retries if this read was not overtaken by stop() or a newer read.
       if (pendingRead === request && options.handleValue(value)) retries = 0;
     } catch {
+      // Suppress onError for stale reads and for failures followed by an invalidation.
       if (pendingRead === request && !dirty) {
         failed = true;
         options.onError?.();
       }
     } finally {
+      // Clear or reschedule only if this read still owns the pending slot.
       if (pendingRead === request) {
         pendingRead = undefined;
+        // Back off only while retries remain; otherwise a dirty flag schedules a fresh read.
         if (failed && retries < options.maxRetries) {
           retries++;
           schedule(RETRY_BASE_DELAY * 2 ** (retries - 1));
@@ -54,6 +80,7 @@ export function createDebouncedReader(options: DebouncedReaderOptions) {
   }
   function invalidate(delay = options.dirtyDelay) {
     if (!active) return;
+    // Every invalidation grants a fresh retry budget.
     retries = 0;
     dirty = true;
     options.onInvalidate?.();
@@ -66,6 +93,7 @@ export function createDebouncedReader(options: DebouncedReaderOptions) {
     },
     invalidate,
     stop() {
+      // Abort the in-flight read and clear all pending/dirty state so late completion is ignored.
       pendingRead?.abort();
       pendingRead = undefined;
       active = false;

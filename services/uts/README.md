@@ -190,8 +190,9 @@ any unknown path. Placement does not apply to a named entrypoint, so the entrypo
 feed Worker runs and makes one call to its shard in the EU per read.
 `test/repo/worker-configs.test.ts` fails any Worker config outside the two UTS Workers that names a
 UTS Durable Object class or binds the mint Worker, any feed binding of the mint Worker at an
-entrypoint other than `SignerKeys` or `FeedReads` (each once per block) or whose caller is not the
-feed block's own name, any `FeedReader` binding whose caller is not its own block's deployed name,
+entrypoint other than `SignerKeys`, `FeedReads`, or `WidgetGrantReads` (each once per block) or
+whose caller is not the feed block's own name, any `FeedReader` binding whose caller is not its own
+block's deployed name,
 any config but `wrangler.dev.jsonc` that runs the development entry, and any drift in the UTS
 configs (names, `eu` jurisdiction, placement, traces, the development config's deploy guard).
 
@@ -381,10 +382,12 @@ production block. The same entry wires the development sign-in hand-off
 (`src/dev.ts`): it approves every authorization request for the synthetic account `dev:uts-local`.
 
 The local config binds the local identity store as `IDENTITY_STORE` (login `uts_app_a`),
-`IDENTITY_STORE_PAT` (login `uts_pat_a`) and `IDENTITY_STORE_REPLICA` (login `uts_reader_a`). The
-UTS logins have no password in the repository, and wrangler refuses a local connection string
-without one, so give the three logins one and pass the URLs to wrangler
-(`CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE_PAT` and
+`IDENTITY_STORE_IMPORT` (login `uts_import`), `IDENTITY_STORE_PAT` (login `uts_pat_a`) and
+`IDENTITY_STORE_REPLICA` (login `uts_reader_a`). The UTS logins have no password in the
+repository, and wrangler refuses a local connection string without one, so give the four logins
+one and pass the URLs to wrangler
+(`CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE_IMPORT`,
+`CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE_PAT` and
 `CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE_REPLICA` for the others):
 
 ```sh
@@ -1061,7 +1064,8 @@ mints one short-lived access token per destination scope from it (`src/sandbox/`
 ## Account API, PATs and org bot keys
 
 Every account route takes a UTS access token for the `uts` audience with the route's scope and a
-`sid` (`src/account/bearer.ts`): `EdDSA` under a `uts-token-` key that the isolate's key-set shard
+`sid` (`src/account/bearer.ts`): `ML-DSA-87` or `EdDSA` (matching the key's `alg`) under a
+`uts-token-` key that the isolate's key-set shard
 holds, read through an isolate copy of the key list (one Durable Object call per isolate per 10
 seconds, or per 5 seconds while tokens name a kid the copy lacks, so a flood of forged tokens costs
 no call each), `typ` `at+jwt`, the issuer, 60 seconds of skew and
@@ -2255,9 +2259,11 @@ test account, and this endpoint's production URL. The route needs no config of i
   fetches for 30 seconds, and a key that is not cached then answers `503`.
 - **Revocation**: each match passes the offline `parsePat` / `parseBotKey` check (prefix, length,
   alphabet, CRC-32) or answers `false_positive` with no database work. A valid value is hashed with
-  SHA-256 in memory and never logged or stored. Matches are revoked 50 per transaction, each in its
-  own savepoint that also runs the credential lifecycle check, so one refused match never undoes
-  the others. A revoked credential writes its `uts.revocations` feed entry and an
+  SHA-256 in memory and never logged or stored. Matches are revoked 20 per transaction as one batch
+  of bulk statements, with the credential lifecycle check deferred to commit. When a match is
+  permanently refused, that chunk falls back to revoking each match in its own savepoint that runs
+  the lifecycle check immediately, so one refused match never undoes the others. A revoked
+  credential writes its `uts.revocations` feed entry and an
   `ai.kilo.uts.{pat,bot_key}.revoked` audit event (`reason: github_secret_scanning`, the
   credential reference and GitHub's `source`), and the entries are published to the feed.
 - **Answer**: `200` with `[{ token_hash, token_type, label }]` in request order; `label` is
@@ -2349,16 +2355,21 @@ OpenAI, Anaconda, GitHub, GitLab, Discord and LinkedIn, `SIGNIN_APPLE_PRIVATE_KE
 `UTS_TURNSTILE_SECRET_KEY`, `UTS_RUNTIME_DELEGATION_PEPPER`, `CLIENT_GEO_HASH_KEY`,
 `UTS_DO_RPC_HMAC_KEY` and `UTS_DO_RPC_HMAC_KEY_PREVIOUS`) live in `/workloads/uts` of the
 environment and are read over the `STS` binding (`SecretsBroker`, caller `uts`, policy
-`services/sts/policy/uts.yaml`). The two DO RPC HMAC keys (`src/dos/rpc-auth.ts`) also read direct
-Worker secrets of the same names: a valid direct value wins over the bundle and needs no bundle
-read, a malformed direct value fails closed, and the bundle is read only when both direct values
-are absent. The feed entrypoints' `UTS_FEED_RPC_HMAC_KEY` and
-`UTS_FEED_RPC_HMAC_KEY_PREVIOUS` are separate direct Worker secrets, never in the STS bundle
-("The SignerKeys entrypoint and the key-set shards"). In production the five names that duplicate
-a Web credential — `SIGNIN_OPENAI_CLIENT_SECRET`, `SIGNIN_ANTHROPIC_ASSERTION_PRIVATE_KEY`,
-`UTS_MAILGUN_SENDING_KEY`, `SIGNIN_WORKOS_API_KEY` and `SIGNIN_LINKEDIN_CLIENT_SECRET` — are
-references to their canonical `/shared` rows, approved per name by the policy's `aliases`; every
-other name is a plain row of `/workloads/uts`.
+`services/sts/policy/uts.yaml`). The broker also requires this Worker's own
+`STS_BROKER_CALLER_HMAC_KEY` as a direct Worker secret (caller `uts`), never in the STS bundle:
+it authenticates every broker call, is provisioned from Infisical `/sts-broker-callers` paired
+with STS's `STS_BROKER_CALLER_HMAC_KEYS` (`services/sts/README.md`, "Broker caller proofs"), and
+holds synthetic values in `wrangler.dev.jsonc` and `wrangler.test.jsonc`. The two DO RPC HMAC keys
+(`src/dos/rpc-auth.ts`) also read direct Worker secrets of the same names: a valid direct value
+wins over the bundle and needs no bundle read, a malformed direct value fails closed, and the
+bundle is read only when both direct values are absent. The feed entrypoints'
+`UTS_FEED_RPC_HMAC_KEY` and `UTS_FEED_RPC_HMAC_KEY_PREVIOUS` are separate direct Worker secrets,
+never in the STS bundle ("The SignerKeys entrypoint and the key-set shards"). In production the
+six names that duplicate a Web credential — `SIGNIN_OPENAI_CLIENT_SECRET`,
+`SIGNIN_ANTHROPIC_ASSERTION_PRIVATE_KEY`, `UTS_MAILGUN_SENDING_KEY`, `SIGNIN_WORKOS_API_KEY`,
+`SIGNIN_LINKEDIN_CLIENT_SECRET` and `SIGNIN_DISCORD_CLIENT_SECRET`
+(`/shared/DISCORD_OAUTH_CLIENT_SECRET`) — are references to their canonical `/shared` rows,
+approved per name by the policy's `aliases`; every other name is a plain row of `/workloads/uts`.
 `@kilocode/secrets-client` keeps one bundle per isolate,
 revalidates it in the background after 4 minutes, waits for STS only on a cold isolate or past the
 5-minute cache life, and serves the held copy for up to 24 hours while STS fails.
@@ -2438,8 +2449,9 @@ secrets have no Worker secret (Production sign-in providers).
 | `SIGNIN_GITHUB_CLIENT_ID`, `SIGNIN_GOOGLE_CLIENT_ID`, `SIGNIN_GITLAB_CLIENT_ID`, `SIGNIN_DISCORD_CLIENT_ID`, `SIGNIN_LINKEDIN_CLIENT_ID` | var | The OAuth client ids of the GitHub, Google, GitLab, Discord and LinkedIn sign-in registrations of the environment. Production sets all five (Production sign-in providers) |
 | `SIGNIN_GOOGLE_NATIVE_CLIENT_IDS` | var | Optional comma-separated native mobile Google OAuth client ids accepted as ID-token audiences on `/signin/native/token` alongside `SIGNIN_GOOGLE_CLIENT_ID`. Rolling Google back to `off` requires removing both `SIGNIN_GOOGLE_CLIENT_ID` and `SIGNIN_GOOGLE_NATIVE_CLIENT_IDS` |
 | `SIGNIN_OPENAI_CLIENT_ID`, `SIGNIN_ANACONDA_CLIENT_ID`, `SIGNIN_ANTHROPIC_CLIENT_ID`, `SIGNIN_ANTHROPIC_ASSERTION_{AUDIENCE,ISSUER,SUBJECT,KEY_ID}` | var | Production only: the Web app's own OpenAI and Claude registrations and Claude federation identifiers, and UTS's own Anaconda client (Production sign-in providers) |
-| `SIGNIN_GITHUB_CLIENT_SECRET`, `SIGNIN_GOOGLE_CLIENT_SECRET`, `SIGNIN_GITLAB_CLIENT_SECRET`, `SIGNIN_DISCORD_CLIENT_SECRET`, `SIGNIN_LINKEDIN_CLIENT_SECRET`, `SIGNIN_OPENAI_CLIENT_SECRET`, `SIGNIN_ANACONDA_CLIENT_SECRET`, `SIGNIN_APPLE_PRIVATE_KEY`, `SIGNIN_ANTHROPIC_ASSERTION_PRIVATE_KEY` | runtime secret | The client secrets and keys of those registrations, set only where the matching client id is set: in the environment's `/workloads/uts` folder in the secrets manager, before the deploy that adds the client id. In production the five that duplicate a Web credential reference their canonical `/shared` rows (Runtime secrets) |
+| `SIGNIN_GITHUB_CLIENT_SECRET`, `SIGNIN_GOOGLE_CLIENT_SECRET`, `SIGNIN_GITLAB_CLIENT_SECRET`, `SIGNIN_DISCORD_CLIENT_SECRET`, `SIGNIN_LINKEDIN_CLIENT_SECRET`, `SIGNIN_OPENAI_CLIENT_SECRET`, `SIGNIN_ANACONDA_CLIENT_SECRET`, `SIGNIN_APPLE_PRIVATE_KEY`, `SIGNIN_ANTHROPIC_ASSERTION_PRIVATE_KEY` | runtime secret | The client secrets and keys of those registrations, set only where the matching client id is set: in the environment's `/workloads/uts` folder in the secrets manager, before the deploy that adds the client id. In production the six that duplicate a Web credential — including `SIGNIN_DISCORD_CLIENT_SECRET` (`/shared/DISCORD_OAUTH_CLIENT_SECRET`) — reference their canonical `/shared` rows (Runtime secrets) |
 | `STS` | service binding | `sts`, entrypoint `SecretsBroker`, props `{ "caller": "uts" }` |
+| `STS_BROKER_CALLER_HMAC_KEY` | direct Worker secret | Required caller `uts` proof key for the `STS` `SecretsBroker`, never in the STS bundle; provisioned from Infisical `/sts-broker-callers` paired with `STS_BROKER_CALLER_HMAC_KEYS` on STS (`services/sts/README.md`, "Broker caller proofs"), with synthetic values in `wrangler.dev.jsonc` and `wrangler.test.jsonc` |
 
 ### Production sign-in providers (runbook)
 
@@ -2447,13 +2459,14 @@ Production offers GitHub, Google, GitLab, Discord, LinkedIn, OpenAI, Anaconda, A
 sign-in through the client id vars in the top level of `wrangler.jsonc`. OpenAI, Apple, Claude
 and LinkedIn reuse the Web app's registrations, each with
 the UTS callback added beside Web's; Anaconda uses a separate UTS client. Their client secrets and
-keys live in production's `/workloads/uts` folder, never as Worker secrets; the five that duplicate
+keys live in production's `/workloads/uts` folder, never as Worker secrets; the six that duplicate
 a Web credential — `SIGNIN_OPENAI_CLIENT_SECRET` (`/shared/OPENAI_CLIENT_SECRET`),
 `SIGNIN_ANTHROPIC_ASSERTION_PRIVATE_KEY` (`/shared/CLAUDE_FEDERATION_PRIVATE_KEY`),
 `UTS_MAILGUN_SENDING_KEY` (`/shared/MAILGUN_API_KEY`), `SIGNIN_WORKOS_API_KEY`
-(`/shared/WORKOS_API_KEY`) and `SIGNIN_LINKEDIN_CLIENT_SECRET`
-(`/shared/LINKEDIN_CLIENT_SECRET`) — reference their canonical `/shared` rows through the approved
-aliases instead of holding a second copy. STS is the only source of runtime secrets (Runtime
+(`/shared/WORKOS_API_KEY`), `SIGNIN_LINKEDIN_CLIENT_SECRET`
+(`/shared/LINKEDIN_CLIENT_SECRET`) and `SIGNIN_DISCORD_CLIENT_SECRET`
+(`/shared/DISCORD_OAUTH_CLIENT_SECRET`) — reference their canonical `/shared` rows through the
+approved aliases instead of holding a second copy. STS is the only source of runtime secrets (Runtime
 secrets), so a client id needs no other switch.
 
 The changes land in this order, each only after the one before it passed:
@@ -2595,7 +2608,7 @@ its Hyperdrive configs, and those configs run with caching disabled.
 |---|---|---|---|
 | `uts_owner` | none | none | Owns the objects; the admin login acts as it during migrations. Holds the privileges of every UTS login (no SET), so `uts.end_long_transactions()` can end their sessions |
 | `uts_app` | `uts_app_a`, `uts_app_b` | Primary: mint, sign-in, refresh, revoke, account API, audit relay | The TypeScript account, grant, sign-in and notice stores run their transactions under this role. See the grants in the Drizzle journal and the checks in `test/db/privileges-*.test.ts` for table and column access. The relay advances its watermark via `advance` in `src/audit/outbox.ts`. The minute cron runs `src/audit/maintenance.ts` and `uts.end_long_transactions()`. |
-| `uts_pat` | `uts_pat_a`, `uts_pat_b` | PAT lookups | `uts.lookup_pat_v2(bytea)` and `uts.lookup_bot_key(bytea)` only |
+| `uts_pat` | `uts_pat_a`, `uts_pat_b` | PAT lookups | `uts.lookup_pat_v4(bytea)` and `uts.lookup_bot_key_v2(bytea)` for the active lookups called by `src/db/lookups.ts`; `uts.lookup_pat_v2(bytea)`, `uts.lookup_pat_v3(bytea)`, and `uts.lookup_bot_key(bytea)` remain granted for compatibility |
 | `uts_reader` | `uts_reader_a`, `uts_reader_b` | Replica: account views | SELECT on the `uts_read` views; read-only transactions by default |
 
 Each group has two logins. UTS rotates the password of the idle login and then switches each
@@ -3158,7 +3171,7 @@ primary-key probes for the rows that hang off it (`test/db/index-probes.test.ts`
 | Mint and first-party refresh (`readFirstPartyRefresh` in `src/grants/refresh-queries.ts`) | `refresh_grants_token_hash_key`, then `device_sessions_pkey`, `accounts_pkey` |
 | Third-party refresh (`readThirdPartyRefresh` in `src/grants/refresh-queries.ts`) | `third_party_refresh_tokens_token_hash_key`, then `third_party_grant_families_pkey`, `third_party_clients_pkey`, `third_party_consents_pkey`, `accounts_pkey` |
 | Replaced third-party token (the rotated-token read in `src/grants/refresh-queries.ts`), only when the hash is no current token | `third_party_rotated_tokens_pkey`, then `third_party_grant_families_pkey` |
-| PAT lookup (`uts.lookup_pat`) | `personal_access_tokens_token_hash_key`, then `accounts_pkey` |
+| PAT lookup (`uts.lookup_pat_v4`) | `personal_access_tokens_token_hash_key`, then `accounts_pkey` |
 | Org bot key lookup (`uts.lookup_bot_key_v2`) | `org_bot_keys_token_hash_key`, then `accounts_pkey` and `subject_tombstones_subject_idx` for a key a service account holds |
 | Web session check | `browser_sessions_token_hash_key` |
 

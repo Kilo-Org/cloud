@@ -174,6 +174,11 @@ function mountSheet(
     repositories?: readonly RepoOption[];
     selectedKey?: string | null;
     onSelect?: (repo: RepoOption) => void;
+    search?: string;
+    onSearchChange?: (search: string) => void;
+    hasMore?: boolean;
+    isFetchingMore?: boolean;
+    onLoadMore?: () => void;
   } = {}
 ) {
   const onClose = vi.fn<() => void>();
@@ -188,6 +193,11 @@ function mountSheet(
         onRetry: options.onRetry ?? vi.fn<() => void>(),
         selectedKey: options.selectedKey ?? null,
         onSelect: options.onSelect ?? vi.fn<(repo: RepoOption) => void>(),
+        ...(options.search === undefined ? {} : { search: options.search }),
+        ...(options.onSearchChange === undefined ? {} : { onSearchChange: options.onSearchChange }),
+        ...(options.hasMore === undefined ? {} : { hasMore: options.hasMore }),
+        ...(options.isFetchingMore === undefined ? {} : { isFetchingMore: options.isFetchingMore }),
+        ...(options.onLoadMore === undefined ? {} : { onLoadMore: options.onLoadMore }),
         onClose,
         connectedServicesHref: href,
       })
@@ -569,5 +579,62 @@ describe('RepoPickerSheet repository list', () => {
     // Memoized rows receive the same repo objects and selection state, so the
     // filtered array change does not re-render them.
     expect(themeColors.calls).toBe(rowRendersBeforeSearch);
+  });
+
+  it('renders server-filtered rows directly and loads more on end reached', () => {
+    const onSearchChange = vi.fn<(search: string) => void>();
+    const onLoadMore = vi.fn<() => void>();
+    mountSheet(connectedServicesHref(), {
+      repositories,
+      search: 'nomatch',
+      onSearchChange,
+      hasMore: true,
+      isFetchingMore: false,
+      onLoadMore,
+    });
+
+    const [list] = nodesOfType('FlashList');
+    if (!list) {
+      throw new Error('the repository list did not render a FlashList');
+    }
+    expect(list.props.data).toBe(repositories);
+    expect(nodesOfType('ChoiceRow')).toHaveLength(2);
+
+    (list.props.onEndReached as () => void)();
+    expect(onLoadMore).toHaveBeenCalledTimes(1);
+
+    const [field] = nodesOfType('SearchField');
+    if (!field) {
+      throw new Error('the search field did not render');
+    }
+    (field.props as SearchFieldProps).onChangeText?.('acme');
+    expect(onSearchChange).toHaveBeenCalledWith('acme');
+  });
+
+  it('does not load more while another page is in flight or none remains', () => {
+    const onLoadMore = vi.fn<() => void>();
+    mountSheet(connectedServicesHref(), {
+      repositories,
+      onSearchChange: vi.fn<(search: string) => void>(),
+      hasMore: true,
+      isFetchingMore: true,
+      onLoadMore,
+    });
+    const [fetchingList] = nodesOfType('FlashList');
+    (fetchingList?.props.onEndReached as (() => void) | undefined)?.();
+    expect(onLoadMore).not.toHaveBeenCalled();
+
+    act(() => renderer?.unmount());
+    renderer = undefined;
+    mountSheet(connectedServicesHref(), {
+      repositories,
+      onSearchChange: vi.fn<(search: string) => void>(),
+      hasMore: false,
+      isFetchingMore: false,
+      onLoadMore,
+    });
+    const [doneList] = nodesOfType('FlashList');
+    (doneList?.props.onEndReached as (() => void) | undefined)?.();
+    expect(onLoadMore).not.toHaveBeenCalled();
   });
 });

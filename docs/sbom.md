@@ -40,13 +40,37 @@ for each build. Treat them as measurements of one artifact, not as a guarantee a
 
 | Target | Tooling | When | Stored as |
 |---|---|---|---|
-| **Source dependency tree** (repo-wide pnpm graph) | `.github/workflows/sbom.yml` | push to `main` that changes `pnpm-lock.yaml` or the workflow, weekly cron, manual dispatch | Retained CI **workflow artifact** (`cloud-sbom-<sha>`) |
+| **Source dependency tree** (repo-wide pnpm graph) | `.github/workflows/sbom.yml` | push to `main` that changes `pnpm-lock.yaml` or the workflow, weekly cron, manual dispatch | Retained CI **workflow artifacts** (`cloud-sbom-<sha>`, plus the SHA-512 digest and ML-DSA-87 attestation sidecars below) |
 | **Kilo mobile app artifacts** (one SBOM per shipped IPA and AAB) | `scripts/mobile-sbom.mjs` in `.github/workflows/kilo-app-release.yml` job `build-and-submit` | on **every** production build (twice daily on a schedule when `apps/mobile/**` or a workspace input changed since the last release tag, or `workflow_dispatch`) | **GitHub Release** assets on the `kilo-app-release/<date>-<sha>` tag, plus the retained workflow artifact `mobile-sbom-<sha>` |
 | **Kilo MCP Worker bundle** (npm packages esbuild bundled into `services/kilo-mcp`) | `scripts/kilo-mcp-sbom.mjs` in `.github/workflows/kilo-mcp-release.yml`, called by `deploy-production.yml` | after each production deploy that **changed the bundle** (SHA-256 differs from the previous release) | **GitHub Release** asset on the `kilo-mcp-release/<date>-<sha>` tag, plus the retained workflow artifact `kilo-mcp-sbom-<sha>-<attempt>` |
 
 The repo-wide pnpm SBOM from `sbom.yml` stays a **separate family**: it describes the whole
 monorepo's dependency tree, not any app that ships. The mobile SBOMs are per-artifact and describe
 only the IPA or AAB they accompany.
+
+## Source SBOM digest and attestation
+
+Alongside the CycloneDX artifact, `.github/workflows/sbom.yml` produces two sidecar artifacts for
+the repo-wide source SBOM:
+
+- **SHA-512 digest** — `cloud-sbom.cyclonedx.json.sha512`, computed with `sha512sum`. The file
+  records the bare `cloud-sbom.cyclonedx.json` basename so it can be checked from the directory
+  holding both downloaded artifacts. It is uploaded as workflow artifact
+  `cloud-sbom-<sha>-sha512` with 90-day retention. Verify it with:
+
+  ```sh
+  sha512sum --check --strict cloud-sbom.cyclonedx.json.sha512
+  ```
+
+- **ML-DSA-87 attestation** — `cloud-sbom.cyclonedx.json.mldsa87.attestation.json`, a CNSA 2.0
+  attestation envelope signed with FIPS 204 ML-DSA-87 through GCP Cloud KMS using
+  `scripts/pqc-mldsa87-attest.mjs`. The workflow verifies the signature offline against the SBOM
+  before uploading. The envelope embeds the SBOM's SHA-512 digest, the subject commit SHA, the
+  artifact name (`cloud-sbom.cyclonedx.json`), and the KMS key version metadata. It is uploaded as
+  workflow artifact `cloud-sbom-<sha>-mldsa87-attestation` with 90-day retention.
+
+These sidecars belong only to the source SBOM family; the per-artifact mobile and Kilo MCP SBOMs
+do not receive them.
 
 ## Downloading a mobile app SBOM
 

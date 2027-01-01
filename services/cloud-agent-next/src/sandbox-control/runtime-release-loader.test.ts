@@ -311,12 +311,14 @@ describe('private descriptor references', () => {
     ).rejects.toMatchObject({ name: 'RuntimeReleaseStorageError', transient: false });
   });
 
-  it('reuses a cached descriptor across content-addressed launches', async () => {
+  it('reuses a cached descriptor across content-addressed launches without repeating HEAD checks', async () => {
     const f = await fixture();
     await expect(loadRuntimeRelease(f.hash, f.reader)).resolves.toEqual(f.packaged.descriptor);
     await expect(loadRuntimeRelease(f.hash, f.reader)).resolves.toEqual(f.packaged.descriptor);
     expect(f.reads).toEqual([runtimeArtifactReleaseKey(f.hash)]);
-    expect(f.heads).toHaveLength(f.packaged.descriptor.artifacts.length * 2);
+    expect(f.heads).toEqual(
+      f.packaged.descriptor.artifacts.map(item => runtimeArtifactObjectKey(item.sha256))
+    );
   });
 
   it('requires reader.get on a cache hit and does not cache inline descriptors', async () => {
@@ -342,9 +344,11 @@ describe('private descriptor references', () => {
       now.mockReturnValue(1_000 + RUNTIME_DESCRIPTOR_CACHE_TTL_MS - 1);
       await loadRuntimeRelease(f.hash, f.reader);
       expect(f.reads).toHaveLength(1);
+      expect(f.heads).toHaveLength(f.packaged.descriptor.artifacts.length);
       now.mockReturnValue(1_000 + RUNTIME_DESCRIPTOR_CACHE_TTL_MS);
       await loadRuntimeRelease(f.hash, f.reader);
       expect(f.reads).toHaveLength(2);
+      expect(f.heads).toHaveLength(f.packaged.descriptor.artifacts.length * 2);
     } finally {
       now.mockRestore();
     }
@@ -448,6 +452,204 @@ describe('private descriptor references', () => {
     );
     await expect(loadRuntimeRelease(f.hash, reader)).resolves.toEqual(f.packaged.descriptor);
     expect(gets).toBe(2);
+  });
+
+  it('coalesces concurrent cold loads for the same reader and release', async () => {
+    const f = await fixture();
+    let releaseRead!: () => void;
+    const gate = new Promise<void>(resolve => {
+      releaseRead = resolve;
+    });
+    let markStarted!: () => void;
+    const started = new Promise<void>(resolve => {
+      markStarted = resolve;
+    });
+    const reader: RuntimeArtifactReader = {
+      ...f.reader,
+      async get(key) {
+        markStarted();
+        await gate;
+        return f.reader.get!(key);
+      },
+    };
+    const loads = Array.from({ length: 5 }, () => loadRuntimeRelease(f.hash, reader));
+    await started;
+    releaseRead();
+    const results = await Promise.all(loads);
+    expect(results).toEqual(Array.from({ length: 5 }, () => f.packaged.descriptor));
+    expect(f.reads).toEqual([runtimeArtifactReleaseKey(f.hash)]);
+    expect(f.heads).toEqual(
+      f.packaged.descriptor.artifacts.map(item => runtimeArtifactObjectKey(item.sha256))
+    );
+  });
+
+  it('does not cache a release when artifact verification fails', async () => {
+    const f = await fixture();
+    let failHeads = true;
+    const reader: RuntimeArtifactReader = {
+      get: f.reader.get,
+      async head(key) {
+        if (failHeads) return null;
+        return f.reader.head(key);
+      },
+    };
+    await expect(loadRuntimeRelease(f.hash, reader)).rejects.toMatchObject({
+      permanentReason: 'invalid_configuration',
+    });
+    failHeads = false;
+    await expect(loadRuntimeRelease(f.hash, reader)).resolves.toEqual(f.packaged.descriptor);
+    expect(f.reads).toHaveLength(2);
+    expect(f.heads).toHaveLength(f.packaged.descriptor.artifacts.length);
+  });
+
+  it('scopes cached and in-flight loads to each storage reader', async () => {
+    const f = await fixture();
+    await loadRuntimeRelease(f.hash, f.reader);
+    const otherReads: string[] = [];
+    const otherHeads: string[] = [];
+    const other: RuntimeArtifactReader = {
+      async get(key) {
+        otherReads.push(key);
+        return f.reader.get!(key);
+      },
+      async head(key) {
+        otherHeads.push(key);
+        return f.reader.head(key);
+      },
+    };
+    await expect(loadRuntimeRelease(f.hash, other)).resolves.toEqual(f.packaged.descriptor);
+    expect(otherReads).toEqual([runtimeArtifactReleaseKey(f.hash)]);
+    expect(otherHeads).toEqual(
+      f.packaged.descriptor.artifacts.map(item => runtimeArtifactObjectKey(item.sha256))
+    );
+
+    invalidateRuntimeReleaseCache();
+    let releaseGate!: () => void;
+    const gate = new Promise<void>(resolve => {
+      releaseGate = resolve;
+    });
+    let readsA = 0;
+    let readsB = 0;
+    const slowReader = (count: () => void): RuntimeArtifactReader => ({
+      async get(key) {
+        count();
+        await gate;
+        return f.reader.get!(key);
+      },
+      head: key => f.reader.head(key),
+    });
+    const first = slowReader(() => {
+      readsA += 1;
+    });
+    const second = slowReader(() => {
+      readsB += 1;
+    });
+    const loads = [loadRuntimeRelease(f.hash, first), loadRuntimeRelease(f.hash, second)];
+    expect(readsA).toBe(1);
+    expect(readsB).toBe(1);
+    releaseGate();
+    await Promise.all(loads);
+  });
+
+  it('bounds in-flight loads and runs excess loads independently', async () => {
+    const f = await fixture();
+    const entries = Array.from({ length: RUNTIME_DESCRIPTOR_CACHE_MAX_ENTRIES + 1 }, (_, index) => {
+      const bytes = serializeRuntimeRelease({
+        ...f.packaged.descriptor,
+        protocol: `inflight-${index}`,
+      });
+      return { bytes, hash: createHash('sha256').update(bytes).digest('hex') };
+    });
+    const byKey = new Map(
+      entries.map(entry => [runtimeArtifactReleaseKey(entry.hash), entry.bytes] as const)
+    );
+    let releaseGate!: () => void;
+    const gate = new Promise<void>(resolve => {
+      releaseGate = resolve;
+    });
+    const gets = new Map<string, number>();
+    const reader: RuntimeArtifactReader = {
+      head: key => f.reader.head(key),
+      async get(key) {
+        gets.set(key, (gets.get(key) ?? 0) + 1);
+        await gate;
+        const bytes = byKey.get(key);
+        if (!bytes) return null;
+        return {
+          size: bytes.byteLength,
+          body: new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(bytes);
+              controller.close();
+            },
+          }),
+        };
+      },
+    };
+    const registered = entries
+      .slice(0, RUNTIME_DESCRIPTOR_CACHE_MAX_ENTRIES)
+      .map(entry => loadRuntimeRelease(entry.hash, reader));
+    const excessEntry = entries[RUNTIME_DESCRIPTOR_CACHE_MAX_ENTRIES]!;
+    const excess = loadRuntimeRelease(excessEntry.hash, reader);
+    const excessAgain = loadRuntimeRelease(excessEntry.hash, reader);
+    for (const entry of entries.slice(0, RUNTIME_DESCRIPTOR_CACHE_MAX_ENTRIES)) {
+      expect(gets.get(runtimeArtifactReleaseKey(entry.hash))).toBe(1);
+    }
+    expect(gets.get(runtimeArtifactReleaseKey(excessEntry.hash))).toBe(2);
+    releaseGate();
+    await Promise.all([...registered, excess, excessAgain]);
+  });
+
+  it('keeps overlapping generations isolated across invalidation', async () => {
+    const f = await fixture();
+    let releaseOld!: () => void;
+    let releaseNew!: () => void;
+    const oldGate = new Promise<void>(resolve => {
+      releaseOld = resolve;
+    });
+    const newGate = new Promise<void>(resolve => {
+      releaseNew = resolve;
+    });
+    let markOldStarted!: () => void;
+    let markNewStarted!: () => void;
+    const oldStarted = new Promise<void>(resolve => {
+      markOldStarted = resolve;
+    });
+    const newStarted = new Promise<void>(resolve => {
+      markNewStarted = resolve;
+    });
+    let gets = 0;
+    const reader: RuntimeArtifactReader = {
+      head: key => f.reader.head(key),
+      async get(key) {
+        gets += 1;
+        const call = gets;
+        if (call === 1) {
+          markOldStarted();
+          await oldGate;
+        } else if (call === 2) {
+          markNewStarted();
+          await newGate;
+        }
+        return f.reader.get!(key);
+      },
+    };
+    const oldLoad = loadRuntimeRelease(f.hash, reader);
+    await oldStarted;
+    invalidateRuntimeReleaseCache();
+    const newLoad = loadRuntimeRelease(f.hash, reader);
+    await newStarted;
+    releaseOld();
+    await expect(oldLoad).resolves.toEqual(f.packaged.descriptor);
+    const coalesced = loadRuntimeRelease(f.hash, reader);
+    expect(gets).toBe(2);
+    releaseNew();
+    await expect(newLoad).resolves.toEqual(f.packaged.descriptor);
+    await expect(coalesced).resolves.toEqual(f.packaged.descriptor);
+    const headsAfterNew = f.heads.length;
+    await expect(loadRuntimeRelease(f.hash, reader)).resolves.toEqual(f.packaged.descriptor);
+    expect(gets).toBe(2);
+    expect(f.heads).toHaveLength(headsAfterNew);
   });
 
   it('starts artifact HEAD checks concurrently', async () => {

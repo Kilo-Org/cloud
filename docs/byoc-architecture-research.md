@@ -2,17 +2,17 @@
 
 **Author:** Kilo Agent
 **Date:** August 2026
-**Status:** Proposal / Research — rewritten against the `sticky-slider` call-home control plane
+**Status:** Historical / superseded research — retained for design context only. The call-home control plane has since shipped and BYOC is implemented for AWS EC2.
 **Target Service:** `services/cloud-agent-next`
-**Canonical control-plane spec:** `sticky-slider` worktree, `CALL-HOME-CONTROL-PLANE.md`
+**Canonical specs:** `services/cloud-agent-next/docs/control-plane.md`, `services/cloud-agent-next/docs/aws-byoc.md`, and `services/cloud-agent-next/docs/runtime-rollout.md`
 
 ---
 
 ## 1. Executive Summary
 
-BYOC for `cloud-agent-next` is not a family of per-vendor sandbox adapters talking inbound HTTP to a wrapper. That model is being replaced.
+BYOC for `cloud-agent-next` is not a family of per-vendor sandbox adapters talking inbound HTTP to a wrapper. That model was retired.
 
-The control plane under construction in `sticky-slider` is:
+The shipped call-home control plane is:
 
 - one owner-scoped logical sandbox;
 - one `SandboxControl` Durable Object;
@@ -21,15 +21,11 @@ The control plane under construction in `sticky-slider` is:
 - many concurrent Cloud Agent sessions on that sandbox;
 - provider adapters that only create, observe, stop, extend a lease, and fetch logs.
 
-That remains the density target. The first customer-paid Vercel MVP is a
-deliberate exception: it uses one isolated `ses-*` sandbox per session. This
-avoids repinning an existing shared `SandboxControl` across Cloudflare,
-Kilo-paid Vercel, and customer-paid Vercel. The implementation plan is the
-authoritative source for Stage 1 behavior.
+The production Durable Object is `SandboxControlV2`, exported as `SandboxControl`, behind the `ProviderAdapter` boundary in `src/sandbox-control/provider.ts`. Adapters are constructed by `createProviderAdapter` in `src/control-plane/sandbox/provider-adapters.ts`. `AgentSandbox` and `AgentSandboxLifecycle` no longer exist.
 
-BYOC is then a choice of **who pays for and where the physical instance runs**. E2B, Modal, Vercel, a customer VPC runner, and Cloudflare Containers all speak the same call-home protocol. They differ only in the five provider operations and whether a stopped instance is resumable.
+The original research proposed customer Vercel as the first keyed BYOC provider. That proposal is superseded: Vercel compute is a retired, legacy-decode-only provider (`PROVIDER_DESCRIPTORS.vercel.retired`, `createRetiredProviderAdapter`). The active BYOC provider is AWS EC2, implemented under `src/byoc/` with lifecycle in `src/sandbox-control/aws-ec2-lifecycle.ts` and documented in `services/cloud-agent-next/docs/aws-byoc.md`.
 
-**Do not** implement `E2BAgentSandbox` against today's `AgentSandbox` / file-hop / inbound-wrapper protocol. **Do not** treat an enterprise outbound runner as a later, separate architecture. Both land on `SandboxControl` after that plane exists.
+BYOC is a choice of **who pays for and where the physical instance runs**. Each provider speaks the same call-home protocol and differs only in the provider operations and whether a stopped instance is resumable.
 
 **Do not** take ComputeSDK as a runtime dependency. That verdict is unchanged.
 
@@ -48,25 +44,21 @@ That prototype proved two useful things and one thing we should not copy:
 | Two-phase create intents and stop tombstones | Inbound wrapper HTTP / PTY as the control path |
 | Encrypted customer credentials | `wrapperRunId` / generation fences as session identity |
 
-`sticky-slider` then replaced the control path. As of 2026-08-25:
+`sticky-slider` then replaced the control path. Those decisions are now shipped and documented in `services/cloud-agent-next/docs/control-plane.md`:
 
-- Architecture decisions in `CALL-HOME-CONTROL-PLANE.md` are implemented on the
-  latest local `sticky-slider`; production enrollment remains off.
-- A real Vercel snapshot VM completed authenticated WSS hello, status, drop,
-  and reconnect against `SandboxControl`. Outbound WSS is proven.
-- Protocol schemas, opaque sandbox credentials, hibernating sockets,
-  hello-replace, physical lifecycle, session integration, idle stop, and the
-  five-op provider adapter exist.
+- The call-home control plane, provider adapter boundary, and validations in this research are implemented.
+- Outbound WSS hello, status, drop, and reconnect against `SandboxControl` are proven.
+- Protocol schemas, opaque sandbox credentials, hibernating sockets, hello-replace, physical lifecycle, session integration, idle stop, and the provider adapter exist.
 - There is no transport migration or file-hop compatibility path. Dual transport is forbidden.
 
-The rest of this document is written against that target, not against today's production session DO.
+The rest of this document describes the target architecture at the time of writing; superseded recommendations are marked below.
 
 ---
 
 ## 3. Target architecture
 
-This is the eventual shared-sandbox target, not the customer Vercel Stage 1
-topology. Stage 1 creates one `SandboxControl` and sandbox per session.
+This is the eventual shared-sandbox target. The superseded Vercel Stage 1
+proposal created one `SandboxControl` and sandbox per session.
 
 ```text
                          Cloudflare
@@ -157,11 +149,10 @@ These still hold.
 **Do not use ComputeSDK as a runtime dependency.** It models sandboxes as ephemeral command runners, imports Node built-ins that fail in Workers, has no PTY or durable lifecycle, and would fight `kilocode-wrapper.js` with a second daemon. Use it only as a catalog of vendor REST endpoints and auth header names.
 
 **Encrypted customer credentials.** Provider keys are stored encrypted and
-decrypted only by the control-plane worker that needs them. Customer Vercel
-Stage 1 reuses the existing `AGENT_ENV_VARS` RSA pair and does not support key
-rotation. Credentials are never logged.
+decrypted only by the control-plane worker that needs them. Credentials are
+never logged.
 
-**Thin native REST clients.** When a provider needs a control API (create/stop/extend), implement it with Web `fetch` in the Worker, the way `sticky-slider` talks to Vercel. Do not pull vendor Node SDKs into the isolate.
+**Thin native REST clients.** When a provider needs a control API (create/stop/extend), implement it with Web `fetch` in the Worker. Do not pull vendor Node SDKs into the isolate.
 
 **Standardized image / snapshot.** Publish `ghcr.io/kilocode/agent-sandbox` and pre-baked templates so every provider boots the same wrapper. The wrapper always calls home; the image does not grow a per-provider control server.
 
@@ -173,13 +164,13 @@ rotation. Credentials are never logged.
 |---|---|
 | Phase 1 = `E2BAgentSandbox` implementing `AgentSandbox` (`ensureWrapper`, HTTP RPC, PTY) | Phase 1 = finish `SandboxControl`. A provider is the five operations in §3.2. |
 | Copy `VercelWrapperTransport` file-hop for providers without inbound TCP | There is no file-hop, dual transport, or inbound wrapper HTTP. |
-| One Cloud session → one VM as the universal target | One owner sandbox → many chats is the eventual density model. Customer Vercel Stage 1 intentionally starts per-session. |
-| Enterprise runner (`kilocode-runner`) is Phase 2 architecture | Same protocol as E2B/Vercel. The runner is a provider that the customer operates. |
+| One Cloud session → one VM as the universal target | One owner sandbox → many chats is the eventual density model. |
+| Enterprise runner (`kilocode-runner`) is Phase 2 architecture | Same protocol as other providers. The runner is a provider that the customer operates. |
 | `CloudAgentSession` DO remains the coordinator of compute | Session DO owns the chat. `SandboxControl` owns compute. |
 | Interactive PTY is a native provider feature required for MVP | Terminal is explicitly out of v1. Add later as typed frames on the call-home socket. |
-| Implementation effort estimated in "adapter weeks" against today's protocol | Calendar is gated on sticky-slider slices 5–8, then a thin adapter. |
+| Implementation effort estimated in "adapter weeks" against today's protocol | Calendar is gated on the call-home slices, then a thin adapter. |
 
-The existing `AgentSandbox` / `AgentSandboxLifecycle` types remain the production Cloudflare/Vercel seam until call-home ships. They are not the BYOC extension point.
+`AgentSandbox` / `AgentSandboxLifecycle` were the pre-ship Cloudflare/Vercel seam and have since been removed. They were never the BYOC extension point. The production seam is `ProviderAdapter` in `src/sandbox-control/provider.ts`.
 
 ---
 
@@ -194,7 +185,7 @@ User pastes an API key. `SandboxControl` calls the vendor REST API, injects the 
 - Lowest setup friction.
 - Fast cold start (sub-second to a few seconds).
 - Compute is still on the vendor's SaaS, not in the customer's VPC.
-- Vercel is already the first physical host of this model in `sticky-slider`, and the easiest **customer-keyed** MVP: org-stored token + team + project, BYOC setup copies/builds the snapshot into their project, then the same adapter creates sandboxes they pay for. E2B is a later second adapter, not the first BYOC slice.
+- This research originally proposed Vercel as the first **customer-keyed** provider. Vercel compute is now retired and legacy-decode-only: `PROVIDER_DESCRIPTORS.vercel.retired` is true and `createProviderAdapter` returns `createRetiredProviderAdapter('vercel')`. The active BYOC provider is AWS EC2; see `services/cloud-agent-next/docs/aws-byoc.md`.
 
 ### 6.2 Major-cloud serverless containers (ECS / ACA / Cloud Run)
 
@@ -240,42 +231,38 @@ Customer installs a Helm chart / binary. The runner maintains an outbound connec
 
 ## 8. Recommended plan
 
-### Stage 0 — Call-home control plane (`sticky-slider`, implemented; enrollment off)
+### Stage 0 — Call-home control plane (shipped)
 
-This remains the required base. Do not start a BYOC provider against the old seam.
+This was the required base and has shipped:
 
-The landed base includes:
-
-1. `SandboxControl` physical lifecycle, `providerRef`, attached-session routes,
-   one-alarm deadline table, status projection, and transition log.
+1. `SandboxControlV2`, exported as `SandboxControl`, owns physical lifecycle,
+   `providerRef`, attached-session routes, deadlines, status projection, and transition log.
 2. Shared wrapper call-home client and one `kilo serve` across directories.
-3. Session DO integration, idle stop/replacement/lazy restore, and the normalized
-   five-operation provider adapter.
+3. Session DO integration, idle stop/replacement/lazy restore, and the `ProviderAdapter`
+   boundary in `src/sandbox-control/provider.ts`, with adapters built by
+   `createProviderAdapter` in `src/control-plane/sandbox/provider-adapters.ts`.
 
 Kilo-side `submitOrGet` / live `importOrGetSession` live in kilo-cli and are out of this repo. Do not fake them in the wrapper.
 
-Production enrollment stays off while the lifecycle billing-safety fixes and
-customer Vercel provider spike in the implementation plan are completed.
+The current control-plane contract is `services/cloud-agent-next/docs/control-plane.md`.
 
-### Stage 1 — First keyed BYOC provider (customer Vercel)
+### Stage 1 — First keyed BYOC provider (superseded: Vercel retired, AWS EC2 shipped)
 
-Only after Stage 0's provider adapter exists. Do not start E2B first.
+The original plan proposed customer Vercel as the first keyed BYOC provider. That is superseded. Vercel compute is retired and legacy-decode-only: `PROVIDER_DESCRIPTORS.vercel.retired` is true, `createProviderAdapter` returns `createRetiredProviderAdapter('vercel')`, and `VercelSnapshotBuild` is only an export-only no-op tombstone in `src/legacy-runtime-tombstones.ts`, retained until a `deleted_classes` migration.
 
-Customer Vercel is BYOC: they bring a token for a team they already pay. The REST client, snapshot pipeline, and outbound WSS path already exist. The MVP is credential routing plus one setup step, not a new provider.
+The active BYOC provider is AWS EC2:
 
-1. Org setting: encrypted `VERCEL_TOKEN` + `VERCEL_TEAM_ID` + `VERCEL_PROJECT_ID` (not worker env).
-2. **BYOC setup** (required, once per org / when the base image changes): using those credentials, build a runtime-free base snapshot in **their** project with `src/persistence/VercelSnapshotBuild.ts`. Persist the resulting `snapshotId` + `runtimeBuildId` with the org record. Download the Kilo CLI and wrapper from the runtime release published by `scripts/publish-runtime.ts`; do not bake them into the snapshot or assume Kilo's `snap_*` is valid on their token.
-3. Same five-op Vercel adapter. Creates boot from the org's snapshot. `SandboxControl` does not grow a Vercel state machine.
+1. Provider and setup code live under `src/byoc/` (`aws-ec2-provider.ts`, `aws-ec2-setup.ts`, `aws-ec2-stack.ts`, and related modules).
+2. Lifecycle lives in `src/sandbox-control/aws-ec2-lifecycle.ts`.
+3. `createProviderAdapter` constructs the EC2 adapter through `createByocAwsEc2ProviderAdapter`, and `SandboxControl` does not grow a provider-specific state machine.
 4. Wrapper only calls home. No public wrapper port.
-5. Prove: setup writes a snapshot in the customer project; two sessions create
-   two distinct customer-paid `ses-*` sandboxes; idle stop and reconciliation
-   work; removing the credential makes subsequent control fail closed.
+5. The canonical setup and behavior reference is `services/cloud-agent-next/docs/aws-byoc.md`.
 
-E2B/Modal are the same adapter shape later if we want a one-key UX or a non-Vercel vendor. They are not the MVP.
+E2B/Modal remain possible future adapters with the same `ProviderAdapter` shape; they are not implemented.
 
 ### Stage 2 — Enterprise runner
 
-Same five operations, executed by a customer-deployed runner instead of a SaaS API.
+The original plan proposed an enterprise runner as a later stage. It is not implemented. Its intended shape was the same operations, executed by a customer-deployed runner instead of a SaaS API.
 
 1. Runner registers, authenticates, receives create intents over its outbound connection.
 2. Starts a pod/container from the standard image, injects sandbox credential + call-home URL.
@@ -286,22 +273,24 @@ Same five operations, executed by a customer-deployed runner instead of a SaaS A
 
 - ComputeSDK as a dependency.
 - File-hop or inbound wrapper HTTP for any new provider.
-- Per-session VMs as the eventual default across all BYOC providers. Customer
-  Vercel Stage 1 uses them as a bounded MVP exception.
+- Per-session VMs as the eventual default across all BYOC providers. The
+  superseded Vercel Stage 1 proposal used them as a bounded MVP exception.
 - PTY multiplexing in the first BYOC slice.
 - Automatic multi-sandbox scheduling under load.
 - Owner-scoped leak sweep (`listForOwner`) until a provider exposes it cheaply; residual leaks stay manual.
 
 ---
 
-## 9. Files that would change for Stage 1 (after call-home)
+## 9. Files for BYOC (historical Vercel plan vs. shipped AWS EC2)
 
-These paths are relative to the call-home tree, not to today's production `AgentSandbox` layout.
+The original Stage 1 list targeted customer Vercel and is superseded. Vercel compute is retired and legacy-decode-only, and `VercelSnapshotBuild` is the export-only no-op tombstone in `services/cloud-agent-next/src/legacy-runtime-tombstones.ts`, kept until a `deleted_classes` migration. `src/persistence/VercelSnapshotBuild.ts` no longer exists.
 
-- `services/cloud-agent-next/src/sandbox-control/` — unchanged state machine; Vercel adapter behind the provider boundary, credentials from the org record.
-- `packages/db/src/schema.ts` — encrypted org Vercel credentials (token, team, project) plus the org's `snapshotId` / `runtimeBuildId` from setup.
-- `apps/web` org settings — token + team + project, then a setup action that copies/builds the snapshot into their project.
-- Base snapshot setup (`src/persistence/VercelSnapshotBuild.ts`) plus the published runtime release (`scripts/publish-runtime.ts`) — validated against the org's project as part of BYOC setup. `src/environment-build/` builds repository environments from that runtime-free base.
+Shipped AWS EC2 BYOC paths:
+
+- `services/cloud-agent-next/src/byoc/` — AWS EC2 provider, setup, stack, credential, and owner modules.
+- `services/cloud-agent-next/src/sandbox-control/aws-ec2-lifecycle.ts` — AWS EC2 lifecycle behind the provider boundary.
+- `services/cloud-agent-next/src/control-plane/sandbox/provider-adapters.ts` — `createProviderAdapter` constructs the AWS EC2 adapter.
+- `services/cloud-agent-next/docs/aws-byoc.md` and `services/cloud-agent-next/docs/control-plane.md` — canonical design and acceptance specs.
 
 Do **not** add `src/agent-sandbox/e2b/e2b-agent-sandbox.ts`. Do **not** add a second Vercel client.
 
@@ -311,22 +300,23 @@ Do **not** add `src/agent-sandbox/e2b/e2b-agent-sandbox.ts`. Do **not** add a se
 
 | Risk | Treatment |
 |---|---|
-| Building E2B against the old `AgentSandbox` seam | Wait for Stage 0. The seam is being deleted. |
+| Building E2B against the old `AgentSandbox` seam | The seam has been deleted. Use `ProviderAdapter` in `src/sandbox-control/provider.ts` and construct it in `createProviderAdapter`. |
 | Customer key used to create instances we then lose track of | Create intent before create call; `observe` is three-valued; `unknown` pages a human. Owner sweep is later. |
 | Sharing one Kilo across an org's chats | Owner boundary is mandatory. Measure crash blast radius before promising density. |
 | Provider `observe` that only has running/not-running | Refuse that adapter until it can return `unknown`. A failed lookup must not become `stopped`. |
 | Snapshot/template drift per vendor | One wrapper contract (call-home URL + credential + loopback-only listen). Vendor images only differ in how they boot. |
-| Customer Vercel cannot use Kilo's snapshot ID | BYOC setup always copies or builds the snapshot into their project and stores that id. |
+| Retired Vercel provider is mistaken for an active BYOC path | Vercel is legacy-decode-only (`PROVIDER_DESCRIPTORS.vercel.retired`, `createRetiredProviderAdapter`). Active BYOC is AWS EC2 under `src/byoc/` and `src/sandbox-control/aws-ec2-lifecycle.ts`. |
 | Credential in snapshot or logs | Inject at instance create, never bake into the template. Header-only on the WebSocket. |
 
 ---
 
 ## 11. Success criteria for BYOC
 
-The control-plane criteria in `CALL-HOME-CONTROL-PLANE.md` §17 plus:
+The control-plane criteria are in `services/cloud-agent-next/docs/control-plane.md`. The shipped AWS EC2 BYOC criteria are in `services/cloud-agent-next/docs/aws-byoc.md`:
 
-- BYOC setup copies or builds the wrapper snapshot into the customer's Vercel project;
-- a customer-supplied Vercel token then starts a sandbox they pay for that only calls home;
-- two sessions for that owner create distinct `ses-*` sandboxes for Stage 1;
-- idle stop and replacement work without vendor-specific timeout branches;
-- an enterprise runner can be described as "the same adapter, different `create` implementation" without a new protocol.
+- AWS EC2 is the active BYOC provider, configured under `src/byoc/` with lifecycle in `src/sandbox-control/aws-ec2-lifecycle.ts`;
+- the provider integrates through `ProviderAdapter` and `createProviderAdapter`, with no provider-specific state machine in `SandboxControl`;
+- sandboxes only call home, with no inbound ports opened in the customer VPC;
+- idle stop, replacement, and retained-disk handling work without vendor-specific timeout branches in the state machine;
+- Vercel and `VercelSnapshotBuild` remain retired tombstones and are not treated as active production contracts;
+- a future provider or enterprise runner can be described as "the same adapter, different `create` implementation" without a new protocol.

@@ -1556,7 +1556,7 @@ describe('incremental live v2 message projection', () => {
     }),
   });
 
-  it('reuses unchanged content items on identical updates', () => {
+  it('reuses unchanged content items on identical updates and key-order changes', () => {
     const reader = createConversationSourceReader();
     const message = mixedMessage('msg_identical');
     const work = jest.spyOn(kilo2Projection, 'projectContentItem');
@@ -1568,6 +1568,13 @@ describe('incremental live v2 message projection', () => {
       );
       work.mockClear();
       expect(send(reader, message)).toEqual([]);
+      expect(work).not.toHaveBeenCalled();
+      expect(
+        send(reader, {
+          ...message,
+          content: message.content.map(item => Object.fromEntries(Object.entries(item).reverse())),
+        })
+      ).toEqual([]);
       expect(work).not.toHaveBeenCalled();
     } finally {
       work.mockRestore();
@@ -1688,7 +1695,7 @@ describe('incremental live v2 message projection', () => {
     }
   });
 
-  it('reprojects message context changes and emits only changed info or parts', () => {
+  it('reuses content projections when only message metadata changes', () => {
     const reader = createConversationSourceReader();
     const message = mixedMessage('msg_context', 8);
     send(reader, message);
@@ -1696,7 +1703,7 @@ describe('incremental live v2 message projection', () => {
     try {
       work.mockClear();
       const infoChanged = send(reader, { ...message, cost: 42 });
-      expect(work).toHaveBeenCalledTimes(message.content.length);
+      expect(work).not.toHaveBeenCalled();
       expect(infoChanged).toEqual([
         {
           type: 'message.updated',
@@ -1706,7 +1713,7 @@ describe('incremental live v2 message projection', () => {
 
       work.mockClear();
       const parentChanged = send(reader, message, { parentID: user.id });
-      expect(work).toHaveBeenCalledTimes(message.content.length);
+      expect(work).not.toHaveBeenCalled();
       expect(parentChanged).toEqual([
         {
           type: 'message.updated',
@@ -1726,7 +1733,7 @@ describe('incremental live v2 message projection', () => {
         source: alternateSource,
         parentID: user.id,
       });
-      expect(work).toHaveBeenCalledTimes(message.content.length);
+      expect(work).not.toHaveBeenCalled();
       expect(modelChanged).toEqual([
         {
           type: 'message.updated',
@@ -1734,6 +1741,46 @@ describe('incremental live v2 message projection', () => {
             id: message.id,
             modelID: 'other-model',
             variant: 'high',
+          }),
+        },
+      ]);
+    } finally {
+      work.mockRestore();
+    }
+  });
+
+  it('reprojects content when an input to item projection changes', () => {
+    const reader = createConversationSourceReader();
+    const message = mixedMessage('msg_projection_context', 8);
+    send(reader, message);
+    const work = jest.spyOn(kilo2Projection, 'projectContentItem');
+    try {
+      work.mockClear();
+      const timeChanged = send(reader, {
+        ...message,
+        time: { ...message.time, created: 50 },
+      });
+      expect(work).toHaveBeenCalledTimes(message.content.length);
+      expect(timeChanged).toEqual([
+        {
+          type: 'message.updated',
+          info: expect.objectContaining({
+            id: message.id,
+            time: expect.objectContaining({ created: 50 }),
+          }),
+        },
+        {
+          type: 'message.part.updated',
+          part: expect.objectContaining({
+            id: kilo2PartId(message.id, 0),
+            state: expect.objectContaining({ time: expect.objectContaining({ start: 50 }) }),
+          }),
+        },
+        {
+          type: 'message.part.updated',
+          part: expect.objectContaining({
+            id: kilo2PartId(message.id, 4),
+            state: expect.objectContaining({ time: expect.objectContaining({ start: 50 }) }),
           }),
         },
       ]);

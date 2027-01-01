@@ -34,16 +34,116 @@ const EMISSION_CACHE_TTL_MS = 60_000;
 
 type ProjectedMessage = SessionSnapshot['messages'][number];
 type CachedContentItem = {
-  native: Kilo2ContentItem;
+  fingerprint: string;
   parts: ProjectedMessage['parts'];
 };
+type ContentProjectionContext = {
+  sessionID: string;
+  messageID: string;
+  messageType: string;
+  created: number;
+};
 type CachedProjection = {
-  info: ProjectedMessage['info'];
+  context: ContentProjectionContext;
   headerParts: ProjectedMessage['parts'];
   offset: 0 | 1;
   type: string;
   items: CachedContentItem[];
 };
+
+// Four parallel 32-bit FNV-1a lanes over a canonical serialization of the item.
+// Only the digest is cached: retaining the native item would keep full tool
+// output, inline attachment bytes and provider replay fields alive in the
+// emission cache. Key order is normalized like `structurallyEqual` so an
+// otherwise identical item still reuses its projection.
+const FINGERPRINT_SEEDS = [0x811c9dc5, 0x9e3779b9, 0x7f4a7c15, 0x165667b1] as const;
+const FINGERPRINT_PRIMES = [0x01000193, 0x0100019d, 0x010001a3, 0x010001ad] as const;
+
+function fingerprintContentItem(item: Kilo2ContentItem): string {
+  let h0 = FINGERPRINT_SEEDS[0];
+  let h1 = FINGERPRINT_SEEDS[1];
+  let h2 = FINGERPRINT_SEEDS[2];
+  let h3 = FINGERPRINT_SEEDS[3];
+  const update = (text: string): void => {
+    for (let index = 0; index < text.length; index += 1) {
+      const code = text.charCodeAt(index);
+      h0 = Math.imul(h0 ^ code, FINGERPRINT_PRIMES[0]) >>> 0;
+      h1 = Math.imul(h1 ^ code, FINGERPRINT_PRIMES[1]) >>> 0;
+      h2 = Math.imul(h2 ^ code, FINGERPRINT_PRIMES[2]) >>> 0;
+      h3 = Math.imul(h3 ^ code, FINGERPRINT_PRIMES[3]) >>> 0;
+    }
+  };
+  const write = (value: unknown): void => {
+    if (value === null) {
+      update('n;');
+      return;
+    }
+    if (typeof value === 'string') {
+      update(`s${value.length}:`);
+      update(value);
+      update(';');
+      return;
+    }
+    if (typeof value === 'number') {
+      const token = Number.isNaN(value) ? 'd:NaN;' : Object.is(value, -0) ? 'd:-0;' : `d:${value};`;
+      update(token);
+      return;
+    }
+    if (typeof value === 'boolean') {
+      update(value ? 't;' : 'f;');
+      return;
+    }
+    if (typeof value === 'undefined') {
+      update('u;');
+      return;
+    }
+    if (typeof value === 'bigint') {
+      update(`b:${value};`);
+      return;
+    }
+    if (Array.isArray(value)) {
+      update(`a${value.length}[`);
+      for (const entry of value) write(entry);
+      update(']');
+      return;
+    }
+    if (value instanceof Date) {
+      update(`D${value.getTime()};`);
+      return;
+    }
+    const record = value as Record<string, unknown>;
+    const keys = Object.keys(record).sort();
+    update(`o${keys.length}{`);
+    for (const key of keys) {
+      update(`k${key.length}:`);
+      update(key);
+      write(record[key]);
+    }
+    update('}');
+  };
+  write(item);
+  const finalize = (hash: number): string => {
+    hash ^= hash >>> 16;
+    hash = Math.imul(hash, 0x85ebca6b);
+    hash ^= hash >>> 13;
+    hash = Math.imul(hash, 0xc2b2ae35);
+    hash ^= hash >>> 16;
+    return (hash >>> 0).toString(16).padStart(8, '0');
+  };
+  return `${finalize(h0)}${finalize(h1)}${finalize(h2)}${finalize(h3)}`;
+}
+
+function sameProjectionContext(
+  cached: ContentProjectionContext,
+  current: ContentProjectionContext
+): boolean {
+  return (
+    cached.sessionID === current.sessionID &&
+    cached.messageID === current.messageID &&
+    cached.messageType === current.messageType &&
+    cached.created === current.created
+  );
+}
 type EmittedMessage = {
   info: ProjectedMessage['info'];
   parts: Map<string, ProjectedMessage['parts'][number]>;
@@ -132,11 +232,17 @@ export function createConversationSourceReader() {
         }
         return { display: { info: header.info, parts }, projection: undefined };
       }
+      const context: ContentProjectionContext = {
+        sessionID: session.id,
+        messageID: header.message.id,
+        messageType: header.message.type,
+        created: header.message.time.created,
+      };
       const reusableProjection =
         reusable !== undefined &&
         reusable.offset === header.offset &&
         reusable.type === header.type &&
-        structurallyEqual(reusable.info, header.info) &&
+        sameProjectionContext(reusable.context, context) &&
         structurallyEqual(reusable.headerParts, header.parts)
           ? reusable
           : undefined;
@@ -145,20 +251,21 @@ export function createConversationSourceReader() {
       const items: CachedContentItem[] = [];
       for (const [index, item] of content.entries()) {
         const previous = reusableProjection?.items[index];
-        if (previous !== undefined && structurallyEqual(previous.native, item)) {
+        const fingerprint = fingerprintContentItem(item);
+        if (previous !== undefined && previous.fingerprint === fingerprint) {
           items.push(previous);
           for (const part of previous.parts) parts.push(part);
           continue;
         }
         const itemParts = kilo2Projection.projectContentItem(session, header.message, index, item);
-        const entry = { native: item, parts: itemParts };
+        const entry = { fingerprint, parts: itemParts };
         items.push(entry);
         for (const part of itemParts) parts.push(part);
       }
       return {
         display: { info: header.info, parts },
         projection: {
-          info: header.info,
+          context,
           headerParts,
           offset: header.offset,
           type: header.type,

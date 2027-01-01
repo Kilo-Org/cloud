@@ -1,5 +1,5 @@
 import type { AgentConversationEvent } from './agent-conversation';
-import { isViewportScreenshotValue } from './agent-tool-output';
+import { SCREENSHOT_TOOL_NAME, isViewportScreenshotValue } from './agent-tool-output';
 
 export { isPersistedScreenshotStub, isViewportScreenshotValue } from './agent-tool-output';
 
@@ -11,7 +11,7 @@ export const toPersistedConversationEvents = (
 
   for (const [index, event] of events.entries()) {
     if (event.type === 'tool-call') {
-      if (event.name === 'kilo_browser_take_screenshot') {
+      if (event.name === SCREENSHOT_TOOL_NAME) {
         screenshotCallIds ??= new Set();
         screenshotCallIds.add(event.id);
       } else {

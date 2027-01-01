@@ -212,12 +212,14 @@ Run `pnpm dev:status` to get the web app's port.
 
 #### Local identity stack
 
-The local STS broker, UTS issuer and revocation feed listen on `localhost:8825`,
-`localhost:8800` and `localhost:8801`. The synthetic manager listens on port `8826`.
-Session Ingest uses `localhost:8821` so it can run alongside the UTS issuer.
-These identity ports are fixed, even when the application and its service ports
-use an offset. Stop another local identity stack before starting a different
-worktree. Do not point a local client at a hosted issuer to resolve a port conflict.
+The local STS broker, UTS issuer and revocation feed listen on base ports 8825,
+8800 and 8801 plus the resolved port offset. The synthetic manager uses base port
+8826 and Session Ingest uses base port 8821, also plus the offset, so Session
+Ingest can run alongside the UTS issuer. At offset zero the identity stack uses
+ports 8825, 8800, 8801, 8826 and 8821. The identity ports follow
+`KILO_PORT_OFFSET` like the other local services; read the current origins from
+`pnpm dev:status --json`. Do not point a local client at a hosted issuer to
+resolve a port conflict.
 
 The Workers that use this stack run from generated dev-only profiles. The
 profiles bind the exact workload name and use the local feeds instead of hosted

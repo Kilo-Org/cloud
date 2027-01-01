@@ -337,16 +337,22 @@ export function createKilo2Reads(
     const sessions: z.infer<typeof kilo2SessionSchema>[] = [];
     const seen = new Set<string>();
     let cursor: string | undefined;
+    let fetched = 0;
     do {
       const query = new URLSearchParams({
         limit: '100',
-        ...(directory ? { directory } : {}),
         ...(cursor ? { cursor } : {}),
       });
-      const page = pageSchema.parse(await api.request(`/api/session?${query}`, { signal }));
-      sessions.push(...page.data);
-      if (sessions.length > 1000)
-        throw new Error('Kilo v2 session discovery exceeded its bounded window');
+      const queryString =
+        directory !== undefined ? `${query}&${locationQuery(directory)}` : query.toString();
+      const page = pageSchema.parse(await api.request(`/api/session?${queryString}`, { signal }));
+      fetched += page.data.length;
+      sessions.push(
+        ...(directory === undefined
+          ? page.data
+          : page.data.filter(info => info.location.directory === directory))
+      );
+      if (fetched > 1000) throw new Error('Kilo v2 session discovery exceeded its bounded window');
       cursor = page.cursor.next ?? undefined;
       if (cursor && seen.has(cursor)) throw new Error('Kilo v2 session pagination did not advance');
       if (cursor) seen.add(cursor);

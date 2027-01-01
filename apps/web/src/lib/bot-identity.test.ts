@@ -217,6 +217,173 @@ test('skips the TTL keyspace scan after completion was recorded', async () => {
   expect(scanIterator).not.toHaveBeenCalled();
 });
 
+test('persists the backfill cursor and resumes from it after interruption', async () => {
+  const page0Key = `chat-sdk:cache:${botIdentityRedisKey('slack', 'team-fixture', 'member-a')}`;
+  const page1Key = `chat-sdk:cache:${botIdentityRedisKey('slack', 'team-fixture', 'member-b')}`;
+  const values = new Map<string, string>();
+  const controller = new AbortController();
+  const expire = jest.fn(async () => true);
+  const pages: Record<string, { cursor: number; keys: string[] }> = {
+    '0': { cursor: 1, keys: [page0Key] },
+    '1': { cursor: 0, keys: [page1Key] },
+  };
+  let abortNextPage = true;
+  const scan = jest.fn(async (cursor: string) => {
+    const page = pages[cursor];
+    if (!page) throw new Error('unexpected cursor');
+    if (cursor === '1' && abortNextPage) {
+      abortNextPage = false;
+      controller.abort();
+    }
+    return page;
+  });
+  const state = {
+    get: jest.fn(async (key: string) => values.get(key) ?? null),
+    set: jest.fn(async (key: string, value: string) => {
+      values.set(key, value);
+    }),
+    delete: jest.fn(async (key: string) => {
+      values.delete(key);
+    }),
+    getClient: async () => ({
+      scan,
+      async ttl() {
+        return -1;
+      },
+      expire,
+    }),
+  };
+
+  await expect(
+    backfillKiloUserLinkTtls(state as never, { signal: controller.signal })
+  ).resolves.toEqual({ processed: 1, remaining: true });
+  expect(expire).toHaveBeenCalledTimes(1);
+  expect(expire).toHaveBeenCalledWith(page0Key, 90 * 24 * 60 * 60);
+  expect(values.get('backfill:bot-identity-ttl:cursor:v1')).toBe('1');
+  expect(values.get('backfill:bot-identity-ttl:v1')).toBeUndefined();
+  expect(state.set).toHaveBeenCalledWith(
+    'backfill:bot-identity-ttl:cursor:v1',
+    '1',
+    30 * 24 * 60 * 60 * 1000
+  );
+
+  await expect(backfillKiloUserLinkTtls(state as never)).resolves.toEqual({
+    processed: 1,
+    remaining: false,
+  });
+  expect(scan.mock.calls[2]?.[0]).toBe('1');
+  expect(expire).toHaveBeenCalledWith(page1Key, 90 * 24 * 60 * 60);
+  expect(values.get('backfill:bot-identity-ttl:v1')).toBe('1');
+  expect(values.has('backfill:bot-identity-ttl:cursor:v1')).toBe(false);
+});
+
+test('keeps the backfill cursor at the page start when interrupted mid-page', async () => {
+  const firstBatchKeys = Array.from(
+    { length: 100 },
+    (_, index) =>
+      `chat-sdk:cache:${botIdentityRedisKey('slack', 'team-fixture', `member-${index}`)}`
+  );
+  const secondBatchKeys = Array.from(
+    { length: 50 },
+    (_, index) =>
+      `chat-sdk:cache:${botIdentityRedisKey('slack', 'team-fixture', `member-${100 + index}`)}`
+  );
+  const allKeys = [...firstBatchKeys, ...secondBatchKeys];
+  const expiring = new Set<string>();
+  const values = new Map<string, string>();
+  const controller = new AbortController();
+  let expireCalls = 0;
+  const expire = jest.fn(async (rawKey: string) => {
+    expiring.add(rawKey);
+    expireCalls += 1;
+    if (expireCalls === 100) controller.abort();
+    return true;
+  });
+  const scan = jest.fn(async (cursor: string) => {
+    if (cursor === '0') return { cursor: 1, keys: allKeys };
+    if (cursor === '1') return { cursor: 0, keys: [] };
+    throw new Error('unexpected cursor');
+  });
+  const state = {
+    get: jest.fn(async (key: string) => values.get(key) ?? null),
+    set: jest.fn(async (key: string, value: string) => {
+      values.set(key, value);
+    }),
+    delete: jest.fn(async (key: string) => {
+      values.delete(key);
+    }),
+    getClient: async () => ({
+      scan,
+      async ttl(rawKey: string) {
+        return expiring.has(rawKey) ? 120 : -1;
+      },
+      expire,
+    }),
+  };
+
+  await expect(
+    backfillKiloUserLinkTtls(state as never, { signal: controller.signal })
+  ).resolves.toEqual({ processed: 100, remaining: true });
+  expect(values.has('backfill:bot-identity-ttl:cursor:v1')).toBe(false);
+  expect(values.has('backfill:bot-identity-ttl:v1')).toBe(false);
+
+  await expect(backfillKiloUserLinkTtls(state as never)).resolves.toEqual({
+    processed: 50,
+    remaining: false,
+  });
+  expect(scan.mock.calls[1]?.[0]).toBe('0');
+  expect([...expiring].sort()).toEqual([...allKeys].sort());
+  expect(values.get('backfill:bot-identity-ttl:v1')).toBe('1');
+});
+
+test('persists the last completed cursor when a later page fails', async () => {
+  const page0Key = `chat-sdk:cache:${botIdentityRedisKey('slack', 'team-fixture', 'member-a')}`;
+  const page1Key = `chat-sdk:cache:${botIdentityRedisKey('slack', 'team-fixture', 'member-b')}`;
+  const values = new Map<string, string>();
+  let shouldFail = true;
+  const scan = jest.fn(async (cursor: string) => {
+    if (cursor === '0') return { cursor: '1', keys: [page0Key] };
+    if (cursor === '1') {
+      if (shouldFail) throw new Error('redis unavailable');
+      return { cursor: '0', keys: [page1Key] };
+    }
+    throw new Error('unexpected cursor');
+  });
+  const expire = jest.fn(async () => true);
+  const state = {
+    get: jest.fn(async (key: string) => values.get(key) ?? null),
+    set: jest.fn(async (key: string, value: string) => {
+      values.set(key, value);
+    }),
+    delete: jest.fn(async (key: string) => {
+      values.delete(key);
+    }),
+    getClient: async () => ({
+      scan,
+      async ttl() {
+        return -1;
+      },
+      expire,
+    }),
+  };
+
+  await expect(backfillKiloUserLinkTtls(state as never)).rejects.toThrow('redis unavailable');
+  expect(values.get('backfill:bot-identity-ttl:cursor:v1')).toBe('1');
+  expect(values.get('backfill:bot-identity-ttl:v1')).toBeUndefined();
+  expect(expire).toHaveBeenCalledTimes(1);
+  expect(expire).toHaveBeenCalledWith(page0Key, 90 * 24 * 60 * 60);
+
+  shouldFail = false;
+  await expect(backfillKiloUserLinkTtls(state as never)).resolves.toEqual({
+    processed: 1,
+    remaining: false,
+  });
+  expect(scan.mock.calls[2]?.[0]).toBe('1');
+  expect(expire).toHaveBeenCalledWith(page1Key, 90 * 24 * 60 * 60);
+  expect(values.get('backfill:bot-identity-ttl:v1')).toBe('1');
+  expect(values.has('backfill:bot-identity-ttl:cursor:v1')).toBe(false);
+});
+
 test('does not delete a link re-pointed to another user during purge', async () => {
   const targetKey = botIdentityRedisKey('slack', 'team-fixture', 'member-a');
   const rawKey = `chat-sdk:cache:${targetKey}`;

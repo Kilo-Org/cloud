@@ -23,6 +23,8 @@ const BOT_IDENTITY_RENEWAL_THROTTLE_MS = 24 * 60 * 60 * 1000;
 const MAX_RENEWAL_THROTTLE_ENTRIES = 10_000;
 const BOT_IDENTITY_TTL_BACKFILL_MARKER_KEY = 'backfill:bot-identity-ttl:v1';
 const BOT_IDENTITY_TTL_BACKFILL_MARKER_TTL_MS = 10 * 365 * 24 * 60 * 60 * 1000;
+const BOT_IDENTITY_TTL_BACKFILL_CURSOR_KEY = 'backfill:bot-identity-ttl:cursor:v1';
+const BOT_IDENTITY_TTL_BACKFILL_CURSOR_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
 const lastBotIdentityRenewalAt = new Map<string, number>();
 
@@ -57,6 +59,10 @@ return deleted
 `;
 
 type RedisScanClient = {
+  scan?(
+    cursor: string,
+    options: { MATCH: string; COUNT: number }
+  ): Promise<{ cursor: string | number; keys: string[] }>;
   scanIterator(options: { MATCH: string; COUNT: number }): AsyncIterable<string | string[]>;
   del(keys: string[]): Promise<unknown>;
   get?(key: string): Promise<string | null>;
@@ -572,6 +578,12 @@ export async function backfillKiloUserLinkTtls(
   const completed = await state.get<string>(BOT_IDENTITY_TTL_BACKFILL_MARKER_KEY);
   if (completed) return { processed: 0, remaining: false };
 
+  const storedCursor = await state.get<string>(BOT_IDENTITY_TTL_BACKFILL_CURSOR_KEY);
+  const initialCursor =
+    typeof storedCursor === 'string' && /^\d+$/.test(storedCursor) && storedCursor !== '0'
+      ? storedCursor
+      : '0';
+
   const withinBudget = (): boolean => {
     if (options.signal?.aborted) return false;
     if (options.deadlineMs !== undefined && Date.now() >= options.deadlineMs) return false;
@@ -581,6 +593,18 @@ export async function backfillKiloUserLinkTtls(
 
   let processed = 0;
   let remaining = false;
+
+  const persistCursor = async (cursor: string): Promise<void> => {
+    try {
+      await state.set(
+        BOT_IDENTITY_TTL_BACKFILL_CURSOR_KEY,
+        cursor,
+        BOT_IDENTITY_TTL_BACKFILL_CURSOR_TTL_MS
+      );
+    } catch {
+      // Best effort: losing the cursor only causes a later run to rescan earlier pages.
+    }
+  };
 
   const processBatch = async (rawKeys: string[]): Promise<void> => {
     const identityKeys = rawKeys.filter(
@@ -616,6 +640,65 @@ export async function backfillKiloUserLinkTtls(
     }
   };
 
+  if (typeof client.scan === 'function') {
+    const scan = client.scan.bind(client);
+    let cursor = initialCursor;
+    let lastCompletedCursor = cursor === '0' ? null : cursor;
+    let scanCompleted = false;
+    try {
+      while (true) {
+        if (!withinBudget()) {
+          remaining = true;
+          break;
+        }
+        const page = await scan(cursor, {
+          MATCH: BOT_IDENTITY_KEY_PATTERN,
+          COUNT: REDIS_SCAN_BATCH_SIZE,
+        });
+        const pageKeys = Array.isArray(page.keys) ? page.keys : [];
+        let pageCompleted = true;
+        for (let index = 0; index < pageKeys.length; index += REDIS_SCAN_BATCH_SIZE) {
+          if (!withinBudget()) {
+            remaining = true;
+            pageCompleted = false;
+            break;
+          }
+          await processBatch(pageKeys.slice(index, index + REDIS_SCAN_BATCH_SIZE));
+        }
+        if (!pageCompleted) break;
+        cursor = String(page.cursor);
+        if (cursor === '0') {
+          scanCompleted = true;
+          break;
+        }
+        lastCompletedCursor = cursor;
+      }
+    } finally {
+      if (!scanCompleted && lastCompletedCursor !== null && lastCompletedCursor !== '0') {
+        await persistCursor(lastCompletedCursor);
+      }
+    }
+    if (!remaining && scanCompleted) {
+      try {
+        await state.set(
+          BOT_IDENTITY_TTL_BACKFILL_MARKER_KEY,
+          '1',
+          BOT_IDENTITY_TTL_BACKFILL_MARKER_TTL_MS
+        );
+        try {
+          await state.delete(BOT_IDENTITY_TTL_BACKFILL_CURSOR_KEY);
+        } catch {
+          // Best effort: an orphaned cursor is ignored once the marker is present.
+        }
+      } catch {
+        if (lastCompletedCursor !== null && lastCompletedCursor !== '0') {
+          await persistCursor(lastCompletedCursor);
+        }
+      }
+    }
+    return { processed, remaining };
+  }
+
   let pendingKeys: string[] = [];
   for await (const scannedKeys of client.scanIterator({
     MATCH: BOT_IDENTITY_KEY_PATTERN,
@@ -650,6 +733,11 @@ export async function backfillKiloUserLinkTtls(
         '1',
         BOT_IDENTITY_TTL_BACKFILL_MARKER_TTL_MS
       );
+      try {
+        await state.delete(BOT_IDENTITY_TTL_BACKFILL_CURSOR_KEY);
+      } catch {
+        // Best effort: an orphaned cursor is ignored once the marker is present.
+      }
     } catch {
       // Best effort: a later run rescans and records completion again.
     }

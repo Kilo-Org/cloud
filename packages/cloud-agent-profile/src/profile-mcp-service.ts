@@ -33,7 +33,6 @@ import {
   MAX_MCP_ENV_OR_HEADERS,
   MAX_MCP_SERVER_NAME_LENGTH,
   MAX_PROFILE_MCP_SERVERS,
-  isReservedEnvironmentKey,
   mcpLocalConfigInputSchema,
   mcpLocalServerInputSchema,
   mcpRemoteConfigInputSchema,
@@ -115,85 +114,11 @@ type DestinationRule = {
 };
 
 /**
- * Environment variables that can steer execution, interpreter loading,
- * package tooling, VCS/TLS trust, or proxy routing for a local MCP command.
- * Used to prevent reusing stored environment secrets across changes to these
- * keys without knowing the secret values.
+ * A stored environment envelope is reused only when the full set of entries is
+ * unchanged. Any added, changed, or removed entry requires re-entering every
+ * secret so the stored value is never carried into a different process
+ * environment without the caller knowing its value.
  */
-const EXECUTION_OR_PROXY_ENV_KEYS: ReadonlySet<string> = new Set([
-  'NODE_PATH',
-  'NODE_TLS_REJECT_UNAUTHORIZED',
-  'NODE_USE_ENV_PROXY',
-  'PYTHONPATH',
-  'PYTHONHOME',
-  'PYTHONUSERBASE',
-  'PYTHONHTTPSVERIFY',
-  'PERL5LIB',
-  'PERLLIB',
-  'RUBYLIB',
-  'GEM_HOME',
-  'GEM_PATH',
-  'JAVA_TOOL_OPTIONS',
-  '_JAVA_OPTIONS',
-  'JDK_JAVA_OPTIONS',
-  'GLIBC_TUNABLES',
-  'PNPM_HOME',
-  'GIT_SSH',
-  'GIT_SSH_COMMAND',
-  'GIT_EXEC_PATH',
-  'GIT_TEMPLATE_DIR',
-  'GIT_ASKPASS',
-  'GIT_PROXY_COMMAND',
-  'GIT_SSL_CAINFO',
-  'GIT_SSL_CAPATH',
-  'GIT_SSL_NO_VERIFY',
-  'SSH_ASKPASS',
-  'SHELL',
-  'PAGER',
-  'EDITOR',
-  'VISUAL',
-  'BROWSER',
-  'TMPDIR',
-  'HTTP_PROXY',
-  'HTTPS_PROXY',
-  'ALL_PROXY',
-  'NO_PROXY',
-  'FTP_PROXY',
-  'SOCKS_PROXY',
-  'SSL_CERT_FILE',
-  'SSL_CERT_DIR',
-  'CURL_CA_BUNDLE',
-  'REQUESTS_CA_BUNDLE',
-]);
-
-const EXECUTION_OR_PROXY_ENV_PREFIXES = [
-  'LD_',
-  'DYLD_',
-  'BASH_FUNC_',
-  'XDG_',
-  'NPM_CONFIG_',
-  'PNPM_CONFIG_',
-  'BUN_CONFIG_',
-  'GIT_CONFIG_',
-  'GIT_SSH_',
-  'GIT_SSL_',
-  'DOTNET_',
-  'CORECLR_',
-  'PIP_',
-  'UV_',
-] as const;
-
-function isExecutionOrProxyEnvironmentKey(key: string): boolean {
-  const normalized = key.toUpperCase();
-  return (
-    isReservedEnvironmentKey(key) ||
-    isReservedEnvironmentKey(normalized) ||
-    isReservedEnvironmentKey(key.toLowerCase()) ||
-    EXECUTION_OR_PROXY_ENV_KEYS.has(normalized) ||
-    EXECUTION_OR_PROXY_ENV_PREFIXES.some(prefix => normalized.startsWith(prefix))
-  );
-}
-
 function assertSafeEnvironmentChange(
   values: Record<string, string>,
   stored: Record<string, StoredMcpSecretValue> | undefined
@@ -201,17 +126,18 @@ function assertSafeEnvironmentChange(
   const reusesMaskedSecret = Object.values(values).some(value => value === MASKED_SECRET_VALUE);
   if (!reusesMaskedSecret) return;
 
+  const storedValues = stored ?? {};
   for (const [key, value] of Object.entries(values)) {
-    if (value !== MASKED_SECRET_VALUE && isExecutionOrProxyEnvironmentKey(key)) {
-      throw new TRPCError({
-        code: 'BAD_REQUEST',
-        message: `Re-enter environment secrets before changing "${key}"`,
-      });
-    }
+    if (value === MASKED_SECRET_VALUE) continue;
+    const action = Object.hasOwn(storedValues, key) ? 'changing' : 'adding';
+    throw new TRPCError({
+      code: 'BAD_REQUEST',
+      message: `Re-enter environment secrets before ${action} "${key}"`,
+    });
   }
 
-  for (const key of Object.keys(stored ?? {})) {
-    if (isExecutionOrProxyEnvironmentKey(key) && !Object.hasOwn(values, key)) {
+  for (const key of Object.keys(storedValues)) {
+    if (!Object.hasOwn(values, key)) {
       throw new TRPCError({
         code: 'BAD_REQUEST',
         message: `Re-enter environment secrets before removing "${key}"`,

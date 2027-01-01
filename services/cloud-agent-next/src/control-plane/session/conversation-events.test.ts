@@ -987,14 +987,88 @@ it('keeps removed final answers and reads recent activity in one indexed query',
     ['2', '3', '4', '5', '6'].map(text => ({ text, tools: [] }))
   );
 
-  const selects = statements.filter(statement => /^\s*SELECT/i.test(statement.sql));
+  const selects = statements.filter(statement => /^\s*(?:SELECT|WITH)\b/i.test(statement.sql));
   expect(selects.length).toBeLessThanOrEqual(3);
+  const answerSelect = selects.find(
+    statement =>
+      statement.sql.includes("'message.removed'") && statement.sql.includes("'message.updated'")
+  );
+  expect(answerSelect).toBeDefined();
+  expect(answerSelect?.sql).toContain(`json_extract(e.payload, '$.event') = 'message.updated'`);
+  expect(answerSelect?.sql).toContain(
+    `json_extract(e.payload, '$.event') = 'conversation.message.updated'`
+  );
+  expect(answerSelect?.sql).not.toMatch(/\bentity_id\b\s+in\s*\(\s*select/i);
+  let answerUsesV1Index = false;
   for (const statement of selects) {
     const plan = sqlite.prepare(`EXPLAIN QUERY PLAN ${statement.sql}`).all(...statement.params);
-    expect(plan.map(row => String(row.detail)).some(detail => detail.includes('SCAN events'))).toBe(
-      false
-    );
+    const details = plan.map(row => String(row.detail));
+    expect(details.some(detail => detail.includes('SCAN events'))).toBe(false);
+    if (statement === answerSelect) {
+      answerUsesV1Index = details.some(detail => detail.includes('idx_events_v1_messages'));
+    }
   }
+  expect(answerUsesV1Index).toBe(true);
+});
+
+it('reads mixed v1 and native turn answers through both partial message indexes', async () => {
+  const { queries, publish, sqlite, statements } = await fixture();
+  publish({
+    type: 'message.updated',
+    timestamp: new Date(10).toISOString(),
+    properties: {
+      info: {
+        id: 'msg_turn_v1',
+        role: 'assistant',
+        sessionID: kiloSessionId,
+        parentID: userMessageId,
+        time: { created: 1 },
+      },
+    },
+  });
+  publish({
+    type: 'message.part.updated',
+    timestamp: new Date(11).toISOString(),
+    properties: {
+      part: {
+        id: 'prt_turn_v1',
+        messageID: 'msg_turn_v1',
+        sessionID: kiloSessionId,
+        type: 'text',
+        text: 'v1 answer',
+      },
+    },
+  });
+  publish(assistantUpdate('msg_turn_v2', 'native answer', userMessageId));
+
+  statements.length = 0;
+  const snapshot = queries.getTurnAssistantAnswersForUserMessage(
+    sessionId,
+    kiloSessionId,
+    userMessageId
+  );
+  expect(snapshot).toEqual({
+    finalAnswer: { text: 'native answer', tools: [] },
+    recentAnswers: [
+      { text: 'v1 answer', tools: [] },
+      { text: 'native answer', tools: [] },
+    ],
+  });
+
+  const selects = statements.filter(statement => /^\s*(?:SELECT|WITH)\b/i.test(statement.sql));
+  const answerSelect = selects.find(
+    statement =>
+      statement.sql.includes("'message.removed'") && statement.sql.includes("'message.updated'")
+  );
+  expect(answerSelect).toBeDefined();
+  expect(answerSelect?.sql).not.toMatch(/\bentity_id\b\s+in\s*\(\s*select/i);
+  const plan = sqlite
+    .prepare(`EXPLAIN QUERY PLAN ${answerSelect?.sql}`)
+    .all(...(answerSelect?.params ?? []));
+  const details = plan.map(row => String(row.detail));
+  expect(details.some(detail => detail.includes('SCAN events'))).toBe(false);
+  expect(details.some(detail => detail.includes('idx_events_v1_messages'))).toBe(true);
+  expect(details.some(detail => detail.includes('idx_events_kilo2_messages'))).toBe(true);
 });
 
 it('reconstructs v1 answers through indexed batched queries without N+1 part lookups', async () => {
@@ -1074,7 +1148,7 @@ it('reconstructs v1 answers through indexed batched queries without N+1 part loo
     { text: '5', tools: [] },
   ]);
 
-  const selects = statements.filter(statement => /^\s*SELECT/i.test(statement.sql));
+  const selects = statements.filter(statement => /^\s*(?:SELECT|WITH)\b/i.test(statement.sql));
   const partSelects = selects.filter(
     statement =>
       statement.sql.includes('message.part.updated') ||
@@ -1158,6 +1232,9 @@ it('ignores malformed kilocode payloads across assistant answer reads', async ()
   );
   expect(queries.getAssistantAnswerByMessageId(sessionId, messageID)).toEqual(answer);
   expect(queries.getAssistantAnswerByMessageId(sessionId, 'msg_zzz_malformed')).toBeNull();
+  expect(
+    queries.getTurnAssistantAnswersForUserMessage(sessionId, kiloSessionId, userMessageId)
+  ).toEqual({ finalAnswer: answer, recentAnswers: [answer] });
 });
 
 it('reads legacy partial v1 answers by message id without string session IDs', async () => {

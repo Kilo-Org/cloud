@@ -1,5 +1,6 @@
 import { BOT_USER_AGENT, BOT_VERSION, MAX_ITERATIONS, SUMMARY_MODEL } from '@/lib/bot/constants';
 import { getGitHubRepositoryFullNameFromThread } from '@/lib/bot/github-thread';
+import { hasUntrustedConversationContext } from '@/lib/bot/platforms/shared';
 import { getBotPlatform, type BotPlatform } from '@/lib/bot/platforms';
 import { composeBotAttachmentPromptContext, composeBotSystemPrompt } from '@/lib/bot/prompt';
 import { getGitHubRepositoryReference } from '@/lib/bot/platforms/github';
@@ -146,7 +147,7 @@ async function buildSystemPrompt(
     botPlatform.getConversationContext({ thread, triggerMessage, platformIntegration }),
   ]);
 
-  return composeBotSystemPrompt({
+  const instructions = composeBotSystemPrompt({
     platform: botPlatform.platform,
     documentationUrl: botPlatform.documentationUrl,
     hasGitHubRepositories: Boolean(githubContext?.repositories),
@@ -159,6 +160,11 @@ async function buildSystemPrompt(
     gitlabProjectContext: gitlabContext ? formatGitLabRepositoriesForPrompt(gitlabContext) : '',
     conversationContext,
   });
+
+  return {
+    instructions,
+    hasUntrustedConversationContext: hasUntrustedConversationContext(conversationContext),
+  };
 }
 
 async function pickSummaryModel(modelSlug: string): Promise<string> {
@@ -452,10 +458,11 @@ export async function runBotAgent(params: RunBotAgentParams): Promise<BotAgentCo
 
   const agent = new ToolLoopAgent({
     model: provider.chatModel(modelSlug),
-    instructions: systemPromptResult.value,
+    instructions: systemPromptResult.value.instructions,
     stopWhen: isStepCount(remainingIterations),
     tools:
-      params.allowSpawnCloudAgentSession === false
+      params.allowSpawnCloudAgentSession === false ||
+      systemPromptResult.value.hasUntrustedConversationContext
         ? {}
         : {
             spawnCloudAgentSession: tool({

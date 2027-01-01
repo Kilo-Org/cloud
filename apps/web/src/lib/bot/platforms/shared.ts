@@ -47,6 +47,17 @@ export const UNTRUSTED_CONVERSATION_CONTEXT_TAGS = [
   PROMPT_CONTEXT_TAGS.userMessage,
 ] as const;
 
+/**
+ * Whether a platform conversation context contains third-party or
+ * provider-authored content that must not be treated as user instructions.
+ */
+export function hasUntrustedConversationContext(conversationContext: string): boolean {
+  if (!conversationContext) return false;
+  const tags = UNTRUSTED_CONVERSATION_CONTEXT_TAGS.join('|');
+  if (new RegExp(`</?(?:${tags})(?=[\\s>/])`, 'i').test(conversationContext)) return true;
+  return /^- Channel (?:topic|purpose):/im.test(conversationContext);
+}
+
 /** Escape every closing sequence for `tag` in `text`. Case-insensitive. */
 export function escapeClosingTag(tag: string, text: string): string {
   const replacement = `<\\/${tag}`;

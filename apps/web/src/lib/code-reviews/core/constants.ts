@@ -14,6 +14,10 @@ export const REVIEW_MD_CONVERSION_RATE_WINDOW_SECONDS = 60 * 60;
 export const REVIEW_FIX_SESSION_RATE_LIMIT = 30;
 export const REVIEW_FIX_SESSION_RATE_WINDOW_SECONDS = 60 * 60;
 
+/** Max confirmation-page comment reads a single actor may trigger per rolling window (abuse cap). */
+export const REVIEW_FIX_CONFIRM_RATE_LIMIT = 30;
+export const REVIEW_FIX_CONFIRM_RATE_WINDOW_SECONDS = 60 * 60;
+
 export const DEFAULT_LIST_LIMIT = 50;
 
 export const MAX_LIST_LIMIT = 100;

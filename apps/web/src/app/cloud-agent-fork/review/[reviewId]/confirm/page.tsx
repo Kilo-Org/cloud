@@ -20,6 +20,11 @@ import {
   type FixReviewComment,
 } from '@/lib/code-reviews/fix-review/select-comments';
 import {
+  REVIEW_FIX_CONFIRM_RATE_LIMIT,
+  REVIEW_FIX_CONFIRM_RATE_WINDOW_SECONDS,
+} from '@/lib/code-reviews/core/constants';
+import { isSessionStartRateLimited } from '@/lib/code-reviews/core/session-start-rate-limit';
+import {
   REVIEW_FIX_SESSION_ERROR_CODES as FIX_SESSION_ERROR,
   getReviewFixConfirmationPath,
   getReviewFixErrorRedirectPath,
@@ -127,18 +132,29 @@ export default async function ConfirmFixSessionPage({
     redirect(getReviewFixErrorRedirectPath(FIX_SESSION_ERROR.fixSessionFailed));
   }
 
-  let pendingApprovalComments: FixReviewComment[];
-  try {
-    const selection = await selectFixReviewCommentsForReview({
-      repositoryFullName: review.repo_full_name,
-      pullNumber: review.pr_number,
-      prAuthor: review.pr_author,
-      initiatorKiloUserId: ctx.user.id,
-      integration,
-    });
-    pendingApprovalComments = selection.pendingApprovalComments;
-  } catch {
-    redirect(getReviewFixErrorRedirectPath(FIX_SESSION_ERROR.fixSessionFailed));
+  const commentsRateLimited = await isSessionStartRateLimited({
+    keyPrefix: 'review-fix-confirm',
+    ownerScope: review.owned_by_organization_id ?? 'personal',
+    userId: ctx.user.id,
+    limit: REVIEW_FIX_CONFIRM_RATE_LIMIT,
+    windowSeconds: REVIEW_FIX_CONFIRM_RATE_WINDOW_SECONDS,
+  });
+
+  let pendingApprovalComments: FixReviewComment[] = [];
+  if (!commentsRateLimited) {
+    try {
+      const selection = await selectFixReviewCommentsForReview({
+        repositoryFullName: review.repo_full_name,
+        pullNumber: review.pr_number,
+        prAuthor: review.pr_author,
+        initiatorKiloUserId: ctx.user.id,
+        integration,
+        pendingApprovalOnly: true,
+      });
+      pendingApprovalComments = selection.pendingApprovalComments;
+    } catch {
+      redirect(getReviewFixErrorRedirectPath(FIX_SESSION_ERROR.fixSessionFailed));
+    }
   }
 
   return (
@@ -166,6 +182,13 @@ export default async function ConfirmFixSessionPage({
         <Alert variant="destructive">
           <AlertDescription>
             Select at least one automated review comment to approve before starting a fix session.
+          </AlertDescription>
+        </Alert>
+      ) : null}
+      {commentsRateLimited ? (
+        <Alert variant="destructive">
+          <AlertDescription>
+            Too many review comment loads in the last hour. Try again later.
           </AlertDescription>
         </Alert>
       ) : null}

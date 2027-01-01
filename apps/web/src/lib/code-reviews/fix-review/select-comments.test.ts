@@ -394,7 +394,7 @@ describe('fix review comment approval helpers', () => {
     expect(requiresFixReviewCommentApproval({ authorType: 'User', authorId: 583231 })).toBe(false);
   });
 
-  it('binds the digest to id, authorId, path, line, and truncated body', () => {
+  it('binds the digest to id, authorId, authorLogin, path, line, and truncated body', () => {
     const original = comment({
       id: 301,
       authorId: 42,
@@ -407,6 +407,7 @@ describe('fix review comment approval helpers', () => {
     for (const changed of [
       { ...original, id: 302 },
       { ...original, authorId: 43 },
+      { ...original, authorLogin: 'another-login' },
       { ...original, path: 'src/other.ts' },
       { ...original, line: 13 },
       { ...original, body: `z${original.body.slice(1)}` },
@@ -417,7 +418,6 @@ describe('fix review comment approval helpers', () => {
     const sameTruncatedRepresentation = comment({
       ...original,
       body: `${original.body}${'y'.repeat(100)}`,
-      authorLogin: 'another-login',
     });
     expect(computeFixReviewCommentDigest(sameTruncatedRepresentation)).toBe(digest);
   });
@@ -705,6 +705,38 @@ describe('selectFixReviewCommentsForReview', () => {
     });
     expect(stale.comments).toEqual([]);
     expect(stale.pendingApprovalComments.map(entry => entry.id)).toEqual([91]);
+  });
+
+  it('skips permission lookups when only pending automated comments are requested', async () => {
+    const bot = comment({
+      id: 92,
+      authorLogin: 'kiloconnect[bot]',
+      authorType: 'Bot',
+      authorId: 240665456,
+    });
+    const lookupPermission = jest.fn(async (_login: string) => null);
+    const client = clientFixture({
+      listComments: async () => ({
+        comments: [bot, comment({ id: 93, authorLogin: 'stranger' })],
+        unreadCount: 0,
+      }),
+      lookupPermission,
+    });
+
+    const selection = await selectFixReviewCommentsForReview({
+      ...baseInput,
+      integration: {
+        id: 'integration-1',
+        platform_installation_id: '42',
+        github_app_type: 'standard',
+      },
+      deps: depsFixture(client),
+      pendingApprovalOnly: true,
+    });
+
+    expect(selection.comments).toEqual([]);
+    expect(selection.pendingApprovalComments.map(entry => entry.id)).toEqual([92]);
+    expect(lookupPermission).not.toHaveBeenCalled();
   });
 
   it('falls back to the initiator user token when the review has no integration', async () => {

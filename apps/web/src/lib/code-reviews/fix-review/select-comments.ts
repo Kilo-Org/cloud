@@ -104,6 +104,7 @@ export function computeFixReviewCommentDigest(comment: FixReviewComment): string
   const canonical = [
     comment.id,
     comment.authorId,
+    comment.authorLogin,
     comment.path,
     comment.line,
     truncateFixReviewCommentBody(comment.body),
@@ -547,6 +548,7 @@ async function selectFixReviewCommentsWithPending(input: {
   settledCommentIds: ReadonlySet<number>;
   lookupPermission: (login: string) => Promise<CollaboratorPermission | null>;
   approvedCommentDigests?: ReadonlyMap<number, string>;
+  includeSelected?: boolean;
 }): Promise<{ comments: FixReviewComment[]; pendingApprovalComments: FixReviewComment[] }> {
   // Only top-level comments can ask for a change. Replies carry the discussion
   // around one, including the replies the fix session writes itself.
@@ -554,34 +556,37 @@ async function selectFixReviewCommentsWithPending(input: {
     .filter(comment => comment.inReplyToId === null && !input.settledCommentIds.has(comment.id))
     .map(normalizeFixReviewComment);
 
-  // One lookup per distinct login, in the order the logins first appear, and
-  // never more of them in flight than the fixed limit: the lookup runs with the
-  // credential that serves every user of the installation.
-  const loginByKey = new Map<string, string>();
-  for (const comment of candidates) {
-    if (!needsPermissionLookup(comment, input.initiator)) continue;
-    if (requiresFixReviewCommentApproval(comment)) continue;
-    const key = loginKey(comment.authorLogin);
-    if (key.length === 0 || loginByKey.has(key)) continue;
-    loginByKey.set(key, comment.authorLogin);
-  }
-  const permissionByKey = new Map<string, CollaboratorPermission | null>();
-  await eachWithinConcurrency(
-    [...loginByKey],
-    FIX_REVIEW_PERMISSION_LOOKUP_CONCURRENCY,
-    async ([key, login]) => {
-      permissionByKey.set(key, await input.lookupPermission(login));
+  let selected: FixReviewComment[] = [];
+  if (input.includeSelected !== false) {
+    // One lookup per distinct login, in the order the logins first appear, and
+    // never more of them in flight than the fixed limit: the lookup runs with
+    // the credential that serves every user of the installation.
+    const loginByKey = new Map<string, string>();
+    for (const comment of candidates) {
+      if (!needsPermissionLookup(comment, input.initiator)) continue;
+      if (requiresFixReviewCommentApproval(comment)) continue;
+      const key = loginKey(comment.authorLogin);
+      if (key.length === 0 || loginByKey.has(key)) continue;
+      loginByKey.set(key, comment.authorLogin);
     }
-  );
+    const permissionByKey = new Map<string, CollaboratorPermission | null>();
+    await eachWithinConcurrency(
+      [...loginByKey],
+      FIX_REVIEW_PERMISSION_LOOKUP_CONCURRENCY,
+      async ([key, login]) => {
+        permissionByKey.set(key, await input.lookupPermission(login));
+      }
+    );
 
-  const selected = candidates.filter(comment => {
-    if (!needsPermissionLookup(comment, input.initiator)) return true;
-    if (requiresFixReviewCommentApproval(comment)) {
-      return hasMatchingFixReviewCommentApproval(comment, input.approvedCommentDigests);
-    }
-    const permission = permissionByKey.get(loginKey(comment.authorLogin));
-    return permission === 'admin' || permission === 'write';
-  });
+    selected = candidates.filter(comment => {
+      if (!needsPermissionLookup(comment, input.initiator)) return true;
+      if (requiresFixReviewCommentApproval(comment)) {
+        return hasMatchingFixReviewCommentApproval(comment, input.approvedCommentDigests);
+      }
+      const permission = permissionByKey.get(loginKey(comment.authorLogin));
+      return permission === 'admin' || permission === 'write';
+    });
+  }
   const pendingApprovalComments = candidates.filter(
     comment =>
       requiresFixReviewCommentApproval(comment) &&
@@ -760,6 +765,7 @@ export async function selectFixReviewCommentsForReview(input: {
   > | null;
   deps?: Partial<FixReviewSelectionDeps>;
   approvedCommentDigests?: ReadonlyMap<number, string>;
+  pendingApprovalOnly?: boolean;
 }): Promise<FixReviewSelection> {
   const deps: FixReviewSelectionDeps = { ...defaultDeps, ...input.deps };
   let credentialSource: FixReviewCredentialSource = 'unresolved';
@@ -785,6 +791,7 @@ export async function selectFixReviewCommentsForReview(input: {
       settledCommentIds,
       lookupPermission: login => client.lookupPermission(login),
       approvedCommentDigests: input.approvedCommentDigests,
+      includeSelected: !input.pendingApprovalOnly,
     });
 
     const selection = selectWithinPromptBudget(selected.comments, listing.unreadCount);

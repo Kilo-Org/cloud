@@ -7,6 +7,10 @@ import {
   FIX_REVIEW_APPROVED_COMMENT_FIELD,
   computeFixReviewCommentDigest,
 } from '@/lib/code-reviews/fix-review/select-comments';
+import {
+  REVIEW_FIX_CONFIRM_RATE_LIMIT,
+  REVIEW_FIX_CONFIRM_RATE_WINDOW_SECONDS,
+} from '@/lib/code-reviews/core/constants';
 
 const mockRedirect = jest.fn<(url: string) => never>();
 const mockGetUserFromAuthOrRedirect = jest.fn<(url: string) => Promise<{ id: string }>>();
@@ -19,6 +23,16 @@ const mockEnsureOrganizationAccess =
   jest.fn<(ctx: { user: { id: string } }, organizationId: string) => Promise<string>>();
 const mockAssertSignedOrganizationScope =
   jest.fn<(ctx: { user: { id: string } }, organizationId: string | null | undefined) => void>();
+const mockIsSessionStartRateLimited =
+  jest.fn<
+    (input: {
+      keyPrefix: string;
+      ownerScope: string;
+      userId: string;
+      limit: number;
+      windowSeconds: number;
+    }) => Promise<boolean>
+  >();
 const mockSelectFixReviewCommentsForReview = jest.fn<
   (input: {
     repositoryFullName: string;
@@ -26,6 +40,7 @@ const mockSelectFixReviewCommentsForReview = jest.fn<
     prAuthor: string;
     initiatorKiloUserId: string;
     integration: IntegrationFixture | null;
+    pendingApprovalOnly?: boolean;
   }) => Promise<{
     comments: FixReviewComment[];
     omittedCount: number;
@@ -58,6 +73,10 @@ jest.mock('@kilocode/web-shared/lib/user/server', () => ({
 }));
 jest.mock('@kilocode/web-shared/lib/trpc/init', () => ({
   createTRPCContext: () => mockCreateTRPCContext(),
+}));
+jest.mock('@/lib/code-reviews/core/session-start-rate-limit', () => ({
+  isSessionStartRateLimited: (input: Parameters<typeof mockIsSessionStartRateLimited>[0]) =>
+    mockIsSessionStartRateLimited(input),
 }));
 jest.mock('@/lib/code-reviews/db/code-reviews', () => ({
   getCodeReviewForFixSession: (reviewId: string) => mockGetCodeReviewForFixSession(reviewId),
@@ -175,6 +194,7 @@ describe('confirm fix session page', () => {
     mockGetIntegrationForFixSession.mockResolvedValue(makeIntegration());
     mockEnsureOrganizationAccess.mockResolvedValue('member');
     mockAssertSignedOrganizationScope.mockReturnValue(undefined);
+    mockIsSessionStartRateLimited.mockResolvedValue(false);
     mockSelectFixReviewCommentsForReview.mockResolvedValue({
       comments: [],
       omittedCount: 0,
@@ -275,7 +295,24 @@ describe('confirm fix session page', () => {
       prAuthor: 'pr-author',
       initiatorKiloUserId: USER_ID,
       integration: makeIntegration(),
+      pendingApprovalOnly: true,
     });
+  });
+
+  it('caps confirmation-page comment reads and skips the GitHub scan when over the cap', async () => {
+    mockIsSessionStartRateLimited.mockResolvedValue(true);
+
+    const text = renderedText(await renderPage());
+
+    expect(mockIsSessionStartRateLimited).toHaveBeenCalledWith({
+      keyPrefix: 'review-fix-confirm',
+      ownerScope: 'personal',
+      userId: USER_ID,
+      limit: REVIEW_FIX_CONFIRM_RATE_LIMIT,
+      windowSeconds: REVIEW_FIX_CONFIRM_RATE_WINDOW_SECONDS,
+    });
+    expect(mockSelectFixReviewCommentsForReview).not.toHaveBeenCalled();
+    expect(text).toContain('Too many review comment loads in the last hour');
   });
 
   it('denies personal reviews owned by another user before loading comments', async () => {

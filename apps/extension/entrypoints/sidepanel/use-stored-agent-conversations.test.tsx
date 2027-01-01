@@ -30,12 +30,16 @@ import {
   getSortedStoredConversationHistory,
   openStoredConversation,
 } from '@/src/shared/agent-conversation-tabs';
-import type { StoredAgentConversationStore } from '@/src/shared/agent-conversation-tabs';
+import type {
+  StoredAgentConversation,
+  StoredAgentConversationStore,
+} from '@/src/shared/agent-conversation-tabs';
 import { storedConversationIndexSchema } from './agent-conversation-schemas';
 import {
   MAX_STORED_EVENTS_PER_CONVERSATION,
   createNextStoredConversation,
   deleteStoredConversation,
+  resolveConversationHydration,
   updateStoredConversationEvents,
   updateStoredConversationSettings,
   useStoredAgentConversations,
@@ -207,6 +211,63 @@ describe('useStoredAgentConversations persistence', () => {
       for (const key of keys) {
         storedValues.delete(key);
       }
+    });
+  });
+
+  it('resolves hydrated conversation events without dropping concurrent updates', () => {
+    const target: StoredAgentConversation = {
+      events: [{ id: 'kept', role: 'user', text: 'kept', type: 'message' }],
+      eventsLoaded: false,
+      id: 'a',
+      mode: 'safe',
+      title: 'A',
+      updatedAt: '2026-06-30T00:00:00.000Z',
+    };
+    expect(
+      resolveConversationHydration(target, {
+        events: [
+          { id: 'kept', role: 'user', text: 'stale duplicate', type: 'message' },
+          { id: 'stored', role: 'assistant', text: 'stored reply', type: 'message' },
+        ],
+      })
+    ).toStrictEqual({
+      conversation: {
+        events: [
+          { id: 'stored', role: 'assistant', text: 'stored reply', type: 'message' },
+          { id: 'kept', role: 'user', text: 'kept', type: 'message' },
+        ],
+        eventsLoaded: true,
+        id: 'a',
+        mode: 'safe',
+        title: 'A',
+        updatedAt: '2026-06-30T00:00:00.000Z',
+      },
+      events: [
+        { id: 'kept', role: 'user', text: 'stale duplicate', type: 'message' },
+        { id: 'stored', role: 'assistant', text: 'stored reply', type: 'message' },
+      ],
+      status: 'hydrated',
+    });
+  });
+
+  it('marks unreadable stored conversation items as skipped', () => {
+    const target: StoredAgentConversation = {
+      events: [],
+      eventsLoaded: false,
+      hasUserMessage: true,
+      id: 'a',
+      title: 'A',
+      updatedAt: '2026-06-30T00:00:00.000Z',
+    };
+    expect(resolveConversationHydration(target, { events: 'not-an-array' })).toStrictEqual({
+      metadata: {
+        hasUserMessage: true,
+        id: 'a',
+        skipped: true,
+        title: 'A',
+        updatedAt: '2026-06-30T00:00:00.000Z',
+      },
+      status: 'skipped',
     });
   });
 
@@ -2086,6 +2147,7 @@ describe('useStoredAgentConversations persistence', () => {
       activeConversationId: atomStore.get(activeConversationIdAtom),
       closedRead: closedItemRead(),
     }).toStrictEqual({ activeConversationId: 'closed', closedRead: true });
+    expect(mockGetItems.mock.calls).toStrictEqual([[[itemKey('stored'), itemKey('closed')]]]);
     view.unmount();
   });
 

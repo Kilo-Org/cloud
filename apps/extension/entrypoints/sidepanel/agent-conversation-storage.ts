@@ -1072,6 +1072,48 @@ const MAX_HYDRATION_RETRY_DELAY_MS = 30_000;
 const hydrationRetryDelayMs = (attempt: number): number =>
   Math.min(50 * 2 ** Math.min(attempt - 1, 10), MAX_HYDRATION_RETRY_DELAY_MS);
 
+type ResolvedConversationHydration =
+  | {
+      readonly conversation: StoredAgentConversation;
+      readonly events: AgentConversationEvent[];
+      readonly status: 'hydrated';
+    }
+  | {
+      readonly metadata: StoredConversationMetadata;
+      readonly status: 'skipped';
+    };
+
+export const resolveConversationHydration = (
+  target: StoredAgentConversation,
+  storedItem: unknown
+): ResolvedConversationHydration => {
+  const parsedItem = storedConversationEventsSchema.safeParse(storedItem);
+  if (!parsedItem.success) {
+    return { metadata: toSkippedConversationMetadata(target), status: 'skipped' };
+  }
+  const hydratedEvents = normalizeParsedConversationEvents(parsedItem.data.events);
+  const currentEventIds = new Set(target.events.map(event => event.id));
+  const mergedEvents = stripLegacyLeadingGreeting([
+    ...hydratedEvents.filter(event => !currentEventIds.has(event.id)),
+    ...target.events,
+  ]);
+  return {
+    conversation: {
+      events: mergedEvents,
+      eventsLoaded: true,
+      id: target.id,
+      ...(target.mode === undefined ? {} : { mode: target.mode }),
+      ...(target.model === undefined ? {} : { model: target.model }),
+      ...(target.selectedTabId === undefined ? {} : { selectedTabId: target.selectedTabId }),
+      ...(target.thinkingEffort === undefined ? {} : { thinkingEffort: target.thinkingEffort }),
+      title: target.title,
+      updatedAt: target.updatedAt,
+    },
+    events: hydratedEvents,
+    status: 'hydrated',
+  };
+};
+
 export const useStoredAgentConversations = ({
   enabled = true,
 }: {
@@ -1286,7 +1328,7 @@ export const useStoredAgentConversations = ({
           return;
         }
         const latest = storeRef.current;
-        const conversationsById = new Map(
+        const latestConversationsById = new Map(
           latest.conversations.map(conversation => [conversation.id, conversation] as const)
         );
         const hydratedById = new Map<string, StoredAgentConversation>();
@@ -1294,39 +1336,18 @@ export const useStoredAgentConversations = ({
         const skippedMetadata: StoredConversationMetadata[] = [];
         const sourceEventUpdates: [string, AgentConversationEvent[]][] = [];
         for (const { conversationId, hydrationKey, itemKey } of pendingEntries) {
-          const target = conversationsById.get(conversationId);
-          if (target === undefined || target.eventsLoaded !== false) {
-            hydrationRetriesRef.current.delete(hydrationKey);
-            continue;
-          }
-          const parsedItem = storedConversationEventsSchema.safeParse(items.get(itemKey));
-          if (!parsedItem.success) {
-            hydrationRetriesRef.current.delete(hydrationKey);
-            skippedIds.add(conversationId);
-            skippedMetadata.push(toSkippedConversationMetadata(target));
-            continue;
-          }
+          const target = latestConversationsById.get(conversationId);
           hydrationRetriesRef.current.delete(hydrationKey);
-          const hydratedEvents = normalizeParsedConversationEvents(parsedItem.data.events);
-          const currentEventIds = new Set(target.events.map(event => event.id));
-          const mergedEvents = stripLegacyLeadingGreeting([
-            ...hydratedEvents.filter(event => !currentEventIds.has(event.id)),
-            ...target.events,
-          ]);
-          hydratedById.set(conversationId, {
-            events: mergedEvents,
-            eventsLoaded: true,
-            id: target.id,
-            ...(target.mode === undefined ? {} : { mode: target.mode }),
-            ...(target.model === undefined ? {} : { model: target.model }),
-            ...(target.selectedTabId === undefined ? {} : { selectedTabId: target.selectedTabId }),
-            ...(target.thinkingEffort === undefined
-              ? {}
-              : { thinkingEffort: target.thinkingEffort }),
-            title: target.title,
-            updatedAt: target.updatedAt,
-          });
-          sourceEventUpdates.push([conversationId, hydratedEvents]);
+          if (target !== undefined && target.eventsLoaded === false) {
+            const resolved = resolveConversationHydration(target, items.get(itemKey));
+            if (resolved.status === 'hydrated') {
+              hydratedById.set(conversationId, resolved.conversation);
+              sourceEventUpdates.push([conversationId, resolved.events]);
+            } else {
+              skippedIds.add(conversationId);
+              skippedMetadata.push(resolved.metadata);
+            }
+          }
         }
         const snapshot = persistedSnapshotRef.current;
         if (snapshot !== null && (skippedMetadata.length > 0 || sourceEventUpdates.length > 0)) {

@@ -1,9 +1,16 @@
 /**
- * Create-session response parser.
+ * `create_session` wire helpers and response parser.
  *
- * `create_session` is a session-scoped viewer command sent on the user-web
- * socket. Its success body is the strict `protocolVersion: 1` envelope
- * (see `createSessionResponseV1Schema`). Anything outside that shape — extra
+ * `create_session` has two wire forms:
+ *
+ * - Session-scoped: a viewer command sent on the user-web socket, fenced to a
+ *   known Kilo session ID.
+ * - Connection-scoped: sent by `createRemoteSessionOnConnection` on a specific
+ *   CLI viewer connection, omitting `sessionId` on the wire so the CLI
+ *   provisions a fresh session.
+ *
+ * Its success body is the strict `protocolVersion: 1` envelope (see
+ * `createSessionResponseV1Schema`). Anything outside that shape — extra
  * fields, missing fields, the wrong protocol version, or a non-string
  * `sessionID` — is rejected; the relay is the source of truth for this
  * envelope and any drift must fail closed.

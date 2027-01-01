@@ -199,7 +199,7 @@ describe('getKiloPassReferralRewardPresentation', () => {
     expect(presentation.earnedLabel).toContain('Nov 5, 2026');
   });
 
-  it('prefers an expiry date before review and pending hints', () => {
+  it('prefers review hints over dates and expiry over pending hints', () => {
     const expiring = getKiloPassReferralRewardPresentation(
       reward({
         status: 'pending',
@@ -218,7 +218,11 @@ describe('getKiloPassReferralRewardPresentation', () => {
     );
 
     const review = getKiloPassReferralRewardPresentation(
-      reward({ status: 'review_required', appliedAt: null, expiresAt: null })
+      reward({
+        status: 'review_required',
+        appliedAt: '2026-12-05T12:00:00.000Z',
+        expiresAt: '2027-11-05T12:00:00.000Z',
+      })
     );
     expect(review.statusTone).toBe('warn');
     expect(review.detailLabel).toBe(i18n.t('kiloPass.referrals.reviewRequired'));

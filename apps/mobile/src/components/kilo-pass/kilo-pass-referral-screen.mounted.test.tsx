@@ -245,6 +245,7 @@ describe('KiloPassReferralScreen mounted', () => {
     expect(nodesWithTestIdPrefix(renderer, 'referral-tile-')).toHaveLength(6);
     expect(nodesWithTestIdPrefix(renderer, 'referral-reward-')).toHaveLength(2);
     const progress = renderer.root.findByProps({ accessibilityRole: 'progressbar' });
+    expect(progress.props.accessible).toBe(true);
     expect(progress.props.accessibilityValue).toEqual({ min: 0, max: 5, now: 2 });
     const text = renderedText(renderer);
     expect(text).toContain('kiloPass.referrals.eligibilityReadyTitle');

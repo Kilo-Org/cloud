@@ -37,11 +37,14 @@ import { useTRPC } from '@/lib/trpc';
 import { cn } from '@/lib/utils';
 
 const STATUS_TONE_CLASS = {
-  good: 'bg-good-tile-bg text-good',
-  warn: 'bg-warn-tile-bg text-warn',
-  muted: 'bg-secondary-fill text-muted-foreground',
-  danger: 'bg-danger-tile-bg text-destructive',
-} satisfies Record<KiloPassReferralRewardPresentation['statusTone'], string>;
+  good: { pill: 'bg-good-tile-bg', text: 'text-good' },
+  warn: { pill: 'bg-warn-tile-bg', text: 'text-warn' },
+  muted: { pill: 'bg-secondary-fill', text: 'text-muted-foreground' },
+  danger: { pill: 'bg-danger-tile-bg', text: 'text-destructive' },
+} satisfies Record<
+  KiloPassReferralRewardPresentation['statusTone'],
+  { pill: string; text: string }
+>;
 
 function KiloPassReferralFrame({ children }: { children: ReactNode }) {
   const { t } = useTranslation();
@@ -176,6 +179,7 @@ function ReferrerCapCard({ progress }: Readonly<{ progress: KiloPassReferralCapP
         <Text variant="muted">{valueLabel}</Text>
       </View>
       <View
+        accessible
         accessibilityLabel={joinAccessibleName([label, valueLabel])}
         accessibilityRole="progressbar"
         accessibilityValue={{
@@ -231,10 +235,12 @@ function RewardRow({ reward }: Readonly<{ reward: KiloPassReferralRewardPresenta
           <View
             className={cn(
               'min-w-0 shrink rounded-full px-2 py-0.5',
-              STATUS_TONE_CLASS[reward.statusTone]
+              STATUS_TONE_CLASS[reward.statusTone].pill
             )}
           >
-            <Text className="text-xs font-medium">{reward.statusLabel}</Text>
+            <Text className={cn('text-xs font-medium', STATUS_TONE_CLASS[reward.statusTone].text)}>
+              {reward.statusLabel}
+            </Text>
           </View>
           <Text variant="caption" className="shrink-0">
             {reward.earnedLabel}

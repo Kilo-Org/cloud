@@ -211,6 +211,9 @@ function getReferralStatusPresentation(
 }
 
 function getReferralDetailLabel(reward: KiloPassReferralReward): string | null {
+  if (reward.status === 'review_required') {
+    return i18n.t('kiloPass.referrals.reviewRequired');
+  }
   const appliedAt = formatReferralDate(reward.appliedAt);
   if (appliedAt) {
     return i18n.t('kiloPass.referrals.appliedOn', { date: appliedAt });
@@ -218,9 +221,6 @@ function getReferralDetailLabel(reward: KiloPassReferralReward): string | null {
   const expiresAt = formatReferralDate(reward.expiresAt);
   if (expiresAt) {
     return i18n.t('kiloPass.referrals.expiresOn', { date: expiresAt });
-  }
-  if (reward.status === 'review_required') {
-    return i18n.t('kiloPass.referrals.reviewRequired');
   }
   if (reward.status === 'pending' || reward.status === 'earned') {
     return i18n.t('kiloPass.referrals.pendingHint');

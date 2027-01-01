@@ -44,6 +44,7 @@ type HistoryTicket = {
   generation: number;
   cancelled: boolean;
   committed: boolean;
+  rendered: boolean;
   info?: Kilo2Session;
   render?: HistoryRender;
   ready: Promise<void>;
@@ -86,6 +87,19 @@ const retryStatusSchema = z.object({
   error: z.object({ message: z.string() }),
 });
 const syntheticEventIdSchema = z.string().startsWith('evt_');
+
+/**
+ * Select tickets that must be re-read after the session was marked stale during
+ * rendering. Deferred projections are idempotent through the digest cache and
+ * must re-read to pick up newer state. Completed immediate projections already
+ * resolved `done` and must not re-render: they would emit duplicate updates and
+ * lose any retry error.
+ */
+export function selectStaleHistoryTickets<
+  T extends { kind: 'deferred' | 'immediate'; rendered: boolean },
+>(tickets: readonly T[]): T[] {
+  return tickets.filter(ticket => ticket.kind === 'deferred' || !ticket.rendered);
+}
 
 /** V2 uses SSE comments for heartbeats. Preserve them as wrapper liveness evidence. */
 export async function* readKilo2Sse(
@@ -404,6 +418,7 @@ export function createKilo2EventFeed(
       generation: 0,
       cancelled: false,
       committed: false,
+      rendered: false,
       ready: ready.promise,
       resolveReady: ready.resolve,
       done: done.promise,
@@ -561,6 +576,7 @@ export function createKilo2EventFeed(
     while (index < tickets.length) {
       const ticket = tickets[index];
       if (ticket.cancelled) {
+        ticket.rendered = true;
         if (ticket.kind === 'immediate') ticket.resolveDone();
         index += 1;
         continue;
@@ -569,6 +585,7 @@ export function createKilo2EventFeed(
         let last: HistoryTicket | undefined;
         while (index < tickets.length && tickets[index].kind === 'deferred') {
           const current = tickets[index];
+          current.rendered = true;
           if (!current.cancelled && current.render) last = current;
           index += 1;
         }
@@ -590,6 +607,7 @@ export function createKilo2EventFeed(
         }
         continue;
       }
+      ticket.rendered = true;
       if (!ticket.render) {
         ticket.resolveDone();
         index += 1;
@@ -671,7 +689,7 @@ export function createKilo2EventFeed(
           return;
         }
         await renderHistoryBatch(state, tickets, page);
-        if (state.stale) requeueHistoryTickets(state, tickets);
+        if (state.stale) requeueHistoryTickets(state, selectStaleHistoryTickets(tickets));
         const newerAfterRender = state.stale || state.queued.some(ticket => !ticket.cancelled);
         if (!state.disposed && !signal.aborted && !newerAfterRender) {
           state.cache = {

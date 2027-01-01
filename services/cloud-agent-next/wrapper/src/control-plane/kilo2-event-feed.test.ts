@@ -1,6 +1,11 @@
 import { rejects } from 'node:assert/strict';
 import { expect, it } from 'bun:test';
-import { createKilo2EventFeed, nativeTurnError, readKilo2Sse } from './kilo2-event-feed.js';
+import {
+  createKilo2EventFeed,
+  nativeTurnError,
+  readKilo2Sse,
+  selectStaleHistoryTickets,
+} from './kilo2-event-feed.js';
 import { classifyAssistantFailure } from '../../../src/shared/assistant-failure.js';
 import { kilo2ConversationMessageSchema } from '../../../src/shared/kilo2-conversation.js';
 import { classifyCloudAgentFailure } from '@kilocode/worker-utils/cloud-agent-failure';
@@ -2419,6 +2424,171 @@ it('runs a trailing history read when deltas mark the session stale during rende
     );
     expect(updateTexts()).toEqual(['old', 'new']);
     expect(messageReads).toBe(2);
+  } finally {
+    releaseLookup.resolve();
+    feed.close();
+    await native.stop(true);
+  }
+});
+
+it('requeues only deferred and unrendered tickets after a stale render', () => {
+  const tickets = [
+    { id: 'deferred-rendered', kind: 'deferred' as const, rendered: true },
+    { id: 'deferred-pending', kind: 'deferred' as const, rendered: false },
+    { id: 'immediate-rendered', kind: 'immediate' as const, rendered: true },
+    { id: 'immediate-pending', kind: 'immediate' as const, rendered: false },
+  ];
+  expect(selectStaleHistoryTickets(tickets).map(ticket => ticket.id)).toEqual([
+    'deferred-rendered',
+    'deferred-pending',
+    'immediate-pending',
+  ]);
+});
+
+it('does not re-render a completed immediate projection when a later stale render requeues', async () => {
+  const directory = '/workspace';
+  const sessionID = 'ses_stale_mixed';
+  const events: KiloFeedEvent[] = [];
+  const activities: HarnessActivityEvent[] = [];
+  let controller: ReadableStreamDefaultController<Uint8Array> | undefined;
+  const lookupStarted = Promise.withResolvers<void>();
+  const releaseLookup = Promise.withResolvers<void>();
+  let messageReads = 0;
+  const frame = (type: string, id: string, data: Record<string, unknown>) =>
+    new TextEncoder().encode(
+      `data: ${JSON.stringify({ id, type, data, created: 10, location: { directory } })}\n\n`
+    );
+  const native = Bun.serve({
+    hostname: '127.0.0.1',
+    port: 0,
+    async fetch(request) {
+      const url = new URL(request.url);
+      if (url.pathname === '/api/event')
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            start(stream) {
+              controller = stream;
+              stream.enqueue(
+                new TextEncoder().encode(
+                  `data: ${JSON.stringify({ id: 'evt_connected', type: 'server.connected', data: {}, created: 1 })}\n\n`
+                )
+              );
+            },
+          }),
+          { headers: { 'content-type': 'text/event-stream' } }
+        );
+      if (url.pathname.endsWith('/message')) {
+        if (url.searchParams.get('cursor')) {
+          lookupStarted.resolve();
+          await releaseLookup.promise;
+          return Response.json({
+            data: [{ id: 'msg_prompt', type: 'user', text: 'Run', time: { created: 1 } }],
+            cursor: { next: null },
+          });
+        }
+        messageReads += 1;
+        if (messageReads === 1)
+          return Response.json({
+            data: [
+              {
+                id: 'msg_step',
+                type: 'assistant',
+                time: { created: 2, completed: 3 },
+                content: [{ type: 'text', text: 'step' }],
+              },
+            ],
+            cursor: { next: null },
+          });
+        if (messageReads === 2)
+          return Response.json({
+            data: [
+              {
+                id: 'msg_answer',
+                type: 'assistant',
+                time: { created: 4 },
+                content: [{ type: 'text', text: 'old' }],
+              },
+            ],
+            cursor: { next: 'cursor_old' },
+          });
+        return Response.json({
+          data: [
+            {
+              id: 'msg_answer',
+              type: 'assistant',
+              time: { created: 4, completed: 5 },
+              content: [{ type: 'text', text: 'new' }],
+            },
+            { id: 'msg_prompt', type: 'user', text: 'Run', time: { created: 1 } },
+          ],
+          cursor: { next: null },
+        });
+      }
+      return Response.json({
+        data: { id: sessionID, location: { directory }, time: { created: 0, updated: 10 } },
+      });
+    },
+  });
+  const feed = createKilo2EventFeed({
+    source: { server: { url: native.url.origin }, directory, nativeRuntimeId: 'runtime_local' },
+    signal: AbortSignal.timeout(5000),
+    messageCoalesceMs: 1,
+    readTimeoutMs: 1000,
+    onEvent: event => events.push(event),
+    onHarnessActivity: event => activities.push(event),
+    onFailure() {},
+  });
+  const updates = () => events.filter(event => event.type === 'conversation.message.updated');
+  const updateTexts = () =>
+    updates().map(
+      event => (event.properties.message as { content?: { text?: string }[] }).content?.[0]?.text
+    );
+  async function waitForTest(predicate: () => boolean, message: string) {
+    for (let attempt = 0; attempt < 400; attempt++) {
+      if (predicate()) return;
+      await Bun.sleep(5);
+    }
+    throw new Error(message);
+  }
+  try {
+    await feed.open();
+    controller?.enqueue(
+      frame('session.step.started', 'evt_step', {
+        sessionID,
+        assistantMessageID: 'msg_step',
+      })
+    );
+    await waitForTest(
+      () => updateTexts().includes('step'),
+      'Immediate step projection did not render'
+    );
+    controller?.enqueue(frame('session.tool.started', 'evt_tool', { sessionID }));
+    await lookupStarted.promise;
+    controller?.enqueue(
+      frame('session.text.delta', 'evt_delta', {
+        sessionID,
+        assistantMessageID: 'msg_answer',
+        ordinal: 0,
+        delta: 'new',
+      })
+    );
+    await waitForTest(
+      () => activities.some(event => event.activity.type === 'delta'),
+      'Delta was not translated while rendering'
+    );
+    releaseLookup.resolve();
+    await waitForTest(
+      () => updateTexts().includes('new'),
+      'Stale render did not trigger a trailing fresh projection'
+    );
+    expect(updateTexts().filter(text => text === 'step')).toHaveLength(1);
+    expect(updateTexts().filter(text => text === 'old')).toHaveLength(1);
+    expect(
+      activities.filter(
+        event => event.activity.type === 'message' && event.activity.message.id === 'msg_step'
+      )
+    ).toHaveLength(1);
+    expect(messageReads).toBe(3);
   } finally {
     releaseLookup.resolve();
     feed.close();

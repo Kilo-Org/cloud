@@ -38,12 +38,15 @@ export type RemoteCommandParseResult =
  * replacement/disconnect and malformed/oversized/upgrade-required failures
  * clear it to `[]`.
  *
- * `canExitSession` mirrors the CLI-advertised flag from the latest valid
- * catalog: `true` when the connected CLI supports the `exit_cli`
- * session-detach wire command, `undefined` for old / unknown CLIs that
- * never report it. The mobile /exit flow gates on
- * `state.canExitSession === true`; anything else fails closed against the
- * non-retryable upgrade message.
+ * `canExitSession` is the CLI-advertised flag from a successful catalog parse:
+ * `true` when that catalog advertises support for the `exit_cli`
+ * session-detach wire command, `false` when it explicitly advertises
+ * `false`, and `undefined` when the flag is absent (old / unknown CLIs).
+ * It is also cleared to `undefined` in every non-success state: while command
+ * discovery is loading, on failure (transient refresh error, malformed or
+ * oversized catalog, upgrade-required, legacy no-commands), and on owner
+ * replacement or disconnect. Consumers must gate on
+ * `state.canExitSession === true` and fail closed otherwise.
  *
  * `refresh: 'error'` indicates a transient failure that retained the prior
  * catalog; `refresh: 'upgrade-required'` indicates a relay-reported

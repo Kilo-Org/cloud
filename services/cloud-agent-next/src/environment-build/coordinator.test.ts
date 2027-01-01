@@ -365,13 +365,26 @@ const OK_GIT_SOURCE: BuilderGitSource = {
   git: { url: 'https://github.com/acme/widgets.git' },
 };
 
-function v2Fixture(memberCount: number) {
+function v2Fixture(
+  memberCount: number,
+  platform: EnvironmentReferenceRepository['identity']['platform'] = 'github'
+) {
   const repositories: EnvironmentReferenceRepository[] = Array.from(
     { length: memberCount },
     (_, index): EnvironmentReferenceRepository => {
       const repoFullName = `acme/repo-${index}`;
+      const identity: EnvironmentReferenceRepository['identity'] =
+        platform === 'github'
+          ? { platform, repoFullName }
+          : platform === 'gitlab'
+            ? { platform, cloneUrl: `https://gitlab.com/${repoFullName}.git` }
+            : {
+                platform,
+                workspaceUuid: `workspace-${index}`,
+                repositoryUuid: `repository-${index}`,
+              };
       return {
-        identity: { platform: 'github', repoFullName },
+        identity,
         repoFullName,
         leaf: `repo-${index}`,
       };
@@ -1502,6 +1515,64 @@ describe('bounded member authorization', () => {
     await Promise.resolve();
     await Promise.resolve();
     expect(calls).toHaveLength(8);
+  });
+
+  it.each(['gitlab', 'bitbucket'] as const)(
+    'retries %s lease contention once after its batch settles',
+    async platform => {
+      const { record, repositories } = v2Fixture(2, platform);
+      const calls: string[] = [];
+      const sibling = deferred<BuilderGitSource>();
+      const harness = await createHarness({
+        environment: {
+          gitSource: async ({ member }) => {
+            calls.push(member.repoFullName);
+            if (member.repoFullName === repositories[0]!.repoFullName) {
+              const attempts = calls.filter(name => name === repositories[0]!.repoFullName).length;
+              return attempts === 1 ? { ok: false, reason: 'unavailable' } : OK_GIT_SOURCE;
+            }
+            return sibling.promise;
+          },
+        },
+      });
+
+      let settled = false;
+      const result = authorizeMembers(harness.coordinator, record).finally(() => {
+        settled = true;
+      });
+      await waitFor(() => calls.length === 2);
+      await Promise.resolve();
+      expect(settled).toBe(false);
+      expect(calls).toEqual([repositories[0]!.repoFullName, repositories[1]!.repoFullName]);
+
+      sibling.resolve(OK_GIT_SOURCE);
+      await expect(result).resolves.toBe('ok');
+      expect(calls).toEqual([
+        repositories[0]!.repoFullName,
+        repositories[1]!.repoFullName,
+        repositories[0]!.repoFullName,
+      ]);
+    }
+  );
+
+  it('returns unavailable when a GitLab retry is still unavailable', async () => {
+    const { record, repositories } = v2Fixture(2, 'gitlab');
+    const calls: string[] = [];
+    const harness = await createHarness({
+      environment: {
+        gitSource: async ({ member }) => {
+          calls.push(member.repoFullName);
+          return { ok: false, reason: 'unavailable' };
+        },
+      },
+    });
+
+    await expect(authorizeMembers(harness.coordinator, record)).resolves.toBe('unavailable');
+    expect(calls).toEqual([
+      repositories[0]!.repoFullName,
+      repositories[1]!.repoFullName,
+      repositories[0]!.repoFullName,
+    ]);
   });
 });
 

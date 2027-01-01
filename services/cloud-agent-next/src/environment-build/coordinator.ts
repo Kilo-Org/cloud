@@ -1315,25 +1315,42 @@ export class EnvironmentBuildCoordinator {
   ): Promise<'ok' | 'unavailable' | 'unauthorized'> {
     const members = buildInputMembers(input);
     if (members.length === 0) return 'unauthorized';
+    const lookup = (member: EnvironmentReferenceRepository) => {
+      try {
+        return this.deps.environment
+          .gitSource({ reference: input.reference, member, actorUserId })
+          .then(
+            git => ({ kind: 'result' as const, git }),
+            (error: unknown) => ({ kind: 'threw' as const, error })
+          );
+      } catch (error) {
+        return Promise.resolve({ kind: 'threw' as const, error });
+      }
+    };
     for (let offset = 0; offset < members.length; offset += MEMBER_AUTHORIZATION_CONCURRENCY) {
       const batch = members.slice(offset, offset + MEMBER_AUTHORIZATION_CONCURRENCY);
-      const outcomes = batch.map(member => {
-        try {
-          return this.deps.environment
-            .gitSource({ reference: input.reference, member, actorUserId })
-            .then(
-              git => ({ kind: 'result' as const, git }),
-              (error: unknown) => ({ kind: 'threw' as const, error })
-            );
-        } catch (error) {
-          return Promise.resolve({ kind: 'threw' as const, error });
-        }
-      });
-      for (const pending of outcomes) {
+      const outcomes = batch.map(member => ({ member, pending: lookup(member) }));
+      for (const { member, pending } of outcomes) {
         const outcome = await pending;
         if (outcome.kind === 'threw') throw outcome.error;
-        if (!outcome.git.ok) {
-          return outcome.git.reason === 'unavailable' ? 'unavailable' : 'unauthorized';
+        let git = outcome.git;
+        if (
+          !git.ok &&
+          git.reason === 'unavailable' &&
+          batch.length > 1 &&
+          (member.identity.platform === 'gitlab' || member.identity.platform === 'bitbucket')
+        ) {
+          // Siblings sharing one OAuth integration can pass the refresh precheck
+          // together, then lose the exchange-lease race and report unavailable.
+          // Wait for the batch to settle so a winning sibling has stored the new
+          // credential, then retry once to reuse it instead of deferring the build.
+          await Promise.all(outcomes.map(entry => entry.pending));
+          const retried = await lookup(member);
+          if (retried.kind === 'threw') throw retried.error;
+          git = retried.git;
+        }
+        if (!git.ok) {
+          return git.reason === 'unavailable' ? 'unavailable' : 'unauthorized';
         }
       }
     }

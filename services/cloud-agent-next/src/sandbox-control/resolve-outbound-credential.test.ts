@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+  readRecordedContainerTarget,
   resolveOutboundCredential,
   resolveOutboundCredentials,
   type OutboundCredentialTarget,
@@ -553,5 +554,621 @@ describe('resolveOutboundCredentials batch routing', () => {
       })
     ).resolves.toEqual([{ ok: true, result: null }]);
     expect(f.resolveCredential).not.toHaveBeenCalled();
+  });
+
+  it('treats a container namespace without recorded-target lookups as having no target', async () => {
+    const credential = createControlPlaneCredential(SANDBOX_ID, 'secret');
+    const env = {
+      SANDBOX_CONTAINERS: {
+        idFromName: (id: string) => ({ toString: () => `container:${id}` }),
+      },
+      SANDBOX_CONTROL: { getByName: vi.fn(() => ({ resolveCredential: vi.fn() })) },
+    } as unknown as Cloudflare.Env;
+
+    await expect(
+      resolveOutboundCredentials(env, {
+        credentials: [credential],
+        outboundContainerId: `container:${SANDBOX_ID}`,
+        url: 'https://api.example.com/resource',
+        method: 'GET',
+      })
+    ).resolves.toEqual([{ ok: true, result: null }]);
+  });
+
+  it('returns null outcomes for invalid, kilo, wrong-container, and target-mismatched aliases', async () => {
+    const f = fixture();
+    const sandboxCredential = createControlPlaneCredential(SANDBOX_ID, 'secret');
+    const builderCredential = createControlPlaneCredential(
+      builderCredentialScope(ENVIRONMENT_ID),
+      'secret'
+    );
+    const kiloCredential = createControlPlaneCredential(SANDBOX_ID, 'kilo');
+    const physicalBuilderId = await builderSandboxId(ENVIRONMENT_ID);
+
+    await expect(
+      resolveOutboundCredentials(f.env, {
+        credentials: ['not-a-control-credential', kiloCredential, sandboxCredential],
+        outboundContainerId: `container:${SENDER_ID}`,
+        url: 'https://api.example.com/resource',
+        method: 'GET',
+      })
+    ).resolves.toEqual([
+      { ok: true, result: null },
+      { ok: true, result: null },
+      { ok: true, result: null },
+    ]);
+    await expect(
+      resolveOutboundCredentials(f.env, {
+        credentials: [sandboxCredential],
+        outboundContainerId: '',
+        url: 'https://api.example.com/resource',
+        method: 'GET',
+      })
+    ).resolves.toEqual([{ ok: true, result: null }]);
+    await expect(
+      resolveOutboundCredentials(f.env, {
+        credentials: [sandboxCredential],
+        outboundContainerId: `container:${SANDBOX_ID}`,
+        url: 'https://api.example.com/resource',
+        method: 'GET',
+        credentialTarget: 'environment-build',
+      })
+    ).resolves.toEqual([{ ok: true, result: null }]);
+    await expect(
+      resolveOutboundCredentials(f.env, {
+        credentials: [builderCredential],
+        outboundContainerId: `container:${physicalBuilderId}`,
+        url: 'https://api.example.com/resource',
+        method: 'GET',
+        credentialTarget: 'sandbox',
+      })
+    ).resolves.toEqual([{ ok: true, result: null }]);
+    await expect(
+      resolveOutboundCredentials(f.env, {
+        credentials: [builderCredential],
+        outboundContainerId: `container:${SENDER_ID}`,
+        url: 'https://api.example.com/resource',
+        method: 'GET',
+        credentialTarget: 'environment-build',
+      })
+    ).resolves.toEqual([{ ok: true, result: null }]);
+    expect(f.sandboxGetByName).not.toHaveBeenCalled();
+    expect(f.buildGetByName).not.toHaveBeenCalled();
+    expect(f.containers.outboundCredentialTarget).not.toHaveBeenCalled();
+  });
+
+  it('reports missing container namespaces and isolated match failures with retryable flags', async () => {
+    const credential = createControlPlaneCredential(SANDBOX_ID, 'secret');
+    const request = {
+      credentials: [credential],
+      outboundContainerId: `container:${SANDBOX_ID}`,
+      url: 'https://api.example.com/resource',
+      method: 'GET',
+    };
+    const env = {
+      SANDBOX_CONTROL: { getByName: vi.fn() },
+    } as unknown as Cloudflare.Env;
+
+    await expect(resolveOutboundCredentials(env, request)).resolves.toEqual([
+      { ok: false, retryable: false },
+    ]);
+    await expect(
+      resolveOutboundCredentials(env, {
+        ...request,
+        credentials: [createControlPlaneCredential(SANDBOX_ID, 'kilo'), credential],
+        outboundContainerId: '',
+      })
+    ).resolves.toEqual([
+      { ok: true, result: null },
+      { ok: true, result: null },
+    ]);
+    await expect(
+      resolveOutboundCredentials(env, { ...request, credentialTarget: 'environment-build' })
+    ).resolves.toEqual([{ ok: false, retryable: false }]);
+
+    const retryable = fixture();
+    retryable.containers.idFromName.mockImplementationOnce(() => {
+      throw Object.assign(new Error('namespace unavailable'), { retryable: true });
+    });
+    await expect(resolveOutboundCredentials(retryable.env, request)).resolves.toEqual([
+      { ok: false, retryable: true },
+    ]);
+    expect(retryable.sandboxGetByName).not.toHaveBeenCalled();
+
+    const nonRetryable = fixture();
+    nonRetryable.containers.idFromName.mockImplementationOnce(() => {
+      throw new Error('namespace unavailable');
+    });
+    await expect(resolveOutboundCredentials(nonRetryable.env, request)).resolves.toEqual([
+      { ok: false, retryable: false },
+    ]);
+    expect(nonRetryable.sandboxGetByName).not.toHaveBeenCalled();
+  });
+
+  it('reports recorded-target lookup failures per entry with retryable flags', async () => {
+    const credential = createControlPlaneCredential(SANDBOX_ID, 'secret');
+    const request = {
+      credentials: [credential],
+      outboundContainerId: `container:${SANDBOX_ID}`,
+      url: 'https://api.example.com/resource',
+      method: 'GET',
+    };
+    const retryable = fixture(undefined, 'sandbox');
+    retryable.containers.outboundCredentialTarget.mockRejectedValueOnce(
+      Object.assign(new Error('record unavailable'), { retryable: true })
+    );
+    await expect(resolveOutboundCredentials(retryable.env, request)).resolves.toEqual([
+      { ok: false, retryable: true },
+    ]);
+    expect(retryable.sandboxGetByName).not.toHaveBeenCalled();
+
+    const nonRetryable = fixture(undefined, 'sandbox');
+    nonRetryable.containers.outboundCredentialTarget.mockRejectedValueOnce(
+      new Error('record unavailable')
+    );
+    await expect(resolveOutboundCredentials(nonRetryable.env, request)).resolves.toEqual([
+      { ok: false, retryable: false },
+    ]);
+    expect(nonRetryable.sandboxGetByName).not.toHaveBeenCalled();
+  });
+
+  it('treats a container stub without outboundCredentialTarget as having no target', async () => {
+    const credential = createControlPlaneCredential(SANDBOX_ID, 'secret');
+    const env = {
+      SANDBOX_CONTAINERS: {
+        idFromName: (id: string) => ({ toString: () => `container:${id}` }),
+        idFromString: (id: string) => id,
+        get: () => ({}),
+      },
+      SANDBOX_CONTROL: { getByName: vi.fn(() => ({ resolveCredential: vi.fn() })) },
+    } as unknown as Cloudflare.Env;
+
+    await expect(
+      resolveOutboundCredentials(env, {
+        credentials: [credential],
+        outboundContainerId: `container:${SANDBOX_ID}`,
+        url: 'https://api.example.com/resource',
+        method: 'GET',
+      })
+    ).resolves.toEqual([{ ok: true, result: null }]);
+  });
+
+  it('fails closed to no target when the container id lookup throws', async () => {
+    const credential = createControlPlaneCredential(SANDBOX_ID, 'secret');
+    const env = {
+      SANDBOX_CONTAINERS: {
+        idFromName: (id: string) => ({ toString: () => `container:${id}` }),
+        idFromString: () => {
+          throw Object.assign(new Error('lookup failed'), { retryable: true });
+        },
+        get: vi.fn(),
+      },
+      SANDBOX_CONTROL: { getByName: vi.fn(() => ({ resolveCredential: vi.fn() })) },
+    } as unknown as Cloudflare.Env;
+
+    await expect(
+      resolveOutboundCredentials(env, {
+        credentials: [credential],
+        outboundContainerId: `container:${SANDBOX_ID}`,
+        url: 'https://api.example.com/resource',
+        method: 'GET',
+      })
+    ).resolves.toEqual([{ ok: true, result: null }]);
+  });
+
+  it('reports missing target bindings and throwing group lookups per entry', async () => {
+    const sandboxCredential = createControlPlaneCredential(SANDBOX_ID, 'secret');
+    const sandboxRequest = {
+      credentials: [sandboxCredential],
+      outboundContainerId: `container:${SANDBOX_ID}`,
+      url: 'https://api.example.com/resource',
+      method: 'GET',
+      credentialTarget: 'sandbox' as const,
+    };
+    const noSandboxControl = fixture();
+    const envNoSandboxControl = {
+      ...noSandboxControl.env,
+      SANDBOX_CONTROL: undefined,
+    } as unknown as Cloudflare.Env;
+    await expect(resolveOutboundCredentials(envNoSandboxControl, sandboxRequest)).resolves.toEqual([
+      { ok: false, retryable: false },
+    ]);
+
+    const builderCredential = createControlPlaneCredential(
+      builderCredentialScope(ENVIRONMENT_ID),
+      'secret'
+    );
+    const physicalBuilderId = await builderSandboxId(ENVIRONMENT_ID);
+    const noEnvironmentBuild = fixture();
+    const envNoEnvironmentBuild = {
+      ...noEnvironmentBuild.env,
+      ENVIRONMENT_BUILD: undefined,
+    } as unknown as Cloudflare.Env;
+    await expect(
+      resolveOutboundCredentials(envNoEnvironmentBuild, {
+        credentials: [builderCredential],
+        outboundContainerId: `container:${physicalBuilderId}`,
+        url: 'https://api.example.com/resource',
+        method: 'GET',
+        credentialTarget: 'environment-build',
+      })
+    ).resolves.toEqual([{ ok: false, retryable: false }]);
+
+    const throwing = fixture();
+    const getByName = vi.fn(() => {
+      throw Object.assign(new Error('stub unavailable'), { retryable: true });
+    });
+    await expect(
+      resolveOutboundCredentials(
+        { ...throwing.env, SANDBOX_CONTROL: { getByName } } as unknown as Cloudflare.Env,
+        sandboxRequest
+      )
+    ).resolves.toEqual([{ ok: false, retryable: true }]);
+    expect(throwing.resolveCredential).not.toHaveBeenCalled();
+  });
+
+  it('does not fall back for unrelated RPC failures and preserves retryable errors', async () => {
+    const f = fixture();
+    const credential = createControlPlaneCredential(SANDBOX_ID, 'secret');
+    const request = {
+      credentials: [credential],
+      outboundContainerId: `container:${SANDBOX_ID}`,
+      url: 'https://api.example.com/resource',
+      method: 'GET',
+      credentialTarget: 'sandbox' as const,
+    };
+    const resolveCredential = vi.fn(async () => ({ credential: 'fallback' }));
+
+    const wrongMethod = vi.fn(async () => {
+      throw new Error('The RPC receiver does not implement the method "outboundCredentialTarget"');
+    });
+    await expect(
+      resolveOutboundCredentials(
+        {
+          ...f.env,
+          SANDBOX_CONTROL: {
+            getByName: () => ({ resolveNetworkSecrets: wrongMethod, resolveCredential }),
+          },
+        } as unknown as Cloudflare.Env,
+        request
+      )
+    ).resolves.toEqual([{ ok: false, retryable: false }]);
+    expect(resolveCredential).not.toHaveBeenCalled();
+
+    const retryableFailure = vi.fn(async () => {
+      throw Object.assign(new Error('resolveNetworkSecrets transport failed'), {
+        retryable: true,
+      });
+    });
+    await expect(
+      resolveOutboundCredentials(
+        {
+          ...f.env,
+          SANDBOX_CONTROL: {
+            getByName: () => ({
+              resolveNetworkSecrets: retryableFailure,
+              resolveCredential,
+            }),
+          },
+        } as unknown as Cloudflare.Env,
+        request
+      )
+    ).resolves.toEqual([{ ok: false, retryable: true }]);
+    expect(resolveCredential).not.toHaveBeenCalled();
+  });
+
+  it('fails closed when a batch receiver has no credential fallback', async () => {
+    const f = fixture();
+    const credential = createControlPlaneCredential(SANDBOX_ID, 'secret');
+    const env = {
+      ...f.env,
+      SANDBOX_CONTROL: { getByName: () => ({}) },
+    } as unknown as Cloudflare.Env;
+
+    await expect(
+      resolveOutboundCredentials(env, {
+        credentials: [credential],
+        outboundContainerId: `container:${SANDBOX_ID}`,
+        url: 'https://api.example.com/resource',
+        method: 'GET',
+        credentialTarget: 'sandbox',
+      })
+    ).resolves.toEqual([{ ok: false, retryable: false }]);
+  });
+
+  it('isolates per-alias fallback failures and preserves retryable flags', async () => {
+    const f = fixture();
+    const first = createControlPlaneCredential(SANDBOX_ID, 'secret');
+    const second = createControlPlaneCredential(SANDBOX_ID, 'secret');
+    const third = createControlPlaneCredential(SANDBOX_ID, 'secret');
+    const resolveNetworkSecrets = vi.fn(async () => {
+      throw new TypeError('The RPC receiver does not implement the method "resolveNetworkSecrets"');
+    });
+    const resolveCredential = vi.fn(async ({ credential }: { credential: string }) => {
+      if (credential === first) {
+        throw Object.assign(new Error('temporary failure'), { retryable: true });
+      }
+      if (credential === second) throw new Error('denied');
+      return { credential };
+    });
+    const env = {
+      ...f.env,
+      SANDBOX_CONTROL: {
+        getByName: () => ({ resolveNetworkSecrets, resolveCredential }),
+      },
+    } as unknown as Cloudflare.Env;
+
+    const outcomes = await resolveOutboundCredentials(env, {
+      credentials: [first, second, third],
+      outboundContainerId: `container:${SANDBOX_ID}`,
+      url: 'https://api.example.com/resource',
+      method: 'GET',
+      credentialTarget: 'sandbox',
+    });
+
+    expect(outcomes).toEqual([
+      { ok: false, retryable: true },
+      { ok: false, retryable: false },
+      { ok: true, result: { credential: third } },
+    ]);
+    expect(resolveCredential).toHaveBeenCalledTimes(3);
+  });
+
+  it('isolates non-secret alias resolution failures', async () => {
+    const f = fixture();
+    const github = createControlPlaneCredential(SANDBOX_ID, 'github');
+    const resolveCredential = vi.fn(async () => {
+      throw Object.assign(new Error('temporary failure'), { retryable: true });
+    });
+    const env = {
+      ...f.env,
+      SANDBOX_CONTROL: { getByName: () => ({ resolveCredential }) },
+    } as unknown as Cloudflare.Env;
+
+    await expect(
+      resolveOutboundCredentials(env, {
+        credentials: [github],
+        outboundContainerId: `container:${SANDBOX_ID}`,
+        url: 'https://api.example.com/resource',
+        method: 'GET',
+        credentialTarget: 'sandbox',
+      })
+    ).resolves.toEqual([{ ok: false, retryable: true }]);
+    expect(resolveCredential).toHaveBeenCalledOnce();
+  });
+
+  it('normalizes malformed batch responses to non-retryable failures', async () => {
+    const f = fixture();
+    const credentials = Array.from({ length: 7 }, () =>
+      createControlPlaneCredential(SANDBOX_ID, 'secret')
+    );
+    const resolveNetworkSecrets = vi.fn(async () => [
+      null,
+      { ok: 'yes', retryable: true },
+      { ok: true },
+      { ok: false, retryable: 'yes' },
+      { ok: false, retryable: true },
+      { ok: true, result: null },
+      { ok: true, result: { value: 1 } },
+    ]);
+    const env = {
+      ...f.env,
+      SANDBOX_CONTROL: { getByName: () => ({ resolveNetworkSecrets }) },
+    } as unknown as Cloudflare.Env;
+
+    const outcomes = await resolveOutboundCredentials(env, {
+      credentials,
+      outboundContainerId: `container:${SANDBOX_ID}`,
+      url: 'https://api.example.com/resource',
+      method: 'GET',
+      credentialTarget: 'sandbox',
+    });
+
+    expect(outcomes).toEqual([
+      { ok: false, retryable: false },
+      { ok: false, retryable: false },
+      { ok: false, retryable: false },
+      { ok: false, retryable: false },
+      { ok: false, retryable: true },
+      { ok: true, result: null },
+      { ok: true, result: { value: 1 } },
+    ]);
+  });
+
+  it('fails closed when a DO returns a non-array batch response', async () => {
+    const f = fixture();
+    const credential = createControlPlaneCredential(SANDBOX_ID, 'secret');
+    const resolveNetworkSecrets = vi.fn(async () => ({ length: 1 }));
+    const env = {
+      ...f.env,
+      SANDBOX_CONTROL: { getByName: () => ({ resolveNetworkSecrets }) },
+    } as unknown as Cloudflare.Env;
+
+    await expect(
+      resolveOutboundCredentials(env, {
+        credentials: [credential],
+        outboundContainerId: `container:${SANDBOX_ID}`,
+        url: 'https://api.example.com/resource',
+        method: 'GET',
+        credentialTarget: 'sandbox',
+      })
+    ).resolves.toEqual([{ ok: false, retryable: false }]);
+  });
+
+  it('routes non-secret aliases through single-alias resolution while batching secrets', async () => {
+    const f = fixture();
+    const secret = createControlPlaneCredential(SANDBOX_ID, 'secret');
+    const github = createControlPlaneCredential(SANDBOX_ID, 'github');
+    const resolveNetworkSecrets = vi.fn(
+      async ({ credentials }: { credentials: readonly string[] }) =>
+        credentials.map(() => ({ ok: true as const, result: { batch: true } }))
+    );
+    const resolveCredential = vi.fn(async ({ credential }: { credential: string }) => ({
+      single: credential,
+    }));
+    const env = {
+      ...f.env,
+      SANDBOX_CONTROL: { getByName: () => ({ resolveNetworkSecrets, resolveCredential }) },
+    } as unknown as Cloudflare.Env;
+    const request = {
+      outboundContainerId: `container:${SANDBOX_ID}`,
+      url: 'https://api.example.com/resource',
+      method: 'GET',
+      credentialTarget: 'sandbox' as const,
+    };
+
+    const outcomes = await resolveOutboundCredentials(env, {
+      credentials: [secret, github],
+      ...request,
+    });
+
+    expect(outcomes).toEqual([
+      { ok: true, result: { batch: true } },
+      { ok: true, result: { single: github } },
+    ]);
+    expect(resolveNetworkSecrets).toHaveBeenCalledExactlyOnceWith({
+      credentials: [secret],
+      outboundContainerId: request.outboundContainerId,
+      url: request.url,
+      method: request.method,
+    });
+    expect(resolveCredential).toHaveBeenCalledExactlyOnceWith({
+      credential: github,
+      outboundContainerId: request.outboundContainerId,
+      url: request.url,
+      method: request.method,
+    });
+    expect(f.containers.outboundCredentialTarget).not.toHaveBeenCalled();
+  });
+
+  it('isolates builder container-match failures', async () => {
+    const f = fixture();
+    const builderCredential = createControlPlaneCredential(
+      builderCredentialScope(ENVIRONMENT_ID),
+      'secret'
+    );
+    const physicalBuilderId = await builderSandboxId(ENVIRONMENT_ID);
+    f.containers.idFromName.mockImplementationOnce(() => {
+      throw Object.assign(new Error('match unavailable'), { retryable: true });
+    });
+
+    await expect(
+      resolveOutboundCredentials(f.env, {
+        credentials: [builderCredential],
+        outboundContainerId: `container:${physicalBuilderId}`,
+        url: 'https://api.example.com/resource',
+        method: 'GET',
+        credentialTarget: 'environment-build',
+      })
+    ).resolves.toEqual([{ ok: false, retryable: true }]);
+    expect(f.buildGetByName).not.toHaveBeenCalled();
+  });
+});
+
+describe('readRecordedContainerTarget', () => {
+  it('returns null when the namespace is missing or lacks record lookup methods', async () => {
+    const idFromName = vi.fn();
+    await expect(readRecordedContainerTarget(undefined, 'container')).resolves.toBeNull();
+    await expect(
+      readRecordedContainerTarget(
+        { idFromName } as unknown as Cloudflare.Env['SANDBOX_CONTAINERS'],
+        'container'
+      )
+    ).resolves.toBeNull();
+    await expect(
+      readRecordedContainerTarget(
+        {
+          idFromName,
+          idFromString: vi.fn(),
+          get: undefined,
+        } as unknown as Cloudflare.Env['SANDBOX_CONTAINERS'],
+        'container'
+      )
+    ).resolves.toBeNull();
+    expect(idFromName).not.toHaveBeenCalled();
+  });
+
+  it('returns null when container id resolution or lookup throws', async () => {
+    const idFromName = vi.fn();
+    const get = vi.fn();
+    await expect(
+      readRecordedContainerTarget(
+        {
+          idFromName,
+          idFromString: () => {
+            throw Object.assign(new Error('lookup failed'), { retryable: true });
+          },
+          get,
+        } as unknown as Cloudflare.Env['SANDBOX_CONTAINERS'],
+        'container'
+      )
+    ).resolves.toBeNull();
+    await expect(
+      readRecordedContainerTarget(
+        {
+          idFromName,
+          idFromString: (id: string) => id,
+          get: () => {
+            throw new Error('stub unavailable');
+          },
+        } as unknown as Cloudflare.Env['SANDBOX_CONTAINERS'],
+        'container'
+      )
+    ).resolves.toBeNull();
+  });
+
+  it('returns only recognized targets and fails closed when the stub lacks the lookup', async () => {
+    const containersWith = (stub: object) =>
+      ({
+        idFromString: (id: string) => id,
+        get: () => stub,
+      }) as unknown as Cloudflare.Env['SANDBOX_CONTAINERS'];
+
+    await expect(readRecordedContainerTarget(containersWith({}), 'container')).resolves.toBeNull();
+    await expect(
+      readRecordedContainerTarget(
+        containersWith({ outboundCredentialTarget: async () => 'sandbox' }),
+        'container'
+      )
+    ).resolves.toBe('sandbox');
+    await expect(
+      readRecordedContainerTarget(
+        containersWith({ outboundCredentialTarget: async () => 'environment-build' }),
+        'container'
+      )
+    ).resolves.toBe('environment-build');
+    await expect(
+      readRecordedContainerTarget(
+        containersWith({ outboundCredentialTarget: async () => 'unexpected' }),
+        'container'
+      )
+    ).resolves.toBeNull();
+  });
+
+  it('treats a missing RPC method as no target and propagates other lookup failures', async () => {
+    const containersWith = (outboundCredentialTarget: () => Promise<unknown>) =>
+      ({
+        idFromString: (id: string) => id,
+        get: () => ({ outboundCredentialTarget }),
+      }) as unknown as Cloudflare.Env['SANDBOX_CONTAINERS'];
+
+    await expect(
+      readRecordedContainerTarget(
+        containersWith(async () => {
+          throw new TypeError(
+            'The RPC receiver does not implement the method "outboundCredentialTarget"'
+          );
+        }),
+        'container'
+      )
+    ).resolves.toBeNull();
+    await expect(
+      readRecordedContainerTarget(
+        containersWith(async () => {
+          throw Object.assign(new Error('record unavailable'), { retryable: true });
+        }),
+        'container'
+      )
+    ).rejects.toMatchObject({ message: 'record unavailable', retryable: true });
   });
 });

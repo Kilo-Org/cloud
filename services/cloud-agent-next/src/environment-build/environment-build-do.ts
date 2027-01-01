@@ -76,9 +76,8 @@ import { parseQueueTraceContext } from '../../../../packages/ai-gateway-secure-p
 import { resolveBuilderNetworkSecret, resolveBuilderNetworkSecrets } from './network-secrets.js';
 import { networkSecretBatchFailure } from '../network-secrets/admission.js';
 import {
-  batchFailureOutcomes,
+  beginNetworkSecretBatch,
   expandNetworkSecretBatchOutcomes,
-  planNetworkSecretBatch,
 } from '../network-secrets/batch.js';
 import type {
   NetworkSecretBatchResolution,
@@ -564,12 +563,9 @@ export class EnvironmentBuild extends DurableObject<Env> {
     method: string;
   }): Promise<NetworkSecretBatchResolution[]> {
     await this.initialized;
-    const plan = planNetworkSecretBatch(input.credentials);
-    if (plan === null) return batchFailureOutcomes(input.credentials.length);
-    const credentials = plan.credentials;
-    const outcomes: (NetworkSecretBatchResolution | undefined)[] = new Array<
-      NetworkSecretBatchResolution | undefined
-    >(credentials.length);
+    const batch = beginNetworkSecretBatch(input.credentials);
+    if (Array.isArray(batch)) return batch;
+    const { plan, credentials, outcomes } = batch;
     const storeEnvironmentId = this.store.environment()?.environmentId ?? null;
     const candidates: { index: number; credential: string; environmentId: string }[] = [];
     for (const [index, credential] of credentials.entries()) {

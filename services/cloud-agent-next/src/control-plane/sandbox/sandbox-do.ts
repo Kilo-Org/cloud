@@ -23,7 +23,7 @@ import {
   FACTORY_EVIDENCE_ENABLED,
   listFactoryAllocationEvidence,
 } from './factory-allocation-evidence.js';
-import { admitScmRequest } from '../../scm-broker/admission.js';
+import { admitScmRequest, type ScmAdmissionContext } from '../../scm-broker/admission.js';
 import type { AwsEc2ByocConfiguration } from '@kilocode/worker-utils/aws-ec2';
 import { resolveAwsEc2ByocConfiguration } from '../../byoc/aws-credential-resolver.js';
 import type { ByocSource } from '../../byoc/owner.js';
@@ -106,9 +106,8 @@ import {
   type NetworkSecretAuthority,
 } from '../../network-secrets/admission.js';
 import {
-  batchFailureOutcomes,
+  beginNetworkSecretBatch,
   expandNetworkSecretBatchOutcomes,
-  planNetworkSecretBatch,
 } from '../../network-secrets/batch.js';
 import { mapWithKmsConcurrency } from '@kilocode/encryption';
 import {
@@ -432,6 +431,32 @@ function isSandboxDataFrameMessage(decoded: DecodedWrapperMessage): boolean {
 }
 
 type WorkspaceNetworkSecretBatchOutcome = NetworkSecretBatchResolution | { fallback: true };
+
+type SessionAdmissionBase = {
+  serial: <T>(operation: () => Promise<T>) => Promise<T>;
+};
+
+type SessionAdmissionContext = Omit<ScmAdmissionContext, 'available' | 'identityBinding'>;
+
+function sessionNetworkSecretAdmissionDependencies(
+  base: SessionAdmissionBase,
+  readContext: () => Promise<SessionAdmissionContext>,
+  outboundContainerId: string
+) {
+  return {
+    serial: base.serial,
+    grantAdmitted: hasRuntimeCredentialProxy,
+    readContext: async () => ({
+      ...(await readContext()),
+      available: true,
+      identityBinding: '',
+    }),
+    authenticate: async (context: ScmAdmissionContext) =>
+      context.outboundContainerId === outboundContainerId
+        ? { ok: true as const, isCurrent: () => true }
+        : { ok: false as const, status: 403 as const, code: 'invalid_identity' },
+  };
+}
 
 export class SandboxControlV2 extends DurableObject<Env> {
   static {
@@ -1814,19 +1839,11 @@ export class SandboxControlV2 extends DurableObject<Env> {
         if (workspace !== null) return workspace;
         return await admitNetworkSecretCredential(
           input.credential,
-          {
-            ...this.scmAdmissionDependencies(),
-            grantAdmitted: hasRuntimeCredentialProxy,
-            readContext: async () => ({
-              ...(await this.readScmAdmissionContext()),
-              available: true,
-              identityBinding: '',
-            }),
-            authenticate: async context =>
-              context.outboundContainerId === input.outboundContainerId
-                ? { ok: true, isCurrent: () => true }
-                : { ok: false, status: 403, code: 'invalid_identity' },
-          },
+          sessionNetworkSecretAdmissionDependencies(
+            this.scmAdmissionDependencies(),
+            () => this.readScmAdmissionContext(),
+            input.outboundContainerId
+          ),
           this.envelopeKeys(),
           networkSecretInfrastructureUrls(this.env),
           input.url
@@ -1893,12 +1910,9 @@ export class SandboxControlV2 extends DurableObject<Env> {
     method: string;
   }): Promise<NetworkSecretBatchResolution[]> {
     await this.initialized;
-    const plan = planNetworkSecretBatch(input.credentials);
-    if (plan === null) return batchFailureOutcomes(input.credentials.length);
-    const credentials = plan.credentials;
-    const outcomes: (NetworkSecretBatchResolution | undefined)[] = new Array<
-      NetworkSecretBatchResolution | undefined
-    >(credentials.length);
+    const batch = beginNetworkSecretBatch(input.credentials);
+    if (Array.isArray(batch)) return batch;
+    const { plan, credentials, outcomes } = batch;
     const candidates: { index: number; credential: string }[] = [];
     for (const [index, credential] of credentials.entries()) {
       if (parseControlPlaneCredential(credential)?.purpose !== 'secret') {
@@ -1946,19 +1960,11 @@ export class SandboxControlV2 extends DurableObject<Env> {
     try {
       const sessionOutcomes = await admitNetworkSecretCredentials(
         fallback.map(candidate => candidate.credential),
-        {
-          ...this.scmAdmissionDependencies(),
-          grantAdmitted: hasRuntimeCredentialProxy,
-          readContext: async () => ({
-            ...(await this.readScmAdmissionContext()),
-            available: true,
-            identityBinding: '',
-          }),
-          authenticate: async context =>
-            context.outboundContainerId === input.outboundContainerId
-              ? { ok: true, isCurrent: () => true }
-              : { ok: false, status: 403, code: 'invalid_identity' },
-        },
+        sessionNetworkSecretAdmissionDependencies(
+          this.scmAdmissionDependencies(),
+          () => this.readScmAdmissionContext(),
+          input.outboundContainerId
+        ),
         this.envelopeKeys(),
         networkSecretInfrastructureUrls(this.env),
         input.url

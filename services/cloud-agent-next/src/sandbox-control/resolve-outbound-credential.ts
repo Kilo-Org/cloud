@@ -58,6 +58,33 @@ function isRpcMethodUnavailable(error: unknown, method: string): boolean {
   );
 }
 
+export async function readRecordedContainerTarget(
+  containers: Cloudflare.Env['SANDBOX_CONTAINERS'] | undefined,
+  outboundContainerId: string
+): Promise<OutboundCredentialTarget | null> {
+  if (
+    !containers ||
+    typeof containers.idFromString !== 'function' ||
+    typeof containers.get !== 'function'
+  ) {
+    return null;
+  }
+  let stub: DurableObjectStub<SandboxContainers>;
+  try {
+    stub = containers.get(containers.idFromString(outboundContainerId));
+  } catch {
+    return null;
+  }
+  if (typeof stub.outboundCredentialTarget !== 'function') return null;
+  try {
+    const target = await stub.outboundCredentialTarget();
+    return target === 'sandbox' || target === 'environment-build' ? target : null;
+  } catch (error) {
+    if (isRpcMethodUnavailable(error, 'outboundCredentialTarget')) return null;
+    throw error;
+  }
+}
+
 function normalizeBatchResponse(
   response: unknown,
   expectedLength: number
@@ -99,21 +126,9 @@ export async function resolveOutboundCredential(
   const matchesContainer = (logicalId: string) =>
     containers.idFromName(logicalId).toString() === input.outboundContainerId;
   const recordedContainerTarget = async (): Promise<OutboundCredentialTarget | null> => {
-    if (typeof containers.idFromString !== 'function' || typeof containers.get !== 'function') {
-      return null;
-    }
-    let stub: DurableObjectStub<SandboxContainers>;
     try {
-      stub = containers.get(containers.idFromString(input.outboundContainerId));
-    } catch {
-      return null;
-    }
-    if (typeof stub.outboundCredentialTarget !== 'function') return null;
-    try {
-      const target = await stub.outboundCredentialTarget();
-      return target === 'sandbox' || target === 'environment-build' ? target : null;
+      return await readRecordedContainerTarget(containers, input.outboundContainerId);
     } catch (error) {
-      if (isRpcMethodUnavailable(error, 'outboundCredentialTarget')) return null;
       throw sanitize(error);
     }
   };
@@ -187,36 +202,6 @@ export async function resolveOutboundCredentials(
       builderIds.set(environmentId, id);
     }
     return id;
-  };
-  let recordedTarget: Promise<OutboundCredentialTarget | null> | undefined;
-  const recordedContainerTarget = (): Promise<OutboundCredentialTarget | null> => {
-    if (recordedTarget === undefined) {
-      recordedTarget = (async () => {
-        if (
-          !hasContainers ||
-          !containers ||
-          typeof containers.idFromString !== 'function' ||
-          typeof containers.get !== 'function'
-        ) {
-          return null;
-        }
-        let stub: DurableObjectStub<SandboxContainers>;
-        try {
-          stub = containers.get(containers.idFromString(input.outboundContainerId));
-        } catch {
-          return null;
-        }
-        if (typeof stub.outboundCredentialTarget !== 'function') return null;
-        try {
-          const target = await stub.outboundCredentialTarget();
-          return target === 'sandbox' || target === 'environment-build' ? target : null;
-        } catch (error) {
-          if (isRpcMethodUnavailable(error, 'outboundCredentialTarget')) return null;
-          throw error;
-        }
-      })();
-    }
-    return recordedTarget;
   };
   const sandboxCandidates: {
     index: number;
@@ -293,7 +278,10 @@ export async function resolveOutboundCredentials(
     | undefined;
   if (sandboxCandidates.some(candidate => candidate.needsRecordedTarget)) {
     try {
-      recorded = { ok: true, target: await recordedContainerTarget() };
+      recorded = {
+        ok: true,
+        target: await readRecordedContainerTarget(containers, input.outboundContainerId),
+      };
     } catch (error) {
       recorded = { ok: false, error };
     }

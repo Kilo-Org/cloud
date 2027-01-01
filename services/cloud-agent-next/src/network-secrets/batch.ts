@@ -36,6 +36,28 @@ export function batchFailureOutcomes(length: number): NetworkSecretBatchResoluti
   return Array.from({ length }, () => ({ ok: false, retryable: false }));
 }
 
+export type NetworkSecretBatchState = {
+  plan: NetworkSecretBatchPlan;
+  credentials: readonly string[];
+  outcomes: (NetworkSecretBatchResolution | undefined)[];
+};
+
+/**
+ * Plans one boundary batch and allocates its aligned outcome slots. Returns failure outcomes
+ * directly when the distinct aliases exceed the per-request maximum.
+ */
+export function beginNetworkSecretBatch(
+  credentials: readonly string[]
+): NetworkSecretBatchState | NetworkSecretBatchResolution[] {
+  const plan = planNetworkSecretBatch(credentials);
+  if (plan === null) return batchFailureOutcomes(credentials.length);
+  return {
+    plan,
+    credentials: plan.credentials,
+    outcomes: new Array<NetworkSecretBatchResolution | undefined>(plan.credentials.length),
+  };
+}
+
 /** Expands deduplicated outcomes back to every presented position. */
 export function expandNetworkSecretBatchOutcomes(
   sources: readonly (readonly number[])[],

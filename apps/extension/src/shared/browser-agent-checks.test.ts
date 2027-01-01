@@ -8,6 +8,7 @@ import {
   createSensitiveValueMasker,
   createStepTokenStore,
   downloadTierOf,
+  frameOriginOf,
   hashBrowserToolArguments,
   hashStepTokenArguments,
   isOAuthConsentUrl,
@@ -15,6 +16,7 @@ import {
   isUploadCall,
   maskSensitiveValues,
   MASKED_VALUE,
+  OPAQUE_ORIGIN,
   originPatternMatches,
   runsPageCode,
   SENSITIVE_REASON,
@@ -47,6 +49,24 @@ describe('origin normalisation', () => {
     expect(toBrowserOrigin('chrome-extension://abc/sidepanel.html')).toBeUndefined();
     expect(toBrowserOrigin('about:blank')).toBeUndefined();
     expect(toBrowserOrigin(absentUrl)).toBeUndefined();
+  });
+
+  it('treats every opaque declared child origin as opaque:null regardless of its url', () => {
+    for (const securityOrigin of ['', '://', 'null', OPAQUE_ORIGIN]) {
+      expect(frameOriginOf({ securityOrigin, url: 'https://shop.example.com/ad' }, true)).toBe(
+        OPAQUE_ORIGIN
+      );
+    }
+  });
+
+  it('resolves a main frame web origin from its url before its declared origin', () => {
+    expect(
+      frameOriginOf({ securityOrigin: '://', url: 'https://shop.example.com/dashboard' }, false)
+    ).toBe('https://shop.example.com');
+    expect(frameOriginOf({ securityOrigin: '://', url: 'about:blank' }, false)).toBe(OPAQUE_ORIGIN);
+    expect(frameOriginOf({ securityOrigin: 'chrome://settings', url: '' }, false)).toBe(
+      'chrome://settings'
+    );
   });
 });
 

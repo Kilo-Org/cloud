@@ -12,6 +12,7 @@ import {
   createSensitiveValueMasker,
   dropPathsSchema,
   dropTargetSchema,
+  frameOriginOf,
   maskSnapshotLineName,
   originPatternMatches,
   STALE_REF_ERROR,
@@ -4139,11 +4140,11 @@ export const createBrowserToolSession = ({
         }
 
         // Normalize the executed document's origin as readIsolatedFrames does, so a child frame that navigated after the frame tree was probed cannot advance refs for content the caller cannot read.
-        // A sandboxed document keeps its url but runs under an opaque origin, so the declared one decides first.
+        // An omitted origin is not trusted from the url alone: only a web/file url can stand in for it.
         const executedOrigin =
-          part.origin === '' || part.origin === 'null'
-            ? 'opaque:null'
-            : (toBrowserOrigin(part.url) ?? part.origin);
+          part.origin === undefined
+            ? toBrowserOrigin(part.url)
+            : frameOriginOf({ securityOrigin: part.origin, url: part.url ?? '' }, true);
 
         if (
           executedOrigin === undefined ||

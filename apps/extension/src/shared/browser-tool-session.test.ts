@@ -4189,6 +4189,26 @@ describe('browser tool session scripting backend', () => {
     expect(isolatedKinds).toStrictEqual(['frame', 'hidden-text', 'values']);
   });
 
+  it('withholds a granted child frame whose document reports an opaque origin', async () => {
+    const framed = createFramedScriptingSession();
+
+    Object.defineProperty(framed.pay.window, 'origin', { configurable: true, value: '://' });
+
+    await expect(
+      framed.session.callTool(
+        'browser_snapshot',
+        {},
+        { readableOrigins: [SHOP_ORIGIN, PAY_ORIGIN] }
+      )
+    ).resolves.toStrictEqual({
+      ok: true,
+      value: [
+        '- button "Top" [ref=e1]',
+        '- iframe [ref=e2] [origin withheld: https://pay.example.com]',
+      ].join('\n'),
+    });
+  });
+
   it('withholds a granted frame that navigated to another granted origin after the frame tree was probed', async () => {
     const { session } = createFramedScriptingSession(`${SHOP_ORIGIN}/`);
 

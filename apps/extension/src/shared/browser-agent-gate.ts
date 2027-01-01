@@ -7,6 +7,7 @@ import {
   isOAuthConsentUrl,
   isOriginGranted,
   isUploadCall,
+  OPAQUE_ORIGIN,
   runsPageCode,
   SENSITIVE_REASON,
   toBrowserOrigin,
@@ -177,8 +178,6 @@ const booleanValueOf = (response: unknown): boolean | undefined => {
 };
 
 /** A resolved target whose frame cannot be established: no grant can cover it. */
-const OPAQUE_ORIGIN = 'opaque:null';
-
 interface TargetFrame {
   /** The target sits in a child frame, not the tab's top-level document. */
   readonly frame: boolean;

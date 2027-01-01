@@ -82,7 +82,10 @@ test('the CLI rejects unknown arguments, non-allowlisted families, and relative 
     { args: ['--out=/tmp/out'], message: /--family is required/ },
     { args: ['--family', 'web', '--out', 'relative/out'], message: /normalized absolute path/ },
     { args: ['--family', 'web', '--out', '/tmp/../tmp/out'], message: /normalized absolute path/ },
-    { args: ['--family', 'web', '--out', '/tmp/out', '--bogus'], message: /unknown argument --bogus/ },
+    {
+      args: ['--family', 'web', '--out', '/tmp/out', '--bogus'],
+      message: /unknown argument --bogus/,
+    },
     {
       args: ['--family', 'web', '--out', '/tmp/out', '--family', 'mobile'],
       message: /duplicate --family/,
@@ -135,14 +138,7 @@ test('publishWarmedCache preserves workers SSR optimizer cache entries', t => {
   assert.deepEqual(readdirSync(out), ['vite-cloud-agent-next']);
   assert.equal(
     readFileSync(
-      join(
-        out,
-        'vite-cloud-agent-next',
-        'vitest',
-        'deadbeef',
-        'deps_ssr',
-        '_metadata.json'
-      ),
+      join(out, 'vite-cloud-agent-next', 'vitest', 'deadbeef', 'deps_ssr', '_metadata.json'),
       'utf8'
     ),
     '{}'
@@ -153,10 +149,9 @@ test('publishWarmedCache preserves workers SSR optimizer cache entries', t => {
 test('publishWarmedCache requires workers deps_ssr output', t => {
   const root = makeTempDir(t);
   const cacheRoot = join(root, 'cache');
-  mkdirSync(
-    join(cacheRoot, 'vite-cloud-agent-next', 'vitest', 'deadbeef', 'deps_ssr'),
-    { recursive: true }
-  );
+  mkdirSync(join(cacheRoot, 'vite-cloud-agent-next', 'vitest', 'deadbeef', 'deps_ssr'), {
+    recursive: true,
+  });
   writeFile(
     join(cacheRoot, 'vite-cloud-agent-next', 'vitest', 'deadbeef', 'other', 'chunk.js'),
     'chunk'

@@ -1,21 +1,21 @@
 import { assert } from 'typia';
-import { expect, it } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
+import { assemble } from '../../prompt/default.js';
 import type { Prompt, PromptMessage, PromptPart } from '../../../core/prompt.js';
+import type { Turn } from '../../../core/turn.js';
 import { remoteCompletionsBody } from './completions-body.js';
 import { completionsWire } from './completions.js';
+import { cacheLimits, resetDecodedCache } from './decoded-cache.js';
 import { messagesWire } from './messages.js';
+import { promptOf } from './render-fixture.js';
 import { responsesWire } from './responses.js';
 
-/**
- * The same prompt through each shape, read back as text.
- *
- * Every shape spells the system prompt differently — a block list, a string, a
- * message with a role of its own — and until 2026-09-04 nothing here asserted
- * two of the three. A shape that dropped or replaced the system prompt passed
- * the whole suite and failed only against a live model, which is late and
- * expensive to read.
- */
+afterEach(() => {
+  vi.restoreAllMocks();
+  resetDecodedCache();
+});
 
+/** The same prompt through each shape, read back as text. */
 const prompt: Prompt = {
   system: [{ text: 'the system prompt', cache: true }],
   messages: [
@@ -208,4 +208,93 @@ it('sends the system prompt as a system message on the completions shape', () =>
     ['user', 'the question'],
     ['assistant', 'the answer'],
   ]);
+});
+
+const sealText = (i: number) => `{"id":"rs_${i}","encrypted_content":"enc_${i}"}`;
+const argText = (i: number) => `{"index":${i},"nested":{"value":"v_${i}"}}`;
+const growingTurn = (i: number): Turn => ({
+  id: `trn_${i}`,
+  sessionId: 'ses_grow',
+  role: 'assistant',
+  parts: [
+    { id: `r${i}`, kind: 'reasoning', body: 't', signature: sealText(i) },
+    { id: `c${i}`, kind: 'toolCall', callId: `c${i}`, name: 'w', body: argText(i) },
+  ],
+});
+const messagesOf = (cacheKey: string | undefined, argumentsText: string) =>
+  assert<{ messages: { content: { input: Record<string, unknown> }[] }[] }>(
+    messagesWire.toBody({
+      prompt: promptOf([{ kind: 'toolCall', callId: 'c', name: 'n', arguments: argumentsText }]),
+      model: 'm',
+      maxTokens: 8,
+      ...(cacheKey === undefined ? {} : { cacheKey }),
+    })
+  );
+const inputOf = (cacheKey: string | undefined, text: string) =>
+  messagesOf(cacheKey, text).messages[0]?.content[0]?.input;
+interface ToolUseBody {
+  messages: { content: { type?: string; input?: unknown }[] }[];
+}
+
+it('parses each distinctive argument and seal once across growing histories', () => {
+  const parse = vi.spyOn(JSON, 'parse');
+  const turns = Array.from({ length: 12 }, (_, i) => growingTurn(i));
+  const bodies = Array.from({ length: 12 }, (_, index) => {
+    const history = assemble({ system: 'sys', turns: turns.slice(0, index + 1) });
+    return [
+      messagesWire.toBody({ prompt: history, model: 'm', maxTokens: 8, cacheKey: 'gm' }),
+      responsesWire.toBody({ prompt: history, model: 'm', maxTokens: 8, cacheKey: 'gr' }),
+    ];
+  });
+  const message = assert<ToolUseBody>(bodies.at(-1)?.[0]);
+  const response = assert<{ input: { type?: string }[] }>(bodies.at(-1)?.[1]);
+  expect(message.messages[0]?.content.find(block => block.type === 'tool_use')?.input).toEqual({
+    index: 0,
+    nested: { value: 'v_0' },
+  });
+  expect(response.input.filter(item => item.type === 'reasoning')).toHaveLength(12);
+  expect(parse).toHaveBeenCalledTimes(24);
+});
+
+it('isolates sessions, purges compacted entries, and copies cached arguments', () => {
+  const parse = vi.spyOn(JSON, 'parse');
+  const hit = inputOf('ses_a', '{"v":"one"}');
+  expect(hit).toEqual({ v: 'one' });
+  Object.assign(hit ?? {}, { v: 'mutated' });
+  expect([
+    inputOf('ses_a', '{"v":"one"}'),
+    inputOf('ses_a', '{"v":"two"}'),
+    inputOf('ses_a', '{"v":"one"}'),
+    inputOf('ses_b', '{"v":"one"}'),
+    inputOf(undefined, '{"v":"one"}'),
+    inputOf(undefined, '{"v":"one"}'),
+  ]).toEqual([{ v: 'one' }, { v: 'two' }, { v: 'one' }, { v: 'one' }, { v: 'one' }, { v: 'one' }]);
+  for (const source of ['not json', '[1]', 'null']) {
+    expect([inputOf('ses_bad', source), inputOf('ses_bad', source)]).toEqual([{}, {}]);
+  }
+  expect(parse).toHaveBeenCalledTimes(9);
+});
+
+it('expires entries after the ttl', () => {
+  const parse = vi.spyOn(JSON, 'parse');
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
+  [0, 1].forEach(() => inputOf('ses_ttl', '{"v":1}'));
+  expect(parse.mock.calls.length).toBe(1);
+  clock.mockReturnValue(1_000_000 + cacheLimits.ttlMs + 1);
+  inputOf('ses_ttl', '{"v":1}');
+  expect(parse).toHaveBeenCalledTimes(2);
+});
+
+it('evicts the least recently used when full and skips oversized values', () => {
+  const parse = vi.spyOn(JSON, 'parse');
+  for (let index = 0; index <= cacheLimits.maxEntries; index += 1) {
+    inputOf(`ses_evict_${String(index)}`, `{"index":${String(index)}}`);
+  }
+  const filled = parse.mock.calls.length;
+  inputOf('ses_evict_0', '{"index":0}');
+  const evicted = parse.mock.calls.length;
+  const big = `{"v":"${'x'.repeat(cacheLimits.maxBytes / 4)}"}`;
+  [big, big].forEach(source => inputOf('ses_big', source));
+  const max = cacheLimits.maxEntries;
+  expect([filled, evicted, parse.mock.calls.length]).toEqual([max + 1, max + 2, max + 4]);
 });

@@ -3,7 +3,7 @@ import { createAssert, createIs } from 'typia';
 import type { Effort, ModelRequest } from '../../../core/model.js';
 import type { PromptMessage, PromptPart } from '../../../core/prompt.js';
 import type { ToolDefinition } from '../../../core/tool.js';
-import { isLast } from './parts.js';
+import { openDecodeScope, type DecodeScope } from './decoded-cache.js';
 
 /** The Anthropic types are the contract. `cache_control` marks a breakpoint. */
 type ContentBlock =
@@ -61,14 +61,61 @@ const argumentsIn = (text: string): Record<string, unknown> => {
 
 const isArguments = createIs<Record<string, unknown>>();
 
-const renderPart = (part: PromptPart, cache: boolean): ContentBlock | undefined => {
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
+const setField = (target: Record<string, unknown>, key: string, value: unknown): void => {
+  if (key === '__proto__') {
+    Object.defineProperty(target, key, {
+      value,
+      enumerable: true,
+      configurable: true,
+      writable: true,
+    });
+  } else {
+    target[key] = value;
+  }
+};
+
+const cloneRecord = (source: Record<string, unknown>): Record<string, unknown> => {
+  const copy: Record<string, unknown> = {};
+  for (const key in source) {
+    if (Object.hasOwn(source, key)) {
+      setField(copy, key, cloneValue(source[key]));
+    }
+  }
+  return copy;
+};
+
+const cloneValue = (value: unknown): unknown => {
+  if (Array.isArray(value)) {
+    return value.map(item => cloneValue(item));
+  }
+  return isRecord(value) ? cloneRecord(value) : value;
+};
+
+const cloneArguments = (stored: unknown): Record<string, unknown> => {
+  const copy = cloneValue(stored);
+  return isRecord(copy) ? copy : {};
+};
+
+const readArguments = (
+  scope: DecodeScope | undefined
+): ((source: string) => Record<string, unknown>) =>
+  scope === undefined ? argumentsIn : source => scope.read(source, argumentsIn, cloneArguments);
+
+const renderPart = (
+  part: PromptPart,
+  cache: boolean,
+  readArgs: (source: string) => Record<string, unknown>
+): ContentBlock | undefined => {
   switch (part.kind) {
     case 'toolCall': {
       return {
         type: 'tool_use',
         id: part.callId,
         name: part.name,
-        input: argumentsIn(part.arguments),
+        input: readArgs(part.arguments),
       };
     }
     case 'toolResult': {
@@ -99,13 +146,22 @@ const renderPart = (part: PromptPart, cache: boolean): ContentBlock | undefined 
 };
 
 const renderMessage = (
-  message: PromptMessage
-): { role: 'user' | 'assistant'; content: ContentBlock[] } => ({
-  role: message.role,
-  content: message.parts
-    .map((part, index) => renderPart(part, isLast(message, index)))
-    .filter(block => block !== undefined),
-});
+  message: PromptMessage,
+  readArgs: (source: string) => Record<string, unknown>
+): { role: 'user' | 'assistant'; content: ContentBlock[] } => {
+  const content: ContentBlock[] = [];
+  const last = message.parts.length - 1;
+  for (let index = 0; index <= last; index += 1) {
+    const part = message.parts[index];
+    if (part !== undefined) {
+      const block = renderPart(part, message.cache && index === last, readArgs);
+      if (block !== undefined) {
+        content.push(block);
+      }
+    }
+  }
+  return { role: message.role, content };
+};
 
 /**
  * A tool, as this shape takes one. The schema goes across untouched: nothing
@@ -141,18 +197,25 @@ const effortFields = (
 
 /* Typed `unknown` outward, as `completions-body.ts` is: the declaration must not
    name the Anthropic package, which a consumer does not install. */
-const toBody = ({ prompt, model, maxTokens, effort, tools }: ModelRequest): unknown =>
-  ({
-    model,
-    max_tokens: maxTokens,
-    stream: true,
-    ...effortFields(effort),
-    /* Left out rather than sent empty: a shape that is offered no tool must not
-     be told there is an empty list of them, and an empty list would sit in the
-     prefix of a session that has none. */
-    ...(tools === undefined || tools.length === 0 ? {} : { tools: tools.map(toolBlock) }),
-    system: prompt.system.map(part => textBlock(part.text, part.cache)),
-    messages: prompt.messages.map(renderMessage),
-  }) satisfies MessagesBody;
+const toBody = ({ prompt, model, maxTokens, cacheKey, effort, tools }: ModelRequest): unknown => {
+  const scope = openDecodeScope(cacheKey, 'tool-arguments');
+  const readArgs = readArguments(scope);
+  try {
+    return {
+      model,
+      max_tokens: maxTokens,
+      stream: true,
+      ...effortFields(effort),
+      /* Left out rather than sent empty: a shape that is offered no tool must not
+         be told there is an empty list of them, and an empty list would sit in the
+         prefix of a session that has none. */
+      ...(tools === undefined || tools.length === 0 ? {} : { tools: tools.map(toolBlock) }),
+      system: prompt.system.map(part => textBlock(part.text, part.cache)),
+      messages: prompt.messages.map(message => renderMessage(message, readArgs)),
+    } satisfies MessagesBody;
+  } finally {
+    scope?.finish();
+  }
+};
 
 export { toBody };

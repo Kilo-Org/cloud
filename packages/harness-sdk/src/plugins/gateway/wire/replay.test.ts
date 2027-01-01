@@ -1,9 +1,18 @@
-import { expect, it } from 'vitest';
-import type { PromptPart } from '../../../core/prompt.js';
+import { afterEach, expect, it, vi } from 'vitest';
+import type { Prompt, PromptPart } from '../../../core/prompt.js';
 import { completionsWire } from './completions.js';
+import { resetDecodedCache } from './decoded-cache.js';
 import { messagesWire } from './messages.js';
 import { bodyOf, promptOf } from './render-fixture.js';
 import { responsesWire } from './responses.js';
+
+type Wire = Parameters<typeof bodyOf>[0];
+const wireBody = (wire: Wire, parts: readonly PromptPart[]) => bodyOf(wire, promptOf(parts));
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  resetDecodedCache();
+});
 
 /**
  * How each shape puts a turn's thinking on the wire, and reads it back off.
@@ -14,13 +23,10 @@ import { responsesWire } from './responses.js';
  */
 
 it('renders the thinking block the way the provider issued it', () => {
-  const body = bodyOf(
-    messagesWire,
-    promptOf([
-      { kind: 'reasoning', text: 'first second', signature: 'sig_abc' },
-      { kind: 'text', text: 'the answer' },
-    ])
-  );
+  const body = wireBody(messagesWire, [
+    { kind: 'reasoning', text: 'first second', signature: 'sig_abc' },
+    { kind: 'text', text: 'the answer' },
+  ]);
 
   expect(body).toMatchObject({
     messages: [
@@ -40,15 +46,12 @@ it('keeps an encrypted block between the thinking blocks around it', () => {
      point of holding the thinking as an ordered list rather than as words
      beside a list of encrypted blocks: the bytes on the wire come out in the
      order the model produced them. */
-  const body = bodyOf(
-    messagesWire,
-    promptOf([
-      { kind: 'reasoning', text: 'before', signature: 'sig_one' },
-      { kind: 'redacted', data: 'ENCRYPTED' },
-      { kind: 'reasoning', text: 'after', signature: 'sig_two' },
-      { kind: 'text', text: 'the answer' },
-    ])
-  );
+  const body = wireBody(messagesWire, [
+    { kind: 'reasoning', text: 'before', signature: 'sig_one' },
+    { kind: 'redacted', data: 'ENCRYPTED' },
+    { kind: 'reasoning', text: 'after', signature: 'sig_two' },
+    { kind: 'text', text: 'the answer' },
+  ]);
 
   expect(body).toMatchObject({
     messages: [
@@ -68,13 +71,10 @@ it('leaves out a thinking block that has no signature', () => {
   /* The provider refuses a block whose signature is missing, so a shape that
      cannot prove the thinking is the model's own says nothing rather than
      sending it and being refused. */
-  const body = bodyOf(
-    messagesWire,
-    promptOf([
-      { kind: 'reasoning', text: 'unsigned' },
-      { kind: 'text', text: 'the answer' },
-    ])
-  );
+  const body = wireBody(messagesWire, [
+    { kind: 'reasoning', text: 'unsigned' },
+    { kind: 'text', text: 'the answer' },
+  ]);
 
   expect(body).toMatchObject({
     messages: [{ content: [{ type: 'text', text: 'the answer' }] }],
@@ -86,13 +86,10 @@ it('leaves the reasoning out of the chat shape, which cannot replay it', () => {
      different field names and neither takes it back. This shape carries the
      system prompt as its first message. */
   expect(
-    bodyOf(
-      completionsWire,
-      promptOf([
-        { kind: 'reasoning', text: 'first second', signature: 'sig_abc' },
-        { kind: 'text', text: 'the answer' },
-      ])
-    )
+    wireBody(completionsWire, [
+      { kind: 'reasoning', text: 'first second', signature: 'sig_abc' },
+      { kind: 'text', text: 'the answer' },
+    ])
   ).toMatchObject({
     messages: [
       { role: 'system' },
@@ -106,13 +103,10 @@ it('replays the thinking of the responses shape as its own item', () => {
      the message, holding the provider's own encrypted copy, and it goes first
      because that is the order the model produced it in. */
   const seal = JSON.stringify({ id: 'rs_1', encrypted_content: 'ENCRYPTED' });
-  const body = bodyOf(
-    responsesWire,
-    promptOf([
-      { kind: 'reasoning', text: 'first second', signature: seal },
-      { kind: 'text', text: 'the answer' },
-    ])
-  );
+  const body = wireBody(responsesWire, [
+    { kind: 'reasoning', text: 'first second', signature: seal },
+    { kind: 'text', text: 'the answer' },
+  ]);
 
   expect(body).toMatchObject({
     include: ['reasoning.encrypted_content'],
@@ -131,13 +125,10 @@ it('replays the thinking of the responses shape as its own item', () => {
 });
 
 it('leaves out a responses reasoning item the provider never sealed', () => {
-  const body = bodyOf(
-    responsesWire,
-    promptOf([
-      { kind: 'reasoning', text: 'unsealed' },
-      { kind: 'text', text: 'the answer' },
-    ])
-  );
+  const body = wireBody(responsesWire, [
+    { kind: 'reasoning', text: 'unsealed' },
+    { kind: 'text', text: 'the answer' },
+  ]);
 
   expect(body).toMatchObject({
     input: [{ role: 'assistant', content: [{ type: 'input_text', text: 'the answer' }] }],
@@ -217,13 +208,10 @@ it('reads the thinking off a frame whose content is present but empty', () => {
 });
 
 it('renders an encrypted block as the provider named it', () => {
-  const body = bodyOf(
-    messagesWire,
-    promptOf([
-      { kind: 'redacted', data: 'ENCRYPTED' },
-      { kind: 'text', text: 'said' },
-    ])
-  );
+  const body = wireBody(messagesWire, [
+    { kind: 'redacted', data: 'ENCRYPTED' },
+    { kind: 'text', text: 'said' },
+  ]);
 
   expect(body).toMatchObject({
     messages: [
@@ -271,4 +259,42 @@ it('leaves an encrypted block out of the two shapes that cannot carry it', () =>
       { role: 'assistant', content: [{ type: 'text', text: 'said' }] },
     ],
   });
+});
+
+it('reuses valid reasoning seals while malformed signatures still fail', () => {
+  const valid = promptOf([
+    { kind: 'reasoning', text: 't', signature: '{"id":"rs_1","encrypted_content":"E"}' },
+    { kind: 'text', text: 'a' },
+  ]);
+  const parse = vi.spyOn(JSON, 'parse');
+  const request = { prompt: valid, model: 'm', maxTokens: 8, cacheKey: 'ses_seal' };
+  responsesWire.toBody(request);
+  expect(responsesWire.toBody(request)).toMatchObject({
+    input: [{ type: 'reasoning', id: 'rs_1', encrypted_content: 'E' }, { role: 'assistant' }],
+  });
+  expect(parse.mock.calls.length).toBe(1);
+  for (const signature of ['not json', '{"id":1}']) {
+    const bad = promptOf([{ kind: 'reasoning', text: 't', signature }]);
+    expect(() =>
+      responsesWire.toBody({ prompt: bad, model: 'm', maxTokens: 8, cacheKey: 'ses_seal' })
+    ).toThrow();
+  }
+});
+
+it('drops cached arguments and seals a session no longer renders', () => {
+  const parse = vi.spyOn(JSON, 'parse');
+  const withContent = promptOf([
+    { kind: 'reasoning', text: 't', signature: '{"id":"rs_1","encrypted_content":"E"}' },
+    { kind: 'toolCall', callId: 'c', name: 'n', arguments: '{"v":"k"}' },
+  ]);
+  const render = (prompt: Prompt): void => {
+    messagesWire.toBody({ prompt, model: 'm', maxTokens: 8, cacheKey: 'ses_compact' });
+    responsesWire.toBody({ prompt, model: 'm', maxTokens: 8, cacheKey: 'ses_compact' });
+  };
+  render(withContent);
+  render(withContent);
+  expect(parse).toHaveBeenCalledTimes(2);
+  render(promptOf([{ kind: 'text', text: 'summary' }]));
+  render(withContent);
+  expect(parse).toHaveBeenCalledTimes(4);
 });

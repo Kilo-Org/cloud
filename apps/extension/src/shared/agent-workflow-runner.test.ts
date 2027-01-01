@@ -5,6 +5,7 @@ import {
   NAVIGATION_RECOVERY_FALLBACK_MS,
   runWorkflow,
   scriptEnvelopeSchema,
+  shortenUrlInMessage,
   workflowScriptResultSchema,
 } from './agent-workflow-runner';
 import { WORKFLOW_NAVIGATION_TIMEOUT_MS, hashWorkflowScript } from './agent-workflows';
@@ -487,6 +488,331 @@ describe('runWorkflow function', () => {
       ok: false,
     });
     expect(deps.navigateUrls).toStrictEqual([]);
+  });
+
+  it('shortens the page URL inside an eval error message', async () => {
+    const workflow = await buildApprovedWorkflow();
+    const base = createDeps({
+      tabUrls: ['https://shop.example.com/page?page=2#frag'],
+    });
+    const deps = {
+      ...base,
+      evalInTab: () =>
+        Promise.resolve({
+          error: 'Could not read https://shop.example.com/page?page=2#frag',
+          ok: false as const,
+        }),
+    };
+
+    const result = await runWorkflow(deps, { tabId: 1, workflow });
+    expect(result).toStrictEqual({
+      error: 'Could not read https://shop.example.com/page',
+      ok: false,
+      pageUrl: 'https://shop.example.com/page',
+    });
+  });
+
+  it('shortens a URL inside an eval error message when the fragment is omitted', async () => {
+    const workflow = await buildApprovedWorkflow();
+    const base = createDeps({
+      tabUrls: ['https://shop.example.com/page?page=2#frag'],
+    });
+    const deps = {
+      ...base,
+      evalInTab: () =>
+        Promise.resolve({
+          error: 'Could not read https://shop.example.com/page?page=2',
+          ok: false as const,
+        }),
+    };
+
+    const result = await runWorkflow(deps, { tabId: 1, workflow });
+    expect(result).toStrictEqual({
+      error: 'Could not read https://shop.example.com/page',
+      ok: false,
+      pageUrl: 'https://shop.example.com/page',
+    });
+  });
+
+  it('replaces URL matches literally when the shortened URL contains dollar patterns', async () => {
+    const workflow = await buildApprovedWorkflow();
+    const pageUrl = 'https://shop.example.com/page/$&/$$';
+    const base = createDeps({
+      tabUrls: [`${pageUrl}?page=2#frag`],
+    });
+    const deps = {
+      ...base,
+      evalInTab: () =>
+        Promise.resolve({
+          error: `Could not read ${pageUrl}?page=2#frag`,
+          ok: false as const,
+        }),
+    };
+
+    const result = await runWorkflow(deps, { tabId: 1, workflow });
+    expect(result).toStrictEqual({
+      error: `Could not read ${pageUrl}`,
+      ok: false,
+      pageUrl,
+    });
+  });
+
+  it('shortens a URL inside a startUrl navigation failure error', async () => {
+    const workflow = await buildApprovedWorkflow({
+      startUrl: 'https://shop.example.com/start?page=2#frag',
+    });
+    const base = createDeps();
+    const deps = {
+      ...base,
+      navigateTab: () =>
+        Promise.reject(new Error('Could not open https://shop.example.com/start?page=2')),
+    };
+
+    const result = await runWorkflow(deps, { tabId: 1, workflow });
+    expect(result).toStrictEqual({
+      error: 'Navigation to the startUrl failed: Could not open https://shop.example.com/start',
+      ok: false,
+    });
+  });
+
+  it('shortens a URL inside an invalid script envelope preview', async () => {
+    const workflow = await buildApprovedWorkflow();
+    const deps = createDeps({
+      evalResponses: [
+        {
+          ok: true,
+          value: { ok: 'yes', url: 'https://shop.example.com/page?page=2#frag' },
+        },
+      ],
+      tabUrls: ['https://shop.example.com/page?page=2#frag'],
+    });
+
+    const result = await runWorkflow(deps, { tabId: 1, workflow });
+    expect(result).toStrictEqual({
+      error:
+        'Workflow script returned an invalid value: {"ok":"yes","url":"https://shop.example.com/page"}. Return { done: true, result } to finish, or { navigate: "<url>", state: { … } } to continue on another page.',
+      ok: false,
+      pageUrl: 'https://shop.example.com/page',
+    });
+  });
+
+  it('shortens a URL inside a thrown script error', async () => {
+    const workflow = await buildApprovedWorkflow();
+    const deps = createDeps({
+      evalResponses: [
+        {
+          ok: true,
+          value: {
+            dryRunActions: [],
+            error: 'Script failed at https://shop.example.com/page?page=2#frag',
+            ok: false,
+          },
+        },
+      ],
+      tabUrls: ['https://shop.example.com/page?page=2#frag'],
+    });
+
+    const result = await runWorkflow(deps, { tabId: 1, workflow });
+    expect(result).toStrictEqual({
+      error: 'Script failed at https://shop.example.com/page',
+      ok: false,
+      pageUrl: 'https://shop.example.com/page',
+    });
+  });
+
+  it('shortens a URL inside an invalid envelope value preview', async () => {
+    const workflow = await buildApprovedWorkflow();
+    const deps = createDeps({
+      evalResponses: [
+        {
+          ok: true,
+          value: {
+            dryRunActions: [],
+            ok: true,
+            value: 'https://shop.example.com/page?page=2#frag',
+          },
+        },
+      ],
+      tabUrls: ['https://shop.example.com/page?page=2#frag'],
+    });
+
+    const result = await runWorkflow(deps, { tabId: 1, workflow });
+    expect(result).toStrictEqual({
+      error:
+        'Workflow script returned an invalid value: "https://shop.example.com/page". Return { done: true, result } to finish, or { navigate: "<url>", state: { … } } to continue on another page.',
+      ok: false,
+      pageUrl: 'https://shop.example.com/page',
+    });
+  });
+
+  it('shortens a URL inside a non-navigation inner value preview', async () => {
+    const workflow = await buildApprovedWorkflow();
+    const deps = createDeps({
+      evalResponses: [
+        {
+          ok: true,
+          value: {
+            dryRunActions: [],
+            ok: true,
+            value: { navigate: '', url: 'https://shop.example.com/page?page=2#frag' },
+          },
+        },
+      ],
+      tabUrls: ['https://shop.example.com/page?page=2#frag'],
+    });
+
+    const result = await runWorkflow(deps, { tabId: 1, workflow });
+    expect(result).toStrictEqual({
+      error:
+        'Workflow script returned an invalid value: {"navigate":"","url":"https://shop.example.com/page"}. Return { done: true, result } to finish, or { navigate: "<url>", state: { … } } to continue on another page.',
+      ok: false,
+      pageUrl: 'https://shop.example.com/page',
+    });
+  });
+
+  it('leaves an error message unchanged when the URL has no query or fragment', async () => {
+    const workflow = await buildApprovedWorkflow();
+    const base = createDeps({
+      tabUrls: ['https://shop.example.com/page'],
+    });
+    const deps = {
+      ...base,
+      evalInTab: () =>
+        Promise.resolve({
+          error: 'Could not read https://shop.example.com/page',
+          ok: false as const,
+        }),
+    };
+
+    const result = await runWorkflow(deps, { tabId: 1, workflow });
+    expect(result).toStrictEqual({
+      error: 'Could not read https://shop.example.com/page',
+      ok: false,
+      pageUrl: 'https://shop.example.com/page',
+    });
+  });
+
+  it('leaves an error message unchanged when the URL is empty', () => {
+    expect(shortenUrlInMessage('Could not read page', '')).toBe('Could not read page');
+  });
+
+  it('leaves a malformed URL unchanged in an error message', () => {
+    expect(shortenUrlInMessage('Could not read not a url', 'not a url')).toBe(
+      'Could not read not a url'
+    );
+  });
+
+  it('shortens a root URL once without altering other URLs on the same host', () => {
+    const url = 'https://shop.example.com?page=2#frag';
+    const message = `Could not read ${url} or https://shop.example.com/ or https://shop.example.com/other or https://shop.example.com:8443`;
+
+    expect(shortenUrlInMessage(message, url)).toBe(
+      'Could not read https://shop.example.com/ or https://shop.example.com/ or https://shop.example.com/other or https://shop.example.com:8443'
+    );
+  });
+
+  it('does not shorten URLs that merely share a prefix with the page URL', () => {
+    const url = 'https://shop.example.com/page?page=2#frag';
+    const otherUrls = [
+      'https://shop.example.com/page?page=2&filter=active',
+      'https://shop.example.com/page?page=20',
+      'https://shop.example.com/page?page=2#other',
+      'https://shop.example.com/page/other',
+      'https://shop.example.com/page-2',
+      'https://shop.example.com/page.html',
+    ];
+
+    expect(shortenUrlInMessage(`Failed at ${url} then ${otherUrls.join(' ')}`, url)).toBe(
+      `Failed at https://shop.example.com/page then ${otherUrls.join(' ')}`
+    );
+  });
+
+  it('shortens a URL followed by sentence punctuation', () => {
+    const url = 'https://shop.example.com/page?page=2#frag';
+
+    expect(shortenUrlInMessage(`Could not read ${url}, retrying`, url)).toBe(
+      'Could not read https://shop.example.com/page, retrying'
+    );
+  });
+
+  it('shortens a URL followed by a colon and reason', () => {
+    const url = 'https://shop.example.com/page?token=redacted#frag';
+
+    expect(shortenUrlInMessage(`Could not load ${url}: timeout`, url)).toBe(
+      'Could not load https://shop.example.com/page: timeout'
+    );
+    expect(shortenUrlInMessage(`Could not load ${url}:`, url)).toBe(
+      'Could not load https://shop.example.com/page:'
+    );
+  });
+
+  it('does not shorten a URL followed by a colon continuation', () => {
+    const url = 'https://shop.example.com/page?page=2#frag';
+
+    expect(shortenUrlInMessage(`Failed at ${url}:8443`, url)).toBe(`Failed at ${url}:8443`);
+    expect(shortenUrlInMessage(`Failed at ${url}:value`, url)).toBe(`Failed at ${url}:value`);
+  });
+
+  it('shortens both the current page and navigation target in a navigation failure error', async () => {
+    const workflow = await buildApprovedWorkflow();
+    const pageUrl = 'https://shop.example.com/page?page=2#frag';
+    const nextUrl = 'https://shop.example.com/next?q=1#frag2';
+    const base = createDeps({
+      evalResponses: [
+        {
+          ok: true,
+          value: {
+            dryRunActions: [],
+            ok: true,
+            value: { navigate: nextUrl, state: {} },
+          },
+        },
+      ],
+      tabUrls: [pageUrl],
+    });
+    const deps = {
+      ...base,
+      navigateTab: () => Promise.reject(new Error(`Could not leave ${pageUrl} for ${nextUrl}`)),
+    };
+
+    const result = await runWorkflow(deps, { tabId: 1, workflow });
+    expect(result).toStrictEqual({
+      error:
+        'Navigation to https://shop.example.com/next failed: Could not leave https://shop.example.com/page for https://shop.example.com/next',
+      ok: false,
+      pageUrl: 'https://shop.example.com/page',
+    });
+  });
+
+  it('shortens the navigation target inside a navigation failure error', async () => {
+    const workflow = await buildApprovedWorkflow();
+    const base = createDeps({
+      evalResponses: [
+        {
+          ok: true,
+          value: {
+            dryRunActions: [],
+            ok: true,
+            value: { navigate: 'https://shop.example.com/next?q=1#frag', state: {} },
+          },
+        },
+      ],
+    });
+    const deps = {
+      ...base,
+      navigateTab: () =>
+        Promise.reject(
+          new Error('Navigation to https://shop.example.com/next?q=1#frag failed in browser')
+        ),
+    };
+
+    const result = await runWorkflow(deps, { tabId: 1, workflow });
+    expect(result).toStrictEqual({
+      error:
+        'Navigation to https://shop.example.com/next failed: Navigation to https://shop.example.com/next failed in browser',
+      ok: false,
+      pageUrl: 'https://shop.example.com/page',
+    });
   });
 
   it('uses the full navigate URL for scope and navigation checks while shortening failure output', async () => {

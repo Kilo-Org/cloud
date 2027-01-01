@@ -652,6 +652,52 @@ const invalidValueError = (value: unknown, dryRun: boolean): string => {
   return `Workflow script returned an invalid value: ${preview}. Return { done: true, result } to finish, or { navigate: "<url>", state: { … } } to continue on another page.${dryRunHint}`;
 };
 
+const URL_CONTINUATION_CHARS = String.raw`[A-Za-z0-9_~/?#\[\]@$&*+=%-]`;
+const TRAILING_PUNCTUATION_WITH_CONTINUATION = String.raw`[.,;:!]${URL_CONTINUATION_CHARS}`;
+
+const escapeRegExp = (value: string): string => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+const addUrlReplacements = (replacements: Map<string, string>, candidate: string): void => {
+  if (candidate === '') {
+    return;
+  }
+  const shortenedUrl = sanitizeTabContextUrl(candidate);
+  if (shortenedUrl === '' || shortenedUrl === '[invalid URL]' || shortenedUrl === candidate) {
+    return;
+  }
+  const hashIndex = candidate.indexOf('#');
+  const withoutHash = hashIndex === -1 ? candidate : candidate.slice(0, hashIndex);
+  const withoutQueryOrHash = withoutHash.split('?')[0] ?? withoutHash;
+  for (const variant of [candidate, withoutHash, withoutQueryOrHash]) {
+    if (variant !== '' && variant !== shortenedUrl && !shortenedUrl.includes(variant)) {
+      replacements.set(variant, shortenedUrl);
+    }
+  }
+};
+
+export const shortenUrlInMessage = (
+  message: string,
+  url: string,
+  ...otherUrls: string[]
+): string => {
+  const replacements = new Map<string, string>();
+  for (const candidate of [url, ...otherUrls]) {
+    addUrlReplacements(replacements, candidate);
+  }
+  if (replacements.size === 0) {
+    return message;
+  }
+  const variants = [...replacements.keys()].toSorted((left, right) => right.length - left.length);
+  const pattern = new RegExp(
+    `(?:${variants.map(value => escapeRegExp(value)).join('|')})(?!${URL_CONTINUATION_CHARS})(?!${TRAILING_PUNCTUATION_WITH_CONTINUATION})`,
+    'g'
+  );
+  return message.replace(pattern, match => replacements.get(match) ?? match);
+};
+
+const caughtErrorMessage = (error: unknown): string =>
+  error instanceof Error ? error.message : String(error);
+
 type NavigationValidationResult =
   | { kind: 'ok'; navigateUrl: string; nextState: Record<string, unknown> }
   | { kind: 'error'; errorResult: WorkflowRunResult };
@@ -811,7 +857,7 @@ export const runWorkflow = async (
         await deps.navigateTab(tabId, workflow.startUrl);
       } catch (error) {
         return {
-          error: `Navigation to the startUrl failed: ${error instanceof Error ? error.message : String(error)}`,
+          error: `Navigation to the startUrl failed: ${shortenUrlInMessage(caughtErrorMessage(error), workflow.startUrl)}`,
           ok: false,
         };
       }
@@ -873,7 +919,11 @@ export const runWorkflow = async (
           // eslint-disable-next-line no-continue -- Mirrors the { navigate } path: same state, next page iteration.
           continue;
         }
-        return { error: evalResult.error, ok: false, pageUrl: sanitizeTabContextUrl(url) };
+        return {
+          error: shortenUrlInMessage(evalResult.error, url),
+          ok: false,
+          pageUrl: sanitizeTabContextUrl(url),
+        };
       }
 
       // E. Increment pagesVisited and parse layer-2 envelope.
@@ -882,7 +932,7 @@ export const runWorkflow = async (
       const envelope = scriptEnvelopeSchema.safeParse(evalResult.value);
       if (!envelope.success) {
         return {
-          error: invalidValueError(evalResult.value, dryRun),
+          error: shortenUrlInMessage(invalidValueError(evalResult.value, dryRun), url),
           ok: false,
           pageUrl: sanitizeTabContextUrl(url),
         };
@@ -909,7 +959,7 @@ export const runWorkflow = async (
       // Script threw an error.
       if (!envelope.data.ok) {
         return {
-          error: envelope.data.error ?? 'Unknown script error.',
+          error: shortenUrlInMessage(envelope.data.error ?? 'Unknown script error.', url),
           ok: false,
           pageUrl: sanitizeTabContextUrl(url),
         };
@@ -931,7 +981,7 @@ export const runWorkflow = async (
         }
 
         return {
-          error: invalidValueError(envelope.data.value, dryRun),
+          error: shortenUrlInMessage(invalidValueError(envelope.data.value, dryRun), url),
           ok: false,
           pageUrl: sanitizeTabContextUrl(url),
         };
@@ -964,7 +1014,7 @@ export const runWorkflow = async (
           await deps.navigateTab(tabId, validationResult.navigateUrl);
         } catch (error) {
           return {
-            error: `Navigation to ${sanitizeTabContextUrl(validationResult.navigateUrl)} failed: ${error instanceof Error ? error.message : String(error)}`,
+            error: `Navigation to ${sanitizeTabContextUrl(validationResult.navigateUrl)} failed: ${shortenUrlInMessage(caughtErrorMessage(error), url, validationResult.navigateUrl)}`,
             ok: false,
             pageUrl: sanitizeTabContextUrl(url),
           };
@@ -975,7 +1025,7 @@ export const runWorkflow = async (
 
       // Anything else is invalid.
       return {
-        error: invalidValueError(innerValue, dryRun),
+        error: shortenUrlInMessage(invalidValueError(innerValue, dryRun), url),
         ok: false,
         pageUrl: sanitizeTabContextUrl(url),
       };

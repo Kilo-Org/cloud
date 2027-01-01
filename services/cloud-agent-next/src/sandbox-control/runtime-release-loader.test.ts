@@ -322,6 +322,44 @@ describe('private descriptor references', () => {
     );
   });
 
+  it('rejects an already-aborted caller before returning a cached descriptor', async () => {
+    const f = await fixture();
+    await expect(loadRuntimeRelease(f.hash, f.reader)).resolves.toEqual(f.packaged.descriptor);
+    const abort = new AbortController();
+    abort.abort();
+    await expect(
+      loadRuntimeRelease(f.hash, f.reader, { signal: abort.signal })
+    ).rejects.toHaveProperty('name', 'AbortError');
+    expect(f.reads).toEqual([runtimeArtifactReleaseKey(f.hash)]);
+  });
+
+  it('cancels the descriptor reader when a read fails', async () => {
+    const f = await fixture();
+    let cancels = 0;
+    const body = {
+      getReader() {
+        return {
+          read: () => Promise.reject(new Error('stream read failed')),
+          cancel: () => {
+            cancels += 1;
+            return Promise.resolve();
+          },
+          releaseLock: () => {},
+        };
+      },
+    } as unknown as ReadableStream<Uint8Array>;
+    const reader: RuntimeArtifactReader = {
+      get: async () => ({ size: f.bytes.byteLength, body }),
+      head: key => f.reader.head(key),
+    };
+    await expect(loadRuntimeRelease(f.hash, reader)).rejects.toMatchObject({
+      name: 'RuntimeReleaseStorageError',
+      step: 'runtime_release_read',
+      message: 'stream read failed',
+    });
+    expect(cancels).toBe(1);
+  });
+
   it('requires reader.get on a cache hit and does not cache inline descriptors', async () => {
     const f = await fixture();
     await loadRuntimeRelease(f.hash, f.reader);

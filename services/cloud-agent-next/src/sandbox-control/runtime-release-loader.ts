@@ -265,7 +265,10 @@ async function readDescriptorStream(
   signal: AbortSignal
 ): Promise<Uint8Array> {
   const reader = body.getReader();
+  let cancelRequested = false;
   const cancelReader = (reason: string) => {
+    if (cancelRequested) return;
+    cancelRequested = true;
     void reader.cancel(reason).catch(() => {});
   };
   const onAbort = () => cancelReader('runtime release preflight aborted');
@@ -302,6 +305,9 @@ async function readDescriptorStream(
       }
       chunks.push(value);
     }
+  } catch (error) {
+    cancelReader('runtime release preflight read failed');
+    throw error;
   } finally {
     signal.removeEventListener('abort', onAbort);
     try {
@@ -539,12 +545,12 @@ export async function loadRuntimeRelease(
     throw new ProviderCreationError('invalid_configuration');
   const signal = options?.signal;
   const deadlineAt = options?.deadlineAt ?? Date.now() + RUNTIME_PREFLIGHT_TIMEOUT_MS;
+  if (signal?.aborted) throw abortReason(signal);
+  if (deadlineAt <= Date.now()) throw preflightTimeout('runtime_release_read');
   if (contentAddressed) {
     const cached = readCachedDescriptor(reader, descriptor);
     if (cached) return cached;
   }
-  if (signal?.aborted) throw abortReason(signal);
-  if (deadlineAt <= Date.now()) throw preflightTimeout('runtime_release_read');
   const state = readerCacheState(reader);
   if (contentAddressed) {
     const pending = state.inFlight.get(descriptor);

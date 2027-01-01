@@ -10924,7 +10924,7 @@
         "cloud_agent_session_id": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 255
+          "maxLength": 256
         }
       },
       "required": [
@@ -11022,7 +11022,7 @@
         "cloud_agent_session_id": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 255
+          "maxLength": 256
         }
       },
       "required": [
@@ -11174,7 +11174,7 @@
         "cloud_agent_session_id": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 255
+          "maxLength": 256
         }
       },
       "required": [
@@ -11279,7 +11279,7 @@
         "cloud_agent_session_id": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 255
+          "maxLength": 256
         }
       },
       "required": [
@@ -11889,7 +11889,7 @@
         "cloud_agent_session_id": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 255
+          "maxLength": 256
         }
       },
       "required": [
@@ -13652,7 +13652,8 @@
       "properties": {
         "cloudAgentSessionId": {
           "type": "string",
-          "pattern": "^workspace_[\\w-]+$"
+          "minLength": 1,
+          "maxLength": 256
         }
       },
       "required": [
@@ -13759,7 +13760,8 @@
       "properties": {
         "cloudAgentSessionId": {
           "type": "string",
-          "pattern": "^workspace_[\\w-]+$"
+          "minLength": 1,
+          "maxLength": 256
         }
       },
       "required": [
@@ -28124,7 +28126,8 @@
           "properties": {
             "cloudAgentSessionId": {
               "type": "string",
-              "pattern": "^workspace_[\\w-]+$"
+              "minLength": 1,
+              "maxLength": 256
             },
             "organizationId": {
               "type": "string",
@@ -28233,7 +28236,8 @@
           "properties": {
             "cloudAgentSessionId": {
               "type": "string",
-              "pattern": "^workspace_[\\w-]+$"
+              "minLength": 1,
+              "maxLength": 256
             },
             "organizationId": {
               "type": "string",

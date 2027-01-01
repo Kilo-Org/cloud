@@ -1,7 +1,11 @@
 /* eslint-disable max-lines -- one parity table covering both platform entry points end to end */
+// eslint-disable-next-line import/no-nodejs-modules -- test-only SHA-256 reference for the native digest
+import { createHash } from 'node:crypto';
+
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type * as SessionCardScope from '@/glanceable-ios/session-card-scope';
+import { buildAggregateApproveTarget } from '@/glanceable-ios/approve-target';
 import { i18n } from '@/i18n';
 import { type SupportedLanguage } from '@/i18n/languages';
 import { type GlanceableApproveResult } from '@/lib/glanceable/approve-ask';
@@ -36,6 +40,9 @@ const ASK: WaitingAsk = {
   statusUpdatedAt: null,
   boundPermissionId: 'perm_1',
 };
+const ASK_APPROVAL_KEY = createHash('sha256')
+  .update(JSON.stringify([ASK.kiloSessionId, ASK.boundPermissionId]))
+  .digest('hex');
 
 /** The ActivityKit id the Live Activity's press reports as its source. */
 const ACTIVITY_ID = 'activity-1';
@@ -44,7 +51,7 @@ const mocks = vi.hoisted(() => ({
   readWaitingAsk: vi.fn<() => Promise<WaitingAsk | null>>(),
   recordWaitingAsk: vi.fn<(ask: WaitingAsk | null) => void>(),
   restorePersistedGlanceable: vi.fn<() => Promise<void>>(),
-  runGlanceableApprove: vi.fn<() => Promise<GlanceableApproveResult>>(),
+  runGlanceableApprove: vi.fn<(options?: unknown) => Promise<GlanceableApproveResult>>(),
   refreshGlanceableSnapshot: vi.fn<() => Promise<void>>(),
   language: {
     whenLanguagePreferenceLoaded: vi.fn<() => Promise<void>>(),
@@ -161,7 +168,7 @@ const PLATFORMS: readonly PlatformHarness[] = [
     press: async () => {
       await handleGlanceableInteraction({
         source: ACTIVITY_ID,
-        target: 'approve',
+        target: buildAggregateApproveTarget(ASK_APPROVAL_KEY),
         timestamp: 1_750_000_000_000,
         type: 'ExpoWidgetsUserInteraction',
       });

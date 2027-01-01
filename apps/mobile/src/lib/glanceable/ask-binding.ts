@@ -1,3 +1,4 @@
+import { approvalKeyOf } from './approval-key';
 import type * as CloudAgentSession from './cloud-agent-session';
 import type * as PendingPermission from './pending-permission';
 import {
@@ -173,9 +174,22 @@ async function bind(ask: WaitingAsk, identity: string): Promise<void> {
     // The ask moved on while the read ran: its binding is the older surface's.
     return;
   }
+  const boundApprovalKey = await approvalKeyOf(current.kiloSessionId, binding.permissionId).catch(
+    () => null
+  );
+  if (boundApprovalKey === null) {
+    noteFailedBind(identity, clock());
+    return;
+  }
+  const latest = getWaitingAsk();
+  if (latest === null || waitingAskIdentity(latest) !== identity) {
+    // The ask moved on while the key was derived: do not bind the older ask.
+    return;
+  }
   recordWaitingAsk({
-    ...current,
+    ...latest,
     boundPermissionId: binding.permissionId,
+    boundApprovalKey,
     boundCloudAgentSessionId: binding.cloudAgentSessionId,
   });
   failedBinds.delete(identity);
@@ -221,19 +235,25 @@ export function recordSelectedAsk(ask: WaitingAsk | null): void {
     recordWaitingAsk({
       ...ask,
       boundPermissionId: current.boundPermissionId,
+      boundApprovalKey: current.boundApprovalKey,
       boundCloudAgentSessionId: current.boundCloudAgentSessionId,
     });
     // Carrying a binding forward is the whole point of the identity; carrying
     // an absent one forward would leave the ask unbound forever, so the select
     // retries the read, and the cooldown keeps that to one read per window.
-    if (approvable && current.boundPermissionId === null) {
+    if (approvable && (current.boundPermissionId === null || !current.boundApprovalKey)) {
       kickBind(ask);
     }
     return;
   }
   // A different ask identity cannot inherit the previous binding's ids: they
   // name a request and session the surface no longer shows.
-  recordWaitingAsk({ ...ask, boundPermissionId: null, boundCloudAgentSessionId: null });
+  recordWaitingAsk({
+    ...ask,
+    boundPermissionId: null,
+    boundApprovalKey: null,
+    boundCloudAgentSessionId: null,
+  });
   if (approvable) {
     kickBind(ask);
   }

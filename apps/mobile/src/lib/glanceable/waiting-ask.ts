@@ -4,6 +4,7 @@ import {
   isCloudAgentGlanceableRow,
   selectGlanceableWaitingSession,
 } from '@kilocode/app-shared/glanceable-agents-snapshot';
+import { approvalKeySchema } from '@kilocode/app-shared/approval-key';
 import { z } from 'zod';
 
 import {
@@ -70,6 +71,13 @@ const waitingAskSchema = z.object({
    */
   boundPermissionId: z.string().nullable().default(null),
   /**
+   * The opaque approval key of the bound request, derived from the session and
+   * the bound permission id. Nullable because a newly recorded ask clears its
+   * binding to null; optional so a legacy mirror without it still parses. An
+   * approvable ask missing it is re-bound before Approve is offered.
+   */
+  boundApprovalKey: approvalKeySchema.nullable().optional(),
+  /**
    * The cloud-agent session id resolved when the binding landed, so an
    * aggregate Approve does not re-read `cliSessionsV2.get` serially before
    * answering. Absent on legacy mirrors and while the ask is unbound; the
@@ -104,6 +112,7 @@ const waitingAskEqualityFields = {
   recordedAt: false,
   statusUpdatedAt: true,
   boundPermissionId: true,
+  boundApprovalKey: true,
   boundCloudAgentSessionId: true,
   cloudAgentSessionId: true,
 } as const satisfies Record<keyof WaitingAsk, boolean>;

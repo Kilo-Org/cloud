@@ -219,6 +219,7 @@ describe('publishTrayOnce', () => {
       recordedAt: 1,
       statusUpdatedAt: ASK_TIME,
       boundPermissionId: 'perm_1',
+      boundApprovalKey: '22797c2ab13ee87d05cd55a11032df7dd8411b7eff6c8037766ceb1b271c5cc4',
       boundCloudAgentSessionId: 'agent_1',
     });
     const { sink, frames } = makeRecordingSink();

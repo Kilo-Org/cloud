@@ -364,6 +364,11 @@ export function staleTimelineFrame(
  */
 export type GlanceableLiveActivityProps = GlanceableLiveActivityContentState & {
   canApprove?: boolean;
+  /**
+   * Opaque approval key of the request the aggregate card offers Approve for:
+   * raw session and permission ids never enter the ActivityKit content state.
+   */
+  approvalKey?: string;
   /** Translated failure line for the next update; omitted when there is none. */
   notice?: string;
   /** An Approve pressed on the card is in flight; omitted otherwise. */
@@ -424,10 +429,12 @@ export function widgetTimelineFrames(
  * zero, so a zero count hides both controls rather than offering an Approve
  * the service could not complete.
  */
+// eslint-disable-next-line max-params -- mirrors ActivityKit's content-state fields beside the snapshot
 export function buildGlanceableLiveActivityContentState(
   snapshot: GlanceableAgentsSnapshot,
   canApprove?: boolean,
-  notice?: string
+  notice?: string,
+  approvalKey?: string
 ): GlanceableLiveActivityProps {
   return {
     status: snapshot.status,
@@ -440,6 +447,7 @@ export function buildGlanceableLiveActivityContentState(
     scheduled: snapshot.scheduled,
     scheduledAt: snapshot.scheduledAt,
     ...(canApprove === undefined ? {} : { canApprove }),
+    ...(approvalKey === undefined ? {} : { approvalKey }),
     ...(notice === undefined ? {} : { notice }),
   };
 }

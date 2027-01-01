@@ -270,7 +270,11 @@ async function apply(name: GlanceableFixtureName, ctx: GlanceablePublisherContex
   // previous one.
   recordWaitingAsk(
     selectedAsk?.status === 'permission' && selectedAsk.isCloudAgent
-      ? { ...selectedAsk, boundPermissionId: FIXTURE_PERMISSION_ID }
+      ? {
+          ...selectedAsk,
+          boundPermissionId: FIXTURE_PERMISSION_ID,
+          boundApprovalKey: FIXTURE_APPROVAL_KEY,
+        }
       : selectedAsk
   );
   setSurfaceExtras({

@@ -385,7 +385,23 @@ describe('waiting ask store', () => {
 
   it('keeps the bound cloud-agent session id through a mirror round trip', async () => {
     setLocalScope(CTX);
-    const ask = askFor({ boundPermissionId: 'perm_1', boundCloudAgentSessionId: 'agent_1' });
+    const ask = askFor({
+      boundPermissionId: 'perm_1',
+      boundApprovalKey: 'a'.repeat(64),
+      boundCloudAgentSessionId: 'agent_1',
+    });
+    store.set(ASK_KEY, JSON.stringify(ask));
+
+    await expect(readWaitingAsk()).resolves.toEqual(ask);
+  });
+
+  it('parses a mirror whose binding was cleared to null', async () => {
+    setLocalScope(CTX);
+    const ask = askFor({
+      boundPermissionId: null,
+      boundApprovalKey: null,
+      boundCloudAgentSessionId: null,
+    });
     store.set(ASK_KEY, JSON.stringify(ask));
 
     await expect(readWaitingAsk()).resolves.toEqual(ask);
@@ -425,6 +441,7 @@ describe('waiting ask store', () => {
     // No time was written, so the record keeps none: its binding key is the
     // session and status alone.
     expect(ask?.statusUpdatedAt).toBeUndefined();
+    expect(ask?.boundApprovalKey).toBeUndefined();
     expect(ask?.boundCloudAgentSessionId).toBeUndefined();
     expect(ask?.cloudAgentSessionId).toBeUndefined();
   });
@@ -652,6 +669,7 @@ describe('waiting ask store', () => {
       { userId: 'u2' },
       { statusUpdatedAt: at(1000) },
       { boundPermissionId: 'perm_1' },
+      { boundApprovalKey: 'a'.repeat(64) },
       { boundCloudAgentSessionId: 'agent_bound' },
       { cloudAgentSessionId: 'agent_tray' },
     ];

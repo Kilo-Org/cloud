@@ -5,18 +5,23 @@ import { toast } from 'sonner-native';
 
 import { i18n } from '@/i18n';
 import { applyStoredLanguage } from '@/lib/glanceable/apply-stored-language';
+import { approvalKeyOf } from '@/lib/glanceable/approval-key';
 import { type GlanceableApproveResult, runGlanceableApprove } from '@/lib/glanceable/approve-ask';
 import { restorePersistedGlanceable } from '@/lib/glanceable/persist';
 import { republishAnsweredAsk } from '@/lib/glanceable/republish-ask';
 import { readSignedInScope } from '@/lib/glanceable/scope';
-import { readWaitingAsk, recordWaitingAsk } from '@/lib/glanceable/waiting-ask';
+import { readWaitingAsk, recordWaitingAsk, type WaitingAsk } from '@/lib/glanceable/waiting-ask';
 import {
   getLiveActivityEnabled,
   whenLiveActivityPreferenceLoaded,
 } from '@/lib/hooks/use-live-activity-preference';
 
 import { getActiveAgentsLiveActivity, LIVE_ACTIVITY_NAME } from './active-agents-live-activity';
-import { GLANCEABLE_APPROVE_TARGET } from './approve-target';
+import {
+  GLANCEABLE_APPROVE_TARGET,
+  GLANCEABLE_APPROVE_TARGET_PREFIX,
+  parseAggregateApproveTarget,
+} from './approve-target';
 import {
   renderStoredSnapshotWithNotice,
   setGlanceableActionApproving,
@@ -109,9 +114,14 @@ async function liveActivityEnabled(): Promise<boolean | null> {
  * failures; anything that still escapes is a failure the user can retry, never
  * a missing answer.
  */
-async function approveResult(): Promise<GlanceableApproveResult> {
+async function approveResult(
+  options: {
+    aggregateTarget?: { kiloSessionId: string; permissionId: string };
+    onAggregateMismatch?: () => void;
+  } = {}
+): Promise<GlanceableApproveResult> {
   try {
-    return await runGlanceableApprove({ now: () => Date.now() });
+    return await runGlanceableApprove({ now: () => Date.now(), ...options });
   } catch {
     return { kind: 'retryable' };
   }
@@ -147,12 +157,46 @@ async function showApproving(): Promise<void> {
   }
 }
 
+function askMatchesAggregateTarget(
+  ask: WaitingAsk,
+  target: { kiloSessionId: string; permissionId: string }
+): boolean {
+  return (
+    ask.kiloSessionId === target.kiloSessionId && ask.boundPermissionId === target.permissionId
+  );
+}
+
+/**
+ * Settle the record after a replaced request. A mismatch seen inside the
+ * answer path, or a record that now names a different request, keeps the newer
+ * ask; only a record still naming the tapped request is cleared.
+ */
+async function settleReplacedAsk(
+  target: { kiloSessionId: string; permissionId: string },
+  sawMismatch: () => boolean
+): Promise<WaitingAsk | null> {
+  if (sawMismatch()) {
+    return null;
+  }
+  const current = await readWaitingAsk();
+  if (current !== null && !askMatchesAggregateTarget(current, target)) {
+    return current;
+  }
+  recordWaitingAsk(null);
+  return null;
+}
+
 /**
  * Answer the recorded ask through the shared flow and drop the action once it
  * is answered. The record is captured before the flow runs, because a
  * successful answer clears it and its ids are what the republish below needs.
+ *
+ * The tap carries the opaque approval key of the request its button was drawn
+ * for. The current ask must still name that exact request before anything is
+ * shown or answered, and `runGlanceableApprove` re-verifies the same target
+ * before submitting so a replacement cannot slip in between the two reads.
  */
-async function approveFromCard(): Promise<GlanceableInteractionOutcome> {
+async function approveFromCard(approvalKey: string): Promise<GlanceableInteractionOutcome> {
   // A press can launch this process in the background with no mounted app root,
   // so nothing else has applied the stored language yet — the same wait the
   // Android headless task performs before it translates. Every line this press
@@ -165,14 +209,39 @@ async function approveFromCard(): Promise<GlanceableInteractionOutcome> {
   // record left by a signed-out account or another organization and answer it.
   await Promise.all([applyStoredLanguage(), restorePersistedGlanceable()]);
   const ask = await readWaitingAsk();
+  const boundPermissionId = ask?.boundPermissionId ?? null;
+  const currentApprovalKey =
+    ask !== null && boundPermissionId !== null
+      ? await approvalKeyOf(ask.kiloSessionId, boundPermissionId)
+      : null;
+  if (ask === null || boundPermissionId === null || currentApprovalKey !== approvalKey) {
+    // The card offers a request that is no longer the recorded ask. Refuse
+    // without showing Approving…, answering, clearing the record, or acking;
+    // redraw so the current ask can publish its own bound action.
+    if (ask !== null) {
+      await republishAnsweredAsk(ask, false);
+    }
+    return { kind: 'gone', replaced: true };
+  }
+  const aggregateTarget = {
+    kiloSessionId: ask.kiloSessionId,
+    permissionId: boundPermissionId,
+  };
   // Set the flag synchronously, then let the optimistic render overlap the
   // answer request; it is awaited before any post-answer write so ActivityKit
   // updates stay ordered.
   const approvingRender = showApproving();
   let failureShown = false;
   let clearedShown = false;
+  let aggregateMismatch = false;
+  let republishAsk: WaitingAsk = ask;
   try {
-    const result = await approveResult();
+    const result = await approveResult({
+      aggregateTarget,
+      onAggregateMismatch: () => {
+        aggregateMismatch = true;
+      },
+    });
     await approvingRender;
     // The answer is in: the published states below no longer carry the pill.
     setGlanceableActionApproving(false);
@@ -192,9 +261,19 @@ async function approveFromCard(): Promise<GlanceableInteractionOutcome> {
       return result;
     }
     if (result.kind === 'gone') {
-      // Answered elsewhere or no longer pending: dropping the record drops the
-      // tap, the same way the Android headless task drops it.
-      recordWaitingAsk(null);
+      if (result.replaced === true) {
+        // A mid-flight replacement may have moved the record to a newer
+        // request: keep that newer ask instead of wiping it, and redraw its
+        // card. Only a record still naming the tapped request is cleared.
+        const newer = await settleReplacedAsk(aggregateTarget, () => aggregateMismatch);
+        if (newer !== null) {
+          republishAsk = newer;
+        }
+      } else {
+        // Answered elsewhere or no longer pending: dropping the record drops
+        // the tap, the same way the Android headless task drops it.
+        recordWaitingAsk(null);
+      }
     }
     // Clear the pill on the card now rather than after the tray-refresh poll
     // loop, so the user sees the answered state immediately.
@@ -204,16 +283,14 @@ async function approveFromCard(): Promise<GlanceableInteractionOutcome> {
     } catch {
       // The next publish corrects the surface.
     }
-    if (ask !== null) {
-      // The republish skips that session's stale tray row only for an ended
-      // ask; a `none` outcome leaves the ask as it is, so re-selecting it
-      // keeps the session the card names, and a replaced request leaves the
-      // session waiting for the live one.
-      await republishAnsweredAsk(
-        ask,
-        result.kind === 'approved' || (result.kind === 'gone' && result.replaced !== true)
-      );
-    }
+    // The republish skips that session's stale tray row only for an ended
+    // ask; a `none` outcome leaves the ask as it is, so re-selecting it
+    // keeps the session the card names, and a replaced request leaves the
+    // session waiting for the live one.
+    await republishAnsweredAsk(
+      republishAsk,
+      result.kind === 'approved' || (result.kind === 'gone' && result.replaced !== true)
+    );
     return result;
   } finally {
     // Every outcome — answered, gone, nothing to answer, failed, or a throw —
@@ -320,7 +397,22 @@ export async function handleGlanceableInteraction(
     return { kind: 'ignored' };
   }
   try {
-    if (event.target !== GLANCEABLE_APPROVE_TARGET) {
+    let aggregateApprovalKey: string | null = null;
+    if (aggregate) {
+      // The aggregate card's Approve names the exact request its button was
+      // drawn for. A bare unbound target carries no request identity, so it
+      // fails closed silently; a malformed `approve:` target is undeclared.
+      if (event.target === GLANCEABLE_APPROVE_TARGET) {
+        return { kind: 'none' };
+      }
+      if (!event.target.startsWith(GLANCEABLE_APPROVE_TARGET_PREFIX)) {
+        return { kind: 'unhandled' };
+      }
+      aggregateApprovalKey = parseAggregateApproveTarget(event.target);
+      if (aggregateApprovalKey === null) {
+        return { kind: 'unhandled' };
+      }
+    } else if (event.target !== GLANCEABLE_APPROVE_TARGET) {
       return { kind: 'unhandled' };
     }
     const enabled = await liveActivityEnabled();
@@ -330,7 +422,13 @@ export async function handleGlanceableInteraction(
     if (!enabled) {
       return { kind: 'none' };
     }
-    return await (sessionCard === null ? approveFromCard() : approveFromSessionCard(sessionCard));
+    if (sessionCard === null) {
+      if (aggregateApprovalKey === null) {
+        return { kind: 'none' };
+      }
+      return await approveFromCard(aggregateApprovalKey);
+    }
+    return await approveFromSessionCard(sessionCard);
   } catch {
     // An escaping throw is a failed press, not a crash: the card keeps its
     // Approve, and the tap that failed is the tap the user can repeat.

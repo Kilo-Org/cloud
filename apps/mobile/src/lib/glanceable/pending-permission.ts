@@ -1,4 +1,3 @@
-import { deriveApprovalKey } from '@kilocode/app-shared/approval-key';
 import { type ConnectionConfig, createConnection } from '@kilocode/cloud-agent-sdk';
 import { z } from 'zod';
 
@@ -8,6 +7,7 @@ import {
   type FetchStreamTicketOptions,
 } from '@/lib/cloud-agent-stream-ticket';
 
+import { approvalKeyOf } from './approval-key';
 import { PendingPermissionUnreadableError } from './pending-permission-unreadable-error';
 
 /**
@@ -200,15 +200,6 @@ export function readPendingPermissionIds(
   };
   void open();
   return promise;
-}
-
-/** The approval key of one pending request, as the web backend mints it. */
-function approvalKeyOf(kiloSessionId: string, permissionId: string): Promise<string> {
-  return deriveApprovalKey(kiloSessionId, permissionId, async payload => {
-    // Lazy import keeps the native digest out of the pure test graph.
-    const { CryptoDigestAlgorithm, digestStringAsync } = await import('expo-crypto');
-    return digestStringAsync(CryptoDigestAlgorithm.SHA256, payload);
-  });
 }
 
 /** Whether one projected request is the one the target names. */

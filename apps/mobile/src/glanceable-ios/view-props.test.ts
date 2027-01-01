@@ -214,6 +214,14 @@ describe('buildGlanceableLiveActivityContentState needsApproval', () => {
     expect(buildGlanceableLiveActivityContentState(built).needsApproval).toBe(0);
   });
 
+  it('carries the opaque approval key only when the caller supplies one', () => {
+    const built = snapshotFor([PERMISSION_ROW]);
+    expect(buildGlanceableLiveActivityContentState(built).approvalKey).toBeUndefined();
+    expect(
+      buildGlanceableLiveActivityContentState(built, true, undefined, 'a'.repeat(64)).approvalKey
+    ).toBe('a'.repeat(64));
+  });
+
   it('expires to a frame with no work at all, the approvable count included', () => {
     // The fetch-error path (`handleFetchError`) advances the retained card with
     // `withStatus(..., 'stale', now)`: past `expiresAt` every work field is

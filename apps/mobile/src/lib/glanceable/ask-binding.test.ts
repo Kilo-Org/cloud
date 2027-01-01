@@ -1,4 +1,7 @@
 /* eslint-disable max-lines, require-await -- fakes settle without await */
+// eslint-disable-next-line import/no-nodejs-modules -- test-only SHA-256 reference for the native digest
+import { createHash } from 'node:crypto';
+
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { type WaitingAsk } from './waiting-ask';
@@ -31,7 +34,12 @@ const {
   _resetWaitingAskForTests,
   _setSecureStoreForTests,
   getWaitingAsk,
+  recordWaitingAsk,
 } = await import('./waiting-ask');
+const keyFor = (kiloSessionId: string, permissionId: string): string =>
+  createHash('sha256')
+    .update(JSON.stringify([kiloSessionId, permissionId]))
+    .digest('hex');
 const { resolveCloudAgentSessionId } = await import('./cloud-agent-session');
 const { resolveLeadingPendingPermissionId } = await import('./pending-permission');
 
@@ -122,7 +130,31 @@ describe('recordSelectedAsk', () => {
     });
     expect(getWaitingAsk()).toMatchObject({
       boundPermissionId: 'perm_1',
+      boundApprovalKey: keyFor('ses_1', 'perm_1'),
       boundCloudAgentSessionId: 'agent_known',
+    });
+  });
+
+  it('re-binds an approvable ask that carries a request id but no approval key', async () => {
+    const read = vi.fn(async () => binding('perm_1'));
+    _setAskBindingForTests({ read, now: () => clock });
+    recordSelectedAsk(askFor());
+    await whenAskBindingSettled();
+    const bound = getWaitingAsk();
+    expect(bound?.boundApprovalKey).toBe(keyFor('ses_1', 'perm_1'));
+
+    // A legacy mirror can carry the permission id without the derived key.
+    if (bound === null) {
+      throw new Error('expected a bound ask');
+    }
+    recordWaitingAsk({ ...bound, boundApprovalKey: undefined });
+    recordSelectedAsk(askFor());
+    await whenAskBindingSettled();
+
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(getWaitingAsk()).toMatchObject({
+      boundPermissionId: 'perm_1',
+      boundApprovalKey: keyFor('ses_1', 'perm_1'),
     });
   });
 
@@ -275,6 +307,7 @@ describe('recordSelectedAsk', () => {
     );
     expect(getWaitingAsk()).toMatchObject({
       boundPermissionId: null,
+      boundApprovalKey: null,
       boundCloudAgentSessionId: null,
     });
     expect(getWaitingAsk()).not.toHaveProperty('cloudAgentSessionId');

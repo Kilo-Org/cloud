@@ -203,17 +203,27 @@ function translate(key: string): string {
 }
 
 /**
- * True while the recorded ask is one Approve can answer. The count this
- * content state carries includes questions and retried asks, which
- * `runGlanceableApprove` resolves to `none`, so the layout needs this fact to
- * avoid offering a control that cannot act; an ask with no bound request has
- * no request to answer, so it cannot act either. The read is synchronous and
- * the publisher records the ask before it emits, and redraws once the binding
- * lands, so the flag matches the counts in the same state.
+ * The opaque approval key of the recorded ask while it is one Approve can
+ * answer, else undefined. The count this content state carries includes
+ * questions and retried asks, which `runGlanceableApprove` resolves to `none`,
+ * so the layout needs this fact to avoid offering a control that cannot act;
+ * an ask with no bound request or no derived key has no request to answer, so
+ * it cannot act either. The read is synchronous and the publisher records the
+ * ask before it emits, and redraws once the binding lands, so the key matches
+ * the counts in the same state.
  */
-function isApprovableAskRecorded(): boolean {
+function recordedApprovalKey(): string | undefined {
   const ask = getWaitingAsk();
-  return ask?.status === 'permission' && ask.isCloudAgent && ask.boundPermissionId !== null;
+  if (
+    ask?.status !== 'permission' ||
+    !ask.isCloudAgent ||
+    ask.boundPermissionId === null ||
+    ask.boundApprovalKey == null ||
+    !/^[a-f0-9]{64}$/.test(ask.boundApprovalKey)
+  ) {
+    return undefined;
+  }
+  return ask.boundApprovalKey;
 }
 
 // Re-exported because the interaction and widget suites import them from the
@@ -233,10 +243,12 @@ function liveActivityContentState(
 ): GlanceableLiveActivityProps {
   pruneActionNotice(fullSnapshot);
   const hasNeedsInput = snapshot.needsInput > 0;
+  const approvalKey = recordedApprovalKey();
   const contentState = buildGlanceableLiveActivityContentState(
     snapshot,
-    isApprovableAskRecorded(),
-    hasNeedsInput ? (getActionNotice() ?? undefined) : undefined
+    approvalKey !== undefined,
+    hasNeedsInput ? (getActionNotice() ?? undefined) : undefined,
+    approvalKey
   );
   if (!hasNeedsInput || !isActionApproving()) {
     return contentState;

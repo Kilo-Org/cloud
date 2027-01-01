@@ -246,17 +246,23 @@ const layout: LiveActivityComponent<ContentState> = (props, activityEnvironment)
     countSize: 32,
     labelSize: 15,
   };
-  // Approval is offered only while an ask actually waits and the app recorded
-  // one Approve can answer. `needsInput` counts questions and retried asks too,
-  // so the wait count alone must not offer a control that cannot act; the
-  // pushed `needsApproval` — the `permission` rows — narrows it. That narrower
-  // count is also what stands in when the app wrote no flag, which is every
-  // state that arrived over APNs: a question-only server state then offers no
-  // tap, while a `permission` server state still offers the tap the app-closed
-  // press answers. A lapsed frame blanks both counts in the same transition,
-  // so an expired card offers nothing either way.
+  // Approval is offered only while an ask actually waits, the app recorded one
+  // Approve can answer, and the state carries the opaque approval key of that
+  // exact request. A server-pushed state has no local binding, so it offers no
+  // unverified tap; a question-only or lapsed frame offers none either. Both
+  // counts, the explicit flag, and a valid 64-character lowercase hex key must
+  // line up before a button is drawn.
+  const approvalKey =
+    // eslint-disable-next-line anti-slop/no-runtime-typeof -- the live activity reads raw pushed content-state JSON, not the typed props vitest renders
+    typeof props.approvalKey === 'string' && /^[a-f0-9]{64}$/.test(props.approvalKey)
+      ? props.approvalKey
+      : null;
   const canApprove =
-    (props.needsInput ?? 0) > 0 && (props.needsApproval ?? 0) > 0 && props.canApprove !== false;
+    (props.needsInput ?? 0) > 0 &&
+    (props.needsApproval ?? 0) > 0 &&
+    props.canApprove === true &&
+    approvalKey !== null;
+  const approveTargetWithKey = approvalKey === null ? null : `${approveTarget}:${approvalKey}`;
   // The press in flight replaces Approve with a muted Approving… pill; a
   // failure brings Approve back with its line under the counts.
   const approving = props.approving === true && (props.needsInput ?? 0) > 0;
@@ -383,13 +389,13 @@ const layout: LiveActivityComponent<ContentState> = (props, activityEnvironment)
         color: scheme.muted,
       });
     }
-    if (!canApprove) {
+    if (!canApprove || approveTargetWithKey === null) {
       return null;
     }
     return (
       <WidgetButton
         openAppWhenRun
-        target={approveTarget}
+        target={approveTargetWithKey}
         modifiers={[buttonStyle('plain'), accessibilityLabel(COPY.approve ?? 'Approve')]}
       >
         {pill(COPY.approve ?? 'Approve', 96, {
@@ -566,10 +572,10 @@ const layout: LiveActivityComponent<ContentState> = (props, activityEnvironment)
                 {COPY.approving ?? 'Approving…'}
               </Text>
             ) : null}
-            {!approving && canApprove ? (
+            {!approving && canApprove && approveTargetWithKey !== null ? (
               <WidgetButton
                 openAppWhenRun
-                target={approveTarget}
+                target={approveTargetWithKey}
                 modifiers={[buttonStyle('plain'), accessibilityLabel(COPY.approve ?? 'Approve')]}
               >
                 <Text

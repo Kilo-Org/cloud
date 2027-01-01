@@ -4345,6 +4345,7 @@ describe('cold iOS background delivery', () => {
         recordedAt: Date.parse('2026-01-01T00:00:00.000Z'),
         statusUpdatedAt: '2026-01-01T00:00:00.000Z',
         boundPermissionId: 'perm_1',
+        boundApprovalKey: '9492552514cc032be71a3ef07d7b5fb1eae97804fb146ea2e505328f7a9cf3f1',
       })
     );
     const background = await loadColdBackground();

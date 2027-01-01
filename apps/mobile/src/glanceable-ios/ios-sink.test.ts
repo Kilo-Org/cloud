@@ -2219,6 +2219,7 @@ describe('iosSink Live Activity content-state', () => {
 });
 
 describe('iosSink Approve gate', () => {
+  const RECORDED_APPROVAL_KEY = 'a'.repeat(64);
   const recordedAsk = (overrides: Partial<WaitingAsk> = {}): WaitingAsk => ({
     kiloSessionId: 'session-1',
     status: 'permission',
@@ -2229,13 +2230,17 @@ describe('iosSink Approve gate', () => {
     recordedAt: NOW,
     statusUpdatedAt: null,
     boundPermissionId: 'perm_1',
+    boundApprovalKey: RECORDED_APPROVAL_KEY,
     ...overrides,
   });
 
   it('carries canApprove only while a cloud-agent permission ask waits', () => {
     recordWaitingAsk(recordedAsk());
     iosSink.startOrUpdate(snapshotFor([{ status: 'permission' }], 0), CTX);
-    expect(mockState.started.at(-1)?.props).toMatchObject({ canApprove: true });
+    expect(mockState.started.at(-1)?.props).toMatchObject({
+      canApprove: true,
+      approvalKey: RECORDED_APPROVAL_KEY,
+    });
 
     // A question ask resolves to `none`, so the layout must not offer Approve.
     recordWaitingAsk(recordedAsk({ status: 'question' }));
@@ -2252,8 +2257,14 @@ describe('iosSink Approve gate', () => {
     iosSink.startOrUpdate(snapshotFor([{ status: 'permission' }], 3), CTX);
     expect(mockState.updated.at(-1)).toMatchObject({ canApprove: false });
 
-    recordWaitingAsk(null);
+    // A legacy record with no derived approval key cannot name an exact target.
+    recordWaitingAsk(recordedAsk({ boundApprovalKey: undefined }));
     iosSink.startOrUpdate(snapshotFor([{ status: 'permission' }], 4), CTX);
+    expect(mockState.updated.at(-1)).toMatchObject({ canApprove: false });
+    expect(mockState.updated.at(-1)).not.toHaveProperty('approvalKey');
+
+    recordWaitingAsk(null);
+    iosSink.startOrUpdate(snapshotFor([{ status: 'permission' }], 5), CTX);
     expect(mockState.updated.at(-1)).toMatchObject({ canApprove: false });
   });
 
@@ -2284,6 +2295,7 @@ describe('iosSink approve-failed notice', () => {
     recordedAt: NOW,
     statusUpdatedAt: null,
     boundPermissionId: 'perm_1',
+    boundApprovalKey: 'a'.repeat(64),
     ...overrides,
   });
 

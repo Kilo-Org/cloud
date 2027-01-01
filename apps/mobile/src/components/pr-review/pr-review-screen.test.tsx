@@ -520,6 +520,7 @@ describe('PrReviewScreen Merge action', () => {
     mergeable: true,
     mergeableState: 'clean',
     number: 7,
+    headSha: 'a'.repeat(40),
     counts: { changedFiles: 1 },
     repo: { allowMergeCommit: true, allowSquashMerge: true, allowRebaseMerge: false },
   };
@@ -574,7 +575,14 @@ describe('PrReviewScreen Merge action', () => {
       expect(routerPush).toHaveBeenCalledTimes(1);
       expect(routerPush).toHaveBeenCalledWith({
         pathname: '/(app)/pr-review/[owner]/[repo]/[number]/merge',
-        params: { owner: 'octocat', repo: 'hello', number: '7', mode: 'merge', method: 'merge' },
+        params: {
+          owner: 'octocat',
+          repo: 'hello',
+          number: '7',
+          mode: 'merge',
+          method: 'merge',
+          expectedHeadSha: 'a'.repeat(40),
+        },
       });
     }
   );
@@ -614,6 +622,7 @@ describe('PrReviewScreen Merge action', () => {
         mergeable: null,
         mergeableState: null,
         number: 12,
+        headSha: 'b'.repeat(40),
         repo: { allowMergeCommit: true, allowSquashMerge: true, allowRebaseMerge: false },
       },
       isLoading: false,
@@ -636,7 +645,7 @@ describe('PrReviewScreen Merge action', () => {
     onPress?.();
 
     expect(routerPush).toHaveBeenCalledWith(
-      '/(app)/pr-review/gitlab/group/sub/repo/12/merge?mode=merge&method=merge'
+      `/(app)/pr-review/gitlab/group/sub/repo/12/merge?mode=merge&method=merge&expectedHeadSha=${'b'.repeat(40)}`
     );
   });
 });

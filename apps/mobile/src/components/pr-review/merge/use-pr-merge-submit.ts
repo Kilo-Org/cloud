@@ -39,6 +39,7 @@ export function usePrMergeSubmit({
   repoName,
   number,
   headSha,
+  liveHeadSha,
   prNodeId,
   mode,
   prRef,
@@ -55,6 +56,7 @@ export function usePrMergeSubmit({
   repoName: string;
   number: number;
   headSha: string;
+  liveHeadSha: string;
   prNodeId: string;
   mode: 'merge' | 'enable-auto-merge';
   prRef?: ProviderPrRef;
@@ -77,6 +79,8 @@ export function usePrMergeSubmit({
   // the latch reads the live kind through this ref rather than the closure the
   // notice captured when it was pressed.
   const inlineErrorKindRef = useLatestRef(inlineErrorKind);
+  const headChanged = headSha !== liveHeadSha;
+  const headChangedRef = useLatestRef(headChanged);
   const ref = useMemo(() => ({ owner, repo: repoName, number }), [owner, repoName, number]);
   const mergeMutation = useMergePullRequestMutation(prRef ?? ref);
   const enableAutoMergeMutation = useEnableAutoMergeMutation(prRef ?? ref);
@@ -179,6 +183,9 @@ export function usePrMergeSubmit({
   }
 
   async function performSubmit() {
+    if (headChangedRef.current) {
+      return;
+    }
     setInlineError(null);
     setInlineErrorKind(null);
     try {
@@ -216,7 +223,7 @@ export function usePrMergeSubmit({
   }
 
   function handleConfirmPress() {
-    if (isMutating || noMethodsAllowed) {
+    if (isMutating || noMethodsAllowed || headChanged) {
       return;
     }
     setInlineError(null);
@@ -252,6 +259,7 @@ export function usePrMergeSubmit({
     inlineErrorKind,
     clearReconnectError,
     handleConfirmPress,
+    headChanged,
     dialog,
   };
 }

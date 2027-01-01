@@ -131,9 +131,20 @@ export function PrReviewScreen({ owner, repo, number }: PrReviewScreenProps) {
       queries.ref.platform === 'github'
         ? {
             pathname: MERGE_PATH,
-            params: { owner, repo, number: String(data.number), mode: 'merge', method },
+            params: {
+              owner,
+              repo,
+              number: String(data.number),
+              mode: 'merge',
+              method,
+              expectedHeadSha: data.headSha,
+            },
           }
-        : providerPrSheetHref(queries.ref, 'merge', { mode: 'merge', method });
+        : providerPrSheetHref(queries.ref, 'merge', {
+            mode: 'merge',
+            method,
+            expectedHeadSha: data.headSha,
+          });
     router.push(href);
   }, [router, owner, repo, queries.ref, pr.data]);
 

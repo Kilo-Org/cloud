@@ -70,7 +70,9 @@ async function mount(
   let renderer: TestRenderer.ReactTestRenderer | null = null;
   await act(async () => {
     await Promise.resolve();
-    renderer = TestRenderer.create(createElement(PrMergeSectionProvider, { prRef, state }));
+    renderer = TestRenderer.create(
+      createElement(PrMergeSectionProvider, { prRef, state, headSha: 'a'.repeat(40) })
+    );
   });
   // eslint-disable-next-line typescript-eslint/no-unnecessary-condition -- the closure assignment cannot cross into TS's narrow
   if (!renderer) {
@@ -132,7 +134,7 @@ describe('PrMergeSectionProvider (s6)', () => {
       findButton(renderer, 'Merge')?.();
     });
     expect(routerPush).toHaveBeenCalledWith(
-      '/(app)/pr-review/gitlab/group/sub/repo/12/merge?mode=merge'
+      `/(app)/pr-review/gitlab/group/sub/repo/12/merge?mode=merge&expectedHeadSha=${'a'.repeat(40)}`
     );
     renderer.unmount();
   });
@@ -143,7 +145,7 @@ describe('PrMergeSectionProvider (s6)', () => {
       findButton(renderer, 'Enable auto-merge')?.();
     });
     expect(routerPush).toHaveBeenCalledWith(
-      '/(app)/pr-review/gitlab/group/sub/repo/12/merge?mode=enable-auto-merge'
+      `/(app)/pr-review/gitlab/group/sub/repo/12/merge?mode=enable-auto-merge&expectedHeadSha=${'a'.repeat(40)}`
     );
     renderer.unmount();
   });

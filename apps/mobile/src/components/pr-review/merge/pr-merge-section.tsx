@@ -68,6 +68,7 @@ function mergeSheetHref(
   args: ProviderPrTriple & {
     mode: 'merge' | 'enable-auto-merge';
     method: PrMergeMethod;
+    expectedHeadSha: string;
   }
 ): Href {
   const href: Href = {
@@ -78,6 +79,7 @@ function mergeSheetHref(
       number: String(args.number),
       mode: args.mode,
       method: args.method,
+      expectedHeadSha: args.expectedHeadSha,
     },
   };
   return href;
@@ -215,6 +217,7 @@ export function PrMergeSection({
                   number: overview.number,
                   mode: 'merge',
                   method: 'merge',
+                  expectedHeadSha: overview.headSha,
                 })
               );
             }}
@@ -266,6 +269,7 @@ export function PrMergeSection({
                   number: overview.number,
                   mode: 'enable-auto-merge',
                   method: prMethod,
+                  expectedHeadSha: overview.headSha,
                 })
               );
             }}
@@ -284,7 +288,14 @@ export function PrMergeSection({
       onPress={() => {
         const m: PrMergeMethod = defaultMergeMethodFor(overview.repo);
         router.push(
-          mergeSheetHref({ owner, repo, number: overview.number, mode: 'merge', method: m })
+          mergeSheetHref({
+            owner,
+            repo,
+            number: overview.number,
+            mode: 'merge',
+            method: m,
+            expectedHeadSha: overview.headSha,
+          })
         );
       }}
       accessibilityLabel={t('prReview.merge.mergePullRequest')}

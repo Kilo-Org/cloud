@@ -34,6 +34,7 @@ type Params = {
   number: string;
   mode?: string;
   method?: string;
+  expectedHeadSha?: string;
   // Provider route shape (`[platform]/[...identity]/merge`).
   platform?: string;
   identity?: string[] | string;
@@ -62,6 +63,11 @@ export function PrReviewMergeScreen() {
   const { scope, overviewQuery: pr } = useProviderPrSheetOverview(route);
 
   const mode = params.mode === 'enable-auto-merge' ? 'enable-auto-merge' : 'merge';
+  const expectedHeadShaParam = parseParam(params.expectedHeadSha);
+  const reviewedHeadSha =
+    expectedHeadShaParam !== null && /^[0-9a-f]{6,64}$/i.test(expectedHeadShaParam)
+      ? expectedHeadShaParam
+      : undefined;
   const requestedMethod = parseParam(params.method) ?? '';
   const method: PrMergeMethod = isAllowedMergeMethod(requestedMethod) ? requestedMethod : 'merge';
   const sheetTitle =
@@ -126,6 +132,7 @@ export function PrReviewMergeScreen() {
         repoName={repo}
         number={number}
         headSha={pr.data.headSha}
+        reviewedHeadSha={reviewedHeadSha}
         isCrossRepo={pr.data.isCrossRepo}
         prNodeId={pr.data.prNodeId}
         title={pr.data.title}

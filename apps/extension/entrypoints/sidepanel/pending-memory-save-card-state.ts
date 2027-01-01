@@ -1,8 +1,13 @@
 import type { AgentMemory, PendingAgentMemoryDraft } from '@/src/shared/agent-memories';
-import { MAX_MEMORY_COUNT, MAX_MEMORY_NOTE_LENGTH } from '@/src/shared/agent-memories';
+import {
+  MAX_MEMORY_COUNT,
+  MAX_MEMORY_NOTE_LENGTH,
+  MAX_MEMORY_TEXT_LENGTH,
+} from '@/src/shared/agent-memories';
 
 export const MEMORY_DELETE_PREVIEW_LENGTH = 40;
 export const MEMORY_DRAFT_PREVIEW_LINE_COUNT = 3;
+export const TRUNCATION_NOTICE = `Selection truncated to ${MAX_MEMORY_TEXT_LENGTH.toLocaleString('en-US')} characters`;
 
 export type SaveCardView =
   | { kind: 'hidden' }

@@ -215,6 +215,46 @@ describe('EventServiceClient', () => {
     vi.useRealTimers();
   });
 
+  it('clears the ping timer when a failed reconnect supersedes an open socket', async () => {
+    vi.useFakeTimers();
+    try {
+      const client = makeClient();
+      await client.connect();
+      expect(client.isConnected()).toBe(true);
+      expect(vi.getTimerCount()).toBe(1);
+
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => new Response(null, { status: 500 }))
+      );
+      await client.connect();
+
+      expect(client.isConnected()).toBe(false);
+      // Only the pending reconnect timer remains; the superseded socket's
+      // 15s ping interval must have been cleared.
+      expect(vi.getTimerCount()).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('clears the ping timer on terminal unauthorized stop', async () => {
+    vi.useFakeTimers();
+    try {
+      const client = makeClient();
+      await client.connect();
+      expect(client.isConnected()).toBe(true);
+      expect(vi.getTimerCount()).toBe(1);
+
+      const internals = client as unknown as { stopAfterUnauthorized(): void };
+      internals.stopAfterUnauthorized();
+
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('closes previous WebSocket on repeated connect() calls', async () => {
     const client = makeClient();
 

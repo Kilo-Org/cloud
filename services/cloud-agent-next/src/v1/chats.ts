@@ -481,6 +481,7 @@ function queueContext(
     env,
     userId: auth.principal.userId,
     authToken: auth.token,
+    sandboxV1AdmissionVerified: true,
     ...(executionCtx === undefined ? {} : { executionCtx }),
   };
 }

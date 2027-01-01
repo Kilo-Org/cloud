@@ -1,5 +1,5 @@
 import { atom } from 'jotai';
-import { formatWorkflowScope } from '@/src/shared/agent-workflows';
+import { formatWorkflowScope, isWorkflowApproved } from '@/src/shared/agent-workflows';
 import type { AgentWorkflow, AgentWorkflowParam } from '@/src/shared/agent-workflows';
 import { formatLocalListDate } from './format-local-date';
 
@@ -39,18 +39,20 @@ const sortByUpdatedAtDesc = <TItem extends { updatedAt: number }>(
   items: readonly TItem[]
 ): TItem[] => [...items].toSorted((left, right) => right.updatedAt - left.updatedAt);
 
-export const toWorkflowSettingsListItem = (workflow: AgentWorkflow): WorkflowSettingsListItem => ({
+export const toWorkflowSettingsListItem = async (
+  workflow: AgentWorkflow
+): Promise<WorkflowSettingsListItem> => ({
   dateLabel: formatLocalListDate(workflow.updatedAt),
   deleteAriaLabel: `Delete workflow "${workflow.name}"`,
   description: workflow.description,
   id: workflow.id,
-  isApproved: workflow.approvedScriptHash !== undefined,
+  isApproved: await isWorkflowApproved(workflow),
   name: workflow.name,
   params: workflow.params ?? [],
   scope: formatWorkflowScope(workflow),
 });
 
-export const deriveWorkflowSettingsView = ({
+export const deriveWorkflowSettingsView = async ({
   isLoaded,
   loadError,
   workflows,
@@ -58,7 +60,7 @@ export const deriveWorkflowSettingsView = ({
   isLoaded: boolean;
   loadError: boolean;
   workflows: readonly AgentWorkflow[];
-}): WorkflowSettingsView => {
+}): Promise<WorkflowSettingsView> => {
   if (!isLoaded) {
     return { kind: 'loading' };
   }
@@ -71,10 +73,10 @@ export const deriveWorkflowSettingsView = ({
     return { kind: 'empty' };
   }
 
-  return {
-    items: sortByUpdatedAtDesc(workflows).map(entry => toWorkflowSettingsListItem(entry)),
-    kind: 'list',
-  };
+  const items = await Promise.all(
+    sortByUpdatedAtDesc(workflows).map(entry => toWorkflowSettingsListItem(entry))
+  );
+  return { items, kind: 'list' };
 };
 
 export const deriveWorkflowRunDisabledReason = ({

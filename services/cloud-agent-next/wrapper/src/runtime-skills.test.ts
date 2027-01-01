@@ -1073,7 +1073,10 @@ describe('skills.sh container installation', () => {
       libc as { fstatat: NonNullable<typeof libc.fstatat> },
       'fstatat'
     ).mockImplementation((dirFd, name, buffer, flags) => {
-      if (cName(name) === 'skip-me.bin') return -1;
+      if (cName(name) === 'skip-me.bin') {
+        originalFstatat(dirFd, Buffer.from('missing-entry\0'), buffer, flags);
+        return -1;
+      }
       return originalFstatat(dirFd, name, buffer, flags);
     });
     const unreadableIdentity = directoryIdentity(unreadable);
@@ -1103,6 +1106,70 @@ describe('skills.sh container installation', () => {
     } finally {
       fstatatSpy.mockRestore();
       opendirSpy.mockRestore();
+      await fs.rm(home, { recursive: true, force: true });
+      await fs.rm(cacheDir, { recursive: true, force: true });
+    }
+  });
+
+  it('skips cache pruning when metadata inspection fails with a resource error', async () => {
+    const home = await fs.mkdtemp(path.join(os.tmpdir(), 'runtime-skills-cache-resource-'));
+    const cacheDir = await fs.mkdtemp(path.join(os.tmpdir(), 'runtime-skills-cache-'));
+    const expired = path.join(cacheDir, 'expired.bin');
+    const fresh = path.join(cacheDir, 'fresh.bin');
+    await fs.writeFile(expired, 'old');
+    await fs.writeFile(fresh, 'fresh');
+    const old = new Date(Date.now() - 48 * 60 * 60 * 1_000);
+    await fs.utimes(expired, old, old);
+    const libc = requireLibc();
+    const fstatat = libc.fstatat;
+    if (fstatat === undefined) throw new Error('fstatat unavailable');
+    const originalFstatat = fstatat.bind(libc);
+    const originalErrno = libc.errno.bind(libc);
+    let forcedErrno: number | undefined;
+    const errnoSpy = spyOn(libc, 'errno').mockImplementation(() => {
+      if (forcedErrno !== undefined) {
+        const value = forcedErrno;
+        forcedErrno = undefined;
+        return value;
+      }
+      return originalErrno();
+    });
+    const fstatatSpy = spyOn(
+      libc as { fstatat: NonNullable<typeof libc.fstatat> },
+      'fstatat'
+    ).mockImplementation((dirFd, name, buffer, flags) => {
+      if (cName(name) === 'fresh.bin') {
+        forcedErrno = 24;
+        return -1;
+      }
+      return originalFstatat(dirFd, name, buffer, flags);
+    });
+    try {
+      await writeRuntimeSkills(home, [{ name: 'first', source: 'acme/first' }], {
+        pnpmCacheDir: cacheDir,
+        pnpmCacheTtlMs: 60 * 60 * 1_000,
+        run: async (_command, args, options) => {
+          await installNamedFixture(options, args[5]);
+          return success;
+        },
+      });
+      let expiredPresentInNextRun = false;
+      await writeRuntimeSkills(home, [{ name: 'second', source: 'acme/second' }], {
+        pnpmCacheDir: cacheDir,
+        pnpmCacheTtlMs: 60 * 60 * 1_000,
+        run: async (_command, args, options) => {
+          expiredPresentInNextRun = existsSync(expired);
+          await installNamedFixture(options, args[5]);
+          return success;
+        },
+      });
+      expect(expiredPresentInNextRun).toBe(true);
+      expect(existsSync(expired)).toBe(true);
+      expect(existsSync(fresh)).toBe(true);
+    } finally {
+      fstatatSpy.mockRestore();
+      errnoSpy.mockRestore();
+      await invalidateRuntimeSkillsPnpmCache(cacheDir);
       await fs.rm(home, { recursive: true, force: true });
       await fs.rm(cacheDir, { recursive: true, force: true });
     }

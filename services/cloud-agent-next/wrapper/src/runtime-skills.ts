@@ -314,7 +314,10 @@ async function collectCacheEntries(rootFd: number): Promise<CacheEntry[] | null>
     for (const entry of entries) {
       if (aborted) return;
       const info = lstatPinnedChildAt(handle.fd, entry.name);
-      if (!info.ok) continue;
+      if (!info.ok) {
+        if (cacheWalkFailureAborts(info.code)) aborted = true;
+        continue;
+      }
       const childPath = path.join(relativePath, entry.name);
       const childIndex = addNode(childPath, nodeIndex, info.stat);
       if (!info.stat.isDirectory()) continue;
@@ -346,7 +349,10 @@ async function collectCacheEntries(rootFd: number): Promise<CacheEntry[] | null>
       if (aborted) return;
       const childPath = relativePath === '' ? entry.name : path.join(relativePath, entry.name);
       const info = lstatPinnedChildAt(handle.fd, entry.name);
-      if (!info.ok) continue;
+      if (!info.ok) {
+        if (cacheWalkFailureAborts(info.code)) aborted = true;
+        continue;
+      }
       if (isCacheContainerPath(childPath) && info.stat.isDirectory()) {
         const childDepth = depth + 1;
         if (childDepth > RUNTIME_SKILLS_CACHE_WALK_MAX_DEPTH) {

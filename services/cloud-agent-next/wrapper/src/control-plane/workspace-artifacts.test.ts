@@ -13,6 +13,7 @@ import {
 } from '../../../src/shared/workspace-artifacts.js';
 import {
   WORKSPACE_ARTIFACT_MAX_SCAN_ENTRIES,
+  WORKSPACE_ARTIFACT_SCAN_CONCURRENCY,
   WORKSPACE_ARTIFACT_TRANSFER_CONCURRENCY,
   createWorkspaceArtifactSync,
   type WorkspaceArtifactSync,
@@ -88,17 +89,35 @@ function countStateWrites(statePath: string): { writes: () => number; restore: (
 
 type LazyDirectoryCounters = { pulled: number; closes: number };
 
-function lazyDirectory(
-  names: readonly string[],
+function typedDirent(
+  name: string,
+  kind: 'file' | 'directory' | 'symlink' | 'special' | 'unknown'
+): Dirent {
+  return {
+    name,
+    isSymbolicLink: () => kind === 'symlink',
+    isDirectory: () => kind === 'directory',
+    isFile: () => kind === 'file',
+    isFIFO: () => kind === 'special',
+    isSocket: () => false,
+    isBlockDevice: () => false,
+    isCharacterDevice: () => false,
+  } as unknown as Dirent;
+}
+
+function lazyDirectoryEntries(
+  entries: readonly Dirent[],
   counters: LazyDirectoryCounters,
   delayMs = 0
 ): Dir {
   let index = 0;
   const read = async (): Promise<Dirent | null> => {
-    if (index >= names.length) return null;
+    const entry = entries[index];
+    if (entry === undefined) return null;
     if (delayMs > 0) await Bun.sleep(delayMs);
+    index += 1;
     counters.pulled += 1;
-    return { name: names[index++] } as unknown as Dirent;
+    return entry;
   };
   async function* iterate(): AsyncGenerator<Dirent> {
     for (;;) {
@@ -115,6 +134,18 @@ function lazyDirectory(
     },
     [Symbol.asyncIterator]: iterate,
   } as unknown as Dir;
+}
+
+function lazyDirectory(
+  names: readonly string[],
+  counters: LazyDirectoryCounters,
+  delayMs = 0
+): Dir {
+  return lazyDirectoryEntries(
+    names.map(name => typedDirent(name, 'unknown')),
+    counters,
+    delayMs
+  );
 }
 
 /** Makes both the path stat and the opened-descriptor stat report `frozen` for `target`. */
@@ -411,6 +442,157 @@ describe('workspace artifact synchronizer scan rules', () => {
       await sync.flush(5_000);
       expect(fixture.client.puts).toHaveLength(1);
     } finally {
+      await fixture.cleanup();
+    }
+  });
+
+  it('detects in-place mutation inside an unchanged directory', async () => {
+    const fixture = await createFixture({ 'sub/file.txt': 'before' });
+    try {
+      const sync = await fixture.startBaseline();
+      const directory = path.join(fixture.artifacts, 'sub');
+      const file = path.join(directory, 'file.txt');
+      const before = await fsp.stat(directory, { bigint: true });
+      await fsp.writeFile(file, 'after-mutation');
+      const after = await fsp.stat(directory, { bigint: true });
+      expect(after.mtimeNs).toBe(before.mtimeNs);
+
+      await sync.flush(5_000);
+      expect(fixture.client.puts.map(call => call.relativePath)).toEqual(['sub/file.txt']);
+    } finally {
+      await fixture.cleanup();
+    }
+  });
+
+  it('reports skipped entries in directory order despite out-of-order stat completion', async () => {
+    const fixture = await createFixture();
+    const originalOpendir = fsp.opendir;
+    const originalLstat = fsp.lstat;
+    try {
+      const sync = await fixture.startBaseline();
+      const slow = path.join(fixture.artifacts, 'slow.bin');
+      const fast = path.join(fixture.artifacts, 'fast.bin');
+      await fsp.writeFile(slow, '');
+      await fsp.writeFile(fast, '');
+      await fsp.truncate(slow, WORKSPACE_ARTIFACT_MAX_FILE_BYTES + 1);
+      await fsp.truncate(fast, WORKSPACE_ARTIFACT_MAX_FILE_BYTES + 1);
+      const counters: LazyDirectoryCounters = { pulled: 0, closes: 0 };
+      replaceFileSystemMethod('opendir', (target: string) =>
+        target === fixture.artifacts
+          ? Promise.resolve(lazyDirectory(['slow.bin', 'fast.bin'], counters))
+          : originalOpendir(target)
+      );
+      replaceFileSystemMethod('lstat', async (target: string, options: { bigint: boolean }) => {
+        if (target === slow) await Bun.sleep(30);
+        if (target === fast) await Bun.sleep(5);
+        return originalLstat(target, options as { bigint: true });
+      });
+
+      await sync.flush(5_000);
+      expect(fixture.diagnostics).toEqual([
+        'workspace artifact skipped: slow.bin (file_too_large)',
+        'workspace artifact skipped: fast.bin (file_too_large)',
+      ]);
+    } finally {
+      replaceFileSystemMethod('lstat', originalLstat);
+      replaceFileSystemMethod('opendir', originalOpendir);
+      await fixture.cleanup();
+    }
+  });
+
+  it('bounds overlapping metadata work across directory entries', async () => {
+    const files = Object.fromEntries(
+      Array.from({ length: 40 }, (_, index) => [`f${index}.txt`, 'x'])
+    );
+    const fixture = await createFixture(files);
+    const originalLstat = fsp.lstat;
+    try {
+      const sync = await fixture.startBaseline();
+      let active = 0;
+      let peak = 0;
+      let calls = 0;
+      replaceFileSystemMethod('lstat', async (target: string, options: { bigint: boolean }) => {
+        if (target.startsWith(fixture.artifacts) && /^f\d+\.txt$/.test(path.basename(target))) {
+          calls += 1;
+          active += 1;
+          peak = Math.max(peak, active);
+          try {
+            await new Promise<void>(resolve => setImmediate(resolve));
+            return await originalLstat(target, options as { bigint: true });
+          } finally {
+            active -= 1;
+          }
+        }
+        return originalLstat(target, options as { bigint: true });
+      });
+
+      await sync.flush(5_000);
+      expect(calls).toBe(40);
+      expect(peak).toBeGreaterThan(1);
+      expect(peak).toBeLessThanOrEqual(WORKSPACE_ARTIFACT_SCAN_CONCURRENCY);
+    } finally {
+      replaceFileSystemMethod('lstat', originalLstat);
+      await fixture.cleanup();
+    }
+  });
+
+  it('uses dirent types to avoid lstat for symlinks and special files', async () => {
+    const fixture = await createFixture();
+    const originalOpendir = fsp.opendir;
+    const originalLstat = fsp.lstat;
+    try {
+      const sync = await fixture.startBaseline();
+      await fsp.writeFile(path.join(fixture.artifacts, 'regular.txt'), 'regular');
+      const counters: LazyDirectoryCounters = { pulled: 0, closes: 0 };
+      const lstatPaths: string[] = [];
+      const entries = [
+        typedDirent('regular.txt', 'file'),
+        typedDirent('link.txt', 'symlink'),
+        typedDirent('pipe.fifo', 'special'),
+      ];
+      replaceFileSystemMethod('opendir', (target: string) =>
+        target === fixture.artifacts
+          ? Promise.resolve(lazyDirectoryEntries(entries, counters))
+          : originalOpendir(target)
+      );
+      replaceFileSystemMethod('lstat', (target: string, options: { bigint: boolean }) => {
+        lstatPaths.push(target);
+        return originalLstat(target, options as { bigint: true });
+      });
+
+      await sync.flush(5_000);
+      expect(fixture.client.puts.map(call => call.relativePath)).toEqual(['regular.txt']);
+      expect(lstatPaths.some(target => target.endsWith(`${path.sep}link.txt`))).toBe(false);
+      expect(lstatPaths.some(target => target.endsWith(`${path.sep}pipe.fifo`))).toBe(false);
+      expect(lstatPaths.some(target => target.endsWith(`${path.sep}regular.txt`))).toBe(true);
+      expect(fixture.diagnostics.join('\n')).toContain('link.txt (symlink)');
+      expect(fixture.diagnostics.join('\n')).toContain('pipe.fifo (special_file)');
+    } finally {
+      replaceFileSystemMethod('lstat', originalLstat);
+      replaceFileSystemMethod('opendir', originalOpendir);
+      await fixture.cleanup();
+    }
+  });
+
+  it('falls back to lstat for unknown dirent types', async () => {
+    const fixture = await createFixture();
+    const originalOpendir = fsp.opendir;
+    try {
+      const sync = await fixture.startBaseline();
+      await fsp.writeFile(path.join(fixture.artifacts, 'unknown.txt'), 'unknown');
+      await fsp.symlink('missing-target.txt', path.join(fixture.artifacts, 'alias.txt'));
+      const counters: LazyDirectoryCounters = { pulled: 0, closes: 0 };
+      replaceFileSystemMethod('opendir', (target: string) =>
+        target === fixture.artifacts
+          ? Promise.resolve(lazyDirectory(['unknown.txt', 'alias.txt'], counters))
+          : originalOpendir(target)
+      );
+
+      await sync.flush(5_000);
+      expect(fixture.client.puts.map(call => call.relativePath)).toEqual(['unknown.txt']);
+      expect(fixture.diagnostics.join('\n')).toContain('alias.txt (symlink)');
+    } finally {
+      replaceFileSystemMethod('opendir', originalOpendir);
       await fixture.cleanup();
     }
   });

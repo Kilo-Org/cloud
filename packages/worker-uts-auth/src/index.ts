@@ -336,7 +336,7 @@ export function createUtsUserGate<Route extends string>(
     if (requestOrg !== undefined && route.org === 'forbidden') {
       throw new Error(`route ${route.scope} acts for the user alone and reads no organization`);
     }
-    const metadataUrl = `${configured.resourceOrigin}${RESOURCE_METADATA_PATH}`;
+    const metadataUrl = resourceMetadataUrl(configured.resourceOrigin, configured.feed);
     const result = await runWithFeedAuthWaitUntil(configured.feedAuth, waitUntil, () =>
       verifierFor(configured).verify(
         authorization,

@@ -45,6 +45,7 @@ const fixture = vi.hoisted(() => ({
   snapshotGate: undefined as Promise<void> | undefined,
   snapshotTabs: [] as InspectableTab[],
   settingsGate: undefined as Promise<void> | undefined,
+  executeError: undefined as Error | undefined,
   executeGate: undefined as Promise<void> | undefined,
   storeWrites: 0,
   workflowToolCallArgs: undefined as readonly unknown[] | undefined,
@@ -79,31 +80,34 @@ vi.mock('./account-credential-context', () => ({
 
 vi.mock('./agent-conversation-storage', async importOriginal => {
   const actual = await importOriginal<typeof AgentConversationStorageModule>();
+  const setConversationStore = (
+    update:
+      | StoredAgentConversationStore
+      | ((current: StoredAgentConversationStore) => StoredAgentConversationStore)
+  ): void => {
+    fixture.storeWrites += 1;
+    if (typeof update === 'function') {
+      const currentStore = fixture.conversationStore;
+      if (currentStore !== undefined) {
+        fixture.conversationStore = update(currentStore);
+      }
+      return;
+    }
+
+    fixture.conversationStore = update;
+  };
+  const setTransientConversationStore = (): void => {};
+  const flushConversationStore = (): void => {};
 
   return {
     ...actual,
     useStoredAgentConversations: () => [
       fixture.conversationStore,
-      (
-        update:
-          | StoredAgentConversationStore
-          | ((current: StoredAgentConversationStore) => StoredAgentConversationStore)
-      ) => {
-        fixture.storeWrites += 1;
-        if (typeof update === 'function') {
-          const currentStore = fixture.conversationStore;
-          if (currentStore !== undefined) {
-            fixture.conversationStore = update(currentStore);
-          }
-          return;
-        }
-
-        fixture.conversationStore = update;
-      },
+      setConversationStore,
       fixture.conversationStoreLoaded,
       fixture.conversationStoreSettled,
-      () => {},
-      () => {},
+      setTransientConversationStore,
+      flushConversationStore,
     ],
   };
 });
@@ -132,6 +136,9 @@ vi.mock('./agent-workflow-tool-runtime', () => ({
     fixture.workflowToolCallArgs = args;
     if (fixture.executeGate !== undefined) {
       await fixture.executeGate;
+    }
+    if (fixture.executeError !== undefined) {
+      throw fixture.executeError;
     }
     return fixture.workflowToolResult;
   },
@@ -313,13 +320,13 @@ const createDeferred = (): {
   reject: (reason?: unknown) => void;
   resolve: () => void;
 } => {
-  let resolve!: () => void;
-  let reject!: (reason?: unknown) => void;
-  const promise = new Promise<void>((res, rej) => {
-    resolve = res;
-    reject = rej;
+  let resolvePromise!: () => void;
+  let rejectPromise!: (reason?: unknown) => void;
+  const promise = new Promise<void>((resolve, reject) => {
+    resolvePromise = resolve;
+    rejectPromise = reject;
   });
-  return { promise, reject, resolve };
+  return { promise, reject: rejectPromise, resolve: resolvePromise };
 };
 
 const flushAsync = async (): Promise<void> => {
@@ -350,6 +357,7 @@ describe('panel workflow runs', () => {
     fixture.snapshotGate = undefined;
     fixture.snapshotTabs = [{ id: 2, title: 'Fresh Tab', url: 'https://fresh.test/orders' }];
     fixture.settingsGate = undefined;
+    fixture.executeError = undefined;
     fixture.executeGate = undefined;
     fixture.storeWrites = 0;
     fixture.workflowToolCallArgs = undefined;
@@ -368,6 +376,7 @@ describe('panel workflow runs', () => {
   afterEach(() => {
     fixture.snapshotGate = undefined;
     fixture.settingsGate = undefined;
+    fixture.executeError = undefined;
     fixture.executeGate = undefined;
     setAccountScope(null);
     getDefaultStore().set(workflowRunRequestAtom, undefined);
@@ -571,11 +580,13 @@ describe('panel workflow runs', () => {
     expect({
       eventTypes: getConversationEvents().map(event => event.type),
       runAgentOptions: fixture.runAgentOptions,
+      running: getDefaultStore().get(runningConversationIdsAtom),
       storeWrites: fixture.storeWrites,
       workflowToolCallArgs: fixture.workflowToolCallArgs,
     }).toStrictEqual({
       eventTypes: ['message'],
       runAgentOptions: undefined,
+      running: [],
       storeWrites: storeWritesBeforeSwitch,
       workflowToolCallArgs: undefined,
     });
@@ -598,17 +609,94 @@ describe('panel workflow runs', () => {
     execution.resolve();
     await flushAsync();
 
+    const toolContext = fixture.workflowToolCallArgs?.[1] as
+      | { readonly signal?: AbortSignal }
+      | undefined;
     expect({
       eventTypes: getConversationEvents().map(event => event.type),
       runAgentOptions: fixture.runAgentOptions,
+      running: getDefaultStore().get(runningConversationIdsAtom),
       storeWrites: fixture.storeWrites,
+      toolSignalAborted: toolContext?.signal?.aborted,
       workflowToolCallArgsDefined: fixture.workflowToolCallArgs !== undefined,
     }).toStrictEqual({
       eventTypes: ['message'],
       runAgentOptions: undefined,
+      running: [],
       storeWrites: storeWritesBeforeSwitch,
+      toolSignalAborted: true,
       workflowToolCallArgsDefined: true,
     });
+    rendered.unmount();
+  });
+
+  it('ignores a tool failure that arrives after the account scope changes', async () => {
+    const execution = createDeferred();
+    fixture.executeGate = execution.promise;
+    fixture.executeError = new Error('tool failed');
+    getDefaultStore().set(workflowRunRequestAtom, { workflowId: 'wf-1' });
+
+    const rendered = renderPanel();
+    await waitFor(() => {
+      expect(fixture.workflowToolCallArgs).toBeDefined();
+    });
+    act(() => {
+      setAccountScope('account-b');
+    });
+    execution.resolve();
+    await flushAsync();
+
+    expect({
+      eventTypes: getConversationEvents().map(event => event.type),
+      runAgentOptions: fixture.runAgentOptions,
+      running: getDefaultStore().get(runningConversationIdsAtom),
+    }).toStrictEqual({
+      eventTypes: ['message'],
+      runAgentOptions: undefined,
+      running: [],
+    });
+    rendered.unmount();
+  });
+
+  it('keeps a newer workflow run active when an earlier run finishes after an account switch', async () => {
+    const settings = createDeferred();
+    const execution = createDeferred();
+    fixture.settingsGate = settings.promise;
+    getDefaultStore().set(workflowRunRequestAtom, { workflowId: 'wf-1' });
+
+    const rendered = renderPanel();
+    await waitFor(() => {
+      expect(getConversationEvents().some(event => event.type === 'message')).toBe(true);
+    });
+    await flushAsync();
+
+    fixture.settingsGate = undefined;
+    fixture.executeGate = execution.promise;
+    act(() => {
+      setAccountScope('account-b');
+      getDefaultStore().set(runningConversationIdsAtom, []);
+    });
+    act(() => {
+      getDefaultStore().set(workflowRunRequestAtom, { workflowId: 'wf-1' });
+    });
+
+    await waitFor(() => {
+      expect(fixture.workflowToolCallArgs).toBeDefined();
+    });
+
+    settings.resolve();
+    await flushAsync();
+
+    expect({
+      messageEvents: getConversationEvents().filter(event => event.type === 'message').length,
+      running: getDefaultStore().get(runningConversationIdsAtom),
+    }).toStrictEqual({
+      messageEvents: 2,
+      running: ['conversation-1'],
+    });
+
+    execution.resolve();
+    await flushAsync();
     rendered.unmount();
   });
 
@@ -713,13 +801,6 @@ describe('panel workflow runs', () => {
   });
 
   it('keeps a bound workflow request off another conversation and clears it when its target is gone', async () => {
-    const flushAsync = async (): Promise<void> => {
-      await act(async () => {
-        await new Promise(resolve => {
-          setTimeout(resolve, 0);
-        });
-      });
-    };
     let conversationStore: StoredAgentConversationStore = {
       activeConversationId: 'conversation-1',
       conversations: [

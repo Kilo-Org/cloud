@@ -1504,7 +1504,12 @@ export const AgentChatPanel = ({
         const cleanupUnstartedRun = (): void => {
           if (!isRunScopeCurrent()) {
             runState.abort.abort();
-            runStatesRef.current.delete(conversationId);
+            if (runState.isCurrentRun()) {
+              runStatesRef.current.delete(conversationId);
+              setRunningConversationIds(currentIds =>
+                currentIds.filter(currentId => currentId !== conversationId)
+              );
+            }
             return;
           }
           if (!runState.isCurrentRun()) {
@@ -1572,10 +1577,6 @@ export const AgentChatPanel = ({
               signal: runState.abort.signal,
             })
           );
-          if (!isRunScopeCurrent()) {
-            cleanupUnstartedRun();
-            return;
-          }
         } catch (error) {
           if (!isRunScopeCurrent()) {
             cleanupUnstartedRun();
@@ -1621,9 +1622,7 @@ export const AgentChatPanel = ({
         ];
         void startTurn(conversationId, conversationEventsWithToolExchange, runState);
       } finally {
-        if (isMountedRef.current) {
-          setIsWorkflowRunStarting(false);
-        }
+        setIsWorkflowRunStarting(false);
       }
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps — createRunState/startTurn/appendEvents are intentionally defined at component scope and use Refs for latest values; adding them as deps would cause an infinite render loop.

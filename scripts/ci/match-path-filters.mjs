@@ -147,6 +147,60 @@ export const WEB_SOURCE_GUARD_TESTS = [
   'packages/web-shared/src/lib/ai-gateway/providers/provider-api-key-header.test.ts',
   'packages/web-shared/src/lib/auth/openai/config.test.ts',
 ];
+// Non-source config, doc, and tool files that the web-test path filter matches
+// because a small, known set of Jest suites read them at runtime. Mapping them to
+// those exact readers lets PRs and merge queues run related mode instead of all
+// 72 shards; any trigger not listed here still fails closed to full web tests.
+export const WEB_TRIGGER_READER_TESTS = {
+  'docs/kfactory-operations.md': ['apps/web/src/lib/kfactory/storage.test.ts'],
+  'docs/kfactory-messages-api.md': ['apps/web/src/lib/kfactory/messages.test.ts'],
+  'docs/kfactory-configurations-api.md': ['apps/web/src/lib/kfactory/local-planning-skill.test.ts'],
+  'docs/kfactory-local-planning.md': ['apps/web/src/lib/kfactory/local-planning-skill.test.ts'],
+  'docs/kfactory-examples/**': ['apps/web/src/lib/kfactory/local-planning-skill.test.ts'],
+  'docs/kfactory-skills/**': [
+    'apps/web/src/lib/kfactory/local-planning-routes.test.ts',
+    'apps/web/src/lib/kfactory/local-planning-skill.test.ts',
+  ],
+  '.kilo/skills/kilo-mcp/SKILL.md': ['apps/web/src/scripts/mcp-catalog/skill.test.ts'],
+  'apps/web/src/scripts/mcp-catalog/skill-template.md': [
+    'apps/web/src/scripts/mcp-catalog/skill.test.ts',
+  ],
+  'services/kilo-mcp/catalog.json': [
+    'apps/web/src/lib/trpc/kilo-api-uts-procedures.test.ts',
+    'apps/web/src/routers/auto-routing-analytics-summary.test.ts',
+    'apps/web/src/scripts/mcp-catalog/catalog.test.ts',
+    'apps/web/src/scripts/mcp-catalog/skill.test.ts',
+  ],
+  'services/kiloclaw/controller/src/agent-id-corpus.json': [
+    'apps/web/src/lib/kiloclaw/agent-id.test.ts',
+  ],
+  'services/kiloclaw-billing/.dev.vars.example': [
+    'apps/web/src/lib/kiloclaw/price-rollout-config.test.ts',
+  ],
+  'apps/web/public/site.webmanifest': ['apps/web/src/lib/web-app-manifest.test.ts'],
+  'apps/web/public/.well-known/**': ['apps/web/src/lib/app-site-association.test.ts'],
+  'apps/web/vercel.json': [
+    'apps/web/src/app/api/cron/vercel-schedules.test.ts',
+    'apps/web/src/app/api/cron/check-enkrypt-health/route.test.ts',
+    'apps/web/src/lib/code-reviews/telemetry/review-health-aggregate.test.ts',
+  ],
+  'tools/admin-audit/**': [
+    'apps/web/src/routers/privileged-inventory.test.ts',
+    'apps/web/src/routers/privileged-inventory-source-guards.test.ts',
+    'apps/web/src/routers/privileged-inventory-audit-sites.test.ts',
+  ],
+  'tools/lib/**': [
+    'apps/web/src/routers/privileged-inventory.test.ts',
+    'apps/web/src/routers/privileged-inventory-source-guards.test.ts',
+    'apps/web/src/routers/privileged-inventory-audit-sites.test.ts',
+  ],
+};
+const isWebTriggerReader = file =>
+  Object.keys(WEB_TRIGGER_READER_TESTS).some(pattern => matchesFilterPattern(file, pattern));
+const webTriggerReaderTests = file =>
+  Object.entries(WEB_TRIGGER_READER_TESTS)
+    .filter(([pattern]) => matchesFilterPattern(file, pattern))
+    .flatMap(([, tests]) => tests);
 const MAX_RELATED_FILES = 30;
 export const FULL_WEB_SHARDS = Array.from({ length: 72 }, (_, index) => index + 1);
 
@@ -368,33 +422,39 @@ export function evaluateFilters({
   const webSourceFiles = changedFiles.filter(file =>
     RELATED_WEB_ROOTS.some(pattern => pattern.test(file))
   );
+  const mappedReaderTests = [
+    ...new Set(changedFiles.filter(isWebTriggerReader).flatMap(webTriggerReaderTests)),
+  ];
+  const relatedWebTargets = [...new Set([...webSourceFiles, ...mappedReaderTests])];
   const forceFullWeb =
     !canRunRelated ||
     changedFiles.length === 0 ||
-    webSourceFiles.length > MAX_RELATED_FILES ||
+    relatedWebTargets.length > MAX_RELATED_FILES ||
     changedFiles.some(file =>
       FULL_WEB_TEST_PATTERNS.some(pattern => matchesFilterPattern(file, pattern))
     );
 
   // Only narrow web-test to --findRelatedTests when every non-neutral, non-disjoint
-  // changed file is a web/web-shared/ai-gateway source file (prevents skipping tests
-  // that read @cloud-agent-shared/*, other workspace packages, or data files).
+  // changed file is a web/web-shared/ai-gateway source file or a mapped non-source
+  // trigger whose direct reader tests are included (prevents skipping tests that
+  // read @cloud-agent-shared/*, other workspace packages, or unmapped data files).
   const onlyWebSourcesChanged =
-    webSourceFiles.length > 0 &&
+    relatedWebTargets.length > 0 &&
     changedFiles.every(
       file =>
         RELATED_WEB_ROOTS.some(pattern => pattern.test(file)) ||
+        isWebTriggerReader(file) ||
         (isNeutral(file) && !selectsWebTestsAlone(file, filters)) ||
         isDisjointFor(file, WEB_DISJOINT_PREFIXES)
     );
 
   if (!forceFullWeb && onlyWebSourcesChanged) {
-    const shardCount = relatedWebShardCount(webSourceFiles);
+    const shardCount = relatedWebShardCount(relatedWebTargets);
     outputs.web_test_mode = shardCount > 1 ? 'related-sharded' : 'related';
     outputs.web_test_shards = JSON.stringify(shardList(shardCount));
     outputs.web_test_shard_count = String(shardCount);
     outputs.web_test_files = JSON.stringify([
-      ...new Set([...webSourceFiles, ...WEB_SOURCE_GUARD_TESTS]),
+      ...new Set([...relatedWebTargets, ...WEB_SOURCE_GUARD_TESTS]),
     ]);
   } else {
     outputs.web_test_mode = 'full';

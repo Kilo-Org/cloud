@@ -140,7 +140,20 @@ The body is read only after the token verified, through a 4 KB budget like `/v1/
   `service:<workload>`, `client_id` = `req` = the workload, `env`, one `aud`, one `scope`, a random
   `jti`, `iat`, and `exp = min(iat + 300, attestation exp)`. A Worker binding has no attestation,
   so its tokens live 300 s. Header: `alg` is the signing key's algorithm (`ML-DSA-87` for
-  ML-DSA-87 keys or `EdDSA` for legacy Ed25519 keys), `typ: at+jwt`, `kid`.
+  ML-DSA-87 keys or `EdDSA` for legacy Ed25519 keys), `typ: at+jwt`, `kid`. A request may carry an
+  optional `dpopJkt` (`MintRequestSchema`); the signer binds it to the issued token as the
+  `cnf.jkt` claim (`TokenSignerDO`).
+- **DPoP.** An HTTP caller proves possession of the DPoP key with a `DPoP` header; `POST /v1/token`
+  verifies the proof against the request method and `${config.issuer}/v1/token`. A mismatched
+  `dpopJkt` (not equal to the proof's `jkt`) or a bare `dpopJkt` without a `DPoP` header is refused
+  with `400 invalid_request`; bare `dpopJkt` is accepted only on trusted Worker service bindings. A
+  failed proof logs `sts.token.dpop_refused` with its reason and records an `identity_rejected`
+  token denial. Before signing, the isolate checks `(jkt, jti)` in its bounded
+  `PartitionedDpopReplayCache`: default 50,000 entries isolate-wide and 10,000 per
+  `${environment}:${workload}`, each entry retained for `DPOP_REPLAY_LIFETIME_SECONDS` (121 s). A
+  replay answers `400 invalid_request`, logs `sts.token.dpop_refused` with reason `dpop_replayed`,
+  records an `identity_rejected` denial, and does not record policy refusals. Cache capacity
+  exhaustion answers `503 unavailable` with `Retry-After: 10` and records the policy refusals.
 - **One signer hop.** A whole call makes at most one `TokenSignerDO` call, only when at least one
   token passed the policy. The signer signs every allowed token and appends one
   `ai.kilo.sts.token.issued` row listing each `jti`, audience and scope (parallel lists) in the same
@@ -677,7 +690,8 @@ at the start of each entry.
 | `DB_MIGRATION_LEASE_TARGETS` | JSON map of the migration-lease targets this environment may issue for (`app`, `uts`, `app-readonly`, `app-dml`), each `hyperdrive` (binding, client host, port, database) or `direct` (host, port, user, password secret), and an SSL mode. Empty: no target is enabled ([Database migration leases](#database-migration-leases)). |
 | `GITHUB_APP_RELAY_URL` | Base URL of `services/github-app-relay` for Kilo Maintainer GitHub App calls, `https://github-app-relay.kiloapps.io/sts-github-app` in production ([GitHub App installation tokens](#github-app-installation-tokens)). Empty in local dev and tests (`https://api.github.com` directly). |
 | `JWKS_SNAPSHOT_KEY_VERSION` | The `kid` that signs `/.well-known/jwks-snapshot`. Empty or absent: this environment serves no signed snapshot. |
-| `JWKS_SNAPSHOT_PUBLIC_KEY` | The pinned Ed25519 public key the key-set object checks its bootstrap private key against. A fresh or rebuilt object cannot sign without it, so set it beside `JWKS_SNAPSHOT_KEY_VERSION`. |
+| `JWKS_SNAPSHOT_PUBLIC_KEY` | The pinned Ed25519 (`x`) or ML-DSA-87 (`pub`) public key(s) the key-set object checks its bootstrap private key against: 1 or 2 comma-separated pins, with no empty segments or duplicates. A fresh or rebuilt object cannot sign without it, so set it beside `JWKS_SNAPSHOT_KEY_VERSION`. |
+| `JWKS_SNAPSHOT_PUBLIC_KEY_NEXT` | Optional single-pin rotation var; requires `JWKS_SNAPSHOT_PUBLIC_KEY`, and together they may hold at most 2 distinct pins. Keeps each Worker var within Cloudflare's 5,120-byte plain-text var limit during ML-DSA-87 rotation. |
 
 Wrangler inherits no vars into an env block, so every block sets each var, and
 `test/repo/worker-configs.test.ts` checks that each STS block passes the same schema `readConfig`
@@ -761,7 +775,8 @@ so a policy without it requests nothing. No policy may name a minting credential
 (`CLOUDFLARE_MINTING_TOKEN`, `KILOCODE_MAINTAINER_APP_PRIVATE_KEY`,
 `KWF_READONLY_APP_PRIVATE_KEY`, `KWF_PUBLISHER_APP_PRIVATE_KEY`,
 `KILOCODE_RELEASE_COMMITTER_APP_PRIVATE_KEY`, `KILO_ENV_SYNC_APP_PRIVATE_KEY`,
-`KILO_KWF_GH_RUNNER_APP_PRIVATE_KEY`, `KILO_INFRA_GITHUB_APP_PRIVATE_KEY`) in `secrets`,
+`KILO_KWF_GH_RUNNER_APP_PRIVATE_KEY`, `KILO_INFRA_GITHUB_APP_PRIVATE_KEY`,
+`DB_MIGRATION_ISSUER_APP_PASSWORD`, `DB_MIGRATION_ISSUER_UTS_PASSWORD`) in `secrets`,
 whatever its identity.
 
 ```yaml
@@ -3294,11 +3309,16 @@ with the PR's proof, not in the repository.
 Worker has no signing path and no fallback. `TokenKeySetDO` keeps the key in its
 own storage under `snapshot-signing-key:<version>` and never generates one,
 because the snapshot verifier pins `JWKS_SNAPSHOT_PUBLIC_KEY`, the same key this
-object checks a bootstrap against. The `JWKS_SNAPSHOT_SIGNING_KEY_PKCS8` secret
-stays as the bootstrap seed: a fresh or rebuilt object imports it once, verifies
-its signature against the public pin, and stores it. Without the secret a fresh
-object cannot sign, and a generated replacement would sign snapshots no verifier
-accepts.
+object checks a bootstrap against. The key-set object checks the bootstrap
+against the matching-algorithm pins from `JWKS_SNAPSHOT_PUBLIC_KEY` and
+`JWKS_SNAPSHOT_PUBLIC_KEY_NEXT`. The `JWKS_SNAPSHOT_SIGNING_KEY_PKCS8` secret
+stays as the bootstrap seed: it accepts an ML-DSA-87 AKP JWK
+(`{ kty: "AKP", alg: "ML-DSA-87", pub, priv }`), an Ed25519 OKP JWK
+(`{ kty: "OKP", crv: "Ed25519", alg?: "EdDSA", x, d }`), or an Ed25519 PEM
+PKCS#8. A fresh or rebuilt object imports it once, verifies its signature
+against a matching-algorithm public pin, and stores it. Without the secret a
+fresh object cannot sign, and a generated replacement would sign snapshots no
+verifier accepts.
 
 The route answers 404 when `JWKS_SNAPSHOT_KEY_VERSION` is empty or unset and 503
 when the key-set object cannot sign; it never serves a partial or unsigned body.

@@ -21,8 +21,11 @@ import {
 } from '@kilocode/session-ingest-contracts';
 import {
   DependabotAlertState,
+  SECURITY_COMMAND_ACTIVE_STATUSES,
+  SECURITY_COMMAND_FAILURE_RESULT_CODE,
   SecurityAuditLogAction,
   SecuritySeverity,
+  type SecurityCommandTerminalStatus,
 } from '@kilocode/app-shared/security-agent';
 import {
   BYOK_PRIVATE_PROVIDER_ID_PREFIX,
@@ -90,7 +93,12 @@ export {
   KiloPassOrgProcessingCondition,
   KiloPassOrgProcessingRunState,
 };
-export { SecurityAuditLogAction };
+export {
+  SECURITY_COMMAND_ACTIVE_STATUSES,
+  SECURITY_COMMAND_FAILURE_RESULT_CODE,
+  SecurityAuditLogAction,
+  type SecurityCommandTerminalStatus,
+};
 
 export {
   ENVIRONMENT_SETUP_RUN_STATUSES,

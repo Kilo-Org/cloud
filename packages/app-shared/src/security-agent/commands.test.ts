@@ -5,9 +5,18 @@ import {
   getSecurityCommandFailureMessage,
   getSecurityCommandInvalidationScopes,
   isActiveSecurityCommand,
+  isActiveSecurityCommandStatus,
+  isTerminalSecurityCommandStatus,
   mergeTrackedCommandIds,
+  SECURITY_COMMAND_ACTIVE_STATUSES,
+  SECURITY_COMMAND_ACTIVE_STATUS_SQL,
+  SECURITY_COMMAND_FAILURE_RESULT_CODE,
   SECURITY_COMMAND_FAILURE_RESULT_CODES,
   SECURITY_COMMAND_STATUS_BATCH_LIMIT,
+  SECURITY_COMMAND_STATUS_SQL,
+  SECURITY_COMMAND_STATUSES,
+  SECURITY_COMMAND_TERMINAL_STATUSES,
+  SECURITY_COMMAND_TERMINAL_STATUS_SQL,
   SECURITY_COMMAND_TYPES,
   type SecurityCommand,
 } from './commands';
@@ -24,6 +33,51 @@ function command(overrides: Partial<SecurityCommand> = {}): SecurityCommand {
 describe('security agent command helpers', () => {
   it('bounds command-status batches at 100 ids', () => {
     expect(SECURITY_COMMAND_STATUS_BATCH_LIMIT).toBe(100);
+  });
+
+  it('publishes canonical status lists, SQL literals, and active/terminal predicates', () => {
+    expect(SECURITY_COMMAND_STATUSES).toEqual([
+      'accepted',
+      'running',
+      'succeeded',
+      'failed',
+      'no_op',
+    ]);
+    expect(SECURITY_COMMAND_ACTIVE_STATUSES).toEqual(['accepted', 'running']);
+    expect(SECURITY_COMMAND_TERMINAL_STATUSES).toEqual(['succeeded', 'failed', 'no_op']);
+    expect(SECURITY_COMMAND_STATUS_SQL).toBe(
+      "'accepted', 'running', 'succeeded', 'failed', 'no_op'"
+    );
+    expect(SECURITY_COMMAND_ACTIVE_STATUS_SQL).toBe("'accepted', 'running'");
+    expect(SECURITY_COMMAND_TERMINAL_STATUS_SQL).toBe("'succeeded', 'failed', 'no_op'");
+    expect([...SECURITY_COMMAND_ACTIVE_STATUSES, ...SECURITY_COMMAND_TERMINAL_STATUSES]).toEqual(
+      SECURITY_COMMAND_STATUSES
+    );
+
+    const active = new Set<string>(SECURITY_COMMAND_ACTIVE_STATUSES);
+    const terminal = new Set<string>(SECURITY_COMMAND_TERMINAL_STATUSES);
+    for (const status of SECURITY_COMMAND_STATUSES) {
+      expect(isActiveSecurityCommandStatus(status)).toBe(active.has(status));
+      expect(isTerminalSecurityCommandStatus(status)).toBe(terminal.has(status));
+    }
+    expect(isActiveSecurityCommandStatus('unknown')).toBe(false);
+    expect(isTerminalSecurityCommandStatus('unknown')).toBe(false);
+  });
+
+  it('derives the failure result code map from the curated descriptor keys', () => {
+    expect(Object.keys(SECURITY_COMMAND_FAILURE_RESULT_CODE).sort()).toEqual(
+      [...SECURITY_COMMAND_FAILURE_RESULT_CODES].sort()
+    );
+    for (const code of SECURITY_COMMAND_FAILURE_RESULT_CODES) {
+      expect(SECURITY_COMMAND_FAILURE_RESULT_CODE[code]).toBe(code);
+    }
+    expect(SECURITY_COMMAND_FAILURE_RESULT_CODE).toMatchObject({
+      QUEUE_ADMISSION_FAILED: 'QUEUE_ADMISSION_FAILED',
+      QUEUE_RETRIES_EXHAUSTED: 'QUEUE_RETRIES_EXHAUSTED',
+      COMMAND_STALLED: 'COMMAND_STALLED',
+      GITHUB_AUTH_INVALID: 'GITHUB_AUTH_INVALID',
+      INSUFFICIENT_CREDITS: 'INSUFFICIENT_CREDITS',
+    });
   });
 
   it('treats accepted and running commands as active', () => {

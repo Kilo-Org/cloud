@@ -4,6 +4,14 @@
  * generated files and schema definitions only, so it runs without a database.
  */
 import { describe, expect, it } from '@jest/globals';
+import {
+  SECURITY_COMMAND_ACTIVE_STATUSES,
+  SECURITY_COMMAND_ACTIVE_STATUS_SQL,
+  SECURITY_COMMAND_FAILURE_RESULT_CODE,
+  SECURITY_COMMAND_STATUS_SQL,
+  SECURITY_COMMAND_TERMINAL_STATUSES,
+  SECURITY_COMMAND_TERMINAL_STATUS_SQL,
+} from '@kilocode/app-shared/security-agent';
 import type { SQL } from 'drizzle-orm';
 import { PgDialect, getTableConfig } from 'drizzle-orm/pg-core';
 import type { WorkerDb } from './client';
@@ -17,7 +25,11 @@ import {
 import {
   DEFAULT_RETAINED_SECURITY_AGENT_COMMAND_DELETE_LIMIT,
   deleteRetainedSecurityAgentCommands,
+  isTerminalSecurityAgentCommandTransitionOutcome,
   listActiveSecurityAgentCommandsForOwner,
+  markSecurityAgentCommandQueueAdmissionFailed,
+  markSecurityAgentCommandRetriesExhausted,
+  reconcileStaleSecurityAgentCommands,
 } from './security-agent-command-repository';
 
 const MIGRATION_TAG = '0503_security_agent_commands_active_indexes';
@@ -94,6 +106,18 @@ describe('security_agent_commands active partial indexes', () => {
         params: [],
       },
     });
+  });
+
+  it('derives the status check constraint from the shared status list', () => {
+    const config = getTableConfig(schema.security_agent_commands);
+    const statusCheck = config.checks.find(
+      check => check.name === 'security_agent_commands_status_check'
+    );
+    expect(statusCheck).toBeDefined();
+    const dialect = new PgDialect();
+    expect(dialect.sqlToQuery(statusCheck?.value as SQL).sql).toBe(
+      `"security_agent_commands"."status" IN (${SECURITY_COMMAND_STATUS_SQL})`
+    );
   });
 
   it('keeps the pre-existing indexes and check constraints unchanged', () => {
@@ -181,7 +205,9 @@ describe('listActiveSecurityAgentCommandsForOwner', () => {
     expect(recorder.queries).toHaveLength(1);
     const query = recorder.queries[0];
     if (!query) throw new Error('expected a select query');
-    expect(query.sql).toContain(`"security_agent_commands"."status" IN ('accepted', 'running')`);
+    expect(query.sql).toContain(
+      `"security_agent_commands"."status" IN (${SECURITY_COMMAND_ACTIVE_STATUS_SQL})`
+    );
     expect(query.params).toEqual(['owner-1']);
   });
 });
@@ -203,7 +229,7 @@ describe('deleteRetainedSecurityAgentCommands', () => {
     if (!query) throw new Error('expected a delete query');
     expect(query.sql).toContain('"security_agent_commands"."id" IN (');
     expect(query.sql).toMatch(/SELECT id\s+FROM security_agent_commands/);
-    expect(query.sql).toMatch(/WHERE status IN \('succeeded', 'failed', 'no_op'\)/);
+    expect(query.sql).toContain(`WHERE status IN (${SECURITY_COMMAND_TERMINAL_STATUS_SQL})`);
     expect(query.sql).toMatch(/AND updated_at < \$\d+/);
     expect(query.sql).toMatch(/LIMIT \$\d+/);
     expect(query.sql).toContain('FOR UPDATE SKIP LOCKED');
@@ -248,4 +274,106 @@ describe('deleteRetainedSecurityAgentCommands', () => {
     ).resolves.toBe(0);
     expect(recorder.deleteCalls).toBe(0);
   });
+});
+
+function recordingUpdateDb(returnedRows: unknown[]) {
+  const dialect = new PgDialect();
+  const updates: Array<{ values: Record<string, unknown>; where: WhereQuery }> = [];
+  let selectedRows: unknown[] = [];
+
+  const db = {
+    update: () => ({
+      set: (values: Record<string, unknown>) => ({
+        where: (condition: SQL) => ({
+          returning: () => {
+            updates.push({
+              values,
+              where: dialect.sqlToQuery(condition) as WhereQuery,
+            });
+            return Promise.resolve(returnedRows);
+          },
+        }),
+      }),
+    }),
+    select: () => ({
+      from: () => ({
+        where: () => ({
+          limit: () => Promise.resolve(selectedRows),
+        }),
+      }),
+    }),
+  } as unknown as Pick<WorkerDb, 'delete' | 'insert' | 'select' | 'update'>;
+
+  return {
+    db,
+    updates,
+    setSelectedRows(rows: unknown[]) {
+      selectedRows = rows;
+    },
+  };
+}
+
+describe('security agent command transition predicates and result codes', () => {
+  it('uses the shared active status list when recording retry exhaustion', async () => {
+    const recorder = recordingUpdateDb([]);
+    await markSecurityAgentCommandRetriesExhausted(recorder.db, 'command-1');
+
+    expect(recorder.updates).toHaveLength(1);
+    const update = recorder.updates[0];
+    if (!update) throw new Error('expected an update query');
+    expect(update.values.status).toBe('failed');
+    expect(update.values.result_code).toBe(
+      SECURITY_COMMAND_FAILURE_RESULT_CODE.QUEUE_RETRIES_EXHAUSTED
+    );
+    expect(update.where.params).toEqual(['command-1', ...SECURITY_COMMAND_ACTIVE_STATUSES]);
+  });
+
+  it('records the shared queue admission failure result code', async () => {
+    const recorder = recordingUpdateDb([]);
+    await markSecurityAgentCommandQueueAdmissionFailed(
+      recorder.db,
+      'command-1',
+      'admission failed'
+    );
+
+    expect(recorder.updates).toHaveLength(1);
+    expect(recorder.updates[0]?.values.result_code).toBe(
+      SECURITY_COMMAND_FAILURE_RESULT_CODE.QUEUE_ADMISSION_FAILED
+    );
+  });
+
+  it('records the shared stalled result code for both reconciled statuses', async () => {
+    const recorder = recordingUpdateDb([]);
+    await reconcileStaleSecurityAgentCommands(recorder.db, {
+      acceptedBefore: new Date('2026-04-01T12:00:00.000Z'),
+      runningBefore: new Date('2026-04-01T12:00:00.000Z'),
+    });
+
+    expect(recorder.updates).toHaveLength(2);
+    for (const update of recorder.updates) {
+      expect(update.values.result_code).toBe(SECURITY_COMMAND_FAILURE_RESULT_CODE.COMMAND_STALLED);
+    }
+  });
+
+  it.each(SECURITY_COMMAND_TERMINAL_STATUSES)(
+    'recognizes %s as a terminal command status after a rejected transition',
+    async status => {
+      const recorder = recordingUpdateDb([]);
+      recorder.setSelectedRows([{ id: 'command-1', status }]);
+      const outcome = await markSecurityAgentCommandRetriesExhausted(recorder.db, 'command-1');
+
+      expect(isTerminalSecurityAgentCommandTransitionOutcome(outcome)).toBe(true);
+    }
+  );
+
+  it.each(SECURITY_COMMAND_ACTIVE_STATUSES)(
+    'does not treat %s as a terminal command status after a rejected transition',
+    async status => {
+      const recorder = recordingUpdateDb([]);
+      recorder.setSelectedRows([{ id: 'command-1', status }]);
+      const outcome = await markSecurityAgentCommandRetriesExhausted(recorder.db, 'command-1');
+
+      expect(isTerminalSecurityAgentCommandTransitionOutcome(outcome)).toBe(false);
+    }
+  );
 });

@@ -19,6 +19,7 @@ import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/or
 import type { SecurityRemediationAdmissionRejectionReason } from '@kilocode/worker-utils/security-remediation-policy';
 import {
   getSecurityCommandFailureMessage,
+  isActiveSecurityCommand,
   SECURITY_COMMAND_STATUS_BATCH_LIMIT,
   type SecurityCommandType,
 } from '@kilocode/app-shared/security-agent';
@@ -261,7 +262,7 @@ export type SecurityAgentCommand = {
 };
 
 export function isActiveSecurityAgentCommand(command: SecurityAgentCommand): boolean {
-  return command.status === 'accepted' || command.status === 'running';
+  return isActiveSecurityCommand(command);
 }
 
 function areSecurityAgentCommandsEqual(

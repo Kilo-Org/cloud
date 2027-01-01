@@ -22,6 +22,11 @@ import {
 } from '@kilocode/db';
 import { getWorkerDb, type WorkerDb } from '@kilocode/db/client';
 import { agent_configs, operation_ledgers } from '@kilocode/db/schema';
+import {
+  SECURITY_COMMAND_ACTIVE_STATUSES,
+  SECURITY_COMMAND_FAILURE_RESULT_CODE,
+  type SecurityCommandTerminalStatus,
+} from '@kilocode/db/schema-types';
 import { settleOperation, type SecurityLedgerIntent } from '@kilocode/db/operation-ledger';
 import {
   buildScheduledJobFailureEvent,
@@ -273,7 +278,11 @@ async function enqueueSecurityCommand<T>(
   const ids = { commandId: command.id, runId: params.runId, messageId: params.messageId };
 
   let shouldEnqueue = created;
-  if (!created && command.status === 'failed' && command.result_code === 'QUEUE_ADMISSION_FAILED') {
+  if (
+    !created &&
+    command.status === 'failed' &&
+    command.result_code === SECURITY_COMMAND_FAILURE_RESULT_CODE.QUEUE_ADMISSION_FAILED
+  ) {
     const retry = await transitionSecurityAgentCommandWithCurrentState(db, {
       commandId: command.id,
       fromStatuses: ['failed'],
@@ -435,25 +444,37 @@ function commandCorrelation(body: unknown): CommandCorrelation {
 }
 
 function syncCommandTerminalState(result: Awaited<ReturnType<typeof syncOwner>>): {
-  status: 'succeeded' | 'failed' | 'no_op';
+  status: SecurityCommandTerminalStatus;
   resultCode: string;
 } {
   if (result.commandResultCode === 'CONFIG_DISABLED') {
     return { status: 'no_op', resultCode: 'CONFIG_DISABLED' };
   }
-  if (result.commandResultCode === 'GITHUB_TOKEN_UNAVAILABLE') {
-    return { status: 'failed', resultCode: 'GITHUB_TOKEN_UNAVAILABLE' };
+  if (result.commandResultCode === SECURITY_COMMAND_FAILURE_RESULT_CODE.GITHUB_TOKEN_UNAVAILABLE) {
+    return {
+      status: 'failed',
+      resultCode: SECURITY_COMMAND_FAILURE_RESULT_CODE.GITHUB_TOKEN_UNAVAILABLE,
+    };
   }
   // The token service denied the association without saying why; do not send the owner to a
   // reauthorization flow that may not help. The web falls back to neutral failure copy.
   if (result.commandResultCode === 'GITHUB_TOKEN_DENIED') {
     return { status: 'failed', resultCode: 'GITHUB_TOKEN_DENIED' };
   }
-  if (result.commandResultCode === 'REPOSITORY_UNAVAILABLE' || result.staleRepos.length > 0) {
-    return { status: 'failed', resultCode: 'REPOSITORY_UNAVAILABLE' };
+  if (
+    result.commandResultCode === SECURITY_COMMAND_FAILURE_RESULT_CODE.REPOSITORY_UNAVAILABLE ||
+    result.staleRepos.length > 0
+  ) {
+    return {
+      status: 'failed',
+      resultCode: SECURITY_COMMAND_FAILURE_RESULT_CODE.REPOSITORY_UNAVAILABLE,
+    };
   }
   if (result.reauthRequired || result.authInvalid > 0) {
-    return { status: 'failed', resultCode: 'GITHUB_AUTH_INVALID' };
+    return {
+      status: 'failed',
+      resultCode: SECURITY_COMMAND_FAILURE_RESULT_CODE.GITHUB_AUTH_INVALID,
+    };
   }
   if (result.errors > 0) {
     return { status: 'failed', resultCode: 'SYNC_PARTIAL_FAILURE' };
@@ -543,7 +564,7 @@ async function processSecurityDismissMessage(
   const db = getWorkerDb(env.HYPERDRIVE.connectionString, { statement_timeout: 30_000 });
   const running = await transitionSecurityAgentCommandWithCurrentState(db, {
     commandId: parsed.data.commandId,
-    fromStatuses: ['accepted', 'running'],
+    fromStatuses: SECURITY_COMMAND_ACTIVE_STATUSES,
     status: 'running',
   });
   if (requireSecurityAgentCommandTransitionOrTerminal(running, 'running') === 'terminal') {
@@ -637,7 +658,7 @@ async function processSecuritySyncMessage(
   if (body.commandId) {
     const running = await transitionSecurityAgentCommandWithCurrentState(db, {
       commandId: body.commandId,
-      fromStatuses: ['accepted', 'running'],
+      fromStatuses: SECURITY_COMMAND_ACTIVE_STATUSES,
       status: 'running',
     });
     if (requireSecurityAgentCommandTransitionOrTerminal(running, 'running') === 'terminal') {
@@ -1163,7 +1184,9 @@ export default {
           command_type: correlation.commandType,
           owner_type: correlation.ownerType,
           attempts: message.attempts,
-          result_code: exhaustionOutcome?.transitioned ? 'QUEUE_RETRIES_EXHAUSTED' : undefined,
+          result_code: exhaustionOutcome?.transitioned
+            ? SECURITY_COMMAND_FAILURE_RESULT_CODE.QUEUE_RETRIES_EXHAUSTED
+            : undefined,
           error_type: error instanceof Error ? error.name : 'UnknownError',
           ...traceLogFields(trace),
         });

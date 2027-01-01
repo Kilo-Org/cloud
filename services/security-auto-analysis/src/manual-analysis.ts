@@ -13,7 +13,12 @@ import {
   security_findings,
   type SecurityAgentCommand,
 } from '@kilocode/db/schema';
-import { SecurityAuditLogAction } from '@kilocode/db/schema-types';
+import {
+  SECURITY_COMMAND_ACTIVE_STATUSES,
+  SECURITY_COMMAND_FAILURE_RESULT_CODE,
+  SecurityAuditLogAction,
+  type SecurityCommandTerminalStatus,
+} from '@kilocode/db/schema-types';
 import { findEffectiveOrganizationMemberRole } from '@kilocode/worker-utils/organization-membership';
 import { resolveRuntimeEnvironment } from '@kilocode/worker-utils/runtime-authorization-contract';
 import { eq, sql } from 'drizzle-orm';
@@ -538,7 +543,10 @@ export async function processManualAnalysisStart(params: {
         nextRetryAt: null,
       },
     });
-    return { status: 'failed', resultCode: 'INSUFFICIENT_CREDITS' };
+    return {
+      status: 'failed',
+      resultCode: SECURITY_COMMAND_FAILURE_RESULT_CODE.INSUFFICIENT_CREDITS,
+    };
   }
   if (!result.started) {
     if (result.failureNeedsLifecycleTransition) {
@@ -619,7 +627,7 @@ function manualAnalysisCommandTerminalState(result: {
     | 'token-missing'
     | 'failed';
   resultCode?: string;
-}): { status: 'succeeded' | 'failed' | 'no_op'; resultCode: string } {
+}): { status: SecurityCommandTerminalStatus; resultCode: string } {
   switch (result.status) {
     case 'started':
       return {
@@ -629,13 +637,22 @@ function manualAnalysisCommandTerminalState(result: {
     case 'duplicate':
       return { status: 'no_op', resultCode: 'ALREADY_IN_PROGRESS' };
     case 'owner-cap':
-      return { status: 'failed', resultCode: 'OWNER_CAP_REACHED' };
+      return {
+        status: 'failed',
+        resultCode: SECURITY_COMMAND_FAILURE_RESULT_CODE.OWNER_CAP_REACHED,
+      };
     case 'finding-missing':
-      return { status: 'failed', resultCode: 'FINDING_UNAVAILABLE' };
+      return {
+        status: 'failed',
+        resultCode: SECURITY_COMMAND_FAILURE_RESULT_CODE.FINDING_UNAVAILABLE,
+      };
     case 'actor-missing':
       return { status: 'failed', resultCode: 'ACTOR_RESOLUTION_FAILED' };
     case 'token-missing':
-      return { status: 'failed', resultCode: 'GITHUB_TOKEN_UNAVAILABLE' };
+      return {
+        status: 'failed',
+        resultCode: SECURITY_COMMAND_FAILURE_RESULT_CODE.GITHUB_TOKEN_UNAVAILABLE,
+      };
     case 'failed':
       return { status: 'failed', resultCode: result.resultCode ?? 'ANALYSIS_LAUNCH_FAILED' };
   }
@@ -732,7 +749,7 @@ export async function consumeManualAnalysisBatch(
     try {
       const running = await transitionSecurityAgentCommandWithCurrentState(db, {
         commandId: parsed.data.commandId,
-        fromStatuses: ['accepted', 'running'],
+        fromStatuses: SECURITY_COMMAND_ACTIVE_STATUSES,
         status: 'running',
       });
       if (requireSecurityAgentCommandTransitionOrTerminal(running, 'running') === 'terminal') {
@@ -859,7 +876,9 @@ export async function consumeManualAnalysisBatch(
         command_type: 'start_analysis',
         owner_type: parsed.data.owner.organizationId ? 'org' : 'user',
         attempts: message.attempts,
-        result_code: exhaustionOutcome?.transitioned ? 'QUEUE_RETRIES_EXHAUSTED' : undefined,
+        result_code: exhaustionOutcome?.transitioned
+          ? SECURITY_COMMAND_FAILURE_RESULT_CODE.QUEUE_RETRIES_EXHAUSTED
+          : undefined,
         error_type: error instanceof Error ? error.name : 'UnknownError',
         ...traceLogFields(trace),
       });

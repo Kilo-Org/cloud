@@ -11,8 +11,10 @@ import {
   security_findings,
 } from '@kilocode/db/schema';
 import {
+  SECURITY_COMMAND_FAILURE_RESULT_CODE,
   SecurityAuditLogAction,
   SecurityFindingAuditSourceContext,
+  type SecurityCommandTerminalStatus,
 } from '@kilocode/db/schema-types';
 import { isGitHubRateLimitPhrase } from '@kilocode/worker-utils';
 import { parseDependabotDismissalTarget } from '@kilocode/worker-utils/dependabot-dismissal-target';
@@ -31,7 +33,7 @@ import { hasSecurityReviewDismissPermissionSql } from './github-permissions.js';
 type FindingDismissalResult = {
   dismissed: boolean;
   findingSource: string | null;
-  commandStatus: 'succeeded' | 'failed' | 'no_op';
+  commandStatus: SecurityCommandTerminalStatus;
   resultCode: string;
   lastErrorRedacted?: string;
 };
@@ -78,7 +80,7 @@ async function classifyGitHubDismissalResponse(
       ? { outcome: 'retryable', reason: 'rate_limited' }
       : {
           outcome: 'failed',
-          resultCode: 'GITHUB_DISMISSAL_PERMISSION_DENIED',
+          resultCode: SECURITY_COMMAND_FAILURE_RESULT_CODE.GITHUB_DISMISSAL_PERMISSION_DENIED,
           lastErrorRedacted:
             'GitHub denied permission to dismiss this Dependabot alert. Verify the GitHub App can write vulnerability alerts, then retry.',
         };
@@ -86,7 +88,7 @@ async function classifyGitHubDismissalResponse(
   if (response.status === 401) {
     return {
       outcome: 'failed',
-      resultCode: 'GITHUB_AUTH_INVALID',
+      resultCode: SECURITY_COMMAND_FAILURE_RESULT_CODE.GITHUB_AUTH_INVALID,
       lastErrorRedacted:
         'GitHub authentication failed while dismissing this Dependabot alert. Re-authorize the GitHub App, then retry.',
     };
@@ -98,7 +100,7 @@ async function classifyGitHubDismissalResponse(
   if (response.status === 404) {
     return {
       outcome: 'failed',
-      resultCode: 'GITHUB_ALERT_UNAVAILABLE',
+      resultCode: SECURITY_COMMAND_FAILURE_RESULT_CODE.GITHUB_ALERT_UNAVAILABLE,
       lastErrorRedacted:
         'GitHub could not find this Dependabot alert, or the GitHub App cannot access it. The finding was not dismissed locally. Refresh findings and repository access, then retry.',
     };
@@ -106,7 +108,7 @@ async function classifyGitHubDismissalResponse(
   if (response.status === 400) {
     return {
       outcome: 'failed',
-      resultCode: 'GITHUB_DISMISSAL_REQUEST_REJECTED',
+      resultCode: SECURITY_COMMAND_FAILURE_RESULT_CODE.GITHUB_DISMISSAL_REQUEST_REJECTED,
       lastErrorRedacted:
         'GitHub rejected the Dependabot dismissal request. Refresh the finding, then retry.',
     };
@@ -267,7 +269,7 @@ export async function processSecurityFindingDismissal(params: {
       dismissed: false,
       findingSource: null,
       commandStatus: 'failed',
-      resultCode: 'FINDING_UNAVAILABLE',
+      resultCode: SECURITY_COMMAND_FAILURE_RESULT_CODE.FINDING_UNAVAILABLE,
     };
   }
 
@@ -298,7 +300,7 @@ export async function processSecurityFindingDismissal(params: {
         dismissed: false,
         findingSource: finding.source,
         commandStatus: 'failed',
-        resultCode: 'INVALID_DISMISS_TARGET',
+        resultCode: SECURITY_COMMAND_FAILURE_RESULT_CODE.INVALID_DISMISS_TARGET,
       };
     }
 
@@ -389,18 +391,19 @@ export async function processSecurityFindingDismissal(params: {
       const failure =
         integrations.length === 0
           ? {
-              resultCode: 'GITHUB_TOKEN_UNAVAILABLE',
+              resultCode: SECURITY_COMMAND_FAILURE_RESULT_CODE.GITHUB_TOKEN_UNAVAILABLE,
               lastErrorRedacted:
                 'No active GitHub workflow integration is available. Re-authorize GitHub App, then retry.',
             }
           : repositoryIntegrations.length === 0
             ? {
-                resultCode: 'REPOSITORY_UNAVAILABLE',
+                resultCode: SECURITY_COMMAND_FAILURE_RESULT_CODE.REPOSITORY_UNAVAILABLE,
                 lastErrorRedacted:
                   'GitHub App no longer has access to this repository. Refresh repository access, then retry.',
               }
             : {
-                resultCode: 'GITHUB_DISMISSAL_PERMISSION_REQUIRED',
+                resultCode:
+                  SECURITY_COMMAND_FAILURE_RESULT_CODE.GITHUB_DISMISSAL_PERMISSION_REQUIRED,
                 lastErrorRedacted:
                   'GitHub App needs write access to Dependabot alerts to dismiss this finding. Update its permissions, then retry.',
               };
@@ -441,7 +444,7 @@ export async function processSecurityFindingDismissal(params: {
               dismissed: false,
               findingSource: finding.source,
               commandStatus: 'failed' as const,
-              resultCode: 'GITHUB_TOKEN_UNAVAILABLE',
+              resultCode: SECURITY_COMMAND_FAILURE_RESULT_CODE.GITHUB_TOKEN_UNAVAILABLE,
               lastErrorRedacted:
                 'GitHub App installation is no longer active. Re-authorize GitHub App, then retry.',
             },

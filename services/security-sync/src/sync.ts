@@ -33,6 +33,7 @@ import {
   security_agent_commands,
 } from '@kilocode/db/schema';
 import {
+  SECURITY_COMMAND_FAILURE_RESULT_CODE,
   SecurityAuditLogAction,
   SecurityFindingAuditSourceContext,
   type IntegrationPermissions,
@@ -813,7 +814,11 @@ type EnabledOwnerConfig = {
 export async function getOwnerConfig(
   db: WorkerDb,
   owner: SecurityReviewOwner
-): Promise<EnabledOwnerConfig | { unavailable: 'GITHUB_TOKEN_UNAVAILABLE' } | null> {
+): Promise<
+  | EnabledOwnerConfig
+  | { unavailable: typeof SECURITY_COMMAND_FAILURE_RESULT_CODE.GITHUB_TOKEN_UNAVAILABLE }
+  | null
+> {
   // Get agent config
   const configs = await db
     .select({
@@ -859,15 +864,19 @@ export async function getOwnerConfig(
     )
     .limit(1);
 
-  if (integrations.length === 0) return { unavailable: 'GITHUB_TOKEN_UNAVAILABLE' };
+  if (integrations.length === 0) {
+    return { unavailable: SECURITY_COMMAND_FAILURE_RESULT_CODE.GITHUB_TOKEN_UNAVAILABLE };
+  }
   const integration = integrations[0];
 
-  if (!integration.platform_installation_id) return { unavailable: 'GITHUB_TOKEN_UNAVAILABLE' };
+  if (!integration.platform_installation_id) {
+    return { unavailable: SECURITY_COMMAND_FAILURE_RESULT_CODE.GITHUB_TOKEN_UNAVAILABLE };
+  }
 
   const perms = integration.permissions;
   if (!perms || !hasSecurityReviewPermission(perms)) {
     console.warn(`Integration ${integration.id} missing vulnerability_alerts permission, skipping`);
-    return { unavailable: 'GITHUB_TOKEN_UNAVAILABLE' };
+    return { unavailable: SECURITY_COMMAND_FAILURE_RESULT_CODE.GITHUB_TOKEN_UNAVAILABLE };
   }
 
   // Filter repositories
@@ -877,7 +886,9 @@ export async function getOwnerConfig(
       typeof repository.full_name === 'string' &&
       repository.full_name.length > 0
   );
-  if (allRepos.length === 0) return { unavailable: 'GITHUB_TOKEN_UNAVAILABLE' };
+  if (allRepos.length === 0) {
+    return { unavailable: SECURITY_COMMAND_FAILURE_RESULT_CODE.GITHUB_TOKEN_UNAVAILABLE };
+  }
 
   const repoNameToId = new Map(allRepos.map(r => [r.full_name, r.id]));
 
@@ -2893,7 +2904,10 @@ export async function syncOwner(params: {
       repoFullName,
       failureCode: 'REPOSITORY_UNAVAILABLE',
     });
-    return { ...createEmptySyncResult(), commandResultCode: 'REPOSITORY_UNAVAILABLE' };
+    return {
+      ...createEmptySyncResult(),
+      commandResultCode: SECURITY_COMMAND_FAILURE_RESULT_CODE.REPOSITORY_UNAVAILABLE,
+    };
   }
 
   if (isRecentTimestamp(config.authInvalidAt, AUTH_INVALID_SHORT_CIRCUIT_MS)) {
@@ -3210,7 +3224,7 @@ export async function syncOwner(params: {
   // cannot be classified as inaccessible by this run.
   if (
     totalResult.commandResultCode !== 'GITHUB_TOKEN_DENIED' &&
-    totalResult.commandResultCode !== 'GITHUB_AUTH_INVALID' &&
+    totalResult.commandResultCode !== SECURITY_COMMAND_FAILURE_RESULT_CODE.GITHUB_AUTH_INVALID &&
     (totalResult.staleRepos.length > 0 || config.missingSelectedRepoCount > 0)
   ) {
     try {
@@ -3421,7 +3435,7 @@ async function syncRepo(params: {
       );
       return {
         ...createAuthInvalidSyncResult([repoFullName]),
-        commandResultCode: 'GITHUB_AUTH_INVALID',
+        commandResultCode: SECURITY_COMMAND_FAILURE_RESULT_CODE.GITHUB_AUTH_INVALID,
       };
     }
     // The token service has no usable association for this installation. Minting again for the

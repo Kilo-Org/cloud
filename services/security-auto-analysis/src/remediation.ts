@@ -27,6 +27,7 @@ import {
   type TerminalOperationStatus,
 } from '@kilocode/db/operation-ledger';
 import {
+  SECURITY_COMMAND_ACTIVE_STATUSES,
   SecurityAuditLogAction,
   SecurityFindingAuditSourceContext,
 } from '@kilocode/db/schema-types';
@@ -2875,7 +2876,7 @@ export async function applyAutoRemediationCommand(params: {
   const db = getWorkerDb(params.env.HYPERDRIVE.connectionString, { statement_timeout: 30_000 });
   const persistedCommand = await transitionSecurityAgentCommand(db, {
     commandId: params.command.commandId,
-    fromStatuses: ['accepted', 'running'],
+    fromStatuses: SECURITY_COMMAND_ACTIVE_STATUSES,
     status: 'running',
   });
   if (!persistedCommand) {
@@ -2980,7 +2981,7 @@ export async function applyAutoRemediationCommand(params: {
   await Promise.all(lifecycleDispatchPromises);
   await transitionSecurityAgentCommand(db, {
     commandId: persistedCommand.id,
-    fromStatuses: ['accepted', 'running'],
+    fromStatuses: SECURITY_COMMAND_ACTIVE_STATUSES,
     status: counts.failed > 0 ? 'failed' : counts.admitted > 0 ? 'succeeded' : 'no_op',
     resultCode: counts.failed > 0 ? 'PARTIAL_FAILURE' : 'APPLY_AUTO_REMEDIATION_COMPLETED',
     resultMetadata: counts,

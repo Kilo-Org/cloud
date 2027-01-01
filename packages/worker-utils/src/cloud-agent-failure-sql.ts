@@ -2,7 +2,7 @@ import { sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import {
   CLOUD_AGENT_FAILURE_RESPONSIBILITIES,
   type CloudAgentFailureResponsibility,
-} from './cloud-agent-failure';
+} from '@kilocode/app-shared/cloud-agent';
 
 export const KNOWN_CLOUD_AGENT_FAILURE_RESPONSIBILITIES =
   CLOUD_AGENT_FAILURE_RESPONSIBILITIES.filter(responsibility => responsibility !== 'unknown');

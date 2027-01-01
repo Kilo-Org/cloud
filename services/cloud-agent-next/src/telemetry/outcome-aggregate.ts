@@ -8,11 +8,6 @@ import {
 } from '@kilocode/db/schema';
 import { RUNTIME_HARNESSES } from '@kilocode/session-ingest-contracts';
 import {
-  coalesceNullDefaultSql,
-  normalizedFailureResponsibilitySql,
-  sqlStringList,
-} from '@kilocode/worker-utils';
-import {
   CLOUD_AGENT_FAILURE_NULL_DEFAULTS,
   CloudAgentFailureCodeSchema,
   CloudAgentFailureReasonSchema,
@@ -20,6 +15,9 @@ import {
   CloudAgentSessionFailureCodeSchema,
   CloudAgentSessionFailureStageSchema,
   classifyCloudAgentFailure,
+  coalesceNullDefaultSql,
+  normalizedFailureResponsibilitySql,
+  sqlStringList,
   type CloudAgentFailureReason,
   type CloudAgentFailureResponsibility,
 } from '@kilocode/worker-utils/cloud-agent-failure';

@@ -19,6 +19,16 @@ export {
   type CloudAgentFailureResponsibility,
 } from '@kilocode/app-shared/cloud-agent';
 
+export {
+  KNOWN_CLOUD_AGENT_FAILURE_RESPONSIBILITIES,
+  sqlStringList,
+  coalesceNullDefaultSql,
+  eqOrNullDefaultSql,
+  unknownFailureResponsibilitySql,
+  normalizedFailureResponsibilitySql,
+  eqNormalizedFailureResponsibilitySql,
+} from './cloud-agent-failure-sql';
+
 export const CLOUD_AGENT_FAILURE_STAGES = [
   'pre_dispatch',
   'post_dispatch_no_activity',

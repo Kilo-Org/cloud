@@ -817,10 +817,17 @@ export type ControlPlaneSessionRegistration = z.infer<typeof controlPlaneSession
  * identity and spec. The registration that arrives from the Worker is parsed
  * with the strict schema above.
  */
-const storedControlPlaneSessionRegistrationSchema = z.preprocess(raw => {
-  if (typeof raw !== 'object' || raw === null || !('spec' in raw)) return raw;
-  return { ...raw, spec: projectStoredRouteSpec(raw.spec) };
-}, controlPlaneSessionRegistrationSchema);
+function parseStoredControlPlaneSessionRegistration(
+  raw: unknown
+): ReturnType<typeof controlPlaneSessionRegistrationSchema.safeParse> {
+  const parsed = controlPlaneSessionRegistrationSchema.safeParse(raw);
+  if (parsed.success) return parsed;
+  if (typeof raw !== 'object' || raw === null || !('spec' in raw)) return parsed;
+  return controlPlaneSessionRegistrationSchema.safeParse({
+    ...raw,
+    spec: projectStoredRouteSpec(raw.spec),
+  });
+}
 
 function statusWorkspaceIdentity(registration: ControlPlaneSessionRegistration | null) {
   return registration === null
@@ -1866,7 +1873,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     }
     await migrate(this.db, migrations);
     const raw = await this.ctx.storage.get<unknown>(REGISTRATION_KEY);
-    const parsed = storedControlPlaneSessionRegistrationSchema.safeParse(raw);
+    const parsed = parseStoredControlPlaneSessionRegistration(raw);
     this.registration = parsed.success ? parsed.data : null;
     const rawMetadata = await this.ctx.storage.get<unknown>(SESSION_METADATA_KEY);
     if (rawMetadata === undefined) {

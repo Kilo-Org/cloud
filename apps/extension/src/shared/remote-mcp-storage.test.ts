@@ -1154,6 +1154,80 @@ describe('serialized store updates', () => {
     }
   });
 
+  it('does not advance the mutation version for writes superseded by an account switch', async () => {
+    const createSwitchingStorage = (
+      initialServer: RemoteMcpStore['servers'][number],
+      switchKey: `local:${string}`
+    ) => {
+      const values = new Map<string, unknown>([
+        [`${REMOTE_MCP_STORAGE_KEY}:account-a`, { servers: [initialServer] }],
+        [`${REMOTE_MCP_TOOLS_STORAGE_KEY}:account-a`, { tools: { [savedServer.id]: [] } }],
+      ]);
+      let switched = false;
+      const storage: RemoteMcpStorageArea = {
+        getItem: key => values.get(key),
+        setItem: (key, value) => {
+          values.set(key, value);
+          if (!switched && key === switchKey) {
+            switched = true;
+            setAccountScope('account-b');
+          }
+        },
+      };
+      return storage;
+    };
+
+    setAccountScope('account-a');
+    try {
+      const beforeStore = remoteMcpStoreMutationVersion();
+      await expect(
+        updateRemoteMcpStore(
+          createSwitchingStorage(
+            { ...savedServer, cachedTools: [] },
+            `${REMOTE_MCP_STORAGE_KEY}:account-a`
+          ),
+          store => ({
+            result: undefined,
+            store: {
+              servers: store.servers.map(server => ({ ...server, displayName: 'Renamed' })),
+            },
+          })
+        )
+      ).resolves.toStrictEqual({ status: 'superseded' });
+      expect(remoteMcpStoreMutationVersion()).toBe(beforeStore);
+
+      setAccountScope('account-a');
+      const beforeOAuth = remoteMcpStoreMutationVersion();
+      await expect(
+        updateRemoteMcpOAuthState(
+          createSwitchingStorage(
+            { ...savedServer, auth: { type: 'oauth' }, cachedTools: [] },
+            `${REMOTE_MCP_STORAGE_KEY}:account-a`
+          ),
+          savedServer.id,
+          { tokens: { access_token: 'oauth-token', token_type: 'Bearer' } }
+        )
+      ).resolves.toStrictEqual({ status: 'superseded' });
+      expect(remoteMcpStoreMutationVersion()).toBe(beforeOAuth);
+
+      setAccountScope('account-a');
+      const beforeStatus = remoteMcpStoreMutationVersion();
+      await expect(
+        updateRemoteMcpServerStatus(
+          createSwitchingStorage(
+            { ...savedServer, cachedTools: [] },
+            `${REMOTE_MCP_STORAGE_KEY}:account-a`
+          ),
+          savedServer.id,
+          { status: 'needs_auth' }
+        )
+      ).resolves.toStrictEqual({ status: 'superseded' });
+      expect(remoteMcpStoreMutationVersion()).toBe(beforeStatus);
+    } finally {
+      setAccountScope(null);
+    }
+  });
+
   it('drops a pending OAuth update instead of persisting it under the next account', async () => {
     const writes = new Map<string, unknown>();
     const load = Promise.withResolvers<unknown>();

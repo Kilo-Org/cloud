@@ -47,9 +47,10 @@ const panelFixture = vi.hoisted(() => ({
   loadRemoteMcpStore: vi.fn(async (): Promise<RemoteMcpStore> => ({ servers: [] })),
   refreshRemoteMcpServersOnMount: vi.fn<
     (options: {
+      readonly onProgress?: (update: (store: RemoteMcpStore) => RemoteMcpStore) => void;
       readonly servers: readonly RemoteMcpServer[];
       readonly signal: AbortSignal;
-    }) => Promise<undefined>
+    }) => Promise<readonly RemoteMcpServer[] | undefined>
   >(async () => undefined),
   remoteMcpStoreMutationVersion: vi.fn(() => 0),
   storageWatch: vi.fn((_key: string, _listener: () => void) => () => {}),
@@ -1416,38 +1417,81 @@ describe('hidden panel idle work', () => {
     expect(store.get(remoteMcpStoreAtom)).toBe(live);
   });
 
-  it('does not publish stale remote MCP hydration when a persisted mutation landed in flight', async () => {
-    const pending = Promise.withResolvers<RemoteMcpStore>();
-    panelFixture.loadRemoteMcpStore.mockReturnValueOnce(pending.promise);
-    panelFixture.remoteMcpStoreMutationVersion.mockReturnValueOnce(2).mockReturnValueOnce(3);
+  it('publishes loaded servers from an empty store and passes them to the mount refresh', async () => {
+    const loadedServer: RemoteMcpServer = {
+      allowInSafeMode: false,
+      auth: { type: 'none' },
+      cachedTools: [],
+      displayName: 'Hydrated server',
+      enabled: true,
+      id: 'hydrated-server',
+      slug: 'hydrated-server',
+      status: 'untested',
+      url: 'https://hydrated.example.test',
+    };
+    panelFixture.loadRemoteMcpStore.mockResolvedValueOnce({ servers: [loadedServer] });
+    panelFixture.refreshRemoteMcpServersOnMount.mockImplementationOnce(async options => {
+      expect(options.servers).toStrictEqual([loadedServer]);
+      return undefined;
+    });
 
     render(renderPanelWithVisibility(true));
-    await waitFor(() => {
-      expect(panelFixture.loadRemoteMcpStore).toHaveBeenCalledOnce();
-    });
-    await act(async () => {
-      pending.resolve({
-        servers: [
-          {
-            allowInSafeMode: false,
-            auth: { type: 'none' },
-            cachedTools: [],
-            displayName: 'Hydrated server',
-            enabled: true,
-            id: 'hydrated-server',
-            slug: 'hydrated-server',
-            status: 'untested',
-            url: 'https://hydrated.example.test',
-          },
-        ],
-      });
-      await Promise.resolve();
-    });
 
     await waitFor(() => {
       expect(panelFixture.refreshRemoteMcpServersOnMount).toHaveBeenCalledOnce();
     });
-    expect(store.get(remoteMcpStoreAtom)).toStrictEqual({ servers: [] });
+    expect(store.get(remoteMcpStoreAtom)).toStrictEqual({ servers: [loadedServer] });
+  });
+
+  it('reloads persisted remote MCP state when shown mid-refresh so unpersisted progress is refreshed again', async () => {
+    const staleServer: RemoteMcpServer = {
+      allowInSafeMode: false,
+      auth: { type: 'none' },
+      cachedTools: [],
+      displayName: 'Stale server',
+      enabled: true,
+      id: 'stale-server',
+      lastConnectedAt: '2026-01-01T00:00:00.000Z',
+      slug: 'stale-server',
+      status: 'connected',
+      url: 'https://stale.example.test',
+    };
+    const progressServer: RemoteMcpServer = {
+      ...staleServer,
+      lastConnectedAt: new Date().toISOString(),
+      status: 'connected',
+    };
+    const firstRefresh = Promise.withResolvers<undefined>();
+    const secondRefresh = Promise.withResolvers<undefined>();
+    const firstSignal = Promise.withResolvers<AbortSignal>();
+    const refreshServers: (readonly RemoteMcpServer[])[] = [];
+    panelFixture.loadRemoteMcpStore.mockResolvedValue({ servers: [staleServer] });
+    panelFixture.refreshRemoteMcpServersOnMount.mockImplementationOnce(options => {
+      firstSignal.resolve(options.signal);
+      options.onProgress?.(() => ({ servers: [progressServer] }));
+      return firstRefresh.promise;
+    });
+    panelFixture.refreshRemoteMcpServersOnMount.mockImplementationOnce(options => {
+      refreshServers.push(options.servers);
+      return secondRefresh.promise;
+    });
+
+    const view = render(renderPanelWithVisibility(true));
+    const firstAbortSignal = await firstSignal.promise;
+    expect(store.get(remoteMcpStoreAtom)).toStrictEqual({ servers: [progressServer] });
+
+    view.rerender(renderPanelWithVisibility(false));
+    expect(firstAbortSignal.aborted).toBe(true);
+    firstRefresh.resolve(undefined);
+
+    view.rerender(renderPanelWithVisibility(true));
+    await waitFor(() => {
+      expect(refreshServers).toStrictEqual([[staleServer]]);
+    });
+    await act(async () => {
+      secondRefresh.resolve(undefined);
+      await Promise.resolve();
+    });
   });
 
   it('retries draft hydration on show when hidden before it completes', async () => {

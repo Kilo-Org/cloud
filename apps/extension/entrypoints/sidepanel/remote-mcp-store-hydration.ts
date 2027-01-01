@@ -1,9 +1,6 @@
 import type { RemoteMcpStore } from '../../src/shared/remote-mcp';
 import type { RemoteMcpStorageArea } from '../../src/shared/remote-mcp-storage';
-import {
-  loadRemoteMcpStore,
-  remoteMcpStoreMutationVersion,
-} from '../../src/shared/remote-mcp-storage';
+import { loadRemoteMcpStore } from '../../src/shared/remote-mcp-storage';
 import { remoteMcpStoreAtom } from './agent-chat-atoms';
 
 interface RemoteMcpStoreAtomAccess {
@@ -21,12 +18,9 @@ export const hydrateRemoteMcpStore = async ({
   readonly store: RemoteMcpStoreAtomAccess;
 }): Promise<RemoteMcpStore | undefined> => {
   const initialStore = store.get(remoteMcpStoreAtom);
-  const mutationVersion = remoteMcpStoreMutationVersion();
 
-  let loaded: RemoteMcpStore;
-  try {
-    loaded = await loadRemoteMcpStore(storageArea);
-  } catch {
+  const loaded = await loadRemoteMcpStore(storageArea).catch(() => null);
+  if (loaded === null) {
     // A failed hydration leaves the shared store untouched and must not reject.
     return undefined;
   }
@@ -36,15 +30,14 @@ export const hydrateRemoteMcpStore = async ({
   }
 
   const currentStore = store.get(remoteMcpStoreAtom);
-  if (
-    remoteMcpStoreMutationVersion() !== mutationVersion ||
-    currentStore !== initialStore ||
-    initialStore.servers.length > 0
-  ) {
-    // Live or persisted state is newer than the loaded snapshot; keep using the latest store.
+  if (currentStore !== initialStore) {
+    // A live update landed while the serialized persisted snapshot was loading; keep it.
     return currentStore;
   }
 
+  // Loads are serialized with persisted mutations, so the snapshot includes any queued mutations.
+  // Publishing it also reconciles persisted changes that never wrote the shared atom.
+  // This includes status updates and edits from another panel window.
   store.set(remoteMcpStoreAtom, loaded);
   return loaded;
 };

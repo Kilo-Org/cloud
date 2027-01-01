@@ -724,6 +724,7 @@ export const updateRemoteMcpStore = <Result>(
       return { status: 'superseded' };
     }
     const { result, store: next } = update(store);
+    let mutated = false;
     if (next !== store) {
       const normalizedNext = normalizeRemoteMcpStore(next);
       if (accountScopeGeneration() !== generation) {
@@ -746,10 +747,13 @@ export const updateRemoteMcpStore = <Result>(
       } else {
         await storageArea.setItem(serverKey, toStoredServerStore(normalizedNext));
       }
-      storeMutationVersion += 1;
+      mutated = true;
     }
     if (accountScopeGeneration() !== generation) {
       return { status: 'superseded' };
+    }
+    if (mutated) {
+      storeMutationVersion += 1;
     }
     return { result, status: 'applied' };
   });
@@ -832,10 +836,10 @@ export const updateRemoteMcpOAuthState = (
       }
       throw error;
     }
-    storeMutationVersion += 1;
     if (accountScopeGeneration() !== generation) {
       return { status: 'superseded' };
     }
+    storeMutationVersion += 1;
     const persistedOAuth =
       updatedServer.auth.type === 'oauth' ? updatedServer.auth.oauth : undefined;
     return { result: persistedOAuth, status: 'applied' };
@@ -886,10 +890,10 @@ export const updateRemoteMcpServerStatus = (
     };
     const servers = store.servers.map(server => (server === current ? updatedServer : server));
     await storageArea.setItem(key, { servers });
-    storeMutationVersion += 1;
     if (accountScopeGeneration() !== generation) {
       return { status: 'superseded' };
     }
+    storeMutationVersion += 1;
     return { result: undefined, status: 'applied' };
   });
 };
